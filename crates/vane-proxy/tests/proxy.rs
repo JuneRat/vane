@@ -4,8 +4,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //!
 //! The Layer-2 oracle is `GET /emby/Items?Ids={id}&Fields=Path,MediaSources`
-//! with the *client's* token: `TotalRecordCount == 1` authorizes and yields the
-//! managed `/p/` source; `0` is forbidden; non-2xx falls back to pass-through.
+//! (`/Items` for Jellyfin) with the *client's* token: `TotalRecordCount == 1`
+//! authorizes and yields the managed `/p/` source; `0` is forbidden (404); a
+//! refused token is relayed as the media server's own 401/403/404 and the
+//! stream request is never forwarded.
 
 mod common;
 
@@ -147,7 +149,7 @@ async fn unknown_host_is_denied_before_any_upstream_call() {
     let resolver = Arc::new(RecordingResolver::new());
     let (_, _, servers) = two_servers(&up.uri(), &up.uri());
     let state = state(config(), servers, resolver.clone());
-    let app = state.proxy_router();
+    let app = state.proxy_router(8097);
 
     let mut req = stream("/emby/Videos/42/stream?Static=true", Some(GOOD), "UA");
     req.headers_mut()
@@ -163,7 +165,7 @@ async fn no_token_passes_through() {
     mount_common(&up).await;
     let resolver = Arc::new(RecordingResolver::new());
     let (_, _, servers) = two_servers(&up.uri(), &up.uri());
-    let app = state(config(), servers, resolver.clone()).proxy_router();
+    let app = state(config(), servers, resolver.clone()).proxy_router(8097);
 
     let res = app
         .oneshot(stream("/emby/Videos/42/stream?Static=true", None, "UA"))
@@ -185,9 +187,10 @@ async fn invalid_or_forbidden_tokens_never_get_a_redirect() {
     let resolver = Arc::new(RecordingResolver::new());
     resolver.link("key1", "https://cdn.example/key1.mkv");
     let (_, _, servers) = two_servers(&up.uri(), &up.uri());
-    let app = state(config(), servers, resolver.clone()).proxy_router();
+    let app = state(config(), servers, resolver.clone()).proxy_router(8097);
 
-    // Token the upstream rejects → the oracle is non-2xx → fall back to pass-through.
+    // Token the upstream rejects → the oracle's 401 is relayed and the stream
+    // request is never forwarded (Emby's /stream does not check library rights).
     let res = app
         .clone()
         .oneshot(stream(
@@ -197,11 +200,10 @@ async fn invalid_or_forbidden_tokens_never_get_a_redirect() {
         ))
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    assert_eq!(body(res).await, "upstream-bytes");
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(hits(&up, "/emby/Videos/42/stream").await, 0);
 
     // Token valid but the user cannot see the item → 404, upstream stream never hit.
-    let before = hits(&up, "/emby/Videos/42/stream").await;
     let res = app
         .oneshot(stream(
             "/emby/Videos/42/stream?Static=true",
@@ -211,11 +213,31 @@ async fn invalid_or_forbidden_tokens_never_get_a_redirect() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
-    assert_eq!(hits(&up, "/emby/Videos/42/stream").await, before);
+    assert_eq!(hits(&up, "/emby/Videos/42/stream").await, 0);
     assert!(
         resolver.calls().await.is_empty(),
         "no 302 without authorization"
     );
+}
+
+#[tokio::test]
+async fn token_with_control_characters_is_refused_before_any_upstream_call() {
+    let up = MockServer::start().await;
+    mount_common(&up).await;
+    let resolver = Arc::new(RecordingResolver::new());
+    let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+    let app = state(config(), servers, resolver).proxy_router(8097);
+    // `%0d%0a` decodes to CR LF, which no header can carry.
+    let res = app
+        .oneshot(stream(
+            "/emby/Videos/42/stream?Static=true&api_key=a%0d%0ab",
+            None,
+            "UA",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert!(up.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -225,7 +247,7 @@ async fn authorized_direct_play_gets_single_hop_302_with_narrowed_scope_and_cach
     let resolver = Arc::new(RecordingResolver::new());
     resolver.link("key1", "https://cdnfhnfile.115cdn.net/key1.mkv?t=1&u=2");
     let (t1, _, servers) = two_servers(&up.uri(), &up.uri());
-    let app = state(config(), servers, resolver.clone()).proxy_router();
+    let app = state(config(), servers, resolver.clone()).proxy_router(8097);
 
     let res = app
         .clone()
@@ -323,7 +345,7 @@ async fn auth_cache_expiry_refetches_the_oracle() {
         auth_ttl: Duration::from_millis(80),
         ..config()
     };
-    let app = state(cfg, servers, resolver).proxy_router();
+    let app = state(cfg, servers, resolver).proxy_router(8097);
 
     let res = app
         .clone()
@@ -371,7 +393,7 @@ async fn task_outside_server_scope_is_forbidden() {
     // B (host b.media) points at the mock oracle; A is unused here.
     let (_, _, servers) = two_servers("http://127.0.0.1:9", &up.uri());
     // Route to server B by Host.
-    let app = state(config(), servers, resolver.clone()).proxy_router();
+    let app = state(config(), servers, resolver.clone()).proxy_router(8097);
     let mut req = stream("/emby/Videos/42/stream?Static=true", Some(GOOD), "UA");
     req.headers_mut()
         .insert(header::HOST, "b.media".parse().unwrap());
@@ -387,7 +409,7 @@ async fn hls_and_transcoded_requests_pass_through() {
     let resolver = Arc::new(RecordingResolver::new());
     resolver.link("key1", "https://cdn.example/key1.mkv");
     let (_, _, servers) = two_servers(&up.uri(), &up.uri());
-    let app = state(config(), servers, resolver.clone()).proxy_router();
+    let app = state(config(), servers, resolver.clone()).proxy_router(8097);
 
     for uri in [
         "/emby/Videos/42/master.m3u8",
@@ -416,7 +438,7 @@ async fn options_preflight_returns_204_with_cors_without_touching_upstream() {
     mount_common(&up).await;
     let resolver = Arc::new(RecordingResolver::new());
     let (_, _, servers) = two_servers(&up.uri(), &up.uri());
-    let app = state(config(), servers, resolver).proxy_router();
+    let app = state(config(), servers, resolver).proxy_router(8097);
     let mut req = request(Method::OPTIONS, "/emby/Videos/42/stream?Static=true");
     req.headers_mut()
         .insert(header::HOST, "a.media".parse().unwrap());
@@ -464,7 +486,7 @@ async fn playback_info_passes_through_and_seeds_the_mapping_cache() {
     let resolver = Arc::new(RecordingResolver::new());
     resolver.link("key1", "https://cdn.example/key1.mkv");
     let (_, _, servers) = two_servers(&up.uri(), &up.uri());
-    let app = state(config(), servers, resolver.clone()).proxy_router();
+    let app = state(config(), servers, resolver.clone()).proxy_router(8097);
 
     let res = app
         .clone()
@@ -525,7 +547,7 @@ async fn multi_instance_isolation_same_item_id_resolves_per_server() {
     resolver.link("key1", "https://cdn.example/key1.mkv");
     resolver.link("key2", "https://cdn.example/key2.mkv");
     let (t1, t2, servers) = two_servers(&up_a.uri(), &up_b.uri());
-    let app = state(config(), servers, resolver.clone()).proxy_router();
+    let app = state(config(), servers, resolver.clone()).proxy_router(8097);
 
     // Server A: item 42 → key1 via its own upstream.
     let res = app
@@ -557,7 +579,9 @@ async fn multi_instance_isolation_same_item_id_resolves_per_server() {
     assert_eq!(hits(&up_a, "/emby/Items").await, 1);
     assert_eq!(hits(&up_b, "/emby/Items").await, 1);
 
-    // Port-bound instance (no Host) is reachable through the local port.
+    // Port-bound instance (no Host) is reachable through its own listener:
+    // the router built for the 8098 listener carries that port, and the
+    // client's ephemeral peer port (54321) plays no role in routing.
     let port_server = server(
         3,
         ServerSpec {
@@ -569,19 +593,40 @@ async fn multi_instance_isolation_same_item_id_resolves_per_server() {
             prefixes: vec![("/container", "/")],
         },
     );
-    let state = state(config(), vec![port_server], resolver).proxy_router();
-    let mut req = stream("/emby/Videos/42/stream?Static=true", Some(GOOD), "UA");
-    // The server crate binds this instance on 8098, so the connection carries that port.
-    req.extensions_mut().insert(axum::extract::ConnectInfo(
-        "127.0.0.1:8098".parse::<std::net::SocketAddr>().unwrap(),
-    ));
-    req.headers_mut()
-        .insert(header::HOST, "whatever".parse().unwrap());
-    let res = state.clone().oneshot(req).await.unwrap();
+    let router_8098 = state(config(), vec![port_server], resolver).proxy_router(8098);
+    let req = stream("/emby/Videos/42/stream?Static=true", Some(GOOD), "UA");
+    let res = router_8098.clone().oneshot(req).await.unwrap();
     assert_eq!(
         res.status(),
         StatusCode::FOUND,
         "port fallback resolves through the port-bound instance"
+    );
+
+    // The same request on the 8097 listener has no port-bound instance → deny.
+    let router_8097 = state(
+        config(),
+        vec![server(
+            3,
+            ServerSpec {
+                host: None,
+                port: Some(8098),
+                upstream: up_b.uri(),
+                scope: vec![t2],
+                roots: vec![],
+                prefixes: vec![],
+            },
+        )],
+        Arc::new(RecordingResolver::new()),
+    )
+    .proxy_router(8097);
+    let mut req = stream("/emby/Videos/42/stream?Static=true", Some(GOOD), "UA");
+    req.headers_mut()
+        .insert(header::HOST, "whatever:8098".parse().unwrap());
+    let res = router_8097.oneshot(req).await.unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::NOT_FOUND,
+        "the listener port is authoritative: a Host port cannot reach another listener's instance"
     );
 }
 
@@ -636,7 +681,7 @@ async fn websocket_upgrade_is_piped_end_to_end() {
     let state = state(config(), vec![srv], resolver);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_addr = listener.local_addr().unwrap();
-    let app = state.proxy_router();
+    let app = state.proxy_router(8097);
     tokio::spawn(async move {
         axum::serve(
             listener,
@@ -668,4 +713,344 @@ async fn websocket_upgrade_is_piped_end_to_end() {
     let mut echoed = [0u8; 4];
     client.read_exact(&mut echoed).await.unwrap();
     assert_eq!(&echoed, b"ping", "frames are piped bidirectionally");
+}
+
+#[tokio::test]
+async fn jellyfin_dialect_queries_the_unprefixed_oracle_path() {
+    let up = MockServer::start().await;
+    // Only the Jellyfin-shaped oracle exists; `/emby/Items` would 404 and be
+    // relayed as 404, which is exactly the regression this test guards against.
+    Mock::given(method("GET"))
+        .and(path("/Items"))
+        .and(query_param("Ids", "42"))
+        .and(header("X-Emby-Token", GOOD))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(oracle_json("/media/movies/Movie.strm", MANAGED)),
+        )
+        .expect(1)
+        .mount(&up)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/Videos/42/stream"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("upstream-bytes"))
+        .mount(&up)
+        .await;
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.link("key1", "https://cdn.example/key1.mkv");
+    let t1 = TaskId::generate();
+    let jf = server_with_kind(
+        5,
+        ServerSpec {
+            host: Some("jf.media"),
+            port: None,
+            upstream: up.uri(),
+            scope: vec![t1],
+            roots: vec![(t1, "/media")],
+            prefixes: vec![],
+        },
+        vane_core::enums::ServerKind::Jellyfin,
+    );
+    let app = state(config(), vec![jf], resolver.clone()).proxy_router(8097);
+
+    let mut req = stream("/Videos/42/stream?Static=true", Some(GOOD), "UA");
+    req.headers_mut()
+        .insert(header::HOST, "jf.media".parse().unwrap());
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::FOUND,
+        "Jellyfin playback must resolve"
+    );
+    assert_eq!(resolver.calls().await[0].allowed, Some([t1].into()));
+    assert_eq!(hits(&up, "/Items").await, 1);
+    assert_eq!(hits(&up, "/emby/Items").await, 0);
+    assert_eq!(hits(&up, "/Videos/42/stream").await, 0);
+}
+
+#[tokio::test]
+async fn expired_mapping_is_refetched_through_the_oracle_instead_of_relaying() {
+    let up = MockServer::start().await;
+    mount_common(&up).await;
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.link("key1", "https://cdn.example/key1.mkv");
+    let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+    let cfg = vane_proxy::ProxyConfig {
+        mapping_ttl: Duration::from_millis(80),
+        auth_ttl: Duration::from_secs(10),
+        ..config()
+    };
+    let app = state(cfg, servers, resolver.clone()).proxy_router(8097);
+
+    let res = app
+        .clone()
+        .oneshot(stream(
+            "/emby/Videos/42/stream?Static=true",
+            Some(GOOD),
+            "UA",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FOUND);
+    assert_eq!(hits(&up, "/emby/Items").await, 1);
+
+    // Mapping expires long before the authorization does.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let res = app
+        .clone()
+        .oneshot(stream(
+            "/emby/Videos/42/stream?Static=true",
+            Some(GOOD),
+            "UA",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::FOUND,
+        "a managed item must not degrade to NAS relay when its mapping expired"
+    );
+    assert_eq!(
+        hits(&up, "/emby/Items").await,
+        2,
+        "mapping refetched via the oracle"
+    );
+    assert_eq!(hits(&up, "/emby/Videos/42/stream").await, 0);
+    assert_eq!(resolver.calls().await.len(), 2);
+}
+
+#[tokio::test]
+async fn explicit_local_media_source_never_falls_back_to_the_managed_version() {
+    let up = MockServer::start().await;
+    mount_common(&up).await;
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.link("key1", "https://cdn.example/key1.mkv");
+    let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+    let app = state(config(), servers, resolver.clone()).proxy_router(8097);
+
+    // The client names the local-file version: pass through, never redirect to
+    // the managed version just because the item also has one.
+    let res = app
+        .clone()
+        .oneshot(stream(
+            "/emby/Videos/42/stream?Static=true&MediaSourceId=ms-local",
+            Some(GOOD),
+            "UA",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body(res).await, "upstream-bytes");
+    assert!(resolver.calls().await.is_empty());
+    assert_eq!(hits(&up, "/emby/Items").await, 1);
+
+    // A second play of the local version hits the negative cache entry: no
+    // further oracle calls, still pass-through.
+    let res = app
+        .clone()
+        .oneshot(stream(
+            "/emby/Videos/42/stream?Static=true&MediaSourceId=ms-local",
+            Some(GOOD),
+            "UA",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(
+        hits(&up, "/emby/Items").await,
+        1,
+        "negative entry absorbs repeats"
+    );
+
+    // Without MediaSourceId the default managed source is used; by id it matches exactly.
+    for uri in [
+        "/emby/Videos/42/stream?Static=true",
+        "/emby/Videos/42/stream?Static=true&MediaSourceId=ms1",
+        "/emby/Videos/42/stream?static=true&mediasourceid=ms1",
+    ] {
+        let res = app
+            .clone()
+            .oneshot(stream(uri, Some(GOOD), "UA"))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FOUND, "{uri}");
+    }
+    assert_eq!(resolver.calls().await.len(), 3);
+}
+
+#[tokio::test]
+async fn local_only_items_pass_through_without_oracle_storms() {
+    let up = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/emby/Items"))
+        .and(header("X-Emby-Token", GOOD))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "TotalRecordCount": 1,
+            "Items": [{"Id": "7", "Path": "/media/local/Movie.mkv",
+                       "MediaSources": [{"Id": "ms-local", "Path": "/media/local/Movie.mkv"}]}]
+        })))
+        .expect(1)
+        .mount(&up)
+        .await;
+    for p in ["/emby/Videos/7/stream", "/Items/7/Download"] {
+        Mock::given(method("GET"))
+            .and(path(p))
+            .respond_with(ResponseTemplate::new(200).set_body_string("local-bytes"))
+            .mount(&up)
+            .await;
+    }
+    let resolver = Arc::new(RecordingResolver::new());
+    let t1 = TaskId::generate();
+    let srv = server(
+        6,
+        ServerSpec {
+            host: Some("a.media"),
+            port: None,
+            upstream: up.uri(),
+            scope: vec![t1],
+            roots: vec![(t1, "/media")],
+            prefixes: vec![],
+        },
+    );
+    let app = state(config(), vec![srv], resolver.clone()).proxy_router(8097);
+    for uri in [
+        "/emby/Videos/7/stream?Static=true",
+        "/emby/Videos/7/stream?Static=true",
+        "/Items/7/Download",
+    ] {
+        let res = app
+            .clone()
+            .oneshot(stream(uri, Some(GOOD), "UA"))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{uri}");
+        assert_eq!(body(res).await, "local-bytes");
+    }
+    assert!(
+        resolver.calls().await.is_empty(),
+        "a local file is never a 302"
+    );
+    assert_eq!(
+        hits(&up, "/emby/Items").await,
+        1,
+        "the negative default entry absorbs Range storms on local items"
+    );
+}
+
+#[tokio::test]
+async fn playback_info_is_fetched_uncompressed_and_lowercase_parameters_work() {
+    let up = MockServer::start().await;
+    mount_common(&up).await;
+    // The upstream only answers PlaybackInfo when asked for identity encoding:
+    // a proxy that forwards `Accept-Encoding: gzip` would get compressed bytes
+    // and fail to parse the body (reqwest never decompresses).
+    Mock::given(path("/emby/Items/42/PlaybackInfo"))
+        .and(header("Accept-Encoding", "identity"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "MediaSources": [{"Id": "ms1", "Path": MANAGED, "SupportsDirectPlay": true}],
+            "PlaySessionId": "ps1"
+        })))
+        .expect(1)
+        .mount(&up)
+        .await;
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.link("key1", "https://cdn.example/key1.mkv");
+    let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+    let app = state(config(), servers, resolver).proxy_router(8097);
+
+    let payload = serde_json::json!({
+        "MediaSources": [{"Id": "ms1", "Path": MANAGED, "SupportsDirectPlay": true}],
+        "PlaySessionId": "ps1"
+    });
+    let mut info = stream("/emby/Items/42/PlaybackInfo?UserId=u", Some(GOOD), "UA");
+    info.headers_mut().insert(
+        header::ACCEPT_ENCODING,
+        "gzip, deflate, br".parse().unwrap(),
+    );
+    let res = app.clone().oneshot(info).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let len = res
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .map(|v| v.to_str().unwrap().to_owned());
+    assert!(body(res).await.contains("ps1"));
+    assert_eq!(
+        len.as_deref(),
+        Some(
+            serde_json::to_string(&payload)
+                .unwrap()
+                .len()
+                .to_string()
+                .as_str()
+        ),
+        "buffered responses recompute content-length"
+    );
+
+    // Lower-case parameter names, token via `api_key` query instead of a header.
+    let res = app
+        .clone()
+        .oneshot(stream(
+            "/emby/Videos/42/stream?static=TRUE&mediasourceid=ms1&api_key=good-token",
+            None,
+            "UA",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FOUND);
+    // Explicit Static=false is a transcode request → transparent pass-through.
+    let res = app
+        .clone()
+        .oneshot(stream(
+            "/emby/Videos/42/stream?Static=false",
+            Some(GOOD),
+            "UA",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(body(res).await, "upstream-bytes");
+    assert_eq!(
+        hits(&up, "/emby/Items").await,
+        1,
+        "transcode requests never query the oracle"
+    );
+}
+
+#[tokio::test]
+async fn passthrough_keeps_content_length_and_multi_valued_headers() {
+    let up = MockServer::start().await;
+    mount_common(&up).await;
+    let resolver = Arc::new(RecordingResolver::new());
+    let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+    let app = state(config(), servers, resolver).proxy_router(8097);
+
+    let mut req = stream("/emby/Videos/42/stream?Static=false", None, "UA");
+    req.headers_mut()
+        .append(header::COOKIE, "a=1".parse().unwrap());
+    req.headers_mut()
+        .append(header::COOKIE, "b=2".parse().unwrap());
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let len = res
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .map(|v| v.to_str().unwrap().to_owned());
+    assert_eq!(body(res).await, "upstream-bytes");
+    assert_eq!(
+        len.as_deref(),
+        Some("14"),
+        "declared upstream length is preserved for HEAD/progress display"
+    );
+    let sent = up
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.url.path() == "/emby/Videos/42/stream")
+        .unwrap();
+    assert_eq!(
+        sent.headers.get_all("cookie").iter().count(),
+        2,
+        "both Cookie values travel upstream"
+    );
 }

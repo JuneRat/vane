@@ -2,6 +2,10 @@
 //! passes `PlaybackInfo` through untouched and remembers, per media server, how
 //! `(item_id, media_source_id)` maps onto a Vane-managed `/p/…` URL. The cache
 //! holds **paths only** — it never substitutes for the Layer-2 authorization.
+//!
+//! Entries are `Option<ManagedSource>`: a `None` value is a negative entry
+//! ("this source is a local file / foreign URL"), written by the oracle so such
+//! items pass through without re-querying it on every Range request.
 
 use vane_core::{
     enums::DriverKind,
@@ -14,7 +18,7 @@ use vane_core::{
 pub struct MappingKey {
     pub server: MediaServerId,
     pub item: String,
-    /// `MediaSourceId` (None when the request carried none).
+    /// `MediaSourceId` (None when the request carried none — the item's default).
     pub source: Option<String>,
 }
 
@@ -47,21 +51,6 @@ pub fn extract_managed(
         .map(|r| (r.driver, r.play_key, r.ext))
 }
 
-/// Pick the media source the client asked for: by `MediaSourceId` when present,
-/// else the first managed one.
-#[must_use]
-pub fn select_source<'a>(
-    sources: &'a [crate::auth::MediaSource],
-    wanted_id: Option<&str>,
-) -> Option<&'a crate::auth::MediaSource> {
-    if let Some(id) = wanted_id {
-        return sources.iter().find(|s| s.id.as_deref() == Some(id));
-    }
-    sources
-        .iter()
-        .find(|s| s.path.as_deref().is_some_and(|p| !p.is_empty()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,28 +78,5 @@ mod tests {
             extract_managed(&bases, "http://other:19798/p/115/x.mkv").is_none(),
             "unknown base"
         );
-    }
-
-    #[test]
-    fn source_selection_honours_media_source_id() {
-        let sources = vec![
-            crate::auth::MediaSource {
-                id: Some("a".into()),
-                path: Some("http://vane.lan:19798/p/115/aaa.mkv".into()),
-            },
-            crate::auth::MediaSource {
-                id: Some("b".into()),
-                path: Some("http://vane.lan:19798/p/115/bbb.mp4".into()),
-            },
-        ];
-        assert_eq!(
-            select_source(&sources, Some("b")).unwrap().id.as_deref(),
-            Some("b")
-        );
-        assert_eq!(
-            select_source(&sources, None).unwrap().id.as_deref(),
-            Some("a")
-        );
-        assert!(select_source(&sources, Some("zzz")).is_none());
     }
 }

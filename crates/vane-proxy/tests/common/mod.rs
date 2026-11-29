@@ -98,11 +98,10 @@ pub fn state(
     servers: Vec<MediaServerRoute>,
     resolver: Arc<RecordingResolver>,
 ) -> Arc<ProxyState> {
-    Arc::new(ProxyState::new(
-        cfg,
-        vane_proxy::ServerTable::new(servers),
-        resolver,
-    ))
+    Arc::new(
+        ProxyState::new(cfg, vane_proxy::ServerTable::new(servers), resolver)
+            .expect("upstream client must build"),
+    )
 }
 
 pub struct ServerSpec {
@@ -121,9 +120,14 @@ pub fn root(raw: &str) -> LocalRoot {
 }
 
 pub fn server(id: u8, spec: ServerSpec) -> MediaServerRoute {
+    server_with_kind(id, spec, ServerKind::Emby)
+}
+
+/// Same as [`server`] with an explicit dialect (Emby vs Jellyfin oracle path).
+pub fn server_with_kind(id: u8, spec: ServerSpec, kind: ServerKind) -> MediaServerRoute {
     MediaServerRoute {
         id: MediaServerId::from_uuid(uuid::Uuid::from_u128(u128::from(id))),
-        kind: ServerKind::Emby,
+        kind,
         upstream: UpstreamUrl::new(&spec.upstream).unwrap(),
         api_key: SecretString::new("admin-key"),
         route_host: spec.host.map(str::to_owned),
@@ -148,7 +152,9 @@ pub fn play(key: &str) -> PlayKey {
     PlayKey::new(key).unwrap()
 }
 
-/// Request builder that injects the connection info the server layer normally adds.
+/// Request builder that injects the connection info the server layer normally
+/// adds. The peer port is deliberately an ephemeral one: nothing may derive the
+/// listening port from it (`proxy_router(listen_port)` carries that instead).
 pub fn request(method: axum::http::Method, uri: &str) -> axum::extract::Request {
     let mut req = axum::http::Request::builder()
         .method(method)
@@ -156,7 +162,7 @@ pub fn request(method: axum::http::Method, uri: &str) -> axum::extract::Request 
         .body(axum::body::Body::empty())
         .unwrap();
     req.extensions_mut().insert(axum::extract::ConnectInfo(
-        "127.0.0.1:8097".parse::<std::net::SocketAddr>().unwrap(),
+        "127.0.0.1:54321".parse::<std::net::SocketAddr>().unwrap(),
     ));
     req
 }

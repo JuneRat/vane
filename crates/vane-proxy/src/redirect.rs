@@ -8,8 +8,9 @@ use std::net::IpAddr;
 /// Why a `Location` was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RedirectError {
-    /// Not an absolute URL.
-    #[error("location is not an absolute URL: {0:?}")]
+    /// Not an absolute URL (or contains characters a header cannot carry:
+    /// control chars, whitespace, non-ASCII — the URL must be percent-encoded).
+    #[error("location is not a valid absolute URL: {0:?}")]
     NotAbsolute(String),
     /// Scheme other than `http`/`https`.
     #[error("location scheme must be http or https: {0:?}")]
@@ -27,11 +28,11 @@ pub enum RedirectError {
 
 /// Validate a `Location` header value.
 pub fn validate_location(location: &str) -> Result<(), RedirectError> {
-    // Reject control characters, whitespace, over-long values and empty
-    // authorities (`http:///x` is silently "fixed" by the URL parser).
-    if location
-        .chars()
-        .any(|c| c.is_control() || c.is_whitespace())
+    // Reject anything a `HeaderValue` cannot carry byte-for-byte (control
+    // characters, whitespace, non-ASCII: a URL must already be percent-encoded),
+    // over-long values and empty authorities (`http:///x` is silently "fixed"
+    // by the URL parser). Otherwise a later header build would fail.
+    if !location.chars().all(|c| c.is_ascii_graphic())
         || location.len() > 8192
         || location.contains(":///")
     {
@@ -74,6 +75,11 @@ fn is_routable(ip: IpAddr) -> bool {
                 || v4.octets()[0] == 0)
         }
         IpAddr::V6(v6) => {
+            // IPv4-mapped (`::ffff:a.b.c.d`) is checked as the IPv4 address it
+            // denotes, otherwise `[::ffff:127.0.0.1]` would slip past.
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_routable(IpAddr::V4(v4));
+            }
             let s = v6.segments();
             !(v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || (s[0] & 0xffc0) == 0xfe80 /* link-local */ || (s[0] & 0xfe00) == 0xfc00 /* unique local */ || (s[0] == 0x2001 && s[1] == 0xdb8)/* documentation */)
         }
@@ -102,15 +108,25 @@ mod tests {
             "http://[fc00::1]/x",
             "http://192.168.1.1/x",
             "http://10.0.0.1/x",
+            "http://[::ffff:127.0.0.1]/x",
+            "http://[::ffff:169.254.169.254]/latest/meta-data",
+            "http://[::ffff:192.168.1.1]/x",
+            "http://[::ffff:7f00:1]/x",
             "ftp://example.com/x",
             "/relative/path",
             "http:///no-host",
             "http://exa mple.com/x",
+            "http://example.com/\r\nLocation: http://127.0.0.1/",
+            "http://example.com/电影.mkv",
         ] {
             assert!(validate_location(bad).is_err(), "{bad} must be rejected");
         }
         assert!(matches!(
             validate_location("http://127.0.0.1/x"),
+            Err(RedirectError::NonRoutable(_))
+        ));
+        assert!(matches!(
+            validate_location("http://[::ffff:10.0.0.1]/x"),
             Err(RedirectError::NonRoutable(_))
         ));
         assert!(matches!(

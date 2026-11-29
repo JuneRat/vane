@@ -57,11 +57,13 @@ pub struct LookupUnavailable(pub String);
 
 /// Extract the client's token from, in order: `api_key` query, `X-Emby-Token`,
 /// `X-MediaBrowser-Token`, `Authorization` / `X-Emby-Authorization`
-/// (`MediaBrowser …Token="x"` or `Token=x`, or `Bearer x`).
+/// (`MediaBrowser …Token="x"` or `Token=x`, or `Bearer x`). Query and header
+/// names are matched ASCII-case-insensitively (`ApiKey=`, `static=` …).
 pub fn extract_client_token(parts: &Parts) -> Option<SecretString> {
     let query = parts.uri.query().unwrap_or("");
-    if let Some(v) = query.split('&').find_map(|kv| kv.strip_prefix("api_key="))
-        && !v.is_empty()
+    // Both `api_key` (underscore) and `ApiKey` (no underscore) are in the wild.
+    if let Some(v) =
+        crate::query_param(query, "api_key").or_else(|| crate::query_param(query, "apikey"))
     {
         return Some(SecretString::new(percent_decode(v)));
     }
@@ -137,10 +139,23 @@ fn percent_decode(s: &str) -> String {
 
 /// Build the upstream lookup request for one item: the oracle endpoint with the
 /// fields needed to infer the task and extract the managed `/p/` source.
+///
+/// The path follows the server dialect: Emby serves `/emby/Items` (Wave 0
+/// baseline), Jellyfin 10.9+ dropped the `/emby` prefix and only serves
+/// `/Items`. A hard-coded `/emby` prefix would 404 on Jellyfin and silently
+/// turn every playback into NAS relay.
 #[must_use]
-pub fn lookup_url(upstream: &vane_core::entity::UpstreamUrl, item_id: &str) -> String {
+pub fn lookup_url(
+    upstream: &vane_core::entity::UpstreamUrl,
+    kind: vane_core::enums::ServerKind,
+    item_id: &str,
+) -> String {
+    let prefix = match kind {
+        vane_core::enums::ServerKind::Emby => "/emby",
+        vane_core::enums::ServerKind::Jellyfin => "",
+    };
     format!(
-        "{}/emby/Items?Ids={}&Fields=Path,MediaSources",
+        "{}{prefix}/Items?Ids={}&Fields=Path,MediaSources",
         upstream.as_str(),
         percent_encode_path(item_id)
     )
@@ -269,6 +284,17 @@ mod tests {
                 .expose(),
             "a+b=c"
         );
+        assert_eq!(
+            extract_client_token(&parts("/Videos/42/stream?ApiKey=ci&static=true", &[]))
+                .unwrap()
+                .expose(),
+            "ci",
+            "parameter names are case-insensitive"
+        );
+        assert!(
+            extract_client_token(&parts("/Videos/42/stream?api_key=&X-Emby-Token=", &[])).is_none(),
+            "empty values never count as a token"
+        );
     }
 
     #[test]
@@ -280,12 +306,15 @@ mod tests {
         let denied = parse_lookup(br#"{"TotalRecordCount":0,"Items":[]}"#).unwrap();
         assert!(!denied.visible && denied.sources.is_empty());
         assert!(parse_lookup(b"<html>").is_err());
+        let up = vane_core::entity::UpstreamUrl::new("http://emby:8096").unwrap();
         assert_eq!(
-            lookup_url(
-                &vane_core::entity::UpstreamUrl::new("http://emby:8096").unwrap(),
-                "42"
-            ),
+            lookup_url(&up, vane_core::enums::ServerKind::Emby, "42"),
             "http://emby:8096/emby/Items?Ids=42&Fields=Path,MediaSources"
+        );
+        assert_eq!(
+            lookup_url(&up, vane_core::enums::ServerKind::Jellyfin, "42"),
+            "http://emby:8096/Items?Ids=42&Fields=Path,MediaSources",
+            "Jellyfin has no /emby prefix"
         );
     }
 }

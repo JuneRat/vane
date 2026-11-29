@@ -23,14 +23,10 @@ const HOP_BY_HOP: &[&str] = &[
     "content-length",
 ];
 
-/// Headers stripped from a regular (non-101) upstream response.
-const RESP_HOP_BY_HOP: &[&str] = &[
-    "connection",
-    "keep-alive",
-    "transfer-encoding",
-    "upgrade",
-    "content-length",
-];
+/// Headers stripped from a regular (non-101) upstream response. `content-length`
+/// is deliberately kept: the body is streamed unmodified, and without it `HEAD`
+/// and local-file downloads lose their declared length.
+const RESP_HOP_BY_HOP: &[&str] = &["connection", "keep-alive", "transfer-encoding", "upgrade"];
 
 fn is_hop_by_hop(name: &http::HeaderName, list: &[&str]) -> bool {
     list.iter().any(|h| name.as_str().eq_ignore_ascii_case(h))
@@ -51,25 +47,20 @@ impl std::fmt::Debug for UpstreamClient {
     }
 }
 
-impl Default for UpstreamClient {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl UpstreamClient {
     /// Clients with redirects disabled (302s are decided here, not followed).
-    #[must_use]
-    pub fn new() -> Self {
+    /// Building the client can fail (TLS provider); callers must surface that
+    /// instead of falling back to a default client that follows redirects.
+    pub fn new() -> Result<Self, String> {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(10))
             .pool_idle_timeout(std::time::Duration::from_secs(90))
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .map_err(|e| format!("building upstream client: {e}"))?;
         let upgrade = hyper_util::client::legacy::Client::builder(TokioExecutor::new())
             .build_http::<Empty<Bytes>>();
-        Self { http, upgrade }
+        Ok(Self { http, upgrade })
     }
 
     /// Simple authorised JSON fetch (used by the Layer-2 oracle).
@@ -198,30 +189,25 @@ fn path_and_query(uri: &http::Uri) -> String {
 }
 
 fn convert_response(resp: reqwest::Response) -> http::Response<Body> {
-    let status = resp.status();
-    let headers = resp.headers().clone();
-    let mut builder = http::Response::builder().status(status);
-    for (k, v) in &headers {
-        if !is_hop_by_hop(k, RESP_HOP_BY_HOP) {
-            builder = builder.header(k.clone(), v.clone());
-        }
-    }
-    builder
-        .body(Body::from_stream(resp.bytes_stream()))
-        .unwrap_or_else(|_| http::Response::new(Body::empty()))
+    let (status, headers) = (resp.status(), resp.headers().clone());
+    from_parts(status, headers, Body::from_stream(resp.bytes_stream()))
 }
 
 fn convert_hyper_response(resp: http::Response<Incoming>) -> http::Response<Body> {
     let (parts, body) = resp.into_parts();
     let stream = http_body_util::BodyExt::into_data_stream(body);
-    let mut builder = http::Response::builder().status(parts.status);
-    for (k, v) in parts.headers.iter() {
+    from_parts(parts.status, parts.headers, Body::from_stream(stream))
+}
+
+/// Assemble a response without a builder so no invalid header can ever
+/// degrade it into a bare `200`.
+fn from_parts(status: StatusCode, headers: http::HeaderMap, body: Body) -> http::Response<Body> {
+    let mut res = http::Response::new(body);
+    *res.status_mut() = status;
+    for (k, v) in &headers {
         if !is_hop_by_hop(k, RESP_HOP_BY_HOP) {
-            builder = builder.header(k.clone(), v.clone());
+            res.headers_mut().append(k.clone(), v.clone());
         }
     }
-    let body = Body::from_stream(stream);
-    builder
-        .body(body)
-        .unwrap_or_else(|_| http::Response::new(Body::empty()))
+    res
 }

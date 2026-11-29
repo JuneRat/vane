@@ -23,8 +23,10 @@ pub use p_route::PRouteScope;
 pub use resolver::{LinkResolver, ResolveError, ResolveRequest, ResolvedLink};
 pub use router::{MediaServerRoute, ServerTable};
 
-/// Local TCP port a request arrived on; inserted by the server crate so the
-/// router can apply "same-port fallback" when `Host` does not match.
+/// Local TCP port the listener was **bound** to; injected per listener by
+/// `proxy_router(listen_port)` so the router can apply "same-port fallback"
+/// when `Host` does not match. (A connection's peer port is the client's
+/// ephemeral port and must never be used for this.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalPort(pub u16);
 
@@ -61,6 +63,12 @@ impl Default for ProxyConfig {
     }
 }
 
+/// The upstream HTTP client could not be built. Never falls back to a default
+/// client: that would silently re-enable redirect following.
+#[derive(Debug, thiserror::Error)]
+#[error("proxy initialization failed: {0}")]
+pub struct ProxyInitError(pub String);
+
 /// Shared state behind both routers.
 pub struct ProxyState {
     /// Static policy.
@@ -70,10 +78,14 @@ pub struct ProxyState {
     /// Playback link source (implemented in `vane-server`).
     pub resolver: Arc<dyn LinkResolver>,
     upstream: upstream::UpstreamClient,
-    /// Key `(media_server_id, blake3(token)[..16], item_id)` → authorized.
+    /// Key `(media_server_id, blake3(token)[..16], item_id)` → authorized and
+    /// inferred task (`None` = authorized, task not inferable).
     auth_cache: Cache<auth::AuthKey, Option<vane_core::ids::TaskId>>,
-    /// Key `(media_server_id, item_id, media_source_id)` → managed `/p/` source.
-    mapping_cache: Cache<mapping::MappingKey, mapping::ManagedSource>,
+    /// Key `(media_server_id, item_id, media_source_id)` → managed `/p/`
+    /// source. `None` values are negative entries ("this source is a local
+    /// file / foreign .strm") so such items do not re-query the oracle on
+    /// every Range request.
+    mapping_cache: Cache<mapping::MappingKey, Option<mapping::ManagedSource>>,
 }
 
 impl std::fmt::Debug for ProxyState {
@@ -86,7 +98,11 @@ impl std::fmt::Debug for ProxyState {
 
 impl ProxyState {
     /// Build state around a routing table and resolver.
-    pub fn new(cfg: ProxyConfig, servers: ServerTable, resolver: Arc<dyn LinkResolver>) -> Self {
+    pub fn new(
+        cfg: ProxyConfig,
+        servers: ServerTable,
+        resolver: Arc<dyn LinkResolver>,
+    ) -> Result<Self, ProxyInitError> {
         let auth_cache = Cache::builder()
             .max_capacity(10_000)
             .time_to_live(cfg.auth_ttl)
@@ -95,14 +111,15 @@ impl ProxyState {
             .max_capacity(50_000)
             .time_to_live(cfg.mapping_ttl)
             .build();
-        Self {
+        let upstream = upstream::UpstreamClient::new().map_err(ProxyInitError)?;
+        Ok(Self {
             cfg,
             servers: ArcSwap::from_pointee(servers),
             resolver,
-            upstream: upstream::UpstreamClient::new(),
+            upstream,
             auth_cache,
             mapping_cache,
-        }
+        })
     }
 
     /// Swap the routing table (Admin API write or `SIGHUP`).
@@ -124,7 +141,9 @@ impl ProxyState {
         &self.auth_cache
     }
 
-    pub(crate) fn mapping_cache(&self) -> &Cache<mapping::MappingKey, mapping::ManagedSource> {
+    pub(crate) fn mapping_cache(
+        &self,
+    ) -> &Cache<mapping::MappingKey, Option<mapping::ManagedSource>> {
         &self.mapping_cache
     }
 
@@ -133,35 +152,57 @@ impl ProxyState {
         p_route::router(self.clone(), scope)
     }
 
-    /// Router for the `:8097` reverse-proxy entry point (fallback handler).
-    pub fn proxy_router(self: &Arc<Self>) -> axum::Router {
-        proxy::router(self.clone())
+    /// Router for a reverse-proxy listener. `listen_port` is the port this
+    /// listener is bound to; it is attached as [`LocalPort`] so same-port
+    /// fallback works regardless of how `Host` was written.
+    pub fn proxy_router(self: &Arc<Self>, listen_port: u16) -> axum::Router {
+        proxy::router(self.clone(), listen_port)
     }
 }
 
 /// Convenience alias.
 pub type SharedState = Arc<ProxyState>;
 
-/// Middleware: attach `LocalPort` and `ClientIp` from the connection info and
-/// `X-Forwarded-For` (honouring `trusted_proxy_hops`) so routers can apply
-/// port fallback and `ip_scope` cache isolation.
+/// Read one query parameter by ASCII-case-insensitive name (`Static`,
+/// `static`, `MediaSourceId`, `mediaSourceId`, `ApiKey` …). Empty values
+/// count as absent.
+#[must_use]
+pub fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
+    let wanted = name.to_ascii_lowercase();
+    query.split('&').find_map(|kv| {
+        let (k, v) = kv.split_once('=')?;
+        if !k.eq_ignore_ascii_case(&wanted) || v.is_empty() {
+            return None;
+        }
+        Some(v)
+    })
+}
+
+/// Middleware: attach `ClientIp` from the connection info and `X-Forwarded-For`
+/// (honouring `trusted_proxy_hops`) so routers can apply `ip_scope` cache
+/// isolation. `LocalPort` is **not** derived here — the peer port is the
+/// client's ephemeral port; it comes from `proxy_router(listen_port)`.
 pub async fn attach_connection_info(
     axum::extract::State(state): axum::extract::State<SharedState>,
-    connect_info: axum::extract::ConnectInfo<std::net::SocketAddr>,
+    connect_info: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
     mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    req.extensions_mut()
-        .insert(LocalPort(connect_info.0.port()));
-    let ip = client_ip(&req, connect_info.0.ip(), state.cfg.trusted_proxy_hops);
-    req.extensions_mut().insert(ClientIp(ip));
+    let peer = connect_info.map(|axum::Extension(ci)| ci.0.ip());
+    if let Some(ip) = client_ip(&req, peer, state.cfg.trusted_proxy_hops) {
+        req.extensions_mut().insert(ClientIp(ip));
+    }
     next.run(req).await
 }
 
 /// Resolve the client IP: peer address, or the `trusted_proxy_hops`-th entry
-/// counted from the right of `X-Forwarded-For`.
+/// counted from the right of `X-Forwarded-For`. `None` when nothing is known.
 #[must_use]
-pub fn client_ip(req: &axum::extract::Request, peer: IpAddr, trusted_proxy_hops: u32) -> IpAddr {
+pub fn client_ip(
+    req: &axum::extract::Request,
+    peer: Option<IpAddr>,
+    trusted_proxy_hops: u32,
+) -> Option<IpAddr> {
     if trusted_proxy_hops == 0 {
         return peer;
     }
@@ -179,5 +220,56 @@ pub fn client_ip(req: &axum::extract::Request, peer: IpAddr, trusted_proxy_hops:
         .checked_sub(hops)
         .and_then(|idx| parts.get(idx))
         .and_then(|s| s.parse().ok())
-        .unwrap_or(peer)
+        .or(peer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn query_parameters_match_case_insensitively_and_skip_empty_values() {
+        let q = "static=true&mediaSourceId=ms1&ApiKey=&x=1";
+        assert_eq!(query_param(q, "Static"), Some("true"));
+        assert_eq!(query_param(q, "STATIC"), Some("true"));
+        assert_eq!(query_param(q, "mediasourceid"), Some("ms1"));
+        assert_eq!(query_param(q, "ApiKey"), None, "empty value is absent");
+        assert_eq!(query_param(q, "missing"), None);
+        assert_eq!(
+            query_param("static", "static"),
+            None,
+            "no `=` → not a parameter"
+        );
+        assert_eq!(query_param("", "static"), None);
+    }
+
+    #[test]
+    fn client_ip_uses_peer_unless_forwarded_for_is_trusted() {
+        let peer: IpAddr = "10.0.0.9".parse().unwrap();
+        let mut req = axum::extract::Request::builder()
+            .header("x-forwarded-for", "203.0.113.5, 10.0.0.1")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        assert_eq!(client_ip(&req, Some(peer), 0), Some(peer));
+        assert_eq!(
+            client_ip(&req, Some(peer), 1),
+            Some("10.0.0.1".parse().unwrap())
+        );
+        assert_eq!(
+            client_ip(&req, Some(peer), 2),
+            Some("203.0.113.5".parse().unwrap())
+        );
+        assert_eq!(
+            client_ip(&req, Some(peer), 5),
+            Some(peer),
+            "too many hops → peer"
+        );
+        assert_eq!(
+            client_ip(&req, None, 0),
+            None,
+            "no connection info → unknown"
+        );
+        req.headers_mut().remove("x-forwarded-for");
+        assert_eq!(client_ip(&req, Some(peer), 1), Some(peer));
+    }
 }

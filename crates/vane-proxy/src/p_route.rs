@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use axum::{
     Router,
     extract::{Request, State},
-    http::header,
+    http::{StatusCode, header},
     response::Response,
 };
 use vane_core::{ids::TaskId, strm};
@@ -42,21 +42,23 @@ async fn handle_p(
         *req.method(),
         axum::http::Method::GET | axum::http::Method::HEAD
     ) {
-        return Response::builder()
-            .status(405)
-            .header(header::ALLOW, "GET, HEAD")
-            .body(axum::body::Body::empty())
-            .unwrap_or_else(|_| Response::new(axum::body::Body::empty()));
+        let mut res = Response::new(axum::body::Body::empty());
+        *res.status_mut() = StatusCode::METHOD_NOT_ALLOWED;
+        res.headers_mut().insert(
+            header::ALLOW,
+            axum::http::HeaderValue::from_static("GET, HEAD"),
+        );
+        return res;
     }
     let Some(pref) = strm::parse_p_path(req.uri().path()).ok() else {
-        return plain(404, "not a /p/ path");
+        return plain(StatusCode::NOT_FOUND, "not a /p/ path");
     };
     let allowed: Option<HashSet<TaskId>> = match scope {
         PRouteScope::Shared => None,
         PRouteScope::Server(id) => {
             let table = state.servers();
             let Some(server) = table.servers().iter().find(|s| s.id == id) else {
-                return plain(404, "unknown media server scope");
+                return plain(StatusCode::NOT_FOUND, "unknown media server scope");
             };
             Some((*server.allowed_tasks).clone())
         }
@@ -83,19 +85,31 @@ async fn handle_p(
     }
 }
 
-fn resolve_status(e: &ResolveError) -> u16 {
+fn resolve_status(e: &ResolveError) -> StatusCode {
     match e {
-        ResolveError::NotFound | ResolveError::Ambiguous { .. } => 404,
-        ResolveError::RateLimited => 503,
-        ResolveError::Upstream(_) => 502,
+        ResolveError::NotFound | ResolveError::Ambiguous { .. } => StatusCode::NOT_FOUND,
+        ResolveError::RateLimited => StatusCode::SERVICE_UNAVAILABLE,
+        ResolveError::Upstream(_) => StatusCode::BAD_GATEWAY,
     }
 }
 
-fn plain(status: u16, msg: &str) -> Response {
-    Response::builder()
-        .status(status)
-        .header(header::CACHE_CONTROL, "no-store")
-        .header("x-vane-error", msg.chars().take(64).collect::<String>())
-        .body(axum::body::Body::from(msg.to_owned()))
-        .unwrap_or_else(|_| Response::new(axum::body::Body::empty()))
+/// Error body with `Cache-Control: no-store` and a sanitized `x-vane-error`
+/// summary. Assembled without a builder so a message containing CR/LF or
+/// non-ASCII can never turn the error into a bare `200`.
+fn plain(status: StatusCode, msg: &str) -> Response {
+    let mut res = Response::new(axum::body::Body::from(msg.to_owned()));
+    *res.status_mut() = status;
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    let summary: String = msg
+        .chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .take(64)
+        .collect();
+    if let Ok(v) = axum::http::HeaderValue::from_str(&summary) {
+        res.headers_mut().insert("x-vane-error", v);
+    }
+    res
 }

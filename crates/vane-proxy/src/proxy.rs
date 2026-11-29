@@ -8,6 +8,15 @@
 //!   source → task-scoped `LinkResolver` → single-hop `302`;
 //! * everything else (HLS, transcode, PlaybackInfo, …) → transparent
 //!   pass-through, with a read-only mapping side-cache fed by `PlaybackInfo`.
+//!
+//! Invariants (architecture.md §3.2–§3.3):
+//! * the stream request is **never** forwarded once a client token is present
+//!   but the oracle refused it — Emby's `/stream` does not check library
+//!   permissions, so relaying would bypass Layer 2;
+//! * a missing mapping is re-fetched through the oracle, never turned into
+//!   NAS relay for a managed item;
+//! * only requests that omit `MediaSourceId` fall back to the item's default
+//!   managed source; an explicit `MediaSourceId` must match exactly.
 
 use std::{collections::HashSet, sync::Arc};
 
@@ -18,6 +27,7 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
     response::Response,
 };
+use http::request::Parts;
 use vane_core::ids::TaskId;
 
 use crate::{
@@ -30,9 +40,11 @@ use crate::{
 };
 
 /// Router bound to the proxy listener (fallback handler owns every path).
-pub fn router(state: SharedState) -> Router {
+/// `listen_port` is attached as [`LocalPort`] for same-port fallback.
+pub fn router(state: SharedState, listen_port: u16) -> Router {
     Router::new()
         .fallback(handle)
+        .layer(axum::Extension(LocalPort(listen_port)))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::attach_connection_info,
@@ -43,16 +55,23 @@ pub fn router(state: SharedState) -> Router {
 /// Build the single-hop redirect: `Location` is validated first, then the
 /// response carries the no-store and `Vary: User-Agent` headers (§4 #5).
 pub fn redirect_response(location: &str) -> Response {
-    if let Err(e) = validate_location(location) {
-        return plain(StatusCode::BAD_GATEWAY, &format!("refused redirect: {e}"));
-    }
-    Response::builder()
-        .status(StatusCode::FOUND)
-        .header(header::LOCATION, location)
-        .header(header::CACHE_CONTROL, "private, no-store")
-        .header(header::VARY, header::USER_AGENT.as_str())
-        .body(Body::empty())
-        .unwrap_or_else(|_| Response::new(Body::empty()))
+    let Ok(Ok(location)) = validate_location(location).map(|_| HeaderValue::from_str(location))
+    else {
+        return plain(
+            StatusCode::BAD_GATEWAY,
+            "refused redirect: location is not a safe absolute URL",
+        );
+    };
+    let mut res = Response::new(Body::empty());
+    *res.status_mut() = StatusCode::FOUND;
+    res.headers_mut().insert(header::LOCATION, location);
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    );
+    res.headers_mut()
+        .insert(header::VARY, HeaderValue::from_static("user-agent"));
+    res
 }
 
 /// What to do with an incoming request.
@@ -91,16 +110,6 @@ fn is_streaming_manifest(tail: &str) -> bool {
         .any(|e| lower.ends_with(e))
 }
 
-fn query_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
-    query
-        .split('&')
-        .find_map(|kv| {
-            kv.strip_prefix(name)
-                .and_then(|rest| rest.strip_prefix('='))
-        })
-        .filter(|v| !v.is_empty())
-}
-
 fn classify(method: &Method, path: &str, query: &str, headers: &HeaderMap) -> Disposition {
     if is_upgrade(headers) {
         return Disposition::Upgrade;
@@ -120,7 +129,7 @@ fn classify(method: &Method, path: &str, query: &str, headers: &HeaderMap) -> Di
         {
             return Disposition::Intercept {
                 item: segs[1].to_owned(),
-                source_id: query_param(query, "MediaSourceId").map(str::to_owned),
+                source_id: crate::query_param(query, "MediaSourceId").map(str::to_owned),
                 is_download: false,
             };
         }
@@ -133,30 +142,34 @@ fn classify(method: &Method, path: &str, query: &str, headers: &HeaderMap) -> Di
     {
         return Disposition::Intercept {
             item: segs[1].to_owned(),
-            source_id: query_param(query, "MediaSourceId").map(str::to_owned),
+            source_id: crate::query_param(query, "MediaSourceId").map(str::to_owned),
             is_download: true,
         };
     }
     Disposition::Passthrough
 }
 
-/// `Static=true`, or no transcoding knobs at all → Direct Play.
+/// Transcoding knobs whose presence marks a request as progressive transcode.
+const TRANSCODE_KNOBS: &[&str] = &[
+    "AudioCodec",
+    "VideoCodec",
+    "SubtitleCodec",
+    "TranscodingMaxAudioChannels",
+    "AudioBitRate",
+    "VideoBitRate",
+    "MaxStreamingBitrate",
+    "EnableSubtitleInManifest",
+];
+
+/// Direct Play: an explicit `Static=true`, or no transcoding knobs at all. An
+/// explicit `Static=false` is never Direct Play even without knobs.
 fn is_direct_play(query: &str) -> bool {
-    if query_param(query, "Static").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
-        return true;
+    if let Some(v) = crate::query_param(query, "Static") {
+        return v.eq_ignore_ascii_case("true");
     }
-    [
-        "AudioCodec",
-        "VideoCodec",
-        "SubtitleCodec",
-        "TranscodingMaxAudioChannels",
-        "AudioBitRate",
-        "VideoBitRate",
-        "MaxStreamingBitrate",
-        "EnableSubtitleInManifest",
-    ]
-    .iter()
-    .all(|k| query_param(query, k).is_none())
+    TRANSCODE_KNOBS
+        .iter()
+        .all(|k| crate::query_param(query, k).is_none())
 }
 
 fn is_playback_info(method: &Method, path: &str) -> Option<String> {
@@ -220,23 +233,29 @@ async fn handle(State(state): State<SharedState>, req: Request) -> Response {
     }
 }
 
+fn is_request_hop_by_hop(name: &str) -> bool {
+    matches!(
+        name,
+        "connection"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailer"
+            | "transfer-encoding"
+            | "upgrade"
+            | "host"
+            | "content-length"
+    )
+}
+
+/// Copy the request headers minus hop-by-hop ones. `append` keeps every value
+/// of multi-valued headers (`Cookie`, `X-Forwarded-For`, …).
 fn hop_headers_strip(headers: &HeaderMap) -> HeaderMap {
     let mut out = HeaderMap::new();
     for (k, v) in headers {
-        if !matches!(
-            k.as_str(),
-            "connection"
-                | "keep-alive"
-                | "proxy-authenticate"
-                | "proxy-authorization"
-                | "te"
-                | "trailer"
-                | "transfer-encoding"
-                | "upgrade"
-                | "host"
-                | "content-length"
-        ) {
-            out.insert(k.clone(), v.clone());
+        if !is_request_hop_by_hop(k.as_str()) {
+            out.append(k.clone(), v.clone());
         }
     }
     out
@@ -245,13 +264,19 @@ fn hop_headers_strip(headers: &HeaderMap) -> HeaderMap {
 async fn passthrough(
     state: &SharedState,
     server: &Arc<MediaServerRoute>,
-    parts: http::request::Parts,
+    parts: Parts,
     body: Body,
 ) -> Response {
-    let headers = hop_headers_strip(&parts.headers);
+    let mut headers = hop_headers_strip(&parts.headers);
     let upstream = state.upstream();
     if let Some(item) = is_playback_info(&parts.method, parts.uri.path()) {
-        // Conservative mode: pass through untouched, but remember managed sources.
+        // Conservative mode: pass through untouched, but remember managed
+        // sources. The body is inspected and reqwest does not decompress, so
+        // upstream is asked for an identity representation.
+        headers.insert(
+            header::ACCEPT_ENCODING,
+            HeaderValue::from_static("identity"),
+        );
         let uri: axum::http::Uri = parts.uri.clone();
         let body_bytes = match axum::body::to_bytes(body, 4 * 1024 * 1024).await {
             Ok(b) => b,
@@ -295,13 +320,13 @@ async fn passthrough(
                     .mapping_cache()
                     .insert(
                         key,
-                        ManagedSource {
+                        Some(ManagedSource {
                             driver,
                             play_key,
                             ext,
                             task: None,
                             raw_url: path.to_owned(),
-                        },
+                        }),
                     )
                     .await;
             }
@@ -323,24 +348,30 @@ async fn passthrough(
     }
 }
 
+/// Buffered response for an inspected body: the body length is recomputed by
+/// `Body::from`, so the upstream `content-length` is dropped.
 fn buffered_response(resp: (StatusCode, HeaderMap, Vec<u8>)) -> Response {
-    let mut b = Response::builder().status(resp.0);
+    let mut res = Response::new(Body::from(resp.2));
+    *res.status_mut() = resp.0;
     for (k, v) in &resp.1 {
-        if !matches!(
-            k.as_str(),
-            "connection" | "keep-alive" | "transfer-encoding" | "upgrade" | "content-length"
-        ) {
-            b = b.header(k.clone(), v.clone());
+        if !is_response_hop_by_hop(k.as_str()) && k != header::CONTENT_LENGTH {
+            res.headers_mut().append(k.clone(), v.clone());
         }
     }
-    b.body(Body::from(resp.2))
-        .unwrap_or_else(|_| Response::new(Body::empty()))
+    res
+}
+
+fn is_response_hop_by_hop(name: &str) -> bool {
+    matches!(
+        name,
+        "connection" | "keep-alive" | "transfer-encoding" | "upgrade"
+    )
 }
 
 async fn intercept(
     state: SharedState,
     server: &Arc<MediaServerRoute>,
-    parts: http::request::Parts,
+    parts: Parts,
     body: Body,
     item: String,
     source_id: Option<String>,
@@ -356,55 +387,36 @@ async fn intercept(
     let Some(token) = extract_client_token(&parts) else {
         return passthrough(&state, server, parts, body).await;
     };
+    // The token travels upstream in a header; bytes a header cannot carry are
+    // a bogus token, not something to send as an empty header.
+    let Ok(token_header) = HeaderValue::from_str(token.expose()) else {
+        return plain(StatusCode::UNAUTHORIZED, "invalid token");
+    };
     let client_ip = parts.extensions.get::<ClientIp>().map(|c| c.0);
     let auth_key = AuthKey::new(server.id, &token, &item);
     let mut inferred_task: Option<Option<TaskId>> = state.auth_cache().get(&auth_key).await;
-    if inferred_task.is_none() {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            HeaderName::from_static("x-emby-token"),
-            HeaderValue::from_str(token.expose()).unwrap_or_else(|_| HeaderValue::from_static("")),
-        );
-        match state
-            .upstream()
-            .get(&lookup_url(&server.upstream, &item), headers)
-            .await
-        {
-            Ok((status, _, resp_body)) if status.is_success() => match parse_lookup(&resp_body) {
-                Ok(lookup) => {
-                    if !lookup.visible {
-                        return plain(StatusCode::NOT_FOUND, "forbidden");
-                    }
-                    inferred_task = Some(remember_lookup(&state, server, &item, &lookup).await);
-                    state
-                        .auth_cache()
-                        .insert(auth_key, inferred_task.unwrap_or(None))
-                        .await;
-                }
-                Err(LookupUnavailable(e)) => return plain(StatusCode::BAD_GATEWAY, &e),
-            },
-            _ => return passthrough(&state, server, parts, body).await,
-        }
-    }
-    // Authorized. Resolve the managed source the client selected.
     let key = MappingKey {
         server: server.id,
         item: item.clone(),
         source: source_id.clone(),
     };
-    let mut managed = state.mapping_cache().get(&key).await;
-    if managed.is_none() && source_id.is_some() {
-        managed = state
-            .mapping_cache()
-            .get(&MappingKey {
-                server: server.id,
-                item: item.clone(),
-                source: None,
-            })
-            .await;
+    let mut managed: Option<Option<ManagedSource>> = state.mapping_cache().get(&key).await;
+    if inferred_task.is_none() || managed.is_none() {
+        // Authorization unknown, or the mapping for this (item, source) expired
+        // / was never seen: consult the oracle with the client's token. A
+        // managed item must never degrade to NAS relay just because the
+        // mapping cache forgot it.
+        match oracle_lookup(&state, server, &item, &token_header, &auth_key).await {
+            Ok(task) => inferred_task = Some(task),
+            Err(resp) => return *resp,
+        }
+        if managed.is_none() {
+            managed = state.mapping_cache().get(&key).await;
+        }
     }
-    let Some(m) = managed else {
-        // Not a Vane-managed item (local file or foreign .strm): pass through.
+    let Some(m) = managed.flatten() else {
+        // Not a Vane-managed source: a local file version, a foreign .strm, or
+        // a source id the media server did not list. Pass through.
         return passthrough(&state, server, parts, body).await;
     };
     let allowed: HashSet<TaskId> = match inferred_task.flatten() {
@@ -448,9 +460,66 @@ async fn intercept(
     }
 }
 
+/// Run the Layer-2 oracle with the client's token and refresh both caches.
+/// `Err` carries the response to return: the media server's refusal is
+/// relayed as-is (`401`/`403`/`404`), anything else is `502`. The stream
+/// request itself is never forwarded on this path.
+async fn oracle_lookup(
+    state: &SharedState,
+    server: &Arc<MediaServerRoute>,
+    item: &str,
+    token_header: &HeaderValue,
+    auth_key: &AuthKey,
+) -> Result<Option<TaskId>, Box<Response>> {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        HeaderName::from_static("x-emby-token"),
+        token_header.clone(),
+    );
+    let lookup_failed = |e: String| {
+        Box::new(plain(
+            StatusCode::BAD_GATEWAY,
+            &format!("authorization lookup failed: {e}"),
+        ))
+    };
+    match state
+        .upstream()
+        .get(&lookup_url(&server.upstream, server.kind, item), headers)
+        .await
+    {
+        Ok((status, _, resp_body)) if status.is_success() => match parse_lookup(&resp_body) {
+            Ok(lookup) => {
+                if !lookup.visible {
+                    return Err(Box::new(plain(StatusCode::NOT_FOUND, "forbidden")));
+                }
+                let task = remember_lookup(state, server, item, &lookup).await;
+                state.auth_cache().insert(auth_key.clone(), task).await;
+                Ok(task)
+            }
+            Err(LookupUnavailable(e)) => Err(lookup_failed(e)),
+        },
+        Ok((status, _, _)) => {
+            let status = match status.as_u16() {
+                401 => StatusCode::UNAUTHORIZED,
+                403 => StatusCode::FORBIDDEN,
+                404 => StatusCode::NOT_FOUND,
+                _ => StatusCode::BAD_GATEWAY,
+            };
+            Err(Box::new(plain(
+                status,
+                "media server refused the authorization lookup",
+            )))
+        }
+        Err(e) => Err(lookup_failed(e)),
+    }
+}
+
 /// Feed the mapping cache from an oracle response and return the inferred task.
-/// Also stores the first managed source under the `None` source key so clients
-/// that omit `MediaSourceId` still resolve.
+/// Every listed source gets an entry — positive when its path is Vane-managed,
+/// **negative** when it is a local file / foreign URL — and the `None` source
+/// key holds the first managed source (or a negative marker) for clients that
+/// omit `MediaSourceId`. Negative entries stop local items from re-querying
+/// the oracle on every Range request.
 async fn remember_lookup(
     state: &SharedState,
     server: &Arc<MediaServerRoute>,
@@ -468,71 +537,140 @@ async fn remember_lookup(
         let Some(path) = src.path.as_deref() else {
             continue;
         };
-        let Some((driver, play_key, ext)) = extract_managed(&state.cfg.internal_bases, path) else {
-            continue;
-        };
-        let managed = ManagedSource {
-            driver,
-            play_key,
-            ext,
-            task,
-            raw_url: path.to_owned(),
-        };
-        state
-            .mapping_cache()
-            .insert(
-                MappingKey {
-                    server: server.id,
-                    item: item.to_owned(),
-                    source: src.id.clone(),
-                },
-                managed.clone(),
-            )
-            .await;
+        let managed =
+            extract_managed(&state.cfg.internal_bases, path).map(|(driver, play_key, ext)| {
+                ManagedSource {
+                    driver,
+                    play_key,
+                    ext,
+                    task,
+                    raw_url: path.to_owned(),
+                }
+            });
+        if let Some(id) = &src.id {
+            state
+                .mapping_cache()
+                .insert(
+                    MappingKey {
+                        server: server.id,
+                        item: item.to_owned(),
+                        source: Some(id.clone()),
+                    },
+                    managed.clone(),
+                )
+                .await;
+        }
         if first.is_none() {
-            first = Some(managed);
+            first = managed;
         }
     }
-    if let Some(first) = first {
-        state
-            .mapping_cache()
-            .insert(
-                MappingKey {
-                    server: server.id,
-                    item: item.to_owned(),
-                    source: None,
-                },
-                first,
-            )
-            .await;
-    }
+    state
+        .mapping_cache()
+        .insert(
+            MappingKey {
+                server: server.id,
+                item: item.to_owned(),
+                source: None,
+            },
+            first,
+        )
+        .await;
     task
 }
 
 fn cors_preflight(headers: &HeaderMap) -> Response {
     let origin = headers.get(header::ORIGIN).cloned();
     let requested_headers = headers.get("access-control-request-headers").cloned();
-    let mut b = Response::builder()
-        .status(StatusCode::NO_CONTENT)
-        .header(header::VARY, "Origin")
-        .header(header::ACCESS_CONTROL_ALLOW_METHODS, "GET, HEAD, OPTIONS")
-        .header(header::ACCESS_CONTROL_MAX_AGE, "600");
-    b = match origin {
-        Some(o) => b.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, o),
-        None => b,
-    };
-    b = b.header(
-        header::ACCESS_CONTROL_ALLOW_HEADERS,
-        requested_headers.unwrap_or_else(|| HeaderValue::from_static("Authorization, X-Emby-Authorization, X-Emby-Token, X-MediaBrowser-Token, Range, Content-Type")),
+    let mut res = Response::new(Body::empty());
+    *res.status_mut() = StatusCode::NO_CONTENT;
+    let h = res.headers_mut();
+    h.insert(header::VARY, HeaderValue::from_static("Origin"));
+    h.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, HEAD, OPTIONS"),
     );
-    b.body(Body::empty())
-        .unwrap_or_else(|_| Response::new(Body::empty()))
+    h.insert(
+        header::ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from_static("600"),
+    );
+    if let Some(o) = origin {
+        h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, o);
+    }
+    h.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        requested_headers.unwrap_or_else(|| {
+            HeaderValue::from_static(
+                "Authorization, X-Emby-Authorization, X-Emby-Token, X-MediaBrowser-Token, Range, Content-Type",
+            )
+        }),
+    );
+    res
 }
 
 pub(crate) fn plain(status: StatusCode, msg: &str) -> Response {
-    Response::builder()
-        .status(status)
-        .header(header::CACHE_CONTROL, "no-store")
-        .body(Body::from(msg.to_owned()))
-        .unwrap_or_else(|_| Response::new(Body::empty()))
+    let mut res = Response::new(Body::from(msg.to_owned()));
+    *res.status_mut() = status;
+    res.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_play_detection_honours_static_and_knobs_case_insensitively() {
+        assert!(is_direct_play("Static=true"));
+        assert!(is_direct_play("static=TRUE"));
+        assert!(is_direct_play(""), "no knobs → Direct Play");
+        assert!(
+            !is_direct_play("Static=false"),
+            "explicit Static=false is transcode"
+        );
+        assert!(
+            !is_direct_play("static=false&"),
+            "explicit Static=false is transcode"
+        );
+        assert!(
+            !is_direct_play("videoCodec=h264"),
+            "knobs are case-insensitive"
+        );
+        assert!(!is_direct_play("AudioBitRate=192000"));
+        assert!(
+            is_direct_play("Static=true&VideoCodec=h264"),
+            "Static wins over knobs"
+        );
+    }
+
+    #[test]
+    fn classify_reads_media_source_id_case_insensitively() {
+        let h = HeaderMap::new();
+        match classify(
+            &Method::GET,
+            "/Videos/42/stream",
+            "mediasourceid=ms-local",
+            &h,
+        ) {
+            Disposition::Intercept { source_id, .. } => {
+                assert_eq!(source_id.as_deref(), Some("ms-local"))
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            classify(&Method::GET, "/emby/Videos/42/master.m3u8", "", &h),
+            Disposition::Passthrough
+        );
+    }
+
+    #[test]
+    fn multi_valued_request_headers_survive_hop_by_hop_stripping() {
+        let mut h = HeaderMap::new();
+        h.append(header::COOKIE, HeaderValue::from_static("a=1"));
+        h.append(header::COOKIE, HeaderValue::from_static("b=2"));
+        h.insert(header::CONNECTION, HeaderValue::from_static("keep-alive"));
+        let out = hop_headers_strip(&h);
+        assert_eq!(out.get_all(header::COOKIE).iter().count(), 2);
+        assert!(!out.contains_key(header::CONNECTION));
+    }
 }

@@ -187,3 +187,40 @@ async fn rejects_bad_paths_methods_and_unsafe_locations() {
             .contains("no-store")
     );
 }
+
+#[tokio::test]
+async fn error_responses_keep_their_status_when_the_message_is_undisplayable() {
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.fail(
+        "crlf",
+        ResolveError::Upstream("boom\r\nLocation: http://127.0.0.1/\n中文".into()),
+    );
+    resolver.link("loop6", "http://[::ffff:127.0.0.1]/x");
+    let state = state(config(), vec![], resolver);
+    let app = state.p_router(PRouteScope::Shared);
+
+    let res = app.clone().oneshot(get("/p/115/crlf.mkv")).await.unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::BAD_GATEWAY,
+        "a header that cannot be built must never degrade the error into 200"
+    );
+    let hdr = res
+        .headers()
+        .get("x-vane-error")
+        .map(|v| v.to_str().unwrap());
+    if let Some(h) = hdr {
+        assert!(
+            !h.contains('\r') && !h.contains('\n') && h.is_ascii(),
+            "{h:?}"
+        );
+    }
+    assert_eq!(
+        res.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
+
+    // IPv4-mapped IPv6 literals are checked as the IPv4 address they denote.
+    let res = app.oneshot(get("/p/115/loop6.mkv")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+}
