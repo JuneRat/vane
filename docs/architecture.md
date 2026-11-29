@@ -11,7 +11,7 @@
 ### 1.1 运行形态与核心链路
 
 - **运行形态**：单二进制模块化单体（`vane all`）。代理层对直链解析的依赖收口于 `LinkResolver` Trait，保留 Phase 3 扩展 `vane core` + `vane proxy` 无状态 Sidecar 的能力，现阶段不拆分为多服务/多仓库。
-- **核心链路**：网盘文件（Phase 1 聚焦 **115 OpenAPI**）→ 本地生成极简 `.strm` 并增量下载小体积元数据（字幕/NFO/图片）→ 原生支持**多个 Emby 4.8.x 隔离挂载**（**Jellyfin 10.9+/10.10+** 标准兼容端点尽力兼容）→ Direct Play 时在通过客户端用户鉴权后单跳 `302` 直拉网盘 CDN（NAS 零视频流量）；转码时透明回源保留媒体服务器原生转码能力。
+- **核心链路**：网盘文件（Phase 1 聚焦 **115 OpenAPI**）→ 本地生成极简 `.strm` 并增量下载小体积元数据（字幕/NFO/图片）→ 原生支持**多个 Emby（4.8.x / 4.9.x，Wave 0 实测基线 4.9.5.0）隔离挂载**（**Jellyfin 10.9+/10.10+** 标准兼容端点尽力兼容）→ Direct Play 时在通过客户端用户鉴权后单跳 `302` 直拉网盘 CDN（NAS 零视频流量）；转码时透明回源保留媒体服务器原生转码能力。
 
 ### 1.2 当前选型（含兼容范围与选型理由）
 
@@ -65,7 +65,7 @@ vane/
 http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 ```
 
-示例：`http://vane.lan:19798/p/115/fb3k9x2p1a9c0e123.mkv`
+示例：`http://vane.lan:19798/p/115/dtctprlmfkl4exiok.mkv`
 
 - **`/p/` 命名空间**：用于代理层在 `PlaybackInfo` URL 中 O(1) 零误判识别 Vane 托管 `.strm`，并在共置或前置反代场景下精确暴露最小路径面。
 - **严格字符正则校验**（写盘前与解析入口双端校验，杜绝中文百分号编码与 `ffmpeg` 参数注入 CWE-88）：
@@ -74,9 +74,9 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
     - 115 直接使用原生 `pick_code`；
     - `[Phase 3]` 路径型兜底驱动（如 OpenList）使用 16 字节 BLAKE3 的 Base62 短哈希，**哈希输入必须包含账号/任务命名空间**（如 `account_id + ":" + normalized_path`）以杜绝跨账号同路径碰撞。
   - `{ext}`：`^[a-z0-9]{1,8}$`（源视频真实小写扩展名，如 `mkv`、`mp4`、`iso`），仅向 Infuse/Kodi/`ffprobe`/Emby 提供封装格式线索（尤其是 `.iso` 蓝光原盘）。
-- **`115` `pick_code` 基础假设（Phase 1 首个实测任务须核实并留档）**：
-  1. 远端移动/重命名后 `pick_code` 保持不变（“移动/清空重扫零覆写 `.strm`”的前提）；
-  2. 账号内唯一；跨账号唯一性须在 Phase 1 实测确认，且**即使发生跨账号碰撞亦绝不靠排序猜测**——无法唯一确定归属账号时强制 fail-closed 拒绝取链并告警（见 [database.md](database.md) §3.2）。
+- **`115` `pick_code` 基础结论（Wave 0 实测已核实）**：
+  1. 远端移动/重命名后 `pick_code` 保持不变（实测：同一文件复制→移动→改名三次列举 `pc` 完全一致），"移动/清空重扫零覆写 `.strm`"的前提成立；
+  2. `pick_code` 结构为「前缀(1–2 位：目录 `fa`–`fe`、文件 `a`–`e`) + 加密的 `file_id` 36 进制(12–13 位) + 用户相关后缀(4 位)」，字符集 `[0-9a-z]`，中段可确定性解码回全局唯一的 `file_id`，因此跨账号碰撞在结构上不可能发生；复制文件会产生新 `file_id`/新 `pick_code`（同 `sha1`）。**即使如此仍绝不靠排序猜测**——无法唯一确定归属账号时强制 fail-closed 拒绝取链并告警（见 [database.md](database.md) §3.2），作为纵深防御保留。
 - **服务端解析兼容**：Axum 路由 `/p/{driver}/{segment}` 不依赖扩展名，先用字面切割再按正则校验 `play_key` 与可选 `ext`：
   ```rust
   let play_key = segment.split_once('.').map_or(segment, |(key, _)| key);
@@ -89,7 +89,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 ### 3.1 端口物理隔离与信任边界
 
 - **`:8097`（支持多端口监听）**：面向客户端的 Emby/Jellyfin 反代入口，按以下确定性优先级匹配 `media_server_id`：**`Host` 精确匹配 → 同端口显式兜底实例（`route_host IS NULL`）→ 默认拒绝（返回 `404` / `421`）**，并执行**实例任务作用域隔离**与**客户端用户鉴权**。
-- **`:19798`**：内部 `/p/` 解析入口，默认仅绑定内网/回环供媒体服务器 `ffmpeg`/`ffprobe` 访问，校验目标文件在 PG 中 `status = 'ACTIVE'`。**共享内网模式无客户端鉴权属于已接受的局域网信任边界，严禁经公网反向代理暴露**（多实例严格内网隔离场景 `[Phase 2]` 可选按媒体服务器分配独立内部 Token 绑定作用域，不改变 §2 固定 `.strm` 路径格式）。
+- **`:19798`**：内部 `/p/` 解析入口，默认仅绑定内网/回环供媒体服务器 `ffmpeg`/`ffprobe` 访问，校验目标文件在 PG 中 `status = 'ACTIVE'`。**共享内网模式无客户端鉴权属于已接受的局域网信任边界，严禁经公网反向代理暴露**。Wave 0 实测（Emby 4.9.5）表明上游 `PlaybackInfo` 会把 `/p/` URL 交给**任何已登录用户而不受库权限约束**，因此本入口开放即意味着：§3.2 层 2 只能阻止"盲枚举 `item_id` 直接打 `:8097` 302 端点"，**不能**阻止已登录用户借 PlaybackInfo 读出 URL 后直连 `:19798`；若多租户隔离为真实需求，须提前按媒体服务器绑定作用域（来源地址 / 实例级 `internal_base` 别名 + 内部 Token，均不改变 §2 固定 `.strm` 路径格式）——**该决策待定，默认维持 `[Phase 2]`**。
 - **`:19799`**：控制面 Admin API（Phase 1 提供 `/healthz` 与引导管理接口；`[Phase 2]` 补充 `/metrics`；强制鉴权，见 §7）。
 
 ### 3.2 多实例管理与双层授权契约（不可绕过）
@@ -99,10 +99,11 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 3. **层 2 — 客户端用户身份与项目权限校验（强不变量）**：
    - **每次返回 302 CDN 直链前，必须验证当前请求客户端的身份及对该 `item_id` 的访问权限**；共享映射缓存只保存 `item/media_source -> /p/...` 的只读路径映射，**绝不可代替用户鉴权**。
    - **凭证提取**：从客户端请求提取用户令牌（`api_key` / `X-Emby-Token` / `X-MediaBrowser-Token` / `Authorization` 或 `X-Emby-Authorization` 中的 `Token`）。缺少有效客户端凭证的请求**严禁返回 302**（透传上游或返回 `401`）。
-   - **上游鉴权校验与回填（Phase 1 首批实测核实项）**：
-     - 映射缓存未命中、或当前客户端令牌未通过近期权限校验时，**必须携带客户端自身令牌**回源校验该用户对目标 `item_id` 的访问权限；上游返回 `401`/`403`/`404` 时原样返回，严禁发放 302。
-     - **端点验证策略**：若请求或活跃会话已携带 `UserId`，优先调用 `/Users/{userId}/Items/{id}`；无 `UserId` 时在 Phase 1 首个 Emby 4.8.x 联调任务中实测 `/Items/{id}/PlaybackInfo` 与 `/Items?Ids={id}` 携带用户 Token 是否执行用户级媒体库权限隔离（若仅校验 Token 有效性而不校验库权限，则通过上游会话/用户接口换取 `userId` 并短时缓存 `blake3(client_token) -> user_id`，Jellyfin 侧可经 `/Users/Me` 换取）。
-     - 可选维护**按用户令牌严格隔离的极短 TTL 鉴权缓存**（如 30–60 秒，Key 必须包含 `(media_server_id, blake3(client_token), item_id)`，严禁跨用户共享），以吸收播放拖动时的密集 Range 请求；任何非 `2xx` 上游响应不缓存。
+    - **上游鉴权校验与回填（Wave 0 Emby 4.9.5 实测确定）**：
+      - 映射缓存未命中、或当前客户端令牌未通过近期权限校验时，**必须携带客户端自身令牌**回源校验该用户对目标 `item_id` 的访问权限；校验不通过时原样返回上游状态或 `404`，严禁发放 302。
+      - **唯一可用的权限校验端点：`GET /Items?Ids={item_id}&Fields=Path,MediaSources`**，携带客户端自身令牌（`api_key` 查询参数或 `Authorization: MediaBrowser Token="…"` 头均可）：`TotalRecordCount == 1` 即有权、`== 0` 即无权（实测对无权库条目返回 200 + 0，对有权库条目返回 1）。该响应同时给出 `Item.Path`（`.strm` 文件系统路径，经 `path_prefix_map` 反推唯一 `task_id`）与 `MediaSources[].Path`（`/p/` URL），**鉴权与映射一次调用完成**；正控（受限用户对其可见库条目）已验证返回 1。
+      - **以下端点在 Emby 4.9.5 上不做库权限校验，对无权用户照样返回 MediaSources，严禁用作鉴权依据**：`/Users/{userId}/Items/{id}`、`/Items/{id}/PlaybackInfo`（GET/POST，带或不带 `UserId`）、`/Videos/{id}/stream`、`/Videos/{id}/master.m3u8`（实测对无权用户直接返回 HLS 播放列表）。`/Items/{id}`（裸路由）、`/Items/{id}/Download`、`/Items/{id}/File` 在 4.9.5 上不存在（管理员亦 404）。另：`UserId` 查询参数会让请求**按该用户权限求值**（管理员 Key + `UserId=<受限用户>` 亦返回 0），但 Vane 不可信任客户端自报的 `UserId`，始终只用客户端自身令牌。
+      - 可选维护**按用户令牌严格隔离的极短 TTL 鉴权缓存**（如 30–60 秒，Key 必须包含 `(media_server_id, blake3(client_token), item_id)`，严禁跨用户共享），以吸收播放拖动时的密集 Range 请求；任何非 `2xx` 上游响应与 `TotalRecordCount == 0` 的判定均不缓存为"有权"。
    - **服务器 Admin API Key 边界**：`media_servers` 中保存的管理员 API Key **仅限后台运维操作（如 `vane-sync` 刷库通知）使用，严禁用于代替客户端完成播放鉴权或回填敏感播放路径**。
 
 ### 3.3 `LinkResolver` 契约与端点路由策略
@@ -111,14 +112,14 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
   - `vane-proxy` 定义 `LinkResolver` Trait，请求流为：`客户端请求 → 匹配 media_server → 层 2 用户鉴权与 MediaSource 解析 → 提取 (driver, play_key) → 调用 LinkResolver::resolve(ResolveRequest { driver, play_key, allowed_tasks, user_agent, client_ip }) → 302`。
   - `:8097` 优先利用上游项目路径经 `media_servers.path_prefix_map` 反推唯一 `task_id`（收窄 `allowed_tasks` 为单任务集合），无法反推时传入该实例的全部授权 `server_tasks`；`:19798` 共享内网模式传入 `allowed_tasks = None`（或 `[Phase 2]` 严格模式下的单服务器集合）。`vane-server` 侧的进程内实现负责 `vane-db` 校验（跨账号多命中直接拒绝取链，不靠排序猜账号）、`moka` + Singleflight 与 `vane-drivers` 取链。
 - **兼容范围**：
-  - **Phase 1**：以 **Emby 4.8.x** 为完整支持基线；**Jellyfin 10.9+ / 10.10+** 标准兼容端点（`/emby` 前缀与无前缀路径、`X-Emby-Token` / `Authorization: MediaBrowser ...` 鉴权头）尽力兼容。
+  - **Phase 1**：以 **Emby 4.8.x / 4.9.x（Wave 0 实测基线 4.9.5.0）** 为完整支持基线；**Jellyfin 10.9+ / 10.10+** 标准兼容端点（`/emby` 前缀与无前缀路径、`X-Emby-Token` / `Authorization: MediaBrowser Token="…"` 鉴权头）尽力兼容。
   - **`[Phase 2]`**：完善 **Jellyfin 10.10+ / 后续新版**方言差异与按库刷新细分适配。
 - **`PlaybackInfo`（`GET`/`POST`）**：
   - 默认**保守兼容模式**，透传上游并旁路缓存匹配 `{internal_base}/p/`（支持配置历史 `internal_base` 别名）的 `MediaSources` 路径映射（Key 为 `(media_server_id, item_id, media_source_id)`，TTL 10 分钟）；**默认不篡改 `DeviceProfile`、不删除 `TranscodingUrl`**。
   - 若请求携带用户令牌且上游返回 `2xx`，可同步写入该用户令牌对当前 `item_id` 的短 TTL 鉴权缓存。
 - **映射缓存未命中兜底**：
-  - 长视频拖动/重连导致 10 分钟映射过期，或客户端跳过 `PlaybackInfo` 直连流媒体/下载端点时，**使用客户端自身令牌**回源查询上游 `/Items/{id}` / `PlaybackInfo` 同步完成用户鉴权与路径映射回填，严禁直接降级为 NAS 中转大流量视频，亦严禁使用服务器管理员 API Key 绕过用户鉴权。
-- **`/Videos/{id}/(stream|original).*`（`GET`）与 `/Items/{id}/Download`（`GET`/`HEAD`）**：
+  - 长视频拖动/重连导致 10 分钟映射过期，或客户端跳过 `PlaybackInfo` 直连流媒体/下载端点时，**使用客户端自身令牌**调用 `GET /Items?Ids={id}&Fields=Path,MediaSources`（`TotalRecordCount == 1` 即同时完成用户鉴权与路径映射回填，见 §3.2）同步完成校验，严禁直接降级为 NAS 中转大流量视频，亦严禁使用服务器管理员 API Key 或任何不做库权限校验的端点绕过用户鉴权。
+- **`/Videos/{id}/(stream|original).*`（`GET`）与 `/Items/{id}/Download`（`GET`/`HEAD`；Emby 4.9.5 上该路由不存在、始终 404，仅 Jellyfin 兼容保留）**：
   - 通过层 1（实例作用域）与层 2（客户端用户鉴权）校验、判定为 Direct Play（`Static=true` 或无转码编解码参数，多版本优先按 `MediaSourceId` 精确匹配）且命中托管 `.strm` 时，进程内调 `LinkResolver` 返回**单跳 `302 Location: <cdn_url>`**；渐进式转码、本地盘文件与 LiveTV 透明透传。
 - **`/Videos/{id}/(stream|original).*`（`HEAD`）**：
   - 通过鉴权后原生播放器默认返 302；支持针对浏览器跨域/背景音探测配置透传回源。
@@ -134,8 +135,8 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 ## 4. `/p/` 直链解析、动态 TTL 缓存与取消安全 Singleflight
 
 1. **缓存跨库复用**：在通过实例作用域（以及 `:8097` 客户端用户鉴权）后，`moka::future::Cache` 使用 `(account_id, play_key, ua_hash, ip_scope)` 作为 Key，允许不同 Emby 的相同播放器复用有效 CDN 直链。
-2. **UA 透传**：原样透传播放器 `User-Agent` 调取 115 直链；`ua_hash` 取 BLAKE3 前 128 位；`ip_scope` 控制缓存键隔离粒度，默认 `Global`（可按账号切换 `IpFamily` / `ClientIp`）。
-3. **动态 Per-Entry TTL**：通过 `moka::policy::Expiry` 计算 `min(cdn_expires_at - now - 5m, 50m)`；剩余不足 5 分钟不入缓存；若上游未返回显式过期时间或 URL 过期时间戳解析失败，降级采用保守固定 TTL（默认 15 分钟）；**`expire_after_read` 原样返回剩余寿命绝不续期**；错误结果绝不缓存。
+2. **UA 透传（硬约束）**：原样透传播放器 `User-Agent` 调取 115 直链——**Wave 0 实测 CDN 直链与取链时的 UA 严格绑定，换任意 UA（含 `Lavf/*`、浏览器 UA 或无 UA）一律 `403`**，因此 `downurl` 请求的 UA 必须与最终访问 CDN 的客户端 UA 逐字节一致，`:19798` 路径亦须原样透传 `ffprobe`/`ffmpeg` 的 UA；`ua_hash` 取 BLAKE3 前 128 位；`ip_scope` 控制缓存键隔离粒度，默认 `Global`（可按账号切换 `IpFamily` / `ClientIp`）。
+3. **动态 Per-Entry TTL**：通过 `moka::policy::Expiry` 计算 `min(cdn_expires_at - now - 5m, 50m)`；**Wave 0 实测 115 直链 URL 的 `t` 查询参数即过期 Unix 秒（= 取链时刻 + 7200s，与 access_token 寿命对齐），`cdn_expires_at` 直接解析 `t`，故单条缓存寿命实际恒为 50 分钟上限**；剩余不足 5 分钟不入缓存；若 `t` 缺失或解析失败，降级采用保守固定 TTL（默认 15 分钟）；**`expire_after_read` 原样返回剩余寿命绝不续期**；错误结果绝不缓存。直链后端为 AliyunOSS，`Accept-Ranges: bytes`，Range 与中段 seek 均返回 `206`。
 4. **完整的取消安全 Singleflight**（不依赖 `moka::try_get_with` 的调用方绑定取消语义）：
    - `moka::future::Cache` 仅承担快速读缓存（`get`）与成功写缓存（`insert`），**不把上游 HTTP 逻辑放在可被首个请求 Drop 取消的 `try_get_with` 初始化 Future 中**。
    - 在缓存外层维护独立的内存 Singleflight 协调表（`CacheKey -> InFlightCell`，如 `Mutex<HashMap<CacheKey, watch/broadcast>>`）：
@@ -152,22 +153,30 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 ### 5.1 115 OpenAPI 适配器与 Token 原子轮换
 
-- **OAuth 2.0 + PKCE 设备扫码**：`code_verifier` 43–128 位、`sha256` challenge；支持分页列举（`/open/ufile/files`）与透传 UA 取直链（`/open/ufile/downurl`）。
-- **`refresh_token` 并发原子轮换**（115 单应用同账号仅限 2 个活跃 Token 且刷新即作废旧值）：
+- **主机与协议事实（Wave 0 按官方文档实测核实）**：认证走 `passportapi.115.com`，二维码状态轮询走 `qrcodeapi.115.com`，文件/取链/搜索走 `proapi.115.com/open/*`（`Authorization: Bearer <access_token>`）；响应头回显 `X-User-Id` / `X-App-Id` 便于诊断。官方文档为语雀 `115yun/open`：设备码 `shtpzfhewv5nag11`、刷新 `opnx8yezo4at2be6`、列举 `kz9ft9a7s57ep868`、取链 `um8whr91bxb5997o`、搜索 `ft2yelxzopusus38`、错误码 `rnq0cbz8tt7cu43i`。
+- **OAuth 2.0 + PKCE 设备扫码（三步流程，实测）**：
+  1. `POST /open/authDeviceCode`（form：`client_id`、`code_challenge` = urlsafe base64(sha256(code_verifier)) 无填充、`code_challenge_method=sha256`；`code_verifier` 43–128 位）→ `data.{uid, time, qrcode, sign}`，其中 **`qrcode` 是二维码内容字符串，须由 Vane 自行渲染**（不是图片地址）；
+  2. `GET qrcodeapi.115.com/get/status/?uid&time&sign` 为**长轮询**（无状态变化时挂起直至超时）：`state == 0` 二维码无效、`data.status == 1` 已扫码待确认、`== 2` 已确认、`== -1` 二维码已过期；
+  3. `POST /open/deviceCodeToToken`（form：`uid`、`code_verifier`）→ `data.{access_token, refresh_token, expires_in = 7200}`；`refresh_token` 自首次授权起**固定 1 年**有效，刷新**不延长**。
+- **列举与搜索接口事实**：`GET /open/ufile/files?cid&limit&offset` 响应 `data[]` 为缩写字段（`fid`/`pc`/`pid`/`fn`/`fc`/`fs`/`sha1`/`upt`/`ico`/`isv`/`aid`/`fta`，另有大量文档外字段），`limit`/`offset`/`fc`/`aid`/`fta` 等均为**字符串**——同步只采纳 `fc == "1" && aid == "1" && fta == "1"` 的条目；分页必须显式固定 `o` + `asc` + `custom_order`（否则按"记忆排序"，offset 翻页会漏/重）；默认 `limit = 32`。`GET /open/ufile/search?search_value=&cid=&fc=2` 响应为全名字段（`file_id`/`pick_code`/`parent_id`/`sha1`…），`search_value` 支持文件名或 **sha1**，索引在移动/改名后约 1 秒内更新（偶发空响应体，重试一次即可），`offset + limit <= 10000`。
+- **取链接口事实**：`POST /open/ufile/downurl`（form：`pick_code`，支持逗号分隔批量）→ `data[<file_id>].url.url`；URL 形如 `https://cdnfhnfile.115cdn.net/<编码文件名>?t=&u=&s=&d=&c=&f=&k=&us=&uc=&v=`，`t` 为过期 Unix 秒（取链时刻 + 7200s），`u` 为 `user_id`；**UA 严格绑定**（见 §4.2）。
+- **`refresh_token` 并发原子轮换**（官方：同一应用 id 同时最多 3 个登入、新登入踢掉较早者——未实测；刷新即作废旧 `refresh_token`，但**旧 `access_token` 在刷新后仍有效直至自然过期**，播放通道不会因轮换瞬断）：
   - `CredentialStore` Trait 定义在 `vane-core`，由 `vane-db` 实现；`vane-drivers` 保持零 DB 耦合，仅提供无状态 `/open/refreshToken` 调用。
   - 由 `vane-server` 编排以下流程（**严禁在打开的 PG 事务中发起外部 HTTP 请求**）：
     1. 获取进程内账号级 `tokio::sync::Mutex`（多进程互斥场景辅以 `PgAdvisoryLockGuard` 会话级锁，详见 [database.md](database.md) §5）；
     2. 经 `CredentialStore` 读取最新 `token_version` 执行双检防止重复刷新；
-    3. 事务外调用 `/open/refreshToken` 获取新双 Token；
-    4. 立即以短事务乐观更新 `WHERE id = $1 AND token_version = $2` 加密落库并递增 `token_version`；因旧 Token 已即刻作废，若 DB 瞬断须在内存中有限次退避重试落库并触发高优先级告警，防止新 Token 丢失。
+    3. 事务外调用 `POST passportapi.115.com/open/refreshToken`（form：`refresh_token`）获取新双 Token（`expires_in = 7200`）；**仅由 `40140125`/`40140126` 被动触发，同一 `token_version` 绝不二次刷新**——刷新接口自身有频控，官方注明"请勿频繁刷新"；
+    4. 立即以短事务乐观更新 `WHERE id = $1 AND token_version = $2` 加密落库并递增 `token_version`；因旧 `refresh_token` 已即刻作废，若 DB 瞬断须在内存中有限次退避重试落库并触发高优先级告警，防止新 Token 丢失。
 
 ### 5.2 确定性错误码状态机（Phase 1 即完整实现）
 
 > 实现 `p115/error.rs` 时，须以 115 官方开放平台最新错误码文档及实测返回为最终核对准绳。
 
-- `40140125`：持锁刷新并重放原请求 1 次。
-- `40140116` / `40140119` / `40140120`：立即标记账号 `REAUTH_REQUIRED`，停止自动重试并告警。
-- `40140117`：刷新通道强制冷却 10 分钟（写入 `account_quota_states.refresh_cooldown_until`）。
+- **错误体形态（实测）**：认证接口返回 `{"state": 0|1, "errno": <code>, "error": "<msg>"}`（`state` 为数字），文件接口返回 `{"state": false, "code": <code>, "message"|"error": ...}`（`state` 为布尔）——解析时读 `errno ?? code`，`state` 容忍数字与布尔两种类型。
+- `40140125`（access_token 无效：已过期、已解除授权或授权缓存不存在）：持锁刷新并重放原请求 1 次；`40140126`（access_token 与当前授权记录不匹配，典型为被新登入踢出）同处理。
+- `40140116` / `40140119` / `40140120` / `40140137`：refresh_token 失效 / 过期 / 防篡改失败 / 终态失效——立即标记账号 `REAUTH_REQUIRED`，停止自动重试并告警（`accounts.refresh_token_expires_at` 到期由调度器同样置 `REAUTH_REQUIRED`，到期前 30 天预先告警）；`40140122`（超出授权应用个数上限）同归类并附带专门提示。
+- `40140117`（access_token 刷新太频繁）：**不能直接等同于频控**——实测对已作废旧 `refresh_token` 的重放与数秒内的再次刷新均返回该码。处置规则：先重读 DB 中最新 `token_version`，若已被其他进程推进则直接改用新凭据重放、不冷却；版本未变才视为真实频控，写入 `account_quota_states.refresh_cooldown_until` 冷却 10 分钟。`40140121`（刷新失败）/ `40110000`（请求异常需要重试）：有界退避重试。
+- **应用级错误（非账号问题，禁止置账号 `REAUTH_REQUIRED`）**：`40140106`–`40140110`（App ID 无效 / 应用不存在 / 未过审 / 已停用 / 已过期——`40140110` 在第一步即可判定）与 `40140118`（开发者证件已过期——**扫码确认后第三步才暴露**）均归为 `APP_MISCONFIGURED`，高优先级告警提示检查 Vane 自身的 115 应用配置与续期。
 - HTTP `429` 或频控提示：
   - **Phase 1**：立即暂停当前同步任务、持久化 BFS 断点并将本次 `sync_runs` 置为 `PAUSED_COOLDOWN`，写入账号级 `sync_cooldown_until`（默认 30 分钟）；播放通道返回 `503` 且联动写入 `sync_cooldown_until` 暂停同账号后台同步；
   - **`[Phase 2]`**：升级为独立 `SyncBreaker`（30–60 分钟）与 `PlaybackBreaker` 双域熔断，播放触发 429 仍联动触发 `SyncBreaker`。
@@ -175,7 +184,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 ### 5.3 限流与熔断演进（Phase 1 最小实现 vs Phase 2 增强实现）
 
-- **Phase 1（最小实现）**：每账号配置**两个独立 `governor` GCRA QPS 限流桶**——`list_qps`（初始保守默认 `1.0`，扫库列举）与 `downurl_qps`（初始保守默认 `2.0`，播放/探测取链；具体数值列为 Phase 1 实测调优项，支持在 `accounts.quota_config` 覆盖），防止扫库饿死播放或 `ffprobe` 突发打爆配额；配合 §5.2 错误码状态机与 `sync_cooldown_until` 冷却窗口。
+- **Phase 1（最小实现）**：每账号配置**两个独立 `governor` GCRA QPS 限流桶**——`list_qps`（初始保守默认 `1.0`，扫库列举）与 `downurl_qps`（初始保守默认 `2.0`，播放/探测取链；官方文档未给出任何数值限流，Wave 0 为避免触发频控**未做**阈值探测，数值列为长期运行观测项，支持在 `accounts.quota_config` 覆盖），防止扫库饿死播放或 `ffprobe` 突发打爆配额；配合 §5.2 错误码状态机与 `sync_cooldown_until` 冷却窗口。
 - **Phase 2（三通道配额与双域 AIMD 熔断 `[Phase 2]`）**：
   - **三通道配额（每账号独立 QPS GCRA + QPM/QPH 环形窗）**：
     - `P0 播放通道`：硬性预留 **≥ 35%** QPM/QPH 与专属 QPS，最长排队 3 秒超时快返 `503`；P0 活跃即刻压制 P2。
@@ -212,7 +221,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 ### 6.3 分类落盘与 `.strm` 命名规则
 
 - **视频白名单**：写 `.strm`（过滤 < 10 MB 样本；字节完全一致跳过覆写以保护 `mtime`）。
-  - **同名多版本 `.strm` 命名与粘性原则**：同目录下清洗后主文件名（stem）未被占用时，去源扩展名生成 `{stem}.strm`（兼容 Emby/JF 同名 `.nfo`/字幕配对）；**已落盘且处于 `ACTIVE` 的 `.strm` 路径具有粘性，绝不因同目录后续新增同名文件而改名**（防止 Emby 条目身份与观看进度丢失）；仅后续新到达的碰撞视频文件按确定性规则保留源扩展名生成 `{stem}.{ext}.strm`（若清洗/截断后仍碰撞，追加 `file_id` 6 位确定性 BLAKE3 哈希 `{stem}.{ext}.{hash6}.strm`）。Emby 对 `{stem}.strm` 与 `{stem}.{ext}.strm` 是合并为多版本还是识别为独立条目，列为 Phase 1 实测核实项。
+  - **同名多版本 `.strm` 命名与粘性原则**：同目录下清洗后主文件名（stem）未被占用时，去源扩展名生成 `{stem}.strm`（兼容 Emby/JF 同名 `.nfo`/字幕配对）；**已落盘且处于 `ACTIVE` 的 `.strm` 路径具有粘性，绝不因同目录后续新增同名文件而改名**（防止 Emby 条目身份与观看进度丢失）；仅后续新到达的碰撞视频文件按确定性规则生成 `{stem} - {ext}.strm`（Wave 0 实测 Emby 4.9.5 对 `.strm` **永不**合并为多版本——连官方 `- 1080p`/`- 2160p` 命名亦各为独立条目、`PresentationUniqueKey` 互不相同；`{stem}.{ext}.strm` 会被解析成脏标题 "VaneSpike.mkv"，故改用 ` - {ext}` 形式让标题保持干净），若清洗/截断后仍碰撞，追加 `file_id` 6 位确定性 BLAKE3 哈希 `{stem} - {ext}.{hash6}.strm`。
 - **元数据**：字幕/NFO（≤ 50 MB）与图片（≤ 30 MB）按 `(size, sha1, mtime)` 增量下载到本地同目录，并作为**独立记录**入库 `media_files`（按 `file_category` 区分）。
 - **其他**：杂项临时文件忽略。
 
@@ -242,7 +251,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 ### 6.6 刷库通知
 
-落盘去抖 30–60 秒后仅使用 `media_servers` 管理员 API Key 通知 `task_media_servers` 关联的媒体服务器（Phase 1 支持 Emby 4.8.x 降级按库刷新及 Jellyfin 10.9+/10.10+ 标准刷新；`[Phase 2]` 完善 Jellyfin 10.10+/后续新版细节适配）。
+落盘去抖 30–60 秒后仅使用 `media_servers` 管理员 API Key 通知 `task_media_servers` 关联的媒体服务器（Phase 1 支持 Emby 4.8.x / 4.9.x 按库刷新及 Jellyfin 10.9+/10.10+ 标准刷新；`[Phase 2]` 完善 Jellyfin 10.10+/后续新版细节适配）。
 
 ---
 
@@ -252,11 +261,11 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 | 配置层 | 载体 | 管辖内容 | 变更生效方式 |
 | --- | --- | --- | --- |
-| **启动引导与静态策略层** | TOML 配置文件 + `VANE_*` 环境变量 + CLI 参数 | 监听地址/端口、DB 连接串、`VANE_MASTER_KEY`、数据目录、`trusted_proxy_hops`、日志级别、扩展名白名单、UA 规则、`internal_base` 别名 | 引导项重启生效；静态策略项支持 `SIGHUP` 热重载至 `ArcSwap` |
+| **启动引导与静态策略层** | TOML 配置文件 + `VANE_*` 环境变量 + CLI 参数 | 监听地址/端口、DB 连接串、`VANE_MASTER_KEY`、Vane 自身 115 开放平台应用的 `VANE_P115_APP_ID`（须在 open.115.com 注册并过审，应用的「访问权限」有期限需续期）、数据目录、`trusted_proxy_hops`、日志级别、扩展名白名单、UA 规则、`internal_base` 别名 | 引导项重启生效；静态策略项支持 `SIGHUP` 热重载至 `ArcSwap` |
 | **业务实体层（唯一事实源）** | PostgreSQL 18 | `accounts`（含 `quota_config`）、`media_servers`（路由/上游/路径映射）、`sync_tasks`（删除预算、宽限扫描、字节截断、`fsync_files`、Cron）、`task_media_servers` | 仅经 Admin API / DB 修改，**绝不写回本地配置文件** |
 | **运行时只读快照** | 进程内 `ArcSwap` | `media_servers` Host/Port 路由表、`media_server_id -> HashSet<task_id>` 作用域集合、静态策略快照 | Admin API 写库提交后或 `SIGHUP` 后立即无锁切换 |
 
-- **配置文件格式与加载优先级**：采用 **TOML**（默认路径按 `--config <path>` → `VANE_CONFIG` → `./config.toml` → `/etc/vane/config.toml` 顺序探测；所有必填引导项均由环境变量提供时允许无文件启动）。覆盖优先级为：**CLI 参数 > `VANE_*` 环境变量 > TOML 配置文件 > 内置默认值**（核心环境变量包括 `VANE_DATABASE_URL`、`VANE_MASTER_KEY`、`VANE_ADMIN_TOKEN`、`VANE_DATA_DIR`、`VANE_LOG_LEVEL`）。
+- **配置文件格式与加载优先级**：采用 **TOML**（默认路径按 `--config <path>` → `VANE_CONFIG` → `./config.toml` → `/etc/vane/config.toml` 顺序探测；所有必填引导项均由环境变量提供时允许无文件启动）。覆盖优先级为：**CLI 参数 > `VANE_*` 环境变量 > TOML 配置文件 > 内置默认值**（核心环境变量包括 `VANE_DATABASE_URL`、`VANE_MASTER_KEY`、`VANE_ADMIN_TOKEN`、`VANE_DATA_DIR`、`VANE_LOG_LEVEL`、`VANE_P115_APP_ID`）。
 
 ### 7.2 凭据加密、密文信封与控制面鉴权
 
@@ -273,7 +282,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane auth p115`）完成全部首次引导与运维闭环：
 
 - `GET /healthz`：存活与数据库连通性检查（唯一允许免鉴权的探针端点）
-- `POST /api/v1/accounts/p115/device-code` & `POST /api/v1/accounts/p115/poll`：发起与轮询 115 OAuth 2.0 + PKCE 设备扫码授权
+- `POST /api/v1/accounts/p115/device-code` & `POST /api/v1/accounts/p115/poll`：发起与轮询 115 OAuth 2.0 + PKCE 设备扫码授权。**契约（Wave 0 实测）**：`device-code` 返回 `{session_id, qrcode_content, expires_at}`，`qrcode_content` 为 115 返回的二维码**内容字符串**（由 CLI 终端渲染或前端生成图片，Vane 不依赖任何第三方二维码服务）；115 的状态接口是**长轮询**，Vane 以后台任务代为轮询并维护会话状态机（`pending` → `scanned`（status 1，等待手机确认）→ `confirmed`（status 2）→ 自动换取令牌；`status -1` / `state 0` → `expired`），`poll` 只返回 Vane 侧会话状态、**绝不同步透传长轮询**。
   - **账号创建时机**：`device-code` 阶段仅在进程内存短 TTL 缓存（如 10 分钟）暂存 `{session_id, device_code, code_verifier, account_name, target_account_id}`（服务重启重新扫码即可，不在 DB 留半成品脏行）；**仅当 `poll` 换回有效 Token 并加密成功后**，才新建 `accounts` 行（或凭 `target_account_id` 原地更新 `REAUTH_REQUIRED` 账号凭据）。
 - `GET/POST/PATCH/DELETE /api/v1/accounts`：账号管理与限流/IP 作用域配置
 - `GET/POST/PATCH/DELETE /api/v1/media-servers`：多 Emby/JF 实例与 Host/Port 路由管理
@@ -293,7 +302,7 @@ Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane a
 | 网盘驱动 | `p115` OAuth2+PKCE、列举、UA 取链、原子刷新、确定性错误码 | 驱动健康度指标与告警增强 | 123 / 阿里云盘 / OpenList 兜底驱动 |
 | 限流与熔断 | 每账号 `list_qps` + `downurl_qps` 双 QPS 桶 + `429` 冷却暂停与断点保留 | 三通道配额（`P0`/`P1`/`P2` + 转码 `Lavf` 提权）+ 双域 AIMD 熔断 | 分布式配额协调 |
 | 同步引擎 | 有界 BFS 全量扫描 + 断点续扫、四重删除门控、非覆盖移动、原子落盘 | 平铺倒序增量同步 + Webhook 定点入库 | 夜间低速 MediaInfo 预热 |
-| 媒体服务器 | 多 Emby 4.8.x（基线）+ Jellyfin 10.9+/10.10+ 标准端点 302 反代与双层鉴权 | Jellyfin 10.10+/后续新版方言细化与按库刷新完善 | `vane proxy` 独立 Sidecar 子命令 |
+| 媒体服务器 | 多 Emby 4.8.x / 4.9.x（实测 4.9.5）+ Jellyfin 10.9+/10.10+ 标准端点 302 反代与双层鉴权 | Jellyfin 10.10+/后续新版方言细化与按库刷新完善 | `vane proxy` 独立 Sidecar 子命令 |
 | 可观测与运维 | `tracing` 结构化日志 + `/healthz` + `:19799` Admin API 引导闭环 | Prometheus `/metrics` + 轻量管理 Web UI（SPA 嵌入） | 多节点可观测聚合 |
 
 ### 8.2 Phase 1 验收清单（Acceptance Checklist）
@@ -312,8 +321,8 @@ Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane a
 
 涉及以下子系统或契约的改动，均须补充对应的单元测试或 `#[ignore]` PostgreSQL 18 集成测试：
 
-- **`p115` 协议与 Token 轮换**：使用 `wiremock` 离线确定性测试并发刷新、`token_version` 双检与乐观锁、确定性错误码状态机（`40140125`/`40140116`/`40140117`/`429`）及 DB 提交瞬断重试。
-- **播放鉴权、缓存 Key 与跨账号防歧义**：双层鉴权拒绝无令牌/失效令牌/越权访问、`PlaybackInfo` 缓存 Key 含 `media_server_id`、`/p/` 路径切割与正则校验、跨账号 `play_key` 碰撞 fail-closed 拒绝。
+- **`p115` 协议与 Token 轮换**：使用 `wiremock` 离线确定性测试三步设备码流程（含长轮询状态 1/2/-1/0 与 `qrcode` 内容渲染、`40140118` 第三步才暴露）、并发刷新、`token_version` 双检与乐观锁、`40140117` 「先重读 DB 再冷却」规则、应用级错误码不置 `REAUTH_REQUIRED`、确定性错误码状态机（`40140125`/`40140126`/`40140116`/`40140137`/`429`）及 DB 提交瞬断重试；列举响应的字符串数值与 `fc/aid/fta` 过滤、固定排序分页；`t` 参数解析与 UA 不匹配 403 不缓存。
+- **播放鉴权、缓存 Key 与跨账号防歧义**：以 mock Emby 验证层 2 唯一鉴权端点 `GET /Items?Ids={id}` 的 `TotalRecordCount` 0/1 判定（无权拒绝、有权放行且同次调用取回 `Path`/`MediaSources`）、**严禁**使用 `/Users/{uid}/Items/{id}`、`PlaybackInfo`、stream/m3u8 作为鉴权依据、无令牌/失效令牌拒绝、`PlaybackInfo` 映射缓存 Key 含 `media_server_id`、`/p/` 路径切割与正则校验、跨账号 `play_key` 碰撞 fail-closed 拒绝。
 - **取消安全 Singleflight**：首请求中途 Drop 取消不触发重复上游调用且成功写入 `moka`；临界区二次 `moka.get` 检查消除“初检 miss 挂起 → 前序写缓存清表 → 重复取链”交错竞态。
 - **同步恢复与文件安全**：断点事务提交前/后分别崩溃恢复、同一 `run_seq` 下 `missing_scans` 幂等不重复累加、四重删除门控与非覆盖移动（`NOREPLACE` / `persist_noclobber`）、`WRITING`/`MOVING` 写前意向恢复与清库重扫强指纹安全纳管（含异内容 NFO/无 `sha1` 元数据拒绝纳管）、路径清洗/Windows 保留名/截断/同名多版本粘性碰撞、符号链接 `dirfd` + `O_NOFOLLOW` 越界防护。
 - **数据库与锁安全**：`PgAdvisoryLockGuard` 取消/Panic/解锁失败时关闭底层连接（不脏归还连接池）、迁移脚本与部分索引受控 SQL 字面量（如 `'ACTIVE'`）与 `vane-core` 枚举一致性校验、已有记录任务禁止 `PATCH` 变更归属字段。

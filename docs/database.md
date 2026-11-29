@@ -32,6 +32,7 @@
 | `status` | `VARCHAR(32)` | `NOT NULL`，`ACTIVE` / `REAUTH_REQUIRED` / `DISABLED` |
 | `credentials_enc` | `BYTEA` | `NOT NULL`，带 `[version][kdf_mode]` 头的 XChaCha20-Poly1305 密文信封（AAD 绑定 `accounts.id`）；账号行仅在 OAuth `poll` 成功后创建 |
 | `token_version` | `BIGINT` | `NOT NULL DEFAULT 1`，Refresh Token 乐观锁版本号 |
+| `refresh_token_expires_at` | `TIMESTAMPTZ` | `NOT NULL`，`refresh_token` 绝对到期时间（115 官方：自首次授权起固定 1 年，刷新**不延长**；Wave 0 实测确认）。调度器在到期前 30 天告警，到期后账号置 `REAUTH_REQUIRED` |
 | `ip_scope` | `VARCHAR(32)` | `NOT NULL DEFAULT 'GLOBAL'`，`GLOBAL` / `IP_FAMILY` / `CLIENT_IP` |
 | `quota_config` | `JSONB` | `NOT NULL DEFAULT '{}'::jsonb`，Phase 1 存 `list_qps`/`downurl_qps` 与冷却时长；`[Phase 2]` 扩展三通道配额参数 |
 
@@ -279,7 +280,7 @@
    - `media_files.local_rel_path == pending_deletes.local_rel_path`（非空且一致），且同任务下无其他持盘记录占用该路径；
    - 目标路径经 `dirfd` + `O_NOFOLLOW` 校验严格位于 `local_root` 内。
 3. **事务外远端缺失复核（防止冻结后文件已在网盘恢复）**：
-   - 在打开的 PG 事务外，默认对通过 DB 重校验的条目按 `list_qps` 限流复核远端状态（调用 115 单文件信息接口或要求最近一次完整零报错扫描距今在可配新鲜窗口内；接口能力于 Phase 1 联调核实），确认该 `file_id` 仍不存在或已移出任务 `remote_root_id`（若发现已在任务内重现，立即中止删除并置 `AUTO_CANCELLED_REAPPEARED`）；仅在管理员显式携带 `skip_remote_recheck = true` 时才跳过远端复核。
+   - 在打开的 PG 事务外，默认对通过 DB 重校验的条目按 `list_qps` 限流复核远端状态。115 开放平台**没有**单文件信息接口（Wave 0 核实），复核统一使用 `GET proapi.115.com/open/ufile/search?search_value=<sha1>&cid=<remote_root_id>&fc=2` 后按 `file_id` 过滤（`search_value` 支持 sha1；实测索引在移动/改名后约 1 秒内更新，偶发空响应体须重试一次；`sha1` 为空的记录退回列举其 `parent_id` 目录查找 `fid`），确认该 `file_id` 仍不存在或已移出任务 `remote_root_id`（若发现已在任务内重现，**仅该条**立即中止删除并置 `AUTO_CANCELLED_REAPPEARED`，其余条目继续）；仅在管理员显式携带 `skip_remote_recheck = true` 时才跳过远端复核。
 4. 通过全部校验后，经 `dirfd` 执行本地 `unlinkat`（`ENOENT` 视作已删除）与受限空目录清理，短事务更新 `media_files.status = 'DELETED'`、`row_version += 1` 与 `pending_deletes.resolution = 'APPROVED_EXECUTED'`；未通过重校验的条目严禁删盘，标记为 `SKIPPED_STALE` 并记录审计日志。
 
 ### 4.5 写前意向（Write-Ahead Intent）、安全纳管与崩溃恢复协议
@@ -306,7 +307,7 @@
 
 ### 5.1 Token 轮换乐观锁（`accounts.token_version`）
 
-**严禁在打开的 PG 事务内调用外部 HTTP `/open/refreshToken`**。编排层在事务外完成刷新后，通过短事务提交：
+**严禁在打开的 PG 事务内调用外部 HTTP `/open/refreshToken`**。Wave 0 实测：刷新返回**全新**的双 Token（`expires_in = 7200`），旧 `refresh_token` 立即作废但其重放与数秒内的再次刷新均返回 `40140117`（故该码须先重读 `token_version` 再决定是否冷却，见 architecture.md §5.2）；**旧 `access_token` 在刷新后仍有效直至自然过期**，因此无需为播放通道做令牌切换同步。编排层在事务外完成刷新后，通过短事务提交：
 
 ```sql
 UPDATE accounts
