@@ -204,7 +204,9 @@ pub async fn advance_missing(
 
 /// Refresh every file of `task_id` seen in this run: `last_seen_run_seq`,
 /// `last_seen_at`, `missing_scans = 0`, `delete_protected = FALSE`. One
-/// statement regardless of batch size. Returns rows updated.
+/// statement regardless of batch size. `row_version` is bumped because the
+/// reset invalidates any approval snapshot taken before the file reappeared.
+/// Returns rows updated.
 pub async fn touch_seen(
     pool: &PgPool,
     task_id: TaskId,
@@ -217,7 +219,8 @@ pub async fn touch_seen(
     }
     let n = sqlx::query(
         "UPDATE media_files
-         SET last_seen_run_seq = $2, last_seen_at = $3, missing_scans = 0, delete_protected = FALSE, updated_at = NOW()
+         SET last_seen_run_seq = $2, last_seen_at = $3, missing_scans = 0, delete_protected = FALSE,
+             row_version = row_version + 1, updated_at = NOW()
          WHERE task_id = $1 AND file_id = ANY($4::varchar[])",
     )
     .bind(task_id.as_uuid())

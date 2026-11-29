@@ -197,24 +197,44 @@ pub async fn quota_state(pool: &PgPool, id: AccountId) -> Result<Option<AccountQ
         .map_err(Into::into)
 }
 
-/// Overwrite both cooldown timestamps (`None` clears the column).
-pub async fn set_cooldowns(
+/// Set or clear the sync-channel cooldown (`None` clears the column). Only this
+/// column is written: a `429` on the sync channel must never wipe the refresh
+/// channel's cooldown, and vice versa.
+pub async fn set_sync_cooldown(
     pool: &PgPool,
     id: AccountId,
-    sync_until: Option<OffsetDateTime>,
-    refresh_until: Option<OffsetDateTime>,
+    until: Option<OffsetDateTime>,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO account_quota_states (account_id, sync_cooldown_until, refresh_cooldown_until)
-         VALUES ($1, $2, $3)
+        "INSERT INTO account_quota_states (account_id, sync_cooldown_until)
+         VALUES ($1, $2)
          ON CONFLICT (account_id) DO UPDATE SET
-           sync_cooldown_until    = EXCLUDED.sync_cooldown_until,
+           sync_cooldown_until = EXCLUDED.sync_cooldown_until,
+           updated_at = NOW()",
+    )
+    .bind(id.as_uuid())
+    .bind(until)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Set or clear the refresh-channel cooldown (`40140117`); see
+/// [`set_sync_cooldown`].
+pub async fn set_refresh_cooldown(
+    pool: &PgPool,
+    id: AccountId,
+    until: Option<OffsetDateTime>,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO account_quota_states (account_id, refresh_cooldown_until)
+         VALUES ($1, $2)
+         ON CONFLICT (account_id) DO UPDATE SET
            refresh_cooldown_until = EXCLUDED.refresh_cooldown_until,
            updated_at = NOW()",
     )
     .bind(id.as_uuid())
-    .bind(sync_until)
-    .bind(refresh_until)
+    .bind(until)
     .execute(pool)
     .await?;
     Ok(())

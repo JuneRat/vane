@@ -7,11 +7,26 @@ use crate::error::{DbError, Result};
 /// Embedded migrations (`crates/vane-db/migrations`).
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
 
+/// Every pooled connection runs with an explicit UTC session so `NOW()` and
+/// `TIMESTAMPTZ` literals are unambiguous on any host time zone.
+fn session_bootstrap(
+    conn: &mut sqlx::PgConnection,
+    _: sqlx::pool::PoolConnectionMetadata,
+) -> std::pin::Pin<
+    Box<dyn std::future::Future<Output = std::result::Result<(), sqlx::Error>> + Send + '_>,
+> {
+    Box::pin(async move {
+        sqlx::query("SET TIME ZONE 'UTC'").execute(conn).await?;
+        Ok(())
+    })
+}
+
 /// Open a pool with conservative NAS-friendly limits. Call [`migrate`] before use.
 pub async fn connect(database_url: &str) -> Result<PgPool> {
     let pool = PgPoolOptions::new()
         .max_connections(10)
         .acquire_timeout(std::time::Duration::from_secs(10))
+        .after_connect(session_bootstrap)
         .connect(database_url)
         .await?;
     Ok(pool)
@@ -19,12 +34,10 @@ pub async fn connect(database_url: &str) -> Result<PgPool> {
 
 /// Apply all pending migrations. Each migration runs in its own transaction
 /// (PostgreSQL supports transactional DDL), so a failed migration leaves no
-/// partial schema behind.
+/// partial schema behind. `uuidv7()` availability is asserted by
+/// [`assert_server_capabilities`].
 pub async fn migrate(pool: &PgPool) -> Result<()> {
     MIGRATOR.run(pool).await?;
-    // Advisory locks and `uuidv7()` are session-stable, but keep the session
-    // timezone explicit so `TIMESTAMPTZ` round-trips are never ambiguous.
-    sqlx::query("SET TIME ZONE 'UTC'").execute(pool).await?;
     Ok(())
 }
 

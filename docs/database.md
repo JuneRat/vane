@@ -46,6 +46,8 @@
 | `playback_cooldown_until` | `TIMESTAMPTZ` | `[Phase 2 迁移新增]` 可空，`PlaybackBreaker` 冷却截止时间 |
 | `window_snapshot` | `JSONB` | `[Phase 2 迁移新增]` `NOT NULL DEFAULT '{}'::jsonb`，QPM/QPH 与日流量快照 |
 
+- 两列冷却时间**按通道独立写入**（`accounts::set_sync_cooldown` / `set_refresh_cooldown`，均为单列 UPSERT）：同步通道遇 `429` 写 `sync_cooldown_until` 时绝不能覆盖 `40140117` 写下的 `refresh_cooldown_until`，反之亦然。
+
 ### 2.3 `media_servers`（多 Emby / Jellyfin 实例）
 
 | 列名 | 类型 | 约束与说明 |
@@ -121,7 +123,7 @@
 | `sha1` | `VARCHAR(64)` | 可空，小写十六进制 |
 | `remote_mtime` | `TIMESTAMPTZ` | 可空 |
 | `status` | `VARCHAR(32)` | `NOT NULL`，`WRITING` / `ACTIVE` / `MOVING` / `DELETE_FROZEN` / `DELETED` / `CONFLICT_CREATE` / `CONFLICT_MOVE` |
-| `row_version` | `BIGINT` | `NOT NULL DEFAULT 1`，每次状态或路径变更递增，用于审批精确版本校验 |
+| `row_version` | `BIGINT` | `NOT NULL DEFAULT 1`，每次状态或路径变更递增，用于审批精确版本校验；`touch_seen`（重现/刷新 seen 时重置 `missing_scans` 与 `delete_protected`）与 `advance_missing` 同样递增，确保冻结前的任何快照在文件重现后立即失效 |
 | `missing_scans` | `INTEGER` | `NOT NULL DEFAULT 0`，连续零报错扫描未见次数 |
 | `delete_protected` | `BOOLEAN` | `NOT NULL DEFAULT FALSE`，管理员驳回删除后置 `TRUE` 免重复冻结骚扰；文件远端重现时自动复位 `FALSE` |
 | `last_seen_run_seq` | `BIGINT` | `NOT NULL DEFAULT 0`，最近一次在远端确认存在的任务单调 `run_seq` |
@@ -172,6 +174,7 @@
 | `resolved_at` | `TIMESTAMPTZ` | 可空 |
 
 - 部分唯一索引：`CREATE UNIQUE INDEX uq_pending_deletes_active_file ON pending_deletes (media_file_id) WHERE resolution = 'PENDING';`（同一文件不重复入待审队列）。
+- `sync_run_id` 的 `RESTRICT` 只阻止**直接删除 `sync_runs` 行**（审计历史不可被单独抹掉）；删除 `sync_tasks` 时，同一语句内 `sync_tasks → pending_deletes` 与 `sync_tasks → sync_runs` 两条级联一并执行，PostgreSQL 在顶层语句结束才校验 `RESTRICT`，此时引用行已被删除——因此 `sync_tasks::delete` 连同未审批（`PENDING`）的删除提案一起级联清理（PG 18 实测，`task_delete_cascades_pending_deletes_still_referencing_runs`）。
 
 ### 2.10 `sync_run_items`（页级原子 BFS 断点暂存表）
 
@@ -323,7 +326,7 @@ PostgreSQL 会话级锁绑定在具体数据库会话上，而 `sqlx::pool::Pool
 
 1. **禁止直接在 `&PgPool` 上执行会话级加锁**：所有加锁统一通过 `PgAdvisoryLockGuard` 从连接池取出并独占持有一条**固定 `PoolConnection<Postgres>`**。
 2. **64 位确定性锁键命名空间（推荐实现）**：使用单参数 `pg_try_advisory_lock(key::bigint)` / `pg_advisory_lock(key::bigint)`，锁键采用「高 8 位域标签（`0x01` = `sync_task`、`0x02` = `account_token_refresh`）+ 低 56 位实体 UUID 的 BLAKE3 确定性截断」，避免 32 位哈希碰撞与跨业务域串锁；任务级锁由同步运行、删除审批及 `sync_tasks` 管理变更共享。
-3. **显式确认解锁**：正常退出必须调用 `guard.unlock().await`，在同一条固定连接上执行 `pg_advisory_unlock(...)`；**仅当确认返回 `true` 后，才允许将该连接归还连接池**。
+3. **显式确认解锁**：正常退出必须调用 `guard.unlock().await`，在同一条固定连接上执行 `pg_advisory_unlock(...)`；**仅当确认返回 `true` 后，才允许将该连接归还连接池**；服务端返回 `false`（会话已不持有该锁，守卫无法解释此状态）与 RPC 出错同样走下条的 `detach` 路径，绝不回收会话。
 4. **取消 / 超时 / Panic / 停机兜底**：
    - 若 `PgAdvisoryLockGuard` 在未确认解锁的状态下被 `Drop`（例如请求/任务被 `select!` 取消、Panic、解锁 RPC 超时或出错），**严禁将该连接归还连接池**——必须立即调用 `conn.detach()` 并关闭底层连接（交由后台短超时 close 或直接丢弃底层 socket），迫使 PostgreSQL 服务端立即销毁会话并释放锁。
    - 优雅停机收到终止信号后，先取消任务并等待有界宽限期（如 5 秒）执行显式 `unlock().await`；超时未释放的守卫强制关闭底层连接退出。

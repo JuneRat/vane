@@ -127,8 +127,12 @@ pub async fn has_records(pool: &PgPool, id: TaskId) -> Result<bool> {
     Ok(pending > 0)
 }
 
-/// Delete a task. `media_files`, `sync_runs`, `cloud_dirs` and bindings cascade;
-/// local files on disk are **not** touched by the database — the caller decides.
+/// Delete a task. `media_files`, `cloud_dirs`, `sync_runs`, `pending_deletes`
+/// and bindings cascade in the same statement — including `pending_deletes`
+/// that still reference a run (`ON DELETE RESTRICT` is evaluated at statement
+/// end, after the task's own cascade has removed them). Local files on disk are
+/// **not** touched by the database; the caller decides. Unresolved (`PENDING`)
+/// delete proposals are discarded with the task.
 pub async fn delete(pool: &PgPool, id: TaskId) -> Result<bool> {
     let n = sqlx::query("DELETE FROM sync_tasks WHERE id = $1")
         .bind(id.as_uuid())

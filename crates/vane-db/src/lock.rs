@@ -136,7 +136,12 @@ impl PgAdvisoryLockGuard {
             .bind(self.key)
             .fetch_one(&mut **conn)
             .await?;
-        self.armed = false;
+        if released {
+            // `false` means the session no longer owns the lock, which this
+            // guard cannot have caused: treat the session as suspect and let
+            // `Drop` close it instead of recycling it.
+            self.armed = false;
+        }
         Ok(released)
     }
 }

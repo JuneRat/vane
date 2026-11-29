@@ -32,8 +32,13 @@ use vane_db::{
 mod support {
     use super::*;
 
+    /// The test database URL, when configured.
+    pub(crate) fn database_url() -> Option<String> {
+        std::env::var("VANE_TEST_DATABASE_URL").ok()
+    }
+
     pub(crate) async fn pool() -> Option<PgPool> {
-        let Ok(url) = std::env::var("VANE_TEST_DATABASE_URL") else {
+        let Some(url) = database_url() else {
             eprintln!("VANE_TEST_DATABASE_URL not set — skipping PostgreSQL integration test");
             return None;
         };
@@ -320,6 +325,155 @@ async fn lock_guard_confirmed_unlock_busy_and_drop_release() {
 
 #[tokio::test]
 #[ignore]
+async fn unlock_without_confirmation_detaches_the_connection() {
+    // A dedicated pool so connection accounting is observable.
+    let Some(url) = database_url() else { return };
+    let pool = connect(&url).await.unwrap();
+    let task = TaskId::generate();
+    let key = task.as_uuid();
+
+    let guard = PgAdvisoryLockGuard::try_acquire(&pool, LockDomain::SyncTask, key)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(guard.unlock().await.unwrap(), "confirmed unlock");
+
+    let mut guard = PgAdvisoryLockGuard::try_acquire(&pool, LockDomain::SyncTask, key)
+        .await
+        .unwrap()
+        .unwrap();
+    let before = pool.size();
+    // Release every session lock behind the guard's back: the server now
+    // answers `false` to the guard's own unlock.
+    sqlx::query("SELECT pg_advisory_unlock_all()")
+        .execute(guard.connection())
+        .await
+        .unwrap();
+    assert!(
+        !guard.unlock().await.unwrap(),
+        "the server must report that it did not hold the lock"
+    );
+    assert_eq!(
+        pool.size(),
+        before - 1,
+        "an unconfirmed unlock closes the session instead of recycling it"
+    );
+    // The lock is free again and a fresh guard can take it.
+    assert!(
+        PgAdvisoryLockGuard::try_acquire(&pool, LockDomain::SyncTask, key)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn cooldowns_are_written_per_channel() {
+    let Some(pool) = pool().await else { return };
+    let key = key();
+    let a = account(&pool, &key).await;
+    let sync_until = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    let refresh_until = OffsetDateTime::from_unix_timestamp(1_800_003_600).unwrap();
+
+    accounts::set_sync_cooldown(&pool, a.id(), Some(sync_until))
+        .await
+        .unwrap();
+    accounts::set_refresh_cooldown(&pool, a.id(), Some(refresh_until))
+        .await
+        .unwrap();
+    let q = accounts::quota_state(&pool, a.id()).await.unwrap().unwrap();
+    assert_eq!(
+        (q.sync_cooldown_until, q.refresh_cooldown_until),
+        (Some(sync_until), Some(refresh_until)),
+        "writing one channel must not wipe the other"
+    );
+    accounts::set_sync_cooldown(&pool, a.id(), None)
+        .await
+        .unwrap();
+    let q = accounts::quota_state(&pool, a.id()).await.unwrap().unwrap();
+    assert_eq!(
+        (q.sync_cooldown_until, q.refresh_cooldown_until),
+        (None, Some(refresh_until)),
+        "clearing one channel leaves the other in place"
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn task_delete_cascades_pending_deletes_still_referencing_runs() {
+    let Some(pool) = pool().await else { return };
+    let key = key();
+    let a = account(&pool, &key).await;
+    let t = task_for(&a, &format!("/mnt/{}", tag()));
+    sync_tasks::insert(&pool, &t).await.unwrap();
+    let run = sync_runs::start(&pool, t.id(), SyncRunMode::Full, 0, 0)
+        .await
+        .unwrap();
+    let f = writing_file(
+        &t,
+        &a,
+        "6666666666666666666",
+        Some("key666666666666666"),
+        "Movies/q.strm",
+    );
+    media_files::insert(&pool, &f).await.unwrap();
+    media_files::transition(
+        &pool,
+        f.id(),
+        1,
+        &media_files::Transition {
+            status: FileStatus::Active,
+            local_rel_path: Some("Movies/q.strm".into()),
+            pending_target_path: None,
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let stored = media_files::get(&pool, f.id()).await.unwrap().unwrap();
+    assert_eq!(
+        pending_deletes::freeze_many(
+            &pool,
+            t.id(),
+            &[pending_deletes::FreezeRequest {
+                sync_run_id: run.id.as_uuid(),
+                sync_run_seq: run.run_seq,
+                media_file_id: f.id().as_uuid(),
+                expected_row_version: stored.row_version(),
+                file_id: "6666666666666666666".into(),
+                file_category: FileCategory::Video,
+                local_root_snapshot: t.local_root().as_str().to_owned(),
+                local_rel_path: "Movies/q.strm".into(),
+            }],
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    assert_eq!(
+        pending_deletes::list_pending(&pool, t.id())
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // `pending_deletes.sync_run_id` is ON DELETE RESTRICT, but the task-level
+    // cascade removes the proposals in the same statement, so deletion succeeds.
+    assert!(sync_tasks::delete(&pool, t.id()).await.unwrap());
+    assert!(
+        pending_deletes::list_pending(&pool, t.id())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(sync_runs::get(&pool, run.id).await.unwrap().is_none());
+    assert!(media_files::get(&pool, f.id()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+#[ignore]
 async fn resolve_candidates_fail_closed_across_accounts() {
     let Some(pool) = pool().await else { return };
     let key = key();
@@ -400,15 +554,23 @@ async fn resolve_candidates_fail_closed_across_accounts() {
     .unwrap();
     assert_eq!(fail_closed_select(hits), ResolveOutcome::NotFound);
 
-    // The partial covering index is usable by the hot-path query.
+    // The partial covering index is usable by the hot-path query. Two rows are
+    // far too few for the planner to prefer it, so sequential scans are disabled
+    // inside this transaction only (the planner structure is what is asserted).
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL enable_seqscan = off")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     let plan: (serde_json::Value,) = sqlx::query_as("EXPLAIN (FORMAT JSON) SELECT id, account_id, task_id, file_category, size_bytes FROM media_files WHERE driver_kind = $1 AND play_key = $2 AND status = 'ACTIVE' AND task_id = ANY($3::uuid[]) LIMIT 16")
         .bind(DriverKind::Open115.as_str()).bind(pk.as_str()).bind(vec![t1.id().as_uuid()])
-        .fetch_one(&pool).await.unwrap();
+        .fetch_one(&mut *tx).await.unwrap();
     assert!(
         plan.0.to_string().contains("idx_media_resolve_active"),
         "hot path must use the partial covering index: {}",
         plan.0
     );
+    tx.rollback().await.unwrap();
 }
 
 #[tokio::test]
@@ -545,6 +707,11 @@ async fn media_file_transitions_missing_idempotence_and_path_uniqueness() {
     .unwrap();
     let seen = media_files::get(&pool, f.id()).await.unwrap().unwrap();
     assert_eq!((seen.missing_scans(), seen.last_seen_run_seq()), (0, 12));
+    assert_eq!(
+        seen.row_version(),
+        r2 + 1,
+        "touch_seen bumps row_version so pre-reappearance approval snapshots go stale"
+    );
 
     // Owned-path uniqueness: a second ACTIVE row cannot claim the same path.
     let g = writing_file(
