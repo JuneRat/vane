@@ -1,0 +1,291 @@
+//! Layer 2 — client user authorization (architecture.md §3.2).
+//!
+//! Wave 0 (Emby 4.9.5) established that the **only** endpoint enforcing library
+//! permissions is `GET /Items?Ids={id}`: `TotalRecordCount == 1` means the
+//! token's user may see the item; `0` means forbidden. `PlaybackInfo`,
+//! `/Users/{uid}/Items/{id}` and the stream endpoints do **not** check and must
+//! never be used for authorization.
+
+use http::request::Parts;
+use vane_core::{ids::MediaServerId, secret::SecretString};
+
+/// Authorization cache key: `(media_server_id, blake3(token)[..16], item_id)`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct AuthKey {
+    pub server: MediaServerId,
+    pub token_hash: [u8; 16],
+    pub item: String,
+}
+
+impl AuthKey {
+    /// Build the key for a server/token/item triple.
+    pub fn new(server: MediaServerId, token: &SecretString, item: &str) -> Self {
+        Self {
+            server,
+            token_hash: blake3::hash(token.expose().as_bytes()).as_bytes()[..16]
+                .try_into()
+                .unwrap_or([0; 16]),
+            item: item.to_owned(),
+        }
+    }
+}
+
+/// A `MediaSource` reported by upstream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaSource {
+    /// Upstream media source id (used by the `MediaSourceId` query parameter).
+    pub id: Option<String>,
+    /// Path: filesystem path for local files, the `.strm` URL for managed items.
+    pub path: Option<String>,
+}
+
+/// What upstream told us about the item the client asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ItemLookup {
+    /// `TotalRecordCount == 1`.
+    pub visible: bool,
+    /// `Items[0].Path` — the `.strm` filesystem path as the media server sees it.
+    pub path: Option<String>,
+    /// `Items[0].MediaSources`.
+    pub sources: Vec<MediaSource>,
+}
+
+/// Failure of the authorization lookup itself (upstream unreachable / non-2xx).
+#[derive(Debug, thiserror::Error)]
+#[error("authorization lookup failed: {0}")]
+pub struct LookupUnavailable(pub String);
+
+/// Extract the client's token from, in order: `api_key` query, `X-Emby-Token`,
+/// `X-MediaBrowser-Token`, `Authorization` / `X-Emby-Authorization`
+/// (`MediaBrowser …Token="x"` or `Token=x`, or `Bearer x`).
+pub fn extract_client_token(parts: &Parts) -> Option<SecretString> {
+    let query = parts.uri.query().unwrap_or("");
+    if let Some(v) = query.split('&').find_map(|kv| kv.strip_prefix("api_key="))
+        && !v.is_empty()
+    {
+        return Some(SecretString::new(percent_decode(v)));
+    }
+    for header in ["x-emby-token", "x-mediabrowser-token"] {
+        if let Some(v) = parts
+            .headers
+            .get(header)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            return Some(SecretString::new(v));
+        }
+    }
+    for header in ["authorization", "x-emby-authorization"] {
+        if let Some(v) = parts.headers.get(header).and_then(|v| v.to_str().ok())
+            && let Some(token) = parse_authorization_token(v)
+        {
+            return Some(SecretString::new(token));
+        }
+    }
+    None
+}
+
+/// Pull a token out of an `Authorization`-style header value.
+#[must_use]
+pub fn parse_authorization_token(value: &str) -> Option<String> {
+    let value = value.trim();
+    let rest = value
+        .strip_prefix("Bearer ")
+        .or_else(|| value.strip_prefix("MediaBrowser "))
+        .map(str::trim)
+        .unwrap_or(value);
+    // A bare token (no scheme, no spaces); anything like `Basic …` is a scheme we do not honour.
+    if !rest.is_empty() && !rest.contains('=') && !rest.contains(char::is_whitespace) {
+        return Some(rest.to_owned());
+    }
+    // `Client="c", Device="d", Token="abc", UserId="u"` or `Token=abc`
+    for part in rest.split(',') {
+        let Some((k, v)) = part.trim().split_once('=') else {
+            continue;
+        };
+        if k.trim().eq_ignore_ascii_case("token") {
+            let v = v.trim().trim_matches('"');
+            if !v.is_empty() {
+                return Some(v.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Some(b) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(b);
+            i += 3;
+            continue;
+        }
+        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Build the upstream lookup request for one item: the oracle endpoint with the
+/// fields needed to infer the task and extract the managed `/p/` source.
+#[must_use]
+pub fn lookup_url(upstream: &vane_core::entity::UpstreamUrl, item_id: &str) -> String {
+    format!(
+        "{}/emby/Items?Ids={}&Fields=Path,MediaSources",
+        upstream.as_str(),
+        percent_encode_path(item_id)
+    )
+}
+
+fn percent_encode_path(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Parse the oracle response into an [`ItemLookup`].
+pub fn parse_lookup(body: &[u8]) -> Result<ItemLookup, LookupUnavailable> {
+    let v: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|e| LookupUnavailable(format!("non-JSON body: {e}")))?;
+    let count = v
+        .get("TotalRecordCount")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let Some(item) = v.get("Items").and_then(|i| i.get(0)) else {
+        return Ok(ItemLookup::default());
+    };
+    let path = item
+        .get("Path")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let sources = item
+        .get("MediaSources")
+        .and_then(serde_json::Value::as_array)
+        .map(|a| {
+            a.iter()
+                .map(|s| MediaSource {
+                    id: s
+                        .get("Id")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned),
+                    path: s
+                        .get("Path")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(ItemLookup {
+        visible: count == 1,
+        path,
+        sources,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http::Request;
+
+    fn parts(uri: &str, headers: &[(&str, &str)]) -> Parts {
+        let mut b = Request::builder().uri(uri);
+        for (k, v) in headers {
+            b = b.header(*k, *v);
+        }
+        b.body(()).unwrap().into_parts().0
+    }
+
+    #[test]
+    fn token_extraction_covers_every_emby_jellyfin_form() {
+        assert_eq!(
+            extract_client_token(&parts("/emby/Videos/1/stream?api_key=abc&Static=true", &[]))
+                .unwrap()
+                .expose(),
+            "abc"
+        );
+        assert_eq!(
+            extract_client_token(&parts("/Videos/1/stream", &[("X-Emby-Token", "t1")]))
+                .unwrap()
+                .expose(),
+            "t1"
+        );
+        assert_eq!(
+            extract_client_token(&parts("/", &[("X-MediaBrowser-Token", "t2")]))
+                .unwrap()
+                .expose(),
+            "t2"
+        );
+        assert_eq!(
+            extract_client_token(&parts(
+                "/",
+                &[(
+                    "Authorization",
+                    "MediaBrowser Client=\"c\", Device=\"d\", Token=\"t3\", UserId=\"u\""
+                )]
+            ))
+            .unwrap()
+            .expose(),
+            "t3"
+        );
+        assert_eq!(
+            extract_client_token(&parts(
+                "/",
+                &[("X-Emby-Authorization", "MediaBrowser Token=t4")]
+            ))
+            .unwrap()
+            .expose(),
+            "t4"
+        );
+        assert_eq!(
+            extract_client_token(&parts("/", &[("Authorization", "Bearer t5")]))
+                .unwrap()
+                .expose(),
+            "t5"
+        );
+        assert!(extract_client_token(&parts("/Videos/1/stream", &[])).is_none());
+        assert!(extract_client_token(&parts("/Videos/1/stream?api_key=", &[])).is_none());
+        assert!(
+            extract_client_token(&parts("/", &[("Authorization", "Basic dXNlcjpwYXNz")])).is_none()
+        );
+        assert_eq!(
+            extract_client_token(&parts("/x?api_key=a%2Bb%3Dc", &[]))
+                .unwrap()
+                .expose(),
+            "a+b=c"
+        );
+    }
+
+    #[test]
+    fn oracle_response_parsing() {
+        let ok = parse_lookup(r#"{"TotalRecordCount":1,"Items":[{"Id":"3279","Path":"/media/strm/影视/电影/VaneSpike (2026)/VaneSpike.strm","MediaSources":[{"Id":"mediasource_3277","Path":"http://vane.lan:19798/p/115/dtctprlmfkl4exiok.mkv"}]}]}"#.as_bytes()).unwrap();
+        assert!(ok.visible);
+        assert_eq!(ok.sources.len(), 1);
+        assert_eq!(ok.sources[0].id.as_deref(), Some("mediasource_3277"));
+        let denied = parse_lookup(br#"{"TotalRecordCount":0,"Items":[]}"#).unwrap();
+        assert!(!denied.visible && denied.sources.is_empty());
+        assert!(parse_lookup(b"<html>").is_err());
+        assert_eq!(
+            lookup_url(
+                &vane_core::entity::UpstreamUrl::new("http://emby:8096").unwrap(),
+                "42"
+            ),
+            "http://emby:8096/emby/Items?Ids=42&Fields=Path,MediaSources"
+        );
+    }
+}

@@ -1,0 +1,162 @@
+//! Shared fixtures for the proxy integration tests (test-only: helpers may unwrap).
+
+#![cfg(test)]
+#![allow(dead_code)]
+
+use std::{collections::HashSet, net::IpAddr, sync::Arc};
+
+use async_trait::async_trait;
+use vane_core::{
+    entity::{PathPrefixMapping, UpstreamUrl},
+    enums::{DriverKind, ServerKind},
+    ids::{MediaServerId, PlayKey, TaskId},
+    path::LocalRoot,
+    secret::SecretString,
+};
+use vane_proxy::{
+    LinkResolver, MediaServerRoute, ProxyConfig, ProxyState, ResolveError, ResolveRequest,
+    ResolvedLink,
+};
+
+/// What the resolver was asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recorded {
+    pub driver: DriverKind,
+    pub play_key: String,
+    pub allowed: Option<HashSet<TaskId>>,
+    pub ua: String,
+    pub client_ip: Option<IpAddr>,
+}
+
+/// Records every call and answers per play key.
+pub struct RecordingResolver {
+    pub calls: tokio::sync::Mutex<Vec<Recorded>>,
+    pub replies: std::sync::Mutex<Vec<(String, std::result::Result<ResolvedLink, ResolveError>)>>,
+}
+
+impl RecordingResolver {
+    pub fn new() -> Self {
+        Self {
+            calls: tokio::sync::Mutex::new(Vec::new()),
+            replies: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Reply to `play_key` with a redirect to this location.
+    pub fn link(&self, play_key: &str, location: &str) {
+        self.replies.lock().unwrap().push((
+            play_key.to_owned(),
+            Ok(ResolvedLink {
+                location: location.to_owned(),
+                expires_at: None,
+            }),
+        ));
+    }
+
+    /// Reply to `play_key` with an error.
+    pub fn fail(&self, play_key: &str, err: ResolveError) {
+        self.replies
+            .lock()
+            .unwrap()
+            .push((play_key.to_owned(), Err(err)));
+    }
+
+    pub async fn calls(&self) -> Vec<Recorded> {
+        self.calls.lock().await.clone()
+    }
+}
+
+#[async_trait]
+impl LinkResolver for RecordingResolver {
+    async fn resolve(&self, req: ResolveRequest<'_>) -> Result<ResolvedLink, ResolveError> {
+        self.calls.lock().await.push(Recorded {
+            driver: req.driver,
+            play_key: req.play_key.as_str().to_owned(),
+            allowed: req.allowed_tasks.cloned(),
+            ua: req.user_agent.to_owned(),
+            client_ip: req.client_ip,
+        });
+        let replies = self.replies.lock().unwrap();
+        replies
+            .iter()
+            .find(|(k, _)| k == req.play_key.as_str())
+            .map_or_else(|| Err(ResolveError::NotFound), |(_, r)| r.clone())
+    }
+}
+
+pub const BASE: &str = "http://vane.lan:19798";
+
+pub fn config() -> ProxyConfig {
+    ProxyConfig {
+        internal_bases: vec![vane_core::strm::InternalBase::new(BASE).unwrap()],
+        ..ProxyConfig::default()
+    }
+}
+
+pub fn state(
+    cfg: ProxyConfig,
+    servers: Vec<MediaServerRoute>,
+    resolver: Arc<RecordingResolver>,
+) -> Arc<ProxyState> {
+    Arc::new(ProxyState::new(
+        cfg,
+        vane_proxy::ServerTable::new(servers),
+        resolver,
+    ))
+}
+
+pub struct ServerSpec {
+    pub host: Option<&'static str>,
+    pub port: Option<u16>,
+    pub upstream: String,
+    /// Task scope (`task_media_servers`).
+    pub scope: Vec<TaskId>,
+    /// Every task root the proxy may use for inference.
+    pub roots: Vec<(TaskId, &'static str)>,
+    pub prefixes: Vec<(&'static str, &'static str)>,
+}
+
+pub fn root(raw: &str) -> LocalRoot {
+    vane_core::path::normalize_local_root(raw).unwrap()
+}
+
+pub fn server(id: u8, spec: ServerSpec) -> MediaServerRoute {
+    MediaServerRoute {
+        id: MediaServerId::from_uuid(uuid::Uuid::from_u128(u128::from(id))),
+        kind: ServerKind::Emby,
+        upstream: UpstreamUrl::new(&spec.upstream).unwrap(),
+        api_key: SecretString::new("admin-key"),
+        route_host: spec.host.map(str::to_owned),
+        listen_port: spec.port,
+        allowed_tasks: Arc::new(spec.scope.into_iter().collect()),
+        task_roots: Arc::from(
+            spec.roots
+                .iter()
+                .map(|(t, r)| (*t, root(r)))
+                .collect::<Vec<_>>(),
+        ),
+        path_prefix_map: Arc::from(
+            spec.prefixes
+                .iter()
+                .map(|(c, h)| PathPrefixMapping::new(c, h).unwrap())
+                .collect::<Vec<_>>(),
+        ),
+    }
+}
+
+pub fn play(key: &str) -> PlayKey {
+    PlayKey::new(key).unwrap()
+}
+
+/// Request builder that injects the connection info the server layer normally adds.
+pub fn request(method: axum::http::Method, uri: &str) -> axum::extract::Request {
+    let mut req = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    req.extensions_mut().insert(axum::extract::ConnectInfo(
+        "127.0.0.1:8097".parse::<std::net::SocketAddr>().unwrap(),
+    ));
+    req
+}

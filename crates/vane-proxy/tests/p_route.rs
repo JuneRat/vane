@@ -1,0 +1,189 @@
+//! `:19798` — `/p/{driver}/{segment}` resolver entry point.
+//!
+//! Test-only crate: fixtures and helpers outside `#[test]` may `unwrap()`.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::{collections::HashSet, sync::Arc};
+
+use axum::{
+    body::Body,
+    http::{Request, StatusCode, header},
+};
+use common::*;
+use tower::ServiceExt;
+use vane_core::ids::MediaServerId;
+use vane_core::ids::TaskId;
+use vane_proxy::{PRouteScope, ResolveError};
+
+fn get(uri: &str) -> Request<Body> {
+    let mut req = request(axum::http::Method::GET, uri);
+    req.headers_mut()
+        .insert(header::USER_AGENT, "Lavf/61.7.100".parse().unwrap());
+    req
+}
+
+#[tokio::test]
+async fn shared_scope_resolves_with_ua_and_client_ip() {
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.link(
+        "dtctprlmfkl4exiok",
+        "https://cdnfhnfile.115cdn.net/x.mkv?t=1",
+    );
+    let state = state(config(), vec![], resolver.clone());
+    let app = state.p_router(PRouteScope::Shared);
+
+    let res = app
+        .clone()
+        .oneshot(get("/p/115/dtctprlmfkl4exiok.mkv"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FOUND);
+    assert_eq!(
+        res.headers().get(header::LOCATION).unwrap(),
+        "https://cdnfhnfile.115cdn.net/x.mkv?t=1"
+    );
+    assert_eq!(
+        res.headers().get(header::CACHE_CONTROL).unwrap(),
+        "private, no-store"
+    );
+    assert_eq!(res.headers().get(header::VARY).unwrap(), "user-agent");
+
+    let calls = resolver.calls().await;
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].play_key, "dtctprlmfkl4exiok");
+    assert_eq!(
+        calls[0].ua, "Lavf/61.7.100",
+        "UA is forwarded byte-for-byte"
+    );
+    assert_eq!(calls[0].allowed, None, "shared mode passes no task filter");
+    assert_eq!(calls[0].client_ip, Some("127.0.0.1".parse().unwrap()));
+
+    // Bare key (no extension) is accepted and HEAD behaves like GET.
+    let res = app
+        .clone()
+        .oneshot(get("/p/115/dtctprlmfkl4exiok"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FOUND);
+    let res = app
+        .oneshot(request(
+            axum::http::Method::HEAD,
+            "/p/115/dtctprlmfkl4exiok.mkv",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FOUND);
+}
+
+#[tokio::test]
+async fn server_scope_passes_the_task_set_and_rejects_unknown_servers() {
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.link("k1", "https://cdn/x.mkv");
+    let t1 = TaskId::generate();
+    let srv = server(
+        1,
+        ServerSpec {
+            host: Some("a.media"),
+            port: None,
+            upstream: "http://up".to_owned(),
+            scope: vec![t1],
+            roots: vec![(t1, "/media")],
+            prefixes: vec![],
+        },
+    );
+    let state = state(config(), vec![srv], resolver.clone());
+
+    let app = state.p_router(PRouteScope::Server(MediaServerId::from_uuid(
+        uuid::Uuid::from_u128(1),
+    )));
+    let res = app.oneshot(get("/p/115/k1.mkv")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FOUND);
+    let calls = resolver.calls().await;
+    assert_eq!(
+        calls[0].allowed,
+        Some(HashSet::from([t1])),
+        "strict mode scopes to the server's task set"
+    );
+
+    let unknown = MediaServerId::generate();
+    let app = state.p_router(PRouteScope::Server(unknown));
+    let res = app.oneshot(get("/p/115/k1.mkv")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        resolver.calls().await.len(),
+        1,
+        "unknown scope never reaches the resolver"
+    );
+}
+
+#[tokio::test]
+async fn rejects_bad_paths_methods_and_unsafe_locations() {
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.link("loop", "http://127.0.0.1:8096/x");
+    resolver.link("bad", "ftp://cdn/x");
+    resolver.fail("throttled", ResolveError::RateLimited);
+    resolver.fail("down", ResolveError::Upstream("boom".into()));
+    let state = state(config(), vec![], resolver.clone());
+    let app = state.p_router(PRouteScope::Shared);
+
+    for path in [
+        "/api/115/x.mkv",
+        "/p/115/a.b.mkv",
+        "/p/123/x.mkv",
+        "/p/115",
+        "/p/115/",
+        "/p/115/中文.mkv",
+        "/p/115/abc.MKV",
+    ] {
+        let res = app.clone().oneshot(get(path)).await.unwrap();
+        assert_eq!(
+            res.status(),
+            StatusCode::NOT_FOUND,
+            "{path} must be rejected before the resolver"
+        );
+    }
+    let res = app
+        .clone()
+        .oneshot(request(
+            axum::http::Method::POST,
+            "/p/115/dtctprlmfkl4exiok.mkv",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(res.headers().get(header::ALLOW).unwrap(), "GET, HEAD");
+    assert!(resolver.calls().await.is_empty());
+
+    let res = app.clone().oneshot(get("/p/115/loop.mkv")).await.unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::BAD_GATEWAY,
+        "loopback Location is refused"
+    );
+    let res = app.clone().oneshot(get("/p/115/bad.mkv")).await.unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::BAD_GATEWAY,
+        "non-http scheme is refused"
+    );
+    let res = app
+        .clone()
+        .oneshot(get("/p/115/throttled.mkv"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let res = app.clone().oneshot(get("/p/115/down.mkv")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+    let res = app.oneshot(get("/p/115/missing.mkv")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    assert!(
+        res.headers()
+            .get(header::CACHE_CONTROL)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("no-store")
+    );
+}
