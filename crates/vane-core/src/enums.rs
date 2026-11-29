@@ -1,0 +1,299 @@
+//! Single source of truth for every status / type string (AGENTS.md §3).
+//!
+//! Each enum carries its wire spelling in one place; SQL literals in
+//! migrations and partial indexes must be verified against `as_str()` by the
+//! `vane-db` test-suite (docs/database.md §1).
+
+use std::{fmt, str::FromStr};
+
+use crate::error::EnumParseError;
+
+/// Generate an enum with `as_str()` / `FromStr` / `Display` / `ALL` / `EXPECTED`
+/// from a single `Variant => "wire"` table.
+macro_rules! str_enum {
+    (
+        $(#[$meta:meta])*
+        $vis:vis enum $name:ident {
+            $( $(#[$vmeta:meta])* $variant:ident => $wire:literal ),+ $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        $vis enum $name {
+            $( $(#[$vmeta])* $variant, )+
+        }
+
+        impl $name {
+            /// Every variant, in declaration order.
+            pub const ALL: &'static [$name] = &[ $( $name::$variant, )+ ];
+
+            /// Comma-separated wire values, for error messages.
+            pub const EXPECTED: &'static str = concat!( $( $wire, ", ", )+ );
+
+            /// Canonical wire spelling. Use this instead of string literals.
+            #[must_use]
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $( $name::$variant => $wire, )+
+                }
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.as_str())
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = EnumParseError;
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                match s {
+                    $( $wire => Ok($name::$variant), )+
+                    other => Err(EnumParseError {
+                        type_name: core::any::type_name::<$name>(),
+                        input: other.to_owned(),
+                        expected: Self::EXPECTED,
+                    }),
+                }
+            }
+        }
+
+        impl $name {
+            /// Parse a wire value, same as `FromStr` but callable in const-free
+            /// expression positions where `str::parse` reads poorly.
+            pub fn parse(s: &str) -> Result<Self, EnumParseError> {
+                s.parse()
+            }
+        }
+    };
+}
+
+str_enum! {
+    /// Netdisk driver family. The wire value is the `{driver}` segment of `/p/`
+    /// URLs and `driver_kind` columns. Code identifiers use `open115`, the wire
+    /// uses `115` (architecture.md §1.3 naming rule).
+    pub enum DriverKind {
+        /// 115 开放平台 (Phase 1 launch driver).
+        Open115 => "115",
+    }
+}
+
+str_enum! {
+    /// `accounts.status` (database.md §2.1).
+    pub enum AccountStatus {
+        /// Credentials valid and usable.
+        Active => "ACTIVE",
+        /// User interaction is required to re-authorize the account.
+        ReauthRequired => "REAUTH_REQUIRED",
+        /// Administratively disabled; never contacted.
+        Disabled => "DISABLED",
+    }
+}
+
+str_enum! {
+    /// `accounts.ip_scope` — cache-key isolation granularity for CDN links.
+    pub enum IpScope {
+        /// One cache entry per `(account, play_key, ua)`.
+        Global => "GLOBAL",
+        /// Additionally isolated by IP family (IPv4 vs IPv6).
+        IpFamily => "IP_FAMILY",
+        /// Additionally isolated by exact client IP.
+        ClientIp => "CLIENT_IP",
+    }
+}
+
+str_enum! {
+    /// `media_servers.server_kind`.
+    pub enum ServerKind {
+        /// Emby.
+        Emby => "EMBY",
+        /// Jellyfin.
+        Jellyfin => "JELLYFIN",
+    }
+}
+
+str_enum! {
+    /// `media_files.file_category`.
+    pub enum FileCategory {
+        /// Video (materialised as `.strm`).
+        Video => "VIDEO",
+        /// Subtitle sidecar.
+        Subtitle => "SUBTITLE",
+        /// NFO metadata.
+        Nfo => "NFO",
+        /// Poster / fanart / still.
+        Image => "IMAGE",
+    }
+}
+
+str_enum! {
+    /// `media_files.status` — write-ahead intent states included
+    /// (database.md §4.1 state table).
+    pub enum FileStatus {
+        /// Write-ahead intent: about to be created on disk at `local_rel_path`.
+        Writing => "WRITING",
+        /// On disk and tracked.
+        Active => "ACTIVE",
+        /// Write-ahead intent: a non-clobbering move is in flight.
+        Moving => "MOVING",
+        /// Delete frozen by the budget; awaiting manual approval.
+        DeleteFrozen => "DELETE_FROZEN",
+        /// Deleted from disk; kept as history.
+        Deleted => "DELETED",
+        /// Never written: target path is occupied by an unmanaged file.
+        ConflictCreate => "CONFLICT_CREATE",
+        /// Move blocked: target path occupied; still holds the old path.
+        ConflictMove => "CONFLICT_MOVE",
+    }
+}
+
+str_enum! {
+    /// `sync_runs.mode`.
+    pub enum SyncRunMode {
+        /// Bounded BFS full scan (Phase 1).
+        Full => "FULL",
+    }
+}
+
+str_enum! {
+    /// `sync_runs.status`.
+    pub enum SyncRunStatus {
+        /// Currently executing.
+        Running => "RUNNING",
+        /// Paused by a rate-limit cooldown; resumable from `bfs_checkpoint`.
+        PausedCooldown => "PAUSED_COOLDOWN",
+        /// Finished cleanly.
+        Completed => "COMPLETED",
+        /// Aborted by an error (not resumable).
+        AbortedError => "ABORTED_ERROR",
+        /// Finished with the delete phase frozen.
+        DeleteFrozen => "DELETE_FROZEN",
+    }
+}
+
+str_enum! {
+    /// `VANE_LOG_LEVEL` / `log_level` (static configuration, architecture.md §7.1).
+    #[derive(Default)]
+    pub enum LogLevel {
+        /// Most verbose.
+        Trace => "trace",
+        /// Debug.
+        Debug => "debug",
+        /// Default.
+        #[default]
+        Info => "info",
+        /// Warnings only.
+        Warn => "warn",
+        /// Errors only.
+        Error => "error",
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for LogLevel {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        s.parse().map_err(serde::de::Error::custom)
+    }
+}
+
+str_enum! {
+    /// `pending_deletes.resolution`.
+    pub enum PendingDeleteResolution {
+        /// Awaiting administrator decision.
+        Pending => "PENDING",
+        /// Approved and the file was unlinked.
+        ApprovedExecuted => "APPROVED_EXECUTED",
+        /// Rejected; local file kept (`delete_protected = TRUE`).
+        RejectedDiscarded => "REJECTED_DISCARDED",
+        /// The file reappeared on the netdisk before approval.
+        AutoCancelledReappeared => "AUTO_CANCELLED_REAPPEARED",
+        /// Re-validation before unlink failed; nothing was deleted.
+        SkippedStale => "SKIPPED_STALE",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn driver_kind_wire_value_is_115() {
+        assert_eq!(DriverKind::Open115.as_str(), "115");
+        assert_eq!("115".parse::<DriverKind>().unwrap(), DriverKind::Open115);
+        assert!("open115".parse::<DriverKind>().is_err());
+        assert!("P115".parse::<DriverKind>().is_err());
+        assert_eq!(DriverKind::ALL, &[DriverKind::Open115]);
+    }
+
+    #[test]
+    fn every_enum_roundtrips_and_lists_all_variants() {
+        macro_rules! check {
+            ($ty:ty) => {
+                for v in <$ty>::ALL {
+                    assert_eq!(<$ty>::from_str(v.as_str()).unwrap(), *v);
+                    assert_eq!(v.to_string(), v.as_str());
+                }
+                let err = "nope".parse::<$ty>().unwrap_err();
+                assert!(err.to_string().contains("nope"));
+                assert!(err.to_string().contains(<$ty>::ALL[0].as_str()));
+            };
+        }
+        check!(DriverKind);
+        check!(AccountStatus);
+        check!(IpScope);
+        check!(ServerKind);
+        check!(FileCategory);
+        check!(FileStatus);
+        check!(SyncRunMode);
+        check!(SyncRunStatus);
+        check!(PendingDeleteResolution);
+        check!(LogLevel);
+        assert_eq!(LogLevel::default(), LogLevel::Info);
+    }
+
+    #[test]
+    fn file_status_matches_database_state_table() {
+        assert_eq!(
+            FileStatus::ALL
+                .iter()
+                .map(|v| v.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "WRITING",
+                "ACTIVE",
+                "MOVING",
+                "DELETE_FROZEN",
+                "DELETED",
+                "CONFLICT_CREATE",
+                "CONFLICT_MOVE"
+            ]
+        );
+        assert_eq!(
+            SyncRunStatus::ALL
+                .iter()
+                .map(|v| v.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "RUNNING",
+                "PAUSED_COOLDOWN",
+                "COMPLETED",
+                "ABORTED_ERROR",
+                "DELETE_FROZEN"
+            ]
+        );
+        assert_eq!(
+            PendingDeleteResolution::ALL
+                .iter()
+                .map(|v| v.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "PENDING",
+                "APPROVED_EXECUTED",
+                "REJECTED_DISCARDED",
+                "AUTO_CANCELLED_REAPPEARED",
+                "SKIPPED_STALE"
+            ]
+        );
+    }
+}

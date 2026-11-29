@@ -4,14 +4,27 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
-# No internal dependencies (AGENTS.md §2). External dependencies land with the
-# domain model in Wave 1; `serde`/`serde_json` below are test-only and used by
-# the workspace DAG guard in `tests/`.
+# No internal dependencies (AGENTS.md §2). Every external crate below is part of
+# the §1.2 stack: typed errors, the AEAD/KDF/hash trio, config (TOML), time and ids.
 [dependencies]
-
-[dev-dependencies]
+thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+blake3 = "1"
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+rand = "0.9"
+base64 = "0.22"
+unicode-normalization = "0.1"
+toml = "0.8"
+time = { version = "0.3", features = ["std", "formatting", "parsing"] }
+uuid = { version = "1", features = ["v7"] }
+async-trait = "0.1"
+
+[dev-dependencies]
+regex = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt"] }
 
 [lints]
 workspace = true

@@ -162,7 +162,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 - **列举与搜索接口事实**：`GET /open/ufile/files?cid&limit&offset` 响应 `data[]` 为缩写字段（`fid`/`pc`/`pid`/`fn`/`fc`/`fs`/`sha1`/`upt`/`ico`/`isv`/`aid`/`fta`，另有大量文档外字段），`limit`/`offset`/`fc`/`aid`/`fta` 等均为**字符串**——同步只采纳 `fc == "1" && aid == "1" && fta == "1"` 的条目；分页必须显式固定 `o` + `asc` + `custom_order`（否则按"记忆排序"，offset 翻页会漏/重）；默认 `limit = 32`。`GET /open/ufile/search?search_value=&cid=&fc=2` 响应为全名字段（`file_id`/`pick_code`/`parent_id`/`sha1`…），`search_value` 支持文件名或 **sha1**，索引在移动/改名后约 1 秒内更新（偶发空响应体，重试一次即可），`offset + limit <= 10000`。
 - **取链接口事实**：`POST /open/ufile/downurl`（form：`pick_code`，支持逗号分隔批量）→ `data[<file_id>].url.url`；URL 形如 `https://cdnfhnfile.115cdn.net/<编码文件名>?t=&u=&s=&d=&c=&f=&k=&us=&uc=&v=`，`t` 为过期 Unix 秒（取链时刻 + 7200s），`u` 为 `user_id`；**UA 严格绑定**（见 §4.2）。
 - **`refresh_token` 并发原子轮换**（官方：同一应用 id 同时最多 3 个登入、新登入踢掉较早者——未实测；刷新即作废旧 `refresh_token`，但**旧 `access_token` 在刷新后仍有效直至自然过期**，播放通道不会因轮换瞬断）：
-  - `CredentialStore` Trait 定义在 `vane-core`，由 `vane-db` 实现；`vane-drivers` 保持零 DB 耦合，仅提供无状态 `/open/refreshToken` 调用。
+  - `CredentialStore` Trait 定义在 `vane-core`，由 `vane-db` 实现；`vane-drivers` 保持零 DB 耦合，仅提供无状态 `/open/refreshToken` 调用。端口签名：`load(account_id) -> StoredCredentials{credentials, token_version}` 与 `store_refreshed(account_id, expected_version, &credentials)`——后者为比较并交换（CAS），版本不匹配返回 `VersionConflict`，且绝不在事务内发起 HTTP。
   - 由 `vane-server` 编排以下流程（**严禁在打开的 PG 事务中发起外部 HTTP 请求**）：
     1. 获取进程内账号级 `tokio::sync::Mutex`（多进程互斥场景辅以 `PgAdvisoryLockGuard` 会话级锁，详见 [database.md](database.md) §5）；
     2. 经 `CredentialStore` 读取最新 `token_version` 执行双检防止重复刷新；
@@ -246,7 +246,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 - **符号链接与目录替换 TOCTOU 防护**：路径组件严禁包含 `.` / `..` / 绝对路径前缀；不仅做字符串路径 `strip_prefix` 校验，更须基于打开的 `local_root` 目录句柄（`dirfd`）逐级使用 `O_DIRECTORY | O_NOFOLLOW` 打开子目录（推荐 `rustix::fs::openat` 或 `cap-std` 安全封装），所有 `openat`/`renameat_with`/`unlinkat` 均相对已校验的父 `dirfd` 执行，从根源消除“检查符号链接后再按路径操作”的目录替换 TOCTOU 竞态。
 - **清洗、截断与碰撞检测**：
   - 路径组件强制 Unicode NFC 规范化、SMB 非法字符清洗、**Windows/SMB 保留设备名**（`CON`、`PRN`、`AUX`、`NUL`、`COM1`–`COM9`、`LPT1`–`LPT9`，加安全后缀避让）及**尾部点号/空格**去除；
-  - 按可配置 `max_component_bytes` 字节截断（默认 240B，群晖 eCryptfs 可设 130B，截断附 6 位确定性哈希）；
+  - 按可配置 `max_component_bytes` 字节截断（取值 32..=255，默认 240B，群晖 eCryptfs 可设 130B；截断保留扩展名并附 6 位确定性 BLAKE3 哈希 `{stem}.{hash6}{ext}`，碰撞消歧为 `{stem}.{ext}.{hash6(file_id)}.strm`）；
   - 若清洗/截断后同目录内仍与另一受管文件或未受管本地文件碰撞，**禁止静默覆盖**：受管同目录碰撞按 `file_id` 确定性后缀消歧；未受管占用则按场景区分——新文件置 `CONFLICT_CREATE`（`local_rel_path = NULL`），已有文件移动置 `CONFLICT_MOVE`（保留旧 `local_rel_path`），均暂停落盘并告警。
 - **写前意向、安全纳管与 `fsync`**：新建文件先在 DB 写入 `WRITING` 意向（携带目标 `local_rel_path`），再使用 `tempfile::Builder::new().prefix(".vane.tmp.").tempfile_in(parent_dir)` 写入并通过 `persist_noclobber` 非覆盖落位；若目标已存在（如清库重扫/删建任务），仅在满足强指纹条件（`.strm` 逐字节匹配 Vane 规范 URL，或元数据具备非空远端 `sha1` 且 `(size_bytes, sha1)` 一致）时安全纳管为 `ACTIVE` 且零覆写保 `mtime`，否则置 `CONFLICT_CREATE` 绝不覆盖（详见 [database.md](database.md) §4.5）；已受管且归属同一 `file_id` 的内容更新确认路径归属后 `persist` 原子替换；残留 `.vane.tmp.*` 在同步遍历对应目录时顺带清理。逐文件 `sync_all()` 为可配置项（默认关闭，避免初次同步数万可重建 `.strm` 时在 NAS 机械盘产生严重写放大）。
 
@@ -267,6 +267,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 | **运行时只读快照** | 进程内 `ArcSwap` | `media_servers` Host/Port 路由表、`media_server_id -> HashSet<task_id>` 作用域集合、静态策略快照 | Admin API 写库提交后或 `SIGHUP` 后立即无锁切换 |
 
 - **配置文件格式与加载优先级**：采用 **TOML**（默认路径按 `--config <path>` → `VANE_CONFIG` → `./config.toml` → `/etc/vane/config.toml` 顺序探测；所有必填引导项均由环境变量提供时允许无文件启动）。覆盖优先级为：**CLI 参数 > `VANE_*` 环境变量 > TOML 配置文件 > 内置默认值**（核心环境变量包括 `VANE_DATABASE_URL`、`VANE_MASTER_KEY`、`VANE_ADMIN_TOKEN`、`VANE_DATA_DIR`、`VANE_LOG_LEVEL`、`VANE_P115_APP_ID`）。
+- **T1.1 固定的静态层键名与默认值**：TOML 键与环境变量一一对应（`database_url`/`VANE_DATABASE_URL`、`data_dir`/`VANE_DATA_DIR`、`admin_token`/`VANE_ADMIN_TOKEN`、`master_key`/`VANE_MASTER_KEY`、`p115_app_id`/`VANE_P115_APP_ID`、`log_level`/`VANE_LOG_LEVEL`、`proxy_listen`/`VANE_PROXY_LISTEN`、`resolver_listen`/`VANE_RESOLVER_LISTEN`、`admin_listen`/`VANE_ADMIN_LISTEN`、`trusted_proxy_hops`/`VANE_TRUSTED_PROXY_HOPS`、`internal_base`/`VANE_INTERNAL_BASE`、`internal_base_aliases`/`VANE_INTERNAL_BASE_ALIASES`（逗号分隔）、`video_extensions`/`subtitle_extensions`/`image_extensions`/`nfo_extension` 及对应 `VANE_*_EXTENSIONS`）。默认监听 `0.0.0.0:8097`、`127.0.0.1:19798`、`127.0.0.1:19799`（容器内由 compose 端口映射控制暴露面）；必填引导项为 `database_url`、`data_dir`（绝对路径）、`admin_token`、`p115_app_id`、`internal_base`；TOML 使用 `deny_unknown_fields`，拼错的键直接报错。
 
 ### 7.2 凭据加密、密文信封与控制面鉴权
 
