@@ -3,3 +3,16 @@
 //! Owns the `sqlx::PgPool`, versioned migrations, Row ↔ domain `TryFrom`
 //! mapping, repositories, the `CredentialStore` implementation and the
 //! `PgAdvisoryLockGuard` (docs/database.md §5.2). Depends on `vane-core` only.
+
+pub mod credential_store;
+pub mod error;
+pub mod json;
+pub mod lock;
+pub mod pool;
+pub mod repos;
+pub mod rows;
+
+pub use credential_store::PgCredentialStore;
+pub use error::DbError;
+pub use lock::{LockDomain, PgAdvisoryLockGuard};
+pub use pool::{MIGRATOR, connect, migrate};

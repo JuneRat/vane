@@ -1,0 +1,158 @@
+//! `sync_tasks` repository.
+
+use sqlx::PgPool;
+use vane_core::{
+    entity::SyncTask,
+    ids::{AccountId, TaskId},
+};
+
+use crate::{
+    error::{DbError, Result},
+    json::DeleteBudgetJson,
+    rows::SyncTaskRow,
+};
+
+const COLUMNS: &str = "id, name, account_id, remote_root_id, remote_root_path, local_root, last_run_seq, delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files, cron_expr, enabled";
+
+/// Insert a task. The caller must already hold the account's task-level lock if
+/// it is mutating an existing task; for inserts the unique indexes are the guard.
+pub async fn insert(pool: &PgPool, task: &SyncTask) -> Result<SyncTaskRow> {
+    sqlx::query_as::<_, SyncTaskRow>(&format!(
+        "INSERT INTO sync_tasks (id, name, account_id, remote_root_id, remote_root_path, local_root,
+                                 delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files,
+                                 cron_expr, enabled)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+         RETURNING {COLUMNS}"
+    ))
+    .bind(task.id().as_uuid())
+    .bind(task.name())
+    .bind(task.account_id().as_uuid())
+    .bind(task.remote_root_id().as_str())
+    .bind(task.remote_root_path().as_str())
+    .bind(task.local_root().as_str())
+    .bind(DeleteBudgetJson::from_budget(task.delete_budget()).to_value())
+    .bind(i32::try_from(task.soft_delete_scans()).map_err(|_| DbError::invariant("soft_delete_scans exceeds i32"))?)
+    .bind(i32::try_from(task.max_component_bytes()).map_err(|_| DbError::invariant("max_component_bytes exceeds i32"))?)
+    .bind(task.fsync_files())
+    .bind(task.cron_expr())
+    .bind(task.enabled())
+    .fetch_one(pool)
+    .await
+    .map_err(Into::into)
+}
+
+/// Persist every mutable column except the Phase 1 immutable ownership fields
+/// (`account_id`, `remote_root_id`, `local_root`, `remote_root_path`), which the
+/// Admin API refuses to change once the task has records (database.md §2.4).
+pub async fn update(pool: &PgPool, task: &SyncTask) -> Result<bool> {
+    let n = sqlx::query(
+        "UPDATE sync_tasks SET name = $2, delete_budget_config = $3, soft_delete_scans = $4,
+                               max_component_bytes = $5, fsync_files = $6, cron_expr = $7, enabled = $8,
+                               updated_at = NOW()
+         WHERE id = $1",
+    )
+    .bind(task.id().as_uuid())
+    .bind(task.name())
+    .bind(DeleteBudgetJson::from_budget(task.delete_budget()).to_value())
+    .bind(i32::try_from(task.soft_delete_scans()).map_err(|_| DbError::invariant("soft_delete_scans exceeds i32"))?)
+    .bind(i32::try_from(task.max_component_bytes()).map_err(|_| DbError::invariant("max_component_bytes exceeds i32"))?)
+    .bind(task.fsync_files())
+    .bind(task.cron_expr())
+    .bind(task.enabled())
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(n > 0)
+}
+
+/// Fetch one task as a domain object.
+pub async fn get(pool: &PgPool, id: TaskId) -> Result<Option<SyncTask>> {
+    let row: Option<SyncTaskRow> =
+        sqlx::query_as(&format!("SELECT {COLUMNS} FROM sync_tasks WHERE id = $1"))
+            .bind(id.as_uuid())
+            .fetch_optional(pool)
+            .await?;
+    row.map(SyncTask::try_from).transpose()
+}
+
+/// Fetch one task as a raw row (keeps `last_run_seq`).
+pub async fn get_row(pool: &PgPool, id: TaskId) -> Result<Option<SyncTaskRow>> {
+    sqlx::query_as(&format!("SELECT {COLUMNS} FROM sync_tasks WHERE id = $1"))
+        .bind(id.as_uuid())
+        .fetch_optional(pool)
+        .await
+        .map_err(Into::into)
+}
+
+/// All tasks, ordered by name.
+pub async fn list(pool: &PgPool) -> Result<Vec<SyncTask>> {
+    let rows: Vec<SyncTaskRow> =
+        sqlx::query_as(&format!("SELECT {COLUMNS} FROM sync_tasks ORDER BY name"))
+            .fetch_all(pool)
+            .await?;
+    rows.into_iter().map(SyncTask::try_from).collect()
+}
+
+/// All local roots currently in use — the input for the disjointness check when
+/// creating or (hypothetically) relocating a task.
+pub async fn local_roots(pool: &PgPool) -> Result<Vec<String>> {
+    sqlx::query_scalar("SELECT local_root FROM sync_tasks ORDER BY local_root")
+        .fetch_all(pool)
+        .await
+        .map_err(Into::into)
+}
+
+/// Whether the task already owns `media_files`, `sync_runs` or `pending_deletes`
+/// rows — the gate that freezes ownership fields (database.md §2.4).
+pub async fn has_records(pool: &PgPool, id: TaskId) -> Result<bool> {
+    let files: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_files WHERE task_id = $1")
+        .bind(id.as_uuid())
+        .fetch_one(pool)
+        .await?;
+    if files > 0 {
+        return Ok(true);
+    }
+    let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sync_runs WHERE task_id = $1")
+        .bind(id.as_uuid())
+        .fetch_one(pool)
+        .await?;
+    if runs > 0 {
+        return Ok(true);
+    }
+    let pending: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM pending_deletes WHERE task_id = $1")
+            .bind(id.as_uuid())
+            .fetch_one(pool)
+            .await?;
+    Ok(pending > 0)
+}
+
+/// Delete a task. `media_files`, `sync_runs`, `cloud_dirs` and bindings cascade;
+/// local files on disk are **not** touched by the database — the caller decides.
+pub async fn delete(pool: &PgPool, id: TaskId) -> Result<bool> {
+    let n = sqlx::query("DELETE FROM sync_tasks WHERE id = $1")
+        .bind(id.as_uuid())
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(n > 0)
+}
+
+/// Tasks belonging to an account.
+pub async fn list_for_account(pool: &PgPool, account_id: AccountId) -> Result<Vec<SyncTask>> {
+    let rows: Vec<SyncTaskRow> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM sync_tasks WHERE account_id = $1 ORDER BY name"
+    ))
+    .bind(account_id.as_uuid())
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(SyncTask::try_from).collect()
+}
+
+/// Rebuild a domain task from a row while keeping `last_run_seq` out of the
+/// entity — exposed for callers that need both.
+pub fn to_domain(row: SyncTaskRow) -> Result<(SyncTask, u64)> {
+    let seq = u64::try_from(row.last_run_seq)
+        .map_err(|_| DbError::invariant("last_run_seq is negative"))?;
+    Ok((SyncTask::try_from(row)?, seq))
+}

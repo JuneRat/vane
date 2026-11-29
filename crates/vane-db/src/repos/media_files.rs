@@ -1,0 +1,341 @@
+//! `media_files` repository — the managed-file main table and the playback hot path.
+
+use sqlx::PgPool;
+use time::OffsetDateTime;
+use uuid::Uuid;
+use vane_core::{
+    entity::MediaFile,
+    enums::{DriverKind, FileStatus},
+    ids::{MediaFileId, PlayKey, Sha1Hex, TaskId},
+};
+
+use crate::{
+    error::{DbError, Result},
+    rows::{MediaFileRow, ResolveHit},
+};
+
+const COLUMNS: &str = "id, task_id, account_id, driver_kind, file_id, play_key, file_category, remote_rel_path,
+    local_rel_path, pending_target_path, size_bytes, sha1, remote_mtime, status, row_version, missing_scans,
+    delete_protected, last_seen_run_seq, last_missing_run_seq, last_seen_at";
+
+fn i64_from_u64(field: &str, v: u64) -> Result<i64> {
+    i64::try_from(v).map_err(|_| DbError::invariant(format!("{field} exceeds i64")))
+}
+
+/// Insert a row (typically a `WRITING` write-ahead intent).
+pub async fn insert(pool: &PgPool, file: &MediaFile) -> Result<MediaFileRow> {
+    sqlx::query_as::<_, MediaFileRow>(&format!(
+        "INSERT INTO media_files (id, task_id, account_id, driver_kind, file_id, play_key, file_category,
+                                   remote_rel_path, local_rel_path, pending_target_path, size_bytes, sha1,
+                                   remote_mtime, status, row_version, missing_scans, delete_protected,
+                                   last_seen_run_seq, last_missing_run_seq, last_seen_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+         RETURNING {COLUMNS}"
+    ))
+    .bind(file.id().as_uuid())
+    .bind(file.task_id().as_uuid())
+    .bind(file.account_id().as_uuid())
+    .bind(file.driver_kind().as_str())
+    .bind(file.file_id().as_str())
+    .bind(file.play_key().map(|k| k.as_str()))
+    .bind(file.category().as_str())
+    .bind(file.remote_rel_path())
+    .bind(file.local_rel_path())
+    .bind(file.pending_target_path())
+    .bind(i64_from_u64("size_bytes", file.size_bytes())?)
+    .bind(file.sha1().map(|s| s.as_str()))
+    .bind(file.remote_mtime())
+    .bind(file.status().as_str())
+    .bind(i64_from_u64("row_version", file.row_version())?)
+    .bind(i32::try_from(file.missing_scans()).map_err(|_| DbError::invariant("missing_scans exceeds i32"))?)
+    .bind(file.delete_protected())
+    .bind(i64_from_u64("last_seen_run_seq", file.last_seen_run_seq())?)
+    .bind(i64_from_u64("last_missing_run_seq", file.last_missing_run_seq())?)
+    .bind(file.last_seen_at())
+    .fetch_one(pool)
+    .await
+    .map_err(Into::into)
+}
+
+/// Fetch one file as a domain object.
+pub async fn get(pool: &PgPool, id: MediaFileId) -> Result<Option<MediaFile>> {
+    let row: Option<MediaFileRow> =
+        sqlx::query_as(&format!("SELECT {COLUMNS} FROM media_files WHERE id = $1"))
+            .bind(id.as_uuid())
+            .fetch_optional(pool)
+            .await?;
+    row.map(MediaFile::try_from).transpose()
+}
+
+/// Fetch one file by `(task_id, file_id)` — the sync engine's identity lookup.
+pub async fn get_by_file_id(
+    pool: &PgPool,
+    task_id: TaskId,
+    file_id: &str,
+) -> Result<Option<MediaFile>> {
+    let row: Option<MediaFileRow> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM media_files WHERE task_id = $1 AND file_id = $2"
+    ))
+    .bind(task_id.as_uuid())
+    .bind(file_id)
+    .fetch_optional(pool)
+    .await?;
+    row.map(MediaFile::try_from).transpose()
+}
+
+/// Live (non-`DELETED`) rows of a task with the given play key — move matching.
+pub async fn find_by_play_key(
+    pool: &PgPool,
+    task_id: TaskId,
+    play_key: &PlayKey,
+) -> Result<Vec<MediaFile>> {
+    let rows: Vec<MediaFileRow> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM media_files WHERE task_id = $1 AND play_key = $2 AND status <> $3 ORDER BY id"
+    ))
+    .bind(task_id.as_uuid())
+    .bind(play_key.as_str())
+    .bind(FileStatus::Deleted.as_str())
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(MediaFile::try_from).collect()
+}
+
+/// Live rows matching a content fingerprint — move matching by `(sha1, size)`.
+pub async fn find_by_sha1(
+    pool: &PgPool,
+    task_id: TaskId,
+    sha1: &Sha1Hex,
+    size_bytes: u64,
+) -> Result<Vec<MediaFile>> {
+    let rows: Vec<MediaFileRow> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM media_files WHERE task_id = $1 AND sha1 = $2 AND size_bytes = $3 AND status <> $4 ORDER BY id"
+    ))
+    .bind(task_id.as_uuid())
+    .bind(sha1.as_str())
+    .bind(i64_from_u64("size_bytes", size_bytes)?)
+    .bind(FileStatus::Deleted.as_str())
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(MediaFile::try_from).collect()
+}
+
+/// Rows of a task in a given status.
+pub async fn list_by_status(
+    pool: &PgPool,
+    task_id: TaskId,
+    status: FileStatus,
+) -> Result<Vec<MediaFile>> {
+    let rows: Vec<MediaFileRow> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM media_files WHERE task_id = $1 AND status = $2 ORDER BY id"
+    ))
+    .bind(task_id.as_uuid())
+    .bind(status.as_str())
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(MediaFile::try_from).collect()
+}
+
+/// Desired state for a lifecycle transition. `None` writes `NULL`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transition {
+    /// Target status.
+    pub status: FileStatus,
+    /// Held path after the transition.
+    pub local_rel_path: Option<String>,
+    /// Pending move target after the transition.
+    pub pending_target_path: Option<String>,
+}
+
+/// Apply a state-table transition guarded by `row_version` (database.md §4.1).
+/// Returns the new `row_version`, or `None` when the row changed underneath
+/// (stale `expected_row_version`) — the caller must re-read and re-decide.
+/// Unique-index violations on `uq_media_files_owned_local_path` surface as
+/// [`DbError::UniqueViolation`].
+pub async fn transition(
+    pool: &PgPool,
+    id: MediaFileId,
+    expected_row_version: u64,
+    t: &Transition,
+) -> Result<Option<u64>> {
+    let new_version: Option<i64> = sqlx::query_scalar(
+        "UPDATE media_files
+         SET status = $2, local_rel_path = $3, pending_target_path = $4,
+             row_version = row_version + 1, updated_at = NOW()
+         WHERE id = $1 AND row_version = $5
+         RETURNING row_version",
+    )
+    .bind(id.as_uuid())
+    .bind(t.status.as_str())
+    .bind(&t.local_rel_path)
+    .bind(&t.pending_target_path)
+    .bind(i64_from_u64("row_version", expected_row_version)?)
+    .fetch_optional(pool)
+    .await?;
+    new_version
+        .map(|v| u64::try_from(v).map_err(|_| DbError::invariant("row_version is negative")))
+        .transpose()
+}
+
+/// Advance the missing counter once per run: idempotent through
+/// `last_missing_run_seq < run_seq` and skipped for `delete_protected` rows.
+/// Returns the new `row_version` when a row was updated.
+pub async fn advance_missing(
+    pool: &PgPool,
+    id: MediaFileId,
+    run_seq: u64,
+    expected_row_version: u64,
+) -> Result<Option<u64>> {
+    let new_version: Option<i64> = sqlx::query_scalar(
+        "UPDATE media_files
+         SET missing_scans = missing_scans + 1, last_missing_run_seq = $2,
+             row_version = row_version + 1, updated_at = NOW()
+         WHERE id = $1 AND row_version = $3 AND last_missing_run_seq < $2 AND delete_protected = FALSE
+         RETURNING row_version",
+    )
+    .bind(id.as_uuid())
+    .bind(i64_from_u64("run_seq", run_seq)?)
+    .bind(i64_from_u64("row_version", expected_row_version)?)
+    .fetch_optional(pool)
+    .await?;
+    new_version
+        .map(|v| u64::try_from(v).map_err(|_| DbError::invariant("row_version is negative")))
+        .transpose()
+}
+
+/// Refresh every file of `task_id` seen in this run: `last_seen_run_seq`,
+/// `last_seen_at`, `missing_scans = 0`, `delete_protected = FALSE`. One
+/// statement regardless of batch size. Returns rows updated.
+pub async fn touch_seen(
+    pool: &PgPool,
+    task_id: TaskId,
+    run_seq: u64,
+    file_ids: &[String],
+    now: OffsetDateTime,
+) -> Result<u64> {
+    if file_ids.is_empty() {
+        return Ok(0);
+    }
+    let n = sqlx::query(
+        "UPDATE media_files
+         SET last_seen_run_seq = $2, last_seen_at = $3, missing_scans = 0, delete_protected = FALSE, updated_at = NOW()
+         WHERE task_id = $1 AND file_id = ANY($4::varchar[])",
+    )
+    .bind(task_id.as_uuid())
+    .bind(i64_from_u64("run_seq", run_seq)?)
+    .bind(now)
+    .bind(file_ids)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(n)
+}
+
+/// Flip the delete-protection flag with a version guard.
+pub async fn set_delete_protected(
+    pool: &PgPool,
+    id: MediaFileId,
+    expected_row_version: u64,
+    protected: bool,
+) -> Result<Option<u64>> {
+    let new_version: Option<i64> = sqlx::query_scalar(
+        "UPDATE media_files SET delete_protected = $2, row_version = row_version + 1, updated_at = NOW()
+         WHERE id = $1 AND row_version = $3 RETURNING row_version",
+    )
+    .bind(id.as_uuid())
+    .bind(protected)
+    .bind(i64_from_u64("row_version", expected_row_version)?)
+    .fetch_optional(pool)
+    .await?;
+    new_version
+        .map(|v| u64::try_from(v).map_err(|_| DbError::invariant("row_version is negative")))
+        .transpose()
+}
+
+/// Hot-path SQL for `:8097` (task-scoped). `'ACTIVE'` stays a literal on purpose:
+/// it must match `idx_media_resolve_active`'s partial predicate so the planner
+/// can use the covering index (database.md §1, §3.1). Verified by `tests/literals.rs`.
+pub const RESOLVE_SCOPED_SQL: &str = "SELECT id, account_id, task_id, file_category, size_bytes
+         FROM media_files
+         WHERE driver_kind = $1 AND play_key = $2 AND status = 'ACTIVE' AND task_id = ANY($3::uuid[])
+         LIMIT 16";
+
+/// Hot-path SQL for `:19798` (shared mode, no task filter). Same literal rule.
+pub const RESOLVE_SHARED_SQL: &str = "SELECT id, account_id, task_id, file_category, size_bytes
+         FROM media_files
+         WHERE driver_kind = $1 AND play_key = $2 AND status = 'ACTIVE'
+         LIMIT 16";
+
+/// Playback hot path (database.md §3.2). Returns every active row for
+/// `(driver_kind, play_key)` inside `allowed_tasks` (`None` = `:19798` shared
+/// mode, no task filter). The `'ACTIVE'` literal is mandatory so the planner
+/// can use the partial covering index; apply [`crate::rows::fail_closed_select`]
+/// to the result. `LIMIT 16` is far above the structural maximum of distinct
+/// owners while still bounding the read.
+pub async fn resolve_candidates(
+    pool: &PgPool,
+    driver: DriverKind,
+    play_key: &PlayKey,
+    allowed_tasks: Option<&[TaskId]>,
+) -> Result<Vec<ResolveHit>> {
+    match allowed_tasks {
+        Some(tasks) => {
+            let ids: Vec<Uuid> = tasks.iter().map(|t| t.as_uuid()).collect();
+            sqlx::query_as::<_, ResolveHit>(RESOLVE_SCOPED_SQL)
+                .bind(driver.as_str())
+                .bind(play_key.as_str())
+                .bind(&ids)
+                .fetch_all(pool)
+                .await
+                .map_err(Into::into)
+        }
+        None => sqlx::query_as::<_, ResolveHit>(RESOLVE_SHARED_SQL)
+            .bind(driver.as_str())
+            .bind(play_key.as_str())
+            .fetch_all(pool)
+            .await
+            .map_err(Into::into),
+    }
+}
+
+/// Baseline counts `N_video` / `N_meta` of rows that hold a path on disk
+/// (`ACTIVE` or `CONFLICT_MOVE`), computed at scan start (database.md §4.2).
+pub async fn baseline_counts(pool: &PgPool, task_id: TaskId) -> Result<(u64, u64)> {
+    let row: (i64, i64) = sqlx::query_as(
+        "SELECT
+           COUNT(*) FILTER (WHERE file_category = $2)::bigint,
+           COUNT(*) FILTER (WHERE file_category <> $2)::bigint
+         FROM media_files
+         WHERE task_id = $1 AND local_rel_path IS NOT NULL AND status = ANY($3::varchar[])",
+    )
+    .bind(task_id.as_uuid())
+    .bind(vane_core::enums::FileCategory::Video.as_str())
+    .bind(vec![
+        FileStatus::Active.as_str(),
+        FileStatus::ConflictMove.as_str(),
+    ])
+    .fetch_one(pool)
+    .await?;
+    let video = u64::try_from(row.0).map_err(|_| DbError::invariant("negative count"))?;
+    let meta = u64::try_from(row.1).map_err(|_| DbError::invariant("negative count"))?;
+    Ok((video, meta))
+}
+
+/// Lightweight projection for the startup reconciliation of write-ahead intents
+/// (`WRITING` / `MOVING` leftovers) — full rows for the task.
+pub async fn list_pending_intents(pool: &PgPool, task_id: TaskId) -> Result<Vec<MediaFile>> {
+    let rows: Vec<MediaFileRow> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM media_files WHERE task_id = $1 AND status = ANY($2::varchar[]) ORDER BY id"))
+        .bind(task_id.as_uuid())
+        .bind(vec![FileStatus::Writing.as_str(), FileStatus::Moving.as_str()])
+        .fetch_all(pool)
+        .await?;
+    rows.into_iter().map(MediaFile::try_from).collect()
+}
+
+/// Count rows by status for a task (dashboard / budget diagnostics).
+pub async fn count_by_status(pool: &PgPool, task_id: TaskId) -> Result<Vec<(String, i64)>> {
+    sqlx::query_as("SELECT status, COUNT(*)::bigint FROM media_files WHERE task_id = $1 GROUP BY status ORDER BY status")
+        .bind(task_id.as_uuid())
+        .fetch_all(pool)
+        .await
+        .map_err(Into::into)
+}

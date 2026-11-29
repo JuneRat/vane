@@ -1,0 +1,275 @@
+//! `sync_runs` + `sync_run_items` repository, including the page-level atomic
+//! checkpoint contract (database.md §2.10, architecture.md §6.1).
+
+use serde_json::Value;
+use sqlx::{PgPool, Postgres, Transaction};
+use time::OffsetDateTime;
+use uuid::Uuid;
+use vane_core::{
+    enums::{SyncRunMode, SyncRunStatus},
+    ids::{SyncRunId, TaskId},
+};
+
+use crate::{
+    error::{DbError, Result},
+    rows::{StagedItem, SyncRunItemRow, SyncRunRow},
+};
+
+const COLUMNS: &str =
+    "id, task_id, run_seq, mode, status, failed_dirs, baseline_video_count, baseline_meta_count,
+    bfs_checkpoint, stats, error_summary, started_at, finished_at";
+
+/// A freshly allocated run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewRun {
+    /// Primary key.
+    pub id: SyncRunId,
+    /// Task-monotonic sequence number.
+    pub run_seq: u64,
+}
+
+/// Allocate the next `run_seq` (`sync_tasks.last_run_seq + 1`) and insert the
+/// `RUNNING` audit row in **one** transaction, so sequence numbers are strictly
+/// monotonic and gap-free even across processes.
+pub async fn start(
+    pool: &PgPool,
+    task_id: TaskId,
+    mode: SyncRunMode,
+    baseline_video: u32,
+    baseline_meta: u32,
+) -> Result<NewRun> {
+    let mut tx = pool.begin().await?;
+    let id = Uuid::now_v7();
+    let run_seq: i64 = sqlx::query_scalar(
+        "UPDATE sync_tasks SET last_run_seq = last_run_seq + 1, updated_at = NOW() WHERE id = $1 RETURNING last_run_seq",
+    )
+    .bind(task_id.as_uuid())
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| DbError::invariant("sync task vanished while allocating run_seq"))?;
+    sqlx::query(
+        "INSERT INTO sync_runs (id, task_id, run_seq, mode, status, baseline_video_count, baseline_meta_count)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(id)
+    .bind(task_id.as_uuid())
+    .bind(run_seq)
+    .bind(mode.as_str())
+    .bind(SyncRunStatus::Running.as_str())
+    .bind(i32::try_from(baseline_video).map_err(|_| DbError::invariant("baseline exceeds i32"))?)
+    .bind(i32::try_from(baseline_meta).map_err(|_| DbError::invariant("baseline exceeds i32"))?)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(NewRun {
+        id: SyncRunId::from_uuid(id),
+        run_seq: u64::try_from(run_seq).map_err(|_| DbError::invariant("run_seq is negative"))?,
+    })
+}
+
+/// Fetch one run.
+pub async fn get(pool: &PgPool, id: SyncRunId) -> Result<Option<SyncRunRow>> {
+    sqlx::query_as(&format!("SELECT {COLUMNS} FROM sync_runs WHERE id = $1"))
+        .bind(id.as_uuid())
+        .fetch_optional(pool)
+        .await
+        .map_err(Into::into)
+}
+
+/// The resumable (`PAUSED_COOLDOWN`) run of a task, if any.
+pub async fn paused_run(pool: &PgPool, task_id: TaskId) -> Result<Option<SyncRunRow>> {
+    sqlx::query_as(&format!("SELECT {COLUMNS} FROM sync_runs WHERE task_id = $1 AND status = $2 ORDER BY run_seq DESC LIMIT 1"))
+        .bind(task_id.as_uuid())
+        .bind(SyncRunStatus::PausedCooldown.as_str())
+        .fetch_optional(pool)
+        .await
+        .map_err(Into::into)
+}
+
+/// Recent runs of a task, newest first.
+pub async fn list_for_task(pool: &PgPool, task_id: TaskId, limit: i64) -> Result<Vec<SyncRunRow>> {
+    sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM sync_runs WHERE task_id = $1 ORDER BY run_seq DESC LIMIT $2"
+    ))
+    .bind(task_id.as_uuid())
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(Into::into)
+}
+
+/// **Page-level atomic checkpoint** (architecture.md §6.1): in one short
+/// transaction, UPSERT the page into `sync_run_items` via `UNNEST` and advance
+/// `sync_runs.bfs_checkpoint`. A crash before commit replays the page; after
+/// commit the next page continues — never a half-written page.
+pub async fn commit_page(
+    pool: &PgPool,
+    run_id: SyncRunId,
+    items: &[StagedItem],
+    checkpoint: &Value,
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    stage_items(&mut tx, run_id, items).await?;
+    sqlx::query("UPDATE sync_runs SET bfs_checkpoint = $2 WHERE id = $1")
+        .bind(run_id.as_uuid())
+        .bind(checkpoint)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn stage_items(
+    tx: &mut Transaction<'_, Postgres>,
+    run_id: SyncRunId,
+    items: &[StagedItem],
+) -> Result<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let file_ids: Vec<String> = items.iter().map(|i| i.file_id.clone()).collect();
+    let play_keys: Vec<Option<String>> = items.iter().map(|i| i.play_key.clone()).collect();
+    let categories: Vec<String> = items
+        .iter()
+        .map(|i| i.file_category.as_str().to_owned())
+        .collect();
+    let paths: Vec<String> = items.iter().map(|i| i.remote_rel_path.clone()).collect();
+    let sizes: Vec<i64> = items
+        .iter()
+        .map(|i| {
+            i64::try_from(i.size_bytes).map_err(|_| DbError::invariant("size_bytes exceeds i64"))
+        })
+        .collect::<Result<_>>()?;
+    let sha1s: Vec<Option<String>> = items.iter().map(|i| i.sha1.clone()).collect();
+    let mtimes: Vec<Option<OffsetDateTime>> = items.iter().map(|i| i.remote_mtime).collect();
+    sqlx::query(
+        "INSERT INTO sync_run_items (sync_run_id, file_id, play_key, file_category, remote_rel_path, size_bytes, sha1, remote_mtime)
+         SELECT $1, s.file_id, s.play_key, s.file_category, s.remote_rel_path, s.size_bytes, s.sha1, s.remote_mtime
+         FROM UNNEST($2::varchar[], $3::varchar[], $4::varchar[], $5::text[], $6::bigint[], $7::varchar[], $8::timestamptz[])
+              AS s(file_id, play_key, file_category, remote_rel_path, size_bytes, sha1, remote_mtime)
+         ON CONFLICT (sync_run_id, file_id) DO UPDATE SET
+            play_key        = EXCLUDED.play_key,
+            file_category   = EXCLUDED.file_category,
+            remote_rel_path = EXCLUDED.remote_rel_path,
+            size_bytes      = EXCLUDED.size_bytes,
+            sha1            = EXCLUDED.sha1,
+            remote_mtime    = EXCLUDED.remote_mtime",
+    )
+    .bind(run_id.as_uuid())
+    .bind(&file_ids)
+    .bind(&play_keys)
+    .bind(&categories)
+    .bind(&paths)
+    .bind(&sizes)
+    .bind(&sha1s)
+    .bind(&mtimes)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// All staged items of a run (the diff input once the BFS queue is exhausted).
+pub async fn staged_items(pool: &PgPool, run_id: SyncRunId) -> Result<Vec<SyncRunItemRow>> {
+    sqlx::query_as::<_, SyncRunItemRow>("SELECT file_id, play_key, file_category, remote_rel_path, size_bytes, sha1, remote_mtime FROM sync_run_items WHERE sync_run_id = $1 ORDER BY remote_rel_path, file_id")
+        .bind(run_id.as_uuid())
+        .fetch_all(pool)
+        .await
+        .map_err(Into::into)
+}
+
+/// Drop the staging rows of a run (terminal state or reconciliation).
+pub async fn clear_staged(pool: &PgPool, run_id: SyncRunId) -> Result<u64> {
+    let n = sqlx::query("DELETE FROM sync_run_items WHERE sync_run_id = $1")
+        .bind(run_id.as_uuid())
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(n)
+}
+
+/// Update status (and optionally `error_summary` / `finished_at`).
+pub async fn set_status(
+    pool: &PgPool,
+    run_id: SyncRunId,
+    status: SyncRunStatus,
+    error_summary: Option<&str>,
+) -> Result<bool> {
+    let finished = matches!(
+        status,
+        SyncRunStatus::Completed | SyncRunStatus::AbortedError | SyncRunStatus::DeleteFrozen
+    );
+    let n = sqlx::query(
+        "UPDATE sync_runs
+         SET status = $2,
+             error_summary = COALESCE($3, error_summary),
+             finished_at = CASE WHEN $4 THEN NOW() ELSE finished_at END
+         WHERE id = $1",
+    )
+    .bind(run_id.as_uuid())
+    .bind(status.as_str())
+    .bind(error_summary)
+    .bind(finished)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(n > 0)
+}
+
+/// Merge `stats` keys into the run's `stats` JSONB.
+pub async fn merge_stats(pool: &PgPool, run_id: SyncRunId, stats: &Value) -> Result<bool> {
+    let n = sqlx::query("UPDATE sync_runs SET stats = stats || $2::jsonb WHERE id = $1")
+        .bind(run_id.as_uuid())
+        .bind(stats)
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(n > 0)
+}
+
+/// Increment `failed_dirs`.
+pub async fn add_failed_dirs(pool: &PgPool, run_id: SyncRunId, n: u32) -> Result<bool> {
+    let n = sqlx::query("UPDATE sync_runs SET failed_dirs = failed_dirs + $2 WHERE id = $1")
+        .bind(run_id.as_uuid())
+        .bind(i32::try_from(n).map_err(|_| DbError::invariant("failed_dirs exceeds i32"))?)
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(n > 0)
+}
+
+/// Clear the checkpoint once the BFS queue is exhausted.
+pub async fn clear_checkpoint(pool: &PgPool, run_id: SyncRunId) -> Result<bool> {
+    let n = sqlx::query("UPDATE sync_runs SET bfs_checkpoint = NULL WHERE id = $1")
+        .bind(run_id.as_uuid())
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(n > 0)
+}
+
+/// Startup reconciliation (database.md §2.8): stale `RUNNING` rows become
+/// `PAUSED_COOLDOWN` when a checkpoint exists (resumable) or `ABORTED_ERROR`
+/// otherwise, with their staging rows deleted. Returns `(paused, aborted)`.
+pub async fn reconcile_stale_running(pool: &PgPool, reason: &str) -> Result<(u64, u64)> {
+    let mut tx = pool.begin().await?;
+    let paused = sqlx::query("UPDATE sync_runs SET status = $2, error_summary = $3 WHERE status = $1 AND bfs_checkpoint IS NOT NULL")
+        .bind(SyncRunStatus::Running.as_str())
+        .bind(SyncRunStatus::PausedCooldown.as_str())
+        .bind(reason)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    sqlx::query("DELETE FROM sync_run_items WHERE sync_run_id IN (SELECT id FROM sync_runs WHERE status = $1 AND bfs_checkpoint IS NULL)")
+        .bind(SyncRunStatus::Running.as_str())
+        .execute(&mut *tx)
+        .await?;
+    let aborted = sqlx::query("UPDATE sync_runs SET status = $2, error_summary = $3, finished_at = NOW() WHERE status = $1 AND bfs_checkpoint IS NULL")
+        .bind(SyncRunStatus::Running.as_str())
+        .bind(SyncRunStatus::AbortedError.as_str())
+        .bind(reason)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    tx.commit().await?;
+    Ok((paused, aborted))
+}

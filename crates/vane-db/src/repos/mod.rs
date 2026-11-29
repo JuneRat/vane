@@ -1,0 +1,11 @@
+//! Repositories. Every module owns one table (or a tight group) and exposes
+//! typed functions over `&PgPool`; callers compose transactions where the
+//! architecture demands atomicity (see `sync_runs::commit_page`).
+
+pub mod accounts;
+pub mod cloud_dirs;
+pub mod media_files;
+pub mod media_servers;
+pub mod pending_deletes;
+pub mod sync_runs;
+pub mod sync_tasks;

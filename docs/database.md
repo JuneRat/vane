@@ -13,7 +13,7 @@
 - **批量入库**：统一采用 `UNNEST(...)` 驱动的单条 `INSERT ... ON CONFLICT DO UPDATE`，避免逐行往返。
 - **SQLx 查询模式**：默认使用运行时 `sqlx::query` / `sqlx::query_as`（`FromRow`）；若后续启用编译期校验宏，必须同步提交 `.sqlx/` 目录并支持 `SQLX_OFFLINE=true`。
 - **端口与映射**：`vane-db` 实现 `vane-core` 中定义的 `CredentialStore` 与仓储端口；Row 到领域实体统一经 `TryFrom<Row>` 调用受检构造函数或 `rehydrate(Params)`，禁止绕过领域不变量。
-- **集成测试执行**：依赖真实 PG 18 的集成测试标记 `#[ignore]`，由 CI 独立拉起 `postgres:18-alpine` 执行 `cargo test --workspace -- --ignored`。
+- **集成测试执行**：依赖真实 PG 18 的集成测试标记 `#[ignore]`，由 CI 独立拉起 `postgres:18-alpine` 执行 `cargo test --workspace -- --ignored`。 测试统一从 `VANE_TEST_DATABASE_URL` 读取连接串（CI 由 service 容器注入；本地未设置时用例直接跳过，保持 `--ignored` 绿灯）；每个用例使用 UUID 后缀的独立命名，可在同一数据库上重复执行。
 
 ---
 

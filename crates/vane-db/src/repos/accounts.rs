@@ -1,0 +1,221 @@
+//! `accounts` + `account_quota_states` repository.
+
+use sqlx::PgPool;
+use time::OffsetDateTime;
+use uuid::Uuid;
+use vane_core::{
+    crypto::MasterKey,
+    entity::{Account, RateLimits},
+    enums::{AccountStatus, IpScope},
+    ids::AccountId,
+};
+
+use crate::{
+    error::{DbError, Result},
+    json::QuotaConfigJson,
+    rows::{AccountQuotaStateRow, AccountRow, seal_credentials},
+};
+
+/// Outcome of the compare-and-set credential update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshCas {
+    /// The new envelope was persisted and `token_version` bumped.
+    Applied,
+    /// Account row does not exist.
+    NotFound,
+    /// Another writer advanced `token_version` first.
+    VersionConflict,
+}
+
+/// Insert an account together with its 1:1 quota-state row (single transaction).
+pub async fn insert(pool: &PgPool, account: &Account, key: &MasterKey) -> Result<AccountRow> {
+    let mut tx = pool.begin().await?;
+    let enc = seal_credentials(key, account.id(), account.credentials())?;
+    let row = sqlx::query_as::<_, AccountRow>(
+        "INSERT INTO accounts (id, name, driver_kind, status, credentials_enc, token_version,
+                               refresh_token_expires_at, ip_scope, quota_config)
+         VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $8)
+         RETURNING id, created_at, updated_at, name, driver_kind, status, credentials_enc,
+                   token_version, refresh_token_expires_at, ip_scope, quota_config",
+    )
+    .bind(account.id().as_uuid())
+    .bind(account.name())
+    .bind(account.driver_kind().as_str())
+    .bind(account.status().as_str())
+    .bind(&enc)
+    .bind(account.credentials().refresh_token_expires_at())
+    .bind(account.ip_scope().as_str())
+    .bind(QuotaConfigJson::from_limits(account.limits()).to_value())
+    .fetch_one(&mut *tx)
+    .await?;
+    sqlx::query("INSERT INTO account_quota_states (account_id) VALUES ($1) ON CONFLICT (account_id) DO NOTHING")
+        .bind(account.id().as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(row)
+}
+
+/// Fetch one account row.
+pub async fn get(pool: &PgPool, id: AccountId) -> Result<Option<AccountRow>> {
+    sqlx::query_as::<_, AccountRow>("SELECT * FROM accounts WHERE id = $1")
+        .bind(id.as_uuid())
+        .fetch_optional(pool)
+        .await
+        .map_err(Into::into)
+}
+
+/// Fetch one account row by its unique name.
+pub async fn get_by_name(pool: &PgPool, name: &str) -> Result<Option<AccountRow>> {
+    sqlx::query_as::<_, AccountRow>("SELECT * FROM accounts WHERE name = $1")
+        .bind(name)
+        .fetch_optional(pool)
+        .await
+        .map_err(Into::into)
+}
+
+/// All account rows, ordered by name.
+pub async fn list(pool: &PgPool) -> Result<Vec<AccountRow>> {
+    sqlx::query_as::<_, AccountRow>("SELECT * FROM accounts ORDER BY name")
+        .fetch_all(pool)
+        .await
+        .map_err(Into::into)
+}
+
+/// Overwrite the status column; returns whether a row matched.
+pub async fn set_status(pool: &PgPool, id: AccountId, status: AccountStatus) -> Result<bool> {
+    let n = sqlx::query("UPDATE accounts SET status = $2, updated_at = NOW() WHERE id = $1")
+        .bind(id.as_uuid())
+        .bind(status.as_str())
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(n > 0)
+}
+
+/// Overwrite the CDN cache isolation scope.
+pub async fn set_ip_scope(pool: &PgPool, id: AccountId, scope: IpScope) -> Result<bool> {
+    let n = sqlx::query("UPDATE accounts SET ip_scope = $2, updated_at = NOW() WHERE id = $1")
+        .bind(id.as_uuid())
+        .bind(scope.as_str())
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(n > 0)
+}
+
+/// Overwrite `quota_config`.
+pub async fn set_limits(pool: &PgPool, id: AccountId, limits: RateLimits) -> Result<bool> {
+    let n = sqlx::query("UPDATE accounts SET quota_config = $2, updated_at = NOW() WHERE id = $1")
+        .bind(id.as_uuid())
+        .bind(QuotaConfigJson::from_limits(limits).to_value())
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(n > 0)
+}
+
+/// Encrypted credentials plus `token_version` — the raw material the refresh
+/// orchestration double-checks against before calling 115.
+pub async fn load_encrypted_credentials(
+    pool: &PgPool,
+    id: AccountId,
+) -> Result<Option<(Vec<u8>, u64)>> {
+    let row: Option<(Vec<u8>, i64)> =
+        sqlx::query_as("SELECT credentials_enc, token_version FROM accounts WHERE id = $1")
+            .bind(id.as_uuid())
+            .fetch_optional(pool)
+            .await?;
+    row.map(|(enc, v)| {
+        Ok((
+            enc,
+            u64::try_from(v)
+                .map_err(|_| DbError::invariant("accounts.token_version is negative"))?,
+        ))
+    })
+    .transpose()
+}
+
+/// Compare-and-set the refreshed envelope (docs/database.md §5.1). Short
+/// transaction, never around an HTTP call; the CAS predicate is `token_version`.
+pub async fn apply_refreshed_credentials(
+    pool: &PgPool,
+    id: AccountId,
+    expected_version: u64,
+    enc: &[u8],
+) -> Result<RefreshCas> {
+    let n = sqlx::query(
+        "UPDATE accounts
+         SET credentials_enc = $2, token_version = token_version + 1, updated_at = NOW()
+         WHERE id = $1 AND token_version = $3",
+    )
+    .bind(id.as_uuid())
+    .bind(enc)
+    .bind(
+        i64::try_from(expected_version)
+            .map_err(|_| DbError::invariant("token_version exceeds i64"))?,
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if n > 0 {
+        return Ok(RefreshCas::Applied);
+    }
+    let exists: Option<Uuid> = sqlx::query_scalar("SELECT id FROM accounts WHERE id = $1")
+        .bind(id.as_uuid())
+        .fetch_optional(pool)
+        .await?;
+    Ok(if exists.is_none() {
+        RefreshCas::NotFound
+    } else {
+        RefreshCas::VersionConflict
+    })
+}
+
+/// Mark every account whose refresh token has lapsed as `REAUTH_REQUIRED`
+/// (scheduler duty; 115 refresh tokens expire one year after first authorization
+/// and refreshes never extend that). Returns the number of accounts flipped.
+pub async fn mark_expired_refresh_tokens(pool: &PgPool, now: OffsetDateTime) -> Result<u64> {
+    let n = sqlx::query(
+        "UPDATE accounts SET status = $2, updated_at = NOW()
+         WHERE refresh_token_expires_at <= $1 AND status <> $2",
+    )
+    .bind(now)
+    .bind(AccountStatus::ReauthRequired.as_str())
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(n)
+}
+
+/// Read the quota-state row.
+pub async fn quota_state(pool: &PgPool, id: AccountId) -> Result<Option<AccountQuotaStateRow>> {
+    sqlx::query_as::<_, AccountQuotaStateRow>("SELECT account_id, sync_cooldown_until, refresh_cooldown_until FROM account_quota_states WHERE account_id = $1")
+        .bind(id.as_uuid())
+        .fetch_optional(pool)
+        .await
+        .map_err(Into::into)
+}
+
+/// Overwrite both cooldown timestamps (`None` clears the column).
+pub async fn set_cooldowns(
+    pool: &PgPool,
+    id: AccountId,
+    sync_until: Option<OffsetDateTime>,
+    refresh_until: Option<OffsetDateTime>,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO account_quota_states (account_id, sync_cooldown_until, refresh_cooldown_until)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (account_id) DO UPDATE SET
+           sync_cooldown_until    = EXCLUDED.sync_cooldown_until,
+           refresh_cooldown_until = EXCLUDED.refresh_cooldown_until,
+           updated_at = NOW()",
+    )
+    .bind(id.as_uuid())
+    .bind(sync_until)
+    .bind(refresh_until)
+    .execute(pool)
+    .await?;
+    Ok(())
+}

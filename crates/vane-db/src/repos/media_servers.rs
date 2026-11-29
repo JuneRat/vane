@@ -1,0 +1,142 @@
+//! `media_servers` + `task_media_servers` repository.
+
+use sqlx::PgPool;
+use uuid::Uuid;
+use vane_core::{
+    crypto::MasterKey,
+    entity::MediaServer,
+    ids::{MediaServerId, TaskId},
+};
+
+use crate::{
+    error::{DbError, Result},
+    json::path_prefix_map_to_value,
+    rows::{MediaServerRow, TaskMediaServerRow},
+};
+
+/// Insert a media server; `api_key` is sealed with AAD = `media_servers.id`.
+pub async fn insert(
+    pool: &PgPool,
+    server: &MediaServer,
+    key: &MasterKey,
+) -> Result<MediaServerRow> {
+    let enc = MediaServerRow::seal_api_key(key, server.id(), server.api_key())?;
+    sqlx::query_as::<_, MediaServerRow>(
+        "INSERT INTO media_servers (id, name, server_kind, upstream_url, api_key_enc, route_host,
+                                    listen_port, path_prefix_map, enabled)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         RETURNING id, name, server_kind, upstream_url, api_key_enc, route_host, listen_port,
+                   path_prefix_map, enabled",
+    )
+    .bind(server.id().as_uuid())
+    .bind(server.name())
+    .bind(server.server_kind().as_str())
+    .bind(server.upstream_url().as_str())
+    .bind(&enc)
+    .bind(server.route_host())
+    .bind(server.listen_port().map(i32::from))
+    .bind(path_prefix_map_to_value(server.path_prefix_map()))
+    .bind(server.enabled())
+    .fetch_one(pool)
+    .await
+    .map_err(Into::into)
+}
+
+/// Persist every mutable column of an existing server (full overwrite).
+pub async fn update(pool: &PgPool, server: &MediaServer, key: &MasterKey) -> Result<bool> {
+    let enc = MediaServerRow::seal_api_key(key, server.id(), server.api_key())?;
+    let n = sqlx::query(
+        "UPDATE media_servers SET name = $2, server_kind = $3, upstream_url = $4, api_key_enc = $5,
+                                 route_host = $6, listen_port = $7, path_prefix_map = $8, enabled = $9,
+                                 updated_at = NOW()
+         WHERE id = $1",
+    )
+    .bind(server.id().as_uuid())
+    .bind(server.name())
+    .bind(server.server_kind().as_str())
+    .bind(server.upstream_url().as_str())
+    .bind(&enc)
+    .bind(server.route_host())
+    .bind(server.listen_port().map(i32::from))
+    .bind(path_prefix_map_to_value(server.path_prefix_map()))
+    .bind(server.enabled())
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(n > 0)
+}
+
+/// Fetch one row.
+pub async fn get(pool: &PgPool, id: MediaServerId) -> Result<Option<MediaServerRow>> {
+    sqlx::query_as::<_, MediaServerRow>(
+        "SELECT id, name, server_kind, upstream_url, api_key_enc, route_host, listen_port, path_prefix_map, enabled FROM media_servers WHERE id = $1",
+    )
+    .bind(id.as_uuid())
+    .fetch_optional(pool)
+    .await
+    .map_err(Into::into)
+}
+
+/// All rows, ordered by name.
+pub async fn list(pool: &PgPool) -> Result<Vec<MediaServerRow>> {
+    sqlx::query_as::<_, MediaServerRow>(
+        "SELECT id, name, server_kind, upstream_url, api_key_enc, route_host, listen_port, path_prefix_map, enabled FROM media_servers ORDER BY name",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(Into::into)
+}
+
+/// Delete a server; its task bindings cascade. Returns whether a row matched.
+pub async fn delete(pool: &PgPool, id: MediaServerId) -> Result<bool> {
+    let n = sqlx::query("DELETE FROM media_servers WHERE id = $1")
+        .bind(id.as_uuid())
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(n > 0)
+}
+
+/// Replace the binding set of a task atomically with `(media_server_id, library_id)` pairs.
+pub async fn set_task_bindings(
+    pool: &PgPool,
+    task_id: TaskId,
+    bindings: &[(MediaServerId, Option<&str>)],
+) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM task_media_servers WHERE task_id = $1")
+        .bind(task_id.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    for (server_id, library_id) in bindings {
+        sqlx::query("INSERT INTO task_media_servers (task_id, media_server_id, library_id) VALUES ($1, $2, $3)")
+            .bind(task_id.as_uuid())
+            .bind(server_id.as_uuid())
+            .bind(*library_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Bindings of one task.
+pub async fn bindings_for_task(pool: &PgPool, task_id: TaskId) -> Result<Vec<TaskMediaServerRow>> {
+    sqlx::query_as::<_, TaskMediaServerRow>("SELECT task_id, media_server_id, library_id FROM task_media_servers WHERE task_id = $1 ORDER BY media_server_id")
+        .bind(task_id.as_uuid())
+        .fetch_all(pool)
+        .await
+        .map_err(Into::into)
+}
+
+/// The task ids a media server is authorised to serve — the `ArcSwap`
+/// `media_server_id -> HashSet<TaskId>` scope set (architecture.md §3.2).
+pub async fn task_ids_for_server(pool: &PgPool, server_id: MediaServerId) -> Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT task_id FROM task_media_servers WHERE media_server_id = $1 ORDER BY task_id",
+    )
+    .bind(server_id.as_uuid())
+    .fetch_all(pool)
+    .await
+    .map_err(DbError::from)
+}

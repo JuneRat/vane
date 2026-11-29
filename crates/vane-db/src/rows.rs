@@ -1,0 +1,495 @@
+//! Row structs (`sqlx::FromRow`) and Row → Domain mapping (docs/database.md §1).
+//!
+//! Tables whose rows carry ciphertext (`accounts`, `media_servers`) are mapped
+//! through explicit `into_domain(&MasterKey)`; everything else is a plain
+//! `TryFrom`. Every mapping ends in `vane_core::entity::*::rehydrate`, so the
+//! database — which has no `CHECK` constraints — can never produce a domain
+//! object that violates an invariant.
+
+use std::{convert::TryFrom, str::FromStr};
+
+use sqlx::FromRow;
+use time::OffsetDateTime;
+use uuid::Uuid;
+use vane_core::{
+    CoreError,
+    credentials::Credentials,
+    crypto::{MasterKey, RowAad},
+    entity::{
+        Account, AccountParams, InvariantError, MediaFile, MediaFileParams, MediaServer,
+        MediaServerParams, SyncTask, SyncTaskParams, UpstreamUrl,
+    },
+    enums::{FileCategory, PendingDeleteResolution, SyncRunMode, SyncRunStatus},
+    error::EnumParseError,
+    ids::{AccountId, FileId, MediaFileId, MediaServerId, PlayKey, Sha1Hex, TaskId},
+    path::{self, PathPolicy, RemotePath},
+    secret::SecretString,
+};
+
+use crate::{
+    error::{DbError, Result},
+    json::{DeleteBudgetJson, QuotaConfigJson, path_prefix_map_from_value},
+};
+
+/// Parse a `str_enum!` value; unknown literals surface as `CoreError::Enum`.
+fn parse_enum<T: FromStr<Err = EnumParseError>>(raw: &str) -> Result<T> {
+    raw.parse().map_err(|e| DbError::Core(CoreError::Enum(e)))
+}
+
+fn invariant(msg: impl Into<String>) -> DbError {
+    DbError::Core(CoreError::Invariant(InvariantError(msg.into())))
+}
+
+fn non_neg_u32(field: &str, v: i32) -> Result<u32> {
+    u32::try_from(v).map_err(|_| invariant(format!("{field} is negative: {v}")))
+}
+
+fn non_neg_u64(field: &str, v: i64) -> Result<u64> {
+    u64::try_from(v).map_err(|_| invariant(format!("{field} is negative: {v}")))
+}
+
+fn port_u16(field: &str, v: i32) -> Result<u16> {
+    u16::try_from(v)
+        .ok()
+        .filter(|p| *p != 0)
+        .ok_or_else(|| invariant(format!("{field} must be 1..=65535, got {v}")))
+}
+
+// ------------------------------------------------------------------ accounts
+
+/// `accounts` row.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct AccountRow {
+    pub id: Uuid,
+    pub created_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
+    pub name: String,
+    pub driver_kind: String,
+    pub status: String,
+    pub credentials_enc: Vec<u8>,
+    pub token_version: i64,
+    pub refresh_token_expires_at: OffsetDateTime,
+    pub ip_scope: String,
+    pub quota_config: serde_json::Value,
+}
+
+impl AccountRow {
+    /// Decrypt the credential envelope and rebuild the domain account.
+    pub fn into_domain(self, key: &MasterKey) -> Result<Account> {
+        let id = AccountId::from_uuid(self.id);
+        let plain = key.open(&self.credentials_enc, &RowAad::Account(id))?;
+        let credentials = Credentials::from_envelope_plaintext(&plain)?;
+        let limits = serde_json::from_value::<QuotaConfigJson>(self.quota_config)?.to_limits()?;
+        Ok(Account::rehydrate(AccountParams {
+            id,
+            name: self.name,
+            driver_kind: parse_enum(&self.driver_kind)?,
+            status: parse_enum(&self.status)?,
+            ip_scope: parse_enum(&self.ip_scope)?,
+            limits,
+            credentials,
+        })?)
+    }
+
+    /// Optimistic-lock version stored alongside the credentials.
+    #[must_use]
+    pub fn token_version(&self) -> u64 {
+        u64::try_from(self.token_version).unwrap_or(0)
+    }
+}
+
+/// Seal credentials for an account row (AAD = `accounts.id`).
+pub fn seal_credentials(
+    key: &MasterKey,
+    account_id: AccountId,
+    credentials: &Credentials,
+) -> Result<Vec<u8>> {
+    Ok(key.seal(
+        &credentials.to_envelope_plaintext()?,
+        &RowAad::Account(account_id),
+    )?)
+}
+
+// -------------------------------------------------------- account_quota_states
+
+/// `account_quota_states` row.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct AccountQuotaStateRow {
+    pub account_id: Uuid,
+    pub sync_cooldown_until: Option<OffsetDateTime>,
+    pub refresh_cooldown_until: Option<OffsetDateTime>,
+}
+
+// -------------------------------------------------------------- media_servers
+
+/// `media_servers` row.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct MediaServerRow {
+    pub id: Uuid,
+    pub name: String,
+    pub server_kind: String,
+    pub upstream_url: String,
+    pub api_key_enc: Vec<u8>,
+    pub route_host: Option<String>,
+    pub listen_port: Option<i32>,
+    pub path_prefix_map: serde_json::Value,
+    pub enabled: bool,
+}
+
+impl MediaServerRow {
+    /// Decrypt the API key and rebuild the domain media server.
+    pub fn into_domain(self, key: &MasterKey) -> Result<MediaServer> {
+        let id = MediaServerId::from_uuid(self.id);
+        let plain = key.open(&self.api_key_enc, &RowAad::MediaServer(id))?;
+        let api_key = String::from_utf8(plain)
+            .map_err(|_| invariant("media_servers.api_key_enc is not UTF-8"))?;
+        let listen_port = self
+            .listen_port
+            .map(|p| port_u16("media_servers.listen_port", p))
+            .transpose()?;
+        Ok(MediaServer::rehydrate(MediaServerParams {
+            id,
+            name: self.name,
+            server_kind: parse_enum(&self.server_kind)?,
+            upstream_url: UpstreamUrl::new(&self.upstream_url)?,
+            api_key: SecretString::new(api_key),
+            route_host: self.route_host,
+            listen_port,
+            path_prefix_map: path_prefix_map_from_value(&self.path_prefix_map)?,
+            enabled: self.enabled,
+        })?)
+    }
+
+    /// Seal an API key for a media-server row (AAD = `media_servers.id`).
+    pub fn seal_api_key(
+        key: &MasterKey,
+        id: MediaServerId,
+        api_key: &SecretString,
+    ) -> Result<Vec<u8>> {
+        Ok(key.seal(api_key.expose().as_bytes(), &RowAad::MediaServer(id))?)
+    }
+}
+
+// ---------------------------------------------------------------- sync_tasks
+
+/// `sync_tasks` row.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct SyncTaskRow {
+    pub id: Uuid,
+    pub name: String,
+    pub account_id: Uuid,
+    pub remote_root_id: String,
+    pub remote_root_path: String,
+    pub local_root: String,
+    pub last_run_seq: i64,
+    pub delete_budget_config: serde_json::Value,
+    pub soft_delete_scans: i32,
+    pub max_component_bytes: i32,
+    pub fsync_files: bool,
+    pub cron_expr: Option<String>,
+    pub enabled: bool,
+}
+
+impl TryFrom<SyncTaskRow> for SyncTask {
+    type Error = DbError;
+    fn try_from(r: SyncTaskRow) -> Result<Self> {
+        let budget: DeleteBudgetJson = serde_json::from_value(r.delete_budget_config)?;
+        Ok(SyncTask::rehydrate(SyncTaskParams {
+            id: TaskId::from_uuid(r.id),
+            name: r.name,
+            account_id: AccountId::from_uuid(r.account_id),
+            remote_root_id: FileId::new(&r.remote_root_id)?,
+            remote_root_path: RemotePath::new(&r.remote_root_path)?,
+            local_root: path::normalize_local_root(&r.local_root)?,
+            delete_budget: budget.to_budget()?,
+            soft_delete_scans: non_neg_u32("sync_tasks.soft_delete_scans", r.soft_delete_scans)?,
+            path_policy: PathPolicy::new(non_neg_u32(
+                "sync_tasks.max_component_bytes",
+                r.max_component_bytes,
+            )? as usize)?,
+            fsync_files: r.fsync_files,
+            cron_expr: r.cron_expr,
+            enabled: r.enabled,
+        })?)
+    }
+}
+
+/// `task_media_servers` row.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct TaskMediaServerRow {
+    pub task_id: Uuid,
+    pub media_server_id: Uuid,
+    pub library_id: Option<String>,
+}
+
+// ---------------------------------------------------------------- cloud_dirs
+
+/// `cloud_dirs` row.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct CloudDirRow {
+    pub id: Uuid,
+    pub task_id: Uuid,
+    pub dir_id: String,
+    pub parent_dir_id: Option<String>,
+    pub remote_rel_path: String,
+    pub remote_mtime: Option<OffsetDateTime>,
+    pub last_seen_run_seq: i64,
+}
+
+/// A directory to upsert into `cloud_dirs` (UNNEST batch input).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CloudDirRecord {
+    /// Netdisk directory id.
+    pub dir_id: String,
+    /// Parent directory id (`None` for the task root).
+    pub parent_dir_id: Option<String>,
+    /// Path relative to the task's remote root.
+    pub remote_rel_path: String,
+    /// Remote mtime, if reported.
+    pub remote_mtime: Option<OffsetDateTime>,
+}
+
+// ---------------------------------------------------------------- media_files
+
+/// `media_files` row.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct MediaFileRow {
+    pub id: Uuid,
+    pub task_id: Uuid,
+    pub account_id: Uuid,
+    pub driver_kind: String,
+    pub file_id: String,
+    pub play_key: Option<String>,
+    pub file_category: String,
+    pub remote_rel_path: String,
+    pub local_rel_path: Option<String>,
+    pub pending_target_path: Option<String>,
+    pub size_bytes: i64,
+    pub sha1: Option<String>,
+    pub remote_mtime: Option<OffsetDateTime>,
+    pub status: String,
+    pub row_version: i64,
+    pub missing_scans: i32,
+    pub delete_protected: bool,
+    pub last_seen_run_seq: i64,
+    pub last_missing_run_seq: i64,
+    pub last_seen_at: OffsetDateTime,
+}
+
+impl TryFrom<MediaFileRow> for MediaFile {
+    type Error = DbError;
+    fn try_from(r: MediaFileRow) -> Result<Self> {
+        Ok(MediaFile::rehydrate(MediaFileParams {
+            id: MediaFileId::from_uuid(r.id),
+            task_id: TaskId::from_uuid(r.task_id),
+            account_id: AccountId::from_uuid(r.account_id),
+            driver_kind: parse_enum(&r.driver_kind)?,
+            file_id: FileId::new(&r.file_id)?,
+            play_key: r.play_key.as_deref().map(PlayKey::new).transpose()?,
+            category: parse_enum(&r.file_category)?,
+            remote_rel_path: r.remote_rel_path,
+            local_rel_path: r.local_rel_path,
+            pending_target_path: r.pending_target_path,
+            size_bytes: non_neg_u64("media_files.size_bytes", r.size_bytes)?,
+            sha1: r.sha1.as_deref().map(Sha1Hex::new).transpose()?,
+            remote_mtime: r.remote_mtime,
+            status: parse_enum(&r.status)?,
+            row_version: non_neg_u64("media_files.row_version", r.row_version)?,
+            missing_scans: non_neg_u32("media_files.missing_scans", r.missing_scans)?,
+            delete_protected: r.delete_protected,
+            last_seen_run_seq: non_neg_u64("media_files.last_seen_run_seq", r.last_seen_run_seq)?,
+            last_missing_run_seq: non_neg_u64(
+                "media_files.last_missing_run_seq",
+                r.last_missing_run_seq,
+            )?,
+            last_seen_at: r.last_seen_at,
+        })?)
+    }
+}
+
+/// One playback hot-path hit (docs/database.md §3.2). The caller applies the
+/// fail-closed rule via [`fail_closed_select`].
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct ResolveHit {
+    pub id: Uuid,
+    pub account_id: Uuid,
+    pub task_id: Uuid,
+    pub file_category: String,
+    pub size_bytes: i64,
+}
+
+/// Outcome of applying the cross-account fail-closed rule.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResolveOutcome {
+    /// Exactly one account owns the key.
+    Single(ResolveHit),
+    /// No active row.
+    NotFound,
+    /// Two or more accounts own the same `play_key` — never guess.
+    Ambiguous {
+        /// Distinct owners found.
+        accounts: Vec<Uuid>,
+    },
+}
+
+/// Apply the §3.2 judgement to a candidate list: `0` rows → `NotFound`; rows
+/// from one account → `Single`; rows spanning several accounts → `Ambiguous`.
+#[must_use]
+pub fn fail_closed_select(mut hits: Vec<ResolveHit>) -> ResolveOutcome {
+    let mut accounts: Vec<Uuid> = hits.iter().map(|h| h.account_id).collect();
+    accounts.sort_unstable();
+    accounts.dedup();
+    match accounts.len() {
+        0 => ResolveOutcome::NotFound,
+        1 => ResolveOutcome::Single(hits.remove(0)),
+        _ => ResolveOutcome::Ambiguous { accounts },
+    }
+}
+
+/// A staged BFS page item (`sync_run_items`), batched with UNNEST.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StagedItem {
+    /// Netdisk file id.
+    pub file_id: String,
+    /// Play key, when the driver reports one.
+    pub play_key: Option<String>,
+    /// Category.
+    pub file_category: FileCategory,
+    /// Path relative to the task's remote root.
+    pub remote_rel_path: String,
+    /// Size in bytes.
+    pub size_bytes: u64,
+    /// Remote SHA-1, if known.
+    pub sha1: Option<String>,
+    /// Remote mtime, if reported.
+    pub remote_mtime: Option<OffsetDateTime>,
+}
+
+/// `sync_run_items` row.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct SyncRunItemRow {
+    pub file_id: String,
+    pub play_key: Option<String>,
+    pub file_category: String,
+    pub remote_rel_path: String,
+    pub size_bytes: i64,
+    pub sha1: Option<String>,
+    pub remote_mtime: Option<OffsetDateTime>,
+}
+
+// ----------------------------------------------------------------- sync_runs
+
+/// `sync_runs` row.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct SyncRunRow {
+    pub id: Uuid,
+    pub task_id: Uuid,
+    pub run_seq: i64,
+    pub mode: String,
+    pub status: String,
+    pub failed_dirs: i32,
+    pub baseline_video_count: i32,
+    pub baseline_meta_count: i32,
+    pub bfs_checkpoint: Option<serde_json::Value>,
+    pub stats: serde_json::Value,
+    pub error_summary: Option<String>,
+    pub started_at: OffsetDateTime,
+    pub finished_at: Option<OffsetDateTime>,
+}
+
+impl SyncRunRow {
+    /// Parsed run status (fails loudly on an unknown literal).
+    pub fn status(&self) -> Result<SyncRunStatus> {
+        parse_enum(&self.status)
+    }
+
+    /// Parsed run mode.
+    pub fn mode(&self) -> Result<SyncRunMode> {
+        parse_enum(&self.mode)
+    }
+
+    /// `run_seq` as an unsigned monotonic counter.
+    #[must_use]
+    pub fn seq(&self) -> u64 {
+        u64::try_from(self.run_seq).unwrap_or(0)
+    }
+}
+
+// ----------------------------------------------------------- pending_deletes
+
+/// `pending_deletes` row.
+#[derive(Debug, Clone, PartialEq, FromRow)]
+pub struct PendingDeleteRow {
+    pub id: Uuid,
+    pub task_id: Uuid,
+    pub sync_run_id: Uuid,
+    pub sync_run_seq: i64,
+    pub media_file_id: Uuid,
+    pub expected_row_version: i64,
+    pub file_id: String,
+    pub file_category: String,
+    pub local_root_snapshot: String,
+    pub local_rel_path: String,
+    pub resolution: String,
+    pub resolved_at: Option<OffsetDateTime>,
+}
+
+impl PendingDeleteRow {
+    /// Parsed resolution.
+    pub fn resolution(&self) -> Result<PendingDeleteResolution> {
+        parse_enum(&self.resolution)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fail_closed_select_matches_database_doc() {
+        let a = Uuid::now_v7();
+        let b = Uuid::now_v7();
+        let t = Uuid::now_v7();
+        let hit = |account: Uuid| ResolveHit {
+            id: Uuid::now_v7(),
+            account_id: account,
+            task_id: t,
+            file_category: "VIDEO".into(),
+            size_bytes: 1,
+        };
+        assert_eq!(fail_closed_select(vec![]), ResolveOutcome::NotFound);
+        let one = hit(a);
+        let id = one.id;
+        assert_eq!(
+            fail_closed_select(vec![one]),
+            ResolveOutcome::Single(ResolveHit {
+                id,
+                account_id: a,
+                task_id: t,
+                file_category: "VIDEO".into(),
+                size_bytes: 1
+            })
+        );
+        // two tasks, same account → still single (same physical file)
+        assert!(matches!(
+            fail_closed_select(vec![hit(a), hit(a)]),
+            ResolveOutcome::Single(_)
+        ));
+        // two accounts → ambiguous, never ordered/guessed
+        let mut owners = vec![b, a];
+        owners.sort_unstable();
+        assert_eq!(
+            fail_closed_select(vec![hit(a), hit(b), hit(a)]),
+            ResolveOutcome::Ambiguous { accounts: owners }
+        );
+    }
+
+    #[test]
+    fn enum_parse_errors_carry_the_literal() {
+        let err = parse_enum::<SyncRunStatus>("RUNNING!").unwrap_err();
+        assert!(err.to_string().contains("RUNNING!"));
+        assert!(matches!(err, DbError::Core(CoreError::Enum(_))));
+        let err = port_u16("p", 0).unwrap_err();
+        assert!(err.to_string().contains("1..=65535"));
+    }
+}

@@ -4,8 +4,29 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+# SQLx 0.8 runtime queries (docs/database.md §1): rustls only, no OpenSSL.
 [dependencies]
 vane-core = { path = "../vane-core" }
+sqlx = { version = "0.8", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls-ring",
+    "postgres",
+    "uuid",
+    "time",
+    "json",
+    "migrate",
+    "macros",
+] }
+thiserror = "2"
+uuid = { version = "1", features = ["v7"] }
+time = { version = "0.3", features = ["std", "formatting", "parsing"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+async-trait = "0.1"
+blake3 = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true

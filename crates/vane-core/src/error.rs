@@ -21,6 +21,9 @@ pub struct EnumParseError {
 /// Umbrella error for the domain core.
 #[derive(Debug, Error)]
 pub enum CoreError {
+    /// A status/type string did not match any enum variant.
+    #[error(transparent)]
+    Enum(#[from] EnumParseError),
     /// Malformed identifier (`FileId`, `PlayKey`, extension, UUID …).
     #[error(transparent)]
     Id(#[from] crate::ids::IdError),
