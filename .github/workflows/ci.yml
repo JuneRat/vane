@@ -1,0 +1,69 @@
+# CI gates (AGENTS.md §4, docs/architecture.md §1.3, docs/database.md §1).
+#
+# The toolchain is pinned by rust-toolchain.toml; rustup honours it automatically
+# on GitHub runners.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  gates:
+    name: fmt / clippy / test / DAG
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test (no database required)
+        run: cargo test --workspace
+
+      - name: Workspace DAG guard (cargo metadata)
+        run: cargo test -p vane-core --test workspace_dag
+
+  postgres-integration:
+    name: PostgreSQL 18 integration (--ignored)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: vane
+          POSTGRES_PASSWORD: vane
+          POSTGRES_DB: vane
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U vane -d vane"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      # Consumed by vane-db integration tests marked #[ignore] (Wave 1).
+      VANE_TEST_DATABASE_URL: postgres://vane:vane@localhost:5432/vane
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Ignored integration tests against real PostgreSQL 18
+        run: cargo test --workspace -- --ignored
