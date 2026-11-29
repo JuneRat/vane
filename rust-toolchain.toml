@@ -1,0 +1,4 @@
+# Pin the toolchain so local and CI builds are identical (docs/architecture.md §1.3).
+[toolchain]
+channel = "1.98.1"
+components = ["rustfmt", "clippy"]

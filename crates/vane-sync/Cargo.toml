@@ -1,0 +1,13 @@
+[package]
+name = "vane-sync"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+vane-core = { path = "../vane-core" }
+vane-db = { path = "../vane-db" }
+vane-drivers = { path = "../vane-drivers" }
+
+[lints]
+workspace = true

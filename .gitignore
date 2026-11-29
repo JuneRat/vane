@@ -1,0 +1,25 @@
+# Rust build output
+/target/
+**/*.rs.bk
+
+# Local configuration and secrets — never commit (AGENTS.md §5)
+.env
+.env.*
+!.env.example
+config.local.toml
+config.toml
+*.key
+master.key
+master.salt
+
+# Runtime data directory (generated master key / salt live here)
+/data/
+
+# NOTE: `.sqlx/` is intentionally NOT ignored — it must be committed if
+# compile-time SQLx macros are ever enabled (docs/architecture.md §1.2).
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

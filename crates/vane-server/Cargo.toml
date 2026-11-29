@@ -1,0 +1,19 @@
+[package]
+name = "vane-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "vane"
+path = "src/main.rs"
+
+[dependencies]
+vane-core = { path = "../vane-core" }
+vane-db = { path = "../vane-db" }
+vane-drivers = { path = "../vane-drivers" }
+vane-proxy = { path = "../vane-proxy" }
+vane-sync = { path = "../vane-sync" }
+
+[lints]
+workspace = true

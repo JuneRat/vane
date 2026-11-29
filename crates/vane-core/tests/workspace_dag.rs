@@ -1,0 +1,124 @@
+//! Workspace DAG guard (AGENTS.md §2, docs/architecture.md §1.3).
+//!
+//! Runs `cargo metadata --no-deps` and asserts that every member crate depends
+//! only on the internal crates the architecture allows, so a reverse or
+//! cross-layer dependency fails `cargo test --workspace` before review.
+
+use std::{
+    collections::BTreeMap,
+    error::Error,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+use serde::Deserialize;
+
+/// Allowed internal (path) dependencies per member, mirroring AGENTS.md §2.
+const EXPECTED_DAG: &[(&str, &[&str])] = &[
+    ("vane-core", &[]),
+    ("vane-drivers", &["vane-core"]),
+    ("vane-db", &["vane-core"]),
+    ("vane-proxy", &["vane-core"]),
+    ("vane-sync", &["vane-core", "vane-db", "vane-drivers"]),
+    (
+        "vane-server",
+        &[
+            "vane-core",
+            "vane-db",
+            "vane-drivers",
+            "vane-proxy",
+            "vane-sync",
+        ],
+    ),
+];
+
+#[derive(Deserialize)]
+struct Metadata {
+    packages: Vec<Package>,
+}
+
+#[derive(Deserialize)]
+struct Package {
+    name: String,
+    #[serde(default)]
+    dependencies: Vec<Dependency>,
+}
+
+#[derive(Deserialize)]
+struct Dependency {
+    name: String,
+    /// Present only for path dependencies, i.e. workspace members.
+    path: Option<String>,
+}
+
+/// `crates/<member>` → workspace root. Falls back to the current directory when
+/// `CARGO_MANIFEST_DIR` is not set (e.g. the test binary is executed directly).
+fn workspace_root() -> PathBuf {
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let root = manifest_dir
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf);
+    root.unwrap_or(manifest_dir)
+}
+
+/// Collect the sorted internal dependency list of every workspace member.
+fn load_internal_deps() -> Result<BTreeMap<String, Vec<String>>, Box<dyn Error>> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = Command::new(cargo)
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .current_dir(workspace_root())
+        .output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "cargo metadata failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+    let metadata: Metadata = serde_json::from_slice(&output.stdout)?;
+
+    Ok(metadata
+        .packages
+        .into_iter()
+        .map(|pkg| {
+            let mut deps: Vec<String> = pkg
+                .dependencies
+                .into_iter()
+                .filter(|dep| dep.path.is_some())
+                .map(|dep| dep.name)
+                .collect();
+            deps.sort_unstable();
+            deps.dedup();
+            (pkg.name, deps)
+        })
+        .collect())
+}
+
+#[test]
+fn workspace_members_follow_the_declared_dag() {
+    let actual = load_internal_deps().expect("cargo metadata must succeed");
+
+    let expected: BTreeMap<&str, Vec<&str>> = EXPECTED_DAG
+        .iter()
+        .map(|(name, deps)| (*name, deps.to_vec()))
+        .collect();
+
+    assert_eq!(
+        actual.len(),
+        EXPECTED_DAG.len(),
+        "workspace must contain exactly the six Vane crates, found: {actual:?}"
+    );
+
+    for (name, allowed) in &expected {
+        let got = actual
+            .get(*name)
+            .unwrap_or_else(|| panic!("crate `{name}` is missing from the workspace"));
+        assert_eq!(
+            got, allowed,
+            "crate `{name}` violates the dependency DAG (AGENTS.md §2)"
+        );
+    }
+}

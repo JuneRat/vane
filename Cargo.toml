@@ -1,0 +1,22 @@
+# Vane virtual workspace (docs/architecture.md §1.3).
+#
+# - `resolver = "3"` is the Edition 2024 resolver; declared explicitly so the
+#   member crates inherit feature unification and target-specific behaviour.
+# - Workspace-wide lints are the single source of truth; every member crate must
+#   opt in with `[lints] workspace = true`.
+
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

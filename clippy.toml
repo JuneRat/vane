@@ -1,0 +1,4 @@
+# `unwrap_used` / `expect_used` are denied workspace-wide via
+# `[workspace.lints.clippy]`; only test code is exempt (AGENTS.md §3).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true

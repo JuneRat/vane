@@ -1,0 +1,11 @@
+[package]
+name = "vane-proxy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+vane-core = { path = "../vane-core" }
+
+[lints]
+workspace = true
