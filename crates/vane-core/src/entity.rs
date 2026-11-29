@@ -414,9 +414,9 @@ impl MediaServer {
         self.enabled
     }
 
-    /// Map an `Item.Path` reported by this server onto a host path. Returns the
-    /// longest matching host prefix mapping, or the input unchanged when no
-    /// mapping applies (server runs on the host).
+    /// Map an `Item.Path` reported by this server onto a host path using the
+    /// longest matching `path_prefix_map` entry. Returns `None` when no mapping
+    /// applies (the server already sees host paths).
     #[must_use]
     pub fn map_item_path_to_host(&self, item_path: &str) -> Option<String> {
         let under = |prefix: &str| -> bool {
@@ -1147,6 +1147,21 @@ mod tests {
         );
         assert_eq!(s.map_item_path_to_host("/media-sibling/a.strm"), None);
         assert!(PathPrefixMapping::new("relative", "/x").is_err());
+        let root_map = MediaServer::register(
+            "root",
+            ServerKind::Emby,
+            UpstreamUrl::new("http://e:8096").unwrap(),
+            SecretString::new("k"),
+            Some("r"),
+            None,
+            vec![PathPrefixMapping::new("/", "/").unwrap()],
+        )
+        .unwrap();
+        assert_eq!(
+            root_map.map_item_path_to_host("/media/x.strm").as_deref(),
+            Some("/media/x.strm")
+        );
+        assert_eq!(root_map.map_item_path_to_host("/").as_deref(), Some("/"));
     }
 
     #[test]

@@ -8,14 +8,14 @@ use thiserror::Error;
 /// Parse failure shared by all `FromStr` implementations produced by
 /// [`crate::enums::str_enum!`].
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("invalid {type_name} `{input}`, expected one of: {expected}")]
+#[error("invalid {type_name} `{input}`, expected one of: {}", expected.join(", "))]
 pub struct EnumParseError {
     /// Rust type name of the enum being parsed.
     pub type_name: &'static str,
     /// The rejected input.
     pub input: String,
-    /// Comma-separated list of accepted values.
-    pub expected: &'static str,
+    /// Accepted wire values.
+    pub expected: &'static [&'static str],
 }
 
 /// Umbrella error for the domain core.

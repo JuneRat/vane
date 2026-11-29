@@ -143,6 +143,29 @@ pub fn is_exact_strm_content(bytes: &[u8], expected: &StrmUrl) -> bool {
     bytes == expected.as_bytes()
 }
 
+/// Strong fingerprint for the "safe adoption" rule (architecture.md §6.5) across
+/// `internal_base` migrations: existing `.strm` bytes are Vane's own iff they
+/// equal the canonical URL **or** are a managed URL under any historical alias
+/// base with exactly the same `/p/{driver}/{play_key}.{ext}` tail.
+#[must_use]
+pub fn is_adoptable_strm_content(
+    bytes: &[u8],
+    expected: &StrmUrl,
+    bases: &[&InternalBase],
+) -> bool {
+    if is_exact_strm_content(bytes, expected) {
+        return true;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let expected_tail = expected.as_str().rsplit_once("/p/").map_or("", |(_, t)| t);
+    let Some((_, tail)) = text.rsplit_once("/p/") else {
+        return false;
+    };
+    expected_tail == tail && looks_like_managed_url(text, bases)
+}
+
 /// Whether `url` starts with any of the given bases followed by `/p/` — the
 /// O(1), zero-false-positive test the proxy uses to recognise Vane-managed
 /// `.strm` media sources in `PlaybackInfo` responses.
@@ -313,6 +336,61 @@ mod tests {
         let k129 = "x".repeat(129);
         assert!(parse_p_path(&format!("/p/115/{k128}.mkv")).is_ok());
         assert!(parse_p_path(&format!("/p/115/{k129}.mkv")).is_err());
+    }
+
+    #[test]
+    fn adoption_fingerprint_accepts_exact_and_alias_bases_only() {
+        let canonical = InternalBase::new("http://vane.lan:19798").unwrap();
+        let alias = InternalBase::new("http://192.168.1.10:19798").unwrap();
+        let bases = [&canonical, &alias];
+        let expected = build(
+            &canonical,
+            DriverKind::Open115,
+            &PlayKey::new("dtctprlmfkl4exiok").unwrap(),
+            &Ext::new("mkv").unwrap(),
+        );
+        assert!(is_adoptable_strm_content(
+            expected.as_bytes(),
+            &expected,
+            &bases
+        ));
+        assert!(is_adoptable_strm_content(
+            b"http://192.168.1.10:19798/p/115/dtctprlmfkl4exiok.mkv",
+            &expected,
+            &bases
+        ));
+        assert!(
+            !is_adoptable_strm_content(
+                b"http://192.168.1.10:19798/api/115/dtctprlmfkl4exiok.mkv",
+                &expected,
+                &bases
+            ),
+            "must be exactly {{alias}}/p/{{tail}}"
+        );
+        assert!(
+            !is_adoptable_strm_content(
+                b"http://192.168.1.10:19798/p/115/dtctprlmfkl4exiok.mp4",
+                &expected,
+                &bases
+            ),
+            "different ext"
+        );
+        assert!(
+            !is_adoptable_strm_content(
+                b"http://other:19798/p/115/dtctprlmfkl4exiok.mkv",
+                &expected,
+                &bases
+            ),
+            "unknown base"
+        );
+        assert!(
+            !is_adoptable_strm_content(
+                b"http://vane.lan:19798/p/115/dtctprlmfkl4exiok.mkv\n",
+                &expected,
+                &bases
+            ),
+            "trailing newline is not canonical"
+        );
     }
 
     #[test]

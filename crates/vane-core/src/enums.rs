@@ -27,8 +27,8 @@ macro_rules! str_enum {
             /// Every variant, in declaration order.
             pub const ALL: &'static [$name] = &[ $( $name::$variant, )+ ];
 
-            /// Comma-separated wire values, for error messages.
-            pub const EXPECTED: &'static str = concat!( $( $wire, ", ", )+ );
+            /// Accepted wire values, for error messages.
+            pub const EXPECTED: &'static [&'static str] = &[ $( $wire, )+ ];
 
             /// Canonical wire spelling. Use this instead of string literals.
             #[must_use]

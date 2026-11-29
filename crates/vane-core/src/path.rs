@@ -104,45 +104,55 @@ impl PathPolicy {
     }
 
     /// Sanitise one remote name into a safe local component:
-    /// NFC → replace SMB/control characters with `_` → escape Windows device
-    /// names → strip trailing dots/spaces → truncate with a 6-hex deterministic
-    /// hash when over `max_component_bytes`.
+    /// NFC → replace SMB/control characters with `_` → strip trailing dots/spaces
+    /// → escape Windows device names → escape the temp-file prefix → truncate
+    /// with a 6-hex deterministic hash when over `max_component_bytes`.
     pub fn sanitize(&self, raw: &str) -> Result<Component, PathError> {
         if raw.contains('\0') {
             return Err(PathError::ContainsNul);
         }
         let nfc: String = raw.nfc().collect();
-        let mut cleaned: String = nfc
+        let replaced: String = nfc
             .chars()
             .map(|c| if is_smb_illegal(c) { '_' } else { c })
             .collect();
-        if let Some((stem, rest)) = cleaned.split_once('.') {
-            let upper = stem.to_ascii_uppercase();
-            if RESERVED_STEMS.contains(&upper.as_str()) {
-                cleaned = format!("{stem}_.{rest}");
-            }
-        } else if RESERVED_STEMS.contains(&cleaned.to_ascii_uppercase().as_str()) {
-            cleaned.push('_');
+        // Trailing dots/spaces go first so "CON " or "NUL .txt" cannot slip past the
+        // reserved-name check (Windows treats them as the device name).
+        let mut cleaned = replaced.trim_end_matches(['.', ' ']).to_owned();
+        let (stem, rest) = cleaned
+            .split_once('.')
+            .map_or((cleaned.as_str(), None), |(s, r)| (s, Some(r)));
+        let stem_trimmed = stem.trim_end_matches(['.', ' ']);
+        if RESERVED_STEMS.contains(&stem_trimmed.to_ascii_uppercase().as_str()) {
+            cleaned = match rest {
+                Some(r) => format!("{stem_trimmed}_.{r}"),
+                None => format!("{stem_trimmed}_"),
+            };
         }
-        let trimmed = cleaned.trim_end_matches(['.', ' ']);
-        if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
             return Err(PathError::ReservedComponent(raw.to_owned()));
         }
-        if trimmed.len() > self.max_component_bytes {
-            return self.truncate_with_hash(trimmed);
+        // A final name that looks like a `.vane.tmp.*` leftover would be deleted by
+        // the stale-temp sweep, so neutralise the prefix.
+        if cleaned.starts_with(TEMP_PREFIX) {
+            cleaned = format!("_{cleaned}");
         }
-        Ok(Component(trimmed.into()))
+        if cleaned.len() > self.max_component_bytes {
+            return self.truncate_with_hash(&cleaned);
+        }
+        Ok(Component(cleaned.into()))
     }
 
     /// Deterministically disambiguate two managed files that sanitise to the
-    /// same component: insert `.{hash6(file_id)}` before the extension, then
+    /// same component: insert `.{hash6(file_id)}` before the final extension, then
     /// re-apply the byte limit (architecture.md §6.5 "受管同目录碰撞按 file_id
-    /// 确定性后缀消歧").
-    pub fn disambiguate(&self, component: &str, file_id: &FileId) -> Result<Component, PathError> {
-        if component.contains('\0') {
-            return Err(PathError::ContainsNul);
-        }
-        let (stem, ext) = split_extension(component);
+    /// 确定性后缀消歧"). Accepts only an already-sanitised [`Component`].
+    pub fn disambiguate(
+        &self,
+        component: &Component,
+        file_id: &FileId,
+    ) -> Result<Component, PathError> {
+        let (stem, ext) = split_extension(component.as_str());
         let tagged = format!("{stem}.{}{ext}", hash6(file_id.as_str().as_bytes()));
         if tagged.len() > self.max_component_bytes {
             return self.truncate_with_hash(&tagged);
@@ -405,19 +415,20 @@ mod tests {
     fn disambiguate_inserts_file_id_hash_before_extension() {
         let policy = PathPolicy::default();
         let id = FileId::new("2323423573680609857").unwrap();
+        let cmp = |raw: &str| policy.sanitize(raw).unwrap();
         // The hash goes right before the final extension (architecture.md §6.3:
         // `{stem} - {ext}.{hash6}.strm`).
-        let d = policy.disambiguate("Movie.mkv.strm", &id).unwrap();
+        let d = policy.disambiguate(&cmp("Movie.mkv.strm"), &id).unwrap();
         let expected_hash = hash6(b"2323423573680609857");
         assert_eq!(d.as_str(), format!("Movie.mkv.{expected_hash}.strm"));
         let d2 = policy
-            .disambiguate("Movie.mkv.strm", &FileId::new("1").unwrap())
+            .disambiguate(&cmp("Movie.mkv.strm"), &FileId::new("1").unwrap())
             .unwrap();
         assert_ne!(d, d2);
-        let bare = policy.disambiguate("Poster", &id).unwrap();
+        let bare = policy.disambiguate(&cmp("Poster"), &id).unwrap();
         assert_eq!(bare.as_str(), format!("Poster.{expected_hash}"));
         // and it still respects the byte limit
-        let long = format!("{}.mkv", "a".repeat(245));
+        let long = cmp(&format!("{}.mkv", "a".repeat(245)));
         let d = policy.disambiguate(&long, &id).unwrap();
         assert!(d.as_str().len() <= 240 && d.as_str().ends_with(".mkv"));
     }

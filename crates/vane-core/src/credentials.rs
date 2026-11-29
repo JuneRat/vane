@@ -8,7 +8,7 @@
 use std::fmt;
 
 use async_trait::async_trait;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use crate::{ids::AccountId, secret::SecretString};
@@ -162,23 +162,10 @@ struct Wire {
     refresh_token_expires_at: String,
 }
 
-// `serde` derives are deliberately not placed on `Credentials` itself so that
-// no generic serialisation path can ever leak a token.
-impl Serialize for Credentials {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let bytes = self
-            .to_envelope_plaintext()
-            .map_err(serde::ser::Error::custom)?;
-        serializer.serialize_bytes(&bytes)
-    }
-}
-
-impl<'de> Deserialize<'de> for Credentials {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let bytes = <Vec<u8>>::deserialize(deserializer)?;
-        Self::from_envelope_plaintext(&bytes).map_err(serde::de::Error::custom)
-    }
-}
+// No `Serialize`/`Deserialize` for `Credentials` on purpose: the only serialised form
+// is the explicit `to_envelope_plaintext()` / `from_envelope_plaintext()` pair,
+// which is sealed inside the AEAD envelope. A generic serde path would make it
+// too easy to leak tokens through API responses or structured logs.
 
 /// What [`CredentialStore::load`] returns: the decrypted pair plus the
 /// optimistic-lock version it was stored under.
@@ -315,8 +302,6 @@ mod tests {
         );
         let back = Credentials::from_envelope_plaintext(&bytes).unwrap();
         assert_eq!(back, c);
-        let json = serde_json::to_vec(&c).unwrap();
-        assert_eq!(serde_json::from_slice::<Credentials>(&json).unwrap(), c);
         assert!(Credentials::from_envelope_plaintext(b"{}").is_err());
         assert!(Credentials::from_envelope_plaintext(b"not json").is_err());
     }

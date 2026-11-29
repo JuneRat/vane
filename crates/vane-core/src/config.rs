@@ -23,7 +23,7 @@ pub const ENV_DATABASE_URL: &str = "VANE_DATABASE_URL";
 pub const ENV_DATA_DIR: &str = "VANE_DATA_DIR";
 pub const ENV_ADMIN_TOKEN: &str = "VANE_ADMIN_TOKEN";
 pub const ENV_MASTER_KEY: &str = "VANE_MASTER_KEY";
-pub const ENV_P115_APP_ID: &str = "VANE_P115_APP_ID";
+pub const ENV_OPEN115_APP_ID: &str = "VANE_OPEN115_APP_ID";
 pub const ENV_LOG_LEVEL: &str = "VANE_LOG_LEVEL";
 pub const ENV_PROXY_LISTEN: &str = "VANE_PROXY_LISTEN";
 pub const ENV_RESOLVER_LISTEN: &str = "VANE_RESOLVER_LISTEN";
@@ -31,9 +31,50 @@ pub const ENV_ADMIN_LISTEN: &str = "VANE_ADMIN_LISTEN";
 pub const ENV_TRUSTED_PROXY_HOPS: &str = "VANE_TRUSTED_PROXY_HOPS";
 pub const ENV_INTERNAL_BASE: &str = "VANE_INTERNAL_BASE";
 pub const ENV_INTERNAL_BASE_ALIASES: &str = "VANE_INTERNAL_BASE_ALIASES";
+pub const ENV_VIDEO_EXTENSIONS: &str = "VANE_VIDEO_EXTENSIONS";
+pub const ENV_SUBTITLE_EXTENSIONS: &str = "VANE_SUBTITLE_EXTENSIONS";
+pub const ENV_IMAGE_EXTENSIONS: &str = "VANE_IMAGE_EXTENSIONS";
+pub const ENV_NFO_EXTENSION: &str = "VANE_NFO_EXTENSION";
 
 /// Default probe order when no explicit path is given.
 pub const DEFAULT_CONFIG_PATHS: &[&str] = &["./config.toml", "/etc/vane/config.toml"];
+
+/// PostgreSQL connection string. Carries the database password, so `Debug`
+/// is redacted; the clear value is only available through [`DatabaseUrl::expose`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct DatabaseUrl(SecretString);
+
+impl DatabaseUrl {
+    /// Wrap a raw `postgres://user:password@host/db` URL.
+    #[must_use]
+    pub fn new(raw: impl Into<String>) -> Self {
+        Self(SecretString::new(raw))
+    }
+
+    /// The clear connection string — only for building the `sqlx` pool.
+    #[must_use]
+    pub fn expose(&self) -> &str {
+        self.0.expose()
+    }
+
+    /// Whether the URL is empty or whitespace.
+    #[must_use]
+    pub fn is_blank(&self) -> bool {
+        self.0.expose().trim().is_empty()
+    }
+}
+
+impl fmt::Debug for DatabaseUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DatabaseUrl([REDACTED])")
+    }
+}
+
+impl<'de> Deserialize<'de> for DatabaseUrl {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d).map(Self::new)
+    }
+}
 
 /// Configuration loading / validation failures.
 #[derive(Debug, Error)]
@@ -99,8 +140,8 @@ pub struct ConfigLayer {
     /// Explicit config file path (`--config` / `VANE_CONFIG`).
     #[serde(skip)]
     pub config_path: Option<PathBuf>,
-    /// `VANE_DATABASE_URL`.
-    pub database_url: Option<String>,
+    /// `VANE_DATABASE_URL` (redacted in `Debug`).
+    pub database_url: Option<DatabaseUrl>,
     /// Persistent data directory (master key / salt live here).
     pub data_dir: Option<PathBuf>,
     /// Admin API bearer token.
@@ -110,7 +151,7 @@ pub struct ConfigLayer {
     #[serde(rename = "master_key", deserialize_with = "de_secret")]
     pub master_key: Option<SecretString>,
     /// 115 Open Platform App ID owned by the operator.
-    pub p115_app_id: Option<u64>,
+    pub open115_app_id: Option<u64>,
     /// `trace|debug|info|warn|error`.
     pub log_level: Option<LogLevel>,
     /// `:8097` Emby/Jellyfin reverse-proxy listener.
@@ -154,12 +195,15 @@ impl ConfigLayer {
         };
         Ok(Self {
             config_path: opt(ENV_CONFIG).map(PathBuf::from),
-            database_url: opt(ENV_DATABASE_URL),
+            database_url: opt(ENV_DATABASE_URL).map(DatabaseUrl::new),
             data_dir: opt(ENV_DATA_DIR).map(PathBuf::from),
             admin_token: opt(ENV_ADMIN_TOKEN).map(SecretString::new),
             master_key: opt(ENV_MASTER_KEY).map(SecretString::new),
-            p115_app_id: opt(ENV_P115_APP_ID)
-                .map(|v| v.parse::<u64>().map_err(|_| invalid(ENV_P115_APP_ID, &v)))
+            open115_app_id: opt(ENV_OPEN115_APP_ID)
+                .map(|v| {
+                    v.parse::<u64>()
+                        .map_err(|_| invalid(ENV_OPEN115_APP_ID, &v))
+                })
                 .transpose()?,
             log_level: opt(ENV_LOG_LEVEL)
                 .map(|v| LogLevel::parse(&v).map_err(|_| invalid(ENV_LOG_LEVEL, &v)))
@@ -190,10 +234,10 @@ impl ConfigLayer {
                 .transpose()?,
             internal_base: opt(ENV_INTERNAL_BASE),
             internal_base_aliases: list(ENV_INTERNAL_BASE_ALIASES)?,
-            video_extensions: list("VANE_VIDEO_EXTENSIONS")?,
-            subtitle_extensions: list("VANE_SUBTITLE_EXTENSIONS")?,
-            image_extensions: list("VANE_IMAGE_EXTENSIONS")?,
-            nfo_extension: opt("VANE_NFO_EXTENSION"),
+            video_extensions: list(ENV_VIDEO_EXTENSIONS)?,
+            subtitle_extensions: list(ENV_SUBTITLE_EXTENSIONS)?,
+            image_extensions: list(ENV_IMAGE_EXTENSIONS)?,
+            nfo_extension: opt(ENV_NFO_EXTENSION),
         })
     }
 
@@ -209,7 +253,7 @@ impl ConfigLayer {
             data_dir,
             admin_token,
             master_key,
-            p115_app_id,
+            open115_app_id,
             log_level,
             proxy_listen,
             resolver_listen,
@@ -245,8 +289,8 @@ fn de_secret<'de, D: Deserializer<'de>>(d: D) -> Result<Option<SecretString>, D:
 pub struct StaticConfig {
     /// Config file that contributed TOML values, if any.
     pub config_file: Option<PathBuf>,
-    /// PostgreSQL connection string.
-    pub database_url: String,
+    /// PostgreSQL connection string (redacted in `Debug`).
+    pub database_url: DatabaseUrl,
     /// Persistent data directory (absolute).
     pub data_dir: PathBuf,
     /// Admin API bearer token.
@@ -255,7 +299,7 @@ pub struct StaticConfig {
     /// the key file in `data_dir` is used.
     pub master_key: Option<SecretString>,
     /// 115 Open Platform App ID.
-    pub p115_app_id: u64,
+    pub open115_app_id: u64,
     /// Log level.
     pub log_level: LogLevel,
     /// `:8097` reverse-proxy listener.
@@ -288,7 +332,7 @@ impl fmt::Display for StaticConfig {
             .field("data_dir", &self.data_dir)
             .field("admin_token", &self.admin_token)
             .field("master_key", &self.master_key)
-            .field("p115_app_id", &self.p115_app_id)
+            .field("open115_app_id", &self.open115_app_id)
             .field("log_level", &self.log_level)
             .field("proxy_listen", &self.proxy_listen)
             .field("resolver_listen", &self.resolver_listen)
@@ -301,6 +345,16 @@ impl fmt::Display for StaticConfig {
 impl StaticConfig {
     /// Load from the process environment: `CLI > VANE_* env > TOML > defaults`.
     pub fn load(cli: &ConfigLayer, env: &dyn EnvSource) -> Result<Self, ConfigError> {
+        Self::load_with(cli, env, DEFAULT_CONFIG_PATHS)
+    }
+
+    /// [`StaticConfig::load`] with an injectable default-path probe list (tests
+    /// pass an empty slice so a developer's local `config.toml` cannot leak in).
+    pub fn load_with(
+        cli: &ConfigLayer,
+        env: &dyn EnvSource,
+        default_paths: &[&str],
+    ) -> Result<Self, ConfigError> {
         let env_layer = ConfigLayer::from_env(env)?;
         let explicit = cli
             .config_path
@@ -311,11 +365,7 @@ impl StaticConfig {
                 let layer = ConfigLayer::from_toml_file(&path)?;
                 (layer, Some(path))
             }
-            None => match DEFAULT_CONFIG_PATHS
-                .iter()
-                .map(Path::new)
-                .find(|p| p.is_file())
-            {
+            None => match default_paths.iter().map(Path::new).find(|p| p.is_file()) {
                 Some(path) => {
                     let layer = ConfigLayer::from_toml_file(path)?;
                     (layer, Some(path.to_path_buf()))
@@ -335,7 +385,7 @@ impl StaticConfig {
         };
         let database_url = layer
             .database_url
-            .filter(|s| !s.trim().is_empty())
+            .filter(|u| !u.is_blank())
             .ok_or(ConfigError::Missing("database_url"))?;
         let data_dir = layer.data_dir.ok_or(ConfigError::Missing("data_dir"))?;
         if !data_dir.is_absolute() {
@@ -345,12 +395,12 @@ impl StaticConfig {
             .admin_token
             .filter(|t| !t.expose().trim().is_empty())
             .ok_or(ConfigError::Missing("admin_token"))?;
-        let p115_app_id = layer
-            .p115_app_id
-            .ok_or(ConfigError::Missing("p115_app_id"))?;
-        if p115_app_id == 0 {
+        let open115_app_id = layer
+            .open115_app_id
+            .ok_or(ConfigError::Missing("open115_app_id"))?;
+        if open115_app_id == 0 {
             return Err(invalid(
-                "p115_app_id",
+                "open115_app_id",
                 "must be a positive 115 Open Platform App ID",
             ));
         }
@@ -403,7 +453,7 @@ impl StaticConfig {
             data_dir,
             admin_token,
             master_key: layer.master_key.filter(|k| !k.is_empty()),
-            p115_app_id,
+            open115_app_id,
             log_level: layer.log_level.unwrap_or_default(),
             proxy_listen: layer
                 .proxy_listen
@@ -477,7 +527,7 @@ mod tests {
             (ENV_DATABASE_URL, "postgres://vane:pw@postgres:5432/vane"),
             (ENV_DATA_DIR, "/var/lib/vane"),
             (ENV_ADMIN_TOKEN, "admin-token"),
-            (ENV_P115_APP_ID, "100197369"),
+            (ENV_OPEN115_APP_ID, "100197369"),
             (ENV_INTERNAL_BASE, "http://vane.lan:19798"),
         ]
     }
@@ -498,7 +548,7 @@ mod tests {
 database_url = "postgres://from-toml/vane"
 data_dir = "/data"
 admin_token = "toml-token"
-p115_app_id = 111
+open115_app_id = 111
 log_level = "debug"
 proxy_listen = "0.0.0.0:9000"
 internal_base = "http://toml:19798"
@@ -516,9 +566,9 @@ trusted_proxy_hops = 2
             log_level: Some(LogLevel::Error),
             ..Default::default()
         };
-        let cfg = StaticConfig::load(&cli, &env).unwrap();
+        let cfg = StaticConfig::load_with(&cli, &env, &[]).unwrap();
         assert_eq!(cfg.config_file, Some(toml_path));
-        assert_eq!(cfg.database_url, "postgres://from-env/vane"); // env beats toml
+        assert_eq!(cfg.database_url.expose(), "postgres://from-env/vane"); // env beats toml
         assert_eq!(cfg.log_level, LogLevel::Error); // cli beats env
         assert_eq!(cfg.internal_base.as_str(), "http://env:19798");
         assert_eq!(cfg.admin_token.expose(), "toml-token"); // only in toml
@@ -532,9 +582,9 @@ trusted_proxy_hops = 2
     fn no_file_is_fine_when_env_supplies_every_bootstrap_item() {
         let required = required_env();
         let env = map(&required);
-        let cfg = StaticConfig::load(&ConfigLayer::default(), &env).unwrap();
+        let cfg = StaticConfig::load_with(&ConfigLayer::default(), &env, &[]).unwrap();
         assert_eq!(cfg.config_file, None);
-        assert_eq!(cfg.p115_app_id, 100197369);
+        assert_eq!(cfg.open115_app_id, 100197369);
         assert_eq!(cfg.admin_listen, "127.0.0.1:19799".parse().unwrap());
         assert_eq!(cfg.video_extensions[0].as_str(), "mkv");
         assert_eq!(cfg.nfo_extension.as_str(), "nfo");
@@ -543,11 +593,11 @@ trusted_proxy_hops = 2
 
     #[test]
     fn missing_required_fields_are_named() {
-        let cfg = StaticConfig::load(&ConfigLayer::default(), &map(&[])).unwrap_err();
+        let cfg = StaticConfig::load_with(&ConfigLayer::default(), &map(&[]), &[]).unwrap_err();
         assert!(matches!(cfg, ConfigError::Missing("database_url")));
         let required = required_env();
         let env = map(&required[1..]);
-        let cfg = StaticConfig::load(&ConfigLayer::default(), &env).unwrap_err();
+        let cfg = StaticConfig::load_with(&ConfigLayer::default(), &env, &[]).unwrap_err();
         assert!(matches!(cfg, ConfigError::Missing("database_url")));
     }
 
@@ -565,7 +615,8 @@ trusted_proxy_hops = 2
             Err(ConfigError::ReadConfig(_, _))
         ));
         // No default config.toml in the workspace → load succeeds purely from env.
-        let cfg = StaticConfig::load(&ConfigLayer::default(), &map(&required_env())).unwrap();
+        let cfg =
+            StaticConfig::load_with(&ConfigLayer::default(), &map(&required_env()), &[]).unwrap();
         assert_eq!(cfg.config_file, None);
     }
 
@@ -587,11 +638,11 @@ trusted_proxy_hops = 2
 
     #[test]
     fn env_parse_errors_name_the_variable() {
-        let err = ConfigLayer::from_env(&map(&[(ENV_P115_APP_ID, "not-a-number")])).unwrap_err();
+        let err = ConfigLayer::from_env(&map(&[(ENV_OPEN115_APP_ID, "not-a-number")])).unwrap_err();
         assert!(matches!(
             err,
             ConfigError::EnvVar {
-                key: ENV_P115_APP_ID,
+                key: ENV_OPEN115_APP_ID,
                 ..
             }
         ));
@@ -616,10 +667,10 @@ trusted_proxy_hops = 2
     #[test]
     fn validation_rejects_bad_values() {
         let base = || ConfigLayer {
-            database_url: Some("x".into()),
+            database_url: Some(DatabaseUrl::new("x")),
             data_dir: Some(PathBuf::from("/data")),
             admin_token: Some(SecretString::new("t")),
-            p115_app_id: Some(1),
+            open115_app_id: Some(1),
             internal_base: Some("http://vane:19798".into()),
             ..Default::default()
         };
@@ -639,13 +690,13 @@ trusted_proxy_hops = 2
         assert!(matches!(
             StaticConfig::resolve(
                 ConfigLayer {
-                    p115_app_id: Some(0),
+                    open115_app_id: Some(0),
                     ..base()
                 },
                 None
             ),
             Err(ConfigError::Invalid {
-                field: "p115_app_id",
+                field: "open115_app_id",
                 ..
             })
         ));
@@ -717,13 +768,13 @@ trusted_proxy_hops = 2
             (ENV_ADMIN_TOKEN, "s3cret-admin"),
             (ENV_MASTER_KEY, "hex:abcd"),
             (ENV_DATA_DIR, "/data"),
-            (ENV_P115_APP_ID, "1"),
+            (ENV_OPEN115_APP_ID, "1"),
             (ENV_INTERNAL_BASE, "http://vane:19798"),
             (ENV_DATABASE_URL, "postgres://u:p@h/db"),
         ]);
         let layer = ConfigLayer::from_env(&env).unwrap();
         assert!(!format!("{layer:?}").contains("s3cret-admin"));
-        let cfg = StaticConfig::load(&ConfigLayer::default(), &env).unwrap();
+        let cfg = StaticConfig::load_with(&ConfigLayer::default(), &env, &[]).unwrap();
         assert!(!format!("{cfg:?}").contains("s3cret-admin"));
         assert!(!format!("{cfg}").contains("abcd"));
         assert_eq!(

@@ -117,7 +117,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
   - **`[Phase 2]`**：完善 **Jellyfin 10.10+ / 后续新版**方言差异与按库刷新细分适配。
 - **`PlaybackInfo`（`GET`/`POST`）**：
   - 默认**保守兼容模式**，透传上游并旁路缓存匹配 `{internal_base}/p/`（支持配置历史 `internal_base` 别名）的 `MediaSources` 路径映射（Key 为 `(media_server_id, item_id, media_source_id)`，TTL 10 分钟）；**默认不篡改 `DeviceProfile`、不删除 `TranscodingUrl`**。
-  - 若请求携带用户令牌且上游返回 `2xx`，可同步写入该用户令牌对当前 `item_id` 的短 TTL 鉴权缓存。
+  - `PlaybackInfo` 透传返回 `2xx` 时**仅可**写入上条的只读路径映射缓存；**严禁**据此写入层 2 鉴权缓存——Wave 0 实测该端点不做库权限校验，无权用户同样得到 `200`，若以此放行会直接绕过层 2。层 2 鉴权缓存**只能**由 `GET /Items?Ids={id}` 返回 `TotalRecordCount == 1` 写入。
 - **映射缓存未命中兜底**：
   - 长视频拖动/重连导致 10 分钟映射过期，或客户端跳过 `PlaybackInfo` 直连流媒体/下载端点时，**使用客户端自身令牌**调用 `GET /Items?Ids={id}&Fields=Path,MediaSources`（`TotalRecordCount == 1` 即同时完成用户鉴权与路径映射回填，见 §3.2）同步完成校验，严禁直接降级为 NAS 中转大流量视频，亦严禁使用服务器管理员 API Key 或任何不做库权限校验的端点绕过用户鉴权。
 - **`/Videos/{id}/(stream|original).*`（`GET`）与 `/Items/{id}/Download`（`GET`/`HEAD`；Emby 4.9.5 上该路由不存在、始终 404，仅 Jellyfin 兼容保留）**：
@@ -246,7 +246,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 - **符号链接与目录替换 TOCTOU 防护**：路径组件严禁包含 `.` / `..` / 绝对路径前缀；不仅做字符串路径 `strip_prefix` 校验，更须基于打开的 `local_root` 目录句柄（`dirfd`）逐级使用 `O_DIRECTORY | O_NOFOLLOW` 打开子目录（推荐 `rustix::fs::openat` 或 `cap-std` 安全封装），所有 `openat`/`renameat_with`/`unlinkat` 均相对已校验的父 `dirfd` 执行，从根源消除“检查符号链接后再按路径操作”的目录替换 TOCTOU 竞态。
 - **清洗、截断与碰撞检测**：
   - 路径组件强制 Unicode NFC 规范化、SMB 非法字符清洗、**Windows/SMB 保留设备名**（`CON`、`PRN`、`AUX`、`NUL`、`COM1`–`COM9`、`LPT1`–`LPT9`，加安全后缀避让）及**尾部点号/空格**去除；
-  - 按可配置 `max_component_bytes` 字节截断（取值 32..=255，默认 240B，群晖 eCryptfs 可设 130B；截断保留扩展名并附 6 位确定性 BLAKE3 哈希 `{stem}.{hash6}{ext}`，碰撞消歧为 `{stem}.{ext}.{hash6(file_id)}.strm`）；
+  - 按可配置 `max_component_bytes` 字节截断（取值 32..=255，默认 240B，群晖 eCryptfs 可设 130B；截断保留扩展名并附 6 位确定性 BLAKE3 哈希 `{stem}.{hash6}{ext}`，碰撞消歧为 `{stem} - {ext}.{hash6(file_id)}.strm`（哈希插在最后一个扩展名之前））；
   - 若清洗/截断后同目录内仍与另一受管文件或未受管本地文件碰撞，**禁止静默覆盖**：受管同目录碰撞按 `file_id` 确定性后缀消歧；未受管占用则按场景区分——新文件置 `CONFLICT_CREATE`（`local_rel_path = NULL`），已有文件移动置 `CONFLICT_MOVE`（保留旧 `local_rel_path`），均暂停落盘并告警。
 - **写前意向、安全纳管与 `fsync`**：新建文件先在 DB 写入 `WRITING` 意向（携带目标 `local_rel_path`），再使用 `tempfile::Builder::new().prefix(".vane.tmp.").tempfile_in(parent_dir)` 写入并通过 `persist_noclobber` 非覆盖落位；若目标已存在（如清库重扫/删建任务），仅在满足强指纹条件（`.strm` 逐字节匹配 Vane 规范 URL，或元数据具备非空远端 `sha1` 且 `(size_bytes, sha1)` 一致）时安全纳管为 `ACTIVE` 且零覆写保 `mtime`，否则置 `CONFLICT_CREATE` 绝不覆盖（详见 [database.md](database.md) §4.5）；已受管且归属同一 `file_id` 的内容更新确认路径归属后 `persist` 原子替换；残留 `.vane.tmp.*` 在同步遍历对应目录时顺带清理。逐文件 `sync_all()` 为可配置项（默认关闭，避免初次同步数万可重建 `.strm` 时在 NAS 机械盘产生严重写放大）。
 
@@ -262,12 +262,12 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 | 配置层 | 载体 | 管辖内容 | 变更生效方式 |
 | --- | --- | --- | --- |
-| **启动引导与静态策略层** | TOML 配置文件 + `VANE_*` 环境变量 + CLI 参数 | 监听地址/端口、DB 连接串、`VANE_MASTER_KEY`、Vane 自身 115 开放平台应用的 `VANE_P115_APP_ID`（须在 open.115.com 注册并过审，应用的「访问权限」有期限需续期）、数据目录、`trusted_proxy_hops`、日志级别、扩展名白名单、UA 规则、`internal_base` 别名 | 引导项重启生效；静态策略项支持 `SIGHUP` 热重载至 `ArcSwap` |
+| **启动引导与静态策略层** | TOML 配置文件 + `VANE_*` 环境变量 + CLI 参数 | 监听地址/端口、DB 连接串、`VANE_MASTER_KEY`、Vane 自身 115 开放平台应用的 `VANE_OPEN115_APP_ID`（须在 open.115.com 注册并过审，应用的「访问权限」有期限需续期）、数据目录、`trusted_proxy_hops`、日志级别、扩展名白名单、UA 规则、`internal_base` 别名 | 引导项重启生效；静态策略项支持 `SIGHUP` 热重载至 `ArcSwap` |
 | **业务实体层（唯一事实源）** | PostgreSQL 18 | `accounts`（含 `quota_config`）、`media_servers`（路由/上游/路径映射）、`sync_tasks`（删除预算、宽限扫描、字节截断、`fsync_files`、Cron）、`task_media_servers` | 仅经 Admin API / DB 修改，**绝不写回本地配置文件** |
 | **运行时只读快照** | 进程内 `ArcSwap` | `media_servers` Host/Port 路由表、`media_server_id -> HashSet<task_id>` 作用域集合、静态策略快照 | Admin API 写库提交后或 `SIGHUP` 后立即无锁切换 |
 
-- **配置文件格式与加载优先级**：采用 **TOML**（默认路径按 `--config <path>` → `VANE_CONFIG` → `./config.toml` → `/etc/vane/config.toml` 顺序探测；所有必填引导项均由环境变量提供时允许无文件启动）。覆盖优先级为：**CLI 参数 > `VANE_*` 环境变量 > TOML 配置文件 > 内置默认值**（核心环境变量包括 `VANE_DATABASE_URL`、`VANE_MASTER_KEY`、`VANE_ADMIN_TOKEN`、`VANE_DATA_DIR`、`VANE_LOG_LEVEL`、`VANE_P115_APP_ID`）。
-- **T1.1 固定的静态层键名与默认值**：TOML 键与环境变量一一对应（`database_url`/`VANE_DATABASE_URL`、`data_dir`/`VANE_DATA_DIR`、`admin_token`/`VANE_ADMIN_TOKEN`、`master_key`/`VANE_MASTER_KEY`、`p115_app_id`/`VANE_P115_APP_ID`、`log_level`/`VANE_LOG_LEVEL`、`proxy_listen`/`VANE_PROXY_LISTEN`、`resolver_listen`/`VANE_RESOLVER_LISTEN`、`admin_listen`/`VANE_ADMIN_LISTEN`、`trusted_proxy_hops`/`VANE_TRUSTED_PROXY_HOPS`、`internal_base`/`VANE_INTERNAL_BASE`、`internal_base_aliases`/`VANE_INTERNAL_BASE_ALIASES`（逗号分隔）、`video_extensions`/`subtitle_extensions`/`image_extensions`/`nfo_extension` 及对应 `VANE_*_EXTENSIONS`）。默认监听 `0.0.0.0:8097`、`127.0.0.1:19798`、`127.0.0.1:19799`（容器内由 compose 端口映射控制暴露面）；必填引导项为 `database_url`、`data_dir`（绝对路径）、`admin_token`、`p115_app_id`、`internal_base`；TOML 使用 `deny_unknown_fields`，拼错的键直接报错。
+- **配置文件格式与加载优先级**：采用 **TOML**（默认路径按 `--config <path>` → `VANE_CONFIG` → `./config.toml` → `/etc/vane/config.toml` 顺序探测；所有必填引导项均由环境变量提供时允许无文件启动）。覆盖优先级为：**CLI 参数 > `VANE_*` 环境变量 > TOML 配置文件 > 内置默认值**（核心环境变量包括 `VANE_DATABASE_URL`、`VANE_MASTER_KEY`、`VANE_ADMIN_TOKEN`、`VANE_DATA_DIR`、`VANE_LOG_LEVEL`、`VANE_OPEN115_APP_ID`）。
+- **T1.1 固定的静态层键名与默认值**：TOML 键与环境变量一一对应（`database_url`/`VANE_DATABASE_URL`、`data_dir`/`VANE_DATA_DIR`、`admin_token`/`VANE_ADMIN_TOKEN`、`master_key`/`VANE_MASTER_KEY`、`open115_app_id`/`VANE_OPEN115_APP_ID`、`log_level`/`VANE_LOG_LEVEL`、`proxy_listen`/`VANE_PROXY_LISTEN`、`resolver_listen`/`VANE_RESOLVER_LISTEN`、`admin_listen`/`VANE_ADMIN_LISTEN`、`trusted_proxy_hops`/`VANE_TRUSTED_PROXY_HOPS`、`internal_base`/`VANE_INTERNAL_BASE`、`internal_base_aliases`/`VANE_INTERNAL_BASE_ALIASES`（逗号分隔）、`video_extensions`/`subtitle_extensions`/`image_extensions`/`nfo_extension` 及对应 `VANE_*_EXTENSIONS`）。默认监听 `0.0.0.0:8097`、`127.0.0.1:19798`、`127.0.0.1:19799`；容器内必须用 `VANE_RESOLVER_LISTEN`/`VANE_ADMIN_LISTEN` 改绑 `0.0.0.0`，暴露面改由 compose 的宿主机端口映射控制（`19799` 仅映射到宿主机回环）；必填引导项为 `database_url`、`data_dir`（绝对路径）、`admin_token`、`open115_app_id`、`internal_base`；TOML 使用 `deny_unknown_fields`，拼错的键直接报错。
 
 ### 7.2 凭据加密、密文信封与控制面鉴权
 

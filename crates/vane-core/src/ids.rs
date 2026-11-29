@@ -244,6 +244,14 @@ uuid_id!(
     /// Primary key of `media_files`.
     MediaFileId
 );
+uuid_id!(
+    /// Primary key of `sync_runs`.
+    SyncRunId
+);
+uuid_id!(
+    /// Primary key of `pending_deletes`.
+    PendingDeleteId
+);
 
 /// Convenience: parse a driver segment into a `DriverKind`, keeping the
 /// grammar check and the enum in one place.

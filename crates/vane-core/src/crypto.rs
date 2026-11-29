@@ -268,8 +268,9 @@ fn decode_hex32(s: &str) -> Result<[u8; KEY_BYTES], HexError> {
     Ok(out)
 }
 
-/// A derived master key. Clone-free by design so each component obtains it via
-/// `Arc<MasterKeyMaterial>`.
+/// A derived master key (32 bytes, never printed). `Clone` is cheap and the key
+/// is meant to be shared behind an `Arc<MasterKeyMaterial>`; key bytes are not
+/// zeroised on drop (no `zeroize` in the Phase 1 stack).
 #[derive(Clone)]
 pub struct MasterKey {
     key: [u8; KEY_BYTES],
