@@ -43,7 +43,7 @@ vane/
 │   ├── vane-drivers/           # StorageDriver Trait、DriverCapabilities、DriverError、DriverRegistry 及网盘适配器（零 DB 耦合）
 │   │   └── src/
 │   │       ├── lib.rs
-│   │       └── p115/           # 115 OpenAPI 适配器（auth.rs / api.rs / model.rs / error.rs），Phase 1 首发驱动
+│   │       └── open115/        # 115 开放平台适配器（auth.rs / api.rs / model.rs / error.rs），Phase 1 首发驱动
 │   ├── vane-db/                # sqlx::PgPool、migrations/、Row <-> Domain TryFrom 映射、Repository、PgAdvisoryLockGuard 及 CredentialStore 实现
 │   ├── vane-sync/              # 同步引擎、有界 BFS 与断点续扫、非覆盖移动识别、四重删除门控、POSIX 原子落盘、多实例刷库通知
 │   ├── vane-proxy/             # LinkResolver Trait、/p/{driver}/{segment} 解析路由、多 Emby/JF 302 反代与 WS 透传（零 DB/驱动耦合）
@@ -53,6 +53,7 @@ vane/
 ```
 
 - **Rust 工具链与 Lint 机械化落地**：虚拟 Workspace 显式声明 `resolver = "3"`；`rust-toolchain.toml` 固定 Edition 2024 工具链；`[workspace.lints.rust]` 配置 `unsafe_code = "forbid"`，`[workspace.lints.clippy]` 配置 `unwrap_used = "deny"`、`expect_used = "deny"` 并经 `clippy.toml` 仅对测试放行；**每个成员 Crate 必须显式声明 `[lints] workspace = true`**。
+- **命名约定**：115 开放平台适配器在代码中一律为标识符 `open115`（模块 `vane-drivers/src/open115/`、枚举变体 `DriverKind::Open115`、commit scope `open115`——Rust 标识符不能以数字开头）；而 `.strm` 路径段、`driver_kind`、Admin API 路径段与 CLI 子命令等**线上字符串一律用规范驱动短名 `115`**（`DriverKind::Open115.as_str() == "115"`）。
 - **核心类型与错误处理约定**：库 Crate 使用 `thiserror` 暴露类型化错误，`anyhow` 仅限 `vane-server` 入口/CLI 边界；`vane-core` 领域实体字段保持私有，新建走受检构造函数、DB 还原统一经参数结构体 `rehydrate(Params)`；网盘 19 位 `file_id` 全链路按 `String` 处理（禁用 `f64`/JS Number）；自定义 `SecretString` 覆写 `Debug`/`Display` 恒输出 `[REDACTED]`。
 
 ---
@@ -149,7 +150,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 ---
 
-## 5. `vane-drivers/src/p115`、限流与熔断
+## 5. `vane-drivers/src/open115`、限流与熔断
 
 ### 5.1 115 OpenAPI 适配器与 Token 原子轮换
 
@@ -170,7 +171,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 ### 5.2 确定性错误码状态机（Phase 1 即完整实现）
 
-> 实现 `p115/error.rs` 时，须以 115 官方开放平台最新错误码文档及实测返回为最终核对准绳。
+> 实现 `open115/error.rs` 时，须以 115 官方开放平台最新错误码文档及实测返回为最终核对准绳。
 
 - **错误体形态（实测）**：认证接口返回 `{"state": 0|1, "errno": <code>, "error": "<msg>"}`（`state` 为数字），文件接口返回 `{"state": false, "code": <code>, "message"|"error": ...}`（`state` 为布尔）——解析时读 `errno ?? code`，`state` 容忍数字与布尔两种类型。
 - `40140125`（access_token 无效：已过期、已解除授权或授权缓存不存在）：持锁刷新并重放原请求 1 次；`40140126`（access_token 与当前授权记录不匹配，典型为被新登入踢出）同处理。
@@ -279,10 +280,10 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 ### 7.3 Phase 1 引导与 Admin API 最小端点清单（`:19799`）
 
-Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane auth p115`）完成全部首次引导与运维闭环：
+Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane auth 115`）完成全部首次引导与运维闭环：
 
 - `GET /healthz`：存活与数据库连通性检查（唯一允许免鉴权的探针端点）
-- `POST /api/v1/accounts/p115/device-code` & `POST /api/v1/accounts/p115/poll`：发起与轮询 115 OAuth 2.0 + PKCE 设备扫码授权。**契约（Wave 0 实测）**：`device-code` 返回 `{session_id, qrcode_content, expires_at}`，`qrcode_content` 为 115 返回的二维码**内容字符串**（由 CLI 终端渲染或前端生成图片，Vane 不依赖任何第三方二维码服务）；115 的状态接口是**长轮询**，Vane 以后台任务代为轮询并维护会话状态机（`pending` → `scanned`（status 1，等待手机确认）→ `confirmed`（status 2）→ 自动换取令牌；`status -1` / `state 0` → `expired`），`poll` 只返回 Vane 侧会话状态、**绝不同步透传长轮询**。
+- `POST /api/v1/accounts/{driver_kind}/device-code` & `POST /api/v1/accounts/{driver_kind}/poll`（Phase 1 `driver_kind = 115`）：发起与轮询 115 OAuth 2.0 + PKCE 设备扫码授权。**契约（Wave 0 实测）**：`device-code` 返回 `{session_id, qrcode_content, expires_at}`，`qrcode_content` 为 115 返回的二维码**内容字符串**（由 CLI 终端渲染或前端生成图片，Vane 不依赖任何第三方二维码服务）；115 的状态接口是**长轮询**，Vane 以后台任务代为轮询并维护会话状态机（`pending` → `scanned`（status 1，等待手机确认）→ `confirmed`（status 2）→ 自动换取令牌；`status -1` / `state 0` → `expired`），`poll` 只返回 Vane 侧会话状态、**绝不同步透传长轮询**。
   - **账号创建时机**：`device-code` 阶段仅在进程内存短 TTL 缓存（如 10 分钟）暂存 `{session_id, device_code, code_verifier, account_name, target_account_id}`（服务重启重新扫码即可，不在 DB 留半成品脏行）；**仅当 `poll` 换回有效 Token 并加密成功后**，才新建 `accounts` 行（或凭 `target_account_id` 原地更新 `REAUTH_REQUIRED` 账号凭据）。
 - `GET/POST/PATCH/DELETE /api/v1/accounts`：账号管理与限流/IP 作用域配置
 - `GET/POST/PATCH/DELETE /api/v1/media-servers`：多 Emby/JF 实例与 Host/Port 路由管理
@@ -299,7 +300,7 @@ Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane a
 
 | 能力域 | Phase 1（当前核心闭环） | Phase 2（治理与多端增强） | Phase 3（扩展与分布式） |
 | --- | --- | --- | --- |
-| 网盘驱动 | `p115` OAuth2+PKCE、列举、UA 取链、原子刷新、确定性错误码 | 驱动健康度指标与告警增强 | 123 / 阿里云盘 / OpenList 兜底驱动 |
+| 网盘驱动 | `open115` OAuth2+PKCE、列举、UA 取链、原子刷新、确定性错误码 | 驱动健康度指标与告警增强 | 123 / 阿里云盘 / OpenList 兜底驱动 |
 | 限流与熔断 | 每账号 `list_qps` + `downurl_qps` 双 QPS 桶 + `429` 冷却暂停与断点保留 | 三通道配额（`P0`/`P1`/`P2` + 转码 `Lavf` 提权）+ 双域 AIMD 熔断 | 分布式配额协调 |
 | 同步引擎 | 有界 BFS 全量扫描 + 断点续扫、四重删除门控、非覆盖移动、原子落盘 | 平铺倒序增量同步 + Webhook 定点入库 | 夜间低速 MediaInfo 预热 |
 | 媒体服务器 | 多 Emby 4.8.x / 4.9.x（实测 4.9.5）+ Jellyfin 10.9+/10.10+ 标准端点 302 反代与双层鉴权 | Jellyfin 10.10+/后续新版方言细化与按库刷新完善 | `vane proxy` 独立 Sidecar 子命令 |
@@ -321,7 +322,7 @@ Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane a
 
 涉及以下子系统或契约的改动，均须补充对应的单元测试或 `#[ignore]` PostgreSQL 18 集成测试：
 
-- **`p115` 协议与 Token 轮换**：使用 `wiremock` 离线确定性测试三步设备码流程（含长轮询状态 1/2/-1/0 与 `qrcode` 内容渲染、`40140118` 第三步才暴露）、并发刷新、`token_version` 双检与乐观锁、`40140117` 「先重读 DB 再冷却」规则、应用级错误码不置 `REAUTH_REQUIRED`、确定性错误码状态机（`40140125`/`40140126`/`40140116`/`40140137`/`429`）及 DB 提交瞬断重试；列举响应的字符串数值与 `fc/aid/fta` 过滤、固定排序分页；`t` 参数解析与 UA 不匹配 403 不缓存。
+- **`open115` 协议与 Token 轮换**：使用 `wiremock` 离线确定性测试三步设备码流程（含长轮询状态 1/2/-1/0 与 `qrcode` 内容渲染、`40140118` 第三步才暴露）、并发刷新、`token_version` 双检与乐观锁、`40140117` 「先重读 DB 再冷却」规则、应用级错误码不置 `REAUTH_REQUIRED`、确定性错误码状态机（`40140125`/`40140126`/`40140116`/`40140137`/`429`）及 DB 提交瞬断重试；列举响应的字符串数值与 `fc/aid/fta` 过滤、固定排序分页；`t` 参数解析与 UA 不匹配 403 不缓存。
 - **播放鉴权、缓存 Key 与跨账号防歧义**：以 mock Emby 验证层 2 唯一鉴权端点 `GET /Items?Ids={id}` 的 `TotalRecordCount` 0/1 判定（无权拒绝、有权放行且同次调用取回 `Path`/`MediaSources`）、**严禁**使用 `/Users/{uid}/Items/{id}`、`PlaybackInfo`、stream/m3u8 作为鉴权依据、无令牌/失效令牌拒绝、`PlaybackInfo` 映射缓存 Key 含 `media_server_id`、`/p/` 路径切割与正则校验、跨账号 `play_key` 碰撞 fail-closed 拒绝。
 - **取消安全 Singleflight**：首请求中途 Drop 取消不触发重复上游调用且成功写入 `moka`；临界区二次 `moka.get` 检查消除“初检 miss 挂起 → 前序写缓存清表 → 重复取链”交错竞态。
 - **同步恢复与文件安全**：断点事务提交前/后分别崩溃恢复、同一 `run_seq` 下 `missing_scans` 幂等不重复累加、四重删除门控与非覆盖移动（`NOREPLACE` / `persist_noclobber`）、`WRITING`/`MOVING` 写前意向恢复与清库重扫强指纹安全纳管（含异内容 NFO/无 `sha1` 元数据拒绝纳管）、路径清洗/Windows 保留名/截断/同名多版本粘性碰撞、符号链接 `dirfd` + `O_NOFOLLOW` 越界防护。

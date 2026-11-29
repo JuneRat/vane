@@ -42,7 +42,7 @@
 
 - 采用英文 **Conventional Commits**：`<type>(<scope>): <subject>`
   - `type`：`feat` / `fix` / `refactor` / `perf` / `test` / `docs` / `chore` / `ci`
-  - `scope`：`core` / `drivers` / `p115` / `db` / `sync` / `proxy` / `server` / `web` / `deps` / `deploy` / `ci`（跨模块可省略）
+  - `scope`：`core` / `drivers` / `open115` / `db` / `sync` / `proxy` / `server` / `web` / `deps` / `deploy` / `ci`（跨模块可省略）
   - `subject`：英文祈使句、小写开头、无句末句号（如 `feat(sync): enforce four-gate delete budget`）
 - 保持**原子提交**，不将无关重构与功能变更混入同一提交；表结构变更须与迁移脚本及数据映射一并提交。
 - **文档同步**：凡涉及行为边界、接口契约、配置项或表结构变更，须在同一提交同步更新 `docs/` 对应章节，防止设计文档腐化。
