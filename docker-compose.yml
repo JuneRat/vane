@@ -1,0 +1,63 @@
+# Vane deployment baseline (docs/architecture.md §1.2, docs/database.md §6).
+#
+# Topology
+#   edge     — user-facing network; only the `vane` container is attached.
+#   backend  — internal bridge (no outbound route); `vane` reaches PostgreSQL
+#              over it, and the host never publishes 5432.
+#
+# Secrets come from the gitignored `.env` (see `.env.example`).
+
+services:
+  vane:
+    # Multi-stage static Dockerfile is delivered with the deployment task.
+    build:
+      context: .
+    image: vane:local
+    restart: unless-stopped
+    environment:
+      VANE_DATABASE_URL: postgres://${VANE_PG_USER:-vane}:${VANE_PG_PASSWORD:?set VANE_PG_PASSWORD in .env}@postgres:5432/${VANE_PG_DB:-vane}
+      VANE_ADMIN_TOKEN: ${VANE_ADMIN_TOKEN:?set VANE_ADMIN_TOKEN in .env}
+      VANE_DATA_DIR: /data
+      VANE_LOG_LEVEL: ${VANE_LOG_LEVEL:-info}
+    volumes:
+      - vane-data:/data
+      # `.strm` / metadata output tree; must be the same share Emby/Jellyfin mounts.
+      - ${VANE_MEDIA_ROOT:?set VANE_MEDIA_ROOT in .env}:/media
+    ports:
+      # Emby / Jellyfin reverse-proxy entry (docs/architecture.md §3.1).
+      - "${VANE_BIND_ADDR:-0.0.0.0}:8097:8097"
+      # Internal /p/ resolver: LAN only — never expose through a public reverse proxy.
+      - "${VANE_BIND_ADDR:-0.0.0.0}:19798:19798"
+      # Admin API: bound to the host loopback by default; widen deliberately.
+      - "127.0.0.1:19799:19799"
+    networks: [edge, backend]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${VANE_PG_USER:-vane}
+      POSTGRES_PASSWORD: ${VANE_PG_PASSWORD:?set VANE_PG_PASSWORD in .env}
+      POSTGRES_DB: ${VANE_PG_DB:-vane}
+    volumes:
+      # PostgreSQL 18 image: PGDATA=/var/lib/postgresql/18/docker, VOLUME /var/lib/postgresql.
+      # Do NOT mount at /var/lib/postgresql/data (PG ≤ 17 layout).
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${VANE_PG_USER:-vane} -d ${VANE_PG_DB:-vane}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [backend]
+
+networks:
+  edge: {}
+  backend:
+    internal: true
+
+volumes:
+  pgdata: {}
+  vane-data: {}
