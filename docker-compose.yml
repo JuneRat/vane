@@ -17,9 +17,17 @@ services:
     environment:
       VANE_DATABASE_URL: postgres://${VANE_PG_USER:-vane}:${VANE_PG_PASSWORD:?set VANE_PG_PASSWORD in .env}@postgres:5432/${VANE_PG_DB:-vane}
       VANE_ADMIN_TOKEN: ${VANE_ADMIN_TOKEN:?set VANE_ADMIN_TOKEN in .env}
-      VANE_P115_APP_ID: ${VANE_P115_APP_ID:?set VANE_P115_APP_ID in .env}
+      VANE_OPEN115_APP_ID: ${VANE_OPEN115_APP_ID:?set VANE_OPEN115_APP_ID in .env}
+      # Base URL written into every .strm; must be reachable from the Emby/Jellyfin containers.
+      VANE_INTERNAL_BASE: ${VANE_INTERNAL_BASE:?set VANE_INTERNAL_BASE in .env}
+      # Optional; when unset the data dir key file (generated on first start) is used.
+      VANE_MASTER_KEY: ${VANE_MASTER_KEY:-}
       VANE_DATA_DIR: /data
       VANE_LOG_LEVEL: ${VANE_LOG_LEVEL:-info}
+      # Bind all interfaces *inside* the container; host exposure is controlled by
+      # the port mappings below (19799 stays on the host loopback).
+      VANE_RESOLVER_LISTEN: 0.0.0.0:19798
+      VANE_ADMIN_LISTEN: 0.0.0.0:19799
     volumes:
       - vane-data:/data
       # `.strm` / metadata output tree; must be the same share Emby/Jellyfin mounts.
@@ -28,6 +36,7 @@ services:
       # Emby / Jellyfin reverse-proxy entry (docs/architecture.md §3.1).
       - "${VANE_BIND_ADDR:-0.0.0.0}:8097:8097"
       # Internal /p/ resolver: LAN only — never expose through a public reverse proxy.
+      # Must match the host:port in VANE_INTERNAL_BASE.
       - "${VANE_BIND_ADDR:-0.0.0.0}:19798:19798"
       # Admin API: bound to the host loopback by default; widen deliberately.
       - "127.0.0.1:19799:19799"
