@@ -1,0 +1,344 @@
+# Vane 数据库设计规范（PostgreSQL 18）
+
+> 本文档定义 `vane-db` 的数据模型、10 表完整契约、索引策略、状态转移、业务不变量、锁守卫与备份运维基线；全局 Crate 边界与编码铁律见根目录 [AGENTS.md](../AGENTS.md)。
+
+---
+
+## 1. PostgreSQL 18 与 SQLx 通用约束
+
+- **主键与时间**：所有主键默认 `UUID PRIMARY KEY DEFAULT uuidv7()`；所有时间列统一 `TIMESTAMPTZ`，Rust 侧映射 `time::OffsetDateTime`（注意：**UUIDv7 仅作为主键与索引局部性优化，不作为严格业务因果序列号**；同步版本比较一律使用任务内单调递增的 `run_seq` 与行级 `row_version`）。
+- **状态与类型列**：统一使用 `VARCHAR(32)`，**不建数据库 `ENUM` 或 `CHECK` 约束**。
+  - **运行时代码与动态查询参数**：所有状态/类型字符串必须来自 `vane-core` Rust 枚举（`as_str()` / `FromStr`），严禁散落硬编码字面量。
+  - **版本化 SQL 与部分索引谓词**：迁移脚本（如 `WHERE status = 'ACTIVE'`）及必须命中部分索引的固定查询**允许并应当保留受控字面量**（避免改用绑定参数导致 PG 通用预备计划无法证明满足部分索引谓词而退化）；须通过自动化测试校验这些固定 SQL 字面量与 `vane-core` 枚举定义完全一致。
+- **批量入库**：统一采用 `UNNEST(...)` 驱动的单条 `INSERT ... ON CONFLICT DO UPDATE`，避免逐行往返。
+- **SQLx 查询模式**：默认使用运行时 `sqlx::query` / `sqlx::query_as`（`FromRow`）；若后续启用编译期校验宏，必须同步提交 `.sqlx/` 目录并支持 `SQLX_OFFLINE=true`。
+- **端口与映射**：`vane-db` 实现 `vane-core` 中定义的 `CredentialStore` 与仓储端口；Row 到领域实体统一经 `TryFrom<Row>` 调用受检构造函数或 `rehydrate(Params)`，禁止绕过领域不变量。
+- **集成测试执行**：依赖真实 PG 18 的集成测试标记 `#[ignore]`，由 CI 独立拉起 `postgres:18-alpine` 执行 `cargo test --workspace -- --ignored`。
+
+---
+
+## 2. 核心 10 表完整契约
+
+> 除显式声明自然/联合主键的表（`account_quota_states`、`task_media_servers`、`sync_run_items`）外，其余各表均含 `id UUID PRIMARY KEY DEFAULT uuidv7()`、`created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`、`updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`（纯审计表 `sync_runs`、`pending_deletes` 按需省略 `updated_at`）。
+>
+> 标注 `[Phase 2 迁移新增]` 的列在 Phase 1 迁移脚本中**不提前创建**，严格遵循按阶段演进。
+
+### 2.1 `accounts`（网盘账号）
+
+| 列名 | 类型 | 约束与说明 |
+| --- | --- | --- |
+| `name` | `VARCHAR(128)` | `NOT NULL UNIQUE`，人类可读账号名 |
+| `driver_kind` | `VARCHAR(32)` | `NOT NULL`，如 `115` |
+| `status` | `VARCHAR(32)` | `NOT NULL`，`ACTIVE` / `REAUTH_REQUIRED` / `DISABLED` |
+| `credentials_enc` | `BYTEA` | `NOT NULL`，带 `[version][kdf_mode]` 头的 XChaCha20-Poly1305 密文信封（AAD 绑定 `accounts.id`）；账号行仅在 OAuth `poll` 成功后创建 |
+| `token_version` | `BIGINT` | `NOT NULL DEFAULT 1`，Refresh Token 乐观锁版本号 |
+| `ip_scope` | `VARCHAR(32)` | `NOT NULL DEFAULT 'GLOBAL'`，`GLOBAL` / `IP_FAMILY` / `CLIENT_IP` |
+| `quota_config` | `JSONB` | `NOT NULL DEFAULT '{}'::jsonb`，Phase 1 存 `list_qps`/`downurl_qps` 与冷却时长；`[Phase 2]` 扩展三通道配额参数 |
+
+### 2.2 `account_quota_states`（高频冷却与配额状态，1:1 隔离 MVCC 膨胀）
+
+| 列名 | 类型 | 约束与说明 |
+| --- | --- | --- |
+| `account_id` | `UUID` | `PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE` |
+| `sync_cooldown_until` | `TIMESTAMPTZ` | 可空，同步通道冷却截止时间（Phase 1 起用） |
+| `refresh_cooldown_until` | `TIMESTAMPTZ` | 可空，`40140117` 刷新通道冷却截止时间（Phase 1 起用） |
+| `playback_cooldown_until` | `TIMESTAMPTZ` | `[Phase 2 迁移新增]` 可空，`PlaybackBreaker` 冷却截止时间 |
+| `window_snapshot` | `JSONB` | `[Phase 2 迁移新增]` `NOT NULL DEFAULT '{}'::jsonb`，QPM/QPH 与日流量快照 |
+
+### 2.3 `media_servers`（多 Emby / Jellyfin 实例）
+
+| 列名 | 类型 | 约束与说明 |
+| --- | --- | --- |
+| `name` | `VARCHAR(128)` | `NOT NULL UNIQUE` |
+| `server_kind` | `VARCHAR(32)` | `NOT NULL`，`EMBY` / `JELLYFIN` |
+| `upstream_url` | `TEXT` | `NOT NULL`，上游媒体服务器根地址 |
+| `api_key_enc` | `BYTEA` | `NOT NULL`，带 `[version][kdf_mode]` 头的加密管理员 API Key（仅后台刷库使用，AAD 绑定 `media_servers.id`） |
+| `route_host` | `VARCHAR(255)` | 可空，部分唯一索引 `WHERE route_host IS NOT NULL`（小写规范化） |
+| `listen_port` | `INTEGER` | 可空，独立端口监听（需与 `route_host` 至少配置其一；无 `route_host` 时建部分唯一索引 `UNIQUE (listen_port) WHERE route_host IS NULL AND listen_port IS NOT NULL`） |
+| `path_prefix_map` | `JSONB` | `NOT NULL DEFAULT '[]'::jsonb`，宿主机/容器挂载路径前缀映射（`:8097` 优先用于由 `Item.Path` 反推唯一 `task_id`） |
+| `enabled` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` |
+
+### 2.4 `sync_tasks`（同步任务）
+
+| 列名 | 类型 | 约束与说明 |
+| --- | --- | --- |
+| `name` | `VARCHAR(128)` | `NOT NULL UNIQUE` |
+| `account_id` | `UUID` | `NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT` |
+| `remote_root_id` | `VARCHAR(64)` | `NOT NULL`，网盘根目录 ID（19 位按字符串存） |
+| `remote_root_path` | `TEXT` | `NOT NULL`，规范化远端根路径 |
+| `local_root` | `TEXT` | `NOT NULL UNIQUE`，规范化本地绝对根目录（应用层同时校验禁父子嵌套重叠） |
+| `last_run_seq` | `BIGINT` | `NOT NULL DEFAULT 0`，任务内严格单调递增同步序号计数器 |
+| `delete_budget_config` | `JSONB` | `NOT NULL DEFAULT '{}'::jsonb`，视频与元数据各自删除预算阈值 |
+| `soft_delete_scans` | `INTEGER` | `NOT NULL DEFAULT 2`，软删除宽限扫描次数（≥ 1） |
+| `max_component_bytes` | `INTEGER` | `NOT NULL DEFAULT 240`，单段文件名最大 UTF-8 字节数 |
+| `fsync_files` | `BOOLEAN` | `NOT NULL DEFAULT FALSE`，是否对落盘文件逐个 `sync_all()` |
+| `cron_expr` | `VARCHAR(64)` | 可空，定时扫描 Cron |
+| `enabled` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` |
+
+- **约束与不可变性**：
+  - 同 `account_id` 下建 `UNIQUE (account_id, remote_root_id)`，且应用层在创建任务时拒绝同账号重叠目录树；
+  - **Phase 1 归属字段不可变**：任务一旦产生任何 `media_files`、`sync_runs` 或 `pending_deletes` 记录，普通 `PATCH` **严禁修改 `account_id`、`remote_root_id`、`local_root`**（返回 `409 Conflict`），所有任务管理变更均须持有任务级 `PgAdvisoryLockGuard`。
+
+### 2.5 `task_media_servers`（M:N 绑定表）
+
+| 列名 | 类型 | 约束与说明 |
+| --- | --- | --- |
+| `task_id` | `UUID` | `NOT NULL REFERENCES sync_tasks(id) ON DELETE CASCADE` |
+| `media_server_id` | `UUID` | `NOT NULL REFERENCES media_servers(id) ON DELETE CASCADE` |
+| `library_id` | `VARCHAR(128)` | 可空，可选按库精准刷库 ID |
+| `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` |
+
+- 联合主键：`PRIMARY KEY (task_id, media_server_id)`。
+
+### 2.6 `cloud_dirs`（远端目录快照）
+
+| 列名 | 类型 | 约束与说明 |
+| --- | --- | --- |
+| `task_id` | `UUID` | `NOT NULL REFERENCES sync_tasks(id) ON DELETE CASCADE` |
+| `dir_id` | `VARCHAR(64)` | `NOT NULL`，网盘目录 ID |
+| `parent_dir_id` | `VARCHAR(64)` | 可空 |
+| `remote_rel_path` | `TEXT` | `NOT NULL` |
+| `remote_mtime` | `TIMESTAMPTZ` | 可空 |
+| `last_seen_run_seq` | `BIGINT` | `NOT NULL DEFAULT 0` |
+
+- 唯一约束：`UNIQUE (task_id, dir_id)`。
+
+### 2.7 `media_files`（受管文件主表）
+
+| 列名 | 类型 | 约束与说明 |
+| --- | --- | --- |
+| `task_id` | `UUID` | `NOT NULL REFERENCES sync_tasks(id) ON DELETE CASCADE` |
+| `account_id` | `UUID` | `NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT` |
+| `driver_kind` | `VARCHAR(32)` | `NOT NULL` |
+| `file_id` | `VARCHAR(64)` | `NOT NULL`，网盘文件 ID（全链路 `String`） |
+| `play_key` | `VARCHAR(128)` | 可空（仅 `VIDEO` 必填，如 115 `pick_code`） |
+| `file_category` | `VARCHAR(32)` | `NOT NULL`，`VIDEO` / `SUBTITLE` / `NFO` / `IMAGE` |
+| `remote_rel_path` | `TEXT` | `NOT NULL` |
+| `local_rel_path` | `TEXT` | 可空；**精确代表 Vane 当前在磁盘上实际持有的相对路径**（`CONFLICT_CREATE` 未曾落盘时为 `NULL`） |
+| `pending_target_path` | `TEXT` | 可空；`MOVING` 写前意向或 `CONFLICT_MOVE` 阻塞时的目标相对路径 |
+| `size_bytes` | `BIGINT` | `NOT NULL` |
+| `sha1` | `VARCHAR(64)` | 可空，小写十六进制 |
+| `remote_mtime` | `TIMESTAMPTZ` | 可空 |
+| `status` | `VARCHAR(32)` | `NOT NULL`，`WRITING` / `ACTIVE` / `MOVING` / `DELETE_FROZEN` / `DELETED` / `CONFLICT_CREATE` / `CONFLICT_MOVE` |
+| `row_version` | `BIGINT` | `NOT NULL DEFAULT 1`，每次状态或路径变更递增，用于审批精确版本校验 |
+| `missing_scans` | `INTEGER` | `NOT NULL DEFAULT 0`，连续零报错扫描未见次数 |
+| `delete_protected` | `BOOLEAN` | `NOT NULL DEFAULT FALSE`，管理员驳回删除后置 `TRUE` 免重复冻结骚扰；文件远端重现时自动复位 `FALSE` |
+| `last_seen_run_seq` | `BIGINT` | `NOT NULL DEFAULT 0`，最近一次在远端确认存在的任务单调 `run_seq` |
+| `last_missing_run_seq` | `BIGINT` | `NOT NULL DEFAULT 0`，最近一次推进 `missing_scans` 的 `run_seq`（幂等防同一轮重试重复累加） |
+| `last_seen_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` |
+
+- 唯一约束：
+  - `UNIQUE (task_id, file_id)`
+  - 持盘路径部分唯一索引（覆盖所有在磁盘上持有 `local_rel_path` 的状态，防止冲突或冻结期间被其他记录抢占同一路径）：
+    ```sql
+    CREATE UNIQUE INDEX uq_media_files_owned_local_path
+        ON media_files (task_id, local_rel_path)
+        WHERE local_rel_path IS NOT NULL
+          AND status IN ('ACTIVE', 'WRITING', 'MOVING', 'DELETE_FROZEN', 'CONFLICT_MOVE');
+    ```
+
+### 2.8 `sync_runs`（同步运行审计）
+
+| 列名 | 类型 | 约束与说明 |
+| --- | --- | --- |
+| `task_id` | `UUID` | `NOT NULL REFERENCES sync_tasks(id) ON DELETE CASCADE` |
+| `run_seq` | `BIGINT` | `NOT NULL`，由 `sync_tasks.last_run_seq` 原子递增分配，`UNIQUE (task_id, run_seq)` |
+| `mode` | `VARCHAR(32)` | `NOT NULL`，Phase 1 为 `FULL`；`[Phase 2]` 扩展 `INCREMENTAL` / `PATH_TRIGGER` |
+| `status` | `VARCHAR(32)` | `NOT NULL`，`RUNNING` / `PAUSED_COOLDOWN` / `COMPLETED` / `ABORTED_ERROR` / `DELETE_FROZEN`（服务启动时对无活跃锁的残留 `RUNNING` 自动对账：有 `bfs_checkpoint` 转 `PAUSED_COOLDOWN`，否则转 `ABORTED_ERROR` 并清理暂存表） |
+| `failed_dirs` | `INTEGER` | `NOT NULL DEFAULT 0` |
+| `baseline_video_count` | `INTEGER` | `NOT NULL DEFAULT 0`，扫描开始时活跃视频基数 `N_video` |
+| `baseline_meta_count` | `INTEGER` | `NOT NULL DEFAULT 0`，扫描开始时活跃元数据基数 `N_meta` |
+| `bfs_checkpoint` | `JSONB` | 可空，有界 BFS 剩余队列与分页游标断点（与 `sync_run_items` 同短事务提交，完成时清空） |
+| `stats` | `JSONB` | `NOT NULL DEFAULT '{}'::jsonb`，新增/移动/冲突/删除明细 |
+| `error_summary` | `TEXT` | 可空 |
+| `started_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` |
+| `finished_at` | `TIMESTAMPTZ` | 可空 |
+
+### 2.9 `pending_deletes`（删除预算冻结审批清单）
+
+| 列名 | 类型 | 约束与说明 |
+| --- | --- | --- |
+| `task_id` | `UUID` | `NOT NULL REFERENCES sync_tasks(id) ON DELETE CASCADE` |
+| `sync_run_id` | `UUID` | `NOT NULL REFERENCES sync_runs(id) ON DELETE RESTRICT` |
+| `sync_run_seq` | `BIGINT` | `NOT NULL`，触发冻结的严格单调 `run_seq` |
+| `media_file_id` | `UUID` | `NOT NULL REFERENCES media_files(id) ON DELETE CASCADE` |
+| `expected_row_version` | `BIGINT` | `NOT NULL`，冻结瞬间 `media_files.row_version` 快照 |
+| `file_id` | `VARCHAR(64)` | `NOT NULL`，冻结快照的网盘 `file_id` |
+| `file_category` | `VARCHAR(32)` | `NOT NULL` |
+| `local_root_snapshot` | `TEXT` | `NOT NULL`，冻结瞬间 `sync_tasks.local_root` 快照 |
+| `local_rel_path` | `TEXT` | `NOT NULL`，冻结快照的本地相对路径 |
+| `resolution` | `VARCHAR(32)` | `NOT NULL`，`PENDING` / `APPROVED_EXECUTED` / `REJECTED_DISCARDED` / `AUTO_CANCELLED_REAPPEARED` / `SKIPPED_STALE` |
+| `resolved_at` | `TIMESTAMPTZ` | 可空 |
+
+- 部分唯一索引：`CREATE UNIQUE INDEX uq_pending_deletes_active_file ON pending_deletes (media_file_id) WHERE resolution = 'PENDING';`（同一文件不重复入待审队列）。
+
+### 2.10 `sync_run_items`（页级原子 BFS 断点暂存表）
+
+| 列名 | 类型 | 约束与说明 |
+| --- | --- | --- |
+| `sync_run_id` | `UUID` | `NOT NULL REFERENCES sync_runs(id) ON DELETE CASCADE` |
+| `file_id` | `VARCHAR(64)` | `NOT NULL`，网盘文件 ID |
+| `play_key` | `VARCHAR(128)` | 可空 |
+| `file_category` | `VARCHAR(32)` | `NOT NULL` |
+| `remote_rel_path` | `TEXT` | `NOT NULL` |
+| `size_bytes` | `BIGINT` | `NOT NULL` |
+| `sha1` | `VARCHAR(64)` | 可空 |
+| `remote_mtime` | `TIMESTAMPTZ` | 可空 |
+
+- 联合主键：`PRIMARY KEY (sync_run_id, file_id)`。
+- **页级原子契约**：BFS 每拉取完一页目录结果，**必须在同一短事务内** `UNNEST` 批量 `INSERT ... ON CONFLICT (sync_run_id, file_id) DO UPDATE` 写入本表并更新 `sync_runs.bfs_checkpoint`；运行进入终态（`COMPLETED` / `ABORTED_ERROR` / `DELETE_FROZEN`）后立即删除该 `sync_run_id` 对应暂存行。
+
+---
+
+## 3. `media_files` 索引与热路径解析
+
+### 3.1 索引设计
+
+除上述两个唯一索引外，建立以下查询与对账索引：
+- `(task_id, status)`：按任务筛选活跃/意向/冻结/冲突记录与统计基数 `N`；
+- `(task_id, play_key) WHERE play_key IS NOT NULL`：按 `play_key` 移动匹配；
+- `(task_id, sha1, size_bytes) WHERE sha1 IS NOT NULL`：按内容指纹移动匹配；
+- 播放热路径**非唯一部分覆盖索引**：
+  ```sql
+  CREATE INDEX idx_media_resolve_active
+      ON media_files (driver_kind, play_key)
+      INCLUDE (id, account_id, task_id, file_category, size_bytes)
+      WHERE status = 'ACTIVE';
+  ```
+
+### 3.2 热路径查询与跨账号碰撞 Fail-Closed 规则
+
+- **防歧义源头**：
+  1. 同账号禁止创建重叠 `remote_root` 的任务；`[Phase 3]` 路径型驱动 `play_key` 哈希包含 `account_id`；
+  2. `:8097` 反代优先利用上游 `Item.Path` 经 `media_servers.path_prefix_map` 映射到唯一 `task_id`（将 `$3` 收窄为单元素数组），从而精确定位归属账号。
+- **严禁跨账号排序猜测（Fail-Closed）**：
+  - 查询允许作用域内所有匹配行（按 `account_id` 去重最多取 2 个不同账号，如 `SELECT DISTINCT ON (account_id) ... LIMIT 2` 或查询全部活跃命中）：
+    ```sql
+    SELECT id, account_id, task_id, file_category, size_bytes
+    FROM media_files
+    WHERE driver_kind = $1
+      AND play_key = $2
+      AND status = 'ACTIVE'
+      AND task_id = ANY($3)
+    LIMIT 16;
+    ```
+  - **判定规则**：
+    - 命中 0 行 → 返回 `404`；
+    - 全部命中行归属**同一个 `account_id`** → 指向同一网盘账号的同一文件，安全取链；
+    - 命中行跨越 **≥ 2 个不同 `account_id`**（存在无法消歧的跨账号 `play_key` 碰撞）→ **严禁按 `last_seen_at` 或 `id` 排序猜测，必须直接拒绝取链（返回 `409 Conflict` / `404`）并触发高优先级冲突告警**。
+  - （`:19798` 共享内网模式省略 `task_id = ANY($3)`，但**同样执行跨账号多命中直接拒绝取链**。）
+
+---
+
+## 4. 核心业务不变量、状态转移与崩溃恢复协议
+
+### 4.1 `media_files.status` 状态转移表
+
+| 当前状态 | `local_rel_path` 含义 | 触发事件 | 目标状态 | 伴随字段与磁盘动作 |
+| --- | --- | --- | --- | --- |
+| （新建） | 目标路径 | 开始落盘前写入 DB 意向 | `WRITING` | 随后 `tempfile` + `persist_noclobber` 落盘 |
+| `WRITING` | 目标路径 | 落盘成功，或遇既有常规文件通过强指纹安全纳管校验（见 §4.5） | `ACTIVE` | `row_version += 1`、`missing_scans = 0`、`last_seen_run_seq = current`（安全纳管时零覆写保留 `mtime`） |
+| `WRITING` | → `NULL` | `persist_noclobber` 遇既有文件占用（`AlreadyExists`）且未通过安全纳管校验 | `CONFLICT_CREATE` | `local_rel_path = NULL`、`row_version += 1`，绝不覆盖目标 |
+| `ACTIVE` | 旧路径 | 移动前写入 DB 意向 | `MOVING` | `pending_target_path = new_path`、`row_version += 1` |
+| `MOVING` | 旧路径 → 新路径 | `renameat_with(NOREPLACE)` 成功 | `ACTIVE` | `local_rel_path = new_path`、`pending_target_path = NULL`、`row_version += 1` |
+| `MOVING` | 保留旧路径 | 目标已被占用或不支持非覆盖原语 | `CONFLICT_MOVE` | 保留原 `local_rel_path` 与 `pending_target_path`、`row_version += 1`，不覆盖目标也不删旧文件 |
+| `ACTIVE` 或 `CONFLICT_MOVE` | 持盘路径 | 完整零报错扫描未见、`delete_protected = FALSE`、`last_missing_run_seq < current` 且 `missing_scans + 1 < soft_delete_scans` | 原状态 | `missing_scans += 1`、`last_missing_run_seq = current`，不计入本次删除预算 `D` |
+| `ACTIVE` 或 `CONFLICT_MOVE` | 持盘路径 | 完整零报错扫描未见、`delete_protected = FALSE` 且达到 `soft_delete_scans`，未触发删除预算冻结 | `DELETED` | 仅 `unlink` 持有的 `local_rel_path` 并清理空目录、`row_version += 1` |
+| `ACTIVE` 或 `CONFLICT_MOVE` | 持盘路径 | 完整零报错扫描未见、`delete_protected = FALSE` 且达到 `soft_delete_scans`，触发删除预算冻结 | `DELETE_FROZEN` | 不删盘，写入 `pending_deletes (resolution = 'PENDING')`、`row_version += 1` |
+| `CONFLICT_CREATE` | `NULL`（从未落盘） | 完整零报错扫描确认该 `file_id` 已在远端消失 | `DELETED` | **绝不触碰磁盘占位文件**，直接标 `DELETED`、`row_version += 1` |
+| `CONFLICT_CREATE` / `CONFLICT_MOVE` | `NULL` / 旧路径 | 冲突解除（目标空出或远端改名）后下次扫描落盘/移动成功 | `ACTIVE` | 更新 `local_rel_path`、清空 `pending_target_path`、`missing_scans = 0`、`delete_protected = FALSE` |
+| `DELETE_FROZEN` | 持盘路径 | 后续扫描远端重新出现同一 `file_id` | `ACTIVE` | 自动置 `pending_deletes` 为 `AUTO_CANCELLED_REAPPEARED`，`missing_scans = 0`、`delete_protected = FALSE`、`row_version += 1` |
+| `DELETE_FROZEN` | 持盘路径 | 管理员审批放行且通过 DB + 远端缺失重校验 | `DELETED` | 持锁执行 `unlink` 持有的 `local_rel_path`，置 `pending_deletes` 为 `APPROVED_EXECUTED`、`row_version += 1` |
+| `DELETE_FROZEN` | 持盘路径 | 管理员驳回删除（`REJECTED_DISCARDED`） | `ACTIVE` | `missing_scans = 0`、`delete_protected = TRUE`、`row_version += 1`（远端重现或人工解除保护后复位） |
+| `DELETED` | 历史路径 | 同一 `file_id` 未来重新出现在远端 | `WRITING` → `ACTIVE` | 重新走写前意向落盘，`missing_scans = 0`、`delete_protected = FALSE` |
+
+### 4.2 删除预算 `N` 与 `D` 计算（视频与元数据分算）
+
+- **基数 `N`**：扫描启动瞬间，统计当前任务内持盘活跃记录（`status IN ('ACTIVE', 'CONFLICT_MOVE')`）数量，拆分为 `N_video`（`file_category = 'VIDEO'`）与 `N_meta`（`SUBTITLE` / `NFO` / `IMAGE`），持久化到 `sync_runs`。
+- **净待删数 `D`**：仅统计本次完整零报错扫描中、持盘记录（`local_rel_path IS NOT NULL`）、`delete_protected = FALSE`、**未能通过移动匹配**且已达到 `missing_scans >= soft_delete_scans` 阈值的条目，同样拆分为 `D_video` 与 `D_meta`。
+- **冻结判定**：
+  - 视频主预算默认触发条件：`D_video > 50` 或 `(D_video > 5 && D_video * 100 > N_video)`（即 > 1%）；
+  - 元数据独立预算默认触发条件：`D_meta > 200` 或 `(D_meta > 20 && D_meta * 100 > N_meta * 5)`（即 > 5%）；
+  - 两套阈值均可在 `sync_tasks.delete_budget_config` 覆盖；**任一触发即冻结本次任务全部物理删除**，将本次全部待删项写入 `pending_deletes` 并将对应 `media_files.status` 置为 `DELETE_FROZEN`。
+
+### 4.3 文件重现自动撤销待审批删除
+
+后续任意一次扫描中，若某 `file_id` 在远端重新出现且存在 `pending_deletes.resolution = 'PENDING'` 记录：
+1. 自动将该 `pending_deletes` 记录更新为 `resolution = 'AUTO_CANCELLED_REAPPEARED'`、`resolved_at = NOW()`；
+2. 将对应 `media_files` 恢复为 `status = 'ACTIVE'`、`missing_scans = 0`、`delete_protected = FALSE`、`last_seen_run_seq = current_run_seq`、`last_seen_at = NOW()`、`row_version += 1`；
+3. 检查并确保本地 `.strm`/元数据文件存在且内容一致。
+
+### 4.4 删除审批绑定业务版本、远端复核与执行前重校验
+
+管理员提交审批放行（按 `sync_run_id` 整批或指定 `pending_delete_ids`）时，必须按以下顺序执行：
+1. 获取该任务的 `PgAdvisoryLockGuard`（与同步运行、任务配置修改互斥）；
+2. 逐条执行 **DB 因果与精确版本重校验**：
+   - `pending_deletes.resolution == 'PENDING'`；
+   - `sync_tasks.local_root == pending_deletes.local_root_snapshot`（任务根目录未发生漂移）；
+   - `media_files.status == 'DELETE_FROZEN'`、`media_files.row_version == pending_deletes.expected_row_version`、`media_files.last_seen_run_seq < pending_deletes.sync_run_seq`（基于严格单调 `run_seq` 与行版本确认冻结后无任何变更或重现）；
+   - `media_files.local_rel_path == pending_deletes.local_rel_path`（非空且一致），且同任务下无其他持盘记录占用该路径；
+   - 目标路径经 `dirfd` + `O_NOFOLLOW` 校验严格位于 `local_root` 内。
+3. **事务外远端缺失复核（防止冻结后文件已在网盘恢复）**：
+   - 在打开的 PG 事务外，默认对通过 DB 重校验的条目按 `list_qps` 限流复核远端状态（调用 115 单文件信息接口或要求最近一次完整零报错扫描距今在可配新鲜窗口内；接口能力于 Phase 1 联调核实），确认该 `file_id` 仍不存在或已移出任务 `remote_root_id`（若发现已在任务内重现，立即中止删除并置 `AUTO_CANCELLED_REAPPEARED`）；仅在管理员显式携带 `skip_remote_recheck = true` 时才跳过远端复核。
+4. 通过全部校验后，经 `dirfd` 执行本地 `unlinkat`（`ENOENT` 视作已删除）与受限空目录清理，短事务更新 `media_files.status = 'DELETED'`、`row_version += 1` 与 `pending_deletes.resolution = 'APPROVED_EXECUTED'`；未通过重校验的条目严禁删盘，标记为 `SKIPPED_STALE` 并记录审计日志。
+
+### 4.5 写前意向（Write-Ahead Intent）、安全纳管与崩溃恢复协议
+
+在「保护未受管异内容文件（如 Emby 刮削生成的 NFO/图片）」与「清库重扫 / 删建任务时 `.strm` 与一致元数据零覆写平滑恢复」之间，采用**写前意向 + 强指纹安全纳管**组合契约：
+
+- **强指纹安全纳管条件（适用于无 DB 意向的清库重扫/重建任务，及 `WRITING` 崩溃残留校验）**：
+  - 前提：本地目标路径经 `dirfd` + `O_NOFOLLOW` 验证为**常规文件（非符号链接）**，且当前任务内无其他受管记录占用该路径；
+  - **`.strm`（视频）**：本地文件字节内容**完全等于**本文件应生成的规范 Vane 单行 URL（`http://<internal_host>:19798/p/{driver}/{play_key}.{ext}`，允许匹配已配置的 `internal_base` 别名）→ 直接纳管为 `ACTIVE`，**零覆写、保留 `mtime`**；
+  - **元数据（字幕 / NFO / 图片）**：**仅当远端提供有效非空 `sha1`** 且本地文件计算出的 `(size_bytes, sha1)` 与远端**完全一致** → 直接纳管为 `ACTIVE`（免重下、保留 `mtime`）；若远端无 `sha1`，或大小/哈希任一不符（如 Emby 自行生成的同名不同内容 NFO/海报）→ 严禁纳管、严禁覆盖，转 `CONFLICT_CREATE`（`local_rel_path = NULL`）。
+- **新建（`WRITING` 意向）**：
+  1. 写盘前先在 DB 写入 `status = 'WRITING'`、`local_rel_path = target_rel_path`（受 `uq_media_files_owned_local_path` 保护）；
+  2. 通过 `tempfile`（`.vane.tmp.*`）+ `persist_noclobber` 落位；若返回 `AlreadyExists`，按上述「强指纹安全纳管条件」判定——通过则直接收敛为 `ACTIVE`（不覆写磁盘），不通过则转 `CONFLICT_CREATE`（`local_rel_path = NULL`）；
+  3. **崩溃恢复**：若下次扫描发现残留 `WRITING` 行，磁盘无 `target_rel_path` 时重新写入并转 `ACTIVE`；磁盘已有文件时按上述强指纹条件收敛为 `ACTIVE` 或转 `CONFLICT_CREATE`。
+- **移动（`MOVING` 意向）**：
+  1. 移盘前先在 DB 写入 `status = 'MOVING'`（保留 `local_rel_path = old_path`，写入 `pending_target_path = new_path`）；
+  2. 执行 `renameat_with(NOREPLACE)`，成功后提交 `local_rel_path = new_path`、`pending_target_path = NULL`、`status = 'ACTIVE'`；
+  3. **崩溃恢复**：下次扫描发现残留 `MOVING` 行：若 `old_path` 已不在且 `new_path` 存在并通过内容校验 → 移盘已完成，直接收敛为 `local_rel_path = new_path`、`status = 'ACTIVE'`；若 `old_path` 仍在 → 移盘未发生，按当前远端路径重新执行移动。
+- **物理删除**：本地 `unlinkat` 视 `ENOENT` 为幂等成功，再提交 DB `status = 'DELETED'`；若删盘后、提交 DB 前崩溃，下次扫描遇 `ENOENT` 自动收敛为 `DELETED`。残留 `.vane.tmp.*` 在同步遍历对应目录时顺带清理。
+
+---
+
+## 5. 并发锁与连接守卫契约
+
+### 5.1 Token 轮换乐观锁（`accounts.token_version`）
+
+**严禁在打开的 PG 事务内调用外部 HTTP `/open/refreshToken`**。编排层在事务外完成刷新后，通过短事务提交：
+
+```sql
+UPDATE accounts
+SET credentials_enc = $2,
+    token_version = token_version + 1,
+    updated_at = NOW()
+WHERE id = $1 AND token_version = $3;
+```
+
+### 5.2 会话级 Advisory Lock 守卫（`PgAdvisoryLockGuard`）
+
+PostgreSQL 会话级锁绑定在具体数据库会话上，而 `sqlx::pool::PoolConnection` 直接 `Drop` 只会归还连接池而不关闭会话，极易造成锁泄漏或同会话重入。必须遵守以下契约：
+
+1. **禁止直接在 `&PgPool` 上执行会话级加锁**：所有加锁统一通过 `PgAdvisoryLockGuard` 从连接池取出并独占持有一条**固定 `PoolConnection<Postgres>`**。
+2. **64 位确定性锁键命名空间（推荐实现）**：使用单参数 `pg_try_advisory_lock(key::bigint)` / `pg_advisory_lock(key::bigint)`，锁键采用「高 8 位域标签（`0x01` = `sync_task`、`0x02` = `account_token_refresh`）+ 低 56 位实体 UUID 的 BLAKE3 确定性截断」，避免 32 位哈希碰撞与跨业务域串锁；任务级锁由同步运行、删除审批及 `sync_tasks` 管理变更共享。
+3. **显式确认解锁**：正常退出必须调用 `guard.unlock().await`，在同一条固定连接上执行 `pg_advisory_unlock(...)`；**仅当确认返回 `true` 后，才允许将该连接归还连接池**。
+4. **取消 / 超时 / Panic / 停机兜底**：
+   - 若 `PgAdvisoryLockGuard` 在未确认解锁的状态下被 `Drop`（例如请求/任务被 `select!` 取消、Panic、解锁 RPC 超时或出错），**严禁将该连接归还连接池**——必须立即调用 `conn.detach()` 并关闭底层连接（交由后台短超时 close 或直接丢弃底层 socket），迫使 PostgreSQL 服务端立即销毁会话并释放锁。
+   - 优雅停机收到终止信号后，先取消任务并等待有界宽限期（如 5 秒）执行显式 `unlock().await`；超时未释放的守卫强制关闭底层连接退出。
+
+---
+
+## 6. 部署与备份恢复运维基线
+
+- **网络与卷挂载隔离**：
+  - 双容器 Docker Compose 中 `postgres:18-alpine` 仅连接内网桥接网络，**严禁向宿主机暴露 `5432` 端口**。
+  - **PostgreSQL 18 卷挂载路径变更**：`postgres:18-alpine` 官方镜像默认 `PGDATA=/var/lib/postgresql/18/docker`、`VOLUME /var/lib/postgresql`。Docker Compose 必须将持久化卷挂载至 **`/var/lib/postgresql`**（切勿沿用 PG ≤ 17 的 `/var/lib/postgresql/data`，以免容器启动失败或数据写入匿名卷丢失）。
+- **正确的备份与恢复配对**：
+  - **推荐（单库归档 + 跨大版本迁移）**：
+    - 备份：`pg_dump -Fc -d vane -f vane.dump`（自定义二进制归档）；
+    - 恢复：`pg_restore --clean --if-exists -d vane vane.dump`（重建空库后恢复；若需保留角色/全局对象，额外用 `pg_dumpall --globals-only > globals.sql` 备份并用 `psql -f globals.sql` 先行导入）。
+  - **全实例纯文本 SQL 备份**：
+    - 备份：`pg_dumpall > all.sql`；
+    - 恢复：**必须使用 `psql -f all.sql`**（`pg_dumpall` 输出纯文本 SQL，不能使用 `pg_restore` 恢复）。
+- **加密主密钥与 Salt 同步备份（强要求）**：数据库备份**必须同时离线安全备份凭据加密材料**（`VANE_MASTER_KEY` 环境变量值，或数据目录自动生成的 `0600` 随机密钥文件；若采用人工口令 + `Argon2id` 模式，须一并备份数据目录下的 `master.salt`）；缺失加密材料将导致恢复后的 `accounts.credentials_enc` 与 `media_servers.api_key_enc` 永久无法解密。
