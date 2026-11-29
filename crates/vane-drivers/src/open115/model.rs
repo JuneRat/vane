@@ -94,16 +94,28 @@ pub struct ListResponse {
     pub count: Option<u64>,
 }
 
+/// Acceptance filter for the `fc` / `file_category` discriminator: only the
+/// two documented values are usable rows; anything else (missing, `"2"`…) is
+/// rejected rather than guessed to be a file.
+fn category_is_dir(fc: Option<&str>) -> Option<bool> {
+    match fc {
+        Some("0") => Some(true),
+        Some("1") => Some(false),
+        _ => None,
+    }
+}
+
 impl RawEntry {
-    /// Convert into a domain entry, applying the acceptance filter:
-    /// rows must be `aid == "1"` (not recycled/purged) and files must have
-    /// `fta == "1"` (fully uploaded). Returns `None` for rejected or malformed rows.
+    /// Convert into a domain entry, applying the acceptance filter: rows must
+    /// be `fc == "0"` (directory) or `"1"` (file), `aid == "1"` (not
+    /// recycled/purged) and files must have `fta == "1"` (fully uploaded).
+    /// Returns `None` for rejected or malformed rows.
     #[must_use]
     pub fn into_entry(self) -> Option<FileEntry> {
         if self.aid.as_deref() != Some("1") {
             return None;
         }
-        let is_dir = self.fc.as_deref() == Some("0");
+        let is_dir = category_is_dir(self.fc.as_deref())?;
         if !is_dir && self.fta.as_deref() != Some("1") {
             return None;
         }
@@ -194,7 +206,7 @@ impl SearchRow {
         if self.area_id.as_deref() != Some("1") {
             return None;
         }
-        let is_dir = self.file_category.as_deref() == Some("0");
+        let is_dir = category_is_dir(self.file_category.as_deref())?;
         let file_id = FileId::new(self.file_id.as_deref()?).ok()?;
         let parent_id = FileId::new(self.parent_id.as_deref().unwrap_or("0")).ok()?;
         let sha1 = self
@@ -269,4 +281,47 @@ pub struct UserInfoData {
     /// VIP info.
     #[serde(rename = "vip_info", default)]
     pub vip_info: Option<serde_json::Value>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(fc: Option<&str>) -> Option<FileEntry> {
+        RawEntry {
+            fid: Some("1".into()),
+            pid: None,
+            fn_: "x.mkv".into(),
+            fc: fc.map(str::to_owned),
+            fs: Some(1),
+            sha1: None,
+            pc: None,
+            upt: None,
+            aid: Some("1".into()),
+            fta: Some("1".into()),
+        }
+        .into_entry()
+    }
+
+    #[test]
+    fn unknown_categories_are_rejected_not_guessed() {
+        assert!(entry(Some("0")).is_some_and(|e| e.is_dir));
+        assert!(entry(Some("1")).is_some_and(|e| !e.is_dir));
+        for fc in [None, Some("2"), Some(""), Some("01"), Some("true")] {
+            assert!(entry(fc).is_none(), "{fc:?} is not a documented category");
+        }
+    }
+
+    #[test]
+    fn lenient_decoders_keep_19_digit_ids_exact() {
+        let raw: RawEntry = serde_json::from_str(
+            r#"{"fid":3531545733687674737,"pid":"0","fn":"Folder","fc":1,"fs":"5","upt":"1760160620","aid":1,"fta":1}"#,
+        )
+        .unwrap();
+        let e = raw.into_entry().unwrap();
+        assert_eq!(e.file_id.as_str(), "3531545733687674737");
+        assert_eq!(e.parent_id.as_str(), "0");
+        assert!(!e.is_dir && e.size_bytes == 5);
+        assert_eq!(e.mtime.map(|t| t.unix_timestamp()), Some(1760160620));
+    }
 }

@@ -20,11 +20,12 @@ use super::{
 };
 use crate::{DriverError, RefreshedTokens};
 
-/// PKCE pair. The verifier is 64 url-safe characters (43..=128 required).
+/// PKCE pair. The verifier is 64 url-safe characters (43..=128 required) and
+/// is kept as a [`SecretString`] so `Debug` never prints it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pkce {
     /// Secret verifier, presented only at exchange time.
-    pub verifier: String,
+    pub verifier: SecretString,
     /// `base64url(sha256(verifier))` without padding.
     pub challenge: String,
 }
@@ -38,7 +39,7 @@ impl Pkce {
         let verifier = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
         Self {
             challenge: Self::challenge_for(&verifier),
-            verifier,
+            verifier: SecretString::new(verifier),
         }
     }
 
@@ -188,7 +189,7 @@ pub async fn exchange(
 ) -> Result<TokenSet, DriverError> {
     let rb = http.auth_post_form("/open/deviceCodeToToken").form(&[
         ("uid", code.uid.as_str()),
-        ("code_verifier", pkce.verifier.as_str()),
+        ("code_verifier", pkce.verifier.expose()),
     ]);
     let (status, _, body) = http.send(rb).await?;
     error::check(status, &body)?;
@@ -234,10 +235,16 @@ mod tests {
         assert!((43..=128).contains(&p.verifier.len()));
         assert!(
             p.verifier
+                .expose()
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         );
         assert_eq!(p.challenge.len(), 43);
+        assert_eq!(p.challenge, Pkce::challenge_for(p.verifier.expose()));
+        assert!(
+            !format!("{p:?}").contains(p.verifier.expose()),
+            "the verifier never appears in Debug output"
+        );
         // RFC 7636 appendix B test vector
         assert_eq!(
             Pkce::challenge_for("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),

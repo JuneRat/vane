@@ -51,18 +51,17 @@ impl std::fmt::Debug for Open115Driver {
 
 impl Open115Driver {
     /// Production driver against the official hosts.
-    #[must_use]
-    pub fn new() -> Self {
+    pub fn new() -> Result<Self, DriverError> {
         Self::with_bases(Open115Bases::production(), DEFAULT_PAGE_SIZE)
     }
 
     /// Driver against explicit base URLs (tests point every base at wiremock).
-    #[must_use]
-    pub fn with_bases(bases: Open115Bases, page_size: u64) -> Self {
-        Self {
-            http: http::HttpClient::new(bases),
+    /// Fails only if the HTTP client cannot be built.
+    pub fn with_bases(bases: Open115Bases, page_size: u64) -> Result<Self, DriverError> {
+        Ok(Self {
+            http: http::HttpClient::new(bases)?,
             page_size: page_size.max(1),
-        }
+        })
     }
 
     /// Page size used by [`StorageDriver::list_dir`] when `limit` is larger.
@@ -100,12 +99,6 @@ impl Open115Driver {
         pkce: &Pkce,
     ) -> Result<TokenSet, DriverError> {
         auth::exchange(&self.http, code, pkce).await
-    }
-}
-
-impl Default for Open115Driver {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

@@ -33,7 +33,7 @@ mod support {
     }
 
     pub(crate) fn driver(base: &str) -> Open115Driver {
-        Open115Driver::with_bases(Open115Bases::all(base), 1000)
+        Open115Driver::with_bases(Open115Bases::all(base), 1000).unwrap()
     }
 }
 
@@ -67,7 +67,8 @@ async fn device_flow_runs_the_three_verified_steps() {
         code.qrcode.starts_with("https://115.com/"),
         "qrcode is content, not an image"
     );
-    assert_eq!(pkce.challenge, Pkce::challenge_for(&pkce.verifier));
+    assert_eq!(pkce.challenge, Pkce::challenge_for(pkce.verifier.expose()));
+    assert!(!format!("{pkce:?}").contains(pkce.verifier.expose()));
 
     // Step 2: long-poll with uid/time/sign → scanned → confirmed.
     Mock::given(method("GET"))
@@ -121,7 +122,7 @@ async fn device_flow_runs_the_three_verified_steps() {
     assert_eq!(d.poll_device(&code).await.unwrap(), PollStatus::Expired);
 
     // Step 3: uid + the original verifier.
-    let verifier = pkce.verifier.clone();
+    let verifier = pkce.verifier.expose().to_owned();
     Mock::given(method("POST"))
         .and(path("/open/deviceCodeToToken"))
         .and(body_string_contains("uid=dev-uid"))
@@ -246,14 +247,15 @@ async fn listing_keeps_19_digit_ids_as_strings_and_filters_unfinished_rows() {
         .and(query_param_is_missing("cur"))
         .and(header("Authorization", "Bearer ACCESS-TOKEN"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "state": true, "code": 0, "message": "", "count": "4", "offset": 0, "limit": "1000",
+            "state": true, "code": 0, "message": "", "count": "5", "offset": 0, "limit": "1000",
             "path": [{"name": "文件", "cid": 0}],
             "data": [
                 {"fid": "2323423573680609857", "pid": "0", "fn": "Movie.mkv", "fc": "1", "fs": "34146283464", "sha1": "2CBBC874F1DF3C4A96F630B312FA4C279E5A59D7",
                  "pc": "dtctprlmfkl4exiok", "upt": 1767189969, "ico": "mkv", "isv": 1, "aid": "1", "fta": "1"},
                 {"fid": numeric_fid, "pid": "0", "fn": "Folder", "fc": "0", "pc": "fcs7yr523ejnukrdyo", "upt": "1760160620", "aid": "1"},
                 {"fid": "3000000000000000001", "pid": "0", "fn": "partial.mkv", "fc": "1", "fs": 5, "pc": "dpartial000000001", "aid": "1", "fta": "0"},
-                {"fid": "3000000000000000002", "pid": "0", "fn": "recycled.mkv", "fc": "1", "fs": 5, "pc": "drecycled00000001", "aid": "7", "fta": "1"}
+                {"fid": "3000000000000000002", "pid": "0", "fn": "recycled.mkv", "fc": "1", "fs": 5, "pc": "drecycled00000001", "aid": "7", "fta": "1"},
+                {"fid": "3000000000000000003", "pid": "0", "fn": "weird.bin", "fc": "2", "fs": 5, "pc": "dweird0000000001", "aid": "1", "fta": "1"}
             ]
         })))
         .expect(1)
@@ -266,7 +268,7 @@ async fn listing_keeps_19_digit_ids_as_strings_and_filters_unfinished_rows() {
     assert_eq!(
         page.entries.len(),
         2,
-        "unfinished and recycled rows are dropped"
+        "unfinished, recycled and undocumented-category rows are dropped"
     );
     let movie = &page.entries[0];
     assert_eq!(
@@ -293,7 +295,7 @@ async fn listing_keeps_19_digit_ids_as_strings_and_filters_unfinished_rows() {
         "3531545733687674737",
         "numeric fid is read as its exact decimal"
     );
-    assert_eq!(page.total_count, Some(4));
+    assert_eq!(page.total_count, Some(5));
     // A full page means there may be more; a short page ends the listing.
     assert_eq!(
         page.next_offset, None,
@@ -305,26 +307,36 @@ async fn listing_keeps_19_digit_ids_as_strings_and_filters_unfinished_rows() {
 async fn listing_errors_follow_the_state_machine() {
     let server = MockServer::start().await;
     let d = driver(&server.uri());
-    for (status, body, kind) in [
+    for (status, body, kind, why) in [
         (
             200,
             serde_json::json!({"state": 0, "code": 40140125, "error": "access_token 无效"}),
             ErrorKind::AuthExpired,
+            "access_token invalid",
         ),
         (
             200,
             serde_json::json!({"state": false, "code": 40140116, "message": "refresh_token 无效"}),
             ErrorKind::ReauthRequired,
+            "refresh_token invalid",
+        ),
+        (
+            200,
+            serde_json::json!({"state": false, "code": 0, "message": ""}),
+            ErrorKind::Permanent,
+            "failure state with code 0 is never a success",
         ),
         (
             429,
             serde_json::json!({"state": false, "code": 429, "message": "请求过于频繁"}),
             ErrorKind::RateLimited,
+            "HTTP 429",
         ),
         (
             503,
             serde_json::json!({"state": false, "code": 503}),
-            ErrorKind::Permanent,
+            ErrorKind::Retryable,
+            "a gateway 5xx is transient even when it echoes a code",
         ),
     ] {
         Mock::given(method("GET"))
@@ -339,7 +351,7 @@ async fn listing_errors_follow_the_state_machine() {
             .unwrap_err();
         assert!(
             matches!(err, DriverError::Upstream { kind: k, .. } if k == kind),
-            "{err:?}"
+            "{why}: {err:?}"
         );
     }
 }
@@ -419,6 +431,63 @@ async fn search_by_sha1_uses_long_field_names_and_scopes_to_root() {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].file_id.as_str(), "3573046917887689733");
     assert_eq!(hits[0].ext.as_ref().map(|e| e.as_str()), Some("docx"));
+}
+
+#[tokio::test]
+async fn search_retries_one_empty_body_and_fails_closed_on_the_second() {
+    let server = MockServer::start().await;
+    let d = driver(&server.uri());
+    let sha1 = vane_core::ids::Sha1Hex::new("35d66e35932bf2d4193751afb183af906d720469").unwrap();
+    let root = FileId::new("2930832186240190539").unwrap();
+
+    // Wave 0: the first answer is 200 with an empty body, the retry answers.
+    Mock::given(method("GET"))
+        .and(path("/open/ufile/search"))
+        .respond_with(ResponseTemplate::new(200))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/open/ufile/search"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "state": true, "code": 0, "data": []
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let hits = d.search_by_sha1(&creds(), &sha1, &root, 20).await.unwrap();
+    assert!(
+        hits.is_empty(),
+        "an explicit empty result page is a valid answer"
+    );
+    assert_eq!(
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path() == "/open/ufile/search")
+            .count(),
+        2,
+        "exactly one retry"
+    );
+
+    // Two empty bodies in a row: a protocol error, never "no results" (the
+    // delete re-validation would otherwise treat a glitch as proof of absence).
+    for _ in 0..2 {
+        Mock::given(method("GET"))
+            .and(path("/open/ufile/search"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("  "))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+    }
+    let err = d
+        .search_by_sha1(&creds(), &sha1, &root, 20)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, DriverError::Protocol(_)), "{err:?}");
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
 }
 
 #[test]

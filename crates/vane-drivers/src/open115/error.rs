@@ -3,7 +3,8 @@
 //! Bodies differ per family: auth endpoints answer `{"state": 0|1, "errno": N,
 //! "error": "…"}` while file endpoints answer `{"state": false, "code": N,
 //! "message": "…"}`. We read `errno ?? code` and treat `state` as truthy when it
-//! is `1`/`true`; success is a truthy `state` or code `0`.
+//! is `1`/`true`; an envelope is a success only when `state` is truthy **and**
+//! no error code is present (`state: false, code: 0` is a failure).
 
 use reqwest::StatusCode;
 use serde::Deserialize;
@@ -38,7 +39,8 @@ impl ErrorBody {
         self.errno.or(self.code)
     }
 
-    /// Whether the envelope signals success.
+    /// Whether the envelope signals success: a truthy `state` with no non-zero
+    /// code. `state: false` / `state: 0` is a failure even when `code` is `0`.
     #[must_use]
     pub fn is_success(&self) -> bool {
         let state_truthy = match &self.state {
@@ -47,7 +49,7 @@ impl ErrorBody {
             Value::Null => false,
             other => other == &Value::String("1".into()),
         };
-        state_truthy || self.effective_code() == Some(0)
+        state_truthy && matches!(self.effective_code(), None | Some(0))
     }
 
     /// Human message from either field.
@@ -74,6 +76,12 @@ pub fn classify_code(code: u64) -> ErrorKind {
     }
 }
 
+/// Whether `code` is one of the 115 business codes in [`classify_code`].
+#[must_use]
+pub fn is_known_code(code: u64) -> bool {
+    classify_code(code) != ErrorKind::Permanent
+}
+
 /// Interpret a response: `Ok(())` for success, otherwise the typed error.
 pub fn check(status: StatusCode, body: &[u8]) -> Result<(), DriverError> {
     if status == StatusCode::TOO_MANY_REQUESTS {
@@ -94,11 +102,7 @@ pub fn check(status: StatusCode, body: &[u8]) -> Result<(), DriverError> {
         return Err(DriverError::Upstream {
             code: u64::from(status.as_u16()),
             message: format!("HTTP {} with non-JSON body", status.as_u16()),
-            kind: if status.is_server_error() {
-                ErrorKind::Retryable
-            } else {
-                ErrorKind::Permanent
-            },
+            kind: http_level_kind(status),
         });
     };
     if env.is_success() && status.is_success() {
@@ -107,15 +111,12 @@ pub fn check(status: StatusCode, body: &[u8]) -> Result<(), DriverError> {
     let code = env
         .effective_code()
         .map_or_else(|| u64::from(status.as_u16()), |c| c.unsigned_abs());
-    let kind = if code == u64::from(status.as_u16()) && env.effective_code().is_none() {
-        // HTTP-level failure without a 115 code: 5xx → retryable, otherwise permanent.
-        if status.is_server_error() {
-            ErrorKind::Retryable
-        } else {
-            ErrorKind::Permanent
-        }
-    } else {
+    let kind = if is_known_code(code) {
         classify_code(code)
+    } else {
+        // No 115 business code: judge by the HTTP status. A gateway 5xx that
+        // happens to echo `{"code": 503}` is transient, never permanent.
+        http_level_kind(status)
     };
     let message = if env.text().is_empty() {
         format!("HTTP {}", status.as_u16())
@@ -127,6 +128,16 @@ pub fn check(status: StatusCode, body: &[u8]) -> Result<(), DriverError> {
         message,
         kind,
     })
+}
+
+/// Kind for a failure that carries no 115 business code: server-side errors
+/// are transient, everything else (4xx) is permanent.
+fn http_level_kind(status: StatusCode) -> ErrorKind {
+    if status.is_server_error() {
+        ErrorKind::Retryable
+    } else {
+        ErrorKind::Permanent
+    }
 }
 
 #[cfg(test)]
@@ -155,6 +166,34 @@ mod tests {
     }
 
     #[test]
+    fn failure_state_never_passes_as_success() {
+        for body in [
+            r#"{"state":false,"code":0}"#,
+            r#"{"state":0,"code":0}"#,
+            r#"{"state":false}"#,
+            r#"{"state":0,"errno":0}"#,
+            r#"{"code":0}"#,
+            r#"{"state":true,"code":40140125}"#,
+            r#"{"state":1,"errno":40140117}"#,
+        ] {
+            let env: ErrorBody = serde_json::from_str(body).unwrap();
+            assert!(!env.is_success(), "{body} must not be a success");
+        }
+        assert!(
+            check(StatusCode::OK, br#"{"state":false,"code":0,"message":"x"}"#).is_err(),
+            "a 200 with a failure envelope is an error"
+        );
+        let e = check(StatusCode::OK, br#"{"state":true,"errno":40140117}"#).unwrap_err();
+        assert!(matches!(
+            e,
+            DriverError::Upstream {
+                kind: ErrorKind::RefreshThrottled,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn codes_map_to_the_state_machine() {
         for c in [40140125, 40140126] {
             assert_eq!(classify_code(c), ErrorKind::AuthExpired);
@@ -170,6 +209,8 @@ mod tests {
         assert_eq!(classify_code(40110000), ErrorKind::Retryable);
         assert_eq!(classify_code(990002), ErrorKind::Permanent);
         assert_eq!(classify_code(999999), ErrorKind::Permanent);
+        assert!(is_known_code(40140125) && is_known_code(40110000));
+        assert!(!is_known_code(503) && !is_known_code(990002) && !is_known_code(0));
     }
 
     #[test]
@@ -195,5 +236,51 @@ mod tests {
             }
         ));
         assert!(check(StatusCode::OK, br#"{"state":true,"code":0,"message":""}"#).is_ok());
+    }
+
+    #[test]
+    fn gateway_5xx_with_an_echoed_code_is_retryable() {
+        // A gateway hiccup that echoes its own status as `code` is not a 115
+        // business code and must stay transient.
+        for (status, body) in [
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                r#"{"state":false,"code":503}"#,
+            ),
+            (
+                StatusCode::BAD_GATEWAY,
+                r#"{"state":false,"code":502,"message":"bad gateway"}"#,
+            ),
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                r#"{"state":false,"code":500}"#,
+            ),
+        ] {
+            let e = check(status, body.as_bytes()).unwrap_err();
+            assert!(
+                matches!(
+                    e,
+                    DriverError::Upstream {
+                        kind: ErrorKind::Retryable,
+                        ..
+                    }
+                ),
+                "{body}"
+            );
+        }
+        // A genuine 115 business code keeps its classification regardless of the HTTP status.
+        let e = check(
+            StatusCode::SERVICE_UNAVAILABLE,
+            br#"{"state":false,"code":40140116}"#,
+        )
+        .unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::ReauthRequired);
+        // Unknown 4xx codes remain permanent.
+        let e = check(
+            StatusCode::BAD_REQUEST,
+            r#"{"state":false,"code":990002,"message":"参数错误。"}"#.as_bytes(),
+        )
+        .unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Permanent);
     }
 }

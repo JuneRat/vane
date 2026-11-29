@@ -100,13 +100,21 @@ pub async fn download_url(
 
 /// `t` query parameter is the expiry as unix seconds (Wave 0: request time + 7200).
 fn expiry_from_url(url: &str) -> Option<OffsetDateTime> {
-    let query = url.split_once('?')?.1;
-    let t = query.split('&').find_map(|kv| kv.strip_prefix("t="))?;
+    let parsed = url::Url::parse(url).ok()?;
+    let t = parsed
+        .query_pairs()
+        .find(|(k, _)| k == "t")
+        .map(|(_, v)| v.into_owned())?;
     let secs: i64 = t.parse().ok()?;
     OffsetDateTime::from_unix_timestamp(secs).ok()
 }
 
 /// Content-hash search under `root` (used by the delete re-validation).
+///
+/// Wave 0: `/open/ufile/search` sporadically answers `200` with an **empty
+/// body**; one immediate retry recovers. An empty body is never treated as "no
+/// results" — the delete re-validation must fail closed, so a second empty
+/// body is a protocol error.
 pub async fn search_by_sha1(
     http: &HttpClient,
     creds: &Credentials,
@@ -114,17 +122,29 @@ pub async fn search_by_sha1(
     root: &FileId,
     limit: u64,
 ) -> Result<Vec<FileEntry>, DriverError> {
-    let rb = http
-        .api_get(creds.access_token(), "/open/ufile/search")
-        .query(&[
-            ("search_value", sha1.as_str().to_owned()),
-            ("cid", root.as_str().to_owned()),
-            ("fc", "2".to_owned()),
-            ("limit", limit.to_string()),
-            ("offset", "0".to_owned()),
-        ])
-        .header("User-Agent", "vane-open115");
-    let (status, _, body) = http.send(rb).await?;
+    let request = || {
+        http.api_get(creds.access_token(), "/open/ufile/search")
+            .query(&[
+                ("search_value", sha1.as_str().to_owned()),
+                ("cid", root.as_str().to_owned()),
+                ("fc", "2".to_owned()),
+                ("limit", limit.to_string()),
+                ("offset", "0".to_owned()),
+            ])
+            .header("User-Agent", "vane-open115")
+    };
+    let (status, _, body) = http.send(request()).await?;
+    let (status, body) = if status.is_success() && is_blank(&body) {
+        let (status, _, body) = http.send(request()).await?;
+        if status.is_success() && is_blank(&body) {
+            return Err(DriverError::Protocol(
+                "search returned an empty body twice".into(),
+            ));
+        }
+        (status, body)
+    } else {
+        (status, body)
+    };
     error::check(status, &body)?;
     let resp: SearchResponse =
         serde_json::from_slice(&body).map_err(|e| DriverError::Protocol(format!("search: {e}")))?;
@@ -133,6 +153,11 @@ pub async fn search_by_sha1(
         .into_iter()
         .filter_map(|r| r.into_entry())
         .collect())
+}
+
+/// `true` when the body is empty or ASCII whitespace only.
+fn is_blank(body: &[u8]) -> bool {
+    body.iter().all(u8::is_ascii_whitespace)
 }
 
 /// Identity probe.
@@ -167,4 +192,37 @@ pub async fn probe(http: &HttpClient, creds: &Credentials) -> Result<UserInfo, D
 
 fn now_unix() -> u64 {
     u64::try_from(OffsetDateTime::now_utc().unix_timestamp()).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expiry_is_read_from_the_t_parameter_regardless_of_order_or_fragment() {
+        let cases = [
+            ("https://cdn.example/x.mkv?t=1795963673&u=1", 1_795_963_673),
+            ("https://cdn.example/x.mkv?u=1&t=1795963673", 1_795_963_673),
+            (
+                "https://cdn.example/x.mkv?u=1&t=1795963673#frag",
+                1_795_963_673,
+            ),
+            ("https://cdn.example/x.mkv?x=%2F&t=1", 1),
+        ];
+        for (url, secs) in cases {
+            assert_eq!(
+                expiry_from_url(url).map(|t| t.unix_timestamp()),
+                Some(secs),
+                "{url}"
+            );
+        }
+        for url in [
+            "https://cdn.example/x.mkv",
+            "https://cdn.example/x.mkv?u=1",
+            "https://cdn.example/x.mkv?t=abc",
+            "not a url",
+        ] {
+            assert_eq!(expiry_from_url(url), None, "{url}");
+        }
+    }
 }

@@ -60,16 +60,16 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl HttpClient {
     /// Build the client. `redirect::Policy::none()` is mandatory: 302s must be
-    /// inspected, not followed.
-    #[must_use]
-    pub fn new(bases: Open115Bases) -> Self {
+    /// inspected, not followed — so a failed build is an error, never a silent
+    /// fallback to a default client that would follow redirects.
+    pub fn new(bases: Open115Bases) -> Result<Self, DriverError> {
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(10))
             .timeout(CALL_TIMEOUT)
             .build()
-            .unwrap_or_else(|_| Client::new());
-        Self { client, bases }
+            .map_err(|e| DriverError::Transport(format!("building HTTP client: {e}")))?;
+        Ok(Self { client, bases })
     }
 
     /// Authorised GET against the API family.

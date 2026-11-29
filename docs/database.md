@@ -283,7 +283,7 @@
    - `media_files.local_rel_path == pending_deletes.local_rel_path`（非空且一致），且同任务下无其他持盘记录占用该路径；
    - 目标路径经 `dirfd` + `O_NOFOLLOW` 校验严格位于 `local_root` 内。
 3. **事务外远端缺失复核（防止冻结后文件已在网盘恢复）**：
-   - 在打开的 PG 事务外，默认对通过 DB 重校验的条目按 `list_qps` 限流复核远端状态。115 开放平台**没有**单文件信息接口（Wave 0 核实），复核统一使用 `GET proapi.115.com/open/ufile/search?search_value=<sha1>&cid=<remote_root_id>&fc=2` 后按 `file_id` 过滤（`search_value` 支持 sha1；实测索引在移动/改名后约 1 秒内更新，偶发空响应体须重试一次；`sha1` 为空的记录退回列举其 `parent_id` 目录查找 `fid`），确认该 `file_id` 仍不存在或已移出任务 `remote_root_id`（若发现已在任务内重现，**仅该条**立即中止删除并置 `AUTO_CANCELLED_REAPPEARED`，其余条目继续）；仅在管理员显式携带 `skip_remote_recheck = true` 时才跳过远端复核。
+   - 在打开的 PG 事务外，默认对通过 DB 重校验的条目按 `list_qps` 限流复核远端状态。115 开放平台**没有**单文件信息接口（Wave 0 核实），复核统一使用 `GET proapi.115.com/open/ufile/search?search_value=<sha1>&cid=<remote_root_id>&fc=2` 后按 `file_id` 过滤（`search_value` 支持 sha1；实测索引在移动/改名后约 1 秒内更新，偶发空响应体由驱动层自动重试一次，连续两次空体按 `Protocol` 错误处理并**中止本轮复核**（绝不视为"已不存在"）；`sha1` 为空的记录退回列举其 `parent_id` 目录查找 `fid`），确认该 `file_id` 仍不存在或已移出任务 `remote_root_id`（若发现已在任务内重现，**仅该条**立即中止删除并置 `AUTO_CANCELLED_REAPPEARED`，其余条目继续）；仅在管理员显式携带 `skip_remote_recheck = true` 时才跳过远端复核。
 4. 通过全部校验后，经 `dirfd` 执行本地 `unlinkat`（`ENOENT` 视作已删除）与受限空目录清理，短事务更新 `media_files.status = 'DELETED'`、`row_version += 1` 与 `pending_deletes.resolution = 'APPROVED_EXECUTED'`；未通过重校验的条目严禁删盘，标记为 `SKIPPED_STALE` 并记录审计日志。
 
 ### 4.5 写前意向（Write-Ahead Intent）、安全纳管与崩溃恢复协议
