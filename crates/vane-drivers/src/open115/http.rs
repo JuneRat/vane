@@ -1,0 +1,119 @@
+//! Base URLs and the shared HTTP client for the 115 Open Platform.
+
+use std::time::Duration;
+
+use reqwest::{Client, RequestBuilder, StatusCode, header::HeaderMap};
+use vane_core::secret::SecretString;
+
+use crate::DriverError;
+
+/// Base URLs per API family (architecture.md §5.1, verified in Wave 0).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Open115Bases {
+    /// `https://passportapi.115.com` — device-code start/exchange, refresh.
+    pub auth: String,
+    /// `https://qrcodeapi.115.com` — QR status long-poll.
+    pub poll: String,
+    /// `https://proapi.115.com` — `/open/ufile/*`, `/open/user/info`.
+    pub api: String,
+}
+
+impl Open115Bases {
+    /// Official hosts.
+    #[must_use]
+    pub fn production() -> Self {
+        Self {
+            auth: "https://passportapi.115.com".into(),
+            poll: "https://qrcodeapi.115.com".into(),
+            api: "https://proapi.115.com".into(),
+        }
+    }
+
+    /// Every family pointed at one base (wiremock).
+    #[must_use]
+    pub fn all(base: &str) -> Self {
+        let b = base.trim_end_matches('/').to_owned();
+        Self {
+            auth: b.clone(),
+            poll: b.clone(),
+            api: b,
+        }
+    }
+}
+
+/// Client with redirects disabled and rustls only (architecture.md §1.2).
+pub struct HttpClient {
+    client: Client,
+    pub bases: Open115Bases,
+}
+
+impl std::fmt::Debug for HttpClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpClient")
+            .field("bases", &self.bases)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Total request timeout for ordinary calls.
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+impl HttpClient {
+    /// Build the client. `redirect::Policy::none()` is mandatory: 302s must be
+    /// inspected, not followed.
+    #[must_use]
+    pub fn new(bases: Open115Bases) -> Self {
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(CALL_TIMEOUT)
+            .build()
+            .unwrap_or_else(|_| Client::new());
+        Self { client, bases }
+    }
+
+    /// Authorised GET against the API family.
+    pub fn api_get(&self, access_token: &SecretString, path: &str) -> RequestBuilder {
+        self.client
+            .get(format!("{}{path}", self.bases.api))
+            .bearer_auth(access_token.expose())
+    }
+
+    /// Authorised POST (form) against the API family.
+    pub fn api_post_form(&self, access_token: &SecretString, path: &str) -> RequestBuilder {
+        self.client
+            .post(format!("{}{path}", self.bases.api))
+            .bearer_auth(access_token.expose())
+    }
+
+    /// Unauthenticated POST (form) against the auth family.
+    pub fn auth_post_form(&self, path: &str) -> RequestBuilder {
+        self.client.post(format!("{}{path}", self.bases.auth))
+    }
+
+    /// Unauthenticated GET against the poll family with a long-poll timeout.
+    pub fn poll_get(&self, path: &str) -> RequestBuilder {
+        self.client
+            .get(format!("{}{path}", self.bases.poll))
+            .timeout(Duration::from_secs(60))
+    }
+
+    /// Execute, mapping transport failures to [`DriverError::Transport`].
+    pub async fn send(
+        &self,
+        rb: RequestBuilder,
+    ) -> Result<(StatusCode, HeaderMap, Vec<u8>), DriverError> {
+        let resp = rb
+            .send()
+            .await
+            .map_err(|e| DriverError::Transport(e.to_string()))?;
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let body = resp
+            .bytes()
+            .await
+            .map_err(|e| DriverError::Transport(e.to_string()))?
+            .to_vec();
+        Ok((status, headers, body))
+    }
+}

@@ -1,0 +1,164 @@
+//! `open115` — 115 Open Platform adapter (architecture.md §5).
+//!
+//! Wire facts verified in Wave 0:
+//! * auth → `passportapi.115.com`, QR status → `qrcodeapi.115.com`, files → `proapi.115.com`;
+//! * device flow is three steps with a long-poll status endpoint; `qrcode` is content;
+//! * error bodies use `errno` (auth) or `code` (files) and `state` is numeric or boolean;
+//! * listings use abbreviated, string-typed fields; `downurl` is a POST keyed by `file_id`
+//!   whose URL carries the expiry in `t` and is bound to the request `User-Agent`.
+
+mod api;
+mod auth;
+pub mod error;
+mod http;
+mod model;
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use vane_core::{
+    credentials::Credentials,
+    enums::DriverKind,
+    ids::{FileId, PlayKey, Sha1Hex},
+    secret::SecretString,
+};
+
+use crate::{
+    DownloadLink, DriverCapabilities, DriverError, FileEntry, ListPage, RefreshedTokens,
+    StorageDriver, UserInfo,
+};
+
+pub use auth::{DeviceCode, Pkce, PollStatus, TokenSet};
+pub use http::Open115Bases;
+
+/// Default page size for directory listings (Wave 0: official default 32; ~7000 is
+/// the community-safe ceiling — 1000 keeps latency and payload modest).
+pub const DEFAULT_PAGE_SIZE: u64 = 1000;
+
+/// The 115 Open Platform driver.
+pub struct Open115Driver {
+    http: http::HttpClient,
+    page_size: u64,
+}
+
+impl std::fmt::Debug for Open115Driver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Open115Driver")
+            .field("page_size", &self.page_size)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Open115Driver {
+    /// Production driver against the official hosts.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_bases(Open115Bases::production(), DEFAULT_PAGE_SIZE)
+    }
+
+    /// Driver against explicit base URLs (tests point every base at wiremock).
+    #[must_use]
+    pub fn with_bases(bases: Open115Bases, page_size: u64) -> Self {
+        Self {
+            http: http::HttpClient::new(bases),
+            page_size: page_size.max(1),
+        }
+    }
+
+    /// Page size used by [`StorageDriver::list_dir`] when `limit` is larger.
+    #[must_use]
+    pub fn page_size(&self) -> u64 {
+        self.page_size
+    }
+
+    /// Shared handle for the registry.
+    #[must_use]
+    pub fn shared(self) -> Arc<dyn StorageDriver> {
+        Arc::new(self)
+    }
+
+    // ---- Device-code authorization (architecture.md §5.1) ---------------------
+
+    /// Step 1: start the OAuth 2.0 + PKCE device flow for `app_id`. Returns the
+    /// PKCE pair (keep for step 3) and the device code whose `qrcode` field is
+    /// QR *content* the caller must render itself.
+    pub async fn start_device_auth(&self, app_id: u64) -> Result<(Pkce, DeviceCode), DriverError> {
+        auth::start_device_auth(&self.http, app_id).await
+    }
+
+    /// Step 2: one long-poll of the QR status. Vane runs this from a background
+    /// task and exposes its own session state to clients.
+    pub async fn poll_device(&self, code: &DeviceCode) -> Result<PollStatus, DriverError> {
+        auth::poll(&self.http, code).await
+    }
+
+    /// Step 3: exchange a confirmed device code for tokens. The refresh token
+    /// is valid for one year from this moment and refreshes never extend it.
+    pub async fn exchange_device_token(
+        &self,
+        code: &DeviceCode,
+        pkce: &Pkce,
+    ) -> Result<TokenSet, DriverError> {
+        auth::exchange(&self.http, code, pkce).await
+    }
+}
+
+impl Default for Open115Driver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait]
+impl StorageDriver for Open115Driver {
+    fn kind(&self) -> DriverKind {
+        DriverKind::Open115
+    }
+
+    fn capabilities(&self) -> DriverCapabilities {
+        DriverCapabilities {
+            paginated_listing: true,
+            download_url_ua_bound: true,
+            search_by_sha1: true,
+            pick_code_is_play_key: true,
+        }
+    }
+
+    async fn list_dir(
+        &self,
+        creds: &Credentials,
+        dir_id: &FileId,
+        offset: u64,
+        limit: u64,
+    ) -> Result<ListPage, DriverError> {
+        let limit = limit.clamp(1, self.page_size);
+        api::list_dir(&self.http, creds, dir_id, offset, limit).await
+    }
+
+    async fn download_url(
+        &self,
+        creds: &Credentials,
+        play_key: &PlayKey,
+        user_agent: &str,
+    ) -> Result<DownloadLink, DriverError> {
+        api::download_url(&self.http, creds, play_key, user_agent).await
+    }
+
+    async fn search_by_sha1(
+        &self,
+        creds: &Credentials,
+        sha1: &Sha1Hex,
+        root: &FileId,
+        limit: u64,
+    ) -> Result<Vec<FileEntry>, DriverError> {
+        api::search_by_sha1(&self.http, creds, sha1, root, limit.clamp(1, 1000)).await
+    }
+
+    async fn refresh(&self, refresh_token: &SecretString) -> Result<RefreshedTokens, DriverError> {
+        auth::refresh(&self.http, refresh_token).await
+    }
+
+    async fn probe(&self, creds: &Credentials) -> Result<UserInfo, DriverError> {
+        api::probe(&self.http, creds).await
+    }
+}

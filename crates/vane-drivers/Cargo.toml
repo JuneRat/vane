@@ -4,8 +4,24 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+# Zero DB coupling (AGENTS.md §2). reqwest per architecture.md §1.2: rustls only,
+# no default TLS stack, redirects disabled so 302s can be validated explicitly.
 [dependencies]
 vane-core = { path = "../vane-core" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+async-trait = "0.1"
+time = { version = "0.3", features = ["std", "formatting", "parsing"] }
+url = "2"
+base64 = "0.22"
+sha2 = "0.10"
+rand = "0.9"
+
+[dev-dependencies]
+wiremock = "0.6"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true
