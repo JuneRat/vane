@@ -950,20 +950,25 @@ pub(crate) async fn prune_empty_dirs(root: &std::fs::File, dirs: &[&str]) -> Res
 }
 
 /// A frozen file reappeared remotely (§4.3): cancel the pending delete and
-/// restore `ACTIVE`; the content checks that follow re-verify the local copy.
+/// restore `ACTIVE` in one transaction; the content checks that follow
+/// re-verify the local copy.
 async fn unfreeze(ctx: &RunCtx<'_>, row: &DomainFile) -> Result<DomainFile> {
-    pending_deletes::cancel_for_file(ctx.db(), row.id().as_uuid(), OffsetDateTime::now_utc())
-        .await?;
     let local = row.local_rel_path().unwrap_or_default().to_owned();
-    settle(
-        ctx,
+    match pending_deletes::cancel_reappeared_together(
+        ctx.db(),
         row.id(),
         row.row_version(),
         FileStatus::Active,
         Some(&local),
+        OffsetDateTime::now_utc(),
     )
-    .await?;
-    ctx.stat(|s| s.unfrozen += 1);
+    .await?
+    {
+        Some(_) => ctx.stat(|s| s.unfrozen += 1),
+        None => {
+            tracing::warn!(file = %row.id(), "row changed while unfreezing; re-deciding from its current state")
+        }
+    }
     media_files::get(ctx.db(), row.id())
         .await?
         .ok_or_else(|| SyncError::Inconsistent("row vanished".into()))

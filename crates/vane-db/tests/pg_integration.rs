@@ -1069,6 +1069,232 @@ async fn sync_runs_sequence_page_checkpoint_and_reconciliation() {
 
 #[tokio::test]
 #[ignore]
+async fn pending_delete_state_changes_land_in_single_transactions() {
+    let Some(pool) = pool().await else { return };
+    let key = key();
+    let a = account(&pool, &key).await;
+    let t = task_for(&a, &format!("/tmp/vane-{}", tag()));
+    sync_tasks::insert(&pool, &t).await.unwrap();
+    let run = sync_runs::start(&pool, t.id(), SyncRunMode::Full, 0, 0)
+        .await
+        .unwrap();
+    let now = OffsetDateTime::now_utc();
+    let ids: Vec<MediaFile> = ["9001", "9002", "9003"]
+        .iter()
+        .map(|n| {
+            writing_file(
+                &t,
+                &a,
+                n,
+                Some(&format!("pk{n}")),
+                &format!("Movies/{n}.strm"),
+            )
+        })
+        .collect();
+    let mut active = Vec::new();
+    for f in &ids {
+        media_files::insert(&pool, f).await.unwrap();
+        media_files::transition(
+            &pool,
+            f.id(),
+            f.row_version(),
+            &media_files::Transition {
+                status: FileStatus::Active,
+                local_rel_path: f.local_rel_path().map(str::to_owned),
+                pending_target_path: None,
+            },
+        )
+        .await
+        .unwrap();
+        active.push(media_files::get(&pool, f.id()).await.unwrap().unwrap());
+    }
+    let [a, b, c] = [active[0].clone(), active[1].clone(), active[2].clone()];
+
+    // freeze_together: the row flips and the entry is written with the frozen
+    // version; a candidate whose version is stale is skipped entirely.
+    let n = pending_deletes::freeze_together(
+        &pool,
+        t.id(),
+        run.id.as_uuid(),
+        run.run_seq,
+        t.local_root().as_str(),
+        &[
+            (a.clone(), a.row_version()),
+            (b.clone(), b.row_version()),
+            (c.clone(), 1),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(n, 2, "two frozen, the stale candidate skipped");
+    let fa = media_files::get(&pool, a.id()).await.unwrap().unwrap();
+    let fb = media_files::get(&pool, b.id()).await.unwrap().unwrap();
+    let fc = media_files::get(&pool, c.id()).await.unwrap().unwrap();
+    assert_eq!(fa.status(), FileStatus::DeleteFrozen);
+    assert_eq!(fa.row_version(), a.row_version() + 1);
+    assert_eq!(fb.status(), FileStatus::DeleteFrozen);
+    assert_eq!(
+        (fc.status(), fc.row_version()),
+        (FileStatus::Active, c.row_version())
+    );
+    let pending = pending_deletes::list_pending(&pool, t.id()).await.unwrap();
+    assert_eq!(pending.len(), 2);
+    let entry = |media_file_id: MediaFileId| {
+        pending
+            .iter()
+            .find(|p| p.media_file_id == media_file_id.as_uuid())
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(entry(a.id()).expected_row_version as u64, fa.row_version());
+    assert_eq!(entry(b.id()).expected_row_version as u64, fb.row_version());
+
+    // approve_together is guarded by the frozen version: a miss writes nothing.
+    assert!(
+        pending_deletes::approve_together(
+            &pool,
+            vane_core::ids::PendingDeleteId::from_uuid(entry(a.id()).id),
+            a.id(),
+            a.row_version(),
+            a.local_rel_path(),
+            now
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(
+        media_files::get(&pool, a.id())
+            .await
+            .unwrap()
+            .unwrap()
+            .status(),
+        FileStatus::DeleteFrozen
+    );
+    assert_eq!(
+        pending_deletes::list_pending(&pool, t.id())
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    let approved = pending_deletes::approve_together(
+        &pool,
+        vane_core::ids::PendingDeleteId::from_uuid(entry(a.id()).id),
+        a.id(),
+        fa.row_version(),
+        fa.local_rel_path(),
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(approved, Some(fa.row_version() + 1));
+    let fa2 = media_files::get(&pool, a.id()).await.unwrap().unwrap();
+    assert_eq!(
+        (fa2.status(), fa2.local_rel_path()),
+        (FileStatus::Deleted, fa.local_rel_path()),
+        "path kept for the audit"
+    );
+    let audit = pending_deletes::list_for_file(&pool, a.id().as_uuid())
+        .await
+        .unwrap();
+    assert_eq!(audit.len(), 1);
+    assert_eq!(
+        audit[0].resolution().unwrap(),
+        PendingDeleteResolution::ApprovedExecuted
+    );
+
+    // reject_together: back to ACTIVE protected + REJECTED_DISCARDED.
+    let rejected = pending_deletes::reject_together(
+        &pool,
+        vane_core::ids::PendingDeleteId::from_uuid(entry(b.id()).id),
+        b.id(),
+        fb.row_version(),
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rejected, Some(fb.row_version() + 1));
+    let fb2 = media_files::get(&pool, b.id()).await.unwrap().unwrap();
+    assert_eq!(fb2.status(), FileStatus::Active);
+    assert!(fb2.delete_protected() && fb2.missing_scans() == 0);
+    assert_eq!(
+        pending_deletes::list_for_file(&pool, b.id().as_uuid())
+            .await
+            .unwrap()[0]
+            .resolution()
+            .unwrap(),
+        PendingDeleteResolution::RejectedDiscarded
+    );
+    assert!(
+        pending_deletes::list_pending(&pool, t.id())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // A frozen file that comes back: row and entry settle together.
+    let fc = media_files::get(&pool, c.id()).await.unwrap().unwrap();
+    assert_eq!(
+        pending_deletes::freeze_together(
+            &pool,
+            t.id(),
+            run.id.as_uuid(),
+            run.run_seq,
+            t.local_root().as_str(),
+            &[(fc.clone(), fc.row_version())]
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    let fc2 = media_files::get(&pool, c.id()).await.unwrap().unwrap();
+    assert!(
+        pending_deletes::cancel_reappeared_together(
+            &pool,
+            c.id(),
+            fc.row_version(),
+            FileStatus::Active,
+            fc.local_rel_path(),
+            now
+        )
+        .await
+        .unwrap()
+        .is_none(),
+        "stale version: nothing written"
+    );
+    assert_eq!(fc2.status(), FileStatus::DeleteFrozen);
+    let cancelled = pending_deletes::cancel_reappeared_together(
+        &pool,
+        c.id(),
+        fc2.row_version(),
+        FileStatus::Active,
+        fc2.local_rel_path(),
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cancelled, Some(fc2.row_version() + 1));
+    assert_eq!(
+        media_files::get(&pool, c.id())
+            .await
+            .unwrap()
+            .unwrap()
+            .status(),
+        FileStatus::Active
+    );
+    assert_eq!(
+        pending_deletes::list_for_file(&pool, c.id().as_uuid())
+            .await
+            .unwrap()[0]
+            .resolution()
+            .unwrap(),
+        PendingDeleteResolution::AutoCancelledReappeared
+    );
+}
+
+#[tokio::test]
+#[ignore]
 async fn domain_mapping_rejects_violating_rows() {
     let Some(pool) = pool().await else { return };
     let key = key();

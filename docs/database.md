@@ -265,14 +265,15 @@
 - **冻结判定**：
   - 视频主预算默认触发条件：`D_video > 50` 或 `(D_video > 5 && D_video * 100 > N_video)`（即 > 1%）；
   - 元数据独立预算默认触发条件：`D_meta > 200` 或 `(D_meta > 20 && D_meta * 100 > N_meta * 5)`（即 > 5%）；
-  - 两套阈值均可在 `sync_tasks.delete_budget_config` 覆盖；**任一触发即冻结本次任务全部物理删除**，将本次全部待删项写入 `pending_deletes` 并将对应 `media_files.status` 置为 `DELETE_FROZEN`。
+  - 两套阈值均可在 `sync_tasks.delete_budget_config` 覆盖；**任一触发即冻结本次任务全部物理删除**，将本次全部待删项写入 `pending_deletes` 并将对应 `media_files.status` 置为 `DELETE_FROZEN`——两步在**同一短事务**内完成（`freeze_together`：逐行按 `row_version` 守卫转 `DELETE_FROZEN`，再以冻结后的版本批量写 `PENDING` 条目；版本已变的候选整条跳过），崩溃绝不会留下没有审批条目的 `DELETE_FROZEN` 僵尸行。
 
 ### 4.3 文件重现自动撤销待审批删除
 
-后续任意一次扫描中，若某 `file_id` 在远端重新出现且存在 `pending_deletes.resolution = 'PENDING'` 记录：
+后续任意一次扫描中，若某 `file_id` 在远端重新出现且存在 `pending_deletes.resolution = 'PENDING'` 记录（审批远端复核中发现重现亦同）：
 1. 自动将该 `pending_deletes` 记录更新为 `resolution = 'AUTO_CANCELLED_REAPPEARED'`、`resolved_at = NOW()`；
 2. 将对应 `media_files` 恢复为 `status = 'ACTIVE'`、`missing_scans = 0`、`delete_protected = FALSE`、`last_seen_run_seq = current_run_seq`、`last_seen_at = NOW()`、`row_version += 1`；
-3. 检查并确保本地 `.strm`/元数据文件存在且内容一致。
+3. 以上两步在**同一短事务**内完成（`cancel_reappeared_together`，按 `row_version` 守卫；行已变则不写、重新决策）；
+4. 检查并确保本地 `.strm`/元数据文件存在且内容一致。
 
 ### 4.4 删除审批绑定业务版本、远端复核与执行前重校验
 
@@ -287,7 +288,7 @@
    - 无 `sha1` 条目的父目录经 `cloud_dirs.remote_rel_path` 快照反查（根目录在 BFS 开始时即以 `remote_rel_path = ''` 入表）；父目录未知时**仅该条**置 `SKIPPED_STALE`，批次继续。
 3. **事务外远端缺失复核（防止冻结后文件已在网盘恢复）**：
    - 在打开的 PG 事务外，默认对通过 DB 重校验的条目按 `list_qps` 限流复核远端状态。115 开放平台**没有**单文件信息接口（Wave 0 核实），复核统一使用 `GET proapi.115.com/open/ufile/search?search_value=<sha1>&cid=<remote_root_id>&fc=2` 后按 `file_id` 过滤（`search_value` 支持 sha1；实测索引在移动/改名后约 1 秒内更新，偶发空响应体由驱动层自动重试一次，连续两次空体按 `Protocol` 错误处理并**中止本轮复核**（绝不视为"已不存在"）；`sha1` 为空的记录退回列举其 `parent_id` 目录查找 `fid`），确认该 `file_id` 仍不存在或已移出任务 `remote_root_id`（若发现已在任务内重现，**仅该条**立即中止删除并置 `AUTO_CANCELLED_REAPPEARED`，其余条目继续）；仅在管理员显式携带 `skip_remote_recheck = true` 时才跳过远端复核。
-4. 通过全部校验后，经 `dirfd` 执行本地 `unlinkat`（`ENOENT` 视作已删除）与受限空目录清理，短事务更新 `media_files.status = 'DELETED'`、`row_version += 1` 与 `pending_deletes.resolution = 'APPROVED_EXECUTED'`；未通过重校验的条目严禁删盘，标记为 `SKIPPED_STALE` 并记录审计日志。
+4. 通过全部校验后，经 `dirfd` 执行本地 `unlinkat`（`ENOENT` 视作已删除）与受限空目录清理，随后在**同一短事务**内更新 `media_files.status = 'DELETED'`（保留 `local_rel_path` 供审计）、`row_version += 1` 与 `pending_deletes.resolution = 'APPROVED_EXECUTED'`（`approve_together`，行守卫未命中则整体不写、条目按 `SKIPPED_STALE` 关闭）；驳回同样单事务落地 `ACTIVE` + `delete_protected = TRUE` 与 `REJECTED_DISCARDED`（`reject_together`）。未通过重校验的条目严禁删盘，标记为 `SKIPPED_STALE` 并记录审计日志。
 
 ### 4.5 写前意向（Write-Ahead Intent）、安全纳管与崩溃恢复协议
 

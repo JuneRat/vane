@@ -15,11 +15,7 @@ use vane_core::{
     entity::MediaFile,
     enums::{FileCategory, FileStatus},
 };
-use vane_db::repos::{
-    media_files,
-    pending_deletes::{self, FreezeRequest},
-    sync_runs,
-};
+use vane_db::repos::{media_files, pending_deletes, sync_runs};
 
 use crate::{
     SyncError, error::Result, fsops, materialize::cleanup_empty_dirs, names, pipeline::RunCtx,
@@ -90,38 +86,25 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<bool> {
         budget.video.is_exceeded(d_video, n_video) || budget.meta.is_exceeded(d_meta, n_meta);
 
     if frozen {
-        let mut reqs = Vec::with_capacity(candidates.len());
-        for (row, version) in &candidates {
-            let held = row.local_rel_path().unwrap_or_default().to_owned();
-            let t = media_files::Transition {
-                status: FileStatus::DeleteFrozen,
-                local_rel_path: Some(held.clone()),
-                pending_target_path: None,
-            };
-            let Some(frozen_version) =
-                media_files::transition(pool, row.id(), *version, &t).await?
-            else {
-                continue;
-            };
-            reqs.push(FreezeRequest {
-                sync_run_id: ctx.run_id.as_uuid(),
-                sync_run_seq: run_seq,
-                media_file_id: row.id().as_uuid(),
-                expected_row_version: frozen_version,
-                file_id: row.file_id().as_str().to_owned(),
-                file_category: row.category(),
-                local_root_snapshot: ctx.task.local_root().as_str().to_owned(),
-                local_rel_path: held,
-            });
-        }
-        pending_deletes::freeze_many(pool, task, &reqs).await?;
-        ctx.stat(|s| s.frozen = reqs.len() as u64);
+        // One transaction: every candidate flips to DELETE_FROZEN under its
+        // version guard and the survivors get their PENDING entry carrying
+        // the frozen version — no frozen row can be left without an entry.
+        let n = pending_deletes::freeze_together(
+            pool,
+            task,
+            ctx.run_id.as_uuid(),
+            run_seq,
+            ctx.task.local_root().as_str(),
+            &candidates,
+        )
+        .await?;
+        ctx.stat(|s| s.frozen = n);
         tracing::error!(
             d_video,
             d_meta,
             n_video,
             n_meta,
-            frozen = reqs.len(),
+            frozen = n,
             "delete budget exceeded; deletions frozen for approval"
         );
         return Ok(true);

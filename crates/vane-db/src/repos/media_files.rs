@@ -157,6 +157,20 @@ pub async fn transition(
     expected_row_version: u64,
     t: &Transition,
 ) -> Result<Option<u64>> {
+    transition_on(pool, id, expected_row_version, t).await
+}
+
+/// [`transition`] on any executor — the pool or an open transaction, so the
+/// `pending_deletes` repository can flip a row and resolve its entry together.
+pub(crate) async fn transition_on<'e, E>(
+    ex: E,
+    id: MediaFileId,
+    expected_row_version: u64,
+    t: &Transition,
+) -> Result<Option<u64>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
     let new_version: Option<i64> = sqlx::query_scalar(
         "UPDATE media_files
          SET status = $2, local_rel_path = $3, pending_target_path = $4,
@@ -169,7 +183,7 @@ pub async fn transition(
     .bind(&t.local_rel_path)
     .bind(&t.pending_target_path)
     .bind(i64_from_u64("row_version", expected_row_version)?)
-    .fetch_optional(pool)
+    .fetch_optional(ex)
     .await?;
     new_version
         .map(|v| u64::try_from(v).map_err(|_| DbError::invariant("row_version is negative")))
@@ -262,6 +276,18 @@ pub async fn reject_delete(
     id: MediaFileId,
     expected_row_version: u64,
 ) -> Result<Option<u64>> {
+    reject_delete_on(pool, id, expected_row_version).await
+}
+
+/// [`reject_delete`] on any executor (pool or open transaction).
+pub(crate) async fn reject_delete_on<'e, E>(
+    ex: E,
+    id: MediaFileId,
+    expected_row_version: u64,
+) -> Result<Option<u64>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
     let new_version: Option<i64> = sqlx::query_scalar(
         "UPDATE media_files
          SET status = $2, missing_scans = 0, delete_protected = TRUE,
@@ -273,7 +299,7 @@ pub async fn reject_delete(
     .bind(FileStatus::Active.as_str())
     .bind(i64_from_u64("row_version", expected_row_version)?)
     .bind(FileStatus::DeleteFrozen.as_str())
-    .fetch_optional(pool)
+    .fetch_optional(ex)
     .await?;
     new_version
         .map(|v| u64::try_from(v).map_err(|_| DbError::invariant("row_version is negative")))

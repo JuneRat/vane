@@ -219,9 +219,23 @@ impl SyncEngine {
                 match remote_state(pool, &task, &mut recheck, &self.creds, &file).await {
                     Ok(Remote::Missing) => executable.push((p, file)),
                     Ok(Remote::Present) => {
-                        reappeared(pool, &root, &file).await?;
-                        pending_deletes::cancel_for_file(pool, file.id().as_uuid(), now).await?;
-                        report.cancelled_reappeared.push(p.id);
+                        // §4.3: the row and its entry settle in one transaction.
+                        let status = reappeared_status(&root, &file).await?;
+                        match pending_deletes::cancel_reappeared_together(
+                            pool,
+                            file.id(),
+                            file.row_version(),
+                            status,
+                            file.local_rel_path(),
+                            now,
+                        )
+                        .await?
+                        {
+                            Some(_) => report.cancelled_reappeared.push(p.id),
+                            None => {
+                                tracing::warn!(file = %file.id(), "row changed while cancelling its reappeared delete")
+                            }
+                        }
                     }
                     Ok(Remote::Unknown(reason)) => {
                         pending_deletes::resolve(
@@ -270,21 +284,35 @@ impl SyncEngine {
                 continue;
             }
             unlink_with(&root, &fresh).await?;
-            let held = fresh.local_rel_path().map(str::to_owned);
-            let t = media_files::Transition {
-                status: FileStatus::Deleted,
-                local_rel_path: held,
-                pending_target_path: None,
-            };
-            media_files::transition(pool, fresh.id(), fresh.row_version(), &t).await?;
-            pending_deletes::resolve(
+            // One short transaction: DELETED (path kept for the audit) and
+            // APPROVED_EXECUTED land together (database.md §4.4 #4).
+            match pending_deletes::approve_together(
                 pool,
                 PendingDeleteId::from_uuid(p.id),
-                PendingDeleteResolution::ApprovedExecuted,
+                fresh.id(),
+                fresh.row_version(),
+                fresh.local_rel_path(),
                 now,
             )
-            .await?;
-            report.resolved.push(p.id);
+            .await?
+            {
+                Some(_) => report.resolved.push(p.id),
+                None => {
+                    // The row moved on between the re-check and the write; the
+                    // entry is closed as stale so it is never re-executed.
+                    pending_deletes::resolve(
+                        pool,
+                        PendingDeleteId::from_uuid(p.id),
+                        PendingDeleteResolution::SkippedStale,
+                        now,
+                    )
+                    .await?;
+                    report.skipped_stale.push(StaleEntry {
+                        id: p.id,
+                        reason: "row changed before the approval could be recorded".into(),
+                    });
+                }
+            }
         }
         Ok(report)
     }
@@ -318,17 +346,11 @@ impl SyncEngine {
                 });
                 continue;
             };
-            match media_files::reject_delete(pool, file.id(), file.row_version()).await? {
-                Some(_) => {
-                    pending_deletes::resolve(
-                        pool,
-                        id,
-                        PendingDeleteResolution::RejectedDiscarded,
-                        now,
-                    )
-                    .await?;
-                    report.resolved.push(p.id);
-                }
+            // One transaction: back to ACTIVE protected and REJECTED_DISCARDED.
+            match pending_deletes::reject_together(pool, id, file.id(), file.row_version(), now)
+                .await?
+            {
+                Some(_) => report.resolved.push(p.id),
                 None => {
                     pending_deletes::resolve(pool, id, PendingDeleteResolution::SkippedStale, now)
                         .await?;
@@ -486,9 +508,9 @@ async fn recheck_once(
     }
 }
 
-/// A frozen file reappeared (§4.3): restore `ACTIVE` when the local copy is
-/// still there, otherwise mark it `DELETED` so the next scan re-creates it.
-async fn reappeared(pool: &sqlx::PgPool, root: &RootDir, file: &MediaFile) -> Result<()> {
+/// A frozen file reappeared (§4.3): the status its row takes — `ACTIVE` when
+/// the local copy is still there, `DELETED` so the next scan re-creates it.
+async fn reappeared_status(root: &RootDir, file: &MediaFile) -> Result<FileStatus> {
     let rel = file.local_rel_path().unwrap_or_default();
     let present = match names::split_remote(rel) {
         Ok((dirs, name)) => {
@@ -503,16 +525,9 @@ async fn reappeared(pool: &sqlx::PgPool, root: &RootDir, file: &MediaFile) -> Re
         }
         Err(_) => false,
     };
-    let status = if present {
+    Ok(if present {
         FileStatus::Active
     } else {
         FileStatus::Deleted
-    };
-    let t = media_files::Transition {
-        status,
-        local_rel_path: Some(rel.to_owned()),
-        pending_target_path: None,
-    };
-    media_files::transition(pool, file.id(), file.row_version(), &t).await?;
-    Ok(())
+    })
 }
