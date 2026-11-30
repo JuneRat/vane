@@ -1,0 +1,164 @@
+//! Steps 6–7 of the pipeline (architecture.md §6.4, database.md §4.2): the
+//! four-gate delete safety. Only reached after a complete, zero-error scan.
+//!
+//! Gate 1 — zero-error assertion: enforced by the caller (`failed_dirs == 0`,
+//! no auth/rate-limit abort).
+//! Gate 2 — moves never count: files matched to a new remote path were moved
+//! in step 4 and are "seen".
+//! Gate 3 — grace period: `missing_scans` advances at most once per `run_seq`
+//! (`last_missing_run_seq < run_seq`); only rows at `soft_delete_scans` become
+//! candidates. `CONFLICT_CREATE` rows never touched disk and simply expire.
+//! Gate 4 — dual budget: too many video *or* metadata deletions freeze the
+//! whole batch into `pending_deletes` (`DELETE_FROZEN`) for approval.
+
+use vane_core::{
+    entity::MediaFile,
+    enums::{FileCategory, FileStatus},
+};
+use vane_db::repos::{
+    media_files,
+    pending_deletes::{self, FreezeRequest},
+    sync_runs,
+};
+
+use crate::{
+    SyncError, error::Result, fsops, materialize::cleanup_empty_dirs, names, pipeline::RunCtx,
+};
+
+/// Returns `true` when the delete phase was frozen for approval.
+pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<bool> {
+    let pool = ctx.db();
+    let task = ctx.task.id();
+    let run_seq = ctx.run_seq;
+    let live = media_files::list_live(pool, task).await?;
+    let soft = ctx.task.soft_delete_scans();
+
+    // Remote vanished, never materialised: no disk effect, straight to DELETED.
+    for row in live
+        .iter()
+        .filter(|r| r.status() == FileStatus::ConflictCreate && r.last_seen_run_seq() < run_seq)
+    {
+        let t = media_files::Transition {
+            status: FileStatus::Deleted,
+            local_rel_path: None,
+            pending_target_path: None,
+        };
+        media_files::transition(pool, row.id(), row.row_version(), &t).await?;
+        ctx.stat(|s| s.conflict_create_expired += 1);
+    }
+
+    // Advance missing counters (idempotent per run_seq) and collect candidates.
+    let mut candidates: Vec<(MediaFile, u64)> = Vec::new();
+    for row in live.iter().filter(|r| {
+        r.local_rel_path().is_some()
+            && matches!(r.status(), FileStatus::Active | FileStatus::ConflictMove)
+            && r.last_seen_run_seq() < run_seq
+            && !r.delete_protected()
+    }) {
+        match media_files::advance_missing(pool, row.id(), run_seq, row.row_version()).await? {
+            Some(v) => {
+                if row.missing_scans() + 1 >= soft {
+                    candidates.push((row.clone(), v));
+                } else {
+                    ctx.stat(|s| s.missing_advanced += 1);
+                }
+            }
+            None if row.missing_scans() >= soft => {
+                candidates.push((row.clone(), row.row_version()))
+            }
+            None => {}
+        }
+    }
+
+    // Dual budget (database.md §4.2).
+    let (d_video, d_meta) = candidates.iter().fold((0u64, 0u64), |(v, m), (r, _)| {
+        if r.category() == FileCategory::Video {
+            (v + 1, m)
+        } else {
+            (v, m + 1)
+        }
+    });
+    let run = sync_runs::get(pool, ctx.run_id)
+        .await?
+        .ok_or_else(|| SyncError::Inconsistent("sync run vanished".into()))?;
+    let (n_video, n_meta) = (
+        u64::try_from(run.baseline_video_count).unwrap_or(0),
+        u64::try_from(run.baseline_meta_count).unwrap_or(0),
+    );
+    let budget = ctx.task.delete_budget();
+    let frozen =
+        budget.video.is_exceeded(d_video, n_video) || budget.meta.is_exceeded(d_meta, n_meta);
+
+    if frozen {
+        let mut reqs = Vec::with_capacity(candidates.len());
+        for (row, version) in &candidates {
+            let held = row.local_rel_path().unwrap_or_default().to_owned();
+            let t = media_files::Transition {
+                status: FileStatus::DeleteFrozen,
+                local_rel_path: Some(held.clone()),
+                pending_target_path: None,
+            };
+            let Some(frozen_version) =
+                media_files::transition(pool, row.id(), *version, &t).await?
+            else {
+                continue;
+            };
+            reqs.push(FreezeRequest {
+                sync_run_id: ctx.run_id.as_uuid(),
+                sync_run_seq: run_seq,
+                media_file_id: row.id().as_uuid(),
+                expected_row_version: frozen_version,
+                file_id: row.file_id().as_str().to_owned(),
+                file_category: row.category(),
+                local_root_snapshot: ctx.task.local_root().as_str().to_owned(),
+                local_rel_path: held,
+            });
+        }
+        pending_deletes::freeze_many(pool, task, &reqs).await?;
+        ctx.stat(|s| s.frozen = reqs.len() as u64);
+        tracing::error!(
+            d_video,
+            d_meta,
+            n_video,
+            n_meta,
+            frozen = reqs.len(),
+            "delete budget exceeded; deletions frozen for approval"
+        );
+        return Ok(true);
+    }
+
+    for (row, version) in candidates {
+        unlink_registered(ctx, &row).await?;
+        let held = row.local_rel_path().map(str::to_owned);
+        let t = media_files::Transition {
+            status: FileStatus::Deleted,
+            local_rel_path: held,
+            pending_target_path: None,
+        };
+        media_files::transition(pool, row.id(), version, &t).await?;
+        ctx.stat(|s| s.deleted += 1);
+    }
+    Ok(false)
+}
+
+/// Unlink a registered file relative to the verified root and prune the
+/// directories it leaves empty. Only paths recorded in `media_files` ever
+/// reach this function.
+pub(crate) async fn unlink_registered(ctx: &RunCtx<'_>, row: &MediaFile) -> Result<()> {
+    let Some(rel) = row.local_rel_path() else {
+        return Ok(());
+    };
+    let (dirs, name) = names::split_remote(rel)?;
+    let refs: Vec<&str> = dirs;
+    match fsops::open_dir_below(ctx.root.file(), &refs, false) {
+        Ok(dir) => {
+            fsops::unlink_file(&dir, name)?;
+        }
+        Err(e) if fsops::is_not_found(&e) || fsops::is_not_dir(&e) => {
+            tracing::debug!(path = rel, "directory already gone; nothing to unlink");
+        }
+        Err(e) => return Err(e.into()),
+    }
+    cleanup_empty_dirs(ctx, refs.as_slice()).await?;
+    Ok(())
+}

@@ -45,7 +45,9 @@ vane/
 │   │       ├── lib.rs
 │   │       └── open115/        # 115 开放平台适配器（auth.rs / api.rs / model.rs / error.rs），Phase 1 首发驱动
 │   ├── vane-db/                # sqlx::PgPool、migrations/、Row <-> Domain TryFrom 映射、Repository、PgAdvisoryLockGuard 及 CredentialStore 实现
+
 │   ├── vane-sync/              # 同步引擎、有界 BFS 与断点续扫、非覆盖移动识别、四重删除门控、POSIX 原子落盘、多实例刷库通知
+│   │   └── src/                # pipeline.rs（8 步编排 + BFS）/ bfs.rs（断点）/ materialize.rs（差分·移动·落盘·纳管）/ deletes.rs（四重门控）/ approval.rs（审批执行器）/ fsops.rs（dirfd 原语）/ names.rs（分类与粘性命名）/ ratelimit.rs / notify.rs
 │   ├── vane-proxy/             # LinkResolver Trait、/p/{driver}/{segment} 解析路由、多 Emby/JF 302 反代与 WS 透传（零 DB/驱动耦合）
 │   └── vane-server/            # CLI(vane all)、进程内 LinkResolver 实现、取消安全 Singleflight、Token 刷新编排、Admin API、ArcSwap 热更新与优雅停机
 ├── web/                        # [Phase 2] 可选管理前端（React + TS + Vite）
@@ -255,6 +257,17 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 ### 6.6 刷库通知
 
 落盘去抖 30–60 秒后仅使用 `media_servers` 管理员 API Key 通知 `task_media_servers` 关联的媒体服务器（Phase 1 支持 Emby 4.8.x / 4.9.x 按库刷新及 Jellyfin 10.9+/10.10+ 标准刷新；`[Phase 2]` 完善 Jellyfin 10.10+/后续新版细节适配）。
+
+### 6.7 同步层落地约定（T2.1，`vane-sync`）
+
+- **启动对账**：`vane_sync::reconcile_startup` 在调度器启动前执行 `sync_runs::reconcile_stale_running`（有 `bfs_checkpoint` → `PAUSED_COOLDOWN`，否则 → `ABORTED_ERROR` 并清暂存），再对每个任务执行 `supersede_extra_paused`（**同一任务至多一条可续扫运行**：较旧的 `PAUSED_COOLDOWN` 置 `ABORTED_ERROR` 并删其 `sync_run_items`，避免再次启动时暂存孤儿化），最后 `purge_orphan_staging` 清理终态运行残留的暂存行。任务运行前亦先 `supersede_extra_paused`，存在暂停运行时**续扫而非新开**（沿用原 `sync_run_id`/`run_seq`）。
+- **凭据与错误码边界**：引擎经 `CredentialSource` 取凭据（刷新编排留在 `vane-server`），`AuthExpired` 每次运行最多重载一次后重放；`429` → 立即 `PAUSED_COOLDOWN` 保留断点并 `accounts::set_sync_cooldown`（30 分钟）；`ReauthRequired`/`AppMisconfigured`/刷新类错误 → `ABORTED_ERROR`；`Retryable`/`Transport`/超时 → 有界重试（默认 3 次、退避翻倍）后计入 `failed_dirs`；`Permanent` 直接计 `failed_dirs`。**`failed_dirs > 0`（含超出 `max_depth` 被跳过的目录）的运行整体 `ABORTED_ERROR`，不做差分、不落盘、绝不进入删除阶段**。
+- **BFS 与断点**：`list_qps` 经 governor GCRA 令牌桶限流；`max_concurrent_dir_fetches`（1..=2）个 worker 共享队列，断点为 `{ queue: [...], cursors: [ { dir_id, rel_path, depth, offset } | null, ... ] }`，与暂存页同事务提交；根目录在 BFS 开始时即写入 `cloud_dirs`（`remote_rel_path = ""`），供审批复核按父目录回退列举。
+- **路径与落盘**：全部目录/文件操作经 `rustix` 以 `local_root` 句柄逐级 `openat(O_DIRECTORY | O_NOFOLLOW)` 相对执行（零 `unsafe`）；遇到符号链接目录即拒绝（Linux `ELOOP`/macOS `ENOTDIR`），计入 `fs_errors` 并保留 `WRITING` 意向待修复后重试。新建临时文件用 `openat(O_CREAT | O_EXCL)` 直接在被校验的 dirfd 下创建 `.vane.tmp.*`（`tempfile_in` 只接受路径、无法做到 dirfd 相对，故未采用），落位用 `renameat_with(RENAME_NOREPLACE)`（Linux `RENAME_NOREPLACE`，macOS `renamex_np(RENAME_EXCL)`）；内核/文件系统不支持时**绝不**退化为覆盖式 rename，转 `CONFLICT_CREATE`/`CONFLICT_MOVE` 并以 `unsupported_renames` 告警。已受管且路径归属同一 `file_id` 的内容更新先读盘比对，仅在字节不同时用替换式 rename 原子覆盖（未变更文件保持 `mtime`）。规划路径时排除该行自身当前路径，避免"自己与自己碰撞"。
+- **差分与意图收敛**：先收敛远端已消失的 `WRITING`/`MOVING` 残留（`WRITING`：目标在盘且强指纹匹配 → `ACTIVE`，缺失 → `DELETED`，异内容 → `CONFLICT_CREATE`；`MOVING`：旧路径在 → 回 `ACTIVE` 旧路径，仅新路径在 → `ACTIVE` 新路径，均不在 → `DELETED`），再按 `remote_rel_path, file_id` 顺序逐条处理；`ACTIVE` 且远端路径未变的行路径粘性不变；移动被阻塞（`CONFLICT_MOVE`）的行保留旧路径且不再尝试在目标创建；远端 `size`/`sha1`/`mtime`/`pick_code` 变化经 `update_remote_meta` 刷新并递增 `row_version`；全部命中行批量 `touch_seen`。`< 10 MB` 视频样本在分类阶段即跳过（计入 `samples_skipped`）。
+- **删除阶段**：远端消失的 `CONFLICT_CREATE` 直接标 `DELETED`（允许 `local_rel_path = NULL`，绝不触碰磁盘）；持盘且未见的行经 `advance_missing`（同 `run_seq` 幂等）推进，达到 `soft_delete_scans` 才成为候选；预算触发时**先**转 `DELETE_FROZEN`（递增版本）**再**以该版本写 `pending_deletes.expected_row_version`；文件重现则 `cancel_for_file` + 回 `ACTIVE`。
+- **审批执行器**（`approve_pending`/`reject_pending`，持任务锁）：DB 重校验失败 → `SKIPPED_STALE`；远端复核中 `search_by_sha1` 按 `file_id` 过滤，无 `sha1` 经 `cloud_dirs` 反查父目录后分页 `list_dir`（父目录未知 → 仅该条 `SKIPPED_STALE`，批继续）；驱动 `Protocol`（连续两次空体）/`429`/鉴权错误 → **中止本轮复核**，其余条目保持 `PENDING`；重现条目仅撤销自身（`AUTO_CANCELLED_REAPPEARED`，本地文件在盘则回 `ACTIVE`，否则 `DELETED` 待下轮重建）；复核后再次核对版本再 `unlink`（`ENOENT` 视为成功）并只清理真正为空的目录。`skip_remote_recheck = true` 跳过复核。驳回 → `ACTIVE` + `delete_protected = TRUE` + `missing_scans = 0`。
+- **刷库通知实现**：`Debouncer`（默认 45 s 去抖，每次终态运行重置计时）在后台任务中调用 `RefreshNotifier`；`HttpLibraryNotifier` 用 `media_servers.api_key_enc` 解密出的管理员 Key POST Emby `/emby/Library/Refresh` 或 `/emby/Items/{library_id}/Refresh?Recursive=true`，Jellyfin 为无 `/emby` 前缀的同形路径。
 
 ---
 

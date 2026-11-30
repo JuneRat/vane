@@ -1,0 +1,339 @@
+//! dirfd-relative filesystem primitives (architecture.md §6.5).
+//!
+//! Every operation is issued relative to a verified directory handle opened
+//! with `O_DIRECTORY | O_NOFOLLOW`, so a symlinked or swapped directory below
+//! `local_root` cannot redirect Vane outside the task root. All syscalls are
+//! the safe `rustix` wrappers — this crate forbids `unsafe`.
+//!
+//! Non-clobbering is a property of the operation itself: creates and moves use
+//! `renameat_with(RENAME_NOREPLACE)` (Linux) / `renamex_np(RENAME_EXCL)`
+//! (macOS). When the kernel or filesystem does not support it the error is
+//! surfaced as [`is_unsupported`] and callers must **not** fall back to a
+//! replacing rename.
+
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    os::fd::OwnedFd,
+};
+
+use rand::RngCore;
+use rustix::{
+    fs::{self, AtFlags, Dir, FileType, Mode, OFlags, RenameFlags},
+    io::Errno,
+};
+use vane_core::path::TEMP_PREFIX;
+
+const DIR_755: Mode = Mode::from_bits_retain(0o755);
+const FILE_644: Mode = Mode::from_bits_retain(0o644);
+
+const DIR_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+const FILE_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+/// The opened `local_root`. Paths inside the task are always resolved from
+/// this handle, never from the configured string again.
+#[derive(Debug)]
+pub struct RootDir {
+    file: File,
+    path: String,
+}
+
+impl RootDir {
+    /// Open the configured root as a directory (the root path itself is
+    /// operator configuration; everything *below* it is opened `NOFOLLOW`).
+    pub fn open(path: &str) -> io::Result<Self> {
+        let fd: OwnedFd = fs::open(path, DIR_FLAGS, Mode::empty())?;
+        Ok(Self {
+            file: File::from(fd),
+            path: path.to_owned(),
+        })
+    }
+
+    /// The directory handle.
+    #[must_use]
+    pub fn file(&self) -> &File {
+        &self.file
+    }
+
+    /// Configured path (diagnostics only).
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+}
+
+/// What already exists at a path we wanted to use.
+#[derive(Debug)]
+pub enum Existing {
+    /// A regular file, opened read-only without following symlinks.
+    Regular(File),
+    /// Something that must never be touched: a symlink, directory, device…
+    NotRegular(EntryKind),
+}
+
+/// Coarse kind of a directory entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    /// Regular file.
+    Regular,
+    /// Directory.
+    Directory,
+    /// Symbolic link (never followed below the root).
+    Symlink,
+    /// Anything else (sockets, devices, fifos).
+    Other,
+}
+
+impl EntryKind {
+    fn from_file_type(ft: FileType) -> Self {
+        if ft.is_file() {
+            Self::Regular
+        } else if ft.is_dir() {
+            Self::Directory
+        } else if ft.is_symlink() {
+            Self::Symlink
+        } else {
+            Self::Other
+        }
+    }
+}
+
+/// Open the directory `name` directly below `parent`, optionally creating it.
+/// A symlink in place of the directory fails with `ELOOP` (never followed).
+pub fn open_dir_at(parent: &File, name: &str, create: bool) -> io::Result<File> {
+    match fs::openat(parent, name, DIR_FLAGS, Mode::empty()) {
+        Ok(fd) => Ok(File::from(fd)),
+        Err(Errno::NOENT) if create => match fs::mkdirat(parent, name, DIR_755) {
+            Ok(()) | Err(Errno::EXIST) => Ok(File::from(fs::openat(
+                parent,
+                name,
+                DIR_FLAGS,
+                Mode::empty(),
+            )?)),
+            Err(e) => Err(e.into()),
+        },
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Walk `components` from `start`, each step opened with `O_NOFOLLOW`.
+/// Components are already sanitised by `PathPolicy` (no `/`, `.`, `..`).
+pub fn open_dir_below(start: &File, components: &[&str], create: bool) -> io::Result<File> {
+    let mut cur = start.try_clone()?;
+    for c in components {
+        cur = open_dir_at(&cur, c, create)?;
+    }
+    Ok(cur)
+}
+
+/// Inspect `name` below `dir` without following symlinks: `None` when absent.
+pub fn entry_kind(dir: &File, name: &str) -> io::Result<Option<EntryKind>> {
+    match fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) => Ok(Some(EntryKind::from_file_type(FileType::from_raw_mode(
+            st.st_mode,
+        )))),
+        Err(Errno::NOENT) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Open `name` below `dir` as a regular file without following symlinks.
+/// Symlinks and other non-regular entries come back as [`Existing::NotRegular`]
+/// so callers refuse them instead of reading through them.
+pub fn open_nofollow(dir: &File, name: &str) -> io::Result<Option<Existing>> {
+    match fs::openat(dir, name, FILE_FLAGS, Mode::empty()) {
+        Ok(fd) => {
+            let file = File::from(fd);
+            let st = fs::fstat(&file)?;
+            let kind = EntryKind::from_file_type(FileType::from_raw_mode(st.st_mode));
+            Ok(Some(if kind == EntryKind::Regular {
+                Existing::Regular(file)
+            } else {
+                Existing::NotRegular(kind)
+            }))
+        }
+        Err(Errno::NOENT) => Ok(None),
+        Err(Errno::LOOP) => Ok(Some(Existing::NotRegular(EntryKind::Symlink))),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Result of [`read_regular`].
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReadOutcome {
+    /// No entry at that name.
+    Absent,
+    /// Present but not a regular file (symlink / directory / device).
+    NotRegular(EntryKind),
+    /// Regular file larger than the allowed size.
+    TooLarge(u64),
+    /// Regular file contents.
+    Content(Vec<u8>),
+}
+
+/// Read the whole regular file at `name` (at most `max` bytes; larger files are
+/// reported as `TooLarge` rather than buffered).
+pub fn read_regular(dir: &File, name: &str, max: u64) -> io::Result<ReadOutcome> {
+    match open_nofollow(dir, name)? {
+        None => Ok(ReadOutcome::Absent),
+        Some(Existing::NotRegular(k)) => Ok(ReadOutcome::NotRegular(k)),
+        Some(Existing::Regular(mut file)) => {
+            let size = u64::try_from(fs::fstat(&file)?.st_size).unwrap_or(u64::MAX);
+            if size > max {
+                return Ok(ReadOutcome::TooLarge(size));
+            }
+            let mut buf = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
+            file.read_to_end(&mut buf)?;
+            Ok(ReadOutcome::Content(buf))
+        }
+    }
+}
+
+/// Create a fresh `.vane.tmp.*` file in `dir` with `O_EXCL` (never clobbers an
+/// existing temp) and return its handle and name.
+pub fn create_temp(dir: &File) -> io::Result<(File, String)> {
+    let flags = OFlags::RDWR
+        .union(OFlags::CREATE)
+        .union(OFlags::EXCL)
+        .union(FILE_FLAGS);
+    let mut last: io::Error = io::Error::other("temporary file name space exhausted");
+    for _ in 0..16 {
+        let name = format!("{TEMP_PREFIX}{:032x}", rand::rng().next_u64());
+        match fs::openat(dir, &name, flags, FILE_644) {
+            Ok(fd) => return Ok((File::from(fd), name)),
+            Err(Errno::EXIST) => last = io::Error::from(Errno::EXIST),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(last)
+}
+
+/// Write `bytes` and optionally `fsync`. The caller closes/renames afterwards.
+pub fn write_all(file: &File, bytes: &[u8], fsync: bool) -> io::Result<()> {
+    let mut w = io::BufWriter::new(file);
+    w.write_all(bytes)?;
+    w.flush()?;
+    drop(w);
+    if fsync {
+        file.sync_all()?;
+    }
+    Ok(())
+}
+
+/// Rename `from` → `to` inside `dir`, **failing with `EEXIST` instead of
+/// replacing** an existing target.
+pub fn rename_noreplace(dir: &File, from: &str, to: &str) -> io::Result<()> {
+    rename_noreplace_between(dir, from, dir, to)
+}
+
+/// Non-clobbering rename between two directory handles (a move across
+/// directories). `EEXIST` when `to` is taken; see [`is_unsupported`].
+pub fn rename_noreplace_between(
+    from_dir: &File,
+    from: &str,
+    to_dir: &File,
+    to: &str,
+) -> io::Result<()> {
+    fs::renameat_with(from_dir, from, to_dir, to, RenameFlags::NOREPLACE).map_err(Into::into)
+}
+
+/// Replacing rename — only ever used for content updates of a path Vane already
+/// owns for the same `file_id` (architecture.md §6.5 "persist 原子替换").
+pub fn rename_replace(dir: &File, from: &str, to: &str) -> io::Result<()> {
+    fs::renameat(dir, from, dir, to).map_err(Into::into)
+}
+
+/// Unlink a file below `dir`; a missing entry is success (idempotent).
+pub fn unlink_file(dir: &File, name: &str) -> io::Result<()> {
+    match fs::unlinkat(dir, name, AtFlags::empty()) {
+        Ok(()) | Err(Errno::NOENT) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Remove an empty directory below `dir`. `false` when it is not empty (or is
+/// not a directory) — never recursive.
+pub fn remove_dir_if_empty(dir: &File, name: &str) -> io::Result<bool> {
+    match fs::unlinkat(dir, name, AtFlags::REMOVEDIR) {
+        Ok(()) | Err(Errno::NOENT) => Ok(true),
+        Err(Errno::NOTEMPTY) | Err(Errno::BUSY) | Err(Errno::NOTDIR) | Err(Errno::EXIST) => {
+            Ok(false)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Entries directly inside `dir` with their kinds (non-recursive).
+pub fn list_entries(dir: &File) -> io::Result<Vec<(String, EntryKind)>> {
+    let mut out = Vec::new();
+    for entry in Dir::read_from(dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_bytes();
+        if name == b"." || name == b".." {
+            continue;
+        }
+        let mut kind = EntryKind::from_file_type(entry.file_type());
+        if kind == EntryKind::Other {
+            // Filesystems without `d_type` report "unknown": resolve it.
+            kind = entry_kind(dir, &String::from_utf8_lossy(name))?.unwrap_or(EntryKind::Other);
+        }
+        out.push((String::from_utf8_lossy(name).into_owned(), kind));
+    }
+    Ok(out)
+}
+
+/// Delete stale `.vane.tmp.*` regular files directly inside `dir` (crash
+/// leftovers of interrupted writes). Never recursive, never touches anything
+/// else. Returns files removed.
+pub fn sweep_temp_files(dir: &File) -> io::Result<u64> {
+    let mut removed = 0;
+    for (name, kind) in list_entries(dir)? {
+        if kind == EntryKind::Regular && name.starts_with(TEMP_PREFIX) {
+            unlink_file(dir, &name)?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+/// `ENOENT`.
+#[must_use]
+pub fn is_not_found(e: &io::Error) -> bool {
+    e.raw_os_error() == Some(Errno::NOENT.raw_os_error())
+}
+/// `EEXIST`.
+#[must_use]
+pub fn is_already_exists(e: &io::Error) -> bool {
+    e.raw_os_error() == Some(Errno::EXIST.raw_os_error())
+}
+/// `ELOOP`: a symlink sat where a directory/file was expected.
+#[must_use]
+pub fn is_symlink_loop(e: &io::Error) -> bool {
+    e.raw_os_error() == Some(Errno::LOOP.raw_os_error())
+}
+/// `ENOTDIR`.
+#[must_use]
+pub fn is_not_dir(e: &io::Error) -> bool {
+    e.raw_os_error() == Some(Errno::NOTDIR.raw_os_error())
+}
+/// `ENOTEMPTY` / `EBUSY` / `EEXIST` from `rmdir`.
+#[must_use]
+pub fn is_not_empty(e: &io::Error) -> bool {
+    is(e, Errno::NOTEMPTY) || is(e, Errno::BUSY) || is(e, Errno::EXIST)
+}
+/// The platform/filesystem does not support `RENAME_NOREPLACE`
+/// (`ENOSYS` / `EINVAL` / `EOPNOTSUPP`). Callers must fail the move, never
+/// degrade to a replacing rename.
+#[must_use]
+pub fn is_unsupported(e: &io::Error) -> bool {
+    is(e, Errno::NOSYS) || is(e, Errno::INVAL) || is(e, Errno::OPNOTSUPP)
+}
+
+fn is(e: &io::Error, want: Errno) -> bool {
+    e.raw_os_error() == Some(want.raw_os_error())
+}

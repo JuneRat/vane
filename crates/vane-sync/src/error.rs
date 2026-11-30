@@ -1,0 +1,55 @@
+//! Synchronisation errors (typed; `anyhow` is reserved for the binary).
+
+use vane_core::{CoreError, ids::TaskId};
+use vane_db::DbError;
+use vane_drivers::DriverError;
+
+/// Everything the sync engine can fail with.
+#[derive(Debug, thiserror::Error)]
+pub enum SyncError {
+    /// Persistence failure.
+    #[error("database: {0}")]
+    Db(#[from] DbError),
+    /// Netdisk driver failure that was not absorbed by the pipeline.
+    #[error("driver: {0}")]
+    Driver(#[from] DriverError),
+    /// Domain invariant violation.
+    #[error("domain: {0}")]
+    Core(#[from] CoreError),
+    /// A local/remote path violates the governance rules.
+    #[error("path: {0}")]
+    Path(#[from] vane_core::path::PathError),
+    /// A netdisk identifier failed validation.
+    #[error("id: {0}")]
+    Id(#[from] vane_core::ids::IdError),
+    /// Filesystem failure.
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+    /// Credentials could not be obtained (missing account, decrypt failure, refresh refused).
+    #[error("credentials unavailable: {0}")]
+    Credentials(String),
+    /// Task row does not exist.
+    #[error("sync task {0} not found")]
+    TaskNotFound(TaskId),
+    /// The task is disabled and the caller did not force the run.
+    #[error("sync task {0} is disabled")]
+    TaskDisabled(TaskId),
+    /// The account has no driver registered for its kind.
+    #[error("no storage driver registered for {0}")]
+    NoDriver(String),
+    /// The local root cannot be opened as a directory.
+    #[error("local root {0:?} cannot be opened: {1}")]
+    LocalRootUnavailable(String, std::io::Error),
+    /// The remote recheck was aborted before every entry could be verified.
+    #[error("remote recheck aborted: {0}")]
+    RecheckAborted(String),
+    /// A stored row contradicts the state table.
+    #[error("inconsistent state: {0}")]
+    Inconsistent(String),
+    /// JSON (de)serialisation failure (checkpoint / stats).
+    #[error("json: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+/// Result alias for the engine.
+pub type Result<T> = std::result::Result<T, SyncError>;

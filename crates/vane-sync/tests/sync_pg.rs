@@ -1,0 +1,1298 @@
+//! `vane-sync` engine integration tests: real PostgreSQL 18, real temporary
+//! directory, in-memory mock netdisk. Marked `#[ignore]`; CI runs them with
+//! `VANE_TEST_DATABASE_URL`. Without the variable they return immediately.
+//!
+//! Test-only crate: helpers may `unwrap()`.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::{fs, os::unix::fs::symlink, sync::Arc};
+
+use common::*;
+use time::OffsetDateTime;
+use vane_core::crypto::MasterKey;
+use vane_core::{
+    entity::{Account, BudgetThresholds, DeleteBudget, SyncTask},
+    enums::{FileCategory, FileStatus, PendingDeleteResolution, SyncRunStatus},
+};
+use vane_db::repos::{accounts, media_files, pending_deletes, sync_runs, sync_tasks};
+use vane_sync::{ApprovalOptions, ApprovalSelection, RunOptions, RunOutcome, SyncEngine};
+
+/// Fresh account + task (local root = temp dir) + engine. The task row is
+/// inserted; the remote tree is empty.
+#[allow(clippy::type_complexity)]
+async fn setup() -> Option<(
+    Arc<MasterKey>,
+    Account,
+    SyncTask,
+    Arc<MockDriver>,
+    Arc<MockFetcher>,
+    SyncEngine,
+    tempfile::TempDir,
+)> {
+    let pool = pool().await?;
+    let key = key();
+    let a = account(&pool, &key).await;
+    let dir = tempfile::tempdir().unwrap();
+    let t = task(&a, dir.path().to_str().unwrap());
+    sync_tasks::insert(&pool, &t).await.unwrap();
+    let driver = MockDriver::shared();
+    let fetcher = MockFetcher::shared();
+    let engine = engine(
+        pool,
+        Arc::clone(&key),
+        Arc::clone(&driver),
+        Arc::clone(&fetcher),
+    );
+    Some((key, a, t, driver, fetcher, engine, dir))
+}
+
+async fn run(engine: &SyncEngine, t: &SyncTask) -> vane_sync::RunReport {
+    let out = engine
+        .run_task(t.id(), RunOptions::default())
+        .await
+        .unwrap();
+    assert!(out.is_terminal(), "expected a terminal run, got {out:?}");
+    out.report().clone()
+}
+
+const MB: u64 = 1024 * 1024;
+
+fn tree_movies() -> Vec<Entry> {
+    vec![subdir("1", "Movies")]
+}
+
+fn movies(spec: Vec<Entry>) -> DirSpec {
+    DirSpec::new(spec)
+}
+
+fn read(p: &std::path::Path) -> Vec<u8> {
+    fs::read(p).unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn first_scan_materialises_strm_and_metadata_then_is_a_noop() {
+    let Some((_, _, t, driver, fetcher, engine, dir)) = setup().await else {
+        return;
+    };
+    let nfo_bytes: Vec<u8> = b"<movieplot>remote</movieplot>".to_vec();
+    let nfo_sha1 = sha1_hex(&nfo_bytes);
+    let nfo_len = nfo_bytes.len() as u64;
+    driver.root(tree_movies());
+    driver.set(
+        "1",
+        movies(vec![
+            file(
+                "101",
+                "Movie.mkv",
+                1_500 * MB,
+                "pkmovie",
+                Some(&"a".repeat(40)),
+            ),
+            file("102", "Movie.mp4", 2_000 * MB, "pkmovie2", None),
+            file("103", "Movie.nfo", nfo_len, "pcnfo", Some(&nfo_sha1)),
+            file("104", "sample.mkv", 5 * MB, "pksample", None),
+            file("105", "Poster.jpg", 1000, "pcposter", Some(&"c".repeat(40))),
+        ]),
+    );
+    fetcher.put("pcnfo", nfo_bytes.clone());
+    fetcher.put("pcposter", vec![0xFF; 1000]);
+
+    let report = run(&engine, &t).await;
+    assert_eq!(report.status, SyncRunStatus::Completed, "{report:?}");
+    let s = &report.stats;
+    assert_eq!(
+        (
+            s.remote_files,
+            s.created,
+            s.samples_skipped,
+            s.skipped_no_play_key
+        ),
+        (4, 4, 1, 0)
+    );
+    assert_eq!(
+        (s.fs_errors, s.conflicts_create, s.download_failures),
+        (0, 0, 0)
+    );
+    assert_eq!(
+        driver.download_calls.lock().unwrap().len(),
+        2,
+        "metadata only"
+    );
+
+    let movies_dir = dir.path().join("Movies");
+    assert_eq!(
+        read(&movies_dir.join("Movie.strm")),
+        strm_url("pkmovie", "mkv").as_bytes()
+    );
+    assert_eq!(
+        read(&movies_dir.join("Movie - mp4.strm")),
+        strm_url("pkmovie2", "mp4").as_bytes()
+    );
+    assert_eq!(read(&movies_dir.join("Movie.nfo")), nfo_bytes);
+    assert_eq!(read(&movies_dir.join("Poster.jpg")).len(), 1000);
+    assert!(
+        !movies_dir.join("sample.strm").exists(),
+        "samples are skipped"
+    );
+    assert!(
+        !movies_dir.join("Movie - mkv.strm").exists(),
+        "first arrival keeps {{stem}}.strm"
+    );
+
+    let rows = rows(&engine.pool, t.id()).await;
+    assert_eq!(rows.len(), 4);
+    assert!(
+        rows.iter()
+            .all(|r| r.status() == FileStatus::Active && r.last_seen_run_seq() == report.run_seq)
+    );
+    let nfo = row_by_file_id(&engine.pool, t.id(), "103").await.unwrap();
+    assert_eq!(nfo.local_rel_path(), Some("Movies/Movie.nfo"));
+    assert_eq!(nfo.category(), FileCategory::Nfo);
+    // Remote directory snapshot feeds the approval fallback later.
+    assert!(
+        vane_db::repos::cloud_dirs::by_rel_path(&engine.pool, t.id(), "Movies")
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // Second scan: nothing changes, mtimes untouched.
+    let before: Vec<std::time::Duration> =
+        ["Movie.strm", "Movie - mp4.strm", "Movie.nfo", "Poster.jpg"]
+            .iter()
+            .map(|n| mtime(&movies_dir.join(n)))
+            .collect();
+    driver.clear_calls();
+    let report2 = run(&engine, &t).await;
+    assert_eq!(report2.run_seq, report.run_seq + 1);
+    let s2 = &report2.stats;
+    assert_eq!(
+        (
+            s2.created,
+            s2.rewritten,
+            s2.moved,
+            s2.adopted,
+            s2.deleted,
+            s2.fs_errors
+        ),
+        (0, 0, 0, 0, 0, 0)
+    );
+    assert_eq!(report2.stats.remote_files, 4);
+    assert_eq!(
+        driver.download_calls.lock().unwrap().len(),
+        2,
+        "unchanged metadata is not re-downloaded"
+    );
+    let after: Vec<std::time::Duration> =
+        ["Movie.strm", "Movie - mp4.strm", "Movie.nfo", "Poster.jpg"]
+            .iter()
+            .map(|n| mtime(&movies_dir.join(n)))
+            .collect();
+    assert_eq!(before, after, "zero-overwrite when nothing changed");
+    // Staging is cleared and the checkpoint reset after a terminal run.
+    let r = latest_run(&engine.pool, t.id()).await;
+    assert!(r.bfs_checkpoint.is_none());
+    assert_eq!(
+        sync_runs::staged_items(&engine.pool, vane_core::ids::SyncRunId::from_uuid(r.id))
+            .await
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn sticky_naming_never_renames_an_active_strm() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    driver.root(vec![subdir("1", "Movies")]);
+    driver.set(
+        "1",
+        movies(vec![file("201", "Film (2020).mkv", 700 * MB, "pc1", None)]),
+    );
+    run(&engine, &t).await;
+    let first = dir.path().join("Movies/Film (2020).strm");
+    assert_eq!(read(&first), strm_url("pc1", "mkv").as_bytes());
+    let before = mtime(&first);
+
+    // A same-stem sibling arrives later: the ACTIVE path is sticky, the new
+    // arrival takes "{stem} - {ext}.strm".
+    driver.set(
+        "1",
+        movies(vec![
+            file("201", "Film (2020).mkv", 700 * MB, "pc1", None),
+            file("202", "Film (2020).mp4", 800 * MB, "pc2", None),
+        ]),
+    );
+    let report = run(&engine, &t).await;
+    assert_eq!(report.stats.created, 1);
+    assert_eq!(mtime(&first), before, "existing .strm untouched");
+    assert_eq!(
+        read(&dir.path().join("Movies/Film (2020) - mp4.strm")),
+        strm_url("pc2", "mp4").as_bytes()
+    );
+    let r1 = row_by_file_id(&engine.pool, t.id(), "201").await.unwrap();
+    assert_eq!(r1.local_rel_path(), Some("Movies/Film (2020).strm"));
+    let r2 = row_by_file_id(&engine.pool, t.id(), "202").await.unwrap();
+    assert_eq!(r2.local_rel_path(), Some("Movies/Film (2020) - mp4.strm"));
+
+    // Remote rename of the *second* file changes its stem: it moves, the first stays.
+    driver.set(
+        "1",
+        movies(vec![
+            file("201", "Film (2020).mkv", 700 * MB, "pc1", None),
+            file("202", "Film (2020) - 2160p.mp4", 800 * MB, "pc2", None),
+        ]),
+    );
+    let report = run(&engine, &t).await;
+    assert_eq!(report.stats.moved, 1);
+    assert_eq!(mtime(&first), before);
+    assert!(!dir.path().join("Movies/Film (2020) - mp4.strm").exists());
+    assert!(dir.path().join("Movies/Film (2020) - 2160p.strm").exists());
+}
+
+#[tokio::test]
+#[ignore]
+async fn remote_rename_moves_with_noreplace_and_conflict_keeps_old_path() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    driver.root(vec![subdir("1", "Movies")]);
+    driver.set(
+        "1",
+        movies(vec![file("301", "X.mkv", 100 * MB, "pcx", None)]),
+    );
+    run(&engine, &t).await;
+    assert!(dir.path().join("Movies/X.strm").exists());
+
+    // Moved remotely to a new directory under the same file id.
+    driver.root(vec![subdir("1", "Movies"), subdir("2", "Z")]);
+    driver.set("1", movies(vec![]));
+    driver.set(
+        "2",
+        movies(vec![file("301", "X.mkv", 100 * MB, "pcx", None)]),
+    );
+    let report = run(&engine, &t).await;
+    assert_eq!((report.stats.moved, report.stats.conflicts_move), (1, 0));
+    assert!(
+        !dir.path().join("Movies").exists(),
+        "emptied directory is pruned"
+    );
+    assert_eq!(
+        read(&dir.path().join("Z/X.strm")),
+        strm_url("pcx", "mkv").as_bytes()
+    );
+    let row = row_by_file_id(&engine.pool, t.id(), "301").await.unwrap();
+    assert_eq!(
+        (row.status(), row.local_rel_path()),
+        (FileStatus::Active, Some("Z/X.strm"))
+    );
+
+    // Target occupied by an unmanaged file: CONFLICT_MOVE keeps the old path
+    // and the foreign file.
+    fs::create_dir(dir.path().join("W")).unwrap();
+    fs::write(dir.path().join("W/X.strm"), b"foreign").unwrap();
+    driver.root(vec![
+        subdir("1", "Movies"),
+        subdir("2", "Z"),
+        subdir("3", "W"),
+    ]);
+    driver.set("2", movies(vec![]));
+    driver.set(
+        "3",
+        movies(vec![file("301", "X.mkv", 100 * MB, "pcx", None)]),
+    );
+    let report = run(&engine, &t).await;
+    assert_eq!(report.stats.conflicts_move, 1);
+    let row = row_by_file_id(&engine.pool, t.id(), "301").await.unwrap();
+    assert_eq!(row.status(), FileStatus::ConflictMove);
+    assert_eq!(row.local_rel_path(), Some("Z/X.strm"), "old path kept");
+    assert_eq!(row.pending_target_path(), Some("W/X.strm"));
+    assert_eq!(
+        read(&dir.path().join("Z/X.strm")),
+        strm_url("pcx", "mkv").as_bytes(),
+        "source kept"
+    );
+    assert_eq!(
+        read(&dir.path().join("W/X.strm")),
+        b"foreign",
+        "target untouched"
+    );
+
+    // Target freed: the next scan completes the move.
+    fs::remove_file(dir.path().join("W/X.strm")).unwrap();
+    let report = run(&engine, &t).await;
+    assert_eq!(report.stats.moved, 1);
+    let row = row_by_file_id(&engine.pool, t.id(), "301").await.unwrap();
+    assert_eq!(
+        (row.status(), row.local_rel_path()),
+        (FileStatus::Active, Some("W/X.strm"))
+    );
+    assert!(!dir.path().join("Z/X.strm").exists());
+}
+
+#[tokio::test]
+#[ignore]
+async fn foreign_files_are_never_overwritten_but_vane_files_are_adopted() {
+    let Some((_, _, t, driver, fetcher, engine, dir)) = setup().await else {
+        return;
+    };
+    let movies_dir = dir.path().join("Movies");
+    fs::create_dir(&movies_dir).unwrap();
+    // Emby wrote its own NFO with different content.
+    fs::write(movies_dir.join("M.nfo"), b"<emby>generated</emby>").unwrap();
+    // A previous Vane install left a canonical .strm for N.mkv.
+    fs::write(movies_dir.join("N.strm"), strm_url("pcn", "mkv").as_bytes()).unwrap();
+    let foreign_mtime = mtime(&movies_dir.join("M.nfo"));
+    let adopted_mtime = mtime(&movies_dir.join("N.strm"));
+
+    let remote_nfo = b"<movieplot>remote</movieplot>".to_vec();
+    driver.root(vec![subdir("1", "Movies")]);
+    driver.set(
+        "1",
+        movies(vec![
+            file("401", "M.mkv", 100 * MB, "pcm", None),
+            file(
+                "402",
+                "M.nfo",
+                remote_nfo.len() as u64,
+                "pcm_nfo",
+                Some(&sha1_hex(&remote_nfo)),
+            ),
+            file("403", "N.mkv", 100 * MB, "pcn", None),
+        ]),
+    );
+    fetcher.put("pcm_nfo", remote_nfo.clone());
+    let report = run(&engine, &t).await;
+    assert_eq!(
+        (
+            report.stats.created,
+            report.stats.adopted,
+            report.stats.conflicts_create
+        ),
+        (1, 1, 1)
+    );
+    assert_eq!(
+        read(&movies_dir.join("M.strm")),
+        strm_url("pcm", "mkv").as_bytes()
+    );
+    assert_eq!(
+        read(&movies_dir.join("M.nfo")),
+        b"<emby>generated</emby>",
+        "foreign NFO untouched"
+    );
+    assert_eq!(mtime(&movies_dir.join("M.nfo")), foreign_mtime);
+    assert_eq!(
+        read(&movies_dir.join("N.strm")),
+        strm_url("pcn", "mkv").as_bytes()
+    );
+    assert_eq!(
+        mtime(&movies_dir.join("N.strm")),
+        adopted_mtime,
+        "adoption is zero-overwrite"
+    );
+    let m_nfo = row_by_file_id(&engine.pool, t.id(), "402").await.unwrap();
+    assert_eq!(m_nfo.status(), FileStatus::ConflictCreate);
+    assert_eq!(m_nfo.local_rel_path(), None);
+    let n = row_by_file_id(&engine.pool, t.id(), "403").await.unwrap();
+    assert_eq!(n.status(), FileStatus::Active);
+
+    // The conflict resolves once the foreign file goes away.
+    fs::remove_file(movies_dir.join("M.nfo")).unwrap();
+    let report = run(&engine, &t).await;
+    assert_eq!(report.stats.created, 1);
+    assert_eq!(read(&movies_dir.join("M.nfo")), remote_nfo);
+    assert_eq!(
+        row_by_file_id(&engine.pool, t.id(), "402")
+            .await
+            .unwrap()
+            .status(),
+        FileStatus::Active
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn rescan_after_db_wipe_adopts_by_strong_fingerprint_only() {
+    let Some((_, _, t, driver, fetcher, engine, dir)) = setup().await else {
+        return;
+    };
+    let nfo = b"<plot>remote</plot>".to_vec();
+    driver.root(vec![subdir("1", "Movies")]);
+    driver.set(
+        "1",
+        movies(vec![
+            file("501", "A.mkv", 100 * MB, "pca", None),
+            file(
+                "502",
+                "A.nfo",
+                nfo.len() as u64,
+                "pca_nfo",
+                Some(&sha1_hex(&nfo)),
+            ),
+            file("503", "B.mkv", 100 * MB, "pcb", None),
+        ]),
+    );
+    fetcher.put("pca_nfo", nfo.clone());
+    run(&engine, &t).await;
+    let movies_dir = dir.path().join("Movies");
+    let mtimes: Vec<std::time::Duration> = ["A.strm", "A.nfo", "B.strm"]
+        .iter()
+        .map(|n| mtime(&movies_dir.join(n)))
+        .collect();
+
+    // 清库: rows gone, files still on disk. Everything is adopted, zero writes.
+    sqlx::query("DELETE FROM media_files WHERE task_id = $1")
+        .bind(t.id().as_uuid())
+        .execute(&engine.pool)
+        .await
+        .unwrap();
+    let report = run(&engine, &t).await;
+    assert_eq!(
+        (
+            report.stats.adopted,
+            report.stats.created,
+            report.stats.conflicts_create
+        ),
+        (3, 0, 0)
+    );
+    let after: Vec<std::time::Duration> = ["A.strm", "A.nfo", "B.strm"]
+        .iter()
+        .map(|n| mtime(&movies_dir.join(n)))
+        .collect();
+    assert_eq!(mtimes, after);
+
+    // Tampered .strm and metadata without a remote sha1 are refused.
+    fs::write(movies_dir.join("A.strm"), b"http://evil/p/115/pca.mkv").unwrap();
+    let tampered_mtime = mtime(&movies_dir.join("A.strm"));
+    sqlx::query("DELETE FROM media_files WHERE task_id = $1")
+        .bind(t.id().as_uuid())
+        .execute(&engine.pool)
+        .await
+        .unwrap();
+    driver.set(
+        "1",
+        movies(vec![
+            file("501", "A.mkv", 100 * MB, "pca", None),
+            file("502", "A.nfo", nfo.len() as u64, "pca_nfo", None),
+            file("503", "B.mkv", 100 * MB, "pcb", None),
+        ]),
+    );
+    let report = run(&engine, &t).await;
+    assert_eq!(
+        (report.stats.adopted, report.stats.conflicts_create),
+        (1, 2)
+    );
+    assert_eq!(
+        read(&movies_dir.join("A.strm")),
+        b"http://evil/p/115/pca.mkv"
+    );
+    assert_eq!(mtime(&movies_dir.join("A.strm")), tampered_mtime);
+    assert_eq!(
+        read(&movies_dir.join("A.nfo")),
+        nfo,
+        "not ours to judge without sha1: left as is"
+    );
+    assert_eq!(
+        row_by_file_id(&engine.pool, t.id(), "502")
+            .await
+            .unwrap()
+            .status(),
+        FileStatus::ConflictCreate
+    );
+    assert_eq!(
+        row_by_file_id(&engine.pool, t.id(), "503")
+            .await
+            .unwrap()
+            .status(),
+        FileStatus::Active
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn missing_files_follow_the_grace_period_then_are_deleted() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    driver.root(vec![subdir("1", "Movies")]);
+    driver.set(
+        "1",
+        movies(vec![
+            file("601", "A.mkv", 100 * MB, "pca", None),
+            file("602", "B.mkv", 100 * MB, "pcb", None),
+        ]),
+    );
+    run(&engine, &t).await;
+    assert!(dir.path().join("Movies/B.strm").exists());
+
+    // Gone remotely: first miss only counts.
+    driver.set(
+        "1",
+        movies(vec![file("601", "A.mkv", 100 * MB, "pca", None)]),
+    );
+    let report = run(&engine, &t).await;
+    assert_eq!(
+        (report.stats.missing_advanced, report.stats.deleted),
+        (1, 0)
+    );
+    let b = row_by_file_id(&engine.pool, t.id(), "602").await.unwrap();
+    assert_eq!((b.status(), b.missing_scans()), (FileStatus::Active, 1));
+    assert!(dir.path().join("Movies/B.strm").exists());
+
+    // Second clean miss reaches soft_delete_scans = 2: deleted.
+    let report = run(&engine, &t).await;
+    assert_eq!(report.stats.deleted, 1);
+    assert!(!dir.path().join("Movies/B.strm").exists());
+    assert!(
+        dir.path().join("Movies/A.strm").exists(),
+        "directory stays (not empty)"
+    );
+    let b = row_by_file_id(&engine.pool, t.id(), "602").await.unwrap();
+    assert_eq!(b.status(), FileStatus::Deleted);
+    assert_eq!(
+        b.local_rel_path(),
+        Some("Movies/B.strm"),
+        "history path kept"
+    );
+
+    // The file comes back: DELETED → WRITING → ACTIVE on the same row.
+    driver.set(
+        "1",
+        movies(vec![
+            file("601", "A.mkv", 100 * MB, "pca", None),
+            file("602", "B.mkv", 100 * MB, "pcb", None),
+        ]),
+    );
+    let report = run(&engine, &t).await;
+    assert_eq!(report.stats.created, 1);
+    let b = row_by_file_id(&engine.pool, t.id(), "602").await.unwrap();
+    assert_eq!(b.status(), FileStatus::Active);
+    assert_eq!(b.missing_scans(), 0);
+    assert!(dir.path().join("Movies/B.strm").exists());
+}
+
+#[tokio::test]
+#[ignore]
+async fn rate_limit_pauses_with_checkpoint_and_resumes_without_replaying() {
+    let Some((_, a, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    // An existing ACTIVE file that disappears before the paused run: must survive.
+    driver.root(vec![subdir("1", "Movies")]);
+    driver.set(
+        "1",
+        movies(vec![file("701", "Old.mkv", 100 * MB, "pco", None)]),
+    );
+    run(&engine, &t).await;
+    assert!(dir.path().join("Movies/Old.strm").exists());
+
+    // Five files at the root, two per page; the page at offset 2 answers 429.
+    driver.root(vec![
+        file("711", "a.mkv", 100 * MB, "pa", None),
+        file("712", "b.mkv", 100 * MB, "pb", None),
+        file("713", "c.mkv", 100 * MB, "pc", None),
+        file("714", "d.mkv", 100 * MB, "pe", None),
+        file("715", "e.mkv", 100 * MB, "pf", None),
+    ]);
+    driver.behavior("0", Behavior::RateLimitedFrom(2));
+    // Two items per page come from the mock's page size.
+    driver.dirs.lock().unwrap().get_mut("0").unwrap().page_size = 2;
+    driver.clear_calls();
+
+    let out = engine
+        .run_task(t.id(), RunOptions::default())
+        .await
+        .unwrap();
+    assert!(!out.is_terminal(), "{out:?}");
+    let RunOutcome::PausedCooldown(report) = out else {
+        panic!("{out:?}")
+    };
+    assert_eq!(report.status, SyncRunStatus::PausedCooldown);
+    let run_id = report.run_id;
+    let run_row = sync_runs::get(&engine.pool, run_id).await.unwrap().unwrap();
+    let cp: vane_sync::bfs::Checkpoint =
+        serde_json::from_value(run_row.bfs_checkpoint.clone().unwrap()).unwrap();
+    assert_eq!(
+        cp.cursors[0].as_ref().map(|c| c.offset),
+        Some(2),
+        "checkpoint points at the page that was never fetched"
+    );
+    assert_eq!(
+        cp.cursors[0].as_ref().map(|c| c.entry.dir_id.as_str()),
+        Some("0")
+    );
+    let staged = sync_runs::staged_items(&engine.pool, run_id).await.unwrap();
+    assert_eq!(staged.len(), 2, "only committed pages are staged");
+    assert_eq!(driver.calls(), vec![("0", 0), ("0", 2)]);
+    let q = accounts::quota_state(&engine.pool, a.id())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        q.sync_cooldown_until
+            .is_some_and(|u| u > OffsetDateTime::now_utc()),
+        "cooldown written"
+    );
+    // Nothing was deleted or counted while paused.
+    let old = row_by_file_id(&engine.pool, t.id(), "701").await.unwrap();
+    assert_eq!((old.status(), old.missing_scans()), (FileStatus::Active, 0));
+    assert!(dir.path().join("Movies/Old.strm").exists());
+    assert!(
+        !dir.path().join("a.strm").exists(),
+        "materialisation waits for a complete scan"
+    );
+
+    // Cooldown over, listing healthy: the same run resumes at offset 2.
+    accounts::set_sync_cooldown(&engine.pool, a.id(), None)
+        .await
+        .unwrap();
+    driver.clear_calls();
+    driver.behavior("0", Behavior::Ok);
+    let report = run(&engine, &t).await;
+    assert!(report.resumed);
+    assert_eq!(report.run_id, run_id, "same sync_run_id");
+    assert_eq!(report.status, SyncRunStatus::Completed);
+    assert_eq!(
+        driver.calls(),
+        vec![("0", 2), ("0", 4)],
+        "committed pages are not replayed"
+    );
+    assert_eq!(report.stats.created, 5);
+    for n in ["a", "b", "c", "d", "e"] {
+        assert!(dir.path().join(format!("{n}.strm")).exists(), "{n}");
+    }
+    // Now the complete scan counts the missing old file (first miss).
+    let old = row_by_file_id(&engine.pool, t.id(), "701").await.unwrap();
+    assert_eq!(old.missing_scans(), 1);
+    assert!(dir.path().join("Movies/Old.strm").exists());
+    // Only one resumable run ever exists for the task.
+    let paused = sync_runs::list_for_task(&engine.pool, t.id(), 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.status().unwrap() == SyncRunStatus::PausedCooldown)
+        .count();
+    assert_eq!(paused, 0);
+}
+
+#[tokio::test]
+#[ignore]
+async fn failing_directory_aborts_the_run_and_deletes_nothing() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    driver.root(vec![subdir("1", "Movies"), subdir("2", "Broken")]);
+    driver.set(
+        "1",
+        movies(vec![file("801", "A.mkv", 100 * MB, "pca", None)]),
+    );
+    driver.set(
+        "2",
+        movies(vec![file("802", "B.mkv", 100 * MB, "pcb", None)]),
+    );
+    run(&engine, &t).await;
+    assert!(dir.path().join("Movies/A.strm").exists() && dir.path().join("Broken/B.strm").exists());
+
+    // A disappears remotely AND a directory fails permanently: nothing is
+    // deleted, nothing materialised, run aborted, staging cleared.
+    driver.set("1", movies(vec![]));
+    driver.behavior("2", Behavior::Permanent);
+    let report = run(&engine, &t).await;
+    assert_eq!(report.status, SyncRunStatus::AbortedError);
+    assert_eq!(report.stats.failed_dirs, 1);
+    assert!(
+        report
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("delete phases skipped"))
+    );
+    let a = row_by_file_id(&engine.pool, t.id(), "801").await.unwrap();
+    assert_eq!(
+        (a.status(), a.missing_scans()),
+        (FileStatus::Active, 0),
+        "missing counters untouched"
+    );
+    assert!(dir.path().join("Movies/A.strm").exists());
+    let run_row = latest_run(&engine.pool, t.id()).await;
+    assert_eq!(run_row.failed_dirs, 1);
+    assert!(run_row.bfs_checkpoint.is_none());
+    assert_eq!(
+        sync_runs::staged_items(
+            &engine.pool,
+            vane_core::ids::SyncRunId::from_uuid(run_row.id)
+        )
+        .await
+        .unwrap()
+        .len(),
+        0
+    );
+
+    // Flaky directories recover after bounded retries and the run completes.
+    driver.set(
+        "1",
+        movies(vec![file("801", "A.mkv", 100 * MB, "pca", None)]),
+    );
+    driver.behavior("2", Behavior::Flaky(2));
+    let report = run(&engine, &t).await;
+    assert_eq!(report.status, SyncRunStatus::Completed);
+    assert_eq!(report.stats.failed_dirs, 0);
+}
+
+#[tokio::test]
+#[ignore]
+async fn delete_budget_freezes_then_approval_rechecks_and_executes() {
+    let Some((_, _, t, driver, fetcher, engine, dir)) = setup().await else {
+        return;
+    };
+    fetcher.put("pcc", vec![0u8; 10]);
+    driver.root(vec![
+        file("901", "A.mkv", 100 * MB, "pca", Some(&"1".repeat(40))),
+        file("902", "B.mkv", 100 * MB, "pcb", Some(&"2".repeat(40))),
+        file("903", "C.nfo", 10, "pcc", None),
+    ]);
+    // Budget: any video deletion freezes.
+    let strict = with_budget(
+        &t,
+        BudgetThresholds::new(0, 0, 0).unwrap(),
+        DeleteBudget::DEFAULT.meta,
+    );
+    sync_tasks::update(&engine.pool, &strict).await.unwrap();
+    run(&engine, &t).await;
+    for n in ["A.strm", "B.strm", "C.nfo"] {
+        assert!(dir.path().join(n).exists(), "{n}");
+    }
+
+    // Everything vanishes remotely: grace scan first (soft_delete_scans = 2).
+    driver.root(vec![]);
+    run(&engine, &t).await;
+    let report = run(&engine, &t).await;
+    assert_eq!(report.status, SyncRunStatus::DeleteFrozen);
+    assert_eq!(report.stats.frozen, 3);
+    let pending = pending_deletes::list_pending(&engine.pool, t.id())
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 3);
+    for id in ["901", "902", "903"] {
+        assert_eq!(
+            row_by_file_id(&engine.pool, t.id(), id)
+                .await
+                .unwrap()
+                .status(),
+            FileStatus::DeleteFrozen
+        );
+    }
+    for n in ["A.strm", "B.strm", "C.nfo"] {
+        assert!(dir.path().join(n).exists(), "{n} kept while frozen");
+    }
+    // A frozen file reappearing on a normal scan is restored automatically.
+    driver.root(vec![file("903", "C.nfo", 10, "pcc", None)]);
+    let report = run(&engine, &t).await;
+    assert_eq!(report.stats.unfrozen, 1);
+    let c = row_by_file_id(&engine.pool, t.id(), "903").await.unwrap();
+    assert_eq!(c.status(), FileStatus::Active);
+    assert_eq!(
+        pending_deletes::list_pending(&engine.pool, t.id())
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        pending_deletes::list_for_file(&engine.pool, c.id().as_uuid())
+            .await
+            .unwrap()[0]
+            .resolution()
+            .unwrap(),
+        PendingDeleteResolution::AutoCancelledReappeared
+    );
+    driver.root(vec![]);
+
+    // Approval: A missing (sha1 search empty), B reappeared (sha1 hit).
+    *driver.search.lock().unwrap() = Search::BySha1(vec![("2".repeat(40), vec!["902"])]);
+    let report = engine
+        .approve_pending(t.id(), ApprovalSelection::All, ApprovalOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(report.resolved.len(), 1, "{report:?}");
+    assert_eq!(report.cancelled_reappeared.len(), 1);
+    assert!(report.skipped_stale.is_empty() && report.aborted.is_none());
+    assert!(!dir.path().join("A.strm").exists(), "A unlinked");
+    assert!(dir.path().join("B.strm").exists(), "B kept (reappeared)");
+    let a = row_by_file_id(&engine.pool, t.id(), "901").await.unwrap();
+    assert_eq!(a.status(), FileStatus::Deleted);
+    let b = row_by_file_id(&engine.pool, t.id(), "902").await.unwrap();
+    assert_eq!(b.status(), FileStatus::Active);
+    assert!(
+        pending_deletes::list_pending(&engine.pool, t.id())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(report.left_pending, 0);
+}
+
+#[tokio::test]
+#[ignore]
+async fn approval_protocol_failure_aborts_and_stale_entries_are_skipped() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    driver.root(vec![
+        file("951", "A.mkv", 100 * MB, "pca", Some(&"9".repeat(40))),
+        file("952", "B.mkv", 100 * MB, "pcb", None),
+    ]);
+    let strict = with_budget(
+        &t,
+        BudgetThresholds::new(0, 0, 0).unwrap(),
+        DeleteBudget::DEFAULT.meta,
+    );
+    sync_tasks::update(&engine.pool, &strict).await.unwrap();
+    run(&engine, &t).await;
+    driver.root(vec![]);
+    run(&engine, &t).await;
+    assert_eq!(run(&engine, &t).await.status, SyncRunStatus::DeleteFrozen);
+    assert_eq!(
+        pending_deletes::list_pending(&engine.pool, t.id())
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Two empty search bodies → Protocol → the whole recheck aborts, nothing deleted.
+    *driver.search.lock().unwrap() = Search::Protocol;
+    let report = engine
+        .approve_pending(t.id(), ApprovalSelection::All, ApprovalOptions::default())
+        .await
+        .unwrap();
+    assert!(
+        report
+            .aborted
+            .as_deref()
+            .is_some_and(|a| a.contains("empty body")),
+        "{report:?}"
+    );
+    assert_eq!((report.resolved.len(), report.left_pending), (0, 2));
+    assert!(dir.path().join("A.strm").exists() && dir.path().join("B.strm").exists());
+    assert_eq!(
+        pending_deletes::list_pending(&engine.pool, t.id())
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Rate-limited recheck aborts as well (fail closed).
+    *driver.search.lock().unwrap() = Search::RateLimited;
+    let report = engine
+        .approve_pending(t.id(), ApprovalSelection::All, ApprovalOptions::default())
+        .await
+        .unwrap();
+    assert!(report.aborted.is_some() && report.resolved.is_empty());
+    assert!(dir.path().join("A.strm").exists());
+
+    // Stale: the row moved on since the freeze (version drift) → SKIPPED_STALE, file intact.
+    sqlx::query("UPDATE pending_deletes SET expected_row_version = expected_row_version + 1 WHERE file_id = '951'")
+        .execute(&engine.pool)
+        .await
+        .unwrap();
+    *driver.search.lock().unwrap() = Search::Missing;
+    let report = engine
+        .approve_pending(t.id(), ApprovalSelection::All, ApprovalOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(report.skipped_stale.len(), 1, "{report:?}");
+    assert!(report.skipped_stale[0].reason.contains("row_version"));
+    assert!(
+        dir.path().join("A.strm").exists(),
+        "stale entries are never deleted"
+    );
+    // B has no sha1: the parent directory is listed instead (root "" → Movies? no: root).
+    assert_eq!(report.resolved.len(), 1, "{report:?}");
+    assert!(!dir.path().join("B.strm").exists());
+    assert_eq!(
+        pending_deletes::list_for_file(
+            &engine.pool,
+            row_by_file_id(&engine.pool, t.id(), "951")
+                .await
+                .unwrap()
+                .id()
+                .as_uuid()
+        )
+        .await
+        .unwrap()[0]
+            .resolution()
+            .unwrap(),
+        PendingDeleteResolution::SkippedStale
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn reject_keeps_the_file_and_protects_it() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    driver.root(vec![file("961", "A.mkv", 100 * MB, "pca", None)]);
+    let strict = with_budget(
+        &t,
+        BudgetThresholds::new(0, 0, 0).unwrap(),
+        DeleteBudget::DEFAULT.meta,
+    );
+    sync_tasks::update(&engine.pool, &strict).await.unwrap();
+    run(&engine, &t).await;
+    driver.root(vec![]);
+    run(&engine, &t).await;
+    assert_eq!(run(&engine, &t).await.status, SyncRunStatus::DeleteFrozen);
+
+    let report = engine
+        .reject_pending(t.id(), ApprovalSelection::All)
+        .await
+        .unwrap();
+    assert_eq!(report.resolved.len(), 1, "{report:?}");
+    let a = row_by_file_id(&engine.pool, t.id(), "961").await.unwrap();
+    assert_eq!(a.status(), FileStatus::Active);
+    assert!(a.delete_protected());
+    assert_eq!(a.missing_scans(), 0);
+    assert!(dir.path().join("A.strm").exists());
+    assert!(
+        pending_deletes::list_pending(&engine.pool, t.id())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Protected rows are neither counted nor deleted on later scans.
+    let report = run(&engine, &t).await;
+    assert_eq!(report.status, SyncRunStatus::Completed);
+    assert_eq!(report.stats.deleted, 0);
+    assert!(dir.path().join("A.strm").exists());
+    // Lifting the protection (and the strict budget) lets the grace period run its course again.
+    sync_tasks::update(&engine.pool, &t).await.unwrap();
+    let a = row_by_file_id(&engine.pool, t.id(), "961").await.unwrap();
+    media_files::set_delete_protected(&engine.pool, a.id(), a.row_version(), false)
+        .await
+        .unwrap();
+    run(&engine, &t).await;
+    let report = run(&engine, &t).await;
+    assert_eq!(
+        report.stats.deleted, 1,
+        "soft_delete_scans = 2 → deleted on the second clean miss"
+    );
+    assert!(!dir.path().join("A.strm").exists());
+}
+
+#[tokio::test]
+#[ignore]
+async fn crash_leftover_intents_converge_by_fingerprint() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    let movies_dir = dir.path().join("Movies");
+    fs::create_dir(&movies_dir).unwrap();
+    // (a) WRITING at A.strm with our exact content, remote gone → ACTIVE.
+    fs::write(movies_dir.join("A.strm"), strm_url("pca", "mkv").as_bytes()).unwrap();
+    // (b) WRITING at B.nfo, foreign bytes → CONFLICT_CREATE (file untouched).
+    fs::write(movies_dir.join("B.nfo"), b"emby").unwrap();
+    // (c) MOVING old C.strm (absent) → D.strm (present, ours) → ACTIVE at D.
+    fs::write(movies_dir.join("D.strm"), strm_url("pcc", "mkv").as_bytes()).unwrap();
+    let a = insert_intent(
+        &engine.pool,
+        &t,
+        "971",
+        "Movies/A.mkv",
+        FileCategory::Video,
+        Some("pca"),
+        FileStatus::Writing,
+        Some("Movies/A.strm"),
+        None,
+    )
+    .await;
+    let b = insert_intent(
+        &engine.pool,
+        &t,
+        "972",
+        "Movies/B.nfo",
+        FileCategory::Nfo,
+        None,
+        FileStatus::Writing,
+        Some("Movies/B.nfo"),
+        None,
+    )
+    .await;
+    let c = insert_intent(
+        &engine.pool,
+        &t,
+        "973",
+        "Movies/C.mkv",
+        FileCategory::Video,
+        Some("pcc"),
+        FileStatus::Moving,
+        Some("Movies/C.strm"),
+        Some("Movies/D.strm"),
+    )
+    .await;
+    let d = insert_intent(
+        &engine.pool,
+        &t,
+        "974",
+        "Movies/E.mkv",
+        FileCategory::Video,
+        Some("pcd"),
+        FileStatus::Moving,
+        Some("Movies/E.strm"),
+        Some("Movies/F.strm"),
+    )
+    .await;
+    assert!(matches!(a.status(), FileStatus::Writing) && matches!(b.status(), FileStatus::Writing));
+    assert!(matches!(c.status(), FileStatus::Moving) && matches!(d.status(), FileStatus::Moving));
+    driver.root(vec![]); // all four vanished remotely
+    let report = run(&engine, &t).await;
+    assert_eq!(report.stats.intents_converged, 4, "{report:?}");
+    assert_eq!(
+        row_by_file_id(&engine.pool, t.id(), "971")
+            .await
+            .unwrap()
+            .status(),
+        FileStatus::Active
+    );
+    // Foreign bytes at the intent target: CONFLICT_CREATE, and since the file is
+    // also gone remotely the same run's delete phase expires it — the foreign
+    // file itself is never touched.
+    let bb = row_by_file_id(&engine.pool, t.id(), "972").await.unwrap();
+    assert_eq!(
+        (bb.status(), bb.local_rel_path()),
+        (FileStatus::Deleted, None)
+    );
+    assert_eq!(report.stats.conflict_create_expired, 1);
+    assert_eq!(read(&movies_dir.join("B.nfo")), b"emby");
+    let cc = row_by_file_id(&engine.pool, t.id(), "973").await.unwrap();
+    assert_eq!(
+        (cc.status(), cc.local_rel_path()),
+        (FileStatus::Active, Some("Movies/D.strm"))
+    );
+    assert_eq!(
+        row_by_file_id(&engine.pool, t.id(), "974")
+            .await
+            .unwrap()
+            .status(),
+        FileStatus::Deleted
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn symlinked_directory_inside_the_root_is_never_followed() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    let outside = tempfile::tempdir().unwrap();
+    symlink(outside.path(), dir.path().join("Movies")).unwrap();
+    driver.root(vec![subdir("1", "Movies")]);
+    driver.set(
+        "1",
+        movies(vec![file("991", "X.mkv", 100 * MB, "pcx", None)]),
+    );
+    let report = run(&engine, &t).await;
+    assert!(report.stats.fs_errors >= 1, "{report:?}");
+    assert_eq!(
+        read_dir_count(outside.path()),
+        0,
+        "nothing escaped the root"
+    );
+    let row = row_by_file_id(&engine.pool, t.id(), "991").await.unwrap();
+    assert_ne!(
+        row.status(),
+        FileStatus::Active,
+        "never claimed a path through a symlink"
+    );
+    // Stale temp files in a real directory are swept on the next visit.
+    fs::remove_file(dir.path().join("Movies")).unwrap();
+    fs::create_dir(dir.path().join("Movies")).unwrap();
+    fs::write(dir.path().join("Movies/.vane.tmp.leftover"), b"").unwrap();
+    let report = run(&engine, &t).await;
+    assert_eq!(report.stats.temp_files_swept, 1);
+    assert_eq!(
+        row_by_file_id(&engine.pool, t.id(), "991")
+            .await
+            .unwrap()
+            .status(),
+        FileStatus::Active
+    );
+    assert_eq!(
+        read(&dir.path().join("Movies/X.strm")),
+        strm_url("pcx", "mkv").as_bytes()
+    );
+}
+
+fn read_dir_count(p: &std::path::Path) -> usize {
+    fs::read_dir(p).map(|d| d.count()).unwrap_or(0)
+}
+
+#[tokio::test]
+#[ignore]
+async fn startup_reconciliation_archives_stale_runs_and_keeps_one_resumable() {
+    let Some((_, _, t, _, _, engine, _)) = setup().await else {
+        return;
+    };
+    // RUNNING with a checkpoint → PAUSED_COOLDOWN (staging kept).
+    let r1 = new_running_run(&engine.pool, t.id()).await;
+    sync_runs::commit_page(
+        &engine.pool,
+        r1.id,
+        &[staged("1", "a.mkv", FileCategory::Video, 1)],
+        &serde_json::json!({"queue": [], "cursors": [null]}),
+    )
+    .await
+    .unwrap();
+    // RUNNING without → ABORTED_ERROR (staging cleared).
+    let r2 = new_running_run(&engine.pool, t.id()).await;
+    sync_runs::commit_page(
+        &engine.pool,
+        r2.id,
+        &[staged("2", "b.mkv", FileCategory::Video, 1)],
+        &serde_json::json!({"queue": [], "cursors": [null]}),
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE sync_runs SET bfs_checkpoint = NULL WHERE id = $1")
+        .bind(r2.id.as_uuid())
+        .execute(&engine.pool)
+        .await
+        .unwrap();
+    let report = vane_sync::reconcile_startup(&engine.pool, "restart during test")
+        .await
+        .unwrap();
+    assert!(report.paused >= 1 && report.aborted >= 1, "{report:?}");
+    assert_eq!(
+        sync_runs::get(&engine.pool, r1.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status()
+            .unwrap(),
+        SyncRunStatus::PausedCooldown
+    );
+    assert_eq!(
+        sync_runs::get(&engine.pool, r2.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status()
+            .unwrap(),
+        SyncRunStatus::AbortedError
+    );
+    assert_eq!(
+        sync_runs::staged_items(&engine.pool, r2.id)
+            .await
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        sync_runs::staged_items(&engine.pool, r1.id)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    // Orphaned staging of terminal runs is purged.
+    sync_runs::commit_page(
+        &engine.pool,
+        r2.id,
+        &[staged("3", "c.mkv", FileCategory::Video, 1)],
+        &serde_json::json!({}),
+    )
+    .await
+    .unwrap();
+    assert!(
+        vane_sync::reconcile_startup(&engine.pool, "again")
+            .await
+            .unwrap()
+            .orphan_staging
+            >= 1
+    );
+
+    // Two paused runs: the older one is superseded (one resumable run per task).
+    let r3 = new_running_run(&engine.pool, t.id()).await;
+    sync_runs::set_status(&engine.pool, r3.id, SyncRunStatus::PausedCooldown, None)
+        .await
+        .unwrap();
+    sync_runs::commit_page(
+        &engine.pool,
+        r3.id,
+        &[staged("4", "d.mkv", FileCategory::Video, 1)],
+        &serde_json::json!({"queue": [], "cursors": [null]}),
+    )
+    .await
+    .unwrap();
+    let report = vane_sync::reconcile_startup(&engine.pool, "again")
+        .await
+        .unwrap();
+    assert!(report.superseded >= 1, "{report:?}");
+    let paused = sync_runs::paused_run(&engine.pool, t.id())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(paused.id, r3.id.as_uuid(), "the newest paused run survives");
+    assert_eq!(
+        sync_runs::get(&engine.pool, r1.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status()
+            .unwrap(),
+        SyncRunStatus::AbortedError
+    );
+    assert_eq!(
+        sync_runs::staged_items(&engine.pool, r1.id)
+            .await
+            .unwrap()
+            .len(),
+        0,
+        "superseded staging removed"
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn disabled_tasks_refuse_to_run_unless_forced() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    driver.root(vec![]);
+    let disabled = SyncTask::rehydrate(vane_core::entity::SyncTaskParams {
+        id: t.id(),
+        name: t.name().to_owned(),
+        account_id: t.account_id(),
+        remote_root_id: t.remote_root_id().clone(),
+        remote_root_path: vane_core::path::RemotePath::new(t.remote_root_path().as_str()).unwrap(),
+        local_root: vane_core::path::normalize_local_root(t.local_root().as_str()).unwrap(),
+        delete_budget: DeleteBudget::DEFAULT,
+        soft_delete_scans: 2,
+        path_policy: vane_core::path::PathPolicy::default(),
+        fsync_files: false,
+        cron_expr: None,
+        enabled: false,
+    })
+    .unwrap();
+    sync_tasks::update(&engine.pool, &disabled).await.unwrap();
+    let err = engine
+        .run_task(t.id(), RunOptions::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, vane_sync::SyncError::TaskDisabled(_)));
+    let out = engine
+        .run_task(t.id(), RunOptions { force: true })
+        .await
+        .unwrap();
+    assert!(out.is_terminal());
+    assert_eq!(out.report().stats.failed_dirs, 0);
+    drop(dir);
+}

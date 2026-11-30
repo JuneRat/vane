@@ -2,5 +2,273 @@
 //!
 //! Implements the bounded BFS full scan with page-level checkpoints, the
 //! eight-step pipeline, write-ahead intents, non-clobbering moves, the
-//! four-gate delete budget, POSIX atomic writes under `dirfd`, and the
-//! debounced media-server refresh notifications (docs/architecture.md §6).
+//! four-gate delete budget, POSIX atomic writes under `dirfd`, the delete
+//! approval executor and the debounced media-server refresh notifications
+//! (docs/architecture.md §6, docs/database.md §4).
+//!
+//! Boundaries (AGENTS.md §2): depends on `vane-core`, `vane-db` and
+//! `vane-drivers` only. Token refresh orchestration stays in `vane-server`:
+//! the engine obtains credentials through [`CredentialSource`] and asks it
+//! again on `AuthExpired`. No HTTP call is ever issued inside an open
+//! database transaction.
+
+pub mod approval;
+pub mod bfs;
+pub mod deletes;
+pub mod error;
+pub mod fsops;
+pub mod materialize;
+pub mod names;
+pub mod notify;
+pub mod pipeline;
+pub mod ratelimit;
+
+use std::{sync::Arc, time::Duration};
+
+use async_trait::async_trait;
+use sqlx::PgPool;
+use vane_core::{
+    credentials::{CredentialStore, Credentials},
+    ids::{AccountId, TaskId},
+};
+use vane_db::{LockDomain, PgAdvisoryLockGuard};
+use vane_drivers::DriverRegistry;
+
+pub use approval::{ApprovalOptions, ApprovalReport, ApprovalSelection};
+pub use error::{Result, SyncError};
+pub use fsops::RootDir;
+pub use names::Classifier;
+pub use notify::{Debouncer, HttpLibraryNotifier, RefreshNotifier};
+pub use pipeline::{RunOptions, RunOutcome, RunReport, RunStats};
+pub use ratelimit::{Channel, RateLimiters};
+
+/// Tunables of the engine (architecture.md §6.1/§6.6 defaults).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncConfig {
+    /// Concurrent directory fetches per run (`1..=2`).
+    pub max_concurrent_dir_fetches: u8,
+    /// Maximum remote directory depth (guards against directory loops).
+    pub max_depth: u32,
+    /// Per-page timeout for `list_dir`.
+    pub page_timeout: Duration,
+    /// Page size requested from the driver (drivers clamp to their ceiling).
+    pub page_size: u64,
+    /// Retries for transient listing failures (backoff doubles each time).
+    pub retry_attempts: u32,
+    /// Initial backoff between retries.
+    pub retry_backoff: Duration,
+    /// Cooldown written on HTTP 429.
+    pub cooldown: Duration,
+    /// Extension whitelists.
+    pub classifier: Classifier,
+    /// `User-Agent` used for metadata downloads (CDN links are UA-bound).
+    pub download_user_agent: String,
+    /// Timeout for one metadata download.
+    pub download_timeout: Duration,
+    /// Delay before media servers are asked to refresh their libraries.
+    pub notify_delay: Duration,
+}
+
+impl Default for SyncConfig {
+    fn default() -> Self {
+        Self {
+            max_concurrent_dir_fetches: 1,
+            max_depth: 64,
+            page_timeout: Duration::from_secs(60),
+            page_size: 1000,
+            retry_attempts: 3,
+            retry_backoff: Duration::from_secs(1),
+            cooldown: Duration::from_secs(30 * 60),
+            classifier: Classifier::new(
+                exts(vane_core::config::DEFAULT_VIDEO_EXTS),
+                exts(vane_core::config::DEFAULT_SUBTITLE_EXTS),
+                exts(vane_core::config::DEFAULT_IMAGE_EXTS),
+                vane_core::ids::Ext::new("nfo").unwrap_or_default(),
+            ),
+            download_user_agent: "vane-sync/0.1 (+https://github.com/vane)".to_owned(),
+            download_timeout: Duration::from_secs(60),
+            notify_delay: Duration::from_secs(45),
+        }
+    }
+}
+
+fn exts(raw: &[&str]) -> Vec<vane_core::ids::Ext> {
+    raw.iter()
+        .filter_map(|e| vane_core::ids::Ext::new(e).ok())
+        .collect()
+}
+
+impl SyncConfig {
+    /// Clamp the fields with documented ranges.
+    #[must_use]
+    pub fn normalized(self) -> Self {
+        Self {
+            max_concurrent_dir_fetches: self.max_concurrent_dir_fetches.clamp(1, 2),
+            page_size: self.page_size.clamp(1, 1000),
+            retry_attempts: self.retry_attempts.min(10),
+            ..self
+        }
+    }
+}
+
+/// Source of account credentials. `vane-server` implements the refresh
+/// orchestration behind this; the engine simply asks again after `AuthExpired`.
+#[async_trait]
+pub trait CredentialSource: Send + Sync {
+    /// Current token pair for `account_id` (implementations may refresh first).
+    async fn load(&self, account_id: AccountId) -> Result<Credentials>;
+}
+
+/// Credential source backed by a `CredentialStore` with no refresh logic.
+pub struct StoreCredentialSource {
+    store: Arc<dyn CredentialStore>,
+}
+
+impl StoreCredentialSource {
+    /// Wrap a store.
+    #[must_use]
+    pub fn new(store: Arc<dyn CredentialStore>) -> Self {
+        Self { store }
+    }
+}
+
+#[async_trait]
+impl CredentialSource for StoreCredentialSource {
+    async fn load(&self, account_id: AccountId) -> Result<Credentials> {
+        self.store
+            .load(account_id)
+            .await
+            .map(|s| s.into_credentials())
+            .map_err(|e| SyncError::Credentials(e.to_string()))
+    }
+}
+
+/// Downloads a metadata object from a UA-bound CDN URL.
+#[async_trait]
+pub trait Fetcher: Send + Sync {
+    /// GET `url` sending exactly `user_agent`; at most `max_bytes` are buffered.
+    async fn fetch(&self, url: &str, user_agent: &str, max_bytes: u64) -> Result<Vec<u8>>;
+}
+
+/// `reqwest`-based [`Fetcher`]: rustls, redirects disabled, hard timeout,
+/// size-capped streaming.
+pub struct HttpFetcher {
+    client: reqwest::Client,
+}
+
+impl HttpFetcher {
+    /// Build the client (`redirect::Policy::none()`: CDN URLs are final).
+    pub fn new(timeout: Duration) -> Result<Self> {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(timeout)
+            .build()
+            .map_err(|e| SyncError::Credentials(format!("building HTTP client: {e}")))?;
+        Ok(Self { client })
+    }
+}
+
+#[async_trait]
+impl Fetcher for HttpFetcher {
+    async fn fetch(&self, url: &str, user_agent: &str, max_bytes: u64) -> Result<Vec<u8>> {
+        let mut resp = self
+            .client
+            .get(url)
+            .header(reqwest::header::USER_AGENT, user_agent)
+            .send()
+            .await
+            .map_err(|e| SyncError::Credentials(format!("download: {e}")))?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(SyncError::Credentials(format!(
+                "download failed with HTTP {}",
+                status.as_u16()
+            )));
+        }
+        if resp.content_length().is_some_and(|len| len > max_bytes) {
+            return Err(SyncError::Credentials("download exceeds size cap".into()));
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| SyncError::Credentials(format!("download: {e}")))?
+        {
+            if body.len() as u64 + chunk.len() as u64 > max_bytes {
+                return Err(SyncError::Credentials("download exceeds size cap".into()));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    }
+}
+
+/// The engine. Cheap to clone behind an `Arc`; one instance serves every task.
+pub struct SyncEngine {
+    /// Database.
+    pub pool: PgPool,
+    /// Drivers by kind.
+    pub drivers: DriverRegistry,
+    /// Credential source (refresh orchestration lives behind it).
+    pub creds: Arc<dyn CredentialSource>,
+    /// Per-account GCRA buckets.
+    pub limiter: Arc<RateLimiters>,
+    /// Metadata downloader.
+    pub fetcher: Arc<dyn Fetcher>,
+    /// Tunables.
+    pub config: SyncConfig,
+    /// Canonical `.strm` base.
+    pub internal_base: vane_core::strm::InternalBase,
+    /// Historical bases still accepted by the adoption fingerprint.
+    pub internal_base_aliases: Vec<vane_core::strm::InternalBase>,
+    /// Optional debounced library-refresh scheduler.
+    pub notifier: Option<Arc<Debouncer>>,
+}
+
+impl std::fmt::Debug for SyncEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SyncEngine")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Startup reconciliation summary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
+pub struct ReconcileReport {
+    /// `RUNNING` rows turned into `PAUSED_COOLDOWN` (had a checkpoint).
+    pub paused: u64,
+    /// `RUNNING` rows turned into `ABORTED_ERROR`.
+    pub aborted: u64,
+    /// Extra `PAUSED_COOLDOWN` runs superseded (one resumable run per task).
+    pub superseded: u64,
+    /// Orphaned `sync_run_items` rows deleted.
+    pub orphan_staging: u64,
+}
+
+/// Startup duty (architecture.md §6.1): archive stale `RUNNING` runs, keep at
+/// most one resumable run per task and drop staging rows of terminal runs.
+/// Must run before the scheduler starts.
+pub async fn reconcile_startup(pool: &PgPool, reason: &str) -> Result<ReconcileReport> {
+    let (paused, aborted) =
+        vane_db::repos::sync_runs::reconcile_stale_running(pool, reason).await?;
+    let mut superseded = 0;
+    for task in vane_db::repos::sync_tasks::list(pool).await? {
+        superseded += vane_db::repos::sync_runs::supersede_extra_paused(pool, task.id()).await?;
+    }
+    let orphan_staging = vane_db::repos::sync_runs::purge_orphan_staging(pool).await?;
+    Ok(ReconcileReport {
+        paused,
+        aborted,
+        superseded,
+        orphan_staging,
+    })
+}
+
+/// Acquire the task-level advisory lock shared by sync runs, delete approvals
+/// and task management changes (database.md §5.2). The guard must be
+/// explicitly `unlock()`ed on the happy path; drop detaches the session.
+pub(crate) async fn lock_task(pool: &PgPool, task_id: TaskId) -> Result<PgAdvisoryLockGuard> {
+    Ok(PgAdvisoryLockGuard::acquire(pool, LockDomain::SyncTask, task_id.as_uuid()).await?)
+}
