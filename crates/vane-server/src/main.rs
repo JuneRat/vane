@@ -6,6 +6,10 @@
 //! vane version | help
 //! ```
 //!
+//! Exit codes: `0` ok, `1` runtime/configuration failure, `2` malformed
+//! command line (unknown argument, missing value, value that does not parse —
+//! nothing silently falls back to a default).
+//!
 //! Startup order: CLI > env > TOML config → structured logs → [`App::bootstrap`]
 //! → listeners (`:8097` plus every `media_servers.listen_port`, `:19798`,
 //! `:19799`) → scheduler. `SIGHUP` re-runs the config loader and swaps the
@@ -28,7 +32,13 @@ const GRACE: Duration = Duration::from_secs(5);
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let cli = Cli::parse(&args);
+    let cli = match Cli::parse(&args) {
+        Ok(cli) => cli,
+        Err(e) => {
+            eprintln!("{e}; try `vane help`");
+            return ExitCode::from(2);
+        }
+    };
     match cli.command {
         Command::Version => {
             println!("vane {}", env!("CARGO_PKG_VERSION"));
@@ -54,6 +64,17 @@ struct Cli {
     command: Command,
     layer: ConfigLayer,
     healthcheck_url: Option<String>,
+}
+
+/// A malformed command line: unknown argument, missing value or a value
+/// that does not parse. Nothing falls back to a default silently.
+#[derive(Debug, PartialEq, Eq)]
+struct CliError(String);
+
+impl std::fmt::Display for CliError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 const HELP: &str = "vane — netdisk media library sync + 302 direct-link playback
@@ -85,8 +106,17 @@ SIGNALS:
     SIGINT     same as SIGTERM
 ";
 
+/// Parse a typed option value; never silently falls back to a default.
+fn parsed<T: std::str::FromStr>(flag: &'static str, raw: String) -> Result<T, CliError>
+where
+    T::Err: std::fmt::Display,
+{
+    raw.parse()
+        .map_err(|e| CliError(format!("invalid value for {flag} {raw:?}: {e}")))
+}
+
 impl Cli {
-    fn parse(args: &[String]) -> Self {
+    fn parse(args: &[String]) -> Result<Self, CliError> {
         let mut cli = Self {
             command: Command::All,
             layer: ConfigLayer::default(),
@@ -94,53 +124,60 @@ impl Cli {
         };
         let mut iter = args.iter().enumerate();
         while let Some((i, a)) = iter.next() {
-            let mut value = || iter.next().map(|(_, v)| v.clone());
-            match a.as_str() {
+            let flag = a.as_str();
+            let mut value = || {
+                iter.next()
+                    .map(|(_, v)| v.clone())
+                    .ok_or_else(|| CliError(format!("missing value for {flag}")))
+            };
+            match flag {
                 "all" if i == 0 => {}
                 "healthcheck" if i == 0 => cli.command = Command::Healthcheck,
                 "version" | "--version" | "-V" => cli.command = Command::Version,
                 "help" | "--help" | "-h" => cli.command = Command::Help,
-                "--url" => cli.healthcheck_url = value(),
-                "--config" => cli.layer.config_path = value().map(Into::into),
-                "--log-level" => cli.layer.log_level = value().and_then(|v| v.parse().ok()),
-                "--data-dir" => cli.layer.data_dir = value().map(Into::into),
+                "--url" => cli.healthcheck_url = Some(value()?),
+                "--config" => cli.layer.config_path = Some(value()?.into()),
+                "--log-level" => cli.layer.log_level = Some(parsed("--log-level", value()?)?),
+                "--data-dir" => cli.layer.data_dir = Some(value()?.into()),
                 "--database-url" => {
-                    cli.layer.database_url = value().map(vane_core::config::DatabaseUrl::new)
+                    cli.layer.database_url = Some(vane_core::config::DatabaseUrl::new(&value()?))
                 }
                 "--admin-token" => {
-                    cli.layer.admin_token = value().map(vane_core::secret::SecretString::new)
+                    cli.layer.admin_token = Some(vane_core::secret::SecretString::new(&value()?))
                 }
                 "--master-key" => {
-                    cli.layer.master_key = value().map(vane_core::secret::SecretString::new)
+                    cli.layer.master_key = Some(vane_core::secret::SecretString::new(&value()?))
                 }
                 "--open115-app-id" => {
-                    cli.layer.open115_app_id = value().and_then(|v| v.parse().ok())
+                    cli.layer.open115_app_id = Some(parsed("--open115-app-id", value()?)?)
                 }
-                "--internal-base" => cli.layer.internal_base = value(),
+                "--internal-base" => cli.layer.internal_base = Some(value()?),
                 "--internal-base-aliases" => {
-                    cli.layer.internal_base_aliases = value().map(|v| {
-                        v.split(',')
+                    cli.layer.internal_base_aliases = Some(
+                        value()?
+                            .split(',')
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(str::to_owned)
-                            .collect()
-                    })
+                            .collect(),
+                    )
                 }
-                "--proxy-listen" => cli.layer.proxy_listen = value().and_then(|v| v.parse().ok()),
+                "--proxy-listen" => {
+                    cli.layer.proxy_listen = Some(parsed("--proxy-listen", value()?)?)
+                }
                 "--resolver-listen" => {
-                    cli.layer.resolver_listen = value().and_then(|v| v.parse().ok())
+                    cli.layer.resolver_listen = Some(parsed("--resolver-listen", value()?)?)
                 }
-                "--admin-listen" => cli.layer.admin_listen = value().and_then(|v| v.parse().ok()),
+                "--admin-listen" => {
+                    cli.layer.admin_listen = Some(parsed("--admin-listen", value()?)?)
+                }
                 "--trusted-proxy-hops" => {
-                    cli.layer.trusted_proxy_hops = value().and_then(|v| v.parse().ok())
+                    cli.layer.trusted_proxy_hops = Some(parsed("--trusted-proxy-hops", value()?)?)
                 }
-                other => {
-                    eprintln!("unknown argument {other:?}; try `vane help`");
-                    std::process::exit(2);
-                }
+                other => return Err(CliError(format!("unknown argument {other:?}"))),
             }
         }
-        cli
+        Ok(cli)
     }
 }
 
@@ -370,5 +407,35 @@ async fn healthcheck(url: Option<&str>) -> ExitCode {
             eprintln!("healthcheck failed: {e}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_and_missing_values_are_refused_not_defaulted() {
+        for args in [
+            vec!["--open115-app-id", "not-a-number"],
+            vec!["--proxy-listen", "999.0.0.1:80"],
+            vec!["--admin-listen"],
+            vec!["--log-level", "loud"],
+            vec!["--trusted-proxy-hops", "-1"],
+            vec!["--frobnicate"],
+        ] {
+            let args: Vec<String> = args.into_iter().map(str::to_owned).collect();
+            let err = Cli::parse(&args)
+                .err()
+                .unwrap_or_else(|| panic!("{args:?} accepted"));
+            assert!(
+                err.0.starts_with("invalid value")
+                    || err.0.starts_with("missing value")
+                    || err.0.starts_with("unknown argument"),
+                "{err}"
+            );
+        }
+        let ok = Cli::parse(&["--open115-app-id".to_owned(), "100197369".to_owned()]).unwrap();
+        assert_eq!(ok.layer.open115_app_id, Some(100197369));
     }
 }
