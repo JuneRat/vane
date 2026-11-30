@@ -436,19 +436,42 @@ async fn remote_state(
     creds: &Arc<dyn crate::CredentialSource>,
     file: &MediaFile,
 ) -> Result<Remote> {
-    match recheck_once(pool, task, ctx, &ctx.creds, file).await {
+    let first = recheck_once(pool, task, ctx, &ctx.creds, file).await;
+    if !matches!(
+        &first,
         Err(SyncError::Driver(DriverError::Upstream {
             kind: ErrorKind::AuthExpired,
             ..
-        })) => {
-            ctx.creds = creds.load(ctx.account_id).await?;
-            match recheck_once(pool, task, ctx, &ctx.creds, file).await {
-                Err(SyncError::Driver(e)) => Err(SyncError::RecheckAborted(e.to_string())),
-                other => other,
-            }
-        }
+        }))
+    ) {
+        mark_if_reauth(creds, ctx.account_id, &first).await;
+        return first;
+    }
+    // Exactly one refresh and one replay per entry.
+    ctx.creds = creds.refresh_rejected(ctx.account_id, &ctx.creds).await?;
+    let second = recheck_once(pool, task, ctx, &ctx.creds, file).await;
+    mark_if_reauth(creds, ctx.account_id, &second).await;
+    match second {
         Err(SyncError::Driver(e)) => Err(SyncError::RecheckAborted(e.to_string())),
         other => other,
+    }
+}
+
+/// A dead refresh token surfaces during a recheck too: flag the account.
+async fn mark_if_reauth(
+    creds: &Arc<dyn crate::CredentialSource>,
+    account_id: vane_core::ids::AccountId,
+    outcome: &Result<Remote>,
+) {
+    if matches!(
+        outcome,
+        Err(SyncError::Driver(DriverError::Upstream {
+            kind: ErrorKind::ReauthRequired,
+            ..
+        }))
+    ) && let Err(e) = creds.mark_reauth_required(account_id).await
+    {
+        tracing::error!(account = %account_id, error = %e, "marking the account REAUTH_REQUIRED failed");
     }
 }
 

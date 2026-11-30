@@ -15,13 +15,13 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use vane_core::{
-    credentials::Credentials,
+    credentials::{CredentialStore, Credentials},
     crypto::MasterKey,
     entity::{
         Account, BudgetThresholds, DeleteBudget, MediaFile, RateLimits, SyncTask, SyncTaskParams,
     },
-    enums::{DriverKind, FileCategory, FileStatus, SyncRunMode},
-    ids::{Ext, FileId, PlayKey, Sha1Hex, TaskId},
+    enums::{AccountStatus, DriverKind, FileCategory, FileStatus, SyncRunMode},
+    ids::{AccountId, Ext, FileId, PlayKey, Sha1Hex, TaskId},
     path::{PathPolicy, RemotePath},
     secret::SecretString,
     strm::{InternalBase, StrmUrl},
@@ -36,7 +36,10 @@ use vane_drivers::{
     DownloadLink, DriverError, ErrorKind, FileEntry, ListPage, RefreshedTokens, StorageDriver,
     UserInfo,
 };
-use vane_sync::{Fetcher, RateLimiters, StoreCredentialSource, SyncConfig, SyncEngine, SyncError};
+use vane_sync::{
+    CredentialSource, Fetcher, RateLimiters, StoreCredentialSource, SyncConfig, SyncEngine,
+    SyncError,
+};
 
 pub const BASE: &str = "http://vane.lan:19798";
 
@@ -92,6 +95,65 @@ pub enum Behavior {
     Permanent,
     /// Fail `n` times with a transport error, then succeed.
     Flaky(u8),
+    /// The refresh token is dead (`40140116`).
+    Reauth,
+    /// The listed access tokens are refused (`40140126`); any other passes.
+    Kicked(&'static [&'static str]),
+}
+
+/// Wrap `store` with test instrumentation: every `refresh_rejected` rotates
+/// the stored access token (`T{n}`) through a real CAS, and
+/// `mark_reauth_required` writes `REAUTH_REQUIRED` to the account row —
+/// the same effects the production `TokenOrchestrator` produces.
+pub struct RotatingCredentialSource {
+    pub store: PgCredentialStore,
+    pub pool: PgPool,
+    pub refreshes: std::sync::atomic::AtomicU32,
+    pub marks: std::sync::atomic::AtomicU32,
+}
+
+#[async_trait]
+impl CredentialSource for RotatingCredentialSource {
+    async fn load(&self, account_id: AccountId) -> vane_sync::Result<Credentials> {
+        self.store
+            .load(account_id)
+            .await
+            .map(|s| s.into_credentials())
+            .map_err(|e| SyncError::Credentials(e.to_string()))
+    }
+    async fn refresh_rejected(
+        &self,
+        account_id: AccountId,
+        _rejected: &Credentials,
+    ) -> vane_sync::Result<Credentials> {
+        let n = self
+            .refreshes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let current = self
+            .store
+            .load(account_id)
+            .await
+            .map_err(|e| SyncError::Credentials(e.to_string()))?;
+        let fresh = Credentials::new(
+            SecretString::new(format!("T{}", n + 1)),
+            current.credentials.refresh_token().clone(),
+            OffsetDateTime::now_utc() + time::Duration::hours(2),
+            current.credentials.refresh_token_expires_at(),
+        )
+        .unwrap();
+        self.store
+            .store_refreshed(account_id, current.token_version, &fresh)
+            .await
+            .map_err(|e| SyncError::Credentials(e.to_string()))?;
+        Ok(fresh)
+    }
+    async fn mark_reauth_required(&self, account_id: AccountId) -> vane_sync::Result<()> {
+        self.marks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        accounts::set_status(&self.pool, account_id, AccountStatus::ReauthRequired)
+            .await
+            .map(|_| ())
+            .map_err(|e| SyncError::Credentials(e.to_string()))
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -185,7 +247,7 @@ impl StorageDriver for MockDriver {
     }
     async fn list_dir(
         &self,
-        _creds: &Credentials,
+        creds: &Credentials,
         dir_id: &FileId,
         offset: u64,
         limit: u64,
@@ -222,6 +284,20 @@ impl StorageDriver for MockDriver {
                     code: 990002,
                     message: "参数错误".into(),
                     kind: ErrorKind::Permanent,
+                });
+            }
+            Behavior::Reauth => {
+                return Err(DriverError::Upstream {
+                    code: 40140116,
+                    message: "refresh_token 无效".into(),
+                    kind: ErrorKind::ReauthRequired,
+                });
+            }
+            Behavior::Kicked(tokens) if tokens.contains(&creds.access_token().expose()) => {
+                return Err(DriverError::Upstream {
+                    code: 40140126,
+                    message: "access_token 与当前授权记录不匹配".into(),
+                    kind: ErrorKind::AuthExpired,
                 });
             }
             Behavior::Flaky(n) if *n > 0 => {
@@ -466,12 +542,27 @@ pub fn engine(
     fetcher: Arc<MockFetcher>,
 ) -> SyncEngine {
     let store = Arc::new(PgCredentialStore::new(pool.clone(), key));
+    engine_with(
+        pool,
+        driver,
+        fetcher,
+        Arc::new(StoreCredentialSource::new(store)),
+    )
+}
+
+/// [`engine`] with an explicit credential source.
+pub fn engine_with(
+    pool: PgPool,
+    driver: Arc<MockDriver>,
+    fetcher: Arc<MockFetcher>,
+    creds: Arc<dyn CredentialSource>,
+) -> SyncEngine {
     let mut reg = vane_drivers::DriverRegistry::empty();
     reg.register(driver as Arc<dyn StorageDriver>);
     SyncEngine {
         pool,
         drivers: reg,
-        creds: Arc::new(StoreCredentialSource::new(store)),
+        creds,
         limiter: Arc::new(RateLimiters::new()),
         fetcher,
         policy: arc_swap::ArcSwap::from_pointee(vane_sync::SyncPolicy {

@@ -565,6 +565,46 @@ async fn buffered_tokens_are_served_without_touching_a_broken_store() {
 }
 
 #[tokio::test]
+async fn refresh_rejected_refreshes_a_kicked_token_once_and_reuses_the_stored_successor() {
+    use vane_server::AccountDirectory;
+    let acct = AccountId::generate();
+    // Stored pair looks valid for another hour, yet 115 refuses it (kicked).
+    let store = MemoryStore::arc(creds("OLD", "R1", 3600));
+    let driver = MockDriver::shared();
+    driver.queue_refresh(Ok(tokens("NEW", "R2")));
+    let dir = MockDirectory::arc(vec![MockDirectory::active(acct)]);
+    let orch = orchestrator(
+        Arc::clone(&store),
+        Arc::clone(&driver),
+        Arc::clone(&dir),
+        fast_cfg(),
+    );
+    let kicked = creds("OLD", "R1", 3600);
+    let c = orch.refresh_rejected(acct, &kicked).await.unwrap();
+    assert_eq!(
+        c.access_token().expose(),
+        "NEW",
+        "the refused pair is refreshed"
+    );
+    assert_eq!(c.refresh_token().expose(), "R2");
+    assert_eq!(driver.refresh_calls(), 1);
+    assert_eq!(store.current().token_version, 2);
+    // Asked again with the same stale pair: the store already moved on, so
+    // the stored successor is returned without a second refresh.
+    let c = orch.refresh_rejected(acct, &kicked).await.unwrap();
+    assert_eq!(c.access_token().expose(), "NEW");
+    assert_eq!(driver.refresh_calls(), 1);
+    assert_eq!(store.current().token_version, 2);
+    // An account that is already REAUTH_REQUIRED is refused without a call.
+    dir.set_status(acct, AccountStatus::ReauthRequired)
+        .await
+        .unwrap();
+    let r = orch.refresh_rejected(acct, &kicked).await.unwrap_err();
+    assert!(matches!(r, OrchestrationError::AccountUnavailable(_)));
+    assert_eq!(driver.refresh_calls(), 1);
+}
+
+#[tokio::test]
 async fn disabled_accounts_and_unknown_drivers_are_refused() {
     let acct = AccountId::generate();
     let store = MemoryStore::arc(creds("VALID", "R1", 3600));

@@ -990,15 +990,37 @@ async fn download_meta(
         ctx.stat(|s| s.download_failures += 1);
         return Ok(None);
     }
+    let mut refreshed = false;
     let link = loop {
         ctx.wait_downurl().await;
         let creds = ctx.creds();
         match ctx.driver.download_url(&creds, &key, &ua).await {
             Ok(l) => break l,
+            // One refresh and one replay per download; no per-run budget.
             Err(DriverError::Upstream {
                 kind: ErrorKind::AuthExpired,
                 ..
-            }) if ctx.reload_creds().await => continue,
+            }) if !refreshed => {
+                refreshed = true;
+                if ctx.refresh_creds(&creds).await {
+                    continue;
+                }
+                // Every remaining download would fail the same way.
+                ctx.halt_downloads();
+                tracing::warn!(file_id = %item.file_id, "download link refused and the credential could not be refreshed; remaining downloads deferred");
+                ctx.stat(|s| s.download_failures += 1);
+                return Ok(None);
+            }
+            Err(DriverError::Upstream {
+                kind: ErrorKind::ReauthRequired,
+                ..
+            }) => {
+                ctx.mark_reauth_required().await;
+                ctx.halt_downloads();
+                tracing::warn!(file_id = %item.file_id, "download link failed: refresh token dead; remaining downloads deferred");
+                ctx.stat(|s| s.download_failures += 1);
+                return Ok(None);
+            }
             Err(DriverError::Upstream {
                 kind: ErrorKind::RateLimited,
                 ..

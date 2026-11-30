@@ -314,6 +314,28 @@ impl TokenOrchestrator {
             .await
     }
 
+    /// The pair last handed out was refused with `AuthExpired` although it
+    /// looked valid (kicked by a newer login, clock skew): refresh it right
+    /// away. The refresh is double-checked under the locks like any other, so
+    /// a concurrent winner's pair is reused and the same `token_version` is
+    /// never refreshed twice; a pair that is no longer the stored one means
+    /// someone already refreshed, and the stored pair is returned as is.
+    pub async fn refresh_rejected(
+        &self,
+        account_id: AccountId,
+        rejected: &Credentials,
+    ) -> OrchestratorResult<Credentials> {
+        self.ensure_usable(account_id).await?;
+        let stored = self.store.load(account_id).await?;
+        if stored.credentials.access_token().expose() != rejected.access_token().expose() {
+            return Ok(stored.credentials);
+        }
+        Ok(self
+            .refresh_locked(account_id, stored.token_version)
+            .await?
+            .0)
+    }
+
     async fn ensure_usable(&self, account_id: AccountId) -> OrchestratorResult<()> {
         let info = self.directory.info(account_id).await?;
         if info.status != AccountStatus::Active {
@@ -567,6 +589,23 @@ fn duration(d: Duration) -> time::Duration {
 impl vane_sync::CredentialSource for TokenOrchestrator {
     async fn load(&self, account_id: AccountId) -> vane_sync::Result<Credentials> {
         TokenOrchestrator::load(self, account_id)
+            .await
+            .map_err(|e| vane_sync::SyncError::Credentials(e.to_string()))
+    }
+
+    async fn refresh_rejected(
+        &self,
+        account_id: AccountId,
+        rejected: &Credentials,
+    ) -> vane_sync::Result<Credentials> {
+        TokenOrchestrator::refresh_rejected(self, account_id, rejected)
+            .await
+            .map_err(|e| vane_sync::SyncError::Credentials(e.to_string()))
+    }
+
+    async fn mark_reauth_required(&self, account_id: AccountId) -> vane_sync::Result<()> {
+        self.directory
+            .set_status(account_id, AccountStatus::ReauthRequired)
             .await
             .map_err(|e| vane_sync::SyncError::Credentials(e.to_string()))
     }

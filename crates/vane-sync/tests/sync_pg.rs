@@ -1873,3 +1873,68 @@ async fn blocked_adoption_keeps_the_held_copy_playable_and_retries_the_move() {
         strm_url("pc822", "mkv").as_bytes()
     );
 }
+
+#[tokio::test]
+#[ignore]
+async fn kicked_tokens_are_refreshed_per_request_and_reauth_marks_the_account() {
+    let Some((key, a, t, driver, fetcher, engine, dir)) = setup().await else {
+        return;
+    };
+    // A credential source that rotates the stored token on every
+    // refresh_rejected (as the production orchestrator does) and flags the
+    // account on mark_reauth_required.
+    let pool = engine.pool.clone();
+    let source = Arc::new(RotatingCredentialSource {
+        store: vane_db::PgCredentialStore::new(pool.clone(), Arc::clone(&key)),
+        pool: pool.clone(),
+        refreshes: Default::default(),
+        marks: Default::default(),
+    });
+    let engine = engine_with(pool.clone(), Arc::clone(&driver), fetcher, source.clone());
+    // Two subdirectories: the first listing is refused with the initial
+    // token, the second with its successor — two expirations within one run
+    // (a long scan outlives several 2-hour access tokens).
+    driver.root(vec![subdir("1", "A"), subdir("2", "B")]);
+    driver.set(
+        "1",
+        DirSpec::new(vec![]).with(Behavior::Kicked(&["ACCESS"])),
+    );
+    driver.set("2", DirSpec::new(vec![]).with(Behavior::Kicked(&["T1"])));
+    let report = run(&engine, &t).await;
+    assert_eq!(report.status, SyncRunStatus::Completed, "{report:?}");
+    assert_eq!(
+        source.refreshes.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "one refresh per refused request, no per-run cap"
+    );
+    assert_eq!(driver.calls().len(), 5, "root + refused/replayed pairs");
+    let stored = accounts::load_encrypted_credentials(&pool, a.id())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.1, 3, "both refreshes landed through the CAS");
+
+    // A dead refresh token: the run aborts before any diff and the account is
+    // flagged so the scheduler stops dispatching it.
+    driver.behavior("2", Behavior::Reauth);
+    let out = engine
+        .run_task(t.id(), RunOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(out.report().status, SyncRunStatus::AbortedError, "{out:?}");
+    assert!(
+        out.report()
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("ReauthRequired")),
+        "{:?}",
+        out.report().error
+    );
+    assert_eq!(source.marks.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let row = accounts::get(&pool, a.id()).await.unwrap().unwrap();
+    assert_eq!(
+        row.status,
+        vane_core::enums::AccountStatus::ReauthRequired.as_str()
+    );
+    drop(dir);
+}

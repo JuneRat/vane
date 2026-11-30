@@ -207,7 +207,6 @@ pub(crate) struct RunCtx<'a> {
     pub root: RootDir,
     pub stats: Mutex<RunStats>,
     creds: RwLock<Credentials>,
-    reloaded: AtomicBool,
     /// Set when a download hit 429 / reauth: skip further downloads this run.
     downloads_halted: AtomicBool,
 }
@@ -233,20 +232,38 @@ impl RunCtx<'_> {
         self.creds.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Ask the source again after `AuthExpired`; at most once per run.
-    pub(crate) async fn reload_creds(&self) -> bool {
-        if self.reloaded.swap(true, Ordering::SeqCst) {
-            return false;
-        }
-        match self.engine.creds.load(self.account_id).await {
+    /// Replace `rejected` after `AuthExpired`: the token was kicked or simply
+    /// expired mid-run. Callers bound this to one attempt per failed request
+    /// and replay once; there is no per-run budget, so a scan that outlives
+    /// several access tokens refreshes as often as needed.
+    pub(crate) async fn refresh_creds(&self, rejected: &Credentials) -> bool {
+        match self
+            .engine
+            .creds
+            .refresh_rejected(self.account_id, rejected)
+            .await
+        {
             Ok(c) => {
                 *self.creds.write().unwrap_or_else(|e| e.into_inner()) = c;
                 true
             }
             Err(e) => {
-                tracing::error!(account = %self.account_id, error = %e, "credential reload failed");
+                tracing::error!(account = %self.account_id, error = %e, "credential refresh after AuthExpired failed");
                 false
             }
+        }
+    }
+
+    /// The refresh token is dead: flag the account so nothing keeps retrying
+    /// until an administrator re-authorises it.
+    pub(crate) async fn mark_reauth_required(&self) {
+        if let Err(e) = self
+            .engine
+            .creds
+            .mark_reauth_required(self.account_id)
+            .await
+        {
+            tracing::error!(account = %self.account_id, error = %e, "marking the account REAUTH_REQUIRED failed");
         }
     }
 
@@ -287,10 +304,11 @@ impl RunCtx<'_> {
     }
 
     /// One page of `dir_id` with timeout, bounded retries and a single
-    /// credential reload on `AuthExpired`.
+    /// credential refresh + replay on `AuthExpired`.
     async fn list_page(&self, dir_id: &vane_core::ids::FileId, offset: u64) -> PageResult {
         let cfg = &self.policy.config;
         let mut attempt: u32 = 0;
+        let mut refreshed = false;
         loop {
             self.wait_list().await;
             let creds = self.creds();
@@ -312,7 +330,28 @@ impl RunCtx<'_> {
                 DriverError::Upstream {
                     kind: ErrorKind::AuthExpired,
                     ..
-                } if self.reload_creds().await => continue,
+                } if !refreshed => {
+                    // Exactly one refresh and one replay per page fetch.
+                    refreshed = true;
+                    if self.refresh_creds(&creds).await {
+                        continue;
+                    }
+                    return PageResult::Aborted(format!(
+                        "listing dir {dir_id}: access token refused and could not be refreshed ({err})"
+                    ));
+                }
+                DriverError::Upstream {
+                    kind: ErrorKind::ReauthRequired,
+                    code,
+                    message,
+                } => {
+                    // The refresh token is dead: nothing will work until the
+                    // account is re-authorised — flag it, then abort.
+                    self.mark_reauth_required().await;
+                    return PageResult::Aborted(format!(
+                        "listing dir {dir_id} failed with ReauthRequired ({code}): {message}"
+                    ));
+                }
                 DriverError::Upstream {
                     kind,
                     code,
@@ -729,7 +768,6 @@ impl SyncEngine {
             root,
             stats: Mutex::new(RunStats::default()),
             creds: RwLock::new(creds),
-            reloaded: AtomicBool::new(false),
             downloads_halted: AtomicBool::new(false),
         };
         let outcome = ctx.execute(checkpoint).await;

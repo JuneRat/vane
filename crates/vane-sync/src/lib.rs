@@ -119,6 +119,28 @@ impl SyncConfig {
 pub trait CredentialSource: Send + Sync {
     /// Current token pair for `account_id` (implementations may refresh first).
     async fn load(&self, account_id: AccountId) -> Result<Credentials>;
+
+    /// The pair last returned by `load` was refused with `AuthExpired`
+    /// although it looked valid (kicked by a newer login, clock skew): refresh
+    /// *that* pair and return its successor. Called once per failed request —
+    /// never budgeted per run, so a scan longer than the token's lifetime
+    /// simply refreshes again. A source without refresh logic answers `load`.
+    async fn refresh_rejected(
+        &self,
+        account_id: AccountId,
+        rejected: &Credentials,
+    ) -> Result<Credentials> {
+        let _ = rejected;
+        self.load(account_id).await
+    }
+
+    /// The refresh token is dead (`ReauthRequired`): flag the account so the
+    /// scheduler and every caller stop retrying until it is re-authorised.
+    /// A source without an account directory has nothing to mark.
+    async fn mark_reauth_required(&self, account_id: AccountId) -> Result<()> {
+        let _ = account_id;
+        Ok(())
+    }
 }
 
 /// Credential source backed by a `CredentialStore` with no refresh logic.
