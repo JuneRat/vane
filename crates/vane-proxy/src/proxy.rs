@@ -269,6 +269,7 @@ async fn passthrough(
 ) -> Response {
     let mut headers = hop_headers_strip(&parts.headers);
     let upstream = state.upstream();
+    let cfg = state.cfg();
     if let Some(item) = is_playback_info(&parts.method, parts.uri.path()) {
         // Conservative mode: pass through untouched, but remember managed
         // sources. The body is inspected and reqwest does not decompress, so
@@ -303,8 +304,7 @@ async fn passthrough(
                 let Some(path) = s.get("Path").and_then(serde_json::Value::as_str) else {
                     continue;
                 };
-                let Some((driver, play_key, ext)) =
-                    extract_managed(&state.cfg.internal_bases, path)
+                let Some((driver, play_key, ext)) = extract_managed(&cfg.internal_bases, path)
                 else {
                     continue;
                 };
@@ -379,7 +379,7 @@ async fn intercept(
 ) -> Response {
     // Transcoded streams and (optionally) HEAD probes pass through untouched.
     if (!is_download && !is_direct_play(parts.uri.query().unwrap_or("")))
-        || (parts.method == Method::HEAD && state.cfg.head_passthrough)
+        || (parts.method == Method::HEAD && state.cfg().head_passthrough)
     {
         return passthrough(&state, server, parts, body).await;
     }
@@ -526,6 +526,7 @@ async fn remember_lookup(
     item: &str,
     lookup: &ItemLookup,
 ) -> Option<TaskId> {
+    let cfg = state.cfg();
     let host_path = lookup.path.as_deref().map(|p| {
         server
             .map_item_path_to_host(p)
@@ -537,16 +538,15 @@ async fn remember_lookup(
         let Some(path) = src.path.as_deref() else {
             continue;
         };
-        let managed =
-            extract_managed(&state.cfg.internal_bases, path).map(|(driver, play_key, ext)| {
-                ManagedSource {
-                    driver,
-                    play_key,
-                    ext,
-                    task,
-                    raw_url: path.to_owned(),
-                }
-            });
+        let managed = extract_managed(&cfg.internal_bases, path).map(|(driver, play_key, ext)| {
+            ManagedSource {
+                driver,
+                play_key,
+                ext,
+                task,
+                raw_url: path.to_owned(),
+            }
+        });
         if let Some(id) = &src.id {
             state
                 .mapping_cache()

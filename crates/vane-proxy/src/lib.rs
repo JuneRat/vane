@@ -71,8 +71,8 @@ pub struct ProxyInitError(pub String);
 
 /// Shared state behind both routers.
 pub struct ProxyState {
-    /// Static policy.
-    pub cfg: ProxyConfig,
+    /// Static policy; swapped lock-free by `set_config` (`SIGHUP`).
+    cfg: ArcSwap<ProxyConfig>,
     /// `media_servers` routing table, swapped lock-free by the server crate.
     pub servers: ArcSwap<ServerTable>,
     /// Playback link source (implemented in `vane-server`).
@@ -91,7 +91,7 @@ pub struct ProxyState {
 impl std::fmt::Debug for ProxyState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProxyState")
-            .field("cfg", &self.cfg)
+            .field("cfg", &self.cfg.load())
             .finish_non_exhaustive()
     }
 }
@@ -113,13 +113,26 @@ impl ProxyState {
             .build();
         let upstream = upstream::UpstreamClient::new().map_err(ProxyInitError)?;
         Ok(Self {
-            cfg,
+            cfg: ArcSwap::from_pointee(cfg),
             servers: ArcSwap::from_pointee(servers),
             resolver,
             upstream,
             auth_cache,
             mapping_cache,
         })
+    }
+
+    /// Current static policy snapshot.
+    #[must_use]
+    pub fn cfg(&self) -> Arc<ProxyConfig> {
+        self.cfg.load_full()
+    }
+
+    /// Swap the static policy (`SIGHUP`): bases/aliases, `trusted_proxy_hops`,
+    /// `head_passthrough` take effect on the next request. Cache TTLs are fixed
+    /// at construction.
+    pub fn set_config(&self, cfg: ProxyConfig) {
+        self.cfg.store(Arc::new(cfg));
     }
 
     /// Swap the routing table (Admin API write or `SIGHUP`).
@@ -189,7 +202,7 @@ pub async fn attach_connection_info(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let peer = connect_info.map(|axum::Extension(ci)| ci.0.ip());
-    if let Some(ip) = client_ip(&req, peer, state.cfg.trusted_proxy_hops) {
+    if let Some(ip) = client_ip(&req, peer, state.cfg().trusted_proxy_hops) {
         req.extensions_mut().insert(ClientIp(ip));
     }
     next.run(req).await
