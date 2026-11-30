@@ -1606,3 +1606,84 @@ async fn writing_orphan_without_a_parent_directory_converges_to_deleted() {
     let row = row_by_file_id(&engine.pool, t.id(), "621").await.unwrap();
     assert_eq!(row.status(), FileStatus::Deleted);
 }
+
+#[tokio::test]
+#[ignore]
+async fn changed_metadata_is_re_downloaded_and_a_failed_download_keeps_the_signal() {
+    let Some((_, _, t, driver, fetcher, engine, dir)) = setup().await else {
+        return;
+    };
+    let v1: Vec<u8> = b"<plot>v1</plot>".to_vec();
+    let v2: Vec<u8> = b"<plot>v2 -- extended plot</plot>".to_vec();
+    let v3: Vec<u8> = b"<plot>v3</plot>".to_vec();
+    let nfo = |bytes: &[u8]| {
+        file(
+            "701",
+            "Movie.nfo",
+            bytes.len() as u64,
+            "pcnfo",
+            Some(&sha1_hex(bytes)),
+        )
+    };
+    let path = dir.path().join("Movies/Movie.nfo");
+    driver.root(tree_movies());
+    driver.set("1", movies(vec![nfo(&v1)]));
+    fetcher.put("pcnfo", v1.clone());
+    run(&engine, &t).await;
+    assert_eq!(read(&path), v1);
+
+    // The remote content changes: the new bytes are downloaded and written.
+    driver.set("1", movies(vec![nfo(&v2)]));
+    fetcher.objects.lock().unwrap().clear();
+    fetcher.put("pcnfo", v2.clone());
+    let report = run(&engine, &t).await;
+    assert_eq!(
+        (report.stats.rewritten, report.stats.updated),
+        (1, 1),
+        "{report:?}"
+    );
+    assert_eq!(read(&path), v2);
+    let row = row_by_file_id(&engine.pool, t.id(), "701").await.unwrap();
+    assert_eq!(
+        row.sha1().map(|s| s.as_str().to_owned()),
+        Some(sha1_hex(&v2))
+    );
+
+    // It changes again but the CDN has nothing: the download fails and the
+    // recorded facts stay at v2, so the change is retried next run.
+    driver.set("1", movies(vec![nfo(&v3)]));
+    fetcher.objects.lock().unwrap().clear();
+    let report = run(&engine, &t).await;
+    assert_eq!(
+        (report.stats.download_failures, report.stats.updated),
+        (1, 0),
+        "{report:?}"
+    );
+    assert_eq!(read(&path), v2);
+    let row = row_by_file_id(&engine.pool, t.id(), "701").await.unwrap();
+    assert_eq!(
+        row.sha1().map(|s| s.as_str().to_owned()),
+        Some(sha1_hex(&v2))
+    );
+
+    // CDN recovers: v3 lands and the facts follow.
+    fetcher.put("pcnfo", v3.clone());
+    let report = run(&engine, &t).await;
+    assert_eq!(
+        (report.stats.rewritten, report.stats.updated),
+        (1, 1),
+        "{report:?}"
+    );
+    assert_eq!(read(&path), v3);
+    let row = row_by_file_id(&engine.pool, t.id(), "701").await.unwrap();
+    assert_eq!(
+        row.sha1().map(|s| s.as_str().to_owned()),
+        Some(sha1_hex(&v3))
+    );
+
+    // A locally deleted copy is re-created even though the remote is unchanged.
+    fs::remove_file(&path).unwrap();
+    let report = run(&engine, &t).await;
+    assert_eq!(report.stats.created, 1, "{report:?}");
+    assert_eq!(read(&path), v3);
+}

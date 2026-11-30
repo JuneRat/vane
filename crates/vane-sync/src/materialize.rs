@@ -385,62 +385,79 @@ async fn sync_item(
             .ok_or_else(|| SyncError::Inconsistent("row vanished".into()))?;
     }
     // Remote facts changed in place (content replaced, pick code changed).
+    // They are persisted only after the local copy reflects them (step 5), so
+    // a failed download keeps the change signal for the next run.
     let sha1 = item_sha1(item)?;
-    let meta_changed = row.play_key() != play_key.as_ref()
+    let facts_changed = row.play_key() != play_key.as_ref()
         || row.remote_rel_path() != item.remote_rel_path
         || row.size_bytes() != item_size(item)
         || row.sha1() != sha1.as_ref()
         || row.remote_mtime() != item.remote_mtime;
-    if meta_changed {
-        let meta = RemoteMeta {
-            play_key: play_key.as_ref().map(|k| k.as_str().to_owned()),
-            remote_rel_path: item.remote_rel_path.clone(),
-            size_bytes: item_size(item),
-            sha1: item.sha1.clone(),
-            remote_mtime: item.remote_mtime,
-        };
-        media_files::update_remote_meta(pool, row.id(), row.row_version(), &meta).await?;
-        ctx.stat(|s| s.updated += 1);
-        row = media_files::get(pool, row.id())
-            .await?
-            .ok_or_else(|| SyncError::Inconsistent("row vanished".into()))?;
-    }
+    let meta = RemoteMeta {
+        play_key: play_key.as_ref().map(|k| k.as_str().to_owned()),
+        remote_rel_path: item.remote_rel_path.clone(),
+        size_bytes: item_size(item),
+        sha1: item.sha1.clone(),
+        remote_mtime: item.remote_mtime,
+    };
     // Step 5: content.
     let owned = row.status() == FileStatus::Active && row.local_rel_path().is_some();
     match category {
         FileCategory::Video => {
             let content = strm_content(ctx, item)?;
+            let fp = Fingerprint::Strm(content.clone());
             if owned {
-                let fp = Fingerprint::Strm(content.clone());
                 ensure_owned_content(ctx, &row, content.as_bytes(), &fp).await?;
             } else {
-                let fp = Fingerprint::Strm(content.clone());
                 create_at(ctx, &row, &desired, content.as_bytes(), &fp).await?;
             }
         }
         _ => {
-            let on_disk = owned && row.local_rel_path() == Some(desired.as_str());
-            let content_changed =
-                row.size_bytes() != item_size(item) || row.sha1() != sha1.as_ref();
-            if on_disk && !content_changed {
-                return Ok(());
-            }
-            if ctx.downloads_halted() {
-                return Ok(());
-            }
-            let Some(bytes) = download_meta(ctx, item, category).await? else {
-                return Ok(());
-            };
-            let fp = Fingerprint::Meta {
-                size: item_size(item),
-                sha1: sha1.clone(),
-            };
-            if on_disk {
-                ensure_owned_content(ctx, &row, &bytes, &fp).await?;
-            } else {
-                create_at(ctx, &row, &desired, &bytes, &fp).await?;
+            // Unchanged only when the row holds the planned path *and* the
+            // file is really there with the recorded facts: a vanished local
+            // copy is re-created even if the remote did not change.
+            let on_disk = owned
+                && row.local_rel_path() == Some(desired.as_str())
+                && exists_regular(ctx, &desired)?;
+            let content_changed = row.size_bytes() != item_size(item)
+                || row.sha1() != sha1.as_ref()
+                || row.remote_mtime() != item.remote_mtime;
+            if !on_disk || content_changed {
+                if ctx.downloads_halted() {
+                    return Ok(());
+                }
+                let Some(bytes) = download_meta(ctx, item, category).await? else {
+                    return Ok(());
+                };
+                let fp = Fingerprint::Meta {
+                    size: item_size(item),
+                    sha1: sha1.clone(),
+                };
+                if on_disk {
+                    ensure_owned_content(ctx, &row, &bytes, &fp).await?;
+                } else {
+                    create_at(ctx, &row, &desired, &bytes, &fp).await?;
+                }
             }
         }
+    }
+    if facts_changed {
+        commit_remote_meta(ctx, row.id(), &meta).await?;
+    }
+    Ok(())
+}
+
+/// Persist the remote facts of a row once its local copy is in line. The
+/// content step bumps `row_version`, so the row is re-read first.
+async fn commit_remote_meta(ctx: &RunCtx<'_>, id: MediaFileId, meta: &RemoteMeta) -> Result<()> {
+    let fresh = media_files::get(ctx.db(), id)
+        .await?
+        .ok_or_else(|| SyncError::Inconsistent("row vanished".into()))?;
+    if media_files::update_remote_meta(ctx.db(), id, fresh.row_version(), meta)
+        .await?
+        .is_some()
+    {
+        ctx.stat(|s| s.updated += 1);
     }
     Ok(())
 }
