@@ -1876,6 +1876,108 @@ async fn blocked_adoption_keeps_the_held_copy_playable_and_retries_the_move() {
 
 #[tokio::test]
 #[ignore]
+async fn blocked_move_refreshes_the_held_copy_before_recording_new_facts() {
+    let Some((_, _, t, driver, fetcher, engine, dir)) = setup().await else {
+        return;
+    };
+    let movies_dir = dir.path().join("Movies");
+    let v1: Vec<u8> = b"<plot>v1</plot>".to_vec();
+    let v2: Vec<u8> = b"<plot>v2 -- replaced remotely</plot>".to_vec();
+    let v3: Vec<u8> = b"<plot>v3 -- replaced again</plot>".to_vec();
+    let nfo = |pc: &'static str, bytes: &[u8]| {
+        file(
+            "901",
+            "N.nfo",
+            bytes.len() as u64,
+            pc,
+            Some(&sha1_hex(bytes)),
+        )
+    };
+    driver.root(tree_movies());
+    driver.set(
+        "1",
+        movies(vec![file(
+            "901",
+            "M.nfo",
+            v1.len() as u64,
+            "pcm",
+            Some(&sha1_hex(&v1)),
+        )]),
+    );
+    fetcher.put("pcm", v1.clone());
+    run(&engine, &t).await;
+    assert_eq!(read(&movies_dir.join("M.nfo")), v1);
+
+    // Renamed to N.nfo with new bytes, but a foreign file sits at N.nfo: the
+    // move is blocked, the held copy is refreshed in place first, and only
+    // then are the new facts recorded.
+    fs::write(movies_dir.join("N.nfo"), b"foreign").unwrap();
+    driver.set("1", movies(vec![nfo("pcn", &v2)]));
+    fetcher.objects.lock().unwrap().clear();
+    fetcher.put("pcn", v2.clone());
+    let report = run(&engine, &t).await;
+    assert_eq!(
+        (
+            report.stats.conflicts_move,
+            report.stats.rewritten,
+            report.stats.updated
+        ),
+        (1, 1, 1),
+        "{report:?}"
+    );
+    let row = row_by_file_id(&engine.pool, t.id(), "901").await.unwrap();
+    assert_eq!(
+        (row.status(), row.local_rel_path()),
+        (FileStatus::ConflictMove, Some("Movies/M.nfo"))
+    );
+    assert_eq!(
+        row.sha1().map(|s| s.as_str().to_owned()),
+        Some(sha1_hex(&v2)),
+        "facts follow the refreshed copy"
+    );
+    assert_eq!(read(&movies_dir.join("M.nfo")), v2);
+    assert_eq!(
+        read(&movies_dir.join("N.nfo")),
+        b"foreign",
+        "occupant untouched"
+    );
+
+    // Changed again while the CDN has nothing: the download is deferred and
+    // the facts stay at v2 so the change is retried next run.
+    driver.set("1", movies(vec![nfo("pcn2", &v3)]));
+    fetcher.objects.lock().unwrap().clear();
+    let report = run(&engine, &t).await;
+    assert_eq!(
+        (report.stats.download_failures, report.stats.updated),
+        (1, 0),
+        "{report:?}"
+    );
+    let row = row_by_file_id(&engine.pool, t.id(), "901").await.unwrap();
+    assert_eq!(
+        row.sha1().map(|s| s.as_str().to_owned()),
+        Some(sha1_hex(&v2))
+    );
+    assert_eq!(read(&movies_dir.join("M.nfo")), v2);
+
+    // CDN recovers: the content lands, the facts follow.
+    fetcher.put("pcn2", v3.clone());
+    let report = run(&engine, &t).await;
+    assert_eq!(
+        (report.stats.rewritten, report.stats.updated),
+        (1, 1),
+        "{report:?}"
+    );
+    let row = row_by_file_id(&engine.pool, t.id(), "901").await.unwrap();
+    assert_eq!(
+        row.sha1().map(|s| s.as_str().to_owned()),
+        Some(sha1_hex(&v3))
+    );
+    assert_eq!(read(&movies_dir.join("M.nfo")), v3);
+    assert_eq!(read(&movies_dir.join("N.nfo")), b"foreign");
+}
+
+#[tokio::test]
+#[ignore]
 async fn kicked_tokens_are_refreshed_per_request_and_reauth_marks_the_account() {
     let Some((key, a, t, driver, fetcher, engine, dir)) = setup().await else {
         return;

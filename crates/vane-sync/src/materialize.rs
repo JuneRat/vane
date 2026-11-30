@@ -360,6 +360,16 @@ async fn sync_item(
     // persisted only after the local copy reflects them (step 5), so a failed
     // download keeps the change signal for the next run.
     let sha1 = item_sha1(item)?;
+    // Whether the remote bytes behind this row changed: the `.strm` follows
+    // the pick code, metadata follows `(size, sha1, mtime)`.
+    let content_changed = match category {
+        FileCategory::Video => row.play_key() != play_key.as_ref(),
+        _ => {
+            row.size_bytes() != item_size(item)
+                || row.sha1() != sha1.as_ref()
+                || row.remote_mtime() != item.remote_mtime
+        }
+    };
     let facts_changed = adopted
         || row.play_key() != play_key.as_ref()
         || row.remote_rel_path() != item.remote_rel_path
@@ -400,10 +410,17 @@ async fn sync_item(
             taken.entry(dir).or_default().insert(name.to_owned());
             if exists_regular(ctx, &cur)? {
                 // Blocked: the file stays at its old path; nothing is created
-                // at the target. The remote facts are true regardless of the
-                // move, so they are recorded; an adopted object also gets its
-                // content refreshed at the held path so it stays playable.
-                if facts_changed {
+                // at the target. Its content is brought in line in place first
+                // (an adopted object carries a new pick code), and only then
+                // are the remote facts recorded — a deferred or failed
+                // download leaves them uncommitted so the change signal
+                // survives until the content really landed.
+                let content_in_line = if adopted || content_changed {
+                    refresh_held_content(ctx, &row, item, category).await?
+                } else {
+                    true
+                };
+                if facts_changed && content_in_line {
                     commit_remote_meta(
                         ctx,
                         row.id(),
@@ -411,9 +428,6 @@ async fn sync_item(
                         &meta,
                     )
                     .await?;
-                }
-                if adopted {
-                    refresh_held_content(ctx, &row, item, category).await?;
                 }
                 return Ok(());
             }
@@ -455,9 +469,6 @@ async fn sync_item(
             let on_disk = owned
                 && row.local_rel_path() == Some(desired.as_str())
                 && exists_regular(ctx, &desired)?;
-            let content_changed = row.size_bytes() != item_size(item)
-                || row.sha1() != sha1.as_ref()
-                || row.remote_mtime() != item.remote_mtime;
             if !on_disk || content_changed {
                 if ctx.downloads_halted() {
                     return Ok(());
@@ -514,32 +525,35 @@ async fn commit_remote_meta(
     Ok(())
 }
 
-/// Bring the copy at a blocked row's held path in line with the item (an
-/// adopted object usually carries a new pick code); never moves it.
+/// Bring the copy at a blocked row's held path in line with the item; never
+/// moves it. `false` when the content could not be refreshed this run
+/// (downloads halted or failed) and must be retried later.
 async fn refresh_held_content(
     ctx: &RunCtx<'_>,
     row: &DomainFile,
     item: &SyncRunItemRow,
     category: FileCategory,
-) -> Result<()> {
+) -> Result<bool> {
     match category {
         FileCategory::Video => {
             let content = strm_content(ctx, item)?;
             let fp = Fingerprint::Strm(content.clone());
-            ensure_owned_content(ctx, row, content.as_bytes(), &fp).await
+            ensure_owned_content(ctx, row, content.as_bytes(), &fp).await?;
+            Ok(true)
         }
         _ => {
             if ctx.downloads_halted() {
-                return Ok(());
+                return Ok(false);
             }
             let Some(bytes) = download_meta(ctx, item, category).await? else {
-                return Ok(());
+                return Ok(false);
             };
             let fp = Fingerprint::Meta {
                 size: item_size(item),
                 sha1: item_sha1(item)?,
             };
-            ensure_owned_content(ctx, row, &bytes, &fp).await
+            ensure_owned_content(ctx, row, &bytes, &fp).await?;
+            Ok(true)
         }
     }
 }
