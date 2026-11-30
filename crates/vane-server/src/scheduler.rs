@@ -8,7 +8,7 @@
 //! twice while a run is in flight (the advisory lock remains the real guard).
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -42,9 +42,58 @@ impl Default for SchedulerConfig {
 
 #[derive(Default)]
 struct CronEntry {
+    /// The expression this entry was parsed from (hot reload on change).
+    expr: String,
     /// `None` when the expression failed to parse (logged once, never fires).
     schedule: Option<Schedule>,
     next_due: Option<DateTime<Utc>>,
+}
+
+impl CronEntry {
+    /// Parse `expr` for `task`; an invalid expression is logged once and
+    /// leaves an entry that never fires.
+    fn parse(task: TaskId, expr: &str) -> Self {
+        let schedule = normalize_cron(expr)
+            .and_then(|n| parse_cron(&n))
+            .map_err(|err| {
+                tracing::error!(task = %task, expr, error = %err, "invalid cron_expr; task will never be scheduled");
+                err
+            })
+            .ok();
+        Self {
+            expr: expr.to_owned(),
+            schedule,
+            next_due: None,
+        }
+    }
+}
+
+/// Normalise a cron expression for the `cron` crate, which wants 6 or 7
+/// fields (seconds first): the familiar 5-field form is prefixed with `0 `,
+/// anything else is validated as is. The stored form is always the normalised
+/// one so the scheduler and the Admin API agree on what a task means.
+pub(crate) fn normalize_cron(raw: &str) -> std::result::Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let fields: Vec<&str> = trimmed.split_whitespace().collect();
+    let normalized = match fields.len() {
+        5 => format!("0 {trimmed}"),
+        6 | 7 => trimmed.to_owned(),
+        n => {
+            return Err(format!(
+                "cron_expr must have 5, 6 or 7 fields (got {n}): {trimmed:?}"
+            ));
+        }
+    };
+    parse_cron(&normalized)?;
+    Ok(normalized)
+}
+
+fn parse_cron(expr: &str) -> std::result::Result<Schedule, String> {
+    expr.parse::<Schedule>()
+        .map_err(|e| format!("invalid cron_expr {expr:?}: {e}"))
 }
 
 /// The periodic scheduler.
@@ -54,6 +103,20 @@ pub struct Scheduler {
     cron: Mutex<HashMap<TaskId, CronEntry>>,
     warned: Mutex<HashMap<AccountId, NaiveDate>>,
     running: Arc<Mutex<HashSet<TaskId>>>,
+}
+
+/// Removes the task from the scheduler's in-memory `running` set however the
+/// spawned run ends (completion, abort or panic), so a panicking run can
+/// never leave the task marked as in flight until restart.
+struct RunningGuard(Arc<Mutex<HashSet<TaskId>>>, TaskId);
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.1);
+    }
 }
 
 impl Scheduler {
@@ -153,6 +216,20 @@ impl Scheduler {
             if !task.enabled() || self.is_running_inner(task.id()) {
                 continue;
             }
+            // A REAUTH_REQUIRED / DISABLED account cannot run anything: skip
+            // it quietly instead of dispatching a run that fails every tick.
+            let account = accounts::get(&self.app.pool, task.account_id())
+                .await?
+                .ok_or_else(|| {
+                    crate::ServerError::Inconsistent(format!(
+                        "account {} missing",
+                        task.account_id()
+                    ))
+                })?;
+            if account.status != vane_core::enums::AccountStatus::Active.as_str() {
+                tracing::debug!(task = %task.id(), status = %account.status, "account not ACTIVE; task not dispatched");
+                continue;
+            }
             let cooling = accounts::quota_state(&self.app.pool, task.account_id())
                 .await?
                 .and_then(|q| q.sync_cooldown_until)
@@ -191,22 +268,22 @@ impl Scheduler {
             .contains(&task)
     }
 
-    /// Whether the task's cron expression is due now (and record the next slot).
+    /// Whether the task's cron expression is due now (and record the next
+    /// slot). The entry is rebuilt whenever the stored expression changes —
+    /// an Admin API `PATCH` takes effect on the next tick without a restart —
+    /// and, as on first sight, a new expression only fires at its next slot.
     fn cron_due(&self, task: TaskId, expr: &str) -> bool {
         let mut cron = self.cron.lock().unwrap_or_else(|e| e.into_inner());
-        let entry = cron.entry(task).or_insert_with(|| {
-            let schedule = match expr.parse::<Schedule>() {
-                Ok(s) => Some(s),
-                Err(e) => {
-                    tracing::error!(task = %task, expr, error = %e, "invalid cron_expr; task will never be scheduled");
-                    None
-                }
-            };
-            CronEntry {
-                schedule,
-                next_due: None,
+        let entry = match cron.entry(task) {
+            Entry::Occupied(e) if e.get().expr == expr => e.into_mut(),
+            // Changed expression: re-parse and start waiting for the next slot.
+            Entry::Occupied(mut e) => {
+                *e.get_mut() = CronEntry::parse(task, expr);
+                e.into_mut()
             }
-        });
+            // Fresh task.
+            Entry::Vacant(e) => e.insert(CronEntry::parse(task, expr)),
+        };
         let Some(schedule) = &entry.schedule else {
             return false;
         };
@@ -232,11 +309,35 @@ impl Scheduler {
         let engine: Arc<SyncEngine> = Arc::clone(&self.app.engine);
         let running = Arc::clone(&self.running);
         self.app.runs.spawn(async move {
+            let _guard = RunningGuard(running, task);
             match engine.run_task(task, opts).await {
                 Ok(outcome) => tracing::info!(task = %task, reason = why, status = ?outcome.report().status, "scheduled sync run finished"),
                 Err(e) => tracing::warn!(task = %task, reason = why, error = %e, "scheduled sync run failed"),
             }
-            running.lock().unwrap_or_else(|e| e.into_inner()).remove(&task);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn five_field_cron_is_normalised_and_invalid_expressions_are_refused() {
+        assert_eq!(normalize_cron("*/30 * * * *").unwrap(), "0 */30 * * * *");
+        assert_eq!(normalize_cron("  0 5 * * * *  ").unwrap(), "0 5 * * * *");
+        assert_eq!(
+            normalize_cron("0 0 3 1 * * 2027").unwrap(),
+            "0 0 3 1 * * 2027"
+        );
+        assert_eq!(normalize_cron("   ").unwrap(), "", "blank clears");
+        let err = normalize_cron("every tuesday").unwrap_err();
+        assert!(err.contains("5, 6 or 7 fields"), "{err}");
+        let err = normalize_cron("* * * *").unwrap_err();
+        assert!(err.contains("5, 6 or 7 fields"), "{err}");
+        let err = normalize_cron("99 * * * * *").unwrap_err();
+        assert!(err.contains("invalid cron_expr"), "{err}");
+        let err = normalize_cron("0 0 3 * * 8").unwrap_err();
+        assert!(err.contains("invalid cron_expr"), "{err}");
     }
 }

@@ -75,7 +75,7 @@
 | `soft_delete_scans` | `INTEGER` | `NOT NULL DEFAULT 2`，软删除宽限扫描次数（≥ 1） |
 | `max_component_bytes` | `INTEGER` | `NOT NULL DEFAULT 240`，单段文件名最大 UTF-8 字节数 |
 | `fsync_files` | `BOOLEAN` | `NOT NULL DEFAULT FALSE`，是否对落盘文件逐个 `sync_all()` |
-| `cron_expr` | `VARCHAR(64)` | 可空，定时扫描 Cron |
+| `cron_expr` | `VARCHAR(64)` | 可空；`cron` crate 6/7 段表达式（首位为秒），Admin API 对标准 5 段自动前补 `0 ` 后存储，非法值拒绝写入 |
 | `enabled` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` |
 
 - **约束与不可变性**：

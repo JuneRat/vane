@@ -989,6 +989,127 @@ async fn scheduler_resumes_paused_runs_and_flags_expired_refresh_tokens() {
         row.status,
         vane_core::enums::AccountStatus::ReauthRequired.as_str()
     );
+
+    // A REAUTH_REQUIRED account is never dispatched — not even a paused run
+    // that would otherwise be resumed on every tick.
+    let (status, _) = admin_call(
+        Arc::clone(app),
+        "PATCH",
+        &format!("/api/v1/sync-tasks/{}", t.as_uuid()),
+        Some(TOKEN),
+        Some(serde_json::json!({ "enabled": true })),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let run = sync_runs::start(&pool, t, SyncRunMode::Full, 0, 0)
+        .await
+        .unwrap();
+    sync_runs::set_status(&pool, run.id, SyncRunStatus::PausedCooldown, None)
+        .await
+        .unwrap();
+    scheduler.tick().await;
+    assert!(
+        !scheduler.is_running(t),
+        "inactive account: paused run stays put"
+    );
+    let row = sync_runs::get(&pool, run.id).await.unwrap().unwrap();
+    assert_eq!(row.status, "PAUSED_COOLDOWN");
+}
+
+#[tokio::test]
+#[ignore]
+async fn cron_expressions_are_validated_normalised_and_hot_reloaded() {
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let app = &fx.app;
+    let account = create_account(app, &format!("acct-{}", fx.tag)).await;
+    set_listing(&fx.storage, vec![]);
+    let (t, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
+    let patch = |body: serde_json::Value| {
+        let app = Arc::clone(app);
+        async move {
+            admin_call(
+                app,
+                "PATCH",
+                &format!("/api/v1/sync-tasks/{id}"),
+                Some(TOKEN),
+                Some(body),
+            )
+            .await
+        }
+    };
+    // The familiar 5-field form is accepted and stored with its seconds field.
+    let (status, task) = patch(serde_json::json!({ "cron_expr": "*/30 * * * *" })).await;
+    assert_eq!(status, 200, "{task}");
+    assert_eq!(task["cron_expr"], "0 */30 * * * *");
+    // Garbage is refused before anything is written.
+    let (status, err) = patch(serde_json::json!({ "cron_expr": "every tuesday" })).await;
+    assert_eq!(status, 400, "{err}");
+    assert_eq!(err["error"]["code"], "bad_request");
+    let (status, task) = patch(serde_json::json!({ "cron_expr": "* * * *" })).await;
+    assert_eq!(status, 400, "4 fields: {task}");
+    let (_, task) = admin_call(
+        Arc::clone(app),
+        "GET",
+        &format!("/api/v1/sync-tasks/{id}"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(
+        task["cron_expr"], "0 */30 * * * *",
+        "unchanged by refused patches"
+    );
+
+    // Hot reload: a daily 3 AM slot never fires; patched to every second, the
+    // scheduler picks the new expression up on its next tick.
+    let scheduler = Scheduler::new(Arc::clone(app), SchedulerConfig::default());
+    assert_eq!(
+        patch(serde_json::json!({ "cron_expr": "0 0 3 * * *" }))
+            .await
+            .0,
+        200
+    );
+    scheduler.tick().await;
+    assert!(!scheduler.is_running(t), "3 AM is not due");
+    assert_eq!(
+        patch(serde_json::json!({ "cron_expr": "* * * * * *" }))
+            .await
+            .0,
+        200
+    );
+    scheduler.tick().await; // registers the new expression, waits for its slot
+    assert!(!scheduler.is_running(t));
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    scheduler.tick().await;
+    assert!(
+        until(
+            || async {
+                scheduler.is_running(t)
+                    || sync_runs::list_for_task(&pool, t, 5).await.unwrap().len() == 1
+            },
+            Duration::from_secs(5)
+        )
+        .await,
+        "patched expression took effect without a restart"
+    );
+    wait_runs(&pool, t, 1).await;
+    assert!(
+        until(
+            || async { scheduler.running() == 0 },
+            Duration::from_secs(5)
+        )
+        .await,
+        "registry still reports the task as running"
+    );
+
+    // `null` clears the expression: the task is never dispatched on a slot again.
+    let (status, task) = patch(serde_json::json!({ "cron_expr": null })).await;
+    assert_eq!(status, 200, "{task}");
+    assert!(task["cron_expr"].is_null(), "{task}");
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    scheduler.tick().await;
+    assert!(!scheduler.is_running(t), "no cron, no dispatch");
 }
 
 #[tokio::test]

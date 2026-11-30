@@ -771,6 +771,9 @@ struct SyncTaskFields {
     soft_delete_scans: Option<u32>,
     max_component_bytes: Option<u32>,
     fsync_files: Option<bool>,
+    /// Absent = keep, `null` = clear, a string = validate and store
+    /// normalised (5-field expressions get the seconds field prefixed).
+    #[serde(default, deserialize_with = "double_option")]
     cron_expr: Option<Option<String>>,
     enabled: Option<bool>,
 }
@@ -840,7 +843,11 @@ fn apply_fields(task: SyncTask, fields: &SyncTaskFields) -> ApiResult<SyncTask> 
         },
         fsync_files: fields.fsync_files.unwrap_or(task.fsync_files()),
         cron_expr: match &fields.cron_expr {
-            Some(c) => c.clone(),
+            Some(c) => c
+                .as_deref()
+                .map(|raw| crate::scheduler::normalize_cron(raw).map_err(ApiError::bad_request))
+                .transpose()?
+                .filter(|c| !c.is_empty()),
             None => task.cron_expr().map(str::to_owned),
         },
         enabled: fields.enabled.unwrap_or(task.enabled()),
@@ -1378,5 +1385,23 @@ mod tests {
             selection(Some(vec![id])).unwrap(),
             ApprovalSelection::Only(vec![vane_core::ids::PendingDeleteId::from_uuid(id)])
         );
+    }
+
+    #[test]
+    fn task_fields_distinguish_absent_null_and_value_for_cron() {
+        #[derive(Deserialize, Default)]
+        struct Only {
+            #[serde(flatten)]
+            fields: SyncTaskFields,
+        }
+        let absent: Only = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            absent.fields.cron_expr, None,
+            "absent keeps the current value"
+        );
+        let cleared: Only = serde_json::from_str(r#"{"cron_expr": null}"#).unwrap();
+        assert_eq!(cleared.fields.cron_expr, Some(None), "null clears");
+        let set: Only = serde_json::from_str(r#"{"cron_expr": "0 5 * * * *"}"#).unwrap();
+        assert_eq!(set.fields.cron_expr, Some(Some("0 5 * * * *".to_owned())));
     }
 }
