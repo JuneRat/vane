@@ -336,7 +336,7 @@ impl TokenOrchestrator {
     ) -> OrchestratorResult<(Credentials, u64)> {
         let lock = self.account_lock(account_id);
         let _serialised = lock.lock().await;
-        let _advisory = match &self.pool {
+        let advisory = match &self.pool {
             Some(pool) => Some(
                 PgAdvisoryLockGuard::acquire(
                     pool,
@@ -348,6 +348,24 @@ impl TokenOrchestrator {
             ),
             None => None,
         };
+        let out = self.refresh_under_lock(account_id, expected_version).await;
+        // database.md §5.2 #3: release the lock explicitly so the session
+        // goes back to the pool. Dropping the guard would detach and destroy
+        // a connection on every refresh.
+        if let Some(guard) = advisory
+            && let Err(e) = guard.unlock().await
+        {
+            tracing::error!(error = %e, "advisory unlock failed after token refresh; session detached");
+        }
+        out
+    }
+
+    /// The refresh itself; the caller holds both locks.
+    async fn refresh_under_lock(
+        &self,
+        account_id: AccountId,
+        expected_version: u64,
+    ) -> OrchestratorResult<(Credentials, u64)> {
         if let Some(c) = self.try_persist_pending(account_id).await? {
             let v = self.store.load(account_id).await?.token_version;
             return Ok((c, v));
