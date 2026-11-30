@@ -24,13 +24,20 @@ vane-drivers = { path = "../vane-drivers" }
 vane-proxy = { path = "../vane-proxy" }
 vane-sync = { path = "../vane-sync" }
 async-trait = "0.1"
+axum = "0.8"
 thiserror = "2"
-tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "signal"] }
 moka = { version = "0.12", features = ["future"] }
 blake3 = "1"
 tracing = "0.1"
-time = { version = "0.3", features = ["std", "formatting", "parsing"] }
-uuid = { version = "1", features = ["v7"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "std"] }
+time = { version = "0.3", features = ["std", "formatting", "parsing", "serde", "serde-well-known"] }
+uuid = { version = "1", features = ["v7", "serde"] }
+serde = { version = "1", features = ["derive"] }
+arc-swap = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+cron = "0.17"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
 sqlx = { version = "0.8", default-features = false, features = [
     "runtime-tokio",
     "tls-rustls-ring",
@@ -43,6 +50,12 @@ serde_json = "1"
 
 [dev-dependencies]
 vane-server = { path = ".", features = ["test-hooks"] }
+tempfile = "3"
+http = "1"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+wiremock = "0.6"
+tracing-subscriber = { version = "0.3", features = ["fmt", "std"] }
 tokio = { version = "1", features = [
     "rt-multi-thread",
     "macros",

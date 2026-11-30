@@ -1,0 +1,1374 @@
+//! `:19799` Admin API (architecture.md §7.3). Bearer-authenticated on every
+//! route except `GET /healthz`; the token is read from the **live** static
+//! configuration, so a `SIGHUP` rotation takes effect immediately.
+//!
+//! Invariants enforced here, not just documented:
+//! - accounts are only created by the 115 device flow after a successful token
+//!   exchange (`POST /api/v1/accounts` answers 405);
+//! - `PATCH`/`DELETE /api/v1/sync-tasks/{id}` hold the task-level advisory
+//!   lock; ownership fields are frozen once the task has records (409);
+//! - task roots are disjoint locally and per account remotely (409);
+//! - every entity write swaps the proxy routing table lock-free.
+
+use std::sync::Arc;
+
+use axum::{
+    Json, Router,
+    extract::{Path, Query, Request, State},
+    http::{StatusCode, header},
+    middleware::Next,
+    response::{IntoResponse, Response},
+    routing::{get, patch, post},
+};
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+use uuid::Uuid;
+use vane_core::{
+    CoreError,
+    entity::{
+        BudgetThresholds, DeleteBudget, MediaServer, MediaServerParams, PathPrefixMapping,
+        RateLimits, SyncTask, SyncTaskParams, UpstreamUrl,
+    },
+    enums::{AccountStatus, DriverKind, IpScope, ServerKind},
+    ids::{AccountId, FileId, MediaServerId, TaskId},
+    path::LocalRoot,
+    secret::SecretString,
+};
+use vane_db::{
+    DbError, LockDomain, PgAdvisoryLockGuard,
+    repos::{accounts, media_servers, pending_deletes, sync_runs, sync_tasks},
+    rows::{AccountRow, MediaServerRow, PendingDeleteRow, SyncRunRow, TaskMediaServerRow},
+};
+use vane_sync::{ApprovalOptions, ApprovalSelection, RunOptions, SyncError};
+
+use crate::{
+    App, ServerError,
+    app::{normalize_root, recent_runs, remote_overlaps},
+    auth_sessions::{SessionView, StartError},
+};
+
+/// Shared handler state.
+pub struct AdminState {
+    /// The running application.
+    pub app: Arc<App>,
+}
+
+/// Error envelope: `{"error": {"code": "...", "message": "..."}}`.
+pub struct ApiError {
+    status: StatusCode,
+    code: &'static str,
+    message: String,
+}
+
+impl ApiError {
+    fn new(status: StatusCode, code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
+        }
+    }
+    fn bad_request(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "bad_request", message)
+    }
+    fn not_found(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::NOT_FOUND, "not_found", message)
+    }
+    fn conflict(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, "conflict", message)
+    }
+    fn unauthorized() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "missing or invalid bearer token",
+        )
+    }
+    fn internal(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", message)
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (
+            self.status,
+            Json(serde_json::json!({ "error": { "code": self.code, "message": self.message } })),
+        )
+            .into_response()
+    }
+}
+
+impl From<ServerError> for ApiError {
+    fn from(e: ServerError) -> Self {
+        match e {
+            ServerError::Db(d) => d.into(),
+            ServerError::Credentials(_) | ServerError::Driver(_) | ServerError::Inconsistent(_) => {
+                ApiError::internal(e.to_string())
+            }
+        }
+    }
+}
+
+impl From<DbError> for ApiError {
+    fn from(e: DbError) -> Self {
+        match &e {
+            DbError::UniqueViolation(constraint) => {
+                ApiError::conflict(format!("duplicate value (violates {constraint})"))
+            }
+            _ => ApiError::internal(e.to_string()),
+        }
+    }
+}
+
+impl From<SyncError> for ApiError {
+    fn from(e: SyncError) -> Self {
+        match e {
+            SyncError::TaskNotFound(_) | SyncError::TaskDisabled(_) => {
+                ApiError::not_found(e.to_string())
+            }
+            SyncError::TaskBusy(_) => ApiError::conflict(e.to_string()),
+            SyncError::RecheckAborted(m) => ApiError::conflict(m),
+            other => ApiError::internal(other.to_string()),
+        }
+    }
+}
+
+impl From<CoreError> for ApiError {
+    fn from(e: CoreError) -> Self {
+        ApiError::bad_request(e.to_string())
+    }
+}
+
+impl From<StartError> for ApiError {
+    fn from(e: StartError) -> Self {
+        match e {
+            StartError::AccountNotFound(_) => ApiError::not_found(e.to_string()),
+            StartError::Db(_) => ApiError::internal(e.to_string()),
+            StartError::Driver(_) => {
+                ApiError::new(StatusCode::BAD_GATEWAY, "upstream", e.to_string())
+            }
+        }
+    }
+}
+
+type ApiResult<T> = Result<T, ApiError>;
+
+/// Build the Admin API router.
+pub fn router(app: Arc<App>) -> Router {
+    let state = Arc::new(AdminState { app });
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route("/api/v1/accounts", get(accounts_list).post(accounts_create))
+        .route("/api/v1/accounts/115/device-code", post(device_code))
+        .route("/api/v1/accounts/115/poll", post(device_poll))
+        .route(
+            "/api/v1/accounts/{id}",
+            patch(account_patch).delete(account_delete),
+        )
+        .route(
+            "/api/v1/media-servers",
+            get(servers_list).post(servers_create),
+        )
+        .route(
+            "/api/v1/media-servers/{id}",
+            patch(server_patch).delete(server_delete),
+        )
+        .route("/api/v1/sync-tasks", get(tasks_list).post(tasks_create))
+        .route(
+            "/api/v1/sync-tasks/{id}",
+            get(task_get).patch(task_patch).delete(task_delete),
+        )
+        .route(
+            "/api/v1/sync-tasks/{id}/servers",
+            get(task_bindings).put(task_bindings_put),
+        )
+        .route("/api/v1/sync-tasks/{id}/run", post(task_run))
+        .route("/api/v1/task-media-servers", get(bindings_all))
+        .route("/api/v1/sync-runs", get(runs_list))
+        .route("/api/v1/pending-deletes", get(pending_list))
+        .route("/api/v1/pending-deletes/approve", post(pending_approve))
+        .route("/api/v1/pending-deletes/reject", post(pending_reject))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            require_bearer,
+        ))
+        .with_state(state)
+}
+
+/// Parse a `str_enum!` wire value into a 400 on failure.
+fn parse_enum<T: std::str::FromStr>(s: &str) -> ApiResult<T>
+where
+    T::Err: std::fmt::Display,
+{
+    s.parse()
+        .map_err(|e: T::Err| ApiError::bad_request(e.to_string()))
+}
+
+/// Constant-time comparison for the bearer token.
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Bearer authentication for everything but `/healthz`.
+async fn require_bearer(
+    State(state): State<Arc<AdminState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if req.uri().path() == "/healthz" {
+        return next.run(req).await;
+    }
+    let expected = state.app.cfg().admin_token.expose().to_owned();
+    let presented = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim);
+    if presented.is_some_and(|t| !t.is_empty() && ct_eq(t.as_bytes(), expected.as_bytes())) {
+        next.run(req).await
+    } else {
+        ApiError::unauthorized().into_response()
+    }
+}
+
+// ---------------------------------------------------------------- healthz
+
+async fn healthz(State(state): State<Arc<AdminState>>) -> Response {
+    let db = sqlx::query("SELECT 1").execute(&state.app.pool).await;
+    let healthy = db.is_ok();
+    let body = serde_json::json!({
+        "status": if healthy { "ok" } else { "degraded" },
+        "database": if healthy { "up" } else { "down" },
+        "version": env!("CARGO_PKG_VERSION"),
+        "uptime_secs": (OffsetDateTime::now_utc() - state.app.started_at).whole_seconds(),
+    });
+    (
+        if healthy {
+            StatusCode::OK
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        },
+        Json(body),
+    )
+        .into_response()
+}
+
+// ---------------------------------------------------------------- accounts
+
+#[derive(Serialize)]
+struct LimitsOut {
+    list_qps: f32,
+    downurl_qps: f32,
+}
+
+#[derive(Serialize)]
+struct AccountOut {
+    id: Uuid,
+    name: String,
+    driver_kind: String,
+    status: String,
+    ip_scope: String,
+    limits: LimitsOut,
+    #[serde(with = "time::serde::rfc3339")]
+    refresh_token_expires_at: OffsetDateTime,
+    token_version: i64,
+}
+
+fn limits_of(row: &AccountRow) -> LimitsOut {
+    let l = serde_json::from_value::<vane_db::json::QuotaConfigJson>(row.quota_config.clone())
+        .ok()
+        .and_then(|q| q.to_limits().ok())
+        .unwrap_or_default();
+    LimitsOut {
+        list_qps: l.list_qps(),
+        downurl_qps: l.downurl_qps(),
+    }
+}
+
+async fn accounts_list(State(state): State<Arc<AdminState>>) -> ApiResult<Json<Vec<AccountOut>>> {
+    let rows = accounts::list(&state.app.pool).await?;
+    Ok(Json(
+        rows.iter()
+            .map(|r| AccountOut {
+                id: r.id,
+                name: r.name.clone(),
+                driver_kind: r.driver_kind.clone(),
+                status: r.status.clone(),
+                ip_scope: r.ip_scope.clone(),
+                limits: limits_of(r),
+                refresh_token_expires_at: r.refresh_token_expires_at,
+                token_version: r.token_version,
+            })
+            .collect(),
+    ))
+}
+
+async fn accounts_create() -> ApiResult<Json<serde_json::Value>> {
+    Err(ApiError::new(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "method_not_allowed",
+        "accounts are created only by POST /api/v1/accounts/115/device-code + poll after a successful authorization",
+    ))
+}
+
+#[derive(Deserialize)]
+struct AccountPatch {
+    name: Option<String>,
+    status: Option<String>,
+    ip_scope: Option<String>,
+    list_qps: Option<f32>,
+    downurl_qps: Option<f32>,
+}
+
+async fn account_patch(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<AccountPatch>,
+) -> ApiResult<Json<AccountOut>> {
+    let account_id = AccountId::from_uuid(id);
+    let row = accounts::get(&state.app.pool, account_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("account"))?;
+    if let Some(name) = &body.name {
+        accounts::set_name(&state.app.pool, account_id, name).await?;
+    }
+    if let Some(status) = &body.status {
+        let status = parse_enum::<AccountStatus>(status)?;
+        accounts::set_status(&state.app.pool, account_id, status).await?;
+    }
+    if let Some(scope) = &body.ip_scope {
+        let scope = parse_enum::<IpScope>(scope)?;
+        accounts::set_ip_scope(&state.app.pool, account_id, scope).await?;
+    }
+    if body.list_qps.is_some() || body.downurl_qps.is_some() {
+        let current = limits_of(&row);
+        let limits = RateLimits::new(
+            body.list_qps.unwrap_or(current.list_qps),
+            body.downurl_qps.unwrap_or(current.downurl_qps),
+        )
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+        accounts::set_limits(&state.app.pool, account_id, limits).await?;
+    }
+    let row = accounts::get(&state.app.pool, account_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("account"))?;
+    Ok(Json(account_out(&row)))
+}
+
+fn account_out(r: &AccountRow) -> AccountOut {
+    AccountOut {
+        id: r.id,
+        name: r.name.clone(),
+        driver_kind: r.driver_kind.clone(),
+        status: r.status.clone(),
+        ip_scope: r.ip_scope.clone(),
+        limits: limits_of(r),
+        refresh_token_expires_at: r.refresh_token_expires_at,
+        token_version: r.token_version,
+    }
+}
+
+async fn account_delete(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    let account_id = AccountId::from_uuid(id);
+    if accounts::get(&state.app.pool, account_id).await?.is_none() {
+        return Err(ApiError::not_found("account"));
+    }
+    let tasks = sync_tasks::list_for_account(&state.app.pool, account_id).await?;
+    if !tasks.is_empty() {
+        return Err(ApiError::conflict(format!(
+            "account still owns {} task(s); delete them first",
+            tasks.len()
+        )));
+    }
+    accounts::delete(&state.app.pool, account_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ------------------------------------------------------- 115 device flow
+
+#[derive(Deserialize)]
+struct DeviceCodeRequest {
+    account_name: String,
+    #[serde(default)]
+    target_account_id: Option<Uuid>,
+}
+
+#[derive(Serialize)]
+struct DeviceCodeResponse {
+    session_id: String,
+    qrcode_content: String,
+    #[serde(with = "time::serde::rfc3339")]
+    expires_at: OffsetDateTime,
+}
+
+async fn device_code(
+    State(state): State<Arc<AdminState>>,
+    Json(body): Json<DeviceCodeRequest>,
+) -> ApiResult<Json<DeviceCodeResponse>> {
+    if body.account_name.trim().is_empty() {
+        return Err(ApiError::bad_request("account_name must not be empty"));
+    }
+    let app_id = state.app.cfg().open115_app_id;
+    let view = state
+        .app
+        .sessions
+        .start(
+            Arc::clone(&state.app.open115),
+            state.app.pool.clone(),
+            Arc::clone(&state.app.key),
+            app_id,
+            body.account_name,
+            body.target_account_id.map(AccountId::from_uuid),
+        )
+        .await?;
+    Ok(Json(DeviceCodeResponse {
+        session_id: view.session_id,
+        qrcode_content: view
+            .qrcode_content
+            .ok_or_else(|| ApiError::internal("session without QR content"))?,
+        expires_at: view.expires_at,
+    }))
+}
+
+#[derive(Deserialize)]
+struct PollRequest {
+    session_id: String,
+}
+
+async fn device_poll(
+    State(state): State<Arc<AdminState>>,
+    Json(body): Json<PollRequest>,
+) -> ApiResult<Json<SessionView>> {
+    state
+        .app
+        .sessions
+        .get(&body.session_id)
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("session expired or unknown"))
+}
+
+// --------------------------------------------------------- media servers
+
+#[derive(Serialize)]
+struct PrefixMapOut {
+    container: String,
+    host: String,
+}
+
+#[derive(Deserialize)]
+struct PrefixMapIn {
+    container: String,
+    host: String,
+}
+
+#[derive(Serialize)]
+struct MediaServerOut {
+    id: Uuid,
+    name: String,
+    server_kind: String,
+    upstream_url: String,
+    route_host: Option<String>,
+    listen_port: Option<u16>,
+    path_prefix_map: Vec<PrefixMapOut>,
+    enabled: bool,
+    bound_tasks: Vec<Uuid>,
+}
+
+async fn server_out(pool: &sqlx::PgPool, row: MediaServerRow) -> ApiResult<MediaServerOut> {
+    let map: Vec<PrefixMapOut> = vane_db::json::path_prefix_map_from_value(&row.path_prefix_map)
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .iter()
+        .map(|m| PrefixMapOut {
+            container: m.container().to_owned(),
+            host: m.host().to_owned(),
+        })
+        .collect();
+    let bound = media_servers::task_ids_for_server(pool, MediaServerId::from_uuid(row.id)).await?;
+    Ok(MediaServerOut {
+        id: row.id,
+        name: row.name,
+        server_kind: row.server_kind,
+        upstream_url: row.upstream_url,
+        route_host: row.route_host,
+        listen_port: row.listen_port.and_then(|p| u16::try_from(p).ok()),
+        path_prefix_map: map,
+        enabled: row.enabled,
+        bound_tasks: bound,
+    })
+}
+
+async fn servers_list(
+    State(state): State<Arc<AdminState>>,
+) -> ApiResult<Json<Vec<MediaServerOut>>> {
+    let rows = media_servers::list(&state.app.pool).await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        out.push(server_out(&state.app.pool, r).await?);
+    }
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+struct MediaServerCreate {
+    name: String,
+    server_kind: String,
+    upstream_url: String,
+    api_key: String,
+    #[serde(default)]
+    route_host: Option<String>,
+    #[serde(default)]
+    listen_port: Option<u16>,
+    #[serde(default)]
+    path_prefix_map: Vec<PrefixMapIn>,
+    #[serde(default = "default_true")]
+    enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn parse_prefix_map(map: Vec<PrefixMapIn>) -> ApiResult<Vec<PathPrefixMapping>> {
+    map.into_iter()
+        .map(|m| {
+            PathPrefixMapping::new(&m.container, &m.host)
+                .map_err(|e| ApiError::bad_request(e.to_string()))
+        })
+        .collect()
+}
+
+async fn servers_create(
+    State(state): State<Arc<AdminState>>,
+    Json(body): Json<MediaServerCreate>,
+) -> ApiResult<(StatusCode, Json<MediaServerOut>)> {
+    let kind = parse_enum::<ServerKind>(&body.server_kind)?;
+    let server = MediaServer::register(
+        &body.name,
+        kind,
+        UpstreamUrl::new(&body.upstream_url).map_err(|e| ApiError::bad_request(e.to_string()))?,
+        SecretString::new(body.api_key),
+        body.route_host.as_deref(),
+        body.listen_port,
+        parse_prefix_map(body.path_prefix_map)?,
+    )
+    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    // `register` always enables; honour an explicit `enabled = false`.
+    let server = MediaServer::rehydrate(MediaServerParams {
+        id: server.id(),
+        name: server.name().to_owned(),
+        server_kind: server.server_kind(),
+        upstream_url: server.upstream_url().clone(),
+        api_key: server.api_key().clone(),
+        route_host: server.route_host().map(str::to_owned),
+        listen_port: server.listen_port(),
+        path_prefix_map: server.path_prefix_map().to_vec(),
+        enabled: body.enabled,
+    })
+    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let row = media_servers::insert(&state.app.pool, &server, &state.app.key).await?;
+    state.app.reload_servers().await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(server_out(&state.app.pool, row).await?),
+    ))
+}
+
+/// `Option<Option<T>>` PATCH semantics: absent = keep, `null` = clear.
+fn double_option<'de, T, D>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    let v = Option::<T>::deserialize(d)?;
+    Ok(Some(v))
+}
+
+#[derive(Deserialize)]
+struct MediaServerPatch {
+    name: Option<String>,
+    server_kind: Option<String>,
+    upstream_url: Option<String>,
+    api_key: Option<String>,
+    #[serde(default, deserialize_with = "double_option")]
+    route_host: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    listen_port: Option<Option<u16>>,
+    path_prefix_map: Option<Vec<PrefixMapIn>>,
+    enabled: Option<bool>,
+}
+
+async fn server_patch(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<MediaServerPatch>,
+) -> ApiResult<Json<MediaServerOut>> {
+    let mid = MediaServerId::from_uuid(id);
+    let row = media_servers::get(&state.app.pool, mid)
+        .await?
+        .ok_or_else(|| ApiError::not_found("media server"))?;
+    let current = row.into_domain(&state.app.key)?;
+    let kind = match &body.server_kind {
+        Some(k) => parse_enum::<ServerKind>(k)?,
+        None => current.server_kind(),
+    };
+    let updated = MediaServer::rehydrate(MediaServerParams {
+        id: mid,
+        name: body.name.unwrap_or_else(|| current.name().to_owned()),
+        server_kind: kind,
+        upstream_url: match &body.upstream_url {
+            Some(u) => UpstreamUrl::new(u).map_err(|e| ApiError::bad_request(e.to_string()))?,
+            None => current.upstream_url().clone(),
+        },
+        api_key: body
+            .api_key
+            .map(SecretString::new)
+            .unwrap_or_else(|| current.api_key().clone()),
+        route_host: match body.route_host {
+            Some(v) => v,
+            None => current.route_host().map(str::to_owned),
+        },
+        listen_port: match body.listen_port {
+            Some(v) => v,
+            None => current.listen_port(),
+        },
+        path_prefix_map: match body.path_prefix_map {
+            Some(m) => parse_prefix_map(m)?,
+            None => current.path_prefix_map().to_vec(),
+        },
+        enabled: body.enabled.unwrap_or(current.enabled()),
+    })
+    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    media_servers::update(&state.app.pool, &updated, &state.app.key).await?;
+    state.app.reload_servers().await?;
+    let row = media_servers::get(&state.app.pool, mid)
+        .await?
+        .ok_or_else(|| ApiError::not_found("media server"))?;
+    Ok(Json(server_out(&state.app.pool, row).await?))
+}
+
+async fn server_delete(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    if !media_servers::delete(&state.app.pool, MediaServerId::from_uuid(id)).await? {
+        return Err(ApiError::not_found("media server"));
+    }
+    state.app.reload_servers().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ------------------------------------------------------------- sync tasks
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+struct ThresholdsJson {
+    max_count: u32,
+    min_count: u32,
+    percent: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+struct BudgetJson {
+    #[serde(default = "default_video_thresholds")]
+    video: ThresholdsJson,
+    #[serde(default = "default_meta_thresholds")]
+    meta: ThresholdsJson,
+}
+
+fn default_video_thresholds() -> ThresholdsJson {
+    let t = BudgetThresholds::VIDEO_DEFAULT;
+    ThresholdsJson {
+        max_count: t.max_count(),
+        min_count: t.min_count(),
+        percent: t.percent(),
+    }
+}
+
+fn default_meta_thresholds() -> ThresholdsJson {
+    let t = BudgetThresholds::META_DEFAULT;
+    ThresholdsJson {
+        max_count: t.max_count(),
+        min_count: t.min_count(),
+        percent: t.percent(),
+    }
+}
+
+fn budget_from(j: BudgetJson) -> Result<DeleteBudget, CoreError> {
+    Ok(DeleteBudget {
+        video: BudgetThresholds::new(j.video.max_count, j.video.min_count, j.video.percent)?,
+        meta: BudgetThresholds::new(j.meta.max_count, j.meta.min_count, j.meta.percent)?,
+    })
+}
+
+fn budget_to(b: DeleteBudget) -> BudgetJson {
+    let f = |t: BudgetThresholds| ThresholdsJson {
+        max_count: t.max_count(),
+        min_count: t.min_count(),
+        percent: t.percent(),
+    };
+    BudgetJson {
+        video: f(b.video),
+        meta: f(b.meta),
+    }
+}
+
+#[derive(Serialize)]
+struct SyncTaskOut {
+    id: Uuid,
+    name: String,
+    account_id: Uuid,
+    remote_root_id: String,
+    remote_root_path: String,
+    local_root: String,
+    delete_budget: BudgetJson,
+    soft_delete_scans: u32,
+    max_component_bytes: usize,
+    fsync_files: bool,
+    cron_expr: Option<String>,
+    enabled: bool,
+    last_run_seq: u64,
+    has_records: bool,
+}
+
+async fn task_out(pool: &sqlx::PgPool, task: &SyncTask) -> ApiResult<SyncTaskOut> {
+    let (_, seq) = sync_tasks::to_domain(
+        sync_tasks::get_row(pool, task.id())
+            .await?
+            .ok_or_else(|| ApiError::not_found("sync task"))?,
+    )
+    .map_err(|e| ApiError::internal(e.to_string()))?;
+    let has_records = sync_tasks::has_records(pool, task.id()).await?;
+    Ok(SyncTaskOut {
+        id: task.id().as_uuid(),
+        name: task.name().to_owned(),
+        account_id: task.account_id().as_uuid(),
+        remote_root_id: task.remote_root_id().as_str().to_owned(),
+        remote_root_path: task.remote_root_path().as_str().to_owned(),
+        local_root: task.local_root().as_str().to_owned(),
+        delete_budget: budget_to(task.delete_budget()),
+        soft_delete_scans: task.soft_delete_scans(),
+        max_component_bytes: task.max_component_bytes(),
+        fsync_files: task.fsync_files(),
+        cron_expr: task.cron_expr().map(str::to_owned),
+        enabled: task.enabled(),
+        last_run_seq: seq,
+        has_records,
+    })
+}
+
+/// Shared optional fields of create/patch.
+#[derive(Deserialize, Clone, Default)]
+struct SyncTaskFields {
+    delete_budget: Option<BudgetJson>,
+    soft_delete_scans: Option<u32>,
+    max_component_bytes: Option<u32>,
+    fsync_files: Option<bool>,
+    cron_expr: Option<Option<String>>,
+    enabled: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct SyncTaskCreate {
+    name: String,
+    account_id: Uuid,
+    remote_root_id: String,
+    remote_root_path: String,
+    local_root: String,
+    #[serde(flatten)]
+    fields: SyncTaskFields,
+}
+
+#[derive(Deserialize)]
+struct SyncTaskPatch {
+    name: Option<String>,
+    account_id: Option<Uuid>,
+    remote_root_id: Option<String>,
+    remote_root_path: Option<String>,
+    local_root: Option<String>,
+    #[serde(flatten)]
+    fields: SyncTaskFields,
+}
+
+/// Reject a remote root that equals or nests another task's root of the same
+/// account (database.md §2.4: same account, no overlapping directory trees).
+async fn ensure_remote_disjoint(
+    pool: &sqlx::PgPool,
+    account: AccountId,
+    remote_root_path: &str,
+    exclude: Option<TaskId>,
+) -> ApiResult<()> {
+    for other in sync_tasks::list_for_account(pool, account).await? {
+        if Some(other.id()) == exclude {
+            continue;
+        }
+        if remote_overlaps(other.remote_root_path().as_str(), remote_root_path) {
+            return Err(ApiError::conflict(format!(
+                "remote root {remote_root_path:?} overlaps task {:?} ({:?}) of the same account",
+                other.name(),
+                other.remote_root_path().as_str()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn apply_fields(task: SyncTask, fields: &SyncTaskFields) -> ApiResult<SyncTask> {
+    SyncTask::rehydrate(SyncTaskParams {
+        id: task.id(),
+        name: task.name().to_owned(),
+        account_id: task.account_id(),
+        remote_root_id: task.remote_root_id().clone(),
+        remote_root_path: task.remote_root_path().clone(),
+        local_root: task.local_root().clone(),
+        delete_budget: match fields.delete_budget {
+            Some(b) => budget_from(b).map_err(|e| ApiError::bad_request(e.to_string()))?,
+            None => task.delete_budget(),
+        },
+        soft_delete_scans: fields.soft_delete_scans.unwrap_or(task.soft_delete_scans()),
+        path_policy: match fields.max_component_bytes {
+            Some(n) => vane_core::path::PathPolicy::new(n as usize)
+                .map_err(|e| ApiError::bad_request(e.to_string()))?,
+            None => task.path_policy(),
+        },
+        fsync_files: fields.fsync_files.unwrap_or(task.fsync_files()),
+        cron_expr: match &fields.cron_expr {
+            Some(c) => c.clone(),
+            None => task.cron_expr().map(str::to_owned),
+        },
+        enabled: fields.enabled.unwrap_or(task.enabled()),
+    })
+    .map_err(|e| ApiError::bad_request(e.to_string()))
+}
+
+async fn tasks_list(State(state): State<Arc<AdminState>>) -> ApiResult<Json<Vec<SyncTaskOut>>> {
+    let tasks = sync_tasks::list(&state.app.pool).await?;
+    let mut out = Vec::with_capacity(tasks.len());
+    for t in &tasks {
+        out.push(task_out(&state.app.pool, t).await?);
+    }
+    Ok(Json(out))
+}
+
+async fn task_get(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<SyncTaskOut>> {
+    let task = sync_tasks::get(&state.app.pool, TaskId::from_uuid(id))
+        .await?
+        .ok_or_else(|| ApiError::not_found("sync task"))?;
+    Ok(Json(task_out(&state.app.pool, &task).await?))
+}
+
+async fn tasks_create(
+    State(state): State<Arc<AdminState>>,
+    Json(body): Json<SyncTaskCreate>,
+) -> ApiResult<(StatusCode, Json<SyncTaskOut>)> {
+    let account = accounts::get(&state.app.pool, AccountId::from_uuid(body.account_id))
+        .await?
+        .ok_or_else(|| ApiError::not_found("account"))?;
+    if account.driver_kind != DriverKind::Open115.as_str() {
+        return Err(ApiError::bad_request(
+            "only the 115 driver is available in Phase 1",
+        ));
+    }
+    let remote_root_id =
+        FileId::new(&body.remote_root_id).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    ensure_remote_disjoint(
+        &state.app.pool,
+        AccountId::from_uuid(account.id),
+        &body.remote_root_path,
+        None,
+    )
+    .await?;
+    let roots: Vec<LocalRoot> = sync_tasks::local_roots(&state.app.pool)
+        .await?
+        .iter()
+        .map(|r| normalize_root(r).map_err(ApiError::from))
+        .collect::<ApiResult<_>>()?;
+    let max_bytes = body.fields.max_component_bytes.unwrap_or(240);
+    let task = SyncTask::create(
+        &body.name,
+        AccountId::from_uuid(account.id),
+        remote_root_id,
+        &body.remote_root_path,
+        &body.local_root,
+        &roots,
+        max_bytes,
+    )
+    .map_err(|e| ApiError::conflict(e.to_string()))?;
+    let task = apply_fields(task, &body.fields)?;
+    sync_tasks::insert(&state.app.pool, &task).await?;
+    state.app.reload_servers().await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(task_out(&state.app.pool, &task).await?),
+    ))
+}
+
+async fn task_patch(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<SyncTaskPatch>,
+) -> ApiResult<Json<SyncTaskOut>> {
+    let task_id = TaskId::from_uuid(id);
+    // Shared with sync runs and delete approvals (database.md §2.4).
+    let guard = PgAdvisoryLockGuard::acquire(&state.app.pool, LockDomain::SyncTask, id)
+        .await
+        .map_err(ApiError::from)?;
+    let result = task_patch_locked(&state.app, task_id, body).await;
+    if let Err(e) = guard.unlock().await {
+        tracing::error!(error = %e, "advisory unlock failed after task PATCH; session detached");
+    }
+    result.map(Json)
+}
+
+async fn task_patch_locked(
+    app: &Arc<App>,
+    task_id: TaskId,
+    body: SyncTaskPatch,
+) -> ApiResult<SyncTaskOut> {
+    let current = sync_tasks::get(&app.pool, task_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("sync task"))?;
+    let has_records = sync_tasks::has_records(&app.pool, task_id).await?;
+    let ownership_changed = body
+        .account_id
+        .is_some_and(|a| a != current.account_id().as_uuid())
+        || body
+            .remote_root_id
+            .as_deref()
+            .is_some_and(|r| r != current.remote_root_id().as_str())
+        || body
+            .remote_root_path
+            .as_deref()
+            .is_some_and(|r| r != current.remote_root_path().as_str())
+        || body
+            .local_root
+            .as_deref()
+            .is_some_and(|l| l != current.local_root().as_str());
+    if ownership_changed && has_records {
+        return Err(ApiError::conflict(
+            "task already has media_files/sync_runs/pending_deletes: account_id, remote_root_id, remote_root_path and local_root are immutable",
+        ));
+    }
+    let account = match body.account_id {
+        Some(a) => {
+            let row = accounts::get(&app.pool, AccountId::from_uuid(a))
+                .await?
+                .ok_or_else(|| ApiError::not_found("account"))?;
+            AccountId::from_uuid(row.id)
+        }
+        None => current.account_id(),
+    };
+    let remote_root_id = match &body.remote_root_id {
+        Some(r) => FileId::new(r).map_err(|e| ApiError::bad_request(e.to_string()))?,
+        None => current.remote_root_id().clone(),
+    };
+    let remote_root_path = body
+        .remote_root_path
+        .unwrap_or_else(|| current.remote_root_path().as_str().to_owned());
+    let local_root = body
+        .local_root
+        .unwrap_or_else(|| current.local_root().as_str().to_owned());
+    if ownership_changed {
+        ensure_remote_disjoint(&app.pool, account, &remote_root_path, Some(task_id)).await?;
+        let new_root: LocalRoot = normalize_root(&local_root)?;
+        let others: Vec<LocalRoot> = sync_tasks::list(&app.pool)
+            .await?
+            .iter()
+            .filter(|t| t.id() != task_id)
+            .map(|t| t.local_root().clone())
+            .collect();
+        SyncTask::ensure_root_disjoint(&new_root, &others)
+            .map_err(|e| ApiError::conflict(e.to_string()))?;
+    }
+    let updated = SyncTask::rehydrate(SyncTaskParams {
+        id: task_id,
+        name: body.name.unwrap_or_else(|| current.name().to_owned()),
+        account_id: account,
+        remote_root_id,
+        remote_root_path: vane_core::path::RemotePath::new(&remote_root_path)
+            .map_err(|e| ApiError::bad_request(e.to_string()))?,
+        local_root: normalize_root(&local_root)?,
+        delete_budget: current.delete_budget(),
+        soft_delete_scans: current.soft_delete_scans(),
+        path_policy: current.path_policy(),
+        fsync_files: current.fsync_files(),
+        cron_expr: current.cron_expr().map(str::to_owned),
+        enabled: current.enabled(),
+    })
+    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let updated = apply_fields(updated, &body.fields)?;
+    if ownership_changed {
+        sync_tasks::update_all(&app.pool, &updated).await?;
+    } else {
+        sync_tasks::update(&app.pool, &updated).await?;
+    }
+    app.reload_servers().await?;
+    task_out(&app.pool, &updated).await
+}
+
+async fn task_delete(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    let guard = PgAdvisoryLockGuard::acquire(&state.app.pool, LockDomain::SyncTask, id)
+        .await
+        .map_err(ApiError::from)?;
+    let deleted = sync_tasks::delete(&state.app.pool, TaskId::from_uuid(id)).await;
+    if let Err(e) = guard.unlock().await {
+        tracing::error!(error = %e, "advisory unlock failed after task DELETE; session detached");
+    }
+    if !deleted? {
+        return Err(ApiError::not_found("sync task"));
+    }
+    state.app.reload_servers().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Serialize, Deserialize)]
+struct BindingOut {
+    task_id: Uuid,
+    media_server_id: Uuid,
+    library_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct BindingIn {
+    media_server_id: Uuid,
+    #[serde(default)]
+    library_id: Option<String>,
+}
+
+async fn task_bindings(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Vec<BindingOut>>> {
+    let task = TaskId::from_uuid(id);
+    if sync_tasks::get(&state.app.pool, task).await?.is_none() {
+        return Err(ApiError::not_found("sync task"));
+    }
+    Ok(Json(
+        media_servers::bindings_for_task(&state.app.pool, task)
+            .await?
+            .into_iter()
+            .map(|b| BindingOut {
+                task_id: b.task_id,
+                media_server_id: b.media_server_id,
+                library_id: b.library_id,
+            })
+            .collect(),
+    ))
+}
+
+/// Replace the task's server bindings with the submitted set.
+async fn task_bindings_put(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<Vec<BindingIn>>,
+) -> ApiResult<Json<Vec<BindingOut>>> {
+    let task = TaskId::from_uuid(id);
+    if sync_tasks::get(&state.app.pool, task).await?.is_none() {
+        return Err(ApiError::not_found("sync task"));
+    }
+    let mut bindings = Vec::with_capacity(body.len());
+    for b in body {
+        let server = MediaServerId::from_uuid(b.media_server_id);
+        if media_servers::get(&state.app.pool, server).await?.is_none() {
+            return Err(ApiError::not_found(format!(
+                "media server {}",
+                b.media_server_id
+            )));
+        }
+        if let Some(lib) = &b.library_id
+            && lib.len() > 128
+        {
+            return Err(ApiError::bad_request(
+                "library_id must be at most 128 characters",
+            ));
+        }
+        bindings.push((server, b.library_id));
+    }
+    let refs: Vec<(MediaServerId, Option<&str>)> =
+        bindings.iter().map(|(s, l)| (*s, l.as_deref())).collect();
+    media_servers::set_task_bindings(&state.app.pool, task, &refs).await?;
+    state.app.reload_servers().await?;
+    let rows: Vec<TaskMediaServerRow> =
+        media_servers::bindings_for_task(&state.app.pool, task).await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|b| BindingOut {
+                task_id: b.task_id,
+                media_server_id: b.media_server_id,
+                library_id: b.library_id,
+            })
+            .collect(),
+    ))
+}
+
+async fn bindings_all(State(state): State<Arc<AdminState>>) -> ApiResult<Json<Vec<BindingOut>>> {
+    let mut out = Vec::new();
+    for t in sync_tasks::list(&state.app.pool).await? {
+        for b in media_servers::bindings_for_task(&state.app.pool, t.id()).await? {
+            out.push(BindingOut {
+                task_id: b.task_id,
+                media_server_id: b.media_server_id,
+                library_id: b.library_id,
+            });
+        }
+    }
+    Ok(Json(out))
+}
+
+#[derive(Deserialize, Default)]
+struct RunRequest {
+    #[serde(default)]
+    force: bool,
+}
+
+async fn task_run(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    body: Option<Json<RunRequest>>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let task_id = TaskId::from_uuid(id);
+    if sync_tasks::get(&state.app.pool, task_id).await?.is_none() {
+        return Err(ApiError::not_found("sync task"));
+    }
+    let force = body.map(|Json(r)| r.force).unwrap_or(false);
+    // Fail fast when another run or an approval holds the task lock; the
+    // spawned run re-acquires it on its own.
+    match PgAdvisoryLockGuard::try_acquire(&state.app.pool, LockDomain::SyncTask, id).await? {
+        None => {
+            return Err(ApiError::conflict(
+                "task is busy: another run or approval holds its lock",
+            ));
+        }
+        Some(guard) => {
+            if let Err(e) = guard.unlock().await {
+                tracing::error!(error = %e, "advisory unlock failed after run probe; session detached");
+            }
+        }
+    }
+    let engine = Arc::clone(&state.app.engine);
+    let notifier = state.app.notifier.clone();
+    state.app.runs.spawn(async move {
+        match engine.run_task(task_id, RunOptions { force, nowait: false }).await {
+            Ok(outcome) => tracing::info!(task = %task_id, status = ?outcome.report().status, "manual sync run finished"),
+            Err(e) => tracing::warn!(task = %task_id, error = %e, "manual sync run failed"),
+        }
+        let _ = notifier;
+    });
+    Ok(Json(
+        serde_json::json!({ "status": "started", "task_id": id }),
+    ))
+}
+
+#[derive(Deserialize, Default)]
+struct RunsQuery {
+    task_id: Option<Uuid>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct SyncRunOut {
+    id: Uuid,
+    task_id: Uuid,
+    run_seq: i64,
+    mode: String,
+    status: String,
+    failed_dirs: i32,
+    baseline_video_count: i32,
+    baseline_meta_count: i32,
+    stats: serde_json::Value,
+    error_summary: Option<String>,
+    #[serde(with = "time::serde::rfc3339")]
+    started_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    finished_at: Option<OffsetDateTime>,
+}
+
+fn run_out(r: SyncRunRow) -> SyncRunOut {
+    SyncRunOut {
+        id: r.id,
+        task_id: r.task_id,
+        run_seq: r.run_seq,
+        mode: r.mode,
+        status: r.status,
+        failed_dirs: r.failed_dirs,
+        baseline_video_count: r.baseline_video_count,
+        baseline_meta_count: r.baseline_meta_count,
+        stats: r.stats,
+        error_summary: r.error_summary,
+        started_at: r.started_at,
+        finished_at: r.finished_at,
+    }
+}
+
+async fn runs_list(
+    State(state): State<Arc<AdminState>>,
+    Query(q): Query<RunsQuery>,
+) -> ApiResult<Json<Vec<SyncRunOut>>> {
+    let limit = q.limit.unwrap_or(20).clamp(1, 200);
+    let rows = match q.task_id {
+        Some(t) => sync_runs::list_for_task(&state.app.pool, TaskId::from_uuid(t), limit).await?,
+        None => recent_runs(&state.app.pool, limit).await?,
+    };
+    Ok(Json(rows.into_iter().map(run_out).collect()))
+}
+
+#[derive(Deserialize, Default)]
+struct PendingQuery {
+    task_id: Option<Uuid>,
+}
+
+#[derive(Serialize)]
+struct PendingDeleteOut {
+    id: Uuid,
+    task_id: Uuid,
+    sync_run_id: Uuid,
+    sync_run_seq: i64,
+    media_file_id: Uuid,
+    file_id: String,
+    file_category: String,
+    local_rel_path: String,
+    expected_row_version: i64,
+    resolution: String,
+}
+
+fn pending_out(r: PendingDeleteRow) -> PendingDeleteOut {
+    PendingDeleteOut {
+        id: r.id,
+        task_id: r.task_id,
+        sync_run_id: r.sync_run_id,
+        sync_run_seq: r.sync_run_seq,
+        media_file_id: r.media_file_id,
+        file_id: r.file_id,
+        file_category: r.file_category,
+        local_rel_path: r.local_rel_path,
+        expected_row_version: r.expected_row_version,
+        resolution: r.resolution,
+    }
+}
+
+async fn pending_list(
+    State(state): State<Arc<AdminState>>,
+    Query(q): Query<PendingQuery>,
+) -> ApiResult<Json<Vec<PendingDeleteOut>>> {
+    let tasks: Vec<TaskId> = match q.task_id {
+        Some(t) => vec![TaskId::from_uuid(t)],
+        None => sync_tasks::list(&state.app.pool)
+            .await?
+            .iter()
+            .map(|t| t.id())
+            .collect(),
+    };
+    let mut out = Vec::new();
+    for t in tasks {
+        out.extend(
+            pending_deletes::list_pending(&state.app.pool, t)
+                .await?
+                .into_iter()
+                .map(pending_out),
+        );
+    }
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+struct ApprovalRequest {
+    task_id: Uuid,
+    #[serde(default)]
+    ids: Option<Vec<Uuid>>,
+    #[serde(default)]
+    skip_remote_recheck: bool,
+}
+
+fn selection(ids: Option<Vec<Uuid>>) -> ApprovalSelection {
+    match ids {
+        None => ApprovalSelection::All,
+        Some(ids) if ids.is_empty() => ApprovalSelection::All,
+        Some(ids) => ApprovalSelection::Only(
+            ids.into_iter()
+                .map(vane_core::ids::PendingDeleteId::from_uuid)
+                .collect(),
+        ),
+    }
+}
+
+async fn pending_approve(
+    State(state): State<Arc<AdminState>>,
+    Json(body): Json<ApprovalRequest>,
+) -> ApiResult<Json<vane_sync::ApprovalReport>> {
+    let task_id = TaskId::from_uuid(body.task_id);
+    let report = state
+        .app
+        .engine
+        .approve_pending(
+            task_id,
+            selection(body.ids),
+            ApprovalOptions {
+                skip_remote_recheck: body.skip_remote_recheck,
+            },
+        )
+        .await?;
+    if !report.resolved.is_empty() {
+        state.app.notifier.schedule(task_id);
+    }
+    Ok(Json(report))
+}
+
+#[derive(Deserialize)]
+struct RejectRequest {
+    task_id: Uuid,
+    #[serde(default)]
+    ids: Option<Vec<Uuid>>,
+}
+
+async fn pending_reject(
+    State(state): State<Arc<AdminState>>,
+    Json(body): Json<RejectRequest>,
+) -> ApiResult<Json<vane_sync::ApprovalReport>> {
+    let report = state
+        .app
+        .engine
+        .reject_pending(TaskId::from_uuid(body.task_id), selection(body.ids))
+        .await?;
+    Ok(Json(report))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bearer_comparison_is_constant_time_and_strict() {
+        assert!(ct_eq(b"abc", b"abc"));
+        assert!(!ct_eq(b"abc", b"abd"));
+        assert!(!ct_eq(b"abc", b"ab"));
+        assert!(
+            ct_eq(b"", b""),
+            "length is not secret; the middleware rejects empty tokens before comparing"
+        );
+        assert!(!ct_eq(b"token ", b"token"));
+    }
+
+    #[test]
+    fn selection_maps_empty_ids_to_all() {
+        assert_eq!(selection(None), ApprovalSelection::All);
+        assert_eq!(selection(Some(vec![])), ApprovalSelection::All);
+        let id = uuid::Uuid::now_v7();
+        assert_eq!(
+            selection(Some(vec![id])),
+            ApprovalSelection::Only(vec![vane_core::ids::PendingDeleteId::from_uuid(id)])
+        );
+    }
+}

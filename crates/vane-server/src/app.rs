@@ -1,0 +1,541 @@
+//! Composition root (architecture.md §1.1, §7): bootstrap order, hot reload,
+//! routing-table assembly, the run registry and graceful shutdown.
+//!
+//! Bootstrap: static config → master key (warnings logged, never the key) →
+//! pool + migrations + `assert_server_capabilities` (PG 18 / `uuidv7()`) →
+//! `vane_sync::reconcile_startup` → drivers → rate limiters → engine,
+//! resolver and proxy state → routing table from the database.
+//!
+//! `SIGHUP` re-runs the config loader (CLI > env > TOML > defaults) and swaps
+//! the static policy into every component lock-free; bootstrap-only fields
+//! (listeners, database, master key) are reported as "restart required".
+
+use std::{
+    collections::HashSet,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use arc_swap::ArcSwap;
+use sqlx::PgPool;
+use time::OffsetDateTime;
+use vane_core::{
+    config::{ConfigError, ConfigLayer, EnvSource, StaticConfig},
+    crypto::{CryptoError, KeySource, MasterKey, resolve_master_key},
+    ids::TaskId,
+    path::{LocalRoot, normalize_local_root},
+};
+use vane_db::{
+    DbError,
+    repos::{media_servers, sync_tasks},
+    rows::SyncRunRow,
+};
+use vane_drivers::{DriverError, DriverRegistry, Open115Driver};
+use vane_proxy::{MediaServerRoute, ProxyConfig, ProxyState, ServerTable};
+use vane_sync::{
+    CredentialSource, Debouncer, HttpFetcher, HttpLibraryNotifier, RateLimiters, SyncEngine,
+    SyncError, SyncPolicy,
+};
+
+use vane_db::PgCredentialStore;
+
+use crate::{
+    DirectLinkResolver, OrchestratorConfig, PgAccountDirectory, PgManagedLookup, ResolverConfig,
+    ServerError, TokenOrchestrator, auth_sessions::AuthSessions,
+};
+
+/// Everything `SIGHUP` needs to re-run the loader that produced the running
+/// configuration.
+pub struct ReloadSource {
+    /// CLI overrides (fixed for the process lifetime).
+    pub cli: ConfigLayer,
+    /// Environment reader (`SystemEnv` in production, a map in tests).
+    pub env: Box<dyn EnvSource + Send + Sync>,
+    /// Default TOML probe paths.
+    pub default_paths: Vec<&'static str>,
+}
+
+/// Background sync runs (scheduler or Admin API) so shutdown can wait for
+/// them or abort them after the grace period.
+#[derive(Default)]
+pub struct RunRegistry {
+    handles: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    active: Arc<AtomicUsize>,
+}
+
+/// Decrements the active counter however the task ends (completion, panic or
+/// abort), so shutdown accounting never leaks an "in flight" run.
+struct ActiveGuard(Arc<AtomicUsize>);
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl RunRegistry {
+    /// Spawn a background run; finished handles are pruned on each spawn.
+    pub fn spawn<F>(&self, fut: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        self.active.fetch_add(1, Ordering::SeqCst);
+        let guard = ActiveGuard(Arc::clone(&self.active));
+        let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        handles.retain(|h| !h.is_finished());
+        handles.push(tokio::spawn(async move {
+            let _guard = guard;
+            fut.await;
+        }));
+    }
+
+    /// Runs currently executing.
+    #[must_use]
+    pub fn active(&self) -> usize {
+        self.active.load(Ordering::SeqCst)
+    }
+
+    /// Wait up to `grace` for running tasks; abort the rest. Returns how many
+    /// were aborted (their advisory locks are released by session teardown).
+    pub async fn drain(&self, grace: Duration) -> usize {
+        let deadline = tokio::time::Instant::now() + grace;
+        while self.active() > 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut aborted = 0;
+        for h in self
+            .handles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+        {
+            if !h.is_finished() {
+                h.abort();
+                aborted += 1;
+            }
+        }
+        aborted
+    }
+}
+
+/// The running application shared by every listener.
+pub struct App {
+    /// Static configuration; swapped by [`App::reload_config`].
+    pub cfg: ArcSwap<StaticConfig>,
+    /// Reload inputs.
+    pub source: ReloadSource,
+    /// Database.
+    pub pool: PgPool,
+    /// Master key.
+    pub key: Arc<MasterKey>,
+    /// Where the master key came from.
+    pub key_source: KeySource,
+    /// Concrete 115 adapter (device flow is not part of `StorageDriver`).
+    pub open115: Arc<Open115Driver>,
+    /// Drivers by kind.
+    pub drivers: DriverRegistry,
+    /// Shared GCRA buckets.
+    pub limiter: Arc<RateLimiters>,
+    /// Sync engine.
+    pub engine: Arc<SyncEngine>,
+    /// Link resolver.
+    pub resolver: Arc<DirectLinkResolver>,
+    /// Reverse-proxy state.
+    pub proxy: Arc<ProxyState>,
+    /// Debounced library refresh.
+    pub notifier: Arc<Debouncer>,
+    /// Device-code sessions.
+    pub sessions: Arc<AuthSessions>,
+    /// Background runs.
+    pub runs: Arc<RunRegistry>,
+    /// Process start.
+    pub started_at: OffsetDateTime,
+}
+
+/// Bootstrap failures.
+#[derive(Debug, thiserror::Error)]
+pub enum BootError {
+    /// Configuration.
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    /// Master key resolution.
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+    /// Database.
+    #[error(transparent)]
+    Db(#[from] DbError),
+    /// Driver construction.
+    #[error(transparent)]
+    Driver(#[from] DriverError),
+    /// Sync engine (boxed: the error is large and the variant is rare).
+    #[error(transparent)]
+    Sync(Box<SyncError>),
+    /// Server component.
+    #[error(transparent)]
+    Server(#[from] ServerError),
+    /// Reverse-proxy state could not be built.
+    #[error(transparent)]
+    Proxy(#[from] vane_proxy::ProxyInitError),
+}
+
+impl From<SyncError> for BootError {
+    fn from(e: SyncError) -> Self {
+        Self::Sync(Box::new(e))
+    }
+}
+
+/// Injectable drivers for bootstrap (tests point 115 at wiremock and replace
+/// the `StorageDriver` used for listings/links).
+pub struct BootstrapDeps {
+    /// Concrete 115 adapter (device flow).
+    pub open115: Arc<Open115Driver>,
+    /// Registered after the 115 adapter, overriding it per driver kind.
+    pub storage_overrides: Vec<Arc<dyn vane_drivers::StorageDriver>>,
+}
+
+impl App {
+    /// Production bootstrap: official 115 hosts, no overrides.
+    pub async fn bootstrap(
+        cfg: StaticConfig,
+        source: ReloadSource,
+    ) -> Result<Arc<Self>, BootError> {
+        Self::bootstrap_with(
+            cfg,
+            source,
+            BootstrapDeps {
+                open115: Arc::new(Open115Driver::new()?),
+                storage_overrides: Vec::new(),
+            },
+        )
+        .await
+    }
+
+    /// Bootstrap with injectable drivers.
+    pub async fn bootstrap_with(
+        cfg: StaticConfig,
+        source: ReloadSource,
+        deps: BootstrapDeps,
+    ) -> Result<Arc<Self>, BootError> {
+        let BootstrapDeps {
+            open115,
+            storage_overrides,
+        } = deps;
+        let key_material =
+            resolve_master_key(cfg.master_key.as_ref().map(|k| k.expose()), &cfg.data_dir)?;
+        for w in &key_material.warnings {
+            tracing::warn!(warning = %w, "master key notice");
+        }
+        tracing::info!(source = ?key_material.source, "master key ready");
+
+        let pool = vane_db::connect(cfg.database_url.expose()).await?;
+        vane_db::migrate(&pool).await?;
+        let (major, minor) = vane_db::pool::assert_server_capabilities(&pool).await?;
+        tracing::info!(major, minor, "PostgreSQL ready, migrations applied");
+
+        let reconcile = vane_sync::reconcile_startup(&pool, "process restart").await?;
+        if reconcile.paused + reconcile.aborted + reconcile.superseded + reconcile.orphan_staging
+            > 0
+        {
+            tracing::info!(?reconcile, "startup reconciliation of sync runs");
+        }
+
+        let mut drivers = DriverRegistry::empty();
+        drivers.register(Arc::clone(&open115) as Arc<dyn vane_drivers::StorageDriver>);
+        for d in storage_overrides {
+            drivers.register(d);
+        }
+        let limiter = Arc::new(RateLimiters::new());
+        let key = Arc::new(key_material.key);
+
+        let notifier = Debouncer::new(
+            Duration::from_secs(45),
+            Arc::new(HttpLibraryNotifier::new(pool.clone(), Arc::clone(&key))?),
+        );
+        // One refresh orchestrator serves both the sync engine and the resolver.
+        let orchestrator = Arc::new(TokenOrchestrator::new(
+            Arc::new(PgCredentialStore::new(pool.clone(), Arc::clone(&key))),
+            drivers.clone(),
+            Arc::new(PgAccountDirectory::new(pool.clone())),
+            Some(pool.clone()),
+            OrchestratorConfig::default(),
+        ));
+        let engine = Arc::new(SyncEngine {
+            creds: orchestrator.clone() as Arc<dyn CredentialSource>,
+            fetcher: Arc::new(HttpFetcher::new(Duration::from_secs(60))?),
+            limiter: Arc::clone(&limiter),
+            policy: ArcSwap::from_pointee(sync_policy(&cfg)),
+            notifier: Some(Arc::clone(&notifier)),
+            pool: pool.clone(),
+            drivers: drivers.clone(),
+        });
+        let resolver = Arc::new(DirectLinkResolver::new(
+            Arc::new(PgManagedLookup::new(pool.clone())),
+            Arc::new(PgAccountDirectory::new(pool.clone())),
+            orchestrator,
+            drivers.clone(),
+            Arc::clone(&limiter),
+            ResolverConfig::default(),
+        )?);
+        let proxy = Arc::new(ProxyState::new(
+            proxy_config(&cfg),
+            ServerTable::default(),
+            resolver.clone(),
+        )?);
+        let app = Arc::new(Self {
+            cfg: ArcSwap::from_pointee(cfg),
+            source,
+            pool,
+            key,
+            key_source: key_material.source,
+            open115,
+            drivers,
+            limiter,
+            engine,
+            resolver,
+            proxy,
+            notifier,
+            sessions: Arc::new(AuthSessions::new(Duration::from_secs(10 * 60))),
+            runs: Arc::new(RunRegistry::default()),
+            started_at: OffsetDateTime::now_utc(),
+        });
+        app.reload_servers().await?;
+        Ok(app)
+    }
+
+    /// Current static configuration.
+    #[must_use]
+    pub fn cfg(&self) -> Arc<StaticConfig> {
+        self.cfg.load_full()
+    }
+
+    /// Rebuild the routing table from `media_servers` / `task_media_servers` /
+    /// `sync_tasks` and swap it in without blocking requests. Called after any
+    /// Admin API write and at startup.
+    pub async fn reload_servers(&self) -> Result<usize, ServerError> {
+        let table = load_server_table(&self.pool, &self.key).await?;
+        let n = table.servers().len();
+        self.proxy.set_servers(table);
+        Ok(n)
+    }
+
+    /// Re-run the configuration loader and apply the static policy live.
+    /// Returns the new configuration; listen addresses, the database URL, the
+    /// data directory and the master key only take effect after a restart.
+    pub fn reload_config(&self) -> Result<Arc<StaticConfig>, ConfigError> {
+        let new = Arc::new(StaticConfig::load_with(
+            &self.source.cli,
+            self.source.env.as_ref(),
+            &self.source.default_paths,
+        )?);
+        self.proxy.set_config(proxy_config(&new));
+        self.engine.set_policy(sync_policy(&new));
+        self.cfg.store(Arc::clone(&new));
+        Ok(new)
+    }
+
+    /// Dedicated listen ports of media servers (other than the main proxy).
+    #[must_use]
+    pub fn extra_listen_ports(&self) -> Vec<u16> {
+        let main = self.cfg().proxy_listen.port();
+        let mut ports: Vec<u16> = self
+            .proxy
+            .servers()
+            .servers()
+            .iter()
+            .filter_map(|s| s.listen_port)
+            .filter(|p| *p != main)
+            .collect();
+        ports.sort_unstable();
+        ports.dedup();
+        ports
+    }
+
+    /// Graceful shutdown: stop the debouncer, let running sync runs finish
+    /// within `grace` (abort the rest — their advisory locks are released by
+    /// the session teardown), then close the pool.
+    pub async fn shutdown(&self, grace: Duration) -> usize {
+        self.notifier.shutdown();
+        let aborted = self.runs.drain(grace).await;
+        if aborted > 0 {
+            tracing::warn!(aborted, grace = ?grace, "aborted sync runs that exceeded the shutdown grace period");
+        }
+        self.pool.close().await;
+        aborted
+    }
+}
+
+/// Reverse-proxy policy derived from the static configuration.
+#[must_use]
+pub fn proxy_config(cfg: &StaticConfig) -> ProxyConfig {
+    ProxyConfig {
+        internal_bases: std::iter::once(cfg.internal_base.clone())
+            .chain(cfg.internal_base_aliases.iter().cloned())
+            .collect(),
+        trusted_proxy_hops: cfg.trusted_proxy_hops,
+        ..ProxyConfig::default()
+    }
+}
+
+/// Sync-engine policy derived from the static configuration.
+#[must_use]
+pub fn sync_policy(cfg: &StaticConfig) -> SyncPolicy {
+    SyncPolicy {
+        config: vane_sync::SyncConfig {
+            classifier: vane_sync::Classifier::new(
+                cfg.video_extensions.clone(),
+                cfg.subtitle_extensions.clone(),
+                cfg.image_extensions.clone(),
+                cfg.nfo_extension.clone(),
+            ),
+            ..vane_sync::SyncConfig::default()
+        },
+        internal_base: cfg.internal_base.clone(),
+        internal_base_aliases: cfg.internal_base_aliases.clone(),
+    }
+}
+
+/// Build the routing table: every enabled media server with its task scope
+/// (`task_media_servers`) and the roots of **all** tasks for `Item.Path`
+/// inference (architecture.md §3.3).
+pub async fn load_server_table(pool: &PgPool, key: &MasterKey) -> Result<ServerTable, ServerError> {
+    let roots: Vec<(TaskId, LocalRoot)> = sync_tasks::list(pool)
+        .await?
+        .iter()
+        .map(|t| (t.id(), t.local_root().clone()))
+        .collect();
+    let task_roots: Arc<[(TaskId, LocalRoot)]> = roots.into();
+    let mut routes = Vec::new();
+    for row in media_servers::list(pool).await? {
+        if !row.enabled {
+            continue;
+        }
+        let (id, name) = (row.id, row.name.clone());
+        // A row sealed under another master key (key rotation gone wrong)
+        // cannot be served; skip it loudly instead of refusing to boot.
+        let server = match row.into_domain(key) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::error!(server = %id, name = %name, error = %e, "media server api key cannot be decrypted with the running master key; its routes are disabled");
+                continue;
+            }
+        };
+        let allowed: HashSet<TaskId> = media_servers::task_ids_for_server(pool, server.id())
+            .await?
+            .into_iter()
+            .map(TaskId::from_uuid)
+            .collect();
+        routes.push(MediaServerRoute {
+            id: server.id(),
+            kind: server.server_kind(),
+            upstream: server.upstream_url().clone(),
+            api_key: server.api_key().clone(),
+            route_host: server.route_host().map(str::to_owned),
+            listen_port: server.listen_port(),
+            allowed_tasks: Arc::new(allowed),
+            task_roots: Arc::clone(&task_roots),
+            path_prefix_map: Arc::from(server.path_prefix_map().to_vec()),
+        });
+    }
+    Ok(ServerTable::new(routes))
+}
+
+/// Recent runs across tasks (Admin API listing), newest first.
+pub async fn recent_runs(pool: &PgPool, limit: i64) -> Result<Vec<SyncRunRow>, ServerError> {
+    let mut all = Vec::new();
+    for task in sync_tasks::list(pool).await? {
+        all.extend(sync_runs_list(pool, task.id(), limit).await?);
+    }
+    all.sort_by_key(|r| std::cmp::Reverse(r.started_at));
+    all.truncate(usize::try_from(limit).unwrap_or(all.len()));
+    Ok(all)
+}
+
+async fn sync_runs_list(
+    pool: &PgPool,
+    task: TaskId,
+    limit: i64,
+) -> Result<Vec<SyncRunRow>, ServerError> {
+    Ok(vane_db::repos::sync_runs::list_for_task(pool, task, limit).await?)
+}
+
+/// Normalize a configured root for the disjointness checks.
+pub fn normalize_root(raw: &str) -> Result<LocalRoot, ServerError> {
+    normalize_local_root(raw).map_err(|e| ServerError::Inconsistent(e.to_string()))
+}
+
+/// Whether two remote roots are equal or nested (component-wise).
+#[must_use]
+pub fn remote_overlaps(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim_end_matches('/'), b.trim_end_matches('/'));
+    a == b
+        || (a.is_empty() && !b.is_empty())
+        || (b.is_empty() && !a.is_empty())
+        || a.strip_prefix(b).is_some_and(|r| r.starts_with('/'))
+        || b.strip_prefix(a).is_some_and(|r| r.starts_with('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_overlap_is_component_wise() {
+        assert!(remote_overlaps("/media", "/media"));
+        assert!(remote_overlaps("/media", "/media/movies"));
+        assert!(remote_overlaps("/media/movies", "/media"));
+        assert!(remote_overlaps("/", "/anything"));
+        assert!(!remote_overlaps("/media", "/media2"));
+        assert!(!remote_overlaps("/media/movies", "/media/shows"));
+        assert!(remote_overlaps("/media/", "/media"));
+    }
+
+    #[test]
+    fn policy_derivation_follows_the_static_config() {
+        let cfg = StaticConfig::resolve(
+            vane_core::config::ConfigLayer {
+                database_url: Some(vane_core::config::DatabaseUrl::new("x")),
+                data_dir: Some(std::path::PathBuf::from("/data")),
+                admin_token: Some(vane_core::secret::SecretString::new("t")),
+                open115_app_id: Some(1),
+                internal_base: Some("http://vane:19798".into()),
+                internal_base_aliases: Some(vec!["http://old:19798".into()]),
+                trusted_proxy_hops: Some(2),
+                video_extensions: Some(vec!["mkv".into()]),
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap();
+        let proxy = proxy_config(&cfg);
+        assert_eq!(proxy.internal_bases.len(), 2);
+        assert_eq!(
+            proxy.internal_bases[0].as_str(),
+            "http://vane:19798",
+            "canonical first"
+        );
+        assert_eq!(proxy.trusted_proxy_hops, 2);
+        let sync = sync_policy(&cfg);
+        assert_eq!(sync.internal_base, cfg.internal_base);
+        assert_eq!(sync.internal_base_aliases.len(), 1);
+        assert!(sync.config.classifier.category("A.mkv").is_some());
+        assert!(
+            sync.config.classifier.category("A.mp4").is_none(),
+            "whitelist follows the static config"
+        );
+    }
+
+    #[tokio::test]
+    async fn run_registry_drains_finished_and_aborts_stuck_runs() {
+        let registry = RunRegistry::default();
+        registry.spawn(async {});
+        registry.spawn(async { tokio::time::sleep(Duration::from_secs(30)).await });
+        assert_eq!(registry.active(), 2);
+        let aborted = registry.drain(Duration::from_millis(100)).await;
+        assert_eq!(aborted, 1, "only the stuck run is aborted");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(registry.active(), 0);
+    }
+}

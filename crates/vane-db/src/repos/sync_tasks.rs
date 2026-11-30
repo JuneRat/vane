@@ -65,6 +65,36 @@ pub async fn update(pool: &PgPool, task: &SyncTask) -> Result<bool> {
     Ok(n > 0)
 }
 
+/// Persist **every** mutable column including the ownership fields
+/// (`account_id`, `remote_root_id`, `remote_root_path`, `local_root`). Only
+/// legitimate while the task has no records (Admin API enforces `has_records`
+/// → 409); `last_run_seq` is never written here.
+pub async fn update_all(pool: &PgPool, task: &SyncTask) -> Result<bool> {
+    let n = sqlx::query(
+        "UPDATE sync_tasks SET name = $2, account_id = $3, remote_root_id = $4, remote_root_path = $5,
+                                local_root = $6, delete_budget_config = $7, soft_delete_scans = $8,
+                                max_component_bytes = $9, fsync_files = $10, cron_expr = $11, enabled = $12,
+                                updated_at = NOW()
+         WHERE id = $1",
+    )
+    .bind(task.id().as_uuid())
+    .bind(task.name())
+    .bind(task.account_id().as_uuid())
+    .bind(task.remote_root_id().as_str())
+    .bind(task.remote_root_path().as_str())
+    .bind(task.local_root().as_str())
+    .bind(DeleteBudgetJson::from_budget(task.delete_budget()).to_value())
+    .bind(i32::try_from(task.soft_delete_scans()).map_err(|_| DbError::invariant("soft_delete_scans exceeds i32"))?)
+    .bind(i32::try_from(task.max_component_bytes()).map_err(|_| DbError::invariant("max_component_bytes exceeds i32"))?)
+    .bind(task.fsync_files())
+    .bind(task.cron_expr())
+    .bind(task.enabled())
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(n > 0)
+}
+
 /// Fetch one task as a domain object.
 pub async fn get(pool: &PgPool, id: TaskId) -> Result<Option<SyncTask>> {
     let row: Option<SyncTaskRow> =

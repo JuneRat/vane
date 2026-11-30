@@ -250,6 +250,8 @@ pub struct MockDriver {
     pub refresh_calls: Mutex<Vec<String>>,
     /// Runs inside `refresh` before the scripted answer is produced.
     pub on_refresh: Mutex<Option<Box<dyn Fn() + Send>>>,
+    /// Optional listing behaviour (root-only tree); `None` lists empty.
+    pub listing: Mutex<Option<Listing>>,
 }
 
 pub fn tokens(access: &str, refresh: &str) -> RefreshedTokens {
@@ -306,16 +308,64 @@ impl StorageDriver for MockDriver {
     async fn list_dir(
         &self,
         _c: &Credentials,
-        _d: &vane_core::ids::FileId,
+        d: &vane_core::ids::FileId,
         _o: u64,
         _l: u64,
     ) -> std::result::Result<ListPage, DriverError> {
+        // Snapshot under the lock, then release before any await.
+        let (delay, entries): (Duration, Vec<FileEntry>) = {
+            let guard = self.listing.lock().unwrap();
+            match guard.as_ref() {
+                Some(l) => {
+                    let delay = *l.delay.lock().unwrap();
+                    let entries = if d.as_str() == "0" {
+                        l.root
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .map(|e| FileEntry {
+                                file_id: vane_core::ids::FileId::new(e.id).unwrap(),
+                                parent_id: vane_core::ids::FileId::new("0").unwrap(),
+                                name: e.name.clone(),
+                                is_dir: e.is_dir,
+                                size_bytes: e.size,
+                                sha1: e
+                                    .sha1
+                                    .as_deref()
+                                    .map(vane_core::ids::Sha1Hex::new)
+                                    .transpose()
+                                    .unwrap(),
+                                play_key: e
+                                    .pc
+                                    .map(vane_core::ids::PlayKey::new)
+                                    .transpose()
+                                    .unwrap(),
+                                mtime: None,
+                                ext: if e.is_dir {
+                                    None
+                                } else {
+                                    vane_core::strm::ext_from_remote_name(&e.name)
+                                },
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    (delay, entries)
+                }
+                None => (Duration::ZERO, Vec::new()),
+            }
+        };
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
         Ok(ListPage {
-            entries: vec![],
+            entries,
             next_offset: None,
             total_count: Some(0),
         })
     }
+
     async fn download_url(
         &self,
         _c: &Credentials,
@@ -469,4 +519,157 @@ impl ManagedLookup for MockLookup {
             .filter(|h| allowed.is_none_or(|a| a.iter().any(|t| t.as_uuid() == h.task_id)))
             .collect())
     }
+}
+
+// ---------------------------------------------------------------------------
+// T3.2 support: configurable listing tree, mutable env source, bootstrap.
+
+/// Minimal remote entry for listing scenarios.
+#[derive(Debug, Clone)]
+pub struct SimpleEntry {
+    pub id: &'static str,
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub pc: Option<&'static str>,
+    pub sha1: Option<String>,
+}
+
+pub fn sfile(id: &'static str, name: &str, size: u64, pc: &'static str) -> SimpleEntry {
+    SimpleEntry {
+        id,
+        name: name.to_owned(),
+        is_dir: false,
+        size,
+        pc: Some(pc),
+        sha1: None,
+    }
+}
+
+/// Listing behaviour of the mock driver (root directory only).
+pub struct Listing {
+    pub root: Mutex<Vec<SimpleEntry>>,
+    pub delay: Mutex<Duration>,
+}
+
+/// Replace the mock's listing behaviour (root-only tree, optional delay).
+pub fn set_listing(driver: &MockDriver, root: Vec<SimpleEntry>) {
+    let mut l = driver.listing.lock().unwrap();
+    *l = Some(Listing {
+        root: Mutex::new(root),
+        delay: Mutex::new(Duration::ZERO),
+    });
+}
+
+pub fn set_listing_delay(driver: &MockDriver, d: Duration) {
+    if let Some(l) = driver.listing.lock().unwrap().as_mut() {
+        *l.delay.lock().unwrap() = d;
+    }
+}
+
+/// Mutable environment for `SIGHUP` reload tests.
+#[derive(Clone, Default)]
+pub struct MapEnv(pub Arc<Mutex<std::collections::HashMap<String, String>>>);
+
+impl MapEnv {
+    pub fn set(&self, key: &str, value: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(key.to_owned(), value.to_owned());
+    }
+}
+
+impl vane_core::config::EnvSource for MapEnv {
+    fn get(&self, key: &str) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(key)
+            .cloned()
+            .filter(|v| !v.is_empty())
+    }
+}
+
+pub fn test_env(data_dir: &std::path::Path, database_url: &str) -> MapEnv {
+    let env = MapEnv::default();
+    env.set("VANE_DATABASE_URL", database_url);
+    env.set("VANE_DATA_DIR", data_dir.to_str().unwrap());
+    env.set("VANE_ADMIN_TOKEN", "test-token");
+    env.set("VANE_OPEN115_APP_ID", "100197369");
+    env.set("VANE_INTERNAL_BASE", "http://vane.lan:19798");
+    env.set("VANE_RESOLVER_LISTEN", "127.0.0.1:0");
+    env.set("VANE_ADMIN_LISTEN", "127.0.0.1:0");
+    env
+}
+
+/// Bootstrap the real composition root against PostgreSQL with injectable
+/// drivers (open115 at wiremock, a mock `StorageDriver` for listings/links).
+pub async fn bootstrap_app(
+    env: MapEnv,
+    open115: Arc<vane_drivers::Open115Driver>,
+    storage: Arc<MockDriver>,
+) -> Arc<vane_server::App> {
+    let data_dir = env.0.lock().unwrap().get("VANE_DATA_DIR").unwrap().clone();
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let cfg = vane_core::config::StaticConfig::load_with(&Default::default(), &env, &[]).unwrap();
+    let app = vane_server::App::bootstrap_with(
+        cfg,
+        vane_server::ReloadSource {
+            cli: Default::default(),
+            env: Box::new(env.clone()),
+            default_paths: vec![],
+        },
+        vane_server::BootstrapDeps {
+            open115,
+            storage_overrides: vec![storage as Arc<dyn StorageDriver>],
+        },
+    )
+    .await
+    .unwrap();
+    let _ = tmp;
+    app
+}
+
+/// Call the Admin API in-process.
+pub async fn admin_call(
+    app: Arc<vane_server::App>,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    body: Option<serde_json::Value>,
+) -> (u16, serde_json::Value) {
+    use tower::ServiceExt;
+    let mut req = http::Request::builder().method(method).uri(uri);
+    if let Some(t) = token {
+        req = req.header("authorization", format!("Bearer {t}"));
+    }
+    let req = match body {
+        Some(v) => req
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(v.to_string()))
+            .unwrap(),
+        None => req.body(axum::body::Body::empty()).unwrap(),
+    };
+    let res = vane_server::admin::router(app).oneshot(req).await.unwrap();
+    let status = res.status().as_u16();
+    let bytes = http_body_util::BodyExt::collect(res.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, json)
+}
+
+/// Install a test tracing subscriber once per binary (engine diagnostics).
+pub fn init_tracing() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = tracing_subscriber::fmt()
+            .with_test_writer()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_target(false)
+            .try_init();
+    });
 }

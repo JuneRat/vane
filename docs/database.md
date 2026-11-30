@@ -331,7 +331,7 @@ PostgreSQL 会话级锁绑定在具体数据库会话上，而 `sqlx::pool::Pool
 3. **显式确认解锁**：正常退出必须调用 `guard.unlock().await`，在同一条固定连接上执行 `pg_advisory_unlock(...)`；**仅当确认返回 `true` 后，才允许将该连接归还连接池**；服务端返回 `false`（会话已不持有该锁，守卫无法解释此状态）与 RPC 出错同样走下条的 `detach` 路径，绝不回收会话。
 4. **取消 / 超时 / Panic / 停机兜底**：
    - 若 `PgAdvisoryLockGuard` 在未确认解锁的状态下被 `Drop`（例如请求/任务被 `select!` 取消、Panic、解锁 RPC 超时或出错），**严禁将该连接归还连接池**——必须立即调用 `conn.detach()` 并关闭底层连接（交由后台短超时 close 或直接丢弃底层 socket），迫使 PostgreSQL 服务端立即销毁会话并释放锁。
-   - 优雅停机收到终止信号后，先取消任务并等待有界宽限期（如 5 秒）执行显式 `unlock().await`；超时未释放的守卫强制关闭底层连接退出。
+   - 优雅停机收到终止信号后，先取消任务并等待有界宽限期（如 5 秒）执行显式 `unlock().await`；超时未释放的守卫强制关闭底层连接退出。实现为 `vane_server::RunRegistry`：后台同步运行统一经其派生，`drain(5 s)` 等待结束后对仍在运行者 `abort`——被中止的 future 释放守卫，`Drop` 分离会话，PostgreSQL 在会话销毁时释放锁（`graceful_shutdown_aborts_long_runs_and_leaves_no_advisory_lock` 验证停机后 `pg_try_advisory_lock` 立即可用）。
 
 ---
 

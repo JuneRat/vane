@@ -1,0 +1,1151 @@
+//! T3.2 composition root, Admin API, scheduler and graceful shutdown against
+//! PostgreSQL 18 (in-process router via `tower::ServiceExt`, wiremock for the
+//! 115 device flow, mock `StorageDriver` for listings). `#[ignore]`; CI runs
+//! them with `VANE_TEST_DATABASE_URL`.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use common::*;
+use sqlx::PgPool;
+use vane_core::{
+    credentials::CredentialStore,
+    enums::{SyncRunMode, SyncRunStatus},
+    ids::{AccountId, TaskId},
+};
+use vane_db::{
+    LockDomain, PgAdvisoryLockGuard,
+    pool::{connect, migrate},
+    repos::{accounts, media_servers, sync_runs},
+};
+use vane_drivers::{Open115Driver, open115::Open115Bases};
+use vane_server::{Scheduler, SchedulerConfig, SessionState};
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{method, path},
+};
+
+const TOKEN: &str = "test-token";
+
+async fn pg() -> Option<PgPool> {
+    let Ok(url) = std::env::var("VANE_TEST_DATABASE_URL") else {
+        eprintln!("VANE_TEST_DATABASE_URL not set — skipping PostgreSQL integration test");
+        return None;
+    };
+    let pool = connect(&url).await.unwrap();
+    migrate(&pool).await.unwrap();
+    Some(pool)
+}
+
+/// Device flow that is confirmed immediately and yields `AT-NEW`/`RT-NEW`.
+async fn mount_instant_flow(wire: &MockServer) {
+    Mock::given(method("POST"))
+        .and(path("/open/authDeviceCode"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "state": 1, "code": 0, "errno": 0, "error": "",
+            "data": {"uid": "u1", "time": 1, "qrcode": "https://115.com/s/u1", "sign": "s"}
+        })))
+        .mount(wire)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/get/status/"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"state": 1, "code": 0, "data": {"status": 2}})),
+        )
+        .mount(wire)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/open/deviceCodeToToken"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "state": 1, "code": 0, "errno": 0, "error": "",
+            "data": {"access_token": "AT-NEW", "refresh_token": "RT-NEW", "expires_in": 7200}
+        })))
+        .mount(wire)
+        .await;
+}
+
+struct Fixture {
+    app: Arc<vane_server::App>,
+    storage: Arc<MockDriver>,
+    tag: String,
+    _dir: tempfile::TempDir,
+}
+
+/// Real composition root against PostgreSQL; 115 at wiremock (instant
+/// confirmed flow), listings/links through the mock `StorageDriver`.
+async fn fixture(pool: &PgPool) -> Fixture {
+    init_tracing();
+    fixture_with(pool, |wire| Box::pin(mount_instant_flow(wire)))
+        .await
+        .0
+}
+
+/// [`fixture`] with control over the wiremock script mounted before bootstrap.
+async fn fixture_with<F>(pool: &PgPool, setup: F) -> (Fixture, MockServer)
+where
+    F: FnOnce(&MockServer) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>,
+{
+    init_tracing();
+    let wire = MockServer::start().await;
+    setup(&wire).await;
+    let open115 =
+        Arc::new(Open115Driver::with_bases(Open115Bases::all(&wire.uri()), 1000).unwrap());
+    let storage = MockDriver::shared();
+    storage.default_download("https://cdn.example/x.mkv", Some(7200));
+    let dir = tempfile::tempdir().unwrap();
+    let url = std::env::var("VANE_TEST_DATABASE_URL").unwrap();
+    let env = test_env(dir.path(), &url);
+    let app = bootstrap_app(env, open115, Arc::clone(&storage)).await;
+    let _ = pool;
+    (
+        Fixture {
+            app,
+            storage,
+            tag: uuid::Uuid::now_v7().simple().to_string(),
+            _dir: dir,
+        },
+        wire,
+    )
+}
+
+impl Fixture {
+    fn root(&self) -> String {
+        self._dir.path().to_str().unwrap().to_owned()
+    }
+}
+
+/// Poll an async condition.
+async fn until<F, Fut>(mut cond: F, max: Duration) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let start = Instant::now();
+    while start.elapsed() < max {
+        if cond().await {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    cond().await
+}
+
+/// Terminal runs of a task (manual runs are asynchronous).
+async fn terminal_runs(pool: &PgPool, t: TaskId) -> usize {
+    sync_runs::list_for_task(pool, t, 50)
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| {
+            r.status()
+                .is_ok_and(|s| !matches!(s, SyncRunStatus::Running | SyncRunStatus::PausedCooldown))
+        })
+        .count()
+}
+
+async fn wait_runs(pool: &PgPool, t: TaskId, n: usize) {
+    assert!(
+        until(
+            || async { terminal_runs(pool, t).await >= n },
+            Duration::from_secs(20)
+        )
+        .await,
+        "expected at least {n} terminal run(s)"
+    );
+}
+
+/// Whether the task-level advisory lock is currently held by someone else.
+async fn lock_held(pool: &PgPool, id: uuid::Uuid) -> bool {
+    match PgAdvisoryLockGuard::try_acquire(pool, LockDomain::SyncTask, id)
+        .await
+        .unwrap()
+    {
+        None => true,
+        Some(g) => {
+            g.unlock().await.unwrap();
+            false
+        }
+    }
+}
+
+/// Wait until the session reached `exchanged`.
+async fn wait_exchanged(app: &Arc<vane_server::App>, session: &str) {
+    let state = Arc::new(Mutex::new(String::new()));
+    let (a, s, st) = (Arc::clone(app), session.to_owned(), Arc::clone(&state));
+    assert!(
+        until(
+            move || {
+                let (a, s, st) = (Arc::clone(&a), s.clone(), Arc::clone(&st));
+                async move {
+                    match a.sessions.get(&s) {
+                        Some(v) => {
+                            *st.lock().unwrap() = format!("{:?}", v.state);
+                            matches!(v.state, SessionState::Exchanged { .. })
+                        }
+                        None => false,
+                    }
+                }
+            },
+            Duration::from_secs(15),
+        )
+        .await,
+        "session never reached exchanged (last state {:?})",
+        state.lock().unwrap()
+    );
+}
+
+/// Authorize an account through the device flow (instant confirmation).
+async fn create_account(app: &Arc<vane_server::App>, name: &str) -> AccountId {
+    let (status, body) = admin_call(
+        Arc::clone(app),
+        "POST",
+        "/api/v1/accounts/115/device-code",
+        Some(TOKEN),
+        Some(serde_json::json!({ "account_name": name })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let session = body["session_id"].as_str().unwrap().to_owned();
+    wait_exchanged(app, &session).await;
+    let (status, body) = admin_call(
+        Arc::clone(app),
+        "POST",
+        "/api/v1/accounts/115/poll",
+        Some(TOKEN),
+        Some(serde_json::json!({ "session_id": session })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    AccountId::from_uuid(body["account_id"].as_str().unwrap().parse().unwrap())
+}
+
+/// Create a task through the Admin API.
+/// Create a task through the Admin API. The local root must exist on disk
+/// (`RootDir::open` never creates arbitrary roots): the helper creates it.
+async fn create_task(
+    app: &Arc<vane_server::App>,
+    account: AccountId,
+    local_root: String,
+    budget: Option<serde_json::Value>,
+) -> (TaskId, uuid::Uuid) {
+    std::fs::create_dir_all(&local_root).unwrap();
+    let mut body = serde_json::json!({
+        "name": format!("t-{}", uuid::Uuid::now_v7().simple()),
+        "account_id": account.as_uuid(),
+        "remote_root_id": "0",
+        "remote_root_path": "/",
+        "local_root": local_root
+    });
+    if let Some(b) = budget {
+        body["delete_budget"] = b;
+    }
+    let (status, task) = admin_call(
+        Arc::clone(app),
+        "POST",
+        "/api/v1/sync-tasks",
+        Some(TOKEN),
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, 201, "{task}");
+    let id: uuid::Uuid = task["id"].as_str().unwrap().parse().unwrap();
+    (TaskId::from_uuid(id), id)
+}
+
+async fn trigger(app: &Arc<vane_server::App>, id: uuid::Uuid) -> (u16, serde_json::Value) {
+    admin_call(
+        Arc::clone(app),
+        "POST",
+        &format!("/api/v1/sync-tasks/{id}/run"),
+        Some(TOKEN),
+        None,
+    )
+    .await
+}
+/// Trigger a run, tolerating the short window where the previous run has
+/// completed but not yet released the task lock.
+async fn trigger_when_free(app: &Arc<vane_server::App>, id: uuid::Uuid) {
+    assert!(
+        until(
+            || async { trigger(app, id).await.0 == 200 },
+            Duration::from_secs(10)
+        )
+        .await,
+        "task stayed busy"
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn admin_api_requires_bearer_except_healthz() {
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let app = &fx.app;
+
+    let (status, body) = admin_call(Arc::clone(app), "GET", "/healthz", None, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "ok");
+    assert_eq!(body["database"], "up");
+
+    for (method, uri) in [
+        ("GET", "/api/v1/accounts"),
+        ("GET", "/api/v1/sync-tasks"),
+        ("GET", "/api/v1/media-servers"),
+        ("GET", "/api/v1/sync-runs"),
+        ("GET", "/api/v1/pending-deletes"),
+    ] {
+        let (status, _) = admin_call(Arc::clone(app), method, uri, None, None).await;
+        assert_eq!(status, 401, "{method} {uri} without token");
+        let (status, _) = admin_call(Arc::clone(app), method, uri, Some("wrong"), None).await;
+        assert_eq!(status, 401, "{method} {uri} with wrong token");
+    }
+    let (status, body) = admin_call(
+        Arc::clone(app),
+        "GET",
+        "/api/v1/accounts",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    // Accounts are created only by the OAuth flow.
+    let (status, body) = admin_call(
+        Arc::clone(app),
+        "POST",
+        "/api/v1/accounts",
+        Some(TOKEN),
+        Some(serde_json::json!({ "name": "x" })),
+    )
+    .await;
+    assert_eq!(status, 405, "{body}");
+    // Bodies that fail validation are 400s, not panics.
+    let (status, _) = admin_call(
+        Arc::clone(app),
+        "POST",
+        "/api/v1/media-servers",
+        Some(TOKEN),
+        Some(serde_json::json!({"name": "x", "server_kind": "NOPE", "upstream_url": "http://e", "api_key": "k"})),
+    )
+    .await;
+    assert_eq!(status, 400);
+}
+
+#[tokio::test]
+#[ignore]
+async fn device_flow_creates_or_reauthorizes_only_after_confirmation() {
+    let Some(pool) = pg().await else { return };
+    // scanned → confirmed → tokens (two exchanges: create + re-authorize).
+    let (fx, _wire) = fixture_with(&pool, |wire| {
+        Box::pin(async move {
+            Mock::given(method("POST"))
+                .and(path("/open/authDeviceCode"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "state": 1, "code": 0, "errno": 0, "error": "",
+                    "data": {"uid": "u1", "time": 1, "qrcode": "https://115.com/s/u1", "sign": "s"}
+                })))
+                .mount(wire)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/get/status/"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({"state": 1, "code": 0, "data": {"status": 1}}),
+                ))
+                .up_to_n_times(1)
+                .mount(wire)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/get/status/"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({"state": 1, "code": 0, "data": {"status": 2}}),
+                ))
+                .mount(wire)
+                .await;
+            Mock::given(method("POST"))
+            .and(path("/open/deviceCodeToToken"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "state": 1, "code": 0, "errno": 0, "error": "",
+                "data": {"access_token": "AT-NEW", "refresh_token": "RT-NEW", "expires_in": 7200}
+            })))
+            .expect(2)
+            .mount(wire)
+            .await;
+        })
+    })
+    .await;
+    let app = &fx.app;
+    let name = format!("main-{}", fx.tag);
+
+    // Start: nothing persisted yet.
+    let (status, body) = admin_call(
+        Arc::clone(app),
+        "POST",
+        "/api/v1/accounts/115/device-code",
+        Some(TOKEN),
+        Some(serde_json::json!({ "account_name": name })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["qrcode_content"], "https://115.com/s/u1");
+    let session = body["session_id"].as_str().unwrap().to_owned();
+    let (_, accounts_now) = admin_call(
+        Arc::clone(app),
+        "GET",
+        "/api/v1/accounts",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert!(
+        !accounts_now
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["name"] == name),
+        "no account before confirmation"
+    );
+    // The first poll only reflects the in-memory state (scanned), never blocks.
+    let (_, body) = admin_call(
+        Arc::clone(app),
+        "POST",
+        "/api/v1/accounts/115/poll",
+        Some(TOKEN),
+        Some(serde_json::json!({ "session_id": session })),
+    )
+    .await;
+    assert!(
+        matches!(
+            body["state"].as_str(),
+            Some("pending" | "scanned" | "confirmed" | "exchanged")
+        ),
+        "{body}"
+    );
+
+    wait_exchanged(app, &session).await;
+    let (_, accounts_now) = admin_call(
+        Arc::clone(app),
+        "GET",
+        "/api/v1/accounts",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    let list = accounts_now.as_array().unwrap();
+    let created = list
+        .iter()
+        .filter(|a| a["name"] == name)
+        .collect::<Vec<_>>();
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0]["status"], "ACTIVE");
+    let id = created[0]["id"].as_str().unwrap().to_owned();
+    let store = vane_db::PgCredentialStore::new(pool.clone(), Arc::clone(&app.key));
+    let creds = CredentialStore::load(&store, AccountId::from_uuid(id.parse().unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(creds.credentials.access_token().expose(), "AT-NEW");
+    assert_eq!(creds.token_version, 1);
+
+    // Re-authorization targets the same row: REAUTH_REQUIRED → ACTIVE, version 2.
+    let (status, _) = admin_call(
+        Arc::clone(app),
+        "PATCH",
+        &format!("/api/v1/accounts/{id}"),
+        Some(TOKEN),
+        Some(serde_json::json!({ "status": "REAUTH_REQUIRED" })),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let (status, body) = admin_call(
+        Arc::clone(app),
+        "POST",
+        "/api/v1/accounts/115/device-code",
+        Some(TOKEN),
+        Some(serde_json::json!({ "account_name": "ignored", "target_account_id": id.parse::<uuid::Uuid>().unwrap() })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let session = body["session_id"].as_str().unwrap().to_owned();
+    wait_exchanged(app, &session).await;
+    let (status, body) = admin_call(
+        Arc::clone(app),
+        "POST",
+        "/api/v1/accounts/115/poll",
+        Some(TOKEN),
+        Some(serde_json::json!({ "session_id": session })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["account_id"], id, "same account re-authorized");
+    let (_, accounts_now) = admin_call(
+        Arc::clone(app),
+        "GET",
+        "/api/v1/accounts",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    let list = accounts_now.as_array().unwrap();
+    assert_eq!(
+        list.iter().filter(|a| a["name"] == name).count(),
+        1,
+        "no duplicate account"
+    );
+    let row = list.iter().find(|a| a["id"] == id).unwrap();
+    assert_eq!(row["status"], "ACTIVE");
+    assert_eq!(row["token_version"], 2);
+    // Unknown target is rejected up front; unknown session is 404.
+    let (status, _) = admin_call(
+        Arc::clone(app),
+        "POST",
+        "/api/v1/accounts/115/device-code",
+        Some(TOKEN),
+        Some(serde_json::json!({ "account_name": "x", "target_account_id": uuid::Uuid::now_v7() })),
+    )
+    .await;
+    assert_eq!(status, 404);
+    let (status, _) = admin_call(
+        Arc::clone(app),
+        "POST",
+        "/api/v1/accounts/115/poll",
+        Some(TOKEN),
+        Some(serde_json::json!({ "session_id": "nope" })),
+    )
+    .await;
+    assert_eq!(status, 404);
+    // Deleting an account works once nothing references it.
+    let (status, _) = admin_call(
+        Arc::clone(app),
+        "DELETE",
+        &format!("/api/v1/accounts/{id}"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, 204);
+}
+
+#[tokio::test]
+#[ignore]
+async fn sync_tasks_validate_roots_and_freeze_ownership_after_records() {
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let app = &fx.app;
+    let account = create_account(app, &format!("acct-{}", fx.tag)).await;
+    let account2 = create_account(app, &format!("acct2-{}", fx.tag)).await;
+    let root = fx.root();
+    let create = |local: String, remote: String, account: AccountId| {
+        let app = Arc::clone(app);
+        async move {
+            admin_call(
+                app,
+                "POST",
+                "/api/v1/sync-tasks",
+                Some(TOKEN),
+                Some(serde_json::json!({
+                    "name": format!("t-{}", uuid::Uuid::now_v7().simple()),
+                    "account_id": account.as_uuid(),
+                    "remote_root_id": "100",
+                    "remote_root_path": remote,
+                    "local_root": local
+                })),
+            )
+            .await
+        }
+    };
+    // Disjoint roots are accepted (the roots are created on disk first).
+    std::fs::create_dir_all(format!("{root}/a")).unwrap();
+    let (status, a) = create(format!("{root}/a"), "/media/movies".to_owned(), account).await;
+    assert_eq!(status, 201, "{a}");
+    let a_id = a["id"].as_str().unwrap().to_owned();
+    // Same / nested local root → 409.
+    for local in [
+        format!("{root}/a"),
+        format!("{root}/a/sub"),
+        root.to_string(),
+    ] {
+        let (status, b) = create(local.clone(), "/other".to_owned(), account).await;
+        assert_eq!(status, 409, "{local}: {b}");
+    }
+    // Same account, overlapping remote root → 409.
+    for remote in ["/media/movies/sub", "/media", "/media/movies"] {
+        let (status, b) = create(
+            format!("{root}/b-{}", uuid::Uuid::now_v7().simple()),
+            remote.to_owned(),
+            account,
+        )
+        .await;
+        assert_eq!(status, 409, "{remote}: {b}");
+    }
+    // Another account may use the same remote root.
+    std::fs::create_dir_all(format!("{root}/b")).unwrap();
+    let (status, b) = create(format!("{root}/b"), "/media/movies".to_owned(), account2).await;
+    assert_eq!(status, 201, "{b}");
+    let b_id = b["id"].as_str().unwrap().to_owned();
+
+    // Ownership is mutable while the task has no records.
+    std::fs::create_dir_all(format!("{root}/b2")).unwrap();
+    let (status, body) = admin_call(
+        Arc::clone(app),
+        "PATCH",
+        &format!("/api/v1/sync-tasks/{b_id}"),
+        Some(TOKEN),
+        Some(serde_json::json!({ "local_root": format!("{root}/b2") })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["local_root"], format!("{root}/b2"));
+
+    // Records freeze ownership: mutable fields still pass, ownership → 409.
+    sync_runs::start(
+        &pool,
+        TaskId::from_uuid(a_id.parse().unwrap()),
+        SyncRunMode::Full,
+        0,
+        0,
+    )
+    .await
+    .unwrap();
+    let (status, body) = admin_call(
+        Arc::clone(app),
+        "PATCH",
+        &format!("/api/v1/sync-tasks/{a_id}"),
+        Some(TOKEN),
+        Some(serde_json::json!({ "name": format!("renamed-{}", fx.tag), "soft_delete_scans": 3 })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["name"], format!("renamed-{}", fx.tag));
+    assert_eq!(body["has_records"], true);
+    for (field, value) in [
+        ("account_id", serde_json::json!(account2.as_uuid())),
+        ("remote_root_id", serde_json::json!("999")),
+        ("remote_root_path", serde_json::json!("/elsewhere")),
+        ("local_root", serde_json::json!(format!("{root}/moved"))),
+    ] {
+        let (status, body) = admin_call(
+            Arc::clone(app),
+            "PATCH",
+            &format!("/api/v1/sync-tasks/{a_id}"),
+            Some(TOKEN),
+            Some(serde_json::json!({ field: value })),
+        )
+        .await;
+        assert_eq!(status, 409, "{field}: {body}");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("immutable"),
+            "{body}"
+        );
+    }
+    // An account with tasks cannot be deleted.
+    let (status, _) = admin_call(
+        Arc::clone(app),
+        "DELETE",
+        &format!("/api/v1/accounts/{}", account.as_uuid()),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, 409);
+    // Delete frees the roots.
+    let (status, _) = admin_call(
+        Arc::clone(app),
+        "DELETE",
+        &format!("/api/v1/sync-tasks/{b_id}"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, 204);
+    let (status, _) = admin_call(
+        Arc::clone(app),
+        "GET",
+        &format!("/api/v1/sync-tasks/{b_id}"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, 404);
+    let (status, b) = create(format!("{root}/b2"), "/media/movies".to_owned(), account2).await;
+    assert_eq!(status, 201, "{b}");
+    // The moved task B (now at b2) still owns that root: conflict.
+    let (status, _) = admin_call(
+        Arc::clone(app),
+        "DELETE",
+        &format!("/api/v1/sync-tasks/{}", b["id"].as_str().unwrap()),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, 204);
+}
+
+#[tokio::test]
+#[ignore]
+async fn run_trigger_completes_and_reports_busy() {
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let app = &fx.app;
+    let account = create_account(app, &format!("acct-{}", fx.tag)).await;
+    set_listing(&fx.storage, vec![]);
+    let (t, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
+
+    // Hold the task lock: the trigger answers 409 instead of queueing.
+    let guard = PgAdvisoryLockGuard::acquire(&pool, LockDomain::SyncTask, id)
+        .await
+        .unwrap();
+    let (status, body) = admin_call(
+        Arc::clone(app),
+        "POST",
+        &format!("/api/v1/sync-tasks/{id}/run"),
+        Some(TOKEN),
+        Some(serde_json::json!({ "force": false })),
+    )
+    .await;
+    assert_eq!(status, 409, "{body}");
+    guard.unlock().await.unwrap();
+
+    let (status, body) = trigger(app, id).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "started");
+    wait_runs(&pool, t, 1).await;
+    let (status, runs) = admin_call(
+        Arc::clone(app),
+        "GET",
+        &format!("/api/v1/sync-runs?task_id={id}"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{runs}");
+    assert_eq!(runs[0]["status"], "COMPLETED");
+    assert_eq!(runs[0]["run_seq"], 1);
+    let (status, _) = admin_call(
+        Arc::clone(app),
+        "GET",
+        "/api/v1/sync-runs",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+}
+
+#[tokio::test]
+#[ignore]
+async fn pending_deletes_approve_and_reject_through_the_api() {
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let app = &fx.app;
+    let account = create_account(app, &format!("acct-{}", fx.tag)).await;
+    set_listing(
+        &fx.storage,
+        vec![sfile("7001", "A.mkv", 100 * 1024 * 1024, "pca")],
+    );
+    let strict = serde_json::json!({
+        "video": { "max_count": 0, "min_count": 0, "percent": 0 },
+        "meta": { "max_count": 0, "min_count": 0, "percent": 0 }
+    });
+    let (t, id) = create_task(app, account, format!("{}/lib", fx.root()), Some(strict)).await;
+    let file_path = format!("{}/lib/A.strm", fx.root());
+
+    // Run 1 materialises; runs 2 + 3 see the file gone → grace → frozen.
+    let (status, _) = trigger(app, id).await;
+    assert_eq!(status, 200);
+    wait_runs(&pool, t, 1).await;
+    assert!(std::path::Path::new(&file_path).exists());
+    set_listing(&fx.storage, vec![]);
+    for n in [2, 3] {
+        trigger_when_free(app, id).await;
+        wait_runs(&pool, t, n).await;
+    }
+    let pending_uri = format!("/api/v1/pending-deletes?task_id={id}");
+    let (status, pending) =
+        admin_call(Arc::clone(app), "GET", &pending_uri, Some(TOKEN), None).await;
+    assert_eq!(status, 200, "{pending}");
+    assert_eq!(pending.as_array().unwrap().len(), 1, "{pending}");
+    assert!(std::path::Path::new(&file_path).exists());
+
+    // Reject keeps the file and protects it.
+    let (status, report) = admin_call(
+        Arc::clone(app),
+        "POST",
+        "/api/v1/pending-deletes/reject",
+        Some(TOKEN),
+        Some(serde_json::json!({ "task_id": id })),
+    )
+    .await;
+    assert_eq!(status, 200, "{report}");
+    assert_eq!(report["resolved"].as_array().unwrap().len(), 1);
+    assert!(std::path::Path::new(&file_path).exists());
+    let (_, pending) = admin_call(Arc::clone(app), "GET", &pending_uri, Some(TOKEN), None).await;
+    assert_eq!(pending.as_array().unwrap().len(), 0);
+
+    // Unprotect, freeze again, then approve with skip_remote_recheck → unlinked.
+    sqlx::query("UPDATE media_files SET delete_protected = FALSE WHERE task_id = $1")
+        .bind(t.as_uuid())
+        .execute(&pool)
+        .await
+        .unwrap();
+    for n in [4, 5] {
+        trigger_when_free(app, id).await;
+        wait_runs(&pool, t, n).await;
+    }
+    let (status, pending) =
+        admin_call(Arc::clone(app), "GET", &pending_uri, Some(TOKEN), None).await;
+    assert_eq!(status, 200);
+    assert_eq!(pending.as_array().unwrap().len(), 1, "{pending}");
+    let (status, report) = admin_call(
+        Arc::clone(app),
+        "POST",
+        "/api/v1/pending-deletes/approve",
+        Some(TOKEN),
+        Some(serde_json::json!({ "task_id": id, "skip_remote_recheck": true })),
+    )
+    .await;
+    assert_eq!(status, 200, "{report}");
+    assert_eq!(report["resolved"].as_array().unwrap().len(), 1, "{report}");
+    assert!(
+        !std::path::Path::new(&file_path).exists(),
+        "approved file unlinked"
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn sighup_reload_swaps_proxy_policy_engine_policy_and_admin_token() {
+    let Some(pool) = pg().await else { return };
+    let wire = MockServer::start().await;
+    let open115 =
+        Arc::new(Open115Driver::with_bases(Open115Bases::all(&wire.uri()), 1000).unwrap());
+    let storage = MockDriver::shared();
+    let dir = tempfile::tempdir().unwrap();
+    let url = std::env::var("VANE_TEST_DATABASE_URL").unwrap();
+    let env = test_env(dir.path(), &url);
+    let app = bootstrap_app(env.clone(), open115, storage).await;
+    assert_eq!(app.proxy.cfg().internal_bases.len(), 1);
+    assert_eq!(app.engine.policy().internal_base_aliases.len(), 0);
+
+    env.set(
+        "VANE_INTERNAL_BASE_ALIASES",
+        "http://192.168.1.10:19798, http://old.lan:19798",
+    );
+    env.set("VANE_TRUSTED_PROXY_HOPS", "2");
+    env.set("VANE_ADMIN_TOKEN", "rotated-token");
+    let new = app.reload_config().unwrap();
+    assert_eq!(new.internal_base_aliases.len(), 2);
+    assert_eq!(
+        app.proxy.cfg().internal_bases.len(),
+        3,
+        "canonical + 2 aliases"
+    );
+    assert_eq!(app.proxy.cfg().trusted_proxy_hops, 2);
+    assert_eq!(app.engine.policy().internal_base_aliases.len(), 2);
+    // The admin token rotates live.
+    let (status, _) = admin_call(
+        Arc::clone(&app),
+        "GET",
+        "/api/v1/accounts",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, 401);
+    let (status, _) = admin_call(
+        Arc::clone(&app),
+        "GET",
+        "/api/v1/accounts",
+        Some("rotated-token"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    // An invalid reload keeps the running configuration.
+    env.set("VANE_INTERNAL_BASE", "not a url");
+    assert!(app.reload_config().is_err());
+    assert_eq!(app.proxy.cfg().internal_bases.len(), 3);
+    let _ = pool;
+}
+
+#[tokio::test]
+#[ignore]
+async fn scheduler_resumes_paused_runs_and_flags_expired_refresh_tokens() {
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let app = &fx.app;
+    let account = create_account(app, &format!("acct-{}", fx.tag)).await;
+    set_listing(&fx.storage, vec![]);
+    let (t, _) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
+    // Slow listings keep the resumed run in flight across the next tick.
+    set_listing_delay(&fx.storage, Duration::from_secs(2));
+    // A resumable paused run with no cooldown, and an expiring refresh token.
+    let run = sync_runs::start(&pool, t, SyncRunMode::Full, 0, 0)
+        .await
+        .unwrap();
+    sync_runs::commit_page(
+        &pool,
+        run.id,
+        &[],
+        &serde_json::json!({ "queue": [{ "dir_id": "0", "rel_path": "", "depth": 0 }], "cursors": [null] }),
+    )
+    .await
+    .unwrap();
+    sync_runs::set_status(&pool, run.id, SyncRunStatus::PausedCooldown, None)
+        .await
+        .unwrap();
+
+    let scheduler = Scheduler::new(Arc::clone(app), SchedulerConfig::default());
+    scheduler.tick().await;
+    assert!(scheduler.is_running(t), "paused run dispatched");
+    scheduler.tick().await;
+    assert!(scheduler.is_running(t), "still in flight, dispatched once");
+    wait_runs(&pool, t, 1).await;
+    assert!(
+        until(
+            || async { scheduler.running() == 0 },
+            Duration::from_secs(5)
+        )
+        .await,
+        "registry still reports the task as running"
+    );
+    let (_, runs) = admin_call(
+        Arc::clone(app),
+        "GET",
+        &format!("/api/v1/sync-runs?task_id={}", t.as_uuid()),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(
+        runs.as_array().unwrap().len(),
+        1,
+        "same run resumed, no new run"
+    );
+    assert_eq!(runs[0]["status"], "COMPLETED");
+    // A disabled task is never dispatched.
+    let (status, _) = admin_call(
+        Arc::clone(app),
+        "PATCH",
+        &format!("/api/v1/sync-tasks/{}", t.as_uuid()),
+        Some(TOKEN),
+        Some(serde_json::json!({ "enabled": false })),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let run = sync_runs::start(&pool, t, SyncRunMode::Full, 0, 0)
+        .await
+        .unwrap();
+    sync_runs::set_status(&pool, run.id, SyncRunStatus::PausedCooldown, None)
+        .await
+        .unwrap();
+    scheduler.tick().await;
+    assert!(!scheduler.is_running(t), "disabled tasks stay paused");
+
+    // An expired refresh token flips the account to REAUTH_REQUIRED.
+    sqlx::query(
+        "UPDATE accounts SET refresh_token_expires_at = NOW() - INTERVAL '1 day' WHERE id = $1",
+    )
+    .bind(account.as_uuid())
+    .execute(&pool)
+    .await
+    .unwrap();
+    scheduler.tick().await;
+    let row = accounts::get(&pool, account).await.unwrap().unwrap();
+    assert_eq!(
+        row.status,
+        vane_core::enums::AccountStatus::ReauthRequired.as_str()
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn graceful_shutdown_aborts_long_runs_and_leaves_no_advisory_lock() {
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let app = &fx.app;
+    let account = create_account(app, &format!("acct-{}", fx.tag)).await;
+    set_listing(&fx.storage, vec![]);
+    set_listing_delay(&fx.storage, Duration::from_secs(30));
+    let (_, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
+    let (status, _) = trigger(app, id).await;
+    assert_eq!(status, 200);
+    assert!(
+        until(|| lock_held(&pool, id), Duration::from_secs(10)).await,
+        "run never took the lock"
+    );
+    assert_eq!(app.runs.active(), 1, "run in flight");
+    let start = Instant::now();
+    let aborted = app.shutdown(Duration::from_millis(300)).await;
+    assert_eq!(
+        aborted, 1,
+        "the long run was aborted after the grace period"
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "shutdown respects the grace bound"
+    );
+    // The aborted guard detached its session; the server releases the lock.
+    let free = until(
+        || async { !lock_held(&pool, id).await },
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(free, "no advisory lock may survive shutdown");
+}
+
+#[tokio::test]
+#[ignore]
+async fn media_servers_crud_bindings_and_routing_table_reload() {
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let app = &fx.app;
+    let account = create_account(app, &format!("acct-{}", fx.tag)).await;
+    let (_, task_id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
+
+    let (status, server) = admin_call(
+        Arc::clone(app),
+        "POST",
+        "/api/v1/media-servers",
+        Some(TOKEN),
+        Some(serde_json::json!({
+            "name": format!("emby-{}", fx.tag),
+            "server_kind": "EMBY",
+            "upstream_url": "http://emby:8096",
+            "api_key": "secret-key",
+            "route_host": format!("media-{}.example.com", fx.tag),
+            "path_prefix_map": [{ "container": "/media", "host": "/volume1/media" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, 201, "{server}");
+    let server_id = server["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        server["route_host"],
+        format!("media-{}.example.com", fx.tag),
+        "normalised by the domain"
+    );
+    assert_eq!(
+        app.proxy.servers().servers().len(),
+        1,
+        "routing table reloaded"
+    );
+
+    // Bind the task to the server: the table carries the scope.
+    let (status, bindings) = admin_call(
+        Arc::clone(app),
+        "PUT",
+        &format!("/api/v1/sync-tasks/{task_id}/servers"),
+        Some(TOKEN),
+        Some(serde_json::json!([{ "media_server_id": server_id.parse::<uuid::Uuid>().unwrap(), "library_id": "lib1" }])),
+    )
+    .await;
+    assert_eq!(status, 200, "{bindings}");
+    assert_eq!(bindings[0]["library_id"], "lib1");
+    let table = app.proxy.servers();
+    let route = &table.servers()[0];
+    assert_eq!(route.allowed_tasks.len(), 1);
+    assert!(
+        route
+            .task_roots
+            .iter()
+            .any(|(t, _)| *t == TaskId::from_uuid(task_id)),
+        "all task roots feed Item.Path inference ({} roots)",
+        route.task_roots.len()
+    );
+    assert_eq!(route.path_prefix_map.len(), 1);
+    // Binding an unknown server is a 404.
+    let (status, _) = admin_call(
+        Arc::clone(app),
+        "PUT",
+        &format!("/api/v1/sync-tasks/{task_id}/servers"),
+        Some(TOKEN),
+        Some(serde_json::json!([{ "media_server_id": uuid::Uuid::now_v7() }])),
+    )
+    .await;
+    assert_eq!(status, 404);
+
+    // PATCH: clear the host route, move to a dedicated port; duplicates → 409.
+    let (status, server) = admin_call(
+        Arc::clone(app),
+        "PATCH",
+        &format!("/api/v1/media-servers/{server_id}"),
+        Some(TOKEN),
+        Some(serde_json::json!({ "route_host": null, "listen_port": 8098 })),
+    )
+    .await;
+    assert_eq!(status, 200, "{server}");
+    assert!(server["route_host"].is_null());
+    assert_eq!(server["listen_port"], 8098);
+    assert_eq!(app.extra_listen_ports(), vec![8098]);
+    let (status, _) = admin_call(
+        Arc::clone(app),
+        "POST",
+        "/api/v1/media-servers",
+        Some(TOKEN),
+        Some(serde_json::json!({
+            "name": format!("emby2-{}", fx.tag),
+            "server_kind": "EMBY",
+            "upstream_url": "http://emby:8096",
+            "api_key": "k",
+            "listen_port": 8098
+        })),
+    )
+    .await;
+    assert_eq!(status, 409, "port already bound");
+    // Disabling a server removes it from the routing table without deleting it.
+    let (status, _) = admin_call(
+        Arc::clone(app),
+        "PATCH",
+        &format!("/api/v1/media-servers/{server_id}"),
+        Some(TOKEN),
+        Some(serde_json::json!({ "enabled": false })),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(app.proxy.servers().servers().is_empty());
+    // Deleting the server cascades the binding and reloads the table.
+    let (status, _) = admin_call(
+        Arc::clone(app),
+        "DELETE",
+        &format!("/api/v1/media-servers/{server_id}"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, 204);
+    let (status, bindings) = admin_call(
+        Arc::clone(app),
+        "GET",
+        &format!("/api/v1/sync-tasks/{task_id}/servers"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(bindings.as_array().unwrap().len(), 0);
+    let (status, _) = admin_call(
+        Arc::clone(app),
+        "GET",
+        "/api/v1/task-media-servers",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(
+        media_servers::get(
+            &pool,
+            vane_core::ids::MediaServerId::from_uuid(server_id.parse().unwrap())
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+}

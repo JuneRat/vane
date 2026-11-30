@@ -1,5 +1,6 @@
-//! `vane-server` library — the process-internal building blocks the `vane`
-//! binary composes (architecture.md §1.1): the `DirectLinkResolver` behind
+//! `vane-server` library — everything the `vane` binary composes
+//! (architecture.md §1.1, §7): the composition root ([`App`]), the `:19799`
+//! Admin API, the periodic scheduler, the `DirectLinkResolver` behind
 //! `:8097`/`:19798`, the cancel-safe link singleflight and the token
 //! orchestration shared with `vane-sync` (architecture.md §4, §5.1–§5.2).
 //!
@@ -8,7 +9,11 @@
 //! implementations bind them to `vane-db`. This is the only crate allowed to
 //! depend on every other Vane crate (AGENTS.md §2).
 
+pub mod admin;
+pub mod app;
+pub mod auth_sessions;
 pub mod resolver;
+pub mod scheduler;
 pub mod token;
 
 use std::sync::Arc;
@@ -25,9 +30,12 @@ use vane_core::{
 use vane_db::{DbError, json::QuotaConfigJson, repos::accounts, rows::ResolveHit};
 use vane_drivers::DriverError;
 
+pub use app::{App, BootError, BootstrapDeps, ReloadSource, RunRegistry};
+pub use auth_sessions::{AuthSessions, SessionState, SessionView};
 #[cfg(feature = "test-hooks")]
 pub use resolver::Hook;
 pub use resolver::{DirectLinkResolver, ResolverConfig};
+pub use scheduler::{Scheduler, SchedulerConfig};
 pub use token::{OrchestrationError, OrchestratorConfig, TokenOrchestrator};
 
 /// Library failures.

@@ -4,6 +4,7 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use vane_core::{
+    credentials::Credentials,
     crypto::MasterKey,
     entity::{Account, RateLimits},
     enums::{AccountStatus, IpScope},
@@ -80,6 +81,17 @@ pub async fn list(pool: &PgPool) -> Result<Vec<AccountRow>> {
         .fetch_all(pool)
         .await
         .map_err(Into::into)
+}
+
+/// Rename an account (unique; a duplicate surfaces as `UniqueViolation`).
+pub async fn set_name(pool: &PgPool, id: AccountId, name: &str) -> Result<bool> {
+    let n = sqlx::query("UPDATE accounts SET name = $2, updated_at = NOW() WHERE id = $1")
+        .bind(id.as_uuid())
+        .bind(name)
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(n > 0)
 }
 
 /// Overwrite the status column; returns whether a row matched.
@@ -170,6 +182,57 @@ pub async fn apply_refreshed_credentials(
     } else {
         RefreshCas::VersionConflict
     })
+}
+
+/// Outcome of a re-authorization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reauth {
+    /// The fresh envelope replaced the old one and `token_version` was bumped.
+    Applied,
+    /// Account row does not exist.
+    NotFound,
+}
+
+/// Replace an account's credentials after a successful re-authorization
+/// (Admin API `target_account_id`): new envelope, new absolute refresh expiry,
+/// `token_version + 1` (any in-flight refresh CAS now loses), status `ACTIVE`.
+pub async fn reauthorize(
+    pool: &PgPool,
+    id: AccountId,
+    credentials: &Credentials,
+    key: &MasterKey,
+) -> Result<Reauth> {
+    let enc = seal_credentials(key, id, credentials)?;
+    let n = sqlx::query(
+        "UPDATE accounts
+         SET credentials_enc = $2, refresh_token_expires_at = $3, token_version = token_version + 1,
+             status = $4, updated_at = NOW()
+         WHERE id = $1",
+    )
+    .bind(id.as_uuid())
+    .bind(&enc)
+    .bind(credentials.refresh_token_expires_at())
+    .bind(AccountStatus::Active.as_str())
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(if n > 0 {
+        Reauth::Applied
+    } else {
+        Reauth::NotFound
+    })
+}
+
+/// Delete an account. Fails with a unique/FK violation while tasks or media
+/// files still reference it (`ON DELETE RESTRICT`) — callers check first and
+/// surface a 409.
+pub async fn delete(pool: &PgPool, id: AccountId) -> Result<bool> {
+    let n = sqlx::query("DELETE FROM accounts WHERE id = $1")
+        .bind(id.as_uuid())
+        .execute(pool)
+        .await?
+        .rows_affected();
+    Ok(n > 0)
 }
 
 /// Mark every account whose refresh token has lapsed as `REAUTH_REQUIRED`
