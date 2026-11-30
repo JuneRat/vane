@@ -220,7 +220,13 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
   - **有界约束**：限制单任务目录拉取并发度（默认 `max_concurrent_dir_fetches = 1`，最大 2）、最大目录深度（`max_depth = 64`，防远端目录环）与每页拉取超时。
   - **页级原子断点续扫与调度恢复**：每拉取完一页目录列表，**必须在同一短 PG 事务内原子写入两项内容：① 将本页全部远端条目幂等 `UPSERT` 到持久化暂存表 `sync_run_items`（`ON CONFLICT (sync_run_id, file_id) DO UPDATE`）；② 推进 `sync_runs.bfs_checkpoint` 游标与剩余队列**。严禁只在内存中缓存已扫目录却只持久化剩余队列（否则暂停/重启会丢失已扫目录结果并误判缺失）。若崩溃发生在提交前，恢复时安全重放当前页；若发生在提交后，直接续扫下一页。若触发 `429` 频控，保留断点进入 `PAUSED_COOLDOWN`，内置后台调度器周期巡检（如每 30–60 秒）自动恢复冷却期满的 `PAUSED_COOLDOWN` 运行（即使无 `cron_expr` 也不会永久停滞），沿用原 `sync_run_id` 与递增任务序 `run_seq` 续扫；**删除阶段仍严格要求整轮 BFS 队列耗尽且 `failed_dirs == 0` 才允许执行**。
   - **启动残留对账**：服务启动且调度器开始前，扫描所有未持活跃锁的 `sync_runs.status = 'RUNNING'` 残留记录——存在 `bfs_checkpoint` 时转为 `PAUSED_COOLDOWN` 待自动续扫，否则转为 `ABORTED_ERROR`（记录重启中断原因并清理其 `sync_run_items` 暂存记录）。
-- **`[Phase 2]` 增量同步**：不假设祖先目录 `remote_mtime` 随深层修改递归冒泡；优先采用平铺倒序接口（`show_dir=0&o=user_utime&asc=0`）早停发现新增/变更，配合低频全量对账收敛删改与移动，并提供 `POST /api/v1/sync/trigger-path` 定点入库。
+- **平铺倒序接口实测（P2-0.2 Wave 0，2026-12-01，真实 115 开放平台）**：`GET /open/ufile/files?cid=<root>&show_dir=0&cur=0&custom_order=2&o=user_utime&asc=0&limit=1150&offset=N`
+  - **确实递归整棵子树**：返回 `cid` 之下所有层级的文件（不含目录本身），深层文件仅以 `pid` 标识其直接父目录，**不返回相对路径**；`path[]` 只是 `cid` 自身的祖先链。→ 新出现的嵌套子目录必须靠 `cloud_dirs`（`dir_id` → `remote_rel_path`，父链由 BFS 快照提供）局部反查拼出 `remote_rel_path`；`pid` 不在 `cloud_dirs` 中时需要一次定向 BFS 补齐该父链。`cur=1` 则只列当前目录（非递归）。
+  - **`custom_order=2` 是 `o`/`asc` 生效的前提**：缺省时服务端静默回落 `order=file_name, is_asc=1`（按文件名升序），倒序早停完全失效。`o=user_utime`（单下划线，引擎现用）→ `order=user_utime`；文档写的 `o=user__utime` 实际被映射成 `order=user_ptime`（另一排序键），**不要用**。
+  - **分页上限**：`limit` 最大 **1150**（传 5000 被钳到 1150）；`offset` 超过总数返回空数组且 `state=true`，不报错。
+  - **`user_utime`（`upt`/`uet`）语义**：上传与网盘内复制会写入（复制件 `uppt` = 复制时刻）；**开放 API 的 `rename`（`/open/ufile/update`）与 `move` 均不更新 `upt`/`uet`/`uppt`**（对照实验：改名/移出移回前后三个时间戳完全不变）；网页端改名似乎会更新（两份副本的 `upt` 恰在网页端改名时刻），故**不可依赖**。→ 倒序平铺只能可靠发现"新增"（上传/秒传/复制），改名与移动必须由低频全量 BFS 对账收敛，不能指望 `user_utime` 早停。
+  - `pick_code` 在 API 移动/改名前后保持不变（Wave 0 S1 已验证），`.strm` 无需随之重写。
+- **`[Phase 2]` 增量同步**：不假设祖先目录 `remote_mtime` 随深层修改递归冒泡；以上述平铺倒序接口（必须带 `custom_order=2`）早停发现新增，配合低频全量对账收敛删改与移动（`user_utime` 不覆盖改名/移动），并提供 `POST /api/v1/sync/trigger-path` 定点入库。
 
 ### 6.2 同步流水线执行顺序
 
