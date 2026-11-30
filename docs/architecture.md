@@ -24,7 +24,7 @@
 | 并发与缓存 | `moka`（`future` + `Expiry`）、`governor`（GCRA）、`arc-swap` | 细粒度动态 TTL、低开销限速与无锁配置热切换 |
 | 安全与文件 | `chacha20poly1305`、`argon2`、`blake3`、`tempfile`、`rustix`（或 `cap-std`）、`unicode-normalization` | 现代 AEAD/KDF/高速哈希、安全非覆盖文件原语（`NOREPLACE` / `dirfd` + `O_NOFOLLOW`）与文件名规范化 |
 | 可观测性 | `tracing` 结构化日志；`/healthz`（Phase 1）；Prometheus `/metrics`（`[Phase 2]`） | 低成本结构化诊断，Phase 2 平滑接入指标监控 |
-| 部署与前端 | Phase 1 运行基线为 **Linux（内核 ≥ 3.15，Docker / NAS）**；Docker Compose（`vane` 静态镜像 + `postgres:18-alpine` 内网桥接，PG 18 卷挂 `/var/lib/postgresql`）；`[Phase 2]` 可选 `React + TS + Vite` 嵌入 SPA | 保障 `RENAME_NOREPLACE` 等内核原子非覆盖能力；单栈轻量部署，不暴露 `5432` |
+| 部署与前端 | Phase 1 运行基线为 **Linux（内核 ≥ 3.15，Docker / NAS）**；Docker Compose（`vane` 镜像 + `postgres:18-alpine` 内网桥接，PG 18 卷挂 `/var/lib/postgresql`）；多阶段 `Dockerfile`：`rust:1-bookworm` 按 `rust-toolchain.toml` 自动安装固定工具链并以 `--locked --release` 构建，运行时 `debian:bookworm-slim`（rustls/webpki 根证书，无系统 OpenSSL 依赖），非 root 用户、`HEALTHCHECK` 调用 `vane healthcheck`；`[Phase 2]` 可选 `React + TS + Vite` 嵌入 SPA | 保障 `RENAME_NOREPLACE` 等内核原子非覆盖能力；单栈轻量部署，不暴露 `5432` |
 
 ### 1.3 6-Crate Workspace 结构与工程落地配置
 
