@@ -52,6 +52,8 @@ pub struct MemoryStore {
     pub stores: AtomicU32,
     /// Fail the next `n` persist calls with a backend error.
     pub fail_next_stores: AtomicU32,
+    /// Fail the next `n` load calls with a backend error.
+    pub fail_next_loads: AtomicU32,
     /// While `true`, `store_refreshed` always fails (exhausts retries).
     pub always_fail: Mutex<bool>,
 }
@@ -63,6 +65,7 @@ impl MemoryStore {
             loads: AtomicU32::new(0),
             stores: AtomicU32::new(0),
             fail_next_stores: AtomicU32::new(0),
+            fail_next_loads: AtomicU32::new(0),
             always_fail: Mutex::new(false),
         })
     }
@@ -85,6 +88,15 @@ impl CredentialStore for MemoryStore {
         _id: AccountId,
     ) -> std::result::Result<StoredCredentials, CredentialStoreError> {
         self.loads.fetch_add(1, SeqCst);
+        if self
+            .fail_next_loads
+            .fetch_update(SeqCst, SeqCst, |n| if n > 0 { Some(n - 1) } else { None })
+            .is_ok()
+        {
+            return Err(CredentialStoreError::Backend(Box::new(
+                std::io::Error::other("db blip on read"),
+            )));
+        }
         self.inner
             .lock()
             .unwrap()

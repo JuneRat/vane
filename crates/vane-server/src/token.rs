@@ -16,7 +16,11 @@
 //! - refreshes never extend `refresh_token_expires_at`;
 //! - a DB blip while persisting the *new* tokens (the old refresh token is
 //!   already dead) retries with bounded backoff and keeps the pair in memory
-//!   so the next load re-attempts persistence instead of losing it.
+//!   so the next load re-attempts persistence instead of losing it — and
+//!   serves it from there without a store read a broken DB would fail;
+//! - the pair handed to a caller is always coherent with its `token_version`:
+//!   a `VersionConflict` adopter uses the winner's pair under the winner's
+//!   version, never its own unsaved pair.
 
 use std::{
     collections::HashMap,
@@ -165,11 +169,13 @@ impl TokenOrchestrator {
     }
 
     /// [`TokenOrchestrator::load`] plus the `token_version` the pair was read
-    /// under (the CAS token the state machine reasons about).
+    /// under (the CAS token the state machine reasons about). A pair buffered
+    /// from a failed persist is served from memory with the version it was
+    /// produced from — no store round-trip that a still-broken DB would fail.
     async fn load_stored(&self, account_id: AccountId) -> OrchestratorResult<(Credentials, u64)> {
         self.ensure_usable(account_id).await?;
-        if let Some(c) = self.try_persist_pending(account_id).await? {
-            return Ok((c, self.store.load(account_id).await?.token_version));
+        if let Some(buffered) = self.try_persist_pending(account_id).await? {
+            return Ok(buffered);
         }
         let stored = self.store.load(account_id).await?;
         if !stored
@@ -199,19 +205,22 @@ impl TokenOrchestrator {
             Ok(v) => return Ok(v),
             Err(e) => e,
         };
+        // One refresh per call, tracked apart from the transient-retry budget:
+        // a `Retryable` blip before the `AuthExpired` must not consume it.
+        let mut refreshed = false;
         let mut attempt: u32 = 0;
         loop {
             match &last {
                 DriverError::Upstream {
                     kind: ErrorKind::AuthExpired,
                     ..
-                } if attempt == 0 => {
+                } if !refreshed => {
                     // One locked refresh (no-op if someone else already won)
                     // and exactly one replay — never a second refresh for the
                     // same token_version.
+                    refreshed = true;
                     let (fresh, v) = self.refresh_locked(account_id, version_used).await?;
                     version_used = v;
-                    attempt += 1;
                     match op(fresh).await {
                         Ok(v) => return Ok(v),
                         Err(e) => last = e,
@@ -366,9 +375,8 @@ impl TokenOrchestrator {
         account_id: AccountId,
         expected_version: u64,
     ) -> OrchestratorResult<(Credentials, u64)> {
-        if let Some(c) = self.try_persist_pending(account_id).await? {
-            let v = self.store.load(account_id).await?.token_version;
-            return Ok((c, v));
+        if let Some(buffered) = self.try_persist_pending(account_id).await? {
+            return Ok(buffered);
         }
         // Double check under both locks: only an advanced token_version proves
         // a concurrent winner — an access token can be refused by 115 while
@@ -441,21 +449,26 @@ impl TokenOrchestrator {
             latest.credentials.refresh_token_expires_at(),
         )
         .map_err(|e| CredentialStoreError::Backend(Box::new(e)))?;
-        self.persist(account_id, latest.token_version, fresh.clone())
-            .await?;
-        let stored_version = self.store.load(account_id).await?.token_version;
-        Ok((fresh, stored_version))
+        // The pair handed back is always coherent with its version: our own
+        // fresh pair under the version it was stored at, or — when another
+        // writer won the CAS — that winner's pair under the winner's version.
+        self.persist(account_id, latest.token_version, fresh).await
     }
 
-    /// CAS-persist fresh tokens with bounded retries; on a persistent DB
-    /// failure the pair is buffered in memory and re-attempted on the next
-    /// load so it is never lost (the old refresh token is already dead).
+    /// CAS-persist fresh tokens with bounded retries and report the pair to
+    /// use together with the `token_version` it is known under. `Applied` is
+    /// the stored successor (`expected + 1`); on a persistent DB failure the
+    /// pair is buffered in memory (old refresh token already dead) and
+    /// reported under `expected`, re-attempted on the next load; on
+    /// `VersionConflict` the winner's stored pair is re-read and reported
+    /// under the winner's version — never our unsaved pair under a version it
+    /// was never stored at.
     async fn persist(
         &self,
         account_id: AccountId,
         expected_version: u64,
         fresh: Credentials,
-    ) -> OrchestratorResult<()> {
+    ) -> OrchestratorResult<(Credentials, u64)> {
         let mut attempt = 0;
         loop {
             match self
@@ -463,10 +476,12 @@ impl TokenOrchestrator {
                 .store_refreshed(account_id, expected_version, &fresh)
                 .await
             {
-                Ok(()) => return Ok(()),
+                Ok(()) => return Ok((fresh, expected_version + 1)),
                 Err(CredentialStoreError::VersionConflict { .. }) => {
-                    // Another writer won the race; its tokens are at least as new.
-                    return Ok(());
+                    // Another writer won the race; its tokens are at least as
+                    // new and are what everyone will refresh from.
+                    let winner = self.store.load(account_id).await?;
+                    return Ok((winner.credentials, winner.token_version));
                 }
                 Err(CredentialStoreError::NotFound(id)) => {
                     return Err(CredentialStoreError::NotFound(id).into());
@@ -486,7 +501,7 @@ impl TokenOrchestrator {
                                 },
                             );
                         tracing::error!(account = %account_id, "fresh tokens buffered in memory; persistence retried on next load");
-                        return Ok(());
+                        return Ok((fresh, expected_version));
                     }
                     tokio::time::sleep(
                         self.cfg.persist_backoff.saturating_mul(1 << attempt.min(6)),
@@ -497,11 +512,15 @@ impl TokenOrchestrator {
         }
     }
 
-    /// Re-attempt a buffered persistence; `Some(creds)` when a pair was pending.
+    /// Re-attempt a buffered persistence; `Some((pair, version))` when a pair
+    /// was pending — the stored successor when it landed, the buffered pair
+    /// under its original version while the store still refuses it. The
+    /// buffer is dropped on `VersionConflict` (a winner is stored; `None`
+    /// sends the caller down the normal read path).
     async fn try_persist_pending(
         &self,
         account_id: AccountId,
-    ) -> OrchestratorResult<Option<Credentials>> {
+    ) -> OrchestratorResult<Option<(Credentials, u64)>> {
         let pending = self
             .pending
             .lock()
@@ -519,8 +538,8 @@ impl TokenOrchestrator {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(&account_id);
-                tracing::info!(account = %account_id, "buffered tokens persisted");
-                Ok(Some(p.credentials))
+                tracing::info!(account = %account_id, version = p.expected_version + 1, "buffered tokens persisted");
+                Ok(Some((p.credentials, p.expected_version + 1)))
             }
             Err(CredentialStoreError::VersionConflict { .. }) => {
                 self.pending
@@ -530,8 +549,9 @@ impl TokenOrchestrator {
                 Ok(None)
             }
             Err(_) => {
-                // Still cannot persist: keep using the fresh pair from memory.
-                Ok(Some(p.credentials))
+                // Still cannot persist: keep using the fresh pair from memory
+                // under the version it was produced from; no store read.
+                Ok(Some((p.credentials, p.expected_version)))
             }
         }
     }

@@ -465,13 +465,19 @@ async fn version_conflict_during_persist_adopts_the_winner() {
         refresh_token: SecretString::new("R2"),
         expires_in: 7200,
     }));
-    let orch = orchestrator(Arc::clone(&store), Arc::clone(&driver), dir, fast_cfg());
+    let orch = orchestrator(
+        Arc::clone(&store),
+        Arc::clone(&driver),
+        Arc::clone(&dir),
+        fast_cfg(),
+    );
     let c = orch.load(acct).await.unwrap();
     assert_eq!(
         c.access_token().expose(),
-        "OURS",
-        "this process keeps using its own fresh pair"
+        "THEIRS",
+        "the CAS lost: the winner's stored pair is what gets used"
     );
+    assert_eq!(c.refresh_token().expose(), "R9", "pair is coherent");
     // CAS lost: nothing overwritten, the stored pair is the winner's.
     assert_eq!(
         store.stores.load(std::sync::atomic::Ordering::SeqCst),
@@ -483,6 +489,79 @@ async fn version_conflict_during_persist_adopts_the_winner() {
         "THEIRS"
     );
     assert_eq!(store.current().token_version, 2);
+    assert!(
+        dir.refresh_cooldown.lock().unwrap().is_none(),
+        "a lost CAS is not throttling"
+    );
+}
+
+#[tokio::test]
+async fn transient_failure_before_auth_expired_still_gets_its_refresh() {
+    let acct = AccountId::generate();
+    let store = MemoryStore::arc(creds("OLD", "R1", 3600));
+    let driver = MockDriver::shared();
+    driver.queue_refresh(Ok(tokens("NEW", "R2")));
+    let dir = MockDirectory::arc(vec![MockDirectory::active(acct)]);
+    let orch = orchestrator(Arc::clone(&store), Arc::clone(&driver), dir, fast_cfg());
+    // Call 1: a transport blip; call 2 (same token): 40140125; call 3: ok.
+    let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let calls2 = Arc::clone(&calls);
+    let r = orch
+        .call(acct, move |c| {
+            let n = calls2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let stale = c.access_token().expose() == "OLD";
+            let token = c.access_token().expose().to_owned();
+            Box::pin(async move {
+                match (n, stale) {
+                    (0, _) => Err(DriverErrorKind::Retryable.into()),
+                    (_, true) => Err(DriverErrorKind::AuthExpired.into()),
+                    (_, false) => Ok(token),
+                }
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        r, "NEW",
+        "the retry budget must not consume the one refresh"
+    );
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    assert_eq!(driver.refresh_calls(), 1);
+    assert_eq!(store.current().token_version, 2);
+}
+
+#[tokio::test]
+async fn buffered_tokens_are_served_without_touching_a_broken_store() {
+    let acct = AccountId::generate();
+    let store = MemoryStore::arc(creds("EXPIRED", "R1", -10));
+    *store.always_fail.lock().unwrap() = true;
+    let driver = MockDriver::shared();
+    driver.queue_refresh(Ok(tokens("FRESH", "R2")));
+    let dir = MockDirectory::arc(vec![MockDirectory::active(acct)]);
+    let orch = orchestrator(Arc::clone(&store), Arc::clone(&driver), dir, fast_cfg());
+    // Writes fail: after bounded retries the pair is buffered.
+    let c = orch.load(acct).await.unwrap();
+    assert_eq!(c.access_token().expose(), "FRESH");
+    // Reads fail too now: the buffered pair is still served, straight from
+    // memory, instead of the follow-up store read failing the whole load.
+    store
+        .fail_next_loads
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let reads_before = store.loads.load(std::sync::atomic::Ordering::SeqCst);
+    let c = orch.load(acct).await.unwrap();
+    assert_eq!(c.access_token().expose(), "FRESH");
+    assert_eq!(
+        store.loads.load(std::sync::atomic::Ordering::SeqCst),
+        reads_before,
+        "no store read while a buffered pair is pending and unpersistable"
+    );
+    // Recovery persists the buffer under its successor version.
+    *store.always_fail.lock().unwrap() = false;
+    let c = orch.load(acct).await.unwrap();
+    assert_eq!(c.access_token().expose(), "FRESH");
+    assert_eq!(store.current().token_version, 2);
+    assert_eq!(store.current().credentials.access_token().expose(), "FRESH");
+    assert_eq!(driver.refresh_calls(), 1);
 }
 
 #[tokio::test]
