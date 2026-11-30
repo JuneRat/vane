@@ -474,14 +474,16 @@ pub fn engine(
         creds: Arc::new(StoreCredentialSource::new(store)),
         limiter: Arc::new(RateLimiters::new()),
         fetcher,
-        config: SyncConfig {
-            retry_backoff: std::time::Duration::from_millis(5),
-            cooldown: std::time::Duration::from_secs(1800),
-            ..SyncConfig::default()
-        }
-        .normalized(),
-        internal_base: InternalBase::new(BASE).unwrap(),
-        internal_base_aliases: vec![],
+        policy: arc_swap::ArcSwap::from_pointee(vane_sync::SyncPolicy {
+            config: SyncConfig {
+                retry_backoff: std::time::Duration::from_millis(5),
+                cooldown: std::time::Duration::from_secs(1800),
+                ..SyncConfig::default()
+            }
+            .normalized(),
+            internal_base: InternalBase::new(BASE).unwrap(),
+            internal_base_aliases: vec![],
+        }),
         notifier: None,
     }
 }

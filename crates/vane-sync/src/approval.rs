@@ -205,7 +205,7 @@ impl SyncEngine {
                 limiter: Arc::clone(&self.limiter),
                 limits,
                 account_id: task.account_id(),
-                page_size: self.config.page_size,
+                page_size: self.policy().config.page_size,
             };
             let root = RootDir::open(task.local_root().as_str()).map_err(|e| {
                 SyncError::LocalRootUnavailable(task.local_root().as_str().to_owned(), e)

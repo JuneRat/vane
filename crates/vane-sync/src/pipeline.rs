@@ -31,6 +31,7 @@ use vane_core::{
     ids::{AccountId, SyncRunId, TaskId},
 };
 use vane_db::{
+    LockDomain, PgAdvisoryLockGuard,
     json::QuotaConfigJson,
     repos::{accounts, media_files, sync_runs, sync_tasks},
     rows::{CloudDirRecord, StagedItem},
@@ -49,6 +50,9 @@ use crate::{
 pub struct RunOptions {
     /// Run even when the task is `enabled = FALSE` (manual trigger).
     pub force: bool,
+    /// Fail fast with [`SyncError::TaskBusy`] instead of waiting for the
+    /// task lock (manual triggers from the Admin API).
+    pub nowait: bool,
 }
 
 /// Counters written to `sync_runs.stats`.
@@ -189,6 +193,8 @@ struct BfsResult {
 /// Per-run context shared by every phase.
 pub(crate) struct RunCtx<'a> {
     pub engine: &'a SyncEngine,
+    /// Policy snapshot taken when the run started.
+    pub policy: Arc<crate::SyncPolicy>,
     pub pool: PgPool,
     pub task: SyncTask,
     pub account_id: AccountId,
@@ -272,7 +278,7 @@ impl RunCtx<'_> {
     /// Write the account cooldown (`429`).
     pub(crate) async fn cool_down(&self) {
         let until = OffsetDateTime::now_utc()
-            + time::Duration::try_from(self.engine.config.cooldown)
+            + time::Duration::try_from(self.policy.config.cooldown)
                 .unwrap_or(time::Duration::seconds(1800));
         if let Err(e) = accounts::set_sync_cooldown(&self.pool, self.account_id, Some(until)).await
         {
@@ -283,7 +289,7 @@ impl RunCtx<'_> {
     /// One page of `dir_id` with timeout, bounded retries and a single
     /// credential reload on `AuthExpired`.
     async fn list_page(&self, dir_id: &vane_core::ids::FileId, offset: u64) -> PageResult {
-        let cfg = &self.engine.config;
+        let cfg = &self.policy.config;
         let mut attempt: u32 = 0;
         loop {
             self.wait_list().await;
@@ -343,7 +349,7 @@ impl RunCtx<'_> {
     }
 
     async fn backoff(&self, attempt: u32) {
-        let base = self.engine.config.retry_backoff;
+        let base = self.policy.config.retry_backoff;
         let mult = 1u64 << attempt.min(6);
         tokio::time::sleep(base.saturating_mul(u32::try_from(mult).unwrap_or(64))).await;
     }
@@ -387,7 +393,7 @@ impl RunCtx<'_> {
             }],
         )
         .await?;
-        let workers = usize::from(self.engine.config.max_concurrent_dir_fetches);
+        let workers = usize::from(self.policy.config.max_concurrent_dir_fetches);
         let state = Arc::new(AsyncMutex::new(BfsState::new(
             checkpoint,
             self.task.remote_root_id().as_str(),
@@ -526,10 +532,10 @@ async fn bfs_worker(
                     too_deep,
                     samples,
                 } = classify_page(
-                    &ctx.engine.config.classifier,
+                    &ctx.policy.config.classifier,
                     &entry,
                     &page,
-                    ctx.engine.config.max_depth,
+                    ctx.policy.config.max_depth,
                 );
                 if samples > 0 {
                     ctx.stat(|s| s.samples_skipped += u64::from(samples));
@@ -608,7 +614,13 @@ impl SyncEngine {
     /// Run (or resume) one task end to end while holding the task-level
     /// advisory lock (step 1 and step 8).
     pub async fn run_task(&self, task_id: TaskId, opts: RunOptions) -> Result<RunOutcome> {
-        let guard = crate::lock_task(&self.pool, task_id).await?;
+        let guard = if opts.nowait {
+            PgAdvisoryLockGuard::try_acquire(&self.pool, LockDomain::SyncTask, task_id.as_uuid())
+                .await?
+                .ok_or(SyncError::TaskBusy(task_id))?
+        } else {
+            crate::lock_task(&self.pool, task_id).await?
+        };
         let outcome = self.run_locked(task_id, opts).await;
         // Step 8: explicit release. On error the guard's Drop detaches the
         // session, so the lock is never leaked either way.
@@ -704,6 +716,7 @@ impl SyncEngine {
         let account_id = task.account_id();
         let ctx = RunCtx {
             engine: self,
+            policy: self.policy(),
             pool: self.pool.clone(),
             task,
             account_id,

@@ -25,6 +25,8 @@ pub mod ratelimit;
 
 use std::{sync::Arc, time::Duration};
 
+use arc_swap::ArcSwap;
+
 use async_trait::async_trait;
 use sqlx::PgPool;
 use vane_core::{
@@ -204,6 +206,19 @@ impl Fetcher for HttpFetcher {
     }
 }
 
+/// Hot-reloadable engine policy: tunables plus the `.strm` bases. Swapped
+/// lock-free by [`SyncEngine::set_policy`] on `SIGHUP`; a run in flight keeps
+/// the snapshot it started with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncPolicy {
+    /// Tunables.
+    pub config: SyncConfig,
+    /// Canonical `.strm` base.
+    pub internal_base: vane_core::strm::InternalBase,
+    /// Historical bases still accepted by the adoption fingerprint.
+    pub internal_base_aliases: Vec<vane_core::strm::InternalBase>,
+}
+
 /// The engine. Cheap to clone behind an `Arc`; one instance serves every task.
 pub struct SyncEngine {
     /// Database.
@@ -216,12 +231,8 @@ pub struct SyncEngine {
     pub limiter: Arc<RateLimiters>,
     /// Metadata downloader.
     pub fetcher: Arc<dyn Fetcher>,
-    /// Tunables.
-    pub config: SyncConfig,
-    /// Canonical `.strm` base.
-    pub internal_base: vane_core::strm::InternalBase,
-    /// Historical bases still accepted by the adoption fingerprint.
-    pub internal_base_aliases: Vec<vane_core::strm::InternalBase>,
+    /// Current policy snapshot.
+    pub policy: ArcSwap<SyncPolicy>,
     /// Optional debounced library-refresh scheduler.
     pub notifier: Option<Arc<Debouncer>>,
 }
@@ -229,8 +240,22 @@ pub struct SyncEngine {
 impl std::fmt::Debug for SyncEngine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SyncEngine")
-            .field("config", &self.config)
+            .field("policy", &self.policy.load())
             .finish_non_exhaustive()
+    }
+}
+
+impl SyncEngine {
+    /// Current policy snapshot.
+    #[must_use]
+    pub fn policy(&self) -> Arc<SyncPolicy> {
+        self.policy.load_full()
+    }
+
+    /// Swap the policy (`SIGHUP`): classifier whitelist, bases and tunables
+    /// apply to runs started afterwards.
+    pub fn set_policy(&self, policy: SyncPolicy) {
+        self.policy.store(Arc::new(policy));
     }
 }
 

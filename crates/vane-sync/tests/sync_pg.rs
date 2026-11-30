@@ -1289,7 +1289,13 @@ async fn disabled_tasks_refuse_to_run_unless_forced() {
         .unwrap_err();
     assert!(matches!(err, vane_sync::SyncError::TaskDisabled(_)));
     let out = engine
-        .run_task(t.id(), RunOptions { force: true })
+        .run_task(
+            t.id(),
+            RunOptions {
+                force: true,
+                nowait: false,
+            },
+        )
         .await
         .unwrap();
     assert!(out.is_terminal());

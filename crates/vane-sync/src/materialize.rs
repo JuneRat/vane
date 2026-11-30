@@ -169,7 +169,7 @@ fn strm_content(ctx: &RunCtx<'_>, item: &SyncRunItemRow) -> Result<StrmUrl> {
     let key = item_play_key(item)?
         .ok_or_else(|| SyncError::Inconsistent("video without play_key".into()))?;
     Ok(strm::build(
-        &ctx.engine.internal_base,
+        &ctx.policy.internal_base,
         ctx.driver_kind,
         &key,
         &video_ext(&item.remote_rel_path)?,
@@ -206,7 +206,7 @@ async fn converge_orphan_intent(ctx: &RunCtx<'_>, row: &DomainFile) -> Result<()
             let target = current.local_rel_path().unwrap_or_default().to_owned();
             let fp = if current.category() == FileCategory::Video {
                 Fingerprint::Strm(strm::build(
-                    &ctx.engine.internal_base,
+                    &ctx.policy.internal_base,
                     ctx.driver_kind,
                     current
                         .play_key()
@@ -221,7 +221,7 @@ async fn converge_orphan_intent(ctx: &RunCtx<'_>, row: &DomainFile) -> Result<()
             };
             let outcome = read_target(ctx, &target, fp.max_bytes())?;
             let next = match outcome {
-                ReadOutcome::Content(b) if fp.matches(&ctx.engine.internal_base_aliases, &b) => {
+                ReadOutcome::Content(b) if fp.matches(&ctx.policy.internal_base_aliases, &b) => {
                     t(FileStatus::Active, Some(&target))
                 }
                 ReadOutcome::Absent => t(FileStatus::Deleted, Some(&target)),
@@ -530,7 +530,7 @@ async fn create_at(
             let _ = fsops::unlink_file(&dir, &tmp_name);
             match fsops::read_regular(&dir, name, fp.max_bytes())? {
                 ReadOutcome::Content(existing)
-                    if fp.matches(&ctx.engine.internal_base_aliases, &existing) =>
+                    if fp.matches(&ctx.policy.internal_base_aliases, &existing) =>
                 {
                     settle(ctx, row.id(), version, FileStatus::Active, Some(desired)).await?;
                     ctx.stat(|s| s.adopted += 1);
@@ -802,8 +802,8 @@ async fn download_meta(
         ctx.stat(|s| s.download_failures += 1);
         return Ok(None);
     };
-    let ua = ctx.engine.config.download_user_agent.clone();
-    let max = ctx.engine.config.classifier.max_bytes(category);
+    let ua = ctx.policy.config.download_user_agent.clone();
+    let max = ctx.policy.config.classifier.max_bytes(category);
     if item_size(item) > max {
         ctx.stat(|s| s.download_failures += 1);
         return Ok(None);

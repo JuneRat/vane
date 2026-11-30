@@ -34,6 +34,9 @@ pub enum SyncError {
     /// The task is disabled and the caller did not force the run.
     #[error("sync task {0} is disabled")]
     TaskDisabled(TaskId),
+    /// Another run (or approval) holds the task lock and `nowait` was set.
+    #[error("sync task {0} is busy")]
+    TaskBusy(TaskId),
     /// The account has no driver registered for its kind.
     #[error("no storage driver registered for {0}")]
     NoDriver(String),
