@@ -802,6 +802,33 @@ async fn pending_deletes_approve_and_reject_through_the_api() {
         admin_call(Arc::clone(app), "GET", &pending_uri, Some(TOKEN), None).await;
     assert_eq!(status, 200);
     assert_eq!(pending.as_array().unwrap().len(), 1, "{pending}");
+    // An explicit empty id list selects nothing (400) — never "all": a client
+    // whose filter matched no entry must not approve every frozen deletion.
+    for (route, extra) in [
+        (
+            "approve",
+            serde_json::json!({ "skip_remote_recheck": true }),
+        ),
+        ("reject", serde_json::json!({})),
+    ] {
+        let mut body = serde_json::json!({ "task_id": id, "ids": [] });
+        for (k, v) in extra.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        let (status, err) = admin_call(
+            Arc::clone(app),
+            "POST",
+            &format!("/api/v1/pending-deletes/{route}"),
+            Some(TOKEN),
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, 400, "{route}: {err}");
+        assert_eq!(err["error"]["code"], "bad_request");
+    }
+    assert!(std::path::Path::new(&file_path).exists());
+    let (_, pending) = admin_call(Arc::clone(app), "GET", &pending_uri, Some(TOKEN), None).await;
+    assert_eq!(pending.as_array().unwrap().len(), 1, "entry untouched");
     let (status, report) = admin_call(
         Arc::clone(app),
         "POST",

@@ -54,6 +54,7 @@ pub struct AdminState {
 }
 
 /// Error envelope: `{"error": {"code": "...", "message": "..."}}`.
+#[derive(Debug)]
 pub struct ApiError {
     status: StatusCode,
     code: &'static str,
@@ -1292,15 +1293,21 @@ struct ApprovalRequest {
     skip_remote_recheck: bool,
 }
 
-fn selection(ids: Option<Vec<Uuid>>) -> ApprovalSelection {
+fn selection(ids: Option<Vec<Uuid>>) -> ApiResult<ApprovalSelection> {
     match ids {
-        None => ApprovalSelection::All,
-        Some(ids) if ids.is_empty() => ApprovalSelection::All,
-        Some(ids) => ApprovalSelection::Only(
+        None => Ok(ApprovalSelection::All),
+        // An explicit empty list selects nothing. Treating it as "all" would
+        // let a client whose filter matched no entry approve every frozen
+        // deletion of the task; the whole batch must be asked for explicitly
+        // by omitting `ids`.
+        Some(ids) if ids.is_empty() => Err(ApiError::bad_request(
+            "ids must name at least one pending entry; omit it to select all",
+        )),
+        Some(ids) => Ok(ApprovalSelection::Only(
             ids.into_iter()
                 .map(vane_core::ids::PendingDeleteId::from_uuid)
                 .collect(),
-        ),
+        )),
     }
 }
 
@@ -1314,7 +1321,7 @@ async fn pending_approve(
         .engine
         .approve_pending(
             task_id,
-            selection(body.ids),
+            selection(body.ids)?,
             ApprovalOptions {
                 skip_remote_recheck: body.skip_remote_recheck,
             },
@@ -1340,7 +1347,7 @@ async fn pending_reject(
     let report = state
         .app
         .engine
-        .reject_pending(TaskId::from_uuid(body.task_id), selection(body.ids))
+        .reject_pending(TaskId::from_uuid(body.task_id), selection(body.ids)?)
         .await?;
     Ok(Json(report))
 }
@@ -1362,12 +1369,13 @@ mod tests {
     }
 
     #[test]
-    fn selection_maps_empty_ids_to_all() {
-        assert_eq!(selection(None), ApprovalSelection::All);
-        assert_eq!(selection(Some(vec![])), ApprovalSelection::All);
+    fn selection_requires_explicit_ids_and_refuses_an_empty_list() {
+        assert_eq!(selection(None).unwrap(), ApprovalSelection::All);
+        let err = selection(Some(vec![])).unwrap_err();
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
         let id = uuid::Uuid::now_v7();
         assert_eq!(
-            selection(Some(vec![id])),
+            selection(Some(vec![id])).unwrap(),
             ApprovalSelection::Only(vec![vane_core::ids::PendingDeleteId::from_uuid(id)])
         );
     }
