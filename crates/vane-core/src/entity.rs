@@ -881,7 +881,9 @@ impl MediaFile {
             FileStatus::ConflictCreate if p.local_rel_path.is_some() => {
                 return Err(fail("CONFLICT_CREATE requires local_rel_path = NULL"));
             }
-            FileStatus::ConflictCreate => {}
+            // CONFLICT_CREATE never held a path; DELETED is NULL when the file
+            // never materialised (expired CONFLICT_CREATE / vanished intent).
+            FileStatus::ConflictCreate | FileStatus::Deleted => {}
             _ if p.local_rel_path.is_none() => {
                 return Err(fail(format!(
                     "{} requires a non-NULL local_rel_path",
@@ -1355,6 +1357,10 @@ mod tests {
         assert!(
             file(FileStatus::Active, None, None, FileCategory::Nfo, None).is_err(),
             "ACTIVE needs a path"
+        );
+        assert!(
+            file(FileStatus::Deleted, None, None, FileCategory::Nfo, None).is_ok(),
+            "DELETED may be NULL when the file never materialised"
         );
         assert!(
             file(

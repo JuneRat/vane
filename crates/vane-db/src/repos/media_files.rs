@@ -254,6 +254,32 @@ pub async fn set_delete_protected(
         .transpose()
 }
 
+/// Administrator rejected a frozen delete (database.md §4.1):
+/// `DELETE_FROZEN → ACTIVE`, `missing_scans = 0`, `delete_protected = TRUE`,
+/// `row_version += 1` — guarded by `row_version` **and** the frozen status.
+pub async fn reject_delete(
+    pool: &PgPool,
+    id: MediaFileId,
+    expected_row_version: u64,
+) -> Result<Option<u64>> {
+    let new_version: Option<i64> = sqlx::query_scalar(
+        "UPDATE media_files
+         SET status = $2, missing_scans = 0, delete_protected = TRUE,
+             row_version = row_version + 1, updated_at = NOW()
+         WHERE id = $1 AND row_version = $3 AND status = $4
+         RETURNING row_version",
+    )
+    .bind(id.as_uuid())
+    .bind(FileStatus::Active.as_str())
+    .bind(i64_from_u64("row_version", expected_row_version)?)
+    .bind(FileStatus::DeleteFrozen.as_str())
+    .fetch_optional(pool)
+    .await?;
+    new_version
+        .map(|v| u64::try_from(v).map_err(|_| DbError::invariant("row_version is negative")))
+        .transpose()
+}
+
 /// Hot-path SQL for `:8097` (task-scoped). `'ACTIVE'` stays a literal on purpose:
 /// it must match `idx_media_resolve_active`'s partial predicate so the planner
 /// can use the covering index (database.md §1, §3.1). Verified by `tests/literals.rs`.
@@ -341,4 +367,79 @@ pub async fn count_by_status(pool: &PgPool, task_id: TaskId) -> Result<Vec<(Stri
         .fetch_all(pool)
         .await
         .map_err(Into::into)
+}
+
+/// Every live (non-`DELETED`) row of a task — the diff input of a sync run.
+pub async fn list_live(pool: &PgPool, task_id: TaskId) -> Result<Vec<MediaFile>> {
+    let rows: Vec<MediaFileRow> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM media_files WHERE task_id = $1 AND status <> $2 ORDER BY remote_rel_path, file_id"
+    ))
+    .bind(task_id.as_uuid())
+    .bind(FileStatus::Deleted.as_str())
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(MediaFile::try_from).collect()
+}
+
+/// Live rows that currently hold `rel_path` on disk (the partial unique index
+/// allows at most one for the owning statuses).
+pub async fn find_by_local_path(
+    pool: &PgPool,
+    task_id: TaskId,
+    rel_path: &str,
+) -> Result<Vec<MediaFile>> {
+    let rows: Vec<MediaFileRow> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM media_files WHERE task_id = $1 AND local_rel_path = $2 AND status <> $3 ORDER BY id"
+    ))
+    .bind(task_id.as_uuid())
+    .bind(rel_path)
+    .bind(FileStatus::Deleted.as_str())
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(MediaFile::try_from).collect()
+}
+
+/// Remote facts that may change without a move (content replaced in place).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteMeta {
+    /// Play key (required for `VIDEO`).
+    pub play_key: Option<String>,
+    /// Path relative to the remote root.
+    pub remote_rel_path: String,
+    /// Size in bytes.
+    pub size_bytes: u64,
+    /// Remote content hash, when known.
+    pub sha1: Option<String>,
+    /// Remote modification time, when known.
+    pub remote_mtime: Option<OffsetDateTime>,
+}
+
+/// Refresh the remote metadata of an existing row under a `row_version` guard
+/// (the content changed, so any approval snapshot must go stale). Returns the
+/// new `row_version`, or `None` when the row changed underneath.
+pub async fn update_remote_meta(
+    pool: &PgPool,
+    id: MediaFileId,
+    expected_row_version: u64,
+    meta: &RemoteMeta,
+) -> Result<Option<u64>> {
+    let new_version: Option<i64> = sqlx::query_scalar(
+        "UPDATE media_files
+         SET play_key = $2, remote_rel_path = $3, size_bytes = $4, sha1 = $5, remote_mtime = $6,
+             row_version = row_version + 1, updated_at = NOW()
+         WHERE id = $1 AND row_version = $7
+         RETURNING row_version",
+    )
+    .bind(id.as_uuid())
+    .bind(&meta.play_key)
+    .bind(&meta.remote_rel_path)
+    .bind(i64_from_u64("size_bytes", meta.size_bytes)?)
+    .bind(&meta.sha1)
+    .bind(meta.remote_mtime)
+    .bind(i64_from_u64("row_version", expected_row_version)?)
+    .fetch_optional(pool)
+    .await?;
+    new_version
+        .map(|v| u64::try_from(v).map_err(|_| DbError::invariant("row_version is negative")))
+        .transpose()
 }

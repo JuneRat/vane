@@ -86,6 +86,61 @@ pub async fn paused_run(pool: &PgPool, task_id: TaskId) -> Result<Option<SyncRun
         .map_err(Into::into)
 }
 
+/// Enforce "at most one resumable run per task": every `PAUSED_COOLDOWN` run
+/// except the newest is aborted (reason `superseded`) and its staging rows are
+/// deleted, in one transaction, so `sync_run_items` can never be orphaned by a
+/// newer run that was started while an older one was paused. Returns the number
+/// of runs superseded.
+pub async fn supersede_extra_paused(pool: &PgPool, task_id: TaskId) -> Result<u64> {
+    let mut tx = pool.begin().await?;
+    let stale: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM sync_runs WHERE task_id = $1 AND status = $2 ORDER BY run_seq DESC OFFSET 1",
+    )
+    .bind(task_id.as_uuid())
+    .bind(SyncRunStatus::PausedCooldown.as_str())
+    .fetch_all(&mut *tx)
+    .await?;
+    if stale.is_empty() {
+        tx.commit().await?;
+        return Ok(0);
+    }
+    let n = sqlx::query(
+        "UPDATE sync_runs SET status = $2, error_summary = $3, finished_at = NOW()
+         WHERE id = ANY($1::uuid[])",
+    )
+    .bind(&stale)
+    .bind(SyncRunStatus::AbortedError.as_str())
+    .bind("superseded by a newer PAUSED_COOLDOWN run of the same task")
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    sqlx::query("DELETE FROM sync_run_items WHERE sync_run_id = ANY($1::uuid[])")
+        .bind(&stale)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(n)
+}
+
+/// Staging rows of runs that already reached a terminal state are orphans;
+/// delete them (startup reconciliation). Returns rows removed.
+pub async fn purge_orphan_staging(pool: &PgPool) -> Result<u64> {
+    let n = sqlx::query(
+        "DELETE FROM sync_run_items WHERE sync_run_id IN (
+            SELECT id FROM sync_runs WHERE status = ANY($1::varchar[])
+        )",
+    )
+    .bind(vec![
+        SyncRunStatus::Completed.as_str(),
+        SyncRunStatus::AbortedError.as_str(),
+        SyncRunStatus::DeleteFrozen.as_str(),
+    ])
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(n)
+}
+
 /// Recent runs of a task, newest first.
 pub async fn list_for_task(pool: &PgPool, task_id: TaskId, limit: i64) -> Result<Vec<SyncRunRow>> {
     sqlx::query_as(&format!(

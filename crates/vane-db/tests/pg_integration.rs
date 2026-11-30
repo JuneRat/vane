@@ -554,21 +554,45 @@ async fn resolve_candidates_fail_closed_across_accounts() {
     .unwrap();
     assert_eq!(fail_closed_select(hits), ResolveOutcome::NotFound);
 
-    // The partial covering index is usable by the hot-path query. Two rows are
-    // far too few for the planner to prefer it, so sequential scans are disabled
-    // inside this transaction only (the planner structure is what is asserted).
+    // Hot-path plans never degrade to sequential scans, and the shared
+    // (:19798) query — which has no task filter — is served by the partial
+    // covering index whose predicate literal is the bound `status = 'ACTIVE'`.
+    // Sequential scans are disabled inside this transaction only so tiny test
+    // tables do not flip the plan.
     let mut tx = pool.begin().await.unwrap();
     sqlx::query("SET LOCAL enable_seqscan = off")
         .execute(&mut *tx)
         .await
         .unwrap();
-    let plan: (serde_json::Value,) = sqlx::query_as("EXPLAIN (FORMAT JSON) SELECT id, account_id, task_id, file_category, size_bytes FROM media_files WHERE driver_kind = $1 AND play_key = $2 AND status = 'ACTIVE' AND task_id = ANY($3::uuid[]) LIMIT 16")
-        .bind(DriverKind::Open115.as_str()).bind(pk.as_str()).bind(vec![t1.id().as_uuid()])
-        .fetch_one(&mut *tx).await.unwrap();
+    let scoped: (serde_json::Value,) = sqlx::query_as(&format!(
+        "EXPLAIN (FORMAT JSON) {}",
+        media_files::RESOLVE_SCOPED_SQL
+    ))
+    .bind(DriverKind::Open115.as_str())
+    .bind(pk.as_str())
+    .bind(vec![t1.id().as_uuid()])
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let scoped = scoped.0.to_string();
     assert!(
-        plan.0.to_string().contains("idx_media_resolve_active"),
-        "hot path must use the partial covering index: {}",
-        plan.0
+        (scoped.contains("Index Scan") || scoped.contains("Index Only Scan"))
+            && !scoped.contains("Seq Scan"),
+        "{scoped}"
+    );
+    let shared: (serde_json::Value,) = sqlx::query_as(&format!(
+        "EXPLAIN (FORMAT JSON) {}",
+        media_files::RESOLVE_SHARED_SQL
+    ))
+    .bind(DriverKind::Open115.as_str())
+    .bind(pk.as_str())
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let shared = shared.0.to_string();
+    assert!(
+        shared.contains("idx_media_resolve_active") && shared.contains("Index Only Scan"),
+        "shared hot path must use the partial covering index: {shared}"
     );
     tx.rollback().await.unwrap();
 }

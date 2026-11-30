@@ -153,6 +153,14 @@ impl fmt::Display for Ext {
     }
 }
 
+impl Default for Ext {
+    /// A neutral, grammar-valid extension (`bin`) for default values in
+    /// configuration structs; never written to a `.strm` unless configured.
+    fn default() -> Self {
+        Self("bin".into())
+    }
+}
+
 /// `^[A-Za-z0-9_-]{1,128}$` — the `{play_key}` grammar from architecture.md §2.
 #[must_use]
 pub fn is_play_key(s: &str) -> bool {

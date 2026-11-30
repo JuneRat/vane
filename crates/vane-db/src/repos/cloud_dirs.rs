@@ -72,3 +72,18 @@ pub async fn prune_before(pool: &PgPool, task_id: TaskId, run_seq: u64) -> Resul
         .rows_affected();
     Ok(n)
 }
+
+/// Directory id of a remote relative directory path (e.g. to list a file's
+/// parent when no `sha1` is available for the remote recheck).
+pub async fn by_rel_path(
+    pool: &PgPool,
+    task_id: TaskId,
+    remote_rel_path: &str,
+) -> Result<Option<CloudDirRow>> {
+    sqlx::query_as::<_, CloudDirRow>("SELECT id, task_id, dir_id, parent_dir_id, remote_rel_path, remote_mtime, last_seen_run_seq FROM cloud_dirs WHERE task_id = $1 AND remote_rel_path = $2")
+        .bind(task_id.as_uuid())
+        .bind(remote_rel_path)
+        .fetch_optional(pool)
+        .await
+        .map_err(Into::into)
+}

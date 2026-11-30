@@ -91,6 +91,28 @@ pub async fn freeze_many(pool: &PgPool, task_id: TaskId, reqs: &[FreezeRequest])
     Ok(n)
 }
 
+/// Every entry (any resolution) ever created for a media file, oldest first.
+pub async fn list_for_file(pool: &PgPool, media_file_id: Uuid) -> Result<Vec<PendingDeleteRow>> {
+    sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM pending_deletes WHERE media_file_id = $1 ORDER BY created_at, id"
+    ))
+    .bind(media_file_id)
+    .fetch_all(pool)
+    .await
+    .map_err(Into::into)
+}
+
+/// Fetch one entry by id.
+pub async fn get(pool: &PgPool, id: PendingDeleteId) -> Result<Option<PendingDeleteRow>> {
+    sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM pending_deletes WHERE id = $1"
+    ))
+    .bind(id.as_uuid())
+    .fetch_optional(pool)
+    .await
+    .map_err(Into::into)
+}
+
 /// Pending approvals of a task, oldest first.
 pub async fn list_pending(pool: &PgPool, task_id: TaskId) -> Result<Vec<PendingDeleteRow>> {
     sqlx::query_as(&format!(
