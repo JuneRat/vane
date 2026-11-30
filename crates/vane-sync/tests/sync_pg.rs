@@ -1454,3 +1454,155 @@ async fn fs_error_on_an_owned_file_never_counts_as_remote_missing() {
     );
     drop(first);
 }
+
+#[tokio::test]
+#[ignore]
+async fn moving_orphan_with_a_foreign_target_is_neither_adopted_nor_unlinked() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    driver.root(tree_movies());
+    driver.set(
+        "1",
+        movies(vec![file("601", "A.mkv", 700 * MB, "pc601", None)]),
+    );
+    run(&engine, &t).await;
+    let movies_dir = dir.path().join("Movies");
+    // Crash mid-move: the intent was written, the source is gone and a file
+    // that is *not* ours (a `.strm` for another pick code) sits at the target.
+    let row = row_by_file_id(&engine.pool, t.id(), "601").await.unwrap();
+    transition_row(
+        &engine.pool,
+        row,
+        FileStatus::Moving,
+        Some("Movies/A.strm"),
+        Some("Movies/B.strm"),
+    )
+    .await;
+    fs::remove_file(movies_dir.join("A.strm")).unwrap();
+    let foreign = strm_url("pcOther", "mkv").as_bytes().to_vec();
+    fs::write(movies_dir.join("B.strm"), &foreign).unwrap();
+    driver.set("1", movies(vec![])); // the file vanished remotely: orphan intent
+
+    let report = run(&engine, &t).await;
+    assert_eq!(report.status, SyncRunStatus::Completed, "{report:?}");
+    assert_eq!(
+        (
+            report.stats.intents_converged,
+            report.stats.fs_errors,
+            report.stats.deleted
+        ),
+        (1, 0, 0)
+    );
+    let row = row_by_file_id(&engine.pool, t.id(), "601").await.unwrap();
+    assert_eq!(
+        (row.status(), row.local_rel_path()),
+        (FileStatus::Deleted, None),
+        "a foreign target is never adopted as ours"
+    );
+    assert_eq!(
+        read(&movies_dir.join("B.strm")),
+        foreign,
+        "target untouched"
+    );
+    assert!(!movies_dir.join("A.strm").exists());
+
+    // Later scans keep leaving the foreign file alone.
+    run(&engine, &t).await;
+    assert_eq!(read(&movies_dir.join("B.strm")), foreign);
+}
+
+#[tokio::test]
+#[ignore]
+async fn blocked_move_with_a_vanished_source_recreates_without_clobbering() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    driver.root(tree_movies());
+    driver.set(
+        "1",
+        movies(vec![file("611", "A.mkv", 700 * MB, "pc611", None)]),
+    );
+    run(&engine, &t).await;
+    let movies_dir = dir.path().join("Movies");
+    // Remote rename to B.mkv; the source vanished on disk and a foreign file
+    // occupies the new target.
+    driver.set(
+        "1",
+        movies(vec![file("611", "B.mkv", 700 * MB, "pc611", None)]),
+    );
+    fs::remove_file(movies_dir.join("A.strm")).unwrap();
+    let foreign = strm_url("pcOther", "mkv").as_bytes().to_vec();
+    fs::write(movies_dir.join("B.strm"), &foreign).unwrap();
+
+    let report = run(&engine, &t).await;
+    assert_eq!(report.status, SyncRunStatus::Completed, "{report:?}");
+    assert_eq!(
+        (
+            report.stats.conflicts_move,
+            report.stats.conflicts_create,
+            report.stats.created
+        ),
+        (1, 1, 0),
+        "{report:?}"
+    );
+    let row = row_by_file_id(&engine.pool, t.id(), "611").await.unwrap();
+    assert_eq!(
+        (row.status(), row.local_rel_path()),
+        (FileStatus::ConflictCreate, None),
+        "falls back to a create that refuses the foreign occupant"
+    );
+    assert_eq!(
+        read(&movies_dir.join("B.strm")),
+        foreign,
+        "target untouched"
+    );
+    assert!(!movies_dir.join("A.strm").exists());
+
+    // Once the occupant is gone the file is created at the planned path.
+    fs::remove_file(movies_dir.join("B.strm")).unwrap();
+    let report = run(&engine, &t).await;
+    assert_eq!(report.stats.created, 1, "{report:?}");
+    let row = row_by_file_id(&engine.pool, t.id(), "611").await.unwrap();
+    assert_eq!(
+        (row.status(), row.local_rel_path()),
+        (FileStatus::Active, Some("Movies/B.strm"))
+    );
+    assert_eq!(
+        read(&movies_dir.join("B.strm")),
+        strm_url("pc611", "mkv").as_bytes()
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn writing_orphan_without_a_parent_directory_converges_to_deleted() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    // Crash before the parent directory was ever created: the intent target
+    // cannot even be opened. It must converge (nothing was written), not
+    // stay `WRITING` forever.
+    insert_intent(
+        &engine.pool,
+        &t,
+        "621",
+        "Movies/X.mkv",
+        FileCategory::Video,
+        Some("pc621"),
+        FileStatus::Writing,
+        Some("Movies/X.strm"),
+        None,
+    )
+    .await;
+    assert!(!dir.path().join("Movies").exists());
+    driver.root(vec![]);
+    let report = run(&engine, &t).await;
+    assert_eq!(report.status, SyncRunStatus::Completed, "{report:?}");
+    assert_eq!(
+        (report.stats.intents_converged, report.stats.fs_errors),
+        (1, 0)
+    );
+    let row = row_by_file_id(&engine.pool, t.id(), "621").await.unwrap();
+    assert_eq!(row.status(), FileStatus::Deleted);
+}

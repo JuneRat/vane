@@ -303,7 +303,7 @@
 - **移动（`MOVING` 意向）**：
   1. 移盘前先在 DB 写入 `status = 'MOVING'`（保留 `local_rel_path = old_path`，写入 `pending_target_path = new_path`）；
   2. 执行 `renameat_with(NOREPLACE)`，成功后提交 `local_rel_path = new_path`、`pending_target_path = NULL`、`status = 'ACTIVE'`；
-  3. **崩溃恢复**：下次扫描发现残留 `MOVING` 行：若 `old_path` 已不在且 `new_path` 存在并通过内容校验 → 移盘已完成，直接收敛为 `local_rel_path = new_path`、`status = 'ACTIVE'`；若 `old_path` 仍在 → 移盘未发生，按当前远端路径重新执行移动。
+  3. **崩溃恢复**：下次扫描发现残留 `MOVING` 行：若 `old_path` 仍在 → 移盘未发生，回 `ACTIVE` 旧路径并按当前远端路径重新执行移动；若 `old_path` 已不在且 `new_path` 为常规文件且**通过上述强指纹校验** → 移盘已完成，直接收敛为 `local_rel_path = new_path`、`status = 'ACTIVE'`；若 `old_path` 已不在而 `new_path` 上的文件**指纹不符**（外来文件恰好占用目标）→ **严禁纳管、严禁触碰目标**：远端仍在时置 `CONFLICT_MOVE` 并回退为新建流程（`WRITING` → 目标被占则 `CONFLICT_CREATE`），远端已消失时直接 `DELETED`（`local_rel_path = NULL`）；两者均不在 → `DELETED`。"仅存在常规文件"绝不足以判定移盘完成——纳管后紧随的内容校验会用替换式 `rename` 覆盖它。残留 `WRITING` 行的父目录尚未创建（`ENOENT`）视同目标缺失。
 - **物理删除**：本地 `unlinkat` 视 `ENOENT` 为幂等成功，再提交 DB `status = 'DELETED'`；若删盘后、提交 DB 前崩溃，下次扫描遇 `ENOENT` 自动收敛为 `DELETED`。残留 `.vane.tmp.*` 在同步遍历对应目录时顺带清理。
 
 ---

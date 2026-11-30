@@ -198,6 +198,35 @@ fn exists_regular(ctx: &RunCtx<'_>, rel: &str) -> Result<bool> {
     ))
 }
 
+/// The strong fingerprint of the bytes a live row is expected to hold on disk.
+fn row_fingerprint(ctx: &RunCtx<'_>, row: &DomainFile) -> Result<Fingerprint> {
+    if row.category() == FileCategory::Video {
+        Ok(Fingerprint::Strm(strm::build(
+            &ctx.policy.internal_base,
+            ctx.driver_kind,
+            row.play_key()
+                .ok_or_else(|| SyncError::Inconsistent("video without play_key".into()))?,
+            &video_ext(row.remote_rel_path())?,
+        )))
+    } else {
+        Ok(Fingerprint::Meta {
+            size: row.size_bytes(),
+            sha1: row.sha1().cloned(),
+        })
+    }
+}
+
+/// Whether the regular file at `rel` carries exactly the row's own bytes.
+/// Anything else — absent, non-regular, foreign content — is `false`, so a
+/// path is only ever adopted on a strong fingerprint (database.md §4.5).
+fn holds_own_bytes(ctx: &RunCtx<'_>, row: &DomainFile, rel: &str) -> Result<bool> {
+    let fp = row_fingerprint(ctx, row)?;
+    Ok(matches!(
+        read_target(ctx, rel, fp.max_bytes())?,
+        ReadOutcome::Content(b) if fp.matches(&ctx.policy.internal_base_aliases, &b)
+    ))
+}
+
 /// Reconcile one leftover intent whose remote file disappeared.
 async fn converge_orphan_intent(ctx: &RunCtx<'_>, row: &DomainFile) -> Result<()> {
     let pool = ctx.db();
@@ -213,21 +242,7 @@ async fn converge_orphan_intent(ctx: &RunCtx<'_>, row: &DomainFile) -> Result<()
     match current.status() {
         FileStatus::Writing => {
             let target = current.local_rel_path().unwrap_or_default().to_owned();
-            let fp = if current.category() == FileCategory::Video {
-                Fingerprint::Strm(strm::build(
-                    &ctx.policy.internal_base,
-                    ctx.driver_kind,
-                    current
-                        .play_key()
-                        .ok_or_else(|| SyncError::Inconsistent("video without play_key".into()))?,
-                    &video_ext(current.remote_rel_path())?,
-                ))
-            } else {
-                Fingerprint::Meta {
-                    size: current.size_bytes(),
-                    sha1: current.sha1().cloned(),
-                }
-            };
+            let fp = row_fingerprint(ctx, &current)?;
             let outcome = read_target(ctx, &target, fp.max_bytes())?;
             let next = match outcome {
                 ReadOutcome::Content(b) if fp.matches(&ctx.policy.internal_base_aliases, &b) => {
@@ -243,11 +258,15 @@ async fn converge_orphan_intent(ctx: &RunCtx<'_>, row: &DomainFile) -> Result<()
             let old = current.local_rel_path().unwrap_or_default().to_owned();
             let new = current.pending_target_path().unwrap_or_default().to_owned();
             let next = if exists_regular(ctx, &old)? {
+                // The move never happened: the file is still at the old path.
                 t(FileStatus::Active, Some(&old))
-            } else if exists_regular(ctx, &new)? {
+            } else if holds_own_bytes(ctx, &current, &new)? {
+                // The rename completed before the crash.
                 t(FileStatus::Active, Some(&new))
             } else {
-                t(FileStatus::Deleted, Some(&old))
+                // Nothing of ours is verifiable on disk (a foreign file at the
+                // target is never adopted, so it is never unlinked either).
+                t(FileStatus::Deleted, None)
             };
             media_files::transition(pool, id, current.row_version(), &next).await?;
             ctx.stat(|s| s.intents_converged += 1);
@@ -260,7 +279,14 @@ async fn converge_orphan_intent(ctx: &RunCtx<'_>, row: &DomainFile) -> Result<()
 fn read_target(ctx: &RunCtx<'_>, rel: &str, max: u64) -> Result<ReadOutcome> {
     let (dirs, name) = names::split_remote(rel)?;
     let refs: Vec<&str> = dirs;
-    let dir = fsops::open_dir_below(ctx.root.file(), &refs, false)?;
+    let dir = match fsops::open_dir_below(ctx.root.file(), &refs, false) {
+        Ok(d) => d,
+        // The parent never got created before the crash: nothing was written.
+        Err(e) if fsops::is_not_found(&e) || fsops::is_not_dir(&e) => {
+            return Ok(ReadOutcome::Absent);
+        }
+        Err(e) => return Err(e.into()),
+    };
     Ok(fsops::read_regular(&dir, name, max)?)
 }
 
@@ -331,11 +357,17 @@ async fn sync_item(
     {
         row = move_row(ctx, &row, &cur, &desired).await?;
         if row.status() == FileStatus::ConflictMove {
-            // Blocked: the file stays valid at its old path, which therefore
-            // stays reserved; nothing is created at the target.
+            // The held path stays reserved whichever way this goes.
             let (dir, name) = split_local(&cur);
             taken.entry(dir).or_default().insert(name.to_owned());
-            return Ok(());
+            if exists_regular(ctx, &cur)? {
+                // Blocked: the file stays valid at its old path; nothing is
+                // created at the target.
+                return Ok(());
+            }
+            // The source vanished (crash mid-move): fall through to step 5,
+            // which re-creates the file at the target under the `WRITING`
+            // intent and refuses a foreign occupant.
         }
     } else if matches!(row.status(), FileStatus::Moving | FileStatus::ConflictMove) {
         // The remote path is back to the held one: the pending move is moot.
@@ -711,11 +743,10 @@ async fn move_row(ctx: &RunCtx<'_>, row: &DomainFile, from: &str, to: &str) -> R
                 fsops::entry_kind(&from_dir, from_name),
                 Ok(Some(fsops::EntryKind::Regular))
             );
-            let new_here = matches!(
-                fsops::entry_kind(&to_dir, to_name),
-                Ok(Some(fsops::EntryKind::Regular))
-            );
-            if !old_here && new_here {
+            // The source is gone and the target holds a regular file: only a
+            // strong fingerprint proves the rename completed — a foreign file
+            // that merely sits there is never adopted as ours.
+            if !old_here && holds_own_bytes(ctx, row, to)? {
                 settle(ctx, row.id(), version, FileStatus::Active, Some(to)).await?;
                 cleanup_empty_dirs(ctx, &from_dirs).await?;
                 ctx.stat(|s| s.moved += 1);
