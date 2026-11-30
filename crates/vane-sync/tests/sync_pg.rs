@@ -1687,3 +1687,189 @@ async fn changed_metadata_is_re_downloaded_and_a_failed_download_keeps_the_signa
     assert_eq!(report.stats.created, 1, "{report:?}");
     assert_eq!(read(&path), v3);
 }
+
+#[tokio::test]
+#[ignore]
+async fn copy_then_delete_on_the_netdisk_is_matched_as_a_move() {
+    let Some((_, _, t, driver, fetcher, engine, dir)) = setup().await else {
+        return;
+    };
+    let movies_dir = dir.path().join("Movies");
+    let s = "d".repeat(40);
+    driver.root(tree_movies());
+    driver.set(
+        "1",
+        movies(vec![file("801", "A.mkv", 700 * MB, "pc801", Some(&s))]),
+    );
+    run(&engine, &t).await;
+    assert_eq!(
+        read(&movies_dir.join("A.strm")),
+        strm_url("pc801", "mkv").as_bytes()
+    );
+
+    // The file was copied to B.mkv (new id, new pick code, same bytes) and the
+    // original deleted: the existing row is re-identified and its file moved
+    // instead of being deleted and re-created.
+    driver.set(
+        "1",
+        movies(vec![file("802", "B.mkv", 700 * MB, "pc802", Some(&s))]),
+    );
+    let report = run(&engine, &t).await;
+    assert_eq!(report.status, SyncRunStatus::Completed, "{report:?}");
+    assert_eq!(
+        (
+            report.stats.moved,
+            report.stats.rewritten,
+            report.stats.created,
+            report.stats.deleted
+        ),
+        (1, 1, 0, 0)
+    );
+    assert!(!movies_dir.join("A.strm").exists());
+    assert_eq!(
+        read(&movies_dir.join("B.strm")),
+        strm_url("pc802", "mkv").as_bytes()
+    );
+    let row = row_by_file_id(&engine.pool, t.id(), "802").await.unwrap();
+    assert_eq!(
+        (row.status(), row.local_rel_path()),
+        (FileStatus::Active, Some("Movies/B.strm"))
+    );
+    assert_eq!(
+        row.play_key().map(|k| k.as_str().to_owned()).as_deref(),
+        Some("pc802")
+    );
+    assert!(
+        row_by_file_id(&engine.pool, t.id(), "801").await.is_none(),
+        "identity rewritten"
+    );
+    assert_eq!(rows(&engine.pool, t.id()).await.len(), 1);
+
+    // Unchanged afterwards.
+    let report = run(&engine, &t).await;
+    assert_eq!(
+        (
+            report.stats.moved,
+            report.stats.created,
+            report.stats.rewritten
+        ),
+        (0, 0, 0)
+    );
+
+    // Two identical copies vanish and one comes back: ambiguous, so nothing is
+    // guessed — the arrival is created and the old rows go missing.
+    driver.set(
+        "1",
+        movies(vec![
+            file("802", "B.mkv", 700 * MB, "pc802", Some(&s)),
+            file("803", "C.mkv", 700 * MB, "pc803", Some(&s)),
+            file("804", "D.mkv", 700 * MB, "pc804", Some(&s)),
+        ]),
+    );
+    run(&engine, &t).await;
+    driver.set(
+        "1",
+        movies(vec![
+            file("802", "B.mkv", 700 * MB, "pc802", Some(&s)),
+            file("805", "E.mkv", 700 * MB, "pc805", Some(&s)),
+        ]),
+    );
+    let report = run(&engine, &t).await;
+    assert_eq!(
+        (report.stats.created, report.stats.moved),
+        (1, 0),
+        "{report:?}"
+    );
+    assert!(movies_dir.join("E.strm").exists());
+    for old in ["803", "804"] {
+        assert_eq!(
+            row_by_file_id(&engine.pool, t.id(), old)
+                .await
+                .unwrap()
+                .missing_scans(),
+            1
+        );
+    }
+
+    // Same `play_key` under a new id with no sha1 at all: matched by pick code.
+    let nfo: Vec<u8> = b"0123456789".to_vec();
+    fetcher.put("pcm", nfo.clone());
+    driver.set("1", movies(vec![file("811", "M.nfo", 10, "pcm", None)]));
+    let report = run(&engine, &t).await;
+    assert_eq!(report.stats.created, 1, "{report:?}");
+    assert_eq!(read(&movies_dir.join("M.nfo")), nfo);
+    driver.set("1", movies(vec![file("812", "M.nfo", 10, "pcm", None)]));
+    let report = run(&engine, &t).await;
+    assert_eq!(
+        (
+            report.stats.created,
+            report.stats.moved,
+            report.stats.updated
+        ),
+        (0, 0, 1),
+        "{report:?}"
+    );
+    let row = row_by_file_id(&engine.pool, t.id(), "812").await.unwrap();
+    assert_eq!(
+        (row.status(), row.local_rel_path()),
+        (FileStatus::Active, Some("Movies/M.nfo"))
+    );
+    assert!(row_by_file_id(&engine.pool, t.id(), "811").await.is_none());
+    assert_eq!(read(&movies_dir.join("M.nfo")), nfo, "never re-downloaded");
+}
+
+#[tokio::test]
+#[ignore]
+async fn blocked_adoption_keeps_the_held_copy_playable_and_retries_the_move() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    let movies_dir = dir.path().join("Movies");
+    let s = "e".repeat(40);
+    driver.root(tree_movies());
+    driver.set(
+        "1",
+        movies(vec![file("821", "A.mkv", 700 * MB, "pc821", Some(&s))]),
+    );
+    run(&engine, &t).await;
+    // Copied to B.mkv (original deleted) while a foreign file occupies the
+    // new local name.
+    let foreign = strm_url("pcOther", "mkv").as_bytes().to_vec();
+    fs::write(movies_dir.join("B.strm"), &foreign).unwrap();
+    driver.set(
+        "1",
+        movies(vec![file("822", "B.mkv", 700 * MB, "pc822", Some(&s))]),
+    );
+    let report = run(&engine, &t).await;
+    assert_eq!(report.status, SyncRunStatus::Completed, "{report:?}");
+    assert_eq!((report.stats.conflicts_move, report.stats.created), (1, 0));
+    let row = row_by_file_id(&engine.pool, t.id(), "822").await.unwrap();
+    assert_eq!(row.status(), FileStatus::ConflictMove);
+    assert_eq!(row.local_rel_path(), Some("Movies/A.strm"));
+    assert_eq!(
+        (row.last_seen_run_seq(), row.missing_scans()),
+        (report.run_seq, 0),
+        "the re-identified row is seen, not missing"
+    );
+    assert!(row_by_file_id(&engine.pool, t.id(), "821").await.is_none());
+    assert_eq!(
+        read(&movies_dir.join("A.strm")),
+        strm_url("pc822", "mkv").as_bytes(),
+        "held copy follows the new pick code"
+    );
+    assert_eq!(
+        read(&movies_dir.join("B.strm")),
+        foreign,
+        "occupant untouched"
+    );
+
+    // Occupant gone: the pending move completes.
+    fs::remove_file(movies_dir.join("B.strm")).unwrap();
+    let report = run(&engine, &t).await;
+    assert_eq!(report.stats.moved, 1, "{report:?}");
+    assert!(!movies_dir.join("A.strm").exists());
+    assert_eq!(
+        read(&movies_dir.join("B.strm")),
+        strm_url("pc822", "mkv").as_bytes()
+    );
+}

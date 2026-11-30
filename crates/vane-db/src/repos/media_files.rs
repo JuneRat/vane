@@ -443,3 +443,38 @@ pub async fn update_remote_meta(
         .map(|v| u64::try_from(v).map_err(|_| DbError::invariant("row_version is negative")))
         .transpose()
 }
+
+/// Move matching beyond `file_id` (architecture.md §6.4): the remote object
+/// lives on under a new id (copied, then the original deleted), so the row of
+/// the vanished copy is re-identified instead of being deleted and re-created.
+/// Rewrites `file_id` together with the remote facts under a `row_version`
+/// guard; `None` when the row changed underneath. `UNIQUE (task_id, file_id)`
+/// still guards the identity: callers only adopt when no row carries `file_id`.
+pub async fn adopt_remote_identity(
+    pool: &PgPool,
+    id: MediaFileId,
+    expected_row_version: u64,
+    file_id: &str,
+    meta: &RemoteMeta,
+) -> Result<Option<u64>> {
+    let new_version: Option<i64> = sqlx::query_scalar(
+        "UPDATE media_files
+         SET file_id = $2, play_key = $3, remote_rel_path = $4, size_bytes = $5, sha1 = $6, remote_mtime = $7,
+             row_version = row_version + 1, updated_at = NOW()
+         WHERE id = $1 AND row_version = $8
+         RETURNING row_version",
+    )
+    .bind(id.as_uuid())
+    .bind(file_id)
+    .bind(&meta.play_key)
+    .bind(&meta.remote_rel_path)
+    .bind(i64_from_u64("size_bytes", meta.size_bytes)?)
+    .bind(&meta.sha1)
+    .bind(meta.remote_mtime)
+    .bind(i64_from_u64("row_version", expected_row_version)?)
+    .fetch_optional(pool)
+    .await?;
+    new_version
+        .map(|v| u64::try_from(v).map_err(|_| DbError::invariant("row_version is negative")))
+        .transpose()
+}

@@ -247,6 +247,7 @@
 | `ACTIVE` | 旧路径 | 移动前写入 DB 意向 | `MOVING` | `pending_target_path = new_path`、`row_version += 1` |
 | `MOVING` | 旧路径 → 新路径 | `renameat_with(NOREPLACE)` 成功 | `ACTIVE` | `local_rel_path = new_path`、`pending_target_path = NULL`、`row_version += 1` |
 | `MOVING` | 保留旧路径 | 目标已被占用或不支持非覆盖原语 | `CONFLICT_MOVE` | 保留原 `local_rel_path` 与 `pending_target_path`、`row_version += 1`，不覆盖目标也不删旧文件 |
+| 任意持盘状态 | 不变 | 远端同一对象以新 `file_id` 重现（网盘"复制后删旧"）：本轮已消失的行经 `play_key` 或**唯一** `(sha1, size)` 匹配（多候选不猜测），且新 `file_id` 尚无任何行占用（`UNIQUE (task_id, file_id)`） | 原状态 | `adopt_remote_identity` 改写 `file_id` 并刷新远端事实、`row_version += 1`；随后按远端路径照常走移动/内容更新，本地文件与 Emby 条目得以保留而不被删除重建 |
 | `ACTIVE` 或 `CONFLICT_MOVE` | 持盘路径 | 完整零报错扫描未见、`delete_protected = FALSE`、`last_missing_run_seq < current` 且 `missing_scans + 1 < soft_delete_scans` | 原状态 | `missing_scans += 1`、`last_missing_run_seq = current`，不计入本次删除预算 `D` |
 | `ACTIVE` 或 `CONFLICT_MOVE` | 持盘路径 | 完整零报错扫描未见、`delete_protected = FALSE` 且达到 `soft_delete_scans`，未触发删除预算冻结 | `DELETED` | 仅 `unlink` 持有的 `local_rel_path` 并清理空目录、`row_version += 1` |
 | `ACTIVE` 或 `CONFLICT_MOVE` | 持盘路径 | 完整零报错扫描未见、`delete_protected = FALSE` 且达到 `soft_delete_scans`，触发删除预算冻结 | `DELETE_FROZEN` | 不删盘，写入 `pending_deletes (resolution = 'PENDING')`、`row_version += 1` |

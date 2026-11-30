@@ -111,7 +111,7 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<()> {
     // advances that file's missing counter (step 6).
     let seen: Vec<String> = staged.iter().map(|i| i.file_id.clone()).collect();
     for item in &staged {
-        if let Err(e) = sync_item(ctx, item, &live, &mut taken).await {
+        if let Err(e) = sync_item(ctx, item, &live, &staged_ids, &mut taken).await {
             match e {
                 e @ (SyncError::Db(_) | SyncError::Core(_)) => return Err(e),
                 e => {
@@ -321,20 +321,58 @@ async fn sync_item(
     ctx: &RunCtx<'_>,
     item: &SyncRunItemRow,
     live: &[DomainFile],
+    staged_ids: &HashSet<&str>,
     taken: &mut Taken,
 ) -> Result<()> {
     let pool = ctx.db();
     let category = parse_category(&item.file_category)?;
-    let Some(existing) = live.iter().find(|r| r.file_id().as_str() == item.file_id) else {
-        return create_new(ctx, item, category, taken).await;
+    // Move matching: `file_id`, then the `play_key` / unique `(sha1, size)`
+    // fallback for an object that lives on under a new id (architecture.md
+    // §6.4). An adoption needs the new id to be free — `UNIQUE (task_id,
+    // file_id)` — and the candidate not yet re-identified by an earlier
+    // arrival of this run.
+    let (existing, adopted) = match live.iter().find(|r| r.file_id().as_str() == item.file_id) {
+        Some(r) => (r, false),
+        None => match move_candidate(live, item, staged_ids) {
+            Some(c)
+                if media_files::get_by_file_id(pool, ctx.task.id(), &item.file_id)
+                    .await?
+                    .is_none() =>
+            {
+                (c, true)
+            }
+            _ => return create_new(ctx, item, category, taken).await,
+        },
     };
     let mut row = media_files::get(pool, existing.id())
         .await?
         .ok_or_else(|| SyncError::Inconsistent("row vanished".into()))?;
+    if adopted && row.file_id() != existing.file_id() {
+        // Re-identified by an earlier arrival of this run: a fresh row after all.
+        return create_new(ctx, item, category, taken).await;
+    }
     if row.status() == FileStatus::DeleteFrozen {
         row = unfreeze(ctx, &row).await?;
     }
     let play_key = item_play_key(item)?;
+    // Remote facts changed in place (content replaced, pick code changed, or
+    // the whole identity for an adoption). Content-dependent facts are
+    // persisted only after the local copy reflects them (step 5), so a failed
+    // download keeps the change signal for the next run.
+    let sha1 = item_sha1(item)?;
+    let facts_changed = adopted
+        || row.play_key() != play_key.as_ref()
+        || row.remote_rel_path() != item.remote_rel_path
+        || row.size_bytes() != item_size(item)
+        || row.sha1() != sha1.as_ref()
+        || row.remote_mtime() != item.remote_mtime;
+    let meta = RemoteMeta {
+        play_key: play_key.as_ref().map(|k| k.as_str().to_owned()),
+        remote_rel_path: item.remote_rel_path.clone(),
+        size_bytes: item_size(item),
+        sha1: item.sha1.clone(),
+        remote_mtime: item.remote_mtime,
+    };
     let same_remote = row.remote_rel_path() == item.remote_rel_path && row.category() == category;
     let sticky =
         same_remote && row.status() == FileStatus::Active && row.local_rel_path().is_some();
@@ -361,8 +399,22 @@ async fn sync_item(
             let (dir, name) = split_local(&cur);
             taken.entry(dir).or_default().insert(name.to_owned());
             if exists_regular(ctx, &cur)? {
-                // Blocked: the file stays valid at its old path; nothing is
-                // created at the target.
+                // Blocked: the file stays at its old path; nothing is created
+                // at the target. The remote facts are true regardless of the
+                // move, so they are recorded; an adopted object also gets its
+                // content refreshed at the held path so it stays playable.
+                if facts_changed {
+                    commit_remote_meta(
+                        ctx,
+                        row.id(),
+                        adopted.then_some(item.file_id.as_str()),
+                        &meta,
+                    )
+                    .await?;
+                }
+                if adopted {
+                    refresh_held_content(ctx, &row, item, category).await?;
+                }
                 return Ok(());
             }
             // The source vanished (crash mid-move): fall through to step 5,
@@ -384,22 +436,6 @@ async fn sync_item(
             .await?
             .ok_or_else(|| SyncError::Inconsistent("row vanished".into()))?;
     }
-    // Remote facts changed in place (content replaced, pick code changed).
-    // They are persisted only after the local copy reflects them (step 5), so
-    // a failed download keeps the change signal for the next run.
-    let sha1 = item_sha1(item)?;
-    let facts_changed = row.play_key() != play_key.as_ref()
-        || row.remote_rel_path() != item.remote_rel_path
-        || row.size_bytes() != item_size(item)
-        || row.sha1() != sha1.as_ref()
-        || row.remote_mtime() != item.remote_mtime;
-    let meta = RemoteMeta {
-        play_key: play_key.as_ref().map(|k| k.as_str().to_owned()),
-        remote_rel_path: item.remote_rel_path.clone(),
-        size_bytes: item_size(item),
-        sha1: item.sha1.clone(),
-        remote_mtime: item.remote_mtime,
-    };
     // Step 5: content.
     let owned = row.status() == FileStatus::Active && row.local_rel_path().is_some();
     match category {
@@ -442,24 +478,104 @@ async fn sync_item(
         }
     }
     if facts_changed {
-        commit_remote_meta(ctx, row.id(), &meta).await?;
+        commit_remote_meta(
+            ctx,
+            row.id(),
+            adopted.then_some(item.file_id.as_str()),
+            &meta,
+        )
+        .await?;
     }
     Ok(())
 }
 
-/// Persist the remote facts of a row once its local copy is in line. The
-/// content step bumps `row_version`, so the row is re-read first.
-async fn commit_remote_meta(ctx: &RunCtx<'_>, id: MediaFileId, meta: &RemoteMeta) -> Result<()> {
+/// Persist the remote facts of a row once its local copy is in line (or the
+/// move settled as blocked). The content step bumps `row_version`, so the row
+/// is re-read first; `new_file_id` re-identifies it with the arrival's id.
+async fn commit_remote_meta(
+    ctx: &RunCtx<'_>,
+    id: MediaFileId,
+    new_file_id: Option<&str>,
+    meta: &RemoteMeta,
+) -> Result<()> {
     let fresh = media_files::get(ctx.db(), id)
         .await?
         .ok_or_else(|| SyncError::Inconsistent("row vanished".into()))?;
-    if media_files::update_remote_meta(ctx.db(), id, fresh.row_version(), meta)
-        .await?
-        .is_some()
-    {
+    let done = match new_file_id {
+        Some(file_id) => {
+            media_files::adopt_remote_identity(ctx.db(), id, fresh.row_version(), file_id, meta)
+                .await?
+        }
+        None => media_files::update_remote_meta(ctx.db(), id, fresh.row_version(), meta).await?,
+    };
+    if done.is_some() {
         ctx.stat(|s| s.updated += 1);
     }
     Ok(())
+}
+
+/// Bring the copy at a blocked row's held path in line with the item (an
+/// adopted object usually carries a new pick code); never moves it.
+async fn refresh_held_content(
+    ctx: &RunCtx<'_>,
+    row: &DomainFile,
+    item: &SyncRunItemRow,
+    category: FileCategory,
+) -> Result<()> {
+    match category {
+        FileCategory::Video => {
+            let content = strm_content(ctx, item)?;
+            let fp = Fingerprint::Strm(content.clone());
+            ensure_owned_content(ctx, row, content.as_bytes(), &fp).await
+        }
+        _ => {
+            if ctx.downloads_halted() {
+                return Ok(());
+            }
+            let Some(bytes) = download_meta(ctx, item, category).await? else {
+                return Ok(());
+            };
+            let fp = Fingerprint::Meta {
+                size: item_size(item),
+                sha1: item_sha1(item)?,
+            };
+            ensure_owned_content(ctx, row, &bytes, &fp).await
+        }
+    }
+}
+
+/// `Some` only when the iterator yields exactly one element.
+fn only<'a>(mut hits: impl Iterator<Item = &'a DomainFile>) -> Option<&'a DomainFile> {
+    let first = hits.next()?;
+    hits.next().is_none().then_some(first)
+}
+
+/// Move matching beyond `file_id` (architecture.md §6.4): a live row whose
+/// remote copy vanished this run but whose `play_key`, or unique `(sha1,
+/// size)`, equals the new arrival's is the same object under a new id
+/// (copied on the netdisk, then the original deleted). Ambiguity — several
+/// vanished rows fit — yields `None` so nothing is guessed.
+fn move_candidate<'a>(
+    live: &'a [DomainFile],
+    item: &SyncRunItemRow,
+    staged_ids: &HashSet<&str>,
+) -> Option<&'a DomainFile> {
+    let vanished = |r: &&DomainFile| !staged_ids.contains(r.file_id().as_str());
+    if let Some(pk) = item.play_key.as_deref()
+        && let Some(r) = only(
+            live.iter()
+                .filter(vanished)
+                .filter(|r| r.play_key().is_some_and(|p| p.as_str() == pk)),
+        )
+    {
+        return Some(r);
+    }
+    if let Some(s) = item.sha1.as_deref() {
+        return only(live.iter().filter(vanished).filter(|r| {
+            r.sha1().is_some_and(|x| x.as_str() == s) && r.size_bytes() == item_size(item)
+        }));
+    }
+    None
 }
 
 /// A remote file with no live row: open a `WRITING` intent (reusing a `DELETED`
