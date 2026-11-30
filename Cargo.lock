@@ -2713,10 +2713,21 @@ dependencies = [
 name = "vane-server"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "blake3",
+ "moka",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "time",
+ "tokio",
+ "tracing",
+ "uuid",
  "vane-core",
  "vane-db",
  "vane-drivers",
  "vane-proxy",
+ "vane-server",
  "vane-sync",
 ]
 

@@ -50,6 +50,7 @@ vane/
 │   │   └── src/                # pipeline.rs（8 步编排 + BFS）/ bfs.rs（断点）/ materialize.rs（差分·移动·落盘·纳管）/ deletes.rs（四重门控）/ approval.rs（审批执行器）/ fsops.rs（dirfd 原语）/ names.rs（分类与粘性命名）/ ratelimit.rs / notify.rs
 │   ├── vane-proxy/             # LinkResolver Trait、/p/{driver}/{segment} 解析路由、多 Emby/JF 302 反代与 WS 透传（零 DB/驱动耦合）
 │   └── vane-server/            # CLI(vane all)、进程内 LinkResolver 实现、取消安全 Singleflight、Token 刷新编排、Admin API、ArcSwap 热更新与优雅停机
+│       └── src/                # lib.rs（AccountDirectory / ManagedLookup 端口 + Pg 实现）/ token.rs（TokenOrchestrator 状态机）/ resolver.rs（DirectLinkResolver + Singleflight）/ main.rs（CLI 装配）
 ├── web/                        # [Phase 2] 可选管理前端（React + TS + Vite）
 └── docker-compose.yml          # vane + postgres:18-alpine
 ```
@@ -150,6 +151,11 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
      4. 首个调用方若中途断开/取消，仅取消自身对订阅通道的等待，独立后台任务继续完成取链并写入 `moka` 缓存，后续并发或紧随其后的同 Key 请求共享同一次上游调用并命中缓存。
    - **必测不变量**：单元测试必须覆盖 ① 首个请求在取链中途 Drop 取消，后续同 Key 请求仅产生 **1 次**上游调用且最终命中缓存；② 请求 B 初检 miss 后挂起、请求 A 完成写缓存并清理 `InFlightCell`、请求 B 恢复进入临界区二次检查命中缓存，不产生第 2 次上游调用。
 5. **重定向安全**：强制校验 `Location` 协议仅限 `http`/`https` 并拦截回环/链路本地地址；响应头附加 `Cache-Control: private, no-store` 与 `Vary: User-Agent`。
+6. **落地约定（T3.1，`vane_server::resolver::DirectLinkResolver`）**：
+   - 查库经 `ManagedLookup` 端口（生产为 `PgManagedLookup` → `resolve_candidates`），结果先过 `fail_closed_select`：`NotFound` → `404`；`Ambiguous`（≥ 2 个 `account_id`）→ 高优 `error!` 告警并返回 `ResolveError::Ambiguous`（代理映射为 `404`），**绝不**按 `last_seen_at`/`id` 排序猜测；账号非 `ACTIVE` 或驱动族不符 → `404`，不泄露存在性。
+   - 缓存 Key `(account_id, play_key, blake3(ua)[..16], ip_scope_key)`，`ip_scope_key` 由 `accounts.ip_scope` 决定（`GLOBAL` → `""`；`IP_FAMILY` → `"4"`/`"6"`；`CLIENT_IP` → 客户端 IP；无 IP 时 `"x"`）。`moka::policy::Expiry` 以**插入时算好的 TTL** 建条：`min(cdn_expires_at − now − 5m, 50m)`，剩余不足 5 分钟**不入缓存**，`expires_at` 缺失 → 15 分钟；`expire_after_read` 原样返回剩余寿命，`expire_after_update` 沿用插入 TTL，读永不续期；错误结果永不缓存。
+   - 取链先查 `moka.get`，未命中进入临界区：`tokio::sync::Mutex` 门闩串行化"查协调表 → **二次 `moka.get`** → 登记 `InFlightCell`（`tokio::sync::watch` 通道）"，两个调用者不可能同时成为同一 Key 的发起者；发起者 `tokio::spawn` 独立后台任务（持有 `downurl_qps` 令牌等待 + 10 秒硬超时的取链 + §5.2 状态机），**先 `moka.insert` 再广播结果**，`CellGuard` 在任务结束时移除 cell；所有调用者（含发起者）只订阅通道，发起者中途 Drop 仅取消自身等待。等待方以"硬超时 + 5 秒宽限"兜底返回 `Upstream` 错误。
+   - 播放取链遇 `429`（或刷新通道冷却中）→ 返回 `RateLimited`（代理映射 `503`）并联动 `set_sync_cooldown` 暂停同账号后台同步。`test-hooks` 特性暴露"初检未命中后、进入临界区前"的异步挂钩，用于确定性复现 §4.4 的交错竞态。
 
 ---
 
@@ -172,6 +178,12 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
     2. 经 `CredentialStore` 读取最新 `token_version` 执行双检防止重复刷新；
     3. 事务外调用 `POST passportapi.115.com/open/refreshToken`（form：`refresh_token`）获取新双 Token（`expires_in = 7200`）；**仅由 `40140125`/`40140126` 被动触发，同一 `token_version` 绝不二次刷新**——刷新接口自身有频控，官方注明"请勿频繁刷新"；
     4. 立即以短事务乐观更新 `WHERE id = $1 AND token_version = $2` 加密落库并递增 `token_version`；因旧 `refresh_token` 已即刻作废，若 DB 瞬断须在内存中有限次退避重试落库并触发高优先级告警，防止新 Token 丢失。
+- **编排落地约定（T3.1，`vane_server::token::TokenOrchestrator`，供 `DirectLinkResolver` 与 `vane-sync` 共用）**：
+  - 读写账号经 `AccountDirectory` 端口（生产为 `PgAccountDirectory`），凭据经 `CredentialStore`（`PgCredentialStore`）；实现 `vane_sync::CredentialSource`，`vane-sync` 直接以引擎实例为凭据源。
+  - `load`：access token 未过期直接返回；过期则 `refresh_locked(expected_version)`。**调用方始终拿到凭据对应的 `token_version`**（`load_stored`），状态机据此判断"版本是否推进"。
+  - `refresh_locked`：账号级 `tokio::sync::Mutex` → 跨进程 `PgAdvisoryLockGuard(AccountTokenRefresh)`（无池时仅进程内）→ 重放内存中待持久化的新凭据 → **双检 `token_version`**：版本已推进即直接改用赢家的凭据、不调 115（注意：**不能**以"access token 看起来未过期"作为跳过条件——被新登入踢掉的 token 仍可能未到期却被拒）→ 刷新通道冷却中则直接返回 `InCooldown` → 事务外调 `StorageDriver::refresh` → 以旧 `refresh_token_expires_at` 组装新凭据 → CAS 落库。
+  - CAS 落库：`VersionConflict` 视为他人已赢（不覆盖）；`Backend` 错误有界退避重试（默认 5 次），耗尽后把新凭据对**缓冲在内存**（旧 refresh token 已作废），下次 `load` 优先重试持久化并先行使用缓冲凭据，每次失败均 `error!` 告警。
+  - `call(account, op)` 状态机：`AuthExpired` → `refresh_locked` + **仅重放 1 次**（同一 `token_version` 绝不二次刷新）；`RefreshThrottled` → 重读 `token_version`：已推进 → 直接用赢家凭据重放且不冷却，未推进 → `set_refresh_cooldown` 10 分钟并返回 `InCooldown`；`ReauthRequired` → `set_status(REAUTH_REQUIRED)` + 高优告警，后续调用直接拒绝；`AppMisconfigured` → 仅高优告警（提示检查 `VANE_OPEN115_APP_ID` 及其过审/有效期），账号状态不变；`RateLimited`/`Permanent` 原样上抛；`RefreshFailed`/`Retryable`/`Protocol`/`Transport` → 有界退避重试（默认 3 次）后上抛。`refresh` 调用自身返回 `RefreshThrottled` 时同样先重读版本。
 
 ### 5.2 确定性错误码状态机（Phase 1 即完整实现）
 
@@ -189,7 +201,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 ### 5.3 限流与熔断演进（Phase 1 最小实现 vs Phase 2 增强实现）
 
-- **Phase 1（最小实现）**：每账号配置**两个独立 `governor` GCRA QPS 限流桶**——`list_qps`（初始保守默认 `1.0`，扫库列举）与 `downurl_qps`（初始保守默认 `2.0`，播放/探测取链；官方文档未给出任何数值限流，Wave 0 为避免触发频控**未做**阈值探测，数值列为长期运行观测项，支持在 `accounts.quota_config` 覆盖），防止扫库饿死播放或 `ffprobe` 突发打爆配额；配合 §5.2 错误码状态机与 `sync_cooldown_until` 冷却窗口。
+- **Phase 1（最小实现）**：每账号配置**两个独立 `governor` GCRA QPS 限流桶**——`list_qps`（初始保守默认 `1.0`，扫库列举）与 `downurl_qps`（初始保守默认 `2.0`，播放/探测取链；官方文档未给出任何数值限流，Wave 0 为避免触发频控**未做**阈值探测，数值列为长期运行观测项，支持在 `accounts.quota_config` 覆盖），防止扫库饿死播放或 `ffprobe` 突发打爆配额；配合 §5.2 错误码状态机与 `sync_cooldown_until` 冷却窗口。实现为 `vane_sync::RateLimiters`（`Channel::List` / `Channel::Downurl`，按 `(account, channel)` 建桶，QPS 变更时重建），`vane-server` 与 `vane-sync` 共用同一实例与时钟。
 - **Phase 2（三通道配额与双域 AIMD 熔断 `[Phase 2]`）**：
   - **三通道配额（每账号独立 QPS GCRA + QPM/QPH 环形窗）**：
     - `P0 播放通道`：硬性预留 **≥ 35%** QPM/QPH 与专属 QPS，最长排队 3 秒超时快返 `503`；P0 活跃即刻压制 P2。

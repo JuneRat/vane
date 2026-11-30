@@ -1,9 +1,10 @@
 //! `vane` binary entry point.
 //!
-//! Phase 1 ships the modular monolith (`vane all`). CLI parsing, configuration
-//! loading and component wiring are delivered with the server crate in Wave 1;
-//! the skeleton stays side-effect free so the toolchain gates can be exercised.
+//! Phase 1 ships the modular monolith (`vane all`). The library in
+//! `vane_server` already provides the direct-link resolver and the token
+//! orchestration; CLI parsing, configuration loading and listener wiring are
+//! assembled here by the remaining Wave 3 tasks.
 
 fn main() {
-    // Intentionally empty until Wave 1 wires the CLI.
+    // Intentionally empty until the remaining Wave 3 tasks wire the CLI.
 }

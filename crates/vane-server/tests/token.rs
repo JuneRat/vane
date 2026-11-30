@@ -1,0 +1,498 @@
+//! Token orchestration state machine (architecture.md §5.1–§5.2, database.md
+//! §5.1) against in-memory doubles. Test-only crate: helpers may `unwrap()`.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::{sync::Arc, time::Duration};
+
+use common::*;
+use vane_core::{enums::AccountStatus, ids::AccountId, secret::SecretString};
+use vane_drivers::{DriverRegistry, ErrorKind, RefreshedTokens, StorageDriver};
+use vane_server::{OrchestratorConfig, TokenOrchestrator, token::OrchestrationError};
+
+fn fast_cfg() -> OrchestratorConfig {
+    OrchestratorConfig {
+        retry_attempts: 3,
+        retry_backoff: Duration::from_millis(5),
+        persist_attempts: 4,
+        persist_backoff: Duration::from_millis(5),
+        ..OrchestratorConfig::default()
+    }
+}
+
+fn orchestrator(
+    store: Arc<MemoryStore>,
+    driver: Arc<MockDriver>,
+    directory: Arc<MockDirectory>,
+    cfg: OrchestratorConfig,
+) -> Arc<TokenOrchestrator> {
+    let mut reg = DriverRegistry::empty();
+    reg.register(driver as Arc<dyn StorageDriver>);
+    Arc::new(TokenOrchestrator::new(store, reg, directory, None, cfg))
+}
+
+fn count_op(
+    n: Arc<std::sync::atomic::AtomicU32>,
+    fail_until: u32,
+    kind: DriverErrorKind,
+) -> impl Fn(vane_core::credentials::Credentials) -> Fut {
+    move |c: vane_core::credentials::Credentials| {
+        let n = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            if n < fail_until {
+                Err(kind.into())
+            } else {
+                Ok(c.access_token().expose().to_owned())
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn concurrent_auth_expired_refreshes_exactly_once_and_replays_with_new_tokens() {
+    let acct = AccountId::generate();
+    let store = MemoryStore::arc(creds("OLD", "R1", 3600));
+    let driver = MockDriver::shared();
+    driver.queue_refresh(Ok(tokens("NEW", "R2")));
+    let dir = MockDirectory::arc(vec![MockDirectory::active(acct)]);
+    let orch = orchestrator(Arc::clone(&store), Arc::clone(&driver), dir, fast_cfg());
+
+    // Eight concurrent callers all hit 40140125 with the same token_version.
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let orch = Arc::clone(&orch);
+        handles.push(tokio::spawn(async move {
+            orch.call(acct, fail_while("OLD", DriverErrorKind::AuthExpired))
+                .await
+        }));
+    }
+    let mut oks = 0;
+    for h in handles {
+        let r = h.await.unwrap();
+        match r {
+            Ok(token) => {
+                assert_eq!(token, "NEW", "every caller replays with the refreshed pair");
+                oks += 1;
+            }
+            Err(e) => panic!("unexpected {e:?}"),
+        }
+    }
+    assert_eq!(oks, 8);
+    assert_eq!(
+        driver.refresh_calls(),
+        1,
+        "same token_version → exactly one refresh"
+    );
+    assert_eq!(store.current().token_version, 2);
+    // Refresh never extends the refresh token's absolute expiry.
+    assert_eq!(
+        store.current().credentials.refresh_token_expires_at(),
+        ts(1_900_000_000)
+    );
+}
+
+#[tokio::test]
+async fn refresh_throttled_with_unchanged_version_cools_down_for_ten_minutes() {
+    let acct = AccountId::generate();
+    let store = MemoryStore::arc(creds("OLD", "R1", 3600));
+    let driver = MockDriver::shared();
+    driver.queue_refresh(Err(DriverErrorKind::RefreshThrottled.into()));
+    let dir = MockDirectory::arc(vec![MockDirectory::active(acct)]);
+    let orch = orchestrator(
+        Arc::clone(&store),
+        Arc::clone(&driver),
+        Arc::clone(&dir),
+        OrchestratorConfig::default(),
+    );
+
+    // A `call` whose op reports 40140117 while nobody refreshed: real throttling.
+    let r = orch
+        .call(acct, fail_while("OLD", DriverErrorKind::RefreshThrottled))
+        .await
+        .unwrap_err();
+    assert!(matches!(r, OrchestrationError::InCooldown { .. }), "{r:?}");
+    let until = dir.refresh_cooldown.lock().unwrap().unwrap();
+    let ten = until - now();
+    assert!(
+        ten > time::Duration::minutes(9) && ten <= time::Duration::minutes(10),
+        "{ten:?}"
+    );
+    assert_eq!(
+        driver.refresh_calls(),
+        0,
+        "40140117 on an API call never triggers a blind refresh"
+    );
+
+    // While cooling down, an expired access token is not refreshed either.
+    *store.inner.lock().unwrap() = Some(
+        vane_core::credentials::StoredCredentials::new(creds("EXPIRED", "R1", -10), 1).unwrap(),
+    );
+    let r = orch.load(acct).await.unwrap_err();
+    assert!(matches!(r, OrchestrationError::InCooldown { .. }));
+    assert_eq!(driver.refresh_calls(), 0);
+}
+
+#[tokio::test]
+async fn refresh_throttled_with_advanced_version_replays_without_cooldown() {
+    let acct = AccountId::generate();
+    let store = MemoryStore::arc(creds("OLD", "R1", 3600));
+    let driver = MockDriver::shared();
+    let dir = MockDirectory::arc(vec![MockDirectory::active(acct)]);
+    let orch = orchestrator(
+        Arc::clone(&store),
+        Arc::clone(&driver),
+        Arc::clone(&dir),
+        fast_cfg(),
+    );
+
+    // The op answers 40140117 but, meanwhile, another process refreshed.
+    let store2 = Arc::clone(&store);
+    let r = orch
+        .call(acct, move |c| {
+            let fail = c.access_token().expose() == "OLD";
+            let store = Arc::clone(&store2);
+            Box::pin(async move {
+                if fail {
+                    store.external_refresh(creds("WINNER", "R2", 3600));
+                    return Err(DriverErrorKind::RefreshThrottled.into());
+                }
+                Ok(c.access_token().expose().to_owned())
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(r, "WINNER", "replayed with the winner's tokens");
+    assert!(
+        dir.refresh_cooldown.lock().unwrap().is_none(),
+        "no cooldown when token_version advanced"
+    );
+    assert_eq!(driver.refresh_calls(), 0);
+    assert_eq!(store.current().token_version, 2);
+    assert_eq!(
+        store.stores.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "no refresh, no CAS write"
+    );
+}
+
+#[tokio::test]
+async fn refresh_call_itself_throttled_adopts_the_winner_or_cools_down() {
+    let acct = AccountId::generate();
+    let store = MemoryStore::arc(creds("EXPIRED", "R1", -10));
+    let driver = MockDriver::shared();
+    let dir = MockDirectory::arc(vec![MockDirectory::active(acct)]);
+    let orch = orchestrator(
+        Arc::clone(&store),
+        Arc::clone(&driver),
+        Arc::clone(&dir),
+        OrchestratorConfig::default(),
+    );
+
+    // (a) Another writer wins while our refresh is refused with 40140117.
+    let store2 = Arc::clone(&store);
+    driver.on_refresh(move || store2.external_refresh(creds("WINNER", "R2", 3600)));
+    driver.queue_refresh(Err(DriverErrorKind::RefreshThrottled.into()));
+    let c = orch.load(acct).await.unwrap();
+    assert_eq!(
+        c.access_token().expose(),
+        "WINNER",
+        "adopted the winner's pair, no cooldown"
+    );
+    assert!(dir.refresh_cooldown.lock().unwrap().is_none());
+    assert_eq!(driver.refresh_calls(), 1);
+
+    // (b) Nobody else refreshed: real throttling → 10-minute cooldown, no tokens.
+    driver.clear_on_refresh();
+    *store.inner.lock().unwrap() = Some(
+        vane_core::credentials::StoredCredentials::new(creds("EXPIRED", "R3", -10), 5).unwrap(),
+    );
+    *dir.refresh_cooldown.lock().unwrap() = None;
+    driver.queue_refresh(Err(DriverErrorKind::RefreshThrottled.into()));
+    let r = orch.load(acct).await.unwrap_err();
+    assert!(matches!(r, OrchestrationError::InCooldown { .. }), "{r:?}");
+    assert!(dir.refresh_cooldown.lock().unwrap().is_some());
+}
+
+#[tokio::test]
+async fn app_misconfigured_alerts_but_never_touches_the_account() {
+    let acct = AccountId::generate();
+    let store = MemoryStore::arc(creds("OLD", "R1", 3600));
+    let driver = MockDriver::shared();
+    let dir = MockDirectory::arc(vec![MockDirectory::active(acct)]);
+    let orch = orchestrator(
+        Arc::clone(&store),
+        Arc::clone(&driver),
+        Arc::clone(&dir),
+        fast_cfg(),
+    );
+    let r = orch
+        .call(acct, fail_while("OLD", DriverErrorKind::AppMisconfigured))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        r,
+        OrchestrationError::Driver(vane_drivers::DriverError::Upstream {
+            kind: ErrorKind::AppMisconfigured,
+            ..
+        })
+    ));
+    assert!(
+        !dir.status_recorded(AccountStatus::ReauthRequired),
+        "app errors are not account errors"
+    );
+    assert_eq!(
+        dir.accounts.lock().unwrap()[0].status,
+        AccountStatus::Active
+    );
+    assert!(dir.refresh_cooldown.lock().unwrap().is_none());
+    // Same during a refresh.
+    *store.inner.lock().unwrap() = Some(
+        vane_core::credentials::StoredCredentials::new(creds("EXPIRED", "R1", -10), 1).unwrap(),
+    );
+    driver.queue_refresh(Err(DriverErrorKind::AppMisconfigured.into()));
+    let r = orch.load(acct).await.unwrap_err();
+    assert!(matches!(
+        r,
+        OrchestrationError::Driver(vane_drivers::DriverError::Upstream {
+            kind: ErrorKind::AppMisconfigured,
+            ..
+        })
+    ));
+    assert_eq!(
+        dir.accounts.lock().unwrap()[0].status,
+        AccountStatus::Active
+    );
+}
+
+#[tokio::test]
+async fn reauth_required_marks_the_account_and_stops_retries() {
+    let acct = AccountId::generate();
+    let store = MemoryStore::arc(creds("OLD", "R1", 3600));
+    let driver = MockDriver::shared();
+    let dir = MockDirectory::arc(vec![MockDirectory::active(acct)]);
+    let orch = orchestrator(
+        Arc::clone(&store),
+        Arc::clone(&driver),
+        Arc::clone(&dir),
+        fast_cfg(),
+    );
+    let r = orch
+        .call(acct, fail_while("OLD", DriverErrorKind::ReauthRequired))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(r, OrchestrationError::AccountUnavailable(_)),
+        "{r:?}"
+    );
+    assert!(dir.status_recorded(AccountStatus::ReauthRequired));
+    assert_eq!(driver.refresh_calls(), 0);
+    // A REAUTH_REQUIRED account refuses further calls without touching the netdisk.
+    let r = orch.call(acct, ok_op()).await.unwrap_err();
+    assert!(matches!(r, OrchestrationError::AccountUnavailable(_)));
+}
+
+#[tokio::test]
+async fn rate_limited_is_surfaced_untouched_and_retryable_backs_off() {
+    let acct = AccountId::generate();
+    let store = MemoryStore::arc(creds("OLD", "R1", 3600));
+    let dir = MockDirectory::arc(vec![MockDirectory::active(acct)]);
+    let orch = orchestrator(
+        Arc::clone(&store),
+        MockDriver::shared(),
+        Arc::clone(&dir),
+        fast_cfg(),
+    );
+
+    // 429: no retry, no cooldown written by the orchestrator itself.
+    let r = orch
+        .call(acct, fail_while("OLD", DriverErrorKind::RateLimited))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        r,
+        OrchestrationError::Driver(vane_drivers::DriverError::Upstream {
+            kind: ErrorKind::RateLimited,
+            ..
+        })
+    ));
+    assert!(
+        dir.sync_cooldown.lock().unwrap().is_none(),
+        "the caller (resolver) decides to pause sync"
+    );
+
+    // Retryable twice, then success: bounded backoff, exactly three calls.
+    let attempts = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let r = orch
+        .call(
+            acct,
+            count_op(Arc::clone(&attempts), 2, DriverErrorKind::Retryable),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r, "OLD");
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 3);
+
+    // Exhausted retries surface the error.
+    let attempts = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let r = orch
+        .call(
+            acct,
+            count_op(Arc::clone(&attempts), 10, DriverErrorKind::RefreshFailed),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        r,
+        OrchestrationError::Driver(vane_drivers::DriverError::Upstream {
+            kind: ErrorKind::RefreshFailed,
+            ..
+        })
+    ));
+    assert_eq!(
+        attempts.load(std::sync::atomic::Ordering::SeqCst),
+        4,
+        "initial + 3 retries"
+    );
+}
+
+#[tokio::test]
+async fn proactive_refresh_only_when_expired_and_double_checked_under_lock() {
+    let acct = AccountId::generate();
+    let store = MemoryStore::arc(creds("VALID", "R1", 3600));
+    let driver = MockDriver::shared();
+    let dir = MockDirectory::arc(vec![MockDirectory::active(acct)]);
+    let orch = orchestrator(
+        Arc::clone(&store),
+        Arc::clone(&driver),
+        Arc::clone(&dir),
+        fast_cfg(),
+    );
+    assert_eq!(
+        orch.load(acct).await.unwrap().access_token().expose(),
+        "VALID"
+    );
+    assert_eq!(
+        driver.refresh_calls(),
+        0,
+        "a valid token is never refreshed"
+    );
+
+    // Expired: one refresh; a second concurrent load re-reads under the lock and
+    // simply uses the winner's pair.
+    *store.inner.lock().unwrap() = Some(
+        vane_core::credentials::StoredCredentials::new(creds("EXPIRED", "R1", -10), 7).unwrap(),
+    );
+    driver.queue_refresh(Ok(tokens("FRESH", "R2")));
+    let (a, b) = tokio::join!(orch.load(acct), orch.load(acct));
+    assert_eq!(a.unwrap().access_token().expose(), "FRESH");
+    assert_eq!(b.unwrap().access_token().expose(), "FRESH");
+    assert_eq!(driver.refresh_calls(), 1);
+    assert_eq!(store.current().token_version, 8);
+    assert_eq!(
+        store.current().credentials.refresh_token_expires_at(),
+        ts(1_900_000_000),
+        "absolute refresh expiry preserved"
+    );
+}
+
+#[tokio::test]
+async fn db_blips_while_persisting_retry_and_never_lose_the_new_tokens() {
+    let acct = AccountId::generate();
+    let store = MemoryStore::arc(creds("EXPIRED", "R1", -10));
+    store
+        .fail_next_stores
+        .store(2, std::sync::atomic::Ordering::SeqCst);
+    let driver = MockDriver::shared();
+    driver.queue_refresh(Ok(tokens("FRESH", "R2")));
+    let dir = MockDirectory::arc(vec![MockDirectory::active(acct)]);
+    let orch = orchestrator(
+        Arc::clone(&store),
+        Arc::clone(&driver),
+        Arc::clone(&dir),
+        fast_cfg(),
+    );
+    let c = orch.load(acct).await.unwrap();
+    assert_eq!(c.access_token().expose(), "FRESH");
+    assert_eq!(
+        store.stores.load(std::sync::atomic::Ordering::SeqCst),
+        3,
+        "two blips then success"
+    );
+    assert_eq!(store.current().token_version, 2);
+
+    // DB stays down: after bounded retries the pair is buffered in memory; the
+    // next load serves it and persists once the DB recovers.
+    *store.always_fail.lock().unwrap() = true;
+    *store.inner.lock().unwrap() = Some(
+        vane_core::credentials::StoredCredentials::new(creds("EXPIRED2", "R3", -10), 2).unwrap(),
+    );
+    driver.queue_refresh(Ok(tokens("FRESH2", "R4")));
+    let c = orch.load(acct).await.unwrap();
+    assert_eq!(c.access_token().expose(), "FRESH2");
+    assert_eq!(
+        store.current().credentials.access_token().expose(),
+        "EXPIRED2",
+        "not persisted yet"
+    );
+    *store.always_fail.lock().unwrap() = false;
+    let c = orch.load(acct).await.unwrap();
+    assert_eq!(c.access_token().expose(), "FRESH2");
+    assert_eq!(
+        store.current().credentials.access_token().expose(),
+        "FRESH2",
+        "buffered pair persisted on the next load"
+    );
+    assert_eq!(store.current().token_version, 3);
+    assert_eq!(
+        driver.refresh_calls(),
+        2,
+        "no second refresh for the same version"
+    );
+}
+
+#[tokio::test]
+async fn version_conflict_during_persist_adopts_the_winner() {
+    let acct = AccountId::generate();
+    let store = MemoryStore::arc(creds("EXPIRED", "R1", -10));
+    let driver = MockDriver::shared();
+    let dir = MockDirectory::arc(vec![MockDirectory::active(acct)]);
+    // The other writer lands while our refresh call is in flight.
+    let store2 = Arc::clone(&store);
+    driver.on_refresh(move || store2.external_refresh(creds("THEIRS", "R9", 3600)));
+    driver.queue_refresh(Ok(RefreshedTokens {
+        access_token: SecretString::new("OURS"),
+        refresh_token: SecretString::new("R2"),
+        expires_in: 7200,
+    }));
+    let orch = orchestrator(Arc::clone(&store), Arc::clone(&driver), dir, fast_cfg());
+    let c = orch.load(acct).await.unwrap();
+    assert_eq!(
+        c.access_token().expose(),
+        "OURS",
+        "this process keeps using its own fresh pair"
+    );
+    // CAS lost: nothing overwritten, the stored pair is the winner's.
+    assert_eq!(
+        store.stores.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "exactly one CAS attempt"
+    );
+    assert_eq!(
+        store.current().credentials.access_token().expose(),
+        "THEIRS"
+    );
+    assert_eq!(store.current().token_version, 2);
+}
+
+#[tokio::test]
+async fn disabled_accounts_and_unknown_drivers_are_refused() {
+    let acct = AccountId::generate();
+    let store = MemoryStore::arc(creds("VALID", "R1", 3600));
+    let mut info = MockDirectory::active(acct);
+    info.status = AccountStatus::Disabled;
+    let dir = MockDirectory::arc(vec![info]);
+    let orch = orchestrator(store, MockDriver::shared(), dir, fast_cfg());
+    let r = orch.load(acct).await.unwrap_err();
+    assert!(matches!(r, OrchestrationError::AccountUnavailable(_)));
+}

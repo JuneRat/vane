@@ -312,7 +312,7 @@
 
 ### 5.1 Token 轮换乐观锁（`accounts.token_version`）
 
-**严禁在打开的 PG 事务内调用外部 HTTP `/open/refreshToken`**。Wave 0 实测：刷新返回**全新**的双 Token（`expires_in = 7200`），旧 `refresh_token` 立即作废但其重放与数秒内的再次刷新均返回 `40140117`（故该码须先重读 `token_version` 再决定是否冷却，见 architecture.md §5.2）；**旧 `access_token` 在刷新后仍有效直至自然过期**，因此无需为播放通道做令牌切换同步。编排层在事务外完成刷新后，通过短事务提交：
+**严禁在打开的 PG 事务内调用外部 HTTP `/open/refreshToken`**。CAS 落盘时 `VersionConflict` 视为并发赢家已写入（不覆盖、改用存储中的新凭据）；DB 瞬断时有界退避重试，耗尽后新凭据对缓冲于进程内存并在下次加载时重试持久化（见 architecture.md §5.1 编排落地约定）。Wave 0 实测：刷新返回**全新**的双 Token（`expires_in = 7200`），旧 `refresh_token` 立即作废但其重放与数秒内的再次刷新均返回 `40140117`（故该码须先重读 `token_version` 再决定是否冷却，见 architecture.md §5.2）；**旧 `access_token` 在刷新后仍有效直至自然过期**，因此无需为播放通道做令牌切换同步。编排层在事务外完成刷新后，通过短事务提交：
 
 ```sql
 UPDATE accounts

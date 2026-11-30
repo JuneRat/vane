@@ -4,9 +4,18 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+# Composition root (AGENTS.md §2): the only crate allowed to see everything.
+[lib]
+name = "vane_server"
+path = "src/lib.rs"
+
 [[bin]]
 name = "vane"
 path = "src/main.rs"
+
+[features]
+# Deterministic suspension points for the singleflight race tests.
+test-hooks = []
 
 [dependencies]
 vane-core = { path = "../vane-core" }
@@ -14,6 +23,33 @@ vane-db = { path = "../vane-db" }
 vane-drivers = { path = "../vane-drivers" }
 vane-proxy = { path = "../vane-proxy" }
 vane-sync = { path = "../vane-sync" }
+async-trait = "0.1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+moka = { version = "0.12", features = ["future"] }
+blake3 = "1"
+tracing = "0.1"
+time = { version = "0.3", features = ["std", "formatting", "parsing"] }
+uuid = { version = "1", features = ["v7"] }
+sqlx = { version = "0.8", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls-ring",
+    "postgres",
+    "uuid",
+    "time",
+    "json",
+] }
+serde_json = "1"
+
+[dev-dependencies]
+vane-server = { path = ".", features = ["test-hooks"] }
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "time",
+    "sync",
+    "test-util",
+] }
 
 [lints]
 workspace = true

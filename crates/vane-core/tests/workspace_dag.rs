@@ -84,10 +84,13 @@ fn load_internal_deps() -> Result<BTreeMap<String, Vec<String>>, Box<dyn Error>>
         .packages
         .into_iter()
         .map(|pkg| {
+            // A crate may dev-depend on itself to toggle a `test-hooks` feature
+            // for its integration tests; that is not an edge in the DAG.
+            let self_name = pkg.name.clone();
             let mut deps: Vec<String> = pkg
                 .dependencies
                 .into_iter()
-                .filter(|dep| dep.path.is_some())
+                .filter(|dep| dep.path.is_some() && dep.name != self_name)
                 .map(|dep| dep.name)
                 .collect();
             deps.sort_unstable();

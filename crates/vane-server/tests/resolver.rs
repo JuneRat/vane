@@ -1,0 +1,517 @@
+//! `DirectLinkResolver` singleflight, fail-closed lookup, TTL policy and the
+//! playback-side token state machine (architecture.md §3.2, §4, §5.2).
+//! Built with the `test-hooks` feature for deterministic interleavings.
+//! Test-only crate: helpers may `unwrap()`.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering::SeqCst},
+    },
+    time::Duration,
+};
+
+use common::*;
+use vane_core::{
+    enums::AccountStatus,
+    ids::{AccountId, PlayKey, TaskId},
+};
+use vane_drivers::{DriverRegistry, StorageDriver};
+use vane_proxy::{LinkResolver, ResolveError, ResolveRequest, ResolvedLink};
+use vane_server::{
+    AccountInfo, DirectLinkResolver, OrchestratorConfig, ResolverConfig, TokenOrchestrator,
+};
+use vane_sync::RateLimiters;
+
+fn req<'a>(
+    pk: &'a PlayKey,
+    ua: &'a str,
+    allowed: Option<&'a std::collections::HashSet<TaskId>>,
+) -> ResolveRequest<'a> {
+    ResolveRequest {
+        driver: vane_core::enums::DriverKind::Open115,
+        play_key: pk,
+        allowed_tasks: allowed,
+        user_agent: ua,
+        client_ip: Some("203.0.113.9".parse().unwrap()),
+    }
+}
+
+fn fast_orchestrator(
+    store: Arc<MemoryStore>,
+    driver: Arc<MockDriver>,
+    dir: Arc<MockDirectory>,
+) -> Arc<TokenOrchestrator> {
+    let mut reg = DriverRegistry::empty();
+    reg.register(driver as Arc<dyn StorageDriver>);
+    Arc::new(TokenOrchestrator::new(
+        store,
+        reg,
+        dir,
+        None,
+        OrchestratorConfig {
+            retry_backoff: Duration::from_millis(5),
+            persist_backoff: Duration::from_millis(5),
+            ..OrchestratorConfig::default()
+        },
+    ))
+}
+
+struct Fixture {
+    resolver: Arc<DirectLinkResolver>,
+    dir: Arc<MockDirectory>,
+    driver: Arc<MockDriver>,
+    store: Arc<MemoryStore>,
+    task: TaskId,
+    key: PlayKey,
+}
+
+fn fixture(accounts: Vec<AccountInfo>, store: Arc<MemoryStore>) -> Fixture {
+    let driver = MockDriver::shared();
+    let account = accounts[0].id;
+    let dir = MockDirectory::arc(accounts);
+    let lookup = MockLookup::arc();
+    let task = TaskId::generate();
+    let key = PlayKey::new("dtctprlmfkl4exiok").unwrap();
+    lookup.add(key.as_str(), account, task);
+    let orchestrator = fast_orchestrator(Arc::clone(&store), Arc::clone(&driver), Arc::clone(&dir));
+    let resolver = DirectLinkResolver::new(
+        lookup,
+        Arc::clone(&dir) as Arc<dyn vane_server::AccountDirectory>,
+        orchestrator,
+        {
+            let mut reg = DriverRegistry::empty();
+            reg.register(Arc::clone(&driver) as Arc<dyn StorageDriver>);
+            reg
+        },
+        Arc::new(RateLimiters::new()),
+        ResolverConfig::default(),
+    )
+    .unwrap();
+    Fixture {
+        resolver: Arc::new(resolver),
+        dir,
+        driver,
+        store,
+        task,
+        key,
+    }
+}
+
+#[tokio::test]
+async fn first_caller_dropped_mid_flight_does_not_double_fetch_and_still_caches() {
+    let acct = AccountId::generate();
+    let f = fixture(
+        vec![MockDirectory::active(acct)],
+        MemoryStore::arc(creds("T", "R", 3600)),
+    );
+    f.driver.queue_download(Download::Delay(
+        Duration::from_millis(300),
+        Box::new(Download::Ok {
+            url: "https://cdn.example/a.mkv?t=1",
+            expires_in_secs: Some(7200),
+        }),
+    ));
+    let allowed = std::collections::HashSet::from([f.task]);
+
+    // Caller A starts the fetch and is cancelled while the netdisk "thinks".
+    let a = tokio::spawn({
+        let r = Arc::clone(&f.resolver);
+        let key = f.key.clone();
+        let allowed = allowed.clone();
+        async move { r.resolve(req(&key, "Lavf/61.7.100", Some(&allowed))).await }
+    });
+    wait_for(|| f.driver.download_calls().len() == 1).await;
+    a.abort();
+    assert!(a.await.is_err(), "caller A was dropped mid-flight");
+
+    // Caller B joins the in-flight cell and receives the background result.
+    let b = f
+        .resolver
+        .resolve(req(&f.key, "Lavf/61.7.100", Some(&allowed)))
+        .await
+        .unwrap();
+    assert_eq!(b.location, "https://cdn.example/a.mkv?t=1");
+    assert_eq!(
+        f.driver.download_calls().len(),
+        1,
+        "exactly one upstream call"
+    );
+    assert_eq!(
+        f.resolver.cache_len().await,
+        1,
+        "the link was cached by the background task"
+    );
+    assert_eq!(f.resolver.inflight_len(), 0, "the cell was cleaned up");
+
+    // A third caller is served from the cache.
+    let c = f
+        .resolver
+        .resolve(req(&f.key, "Lavf/61.7.100", Some(&allowed)))
+        .await
+        .unwrap();
+    assert_eq!(c, b);
+    assert_eq!(f.driver.download_calls().len(), 1);
+}
+
+async fn wait_for(mut cond: impl FnMut() -> bool) {
+    for _ in 0..500 {
+        if cond() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic!("condition never met");
+}
+
+#[tokio::test]
+async fn critical_section_double_check_hits_the_cache_filled_meanwhile() {
+    let acct = AccountId::generate();
+    let f = fixture(
+        vec![MockDirectory::active(acct)],
+        MemoryStore::arc(creds("T", "R", 3600)),
+    );
+    f.driver
+        .default_download("https://cdn.example/b.mkv", Some(7200));
+    let allowed = std::collections::HashSet::from([f.task]);
+
+    // The hook blocks the *first* caller after its initial cache miss (B) and
+    // lets later ones through (A), so B resumes only after A filled the cache
+    // and removed its cell — the exact interleaving §4.4 demands the second
+    // `moka.get` for.
+    let release = Arc::new(tokio::sync::Notify::new());
+    let hits = Arc::new(AtomicU32::new(0));
+    let (release2, hits2) = (Arc::clone(&release), Arc::clone(&hits));
+    f.resolver.set_after_initial_miss(Arc::new(move || {
+        let n = hits2.fetch_add(1, SeqCst);
+        let release = Arc::clone(&release2);
+        Box::pin(async move {
+            if n == 0 {
+                release.notified().await;
+            }
+        })
+    }));
+
+    let b = tokio::spawn({
+        let r = Arc::clone(&f.resolver);
+        let key = f.key.clone();
+        let allowed = allowed.clone();
+        async move { r.resolve(req(&key, "UA-B", Some(&allowed))).await }
+    });
+    // Wait until B is parked inside the hook.
+    wait_for(|| hits.load(SeqCst) >= 1).await;
+    let a = f
+        .resolver
+        .resolve(req(&f.key, "UA-B", Some(&allowed)))
+        .await
+        .unwrap();
+    assert_eq!(a.location, "https://cdn.example/b.mkv");
+    assert_eq!(f.driver.download_calls().len(), 1);
+    assert_eq!(f.resolver.inflight_len(), 0, "A's cell is gone");
+    release.notify_one();
+    let b = b.await.unwrap().unwrap();
+    assert_eq!(b, a);
+    assert_eq!(
+        f.driver.download_calls().len(),
+        1,
+        "B's second cache read inside the critical section found A's entry"
+    );
+    assert_eq!(hits.load(SeqCst), 2);
+}
+
+#[tokio::test]
+async fn cross_account_play_key_collision_fails_closed_without_guessing() {
+    let a1 = AccountId::generate();
+    let a2 = AccountId::generate();
+    let driver = MockDriver::shared();
+    let dir = MockDirectory::arc(vec![MockDirectory::active(a1), MockDirectory::active(a2)]);
+    let lookup = MockLookup::arc();
+    let key = PlayKey::new("sharedkey0000001").unwrap();
+    let (t1, t2) = (TaskId::generate(), TaskId::generate());
+    lookup.add(key.as_str(), a1, t1);
+    lookup.add(key.as_str(), a2, t2);
+    let resolver = DirectLinkResolver::new(
+        lookup,
+        Arc::clone(&dir) as Arc<dyn vane_server::AccountDirectory>,
+        fast_orchestrator(
+            MemoryStore::arc(creds("T", "R", 3600)),
+            Arc::clone(&driver),
+            dir,
+        ),
+        {
+            let mut reg = DriverRegistry::empty();
+            reg.register(Arc::clone(&driver) as Arc<dyn StorageDriver>);
+            reg
+        },
+        Arc::new(RateLimiters::new()),
+        ResolverConfig::default(),
+    )
+    .unwrap();
+
+    // Shared :19798 mode sees both owners → refuse, never order by last_seen.
+    let err = resolver.resolve(req(&key, "UA", None)).await.unwrap_err();
+    assert!(
+        matches!(&err, ResolveError::Ambiguous { accounts } if accounts.len() == 2),
+        "{err:?}"
+    );
+    assert!(
+        driver.download_calls().is_empty(),
+        "no link is ever fetched for an ambiguous key"
+    );
+
+    // Scoped to one task the same key resolves unambiguously.
+    driver.default_download("https://cdn.example/one.mkv", Some(7200));
+    let scoped = resolver
+        .resolve(req(
+            &key,
+            "UA",
+            Some(&std::collections::HashSet::from([t1])),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(scoped.location, "https://cdn.example/one.mkv");
+    assert_eq!(driver.download_calls().len(), 1);
+
+    // Unknown key → 404 without touching the netdisk.
+    let unknown = PlayKey::new("unknown00000001").unwrap();
+    assert_eq!(
+        resolver
+            .resolve(req(&unknown, "UA", None))
+            .await
+            .unwrap_err(),
+        ResolveError::NotFound
+    );
+    assert_eq!(driver.download_calls().len(), 1);
+}
+
+#[tokio::test]
+async fn playback_429_returns_rate_limited_and_pauses_background_sync() {
+    let acct = AccountId::generate();
+    let f = fixture(
+        vec![MockDirectory::active(acct)],
+        MemoryStore::arc(creds("T", "R", 3600)),
+    );
+    f.driver
+        .queue_download(Download::Err(DriverErrorKind::RateLimited));
+    let allowed = std::collections::HashSet::from([f.task]);
+    let err = f
+        .resolver
+        .resolve(req(&f.key, "UA", Some(&allowed)))
+        .await
+        .unwrap_err();
+    assert_eq!(err, ResolveError::RateLimited, "the proxy maps this to 503");
+    let until = f.dir.sync_cooldown.lock().unwrap().unwrap();
+    let d = until - now();
+    assert!(
+        d > time::Duration::minutes(29) && d <= time::Duration::minutes(30),
+        "{d:?}"
+    );
+    assert_eq!(f.resolver.cache_len().await, 0, "errors are never cached");
+    assert_eq!(
+        f.resolver.inflight_len(),
+        0,
+        "cell cleaned up after an error"
+    );
+    // A retry re-issues the fetch (nothing was cached).
+    f.driver
+        .default_download("https://cdn.example/ok.mkv", Some(7200));
+    assert!(
+        f.resolver
+            .resolve(req(&f.key, "UA", Some(&allowed)))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn dynamic_ttl_caps_at_fifty_minutes_and_falls_back_to_fifteen() {
+    let cfg = ResolverConfig::default();
+    let now = now();
+    let link = |expires: Option<i64>| ResolvedLink {
+        location: "https://cdn/x".into(),
+        expires_at: expires.map(|s| now + time::Duration::seconds(s)),
+    };
+    assert_eq!(
+        ttl(&link(Some(7200))),
+        Some(Duration::from_secs(50 * 60)),
+        "two hours left → capped at 50m"
+    );
+    let ten = ttl(&link(Some(600))).unwrap();
+    assert!(
+        ten.abs_diff(Duration::from_secs(5 * 60)) < Duration::from_millis(20),
+        "10m left → 10m − 5m safety: {ten:?}"
+    );
+    assert_eq!(ttl(&link(Some(300))), None, "exactly 5m left → not cached");
+    assert_eq!(ttl(&link(Some(240))), None, "under 5m left → not cached");
+    assert_eq!(
+        ttl(&link(None)),
+        Some(Duration::from_secs(15 * 60)),
+        "no expiry → 15m fallback"
+    );
+    let _ = cfg;
+
+    // Reads never extend an entry: the expiry policy hands back the remaining
+    // duration untouched, and `expire_after_update` keeps the insert-time TTL.
+    let key = vane_server::resolver::CacheKey {
+        account: AccountId::generate(),
+        play_key: PlayKey::new("k").unwrap(),
+        ua_hash: [0; 16],
+        ip_scope: String::new(),
+    };
+    let value = vane_server::resolver::CachedLink {
+        link: link(None),
+        ttl: Duration::from_secs(15 * 60),
+    };
+    let expiry = vane_server::resolver::LinkExpiry;
+    use moka::Expiry;
+    let t = std::time::Instant::now();
+    assert_eq!(
+        expiry.expire_after_create(&key, &value, t),
+        Some(Duration::from_secs(15 * 60))
+    );
+    assert_eq!(
+        expiry.expire_after_update(&key, &value, t, Some(Duration::from_secs(60))),
+        Some(Duration::from_secs(15 * 60))
+    );
+    assert_eq!(
+        expiry.expire_after_read(&key, &value, t, Some(Duration::from_secs(60)), t),
+        Some(Duration::from_secs(60)),
+        "no renewal on read"
+    );
+
+    // End to end: a link with under five minutes left is served but not cached;
+    // one without expiry is cached for the fallback window.
+    let acct = AccountId::generate();
+    let f = fixture(
+        vec![MockDirectory::active(acct)],
+        MemoryStore::arc(creds("T", "R", 3600)),
+    );
+    f.driver.queue_download(Download::Ok {
+        url: "https://cdn.example/short.mkv",
+        expires_in_secs: Some(240),
+    });
+    let allowed = std::collections::HashSet::from([f.task]);
+    let r = f
+        .resolver
+        .resolve(req(&f.key, "UA", Some(&allowed)))
+        .await
+        .unwrap();
+    assert_eq!(r.location, "https://cdn.example/short.mkv");
+    assert_eq!(f.resolver.cache_len().await, 0);
+    f.driver.queue_download(Download::Ok {
+        url: "https://cdn.example/noexp.mkv",
+        expires_in_secs: None,
+    });
+    f.resolver
+        .resolve(req(&f.key, "UA", Some(&allowed)))
+        .await
+        .unwrap();
+    assert_eq!(f.resolver.cache_len().await, 1);
+}
+
+fn ttl(link: &ResolvedLink) -> Option<Duration> {
+    vane_server::resolver::ttl_for(link, now(), &ResolverConfig::default())
+}
+
+#[tokio::test]
+async fn user_agent_is_forwarded_byte_for_byte_and_isolates_cache_entries() {
+    let acct = AccountId::generate();
+    let f = fixture(
+        vec![MockDirectory::active(acct)],
+        MemoryStore::arc(creds("T", "R", 3600)),
+    );
+    f.driver
+        .default_download("https://cdn.example/ua.mkv", Some(7200));
+    let allowed = std::collections::HashSet::from([f.task]);
+    let ua = "Lavf/61.7.100 (compatible; ffmpeg 61.7.100) 中文";
+    f.resolver
+        .resolve(req(&f.key, ua, Some(&allowed)))
+        .await
+        .unwrap();
+    f.resolver
+        .resolve(req(&f.key, ua, Some(&allowed)))
+        .await
+        .unwrap();
+    assert_eq!(f.driver.download_calls().len(), 1, "same UA → cache hit");
+    assert_eq!(
+        f.driver.download_calls()[0],
+        format!("{}|{}", f.key.as_str(), ua),
+        "UA byte-for-byte"
+    );
+    f.resolver
+        .resolve(req(&f.key, "Mozilla/5.0", Some(&allowed)))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.driver.download_calls().len(),
+        2,
+        "different UA → UA-bound links are never shared"
+    );
+    assert_eq!(f.resolver.cache_len().await, 2);
+}
+
+#[tokio::test]
+async fn inactive_accounts_and_scope_mismatches_are_not_found() {
+    let acct = AccountId::generate();
+    let mut info = MockDirectory::active(acct);
+    info.status = AccountStatus::ReauthRequired;
+    let f = fixture(vec![info], MemoryStore::arc(creds("T", "R", 3600)));
+    f.driver
+        .default_download("https://cdn.example/x.mkv", Some(7200));
+    let allowed = std::collections::HashSet::from([f.task]);
+    assert_eq!(
+        f.resolver
+            .resolve(req(&f.key, "UA", Some(&allowed)))
+            .await
+            .unwrap_err(),
+        ResolveError::NotFound
+    );
+    // Outside the allowed task scope the lookup finds nothing.
+    f.dir.accounts.lock().unwrap()[0].status = AccountStatus::Active;
+    assert_eq!(
+        f.resolver
+            .resolve(req(
+                &f.key,
+                "UA",
+                Some(&std::collections::HashSet::from([TaskId::generate()]))
+            ))
+            .await
+            .unwrap_err(),
+        ResolveError::NotFound
+    );
+    assert!(f.driver.download_calls().is_empty());
+}
+
+#[tokio::test]
+async fn fetch_side_auth_expired_refreshes_once_and_replays() {
+    let acct = AccountId::generate();
+    let f = fixture(
+        vec![MockDirectory::active(acct)],
+        MemoryStore::arc(creds("OLD", "R1", 3600)),
+    );
+    f.driver
+        .queue_download(Download::Err(DriverErrorKind::AuthExpired));
+    f.driver.queue_download(Download::Ok {
+        url: "https://cdn.example/after-refresh.mkv",
+        expires_in_secs: Some(7200),
+    });
+    f.driver.queue_refresh(Ok(tokens("NEW", "R2")));
+    let allowed = std::collections::HashSet::from([f.task]);
+    let r = f
+        .resolver
+        .resolve(req(&f.key, "UA", Some(&allowed)))
+        .await
+        .unwrap();
+    assert_eq!(r.location, "https://cdn.example/after-refresh.mkv");
+    assert_eq!(f.driver.refresh_calls(), 1);
+    assert_eq!(
+        f.driver.download_calls().len(),
+        2,
+        "one replay with the refreshed pair"
+    );
+    assert_eq!(f.store.current().token_version, 2);
+    assert!(!f.dir.status_recorded(AccountStatus::ReauthRequired));
+}

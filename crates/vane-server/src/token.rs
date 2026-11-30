@@ -1,0 +1,535 @@
+//! Token orchestration and the deterministic error-code state machine
+//! (architecture.md §5.1–§5.2, database.md §5.1). Shared by the
+//! `DirectLinkResolver` (playback) and `vane-sync` (listings) through the
+//! [`vane_sync::CredentialSource`] implementation.
+//!
+//! Hard rules:
+//! - the refresh HTTP call **never** happens inside an open transaction or
+//!   while holding a DB connection: the advisory lock guard owns a session,
+//!   the token pair is refreshed with `StorageDriver::refresh` (stateless),
+//!   then persisted with a short CAS (`store_refreshed`);
+//! - the same `token_version` is refreshed **at most once**: after taking the
+//!   per-account in-process mutex and the cross-process advisory lock, the
+//!   stored version is re-read and a concurrent winner's tokens are reused;
+//! - `40140117` (RefreshThrottled) is not treated as rate limiting until the
+//!   stored `token_version` proves nobody else refreshed;
+//! - refreshes never extend `refresh_token_expires_at`;
+//! - a DB blip while persisting the *new* tokens (the old refresh token is
+//!   already dead) retries with bounded backoff and keeps the pair in memory
+//!   so the next load re-attempts persistence instead of losing it.
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use time::OffsetDateTime;
+use tokio::sync::Mutex as AsyncMutex;
+use vane_core::{
+    credentials::{CredentialStore, CredentialStoreError, Credentials, StoredCredentials},
+    enums::{AccountStatus, DriverKind},
+    ids::AccountId,
+};
+use vane_db::{LockDomain, PgAdvisoryLockGuard};
+use vane_drivers::{DriverError, DriverRegistry, ErrorKind};
+
+use crate::{AccountDirectory, Result, ServerError};
+
+/// Knobs of the state machine (documented defaults).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrchestratorConfig {
+    /// Cooldown written on a *real* `40140117` (version unchanged).
+    pub refresh_cooldown: Duration,
+    /// Retries for `RefreshFailed` / `Retryable` / transport errors (backoff doubles).
+    pub retry_attempts: u32,
+    /// Initial backoff between retries.
+    pub retry_backoff: Duration,
+    /// Bounded retries when persisting fresh tokens hits a transient DB error.
+    pub persist_attempts: u32,
+    /// Backoff between persistence retries.
+    pub persist_backoff: Duration,
+    /// Cooldown written on a playback `429` (pauses background sync).
+    pub sync_cooldown: Duration,
+}
+
+impl Default for OrchestratorConfig {
+    fn default() -> Self {
+        Self {
+            refresh_cooldown: Duration::from_secs(10 * 60),
+            retry_attempts: 3,
+            retry_backoff: Duration::from_millis(500),
+            persist_attempts: 5,
+            persist_backoff: Duration::from_millis(200),
+            sync_cooldown: Duration::from_secs(30 * 60),
+        }
+    }
+}
+
+/// What a guarded call ended with.
+#[derive(Debug, thiserror::Error)]
+pub enum OrchestrationError {
+    /// Upstream failure after the state machine ran its course.
+    #[error("{0}")]
+    Driver(DriverError),
+    /// The refresh channel is cooling down (real `40140117`); retry after `until`.
+    #[error("refresh channel cooling down until {until}")]
+    InCooldown {
+        /// End of the cooldown.
+        until: OffsetDateTime,
+    },
+    /// Credentials could not be obtained or persisted.
+    #[error(transparent)]
+    Store(#[from] CredentialStoreError),
+    /// The account is not usable (`REAUTH_REQUIRED` / `DISABLED`).
+    #[error("account {0} is not usable")]
+    AccountUnavailable(AccountId),
+    /// No driver registered for the account's kind.
+    #[error("no driver for {0}")]
+    NoDriver(DriverKind),
+    /// Account row missing or unreadable.
+    #[error("account directory: {0}")]
+    Directory(String),
+}
+
+impl From<ServerError> for OrchestrationError {
+    fn from(e: ServerError) -> Self {
+        match e {
+            ServerError::Credentials(c) => Self::Store(c),
+            other => Self::Directory(other.to_string()),
+        }
+    }
+}
+
+/// Result of a guarded call.
+pub type OrchestratorResult<T> = std::result::Result<T, OrchestrationError>;
+
+type AccountLocks = Mutex<HashMap<AccountId, Arc<AsyncMutex<()>>>>;
+
+/// Fresh tokens that could not be persisted yet (DB blip). Keyed by account
+/// with the version they were produced from; the next load re-attempts the
+/// CAS so the pair is never lost.
+#[derive(Clone)]
+struct PendingPersist {
+    expected_version: u64,
+    credentials: Credentials,
+}
+
+/// Orchestrates refreshes and runs the error-code state machine.
+pub struct TokenOrchestrator {
+    store: Arc<dyn CredentialStore>,
+    drivers: DriverRegistry,
+    directory: Arc<dyn AccountDirectory>,
+    /// Present → every refresh is additionally serialised across processes
+    /// with the `AccountTokenRefresh` advisory lock.
+    pool: Option<sqlx::PgPool>,
+    cfg: OrchestratorConfig,
+    locks: AccountLocks,
+    pending: Mutex<HashMap<AccountId, PendingPersist>>,
+}
+
+impl std::fmt::Debug for TokenOrchestrator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenOrchestrator")
+            .field("config", &self.cfg)
+            .finish_non_exhaustive()
+    }
+}
+
+impl TokenOrchestrator {
+    /// Build the orchestrator. `pool = None` keeps refresh serialisation
+    /// in-process only (single instance deployments, tests).
+    pub fn new(
+        store: Arc<dyn CredentialStore>,
+        drivers: DriverRegistry,
+        directory: Arc<dyn AccountDirectory>,
+        pool: Option<sqlx::PgPool>,
+        cfg: OrchestratorConfig,
+    ) -> Self {
+        Self {
+            store,
+            drivers,
+            directory,
+            pool,
+            cfg,
+            locks: Mutex::new(HashMap::new()),
+            pending: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Current credentials, refreshing proactively when the access token has
+    /// expired. Never calls the netdisk when the stored token is still valid.
+    pub async fn load(&self, account_id: AccountId) -> OrchestratorResult<Credentials> {
+        Ok(self.load_stored(account_id).await?.0)
+    }
+
+    /// [`TokenOrchestrator::load`] plus the `token_version` the pair was read
+    /// under (the CAS token the state machine reasons about).
+    async fn load_stored(&self, account_id: AccountId) -> OrchestratorResult<(Credentials, u64)> {
+        self.ensure_usable(account_id).await?;
+        if let Some(c) = self.try_persist_pending(account_id).await? {
+            return Ok((c, self.store.load(account_id).await?.token_version));
+        }
+        let stored = self.store.load(account_id).await?;
+        if !stored
+            .credentials
+            .access_token_expired(OffsetDateTime::now_utc())
+        {
+            return Ok((stored.credentials, stored.token_version));
+        }
+        self.refresh_locked(account_id, stored.token_version).await
+    }
+
+    /// Run `op` with valid credentials, applying the §5.2 state machine to
+    /// its error: `AuthExpired` → one locked refresh + one replay;
+    /// `RefreshThrottled` → re-read `token_version` (advanced → replay with
+    /// the winner's tokens, unchanged → 10-minute cooldown);
+    /// `ReauthRequired` → mark the account; `AppMisconfigured` → alert only;
+    /// `RefreshFailed`/`Retryable`/transport → bounded backoff;
+    /// `RateLimited`/`Permanent` → surfaced to the caller untouched.
+    pub async fn call<T, F, Fut>(&self, account_id: AccountId, op: F) -> OrchestratorResult<T>
+    where
+        F: Fn(Credentials) -> Fut,
+        Fut: std::future::Future<Output = std::result::Result<T, DriverError>>,
+    {
+        self.ensure_usable(account_id).await?;
+        let (creds, mut version_used) = self.load_stored(account_id).await?;
+        let mut last = match op(creds.clone()).await {
+            Ok(v) => return Ok(v),
+            Err(e) => e,
+        };
+        let mut attempt: u32 = 0;
+        loop {
+            match &last {
+                DriverError::Upstream {
+                    kind: ErrorKind::AuthExpired,
+                    ..
+                } if attempt == 0 => {
+                    // One locked refresh (no-op if someone else already won)
+                    // and exactly one replay — never a second refresh for the
+                    // same token_version.
+                    let (fresh, v) = self.refresh_locked(account_id, version_used).await?;
+                    version_used = v;
+                    attempt += 1;
+                    match op(fresh).await {
+                        Ok(v) => return Ok(v),
+                        Err(e) => last = e,
+                    }
+                }
+                DriverError::Upstream {
+                    kind: ErrorKind::RefreshThrottled,
+                    ..
+                } => {
+                    // Not throttling until the stored version proves it.
+                    let latest = self.store.load(account_id).await?;
+                    if latest.token_version != version_used {
+                        tracing::info!(account = %account_id, "40140117 with advanced token_version: replaying with the winner's tokens, no cooldown");
+                        version_used = latest.token_version;
+                        match op(latest.credentials.clone()).await {
+                            Ok(v) => return Ok(v),
+                            Err(e) => last = e,
+                        }
+                        continue;
+                    }
+                    let until = OffsetDateTime::now_utc() + duration(self.cfg.refresh_cooldown);
+                    self.directory
+                        .set_refresh_cooldown(account_id, Some(until))
+                        .await?;
+                    tracing::warn!(account = %account_id, %until, "40140117 with unchanged token_version: real throttling, refresh channel cooled down");
+                    return Err(OrchestrationError::InCooldown { until });
+                }
+                DriverError::Upstream {
+                    kind: ErrorKind::ReauthRequired,
+                    code,
+                    message,
+                } => {
+                    self.directory
+                        .set_status(account_id, AccountStatus::ReauthRequired)
+                        .await?;
+                    tracing::error!(account = %account_id, code, message, "refresh token dead: account marked REAUTH_REQUIRED, automatic retries stopped");
+                    return Err(OrchestrationError::AccountUnavailable(account_id));
+                }
+                DriverError::Upstream {
+                    kind: ErrorKind::AppMisconfigured,
+                    code,
+                    message,
+                } => {
+                    tracing::error!(account = %account_id, code, message, "115 application misconfigured (check VANE_OPEN115_APP_ID and its approval/expiry); account state left untouched");
+                    return Err(OrchestrationError::Driver(last));
+                }
+                DriverError::Upstream {
+                    kind: ErrorKind::RateLimited,
+                    ..
+                }
+                | DriverError::Upstream {
+                    kind: ErrorKind::Permanent,
+                    ..
+                } => return Err(OrchestrationError::Driver(last)),
+                DriverError::Upstream {
+                    kind: ErrorKind::AuthExpired,
+                    ..
+                } => return Err(OrchestrationError::Driver(last)),
+                DriverError::Upstream {
+                    kind: ErrorKind::RefreshFailed,
+                    ..
+                }
+                | DriverError::Upstream {
+                    kind: ErrorKind::Retryable,
+                    ..
+                }
+                | DriverError::Protocol(_)
+                | DriverError::Transport(_) => {
+                    if attempt >= self.cfg.retry_attempts {
+                        return Err(OrchestrationError::Driver(last));
+                    }
+                    attempt += 1;
+                    tokio::time::sleep(self.cfg.retry_backoff.saturating_mul(1 << attempt.min(6)))
+                        .await;
+                    let (creds, v) = self.load_stored(account_id).await?;
+                    version_used = v;
+                    match op(creds).await {
+                        Ok(v) => return Ok(v),
+                        Err(e) => last = e,
+                    }
+                }
+            }
+        }
+    }
+
+    /// Write the sync-channel cooldown (playback `429` pauses background sync).
+    pub async fn pause_sync(&self, account_id: AccountId) -> Result<()> {
+        let until = OffsetDateTime::now_utc() + duration(self.cfg.sync_cooldown);
+        self.directory
+            .set_sync_cooldown(account_id, Some(until))
+            .await
+    }
+
+    async fn ensure_usable(&self, account_id: AccountId) -> OrchestratorResult<()> {
+        let info = self.directory.info(account_id).await?;
+        if info.status != AccountStatus::Active {
+            return Err(OrchestrationError::AccountUnavailable(account_id));
+        }
+        if self.drivers.get(info.driver_kind).is_none() {
+            return Err(OrchestrationError::NoDriver(info.driver_kind));
+        }
+        Ok(())
+    }
+
+    fn account_lock(&self, account_id: AccountId) -> Arc<AsyncMutex<()>> {
+        self.locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(account_id)
+            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+            .clone()
+    }
+
+    /// Refresh under the per-account mutex (and the cross-process advisory
+    /// lock when a pool is configured). Returns the pair together with the
+    /// `token_version` it is stored under; a concurrent winner's tokens are
+    /// reused without calling the netdisk.
+    async fn refresh_locked(
+        &self,
+        account_id: AccountId,
+        expected_version: u64,
+    ) -> OrchestratorResult<(Credentials, u64)> {
+        let lock = self.account_lock(account_id);
+        let _serialised = lock.lock().await;
+        let _advisory = match &self.pool {
+            Some(pool) => Some(
+                PgAdvisoryLockGuard::acquire(
+                    pool,
+                    LockDomain::AccountTokenRefresh,
+                    account_id.as_uuid(),
+                )
+                .await
+                .map_err(|e| OrchestrationError::Directory(e.to_string()))?,
+            ),
+            None => None,
+        };
+        if let Some(c) = self.try_persist_pending(account_id).await? {
+            let v = self.store.load(account_id).await?.token_version;
+            return Ok((c, v));
+        }
+        // Double check under both locks: only an advanced token_version proves
+        // a concurrent winner — an access token can be refused by 115 while
+        // still looking unexpired (kicked by a newer login).
+        let latest: StoredCredentials = self.store.load(account_id).await?;
+        if latest.token_version != expected_version {
+            return Ok((latest.credentials, latest.token_version));
+        }
+        if let Some(until) = self.directory.refresh_cooldown_until(account_id).await?
+            && until > OffsetDateTime::now_utc()
+        {
+            return Err(OrchestrationError::InCooldown { until });
+        }
+        let info = self.directory.info(account_id).await?;
+        let driver = self
+            .drivers
+            .get(info.driver_kind)
+            .ok_or(OrchestrationError::NoDriver(info.driver_kind))?;
+        // Outside any transaction: the stateless refresh call.
+        let refreshed = match driver.refresh(latest.credentials.refresh_token()).await {
+            Ok(t) => t,
+            Err(DriverError::Upstream {
+                kind: ErrorKind::ReauthRequired,
+                code,
+                message,
+            }) => {
+                self.directory
+                    .set_status(account_id, AccountStatus::ReauthRequired)
+                    .await?;
+                tracing::error!(account = %account_id, code, message, "refresh token rejected: account marked REAUTH_REQUIRED");
+                return Err(OrchestrationError::AccountUnavailable(account_id));
+            }
+            Err(DriverError::Upstream {
+                kind: ErrorKind::RefreshThrottled,
+                ..
+            }) => {
+                // Re-read: if someone else advanced the version, adopt theirs.
+                let after = self.store.load(account_id).await?;
+                if after.token_version != latest.token_version {
+                    return Ok((after.credentials, after.token_version));
+                }
+                let until = OffsetDateTime::now_utc() + duration(self.cfg.refresh_cooldown);
+                self.directory
+                    .set_refresh_cooldown(account_id, Some(until))
+                    .await?;
+                tracing::warn!(account = %account_id, %until, "refresh throttled with unchanged token_version: cooled down");
+                return Err(OrchestrationError::InCooldown { until });
+            }
+            Err(DriverError::Upstream {
+                kind: ErrorKind::AppMisconfigured,
+                code,
+                message,
+            }) => {
+                tracing::error!(account = %account_id, code, message, "115 application misconfigured during refresh; account state left untouched");
+                return Err(OrchestrationError::Driver(DriverError::Upstream {
+                    code,
+                    message: message.clone(),
+                    kind: ErrorKind::AppMisconfigured,
+                }));
+            }
+            Err(e) => return Err(OrchestrationError::Driver(e)),
+        };
+        let now = OffsetDateTime::now_utc();
+        // The refresh token's absolute expiry is fixed at first authorization
+        // and never extended (Wave 0).
+        let fresh = Credentials::new(
+            refreshed.access_token.clone(),
+            refreshed.refresh_token.clone(),
+            now + time::Duration::seconds(i64::try_from(refreshed.expires_in).unwrap_or(7200)),
+            latest.credentials.refresh_token_expires_at(),
+        )
+        .map_err(|e| CredentialStoreError::Backend(Box::new(e)))?;
+        self.persist(account_id, latest.token_version, fresh.clone())
+            .await?;
+        let stored_version = self.store.load(account_id).await?.token_version;
+        Ok((fresh, stored_version))
+    }
+
+    /// CAS-persist fresh tokens with bounded retries; on a persistent DB
+    /// failure the pair is buffered in memory and re-attempted on the next
+    /// load so it is never lost (the old refresh token is already dead).
+    async fn persist(
+        &self,
+        account_id: AccountId,
+        expected_version: u64,
+        fresh: Credentials,
+    ) -> OrchestratorResult<()> {
+        let mut attempt = 0;
+        loop {
+            match self
+                .store
+                .store_refreshed(account_id, expected_version, &fresh)
+                .await
+            {
+                Ok(()) => return Ok(()),
+                Err(CredentialStoreError::VersionConflict { .. }) => {
+                    // Another writer won the race; its tokens are at least as new.
+                    return Ok(());
+                }
+                Err(CredentialStoreError::NotFound(id)) => {
+                    return Err(CredentialStoreError::NotFound(id).into());
+                }
+                Err(e) => {
+                    attempt += 1;
+                    tracing::error!(account = %account_id, attempt, error = %e, "persisting refreshed tokens failed (old refresh token already invalid)");
+                    if attempt >= self.cfg.persist_attempts {
+                        self.pending
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(
+                                account_id,
+                                PendingPersist {
+                                    expected_version,
+                                    credentials: fresh.clone(),
+                                },
+                            );
+                        tracing::error!(account = %account_id, "fresh tokens buffered in memory; persistence retried on next load");
+                        return Ok(());
+                    }
+                    tokio::time::sleep(
+                        self.cfg.persist_backoff.saturating_mul(1 << attempt.min(6)),
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+
+    /// Re-attempt a buffered persistence; `Some(creds)` when a pair was pending.
+    async fn try_persist_pending(
+        &self,
+        account_id: AccountId,
+    ) -> OrchestratorResult<Option<Credentials>> {
+        let pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&account_id)
+            .cloned();
+        let Some(p) = pending else { return Ok(None) };
+        match self
+            .store
+            .store_refreshed(account_id, p.expected_version, &p.credentials)
+            .await
+        {
+            Ok(()) => {
+                self.pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&account_id);
+                tracing::info!(account = %account_id, "buffered tokens persisted");
+                Ok(Some(p.credentials))
+            }
+            Err(CredentialStoreError::VersionConflict { .. }) => {
+                self.pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&account_id);
+                Ok(None)
+            }
+            Err(_) => {
+                // Still cannot persist: keep using the fresh pair from memory.
+                Ok(Some(p.credentials))
+            }
+        }
+    }
+}
+
+fn duration(d: Duration) -> time::Duration {
+    time::Duration::try_from(d).unwrap_or(time::Duration::seconds(
+        i64::try_from(d.as_secs()).unwrap_or(0),
+    ))
+}
+
+#[async_trait]
+impl vane_sync::CredentialSource for TokenOrchestrator {
+    async fn load(&self, account_id: AccountId) -> vane_sync::Result<Credentials> {
+        TokenOrchestrator::load(self, account_id)
+            .await
+            .map_err(|e| vane_sync::SyncError::Credentials(e.to_string()))
+    }
+}
