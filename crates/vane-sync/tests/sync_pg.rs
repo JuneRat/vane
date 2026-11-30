@@ -7,7 +7,11 @@
 
 mod common;
 
-use std::{fs, os::unix::fs::symlink, sync::Arc};
+use std::{
+    fs,
+    os::unix::fs::{PermissionsExt, symlink},
+    sync::Arc,
+};
 
 use common::*;
 use time::OffsetDateTime;
@@ -1301,4 +1305,152 @@ async fn disabled_tasks_refuse_to_run_unless_forced() {
     assert!(out.is_terminal());
     assert_eq!(out.report().stats.failed_dirs, 0);
     drop(dir);
+}
+
+#[tokio::test]
+#[ignore]
+async fn root_level_files_reserve_their_names_across_scans() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    // First scan: a video directly under the remote root lands at the root.
+    driver.root(vec![file("301", "Movie.mkv", 700 * MB, "pc1", None)]);
+    let report = run(&engine, &t).await;
+    assert_eq!(report.status, SyncRunStatus::Completed, "{report:?}");
+    assert_eq!(
+        read(&dir.path().join("Movie.strm")),
+        strm_url("pc1", "mkv").as_bytes()
+    );
+
+    // A same-stem sibling arrives: the root-level `Movie.strm` must be seen as
+    // taken so the newcomer gets `Movie - mp4.strm` instead of colliding on
+    // `uq_media_files_owned_local_path` (which used to abort the whole run).
+    driver.root(vec![
+        file("301", "Movie.mkv", 700 * MB, "pc1", None),
+        file("302", "Movie.mp4", 800 * MB, "pc2", None),
+    ]);
+    let report = run(&engine, &t).await;
+    assert_eq!(report.status, SyncRunStatus::Completed, "{report:?}");
+    assert_eq!((report.stats.created, report.stats.fs_errors), (1, 0));
+    assert_eq!(
+        read(&dir.path().join("Movie.strm")),
+        strm_url("pc1", "mkv").as_bytes()
+    );
+    assert_eq!(
+        read(&dir.path().join("Movie - mp4.strm")),
+        strm_url("pc2", "mp4").as_bytes()
+    );
+    let r2 = row_by_file_id(&engine.pool, t.id(), "302").await.unwrap();
+    assert_eq!(r2.local_rel_path(), Some("Movie - mp4.strm"));
+}
+
+#[tokio::test]
+#[ignore]
+async fn blocked_move_keeps_the_old_path_reserved_for_later_files() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    driver.root(tree_movies());
+    driver.set(
+        "1",
+        movies(vec![file("401", "A.mkv", 700 * MB, "pc1", None)]),
+    );
+    run(&engine, &t).await;
+    let movies_dir = dir.path().join("Movies");
+    assert_eq!(
+        read(&movies_dir.join("A.strm")),
+        strm_url("pc1", "mkv").as_bytes()
+    );
+
+    // Run 2: `A.mkv` was renamed to `1.mkv` remotely (sorts before `A.mp4`),
+    // but a foreign file sits at the new target so the move is blocked. The
+    // same run also brings a brand-new `A.mp4`, whose first name choice is the
+    // old path `A.strm` — still held by the `CONFLICT_MOVE` row.
+    fs::write(movies_dir.join("1.strm"), b"foreign").unwrap();
+    driver.set(
+        "1",
+        movies(vec![
+            file("401", "1.mkv", 700 * MB, "pc1", None),
+            file("402", "A.mp4", 800 * MB, "pc2", None),
+        ]),
+    );
+    let report = run(&engine, &t).await;
+    assert_eq!(report.status, SyncRunStatus::Completed, "{report:?}");
+    assert_eq!((report.stats.conflicts_move, report.stats.created), (1, 1));
+    let r1 = row_by_file_id(&engine.pool, t.id(), "401").await.unwrap();
+    assert_eq!(r1.status(), FileStatus::ConflictMove);
+    assert_eq!(r1.local_rel_path(), Some("Movies/A.strm"));
+    assert_eq!(
+        read(&movies_dir.join("1.strm")),
+        b"foreign",
+        "target untouched"
+    );
+    assert_eq!(
+        read(&movies_dir.join("A.strm")),
+        strm_url("pc1", "mkv").as_bytes()
+    );
+    let r2 = row_by_file_id(&engine.pool, t.id(), "402").await.unwrap();
+    assert_eq!(r2.status(), FileStatus::Active);
+    assert_eq!(r2.local_rel_path(), Some("Movies/A - mp4.strm"));
+    assert_eq!(
+        read(&movies_dir.join("A - mp4.strm")),
+        strm_url("pc2", "mp4").as_bytes()
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn fs_error_on_an_owned_file_never_counts_as_remote_missing() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    driver.root(tree_movies());
+    driver.set(
+        "1",
+        movies(vec![file("501", "Movie.mkv", 700 * MB, "pc1", None)]),
+    );
+    let first = run(&engine, &t).await;
+    let movies_dir = dir.path().join("Movies");
+    assert_eq!(
+        read(&movies_dir.join("Movie.strm")),
+        strm_url("pc1", "mkv").as_bytes()
+    );
+
+    // The pick code changes in place (new `.strm` content), but the directory
+    // is read-only: the rewrite fails per-file. The file is still present
+    // remotely, so it must still count as seen.
+    if rustix::process::geteuid().is_root() {
+        eprintln!("running as root — permissions do not block writes; skipping");
+        return;
+    }
+    fs::set_permissions(&movies_dir, fs::Permissions::from_mode(0o555)).unwrap();
+    driver.set(
+        "1",
+        movies(vec![file("501", "Movie.mkv", 700 * MB, "pc1b", None)]),
+    );
+    let second = run(&engine, &t).await;
+    let row = row_by_file_id(&engine.pool, t.id(), "501").await.unwrap();
+    fs::set_permissions(&movies_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(second.status, SyncRunStatus::Completed, "{second:?}");
+    assert_eq!(second.stats.fs_errors, 1, "{second:?}");
+    assert_eq!(row.status(), FileStatus::Active);
+    assert_eq!(
+        (row.last_seen_run_seq(), row.missing_scans()),
+        (second.run_seq, 0),
+        "a remote-present file is never 'missing' because its rewrite failed"
+    );
+    assert_eq!(
+        read(&movies_dir.join("Movie.strm")),
+        strm_url("pc1", "mkv").as_bytes(),
+        "nothing changed on disk"
+    );
+
+    // Writable again: the pending change is applied.
+    let third = run(&engine, &t).await;
+    assert_eq!(third.stats.rewritten, 1, "{third:?}");
+    assert_eq!(
+        read(&movies_dir.join("Movie.strm")),
+        strm_url("pc1b", "mkv").as_bytes()
+    );
+    drop(first);
 }

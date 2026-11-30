@@ -100,19 +100,24 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<()> {
     let live = media_files::list_live(pool, ctx.task.id()).await?;
     let mut taken: Taken = HashMap::new();
     for row in &live {
-        if let Some((dir, name)) = row.local_rel_path().and_then(split_local) {
+        if let Some(rel) = row.local_rel_path() {
+            let (dir, name) = split_local(rel);
             taken.entry(dir).or_default().insert(name.to_owned());
         }
     }
 
-    let mut seen: Vec<String> = Vec::new();
+    // Every staged file is a remote fact: its row counts as seen whatever the
+    // local filesystem does below, so a transient FS error on one file never
+    // advances that file's missing counter (step 6).
+    let seen: Vec<String> = staged.iter().map(|i| i.file_id.clone()).collect();
     for item in &staged {
-        match sync_item(ctx, item, &live, &mut taken).await {
-            Ok(()) => seen.push(item.file_id.clone()),
-            Err(e @ (SyncError::Db(_) | SyncError::Core(_))) => return Err(e),
-            Err(e) => {
-                tracing::error!(file_id = %item.file_id, rel = %item.remote_rel_path, error = %e, "materialising file failed");
-                ctx.stat(|s| s.fs_errors += 1);
+        if let Err(e) = sync_item(ctx, item, &live, &mut taken).await {
+            match e {
+                e @ (SyncError::Db(_) | SyncError::Core(_)) => return Err(e),
+                e => {
+                    tracing::error!(file_id = %item.file_id, rel = %item.remote_rel_path, error = %e, "materialising file failed");
+                    ctx.stat(|s| s.fs_errors += 1);
+                }
             }
         }
     }
@@ -129,10 +134,14 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<()> {
     Ok(())
 }
 
-/// `("a/b/", "name")` for a local relative path; `None` at the root.
-fn split_local(rel: &str) -> Option<(String, &str)> {
-    let (dir, name) = rel.rsplit_once('/')?;
-    Some((format!("{dir}/"), name))
+/// `("a/b/", "name")` for a local relative path; `("", "name")` at the root,
+/// matching [`dir_key`] of an empty component list so root-level files reserve
+/// their names too.
+fn split_local(rel: &str) -> (String, &str) {
+    match rel.rsplit_once('/') {
+        Some((dir, name)) => (format!("{dir}/"), name),
+        None => (String::new(), rel),
+    }
 }
 
 fn parse_category(raw: &str) -> Result<FileCategory> {
@@ -307,21 +316,25 @@ async fn sync_item(
         Some(p) if sticky => p.to_owned(),
         _ => {
             // The row's own current name must not count as a collision with itself.
-            if let Some((dir, name)) = row.local_rel_path().and_then(split_local)
-                && let Some(set) = taken.get_mut(&dir)
-            {
-                set.remove(name);
+            if let Some(cur) = row.local_rel_path() {
+                let (dir, name) = split_local(cur);
+                if let Some(set) = taken.get_mut(&dir) {
+                    set.remove(name);
+                }
             }
             plan_path(ctx, item, category, taken)?
         }
     };
     // Step 4: remote rename → non-clobbering move.
-    if let Some(cur) = row.local_rel_path()
+    if let Some(cur) = row.local_rel_path().map(str::to_owned)
         && cur != desired
     {
-        row = move_row(ctx, &row, cur, &desired).await?;
+        row = move_row(ctx, &row, &cur, &desired).await?;
         if row.status() == FileStatus::ConflictMove {
-            // Blocked: the file stays valid at its old path; nothing to create at the target.
+            // Blocked: the file stays valid at its old path, which therefore
+            // stays reserved; nothing is created at the target.
+            let (dir, name) = split_local(&cur);
+            taken.entry(dir).or_default().insert(name.to_owned());
             return Ok(());
         }
     } else if matches!(row.status(), FileStatus::Moving | FileStatus::ConflictMove) {
