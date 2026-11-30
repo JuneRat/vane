@@ -349,4 +349,5 @@ PostgreSQL 会话级锁绑定在具体数据库会话上，而 `sqlx::pool::Pool
   - **全实例纯文本 SQL 备份**：
     - 备份：`pg_dumpall > all.sql`；
     - 恢复：**必须使用 `psql -f all.sql`**（`pg_dumpall` 输出纯文本 SQL，不能使用 `pg_restore` 恢复）。
+- **异库恢复演练（T3.3 已实测）**：`pg_dump -Fc` 归档内无任何明文凭据；`pg_restore --no-owner` 到同实例的另一数据库后，用**备份的 `master.key`**（或同一口令 + `master.salt`）启动第二个 `vane` 实例即可解密 `accounts.credentials_enc` / `media_servers.api_key_enc`（同步列举、取链 302、刷库均正常）。若以另一种 kdf 模式的密钥打开，启动即 `ERROR media server api key cannot be decrypted … master key mode mismatch` 并禁用该实例路由，所有凭据读取在 0.5 s 内报 `envelope was sealed with high-entropy (0x01), running key is passphrase (0x02); migrate the key mode to decrypt`，绝不降级或部分解密。
 - **加密主密钥与 Salt 同步备份（强要求）**：数据库备份**必须同时离线安全备份凭据加密材料**（`VANE_MASTER_KEY` 环境变量值，或数据目录自动生成的 `0600` 随机密钥文件；若采用人工口令 + `Argon2id` 模式，须一并备份数据目录下的 `master.salt`）；缺失加密材料将导致恢复后的 `accounts.credentials_enc` 与 `media_servers.api_key_enc` 永久无法解密。

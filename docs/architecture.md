@@ -325,7 +325,7 @@ Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane a
   - **Admin API**：除 `GET /healthz`（`SELECT 1` 探活，含版本与运行时长）外全部经 `require_bearer` 中间件（常数时间比较）。`POST /api/v1/accounts` 返回 `405`——账号只能由 `POST /api/v1/accounts/115/device-code` + `poll` 创建。设备码会话存于进程内存（TTL 10 分钟、每 3 秒长轮询、最多容忍 20 次传输错误）：`device-code` 调 `start_device_auth` 后 `tokio::spawn` 后台 `poll_device`，状态机 `pending → scanned → confirmed → exchanged(account_id) | expired | failed(error)`，`poll` 只读内存状态并返回 `qrcode_content`（仅未确认时）；确认后由后台任务 `exchange_device_token` 并**仅在换回有效 Token 后**落库：无 `target_account_id` 时 `Account::register` + `accounts::insert`，有则 `accounts::reauthorize`（原地替换凭据、`token_version + 1`、状态回 `ACTIVE`，不建新行）。`DELETE /api/v1/accounts/{id}` 在仍有任务引用时返回 `409`。
   - **`sync-tasks` 规则**：创建与 `PATCH` 均校验 `local_root` 与所有其他任务根禁重叠，且同账号 `remote_root_path` 禁相等/嵌套（均 `409`）；`PATCH`/`DELETE` 持任务级 `PgAdvisoryLockGuard`；`has_records == true` 后 `account_id`/`remote_root_id`/`remote_root_path`/`local_root` 任一变更一律 `409`（无记录时通过 `sync_tasks::update_all` 持久化归属变更）。`cron_expr` 在创建/`PATCH` 入口校验并归一化存储：标准 5 段自动前补秒位 `0 `（`*/30 * * * *` → `0 */30 * * * *`），6/7 段原样，非法表达式或段数不对一律 `400`（绝不 `201` 后静默永不触发）；`PATCH {"cron_expr": null}` 清空、省略保持。`PUT /api/v1/sync-tasks/{id}/servers` 整体替换 M:N 绑定（未知实例 `404`）。`POST /api/v1/sync-tasks/{id}/run` 先 `try_acquire` 探测任务锁（被占用即 `409`），再经 `RunRegistry` 后台执行并立即返回 `{"status":"started"}`；`GET /api/v1/sync-runs?task_id=&limit=` 列出运行（缺省跨任务按开始时间倒序）。`approve` 支持 `skip_remote_recheck`，`reject` 置 `REJECTED_DISCARDED` + `delete_protected = TRUE`，执行删除后调度刷库。两者的 `ids` 省略即整批；**显式传 `[]` 一律 `400`**（过滤器未命中任何条目的客户端绝不能等价于"全选批准"）。任何实体写入后立即 `App::reload_servers()` 无锁刷新 `ServerTable`。
   - **内置调度器**：每 30 秒巡检——先对 `accounts.refresh_token_expires_at` 到期者调 `mark_expired_refresh_tokens` 置 `REAUTH_REQUIRED`，并对 30 天内到期账号每日 `error!` 告警；再遍历启用的任务：账号非 `ACTIVE`（`REAUTH_REQUIRED`/`DISABLED`）一律不派发（含续扫），账号同步冷却未到期则跳过，存在 `PAUSED_COOLDOWN` 运行即后台续扫（无需 Cron），否则按 `cron_expr` 到期触发（每 tick 对比表达式原文，`PATCH` 修改后下一 tick 即重新解析生效、无需重启；首次见到的新表达式只在其下一个时间槽触发；解析失败的 `error!` 且永不调度，历史 5 段行在此同样自动前补秒位）；内存 `running` 集合避免同一任务在运行期间重复派发（真正的互斥仍是任务锁），并由 Drop 守卫保证运行以任何方式结束（含 Panic）都会移除。
-  - **优雅停机**：`SIGTERM`/`SIGINT` 后停止接收新请求（监听器 `with_graceful_shutdown`）、停止调度器，`RunRegistry::drain(5 s)` 等待后台同步运行结束，超时者 `abort`（守卫 `Drop` 分离会话，服务端随即释放 Advisory Lock），最后 `pool.close()`；`active` 计数由 Drop 守卫维护，完成/取消/中止均不泄漏。`vane healthcheck [--url]` 供容器 `HEALTHCHECK` 调用。
+  - **优雅停机**：`SIGTERM`/`SIGINT` 后停止接收新请求（监听器 `with_graceful_shutdown`）、停止调度器，`RunRegistry::drain(5 s)` 等待后台同步运行结束，超时者 `abort`（守卫 `Drop` 分离会话，服务端随即释放 Advisory Lock），最后 `pool.close()`；`active` 计数由 Drop 守卫维护，完成/取消/中止均不泄漏。`vane healthcheck [--url]` 供容器 `HEALTHCHECK` 调用。注意 Docker 把经 API 的 `docker kill/stop` 视为手动停止，`restart: unless-stopped` 不会自动拉起（真实崩溃/OOM/守护进程重启才会）；演练强杀重启需随后 `docker compose up -d`。
 
 ---
 
@@ -343,7 +343,7 @@ Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane a
 
 ### 8.2 Phase 1 验收清单（Acceptance Checklist）
 
-完成 Phase 1 交付前，须逐项通过以下端到端验收场景：
+完成 Phase 1 交付前，须逐项通过以下端到端验收场景（T3.3 实测记录见 [acceptance-phase1.md](acceptance-phase1.md)）：
 
 1. **首次授权与引导**：通过 `:19799` Admin API 完成 115 OAuth 2.0 + PKCE 设备扫码授权（仅 `poll` 成功后入库）、创建 `media_server` / `sync_task` 并绑定作用域；凭据按带版本与 `kdf_mode` 头的 XChaCha20-Poly1305 信封 + 行级 AAD 加密写入 PG 18，日志全程零泄露 Token/API Key。
 2. **扫描入库与路径安全**：执行有界 BFS 全量扫描，按白名单生成规范 `.strm`（纯 ASCII 无 BOM 无尾换行）并增量下载元数据；验证 `local_root` 禁重叠、Windows 保留名/截断、同名多版本粘性命名不覆盖、符号链接越界拦截、移动冲突暂停保护，以及同目录下未登记本地文件零误删。
