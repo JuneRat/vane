@@ -145,6 +145,7 @@ impl From<StartError> for ApiError {
     fn from(e: StartError) -> Self {
         match e {
             StartError::AccountNotFound(_) => ApiError::not_found(e.to_string()),
+            StartError::NameTaken(_) => ApiError::conflict(e.to_string()),
             StartError::Db(_) => ApiError::internal(e.to_string()),
             StartError::Driver(_) => {
                 ApiError::new(StatusCode::BAD_GATEWAY, "upstream", e.to_string())
@@ -204,6 +205,11 @@ where
 {
     s.parse()
         .map_err(|e: T::Err| ApiError::bad_request(e.to_string()))
+}
+
+/// A local root from user input: an unusable value is a 400 (not a 500).
+fn parse_root(raw: &str) -> ApiResult<vane_core::path::LocalRoot> {
+    vane_core::path::normalize_local_root(raw).map_err(|e| ApiError::bad_request(e.to_string()))
 }
 
 /// Constant-time comparison for the bearer token.
@@ -335,25 +341,61 @@ async fn account_patch(
     let row = accounts::get(&state.app.pool, account_id)
         .await?
         .ok_or_else(|| ApiError::not_found("account"))?;
-    if let Some(name) = &body.name {
-        accounts::set_name(&state.app.pool, account_id, name).await?;
+    // Validate every field before the first write so a 400 never leaves a
+    // partially applied patch behind.
+    let name = match body.name.as_deref().map(str::trim) {
+        Some("") => return Err(ApiError::bad_request("name must not be empty")),
+        Some(n) if n.chars().count() > 128 || n.chars().any(char::is_control) => {
+            return Err(ApiError::bad_request(
+                "name must be 1..=128 characters without control characters",
+            ));
+        }
+        Some(n) => {
+            if let Some(other) = accounts::get_by_name(&state.app.pool, n).await?
+                && other.id != account_id.as_uuid()
+            {
+                return Err(ApiError::conflict(format!(
+                    "account name {n:?} is already taken"
+                )));
+            }
+            Some(n.to_owned())
+        }
+        None => None,
+    };
+    let status = body
+        .status
+        .as_deref()
+        .map(parse_enum::<AccountStatus>)
+        .transpose()?;
+    let scope = body
+        .ip_scope
+        .as_deref()
+        .map(parse_enum::<IpScope>)
+        .transpose()?;
+    let limits = match (body.list_qps, body.downurl_qps) {
+        (None, None) => None,
+        (list, down) => {
+            let current = limits_of(&row);
+            Some(
+                RateLimits::new(
+                    list.unwrap_or(current.list_qps),
+                    down.unwrap_or(current.downurl_qps),
+                )
+                .map_err(|e| ApiError::bad_request(e.to_string()))?,
+            )
+        }
+    };
+    if let Some(n) = &name {
+        accounts::set_name(&state.app.pool, account_id, n).await?;
     }
-    if let Some(status) = &body.status {
-        let status = parse_enum::<AccountStatus>(status)?;
-        accounts::set_status(&state.app.pool, account_id, status).await?;
+    if let Some(s) = status {
+        accounts::set_status(&state.app.pool, account_id, s).await?;
     }
-    if let Some(scope) = &body.ip_scope {
-        let scope = parse_enum::<IpScope>(scope)?;
-        accounts::set_ip_scope(&state.app.pool, account_id, scope).await?;
+    if let Some(s) = scope {
+        accounts::set_ip_scope(&state.app.pool, account_id, s).await?;
     }
-    if body.list_qps.is_some() || body.downurl_qps.is_some() {
-        let current = limits_of(&row);
-        let limits = RateLimits::new(
-            body.list_qps.unwrap_or(current.list_qps),
-            body.downurl_qps.unwrap_or(current.downurl_qps),
-        )
-        .map_err(|e| ApiError::bad_request(e.to_string()))?;
-        accounts::set_limits(&state.app.pool, account_id, limits).await?;
+    if let Some(l) = limits {
+        accounts::set_limits(&state.app.pool, account_id, l).await?;
     }
     let row = accounts::get(&state.app.pool, account_id)
         .await?
@@ -901,6 +943,12 @@ async fn tasks_create(
         .map(|r| normalize_root(r).map_err(ApiError::from))
         .collect::<ApiResult<_>>()?;
     let max_bytes = body.fields.max_component_bytes.unwrap_or(240);
+    // Root governance answers first: an unusable root is a 400, a root that
+    // equals or nests another task's root is a 409 (database.md §2.5); every
+    // other field problem is a 400 too.
+    let normalized_root = parse_root(&body.local_root)?;
+    SyncTask::ensure_root_disjoint(&normalized_root, &roots)
+        .map_err(|e| ApiError::conflict(e.to_string()))?;
     let task = SyncTask::create(
         &body.name,
         AccountId::from_uuid(account.id),
@@ -910,7 +958,7 @@ async fn tasks_create(
         &roots,
         max_bytes,
     )
-    .map_err(|e| ApiError::conflict(e.to_string()))?;
+    .map_err(|e| ApiError::bad_request(e.to_string()))?;
     let task = apply_fields(task, &body.fields)?;
     sync_tasks::insert(&state.app.pool, &task).await?;
     state.app.reload_servers().await?;
@@ -987,7 +1035,7 @@ async fn task_patch_locked(
         .unwrap_or_else(|| current.local_root().as_str().to_owned());
     if ownership_changed {
         ensure_remote_disjoint(&app.pool, account, &remote_root_path, Some(task_id)).await?;
-        let new_root: LocalRoot = normalize_root(&local_root)?;
+        let new_root: LocalRoot = parse_root(&local_root)?;
         let others: Vec<LocalRoot> = sync_tasks::list(&app.pool)
             .await?
             .iter()
@@ -1004,7 +1052,7 @@ async fn task_patch_locked(
         remote_root_id,
         remote_root_path: vane_core::path::RemotePath::new(&remote_root_path)
             .map_err(|e| ApiError::bad_request(e.to_string()))?,
-        local_root: normalize_root(&local_root)?,
+        local_root: parse_root(&local_root)?,
         delete_budget: current.delete_budget(),
         soft_delete_scans: current.soft_delete_scans(),
         path_policy: current.path_policy(),
@@ -1147,12 +1195,18 @@ async fn task_run(
     body: Option<Json<RunRequest>>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let task_id = TaskId::from_uuid(id);
-    if sync_tasks::get(&state.app.pool, task_id).await?.is_none() {
-        return Err(ApiError::not_found("sync task"));
-    }
+    let task = sync_tasks::get(&state.app.pool, task_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("sync task"))?;
     let force = body.map(|Json(r)| r.force).unwrap_or(false);
+    if !task.enabled() && !force {
+        // Refuse here instead of spawning a run that would only fail.
+        return Err(ApiError::from(SyncError::TaskDisabled(task_id)));
+    }
     // Fail fast when another run or an approval holds the task lock; the
-    // spawned run re-acquires it on its own.
+    // spawned run re-acquires it on its own — non-waiting, so two concurrent
+    // triggers that both pass this probe can never run back to back: the
+    // second one fails with TaskBusy instead of queueing silently.
     match PgAdvisoryLockGuard::try_acquire(&state.app.pool, LockDomain::SyncTask, id).await? {
         None => {
             return Err(ApiError::conflict(
@@ -1166,13 +1220,20 @@ async fn task_run(
         }
     }
     let engine = Arc::clone(&state.app.engine);
-    let notifier = state.app.notifier.clone();
     state.app.runs.spawn(async move {
-        match engine.run_task(task_id, RunOptions { force, nowait: false }).await {
+        match engine
+            .run_task(
+                task_id,
+                RunOptions {
+                    force,
+                    nowait: true,
+                },
+            )
+            .await
+        {
             Ok(outcome) => tracing::info!(task = %task_id, status = ?outcome.report().status, "manual sync run finished"),
             Err(e) => tracing::warn!(task = %task_id, error = %e, "manual sync run failed"),
         }
-        let _ = notifier;
     });
     Ok(Json(
         serde_json::json!({ "status": "started", "task_id": id }),

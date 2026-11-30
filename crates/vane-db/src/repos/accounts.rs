@@ -203,24 +203,38 @@ pub async fn reauthorize(
     key: &MasterKey,
 ) -> Result<Reauth> {
     let enc = seal_credentials(key, id, credentials)?;
-    let n = sqlx::query(
+    // One short transaction: the fresh pair lands, the account is ACTIVE
+    // again and any refresh-channel cooldown left by the dead token is
+    // lifted — otherwise the first refresh after re-authorisation would sit
+    // out a stale 10-minute cooldown.
+    let mut tx = pool.begin().await?;
+    let updated: Option<Uuid> = sqlx::query_scalar(
         "UPDATE accounts
          SET credentials_enc = $2, refresh_token_expires_at = $3, token_version = token_version + 1,
              status = $4, updated_at = NOW()
-         WHERE id = $1",
+         WHERE id = $1
+         RETURNING id",
     )
     .bind(id.as_uuid())
     .bind(&enc)
     .bind(credentials.refresh_token_expires_at())
     .bind(AccountStatus::Active.as_str())
-    .execute(pool)
-    .await?
-    .rows_affected();
-    Ok(if n > 0 {
-        Reauth::Applied
-    } else {
-        Reauth::NotFound
-    })
+    .fetch_optional(&mut *tx)
+    .await?;
+    if updated.is_none() {
+        tx.rollback().await?;
+        return Ok(Reauth::NotFound);
+    }
+    sqlx::query(
+        "UPDATE account_quota_states
+         SET refresh_cooldown_until = NULL, updated_at = NOW()
+         WHERE account_id = $1 AND refresh_cooldown_until IS NOT NULL",
+    )
+    .bind(id.as_uuid())
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Reauth::Applied)
 }
 
 /// Delete an account. Fails with a unique/FK violation while tasks or media

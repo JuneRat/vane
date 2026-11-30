@@ -157,6 +157,14 @@ impl Scheduler {
         self.running.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
+    /// Diagnostics: how many cron expressions are currently cached. Entries
+    /// are dropped on the tick after a task's expression is cleared or the
+    /// task is deleted.
+    #[must_use]
+    pub fn cached_crons(&self) -> usize {
+        self.cron.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
     /// Whether this scheduler currently has a run in flight for `task`.
     #[must_use]
     pub fn is_running(&self, task: TaskId) -> bool {
@@ -212,7 +220,12 @@ impl Scheduler {
 
     async fn dispatch(&self) -> crate::Result<()> {
         let now = time::OffsetDateTime::now_utc();
+        // Tasks that still carry an expression keep their cached slot.
+        let mut with_cron: HashSet<TaskId> = HashSet::new();
         for task in sync_tasks::list(&self.app.pool).await? {
+            if task.cron_expr().is_some() {
+                with_cron.insert(task.id());
+            }
             if !task.enabled() || self.is_running_inner(task.id()) {
                 continue;
             }
@@ -258,6 +271,12 @@ impl Scheduler {
                 self.spawn_run(task.id(), RunOptions::default(), "cron due");
             }
         }
+        // A cleared expression (or a deleted task) drops its cached slot, so
+        // a re-added expression never inherits a stale `next_due`.
+        self.cron
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|task, _| with_cron.contains(task));
         Ok(())
     }
 

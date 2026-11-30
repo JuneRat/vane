@@ -460,6 +460,17 @@ async fn device_flow_creates_or_reauthorizes_only_after_confirmation() {
     )
     .await;
     assert_eq!(status, 200);
+    // A stale refresh cooldown left by the dead token must not outlive the
+    // re-authorisation.
+    sqlx::query(
+        "INSERT INTO account_quota_states (account_id, refresh_cooldown_until)
+         VALUES ($1, NOW() + INTERVAL '10 minutes')
+         ON CONFLICT (account_id) DO UPDATE SET refresh_cooldown_until = EXCLUDED.refresh_cooldown_until",
+    )
+    .bind(id.parse::<uuid::Uuid>().unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
     let (status, body) = admin_call(
         Arc::clone(app),
         "POST",
@@ -498,6 +509,28 @@ async fn device_flow_creates_or_reauthorizes_only_after_confirmation() {
     let row = list.iter().find(|a| a["id"] == id).unwrap();
     assert_eq!(row["status"], "ACTIVE");
     assert_eq!(row["token_version"], 2);
+    let cleared: Option<bool> = sqlx::query_scalar(
+        "SELECT refresh_cooldown_until IS NULL FROM account_quota_states WHERE account_id = $1",
+    )
+    .bind(id.parse::<uuid::Uuid>().unwrap())
+    .fetch_optional(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        cleared,
+        Some(true),
+        "re-authorisation lifts the refresh cooldown"
+    );
+    // A new account may not reuse an existing name: refused before any QR.
+    let (status, body) = admin_call(
+        Arc::clone(app),
+        "POST",
+        "/api/v1/accounts/115/device-code",
+        Some(TOKEN),
+        Some(serde_json::json!({ "account_name": name.clone() })),
+    )
+    .await;
+    assert_eq!(status, 409, "{body}");
     // Unknown target is rejected up front; unknown session is 404.
     let (status, _) = admin_call(
         Arc::clone(app),
@@ -581,6 +614,135 @@ async fn sync_tasks_validate_roots_and_freeze_ownership_after_records() {
         .await;
         assert_eq!(status, 409, "{remote}: {b}");
     }
+    // Field problems are 400s, not 409s — only root overlap is a conflict.
+    for (what, body) in [
+        ("empty name", serde_json::json!({ "name": "  " })),
+        (
+            "relative local_root",
+            serde_json::json!({ "local_root": "media/a" }),
+        ),
+        (
+            "local_root with ..",
+            serde_json::json!({ "local_root": format!("{root}/a/../b") }),
+        ),
+        (
+            "relative remote_root_path",
+            serde_json::json!({ "remote_root_path": "movies" }),
+        ),
+        (
+            "max_component_bytes below 32",
+            serde_json::json!({ "max_component_bytes": 16 }),
+        ),
+    ] {
+        let mut req = serde_json::json!({
+            "name": format!("t-{}", uuid::Uuid::now_v7().simple()),
+            "account_id": account.as_uuid(),
+            "remote_root_id": "100",
+            "remote_root_path": "/media/other",
+            "local_root": format!("{root}/c-{}", uuid::Uuid::now_v7().simple())
+        });
+        for (k, v) in body.as_object().unwrap() {
+            req[k] = v.clone();
+        }
+        let (status, b) = admin_call(
+            Arc::clone(app),
+            "POST",
+            "/api/v1/sync-tasks",
+            Some(TOKEN),
+            Some(req),
+        )
+        .await;
+        assert_eq!(status, 400, "{what}: {b}");
+        assert_eq!(b["error"]["code"], "bad_request", "{what}: {b}");
+    }
+    // Account PATCH validates before writing: an empty name changes nothing.
+    let (status, before) = admin_call(
+        Arc::clone(app),
+        "GET",
+        "/api/v1/accounts",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    let name_before = before
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == account.as_uuid().to_string())
+        .and_then(|a| a["name"].as_str())
+        .unwrap()
+        .to_owned();
+    for (body, code) in [
+        (serde_json::json!({ "name": "" }), 400),
+        (serde_json::json!({ "name": "x".repeat(129) }), 400),
+        (serde_json::json!({ "list_qps": -1.0 }), 400),
+        (serde_json::json!({ "status": "ZOMBIE" }), 400),
+    ] {
+        let (status, err) = admin_call(
+            Arc::clone(app),
+            "PATCH",
+            &format!("/api/v1/accounts/{}", account.as_uuid()),
+            Some(TOKEN),
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, code, "{err}");
+    }
+    let (_, after) = admin_call(
+        Arc::clone(app),
+        "GET",
+        "/api/v1/accounts",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    let row = after
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == account.as_uuid().to_string())
+        .unwrap();
+    assert_eq!(row["name"], name_before, "no partial write");
+    assert_eq!(row["status"], "ACTIVE");
+    // A disabled task refuses /run without force (404) and runs with force.
+    let (status, _) = admin_call(
+        Arc::clone(app),
+        "PATCH",
+        &format!("/api/v1/sync-tasks/{a_id}"),
+        Some(TOKEN),
+        Some(serde_json::json!({ "enabled": false })),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let (status, body) = admin_call(
+        Arc::clone(app),
+        "POST",
+        &format!("/api/v1/sync-tasks/{a_id}/run"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(body["error"]["code"], "not_found");
+    let (status, body) = admin_call(
+        Arc::clone(app),
+        "POST",
+        &format!("/api/v1/sync-tasks/{a_id}/run"),
+        Some(TOKEN),
+        Some(serde_json::json!({ "force": true })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, _) = admin_call(
+        Arc::clone(app),
+        "PATCH",
+        &format!("/api/v1/sync-tasks/{a_id}"),
+        Some(TOKEN),
+        Some(serde_json::json!({ "enabled": true })),
+    )
+    .await;
+    assert_eq!(status, 200);
     // Another account may use the same remote root.
     std::fs::create_dir_all(format!("{root}/b")).unwrap();
     let (status, b) = create(format!("{root}/b"), "/media/movies".to_owned(), account2).await;
@@ -1103,10 +1265,22 @@ async fn cron_expressions_are_validated_normalised_and_hot_reloaded() {
         "registry still reports the task as running"
     );
 
-    // `null` clears the expression: the task is never dispatched on a slot again.
+    // `null` clears the expression: the task is never dispatched on a slot again
+    // and its cached slot is dropped on the next tick.
+    assert_eq!(
+        scheduler.cached_crons(),
+        1,
+        "the every-second expression is cached"
+    );
     let (status, task) = patch(serde_json::json!({ "cron_expr": null })).await;
     assert_eq!(status, 200, "{task}");
     assert!(task["cron_expr"].is_null(), "{task}");
+    scheduler.tick().await;
+    assert_eq!(
+        scheduler.cached_crons(),
+        0,
+        "a cleared expression leaves the cache"
+    );
     tokio::time::sleep(Duration::from_millis(1300)).await;
     scheduler.tick().await;
     assert!(!scheduler.is_running(t), "no cron, no dispatch");

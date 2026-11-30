@@ -131,6 +131,14 @@ impl AuthSessions {
         {
             return Err(StartError::AccountNotFound(t));
         }
+        // A new account's name must be free before the operator scans: the
+        // UNIQUE constraint would otherwise only surface after the QR was
+        // confirmed, wasting a 115 authorisation slot.
+        if target_account_id.is_none()
+            && let Some(existing) = accounts::get_by_name(&pool, account_name.trim()).await?
+        {
+            return Err(StartError::NameTaken(existing.name));
+        }
         let (pkce, code) = driver.start_device_auth(app_id).await?;
         let session = Session {
             id: Uuid::now_v7().simple().to_string(),
@@ -230,6 +238,9 @@ pub enum StartError {
     /// `target_account_id` does not exist.
     #[error("account {0} not found")]
     AccountNotFound(AccountId),
+    /// A new account was requested with a name another account already has.
+    #[error("account name {0:?} is already taken")]
+    NameTaken(String),
 }
 
 struct Poller {
