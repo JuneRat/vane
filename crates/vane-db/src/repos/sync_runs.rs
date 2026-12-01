@@ -12,6 +12,7 @@ use vane_core::{
 
 use crate::{
     error::{DbError, Result},
+    lock::{LockDomain, PgAdvisoryLockGuard},
     rows::{StagedItem, SyncRunItemRow, SyncRunRow},
 };
 
@@ -305,26 +306,77 @@ pub async fn clear_checkpoint(pool: &PgPool, run_id: SyncRunId) -> Result<bool> 
 /// Startup reconciliation (database.md §2.8): stale `RUNNING` rows become
 /// `PAUSED_COOLDOWN` when a checkpoint exists (resumable) or `ABORTED_ERROR`
 /// otherwise, with their staging rows deleted. Returns `(paused, aborted)`.
+///
+/// "**无活跃锁**的残留" is enforced, not assumed: the engine holds the task's
+/// `SyncTask` advisory lock for the whole run, so a `RUNNING` row is a crash
+/// leftover **iff that lock is free**. Each candidate task is probed with
+/// `pg_try_advisory_lock` first — a busy lock means a live process is running
+/// that task right now (another instance, or a sibling test fixture sharing
+/// the database) and its rows are left untouched. A free lock is kept for the
+/// duration of that task's reconciliation so no run can start in between,
+/// then released. Bulk-archiving every `RUNNING` row unconditionally would
+/// abort live runs.
 pub async fn reconcile_stale_running(pool: &PgPool, reason: &str) -> Result<(u64, u64)> {
+    let candidates: Vec<Uuid> =
+        sqlx::query_scalar("SELECT DISTINCT task_id FROM sync_runs WHERE status = $1")
+            .bind(SyncRunStatus::Running.as_str())
+            .fetch_all(pool)
+            .await?;
+    let (mut paused, mut aborted) = (0u64, 0u64);
+    for task_id in candidates {
+        // `None` = the lock is held → a live run owns these rows; skip.
+        let Some(guard) =
+            PgAdvisoryLockGuard::try_acquire(pool, LockDomain::SyncTask, task_id).await?
+        else {
+            continue;
+        };
+        let outcome = reconcile_task(pool, task_id, reason).await;
+        // Release the probe lock however the reconciliation went; a failed
+        // unlock detaches the session and the server drops the lock with it.
+        guard.unlock().await?;
+        let (p, a) = outcome?;
+        paused += p;
+        aborted += a;
+    }
+    Ok((paused, aborted))
+}
+
+/// Reconcile one unlocked task's stale `RUNNING` rows (same transaction as
+/// before, scoped to `task_id`). The caller holds the task lock.
+async fn reconcile_task(pool: &PgPool, task_id: Uuid, reason: &str) -> Result<(u64, u64)> {
     let mut tx = pool.begin().await?;
-    let paused = sqlx::query("UPDATE sync_runs SET status = $2, error_summary = $3 WHERE status = $1 AND bfs_checkpoint IS NOT NULL")
-        .bind(SyncRunStatus::Running.as_str())
-        .bind(SyncRunStatus::PausedCooldown.as_str())
-        .bind(reason)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-    sqlx::query("DELETE FROM sync_run_items WHERE sync_run_id IN (SELECT id FROM sync_runs WHERE status = $1 AND bfs_checkpoint IS NULL)")
-        .bind(SyncRunStatus::Running.as_str())
-        .execute(&mut *tx)
-        .await?;
-    let aborted = sqlx::query("UPDATE sync_runs SET status = $2, error_summary = $3, finished_at = NOW() WHERE status = $1 AND bfs_checkpoint IS NULL")
-        .bind(SyncRunStatus::Running.as_str())
-        .bind(SyncRunStatus::AbortedError.as_str())
-        .bind(reason)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+    let paused = sqlx::query(
+        "UPDATE sync_runs SET status = $2, error_summary = $3
+         WHERE status = $1 AND task_id = $4 AND bfs_checkpoint IS NOT NULL",
+    )
+    .bind(SyncRunStatus::Running.as_str())
+    .bind(SyncRunStatus::PausedCooldown.as_str())
+    .bind(reason)
+    .bind(task_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    sqlx::query(
+        "DELETE FROM sync_run_items
+         WHERE sync_run_id IN (
+             SELECT id FROM sync_runs
+             WHERE status = $1 AND task_id = $2 AND bfs_checkpoint IS NULL)",
+    )
+    .bind(SyncRunStatus::Running.as_str())
+    .bind(task_id)
+    .execute(&mut *tx)
+    .await?;
+    let aborted = sqlx::query(
+        "UPDATE sync_runs SET status = $2, error_summary = $3, finished_at = NOW()
+         WHERE status = $1 AND task_id = $4 AND bfs_checkpoint IS NULL",
+    )
+    .bind(SyncRunStatus::Running.as_str())
+    .bind(SyncRunStatus::AbortedError.as_str())
+    .bind(reason)
+    .bind(task_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
     tx.commit().await?;
     Ok((paused, aborted))
 }
