@@ -1489,6 +1489,30 @@ async fn incremental_cron_shares_the_cron_contract_and_watermark_is_read_only() 
         stored.quota_config["p0_reserve_ratio"], 0.5,
         "refused patch wrote nothing"
     );
+    // The request shape is flat: a body modelled on the response is a 400
+    // that names the offending key, not a silent 200 with nothing written.
+    let (status, err) = admin_call(
+        Arc::clone(app),
+        "PATCH",
+        &format!("/api/v1/accounts/{}", account.as_uuid()),
+        Some(TOKEN),
+        Some(serde_json::json!({ "limits": { "qpm": 60 } })),
+    )
+    .await;
+    assert_eq!(status, 400, "{err}");
+    assert_eq!(err["error"]["code"], "bad_request", "{err}");
+    assert!(
+        err["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("\"limits\""),
+        "{err}"
+    );
+    let stored = accounts::get(&pool, account).await.unwrap().unwrap();
+    assert_eq!(
+        stored.quota_config["qpm"], 30,
+        "unchanged by the refused shape"
+    );
 
     // Tidy up the incremental schedule we set for the watermark check (it is
     // not scheduler-visible yet, but leave the row as we found it).

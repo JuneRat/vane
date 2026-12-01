@@ -369,9 +369,30 @@ struct AccountPatch {
     p2_max_hour_utilization: Option<f32>,
     sync_cooldown_secs: Option<u64>,
     playback_cooldown_secs: Option<u64>,
+    /// Anything else the client sent. Quota keys are accepted **flat** only
+    /// (`{"qpm": 30}`); a body shaped like the response (`{"limits": {...}}`)
+    /// must not be ignored silently — that would answer 200 and write nothing.
+    #[serde(flatten)]
+    unknown: serde_json::Map<String, serde_json::Value>,
 }
 
 impl AccountPatch {
+    /// Reject unexpected keys before anything is validated or written.
+    fn check_known(&self) -> ApiResult<()> {
+        if self.unknown.is_empty() {
+            return Ok(());
+        }
+        let mut keys: Vec<&str> = self.unknown.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        Err(ApiError::bad_request(format!(
+            "unknown field(s) {} for an account; quota keys are sent flat ({{\"qpm\": 30}}), not nested under `limits`",
+            keys.iter()
+                .map(|k| format!("{k:?}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )))
+    }
+
     /// Whether the patch touches `quota_config` at all.
     fn touches_quota(&self) -> bool {
         [
@@ -414,6 +435,9 @@ async fn account_patch(
     Path(id): Path<Uuid>,
     Json(body): Json<AccountPatch>,
 ) -> ApiResult<Json<AccountOut>> {
+    // A mis-shaped body (e.g. the nested `limits` of the response shape) is
+    // refused loudly instead of answering 200 with nothing written.
+    body.check_known()?;
     let account_id = AccountId::from_uuid(id);
     let row = accounts::get(&state.app.pool, account_id)
         .await?
@@ -1601,6 +1625,25 @@ mod tests {
         let patch: AccountPatch = serde_json::from_str(r#"{"name": "x"}"#).unwrap();
         assert!(!patch.touches_quota());
         assert_eq!(patch.merged_quota(base), base);
+        assert!(patch.check_known().is_ok());
+        // The request shape is flat: a body modelled on the *response*
+        // (`{"limits": {...}}`) carries only unknown keys and is refused
+        // loudly — never a silent 200 with nothing written.
+        let nested: AccountPatch = serde_json::from_str(r#"{"limits": {"qpm": 30}}"#).unwrap();
+        assert!(!nested.touches_quota(), "nested quota keys never count");
+        let err = nested.check_known().unwrap_err();
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        assert!(err.message.contains("\"limits\""), "{}", err.message);
+        assert!(err.message.contains("flat"), "{}", err.message);
+        let mixed: AccountPatch =
+            serde_json::from_str(r#"{"qpm": 30,"bogus": 1,"zeta": 2}"#).unwrap();
+        assert!(mixed.touches_quota(), "known keys are still parsed");
+        let err = mixed.check_known().unwrap_err();
+        assert!(
+            err.message.contains("\"bogus\", \"zeta\""),
+            "sorted, all named: {}",
+            err.message
+        );
         // Every Phase 2 key round-trips through the merge, and an out-of-range
         // value is caught by the domain validation afterwards.
         let patch: AccountPatch = serde_json::from_str(
