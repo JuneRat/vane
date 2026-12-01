@@ -1,10 +1,19 @@
 //! Layer 2 — client user authorization (architecture.md §3.2).
 //!
-//! Wave 0 (Emby 4.9.5) established that the **only** endpoint enforcing library
-//! permissions is `GET /Items?Ids={id}`: `TotalRecordCount == 1` means the
-//! token's user may see the item; `0` means forbidden. `PlaybackInfo`,
-//! `/Users/{uid}/Items/{id}` and the stream endpoints do **not** check and must
-//! never be used for authorization.
+//! The oracle endpoint differs per dialect, and only one endpoint per dialect
+//! enforces library permissions (Wave 0, Emby 4.9.5 and P2-0.2, Jellyfin
+//! 10.10.7):
+//! - **Emby**: `GET /emby/Items?Ids={id}&Fields=Path,MediaSources` —
+//!   `TotalRecordCount == 1` means the token's user may see the item, `0`
+//!   means forbidden. (`/emby/Items/{id}` does not exist and
+//!   `/Users/{uid}/Items/{id}` answers 200 for a user without access.)
+//! - **Jellyfin**: `GET /Items/{id}?Fields=Path,MediaSources` — the item
+//!   object for a user who may see it, `404` otherwise. (`/Items?Ids=`
+//!   returns the item for *every* authenticated user regardless of library
+//!   access and must never be used.)
+//!
+//! `PlaybackInfo` and the stream endpoints do not check on either dialect
+//! and must never be used for authorization.
 
 use http::request::Parts;
 use vane_core::{ids::MediaServerId, secret::SecretString};
@@ -42,7 +51,8 @@ pub struct MediaSource {
 /// What upstream told us about the item the client asked for.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ItemLookup {
-    /// `TotalRecordCount == 1`.
+    /// The oracle returned exactly one item (Emby `TotalRecordCount == 1`, or
+    /// Jellyfin's single-item object).
     pub visible: bool,
     /// `Items[0].Path` — the `.strm` filesystem path as the media server sees it.
     pub path: Option<String>,
@@ -140,25 +150,29 @@ fn percent_decode(s: &str) -> String {
 /// Build the upstream lookup request for one item: the oracle endpoint with the
 /// fields needed to infer the task and extract the managed `/p/` source.
 ///
-/// The path follows the server dialect: Emby serves `/emby/Items` (Wave 0
-/// baseline), Jellyfin 10.9+ dropped the `/emby` prefix and only serves
-/// `/Items`. A hard-coded `/emby` prefix would 404 on Jellyfin and silently
-/// turn every playback into NAS relay.
+/// The endpoint follows the server dialect because that is where the two
+/// servers differ in *what they enforce* (see the module notes): Emby answers
+/// the permission-checked collection query `/emby/Items?Ids=`, Jellyfin the
+/// permission-checked single-item `GET /Items/{id}`. A hard-coded shape would
+/// either 404 on Jellyfin (turning playback into NAS relay) or — worse —
+/// trust a leaking `Items?Ids=` on Jellyfin and 302 users who must be refused.
 #[must_use]
 pub fn lookup_url(
     upstream: &vane_core::entity::UpstreamUrl,
     kind: vane_core::enums::ServerKind,
     item_id: &str,
 ) -> String {
-    let prefix = match kind {
-        vane_core::enums::ServerKind::Emby => "/emby",
-        vane_core::enums::ServerKind::Jellyfin => "",
-    };
-    format!(
-        "{}{prefix}/Items?Ids={}&Fields=Path,MediaSources",
-        upstream.as_str(),
-        percent_encode_path(item_id)
-    )
+    let encoded = percent_encode_path(item_id);
+    match kind {
+        vane_core::enums::ServerKind::Emby => format!(
+            "{}/emby/Items?Ids={encoded}&Fields=Path,MediaSources",
+            upstream.as_str()
+        ),
+        vane_core::enums::ServerKind::Jellyfin => format!(
+            "{}/Items/{encoded}?Fields=Path,MediaSources",
+            upstream.as_str()
+        ),
+    }
 }
 
 fn percent_encode_path(s: &str) -> String {
@@ -173,15 +187,23 @@ fn percent_encode_path(s: &str) -> String {
     out
 }
 
-/// Parse the oracle response into an [`ItemLookup`].
+/// Parse the oracle response into an [`ItemLookup`]. Two shapes are accepted:
+/// Emby's `{TotalRecordCount, Items:[…]}` (visible iff the count is exactly 1)
+/// and Jellyfin's bare item object (`{Id, Path, MediaSources}` — always
+/// visible, the server already refused invisible items with 404).
 pub fn parse_lookup(body: &[u8]) -> Result<ItemLookup, LookupUnavailable> {
     let v: serde_json::Value = serde_json::from_slice(body)
         .map_err(|e| LookupUnavailable(format!("non-JSON body: {e}")))?;
-    let count = v
-        .get("TotalRecordCount")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    let Some(item) = v.get("Items").and_then(|i| i.get(0)) else {
+    let (visible, item): (bool, Option<&serde_json::Value>) = if let Some(items) = v.get("Items") {
+        let count = v
+            .get("TotalRecordCount")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        (count == 1, items.get(0))
+    } else {
+        (v.get("Id").is_some(), Some(&v))
+    };
+    let Some(item) = item else {
         return Ok(ItemLookup::default());
     };
     let path = item
@@ -207,7 +229,7 @@ pub fn parse_lookup(body: &[u8]) -> Result<ItemLookup, LookupUnavailable> {
         })
         .unwrap_or_default();
     Ok(ItemLookup {
-        visible: count == 1,
+        visible,
         path,
         sources,
     })
@@ -306,6 +328,18 @@ mod tests {
         let denied = parse_lookup(br#"{"TotalRecordCount":0,"Items":[]}"#).unwrap();
         assert!(!denied.visible && denied.sources.is_empty());
         assert!(parse_lookup(b"<html>").is_err());
+        // Jellyfin's single-item oracle: the bare object is the visible answer,
+        // and anything without an Id (an error body that still parses) is not.
+        let jf = parse_lookup(br#"{"Id":"73b0af66","Path":"/media/strm/vane-e2e/Movie (2024).strm","MediaSources":[{"Id":"73b0af66","Path":"http://vane.lan:19798/p/115/evl9ry.mkv"}]}"#).unwrap();
+        assert!(
+            jf.visible
+                && jf.sources.len() == 1
+                && jf.sources[0]
+                    .path
+                    .as_deref()
+                    .is_some_and(|p| p.ends_with("/p/115/evl9ry.mkv"))
+        );
+        assert!(!parse_lookup(br#"{"error":"not found"}"#).unwrap().visible);
         let up = vane_core::entity::UpstreamUrl::new("http://emby:8096").unwrap();
         assert_eq!(
             lookup_url(&up, vane_core::enums::ServerKind::Emby, "42"),
@@ -313,8 +347,8 @@ mod tests {
         );
         assert_eq!(
             lookup_url(&up, vane_core::enums::ServerKind::Jellyfin, "42"),
-            "http://emby:8096/Items?Ids=42&Fields=Path,MediaSources",
-            "Jellyfin has no /emby prefix"
+            "http://emby:8096/Items/42?Fields=Path,MediaSources",
+            "Jellyfin: permission-checked single item, no /emby prefix"
         );
     }
 }

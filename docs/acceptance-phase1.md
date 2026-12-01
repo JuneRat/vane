@@ -24,3 +24,9 @@
 - **`docker kill` 不等于崩溃**：Docker 把经 API 的 `kill`/`stop` 视为手动停止，`restart: unless-stopped` **不会**自动拉起（真实崩溃 / OOM / 守护进程重启才会）。演练强杀重启应随后 `docker compose up -d`。
 - **SMB 删除墓碑**：经 SMB 删除的文件会短暂以 `.smbdeleteAAA*` 形式残留在目录列表中，它们不在远端清单里，Vane 既不纳管也不清理。
 - **macOS TCC**：宿主 shell 对 SMB 挂载可能只读（`Operation not permitted`），但 OrbStack 容器经 bind mount 仍可写（以 uid 10001 实测）；OrbStack 容器访问 LAN 主机需在系统设置中授予本地网络权限。
+
+## 附：P2-0.2 Phase 2 协议实测补遗（2026-12-01）
+
+- **Jellyfin 10.10.7**（容器，同一共享目录，经 Vane `:8097` Host 路由）：`GET /Items?Ids=` 对**无库权限的用户照样返回条目**（`TotalRecordCount 1`），唯一按库权限求值的是单条 `GET /Items/{id}`（无权 404）；据此把 Jellyfin 的层 2 预言机改为单条端点并补测试（修前实测无权用户可拿到 302）。`/Videos/{id}/stream` 对匿名请求直接 200 并中继媒体字节，Vane 现对无令牌播放请求直接 401、不触上游。其余：`stream`/`original`/`/Items/{id}/Download`/`HEAD` 均单跳 302，`/emby/` 前缀同样可用，WebSocket `/socket` 透传 101，HLS 需 `PlaySessionId`，转码器成功从 `:19798/p/` 取链，按库刷新走无前缀 `POST /Items/{lib}/Refresh`，`EnabledFolders` 填库条目 Id，服务端调用须用 `Auth/Keys` 签发的真实 API Key（会话令牌绑定 DeviceId、再登录即失效）。
+- **115 平铺倒序接口**：见 architecture.md §6 的实测记录（递归整棵子树、仅 `pid`、必须 `custom_order=2`、`limit` 上限 1150、`user_utime` 不随 API 改名/移动更新）。
+

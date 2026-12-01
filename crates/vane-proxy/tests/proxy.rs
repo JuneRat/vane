@@ -3,11 +3,13 @@
 //! Test-only crate: fixtures and helpers outside `#[test]` may `unwrap()`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 //!
-//! The Layer-2 oracle is `GET /emby/Items?Ids={id}&Fields=Path,MediaSources`
-//! (`/Items` for Jellyfin) with the *client's* token: `TotalRecordCount == 1`
-//! authorizes and yields the managed `/p/` source; `0` is forbidden (404); a
-//! refused token is relayed as the media server's own 401/403/404 and the
-//! stream request is never forwarded.
+//! The Layer-2 oracle is dialect-specific with the *client's* token: Emby's
+//! `GET /emby/Items?Ids={id}&Fields=Path,MediaSources` (`TotalRecordCount == 1`
+//! authorizes and yields the managed `/p/` source; `0` is forbidden) and
+//! Jellyfin's permission-checked `GET /Items/{id}` (the item object authorizes;
+//! `404` is forbidden). A refused token is relayed as the media server's own
+//! 401/403/404, a missing token is refused on the spot, and the stream
+//! request itself is never forwarded.
 
 mod common;
 
@@ -160,22 +162,25 @@ async fn unknown_host_is_denied_before_any_upstream_call() {
 }
 
 #[tokio::test]
-async fn no_token_passes_through() {
+async fn no_token_is_refused_without_touching_upstream() {
     let up = MockServer::start().await;
     mount_common(&up).await;
     let resolver = Arc::new(RecordingResolver::new());
     let (_, _, servers) = two_servers(&up.uri(), &up.uri());
     let app = state(config(), servers, resolver.clone()).proxy_router(8097);
 
+    // Jellyfin 10.10 relays /Videos/{id}/stream to anonymous callers, so the
+    // proxy must not even ask upstream: never a 302, never a relayed byte.
     let res = app
         .oneshot(stream("/emby/Videos/42/stream?Static=true", None, "UA"))
         .await
         .unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(hits(&up, "/emby/Videos/42/stream").await, 0);
     assert_eq!(
-        body(res).await,
-        "upstream-bytes",
-        "no token → upstream answers, never a 302"
+        hits(&up, "/emby/Items").await,
+        0,
+        "no oracle call without a token"
     );
     assert!(resolver.calls().await.is_empty());
 }
@@ -718,16 +723,25 @@ async fn websocket_upgrade_is_piped_end_to_end() {
 #[tokio::test]
 async fn jellyfin_dialect_queries_the_unprefixed_oracle_path() {
     let up = MockServer::start().await;
-    // Only the Jellyfin-shaped oracle exists; `/emby/Items` would 404 and be
-    // relayed as 404, which is exactly the regression this test guards against.
+    // Only the Jellyfin-shaped oracle exists — the permission-checked single
+    // item `GET /Items/{id}` (P2-0.2: Jellyfin's `Items?Ids=` leaks the item to
+    // every authenticated user and must never be consulted). `/emby/Items`
+    // and `/Items?Ids=` would 404 / lie respectively.
     Mock::given(method("GET"))
-        .and(path("/Items"))
-        .and(query_param("Ids", "42"))
+        .and(path("/Items/42"))
         .and(header("X-Emby-Token", GOOD))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(oracle_json("/media/movies/Movie.strm", MANAGED)),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "Id": "42", "Path": "/media/movies/Movie.strm",
+            "MediaSources": [{"Id": "ms1", "Path": MANAGED}]
+        })))
+        .expect(1)
+        .mount(&up)
+        .await;
+    // A user without library access gets the server's own 404 on that path.
+    Mock::given(method("GET"))
+        .and(path("/Items/42"))
+        .and(header("X-Emby-Token", "denied"))
+        .respond_with(ResponseTemplate::new(404).set_body_string("not found"))
         .expect(1)
         .mount(&up)
         .await;
@@ -756,15 +770,33 @@ async fn jellyfin_dialect_queries_the_unprefixed_oracle_path() {
     let mut req = stream("/Videos/42/stream?Static=true", Some(GOOD), "UA");
     req.headers_mut()
         .insert(header::HOST, "jf.media".parse().unwrap());
-    let res = app.oneshot(req).await.unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
     assert_eq!(
         res.status(),
         StatusCode::FOUND,
         "Jellyfin playback must resolve"
     );
     assert_eq!(resolver.calls().await[0].allowed, Some([t1].into()));
-    assert_eq!(hits(&up, "/Items").await, 1);
+    assert_eq!(
+        hits(&up, "/Items/42").await,
+        1,
+        "single-item oracle, hit once (then cached)"
+    );
     assert_eq!(hits(&up, "/emby/Items").await, 0);
+    assert_eq!(hits(&up, "/Videos/42/stream").await, 0);
+
+    // Jellyfin answers 404 on the single-item oracle for a user without
+    // library access: refused, no link fetched, nothing relayed.
+    let mut req = stream("/Videos/42/stream?Static=true", Some("denied"), "UA");
+    req.headers_mut()
+        .insert(header::HOST, "jf.media".parse().unwrap());
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        resolver.calls().await.len(),
+        1,
+        "no second link for the denied user"
+    );
     assert_eq!(hits(&up, "/Videos/42/stream").await, 0);
 }
 

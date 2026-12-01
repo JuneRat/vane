@@ -4,7 +4,8 @@
 //! * `WebSocket` upgrade → raw pass-through;
 //! * `OPTIONS` on an intercepted endpoint → `204` + CORS;
 //! * `GET/HEAD /Videos/{id}/(stream|original).*` and `/Items/{id}/Download` →
-//!   Layer-2 oracle (`GET /Items?Ids=` with the *client's* token) → managed
+//!   Layer-2 oracle (dialect-specific `Items` lookup with the *client's* token;
+//!   no token → 401 without touching upstream) → managed
 //!   source → task-scoped `LinkResolver` → single-hop `302`;
 //! * everything else (HLS, transcode, PlaybackInfo, …) → transparent
 //!   pass-through, with a read-only mapping side-cache fed by `PlaybackInfo`.
@@ -383,9 +384,12 @@ async fn intercept(
     {
         return passthrough(&state, server, parts, body).await;
     }
-    // No client token → never a 302; let the upstream answer (401) itself.
+    // No client token: refuse here instead of relaying. Emby would answer
+    // 401 itself, but Jellyfin 10.10 serves `/Videos/{id}/stream` to
+    // anonymous callers (P2-0.2, relaying the media), so a passthrough would
+    // both bypass authorization and route video bytes through the NAS.
     let Some(token) = extract_client_token(&parts) else {
-        return passthrough(&state, server, parts, body).await;
+        return plain(StatusCode::UNAUTHORIZED, "missing client token");
     };
     // The token travels upstream in a header; bytes a header cannot carry are
     // a bogus token, not something to send as an empty header.
