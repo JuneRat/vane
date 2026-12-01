@@ -1298,6 +1298,63 @@ async fn incremental_cron_shares_the_cron_contract_and_watermark_is_read_only() 
     let app = &fx.app;
     let account = create_account(app, &format!("acct-{}", fx.tag)).await;
     set_listing(&fx.storage, vec![]);
+
+    // Creation accepts the incremental schedule under the same contract: a
+    // 5-field expression is stored normalised, the full-scan schedule stays
+    // NULL, and a fresh task reports a NULL watermark (never a 1970 epoch).
+    // A dedicated account: the main task below also takes root `/`, and two
+    // `/` roots on one account are a 409.
+    let inc_account = create_account(app, &format!("acct-inc-{}", fx.tag)).await;
+    let inc_root = format!("{}/lib-inc", fx.root());
+    std::fs::create_dir_all(&inc_root).unwrap();
+    let created = |name: &str, expr: &str, root: &str| {
+        admin_call(
+            Arc::clone(app),
+            "POST",
+            "/api/v1/sync-tasks",
+            Some(TOKEN),
+            Some(serde_json::json!({
+                "name": name,
+                "account_id": inc_account.as_uuid(),
+                "remote_root_id": "0",
+                "remote_root_path": "/",
+                "local_root": root,
+                "incremental_cron_expr": expr
+            })),
+        )
+    };
+    // Garbage at creation is a 400 that names the offending key. It runs
+    // before the valid POST on purpose: root governance precedes field
+    // validation, and a second `/` root for the same account would be a 409.
+    let (status, err) = created(&format!("t-bad-{}", fx.tag), "every tuesday", &inc_root).await;
+    assert_eq!(status, 400, "{err}");
+    let message = err["error"]["message"].as_str().unwrap();
+    assert!(message.contains("incremental_cron_expr"), "{message}");
+    assert!(
+        !message.contains(" cron_expr "),
+        "must not blame cron_expr: {message}"
+    );
+    assert!(
+        sync_tasks::list_for_account(&pool, inc_account)
+            .await
+            .unwrap()
+            .is_empty(),
+        "nothing was created"
+    );
+
+    let (status, task) = created(&format!("t-inc-{}", fx.tag), "*/15 * * * *", &inc_root).await;
+    assert_eq!(status, 201, "{task}");
+    assert_eq!(task["incremental_cron_expr"], "0 */15 * * * *");
+    assert!(task["cron_expr"].is_null(), "{task}");
+    assert!(task["incremental_watermark"].is_null(), "{task}");
+    let inc_id: uuid::Uuid = task["id"].as_str().unwrap().parse().unwrap();
+    let row = sync_tasks::get_row(&pool, TaskId::from_uuid(inc_id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.incremental_cron_expr.as_deref(), Some("0 */15 * * * *"));
+    assert_eq!(row.cron_expr, None);
+
     let (t, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
     let patch = |body: serde_json::Value| {
         let app = Arc::clone(app);

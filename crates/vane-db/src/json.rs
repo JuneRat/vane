@@ -84,9 +84,19 @@ impl QuotaConfigJson {
     }
 
     /// As a JSONB value.
+    ///
+    /// Goes through the text serializer on purpose: it writes `f32` in its
+    /// shortest round-trip form (`0.35`), whereas `serde_json::to_value`
+    /// widens `f32 → f64` first and would persist `0.3499999940395355` for
+    /// the default `p0_reserve_ratio`. Parsing `0.35` back as `f32` lands on
+    /// the same `f32`, so the round trip is exact either way — only the
+    /// stored (and admin-visible) JSONB is kept clean.
     #[must_use]
     pub fn to_value(self) -> Value {
-        serde_json::to_value(self).unwrap_or(Value::Object(Default::default()))
+        serde_json::to_string(&self)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or(Value::Object(Default::default()))
     }
 }
 
@@ -312,6 +322,22 @@ mod tests {
         let v = QuotaConfigJson::from_limits(limits).to_value();
         assert_eq!(v["qpm"], 30);
         assert_eq!(v["playback_cooldown_secs"], 5);
+        // Ratios keep their shortest `f32` spelling in JSONB — no `f64`
+        // widening tail such as 0.3499999940395355 for the default reserve.
+        assert_eq!(v["p0_reserve_ratio"], serde_json::json!(0.5));
+        assert_eq!(v["p2_max_hour_utilization"], serde_json::json!(0.8));
+        let text = v.to_string();
+        assert!(text.contains("\"p2_max_hour_utilization\":0.8"), "{text}");
+        assert!(!text.contains("0.8000000119"), "{text}");
+        let defaults = QuotaConfigJson::from_limits(RateLimits::default()).to_value();
+        assert_eq!(defaults["p0_reserve_ratio"], serde_json::json!(0.35));
+        assert_eq!(defaults["p2_max_hour_utilization"], serde_json::json!(0.5));
+        let text = defaults.to_string();
+        assert!(text.contains("\"p0_reserve_ratio\":0.35"), "{text}");
+        assert!(!text.contains("0.34999"), "{text}");
+        // …and the defaults still decode to the very same `RateLimits`.
+        let back: QuotaConfigJson = serde_json::from_value(defaults).unwrap();
+        assert_eq!(back.to_limits().unwrap(), RateLimits::default());
         // The JSONB shape is flat snake_case, exactly the column contract.
         let keys: std::collections::BTreeSet<&str> =
             v.as_object().unwrap().keys().map(String::as_str).collect();

@@ -968,16 +968,23 @@ fn apply_fields(task: SyncTask, fields: &SyncTaskFields) -> ApiResult<SyncTask> 
         cron_expr: match &fields.cron_expr {
             Some(c) => c
                 .as_deref()
-                .map(|raw| crate::scheduler::normalize_cron(raw).map_err(ApiError::bad_request))
+                .map(|raw| {
+                    crate::scheduler::normalize_cron("cron_expr", raw)
+                        .map_err(ApiError::bad_request)
+                })
                 .transpose()?
                 .filter(|c| !c.is_empty()),
             None => task.cron_expr().map(str::to_owned),
         },
-        // Identical contract for the incremental schedule (P2-1.3).
+        // Identical contract for the incremental schedule (P2-1.3); errors
+        // name this key, not `cron_expr`.
         incremental_cron_expr: match &fields.incremental_cron_expr {
             Some(c) => c
                 .as_deref()
-                .map(|raw| crate::scheduler::normalize_cron(raw).map_err(ApiError::bad_request))
+                .map(|raw| {
+                    crate::scheduler::normalize_cron("incremental_cron_expr", raw)
+                        .map_err(ApiError::bad_request)
+                })
                 .transpose()?
                 .filter(|c| !c.is_empty()),
             None => task.incremental_cron_expr().map(str::to_owned),

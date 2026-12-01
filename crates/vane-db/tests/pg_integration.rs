@@ -641,17 +641,25 @@ async fn phase1_upgrade_body(pool: PgPool, key: Arc<MasterKey>) {
         .unwrap();
         account_ids.push((id, i));
     }
-    // Phase 1 quota-state rows: some with cooldowns, one bare.
+    // Phase 1 quota-state rows, one shape per account: sync-only, refresh-only,
+    // and a bare row with both cooldown columns NULL.
     let sync_until = now + time::Duration::minutes(20);
     let refresh_until = now + time::Duration::minutes(10);
+    let phase1_cooldowns = |i: usize| {
+        (
+            (i == 0).then_some(sync_until),
+            (i == 1).then_some(refresh_until),
+        )
+    };
     for (id, i) in &account_ids {
+        let (sync, refresh) = phase1_cooldowns(*i);
         sqlx::query(
             "INSERT INTO account_quota_states (account_id, sync_cooldown_until, refresh_cooldown_until)
              VALUES ($1, $2, $3)",
         )
         .bind(id.as_uuid())
-        .bind((i % 2 == 0).then_some(sync_until))
-        .bind((i % 2 == 1).then_some(refresh_until))
+        .bind(sync)
+        .bind(refresh)
         .execute(&pool)
         .await
         .unwrap();
@@ -771,10 +779,7 @@ async fn phase1_upgrade_body(pool: PgPool, key: Arc<MasterKey>) {
         );
         assert_eq!(
             (q.sync_cooldown_until, q.refresh_cooldown_until),
-            (
-                (i % 2 == 0).then_some(sync_until),
-                (i % 2 == 1).then_some(refresh_until),
-            ),
+            phase1_cooldowns(*i),
             "Phase 1 cooldowns survive the upgrade (case {i})"
         );
     }
@@ -1017,6 +1022,33 @@ async fn incremental_cron_expr_round_trips_through_task_crud() {
             .cron_expr,
         None
     );
+}
+
+#[tokio::test]
+#[ignore]
+async fn phase2_run_modes_round_trip_through_sync_runs() {
+    let Some(pool) = pool().await else { return };
+    let key = key();
+    let a = account(&pool, &key).await;
+    let t = task_for(&a, &format!("/mnt/modes-{}", tag()));
+    sync_tasks::insert(&pool, &t).await.unwrap();
+    // The two Phase 2 modes are ordinary `sync_runs.mode` literals now; the
+    // engines that produce them land with P2-1.3 / the path-trigger webhook.
+    for (i, mode) in [SyncRunMode::Incremental, SyncRunMode::PathTrigger]
+        .into_iter()
+        .enumerate()
+    {
+        let run = sync_runs::start(&pool, t.id(), mode, i as u32, 0)
+            .await
+            .unwrap();
+        let row = sync_runs::get(&pool, run.id).await.unwrap().unwrap();
+        assert_eq!(row.mode.as_str(), mode.as_str());
+        assert_eq!(row.mode().unwrap(), mode);
+        assert_eq!(row.run_seq as u64, run.run_seq);
+    }
+    let listed = sync_runs::list_for_task(&pool, t.id(), 10).await.unwrap();
+    let modes: Vec<&str> = listed.iter().map(|r| r.mode.as_str()).collect();
+    assert_eq!(modes, ["PATH_TRIGGER", "INCREMENTAL"], "newest first");
 }
 
 #[tokio::test]

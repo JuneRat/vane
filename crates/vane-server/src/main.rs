@@ -102,7 +102,8 @@ OPTIONS (override VANE_* env > TOML > defaults; see docs/architecture.md §7.1):
     --trusted-proxy-hops <N>        reverse-proxy hops in front of :8097
 
 SIGNALS:
-    SIGHUP     reload static policy (config, bases, whitelists, hops, admin token)
+    SIGHUP     reload static policy (config, bases, whitelists, hops, admin
+               token, webhook secret, metrics auth switch)
     SIGTERM    graceful shutdown: stop accepting, finish runs (<=5 s), close pool
     SIGINT     same as SIGTERM
 ";
@@ -441,5 +442,32 @@ mod tests {
         }
         let ok = Cli::parse(&["--open115-app-id".to_owned(), "100197369".to_owned()]).unwrap();
         assert_eq!(ok.layer.open115_app_id, Some(100197369));
+    }
+
+    #[test]
+    fn webhook_secret_flag_is_parsed_as_a_secret_and_needs_a_value() {
+        let ok = Cli::parse(&["--webhook-secret".to_owned(), "wh-123".to_owned()]).unwrap();
+        assert_eq!(
+            ok.layer
+                .webhook_secret
+                .as_ref()
+                .map(vane_core::secret::SecretString::expose),
+            Some("wh-123"),
+            "flag sets the secret"
+        );
+        // Debug of the parsed layer never carries the clear value.
+        assert!(
+            !format!("{:?}", ok.layer).contains("wh-123"),
+            "{:?}",
+            ok.layer
+        );
+        // A bare flag is a missing value, never an empty secret.
+        let err = Cli::parse(&["--webhook-secret".to_owned()]).err().unwrap();
+        assert!(err.0.starts_with("missing value"), "{err}");
+        // No CLI switch exists for the metrics auth boolean (env / TOML only).
+        let err = Cli::parse(&["--metrics-unauthenticated".to_owned()])
+            .err()
+            .unwrap();
+        assert!(err.0.starts_with("unknown argument"), "{err}");
     }
 }

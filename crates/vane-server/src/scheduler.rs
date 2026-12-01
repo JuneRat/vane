@@ -53,8 +53,8 @@ impl CronEntry {
     /// Parse `expr` for `task`; an invalid expression is logged once and
     /// leaves an entry that never fires.
     fn parse(task: TaskId, expr: &str) -> Self {
-        let schedule = normalize_cron(expr)
-            .and_then(|n| parse_cron(&n))
+        let schedule = normalize_cron("cron_expr", expr)
+            .and_then(|n| parse_cron("cron_expr", &n))
             .map_err(|err| {
                 tracing::error!(task = %task, expr, error = %err, "invalid cron_expr; task will never be scheduled");
                 err
@@ -72,7 +72,10 @@ impl CronEntry {
 /// fields (seconds first): the familiar 5-field form is prefixed with `0 `,
 /// anything else is validated as is. The stored form is always the normalised
 /// one so the scheduler and the Admin API agree on what a task means.
-pub(crate) fn normalize_cron(raw: &str) -> std::result::Result<String, String> {
+///
+/// `field` names the column being validated (`cron_expr` or
+/// `incremental_cron_expr`) so a `400` points at the key the client sent.
+pub(crate) fn normalize_cron(field: &str, raw: &str) -> std::result::Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(String::new());
@@ -83,17 +86,17 @@ pub(crate) fn normalize_cron(raw: &str) -> std::result::Result<String, String> {
         6 | 7 => trimmed.to_owned(),
         n => {
             return Err(format!(
-                "cron_expr must have 5, 6 or 7 fields (got {n}): {trimmed:?}"
+                "{field} must have 5, 6 or 7 fields (got {n}): {trimmed:?}"
             ));
         }
     };
-    parse_cron(&normalized)?;
+    parse_cron(field, &normalized)?;
     Ok(normalized)
 }
 
-fn parse_cron(expr: &str) -> std::result::Result<Schedule, String> {
+fn parse_cron(field: &str, expr: &str) -> std::result::Result<Schedule, String> {
     expr.parse::<Schedule>()
-        .map_err(|e| format!("invalid cron_expr {expr:?}: {e}"))
+        .map_err(|e| format!("invalid {field} {expr:?}: {e}"))
 }
 
 /// The periodic scheduler.
@@ -343,20 +346,48 @@ mod tests {
 
     #[test]
     fn five_field_cron_is_normalised_and_invalid_expressions_are_refused() {
-        assert_eq!(normalize_cron("*/30 * * * *").unwrap(), "0 */30 * * * *");
-        assert_eq!(normalize_cron("  0 5 * * * *  ").unwrap(), "0 5 * * * *");
         assert_eq!(
-            normalize_cron("0 0 3 1 * * 2027").unwrap(),
+            normalize_cron("cron_expr", "*/30 * * * *").unwrap(),
+            "0 */30 * * * *"
+        );
+        assert_eq!(
+            normalize_cron("cron_expr", "  0 5 * * * *  ").unwrap(),
+            "0 5 * * * *"
+        );
+        assert_eq!(
+            normalize_cron("cron_expr", "0 0 3 1 * * 2027").unwrap(),
             "0 0 3 1 * * 2027"
         );
-        assert_eq!(normalize_cron("   ").unwrap(), "", "blank clears");
-        let err = normalize_cron("every tuesday").unwrap_err();
+        assert_eq!(
+            normalize_cron("cron_expr", "   ").unwrap(),
+            "",
+            "blank clears"
+        );
+        let err = normalize_cron("cron_expr", "every tuesday").unwrap_err();
         assert!(err.contains("5, 6 or 7 fields"), "{err}");
-        let err = normalize_cron("* * * *").unwrap_err();
+        let err = normalize_cron("cron_expr", "* * * *").unwrap_err();
         assert!(err.contains("5, 6 or 7 fields"), "{err}");
-        let err = normalize_cron("99 * * * * *").unwrap_err();
+        let err = normalize_cron("cron_expr", "99 * * * * *").unwrap_err();
         assert!(err.contains("invalid cron_expr"), "{err}");
-        let err = normalize_cron("0 0 3 * * 8").unwrap_err();
+        let err = normalize_cron("cron_expr", "0 0 3 * * 8").unwrap_err();
         assert!(err.contains("invalid cron_expr"), "{err}");
+    }
+
+    #[test]
+    fn cron_errors_name_the_field_being_validated() {
+        // The same grammar serves two columns; a 400 must point at the key
+        // the client actually sent.
+        let err = normalize_cron("incremental_cron_expr", "* * * *").unwrap_err();
+        assert!(
+            err.contains("incremental_cron_expr must have 5, 6 or 7 fields"),
+            "{err}"
+        );
+        assert!(!err.contains("invalid cron_expr"), "{err}");
+        let err = normalize_cron("incremental_cron_expr", "99 * * * * *").unwrap_err();
+        assert!(err.contains("invalid incremental_cron_expr"), "{err}");
+        // The string "cron_expr" is a substring of "incremental_cron_expr",
+        // so assert on the word boundary too.
+        assert!(!err.contains("invalid cron_expr "), "{err}");
+        assert!(!err.contains(" cron_expr "), "{err}");
     }
 }

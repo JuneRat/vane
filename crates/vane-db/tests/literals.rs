@@ -171,11 +171,17 @@ use std::str::FromStr as _;
 
 #[test]
 fn phase_2_columns_are_absent_from_the_initial_migration() {
-    for col in ["playback_cooldown_until", "window_snapshot"] {
+    for col in [
+        "playback_cooldown_until",
+        "window_snapshot",
+        "incremental_watermark",
+        "incremental_cron_expr",
+    ] {
         assert!(
             !MIGRATION.contains(col),
-            "{col} is a [Phase 2 迁移新增] column"
+            "{col} is a [0002 迁移新增] column"
         );
+        assert!(PHASE2.contains(col), "{col} must arrive with 0002");
     }
     for mode in ["INCREMENTAL", "PATH_TRIGGER"] {
         assert!(!MIGRATION.contains(mode));
