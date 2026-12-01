@@ -14,6 +14,7 @@
 - **SQLx 查询模式**：默认使用运行时 `sqlx::query` / `sqlx::query_as`（`FromRow`）；若后续启用编译期校验宏，必须同步提交 `.sqlx/` 目录并支持 `SQLX_OFFLINE=true`。
 - **端口与映射**：`vane-db` 实现 `vane-core` 中定义的 `CredentialStore` 与仓储端口；Row 到领域实体统一经 `TryFrom<Row>` 调用受检构造函数或 `rehydrate(Params)`，禁止绕过领域不变量。
 - **集成测试执行**：依赖真实 PG 18 的集成测试标记 `#[ignore]`，由 CI 独立拉起 `postgres:18-alpine` 执行 `cargo test --workspace -- --ignored`。 测试统一从 `VANE_TEST_DATABASE_URL` 读取连接串（CI 由 service 容器注入；本地未设置时用例直接跳过，保持 `--ignored` 绿灯）；每个用例使用 UUID 后缀的独立命名，可在同一数据库上重复执行。
+- **版本化迁移**：`crates/vane-db/migrations/` 由 `sqlx::migrate!()` 内嵌，`0001_init.sql` 为 Phase 1 基线，`0002_phase2.sql` 为 Phase 2 增量。后续迁移**只能追加**：纯 `ALTER TABLE ... ADD COLUMN`（新列可空或带默认值，PG 18 原地加列不重写表、不锁写），禁止 `DROP`/`RENAME`/改类型；`tests/literals.rs` 对**每个**迁移文件校验受控字面量，`phase1_rows_survive_the_phase2_migration_in_place` 在一次性数据库里只应用 `0001` → 写入 Phase 1 真实形态的行 → 用完整迁移器补 `0002` → 用新 Row/仓储读回，证明原地升级无损可读。
 
 ---
 
@@ -21,7 +22,7 @@
 
 > 除显式声明自然/联合主键的表（`account_quota_states`、`task_media_servers`、`sync_run_items`）外，其余各表均含 `id UUID PRIMARY KEY DEFAULT uuidv7()`、`created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`、`updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`（纯审计表 `sync_runs`、`pending_deletes` 按需省略 `updated_at`）。
 >
-> 标注 `[Phase 2 迁移新增]` 的列在 Phase 1 迁移脚本中**不提前创建**，严格遵循按阶段演进。
+> 标注 `[0002 迁移新增]` 的列由 `0002_phase2.sql` 追加（Phase 1 的 `0001_init.sql` 不提前创建）；标注 `[Phase 2]` / `[Phase 3]` 的**行为**尚未落地，仅为已落地列的预期用途。
 
 ### 2.1 `accounts`（网盘账号）
 
@@ -34,7 +35,20 @@
 | `token_version` | `BIGINT` | `NOT NULL DEFAULT 1`，Refresh Token 乐观锁版本号 |
 | `refresh_token_expires_at` | `TIMESTAMPTZ` | `NOT NULL`，`refresh_token` 绝对到期时间（115 官方：自首次授权起固定 1 年，刷新**不延长**；Wave 0 实测确认）。调度器在到期前 30 天告警，到期后账号置 `REAUTH_REQUIRED` |
 | `ip_scope` | `VARCHAR(32)` | `NOT NULL DEFAULT 'GLOBAL'`，`GLOBAL` / `IP_FAMILY` / `CLIENT_IP` |
-| `quota_config` | `JSONB` | `NOT NULL DEFAULT '{}'::jsonb`，Phase 1 存 `list_qps`/`downurl_qps` 与冷却时长；`[Phase 2]` 扩展三通道配额参数 |
+| `quota_config` | `JSONB` | `NOT NULL DEFAULT '{}'::jsonb`，扁平 snake_case，每个键缺省回落安全默认（领域类型 `vane_core::entity::RateLimits`，经 `QuotaParams::validate` 校验；JSONB 编解码 `vane_db::json::QuotaConfigJson`），键全表见下 |
+
+**`quota_config` 键契约（P2-1.1，向后兼容 Phase 1 既有行）**——Phase 1 只写前两个键，`{}` 与 `{"list_qps": …, "downurl_qps": …}` 等历史形态反序列化时新键全部回落默认，**无需数据迁移**；反向（旧代码读新行）忽略未知键。
+
+| 键 | 类型 | 默认 | 取值约束 | 用途 |
+| --- | --- | --- | --- | --- |
+| `list_qps` | `f32` | `1.0` | 有限且 ∈ (0, 100] | 扫库列举 GCRA 桶（Phase 1） |
+| `downurl_qps` | `f32` | `2.0` | 有限且 ∈ (0, 100] | 取链 GCRA 桶（Phase 1） |
+| `qpm` | `u32` | `120` | ≥ 1 | 账号级取链每分钟环形窗（P0/P1/P2 共享，`[Phase 2]`） |
+| `qph` | `u32` | `1200` | ≥ 1 | 账号级取链每小时环形窗（`[Phase 2]`） |
+| `p0_reserve_ratio` | `f32` | `0.35` | ∈ [0.35, 0.9]：P0 硬性预留下限，且必须给 P1 留池 | P0 播放通道在 QPM/QPH 中的预留份额（architecture.md §5.3） |
+| `p2_max_hour_utilization` | `f32` | `0.50` | ∈ (0, 1] | 小时利用率高于此值即饿死 P2 全量扫描/后台探测 |
+| `sync_cooldown_secs` | `u64` | `1800` | ∈ [1, 86400] | `SyncBreaker` 冷却时长（建议 30–60 分钟） |
+| `playback_cooldown_secs` | `u64` | `60` | ∈ [1, 86400] | `PlaybackBreaker` 冷却时长（与 sync 冷却双域物理隔离） |
 
 ### 2.2 `account_quota_states`（高频冷却与配额状态，1:1 隔离 MVCC 膨胀）
 
@@ -43,10 +57,11 @@
 | `account_id` | `UUID` | `PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE` |
 | `sync_cooldown_until` | `TIMESTAMPTZ` | 可空，同步通道冷却截止时间（Phase 1 起用） |
 | `refresh_cooldown_until` | `TIMESTAMPTZ` | 可空，`40140117` 刷新通道冷却截止时间（Phase 1 起用） |
-| `playback_cooldown_until` | `TIMESTAMPTZ` | `[Phase 2 迁移新增]` 可空，`PlaybackBreaker` 冷却截止时间 |
-| `window_snapshot` | `JSONB` | `[Phase 2 迁移新增]` `NOT NULL DEFAULT '{}'::jsonb`，QPM/QPH 与日流量快照 |
+| `playback_cooldown_until` | `TIMESTAMPTZ` | `[0002 迁移新增]` 可空，`PlaybackBreaker` 冷却截止时间（`[Phase 2]` 由播放通道 `429` 写入） |
+| `window_snapshot` | `JSONB` | `[0002 迁移新增]` `NOT NULL DEFAULT '{}'::jsonb`，限流器持久化的 QPM/QPH 环形窗计数与日流量快照；形状由写入方（`[Phase 2]` 三通道限流器）拥有 |
 
-- 两列冷却时间**按通道独立写入**（`accounts::set_sync_cooldown` / `set_refresh_cooldown`，均为单列 UPSERT）：同步通道遇 `429` 写 `sync_cooldown_until` 时绝不能覆盖 `40140117` 写下的 `refresh_cooldown_until`，反之亦然。
+- 三列冷却时间**按通道独立写入**（`accounts::set_sync_cooldown` / `set_refresh_cooldown` / `set_playback_cooldown`，均为单列 UPSERT）：同步通道遇 `429` 写 `sync_cooldown_until` 时绝不能覆盖 `40140117` 写下的 `refresh_cooldown_until`，反之亦然；播放冷却同样只写自己的一列（`cooldowns_are_written_per_channel`）。播放触发 429 若需联动暂停扫库，由调用方**显式**再调 `set_sync_cooldown`，而不是靠一次写入顺带。
+- `accounts::update_window_snapshot(pool, id, &value)` **整体替换**快照（调用方持有完整快照；显式 `{}` 即清零），同样不触碰任何冷却列；配额状态行不存在时走 INSERT 分支顺带建行。
 
 ### 2.3 `media_servers`（多 Emby / Jellyfin 实例）
 
@@ -76,6 +91,8 @@
 | `max_component_bytes` | `INTEGER` | `NOT NULL DEFAULT 240`，单段文件名最大 UTF-8 字节数 |
 | `fsync_files` | `BOOLEAN` | `NOT NULL DEFAULT FALSE`，是否对落盘文件逐个 `sync_all()` |
 | `cron_expr` | `VARCHAR(64)` | 可空；`cron` crate 6/7 段表达式（首位为秒），Admin API 对标准 5 段自动前补 `0 ` 后存储，非法值拒绝写入 |
+| `incremental_cron_expr` | `VARCHAR(64)` | `[0002 迁移新增]` 可空；增量同步（P2-1.3）的调度表达式，与 `cron_expr` **同一入口归一化与校验**（5 段前补秒位、6/7 段原样、非法 `400`；`PATCH` 省略保持、`null` 清空），经 `SyncTaskParams` 同一长度规则（≤ 64）入库 |
+| `incremental_watermark` | `TIMESTAMPTZ` | `[0002 迁移新增]` 可空；已完成的增量运行见过的最新 `user_utime` 游标，首跑前为 `NULL`。**只经 `sync_tasks::update_incremental_watermark` 单调推进**（`WHERE incremental_watermark IS NULL OR incremental_watermark < $2`），相等或更旧的候选不写（返回 `false`，非错误），网盘时钟只会前进、陈旧游标绝不倒退；它和 `last_run_seq` 一样是引擎运行计数器，不进 `SyncTask` 实体、`insert`/`update`/`update_all` 绝不触碰 |
 | `enabled` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` |
 
 - **约束与不可变性**：
@@ -146,7 +163,7 @@
 | --- | --- | --- |
 | `task_id` | `UUID` | `NOT NULL REFERENCES sync_tasks(id) ON DELETE CASCADE` |
 | `run_seq` | `BIGINT` | `NOT NULL`，由 `sync_tasks.last_run_seq` 原子递增分配，`UNIQUE (task_id, run_seq)` |
-| `mode` | `VARCHAR(32)` | `NOT NULL`，Phase 1 为 `FULL`；`[Phase 2]` 扩展 `INCREMENTAL` / `PATH_TRIGGER` |
+| `mode` | `VARCHAR(32)` | `NOT NULL`，Phase 1 为 `FULL`；Phase 2 起枚举 `SyncRunMode` 已含 `INCREMENTAL`（平铺倒序增量，P2-1.3）与 `PATH_TRIGGER`（Webhook 定点入库），字面量受 `tests/literals.rs` 与 `vane-core` 枚举一致性校验 |
 | `status` | `VARCHAR(32)` | `NOT NULL`，`RUNNING` / `PAUSED_COOLDOWN` / `COMPLETED` / `ABORTED_ERROR` / `DELETE_FROZEN`（服务启动时对无活跃锁的残留 `RUNNING` 自动对账：有 `bfs_checkpoint` 转 `PAUSED_COOLDOWN`，否则转 `ABORTED_ERROR` 并清理暂存表） |
 | `failed_dirs` | `INTEGER` | `NOT NULL DEFAULT 0` |
 | `baseline_video_count` | `INTEGER` | `NOT NULL DEFAULT 0`，扫描开始时活跃视频基数 `N_video` |

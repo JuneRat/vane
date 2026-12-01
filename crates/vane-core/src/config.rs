@@ -35,6 +35,13 @@ pub const ENV_VIDEO_EXTENSIONS: &str = "VANE_VIDEO_EXTENSIONS";
 pub const ENV_SUBTITLE_EXTENSIONS: &str = "VANE_SUBTITLE_EXTENSIONS";
 pub const ENV_IMAGE_EXTENSIONS: &str = "VANE_IMAGE_EXTENSIONS";
 pub const ENV_NFO_EXTENSION: &str = "VANE_NFO_EXTENSION";
+/// `VANE_WEBHOOK_SECRET` — shared secret for the `POST /api/v1/sync/trigger-path`
+/// webhook (`[Phase 2]`); absent disables the endpoint.
+pub const ENV_WEBHOOK_SECRET: &str = "VANE_WEBHOOK_SECRET";
+/// `VANE_METRICS_UNAUTHENTICATED` — serve `GET /metrics` without the bearer
+/// token (`true` / `false`, default `false`). Only ever enable behind a
+/// trusted reverse proxy that enforces access itself.
+pub const ENV_METRICS_UNAUTHENTICATED: &str = "VANE_METRICS_UNAUTHENTICATED";
 
 /// Default probe order when no explicit path is given.
 pub const DEFAULT_CONFIG_PATHS: &[&str] = &["./config.toml", "/etc/vane/config.toml"];
@@ -174,6 +181,11 @@ pub struct ConfigLayer {
     pub image_extensions: Option<Vec<String>>,
     /// NFO extension (single).
     pub nfo_extension: Option<String>,
+    /// `VANE_WEBHOOK_SECRET` — `[Phase 2]` webhook auth; blank counts as unset.
+    #[serde(rename = "webhook_secret", deserialize_with = "de_secret")]
+    pub webhook_secret: Option<SecretString>,
+    /// `VANE_METRICS_UNAUTHENTICATED` (`true` / `false`).
+    pub metrics_unauthenticated: Option<bool>,
 }
 
 impl ConfigLayer {
@@ -184,6 +196,13 @@ impl ConfigLayer {
             reason: format!("{v:?} is not a valid value"),
         };
         let opt = |key: &'static str| env.get(key);
+        // Booleans are strict: only `true` / `false` (any ASCII case) count, so
+        // a typo can never silently read as `false`.
+        let boolean = |key: &'static str| -> Result<Option<bool>, ConfigError> {
+            opt(key)
+                .map(|v| parse_bool(&v).ok_or_else(|| invalid(key, &v)))
+                .transpose()
+        };
         let list = |key: &'static str| -> Result<Option<Vec<String>>, ConfigError> {
             Ok(opt(key).map(|v| {
                 v.split(',')
@@ -238,6 +257,8 @@ impl ConfigLayer {
             subtitle_extensions: list(ENV_SUBTITLE_EXTENSIONS)?,
             image_extensions: list(ENV_IMAGE_EXTENSIONS)?,
             nfo_extension: opt(ENV_NFO_EXTENSION),
+            webhook_secret: opt(ENV_WEBHOOK_SECRET).map(SecretString::new),
+            metrics_unauthenticated: boolean(ENV_METRICS_UNAUTHENTICATED)?,
         })
     }
 
@@ -264,7 +285,9 @@ impl ConfigLayer {
             video_extensions,
             subtitle_extensions,
             image_extensions,
-            nfo_extension
+            nfo_extension,
+            webhook_secret,
+            metrics_unauthenticated
         );
         self
     }
@@ -282,6 +305,15 @@ impl ConfigLayer {
 
 fn de_secret<'de, D: Deserializer<'de>>(d: D) -> Result<Option<SecretString>, D::Error> {
     Ok(Option::<String>::deserialize(d)?.map(SecretString::new))
+}
+
+/// Strict boolean spelling shared by every `VANE_*` switch.
+fn parse_bool(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
 }
 
 /// Fully resolved, validated static configuration.
@@ -322,6 +354,11 @@ pub struct StaticConfig {
     pub image_extensions: Vec<Ext>,
     /// NFO extension.
     pub nfo_extension: Ext,
+    /// Shared secret for the `[Phase 2]` path-trigger webhook; `None` keeps
+    /// the endpoint disabled. Redacted in `Debug` / `Display`.
+    pub webhook_secret: Option<SecretString>,
+    /// Serve `GET /metrics` without the bearer token (default `false`).
+    pub metrics_unauthenticated: bool,
 }
 
 impl fmt::Display for StaticConfig {
@@ -338,6 +375,8 @@ impl fmt::Display for StaticConfig {
             .field("resolver_listen", &self.resolver_listen)
             .field("admin_listen", &self.admin_listen)
             .field("internal_base", &self.internal_base)
+            .field("webhook_secret", &self.webhook_secret)
+            .field("metrics_unauthenticated", &self.metrics_unauthenticated)
             .finish_non_exhaustive()
     }
 }
@@ -483,6 +522,11 @@ impl StaticConfig {
                 DEFAULT_IMAGE_EXTS,
             )?,
             nfo_extension,
+            // A blank secret is the same as no secret: the endpoint stays off.
+            webhook_secret: layer
+                .webhook_secret
+                .filter(|s| !s.expose().trim().is_empty()),
+            metrics_unauthenticated: layer.metrics_unauthenticated.unwrap_or(false),
         })
     }
 
@@ -767,6 +811,7 @@ trusted_proxy_hops = 2
         let env = map(&[
             (ENV_ADMIN_TOKEN, "s3cret-admin"),
             (ENV_MASTER_KEY, "hex:abcd"),
+            (ENV_WEBHOOK_SECRET, "wh-s3cret"),
             (ENV_DATA_DIR, "/data"),
             (ENV_OPEN115_APP_ID, "1"),
             (ENV_INTERNAL_BASE, "http://vane:19798"),
@@ -774,12 +819,90 @@ trusted_proxy_hops = 2
         ]);
         let layer = ConfigLayer::from_env(&env).unwrap();
         assert!(!format!("{layer:?}").contains("s3cret-admin"));
+        assert!(!format!("{layer:?}").contains("wh-s3cret"));
         let cfg = StaticConfig::load_with(&ConfigLayer::default(), &env, &[]).unwrap();
         assert!(!format!("{cfg:?}").contains("s3cret-admin"));
+        assert!(!format!("{cfg:?}").contains("wh-s3cret"));
         assert!(!format!("{cfg}").contains("abcd"));
+        assert!(!format!("{cfg}").contains("wh-s3cret"));
         assert_eq!(
             cfg.master_key.as_ref().map(SecretString::expose),
             Some("hex:abcd")
         );
+        assert_eq!(
+            cfg.webhook_secret.as_ref().map(SecretString::expose),
+            Some("wh-s3cret"),
+            "the clear value is reachable only through `expose`"
+        );
+    }
+
+    #[test]
+    fn phase2_static_switches_default_off_and_follow_precedence() {
+        // Defaults: no webhook secret, metrics behind the bearer token.
+        let cfg =
+            StaticConfig::load_with(&ConfigLayer::default(), &map(&required_env()), &[]).unwrap();
+        assert_eq!(cfg.webhook_secret, None);
+        assert!(!cfg.metrics_unauthenticated);
+        assert_eq!(
+            ConfigLayer::from_env(&map(&[])).unwrap(),
+            ConfigLayer::default()
+        );
+
+        // TOML sets both; env overrides the secret and the CLI wins overall.
+        let dir = tempfile::tempdir().unwrap();
+        let toml_path = dir.path().join("config.toml");
+        fs::write(
+            &toml_path,
+            r#"
+webhook_secret = "from-toml"
+metrics_unauthenticated = true
+"#,
+        )
+        .unwrap();
+        let mut env = required_env();
+        env.push((ENV_WEBHOOK_SECRET, "from-env"));
+        let env = map(&env);
+        let cli = ConfigLayer {
+            config_path: Some(toml_path),
+            metrics_unauthenticated: Some(false),
+            ..Default::default()
+        };
+        let cfg = StaticConfig::load_with(&cli, &env, &[]).unwrap();
+        assert_eq!(
+            cfg.webhook_secret.as_ref().map(SecretString::expose),
+            Some("from-env")
+        );
+        assert!(!cfg.metrics_unauthenticated, "CLI beats TOML");
+
+        // Env flag alone (case-insensitive), and a blank secret is no secret.
+        let mut env = required_env();
+        env.push((ENV_METRICS_UNAUTHENTICATED, "TRUE"));
+        env.push((ENV_WEBHOOK_SECRET, "   "));
+        let cfg = StaticConfig::load_with(&ConfigLayer::default(), &map(&env), &[]).unwrap();
+        assert!(cfg.metrics_unauthenticated);
+        assert_eq!(cfg.webhook_secret, None, "blank secret counts as unset");
+    }
+
+    #[test]
+    fn boolean_env_switches_are_strict() {
+        for bad in ["yes", "1", "on", "maybe"] {
+            let pairs = [(ENV_METRICS_UNAUTHENTICATED, bad)];
+            let err = ConfigLayer::from_env(&map(&pairs)).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    ConfigError::EnvVar {
+                        key: ENV_METRICS_UNAUTHENTICATED,
+                        ..
+                    }
+                ),
+                "{bad:?} must be rejected"
+            );
+        }
+        for (raw, want) in [("true", true), ("False", false), (" true ", true)] {
+            let pairs = [(ENV_METRICS_UNAUTHENTICATED, raw)];
+            let layer = ConfigLayer::from_env(&map(&pairs)).unwrap();
+            assert_eq!(layer.metrics_unauthenticated, Some(want), "{raw:?}");
+        }
     }
 }

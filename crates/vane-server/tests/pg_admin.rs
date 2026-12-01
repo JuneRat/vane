@@ -13,6 +13,7 @@ use std::{
 
 use common::*;
 use sqlx::PgPool;
+use time::format_description::well_known::Rfc3339;
 use vane_core::{
     credentials::CredentialStore,
     enums::{SyncRunMode, SyncRunStatus},
@@ -21,7 +22,7 @@ use vane_core::{
 use vane_db::{
     LockDomain, PgAdvisoryLockGuard,
     pool::{connect, migrate},
-    repos::{accounts, media_servers, sync_runs},
+    repos::{accounts, media_servers, sync_runs, sync_tasks},
 };
 use vane_drivers::{Open115Driver, open115::Open115Bases};
 use vane_server::{Scheduler, SchedulerConfig, SessionState};
@@ -1284,6 +1285,159 @@ async fn cron_expressions_are_validated_normalised_and_hot_reloaded() {
     tokio::time::sleep(Duration::from_millis(1300)).await;
     scheduler.tick().await;
     assert!(!scheduler.is_running(t), "no cron, no dispatch");
+}
+
+/// P2-1.1: `incremental_cron_expr` is a sibling of `cron_expr` with the very
+/// same three-state contract and normaliser, the two never affect each other,
+/// and the monotonic `incremental_watermark` is exposed read-only.
+#[tokio::test]
+#[ignore]
+async fn incremental_cron_shares_the_cron_contract_and_watermark_is_read_only() {
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let app = &fx.app;
+    let account = create_account(app, &format!("acct-{}", fx.tag)).await;
+    set_listing(&fx.storage, vec![]);
+    let (t, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
+    let patch = |body: serde_json::Value| {
+        let app = Arc::clone(app);
+        async move {
+            admin_call(
+                app,
+                "PATCH",
+                &format!("/api/v1/sync-tasks/{id}"),
+                Some(TOKEN),
+                Some(body),
+            )
+            .await
+        }
+    };
+    let get = || async {
+        admin_call(
+            Arc::clone(app),
+            "GET",
+            &format!("/api/v1/sync-tasks/{id}"),
+            Some(TOKEN),
+            None,
+        )
+        .await
+    };
+
+    // The familiar 5-field form normalises exactly like `cron_expr`, and a
+    // fresh task reports a NULL watermark (never a 1970 epoch).
+    let (status, task) =
+        patch(serde_json::json!({ "incremental_cron_expr": "*/10 * * * *" })).await;
+    assert_eq!(status, 200, "{task}");
+    assert_eq!(task["incremental_cron_expr"], "0 */10 * * * *");
+    assert_eq!(
+        task["cron_expr"],
+        serde_json::Value::Null,
+        "full-scan schedule untouched"
+    );
+    assert_eq!(task["incremental_watermark"], serde_json::Value::Null);
+    // Garbage is refused before anything is written.
+    let (status, err) =
+        patch(serde_json::json!({ "incremental_cron_expr": "every tuesday" })).await;
+    assert_eq!(status, 400, "{err}");
+    let (status, err) = patch(serde_json::json!({ "incremental_cron_expr": "* * * *" })).await;
+    assert_eq!(status, 400, "4 fields: {err}");
+    let (_, task) = get().await;
+    assert_eq!(
+        task["incremental_cron_expr"], "0 */10 * * * *",
+        "unchanged by refused patches"
+    );
+
+    // The two keys are independent: clearing `cron_expr` never touches the
+    // incremental schedule, and `null` on the incremental key clears only it.
+    // (`cron_expr` is deliberately never given a value in this test: a sibling
+    // test asserts the database-wide cron-cache count, which only ever looks
+    // at `cron_expr`.)
+    let (status, task) = patch(serde_json::json!({ "cron_expr": null })).await;
+    assert_eq!(status, 200, "{task}");
+    assert_eq!(
+        task["incremental_cron_expr"], "0 */10 * * * *",
+        "clearing cron_expr leaves the incremental schedule alone: {task}"
+    );
+    assert!(task["cron_expr"].is_null(), "{task}");
+    let (status, task) = patch(serde_json::json!({ "incremental_cron_expr": null })).await;
+    assert_eq!(status, 200, "{task}");
+    assert!(task["incremental_cron_expr"].is_null(), "{task}");
+    let row = sync_tasks::get_row(&pool, t).await.unwrap().unwrap();
+    assert_eq!(
+        row.incremental_cron_expr, None,
+        "cleared in the database too"
+    );
+    assert_eq!(row.cron_expr, None);
+    assert_eq!(row.incremental_watermark, None);
+
+    // The watermark is advanced only by its dedicated statement and then shows
+    // up RFC 3339-encoded; a PATCH never resets it.
+    let wm = time::OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    assert!(
+        sync_tasks::update_incremental_watermark(&pool, t, wm)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !sync_tasks::update_incremental_watermark(&pool, t, wm - time::Duration::seconds(1))
+            .await
+            .unwrap(),
+        "older candidates never move the cursor"
+    );
+    let (status, task) =
+        patch(serde_json::json!({ "incremental_cron_expr": "0 */5 * * * *" })).await;
+    assert_eq!(status, 200, "{task}");
+    assert_eq!(
+        task["incremental_watermark"],
+        wm.format(&Rfc3339).unwrap(),
+        "read-only, monotonic, survives PATCH"
+    );
+    let row = sync_tasks::get_row(&pool, t).await.unwrap().unwrap();
+    assert_eq!(row.incremental_watermark, Some(wm));
+    assert_eq!(row.incremental_cron_expr.as_deref(), Some("0 */5 * * * *"));
+    // An account's quota_config is PATCHed key-by-key onto the stored value
+    // and echoed back as the same flat eight-key shape.
+    let (status, acct) = admin_call(
+        Arc::clone(app),
+        "PATCH",
+        &format!("/api/v1/accounts/{}", account.as_uuid()),
+        Some(TOKEN),
+        Some(serde_json::json!({ "qpm": 30, "p0_reserve_ratio": 0.5 })),
+    )
+    .await;
+    assert_eq!(status, 200, "{acct}");
+    let limits = &acct["limits"];
+    assert_eq!(limits["qpm"], 30);
+    assert_eq!(limits["p0_reserve_ratio"], 0.5);
+    assert_eq!(
+        limits["list_qps"], 1.0,
+        "untouched keys keep their stored value"
+    );
+    assert_eq!(limits["downurl_qps"], 2.0);
+    assert_eq!(limits["qph"], 1200);
+    assert_eq!(limits["sync_cooldown_secs"], 1800);
+    assert_eq!(limits["playback_cooldown_secs"], 60);
+    assert_eq!(limits.as_object().unwrap().len(), 8);
+    let (status, err) = admin_call(
+        Arc::clone(app),
+        "PATCH",
+        &format!("/api/v1/accounts/{}", account.as_uuid()),
+        Some(TOKEN),
+        Some(serde_json::json!({ "p0_reserve_ratio": 0.1 })),
+    )
+    .await;
+    assert_eq!(status, 400, "below the 35% floor: {err}");
+    let stored = accounts::get(&pool, account).await.unwrap().unwrap();
+    assert_eq!(
+        stored.quota_config["p0_reserve_ratio"], 0.5,
+        "refused patch wrote nothing"
+    );
+
+    // Tidy up the incremental schedule we set for the watermark check (it is
+    // not scheduler-visible yet, but leave the row as we found it).
+    let (status, task) = patch(serde_json::json!({ "incremental_cron_expr": null })).await;
+    assert_eq!(status, 200, "{task}");
+    assert!(task["incremental_cron_expr"].is_null(), "{task}");
 }
 
 #[tokio::test]

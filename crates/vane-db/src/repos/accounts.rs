@@ -265,13 +265,17 @@ pub async fn mark_expired_refresh_tokens(pool: &PgPool, now: OffsetDateTime) -> 
     Ok(n)
 }
 
-/// Read the quota-state row.
+/// Read the quota-state row (all three cooldown columns + window snapshot).
 pub async fn quota_state(pool: &PgPool, id: AccountId) -> Result<Option<AccountQuotaStateRow>> {
-    sqlx::query_as::<_, AccountQuotaStateRow>("SELECT account_id, sync_cooldown_until, refresh_cooldown_until FROM account_quota_states WHERE account_id = $1")
-        .bind(id.as_uuid())
-        .fetch_optional(pool)
-        .await
-        .map_err(Into::into)
+    sqlx::query_as::<_, AccountQuotaStateRow>(
+        "SELECT account_id, sync_cooldown_until, refresh_cooldown_until,
+                playback_cooldown_until, window_snapshot
+         FROM account_quota_states WHERE account_id = $1",
+    )
+    .bind(id.as_uuid())
+    .fetch_optional(pool)
+    .await
+    .map_err(Into::into)
 }
 
 /// Set or clear the sync-channel cooldown (`None` clears the column). Only this
@@ -312,6 +316,53 @@ pub async fn set_refresh_cooldown(
     )
     .bind(id.as_uuid())
     .bind(until)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Set or clear the `PlaybackBreaker` cooldown (`[Phase 2]`, architecture.md
+/// §5.3 双域熔断); see [`set_sync_cooldown`]. The third single-column
+/// UPSERT: a playback `429` touches neither the sync nor the refresh cooldown
+/// (the reverse linkage — playback tripping the `SyncBreaker` — is the
+/// caller's decision and goes through [`set_sync_cooldown`] explicitly).
+pub async fn set_playback_cooldown(
+    pool: &PgPool,
+    id: AccountId,
+    until: Option<OffsetDateTime>,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO account_quota_states (account_id, playback_cooldown_until)
+         VALUES ($1, $2)
+         ON CONFLICT (account_id) DO UPDATE SET
+           playback_cooldown_until = EXCLUDED.playback_cooldown_until,
+           updated_at = NOW()",
+    )
+    .bind(id.as_uuid())
+    .bind(until)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Persist the limiter's window snapshot (QPM/QPH ring-window counters and the
+/// daily traffic figure). The **whole** snapshot is replaced — the caller owns
+/// its shape — and no cooldown column is touched. An explicit `{}` is how the
+/// limiter clears its counters after a restart or an AIMD reset.
+pub async fn update_window_snapshot(
+    pool: &PgPool,
+    id: AccountId,
+    snapshot: &serde_json::Value,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO account_quota_states (account_id, window_snapshot)
+         VALUES ($1, $2)
+         ON CONFLICT (account_id) DO UPDATE SET
+           window_snapshot = EXCLUDED.window_snapshot,
+           updated_at = NOW()",
+    )
+    .bind(id.as_uuid())
+    .bind(snapshot)
     .execute(pool)
     .await?;
     Ok(())

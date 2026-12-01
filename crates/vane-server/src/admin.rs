@@ -27,7 +27,7 @@ use vane_core::{
     CoreError,
     entity::{
         BudgetThresholds, DeleteBudget, MediaServer, MediaServerParams, PathPrefixMapping,
-        RateLimits, SyncTask, SyncTaskParams, UpstreamUrl,
+        QuotaParams, RateLimits, SyncTask, SyncTaskParams, UpstreamUrl,
     },
     enums::{AccountStatus, DriverKind, IpScope, ServerKind},
     ids::{AccountId, FileId, MediaServerId, TaskId},
@@ -267,10 +267,34 @@ async fn healthz(State(state): State<Arc<AdminState>>) -> Response {
 
 // ---------------------------------------------------------------- accounts
 
+/// `accounts.quota_config` as served to clients: the Phase 1 QPS pair plus the
+/// Phase 2 three-channel knobs (architecture.md §5.3). Same flat snake_case
+/// shape as the JSONB column.
 #[derive(Serialize)]
 struct LimitsOut {
     list_qps: f32,
     downurl_qps: f32,
+    qpm: u32,
+    qph: u32,
+    p0_reserve_ratio: f32,
+    p2_max_hour_utilization: f32,
+    sync_cooldown_secs: u64,
+    playback_cooldown_secs: u64,
+}
+
+impl From<QuotaParams> for LimitsOut {
+    fn from(p: QuotaParams) -> Self {
+        Self {
+            list_qps: p.list_qps,
+            downurl_qps: p.downurl_qps,
+            qpm: p.qpm,
+            qph: p.qph,
+            p0_reserve_ratio: p.p0_reserve_ratio,
+            p2_max_hour_utilization: p.p2_max_hour_utilization,
+            sync_cooldown_secs: p.sync_cooldown_secs,
+            playback_cooldown_secs: p.playback_cooldown_secs,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -287,14 +311,22 @@ struct AccountOut {
 }
 
 fn limits_of(row: &AccountRow) -> LimitsOut {
-    let l = serde_json::from_value::<vane_db::json::QuotaConfigJson>(row.quota_config.clone())
+    // The stored value is echoed as-is — even one that no longer validates —
+    // so an administrator can see exactly what is wrong; only a body that
+    // does not even decode is shown as the documented defaults. Writes always
+    // go through `RateLimits::from_params`, so this path never persists a bad
+    // value.
+    serde_json::from_value::<vane_db::json::QuotaConfigJson>(row.quota_config.clone())
         .ok()
-        .and_then(|q| q.to_limits().ok())
-        .unwrap_or_default();
-    LimitsOut {
-        list_qps: l.list_qps(),
-        downurl_qps: l.downurl_qps(),
-    }
+        .map(|q| LimitsOut::from(q.to_params()))
+        .unwrap_or_else(|| LimitsOut::from(QuotaParams::DEFAULT))
+}
+
+/// The raw stored parameters, for PATCH merging.
+fn params_of(row: &AccountRow) -> QuotaParams {
+    serde_json::from_value::<vane_db::json::QuotaConfigJson>(row.quota_config.clone())
+        .map(|q| q.to_params())
+        .unwrap_or_default()
 }
 
 async fn accounts_list(State(state): State<Arc<AdminState>>) -> ApiResult<Json<Vec<AccountOut>>> {
@@ -328,8 +360,53 @@ struct AccountPatch {
     name: Option<String>,
     status: Option<String>,
     ip_scope: Option<String>,
+    // `quota_config`: every key optional; absent keys keep their stored value.
     list_qps: Option<f32>,
     downurl_qps: Option<f32>,
+    qpm: Option<u32>,
+    qph: Option<u32>,
+    p0_reserve_ratio: Option<f32>,
+    p2_max_hour_utilization: Option<f32>,
+    sync_cooldown_secs: Option<u64>,
+    playback_cooldown_secs: Option<u64>,
+}
+
+impl AccountPatch {
+    /// Whether the patch touches `quota_config` at all.
+    fn touches_quota(&self) -> bool {
+        [
+            self.list_qps.is_some(),
+            self.downurl_qps.is_some(),
+            self.qpm.is_some(),
+            self.qph.is_some(),
+            self.p0_reserve_ratio.is_some(),
+            self.p2_max_hour_utilization.is_some(),
+            self.sync_cooldown_secs.is_some(),
+            self.playback_cooldown_secs.is_some(),
+        ]
+        .into_iter()
+        .any(|b| b)
+    }
+
+    /// Merge onto the stored parameters (absent keys keep their value).
+    fn merged_quota(&self, current: QuotaParams) -> QuotaParams {
+        QuotaParams {
+            list_qps: self.list_qps.unwrap_or(current.list_qps),
+            downurl_qps: self.downurl_qps.unwrap_or(current.downurl_qps),
+            qpm: self.qpm.unwrap_or(current.qpm),
+            qph: self.qph.unwrap_or(current.qph),
+            p0_reserve_ratio: self.p0_reserve_ratio.unwrap_or(current.p0_reserve_ratio),
+            p2_max_hour_utilization: self
+                .p2_max_hour_utilization
+                .unwrap_or(current.p2_max_hour_utilization),
+            sync_cooldown_secs: self
+                .sync_cooldown_secs
+                .unwrap_or(current.sync_cooldown_secs),
+            playback_cooldown_secs: self
+                .playback_cooldown_secs
+                .unwrap_or(current.playback_cooldown_secs),
+        }
+    }
 }
 
 async fn account_patch(
@@ -372,18 +449,13 @@ async fn account_patch(
         .as_deref()
         .map(parse_enum::<IpScope>)
         .transpose()?;
-    let limits = match (body.list_qps, body.downurl_qps) {
-        (None, None) => None,
-        (list, down) => {
-            let current = limits_of(&row);
-            Some(
-                RateLimits::new(
-                    list.unwrap_or(current.list_qps),
-                    down.unwrap_or(current.downurl_qps),
-                )
+    let limits = if body.touches_quota() {
+        Some(
+            RateLimits::from_params(body.merged_quota(params_of(&row)))
                 .map_err(|e| ApiError::bad_request(e.to_string()))?,
-            )
-        }
+        )
+    } else {
+        None
     };
     if let Some(n) = &name {
         accounts::set_name(&state.app.pool, account_id, n).await?;
@@ -775,18 +847,22 @@ struct SyncTaskOut {
     max_component_bytes: usize,
     fsync_files: bool,
     cron_expr: Option<String>,
+    /// Incremental-run schedule (P2-1.3); normalised like `cron_expr`.
+    incremental_cron_expr: Option<String>,
     enabled: bool,
     last_run_seq: u64,
+    /// Newest `user_utime` ingested by a finished incremental run; read-only.
+    #[serde(with = "time::serde::rfc3339::option")]
+    incremental_watermark: Option<OffsetDateTime>,
     has_records: bool,
 }
 
 async fn task_out(pool: &sqlx::PgPool, task: &SyncTask) -> ApiResult<SyncTaskOut> {
-    let (_, seq) = sync_tasks::to_domain(
-        sync_tasks::get_row(pool, task.id())
-            .await?
-            .ok_or_else(|| ApiError::not_found("sync task"))?,
-    )
-    .map_err(|e| ApiError::internal(e.to_string()))?;
+    let row = sync_tasks::get_row(pool, task.id())
+        .await?
+        .ok_or_else(|| ApiError::not_found("sync task"))?;
+    let watermark = row.incremental_watermark;
+    let (_, seq) = sync_tasks::to_domain(row).map_err(|e| ApiError::internal(e.to_string()))?;
     let has_records = sync_tasks::has_records(pool, task.id()).await?;
     Ok(SyncTaskOut {
         id: task.id().as_uuid(),
@@ -800,8 +876,10 @@ async fn task_out(pool: &sqlx::PgPool, task: &SyncTask) -> ApiResult<SyncTaskOut
         max_component_bytes: task.max_component_bytes(),
         fsync_files: task.fsync_files(),
         cron_expr: task.cron_expr().map(str::to_owned),
+        incremental_cron_expr: task.incremental_cron_expr().map(str::to_owned),
         enabled: task.enabled(),
         last_run_seq: seq,
+        incremental_watermark: watermark,
         has_records,
     })
 }
@@ -817,6 +895,9 @@ struct SyncTaskFields {
     /// normalised (5-field expressions get the seconds field prefixed).
     #[serde(default, deserialize_with = "double_option")]
     cron_expr: Option<Option<String>>,
+    /// Same semantics as `cron_expr`, same normalisation (P2-1.3 schedule).
+    #[serde(default, deserialize_with = "double_option")]
+    incremental_cron_expr: Option<Option<String>>,
     enabled: Option<bool>,
 }
 
@@ -891,6 +972,15 @@ fn apply_fields(task: SyncTask, fields: &SyncTaskFields) -> ApiResult<SyncTask> 
                 .transpose()?
                 .filter(|c| !c.is_empty()),
             None => task.cron_expr().map(str::to_owned),
+        },
+        // Identical contract for the incremental schedule (P2-1.3).
+        incremental_cron_expr: match &fields.incremental_cron_expr {
+            Some(c) => c
+                .as_deref()
+                .map(|raw| crate::scheduler::normalize_cron(raw).map_err(ApiError::bad_request))
+                .transpose()?
+                .filter(|c| !c.is_empty()),
+            None => task.incremental_cron_expr().map(str::to_owned),
         },
         enabled: fields.enabled.unwrap_or(task.enabled()),
     })
@@ -1058,6 +1148,7 @@ async fn task_patch_locked(
         path_policy: current.path_policy(),
         fsync_files: current.fsync_files(),
         cron_expr: current.cron_expr().map(str::to_owned),
+        incremental_cron_expr: current.incremental_cron_expr().map(str::to_owned),
         enabled: current.enabled(),
     })
     .map_err(|e| ApiError::bad_request(e.to_string()))?;
@@ -1464,5 +1555,93 @@ mod tests {
         assert_eq!(cleared.fields.cron_expr, Some(None), "null clears");
         let set: Only = serde_json::from_str(r#"{"cron_expr": "0 5 * * * *"}"#).unwrap();
         assert_eq!(set.fields.cron_expr, Some(Some("0 5 * * * *".to_owned())));
+        // The incremental schedule follows the same three-state contract and
+        // is independent of the full-scan schedule.
+        let absent: Only = serde_json::from_str("{}").unwrap();
+        assert_eq!(absent.fields.incremental_cron_expr, None);
+        let only_full: Only = serde_json::from_str(r#"{"cron_expr": null}"#).unwrap();
+        assert_eq!(only_full.fields.incremental_cron_expr, None, "independent");
+        let cleared: Only = serde_json::from_str(r#"{"incremental_cron_expr": null}"#).unwrap();
+        assert_eq!(
+            cleared.fields.incremental_cron_expr,
+            Some(None),
+            "null clears"
+        );
+        let set: Only =
+            serde_json::from_str(r#"{"incremental_cron_expr": "*/10 * * * *"}"#).unwrap();
+        assert_eq!(
+            set.fields.incremental_cron_expr,
+            Some(Some("*/10 * * * *".to_owned()))
+        );
+        assert_eq!(set.fields.cron_expr, None, "independent");
+    }
+
+    #[test]
+    fn account_patch_merges_quota_keys_onto_stored_values() {
+        let base = QuotaParams::phase1(0.5, 7.25);
+        // Only the named key changes; every other knob keeps its value.
+        let patch: AccountPatch = serde_json::from_str(r#"{"qpm": 30}"#).unwrap();
+        assert!(patch.touches_quota());
+        let merged = patch.merged_quota(base);
+        assert_eq!(merged.qpm, 30);
+        assert_eq!((merged.list_qps, merged.downurl_qps), (0.5, 7.25));
+        assert_eq!(merged.qph, QuotaParams::DEFAULT.qph);
+        assert_eq!(
+            merged.playback_cooldown_secs,
+            QuotaParams::DEFAULT.playback_cooldown_secs
+        );
+        // A patch without quota keys leaves the column alone.
+        let patch: AccountPatch = serde_json::from_str(r#"{"name": "x"}"#).unwrap();
+        assert!(!patch.touches_quota());
+        assert_eq!(patch.merged_quota(base), base);
+        // Every Phase 2 key round-trips through the merge, and an out-of-range
+        // value is caught by the domain validation afterwards.
+        let patch: AccountPatch = serde_json::from_str(
+            r#"{"qph":300,"p0_reserve_ratio":0.5,"p2_max_hour_utilization":0.8,"sync_cooldown_secs":3600,"playback_cooldown_secs":5}"#,
+        )
+        .unwrap();
+        let merged = patch.merged_quota(base);
+        assert_eq!(
+            (merged.qpm, merged.qph, merged.p0_reserve_ratio),
+            (base.qpm, 300, 0.5)
+        );
+        assert_eq!(
+            (
+                merged.p2_max_hour_utilization,
+                merged.sync_cooldown_secs,
+                merged.playback_cooldown_secs
+            ),
+            (0.8, 3_600, 5)
+        );
+        assert!(RateLimits::from_params(merged).is_ok());
+        let bad: AccountPatch = serde_json::from_str(r#"{"p0_reserve_ratio": 0.1}"#).unwrap();
+        assert!(RateLimits::from_params(bad.merged_quota(base)).is_err());
+        // Output shape mirrors the column (flat, all eight keys).
+        let out = limits_of(&AccountRow {
+            quota_config: vane_db::json::QuotaConfigJson::from_params(merged).to_value(),
+            ..sample_account_row()
+        });
+        let v = serde_json::to_value(&out).unwrap();
+        assert_eq!(v["qpm"], base.qpm);
+        assert_eq!(v["qph"], 300);
+        assert_eq!(v["playback_cooldown_secs"], 5);
+        assert_eq!(v.as_object().unwrap().len(), 8);
+    }
+
+    /// Minimal row for `limits_of` — only `quota_config` is read.
+    fn sample_account_row() -> AccountRow {
+        AccountRow {
+            id: Uuid::nil(),
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            updated_at: OffsetDateTime::UNIX_EPOCH,
+            name: "a".into(),
+            driver_kind: "115".into(),
+            status: "ACTIVE".into(),
+            credentials_enc: Vec::new(),
+            token_version: 1,
+            refresh_token_expires_at: OffsetDateTime::UNIX_EPOCH,
+            ip_scope: "GLOBAL".into(),
+            quota_config: serde_json::Value::Null,
+        }
     }
 }

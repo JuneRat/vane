@@ -2,6 +2,10 @@
 //! CI runs them against `postgres:18-alpine` with `VANE_TEST_DATABASE_URL`.
 //! Without the variable they return immediately, so `cargo test -- --ignored`
 //! on a database-less machine stays green.
+//!
+//! Test-only crate: fixtures and helper functions outside `#[test]` may
+//! `unwrap()` just like the test bodies themselves.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::{sync::Arc, time::Duration};
 
@@ -11,7 +15,10 @@ use uuid::Uuid;
 use vane_core::{
     credentials::{CredentialStore, CredentialStoreError, Credentials},
     crypto::MasterKey,
-    entity::{Account, MediaFile, MediaServer, SyncTask, UpstreamUrl},
+    entity::{
+        Account, MediaFile, MediaServer, QuotaParams, RateLimits, SyncTask, SyncTaskParams,
+        UpstreamUrl,
+    },
     enums::{
         DriverKind, FileCategory, FileStatus, PendingDeleteResolution, ServerKind, SyncRunMode,
         SyncRunStatus,
@@ -25,7 +32,7 @@ use vane_db::{
     repos::{
         accounts, cloud_dirs, media_files, media_servers, pending_deletes, sync_runs, sync_tasks,
     },
-    rows::{CloudDirRecord, ResolveOutcome, StagedItem, fail_closed_select},
+    rows::{CloudDirRecord, ResolveOutcome, StagedItem, fail_closed_select, seal_credentials},
 };
 
 #[cfg(test)]
@@ -375,27 +382,640 @@ async fn cooldowns_are_written_per_channel() {
     let a = account(&pool, &key).await;
     let sync_until = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
     let refresh_until = OffsetDateTime::from_unix_timestamp(1_800_003_600).unwrap();
+    let playback_until = OffsetDateTime::from_unix_timestamp(1_800_007_200).unwrap();
 
+    // Three channels, three independent single-column UPSERTs (database.md
+    // §2.2): writing any one of them must leave the other two untouched.
     accounts::set_sync_cooldown(&pool, a.id(), Some(sync_until))
         .await
         .unwrap();
     accounts::set_refresh_cooldown(&pool, a.id(), Some(refresh_until))
         .await
         .unwrap();
+    accounts::set_playback_cooldown(&pool, a.id(), Some(playback_until))
+        .await
+        .unwrap();
     let q = accounts::quota_state(&pool, a.id()).await.unwrap().unwrap();
     assert_eq!(
-        (q.sync_cooldown_until, q.refresh_cooldown_until),
-        (Some(sync_until), Some(refresh_until)),
-        "writing one channel must not wipe the other"
+        (
+            q.sync_cooldown_until,
+            q.refresh_cooldown_until,
+            q.playback_cooldown_until,
+        ),
+        (Some(sync_until), Some(refresh_until), Some(playback_until)),
+        "writing one channel must not wipe the others"
+    );
+    assert_eq!(
+        q.window_snapshot,
+        serde_json::json!({}),
+        "new column defaults to {{}}"
     );
     accounts::set_sync_cooldown(&pool, a.id(), None)
         .await
         .unwrap();
     let q = accounts::quota_state(&pool, a.id()).await.unwrap().unwrap();
     assert_eq!(
-        (q.sync_cooldown_until, q.refresh_cooldown_until),
-        (None, Some(refresh_until)),
-        "clearing one channel leaves the other in place"
+        (
+            q.sync_cooldown_until,
+            q.refresh_cooldown_until,
+            q.playback_cooldown_until,
+        ),
+        (None, Some(refresh_until), Some(playback_until)),
+        "clearing one channel leaves the others in place"
+    );
+    // Clearing playback leaves the refresh cooldown (Phase 1 behaviour) intact.
+    accounts::set_playback_cooldown(&pool, a.id(), None)
+        .await
+        .unwrap();
+    let q = accounts::quota_state(&pool, a.id()).await.unwrap().unwrap();
+    assert_eq!(
+        (
+            q.sync_cooldown_until,
+            q.refresh_cooldown_until,
+            q.playback_cooldown_until
+        ),
+        (None, Some(refresh_until), None)
+    );
+    // The quota-state row exists exactly once per account.
+    let rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM account_quota_states WHERE account_id = $1")
+            .bind(a.id().as_uuid())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, 1, "UPSERTs must not duplicate the 1:1 row");
+}
+
+#[tokio::test]
+#[ignore]
+async fn window_snapshot_is_replaced_wholesale_and_leaves_cooldowns_alone() {
+    let Some(pool) = pool().await else { return };
+    let key = key();
+    let a = account(&pool, &key).await;
+    let sync_until = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    accounts::set_sync_cooldown(&pool, a.id(), Some(sync_until))
+        .await
+        .unwrap();
+
+    let snapshot = serde_json::json!({
+        "qpm_window": {"minute": 12, "hour": 340},
+        "day_bytes": 1234567890,
+        "reset_at": "2026-12-01T00:00:00Z"
+    });
+    accounts::update_window_snapshot(&pool, a.id(), &snapshot)
+        .await
+        .unwrap();
+    let q = accounts::quota_state(&pool, a.id()).await.unwrap().unwrap();
+    assert_eq!(q.window_snapshot, snapshot);
+    assert_eq!(
+        q.sync_cooldown_until,
+        Some(sync_until),
+        "snapshot write never touches cooldowns"
+    );
+
+    // Replacing is whole-value: a later `{}` clears every key, not just some.
+    accounts::update_window_snapshot(&pool, a.id(), &serde_json::json!({}))
+        .await
+        .unwrap();
+    let q = accounts::quota_state(&pool, a.id()).await.unwrap().unwrap();
+    assert_eq!(q.window_snapshot, serde_json::json!({}));
+    assert_eq!(q.sync_cooldown_until, Some(sync_until));
+
+    // The INSERT branch: an account whose quota-state row does not exist yet
+    // (raw Phase 1 insert without the side row) gets one with the snapshot.
+    let orphan = Account::register(
+        &format!("acct-{}", tag()),
+        DriverKind::Open115,
+        creds(&tag()),
+    )
+    .unwrap();
+    let id = orphan.id();
+    sqlx::query(
+        "INSERT INTO accounts (id, name, driver_kind, status, credentials_enc, refresh_token_expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(id.as_uuid())
+    .bind(orphan.name())
+    .bind(DriverKind::Open115.as_str())
+    .bind(vane_core::enums::AccountStatus::Active.as_str())
+    .bind(seal_credentials(&key, id, orphan.credentials()).unwrap())
+    .bind(orphan.credentials().refresh_token_expires_at())
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(accounts::quota_state(&pool, id).await.unwrap().is_none());
+    accounts::update_window_snapshot(&pool, id, &snapshot)
+        .await
+        .unwrap();
+    let q = accounts::quota_state(&pool, id).await.unwrap().unwrap();
+    assert_eq!(q.window_snapshot, snapshot);
+    assert_eq!(
+        (q.sync_cooldown_until, q.playback_cooldown_until),
+        (None, None)
+    );
+}
+
+/// `VANE_TEST_DATABASE_URL` pointed at another database on the same server
+/// (`postgres://u:p@h:port/db?params` → `postgres://u:p@h:port/<db>?params`).
+fn with_database(url: &str, db: &str) -> String {
+    let (head, tail) = match url.split_once('?') {
+        Some((h, t)) => (h, format!("?{t}")),
+        None => (url, String::new()),
+    };
+    let scheme_end = head.find("://").map_or(0, |i| i + 3);
+    match head[scheme_end..].find('/') {
+        Some(i) => format!("{}/{db}{tail}", &head[..scheme_end + i]),
+        None => format!("{head}/{db}{tail}"),
+    }
+}
+
+/// The migrator as the Phase 1 release shipped it: `0001_init.sql` only.
+fn phase1_migrator() -> sqlx::migrate::Migrator {
+    sqlx::migrate::Migrator {
+        migrations: std::borrow::Cow::Owned(
+            vane_db::pool::MIGRATOR.iter().take(1).cloned().collect(),
+        ),
+        ignore_missing: false,
+        locking: true,
+        no_tx: false,
+    }
+}
+
+/// Run `body` against a freshly created database on the test server and drop
+/// it afterwards — **even when `body` panics**, so a failed run never leaves
+/// `vane_mig_*` garbage behind on a shared CI server. The original panic is
+/// re-raised after the teardown.
+async fn with_scratch_database<F, Fut>(body: F)
+where
+    F: FnOnce(PgPool) -> Fut,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let base_url = database_url().expect("caller checked VANE_TEST_DATABASE_URL");
+    let db = format!("vane_mig_{}", tag());
+    let admin = connect(&base_url).await.unwrap();
+    sqlx::query(&format!("CREATE DATABASE {db}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    let pool = connect(&with_database(&base_url, &db)).await.unwrap();
+    // A panicking body surfaces here as a `JoinError` instead of unwinding
+    // past the teardown below.
+    let outcome = tokio::spawn(body(pool)).await;
+    // `FORCE` terminates whatever connection the body still had open.
+    sqlx::query(&format!("DROP DATABASE {db} WITH (FORCE)"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    if let Err(e) = outcome {
+        std::panic::resume_unwind(e.into_panic());
+    }
+}
+
+/// Upgrade a real Phase 1 database in place: create a fresh database, apply
+/// **only** `0001`, write rows exactly as the Phase 1 application did (raw
+/// SQL, Phase 1 JSONB shapes, a real sealed credential envelope), then run the
+/// embedded migrator — which must apply exactly `0002` — and read everything
+/// back through the Phase 2 row types and repositories.
+#[tokio::test]
+#[ignore]
+async fn phase1_rows_survive_the_phase2_migration_in_place() {
+    if database_url().is_none() {
+        eprintln!("VANE_TEST_DATABASE_URL not set — skipping PostgreSQL integration test");
+        return;
+    }
+    let key = key();
+    with_scratch_database(move |pool| async move { phase1_upgrade_body(pool, key).await }).await;
+}
+
+async fn phase1_upgrade_body(pool: PgPool, key: Arc<MasterKey>) {
+    // --- Phase 1 schema, Phase 1 data ------------------------------------
+    phase1_migrator().run(&pool).await.unwrap();
+    let applied: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(applied, [1]);
+    let has_phase2: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns
+                        WHERE table_name = 'account_quota_states' AND column_name = 'window_snapshot')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!has_phase2, "0001 alone must not know the Phase 2 columns");
+
+    let now = OffsetDateTime::now_utc();
+    let mut account_ids = Vec::new();
+    // Three Phase 1 `quota_config` shapes: the column default, the exact pair
+    // Phase 1 wrote, and a partial override.
+    for (i, quota) in [
+        serde_json::json!({}),
+        serde_json::json!({"list_qps": 1.0, "downurl_qps": 2.0}),
+        serde_json::json!({"list_qps": 0.5}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let acct = Account::register(
+            &format!("p1-acct-{i}-{}", tag()),
+            DriverKind::Open115,
+            creds(&tag()),
+        )
+        .unwrap();
+        let id = acct.id();
+        sqlx::query(
+            "INSERT INTO accounts (id, name, driver_kind, status, credentials_enc, token_version,
+                                   refresh_token_expires_at, ip_scope, quota_config)
+             VALUES ($1, $2, $3, $4, $5, 7, $6, 'GLOBAL', $7)",
+        )
+        .bind(id.as_uuid())
+        .bind(acct.name())
+        .bind(DriverKind::Open115.as_str())
+        .bind(vane_core::enums::AccountStatus::Active.as_str())
+        .bind(seal_credentials(&key, id, acct.credentials()).unwrap())
+        .bind(acct.credentials().refresh_token_expires_at())
+        .bind(quota)
+        .execute(&pool)
+        .await
+        .unwrap();
+        account_ids.push((id, i));
+    }
+    // Phase 1 quota-state rows: some with cooldowns, one bare.
+    let sync_until = now + time::Duration::minutes(20);
+    let refresh_until = now + time::Duration::minutes(10);
+    for (id, i) in &account_ids {
+        sqlx::query(
+            "INSERT INTO account_quota_states (account_id, sync_cooldown_until, refresh_cooldown_until)
+             VALUES ($1, $2, $3)",
+        )
+        .bind(id.as_uuid())
+        .bind((i % 2 == 0).then_some(sync_until))
+        .bind((i % 2 == 1).then_some(refresh_until))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    // A Phase 1 sync task with a 6-field cron, plus its media_files / sync_runs.
+    let (owner, _) = account_ids[0];
+    let task = SyncTask::create(
+        &format!("p1-task-{}", tag()),
+        owner,
+        FileId::new("314159265358979323").unwrap(),
+        "/",
+        &format!("/mnt/p1-{}", tag()),
+        &[],
+        240,
+    )
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO sync_tasks (id, name, account_id, remote_root_id, remote_root_path, local_root,
+                                 last_run_seq, delete_budget_config, soft_delete_scans, max_component_bytes,
+                                 fsync_files, cron_expr, enabled)
+         VALUES ($1, $2, $3, $4, $5, $6, 41, '{\"video\":{\"max_count\":5,\"min_count\":1,\"percent\":50}}', 3, 200, TRUE, '0 5 * * * *', TRUE)",
+    )
+    .bind(task.id().as_uuid())
+    .bind(task.name())
+    .bind(owner.as_uuid())
+    .bind(task.remote_root_id().as_str())
+    .bind(task.remote_root_path().as_str())
+    .bind(task.local_root().as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let file = MediaFile::begin_write(
+        task.id(),
+        owner,
+        DriverKind::Open115,
+        FileId::new("314159265358979324").unwrap(),
+        Some(PlayKey::new("pk1").unwrap()),
+        FileCategory::Video,
+        "Movies/a.mkv",
+        "Movies/a.strm",
+        10,
+        None,
+        None,
+        now,
+    )
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO media_files (id, task_id, account_id, driver_kind, file_id, play_key, file_category,
+                                  remote_rel_path, local_rel_path, size_bytes, status, last_seen_run_seq)
+         VALUES ($1, $2, $3, '115', $4, $5, 'VIDEO', $6, $7, 10, 'ACTIVE', 41)",
+    )
+    .bind(file.id().as_uuid())
+    .bind(task.id().as_uuid())
+    .bind(owner.as_uuid())
+    .bind(file.file_id().as_str())
+    .bind(file.play_key().unwrap().as_str())
+    .bind(file.remote_rel_path())
+    .bind(file.local_rel_path().unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+    let run = sync_runs::start(&pool, task.id(), SyncRunMode::Full, 0, 0)
+        .await
+        .unwrap();
+
+    // --- The upgrade -----------------------------------------------------
+    migrate(&pool).await.unwrap();
+    let applied: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(applied, [1, 2], "exactly one pending migration was applied");
+    migrate(&pool).await.unwrap(); // idempotent afterwards
+
+    // --- Phase 2 reads of Phase 1 data ------------------------------------
+    for (id, i) in &account_ids {
+        let row = accounts::get(&pool, *id).await.unwrap().unwrap();
+        assert_eq!(row.token_version, 7, "untouched Phase 1 column");
+        let acct = row
+            .clone()
+            .into_domain(&key)
+            .expect("sealed envelope still decrypts");
+        assert_eq!(acct.id(), *id);
+        let l = acct.limits();
+        match i {
+            0 | 1 => assert_eq!((l.list_qps(), l.downurl_qps()), (1.0, 2.0), "case {i}"),
+            _ => assert_eq!((l.list_qps(), l.downurl_qps()), (0.5, 2.0), "case {i}"),
+        }
+        // Phase 2 knobs fall back to the documented defaults for every shape.
+        let d = RateLimits::default();
+        assert_eq!(
+            (
+                l.qpm(),
+                l.qph(),
+                l.p0_reserve_ratio(),
+                l.p2_max_hour_utilization(),
+                l.sync_cooldown_secs(),
+                l.playback_cooldown_secs(),
+            ),
+            (
+                d.qpm(),
+                d.qph(),
+                d.p0_reserve_ratio(),
+                d.p2_max_hour_utilization(),
+                d.sync_cooldown_secs(),
+                d.playback_cooldown_secs(),
+            ),
+            "case {i}: absent Phase 2 keys decode to defaults"
+        );
+        let q = accounts::quota_state(&pool, *id).await.unwrap().unwrap();
+        assert_eq!(q.playback_cooldown_until, None, "new column starts NULL");
+        assert_eq!(
+            q.window_snapshot,
+            serde_json::json!({}),
+            "new column starts {{}}"
+        );
+        assert_eq!(
+            (q.sync_cooldown_until, q.refresh_cooldown_until),
+            (
+                (i % 2 == 0).then_some(sync_until),
+                (i % 2 == 1).then_some(refresh_until),
+            ),
+            "Phase 1 cooldowns survive the upgrade (case {i})"
+        );
+    }
+    // The sync task keeps every Phase 1 value and gains NULL incremental fields.
+    // (`start` above bumped `last_run_seq` 41 → 42 exactly as in Phase 1.)
+    let row = sync_tasks::get_row(&pool, task.id())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        row.last_run_seq, 42,
+        "last_run_seq is not an entity field; the row keeps it"
+    );
+    assert_eq!(row.cron_expr.as_deref(), Some("0 5 * * * *"));
+    assert_eq!(row.soft_delete_scans, 3);
+    assert_eq!(row.max_component_bytes, 200);
+    assert!(row.fsync_files && row.enabled);
+    assert_eq!(row.delete_budget_config["video"]["max_count"], 5);
+    assert_eq!(row.incremental_watermark, None);
+    assert_eq!(row.incremental_cron_expr, None);
+    let t = SyncTask::try_from(row.clone()).unwrap();
+    assert_eq!(t.incremental_cron_expr(), None);
+    assert_eq!(t.delete_budget().video.max_count(), 5);
+    // media_files / sync_runs untouched and still parsable.
+    let mf = media_files::get(&pool, file.id()).await.unwrap().unwrap();
+    assert_eq!(mf.status(), FileStatus::Active);
+    assert_eq!(mf.play_key().map(|p| p.as_str()), Some("pk1"));
+    let sr = sync_runs::get(&pool, run.id).await.unwrap().unwrap();
+    assert_eq!(sr.status().unwrap(), SyncRunStatus::Running);
+    assert_eq!(sr.mode().unwrap(), SyncRunMode::Full);
+    assert_eq!(sr.seq(), 42);
+    assert_eq!(sr.run_seq, 42);
+
+    // --- Phase 2 writes on the upgraded rows -----------------------------
+    assert!(
+        sync_tasks::update_incremental_watermark(&pool, task.id(), now)
+            .await
+            .unwrap(),
+        "first advance from NULL"
+    );
+    accounts::set_playback_cooldown(&pool, owner, Some(now + time::Duration::minutes(5)))
+        .await
+        .unwrap();
+    let q = accounts::quota_state(&pool, owner).await.unwrap().unwrap();
+    assert_eq!(
+        q.sync_cooldown_until,
+        Some(sync_until),
+        "Phase 1 cooldown still there"
+    );
+    assert!(q.playback_cooldown_until.is_some());
+    // A Phase 2 write of the whole quota column round-trips every knob.
+    let tuned = RateLimits::from_params(QuotaParams {
+        qpm: 30,
+        p0_reserve_ratio: 0.5,
+        ..QuotaParams::phase1(0.5, 2.0)
+    })
+    .unwrap();
+    accounts::set_limits(&pool, owner, tuned).await.unwrap();
+    let row = accounts::get(&pool, owner).await.unwrap().unwrap();
+    assert_eq!(row.quota_config["qpm"], 30);
+    assert_eq!(row.quota_config["list_qps"], 0.5);
+    assert_eq!(row.into_domain(&key).unwrap().limits(), tuned);
+}
+
+#[tokio::test]
+#[ignore]
+async fn incremental_watermark_only_moves_forward() {
+    let Some(pool) = pool().await else { return };
+    let key = key();
+    let a = account(&pool, &key).await;
+    let t = task_for(&a, &format!("/mnt/wm-{}", tag()));
+    sync_tasks::insert(&pool, &t).await.unwrap();
+    let row = sync_tasks::get_row(&pool, t.id()).await.unwrap().unwrap();
+    assert_eq!(
+        row.incremental_watermark, None,
+        "NULL until the first advance"
+    );
+
+    let t0 = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+    let t1 = t0 + time::Duration::seconds(30);
+    let t2 = t1 + time::Duration::seconds(30);
+    assert!(
+        sync_tasks::update_incremental_watermark(&pool, t.id(), t1)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        sync_tasks::get_row(&pool, t.id())
+            .await
+            .unwrap()
+            .unwrap()
+            .incremental_watermark,
+        Some(t1)
+    );
+    // Equal does not move; older never drags the cursor back.
+    assert!(
+        !sync_tasks::update_incremental_watermark(&pool, t.id(), t1)
+            .await
+            .unwrap(),
+        "equal is a no-op"
+    );
+    assert!(
+        !sync_tasks::update_incremental_watermark(&pool, t.id(), t0)
+            .await
+            .unwrap(),
+        "older must be refused"
+    );
+    assert_eq!(
+        sync_tasks::get_row(&pool, t.id())
+            .await
+            .unwrap()
+            .unwrap()
+            .incremental_watermark,
+        Some(t1)
+    );
+    // Newer advances, and the runtime counters of other statements do not leak.
+    assert!(
+        sync_tasks::update_incremental_watermark(&pool, t.id(), t2)
+            .await
+            .unwrap()
+    );
+    let row = sync_tasks::get_row(&pool, t.id()).await.unwrap().unwrap();
+    assert_eq!(row.incremental_watermark, Some(t2));
+    assert_eq!(
+        row.last_run_seq, 0,
+        "watermark advance never touches last_run_seq"
+    );
+    assert_eq!(row.cron_expr, None);
+    // A config `update` (PATCH path) leaves the watermark alone.
+    let renamed = SyncTask::rehydrate(SyncTaskParams {
+        name: format!("renamed-{}", tag()),
+        ..task_params_of(&t)
+    })
+    .unwrap();
+    assert!(sync_tasks::update(&pool, &renamed).await.unwrap());
+    let row = sync_tasks::get_row(&pool, t.id()).await.unwrap().unwrap();
+    assert_eq!(
+        row.incremental_watermark,
+        Some(t2),
+        "PATCH must not reset the watermark"
+    );
+    assert_eq!(row.name, renamed.name());
+    // Unknown task: nothing matches.
+    assert!(
+        !sync_tasks::update_incremental_watermark(&pool, TaskId::generate(), t2)
+            .await
+            .unwrap()
+    );
+}
+
+/// `SyncTaskParams` of an existing task (for rebuilding with one change).
+fn task_params_of(t: &SyncTask) -> SyncTaskParams {
+    SyncTaskParams {
+        id: t.id(),
+        name: t.name().to_owned(),
+        account_id: t.account_id(),
+        remote_root_id: t.remote_root_id().clone(),
+        remote_root_path: t.remote_root_path().clone(),
+        local_root: t.local_root().clone(),
+        delete_budget: t.delete_budget(),
+        soft_delete_scans: t.soft_delete_scans(),
+        path_policy: t.path_policy(),
+        fsync_files: t.fsync_files(),
+        cron_expr: t.cron_expr().map(str::to_owned),
+        incremental_cron_expr: t.incremental_cron_expr().map(str::to_owned),
+        enabled: t.enabled(),
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn incremental_cron_expr_round_trips_through_task_crud() {
+    let Some(pool) = pool().await else { return };
+    let key = key();
+    let a = account(&pool, &key).await;
+    let base = task_for(&a, &format!("/mnt/ic-{}", tag()));
+    let scheduled = SyncTask::rehydrate(SyncTaskParams {
+        cron_expr: Some("0 0 3 * * *".into()),
+        incremental_cron_expr: Some("*/10 * * * * *".into()),
+        ..task_params_of(&base)
+    })
+    .unwrap();
+    let row = sync_tasks::insert(&pool, &scheduled).await.unwrap();
+    assert_eq!(row.incremental_cron_expr.as_deref(), Some("*/10 * * * * *"));
+    assert_eq!(row.cron_expr.as_deref(), Some("0 0 3 * * *"));
+    let got = sync_tasks::get(&pool, scheduled.id())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.incremental_cron_expr(), Some("*/10 * * * * *"));
+    assert_eq!(got.cron_expr(), Some("0 0 3 * * *"));
+
+    // `update` (PATCH without ownership change) changes the incremental
+    // schedule alone and keeps the full-scan schedule.
+    let rescheduled = SyncTask::rehydrate(SyncTaskParams {
+        incremental_cron_expr: Some("0 */5 * * * *".into()),
+        ..task_params_of(&got)
+    })
+    .unwrap();
+    assert!(sync_tasks::update(&pool, &rescheduled).await.unwrap());
+    let got = sync_tasks::get(&pool, scheduled.id())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.incremental_cron_expr(), Some("0 */5 * * * *"));
+    assert_eq!(got.cron_expr(), Some("0 0 3 * * *"), "untouched");
+
+    // `update_all` (ownership change path) persists a clear.
+    let cleared = SyncTask::rehydrate(SyncTaskParams {
+        incremental_cron_expr: None,
+        ..task_params_of(&got)
+    })
+    .unwrap();
+    assert!(sync_tasks::update_all(&pool, &cleared).await.unwrap());
+    let got = sync_tasks::get(&pool, scheduled.id())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.incremental_cron_expr(), None);
+    assert_eq!(got.cron_expr(), Some("0 0 3 * * *"));
+
+    // Both schedules show up in the account listing.
+    let listed = sync_tasks::list_for_account(&pool, a.id()).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id(), scheduled.id());
+
+    // Leave no scheduled task behind: sibling suites assert the database-wide
+    // cron-cache count.
+    let unscheduled = SyncTask::rehydrate(SyncTaskParams {
+        cron_expr: None,
+        ..task_params_of(&got)
+    })
+    .unwrap();
+    assert!(sync_tasks::update(&pool, &unscheduled).await.unwrap());
+    assert_eq!(
+        sync_tasks::get_row(&pool, scheduled.id())
+            .await
+            .unwrap()
+            .unwrap()
+            .cron_expr,
+        None
     );
 }
 

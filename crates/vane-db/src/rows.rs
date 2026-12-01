@@ -112,12 +112,19 @@ pub fn seal_credentials(
 
 // -------------------------------------------------------- account_quota_states
 
-/// `account_quota_states` row.
+/// `account_quota_states` row. The three cooldown columns are written by
+/// separate single-column UPSERTs (`accounts::set_*_cooldown`) so one channel
+/// can never wipe another's cooldown.
 #[derive(Debug, Clone, PartialEq, FromRow)]
 pub struct AccountQuotaStateRow {
     pub account_id: Uuid,
     pub sync_cooldown_until: Option<OffsetDateTime>,
     pub refresh_cooldown_until: Option<OffsetDateTime>,
+    /// `PlaybackBreaker` cooldown (`[0002 迁移新增]`).
+    pub playback_cooldown_until: Option<OffsetDateTime>,
+    /// QPM/QPH + daily-traffic window snapshot (`[0002 迁移新增]`, `{}` when
+    /// never written).
+    pub window_snapshot: serde_json::Value,
 }
 
 // -------------------------------------------------------------- media_servers
@@ -172,7 +179,9 @@ impl MediaServerRow {
 
 // ---------------------------------------------------------------- sync_tasks
 
-/// `sync_tasks` row.
+/// `sync_tasks` row. `last_run_seq` and `incremental_watermark` are runtime
+/// counters the engine advances through dedicated statements — they never pass
+/// through [`SyncTaskParams`].
 #[derive(Debug, Clone, PartialEq, FromRow)]
 pub struct SyncTaskRow {
     pub id: Uuid,
@@ -188,6 +197,12 @@ pub struct SyncTaskRow {
     pub fsync_files: bool,
     pub cron_expr: Option<String>,
     pub enabled: bool,
+    /// Newest `user_utime` seen by a finished incremental run, NULL until the
+    /// first one (`[0002 迁移新增]`).
+    pub incremental_watermark: Option<OffsetDateTime>,
+    /// Schedule for incremental runs, normalised like `cron_expr`
+    /// (`[0002 迁移新增]`).
+    pub incremental_cron_expr: Option<String>,
 }
 
 impl TryFrom<SyncTaskRow> for SyncTask {
@@ -209,6 +224,7 @@ impl TryFrom<SyncTaskRow> for SyncTask {
             )? as usize)?,
             fsync_files: r.fsync_files,
             cron_expr: r.cron_expr,
+            incremental_cron_expr: r.incremental_cron_expr,
             enabled: r.enabled,
         })?)
     }

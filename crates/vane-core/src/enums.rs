@@ -153,6 +153,13 @@ str_enum! {
     pub enum SyncRunMode {
         /// Bounded BFS full scan (Phase 1).
         Full => "FULL",
+        /// Flat reverse-chronological incremental scan (`[Phase 2]`, P2-1.3):
+        /// lists the account's recent uploads and reconciles new arrivals;
+        /// renames / moves / deletes are left to the low-frequency full scan.
+        Incremental => "INCREMENTAL",
+        /// Targeted ingestion triggered through `POST /api/v1/sync/trigger-path`
+        /// (`[Phase 2]`): syncs one remote subtree named by the caller.
+        PathTrigger => "PATH_TRIGGER",
     }
 }
 
@@ -294,6 +301,14 @@ mod tests {
                 "AUTO_CANCELLED_REAPPEARED",
                 "SKIPPED_STALE"
             ]
+        );
+        // database.md §2.8: FULL plus the two Phase 2 modes, in this order.
+        assert_eq!(
+            SyncRunMode::ALL
+                .iter()
+                .map(|v| v.as_str())
+                .collect::<Vec<_>>(),
+            ["FULL", "INCREMENTAL", "PATH_TRIGGER"]
         );
     }
 }

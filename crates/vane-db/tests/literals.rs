@@ -12,6 +12,12 @@ use vane_core::enums::{
 };
 
 const MIGRATION: &str = include_str!("../migrations/0001_init.sql");
+const PHASE2: &str = include_str!("../migrations/0002_phase2.sql");
+
+/// Every embedded migration, in order: the literal check runs over all of
+/// them so a later `ALTER` cannot smuggle in a status spelling the enums
+/// do not know.
+const MIGRATIONS: &[(&str, &str)] = &[("0001_init.sql", MIGRATION), ("0002_phase2.sql", PHASE2)];
 
 fn known_wire_values() -> BTreeSet<String> {
     let mut all = BTreeSet::new();
@@ -64,17 +70,32 @@ fn upper_literals(text: &str) -> BTreeSet<String> {
 }
 
 #[test]
-fn every_upper_snake_literal_in_the_migration_is_a_known_enum_value() {
+fn every_upper_snake_literal_in_every_migration_is_a_known_enum_value() {
     let known = known_wire_values();
     let mut offenders = Vec::new();
-    for lit in upper_literals(MIGRATION) {
-        if !known.contains(&lit) {
-            offenders.push(format!("0001_init.sql: '{lit}'"));
+    for (file, sql) in MIGRATIONS {
+        for lit in upper_literals(sql) {
+            if !known.contains(&lit) {
+                offenders.push(format!("{file}: '{lit}'"));
+            }
         }
     }
     assert!(
         offenders.is_empty(),
         "unknown status/type literals: {offenders:#?}"
+    );
+    // The Phase 2 wire values are known to the enum now (0002 adds no literal
+    // of its own — its columns are plain types — but the enum side must exist).
+    for mode in ["INCREMENTAL", "PATH_TRIGGER"] {
+        assert!(
+            SyncRunMode::from_str(mode).is_ok(),
+            "{mode} must be a SyncRunMode"
+        );
+        assert!(known.contains(mode));
+    }
+    assert!(
+        upper_literals(PHASE2).is_empty(),
+        "0002 carries no status literals"
     );
 }
 
@@ -158,6 +179,52 @@ fn phase_2_columns_are_absent_from_the_initial_migration() {
     }
     for mode in ["INCREMENTAL", "PATH_TRIGGER"] {
         assert!(!MIGRATION.contains(mode));
+    }
+}
+
+#[test]
+fn phase2_migration_is_purely_additive_with_the_documented_columns() {
+    // Exactly four columns, each nullable or defaulted, so Phase 1 rows are
+    // rewritten in place (database.md §2.2, §2.4).
+    for stmt in [
+        "ALTER TABLE account_quota_states\n    ADD COLUMN playback_cooldown_until TIMESTAMPTZ,\n    ADD COLUMN window_snapshot         JSONB NOT NULL DEFAULT '{}'::jsonb;",
+        "ALTER TABLE sync_tasks\n    ADD COLUMN incremental_watermark  TIMESTAMPTZ,\n    ADD COLUMN incremental_cron_expr  VARCHAR(64);",
+    ] {
+        assert!(PHASE2.contains(stmt), "missing statement:\n{stmt}");
+    }
+    // Nothing destructive: judge the statements, not the comments.
+    let statements: String = PHASE2
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("--"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_ascii_uppercase();
+    for forbidden in [
+        "DROP ",
+        "RENAME",
+        "ALTER COLUMN",
+        "CREATE TABLE",
+        "DELETE FROM",
+        "UPDATE ",
+        "TRUNCATE",
+    ] {
+        assert!(
+            !statements.contains(forbidden),
+            "0002 must not contain {forbidden:?}"
+        );
+    }
+    // The only `NOT NULL` is the defaulted `window_snapshot` (a bare NOT NULL
+    // would force a table rewrite of existing rows).
+    assert_eq!(statements.matches("NOT NULL").count(), 1);
+    assert!(statements.contains("NOT NULL DEFAULT '{}'::JSONB"));
+    // `ADD COLUMN` is the only shape used, four times, on exactly two tables.
+    assert_eq!(statements.matches("ADD COLUMN").count(), 4);
+    assert_eq!(statements.matches("ALTER TABLE").count(), 2);
+    for untouched in ["MEDIA_FILES", "SYNC_RUNS", "ACCOUNTS ", "MEDIA_SERVERS"] {
+        assert!(
+            !statements.contains(untouched),
+            "{untouched} is not altered in 0002"
+        );
     }
 }
 

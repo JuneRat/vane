@@ -1,6 +1,7 @@
 //! `sync_tasks` repository.
 
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use vane_core::{
     entity::SyncTask,
     ids::{AccountId, TaskId},
@@ -12,16 +13,18 @@ use crate::{
     rows::SyncTaskRow,
 };
 
-const COLUMNS: &str = "id, name, account_id, remote_root_id, remote_root_path, local_root, last_run_seq, delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files, cron_expr, enabled";
+const COLUMNS: &str = "id, name, account_id, remote_root_id, remote_root_path, local_root, last_run_seq, delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files, cron_expr, enabled, incremental_watermark, incremental_cron_expr";
 
 /// Insert a task. The caller must already hold the account's task-level lock if
 /// it is mutating an existing task; for inserts the unique indexes are the guard.
+/// `incremental_watermark` starts `NULL` and is advanced only by
+/// [`update_incremental_watermark`].
 pub async fn insert(pool: &PgPool, task: &SyncTask) -> Result<SyncTaskRow> {
     sqlx::query_as::<_, SyncTaskRow>(&format!(
         "INSERT INTO sync_tasks (id, name, account_id, remote_root_id, remote_root_path, local_root,
                                  delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files,
-                                 cron_expr, enabled)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                                 cron_expr, enabled, incremental_cron_expr)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          RETURNING {COLUMNS}"
     ))
     .bind(task.id().as_uuid())
@@ -36,6 +39,7 @@ pub async fn insert(pool: &PgPool, task: &SyncTask) -> Result<SyncTaskRow> {
     .bind(task.fsync_files())
     .bind(task.cron_expr())
     .bind(task.enabled())
+    .bind(task.incremental_cron_expr())
     .fetch_one(pool)
     .await
     .map_err(Into::into)
@@ -44,11 +48,12 @@ pub async fn insert(pool: &PgPool, task: &SyncTask) -> Result<SyncTaskRow> {
 /// Persist every mutable column except the Phase 1 immutable ownership fields
 /// (`account_id`, `remote_root_id`, `local_root`, `remote_root_path`), which the
 /// Admin API refuses to change once the task has records (database.md §2.4).
+/// Runtime counters (`last_run_seq`, `incremental_watermark`) are never written.
 pub async fn update(pool: &PgPool, task: &SyncTask) -> Result<bool> {
     let n = sqlx::query(
         "UPDATE sync_tasks SET name = $2, delete_budget_config = $3, soft_delete_scans = $4,
                                max_component_bytes = $5, fsync_files = $6, cron_expr = $7, enabled = $8,
-                               updated_at = NOW()
+                               incremental_cron_expr = $9, updated_at = NOW()
          WHERE id = $1",
     )
     .bind(task.id().as_uuid())
@@ -59,6 +64,7 @@ pub async fn update(pool: &PgPool, task: &SyncTask) -> Result<bool> {
     .bind(task.fsync_files())
     .bind(task.cron_expr())
     .bind(task.enabled())
+    .bind(task.incremental_cron_expr())
     .execute(pool)
     .await?
     .rows_affected();
@@ -68,13 +74,13 @@ pub async fn update(pool: &PgPool, task: &SyncTask) -> Result<bool> {
 /// Persist **every** mutable column including the ownership fields
 /// (`account_id`, `remote_root_id`, `remote_root_path`, `local_root`). Only
 /// legitimate while the task has no records (Admin API enforces `has_records`
-/// → 409); `last_run_seq` is never written here.
+/// → 409); `last_run_seq` and `incremental_watermark` are never written here.
 pub async fn update_all(pool: &PgPool, task: &SyncTask) -> Result<bool> {
     let n = sqlx::query(
         "UPDATE sync_tasks SET name = $2, account_id = $3, remote_root_id = $4, remote_root_path = $5,
                                 local_root = $6, delete_budget_config = $7, soft_delete_scans = $8,
                                 max_component_bytes = $9, fsync_files = $10, cron_expr = $11, enabled = $12,
-                                updated_at = NOW()
+                                incremental_cron_expr = $13, updated_at = NOW()
          WHERE id = $1",
     )
     .bind(task.id().as_uuid())
@@ -89,6 +95,33 @@ pub async fn update_all(pool: &PgPool, task: &SyncTask) -> Result<bool> {
     .bind(task.fsync_files())
     .bind(task.cron_expr())
     .bind(task.enabled())
+    .bind(task.incremental_cron_expr())
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(n > 0)
+}
+
+/// Advance the incremental-sync watermark to `until`, **never backwards**:
+/// the row is touched only when `until` is strictly newer than the stored
+/// value (or nothing is stored yet). Returns whether the watermark moved —
+/// `false` means an equal or newer watermark was already persisted (a
+/// concurrent or later run won), which is a no-op, not an error. The
+/// `user_utime` clock is the netdisk's and only ever moves forward; a stale
+/// candidate must not drag the cursor back and re-list already-ingested
+/// uploads (database.md §2.4).
+pub async fn update_incremental_watermark(
+    pool: &PgPool,
+    id: TaskId,
+    until: OffsetDateTime,
+) -> Result<bool> {
+    let n = sqlx::query(
+        "UPDATE sync_tasks SET incremental_watermark = $2, updated_at = NOW()
+         WHERE id = $1
+           AND (incremental_watermark IS NULL OR incremental_watermark < $2)",
+    )
+    .bind(id.as_uuid())
+    .bind(until)
     .execute(pool)
     .await?
     .rows_affected();

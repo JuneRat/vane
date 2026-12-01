@@ -91,6 +91,7 @@ OPTIONS (override VANE_* env > TOML > defaults; see docs/architecture.md §7.1):
     --data-dir <DIR>                data directory (master key lives here)
     --database-url <URL>            PostgreSQL 18 connection string
     --admin-token <TOKEN>           :19799 bearer token
+    --webhook-secret <SECRET>       shared secret for the sync trigger webhook
     --master-key <SPEC>             hex:/base64: key or passphrase
     --open115-app-id <ID>           115 Open Platform App ID
     --internal-base <URL>           canonical base written into every .strm
@@ -144,6 +145,9 @@ impl Cli {
                 }
                 "--admin-token" => {
                     cli.layer.admin_token = Some(vane_core::secret::SecretString::new(&value()?))
+                }
+                "--webhook-secret" => {
+                    cli.layer.webhook_secret = Some(vane_core::secret::SecretString::new(&value()?))
                 }
                 "--master-key" => {
                     cli.layer.master_key = Some(vane_core::secret::SecretString::new(&value()?))
