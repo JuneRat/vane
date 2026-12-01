@@ -187,21 +187,45 @@ fn percent_encode_path(s: &str) -> String {
     out
 }
 
-/// Parse the oracle response into an [`ItemLookup`]. Two shapes are accepted:
-/// Emby's `{TotalRecordCount, Items:[…]}` (visible iff the count is exactly 1)
-/// and Jellyfin's bare item object (`{Id, Path, MediaSources}` — always
-/// visible, the server already refused invisible items with 404).
-pub fn parse_lookup(body: &[u8]) -> Result<ItemLookup, LookupUnavailable> {
+/// Parse the oracle response into an [`ItemLookup`], strictly by dialect.
+///
+/// The shape is *not* guessed from the body: a Jellyfin 10.10 half-error body
+/// such as `{"Id": null}` or `{"Id": ""}` must never be mistaken for a
+/// visible item, and an Emby collection must never be read as a bare item.
+/// - **Emby** (`/emby/Items?Ids=`): visible iff `TotalRecordCount == 1` *and*
+///   `Items[0]` exists; `0` (or anything else) means forbidden.
+/// - **Jellyfin** (`/Items/{id}`): the bare item object is visible iff `Id` is
+///   a non-empty string (the server already refused invisible items with 404).
+///
+/// Every refusal yields the default (not visible, no paths) lookup.
+pub fn parse_lookup(
+    kind: vane_core::enums::ServerKind,
+    body: &[u8],
+) -> Result<ItemLookup, LookupUnavailable> {
     let v: serde_json::Value = serde_json::from_slice(body)
         .map_err(|e| LookupUnavailable(format!("non-JSON body: {e}")))?;
-    let (visible, item): (bool, Option<&serde_json::Value>) = if let Some(items) = v.get("Items") {
-        let count = v
-            .get("TotalRecordCount")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0);
-        (count == 1, items.get(0))
-    } else {
-        (v.get("Id").is_some(), Some(&v))
+    let item: Option<&serde_json::Value> = match kind {
+        vane_core::enums::ServerKind::Emby => {
+            let count = v
+                .get("TotalRecordCount")
+                .and_then(serde_json::Value::as_u64);
+            if count != Some(1) {
+                return Ok(ItemLookup::default());
+            }
+            v.get("Items")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|items| items.first())
+        }
+        vane_core::enums::ServerKind::Jellyfin => {
+            let id = v
+                .get("Id")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|s| !s.is_empty());
+            if !id {
+                return Ok(ItemLookup::default());
+            }
+            Some(&v)
+        }
     };
     let Some(item) = item else {
         return Ok(ItemLookup::default());
@@ -228,8 +252,10 @@ pub fn parse_lookup(body: &[u8]) -> Result<ItemLookup, LookupUnavailable> {
                 .collect()
         })
         .unwrap_or_default();
+    // Only a dialect-validated item reaches this point: it is visible by
+    // construction (every refusal returned the default above).
     Ok(ItemLookup {
-        visible,
+        visible: true,
         path,
         sources,
     })
@@ -320,17 +346,48 @@ mod tests {
     }
 
     #[test]
-    fn oracle_response_parsing() {
-        let ok = parse_lookup(r#"{"TotalRecordCount":1,"Items":[{"Id":"3279","Path":"/media/strm/影视/电影/VaneSpike (2026)/VaneSpike.strm","MediaSources":[{"Id":"mediasource_3277","Path":"http://vane.lan:19798/p/115/dtctprlmfkl4exiok.mkv"}]}]}"#.as_bytes()).unwrap();
+    fn oracle_response_parsing_is_strict_per_dialect() {
+        use vane_core::enums::ServerKind::{Emby, Jellyfin};
+        let ok = parse_lookup(Emby, r#"{"TotalRecordCount":1,"Items":[{"Id":"3279","Path":"/media/strm/影视/电影/VaneSpike (2026)/VaneSpike.strm","MediaSources":[{"Id":"mediasource_3277","Path":"http://vane.lan:19798/p/115/dtctprlmfkl4exiok.mkv"}]}]}"#.as_bytes()).unwrap();
         assert!(ok.visible);
         assert_eq!(ok.sources.len(), 1);
         assert_eq!(ok.sources[0].id.as_deref(), Some("mediasource_3277"));
-        let denied = parse_lookup(br#"{"TotalRecordCount":0,"Items":[]}"#).unwrap();
+        let denied = parse_lookup(Emby, br#"{"TotalRecordCount":0,"Items":[]}"#).unwrap();
         assert!(!denied.visible && denied.sources.is_empty());
-        assert!(parse_lookup(b"<html>").is_err());
+        assert!(parse_lookup(Emby, b"<html>").is_err());
+        // Emby is strict about the count: a body without `TotalRecordCount`
+        // (even with Items), a count of 2, or a non-numeric count is not a
+        // visibility proof, nor is a count of 1 without an item to back it.
+        for body in [
+            r#"{"Items":[{"Id":"3279"}]}"#,
+            r#"{"TotalRecordCount":2,"Items":[{"Id":"1"},{"Id":"2"}]}"#,
+            r#"{"TotalRecordCount":"1","Items":[{"Id":"3279"}]}"#,
+            r#"{"TotalRecordCount":1,"Items":[]}"#,
+            r#"{"TotalRecordCount":1}"#,
+        ] {
+            let lookup = parse_lookup(Emby, body.as_bytes()).unwrap();
+            assert!(!lookup.visible, "Emby must refuse {body}");
+            assert!(lookup.path.is_none() && lookup.sources.is_empty());
+        }
+        // An Emby collection is never read as a bare Jellyfin item and vice
+        // versa: the dialect decides the shape, not the body.
+        assert!(
+            !parse_lookup(
+                Jellyfin,
+                br#"{"TotalRecordCount":1,"Items":[{"Id":"3279","Path":"/x.strm"}]}"#
+            )
+            .unwrap()
+            .visible
+        );
+        assert!(
+            !parse_lookup(Emby, br#"{"Id":"3279","Path":"/x.strm"}"#)
+                .unwrap()
+                .visible
+        );
         // Jellyfin's single-item oracle: the bare object is the visible answer,
-        // and anything without an Id (an error body that still parses) is not.
-        let jf = parse_lookup(br#"{"Id":"73b0af66","Path":"/media/strm/vane-e2e/Movie (2024).strm","MediaSources":[{"Id":"73b0af66","Path":"http://vane.lan:19798/p/115/evl9ry.mkv"}]}"#).unwrap();
+        // and only a non-empty string `Id` counts — `{"Id": null}` / `{"Id": ""}`
+        // (a half-error body that still parses) and error bodies are not.
+        let jf = parse_lookup(Jellyfin, br#"{"Id":"73b0af66","Path":"/media/strm/vane-e2e/Movie (2024).strm","MediaSources":[{"Id":"73b0af66","Path":"http://vane.lan:19798/p/115/evl9ry.mkv"}]}"#).unwrap();
         assert!(
             jf.visible
                 && jf.sources.len() == 1
@@ -339,7 +396,18 @@ mod tests {
                     .as_deref()
                     .is_some_and(|p| p.ends_with("/p/115/evl9ry.mkv"))
         );
-        assert!(!parse_lookup(br#"{"error":"not found"}"#).unwrap().visible);
+        for body in [
+            r#"{"Id":null,"Path":"/x.strm"}"#,
+            r#"{"Id":"","Path":"/x.strm"}"#,
+            r#"{"Id":42,"Path":"/x.strm"}"#,
+            r#"{"Path":"/x.strm","MediaSources":[{"Id":"ms1","Path":"/p/115/x.mkv"}]}"#,
+            r#"{"error":"not found"}"#,
+        ] {
+            let lookup = parse_lookup(Jellyfin, body.as_bytes()).unwrap();
+            assert!(!lookup.visible, "Jellyfin must refuse {body}");
+            assert!(lookup.path.is_none() && lookup.sources.is_empty());
+        }
+        assert!(parse_lookup(Jellyfin, b"<html>").is_err());
         let up = vane_core::entity::UpstreamUrl::new("http://emby:8096").unwrap();
         assert_eq!(
             lookup_url(&up, vane_core::enums::ServerKind::Emby, "42"),

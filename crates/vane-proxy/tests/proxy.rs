@@ -186,6 +186,71 @@ async fn no_token_is_refused_without_touching_upstream() {
 }
 
 #[tokio::test]
+async fn anonymous_requests_never_reach_upstream_via_transcode_knobs_or_head_passthrough() {
+    let up = MockServer::start().await;
+    mount_common(&up).await;
+    // An authenticated HEAD probe is relayed as HEAD when `head_passthrough`
+    // is on; the common fixture only covers GET.
+    Mock::given(method("HEAD"))
+        .and(path("/emby/Videos/42/stream"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&up)
+        .await;
+    let resolver = Arc::new(RecordingResolver::new());
+    let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+    // `head_passthrough` may only widen what an *authenticated* HEAD does.
+    let cfg = vane_proxy::ProxyConfig {
+        head_passthrough: true,
+        ..config()
+    };
+    let app = state(cfg, servers, resolver.clone()).proxy_router(8097);
+
+    // The token check used to sit behind the transcode short-circuit: a bare
+    // `Static=false` (or any transcode knob) let an anonymous request through
+    // to upstream, where Jellyfin 10.10.7 relays — or even transcodes — for it.
+    for uri in [
+        "/emby/Videos/42/stream?Static=false",
+        "/emby/Videos/42/stream?VideoCodec=h264&AudioCodec=aac",
+    ] {
+        let res = app.clone().oneshot(stream(uri, None, "UA")).await.unwrap();
+        assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{uri}");
+    }
+    // Same for a HEAD probe while `head_passthrough` is enabled.
+    let mut head = stream("/emby/Videos/42/stream?Static=true", None, "UA");
+    *head.method_mut() = Method::HEAD;
+    let res = app.clone().oneshot(head).await.unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::UNAUTHORIZED,
+        "head_passthrough never applies to an anonymous probe"
+    );
+    assert!(
+        up.received_requests().await.unwrap().is_empty(),
+        "nothing was relayed upstream"
+    );
+    assert!(resolver.calls().await.is_empty());
+
+    // With a token the same HEAD is relayed unchanged, as configured.
+    let mut head = stream("/emby/Videos/42/stream?Static=true", Some(GOOD), "UA");
+    *head.method_mut() = Method::HEAD;
+    let res = app.oneshot(head).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let relayed = up
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.url.path() == "/emby/Videos/42/stream")
+        .unwrap();
+    assert_eq!(relayed.method.as_str(), "HEAD");
+    assert_eq!(
+        hits(&up, "/emby/Items").await,
+        0,
+        "a pass-through never consults the oracle"
+    );
+}
+
+#[tokio::test]
 async fn invalid_or_forbidden_tokens_never_get_a_redirect() {
     let up = MockServer::start().await;
     mount_common(&up).await;
@@ -1056,7 +1121,7 @@ async fn passthrough_keeps_content_length_and_multi_valued_headers() {
     let (_, _, servers) = two_servers(&up.uri(), &up.uri());
     let app = state(config(), servers, resolver).proxy_router(8097);
 
-    let mut req = stream("/emby/Videos/42/stream?Static=false", None, "UA");
+    let mut req = stream("/emby/Videos/42/stream?Static=false", Some(GOOD), "UA");
     req.headers_mut()
         .append(header::COOKIE, "a=1".parse().unwrap());
     req.headers_mut()

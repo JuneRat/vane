@@ -378,16 +378,13 @@ async fn intercept(
     source_id: Option<String>,
     is_download: bool,
 ) -> Response {
-    // Transcoded streams and (optionally) HEAD probes pass through untouched.
-    if (!is_download && !is_direct_play(parts.uri.query().unwrap_or("")))
-        || (parts.method == Method::HEAD && state.cfg().head_passthrough)
-    {
-        return passthrough(&state, server, parts, body).await;
-    }
-    // No client token: refuse here instead of relaying. Emby would answer
-    // 401 itself, but Jellyfin 10.10 serves `/Videos/{id}/stream` to
-    // anonymous callers (P2-0.2, relaying the media), so a passthrough would
-    // both bypass authorization and route video bytes through the NAS.
+    // No client token: refuse here instead of relaying — and do so *before*
+    // any pass-through decision. Emby would answer 401 itself, but Jellyfin
+    // 10.10 serves `/Videos/{id}/stream` to anonymous callers (P2-0.2,
+    // relaying the media, and even starting a transcode when asked), so an
+    // anonymous request must never reach upstream — not through a bare
+    // `Static=false` or any other transcode knob, and not as a HEAD probe
+    // under `head_passthrough` either.
     let Some(token) = extract_client_token(&parts) else {
         return plain(StatusCode::UNAUTHORIZED, "missing client token");
     };
@@ -396,6 +393,12 @@ async fn intercept(
     let Ok(token_header) = HeaderValue::from_str(token.expose()) else {
         return plain(StatusCode::UNAUTHORIZED, "invalid token");
     };
+    // Transcoded streams and (optionally) HEAD probes pass through untouched.
+    if (!is_download && !is_direct_play(parts.uri.query().unwrap_or("")))
+        || (parts.method == Method::HEAD && state.cfg().head_passthrough)
+    {
+        return passthrough(&state, server, parts, body).await;
+    }
     let client_ip = parts.extensions.get::<ClientIp>().map(|c| c.0);
     let auth_key = AuthKey::new(server.id, &token, &item);
     let mut inferred_task: Option<Option<TaskId>> = state.auth_cache().get(&auth_key).await;
@@ -491,17 +494,19 @@ async fn oracle_lookup(
         .get(&lookup_url(&server.upstream, server.kind, item), headers)
         .await
     {
-        Ok((status, _, resp_body)) if status.is_success() => match parse_lookup(&resp_body) {
-            Ok(lookup) => {
-                if !lookup.visible {
-                    return Err(Box::new(plain(StatusCode::NOT_FOUND, "forbidden")));
+        Ok((status, _, resp_body)) if status.is_success() => {
+            match parse_lookup(server.kind, &resp_body) {
+                Ok(lookup) => {
+                    if !lookup.visible {
+                        return Err(Box::new(plain(StatusCode::NOT_FOUND, "forbidden")));
+                    }
+                    let task = remember_lookup(state, server, item, &lookup).await;
+                    state.auth_cache().insert(auth_key.clone(), task).await;
+                    Ok(task)
                 }
-                let task = remember_lookup(state, server, item, &lookup).await;
-                state.auth_cache().insert(auth_key.clone(), task).await;
-                Ok(task)
+                Err(LookupUnavailable(e)) => Err(lookup_failed(e)),
             }
-            Err(LookupUnavailable(e)) => Err(lookup_failed(e)),
-        },
+        }
         Ok((status, _, _)) => {
             let status = match status.as_u16() {
                 401 => StatusCode::UNAUTHORIZED,
