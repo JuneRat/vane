@@ -27,7 +27,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use vane_core::{
     credentials::Credentials,
     entity::{RateLimits, SyncTask},
-    enums::{DriverKind, FileCategory, SyncRunMode, SyncRunStatus},
+    enums::{DriverKind, FileCategory, QuotaClass, SyncRunMode, SyncRunStatus},
     ids::{AccountId, SyncRunId, TaskId},
 };
 use vane_db::{
@@ -39,7 +39,7 @@ use vane_db::{
 use vane_drivers::{DriverError, ErrorKind, ListPage, StorageDriver};
 
 use crate::{
-    Channel, RootDir, SyncEngine, SyncError,
+    AcquireError, Channel, Domain, RootDir, SyncEngine, SyncError,
     bfs::{BfsState, QueueEntry},
     error::Result,
     names,
@@ -200,7 +200,9 @@ pub(crate) struct RunCtx<'a> {
     pub account_id: AccountId,
     pub driver_kind: DriverKind,
     pub driver: Arc<dyn StorageDriver>,
-    pub limits: RateLimits,
+    /// Quota class of this run's listings: full scans are P2, incremental
+    /// and path-triggered runs are P1.
+    pub class: QuotaClass,
     pub run_id: SyncRunId,
     pub run_seq: u64,
     pub resumed: bool,
@@ -276,27 +278,50 @@ impl RunCtx<'_> {
         self.downloads_halted.store(true, Ordering::SeqCst);
     }
 
-    /// Wait for a `list_qps` token.
-    pub(crate) async fn wait_list(&self) {
+    /// Acquire a listing slot through the governor (P2 for a full scan, P1
+    /// for an incremental run). P2 waits while P0 is active; an open
+    /// `SyncBreaker` fails fast so the run pauses instead of hammering.
+    pub(crate) async fn acquire_list(&self) -> std::result::Result<(), AcquireError> {
         self.engine
-            .limiter
-            .wait(self.account_id, Channel::List, self.limits.list_qps())
-            .await;
+            .governor
+            .acquire(self.account_id, Channel::List, self.class)
+            .await
     }
 
-    /// Wait for a `downurl_qps` token (download links).
-    pub(crate) async fn wait_downurl(&self) {
+    /// Acquire a download-link slot for a metadata fetch (P1).
+    pub(crate) async fn acquire_downurl(&self) -> std::result::Result<(), AcquireError> {
         self.engine
-            .limiter
-            .wait(self.account_id, Channel::Downurl, self.limits.downurl_qps())
-            .await;
+            .governor
+            .acquire(self.account_id, Channel::Downurl, QuotaClass::Incremental)
+            .await
     }
 
-    /// Write the account cooldown (`429`).
+    /// A listing or metadata link succeeded: feed the `SyncBreaker`'s
+    /// half-open probe and AIMD recovery.
+    pub(crate) fn sync_succeeded(&self) {
+        self.engine
+            .governor
+            .on_success(self.account_id, Domain::Sync);
+    }
+
+    /// A sync-channel `429`: open the `SyncBreaker` for the account's
+    /// `sync_cooldown_secs` (playback is untouched — §5.3 isolation) and
+    /// persist the same deadline as `sync_cooldown_until` so the scheduler
+    /// holds off for exactly as long as the breaker does.
     pub(crate) async fn cool_down(&self) {
-        let until = OffsetDateTime::now_utc()
-            + time::Duration::try_from(self.policy.config.cooldown)
-                .unwrap_or(time::Duration::seconds(1800));
+        self.engine
+            .governor
+            .on_rate_limited(self.account_id, Domain::Sync);
+        let cooldown = self
+            .engine
+            .governor
+            .retry_after(self.account_id, Domain::Sync)
+            .and_then(|d| time::Duration::try_from(d).ok())
+            .unwrap_or_else(|| {
+                time::Duration::try_from(self.policy.config.cooldown)
+                    .unwrap_or(time::Duration::seconds(1800))
+            });
+        let until = OffsetDateTime::now_utc() + cooldown;
         if let Err(e) = accounts::set_sync_cooldown(&self.pool, self.account_id, Some(until)).await
         {
             tracing::error!(error = %e, "writing sync cooldown failed");
@@ -310,7 +335,11 @@ impl RunCtx<'_> {
         let mut attempt: u32 = 0;
         let mut refreshed = false;
         loop {
-            self.wait_list().await;
+            if self.acquire_list().await.is_err() {
+                // SyncBreaker open: pause with the checkpoint intact; the
+                // scheduler resumes once the cooldown has passed.
+                return PageResult::Paused;
+            }
             let creds = self.creds();
             let page = tokio::time::timeout(
                 cfg.page_timeout,
@@ -318,7 +347,10 @@ impl RunCtx<'_> {
             )
             .await;
             let err = match page {
-                Ok(Ok(page)) => return PageResult::Page(page),
+                Ok(Ok(page)) => {
+                    self.sync_succeeded();
+                    return PageResult::Page(page);
+                }
                 Ok(Err(e)) => e,
                 Err(_) => DriverError::Transport("page timeout".into()),
             };
@@ -699,6 +731,19 @@ impl SyncEngine {
             serde_json::from_value::<QuotaConfigJson>(account.quota_config.clone())
                 .map_err(|e| SyncError::Inconsistent(format!("accounts.quota_config: {e}")))?
                 .to_limits()?;
+        let account_id = task.account_id();
+        self.governor.configure(account_id, limits);
+        // The persisted cooldown columns are authoritative for the breakers
+        // (restart, another process, or an administrator clearing one); the
+        // last snapshot brings back the AIMD rates.
+        if let Some(q) = accounts::quota_state(&self.pool, account_id).await? {
+            self.governor.align_cooldowns(
+                account_id,
+                q.sync_cooldown_until,
+                q.playback_cooldown_until,
+            );
+            self.governor.restore(account_id, &q.window_snapshot);
+        }
         let creds = self.creds.load(task.account_id()).await?;
         let root = RootDir::open(task.local_root().as_str()).map_err(|e| {
             SyncError::LocalRootUnavailable(task.local_root().as_str().to_owned(), e)
@@ -707,14 +752,18 @@ impl SyncEngine {
         // One resumable run per task, then resume it instead of starting another.
         sync_runs::supersede_extra_paused(&self.pool, task_id).await?;
         let paused = sync_runs::paused_run(&self.pool, task_id).await?;
-        let (run_id, run_seq, checkpoint, resumed) = match paused {
+        let (run_id, run_seq, checkpoint, resumed, run_mode) = match paused {
             Some(r) => {
                 let vane_db::rows::SyncRunRow {
                     id: run_uuid,
                     run_seq: seq,
                     bfs_checkpoint,
+                    mode,
                     ..
                 } = r;
+                let run_mode = mode
+                    .parse()
+                    .map_err(|e| SyncError::Inconsistent(format!("sync_runs.mode: {e}")))?;
                 sync_runs::set_status(
                     &self.pool,
                     SyncRunId::from_uuid(run_uuid),
@@ -737,6 +786,7 @@ impl SyncEngine {
                     u64::try_from(seq).unwrap_or(0),
                     checkpoint,
                     true,
+                    run_mode,
                 )
             }
             None => {
@@ -749,10 +799,9 @@ impl SyncEngine {
                     u32::try_from(n_meta).unwrap_or(u32::MAX),
                 )
                 .await?;
-                (nr.id, nr.run_seq, None, false)
+                (nr.id, nr.run_seq, None, false, SyncRunMode::Full)
             }
         };
-        let account_id = task.account_id();
         let ctx = RunCtx {
             engine: self,
             policy: self.policy(),
@@ -761,7 +810,7 @@ impl SyncEngine {
             account_id,
             driver_kind,
             driver,
-            limits,
+            class: run_class(run_mode),
             run_id,
             run_seq,
             resumed,
@@ -851,5 +900,13 @@ impl RunCtx<'_> {
         } else {
             RunOutcome::Completed(self.report(status, None).await)
         })
+    }
+}
+
+/// Quota class of a run's listings by its mode (architecture.md §5.3).
+fn run_class(mode: SyncRunMode) -> QuotaClass {
+    match mode {
+        SyncRunMode::Full => QuotaClass::Background,
+        SyncRunMode::Incremental | SyncRunMode::PathTrigger => QuotaClass::Incremental,
     }
 }

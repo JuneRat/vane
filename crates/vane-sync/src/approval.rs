@@ -36,7 +36,7 @@ use vane_db::{
 use vane_drivers::{DriverError, ErrorKind, StorageDriver};
 
 use crate::{
-    Channel, RateLimiters, RootDir, SyncEngine, SyncError, error::Result, fsops,
+    Channel, QuotaGovernor, RootDir, SyncEngine, SyncError, error::Result, fsops,
     materialize::prune_empty_dirs, names,
 };
 
@@ -104,10 +104,28 @@ enum Remote {
 struct RecheckCtx {
     driver: Arc<dyn StorageDriver>,
     creds: Credentials,
-    limiter: Arc<RateLimiters>,
-    limits: vane_core::entity::RateLimits,
+    governor: Arc<QuotaGovernor>,
     account_id: vane_core::ids::AccountId,
     page_size: u64,
+}
+
+impl RecheckCtx {
+    /// One listing slot for a remote recheck — a background probe, P2. An
+    /// open SyncBreaker aborts the whole recheck round (entries stay pending)
+    /// instead of hammering a throttled account.
+    async fn acquire(&self) -> Result<()> {
+        self.governor
+            .acquire(
+                self.account_id,
+                Channel::List,
+                vane_core::enums::QuotaClass::Background,
+            )
+            .await
+            .map_err(|e| SyncError::RecheckAborted(format!("quota: {e}")))?;
+        self.governor
+            .on_success(self.account_id, crate::Domain::Sync);
+        Ok(())
+    }
 }
 
 impl SyncEngine {
@@ -199,11 +217,11 @@ impl SyncEngine {
                 serde_json::from_value::<QuotaConfigJson>(account.quota_config.clone())
                     .map_err(|e| SyncError::Inconsistent(format!("accounts.quota_config: {e}")))?
                     .to_limits()?;
+            self.governor.configure(task.account_id(), limits);
             let mut recheck = RecheckCtx {
                 driver,
                 creds: self.creds.load(task.account_id()).await?,
-                limiter: Arc::clone(&self.limiter),
-                limits,
+                governor: Arc::clone(&self.governor),
                 account_id: task.account_id(),
                 page_size: self.policy().config.page_size,
             };
@@ -484,9 +502,7 @@ async fn recheck_once(
 ) -> Result<Remote> {
     match file.sha1() {
         Some(sha1) => {
-            ctx.limiter
-                .wait(ctx.account_id, Channel::List, ctx.limits.list_qps())
-                .await;
+            ctx.acquire().await?;
             let hits = ctx
                 .driver
                 .search_by_sha1(creds, sha1, task.remote_root_id(), 1000)
@@ -507,9 +523,7 @@ async fn recheck_once(
             };
             let mut offset = 0u64;
             loop {
-                ctx.limiter
-                    .wait(ctx.account_id, Channel::List, ctx.limits.list_qps())
-                    .await;
+                ctx.acquire().await?;
                 let page = ctx
                     .driver
                     .list_dir(

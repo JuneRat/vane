@@ -492,6 +492,9 @@ async fn account_patch(
     }
     if let Some(l) = limits {
         accounts::set_limits(&state.app.pool, account_id, l).await?;
+        // Live for the next admission — runs in flight and playback alike
+        // (QPS buckets are rebuilt on a QPS change; windows and breakers stay).
+        state.app.governor.configure(account_id, l);
     }
     let row = accounts::get(&state.app.pool, account_id)
         .await?

@@ -36,8 +36,8 @@ use vane_db::{
 use vane_drivers::{DriverError, DriverRegistry, Open115Driver};
 use vane_proxy::{MediaServerRoute, ProxyConfig, ProxyState, ServerTable};
 use vane_sync::{
-    CredentialSource, Debouncer, HttpFetcher, HttpLibraryNotifier, RateLimiters, SyncEngine,
-    SyncError, SyncPolicy,
+    CredentialSource, Debouncer, HttpFetcher, HttpLibraryNotifier, QuotaGovernor, SyncEngine,
+    SyncError, SyncPolicy, SystemClock,
 };
 
 use vane_db::PgCredentialStore;
@@ -137,8 +137,18 @@ pub struct App {
     pub open115: Arc<Open115Driver>,
     /// Drivers by kind.
     pub drivers: DriverRegistry,
-    /// Shared GCRA buckets.
-    pub limiter: Arc<RateLimiters>,
+    /// Three-channel quota governor + dual-domain breakers, shared by the
+    /// sync engine and the link resolver (§5.3). Admin API quota changes go
+    /// straight in; snapshots flush to `account_quota_states` every few
+    /// seconds and on state changes.
+    pub governor: Arc<QuotaGovernor>,
+    /// Stop signal + handle of the snapshot flush loop.
+    quota_flush: Mutex<
+        Option<(
+            tokio::sync::watch::Sender<bool>,
+            tokio::task::JoinHandle<()>,
+        )>,
+    >,
     /// Sync engine.
     pub engine: Arc<SyncEngine>,
     /// Link resolver.
@@ -247,7 +257,7 @@ impl App {
         for d in storage_overrides {
             drivers.register(d);
         }
-        let limiter = Arc::new(RateLimiters::new());
+        let governor = Arc::new(QuotaGovernor::new(SystemClock::shared()));
         let key = Arc::new(key_material.key);
 
         let notifier = Debouncer::new(
@@ -265,7 +275,7 @@ impl App {
         let engine = Arc::new(SyncEngine {
             creds: orchestrator.clone() as Arc<dyn CredentialSource>,
             fetcher: Arc::new(HttpFetcher::new(Duration::from_secs(60))?),
-            limiter: Arc::clone(&limiter),
+            governor: Arc::clone(&governor),
             policy: ArcSwap::from_pointee(sync_policy(&cfg)),
             notifier: Some(Arc::clone(&notifier)),
             pool: pool.clone(),
@@ -276,7 +286,7 @@ impl App {
             Arc::new(PgAccountDirectory::new(pool.clone())),
             orchestrator,
             drivers.clone(),
-            Arc::clone(&limiter),
+            Arc::clone(&governor),
             ResolverConfig::default(),
         )?);
         let proxy = Arc::new(ProxyState::new(
@@ -292,7 +302,8 @@ impl App {
             key_source: key_material.source,
             open115,
             drivers,
-            limiter,
+            governor,
+            quota_flush: Mutex::new(None),
             engine,
             resolver,
             proxy,
@@ -302,7 +313,41 @@ impl App {
             started_at: OffsetDateTime::now_utc(),
         });
         app.reload_servers().await?;
+        app.start_quota_flush(app.pool.clone());
         Ok(app)
+    }
+
+    /// Snapshot flush loop (§5.3 "异步周期/状态跳变落库"): every few seconds
+    /// the governor's dirty accounts are written to
+    /// `account_quota_states.window_snapshot` through `PgAccountDirectory` —
+    /// standalone statements, never inside a transaction that does network
+    /// I/O. Breaker transitions set the dirty flag, so a state change lands on
+    /// the next tick; the cooldown columns themselves are written eagerly by
+    /// whoever tripped the breaker.
+    fn start_quota_flush(&self, pool: sqlx::PgPool) {
+        let (stop, mut stopped) = tokio::sync::watch::channel(false);
+        let governor = Arc::clone(&self.governor);
+        let sink = PgAccountDirectory::new(pool);
+        let handle = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(2));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {
+                        let n = governor.flush(&sink).await;
+                        if n > 0 {
+                            tracing::debug!(accounts = n, "quota snapshots persisted");
+                        }
+                    }
+                    _ = stopped.changed() => break,
+                }
+            }
+            // Final pass so the last state is not lost on shutdown.
+            let _ = governor.flush(&sink).await;
+        });
+        if let Ok(mut slot) = self.quota_flush.lock() {
+            *slot = Some((stop, handle));
+        }
     }
 
     /// Current static configuration.
@@ -358,6 +403,10 @@ impl App {
     /// the session teardown), then close the pool.
     pub async fn shutdown(&self, grace: Duration) -> usize {
         self.notifier.shutdown();
+        if let Some((stop, handle)) = self.quota_flush.lock().ok().and_then(|mut s| s.take()) {
+            let _ = stop.send(true);
+            let _ = handle.await;
+        }
         let aborted = self.runs.drain(grace).await;
         if aborted > 0 {
             tracing::warn!(aborted, grace = ?grace, "aborted sync runs that exceeded the shutdown grace period");

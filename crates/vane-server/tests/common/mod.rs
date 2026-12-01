@@ -140,6 +140,7 @@ pub struct MockDirectory {
     pub accounts: Mutex<Vec<AccountInfo>>,
     pub refresh_cooldown: Mutex<Option<OffsetDateTime>>,
     pub sync_cooldown: Mutex<Option<OffsetDateTime>>,
+    pub playback_cooldown: Mutex<Option<OffsetDateTime>>,
     pub statuses: Mutex<Vec<AccountStatus>>,
 }
 
@@ -157,6 +158,8 @@ impl MockDirectory {
             status: AccountStatus::Active,
             limits: RateLimits::new(100.0, 100.0).unwrap(),
             ip_scope: IpScope::Global,
+            sync_cooldown_until: None,
+            playback_cooldown_until: None,
         }
     }
     pub fn status_recorded(&self, s: AccountStatus) -> bool {
@@ -201,6 +204,14 @@ impl AccountDirectory for MockDirectory {
     }
     async fn set_sync_cooldown(&self, _id: AccountId, until: Option<OffsetDateTime>) -> Result<()> {
         *self.sync_cooldown.lock().unwrap() = until;
+        Ok(())
+    }
+    async fn set_playback_cooldown(
+        &self,
+        _id: AccountId,
+        until: Option<OffsetDateTime>,
+    ) -> Result<()> {
+        *self.playback_cooldown.lock().unwrap() = until;
         Ok(())
     }
 }

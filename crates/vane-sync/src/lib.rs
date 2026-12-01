@@ -21,7 +21,7 @@ pub mod materialize;
 pub mod names;
 pub mod notify;
 pub mod pipeline;
-pub mod ratelimit;
+pub mod quota;
 
 use std::{sync::Arc, time::Duration};
 
@@ -42,7 +42,10 @@ pub use fsops::RootDir;
 pub use names::Classifier;
 pub use notify::{Debouncer, HttpLibraryNotifier, RefreshNotifier};
 pub use pipeline::{RunOptions, RunOutcome, RunReport, RunStats};
-pub use ratelimit::{Channel, RateLimiters};
+pub use quota::{
+    AcquireError, BreakerState, Channel, Clock, Domain, GovernorConfig, ManualClock, QuotaGovernor,
+    SnapshotSink, SystemClock, domain_of,
+};
 
 /// Tunables of the engine (architecture.md §6.1/§6.6 defaults).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,8 +252,9 @@ pub struct SyncEngine {
     pub drivers: DriverRegistry,
     /// Credential source (refresh orchestration lives behind it).
     pub creds: Arc<dyn CredentialSource>,
-    /// Per-account GCRA buckets.
-    pub limiter: Arc<RateLimiters>,
+    /// Three-channel quota governor and dual-domain breakers, shared with
+    /// the playback resolver (architecture.md §5.3).
+    pub governor: Arc<QuotaGovernor>,
     /// Metadata downloader.
     pub fetcher: Arc<dyn Fetcher>,
     /// Current policy snapshot.

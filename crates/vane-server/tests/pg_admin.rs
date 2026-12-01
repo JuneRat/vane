@@ -1513,6 +1513,19 @@ async fn incremental_cron_shares_the_cron_contract_and_watermark_is_read_only() 
         stored.quota_config["qpm"], 30,
         "unchanged by the refused shape"
     );
+    // The Admin PATCH is live in the governor for the very next admission —
+    // no restart, no SIGHUP (§5.3).
+    let live = app
+        .governor
+        .limits(account)
+        .expect("the PATCH configured the account");
+    assert_eq!((live.qpm(), live.p0_reserve_ratio()), (30, 0.5));
+    assert_eq!(
+        live.list_qps(),
+        1.0,
+        "untouched keys keep their stored value"
+    );
+    assert_eq!(live.downurl_qps(), 2.0);
 
     // Tidy up the incremental schedule we set for the watermark check (it is
     // not scheduler-visible yet, but leave the row as we found it).

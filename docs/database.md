@@ -60,10 +60,11 @@
 | `sync_cooldown_until` | `TIMESTAMPTZ` | 可空，同步通道冷却截止时间（Phase 1 起用） |
 | `refresh_cooldown_until` | `TIMESTAMPTZ` | 可空，`40140117` 刷新通道冷却截止时间（Phase 1 起用） |
 | `playback_cooldown_until` | `TIMESTAMPTZ` | `[0002 迁移新增]` 可空，`PlaybackBreaker` 冷却截止时间（`[Phase 2]` 由播放通道 `429` 写入） |
-| `window_snapshot` | `JSONB` | `[0002 迁移新增]` `NOT NULL DEFAULT '{}'::jsonb`，限流器持久化的 QPM/QPH 环形窗计数与日流量快照；形状由写入方（`[Phase 2]` 三通道限流器）拥有 |
+| `window_snapshot` | `JSONB` | `[0002 迁移新增]` `NOT NULL DEFAULT '{}'::jsonb`，三通道 governor 的状态快照（P2-1.2）：`{"version":1,"limits":{…quota_config…},"windows":{"minute":n,"hour":n},"last_p0_at_secs":f\|null,"breakers":{"sync":{…},"playback":{…}}}`，每个 breaker 为 `{state: closed\|open\|half_open, open_for_secs, factor, effective_factor, recovery_secs}`；由 `vane-server` 每 2 s 及状态跳变后经 `SnapshotSink` 整体替换写入，重启后仅 `factor` 被恢复——开/闭状态以两列冷却为准 |
 
 - 三列冷却时间**按通道独立写入**（`accounts::set_sync_cooldown` / `set_refresh_cooldown` / `set_playback_cooldown`，均为单列 UPSERT）：同步通道遇 `429` 写 `sync_cooldown_until` 时绝不能覆盖 `40140117` 写下的 `refresh_cooldown_until`，反之亦然；播放冷却同样只写自己的一列（`cooldowns_are_written_per_channel`）。播放触发 429 若需联动暂停扫库，由调用方**显式**再调 `set_sync_cooldown`，而不是靠一次写入顺带。
 - `accounts::update_window_snapshot(pool, id, &value)` **整体替换**快照（调用方持有完整快照；显式 `{}` 即清零），同样不触碰任何冷却列；配额状态行不存在时走 INSERT 分支顺带建行。
+- **冷却列是熔断的权威截止**（§5.3）：`sync_cooldown_until` / `playback_cooldown_until` 由触发熔断的一方按 governor 算出的同一截止写入；同步运行启动时内存熔断向它们对齐——可以比内存更短（管理员清除即转 Half-Open 探测），也可以更长。调度器只读这两列决定是否派发/续扫。
 
 ### 2.3 `media_servers`（多 Emby / Jellyfin 实例）
 

@@ -1,7 +1,9 @@
 //! Process-internal `LinkResolver` (architecture.md §3.3, §4): vane-db
 //! validation with the cross-account fail-closed rule, a per-entry TTL cache
-//! keyed by `(account_id, play_key, blake3(ua)[..16], ip_scope)`, per-account
-//! `downurl_qps` GCRA and a cancel-safe singleflight.
+//! keyed by `(account_id, play_key, blake3(ua)[..16], ip_scope)`, the shared
+//! three-channel quota governor (`P0` for `:8097` playbacks, the proxy's
+//! class hint for `:19798`) with the dual-domain breakers, and a cancel-safe
+//! singleflight.
 //!
 //! Singleflight contract (§4.4): `moka` only serves fast reads and successful
 //! writes — the upstream call never runs inside a caller-bound
@@ -25,13 +27,13 @@ use moka::{Expiry, future::Cache};
 use time::OffsetDateTime;
 use tokio::sync::watch;
 use vane_core::{
-    enums::{AccountStatus, IpScope},
+    enums::{AccountStatus, IpScope, QuotaClass},
     ids::{AccountId, PlayKey},
 };
 use vane_db::rows::fail_closed_select;
 use vane_drivers::DriverRegistry;
 use vane_proxy::{LinkResolver, ResolveError, ResolveRequest, ResolvedLink};
-use vane_sync::{Channel, RateLimiters};
+use vane_sync::{Channel, Domain, QuotaGovernor, domain_of};
 
 use crate::{
     AccountDirectory, AccountInfo, ManagedLookup, Result, TokenOrchestrator,
@@ -175,7 +177,8 @@ struct FetchDeps {
     directory: Arc<dyn AccountDirectory>,
     orchestrator: Arc<TokenOrchestrator>,
     drivers: DriverRegistry,
-    limiter: Arc<RateLimiters>,
+    /// Shared with the sync engine: QPS/QPM/QPH admission and the breakers.
+    governor: Arc<QuotaGovernor>,
     cache: Cache<CacheKey, CachedLink>,
     /// `CacheKey -> InFlightCell` coordination table.
     inflight: Arc<Mutex<HashMap<CacheKey, Arc<Cell>>>>,
@@ -227,7 +230,7 @@ impl DirectLinkResolver {
         directory: Arc<dyn AccountDirectory>,
         orchestrator: Arc<TokenOrchestrator>,
         drivers: DriverRegistry,
-        limiter: Arc<RateLimiters>,
+        governor: Arc<QuotaGovernor>,
         cfg: ResolverConfig,
     ) -> Result<Self> {
         let cache = Cache::builder()
@@ -240,7 +243,7 @@ impl DirectLinkResolver {
                 directory,
                 orchestrator,
                 drivers,
-                limiter,
+                governor,
                 cache,
                 inflight: Arc::new(Mutex::new(HashMap::new())),
                 gate: tokio::sync::Mutex::new(()),
@@ -284,6 +287,7 @@ impl DirectLinkResolver {
         info: AccountInfo,
         play_key: &PlayKey,
         user_agent: String,
+        class: QuotaClass,
     ) -> std::result::Result<ResolvedLink, ResolveError> {
         let Some(driver) = deps.drivers.get(info.driver_kind) else {
             return Err(ResolveError::Upstream(format!(
@@ -291,9 +295,25 @@ impl DirectLinkResolver {
                 info.driver_kind
             )));
         };
-        deps.limiter
-            .wait(info.id, Channel::Downurl, info.limits.downurl_qps())
-            .await;
+        // Account policy and persisted cooldowns feed the governor (idempotent;
+        // an Admin PATCH or a cooldown written elsewhere takes effect here).
+        deps.governor.configure(info.id, info.limits);
+        deps.governor.seed_cooldowns(
+            info.id,
+            info.sync_cooldown_until,
+            info.playback_cooldown_until,
+        );
+        // P0 queues for at most 3 s and then 503s; P2 (a background probe)
+        // waits; an open breaker fails fast either way.
+        if let Err(e) = deps
+            .governor
+            .acquire(info.id, Channel::Downurl, class)
+            .await
+        {
+            tracing::warn!(account = %info.id, ?class, error = %e, "link fetch refused by the quota governor");
+            return Err(ResolveError::RateLimited);
+        }
+        let domain = domain_of(class);
         let ua = user_agent;
         let call = deps.orchestrator.call(info.id, |creds| {
             let driver = driver.clone();
@@ -302,25 +322,55 @@ impl DirectLinkResolver {
             async move { driver.download_url(&creds, &play_key, &ua).await }
         });
         match tokio::time::timeout(deps.cfg.hard_timeout, call).await {
-            Ok(Ok(link)) => Ok(ResolvedLink {
-                location: link.url,
-                expires_at: link.expires_at,
-            }),
+            Ok(Ok(link)) => {
+                deps.governor.on_success(info.id, domain);
+                Ok(ResolvedLink {
+                    location: link.url,
+                    expires_at: link.expires_at,
+                })
+            }
             Ok(Err(OrchestrationError::Driver(vane_drivers::DriverError::Upstream {
                 kind: vane_drivers::ErrorKind::RateLimited,
                 ..
-            })))
-            | Ok(Err(OrchestrationError::InCooldown { .. })) => {
-                // Playback 429 (or a refresh channel in cooldown): answer 503
-                // and pause background sync on the same account (§5.2).
+            }))) => {
+                // A real 429: trip this request's breaker (a playback 429 also
+                // trips Sync inside the governor, §5.2) and persist exactly
+                // the deadlines the governor computed, so the database
+                // cooldowns and the in-memory breakers agree.
+                deps.governor.on_rate_limited(info.id, domain);
+                Self::persist_cooldowns(&deps, info.id).await;
+                tracing::warn!(account = %info.id, ?domain, "link fetch rate limited: 503, breakers opened");
+                Err(ResolveError::RateLimited)
+            }
+            Ok(Err(OrchestrationError::InCooldown { .. })) => {
+                // Refresh channel in cooldown (40140117): not a 429 — the
+                // breakers stay as they are, background sync is paused.
                 if let Err(e) = deps.orchestrator.pause_sync(info.id).await {
                     tracing::error!(account = %info.id, error = %e, "writing sync cooldown failed");
                 }
-                tracing::warn!(account = %info.id, "link fetch rate limited: playback 503, background sync paused");
+                tracing::warn!(account = %info.id, "link fetch refused: refresh channel in cooldown; playback 503, background sync paused");
                 Err(ResolveError::RateLimited)
             }
             Ok(Err(e)) => Err(ResolveError::Upstream(e.to_string())),
             Err(_) => Err(ResolveError::Upstream("downurl timed out".into())),
+        }
+    }
+
+    /// Write both cooldown columns from the breakers' remaining time.
+    async fn persist_cooldowns(deps: &FetchDeps, id: AccountId) {
+        let now = OffsetDateTime::now_utc();
+        for domain in [Domain::Sync, Domain::Playback] {
+            let Some(left) = deps.governor.retry_after(id, domain) else {
+                continue;
+            };
+            let until = now + time::Duration::try_from(left).unwrap_or(time::Duration::seconds(1));
+            let written = match domain {
+                Domain::Sync => deps.directory.set_sync_cooldown(id, Some(until)).await,
+                Domain::Playback => deps.directory.set_playback_cooldown(id, Some(until)).await,
+            };
+            if let Err(e) = written {
+                tracing::error!(account = %id, ?domain, error = %e, "writing breaker cooldown failed");
+            }
         }
     }
 
@@ -330,6 +380,7 @@ impl DirectLinkResolver {
         info: AccountInfo,
         play_key: PlayKey,
         user_agent: String,
+        class: QuotaClass,
         cell: Arc<Cell>,
     ) {
         tokio::spawn(async move {
@@ -337,7 +388,7 @@ impl DirectLinkResolver {
                 table: Arc::clone(&deps.inflight),
                 key: key.clone(),
             };
-            let result = Self::fetch(Arc::clone(&deps), info, &play_key, user_agent).await;
+            let result = Self::fetch(Arc::clone(&deps), info, &play_key, user_agent, class).await;
             if let Ok(link) = &result
                 && let Some(ttl) = ttl_for(link, OffsetDateTime::now_utc(), &deps.cfg)
             {
@@ -443,6 +494,7 @@ impl LinkResolver for DirectLinkResolver {
                 info,
                 req.play_key.clone(),
                 req.user_agent.to_owned(),
+                req.class,
                 Arc::clone(&cell),
             );
         }

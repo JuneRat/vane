@@ -13,6 +13,7 @@ use moka::future::Cache;
 pub mod auth;
 pub mod mapping;
 pub mod p_route;
+pub mod playback;
 pub mod proxy;
 pub mod redirect;
 pub mod resolver;
@@ -20,6 +21,7 @@ pub mod router;
 mod upstream;
 
 pub use p_route::PRouteScope;
+pub use playback::ActivePlaybackWindow;
 pub use resolver::{LinkResolver, ResolveError, ResolveRequest, ResolvedLink};
 pub use router::{MediaServerRoute, ServerTable};
 
@@ -49,6 +51,9 @@ pub struct ProxyConfig {
     /// Reverse-proxy hops in front of Vane whose `X-Forwarded-For` is trusted
     /// (0 = use the peer address; never trust the header blindly, §7.2).
     pub trusted_proxy_hops: u32,
+    /// How long a `:8097` sighting keeps a `play_key` "actively played" for
+    /// the `:19798` P0 promotion (10 minutes, §5.3).
+    pub active_playback_ttl: std::time::Duration,
 }
 
 impl Default for ProxyConfig {
@@ -59,6 +64,7 @@ impl Default for ProxyConfig {
             auth_ttl: std::time::Duration::from_secs(45),
             head_passthrough: false,
             trusted_proxy_hops: 0,
+            active_playback_ttl: std::time::Duration::from_secs(10 * 60),
         }
     }
 }
@@ -86,6 +92,9 @@ pub struct ProxyState {
     /// file / foreign .strm") so such items do not re-query the oracle on
     /// every Range request.
     mapping_cache: Cache<mapping::MappingKey, Option<mapping::ManagedSource>>,
+    /// `play_key`s recently seen in playback on `:8097`; drives the P0/P2
+    /// class hint for `:19798` lookups (§5.3).
+    playback: ActivePlaybackWindow,
 }
 
 impl std::fmt::Debug for ProxyState {
@@ -103,6 +112,7 @@ impl ProxyState {
         servers: ServerTable,
         resolver: Arc<dyn LinkResolver>,
     ) -> Result<Self, ProxyInitError> {
+        let playback = ActivePlaybackWindow::new(cfg.active_playback_ttl);
         let auth_cache = Cache::builder()
             .max_capacity(10_000)
             .time_to_live(cfg.auth_ttl)
@@ -119,7 +129,15 @@ impl ProxyState {
             upstream,
             auth_cache,
             mapping_cache,
+            playback,
         })
+    }
+
+    /// The active-playback window (§5.3): recorded on `:8097`, consulted on
+    /// `:19798`.
+    #[must_use]
+    pub fn playback(&self) -> &ActivePlaybackWindow {
+        &self.playback
     }
 
     /// Current static policy snapshot.
@@ -129,8 +147,8 @@ impl ProxyState {
     }
 
     /// Swap the static policy (`SIGHUP`): bases/aliases, `trusted_proxy_hops`,
-    /// `head_passthrough` take effect on the next request. Cache TTLs are fixed
-    /// at construction.
+    /// `head_passthrough` take effect on the next request. Cache TTLs (mapping,
+    /// auth, active-playback) are fixed at construction.
     pub fn set_config(&self, cfg: ProxyConfig) {
         self.cfg.store(Arc::new(cfg));
     }

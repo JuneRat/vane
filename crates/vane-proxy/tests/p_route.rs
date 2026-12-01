@@ -13,8 +13,8 @@ use axum::{
 };
 use common::*;
 use tower::ServiceExt;
-use vane_core::ids::MediaServerId;
-use vane_core::ids::TaskId;
+use vane_core::enums::QuotaClass;
+use vane_core::ids::{MediaServerId, PlayKey, TaskId};
 use vane_proxy::{PRouteScope, ResolveError};
 
 fn get(uri: &str) -> Request<Body> {
@@ -59,6 +59,11 @@ async fn shared_scope_resolves_with_ua_and_client_ip() {
     );
     assert_eq!(calls[0].allowed, None, "shared mode passes no task filter");
     assert_eq!(calls[0].client_ip, Some("127.0.0.1".parse().unwrap()));
+    assert_eq!(
+        calls[0].class,
+        QuotaClass::Background,
+        "an unknown key is a background probe"
+    );
 
     // Bare key (no extension) is accepted and HEAD behaves like GET.
     let res = app
@@ -223,4 +228,47 @@ async fn error_responses_keep_their_status_when_the_message_is_undisplayable() {
     // IPv4-mapped IPv6 literals are checked as the IPv4 address they denote.
     let res = app.oneshot(get("/p/115/loop6.mkv")).await.unwrap();
     assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
+async fn lavf_lookups_are_promoted_to_p0_only_while_the_key_is_active() {
+    // §5.3: the media server's ffmpeg is P0 while :8097 has seen the key
+    // recently, and a plain background probe (P2) otherwise.
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.link("watched", "https://cdn/w.mkv");
+    resolver.link("idle", "https://cdn/i.mkv");
+    let state = state(config(), vec![], resolver.clone());
+    let app = state.p_router(PRouteScope::Shared);
+
+    let res = app
+        .clone()
+        .oneshot(get("/p/115/watched.mkv"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FOUND);
+    assert_eq!(
+        resolver.calls().await[0].class,
+        QuotaClass::Background,
+        "nothing seen on :8097 yet"
+    );
+
+    // :8097 sights the key (a PlaybackInfo, a 302 or an HLS segment) — the
+    // very next /p/ lookup for it ranks as playback.
+    state.playback().record(&PlayKey::new("watched").unwrap());
+    let res = app
+        .clone()
+        .oneshot(get("/p/115/watched.mkv"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FOUND);
+    let res = app.oneshot(get("/p/115/idle.mkv")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FOUND);
+    let calls = resolver.calls().await;
+    assert_eq!(calls[1].class, QuotaClass::Playback, "active key → P0");
+    assert_eq!(calls[2].class, QuotaClass::Background, "other keys stay P2");
+    // A :19798 lookup never records by itself: a background probe cannot
+    // promote itself into the window.
+    assert!(
+        state.playback().is_empty() || !state.playback().is_active(&PlayKey::new("idle").unwrap())
+    );
 }

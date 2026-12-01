@@ -6,7 +6,7 @@ rust-version.workspace = true
 
 # DAG (AGENTS.md §2): core + db + drivers only. Filesystem primitives are
 # rustix (safe `openat` / `renameat_with(NOREPLACE)` / `unlinkat`, no unsafe);
-# rate limiting is governor GCRA; HTTP is reqwest with rustls and no redirects.
+# rate limiting is the in-crate GCRA governor (quota.rs); HTTP is reqwest with rustls and no redirects.
 [dependencies]
 vane-core = { path = "../vane-core" }
 vane-db = { path = "../vane-db" }
@@ -23,11 +23,6 @@ sqlx = { version = "0.8", default-features = false, features = [
 arc-swap = "1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
-governor = { version = "0.10", default-features = false, features = [
-    "std",
-    "jitter",
-    "quanta",
-] }
 rustix = { version = "1", default-features = false, features = ["std", "fs"] }
 rand = "0.9"
 sha1 = "0.10"

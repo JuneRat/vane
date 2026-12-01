@@ -16,7 +16,7 @@ use std::{
 
 use common::*;
 use vane_core::{
-    enums::AccountStatus,
+    enums::{AccountStatus, QuotaClass},
     ids::{AccountId, PlayKey, TaskId},
 };
 use vane_drivers::{DriverRegistry, StorageDriver};
@@ -24,7 +24,7 @@ use vane_proxy::{LinkResolver, ResolveError, ResolveRequest, ResolvedLink};
 use vane_server::{
     AccountInfo, DirectLinkResolver, OrchestratorConfig, ResolverConfig, TokenOrchestrator,
 };
-use vane_sync::RateLimiters;
+use vane_sync::{BreakerState, Domain, ManualClock, QuotaGovernor};
 
 fn req<'a>(
     pk: &'a PlayKey,
@@ -37,6 +37,7 @@ fn req<'a>(
         allowed_tasks: allowed,
         user_agent: ua,
         client_ip: Some("203.0.113.9".parse().unwrap()),
+        class: QuotaClass::Playback,
     }
 }
 
@@ -67,6 +68,9 @@ struct Fixture {
     store: Arc<MemoryStore>,
     task: TaskId,
     key: PlayKey,
+    /// The governor's clock: tests move it instead of waiting.
+    clock: Arc<ManualClock>,
+    governor: Arc<QuotaGovernor>,
 }
 
 fn fixture(accounts: Vec<AccountInfo>, store: Arc<MemoryStore>) -> Fixture {
@@ -77,6 +81,8 @@ fn fixture(accounts: Vec<AccountInfo>, store: Arc<MemoryStore>) -> Fixture {
     let task = TaskId::generate();
     let key = PlayKey::new("dtctprlmfkl4exiok").unwrap();
     lookup.add(key.as_str(), account, task);
+    let clock = ManualClock::shared();
+    let governor = Arc::new(QuotaGovernor::new(clock.clone()));
     let orchestrator = fast_orchestrator(Arc::clone(&store), Arc::clone(&driver), Arc::clone(&dir));
     let resolver = DirectLinkResolver::new(
         lookup,
@@ -87,7 +93,7 @@ fn fixture(accounts: Vec<AccountInfo>, store: Arc<MemoryStore>) -> Fixture {
             reg.register(Arc::clone(&driver) as Arc<dyn StorageDriver>);
             reg
         },
-        Arc::new(RateLimiters::new()),
+        Arc::clone(&governor),
         ResolverConfig::default(),
     )
     .unwrap();
@@ -98,6 +104,8 @@ fn fixture(accounts: Vec<AccountInfo>, store: Arc<MemoryStore>) -> Fixture {
         store,
         task,
         key,
+        clock,
+        governor,
     }
 }
 
@@ -246,7 +254,7 @@ async fn cross_account_play_key_collision_fails_closed_without_guessing() {
             reg.register(Arc::clone(&driver) as Arc<dyn StorageDriver>);
             reg
         },
-        Arc::new(RateLimiters::new()),
+        Arc::new(QuotaGovernor::new(ManualClock::shared())),
         ResolverConfig::default(),
     )
     .unwrap();
@@ -288,7 +296,7 @@ async fn cross_account_play_key_collision_fails_closed_without_guessing() {
 }
 
 #[tokio::test]
-async fn playback_429_returns_rate_limited_and_pauses_background_sync() {
+async fn playback_429_opens_the_breakers_persists_cooldowns_and_fails_fast_until_half_open() {
     let acct = AccountId::generate();
     let f = fixture(
         vec![MockDirectory::active(acct)],
@@ -303,11 +311,31 @@ async fn playback_429_returns_rate_limited_and_pauses_background_sync() {
         .await
         .unwrap_err();
     assert_eq!(err, ResolveError::RateLimited, "the proxy maps this to 503");
-    let until = f.dir.sync_cooldown.lock().unwrap().unwrap();
-    let d = until - now();
+    // Both cooldown columns are written from the breakers' own deadlines:
+    // the account's `sync_cooldown_secs` (30 min, the §5.2 linkage) and
+    // `playback_cooldown_secs` (60 s).
+    let sync_in = f.dir.sync_cooldown.lock().unwrap().unwrap() - now();
     assert!(
-        d > time::Duration::minutes(29) && d <= time::Duration::minutes(30),
-        "{d:?}"
+        sync_in > time::Duration::minutes(29) && sync_in <= time::Duration::minutes(30),
+        "{sync_in:?}"
+    );
+    let playback_in = f.dir.playback_cooldown.lock().unwrap().unwrap() - now();
+    assert!(
+        playback_in > time::Duration::seconds(55) && playback_in <= time::Duration::seconds(60),
+        "{playback_in:?}"
+    );
+    assert_eq!(
+        f.governor.breaker_state(acct, Domain::Playback),
+        BreakerState::Open
+    );
+    assert_eq!(
+        f.governor.breaker_state(acct, Domain::Sync),
+        BreakerState::Open
+    );
+    assert_eq!(
+        f.governor.factor(acct, Domain::Playback),
+        0.5,
+        "AIMD halved the playback rate"
     );
     assert_eq!(f.resolver.cache_len().await, 0, "errors are never cached");
     assert_eq!(
@@ -315,14 +343,87 @@ async fn playback_429_returns_rate_limited_and_pauses_background_sync() {
         0,
         "cell cleaned up after an error"
     );
-    // A retry re-issues the fetch (nothing was cached).
+
+    // While the breaker is open a retry fails fast: 503 without touching the
+    // driver, and without moving the clock.
     f.driver
         .default_download("https://cdn.example/ok.mkv", Some(7200));
+    let before = f.clock.reading();
+    let err = f
+        .resolver
+        .resolve(req(&f.key, "UA", Some(&allowed)))
+        .await
+        .unwrap_err();
+    assert_eq!(err, ResolveError::RateLimited, "open breaker → fast 503");
+    assert_eq!(
+        f.driver.download_calls().len(),
+        1,
+        "no upstream call while open"
+    );
+    assert_eq!(f.clock.reading(), before, "no queueing on an open breaker");
+
+    // Past the playback cooldown the retry is the half-open probe: it goes
+    // through, succeeds, and closes the breaker (at the halved rate).
+    f.clock.advance(Duration::from_secs(61));
     assert!(
         f.resolver
             .resolve(req(&f.key, "UA", Some(&allowed)))
             .await
             .is_ok()
+    );
+    assert_eq!(f.driver.download_calls().len(), 2);
+    assert_eq!(
+        f.governor.breaker_state(acct, Domain::Playback),
+        BreakerState::Closed
+    );
+    assert_eq!(
+        f.governor.factor(acct, Domain::Playback),
+        0.5,
+        "closed at the halved rate"
+    );
+    // The sync breaker is still open: playback recovery never closes it.
+    assert_eq!(
+        f.governor.breaker_state(acct, Domain::Sync),
+        BreakerState::Open
+    );
+}
+
+#[tokio::test]
+async fn background_probes_yield_to_an_open_sync_breaker_but_playback_flows() {
+    let acct = AccountId::generate();
+    let f = fixture(
+        vec![MockDirectory::active(acct)],
+        MemoryStore::arc(creds("T", "R", 3600)),
+    );
+    f.driver
+        .default_download("https://cdn.example/ok.mkv", Some(7200));
+    // A sync 429 (a scan) opens only the Sync breaker.
+    f.governor.on_rate_limited(acct, Domain::Sync);
+    // A :19798 background probe (P2) is refused fast, upstream untouched…
+    let mut probe = req(&f.key, "Lavf/61.7.100", None);
+    probe.class = QuotaClass::Background;
+    assert_eq!(
+        f.resolver.resolve(probe).await.unwrap_err(),
+        ResolveError::RateLimited,
+        "P2 cannot fetch while the SyncBreaker is open"
+    );
+    assert!(f.driver.download_calls().is_empty());
+    // …while an :8097 playback (P0) resolves normally — physical isolation.
+    let allowed = std::collections::HashSet::from([f.task]);
+    assert!(
+        f.resolver
+            .resolve(req(&f.key, "UA", Some(&allowed)))
+            .await
+            .is_ok()
+    );
+    assert_eq!(f.driver.download_calls().len(), 1);
+    assert_eq!(
+        f.governor.breaker_state(acct, Domain::Playback),
+        BreakerState::Closed
+    );
+    assert_eq!(
+        f.governor.breaker_state(acct, Domain::Sync),
+        BreakerState::Open
     );
 }
 

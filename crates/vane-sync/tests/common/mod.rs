@@ -37,8 +37,8 @@ use vane_drivers::{
     UserInfo,
 };
 use vane_sync::{
-    CredentialSource, Fetcher, RateLimiters, StoreCredentialSource, SyncConfig, SyncEngine,
-    SyncError,
+    CredentialSource, Fetcher, QuotaGovernor, StoreCredentialSource, SyncConfig, SyncEngine,
+    SyncError, SystemClock,
 };
 
 pub const BASE: &str = "http://vane.lan:19798";
@@ -564,7 +564,7 @@ pub fn engine_with(
         pool,
         drivers: reg,
         creds,
-        limiter: Arc::new(RateLimiters::new()),
+        governor: Arc::new(QuotaGovernor::new(SystemClock::shared())),
         fetcher,
         policy: arc_swap::ArcSwap::from_pointee(vane_sync::SyncPolicy {
             config: SyncConfig {

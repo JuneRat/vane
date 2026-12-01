@@ -71,6 +71,10 @@ pub struct AccountInfo {
     pub limits: RateLimits,
     /// CDN cache isolation scope.
     pub ip_scope: IpScope,
+    /// Persisted sync-channel cooldown (`account_quota_states`), if any.
+    pub sync_cooldown_until: Option<OffsetDateTime>,
+    /// Persisted playback-channel cooldown, if any.
+    pub playback_cooldown_until: Option<OffsetDateTime>,
 }
 
 /// Read/write access to `accounts` + `account_quota_states` for the token
@@ -92,6 +96,12 @@ pub trait AccountDirectory: Send + Sync {
     ) -> Result<()>;
     /// Set or clear the sync-channel cooldown (a playback 429 pauses sync too).
     async fn set_sync_cooldown(&self, id: AccountId, until: Option<OffsetDateTime>) -> Result<()>;
+    /// Set or clear the playback-channel cooldown (`PlaybackBreaker`).
+    async fn set_playback_cooldown(
+        &self,
+        id: AccountId,
+        until: Option<OffsetDateTime>,
+    ) -> Result<()>;
 }
 
 /// `vane-db` implementation of [`AccountDirectory`].
@@ -114,7 +124,8 @@ impl AccountDirectory for PgAccountDirectory {
         let row = accounts::get(&self.pool, id)
             .await?
             .ok_or_else(|| ServerError::Inconsistent(format!("account {id} missing")))?;
-        account_info_from_row(id, &row)
+        let quota = accounts::quota_state(&self.pool, id).await?;
+        account_info_from_row(id, &row, quota)
     }
 
     async fn set_status(&self, id: AccountId, status: AccountStatus) -> Result<()> {
@@ -140,9 +151,37 @@ impl AccountDirectory for PgAccountDirectory {
     async fn set_sync_cooldown(&self, id: AccountId, until: Option<OffsetDateTime>) -> Result<()> {
         Ok(accounts::set_sync_cooldown(&self.pool, id, until).await?)
     }
+
+    async fn set_playback_cooldown(
+        &self,
+        id: AccountId,
+        until: Option<OffsetDateTime>,
+    ) -> Result<()> {
+        Ok(accounts::set_playback_cooldown(&self.pool, id, until).await?)
+    }
 }
 
-fn account_info_from_row(id: AccountId, row: &vane_db::rows::AccountRow) -> Result<AccountInfo> {
+/// Governor snapshots (`account_quota_states.window_snapshot`) are written
+/// by `vane_sync::QuotaGovernor::flush` through this sink — never from
+/// inside an open transaction.
+#[async_trait]
+impl vane_sync::SnapshotSink for PgAccountDirectory {
+    async fn persist(
+        &self,
+        account: AccountId,
+        snapshot: serde_json::Value,
+    ) -> std::result::Result<(), String> {
+        accounts::update_window_snapshot(&self.pool, account, &snapshot)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+fn account_info_from_row(
+    id: AccountId,
+    row: &vane_db::rows::AccountRow,
+    quota: Option<vane_db::rows::AccountQuotaStateRow>,
+) -> Result<AccountInfo> {
     let driver_kind: DriverKind = row
         .driver_kind
         .parse()
@@ -165,6 +204,8 @@ fn account_info_from_row(id: AccountId, row: &vane_db::rows::AccountRow) -> Resu
         status,
         limits,
         ip_scope,
+        sync_cooldown_until: quota.as_ref().and_then(|q| q.sync_cooldown_until),
+        playback_cooldown_until: quota.as_ref().and_then(|q| q.playback_cooldown_until),
     })
 }
 

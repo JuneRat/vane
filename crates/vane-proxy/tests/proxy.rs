@@ -22,7 +22,8 @@ use axum::{
 use common::*;
 use http_body_util::BodyExt;
 use tower::ServiceExt;
-use vane_core::ids::TaskId;
+use vane_core::{enums::QuotaClass, ids::PlayKey, ids::TaskId};
+use vane_proxy::PRouteScope;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path, query_param},
@@ -1149,5 +1150,123 @@ async fn passthrough_keeps_content_length_and_multi_valued_headers() {
         sent.headers.get_all("cookie").iter().count(),
         2,
         "both Cookie values travel upstream"
+    );
+}
+
+/// §5.3: every `:8097` request that names a managed item keeps its `play_key`
+/// in the active-playback window, so the media server's follow-up `:19798`
+/// transcode fetch ranks as P0; `:8097` lookups themselves are always P0.
+#[tokio::test]
+async fn playback_signals_on_8097_keep_managed_keys_active() {
+    let up = MockServer::start().await;
+    mount_common(&up).await;
+    Mock::given(path("/emby/Items/42/PlaybackInfo"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "MediaSources": [{"Id": "ms1", "Path": MANAGED, "SupportsDirectPlay": true}],
+            "PlaySessionId": "ps1"
+        })))
+        .mount(&up)
+        .await;
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.link("key1", "https://cdn.example/key1.mkv");
+    let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+    let state = state(config(), servers, resolver.clone());
+    let app = state.proxy_router(8097);
+    let key1 = PlayKey::new("key1").unwrap();
+    let key2 = PlayKey::new("key2").unwrap();
+    assert!(state.playback().is_empty());
+
+    // PlaybackInfo listing a managed /p/ source.
+    let res = app
+        .clone()
+        .oneshot(stream(
+            "/emby/Items/42/PlaybackInfo?UserId=u",
+            Some(GOOD),
+            "UA",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(
+        state.playback().is_active(&key1),
+        "PlaybackInfo records the listed key"
+    );
+    assert!(!state.playback().is_active(&key2));
+
+    // HLS manifest for the same item (mapping cached by PlaybackInfo).
+    let res = app
+        .clone()
+        .oneshot(stream("/emby/Videos/42/master.m3u8", Some(GOOD), "UA"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(state.playback().is_active(&key1));
+
+    // Direct Play 302.
+    let res = app
+        .clone()
+        .oneshot(stream(
+            "/emby/Videos/42/stream?Static=true&MediaSourceId=ms1",
+            Some(GOOD),
+            "UA",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FOUND);
+    assert!(state.playback().is_active(&key1));
+
+    // Progressive transcode of a known item.
+    let res = app
+        .clone()
+        .oneshot(stream(
+            "/emby/Videos/42/stream?Static=false",
+            Some(GOOD),
+            "UA",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(state.playback().is_active(&key1));
+
+    // Unknown items record nothing (upstream 404 is passed through).
+    let res = app
+        .clone()
+        .oneshot(stream("/emby/Videos/7/master.m3u8", Some(GOOD), "UA"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    assert!(!state.playback().is_active(&key2));
+    assert_eq!(state.playback().len(), 1);
+
+    // Every :8097 resolution is P0 by construction…
+    assert!(
+        resolver
+            .calls()
+            .await
+            .iter()
+            .all(|c| c.class == QuotaClass::Playback),
+        ":8097 playbacks are always P0"
+    );
+    // …and the :19798 route now promotes the active key end to end.
+    let p_app = state.p_router(PRouteScope::Shared);
+    let mut req = request(Method::GET, "/p/115/key1.mkv");
+    req.headers_mut()
+        .insert(header::USER_AGENT, "Lavf/61.7.100".parse().unwrap());
+    let res = p_app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FOUND);
+    assert_eq!(
+        resolver.calls().await.last().unwrap().class,
+        QuotaClass::Playback
+    );
+    // A key never seen on :8097 stays a background probe.
+    resolver.link("key2", "https://cdn.example/key2.mkv");
+    let res = p_app
+        .oneshot(request(Method::GET, "/p/115/key2.mkv"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FOUND);
+    assert_eq!(
+        resolver.calls().await.last().unwrap().class,
+        QuotaClass::Background
     );
 }

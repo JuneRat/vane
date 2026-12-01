@@ -28,7 +28,7 @@ use vane_server::{
     AccountDirectory, DirectLinkResolver, OrchestratorConfig, PgAccountDirectory, PgManagedLookup,
     ResolverConfig, TokenOrchestrator,
 };
-use vane_sync::RateLimiters;
+use vane_sync::{QuotaGovernor, SystemClock};
 
 async fn pool() -> Option<PgPool> {
     let Ok(url) = std::env::var("VANE_TEST_DATABASE_URL") else {
@@ -162,7 +162,7 @@ async fn pg_lookup_fails_closed_across_accounts_and_directory_writes_land() {
             reg.register(Arc::clone(&driver) as Arc<dyn StorageDriver>);
             reg
         },
-        Arc::new(RateLimiters::new()),
+        Arc::new(QuotaGovernor::new(SystemClock::shared())),
         ResolverConfig::default(),
     )
     .unwrap();
@@ -175,6 +175,7 @@ async fn pg_lookup_fails_closed_across_accounts_and_directory_writes_land() {
             allowed_tasks: None,
             user_agent: "Lavf/61.7.100",
             client_ip: None,
+            class: vane_core::enums::QuotaClass::Playback,
         })
         .await
         .unwrap_err();
@@ -193,6 +194,7 @@ async fn pg_lookup_fails_closed_across_accounts_and_directory_writes_land() {
             allowed_tasks: Some(&scoped),
             user_agent: "Lavf/61.7.100",
             client_ip: None,
+            class: vane_core::enums::QuotaClass::Playback,
         })
         .await
         .unwrap();

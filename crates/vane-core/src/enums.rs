@@ -164,6 +164,21 @@ str_enum! {
 }
 
 str_enum! {
+    /// Request class of the three-channel quota (architecture.md §5.3).
+    /// `vane-proxy` picks the class for playback lookups and carries it as a
+    /// hint in `ResolveRequest`; `vane-sync`'s quota governor enforces it.
+    pub enum QuotaClass {
+        /// P0 — playback and active transcodes: hard reserve, 3 s queue, then 503.
+        Playback => "P0_PLAYBACK",
+        /// P1 — incremental sync, webhook targets, metadata downloads: non-reserved pool only.
+        Incremental => "P1_INCREMENTAL",
+        /// P2 — full BFS and inactive background probes: only while P0 is idle
+        /// and the hour window is below the utilisation threshold.
+        Background => "P2_BACKGROUND",
+    }
+}
+
+str_enum! {
     /// `sync_runs.status`.
     pub enum SyncRunStatus {
         /// Currently executing.
@@ -253,6 +268,7 @@ mod tests {
         check!(FileCategory);
         check!(FileStatus);
         check!(SyncRunMode);
+        check!(QuotaClass);
         check!(SyncRunStatus);
         check!(PendingDeleteResolution);
         check!(LogLevel);

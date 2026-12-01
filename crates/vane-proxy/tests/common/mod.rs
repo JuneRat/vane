@@ -8,7 +8,7 @@ use std::{collections::HashSet, net::IpAddr, sync::Arc};
 use async_trait::async_trait;
 use vane_core::{
     entity::{PathPrefixMapping, UpstreamUrl},
-    enums::{DriverKind, ServerKind},
+    enums::{DriverKind, QuotaClass, ServerKind},
     ids::{MediaServerId, PlayKey, TaskId},
     path::LocalRoot,
     secret::SecretString,
@@ -26,6 +26,8 @@ pub struct Recorded {
     pub allowed: Option<HashSet<TaskId>>,
     pub ua: String,
     pub client_ip: Option<IpAddr>,
+    /// Quota class hint carried in the request (§5.3).
+    pub class: QuotaClass,
 }
 
 /// Records every call and answers per play key.
@@ -75,6 +77,7 @@ impl LinkResolver for RecordingResolver {
             allowed: req.allowed_tasks.cloned(),
             ua: req.user_agent.to_owned(),
             client_ip: req.client_ip,
+            class: req.class,
         });
         let replies = self.replies.lock().unwrap();
         replies

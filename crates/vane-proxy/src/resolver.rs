@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use vane_core::{
-    enums::DriverKind,
+    enums::{DriverKind, QuotaClass},
     ids::{PlayKey, TaskId},
 };
 
@@ -27,6 +27,10 @@ pub struct ResolveRequest<'a> {
     pub user_agent: &'a str,
     /// Client IP for `ip_scope` cache isolation, when known.
     pub client_ip: Option<IpAddr>,
+    /// Quota class hint for the three-channel governor: `:8097` playbacks are
+    /// always `Playback` (P0); `:19798` lookups are `Playback` only while the
+    /// key sits in the active-playback window, otherwise `Background` (P2).
+    pub class: QuotaClass,
 }
 
 /// A resolved CDN link.

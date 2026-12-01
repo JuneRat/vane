@@ -29,7 +29,7 @@ use axum::{
     response::Response,
 };
 use http::request::Parts;
-use vane_core::ids::TaskId;
+use vane_core::{enums::QuotaClass, ids::TaskId};
 
 use crate::{
     ClientIp, LocalPort, MediaServerRoute, ResolveError, ResolveRequest, SharedState,
@@ -230,7 +230,36 @@ async fn handle(State(state): State<SharedState>, req: Request) -> Response {
             )
             .await
         }
-        Disposition::Passthrough => passthrough(&state, &server, parts, body).await,
+        Disposition::Passthrough => {
+            // HLS manifests and segments of a managed item are playback
+            // activity too (§5.3): refresh its key in the window.
+            if let Some(item) = stream_item(&path) {
+                record_item(&state, &server, item).await;
+            }
+            passthrough(&state, &server, parts, body).await
+        }
+    }
+}
+
+/// `item` of a `/[emby/]Videos/{id}/…` stream path, when it is one.
+fn stream_item(path: &str) -> Option<&str> {
+    let p = path.strip_prefix("/emby").unwrap_or(path);
+    let mut segs = p.trim_matches('/').split('/');
+    (segs.next()?.eq_ignore_ascii_case("Videos"))
+        .then_some(segs.next())
+        .flatten()
+}
+
+/// Refresh a `:8097` item's play_key in the active-playback window when the
+/// mapping cache knows a managed default source for it.
+async fn record_item(state: &SharedState, server: &Arc<MediaServerRoute>, item: &str) {
+    let key = MappingKey {
+        server: server.id,
+        item: item.to_owned(),
+        source: None,
+    };
+    if let Some(Some(m)) = state.mapping_cache().get(&key).await {
+        state.playback().record(&m.play_key);
     }
 }
 
@@ -309,6 +338,9 @@ async fn passthrough(
                 else {
                     continue;
                 };
+                // The client asked how to play this item: mark it active so a
+                // transcode that follows on :19798 is promoted to P0.
+                state.playback().record(&play_key);
                 let key = MappingKey {
                     server: server.id,
                     item: item.clone(),
@@ -397,6 +429,10 @@ async fn intercept(
     if (!is_download && !is_direct_play(parts.uri.query().unwrap_or("")))
         || (parts.method == Method::HEAD && state.cfg().head_passthrough)
     {
+        // A progressive transcode of a managed item is playback activity:
+        // keep its key active (only possible when the mapping is cached,
+        // i.e. after a PlaybackInfo or an earlier play).
+        record_item(&state, server, &item).await;
         return passthrough(&state, server, parts, body).await;
     }
     let client_ip = parts.extensions.get::<ClientIp>().map(|c| c.0);
@@ -452,10 +488,17 @@ async fn intercept(
             allowed_tasks: Some(&allowed),
             user_agent: ua,
             client_ip,
+            // A client is playing this right now (§5.3).
+            class: QuotaClass::Playback,
         })
         .await
     {
-        Ok(link) => redirect_response(&link.location),
+        Ok(link) => {
+            // Keep the key in the active-playback window so the media
+            // server's follow-up transcode fetches on :19798 rank as P0 too.
+            state.playback().record(&m.play_key);
+            redirect_response(&link.location)
+        }
         Err(e) => plain(
             match e {
                 ResolveError::NotFound | ResolveError::Ambiguous { .. } => StatusCode::NOT_FOUND,

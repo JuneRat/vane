@@ -1006,10 +1006,21 @@ async fn download_meta(
     }
     let mut refreshed = false;
     let link = loop {
-        ctx.wait_downurl().await;
+        // P1 slot for a metadata link. An open SyncBreaker defers the
+        // remaining downloads to the next run (no new cooldown: the breaker
+        // already has one).
+        if let Err(e) = ctx.acquire_downurl().await {
+            ctx.halt_downloads();
+            tracing::warn!(file_id = %item.file_id, error = %e, "metadata download deferred: sync breaker open");
+            ctx.stat(|s| s.download_failures += 1);
+            return Ok(None);
+        }
         let creds = ctx.creds();
         match ctx.driver.download_url(&creds, &key, &ua).await {
-            Ok(l) => break l,
+            Ok(l) => {
+                ctx.sync_succeeded();
+                break l;
+            }
             // One refresh and one replay per download; no per-run budget.
             Err(DriverError::Upstream {
                 kind: ErrorKind::AuthExpired,

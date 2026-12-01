@@ -10,7 +10,7 @@ use axum::{
     http::{StatusCode, header},
     response::Response,
 };
-use vane_core::{ids::TaskId, strm};
+use vane_core::{enums::QuotaClass, ids::TaskId, strm};
 
 use crate::{ClientIp, ResolveError, ResolveRequest, SharedState};
 
@@ -69,6 +69,14 @@ async fn handle_p(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     let client_ip = req.extensions().get::<ClientIp>().map(|c| c.0);
+    // P0 promotion (§5.3): the media server's ffmpeg is transcoding something
+    // a client is watching right now if the key was seen on :8097 within the
+    // active-playback window; otherwise this is a background probe (P2).
+    let class = if state.playback().is_active(&pref.play_key) {
+        QuotaClass::Playback
+    } else {
+        QuotaClass::Background
+    };
     let result = state
         .resolver
         .resolve(ResolveRequest {
@@ -77,6 +85,7 @@ async fn handle_p(
             allowed_tasks: allowed.as_ref(),
             user_agent: ua,
             client_ip,
+            class,
         })
         .await;
     match result {
