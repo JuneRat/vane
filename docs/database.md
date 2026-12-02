@@ -14,7 +14,7 @@
 - **SQLx 查询模式**：默认使用运行时 `sqlx::query` / `sqlx::query_as`（`FromRow`）；若后续启用编译期校验宏，必须同步提交 `.sqlx/` 目录并支持 `SQLX_OFFLINE=true`。
 - **端口与映射**：`vane-db` 实现 `vane-core` 中定义的 `CredentialStore` 与仓储端口；Row 到领域实体统一经 `TryFrom<Row>` 调用受检构造函数或 `rehydrate(Params)`，禁止绕过领域不变量。
 - **集成测试执行**：依赖真实 PG 18 的集成测试标记 `#[ignore]`，由 CI 独立拉起 `postgres:18-alpine` 执行 `cargo test --workspace -- --ignored`。 测试统一从 `VANE_TEST_DATABASE_URL` 读取连接串（CI 由 service 容器注入；本地未设置时用例直接跳过，保持 `--ignored` 绿灯）；每个用例使用 UUID 后缀的独立命名，可在同一数据库上重复执行。
-- **版本化迁移**：`crates/vane-db/migrations/` 由 `sqlx::migrate!()` 内嵌，`0001_init.sql` 为 Phase 1 基线，`0002_phase2.sql` 为 Phase 2 增量，`0003_alert_cooldowns.sql` 为主动告警增加三个可空时间戳。后续迁移**只能追加**：纯 `ALTER TABLE ... ADD COLUMN`（新列可空或带默认值，PG 18 原地加列不重写表、不锁写），禁止 `DROP`/`RENAME`/改类型；`tests/literals.rs` 对**每个**迁移文件校验受控字面量，`phase1_rows_survive_the_phase2_migration_in_place` 在一次性数据库里只应用 `0001` → 写入 Phase 1 真实形态的行 → 用完整迁移器补 `0002` → 用新 Row/仓储读回，证明原地升级无损可读。
+- **版本化迁移**：`crates/vane-db/migrations/` 由 `sqlx::migrate!()` 内嵌，`0001_init.sql` 为 Phase 1 基线，`0002_phase2.sql` 为 Phase 2 增量，`0003_alert_cooldowns.sql` 为主动告警增加三个可空时间戳，`0004_task_prewarm.sql` 增加预热配置表，`0005_resolver_isolation.sql` 在媒体服务器表追加隔离字段与其部分唯一索引。后续迁移**只能追加**：纯 `ALTER TABLE ... ADD COLUMN`（新列可空或带默认值，PG 18 原地加列不重写表、不锁写），禁止 `DROP`/`RENAME`/改类型；`tests/literals.rs` 对**每个**迁移文件校验受控字面量，`phase1_rows_survive_the_phase2_migration_in_place` 在一次性数据库里只应用 `0001` → 写入 Phase 1 真实形态的行 → 用完整迁移器补 `0002` → 用新 Row/仓储读回，证明原地升级无损可读。
 
 ---
 
@@ -76,6 +76,8 @@
 | `upstream_url` | `TEXT` | `NOT NULL`，上游媒体服务器根地址 |
 | `api_key_enc` | `BYTEA` | `NOT NULL`，带 `[version][kdf_mode]` 头的加密管理员 API Key（仅后台刷库使用，AAD 绑定 `media_servers.id`） |
 | `route_host` | `VARCHAR(255)` | 可空，部分唯一索引 `WHERE route_host IS NOT NULL`（小写规范化） |
+| `resolver_host` | `VARCHAR(255)` | `[0005]` 可空，无端口的小写内部 Host，部分唯一索引 `WHERE resolver_host IS NOT NULL` |
+| `resolver_allow_cidrs` | `JSONB` | `[0005]` `NOT NULL DEFAULT '[]'::jsonb`，合法 IPv4/IPv6 CIDR 字符串数组，网络地址规范化；IPv4-mapped IPv6 前缀 ≥96 转 IPv4 |
 | `listen_port` | `INTEGER` | 可空，独立端口监听（需与 `route_host` 至少配置其一；无 `route_host` 时建部分唯一索引 `UNIQUE (listen_port) WHERE route_host IS NULL AND listen_port IS NOT NULL`） |
 | `path_prefix_map` | `JSONB` | `NOT NULL DEFAULT '[]'::jsonb`，宿主机/容器挂载路径前缀映射（`:8097` 优先用于由 `Item.Path` 反推唯一 `task_id`） |
 | `enabled` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` |
@@ -272,7 +274,7 @@
     - 命中 0 行 → 返回 `404`；
     - 全部命中行归属**同一个 `account_id`** → 指向同一网盘账号的同一文件，安全取链；
     - 命中行跨越 **≥ 2 个不同 `account_id`**（存在无法消歧的跨账号 `play_key` 碰撞）→ **严禁按 `last_seen_at` 或 `id` 排序猜测，必须直接拒绝取链（返回 `409 Conflict` / `404`）并触发高优先级冲突告警**。
-  - （`:19798` 共享内网模式省略 `task_id = ANY($3)`，但**同样执行跨账号多命中直接拒绝取链**。）
+  - （`:19798` 共享内网模式省略 `task_id = ANY($3)`，但**同样执行跨账号多命中直接拒绝取链**；严格模式按 [Host/CIDR 选择规则](architecture.md#31-端口物理隔离与信任边界) 使用唯一实例任务集合，未绑定文件 404。）
 
 ---
 

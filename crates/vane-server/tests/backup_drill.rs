@@ -73,7 +73,19 @@ impl Project<'_> {
         ]))
     }
 
+    fn resolver_snapshot(&self, database: &str) -> Vec<u8> {
+        success(self.compose().args(["exec", "-T", "postgres", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "fixture", "-d", database,
+            "-c", "SELECT jsonb_agg(jsonb_build_object('resolver_host',resolver_host,'resolver_allow_cidrs',resolver_allow_cidrs) ORDER BY id) FROM media_servers"]))
+    }
+
     fn verify_prewarm_backup(&self, bundle: &Path) {
+        let resolver = self.resolver_snapshot("source");
+        let fields: serde_json::Value = serde_json::from_slice(&resolver).unwrap();
+        assert_eq!(fields[0]["resolver_host"], "resolver.fixture");
+        assert_eq!(
+            fields[0]["resolver_allow_cidrs"].as_array().unwrap().len(),
+            2
+        );
         let expected = self.prewarm_snapshot("source");
         let records: serde_json::Value = serde_json::from_slice(&expected).unwrap();
         assert_eq!(records.as_array().unwrap().len(), 1);
@@ -108,6 +120,11 @@ impl Project<'_> {
                 )),
         );
         assert_eq!(
+            self.resolver_snapshot("prewarm_restore"),
+            resolver,
+            "resolver isolation columns survive restore"
+        );
+        assert_eq!(
             self.prewarm_snapshot("prewarm_restore"),
             expected,
             "restoring must preserve prewarm policy, generation, cursor and deadline"
@@ -136,8 +153,8 @@ fn seed(project: &Project, key: &MasterKey) {
     let sql = format!("
         INSERT INTO accounts(id,name,driver_kind,status,credentials_enc,refresh_token_expires_at)
         VALUES ('{account}','a','115','DISABLED',decode('{token}','hex'),now());
-        INSERT INTO media_servers(id,name,server_kind,upstream_url,api_key_enc,route_host,enabled)
-        VALUES ('{server}','s','JELLYFIN','http://fixture',decode('{api_key}','hex'),'fixture',false);
+        INSERT INTO media_servers(id,name,server_kind,upstream_url,api_key_enc,route_host,resolver_host,resolver_allow_cidrs,enabled)
+        VALUES ('{server}','s','JELLYFIN','http://fixture',decode('{api_key}','hex'),'fixture','resolver.fixture','[\"10.2.0.10/32\",\"2001:db8::/64\"]'::jsonb,false);
         INSERT INTO sync_tasks(name,account_id,remote_root_id,remote_root_path,local_root,enabled)
         VALUES ('task','{account}','0','/','/fixture',false);
         INSERT INTO task_prewarm(task_id,enabled,cron_expr,interval_secs,max_items,next_run_at,state)

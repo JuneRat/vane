@@ -25,6 +25,9 @@ pub struct MediaServerRoute {
     pub api_key: SecretString,
     /// Lower-case `Host` to match exactly, if any.
     pub route_host: Option<String>,
+    /// Internal resolver host and trusted source networks (enabled instances only).
+    pub resolver_host: Option<String>,
+    pub resolver_allow_cidrs: Arc<[vane_core::isolation::ResolverCidr]>,
     /// Dedicated listen port, if any.
     pub listen_port: Option<u16>,
     /// `task_media_servers` scope for this instance.
@@ -125,6 +128,47 @@ impl ServerTable {
         &self.servers
     }
 
+    /// Deterministic internal resolver selection: host first (plus CIDR when
+    /// configured), otherwise exactly one source-CIDR match. Never falls back
+    /// to shared mode when host verification fails or networks overlap.
+    pub fn resolver_route(
+        &self,
+        host: Option<&str>,
+        ip: Option<std::net::IpAddr>,
+    ) -> Option<Arc<MediaServerRoute>> {
+        if let Some(host) = host {
+            let authority: http::uri::Authority = host.parse().ok()?;
+            let host = normalize_host(authority.as_str());
+            let mut matches = self
+                .servers
+                .iter()
+                .filter(|s| s.resolver_host.as_deref() == Some(&host));
+            if let Some(server) = matches.next() {
+                if matches.next().is_some() {
+                    return None;
+                }
+                return (server.resolver_allow_cidrs.is_empty()
+                    || ip.is_some_and(|ip| {
+                        server
+                            .resolver_allow_cidrs
+                            .iter()
+                            .any(|cidr| cidr.contains(ip))
+                    }))
+                .then(|| server.clone());
+            }
+        }
+        let ip = ip?;
+        let mut matches = self
+            .servers
+            .iter()
+            .filter(|s| s.resolver_allow_cidrs.iter().any(|cidr| cidr.contains(ip)));
+        let server = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some(server.clone())
+    }
+
     /// Route by `Host` and the local port the request arrived on:
     /// exact (case-insensitive, port-stripped) `Host` match first, then the
     /// port-bound instance without a `route_host`, else `None` (default deny).
@@ -187,6 +231,8 @@ mod tests {
             upstream: UpstreamUrl::new("http://upstream").unwrap(),
             api_key: SecretString::new("k"),
             route_host: host.map(|h| h.to_ascii_lowercase()),
+            resolver_host: None,
+            resolver_allow_cidrs: Arc::from([]),
             listen_port: port,
             allowed_tasks: Arc::new(HashSet::new()),
             task_roots: Arc::from(vec![]),

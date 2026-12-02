@@ -108,6 +108,8 @@ async fn fixture(reply: Reply, trust: bool) -> (std::net::SocketAddr, Tasks) {
         upstream: UpstreamUrl::new(&format!("https://localhost:{upstream_port}")).unwrap(),
         api_key: SecretString::new("test-only"),
         route_host: Some("tls.media".to_owned()),
+        resolver_host: None,
+        resolver_allow_cidrs: Arc::from([]),
         listen_port: None,
         allowed_tasks: Arc::new(HashSet::new()),
         task_roots: Arc::from([]),

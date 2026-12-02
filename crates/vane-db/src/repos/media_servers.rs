@@ -23,10 +23,10 @@ pub async fn insert(
     let enc = MediaServerRow::seal_api_key(key, server.id(), server.api_key())?;
     sqlx::query_as::<_, MediaServerRow>(
         "INSERT INTO media_servers (id, name, server_kind, upstream_url, api_key_enc, route_host,
-                                    listen_port, path_prefix_map, enabled)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                                    listen_port, path_prefix_map, enabled, resolver_host, resolver_allow_cidrs)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          RETURNING id, name, server_kind, upstream_url, api_key_enc, route_host, listen_port,
-                   path_prefix_map, enabled",
+                   path_prefix_map, enabled, resolver_host, resolver_allow_cidrs",
     )
     .bind(server.id().as_uuid())
     .bind(server.name())
@@ -37,6 +37,9 @@ pub async fn insert(
     .bind(server.listen_port().map(i32::from))
     .bind(path_prefix_map_to_value(server.path_prefix_map()))
     .bind(server.enabled())
+    .bind(server.resolver_host())
+    .bind(serde_json::to_value(server.resolver_allow_cidrs())
+        .map_err(|_| DbError::invariant("invalid resolver CIDRs"))?)
     .fetch_one(pool)
     .await
     .map_err(Into::into)
@@ -48,6 +51,7 @@ pub async fn update(pool: &PgPool, server: &MediaServer, key: &MasterKey) -> Res
     let n = sqlx::query(
         "UPDATE media_servers SET name = $2, server_kind = $3, upstream_url = $4, api_key_enc = $5,
                                  route_host = $6, listen_port = $7, path_prefix_map = $8, enabled = $9,
+                                 resolver_host = $10, resolver_allow_cidrs = $11,
                                  updated_at = NOW()
          WHERE id = $1",
     )
@@ -60,6 +64,9 @@ pub async fn update(pool: &PgPool, server: &MediaServer, key: &MasterKey) -> Res
     .bind(server.listen_port().map(i32::from))
     .bind(path_prefix_map_to_value(server.path_prefix_map()))
     .bind(server.enabled())
+    .bind(server.resolver_host())
+    .bind(serde_json::to_value(server.resolver_allow_cidrs())
+        .map_err(|_| DbError::invariant("invalid resolver CIDRs"))?)
     .execute(pool)
     .await?
     .rows_affected();
@@ -69,7 +76,7 @@ pub async fn update(pool: &PgPool, server: &MediaServer, key: &MasterKey) -> Res
 /// Fetch one row.
 pub async fn get(pool: &PgPool, id: MediaServerId) -> Result<Option<MediaServerRow>> {
     sqlx::query_as::<_, MediaServerRow>(
-        "SELECT id, name, server_kind, upstream_url, api_key_enc, route_host, listen_port, path_prefix_map, enabled FROM media_servers WHERE id = $1",
+        "SELECT id, name, server_kind, upstream_url, api_key_enc, route_host, listen_port, path_prefix_map, enabled, resolver_host, resolver_allow_cidrs FROM media_servers WHERE id = $1",
     )
     .bind(id.as_uuid())
     .fetch_optional(pool)
@@ -80,7 +87,7 @@ pub async fn get(pool: &PgPool, id: MediaServerId) -> Result<Option<MediaServerR
 /// All rows, ordered by name.
 pub async fn list(pool: &PgPool) -> Result<Vec<MediaServerRow>> {
     sqlx::query_as::<_, MediaServerRow>(
-        "SELECT id, name, server_kind, upstream_url, api_key_enc, route_host, listen_port, path_prefix_map, enabled FROM media_servers ORDER BY name",
+        "SELECT id, name, server_kind, upstream_url, api_key_enc, route_host, listen_port, path_prefix_map, enabled, resolver_host, resolver_allow_cidrs FROM media_servers ORDER BY name",
     )
     .fetch_all(pool)
     .await

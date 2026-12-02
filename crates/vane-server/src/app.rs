@@ -442,6 +442,7 @@ pub fn proxy_config(cfg: &StaticConfig) -> ProxyConfig {
             .chain(cfg.internal_base_aliases.iter().cloned())
             .collect(),
         trusted_proxy_hops: cfg.trusted_proxy_hops,
+        resolver_isolation_mode: cfg.resolver_isolation_mode,
         ..ProxyConfig::default()
     }
 }
@@ -500,6 +501,8 @@ pub async fn load_server_table(pool: &PgPool, key: &MasterKey) -> Result<ServerT
             upstream: server.upstream_url().clone(),
             api_key: server.api_key().clone(),
             route_host: server.route_host().map(str::to_owned),
+            resolver_host: server.resolver_host().map(str::to_owned),
+            resolver_allow_cidrs: Arc::from(server.resolver_allow_cidrs().to_vec()),
             listen_port: server.listen_port(),
             allowed_tasks: Arc::new(allowed),
             task_roots: Arc::clone(&task_roots),

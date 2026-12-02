@@ -34,7 +34,7 @@ async function consolePage(t, { runs = [], pending = [], review, extra = {} } = 
         body: await readFile(new URL("../dist/" + file, import.meta.url)),
         contentType,
       });
-    } else if (["POST", "PUT"].includes(route.request().method()) && review) {
+    } else if (["POST", "PUT", "PATCH"].includes(route.request().method()) && review) {
       await route.fulfill(review(path, route.request().postDataJSON()));
     } else if (path in data) {
       await route.fulfill({ json: data[path] });
@@ -242,4 +242,34 @@ test("task-scoped selection survives arrivals, mixed outcomes and partial reques
     path: "/api/v1/pending-deletes/reject",
     body: { task_id: "a", ids: ["new"] },
   });
+});
+
+test("media server editor preserves, updates and clears resolver host and IPv4/IPv6 CIDRs", async (t) => {
+  const server = {id:"s",name:"隔离媒体",server_kind:"EMBY",upstream_url:"http://emby:8096",route_host:"media.test",listen_port:null,path_prefix_map:[],enabled:true,resolver_host:"emby.internal",resolver_allow_cidrs:["172.20.0.10/32","2001:db8::/64"]};
+  const calls = [];
+  const page = await consolePage(t, {extra:{"/api/v1/media-servers":[server]},review(path,body){calls.push({path,body});Object.assign(server,body);return {json:server};}});
+  await page.getByRole("button",{name:"媒体服务器",exact:true}).click();
+  await page.getByRole("button",{name:/隔离媒体/}).click();
+  assert.equal(await page.getByLabel("内部解析 Host").inputValue(),"emby.internal");
+  assert.equal(await page.getByLabel("内部解析来源 CIDR").inputValue(),"172.20.0.10/32\n2001:db8::/64");
+  await page.getByLabel("内部解析 Host").fill("other.internal");
+  await page.getByLabel("内部解析来源 CIDR").fill("10.2.0.10/32, ::ffff:10.2.0.11/128\n2001:db8:1::/64");
+  await Promise.all([
+    page.waitForResponse(r=>r.request().method()==="PATCH"),
+    page.getByRole("button",{name:"保存服务器"}).click(),
+  ]);
+  await page.getByRole("status").filter({hasText:"媒体服务器已保存"}).waitFor();
+  assert.equal(calls[0].path,"/api/v1/media-servers/s");
+  assert.equal(calls[0].body.resolver_host,"other.internal");
+  assert.deepEqual(calls[0].body.resolver_allow_cidrs,["10.2.0.10/32","::ffff:10.2.0.11/128","2001:db8:1::/64"]);
+  assert.equal("api_key" in calls[0].body,false);
+  await page.getByLabel("内部解析 Host").fill("");
+  await page.getByLabel("内部解析来源 CIDR").fill("");
+  await Promise.all([
+    page.waitForResponse(r=>r.request().method()==="PATCH"),
+    page.getByRole("button",{name:"保存服务器"}).click(),
+  ]);
+  await page.getByRole("status").filter({hasText:"媒体服务器已保存"}).waitFor();
+  assert.equal(calls[1].body.resolver_host,null);
+  assert.deepEqual(calls[1].body.resolver_allow_cidrs,[]);
 });

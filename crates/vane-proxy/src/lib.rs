@@ -53,6 +53,8 @@ pub struct ProxyConfig {
     /// Reverse-proxy hops in front of Vane whose `X-Forwarded-For` is trusted
     /// (0 = use the peer address; never trust the header blindly, §7.2).
     pub trusted_proxy_hops: u32,
+    /// Internal resolver isolation; takes effect on the next request after reload.
+    pub resolver_isolation_mode: vane_core::config::ResolverIsolationMode,
     /// How long a `:8097` sighting keeps a `play_key` "actively played" for
     /// the `:19798` P0 promotion (10 minutes, §5.3).
     pub active_playback_ttl: std::time::Duration,
@@ -66,6 +68,7 @@ impl Default for ProxyConfig {
             auth_ttl: std::time::Duration::from_secs(45),
             head_passthrough: false,
             trusted_proxy_hops: 0,
+            resolver_isolation_mode: vane_core::config::ResolverIsolationMode::Shared,
             active_playback_ttl: std::time::Duration::from_secs(10 * 60),
         }
     }

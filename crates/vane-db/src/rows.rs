@@ -138,6 +138,8 @@ pub struct MediaServerRow {
     pub upstream_url: String,
     pub api_key_enc: Vec<u8>,
     pub route_host: Option<String>,
+    pub resolver_host: Option<String>,
+    pub resolver_allow_cidrs: serde_json::Value,
     pub listen_port: Option<i32>,
     pub path_prefix_map: serde_json::Value,
     pub enabled: bool,
@@ -161,6 +163,9 @@ impl MediaServerRow {
             upstream_url: UpstreamUrl::new(&self.upstream_url)?,
             api_key: SecretString::new(api_key),
             route_host: self.route_host,
+            resolver_host: self.resolver_host,
+            resolver_allow_cidrs: serde_json::from_value(self.resolver_allow_cidrs)
+                .map_err(|_| invariant("invalid media_servers.resolver_allow_cidrs"))?,
             listen_port,
             path_prefix_map: path_prefix_map_from_value(&self.path_prefix_map)?,
             enabled: self.enabled,

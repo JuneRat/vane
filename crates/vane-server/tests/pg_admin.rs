@@ -1077,6 +1077,24 @@ async fn sighup_reload_swaps_proxy_policy_engine_policy_and_admin_token() {
     let app = bootstrap_app(env.clone(), open115, storage).await;
     assert_eq!(app.proxy.cfg().internal_bases.len(), 1);
     assert_eq!(app.engine.policy().internal_base_aliases.len(), 0);
+    env.set("VANE_RESOLVER_ISOLATION_MODE", "strict");
+    app.reload_config().unwrap();
+    assert_eq!(
+        app.proxy.cfg().resolver_isolation_mode,
+        vane_core::config::ResolverIsolationMode::Strict
+    );
+    env.set("VANE_RESOLVER_ISOLATION_MODE", "strcit");
+    assert!(app.reload_config().is_err());
+    assert_eq!(
+        app.proxy.cfg().resolver_isolation_mode,
+        vane_core::config::ResolverIsolationMode::Strict
+    );
+    env.set("VANE_RESOLVER_ISOLATION_MODE", "shared");
+    app.reload_config().unwrap();
+    assert_eq!(
+        app.proxy.cfg().resolver_isolation_mode,
+        vane_core::config::ResolverIsolationMode::Shared
+    );
 
     assert_eq!(
         admin_call(app.clone(), "GET", "/metrics", None, None)
@@ -1830,6 +1848,59 @@ async fn media_servers_crud_bindings_and_routing_table_reload() {
     .await;
     assert_eq!(status, 201, "{server}");
     let server_id = server["id"].as_str().unwrap().to_owned();
+    assert!(server["resolver_host"].is_null());
+    assert_eq!(server["resolver_allow_cidrs"], serde_json::json!([]));
+    let resolver_host = format!("resolver-{}.internal", fx.tag);
+    let endpoint = format!("/api/v1/media-servers/{server_id}");
+    let (status, configured) = admin_call(
+        app.clone(),
+        "PATCH",
+        &endpoint,
+        Some(TOKEN),
+        Some(serde_json::json!({
+            "resolver_host": resolver_host.to_ascii_uppercase(),
+            "resolver_allow_cidrs": ["::ffff:172.20.0.10/128", "2001:db8::42/64"]
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "{configured}");
+    assert_eq!(configured["resolver_host"], resolver_host);
+    assert_eq!(
+        configured["resolver_allow_cidrs"],
+        serde_json::json!(["172.20.0.10/32", "2001:db8::/64"])
+    );
+    assert!(
+        app.proxy.servers().servers()[0].resolver_allow_cidrs[0]
+            .contains("::ffff:172.20.0.10".parse().unwrap())
+    );
+    for bad in [
+        serde_json::json!({"resolver_allow_cidrs":["172.20.0.10/33"]}),
+        serde_json::json!({"resolver_host":"host:19798"}),
+    ] {
+        assert_eq!(
+            admin_call(app.clone(), "PATCH", &endpoint, Some(TOKEN), Some(bad))
+                .await
+                .0,
+            400
+        );
+    }
+    let (status, _) = admin_call(app.clone(), "POST", "/api/v1/media-servers", Some(TOKEN), Some(serde_json::json!({
+        "name": format!("resolver-duplicate-{}",fx.tag), "server_kind":"EMBY", "upstream_url":"http://emby:8096", "api_key":"test-only",
+        "route_host": format!("other-{}.internal",fx.tag), "resolver_host":resolver_host.to_ascii_uppercase()
+    }))).await;
+    assert_eq!(status, 409, "normalized resolver host must be unique");
+    let (status, cleared) = admin_call(
+        app.clone(),
+        "PATCH",
+        &endpoint,
+        Some(TOKEN),
+        Some(serde_json::json!({"resolver_host":null,"resolver_allow_cidrs":[]})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(cleared["resolver_host"].is_null());
+    assert_eq!(cleared["resolver_allow_cidrs"], serde_json::json!([]));
+
     assert_eq!(
         server["route_host"],
         format!("media-{}.example.com", fx.tag),

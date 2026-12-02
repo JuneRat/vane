@@ -111,6 +111,7 @@ OPTIONS (override VANE_* env > TOML > defaults; see docs/architecture.md §7.1):
     --proxy-listen <ADDR>           :8097 (default 0.0.0.0:8097)
     --resolver-listen <ADDR>        :19798 (default 127.0.0.1:19798)
     --admin-listen <ADDR>           :19799 (default 127.0.0.1:19799)
+    --resolver-isolation-mode <MODE> shared|strict (default shared)
     --trusted-proxy-hops <N>        reverse-proxy hops in front of :8097
 
 SIGNALS:
@@ -194,6 +195,10 @@ impl Cli {
                 }
                 "--admin-listen" => {
                     cli.layer.admin_listen = Some(parsed("--admin-listen", value()?)?)
+                }
+                "--resolver-isolation-mode" => {
+                    cli.layer.resolver_isolation_mode =
+                        Some(parsed("--resolver-isolation-mode", value()?)?)
                 }
                 "--trusted-proxy-hops" => {
                     cli.layer.trusted_proxy_hops = Some(parsed("--trusted-proxy-hops", value()?)?)
@@ -289,7 +294,7 @@ async fn run(cli: ConfigLayer) -> ExitCode {
         cfg.resolver_listen,
         shutdown_rx.clone(),
         &mut servers,
-        move |_| resolver.p_router(PRouteScope::Shared),
+        move |_| resolver.p_router(PRouteScope::Configured),
     )
     .await
     {

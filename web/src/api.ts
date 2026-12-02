@@ -59,6 +59,8 @@ export type Server = {
   server_kind: string;
   upstream_url: string;
   route_host: string | null;
+  resolver_host: string | null;
+  resolver_allow_cidrs: string[];
   listen_port: number | null;
   path_prefix_map: { container: string; host: string }[];
   enabled: boolean;

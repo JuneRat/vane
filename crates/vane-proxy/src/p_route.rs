@@ -17,6 +17,8 @@ use crate::{ClientIp, ResolveError, ResolveRequest, SharedState};
 /// Scope a `/p/` listener serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PRouteScope {
+    /// Follow the live shared/strict policy (production resolver listeners).
+    Configured,
     /// Shared internal mode: no task filter (fail-closed still applies downstream).
     Shared,
     /// Strict mode: only this media server's authorised tasks.
@@ -57,8 +59,35 @@ async fn handle_p(
     let Some(pref) = strm::parse_p_path(req.uri().path()).ok() else {
         return plain(StatusCode::NOT_FOUND, "not a /p/ path");
     };
+    let client_ip = req.extensions().get::<ClientIp>().map(|c| c.0);
     let allowed: Option<HashSet<TaskId>> = match scope {
         PRouteScope::Shared => None,
+        PRouteScope::Configured => {
+            if state.cfg().resolver_isolation_mode
+                == vane_core::config::ResolverIsolationMode::Shared
+            {
+                None
+            } else {
+                let hosts = req.headers().get_all(header::HOST);
+                if hosts.iter().count() > 1 {
+                    return plain(StatusCode::NOT_FOUND, "not found");
+                }
+                let host = match hosts.iter().next() {
+                    Some(v) => match v.to_str() {
+                        Ok(host) => Some(host),
+                        Err(_) => return plain(StatusCode::NOT_FOUND, "not found"),
+                    },
+                    None => None,
+                };
+                let Some(server) = state.servers().resolver_route(host, client_ip) else {
+                    return plain(StatusCode::NOT_FOUND, "not found");
+                };
+                if server.allowed_tasks.is_empty() {
+                    return plain(StatusCode::NOT_FOUND, "not found");
+                }
+                Some((*server.allowed_tasks).clone())
+            }
+        }
         PRouteScope::Server(id) => {
             let table = state.servers();
             let Some(server) = table.servers().iter().find(|s| s.id == id) else {
@@ -72,7 +101,6 @@ async fn handle_p(
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let client_ip = req.extensions().get::<ClientIp>().map(|c| c.0);
     // P0 promotion (§5.3): the media server's ffmpeg is transcoding something
     // a client is watching right now if the key was seen on :8097 within the
     // active-playback window; otherwise this is a background probe (P2).

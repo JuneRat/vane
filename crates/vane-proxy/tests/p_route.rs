@@ -272,3 +272,160 @@ async fn lavf_lookups_are_promoted_to_p0_only_while_the_key_is_active() {
         state.playback().is_empty() || !state.playback().is_active(&PlayKey::new("idle").unwrap())
     );
 }
+
+fn isolation_request(host: Option<&str>, ip: &str) -> Request<Body> {
+    let mut req = get("/p/115/scoped.mkv");
+    if let Some(host) = host {
+        req.headers_mut()
+            .insert(header::HOST, host.parse().unwrap());
+    }
+    req.extensions_mut()
+        .insert(axum::extract::ConnectInfo(std::net::SocketAddr::new(
+            ip.parse().unwrap(),
+            12345,
+        )));
+    req
+}
+
+fn isolated_server(
+    id: u8,
+    host: Option<&str>,
+    cidrs: &[&str],
+    tasks: Vec<TaskId>,
+) -> vane_proxy::MediaServerRoute {
+    let mut route = server(
+        id,
+        ServerSpec {
+            host: Some("media"),
+            port: None,
+            upstream: "http://up".into(),
+            scope: tasks,
+            roots: vec![],
+            prefixes: vec![],
+        },
+    );
+    route.resolver_host = host.map(str::to_owned);
+    route.resolver_allow_cidrs = cidrs
+        .iter()
+        .map(|raw| vane_core::isolation::ResolverCidr::new(raw).unwrap())
+        .collect::<Vec<_>>()
+        .into();
+    route
+}
+
+#[tokio::test]
+async fn strict_resolver_matches_hosts_and_cidrs_and_refuses_forged_or_ambiguous_sources() {
+    use vane_core::config::ResolverIsolationMode;
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.link("scoped", "https://cdn/x");
+    let a = TaskId::generate();
+    let b = TaskId::generate();
+    let routes = vec![
+        isolated_server(
+            1,
+            Some("a.internal"),
+            &["10.1.0.0/24", "2001:db8:1::/64"],
+            vec![a],
+        ),
+        isolated_server(2, Some("b.internal"), &["10.1.0.128/25"], vec![b]),
+        isolated_server(3, Some("host.only"), &[], vec![b]),
+        isolated_server(4, Some("unbound.internal"), &[], vec![]),
+    ];
+    let mut cfg = config();
+    cfg.resolver_isolation_mode = ResolverIsolationMode::Strict;
+    let state = state(cfg, routes, resolver.clone());
+    let app = state.p_router(PRouteScope::Configured);
+    for (host, ip, expected) in [
+        (Some("A.INTERNAL:19798"), "10.1.0.200", Some(a)),
+        (Some("b.internal"), "10.1.0.200", Some(b)),
+        (Some("a.internal"), "10.9.0.1", None),
+        (Some("b.internal"), "10.1.0.1", None), // Must not fall back to A's CIDR.
+        (Some("host.only"), "203.0.113.1", Some(b)),
+        (Some("other.host"), "10.1.0.1", Some(a)),
+        (None, "10.1.0.200", None), // Overlap is ambiguous.
+        (Some("other.host"), "10.1.0.200", None),
+        (None, "203.0.113.1", None),
+        (None, "2001:db8:1::42", Some(a)),
+        (None, "::ffff:10.1.0.1", Some(a)),
+        (Some("unbound.internal"), "10.1.0.1", None),
+    ] {
+        let before = resolver.calls().await.len();
+        let res = app
+            .clone()
+            .oneshot(isolation_request(host, ip))
+            .await
+            .unwrap();
+        assert_eq!(
+            res.status(),
+            if expected.is_some() {
+                StatusCode::FOUND
+            } else {
+                StatusCode::NOT_FOUND
+            },
+            "{host:?} {ip}"
+        );
+        let calls = resolver.calls().await;
+        if let Some(task) = expected {
+            assert_eq!(calls.last().unwrap().allowed, Some(HashSet::from([task])));
+        } else {
+            assert_eq!(calls.len(), before, "denied before storage resolution");
+        }
+    }
+    // Trusted proxy hops use the same ClientIp middleware as playback.
+    let mut cfg = (*state.cfg()).clone();
+    cfg.trusted_proxy_hops = 1;
+    state.set_config(cfg);
+    let mut req = isolation_request(None, "192.0.2.1");
+    req.headers_mut()
+        .insert("x-forwarded-for", "10.1.0.1".parse().unwrap());
+    assert_eq!(
+        app.clone().oneshot(req).await.unwrap().status(),
+        StatusCode::FOUND
+    );
+    let mut req = isolation_request(Some("host.only"), "192.0.2.1");
+    req.headers_mut()
+        .append(header::HOST, "a.internal".parse().unwrap());
+    assert_eq!(
+        app.oneshot(req).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn configured_resolver_changes_between_shared_and_strict_without_rebuilding_router() {
+    use vane_core::config::ResolverIsolationMode;
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.link("scoped", "https://cdn/x");
+    let state = state(config(), vec![], resolver.clone());
+    let app = state.p_router(PRouteScope::Configured);
+    assert_eq!(
+        app.clone()
+            .oneshot(isolation_request(None, "127.0.0.1"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FOUND
+    );
+    assert_eq!(resolver.calls().await[0].allowed, None);
+    let mut cfg = (*state.cfg()).clone();
+    cfg.resolver_isolation_mode = ResolverIsolationMode::Strict;
+    state.set_config(cfg);
+    assert_eq!(
+        app.clone()
+            .oneshot(isolation_request(None, "127.0.0.1"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let mut cfg = (*state.cfg()).clone();
+    cfg.resolver_isolation_mode = ResolverIsolationMode::Shared;
+    state.set_config(cfg);
+    assert_eq!(
+        app.oneshot(isolation_request(None, "127.0.0.1"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FOUND
+    );
+}

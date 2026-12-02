@@ -732,7 +732,7 @@ async fn phase1_upgrade_body(pool: PgPool, key: Arc<MasterKey>) {
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(applied, [1, 2, 3, 4]);
+    assert_eq!(applied, [1, 2, 3, 4, 5]);
     let prewarm_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM task_prewarm")
         .fetch_one(&pool)
         .await
@@ -2136,4 +2136,47 @@ async fn operator_alerts_lease_cool_down_and_recheck_current_conditions() {
         );
     })
     .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn resolver_isolation_columns_roundtrip_uniqueness_and_checked_rehydration() {
+    let Some(pool) = pool().await else { return };
+    let key = key();
+    let original = server(&pool, &key).await;
+    let mut row = media_servers::get(&pool, original.id())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(row.resolver_host.is_none());
+    assert_eq!(row.resolver_allow_cidrs, serde_json::json!([]));
+    let host = format!("resolver-{}.internal", tag());
+    row.resolver_host = Some(host.to_ascii_uppercase());
+    row.resolver_allow_cidrs = serde_json::json!(["::ffff:10.2.0.7/120", "2001:db8::7/64"]);
+    let domain = row.into_domain(&key).unwrap();
+    media_servers::update(&pool, &domain, &key).await.unwrap();
+    let row = media_servers::get(&pool, original.id())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.resolver_host.as_deref(), Some(host.as_str()));
+    assert_eq!(
+        row.resolver_allow_cidrs,
+        serde_json::json!(["10.2.0.0/24", "2001:db8::/64"])
+    );
+    let other = server(&pool, &key).await;
+    let mut duplicate = media_servers::get(&pool, other.id())
+        .await
+        .unwrap()
+        .unwrap();
+    duplicate.resolver_host = Some(host);
+    assert!(matches!(
+        media_servers::update(&pool, &duplicate.into_domain(&key).unwrap(), &key).await,
+        Err(DbError::UniqueViolation(_))
+    ));
+    let mut invalid = row.clone();
+    invalid.resolver_allow_cidrs = serde_json::json!(["10.2.0.7/33"]);
+    assert!(invalid.into_domain(&key).is_err());
+    media_servers::delete(&pool, original.id()).await.unwrap();
+    media_servers::delete(&pool, other.id()).await.unwrap();
 }

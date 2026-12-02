@@ -28,6 +28,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0004_task_prewarm.sql",
         include_str!("../migrations/0004_task_prewarm.sql"),
     ),
+    (
+        "0005_resolver_isolation.sql",
+        include_str!("../migrations/0005_resolver_isolation.sql"),
+    ),
 ];
 
 fn known_wire_values() -> BTreeSet<String> {
@@ -285,4 +289,14 @@ fn all_ten_tables_and_required_indexes_exist() {
     ] {
         assert!(MIGRATION.contains(fk), "missing FK clause {fk}");
     }
+}
+
+#[test]
+fn resolver_isolation_migration_only_adds_defaulted_columns_and_partial_unique_index() {
+    let sql = include_str!("../migrations/0005_resolver_isolation.sql");
+    assert_eq!(sql.matches("ADD COLUMN").count(), 2);
+    assert!(sql.contains("resolver_host VARCHAR(255)"));
+    assert!(sql.contains("resolver_allow_cidrs JSONB NOT NULL DEFAULT '[]'::jsonb"));
+    assert!(sql.contains("ON media_servers (resolver_host) WHERE resolver_host IS NOT NULL"));
+    assert!(!sql.contains("DROP ") && !sql.contains("RENAME ") && !sql.contains("ALTER COLUMN"));
 }

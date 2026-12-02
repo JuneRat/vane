@@ -204,6 +204,8 @@ export function ServerEditor({
             server_kind: f.get("kind"),
             upstream_url: f.get("url"),
             route_host: f.get("host") || null,
+            resolver_host: f.get("resolver_host") || null,
+            resolver_allow_cidrs: String(f.get("resolver_cidrs") || "").split(/[\s,]+/).filter(Boolean),
             listen_port: f.get("port") ? Number(f.get("port")) : null,
             enabled: f.has("enabled"),
             path_prefix_map: maps,
@@ -251,6 +253,14 @@ export function ServerEditor({
             <input name="host" defaultValue={server?.route_host || ""} />
           </label>
           <label>
+            内部解析 Host
+            <input name="resolver_host" defaultValue={server?.resolver_host || ""} placeholder="emby.internal（无端口）" />
+          </label>
+          <label>
+            内部解析来源 CIDR
+            <textarea name="resolver_cidrs" defaultValue={(server?.resolver_allow_cidrs || []).join("\n")} placeholder="172.20.0.10/32，IPv6 可用；每行一个" />
+          </label>
+          <label>
             监听端口
             <input
               type="number"
@@ -269,6 +279,7 @@ export function ServerEditor({
           />
           启用
         </label>
+        <p>严格隔离模式按内部 Host 或唯一来源 CIDR 限定实例。Host 和 CIDR 同时配置时必须都匹配；重叠 CIDR 无 Host 区分时会拒绝解析。共享模式保持原有访问规则。</p>
         <h4>路径映射</h4>
         {maps.map((m, i) => (
           <div className="line" key={i}>

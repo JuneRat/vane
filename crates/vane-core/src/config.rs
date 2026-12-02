@@ -17,6 +17,8 @@ use thiserror::Error;
 
 use crate::{enums::LogLevel, ids::Ext, secret::SecretString, strm::InternalBase};
 
+pub use crate::isolation::ResolverIsolationMode;
+
 /// Environment variable names recognised by the loader.
 pub const ENV_CONFIG: &str = "VANE_CONFIG";
 pub const ENV_DATABASE_URL: &str = "VANE_DATABASE_URL";
@@ -28,6 +30,7 @@ pub const ENV_LOG_LEVEL: &str = "VANE_LOG_LEVEL";
 pub const ENV_PROXY_LISTEN: &str = "VANE_PROXY_LISTEN";
 pub const ENV_RESOLVER_LISTEN: &str = "VANE_RESOLVER_LISTEN";
 pub const ENV_ADMIN_LISTEN: &str = "VANE_ADMIN_LISTEN";
+pub const ENV_RESOLVER_ISOLATION_MODE: &str = "VANE_RESOLVER_ISOLATION_MODE";
 pub const ENV_TRUSTED_PROXY_HOPS: &str = "VANE_TRUSTED_PROXY_HOPS";
 pub const ENV_INTERNAL_BASE: &str = "VANE_INTERNAL_BASE";
 pub const ENV_INTERNAL_BASE_ALIASES: &str = "VANE_INTERNAL_BASE_ALIASES";
@@ -171,6 +174,8 @@ pub struct ConfigLayer {
     pub admin_listen: Option<SocketAddr>,
     /// Reverse-proxy hops in front of `:8097` whose `X-Forwarded-For` is trusted.
     pub trusted_proxy_hops: Option<u32>,
+    /// Shared (default) or fail-closed instance-scoped internal resolver.
+    pub resolver_isolation_mode: Option<ResolverIsolationMode>,
     /// Canonical base written into every `.strm`.
     pub internal_base: Option<String>,
     /// Historical bases still recognised when matching `PlaybackInfo` paths.
@@ -256,6 +261,12 @@ impl ConfigLayer {
                         .map_err(|_| invalid(ENV_TRUSTED_PROXY_HOPS, &v))
                 })
                 .transpose()?,
+            resolver_isolation_mode: opt(ENV_RESOLVER_ISOLATION_MODE)
+                .map(|v| {
+                    v.parse()
+                        .map_err(|_| invalid(ENV_RESOLVER_ISOLATION_MODE, &v))
+                })
+                .transpose()?,
             internal_base: opt(ENV_INTERNAL_BASE),
             internal_base_aliases: list(ENV_INTERNAL_BASE_ALIASES)?,
             video_extensions: list(ENV_VIDEO_EXTENSIONS)?,
@@ -286,6 +297,7 @@ impl ConfigLayer {
             resolver_listen,
             admin_listen,
             trusted_proxy_hops,
+            resolver_isolation_mode,
             internal_base,
             internal_base_aliases,
             video_extensions,
@@ -374,6 +386,8 @@ pub struct StaticConfig {
     pub admin_listen: SocketAddr,
     /// Trusted reverse-proxy hop count.
     pub trusted_proxy_hops: u32,
+    /// Internal resolver isolation, live-reloaded by SIGHUP.
+    pub resolver_isolation_mode: ResolverIsolationMode,
     /// Canonical `.strm` base.
     pub internal_base: InternalBase,
     /// Historical bases still matched.
@@ -408,6 +422,7 @@ impl fmt::Display for StaticConfig {
             .field("proxy_listen", &self.proxy_listen)
             .field("resolver_listen", &self.resolver_listen)
             .field("admin_listen", &self.admin_listen)
+            .field("resolver_isolation_mode", &self.resolver_isolation_mode)
             .field("internal_base", &self.internal_base)
             .field("alert_webhook_url", &self.alert_webhook_url)
             .field("webhook_secret", &self.webhook_secret)
@@ -539,6 +554,7 @@ impl StaticConfig {
                 .admin_listen
                 .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 19799))),
             trusted_proxy_hops: layer.trusted_proxy_hops.unwrap_or(0),
+            resolver_isolation_mode: layer.resolver_isolation_mode.unwrap_or_default(),
             internal_base,
             internal_base_aliases,
             video_extensions: exts(
@@ -610,6 +626,38 @@ mod tests {
             (ENV_OPEN115_APP_ID, "100197369"),
             (ENV_INTERNAL_BASE, "http://vane.lan:19798"),
         ]
+    }
+
+    #[test]
+    fn resolver_isolation_defaults_and_strict_precedence_refuse_invalid_values() {
+        let mut values = required_env();
+        let cfg = StaticConfig::load_with(&ConfigLayer::default(), &map(&values), &[]).unwrap();
+        assert_eq!(cfg.resolver_isolation_mode, ResolverIsolationMode::Shared);
+        values.push((ENV_RESOLVER_ISOLATION_MODE, "strict"));
+        assert_eq!(
+            StaticConfig::load_with(&ConfigLayer::default(), &map(&values), &[])
+                .unwrap()
+                .resolver_isolation_mode,
+            ResolverIsolationMode::Strict
+        );
+        let cli = ConfigLayer {
+            resolver_isolation_mode: Some(ResolverIsolationMode::Shared),
+            ..Default::default()
+        };
+        assert_eq!(
+            StaticConfig::load_with(&cli, &map(&values), &[])
+                .unwrap()
+                .resolver_isolation_mode,
+            ResolverIsolationMode::Shared
+        );
+        assert!(ConfigLayer::from_env(&map(&[(ENV_RESOLVER_ISOLATION_MODE, "strcit")])).is_err());
+        assert!(toml::from_str::<ConfigLayer>("resolver_isolation_mode = 'strcit'").is_err());
+        assert_eq!(
+            toml::from_str::<ConfigLayer>("resolver_isolation_mode = 'strict'")
+                .unwrap()
+                .resolver_isolation_mode,
+            Some(ResolverIsolationMode::Strict)
+        );
     }
 
     #[test]

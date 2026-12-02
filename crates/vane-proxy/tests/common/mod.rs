@@ -134,6 +134,8 @@ pub fn server_with_kind(id: u8, spec: ServerSpec, kind: ServerKind) -> MediaServ
         upstream: UpstreamUrl::new(&spec.upstream).unwrap(),
         api_key: SecretString::new("admin-key"),
         route_host: spec.host.map(str::to_owned),
+        resolver_host: None,
+        resolver_allow_cidrs: Arc::from([]),
         listen_port: spec.port,
         allowed_tasks: Arc::new(spec.scope.into_iter().collect()),
         task_roots: Arc::from(
