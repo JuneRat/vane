@@ -3,6 +3,14 @@ export type Call = <T>(
   method?: string,
   body?: unknown,
 ) => Promise<T>;
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 export function client(token: string, signal?: AbortSignal): Call {
   return async <T>(path: string, method = "GET", body?: unknown) => {
     const res = await fetch(path, {
@@ -18,7 +26,10 @@ export function client(token: string, signal?: AbortSignal): Call {
     });
     if (!res.ok) {
       const error = await res.json().catch(() => null);
-      throw new Error(error?.error?.message || "请求失败 " + res.status);
+      throw new ApiError(
+        res.status,
+        error?.error?.message || "请求失败 " + res.status,
+      );
     }
     return res.status === 204 ? (undefined as T) : res.json();
   };

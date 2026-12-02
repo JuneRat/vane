@@ -226,30 +226,37 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .with_state(state)
 }
 
+fn static_asset(content: &'static str, content_type: &'static str) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, "no-cache"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::REFERRER_POLICY, "no-referrer"),
+        ],
+        content,
+    )
+        .into_response()
+}
 async fn ui_index() -> Response {
-    ([(header::CONTENT_TYPE,"text/html; charset=utf-8"), (header::CACHE_CONTROL,"no-cache"),
-      (header::CONTENT_SECURITY_POLICY,"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")],
-      include_str!("../../../web/dist/index.html")).into_response()
+    let mut response = static_asset(
+        include_str!("../../../web/dist/index.html"),
+        "text/html; charset=utf-8",
+    );
+    response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, axum::http::HeaderValue::from_static("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"));
+    response
 }
 async fn ui_js() -> Response {
-    (
-        [
-            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-cache"),
-        ],
+    static_asset(
         include_str!("../../../web/dist/assets/app.js"),
+        "text/javascript; charset=utf-8",
     )
-        .into_response()
 }
 async fn ui_css() -> Response {
-    (
-        [
-            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-cache"),
-        ],
+    static_asset(
         include_str!("../../../web/dist/assets/app.css"),
+        "text/css; charset=utf-8",
     )
-        .into_response()
 }
 async fn ui_fallback(req: Request) -> Response {
     let p = req.uri().path();

@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import QRCode from "qrcode";
 import {
+  ApiError,
   base,
   date,
   client,
@@ -12,7 +13,7 @@ import {
   type Server,
   type Task,
 } from "./api";
-type Props = { call: Call; act: Action };
+type Props = { call: Call; act: Action; onCreated?: () => void };
 export function AccountEditor({
   account,
   call,
@@ -63,6 +64,7 @@ export function AccountEditor({
 }
 type Session = {
   session_id: string;
+  expires_at: string;
   qrcode_content?: string;
   state?: string;
   error?: string;
@@ -71,13 +73,15 @@ export function Authorize({
   account,
   call,
   act,
+  onCreated,
 }: { account?: Account } & Props) {
   const [session, set] = useState<Session | null>(null),
     [error, report] = useState("");
   const canvas = useRef<HTMLCanvasElement>(null);
   const id = session?.session_id,
     qr = session?.qrcode_content,
-    state = session?.state;
+    state = session?.state,
+    expires = session?.expires_at;
   useEffect(() => {
     if (canvas.current && qr)
       void QRCode.toCanvas(canvas.current, qr, { width: 200 }).catch(() =>
@@ -85,8 +89,15 @@ export function Authorize({
       );
   }, [qr]);
   useEffect(() => {
-    if (!id || ["exchanged", "expired", "failed"].includes(state || "")) return;
-    let active = true;
+    if (
+      !id ||
+      !expires ||
+      ["exchanged", "expired", "failed"].includes(state || "")
+    )
+      return;
+    const deadline = Date.parse(expires);
+    let active = true,
+      delay = 2000;
     let timer: ReturnType<typeof setTimeout>;
     async function poll() {
       try {
@@ -94,15 +105,42 @@ export function Authorize({
           session_id: id,
         });
         if (!active) return;
+        report("");
+        delay = 2000;
         set(next);
         if (next.state === "exchanged") {
-          await act(async () => {}, "115 授权成功");
+          await act(async () => {
+            onCreated?.();
+          }, "115 授权成功");
           return;
         }
         if (next.state === "failed" || next.state === "expired") return;
         timer = setTimeout(poll, 2000);
       } catch (e) {
-        if (active) report(String(e));
+        if (!active) return;
+        if (
+          (e instanceof ApiError &&
+            e.status < 500 &&
+            ![408, 429].includes(e.status)) ||
+          Date.now() >= deadline
+        ) {
+          report(String(e));
+          set(
+            (old) =>
+              old && {
+                ...old,
+                state: Date.now() >= deadline ? "expired" : "failed",
+                qrcode_content: undefined,
+              },
+          );
+          return;
+        }
+        report("轮询暂时中断，正在重试…");
+        delay = Math.min(delay * 2, 12000);
+        timer = setTimeout(
+          poll,
+          Math.min(delay, Math.max(0, deadline - Date.now())),
+        );
       }
     }
     timer = setTimeout(poll, 2000);
@@ -110,7 +148,7 @@ export function Authorize({
       active = false;
       clearTimeout(timer);
     };
-  }, [id, state, call, act]);
+  }, [id, state, expires, call, act, onCreated]);
   return (
     <section>
       <form
@@ -148,6 +186,7 @@ export function ServerEditor({
   server,
   call,
   act,
+  onCreated,
 }: { server?: Server } & Props) {
   const [maps, setMaps] = useState(server?.path_prefix_map || []),
     [libraries, setLibs] = useState<Library[]>([]);
@@ -169,10 +208,10 @@ export function ServerEditor({
             path_prefix_map: maps,
             ...(key ? { api_key: key } : {}),
           };
-          void act(
-            () => call(endpoint, server ? "PATCH" : "POST", body),
-            "媒体服务器已保存",
-          );
+          void act(async () => {
+            await call(endpoint, server ? "PATCH" : "POST", body);
+            if (!server) onCreated?.();
+          }, "媒体服务器已保存");
         }}
       >
         <div className="fields">
@@ -317,7 +356,14 @@ export function TaskEditor({
   servers,
   call,
   act,
-}: { task?: Task; accounts: Account[]; servers: Server[] } & Props) {
+  signal,
+  onCreated,
+}: {
+  task?: Task;
+  accounts: Account[];
+  servers: Server[];
+  signal: AbortSignal;
+} & Props) {
   const endpoint = base + "/sync-tasks" + (task ? "/" + task.id : "");
   const [bindings, setBindings] = useState<Binding[] | null>(null),
     [catalog, setCatalog] = useState<Record<string, Library[]>>({});
@@ -367,10 +413,10 @@ export function TaskEditor({
                   local_root: f.get("local"),
                 }),
           };
-          void act(
-            () => call(endpoint, task ? "PATCH" : "POST", body),
-            "任务已保存",
-          );
+          void act(async () => {
+            await call(endpoint, task ? "PATCH" : "POST", body);
+            if (!task) onCreated?.();
+          }, "任务已保存");
         }}
       >
         <div className="fields">
@@ -424,6 +470,14 @@ export function TaskEditor({
           />
           启用
         </label>
+        {task && (
+          <p>
+            远端根目录 <code>{task.remote_root_path}</code> · ID{" "}
+            <code>{task.remote_root_id}</code>
+            <br />
+            本地根目录 <code>{task.local_root}</code>
+          </p>
+        )}
         <button>保存任务</button>
       </form>
       {task && (
@@ -548,16 +602,20 @@ export function TaskEditor({
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              const f = new FormData(e.currentTarget);
+              const form = e.currentTarget;
+              const f = new FormData(form);
+              const secret = String(f.get("secret") || "").trim();
+              const secretInput = form.elements.namedItem("secret");
+              if (secretInput instanceof HTMLInputElement)
+                secretInput.value = "";
               void act(async () => {
-                const r = await client(String(f.get("secret")))<{
-                  status: string;
-                }>(base + "/sync/trigger-path", "POST", {
-                  task_id: task.id,
-                  path: f.get("path"),
-                });
+                const r = await client(secret, signal)<{ status: string }>(
+                  base + "/sync/trigger-path",
+                  "POST",
+                  { task_id: task.id, path: f.get("path") },
+                );
                 if (r.status === "resumed_paused_run")
-                  throw Error("已优先续扫原运行，请在完成后重新触发目标路径");
+                  return "已优先续扫原运行，请在完成后重新触发目标路径";
               }, "定点请求已受理");
             }}
           >

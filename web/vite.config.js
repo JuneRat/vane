@@ -1,8 +1,10 @@
 import { defineConfig } from "vite";
 export default defineConfig({
   build: {
+    cssCodeSplit: false,
     rollupOptions: {
       output: {
+        inlineDynamicImports: true,
         entryFileNames: "assets/app.js",
         assetFileNames: "assets/app.[ext]",
       },

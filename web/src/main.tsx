@@ -78,6 +78,25 @@ function Runs({ runs, data }: { runs: Run[]; data: Data }) {
 function Quota({ a }: { a: Account }) {
   const q = a.quota_state,
     snap = q.window_snapshot;
+  const [tick, setTick] = useState(0);
+  const now = Date.now();
+  useEffect(() => {
+    const next = Math.min(
+      ...[
+        q.sync_cooldown_until,
+        q.refresh_cooldown_until,
+        q.playback_cooldown_until,
+      ]
+        .map((t) => (t ? Date.parse(t) : NaN))
+        .filter((t) => t > Date.now()),
+    );
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(
+      () => setTick((n) => n + 1),
+      Math.min(2147483647, Math.max(1, next - Date.now())),
+    );
+    return () => clearTimeout(timer);
+  }, [q, tick]);
   const days = Math.ceil(
     (Date.parse(a.refresh_token_expires_at) - Date.now()) / 86400000,
   );
@@ -109,15 +128,14 @@ function Quota({ a }: { a: Account }) {
           </small>
         ))}
       </div>
-      {(["sync", "playback", "refresh"] as const).map(
-        (k) =>
-          q[(k + "_cooldown_until") as "sync_cooldown_until"] && (
-            <small key={k}>
-              {k} 冷却至{" "}
-              {date(q[(k + "_cooldown_until") as "sync_cooldown_until"])}
-            </small>
-          ),
-      )}
+      {(["sync", "playback", "refresh"] as const).map((k) => {
+        const until = q[`${k}_cooldown_until`];
+        return until && Date.parse(until) > now ? (
+          <small key={k}>
+            {k} 冷却至 {date(until)}
+          </small>
+        ) : null;
+      })}
     </div>
   );
 }
@@ -187,6 +205,10 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
     if (!report.resolved.includes(entry.id)) return "此条目已被其他操作处理。";
     return approve ? "审批已执行" : "已驳回";
   }
+  const closeNew = useCallback(
+    () => setOpen((current) => (current === "new" ? "" : current)),
+    [],
+  );
   function navigate(n: number) {
     setTab(n);
     setOpen("");
@@ -299,7 +321,7 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
                   "new",
                   "添加 115 账号",
                   "扫码授权",
-                  <Authorize call={call} act={act} />,
+                  <Authorize call={call} act={act} onCreated={closeNew} />,
                 )}
                 {data.accounts.map((a) =>
                   row(
@@ -321,7 +343,7 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
                   "new",
                   "添加媒体服务器",
                   "Emby / Jellyfin",
-                  <ServerEditor call={call} act={act} />,
+                  <ServerEditor call={call} act={act} onCreated={closeNew} />,
                 )}
                 {data.servers.map((s) =>
                   row(
@@ -340,6 +362,8 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
                   "创建同步任务",
                   "网盘 → 媒体目录",
                   <TaskEditor
+                    signal={ctrl.signal}
+                    onCreated={closeNew}
                     accounts={data.accounts}
                     servers={data.servers}
                     call={call}
@@ -352,6 +376,7 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
                     t.name,
                     t.enabled ? "已启用" : "已停用",
                     <TaskEditor
+                      signal={ctrl.signal}
                       task={t}
                       accounts={data.accounts}
                       servers={data.servers}
