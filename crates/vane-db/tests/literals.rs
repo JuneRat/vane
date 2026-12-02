@@ -17,7 +17,14 @@ const PHASE2: &str = include_str!("../migrations/0002_phase2.sql");
 /// Every embedded migration, in order: the literal check runs over all of
 /// them so a later `ALTER` cannot smuggle in a status spelling the enums
 /// do not know.
-const MIGRATIONS: &[(&str, &str)] = &[("0001_init.sql", MIGRATION), ("0002_phase2.sql", PHASE2)];
+const MIGRATIONS: &[(&str, &str)] = &[
+    ("0001_init.sql", MIGRATION),
+    ("0002_phase2.sql", PHASE2),
+    (
+        "0003_alert_cooldowns.sql",
+        include_str!("../migrations/0003_alert_cooldowns.sql"),
+    ),
+];
 
 fn known_wire_values() -> BTreeSet<String> {
     let mut all = BTreeSet::new();

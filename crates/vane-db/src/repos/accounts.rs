@@ -96,7 +96,7 @@ pub async fn set_name(pool: &PgPool, id: AccountId, name: &str) -> Result<bool> 
 
 /// Overwrite the status column; returns whether a row matched.
 pub async fn set_status(pool: &PgPool, id: AccountId, status: AccountStatus) -> Result<bool> {
-    let n = sqlx::query("UPDATE accounts SET status = $2, updated_at = NOW() WHERE id = $1")
+    let n = sqlx::query("UPDATE accounts SET status = $2, reauth_alert_after = CASE WHEN status <> $2 THEN NULL ELSE reauth_alert_after END, updated_at = NOW() WHERE id = $1")
         .bind(id.as_uuid())
         .bind(status.as_str())
         .execute(pool)
@@ -211,7 +211,7 @@ pub async fn reauthorize(
     let updated: Option<Uuid> = sqlx::query_scalar(
         "UPDATE accounts
          SET credentials_enc = $2, refresh_token_expires_at = $3, token_version = token_version + 1,
-             status = $4, updated_at = NOW()
+             status = $4, expiry_alert_after = NULL, reauth_alert_after = NULL, updated_at = NOW()
          WHERE id = $1
          RETURNING id",
     )
@@ -254,11 +254,12 @@ pub async fn delete(pool: &PgPool, id: AccountId) -> Result<bool> {
 /// and refreshes never extend that). Returns the number of accounts flipped.
 pub async fn mark_expired_refresh_tokens(pool: &PgPool, now: OffsetDateTime) -> Result<u64> {
     let n = sqlx::query(
-        "UPDATE accounts SET status = $2, updated_at = NOW()
-         WHERE refresh_token_expires_at <= $1 AND status <> $2",
+        "UPDATE accounts SET status = $2, reauth_alert_after = NULL, updated_at = NOW()
+         WHERE refresh_token_expires_at <= $1 AND status = $3",
     )
     .bind(now)
     .bind(AccountStatus::ReauthRequired.as_str())
+    .bind(AccountStatus::Active.as_str())
     .execute(pool)
     .await?
     .rows_affected();

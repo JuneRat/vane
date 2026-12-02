@@ -3,6 +3,7 @@
 //! architecture demands atomicity (see `sync_runs::commit_page`).
 
 pub mod accounts;
+pub mod alerts;
 pub mod cloud_dirs;
 pub mod media_files;
 pub mod media_servers;

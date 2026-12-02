@@ -23,6 +23,7 @@ services:
       # Optional; when unset the data dir key file (generated on first start) is used.
       VANE_MASTER_KEY: ${VANE_MASTER_KEY:-}
       VANE_METRICS_UNAUTHENTICATED: ${VANE_METRICS_UNAUTHENTICATED:-false}
+      VANE_ALERT_WEBHOOK_URL: ${VANE_ALERT_WEBHOOK_URL:-}
       VANE_WEBHOOK_SECRET: ${VANE_WEBHOOK_SECRET:-}
       VANE_DATA_DIR: /data
       VANE_LOG_LEVEL: ${VANE_LOG_LEVEL:-info}

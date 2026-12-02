@@ -574,7 +574,7 @@ where
 /// Upgrade a real Phase 1 database in place: create a fresh database, apply
 /// **only** `0001`, write rows exactly as the Phase 1 application did (raw
 /// SQL, Phase 1 JSONB shapes, a real sealed credential envelope), then run the
-/// embedded migrator — which must apply exactly `0002` — and read everything
+/// embedded migrator — which must apply the subsequent migrations — and read everything
 /// back through the Phase 2 row types and repositories.
 #[tokio::test]
 #[ignore]
@@ -732,7 +732,7 @@ async fn phase1_upgrade_body(pool: PgPool, key: Arc<MasterKey>) {
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(applied, [1, 2], "exactly one pending migration was applied");
+    assert_eq!(applied, [1, 2, 3]);
     migrate(&pool).await.unwrap(); // idempotent afterwards
 
     // --- Phase 2 reads of Phase 1 data ------------------------------------
@@ -1972,4 +1972,160 @@ async fn domain_mapping_rejects_violating_rows() {
         media_files::count_by_status(&pool, t.id()).await.unwrap(),
         vec![("ACTIVE".to_owned(), 1)]
     );
+}
+
+#[tokio::test]
+#[ignore]
+async fn operator_alerts_lease_cool_down_and_recheck_current_conditions() {
+    use vane_core::enums::AccountStatus;
+    use vane_db::repos::alerts::{self, AlertKind::*};
+    if database_url().is_none() {
+        return;
+    }
+    with_scratch_database(|pool| async move {
+        migrate(&pool).await.unwrap();
+        let k = key();
+        let a = account(&pool, &k).await;
+        let id = a.id();
+        sqlx::query(
+            "UPDATE accounts SET refresh_token_expires_at=now()+interval '2 days' WHERE id=$1",
+        )
+        .bind(id.as_uuid())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let (left, right) = tokio::join!(
+            alerts::claim(&pool, RefreshExpiring),
+            alerts::claim(&pool, RefreshExpiring)
+        );
+        let mut held = [left.unwrap(), right.unwrap()].into_iter().flatten();
+        let first = held.next().unwrap();
+        assert!(held.next().is_none(), "only one delivery lease");
+        assert_eq!(first.id, id.as_uuid());
+        assert!(first.expires_at.is_some());
+        // A worker that never acknowledges becomes eligible again after its short lease.
+        sqlx::query("UPDATE accounts SET expiry_alert_after=now()-interval '1 second' WHERE id=$1")
+            .bind(first.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let retry = alerts::claim(&pool, RefreshExpiring)
+            .await
+            .unwrap()
+            .unwrap();
+        alerts::acknowledge(&pool, RefreshExpiring, &first)
+            .await
+            .unwrap();
+        let due: OffsetDateTime =
+            sqlx::query_scalar("SELECT expiry_alert_after FROM accounts WHERE id=$1")
+                .bind(first.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            due, retry.claimed_until,
+            "an old worker cannot consume a newer lease"
+        );
+        alerts::acknowledge(&pool, RefreshExpiring, &retry)
+            .await
+            .unwrap();
+        let due: OffsetDateTime =
+            sqlx::query_scalar("SELECT expiry_alert_after FROM accounts WHERE id=$1")
+                .bind(first.id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(due > OffsetDateTime::now_utc() + time::Duration::hours(23));
+        assert!(
+            alerts::claim(&pool, RefreshExpiring)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        accounts::set_status(&pool, id, AccountStatus::ReauthRequired)
+            .await
+            .unwrap();
+        let alert = alerts::claim(&pool, ReauthRequired).await.unwrap().unwrap();
+        assert_eq!(alert.name, a.name());
+        alerts::acknowledge(&pool, ReauthRequired, &alert)
+            .await
+            .unwrap();
+        accounts::set_status(&pool, id, AccountStatus::ReauthRequired)
+            .await
+            .unwrap();
+        assert!(
+            alerts::claim(&pool, ReauthRequired)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        accounts::reauthorize(&pool, id, &creds("new"), &k)
+            .await
+            .unwrap();
+        assert!(
+            alerts::claim(&pool, ReauthRequired)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        accounts::set_status(&pool, id, AccountStatus::ReauthRequired)
+            .await
+            .unwrap();
+        assert!(
+            alerts::claim(&pool, ReauthRequired)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        let task = task_for(&a, "/media/alerts");
+        sync_tasks::insert(&pool, &task).await.unwrap();
+        let run = sync_runs::start(&pool, task.id(), SyncRunMode::Full, 2, 0)
+            .await
+            .unwrap();
+        let mut entries = Vec::new();
+        for raw in ["12", "13"] {
+            let file = writing_file(&task, &a, raw, Some(raw), &format!("{raw}.strm"));
+            media_files::insert(&pool, &file).await.unwrap();
+            entries.push(pending_deletes::FreezeRequest {
+                sync_run_id: run.id.as_uuid(),
+                sync_run_seq: run.run_seq,
+                media_file_id: file.id().as_uuid(),
+                expected_row_version: 1,
+                file_id: raw.into(),
+                file_category: FileCategory::Video,
+                local_root_snapshot: "/media/alerts".into(),
+                local_rel_path: format!("{raw}.strm"),
+            });
+        }
+        pending_deletes::freeze_many(&pool, task.id(), &entries)
+            .await
+            .unwrap();
+        let frozen = alerts::claim(&pool, PendingDeletes).await.unwrap().unwrap();
+        assert_eq!(frozen.id, task.id().as_uuid());
+        assert_eq!(frozen.pending_count, Some(2));
+        assert!(
+            alerts::claim(&pool, PendingDeletes)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        sqlx::query("UPDATE pending_deletes SET resolution=$1 WHERE task_id=$2")
+            .bind(PendingDeleteResolution::RejectedDiscarded.as_str())
+            .bind(frozen.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE sync_tasks SET pending_alert_after=NULL WHERE id=$1")
+            .bind(frozen.id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            alerts::claim(&pool, PendingDeletes)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    })
+    .await;
 }

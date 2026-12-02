@@ -7,6 +7,7 @@ rust-version.workspace = true
 # No internal dependencies (AGENTS.md §2). Every external crate below is part of
 # the §1.2 stack: typed errors, the AEAD/KDF/hash trio, config (TOML), time and ids.
 [dependencies]
+url = "2"
 prometheus = { version = "0.14", default-features = false }
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

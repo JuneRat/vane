@@ -10,6 +10,7 @@
 //! depend on every other Vane crate (AGENTS.md §2).
 
 pub mod admin;
+mod alerts;
 pub mod app;
 pub mod auth_sessions;
 mod metrics;

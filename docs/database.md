@@ -14,7 +14,7 @@
 - **SQLx 查询模式**：默认使用运行时 `sqlx::query` / `sqlx::query_as`（`FromRow`）；若后续启用编译期校验宏，必须同步提交 `.sqlx/` 目录并支持 `SQLX_OFFLINE=true`。
 - **端口与映射**：`vane-db` 实现 `vane-core` 中定义的 `CredentialStore` 与仓储端口；Row 到领域实体统一经 `TryFrom<Row>` 调用受检构造函数或 `rehydrate(Params)`，禁止绕过领域不变量。
 - **集成测试执行**：依赖真实 PG 18 的集成测试标记 `#[ignore]`，由 CI 独立拉起 `postgres:18-alpine` 执行 `cargo test --workspace -- --ignored`。 测试统一从 `VANE_TEST_DATABASE_URL` 读取连接串（CI 由 service 容器注入；本地未设置时用例直接跳过，保持 `--ignored` 绿灯）；每个用例使用 UUID 后缀的独立命名，可在同一数据库上重复执行。
-- **版本化迁移**：`crates/vane-db/migrations/` 由 `sqlx::migrate!()` 内嵌，`0001_init.sql` 为 Phase 1 基线，`0002_phase2.sql` 为 Phase 2 增量。后续迁移**只能追加**：纯 `ALTER TABLE ... ADD COLUMN`（新列可空或带默认值，PG 18 原地加列不重写表、不锁写），禁止 `DROP`/`RENAME`/改类型；`tests/literals.rs` 对**每个**迁移文件校验受控字面量，`phase1_rows_survive_the_phase2_migration_in_place` 在一次性数据库里只应用 `0001` → 写入 Phase 1 真实形态的行 → 用完整迁移器补 `0002` → 用新 Row/仓储读回，证明原地升级无损可读。
+- **版本化迁移**：`crates/vane-db/migrations/` 由 `sqlx::migrate!()` 内嵌，`0001_init.sql` 为 Phase 1 基线，`0002_phase2.sql` 为 Phase 2 增量，`0003_alert_cooldowns.sql` 为主动告警增加三个可空时间戳。后续迁移**只能追加**：纯 `ALTER TABLE ... ADD COLUMN`（新列可空或带默认值，PG 18 原地加列不重写表、不锁写），禁止 `DROP`/`RENAME`/改类型；`tests/literals.rs` 对**每个**迁移文件校验受控字面量，`phase1_rows_survive_the_phase2_migration_in_place` 在一次性数据库里只应用 `0001` → 写入 Phase 1 真实形态的行 → 用完整迁移器补 `0002` → 用新 Row/仓储读回，证明原地升级无损可读。
 
 ---
 
@@ -34,6 +34,7 @@
 | `credentials_enc` | `BYTEA` | `NOT NULL`，带 `[version][kdf_mode]` 头的 XChaCha20-Poly1305 密文信封（AAD 绑定 `accounts.id`）；账号行仅在 OAuth `poll` 成功后创建 |
 | `token_version` | `BIGINT` | `NOT NULL DEFAULT 1`，Refresh Token 乐观锁版本号 |
 | `refresh_token_expires_at` | `TIMESTAMPTZ` | `NOT NULL`，`refresh_token` 绝对到期时间（115 官方：自首次授权起固定 1 年，刷新**不延长**；Wave 0 实测确认）。调度器在到期前 30 天告警，到期后账号置 `REAUTH_REQUIRED` |
+| `expiry_alert_after` / `reauth_alert_after` | `TIMESTAMPTZ` | 可空，分别代表账号临期与重授权告警的下一次允许领取时间。重新授权时清空两列。状态切换时清空重授权告警期限 |
 | `ip_scope` | `VARCHAR(32)` | `NOT NULL DEFAULT 'GLOBAL'`，`GLOBAL` / `IP_FAMILY` / `CLIENT_IP` |
 | `quota_config` | `JSONB` | `NOT NULL DEFAULT '{}'::jsonb`，扁平 snake_case，每个键缺省回落安全默认（领域类型 `vane_core::entity::RateLimits`，经 `QuotaParams::validate` 校验；JSONB 编解码 `vane_db::json::QuotaConfigJson`），键全表见下 |
 
@@ -90,6 +91,7 @@
 | `local_root` | `TEXT` | `NOT NULL UNIQUE`，规范化本地绝对根目录（应用层同时校验禁父子嵌套重叠） |
 | `last_run_seq` | `BIGINT` | `NOT NULL DEFAULT 0`，任务内严格单调递增同步序号计数器 |
 | `delete_budget_config` | `JSONB` | `NOT NULL DEFAULT '{}'::jsonb`，视频与元数据各自删除预算阈值 |
+| `pending_alert_after` | `TIMESTAMPTZ` | 可空，按任务汇总发送待审批删除告警的下一次允许领取时间 |
 | `soft_delete_scans` | `INTEGER` | `NOT NULL DEFAULT 2`，软删除宽限扫描次数（≥ 1） |
 | `max_component_bytes` | `INTEGER` | `NOT NULL DEFAULT 240`，单段文件名最大 UTF-8 字节数 |
 | `fsync_files` | `BOOLEAN` | `NOT NULL DEFAULT FALSE`，是否对落盘文件逐个 `sync_all()` |
@@ -332,6 +334,8 @@
 - **物理删除**：本地 `unlinkat` 视 `ENOENT` 为幂等成功，再提交 DB `status = 'DELETED'`；若删盘后、提交 DB 前崩溃，下次扫描遇 `ENOENT` 自动收敛为 `DELETED`。残留 `.vane.tmp.*` 在同步遍历对应目录时顺带清理。
 
 ---
+
+告警工作器用 `FOR UPDATE SKIP LOCKED` 在同一条语句中选取满足业务条件且冷却到期的行并领取 15 分钟。确认送达时根据实体 ID 和领取时写入的期限执行比较更新，再将冷却延长至 24 小时。另一进程或重启后的工作器可以继续处理已到期的领取，过时的回执无法覆盖后续领取。详见 [architecture.md §7.6](architecture.md#76-无人值守告警)。
 
 ## 5. 并发锁与连接守卫契约
 

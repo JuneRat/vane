@@ -43,6 +43,9 @@ pub const ENV_WEBHOOK_SECRET: &str = "VANE_WEBHOOK_SECRET";
 /// trusted reverse proxy that enforces access itself.
 pub const ENV_METRICS_UNAUTHENTICATED: &str = "VANE_METRICS_UNAUTHENTICATED";
 
+/// Optional outbound JSON alert receiver. The entire URL is a secret.
+pub const ENV_ALERT_WEBHOOK_URL: &str = "VANE_ALERT_WEBHOOK_URL";
+
 /// Default probe order when no explicit path is given.
 pub const DEFAULT_CONFIG_PATHS: &[&str] = &["./config.toml", "/etc/vane/config.toml"];
 
@@ -90,13 +93,12 @@ pub enum ConfigError {
     #[error("cannot read config file {0}: {1}")]
     ReadConfig(PathBuf, #[source] std::io::Error),
     /// TOML syntax or schema error.
-    #[error("invalid config file {path}: {source}")]
+    #[error("invalid TOML configuration in {path} at line {line}")]
     Parse {
         /// File that failed to parse.
         path: PathBuf,
-        /// Underlying error.
-        #[source]
-        source: toml::de::Error,
+        /// Line of the syntax or schema error (the TOML may contain secrets).
+        line: usize,
     },
     /// An environment variable could not be parsed.
     #[error("invalid value for {key}: {reason}")]
@@ -184,6 +186,9 @@ pub struct ConfigLayer {
     /// `VANE_WEBHOOK_SECRET` — `[Phase 2]` webhook auth; blank counts as unset.
     #[serde(rename = "webhook_secret", deserialize_with = "de_secret")]
     pub webhook_secret: Option<SecretString>,
+    /// Outbound operator alerts. URLs may contain a secret in their path or query.
+    #[serde(deserialize_with = "de_secret")]
+    pub alert_webhook_url: Option<SecretString>,
     /// `VANE_METRICS_UNAUTHENTICATED` (`true` / `false`).
     pub metrics_unauthenticated: Option<bool>,
 }
@@ -257,6 +262,7 @@ impl ConfigLayer {
             subtitle_extensions: list(ENV_SUBTITLE_EXTENSIONS)?,
             image_extensions: list(ENV_IMAGE_EXTENSIONS)?,
             nfo_extension: opt(ENV_NFO_EXTENSION),
+            alert_webhook_url: opt(ENV_ALERT_WEBHOOK_URL).map(SecretString::new),
             webhook_secret: opt(ENV_WEBHOOK_SECRET).map(SecretString::new),
             metrics_unauthenticated: boolean(ENV_METRICS_UNAUTHENTICATED)?,
         })
@@ -287,6 +293,7 @@ impl ConfigLayer {
             image_extensions,
             nfo_extension,
             webhook_secret,
+            alert_webhook_url,
             metrics_unauthenticated
         );
         self
@@ -298,13 +305,38 @@ impl ConfigLayer {
             fs::read_to_string(path).map_err(|e| ConfigError::ReadConfig(path.to_path_buf(), e))?;
         toml::from_str(&text).map_err(|source| ConfigError::Parse {
             path: path.to_path_buf(),
-            source,
+            line: source.span().map_or(1, |span| {
+                1 + text.as_bytes()[..span.start]
+                    .iter()
+                    .filter(|b| **b == b'\n')
+                    .count()
+            }),
         })
     }
 }
 
 fn de_secret<'de, D: Deserializer<'de>>(d: D) -> Result<Option<SecretString>, D::Error> {
     Ok(Option::<String>::deserialize(d)?.map(SecretString::new))
+}
+
+fn resolve_alert_url(raw: Option<SecretString>) -> Result<Option<SecretString>, ConfigError> {
+    let Some(raw) = raw.filter(|v| !v.expose().trim().is_empty()) else {
+        return Ok(None);
+    };
+    let url = url::Url::parse(raw.expose())
+        .ok()
+        .filter(|url| {
+            matches!(url.scheme(), "https" | "http")
+                && url.has_host()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.fragment().is_none()
+        })
+        .ok_or_else(|| ConfigError::Invalid {
+            field: "alert_webhook_url",
+            reason: "expected an HTTP(S) URL with a host and without userinfo or fragment".into(),
+        })?;
+    Ok(Some(SecretString::new(url.to_string())))
 }
 
 /// Strict boolean spelling shared by every `VANE_*` switch.
@@ -357,6 +389,8 @@ pub struct StaticConfig {
     /// Shared secret for the `[Phase 2]` path-trigger webhook; `None` keeps
     /// the endpoint disabled. Redacted in `Debug` / `Display`.
     pub webhook_secret: Option<SecretString>,
+    /// Outbound alert receiver, redacted in diagnostics.
+    pub alert_webhook_url: Option<SecretString>,
     /// Serve `GET /metrics` without the bearer token (default `false`).
     pub metrics_unauthenticated: bool,
 }
@@ -375,6 +409,7 @@ impl fmt::Display for StaticConfig {
             .field("resolver_listen", &self.resolver_listen)
             .field("admin_listen", &self.admin_listen)
             .field("internal_base", &self.internal_base)
+            .field("alert_webhook_url", &self.alert_webhook_url)
             .field("webhook_secret", &self.webhook_secret)
             .field("metrics_unauthenticated", &self.metrics_unauthenticated)
             .finish_non_exhaustive()
@@ -526,6 +561,7 @@ impl StaticConfig {
             webhook_secret: layer
                 .webhook_secret
                 .filter(|s| !s.expose().trim().is_empty()),
+            alert_webhook_url: resolve_alert_url(layer.alert_webhook_url)?,
             metrics_unauthenticated: layer.metrics_unauthenticated.unwrap_or(false),
         })
     }
@@ -665,6 +701,37 @@ trusted_proxy_hops = 2
     }
 
     #[test]
+    fn operator_receiver_is_optional_validated_and_redacted() {
+        assert_eq!(
+            resolve_alert_url(Some(SecretString::new("  "))).unwrap(),
+            None
+        );
+        let mut vars = required_env();
+        vars.push((
+            ENV_ALERT_WEBHOOK_URL,
+            "https://example.test/private?key=secret-marker",
+        ));
+        let config = StaticConfig::load_with(&ConfigLayer::default(), &map(&vars), &[]).unwrap();
+        assert!(
+            config
+                .alert_webhook_url
+                .as_ref()
+                .unwrap()
+                .expose()
+                .contains("secret-marker")
+        );
+        assert!(!format!("{config:?} {config}").contains("secret-marker"));
+        for raw in [
+            "file:///secret-marker",
+            "http://user:secret-marker@example.test",
+            "http://example.test/#secret-marker",
+        ] {
+            let err = resolve_alert_url(Some(SecretString::new(raw))).unwrap_err();
+            assert!(!format!("{err:?} {err}").contains("secret-marker"));
+        }
+    }
+
+    #[test]
     fn bad_toml_and_unknown_keys_are_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("c.toml");
@@ -673,6 +740,13 @@ trusted_proxy_hops = 2
             ConfigLayer::from_toml_file(&p),
             Err(ConfigError::Parse { .. })
         ));
+        fs::write(
+            &p,
+            "alert_webhook_url = \"https://example.test/secret-marker",
+        )
+        .unwrap();
+        let err = ConfigLayer::from_toml_file(&p).unwrap_err();
+        assert!(!format!("{err} {err:?}").contains("secret-marker"));
         fs::write(&p, "log_level = ").unwrap();
         assert!(matches!(
             ConfigLayer::from_toml_file(&p),

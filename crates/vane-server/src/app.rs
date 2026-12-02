@@ -157,6 +157,7 @@ pub struct App {
     pub proxy: Arc<ProxyState>,
     /// Debounced library refresh.
     pub notifier: Arc<Debouncer>,
+    alerts: crate::alerts::AlertWorker,
     /// Device-code sessions.
     pub sessions: Arc<AuthSessions>,
     /// Background runs.
@@ -177,6 +178,8 @@ pub enum BootError {
     /// Master key resolution.
     #[error(transparent)]
     Crypto(#[from] CryptoError),
+    #[error("could not build operator alert HTTP client")]
+    AlertClient,
     /// Database.
     #[error(transparent)]
     Db(#[from] DbError),
@@ -297,6 +300,8 @@ impl App {
             ServerTable::default(),
             resolver.clone(),
         )?);
+        let alerts = crate::alerts::AlertWorker::spawn(pool.clone(), cfg.alert_webhook_url.clone())
+            .map_err(|_| BootError::AlertClient)?;
         let app = Arc::new(Self {
             cfg: ArcSwap::from_pointee(cfg),
             source,
@@ -315,6 +320,7 @@ impl App {
             sessions: Arc::new(AuthSessions::new(Duration::from_secs(10 * 60))),
             runs: Arc::new(RunRegistry::default()),
             webhook_limiter: Arc::new(WebhookLimiter::default()),
+            alerts,
             started_at: OffsetDateTime::now_utc(),
         });
         app.reload_servers().await?;
@@ -382,6 +388,7 @@ impl App {
         )?);
         self.proxy.set_config(proxy_config(&new));
         self.engine.set_policy(sync_policy(&new));
+        self.alerts.configure(new.alert_webhook_url.clone());
         self.cfg.store(Arc::clone(&new));
         Ok(new)
     }
@@ -407,6 +414,7 @@ impl App {
     /// within `grace` (abort the rest — their advisory locks are released by
     /// the session teardown), then close the pool.
     pub async fn shutdown(&self, grace: Duration) -> usize {
+        self.alerts.stop();
         self.notifier.shutdown();
         let aborted = self.runs.drain(grace).await;
         if aborted > 0 {
