@@ -418,7 +418,18 @@ async fn trigger_path_webhook_has_its_own_secret_and_an_entry_limit() {
         "1",
         vec![sfile("501", "Movie.mkv", 700 * 1024 * 1024, "pcw1")],
     );
-    let (status, started) = trigger(Arc::clone(app), body.clone(), bearer(SECRET)).await;
+    set_listing_delay(&fx.storage, Duration::from_millis(200));
+    let (first, second) = tokio::join!(
+        trigger(Arc::clone(app), body.clone(), bearer(SECRET)),
+        trigger(Arc::clone(app), body.clone(), header_secret(SECRET)),
+    );
+    let (accepted, busy) = if first.0 == 202 {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(busy.0, 409, "{busy:?}");
+    let (status, started) = accepted;
     assert_eq!(status, 202, "{started}");
     assert_eq!(started["mode"], "PATH_TRIGGER");
     assert_eq!(started["path"], "Movies");
@@ -434,6 +445,11 @@ async fn trigger_path_webhook_has_its_own_secret_and_an_entry_limit() {
     assert_eq!(row.local_rel_path(), Some("Movies/Movie.strm"));
     wait_idle(app).await;
 
+    set_listing_delay(&fx.storage, Duration::ZERO);
+    *fx.storage.ancestors.lock().unwrap() = Some(vec![(
+        "1".into(),
+        vec![("0".into(), "".into()), ("1".into(), "Movies".into())],
+    )]);
     // Path governance and task resolution.
     for (bad, status, why) in [
         (
@@ -486,7 +502,7 @@ async fn trigger_path_webhook_has_its_own_secret_and_an_entry_limit() {
 
     // Entry limit: budget exhausted → 429 even with the right secret, and
     // the window reopens.
-    app.webhook_limiter.configure(2, Duration::from_secs(2));
+    app.webhook_limiter.configure(2, Duration::from_secs(120));
     let good = serde_json::json!({ "task_id": id, "path": "Movies" });
     assert_eq!(
         trigger(Arc::clone(app), good.clone(), header_secret(SECRET))
@@ -569,7 +585,7 @@ async fn trigger_path_resolves_the_task_from_an_absolute_path_and_resumes_paused
     // case needs a database without a `/`-rooted task and is unit-tested).
     let (status, err) = trigger(
         Arc::clone(app),
-        serde_json::json!({ "task_id": id, "path": "/elsewhere/x" }),
+        serde_json::json!({ "task_id": id, "path": format!("{root}-other/x") }),
         secret(),
     )
     .await;

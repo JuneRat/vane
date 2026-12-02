@@ -1377,54 +1377,14 @@ async fn task_run(
         // Refuse here instead of spawning a run that would only fail.
         return Err(ApiError::from(SyncError::TaskDisabled(task_id)));
     }
-    if mode == SyncRunMode::Incremental {
-        // The engine checks this too; answering 400 here spares a run row
-        // that would only abort with `Unsupported`.
-        let account = accounts::get(&state.app.pool, task.account_id())
-            .await?
-            .ok_or_else(|| ApiError::not_found("account"))?;
-        let Ok(kind) = account.driver_kind.parse::<DriverKind>() else {
-            return Err(ApiError::internal(
-                "accounts.driver_kind is not a known driver",
-            ));
-        };
-        let caps = state.app.drivers.get(kind).map(|d| d.capabilities());
-        if caps.is_none_or(|c| !c.flat_recent_listing || !c.ancestor_chain) {
-            return Err(ApiError::from(SyncError::Unsupported(
-                "this task's driver cannot run INCREMENTAL (no flat listing / ancestor chain)"
-                    .into(),
-            )));
-        }
-    }
-    // Fail fast when another run or an approval holds the task lock; the
-    // spawned run re-acquires it on its own — non-waiting, so two concurrent
-    // triggers that both pass this probe can never run back to back: the
-    // second one fails with TaskBusy instead of queueing silently.
-    match PgAdvisoryLockGuard::try_acquire(&state.app.pool, LockDomain::SyncTask, id).await? {
-        None => {
-            return Err(ApiError::conflict(
-                "task is busy: another run or approval holds its lock",
-            ));
-        }
-        Some(guard) => {
-            if let Err(e) = guard.unlock().await {
-                tracing::error!(error = %e, "advisory unlock failed after run probe; session detached");
-            }
-        }
-    }
-    let engine = Arc::clone(&state.app.engine);
+    let opts = RunOptions {
+        force,
+        mode,
+        ..RunOptions::default()
+    };
+    let run = state.app.engine.try_reserve(task_id, opts, None).await?;
     state.app.runs.spawn(async move {
-        match engine
-            .run_task(
-                task_id,
-                RunOptions {
-                    force,
-                    nowait: true,
-                    mode,
-                },
-            )
-            .await
-        {
+        match run.run().await {
             Ok(outcome) => tracing::info!(task = %task_id, mode = %mode, status = ?outcome.report().status, "manual sync run finished"),
             Err(e) => tracing::warn!(task = %task_id, mode = %mode, error = %e, "manual sync run failed"),
         }
@@ -1490,48 +1450,31 @@ fn resolve_target(task: &SyncTask, raw: &str) -> ApiResult<String> {
     }
     // Absolute paths may carry any number of trailing slashes (`/media/x/`);
     // a relative one names a directory exactly.
-    let absolute: Option<String> = raw
-        .strip_prefix('/')
-        .map(|rest| format!("/{}", rest.trim_end_matches('/')));
-    let rel = if let Some(abs) = absolute
-        .as_deref()
-        .and_then(|a| a.strip_prefix('/'))
-        .filter(|a| !a.is_empty())
-    {
-        // Absolute: must equal the task's remote root or lie below it.
+    let rel = if raw.starts_with('/') {
+        let absolute = raw.trim_end_matches('/');
         let root = task.remote_root_path().as_str().trim_end_matches('/');
-        let rest = if root.is_empty() {
-            abs
-        } else {
-            abs.strip_prefix(root.trim_start_matches('/'))
-                .ok_or_else(|| {
-                    ApiError::bad_request(format!(
-                        "path {raw:?} is not under the task's remote root {:?}",
-                        task.remote_root_path().as_str()
-                    ))
-                })?
-        };
-        let rest = rest.trim_start_matches('/');
-        if rest.is_empty() {
+        if absolute == root {
             return Err(ApiError::bad_request(
                 "path names the task root; trigger a FULL run instead",
             ));
         }
-        rest.to_owned()
-    } else if absolute.is_some() {
-        // "/" (or "//"): the root itself.
-        return Err(ApiError::bad_request(
-            "path names the task root; trigger a FULL run instead",
-        ));
+        absolute
+            .strip_prefix(root)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .ok_or_else(|| {
+                ApiError::bad_request(format!(
+                    "path {raw:?} is not under the task's remote root {:?}",
+                    task.remote_root_path().as_str()
+                ))
+            })?
     } else {
-        raw.to_owned()
+        raw
     };
-    validate_relative_path(&rel)
-        .map_err(|e| ApiError::bad_request(format!("path {:?}: {e}", raw)))?;
+    validate_relative_path(rel).map_err(|e| ApiError::bad_request(format!("path {raw:?}: {e}")))?;
     if rel.split('/').count() > 64 {
         return Err(ApiError::bad_request("path exceeds 64 components"));
     }
-    Ok(rel)
+    Ok(rel.to_owned())
 }
 
 /// `POST /api/v1/sync/trigger-path` (architecture.md §7.3): targeted
@@ -1579,75 +1522,34 @@ async fn trigger_path(
     if !task.enabled() && !body.force {
         return Err(ApiError::from(SyncError::TaskDisabled(task.id())));
     }
-    // Fail fast when another run or an approval holds the task lock; the
-    // spawned run re-acquires it on its own, non-waiting.
-    match PgAdvisoryLockGuard::try_acquire(
-        &state.app.pool,
-        LockDomain::SyncTask,
-        task.id().as_uuid(),
-    )
-    .await?
-    {
-        None => {
-            return Err(ApiError::conflict(
-                "task is busy: another run or approval holds its lock",
-            ));
-        }
-        Some(guard) => {
-            if let Err(e) = guard.unlock().await {
-                tracing::error!(error = %e, "advisory unlock failed after trigger-path probe; session detached");
-            }
-        }
-    }
     let task_id = task.id();
-    let engine = Arc::clone(&state.app.engine);
-    let response_path = target.clone();
-    // Priority rule: a paused run resumes before anything new is layered on.
-    if sync_runs::paused_run(&state.app.pool, task_id)
-        .await?
-        .is_some()
-    {
-        state.app.runs.spawn(async move {
-            match engine.run_task(task_id, RunOptions { force: body.force, nowait: true, mode: SyncRunMode::Full }).await {
-                Ok(outcome) => tracing::info!(task = %task_id, status = ?outcome.report().status, "trigger-path resumed the paused run"),
-                Err(e) => tracing::warn!(task = %task_id, error = %e, "resuming the paused run for trigger-path failed"),
-            }
-        });
-        return Ok((
-            StatusCode::ACCEPTED,
-            Json(serde_json::json!({
-                "status": "resumed_paused_run",
-                "task_id": task_id.as_uuid(),
-                "path": response_path,
-            })),
-        ));
+    let opts = RunOptions {
+        force: body.force,
+        ..RunOptions::default()
+    };
+    let run = state
+        .app
+        .engine
+        .try_reserve(task_id, opts, Some(&target))
+        .await?;
+    let resumed = run.is_resume();
+    let mut response = serde_json::json!({ "task_id": task_id.as_uuid(), "path": target });
+    response["status"] = if resumed {
+        "resumed_paused_run"
+    } else {
+        "started"
+    }
+    .into();
+    if !resumed {
+        response["mode"] = SyncRunMode::PathTrigger.as_str().into();
     }
     state.app.runs.spawn(async move {
-        match engine
-            .run_path_trigger(
-                task_id,
-                &target,
-                RunOptions {
-                    force: body.force,
-                    nowait: true,
-                    mode: SyncRunMode::Full,
-                },
-            )
-            .await
-        {
+        match run.run().await {
             Ok(outcome) => tracing::info!(task = %task_id, path = %target, status = ?outcome.report().status, "path-trigger run finished"),
             Err(e) => tracing::warn!(task = %task_id, path = %target, error = %e, "path-trigger run failed"),
         }
     });
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(serde_json::json!({
-            "status": "started",
-            "task_id": task_id.as_uuid(),
-            "path": response_path,
-            "mode": SyncRunMode::PathTrigger.as_str(),
-        })),
-    ))
+    Ok((StatusCode::ACCEPTED, Json(response)))
 }
 
 /// Whether a task's remote root contains the absolute remote path `abs`
@@ -1959,7 +1861,17 @@ mod tests {
             "outside the root"
         );
         assert_eq!(resolve_target(&media, " movies/x ").unwrap(), "movies/x");
-        for bad in ["", "/", "/media/", "movies/", "../x", "movies//x", "a/./b"] {
+        for bad in [
+            "",
+            "/",
+            "/media/",
+            "movies/",
+            "../x",
+            "movies//x",
+            "/media//movies",
+            "/media///movies",
+            "a/./b",
+        ] {
             assert!(resolve_target(&media, bad).is_err(), "{bad:?}");
         }
         // A task rooted at `/` owns every absolute path.
@@ -1969,6 +1881,7 @@ mod tests {
             "anything/deep"
         );
         assert!(resolve_target(&everything, "/").is_err());
+        assert!(resolve_target(&everything, "//movies").is_err());
     }
 
     #[test]

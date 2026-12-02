@@ -80,7 +80,7 @@ pub async fn by_rel_path(
     task_id: TaskId,
     remote_rel_path: &str,
 ) -> Result<Option<CloudDirRow>> {
-    sqlx::query_as::<_, CloudDirRow>("SELECT id, task_id, dir_id, parent_dir_id, remote_rel_path, remote_mtime, last_seen_run_seq FROM cloud_dirs WHERE task_id = $1 AND remote_rel_path = $2")
+    sqlx::query_as::<_, CloudDirRow>("SELECT id, task_id, dir_id, parent_dir_id, remote_rel_path, remote_mtime, last_seen_run_seq FROM cloud_dirs WHERE task_id = $1 AND remote_rel_path = $2 ORDER BY last_seen_run_seq DESC, updated_at DESC, id DESC LIMIT 1")
         .bind(task_id.as_uuid())
         .bind(remote_rel_path)
         .fetch_optional(pool)

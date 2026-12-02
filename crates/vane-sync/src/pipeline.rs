@@ -50,7 +50,7 @@ use vane_db::{
     LockDomain, PgAdvisoryLockGuard,
     json::QuotaConfigJson,
     repos::{accounts, media_files, sync_runs, sync_tasks},
-    rows::{CloudDirRecord, StagedItem},
+    rows::{CloudDirRecord, StagedItem, SyncRunRow},
 };
 use vane_drivers::{DriverError, ErrorKind, ListPage, PathNode, StorageDriver};
 
@@ -75,6 +75,19 @@ pub struct RunOptions {
     /// target path, see [`SyncEngine::run_path_trigger`]. A resumed
     /// `PAUSED_COOLDOWN` run keeps the mode it was started with.
     pub mode: SyncRunMode,
+}
+
+impl RunOptions {
+    fn validate_target(self, target: Option<&str>) -> Result<()> {
+        if let Some(path) = target {
+            validate_relative_path(path)?;
+        } else if self.mode == SyncRunMode::PathTrigger {
+            return Err(SyncError::Inconsistent(
+                "PATH_TRIGGER runs need a target path: use run_path_trigger".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Counters written to `sync_runs.stats`.
@@ -712,9 +725,12 @@ impl RunCtx<'_> {
         if !c.paused && c.abort.is_none() && !state.lock().await.is_exhausted() {
             tracing::warn!("BFS ended with directories still queued");
         }
-        if c.failed_dirs > 0 {
-            sync_runs::add_failed_dirs(&self.pool, self.run_id, c.failed_dirs).await?;
-        }
+        let failed_dirs = sync_runs::get(&self.pool, self.run_id)
+            .await?
+            .ok_or_else(|| SyncError::Inconsistent("sync run vanished during listing".into()))?
+            .failed_dirs;
+        let failed = u32::try_from(failed_dirs)
+            .map_err(|_| SyncError::Inconsistent("negative failed_dirs".into()))?;
         if c.paused {
             // The workers persisted the exact page cursor before stopping;
             // only the status and the cooldown column remain.
@@ -730,7 +746,7 @@ impl RunCtx<'_> {
         Ok(ListingResult {
             paused: c.paused,
             abort: c.abort,
-            failed: c.failed_dirs,
+            failed,
         })
     }
 }
@@ -739,7 +755,6 @@ impl RunCtx<'_> {
 struct BfsControl {
     paused: bool,
     abort: Option<String>,
-    failed_dirs: u32,
     /// Directories the run has committed to listing (seed included).
     dirs_listed: u32,
     /// Subdirectories dropped because of the path-trigger bound.
@@ -872,10 +887,7 @@ async fn bfs_worker(
                     ctx.stat(|s| s.samples_skipped += u64::from(samples));
                 }
                 if too_deep > 0 {
-                    control
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .failed_dirs += too_deep;
+                    sync_runs::add_failed_dirs(ctx.db(), ctx.run_id, too_deep).await?;
                     tracing::warn!(dir = %entry.rel_path, count = too_deep, "directories beyond max_depth skipped; delete phase will be skipped");
                 }
                 let (records, mut queued): (Vec<_>, Vec<_>) = dirs.into_iter().unzip();
@@ -908,10 +920,8 @@ async fn bfs_worker(
                 return Ok(());
             }
             PageResult::Failed => {
-                control
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .failed_dirs += 1;
+                // Record the failure before a later checkpoint can omit this directory.
+                sync_runs::add_failed_dirs(ctx.db(), ctx.run_id, 1).await?;
                 state.lock().await.abandon(worker);
                 tracing::warn!(dir = %entry.dir_id, rel = %entry.rel_path, "directory listing failed; delete phase will be skipped");
             }
@@ -952,6 +962,39 @@ enum Resume {
     Full(Option<crate::bfs::Checkpoint>),
     Incremental(Option<incremental::OffsetCheckpoint>),
     PathTrigger(Option<crate::bfs::Checkpoint>),
+    Broken(String),
+}
+
+// Resolved while holding the task lock, before acknowledging a manual trigger.
+struct RunSetup {
+    task: SyncTask,
+    paused: Option<SyncRunRow>,
+    watermark: Option<OffsetDateTime>,
+    mode: SyncRunMode,
+    degraded: bool,
+    target: Option<String>,
+    driver: Arc<dyn StorageDriver>,
+    limits: RateLimits,
+}
+
+/// A manual run admitted under its task lock. Moving it into a background
+/// worker keeps the same PostgreSQL session locked through execution.
+pub struct ReservedRun {
+    engine: Arc<SyncEngine>,
+    setup: RunSetup,
+    guard: PgAdvisoryLockGuard,
+}
+
+impl ReservedRun {
+    /// Whether a paused run takes precedence over the new request.
+    pub fn is_resume(&self) -> bool {
+        self.setup.paused.is_some()
+    }
+
+    /// Execute the admitted run without releasing its lock between tasks.
+    pub async fn run(self) -> Result<RunOutcome> {
+        self.engine.run_with_guard(self.setup, self.guard).await
+    }
 }
 
 impl SyncEngine {
@@ -959,11 +1002,6 @@ impl SyncEngine {
     /// advisory lock (step 1 and step 8). A `PAUSED_COOLDOWN` run of the
     /// task is resumed in its own mode whatever `opts.mode` says.
     pub async fn run_task(&self, task_id: TaskId, opts: RunOptions) -> Result<RunOutcome> {
-        if opts.mode == SyncRunMode::PathTrigger {
-            return Err(SyncError::Inconsistent(
-                "PATH_TRIGGER runs need a target path: use run_path_trigger".into(),
-            ));
-        }
         self.run_locked_entry(task_id, opts, None).await
     }
 
@@ -979,9 +1017,30 @@ impl SyncEngine {
         remote_rel_path: &str,
         opts: RunOptions,
     ) -> Result<RunOutcome> {
-        validate_relative_path(remote_rel_path)?;
         self.run_locked_entry(task_id, opts, Some(remote_rel_path))
             .await
+    }
+
+    /// Admit a background run now or return TaskBusy to its caller.
+    pub async fn try_reserve(
+        self: &Arc<Self>,
+        task: TaskId,
+        opts: RunOptions,
+        target: Option<&str>,
+    ) -> Result<ReservedRun> {
+        opts.validate_target(target)?;
+        let guard = self.try_lock_task(task).await?;
+        Ok(ReservedRun {
+            engine: Arc::clone(self),
+            setup: self.prepare_run(task, opts, target).await?,
+            guard,
+        })
+    }
+
+    async fn try_lock_task(&self, task: TaskId) -> Result<PgAdvisoryLockGuard> {
+        PgAdvisoryLockGuard::try_acquire(&self.pool, LockDomain::SyncTask, task.as_uuid())
+            .await?
+            .ok_or(SyncError::TaskBusy(task))
     }
 
     async fn run_locked_entry(
@@ -990,14 +1049,23 @@ impl SyncEngine {
         opts: RunOptions,
         target: Option<&str>,
     ) -> Result<RunOutcome> {
+        opts.validate_target(target)?;
         let guard = if opts.nowait {
-            PgAdvisoryLockGuard::try_acquire(&self.pool, LockDomain::SyncTask, task_id.as_uuid())
-                .await?
-                .ok_or(SyncError::TaskBusy(task_id))?
+            self.try_lock_task(task_id).await?
         } else {
             crate::lock_task(&self.pool, task_id).await?
         };
-        let outcome = self.run_locked(task_id, opts, target).await;
+        let setup = self.prepare_run(task_id, opts, target).await?;
+        self.run_with_guard(setup, guard).await
+    }
+
+    async fn run_with_guard(
+        &self,
+        setup: RunSetup,
+        guard: PgAdvisoryLockGuard,
+    ) -> Result<RunOutcome> {
+        let task_id = setup.task.id();
+        let outcome = self.run_locked(setup).await;
         // Step 8: explicit release. On error the guard's Drop detaches the
         // session, so the lock is never leaked either way.
         if let Err(e) = guard.unlock().await {
@@ -1012,15 +1080,17 @@ impl SyncEngine {
         Ok(outcome)
     }
 
-    async fn run_locked(
+    async fn prepare_run(
         &self,
         task_id: TaskId,
         opts: RunOptions,
         target: Option<&str>,
-    ) -> Result<RunOutcome> {
-        let task = sync_tasks::get(&self.pool, task_id)
+    ) -> Result<RunSetup> {
+        let row = sync_tasks::get_row(&self.pool, task_id)
             .await?
             .ok_or(SyncError::TaskNotFound(task_id))?;
+        let watermark = row.incremental_watermark;
+        let task = SyncTask::try_from(row)?;
         if !task.enabled() && !opts.force {
             return Err(SyncError::TaskDisabled(task_id));
         }
@@ -1041,6 +1111,59 @@ impl SyncEngine {
             serde_json::from_value::<QuotaConfigJson>(account.quota_config.clone())
                 .map_err(|e| SyncError::Inconsistent(format!("accounts.quota_config: {e}")))?
                 .to_limits()?;
+        sync_runs::supersede_extra_paused(&self.pool, task_id).await?;
+        let paused = sync_runs::paused_run(&self.pool, task_id).await?;
+        let requested = if target.is_some() {
+            SyncRunMode::PathTrigger
+        } else {
+            opts.mode
+        };
+        let degraded =
+            paused.is_none() && requested == SyncRunMode::Incremental && watermark.is_none();
+        let mode = match &paused {
+            Some(row) => row.mode()?,
+            None if degraded => SyncRunMode::Full,
+            None => requested,
+        };
+        let caps = driver.capabilities();
+        match mode {
+            SyncRunMode::Incremental if !caps.flat_recent_listing || !caps.ancestor_chain => {
+                return Err(SyncError::Unsupported(
+                    "INCREMENTAL requires flat listing and ancestor chains".into(),
+                ));
+            }
+            SyncRunMode::PathTrigger if !caps.ancestor_chain => {
+                return Err(SyncError::Unsupported(
+                    "PATH_TRIGGER requires ancestor chains".into(),
+                ));
+            }
+            _ => {}
+        }
+        Ok(RunSetup {
+            task,
+            paused,
+            mode,
+            degraded,
+            watermark,
+            target: target.map(str::to_owned),
+            driver,
+            limits,
+        })
+    }
+
+    async fn run_locked(&self, setup: RunSetup) -> Result<RunOutcome> {
+        let RunSetup {
+            task,
+            paused,
+            mode: run_mode,
+            degraded,
+            watermark,
+            target,
+            driver,
+            limits,
+        } = setup;
+        let task_id = task.id();
+        let driver_kind = driver.kind();
         let account_id = task.account_id();
         self.governor.configure(account_id, limits);
         // The persisted cooldown columns are authoritative for the breakers
@@ -1058,119 +1181,35 @@ impl SyncEngine {
         let root = RootDir::open(task.local_root().as_str()).map_err(|e| {
             SyncError::LocalRootUnavailable(task.local_root().as_str().to_owned(), e)
         })?;
-        let caps = driver.capabilities();
-        if (!caps.flat_recent_listing || !caps.ancestor_chain)
-            && (opts.mode == SyncRunMode::Incremental || target.is_some())
-        {
-            return Err(SyncError::Unsupported(
-                "flat reverse-chronological listing and ancestor chains".into(),
-            ));
-        }
-        let task_row = sync_tasks::get_row(&self.pool, task_id)
-            .await?
-            .ok_or(SyncError::TaskNotFound(task_id))?;
-
-        // One resumable run per task, then resume it instead of starting another.
-        sync_runs::supersede_extra_paused(&self.pool, task_id).await?;
-        let paused = sync_runs::paused_run(&self.pool, task_id).await?;
-        let (run_id, run_seq, resume, resumed, run_mode, started_at, degraded) = match paused {
-            Some(r) => {
-                let vane_db::rows::SyncRunRow {
-                    id: run_uuid,
-                    run_seq: seq,
-                    bfs_checkpoint,
-                    mode,
-                    started_at,
-                    ..
-                } = r;
-                let run_mode = mode
-                    .parse()
-                    .map_err(|e| SyncError::Inconsistent(format!("sync_runs.mode: {e}")))?;
-                sync_runs::set_status(
-                    &self.pool,
-                    SyncRunId::from_uuid(run_uuid),
-                    SyncRunStatus::Running,
-                    None,
-                )
-                .await?;
-                let resume = match (&run_mode, bfs_checkpoint) {
-                    (SyncRunMode::Full, Some(v)) => {
-                        match serde_json::from_value::<crate::bfs::Checkpoint>(v) {
-                            Ok(cp) => Resume::Full(Some(cp)),
-                            Err(e) => {
-                                tracing::warn!(run = %run_uuid, error = %e, "unreadable checkpoint; restarting the scan from the root (staging is idempotent)");
-                                Resume::Full(None)
-                            }
-                        }
-                    }
-                    (SyncRunMode::Full, None) => Resume::Full(None),
-                    (SyncRunMode::Incremental, v) => Resume::Incremental(
-                        v.map(serde_json::from_value::<incremental::OffsetCheckpoint>)
-                            .transpose()
-                            .map_err(|e| {
-                                SyncError::Inconsistent(format!("incremental checkpoint: {e}"))
-                            })?,
-                    ),
-                    (SyncRunMode::PathTrigger, v) => Resume::PathTrigger(
-                        v.map(serde_json::from_value::<crate::bfs::Checkpoint>)
-                            .transpose()
-                            .map_err(|e| {
-                                SyncError::Inconsistent(format!("path-trigger checkpoint: {e}"))
-                            })?,
-                    ),
-                };
-                (
-                    SyncRunId::from_uuid(run_uuid),
-                    u64::try_from(seq).unwrap_or(0),
-                    resume,
-                    true,
-                    run_mode,
-                    started_at,
-                    false,
-                )
+        let resumed = paused.is_some();
+        let (run_id, run_seq, resume, started_at) = match paused {
+            Some(row) => {
+                let run_id = SyncRunId::from_uuid(row.id);
+                let seq = row.seq();
+                let resume = Resume::decode(run_mode, row.bfs_checkpoint);
+                sync_runs::set_status(&self.pool, run_id, SyncRunStatus::Running, None).await?;
+                (run_id, seq, resume, row.started_at)
             }
             None => {
-                let mut mode = if target.is_some() {
-                    SyncRunMode::PathTrigger
-                } else {
-                    opts.mode
-                };
-                // No watermark yet: an incremental run has nothing to stop
-                // at, so it degrades to a full scan that seeds the cursor
-                // (architecture.md §6.1). Recorded as the FULL run it is.
-                let degraded =
-                    mode == SyncRunMode::Incremental && task_row.incremental_watermark.is_none();
                 if degraded {
-                    tracing::info!(
-                        task = %task_id,
-                        "INCREMENTAL requested without an incremental_watermark; running FULL to seed it"
-                    );
-                    mode = SyncRunMode::Full;
+                    tracing::info!(task = %task_id, "INCREMENTAL requested without an incremental_watermark; running FULL to seed it");
                 }
                 let (n_video, n_meta) = media_files::baseline_counts(&self.pool, task_id).await?;
                 let started_at = OffsetDateTime::now_utc();
                 let nr = sync_runs::start(
                     &self.pool,
                     task_id,
-                    mode,
+                    run_mode,
                     u32::try_from(n_video).unwrap_or(u32::MAX),
                     u32::try_from(n_meta).unwrap_or(u32::MAX),
                 )
                 .await?;
-                (
-                    nr.id,
-                    nr.run_seq,
-                    Resume::for_mode(mode, None),
-                    false,
-                    mode,
-                    started_at,
-                    degraded,
-                )
+                (nr.id, nr.run_seq, Resume::fresh(run_mode), started_at)
             }
         };
         let policy = self.policy();
         let inc = incremental::State::new(incremental::stop_threshold(
-            task_row.incremental_watermark,
+            watermark,
             policy.config.incremental_safety_margin,
         ));
         let ctx = RunCtx {
@@ -1196,7 +1235,7 @@ impl SyncEngine {
             creds: RwLock::new(creds),
             downloads_halted: AtomicBool::new(false),
             inc,
-            path_target: target.map(str::to_owned),
+            path_target: if resumed { None } else { target },
         };
         let outcome = ctx.execute(resume).await;
         if let Ok(outcome) = &outcome {
@@ -1208,12 +1247,47 @@ impl SyncEngine {
 }
 
 impl Resume {
-    fn for_mode(mode: SyncRunMode, cp: Option<crate::bfs::Checkpoint>) -> Self {
+    fn fresh(mode: SyncRunMode) -> Self {
         match mode {
-            SyncRunMode::Full => Self::Full(cp),
+            SyncRunMode::Full => Self::Full(None),
             SyncRunMode::Incremental => Self::Incremental(None),
-            SyncRunMode::PathTrigger => Self::PathTrigger(cp),
+            SyncRunMode::PathTrigger => Self::PathTrigger(None),
         }
+    }
+
+    fn decode(mode: SyncRunMode, value: Option<serde_json::Value>) -> Self {
+        let Some(value) = value else {
+            return if mode == SyncRunMode::PathTrigger {
+                Self::Broken("PATH_TRIGGER checkpoint without a target path".into())
+            } else {
+                Self::fresh(mode)
+            };
+        };
+        let decoded = match mode {
+            SyncRunMode::Full => serde_json::from_value(value).map(|cp| Self::Full(Some(cp))),
+            SyncRunMode::Incremental => {
+                serde_json::from_value(value).map(|cp| Self::Incremental(Some(cp)))
+            }
+            SyncRunMode::PathTrigger => serde_json::from_value::<crate::bfs::Checkpoint>(value)
+                .map(|cp| {
+                    if cp
+                        .target
+                        .as_deref()
+                        .is_some_and(|p| validate_relative_path(p).is_ok())
+                    {
+                        Self::PathTrigger(Some(cp))
+                    } else {
+                        Self::Broken("PATH_TRIGGER checkpoint without a valid target path".into())
+                    }
+                }),
+        };
+        decoded.unwrap_or_else(|_| match mode {
+            SyncRunMode::Full => {
+                tracing::warn!("invalid FULL checkpoint; replaying the full scan from its root");
+                Self::Full(None)
+            }
+            _ => Self::Broken(format!("invalid {mode} checkpoint")),
+        })
     }
 }
 
@@ -1238,45 +1312,12 @@ impl RunCtx<'_> {
         Ok(())
     }
 
-    /// The cursor a paused run of this mode resumes from, or `None` when the
-    /// stored checkpoint is unreadable (the run restarts from the top; the
-    /// staging table is idempotent). A `PATH_TRIGGER` run whose checkpoint
-    /// lost its target cannot be resumed meaningfully: it is aborted.
-    fn resume_checkpoint(
-        &self,
-        resume: Resume,
-    ) -> (
-        Option<crate::bfs::Checkpoint>,
-        Option<incremental::OffsetCheckpoint>,
-        Option<String>,
-    ) {
-        match resume {
-            Resume::Full(cp) => (cp, None, None),
-            Resume::Incremental(cp) => (None, cp, None),
-            Resume::PathTrigger(cp) => match cp {
-                Some(cp) if cp.target.is_none() => (
-                    None,
-                    None,
-                    Some("PATH_TRIGGER checkpoint without a target path".into()),
-                ),
-                other => (other, None, None),
-            },
-        }
-    }
-
     async fn execute(&self, resume: Resume) -> Result<RunOutcome> {
-        let (bfs_cp, inc_cp, broken) = self.resume_checkpoint(resume);
-        if let Some(reason) = broken {
-            self.finish(SyncRunStatus::AbortedError, Some(&reason))
-                .await?;
-            return Ok(RunOutcome::Aborted(
-                self.report(SyncRunStatus::AbortedError, Some(reason)).await,
-            ));
-        }
-        // Step 2: the listing of this mode.
-        let listing = match self.mode {
-            SyncRunMode::Full => self.bfs(bfs_cp).await?,
-            SyncRunMode::PathTrigger => match path_trigger::run(self, bfs_cp).await {
+        // Step 2: decode the saved cursor for this run's actual mode.
+        let listing = match resume {
+            Resume::Broken(reason) => ListingResult::aborted(reason),
+            Resume::Full(cp) => self.bfs(cp).await?,
+            Resume::PathTrigger(cp) => match path_trigger::run(self, cp).await {
                 Ok(listing) => listing,
                 // The target is not under the root (any more): the run ends
                 // here, honestly, as an abort that touched nothing.
@@ -1291,8 +1332,9 @@ impl RunCtx<'_> {
                 }
                 Err(e) => return Err(e),
             },
-            SyncRunMode::Incremental => incremental::run(self, inc_cp).await?,
+            Resume::Incremental(cp) => incremental::run(self, cp).await?,
         };
+        self.stat(|s| s.failed_dirs = u64::from(listing.failed));
         if listing.paused {
             let stats = serde_json::to_value(self.stats_snapshot())?;
             sync_runs::merge_stats(&self.pool, self.run_id, &stats).await?;
@@ -1309,7 +1351,6 @@ impl RunCtx<'_> {
                 self.report(SyncRunStatus::AbortedError, Some(reason)).await,
             ));
         }
-        self.stat(|s| s.failed_dirs = u64::from(listing.failed));
         if listing.failed > 0 {
             let reason = format!(
                 "{} listing{} failed after retries; diff and delete phases skipped",

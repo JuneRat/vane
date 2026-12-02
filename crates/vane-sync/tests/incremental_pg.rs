@@ -15,7 +15,7 @@ use time::OffsetDateTime;
 use vane_core::{
     crypto::MasterKey,
     entity::{Account, SyncTask},
-    enums::{FileStatus, SyncRunMode, SyncRunStatus},
+    enums::{FileCategory, FileStatus, SyncRunMode, SyncRunStatus},
     ids::{FileId, TaskId},
 };
 use vane_db::repos::{accounts, cloud_dirs, pending_deletes, sync_runs, sync_tasks};
@@ -166,11 +166,12 @@ async fn incremental_listing_stops_at_the_watermark_and_advances_it() {
     // Newest first; `page_size = 2` so the early stop is visible as a page
     // that is never requested. `old` is below (watermark − 10 min), so the
     // run stops at it and never sees `later`.
+    let newest = at(3_600);
     let wm = ts(at(0));
     set_watermark(&engine.pool, t.id(), wm).await;
     driver.set_flat(FlatSpec {
         entries: vec![
-            FlatEntry::video("201", "1", "New.mkv", 700 * MB, "pcnew", at(3_600)),
+            FlatEntry::video("201", "1", "New.mkv", 700 * MB, "pcnew", newest),
             FlatEntry::video("202", "1", "Older.mkv", 700 * MB, "pcolder", at(-7_200)),
             FlatEntry::video("203", "1", "Later.mkv", 700 * MB, "pclater", at(-7_300)),
         ],
@@ -200,7 +201,7 @@ async fn incremental_listing_stops_at_the_watermark_and_advances_it() {
     assert!(!dir.path().join("Movies/Later.strm").exists());
     // The cursor moved to the newest staged arrival, and only forward.
     let wm1 = watermark(&engine.pool, t.id()).await.unwrap();
-    assert_eq!(wm1, ts(at(3_600)));
+    assert_eq!(wm1, ts(newest));
     let run = latest_run(&engine.pool, t.id()).await;
     assert_eq!(run.mode, "INCREMENTAL");
     assert_eq!(
@@ -241,13 +242,18 @@ async fn incremental_resolves_unknown_parents_through_path_chains_and_refuses_ot
             "88",
             vec![("0", "根目录"), ("99", "Elsewhere"), ("88", "X")],
         ),
+        ("89", vec![("0", "根目录"), ("1", "Movies")]),
     ]);
+    driver.set("1", DirSpec::new(vec![]));
     driver.set_flat(FlatSpec {
         entries: vec![
             FlatEntry::video("301", "77", "A.mkv", 700 * MB, "pca", at(1)),
             FlatEntry::video("302", "1", "Root.mkv", 700 * MB, "pcroot", at(2)),
             FlatEntry::video("303", "77", "B.mkv", 700 * MB, "pcb", at(3)),
             FlatEntry::video("304", "88", "Foreign.mkv", 700 * MB, "pcforeign", at(4)),
+            FlatEntry::video("306", "88", "Other.mkv", 700 * MB, "pcother", at(5)),
+            FlatEntry::video("307", "89", "Missing.mkv", 700 * MB, "pcmissing", at(6)),
+            FlatEntry::video("308", "89", "Missing2.mkv", 700 * MB, "pcmissing2", at(7)),
         ],
         ..FlatSpec::default()
     });
@@ -257,7 +263,7 @@ async fn incremental_resolves_unknown_parents_through_path_chains_and_refuses_ot
     // second file under `77` hit the run's cache.
     assert_eq!(
         driver.ancestor_calls(),
-        vec!["77".to_owned(), "88".to_owned()]
+        vec!["77".to_owned(), "88".to_owned(), "89".to_owned()]
     );
     // Paths came out right and the verified chain was backfilled.
     assert_eq!(
@@ -303,7 +309,7 @@ async fn incremental_resolves_unknown_parents_through_path_chains_and_refuses_ot
             s.cross_root_skipped,
             s.unknown_parent_skipped
         ),
-        (3, 1, 0)
+        (3, 2, 2)
     );
     assert_eq!((s.created, s.deleted), (3, 0));
     assert!(
@@ -328,7 +334,7 @@ async fn incremental_resolves_unknown_parents_through_path_chains_and_refuses_ot
     });
     let report = run_mode(&engine, &t, SyncRunMode::Incremental).await;
     assert_eq!(report.stats.created, 1);
-    assert_eq!(driver.ancestor_calls().len(), 2, "snapshot hit, no query");
+    assert_eq!(driver.ancestor_calls().len(), 3, "snapshot hit, no query");
     assert!(dir.path().join("2024/New/C.strm").exists());
 }
 
@@ -378,12 +384,13 @@ async fn incremental_429_pauses_at_the_page_offset_and_resumes_without_losing_gr
     };
     driver.root(vec![subdir("1", "Movies")]);
     run_full(&engine, &t).await;
+    let newest = at(2_000);
     let wm = ts(at(-86_400));
     set_watermark(&engine.pool, t.id(), wm).await;
     driver.set_flat(FlatSpec {
         entries: vec![
             FlatEntry::video("501", "1", "A.mkv", 700 * MB, "pc5a", at(1_000)),
-            FlatEntry::video("502", "1", "B.mkv", 700 * MB, "pc5b", at(2_000)),
+            FlatEntry::video("502", "1", "B.mkv", 700 * MB, "pc5b", newest),
         ],
         page_size: 1,
         behavior: Behavior::RateLimitedFrom(1),
@@ -432,7 +439,7 @@ async fn incremental_429_pauses_at_the_page_offset_and_resumes_without_losing_gr
         .unwrap();
     assert!(out.is_terminal());
     assert_eq!(driver.flat_calls(), vec![(1, 1000)], "resumed at offset 1");
-    assert_eq!(watermark(&engine.pool, t.id()).await, Some(ts(at(2_000))));
+    assert_eq!(watermark(&engine.pool, t.id()).await, Some(ts(newest)));
     assert!(dir.path().join("Movies/A.strm").exists());
     assert!(dir.path().join("Movies/B.strm").exists());
     let runs = sync_runs::list_for_task(&engine.pool, t.id(), 10)
@@ -724,7 +731,11 @@ async fn path_trigger_walks_down_to_the_target_and_scans_only_that_subtree() {
         (0, 0)
     );
 
-    // A second trigger resolves the target from the snapshot: no walk.
+    // A matching live chain confirms the cached target without a root walk.
+    driver.set_ancestors(vec![(
+        "11",
+        vec![("0", ""), ("1", "Movies"), ("11", "2024")],
+    )]);
     driver.clear_calls();
     let out = engine
         .run_path_trigger(t.id(), "Movies/2024", RunOptions::default())
@@ -750,8 +761,8 @@ async fn path_trigger_walks_down_to_the_target_and_scans_only_that_subtree() {
     );
     assert_eq!(
         driver.calls(),
-        vec![("1", 0)],
-        "`Movies` came from the snapshot; only its listing looked for `Nope`"
+        vec![("0", 0), ("1", 0)],
+        "an unknown target is resolved from the root"
     );
     let run = latest_run(&engine.pool, t.id()).await;
     assert_eq!(run.status, "ABORTED_ERROR");
@@ -760,7 +771,127 @@ async fn path_trigger_walks_down_to_the_target_and_scans_only_that_subtree() {
 
 #[tokio::test]
 #[ignore]
-async fn path_trigger_429_during_the_walk_pauses_and_resumes_with_its_target() {
+async fn moved_path_trigger_target_discards_staging_and_resolves_replacement() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    driver.root(vec![subdir("1", "Movies")]);
+    driver.set(
+        "1",
+        DirSpec::new(vec![
+            file("901", "Old.mkv", 700 * MB, "pcold", None),
+            subdir("4", "Failed"),
+            subdir("2", "More"),
+        ]),
+    );
+    driver.set("2", DirSpec::new(vec![]));
+    driver.set("4", DirSpec::new(vec![]));
+    driver.behavior("4", Behavior::Permanent);
+    driver.behavior("2", Behavior::RateLimited);
+    let paused = engine
+        .run_path_trigger(t.id(), "Movies", RunOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(paused.report().status, SyncRunStatus::PausedCooldown);
+    assert_eq!(paused.report().stats.failed_dirs, 1);
+    assert_eq!(
+        sync_runs::staged_items(&engine.pool, paused.report().run_id)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // A different directory now owns the requested name. The old subtree's
+    // queued directory and staged file must both be discarded.
+    driver.root(vec![subdir("3", "Movies")]);
+    driver.set_ancestors(vec![("1", vec![("99", "Elsewhere"), ("1", "Movies")])]);
+    driver.set(
+        "3",
+        DirSpec::new(vec![file("902", "New.mkv", 700 * MB, "pcnew", None)]),
+    );
+    accounts::set_sync_cooldown(&engine.pool, t.account_id(), None)
+        .await
+        .unwrap();
+    driver.clear_calls();
+    let done = engine
+        .run_task(t.id(), RunOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(done.report().run_id, paused.report().run_id);
+    assert_eq!(done.report().status, SyncRunStatus::Completed);
+    assert_eq!(driver.calls(), vec![("0", 0), ("3", 0)]);
+    assert!(dir.path().join("Movies/New.strm").is_file());
+    assert!(!dir.path().join("Movies/Old.strm").exists());
+
+    assert_eq!(done.report().stats.failed_dirs, 0);
+    assert_eq!(
+        cloud_dirs::by_rel_path(&engine.pool, t.id(), "Movies")
+            .await
+            .unwrap()
+            .unwrap()
+            .dir_id,
+        "3"
+    );
+
+    // Both cached IDs are stale for a fresh webhook after a rename.
+    driver.root(vec![subdir("3", "Renamed")]);
+    driver.set_ancestors(vec![
+        ("1", vec![("99", "Elsewhere"), ("1", "Movies")]),
+        ("3", vec![("0", ""), ("3", "Renamed")]),
+    ]);
+    driver.clear_calls();
+    let gone = engine
+        .run_path_trigger(t.id(), "Movies", RunOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(gone.report().status, SyncRunStatus::AbortedError);
+    assert_eq!(driver.calls(), vec![("0", 0)]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn legacy_subtree_checkpoint_restarts_the_walk_before_materialising() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    let old = sync_runs::start(&engine.pool, t.id(), SyncRunMode::PathTrigger, 0, 0)
+        .await
+        .unwrap();
+    let staged = vane_db::rows::StagedItem {
+        file_id: "901".into(),
+        play_key: Some("pcold".into()),
+        file_category: FileCategory::Video,
+        remote_rel_path: "Movies/Old.mkv".into(),
+        size_bytes: 700 * MB,
+        sha1: None,
+        remote_mtime: None,
+    };
+    sync_runs::commit_page(&engine.pool, old.id, &[staged], &serde_json::json!({
+        "target": "Movies", "queue": [{"dir_id": "1", "rel_path": "Movies", "depth": 0}], "cursors": [null]
+    })).await.unwrap();
+    sync_runs::set_status(&engine.pool, old.id, SyncRunStatus::PausedCooldown, None)
+        .await
+        .unwrap();
+    driver.root(vec![subdir("2", "Movies")]);
+    driver.set(
+        "2",
+        DirSpec::new(vec![file("902", "New.mkv", 700 * MB, "pcnew", None)]),
+    );
+    let done = engine
+        .run_task(t.id(), RunOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(done.report().status, SyncRunStatus::Completed);
+    assert_eq!(done.report().run_id, old.id);
+    assert_eq!(driver.calls(), vec![("0", 0), ("2", 0)]);
+    assert!(dir.path().join("Movies/New.strm").is_file());
+    assert!(!dir.path().join("Movies/Old.strm").exists());
+}
+
+#[tokio::test]
+#[ignore]
+async fn cached_path_trigger_first_page_429_resumes_with_its_seed() {
     let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
         return;
     };
@@ -769,6 +900,20 @@ async fn path_trigger_429_during_the_walk_pauses_and_resumes_with_its_target() {
         "1",
         DirSpec::new(vec![file("901", "A.mkv", 700 * MB, "pc9a", None)]),
     );
+    driver.set_ancestors(vec![("1", vec![("0", ""), ("1", "Movies")])]);
+    cloud_dirs::upsert_many(
+        &engine.pool,
+        t.id(),
+        0,
+        &[vane_db::rows::CloudDirRecord {
+            dir_id: "1".into(),
+            parent_dir_id: Some("0".into()),
+            remote_rel_path: "Movies".into(),
+            remote_mtime: None,
+        }],
+    )
+    .await
+    .unwrap();
     driver.behavior("1", Behavior::RateLimited);
     let out = engine
         .run_path_trigger(t.id(), "Movies", RunOptions::default())
@@ -781,11 +926,12 @@ async fn path_trigger_429_during_the_walk_pauses_and_resumes_with_its_target() {
         ("PAUSED_COOLDOWN", "PATH_TRIGGER")
     );
     let cp = run.bfs_checkpoint.clone().unwrap();
-    assert_eq!(cp["locating"], true);
+    assert_eq!(cp["target_dir_id"], "1");
+    assert_eq!(driver.calls(), vec![("1", 0)]);
     assert_eq!(cp["target"], "Movies");
     assert_eq!(
         cp["queue"][0]["dir_id"], "1",
-        "the walk stopped at the resolved directory"
+        "the first page can be replayed from the seed"
     );
     assert!(!dir.path().join("Movies/A.strm").exists());
 
@@ -812,6 +958,115 @@ async fn path_trigger_429_during_the_walk_pauses_and_resumes_with_its_target() {
         .unwrap();
     assert_eq!(runs.len(), 1, "resumed, not restarted");
     assert_eq!(runs[0].mode, "PATH_TRIGGER");
+}
+
+#[tokio::test]
+#[ignore]
+async fn path_trigger_resumes_a_walk_interrupted_before_reaching_the_target() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    driver.root(vec![subdir("1", "Movies")]);
+    driver.set("1", DirSpec::new(vec![subdir("2", "New")]));
+    driver.set(
+        "2",
+        DirSpec::new(vec![file("903", "A.mkv", 700 * MB, "pc9a", None)]),
+    );
+    driver.behavior("1", Behavior::RateLimited);
+    let paused = engine
+        .run_path_trigger(t.id(), "Movies/New", RunOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(paused.report().status, SyncRunStatus::PausedCooldown);
+    let cp = latest_run(&engine.pool, t.id())
+        .await
+        .bfs_checkpoint
+        .unwrap();
+    assert_eq!(cp["locating"], true);
+    assert_eq!(cp["queue"][0]["rel_path"], "Movies");
+    assert_eq!(cp["target"], "Movies/New");
+    driver.set_ancestors(vec![("1", vec![("0", ""), ("1", "Movies")])]);
+    driver.behavior("1", Behavior::Ok);
+    accounts::set_sync_cooldown(&engine.pool, t.account_id(), None)
+        .await
+        .unwrap();
+    driver.clear_calls();
+    let done = engine
+        .run_task(t.id(), RunOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(done.report().run_id, paused.report().run_id);
+    assert_eq!(done.report().status, SyncRunStatus::Completed);
+    assert_eq!(driver.calls(), vec![("1", 0), ("2", 0)]);
+    assert!(dir.path().join("Movies/New/A.strm").is_file());
+}
+
+#[tokio::test]
+#[ignore]
+async fn unusable_partial_checkpoints_end_the_same_run_and_clear_staging() {
+    let Some((_, _, t, driver, _, engine, _dir)) = setup().await else {
+        return;
+    };
+    for (mode, checkpoint) in [
+        (SyncRunMode::PathTrigger, None),
+        (
+            SyncRunMode::PathTrigger,
+            Some(json!({"queue": [], "cursors": []})),
+        ),
+        (
+            SyncRunMode::PathTrigger,
+            Some(json!({"queue": false, "target": "Movies"})),
+        ),
+        (
+            SyncRunMode::Incremental,
+            Some(json!({"next_offset": "bad"})),
+        ),
+    ] {
+        let run = sync_runs::start(&engine.pool, t.id(), mode, 0, 0)
+            .await
+            .unwrap();
+        let staged = vane_db::rows::StagedItem {
+            file_id: "1000".into(),
+            play_key: Some("pca".into()),
+            file_category: FileCategory::Video,
+            remote_rel_path: "A.mkv".into(),
+            size_bytes: 700 * MB,
+            sha1: None,
+            remote_mtime: None,
+        };
+        sync_runs::commit_page(
+            &engine.pool,
+            run.id,
+            &[staged],
+            &checkpoint.clone().unwrap_or_default(),
+        )
+        .await
+        .unwrap();
+        if checkpoint.is_none() {
+            sync_runs::clear_checkpoint(&engine.pool, run.id)
+                .await
+                .unwrap();
+        }
+        sync_runs::set_status(&engine.pool, run.id, SyncRunStatus::PausedCooldown, None)
+            .await
+            .unwrap();
+        let out = engine
+            .run_task(t.id(), RunOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(out.report().run_id, run.id);
+        assert_eq!(out.report().status, SyncRunStatus::AbortedError);
+        let row = latest_run(&engine.pool, t.id()).await;
+        assert!(row.error_summary.unwrap().contains("checkpoint"));
+        assert!(row.finished_at.is_some() && row.bfs_checkpoint.is_none());
+        assert!(
+            sync_runs::staged_items(&engine.pool, run.id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert!(driver.calls().is_empty() && driver.flat_calls().is_empty());
 }
 
 #[tokio::test]
@@ -905,6 +1160,11 @@ async fn unsupported_drivers_refuse_incremental_and_path_trigger_runs() {
         return;
     };
     driver.supports_phase2(false);
+    // Without a watermark the requested incremental scan actually runs FULL.
+    driver.root(vec![]);
+    let seeded = run_mode(&engine, &t, SyncRunMode::Incremental).await;
+    assert_eq!(seeded.status, SyncRunStatus::Completed);
+    assert_eq!(seeded.stats.degraded_to_full, 1);
     let err = engine
         .run_task(
             t.id(),
@@ -921,11 +1181,57 @@ async fn unsupported_drivers_refuse_incremental_and_path_trigger_runs() {
         .await
         .unwrap_err();
     assert!(matches!(err, vane_sync::SyncError::Unsupported(_)), "{err}");
-    assert!(
+    assert_eq!(
         sync_runs::list_for_task(&engine.pool, t.id(), 50)
             .await
             .unwrap()
-            .is_empty(),
-        "refused before any run row was opened"
+            .len(),
+        1
+    );
+
+    // A driver with ancestor chains alone can ingest a targeted subtree.
+    driver
+        .ancestors_enabled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    driver.root(vec![subdir("1", "Movies")]);
+    driver.set("1", DirSpec::new(vec![]));
+    let path = engine
+        .run_path_trigger(t.id(), "Movies", RunOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(path.report().status, SyncRunStatus::Completed);
+    // Resume follows the stored mode in either direction.
+    let paused = sync_runs::start(&engine.pool, t.id(), SyncRunMode::Full, 0, 0)
+        .await
+        .unwrap();
+    sync_runs::set_status(&engine.pool, paused.id, SyncRunStatus::PausedCooldown, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        run_mode(&engine, &t, SyncRunMode::Incremental).await.run_id,
+        paused.id
+    );
+    let pending = sync_runs::start(&engine.pool, t.id(), SyncRunMode::Incremental, 0, 0)
+        .await
+        .unwrap();
+    sync_runs::set_status(
+        &engine.pool,
+        pending.id,
+        SyncRunStatus::PausedCooldown,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        engine.run_task(t.id(), RunOptions::default()).await,
+        Err(vane_sync::SyncError::Unsupported(_))
+    ));
+    assert_eq!(
+        sync_runs::paused_run(&engine.pool, t.id())
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        pending.id.as_uuid()
     );
 }

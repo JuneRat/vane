@@ -750,6 +750,49 @@ async fn failing_directory_aborts_the_run_and_deletes_nothing() {
 
 #[tokio::test]
 #[ignore]
+async fn full_scan_keeps_failed_directory_gate_across_cooldown() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    driver.root(vec![
+        subdir("1", "Broken"),
+        subdir("2", "Healthy"),
+        subdir("3", "Paused"),
+    ]);
+    driver.set(
+        "1",
+        movies(vec![file("801", "Keep.mkv", 100 * MB, "pca", None)]),
+    );
+    driver.set("2", movies(vec![]));
+    driver.set("3", movies(vec![]));
+    run(&engine, &t).await;
+    driver.behavior("1", Behavior::Permanent);
+    driver.behavior("3", Behavior::RateLimited);
+    let paused = engine
+        .run_task(t.id(), RunOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(paused.report().status, SyncRunStatus::PausedCooldown);
+    assert_eq!(paused.report().stats.failed_dirs, 1);
+
+    driver.behavior("3", Behavior::Ok);
+    accounts::set_sync_cooldown(&engine.pool, t.account_id(), None)
+        .await
+        .unwrap();
+    let report = run(&engine, &t).await;
+    assert_eq!(report.run_id, paused.report().run_id);
+    assert_eq!(report.status, SyncRunStatus::AbortedError);
+    assert_eq!(report.stats.failed_dirs, 1);
+    let kept = row_by_file_id(&engine.pool, t.id(), "801").await.unwrap();
+    assert_eq!(
+        (kept.missing_scans(), kept.status()),
+        (0, FileStatus::Active)
+    );
+    assert!(dir.path().join("Broken/Keep.strm").is_file());
+}
+
+#[tokio::test]
+#[ignore]
 async fn delete_budget_freezes_then_approval_rechecks_and_executes() {
     let Some((_, _, t, driver, fetcher, engine, dir)) = setup().await else {
         return;

@@ -71,11 +71,11 @@ pub(crate) fn reached_watermark(upt: Option<OffsetDateTime>, threshold: OffsetDa
 pub(crate) struct State {
     /// Entries older than this are not listed (early stop).
     pub threshold: OffsetDateTime,
-    /// `pid -> remote_rel_path` resolved this run; `None` means refused
+    /// Parent resolution by pid, including the reason for a refusal
     /// (outside the task root, or unresolvable). Both answers are cached so
     /// one directory costs at most one lookup per run however many new files
     /// it holds.
-    parents: Mutex<HashMap<String, Option<String>>>,
+    parents: Mutex<HashMap<String, Parent>>,
 }
 
 impl State {
@@ -86,7 +86,7 @@ impl State {
         }
     }
 
-    fn cached(&self, pid: &str) -> Option<Option<String>> {
+    fn cached(&self, pid: &str) -> Option<Parent> {
         self.parents
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -94,11 +94,11 @@ impl State {
             .cloned()
     }
 
-    fn remember(&self, pid: &str, rel: Option<String>) {
+    fn remember(&self, pid: &str, parent: Parent) {
         self.parents
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(pid.to_owned(), rel);
+            .insert(pid.to_owned(), parent);
     }
 }
 
@@ -159,12 +159,12 @@ pub(crate) fn interpret_chain(chain: &[PathNode], dir_id: &str, root_id: &str) -
     }
 }
 
+#[derive(Clone)]
 enum Parent {
     /// The relative path of the directory (`""` = the root itself).
     Known(String),
-    /// Refused: `cross_root` when the chain does not pass through the task
-    /// root, otherwise the directory could not be named.
-    Refused { cross_root: bool },
+    CrossRoot,
+    Unknown,
 }
 
 struct FlatItems {
@@ -236,29 +236,25 @@ async fn classify(ctx: &RunCtx<'_>, page: &ListPage) -> std::result::Result<Flat
             ctx.stat(|s| s.samples_skipped += 1);
             continue;
         }
-        let pid = e.parent_id.as_str().to_owned();
-        let parent_rel = match ctx.inc.cached(&pid) {
-            Some(cached) => cached,
-            None => match resolve_parent(ctx, &pid).await? {
-                Parent::Known(rel) => {
-                    ctx.inc.remember(&pid, Some(rel.clone()));
-                    Some(rel)
-                }
-                Parent::Refused { cross_root } => {
-                    ctx.inc.remember(&pid, None);
-                    ctx.stat(|s| {
-                        if cross_root {
-                            s.cross_root_skipped += 1
-                        } else {
-                            s.unknown_parent_skipped += 1
-                        }
-                    });
-                    None
-                }
-            },
+        let pid = e.parent_id.as_str();
+        let parent = match ctx.inc.cached(pid) {
+            Some(parent) => parent,
+            None => {
+                let parent = resolve_parent(ctx, pid).await?;
+                ctx.inc.remember(pid, parent.clone());
+                parent
+            }
         };
-        let Some(parent_rel) = parent_rel else {
-            continue;
+        let parent_rel = match parent {
+            Parent::Known(rel) => rel,
+            Parent::CrossRoot => {
+                ctx.stat(|s| s.cross_root_skipped += 1);
+                continue;
+            }
+            Parent::Unknown => {
+                ctx.stat(|s| s.unknown_parent_skipped += 1);
+                continue;
+            }
         };
         items.push(StagedItem {
             file_id: e.file_id.as_str().to_owned(),
@@ -319,7 +315,7 @@ async fn resolve_parent(ctx: &RunCtx<'_>, pid: &str) -> std::result::Result<Pare
                     backfill(ctx, records).await?;
                     Ok(Parent::Known(rel))
                 }
-                None => Ok(Parent::Refused { cross_root: false }),
+                None => Ok(Parent::Unknown),
             }
         }
         Chain::Outside => {
@@ -329,7 +325,7 @@ async fn resolve_parent(ctx: &RunCtx<'_>, pid: &str) -> std::result::Result<Pare
                 root = %root,
                 "incremental arrival under a directory outside the task root; skipped (fail-closed)"
             );
-            Ok(Parent::Refused { cross_root: true })
+            Ok(Parent::CrossRoot)
         }
     }
 }

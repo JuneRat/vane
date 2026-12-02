@@ -175,6 +175,25 @@ pub async fn commit_page(
     Ok(())
 }
 
+/// Restart a subtree whose checkpoint no longer identifies the requested path.
+/// Reset the cursor and its staged files together so a restart can be retried.
+pub async fn restart_listing(pool: &PgPool, run_id: SyncRunId, checkpoint: &Value) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM sync_run_items WHERE sync_run_id = $1")
+        .bind(run_id.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE sync_runs SET bfs_checkpoint = $2, failed_dirs = 0 WHERE id = $1 AND mode = $3 RETURNING id")
+        .bind(run_id.as_uuid())
+        .bind(checkpoint)
+        .bind(SyncRunMode::PathTrigger.as_str())
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| DbError::invariant("only a PATH_TRIGGER run can restart a subtree"))?;
+    tx.commit().await?;
+    Ok(())
+}
+
 async fn stage_items(
     tx: &mut Transaction<'_, Postgres>,
     run_id: SyncRunId,

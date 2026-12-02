@@ -127,6 +127,8 @@
 - 唯一约束：`UNIQUE (task_id, dir_id)`。
 - 读取方：`by_rel_path`（审批复核按父目录回退列举、`PATH_TRIGGER` 定位目标）与 `by_dir_id`（`INCREMENTAL` 把平铺结果里的 `pid` 反查为 `remote_rel_path`）。增量运行对快照未知的 `pid` 经一次 `path[]` 祖先链查询校验链中含任务根后，把"任务根 → 该目录"的整段以 `upsert_many` 回填（`last_seen_run_seq` 记为本轮 `run_seq`，`remote_mtime` 为 `NULL`；下一次 `FULL` 的 `prune_before` 照常淘汰不再存在的目录）；链不含任务根的目录**绝不**写入。只有 `FULL` 运行会 `prune_before`，部分视图运行不清理快照。
 
+同一路径可能同时保留旧目录和同名替换目录。按路径查询优先取最近观察到的记录，依次按 `last_seen_run_seq`、`updated_at`、`id` 降序取一条。
+
 ### 2.7 `media_files`（受管文件主表）
 
 | 列名 | 类型 | 约束与说明 |
@@ -169,10 +171,10 @@
 | `run_seq` | `BIGINT` | `NOT NULL`，由 `sync_tasks.last_run_seq` 原子递增分配，`UNIQUE (task_id, run_seq)` |
 | `mode` | `VARCHAR(32)` | `NOT NULL`，`FULL`（有界 BFS 全量，Phase 1）/ `INCREMENTAL`（平铺倒序增量，P2-1.3）/ `PATH_TRIGGER`（Webhook 定点入库，P2-1.3），字面量受 `tests/literals.rs` 与 `vane-core` 枚举一致性校验。`INCREMENTAL` 请求在水印为 `NULL` 时记为 `FULL`（退化，`stats.degraded_to_full = 1`）；只有 `FULL` 进入步骤 6–7（推进 `missing_scans` / 删除） |
 | `status` | `VARCHAR(32)` | `NOT NULL`，`RUNNING` / `PAUSED_COOLDOWN` / `COMPLETED` / `ABORTED_ERROR` / `DELETE_FROZEN`（服务启动时对无活跃锁的残留 `RUNNING` 自动对账：有 `bfs_checkpoint` 转 `PAUSED_COOLDOWN`，否则转 `ABORTED_ERROR` 并清理暂存表） |
-| `failed_dirs` | `INTEGER` | `NOT NULL DEFAULT 0` |
+| `failed_dirs` | `INTEGER` | `NOT NULL DEFAULT 0`，按运行累计。BFS 跳过失败目录前持久化，冷却或重启续扫沿用该计数，非零时禁止差分与删除。定点运行放弃整个旧子树时，与旧暂存和断点在同一事务重置此计数 |
 | `baseline_video_count` | `INTEGER` | `NOT NULL DEFAULT 0`，扫描开始时活跃视频基数 `N_video` |
 | `baseline_meta_count` | `INTEGER` | `NOT NULL DEFAULT 0`，扫描开始时活跃元数据基数 `N_meta` |
-| `bfs_checkpoint` | `JSONB` | 可空，断点游标（与 `sync_run_items` 同短事务提交，终态时清空），形状随 `mode`：`FULL` 为 `{queue, cursors}`；`PATH_TRIGGER` 同形并携带 `target`（调用方请求的远端相对路径）与 `locating`（仍在逐级定位时为 `true`，此时 `queue` 为最后一个已解析目录）；`INCREMENTAL` 为 `{"next_offset": N}`（平铺列表页偏移）。续扫沿用原 `sync_run_id`/`run_seq` 并按行内 `mode` 解码，`PATH_TRIGGER` 检查点缺 `target` 视为不可续（`ABORTED_ERROR`） |
+| `bfs_checkpoint` | `JSONB` | 可空，断点游标（与 `sync_run_items` 同短事务提交，终态时清空），形状随 `mode`：`FULL` 为 `{queue, cursors}`；`PATH_TRIGGER` 同形并携带 `target`（调用方请求的远端相对路径）与 `locating`（仍在逐级定位时为 `true`，此时 `queue` 为最后一个已解析目录）。请求子树第一页之前持久化含 `target_dir_id` 的初始扫描断点，用于续扫前核对实时路径。旧扫描断点缺此键时，原子清除该轮暂存并回到任务根重新定位；`INCREMENTAL` 为 `{"next_offset": N}`（平铺列表页偏移）。续扫沿用原 `sync_run_id`/`run_seq` 并按行内 `mode` 解码，增量或定点断点无法解码，以及定点运行缺少断点或有效 `target` 时，视为不可续（`ABORTED_ERROR`） |
 | `stats` | `JSONB` | `NOT NULL DEFAULT '{}'::jsonb`，新增/移动/冲突/删除明细 |
 | `error_summary` | `TEXT` | 可空 |
 | `started_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` |

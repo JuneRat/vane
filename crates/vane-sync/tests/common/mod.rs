@@ -266,7 +266,8 @@ pub struct MockDriver {
     pub ancestor_calls: Mutex<Vec<String>>,
     /// Whether the mock advertises the Phase 2 capabilities (on by default;
     /// `set_flat` / `set_ancestors` script the answers themselves).
-    pub phase2: std::sync::atomic::AtomicBool,
+    pub flat_listing_enabled: std::sync::atomic::AtomicBool,
+    pub ancestors_enabled: std::sync::atomic::AtomicBool,
 }
 
 impl FlatEntry {
@@ -292,7 +293,7 @@ impl MockDriver {
     /// ancestor chains); `supports_phase2(false)` turns them off.
     pub fn shared() -> Arc<Self> {
         let d = Arc::new(Self::default());
-        d.phase2.store(true, std::sync::atomic::Ordering::SeqCst);
+        d.supports_phase2(true);
         d
     }
     pub fn set(&self, dir_id: &'static str, spec: DirSpec) {
@@ -330,7 +331,10 @@ impl MockDriver {
         self.ancestor_calls.lock().unwrap().clone()
     }
     pub fn supports_phase2(&self, yes: bool) {
-        self.phase2.store(yes, std::sync::atomic::Ordering::SeqCst);
+        self.flat_listing_enabled
+            .store(yes, std::sync::atomic::Ordering::SeqCst);
+        self.ancestors_enabled
+            .store(yes, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -340,14 +344,17 @@ impl StorageDriver for MockDriver {
         DriverKind::Open115
     }
     fn capabilities(&self) -> vane_drivers::DriverCapabilities {
-        let yes = self.phase2.load(std::sync::atomic::Ordering::SeqCst);
         vane_drivers::DriverCapabilities {
             paginated_listing: true,
             download_url_ua_bound: true,
             search_by_sha1: true,
             pick_code_is_play_key: true,
-            flat_recent_listing: yes,
-            ancestor_chain: yes,
+            flat_recent_listing: self
+                .flat_listing_enabled
+                .load(std::sync::atomic::Ordering::SeqCst),
+            ancestor_chain: self
+                .ancestors_enabled
+                .load(std::sync::atomic::Ordering::SeqCst),
         }
     }
     async fn list_flat_recent(

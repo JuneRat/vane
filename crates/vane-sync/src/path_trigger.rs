@@ -13,14 +13,18 @@
 //! `missing_scans` and never deletes.
 
 use vane_core::ids::FileId;
-use vane_db::{repos::cloud_dirs, rows::CloudDirRecord};
+use vane_db::{
+    repos::{cloud_dirs, sync_runs},
+    rows::CloudDirRecord,
+};
 use vane_drivers::ListPage;
 
 use crate::{
     SyncError,
     bfs::{Checkpoint, QueueEntry},
     error::Result,
-    pipeline::{ListingResult, PageResult, RunCtx, Stop},
+    incremental::{Chain, interpret_chain},
+    pipeline::{DriverOutcome, ListingResult, PageResult, RunCtx, Stop},
 };
 
 /// The listing phase of a `PATH_TRIGGER` run. `checkpoint` is the resumed
@@ -33,23 +37,68 @@ pub(crate) async fn run(ctx: &RunCtx<'_>, checkpoint: Option<Checkpoint>) -> Res
         .or_else(|| checkpoint.as_ref().and_then(|c| c.target.clone()))
         .ok_or_else(|| SyncError::Inconsistent("PATH_TRIGGER run without a target path".into()))?;
     let workers = usize::from(ctx.policy.config.max_concurrent_dir_fetches);
-    match checkpoint {
-        // A scan in progress: continue it where it paused.
-        Some(cp) if !cp.locating => return ctx.bfs(Some(cp)).await,
-        // A walk in progress: continue from the last resolved directory.
-        Some(cp) => {
-            let resolved = cp.queue.into_iter().next().ok_or_else(|| {
-                SyncError::Inconsistent("locating checkpoint without a directory".into())
-            })?;
-            locate(ctx, resolved, &target, workers).await
+    let root = QueueEntry {
+        dir_id: ctx.task.remote_root_id().as_str().to_owned(),
+        rel_path: String::new(),
+        depth: 0,
+    };
+    let start = Checkpoint::locating(root.clone(), workers, &target);
+    if let Some(cp) = checkpoint {
+        let candidate = if cp.locating {
+            cp.queue
+                .first()
+                .map(|e| (e.dir_id.as_str(), e.rel_path.as_str()))
+        } else {
+            cp.target_dir_id.as_deref().map(|id| (id, target.as_str()))
+        };
+        if let Some((id, rel)) = candidate {
+            match verify(ctx, id, rel, &cp).await {
+                Ok(true) if !cp.locating => return ctx.bfs(Some(cp)).await,
+                Ok(true) => return locate(ctx, cp.queue[0].clone(), &target, workers).await,
+                Ok(false) => {}
+                Err(stop) => return stop.into_listing(),
+            }
         }
-        None => {
-            let root = QueueEntry {
-                dir_id: ctx.task.remote_root_id().as_str().to_owned(),
-                rel_path: String::new(),
-                depth: 0,
-            };
-            locate(ctx, root, &target, workers).await
+        // The target moved, or this pre-upgrade checkpoint has no target ID.
+        // Its staged files must not be mixed with a replacement subtree.
+        sync_runs::restart_listing(ctx.db(), ctx.run_id, &serde_json::to_value(&start)?).await?;
+    } else if let Some(row) = cloud_dirs::by_rel_path(ctx.db(), ctx.task.id(), &target).await? {
+        match verify(ctx, &row.dir_id, &target, &start).await {
+            Ok(true) => {
+                let entry = QueueEntry {
+                    dir_id: row.dir_id,
+                    rel_path: target.clone(),
+                    depth: 0,
+                };
+                return seed(ctx, entry, &target, workers).await;
+            }
+            Ok(false) => {}
+            Err(stop) => return stop.into_listing(),
+        }
+    }
+    locate(ctx, root, &target, workers).await
+}
+
+/// A cached ID is usable only while the live chain still names this exact
+/// path below the task root. An incomplete answer falls back to a root walk.
+async fn verify(
+    ctx: &RunCtx<'_>,
+    id: &str,
+    rel: &str,
+    cp: &Checkpoint,
+) -> std::result::Result<bool, Stop> {
+    let root = ctx.task.remote_root_id().as_str();
+    if rel.is_empty() {
+        return Ok(id == root);
+    }
+    match ctx.ancestors(&FileId::new(id)?).await {
+        DriverOutcome::Ok(nodes) => Ok(matches!(interpret_chain(&nodes, id, root),
+            Chain::Inside { rel_path, .. } if rel_path == rel)),
+        DriverOutcome::Failed => Ok(false),
+        DriverOutcome::Aborted(reason) => Err(Stop::Aborted(reason)),
+        DriverOutcome::Paused => {
+            ctx.pause_with(&serde_json::to_value(cp)?).await?;
+            Err(Stop::Paused)
         }
     }
 }
@@ -65,7 +114,7 @@ async fn locate(
     let mut cur = resolved;
     loop {
         if cur.rel_path == target {
-            // The snapshot already knew the way: scan the target.
+            // Every component of the requested path has been verified.
             return seed(ctx, cur, target, workers).await;
         }
         let rest = if cur.rel_path.is_empty() {
@@ -79,14 +128,9 @@ async fn locate(
         };
         let name = rest.split('/').next().unwrap_or(rest);
         let next_rel = super::incremental::join_rel(&cur.rel_path, name);
-        // The snapshot first (a directory an earlier scan or walk recorded),
-        // otherwise one bounded listing of the parent.
-        let found = match cloud_dirs::by_rel_path(ctx.db(), ctx.task.id(), &next_rel).await? {
-            Some(row) => Some(row.dir_id),
-            None => match find_child_dir(ctx, &cur, name, target, workers).await {
-                Ok(found) => found,
-                Err(stop) => return stop.into_listing(),
-            },
+        let found = match find_child_dir(ctx, &cur, name, target, workers).await {
+            Ok(found) => found,
+            Err(stop) => return stop.into_listing(),
         };
         let dir_id = found.ok_or_else(|| SyncError::PathNotFound(target.to_owned()))?;
         let prev = cur.dir_id.clone();
@@ -122,6 +166,7 @@ async fn seed(
     workers: usize,
 ) -> Result<ListingResult> {
     let cp = Checkpoint::seeded(target, workers, path);
+    sync_runs_commit(ctx, &serde_json::to_value(&cp)?).await?;
     ctx.bfs(Some(cp)).await
 }
 

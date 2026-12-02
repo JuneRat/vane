@@ -42,6 +42,9 @@ pub struct Checkpoint {
     /// `FULL` checkpoints never carry it (older rows decode as `None`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// ID verified at the start of a subtree scan, used to validate a resume.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_dir_id: Option<String>,
     /// `PATH_TRIGGER` only: the run is still walking down to its target, so
     /// `queue` holds the last resolved directory on the way (one entry, no
     /// cursors) rather than a scan in progress.
@@ -54,6 +57,7 @@ impl Checkpoint {
     /// (depth 0, `rel_path` relative to the task root).
     pub(crate) fn seeded(entry: QueueEntry, workers: usize, target: &str) -> Self {
         Self {
+            target_dir_id: Some(entry.dir_id.clone()),
             queue: vec![entry],
             cursors: vec![None; workers.max(1)],
             target: Some(target.to_owned()),
@@ -69,6 +73,7 @@ impl Checkpoint {
             cursors: vec![None; workers.max(1)],
             target: Some(target.to_owned()),
             locating: true,
+            target_dir_id: None,
         }
     }
 }
@@ -82,6 +87,7 @@ pub(crate) struct BfsState {
     /// Carried through every snapshot of a `PATH_TRIGGER` scan so a resume
     /// still knows its target (`None` for `FULL`).
     target: Option<String>,
+    target_dir_id: Option<String>,
 }
 
 impl BfsState {
@@ -98,6 +104,7 @@ impl BfsState {
                 },
                 stop: false,
                 target: cp.target,
+                target_dir_id: cp.target_dir_id,
             },
             None => Self {
                 queue: VecDeque::from([QueueEntry {
@@ -108,6 +115,7 @@ impl BfsState {
                 cursors: vec![None; workers],
                 stop: false,
                 target: None,
+                target_dir_id: None,
             },
         }
     }
@@ -162,6 +170,7 @@ impl BfsState {
             queue: self.queue.iter().cloned().collect(),
             cursors: self.cursors.clone(),
             target: self.target.clone(),
+            target_dir_id: self.target_dir_id.clone(),
             locating: false,
         }
     }
