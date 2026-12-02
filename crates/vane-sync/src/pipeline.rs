@@ -1047,12 +1047,12 @@ impl SyncEngine {
         // (restart, another process, or an administrator clearing one); the
         // last snapshot brings back the AIMD rates.
         if let Some(q) = accounts::quota_state(&self.pool, account_id).await? {
+            self.governor.restore(account_id, &q.window_snapshot);
             self.governor.align_cooldowns(
                 account_id,
                 q.sync_cooldown_until,
                 q.playback_cooldown_until,
             );
-            self.governor.restore(account_id, &q.window_snapshot);
         }
         let creds = self.creds.load(task.account_id()).await?;
         let root = RootDir::open(task.local_root().as_str()).map_err(|e| {

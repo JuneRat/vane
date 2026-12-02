@@ -1536,6 +1536,36 @@ async fn incremental_cron_shares_the_cron_contract_and_watermark_is_read_only() 
 
 #[tokio::test]
 #[ignore]
+async fn graceful_shutdown_flushes_quota_changed_by_a_draining_run() {
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let app = &fx.app;
+    let account = create_account(app, &format!("acct-{}", fx.tag)).await;
+    let governor = Arc::clone(&app.governor);
+    let (release, ready) = tokio::sync::oneshot::channel();
+    app.runs.spawn(async move {
+        ready.await.unwrap();
+        governor.on_rate_limited(account, vane_sync::Domain::Playback);
+    });
+    // Poll shutdown into its drain before allowing the run to trip the breaker.
+    let shutdown = app.shutdown(Duration::from_secs(3));
+    tokio::pin!(shutdown);
+    tokio::select! {
+        biased;
+        _ = &mut shutdown => panic!("run is still waiting"),
+        () = std::future::ready(()) => {}
+    }
+    release.send(()).unwrap();
+    assert_eq!(shutdown.await, 0);
+    let saved = accounts::quota_state(&pool, account)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.window_snapshot["breakers"]["playback"]["factor"], 0.5);
+}
+
+#[tokio::test]
+#[ignore]
 async fn graceful_shutdown_aborts_long_runs_and_leaves_no_advisory_lock() {
     let Some(pool) = pg().await else { return };
     let fx = fixture(&pool).await;

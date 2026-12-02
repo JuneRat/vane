@@ -106,16 +106,15 @@ impl RunRegistry {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let mut aborted = 0;
-        for h in self
-            .handles
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-        {
+        let handles = std::mem::take(&mut *self.handles.lock().unwrap_or_else(|e| e.into_inner()));
+        for h in &handles {
             if !h.is_finished() {
                 h.abort();
                 aborted += 1;
             }
+        }
+        for h in handles {
+            let _ = h.await;
         }
         aborted
     }
@@ -407,13 +406,18 @@ impl App {
     /// the session teardown), then close the pool.
     pub async fn shutdown(&self, grace: Duration) -> usize {
         self.notifier.shutdown();
-        if let Some((stop, handle)) = self.quota_flush.lock().ok().and_then(|mut s| s.take()) {
-            let _ = stop.send(true);
-            let _ = handle.await;
-        }
         let aborted = self.runs.drain(grace).await;
         if aborted > 0 {
             tracing::warn!(aborted, grace = ?grace, "aborted sync runs that exceeded the shutdown grace period");
+        }
+        let flush = self
+            .quota_flush
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some((stop, handle)) = flush {
+            let _ = stop.send(true);
+            let _ = handle.await;
         }
         self.pool.close().await;
         aborted

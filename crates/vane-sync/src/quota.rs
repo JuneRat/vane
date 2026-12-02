@@ -375,7 +375,8 @@ impl Breaker {
             self.recovery_started = Some(now);
         }
         self.probe_inflight = false;
-        if self.factor >= 1.0 {
+        if self.effective_factor(now) >= 1.0 {
+            self.factor = 1.0;
             self.recovery_started = None;
         }
     }
@@ -417,6 +418,7 @@ struct Acct {
     last_p0: Option<Duration>,
     sync: Breaker,
     playback: Breaker,
+    snapshot_restored: bool,
     dirty: bool,
 }
 
@@ -437,6 +439,7 @@ impl Acct {
             last_p0: None,
             sync: Breaker::default(),
             playback: Breaker::default(),
+            snapshot_restored: false,
             dirty: true,
         }
     }
@@ -510,6 +513,7 @@ impl QuotaGovernor {
     pub fn configure(&self, account: AccountId, limits: RateLimits) {
         let mut accts = self.lock();
         match accts.get_mut(&account) {
+            Some(a) if a.limits == limits => {}
             Some(a) => {
                 if (a.limits.list_qps() - limits.list_qps()).abs() > f32::EPSILON {
                     a.list = Gcra {
@@ -624,6 +628,10 @@ impl QuotaGovernor {
         let a = accts
             .entry(account)
             .or_insert_with(|| Acct::new(RateLimits::default()));
+        if a.snapshot_restored {
+            return;
+        }
+        a.snapshot_restored = true;
         for (domain, b) in [
             (Domain::Sync, &mut a.sync),
             (Domain::Playback, &mut a.playback),
@@ -639,10 +647,10 @@ impl QuotaGovernor {
                 b.factor = (f as f32).clamp(FACTOR_FLOOR, 1.0);
                 if b.factor < 1.0 {
                     b.recovery_started = Some(now);
+                    a.dirty = true;
                 }
             }
         }
-        a.dirty = true;
     }
 
     /// Non-blocking admission check. On `Ok` the request is recorded (GCRA
@@ -1438,6 +1446,7 @@ mod tests {
         assert!(sync_in <= Duration::from_secs(5 * 60) && sync_in > Duration::from_secs(4 * 60));
     }
 
+    #[derive(Default)]
     struct RecordingSink {
         writes: Mutex<Vec<(AccountId, Value)>>,
         fail: Mutex<bool>,
@@ -1458,10 +1467,7 @@ mod tests {
     async fn snapshot_and_flush_persist_dirty_accounts_only() {
         let clock = ManualClock::shared();
         let g = gov(&clock);
-        let sink = Arc::new(RecordingSink {
-            writes: Mutex::new(Vec::new()),
-            fail: Mutex::new(false),
-        });
+        let sink = Arc::new(RecordingSink::default());
         let a = acct();
         g.configure(a, limits(10, 1_000));
         assert!(g.dirty(a));
@@ -1516,6 +1522,26 @@ mod tests {
         assert_eq!(g2.breaker_state(a, Domain::Playback), BreakerState::Closed);
         assert_eq!(g2.breaker_state(a, Domain::Sync), BreakerState::Closed);
         ok(&g2, &clock, a, Channel::Downurl, QuotaClass::Playback);
+    }
+
+    #[tokio::test]
+    async fn stale_snapshot_cannot_restart_recovery_or_dirty_a_clean_account() {
+        let clock = ManualClock::shared();
+        let g = gov(&clock);
+        let a = acct();
+        let policy = limits(1_000, 1_000);
+        let sink = RecordingSink::default();
+        g.configure(a, policy);
+        let old = json!({"breakers":{"sync":{"factor":0.5}}});
+        g.restore(a, &old);
+        clock.advance(RECOVERY_QUIET + RECOVERY_RAMP);
+        g.on_success(a, Domain::Sync);
+        assert_eq!(g.factor(a, Domain::Sync), 1.0);
+        assert_eq!(g.flush(&sink).await, 1);
+        g.configure(a, policy);
+        g.restore(a, &old);
+        assert_eq!(g.factor(a, Domain::Sync), 1.0);
+        assert_eq!(g.flush(&sink).await, 0);
     }
 
     #[test]
