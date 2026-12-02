@@ -187,7 +187,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route("/api/v1/accounts/115/poll", post(device_poll))
         .route(
             "/api/v1/accounts/{id}",
-            patch(account_patch).delete(account_delete),
+            get(account_get).patch(account_patch).delete(account_delete),
         )
         .route(
             "/api/v1/media-servers",
@@ -208,6 +208,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             "/api/v1/sync-tasks/{id}/servers",
             get(task_bindings).put(task_bindings_put),
         )
+        .route("/api/v1/sync-tasks/{id}/conflicts", get(task_conflicts))
         .route("/api/v1/sync-tasks/{id}/run", post(task_run))
         .route("/api/v1/task-media-servers", get(bindings_all))
         .route("/api/v1/sync-runs", get(runs_list))
@@ -218,7 +219,53 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             Arc::clone(&state),
             require_bearer,
         ))
+        .route("/", get(ui_index))
+        .route("/assets/app.js", get(ui_js))
+        .route("/assets/app.css", get(ui_css))
+        .fallback(ui_fallback)
         .with_state(state)
+}
+
+async fn ui_index() -> Response {
+    ([(header::CONTENT_TYPE,"text/html; charset=utf-8"), (header::CACHE_CONTROL,"no-cache"),
+      (header::CONTENT_SECURITY_POLICY,"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")],
+      include_str!("../../../web/dist/index.html")).into_response()
+}
+async fn ui_js() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        include_str!("../../../web/dist/assets/app.js"),
+    )
+        .into_response()
+}
+async fn ui_css() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        include_str!("../../../web/dist/assets/app.css"),
+    )
+        .into_response()
+}
+async fn ui_fallback(req: Request) -> Response {
+    let p = req.uri().path();
+    if p == "/api"
+        || p.starts_with("/api/")
+        || p.starts_with("/assets/")
+        || req.method() != axum::http::Method::GET
+        || !req
+            .headers()
+            .get(header::ACCEPT)
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|v| v.contains("text/html"))
+    {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    ui_index().await
 }
 
 /// Parse a `str_enum!` wire value into a 400 on failure.
@@ -355,6 +402,7 @@ struct AccountOut {
     #[serde(with = "time::serde::rfc3339")]
     refresh_token_expires_at: OffsetDateTime,
     token_version: i64,
+    quota_state: serde_json::Value,
 }
 
 fn limits_of(row: &AccountRow) -> LimitsOut {
@@ -378,20 +426,21 @@ fn params_of(row: &AccountRow) -> QuotaParams {
 
 async fn accounts_list(State(state): State<Arc<AdminState>>) -> ApiResult<Json<Vec<AccountOut>>> {
     let rows = accounts::list(&state.app.pool).await?;
-    Ok(Json(
-        rows.iter()
-            .map(|r| AccountOut {
-                id: r.id,
-                name: r.name.clone(),
-                driver_kind: r.driver_kind.clone(),
-                status: r.status.clone(),
-                ip_scope: r.ip_scope.clone(),
-                limits: limits_of(r),
-                refresh_token_expires_at: r.refresh_token_expires_at,
-                token_version: r.token_version,
-            })
-            .collect(),
-    ))
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        out.push(account_out(&state.app, &row).await?);
+    }
+    Ok(Json(out))
+}
+
+async fn account_get(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<AccountOut>> {
+    let row = accounts::get(&state.app.pool, AccountId::from_uuid(id))
+        .await?
+        .ok_or_else(|| ApiError::not_found("account"))?;
+    Ok(Json(account_out(&state.app, &row).await?))
 }
 
 async fn accounts_create() -> ApiResult<Json<serde_json::Value>> {
@@ -546,11 +595,26 @@ async fn account_patch(
     let row = accounts::get(&state.app.pool, account_id)
         .await?
         .ok_or_else(|| ApiError::not_found("account"))?;
-    Ok(Json(account_out(&row)))
+    Ok(Json(account_out(&state.app, &row).await?))
 }
 
-fn account_out(r: &AccountRow) -> AccountOut {
-    AccountOut {
+async fn account_out(app: &App, r: &AccountRow) -> ApiResult<AccountOut> {
+    let id = AccountId::from_uuid(r.id);
+    let stored = accounts::quota_state(&app.pool, id).await?;
+    let date = |when: Option<OffsetDateTime>| {
+        when.and_then(|t| {
+            t.format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
+    };
+    let quota_state = serde_json::json!({
+        "refresh_cooldown_until": date(stored.as_ref().and_then(|q| q.refresh_cooldown_until)),
+        "sync_cooldown_until": date(stored.as_ref().and_then(|q| q.sync_cooldown_until)),
+        "playback_cooldown_until": date(stored.as_ref().and_then(|q| q.playback_cooldown_until)),
+        "window_snapshot": app.governor.snapshot(id).or_else(|| stored.map(|q| q.window_snapshot))
+    });
+    Ok(AccountOut {
+        quota_state,
         id: r.id,
         name: r.name.clone(),
         driver_kind: r.driver_kind.clone(),
@@ -559,7 +623,7 @@ fn account_out(r: &AccountRow) -> AccountOut {
         limits: limits_of(r),
         refresh_token_expires_at: r.refresh_token_expires_at,
         token_version: r.token_version,
-    }
+    })
 }
 
 async fn account_delete(
@@ -1357,6 +1421,35 @@ struct BindingIn {
     media_server_id: Uuid,
     #[serde(default)]
     library_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ConflictPage {
+    after: Option<Uuid>,
+    limit: Option<i64>,
+}
+
+async fn task_conflicts(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    Query(page): Query<ConflictPage>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let task = TaskId::from_uuid(id);
+    sync_tasks::get(&state.app.pool, task)
+        .await?
+        .ok_or_else(|| ApiError::not_found("sync task"))?;
+    let limit = page.limit.unwrap_or(50).clamp(1, 200);
+    let mut rows =
+        vane_db::repos::media_files::conflict_page(&state.app.pool, task, page.after, limit + 1)
+            .await?;
+    let next = if rows.len() > limit as usize {
+        rows.pop();
+        rows.last().map(|r| r.id().as_uuid())
+    } else {
+        None
+    };
+    let items: Vec<_> = rows.iter().map(|r| serde_json::json!({"id":r.id().as_uuid(),"status":r.status().as_str(),"file_id":r.file_id().as_str(),"remote_rel_path":r.remote_rel_path(),"local_rel_path":r.local_rel_path(),"pending_target_path":r.pending_target_path()})).collect();
+    Ok(Json(serde_json::json!({"items":items,"next":next})))
 }
 
 async fn task_bindings(

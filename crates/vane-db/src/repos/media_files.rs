@@ -135,6 +135,18 @@ pub async fn list_by_status(
     rows.into_iter().map(MediaFile::try_from).collect()
 }
 
+/// A bounded keyset page of rows requiring operator attention.
+pub async fn conflict_page(
+    pool: &PgPool,
+    task: TaskId,
+    after: Option<uuid::Uuid>,
+    limit: i64,
+) -> Result<Vec<MediaFile>> {
+    let rows: Vec<MediaFileRow> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM media_files WHERE task_id=$1 AND status IN ('CONFLICT_CREATE','CONFLICT_MOVE','DELETE_FROZEN') AND ($2::uuid IS NULL OR id>$2) ORDER BY id LIMIT $3"))
+        .bind(task.as_uuid()).bind(after).bind(limit).fetch_all(pool).await?;
+    rows.into_iter().map(MediaFile::try_from).collect()
+}
+
 /// Desired state for a lifecycle transition. `None` writes `NULL`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transition {

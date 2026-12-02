@@ -18,6 +18,24 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run build
+      - run: git diff --exit-code -- dist && test -z "$(git ls-files --others --exclude-standard -- dist)"
+
   gates:
     name: fmt / clippy / test / DAG
     runs-on: ubuntu-latest

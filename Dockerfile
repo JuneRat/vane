@@ -6,6 +6,13 @@
 # binary links rustls (webpki-roots) and never touches the system OpenSSL.
 # `--locked` keeps Cargo.lock the single source of dependency truth.
 
+FROM node:24-bookworm-slim AS web
+WORKDIR /src/web
+COPY web/package*.json ./
+RUN npm ci --ignore-scripts
+COPY web ./
+RUN npm run typecheck && npm run lint && npm run build
+
 FROM rust:1-bookworm AS build
 WORKDIR /src
 # Version probe fails fast if the pinned toolchain cannot be installed.
@@ -13,6 +20,7 @@ COPY rust-toolchain.toml ./
 RUN rustc --version && cargo --version
 COPY Cargo.toml Cargo.lock clippy.toml ./
 COPY crates ./crates
+COPY --from=web /src/web/dist ./web/dist
 # BuildKit cache mount keeps compiled dependencies across rebuilds.
 RUN --mount=type=cache,target=/src/target \
     cargo build --release --locked -p vane-server --bin vane \

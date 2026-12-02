@@ -23,3 +23,5 @@ master.salt
 Thumbs.db
 .idea/
 .vscode/
+
+/web/node_modules/

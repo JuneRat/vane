@@ -3,3 +3,6 @@ target
 .env
 *.dump
 spike
+
+web/node_modules
+web/dist
