@@ -22,6 +22,7 @@ services:
       VANE_INTERNAL_BASE: ${VANE_INTERNAL_BASE:?set VANE_INTERNAL_BASE in .env}
       # Optional; when unset the data dir key file (generated on first start) is used.
       VANE_MASTER_KEY: ${VANE_MASTER_KEY:-}
+      VANE_WEBHOOK_SECRET: ${VANE_WEBHOOK_SECRET:-}
       VANE_DATA_DIR: /data
       VANE_LOG_LEVEL: ${VANE_LOG_LEVEL:-info}
       # Bind all interfaces *inside* the container; host exposure is controlled by
