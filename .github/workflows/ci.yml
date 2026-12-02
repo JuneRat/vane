@@ -34,6 +34,8 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run build
+      - run: npx playwright-core install --with-deps --only-shell chromium
+      - run: npm test
       - run: git diff --exit-code -- dist && test -z "$(git ls-files --others --exclude-standard -- dist)"
 
   gates:

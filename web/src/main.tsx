@@ -14,9 +14,10 @@ import {
   type Action,
   type Data,
   type Account,
-  type Run,
 } from "./api";
 import { AccountEditor, Authorize, ServerEditor, TaskEditor } from "./editors";
+import { Runs } from "./runs";
+import { Approvals } from "./approvals";
 import "./style.css";
 
 const sections = [
@@ -31,47 +32,6 @@ function Brand() {
   return (
     <div className="brand">
       <i aria-hidden="true">V</i>Vane
-    </div>
-  );
-}
-function Runs({ runs, data }: { runs: Run[]; data: Data }) {
-  return (
-    <div className="table">
-      <table>
-        <thead>
-          <tr>
-            <th>任务</th>
-            <th>模式</th>
-            <th>状态</th>
-            <th>开始时间</th>
-          </tr>
-        </thead>
-        <tbody>
-          {runs.map((r) => (
-            <tr key={r.id}>
-              <td>
-                {data.tasks.find((t) => t.id === r.task_id)?.name || r.task_id}
-              </td>
-              <td>
-                <code>{r.mode}</code>
-              </td>
-              <td>
-                <span
-                  title={r.error_summary || ""}
-                  className={
-                    "status " + (r.status === "COMPLETED" ? "good" : "")
-                  }
-                >
-                  {r.status}
-                </span>
-                {r.error_summary && <small>{r.error_summary}</small>}
-              </td>
-              <td>{date(r.started_at)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {!runs.length && <p className="empty">还没有同步运行记录。</p>}
     </div>
   );
 }
@@ -145,8 +105,7 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
     [busy, setBusy] = useState(false),
-    [open, setOpen] = useState(""),
-    [skip, setSkip] = useState(false);
+    [open, setOpen] = useState("");
   const ctrl = useMemo(() => new AbortController(), []),
     call = useMemo(() => client(token, ctrl.signal), [token, ctrl]),
     seq = useRef(0),
@@ -182,29 +141,6 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
     },
     [reload],
   );
-  async function review(
-    entry: { id: string; task_id: string },
-    approve: boolean,
-  ) {
-    const report = await call<{
-      resolved: string[];
-      skipped_stale: { reason: string }[];
-      cancelled_reappeared: string[];
-      left_pending: number;
-      aborted: string | null;
-    }>(base + "/pending-deletes/" + (approve ? "approve" : "reject"), "POST", {
-      task_id: entry.task_id,
-      ids: [entry.id],
-      ...(approve ? { skip_remote_recheck: skip } : {}),
-    });
-    if (report.aborted || report.left_pending)
-      return "远端复核未完成，条目仍待审批。";
-    if (report.cancelled_reappeared.length)
-      return "远端文件已重现，删除已撤销。";
-    if (report.skipped_stale.length) return "记录已变化，已跳过本次操作。";
-    if (!report.resolved.includes(entry.id)) return "此条目已被其他操作处理。";
-    return approve ? "审批已执行" : "已驳回";
-  }
   const closeNew = useCallback(
     () => setOpen((current) => (current === "new" ? "" : current)),
     [],
@@ -214,7 +150,6 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
     setOpen("");
     setError("");
     setNotice("");
-    setSkip(false);
   }
   function row(
     id: string,
@@ -311,7 +246,7 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
                 </section>
                 <section className="panel">
                   <h2>近期运行</h2>
-                  <Runs runs={data.runs} data={data} />
+                  <Runs runs={data.runs} tasks={data.tasks} />
                 </section>
               </>
             )}
@@ -388,58 +323,13 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
               </>
             )}
             {tab === 4 && (
-              <section className="panel">
-                <h2>
-                  待审批文件 <em>{data.pending.length}</em>
-                </h2>
-                {data.pending.length > 0 && (
-                  <label className="check">
-                    <input
-                      type="checkbox"
-                      checked={skip}
-                      onChange={(e) => setSkip(e.target.checked)}
-                    />
-                    跳过远端复核
-                  </label>
-                )}
-                {data.pending.map((p) => (
-                  <div key={p.id} className="approval">
-                    <div>
-                      <strong>{p.local_rel_path}</strong>
-                      <small>
-                        {data.tasks.find((t) => t.id === p.task_id)?.name} ·{" "}
-                        {p.file_id}
-                      </small>
-                    </div>
-                    <button
-                      className="quiet"
-                      onClick={() => void act(() => review(p, false), "已驳回")}
-                    >
-                      驳回
-                    </button>
-                    <button
-                      className="danger"
-                      onClick={() => {
-                        if (!confirm("批准删除 " + p.local_rel_path + "？"))
-                          return;
-                        if (
-                          skip &&
-                          !confirm(
-                            "再次确认：跳过远端复核，按当前记录删除该文件？",
-                          )
-                        )
-                          return;
-                        void act(() => review(p, true), "审批已执行");
-                      }}
-                    >
-                      批准删除
-                    </button>
-                  </div>
-                ))}
-                {!data.pending.length && (
-                  <p className="empty">当前没有待审批的删除。</p>
-                )}
-              </section>
+              <Approvals
+                pending={data.pending}
+                tasks={data.tasks}
+                call={call}
+                act={act}
+                reload={reload}
+              />
             )}
           </fieldset>
         )}

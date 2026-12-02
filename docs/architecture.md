@@ -361,11 +361,13 @@ Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane a
 
 ### 7.5 管理 Web UI 与运维接口
 
-访问控制面根路径打开管理台。静态页面与脚本可匿名加载，管理 API 逐请求校验 Bearer。管理员令牌仅驻留页面内存，刷新或退出后需重新输入。115 二维码在浏览器本地生成，定点入库表单单独接收 Webhook Secret，提交时清空输入框；202 的优先续扫作为正常受理提示。扫码状态查询遇到临时网络或服务错误会退避重试，直至会话截止。审批始终提交所选条目的 ID；跳过远端复核时需再次确认。
+访问控制面根路径打开管理台。静态页面与脚本可匿名加载，管理 API 逐请求校验 Bearer。管理员令牌仅驻留页面内存，刷新或退出后需重新输入。115 二维码在浏览器本地生成，定点入库表单单独接收 Webhook Secret，提交时清空输入框；202 的优先续扫作为正常受理提示。扫码状态查询遇到临时网络或服务错误会退避重试，直至会话截止。
 
+- 总览的近期运行按任务和运行序号展开，显示起止时间、耗时、失败目录数和该次运行保存的文件统计。旧运行缺失的统计保留为空。
+- 删除审批按任务分组。全选仅选中当时显示的条目，每次批准或驳回都显式提交该任务的所选 ID。默认逐条复核远端；跳过复核的批准需再次确认。回执分别列出已处理、远端重现撤销、记录已变化并跳过与仍待审批的数量。
 - `GET /api/v1/accounts` 与 `GET /api/v1/accounts/{id}` 包含只读 `quota_state`，其中列出同步、播放、刷新冷却期限和 `window_snapshot`。优先使用当前进程中的分钟/小时水位与熔断状态，无进程状态时读取最近持久化快照。
 - `GET /api/v1/sync-tasks/{id}/conflicts?after=<uuid>&limit=50` 返回 `items` 和下一页游标 `next`，每页最多 200 条，包含创建冲突、移动冲突和冻结待审三类。
-- 管理台基于 React、TypeScript 和 Vite。前端改动后在 `web/` 执行 `npm ci`、`npm run typecheck`、`npm run lint` 和 `npm run build`。Rust 嵌入 `web/dist`，纯 Cargo 构建可直接使用随源码提交的产物。Docker 构建从锁文件重建资源后再编译服务。
+- 管理台基于 React、TypeScript 和 Vite。前端改动后在 `web/` 执行 `npm ci`、`npm run typecheck`、`npm run lint` 和 `npm run build`。安装一次 `npx playwright-core install --only-shell chromium` 后，`npm test` 用离线 API 响应对构建产物运行浏览器回归。Rust 嵌入 `web/dist`，纯 Cargo 构建可直接使用随源码提交的产物。Docker 构建从锁文件重建资源后再编译服务。
 
 ### 7.6 无人值守告警
 
@@ -398,6 +400,7 @@ HTTP 2xx 表示接收成功；同一事件和实体随后冷却 24 小时，仍�
 | 同步引擎 | 有界 BFS 全量扫描 + 断点续扫、四重删除门控、非覆盖移动、原子落盘 | 平铺倒序增量同步 + Webhook 定点入库 | 夜间低速 MediaInfo 预热 |
 | 媒体服务器 | 多 Emby 4.8.x / 4.9.x（实测 4.9.5）+ Jellyfin 10.9+/10.10+ 标准端点 302 反代与双层鉴权 | Jellyfin 10.10+/后续新版方言细化与按库刷新完善 | `vane proxy` 独立 Sidecar 子命令 |
 | 可观测与运维 | `tracing` 结构化日志 + `/healthz` + `:19799` Admin API 引导闭环 | Prometheus `/metrics` + 轻量管理 Web UI（SPA 嵌入） | 多节点可观测聚合 |
+
 
 ### 8.2 Phase 1 验收清单（Acceptance Checklist）
 

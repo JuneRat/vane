@@ -100,7 +100,6 @@ main {
 }
 header,
 .row,
-.approval,
 .actions,
 .line {
   display: flex;
@@ -290,11 +289,54 @@ select {
   flex-wrap: wrap;
   margin: 12px 0;
 }
+.run-toggle {
+  background: none;
+  color: #205c4a;
+  padding: 4px 0;
+  text-align: left;
+}
+.run-detail {
+  background: #f6f9f7;
+  padding: 12px 16px;
+}
+.run-detail dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(105px, 1fr));
+  gap: 10px 16px;
+  margin: 8px 0 14px;
+}
+.run-detail dl:first-child {
+  display: flex;
+  flex-wrap: wrap;
+}
+.run-detail dt,
+.approval-tools span {
+  font-size: 13px;
+  color: #526863;
+}
+.run-detail dd {
+  margin: 4px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+.approval-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+}
+.approval-tools button:disabled {
+  cursor: default;
+}
 .approval {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  gap: 12px;
   border-top: 1px solid #e5eae7;
   padding: 14px 0;
 }
-.approval > div {
+.approval > span {
   flex: 1;
   overflow-wrap: anywhere;
 }
@@ -354,8 +396,7 @@ select {
   .panel {
     padding: 15px;
   }
-  .row,
-  .approval {
+  .row {
     flex-wrap: wrap;
   }
   .line label {

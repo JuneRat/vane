@@ -80,6 +80,9 @@ export type Run = {
   task_id: string;
   mode: string;
   status: string;
+  run_seq: number;
+  failed_dirs: number;
+  stats: Record<string, number>;
   started_at: string;
   finished_at: string | null;
   error_summary: string | null;
