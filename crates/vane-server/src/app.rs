@@ -44,7 +44,7 @@ use vane_db::PgCredentialStore;
 
 use crate::{
     DirectLinkResolver, OrchestratorConfig, PgAccountDirectory, PgManagedLookup, ResolverConfig,
-    ServerError, TokenOrchestrator, auth_sessions::AuthSessions,
+    ServerError, TokenOrchestrator, WebhookLimiter, auth_sessions::AuthSessions,
 };
 
 /// Everything `SIGHUP` needs to re-run the loader that produced the running
@@ -161,6 +161,9 @@ pub struct App {
     pub sessions: Arc<AuthSessions>,
     /// Background runs.
     pub runs: Arc<RunRegistry>,
+    /// Entry rate limit of `POST /api/v1/sync/trigger-path`; shared by every
+    /// router built over this process.
+    pub webhook_limiter: Arc<WebhookLimiter>,
     /// Process start.
     pub started_at: OffsetDateTime,
 }
@@ -310,6 +313,7 @@ impl App {
             notifier,
             sessions: Arc::new(AuthSessions::new(Duration::from_secs(10 * 60))),
             runs: Arc::new(RunRegistry::default()),
+            webhook_limiter: Arc::new(WebhookLimiter::default()),
             started_at: OffsetDateTime::now_utc(),
         });
         app.reload_servers().await?;

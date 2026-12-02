@@ -15,6 +15,7 @@ pub mod auth_sessions;
 pub mod resolver;
 pub mod scheduler;
 pub mod token;
+pub mod webhook;
 
 use std::sync::Arc;
 
@@ -37,6 +38,7 @@ pub use resolver::Hook;
 pub use resolver::{DirectLinkResolver, ResolverConfig};
 pub use scheduler::{Scheduler, SchedulerConfig};
 pub use token::{OrchestrationError, OrchestratorConfig, TokenOrchestrator};
+pub use webhook::WebhookLimiter;
 
 /// Library failures.
 #[derive(Debug, thiserror::Error)]

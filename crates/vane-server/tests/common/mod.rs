@@ -263,6 +263,9 @@ impl From<DriverErrorKind> for DriverError {
     }
 }
 
+/// A scripted `path[]` chain: `(cid, name)` from the account root down.
+pub type Chain = Vec<(String, String)>;
+
 /// Scripted driver for `download_url` / `refresh`.
 #[derive(Default)]
 pub struct MockDriver {
@@ -275,6 +278,16 @@ pub struct MockDriver {
     pub on_refresh: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// Optional listing behaviour (root-only tree); `None` lists empty.
     pub listing: Mutex<Option<Listing>>,
+    /// Scripted flat reverse-chronological listing (files under the root).
+    pub flat: Mutex<Vec<FlatEntry>>,
+    /// Calls to `list_flat_recent`: `(offset, limit)`.
+    pub flat_calls: Mutex<Vec<(u64, u64)>>,
+    /// Scripted `path[]` chains per queried directory (`None`: unsupported).
+    pub ancestors: Mutex<Option<Vec<(String, Chain)>>>,
+    pub ancestor_calls: Mutex<Vec<String>>,
+    /// Listings of directories other than the root, by id (the root comes
+    /// from [`Listing`]); a directory without an entry lists empty.
+    pub dirs: Mutex<std::collections::HashMap<String, Vec<SimpleEntry>>>,
 }
 
 pub fn tokens(access: &str, refresh: &str) -> RefreshedTokens {
@@ -326,8 +339,56 @@ impl StorageDriver for MockDriver {
             download_url_ua_bound: true,
             search_by_sha1: true,
             pick_code_is_play_key: true,
-            flat_recent_listing: false,
-            ancestor_chain: false,
+            flat_recent_listing: true,
+            ancestor_chain: true,
+        }
+    }
+    /// Flat listing: every scripted entry, paginated by `limit` (`upt` is
+    /// relative to now so tests can sit above or below a watermark).
+    async fn list_flat_recent(
+        &self,
+        _c: &Credentials,
+        _d: &vane_core::ids::FileId,
+        offset: u64,
+        limit: u64,
+    ) -> std::result::Result<ListPage, DriverError> {
+        self.flat_calls.lock().unwrap().push((offset, limit));
+        let all = self.flat.lock().unwrap().clone();
+        let start = usize::try_from(offset).unwrap_or(0);
+        let end = (start + usize::try_from(limit).unwrap_or(0)).min(all.len());
+        let entries: Vec<FileEntry> = all[start..end].iter().map(|e| flat_entry(e, "0")).collect();
+        let next = (start + entries.len()) as u64;
+        Ok(ListPage {
+            entries,
+            next_offset: (next < all.len() as u64).then_some(next),
+            total_count: Some(all.len() as u64),
+        })
+    }
+    async fn dir_ancestors(
+        &self,
+        _c: &Credentials,
+        d: &vane_core::ids::FileId,
+    ) -> std::result::Result<Vec<vane_drivers::PathNode>, DriverError> {
+        self.ancestor_calls
+            .lock()
+            .unwrap()
+            .push(d.as_str().to_owned());
+        let scripted = self.ancestors.lock().unwrap().clone();
+        match scripted
+            .as_ref()
+            .and_then(|v| v.iter().find(|(id, _)| id == d.as_str()))
+        {
+            Some((_, chain)) => Ok(chain
+                .iter()
+                .map(|(cid, name)| vane_drivers::PathNode {
+                    cid: cid.clone(),
+                    name: name.clone(),
+                })
+                .collect()),
+            None => Err(DriverError::Protocol(format!(
+                "no ancestor chain scripted for {}",
+                d.as_str()
+            ))),
         }
     }
     async fn list_dir(
@@ -384,6 +445,19 @@ impl StorageDriver for MockDriver {
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
+        let entries = if d.as_str() == "0" {
+            entries
+        } else {
+            self.dirs
+                .lock()
+                .unwrap()
+                .get(d.as_str())
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|e| simple_entry(&e, d.as_str()))
+                .collect()
+        };
         Ok(ListPage {
             entries,
             next_offset: None,
@@ -568,6 +642,79 @@ pub fn sfile(id: &'static str, name: &str, size: u64, pc: &'static str) -> Simpl
         size,
         pc: Some(pc),
         sha1: None,
+    }
+}
+
+/// One flat-listing row (`upt` relative to now, seconds).
+#[derive(Debug, Clone)]
+pub struct FlatEntry {
+    pub id: &'static str,
+    pub pid: &'static str,
+    pub name: String,
+    pub size: u64,
+    pub pc: &'static str,
+    pub upt: Option<i64>,
+}
+
+pub fn fvideo(
+    id: &'static str,
+    pid: &'static str,
+    name: &str,
+    pc: &'static str,
+    upt: i64,
+) -> FlatEntry {
+    FlatEntry {
+        id,
+        pid,
+        name: name.to_owned(),
+        size: 700 * 1024 * 1024,
+        pc,
+        upt: Some(upt),
+    }
+}
+
+fn flat_entry(e: &FlatEntry, root: &str) -> FileEntry {
+    FileEntry {
+        file_id: vane_core::ids::FileId::new(e.id).unwrap(),
+        parent_id: vane_core::ids::FileId::new(if e.pid == "0" { root } else { e.pid }).unwrap(),
+        name: e.name.clone(),
+        is_dir: false,
+        size_bytes: e.size,
+        sha1: None,
+        play_key: Some(vane_core::ids::PlayKey::new(e.pc).unwrap()),
+        mtime: e
+            .upt
+            .and_then(|s| OffsetDateTime::from_unix_timestamp(now().unix_timestamp() + s).ok()),
+        ext: vane_core::strm::ext_from_remote_name(&e.name),
+    }
+}
+
+/// Script the listing of a non-root directory.
+pub fn set_dir(driver: &MockDriver, id: &str, entries: Vec<SimpleEntry>) {
+    driver.dirs.lock().unwrap().insert(id.to_owned(), entries);
+}
+
+/// `SimpleEntry` → `FileEntry` under parent `parent`.
+fn simple_entry(e: &SimpleEntry, parent: &str) -> FileEntry {
+    FileEntry {
+        file_id: vane_core::ids::FileId::new(e.id).unwrap(),
+        parent_id: vane_core::ids::FileId::new(parent).unwrap(),
+        name: e.name.clone(),
+        is_dir: e.is_dir,
+        size_bytes: e.size,
+        sha1: e
+            .sha1
+            .as_deref()
+            .map(vane_core::ids::Sha1Hex::new)
+            .transpose()
+            .unwrap(),
+        play_key: e.pc.map(vane_core::ids::PlayKey::new).transpose().unwrap(),
+        mtime: None,
+        ext: if e.is_dir {
+            None
+        } else {
+            vane_core::strm::ext_from_remote_name(&e.name)
+        },
     }
 }
 

@@ -10,7 +10,7 @@
 //! - task roots are disjoint locally and per account remotely (409);
 //! - every entity write swaps the proxy routing table lock-free.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
@@ -31,7 +31,7 @@ use vane_core::{
     },
     enums::{AccountStatus, DriverKind, IpScope, ServerKind, SyncRunMode},
     ids::{AccountId, FileId, MediaServerId, TaskId},
-    path::LocalRoot,
+    path::{LocalRoot, validate_relative_path},
     secret::SecretString,
 };
 use vane_db::{
@@ -51,7 +51,14 @@ use crate::{
 pub struct AdminState {
     /// The running application.
     pub app: Arc<App>,
+    /// Entry rate limit of the webhook (process-wide; see [`App::webhook_limiter`]).
+    pub webhook_limiter: Arc<crate::webhook::WebhookLimiter>,
 }
+
+/// Default webhook entry limit: requests per window (architecture.md §7.3).
+pub const WEBHOOK_RATE_LIMIT: u32 = 30;
+/// Default webhook entry window.
+pub const WEBHOOK_RATE_WINDOW: Duration = Duration::from_secs(60);
 
 /// Error envelope: `{"error": {"code": "...", "message": "..."}}`.
 #[derive(Debug)]
@@ -130,6 +137,9 @@ impl From<SyncError> for ApiError {
             }
             SyncError::TaskBusy(_) => ApiError::conflict(e.to_string()),
             SyncError::RecheckAborted(m) => ApiError::conflict(m),
+            SyncError::PathNotFound(m) => ApiError::not_found(m),
+            SyncError::Unsupported(m) => ApiError::new(StatusCode::BAD_REQUEST, "unsupported", m),
+            SyncError::Path(e) => ApiError::bad_request(e.to_string()),
             other => ApiError::internal(other.to_string()),
         }
     }
@@ -158,9 +168,19 @@ type ApiResult<T> = Result<T, ApiError>;
 
 /// Build the Admin API router.
 pub fn router(app: Arc<App>) -> Router {
-    let state = Arc::new(AdminState { app });
+    let limiter = Arc::clone(&app.webhook_limiter);
+    router_with(app, limiter)
+}
+
+/// [`router`] with an explicit webhook limiter (tests construct their own).
+pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLimiter>) -> Router {
+    let state = Arc::new(AdminState {
+        app,
+        webhook_limiter,
+    });
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/api/v1/sync/trigger-path", post(trigger_path))
         .route("/api/v1/accounts", get(accounts_list).post(accounts_create))
         .route("/api/v1/accounts/115/device-code", post(device_code))
         .route("/api/v1/accounts/115/poll", post(device_poll))
@@ -227,6 +247,11 @@ async fn require_bearer(
     next: Next,
 ) -> Response {
     if req.uri().path() == "/healthz" {
+        return next.run(req).await;
+    }
+    if req.uri().path() == "/api/v1/sync/trigger-path" {
+        // Independent secret, never the admin token (architecture.md §7.2);
+        // the handler authenticates and rate-limits on its own.
         return next.run(req).await;
     }
     let expected = state.app.cfg().admin_token.expose().to_owned();
@@ -1312,6 +1337,27 @@ async fn bindings_all(State(state): State<Arc<AdminState>>) -> ApiResult<Json<Ve
 struct RunRequest {
     #[serde(default)]
     force: bool,
+    /// `FULL` (default) or `INCREMENTAL`; a resumed `PAUSED_COOLDOWN` run
+    /// keeps the mode it was started with.
+    #[serde(default)]
+    mode: Option<String>,
+}
+
+/// Parse a run mode a client may request; `PATH_TRIGGER` needs a target and
+/// is only reachable through `POST /api/v1/sync/trigger-path`.
+fn parse_run_mode(raw: Option<&str>) -> ApiResult<SyncRunMode> {
+    let Some(m) = raw else {
+        return Ok(SyncRunMode::Full);
+    };
+    match m.parse::<SyncRunMode>() {
+        Ok(mode @ (SyncRunMode::Full | SyncRunMode::Incremental)) => Ok(mode),
+        Ok(SyncRunMode::PathTrigger) => Err(ApiError::bad_request(
+            "mode PATH_TRIGGER needs a target path: use POST /api/v1/sync/trigger-path",
+        )),
+        Err(_) => Err(ApiError::bad_request(format!(
+            "mode must be FULL or INCREMENTAL, got {m:?}"
+        ))),
+    }
 }
 
 async fn task_run(
@@ -1323,10 +1369,32 @@ async fn task_run(
     let task = sync_tasks::get(&state.app.pool, task_id)
         .await?
         .ok_or_else(|| ApiError::not_found("sync task"))?;
-    let force = body.map(|Json(r)| r.force).unwrap_or(false);
+    let (force, mode) = body
+        .map(|Json(r)| (r.force, r.mode))
+        .unwrap_or((false, None));
+    let mode = parse_run_mode(mode.as_deref())?;
     if !task.enabled() && !force {
         // Refuse here instead of spawning a run that would only fail.
         return Err(ApiError::from(SyncError::TaskDisabled(task_id)));
+    }
+    if mode == SyncRunMode::Incremental {
+        // The engine checks this too; answering 400 here spares a run row
+        // that would only abort with `Unsupported`.
+        let account = accounts::get(&state.app.pool, task.account_id())
+            .await?
+            .ok_or_else(|| ApiError::not_found("account"))?;
+        let Ok(kind) = account.driver_kind.parse::<DriverKind>() else {
+            return Err(ApiError::internal(
+                "accounts.driver_kind is not a known driver",
+            ));
+        };
+        let caps = state.app.drivers.get(kind).map(|d| d.capabilities());
+        if caps.is_none_or(|c| !c.flat_recent_listing || !c.ancestor_chain) {
+            return Err(ApiError::from(SyncError::Unsupported(
+                "this task's driver cannot run INCREMENTAL (no flat listing / ancestor chain)"
+                    .into(),
+            )));
+        }
     }
     // Fail fast when another run or an approval holds the task lock; the
     // spawned run re-acquires it on its own — non-waiting, so two concurrent
@@ -1352,18 +1420,299 @@ async fn task_run(
                 RunOptions {
                     force,
                     nowait: true,
+                    mode,
+                },
+            )
+            .await
+        {
+            Ok(outcome) => tracing::info!(task = %task_id, mode = %mode, status = ?outcome.report().status, "manual sync run finished"),
+            Err(e) => tracing::warn!(task = %task_id, mode = %mode, error = %e, "manual sync run failed"),
+        }
+    });
+    Ok(Json(
+        serde_json::json!({ "status": "started", "task_id": id, "mode": mode.as_str() }),
+    ))
+}
+
+// ------------------------------------------------------ path-trigger webhook
+
+#[derive(Deserialize)]
+struct TriggerPathRequest {
+    /// Task to ingest into. Optional when `path` is absolute: the task is
+    /// then the one whose `remote_root_path` contains it (exactly one).
+    #[serde(default)]
+    task_id: Option<Uuid>,
+    /// Remote directory: relative to the task's remote root, or absolute
+    /// (`/media/movies/…`) and then under the task's `remote_root_path`.
+    path: String,
+    #[serde(default)]
+    force: bool,
+}
+
+/// Authenticate the webhook with its own secret (never the admin token).
+/// The configured value is compared byte-for-byte in constant time; a blank
+/// or missing header is refused. Without a configured secret the endpoint is
+/// closed — a `404`, whatever the caller presents.
+fn require_webhook_secret(state: &AdminState, headers: &header::HeaderMap) -> ApiResult<()> {
+    let Some(secret) = state.app.cfg().webhook_secret.clone() else {
+        return Err(ApiError::not_found(
+            "sync trigger webhook is disabled: VANE_WEBHOOK_SECRET is not configured",
+        ));
+    };
+    let presented = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .or_else(|| {
+            headers
+                .get("x-vane-webhook-secret")
+                .and_then(|v| v.to_str().ok())
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match presented {
+        Some(p) if ct_eq(p.as_bytes(), secret.expose().as_bytes()) => Ok(()),
+        _ => Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "missing or invalid webhook secret",
+        )),
+    }
+}
+
+/// Normalise a caller-supplied remote directory to a task-relative path.
+fn resolve_target(task: &SyncTask, raw: &str) -> ApiResult<String> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw.len() > 1024 || raw.chars().any(char::is_control) {
+        return Err(ApiError::bad_request(
+            "path must be 1..=1024 bytes without control characters",
+        ));
+    }
+    // Absolute paths may carry any number of trailing slashes (`/media/x/`);
+    // a relative one names a directory exactly.
+    let absolute: Option<String> = raw
+        .strip_prefix('/')
+        .map(|rest| format!("/{}", rest.trim_end_matches('/')));
+    let rel = if let Some(abs) = absolute
+        .as_deref()
+        .and_then(|a| a.strip_prefix('/'))
+        .filter(|a| !a.is_empty())
+    {
+        // Absolute: must equal the task's remote root or lie below it.
+        let root = task.remote_root_path().as_str().trim_end_matches('/');
+        let rest = if root.is_empty() {
+            abs
+        } else {
+            abs.strip_prefix(root.trim_start_matches('/'))
+                .ok_or_else(|| {
+                    ApiError::bad_request(format!(
+                        "path {raw:?} is not under the task's remote root {:?}",
+                        task.remote_root_path().as_str()
+                    ))
+                })?
+        };
+        let rest = rest.trim_start_matches('/');
+        if rest.is_empty() {
+            return Err(ApiError::bad_request(
+                "path names the task root; trigger a FULL run instead",
+            ));
+        }
+        rest.to_owned()
+    } else if absolute.is_some() {
+        // "/" (or "//"): the root itself.
+        return Err(ApiError::bad_request(
+            "path names the task root; trigger a FULL run instead",
+        ));
+    } else {
+        raw.to_owned()
+    };
+    validate_relative_path(&rel)
+        .map_err(|e| ApiError::bad_request(format!("path {:?}: {e}", raw)))?;
+    if rel.split('/').count() > 64 {
+        return Err(ApiError::bad_request("path exceeds 64 components"));
+    }
+    Ok(rel)
+}
+
+/// `POST /api/v1/sync/trigger-path` (architecture.md §7.3): targeted
+/// ingestion of one remote subtree. Authenticated with the independent
+/// `VANE_WEBHOOK_SECRET`, entry-rate-limited, non-waiting: a `PATH_TRIGGER`
+/// run is spawned and `202` returned. A `PAUSED_COOLDOWN` run of the task
+/// is resumed first (priority rule) and the target left to the next call.
+async fn trigger_path(
+    State(state): State<Arc<AdminState>>,
+    headers: header::HeaderMap,
+    body: Option<Json<TriggerPathRequest>>,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    // Entry limit first: a flooded endpoint must not even reach the secret
+    // comparison, let alone spawn runs. `429` carries the wait.
+    if let Err(wait) = state.webhook_limiter.admit() {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            format!(
+                "too many trigger-path requests; retry in {} s",
+                wait.as_secs().max(1)
+            ),
+        ));
+    }
+    require_webhook_secret(&state, &headers)?;
+    let Json(body) =
+        body.ok_or_else(|| ApiError::bad_request("a JSON body with `path` is required"))?;
+    let task = match body.task_id {
+        Some(id) => {
+            let t = TaskId::from_uuid(id);
+            sync_tasks::get(&state.app.pool, t)
+                .await?
+                .ok_or_else(|| ApiError::not_found("sync task"))?
+        }
+        None => {
+            if !body.path.trim_start().starts_with('/') {
+                return Err(ApiError::bad_request(
+                    "task_id is required unless `path` is absolute",
+                ));
+            }
+            locate_task_by_path(&state, body.path.trim()).await?
+        }
+    };
+    let target = resolve_target(&task, &body.path)?;
+    if !task.enabled() && !body.force {
+        return Err(ApiError::from(SyncError::TaskDisabled(task.id())));
+    }
+    // Fail fast when another run or an approval holds the task lock; the
+    // spawned run re-acquires it on its own, non-waiting.
+    match PgAdvisoryLockGuard::try_acquire(
+        &state.app.pool,
+        LockDomain::SyncTask,
+        task.id().as_uuid(),
+    )
+    .await?
+    {
+        None => {
+            return Err(ApiError::conflict(
+                "task is busy: another run or approval holds its lock",
+            ));
+        }
+        Some(guard) => {
+            if let Err(e) = guard.unlock().await {
+                tracing::error!(error = %e, "advisory unlock failed after trigger-path probe; session detached");
+            }
+        }
+    }
+    let task_id = task.id();
+    let engine = Arc::clone(&state.app.engine);
+    let response_path = target.clone();
+    // Priority rule: a paused run resumes before anything new is layered on.
+    if sync_runs::paused_run(&state.app.pool, task_id)
+        .await?
+        .is_some()
+    {
+        state.app.runs.spawn(async move {
+            match engine.run_task(task_id, RunOptions { force: body.force, nowait: true, mode: SyncRunMode::Full }).await {
+                Ok(outcome) => tracing::info!(task = %task_id, status = ?outcome.report().status, "trigger-path resumed the paused run"),
+                Err(e) => tracing::warn!(task = %task_id, error = %e, "resuming the paused run for trigger-path failed"),
+            }
+        });
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({
+                "status": "resumed_paused_run",
+                "task_id": task_id.as_uuid(),
+                "path": response_path,
+            })),
+        ));
+    }
+    state.app.runs.spawn(async move {
+        match engine
+            .run_path_trigger(
+                task_id,
+                &target,
+                RunOptions {
+                    force: body.force,
+                    nowait: true,
                     mode: SyncRunMode::Full,
                 },
             )
             .await
         {
-            Ok(outcome) => tracing::info!(task = %task_id, status = ?outcome.report().status, "manual sync run finished"),
-            Err(e) => tracing::warn!(task = %task_id, error = %e, "manual sync run failed"),
+            Ok(outcome) => tracing::info!(task = %task_id, path = %target, status = ?outcome.report().status, "path-trigger run finished"),
+            Err(e) => tracing::warn!(task = %task_id, path = %target, error = %e, "path-trigger run failed"),
         }
     });
-    Ok(Json(
-        serde_json::json!({ "status": "started", "task_id": id }),
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "status": "started",
+            "task_id": task_id.as_uuid(),
+            "path": response_path,
+            "mode": SyncRunMode::PathTrigger.as_str(),
+        })),
     ))
+}
+
+/// Whether a task's remote root contains the absolute remote path `abs`
+/// (component-wise: `/media` covers `/media/x` but not `/media2`).
+fn root_covers(root: &str, abs: &str) -> bool {
+    let root = root.trim_end_matches('/');
+    let root = if root.is_empty() { "/" } else { root };
+    abs == root
+        || abs
+            .strip_prefix(root)
+            .is_some_and(|r| root == "/" || r.starts_with('/'))
+}
+
+/// Among candidate roots given by their byte length, the unique longest one
+/// wins: `Ok(Some(i))`. `Err(n)` when `n` roots tie for the longest (the same
+/// directory on several accounts — not tellable apart), `Ok(None)` when there
+/// is no candidate.
+fn longest_root(lengths: &[usize]) -> std::result::Result<Option<usize>, usize> {
+    let Some(&max) = lengths.iter().max() else {
+        return Ok(None);
+    };
+    let mut best = None;
+    let mut ties = 0usize;
+    for (i, &len) in lengths.iter().enumerate() {
+        if len != max {
+            continue;
+        }
+        if best.is_none() {
+            best = Some(i);
+        } else {
+            ties += 1;
+        }
+    }
+    match (best, ties) {
+        (Some(i), 0) => Ok(Some(i)),
+        (Some(_), n) => Err(n + 1),
+        (None, _) => Ok(None),
+    }
+}
+
+/// The task an absolute remote path belongs to: every task whose remote
+/// root contains it is a candidate, and the one with the **longest** root
+/// wins ([`longest_root`]) — a task rooted at `/media/movies` owns
+/// `/media/movies/x` more precisely than one rooted at `/media` or `/`.
+/// Several tasks sharing that longest root cannot be told apart: the caller
+/// must name `task_id` (`400`). No candidate is a `404`.
+async fn locate_task_by_path(state: &AdminState, abs: &str) -> ApiResult<SyncTask> {
+    let abs = abs.trim_end_matches('/');
+    let abs = if abs.is_empty() { "/" } else { abs };
+    let tasks = sync_tasks::list(&state.app.pool).await?;
+    let mut candidates: Vec<SyncTask> = tasks
+        .into_iter()
+        .filter(|t| root_covers(t.remote_root_path().as_str(), abs))
+        .collect();
+    let lengths: Vec<usize> = candidates
+        .iter()
+        .map(|t| t.remote_root_path().as_str().trim_end_matches('/').len())
+        .collect();
+    match longest_root(&lengths) {
+        Ok(Some(i)) => Ok(candidates.remove(i)),
+        Ok(None) => Err(ApiError::not_found(format!("no sync task covers {abs:?}"))),
+        Err(n) => Err(ApiError::bad_request(format!(
+            "{n} sync tasks are rooted at the same directory covering {abs:?}; name one with task_id"
+        ))),
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -1560,6 +1909,66 @@ mod tests {
             "length is not secret; the middleware rejects empty tokens before comparing"
         );
         assert!(!ct_eq(b"token ", b"token"));
+    }
+
+    #[test]
+    fn absolute_paths_resolve_to_the_most_specific_task_root() {
+        assert!(root_covers("/", "/anything/deep"));
+        assert!(root_covers("/media", "/media"));
+        assert!(root_covers("/media/", "/media/movies/x"));
+        assert!(!root_covers("/media", "/media2"));
+        assert!(!root_covers("/media/movies", "/media"));
+        assert_eq!(longest_root(&[]), Ok(None));
+        assert_eq!(longest_root(&[1, 7, 3]), Ok(Some(1)));
+        assert_eq!(longest_root(&[7, 1, 7]), Err(2), "two tasks, same root");
+        assert_eq!(longest_root(&[7, 7, 7]), Err(3));
+    }
+
+    #[test]
+    fn webhook_paths_normalise_to_task_relative_directories() {
+        let task = |root: &str| {
+            SyncTask::rehydrate(SyncTaskParams {
+                id: TaskId::generate(),
+                name: "t".into(),
+                account_id: AccountId::generate(),
+                remote_root_id: FileId::new("0").unwrap(),
+                remote_root_path: vane_core::path::RemotePath::new(root).unwrap(),
+                local_root: vane_core::path::normalize_local_root("/tmp/vane-webhook-paths")
+                    .unwrap(),
+                delete_budget: DeleteBudget::DEFAULT,
+                soft_delete_scans: 2,
+                path_policy: vane_core::path::PathPolicy::default(),
+                fsync_files: false,
+                cron_expr: None,
+                incremental_cron_expr: None,
+                enabled: true,
+            })
+            .unwrap()
+        };
+        let media = task("/media");
+        assert_eq!(
+            resolve_target(&media, "/media/movies/x/").unwrap(),
+            "movies/x"
+        );
+        assert!(
+            resolve_target(&media, "/media").is_err(),
+            "the root itself is refused"
+        );
+        assert!(
+            resolve_target(&media, "/elsewhere/x").is_err(),
+            "outside the root"
+        );
+        assert_eq!(resolve_target(&media, " movies/x ").unwrap(), "movies/x");
+        for bad in ["", "/", "/media/", "movies/", "../x", "movies//x", "a/./b"] {
+            assert!(resolve_target(&media, bad).is_err(), "{bad:?}");
+        }
+        // A task rooted at `/` owns every absolute path.
+        let everything = task("/");
+        assert_eq!(
+            resolve_target(&everything, "/anything/deep").unwrap(),
+            "anything/deep"
+        );
+        assert!(resolve_target(&everything, "/").is_err());
     }
 
     #[test]

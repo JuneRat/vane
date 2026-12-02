@@ -1,7 +1,13 @@
 //! Built-in periodic scheduler (architecture.md §6.1, §2.1, §7.1): every tick
 //! it resumes `PAUSED_COOLDOWN` runs whose cooldown has elapsed (also without
-//! a cron), fires tasks whose `cron_expr` is due, and watches refresh-token
-//! expiry (30-day warning window, then `REAUTH_REQUIRED`).
+//! a cron), fires tasks whose `cron_expr` (full scans) or
+//! `incremental_cron_expr` (P2-1.3) is due, and watches refresh-token expiry
+//! (30-day warning window, then `REAUTH_REQUIRED`).
+//!
+//! Two independent schedules per task, each with its own cached slot: a
+//! changed expression is re-parsed on the next tick, a cleared one drops its
+//! slot. A paused run always wins — the task is resumed and neither schedule
+//! dispatches anything new on top of it.
 //!
 //! Runs are spawned through [`crate::app::RunRegistry`] so graceful shutdown
 //! can wait for them; an in-memory set prevents dispatching the same task
@@ -52,14 +58,40 @@ struct CronEntry {
     next_due: Option<DateTime<Utc>>,
 }
 
+/// Which of a task's two schedules an entry belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    /// `cron_expr`: full scans.
+    Full,
+    /// `incremental_cron_expr`: incremental runs (P2-1.3).
+    Incremental,
+}
+
+impl Slot {
+    fn column(self) -> &'static str {
+        match self {
+            Self::Full => "cron_expr",
+            Self::Incremental => "incremental_cron_expr",
+        }
+    }
+
+    fn mode(self) -> SyncRunMode {
+        match self {
+            Self::Full => SyncRunMode::Full,
+            Self::Incremental => SyncRunMode::Incremental,
+        }
+    }
+}
+
 impl CronEntry {
     /// Parse `expr` for `task`; an invalid expression is logged once and
     /// leaves an entry that never fires.
-    fn parse(task: TaskId, expr: &str) -> Self {
-        let schedule = normalize_cron("cron_expr", expr)
-            .and_then(|n| parse_cron("cron_expr", &n))
+    fn parse(task: TaskId, slot: Slot, expr: &str) -> Self {
+        let column = slot.column();
+        let schedule = normalize_cron(column, expr)
+            .and_then(|n| parse_cron(column, &n))
             .map_err(|err| {
-                tracing::error!(task = %task, expr, error = %err, "invalid cron_expr; task will never be scheduled");
+                tracing::error!(task = %task, expr, error = %err, "invalid {column}; task will never be scheduled on it");
                 err
             })
             .ok();
@@ -106,7 +138,10 @@ fn parse_cron(field: &str, expr: &str) -> std::result::Result<Schedule, String> 
 pub struct Scheduler {
     app: Arc<App>,
     cfg: SchedulerConfig,
+    /// Cached slots of `cron_expr`, by task.
     cron: Mutex<HashMap<TaskId, CronEntry>>,
+    /// Cached slots of `incremental_cron_expr`, by task (P2-1.3).
+    cron_incremental: Mutex<HashMap<TaskId, CronEntry>>,
     warned: Mutex<HashMap<AccountId, NaiveDate>>,
     running: Arc<Mutex<HashSet<TaskId>>>,
 }
@@ -152,6 +187,7 @@ impl Scheduler {
             app,
             cfg,
             cron: Mutex::new(HashMap::new()),
+            cron_incremental: Mutex::new(HashMap::new()),
             warned: Mutex::new(HashMap::new()),
             running: Arc::new(Mutex::new(HashSet::new())),
         }
@@ -163,12 +199,23 @@ impl Scheduler {
         self.running.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
-    /// Diagnostics: how many cron expressions are currently cached. Entries
-    /// are dropped on the tick after a task's expression is cleared or the
-    /// task is deleted.
+    /// Diagnostics: how many `cron_expr` (full-scan) slots are currently
+    /// cached. Entries are dropped on the tick after a task's expression is
+    /// cleared or the task is deleted. The incremental schedule has its own
+    /// cache ([`Self::cached_incremental`]).
     #[must_use]
     pub fn cached_crons(&self) -> usize {
         self.cron.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    /// Cached `incremental_cron_expr` slots (P2-1.3), with the same lifecycle
+    /// as [`Self::cached_crons`].
+    #[must_use]
+    pub fn cached_incremental(&self) -> usize {
+        self.cron_incremental
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 
     /// Whether this scheduler currently has a run in flight for `task`.
@@ -228,9 +275,13 @@ impl Scheduler {
         let now = time::OffsetDateTime::now_utc();
         // Tasks that still carry an expression keep their cached slot.
         let mut with_cron: HashSet<TaskId> = HashSet::new();
+        let mut with_incremental: HashSet<TaskId> = HashSet::new();
         for task in sync_tasks::list(&self.app.pool).await? {
             if task.cron_expr().is_some() {
                 with_cron.insert(task.id());
+            }
+            if task.incremental_cron_expr().is_some() {
+                with_incremental.insert(task.id());
             }
             if !task.enabled() || self.is_running_inner(task.id()) {
                 continue;
@@ -256,6 +307,8 @@ impl Scheduler {
             if cooling {
                 continue;
             }
+            // Priority rule: a paused run is resumed in its own mode and
+            // neither schedule layers a new run on top of it.
             if sync_runs::paused_run(&self.app.pool, task.id())
                 .await?
                 .is_some()
@@ -271,11 +324,28 @@ impl Scheduler {
                 );
                 continue;
             }
-            let Some(expr) = task.cron_expr().map(str::to_owned) else {
-                continue;
-            };
-            if self.cron_due(task.id(), &expr) {
-                self.spawn_run(task.id(), RunOptions::default(), "cron due");
+            for slot in [Slot::Incremental, Slot::Full] {
+                let Some(expr) = match slot {
+                    Slot::Full => task.cron_expr(),
+                    Slot::Incremental => task.incremental_cron_expr(),
+                }
+                .map(str::to_owned) else {
+                    continue;
+                };
+                if self.cron_due(slot, task.id(), &expr) {
+                    self.spawn_run(
+                        task.id(),
+                        RunOptions {
+                            mode: slot.mode(),
+                            ..RunOptions::default()
+                        },
+                        match slot {
+                            Slot::Full => "cron due",
+                            Slot::Incremental => "incremental cron due",
+                        },
+                    );
+                    break;
+                }
             }
         }
         // A cleared expression (or a deleted task) drops its cached slot, so
@@ -284,6 +354,10 @@ impl Scheduler {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|task, _| with_cron.contains(task));
+        self.cron_incremental
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|task, _| with_incremental.contains(task));
         Ok(())
     }
 
@@ -294,21 +368,27 @@ impl Scheduler {
             .contains(&task)
     }
 
-    /// Whether the task's cron expression is due now (and record the next
-    /// slot). The entry is rebuilt whenever the stored expression changes —
-    /// an Admin API `PATCH` takes effect on the next tick without a restart —
-    /// and, as on first sight, a new expression only fires at its next slot.
-    fn cron_due(&self, task: TaskId, expr: &str) -> bool {
-        let mut cron = self.cron.lock().unwrap_or_else(|e| e.into_inner());
+    /// Whether the task's expression of `slot` is due now (and record the
+    /// next slot). The entry is rebuilt whenever the stored expression
+    /// changes — an Admin API `PATCH` takes effect on the next tick without a
+    /// restart — and, as on first sight, a new expression only fires at its
+    /// next slot.
+    fn cron_due(&self, slot: Slot, task: TaskId, expr: &str) -> bool {
+        let cache = if slot == Slot::Full {
+            &self.cron
+        } else {
+            &self.cron_incremental
+        };
+        let mut cron = cache.lock().unwrap_or_else(|e| e.into_inner());
         let entry = match cron.entry(task) {
             Entry::Occupied(e) if e.get().expr == expr => e.into_mut(),
             // Changed expression: re-parse and start waiting for the next slot.
             Entry::Occupied(mut e) => {
-                *e.get_mut() = CronEntry::parse(task, expr);
+                *e.get_mut() = CronEntry::parse(task, slot, expr);
                 e.into_mut()
             }
             // Fresh task.
-            Entry::Vacant(e) => e.insert(CronEntry::parse(task, expr)),
+            Entry::Vacant(e) => e.insert(CronEntry::parse(task, slot, expr)),
         };
         let Some(schedule) = &entry.schedule else {
             return false;
