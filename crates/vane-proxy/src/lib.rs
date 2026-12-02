@@ -19,6 +19,8 @@ pub mod redirect;
 pub mod resolver;
 pub mod router;
 mod upstream;
+#[cfg(test)]
+mod upstream_tests;
 
 pub use p_route::PRouteScope;
 pub use playback::ActivePlaybackWindow;

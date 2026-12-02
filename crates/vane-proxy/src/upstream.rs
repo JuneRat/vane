@@ -1,5 +1,5 @@
 //! Upstream transport: reqwest for ordinary pass-through (streaming both ways,
-//! redirects disabled) and a raw hyper client for WebSocket upgrades so the
+//! redirects disabled) and a rustls-backed hyper client for WebSocket upgrades so the
 //! switched protocols can be piped end to end.
 
 use axum::body::Body;
@@ -36,7 +36,7 @@ fn is_hop_by_hop(name: &http::HeaderName, list: &[&str]) -> bool {
 pub struct UpstreamClient {
     http: reqwest::Client,
     upgrade: hyper_util::client::legacy::Client<
-        hyper_util::client::legacy::connect::HttpConnector,
+        hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>,
         Empty<Bytes>,
     >,
 }
@@ -52,15 +52,47 @@ impl UpstreamClient {
     /// Building the client can fail (TLS provider); callers must surface that
     /// instead of falling back to a default client that follows redirects.
     pub fn new() -> Result<Self, String> {
+        // Select the same ring provider as reqwest explicitly: initialization
+        // remains fallible even if another provider is enabled elsewhere.
+        let connector = hyper_rustls::HttpsConnectorBuilder::new()
+            .with_provider_and_webpki_roots(rustls::crypto::ring::default_provider())
+            .map_err(|_| "building upstream TLS client failed".to_owned())?
+            .https_or_http()
+            .enable_http1()
+            .build();
+        Self::with_connector(connector)
+    }
+
+    fn with_connector(
+        connector: hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>,
+    ) -> Result<Self, String> {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(std::time::Duration::from_secs(10))
             .pool_idle_timeout(std::time::Duration::from_secs(90))
             .build()
-            .map_err(|e| format!("building upstream client: {e}"))?;
-        let upgrade = hyper_util::client::legacy::Client::builder(TokioExecutor::new())
-            .build_http::<Empty<Bytes>>();
+            .map_err(|_| "building upstream client failed".to_owned())?;
+        let upgrade =
+            hyper_util::client::legacy::Client::builder(TokioExecutor::new()).build(connector);
         Ok(Self { http, upgrade })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_roots(roots: rustls::RootCertStore) -> Result<Self, String> {
+        let tls = rustls::ClientConfig::builder_with_provider(
+            rustls::crypto::ring::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()
+        .map_err(|_| "building test TLS client failed".to_owned())?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        Self::with_connector(
+            hyper_rustls::HttpsConnectorBuilder::new()
+                .with_tls_config(tls)
+                .https_or_http()
+                .enable_http1()
+                .build(),
+        )
     }
 
     /// Simple authorised JSON fetch (used by the Layer-2 oracle).
