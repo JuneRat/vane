@@ -92,17 +92,16 @@ fn hex_sha1(bytes: &[u8]) -> String {
 pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<()> {
     let pool = ctx.db();
     let staged = sync_runs::staged_items(pool, ctx.run_id).await?;
-    let live = media_files::list_live(pool, ctx.task.id()).await?;
     let staged_ids: HashSet<&str> = staged.iter().map(|i| i.file_id.as_str()).collect();
 
     // Step 3: crash-leftover WRITING/MOVING intents whose file is gone
     // remotely — a judgement only a full scan can make.
     if !ctx.partial {
-        for row in live.iter().filter(|r| {
-            matches!(r.status(), FileStatus::Writing | FileStatus::Moving)
-                && !staged_ids.contains(r.file_id().as_str())
-        }) {
-            if let Err(e) = converge_orphan_intent(ctx, row).await {
+        for row in media_files::list_pending_intents(pool, ctx.task.id()).await? {
+            if staged_ids.contains(row.file_id().as_str()) {
+                continue;
+            }
+            if let Err(e) = converge_orphan_intent(ctx, &row).await {
                 tracing::error!(file_id = row.file_id().as_str(), error = %e, "converging orphan intent failed");
                 ctx.stat(|s| s.fs_errors += 1);
             }
