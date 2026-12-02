@@ -1738,8 +1738,8 @@ async fn library_discovery_and_refresh_use_the_bound_dialect_and_key() {
             .and(wiremock::matchers::header("X-Emby-Token", "library-key"));
         if kind == "JELLYFIN" {
             for (key, val) in [
-                ("metadataRefreshMode", "None"),
-                ("imageRefreshMode", "None"),
+                ("metadataRefreshMode", "Default"),
+                ("imageRefreshMode", "Default"),
                 ("replaceAllMetadata", "false"),
                 ("replaceAllImages", "false"),
                 ("regenerateTrickplay", "false"),

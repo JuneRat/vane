@@ -880,11 +880,14 @@ async fn fetch_libraries(state: &AdminState, id: Uuid) -> ApiResult<Vec<Library>
         .send()
         .await
         .map_err(|_| failure())?;
-    if response.status().as_u16() == 401 {
+    if matches!(response.status().as_u16(), 401 | 403) {
         return Err(ApiError::new(
             StatusCode::BAD_GATEWAY,
             "media_server_unauthorized",
-            "media server rejected the key (401); use an API key issued by Auth/Keys",
+            format!(
+                "media server denied library access ({}); verify the permissions of the API key issued by Auth/Keys",
+                response.status().as_u16()
+            ),
         ));
     }
     if !response.status().is_success() {

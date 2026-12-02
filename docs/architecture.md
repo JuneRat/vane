@@ -288,7 +288,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 落盘去抖 30–60 秒后仅使用 `media_servers` 管理员 API Key 通知 `task_media_servers` 关联的媒体服务器（Phase 1 支持 Emby 4.8.x / 4.9.x 按库刷新及 Jellyfin 10.9+/10.10+ 标准刷新；`[Phase 2]` 完善 Jellyfin 10.10+/后续新版细节适配）。
 
-2026-12-02 核对本机 Jellyfin 10.10.7 运行实例的 OpenAPI。媒体库列表为 `GET /Library/MediaFolders`。按库刷新端点的查询参数为 `metadataRefreshMode`、`imageRefreshMode`（默认均为 `None`）以及三个默认关闭的替换/预览选项。Vane 显式发送 `None` 和 `false`；Emby 延用已验收的按库递归刷新。管理员在 `GET /api/v1/media-servers/{id}/libraries` 查看字符串库 ID 和名称，`POST /api/v1/media-servers/{id}/test` 以同一只读请求验证当前保存的 API Key。
+2026-12-02 核对本机 Jellyfin 10.10.7 运行实例的 OpenAPI。媒体库列表为 `GET /Library/MediaFolders`。按库刷新端点的查询参数为 `metadataRefreshMode`、`imageRefreshMode`（默认均为 `None`）以及三个默认关闭的替换/预览选项。关闭实时监控与定时全库扫描后，用二级子目录的新 `.strm` 与同名 `.nfo` 对照：`None` 发现路径但 135 秒后仍无 NFO 标题和剧情；`Default` 在 14.1 秒读出两者，扫描任务执行记录保持不变。Vane 因此显式发送两个 `Default` 和三个 `false`。Emby 延用已验收的按库递归刷新。管理员在 `GET /api/v1/media-servers/{id}/libraries` 查看字符串库 ID 和名称，`POST /api/v1/media-servers/{id}/test` 以同一只读请求验证当前保存的 API Key。
 
 ### 6.7 同步层落地约定（T2.1，`vane-sync`）
 

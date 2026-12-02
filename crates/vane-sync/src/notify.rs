@@ -113,7 +113,7 @@ impl HttpLibraryNotifier {
         };
         match library_id.filter(|l| !l.is_empty()) {
             Some(lib) if kind == ServerKind::Jellyfin => format!(
-                "/Items/{lib}/Refresh?metadataRefreshMode=None&imageRefreshMode=None&replaceAllMetadata=false&replaceAllImages=false&regenerateTrickplay=false"
+                "/Items/{lib}/Refresh?metadataRefreshMode=Default&imageRefreshMode=Default&replaceAllMetadata=false&replaceAllImages=false&regenerateTrickplay=false"
             ),
             Some(lib) => format!("{prefix}/Items/{lib}/Refresh?Recursive=true"),
             None => format!("{prefix}/Library/Refresh"),
