@@ -197,7 +197,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 - **应用级错误（非账号问题，禁止置账号 `REAUTH_REQUIRED`）**：`40140106`–`40140110`（App ID 无效 / 应用不存在 / 未过审 / 已停用 / 已过期——`40140110` 在第一步即可判定）与 `40140118`（开发者证件已过期——**扫码确认后第三步才暴露**）均归为 `APP_MISCONFIGURED`，高优先级告警提示检查 Vane 自身的 115 应用配置与续期。
 - HTTP `429` 或频控提示：
   - **Phase 1**：立即暂停当前同步任务、持久化 BFS 断点并将本次 `sync_runs` 置为 `PAUSED_COOLDOWN`，写入账号级 `sync_cooldown_until`（默认 30 分钟）；播放通道返回 `503` 且联动写入 `sync_cooldown_until` 暂停同账号后台同步；
-  - **Phase 2（已落地，§5.3）**：独立 `SyncBreaker`（`sync_cooldown_secs`，默认 30 分钟）与 `PlaybackBreaker`（`playback_cooldown_secs`，默认 60 s）双域熔断，播放触发 429 联动触发 `SyncBreaker` 并写两列冷却；熔断打开期间快返 `503`/暂停，Half-Open 探测 + AIMD 恢复。
+  - **Phase 2（已落地，§5.3）**：独立 `SyncBreaker`（`sync_cooldown_secs`，默认 30 分钟）与 `PlaybackBreaker`（`playback_cooldown_secs`，默认 60 s）双域熔断，播放触发 429 联动触发 `SyncBreaker` 并写两列冷却；熔断打开期间快返 `503`/暂停，Half-Open 探测 + AIMD 恢复。半开探测只有通过全部 QPS、配额和优先级门控后才占用唯一探测名额。
 - **硬性中止规则**：任何鉴权或频控异常均立即中止/暂停同步，**严禁进入删除阶段**。
 
 ### 5.3 限流与熔断演进（Phase 1 最小实现 vs Phase 2 增强实现）

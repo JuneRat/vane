@@ -349,22 +349,15 @@ impl Breaker {
     /// Admit one request, or say how long to wait. A closed breaker admits
     /// everything; an open one admits exactly one probe once its cooldown
     /// has elapsed.
-    fn admit(&mut self, now: Duration) -> Result<(), Duration> {
+    fn check(&self, now: Duration) -> Result<(), Duration> {
         match self.state {
             BreakerState::Closed => Ok(()),
             BreakerState::Open => match self.open_until {
                 Some(until) if now < until => Err(until - now),
-                _ => {
-                    self.state = BreakerState::HalfOpen;
-                    self.probe_inflight = true;
-                    Ok(())
-                }
+                _ => Ok(()),
             },
             BreakerState::HalfOpen if self.probe_inflight => Err(HALF_OPEN_RETRY),
-            BreakerState::HalfOpen => {
-                self.probe_inflight = true;
-                Ok(())
-            }
+            BreakerState::HalfOpen => Ok(()),
         }
     }
 
@@ -671,7 +664,7 @@ impl QuotaGovernor {
             Domain::Sync => &mut a.sync,
             Domain::Playback => &mut a.playback,
         };
-        if let Err(wait) = breaker.admit(now) {
+        if let Err(wait) = breaker.check(now) {
             return Err(match breaker.state {
                 BreakerState::Open => Refusal::CircuitOpen {
                     domain,
@@ -734,6 +727,11 @@ impl QuotaGovernor {
         }
         if let Some(w) = wait {
             return Err(Refusal::RetryAt(w));
+        }
+        // Reserve a half-open probe only after every admission gate has passed.
+        if breaker.state != BreakerState::Closed {
+            breaker.state = BreakerState::HalfOpen;
+            breaker.probe_inflight = true;
         }
         // Admitted: record.
         match api {
@@ -1268,6 +1266,30 @@ mod tests {
         assert_eq!(
             (g.factor(a, Domain::Sync), g.factor(a, Domain::Playback)),
             (0.5, 0.5)
+        );
+    }
+
+    #[test]
+    fn half_open_probe_waiting_for_qps_does_not_claim_the_only_slot() {
+        let clock = ManualClock::shared();
+        let g = gov(&clock);
+        let a = acct();
+        g.configure(a, short_cooldowns(1_000, 1_000));
+        ok(&g, &clock, a, Channel::List, QuotaClass::Incremental);
+        g.on_rate_limited(a, Domain::Sync);
+        g.align_cooldowns(a, None, None);
+        assert_eq!(
+            retry(g.try_acquire(a, Channel::List, QuotaClass::Incremental)),
+            SLOT
+        );
+        clock.advance(SLOT);
+        assert_eq!(
+            g.try_acquire(a, Channel::List, QuotaClass::Incremental),
+            Ok(())
+        );
+        assert_eq!(
+            g.try_acquire(a, Channel::List, QuotaClass::Incremental),
+            Err(Refusal::RetryAt(HALF_OPEN_RETRY))
         );
     }
 
