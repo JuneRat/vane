@@ -468,7 +468,6 @@ impl TokenOrchestrator {
         let now = OffsetDateTime::now_utc();
         // The refresh token's absolute expiry is fixed at first authorization
         // and never extended (Wave 0).
-        vane_core::metrics::token("refreshed");
         let fresh = Credentials::new(
             refreshed.access_token.clone(),
             refreshed.refresh_token.clone(),
@@ -503,7 +502,10 @@ impl TokenOrchestrator {
                 .store_refreshed(account_id, expected_version, &fresh)
                 .await
             {
-                Ok(()) => return Ok((fresh, expected_version + 1)),
+                Ok(()) => {
+                    vane_core::metrics::token("refreshed");
+                    return Ok((fresh, expected_version + 1));
+                }
                 Err(CredentialStoreError::VersionConflict { .. }) => {
                     vane_core::metrics::token("cas_conflict");
                     // Another writer won the race; its tokens are at least as
@@ -563,6 +565,7 @@ impl TokenOrchestrator {
             .await
         {
             Ok(()) => {
+                vane_core::metrics::token("refreshed");
                 self.pending
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())

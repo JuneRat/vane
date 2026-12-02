@@ -278,6 +278,24 @@ pub async fn quota_state(pool: &PgPool, id: AccountId) -> Result<Option<AccountQ
     .map_err(Into::into)
 }
 
+/// Non-secret columns needed for a scrape, including accounts without a saved snapshot.
+#[derive(sqlx::FromRow)]
+pub struct QuotaSample {
+    pub id: Uuid,
+    pub refresh_token_expires_at: OffsetDateTime,
+    pub window_snapshot: Option<serde_json::Value>,
+}
+
+pub async fn quota_samples(pool: &PgPool) -> Result<Vec<QuotaSample>> {
+    Ok(sqlx::query_as(
+        "SELECT a.id, a.refresh_token_expires_at, q.window_snapshot
+         FROM accounts a LEFT JOIN account_quota_states q ON q.account_id = a.id
+         ORDER BY a.id",
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
 /// Set or clear the sync-channel cooldown (`None` clears the column). Only this
 /// column is written: a `429` on the sync channel must never wipe the refresh
 /// channel's cooldown, and vice versa.

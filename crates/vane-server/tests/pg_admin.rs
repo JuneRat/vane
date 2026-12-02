@@ -1010,6 +1010,59 @@ async fn pending_deletes_approve_and_reject_through_the_api() {
 
 #[tokio::test]
 #[ignore]
+async fn metrics_export_valid_persisted_quota_before_the_first_admission() {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let app = &fx.app;
+    let id = create_account(app, &format!("scrape-{}", fx.tag)).await;
+    let snapshot = serde_json::json!({"limits":{"qpm":20,"qph":0},"windows":{"minute":5,"hour":2},"breakers":{"sync":{"state":"open","effective_factor":0.5}}});
+    accounts::update_window_snapshot(&pool, id, &snapshot)
+        .await
+        .unwrap();
+    assert!(app.governor.snapshot(id).is_none());
+    let response = vane_server::admin::router(app.clone())
+        .oneshot(
+            http::Request::builder()
+                .uri("/metrics")
+                .header("Authorization", format!("Bearer {TOKEN}"))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = String::from_utf8(
+        response
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(body.contains(&format!(
+        "vane_quota_window_utilization_ratio{{account=\"{id}\",window=\"minute\"}} 0.25"
+    )));
+    assert!(!body.contains(&format!("account=\"{id}\",window=\"hour\"")));
+    assert!(body.contains(&format!(
+        "vane_breaker_state{{account=\"{id}\",domain=\"sync\",state=\"open\"}} 1"
+    )));
+    assert!(!body.contains(&format!("account=\"{id}\",domain=\"playback\"")));
+    for line in body
+        .lines()
+        .filter(|l| l.starts_with("# TYPE ") && l.ends_with(" gauge"))
+    {
+        let name = line.split_whitespace().nth(2).unwrap();
+        assert!(body.contains(&format!("# HELP {name} ")));
+        assert!(body.lines().any(|l| l.starts_with(name)));
+    }
+}
+
+#[tokio::test]
+#[ignore]
 async fn sighup_reload_swaps_proxy_policy_engine_policy_and_admin_token() {
     let Some(pool) = pg().await else { return };
     let wire = MockServer::start().await;

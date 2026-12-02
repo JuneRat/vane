@@ -5,7 +5,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use vane_core::{
     entity::MediaFile,
-    enums::{DriverKind, FileStatus},
+    enums::{DriverKind, FileStatus, PendingDeleteResolution},
     ids::{MediaFileId, PlayKey, Sha1Hex, TaskId},
 };
 
@@ -142,9 +142,46 @@ pub async fn conflict_page(
     after: Option<uuid::Uuid>,
     limit: i64,
 ) -> Result<Vec<MediaFile>> {
-    let rows: Vec<MediaFileRow> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM media_files WHERE task_id=$1 AND status IN ('CONFLICT_CREATE','CONFLICT_MOVE','DELETE_FROZEN') AND ($2::uuid IS NULL OR id>$2) ORDER BY id LIMIT $3"))
-        .bind(task.as_uuid()).bind(after).bind(limit).fetch_all(pool).await?;
+    let statuses = [
+        FileStatus::ConflictCreate,
+        FileStatus::ConflictMove,
+        FileStatus::DeleteFrozen,
+    ]
+    .map(FileStatus::as_str);
+    let rows: Vec<MediaFileRow> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM media_files
+         WHERE task_id = $1 AND status = ANY($2::varchar[])
+           AND ($3::uuid IS NULL OR id > $3) ORDER BY id LIMIT $4"
+    ))
+    .bind(task.as_uuid())
+    .bind(statuses.as_slice())
+    .bind(after)
+    .bind(limit)
+    .fetch_all(pool)
+    .await?;
     rows.into_iter().map(MediaFile::try_from).collect()
+}
+
+/// Current operator backlog across all tasks, from one statement snapshot.
+#[derive(sqlx::FromRow)]
+pub struct Backlog {
+    pub conflict_create: i64,
+    pub conflict_move: i64,
+    pub pending: i64,
+}
+
+pub async fn backlog(pool: &PgPool) -> Result<Backlog> {
+    Ok(sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE status = $1) AS conflict_create,
+                count(*) FILTER (WHERE status = $2) AS conflict_move,
+                (SELECT count(*) FROM pending_deletes WHERE resolution = $3) AS pending
+         FROM media_files WHERE status IN ($1, $2)",
+    )
+    .bind(FileStatus::ConflictCreate.as_str())
+    .bind(FileStatus::ConflictMove.as_str())
+    .bind(PendingDeleteResolution::Pending.as_str())
+    .fetch_one(pool)
+    .await?)
 }
 
 /// Desired state for a lifecycle transition. `None` writes `NULL`.
