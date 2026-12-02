@@ -26,6 +26,8 @@ use vane_server::{
     App, ReloadSource, SchedulerConfig, admin, app::BootError, scheduler::Scheduler,
 };
 
+mod verify_restore;
+
 /// How long in-flight sync runs may take to finish after SIGTERM/SIGINT.
 const GRACE: Duration = Duration::from_secs(5);
 
@@ -49,6 +51,13 @@ async fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::Healthcheck => healthcheck(cli.healthcheck_url.as_deref()).await,
+        Command::VerifyRestore => match verify_restore::run().await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("restore verification failed: {message}");
+                ExitCode::FAILURE
+            }
+        },
         Command::All => run(cli.layer).await,
     }
 }
@@ -56,6 +65,7 @@ async fn main() -> ExitCode {
 enum Command {
     All,
     Healthcheck,
+    VerifyRestore,
     Version,
     Help,
 }
@@ -82,6 +92,8 @@ const HELP: &str = "vane — netdisk media library sync + 302 direct-link playba
 USAGE:
     vane [all] [OPTIONS]          run the modular monolith (default)
     vane healthcheck [--url URL]  GET the admin /healthz; exit 0 only on HTTP 200
+    vane verify-restore           check restored credentials offline (VANE_DATABASE_URL,
+                                  VANE_DATA_DIR and optional VANE_MASTER_KEY)
     vane version
     vane help
 
@@ -125,6 +137,13 @@ impl Cli {
             healthcheck_url: None,
         };
         let mut iter = args.iter().enumerate();
+        if args.first().is_some_and(|s| s == "verify-restore") {
+            if args.len() != 1 {
+                return Err(CliError("verify-restore accepts no arguments".into()));
+            }
+            cli.command = Command::VerifyRestore;
+            return Ok(cli);
+        }
         while let Some((i, a)) = iter.next() {
             let flag = a.as_str();
             let mut value = || {

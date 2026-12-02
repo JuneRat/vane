@@ -378,3 +378,27 @@ PostgreSQL 会话级锁绑定在具体数据库会话上，而 `sqlx::pool::Pool
     - 恢复：**必须使用 `psql -f all.sql`**（`pg_dumpall` 输出纯文本 SQL，不能使用 `pg_restore` 恢复）。
 - **异库恢复演练（T3.3 已实测）**：`pg_dump -Fc` 归档内无任何明文凭据；`pg_restore --no-owner` 到同实例的另一数据库后，用**备份的 `master.key`**（或同一口令 + `master.salt`）启动第二个 `vane` 实例即可解密 `accounts.credentials_enc` / `media_servers.api_key_enc`（同步列举、取链 302、刷库均正常）。若以另一种 kdf 模式的密钥打开，启动即 `ERROR media server api key cannot be decrypted … master key mode mismatch` 并禁用该实例路由，所有凭据读取在 0.5 s 内报 `envelope was sealed with high-entropy (0x01), running key is passphrase (0x02); migrate the key mode to decrypt`，绝不降级或部分解密。
 - **加密主密钥与 Salt 同步备份（强要求）**：数据库备份**必须同时离线安全备份凭据加密材料**（`VANE_MASTER_KEY` 环境变量值，或数据目录自动生成的 `0600` 随机密钥文件；若采用人工口令 + `Argon2id` 模式，须一并备份数据目录下的 `master.salt`）；缺失加密材料将导致恢复后的 `accounts.credentials_enc` 与 `media_servers.api_key_enc` 永久无法解密。
+
+### 6.1 Compose 在线备份与隔离恢复演练
+
+在运行 Vane 的 Compose 项目目录执行以下命令。宿主机需要 Python 3.7+、Docker Compose 和本机 Docker 引擎。`create` 使用运行中的 `postgres`、`vane` 服务及仓库 Compose 约定的环境变量。自定义项目名或配置文件沿用部署时的 `COMPOSE_PROJECT_NAME`、`COMPOSE_FILE`。请将示例路径换成自己的私有备份盘。
+
+```sh
+docker build -t vane:restore-check .
+bundle=$(./deploy/backup.py create /volume1/backups/vane) &&
+    ./deploy/backup.py drill "$bundle" --image vane:restore-check
+```
+
+每次 `create` 都建立独立的 `0700` 目录，文件权限为 `0600`。`vane.dump` 是整库的 PostgreSQL 自定义归档。`manifest.json` 最后写入，含归档 SHA-256、密钥模式、SQLx 迁移版本及校验和、账号数、媒体服务器数、任务数和按审批状态分组的记录数。清单查询与 `pg_dump` 共享同一个只读快照，备份期间可继续同步。媒体挂载目录与部署配置需单独备份。
+
+| 部署时的主密钥 | 备份目录内的材料 | 演练时提供 |
+| --- | --- | --- |
+| 自动生成 | `keys/master.key` | 备份目录即可 |
+| `hex:` 或 `base64:` | 仅记录密钥模式 | 从独立保管处取回原始 `VANE_MASTER_KEY` |
+| 人工口令 | `keys/master.salt` | 原口令 |
+
+将包含 `master.key` 的备份放在加密介质上，持有这份目录即可解密凭据。环境密钥和口令由演练命令从终端隐藏输入，也可由密钥管理器注入 `VANE_MASTER_KEY` 环境变量。备份盘迁到新主机后，保留目录权限并让执行演练的用户能够读取这些文件。
+
+`drill` 可独立于原部署运行。先准备 `postgres:18-alpine` 和含 `verify-restore` 命令的 Vane 镜像。仓库默认使用 `vane:local`，也可用 `drill "$bundle" --image <镜像名>` 指定。脚本先校验归档，再创建无外网、无端口发布的 PostgreSQL 18 容器，在新卷中以单个事务恢复，逐项比对清单。随后一次性 Vane 容器只读挂载 `keys/`，通过隔离数据库的回环地址解密并校验全部账号和媒体服务器凭据。演练结束会清理临时容器和卷。源库与生产媒体目录均不参与演练。
+
+退出码为零表示归档、清单和凭据均已验证。库内没有任何凭据时，脚本会报告缺少可验证的样本并以非零退出。离线解密验证的是备份时的凭据；正式接管时，若 115 已轮换该快照中的 Refresh Token，需重新授权。

@@ -2,6 +2,7 @@ target
 .git
 .env
 *.dump
+**/vane-backup-*
 spike
 
 web/node_modules

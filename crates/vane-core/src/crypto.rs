@@ -425,6 +425,23 @@ pub fn resolve_master_key_with(
     data_dir: &Path,
     argon: &Argon2Params,
 ) -> Result<MasterKeyMaterial, CryptoError> {
+    resolve_key(env_value, data_dir, argon, true)
+}
+
+/// Open recovery material without creating a replacement key, salt or directory.
+pub fn load_existing_master_key(
+    env_value: Option<&str>,
+    data_dir: &Path,
+) -> Result<MasterKey, CryptoError> {
+    Ok(resolve_key(env_value, data_dir, &Argon2Params::default(), false)?.key)
+}
+
+fn resolve_key(
+    env_value: Option<&str>,
+    data_dir: &Path,
+    argon: &Argon2Params,
+    create: bool,
+) -> Result<MasterKeyMaterial, CryptoError> {
     let key_path = data_dir.join(KEY_FILE);
     let salt_path = data_dir.join(SALT_FILE);
     let warnings = || -> Vec<KeyWarning> {
@@ -444,8 +461,7 @@ pub fn resolve_master_key_with(
                 warnings: warns,
             });
         }
-        fs::create_dir_all(data_dir)?;
-        let (salt, generated) = load_or_create_bytes::<SALT_BYTES>(&salt_path)?;
+        let (salt, generated) = load_bytes::<SALT_BYTES>(&salt_path, create)?;
         if generated {
             warns.push(KeyWarning::GeneratedSalt(salt_path));
         }
@@ -456,8 +472,7 @@ pub fn resolve_master_key_with(
         });
     }
 
-    fs::create_dir_all(data_dir)?;
-    let (bytes, generated) = load_or_create_bytes::<KEY_BYTES>(&key_path)?;
+    let (bytes, generated) = load_bytes::<KEY_BYTES>(&key_path, create)?;
     let (source, warns) = if generated {
         (
             KeySource::GeneratedKeyFile(key_path.clone()),
@@ -475,7 +490,7 @@ pub fn resolve_master_key_with(
 
 /// Read an exactly-N-byte secret file, creating it with fresh random bytes and
 /// `0600` permissions when absent. Returns `(bytes, generated)`.
-fn load_or_create_bytes<const N: usize>(path: &Path) -> Result<([u8; N], bool), CryptoError> {
+fn load_bytes<const N: usize>(path: &Path, create: bool) -> Result<([u8; N], bool), CryptoError> {
     let to_array = |bytes: &[u8]| -> Result<[u8; N], CryptoError> {
         let arr: [u8; N] = bytes
             .try_into()
@@ -484,8 +499,11 @@ fn load_or_create_bytes<const N: usize>(path: &Path) -> Result<([u8; N], bool), 
     };
     match fs::read(path) {
         Ok(bytes) => return to_array(&bytes).map(|arr| (arr, false)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) if create && e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
+    }
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
     }
     let mut fresh = [0u8; N];
     rand::rng().fill_bytes(&mut fresh);
@@ -534,6 +552,23 @@ mod tests {
 
     fn account() -> RowAad {
         RowAad::Account(AccountId::generate())
+    }
+
+    #[test]
+    fn restore_requires_existing_material_and_never_generates_replacements() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("absent");
+        for spec in [None, Some("test passphrase")] {
+            assert!(load_existing_master_key(spec, &missing).is_err());
+            assert!(!missing.exists());
+        }
+        for spec in [None, Some("test passphrase")] {
+            let original = resolve_master_key(spec, root.path()).unwrap().key;
+            let row = account();
+            let sealed = original.seal(b"test credential", &row).unwrap();
+            let restored = load_existing_master_key(spec, root.path()).unwrap();
+            assert_eq!(restored.open(&sealed, &row).unwrap(), b"test credential");
+        }
     }
 
     #[test]

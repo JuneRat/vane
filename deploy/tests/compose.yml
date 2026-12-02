@@ -1,0 +1,33 @@
+# Disposable source for the backup_drill integration test. No published ports.
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: source
+      POSTGRES_USER: fixture
+      POSTGRES_HOST_AUTH_METHOD: trust
+    healthcheck:
+      test: ["CMD", "pg_isready", "-qh", "127.0.0.1", "-U", "fixture"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
+  vane:
+    image: ${VANE_TEST_BACKUP_IMAGE:?set the test image}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      VANE_DATA_DIR: /data
+      VANE_DATABASE_URL: postgres://fixture@postgres/source
+      VANE_ADMIN_TOKEN: fixture
+      VANE_OPEN115_APP_ID: "1"
+      VANE_INTERNAL_BASE: http://vane:19798
+      VANE_MASTER_KEY: ${VANE_MASTER_KEY:-}
+    healthcheck:
+      test: ["CMD", "vane", "healthcheck"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+networks:
+  default:
+    internal: true
