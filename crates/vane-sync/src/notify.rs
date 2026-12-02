@@ -112,10 +112,22 @@ impl HttpLibraryNotifier {
             ServerKind::Jellyfin => "",
         };
         match library_id.filter(|l| !l.is_empty()) {
+            Some(lib) if kind == ServerKind::Jellyfin => format!(
+                "/Items/{lib}/Refresh?metadataRefreshMode=None&imageRefreshMode=None&replaceAllMetadata=false&replaceAllImages=false&regenerateTrickplay=false"
+            ),
             Some(lib) => format!("{prefix}/Items/{lib}/Refresh?Recursive=true"),
             None => format!("{prefix}/Library/Refresh"),
         }
     }
+}
+
+/// IDs used as opaque URL segments by the two supported dialects.
+pub fn valid_library_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 #[async_trait]
@@ -148,6 +160,14 @@ impl RefreshNotifier for HttpLibraryNotifier {
                     continue;
                 }
             };
+            if b.library_id
+                .as_deref()
+                .is_some_and(|id| !valid_library_id(id))
+            {
+                tracing::warn!(server = %id, "invalid library binding; refresh skipped");
+                vane_core::metrics::refresh(server.server_kind().as_str(), "error");
+                continue;
+            }
             let url = format!(
                 "{}{}",
                 server.upstream_url().as_str().trim_end_matches('/'),
@@ -170,6 +190,9 @@ impl RefreshNotifier for HttpLibraryNotifier {
             match res {
                 Ok(r) if r.status().is_success() => {
                     tracing::info!(server = %id, url = %url, "library refresh requested");
+                }
+                Ok(r) if r.status().as_u16() == 401 => {
+                    tracing::warn!(server = %id, "library refresh rejected (401); configure a server API key issued via Auth/Keys; user sessions can expire");
                 }
                 Ok(r) => {
                     tracing::warn!(server = %id, url = %url, status = r.status().as_u16(), "library refresh refused")

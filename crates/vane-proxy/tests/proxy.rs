@@ -867,6 +867,90 @@ async fn jellyfin_dialect_queries_the_unprefixed_oracle_path() {
 }
 
 #[tokio::test]
+async fn dialects_keep_multisource_playback_info_and_head_downloads_consistent() {
+    use vane_core::enums::ServerKind;
+    for kind in [ServerKind::Emby, ServerKind::Jellyfin] {
+        let up = MockServer::start().await;
+        let envelope = oracle_json("/media/movies/Movie.strm", MANAGED);
+        let item = &envelope["Items"][0];
+        let prefix = if kind == ServerKind::Emby {
+            "/emby"
+        } else {
+            ""
+        };
+        let oracle = if kind == ServerKind::Emby {
+            "/emby/Items"
+        } else {
+            "/Items/42"
+        };
+        Mock::given(method("GET"))
+            .and(path(oracle))
+            .and(header("X-Emby-Token", GOOD))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(if kind == ServerKind::Emby {
+                    &envelope
+                } else {
+                    item
+                }),
+            )
+            .mount(&up)
+            .await;
+        let playback = format!("{prefix}/Items/42/PlaybackInfo");
+        Mock::given(method("POST"))
+            .and(path(&playback))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"MediaSources":item["MediaSources"]})),
+            )
+            .mount(&up)
+            .await;
+        let originals = format!("{prefix}/Videos/42/original.mkv");
+        Mock::given(method("GET"))
+            .and(path(&originals))
+            .respond_with(ResponseTemplate::new(200).set_body_string("local"))
+            .mount(&up)
+            .await;
+        let resolver = Arc::new(RecordingResolver::new());
+        resolver.link("key1", "https://cdn.example/direct");
+        let task = TaskId::generate();
+        let route = server_with_kind(
+            1,
+            ServerSpec {
+                host: Some("a.media"),
+                port: None,
+                upstream: up.uri(),
+                scope: vec![task],
+                roots: vec![(task, "/media")],
+                prefixes: vec![],
+            },
+            kind,
+        );
+        let app = state(config(), vec![route], resolver).proxy_router(8097);
+        let mut req = stream(&playback, Some(GOOD), "UA");
+        *req.method_mut() = Method::POST;
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(body(res).await.contains("ms-local"));
+        for endpoint in [&originals, &format!("{prefix}/Items/42/Download")] {
+            for method in [Method::GET, Method::HEAD] {
+                let mut req = stream(&format!("{endpoint}?MediaSourceId=ms1"), Some(GOOD), "UA");
+                *req.method_mut() = method;
+                assert_eq!(
+                    app.clone().oneshot(req).await.unwrap().status(),
+                    StatusCode::FOUND
+                );
+            }
+        }
+        let req = stream(
+            &format!("{originals}?MediaSourceId=ms-local"),
+            Some(GOOD),
+            "UA",
+        );
+        assert_eq!(body(app.oneshot(req).await.unwrap()).await, "local");
+    }
+}
+
+#[tokio::test]
 async fn expired_mapping_is_refetched_through_the_oracle_instead_of_relaying() {
     let up = MockServer::start().await;
     mount_common(&up).await;

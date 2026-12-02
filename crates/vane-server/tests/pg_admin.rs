@@ -1637,6 +1637,93 @@ async fn graceful_shutdown_aborts_long_runs_and_leaves_no_advisory_lock() {
 
 #[tokio::test]
 #[ignore]
+async fn library_discovery_and_refresh_use_the_bound_dialect_and_key() {
+    use vane_sync::RefreshNotifier;
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let app = &fx.app;
+    let account = create_account(app, &format!("acct-{}", fx.tag)).await;
+    let (task, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
+    for (kind, prefix) in [("EMBY", "/emby"), ("JELLYFIN", "")] {
+        let up = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("{prefix}/Library/MediaFolders")))
+            .and(wiremock::matchers::header("X-Emby-Token", "library-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"Items":[{"Id":"1234567890123456789","Name":"Cinema"}]}),
+            ))
+            .expect(2)
+            .mount(&up)
+            .await;
+        let (status,server)=admin_call(app.clone(),"POST","/api/v1/media-servers",Some(TOKEN),Some(serde_json::json!({"name":format!("{kind}-{}",fx.tag),"server_kind":kind,"upstream_url":up.uri(),"api_key":"library-key","route_host":format!("{kind}-{}.example",fx.tag)}))).await;
+        assert_eq!(status, 201, "{server}");
+        let sid = server["id"].as_str().unwrap();
+        let (status, libs) = admin_call(
+            app.clone(),
+            "GET",
+            &format!("/api/v1/media-servers/{sid}/libraries"),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(libs[0]["id"], "1234567890123456789");
+        assert_eq!(
+            admin_call(
+                app.clone(),
+                "POST",
+                &format!("/api/v1/media-servers/{sid}/test"),
+                Some(TOKEN),
+                None
+            )
+            .await
+            .0,
+            200
+        );
+        let mut refresh = Mock::given(method("POST"))
+            .and(path(format!("{prefix}/Items/1234567890123456789/Refresh")))
+            .and(wiremock::matchers::header("X-Emby-Token", "library-key"));
+        if kind == "JELLYFIN" {
+            for (key, val) in [
+                ("metadataRefreshMode", "None"),
+                ("imageRefreshMode", "None"),
+                ("replaceAllMetadata", "false"),
+                ("replaceAllImages", "false"),
+                ("regenerateTrickplay", "false"),
+            ] {
+                refresh = refresh.and(wiremock::matchers::query_param(key, val));
+            }
+        } else {
+            refresh = refresh.and(wiremock::matchers::query_param("Recursive", "true"));
+        }
+        refresh
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&up)
+            .await;
+        assert_eq!(
+            admin_call(
+                app.clone(),
+                "PUT",
+                &format!("/api/v1/sync-tasks/{id}/servers"),
+                Some(TOKEN),
+                Some(
+                    serde_json::json!([{"media_server_id":sid,"library_id":"1234567890123456789"}])
+                )
+            )
+            .await
+            .0,
+            200
+        );
+        vane_sync::HttpLibraryNotifier::new(pool.clone(), app.key.clone())
+            .unwrap()
+            .refresh(task)
+            .await;
+    }
+}
+
+#[tokio::test]
+#[ignore]
 async fn media_servers_crud_bindings_and_routing_table_reload() {
     let Some(pool) = pg().await else { return };
     let fx = fixture(&pool).await;

@@ -197,6 +197,8 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             "/api/v1/media-servers/{id}",
             patch(server_patch).delete(server_delete),
         )
+        .route("/api/v1/media-servers/{id}/libraries", get(libraries))
+        .route("/api/v1/media-servers/{id}/test", post(test_server))
         .route("/api/v1/sync-tasks", get(tasks_list).post(tasks_create))
         .route(
             "/api/v1/sync-tasks/{id}",
@@ -768,6 +770,90 @@ async fn servers_create(
     ))
 }
 
+#[derive(Deserialize, Serialize)]
+struct Library {
+    #[serde(rename(deserialize = "Id"))]
+    id: String,
+    #[serde(rename(deserialize = "Name"))]
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct LibraryList {
+    #[serde(rename = "Items")]
+    items: Vec<Library>,
+}
+
+async fn fetch_libraries(state: &AdminState, id: Uuid) -> ApiResult<Vec<Library>> {
+    let row = media_servers::get(&state.app.pool, MediaServerId::from_uuid(id))
+        .await?
+        .ok_or_else(|| ApiError::not_found("media server"))?;
+    let server = row.into_domain(&state.app.key)?;
+    let prefix = if server.server_kind() == ServerKind::Emby {
+        "/emby"
+    } else {
+        ""
+    };
+    let url = format!(
+        "{}{prefix}/Library/MediaFolders",
+        server.upstream_url().as_str().trim_end_matches('/')
+    );
+    let failure = || {
+        ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "media_server_unavailable",
+            "could not read the media server library list",
+        )
+    };
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| failure())?;
+    let mut response = client
+        .get(url)
+        .header("X-Emby-Token", server.api_key().expose())
+        .send()
+        .await
+        .map_err(|_| failure())?;
+    if response.status().as_u16() == 401 {
+        return Err(ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "media_server_unauthorized",
+            "media server rejected the key (401); use an API key issued by Auth/Keys",
+        ));
+    }
+    if !response.status().is_success() {
+        return Err(failure());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| failure())? {
+        if body.len() + chunk.len() > 4 * 1024 * 1024 {
+            return Err(failure());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let data: LibraryList = serde_json::from_slice(&body).map_err(|_| failure())?;
+    Ok(data.items)
+}
+
+async fn libraries(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Vec<Library>>> {
+    Ok(Json(fetch_libraries(&state, id).await?))
+}
+
+async fn test_server(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let libraries = fetch_libraries(&state, id).await?;
+    Ok(Json(
+        serde_json::json!({"connected":true,"libraries":libraries.len()}),
+    ))
+}
+
 /// `Option<Option<T>>` PATCH semantics: absent = keep, `null` = clear.
 fn double_option<'de, T, D>(d: D) -> Result<Option<Option<T>>, D::Error>
 where
@@ -1314,10 +1400,10 @@ async fn task_bindings_put(
             )));
         }
         if let Some(lib) = &b.library_id
-            && lib.len() > 128
+            && !vane_sync::notify::valid_library_id(lib)
         {
             return Err(ApiError::bad_request(
-                "library_id must be at most 128 characters",
+                "library_id must contain 1..=128 letters, digits, underscores or hyphens",
             ));
         }
         bindings.push((server, b.library_id));

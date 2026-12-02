@@ -288,6 +288,8 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 落盘去抖 30–60 秒后仅使用 `media_servers` 管理员 API Key 通知 `task_media_servers` 关联的媒体服务器（Phase 1 支持 Emby 4.8.x / 4.9.x 按库刷新及 Jellyfin 10.9+/10.10+ 标准刷新；`[Phase 2]` 完善 Jellyfin 10.10+/后续新版细节适配）。
 
+2026-12-02 核对本机 Jellyfin 10.10.7 运行实例的 OpenAPI。媒体库列表为 `GET /Library/MediaFolders`。按库刷新端点的查询参数为 `metadataRefreshMode`、`imageRefreshMode`（默认均为 `None`）以及三个默认关闭的替换/预览选项。Vane 显式发送 `None` 和 `false`；Emby 延用已验收的按库递归刷新。管理员在 `GET /api/v1/media-servers/{id}/libraries` 查看字符串库 ID 和名称，`POST /api/v1/media-servers/{id}/test` 以同一只读请求验证当前保存的 API Key。
+
 ### 6.7 同步层落地约定（T2.1，`vane-sync`）
 
 - **启动对账**：`vane_sync::reconcile_startup` 在调度器启动前执行 `sync_runs::reconcile_stale_running`（仅对**任务锁空闲**的 `RUNNING` 行：逐任务 `pg_try_advisory_lock` 探测，锁忙即有活进程在跑该任务、原样跳过，拿到探测锁后在持锁期间归档并释放，绝不误杀活跃运行——多实例共用一库或并行测试各持一个 `App` 时亦成立），有 `bfs_checkpoint` → `PAUSED_COOLDOWN`，否则 → `ABORTED_ERROR` 并清暂存），再对每个任务执行 `supersede_extra_paused`（**同一任务至多一条可续扫运行**：较旧的 `PAUSED_COOLDOWN` 置 `ABORTED_ERROR` 并删其 `sync_run_items`，避免再次启动时暂存孤儿化），最后 `purge_orphan_staging` 清理终态运行残留的暂存行。任务运行前亦先 `supersede_extra_paused`，存在暂停运行时**续扫而非新开**（沿用原 `sync_run_id`/`run_seq`）。
