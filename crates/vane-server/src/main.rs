@@ -315,6 +315,7 @@ async fn run(cli: ConfigLayer) -> ExitCode {
         SchedulerConfig::default(),
         shutdown_rx.clone(),
     );
+    let prewarm = vane_server::prewarm::spawn(Arc::clone(&app), shutdown_rx.clone());
 
     // SIGHUP reloads the static policy; SIGTERM/SIGINT shut down.
     let mut signals = Signals::install();
@@ -333,6 +334,7 @@ async fn run(cli: ConfigLayer) -> ExitCode {
     };
     tracing::info!(signal = %reason, "shutting down: no new requests, finishing runs");
     let _ = shutdown_tx.send(true);
+    let _ = prewarm.await;
     let deadline = tokio::time::Instant::now() + GRACE;
     for handle in servers {
         if tokio::time::timeout_at(deadline, handle).await.is_err() {

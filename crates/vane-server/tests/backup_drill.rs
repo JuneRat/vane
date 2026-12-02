@@ -1,7 +1,10 @@
 //! Set VANE_TEST_BACKUP_IMAGE to a locally built image to run this offline Compose drill.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::{path::Path, process::Command};
+use std::{
+    path::Path,
+    process::{Command, Stdio},
+};
 
 use tempfile::tempdir;
 use uuid::Uuid;
@@ -51,6 +54,65 @@ impl Project<'_> {
     fn key_bytes(&self, name: &str) -> Vec<u8> {
         success(self.compose().args(["exec", "-T", "vane", "cat", name]))
     }
+
+    fn prewarm_snapshot(&self, database: &str) -> Vec<u8> {
+        success(self.compose().args([
+            "exec",
+            "-T",
+            "postgres",
+            "psql",
+            "-XqAt",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-U",
+            "fixture",
+            "-d",
+            database,
+            "-c",
+            "SELECT jsonb_agg(to_jsonb(p) ORDER BY task_id) FROM task_prewarm p",
+        ]))
+    }
+
+    fn verify_prewarm_backup(&self, bundle: &Path) {
+        let expected = self.prewarm_snapshot("source");
+        let records: serde_json::Value = serde_json::from_slice(&expected).unwrap();
+        assert_eq!(records.as_array().unwrap().len(), 1);
+        assert_eq!(records[0]["enabled"], true);
+        assert_eq!(records[0]["state"]["offset"], 7);
+        success(self.compose().args([
+            "exec",
+            "-T",
+            "postgres",
+            "createdb",
+            "-U",
+            "fixture",
+            "prewarm_restore",
+        ]));
+        success(
+            self.compose()
+                .args([
+                    "exec",
+                    "-T",
+                    "postgres",
+                    "pg_restore",
+                    "--single-transaction",
+                    "--no-owner",
+                    "--no-acl",
+                    "-U",
+                    "fixture",
+                    "-d",
+                    "prewarm_restore",
+                ])
+                .stdin(Stdio::from(
+                    std::fs::File::open(bundle.join("vane.dump")).unwrap(),
+                )),
+        );
+        assert_eq!(
+            self.prewarm_snapshot("prewarm_restore"),
+            expected,
+            "restoring must preserve prewarm policy, generation, cursor and deadline"
+        );
+    }
 }
 
 impl Drop for Project<'_> {
@@ -78,6 +140,11 @@ fn seed(project: &Project, key: &MasterKey) {
         VALUES ('{server}','s','JELLYFIN','http://fixture',decode('{api_key}','hex'),'fixture',false);
         INSERT INTO sync_tasks(name,account_id,remote_root_id,remote_root_path,local_root,enabled)
         VALUES ('task','{account}','0','/','/fixture',false);
+        INSERT INTO task_prewarm(task_id,enabled,cron_expr,interval_secs,max_items,next_run_at,state)
+        SELECT id,true,'0 0 18 * * *',120,25,now()-interval '1 minute',
+            jsonb_build_object('status','WAITING','server_id','{server}','offset',7,
+                'checked',9,'warmed',2,'skipped',7,'failed',0,'retries',1)
+        FROM sync_tasks;
         INSERT INTO sync_runs(task_id,run_seq,mode,status) SELECT id,1,'FULL','COMPLETED' FROM sync_tasks;
         INSERT INTO media_files(task_id,account_id,driver_kind,file_id,file_category,remote_rel_path,size_bytes,status)
         SELECT id,account_id,'115','1','VIDEO','fixture',1,'DELETE_FROZEN' FROM sync_tasks;
@@ -150,6 +217,7 @@ fn three_key_modes_restore_real_records_without_running_jobs() {
                 && report.contains("'PENDING': 1"),
             "{report}"
         );
+        project.verify_prewarm_backup(&bundle);
         if spec == "drill passphrase" {
             let wrong = run()
                 .env("VANE_MASTER_KEY", "wrong test passphrase")

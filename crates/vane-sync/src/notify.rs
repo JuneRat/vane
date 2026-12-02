@@ -27,7 +27,7 @@ use crate::{SyncError, error::Result};
 /// Asks the media servers bound to a task to refresh their libraries.
 #[async_trait]
 pub trait RefreshNotifier: Send + Sync {
-    /// Refresh every bound server (per library when bound with one).
+    /// Refresh every bound server; a confirmed empty Jellyfin library needs discovery.
     async fn refresh(&self, task_id: TaskId);
 }
 
@@ -162,6 +162,62 @@ impl HttpLibraryNotifier {
     }
 }
 
+/// Item metadata refresh does not discover the first root-level files in an
+/// empty Jellyfin library. Widen only after an authenticated, bounded response
+/// explicitly confirms there are no videos; unknown results remain scoped.
+async fn refresh_request_path(
+    client: &reqwest::Client,
+    kind: ServerKind,
+    upstream: &str,
+    api_key: &str,
+    library: Option<&str>,
+) -> String {
+    let scoped = HttpLibraryNotifier::refresh_path(kind, library);
+    let Some(library) = library.filter(|id| !id.is_empty()) else {
+        return scoped;
+    };
+    if kind != ServerKind::Jellyfin {
+        return scoped;
+    }
+    let response = client
+        .get(format!("{}/Items", upstream.trim_end_matches('/')))
+        .header("X-Emby-Token", api_key)
+        .query(&[
+            ("ParentId", library),
+            ("Recursive", "true"),
+            ("MediaTypes", "Video"),
+            ("Limit", "1"),
+        ])
+        .send()
+        .await;
+    let Ok(mut response) = response else {
+        return scoped;
+    };
+    if !response.status().is_success() {
+        return scoped;
+    }
+    let mut bytes = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if bytes.len() + chunk.len() <= 2 * 1024 * 1024 => {
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            _ => return scoped,
+        }
+    }
+    let Ok(page) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return scoped;
+    };
+    if page["TotalRecordCount"].as_u64() == Some(0)
+        && page["Items"].as_array().is_some_and(Vec::is_empty)
+    {
+        HttpLibraryNotifier::refresh_path(kind, None)
+    } else {
+        scoped
+    }
+}
+
 /// IDs used as opaque URL segments by the two supported dialects.
 pub fn valid_library_id(id: &str) -> bool {
     !id.is_empty()
@@ -209,10 +265,17 @@ impl RefreshNotifier for HttpLibraryNotifier {
                 vane_core::metrics::refresh(server.server_kind().as_str(), "error");
                 continue;
             }
+            let path = refresh_request_path(
+                &self.client,
+                server.server_kind(),
+                server.upstream_url().as_str(),
+                server.api_key().expose(),
+                b.library_id.as_deref(),
+            )
+            .await;
             let url = format!(
-                "{}{}",
+                "{}{path}",
                 server.upstream_url().as_str().trim_end_matches('/'),
-                Self::refresh_path(server.server_kind(), b.library_id.as_deref())
             );
             let res = self
                 .client
@@ -298,6 +361,93 @@ mod tests {
             "a new request during delivery is retained"
         );
         d.shutdown();
+    }
+
+    #[tokio::test]
+    async fn empty_jellyfin_library_uses_discovery_but_unknown_results_stay_scoped() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers};
+        let cases = [
+            (
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "TotalRecordCount": 0, "Items": []
+                })),
+                true,
+            ),
+            (
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "TotalRecordCount": 1, "Items": [{"Id":"video"}]
+                })),
+                false,
+            ),
+            (
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "TotalRecordCount": 0, "Items": [{"Id":"video"}]
+                })),
+                false,
+            ),
+            (
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "Items": []
+                })),
+                false,
+            ),
+            (ResponseTemplate::new(401), false),
+            (
+                ResponseTemplate::new(200).set_body_string("not JSON"),
+                false,
+            ),
+            (
+                ResponseTemplate::new(200).set_body_bytes(vec![b' '; 2 * 1024 * 1024 + 1]),
+                false,
+            ),
+        ];
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        for (response, discovery) in cases {
+            let up = MockServer::start().await;
+            Mock::given(matchers::method("GET"))
+                .and(matchers::path("/Items"))
+                .and(matchers::header("X-Emby-Token", "test-library-key"))
+                .and(matchers::query_param("ParentId", "42"))
+                .and(matchers::query_param("Recursive", "true"))
+                .and(matchers::query_param("MediaTypes", "Video"))
+                .and(matchers::query_param("Limit", "1"))
+                .respond_with(response)
+                .expect(1)
+                .mount(&up)
+                .await;
+            let path = refresh_request_path(
+                &client,
+                ServerKind::Jellyfin,
+                &up.uri(),
+                "test-library-key",
+                Some("42"),
+            )
+            .await;
+            assert_eq!(
+                path,
+                HttpLibraryNotifier::refresh_path(
+                    ServerKind::Jellyfin,
+                    if discovery { None } else { Some("42") },
+                )
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn emby_and_unbound_jellyfin_refresh_need_no_discovery_query() {
+        let up = wiremock::MockServer::start().await;
+        let client = reqwest::Client::new();
+        for (kind, library) in [(ServerKind::Emby, Some("42")), (ServerKind::Jellyfin, None)] {
+            assert_eq!(
+                refresh_request_path(&client, kind, &up.uri(), "key", library).await,
+                HttpLibraryNotifier::refresh_path(kind, library)
+            );
+        }
+        assert!(up.received_requests().await.unwrap().is_empty());
     }
 
     #[test]

@@ -14,6 +14,7 @@ mod alerts;
 pub mod app;
 pub mod auth_sessions;
 mod metrics;
+pub mod prewarm;
 pub mod resolver;
 pub mod scheduler;
 pub mod token;

@@ -1,0 +1,422 @@
+use super::*;
+use serde_json::{Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
+use vane_db::repos::prewarm;
+use vane_server::prewarm as worker;
+
+async fn due(pool: &PgPool, id: TaskId) {
+    sqlx::query("UPDATE task_prewarm SET next_run_at=NOW()-interval '1 second' WHERE task_id=$1")
+        .bind(id.as_uuid())
+        .execute(pool)
+        .await
+        .unwrap();
+}
+async fn setup(fx: &Fixture) -> (TaskId, String) {
+    let app = &fx.app;
+    let account = create_account(app, &format!("prewarm-{}", fx.tag)).await;
+    set_listing(
+        &fx.storage,
+        vec![sfile("7001", "A.mkv", 100 * 1024 * 1024, "pca")],
+    );
+    let (task, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
+    trigger_when_free(app, id).await;
+    wait_runs(&app.pool, task, 1).await;
+    let uri = format!("/api/v1/sync-tasks/{id}/prewarm");
+    (task, uri)
+}
+async fn settings(app: &Arc<vane_server::App>, uri: &str, max: u32) {
+    let (code, body) = admin_call(
+        app.clone(),
+        "PUT",
+        uri,
+        Some(TOKEN),
+        Some(json!({"enabled":true,"cron_expr":"* * * * * *","interval_secs":10,"max_items":max})),
+    )
+    .await;
+    assert_eq!(code, 200, "{body}");
+}
+async fn bind(app: &Arc<vane_server::App>, task: TaskId, up: &MockServer, kind: &str) {
+    let (code,server)=admin_call(app.clone(),"POST","/api/v1/media-servers",Some(TOKEN),Some(json!({"name":format!("{kind}-{}",uuid::Uuid::now_v7()),"server_kind":kind,"upstream_url":up.uri(),"api_key":"prewarm-secret","route_host":format!("{}.test",uuid::Uuid::now_v7())}))).await;
+    assert_eq!(code, 201, "{server}");
+    let (code, body) = admin_call(
+        app.clone(),
+        "PUT",
+        &format!("/api/v1/sync-tasks/{task}/servers"),
+        Some(TOKEN),
+        Some(json!([{"media_server_id":server["id"],"library_id":"lib1"}])),
+    )
+    .await;
+    assert_eq!(code, 200, "{body}");
+}
+fn item(root: &str, ready: bool) -> Value {
+    json!({"Id":"item1","Path":format!("{root}/lib/A.strm"),"MediaSources":[{"Id":"source1","Path":"http://vane.lan:19798/p/115/pca.mkv","MediaStreams":if ready {json!([{"Type":"Video","Codec":"h264","Width":640,"Height":360},{"Type":"Audio","Codec":"aac","Channels":2,"SampleRate":48000}])} else {json!([])}}]})
+}
+async fn fake_server(
+    up: &MockServer,
+    root: String,
+    prefix: &str,
+    delay: Duration,
+) -> Arc<AtomicBool> {
+    let warmed = Arc::new(AtomicBool::new(false));
+    let flag = warmed.clone();
+    Mock::given(method("GET"))
+        .and(path(format!("{prefix}/Items")))
+        .and(wiremock::matchers::header("X-Emby-Token", "prewarm-secret"))
+        .respond_with(move |req: &wiremock::Request| {
+            let query = req
+                .url
+                .query_pairs()
+                .collect::<std::collections::HashMap<_, _>>();
+            let idx = query
+                .get("StartIndex")
+                .and_then(|v| v.parse::<u32>().ok())
+                .unwrap_or(2);
+            let data = match idx {
+                0 => item(&root, true),
+                1 => {
+                    let mut v = item(&root, false);
+                    v["Path"] = json!("/unmanaged/A.strm");
+                    v
+                }
+                2 => item(&root, flag.load(Ordering::SeqCst)),
+                _ => return ResponseTemplate::new(200).set_body_json(json!({"Items":[]})),
+            };
+            ResponseTemplate::new(200).set_body_json(json!({"Items":[data]}))
+        })
+        .mount(up)
+        .await;
+    let flag = warmed.clone();
+    Mock::given(method("POST"))
+        .and(path(format!("{prefix}/Items/item1/PlaybackInfo")))
+        .and(wiremock::matchers::header("X-Emby-Token", "prewarm-secret"))
+        .and(wiremock::matchers::body_json(
+            json!({"MediaSourceId":"source1"}),
+        ))
+        .respond_with(move |_: &wiremock::Request| {
+            flag.store(true, Ordering::SeqCst);
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"MediaSources":[]}))
+                .set_delay(delay)
+        })
+        .mount(up)
+        .await;
+    warmed
+}
+
+#[tokio::test]
+#[ignore]
+async fn prewarm_settings_are_validated_and_stale_generation_cannot_write() {
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let (task, uri) = setup(&fx).await;
+    let app = &fx.app;
+    let (code, body) = admin_call(app.clone(), "GET", &uri, Some(TOKEN), None).await;
+    assert_eq!(code, 200);
+    assert_eq!(body["config"]["enabled"], false);
+    assert!(body["next_run_at"].is_null());
+    assert_eq!(
+        admin_call(app.clone(), "PUT", &uri, None, Some(json!({})))
+            .await
+            .0,
+        401
+    );
+    for invalid in [
+        json!({"cron_expr":"bad"}),
+        json!({"interval_secs":9}),
+        json!({"max_items":1001}),
+    ] {
+        assert_eq!(
+            admin_call(app.clone(), "PUT", &uri, Some(TOKEN), Some(invalid))
+                .await
+                .0,
+            400
+        );
+    }
+    settings(app, &uri, 2).await;
+    let old = prewarm::get(&pool, task).await.unwrap().unwrap();
+    assert!(old.next_run_at.unwrap() > time::OffsetDateTime::now_utc());
+    assert_eq!(old.policy().unwrap().cron_expr(), "* * * * * *");
+    let (code, _) = admin_call(
+        app.clone(),
+        "PUT",
+        &uri,
+        Some(TOKEN),
+        Some(json!({"enabled":false})),
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert!(
+        !prewarm::save(&pool, &old, None, &json!({"warmed":99}))
+            .await
+            .unwrap()
+    );
+    assert!(!prewarm::get(&pool, task).await.unwrap().unwrap().enabled);
+    sync_tasks::delete(&pool, task).await.unwrap();
+    assert!(prewarm::get(&pool, task).await.unwrap().is_none());
+}
+
+#[tokio::test]
+#[ignore]
+async fn prewarm_both_dialects_skip_complete_and_foreign_resume_and_serialize() {
+    let Some(pool) = pg().await else { return };
+    for (kind, prefix) in [("JELLYFIN", ""), ("EMBY", "/emby")] {
+        let fx = fixture(&pool).await;
+        let (task, uri) = setup(&fx).await;
+        let app = &fx.app;
+        let up = MockServer::start().await;
+        bind(app, task, &up, kind).await;
+        let warmed = fake_server(&up, fx.root(), prefix, Duration::from_millis(150)).await;
+        settings(app, &uri, 2).await;
+        let nfo = std::path::PathBuf::from(format!("{}/lib/A.nfo", fx.root()));
+        std::fs::write(&nfo, "existing NFO").unwrap();
+        let modified = nfo.metadata().unwrap().modified().unwrap();
+        let c = worker::client().unwrap();
+        for _ in 0..2 {
+            due(&pool, task).await;
+            worker::step(app, &c, task).await.unwrap();
+        }
+        let r = prewarm::get(&pool, task).await.unwrap().unwrap();
+        assert_eq!(r.state["status"], "PARTIAL");
+        assert_eq!(r.state["offset"], 2);
+        assert_eq!(r.state["skipped"], 2);
+        assert!(!warmed.load(Ordering::SeqCst));
+        due(&pool, task).await;
+        let (a, b) = tokio::join!(worker::step(app, &c, task), worker::step(app, &c, task));
+        a.unwrap();
+        b.unwrap();
+        let r = prewarm::get(&pool, task).await.unwrap().unwrap();
+        assert_eq!(r.state["warmed"], 1);
+        assert!(
+            r.next_run_at.unwrap() - time::OffsetDateTime::now_utc() > time::Duration::seconds(8),
+            "short cron cannot bypass probe spacing"
+        );
+        assert_eq!(r.state["offset"], 3);
+        assert!(r.next_run_at.unwrap() > time::OffsetDateTime::now_utc());
+        assert_eq!(std::fs::read_to_string(&nfo).unwrap(), "existing NFO");
+        assert_eq!(nfo.metadata().unwrap().modified().unwrap(), modified);
+        assert_eq!(
+            up.received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|r| r.method == "POST")
+                .count(),
+            1
+        );
+        assert_eq!(
+            app.governor.window_counts(
+                sync_tasks::get(&pool, task)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .account_id()
+            ),
+            (0, 0),
+            "preflight did not charge a fake driver call"
+        );
+        due(&pool, task).await;
+        worker::step(app, &c, task).await.unwrap();
+        assert_eq!(
+            prewarm::get(&pool, task).await.unwrap().unwrap().state["status"],
+            "COMPLETED"
+        );
+        sync_tasks::delete(&pool, task).await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn prewarm_waits_for_p0_and_bounds_remote_failures_without_secret_output() {
+    use vane_core::enums::QuotaClass;
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let (task, uri) = setup(&fx).await;
+    let app = &fx.app;
+    let up = MockServer::start().await;
+    bind(app, task, &up, "JELLYFIN").await;
+    settings(app, &uri, 100).await;
+    let account = sync_tasks::get(&pool, task)
+        .await
+        .unwrap()
+        .unwrap()
+        .account_id();
+    app.governor
+        .try_acquire(account, vane_sync::Channel::Downurl, QuotaClass::Playback)
+        .unwrap();
+    let c = worker::client().unwrap();
+    due(&pool, task).await;
+    worker::step(app, &c, task).await.unwrap();
+    assert!(up.received_requests().await.unwrap().is_empty());
+    assert_eq!(
+        prewarm::get(&pool, task).await.unwrap().unwrap().state["status"],
+        "WAITING"
+    );
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("prewarm-secret"))
+        .mount(&up)
+        .await;
+    for _ in 0..3 {
+        due(&pool, task).await;
+        worker::step(app, &c, task).await.unwrap();
+    }
+    let r = prewarm::get(&pool, task).await.unwrap().unwrap();
+    assert_eq!(r.state["status"], "ERROR");
+    assert_eq!(r.state["failed"], 1);
+    assert!(!r.state.to_string().contains("prewarm-secret"));
+    assert!(r.next_run_at.unwrap() > time::OffsetDateTime::now_utc());
+    sync_tasks::delete(&pool, task).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore]
+async fn prewarm_cancellation_releases_lock_and_disabling_fences_inflight_result() {
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let (task, uri) = setup(&fx).await;
+    let app = &fx.app;
+    let up = MockServer::start().await;
+    bind(app, task, &up, "JELLYFIN").await;
+    settings(app, &uri, 100).await;
+    let warmed = fake_server(&up, fx.root(), "", Duration::from_secs(10)).await;
+    sqlx::query("UPDATE task_prewarm SET state=$2,next_run_at=NOW() WHERE task_id=$1").bind(task.as_uuid()).bind(json!({"offset":2,"status":"RUNNING","server_id":media_servers::bindings_for_task(&pool,task).await.unwrap()[0].media_server_id})).execute(&pool).await.unwrap();
+    let a = app.clone();
+    let handle =
+        tokio::spawn(async move { worker::step(&a, &worker::client().unwrap(), task).await });
+    assert!(
+        until(
+            || async { warmed.load(Ordering::SeqCst) },
+            Duration::from_secs(3)
+        )
+        .await
+    );
+    handle.abort();
+    let _ = handle.await;
+    assert!(
+        until(
+            || async {
+                match PgAdvisoryLockGuard::try_acquire(&pool, LockDomain::Prewarm, task.as_uuid())
+                    .await
+                    .unwrap()
+                {
+                    Some(g) => {
+                        g.unlock().await.unwrap();
+                        true
+                    }
+                    None => false,
+                }
+            },
+            Duration::from_secs(3)
+        )
+        .await
+    );
+    // Recovery reads the persisted cursor; the server already completed its
+    // probe, so no second PlaybackInfo is necessary after the worker dies.
+    due(&pool, task).await;
+    worker::step(app, &worker::client().unwrap(), task)
+        .await
+        .unwrap();
+    assert_eq!(
+        up.received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.method == "POST")
+            .count(),
+        1
+    );
+    let old = prewarm::get(&pool, task).await.unwrap().unwrap();
+    assert_eq!(old.state["offset"], 3);
+    admin_call(
+        app.clone(),
+        "PUT",
+        &uri,
+        Some(TOKEN),
+        Some(json!({"enabled":false})),
+    )
+    .await;
+    assert!(
+        !prewarm::save(&pool, &old, old.next_run_at, &json!({"warmed":100}))
+            .await
+            .unwrap()
+    );
+    due(&pool, task).await;
+    worker::step(app, &worker::client().unwrap(), task)
+        .await
+        .unwrap();
+    assert_eq!(
+        up.received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.method == "POST")
+            .count(),
+        1
+    );
+    sync_tasks::delete(&pool, task).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore]
+async fn prewarm_stops_followup_requests_when_disabled_or_reconfigured_during_probe() {
+    let Some(pool) = pg().await else { return };
+    for change in ["prewarm", "task", "generation"] {
+        let fx = fixture(&pool).await;
+        let (task, uri) = setup(&fx).await;
+        let app = &fx.app;
+        let up = MockServer::start().await;
+        bind(app, task, &up, "JELLYFIN").await;
+        settings(app, &uri, 100).await;
+        let warmed = fake_server(&up, fx.root(), "", Duration::from_secs(1)).await;
+        let server =
+            media_servers::bindings_for_task(&pool, task).await.unwrap()[0].media_server_id;
+        sqlx::query("UPDATE task_prewarm SET state=$2,next_run_at=NOW() WHERE task_id=$1")
+            .bind(task.as_uuid())
+            .bind(json!({"offset":2,"status":"RUNNING","server_id":server}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let a = app.clone();
+        let handle =
+            tokio::spawn(async move { worker::step(&a, &worker::client().unwrap(), task).await });
+        assert!(
+            until(
+                || async { warmed.load(Ordering::SeqCst) },
+                Duration::from_secs(3)
+            )
+            .await
+        );
+        if change == "generation" {
+            settings(app, &uri, 10).await;
+        } else {
+            let (method, target) = if change == "task" {
+                ("PATCH", format!("/api/v1/sync-tasks/{task}"))
+            } else {
+                ("PUT", uri.clone())
+            };
+            let (code, body) = admin_call(
+                app.clone(),
+                method,
+                &target,
+                Some(TOKEN),
+                Some(json!({"enabled":false})),
+            )
+            .await;
+            assert_eq!(code, 200, "{body}");
+        }
+        handle.await.unwrap().unwrap();
+        let requests = up.received_requests().await.unwrap();
+        assert_eq!(requests.iter().filter(|r| r.method == "POST").count(), 1);
+        assert_eq!(
+            requests.iter().filter(|r| r.method == "GET").count(),
+            1,
+            "{change}: the retired probe must not issue a follow-up GET"
+        );
+        let state = worker::view(&pool, task).await.unwrap().state;
+        assert_eq!(
+            state.warmed, 0,
+            "{change}: the retired probe must not report success"
+        );
+        sync_tasks::delete(&pool, task).await.unwrap();
+    }
+}

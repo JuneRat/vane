@@ -23,6 +23,8 @@ pub enum LockDomain {
     SyncTask = 0x01,
     /// `0x02` — token refresh serialisation per account.
     AccountTokenRefresh = 0x02,
+    /// `0x03` — one MediaInfo probe worker per task across processes.
+    Prewarm = 0x03,
 }
 
 impl LockDomain {
@@ -38,6 +40,7 @@ impl fmt::Display for LockDomain {
         f.write_str(match self {
             Self::SyncTask => "sync_task",
             Self::AccountTokenRefresh => "account_token_refresh",
+            Self::Prewarm => "prewarm",
         })
     }
 }

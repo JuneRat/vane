@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import QRCode from "qrcode";
+import { Prewarm } from "./prewarm";
 import {
   ApiError,
   base,
@@ -482,6 +483,7 @@ export function TaskEditor({
       </form>
       {task && (
         <>
+          <Prewarm taskId={task.id} call={call} act={act} />
           <p>
             增量水印 <code>{date(task.incremental_watermark)}</code>
           </p>

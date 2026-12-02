@@ -290,6 +290,8 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 2026-12-02 核对本机 Jellyfin 10.10.7 运行实例的 OpenAPI。媒体库列表为 `GET /Library/MediaFolders`。按库刷新端点的查询参数为 `metadataRefreshMode`、`imageRefreshMode`（默认均为 `None`）以及三个默认关闭的替换/预览选项。关闭实时监控与定时全库扫描后，用二级子目录的新 `.strm` 与同名 `.nfo` 对照：`None` 发现路径但 135 秒后仍无 NFO 标题和剧情；`Default` 在 14.1 秒读出两者，扫描任务执行记录保持不变。Vane 因此显式发送两个 `Default` 和三个 `false`。Emby 延用已验收的按库递归刷新。管理员在 `GET /api/v1/media-servers/{id}/libraries` 查看字符串库 ID 和名称，`POST /api/v1/media-servers/{id}/test` 以同一只读请求验证当前保存的 API Key。
 
+2026-12-02 同实例预热联动补验发现首批入库边界：新建空库初扫完成后，在库根加入 2 个 STRM 和 1 个 NFO，上述按库元数据刷新返回 204，但 60 秒后仍无视频；完整发现扫描后导入 2 条。因此 Jellyfin 的绑定库通知先用同一 API Key 查询 `GET /Items?ParentId=<library_id>&Recursive=true&MediaTypes=Video&Limit=1`；仅当有效响应明确为 `TotalRecordCount=0` 且 `Items=[]` 时改发 `POST /Library/Refresh` 发现首批文件。已有视频的库继续上述按库刷新；查询失败、无效或超过 2 MiB 时保留按库请求，不据未知结果扩大扫描范围。Emby 延用递归按库刷新。预热的 `ParentId` 绑定范围始终保留。协议对照与完整联动结果见 [MediaInfo 预热](mediainfo-prewarm.md)。
+
 ### 6.7 同步层落地约定（T2.1，`vane-sync`）
 
 - **启动对账**：`vane_sync::reconcile_startup` 在调度器启动前执行 `sync_runs::reconcile_stale_running`（仅对**任务锁空闲**的 `RUNNING` 行：逐任务 `pg_try_advisory_lock` 探测，锁忙即有活进程在跑该任务、原样跳过，拿到探测锁后在持锁期间归档并释放，绝不误杀活跃运行——多实例共用一库或并行测试各持一个 `App` 时亦成立），有 `bfs_checkpoint` → `PAUSED_COOLDOWN`，否则 → `ABORTED_ERROR` 并清暂存），再对每个任务执行 `supersede_extra_paused`（**同一任务至多一条可续扫运行**：较旧的 `PAUSED_COOLDOWN` 置 `ABORTED_ERROR` 并删其 `sync_run_items`，避免再次启动时暂存孤儿化），最后 `purge_orphan_staging` 清理终态运行残留的暂存行。任务运行前亦先 `supersede_extra_paused`，存在暂停运行时**续扫而非新开**（沿用原 `sync_run_id`/`run_seq`）。
@@ -365,6 +367,7 @@ Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane a
 
 - 总览的近期运行按任务和运行序号展开，显示起止时间、耗时、失败目录数和该次运行保存的文件统计。旧运行缺失的统计保留为空。
 - 删除审批按任务分组。全选仅选中当时显示的条目，每次批准或驳回都显式提交该任务的所选 ID。默认逐条复核远端；跳过复核的批准需再次确认。回执分别列出已处理、远端重现撤销、记录已变化并跳过与仍待审批的数量。
+- 任务编辑页提供 MediaInfo 定时预热设置和状态查询：默认关闭，UTC Cron、低速间隔和每轮检查上限；接口为 `GET/PUT /api/v1/sync-tasks/{id}/prewarm`。该项为已确认的 Phase 3 范围，协议实测、完整性判定、P2 让步与恢复契约见 [MediaInfo 预热](mediainfo-prewarm.md)。
 - `GET /api/v1/accounts` 与 `GET /api/v1/accounts/{id}` 包含只读 `quota_state`，其中列出同步、播放、刷新冷却期限和 `window_snapshot`。优先使用当前进程中的分钟/小时水位与熔断状态，无进程状态时读取最近持久化快照。
 - `GET /api/v1/sync-tasks/{id}/conflicts?after=<uuid>&limit=50` 返回 `items` 和下一页游标 `next`，每页最多 200 条，包含创建冲突、移动冲突和冻结待审三类。
 - 管理台基于 React、TypeScript 和 Vite。前端改动后在 `web/` 执行 `npm ci`、`npm run typecheck`、`npm run lint` 和 `npm run build`。安装一次 `npx playwright-core install --only-shell chromium` 后，`npm test` 用离线 API 响应对构建产物运行浏览器回归。Rust 嵌入 `web/dist`，纯 Cargo 构建可直接使用随源码提交的产物。Docker 构建从锁文件重建资源后再编译服务。
@@ -401,6 +404,7 @@ HTTP 2xx 表示接收成功；同一事件和实体随后冷却 24 小时，仍�
 | 媒体服务器 | 多 Emby 4.8.x / 4.9.x（实测 4.9.5）+ Jellyfin 10.9+/10.10+ 标准端点 302 反代与双层鉴权 | Jellyfin 10.10+/后续新版方言细化与按库刷新完善 | `vane proxy` 独立 Sidecar 子命令 |
 | 可观测与运维 | `tracing` 结构化日志 + `/healthz` + `:19799` Admin API 引导闭环 | Prometheus `/metrics` + 轻量管理 Web UI（SPA 嵌入） | 多节点可观测聚合 |
 
+MediaInfo 预热已于 2026-12-02 完成隔离测试库和真实 115 的[协议验证及按任务定时实现](mediainfo-prewarm.md)：Emby 4.9.5.0 与 Jellyfin 10.10.7 可经 `PlaybackInfo` 补齐并保存音视频轨，保留已有 NFO；普通单条刷新未触发探测，Jellyfin 重复预热仍会读取源站。同实例补验同时覆盖真实同步、自动刷库、P0 让步和崩溃恢复。该项为已确认并落地的 Phase 3 子项，不变更 Phase 2 封板标签。
 
 ### 8.2 Phase 1 验收清单（Acceptance Checklist）
 

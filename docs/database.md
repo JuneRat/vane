@@ -1,6 +1,6 @@
 # Vane 数据库设计规范（PostgreSQL 18）
 
-> 本文档定义 `vane-db` 的数据模型、10 表完整契约、索引策略、状态转移、业务不变量、锁守卫与备份运维基线；全局 Crate 边界与编码铁律见根目录 [AGENTS.md](../AGENTS.md)。
+> 本文档定义 `vane-db` 的数据模型、Phase 2 核心 10 表及 Phase 3 预热扩展表、索引策略、状态转移、业务不变量、锁守卫与备份运维基线；全局 Crate 边界与编码铁律见根目录 [AGENTS.md](../AGENTS.md)。
 
 ---
 
@@ -18,7 +18,7 @@
 
 ---
 
-## 2. 核心 10 表完整契约
+## 2. 核心 10 表与预热扩展表契约
 
 > 除显式声明自然/联合主键的表（`account_quota_states`、`task_media_servers`、`sync_run_items`）外，其余各表均含 `id UUID PRIMARY KEY DEFAULT uuidv7()`、`created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`、`updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`（纯审计表 `sync_runs`、`pending_deletes` 按需省略 `updated_at`）。
 >
@@ -220,6 +220,22 @@
 
 ---
 
+### 2.11 `task_prewarm`（Phase 3，迁移 0004）
+
+| 列名 | 类型 | 约束与说明 |
+| --- | --- | --- |
+| `task_id` | `UUID` | 主键，外键 `sync_tasks(id) ON DELETE CASCADE`；无配置行等价于默认关闭 |
+| `enabled` | `BOOLEAN` | 默认 `false`，独立于任务总开关 |
+| `cron_expr` | `VARCHAR(64)` | 非空，默认 UTC `0 0 18 * * *`，Admin 入口归一化及校验未来时间 |
+| `interval_secs` | `INTEGER` | 默认 60，CHECK 10–3600 |
+| `max_items` | `INTEGER` | 默认 100，CHECK 1–1000 |
+| `generation` | `UUID` | 默认 `uuidv7()`；配置每次保存更换，用于拒绝旧轮次写回，不作为业务排序 |
+| `next_run_at` | `TIMESTAMPTZ` | 下一步骤或下一轮到期时间，关闭为 NULL；启用部分索引 `(next_run_at, task_id)` |
+| `state` | `JSONB` | 默认 `{}`；实例 ID/分页偏移、本轮状态/计数、重试数、起止时间及脱敏原因 |
+| `updated_at` | `TIMESTAMPTZ` | 每次配置或进度写入更新 |
+
+策略还原经 `vane_core::prewarm::PrewarmPolicy` 验证。配置和进度均用独立短语句提交；进度写回必须匹配 `task_id + generation + enabled`。轮次不创建 `sync_runs`，不推进同步水印、缺失计数或删除状态。进度按媒体服务器实例及偏移保存，故障后重新查询完整性；不复制媒体服务器轨道数据。具体字段含义、错误退避与停止语义见 [预热契约](mediainfo-prewarm.md)。整库备份包含本表；三种主密钥模式的恢复回归逐列比较配置、代次、调度期限和扫描状态。恢复实例接管时启用的任务会按保存期限继续，恢复演练本身仅执行只读校验入口。
+
 ## 3. `media_files` 索引与热路径解析
 
 ### 3.1 索引设计
@@ -356,7 +372,7 @@ WHERE id = $1 AND token_version = $3;
 PostgreSQL 会话级锁绑定在具体数据库会话上，而 `sqlx::pool::PoolConnection` 直接 `Drop` 只会归还连接池而不关闭会话，极易造成锁泄漏或同会话重入。必须遵守以下契约：
 
 1. **禁止直接在 `&PgPool` 上执行会话级加锁**：所有加锁统一通过 `PgAdvisoryLockGuard` 从连接池取出并独占持有一条**固定 `PoolConnection<Postgres>`**。
-2. **64 位确定性锁键命名空间（推荐实现）**：使用单参数 `pg_try_advisory_lock(key::bigint)` / `pg_advisory_lock(key::bigint)`，锁键采用「高 8 位域标签（`0x01` = `sync_task`、`0x02` = `account_token_refresh`）+ 低 56 位实体 UUID 的 BLAKE3 确定性截断」，避免 32 位哈希碰撞与跨业务域串锁；任务级锁由同步运行、删除审批及 `sync_tasks` 管理变更共享。
+2. **64 位确定性锁键命名空间（推荐实现）**：使用单参数 `pg_try_advisory_lock(key::bigint)` / `pg_advisory_lock(key::bigint)`，锁键采用「高 8 位域标签（`0x01` = `sync_task`、`0x02` = `account_token_refresh`、`0x03` = `prewarm`）+ 低 56 位实体 UUID 的 BLAKE3 确定性截断」，避免 32 位哈希碰撞与跨业务域串锁；任务级锁由同步运行、删除审批及 `sync_tasks` 管理变更共享。预热每个步骤以独立 `prewarm` 域锁防多实例并发，不占用同步任务锁；配置更新用 `sync_task` 锁和 `generation` 使旧工作失效。HTTP 期间只持会话锁，绝不打开事务。
 3. **显式确认解锁**：正常退出必须调用 `guard.unlock().await`，在同一条固定连接上执行 `pg_advisory_unlock(...)`；**仅当确认返回 `true` 后，才允许将该连接归还连接池**；服务端返回 `false`（会话已不持有该锁，守卫无法解释此状态）与 RPC 出错同样走下条的 `detach` 路径，绝不回收会话。
 4. **取消 / 超时 / Panic / 停机兜底**：
    - 若 `PgAdvisoryLockGuard` 在未确认解锁的状态下被 `Drop`（例如请求/任务被 `select!` 取消、Panic、解锁 RPC 超时或出错），**严禁将该连接归还连接池**——必须立即调用 `conn.detach()` 并关闭底层连接（交由后台短超时 close 或直接丢弃底层 socket），迫使 PostgreSQL 服务端立即销毁会话并释放锁。

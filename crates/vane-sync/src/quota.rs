@@ -654,6 +654,22 @@ impl QuotaGovernor {
         api: Channel,
         class: QuotaClass,
     ) -> Result<(), Refusal> {
+        self.admit(account, api, class, true)
+    }
+
+    /// Check background eligibility without consuming a download-link token or
+    /// claiming the half-open probe. The resolver charges the actual HTTP call.
+    pub fn check_background(&self, account: AccountId) -> Result<(), Refusal> {
+        self.admit(account, Channel::Downurl, QuotaClass::Background, false)
+    }
+
+    fn admit(
+        &self,
+        account: AccountId,
+        api: Channel,
+        class: QuotaClass,
+        record: bool,
+    ) -> Result<(), Refusal> {
         let mut accts = self.lock();
         let a = accts
             .entry(account)
@@ -727,6 +743,9 @@ impl QuotaGovernor {
         }
         if let Some(w) = wait {
             return Err(Refusal::RetryAt(w));
+        }
+        if !record {
+            return Ok(());
         }
         // Reserve a half-open probe only after every admission gate has passed.
         if breaker.state != BreakerState::Closed {
@@ -1619,5 +1638,48 @@ mod tests {
         );
         g.align_cooldowns(a, Some(now + time::Duration::hours(2)), None);
         assert_eq!(g.breaker_state(a, Domain::Sync), BreakerState::HalfOpen);
+    }
+    #[test]
+    fn background_preflight_observes_all_gates_without_spending_or_claiming() {
+        let clock = ManualClock::shared();
+        let g = gov(&clock);
+        let a = acct();
+        g.configure(a, limits(10, 1000));
+        for _ in 0..10 {
+            assert_eq!(g.check_background(a), Ok(()));
+        }
+        assert_eq!(g.window_counts(a), (0, 0));
+        ok(&g, &clock, a, Channel::Downurl, QuotaClass::Playback);
+        assert!(g.check_background(a).is_err(), "P0 activity yields");
+        clock.advance(Duration::from_secs(6));
+        assert_eq!(g.check_background(a), Ok(()));
+        for _ in 0..5 {
+            ok(&g, &clock, a, Channel::Downurl, QuotaClass::Incremental);
+        }
+        assert!(
+            g.check_background(a).is_err(),
+            "reserved QPM is unavailable to background work"
+        );
+        clock.advance(Duration::from_secs(61));
+        g.on_rate_limited(a, Domain::Sync);
+        assert!(matches!(
+            g.check_background(a),
+            Err(Refusal::CircuitOpen { .. })
+        ));
+        clock.advance(Duration::from_secs(1801));
+        assert_eq!(g.check_background(a), Ok(()));
+        assert_eq!(
+            g.check_background(a),
+            Ok(()),
+            "preflight did not claim half-open probe"
+        );
+        assert_eq!(
+            g.try_acquire(a, Channel::Downurl, QuotaClass::Background),
+            Ok(())
+        );
+        assert!(
+            g.check_background(a).is_err(),
+            "actual half-open probe is exclusive"
+        );
     }
 }

@@ -15,6 +15,7 @@ pub mod error;
 pub mod ids;
 pub mod metrics;
 pub mod path;
+pub mod prewarm;
 pub mod secret;
 pub mod strm;
 

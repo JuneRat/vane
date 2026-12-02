@@ -5,6 +5,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
+#[path = "pg_admin/prewarm.rs"]
+mod prewarm_cases;
 
 use std::{
     sync::{Arc, Mutex},
@@ -1697,7 +1699,11 @@ async fn library_discovery_and_refresh_use_the_bound_dialect_and_key() {
     let app = &fx.app;
     let account = create_account(app, &format!("acct-{}", fx.tag)).await;
     let (task, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
-    for (kind, prefix) in [("EMBY", "/emby"), ("JELLYFIN", "")] {
+    for (kind, prefix, empty) in [
+        ("EMBY", "/emby", false),
+        ("JELLYFIN", "", false),
+        ("JELLYFIN", "", true),
+    ] {
         let up = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path(format!("{prefix}/Library/MediaFolders")))
@@ -1708,7 +1714,7 @@ async fn library_discovery_and_refresh_use_the_bound_dialect_and_key() {
             .expect(2)
             .mount(&up)
             .await;
-        let (status,server)=admin_call(app.clone(),"POST","/api/v1/media-servers",Some(TOKEN),Some(serde_json::json!({"name":format!("{kind}-{}",fx.tag),"server_kind":kind,"upstream_url":up.uri(),"api_key":"library-key","route_host":format!("{kind}-{}.example",fx.tag)}))).await;
+        let (status,server)=admin_call(app.clone(),"POST","/api/v1/media-servers",Some(TOKEN),Some(serde_json::json!({"name":format!("{kind}-{empty}-{}",fx.tag),"server_kind":kind,"upstream_url":up.uri(),"api_key":"library-key","route_host":format!("{kind}-{empty}-{}.example",fx.tag)}))).await;
         assert_eq!(status, 201, "{server}");
         let sid = server["id"].as_str().unwrap();
         let (status, libs) = admin_call(
@@ -1733,10 +1739,33 @@ async fn library_discovery_and_refresh_use_the_bound_dialect_and_key() {
             .0,
             200
         );
-        let mut refresh = Mock::given(method("POST"))
-            .and(path(format!("{prefix}/Items/1234567890123456789/Refresh")))
-            .and(wiremock::matchers::header("X-Emby-Token", "library-key"));
         if kind == "JELLYFIN" {
+            Mock::given(method("GET"))
+                .and(path("/Items"))
+                .and(wiremock::matchers::header("X-Emby-Token", "library-key"))
+                .and(wiremock::matchers::query_param(
+                    "ParentId",
+                    "1234567890123456789",
+                ))
+                .and(wiremock::matchers::query_param("MediaTypes", "Video"))
+                .and(wiremock::matchers::query_param("Limit", "1"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(if empty {
+                    serde_json::json!({"TotalRecordCount":0,"Items":[]})
+                } else {
+                    serde_json::json!({"TotalRecordCount":1,"Items":[{"Id":"video"}]})
+                }))
+                .expect(1)
+                .mount(&up)
+                .await;
+        }
+        let mut refresh = Mock::given(method("POST"))
+            .and(path(if empty {
+                "/Library/Refresh".into()
+            } else {
+                format!("{prefix}/Items/1234567890123456789/Refresh")
+            }))
+            .and(wiremock::matchers::header("X-Emby-Token", "library-key"));
+        if kind == "JELLYFIN" && !empty {
             for (key, val) in [
                 ("metadataRefreshMode", "Default"),
                 ("imageRefreshMode", "Default"),
@@ -1746,7 +1775,7 @@ async fn library_discovery_and_refresh_use_the_bound_dialect_and_key() {
             ] {
                 refresh = refresh.and(wiremock::matchers::query_param(key, val));
             }
-        } else {
+        } else if kind == "EMBY" {
             refresh = refresh.and(wiremock::matchers::query_param("Recursive", "true"));
         }
         refresh

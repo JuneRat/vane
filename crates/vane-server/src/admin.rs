@@ -210,6 +210,10 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         )
         .route("/api/v1/sync-tasks/{id}/conflicts", get(task_conflicts))
         .route("/api/v1/sync-tasks/{id}/run", post(task_run))
+        .route(
+            "/api/v1/sync-tasks/{id}/prewarm",
+            get(prewarm_get).put(prewarm_put),
+        )
         .route("/api/v1/task-media-servers", get(bindings_all))
         .route("/api/v1/sync-runs", get(runs_list))
         .route("/api/v1/pending-deletes", get(pending_list))
@@ -1233,6 +1237,47 @@ async fn tasks_list(State(state): State<Arc<AdminState>>) -> ApiResult<Json<Vec<
         out.push(task_out(&state.app.pool, t).await?);
     }
     Ok(Json(out))
+}
+
+async fn prewarm_get(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<crate::prewarm::View>> {
+    let task = TaskId::from_uuid(id);
+    sync_tasks::get(&state.app.pool, task)
+        .await?
+        .ok_or_else(|| ApiError::not_found("sync task"))?;
+    crate::prewarm::view(&state.app.pool, task)
+        .await
+        .map(Json)
+        .map_err(|e| ApiError::internal(e.to_string()))
+}
+
+async fn prewarm_put(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<crate::prewarm::Settings>,
+) -> ApiResult<Json<crate::prewarm::View>> {
+    let policy = body.validate().map_err(ApiError::bad_request)?;
+    let task = TaskId::from_uuid(id);
+    let guard = PgAdvisoryLockGuard::acquire(&state.app.pool, LockDomain::SyncTask, id).await?;
+    sync_tasks::get(&state.app.pool, task)
+        .await?
+        .ok_or_else(|| ApiError::not_found("sync task"))?;
+    let next = if policy.enabled() {
+        Some(
+            crate::prewarm::next_schedule(&policy, OffsetDateTime::now_utc())
+                .map_err(|e| ApiError::bad_request(e.to_string()))?,
+        )
+    } else {
+        None
+    };
+    vane_db::repos::prewarm::configure(&state.app.pool, task, &policy, next).await?;
+    guard.unlock().await?;
+    crate::prewarm::view(&state.app.pool, task)
+        .await
+        .map(Json)
+        .map_err(|e| ApiError::internal(e.to_string()))
 }
 
 async fn task_get(

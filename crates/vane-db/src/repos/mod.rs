@@ -8,5 +8,6 @@ pub mod cloud_dirs;
 pub mod media_files;
 pub mod media_servers;
 pub mod pending_deletes;
+pub mod prewarm;
 pub mod sync_runs;
 pub mod sync_tasks;

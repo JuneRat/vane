@@ -732,7 +732,15 @@ async fn phase1_upgrade_body(pool: PgPool, key: Arc<MasterKey>) {
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(applied, [1, 2, 3]);
+    assert_eq!(applied, [1, 2, 3, 4]);
+    let prewarm_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM task_prewarm")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        prewarm_count, 0,
+        "upgrade does not enable probing for existing tasks"
+    );
     migrate(&pool).await.unwrap(); // idempotent afterwards
 
     // --- Phase 2 reads of Phase 1 data ------------------------------------

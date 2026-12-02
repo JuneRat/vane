@@ -24,6 +24,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
         "0003_alert_cooldowns.sql",
         include_str!("../migrations/0003_alert_cooldowns.sql"),
     ),
+    (
+        "0004_task_prewarm.sql",
+        include_str!("../migrations/0004_task_prewarm.sql"),
+    ),
 ];
 
 fn known_wire_values() -> BTreeSet<String> {

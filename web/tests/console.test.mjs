@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { chromium } from "playwright-core";
 
-async function consolePage(t, { runs = [], pending = [], review } = {}) {
+async function consolePage(t, { runs = [], pending = [], review, extra = {} } = {}) {
   const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -19,6 +19,7 @@ async function consolePage(t, { runs = [], pending = [], review } = {}) {
     "/api/v1/sync-tasks": tasks,
     "/api/v1/sync-runs": runs,
     "/api/v1/pending-deletes": pending,
+    ...extra,
   };
   const files = {
     "/": ["index.html", "text/html"],
@@ -105,6 +106,34 @@ test("run details distinguish stored zeroes, missing stats and unfinished runs",
     "运行中",
   );
   assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+});
+
+test("prewarm settings are task-scoped, disabled by default and show persisted progress", async (t) => {
+  const endpoint = "/api/v1/sync-tasks/a/prewarm";
+  let state = { config: { enabled: false, cron_expr: "0 0 18 * * *", interval_secs: 60, max_items: 100 }, next_run_at: null, state: { status: "IDLE", checked: 0, warmed: 0, skipped: 0, failed: 0, message: null } };
+  const calls = [];
+  const page = await consolePage(t, {
+    extra: { [endpoint]: state, "/api/v1/sync-tasks/a/servers": [] },
+    review(path, body) {
+      calls.push({path, body});
+      state = { ...state, config: body, state: {...state.state, status: "WAITING", message: "等待播放空闲、后台配额或冷却结束", checked: 7, warmed: 2, skipped: 5} };
+      return {json:state};
+    },
+  });
+  await page.getByRole("button", {name:"同步任务", exact:true}).click();
+  await page.getByRole("button", {name:/电影/}).click();
+  const region = page.getByRole("region", {name:"MediaInfo 预热"});
+  assert.equal(await region.getByLabel("启用定时预热").isChecked(),false);
+  await region.getByLabel("启用定时预热").check();
+  await region.getByLabel("探测间隔（秒）").fill("30");
+  await region.getByLabel("每轮最多检查条目").fill("50");
+  await region.getByRole("button",{name:"保存预热设置"}).click();
+  await region.getByText(/已检查 7/).waitFor();
+  assert.deepEqual(calls[0],{path:endpoint,body:{enabled:true,cron_expr:"0 0 18 * * *",interval_secs:30,max_items:50}});
+  await region.getByLabel("启用定时预热").uncheck();
+  await region.getByRole("button",{name:"保存预热设置"}).click();
+  await page.getByRole("status").filter({hasText:"预热设置已保存"}).waitFor();
+  assert.equal(calls[1].body.enabled,false);
 });
 
 test("task-scoped selection survives arrivals, mixed outcomes and partial request failure", async (t) => {
