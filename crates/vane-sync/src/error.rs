@@ -46,6 +46,13 @@ pub enum SyncError {
     /// The remote recheck was aborted before every entry could be verified.
     #[error("remote recheck aborted: {0}")]
     RecheckAborted(String),
+    /// The task's driver lacks a capability the run needs (flat listing,
+    /// ancestor chain).
+    #[error("unsupported on this driver: {0}")]
+    Unsupported(String),
+    /// The `PATH_TRIGGER` target does not exist under the task root.
+    #[error("remote path not found under the task root: {0}")]
+    PathNotFound(String),
     /// A stored row contradicts the state table.
     #[error("inconsistent state: {0}")]
     Inconsistent(String),

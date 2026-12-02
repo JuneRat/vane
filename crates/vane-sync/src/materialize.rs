@@ -80,20 +80,32 @@ fn hex_sha1(bytes: &[u8]) -> String {
 }
 
 /// Steps 3–5.
+///
+/// `FULL` runs see the whole tree, so a live row missing from the staging
+/// table has vanished remotely. `INCREMENTAL` / `PATH_TRIGGER` runs see a
+/// slice of it: for them "not staged" means *unknown*, so step 3 (converging
+/// leftover intents whose file is gone) and the move-candidate adoption of
+/// `sync_item` (a live row that "vanished" this run re-identified by
+/// `play_key` / `(sha1, size)`) are both skipped — they would otherwise
+/// converge a `WRITING` row in an unlisted directory to `DELETED`, or hand a
+/// copied file the identity of its still-existing original.
 pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<()> {
     let pool = ctx.db();
     let staged = sync_runs::staged_items(pool, ctx.run_id).await?;
     let live = media_files::list_live(pool, ctx.task.id()).await?;
     let staged_ids: HashSet<&str> = staged.iter().map(|i| i.file_id.as_str()).collect();
 
-    // Step 3: crash-leftover WRITING/MOVING intents whose file is gone remotely.
-    for row in live.iter().filter(|r| {
-        matches!(r.status(), FileStatus::Writing | FileStatus::Moving)
-            && !staged_ids.contains(r.file_id().as_str())
-    }) {
-        if let Err(e) = converge_orphan_intent(ctx, row).await {
-            tracing::error!(file_id = row.file_id().as_str(), error = %e, "converging orphan intent failed");
-            ctx.stat(|s| s.fs_errors += 1);
+    // Step 3: crash-leftover WRITING/MOVING intents whose file is gone
+    // remotely — a judgement only a full scan can make.
+    if !ctx.partial {
+        for row in live.iter().filter(|r| {
+            matches!(r.status(), FileStatus::Writing | FileStatus::Moving)
+                && !staged_ids.contains(r.file_id().as_str())
+        }) {
+            if let Err(e) = converge_orphan_intent(ctx, row).await {
+                tracing::error!(file_id = row.file_id().as_str(), error = %e, "converging orphan intent failed");
+                ctx.stat(|s| s.fs_errors += 1);
+            }
         }
     }
 
@@ -330,9 +342,11 @@ async fn sync_item(
     // fallback for an object that lives on under a new id (architecture.md
     // §6.4). An adoption needs the new id to be free — `UNIQUE (task_id,
     // file_id)` — and the candidate not yet re-identified by an earlier
-    // arrival of this run.
+    // arrival of this run. The fallback reads "vanished" as "not staged this
+    // run", which only a full scan is entitled to say.
     let (existing, adopted) = match live.iter().find(|r| r.file_id().as_str() == item.file_id) {
         Some(r) => (r, false),
+        None if ctx.partial => return create_new(ctx, item, category, taken).await,
         None => match move_candidate(live, item, staged_ids) {
             Some(c)
                 if media_files::get_by_file_id(pool, ctx.task.id(), &item.file_id)

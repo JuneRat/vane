@@ -16,7 +16,10 @@ use std::{
 use chrono::{DateTime, NaiveDate, Utc};
 use cron::Schedule;
 use tokio::sync::watch;
-use vane_core::ids::{AccountId, TaskId};
+use vane_core::{
+    enums::SyncRunMode,
+    ids::{AccountId, TaskId},
+};
 use vane_db::repos::{accounts, sync_runs, sync_tasks};
 use vane_sync::{RunOptions, SyncEngine};
 
@@ -262,6 +265,7 @@ impl Scheduler {
                     RunOptions {
                         force: true,
                         nowait: false,
+                        mode: SyncRunMode::Full,
                     },
                     "resuming PAUSED_COOLDOWN run",
                 );

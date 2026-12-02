@@ -1,18 +1,33 @@
 //! One synchronisation run: the eight-step pipeline (architecture.md §6.2)
-//! around a bounded, checkpointed BFS.
+//! around a bounded, checkpointed BFS — plus the two partial-run modes of
+//! Phase 2 (P2-1.3).
 //!
 //! ```text
-//! 1 lock + start/resume run   2 BFS (page-level checkpoints, list_qps)
+//! 1 lock + start/resume run   2 listing (BFS | flat recent | target subtree)
 //! 3 converge intents + diff   4 moves   5 creates / content updates
-//! 6 missing counters          7 delete budget → unlink or freeze
-//! 8 finalize + notify         (lock released by the caller)
+//! 6 missing counters          7 delete budget → unlink or freeze   (FULL only)
+//! 8 finalize + watermark + notify                                     (lock released by the caller)
 //! ```
 //! Hard rules: no HTTP inside an open transaction; a `429` pauses with the
 //! checkpoint kept; any auth/rate-limit abort or `failed_dirs > 0` skips the
 //! diff and delete phases entirely.
+//!
+//! Modes (architecture.md §6.1, database.md §2.8):
+//! - `FULL` — the Phase 1 bounded BFS over the whole tree; the only mode that
+//!   converges crash-leftover intents, adopts moved identities, prunes
+//!   `cloud_dirs`, advances `missing_scans` and may delete;
+//! - `INCREMENTAL` — the flat reverse-chronological listing with early stop at
+//!   the watermark; new arrivals only;
+//! - `PATH_TRIGGER` — a bounded BFS seeded at one caller-named directory.
+//!
+//! The partial modes share steps 3–5 (write-ahead intents, sticky naming,
+//! strong-fingerprint adoption, metadata download) but **never** advance
+//! `missing_scans` and **never** enter the delete phase: their view of the
+//! tree is partial, so "not listed" is not "gone".
 
 use std::{
     collections::{HashMap, HashSet},
+    future::Future,
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicBool, Ordering},
@@ -29,6 +44,7 @@ use vane_core::{
     entity::{RateLimits, SyncTask},
     enums::{DriverKind, FileCategory, QuotaClass, SyncRunMode, SyncRunStatus},
     ids::{AccountId, SyncRunId, TaskId},
+    path::validate_relative_path,
 };
 use vane_db::{
     LockDomain, PgAdvisoryLockGuard,
@@ -36,13 +52,13 @@ use vane_db::{
     repos::{accounts, media_files, sync_runs, sync_tasks},
     rows::{CloudDirRecord, StagedItem},
 };
-use vane_drivers::{DriverError, ErrorKind, ListPage, StorageDriver};
+use vane_drivers::{DriverError, ErrorKind, ListPage, PathNode, StorageDriver};
 
 use crate::{
     AcquireError, Channel, Domain, RootDir, SyncEngine, SyncError,
     bfs::{BfsState, QueueEntry},
     error::Result,
-    names,
+    incremental, names, path_trigger,
 };
 
 /// Caller-controlled switches for a run.
@@ -53,6 +69,12 @@ pub struct RunOptions {
     /// Fail fast with [`SyncError::TaskBusy`] instead of waiting for the
     /// task lock (manual triggers from the Admin API).
     pub nowait: bool,
+    /// Listing a **fresh** run performs: `FULL` (default) or `INCREMENTAL`.
+    /// `INCREMENTAL` without a stored watermark degrades to `FULL`
+    /// (architecture.md §6.1). `PATH_TRIGGER` is refused here — it needs a
+    /// target path, see [`SyncEngine::run_path_trigger`]. A resumed
+    /// `PAUSED_COOLDOWN` run keeps the mode it was started with.
+    pub mode: SyncRunMode,
 }
 
 /// Counters written to `sync_runs.stats`.
@@ -106,6 +128,18 @@ pub struct RunStats {
     pub temp_files_swept: u64,
     /// Per-file filesystem failures (logged, run continues).
     pub fs_errors: u64,
+    /// `INCREMENTAL` requests that ran as `FULL` because no watermark existed.
+    pub degraded_to_full: u64,
+    /// Incremental arrivals skipped: their parent directory could not be
+    /// resolved.
+    pub unknown_parent_skipped: u64,
+    /// Incremental arrivals refused: their parent is not under the task root
+    /// (fail-closed, never materialised).
+    pub cross_root_skipped: u64,
+    /// Directories backfilled into `cloud_dirs` from `path[]` chains.
+    pub backfilled_dirs: u64,
+    /// `PATH_TRIGGER` directories not listed because the run hit its bound.
+    pub truncated_dirs: u64,
 }
 
 /// Summary of a finished (or paused/aborted) run.
@@ -171,6 +205,18 @@ impl RunOutcome {
     }
 }
 
+/// Result of one driver call after retries / auth reload.
+pub(crate) enum DriverOutcome<T> {
+    /// The answer.
+    Ok(T),
+    /// HTTP 429: pause the run.
+    Paused,
+    /// Unrecoverable for this account: abort the run.
+    Aborted(String),
+    /// Failed after retries: the page/lookup is unusable.
+    Failed,
+}
+
 /// Result of one page fetch after retries / auth reload.
 pub(crate) enum PageResult {
     /// A page.
@@ -183,11 +229,101 @@ pub(crate) enum PageResult {
     Failed,
 }
 
-/// Outcome of the BFS phase.
-struct BfsResult {
-    paused: bool,
-    abort: Option<String>,
-    failed_dirs: u32,
+impl From<DriverOutcome<ListPage>> for PageResult {
+    fn from(o: DriverOutcome<ListPage>) -> Self {
+        match o {
+            DriverOutcome::Ok(p) => Self::Page(p),
+            DriverOutcome::Paused => Self::Paused,
+            DriverOutcome::Aborted(r) => Self::Aborted(r),
+            DriverOutcome::Failed => Self::Failed,
+        }
+    }
+}
+
+/// Outcome of the listing phase, shared by every mode.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ListingResult {
+    pub(crate) paused: bool,
+    pub(crate) abort: Option<String>,
+    /// Listings that failed after retries (directories or flat pages).
+    pub(crate) failed: u32,
+}
+
+impl ListingResult {
+    pub(crate) fn aborted(reason: impl Into<String>) -> Self {
+        Self {
+            abort: Some(reason.into()),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn failed() -> Self {
+        Self {
+            failed: 1,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn paused() -> Self {
+        Self {
+            paused: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// Why a listing helper stopped short of its answer. `Paused` / `Aborted` /
+/// `Failed` mirror the driver state machine and end the listing phase the
+/// same way a failed page does; `Error` carries a hard failure (database,
+/// path, JSON) so helpers can use `?` across both kinds of calls.
+pub(crate) enum Stop {
+    /// HTTP 429 (the helper already persisted its checkpoint).
+    Paused,
+    /// Unrecoverable for this account.
+    Aborted(String),
+    /// Failed after retries.
+    Failed,
+    /// Hard failure that propagates out of the run (boxed: `SyncError` is
+    /// large and the variant is rare).
+    Error(Box<SyncError>),
+}
+
+impl From<SyncError> for Stop {
+    fn from(e: SyncError) -> Self {
+        Self::Error(Box::new(e))
+    }
+}
+
+// The helpers mix database, path and JSON calls; every error `?` converts
+// becomes a hard stop.
+impl From<vane_db::DbError> for Stop {
+    fn from(e: vane_db::DbError) -> Self {
+        Self::from(SyncError::from(e))
+    }
+}
+
+impl From<vane_core::ids::IdError> for Stop {
+    fn from(e: vane_core::ids::IdError) -> Self {
+        Self::from(SyncError::from(e))
+    }
+}
+
+impl From<serde_json::Error> for Stop {
+    fn from(e: serde_json::Error) -> Self {
+        Self::from(SyncError::from(e))
+    }
+}
+
+impl Stop {
+    /// Fold a helper's stop into the listing result, propagating hard errors.
+    pub(crate) fn into_listing(self) -> Result<ListingResult> {
+        Ok(match self {
+            Self::Paused => ListingResult::paused(),
+            Self::Aborted(r) => ListingResult::aborted(r),
+            Self::Failed => ListingResult::failed(),
+            Self::Error(e) => return Err(*e),
+        })
+    }
 }
 
 /// Per-run context shared by every phase.
@@ -203,14 +339,28 @@ pub(crate) struct RunCtx<'a> {
     /// Quota class of this run's listings: full scans are P2, incremental
     /// and path-triggered runs are P1.
     pub class: QuotaClass,
+    /// The mode this run was started with (a resumed run keeps its own).
+    pub mode: SyncRunMode,
+    /// `true` for `INCREMENTAL` / `PATH_TRIGGER`: the run sees part of the
+    /// tree, so no intent convergence, no move-candidate adoption, no
+    /// `missing_scans` and no delete phase.
+    pub partial: bool,
     pub run_id: SyncRunId,
     pub run_seq: u64,
     pub resumed: bool,
+    /// `sync_runs.started_at` of this run (the original start when resumed).
+    pub started_at: OffsetDateTime,
     pub root: RootDir,
     pub stats: Mutex<RunStats>,
     creds: RwLock<Credentials>,
     /// Set when a download hit 429 / reauth: skip further downloads this run.
     downloads_halted: AtomicBool,
+    /// Incremental-run state (parent cache, watermark threshold); idle in
+    /// the other modes.
+    pub inc: incremental::State,
+    /// `PATH_TRIGGER` only: the target path of a fresh run (a resumed run
+    /// reads it back from its checkpoint).
+    pub path_target: Option<String>,
 }
 
 impl RunCtx<'_> {
@@ -328,9 +478,16 @@ impl RunCtx<'_> {
         }
     }
 
-    /// One page of `dir_id` with timeout, bounded retries and a single
-    /// credential refresh + replay on `AuthExpired`.
-    async fn list_page(&self, dir_id: &vane_core::ids::FileId, offset: u64) -> PageResult {
+    /// One driver call with the full state machine (architecture.md §6.7):
+    /// governor slot → page timeout → one credential refresh + replay on
+    /// `AuthExpired` → `ReauthRequired` flags the account → bounded backoff
+    /// retries for transient failures. `label` names the call in error
+    /// summaries. Every listing-shaped call of the engine goes through here.
+    pub(crate) async fn call_driver<T, F, Fut>(&self, label: &str, f: F) -> DriverOutcome<T>
+    where
+        F: Fn(Credentials) -> Fut,
+        Fut: Future<Output = std::result::Result<T, DriverError>>,
+    {
         let cfg = &self.policy.config;
         let mut attempt: u32 = 0;
         let mut refreshed = false;
@@ -338,18 +495,14 @@ impl RunCtx<'_> {
             if self.acquire_list().await.is_err() {
                 // SyncBreaker open: pause with the checkpoint intact; the
                 // scheduler resumes once the cooldown has passed.
-                return PageResult::Paused;
+                return DriverOutcome::Paused;
             }
             let creds = self.creds();
-            let page = tokio::time::timeout(
-                cfg.page_timeout,
-                self.driver.list_dir(&creds, dir_id, offset, cfg.page_size),
-            )
-            .await;
-            let err = match page {
-                Ok(Ok(page)) => {
+            let call = tokio::time::timeout(cfg.page_timeout, f(creds.clone())).await;
+            let err = match call {
+                Ok(Ok(v)) => {
                     self.sync_succeeded();
-                    return PageResult::Page(page);
+                    return DriverOutcome::Ok(v);
                 }
                 Ok(Err(e)) => e,
                 Err(_) => DriverError::Transport("page timeout".into()),
@@ -358,18 +511,18 @@ impl RunCtx<'_> {
                 DriverError::Upstream {
                     kind: ErrorKind::RateLimited,
                     ..
-                } => return PageResult::Paused,
+                } => return DriverOutcome::Paused,
                 DriverError::Upstream {
                     kind: ErrorKind::AuthExpired,
                     ..
                 } if !refreshed => {
-                    // Exactly one refresh and one replay per page fetch.
+                    // Exactly one refresh and one replay per call.
                     refreshed = true;
                     if self.refresh_creds(&creds).await {
                         continue;
                     }
-                    return PageResult::Aborted(format!(
-                        "listing dir {dir_id}: access token refused and could not be refreshed ({err})"
+                    return DriverOutcome::Aborted(format!(
+                        "{label}: access token refused and could not be refreshed ({err})"
                     ));
                 }
                 DriverError::Upstream {
@@ -380,8 +533,8 @@ impl RunCtx<'_> {
                     // The refresh token is dead: nothing will work until the
                     // account is re-authorised — flag it, then abort.
                     self.mark_reauth_required().await;
-                    return PageResult::Aborted(format!(
-                        "listing dir {dir_id} failed with ReauthRequired ({code}): {message}"
+                    return DriverOutcome::Aborted(format!(
+                        "{label} failed with ReauthRequired ({code}): {message}"
                     ));
                 }
                 DriverError::Upstream {
@@ -394,12 +547,12 @@ impl RunCtx<'_> {
                         | ErrorKind::ReauthRequired
                         | ErrorKind::AppMisconfigured
                         | ErrorKind::RefreshThrottled
-                        | ErrorKind::RefreshFailed => PageResult::Aborted(format!(
-                            "listing dir {dir_id} failed with {kind:?} ({code}): {message}"
+                        | ErrorKind::RefreshFailed => DriverOutcome::Aborted(format!(
+                            "{label} failed with {kind:?} ({code}): {message}"
                         )),
                         ErrorKind::Retryable | ErrorKind::RateLimited | ErrorKind::Permanent => {
                             if *kind == ErrorKind::Permanent || attempt >= cfg.retry_attempts {
-                                PageResult::Failed
+                                DriverOutcome::Failed
                             } else {
                                 attempt += 1;
                                 self.backoff(attempt).await;
@@ -410,13 +563,81 @@ impl RunCtx<'_> {
                 }
                 DriverError::Protocol(_) | DriverError::Transport(_) => {
                     if attempt >= cfg.retry_attempts {
-                        return PageResult::Failed;
+                        return DriverOutcome::Failed;
                     }
                     attempt += 1;
                     self.backoff(attempt).await;
                 }
             }
         }
+    }
+
+    /// One page of `dir_id` (directory listing, pinned ordering).
+    pub(crate) async fn list_page(
+        &self,
+        dir_id: &vane_core::ids::FileId,
+        offset: u64,
+    ) -> PageResult {
+        let driver = Arc::clone(&self.driver);
+        let dir = dir_id.clone();
+        let size = self.policy.config.page_size;
+        self.call_driver(&format!("listing dir {dir_id}"), move |c| {
+            let driver = Arc::clone(&driver);
+            let dir = dir.clone();
+            async move { driver.list_dir(&c, &dir, offset, size).await }
+        })
+        .await
+        .into()
+    }
+
+    /// One page of the flat reverse-chronological listing under `dir_id`
+    /// (`INCREMENTAL`). The driver clamps `limit` to its own ceiling (115:
+    /// 1150).
+    pub(crate) async fn list_flat(
+        &self,
+        dir_id: &vane_core::ids::FileId,
+        offset: u64,
+    ) -> DriverOutcome<ListPage> {
+        let driver = Arc::clone(&self.driver);
+        let dir = dir_id.clone();
+        let size = self.policy.config.page_size;
+        self.call_driver(&format!("flat listing under {dir_id}"), move |c| {
+            let driver = Arc::clone(&driver);
+            let dir = dir.clone();
+            async move { driver.list_flat_recent(&c, &dir, offset, size).await }
+        })
+        .await
+    }
+
+    /// The ancestor chain of `dir_id` (`path[]`, one request).
+    pub(crate) async fn ancestors(
+        &self,
+        dir_id: &vane_core::ids::FileId,
+    ) -> DriverOutcome<Vec<PathNode>> {
+        let driver = Arc::clone(&self.driver);
+        let dir = dir_id.clone();
+        self.call_driver(&format!("ancestor chain of {dir_id}"), move |c| {
+            let driver = Arc::clone(&driver);
+            let dir = dir.clone();
+            async move { driver.dir_ancestors(&c, &dir).await }
+        })
+        .await
+    }
+
+    /// Pause the run: persist `checkpoint` (whatever the mode's cursor is)
+    /// and flip the row to `PAUSED_COOLDOWN`; the cooldown column is written
+    /// by [`Self::cool_down`] right after.
+    pub(crate) async fn pause_with(&self, checkpoint: &serde_json::Value) -> Result<()> {
+        sync_runs::commit_page(&self.pool, self.run_id, &[], checkpoint).await?;
+        sync_runs::set_status(
+            &self.pool,
+            self.run_id,
+            SyncRunStatus::PausedCooldown,
+            Some("HTTP 429: cooldown"),
+        )
+        .await?;
+        self.cool_down().await;
+        Ok(())
     }
 
     async fn backoff(&self, attempt: u32) {
@@ -426,19 +647,13 @@ impl RunCtx<'_> {
     }
 
     /// Persist one fetched page together with the checkpoint (same transaction).
-    async fn commit_page(
+    pub(crate) async fn commit_page(
         &self,
         items: &[StagedItem],
         dirs: &[CloudDirRecord],
-        checkpoint: &crate::bfs::Checkpoint,
+        checkpoint: &serde_json::Value,
     ) -> Result<()> {
-        sync_runs::commit_page(
-            &self.pool,
-            self.run_id,
-            items,
-            &serde_json::to_value(checkpoint)?,
-        )
-        .await?;
+        sync_runs::commit_page(&self.pool, self.run_id, items, checkpoint).await?;
         self.stat(|s| {
             s.pages += 1;
             s.remote_files += items.len() as u64;
@@ -448,8 +663,13 @@ impl RunCtx<'_> {
         Ok(())
     }
 
-    /// Bounded BFS over the remote tree (step 2).
-    async fn bfs(&self, checkpoint: Option<crate::bfs::Checkpoint>) -> Result<BfsResult> {
+    /// Bounded BFS over the remote tree (step 2). A `FULL` run starts at the
+    /// task root; a `PATH_TRIGGER` run is seeded at its resolved target by
+    /// the caller and bounded to `path_trigger_max_dirs`.
+    pub(crate) async fn bfs(
+        &self,
+        checkpoint: Option<crate::bfs::Checkpoint>,
+    ) -> Result<ListingResult> {
         // The root itself is part of the directory snapshot: the approval
         // fallback lists a file's parent, and root-level files have "" as parent.
         cloud_dirs_upsert(
@@ -470,11 +690,25 @@ impl RunCtx<'_> {
             self.task.remote_root_id().as_str(),
             workers,
         )));
-        let control = Arc::new(Mutex::new(BfsControl::default()));
+        let control = Arc::new(Mutex::new(BfsControl {
+            // The seed directory counts towards the path-trigger bound.
+            dirs_listed: u32::from(self.mode == SyncRunMode::PathTrigger),
+            ..BfsControl::default()
+        }));
         let futures =
             (0..workers).map(|w| bfs_worker(self, Arc::clone(&state), Arc::clone(&control), w));
         try_join_all(futures).await?;
         let c = control.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if c.truncated > 0 {
+            tracing::warn!(
+                task = %self.task.id(),
+                run = %self.run_id,
+                truncated = c.truncated,
+                max = self.policy.config.path_trigger_max_dirs,
+                "path trigger hit its directory bound; the rest of the subtree is left to the next scan"
+            );
+            self.stat(|s| s.truncated_dirs += u64::from(c.truncated));
+        }
         if !c.paused && c.abort.is_none() && !state.lock().await.is_exhausted() {
             tracing::warn!("BFS ended with directories still queued");
         }
@@ -482,6 +716,8 @@ impl RunCtx<'_> {
             sync_runs::add_failed_dirs(&self.pool, self.run_id, c.failed_dirs).await?;
         }
         if c.paused {
+            // The workers persisted the exact page cursor before stopping;
+            // only the status and the cooldown column remain.
             sync_runs::set_status(
                 &self.pool,
                 self.run_id,
@@ -491,10 +727,10 @@ impl RunCtx<'_> {
             .await?;
             self.cool_down().await;
         }
-        Ok(BfsResult {
+        Ok(ListingResult {
             paused: c.paused,
             abort: c.abort,
-            failed_dirs: c.failed_dirs,
+            failed: c.failed_dirs,
         })
     }
 }
@@ -504,6 +740,28 @@ struct BfsControl {
     paused: bool,
     abort: Option<String>,
     failed_dirs: u32,
+    /// Directories the run has committed to listing (seed included).
+    dirs_listed: u32,
+    /// Subdirectories dropped because of the path-trigger bound.
+    truncated: u32,
+}
+
+impl BfsControl {
+    /// Apply the path-trigger directory bound to the directories a page
+    /// discovered: the ones within the bound are queued, the rest are
+    /// counted as truncated. `FULL` runs have no bound.
+    fn admit(&mut self, bound: Option<u32>, queued: &mut Vec<QueueEntry>) {
+        let Some(cap) = bound else {
+            self.dirs_listed += queued.len() as u32;
+            return;
+        };
+        let room = cap.saturating_sub(self.dirs_listed) as usize;
+        if queued.len() > room {
+            self.truncated += (queued.len() - room) as u32;
+            queued.truncate(room);
+        }
+        self.dirs_listed += queued.len() as u32;
+    }
 }
 
 /// Classify one listing page into staged files, sub-directories and the
@@ -584,6 +842,8 @@ async fn bfs_worker(
     control: Arc<Mutex<BfsControl>>,
     worker: usize,
 ) -> Result<()> {
+    let bound =
+        (ctx.mode == SyncRunMode::PathTrigger).then_some(ctx.policy.config.path_trigger_max_dirs);
     loop {
         let next = {
             let mut s = state.lock().await;
@@ -618,14 +878,19 @@ async fn bfs_worker(
                         .failed_dirs += too_deep;
                     tracing::warn!(dir = %entry.rel_path, count = too_deep, "directories beyond max_depth skipped; delete phase will be skipped");
                 }
-                let (records, queued): (Vec<_>, Vec<_>) = dirs.into_iter().unzip();
+                let (records, mut queued): (Vec<_>, Vec<_>) = dirs.into_iter().unzip();
+                control
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .admit(bound, &mut queued);
                 let next_offset = page.next_offset;
                 let checkpoint = {
                     let mut s = state.lock().await;
                     s.advance(worker, next_offset, queued);
                     s.snapshot()
                 };
-                ctx.commit_page(&items, &records, &checkpoint).await?;
+                ctx.commit_page(&items, &records, &serde_json::to_value(checkpoint)?)
+                    .await?;
             }
             PageResult::Paused => {
                 control.lock().unwrap_or_else(|e| e.into_inner()).paused = true;
@@ -681,10 +946,50 @@ pub(crate) fn dir_key(dir: &[vane_core::path::Component]) -> String {
     s
 }
 
+/// Where a fresh run starts its listing, decoded from a resumed run's
+/// checkpoint (each mode has its own cursor shape).
+enum Resume {
+    Full(Option<crate::bfs::Checkpoint>),
+    Incremental(Option<incremental::OffsetCheckpoint>),
+    PathTrigger(Option<crate::bfs::Checkpoint>),
+}
+
 impl SyncEngine {
     /// Run (or resume) one task end to end while holding the task-level
-    /// advisory lock (step 1 and step 8).
+    /// advisory lock (step 1 and step 8). A `PAUSED_COOLDOWN` run of the
+    /// task is resumed in its own mode whatever `opts.mode` says.
     pub async fn run_task(&self, task_id: TaskId, opts: RunOptions) -> Result<RunOutcome> {
+        if opts.mode == SyncRunMode::PathTrigger {
+            return Err(SyncError::Inconsistent(
+                "PATH_TRIGGER runs need a target path: use run_path_trigger".into(),
+            ));
+        }
+        self.run_locked_entry(task_id, opts, None).await
+    }
+
+    /// Targeted ingestion (architecture.md §6.1, `POST /api/v1/sync/trigger-path`):
+    /// locate the directory at `remote_rel_path` (relative to the task's
+    /// remote root) and run a bounded BFS over that subtree only. Never
+    /// advances `missing_scans`, never deletes. A `PAUSED_COOLDOWN` run of the
+    /// task is resumed first (priority rule) and the target left to the next
+    /// call.
+    pub async fn run_path_trigger(
+        &self,
+        task_id: TaskId,
+        remote_rel_path: &str,
+        opts: RunOptions,
+    ) -> Result<RunOutcome> {
+        validate_relative_path(remote_rel_path)?;
+        self.run_locked_entry(task_id, opts, Some(remote_rel_path))
+            .await
+    }
+
+    async fn run_locked_entry(
+        &self,
+        task_id: TaskId,
+        opts: RunOptions,
+        target: Option<&str>,
+    ) -> Result<RunOutcome> {
         let guard = if opts.nowait {
             PgAdvisoryLockGuard::try_acquire(&self.pool, LockDomain::SyncTask, task_id.as_uuid())
                 .await?
@@ -692,7 +997,7 @@ impl SyncEngine {
         } else {
             crate::lock_task(&self.pool, task_id).await?
         };
-        let outcome = self.run_locked(task_id, opts).await;
+        let outcome = self.run_locked(task_id, opts, target).await;
         // Step 8: explicit release. On error the guard's Drop detaches the
         // session, so the lock is never leaked either way.
         if let Err(e) = guard.unlock().await {
@@ -707,7 +1012,12 @@ impl SyncEngine {
         Ok(outcome)
     }
 
-    async fn run_locked(&self, task_id: TaskId, opts: RunOptions) -> Result<RunOutcome> {
+    async fn run_locked(
+        &self,
+        task_id: TaskId,
+        opts: RunOptions,
+        target: Option<&str>,
+    ) -> Result<RunOutcome> {
         let task = sync_tasks::get(&self.pool, task_id)
             .await?
             .ok_or(SyncError::TaskNotFound(task_id))?;
@@ -748,17 +1058,29 @@ impl SyncEngine {
         let root = RootDir::open(task.local_root().as_str()).map_err(|e| {
             SyncError::LocalRootUnavailable(task.local_root().as_str().to_owned(), e)
         })?;
+        let caps = driver.capabilities();
+        if (!caps.flat_recent_listing || !caps.ancestor_chain)
+            && (opts.mode == SyncRunMode::Incremental || target.is_some())
+        {
+            return Err(SyncError::Unsupported(
+                "flat reverse-chronological listing and ancestor chains".into(),
+            ));
+        }
+        let task_row = sync_tasks::get_row(&self.pool, task_id)
+            .await?
+            .ok_or(SyncError::TaskNotFound(task_id))?;
 
         // One resumable run per task, then resume it instead of starting another.
         sync_runs::supersede_extra_paused(&self.pool, task_id).await?;
         let paused = sync_runs::paused_run(&self.pool, task_id).await?;
-        let (run_id, run_seq, checkpoint, resumed, run_mode) = match paused {
+        let (run_id, run_seq, resume, resumed, run_mode, started_at, degraded) = match paused {
             Some(r) => {
                 let vane_db::rows::SyncRunRow {
                     id: run_uuid,
                     run_seq: seq,
                     bfs_checkpoint,
                     mode,
+                    started_at,
                     ..
                 } = r;
                 let run_mode = mode
@@ -771,60 +1093,127 @@ impl SyncEngine {
                     None,
                 )
                 .await?;
-                let checkpoint = match bfs_checkpoint {
-                    Some(v) => match serde_json::from_value::<crate::bfs::Checkpoint>(v) {
-                        Ok(cp) => Some(cp),
-                        Err(e) => {
-                            tracing::warn!(run = %run_uuid, error = %e, "unreadable checkpoint; restarting the scan from the root (staging is idempotent)");
-                            None
+                let resume = match (&run_mode, bfs_checkpoint) {
+                    (SyncRunMode::Full, Some(v)) => {
+                        match serde_json::from_value::<crate::bfs::Checkpoint>(v) {
+                            Ok(cp) => Resume::Full(Some(cp)),
+                            Err(e) => {
+                                tracing::warn!(run = %run_uuid, error = %e, "unreadable checkpoint; restarting the scan from the root (staging is idempotent)");
+                                Resume::Full(None)
+                            }
                         }
-                    },
-                    None => None,
+                    }
+                    (SyncRunMode::Full, None) => Resume::Full(None),
+                    (SyncRunMode::Incremental, v) => Resume::Incremental(
+                        v.map(serde_json::from_value::<incremental::OffsetCheckpoint>)
+                            .transpose()
+                            .map_err(|e| {
+                                SyncError::Inconsistent(format!("incremental checkpoint: {e}"))
+                            })?,
+                    ),
+                    (SyncRunMode::PathTrigger, v) => Resume::PathTrigger(
+                        v.map(serde_json::from_value::<crate::bfs::Checkpoint>)
+                            .transpose()
+                            .map_err(|e| {
+                                SyncError::Inconsistent(format!("path-trigger checkpoint: {e}"))
+                            })?,
+                    ),
                 };
                 (
                     SyncRunId::from_uuid(run_uuid),
                     u64::try_from(seq).unwrap_or(0),
-                    checkpoint,
+                    resume,
                     true,
                     run_mode,
+                    started_at,
+                    false,
                 )
             }
             None => {
+                let mut mode = if target.is_some() {
+                    SyncRunMode::PathTrigger
+                } else {
+                    opts.mode
+                };
+                // No watermark yet: an incremental run has nothing to stop
+                // at, so it degrades to a full scan that seeds the cursor
+                // (architecture.md §6.1). Recorded as the FULL run it is.
+                let degraded =
+                    mode == SyncRunMode::Incremental && task_row.incremental_watermark.is_none();
+                if degraded {
+                    tracing::info!(
+                        task = %task_id,
+                        "INCREMENTAL requested without an incremental_watermark; running FULL to seed it"
+                    );
+                    mode = SyncRunMode::Full;
+                }
                 let (n_video, n_meta) = media_files::baseline_counts(&self.pool, task_id).await?;
+                let started_at = OffsetDateTime::now_utc();
                 let nr = sync_runs::start(
                     &self.pool,
                     task_id,
-                    SyncRunMode::Full,
+                    mode,
                     u32::try_from(n_video).unwrap_or(u32::MAX),
                     u32::try_from(n_meta).unwrap_or(u32::MAX),
                 )
                 .await?;
-                (nr.id, nr.run_seq, None, false, SyncRunMode::Full)
+                (
+                    nr.id,
+                    nr.run_seq,
+                    Resume::for_mode(mode, None),
+                    false,
+                    mode,
+                    started_at,
+                    degraded,
+                )
             }
         };
+        let policy = self.policy();
+        let inc = incremental::State::new(incremental::stop_threshold(
+            task_row.incremental_watermark,
+            policy.config.incremental_safety_margin,
+        ));
         let ctx = RunCtx {
             engine: self,
-            policy: self.policy(),
+            policy,
             pool: self.pool.clone(),
             task,
             account_id,
             driver_kind,
             driver,
             class: run_class(run_mode),
+            mode: run_mode,
+            partial: run_mode != SyncRunMode::Full,
             run_id,
             run_seq,
             resumed,
+            started_at,
             root,
-            stats: Mutex::new(RunStats::default()),
+            stats: Mutex::new(RunStats {
+                degraded_to_full: u64::from(degraded),
+                ..RunStats::default()
+            }),
             creds: RwLock::new(creds),
             downloads_halted: AtomicBool::new(false),
+            inc,
+            path_target: target.map(str::to_owned),
         };
-        let outcome = ctx.execute(checkpoint).await;
+        let outcome = ctx.execute(resume).await;
         if let Ok(outcome) = &outcome {
             let r = outcome.report();
-            tracing::info!(task = %task_id, run = %run_id, seq = run_seq, status = %r.status, "sync run finished");
+            tracing::info!(task = %task_id, run = %run_id, seq = run_seq, mode = %run_mode, status = %r.status, "sync run finished");
         }
         outcome
+    }
+}
+
+impl Resume {
+    fn for_mode(mode: SyncRunMode, cp: Option<crate::bfs::Checkpoint>) -> Self {
+        match mode {
+            SyncRunMode::Full => Self::Full(cp),
+            SyncRunMode::Incremental => Self::Incremental(None),
+            SyncRunMode::PathTrigger => Self::PathTrigger(cp),
+        }
     }
 }
 
@@ -849,10 +1238,62 @@ impl RunCtx<'_> {
         Ok(())
     }
 
-    async fn execute(&self, checkpoint: Option<crate::bfs::Checkpoint>) -> Result<RunOutcome> {
-        // Step 2: bounded BFS with page-level checkpoints.
-        let bfs = self.bfs(checkpoint).await?;
-        if bfs.paused {
+    /// The cursor a paused run of this mode resumes from, or `None` when the
+    /// stored checkpoint is unreadable (the run restarts from the top; the
+    /// staging table is idempotent). A `PATH_TRIGGER` run whose checkpoint
+    /// lost its target cannot be resumed meaningfully: it is aborted.
+    fn resume_checkpoint(
+        &self,
+        resume: Resume,
+    ) -> (
+        Option<crate::bfs::Checkpoint>,
+        Option<incremental::OffsetCheckpoint>,
+        Option<String>,
+    ) {
+        match resume {
+            Resume::Full(cp) => (cp, None, None),
+            Resume::Incremental(cp) => (None, cp, None),
+            Resume::PathTrigger(cp) => match cp {
+                Some(cp) if cp.target.is_none() => (
+                    None,
+                    None,
+                    Some("PATH_TRIGGER checkpoint without a target path".into()),
+                ),
+                other => (other, None, None),
+            },
+        }
+    }
+
+    async fn execute(&self, resume: Resume) -> Result<RunOutcome> {
+        let (bfs_cp, inc_cp, broken) = self.resume_checkpoint(resume);
+        if let Some(reason) = broken {
+            self.finish(SyncRunStatus::AbortedError, Some(&reason))
+                .await?;
+            return Ok(RunOutcome::Aborted(
+                self.report(SyncRunStatus::AbortedError, Some(reason)).await,
+            ));
+        }
+        // Step 2: the listing of this mode.
+        let listing = match self.mode {
+            SyncRunMode::Full => self.bfs(bfs_cp).await?,
+            SyncRunMode::PathTrigger => match path_trigger::run(self, bfs_cp).await {
+                Ok(listing) => listing,
+                // The target is not under the root (any more): the run ends
+                // here, honestly, as an abort that touched nothing.
+                Err(SyncError::PathNotFound(path)) => {
+                    let reason =
+                        format!("path trigger target {path:?} was not found under the task root");
+                    self.finish(SyncRunStatus::AbortedError, Some(&reason))
+                        .await?;
+                    return Ok(RunOutcome::Aborted(
+                        self.report(SyncRunStatus::AbortedError, Some(reason)).await,
+                    ));
+                }
+                Err(e) => return Err(e),
+            },
+            SyncRunMode::Incremental => incremental::run(self, inc_cp).await?,
+        };
+        if listing.paused {
             let stats = serde_json::to_value(self.stats_snapshot())?;
             sync_runs::merge_stats(&self.pool, self.run_id, &stats).await?;
             return Ok(RunOutcome::PausedCooldown(
@@ -860,20 +1301,20 @@ impl RunCtx<'_> {
                     .await,
             ));
         }
-        if let Some(reason) = bfs.abort {
-            // Auth / app errors never reach the delete phase.
+        if let Some(reason) = listing.abort {
+            // Auth / app errors never reach the diff or delete phase.
             self.finish(SyncRunStatus::AbortedError, Some(&reason))
                 .await?;
             return Ok(RunOutcome::Aborted(
                 self.report(SyncRunStatus::AbortedError, Some(reason)).await,
             ));
         }
-        self.stat(|s| s.failed_dirs = u64::from(bfs.failed_dirs));
-        if bfs.failed_dirs > 0 {
+        self.stat(|s| s.failed_dirs = u64::from(listing.failed));
+        if listing.failed > 0 {
             let reason = format!(
-                "{} director{} failed to list; diff and delete phases skipped",
-                bfs.failed_dirs,
-                if bfs.failed_dirs == 1 { "y" } else { "ies" }
+                "{} listing{} failed after retries; diff and delete phases skipped",
+                listing.failed,
+                if listing.failed == 1 { "" } else { "s" }
             );
             self.finish(SyncRunStatus::AbortedError, Some(&reason))
                 .await?;
@@ -881,20 +1322,45 @@ impl RunCtx<'_> {
                 self.report(SyncRunStatus::AbortedError, Some(reason)).await,
             ));
         }
-        vane_db::repos::cloud_dirs::prune_before(&self.pool, self.task.id(), self.run_seq).await?;
+        // Only a full scan has seen every directory: pruning on a partial
+        // view would drop the snapshot of everything not listed.
+        if self.mode == SyncRunMode::Full {
+            vane_db::repos::cloud_dirs::prune_before(&self.pool, self.task.id(), self.run_seq)
+                .await?;
+        }
 
-        // Steps 3–5: converge leftover intents, diff, move, create/update.
+        // Steps 3–5: converge leftover intents (FULL only), diff, move,
+        // create/update.
         crate::materialize::run(self).await?;
-        // Steps 6–7: missing counters, delete budget, unlink or freeze.
-        let frozen = crate::deletes::run(self).await?;
+        // Steps 6–7: missing counters, delete budget, unlink or freeze —
+        // FULL only. The delete module refuses partial runs on its own.
+        let frozen = if self.mode == SyncRunMode::Full {
+            crate::deletes::run(self).await?
+        } else {
+            false
+        };
 
-        // Step 8: finalize (staging is dropped; the checkpoint is cleared).
+        // Step 8: finalize. The watermark is read before the staging rows go.
+        let watermark = match self.mode {
+            // Everything uploaded after the scan started may have slipped
+            // past a directory listed earlier: the cursor restarts there.
+            SyncRunMode::Full => Some(self.started_at),
+            // The newest timestamp the run listed; a partial view of one
+            // subtree says nothing about the rest of the tree.
+            SyncRunMode::Incremental => {
+                sync_runs::max_staged_mtime(&self.pool, self.run_id).await?
+            }
+            SyncRunMode::PathTrigger => None,
+        };
         let status = if frozen {
             SyncRunStatus::DeleteFrozen
         } else {
             SyncRunStatus::Completed
         };
         self.finish(status, None).await?;
+        if let Some(until) = watermark {
+            sync_tasks::update_incremental_watermark(&self.pool, self.task.id(), until).await?;
+        }
         Ok(if frozen {
             RunOutcome::DeleteFrozen(self.report(status, None).await)
         } else {

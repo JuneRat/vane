@@ -37,6 +37,40 @@ pub struct Checkpoint {
     pub queue: Vec<QueueEntry>,
     /// One slot per worker: `None` = idle.
     pub cursors: Vec<Option<Cursor>>,
+    /// `PATH_TRIGGER` only: the remote relative path the caller asked for.
+    /// A resumed run re-reads it to know what it is still looking for;
+    /// `FULL` checkpoints never carry it (older rows decode as `None`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// `PATH_TRIGGER` only: the run is still walking down to its target, so
+    /// `queue` holds the last resolved directory on the way (one entry, no
+    /// cursors) rather than a scan in progress.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locating: bool,
+}
+
+impl Checkpoint {
+    /// A `PATH_TRIGGER` scan seeded with one directory: the resolved target
+    /// (depth 0, `rel_path` relative to the task root).
+    pub(crate) fn seeded(entry: QueueEntry, workers: usize, target: &str) -> Self {
+        Self {
+            queue: vec![entry],
+            cursors: vec![None; workers.max(1)],
+            target: Some(target.to_owned()),
+            locating: false,
+        }
+    }
+
+    /// A `PATH_TRIGGER` run paused while walking down to `target`: `resolved`
+    /// is the last directory found on the way.
+    pub(crate) fn locating(resolved: QueueEntry, workers: usize, target: &str) -> Self {
+        Self {
+            queue: vec![resolved],
+            cursors: vec![None; workers.max(1)],
+            target: Some(target.to_owned()),
+            locating: true,
+        }
+    }
 }
 
 /// In-memory BFS state shared by the workers of one run.
@@ -45,6 +79,9 @@ pub(crate) struct BfsState {
     queue: VecDeque<QueueEntry>,
     cursors: Vec<Option<Cursor>>,
     stop: bool,
+    /// Carried through every snapshot of a `PATH_TRIGGER` scan so a resume
+    /// still knows its target (`None` for `FULL`).
+    target: Option<String>,
 }
 
 impl BfsState {
@@ -60,6 +97,7 @@ impl BfsState {
                     c
                 },
                 stop: false,
+                target: cp.target,
             },
             None => Self {
                 queue: VecDeque::from([QueueEntry {
@@ -69,6 +107,7 @@ impl BfsState {
                 }]),
                 cursors: vec![None; workers],
                 stop: false,
+                target: None,
             },
         }
     }
@@ -122,6 +161,8 @@ impl BfsState {
         Checkpoint {
             queue: self.queue.iter().cloned().collect(),
             cursors: self.cursors.clone(),
+            target: self.target.clone(),
+            locating: false,
         }
     }
 

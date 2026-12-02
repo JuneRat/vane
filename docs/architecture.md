@@ -229,11 +229,20 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
   - **分页上限**：`limit` 最大 **1150**（传 5000 被钳到 1150）；`offset` 超过总数返回空数组且 `state=true`，不报错。
   - **`user_utime`（`upt`/`uet`）语义**：上传与网盘内复制会写入（复制件 `uppt` = 复制时刻）；**开放 API 的 `rename`（`/open/ufile/update`）与 `move` 均不更新 `upt`/`uet`/`uppt`**（对照实验：改名/移出移回前后三个时间戳完全不变）；网页端改名似乎会更新（两份副本的 `upt` 恰在网页端改名时刻），故**不可依赖**。→ 倒序平铺只能可靠发现"新增"（上传/秒传/复制），改名与移动必须由低频全量 BFS 对账收敛，不能指望 `user_utime` 早停。
   - `pick_code` 在 API 移动/改名前后保持不变（Wave 0 S1 已验证），`.strm` 无需随之重写。
-- **`[Phase 2]` 增量同步**：不假设祖先目录 `remote_mtime` 随深层修改递归冒泡；以上述平铺倒序接口（必须带 `custom_order=2`）早停发现新增，配合低频全量对账收敛删改与移动（`user_utime` 不覆盖改名/移动），并提供 `POST /api/v1/sync/trigger-path` 定点入库。
+- **`[Phase 2]` 增量同步（P2-1.3 落地）**：不假设祖先目录 `remote_mtime` 随深层修改递归冒泡；以上述平铺倒序接口（必须带 `custom_order=2`）早停发现新增，配合低频全量对账收敛删改与移动（`user_utime` 不覆盖改名/移动），并提供 `POST /api/v1/sync/trigger-path` 定点入库。三种运行模式（`sync_runs.mode`）共用步骤 3–5 的落盘机制，但只有 `FULL` 看到整棵树：
+  - **`INCREMENTAL`（定位为快速发现新增：上传/秒传/复制；改名/移动/删除由低频 `FULL` BFS 收敛）**：
+    - 驱动层 `list_flat_recent(cid, offset, limit)` 固定 `show_dir=0&cur=0&custom_order=2&o=user_utime&asc=0&fc_mix=0&record_open_time=0`（**严禁** `user__utime`），`limit` 由驱动钳制到 ≤ 1150；配额类别 P1。
+    - **无水印时明确退化**：`incremental_watermark` 为 `NULL` 的任务收到 `INCREMENTAL` 请求（Cron 或 `/run`）时，按契约**退化为 `FULL` 运行**（审计行如实记 `FULL`，`stats.degraded_to_full = 1`，日志说明），由该全量扫描播种水印；之后同一请求才是真正的增量运行。不选择"拒绝"，是为了避免增量调度在新任务上永久停滞。
+    - **水印与早停**：阈值 = `incremental_watermark − incremental_safety_margin`（`SyncConfig`，默认 10 分钟，钳制 1 s–1 h）；倒序翻页遇到**第一条** `upt < 阈值` 的条目即停止（其后的只会更旧），无 `upt` 的条目照常处理、不触发早停。水印只由**零报错**运行推进且单调：`FULL` 运行结束后写入其**开始时刻**（整轮扫描期间任何目录都可能漏掉刚上传的文件，从开始时刻重列最稳妥；已见文件重列只是空操作），`INCREMENTAL` 运行结束后写入本轮暂存的最大 `remote_mtime`；列举阶段出现任何失败页 / 中止 / 暂停（429）都不推进。落盘失败（冲突、下载失败）不阻止推进——与 `FULL` 自身的失败文件一样交由下一次全量重试。
+    - **父目录反查（O(1)）**：平铺结果只给 `pid`。先查本轮内存缓存，再查 `cloud_dirs`（`by_dir_id`），未命中则调用驱动 `dir_ancestors(pid)`——`GET /open/ufile/files?cid=<pid>&limit=1`（同样钉死排序参数）读取 `path[]` 祖先链，**一次调用、与深度无关**。链中必须包含 `task.remote_root_id`：包含则把"任务根 → 该目录"的整段链批量回填 `cloud_dirs`（`stats.backfilled_dirs`）并缓存本轮答案（同目录的后续文件不再查询）；**不含任务根即 fail-closed**：该目录下所有文件跳过（`stats.cross_root_skipped`），绝不落盘、绝不写入快照，防止跨根越界。若网盘返回的是"仅祖先"形态（链不含自身），再对该目录的父目录做一次有界列举补齐名字；仍无法确定则跳过（`stats.unknown_parent_skipped`）。
+    - **复用**写前意向、粘性命名、强指纹纳管、元数据下载与去抖刷库；命中行同样 `touch_seen`（远端事实），但不收敛孤儿意向、不做移动候选采纳（见下）。
+    - 429 时以**页偏移**为断点（`bfs_checkpoint = {"next_offset": N}`）置 `PAUSED_COOLDOWN`，调度器冷却期满后沿用原 `sync_run_id`/`run_seq` 从该页续扫，不重列已提交的页。
+  - **`PATH_TRIGGER`（Webhook 定点入库）**：`SyncEngine::run_path_trigger(task, remote_rel_path)` 持任务级 `PgAdvisoryLockGuard`；目标目录先查 `cloud_dirs::by_rel_path`，未命中则从任务根沿路径逐级列父目录找子目录名（每一步把找到的目录写入 `cloud_dirs` 并以 `{queue: [已解析目录], locating: true, target}` 形态提交断点，429 时可从断点续走）；定位后以目标为深度 0 的种子做**有界 BFS**（`max_depth` 相对目标，`path_trigger_max_dirs` 默认 256 钳制 1–10000，超出的子目录不列、计 `stats.truncated_dirs` 并告警），暂存后走同一条落盘链路并触发去抖刷库。目标不存在时运行以 `ABORTED_ERROR` 结束（`error_summary` 点名路径），不触碰任何文件。它**不推进水印**（一个子树的视图说明不了整棵树）。
+  - **最高安全红线**：`INCREMENTAL` 与 `PATH_TRIGGER` 绝对禁止推进 `missing_scans`、绝对禁止进入删除阶段——`execute` 只在 `FULL` 调用 `deletes::run`，且 `deletes::run` 自身对非 `FULL` 运行直接返回 `Inconsistent` 错误（零删除）。因为"未列出 ≠ 已消失"，部分视图的运行还**跳过**步骤 3 的孤儿 `WRITING`/`MOVING` 收敛与 `sync_item` 的 `play_key`/`(sha1, size)` 移动候选采纳（否则会把未列出目录里的意向行误判为远端消失，或把网盘"复制后删旧"的新副本偷走原件的身份），也不 `prune_before` `cloud_dirs`。远端消失的文件在增量/定点运行中原样不动，等下一次 `FULL` 计数。
 
 ### 6.2 同步流水线执行顺序
 
-单次完整同步严格按以下 8 步顺序执行：
+单次完整同步严格按以下 8 步顺序执行（`INCREMENTAL` / `PATH_TRIGGER` 运行共用步骤 1、3–5、8，但步骤 3 只做差分不做孤儿意向收敛，步骤 6–7 仅 `FULL` 执行，步骤 8 对 `FULL`/`INCREMENTAL` 推进水印；见 §6.1）：
 
 1. 获取 `PgAdvisoryLockGuard`，创建新 `sync_runs`（原子递增 `sync_tasks.last_run_seq` 分配单调 `run_seq`，记录活跃基数 `N_video`/`N_meta`）或恢复未完成的 `PAUSED_COOLDOWN` 运行；
 2. 遵循 `list_qps` 执行有界 BFS 列举，每页拉取结果在事务外完成 HTTP 后，**与 `bfs_checkpoint` 在同一短事务原子写入 `sync_run_items`**，并顺带清理已遍历本地目录的残留 `.vane.tmp.*`；
@@ -290,6 +299,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 - **删除阶段**：远端消失的 `CONFLICT_CREATE` 直接标 `DELETED`（允许 `local_rel_path = NULL`，绝不触碰磁盘）；持盘且未见的行经 `advance_missing`（同 `run_seq` 幂等）推进，达到 `soft_delete_scans` 才成为候选；预算触发时在**同一事务**内逐行按版本守卫转 `DELETE_FROZEN` 并以冻结后的版本写 `pending_deletes.expected_row_version`（版本已变的候选跳过，绝不产生无审批条目的僵尸行）；文件重现则同一事务内 `AUTO_CANCELLED_REAPPEARED` + 回 `ACTIVE`。
 - **审批执行器**（`approve_pending`/`reject_pending`，持任务锁）：DB 重校验失败 → `SKIPPED_STALE`；远端复核中 `search_by_sha1` 按 `file_id` 过滤，无 `sha1` 经 `cloud_dirs` 反查父目录后分页 `list_dir`（父目录未知 → 仅该条 `SKIPPED_STALE`，批继续）；驱动 `Protocol`（连续两次空体）/`429`/鉴权错误 → **中止本轮复核**，其余条目保持 `PENDING`；重现条目仅撤销自身（`AUTO_CANCELLED_REAPPEARED`，本地文件在盘则回 `ACTIVE`，否则 `DELETED` 待下轮重建）；复核后再次核对版本再 `unlink`（`ENOENT` 视为成功）并只清理真正为空的目录。`skip_remote_recheck = true` 跳过复核。驳回 → `ACTIVE` + `delete_protected = TRUE` + `missing_scans = 0`。
 - **刷库通知实现**：`Debouncer`（默认 45 s 去抖，每次终态运行重置计时）在后台任务中调用 `RefreshNotifier`；`HttpLibraryNotifier` 用 `media_servers.api_key_enc` 解密出的管理员 Key POST Emby `/emby/Library/Refresh` 或 `/emby/Items/{library_id}/Refresh?Recursive=true`，Jellyfin 为无 `/emby` 前缀的同形路径。
+- **部分视图运行（P2-1.3，`incremental.rs` / `path_trigger.rs`）**：`RunOptions { force, nowait, mode }` 的 `mode` 只决定**新开**运行的列举方式（`FULL` 默认 / `INCREMENTAL`；`PATH_TRIGGER` 须经 `run_path_trigger` 带目标路径），`run_task` 拒绝 `PATH_TRIGGER`；存在 `PAUSED_COOLDOWN` 运行时一律沿用原 `sync_run_id`/`run_seq` 与其**自身模式**续扫，断点按模式解码：`FULL`/`PATH_TRIGGER` 为 `bfs::Checkpoint`（后者额外携带 `target` 与 `locating` 标记，旧检查点解码为 `None`/`false`），`INCREMENTAL` 为 `OffsetCheckpoint { next_offset }`；`PATH_TRIGGER` 检查点丢失 `target` 视为不可续，运行直接 `ABORTED_ERROR`。驱动不具备平铺列举 / 祖先链能力（`DriverCapabilities`）时在打开任何运行行之前返回 `Unsupported`。所有驱动调用（目录页、平铺页、祖先链）统一经 `RunCtx::call_driver` 走同一套"配额槽 → 页超时 → 单次刷新重放 → `ReauthRequired` 标记 → 有界退避"状态机；祖先链查询失败按失败页处理（运行 `ABORTED_ERROR`，水印不推进），429 则暂停。`stats` 新增 `degraded_to_full`、`unknown_parent_skipped`、`cross_root_skipped`、`backfilled_dirs`、`truncated_dirs`。
 
 ---
 

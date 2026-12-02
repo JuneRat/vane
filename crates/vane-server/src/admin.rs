@@ -29,7 +29,7 @@ use vane_core::{
         BudgetThresholds, DeleteBudget, MediaServer, MediaServerParams, PathPrefixMapping,
         QuotaParams, RateLimits, SyncTask, SyncTaskParams, UpstreamUrl,
     },
-    enums::{AccountStatus, DriverKind, IpScope, ServerKind},
+    enums::{AccountStatus, DriverKind, IpScope, ServerKind, SyncRunMode},
     ids::{AccountId, FileId, MediaServerId, TaskId},
     path::LocalRoot,
     secret::SecretString,
@@ -1352,6 +1352,7 @@ async fn task_run(
                 RunOptions {
                     force,
                     nowait: true,
+                    mode: SyncRunMode::Full,
                 },
             )
             .await

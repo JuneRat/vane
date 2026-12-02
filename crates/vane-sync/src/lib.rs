@@ -17,9 +17,11 @@ pub mod bfs;
 pub mod deletes;
 pub mod error;
 pub mod fsops;
+pub mod incremental;
 pub mod materialize;
 pub mod names;
 pub mod notify;
+pub mod path_trigger;
 pub mod pipeline;
 pub mod quota;
 
@@ -72,6 +74,13 @@ pub struct SyncConfig {
     pub download_timeout: Duration,
     /// Delay before media servers are asked to refresh their libraries.
     pub notify_delay: Duration,
+    /// How far below the incremental watermark an `INCREMENTAL` run keeps
+    /// listing (architecture.md §6.1): absorbs late-indexed uploads and clock
+    /// skew between Vane and the netdisk (`1 s..=1 h`).
+    pub incremental_safety_margin: Duration,
+    /// Upper bound on directories a `PATH_TRIGGER` run lists (`1..=10 000`);
+    /// beyond it the subtree is truncated and the rest left to the next scan.
+    pub path_trigger_max_dirs: u32,
 }
 
 impl Default for SyncConfig {
@@ -93,6 +102,8 @@ impl Default for SyncConfig {
             download_user_agent: "vane-sync/0.1 (+https://github.com/vane)".to_owned(),
             download_timeout: Duration::from_secs(60),
             notify_delay: Duration::from_secs(45),
+            incremental_safety_margin: Duration::from_secs(10 * 60),
+            path_trigger_max_dirs: 256,
         }
     }
 }
@@ -111,6 +122,10 @@ impl SyncConfig {
             max_concurrent_dir_fetches: self.max_concurrent_dir_fetches.clamp(1, 2),
             page_size: self.page_size.clamp(1, 1000),
             retry_attempts: self.retry_attempts.min(10),
+            incremental_safety_margin: self
+                .incremental_safety_margin
+                .clamp(Duration::from_secs(1), Duration::from_secs(60 * 60)),
+            path_trigger_max_dirs: self.path_trigger_max_dirs.clamp(1, 10_000),
             ..self
         }
     }

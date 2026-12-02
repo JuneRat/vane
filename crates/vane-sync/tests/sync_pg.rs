@@ -1299,6 +1299,7 @@ async fn disabled_tasks_refuse_to_run_unless_forced() {
             RunOptions {
                 force: true,
                 nowait: false,
+                mode: vane_core::enums::SyncRunMode::Full,
             },
         )
         .await

@@ -95,7 +95,7 @@
 | `fsync_files` | `BOOLEAN` | `NOT NULL DEFAULT FALSE`，是否对落盘文件逐个 `sync_all()` |
 | `cron_expr` | `VARCHAR(64)` | 可空；`cron` crate 6/7 段表达式（首位为秒），Admin API 对标准 5 段自动前补 `0 ` 后存储，非法值拒绝写入 |
 | `incremental_cron_expr` | `VARCHAR(64)` | `[0002 迁移新增]` 可空；增量同步（P2-1.3）的调度表达式，与 `cron_expr` **同一入口归一化与校验**（5 段前补秒位、6/7 段原样、非法 `400`；`PATCH` 省略保持、`null` 清空），经 `SyncTaskParams` 同一长度规则（≤ 64）入库 |
-| `incremental_watermark` | `TIMESTAMPTZ` | `[0002 迁移新增]` 可空；已完成的增量运行见过的最新 `user_utime` 游标，首跑前为 `NULL`。**只经 `sync_tasks::update_incremental_watermark` 单调推进**（`WHERE incremental_watermark IS NULL OR incremental_watermark < $2`），相等或更旧的候选不写（返回 `false`，非错误），网盘时钟只会前进、陈旧游标绝不倒退；它和 `last_run_seq` 一样是引擎运行计数器，不进 `SyncTask` 实体、`insert`/`update`/`update_all` 绝不触碰 |
+| `incremental_watermark` | `TIMESTAMPTZ` | `[0002 迁移新增]` 可空；增量运行（P2-1.3）早停所依据的 `user_utime` 游标，首跑前为 `NULL`。**只经 `sync_tasks::update_incremental_watermark` 单调推进**（`WHERE incremental_watermark IS NULL OR incremental_watermark < $2`），相等或更旧的候选不写（返回 `false`，非错误），网盘时钟只会前进、陈旧游标绝不倒退。写入方（architecture.md §6.1）：零报错的 `FULL` 运行结束时写入其**开始时刻**（首轮即播种，并覆盖扫描期间已列目录之后才上传的文件）；零报错的 `INCREMENTAL` 运行结束时写入本轮暂存的最大 `remote_mtime`；`PATH_TRIGGER` 运行与任何暂停/中止/有失败页的运行都不写。`NULL` 时的 `INCREMENTAL` 请求退化为 `FULL`。它和 `last_run_seq` 一样是引擎运行计数器，不进 `SyncTask` 实体、`insert`/`update`/`update_all` 绝不触碰 |
 | `enabled` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` |
 
 - **约束与不可变性**：
@@ -125,6 +125,7 @@
 | `last_seen_run_seq` | `BIGINT` | `NOT NULL DEFAULT 0` |
 
 - 唯一约束：`UNIQUE (task_id, dir_id)`。
+- 读取方：`by_rel_path`（审批复核按父目录回退列举、`PATH_TRIGGER` 定位目标）与 `by_dir_id`（`INCREMENTAL` 把平铺结果里的 `pid` 反查为 `remote_rel_path`）。增量运行对快照未知的 `pid` 经一次 `path[]` 祖先链查询校验链中含任务根后，把"任务根 → 该目录"的整段以 `upsert_many` 回填（`last_seen_run_seq` 记为本轮 `run_seq`，`remote_mtime` 为 `NULL`；下一次 `FULL` 的 `prune_before` 照常淘汰不再存在的目录）；链不含任务根的目录**绝不**写入。只有 `FULL` 运行会 `prune_before`，部分视图运行不清理快照。
 
 ### 2.7 `media_files`（受管文件主表）
 
@@ -166,12 +167,12 @@
 | --- | --- | --- |
 | `task_id` | `UUID` | `NOT NULL REFERENCES sync_tasks(id) ON DELETE CASCADE` |
 | `run_seq` | `BIGINT` | `NOT NULL`，由 `sync_tasks.last_run_seq` 原子递增分配，`UNIQUE (task_id, run_seq)` |
-| `mode` | `VARCHAR(32)` | `NOT NULL`，Phase 1 为 `FULL`；Phase 2 起枚举 `SyncRunMode` 已含 `INCREMENTAL`（平铺倒序增量，P2-1.3）与 `PATH_TRIGGER`（Webhook 定点入库），字面量受 `tests/literals.rs` 与 `vane-core` 枚举一致性校验 |
+| `mode` | `VARCHAR(32)` | `NOT NULL`，`FULL`（有界 BFS 全量，Phase 1）/ `INCREMENTAL`（平铺倒序增量，P2-1.3）/ `PATH_TRIGGER`（Webhook 定点入库，P2-1.3），字面量受 `tests/literals.rs` 与 `vane-core` 枚举一致性校验。`INCREMENTAL` 请求在水印为 `NULL` 时记为 `FULL`（退化，`stats.degraded_to_full = 1`）；只有 `FULL` 进入步骤 6–7（推进 `missing_scans` / 删除） |
 | `status` | `VARCHAR(32)` | `NOT NULL`，`RUNNING` / `PAUSED_COOLDOWN` / `COMPLETED` / `ABORTED_ERROR` / `DELETE_FROZEN`（服务启动时对无活跃锁的残留 `RUNNING` 自动对账：有 `bfs_checkpoint` 转 `PAUSED_COOLDOWN`，否则转 `ABORTED_ERROR` 并清理暂存表） |
 | `failed_dirs` | `INTEGER` | `NOT NULL DEFAULT 0` |
 | `baseline_video_count` | `INTEGER` | `NOT NULL DEFAULT 0`，扫描开始时活跃视频基数 `N_video` |
 | `baseline_meta_count` | `INTEGER` | `NOT NULL DEFAULT 0`，扫描开始时活跃元数据基数 `N_meta` |
-| `bfs_checkpoint` | `JSONB` | 可空，有界 BFS 剩余队列与分页游标断点（与 `sync_run_items` 同短事务提交，完成时清空） |
+| `bfs_checkpoint` | `JSONB` | 可空，断点游标（与 `sync_run_items` 同短事务提交，终态时清空），形状随 `mode`：`FULL` 为 `{queue, cursors}`；`PATH_TRIGGER` 同形并携带 `target`（调用方请求的远端相对路径）与 `locating`（仍在逐级定位时为 `true`，此时 `queue` 为最后一个已解析目录）；`INCREMENTAL` 为 `{"next_offset": N}`（平铺列表页偏移）。续扫沿用原 `sync_run_id`/`run_seq` 并按行内 `mode` 解码，`PATH_TRIGGER` 检查点缺 `target` 视为不可续（`ABORTED_ERROR`） |
 | `stats` | `JSONB` | `NOT NULL DEFAULT '{}'::jsonb`，新增/移动/冲突/删除明细 |
 | `error_summary` | `TEXT` | 可空 |
 | `started_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` |
@@ -210,7 +211,7 @@
 | `remote_mtime` | `TIMESTAMPTZ` | 可空 |
 
 - 联合主键：`PRIMARY KEY (sync_run_id, file_id)`。
-- **单任务单可续扫运行**：运行进入前与启动对账时执行 `sync_runs::supersede_extra_paused`——同一任务除最新一条外的 `PAUSED_COOLDOWN` 运行置 `ABORTED_ERROR`（`error_summary = superseded…`）并删除其暂存行；`purge_orphan_staging` 在启动时删除所有终态运行残留的暂存行。
+- **单任务单可续扫运行**：运行进入前与启动对账时执行 `sync_runs::supersede_extra_paused`——同一任务除最新一条外的 `PAUSED_COOLDOWN` 运行置 `ABORTED_ERROR`（`error_summary = superseded…`）并删除其暂存行；`purge_orphan_staging` 在启动时删除所有终态运行残留的暂存行。三种模式的运行共用这张表：`INCREMENTAL` 每页、`PATH_TRIGGER` 定位的每一步与 BFS 的每页都以 `commit_page` 原子提交暂存行 + 断点；`max_staged_mtime(run_id)` 供增量运行在清空暂存前读取水印候选。
 - **页级原子契约**：BFS 每拉取完一页目录结果，**必须在同一短事务内** `UNNEST` 批量 `INSERT ... ON CONFLICT (sync_run_id, file_id) DO UPDATE` 写入本表并更新 `sync_runs.bfs_checkpoint`；运行进入终态（`COMPLETED` / `ABORTED_ERROR` / `DELETE_FROZEN`）后立即删除该 `sync_run_id` 对应暂存行。
 
 ---

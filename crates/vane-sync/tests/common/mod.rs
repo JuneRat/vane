@@ -197,6 +197,58 @@ pub enum Search {
     RateLimited,
 }
 
+/// One row of the flat reverse-chronological listing (files only).
+#[derive(Debug, Clone)]
+pub struct FlatEntry {
+    pub id: &'static str,
+    /// Parent directory id (the only path information the wire gives).
+    pub pid: &'static str,
+    pub name: String,
+    pub size: u64,
+    pub pc: Option<&'static str>,
+    pub sha1: Option<String>,
+    /// `user_utime`, unix seconds (the listing's sort key).
+    pub upt: Option<i64>,
+}
+
+impl FlatEntry {
+    pub fn video(
+        id: &'static str,
+        pid: &'static str,
+        name: &str,
+        size: u64,
+        pc: &'static str,
+        upt: i64,
+    ) -> Self {
+        Self {
+            id,
+            pid,
+            name: name.to_owned(),
+            size,
+            pc: Some(pc),
+            sha1: None,
+            upt: Some(upt),
+        }
+    }
+}
+
+/// Scripted flat listing.
+#[derive(Debug, Clone, Default)]
+pub struct FlatSpec {
+    /// Rows in wire order (newest first, as the netdisk sorts them).
+    pub entries: Vec<FlatEntry>,
+    /// Items per page (default 1000).
+    pub page_size: u64,
+    pub behavior: Behavior,
+}
+
+/// Scripted `path[]` answers per queried directory: the chain from the
+/// account root down, as the wire reports it.
+#[derive(Debug, Clone, Default)]
+pub struct AncestorSpec {
+    pub chains: Vec<(&'static str, Vec<(&'static str, &'static str)>)>,
+}
+
 #[derive(Default)]
 pub struct MockDriver {
     pub dirs: Mutex<BTreeMap<&'static str, DirSpec>>,
@@ -204,11 +256,44 @@ pub struct MockDriver {
     pub calls: Mutex<Vec<(&'static str, u64)>>,
     pub search: Mutex<Search>,
     pub download_calls: Mutex<Vec<String>>,
+    /// Scripted flat listing (`None`: the driver reports no support).
+    pub flat: Mutex<Option<FlatSpec>>,
+    /// `(offset, limit)` of every `list_flat_recent` call.
+    pub flat_calls: Mutex<Vec<(u64, u64)>>,
+    /// Scripted ancestor chains (`None`: the driver reports no support).
+    pub ancestors: Mutex<Option<AncestorSpec>>,
+    /// Queried directory ids, in order.
+    pub ancestor_calls: Mutex<Vec<String>>,
+    /// Whether the mock advertises the Phase 2 capabilities (on by default;
+    /// `set_flat` / `set_ancestors` script the answers themselves).
+    pub phase2: std::sync::atomic::AtomicBool,
+}
+
+impl FlatEntry {
+    fn to_entry(&self, parent: &str) -> FileEntry {
+        FileEntry {
+            file_id: FileId::new(self.id).unwrap(),
+            parent_id: FileId::new(if self.pid == "0" { parent } else { self.pid }).unwrap(),
+            name: self.name.clone(),
+            is_dir: false,
+            size_bytes: self.size,
+            sha1: self.sha1.as_deref().map(Sha1Hex::new).transpose().unwrap(),
+            play_key: self.pc.map(PlayKey::new).transpose().unwrap(),
+            mtime: self
+                .upt
+                .and_then(|s| OffsetDateTime::from_unix_timestamp(s).ok()),
+            ext: vane_core::strm::ext_from_remote_name(&self.name),
+        }
+    }
 }
 
 impl MockDriver {
+    /// Mock that advertises the Phase 2 capabilities (flat listing and
+    /// ancestor chains); `supports_phase2(false)` turns them off.
     pub fn shared() -> Arc<Self> {
-        Arc::new(Self::default())
+        let d = Arc::new(Self::default());
+        d.phase2.store(true, std::sync::atomic::Ordering::SeqCst);
+        d
     }
     pub fn set(&self, dir_id: &'static str, spec: DirSpec) {
         self.dirs.lock().unwrap().insert(dir_id, spec);
@@ -230,6 +315,23 @@ impl MockDriver {
     pub fn clear_calls(&self) {
         self.calls.lock().unwrap().clear();
     }
+    /// Script the flat listing; a default page size of 1000 applies.
+    pub fn set_flat(&self, spec: FlatSpec) {
+        *self.flat.lock().unwrap() = Some(spec);
+    }
+    pub fn flat_calls(&self) -> Vec<(u64, u64)> {
+        self.flat_calls.lock().unwrap().clone()
+    }
+    /// Script the ancestor chains (`dir -> [(cid, name), …]`).
+    pub fn set_ancestors(&self, chains: Vec<(&'static str, Vec<(&'static str, &'static str)>)>) {
+        *self.ancestors.lock().unwrap() = Some(AncestorSpec { chains });
+    }
+    pub fn ancestor_calls(&self) -> Vec<String> {
+        self.ancestor_calls.lock().unwrap().clone()
+    }
+    pub fn supports_phase2(&self, yes: bool) {
+        self.phase2.store(yes, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 #[async_trait]
@@ -238,13 +340,99 @@ impl StorageDriver for MockDriver {
         DriverKind::Open115
     }
     fn capabilities(&self) -> vane_drivers::DriverCapabilities {
+        let yes = self.phase2.load(std::sync::atomic::Ordering::SeqCst);
         vane_drivers::DriverCapabilities {
             paginated_listing: true,
             download_url_ua_bound: true,
             search_by_sha1: true,
             pick_code_is_play_key: true,
-            flat_recent_listing: false,
-            ancestor_chain: false,
+            flat_recent_listing: yes,
+            ancestor_chain: yes,
+        }
+    }
+    async fn list_flat_recent(
+        &self,
+        _creds: &Credentials,
+        _dir_id: &FileId,
+        offset: u64,
+        limit: u64,
+    ) -> Result<ListPage, DriverError> {
+        let limit = limit.min(1150);
+        self.flat_calls.lock().unwrap().push((offset, limit));
+        let spec = self
+            .flat
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| DriverError::Protocol("flat listing not scripted".into()))?;
+        let page_size = spec.page_size.max(1);
+        let limit = limit.min(page_size);
+        match spec.behavior {
+            Behavior::RateLimited => {
+                return Err(DriverError::Upstream {
+                    code: 429,
+                    message: "too many requests".into(),
+                    kind: ErrorKind::RateLimited,
+                });
+            }
+            Behavior::RateLimitedFrom(o) if offset >= o => {
+                return Err(DriverError::Upstream {
+                    code: 429,
+                    message: "too many requests".into(),
+                    kind: ErrorKind::RateLimited,
+                });
+            }
+            Behavior::Reauth => {
+                return Err(DriverError::Upstream {
+                    code: 40140116,
+                    message: "refresh_token 无效".into(),
+                    kind: ErrorKind::ReauthRequired,
+                });
+            }
+            _ => {}
+        }
+        let total = spec.entries.len() as u64;
+        let start = usize::try_from(offset.min(total)).unwrap();
+        let end = (start + usize::try_from(limit).unwrap_or(0)).min(spec.entries.len());
+        let entries: Vec<FileEntry> = spec.entries[start..end]
+            .iter()
+            .map(|e| FlatEntry::to_entry(e, "0"))
+            .collect();
+        let next = (start + entries.len()) as u64;
+        Ok(ListPage {
+            entries,
+            next_offset: (next < total).then_some(next),
+            total_count: Some(total),
+        })
+    }
+    async fn dir_ancestors(
+        &self,
+        _creds: &Credentials,
+        dir_id: &FileId,
+    ) -> Result<Vec<vane_drivers::PathNode>, DriverError> {
+        self.ancestor_calls
+            .lock()
+            .unwrap()
+            .push(dir_id.as_str().to_owned());
+        let spec = self
+            .ancestors
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| DriverError::Protocol("ancestor chains not scripted".into()))?;
+        match spec.chains.iter().find(|(d, _)| *d == dir_id.as_str()) {
+            Some((_, chain)) => Ok(chain
+                .iter()
+                .map(|(cid, name)| vane_drivers::PathNode {
+                    cid: (*cid).to_owned(),
+                    name: (*name).to_owned(),
+                })
+                .collect()),
+            None => Err(DriverError::Upstream {
+                code: 990009,
+                message: "directory not found".into(),
+                kind: ErrorKind::Permanent,
+            }),
         }
     }
     async fn list_dir(

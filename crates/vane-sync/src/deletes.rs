@@ -10,10 +10,14 @@
 //! candidates. `CONFLICT_CREATE` rows never touched disk and simply expire.
 //! Gate 4 — dual budget: too many video *or* metadata deletions freeze the
 //! whole batch into `pending_deletes` (`DELETE_FROZEN`) for approval.
+//!
+//! Only a `FULL` run may enter this phase (architecture.md §6.1 red line):
+//! `INCREMENTAL` and `PATH_TRIGGER` runs never advance `missing_scans` and
+//! never delete, and the guard below refuses them even if a caller forgets.
 
 use vane_core::{
     entity::MediaFile,
-    enums::{FileCategory, FileStatus},
+    enums::{FileCategory, FileStatus, SyncRunMode},
 };
 use vane_db::repos::{media_files, pending_deletes, sync_runs};
 
@@ -23,6 +27,12 @@ use crate::{
 
 /// Returns `true` when the delete phase was frozen for approval.
 pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<bool> {
+    if ctx.mode != SyncRunMode::Full {
+        return Err(SyncError::Inconsistent(format!(
+            "the delete phase only follows a FULL scan; a {} run must never advance missing_scans or delete",
+            ctx.mode
+        )));
+    }
     let pool = ctx.db();
     let task = ctx.task.id();
     let run_seq = ctx.run_seq;

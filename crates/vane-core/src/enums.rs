@@ -163,6 +163,13 @@ str_enum! {
     }
 }
 
+impl Default for SyncRunMode {
+    /// A run without an explicit mode is a full scan.
+    fn default() -> Self {
+        Self::Full
+    }
+}
+
 str_enum! {
     /// Request class of the three-channel quota (architecture.md §5.3).
     /// `vane-proxy` picks the class for playback lookups and carries it as a
