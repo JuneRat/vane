@@ -40,6 +40,60 @@ pub const DEFAULT_PAGE_SIZE: u64 = 1000;
 /// value (P2-0.2 asked for 5000 and received 1150).
 pub const FLAT_LIST_MAX_LIMIT: u64 = 1150;
 
+async fn measured<T>(
+    op: &'static str,
+    call: impl Future<Output = Result<T, DriverError>>,
+) -> Result<T, DriverError> {
+    let start = std::time::Instant::now();
+    let result = call.await;
+    let outcome = match &result {
+        Ok(_) => "ok",
+        Err(e) => {
+            let kind = match e {
+                DriverError::Protocol(_) => "Protocol",
+                DriverError::Transport(_) => "Transport",
+                DriverError::Upstream { kind, .. } => match kind {
+                    crate::ErrorKind::AuthExpired => "AuthExpired",
+                    crate::ErrorKind::ReauthRequired => "ReauthRequired",
+                    crate::ErrorKind::RefreshThrottled => "RefreshThrottled",
+                    crate::ErrorKind::RefreshFailed => "RefreshFailed",
+                    crate::ErrorKind::AppMisconfigured => "AppMisconfigured",
+                    crate::ErrorKind::RateLimited => "RateLimited",
+                    crate::ErrorKind::Retryable => "Retryable",
+                    crate::ErrorKind::Permanent => "Permanent",
+                },
+            };
+            let code = match e {
+                DriverError::Upstream { code, .. } => match code {
+                    429 => "429",
+                    40110000 => "40110000",
+                    40140106 => "40140106",
+                    40140107 => "40140107",
+                    40140108 => "40140108",
+                    40140109 => "40140109",
+                    40140110 => "40140110",
+                    40140116 => "40140116",
+                    40140117 => "40140117",
+                    40140118 => "40140118",
+                    40140119 => "40140119",
+                    40140120 => "40140120",
+                    40140121 => "40140121",
+                    40140122 => "40140122",
+                    40140125 => "40140125",
+                    40140126 => "40140126",
+                    40140137 => "40140137",
+                    _ => "other",
+                },
+                _ => "none",
+            };
+            vane_core::metrics::driver_error("115", op, kind, code);
+            kind
+        }
+    };
+    vane_core::metrics::driver_duration(start.elapsed().as_secs_f64(), "115", op, outcome);
+    result
+}
+
 /// The 115 Open Platform driver.
 pub struct Open115Driver {
     http: http::HttpClient,
@@ -87,13 +141,17 @@ impl Open115Driver {
     /// PKCE pair (keep for step 3) and the device code whose `qrcode` field is
     /// QR *content* the caller must render itself.
     pub async fn start_device_auth(&self, app_id: u64) -> Result<(Pkce, DeviceCode), DriverError> {
-        auth::start_device_auth(&self.http, app_id).await
+        measured(
+            "start_device_auth",
+            auth::start_device_auth(&self.http, app_id),
+        )
+        .await
     }
 
     /// Step 2: one long-poll of the QR status. Vane runs this from a background
     /// task and exposes its own session state to clients.
     pub async fn poll_device(&self, code: &DeviceCode) -> Result<PollStatus, DriverError> {
-        auth::poll(&self.http, code).await
+        measured("poll", auth::poll(&self.http, code)).await
     }
 
     /// Step 3: exchange a confirmed device code for tokens. The refresh token
@@ -103,7 +161,7 @@ impl Open115Driver {
         code: &DeviceCode,
         pkce: &Pkce,
     ) -> Result<TokenSet, DriverError> {
-        auth::exchange(&self.http, code, pkce).await
+        measured("exchange", auth::exchange(&self.http, code, pkce)).await
     }
 }
 
@@ -132,7 +190,11 @@ impl StorageDriver for Open115Driver {
         limit: u64,
     ) -> Result<ListPage, DriverError> {
         let limit = limit.clamp(1, self.page_size);
-        api::list_dir(&self.http, creds, dir_id, offset, limit).await
+        measured(
+            "list_dir",
+            api::list_dir(&self.http, creds, dir_id, offset, limit),
+        )
+        .await
     }
 
     async fn list_flat_recent(
@@ -143,7 +205,11 @@ impl StorageDriver for Open115Driver {
         limit: u64,
     ) -> Result<ListPage, DriverError> {
         let limit = limit.clamp(1, FLAT_LIST_MAX_LIMIT);
-        api::list_flat_recent(&self.http, creds, dir_id, offset, limit).await
+        measured(
+            "list_flat_recent",
+            api::list_flat_recent(&self.http, creds, dir_id, offset, limit),
+        )
+        .await
     }
 
     async fn dir_ancestors(
@@ -151,7 +217,11 @@ impl StorageDriver for Open115Driver {
         creds: &Credentials,
         dir_id: &FileId,
     ) -> Result<Vec<PathNode>, DriverError> {
-        api::dir_ancestors(&self.http, creds, dir_id).await
+        measured(
+            "dir_ancestors",
+            api::dir_ancestors(&self.http, creds, dir_id),
+        )
+        .await
     }
 
     async fn download_url(
@@ -160,7 +230,11 @@ impl StorageDriver for Open115Driver {
         play_key: &PlayKey,
         user_agent: &str,
     ) -> Result<DownloadLink, DriverError> {
-        api::download_url(&self.http, creds, play_key, user_agent).await
+        measured(
+            "download_url",
+            api::download_url(&self.http, creds, play_key, user_agent),
+        )
+        .await
     }
 
     async fn search_by_sha1(
@@ -170,14 +244,18 @@ impl StorageDriver for Open115Driver {
         root: &FileId,
         limit: u64,
     ) -> Result<Vec<FileEntry>, DriverError> {
-        api::search_by_sha1(&self.http, creds, sha1, root, limit.clamp(1, 1000)).await
+        measured(
+            "search_by_sha1",
+            api::search_by_sha1(&self.http, creds, sha1, root, limit.clamp(1, 1000)),
+        )
+        .await
     }
 
     async fn refresh(&self, refresh_token: &SecretString) -> Result<RefreshedTokens, DriverError> {
-        auth::refresh(&self.http, refresh_token).await
+        measured("refresh", auth::refresh(&self.http, refresh_token)).await
     }
 
     async fn probe(&self, creds: &Credentials) -> Result<UserInfo, DriverError> {
-        api::probe(&self.http, creds).await
+        measured("probe", api::probe(&self.http, creds)).await
     }
 }

@@ -352,6 +352,10 @@ Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane a
 
 ---
 
+### 7.4 Phase 2 运维指标
+
+控制面 `GET /metrics` 提供 Prometheus 0.0.4 文本。默认使用实时 Admin Bearer，`metrics_unauthenticated` 仅影响该路径。驱动调用以固定操作、错误类别和已知错误码统计；配额区分 P0/P1/P2，代理分别记录内部和客户端入口。计数器在进程重启后重置。账号运行态使用配置的账号 UUID，标签禁止路径、播放键、文件 ID、客户端 IP 和凭据。
+
 ## 8. 演进里程碑与 Phase 1 验收清单
 
 ### 8.1 Phase 1 最小实现 vs Phase 2 增强实现边界

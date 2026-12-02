@@ -191,6 +191,24 @@ impl ProxyState {
     }
 }
 
+async fn record_response(
+    axum::extract::State(listener): axum::extract::State<&'static str>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let res = next.run(req).await;
+    let status = match res.status().as_u16() {
+        302 => "302",
+        401 => "401",
+        403 => "403",
+        404 => "404",
+        503 => "503",
+        _ => "other",
+    };
+    vane_core::metrics::proxy(listener, status);
+    res
+}
+
 /// Convenience alias.
 pub type SharedState = Arc<ProxyState>;
 

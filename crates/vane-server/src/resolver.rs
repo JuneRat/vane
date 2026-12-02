@@ -427,6 +427,7 @@ impl LinkResolver for DirectLinkResolver {
         let hit = match fail_closed_select(hits) {
             vane_db::rows::ResolveOutcome::NotFound => return Err(ResolveError::NotFound),
             vane_db::rows::ResolveOutcome::Ambiguous { accounts } => {
+                vane_core::metrics::resolver("ambiguous");
                 // Never guess by ordering: two accounts claim the same play key.
                 tracing::error!(play_key = %req.play_key, ?accounts, "cross-account play_key collision: refusing to resolve");
                 return Err(ResolveError::Ambiguous { accounts });
@@ -445,8 +446,10 @@ impl LinkResolver for DirectLinkResolver {
         }
         let key = CacheKey::new(&info, req.play_key, req.user_agent, req.client_ip);
         if let Some(c) = self.deps.cache.get(&key).await {
+            vane_core::metrics::cache("hit");
             return Ok(c.link);
         }
+        vane_core::metrics::cache("miss");
         #[cfg(feature = "test-hooks")]
         {
             let hook = self
@@ -472,6 +475,7 @@ impl LinkResolver for DirectLinkResolver {
                 .get(&key)
                 .cloned();
             if let Some(existing) = existing {
+                vane_core::metrics::resolver("coalesced");
                 (existing, false)
             } else {
                 if let Some(c) = self.deps.cache.get(&key).await {

@@ -13,6 +13,7 @@ pub mod entity;
 pub mod enums;
 pub mod error;
 pub mod ids;
+pub mod metrics;
 pub mod path;
 pub mod secret;
 pub mod strm;

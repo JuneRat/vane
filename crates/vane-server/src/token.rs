@@ -172,6 +172,10 @@ impl TokenOrchestrator {
     /// under (the CAS token the state machine reasons about). A pair buffered
     /// from a failed persist is served from memory with the version it was
     /// produced from — no store round-trip that a still-broken DB would fail.
+    pub(crate) fn pending_count(&self) -> usize {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
     async fn load_stored(&self, account_id: AccountId) -> OrchestratorResult<(Credentials, u64)> {
         self.ensure_usable(account_id).await?;
         if let Some(buffered) = self.try_persist_pending(account_id).await? {
@@ -464,6 +468,7 @@ impl TokenOrchestrator {
         let now = OffsetDateTime::now_utc();
         // The refresh token's absolute expiry is fixed at first authorization
         // and never extended (Wave 0).
+        vane_core::metrics::token("refreshed");
         let fresh = Credentials::new(
             refreshed.access_token.clone(),
             refreshed.refresh_token.clone(),
@@ -500,6 +505,7 @@ impl TokenOrchestrator {
             {
                 Ok(()) => return Ok((fresh, expected_version + 1)),
                 Err(CredentialStoreError::VersionConflict { .. }) => {
+                    vane_core::metrics::token("cas_conflict");
                     // Another writer won the race; its tokens are at least as
                     // new and are what everyone will refresh from.
                     let winner = self.store.load(account_id).await?;
@@ -522,6 +528,7 @@ impl TokenOrchestrator {
                                     credentials: fresh.clone(),
                                 },
                             );
+                        vane_core::metrics::token("buffered");
                         tracing::error!(account = %account_id, "fresh tokens buffered in memory; persistence retried on next load");
                         return Ok((fresh, expected_version));
                     }
@@ -564,6 +571,7 @@ impl TokenOrchestrator {
                 Ok(Some((p.credentials, p.expected_version + 1)))
             }
             Err(CredentialStoreError::VersionConflict { .. }) => {
+                vane_core::metrics::token("cas_conflict");
                 self.pending
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())

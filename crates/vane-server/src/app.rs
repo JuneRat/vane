@@ -141,6 +141,7 @@ pub struct App {
     /// straight in; snapshots flush to `account_quota_states` every few
     /// seconds and on state changes.
     pub governor: Arc<QuotaGovernor>,
+    pub(crate) tokens: Arc<TokenOrchestrator>,
     /// Stop signal + handle of the snapshot flush loop.
     quota_flush: Mutex<
         Option<(
@@ -286,7 +287,7 @@ impl App {
         let resolver = Arc::new(DirectLinkResolver::new(
             Arc::new(PgManagedLookup::new(pool.clone())),
             Arc::new(PgAccountDirectory::new(pool.clone())),
-            orchestrator,
+            orchestrator.clone(),
             drivers.clone(),
             Arc::clone(&governor),
             ResolverConfig::default(),
@@ -305,6 +306,7 @@ impl App {
             open115,
             drivers,
             governor,
+            tokens: orchestrator,
             quota_flush: Mutex::new(None),
             engine,
             resolver,

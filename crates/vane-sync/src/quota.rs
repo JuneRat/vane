@@ -722,11 +722,13 @@ impl QuotaGovernor {
             if let Some(t) = a.last_p0
                 && now.saturating_sub(t) < self.cfg.p0_active_window
             {
+                vane_core::metrics::quota(class.as_str(), "yield_to_playback");
                 record_wait(self.cfg.p0_active_window - (now - t));
             }
             let qph = effective(a.limits.qph(), factor);
             let p2_cap = ((qph as f32) * a.limits.p2_max_hour_utilization()).floor() as u32;
             if let Some(oldest) = a.hour.full(p2_cap) {
+                vane_core::metrics::quota(class.as_str(), "hour_utilization_limit");
                 record_wait(oldest + HOUR - now);
             }
         }
@@ -747,6 +749,7 @@ impl QuotaGovernor {
             a.last_p0 = Some(now);
         }
         a.dirty = true;
+        vane_core::metrics::quota(class.as_str(), "allowed");
         Ok(())
     }
 
@@ -768,14 +771,17 @@ impl QuotaGovernor {
                     domain,
                     retry_after,
                 }) => {
+                    vane_core::metrics::quota(class.as_str(), "circuit_open");
                     return Err(AcquireError::CircuitOpen {
                         domain,
                         retry_after,
                     });
                 }
                 Err(Refusal::RetryAt(d)) => {
+                    vane_core::metrics::quota(class.as_str(), "waiting");
                     let now = self.clock.now();
                     if deadline.is_some_and(|dl| now + d > dl) {
+                        vane_core::metrics::quota(class.as_str(), "timeout");
                         return Err(AcquireError::RateLimited);
                     }
                     self.clock.sleep_until(now + d).await;
@@ -942,7 +948,7 @@ fn snapshot_json(a: &Acct, now: Duration) -> Value {
     json!({
         "version": 1,
         "limits": QuotaConfigJson::from_limits(a.limits).to_value(),
-        "windows": {"minute": a.minute.stamps.len(), "hour": a.hour.stamps.len()},
+        "windows": {"minute": a.minute.stamps.iter().rev().take_while(|t| now.saturating_sub(**t) < MINUTE).count(), "hour": a.hour.stamps.iter().rev().take_while(|t| now.saturating_sub(**t) < HOUR).count()},
         "last_p0_at_secs": a.last_p0.map(|t| t.as_secs_f64()),
         "breakers": {
             "sync": a.sync.json(now),

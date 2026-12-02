@@ -159,6 +159,14 @@ impl RefreshNotifier for HttpLibraryNotifier {
                 .header("X-Emby-Token", server.api_key().expose())
                 .send()
                 .await;
+            vane_core::metrics::refresh(
+                server.server_kind().as_str(),
+                if res.as_ref().is_ok_and(|r| r.status().is_success()) {
+                    "ok"
+                } else {
+                    "error"
+                },
+            );
             match res {
                 Ok(r) if r.status().is_success() => {
                     tracing::info!(server = %id, url = %url, "library refresh requested");

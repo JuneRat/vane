@@ -180,6 +180,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
     });
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/metrics", get(metrics))
         .route("/api/v1/sync/trigger-path", post(trigger_path))
         .route("/api/v1/accounts", get(accounts_list).post(accounts_create))
         .route("/api/v1/accounts/115/device-code", post(device_code))
@@ -246,7 +247,9 @@ async fn require_bearer(
     req: Request,
     next: Next,
 ) -> Response {
-    if req.uri().path() == "/healthz" {
+    if req.uri().path() == "/healthz"
+        || (req.uri().path() == "/metrics" && state.app.cfg().metrics_unauthenticated)
+    {
         return next.run(req).await;
     }
     if req.uri().path() == "/api/v1/sync/trigger-path" {
@@ -269,6 +272,23 @@ async fn require_bearer(
 }
 
 // ---------------------------------------------------------------- healthz
+
+async fn metrics(State(state): State<Arc<AdminState>>) -> ApiResult<Response> {
+    let text = crate::metrics::scrape(&state.app)
+        .await
+        .map_err(|_| ApiError::internal("metrics collection failed"))?;
+    Ok((
+        [
+            (
+                header::CONTENT_TYPE,
+                "text/plain; version=0.0.4; charset=utf-8",
+            ),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        text,
+    )
+        .into_response())
+}
 
 async fn healthz(State(state): State<Arc<AdminState>>) -> Response {
     let db = sqlx::query("SELECT 1").execute(&state.app.pool).await;
@@ -1490,6 +1510,7 @@ async fn trigger_path(
     // Entry limit first: a flooded endpoint must not even reach the secret
     // comparison, let alone spawn runs. `429` carries the wait.
     if let Err(wait) = state.webhook_limiter.admit() {
+        vane_core::metrics::webhook("rate_limited");
         return Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
             "rate_limited",
@@ -1499,7 +1520,11 @@ async fn trigger_path(
             ),
         ));
     }
-    require_webhook_secret(&state, &headers)?;
+    require_webhook_secret(&state, &headers).inspect_err(|err| {
+        if err.status == StatusCode::UNAUTHORIZED {
+            vane_core::metrics::webhook("unauthorized");
+        }
+    })?;
     let Json(body) =
         body.ok_or_else(|| ApiError::bad_request("a JSON body with `path` is required"))?;
     let task = match body.task_id {

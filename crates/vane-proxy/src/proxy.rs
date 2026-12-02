@@ -50,6 +50,10 @@ pub fn router(state: SharedState, listen_port: u16) -> Router {
             state.clone(),
             crate::attach_connection_info,
         ))
+        .layer(axum::middleware::from_fn_with_state(
+            "client",
+            crate::record_response,
+        ))
         .with_state(state)
 }
 
@@ -64,6 +68,7 @@ pub fn redirect_response(location: &str) -> Response {
         );
     };
     let mut res = Response::new(Body::empty());
+    vane_core::metrics::route("direct_redirect");
     *res.status_mut() = StatusCode::FOUND;
     res.headers_mut().insert(header::LOCATION, location);
     res.headers_mut().insert(
@@ -297,6 +302,7 @@ async fn passthrough(
     parts: Parts,
     body: Body,
 ) -> Response {
+    vane_core::metrics::route("passthrough");
     let mut headers = hop_headers_strip(&parts.headers);
     let upstream = state.upstream();
     let cfg = state.cfg();

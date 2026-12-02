@@ -1023,6 +1023,41 @@ async fn sighup_reload_swaps_proxy_policy_engine_policy_and_admin_token() {
     assert_eq!(app.proxy.cfg().internal_bases.len(), 1);
     assert_eq!(app.engine.policy().internal_base_aliases.len(), 0);
 
+    assert_eq!(
+        admin_call(app.clone(), "GET", "/metrics", None, None)
+            .await
+            .0,
+        401
+    );
+    assert_eq!(
+        admin_call(app.clone(), "GET", "/metrics", Some(TOKEN), None)
+            .await
+            .0,
+        200
+    );
+    env.set("VANE_METRICS_UNAUTHENTICATED", "true");
+    app.reload_config().unwrap();
+    assert_eq!(
+        admin_call(app.clone(), "GET", "/metrics", None, None)
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        admin_call(app.clone(), "GET", "/api/v1/accounts", None, None)
+            .await
+            .0,
+        401
+    );
+    env.set("VANE_METRICS_UNAUTHENTICATED", "false");
+    app.reload_config().unwrap();
+    assert_eq!(
+        admin_call(app.clone(), "GET", "/metrics", None, None)
+            .await
+            .0,
+        401
+    );
+
     env.set(
         "VANE_INTERNAL_BASE_ALIASES",
         "http://192.168.1.10:19798, http://old.lan:19798",

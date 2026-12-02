@@ -31,6 +31,10 @@ pub fn router(state: SharedState, scope: PRouteScope) -> Router {
             state.clone(),
             crate::attach_connection_info,
         ))
+        .layer(axum::middleware::from_fn_with_state(
+            "internal",
+            crate::record_response,
+        ))
         .with_state((state, scope))
 }
 
@@ -73,6 +77,9 @@ async fn handle_p(
     // a client is watching right now if the key was seen on :8097 within the
     // active-playback window; otherwise this is a background probe (P2).
     let class = if state.playback().is_active(&pref.play_key) {
+        if ua.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("Lavf/")) {
+            vane_core::metrics::route("lavf_promoted");
+        }
         QuotaClass::Playback
     } else {
         QuotaClass::Background

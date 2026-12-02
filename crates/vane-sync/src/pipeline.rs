@@ -1237,7 +1237,16 @@ impl SyncEngine {
             inc,
             path_target: if resumed { None } else { target },
         };
+        let started = std::time::Instant::now();
         let outcome = ctx.execute(resume).await;
+        let status = outcome
+            .as_ref()
+            .map_or("ERROR", |out| out.report().status.as_str());
+        vane_core::metrics::sync_duration(
+            started.elapsed().as_secs_f64(),
+            run_mode.as_str(),
+            status,
+        );
         if let Ok(outcome) = &outcome {
             let r = outcome.report();
             tracing::info!(task = %task_id, run = %run_id, seq = run_seq, mode = %run_mode, status = %r.status, "sync run finished");

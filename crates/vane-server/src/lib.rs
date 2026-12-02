@@ -12,6 +12,7 @@
 pub mod admin;
 pub mod app;
 pub mod auth_sessions;
+mod metrics;
 pub mod resolver;
 pub mod scheduler;
 pub mod token;
