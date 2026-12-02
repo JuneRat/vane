@@ -796,6 +796,36 @@ async fn scheduler_fires_the_incremental_cron_hot_reloads_it_and_prefers_paused_
     );
     assert_eq!(runs[0].id, run.id.as_uuid());
     assert_eq!(runs[0].status, "COMPLETED");
+
+    // Simultaneous deadlines coalesce into one FULL, even while the
+    // incremental schedule is due on every tick.
+    let (status, _) = admin_call(
+        Arc::clone(app),
+        "PATCH",
+        &format!("/api/v1/sync-tasks/{id}"),
+        Some(TOKEN),
+        Some(serde_json::json!({"cron_expr":"* * * * * *", "incremental_cron_expr":"* * * * * *"})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    scheduler.tick().await;
+    wait_idle(app).await;
+    let previous = terminal_runs(&pool, t).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    scheduler.tick().await;
+    wait_runs(&pool, t, previous + 1).await;
+    let runs = sync_runs::list_for_task(&pool, t, 50).await.unwrap();
+    assert_eq!(runs.len(), previous + 1);
+    assert_eq!(runs[0].mode, "FULL");
+    let (status, _) = admin_call(
+        Arc::clone(app),
+        "PATCH",
+        &format!("/api/v1/sync-tasks/{id}"),
+        Some(TOKEN),
+        Some(serde_json::json!({"cron_expr":null, "incremental_cron_expr":null})),
+    )
+    .await;
+    assert_eq!(status, 200);
 }
 
 /// A directory row for the root listing.

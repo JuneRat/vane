@@ -324,29 +324,27 @@ impl Scheduler {
                 );
                 continue;
             }
-            for slot in [Slot::Incremental, Slot::Full] {
-                let Some(expr) = match slot {
-                    Slot::Full => task.cron_expr(),
-                    Slot::Incremental => task.incremental_cron_expr(),
-                }
-                .map(str::to_owned) else {
-                    continue;
-                };
-                if self.cron_due(slot, task.id(), &expr) {
-                    self.spawn_run(
-                        task.id(),
-                        RunOptions {
-                            mode: slot.mode(),
-                            ..RunOptions::default()
-                        },
-                        match slot {
-                            Slot::Full => "cron due",
-                            Slot::Incremental => "incremental cron due",
-                        },
-                    );
-                    break;
-                }
-            }
+            let full_due = task
+                .cron_expr()
+                .is_some_and(|expr| self.cron_due(Slot::Full, task.id(), expr));
+            let incremental_due = task
+                .incremental_cron_expr()
+                .is_some_and(|expr| self.cron_due(Slot::Incremental, task.id(), expr));
+            let slot = if full_due {
+                Slot::Full
+            } else if incremental_due {
+                Slot::Incremental
+            } else {
+                continue;
+            };
+            self.spawn_run(
+                task.id(),
+                RunOptions {
+                    mode: slot.mode(),
+                    ..RunOptions::default()
+                },
+                slot.column(),
+            );
         }
         // A cleared expression (or a deleted task) drops its cached slot, so
         // a re-added expression never inherits a stale `next_due`.
