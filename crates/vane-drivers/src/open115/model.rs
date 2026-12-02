@@ -83,6 +83,18 @@ pub struct RawEntry {
     pub fta: Option<String>,
 }
 
+/// One node of a listing's `path[]` array: the ancestor chain of the listed
+/// `cid` (ids arrive as numbers or strings and are kept as exact strings).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct PathNode {
+    /// Directory id.
+    #[serde(deserialize_with = "lenient_string", default)]
+    pub cid: String,
+    /// Directory name (`""` for the account root).
+    #[serde(default)]
+    pub name: String,
+}
+
 /// `/open/ufile/files` envelope.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ListResponse {
@@ -92,6 +104,10 @@ pub struct ListResponse {
     /// Advisory total.
     #[serde(deserialize_with = "opt_u64", default)]
     pub count: Option<u64>,
+    /// Ancestor chain of the listed `cid` (P2-0.2: it describes `cid` itself,
+    /// never the rows' parents). Absent on error bodies and on old servers.
+    #[serde(default)]
+    pub path: Vec<PathNode>,
 }
 
 /// Acceptance filter for the `fc` / `file_category` discriminator: only the
@@ -323,5 +339,33 @@ mod tests {
         assert_eq!(e.parent_id.as_str(), "0");
         assert!(!e.is_dir && e.size_bytes == 5);
         assert_eq!(e.mtime.map(|t| t.unix_timestamp()), Some(1760160620));
+    }
+
+    #[test]
+    fn path_chain_keeps_numeric_cids_exact_and_tolerates_absence() {
+        // Wave 0 shape: the root lists itself as the single chain node, and
+        // deep chains carry the directory ids as bare numbers.
+        let resp: ListResponse = serde_json::from_str(
+            r#"{"state":true,"code":0,"count":"1150",
+                "path":[{"cid":0,"name":"根目录"},{"cid":278520080439585,"name":"媒体库"},{"cid":"3531545733687674737","name":"电影"}],
+                "data":[]}"#,
+        )
+        .unwrap();
+        let chain: Vec<(&str, &str)> = resp
+            .path
+            .iter()
+            .map(|n| (n.cid.as_str(), n.name.as_str()))
+            .collect();
+        assert_eq!(
+            chain,
+            [
+                ("0", "根目录"),
+                ("278520080439585", "媒体库"),
+                ("3531545733687674737", "电影")
+            ],
+            "numeric cids are read as their exact decimal"
+        );
+        let no_path: ListResponse = serde_json::from_str(r#"{"data":[],"count":0}"#).unwrap();
+        assert!(no_path.path.is_empty(), "path[] is optional");
     }
 }

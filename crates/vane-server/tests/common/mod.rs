@@ -326,6 +326,8 @@ impl StorageDriver for MockDriver {
             download_url_ua_bound: true,
             search_by_sha1: true,
             pick_code_is_play_key: true,
+            flat_recent_listing: false,
+            ancestor_chain: false,
         }
     }
     async fn list_dir(

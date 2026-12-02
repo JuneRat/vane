@@ -20,6 +20,7 @@ use vane_core::{
 pub mod open115;
 
 pub use open115::Open115Driver;
+pub use open115::model::PathNode;
 
 /// What a driver can do; the sync engine and proxy query this instead of
 /// downcasting.
@@ -33,6 +34,12 @@ pub struct DriverCapabilities {
     pub search_by_sha1: bool,
     /// The native `pick_code` doubles as the `.strm` play key.
     pub pick_code_is_play_key: bool,
+    /// Supports the flat reverse-chronological listing
+    /// ([`StorageDriver::list_flat_recent`], P2-1.3 incremental sync).
+    pub flat_recent_listing: bool,
+    /// Supports the single-directory ancestor-chain query
+    /// ([`StorageDriver::dir_ancestors`]).
+    pub ancestor_chain: bool,
 }
 
 /// One entry from a directory listing.
@@ -191,6 +198,39 @@ pub trait StorageDriver: Send + Sync {
     async fn refresh(&self, refresh_token: &SecretString) -> Result<RefreshedTokens, DriverError>;
     /// Identity probe.
     async fn probe(&self, creds: &Credentials) -> Result<UserInfo, DriverError>;
+
+    /// One page of the **flat reverse-chronological** listing under `dir_id`
+    /// (architecture.md §6.1, P2-0.2): every file of the whole subtree, newest
+    /// `user_utime` first, no directories, parents identified by `parent_id`
+    /// only. Supports the incremental sync; unsupported drivers answer
+    /// `Protocol` and report `flat_recent_listing: false`.
+    async fn list_flat_recent(
+        &self,
+        creds: &Credentials,
+        dir_id: &FileId,
+        offset: u64,
+        limit: u64,
+    ) -> Result<ListPage, DriverError> {
+        let _ = (creds, dir_id, offset, limit);
+        Err(DriverError::Protocol(
+            "flat reverse-chronological listing is not supported by this driver".into(),
+        ))
+    }
+
+    /// The ancestor chain of `dir_id` (root first), as the netdisk reports it
+    /// for a listing of that directory — one call, independent of depth
+    /// (O(1) parent lookup for the incremental sync). Unsupported drivers
+    /// answer `Protocol` and report `ancestor_chain: false`.
+    async fn dir_ancestors(
+        &self,
+        creds: &Credentials,
+        dir_id: &FileId,
+    ) -> Result<Vec<PathNode>, DriverError> {
+        let _ = (creds, dir_id);
+        Err(DriverError::Protocol(
+            "ancestor-chain queries are not supported by this driver".into(),
+        ))
+    }
 }
 
 /// Registry of drivers by [`DriverKind`].

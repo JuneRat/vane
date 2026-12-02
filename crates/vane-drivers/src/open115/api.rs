@@ -11,9 +11,36 @@ use vane_core::{
 use super::{
     error,
     http::HttpClient,
-    model::{DownUrlItem, ListResponse, SearchResponse, UserInfoData},
+    model::{DownUrlItem, ListResponse, PathNode, SearchResponse, UserInfoData},
 };
 use crate::{DownloadLink, DriverError, FileEntry, ListPage, UserInfo};
+
+/// Send a `/open/ufile/files` request and decode the envelope: the usable
+/// rows and the advisory total. `page_len` is the raw row count.
+async fn send_listing(
+    http: &HttpClient,
+    rb: reqwest::RequestBuilder,
+) -> Result<(Vec<FileEntry>, u64, Option<u64>), DriverError> {
+    let (status, _, body) = http.send(rb).await?;
+    error::check(status, &body)?;
+    let resp: ListResponse =
+        serde_json::from_slice(&body).map_err(|e| DriverError::Protocol(format!("files: {e}")))?;
+    let page_len = resp.data.len() as u64;
+    let entries: Vec<FileEntry> = resp
+        .data
+        .into_iter()
+        .filter_map(|r| r.into_entry())
+        .collect();
+    Ok((entries, page_len, resp.count))
+}
+
+/// The ordering every listing pins (architecture.md §5.1/§6.1): without an
+/// explicit `o`/`asc`/`custom_order` the netdisk applies a "remembered" sort
+/// and offset pagination silently skips or repeats rows. `custom_order=2` is
+/// what makes `o`/`asc` apply at all; `o=user_utime` is the `user_utime` key
+/// (the documented `user__utime` maps to `user_ptime` — never send it).
+const ORDER_USER_UTIME_DESC: [(&str, &str); 3] =
+    [("custom_order", "2"), ("o", "user_utime"), ("asc", "0")];
 
 /// List one page of `dir_id`. Ordering is pinned (`user_utime desc`, custom
 /// order, dirs first) so offset pagination is stable across checkpoints
@@ -39,23 +66,90 @@ pub async fn list_dir(
             ("record_open_time", "0".to_owned()),
         ])
         .header("User-Agent", "vane-open115");
-    let (status, _, body) = http.send(rb).await?;
-    error::check(status, &body)?;
-    let resp: ListResponse =
-        serde_json::from_slice(&body).map_err(|e| DriverError::Protocol(format!("files: {e}")))?;
-    let page_len = resp.data.len() as u64;
-    let entries: Vec<FileEntry> = resp
-        .data
-        .into_iter()
-        .filter_map(|r| r.into_entry())
-        .collect();
+    let (entries, page_len, count) = send_listing(http, rb).await?;
     // The listing is exhausted when the page is short; never trust `count`.
     let next_offset = (page_len >= limit).then_some(offset + page_len);
     Ok(ListPage {
         entries,
         next_offset,
-        total_count: resp.count,
+        total_count: count,
     })
+}
+
+/// One page of the **flat reverse-chronological** listing of the whole
+/// subtree under `dir_id` (P2-0.2 measurements, architecture.md §6.1):
+/// `show_dir=0&cur=0` recurses into every level and returns files only,
+/// newest `user_utime` first, each identified by `pid` alone. `limit` must be
+/// clamped by the caller to [`FLAT_LIST_MAX_LIMIT`](super::FLAT_LIST_MAX_LIMIT)
+/// (the server clamps silently anyway). `record_open_time=0` keeps the call
+/// free of side effects on the account's "recently opened" list.
+pub async fn list_flat_recent(
+    http: &HttpClient,
+    creds: &Credentials,
+    dir_id: &FileId,
+    offset: u64,
+    limit: u64,
+) -> Result<ListPage, DriverError> {
+    let rb = http
+        .api_get(creds.access_token(), "/open/ufile/files")
+        .query(&[
+            ("cid", dir_id.as_str()),
+            ("offset", &offset.to_string()),
+            ("limit", &limit.to_string()),
+            ("show_dir", "0"),
+            ("cur", "0"),
+            ("fc_mix", "0"),
+            ("record_open_time", "0"),
+            ORDER_USER_UTIME_DESC[0],
+            ORDER_USER_UTIME_DESC[1],
+            ORDER_USER_UTIME_DESC[2],
+        ])
+        .header("User-Agent", "vane-open115");
+    let (entries, page_len, count) = send_listing(http, rb).await?;
+    // Past the end the server answers an empty page with `state = true`; a
+    // short page ends the listing. `count` stays advisory.
+    let next_offset = (page_len >= limit).then_some(offset + page_len);
+    Ok(ListPage {
+        entries,
+        next_offset,
+        total_count: count,
+    })
+}
+
+/// The ancestor chain of `dir_id` as the netdisk reports it in `path[]` for a
+/// listing of that directory — one request with `limit=1`, whatever the
+/// depth (the O(1) parent lookup of the incremental sync). Wave 0 shape:
+/// the chain starts at the account root and ends with `dir_id` itself.
+pub async fn dir_ancestors(
+    http: &HttpClient,
+    creds: &Credentials,
+    dir_id: &FileId,
+) -> Result<Vec<PathNode>, DriverError> {
+    let rb = http
+        .api_get(creds.access_token(), "/open/ufile/files")
+        .query(&[
+            ("cid", dir_id.as_str()),
+            ("offset", "0"),
+            ("limit", "1"),
+            ("show_dir", "0"),
+            ("cur", "0"),
+            ("fc_mix", "0"),
+            ("record_open_time", "0"),
+            ORDER_USER_UTIME_DESC[0],
+            ORDER_USER_UTIME_DESC[1],
+            ORDER_USER_UTIME_DESC[2],
+        ])
+        .header("User-Agent", "vane-open115");
+    let (status, _, body) = http.send(rb).await?;
+    error::check(status, &body)?;
+    let resp: ListResponse =
+        serde_json::from_slice(&body).map_err(|e| DriverError::Protocol(format!("files: {e}")))?;
+    if resp.path.is_empty() {
+        return Err(DriverError::Protocol(
+            "files response carried no path[] for the queried directory".into(),
+        ));
+    }
+    Ok(resp.path)
 }
 
 /// Resolve a download link bound to `user_agent` (POST form `pick_code`).

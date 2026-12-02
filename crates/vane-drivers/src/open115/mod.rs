@@ -11,7 +11,7 @@ mod api;
 mod auth;
 pub mod error;
 mod http;
-mod model;
+pub mod model;
 
 use std::sync::Arc;
 
@@ -30,10 +30,15 @@ use crate::{
 
 pub use auth::{DeviceCode, Pkce, PollStatus, TokenSet};
 pub use http::Open115Bases;
+pub use model::PathNode;
 
 /// Default page size for directory listings (Wave 0: official default 32; ~7000 is
 /// the community-safe ceiling — 1000 keeps latency and payload modest).
 pub const DEFAULT_PAGE_SIZE: u64 = 1000;
+
+/// Largest page the flat listing honours: the server clamps `limit` to this
+/// value (P2-0.2 asked for 5000 and received 1150).
+pub const FLAT_LIST_MAX_LIMIT: u64 = 1150;
 
 /// The 115 Open Platform driver.
 pub struct Open115Driver {
@@ -114,6 +119,8 @@ impl StorageDriver for Open115Driver {
             download_url_ua_bound: true,
             search_by_sha1: true,
             pick_code_is_play_key: true,
+            flat_recent_listing: true,
+            ancestor_chain: true,
         }
     }
 
@@ -126,6 +133,25 @@ impl StorageDriver for Open115Driver {
     ) -> Result<ListPage, DriverError> {
         let limit = limit.clamp(1, self.page_size);
         api::list_dir(&self.http, creds, dir_id, offset, limit).await
+    }
+
+    async fn list_flat_recent(
+        &self,
+        creds: &Credentials,
+        dir_id: &FileId,
+        offset: u64,
+        limit: u64,
+    ) -> Result<ListPage, DriverError> {
+        let limit = limit.clamp(1, FLAT_LIST_MAX_LIMIT);
+        api::list_flat_recent(&self.http, creds, dir_id, offset, limit).await
+    }
+
+    async fn dir_ancestors(
+        &self,
+        creds: &Credentials,
+        dir_id: &FileId,
+    ) -> Result<Vec<PathNode>, DriverError> {
+        api::dir_ancestors(&self.http, creds, dir_id).await
     }
 
     async fn download_url(

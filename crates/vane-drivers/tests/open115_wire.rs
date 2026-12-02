@@ -7,7 +7,7 @@ use std::sync::Arc;
 use time::OffsetDateTime;
 use vane_core::{credentials::Credentials, enums::DriverKind, ids::FileId, secret::SecretString};
 use vane_drivers::{
-    DriverError, DriverRegistry, ErrorKind, Open115Driver, StorageDriver,
+    DriverError, DriverRegistry, ErrorKind, ListPage, Open115Driver, StorageDriver,
     open115::{Open115Bases, Pkce, PollStatus},
 };
 use wiremock::{
@@ -490,15 +490,186 @@ async fn search_retries_one_empty_body_and_fails_closed_on_the_second() {
     assert_eq!(server.received_requests().await.unwrap().len(), 4);
 }
 
+#[tokio::test]
+async fn flat_recent_listing_pins_the_measured_parameters_and_clamps_limit_to_1150() {
+    let server = MockServer::start().await;
+    let d = driver(&server.uri());
+    // P2-0.2: the exact parameter set that makes the listing flat and
+    // reverse-chronological. `custom_order=2` is the precondition for `o` /
+    // `asc`; `o` must be `user_utime` (never the documented `user__utime`,
+    // which the server maps onto `user_ptime`); `show_dir=0&cur=0` recurses
+    // the subtree and returns files only.
+    // A full 1150-row page: two usable rows and 1148 unfinished uploads.
+    let mut data = vec![
+        serde_json::json!({"fid": "2323423573680609857", "pid": "3531545733687674737", "fn": "Movie.mkv", "fc": "1", "fs": "34146283464",
+            "sha1": "2CBBC874F1DF3C4A96F630B312FA4C279E5A59D7", "pc": "dtctprlmfkl4exiok", "upt": "1767189969", "aid": "1", "fta": "1"}),
+        serde_json::json!({"fid": "3000000000000000001", "pid": "0", "fn": "partial.mkv", "fc": "1", "fs": 5, "aid": "1", "fta": "0"}),
+    ];
+    for i in 2..1150 {
+        data.push(serde_json::json!({"fid": format!("3000000000000000{i:04}"), "pid": "0", "fn": "x.mkv", "fc": "1", "fs": 5, "aid": "1", "fta": "0"}));
+    }
+    Mock::given(method("GET"))
+        .and(path("/open/ufile/files"))
+        .and(query_param("cid", "2930832186240190539"))
+        .and(query_param("offset", "1150"))
+        .and(query_param("limit", "1150"))
+        .and(query_param("show_dir", "0"))
+        .and(query_param("cur", "0"))
+        .and(query_param("custom_order", "2"))
+        .and(query_param("o", "user_utime"))
+        .and(query_param("asc", "0"))
+        .and(query_param("fc_mix", "0"))
+        .and(query_param("record_open_time", "0"))
+        .and(header("Authorization", "Bearer ACCESS-TOKEN"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "state": true, "code": 0, "message": "", "count": "1150", "offset": 1150, "limit": "1150",
+            "path": [{"cid": 0, "name": "根目录"}, {"cid": "2930832186240190539", "name": "媒体"}],
+            "data": data
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    // The caller asks for far more than the server honours: the request
+    // carries the clamped 1150, and a full page means "there may be more".
+    let page = d
+        .list_flat_recent(
+            &creds(),
+            &FileId::new("2930832186240190539").unwrap(),
+            1150,
+            5000,
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.next_offset, Some(2300), "a full page may have more");
+    assert_eq!(page.total_count, Some(1150));
+    assert_eq!(page.entries.len(), 1, "unfinished uploads are dropped");
+    let movie = &page.entries[0];
+    assert_eq!(movie.parent_id.as_str(), "3531545733687674737");
+    assert!(!movie.is_dir, "flat listing returns files only");
+    assert_eq!(movie.mtime.map(|t| t.unix_timestamp()), Some(1767189969));
+
+    // Past the end: an empty page with state=true ends the listing.
+    Mock::given(method("GET"))
+        .and(path("/open/ufile/files"))
+        .and(query_param("offset", "2300"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "state": true, "code": 0, "count": "1150", "path": [], "data": []
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let page = d
+        .list_flat_recent(
+            &creds(),
+            &FileId::new("2930832186240190539").unwrap(),
+            2300,
+            1150,
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.next_offset, None);
+    assert!(page.entries.is_empty());
+    // Never the `user__utime` spelling on any of the requests made.
+    for r in server.received_requests().await.unwrap() {
+        let o = r.url.query_pairs().find(|(k, _)| k == "o");
+        assert_eq!(
+            o.as_ref().map(|(_, v)| v.to_string()),
+            Some("user_utime".into())
+        );
+    }
+}
+
+#[tokio::test]
+async fn dir_ancestors_reads_the_path_chain_with_a_single_bounded_request() {
+    let server = MockServer::start().await;
+    let d = driver(&server.uri());
+    // One request, `limit=1`, pinned ordering; the chain comes from `path[]`
+    // and ends with the queried directory itself (Wave 0 shape).
+    let numeric_cid: u64 = 278520080439585; // serde_json infers i32 for bare literals
+    Mock::given(method("GET"))
+        .and(path("/open/ufile/files"))
+        .and(query_param("cid", "3531545733687674737"))
+        .and(query_param("limit", "1"))
+        .and(query_param("offset", "0"))
+        .and(query_param("custom_order", "2"))
+        .and(query_param("o", "user_utime"))
+        .and(query_param("asc", "0"))
+        .and(query_param("show_dir", "0"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "state": true, "code": 0, "message": "", "count": "37",
+            "path": [{"cid": 0, "name": "根目录"}, {"cid": numeric_cid, "name": "媒体库"}, {"cid": "3531545733687674737", "name": "电影"}],
+            "data": [{"fid": "2323423573680609857", "pid": "3531545733687674737", "fn": "Movie.mkv", "fc": "1", "fs": "1", "pc": "dtctprlmfkl4exiok", "upt": "1767189969", "aid": "1", "fta": "1"}]
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let chain = d
+        .dir_ancestors(&creds(), &FileId::new("3531545733687674737").unwrap())
+        .await
+        .unwrap();
+    let ids: Vec<&str> = chain.iter().map(|n| n.cid.as_str()).collect();
+    assert_eq!(ids, ["0", "278520080439585", "3531545733687674737"]);
+    assert_eq!(chain[1].name, "媒体库");
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+
+    // A response without `path[]` is a protocol error, never an empty chain:
+    // the caller would otherwise treat the directory as "outside the root".
+    Mock::given(method("GET"))
+        .and(path("/open/ufile/files"))
+        .and(query_param("limit", "1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "state": true, "code": 0, "data": []
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let err = d
+        .dir_ancestors(&creds(), &FileId::new("3531545733687674737").unwrap())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, DriverError::Protocol(_)), "{err:?}");
+    // The error state machine applies to the new calls exactly as to listings.
+    Mock::given(method("GET"))
+        .and(path("/open/ufile/files"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            serde_json::json!({"state": 0, "code": 40140125, "error": "access_token 无效"}),
+        ))
+        .up_to_n_times(2)
+        .mount(&server)
+        .await;
+    for e in [
+        d.list_flat_recent(&creds(), &FileId::new("0").unwrap(), 0, 1150)
+            .await,
+        d.dir_ancestors(&creds(), &FileId::new("0").unwrap())
+            .await
+            .map(|_| ListPage {
+                entries: vec![],
+                next_offset: None,
+                total_count: None,
+            }),
+    ] {
+        assert!(matches!(
+            e,
+            Err(DriverError::Upstream {
+                kind: ErrorKind::AuthExpired,
+                ..
+            })
+        ));
+    }
+}
+
 #[test]
 fn registry_resolves_open115_and_capabilities_are_declared() {
     let mut reg = DriverRegistry::empty();
     let d = driver("http://unused");
     assert_eq!(d.kind(), DriverKind::Open115);
+    let caps = d.capabilities();
     assert!(
-        d.capabilities().download_url_ua_bound
-            && d.capabilities().search_by_sha1
-            && d.capabilities().pick_code_is_play_key
+        caps.download_url_ua_bound
+            && caps.search_by_sha1
+            && caps.pick_code_is_play_key
+            && caps.flat_recent_listing
+            && caps.ancestor_chain
     );
     reg.register(Arc::new(d));
     assert_eq!(reg.kinds(), vec![DriverKind::Open115]);
