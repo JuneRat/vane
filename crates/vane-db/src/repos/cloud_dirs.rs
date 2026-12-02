@@ -87,3 +87,18 @@ pub async fn by_rel_path(
         .await
         .map_err(Into::into)
 }
+
+/// Relative path of a known directory id — the incremental sync's
+/// `pid -> remote_rel_path` lookup (architecture.md §6.1).
+pub async fn by_dir_id(
+    pool: &PgPool,
+    task_id: TaskId,
+    dir_id: &str,
+) -> Result<Option<CloudDirRow>> {
+    sqlx::query_as::<_, CloudDirRow>("SELECT id, task_id, dir_id, parent_dir_id, remote_rel_path, remote_mtime, last_seen_run_seq FROM cloud_dirs WHERE task_id = $1 AND dir_id = $2")
+        .bind(task_id.as_uuid())
+        .bind(dir_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(Into::into)
+}

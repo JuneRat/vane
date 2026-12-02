@@ -243,6 +243,18 @@ pub async fn clear_staged(pool: &PgPool, run_id: SyncRunId) -> Result<u64> {
     Ok(n)
 }
 
+/// Newest `remote_mtime` (`user_utime`) among a run's staged files — the
+/// candidate `incremental_watermark` of a finished run. `None` when nothing
+/// was staged or no row carried a timestamp; the caller then leaves the
+/// watermark alone.
+pub async fn max_staged_mtime(pool: &PgPool, run_id: SyncRunId) -> Result<Option<OffsetDateTime>> {
+    sqlx::query_scalar("SELECT MAX(remote_mtime) FROM sync_run_items WHERE sync_run_id = $1")
+        .bind(run_id.as_uuid())
+        .fetch_one(pool)
+        .await
+        .map_err(Into::into)
+}
+
 /// Update status (and optionally `error_summary` / `finished_at`).
 pub async fn set_status(
     pool: &PgPool,
