@@ -302,6 +302,7 @@ async fn admin_api_requires_bearer_except_healthz() {
         ("GET", "/api/v1/media-servers"),
         ("GET", "/api/v1/sync-runs"),
         ("GET", "/api/v1/pending-deletes"),
+        ("GET", "/api/v1/nodes"),
     ] {
         let (status, _) = admin_call(Arc::clone(app), method, uri, None, None).await;
         assert_eq!(status, 401, "{method} {uri} without token");
@@ -318,6 +319,13 @@ async fn admin_api_requires_bearer_except_healthz() {
     .await;
     assert_eq!(status, 200, "{body}");
     // Accounts are created only by the OAuth flow.
+    let node_id = vane_core::node::NodeId::new("edge-admin-test").unwrap();
+    app.nodes.record(node_id, "\"fixture-etag\"".into());
+    let (status, nodes) = admin_call(app.clone(), "GET", "/api/v1/nodes", Some(TOKEN), None).await;
+    assert_eq!(status, 200);
+    assert_eq!(nodes[0]["node_id"], "edge-admin-test");
+    assert_eq!(nodes[0]["snapshot_etag"], "\"fixture-etag\"");
+    assert!(nodes[0]["last_seen_at"].as_str().is_some());
     let (status, body) = admin_call(
         Arc::clone(app),
         "POST",

@@ -174,10 +174,14 @@ pub fn router(app: Arc<App>) -> Router {
 
 /// [`router`] with an explicit webhook limiter (tests construct their own).
 pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLimiter>) -> Router {
-    let core = crate::sidecar::CoreSidecar::new(app.proxy.clone(), {
-        let app = app.clone();
-        Arc::new(move || app.cfg().sidecar_token.clone())
-    });
+    let core = crate::sidecar::CoreSidecar::with_nodes(
+        app.proxy.clone(),
+        {
+            let app = app.clone();
+            Arc::new(move || app.cfg().sidecar_token.clone())
+        },
+        app.nodes.clone(),
+    );
     let state = Arc::new(AdminState {
         app,
         webhook_limiter,
@@ -185,6 +189,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
     Router::new()
         .route("/healthz", get(healthz))
         .route("/metrics", get(metrics))
+        .route("/api/v1/nodes", get(nodes))
         .route("/api/v1/sync/trigger-path", post(trigger_path))
         .route("/api/v1/accounts", get(accounts_list).post(accounts_create))
         .route("/api/v1/accounts/115/device-code", post(device_code))
@@ -246,6 +251,10 @@ fn static_asset(content: &'static str, content_type: &'static str) -> Response {
         content,
     )
         .into_response()
+}
+
+async fn nodes(State(state): State<Arc<AdminState>>) -> Json<Vec<crate::nodes::NodePresence>> {
+    Json(state.app.nodes.active())
 }
 async fn ui_index() -> Response {
     let mut response = static_asset(

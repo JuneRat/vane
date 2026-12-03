@@ -104,6 +104,11 @@ USAGE:
     vane help
 
 OPTIONS (override VANE_* env > TOML > defaults; see docs/architecture.md §7.1):
+    --node-id <ID>                  controlled process identity (1–64 ASCII characters)
+    --metrics-listen <ADDR>         proxy operations (default 127.0.0.1:19800)
+    --metrics-enabled <BOOL>        enable proxy operations listener
+    --metrics-token <TOKEN>         independent proxy metrics bearer token
+    --metrics-unauthenticated <BOOL> allow metrics without bearer authentication
     --core-url <URL>                core HTTP(S) control-plane base (proxy only)
     --sidecar-token <TOKEN>          dedicated internal protocol token
     --sidecar-poll-secs <N>          snapshot interval 1–60 (default 5)
@@ -169,6 +174,20 @@ impl Cli {
                 "healthcheck" if i == 0 => cli.command = Command::Healthcheck,
                 "version" | "--version" | "-V" => cli.command = Command::Version,
                 "help" | "--help" | "-h" => cli.command = Command::Help,
+                "--node-id" => cli.layer.node_id = Some(value()?),
+                "--metrics-listen" => {
+                    cli.layer.metrics_listen = Some(parsed("--metrics-listen", value()?)?)
+                }
+                "--metrics-enabled" => {
+                    cli.layer.metrics_enabled = Some(parsed("--metrics-enabled", value()?)?)
+                }
+                "--metrics-token" => {
+                    cli.layer.metrics_token = Some(vane_core::secret::SecretString::new(value()?))
+                }
+                "--metrics-unauthenticated" => {
+                    cli.layer.metrics_unauthenticated =
+                        Some(parsed("--metrics-unauthenticated", value()?)?)
+                }
                 "--core-url" => cli.layer.core_url = Some(value()?),
                 "--sidecar-token" => {
                     cli.layer.sidecar_token = Some(vane_core::secret::SecretString::new(value()?))
@@ -244,7 +263,16 @@ fn init_tracing(level: vane_core::enums::LogLevel) {
 }
 
 async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
-    let cfg = match StaticConfig::load(&cli, &vane_core::config::SystemEnv) {
+    let cfg = match StaticConfig::load_with_for_role(
+        &cli,
+        &vane_core::config::SystemEnv,
+        DEFAULT_CONFIG_PATHS,
+        if core_only {
+            vane_core::node::NodeRole::Core
+        } else {
+            vane_core::node::NodeRole::All
+        },
+    ) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("configuration error: {e}");
@@ -252,7 +280,12 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
         }
     };
     init_tracing(cfg.log_level);
-    tracing::info!(version = env!("CARGO_PKG_VERSION"), "vane starting");
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        node_id = cfg.node_id.as_str(),
+        role = cfg.role.as_str(),
+        "vane starting"
+    );
 
     let source = ReloadSource {
         cli,
@@ -395,7 +428,20 @@ async fn run_proxy(cli: ConfigLayer) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let sync = match SnapshotSync::bootstrap(remote.clone()).await {
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let mut servers = Vec::new();
+    let health = Arc::new(vane_server::sidecar::SnapshotHealth::default());
+    let operations = vane_server::sidecar::ProxyOperations::new(remote.clone(), health.clone());
+    if let Some(addr) = cfg.metrics_listen
+        && let Err(e) = bind(addr, shutdown_rx.clone(), &mut servers, move |_| {
+            operations.router()
+        })
+        .await
+    {
+        tracing::error!(error=%e,"cannot bind proxy operations listener");
+        return ExitCode::FAILURE;
+    }
+    let sync = match SnapshotSync::bootstrap_with_health(remote.clone(), health).await {
         Ok(sync) => sync,
         Err(e) => {
             tracing::error!(error = %e, "first core snapshot failed; proxy is not ready");
@@ -405,8 +451,6 @@ async fn run_proxy(cli: ConfigLayer) -> ExitCode {
     let proxy = sync.proxy();
     let pending = Arc::new(PendingPlaybacks::default());
     proxy.playback().set_observer(pending.clone());
-    let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    let mut servers = Vec::new();
     let mut addresses = vec![cfg.proxy_listen];
     addresses.extend(
         listen_ports(&proxy)
@@ -438,7 +482,11 @@ async fn run_proxy(cli: ConfigLayer) -> ExitCode {
     }
     let polling = sync.spawn(shutdown_rx.clone());
     let reporting = pending.spawn(remote.clone(), shutdown_rx);
-    tracing::info!("stateless proxy ready with validated core snapshot");
+    tracing::info!(
+        node_id = cfg.node_id.as_str(),
+        role = "proxy",
+        "stateless proxy ready with validated core snapshot"
+    );
     let mut signals = Signals::install();
     loop {
         tokio::select! {
@@ -612,10 +660,12 @@ mod tests {
         // A bare flag is a missing value, never an empty secret.
         let err = Cli::parse(&["--webhook-secret".to_owned()]).err().unwrap();
         assert!(err.0.starts_with("missing value"), "{err}");
-        // No CLI switch exists for the metrics auth boolean (env / TOML only).
+        // Phase 3 exposes a strict boolean CLI override.
         let err = Cli::parse(&["--metrics-unauthenticated".to_owned()])
             .err()
             .unwrap();
-        assert!(err.0.starts_with("unknown argument"), "{err}");
+        assert!(err.0.starts_with("missing value"), "{err}");
+        let ok = Cli::parse(&["--metrics-unauthenticated".into(), "true".into()]).unwrap();
+        assert_eq!(ok.layer.metrics_unauthenticated, Some(true));
     }
 }

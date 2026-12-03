@@ -6,6 +6,15 @@ use std::sync::LazyLock;
 
 static REGISTRY: LazyLock<Registry> = LazyLock::new(Registry::new);
 
+/// Identity is the single controlled dynamic label supplied by configuration.
+pub fn node_info(id: &crate::node::NodeId, role: crate::node::NodeRole) -> String {
+    format!(
+        "# HELP vane_node_info Vane process identity.\n# TYPE vane_node_info gauge\nvane_node_info{{node_id=\"{}\",role=\"{}\"}} 1\n",
+        id.as_str(),
+        role.as_str()
+    )
+}
+
 macro_rules! counter {
     ($op:ident, $name:literal, $help:literal, $($label:ident),+) => {
         pub fn $op($($label: &'static str),+) {
@@ -70,6 +79,19 @@ counter!(
     status
 );
 counter!(
+    snapshot_sync,
+    "vane_proxy_snapshot_sync_total",
+    "Core snapshot synchronization outcomes.",
+    outcome
+);
+duration!(
+    core_resolve_duration,
+    "vane_proxy_core_resolve_duration_seconds",
+    "Core resolver HTTP round trip latency.",
+    vec![0.01, 0.05, 0.25, 1., 5., 15., 30.],
+    outcome
+);
+counter!(
     route,
     "vane_playback_routes_total",
     "Playback routing decisions.",
@@ -115,6 +137,23 @@ pub fn encode() -> Result<String, prometheus::Error> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn node_info_formats_all_roles_with_only_controlled_labels() {
+        let id = crate::node::NodeId::new("nas_1.edge").unwrap();
+        for role in [
+            crate::node::NodeRole::All,
+            crate::node::NodeRole::Core,
+            crate::node::NodeRole::Proxy,
+        ] {
+            let text = super::node_info(&id, role);
+            assert!(text.starts_with("# HELP vane_node_info"));
+            assert!(text.contains(&format!(
+                "node_id=\"nas_1.edge\",role=\"{}\"",
+                role.as_str()
+            )));
+            assert!(text.ends_with(" 1\n"));
+        }
+    }
     use super::*;
     #[test]
     fn driver_measurements_export_the_bounded_label_schema() {

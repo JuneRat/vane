@@ -321,7 +321,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 - **配置文件格式与加载优先级**：采用 **TOML**（默认路径按 `--config <path>` → `VANE_CONFIG` → `./config.toml` → `/etc/vane/config.toml` 顺序探测；所有必填引导项均由环境变量提供时允许无文件启动）。覆盖优先级为：**CLI 参数 > `VANE_*` 环境变量 > TOML 配置文件 > 内置默认值**（核心环境变量包括 `VANE_DATABASE_URL`、`VANE_MASTER_KEY`、`VANE_ADMIN_TOKEN`、`VANE_DATA_DIR`、`VANE_LOG_LEVEL`、`VANE_OPEN115_APP_ID`）。
 - **T1.1 固定的静态层键名与默认值**：TOML 键与环境变量一一对应（`database_url`/`VANE_DATABASE_URL`、`data_dir`/`VANE_DATA_DIR`、`admin_token`/`VANE_ADMIN_TOKEN`、`master_key`/`VANE_MASTER_KEY`、`open115_app_id`/`VANE_OPEN115_APP_ID`、`log_level`/`VANE_LOG_LEVEL`、`proxy_listen`/`VANE_PROXY_LISTEN`、`resolver_listen`/`VANE_RESOLVER_LISTEN`、`admin_listen`/`VANE_ADMIN_LISTEN`、`trusted_proxy_hops`/`VANE_TRUSTED_PROXY_HOPS`、`internal_base`/`VANE_INTERNAL_BASE`、`internal_base_aliases`/`VANE_INTERNAL_BASE_ALIASES`（逗号分隔）、`video_extensions`/`subtitle_extensions`/`image_extensions`/`nfo_extension` 及对应 `VANE_*_EXTENSIONS`）。默认监听 `0.0.0.0:8097`、`127.0.0.1:19798`、`127.0.0.1:19799`；容器内必须用 `VANE_RESOLVER_LISTEN`/`VANE_ADMIN_LISTEN` 改绑 `0.0.0.0`，暴露面改由 compose 的宿主机端口映射控制（`19799` 仅映射到宿主机回环）；必填引导项为 `database_url`、`data_dir`（绝对路径）、`admin_token`、`open115_app_id`、`internal_base`；TOML 使用 `deny_unknown_fields`，拼错的键直接报错。
-- **`[Phase 2]` P2-1.1 新增静态键**：`webhook_secret`/`VANE_WEBHOOK_SECRET`/`--webhook-secret <SECRET>`（可选，`SecretString` 承载，`Debug`/`Display` 恒脱敏；`None` 即 `POST /api/v1/sync/trigger-path` 保持关闭（P2-1.3 已落地端点，返回 `404`），仅经 `expose()` 取明文做常数时间比较）。**空值语义**（与 `admin_token` 一致，不做 `trim`）：环境变量为空串 `""` 视同**未设置**（回落 TOML）；纯空白值（如 `"   "`）**算已设置**并覆盖 TOML，再在 `resolve()` 中按空白视同未配置（即清空了 TOML 的值）；非空值前后空白原样保留——P2-1.3 落地的 Webhook 鉴权据此对 header 取值做 `trim` 后与配置值逐字节比较（配置值不 `trim`），见 §7.2。`metrics_unauthenticated`/`VANE_METRICS_UNAUTHENTICATED`（默认 `false`，环境变量**只接受** `true`/`false`（大小写不敏感），`yes`/`1`/`on` 一律 `EnvVar` 报错，绝不静默回落 `false`；为 `true` 时 `/metrics` 免 Bearer，仅可在自行鉴权的可信反代之后启用，无 CLI 开关）。两者均为静态策略项：`SIGHUP` 重载后对下一请求生效，`metrics_unauthenticated` 与 `webhook_secret` 是否已配置会在 `StaticConfig` 的诊断摘要中显示（后者仅显示 `Some/None`）。
+- **`[Phase 2]` P2-1.1 新增静态键**：`webhook_secret`/`VANE_WEBHOOK_SECRET`/`--webhook-secret <SECRET>`（可选，`SecretString` 承载，`Debug`/`Display` 恒脱敏；`None` 即 `POST /api/v1/sync/trigger-path` 保持关闭（P2-1.3 已落地端点，返回 `404`），仅经 `expose()` 取明文做常数时间比较）。**空值语义**（与 `admin_token` 一致，不做 `trim`）：环境变量为空串 `""` 视同**未设置**（回落 TOML）；纯空白值（如 `"   "`）**算已设置**并覆盖 TOML，再在 `resolve()` 中按空白视同未配置（即清空了 TOML 的值）；非空值前后空白原样保留——P2-1.3 落地的 Webhook 鉴权据此对 header 取值做 `trim` 后与配置值逐字节比较（配置值不 `trim`），见 §7.2。`metrics_unauthenticated`/`VANE_METRICS_UNAUTHENTICATED`（默认 `false`，环境变量**只接受** `true`/`false`（大小写不敏感），`yes`/`1`/`on` 一律 `EnvVar` 报错，绝不静默回落 `false`；为 `true` 时 `/metrics` 免 Bearer，仅可在自行鉴权的可信反代之后启用；Phase 3 新增 `--metrics-unauthenticated <BOOL>` CLI 开关）。两者均为静态策略项：`SIGHUP` 重载后对下一请求生效，`metrics_unauthenticated` 与 `webhook_secret` 是否已配置会在 `StaticConfig` 的诊断摘要中显示（后者仅显示 `Some/None`）。
 
 ### 7.2 凭据加密、密文信封与控制面鉴权
 
@@ -460,3 +460,23 @@ MediaInfo 预热已于 2026-12-02 完成隔离测试库和真实 115 的[协议�
 ### 9.3 验证
 
 离线环回测试组合 core HTTP 端点、两个媒体方言、mock 115 驱动和远端 resolver，覆盖权限拒绝、单跳 302、转码回源、两条 WebSocket 路径及真实双向帧、ETag/304 与实体变化后快照更新、缺失/错误/控制面令牌、快照零凭据、结构化错误脱敏和核心不可达 502。实际 proxy 子进程在清空环境、显式空 TOML 下启动，跨进程上报后 core `/p/` 的 Lavf 请求使用 P0，并通过 SIGHUP 与优雅 SIGTERM；边缘无数据库连接。队列边界和旧观测不覆盖新观测有确定性单元覆盖。所有默认 Mock 不访问真实网盘或生产实例。
+
+
+### 9.4 多节点观测与在线状态
+
+`node_id` / `VANE_NODE_ID` / `--node-id` 严格接受 `^[A-Za-z0-9._-]{1,64}$`，非法输入启动或 SIGHUP 拒绝。默认按角色稳定生成 `vane-all`、`vane-core`、`vane-proxy`；部署多个 proxy 时为各节点设置不同 ID。core 的 SIGHUP 保留启动角色，不能把 core 指标误改为 all。
+
+| TOML 键 | 环境变量 / CLI | proxy 默认与边界 |
+| --- | --- | --- |
+| `metrics_listen` | `VANE_METRICS_LISTEN` / `--metrics-listen` | `127.0.0.1:19800`，提供 GET /healthz 与 /metrics |
+| `metrics_enabled` | `VANE_METRICS_ENABLED` / `--metrics-enabled` | true；false 关闭运维监听器 |
+| `metrics_token` | `VANE_METRICS_TOKEN` / `--metrics-token` | 可选独立 Bearer；省略可使用显式提供的 admin_token，绝不复用 sidecar_token |
+| `metrics_unauthenticated` | `VANE_METRICS_UNAUTHENTICATED` / `--metrics-unauthenticated` | false；无上述鉴权令牌时 /metrics 为 401，/healthz 始终可探测 |
+
+运维监听器先于首份快照启动：/healthz 在尚未获得有效快照时为 503，成功校验后为 200；距离最近一次有效 200 或 304 达到 90 秒时为 503。无效/失败响应不刷新健康时间。后台仍保留最后有效路由，陈旧快照的健康状态可供调度系统摘流。配置的 metrics/node_id/令牌可以 SIGHUP 重读；监听地址变更需要重启。metrics_token 与 sidecar_token 相同会被配置校验拒绝；免鉴权仅在受控网络按需显式启用。
+
+Prometheus 0.0.4 导出包括 `vane_node_info{node_id,role} 1`（三角色均有）、现有 vane_playback_responses_total/vane_playback_routes_total、proxy 的 vane_proxy_snapshot_age_seconds（初始无快照为 NaN）、vane_proxy_snapshot_sync_total{outcome="ok|not_modified|error"} 及 vane_proxy_core_resolve_duration_seconds{outcome="ok|not_found|rate_limited|error"} 直方图。同步计数覆盖首份快照和后续轮询，取链计时覆盖完整 core HTTP 往返及错误。其余标签均是固定枚举，不含路径、IP、播放键、网盘文件 ID 或任何凭据。
+
+每次快照拉取携带 `X-Vane-Node-Id`。core 仅在独立令牌鉴权成功、节点 ID 合法并生成快照 ETag 后记录心跳（200/304 均更新）。缺失头兼容旧调用、不登记；重复或非法头为 400。运行态表最多 1024 项，满时淘汰最早心跳；按单调时间 90 秒 TTL 清理，无数据库表。Admin Bearer 保护的 `GET /api/v1/nodes` 返回活跃节点数组，每项只有 node_id、RFC3339 last_seen_at、snapshot_etag；core /metrics 同时导出 vane_connected_proxy_nodes。节点清理在查询、心跳及采集时自动进行，重启后重新登记。
+
+验证覆盖标识字符/长度及配置优先级、三角色身份格式与标签脱敏、proxy 就绪前/成功后/陈旧时健康响应、独立指标令牌/免鉴权切换、真实 200/304 心跳登记、错误令牌不登记、TTL 精确到期和容量限制，以及真实数据库上的 Admin 节点查询鉴权。

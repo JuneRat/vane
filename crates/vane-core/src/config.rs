@@ -18,6 +18,7 @@ use thiserror::Error;
 use crate::{enums::LogLevel, ids::Ext, secret::SecretString, strm::InternalBase};
 
 pub use crate::isolation::ResolverIsolationMode;
+use crate::node::{NodeId, NodeRole};
 
 /// Environment variable names recognised by the loader.
 pub const ENV_CONFIG: &str = "VANE_CONFIG";
@@ -152,6 +153,15 @@ pub struct ConfigLayer {
     /// Explicit config file path (`--config` / `VANE_CONFIG`).
     #[serde(skip)]
     pub config_path: Option<PathBuf>,
+    /// Controlled node identity.
+    pub node_id: Option<String>,
+    /// Proxy operations listener (default loopback :19800).
+    pub metrics_listen: Option<SocketAddr>,
+    /// Enable the proxy operations listener (default true).
+    pub metrics_enabled: Option<bool>,
+    /// Independent proxy metrics bearer token.
+    #[serde(deserialize_with = "de_secret")]
+    pub metrics_token: Option<SecretString>,
     /// Dedicated core/proxy protocol token; never the Admin token.
     #[serde(deserialize_with = "de_secret")]
     pub sidecar_token: Option<SecretString>,
@@ -260,6 +270,12 @@ impl ConfigLayer {
             }))
         };
         Ok(Self {
+            node_id: opt("VANE_NODE_ID"),
+            metrics_listen: opt("VANE_METRICS_LISTEN")
+                .map(|v| v.parse().map_err(|_| invalid("VANE_METRICS_LISTEN", &v)))
+                .transpose()?,
+            metrics_enabled: boolean("VANE_METRICS_ENABLED")?,
+            metrics_token: opt("VANE_METRICS_TOKEN").map(SecretString::new),
             sidecar_token: opt("VANE_SIDECAR_TOKEN").map(SecretString::new),
             core_url: opt("VANE_CORE_URL"),
             sidecar_poll_secs: opt("VANE_SIDECAR_POLL_SECS")
@@ -329,6 +345,10 @@ impl ConfigLayer {
             ($($f:ident),+ $(,)?) => { $( if over.$f.is_some() { self.$f = over.$f.clone(); } )+ };
         }
         take!(
+            node_id,
+            metrics_listen,
+            metrics_enabled,
+            metrics_token,
             sidecar_token,
             core_url,
             sidecar_poll_secs,
@@ -410,6 +430,8 @@ fn parse_bool(raw: &str) -> Option<bool> {
 /// Fully resolved, validated static configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaticConfig {
+    pub node_id: NodeId,
+    pub role: NodeRole,
     /// Dedicated core/proxy token; absence disables internal endpoints.
     pub sidecar_token: Option<SecretString>,
     /// Bind the internal resolver (default true for all/core).
@@ -501,6 +523,22 @@ impl StaticConfig {
 
     /// Apply defaults and validate a fully merged layer.
     pub fn resolve(layer: ConfigLayer, config_file: Option<PathBuf>) -> Result<Self, ConfigError> {
+        Self::resolve_for_role(layer, config_file, NodeRole::All)
+    }
+    pub fn load_with_for_role(
+        cli: &ConfigLayer,
+        env: &dyn EnvSource,
+        paths: &[&str],
+        role: NodeRole,
+    ) -> Result<Self, ConfigError> {
+        let (layer, file) = ConfigLayer::load_merged(cli, env, paths)?;
+        Self::resolve_for_role(layer, file, role)
+    }
+    pub fn resolve_for_role(
+        layer: ConfigLayer,
+        config_file: Option<PathBuf>,
+        role: NodeRole,
+    ) -> Result<Self, ConfigError> {
         let invalid = |field: &'static str, reason: &str| ConfigError::Invalid {
             field,
             reason: reason.to_owned(),
@@ -576,6 +614,8 @@ impl StaticConfig {
             return Err(invalid("sidecar_token", "must differ from admin_token"));
         }
         Ok(Self {
+            node_id: resolve_node_id(layer.node_id, role)?,
+            role,
             sidecar_token,
             resolver_enabled: layer.resolver_enabled.unwrap_or(true),
             config_file,
@@ -635,6 +675,10 @@ impl StaticConfig {
 /// Minimal bootstrap for the stateless proxy role; no database or netdisk keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyBootstrapConfig {
+    pub node_id: NodeId,
+    pub metrics_listen: Option<SocketAddr>,
+    pub metrics_token: Option<SecretString>,
+    pub metrics_unauthenticated: bool,
     pub core_url: crate::entity::UpstreamUrl,
     pub sidecar_token: SecretString,
     pub proxy_listen: SocketAddr,
@@ -682,10 +726,28 @@ impl ProxyBootstrapConfig {
                 reason: "must be 1–60".into(),
             });
         }
+        let metrics_token = layer
+            .metrics_token
+            .or(layer.admin_token)
+            .filter(|s| !s.expose().trim().is_empty());
+        if metrics_token.as_ref().is_some_and(|s| s == &sidecar_token) {
+            return Err(ConfigError::Invalid {
+                field: "metrics_token",
+                reason: "must differ from sidecar_token".into(),
+            });
+        }
         let enabled = layer
             .resolver_enabled
             .unwrap_or(layer.resolver_listen.is_some());
         Ok(Self {
+            node_id: resolve_node_id(layer.node_id, NodeRole::Proxy)?,
+            metrics_listen: layer.metrics_enabled.unwrap_or(true).then(|| {
+                layer
+                    .metrics_listen
+                    .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 19800)))
+            }),
+            metrics_token,
+            metrics_unauthenticated: layer.metrics_unauthenticated.unwrap_or(false),
             core_url,
             sidecar_token,
             proxy_listen: layer
@@ -702,6 +764,17 @@ impl ProxyBootstrapConfig {
     }
 }
 
+fn resolve_node_id(raw: Option<String>, role: NodeRole) -> Result<NodeId, ConfigError> {
+    raw.map(|s| {
+        NodeId::new(&s).map_err(|_| ConfigError::Invalid {
+            field: "node_id",
+            reason: "must match ^[A-Za-z0-9._-]{1,64}$".into(),
+        })
+    })
+    .transpose()
+    .map(|id| id.unwrap_or_else(|| NodeId::for_role(role)))
+}
+
 /// Default video extension whitelist.
 pub const DEFAULT_VIDEO_EXTS: &[&str] = &[
     "mkv", "mp4", "iso", "m2ts", "ts", "avi", "mov", "wmv", "flv", "webm", "mpg", "mpeg", "m4v",
@@ -715,6 +788,46 @@ pub const DEFAULT_IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "tbn", "
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nodes_follow_role_defaults_and_metrics_never_reuse_sidecar_credentials() {
+        for role in [NodeRole::All, NodeRole::Core] {
+            let cfg = StaticConfig::load_with_for_role(
+                &ConfigLayer::default(),
+                &map(&required_env()),
+                &[],
+                role,
+            )
+            .unwrap();
+            assert_eq!(cfg.node_id, NodeId::for_role(role));
+            assert_eq!(cfg.role, role);
+        }
+        let env = map(&[
+            ("VANE_CORE_URL", "http://core"),
+            ("VANE_SIDECAR_TOKEN", "sidecar"),
+            ("VANE_NODE_ID", "env-node"),
+            ("VANE_METRICS_TOKEN", "metrics"),
+        ]);
+        let cfg = ProxyBootstrapConfig::load_with(
+            &ConfigLayer {
+                node_id: Some("cli-node".into()),
+                ..Default::default()
+            },
+            &env,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(cfg.node_id.as_str(), "cli-node");
+        assert_eq!(
+            cfg.metrics_listen.unwrap(),
+            SocketAddr::from(([127, 0, 0, 1], 19800))
+        );
+        let mut layer = ConfigLayer::from_env(&env).unwrap();
+        layer.metrics_token = layer.sidecar_token.clone();
+        assert!(ProxyBootstrapConfig::resolve(layer).is_err());
+        let mut layer = ConfigLayer::from_env(&env).unwrap();
+        layer.node_id = Some("bad/node".into());
+        assert!(ProxyBootstrapConfig::resolve(layer).is_err());
+    }
 
     #[test]
     fn proxy_bootstrap_requires_only_dedicated_core_configuration() {

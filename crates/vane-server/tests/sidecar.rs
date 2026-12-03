@@ -483,6 +483,8 @@ async fn proxy_subprocess_needs_no_database_and_reports_activity_to_core() {
             &addr.to_string(),
             "--sidecar-poll-secs",
             "1",
+            "--metrics-listen",
+            "127.0.0.1:0",
         ])
         .env_clear()
         .stdout(std::process::Stdio::null())
@@ -633,4 +635,142 @@ async fn two_proxies_share_one_core_singleflight_and_upstream_changes_drop_cache
     assert_eq!(f.driver.download_calls().len(), 1);
     core_task.abort();
     edge_task.abort();
+}
+
+#[tokio::test]
+async fn heartbeat_presence_and_proxy_operations_use_independent_authentication() {
+    use vane_server::{
+        nodes::NodeRegistry,
+        sidecar::{ProxyOperations, SNAPSHOT_MAX_AGE, SnapshotHealth},
+    };
+    let f = fixture("http://media.fixture", ServerKind::Emby);
+    let nodes = Arc::new(NodeRegistry::default());
+    let api = CoreSidecar::with_nodes(
+        f.core,
+        Arc::new(|| Some(SecretString::new("dedicated-sidecar"))),
+        nodes.clone(),
+    );
+    let (url, core_task) = serve(api.router()).await;
+    let mut cfg = bootstrap(&url);
+    cfg.node_id = vane_core::node::NodeId::new("edge-1").unwrap();
+    cfg.metrics_token = Some(SecretString::new("metrics-only"));
+    let remote = RemoteLinkResolver::new(cfg.clone()).unwrap();
+    let health = Arc::new(SnapshotHealth::default());
+    let (ops_url, ops_task) =
+        serve(ProxyOperations::new(remote.clone(), health.clone()).router()).await;
+    let client = reqwest::Client::new();
+    assert_eq!(
+        client
+            .get(format!("{ops_url}/healthz"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        503
+    );
+    for token in ["dedicated-sidecar", "admin-token", "wrong"] {
+        assert_eq!(
+            client
+                .get(format!("{ops_url}/metrics"))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+    }
+    let sync = SnapshotSync::bootstrap_with_health(remote.clone(), health.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        client
+            .get(format!("{ops_url}/healthz"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let active = nodes.active();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].node_id.as_str(), "edge-1");
+    assert!(active[0].snapshot_etag.starts_with('"'));
+    let seen = active[0].last_seen_at;
+    assert!(!sync.poll().await.unwrap());
+    assert!(nodes.active()[0].last_seen_at >= seen);
+    let metrics = client
+        .get(format!("{ops_url}/metrics"))
+        .bearer_auth("metrics-only")
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        metrics.headers()["content-type"]
+            .to_str()
+            .unwrap()
+            .contains("version=0.0.4")
+    );
+    let text = metrics.text().await.unwrap();
+    assert!(text.contains("vane_node_info{node_id=\"edge-1\",role=\"proxy\"} 1"));
+    assert!(text.contains("vane_proxy_snapshot_age_seconds"));
+    assert!(text.contains("vane_proxy_snapshot_sync_total{outcome=\"not_modified\"}"));
+    for secret in [
+        "metrics-only",
+        "dedicated-sidecar",
+        "database_url",
+        "play_key=",
+        "client_ip=",
+        "file_id=",
+    ] {
+        assert!(!text.contains(secret));
+    }
+    assert_eq!(
+        client
+            .get(format!("{url}/internal/v1/proxy/snapshot"))
+            .header("x-vane-node-id", "stranger")
+            .bearer_auth("wrong")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert_eq!(nodes.active().len(), 1);
+    assert_eq!(
+        client
+            .get(format!("{url}/internal/v1/proxy/snapshot"))
+            .header("x-vane-node-id", "bad/node")
+            .bearer_auth("dedicated-sidecar")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(nodes.active().len(), 1);
+    let now = std::time::Instant::now();
+    health.mark(now - SNAPSHOT_MAX_AGE);
+    assert_eq!(
+        client
+            .get(format!("{ops_url}/healthz"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        503
+    );
+    cfg.metrics_unauthenticated = true;
+    remote.reload(cfg);
+    assert_eq!(
+        client
+            .get(format!("{ops_url}/metrics"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    core_task.abort();
+    ops_task.abort();
 }

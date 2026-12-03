@@ -247,10 +247,26 @@ pub type TokenSource = Arc<dyn Fn() -> Option<SecretString> + Send + Sync>;
 pub struct CoreSidecar {
     pub proxy: Arc<ProxyState>,
     token: TokenSource,
+    pub nodes: Arc<crate::nodes::NodeRegistry>,
 }
 impl CoreSidecar {
     pub fn new(proxy: Arc<ProxyState>, token: TokenSource) -> Arc<Self> {
-        Arc::new(Self { proxy, token })
+        Self::with_nodes(
+            proxy,
+            token,
+            Arc::new(crate::nodes::NodeRegistry::default()),
+        )
+    }
+    pub fn with_nodes(
+        proxy: Arc<ProxyState>,
+        token: TokenSource,
+        nodes: Arc<crate::nodes::NodeRegistry>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            proxy,
+            token,
+            nodes,
+        })
     }
     pub fn router(self: &Arc<Self>) -> Router {
         Router::new()
@@ -296,10 +312,28 @@ fn failure(status: StatusCode, code: &'static str) -> Response {
     (status, Json(serde_json::json!({"error":{"code":code}}))).into_response()
 }
 async fn snapshot(State(state): State<Arc<CoreSidecar>>, req: Request) -> Response {
+    let node_headers = req.headers().get_all("x-vane-node-id");
+    if node_headers.iter().count() > 1 {
+        return failure(StatusCode::BAD_REQUEST, "invalid_node_id");
+    }
+    let node = match node_headers.iter().next() {
+        Some(value) => match value
+            .to_str()
+            .ok()
+            .and_then(|s| vane_core::node::NodeId::new(s).ok())
+        {
+            Some(id) => Some(id),
+            None => return failure(StatusCode::BAD_REQUEST, "invalid_node_id"),
+        },
+        None => None,
+    };
     let Ok(bytes) = serde_json::to_vec(&Snapshot::capture(&state.proxy)) else {
         return failure(StatusCode::INTERNAL_SERVER_ERROR, "snapshot");
     };
     let etag = format!("\"{}\"", blake3::hash(&bytes).to_hex());
+    if let Some(node) = node {
+        state.nodes.record(node, etag.clone());
+    }
     let matches = req
         .headers()
         .get(header::IF_NONE_MATCH)
@@ -458,6 +492,7 @@ impl RemoteLinkResolver {
         self.client
             .request(method, format!("{}{path}", cfg.core_url.as_str()))
             .bearer_auth(cfg.sidecar_token.expose())
+            .header("X-Vane-Node-Id", cfg.node_id.as_str())
     }
 }
 async fn read_json<T: serde::de::DeserializeOwned>(
@@ -475,6 +510,20 @@ async fn read_json<T: serde::de::DeserializeOwned>(
 #[async_trait]
 impl LinkResolver for RemoteLinkResolver {
     async fn resolve(&self, req: ResolveRequest<'_>) -> Result<ResolvedLink, ResolveError> {
+        let started = Instant::now();
+        let result = self.resolve_inner(req).await;
+        let outcome = match &result {
+            Ok(_) => "ok",
+            Err(ResolveError::NotFound | ResolveError::Ambiguous { .. }) => "not_found",
+            Err(ResolveError::RateLimited) => "rate_limited",
+            Err(ResolveError::Upstream(_)) => "error",
+        };
+        vane_core::metrics::core_resolve_duration(started.elapsed().as_secs_f64(), outcome);
+        result
+    }
+}
+impl RemoteLinkResolver {
+    async fn resolve_inner(&self, req: ResolveRequest<'_>) -> Result<ResolvedLink, ResolveError> {
         let wire = ResolveWire {
             driver: req.driver.as_str().into(),
             play_key: req.play_key.as_str().into(),
@@ -520,11 +569,25 @@ pub struct SnapshotSync {
     remote: Arc<RemoteLinkResolver>,
     proxy: Arc<ProxyState>,
     etag: Mutex<Option<String>>,
-    validated: Mutex<Option<Instant>>,
+    health: Arc<SnapshotHealth>,
 }
 impl SnapshotSync {
     /// Fetch and validate the first snapshot before constructing the serving state.
     pub async fn bootstrap(remote: Arc<RemoteLinkResolver>) -> Result<Arc<Self>, SidecarError> {
+        Self::bootstrap_with_health(remote, Arc::new(SnapshotHealth::default())).await
+    }
+    pub async fn bootstrap_with_health(
+        remote: Arc<RemoteLinkResolver>,
+        health: Arc<SnapshotHealth>,
+    ) -> Result<Arc<Self>, SidecarError> {
+        let result = Self::bootstrap_inner(remote, health).await;
+        vane_core::metrics::snapshot_sync(if result.is_ok() { "ok" } else { "error" });
+        result
+    }
+    async fn bootstrap_inner(
+        remote: Arc<RemoteLinkResolver>,
+        health: Arc<SnapshotHealth>,
+    ) -> Result<Arc<Self>, SidecarError> {
         let response = remote
             .request(reqwest::Method::GET, "/internal/v1/proxy/snapshot")
             .send()
@@ -542,23 +605,30 @@ impl SnapshotSync {
         let (cfg, table) = snapshot.checked().map_err(|_| SidecarError)?;
         let proxy =
             Arc::new(ProxyState::new(cfg, table, remote.clone()).map_err(|_| SidecarError)?);
+        health.mark(Instant::now());
         Ok(Arc::new(Self {
             remote,
             proxy,
             etag: Mutex::new(etag),
-            validated: Mutex::new(Some(Instant::now())),
+            health,
         }))
     }
     pub fn proxy(&self) -> Arc<ProxyState> {
         self.proxy.clone()
     }
     pub fn age(&self) -> Option<Duration> {
-        self.validated
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .map(|at| at.elapsed())
+        self.health.age_at(Instant::now())
     }
     pub async fn poll(&self) -> Result<bool, SidecarError> {
+        let result = self.poll_inner().await;
+        vane_core::metrics::snapshot_sync(match &result {
+            Ok(true) => "ok",
+            Ok(false) => "not_modified",
+            Err(_) => "error",
+        });
+        result
+    }
+    async fn poll_inner(&self) -> Result<bool, SidecarError> {
         let etag = self.etag.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut req = self
             .remote
@@ -568,7 +638,7 @@ impl SnapshotSync {
         }
         let response = req.send().await.map_err(|_| SidecarError)?;
         if response.status() == reqwest::StatusCode::NOT_MODIFIED {
-            *self.validated.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+            self.health.mark(Instant::now());
             return Ok(false);
         }
         if response.status() != reqwest::StatusCode::OK {
@@ -596,7 +666,7 @@ impl SnapshotSync {
         }
         self.proxy.set_snapshot(cfg, table);
         *self.etag.lock().unwrap_or_else(|e| e.into_inner()) = etag;
-        *self.validated.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        self.health.mark(Instant::now());
         Ok(true)
     }
     pub fn spawn(
@@ -626,6 +696,83 @@ pub fn listen_ports(proxy: &ProxyState) -> HashSet<u16> {
         .iter()
         .filter_map(|s| s.listen_port)
         .collect()
+}
+
+pub const SNAPSHOT_MAX_AGE: Duration = Duration::from_secs(90);
+#[derive(Default)]
+pub struct SnapshotHealth {
+    validated: Mutex<Option<Instant>>,
+}
+impl SnapshotHealth {
+    pub fn mark(&self, at: Instant) {
+        *self.validated.lock().unwrap_or_else(|e| e.into_inner()) = Some(at);
+    }
+    pub fn age_at(&self, now: Instant) -> Option<Duration> {
+        self.validated
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map(|at| now.saturating_duration_since(at))
+    }
+    pub fn ready_at(&self, now: Instant) -> bool {
+        self.age_at(now).is_some_and(|age| age < SNAPSHOT_MAX_AGE)
+    }
+}
+pub struct ProxyOperations {
+    remote: Arc<RemoteLinkResolver>,
+    health: Arc<SnapshotHealth>,
+}
+impl ProxyOperations {
+    pub fn new(remote: Arc<RemoteLinkResolver>, health: Arc<SnapshotHealth>) -> Arc<Self> {
+        Arc::new(Self { remote, health })
+    }
+    pub fn router(self: &Arc<Self>) -> Router {
+        Router::new()
+            .route("/healthz", get(proxy_health))
+            .route("/metrics", get(proxy_metrics))
+            .with_state(self.clone())
+    }
+}
+async fn proxy_health(State(state): State<Arc<ProxyOperations>>) -> StatusCode {
+    if state.health.ready_at(Instant::now()) {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
+}
+async fn proxy_metrics(State(state): State<Arc<ProxyOperations>>, req: Request) -> Response {
+    let cfg = state.remote.config();
+    if !cfg.metrics_unauthenticated
+        && !cfg
+            .metrics_token
+            .as_ref()
+            .is_some_and(|token| bearer_matches(&req, token))
+    {
+        return failure(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let Ok(mut out) = vane_core::metrics::encode() else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    out.push_str(&vane_core::metrics::node_info(
+        &cfg.node_id,
+        vane_core::node::NodeRole::Proxy,
+    ));
+    let age = state
+        .health
+        .age_at(Instant::now())
+        .map(|age| age.as_secs_f64().to_string())
+        .unwrap_or_else(|| "NaN".into());
+    out.push_str(&format!("# HELP vane_proxy_snapshot_age_seconds Age of the last validated core snapshot.\n# TYPE vane_proxy_snapshot_age_seconds gauge\nvane_proxy_snapshot_age_seconds {age}\n"));
+    (
+        [
+            (
+                header::CONTENT_TYPE,
+                "text/plain; version=0.0.4; charset=utf-8",
+            ),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        out,
+    )
+        .into_response()
 }
 
 /// Bounded deduplicating queue, drained once per second; failures never delay playback.
@@ -712,6 +859,17 @@ impl PendingPlaybacks {
 mod tests {
     use super::*;
     use tower::ServiceExt;
+    #[test]
+    fn health_is_unready_until_validated_and_expires_at_the_threshold() {
+        let state = SnapshotHealth::default();
+        let now = Instant::now();
+        assert!(!state.ready_at(now));
+        assert_eq!(state.age_at(now), None);
+        state.mark(now);
+        assert!(state.ready_at(now));
+        assert!(state.ready_at(now + SNAPSHOT_MAX_AGE - Duration::from_nanos(1)));
+        assert!(!state.ready_at(now + SNAPSHOT_MAX_AGE));
+    }
     struct FailureResolver;
     #[async_trait]
     impl LinkResolver for FailureResolver {

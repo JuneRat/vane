@@ -155,6 +155,7 @@ pub struct App {
     pub resolver: Arc<DirectLinkResolver>,
     /// Reverse-proxy state.
     pub proxy: Arc<ProxyState>,
+    pub nodes: Arc<crate::nodes::NodeRegistry>,
     /// Debounced library refresh.
     pub notifier: Arc<Debouncer>,
     alerts: crate::alerts::AlertWorker,
@@ -316,6 +317,7 @@ impl App {
             engine,
             resolver,
             proxy,
+            nodes: Arc::new(crate::nodes::NodeRegistry::default()),
             notifier,
             sessions: Arc::new(AuthSessions::new(Duration::from_secs(10 * 60))),
             runs: Arc::new(RunRegistry::default()),
@@ -381,10 +383,11 @@ impl App {
     /// Returns the new configuration; listen addresses, the database URL, the
     /// data directory and the master key only take effect after a restart.
     pub fn reload_config(&self) -> Result<Arc<StaticConfig>, ConfigError> {
-        let new = Arc::new(StaticConfig::load_with(
+        let new = Arc::new(StaticConfig::load_with_for_role(
             &self.source.cli,
             self.source.env.as_ref(),
             &self.source.default_paths,
+            self.cfg().role,
         )?);
         self.proxy.set_config(proxy_config(&new));
         self.engine.set_policy(sync_policy(&new));

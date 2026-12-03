@@ -15,6 +15,7 @@ pub mod error;
 pub mod ids;
 pub mod isolation;
 pub mod metrics;
+pub mod node;
 pub mod path;
 pub mod prewarm;
 pub mod secret;
