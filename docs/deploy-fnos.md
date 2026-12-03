@@ -1,0 +1,129 @@
+# 飞牛 Intel NAS + 全新 Emby 部署
+
+本方案对应当前工作区源码，包含封板后的管理面板、事件同步和手动指定目录扫描能力。目标为 `linux/amd64`；Vane 在 NAS 上构建，Emby 使用仓库已实测的 `4.9.5.0`。本轮只验证部署文件和初始化流程，尚未在你的 NAS 上启动服务。
+
+## 1. 准备
+
+- 在飞牛中启用 Docker 和 SSH。SSH 登录后执行 `sudo docker compose version`，确认 Compose 可用。
+- 准备 NAS 的固定局域网 IPv4 地址，以及已审核通过的 **115 OpenAPI App ID**。可以沿用之前的 App ID；无需 AppSecret。OpenAPI 扫码和事件扫码是两份独立授权，部署后分别完成。
+- 在存储空间中新建专用目录，把完整源码包上传并解压。保留 `Dockerfile`、`crates/`、`web/`、`deploy/` 等目录结构。实际路径以飞牛文件管理器显示的路径为准。
+- NAS 需要能访问镜像仓库、Rust 和 npm 依赖源。首次构建会下载依赖并编译程序；这里提供的是源码部署包。
+
+源码结构：
+
+```text
+vane-fnos/
+├── Dockerfile
+├── Cargo.toml
+├── crates/
+├── web/
+├── docs/deploy-fnos.md
+└── deploy/fnos/
+    ├── compose.yaml
+    ├── init.sh
+    ├── .env.example
+    ├── .env                 # 初始化后生成，包含新凭据
+    └── media/               # 初始化后生成，Vane 专用输出目录
+        ├── Movies/
+        └── TV/
+```
+
+## 2. 初始化并启动
+
+SSH 登录 NAS，进入解压目录下的 `deploy/fnos`。下面第一行路径换成你的实际路径；后续命令均在该目录执行。
+
+```sh
+cd /你的实际路径/vane-fnos/deploy/fnos
+sudo sh ./init.sh
+sudo docker compose config --quiet
+sudo docker compose up -d --build
+sudo docker compose ps
+```
+
+初始化会询问 NAS IP 和 App ID，生成随机数据库密码、管理员令牌，并建立新的媒体目录。它只接受全新目录：已有 `.env` 或 `media` 时会停止，保留原数据。Vane 以 UID `10001` 写入媒体目录；初始化将新目录设为该用户所有、权限 `0755`。Emby 以只读方式共享同一目录，读取 Vane 写入的 `.strm`、NFO、字幕和图片。
+
+启动成功后，应看到三个服务运行，其中 `postgres`、`vane` 健康检查通过。构建失败先查看具体下载或编译错误；运行失败可执行：
+
+```sh
+sudo docker compose logs --tail=100 vane postgres emby
+```
+
+此处管理员令牌是 NAS 初始化时新生成的值。在 NAS 终端查看后用于面板登录：
+
+```sh
+sudo sed -n 's/^VANE_ADMIN_TOKEN=//p' .env
+```
+
+| 用途 | 浏览器 / 客户端地址 |
+| --- | --- |
+| Vane 管理面板 | `http://NAS_IP:19799` |
+| Emby 首次设置和管理 | `http://NAS_IP:8096` |
+| 日常播放入口 | `http://NAS_IP:8097` |
+
+`NAS_IP` 替换为刚才填写的地址。此配置将以上端口绑定到该局域网地址。PostgreSQL 和内部解析端口 `19798` 只供容器网络访问。`19799` 用于管理，不应直接暴露到公网。
+
+## 3. 设置全新 Emby
+
+1. 打开 `http://NAS_IP:8096` 完成向导，创建 Emby 管理员。
+2. 添加电影库，目录填写 **`/media/Movies`**；需要剧集时添加电视剧库，目录填写 **`/media/TV`**。
+3. 共享媒体目录由 Vane 管理，Emby 中关闭向媒体文件夹写入 NFO、图片等选项；Emby 自己的配置和缓存保存在独立的 `/config` 卷。
+4. 在 Emby 管理后台的 API Key 页面创建给 Vane 使用的密钥，留作下一步填写。
+
+本配置用于先跑通入库和直链播放；未映射 Intel 核显设备。需要硬件转码时，再根据 NAS 的 `/dev/dri`、设备组权限与 Emby 授权情况配置。
+
+## 4. 设置 Vane
+
+打开 `http://NAS_IP:19799`，用 `.env` 中的 `VANE_ADMIN_TOKEN` 登录。
+
+**网盘账号**：添加 115 账号，完成 OpenAPI 扫码；然后在该账号详情中点击“扫码授权事件同步”，仍用同一个 115 账号确认。
+
+**媒体服务器**：添加 Emby，并填写：
+
+| 字段 | 值 |
+| --- | --- |
+| 服务类型 | `EMBY` |
+| 上游地址 | `http://emby:8096` |
+| API Key | 上一步生成的 Emby 密钥 |
+| 路由 Host | 留空 |
+| 监听端口 | 填写 `8097`（路由 Host 留空时必须显式填写） |
+| 内部解析 Host / 来源 CIDR | 留空，使用此单实例部署的默认共享模式 |
+| 路径映射 · 容器路径 | `/media` |
+| 路径映射 · Vane 路径 | `/media` |
+
+保存后点击“测试连接”和“读取媒体库”。容器间地址按表填写；`localhost` 指向各自容器，不能用于访问另一个服务。Compose 已固定 `VANE_INTERNAL_BASE=http://vane:19798`，生成的 `.strm` 由 Emby 在同一网络内解析。
+
+**同步任务**：创建电影任务，用目录选择器选择 115 上的电影目录，本地目录填写 `/media/Movies`。保存后，在“媒体库绑定”中选择刚添加的 Emby 及其电影库并保存。电视剧另建任务，使用 `/media/TV` 和对应电视剧库。
+
+**首次入库**：任务页点击“手动扫描目录”，先选一个体积小的测试子目录。`/` 在这里明确代表该任务配置的远端根目录；确认范围后再执行。等入库完成及 Emby 刷库后，检查是否能看到影片。
+
+之后自动同步依靠事件；需要补充近期新增时可配置时间增量。**全量扫描只在你手动指定目录时执行**，Cookie 过期、漏记、限流或重启均不触发全量。事件待核对、删除或历史覆盖缺口，需要手动选择相关目录核对。详见 [事件同步行为与限制](open115-events.md#5-已接入的行为与限制)。
+
+## 5. 实际试用
+
+1. 客户端手动填写 `http://NAS_IP:8097`，使用 Emby 用户登录；自动发现可能直连 `8096`，测试时以手动地址为准。
+2. 在 Vane “部署自检”中选择任务和媒体服务器，检查目录写入、媒体库、样本定位等项目。
+3. 播放一个样本。需要验证 302 时，在部署自检中展开播放验证，填写实际代理地址和能访问该样本的 **Emby 用户令牌**；这里不能用 Vane 管理员令牌代替。自检从 Vane 发起，播放设备仍需实际确认 CDN 可达。
+4. 在 115 中新增或改名一个测试文件，观察事件队列和运行记录；随后确认本地目录和 Emby 更新。事件按分钟轮询，并有聚合等待及配额限制。
+
+若 `8097` 刚启动时返回未找到路由，先完成媒体服务器配置；若影片播放失败，先检查任务与媒体库绑定、两侧 `/media` 路径及自检结果。
+
+## 6. 持久化、备份与更新
+
+Compose 项目名固定为 `vane-fnos`。三个命名卷分别保存 PostgreSQL、Vane 的加密主密钥、Emby 配置；`deploy/fnos/media` 保存 Vane 生成的媒体文件。
+
+如 NAS 有 Python 3，在同一个 `deploy/fnos` 目录使用现有备份工具，路径换成自己的私有备份目录：
+
+```sh
+sudo python3 ../backup.py create /你的备份路径/vane
+```
+
+该工具一起备份 Vane 数据库与自动生成的主密钥；此外保管好 `.env`、`compose.yaml`、媒体目录，并单独备份 Emby 配置卷。恢复约束和隔离演练见 [数据库备份说明](database.md#61-compose-在线备份与隔离恢复演练)。
+
+更新前备份，更新源码时保留现有 `.env` 和 `media`，继续使用原来的部署目录和项目名。然后：
+
+```sh
+sudo docker compose up -d --build vane
+sudo docker compose ps
+```
+
+初始化脚本只运行一次。停服务可用 `sudo docker compose stop`；不要用 `down -v`，它会删除持久化卷。

@@ -8,6 +8,7 @@
 !.env.example
 config.local.toml
 config.toml
+/docker-compose.override.yml
 *.key
 master.key
 master.salt
@@ -15,6 +16,7 @@ vane-backup-*/
 
 # Runtime data directory (generated master key / salt live here)
 /data/
+/deploy/fnos/media/
 
 # NOTE: `.sqlx/` is intentionally NOT ignored — it must be committed if
 # compile-time SQLx macros are ever enabled (docs/architecture.md §1.2).

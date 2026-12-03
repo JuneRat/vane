@@ -1,9 +1,14 @@
 target
 .git
 .env
+docker-compose.override.yml
+**/.env
+**/.env.*
+!**/.env.example
 *.dump
 **/vane-backup-*
 spike
 
 web/node_modules
 web/dist
+deploy/fnos/media

@@ -1,0 +1,91 @@
+# Intel fnOS: build the current source on the NAS, then run a fresh Emby stack.
+# Run from this directory; see ../../docs/deploy-fnos.md.
+name: vane-fnos
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  vane:
+    build:
+      context: ../..
+    image: vane:fnos
+    platform: linux/amd64
+    restart: unless-stopped
+    environment:
+      VANE_DATABASE_URL: postgres://vane:${VANE_PG_PASSWORD:?run init.sh first}@postgres:5432/vane
+      VANE_ADMIN_TOKEN: ${VANE_ADMIN_TOKEN:?run init.sh first}
+      VANE_OPEN115_APP_ID: ${VANE_OPEN115_APP_ID:?set the approved 115 App ID}
+      VANE_INTERNAL_BASE: http://vane:19798
+      VANE_DATA_DIR: /data
+      VANE_LOG_LEVEL: info
+      VANE_RESOLVER_LISTEN: 0.0.0.0:19798
+      VANE_ADMIN_LISTEN: 0.0.0.0:19799
+      TZ: Asia/Shanghai
+    volumes:
+      - vane-data:/data
+      - type: bind
+        source: ./media
+        target: /media
+        bind:
+          create_host_path: false
+    ports:
+      - "${NAS_IP:?set the NAS LAN IPv4 address}:8097:8097"
+      - "${NAS_IP:?set the NAS LAN IPv4 address}:19799:19799"
+    networks: [edge, backend]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging: *logging
+
+  postgres:
+    image: postgres:18-alpine
+    platform: linux/amd64
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vane
+      POSTGRES_PASSWORD: ${VANE_PG_PASSWORD:?run init.sh first}
+      POSTGRES_DB: vane
+      TZ: Asia/Shanghai
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vane -d vane"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [backend]
+    logging: *logging
+
+  emby:
+    # The version used in Vane's real Emby compatibility checks.
+    image: emby/embyserver:4.9.5.0
+    platform: linux/amd64
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+    volumes:
+      - emby-config:/config
+      - type: bind
+        source: ./media
+        target: /media
+        read_only: true
+        bind:
+          create_host_path: false
+    ports:
+      - "${NAS_IP:?set the NAS LAN IPv4 address}:8096:8096"
+    networks: [edge]
+    logging: *logging
+
+networks:
+  edge: {}
+  backend:
+    internal: true
+
+volumes:
+  vane-data: {}
+  pgdata: {}
+  emby-config: {}
