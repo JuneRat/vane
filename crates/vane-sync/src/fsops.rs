@@ -32,6 +32,7 @@ const DIR_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 const FILE_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::NONBLOCK)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
@@ -182,13 +183,16 @@ pub fn read_regular(dir: &File, name: &str, max: u64) -> io::Result<ReadOutcome>
     match open_nofollow(dir, name)? {
         None => Ok(ReadOutcome::Absent),
         Some(Existing::NotRegular(k)) => Ok(ReadOutcome::NotRegular(k)),
-        Some(Existing::Regular(mut file)) => {
+        Some(Existing::Regular(file)) => {
             let size = u64::try_from(fs::fstat(&file)?.st_size).unwrap_or(u64::MAX);
             if size > max {
                 return Ok(ReadOutcome::TooLarge(size));
             }
             let mut buf = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
-            file.read_to_end(&mut buf)?;
+            file.take(max.saturating_add(1)).read_to_end(&mut buf)?;
+            if buf.len() as u64 > max {
+                return Ok(ReadOutcome::TooLarge(buf.len() as u64));
+            }
             Ok(ReadOutcome::Content(buf))
         }
     }

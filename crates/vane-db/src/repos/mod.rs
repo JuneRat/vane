@@ -11,3 +11,5 @@ pub mod pending_deletes;
 pub mod prewarm;
 pub mod sync_runs;
 pub mod sync_tasks;
+
+pub mod events;

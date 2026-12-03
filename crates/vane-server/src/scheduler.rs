@@ -1,13 +1,12 @@
 //! Built-in periodic scheduler (architecture.md §6.1, §2.1, §7.1): every tick
 //! it resumes `PAUSED_COOLDOWN` runs whose cooldown has elapsed (also without
-//! a cron), fires tasks whose `cron_expr` (full scans) or
+//! a cron), never resumes FULL automatically, and fires tasks whose
 //! `incremental_cron_expr` (P2-1.3) is due, and watches refresh-token expiry
 //! (30-day warning window, then `REAUTH_REQUIRED`).
 //!
-//! Two independent schedules per task, each with its own cached slot: a
-//! changed expression is re-parsed on the next tick, a cleared one drops its
-//! slot. A paused run always wins — the task is resumed and neither schedule
-//! dispatches anything new on top of it.
+//! Incremental expressions are re-parsed on change; clearing one drops its
+//! cached slot. The legacy full-scan cache stays empty. A paused run blocks
+//! new work; FULL waits for the administrator to select its saved scope.
 //!
 //! Runs are spawned through [`crate::app::RunRegistry`] so graceful shutdown
 //! can wait for them; an in-memory set prevents dispatching the same task
@@ -199,17 +198,13 @@ impl Scheduler {
         self.running.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
-    /// Diagnostics: how many `cron_expr` (full-scan) slots are currently
-    /// cached. Entries are dropped on the tick after a task's expression is
-    /// cleared or the task is deleted. The incremental schedule has its own
-    /// cache ([`Self::cached_incremental`]).
+    /// Legacy diagnostics, always empty: full scans cannot be scheduled.
     #[must_use]
     pub fn cached_crons(&self) -> usize {
         self.cron.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
-    /// Cached `incremental_cron_expr` slots (P2-1.3), with the same lifecycle
-    /// as [`Self::cached_crons`].
+    /// Cached incremental schedules; cleared expressions and deleted tasks are pruned.
     #[must_use]
     pub fn cached_incremental(&self) -> usize {
         self.cron_incremental
@@ -226,6 +221,7 @@ impl Scheduler {
 
     /// One pass: refresh-token expiry housekeeping, then dispatch.
     pub async fn tick(&self) {
+        self.app.events.spawn_tick(Arc::clone(&self.app));
         if let Err(e) = self.refresh_expiries().await {
             tracing::warn!(error = %e, "refresh-token expiry check failed");
         }
@@ -274,12 +270,9 @@ impl Scheduler {
     async fn dispatch(&self) -> crate::Result<()> {
         let now = time::OffsetDateTime::now_utc();
         // Tasks that still carry an expression keep their cached slot.
-        let mut with_cron: HashSet<TaskId> = HashSet::new();
+        let with_cron: HashSet<TaskId> = HashSet::new();
         let mut with_incremental: HashSet<TaskId> = HashSet::new();
         for task in sync_tasks::list(&self.app.pool).await? {
-            if task.cron_expr().is_some() {
-                with_cron.insert(task.id());
-            }
             if task.incremental_cron_expr().is_some() {
                 with_incremental.insert(task.id());
             }
@@ -309,34 +302,28 @@ impl Scheduler {
             }
             // Priority rule: a paused run is resumed in its own mode and
             // neither schedule layers a new run on top of it.
-            if sync_runs::paused_run(&self.app.pool, task.id())
-                .await?
-                .is_some()
-            {
+            if let Some(paused) = sync_runs::paused_run(&self.app.pool, task.id()).await? {
+                if paused.mode()? == SyncRunMode::Full {
+                    continue;
+                }
                 self.spawn_run(
                     task.id(),
                     RunOptions {
                         force: true,
                         nowait: false,
-                        mode: SyncRunMode::Full,
+                        mode: SyncRunMode::Incremental,
                     },
                     "resuming PAUSED_COOLDOWN run",
                 );
                 continue;
             }
-            let full_due = task
-                .cron_expr()
-                .is_some_and(|expr| self.cron_due(Slot::Full, task.id(), expr));
             let incremental_due = task
                 .incremental_cron_expr()
                 .is_some_and(|expr| self.cron_due(Slot::Incremental, task.id(), expr));
-            let slot = if full_due {
-                Slot::Full
-            } else if incremental_due {
-                Slot::Incremental
-            } else {
+            if !incremental_due {
                 continue;
-            };
+            }
+            let slot = Slot::Incremental;
             self.spawn_run(
                 task.id(),
                 RunOptions {

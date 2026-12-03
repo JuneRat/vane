@@ -1,0 +1,294 @@
+//! Event source snapshots and durable coalesced task work. Never stores raw wire bodies.
+use crate::{DbError, error::Result};
+use serde_json::Value;
+use sqlx::PgPool;
+use time::OffsetDateTime;
+use uuid::Uuid;
+use vane_core::{
+    enums::{EventIssue, SyncRunMode, SyncRunStatus},
+    ids::{AccountId, TaskId},
+};
+
+#[derive(sqlx::FromRow)]
+pub struct Source {
+    pub account_id: Uuid,
+    pub cookie_enc: Vec<u8>,
+    pub generation: i64,
+    pub enabled: bool,
+    pub snapshot: Value,
+    pub partial_snapshot: Value,
+    pub coverage_gap: bool,
+    pub last_poll_at: Option<OffsetDateTime>,
+    pub last_success_at: Option<OffsetDateTime>,
+    pub next_poll_at: OffsetDateTime,
+    pub issue_code: Option<String>,
+}
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct Job {
+    pub id: Uuid,
+    pub task_id: Uuid,
+    pub file_id: String,
+    pub hint: Value,
+    pub generation: i64,
+    pub pending: bool,
+    pub needs_review: bool,
+    pub issue_code: Option<String>,
+    pub last_run_id: Option<Uuid>,
+    pub pending_since: OffsetDateTime,
+    pub observed_at: OffsetDateTime,
+}
+pub async fn source(pool: &PgPool, account: AccountId) -> Result<Option<Source>> {
+    Ok(sqlx::query_as("SELECT account_id,cookie_enc,generation,enabled,snapshot,partial_snapshot,coverage_gap,last_poll_at,last_success_at,next_poll_at,issue_code FROM account_event_sources WHERE account_id=$1").bind(account.as_uuid()).fetch_optional(pool).await?)
+}
+pub async fn enabled_accounts(pool: &PgPool) -> Result<Vec<Uuid>> {
+    Ok(sqlx::query_scalar("SELECT account_id FROM account_event_sources WHERE enabled=TRUE ORDER BY next_poll_at, account_id").fetch_all(pool).await?)
+}
+/// Caller holds AccountEvents lock. Rotation invalidates in-flight snapshots.
+pub async fn save_cookie(pool: &PgPool, account: AccountId, envelope: &[u8]) -> Result<()> {
+    sqlx::query("INSERT INTO account_event_sources(account_id,cookie_enc) VALUES($1,$2) ON CONFLICT(account_id) DO UPDATE SET cookie_enc=$2,generation=account_event_sources.generation+1,enabled=TRUE,issue_code=NULL,next_poll_at=NOW(),updated_at=NOW()")
+        .bind(account.as_uuid()).bind(envelope).execute(pool).await?;
+    Ok(())
+}
+pub async fn set_enabled(pool: &PgPool, account: AccountId, enabled: bool) -> Result<()> {
+    sqlx::query("UPDATE account_event_sources SET enabled=$2,generation=generation+1,next_poll_at=NOW(),updated_at=NOW() WHERE account_id=$1").bind(account.as_uuid()).bind(enabled).execute(pool).await?;
+    Ok(())
+}
+/// Complete snapshot and all affected tasks' hints are committed atomically.
+pub async fn commit_snapshot(
+    pool: &PgPool,
+    account: AccountId,
+    generation: i64,
+    snapshot: &Value,
+    hints: &[(String, Value)],
+) -> Result<bool> {
+    commit_observation(pool, account, generation, snapshot, hints, true).await
+}
+
+/// A bounded prefix may enqueue new hints without advancing the complete snapshot.
+pub async fn commit_partial(
+    pool: &PgPool,
+    account: AccountId,
+    generation: i64,
+    snapshot: &Value,
+    hints: &[(String, Value)],
+) -> Result<bool> {
+    commit_observation(pool, account, generation, snapshot, hints, false).await
+}
+async fn commit_observation(
+    pool: &PgPool,
+    account: AccountId,
+    generation: i64,
+    snapshot: &Value,
+    hints: &[(String, Value)],
+    complete: bool,
+) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    let valid:Option<i64>=sqlx::query_scalar("SELECT generation FROM account_event_sources WHERE account_id=$1 AND generation=$2 AND enabled=TRUE FOR UPDATE").bind(account.as_uuid()).bind(generation).fetch_optional(&mut *tx).await?;
+    if valid.is_none() {
+        return Ok(false);
+    }
+    let (ids, values): (Vec<_>, Vec<_>) = hints
+        .iter()
+        .cloned()
+        .collect::<std::collections::BTreeMap<_, _>>()
+        .into_iter()
+        .unzip();
+    sqlx::query("INSERT INTO task_event_jobs(task_id,file_id,hint)
+        SELECT t.id,h.file_id,h.hint FROM sync_tasks t CROSS JOIN UNNEST($2::varchar[],$3::jsonb[]) AS h(file_id,hint) WHERE t.account_id=$1
+        ON CONFLICT(task_id,file_id) DO UPDATE SET hint=EXCLUDED.hint,generation=task_event_jobs.generation+1,pending=TRUE,needs_review=FALSE,issue_code=NULL,next_attempt_at=NOW(),
+        pending_since=CASE WHEN task_event_jobs.pending THEN task_event_jobs.pending_since ELSE NOW() END,observed_at=NOW(),updated_at=NOW()")
+        .bind(account.as_uuid()).bind(ids).bind(values).execute(&mut *tx).await?;
+    sqlx::query("UPDATE account_event_sources SET
+        snapshot=CASE WHEN $3 THEN $2 ELSE snapshot END,
+        partial_snapshot=CASE WHEN $3 THEN '[]'::jsonb ELSE $2 END,
+        coverage_gap=coverage_gap OR (last_success_at IS NOT NULL AND last_success_at<NOW()-INTERVAL '24 hours'),
+        last_poll_at=NOW(),last_success_at=CASE WHEN $3 THEN NOW() ELSE last_success_at END,
+        next_poll_at=NOW()+INTERVAL '60 seconds',issue_code=$4,updated_at=NOW() WHERE account_id=$1")
+        .bind(account.as_uuid()).bind(snapshot).bind(complete).bind((!complete).then_some(EventIssue::Coverage.as_str())).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+pub async fn poll_failed(
+    pool: &PgPool,
+    account: AccountId,
+    generation: i64,
+    issue: EventIssue,
+) -> Result<()> {
+    let delay = if issue == EventIssue::RateLimited {
+        1800
+    } else {
+        300
+    };
+    sqlx::query("UPDATE account_event_sources SET last_poll_at=NOW(),issue_code=$3,next_poll_at=NOW()+make_interval(secs=>$4),enabled=CASE WHEN $5 THEN FALSE ELSE enabled END,updated_at=NOW() WHERE account_id=$1 AND generation=$2")
+        .bind(account.as_uuid()).bind(generation).bind(issue.as_str()).bind(f64::from(delay)).bind(issue==EventIssue::Auth).execute(pool).await?;
+    Ok(())
+}
+/// Group the quiet window by hinted directory. The worker must still resolve
+/// current locations; hints are never treated as authoritative paths.
+pub async fn due_jobs(pool: &PgPool, account: AccountId) -> Result<Vec<Job>> {
+    Ok(sqlx::query_as("WITH waiting AS MATERIALIZED (
+        SELECT j.*, CASE WHEN j.hint->>'is_dir'='true' THEN j.file_id
+            ELSE COALESCE(j.hint->>'parent_id',j.file_id) END AS target
+        FROM task_event_jobs j JOIN sync_tasks t ON t.id=j.task_id
+        WHERE t.account_id=$1 AND t.enabled=TRUE AND j.pending=TRUE AND j.run_generation IS NULL
+            AND NOT EXISTS(SELECT 1 FROM sync_runs r WHERE r.task_id=t.id AND r.status=ANY($2::varchar[]))
+    ), ready AS (
+        SELECT task_id,target,MIN(pending_since) AS oldest FROM waiting GROUP BY task_id,target
+        HAVING MIN(next_attempt_at)<=NOW() AND
+            (MAX(observed_at)<=NOW()-INTERVAL '15 seconds' OR MIN(pending_since)<=NOW()-INTERVAL '120 seconds')
+    ), tasks AS (
+        SELECT task_id,MIN(oldest) AS oldest FROM ready GROUP BY task_id ORDER BY MIN(oldest),task_id LIMIT 2
+    ) SELECT j.id,j.task_id,j.file_id,j.hint,j.generation,j.pending,j.needs_review,j.issue_code,
+        j.last_run_id,j.pending_since,j.observed_at
+      FROM waiting j JOIN ready r ON r.task_id=j.task_id AND r.target=j.target
+        JOIN tasks t ON t.task_id=j.task_id
+      WHERE j.next_attempt_at<=NOW() ORDER BY t.oldest,j.pending_since,j.id LIMIT 64")
+      .bind(account.as_uuid()).bind(vec![SyncRunStatus::Running.as_str(),SyncRunStatus::PausedCooldown.as_str()]).fetch_all(pool).await?)
+}
+pub async fn jobs(pool: &PgPool, task: TaskId) -> Result<Vec<Job>> {
+    Ok(sqlx::query_as("SELECT id,task_id,file_id,hint,generation,pending,needs_review,issue_code,last_run_id,pending_since,observed_at FROM task_event_jobs WHERE task_id=$1 AND (pending OR needs_review) ORDER BY updated_at DESC,id DESC LIMIT 100").bind(task.as_uuid()).fetch_all(pool).await?)
+}
+pub async fn counts(pool: &PgPool, account: AccountId) -> Result<(i64, i64)> {
+    Ok(sqlx::query_as("SELECT COUNT(*) FILTER(WHERE j.pending),COUNT(*) FILTER(WHERE j.needs_review) FROM task_event_jobs j JOIN sync_tasks t ON t.id=j.task_id WHERE t.account_id=$1").bind(account.as_uuid()).fetch_one(pool).await?)
+}
+/// Generation fencing keeps a newly arrived hint pending while its predecessor completes.
+pub async fn settle(
+    pool: &PgPool,
+    job: &Job,
+    run: Option<Uuid>,
+    retry: bool,
+    issue: Option<EventIssue>,
+) -> Result<()> {
+    sqlx::query("UPDATE task_event_jobs SET pending=$3,needs_review=$4,issue_code=$5,last_run_id=COALESCE($6,last_run_id),next_attempt_at=NOW()+INTERVAL '60 seconds',updated_at=NOW() WHERE id=$1 AND generation=$2")
+        .bind(job.id).bind(job.generation).bind(retry).bind(!retry && issue.is_some()).bind(issue.map(EventIssue::as_str)).bind(run).execute(pool).await?;
+    Ok(())
+}
+pub async fn retry(pool: &PgPool, task: TaskId, job: Uuid) -> Result<bool> {
+    Ok(sqlx::query("UPDATE task_event_jobs SET pending=TRUE,needs_review=FALSE,issue_code=NULL,generation=generation+1,next_attempt_at=NOW(),pending_since=NOW(),observed_at=NOW()-INTERVAL '15 seconds',updated_at=NOW() WHERE task_id=$1 AND id=$2").bind(task.as_uuid()).bind(job).execute(pool).await?.rows_affected()==1)
+}
+/// Clear an operator-reviewed hint explicitly; this never changes files.
+pub async fn dismiss(pool: &PgPool, task: TaskId, job: Uuid) -> Result<bool> {
+    Ok(
+        sqlx::query("DELETE FROM task_event_jobs WHERE task_id=$1 AND id=$2 AND pending=FALSE")
+            .bind(task.as_uuid())
+            .bind(job)
+            .execute(pool)
+            .await?
+            .rows_affected()
+            == 1,
+    )
+}
+pub async fn cleanup(pool: &PgPool) -> Result<()> {
+    sqlx::query("DELETE FROM task_event_jobs WHERE pending=FALSE AND needs_review=FALSE AND updated_at<NOW()-INTERVAL '7 days'").execute(pool).await?;
+    Ok(())
+}
+pub fn invalid_snapshot() -> DbError {
+    DbError::invariant("invalid normalized event snapshot")
+}
+
+/// Operator acknowledgement after manually reviewing affected directories.
+pub async fn acknowledge_gap(pool: &PgPool, account: AccountId) -> Result<()> {
+    sqlx::query(
+        "UPDATE account_event_sources SET coverage_gap=FALSE,updated_at=NOW() WHERE account_id=$1",
+    )
+    .bind(account.as_uuid())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Generation-stamped membership persisted before a batch starts network work.
+pub struct BatchLink {
+    pub job_id: Uuid,
+    pub generation: i64,
+    pub directory_id: String,
+    pub requires_review: bool,
+    pub known: bool,
+}
+pub async fn attach_batch(pool: &PgPool, run: Uuid, links: &[BatchLink]) -> Result<()> {
+    let ids: Vec<_> = links.iter().map(|l| l.job_id).collect();
+    let generations: Vec<_> = links.iter().map(|l| l.generation).collect();
+    let directories: Vec<_> = links.iter().map(|l| l.directory_id.as_str()).collect();
+    let review: Vec<_> = links.iter().map(|l| l.requires_review).collect();
+    let known: Vec<_> = links.iter().map(|l| l.known).collect();
+    sqlx::query("UPDATE task_event_jobs j SET last_run_id=$1,run_generation=b.generation,
+        run_directory_id=b.directory_id,run_requires_review=b.review,run_known=b.known,updated_at=NOW()
+        FROM UNNEST($2::uuid[],$3::bigint[],$4::varchar[],$5::boolean[],$6::boolean[])
+            AS b(id,generation,directory_id,review,known),sync_runs r
+        WHERE r.id=$1 AND r.mode=$7 AND r.task_id=j.task_id AND j.id=b.id
+            AND j.generation=b.generation AND j.pending=TRUE AND j.run_generation IS NULL")
+        .bind(run).bind(ids).bind(generations).bind(directories).bind(review).bind(known)
+        .bind(SyncRunMode::Event.as_str()).execute(pool).await?;
+    Ok(())
+}
+#[derive(sqlx::FromRow)]
+pub struct LinkedJob {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    pub run_generation: i64,
+    pub directory_id: String,
+    pub requires_review: bool,
+    pub known: bool,
+    pub status: String,
+    pub stats: Value,
+}
+/// Terminal results may have been produced by the scheduler after a crash/cooldown.
+pub async fn finished_links(pool: &PgPool, account: AccountId) -> Result<Vec<LinkedJob>> {
+    Ok(sqlx::query_as("SELECT j.id,j.last_run_id AS run_id,j.run_generation,
+        j.run_directory_id AS directory_id,j.run_requires_review AS requires_review,j.run_known AS known,r.status,r.stats
+        FROM task_event_jobs j JOIN sync_tasks t ON t.id=j.task_id JOIN sync_runs r ON r.id=j.last_run_id
+        WHERE t.account_id=$1 AND j.run_generation IS NOT NULL AND r.status<>ALL($2::varchar[])
+        ORDER BY j.pending_since,j.id LIMIT 128")
+        .bind(account.as_uuid()).bind(vec![SyncRunStatus::Running.as_str(),SyncRunStatus::PausedCooldown.as_str()])
+        .fetch_all(pool).await?)
+}
+/// An older batch can release its association, but cannot acknowledge a newer hint.
+pub async fn finish_link(pool: &PgPool, link: &LinkedJob, issue: Option<EventIssue>) -> Result<()> {
+    sqlx::query("UPDATE task_event_jobs SET
+        pending=CASE WHEN generation=$2 THEN FALSE ELSE pending END,
+        needs_review=CASE WHEN generation=$2 THEN $4 ELSE needs_review END,
+        issue_code=CASE WHEN generation=$2 THEN $5 ELSE issue_code END,
+        run_generation=NULL,run_directory_id=NULL,run_requires_review=FALSE,run_known=FALSE,updated_at=NOW()
+        WHERE id=$1 AND run_generation=$2 AND last_run_id=$3")
+        .bind(link.id).bind(link.run_generation).bind(link.run_id).bind(issue.is_some()).bind(issue.map(EventIssue::as_str))
+        .execute(pool).await?;
+    Ok(())
+}
+#[derive(sqlx::FromRow)]
+pub struct QueueMetrics {
+    pub pending: i64,
+    pub needs_review: i64,
+    pub oldest_pending_at: Option<OffsetDateTime>,
+}
+#[derive(sqlx::FromRow, serde::Serialize)]
+pub struct RunMetrics {
+    pub batches: String,
+    pub directory_requests: String,
+    pub merged_reconciliations: String,
+}
+/// Observational totals over retained runs; no filenames or credentials enter telemetry.
+pub async fn metrics(
+    pool: &PgPool,
+    account: Option<AccountId>,
+    task: Option<TaskId>,
+) -> Result<(QueueMetrics, RunMetrics)> {
+    let queue = sqlx::query_as(
+        "SELECT COUNT(*) FILTER(WHERE j.pending) AS pending,
+        COUNT(*) FILTER(WHERE j.needs_review) AS needs_review,
+        MIN(j.pending_since) FILTER(WHERE j.pending) AS oldest_pending_at
+        FROM task_event_jobs j JOIN sync_tasks t ON t.id=j.task_id
+        WHERE ($1::uuid IS NULL OR t.account_id=$1) AND ($2::uuid IS NULL OR t.id=$2)",
+    )
+    .bind(account.map(|a| a.as_uuid()))
+    .bind(task.map(|t| t.as_uuid()))
+    .fetch_one(pool)
+    .await?;
+    let runs = sqlx::query_as("SELECT COUNT(*)::text AS batches,
+        COALESCE(SUM((r.stats->>'directory_requests')::numeric),0)::text AS directory_requests,
+        COALESCE(SUM((r.stats->>'event_merged')::numeric) FILTER(WHERE r.status=$4),0)::text AS merged_reconciliations
+        FROM sync_runs r JOIN sync_tasks t ON t.id=r.task_id WHERE r.mode=$3
+        AND ($1::uuid IS NULL OR t.account_id=$1) AND ($2::uuid IS NULL OR t.id=$2)")
+        .bind(account.map(|a|a.as_uuid())).bind(task.map(|t|t.as_uuid()))
+        .bind(SyncRunMode::Event.as_str()).bind(SyncRunStatus::Completed.as_str()).fetch_one(pool).await?;
+    Ok((queue, runs))
+}

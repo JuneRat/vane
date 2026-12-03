@@ -5,6 +5,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
+#[path = "pg_admin/controls.rs"]
+mod controls;
+#[path = "pg_admin/diagnostics.rs"]
+mod diagnostic_cases;
+#[path = "pg_admin/events.rs"]
+mod event_cases;
+#[path = "pg_admin/files.rs"]
+mod managed_file_cases;
 #[path = "pg_admin/prewarm.rs"]
 mod prewarm_cases;
 
@@ -14,7 +22,7 @@ use std::{
 };
 
 use common::*;
-use sqlx::PgPool;
+use sqlx::{ConnectOptions, PgPool};
 use time::format_description::well_known::Rfc3339;
 use vane_core::{
     credentials::CredentialStore,
@@ -102,10 +110,9 @@ where
     let storage = MockDriver::shared();
     storage.default_download("https://cdn.example/x.mkv", Some(7200));
     let dir = tempfile::tempdir().unwrap();
-    let url = std::env::var("VANE_TEST_DATABASE_URL").unwrap();
-    let env = test_env(dir.path(), &url);
+    let url = pool.connect_options().to_url_lossy();
+    let env = test_env(dir.path(), url.as_str());
     let app = bootstrap_app(env, open115, Arc::clone(&storage)).await;
-    let _ = pool;
     (
         Fixture {
             app,
@@ -267,7 +274,7 @@ async fn trigger(app: &Arc<vane_server::App>, id: uuid::Uuid) -> (u16, serde_jso
         "POST",
         &format!("/api/v1/sync-tasks/{id}/run"),
         Some(TOKEN),
-        None,
+        Some(serde_json::json!({"mode":"FULL","directory":"/"})),
     )
     .await
 }
@@ -741,7 +748,7 @@ async fn sync_tasks_validate_roots_and_freeze_ownership_after_records() {
         "POST",
         &format!("/api/v1/sync-tasks/{a_id}/run"),
         Some(TOKEN),
-        Some(serde_json::json!({ "force": true })),
+        Some(serde_json::json!({ "force": true, "directory":"/" })),
     )
     .await;
     assert_eq!(status, 200, "{body}");
@@ -879,7 +886,7 @@ async fn run_trigger_completes_and_reports_busy() {
         "POST",
         &format!("/api/v1/sync-tasks/{id}/run"),
         Some(TOKEN),
-        Some(serde_json::json!({ "force": false })),
+        Some(serde_json::json!({ "force": false, "directory":"/" })),
     )
     .await;
     assert_eq!(status, 409, "{body}");
@@ -909,6 +916,143 @@ async fn run_trigger_completes_and_reports_busy() {
     )
     .await;
     assert_eq!(status, 200);
+}
+
+#[tokio::test]
+#[ignore]
+async fn run_history_filters_and_cursor_survive_new_runs_and_timestamp_ties() {
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let app = &fx.app;
+    let account = create_account(app, &format!("history-{}", fx.tag)).await;
+    let (task, id) = create_task(app, account, format!("{}/history", fx.root()), None).await;
+    let mut ids = Vec::new();
+    for _ in 0..5 {
+        let run = sync_runs::start(&pool, task, SyncRunMode::Full, 0, 0)
+            .await
+            .unwrap();
+        sync_runs::set_status(&pool, run.id, SyncRunStatus::Completed, None)
+            .await
+            .unwrap();
+        ids.push(run.id.as_uuid());
+    }
+    // Same timestamp: UUID is the deterministic tie-breaker, not task run_seq.
+    sqlx::query("UPDATE sync_runs SET started_at = '2026-01-01T00:00:00Z' WHERE task_id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    ids.sort_unstable_by(|a, b| b.cmp(a));
+    let query = format!("/api/v1/sync-runs?task_id={id}&status=COMPLETED&mode=FULL&limit=2");
+    let (status, first) = admin_call(Arc::clone(app), "GET", &query, Some(TOKEN), None).await;
+    assert_eq!(status, 200, "{first}");
+    let values = |rows: &serde_json::Value| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().parse::<uuid::Uuid>().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(values(&first), ids[..2]);
+    let arrival = sync_runs::start(&pool, task, SyncRunMode::Full, 0, 0)
+        .await
+        .unwrap();
+    sync_runs::set_status(&pool, arrival.id, SyncRunStatus::Completed, None)
+        .await
+        .unwrap();
+    let new = sync_runs::start(&pool, task, SyncRunMode::Incremental, 0, 0)
+        .await
+        .unwrap();
+    let (status, second) = admin_call(
+        Arc::clone(app),
+        "GET",
+        &format!("{query}&before={}", ids[1]),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{second}");
+    assert_eq!(values(&second), ids[2..4]);
+    let (_, last) = admin_call(
+        Arc::clone(app),
+        "GET",
+        &format!("{query}&before={}", ids[3]),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(values(&last), ids[4..]);
+    let (_, filtered) = admin_call(
+        Arc::clone(app),
+        "GET",
+        &format!("/api/v1/sync-runs?task_id={id}&status=RUNNING&mode=INCREMENTAL"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(values(&filtered), vec![new.id.as_uuid()]);
+    let (_, no_match) = admin_call(
+        Arc::clone(app),
+        "GET",
+        &format!("/api/v1/sync-runs?task_id={id}&status=RUNNING&mode=FULL"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert!(values(&no_match).is_empty());
+    let (_, other_task) = admin_call(
+        Arc::clone(app),
+        "GET",
+        &format!("/api/v1/sync-runs?task_id={}", uuid::Uuid::now_v7()),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert!(values(&other_task).is_empty());
+    let (_, missing_cursor) = admin_call(
+        Arc::clone(app),
+        "GET",
+        &format!("{query}&before={}", uuid::Uuid::now_v7()),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert!(values(&missing_cursor).is_empty());
+    let (_, end) = admin_call(
+        Arc::clone(app),
+        "GET",
+        &format!("{query}&before={}", ids[4]),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert!(values(&end).is_empty());
+    let (_, clamped) = admin_call(
+        Arc::clone(app),
+        "GET",
+        &format!("/api/v1/sync-runs?task_id={id}&limit=0"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(clamped.as_array().unwrap().len(), 1);
+    let (_, latest) = admin_call(Arc::clone(app), "GET", &query, Some(TOKEN), None).await;
+    assert_eq!(latest[0]["id"], arrival.id.as_uuid().to_string());
+    for invalid in ["status=INVALID", "mode=INVALID", "before=not-a-uuid"] {
+        let (status, _) = admin_call(
+            Arc::clone(app),
+            "GET",
+            &format!("/api/v1/sync-runs?{invalid}"),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(status, 400);
+    }
+    let (status, _) = admin_call(Arc::clone(app), "GET", &query, None, None).await;
+    assert_eq!(status, 401);
+    sync_tasks::delete(&pool, task).await.unwrap();
+    accounts::delete(&pool, account).await.unwrap();
 }
 
 #[tokio::test]
@@ -1192,26 +1336,29 @@ async fn scheduler_resumes_paused_runs_and_flags_expired_refresh_tokens() {
     // Slow listings keep the resumed run in flight across the next tick.
     set_listing_delay(&fx.storage, Duration::from_secs(2));
     // A resumable paused run with no cooldown, and an expiring refresh token.
-    let run = sync_runs::start(&pool, t, SyncRunMode::Full, 0, 0)
+    let run = sync_runs::start(&pool, t, SyncRunMode::Incremental, 0, 0)
         .await
         .unwrap();
-    sync_runs::commit_page(
-        &pool,
-        run.id,
-        &[],
-        &serde_json::json!({ "queue": [{ "dir_id": "0", "rel_path": "", "depth": 0 }], "cursors": [null] }),
-    )
-    .await
-    .unwrap();
+    sync_runs::commit_page(&pool, run.id, &[], &serde_json::json!({ "next_offset": 0 }))
+        .await
+        .unwrap();
     sync_runs::set_status(&pool, run.id, SyncRunStatus::PausedCooldown, None)
         .await
         .unwrap();
 
     let scheduler = Scheduler::new(Arc::clone(app), SchedulerConfig::default());
     scheduler.tick().await;
-    assert!(scheduler.is_running(t), "paused run dispatched");
+    assert_eq!(
+        sync_runs::list_for_task(&pool, t, 5).await.unwrap().len(),
+        1,
+        "paused run retains its identity"
+    );
     scheduler.tick().await;
-    assert!(scheduler.is_running(t), "still in flight, dispatched once");
+    assert_eq!(
+        sync_runs::list_for_task(&pool, t, 5).await.unwrap().len(),
+        1,
+        "second tick never layers a new run"
+    );
     wait_runs(&pool, t, 1).await;
     assert!(
         until(
@@ -1245,7 +1392,7 @@ async fn scheduler_resumes_paused_runs_and_flags_expired_refresh_tokens() {
     )
     .await;
     assert_eq!(status, 200);
-    let run = sync_runs::start(&pool, t, SyncRunMode::Full, 0, 0)
+    let run = sync_runs::start(&pool, t, SyncRunMode::Incremental, 0, 0)
         .await
         .unwrap();
     sync_runs::set_status(&pool, run.id, SyncRunStatus::PausedCooldown, None)
@@ -1280,7 +1427,7 @@ async fn scheduler_resumes_paused_runs_and_flags_expired_refresh_tokens() {
     )
     .await;
     assert_eq!(status, 200);
-    let run = sync_runs::start(&pool, t, SyncRunMode::Full, 0, 0)
+    let run = sync_runs::start(&pool, t, SyncRunMode::Incremental, 0, 0)
         .await
         .unwrap();
     sync_runs::set_status(&pool, run.id, SyncRunStatus::PausedCooldown, None)
@@ -1297,110 +1444,59 @@ async fn scheduler_resumes_paused_runs_and_flags_expired_refresh_tokens() {
 
 #[tokio::test]
 #[ignore]
-async fn cron_expressions_are_validated_normalised_and_hot_reloaded() {
-    let Some(pool) = pg().await else { return };
+async fn full_cron_is_rejected_and_legacy_values_never_dispatch() {
+    let Some(pool) = pg().await else {
+        return;
+    };
     let fx = fixture(&pool).await;
     let app = &fx.app;
     let account = create_account(app, &format!("acct-{}", fx.tag)).await;
-    set_listing(&fx.storage, vec![]);
-    let (t, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
-    let patch = |body: serde_json::Value| {
-        let app = Arc::clone(app);
-        async move {
-            admin_call(
-                app,
-                "PATCH",
-                &format!("/api/v1/sync-tasks/{id}"),
-                Some(TOKEN),
-                Some(body),
-            )
-            .await
-        }
-    };
-    // The familiar 5-field form is accepted and stored with its seconds field.
-    let (status, task) = patch(serde_json::json!({ "cron_expr": "*/30 * * * *" })).await;
-    assert_eq!(status, 200, "{task}");
-    assert_eq!(task["cron_expr"], "0 */30 * * * *");
-    // Garbage is refused before anything is written.
-    let (status, err) = patch(serde_json::json!({ "cron_expr": "every tuesday" })).await;
-    assert_eq!(status, 400, "{err}");
-    assert_eq!(err["error"]["code"], "bad_request");
-    let (status, task) = patch(serde_json::json!({ "cron_expr": "* * * *" })).await;
-    assert_eq!(status, 400, "4 fields: {task}");
-    let (_, task) = admin_call(
-        Arc::clone(app),
-        "GET",
-        &format!("/api/v1/sync-tasks/{id}"),
-        Some(TOKEN),
-        None,
-    )
-    .await;
-    assert_eq!(
-        task["cron_expr"], "0 */30 * * * *",
-        "unchanged by refused patches"
-    );
-
-    // Hot reload: a daily 3 AM slot never fires; patched to every second, the
-    // scheduler picks the new expression up on its next tick.
-    let scheduler = Scheduler::new(Arc::clone(app), SchedulerConfig::default());
-    assert_eq!(
-        patch(serde_json::json!({ "cron_expr": "0 0 3 * * *" }))
-            .await
-            .0,
-        200
-    );
-    scheduler.tick().await;
-    assert!(!scheduler.is_running(t), "3 AM is not due");
-    assert_eq!(
-        patch(serde_json::json!({ "cron_expr": "* * * * * *" }))
-            .await
-            .0,
-        200
-    );
-    scheduler.tick().await; // registers the new expression, waits for its slot
-    assert!(!scheduler.is_running(t));
-    tokio::time::sleep(Duration::from_millis(1300)).await;
-    scheduler.tick().await;
-    assert!(
-        until(
-            || async {
-                scheduler.is_running(t)
-                    || sync_runs::list_for_task(&pool, t, 5).await.unwrap().len() == 1
-            },
-            Duration::from_secs(5)
+    let (task, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
+    for expr in ["*/30 * * * *", "* * * * * *", "every tuesday"] {
+        let (status, _) = admin_call(
+            app.clone(),
+            "PATCH",
+            &format!("/api/v1/sync-tasks/{id}"),
+            Some(TOKEN),
+            Some(serde_json::json!({"cron_expr":expr})),
         )
-        .await,
-        "patched expression took effect without a restart"
-    );
-    wait_runs(&pool, t, 1).await;
+        .await;
+        assert_eq!(status, 400);
+    }
+    sqlx::query("UPDATE sync_tasks SET cron_expr='* * * * * *' WHERE id=$1")
+        .bind(task.as_uuid())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let scheduler = Scheduler::new(app.clone(), SchedulerConfig::default());
+    scheduler.tick().await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    scheduler.tick().await;
+    assert_eq!(scheduler.cached_crons(), 0);
+    assert!(!scheduler.is_running(task));
     assert!(
-        until(
-            || async { scheduler.running() == 0 },
-            Duration::from_secs(5)
-        )
-        .await,
-        "registry still reports the task as running"
+        sync_runs::list_for_task(&pool, task, 5)
+            .await
+            .unwrap()
+            .is_empty()
     );
-
-    // `null` clears the expression: the task is never dispatched on a slot again
-    // and its cached slot is dropped on the next tick.
-    assert_eq!(
-        scheduler.cached_crons(),
-        1,
-        "the every-second expression is cached"
-    );
-    let (status, task) = patch(serde_json::json!({ "cron_expr": null })).await;
-    assert_eq!(status, 200, "{task}");
-    assert!(task["cron_expr"].is_null(), "{task}");
+    let run = sync_runs::start(&pool, task, SyncRunMode::Full, 0, 0)
+        .await
+        .unwrap();
+    sync_runs::set_status(&pool, run.id, SyncRunStatus::PausedCooldown, None)
+        .await
+        .unwrap();
     scheduler.tick().await;
+    assert!(!scheduler.is_running(task));
     assert_eq!(
-        scheduler.cached_crons(),
-        0,
-        "a cleared expression leaves the cache"
+        sync_runs::get(&pool, run.id).await.unwrap().unwrap().status,
+        "PAUSED_COOLDOWN"
     );
-    tokio::time::sleep(Duration::from_millis(1300)).await;
-    scheduler.tick().await;
-    assert!(!scheduler.is_running(t), "no cron, no dispatch");
+    sqlx::query("UPDATE sync_tasks SET cron_expr=NULL WHERE id=$1")
+        .bind(task.as_uuid())
+        .execute(&pool)
+        .await
+        .unwrap();
 }
 
 /// P2-1.1: `incremental_cron_expr` is a sibling of `cron_expr` with the very

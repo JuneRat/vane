@@ -161,6 +161,7 @@ pub struct App {
     alerts: crate::alerts::AlertWorker,
     /// Device-code sessions.
     pub sessions: Arc<AuthSessions>,
+    pub events: Arc<crate::events::EventService>,
     /// Background runs.
     pub runs: Arc<RunRegistry>,
     /// Entry rate limit of `POST /api/v1/sync/trigger-path`; shared by every
@@ -320,6 +321,9 @@ impl App {
             nodes: Arc::new(crate::nodes::NodeRegistry::default()),
             notifier,
             sessions: Arc::new(AuthSessions::new(Duration::from_secs(10 * 60))),
+            events: Arc::new(
+                crate::events::EventService::new().map_err(|_| BootError::AlertClient)?,
+            ),
             runs: Arc::new(RunRegistry::default()),
             webhook_limiter: Arc::new(WebhookLimiter::default()),
             alerts,

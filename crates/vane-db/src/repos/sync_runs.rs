@@ -18,7 +18,7 @@ use crate::{
 
 const COLUMNS: &str =
     "id, task_id, run_seq, mode, status, failed_dirs, baseline_video_count, baseline_meta_count,
-    bfs_checkpoint, stats, error_summary, started_at, finished_at";
+    bfs_checkpoint, stats, error_summary, started_at, finished_at, cancel_requested, progress, scope_path";
 
 /// A freshly allocated run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +39,18 @@ pub async fn start(
     baseline_video: u32,
     baseline_meta: u32,
 ) -> Result<NewRun> {
+    start_with_checkpoint(pool, task_id, mode, baseline_video, baseline_meta, None).await
+}
+
+/// Allocate a run and its initial exact selection atomically before admission.
+pub async fn start_with_checkpoint(
+    pool: &PgPool,
+    task_id: TaskId,
+    mode: SyncRunMode,
+    baseline_video: u32,
+    baseline_meta: u32,
+    checkpoint: Option<&Value>,
+) -> Result<NewRun> {
     let mut tx = pool.begin().await?;
     let id = Uuid::now_v7();
     let run_seq: i64 = sqlx::query_scalar(
@@ -49,8 +61,8 @@ pub async fn start(
     .await?
     .ok_or_else(|| DbError::invariant("sync task vanished while allocating run_seq"))?;
     sqlx::query(
-        "INSERT INTO sync_runs (id, task_id, run_seq, mode, status, baseline_video_count, baseline_meta_count)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        "INSERT INTO sync_runs (id, task_id, run_seq, mode, status, baseline_video_count, baseline_meta_count, bfs_checkpoint, scope_path)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(id)
     .bind(task_id.as_uuid())
@@ -59,6 +71,8 @@ pub async fn start(
     .bind(SyncRunStatus::Running.as_str())
     .bind(i32::try_from(baseline_video).map_err(|_| DbError::invariant("baseline exceeds i32"))?)
     .bind(i32::try_from(baseline_meta).map_err(|_| DbError::invariant("baseline exceeds i32"))?)
+    .bind(checkpoint)
+    .bind(if mode == SyncRunMode::Full { checkpoint.and_then(|v|v.get("target")).and_then(Value::as_str) } else { None })
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -134,6 +148,7 @@ pub async fn purge_orphan_staging(pool: &PgPool) -> Result<u64> {
     .bind(vec![
         SyncRunStatus::Completed.as_str(),
         SyncRunStatus::AbortedError.as_str(),
+        SyncRunStatus::Cancelled.as_str(),
         SyncRunStatus::DeleteFrozen.as_str(),
     ])
     .execute(pool)
@@ -149,6 +164,35 @@ pub async fn list_for_task(pool: &PgPool, task_id: TaskId, limit: i64) -> Result
     ))
     .bind(task_id.as_uuid())
     .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(Into::into)
+}
+
+/// Filtered audit history, in a stable newest-first order. The cursor's stored
+/// start time (not an offset) keeps older pages stable when new runs arrive.
+pub async fn list_page(
+    pool: &PgPool,
+    task_id: Option<TaskId>,
+    status: Option<SyncRunStatus>,
+    mode: Option<SyncRunMode>,
+    before: Option<SyncRunId>,
+    limit: i64,
+) -> Result<Vec<SyncRunRow>> {
+    sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM sync_runs
+         WHERE ($1::uuid IS NULL OR task_id = $1)
+           AND ($2::text IS NULL OR status = $2)
+           AND ($3::text IS NULL OR mode = $3)
+           AND ($4::uuid IS NULL OR (started_at, id) <
+                (SELECT started_at, id FROM sync_runs WHERE id = $4))
+         ORDER BY started_at DESC, id DESC LIMIT $5"
+    ))
+    .bind(task_id.map(|id| id.as_uuid()))
+    .bind(status.map(SyncRunStatus::as_str))
+    .bind(mode.map(SyncRunMode::as_str))
+    .bind(before.map(|id| id.as_uuid()))
+    .bind(limit.clamp(1, 200))
     .fetch_all(pool)
     .await
     .map_err(Into::into)
@@ -175,7 +219,7 @@ pub async fn commit_page(
     Ok(())
 }
 
-/// Restart a subtree whose checkpoint no longer identifies the requested path.
+/// Restart a subtree or selected-file listing that requires fresh remote facts.
 /// Reset the cursor and its staged files together so a restart can be retried.
 pub async fn restart_listing(pool: &PgPool, run_id: SyncRunId, checkpoint: &Value) -> Result<()> {
     let mut tx = pool.begin().await?;
@@ -183,13 +227,16 @@ pub async fn restart_listing(pool: &PgPool, run_id: SyncRunId, checkpoint: &Valu
         .bind(run_id.as_uuid())
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE sync_runs SET bfs_checkpoint = $2, failed_dirs = 0 WHERE id = $1 AND mode = $3 RETURNING id")
+    sqlx::query("UPDATE sync_runs SET bfs_checkpoint = $2, failed_dirs = 0 WHERE id = $1 AND mode IN ($3, $4, $5, $6) RETURNING id")
         .bind(run_id.as_uuid())
         .bind(checkpoint)
         .bind(SyncRunMode::PathTrigger.as_str())
+        .bind(SyncRunMode::FileRepair.as_str())
+        .bind(SyncRunMode::Full.as_str())
+        .bind(SyncRunMode::Event.as_str())
         .fetch_optional(&mut *tx)
         .await?
-        .ok_or_else(|| DbError::invariant("only a PATH_TRIGGER run can restart a subtree"))?;
+        .ok_or_else(|| DbError::invariant("only a targeted run can restart its listing"))?;
     tx.commit().await?;
     Ok(())
 }
@@ -283,7 +330,10 @@ pub async fn set_status(
 ) -> Result<bool> {
     let finished = matches!(
         status,
-        SyncRunStatus::Completed | SyncRunStatus::AbortedError | SyncRunStatus::DeleteFrozen
+        SyncRunStatus::Completed
+            | SyncRunStatus::AbortedError
+            | SyncRunStatus::DeleteFrozen
+            | SyncRunStatus::Cancelled
     );
     let n = sqlx::query(
         "UPDATE sync_runs
@@ -349,8 +399,9 @@ pub async fn clear_checkpoint(pool: &PgPool, run_id: SyncRunId) -> Result<bool> 
 /// abort live runs.
 pub async fn reconcile_stale_running(pool: &PgPool, reason: &str) -> Result<(u64, u64)> {
     let candidates: Vec<Uuid> =
-        sqlx::query_scalar("SELECT DISTINCT task_id FROM sync_runs WHERE status = $1")
+        sqlx::query_scalar("SELECT DISTINCT task_id FROM sync_runs WHERE status = $1 OR (status=$2 AND cancel_requested)")
             .bind(SyncRunStatus::Running.as_str())
+            .bind(SyncRunStatus::PausedCooldown.as_str())
             .fetch_all(pool)
             .await?;
     let (mut paused, mut aborted) = (0u64, 0u64);
@@ -376,6 +427,13 @@ pub async fn reconcile_stale_running(pool: &PgPool, reason: &str) -> Result<(u64
 /// before, scoped to `task_id`). The caller holds the task lock.
 async fn reconcile_task(pool: &PgPool, task_id: Uuid, reason: &str) -> Result<(u64, u64)> {
     let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE sync_runs SET status=$2, finished_at=NOW(), error_summary='stopped by operator', bfs_checkpoint=NULL
+        WHERE task_id=$1 AND cancel_requested AND status=ANY($3::varchar[])")
+        .bind(task_id).bind(SyncRunStatus::Cancelled.as_str())
+        .bind(vec![SyncRunStatus::Running.as_str(), SyncRunStatus::PausedCooldown.as_str()])
+        .execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM sync_run_items WHERE sync_run_id IN (SELECT id FROM sync_runs WHERE task_id=$1 AND status=$2)")
+        .bind(task_id).bind(SyncRunStatus::Cancelled.as_str()).execute(&mut *tx).await?;
     let paused = sqlx::query(
         "UPDATE sync_runs SET status = $2, error_summary = $3
          WHERE status = $1 AND task_id = $4 AND bfs_checkpoint IS NOT NULL",
@@ -410,4 +468,115 @@ async fn reconcile_task(pool: &PgPool, task_id: Uuid, reason: &str) -> Result<(u
     .rows_affected();
     tx.commit().await?;
     Ok((paused, aborted))
+}
+
+/// Request only this audit run, never a later replacement run.
+pub async fn request_cancel(pool: &PgPool, run: SyncRunId) -> Result<bool> {
+    Ok(sqlx::query(
+        "UPDATE sync_runs SET cancel_requested=TRUE WHERE id=$1 AND status=ANY($2::varchar[])",
+    )
+    .bind(run.as_uuid())
+    .bind(vec![
+        SyncRunStatus::Running.as_str(),
+        SyncRunStatus::PausedCooldown.as_str(),
+    ])
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+pub async fn cancel_requested(pool: &PgPool, run: SyncRunId) -> Result<bool> {
+    Ok(
+        sqlx::query_scalar::<_, bool>("SELECT cancel_requested FROM sync_runs WHERE id=$1")
+            .bind(run.as_uuid())
+            .fetch_optional(pool)
+            .await?
+            .unwrap_or(false),
+    )
+}
+
+/// Caller holds the task lock: no executor can still mutate this run.
+pub async fn finish_cancelled(pool: &PgPool, run: SyncRunId) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE sync_runs SET status=$2, finished_at=NOW(), error_summary='stopped by operator', bfs_checkpoint=NULL
+        WHERE id=$1 AND cancel_requested AND status=ANY($3::varchar[])")
+        .bind(run.as_uuid()).bind(SyncRunStatus::Cancelled.as_str())
+        .bind(vec![SyncRunStatus::Running.as_str(), SyncRunStatus::PausedCooldown.as_str()])
+        .execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM sync_run_items WHERE sync_run_id=$1 AND EXISTS (SELECT 1 FROM sync_runs WHERE id=$1 AND status=$2)")
+        .bind(run.as_uuid()).bind(SyncRunStatus::Cancelled.as_str()).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Final status, staging cleanup and watermark commit together. Row locking
+/// orders completion against an operator stop: accepted stops always win.
+pub async fn finish(
+    pool: &PgPool,
+    run: SyncRunId,
+    status: SyncRunStatus,
+    error: Option<&str>,
+    stats: &Value,
+    watermark: Option<OffsetDateTime>,
+) -> Result<SyncRunStatus> {
+    if matches!(
+        status,
+        SyncRunStatus::Running | SyncRunStatus::PausedCooldown
+    ) {
+        return Err(DbError::invariant("finish requires a terminal status"));
+    }
+    let mut tx = pool.begin().await?;
+    let (cancel, task): (bool, Uuid) =
+        sqlx::query_as("SELECT cancel_requested,task_id FROM sync_runs WHERE id=$1 FOR UPDATE")
+            .bind(run.as_uuid())
+            .fetch_one(&mut *tx)
+            .await?;
+    let status = if cancel {
+        SyncRunStatus::Cancelled
+    } else {
+        status
+    };
+    let error = if cancel {
+        Some("stopped by operator")
+    } else {
+        error
+    };
+    sqlx::query("UPDATE sync_runs SET status=$2,finished_at=NOW(),error_summary=$3,stats=stats || $4::jsonb,bfs_checkpoint=NULL WHERE id=$1")
+        .bind(run.as_uuid()).bind(status.as_str()).bind(error).bind(stats).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM sync_run_items WHERE sync_run_id=$1")
+        .bind(run.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    if matches!(
+        status,
+        SyncRunStatus::Completed | SyncRunStatus::DeleteFrozen
+    ) && let Some(until) = watermark
+    {
+        sqlx::query("UPDATE sync_tasks SET incremental_watermark=$2,updated_at=NOW() WHERE id=$1 AND (incremental_watermark IS NULL OR incremental_watermark<$2)")
+            .bind(task).bind(until).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(status)
+}
+
+/// Save observations while the caller owns the task lock. Never changes run
+/// status, cancellation, checkpoints or watermarks. Skip a busy audit row so
+/// observation cannot stall the run while it commits its own page/terminal transaction.
+pub async fn save_progress(
+    pool: &PgPool,
+    run: SyncRunId,
+    stats: &Value,
+    progress: &Value,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE sync_runs SET stats=stats || $2::jsonb,progress=$3
+         WHERE id IN (SELECT id FROM sync_runs WHERE id=$1 FOR UPDATE SKIP LOCKED)",
+    )
+    .bind(run.as_uuid())
+    .bind(stats)
+    .bind(progress)
+    .execute(pool)
+    .await?;
+    Ok(())
 }

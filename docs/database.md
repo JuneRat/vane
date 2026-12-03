@@ -13,8 +13,8 @@
 - **批量入库**：统一采用 `UNNEST(...)` 驱动的单条 `INSERT ... ON CONFLICT DO UPDATE`，避免逐行往返。
 - **SQLx 查询模式**：默认使用运行时 `sqlx::query` / `sqlx::query_as`（`FromRow`）；若后续启用编译期校验宏，必须同步提交 `.sqlx/` 目录并支持 `SQLX_OFFLINE=true`。
 - **端口与映射**：`vane-db` 实现 `vane-core` 中定义的 `CredentialStore` 与仓储端口；Row 到领域实体统一经 `TryFrom<Row>` 调用受检构造函数或 `rehydrate(Params)`，禁止绕过领域不变量。
-- **集成测试执行**：依赖真实 PG 18 的集成测试标记 `#[ignore]`，由 CI 独立拉起 `postgres:18-alpine` 执行 `cargo test --workspace -- --ignored`。 测试统一从 `VANE_TEST_DATABASE_URL` 读取连接串（CI 由 service 容器注入；本地未设置时用例直接跳过，保持 `--ignored` 绿灯）；每个用例使用 UUID 后缀的独立命名，可在同一数据库上重复执行。
-- **版本化迁移**：`crates/vane-db/migrations/` 由 `sqlx::migrate!()` 内嵌，`0001_init.sql` 为 Phase 1 基线，`0002_phase2.sql` 为 Phase 2 增量，`0003_alert_cooldowns.sql` 为主动告警增加三个可空时间戳，`0004_task_prewarm.sql` 增加预热配置表，`0005_resolver_isolation.sql` 在媒体服务器表追加隔离字段与其部分唯一索引。后续迁移**只能追加**：纯 `ALTER TABLE ... ADD COLUMN`（新列可空或带默认值，PG 18 原地加列不重写表、不锁写），禁止 `DROP`/`RENAME`/改类型；`tests/literals.rs` 对**每个**迁移文件校验受控字面量，`phase1_rows_survive_the_phase2_migration_in_place` 在一次性数据库里只应用 `0001` → 写入 Phase 1 真实形态的行 → 用完整迁移器补 `0002` → 用新 Row/仓储读回，证明原地升级无损可读。
+- **集成测试执行**：依赖真实 PG 18 的集成测试标记 `#[ignore]`，由 CI 独立拉起 `postgres:18-alpine` 执行 `cargo test --workspace -- --ignored`。 测试统一从 `VANE_TEST_DATABASE_URL` 读取连接串（CI 由 service 容器注入；本地未设置时用例直接跳过，保持 `--ignored` 绿灯）；每个用例使用 UUID 后缀的独立命名，可在同一数据库上重复执行。事件工作器会遍历所有启用账号，相关服务端测试使用独立临时数据库，避免不同主密钥与 HTTP Mock 相互干扰；测试成功或 panic 后均删除临时库。
+- **版本化迁移**：`crates/vane-db/migrations/` 由 `sqlx::migrate!()` 内嵌，`0001_init.sql` 为 Phase 1 基线，`0002_phase2.sql` 为 Phase 2 增量，`0003_alert_cooldowns.sql` 增加告警冷却时间，`0004_task_prewarm.sql` 增加预热配置表，`0005_resolver_isolation.sql` 增加实例隔离字段与索引。封板后追加 `0006_panel_controls.sql`（停止运行、单次预热及预热到期索引重建）、`0007_run_progress.sql`（运行进度）、`0008_managed_files.sql`（文件目录索引）、`0009_event_sync.sql`（独立事件凭据、提示队列及扫描范围）与 `0010_event_batches.sql`（批次受理版本、聚合期限和索引）。迁移文件**只能追加**，已执行文件不得改写；既有表和列禁止删除、重命名或改类型。新增列须可空或带兼容默认值，新子系统可追加表和索引；`0006` 只重建派生的预热到期索引，不删除业务数据。`tests/literals.rs` 对**每个**迁移文件校验受控字面量，`phase1_rows_survive_the_phase2_migration_in_place` 在一次性数据库里只应用 `0001` → 写入 Phase 1 真实形态的行 → 用完整迁移器补齐后续版本 → 用新 Row/仓储读回，证明原地升级无损可读。
 
 ---
 
@@ -65,7 +65,7 @@
 
 - 三列冷却时间**按通道独立写入**（`accounts::set_sync_cooldown` / `set_refresh_cooldown` / `set_playback_cooldown`，均为单列 UPSERT）：同步通道遇 `429` 写 `sync_cooldown_until` 时绝不能覆盖 `40140117` 写下的 `refresh_cooldown_until`，反之亦然；播放冷却同样只写自己的一列（`cooldowns_are_written_per_channel`）。播放触发 429 若需联动暂停扫库，由调用方**显式**再调 `set_sync_cooldown`，而不是靠一次写入顺带。
 - `accounts::update_window_snapshot(pool, id, &value)` **整体替换**快照（调用方持有完整快照；显式 `{}` 即清零），同样不触碰任何冷却列；配额状态行不存在时走 INSERT 分支顺带建行。
-- **冷却列是熔断的权威截止**（§5.3）：`sync_cooldown_until` / `playback_cooldown_until` 由触发熔断的一方按 governor 算出的同一截止写入；同步运行启动时内存熔断向它们对齐——可以比内存更短（管理员清除即转 Half-Open 探测），也可以更长。调度器只读这两列决定是否派发/续扫。
+- **冷却列是熔断的权威截止**（§5.3）：`sync_cooldown_until` / `playback_cooldown_until` 由触发熔断的一方按 governor 算出的同一截止写入；同步运行启动时内存熔断向它们对齐——可以比内存更短（管理员清除即转 Half-Open 探测），也可以更长。调度器只读这两列决定是否派发/续扫非 FULL 运行；FULL 需手动指定原目录。
 
 ### 2.3 `media_servers`（多 Emby / Jellyfin 实例）
 
@@ -97,9 +97,9 @@
 | `soft_delete_scans` | `INTEGER` | `NOT NULL DEFAULT 2`，软删除宽限扫描次数（≥ 1） |
 | `max_component_bytes` | `INTEGER` | `NOT NULL DEFAULT 240`，单段文件名最大 UTF-8 字节数 |
 | `fsync_files` | `BOOLEAN` | `NOT NULL DEFAULT FALSE`，是否对落盘文件逐个 `sync_all()` |
-| `cron_expr` | `VARCHAR(64)` | 可空；`cron` crate 6/7 段表达式（首位为秒），Admin API 对标准 5 段自动前补 `0 ` 后存储，非法值拒绝写入 |
-| `incremental_cron_expr` | `VARCHAR(64)` | `[0002 迁移新增]` 可空；增量同步（P2-1.3）的调度表达式，与 `cron_expr` **同一入口归一化与校验**（5 段前补秒位、6/7 段原样、非法 `400`；`PATCH` 省略保持、`null` 清空），经 `SyncTaskParams` 同一长度规则（≤ 64）入库 |
-| `incremental_watermark` | `TIMESTAMPTZ` | `[0002 迁移新增]` 可空；增量运行（P2-1.3）早停所依据的 `user_utime` 游标，首跑前为 `NULL`。**只经 `sync_tasks::update_incremental_watermark` 单调推进**（`WHERE incremental_watermark IS NULL OR incremental_watermark < $2`），相等或更旧的候选不写（返回 `false`，非错误），网盘时钟只会前进、陈旧游标绝不倒退。写入方（architecture.md §6.1）：零报错的 `FULL` 运行结束时写入其**开始时刻**（首轮即播种，并覆盖扫描期间已列目录之后才上传的文件）；零报错的 `INCREMENTAL` 运行结束时写入本轮暂存的最大 `remote_mtime`；`PATH_TRIGGER` 运行与任何暂停/中止/有失败页的运行都不写。`NULL` 时的 `INCREMENTAL` 请求退化为 `FULL`。它和 `last_run_seq` 一样是引擎运行计数器，不进 `SyncTask` 实体、`insert`/`update`/`update_all` 绝不触碰 |
+| `cron_expr` | `VARCHAR(64)` | 兼容旧数据；调度器忽略。API 拒绝非空写入，完整扫描仅手动指定目录 |
+| `incremental_cron_expr` | `VARCHAR(64)` | `[0002 迁移新增]` 可空；增量同步（P2-1.3）的调度表达式，保留 Cron **归一化与校验**（5 段前补秒位、6/7 段原样、非法 `400`；`PATCH` 省略保持、`null` 清空），经 `SyncTaskParams` 同一长度规则（≤ 64）入库 |
+| `incremental_watermark` | `TIMESTAMPTZ` | 单调时间游标。NULL 时仅从本轮开始减安全窗口读取近期文件，不退化全量。仅无列表/下载/文件系统错误的 INCREMENTAL 推进到本轮开始与最大暂存 mtime 较大者；FULL/其他模式不推进，PATCH 不修改 |
 | `enabled` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` |
 
 - **约束与不可变性**：
@@ -129,7 +129,7 @@
 | `last_seen_run_seq` | `BIGINT` | `NOT NULL DEFAULT 0` |
 
 - 唯一约束：`UNIQUE (task_id, dir_id)`。
-- 读取方：`by_rel_path`（审批复核按父目录回退列举、`PATH_TRIGGER` 定位目标）与 `by_dir_id`（`INCREMENTAL` 把平铺结果里的 `pid` 反查为 `remote_rel_path`）。增量运行对快照未知的 `pid` 经一次 `path[]` 祖先链查询校验链中含任务根后，把"任务根 → 该目录"的整段以 `upsert_many` 回填（`last_seen_run_seq` 记为本轮 `run_seq`，`remote_mtime` 为 `NULL`；下一次 `FULL` 的 `prune_before` 照常淘汰不再存在的目录）；链不含任务根的目录**绝不**写入。只有 `FULL` 运行会 `prune_before`，部分视图运行不清理快照。
+- `by_rel_path` 用于审批与目录定位；`by_dir_id` 用于识别受影响对象。增量每个父目录首次使用都查实时祖先链后回填，不能把旧路径快照当当前事实。FULL 仅按显式目录的字面前缀清理旧快照，部分模式不清理。
 
 同一路径可能同时保留旧目录和同名替换目录。按路径查询优先取最近观察到的记录，依次按 `last_seen_run_seq`、`updated_at`、`id` 降序取一条。
 
@@ -167,22 +167,33 @@
           AND status IN ('ACTIVE', 'WRITING', 'MOVING', 'DELETE_FROZEN', 'CONFLICT_MOVE');
     ```
 
+封板后增加托管目录索引 `media_files_task_catalog_idx (task_id, id)`（迁移 0008），供按任务的文件目录游标查询使用。查询与修复接口见 [架构 §7.8](architecture.md#78-托管文件管理与定点修复封板后补充2026-12-03)。
+
 ### 2.8 `sync_runs`（同步运行审计）
 
 | 列名 | 类型 | 约束与说明 |
 | --- | --- | --- |
 | `task_id` | `UUID` | `NOT NULL REFERENCES sync_tasks(id) ON DELETE CASCADE` |
 | `run_seq` | `BIGINT` | `NOT NULL`，由 `sync_tasks.last_run_seq` 原子递增分配，`UNIQUE (task_id, run_seq)` |
-| `mode` | `VARCHAR(32)` | `NOT NULL`，`FULL`（有界 BFS 全量，Phase 1）/ `INCREMENTAL`（平铺倒序增量，P2-1.3）/ `PATH_TRIGGER`（Webhook 定点入库，P2-1.3），字面量受 `tests/literals.rs` 与 `vane-core` 枚举一致性校验。`INCREMENTAL` 请求在水印为 `NULL` 时记为 `FULL`（退化，`stats.degraded_to_full = 1`）；只有 `FULL` 进入步骤 6–7（推进 `missing_scans` / 删除） |
-| `status` | `VARCHAR(32)` | `NOT NULL`，`RUNNING` / `PAUSED_COOLDOWN` / `COMPLETED` / `ABORTED_ERROR` / `DELETE_FROZEN`（服务启动时对无活跃锁的残留 `RUNNING` 自动对账：有 `bfs_checkpoint` 转 `PAUSED_COOLDOWN`，否则转 `ABORTED_ERROR` 并清理暂存表） |
+| `mode` | `VARCHAR(32)` | `NOT NULL`，`FULL`（有界 BFS 全量，Phase 1）/ `INCREMENTAL`（平铺倒序增量，P2-1.3）/ `PATH_TRIGGER`（Webhook 定点入库，P2-1.3）/ `FILE_REPAIR`（管理员显式选择的文件修复），字面量受 `tests/literals.rs` 与 `vane-core` 枚举一致性校验。`EVENT` 为受限事件目录核对；无水印增量仍记 INCREMENTAL，绝不转 FULL；只有 `FULL` 进入步骤 6–7（推进 `missing_scans` / 删除） |
+| `status` | `VARCHAR(32)` | `NOT NULL`，`RUNNING` / `PAUSED_COOLDOWN` / `COMPLETED` / `ABORTED_ERROR` / `DELETE_FROZEN` / `CANCELLED`（服务启动时对无活跃锁的残留 `RUNNING` 自动对账：有 `bfs_checkpoint` 转 `PAUSED_COOLDOWN`，否则转 `ABORTED_ERROR` 并清理暂存表） |
+| `cancel_requested` | `BOOLEAN` | `NOT NULL DEFAULT FALSE`，迁移 0006；仅运行停止接口置位，取消后保留用于审计 |
 | `failed_dirs` | `INTEGER` | `NOT NULL DEFAULT 0`，按运行累计。BFS 跳过失败目录前持久化，冷却或重启续扫沿用该计数，非零时禁止差分与删除。定点运行放弃整个旧子树时，与旧暂存和断点在同一事务重置此计数 |
 | `baseline_video_count` | `INTEGER` | `NOT NULL DEFAULT 0`，扫描开始时活跃视频基数 `N_video` |
 | `baseline_meta_count` | `INTEGER` | `NOT NULL DEFAULT 0`，扫描开始时活跃元数据基数 `N_meta` |
-| `bfs_checkpoint` | `JSONB` | 可空，断点游标（与 `sync_run_items` 同短事务提交，终态时清空），形状随 `mode`：`FULL` 为 `{queue, cursors}`；`PATH_TRIGGER` 同形并携带 `target`（调用方请求的远端相对路径）与 `locating`（仍在逐级定位时为 `true`，此时 `queue` 为最后一个已解析目录）。请求子树第一页之前持久化含 `target_dir_id` 的初始扫描断点，用于续扫前核对实时路径。旧扫描断点缺此键时，原子清除该轮暂存并回到任务根重新定位；`INCREMENTAL` 为 `{"next_offset": N}`（平铺列表页偏移）。续扫沿用原 `sync_run_id`/`run_seq` 并按行内 `mode` 解码，增量或定点断点无法解码，以及定点运行缺少断点或有效 `target` 时，视为不可续（`ABORTED_ERROR`） |
-| `stats` | `JSONB` | `NOT NULL DEFAULT '{}'::jsonb`，新增/移动/冲突/删除明细 |
+| `bfs_checkpoint` | `JSONB` | 可空，断点游标（与 `sync_run_items` 同短事务提交，终态时清空），形状随 `mode`：`FULL` 与 `PATH_TRIGGER` 均为 `{queue, cursors}` 并携带 `target`（调用方请求的远端相对路径）与 `locating`（仍在逐级定位时为 `true`，此时 `queue` 为最后一个已解析目录）。请求子树第一页之前持久化含 `target_dir_id` 的初始扫描断点，用于续扫前核对实时路径。旧扫描断点缺此键时，原子清除该轮暂存并回到任务根重新定位；`INCREMENTAL` 为 `{"next_offset": N}`（平铺列表页偏移）；EVENT 为 `{requests: [{directory_id, recursive}, …]}`（1–64 项），兼容迁移 0010 之前的 `{directory_id, recursive}`；恢复时重新核对所有目录实时路径与覆盖关系。续扫沿用原 `sync_run_id`/`run_seq` 并按行内 `mode` 解码，增量或定点断点无法解码，以及定点运行缺少断点或有效 `target` 时，视为不可续（`ABORTED_ERROR`） |
+| `stats` | `JSONB` | `NOT NULL DEFAULT '{}'::jsonb`，新增/移动/冲突/删除计数；每秒观测采样，暂停/终态额外保存，续扫沿用已保存累计值 |
+| `progress` | `JSONB` | `NOT NULL DEFAULT '{}'::jsonb`，迁移 0007；最近阶段、采样时间、活动、文件处理计数及最多 100 项类型化失败/冲突，不参与恢复与删除决策 |
+| `scope_path` | `TEXT` | 迁移 0009；手动 FULL 的相对目录，空串为明确选择任务根；其他模式及旧记录为 NULL，终态保留 |
 | `error_summary` | `TEXT` | 可空 |
 | `started_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` |
 | `finished_at` | `TIMESTAMPTZ` | 可空 |
+
+运行历史查询支持可选任务、状态与模式过滤，按 `(started_at DESC, id DESC)` 稳定排序。`before` 游标引用已有运行的同一二元组并排他查询，避免新增运行导致偏移分页重复或遗漏；游标记录已删除时返回空页。查询参数及管理台行为见 [architecture.md §7.5](architecture.md#75-管理-web-ui-与运维接口)。迁移 `0006_panel_controls.sql` 新增 `cancel_requested BOOLEAN NOT NULL DEFAULT FALSE`：按运行 ID 持久化停止意图，与运行终态/水印事务串行化；停止已被受理则归档为 `CANCELLED`，清空暂存与断点，不推进水印。启动对账在任务锁空闲时优先结束带标记的 RUNNING/PAUSED_COOLDOWN，不能将其恢复为可续扫状态。停止只影响该次运行，任务开关和以后 Cron 不变。
+
+`progress` 结构见 [架构 §7.7](architecture.md#77-部署自检与运行详情封板后补充2026-12-03)。旧记录默认为 `{}`，API 映射为 null。观测写入只合并 `stats` 并替换 `progress`，不能修改状态、停止标记、断点或水印。采样写入者始终处于任务锁持有期内，运行退出即停止；失败采样不影响同步。崩溃可能损失最后一秒附近的观测，恢复仍读取 `bfs_checkpoint` 与 `sync_run_items` 的原子事实。终态可能比最后一次采样先可见，客户端须以运行状态为准。
+
+`FILE_REPAIR` 的 `bfs_checkpoint` 保存 `{action, files: [{id, row_version}]}`（存储内部版本为整数，API 输入输出版本为字符串）。受理前持任务锁核对全部选择，受理后已存在运行行与断点；无需新增修复队列表。恢复必须重新清空暂存并核验精确选择，断点缺失/无效即中止，不回退全量。模式不推进水印、缺失或删除；两项 baseline 记 0。原有取消与恢复互斥规则同样适用。
 
 ### 2.9 `pending_deletes`（删除预算冻结审批清单）
 
@@ -218,25 +229,26 @@
 
 - 联合主键：`PRIMARY KEY (sync_run_id, file_id)`。
 - **单任务单可续扫运行**：运行进入前与启动对账时执行 `sync_runs::supersede_extra_paused`——同一任务除最新一条外的 `PAUSED_COOLDOWN` 运行置 `ABORTED_ERROR`（`error_summary = superseded…`）并删除其暂存行；`purge_orphan_staging` 在启动时删除所有终态运行残留的暂存行。三种模式的运行共用这张表：`INCREMENTAL` 每页、`PATH_TRIGGER` 定位的每一步与 BFS 的每页都以 `commit_page` 原子提交暂存行 + 断点；`max_staged_mtime(run_id)` 供增量运行在清空暂存前读取水印候选。
-- **页级原子契约**：BFS 每拉取完一页目录结果，**必须在同一短事务内** `UNNEST` 批量 `INSERT ... ON CONFLICT (sync_run_id, file_id) DO UPDATE` 写入本表并更新 `sync_runs.bfs_checkpoint`；运行进入终态（`COMPLETED` / `ABORTED_ERROR` / `DELETE_FROZEN`）后立即删除该 `sync_run_id` 对应暂存行。
+- **页级原子契约**：BFS 每拉取完一页目录结果，**必须在同一短事务内** `UNNEST` 批量 `INSERT ... ON CONFLICT (sync_run_id, file_id) DO UPDATE` 写入本表并更新 `sync_runs.bfs_checkpoint`；运行进入终态（`COMPLETED` / `ABORTED_ERROR` / `DELETE_FROZEN` / `CANCELLED`）后立即删除该 `sync_run_id` 对应暂存行。
 
 ---
 
-### 2.11 `task_prewarm`（Phase 3，迁移 0004）
+### 2.11 `task_prewarm`（Phase 3 迁移 0004，面板控制扩展迁移 0006）
 
 | 列名 | 类型 | 约束与说明 |
 | --- | --- | --- |
 | `task_id` | `UUID` | 主键，外键 `sync_tasks(id) ON DELETE CASCADE`；无配置行等价于默认关闭 |
-| `enabled` | `BOOLEAN` | 默认 `false`，独立于任务总开关 |
+| `enabled` | `BOOLEAN` | 默认 `false`，定时开关，独立于任务总开关 |
+| `manual_requested` | `BOOLEAN` | `NOT NULL DEFAULT FALSE`，持久化单次预热请求；终态或保存配置时清除，不改变 enabled |
 | `cron_expr` | `VARCHAR(64)` | 非空，默认 UTC `0 0 18 * * *`，Admin 入口归一化及校验未来时间 |
 | `interval_secs` | `INTEGER` | 默认 60，CHECK 10–3600 |
 | `max_items` | `INTEGER` | 默认 100，CHECK 1–1000 |
-| `generation` | `UUID` | 默认 `uuidv7()`；配置每次保存更换，用于拒绝旧轮次写回，不作为业务排序 |
-| `next_run_at` | `TIMESTAMPTZ` | 下一步骤或下一轮到期时间，关闭为 NULL；启用部分索引 `(next_run_at, task_id)` |
+| `generation` | `UUID` | 默认 `uuidv7()`；配置保存或接受单次预热时更换，用于拒绝旧轮次写回，不作为业务排序 |
+| `next_run_at` | `TIMESTAMPTZ` | 下一步骤或下一轮到期时间，定时关闭且无单次请求时为 NULL；部分索引 `(next_run_at, task_id) WHERE enabled OR manual_requested` |
 | `state` | `JSONB` | 默认 `{}`；实例 ID/分页偏移、本轮状态/计数、重试数、起止时间及脱敏原因 |
 | `updated_at` | `TIMESTAMPTZ` | 每次配置或进度写入更新 |
 
-策略还原经 `vane_core::prewarm::PrewarmPolicy` 验证。配置和进度均用独立短语句提交；进度写回必须匹配 `task_id + generation + enabled`。轮次不创建 `sync_runs`，不推进同步水印、缺失计数或删除状态。进度按媒体服务器实例及偏移保存，故障后重新查询完整性；不复制媒体服务器轨道数据。具体字段含义、错误退避与停止语义见 [预热契约](mediainfo-prewarm.md)。整库备份包含本表；三种主密钥模式的恢复回归逐列比较配置、代次、调度期限和扫描状态。恢复实例接管时启用的任务会按保存期限继续，恢复演练本身仅执行只读校验入口。
+策略还原经 `vane_core::prewarm::PrewarmPolicy` 验证。配置和进度均用独立短语句提交；进度写回必须匹配 `task_id + generation + (enabled OR manual_requested)`。单次请求通过独立标记入队，拒绝已有排队/进行中的批次，沿用服务端/偏移游标；终态原子清标记，定时关闭时清调度期限。配置保存清单次标记并换代。轮次不创建 `sync_runs`，不推进同步水印、缺失计数或删除状态。进度按媒体服务器实例及偏移保存，故障后重新查询完整性；不复制媒体服务器轨道数据。具体字段含义、错误退避与停止语义见 [预热契约](mediainfo-prewarm.md)。整库备份包含本表；三种主密钥模式的恢复回归逐列比较配置、代次、调度期限和扫描状态。恢复实例接管时启用的任务会按保存期限继续，恢复演练本身仅执行只读校验入口。
 
 ## 3. `media_files` 索引与热路径解析
 
@@ -422,3 +434,27 @@ bundle=$(./deploy/backup.py create /volume1/backups/vane) &&
 退出码为零表示归档、清单和凭据均已验证。库内没有任何凭据时，脚本会报告缺少可验证的样本并以非零退出。离线解密验证的是备份时的凭据；正式接管时，若 115 已轮换该快照中的 Refresh Token，需重新授权。
 
 0.3.0 继续使用上述 11 张持久化表（核心 10 表 + task_prewarm）；Sidecar 在线节点与快照健康时间只保存在进程内，不引入节点表、Redis 或第二份配置事实源。阶段门禁见 [Phase 3 验收](acceptance-phase3.md)。
+
+## 7. 事件同步与手动扫描范围（迁移 0009）
+
+`sync_runs.scope_path TEXT NULL` 永久保存手动 FULL 的相对目录，空串明确代表任务根；旧记录/其他模式为 NULL。初始断点与运行同时写入，终态清理断点时不清除此列。新 FULL 无明确 target 的断点不能续扫。预算基数、缺失候选、孤儿意向与目录淘汰都只包含选定目录的子路径，使用 `starts_with(path, scope || '/')`，不使用未转义 LIKE。
+
+`account_event_sources` 每账号一行（账号删除级联）。字段：`cookie_enc BYTEA`、`generation BIGINT`、`enabled BOOLEAN`、完整窗口 `snapshot JSONB`、去重用 `partial_snapshot JSONB`、持久化 `coverage_gap BOOLEAN`、`last_poll_at`/`last_success_at`/`next_poll_at`、`issue_code VARCHAR(64)` 及创建/更新时间。Cookie 使用独立 `RowAad::EventCookie`（`vane/event_cookie/{account_id}`）；不能与 accounts.credentials_enc 互换。UID 的账号身份必须匹配 OpenAPI probe，API 不序列化密文或明文。generation 在换凭据、启停时递增，采集完成必须匹配当前 generation 和 enabled 才提交。
+
+`task_event_jobs` 字段：UUID id、task_id、字符串 file_id、归一化 hint JSONB、generation、pending、needs_review、issue_code、next_attempt_at、last_run_id 及创建/更新时间。唯一键 `(task_id,file_id)` 合并同对象线索，新线索递增 generation；旧处理结果只允许匹配 generation 的更新，不能清除更新后的 pending。`last_run_id` 引用运行，引用的运行删除时置 NULL；任务删除时级联。成功且无提示的项 7 天后清理，待核对记录保留至管理员处理。聚合计时与运行关联扩展见下一节。
+
+完整采集在一个短事务中锁定 source 版本、批量 UNNEST 派发提示到该账号任务、更新 snapshot 与成功时间。网络采集和对象当前状态查询均在事务外。失败/重复页不更新快照或成功时间。截断仅更新 partial_snapshot 并原子派发已见变化，完整 snapshot 和成功时间保持；不会根据不完整前缀派发消失提示。记录消失仅生成复核提示，不代表文件删除。
+
+`SyncRunMode::Event` 对应 `EVENT`。`EventIssue` 为状态事实源：AUTH_REQUIRED、RATE_LIMITED、UPSTREAM_UNAVAILABLE、COVERAGE_LIMIT、MANUAL_REVIEW、WORK_LIMIT、RECONCILE_FAILED。事件只驱动受限的新增/移动/更新，不推进 missing_scans，不创建删除候选。完整缺失对账需管理员手动扫描所选目录。
+
+账号事件锁域为 `0x04 AccountEvents`，用于采集、凭据轮换与启停；执行每个目录核对时再持任务锁。停用/轮换在账号锁后生效，已开始的任务遵循任务取消接口。无嵌套数据库事务或事务内网络访问。
+
+观察窗口为最近 24 小时，连续离线超过窗口置 coverage_gap，下一次完整采集不自动清除此历史缺口提示。管理员手动核对后可 PATCH 事件源带 `acknowledge_gap: true` 明确确认提示；这只清除提示，不扫描或修改文件。
+
+## 8. 事件批次与请求观测（迁移 0010）
+
+`task_event_jobs` 新增 `pending_since` / `observed_at TIMESTAMPTZ NOT NULL`，保存本次积压开始时间和最近提示时间。待处理项收到新提示保留最早积压时间；已完成项再次入队时重置。显式重试重置积压时间、递增 generation，并将 observed_at 设为已满足安静窗口，不额外等待自身的聚合延迟。同任务下按提示的目录 ID 分组（目录对象取 file_id、文件取 parent_id）；MAX(observed_at) 安静 15 秒或 MIN(pending_since) 已达 120 秒时可调度，仍须 next_attempt_at 到期。提示只用于调度分组，处理范围必须由当前对象位置与实时祖先链验证。索引 `(task_id,pending_since,id) WHERE pending=TRUE` 支持最老积压排序。每账号每轮最多 2 个任务、总计 64 条；有 RUNNING/PAUSED_COOLDOWN 的任务排除，沿用原恢复入口。
+
+新增 `run_generation BIGINT NULL`、`run_directory_id VARCHAR(64) NULL`、`run_requires_review BOOLEAN`、`run_known BOOLEAN`（后二者 NOT NULL，默认 false）。批次在任务锁内先持久化 EVENT 运行及完整选择断点，再关联任务提示的受理版本；任何网络列举在关联完成后才开始。关联写入失败尝试终结空运行；进程若在两步之间崩溃，恢复仍只处理断点所选范围，未关联提示留待下轮重复核对，不会被错误确认。PAUSED_COOLDOWN 保留关联，重启后由调度器续跑，事件工作器从终态结果确认。完成时只有 generation 等于 run_generation 才清除 pending；新提示或显式重试递增版本后，旧批次仅释放关联。每轮最多收尾 128 项。
+
+`sync_runs.stats` 增加 `directory_requests`（实际目录请求尝试数）、`event_hints`（批次提示数）、`event_merged`（完整无截断列举省去的重复核对数），以及内部结果 `event_outside_directories`（字符串目录 ID 数组，逐提示判断跨根）。恢复时 event_hints/event_merged/越界结果/截断数按本次重核验重置，directory_requests 累加已持久化尝试数。计数属于观测信息，不作为断点事实或删除依据。账号/任务累计统计只读保留的 EVENT 运行，以 PostgreSQL numeric 聚合后转字符串输出；合并收益仅计 COMPLETED 的运行。面板最长等待取 pending 的最早 pending_since，队列空时为 null。所有聚合网络调用与队列收尾均不在打开的数据库事务内执行。

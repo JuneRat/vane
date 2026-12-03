@@ -102,3 +102,10 @@ pub async fn by_dir_id(
         .await
         .map_err(Into::into)
 }
+
+/// Prune only the completely listed, explicitly selected directory subtree.
+pub async fn prune_scope(pool: &PgPool, task: TaskId, seq: u64, scope: &str) -> Result<u64> {
+    Ok(sqlx::query("DELETE FROM cloud_dirs WHERE task_id=$1 AND last_seen_run_seq<$2 AND ($3='' OR remote_rel_path=$3 OR starts_with(remote_rel_path, $3 || '/'))")
+        .bind(task.as_uuid()).bind(i64::try_from(seq).map_err(|_| crate::DbError::invariant("sequence overflow"))?).bind(scope)
+        .execute(pool).await?.rows_affected())
+}

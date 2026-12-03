@@ -210,8 +210,8 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 - **Phase 2 三通道配额与双域 AIMD 熔断（P2-1.2 落地，`vane_sync::QuotaGovernor`）**：由 `vane-server` 装配一个 governor 实例同时注入 `SyncEngine` 与 `DirectLinkResolver`；一切时间经可注入 `Clock`（生产 `SystemClock`，测试 `ManualClock`），全部行为有合成时钟确定性单测。
   - **三通道配额（每账号独立 QPS GCRA + QPM/QPH 环形窗，`quota_config` 的 8 个键即其策略）**：
     - `P0 播放通道`（`:8097` Direct Play 一律 P0；`:19798` 上活跃窗口内的 key 亦为 P0）：独占 `downurl_qps`/`list_qps` GCRA 桶与 **QPM/QPH 全窗**，排队最长 `p0_queue_timeout`（3 s）后快返 `RateLimited`（代理映射 `503`）；若下一槽位晚于截止时间则**不空等、立即快返**；P0 一旦放行，`p0_active_window`（5 s）内 P2 一律让步。
-    - `P1 增量与元数据`（增量运行 `INCREMENTAL`/`PATH_TRIGGER` 的列举、元数据取链）：仅用非预留池——上限为 `effective − ⌈effective × p0_reserve_ratio⌉`，触及水位线即等待让步，无排队上限（后台任务，`SyncBreaker` 打开时快返）。
-    - `P2 全量扫描与后台探测`（`FULL` 运行的列举、审批远端复核、`:19798` 非活跃 key 的探测）：同受非预留池约束，且仅在总小时利用率 `< p2_max_hour_utilization`（按 AIMD 后的有效预算计）且 P0 空闲时放行；受阻即原地等待（断点已按页提交，无进度损失），`SyncBreaker` 打开时运行以 `PAUSED_COOLDOWN` 挂起、调度器按冷却到期续扫。
+    - `P1 增量与元数据`（增量运行 `INCREMENTAL`/`PATH_TRIGGER`/`EVENT` 的列举、事件采集与元数据取链）：仅用非预留池——上限为 `effective − ⌈effective × p0_reserve_ratio⌉`，触及水位线即等待让步，无排队上限（后台任务，`SyncBreaker` 打开时快返；事件采集单次配额等待最多 30 秒，到期留待下轮）。
+    - `P2 全量扫描与后台探测`（`FULL` 运行的列举、审批远端复核、`:19798` 非活跃 key 的探测）：同受非预留池约束，且仅在总小时利用率 `< p2_max_hour_utilization`（按 AIMD 后的有效预算计）且 P0 空闲时放行；受阻即原地等待（断点已按页提交，无进度损失），`SyncBreaker` 打开时运行以 `PAUSED_COOLDOWN` 挂起。FULL 冷却后仍须手动指定原目录续扫。
     - `:19798` Lavf 提权：`vane-proxy` 内 `ActivePlaybackWindow`（TTL `active_playback_ttl`，10 分钟）——`:8097` 上命中托管 item 的 Direct Play 302、`PlaybackInfo` 列出的 `/p/` 源、HLS 清单/分片、渐进转码（映射缓存已知时）均记录其 `play_key`；`/p/` 请求据窗口决定 `ResolveRequest.class`（活跃 → `P0`，否则 → `P2`），`:19798` 自身从不记录，后台探测无法把自己抬成活跃。`vane-proxy` 只透传提示，不依赖 `vane-sync`/`vane-db`。
   - **双域熔断隔离与 AIMD**：`SyncBreaker` 与 `PlaybackBreaker` 按账号物理隔离——扫库 429 只开 `Sync`，播放照常；播放 429 开 `Playback` **并联动开 `Sync`**（§5.2），冷却分别取 `sync_cooldown_secs` / `playback_cooldown_secs`。熔断打开期间任何类别请求都**快返**（P0 → 503，P1/P2 → 暂停/中止本轮复核），**不排队、不动时钟**；到期后放行**恰好一次** Half-Open 探测，成功即关闭并保持减半后的速率开始 AIMD 恢复，失败立即重开并再减半（下限 `0.125`）。AIMD：打开时当前有效速率 ÷2，关闭后连续 `RECOVERY_QUIET`（10 分钟）零 429 后在 `RECOVERY_RAMP`（10 分钟）内线性回升至 1.0。
   - **持久化对齐**：触发熔断的一方按 governor 算出的同一截止时间写 `sync_cooldown_until` / `playback_cooldown_until`（引擎 429 → 仅 sync 列；播放 429 → 两列），因此调度器（读 DB）与内存熔断始终一致；同步运行启动时（持任务锁）`align_cooldowns` 以**持久化列为权威**——内存熔断可以快返与调速，但绝不比库里写的冷却更久（管理员清掉冷却后，下一次列举即为 Half-Open 探测）；`:19798` 热路径只做 `seed_cooldowns`（仅关闭态会被 DB 打开，避免并发触发被陈旧读取撤销）。`window_snapshot` 由 `vane-server` 每 2 s（以及状态跳变后的下一 tick）经 `SnapshotSink` 异步落库——锁外、独立语句，绝不在开放事务内做网络请求；重启后 `restore` 只取回 AIMD 因子，开/闭状态一律以冷却列为准。Admin API 改 `quota_config` 后立即 `governor.configure`，对下一次放行生效（含进行中的运行；QPS 变更重建桶，窗口与熔断保留）。
@@ -220,33 +220,24 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 ## 6. 同步引擎、四重删除门控与文件安全落盘
 
-### 6.1 并发防重入、有界 BFS 与断点续扫
+### 6.1 并发防重入、手动目录扫描与事件增量
 
-- **并发锁**：同步任务执行前通过 `PgAdvisoryLockGuard` 获取任务级 PG Advisory Lock（固定连接与取消清理契约见 [database.md](database.md) §5）。
-- **Phase 1（有界 BFS 全量扫描 + 断点续扫）**：
-  - **有界约束**：限制单任务目录拉取并发度（默认 `max_concurrent_dir_fetches = 1`，最大 2）、最大目录深度（`max_depth = 64`，防远端目录环）与每页拉取超时。
-  - **页级原子断点续扫与调度恢复**：每拉取完一页目录列表，**必须在同一短 PG 事务内原子写入两项内容：① 将本页全部远端条目幂等 `UPSERT` 到持久化暂存表 `sync_run_items`（`ON CONFLICT (sync_run_id, file_id) DO UPDATE`）；② 推进 `sync_runs.bfs_checkpoint` 游标与剩余队列**。严禁只在内存中缓存已扫目录却只持久化剩余队列（否则暂停/重启会丢失已扫目录结果并误判缺失）。若崩溃发生在提交前，恢复时安全重放当前页；若发生在提交后，直接续扫下一页。若触发 `429` 频控，保留断点进入 `PAUSED_COOLDOWN`，内置后台调度器周期巡检（如每 30–60 秒）自动恢复冷却期满的 `PAUSED_COOLDOWN` 运行（即使无 `cron_expr` 也不会永久停滞），沿用原 `sync_run_id` 与递增任务序 `run_seq` 续扫；**删除阶段仍严格要求整轮 BFS 队列耗尽且同一运行行累计的 `failed_dirs == 0` 才允许执行**。
-  - **启动残留对账**：服务启动且调度器开始前，扫描所有未持活跃锁的 `sync_runs.status = 'RUNNING'` 残留记录——存在 `bfs_checkpoint` 时转为 `PAUSED_COOLDOWN` 待自动续扫，否则转为 `ABORTED_ERROR`（记录重启中断原因并清理其 `sync_run_items` 暂存记录）。
-- **平铺倒序接口实测（P2-0.2 Wave 0，2026-12-01，真实 115 开放平台）**：`GET /open/ufile/files?cid=<root>&show_dir=0&cur=0&custom_order=2&o=user_utime&asc=0&limit=1150&offset=N`
-  - **确实递归整棵子树**：返回 `cid` 之下所有层级的文件（不含目录本身），深层文件仅以 `pid` 标识其直接父目录，**不返回相对路径**；`path[]` 只是 `cid` 自身的祖先链。→ 新出现的嵌套子目录必须靠 `cloud_dirs`（`dir_id` → `remote_rel_path`，父链由 BFS 快照提供）局部反查拼出 `remote_rel_path`；`pid` 不在 `cloud_dirs` 中时需要一次定向 BFS 补齐该父链。`cur=1` 则只列当前目录（非递归）。
-  - **`custom_order=2` 是 `o`/`asc` 生效的前提**：缺省时服务端静默回落 `order=file_name, is_asc=1`（按文件名升序），倒序早停完全失效。`o=user_utime`（单下划线，引擎现用）→ `order=user_utime`；文档写的 `o=user__utime` 实际被映射成 `order=user_ptime`（另一排序键），**不要用**。
-  - **分页上限**：`limit` 最大 **1150**（传 5000 被钳到 1150）；`offset` 超过总数返回空数组且 `state=true`，不报错。
-  - **`user_utime`（`upt`/`uet`）语义**：上传与网盘内复制会写入（复制件 `uppt` = 复制时刻）；**开放 API 的 `rename`（`/open/ufile/update`）与 `move` 均不更新 `upt`/`uet`/`uppt`**（对照实验：改名/移出移回前后三个时间戳完全不变）；网页端改名似乎会更新（两份副本的 `upt` 恰在网页端改名时刻），故**不可依赖**。→ 倒序平铺只能可靠发现"新增"（上传/秒传/复制），改名与移动必须由低频全量 BFS 对账收敛，不能指望 `user_utime` 早停。
-  - `pick_code` 在 API 移动/改名前后保持不变（Wave 0 S1 已验证），`.strm` 无需随之重写。
-- **`[Phase 2]` 增量同步（P2-1.3 落地）**：不假设祖先目录 `remote_mtime` 随深层修改递归冒泡；以上述平铺倒序接口（必须带 `custom_order=2`）早停发现新增，配合低频全量对账收敛删改与移动（`user_utime` 不覆盖改名/移动），并提供 `POST /api/v1/sync/trigger-path` 定点入库。三种运行模式（`sync_runs.mode`）共用步骤 3–5 的落盘机制，但只有 `FULL` 看到整棵树：
-  - **`INCREMENTAL`（定位为快速发现新增：上传/秒传/复制；改名/移动/删除由低频 `FULL` BFS 收敛）**：
-    - 驱动层 `list_flat_recent(cid, offset, limit)` 固定 `show_dir=0&cur=0&custom_order=2&o=user_utime&asc=0&fc_mix=0&record_open_time=0`（**严禁** `user__utime`），`limit` 由驱动钳制到 ≤ 1150；配额类别 P1。
-    - **无水印时明确退化**：`incremental_watermark` 为 `NULL` 的任务收到 `INCREMENTAL` 请求（Cron 或 `/run`）时，按契约**退化为 `FULL` 运行**（审计行如实记 `FULL`，`stats.degraded_to_full = 1`，日志说明），由该全量扫描播种水印；之后同一请求才是真正的增量运行。不选择"拒绝"，是为了避免增量调度在新任务上永久停滞。
-    - **水印与早停**：阈值 = `incremental_watermark − incremental_safety_margin`（`SyncConfig`，默认 10 分钟，钳制 1 s–1 h）；倒序翻页遇到**第一条** `upt < 阈值` 的条目即停止（其后的只会更旧），无 `upt` 的条目照常处理、不触发早停。水印只由**零报错**运行推进且单调：`FULL` 运行结束后写入其**开始时刻**（整轮扫描期间任何目录都可能漏掉刚上传的文件，从开始时刻重列最稳妥；已见文件重列只是空操作），`INCREMENTAL` 运行结束后写入本轮暂存的最大 `remote_mtime`；列举阶段出现任何失败页 / 中止 / 暂停（429）都不推进。落盘失败（冲突、下载失败）不阻止推进——与 `FULL` 自身的失败文件一样交由下一次全量重试。
-    - **父目录反查（O(1)）**：平铺结果只给 `pid`。先查本轮内存缓存，再查 `cloud_dirs`（`by_dir_id`），未命中则调用驱动 `dir_ancestors(pid)`——`GET /open/ufile/files?cid=<pid>&limit=1`（同样钉死排序参数）读取 `path[]` 祖先链，**一次调用、与深度无关**。链中必须包含 `task.remote_root_id`：包含则把"任务根 → 该目录"的整段链批量回填 `cloud_dirs`（`stats.backfilled_dirs`）并缓存本轮答案（同目录的后续文件不再查询）；**不含任务根即 fail-closed**：该目录下所有文件跳过（`stats.cross_root_skipped`），绝不落盘、绝不写入快照，防止跨根越界。若网盘返回的是"仅祖先"形态（链不含自身），再对该目录的父目录做一次有界列举补齐名字；仍无法确定则跳过（`stats.unknown_parent_skipped`）。
-    - **复用**写前意向、粘性命名、强指纹纳管、元数据下载与去抖刷库；命中行同样 `touch_seen`（远端事实），但不收敛孤儿意向、不做移动候选采纳（见下）。
-    - 429 时以**页偏移**为断点（`bfs_checkpoint = {"next_offset": N}`）置 `PAUSED_COOLDOWN`，调度器冷却期满后沿用原 `sync_run_id`/`run_seq` 从该页续扫，不重列已提交的页。
-  - **`PATH_TRIGGER`（Webhook 定点入库）**：`SyncEngine::run_path_trigger(task, remote_rel_path)` 持任务级 `PgAdvisoryLockGuard`；目标目录先查 `cloud_dirs::by_rel_path`，命中后以实时 `path[]` 同时核对任务根 ID、目标 ID 和完整相对路径。未命中或无法确认时，从任务根沿路径逐级列父目录找子目录名（每一步把找到的目录写入 `cloud_dirs` 并以 `{queue: [已解析目录], locating: true, target}` 形态提交断点，429 时可从断点续走）；续扫前同样复核已定位目录。目标已移动或旧版扫描断点缺少目标 ID 时，在同一事务清空该轮暂存文件、复位旧子树失败数并重置定位断点，再从根寻找当前目标。定位后先持久化种子断点，再以目标为深度 0 的种子做**有界 BFS**（`max_depth` 相对目标，`path_trigger_max_dirs` 默认 256 钳制 1–10000，超出的子目录不列、计 `stats.truncated_dirs` 并告警），暂存后走同一条落盘链路并触发去抖刷库。目标不存在时运行以 `ABORTED_ERROR` 结束（`error_summary` 点名路径），不触碰任何文件。它**不推进水印**（一个子树的视图说明不了整棵树）。
-  - **最高安全红线**：`INCREMENTAL` 与 `PATH_TRIGGER` 绝对禁止推进 `missing_scans`、绝对禁止进入删除阶段——`execute` 只在 `FULL` 调用 `deletes::run`，且 `deletes::run` 自身对非 `FULL` 运行直接返回 `Inconsistent` 错误（零删除）。因为"未列出 ≠ 已消失"，部分视图的运行还**跳过**步骤 3 的孤儿 `WRITING`/`MOVING` 收敛与 `sync_item` 的 `play_key`/`(sha1, size)` 移动候选采纳（否则会把未列出目录里的意向行误判为远端消失，或把网盘"复制后删旧"的新副本偷走原件的身份），也不 `prune_before` `cloud_dirs`。远端消失的文件在增量/定点运行中原样不动，等下一次 `FULL` 计数。
+**2026-12-03 封板后策略更新**：完整扫描仅由管理员手动指定目录执行。取消全量 Cron、无水印转全量和错误后自动全量兜底。旧 `cron_expr` 留作兼容读取，调度器不执行它。协议实测见 [115 操作事件](open115-events.md)。
+
+所有运行与文件修复、删除审批共用任务级 `PgAdvisoryLockGuard`，网络请求不在数据库事务内执行。列表页面与持久化暂存、断点在短事务中提交；目录快照另行幂等回填。运行分为：
+
+- **`FULL`：手动目录核对**。`POST /api/v1/sync-tasks/{id}/run` 必须提交 `{"mode":"FULL","directory":"Movies/2026"}`；目录相对任务根，`"/"` 是明确选择整个任务根。省略、空字符串、绝对非根路径、`..` 均拒绝。引擎专用入口 `run_scoped_full` 的空字符串表示显式选择任务根，普通 `run_task` 不接受无目标的 FULL。先定位并验证当前目录，再以它为种子 BFS；目录并发默认 1、最大 2，深度上限 64。`scope_path` 永久保留审计范围，断点保存 `target` 与目标 ID。仅所选子树参与快照淘汰、孤儿意向收敛、缺失计数和删除候选；路径按字面分隔符匹配，`A` 不包含 `AB`，`%` 和 `_` 不是通配符，删除预算基数也只计算该范围。匹配到相同 file_id 的迁移仍按真实位置收敛。若目录整体已消失，选择仍存在的父目录核对。
+- **FULL 的恢复**：429 或进程重启后停在 `PAUSED_COOLDOWN`，只有手动再次指定**同一目录**才可继续；调度器、Webhook、增量和事件入口均不续跑 FULL。旧版无明确目标的 FULL 断点需要先停止，再手动选择目录新开运行。无效断点中止，绝不重新从任务根全扫。所有失败页均阻断缺失与删除阶段。
+- **`INCREMENTAL`：时间增量补充新增**。使用实测的 `GET /open/ufile/files`，固定 `show_dir=0&cur=0&custom_order=2&o=user_utime&asc=0&fc_mix=0&record_open_time=0`，按上传/复制时间倒序。已有水印以水印减默认 10 分钟早停；无水印只从本轮开始时间减安全窗口处理近期文件，**不转全量**。每轮最多 20 个平铺页，祖先链缺目录自身时的父目录查找也限 20 页；达到上限中止并保留水印，提示手动核对所需目录。每个父目录在本轮首次使用时查询实时祖先链，确认包含任务根后回填快照并缓存本轮结果，避免旧目录名称被长期复用。成功且无下载/文件系统错误时单调推进到本轮开始时刻与暂存最大 mtime 的较大者；暂停/失败不推进。FULL 与其他模式均不推进任务全局增量水印。增量只补新增，时间字段不保证反映改名、移动或恢复。
+- **`EVENT`：事件驱动的当前目录核对**。Cookie 独立加密保存，账号身份必须匹配已有 OpenAPI 授权。每账号默认每 60 秒采集一次，每轮从 offset 0 开始读取最近 24 小时，最多 10 页、每页 100 条，连续页至少间隔 5.1 秒并共享账号配额；对事件 ID 及字段快照比较，重复不派发，字段变化或历史记录消失仅产生复核线索。完整快照与任务队列在同一事务保存；失败、重复分页和截断不更新完整成功标记。截断时独立保存前缀快照用于去重，仍派发已看到的新变化；不把前缀中未见的旧记录当成消失。相同任务/file_id 合并且用 generation 防止旧结果覆盖新线索。同一提示目录采用 15 秒安静窗口，最早待处理项累计 120 秒后不再因新提示延后；这只是聚合等待上限，实际执行仍受调度、积压与配额影响。每账号每轮最多取 2 个任务、共 64 条到期提示，每任务形成一个持久化批次，忙碌或暂停的任务不重复查询位置。逐对象查询当前位置，同账号本轮内复用相同 file_id 的查询结果，再用 OpenAPI 实时祖先链核验任务根。相同目录只核对一次；递归祖先覆盖后代须由实时祖先 ID 关系确认，不使用历史路径或名称前缀推断。文件事件只列当前父目录一层，目录事件可核对其子树，整个批次共用至多 20 页、最多 256 目录的上限（同时受任务处理策略限制）。**任务根事件始终只列根层，不展开整棵树**。越界、位置未知、处理失败或超过上限显示待核对；历史覆盖不足和 Cookie 失效显示账号状态，不启动全量。EVENT 暂停后沿用原运行 ID，从头重新核验批次目录的实时路径和覆盖关系，不把 offset 当不可变游标。队列保存受理时的 generation 和运行关联；调度器恢复完成后，事件工作器按持久化结果收尾，旧批次不得确认新到达的提示。任何目标超限时整批保守标记待核对。
+- **`PATH_TRIGGER`：Webhook 定点入库**。必须指向任务内的非根目录，经过实时祖先链和路径定位后执行有界 BFS（默认最多 256 目录）；不推进水印。没有目录快照时沿路径逐层定位，恢复时再次核对目标 ID/路径。旧目标已移动则丢弃旧暂存并重新定位，找不到目标则中止。
+- **`FILE_REPAIR`：显式文件选择修复**，见 §7.8。
+
+**删除边界**：仅成功完整列举所选目录的 FULL 可执行缺失计数与删除四重门控。EVENT、INCREMENTAL、PATH_TRIGGER 和 FILE_REPAIR 都不删除、不因未见文件推进缺失计数、不清理范围外快照、不采纳未列出对象的身份。事件删除、移出范围或无法确认当前位置的线索保留为待核对，由管理员选择相关目录扫描，达到宽限与预算条件后才删除托管文件。事件历史不是可靠变更日志，“队列空”也不代表完整对账。
 
 ### 6.2 同步流水线执行顺序
 
-单次完整同步严格按以下 8 步顺序执行（`INCREMENTAL` / `PATH_TRIGGER` 运行共用步骤 1、3–5、8，但步骤 3 只做差分不做孤儿意向收敛，步骤 6–7 仅 `FULL` 执行，步骤 8 对 `FULL`/`INCREMENTAL` 推进水印；见 §6.1）：
+单次手动目录核对按以下 8 步执行。部分模式复用安全落盘；缺失与删除仅 FULL 在显式范围内执行，只有 INCREMENTAL 推进全局时间水印（见 §6.1）：
 
 1. 获取 `PgAdvisoryLockGuard`，创建新 `sync_runs`（原子递增 `sync_tasks.last_run_seq` 分配单调 `run_seq`，记录活跃基数 `N_video`/`N_meta`）或恢复未完成的 `PAUSED_COOLDOWN` 运行；
 2. 遵循 `list_qps` 执行有界 BFS 列举，每页拉取结果在事务外完成 HTTP 后，**与 `bfs_checkpoint` 在同一短事务原子写入 `sync_run_items`**，并顺带清理已遍历本地目录的残留 `.vane.tmp.*`；
@@ -298,7 +289,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 ### 6.7 同步层落地约定（T2.1，`vane-sync`）
 
-- **启动对账**：`vane_sync::reconcile_startup` 在调度器启动前执行 `sync_runs::reconcile_stale_running`（仅对**任务锁空闲**的 `RUNNING` 行：逐任务 `pg_try_advisory_lock` 探测，锁忙即有活进程在跑该任务、原样跳过，拿到探测锁后在持锁期间归档并释放，绝不误杀活跃运行——多实例共用一库或并行测试各持一个 `App` 时亦成立），有 `bfs_checkpoint` → `PAUSED_COOLDOWN`，否则 → `ABORTED_ERROR` 并清暂存），再对每个任务执行 `supersede_extra_paused`（**同一任务至多一条可续扫运行**：较旧的 `PAUSED_COOLDOWN` 置 `ABORTED_ERROR` 并删其 `sync_run_items`，避免再次启动时暂存孤儿化），最后 `purge_orphan_staging` 清理终态运行残留的暂存行。任务运行前亦先 `supersede_extra_paused`，存在暂停运行时**续扫而非新开**（沿用原 `sync_run_id`/`run_seq`）。
+- **启动对账**：`vane_sync::reconcile_startup` 在调度器启动前执行 `sync_runs::reconcile_stale_running`（仅对**任务锁空闲**的 `RUNNING` 行：逐任务 `pg_try_advisory_lock` 探测，锁忙即有活进程在跑该任务、原样跳过，拿到探测锁后在持锁期间归档并释放，绝不误杀活跃运行——多实例共用一库或并行测试各持一个 `App` 时亦成立），有 `bfs_checkpoint` → `PAUSED_COOLDOWN`，否则 → `ABORTED_ERROR` 并清暂存），再对每个任务执行 `supersede_extra_paused`（**同一任务至多一条可续扫运行**：较旧的 `PAUSED_COOLDOWN` 置 `ABORTED_ERROR` 并删其 `sync_run_items`，避免再次启动时暂存孤儿化），最后 `purge_orphan_staging` 清理终态运行残留的暂存行。任务运行前亦先 `supersede_extra_paused`，存在暂停运行时优先恢复原 `sync_run_id`/`run_seq`；FULL 仅接受手动指定原目录恢复，其他入口返回冲突或跳过。
 - **配额与熔断接入（P2-1.2）**：运行启动时 `governor.configure(account, quota_config)` 并以 DB 冷却列 `align_cooldowns`、每进程每账号首次读取快照时用 `restore` 初始化 AIMD 因子，后续运行沿用内存中的恢复进度；`FULL` 运行的列举为 P2、`INCREMENTAL`/`PATH_TRIGGER` 为 P1、元数据取链为 P1、审批远端复核为 P2；governor 拒绝（`SyncBreaker` 打开）时列举页返回 `Paused`（运行以 `PAUSED_COOLDOWN` 挂起）、元数据下载推迟到下轮、复核轮中止；每页/每链成功上报 `on_success(Sync)` 以闭合 Half-Open 探测。`429` → `cool_down()` 先 `on_rate_limited(Sync)` 再按熔断同一截止写 `accounts::set_sync_cooldown`（`sync_cooldown_secs`，默认 30 分钟）；
 - **凭据与错误码边界**：引擎经 `CredentialSource` 取凭据（刷新编排留在 `vane-server`），`AuthExpired` 时对该请求调用 `refresh_rejected(rejected)` 强制刷新被拒的那对凭据（编排层双检：若存储中已是更新的对则直接复用，同一 `token_version` 绝不二次刷新）并**仅重放 1 次**——按单次请求计、无整轮配额，扫满数小时的库可多次续期；刷新失败即中止；`ReauthRequired` → 经 `CredentialSource::mark_reauth_required` 置账号 `REAUTH_REQUIRED` 后 `ABORTED_ERROR`（驱动在列举/下载链接/审批复核中直接返回该码时同样置位）；`AppMisconfigured`/刷新类错误 → `ABORTED_ERROR`；`Retryable`/`Transport`/超时 → 有界重试（默认 3 次、退避翻倍）后计入 `failed_dirs`；`Permanent` 直接计 `failed_dirs`。**`failed_dirs > 0`（含超出 `max_depth` 被跳过的目录）的运行整体 `ABORTED_ERROR`，不做差分、不落盘、绝不进入删除阶段**。
 - **BFS 与断点**：`list_qps` 经 governor GCRA 令牌桶限流；`max_concurrent_dir_fetches`（1..=2）个 worker 共享队列，断点为 `{ queue: [...], cursors: [ { dir_id, rel_path, depth, offset } | null, ... ] }`，与暂存页同事务提交；根目录在 BFS 开始时即写入 `cloud_dirs`（`remote_rel_path = ""`），供审批复核按父目录回退列举。
@@ -307,7 +298,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 - **删除阶段**：远端消失的 `CONFLICT_CREATE` 直接标 `DELETED`（允许 `local_rel_path = NULL`，绝不触碰磁盘）；持盘且未见的行经 `advance_missing`（同 `run_seq` 幂等）推进，达到 `soft_delete_scans` 才成为候选；预算触发时在**同一事务**内逐行按版本守卫转 `DELETE_FROZEN` 并以冻结后的版本写 `pending_deletes.expected_row_version`（版本已变的候选跳过，绝不产生无审批条目的僵尸行）；文件重现则同一事务内 `AUTO_CANCELLED_REAPPEARED` + 回 `ACTIVE`。
 - **审批执行器**（`approve_pending`/`reject_pending`，持任务锁）：DB 重校验失败 → `SKIPPED_STALE`；远端复核中 `search_by_sha1` 按 `file_id` 过滤，无 `sha1` 经 `cloud_dirs` 反查父目录后分页 `list_dir`（父目录未知 → 仅该条 `SKIPPED_STALE`，批继续）；驱动 `Protocol`（连续两次空体）/`429`/鉴权错误 → **中止本轮复核**，其余条目保持 `PENDING`；重现条目仅撤销自身（`AUTO_CANCELLED_REAPPEARED`，本地文件在盘则回 `ACTIVE`，否则 `DELETED` 待下轮重建）；复核后再次核对版本再 `unlink`（`ENOENT` 视为成功）并只清理真正为空的目录。`skip_remote_recheck = true` 跳过复核。驳回 → `ACTIVE` + `delete_protected = TRUE` + `missing_scans = 0`。
 - **刷库通知实现**：`Debouncer`（按任务去抖与限时派发，见 §6.6）在后台任务中调用 `RefreshNotifier`；`HttpLibraryNotifier` 用 `media_servers.api_key_enc` 解密出的管理员 Key POST Emby `/emby/Library/Refresh` 或 `/emby/Items/{library_id}/Refresh?Recursive=true`，Jellyfin 为无 `/emby` 前缀的同形路径。
-- **部分视图运行（P2-1.3，`incremental.rs` / `path_trigger.rs`）**：`RunOptions { force, nowait, mode }` 的 `mode` 只决定**新开**运行的列举方式（`FULL` 默认 / `INCREMENTAL`；`PATH_TRIGGER` 须经 `run_path_trigger` 带目标路径），`run_task` 拒绝 `PATH_TRIGGER`；存在 `PAUSED_COOLDOWN` 运行时一律沿用原 `sync_run_id`/`run_seq` 与其**自身模式**续扫，断点按模式解码：`FULL`/`PATH_TRIGGER` 为 `bfs::Checkpoint`（后者额外携带 `target` 与 `locating` 标记，旧检查点解码为 `None`/`false`），`INCREMENTAL` 为 `OffsetCheckpoint { next_offset }`；增量和定点断点无法解码、定点断点为空或缺有效目标时，运行以 `ABORTED_ERROR` 归档并清理暂存。持任务锁确定实际运行模式后校验驱动能力。增量需要平铺列举和祖先链，定点仅需祖先链，退化为全量的首轮按全量校验。能力不足时返回 `Unsupported`，暂停运行保留原状态。所有驱动调用（目录页、平铺页、祖先链）统一经 `RunCtx::call_driver` 走同一套"配额槽 → 页超时 → 单次刷新重放 → `ReauthRequired` 标记 → 有界退避"状态机；祖先链查询失败按失败页处理（运行 `ABORTED_ERROR`，水印不推进），429 则暂停。`stats` 新增 `degraded_to_full`、按被跳过文件数累计的 `unknown_parent_skipped`、`cross_root_skipped`、`backfilled_dirs`、`truncated_dirs`。
+- **运行准入与恢复**：`RunOptions.mode` 决定新运行；FULL 必须通过显式目录入口，暂停 FULL 仅接受同目录手动请求。其他暂停模式可自动恢复。FULL/PATH_TRIGGER 的断点为带 target 的 BFS；INCREMENTAL 为页面偏移；EVENT 为 1–64 个目录 ID 和递归策略组成的批次，兼容旧单目录断点，并在恢复时重新查询当前状态。无法解码的断点中止而不扩大扫描范围。所有 OpenAPI 调用共用配额、超时、单次刷新重放与有界退避。
 
 ---
 
@@ -346,7 +337,7 @@ Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane a
 - `GET/POST/PATCH/DELETE /api/v1/media-servers`：多 Emby/JF 实例与 Host/Port 路由管理
 - `GET/POST/PATCH/DELETE /api/v1/sync-tasks` & `/api/v1/task-media-servers`：同步任务及 M:N 作用域绑定
   - **任务归属字段修改限制与共享锁（Phase 1 安全硬约束）**：`PATCH`/`DELETE /api/v1/sync-tasks/{id}` 必须与同步运行、删除审批共用同一任务级 `PgAdvisoryLockGuard`；**一旦任务已有任何 `media_files`、`sync_runs` 或 `pending_deletes` 记录，普通 `PATCH` 严禁修改 `account_id`、`remote_root_id`、`local_root`**（返回 `409 Conflict`，防止相对路径漂移误删目标目录下未受管文件；变更归属需另建任务或走独立迁移流程）。
-- `POST /api/v1/sync-tasks/{id}/run` & `GET /api/v1/sync-runs`：手动触发同步/续扫与查看扫描审计；`/run` 接受可选 `mode: "FULL" | "INCREMENTAL"`（默认 `FULL`，§6.1）
+- `POST /api/v1/sync-tasks/{id}/run` & `GET /api/v1/sync-runs`：手动触发与查看审计；FULL 必须明确传 `directory`（相对目录或 `/`），INCREMENTAL 不接受目录；暂停 FULL 只能手动同目录续扫（§6.1）
 - `POST /api/v1/sync/trigger-path`：Webhook 定点入库（独立 `VANE_WEBHOOK_SECRET` 鉴权 + 入口限流，异步 `202`，契约见下方"装配与管理面落地约定"）
 - `GET /api/v1/pending-deletes`、`POST /api/v1/pending-deletes/approve`、`POST /api/v1/pending-deletes/reject`：冻结删除审批
 - **装配与管理面落地约定（T3.2，`vane all`）**：
@@ -354,9 +345,9 @@ Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane a
   - **启动顺序**：`CLI > VANE_* env > TOML > 默认` 解析（命令行非法即以退出码 `2` 失败：未知参数、缺值、值解析失败，绝不静默回落默认值）→ 结构化日志（`tracing` compact，`RUST_LOG` 可覆盖；配置 `Debug` 对 `DatabaseUrl`/`SecretString` 恒脱敏）→ `resolve_master_key`（`KeyWarning` 以 `warn!` 输出，绝不记录密钥）→ 连接池 + 自动迁移 + `assert_server_capabilities`（PG 18 / `uuidv7()`）→ `vane_sync::reconcile_startup` → 驱动/限流器/引擎/解析器/代理状态 → 从 DB 装配 `ServerTable`（每个启用的 `media_servers` 行 + `task_media_servers` 作用域 + **全部**任务根 `task_roots`）→ 监听器：`:8097` 与每个 `media_servers.listen_port` 各自 `bind` 后以**真实端口**调 `proxy_router(port)`，`:19798` 为 `p_router(PRouteScope::Shared)`，`:19799` 为 Admin API；所有 `axum::serve` 使用 `into_make_service_with_connect_info` 并挂 `with_graceful_shutdown`。`media_servers.api_key_enc` 无法用当前主密钥解密的行只 `error!` 并跳过（其路由停用），绝不阻塞启动。
   - **`SIGHUP` 热重载**：`App::reload_config` 重新执行加载器，把新 `StaticConfig` 换入 `ArcSwap`，并同步 `ProxyState::set_config`（`ProxyState.cfg` 已升级为 `ArcSwap<ProxyConfig>`：`internal_bases`/别名、`trusted_proxy_hops`、`head_passthrough` 对下一请求生效）与 `SyncEngine::set_policy`（`SyncPolicy = SyncConfig + internal_base + aliases`，扩展名白名单等对之后开始的运行生效；进行中的运行沿用启动时快照）。监听地址、数据库、数据目录、主密钥与 `open115_app_id` 仅在重启后生效（日志提示）。Admin API 的 Bearer 令牌从**实时**配置读取，`SIGHUP` 即可轮换；`webhook_secret` 与 `metrics_unauthenticated` 同为实时读取的静态策略项（P2-1.1），`SIGHUP` 后对下一请求生效。加载失败时保留运行中配置并 `error!`。
   - **Admin API**：管理 API 经 `require_bearer` 中间件（常数时间比较）。`POST /api/v1/accounts` 返回 `405`——账号只能由 `POST /api/v1/accounts/115/device-code` + `poll` 创建。设备码会话存于进程内存（TTL 10 分钟、每 3 秒长轮询、最多容忍 20 次传输错误）：`device-code` 调 `start_device_auth` 后 `tokio::spawn` 后台 `poll_device`，状态机 `pending → scanned → confirmed → exchanged(account_id) | expired | failed(error)`，`poll` 只读内存状态并返回 `qrcode_content`（仅未确认时）；确认后由后台任务 `exchange_device_token` 并**仅在换回有效 Token 后**落库：无 `target_account_id` 时 `Account::register` + `accounts::insert`，有则 `accounts::reauthorize`（同一短事务内原地替换凭据、`token_version + 1`、状态回 `ACTIVE` 并清掉 `account_quota_states.refresh_cooldown_until`，不建新行）。无 `target_account_id` 时在发起设备码**之前**先查 `accounts::get_by_name`，名称已被占用直接 `409`，不浪费 115 登录名额。`PATCH /api/v1/accounts/{id}` 先校验全部字段（`name` 非空、≤128 字符且不含控制字符并与现有账号不重名（`409`）、`status`/`ip_scope` 枚举、`quota_config` 全部 8 个键的范围（P2-1.1：`list_qps`/`downurl_qps`/`qpm`/`qph`/`p0_reserve_ratio`/`p2_max_hour_utilization`/`sync_cooldown_secs`/`playback_cooldown_secs`，PATCH 任一键出现即以**库中现值**补齐其余键后经 `RateLimits::from_params` 整体校验；响应 `limits` 对象与 JSONB 列同形、扁平 8 键）再执行写入，`400` 时不留部分提交；写入后立即 `governor.configure`，新策略对**下一次放行**生效（含进行中的同步与播放取链，无需重启或 `SIGHUP`，§5.3）。**请求为扁平形态**（配额键直接位于顶层，而非嵌套在 `limits` 下）：任何未知键（典型为照响应形状误发的 `{"limits": {...}}`）一律 `400 bad_request` 并点名键名、零写入，绝不静默 `200`。`DELETE /api/v1/accounts/{id}` 在仍有任务引用时返回 `409`。
-  - **`sync-tasks` 规则**：创建与 `PATCH` 均校验 `local_root` 与所有其他任务根禁重叠，且同账号 `remote_root_path` 禁相等/嵌套（均 `409`）；`PATCH`/`DELETE` 持任务级 `PgAdvisoryLockGuard`；`has_records == true` 后 `account_id`/`remote_root_id`/`remote_root_path`/`local_root` 任一变更一律 `409`（无记录时通过 `sync_tasks::update_all` 持久化归属变更）。`cron_expr` 在创建/`PATCH` 入口校验并归一化存储：标准 5 段自动前补秒位 `0 `（`*/30 * * * *` → `0 */30 * * * *`），6/7 段原样，非法表达式或段数不对一律 `400`（绝不 `201` 后静默永不触发）；`PATCH {"cron_expr": null}` 清空、省略保持；`[Phase 2]` `incremental_cron_expr`（P2-1.1，增量调度 P2-1.3）走**完全相同**的三态契约与同一归一化函数，与 `cron_expr` 互不影响，任务响应另含只读 `incremental_watermark`（RFC 3339，首跑前为 `null`；仅由 `sync_tasks::update_incremental_watermark` 单调推进，PATCH 绝不重置）；清空（或任务删除）后下一 tick 调度器即移除其内存缓存的触发槽，重新添加的表达式不会继承旧的 `next_due`。创建任务时只有根目录不可用（相对路径、含 `..`）与根重叠（同/嵌套）分别是 `400`/`409`，其余字段问题（空名称、相对 `remote_root_path`、`max_component_bytes` 越界）一律 `400`。`PUT /api/v1/sync-tasks/{id}/servers` 整体替换 M:N 绑定（未知实例 `404`）。`POST /api/v1/sync-tasks/{id}/run` 对 `enabled = false` 的任务未带 `force` 直接 `404`（不派生注定失败的后台运行），随后以 `try_acquire` 取得任务锁（被占用即 `409`），把同一锁守卫交给 `RunRegistry` 的后台运行并返回 `{"status":"started","task_id","mode"}`；可选 `mode` 取值 `FULL`（默认）或 `INCREMENTAL`，其他值（含需要目标路径的 `PATH_TRIGGER`）一律 `400 bad_request` 且不开运行行，`INCREMENTAL` 的退化/续扫语义见 §6.1；`GET /api/v1/sync-runs?task_id=&limit=` 列出运行（缺省跨任务按开始时间倒序）。`approve` 支持 `skip_remote_recheck`，`reject` 置 `REJECTED_DISCARDED` + `delete_protected = TRUE`，执行删除后调度刷库。两者的 `ids` 省略即整批；**显式传 `[]` 一律 `400`**（过滤器未命中任何条目的客户端绝不能等价于"全选批准"）。任何实体写入后立即 `App::reload_servers()` 无锁刷新 `ServerTable`。
-  - **内置调度器**：每 30 秒巡检——先对 `accounts.refresh_token_expires_at` 到期的活动账号调 `mark_expired_refresh_tokens` 置 `REAUTH_REQUIRED`，并对 30 天内到期账号每日 `error!` 告警；再遍历启用的任务：账号非 `ACTIVE`（`REAUTH_REQUIRED`/`DISABLED`）一律不派发（含续扫），账号同步冷却未到期则跳过，存在 `PAUSED_COOLDOWN` 运行即后台续扫（无需 Cron）并 `continue`——**优先续扫、不叠加新增量**，两个 Cron 都不触发；否则检查并更新两个 Cron 时间槽，同一 tick 一个任务至多派发一次。两个都到期时执行覆盖本轮增量的 `FULL`，只有增量到期时执行 `INCREMENTAL`。两个表达式各有独立的内存槽缓存（`cached_crons()` 仍只计 `cron_expr`，`cached_incremental()` 计增量），同一套热重载规则：每 tick 对比表达式原文，`PATCH` 修改后下一 tick 即重新解析生效、无需重启；首次见到的新表达式只在其下一个时间槽触发；解析失败的 `error!`（点名列名）且永不调度，历史 5 段行在此同样自动前补秒位；清空（或任务删除）后下一 tick 即从各自缓存移除，重新添加的表达式不会继承旧的 `next_due`。内存 `running` 集合避免同一任务在运行期间重复派发（真正的互斥仍是任务锁），并由 Drop 守卫保证运行以任何方式结束（含 Panic）都会移除。
-  - **`POST /api/v1/sync/trigger-path`（P2-1.3）**：请求体 `{"task_id"?: uuid, "path": string, "force"?: bool}`。`path` 为**远端目录**：相对任务远端根（`validate_relative_path` 规则，不允许空、`.`、`..`、空段或结尾 `/`），或以 `/` 开头的**绝对远端路径**（须等于或位于该任务 `remote_root_path` 之下，允许末尾斜杠，路径中间空段返回 `400`；等于根本身则 `400` 提示改触发 `FULL`）。省略 `task_id` 时 `path` 必须是绝对路径，由所有远端根包含该路径的任务中**根最长者**定位（`/media/movies` 的任务比 `/media`、`/` 的任务更精确地拥有 `/media/movies/x`）；最长者并列（典型为两个账号的同一目录）无法区分 → `400` 要求点名 `task_id`，无任务覆盖 → `404`。处理顺序：入口限流（`429`）→ 独立 secret 鉴权（`404` 未配置 / `401`）→ 路径与任务解析（`400`/`404`）→ `enabled = false` 且无 `force` → `404` → 受理时取得任务锁并交给后台运行（被占用 `409`）→ 若存在 `PAUSED_COOLDOWN` 运行则续扫并返回 `202 {"status":"resumed_paused_run","task_id","path"}`（优先续扫规则，目标留给下一次调用）→ 否则经 `RunRegistry` 后台执行定点入库 并立即返回 `202 {"status":"started","task_id","path","mode":"PATH_TRIGGER"}`；运行结果经 `GET /api/v1/sync-runs` 查看。
+  - **`sync-tasks` 规则**：任务根禁重叠，有运行/文件/待审批记录后归属字段不可改；修改/删除持任务锁。`cron_expr` 非空写入返回 400，保存任务时清理旧全量计划。`incremental_cron_expr` 保留三态 PATCH 与 5/6/7 段 Cron 归一化；只读 `incremental_watermark` 不允许 PATCH。`/run` 不带目录的 FULL 返回 400；明确 `directory` 后以 try-lock 准入，锁忙返回 409；停用任务需 `force`。FULL 的暂停目标与请求不一致返回 409，不隐式执行其他扫描范围。其他运行/审批、绑定与目录接口维持原有授权及版本保护。
+  - **内置调度器**：每 30 秒巡检账号状态和同步冷却，仅派发增量 Cron、可恢复的非 FULL 运行，并启动不会重入的事件队列工作器。FULL（含旧版暂停运行）不自动派发；暂停 FULL 会占住任务的恢复优先级，需手动继续或停止。旧全量 Cron 槽始终为空。增量表达式热重载、清空即移除缓存，仍使用同一任务锁避免重入。
+  - **`POST /api/v1/sync/trigger-path`（P2-1.3）**：请求体 `{"task_id"?: uuid, "path": string, "force"?: bool}`。`path` 为**远端目录**：相对任务远端根（`validate_relative_path` 规则，不允许空、`.`、`..`、空段或结尾 `/`），或以 `/` 开头的**绝对远端路径**（须等于或位于该任务 `remote_root_path` 之下，允许末尾斜杠，路径中间空段返回 `400`；等于根本身则 `400` 提示改触发 `FULL`）。省略 `task_id` 时 `path` 必须是绝对路径，由所有远端根包含该路径的任务中**根最长者**定位（`/media/movies` 的任务比 `/media`、`/` 的任务更精确地拥有 `/media/movies/x`）；最长者并列（典型为两个账号的同一目录）无法区分 → `400` 要求点名 `task_id`，无任务覆盖 → `404`。处理顺序：入口限流（`429`）→ 独立 secret 鉴权（`404` 未配置 / `401`）→ 路径与任务解析（`400`/`404`）→ `enabled = false` 且无 `force` → `404` → 受理时取得任务锁并交给后台运行（被占用 `409`）→ 若存在暂停 FULL 则返回 `409`；其他 `PAUSED_COOLDOWN` 运行则续扫并返回 `202 {"status":"resumed_paused_run","task_id","path"}`（优先续扫规则，目标留给下一次调用）→ 否则经 `RunRegistry` 后台执行定点入库 并立即返回 `202 {"status":"started","task_id","path","mode":"PATH_TRIGGER"}`；运行结果经 `GET /api/v1/sync-runs` 查看。
   - **优雅停机**：`SIGTERM`/`SIGINT` 后停止接收新请求（监听器 `with_graceful_shutdown`）、停止调度器，`RunRegistry::drain(5 s)` 等待后台同步运行结束，超时者 `abort`（守卫 `Drop` 分离会话，服务端随即释放 Advisory Lock），后台运行全部结束或取消后，等待配额快照最后一次写回，再执行 `pool.close()`；`active` 计数由 Drop 守卫维护，完成/取消/中止均不泄漏。`vane healthcheck [--url]` 供容器 `HEALTHCHECK` 调用。注意 Docker 把经 API 的 `docker kill/stop` 视为手动停止，`restart: unless-stopped` 不会自动拉起（真实崩溃/OOM/守护进程重启才会）；演练强杀重启需随后 `docker compose up -d`。
 
 ---
@@ -372,6 +363,10 @@ Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane a
 - 总览的近期运行按任务和运行序号展开，显示起止时间、耗时、失败目录数和该次运行保存的文件统计。旧运行缺失的统计保留为空。
 - 删除审批按任务分组。全选仅选中当时显示的条目，每次批准或驳回都显式提交该任务的所选 ID。默认逐条复核远端；跳过复核的批准需再次确认。回执分别列出已处理、远端重现撤销、记录已变化并跳过与仍待审批的数量。
 - 任务编辑页提供 MediaInfo 定时预热设置和状态查询：默认关闭，UTC Cron、低速间隔和每轮检查上限；接口为 `GET/PUT /api/v1/sync-tasks/{id}/prewarm`。该项为已确认的 Phase 3 范围，协议实测、完整性判定、P2 让步与恢复契约见 [MediaInfo 预热](mediainfo-prewarm.md)。
+- **运行记录页**：按任务、状态、模式在服务端筛选，每页显示 20 条并多取 1 条判断下一页，支持上一页和回到最新。`GET /api/v1/sync-runs` 继续返回数组，新增可选 `status`、`mode`、`before=<run UUID>`；沿用 `task_id` 和 `limit`（默认 20、范围 1–200）。状态/模式须为领域枚举，非法值或游标格式返回 400。全局及任务查询统一按 `(started_at DESC, id DESC)` 排序，`before` 以该运行在库内的起始时间和 ID 排他分页；新运行不推动旧页，游标不存在时返回空数组。筛选变化回到首页，过期查询响应不会覆盖新筛选结果。运行列表和单条详情展示已持久化采样；实时阶段与失败项见 §7.7。
+- **网盘目录选择**：`GET /api/v1/accounts/{id}/directories?parent_id=0&offset=0&limit=100` 返回 `current`、`breadcrumbs`、`directories`（均包含字符串 `id/name/path`）和字符串或 NULL 的 `next_offset`。仅管理员可调用；只读取 ACTIVE 账号，limit 1–200。祖先链必须完整包含网盘根与目录本身，路径段、重复 ID 和分页进度均校验，无法确定路径则拒绝。只向面板暴露目录，不返回文件取链或凭据；含文件的空目录页仍按原始列表翻页。每次查询及授权重放都占用 P1 列举配额，配额排队最多 3 秒、单次请求最多 30 秒；上游 429 开启同步冷却，错误响应使用脱敏提示。新建/尚无记录任务可通过选择器填写根目录，手动字段仍保留。
+- **停止当前同步**：`POST /api/v1/sync-runs/{id}/cancel` 按运行 ID 请求停止 RUNNING / PAUSED_COOLDOWN，返回 202；已结束返回 409，不存在返回 404。列表增加只读 `cancel_requested`。请求持久化后，目录请求及其配额等待可中断，授权轮换与页事务先完成；写入、移动、删除在当前完整文件操作结束后检查停止标记，不强行打断写前意向流程。已完成操作和缺失计数保留，不回滚。最终写入 `CANCELLED`、清理断点/暂存并释放任务锁，不推进水印、不续扫；启动对账也优先结束残留停止请求。结束事务与停止请求按审计行串行化，已受理的停止不会被正常完成覆盖。停止不修改任务开关与 Cron，下一定时槽仍可开启新运行。总览、任务页与运行历史提供停止按钮及确认说明。
+- **立即预热一次**：`POST /api/v1/sync-tasks/{id}/prewarm/run` 返回 202 与预热视图，持久化 `manual_requested` 后交给现有工作器；不存在任务 404，任务停用/账号非 ACTIVE/无媒体绑定/已有排队或运行中预热返回 409。使用已保存策略（无配置时为默认值），连续手动请求仍等待上轮结束后的间隔，错误终态至少退避 5 分钟；保留定时开关，在同一 Prewarm 锁、代次防护、P2 让步、间隔与检查上限下执行，进程重启可续行。达到 COMPLETED/PARTIAL/ERROR 后清除单次标记，定时关闭时 next_run_at 归空。保存配置会取消旧单次请求及其后续探测；已经发送的上游请求可能完成。
 - `GET /api/v1/accounts` 与 `GET /api/v1/accounts/{id}` 包含只读 `quota_state`，其中列出同步、播放、刷新冷却期限和 `window_snapshot`。优先使用当前进程中的分钟/小时水位与熔断状态，无进程状态时读取最近持久化快照。
 - `GET /api/v1/sync-tasks/{id}/conflicts?after=<uuid>&limit=50` 返回 `items` 和下一页游标 `next`，每页最多 200 条，包含创建冲突、移动冲突和冻结待审三类。
 - 管理台基于 React、TypeScript 和 Vite。前端改动后在 `web/` 执行 `npm ci`、`npm run typecheck`、`npm run lint` 和 `npm run build`。安装一次 `npx playwright-core install --only-shell chromium` 后，`npm test` 用离线 API 响应对构建产物运行浏览器回归。Rust 嵌入 `web/dist`，纯 Cargo 构建可直接使用随源码提交的产物。Docker 构建从锁文件重建资源后再编译服务。
@@ -395,6 +390,75 @@ HTTP 2xx 表示接收成功；同一事件和实体随后冷却 24 小时，仍�
 ```json
 {"event":"pending_deletes","entity_type":"task","entity_id":"019ea40d-5810-7000-8000-000000000001","entity_name":"Movies","observed_at":"2026-12-02T08:00:00Z","action":"在管理台的删除审批页面核对该任务的冻结条目。","pending_count":32}
 ```
+
+### 7.7 部署自检与运行详情（封板后补充，2026-12-03）
+
+本轮确认范围为部署自检和同步运行详情，不改变已封板的 `v0.3.0` 标签。部署须从包含本轮源码和前端产物的版本重新构建；启动自动执行 `0007_run_progress.sql`。
+
+**部署自检**入口在「节点与运维」。`GET /api/v1/sync-tasks/{id}/diagnostic-samples` 返回最近 30 个 ACTIVE 视频样本的数据库 UUID 与本地相对路径。`POST /api/v1/sync-tasks/{id}/diagnostics` 接收：
+
+```json
+{
+  "media_server_id": "UUID",
+  "sample_id": "可选的媒体文件 UUID",
+  "item_id": "可选的 Emby / Jellyfin 条目字符串 ID",
+  "playback": {"proxy_base": "https://media.example.com", "user_token": "本次临时用户令牌"}
+}
+```
+
+可选字段不用时省略；`playback` 整体可省略。必须持 Admin Bearer；资源不存在返回 404，非法参数及跨任务/非活跃视频样本返回 400。同一路由实例最多同时执行两次自检，繁忙返回 409。结果为 `task_id/media_server_id/checked_at/checks[]`，每项包含稳定 `id`、标题、`PASS | FAIL | WARN | SKIP`、说明与处理建议。未验证项不会计作通过。
+
+- 检查数据库与配置读取、网盘账号 ACTIVE 状态、任务绑定、媒体服务器启用及当前代理路由授权范围。绑定媒体库通过上游 `Library/MediaFolders` 验证，媒体服务器 API Key 只发送给已配置上游。
+- 挂载检查使用任务锁与 `RootDir` 的 NOFOLLOW 目录句柄，仅排他新建 Vane 临时文件，验证写入、fsync、读取和清理，不创建配置根目录，不覆盖任何已有文件。任务正忙时标为待确认；网络阶段释放任务锁且没有开放事务。常规文件读取使用 NONBLOCK 并限制字节数，管道、符号链接及超限样本均拒绝。
+- 样本须属于当前任务且为 ACTIVE 视频；只通过 dirfd 读取已登记 STRM（最多 8192 字节），检查 URL 属于当前 internal_base / 别名及其 driver/play_key 与登记一致，响应不返回 STRM URL 或 CDN 签名。
+- 通过媒体服务器 `Items` 查询最多 100 项；默认按样本文件名搜索，可指定条目 ID。仅精确匹配本地路径、现有 `path_prefix_map`、唯一任务归属与播放源的条目可用于播放验证。未找到时标为待确认，不推断映射错误；提示先扫描媒体库或填写准确条目 ID。
+- 内部入口检查从 **core** 访问样本 STRM URL；严格隔离下 404 记为待确认，可能是 core 来源不在媒体服务器的 CIDR 范围。可选用户播放检查从 core 访问管理员指定的实际代理地址，通过临时媒体用户令牌请求匹配条目的 `GET .../Videos/{id}/stream?Static=true`，带单字节 Range 并在获得响应头后丢弃响应。只把有效公网 Location 的 **302** 记为通过；200/206、鉴权拒绝、无效 Location 均失败，绝不以服务器 API Key 替代用户令牌。
+- 所有请求禁跟随跳转，连接最多 3 秒、单次请求最多 10 秒，JSON 最多 2 MiB；不读取视频正文，不验证 CDN 下载，也不能代表实际播放设备或媒体服务器容器的网络。用户令牌在提交后从表单清空，不进入数据库、日志、报告或浏览器存储。源响应体、请求错误详情及签名 Location 不进入报告。
+
+**运行详情**：`GET /api/v1/sync-runs/{id}` 返回与列表相同的单条运行结构（不存在 404）；两者新增可空 `progress`。历史记录尚无采样时为 null。同步工作在运行自身 future 内每秒采样并持久化一次，暂停/停止/结束时额外采样；观测失败最多等待 2 秒并跳过，不能中断当前文件意向。没有脱离运行生命周期的写入任务，停止或重启后不会有旧写入者覆盖续扫进度。
+
+- 阶段 `LISTING / RECONCILING / MATERIALIZING / DELETING / FINALIZING / PAUSED / FINISHED`；并发目录请求各自登记活动，涵盖配额等待、授权刷新、退避、下载和文件操作。`updated_at` 为采样时间；进度只用于观测，断点、删除门控、停止及水印继续由既有独立字段决定。
+- 文件处理阶段提供 `processed_files/total_files`；扫描不猜测总量或百分比。`stats` 在运行中持续更新，正常冷却续扫保留暂停前累计值。崩溃可能丢失最后一次采样后的统计，恢复正确性仍由页事务保证。
+- 失败/冲突项只保存类型化原因、字符串远端 ID、相对路径及时间，不复制原始错误、Token、URL 或 HTTP 响应体。保留最近 100 项并给出 `dropped_issues`；活动最多展示 16 项，路径/ID 显示文本去除控制字符并限制长度。可定位目录列举失败、深度限制、文件操作失败、下载未完成及创建/移动冲突等。
+- 总览与运行历史展开详情后默认每 2 秒更新。隐藏页面、全局自动刷新关闭或写操作期间停止轮询，终态停止重复读取；手动刷新仍可用。失败保留上次数据，运行中超过 15 秒未采样提示检查服务；切换运行/页面时丢弃旧响应。后端状态优先于最后一次阶段采样（例如启动对账后不可把旧活动显示为仍在执行）。
+
+离线验证覆盖真实本机代理路由、用户鉴权拒绝、样本映射、无凭据报告、运行中读取、停止后的终态、续扫计数、文件冲突与管道拒绝，以及面板刷新、临时令牌清空和切换任务后的旧响应隔离。
+
+---
+
+### 7.8 托管文件管理与定点修复（封板后补充，2026-12-03）
+
+管理台新增「托管文件」：按任务、状态、文件类型和路径/网盘文件 ID 查询，稳定游标分页；详情展示远端、本地与待移动目标的对应关系、指纹、最近确认时间、缺失计数和删除保护。`ACTIVE` 在列表中显示为「已登记」，本地实际状态通过展开详情另行检查。只有选定一个已启用任务才能操作，翻页保留最多 100 项选择，筛选变化清空选择；自动刷新不静默更新已选项的版本。
+
+**Admin Bearer 接口：**
+
+- `GET /api/v1/media-files?task_id=&status=&category=&q=&after=&limit=50`：`task_id`、`status`、`category` 为可选精确过滤；`q` 最多 256 个字符，不含控制字符，大小写不敏感地匹配远端、本地和待移动相对路径，或字面匹配网盘文件 ID，`%`/`_` 不是通配符。按 `id ASC` 返回 `{items, next}`，`after` 为排他 UUID 游标，`limit` 为 1–200（面板每页 20）。无磁盘或网盘请求，无全表计数。迁移 `0008_managed_files.sql` 增加 `(task_id, id)` 索引。
+- `GET /api/v1/media-files/{id}`：返回 `{file, task: {id, name, remote_root_path, local_root}, local: {state, checked_at}}`。文件输出含 `id/task_id/file_id/category/status/remote_rel_path/local_rel_path/pending_target_path/size_bytes/sha1/remote_mtime/last_seen_at/row_version/missing_scans/delete_protected/can_retry/can_rebuild_strm`。外部 ID、文件字节数和行版本均为字符串，日期为 RFC 3339；不返回播放键、STRM 正文、下载地址或凭据。
+- 本地检查以任务锁非阻塞取得快照，进程内最多 2 项检查，磁盘读取在 blocking worker 中进行。根目录与子目录使用既有 `dirfd`/`NOFOLLOW` 原语，STRM 最多读 4096 字节，元数据最多 50 MiB；不下载或修改文件。`local.state` 为 `MATCHES`、`MISSING`、`DIFFERENT`、`NOT_REGULAR`、`PRESENT_UNVERIFIED`（元数据没有 SHA1）、`UNTRACKED`（历史记录/未持盘）、`UNAVAILABLE` 或 `BUSY`。状态只代表检查时的快照，不保证稍后仍相同。
+- `POST /api/v1/sync-tasks/{id}/repair`：请求 `{action: "RETRY" | "REBUILD_STRM", files: [{id: "媒体文件 UUID", row_version: "正整数字符串"}]}`。必须显式选择 1–100 个互异文件，不能提交任意路径；空/重复/越界选择返回 400。持任务锁核对归属、账号、当前版本和可修复状态；陈旧/跨任务/不合格选择或锁忙返回 409。任务须启用、账号须 ACTIVE、根目录须可打开。存在待恢复的暂停运行时拒绝新修复，须先恢复或停止它。普通 `/run` 不能请求 `FILE_REPAIR`。
+- 受理时先持久化 `FILE_REPAIR` 运行及选择断点，再交给后台执行，返回 `202 {status: "started", task_id, run_id, mode: "FILE_REPAIR", selected}`。复用单条运行详情、进度采样、停止接口与完成后去抖刷库。
+
+**修复边界：**
+
+1. `RETRY` 重新核对所选文件的实时远端事实，复用写前意向、粘性命名、非覆盖移动、强指纹纳管和元数据下载；支持创建/移动冲突在占位解除后恢复，以及 WRITING/MOVING 残留。`DELETED` 和 `DELETE_FROZEN` 不允许修复，后者仍走删除审批。
+2. `REBUILD_STRM` 仅接受 ACTIVE 视频，远端路径和播放键须仍与记录相符；只在登记的本地路径缺失时补建，父目录缺失可安全重建。已有匹配文件零覆写保留 mtime，外来内容或特殊文件跳过。实际落位仍使用内核 `NOREPLACE`，检查后新出现的占位文件也不会被覆盖。
+3. 对已有本地内容，重试先按原登记指纹核验；元数据缺少 SHA1 时，无法确认归属的现有文件不做替换。内容更新前再次核验；不提供「强制覆盖」或「删除占位文件」。创建冲突的目标仅在强指纹匹配时可安全纳管。管理员自行核对并移开占位文件后重新选择重试。
+4. 按记录的远端父目录分组，从任务根逐级定位，并在文件列举前后核验实时祖先链。只暂存所选 `file_id`，校验返回条目的 parent ID 和路径组件；每目录最多 100 页、每轮最多 1000 页，深度受 `max_depth` 限制。父目录改名/移走、文件移到其他目录或移出任务根时，明确跳过并提示全量同步，不跨根搜索或猜测身份。同一父目录内的文件改名可由 RETRY 正常处理。
+5. 网盘调用沿用 P1 配额、超时、鉴权刷新、重试和冷却，不在数据库事务内进行 HTTP。429 将操作与精确选择保存在断点；恢复沿用原运行 ID，先原子清除旧暂存，再重新核验远端事实。崩溃后已被先前文件操作改变版本的选择会按陈旧项跳过，避免旧请求重复施加；未完成的意向可刷新后重新选择，或由正常同步恢复。
+6. `FILE_REPAIR` 永不推进缺失计数、删除预算或增量水印，不收敛未选中意向、不采纳其他文件身份、不清理目录快照。版本/远端/本地检查跳过计入 `repair_skipped`，原因写入 `REPAIR_STALE/REPAIR_REMOTE_MISSING/REPAIR_REMOTE_CHANGED/REPAIR_LOCAL_OCCUPIED/REPAIR_NOT_MISSING` 等有界进度项；创建、下载、移动冲突继续使用已有计数。`COMPLETED` 表示本轮处理结束，须结合跳过与失败计数判断每个文件结果。
+
+首次元数据下载改为先登记 WRITING 意向，下载失败时保留可选择记录（本地可能尚无文件），便于定点重试；视频未达到白名单/样片阈值或没有播放键的条目仍跳过。已有记录的内容变更下载失败，仍保留旧远端事实以便下次重试。
+
+验证覆盖真实 PostgreSQL 与临时目录上的缺失补建、外来内容保护、符号链接、跨根与陈旧选择、创建/移动冲突、首次元数据下载失败、冷却重核验、停止、版本字符串、分页筛选和移动端页面交互。部署需重建包含本轮源码及 `web/dist` 的镜像，启动自动执行迁移 0008；原 `v0.3.0` 标签不变。
+
+### 7.9 事件授权与队列管理（封板后补充，2026-12-03）
+
+- 账号页“扫码授权事件同步”：`POST /api/v1/accounts/{id}/events/qr` 返回不超过 240 秒的二维码会话；`POST /api/v1/accounts/{id}/events/qr/{session}` 查询并完成登录。新登录必须与当前 OpenAPI user_id 匹配，保留 UID/CID/SEID/KID，Cookie 不返回给浏览器。
+- `PUT /api/v1/accounts/{id}/events` 接受 `{"cookie":"…"}` 供受保护的管理客户端配置；验证 Cookie 接口与 OpenAPI 身份后才写入。`GET` 仅返回 configured/enabled、采集时间、issue_code、coverage_gap 与待处理/待核对计数。`PATCH {"enabled":false}` 暂停，重新启用仍受账号状态与冷却约束。离线超过观察窗口的 coverage_gap 提示持续保留，手动核对后可带 `acknowledge_gap:true` 确认清除。
+- `GET /api/v1/sync-tasks/{id}/events` 最多返回最近 100 项待处理/待核对记录；`POST .../events/{job}` 重新核对；`DELETE .../events/{job}` 仅清除已停止的提示，不改本地文件。列表提供文件/父目录 ID 和最近运行 ID。
+- 账号事件状态与任务事件列表均返回 `metrics`：`pending`、`needs_review`、`oldest_pending_at`（RFC 3339 或 null），累计 `batches`、`directory_requests`、`merged_reconciliations`（均为十进制字符串），以及 `quiet_seconds=15`、`max_wait_seconds=120`、`batch_max_hints=64`。面板随现有自动刷新更新积压、最长等待和累计计数。统计范围为该账号/任务保留的 EVENT 运行；目录请求统计实际 `list_dir` 尝试（含失败与重试，不含祖先链、平铺增量、采集、当前位置查询、下载）。合并数是完整列举成功的批次省去的重复目录核对数，不是节省的 HTTP 页数；截断批次不记合并收益。运行详情增加 `directory_requests`、`event_hints`、`event_merged`；观测沿用采样持久化，崩溃可能丢失最后一秒附近的请求计数。
+- 账号级 AccountEvents 锁隔离采集、授权轮换与启停；任务执行仍持 SyncTask 锁。事件请求进入 P1 列举配额，真实 429 持久化同步冷却，Cookie 失效只停用事件源，不覆盖 OAuth 凭据。普通接口失败等待 5 分钟，成功采集间隔 60 秒。离线期间可能遗漏历史，恢复后也不自动全量。
+- 手动目录扫描的 `scope_path` 在运行结束后仍保留并展示；首次旧库入库需明确选择目录。暂停 FULL 必须手动继续，旧版无范围断点需先停止。
 
 ## 8. 演进里程碑与 Phase 1 验收清单
 
@@ -431,7 +495,7 @@ MediaInfo 预热已于 2026-12-02 完成隔离测试库和真实 115 的[协议�
 - **取消安全 Singleflight**：首请求中途 Drop 取消不触发重复上游调用且成功写入 `moka`；临界区二次 `moka.get` 检查消除“初检 miss 挂起 → 前序写缓存清表 → 重复取链”交错竞态。
 - **同步恢复与文件安全**：断点事务提交前/后分别崩溃恢复、同一 `run_seq` 下 `missing_scans` 幂等不重复累加、四重删除门控与非覆盖移动（`NOREPLACE` / `persist_noclobber`）、`WRITING`/`MOVING` 写前意向恢复与清库重扫强指纹安全纳管（含异内容 NFO/无 `sha1` 元数据拒绝纳管）、路径清洗/Windows 保留名/截断/同名多版本粘性碰撞、符号链接 `dirfd` + `O_NOFOLLOW` 越界防护。
 - **数据库与锁安全**：`PgAdvisoryLockGuard` 取消/Panic/解锁失败时关闭底层连接（不脏归还连接池）、迁移脚本与部分索引受控 SQL 字面量（如 `'ACTIVE'`）与 `vane-core` 枚举一致性校验、已有记录任务禁止 `PATCH` 变更归属字段。
-- **平铺倒序增量与定点入库（P2-1.3）**：wiremock 断言 `list_flat_recent` 固定 `custom_order=2&o=user_utime&asc=0&show_dir=0&cur=0&record_open_time=0`、`limit` 钳制 ≤ 1150（请求 5000 → 发出 1150）、从不发送 `user__utime`，`dir_ancestors` 单次 `cid=<pid>&limit=1` 请求读取 `path[]`（数字 `cid` 精确为字符串、无 `path[]` 为 `Protocol`）；`#[ignore]` PG 集成测试覆盖：早停水印（第一条低于阈值的条目后不再请求下一页、水印单调推进到本轮最新 `upt`、无水印退化为 `FULL` 并播种）、未知 `pid` 经 `path[]` O(1) 回填 `cloud_dirs` 且本轮同目录只查一次、祖先链不含任务根即跨根拒绝（零落盘、零快照）、增量页偏移断点 429 暂停/续扫且暂停不推进水印、`PATH_TRIGGER` 逐级定位只列目标子树、不存在目标 `ABORTED_ERROR`、定位途中 429 带 `target` 断点续扫、目录上限截断与路径治理；**增量/定点零推进 `missing_scans`、零删除、零 `pending_deletes`**，且不收敛孤儿意向、不采纳"已消失"身份。`vane-server` 侧：`/run` 的 `mode` 校验与退化、`trigger-path` 未配置 `404` / 错误密钥与 Admin Token `401` / 正确密钥 `202` / 入口限流 `429`（含"限流先于鉴权"）、相对路径须带 `task_id`、绝对路径取最长根任务且并列 `400`、锁忙 `409`、存在暂停运行时优先续扫；双 Cron 热重载与清空剪枝、`PAUSED_COOLDOWN` 优先于增量槽。
+- **平铺倒序增量与定点入库（P2-1.3）**：wiremock 断言 `list_flat_recent` 固定 `custom_order=2&o=user_utime&asc=0&show_dir=0&cur=0&record_open_time=0`、`limit` 钳制 ≤ 1150（请求 5000 → 发出 1150）、从不发送 `user__utime`，`dir_ancestors` 单次 `cid=<pid>&limit=1` 请求读取 `path[]`（数字 `cid` 精确为字符串、无 `path[]` 为 `Protocol`）；`#[ignore]` PG 集成测试覆盖：早停水印（第一条低于阈值的条目后不再请求下一页、水印单调推进到本轮最新 `upt`、无水印仍为有界增量，绝不自动全量）、未知 `pid` 经 `path[]` O(1) 回填 `cloud_dirs` 且本轮同目录只查一次、祖先链不含任务根即跨根拒绝（零落盘、零快照）、增量页偏移断点 429 暂停/续扫且暂停不推进水印、`PATH_TRIGGER` 逐级定位只列目标子树、不存在目标 `ABORTED_ERROR`、定位途中 429 带 `target` 断点续扫、目录上限截断与路径治理；**增量/定点零推进 `missing_scans`、零删除、零 `pending_deletes`**，且不收敛孤儿意向、不采纳"已消失"身份。`vane-server` 侧：`/run` 的模式与显式目录校验、`trigger-path` 未配置 `404` / 错误密钥与 Admin Token `401` / 正确密钥 `202` / 入口限流 `429`（含"限流先于鉴权"）、相对路径须带 `task_id`、绝对路径取最长根任务且并列 `400`、锁忙 `409`、存在暂停运行时优先续扫；仅增量 Cron 热重载与清空剪枝，旧全量 Cron 不执行、`PAUSED_COOLDOWN` 优先于增量槽。
 
 
 ## 9. Phase 3：core 与无状态 proxy（2026-12-03）

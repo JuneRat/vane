@@ -25,6 +25,8 @@ pub enum LockDomain {
     AccountTokenRefresh = 0x02,
     /// `0x03` — one MediaInfo probe worker per task across processes.
     Prewarm = 0x03,
+    /// Event collector and credential rotation per account.
+    AccountEvents = 0x04,
 }
 
 impl LockDomain {
@@ -41,6 +43,7 @@ impl fmt::Display for LockDomain {
             Self::SyncTask => "sync_task",
             Self::AccountTokenRefresh => "account_token_refresh",
             Self::Prewarm => "prewarm",
+            Self::AccountEvents => "account_events",
         })
     }
 }

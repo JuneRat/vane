@@ -721,9 +721,12 @@ async fn phase1_upgrade_body(pool: PgPool, key: Arc<MasterKey>) {
     .execute(&pool)
     .await
     .unwrap();
-    let run = sync_runs::start(&pool, task.id(), SyncRunMode::Full, 0, 0)
-        .await
-        .unwrap();
+    let run = vane_db::repos::sync_runs::NewRun {
+        id: vane_core::ids::SyncRunId::generate(),
+        run_seq: 42,
+    };
+    sqlx::query("WITH seq AS (UPDATE sync_tasks SET last_run_seq=last_run_seq+1 WHERE id=$2 RETURNING last_run_seq) INSERT INTO sync_runs(id,task_id,run_seq,mode,status) SELECT $1,$2,last_run_seq,'FULL','RUNNING' FROM seq")
+        .bind(run.id.as_uuid()).bind(task.id().as_uuid()).execute(&pool).await.unwrap();
 
     // --- The upgrade -----------------------------------------------------
     migrate(&pool).await.unwrap();
@@ -732,7 +735,7 @@ async fn phase1_upgrade_body(pool: PgPool, key: Arc<MasterKey>) {
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(applied, [1, 2, 3, 4, 5]);
+    assert_eq!(applied, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     let prewarm_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM task_prewarm")
         .fetch_one(&pool)
         .await
@@ -817,6 +820,8 @@ async fn phase1_upgrade_body(pool: PgPool, key: Arc<MasterKey>) {
     assert_eq!(mf.play_key().map(|p| p.as_str()), Some("pk1"));
     let sr = sync_runs::get(&pool, run.id).await.unwrap().unwrap();
     assert_eq!(sr.status().unwrap(), SyncRunStatus::Running);
+    assert!(!sr.cancel_requested);
+    assert_eq!(sr.progress, serde_json::json!({}));
     assert_eq!(sr.mode().unwrap(), SyncRunMode::Full);
     assert_eq!(sr.seq(), 42);
     assert_eq!(sr.run_seq, 42);
@@ -2179,4 +2184,60 @@ async fn resolver_isolation_columns_roundtrip_uniqueness_and_checked_rehydration
     assert!(invalid.into_domain(&key).is_err());
     media_servers::delete(&pool, original.id()).await.unwrap();
     media_servers::delete(&pool, other.id()).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore]
+async fn progress_skips_busy_audit_rows_and_cannot_change_cancellation_or_checkpoint() {
+    let Some(pool) = support::pool().await else {
+        return;
+    };
+    let key = support::key();
+    let account = support::account(&pool, &key).await;
+    let task = support::task_for(&account, "/tmp/progress-observer");
+    sync_tasks::insert(&pool, &task).await.unwrap();
+    let run = sync_runs::start(&pool, task.id(), SyncRunMode::Full, 0, 0)
+        .await
+        .unwrap();
+    let checkpoint = serde_json::json!({"queue":[]});
+    sync_runs::commit_page(&pool, run.id, &[], &checkpoint)
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM sync_runs WHERE id=$1 FOR UPDATE")
+        .bind(run.id.as_uuid())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let stats = serde_json::json!({"pages":2});
+    let progress = serde_json::json!({"stage":"LISTING"});
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        sync_runs::save_progress(&pool, run.id, &stats, &progress),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        sync_runs::get(&pool, run.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .progress,
+        serde_json::json!({})
+    );
+    sync_runs::request_cancel(&pool, run.id).await.unwrap();
+    sync_runs::save_progress(&pool, run.id, &stats, &progress)
+        .await
+        .unwrap();
+    let row = sync_runs::get(&pool, run.id).await.unwrap().unwrap();
+    assert_eq!(row.progress, progress);
+    assert_eq!(row.stats, stats);
+    assert_eq!(row.bfs_checkpoint, Some(checkpoint));
+    assert!(row.cancel_requested);
+    assert_eq!(row.status, "RUNNING");
+    assert!(row.finished_at.is_none());
+    sync_tasks::delete(&pool, task.id()).await.unwrap();
+    accounts::delete(&pool, account.id()).await.unwrap();
 }

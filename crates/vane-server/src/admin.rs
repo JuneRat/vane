@@ -29,7 +29,7 @@ use vane_core::{
         BudgetThresholds, DeleteBudget, MediaServer, MediaServerParams, PathPrefixMapping,
         QuotaParams, RateLimits, SyncTask, SyncTaskParams, UpstreamUrl,
     },
-    enums::{AccountStatus, DriverKind, IpScope, ServerKind, SyncRunMode},
+    enums::{AccountStatus, DriverKind, IpScope, ServerKind, SyncRunMode, SyncRunStatus},
     ids::{AccountId, FileId, MediaServerId, TaskId},
     path::{LocalRoot, validate_relative_path},
     secret::SecretString,
@@ -43,12 +43,23 @@ use vane_sync::{ApprovalOptions, ApprovalSelection, RunOptions, SyncError};
 
 use crate::{
     App, ServerError,
-    app::{normalize_root, recent_runs, remote_overlaps},
+    app::{normalize_root, remote_overlaps},
     auth_sessions::{SessionView, StartError},
 };
 
+#[path = "admin_diagnostics.rs"]
+mod diagnostics;
+#[path = "admin_directories.rs"]
+mod directories;
+#[path = "admin_events.rs"]
+mod events;
+#[path = "admin_files.rs"]
+mod files;
+
 /// Shared handler state.
 pub struct AdminState {
+    diagnostics: tokio::sync::Semaphore,
+    file_inspections: Arc<tokio::sync::Semaphore>,
     /// The running application.
     pub app: Arc<App>,
     /// Entry rate limit of the webhook (process-wide; see [`App::webhook_limiter`]).
@@ -135,7 +146,9 @@ impl From<SyncError> for ApiError {
             SyncError::TaskNotFound(_) | SyncError::TaskDisabled(_) => {
                 ApiError::not_found(e.to_string())
             }
-            SyncError::TaskBusy(_) => ApiError::conflict(e.to_string()),
+            SyncError::TaskBusy(_) | SyncError::RepairSelection(_) => {
+                ApiError::conflict(e.to_string())
+            }
             SyncError::RecheckAborted(m) => ApiError::conflict(m),
             SyncError::PathNotFound(m) => ApiError::not_found(m),
             SyncError::Unsupported(m) => ApiError::new(StatusCode::BAD_REQUEST, "unsupported", m),
@@ -183,6 +196,8 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         app.nodes.clone(),
     );
     let state = Arc::new(AdminState {
+        diagnostics: tokio::sync::Semaphore::new(2),
+        file_inspections: Arc::new(tokio::sync::Semaphore::new(2)),
         app,
         webhook_limiter,
     });
@@ -190,8 +205,31 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route("/healthz", get(healthz))
         .route("/metrics", get(metrics))
         .route("/api/v1/nodes", get(nodes))
+        .route("/api/v1/media-files", get(files::list))
+        .route("/api/v1/media-files/{id}", get(files::detail))
+        .route("/api/v1/sync-tasks/{id}/repair", post(files::repair))
         .route("/api/v1/sync/trigger-path", post(trigger_path))
         .route("/api/v1/accounts", get(accounts_list).post(accounts_create))
+        .route(
+            "/api/v1/accounts/{id}/directories",
+            get(directories::browse),
+        )
+        .route(
+            "/api/v1/accounts/{id}/events",
+            get(events::status)
+                .put(events::configure)
+                .patch(events::enabled),
+        )
+        .route("/api/v1/accounts/{id}/events/qr", post(events::qr_start))
+        .route(
+            "/api/v1/accounts/{id}/events/qr/{session}",
+            post(events::qr_poll),
+        )
+        .route("/api/v1/sync-tasks/{id}/events", get(events::jobs))
+        .route(
+            "/api/v1/sync-tasks/{id}/events/{job}",
+            post(events::retry).delete(events::dismiss),
+        )
         .route("/api/v1/accounts/115/device-code", post(device_code))
         .route("/api/v1/accounts/115/poll", post(device_poll))
         .route(
@@ -218,6 +256,14 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             get(task_bindings).put(task_bindings_put),
         )
         .route("/api/v1/sync-tasks/{id}/conflicts", get(task_conflicts))
+        .route(
+            "/api/v1/sync-tasks/{id}/diagnostics",
+            post(diagnostics::run),
+        )
+        .route(
+            "/api/v1/sync-tasks/{id}/diagnostic-samples",
+            get(diagnostics::samples),
+        )
         .route("/api/v1/sync-tasks/{id}/run", post(task_run))
         .route(
             "/api/v1/sync-tasks/{id}/prewarm",
@@ -225,6 +271,9 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         )
         .route("/api/v1/task-media-servers", get(bindings_all))
         .route("/api/v1/sync-runs", get(runs_list))
+        .route("/api/v1/sync-runs/{id}/cancel", post(run_cancel))
+        .route("/api/v1/sync-runs/{id}", get(run_get))
+        .route("/api/v1/sync-tasks/{id}/prewarm/run", post(prewarm_run))
         .route("/api/v1/pending-deletes", get(pending_list))
         .route("/api/v1/pending-deletes/approve", post(pending_approve))
         .route("/api/v1/pending-deletes/reject", post(pending_reject))
@@ -430,6 +479,7 @@ struct AccountOut {
     refresh_token_expires_at: OffsetDateTime,
     token_version: i64,
     quota_state: serde_json::Value,
+    events: serde_json::Value,
 }
 
 fn limits_of(row: &AccountRow) -> LimitsOut {
@@ -641,6 +691,7 @@ async fn account_out(app: &App, r: &AccountRow) -> ApiResult<AccountOut> {
         "window_snapshot": app.governor.snapshot(id).or_else(|| stored.map(|q| q.window_snapshot))
     });
     Ok(AccountOut {
+        events: events::view(app, r.id).await?,
         quota_state,
         id: r.id,
         name: r.name.clone(),
@@ -1255,15 +1306,12 @@ fn apply_fields(task: SyncTask, fields: &SyncTaskFields) -> ApiResult<SyncTask> 
         },
         fsync_files: fields.fsync_files.unwrap_or(task.fsync_files()),
         cron_expr: match &fields.cron_expr {
-            Some(c) => c
-                .as_deref()
-                .map(|raw| {
-                    crate::scheduler::normalize_cron("cron_expr", raw)
-                        .map_err(ApiError::bad_request)
-                })
-                .transpose()?
-                .filter(|c| !c.is_empty()),
-            None => task.cron_expr().map(str::to_owned),
+            Some(Some(raw)) if !raw.trim().is_empty() => {
+                return Err(ApiError::bad_request(
+                    "全量扫描只能手动选择目录执行，不能配置 cron_expr",
+                ));
+            }
+            _ => None,
         },
         // Identical contract for the incremental schedule (P2-1.3); errors
         // name this key, not `cron_expr`.
@@ -1644,10 +1692,12 @@ async fn bindings_all(State(state): State<Arc<AdminState>>) -> ApiResult<Json<Ve
 struct RunRequest {
     #[serde(default)]
     force: bool,
-    /// `FULL` (default) or `INCREMENTAL`; a resumed `PAUSED_COOLDOWN` run
-    /// keeps the mode it was started with.
+    /// `FULL` (default, requires directory) or `INCREMENTAL`.
+    /// Paused FULL requires a matching explicit directory to resume.
     #[serde(default)]
     mode: Option<String>,
+    /// Explicit relative directory; "/" selects the task root.
+    directory: Option<String>,
 }
 
 /// Parse a run mode a client may request; `PATH_TRIGGER` needs a target and
@@ -1660,6 +1710,12 @@ fn parse_run_mode(raw: Option<&str>) -> ApiResult<SyncRunMode> {
         Ok(mode @ (SyncRunMode::Full | SyncRunMode::Incremental)) => Ok(mode),
         Ok(SyncRunMode::PathTrigger) => Err(ApiError::bad_request(
             "mode PATH_TRIGGER needs a target path: use POST /api/v1/sync/trigger-path",
+        )),
+        Ok(SyncRunMode::Event) => Err(ApiError::bad_request(
+            "EVENT is dispatched by the event queue",
+        )),
+        Ok(SyncRunMode::FileRepair) => Err(ApiError::bad_request(
+            "mode FILE_REPAIR needs selected files: use POST /api/v1/sync-tasks/{id}/repair",
         )),
         Err(_) => Err(ApiError::bad_request(format!(
             "mode must be FULL or INCREMENTAL, got {m:?}"
@@ -1676,9 +1732,11 @@ async fn task_run(
     let task = sync_tasks::get(&state.app.pool, task_id)
         .await?
         .ok_or_else(|| ApiError::not_found("sync task"))?;
-    let (force, mode) = body
-        .map(|Json(r)| (r.force, r.mode))
-        .unwrap_or((false, None));
+    let RunRequest {
+        force,
+        mode,
+        directory,
+    } = body.map(|Json(r)| r).unwrap_or_default();
     let mode = parse_run_mode(mode.as_deref())?;
     if !task.enabled() && !force {
         // Refuse here instead of spawning a run that would only fail.
@@ -1689,7 +1747,27 @@ async fn task_run(
         mode,
         ..RunOptions::default()
     };
-    let run = state.app.engine.try_reserve(task_id, opts, None).await?;
+    let target = if mode == SyncRunMode::Full {
+        let raw = directory
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ApiError::bad_request("全量扫描必须明确指定 directory；/ 表示任务根目录")
+            })?;
+        if raw == "/" {
+            Some("")
+        } else {
+            validate_relative_path(raw)
+                .map_err(|_| ApiError::bad_request("directory 必须是任务内的相对目录，或 /"))?;
+            Some(raw)
+        }
+    } else {
+        if directory.is_some() {
+            return Err(ApiError::bad_request("directory 只用于手动全量扫描"));
+        }
+        None
+    };
+    let run = state.app.engine.try_reserve(task_id, opts, target).await?;
     state.app.runs.spawn(async move {
         match run.run().await {
             Ok(outcome) => tracing::info!(task = %task_id, mode = %mode, status = ?outcome.report().status, "manual sync run finished"),
@@ -1836,6 +1914,7 @@ async fn trigger_path(
     }
     let task_id = task.id();
     let opts = RunOptions {
+        mode: SyncRunMode::PathTrigger,
         force: body.force,
         ..RunOptions::default()
     };
@@ -1934,10 +2013,16 @@ struct RunsQuery {
     task_id: Option<Uuid>,
     #[serde(default)]
     limit: Option<i64>,
+    status: Option<String>,
+    mode: Option<String>,
+    before: Option<Uuid>,
 }
 
 #[derive(Serialize)]
 struct SyncRunOut {
+    scope_path: Option<String>,
+    progress: Option<vane_sync::progress::RunProgress>,
+    cancel_requested: bool,
     id: Uuid,
     task_id: Uuid,
     run_seq: i64,
@@ -1956,6 +2041,13 @@ struct SyncRunOut {
 
 fn run_out(r: SyncRunRow) -> SyncRunOut {
     SyncRunOut {
+        scope_path: r.scope_path,
+        progress: if r.progress.as_object().is_some_and(|v| !v.is_empty()) {
+            serde_json::from_value(r.progress).ok()
+        } else {
+            None
+        },
+        cancel_requested: r.cancel_requested,
         id: r.id,
         task_id: r.task_id,
         run_seq: r.run_seq,
@@ -1971,15 +2063,40 @@ fn run_out(r: SyncRunRow) -> SyncRunOut {
     }
 }
 
+async fn run_get(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<SyncRunOut>> {
+    let row = sync_runs::get(&state.app.pool, vane_core::ids::SyncRunId::from_uuid(id))
+        .await?
+        .ok_or_else(|| ApiError::not_found("sync run not found"))?;
+    Ok(Json(run_out(row)))
+}
+
 async fn runs_list(
     State(state): State<Arc<AdminState>>,
     Query(q): Query<RunsQuery>,
 ) -> ApiResult<Json<Vec<SyncRunOut>>> {
     let limit = q.limit.unwrap_or(20).clamp(1, 200);
-    let rows = match q.task_id {
-        Some(t) => sync_runs::list_for_task(&state.app.pool, TaskId::from_uuid(t), limit).await?,
-        None => recent_runs(&state.app.pool, limit).await?,
-    };
+    let status = q
+        .status
+        .as_deref()
+        .map(parse_enum::<SyncRunStatus>)
+        .transpose()?;
+    let mode = q
+        .mode
+        .as_deref()
+        .map(parse_enum::<SyncRunMode>)
+        .transpose()?;
+    let rows = sync_runs::list_page(
+        &state.app.pool,
+        q.task_id.map(TaskId::from_uuid),
+        status,
+        mode,
+        q.before.map(vane_core::ids::SyncRunId::from_uuid),
+        limit,
+    )
+    .await?;
     Ok(Json(rows.into_iter().map(run_out).collect()))
 }
 
@@ -2107,6 +2224,108 @@ async fn pending_reject(
         .reject_pending(TaskId::from_uuid(body.task_id), selection(body.ids)?)
         .await?;
     Ok(Json(report))
+}
+
+async fn run_cancel(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    let run_id = vane_core::ids::SyncRunId::from_uuid(id);
+    let run = sync_runs::get(&state.app.pool, run_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("sync run"))?;
+    if !sync_runs::request_cancel(&state.app.pool, run_id).await? {
+        return Err(ApiError::conflict("sync run already finished"));
+    }
+    // The engine observes the persisted flag at safe boundaries. This waiter
+    // also settles paused runs and the race between pause and lock release.
+    let pool = state.app.pool.clone();
+    state.app.runs.spawn(async move {
+        let result = async {
+            loop {
+                let Some(current) = sync_runs::get(&pool, run_id).await? else {
+                    return Ok::<_, DbError>(());
+                };
+                if !matches!(
+                    current.status()?,
+                    SyncRunStatus::Running | SyncRunStatus::PausedCooldown
+                ) {
+                    return Ok(());
+                }
+                // Never pin a pool connection while waiting for a live run:
+                // its executor still needs database access to finish safely.
+                if let Some(lock) =
+                    PgAdvisoryLockGuard::try_acquire(&pool, LockDomain::SyncTask, run.task_id)
+                        .await?
+                {
+                    sync_runs::finish_cancelled(&pool, run_id).await?;
+                    lock.unlock().await?;
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
+        .await;
+        if let Err(e) = result {
+            tracing::warn!(error=%e, "could not settle cancelled sync run");
+        }
+    });
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({"status":"cancelling", "run_id":id})),
+    ))
+}
+
+async fn prewarm_run(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<(StatusCode, Json<crate::prewarm::View>)> {
+    let task_id = TaskId::from_uuid(id);
+    let task = sync_tasks::get(&state.app.pool, task_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("sync task"))?;
+    if !task.enabled() {
+        return Err(ApiError::conflict("enable the task before prewarming"));
+    }
+    let account = accounts::get(&state.app.pool, task.account_id())
+        .await?
+        .ok_or_else(|| ApiError::not_found("account"))?;
+    if account.status != AccountStatus::Active.as_str() {
+        return Err(ApiError::conflict("account is not active"));
+    }
+    if media_servers::bindings_for_task(&state.app.pool, task_id)
+        .await?
+        .is_empty()
+    {
+        return Err(ApiError::conflict("bind a media server before prewarming"));
+    }
+    let lock = PgAdvisoryLockGuard::try_acquire(&state.app.pool, LockDomain::Prewarm, id)
+        .await?
+        .ok_or_else(|| ApiError::conflict("prewarm is already running"))?;
+    let previous = crate::prewarm::view(&state.app.pool, task_id)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let delay = if previous.state.status == crate::prewarm::Status::Error {
+        previous.config.interval_secs.max(300)
+    } else {
+        previous.config.interval_secs
+    };
+    let not_before = previous
+        .state
+        .finished_at
+        .map_or(OffsetDateTime::now_utc(), |finished| {
+            finished + time::Duration::seconds(i64::from(delay))
+        });
+    let queued =
+        vane_db::repos::prewarm::request_manual(&state.app.pool, task_id, not_before).await?;
+    lock.unlock().await?;
+    if !queued {
+        return Err(ApiError::conflict("prewarm is already queued or running"));
+    }
+    let view = crate::prewarm::view(&state.app.pool, task_id)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok((StatusCode::ACCEPTED, Json(view)))
 }
 
 #[cfg(test)]

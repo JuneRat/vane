@@ -119,6 +119,8 @@ impl Argon2Params {
 pub enum RowAad {
     /// `accounts.credentials_enc`.
     Account(AccountId),
+    /// Independent Cookie credential for event collection.
+    EventCookie(AccountId),
     /// `media_servers.api_key_enc`.
     MediaServer(MediaServerId),
 }
@@ -128,6 +130,7 @@ impl RowAad {
     #[must_use]
     pub fn tag(&self) -> String {
         match self {
+            Self::EventCookie(id) => format!("vane/event_cookie/{id}"),
             Self::Account(id) => format!("vane/accounts/{id}"),
             Self::MediaServer(id) => format!("vane/media_servers/{id}"),
         }

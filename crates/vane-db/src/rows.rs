@@ -403,6 +403,9 @@ pub struct SyncRunItemRow {
 /// `sync_runs` row.
 #[derive(Debug, Clone, PartialEq, FromRow)]
 pub struct SyncRunRow {
+    pub scope_path: Option<String>,
+    pub progress: serde_json::Value,
+    pub cancel_requested: bool,
     pub id: Uuid,
     pub task_id: Uuid,
     pub run_seq: i64,

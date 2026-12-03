@@ -13,6 +13,7 @@
 //! - a foreign file at a target is adopted only on a strong fingerprint,
 //!   otherwise the row becomes `CONFLICT_CREATE` and the file is left alone.
 
+use crate::progress::{ActivityKind, IssueCode, Stage};
 use std::collections::{HashMap, HashSet};
 
 use sha1::{Digest, Sha1};
@@ -98,12 +99,18 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<()> {
     // remotely — a judgement only a full scan can make.
     if !ctx.partial {
         for row in media_files::list_pending_intents(pool, ctx.task.id()).await? {
-            if staged_ids.contains(row.file_id().as_str()) {
+            ctx.check_cancelled().await?;
+            if !ctx.covers(row.remote_rel_path()) || staged_ids.contains(row.file_id().as_str()) {
                 continue;
             }
             if let Err(e) = converge_orphan_intent(ctx, &row).await {
                 tracing::error!(file_id = row.file_id().as_str(), error = %e, "converging orphan intent failed");
                 ctx.stat(|s| s.fs_errors += 1);
+                ctx.progress.issue(
+                    IssueCode::FileOperationFailed,
+                    row.local_rel_path(),
+                    Some(row.file_id().as_str()),
+                );
             }
         }
     }
@@ -120,8 +127,22 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<()> {
     // Every staged file is a remote fact: its row counts as seen whatever the
     // local filesystem does below, so a transient FS error on one file never
     // advances that file's missing counter (step 6).
-    let seen: Vec<String> = staged.iter().map(|i| i.file_id.clone()).collect();
+    let mut seen = Vec::new();
+    ctx.progress.stage(Stage::Materializing);
+    ctx.progress.total(staged.len());
     for item in &staged {
+        ctx.check_cancelled().await?;
+        if ctx.repair.is_some() && !allow_repair(ctx, item).await? {
+            ctx.progress.processed();
+            continue;
+        }
+        seen.push(item.file_id.clone());
+        let _activity = ctx.progress.activity(
+            ActivityKind::File,
+            Some(&item.remote_rel_path),
+            Some(&item.file_id),
+        );
+        let before = ctx.stats_snapshot();
         if let Err(e) = sync_item(ctx, item, &live, &staged_ids, &mut taken).await {
             match e {
                 e @ (SyncError::Db(_) | SyncError::Core(_)) => return Err(e),
@@ -131,6 +152,39 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<()> {
                 }
             }
         }
+        let after = ctx.stats_snapshot();
+        for (increased, code) in [
+            (
+                after.fs_errors > before.fs_errors,
+                IssueCode::FileOperationFailed,
+            ),
+            (
+                after.download_failures > before.download_failures,
+                IssueCode::DownloadFailed,
+            ),
+            (
+                after.conflicts_create > before.conflicts_create,
+                IssueCode::CreateConflict,
+            ),
+            (
+                after.conflicts_move > before.conflicts_move,
+                IssueCode::MoveConflict,
+            ),
+            (
+                after.unsupported_renames > before.unsupported_renames,
+                IssueCode::UnsupportedRename,
+            ),
+            (
+                after.skipped_no_play_key > before.skipped_no_play_key,
+                IssueCode::MissingPlayKey,
+            ),
+        ] {
+            if increased {
+                ctx.progress
+                    .issue(code, Some(&item.remote_rel_path), Some(&item.file_id));
+            }
+        }
+        ctx.progress.processed();
     }
     if !seen.is_empty() {
         media_files::touch_seen(
@@ -211,10 +265,14 @@ fn exists_regular(ctx: &RunCtx<'_>, rel: &str) -> Result<bool> {
 
 /// The strong fingerprint of the bytes a live row is expected to hold on disk.
 fn row_fingerprint(ctx: &RunCtx<'_>, row: &DomainFile) -> Result<Fingerprint> {
+    fingerprint_for_row(&ctx.policy, row)
+}
+
+fn fingerprint_for_row(policy: &crate::SyncPolicy, row: &DomainFile) -> Result<Fingerprint> {
     if row.category() == FileCategory::Video {
         Ok(Fingerprint::Strm(strm::build(
-            &ctx.policy.internal_base,
-            ctx.driver_kind,
+            &policy.internal_base,
+            row.driver_kind(),
             row.play_key()
                 .ok_or_else(|| SyncError::Inconsistent("video without play_key".into()))?,
             &video_ext(row.remote_rel_path())?,
@@ -225,6 +283,92 @@ fn row_fingerprint(ctx: &RunCtx<'_>, row: &DomainFile) -> Result<Fingerprint> {
             sha1: row.sha1().cloned(),
         })
     }
+}
+
+/// Snapshot of the registered local path; never returns file contents or URLs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum LocalFileState {
+    Untracked,
+    Missing,
+    Matches,
+    PresentUnverified,
+    Different,
+    NotRegular,
+    Unavailable,
+}
+
+pub fn inspect_local(
+    root: &crate::RootDir,
+    row: &DomainFile,
+    policy: &crate::SyncPolicy,
+) -> LocalFileState {
+    if matches!(
+        row.status(),
+        FileStatus::Deleted | FileStatus::ConflictCreate
+    ) {
+        return LocalFileState::Untracked;
+    }
+    let Some(rel) = row.local_rel_path() else {
+        return LocalFileState::Untracked;
+    };
+    let Ok((dirs, name)) = names::split_remote(rel) else {
+        return LocalFileState::Unavailable;
+    };
+    let dir = match fsops::open_dir_below(root.file(), &dirs, false) {
+        Ok(dir) => dir,
+        Err(e) if fsops::is_not_found(&e) => return LocalFileState::Missing,
+        Err(_) => return LocalFileState::Unavailable,
+    };
+    let Ok(fp) = fingerprint_for_row(policy, row) else {
+        return LocalFileState::Unavailable;
+    };
+    match fsops::read_regular(&dir, name, fp.max_bytes()) {
+        Ok(ReadOutcome::Absent) => LocalFileState::Missing,
+        Ok(ReadOutcome::NotRegular(_)) => LocalFileState::NotRegular,
+        Ok(ReadOutcome::Content(bytes)) if fp.matches(&policy.internal_base_aliases, &bytes) => {
+            LocalFileState::Matches
+        }
+        Ok(ReadOutcome::Content(_))
+            if row.category() != FileCategory::Video && row.sha1().is_none() =>
+        {
+            LocalFileState::PresentUnverified
+        }
+        Ok(_) => LocalFileState::Different,
+        Err(_) => LocalFileState::Unavailable,
+    }
+}
+
+async fn allow_repair(ctx: &RunCtx<'_>, item: &SyncRunItemRow) -> Result<bool> {
+    let Some(request) = &ctx.repair else {
+        return Ok(true);
+    };
+    let Some(row) = media_files::get_by_file_id(ctx.db(), ctx.task.id(), &item.file_id).await?
+    else {
+        return Ok(false);
+    };
+    let issue = if !request.matches(&row) {
+        Some(IssueCode::RepairStale)
+    } else if let Some(rel) = row.local_rel_path() {
+        let fp = row_fingerprint(ctx, &row)?;
+        match read_target(ctx, rel, fp.max_bytes()) {
+            Ok(ReadOutcome::Absent) => None,
+            Ok(ReadOutcome::Content(bytes))
+                if fp.matches(&ctx.policy.internal_base_aliases, &bytes) =>
+            {
+                (request.action() == crate::repair::RepairAction::RebuildStrm)
+                    .then_some(IssueCode::RepairNotMissing)
+            }
+            _ => Some(IssueCode::RepairLocalOccupied),
+        }
+    } else {
+        None
+    };
+    if let Some(code) = issue {
+        crate::repair::skip(ctx, &row, code);
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 /// Whether the regular file at `rel` carries exactly the row's own bytes.
@@ -346,7 +490,9 @@ async fn sync_item(
     let (existing, adopted) = match live.iter().find(|r| r.file_id().as_str() == item.file_id) {
         Some(r) => (r, false),
         None if ctx.partial => return create_new(ctx, item, category, taken).await,
-        None => match move_candidate(live, item, staged_ids) {
+        None => match move_candidate(live, item, staged_ids)
+            .filter(|r| ctx.covers(r.remote_rel_path()))
+        {
             Some(c)
                 if media_files::get_by_file_id(pool, ctx.task.id(), &item.file_id)
                     .await?
@@ -469,7 +615,15 @@ async fn sync_item(
         FileCategory::Video => {
             let content = strm_content(ctx, item)?;
             let fp = Fingerprint::Strm(content.clone());
-            if owned {
+            if ctx
+                .repair
+                .as_ref()
+                .is_some_and(|r| r.action() == crate::repair::RepairAction::RebuildStrm)
+            {
+                // Missing-only even if an external writer appeared since the
+                // precheck: the kernel NOREPLACE operation is authoritative.
+                create_at(ctx, &row, &desired, content.as_bytes(), &fp).await?;
+            } else if owned {
                 ensure_owned_content(ctx, &row, content.as_bytes(), &fp).await?;
             } else {
                 create_at(ctx, &row, &desired, content.as_bytes(), &fp).await?;
@@ -626,28 +780,6 @@ async fn create_new(
     }
     let desired = plan_path(ctx, item, category, taken)?;
     let sha1 = item_sha1(item)?;
-    let (bytes, fp) = match category {
-        FileCategory::Video => {
-            let content = strm_content(ctx, item)?;
-            let fp = Fingerprint::Strm(content.clone());
-            (content.as_bytes().to_vec(), fp)
-        }
-        _ => {
-            if ctx.downloads_halted() {
-                return Ok(());
-            }
-            let Some(bytes) = download_meta(ctx, item, category).await? else {
-                return Ok(());
-            };
-            (
-                bytes,
-                Fingerprint::Meta {
-                    size: item_size(item),
-                    sha1: sha1.clone(),
-                },
-            )
-        }
-    };
     let file_id = FileId::new(&item.file_id)?;
     let row = match media_files::get_by_file_id(pool, ctx.task.id(), item.file_id.as_str()).await? {
         // `DELETED` row coming back: WRITING → ACTIVE on the same row
@@ -674,13 +806,35 @@ async fn create_new(
                 &item.remote_rel_path,
                 &desired,
                 item_size(item),
-                sha1,
+                sha1.clone(),
                 item.remote_mtime,
                 OffsetDateTime::now_utc(),
             )
             .map_err(|e| SyncError::Core(e.into()))?;
             let inserted = media_files::insert(pool, &f).await?;
             DomainFile::try_from(inserted)?
+        }
+    };
+    let (bytes, fp) = match category {
+        FileCategory::Video => {
+            let content = strm_content(ctx, item)?;
+            let fp = Fingerprint::Strm(content.clone());
+            (content.as_bytes().to_vec(), fp)
+        }
+        _ => {
+            if ctx.downloads_halted() {
+                return Ok(());
+            }
+            let Some(bytes) = download_meta(ctx, item, category).await? else {
+                return Ok(());
+            };
+            (
+                bytes,
+                Fingerprint::Meta {
+                    size: item_size(item),
+                    sha1: sha1.clone(),
+                },
+            )
         }
     };
     create_at(ctx, &row, &desired, &bytes, &fp).await
@@ -806,6 +960,9 @@ async fn ensure_owned_content(
     let refs: Vec<&str> = dirs;
     let dir = match fsops::open_dir_below(ctx.root.file(), &refs, false) {
         Ok(d) => d,
+        Err(e) if ctx.repair.is_some() && fsops::is_not_found(&e) => {
+            return create_at(ctx, row, rel, bytes, fp).await;
+        }
         Err(e) => {
             tracing::warn!(path = rel, error = %e, "owned path's directory is gone; file will be re-created next run");
             ctx.stat(|s| s.fs_errors += 1);
@@ -823,7 +980,17 @@ async fn ensure_owned_content(
             ctx.stat(|s| s.fs_errors += 1);
             Ok(())
         }
-        Ok(_) => {
+        Ok(current) => {
+            if ctx.repair.is_some() {
+                let original = row_fingerprint(ctx, row)?;
+                if !matches!(current, ReadOutcome::Content(ref bytes) if original.matches(&ctx.policy.internal_base_aliases, bytes))
+                {
+                    crate::repair::skip(ctx, row, IssueCode::RepairLocalOccupied);
+                    return Err(SyncError::RepairSelection(
+                        "local content changed before repair".into(),
+                    ));
+                }
+            }
             let (tmp, tmp_name) = fsops::create_temp(&dir)?;
             if let Err(e) = fsops::write_all(&tmp, bytes, ctx.task.fsync_files()) {
                 let _ = fsops::unlink_file(&dir, &tmp_name);
@@ -1007,6 +1174,11 @@ async fn download_meta(
     item: &SyncRunItemRow,
     category: FileCategory,
 ) -> Result<Option<Vec<u8>>> {
+    let _activity = ctx.progress.activity(
+        ActivityKind::Download,
+        Some(&item.remote_rel_path),
+        Some(&item.file_id),
+    );
     let Some(key) = item_play_key(item)? else {
         ctx.stat(|s| s.download_failures += 1);
         return Ok(None);

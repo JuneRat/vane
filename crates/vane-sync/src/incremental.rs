@@ -7,15 +7,15 @@
 //! What it is and is not (P2-0.2 measurements):
 //! - the flat listing returns **files only**, every level of the subtree, each
 //!   identified by its `pid` alone; a file's relative path is
-//!   `<parent rel path>/<name>` where the parent comes from `cloud_dirs`;
-//! - a `pid` missing from the snapshot is resolved with **one** `path[]`
+//!   `<parent rel path>/<name>` where the parent comes from a live chain;
+//! - each `pid` is resolved once per run with **one** `path[]`
 //!   query (O(1) whatever the depth); the chain is verified to pass through
 //!   the task root — otherwise every file under it is skipped (fail-closed,
 //!   never materialised) — and the verified part is backfilled into
 //!   `cloud_dirs`; the answer is cached for the rest of the run;
 //! - `user_utime` is written by uploads, instant uploads and copies only:
 //!   renames, moves and deletes are **not** seen here and are left to the
-//!   low-frequency `FULL` scan. Nothing in this module ever advances
+//!   event hints and manual directory reconciliation. Nothing in this module ever advances
 //!   `missing_scans` or deletes;
 //! - the watermark is advanced, monotonically, only after a zero-error run.
 //!
@@ -50,7 +50,7 @@ pub struct OffsetCheckpoint {
 
 /// Earliest `user_utime` an incremental run still lists: the watermark minus
 /// the safety margin. Without a watermark (`None`) nothing is cut off — the
-/// caller normally degrades such a run to `FULL` instead.
+/// production caller always supplies the original run start when no watermark exists.
 pub(crate) fn stop_threshold(
     watermark: Option<OffsetDateTime>,
     margin: std::time::Duration,
@@ -181,6 +181,11 @@ pub(crate) async fn run(
     let root = ctx.task.remote_root_id().clone();
     let mut offset = resume.map_or(0, |c| c.next_offset);
     loop {
+        if ctx.stats_snapshot().pages >= 20 {
+            return Ok(ListingResult::aborted(
+                "incremental page limit reached; manually scan a selected directory",
+            ));
+        }
         let page = match ctx.list_flat(&root, offset).await {
             DriverOutcome::Ok(p) => p,
             DriverOutcome::Paused => return pause(ctx, offset).await,
@@ -194,6 +199,9 @@ pub(crate) async fn run(
         };
         let exhausted = page.next_offset.is_none();
         let next = page.next_offset.unwrap_or(offset);
+        if !exhausted && next <= offset {
+            return Ok(ListingResult::aborted("incremental page did not advance"));
+        }
         // Staging rows and the page cursor land in one transaction.
         ctx.commit_page(
             &items,
@@ -269,15 +277,12 @@ async fn classify(ctx: &RunCtx<'_>, page: &ListPage) -> std::result::Result<Flat
     Ok(FlatItems { items, stop: false })
 }
 
-/// Resolve the relative path of a parent directory: the snapshot first, then
-/// one `path[]` query whose chain must pass through the task root.
+/// Resolve the current parent path with a live chain, cached only for this run.
+/// A stored directory snapshot may have an obsolete name or parent.
 async fn resolve_parent(ctx: &RunCtx<'_>, pid: &str) -> std::result::Result<Parent, Stop> {
     let root = ctx.task.remote_root_id().as_str();
     if pid == root {
         return Ok(Parent::Known(String::new()));
-    }
-    if let Some(row) = cloud_dirs::by_dir_id(ctx.db(), ctx.task.id(), pid).await? {
-        return Ok(Parent::Known(row.remote_rel_path));
     }
     let chain = match ctx.ancestors(&FileId::new(pid)?).await {
         DriverOutcome::Ok(c) => c,
@@ -339,7 +344,7 @@ async fn find_child_name(
 ) -> std::result::Result<Option<String>, Stop> {
     let parent = FileId::new(parent_id)?;
     let mut offset = 0u64;
-    loop {
+    for _ in 0..20 {
         match ctx.list_page(&parent, offset).await {
             PageResult::Page(p) => {
                 if let Some(e) = p
@@ -350,7 +355,8 @@ async fn find_child_name(
                     return Ok(Some(e.name.clone()));
                 }
                 match p.next_offset {
-                    Some(n) => offset = n,
+                    Some(n) if n > offset => offset = n,
+                    Some(_) => return Err(Stop::Aborted("parent page did not advance".into())),
                     None => return Ok(None),
                 }
             }
@@ -359,6 +365,9 @@ async fn find_child_name(
             PageResult::Failed => return Err(Stop::Failed),
         }
     }
+    Err(Stop::Aborted(
+        "incremental parent lookup limit reached; manually scan a selected directory".into(),
+    ))
 }
 
 /// Batch-upsert a verified chain into `cloud_dirs` so later lookups (and the

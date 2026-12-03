@@ -92,7 +92,7 @@ async fn run_mode(engine: &SyncEngine, t: &SyncTask, mode: SyncRunMode) -> vane_
 
 async fn run_full(engine: &SyncEngine, t: &SyncTask) -> vane_sync::RunReport {
     let out = engine
-        .run_task(t.id(), RunOptions::default())
+        .run_scoped_full(t.id(), "", RunOptions::default())
         .await
         .unwrap();
     assert!(out.is_terminal(), "expected a terminal run, got {out:?}");
@@ -148,18 +148,16 @@ async fn incremental_listing_stops_at_the_watermark_and_advances_it() {
     let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
         return;
     };
-    // A full scan gives the task its snapshot and its first watermark.
+    // A manual full scan gives the task a snapshot without setting its watermark.
     driver.root(vec![subdir("1", "Movies")]);
     driver.set(
         "1",
         DirSpec::new(vec![file("101", "Old.mkv", 700 * MB, "pcold", None)]),
     );
     let full = run_full(&engine, &t).await;
-    let wm0 = watermark(&engine.pool, t.id()).await.unwrap();
     assert!(
-        wm0 <= OffsetDateTime::now_utc()
-            && wm0 > OffsetDateTime::now_utc() - time::Duration::minutes(5),
-        "a full scan seeds the watermark with its start time: {wm0}"
+        watermark(&engine.pool, t.id()).await.is_none(),
+        "a scoped full scan cannot advance a task-wide watermark"
     );
     assert_eq!(full.stats.degraded_to_full, 0);
 
@@ -319,7 +317,11 @@ async fn incremental_resolves_unknown_parents_through_path_chains_and_refuses_ot
             .all(|r| r.file_id().as_str() != "304")
     );
 
-    // The next run finds the parent in the snapshot: no chain query at all.
+    // A cached parent can have moved: each new run resolves its current path.
+    driver.set_ancestors(vec![(
+        "77",
+        vec![("0", "根目录"), ("1", "Movies"), ("77", "Renamed")],
+    )]);
     set_watermark(&engine.pool, t.id(), ts(at(-86_400))).await;
     driver.set_flat(FlatSpec {
         entries: vec![FlatEntry::video(
@@ -334,13 +336,14 @@ async fn incremental_resolves_unknown_parents_through_path_chains_and_refuses_ot
     });
     let report = run_mode(&engine, &t, SyncRunMode::Incremental).await;
     assert_eq!(report.stats.created, 1);
-    assert_eq!(driver.ancestor_calls().len(), 3, "snapshot hit, no query");
-    assert!(dir.path().join("2024/New/C.strm").exists());
+    assert_eq!(driver.ancestor_calls().len(), 4, "live chain checked again");
+    assert!(dir.path().join("Renamed/C.strm").exists());
+    assert!(!dir.path().join("2024/New/C.strm").exists());
 }
 
 #[tokio::test]
 #[ignore]
-async fn incremental_without_a_watermark_degrades_to_a_full_scan_that_seeds_it() {
+async fn incremental_without_watermark_never_falls_back_to_full() {
     let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
         return;
     };
@@ -354,20 +357,21 @@ async fn incremental_without_a_watermark_degrades_to_a_full_scan_that_seeds_it()
     assert_eq!(report.status, SyncRunStatus::Completed);
     let run = latest_run(&engine.pool, t.id()).await;
     assert_eq!(
-        run.mode, "FULL",
-        "no watermark: the request degrades to a full scan"
+        run.mode, "INCREMENTAL",
+        "no watermark: remain a bounded incremental run"
     );
-    assert_eq!(report.stats.degraded_to_full, 1);
-    assert!(driver.flat_calls().is_empty());
-    assert_eq!(driver.calls(), vec![("0", 0), ("1", 0)]);
-    assert!(dir.path().join("Movies/A.strm").exists());
+    assert_eq!(report.stats.degraded_to_full, 0);
+    assert_eq!(driver.flat_calls(), vec![(0, 1000)]);
+    assert!(driver.calls().is_empty());
+    assert!(!dir.path().join("Movies/A.strm").exists());
     assert!(
         watermark(&engine.pool, t.id()).await.is_some(),
-        "seeded by the full scan"
+        "seeded by the successful incremental run"
     );
 
-    // From now on the same request is a real incremental run.
+    // Subsequent requests remain incremental too.
     driver.clear_calls();
+    driver.flat_calls.lock().unwrap().clear();
     let report = run_mode(&engine, &t, SyncRunMode::Incremental).await;
     let run = latest_run(&engine.pool, t.id()).await;
     assert_eq!(run.mode, "INCREMENTAL");
@@ -425,7 +429,7 @@ async fn incremental_429_pauses_at_the_page_offset_and_resumes_without_losing_gr
         "a paused run never moves the cursor"
     );
 
-    // The scheduler resumes with the default options; the run keeps its own
+    // The scheduler requests incremental; the run keeps its own
     // mode and continues at the stored offset — page 0 is not fetched again.
     driver.flat.lock().unwrap().as_mut().unwrap().behavior = Behavior::Ok;
     // The scheduler only resumes once the persisted cooldown has elapsed.
@@ -434,7 +438,13 @@ async fn incremental_429_pauses_at_the_page_offset_and_resumes_without_losing_gr
         .unwrap();
     driver.flat_calls.lock().unwrap().clear();
     let out = engine
-        .run_task(t.id(), RunOptions::default())
+        .run_task(
+            t.id(),
+            RunOptions {
+                mode: SyncRunMode::Incremental,
+                ..RunOptions::default()
+            },
+        )
         .await
         .unwrap();
     assert!(out.is_terminal());
@@ -815,7 +825,13 @@ async fn moved_path_trigger_target_discards_staging_and_resolves_replacement() {
         .unwrap();
     driver.clear_calls();
     let done = engine
-        .run_task(t.id(), RunOptions::default())
+        .run_task(
+            t.id(),
+            RunOptions {
+                mode: SyncRunMode::Incremental,
+                ..RunOptions::default()
+            },
+        )
         .await
         .unwrap();
     assert_eq!(done.report().run_id, paused.report().run_id);
@@ -879,7 +895,13 @@ async fn legacy_subtree_checkpoint_restarts_the_walk_before_materialising() {
         DirSpec::new(vec![file("902", "New.mkv", 700 * MB, "pcnew", None)]),
     );
     let done = engine
-        .run_task(t.id(), RunOptions::default())
+        .run_task(
+            t.id(),
+            RunOptions {
+                mode: SyncRunMode::Incremental,
+                ..RunOptions::default()
+            },
+        )
         .await
         .unwrap();
     assert_eq!(done.report().status, SyncRunStatus::Completed);
@@ -944,7 +966,13 @@ async fn cached_path_trigger_first_page_429_resumes_with_its_seed() {
         .unwrap();
     driver.clear_calls();
     let out = engine
-        .run_task(t.id(), RunOptions::default())
+        .run_task(
+            t.id(),
+            RunOptions {
+                mode: SyncRunMode::Incremental,
+                ..RunOptions::default()
+            },
+        )
         .await
         .unwrap();
     assert!(out.is_terminal());
@@ -992,7 +1020,13 @@ async fn path_trigger_resumes_a_walk_interrupted_before_reaching_the_target() {
         .unwrap();
     driver.clear_calls();
     let done = engine
-        .run_task(t.id(), RunOptions::default())
+        .run_task(
+            t.id(),
+            RunOptions {
+                mode: SyncRunMode::Incremental,
+                ..RunOptions::default()
+            },
+        )
         .await
         .unwrap();
     assert_eq!(done.report().run_id, paused.report().run_id);
@@ -1051,7 +1085,13 @@ async fn unusable_partial_checkpoints_end_the_same_run_and_clear_staging() {
             .await
             .unwrap();
         let out = engine
-            .run_task(t.id(), RunOptions::default())
+            .run_task(
+                t.id(),
+                RunOptions {
+                    mode: SyncRunMode::Incremental,
+                    ..RunOptions::default()
+                },
+            )
             .await
             .unwrap();
         assert_eq!(out.report().run_id, run.id);
@@ -1160,11 +1200,11 @@ async fn unsupported_drivers_refuse_incremental_and_path_trigger_runs() {
         return;
     };
     driver.supports_phase2(false);
-    // Without a watermark the requested incremental scan actually runs FULL.
+    // Explicit manual root scanning still works on this driver.
     driver.root(vec![]);
-    let seeded = run_mode(&engine, &t, SyncRunMode::Incremental).await;
+    let seeded = run_full(&engine, &t).await;
     assert_eq!(seeded.status, SyncRunStatus::Completed);
-    assert_eq!(seeded.stats.degraded_to_full, 1);
+    assert_eq!(seeded.stats.degraded_to_full, 0);
     let err = engine
         .run_task(
             t.id(),
@@ -1200,16 +1240,28 @@ async fn unsupported_drivers_refuse_incremental_and_path_trigger_runs() {
         .await
         .unwrap();
     assert_eq!(path.report().status, SyncRunStatus::Completed);
-    // Resume follows the stored mode in either direction.
+    // A legacy FULL cannot be resumed implicitly by an incremental request.
     let paused = sync_runs::start(&engine.pool, t.id(), SyncRunMode::Full, 0, 0)
         .await
         .unwrap();
     sync_runs::set_status(&engine.pool, paused.id, SyncRunStatus::PausedCooldown, None)
         .await
         .unwrap();
+    assert!(matches!(
+        engine
+            .run_task(
+                t.id(),
+                RunOptions {
+                    mode: SyncRunMode::Incremental,
+                    ..RunOptions::default()
+                }
+            )
+            .await,
+        Err(vane_sync::SyncError::TaskBusy(_))
+    ));
     assert_eq!(
-        run_mode(&engine, &t, SyncRunMode::Incremental).await.run_id,
-        paused.id
+        latest_run(&engine.pool, t.id()).await.status,
+        "PAUSED_COOLDOWN"
     );
     let pending = sync_runs::start(&engine.pool, t.id(), SyncRunMode::Incremental, 0, 0)
         .await
@@ -1223,7 +1275,15 @@ async fn unsupported_drivers_refuse_incremental_and_path_trigger_runs() {
     .await
     .unwrap();
     assert!(matches!(
-        engine.run_task(t.id(), RunOptions::default()).await,
+        engine
+            .run_task(
+                t.id(),
+                RunOptions {
+                    mode: SyncRunMode::Incremental,
+                    ..RunOptions::default()
+                }
+            )
+            .await,
         Err(vane_sync::SyncError::Unsupported(_))
     ));
     assert_eq!(
@@ -1234,4 +1294,38 @@ async fn unsupported_drivers_refuse_incremental_and_path_trigger_runs() {
             .id,
         pending.id.as_uuid()
     );
+}
+
+#[tokio::test]
+#[ignore]
+async fn incremental_work_limit_keeps_watermark_and_never_falls_back() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    let watermark_before = ts(at(-3600));
+    set_watermark(&engine.pool, t.id(), watermark_before).await;
+    let ids = [
+        "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+        "17", "18", "19", "20", "21",
+    ];
+    driver.set_flat(FlatSpec {
+        entries: ids
+            .into_iter()
+            .map(|id| FlatEntry::video(id, "0", &format!("Video{id}.mkv"), 700 * MB, id, at(0)))
+            .collect(),
+        page_size: 1,
+        ..FlatSpec::default()
+    });
+    let report = run_mode(&engine, &t, SyncRunMode::Incremental).await;
+    assert_eq!(report.status, SyncRunStatus::AbortedError);
+    assert_eq!(driver.flat_calls().len(), 20);
+    assert!(driver.calls().is_empty());
+    assert_eq!(
+        watermark(&engine.pool, t.id()).await,
+        Some(watermark_before)
+    );
+    assert_eq!(report.stats.degraded_to_full, 0);
+    assert_eq!(report.stats.missing_advanced, 0);
+    assert_eq!(report.stats.deleted, 0);
+    assert!(dir.path().read_dir().unwrap().next().is_none());
 }

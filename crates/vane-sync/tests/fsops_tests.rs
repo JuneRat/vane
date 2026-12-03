@@ -230,3 +230,20 @@ fn mtime_is_preserved_when_nothing_is_written() {
     );
     assert_eq!(mtime(&t.path().join("a")), before);
 }
+
+#[test]
+fn regular_read_rejects_fifo_without_waiting_for_a_writer() {
+    let dir = temp();
+    let root = RootDir::open(dir.path().to_str().unwrap()).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(dir.path().join("pipe"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(
+        fsops::read_regular(root.file(), "pipe", 8192).unwrap(),
+        ReadOutcome::NotRegular(EntryKind::Other)
+    );
+}

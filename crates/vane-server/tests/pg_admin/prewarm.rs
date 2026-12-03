@@ -146,7 +146,7 @@ async fn prewarm_settings_are_validated_and_stale_generation_cannot_write() {
     .await;
     assert_eq!(code, 200);
     assert!(
-        !prewarm::save(&pool, &old, None, &json!({"warmed":99}))
+        !prewarm::save(&pool, &old, None, &json!({"warmed":99}), false)
             .await
             .unwrap()
     );
@@ -336,7 +336,7 @@ async fn prewarm_cancellation_releases_lock_and_disabling_fences_inflight_result
     )
     .await;
     assert!(
-        !prewarm::save(&pool, &old, old.next_run_at, &json!({"warmed":100}))
+        !prewarm::save(&pool, &old, old.next_run_at, &json!({"warmed":100}), false)
             .await
             .unwrap()
     );
@@ -419,4 +419,142 @@ async fn prewarm_stops_followup_requests_when_disabled_or_reconfigured_during_pr
         );
         sync_tasks::delete(&pool, task).await.unwrap();
     }
+}
+
+#[tokio::test]
+#[ignore]
+async fn manual_prewarm_is_durable_serialized_and_preserves_disabled_schedule() {
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let (task, uri) = setup(&fx).await;
+    let app = &fx.app;
+    let run_uri = format!("{uri}/run");
+    assert_eq!(
+        admin_call(app.clone(), "POST", &run_uri, None, None)
+            .await
+            .0,
+        401
+    );
+    assert_eq!(
+        admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
+            .await
+            .0,
+        409
+    );
+    let up = MockServer::start().await;
+    bind(app, task, &up, "JELLYFIN").await;
+    fake_server(&up, fx.root(), "", Duration::ZERO).await;
+    // No previous configuration row: defaults apply, schedule remains off.
+    let (first, second) = tokio::join!(
+        admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None),
+        admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
+    );
+    let mut codes = [first.0, second.0];
+    codes.sort();
+    assert_eq!(codes, [202, 409]);
+    let record = prewarm::get(&pool, task).await.unwrap().unwrap();
+    assert!(record.manual_requested);
+    assert!(!record.enabled);
+    assert!(prewarm::due(&pool).await.unwrap().contains(&task));
+    let c = worker::client().unwrap();
+    // Independent worker instances consume the same durable flag and cursor.
+    worker::step(app, &c, task).await.unwrap();
+    let record = prewarm::get(&pool, task).await.unwrap().unwrap();
+    assert_eq!(record.state["checked"], 1);
+    assert_eq!(
+        admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
+            .await
+            .0,
+        409
+    );
+    for _ in 0..3 {
+        due(&pool, task).await;
+        worker::step(app, &worker::client().unwrap(), task)
+            .await
+            .unwrap();
+    }
+    let record = prewarm::get(&pool, task).await.unwrap().unwrap();
+    assert_eq!(record.state["status"], "COMPLETED");
+    assert!(!record.enabled);
+    assert!(!record.manual_requested);
+    assert!(record.next_run_at.is_none());
+    assert!(!prewarm::due(&pool).await.unwrap().contains(&task));
+    // Queue again, then save settings: generation fences the stale worker.
+    assert_eq!(
+        admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
+            .await
+            .0,
+        202
+    );
+    let old = prewarm::get(&pool, task).await.unwrap().unwrap();
+    assert!(
+        old.next_run_at.unwrap() > time::OffsetDateTime::now_utc() + time::Duration::seconds(50),
+        "manual repeats preserve the probe interval"
+    );
+    let requests = up.received_requests().await.unwrap().len();
+    worker::step(app, &c, task).await.unwrap();
+    assert_eq!(up.received_requests().await.unwrap().len(), requests);
+    admin_call(
+        app.clone(),
+        "PUT",
+        &uri,
+        Some(TOKEN),
+        Some(json!({"enabled":false})),
+    )
+    .await;
+    assert!(
+        !prewarm::save(&pool, &old, old.next_run_at, &json!({}), false)
+            .await
+            .unwrap()
+    );
+    let record = prewarm::get(&pool, task).await.unwrap().unwrap();
+    assert!(!record.manual_requested);
+    // A manual batch also leaves an enabled recurring schedule enabled.
+    settings(app, &uri, 1).await;
+    assert_eq!(
+        admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
+            .await
+            .0,
+        202
+    );
+    worker::step(app, &c, task).await.unwrap();
+    let record = prewarm::get(&pool, task).await.unwrap().unwrap();
+    assert_eq!(record.state["status"], "PARTIAL");
+    assert!(record.enabled);
+    assert!(!record.manual_requested);
+    assert!(record.next_run_at.is_some());
+    // An error cannot be hammered by repeatedly pressing Run now.
+    sqlx::query("UPDATE task_prewarm SET state=jsonb_build_object('status','ERROR','started_at',NOW(),'finished_at',NOW()) WHERE task_id=$1")
+        .bind(task.as_uuid()).execute(&pool).await.unwrap();
+    assert_eq!(
+        admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
+            .await
+            .0,
+        202
+    );
+    let record = prewarm::get(&pool, task).await.unwrap().unwrap();
+    assert!(
+        record.next_run_at.unwrap()
+            > time::OffsetDateTime::now_utc() + time::Duration::seconds(290)
+    );
+    let task_uri = format!("/api/v1/sync-tasks/{task}");
+    assert_eq!(
+        admin_call(
+            app.clone(),
+            "PATCH",
+            &task_uri,
+            Some(TOKEN),
+            Some(json!({"enabled":false}))
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
+            .await
+            .0,
+        409
+    );
+    sync_tasks::delete(&pool, task).await.unwrap();
 }

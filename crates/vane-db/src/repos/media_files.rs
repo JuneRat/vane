@@ -5,7 +5,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use vane_core::{
     entity::MediaFile,
-    enums::{DriverKind, FileStatus, PendingDeleteResolution},
+    enums::{DriverKind, FileCategory, FileStatus, PendingDeleteResolution},
     ids::{MediaFileId, PlayKey, Sha1Hex, TaskId},
 };
 
@@ -17,6 +17,45 @@ use crate::{
 const COLUMNS: &str = "id, task_id, account_id, driver_kind, file_id, play_key, file_category, remote_rel_path,
     local_rel_path, pending_target_path, size_bytes, sha1, remote_mtime, status, row_version, missing_scans,
     delete_protected, last_seen_run_seq, last_missing_run_seq, last_seen_at";
+
+/// Literal, case-insensitive path / remote-ID search with UUID keyset pagination.
+/// No filesystem or provider calls are made by the catalog.
+#[derive(Default)]
+pub struct CatalogFilter<'a> {
+    pub task: Option<TaskId>,
+    pub status: Option<FileStatus>,
+    pub category: Option<FileCategory>,
+    pub query: &'a str,
+    pub after: Option<Uuid>,
+}
+
+pub async fn catalog_page(
+    pool: &PgPool,
+    filter: &CatalogFilter<'_>,
+    limit: i64,
+) -> Result<Vec<MediaFile>> {
+    let rows: Vec<MediaFileRow> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM media_files
+         WHERE ($1::uuid IS NULL OR task_id = $1)
+           AND ($2::varchar IS NULL OR status = $2)
+           AND ($3::varchar IS NULL OR file_category = $3)
+           AND ($4 = '' OR strpos(lower(remote_rel_path), lower($4)) > 0
+             OR strpos(lower(coalesce(local_rel_path, '')), lower($4)) > 0
+             OR strpos(lower(coalesce(pending_target_path, '')), lower($4)) > 0
+             OR strpos(file_id, $4) > 0)
+           AND ($5::uuid IS NULL OR id > $5)
+         ORDER BY id LIMIT $6"
+    ))
+    .bind(filter.task.map(|id| id.as_uuid()))
+    .bind(filter.status.map(FileStatus::as_str))
+    .bind(filter.category.map(FileCategory::as_str))
+    .bind(filter.query)
+    .bind(filter.after)
+    .bind(limit.clamp(1, 201))
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(MediaFile::try_from).collect()
+}
 
 fn i64_from_u64(field: &str, v: u64) -> Result<i64> {
     i64::try_from(v).map_err(|_| DbError::invariant(format!("{field} exceeds i64")))
@@ -404,12 +443,22 @@ pub async fn resolve_candidates(
 /// Baseline counts `N_video` / `N_meta` of rows that hold a path on disk
 /// (`ACTIVE` or `CONFLICT_MOVE`), computed at scan start (database.md §4.2).
 pub async fn baseline_counts(pool: &PgPool, task_id: TaskId) -> Result<(u64, u64)> {
+    baseline_counts_in_scope(pool, task_id, None).await
+}
+
+/// Counts only rows below an explicit directory (literal path boundary).
+pub async fn baseline_counts_in_scope(
+    pool: &PgPool,
+    task_id: TaskId,
+    scope: Option<&str>,
+) -> Result<(u64, u64)> {
     let row: (i64, i64) = sqlx::query_as(
         "SELECT
            COUNT(*) FILTER (WHERE file_category = $2)::bigint,
            COUNT(*) FILTER (WHERE file_category <> $2)::bigint
          FROM media_files
-         WHERE task_id = $1 AND local_rel_path IS NOT NULL AND status = ANY($3::varchar[])",
+         WHERE task_id = $1 AND local_rel_path IS NOT NULL AND status = ANY($3::varchar[])
+         AND ($4::text IS NULL OR $4 = '' OR starts_with(remote_rel_path, $4 || '/'))",
     )
     .bind(task_id.as_uuid())
     .bind(vane_core::enums::FileCategory::Video.as_str())
@@ -417,6 +466,7 @@ pub async fn baseline_counts(pool: &PgPool, task_id: TaskId) -> Result<(u64, u64
         FileStatus::Active.as_str(),
         FileStatus::ConflictMove.as_str(),
     ])
+    .bind(scope)
     .fetch_one(pool)
     .await?;
     let video = u64::try_from(row.0).map_err(|_| DbError::invariant("negative count"))?;
@@ -552,4 +602,12 @@ pub async fn adopt_remote_identity(
     new_version
         .map(|v| u64::try_from(v).map_err(|_| DbError::invariant("row_version is negative")))
         .transpose()
+}
+
+/// Small, stable sample set for deployment diagnostics (never load a whole library).
+pub async fn diagnostic_samples(pool: &PgPool, task: TaskId) -> Result<Vec<MediaFile>> {
+    let rows: Vec<MediaFileRow> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM media_files WHERE task_id=$1 AND status='ACTIVE' AND file_category='VIDEO' AND local_rel_path IS NOT NULL ORDER BY id DESC LIMIT 30"
+    )).bind(task.as_uuid()).fetch_all(pool).await?;
+    rows.into_iter().map(MediaFile::try_from).collect()
 }

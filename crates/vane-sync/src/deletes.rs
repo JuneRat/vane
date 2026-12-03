@@ -15,6 +15,7 @@
 //! `INCREMENTAL` and `PATH_TRIGGER` runs never advance `missing_scans` and
 //! never delete, and the guard below refuses them even if a caller forgets.
 
+use crate::progress::{ActivityKind, IssueCode};
 use vane_core::{
     entity::MediaFile,
     enums::{FileCategory, FileStatus, SyncRunMode},
@@ -27,6 +28,7 @@ use crate::{
 
 /// Returns `true` when the delete phase was frozen for approval.
 pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<bool> {
+    ctx.check_cancelled().await?;
     if ctx.mode != SyncRunMode::Full {
         return Err(SyncError::Inconsistent(format!(
             "the delete phase only follows a FULL scan; a {} run must never advance missing_scans or delete",
@@ -36,7 +38,11 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<bool> {
     let pool = ctx.db();
     let task = ctx.task.id();
     let run_seq = ctx.run_seq;
-    let live = media_files::list_live(pool, task).await?;
+    let live: Vec<_> = media_files::list_live(pool, task)
+        .await?
+        .into_iter()
+        .filter(|r| ctx.covers(r.remote_rel_path()))
+        .collect();
     let soft = ctx.task.soft_delete_scans();
 
     // Remote vanished, never materialised: no disk effect, straight to DELETED.
@@ -44,6 +50,7 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<bool> {
         .iter()
         .filter(|r| r.status() == FileStatus::ConflictCreate && r.last_seen_run_seq() < run_seq)
     {
+        ctx.check_cancelled().await?;
         let t = media_files::Transition {
             status: FileStatus::Deleted,
             local_rel_path: None,
@@ -61,6 +68,7 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<bool> {
             && r.last_seen_run_seq() < run_seq
             && !r.delete_protected()
     }) {
+        ctx.check_cancelled().await?;
         match media_files::advance_missing(pool, row.id(), run_seq, row.row_version()).await? {
             Some(v) => {
                 if row.missing_scans() + 1 >= soft {
@@ -95,6 +103,7 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<bool> {
     let frozen =
         budget.video.is_exceeded(d_video, n_video) || budget.meta.is_exceeded(d_meta, n_meta);
 
+    ctx.check_cancelled().await?;
     if frozen {
         // One transaction: every candidate flips to DELETE_FROZEN under its
         // version guard and the survivors get their PENDING entry carrying
@@ -121,7 +130,20 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<bool> {
     }
 
     for (row, version) in candidates {
-        unlink_registered(ctx, &row).await?;
+        ctx.check_cancelled().await?;
+        let _activity = ctx.progress.activity(
+            ActivityKind::Delete,
+            row.local_rel_path(),
+            Some(row.file_id().as_str()),
+        );
+        if let Err(error) = unlink_registered(ctx, &row).await {
+            ctx.progress.issue(
+                IssueCode::FileOperationFailed,
+                row.local_rel_path(),
+                Some(row.file_id().as_str()),
+            );
+            return Err(error);
+        }
         let held = row.local_rel_path().map(str::to_owned);
         let t = media_files::Transition {
             status: FileStatus::Deleted,

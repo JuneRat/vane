@@ -101,6 +101,7 @@ pub struct Progress {
 #[derive(Serialize)]
 pub struct View {
     pub config: Settings,
+    pub manual_requested: bool,
     pub state: Progress,
     #[serde(with = "time::serde::rfc3339::option")]
     pub next_run_at: Option<OffsetDateTime>,
@@ -109,11 +110,13 @@ pub async fn view(pool: &sqlx::PgPool, task: TaskId) -> Result<View, PrewarmErro
     match prewarm::get(pool, task).await? {
         Some(r) => Ok(View {
             config: Settings::from_policy(&r.policy()?),
+            manual_requested: r.manual_requested,
             state: decode(&r.state)?,
             next_run_at: r.next_run_at,
         }),
         None => Ok(View {
             config: Settings::default(),
+            manual_requested: false,
             state: Progress::default(),
             next_run_at: None,
         }),
@@ -183,7 +186,11 @@ async fn persist(
     next: OffsetDateTime,
 ) -> Result<bool, PrewarmError> {
     let state = serde_json::to_value(progress).map_err(|_| PrewarmError::Protocol)?;
-    Ok(prewarm::save(&app.pool, record, Some(next), &state).await?)
+    let terminal = matches!(
+        progress.status,
+        Status::Completed | Status::Partial | Status::Error
+    );
+    Ok(prewarm::save(&app.pool, record, Some(next), &state, terminal).await?)
 }
 
 pub async fn step(app: &App, client: &Client, task_id: TaskId) -> Result<(), PrewarmError> {
@@ -203,7 +210,9 @@ async fn step_locked(app: &App, client: &Client, task_id: TaskId) -> Result<(), 
         return Ok(());
     };
     let policy = record.policy()?;
-    if !policy.enabled() || !record.next_run_at.is_some_and(|t| t <= now) {
+    if (!policy.enabled() && !record.manual_requested)
+        || !record.next_run_at.is_some_and(|t| t <= now)
+    {
         return Ok(());
     }
     let Some(task) = sync_tasks::get(&app.pool, task_id).await? else {
@@ -361,6 +370,7 @@ async fn step_locked(app: &App, client: &Client, task_id: TaskId) -> Result<(), 
         Status::Completed | Status::Partial | Status::Error
     ) {
         let finished = OffsetDateTime::now_utc();
+        state.finished_at = Some(finished);
         // A very frequent cron must not bypass pacing at a batch boundary.
         next_schedule(&policy, finished)?.max(finished + time::Duration::seconds(delay))
     } else {
@@ -488,7 +498,9 @@ async fn recheck_target(
     record: &prewarm::Record,
 ) -> Result<Option<crate::AccountInfo>, PrewarmError> {
     let current = prewarm::get(&app.pool, task.id()).await?;
-    if !current.is_some_and(|r| r.enabled && r.generation == record.generation) {
+    if !current
+        .is_some_and(|r| (r.enabled || r.manual_requested) && r.generation == record.generation)
+    {
         return Ok(None);
     }
     if !sync_tasks::get(&app.pool, task.id())

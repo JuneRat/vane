@@ -274,10 +274,13 @@ pub struct MockDriver {
     pub refreshes: Mutex<VecDeque<std::result::Result<RefreshedTokens, DriverError>>>,
     pub download_calls: Mutex<Vec<String>>,
     pub refresh_calls: Mutex<Vec<String>>,
+    pub refresh_delay: Mutex<Duration>,
     /// Runs inside `refresh` before the scripted answer is produced.
     pub on_refresh: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// Optional listing behaviour (root-only tree); `None` lists empty.
     pub listing: Mutex<Option<Listing>>,
+    pub listing_errors: Mutex<VecDeque<DriverError>>,
+    pub listing_calls: Mutex<Vec<(String, u64, u64)>>,
     /// Scripted flat reverse-chronological listing (files under the root).
     pub flat: Mutex<Vec<FlatEntry>>,
     /// Calls to `list_flat_recent`: `(offset, limit)`.
@@ -395,9 +398,16 @@ impl StorageDriver for MockDriver {
         &self,
         _c: &Credentials,
         d: &vane_core::ids::FileId,
-        _o: u64,
-        _l: u64,
+        offset: u64,
+        limit: u64,
     ) -> std::result::Result<ListPage, DriverError> {
+        self.listing_calls
+            .lock()
+            .unwrap()
+            .push((d.as_str().into(), offset, limit));
+        if let Some(error) = self.listing_errors.lock().unwrap().pop_front() {
+            return Err(error);
+        }
         // Snapshot under the lock, then release before any await.
         let (delay, entries): (Duration, Vec<FileEntry>) = {
             let guard = self.listing.lock().unwrap();
@@ -458,10 +468,17 @@ impl StorageDriver for MockDriver {
                 .map(|e| simple_entry(&e, d.as_str()))
                 .collect()
         };
+        let total = entries.len() as u64;
+        let entries = entries
+            .into_iter()
+            .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+            .take(usize::try_from(limit).unwrap_or(usize::MAX))
+            .collect::<Vec<_>>();
+        let next = offset.saturating_add(entries.len() as u64);
         Ok(ListPage {
             entries,
-            next_offset: None,
-            total_count: Some(0),
+            next_offset: (next < total).then_some(next),
+            total_count: Some(total),
         })
     }
 
@@ -506,6 +523,10 @@ impl StorageDriver for MockDriver {
             .push(refresh_token.expose().to_owned());
         if let Some(hook) = self.on_refresh.lock().unwrap().as_ref() {
             hook();
+        }
+        let delay = *self.refresh_delay.lock().unwrap();
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
         }
         self.refreshes
             .lock()

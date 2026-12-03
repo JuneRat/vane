@@ -160,6 +160,23 @@ str_enum! {
         /// Targeted ingestion triggered through `POST /api/v1/sync/trigger-path`
         /// (`[Phase 2]`): syncs one remote subtree named by the caller.
         PathTrigger => "PATH_TRIGGER",
+        /// Administrator-selected managed files; never performs deletion.
+        FileRepair => "FILE_REPAIR",
+        /// Bounded reconciliation of a directory named by an event hint.
+        Event => "EVENT",
+    }
+}
+
+str_enum! {
+    /// Operator-visible event coverage and processing issues.
+    pub enum EventIssue {
+        Auth => "AUTH_REQUIRED",
+        RateLimited => "RATE_LIMITED",
+        Unavailable => "UPSTREAM_UNAVAILABLE",
+        Coverage => "COVERAGE_LIMIT",
+        Review => "MANUAL_REVIEW",
+        Bound => "WORK_LIMIT",
+        Failed => "RECONCILE_FAILED",
     }
 }
 
@@ -196,6 +213,8 @@ str_enum! {
         Completed => "COMPLETED",
         /// Aborted by an error (not resumable).
         AbortedError => "ABORTED_ERROR",
+        /// Stopped by the operator at a safe boundary; never resumed.
+        Cancelled => "CANCELLED",
         /// Finished with the delete phase frozen.
         DeleteFrozen => "DELETE_FROZEN",
     }
@@ -309,6 +328,7 @@ mod tests {
                 "PAUSED_COOLDOWN",
                 "COMPLETED",
                 "ABORTED_ERROR",
+                "CANCELLED",
                 "DELETE_FROZEN"
             ]
         );
@@ -325,13 +345,19 @@ mod tests {
                 "SKIPPED_STALE"
             ]
         );
-        // database.md §2.8: FULL plus the two Phase 2 modes, in this order.
+        // database.md §2.8: scan modes followed by explicit file repair.
         assert_eq!(
             SyncRunMode::ALL
                 .iter()
                 .map(|v| v.as_str())
                 .collect::<Vec<_>>(),
-            ["FULL", "INCREMENTAL", "PATH_TRIGGER"]
+            [
+                "FULL",
+                "INCREMENTAL",
+                "PATH_TRIGGER",
+                "FILE_REPAIR",
+                "EVENT"
+            ]
         );
     }
 }

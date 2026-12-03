@@ -6,6 +6,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
+#[path = "sync_pg/events.rs"]
+mod event_cases;
+#[path = "sync_pg/repair.rs"]
+mod repair_cases;
 
 use std::{
     fs,
@@ -54,7 +58,7 @@ async fn setup() -> Option<(
 
 async fn run(engine: &SyncEngine, t: &SyncTask) -> vane_sync::RunReport {
     let out = engine
-        .run_task(t.id(), RunOptions::default())
+        .run_scoped_full(t.id(), "", RunOptions::default())
         .await
         .unwrap();
     assert!(out.is_terminal(), "expected a terminal run, got {out:?}");
@@ -610,7 +614,7 @@ async fn rate_limit_pauses_with_checkpoint_and_resumes_without_replaying() {
     driver.clear_calls();
 
     let out = engine
-        .run_task(t.id(), RunOptions::default())
+        .run_scoped_full(t.id(), "", RunOptions::default())
         .await
         .unwrap();
     assert!(!out.is_terminal(), "{out:?}");
@@ -668,6 +672,18 @@ async fn rate_limit_pauses_with_checkpoint_and_resumes_without_replaying() {
         "committed pages are not replayed"
     );
     assert_eq!(report.stats.created, 5);
+    assert_eq!(
+        report.stats.remote_files, 5,
+        "resume keeps counters from committed pages"
+    );
+    assert_eq!(report.stats.pages, 3);
+    let progress = sync_runs::get(&engine.pool, run_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .progress;
+    assert_eq!(progress["stage"], "FINISHED");
+    assert_eq!(progress["processed_files"], 5);
     for n in ["a", "b", "c", "d", "e"] {
         assert!(dir.path().join(format!("{n}.strm")).exists(), "{n}");
     }
@@ -769,7 +785,7 @@ async fn full_scan_keeps_failed_directory_gate_across_cooldown() {
     driver.behavior("1", Behavior::Permanent);
     driver.behavior("3", Behavior::RateLimited);
     let paused = engine
-        .run_task(t.id(), RunOptions::default())
+        .run_scoped_full(t.id(), "", RunOptions::default())
         .await
         .unwrap();
     assert_eq!(paused.report().status, SyncRunStatus::PausedCooldown);
@@ -1332,13 +1348,14 @@ async fn disabled_tasks_refuse_to_run_unless_forced() {
     .unwrap();
     sync_tasks::update(&engine.pool, &disabled).await.unwrap();
     let err = engine
-        .run_task(t.id(), RunOptions::default())
+        .run_scoped_full(t.id(), "", RunOptions::default())
         .await
         .unwrap_err();
     assert!(matches!(err, vane_sync::SyncError::TaskDisabled(_)));
     let out = engine
-        .run_task(
+        .run_scoped_full(
             t.id(),
+            "",
             RunOptions {
                 force: true,
                 nowait: false,
@@ -2065,7 +2082,7 @@ async fn kicked_tokens_are_refreshed_per_request_and_reauth_marks_the_account() 
     // flagged so the scheduler stops dispatching it.
     driver.behavior("2", Behavior::Reauth);
     let out = engine
-        .run_task(t.id(), RunOptions::default())
+        .run_scoped_full(t.id(), "", RunOptions::default())
         .await
         .unwrap();
     assert_eq!(out.report().status, SyncRunStatus::AbortedError, "{out:?}");

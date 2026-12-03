@@ -1,0 +1,477 @@
+use super::*;
+use vane_core::{crypto::RowAad, enums::EventIssue};
+use vane_db::repos::events;
+use vane_drivers::open115::events::EventClient;
+use vane_server::events::EventService;
+
+/// Workers visit every enabled source, so separate fixture keys and HTTP mocks
+/// must use separate databases. Tear down even when the test body panics.
+async fn with_event_database<F, Fut>(body: F)
+where
+    F: FnOnce(PgPool) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let Some(admin) = pg().await else {
+        return;
+    };
+    let name = format!("vane_event_{}", uuid::Uuid::now_v7().simple());
+    sqlx::query(&format!("CREATE DATABASE {name}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    let mut url = admin.connect_options().to_url_lossy();
+    url.set_path(&format!("/{name}"));
+    let outcome = tokio::spawn(async move {
+        let pool = connect(url.as_str()).await.unwrap();
+        migrate(&pool).await.unwrap();
+        body(pool).await;
+    })
+    .await;
+    sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    if let Err(error) = outcome {
+        std::panic::resume_unwind(error.into_panic());
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn manual_full_requires_explicit_directory_and_rejects_automatic_root_routes() {
+    with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let account = create_account(&fx.app, &format!("scope-{}", fx.tag)).await;
+        let (task, id) = create_task(&fx.app, account, format!("{}/scope", fx.root()), None).await;
+        let uri = format!("/api/v1/sync-tasks/{id}/run");
+        for body in [
+            None,
+            Some(serde_json::json!({"mode":"FULL"})),
+            Some(serde_json::json!({"mode":"FULL","directory":""})),
+            Some(serde_json::json!({"directory":"../outside"})),
+            Some(serde_json::json!({"mode":"EVENT","directory":"/"})),
+        ] {
+            assert_eq!(
+                admin_call(fx.app.clone(), "POST", &uri, Some(TOKEN), body)
+                    .await
+                    .0,
+                400
+            );
+        }
+        assert!(
+            sync_runs::list_for_task(&pool, task, 5)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let (code, body) = admin_call(
+            fx.app.clone(),
+            "POST",
+            &uri,
+            Some(TOKEN),
+            Some(serde_json::json!({"mode":"FULL","directory":"/"})),
+        )
+        .await;
+        assert_eq!(code, 200, "{body}");
+        wait_runs(&pool, task, 1).await;
+        let r = sync_runs::list_for_task(&pool, task, 1)
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(r.scope_path.as_deref(), Some(""));
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn event_authorization_checks_account_identity_encrypts_and_never_exposes_cookie() {
+    with_event_database(|pool| async move {
+        let (mut fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
+        Arc::get_mut(&mut fx.app).unwrap().events = Arc::new(EventService::with_client(
+            EventClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap(),
+        ));
+        let app = &fx.app;
+        let account = create_account(app, &format!("events-{}", fx.tag)).await;
+        Mock::given(path("/open/user/info"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"state":1,"data":{"user_id":"42"}})),
+            )
+            .mount(&wire)
+            .await;
+        Mock::given(path("/android/behavior/detail"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"state":true,"data":{"list":[]}})),
+            )
+            .mount(&wire)
+            .await;
+        let uri = format!("/api/v1/accounts/{account}/events");
+        let raw = "UID=42_A1; CID=private-c; SEID=private-s; KID=private-k";
+        assert_eq!(
+            admin_call(
+                app.clone(),
+                "PUT",
+                &uri,
+                None,
+                Some(serde_json::json!({"cookie":raw}))
+            )
+            .await
+            .0,
+            401
+        );
+        let (code, body) = admin_call(
+            app.clone(),
+            "PUT",
+            &uri,
+            Some(TOKEN),
+            Some(serde_json::json!({"cookie":raw.replace("42_A1","43_A1")})),
+        )
+        .await;
+        assert_eq!(code, 400, "{body}");
+        assert!(events::source(&pool, account).await.unwrap().is_none());
+        let (code, body) = admin_call(
+            app.clone(),
+            "PUT",
+            &uri,
+            Some(TOKEN),
+            Some(serde_json::json!({"cookie":raw})),
+        )
+        .await;
+        assert_eq!(code, 200, "{body}");
+        assert!(!body.to_string().contains("private"));
+        let stored = events::source(&pool, account).await.unwrap().unwrap();
+        assert!(!stored.cookie_enc.windows(7).any(|w| w == b"private"));
+        assert!(
+            app.key
+                .open(&stored.cookie_enc, &RowAad::Account(account))
+                .is_err()
+        );
+        assert!(
+            app.key
+                .open(&stored.cookie_enc, &RowAad::EventCookie(account))
+                .is_ok()
+        );
+        app.events.tick(app).await.unwrap();
+        let stored = events::source(&pool, account).await.unwrap().unwrap();
+        assert!(stored.last_success_at.is_some());
+        events::poll_failed(&pool, account, stored.generation, EventIssue::Auth)
+            .await
+            .unwrap();
+        let (code, status) = admin_call(app.clone(), "GET", &uri, Some(TOKEN), None).await;
+        assert_eq!(code, 200);
+        assert_eq!(status["enabled"], false);
+        assert_eq!(status["issue_code"], "AUTH_REQUIRED");
+        assert!(!status.to_string().contains("private"));
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn event_worker_ingests_and_renames_from_current_state_without_full_scanning() {
+    with_event_database(|pool| async move {
+        let (mut fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
+        Arc::get_mut(&mut fx.app).unwrap().events = Arc::new(EventService::with_client(
+            EventClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap(),
+        ));
+        let account = create_account(&fx.app, &format!("worker-{}", fx.tag)).await;
+        let (task, _) = create_task(&fx.app, account, format!("{}/worker", fx.root()), None).await;
+        let cookie = b"UID=42_A1; CID=private-c; SEID=private-s; KID=private-k";
+        let encrypted = fx
+            .app
+            .key
+            .seal(cookie, &RowAad::EventCookie(account))
+            .unwrap();
+        events::save_cookie(&pool, account, &encrypted)
+            .await
+            .unwrap();
+        let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
+        for name in ["Old.mkv", "New.mkv"] {
+            wire.reset().await;
+            Mock::given(path("/android/behavior/detail")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"state":true,"data":{"list":[{"id":"9223372036854775800","type":24,"file_id":"101","parent_id":"0","file_category":1,"file_name":name,"update_time":stamp}]}}))).mount(&wire).await;
+            Mock::given(path("/files/get_info"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({"state":true,"data":[{"fid":"101","cid":"0","n":name}]}),
+                ))
+                .mount(&wire)
+                .await;
+            set_listing(
+                &fx.storage,
+                vec![sfile("101", name, 700 * 1024 * 1024, "event-pick")],
+            );
+            sqlx::query("UPDATE account_event_sources SET next_poll_at=NOW() WHERE account_id=$1")
+                .bind(account.as_uuid())
+                .execute(&pool)
+                .await
+                .unwrap();
+            fx.app.events.tick(&fx.app).await.unwrap();
+            assert_eq!(events::counts(&pool, account).await.unwrap(), (1, 0));
+            sqlx::query(
+                "UPDATE task_event_jobs SET observed_at=NOW()-INTERVAL '16 seconds' WHERE task_id=$1",
+            )
+            .bind(task.as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
+            fx.app.events.tick(&fx.app).await.unwrap();
+            let row = vane_db::repos::media_files::get_by_file_id(&pool, task, "101")
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.remote_rel_path(), name);
+            assert_eq!(events::counts(&pool, account).await.unwrap(), (0, 0));
+        }
+        let runs = sync_runs::list_for_task(&pool, task, 10).await.unwrap();
+        assert_eq!(runs.len(), 2);
+        assert!(runs.iter().all(|r| r.mode == "EVENT"));
+        assert!(fx.storage.flat_calls.lock().unwrap().is_empty());
+        // An unchanged snapshot does not enqueue another run.
+        sqlx::query("UPDATE account_event_sources SET next_poll_at=NOW() WHERE account_id=$1")
+            .bind(account.as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
+        fx.app.events.tick(&fx.app).await.unwrap();
+        assert_eq!(
+            sync_runs::list_for_task(&pool, task, 10)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        events::set_enabled(&pool, account, false).await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn event_worker_batches_sibling_files_and_exposes_scoped_metrics() {
+    with_event_database(|pool| async move {
+        let (mut fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
+        Arc::get_mut(&mut fx.app).unwrap().events = Arc::new(EventService::with_client(
+            EventClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap(),
+        ));
+        let account = create_account(&fx.app, &format!("batch-{}", fx.tag)).await;
+        let (task, _) = create_task(&fx.app, account, format!("{}/batch", fx.root()), None).await;
+        let cookie = fx
+            .app
+            .key
+            .seal(
+                b"UID=42_A1; CID=private-c; SEID=private-s; KID=private-k",
+                &RowAad::EventCookie(account),
+            )
+            .unwrap();
+        events::save_cookie(&pool, account, &cookie).await.unwrap();
+        let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
+        let ids = ["101", "102", "103"];
+        let hints: Vec<_> = ids.iter().map(|id|serde_json::json!({"id":id,"type":24,"file_id":id,"parent_id":"0","file_category":1,"file_name":format!("{id}.mkv"),"update_time":stamp})).collect();
+        Mock::given(path("/android/behavior/detail"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"state":true,"data":{"list":hints}})),
+            )
+            .mount(&wire)
+            .await;
+        for id in ids {
+            Mock::given(path("/files/get_info")).and(wiremock::matchers::query_param("file_id",id))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"state":true,"data":[{"fid":id,"cid":"0","n":format!("{id}.mkv")}]}))).expect(1).mount(&wire).await;
+        }
+        set_listing(
+            &fx.storage,
+            ids.iter()
+                .map(|id| sfile(id, &format!("{id}.mkv"), 700 * 1024 * 1024, "batch-pick"))
+                .collect(),
+        );
+        fx.app.events.tick(&fx.app).await.unwrap();
+        assert!(
+            sync_runs::list_for_task(&pool, task, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let uri = format!("/api/v1/sync-tasks/{task}/events");
+        let (_, queued) = admin_call(fx.app.clone(), "GET", &uri, Some(TOKEN), None).await;
+        assert_eq!(queued["metrics"]["pending"], 3);
+        assert!(queued["metrics"]["oldest_pending_at"].is_string());
+        sqlx::query(
+            "UPDATE task_event_jobs SET observed_at=NOW()-INTERVAL '16 seconds' WHERE task_id=$1",
+        )
+        .bind(task.as_uuid())
+        .execute(&pool)
+        .await
+        .unwrap();
+        fx.app.events.tick(&fx.app).await.unwrap();
+        let runs = sync_runs::list_for_task(&pool, task, 10).await.unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].mode, "EVENT");
+        assert_eq!(runs[0].stats["event_hints"], 3);
+        assert_eq!(runs[0].stats["event_merged"], 2);
+        assert_eq!(runs[0].stats["directory_requests"], 1);
+        assert_eq!(fx.storage.listing_calls.lock().unwrap().len(), 1);
+        assert_eq!(events::counts(&pool, account).await.unwrap(), (0, 0));
+        let associations: Vec<uuid::Uuid> =
+            sqlx::query_scalar("SELECT last_run_id FROM task_event_jobs WHERE task_id=$1")
+                .bind(task.as_uuid())
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(associations, vec![runs[0].id; 3]);
+        for endpoint in [&uri, &format!("/api/v1/accounts/{account}/events")] {
+            let (code, body) = admin_call(fx.app.clone(), "GET", endpoint, Some(TOKEN), None).await;
+            assert_eq!(code, 200);
+            let m = &body["metrics"];
+            assert_eq!(m["pending"], 0);
+            assert!(m["oldest_pending_at"].is_null());
+            assert_eq!(m["directory_requests"], "1");
+            assert_eq!(m["merged_reconciliations"], "2");
+            assert_eq!(m["batches"], "1");
+            assert_eq!(m["quiet_seconds"], 15);
+            assert_eq!(m["max_wait_seconds"], 120);
+        }
+        let sibling = vane_core::entity::SyncTask::create(
+            &format!("sibling-{}", fx.tag),
+            account,
+            vane_core::ids::FileId::new("1").unwrap(),
+            "/sibling",
+            &format!("{}/sibling", fx.root()),
+            &[],
+            240,
+        )
+        .unwrap();
+        sync_tasks::insert(&pool, &sibling).await.unwrap();
+        let (_, body) = admin_call(
+            fx.app.clone(),
+            "GET",
+            &format!("/api/v1/sync-tasks/{}/events", sibling.id()),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(body["metrics"]["directory_requests"], "0");
+        let other = create_account(&fx.app, &format!("other-{}", fx.tag)).await;
+        let (_, body) = admin_call(
+            fx.app.clone(),
+            "GET",
+            &format!("/api/v1/accounts/{other}/events"),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(body["metrics"]["batches"], "0");
+        // Large cumulative counters keep their full precision over the JSON boundary.
+        sqlx::query("UPDATE sync_runs SET stats=stats||$2::jsonb WHERE id=$1")
+            .bind(runs[0].id)
+            .bind(serde_json::json!({"directory_requests":9007199254740993_u64}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (_, body) = admin_call(fx.app.clone(), "GET", &uri, Some(TOKEN), None).await;
+        assert_eq!(body["metrics"]["directory_requests"], "9007199254740993");
+        assert!(fx.storage.flat_calls.lock().unwrap().is_empty());
+        events::set_enabled(&pool, account, false).await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn restarted_event_service_settles_a_batch_resumed_by_the_scheduler() {
+    with_event_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
+        let account = create_account(&fx.app, &format!("reap-{}", fx.tag)).await;
+        let (task, _) = create_task(&fx.app, account, format!("{}/reap", fx.root()), None).await;
+        let cookie = fx
+            .app
+            .key
+            .seal(
+                b"UID=42_A1; CID=private-c; SEID=private-s; KID=private-k",
+                &RowAad::EventCookie(account),
+            )
+            .unwrap();
+        events::save_cookie(&pool, account, &cookie).await.unwrap();
+        events::commit_snapshot(
+            &pool,
+            account,
+            1,
+            &serde_json::json!([]),
+            &[(
+                "101".into(),
+                serde_json::json!({"file_id":"101","parent_id":"0","is_dir":false}),
+            )],
+        )
+        .await
+        .unwrap();
+        let job = events::jobs(&pool, task).await.unwrap().remove(0);
+        let reserved = fx
+            .app
+            .engine
+            .try_reserve_event(
+                task,
+                vane_sync::events::EventRequest {
+                    directory_id: "0".into(),
+                    recursive: false,
+                },
+            )
+            .await
+            .unwrap();
+        let run_id = reserved.run_id().unwrap();
+        events::attach_batch(
+            &pool,
+            run_id.as_uuid(),
+            &[events::BatchLink {
+                job_id: job.id,
+                generation: job.generation,
+                directory_id: "0".into(),
+                requires_review: false,
+                known: false,
+            }],
+        )
+        .await
+        .unwrap();
+        drop(reserved); // Simulate process loss after durable admission.
+        vane_sync::reconcile_startup(&pool, "test restart")
+            .await
+            .unwrap();
+        let out = fx
+            .app
+            .engine
+            .run_task(
+                task,
+                vane_sync::RunOptions {
+                    mode: SyncRunMode::Incremental,
+                    ..vane_sync::RunOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.report().run_id, run_id);
+        assert_eq!(out.report().status, SyncRunStatus::Completed);
+        assert_eq!(events::counts(&pool, account).await.unwrap(), (1, 0));
+        // No new polling/current-object HTTP is due: a fresh worker uses only saved results.
+        sqlx::query(
+            "UPDATE account_event_sources SET next_poll_at=NOW()+INTERVAL '1 hour' WHERE account_id=$1",
+        )
+        .bind(account.as_uuid())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let restarted = EventService::with_client(
+            EventClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap(),
+        );
+        restarted.tick(&fx.app).await.unwrap();
+        assert_eq!(events::counts(&pool, account).await.unwrap(), (0, 0));
+        assert_eq!(
+            sync_runs::list_for_task(&pool, task, 10)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        events::set_enabled(&pool, account, false).await.unwrap();
+    })
+    .await;
+}

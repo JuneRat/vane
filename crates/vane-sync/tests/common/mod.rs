@@ -421,12 +421,35 @@ impl StorageDriver for MockDriver {
             .lock()
             .unwrap()
             .push(dir_id.as_str().to_owned());
-        let spec = self
-            .ancestors
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or_else(|| DriverError::Protocol("ancestor chains not scripted".into()))?;
+        let explicit = self.ancestors.lock().unwrap().clone();
+        if explicit.is_none() {
+            let dirs = self.dirs.lock().unwrap();
+            let mut id = dir_id.as_str().to_owned();
+            let mut chain = Vec::new();
+            for _ in 0..64 {
+                if id == "0" {
+                    chain.push(vane_drivers::PathNode {
+                        cid: "0".into(),
+                        name: String::new(),
+                    });
+                    chain.reverse();
+                    return Ok(chain);
+                }
+                let parent = dirs.iter().find_map(|(pid, spec)| {
+                    spec.entries
+                        .iter()
+                        .find(|e| e.is_dir && e.id == id)
+                        .map(|e| (*pid, e.name.clone()))
+                });
+                let Some((pid, name)) = parent else {
+                    return Err(DriverError::Protocol("directory not found".into()));
+                };
+                chain.push(vane_drivers::PathNode { cid: id, name });
+                id = pid.into();
+            }
+            return Err(DriverError::Protocol("directory cycle".into()));
+        }
+        let spec = explicit.unwrap();
         match spec.chains.iter().find(|(d, _)| *d == dir_id.as_str()) {
             Some((_, chain)) => Ok(chain
                 .iter()

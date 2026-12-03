@@ -1,0 +1,324 @@
+use super::*;
+use serde_json::{Value, json};
+use vane_core::{
+    ids::{MediaServerId, SyncRunId},
+    strm::InternalBase,
+};
+use vane_db::repos::media_files;
+use wiremock::matchers::header;
+
+fn check<'a>(report: &'a Value, name: &str) -> &'a Value {
+    report["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == name)
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn diagnostics_checks_real_proxy_authorization_mapping_and_redacts_links() {
+    for kind in ["EMBY", "JELLYFIN"] {
+        diagnostic_chain(kind).await;
+    }
+}
+
+async fn diagnostic_chain(kind: &str) {
+    let prefix = if kind == "EMBY" { "/emby" } else { "" };
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let app = &fx.app;
+    let account = create_account(app, &format!("diag-{}", fx.tag)).await;
+    // Tests share a database; unrelated accounts must not create a real
+    // fail-closed collision in the unscoped internal resolver.
+    let play_key: &'static str = Box::leak(format!("diag{}", fx.tag).into_boxed_str());
+    let (task, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
+    let resolver_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let internal = format!("http://{}", resolver_listener.local_addr().unwrap());
+    let mut cfg = (*app.cfg()).clone();
+    cfg.internal_base = InternalBase::new(&internal).unwrap();
+    app.engine.set_policy(vane_server::app::sync_policy(&cfg));
+    app.proxy.set_config(vane_server::app::proxy_config(&cfg));
+    app.cfg.store(Arc::new(cfg));
+    let resolver_router = app.proxy.p_router(vane_proxy::PRouteScope::Configured);
+    let resolver = tokio::spawn(async move {
+        axum::serve(resolver_listener, resolver_router)
+            .await
+            .unwrap()
+    });
+    set_listing(
+        &fx.storage,
+        vec![sfile(
+            "9007199254740993",
+            "A.mkv",
+            100 * 1024 * 1024,
+            play_key,
+        )],
+    );
+    app.engine
+        .run_scoped_full(task, "", vane_sync::RunOptions::default())
+        .await
+        .unwrap();
+    let sample = media_files::diagnostic_samples(&pool, task)
+        .await
+        .unwrap()
+        .remove(0);
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(format!("{prefix}/Library/MediaFolders")))
+        .and(header("X-Emby-Token", "server-secret"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"Items":[{"Id":"lib1"}]})))
+        .mount(&upstream)
+        .await;
+    let item = json!({"Id":"item1","Path":"/media/A.strm","MediaSources":[{"Id":"source1","Path":format!("{internal}/p/115/{play_key}.mkv")}]});
+    Mock::given(method("GET"))
+        .and(path(format!("{prefix}/Items")))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"TotalRecordCount":1,"Items":[item.clone()]})),
+        )
+        .mount(&upstream)
+        .await;
+    if kind == "JELLYFIN" {
+        Mock::given(method("GET"))
+            .and(path("/Items/item1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(item))
+            .mount(&upstream)
+            .await;
+    }
+    let oracle = if kind == "EMBY" {
+        "/emby/Items"
+    } else {
+        "/Items/item1"
+    };
+    // This user cannot see the item. The proxy must not substitute the stored API key.
+    Mock::given(method("GET"))
+        .and(path(oracle))
+        .and(header("X-Emby-Token", "denied-user"))
+        .respond_with(ResponseTemplate::new(403).set_body_string("never expose body-secret"))
+        .with_priority(1)
+        .mount(&upstream)
+        .await;
+    let proxy_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = proxy_listener.local_addr().unwrap();
+    let (status, server) = admin_call(app.clone(), "POST", "/api/v1/media-servers", Some(TOKEN), Some(json!({
+        "name":format!("diag-server-{}",fx.tag), "upstream_url":upstream.uri(), "server_kind":kind, "api_key":"server-secret",
+        "listen_port":proxy_addr.port(),"path_prefix_map":[{"container":"/media","host":format!("{}/lib",fx.root())}]
+    }))).await;
+    assert_eq!(status, 201, "{server}");
+    let server_id: uuid::Uuid = server["id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(
+        admin_call(
+            app.clone(),
+            "PUT",
+            &format!("/api/v1/sync-tasks/{id}/servers"),
+            Some(TOKEN),
+            Some(json!([{"media_server_id":server_id,"library_id":"lib1"}]))
+        )
+        .await
+        .0,
+        200
+    );
+    let proxy_router = app.proxy.proxy_router(proxy_addr.port());
+    let proxy =
+        tokio::spawn(async move { axum::serve(proxy_listener, proxy_router).await.unwrap() });
+    fx.storage.default_download(
+        "https://cdn.example/movie.mkv?signature=link-secret",
+        Some(7200),
+    );
+    let endpoint = format!("/api/v1/sync-tasks/{id}/diagnostics");
+    let input = json!({"media_server_id":server_id,"sample_id":sample.id().as_uuid(),"playback":{"proxy_base":format!("http://{proxy_addr}"),"user_token":"allowed-user"}});
+    assert_eq!(
+        admin_call(app.clone(), "POST", &endpoint, None, Some(input.clone()))
+            .await
+            .0,
+        401
+    );
+    let (code, report) = admin_call(
+        app.clone(),
+        "POST",
+        &endpoint,
+        Some(TOKEN),
+        Some(input.clone()),
+    )
+    .await;
+    assert_eq!(code, 200, "{report}");
+    for name in [
+        "filesystem",
+        "binding",
+        "strm",
+        "mapping",
+        "resolver",
+        "playback",
+    ] {
+        assert_eq!(check(&report, name)["status"], "PASS", "{report}");
+    }
+    for secret in [
+        "server-secret",
+        "allowed-user",
+        "link-secret",
+        "body-secret",
+    ] {
+        assert!(!report.to_string().contains(secret));
+    }
+    let requests = upstream.received_requests().await.unwrap();
+    assert!(
+        requests.iter().any(|r| r
+            .headers
+            .get("x-emby-token")
+            .is_some_and(|v| v == "allowed-user")),
+        "the proxy checks the user's token"
+    );
+    let mut denied = input.clone();
+    denied["playback"]["user_token"] = json!("denied-user");
+    let (_, report) = admin_call(app.clone(), "POST", &endpoint, Some(TOKEN), Some(denied)).await;
+    assert_eq!(check(&report, "playback")["status"], "FAIL", "{report}");
+    assert!(
+        check(&report, "playback")["detail"]
+            .as_str()
+            .unwrap()
+            .contains("403")
+    );
+    assert!(!report.to_string().contains("body-secret"));
+    // The API key and user token must never be forwarded to internal resolver/CDN.
+    let mut invalid = input;
+    invalid["playback"]["proxy_base"] = json!("http://host/?secret=bad-secret");
+    let (code, report) =
+        admin_call(app.clone(), "POST", &endpoint, Some(TOKEN), Some(invalid)).await;
+    assert_eq!(code, 400);
+    assert!(!report.to_string().contains("bad-secret"));
+    let (_, samples) = admin_call(
+        app.clone(),
+        "GET",
+        &format!("/api/v1/sync-tasks/{id}/diagnostic-samples"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(samples[0]["path"], "A.strm");
+    let (code, report) = admin_call(
+        app.clone(),
+        "POST",
+        &endpoint,
+        Some(TOKEN),
+        Some(json!({"media_server_id":server_id})),
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert_eq!(check(&report, "playback")["status"], "SKIP");
+    proxy.abort();
+    resolver.abort();
+    media_servers::delete(&pool, MediaServerId::from_uuid(server_id))
+        .await
+        .unwrap();
+    sync_tasks::delete(&pool, task).await.unwrap();
+    accounts::delete(&pool, account).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore]
+async fn run_detail_observes_waiting_work_and_persists_stop_and_file_issues() {
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let app = &fx.app;
+    let account = create_account(app, &format!("progress-{}", fx.tag)).await;
+    let (task, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
+    set_listing(
+        &fx.storage,
+        vec![sfile("9007199254740993", "A.mkv", 100 * 1024 * 1024, "pca")],
+    );
+    set_listing_delay(&fx.storage, Duration::from_secs(30));
+    assert_eq!(trigger(app, id).await.0, 200);
+    let observed = until(
+        || async {
+            let rows = sync_runs::list_for_task(&pool, task, 1).await.unwrap();
+            rows.first().is_some_and(|r| {
+                r.progress["activities"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|v| v["kind"] == "LISTING"))
+            })
+        },
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(
+        observed,
+        "progress must be visible while a request is waiting"
+    );
+    let row = sync_runs::list_for_task(&pool, task, 1)
+        .await
+        .unwrap()
+        .remove(0);
+    let endpoint = format!("/api/v1/sync-runs/{}", row.id);
+    assert_eq!(
+        admin_call(app.clone(), "GET", &endpoint, None, None)
+            .await
+            .0,
+        401
+    );
+    let (code, detail) = admin_call(app.clone(), "GET", &endpoint, Some(TOKEN), None).await;
+    assert_eq!(code, 200);
+    assert_eq!(detail["status"], "RUNNING");
+    assert_eq!(detail["progress"]["stage"], "LISTING");
+    assert_eq!(
+        admin_call(
+            app.clone(),
+            "POST",
+            &format!("{endpoint}/cancel"),
+            Some(TOKEN),
+            None
+        )
+        .await
+        .0,
+        202
+    );
+    assert!(
+        until(
+            || async {
+                sync_runs::get(&pool, SyncRunId::from_uuid(row.id))
+                    .await
+                    .unwrap()
+                    .is_some_and(|r| r.status == "CANCELLED" && r.progress["stage"] == "FINISHED")
+            },
+            Duration::from_secs(5)
+        )
+        .await
+    );
+    let stopped = sync_runs::get(&pool, SyncRunId::from_uuid(row.id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stopped.progress["activities"], json!([]));
+    // Next run preserves a foreign file and reports the exact failing file ID.
+    set_listing_delay(&fx.storage, Duration::ZERO);
+    std::fs::write(format!("{}/lib/A.strm", fx.root()), "foreign-content").unwrap();
+    let result = app
+        .engine
+        .run_scoped_full(task, "", vane_sync::RunOptions::default())
+        .await
+        .unwrap();
+    let run = sync_runs::get(&pool, result.report().run_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(run.progress["processed_files"], 1);
+    assert_eq!(run.progress["total_files"], 1);
+    let issue = &run.progress["issues"][0];
+    assert_eq!(issue["code"], "CREATE_CONFLICT");
+    assert_eq!(issue["file_id"], "9007199254740993");
+    assert_eq!(issue["path"], "A.mkv");
+    assert_eq!(
+        std::fs::read_to_string(format!("{}/lib/A.strm", fx.root())).unwrap(),
+        "foreign-content"
+    );
+    let absent = format!("/api/v1/sync-runs/{}", uuid::Uuid::now_v7());
+    assert_eq!(
+        admin_call(app.clone(), "GET", &absent, Some(TOKEN), None)
+            .await
+            .0,
+        404
+    );
+    sync_tasks::delete(&pool, task).await.unwrap();
+    accounts::delete(&pool, account).await.unwrap();
+}

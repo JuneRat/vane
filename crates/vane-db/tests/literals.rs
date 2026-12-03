@@ -18,6 +18,14 @@ const PHASE2: &str = include_str!("../migrations/0002_phase2.sql");
 /// them so a later `ALTER` cannot smuggle in a status spelling the enums
 /// do not know.
 const MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0010_event_batches.sql",
+        include_str!("../migrations/0010_event_batches.sql"),
+    ),
+    (
+        "0009_event_sync.sql",
+        include_str!("../migrations/0009_event_sync.sql"),
+    ),
     ("0001_init.sql", MIGRATION),
     ("0002_phase2.sql", PHASE2),
     (
@@ -31,6 +39,18 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0005_resolver_isolation.sql",
         include_str!("../migrations/0005_resolver_isolation.sql"),
+    ),
+    (
+        "0006_panel_controls.sql",
+        include_str!("../migrations/0006_panel_controls.sql"),
+    ),
+    (
+        "0007_run_progress.sql",
+        include_str!("../migrations/0007_run_progress.sql"),
+    ),
+    (
+        "0008_managed_files.sql",
+        include_str!("../migrations/0008_managed_files.sql"),
     ),
 ];
 

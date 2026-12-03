@@ -13,12 +13,14 @@
 //! diff and delete phases entirely.
 //!
 //! Modes (architecture.md §6.1, database.md §2.8):
-//! - `FULL` — the Phase 1 bounded BFS over the whole tree; the only mode that
+//! - `FULL` — manual BFS over an explicitly selected subtree; the only mode that
 //!   converges crash-leftover intents, adopts moved identities, prunes
 //!   `cloud_dirs`, advances `missing_scans` and may delete;
 //! - `INCREMENTAL` — the flat reverse-chronological listing with early stop at
 //!   the watermark; new arrivals only;
 //! - `PATH_TRIGGER` — a bounded BFS seeded at one caller-named directory.
+//! - `EVENT` — bounded current-state reconciliation of a changed directory.
+//! - `FILE_REPAIR` — revalidate and repair explicitly selected files.
 //!
 //! The partial modes share steps 3–5 (write-ahead intents, sticky naming,
 //! strong-fingerprint adoption, metadata download) but **never** advance
@@ -34,8 +36,9 @@ use std::{
     },
 };
 
+use crate::progress::{ActivityKind, IssueCode, Stage, Tracker};
 use futures_util::future::try_join_all;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use tokio::sync::Mutex as AsyncMutex;
@@ -69,21 +72,27 @@ pub struct RunOptions {
     /// Fail fast with [`SyncError::TaskBusy`] instead of waiting for the
     /// task lock (manual triggers from the Admin API).
     pub nowait: bool,
-    /// Listing a **fresh** run performs: `FULL` (default) or `INCREMENTAL`.
-    /// `INCREMENTAL` without a stored watermark degrades to `FULL`
-    /// (architecture.md §6.1). `PATH_TRIGGER` is refused here — it needs a
-    /// target path, see [`SyncEngine::run_path_trigger`]. A resumed
-    /// `PAUSED_COOLDOWN` run keeps the mode it was started with.
+    /// A fresh run's mode. FULL requires the explicit scoped entry point.
+    /// INCREMENTAL always remains bounded incremental work, including its first run.
+    /// Paused FULL runs require a manual request for the same saved directory.
     pub mode: SyncRunMode,
 }
 
 impl RunOptions {
     fn validate_target(self, target: Option<&str>) -> Result<()> {
         if let Some(path) = target {
-            validate_relative_path(path)?;
-        } else if self.mode == SyncRunMode::PathTrigger {
+            if self.mode != SyncRunMode::Full || !path.is_empty() {
+                validate_relative_path(path)?;
+            }
+        } else if matches!(
+            self.mode,
+            SyncRunMode::Full
+                | SyncRunMode::PathTrigger
+                | SyncRunMode::FileRepair
+                | SyncRunMode::Event
+        ) {
             return Err(SyncError::Inconsistent(
-                "PATH_TRIGGER runs need a target path: use run_path_trigger".into(),
+                "targeted runs require their dedicated entry point".into(),
             ));
         }
         Ok(())
@@ -91,12 +100,21 @@ impl RunOptions {
 }
 
 /// Counters written to `sync_runs.stats`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RunStats {
     /// Remote directories listed successfully.
     pub dirs: u64,
     /// Pages fetched.
     pub pages: u64,
+    /// Actual directory-list attempts, including retries (not ancestor/flat calls).
+    pub directory_requests: u64,
+    /// Hints represented by an EVENT batch; overwritten when replaying its checkpoint.
+    pub event_hints: u64,
+    /// Redundant directory reconciliations eliminated by a fully listed batch.
+    pub event_merged: u64,
+    /// Live targets outside this task, for per-hint result reconciliation.
+    pub event_outside_directories: Vec<String>,
     /// Remote files staged (after whitelist filtering).
     pub remote_files: u64,
     /// Directories whose listing failed after retries.
@@ -141,7 +159,7 @@ pub struct RunStats {
     pub temp_files_swept: u64,
     /// Per-file filesystem failures (logged, run continues).
     pub fs_errors: u64,
-    /// `INCREMENTAL` requests that ran as `FULL` because no watermark existed.
+    /// Legacy audit counter. New runs never fall back to FULL.
     pub degraded_to_full: u64,
     /// Incremental arrivals skipped: their parent directory could not be
     /// resolved.
@@ -153,6 +171,8 @@ pub struct RunStats {
     pub backfilled_dirs: u64,
     /// `PATH_TRIGGER` directories not listed because the run hit its bound.
     pub truncated_dirs: u64,
+    /// Selected files that could not be safely repaired (see typed issues).
+    pub repair_skipped: u64,
 }
 
 /// Summary of a finished (or paused/aborted) run.
@@ -197,6 +217,8 @@ pub enum RunOutcome {
     Aborted(RunReport),
     /// Finished with the delete phase frozen for approval.
     DeleteFrozen(RunReport),
+    /// Operator stopped the run; already completed file operations are retained.
+    Cancelled(RunReport),
 }
 
 impl RunOutcome {
@@ -207,7 +229,8 @@ impl RunOutcome {
             Self::Completed(r)
             | Self::PausedCooldown(r)
             | Self::Aborted(r)
-            | Self::DeleteFrozen(r) => r,
+            | Self::DeleteFrozen(r)
+            | Self::Cancelled(r) => r,
         }
     }
 
@@ -365,6 +388,7 @@ pub(crate) struct RunCtx<'a> {
     pub started_at: OffsetDateTime,
     pub root: RootDir,
     pub stats: Mutex<RunStats>,
+    pub progress: Tracker,
     creds: RwLock<Credentials>,
     /// Set when a download hit 429 / reauth: skip further downloads this run.
     downloads_halted: AtomicBool,
@@ -374,9 +398,20 @@ pub(crate) struct RunCtx<'a> {
     /// `PATH_TRIGGER` only: the target path of a fresh run (a resumed run
     /// reads it back from its checkpoint).
     pub path_target: Option<String>,
+    pub repair: Option<crate::repair::RepairRequest>,
 }
 
 impl RunCtx<'_> {
+    pub(crate) fn covers(&self, path: &str) -> bool {
+        self.mode == SyncRunMode::Full
+            && self.path_target.as_deref().is_some_and(|scope| {
+                scope.is_empty()
+                    || path
+                        .strip_prefix(scope)
+                        .is_some_and(|tail| tail.starts_with('/'))
+            })
+    }
+
     pub(crate) fn db(&self) -> &PgPool {
         &self.pool
     }
@@ -402,6 +437,9 @@ impl RunCtx<'_> {
     /// and replay once; there is no per-run budget, so a scan that outlives
     /// several access tokens refreshes as often as needed.
     pub(crate) async fn refresh_creds(&self, rejected: &Credentials) -> bool {
+        let _activity = self
+            .progress
+            .activity(ActivityKind::RefreshingCredentials, None, None);
         match self
             .engine
             .creds
@@ -445,6 +483,7 @@ impl RunCtx<'_> {
     /// for an incremental run). P2 waits while P0 is active; an open
     /// `SyncBreaker` fails fast so the run pauses instead of hammering.
     pub(crate) async fn acquire_list(&self) -> std::result::Result<(), AcquireError> {
+        let _activity = self.progress.activity(ActivityKind::Quota, None, None);
         self.engine
             .governor
             .acquire(self.account_id, Channel::List, self.class)
@@ -453,10 +492,11 @@ impl RunCtx<'_> {
 
     /// Acquire a download-link slot for a metadata fetch (P1).
     pub(crate) async fn acquire_downurl(&self) -> std::result::Result<(), AcquireError> {
-        self.engine
-            .governor
-            .acquire(self.account_id, Channel::Downurl, QuotaClass::Incremental)
-            .await
+        let _activity = self.progress.activity(ActivityKind::Quota, None, None);
+        tokio::select! {
+            result = self.engine.governor.acquire(self.account_id, Channel::Downurl, QuotaClass::Incremental) => result,
+            _ = self.wait_for_cancel() => Err(AcquireError::RateLimited),
+        }
     }
 
     /// A listing or metadata link succeeded: feed the `SyncBreaker`'s
@@ -505,13 +545,22 @@ impl RunCtx<'_> {
         let mut attempt: u32 = 0;
         let mut refreshed = false;
         loop {
-            if self.acquire_list().await.is_err() {
-                // SyncBreaker open: pause with the checkpoint intact; the
-                // scheduler resumes once the cooldown has passed.
-                return DriverOutcome::Paused;
+            if let Err(error) = self.check_cancelled().await {
+                return DriverOutcome::Aborted(error.to_string());
+            }
+            match self.cancel_safe(self.acquire_list()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => return DriverOutcome::Paused,
+                Err(error) => return DriverOutcome::Aborted(error.to_string()),
             }
             let creds = self.creds();
-            let call = tokio::time::timeout(cfg.page_timeout, f(creds.clone())).await;
+            let call = match self
+                .cancel_safe(tokio::time::timeout(cfg.page_timeout, f(creds.clone())))
+                .await
+            {
+                Ok(result) => result,
+                Err(error) => return DriverOutcome::Aborted(error.to_string()),
+            };
             let err = match call {
                 Ok(Ok(v)) => {
                     self.sync_succeeded();
@@ -535,40 +584,39 @@ impl RunCtx<'_> {
                         continue;
                     }
                     return DriverOutcome::Aborted(format!(
-                        "{label}: access token refused and could not be refreshed ({err})"
+                        "{label}: access token refused and could not be refreshed"
                     ));
                 }
                 DriverError::Upstream {
                     kind: ErrorKind::ReauthRequired,
                     code,
-                    message,
+                    ..
                 } => {
                     // The refresh token is dead: nothing will work until the
                     // account is re-authorised — flag it, then abort.
                     self.mark_reauth_required().await;
                     return DriverOutcome::Aborted(format!(
-                        "{label} failed with ReauthRequired ({code}): {message}"
+                        "{label} failed with ReauthRequired ({code})"
                     ));
                 }
-                DriverError::Upstream {
-                    kind,
-                    code,
-                    message,
-                } => {
+                DriverError::Upstream { kind, code, .. } => {
                     return match kind {
                         ErrorKind::AuthExpired
                         | ErrorKind::ReauthRequired
                         | ErrorKind::AppMisconfigured
                         | ErrorKind::RefreshThrottled
-                        | ErrorKind::RefreshFailed => DriverOutcome::Aborted(format!(
-                            "{label} failed with {kind:?} ({code}): {message}"
-                        )),
+                        | ErrorKind::RefreshFailed => {
+                            DriverOutcome::Aborted(format!("{label} failed with {kind:?} ({code})"))
+                        }
                         ErrorKind::Retryable | ErrorKind::RateLimited | ErrorKind::Permanent => {
                             if *kind == ErrorKind::Permanent || attempt >= cfg.retry_attempts {
+                                self.progress.issue(IssueCode::ListingFailed, None, None);
                                 DriverOutcome::Failed
                             } else {
                                 attempt += 1;
-                                self.backoff(attempt).await;
+                                if let Err(error) = self.cancel_safe(self.backoff(attempt)).await {
+                                    return DriverOutcome::Aborted(error.to_string());
+                                }
                                 continue;
                             }
                         }
@@ -576,10 +624,13 @@ impl RunCtx<'_> {
                 }
                 DriverError::Protocol(_) | DriverError::Transport(_) => {
                     if attempt >= cfg.retry_attempts {
+                        self.progress.issue(IssueCode::ListingFailed, None, None);
                         return DriverOutcome::Failed;
                     }
                     attempt += 1;
-                    self.backoff(attempt).await;
+                    if let Err(error) = self.cancel_safe(self.backoff(attempt)).await {
+                        return DriverOutcome::Aborted(error.to_string());
+                    }
                 }
             }
         }
@@ -591,13 +642,19 @@ impl RunCtx<'_> {
         dir_id: &vane_core::ids::FileId,
         offset: u64,
     ) -> PageResult {
+        let _activity = self
+            .progress
+            .activity(ActivityKind::Listing, None, Some(dir_id.as_str()));
         let driver = Arc::clone(&self.driver);
         let dir = dir_id.clone();
         let size = self.policy.config.page_size;
         self.call_driver(&format!("listing dir {dir_id}"), move |c| {
             let driver = Arc::clone(&driver);
             let dir = dir.clone();
-            async move { driver.list_dir(&c, &dir, offset, size).await }
+            async move {
+                self.stat(|s| s.directory_requests += 1);
+                driver.list_dir(&c, &dir, offset, size).await
+            }
         })
         .await
         .into()
@@ -611,6 +668,9 @@ impl RunCtx<'_> {
         dir_id: &vane_core::ids::FileId,
         offset: u64,
     ) -> DriverOutcome<ListPage> {
+        let _activity = self
+            .progress
+            .activity(ActivityKind::Listing, None, Some(dir_id.as_str()));
         let driver = Arc::clone(&self.driver);
         let dir = dir_id.clone();
         let size = self.policy.config.page_size;
@@ -627,6 +687,9 @@ impl RunCtx<'_> {
         &self,
         dir_id: &vane_core::ids::FileId,
     ) -> DriverOutcome<Vec<PathNode>> {
+        let _activity = self
+            .progress
+            .activity(ActivityKind::Listing, None, Some(dir_id.as_str()));
         let driver = Arc::clone(&self.driver);
         let dir = dir_id.clone();
         self.call_driver(&format!("ancestor chain of {dir_id}"), move |c| {
@@ -654,6 +717,9 @@ impl RunCtx<'_> {
     }
 
     async fn backoff(&self, attempt: u32) {
+        let _activity = self
+            .progress
+            .activity(ActivityKind::RetryBackoff, None, None);
         let base = self.policy.config.retry_backoff;
         let mult = 1u64 << attempt.min(6);
         tokio::time::sleep(base.saturating_mul(u32::try_from(mult).unwrap_or(64))).await;
@@ -677,7 +743,7 @@ impl RunCtx<'_> {
     }
 
     /// Bounded BFS over the remote tree (step 2). A `FULL` run starts at the
-    /// task root; a `PATH_TRIGGER` run is seeded at its resolved target by
+    /// explicitly selected directory; a `PATH_TRIGGER` run is seeded at its target by
     /// the caller and bounded to `path_trigger_max_dirs`.
     pub(crate) async fn bfs(
         &self,
@@ -888,6 +954,11 @@ async fn bfs_worker(
                 }
                 if too_deep > 0 {
                     sync_runs::add_failed_dirs(ctx.db(), ctx.run_id, too_deep).await?;
+                    ctx.progress.issue(
+                        IssueCode::DepthLimit,
+                        Some(&entry.rel_path),
+                        Some(&entry.dir_id),
+                    );
                     tracing::warn!(dir = %entry.rel_path, count = too_deep, "directories beyond max_depth skipped; delete phase will be skipped");
                 }
                 let (records, mut queued): (Vec<_>, Vec<_>) = dirs.into_iter().unzip();
@@ -922,6 +993,11 @@ async fn bfs_worker(
             PageResult::Failed => {
                 // Record the failure before a later checkpoint can omit this directory.
                 sync_runs::add_failed_dirs(ctx.db(), ctx.run_id, 1).await?;
+                ctx.progress.issue(
+                    IssueCode::ListingFailed,
+                    Some(&entry.rel_path),
+                    Some(&entry.dir_id),
+                );
                 state.lock().await.abandon(worker);
                 tracing::warn!(dir = %entry.dir_id, rel = %entry.rel_path, "directory listing failed; delete phase will be skipped");
             }
@@ -962,6 +1038,8 @@ enum Resume {
     Full(Option<crate::bfs::Checkpoint>),
     Incremental(Option<incremental::OffsetCheckpoint>),
     PathTrigger(Option<crate::bfs::Checkpoint>),
+    FileRepair(Option<crate::repair::RepairRequest>),
+    Event(Option<crate::events::EventBatch>),
     Broken(String),
 }
 
@@ -971,10 +1049,11 @@ struct RunSetup {
     paused: Option<SyncRunRow>,
     watermark: Option<OffsetDateTime>,
     mode: SyncRunMode,
-    degraded: bool,
     target: Option<String>,
     driver: Arc<dyn StorageDriver>,
     limits: RateLimits,
+    repair: Option<crate::repair::RepairRequest>,
+    admitted: Option<SyncRunRow>,
 }
 
 /// A manual run admitted under its task lock. Moving it into a background
@@ -986,6 +1065,14 @@ pub struct ReservedRun {
 }
 
 impl ReservedRun {
+    /// Repair admissions are durable before the API acknowledges them.
+    pub fn run_id(&self) -> Option<SyncRunId> {
+        self.setup
+            .admitted
+            .as_ref()
+            .or(self.setup.paused.as_ref())
+            .map(|r| SyncRunId::from_uuid(r.id))
+    }
     /// Whether a paused run takes precedence over the new request.
     pub fn is_resume(&self) -> bool {
         self.setup.paused.is_some()
@@ -998,9 +1085,111 @@ impl ReservedRun {
 }
 
 impl SyncEngine {
+    /// Admit one durable event hint; never resume a different request implicitly.
+    pub async fn try_reserve_event(
+        self: &Arc<Self>,
+        task: TaskId,
+        request: crate::events::EventRequest,
+    ) -> Result<ReservedRun> {
+        self.try_reserve_event_batch(task, crate::events::EventBatch::single(request))
+            .await
+    }
+
+    /// Admit a bounded batch; task locking keeps it separate from all other runs.
+    pub async fn try_reserve_event_batch(
+        self: &Arc<Self>,
+        task: TaskId,
+        request: crate::events::EventBatch,
+    ) -> Result<ReservedRun> {
+        request.validate()?;
+        let guard = self.try_lock_task(task).await?;
+        let mut setup = self
+            .prepare_run(
+                task,
+                RunOptions {
+                    mode: SyncRunMode::Incremental,
+                    ..RunOptions::default()
+                },
+                None,
+            )
+            .await?;
+        if setup.paused.is_some() {
+            return Err(SyncError::TaskBusy(task));
+        }
+        if !setup.driver.capabilities().ancestor_chain {
+            return Err(SyncError::Unsupported(
+                "event sync requires ancestor chains".into(),
+            ));
+        }
+        let run = sync_runs::start_with_checkpoint(
+            &self.pool,
+            task,
+            SyncRunMode::Event,
+            0,
+            0,
+            Some(&serde_json::to_value(request)?),
+        )
+        .await?;
+        setup.mode = SyncRunMode::Event;
+        setup.admitted = sync_runs::get(&self.pool, run.id).await?;
+        Ok(ReservedRun {
+            engine: Arc::clone(self),
+            setup,
+            guard,
+        })
+    }
+
+    /// Admit an explicit selection under the same lock as sync and approvals.
+    /// A paused run must finish or be stopped before a new repair is admitted.
+    pub async fn try_reserve_repair(
+        self: &Arc<Self>,
+        task: TaskId,
+        request: crate::repair::RepairRequest,
+    ) -> Result<ReservedRun> {
+        let guard = self.try_lock_task(task).await?;
+        let mut setup = self.prepare_run(task, RunOptions::default(), None).await?;
+        if setup.paused.is_some() {
+            return Err(SyncError::TaskBusy(task));
+        }
+        crate::repair::validate_selection(&self.pool, &setup.task, &request).await?;
+        if !setup.driver.capabilities().ancestor_chain {
+            return Err(SyncError::Unsupported(
+                "file repair requires ancestor chains".into(),
+            ));
+        }
+        let account = accounts::get(&self.pool, setup.task.account_id())
+            .await?
+            .ok_or_else(|| SyncError::RepairSelection("account missing".into()))?;
+        if account.status != vane_core::enums::AccountStatus::Active.as_str() {
+            return Err(SyncError::RepairSelection("account is not active".into()));
+        }
+        setup.mode = SyncRunMode::FileRepair;
+        // Check the mount before creating a background audit record.
+        RootDir::open(setup.task.local_root().as_str()).map_err(|e| {
+            SyncError::LocalRootUnavailable(setup.task.local_root().as_str().to_owned(), e)
+        })?;
+        let run = sync_runs::start_with_checkpoint(
+            &self.pool,
+            task,
+            SyncRunMode::FileRepair,
+            0,
+            0,
+            Some(&serde_json::to_value(&request)?),
+        )
+        .await?;
+        setup.admitted = sync_runs::get(&self.pool, run.id).await?;
+        setup.repair = Some(request);
+        Ok(ReservedRun {
+            engine: Arc::clone(self),
+            setup,
+            guard,
+        })
+    }
+
     /// Run (or resume) one task end to end while holding the task-level
     /// advisory lock (step 1 and step 8). A `PAUSED_COOLDOWN` run of the
-    /// task is resumed in its own mode whatever `opts.mode` says.
+    /// task is resumed in its own mode, except FULL requires the explicit
+    /// directory entry point and cannot be resumed here.
     pub async fn run_task(&self, task_id: TaskId, opts: RunOptions) -> Result<RunOutcome> {
         self.run_locked_entry(task_id, opts, None).await
     }
@@ -1010,15 +1199,40 @@ impl SyncEngine {
     /// remote root) and run a bounded BFS over that subtree only. Never
     /// advances `missing_scans`, never deletes. A `PAUSED_COOLDOWN` run of the
     /// task is resumed first (priority rule) and the target left to the next
-    /// call.
+    /// call, except a paused FULL is refused.
     pub async fn run_path_trigger(
         &self,
         task_id: TaskId,
         remote_rel_path: &str,
         opts: RunOptions,
     ) -> Result<RunOutcome> {
-        self.run_locked_entry(task_id, opts, Some(remote_rel_path))
-            .await
+        self.run_locked_entry(
+            task_id,
+            RunOptions {
+                mode: SyncRunMode::PathTrigger,
+                ..opts
+            },
+            Some(remote_rel_path),
+        )
+        .await
+    }
+
+    /// Manual reconciliation of an explicitly selected directory. Empty means the task root.
+    pub async fn run_scoped_full(
+        &self,
+        task: TaskId,
+        directory: &str,
+        opts: RunOptions,
+    ) -> Result<RunOutcome> {
+        self.run_locked_entry(
+            task,
+            RunOptions {
+                mode: SyncRunMode::Full,
+                ..opts
+            },
+            Some(directory),
+        )
+        .await
     }
 
     /// Admit a background run now or return TaskBusy to its caller.
@@ -1065,7 +1279,24 @@ impl SyncEngine {
         guard: PgAdvisoryLockGuard,
     ) -> Result<RunOutcome> {
         let task_id = setup.task.id();
+        let admitted = setup.admitted.as_ref().map(|r| SyncRunId::from_uuid(r.id));
         let outcome = self.run_locked(setup).await;
+        if outcome.is_err()
+            && let Some(run) = admitted
+            && sync_runs::get(&self.pool, run)
+                .await?
+                .is_some_and(|r| r.status == SyncRunStatus::Running.as_str())
+        {
+            let _ = sync_runs::finish(
+                &self.pool,
+                run,
+                SyncRunStatus::AbortedError,
+                Some("sync could not complete; check account, mount and run issues"),
+                &serde_json::json!({}),
+                None,
+            )
+            .await;
+        }
         // Step 8: explicit release. On error the guard's Drop detaches the
         // session, so the lock is never leaked either way.
         if let Err(e) = guard.unlock().await {
@@ -1113,16 +1344,27 @@ impl SyncEngine {
                 .to_limits()?;
         sync_runs::supersede_extra_paused(&self.pool, task_id).await?;
         let paused = sync_runs::paused_run(&self.pool, task_id).await?;
-        let requested = if target.is_some() {
-            SyncRunMode::PathTrigger
-        } else {
-            opts.mode
-        };
-        let degraded =
-            paused.is_none() && requested == SyncRunMode::Incremental && watermark.is_none();
+        let requested = opts.mode;
+        if let Some(row) = &paused {
+            if row.mode()? == SyncRunMode::Full {
+                let saved = row
+                    .bfs_checkpoint
+                    .as_ref()
+                    .and_then(|cp| cp.get("target"))
+                    .and_then(|v| v.as_str());
+                if requested != SyncRunMode::Full
+                    || saved != target
+                    || saved.is_none()
+                    || row.scope_path.as_deref() != saved
+                {
+                    return Err(SyncError::TaskBusy(task_id));
+                }
+            } else if requested == SyncRunMode::Full {
+                return Err(SyncError::TaskBusy(task_id));
+            }
+        }
         let mode = match &paused {
             Some(row) => row.mode()?,
-            None if degraded => SyncRunMode::Full,
             None => requested,
         };
         let caps = driver.capabilities();
@@ -1143,11 +1385,12 @@ impl SyncEngine {
             task,
             paused,
             mode,
-            degraded,
             watermark,
             target: target.map(str::to_owned),
             driver,
             limits,
+            repair: None,
+            admitted: None,
         })
     }
 
@@ -1156,11 +1399,12 @@ impl SyncEngine {
             task,
             paused,
             mode: run_mode,
-            degraded,
             watermark,
             target,
             driver,
             limits,
+            repair,
+            admitted,
         } = setup;
         let task_id = task.id();
         let driver_kind = driver.kind();
@@ -1182,6 +1426,15 @@ impl SyncEngine {
             SyncError::LocalRootUnavailable(task.local_root().as_str().to_owned(), e)
         })?;
         let resumed = paused.is_some();
+        let paused = paused.or(admitted);
+        let saved_stats: RunStats = paused
+            .as_ref()
+            .and_then(|r| serde_json::from_value(r.stats.clone()).ok())
+            .unwrap_or_default();
+        let saved_progress = paused
+            .as_ref()
+            .and_then(|r| serde_json::from_value(r.progress.clone()).ok())
+            .unwrap_or_default();
         let (run_id, run_seq, resume, started_at) = match paused {
             Some(row) => {
                 let run_id = SyncRunId::from_uuid(row.id);
@@ -1191,25 +1444,47 @@ impl SyncEngine {
                 (run_id, seq, resume, row.started_at)
             }
             None => {
-                if degraded {
-                    tracing::info!(task = %task_id, "INCREMENTAL requested without an incremental_watermark; running FULL to seed it");
-                }
-                let (n_video, n_meta) = media_files::baseline_counts(&self.pool, task_id).await?;
+                let (n_video, n_meta) =
+                    media_files::baseline_counts_in_scope(&self.pool, task_id, target.as_deref())
+                        .await?;
                 let started_at = OffsetDateTime::now_utc();
-                let nr = sync_runs::start(
+                let initial = if run_mode == SyncRunMode::Full {
+                    Some(serde_json::to_value(crate::bfs::Checkpoint::locating(
+                        QueueEntry {
+                            dir_id: task.remote_root_id().as_str().into(),
+                            rel_path: String::new(),
+                            depth: 0,
+                        },
+                        usize::from(self.policy().config.max_concurrent_dir_fetches),
+                        target.as_deref().ok_or_else(|| {
+                            SyncError::Inconsistent("FULL requires a directory".into())
+                        })?,
+                    ))?)
+                } else {
+                    None
+                };
+                let nr = sync_runs::start_with_checkpoint(
                     &self.pool,
                     task_id,
                     run_mode,
                     u32::try_from(n_video).unwrap_or(u32::MAX),
                     u32::try_from(n_meta).unwrap_or(u32::MAX),
+                    initial.as_ref(),
                 )
                 .await?;
-                (nr.id, nr.run_seq, Resume::fresh(run_mode), started_at)
+                let resume = if run_mode == SyncRunMode::FileRepair {
+                    Resume::FileRepair(repair)
+                } else if run_mode == SyncRunMode::Full {
+                    Resume::decode(run_mode, initial)
+                } else {
+                    Resume::fresh(run_mode)
+                };
+                (nr.id, nr.run_seq, resume, started_at)
             }
         };
         let policy = self.policy();
         let inc = incremental::State::new(incremental::stop_threshold(
-            watermark,
+            watermark.or(Some(started_at)),
             policy.config.incremental_safety_margin,
         ));
         let ctx = RunCtx {
@@ -1228,17 +1503,69 @@ impl SyncEngine {
             resumed,
             started_at,
             root,
-            stats: Mutex::new(RunStats {
-                degraded_to_full: u64::from(degraded),
-                ..RunStats::default()
-            }),
+            stats: Mutex::new(saved_stats),
+            progress: Tracker::restore(saved_progress),
             creds: RwLock::new(creds),
             downloads_halted: AtomicBool::new(false),
             inc,
-            path_target: if resumed { None } else { target },
+            path_target: match &resume {
+                Resume::Full(Some(cp)) | Resume::PathTrigger(Some(cp)) => cp.target.clone(),
+                _ => target,
+            },
+            repair: match &resume {
+                Resume::FileRepair(request) => request.clone(),
+                _ => None,
+            },
         };
         let started = std::time::Instant::now();
-        let outcome = ctx.execute(resume).await;
+        // The observer lives inside the run future: dropping/aborting the run
+        // cannot leave a detached writer racing its resumed replacement.
+        let execution = {
+            let work = ctx.execute(resume);
+            tokio::pin!(work);
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    result = &mut work => break result,
+                    _ = tick.tick() => ctx.persist_progress().await,
+                }
+            }
+        };
+        let outcome = match execution {
+            Err(SyncError::Cancelled) => {
+                let stats = serde_json::to_value(ctx.stats_snapshot())?;
+                sync_runs::merge_stats(&self.pool, run_id, &stats).await?;
+                sync_runs::finish_cancelled(&self.pool, run_id).await?;
+                Ok(RunOutcome::Cancelled(
+                    ctx.report(SyncRunStatus::Cancelled, Some("stopped by operator".into()))
+                        .await,
+                ))
+            }
+            Err(error) => {
+                // Best effort terminalization; no raw driver/filesystem error
+                // is copied into the admin response.
+                if ctx
+                    .finish(
+                        SyncRunStatus::AbortedError,
+                        Some("sync operation failed; inspect run issues and server logs"),
+                        None,
+                    )
+                    .await
+                    .is_ok()
+                {
+                    ctx.progress.stage(Stage::Finished);
+                }
+                Err(error)
+            }
+            result => result,
+        };
+        match &outcome {
+            Ok(RunOutcome::PausedCooldown(_)) => ctx.progress.stage(Stage::Paused),
+            Ok(_) => ctx.progress.stage(Stage::Finished),
+            Err(_) => {}
+        }
+        ctx.persist_progress().await;
         let status = outcome
             .as_ref()
             .map_or("ERROR", |out| out.report().status.as_str());
@@ -1261,19 +1588,46 @@ impl Resume {
             SyncRunMode::Full => Self::Full(None),
             SyncRunMode::Incremental => Self::Incremental(None),
             SyncRunMode::PathTrigger => Self::PathTrigger(None),
+            SyncRunMode::FileRepair => Self::FileRepair(None),
+            SyncRunMode::Event => Self::Event(None),
         }
     }
 
     fn decode(mode: SyncRunMode, value: Option<serde_json::Value>) -> Self {
         let Some(value) = value else {
-            return if mode == SyncRunMode::PathTrigger {
-                Self::Broken("PATH_TRIGGER checkpoint without a target path".into())
+            return if matches!(
+                mode,
+                SyncRunMode::Full
+                    | SyncRunMode::PathTrigger
+                    | SyncRunMode::FileRepair
+                    | SyncRunMode::Event
+            ) {
+                Self::Broken("targeted checkpoint without its selection".into())
             } else {
                 Self::fresh(mode)
             };
         };
         let decoded = match mode {
-            SyncRunMode::Full => serde_json::from_value(value).map(|cp| Self::Full(Some(cp))),
+            SyncRunMode::Event => crate::events::EventBatch::decode(value).map(|request| {
+                if request.validate().is_ok() {
+                    Self::Event(Some(request))
+                } else {
+                    Self::Broken("invalid event checkpoint".into())
+                }
+            }),
+            SyncRunMode::Full => {
+                serde_json::from_value::<crate::bfs::Checkpoint>(value).map(|cp| {
+                    if cp
+                        .target
+                        .as_deref()
+                        .is_some_and(|p| p.is_empty() || validate_relative_path(p).is_ok())
+                    {
+                        Self::Full(Some(cp))
+                    } else {
+                        Self::Broken("FULL checkpoint requires an explicit directory".into())
+                    }
+                })
+            }
             SyncRunMode::Incremental => {
                 serde_json::from_value(value).map(|cp| Self::Incremental(Some(cp)))
             }
@@ -1289,18 +1643,41 @@ impl Resume {
                         Self::Broken("PATH_TRIGGER checkpoint without a valid target path".into())
                     }
                 }),
-        };
-        decoded.unwrap_or_else(|_| match mode {
-            SyncRunMode::Full => {
-                tracing::warn!("invalid FULL checkpoint; replaying the full scan from its root");
-                Self::Full(None)
+            SyncRunMode::FileRepair => {
+                serde_json::from_value::<crate::repair::RepairRequest>(value).map(|request| {
+                    if request.validate().is_ok() {
+                        Self::FileRepair(Some(request))
+                    } else {
+                        Self::Broken("invalid file repair selection".into())
+                    }
+                })
             }
-            _ => Self::Broken(format!("invalid {mode} checkpoint")),
-        })
+        };
+        decoded.unwrap_or_else(|_| Self::Broken(format!("invalid {mode} checkpoint")))
     }
 }
 
 impl RunCtx<'_> {
+    async fn persist_progress(&self) {
+        let (Ok(stats), Ok(progress)) = (
+            serde_json::to_value(self.stats_snapshot()),
+            serde_json::to_value(self.progress.snapshot()),
+        ) else {
+            return;
+        };
+        // Observation failures must never interrupt an in-flight file intent.
+        if !matches!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                sync_runs::save_progress(&self.pool, self.run_id, &stats, &progress)
+            )
+            .await,
+            Ok(Ok(()))
+        ) {
+            tracing::warn!(run = %self.run_id, "sync progress snapshot could not be saved");
+        }
+    }
+
     async fn report(&self, status: SyncRunStatus, error: Option<String>) -> RunReport {
         RunReport {
             run_id: self.run_id,
@@ -1312,37 +1689,78 @@ impl RunCtx<'_> {
         }
     }
 
-    async fn finish(&self, status: SyncRunStatus, error: Option<&str>) -> Result<()> {
+    async fn finish(
+        &self,
+        status: SyncRunStatus,
+        error: Option<&str>,
+        watermark: Option<OffsetDateTime>,
+    ) -> Result<SyncRunStatus> {
         let stats = serde_json::to_value(self.stats_snapshot())?;
-        sync_runs::merge_stats(&self.pool, self.run_id, &stats).await?;
-        sync_runs::set_status(&self.pool, self.run_id, status, error).await?;
-        sync_runs::clear_staged(&self.pool, self.run_id).await?;
-        sync_runs::clear_checkpoint(&self.pool, self.run_id).await?;
+        Ok(sync_runs::finish(&self.pool, self.run_id, status, error, &stats, watermark).await?)
+    }
+
+    async fn abort(&self, reason: String) -> Result<RunOutcome> {
+        let status = self
+            .finish(SyncRunStatus::AbortedError, Some(&reason), None)
+            .await?;
+        Ok(if status == SyncRunStatus::Cancelled {
+            RunOutcome::Cancelled(
+                self.report(status, Some("stopped by operator".into()))
+                    .await,
+            )
+        } else {
+            RunOutcome::Aborted(self.report(status, Some(reason)).await)
+        })
+    }
+
+    /// Checked between complete file operations, never halfway through an intent.
+    pub(crate) async fn check_cancelled(&self) -> Result<()> {
+        if sync_runs::cancel_requested(&self.pool, self.run_id).await? {
+            return Err(SyncError::Cancelled);
+        }
         Ok(())
     }
 
-    async fn execute(&self, resume: Resume) -> Result<RunOutcome> {
-        // Step 2: decode the saved cursor for this run's actual mode.
-        let listing = match resume {
+    async fn wait_for_cancel(&self) -> Result<()> {
+        loop {
+            self.check_cancelled().await?;
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    }
+
+    async fn cancel_safe<T>(&self, future: impl Future<Output = T>) -> Result<T> {
+        tokio::select! {
+            result = future => Ok(result),
+            stopped = self.wait_for_cancel() => { stopped?; Err(SyncError::Cancelled) },
+        }
+    }
+
+    async fn list(&self, resume: Resume) -> Result<ListingResult> {
+        Ok(match resume {
             Resume::Broken(reason) => ListingResult::aborted(reason),
-            Resume::Full(cp) => self.bfs(cp).await?,
+            Resume::Full(cp) => path_trigger::run(self, cp).await?,
             Resume::PathTrigger(cp) => match path_trigger::run(self, cp).await {
                 Ok(listing) => listing,
-                // The target is not under the root (any more): the run ends
-                // here, honestly, as an abort that touched nothing.
-                Err(SyncError::PathNotFound(path)) => {
-                    let reason =
-                        format!("path trigger target {path:?} was not found under the task root");
-                    self.finish(SyncRunStatus::AbortedError, Some(&reason))
-                        .await?;
-                    return Ok(RunOutcome::Aborted(
-                        self.report(SyncRunStatus::AbortedError, Some(reason)).await,
-                    ));
-                }
+                Err(SyncError::PathNotFound(path)) => ListingResult::aborted(format!(
+                    "path trigger target {path:?} was not found under the task root"
+                )),
                 Err(e) => return Err(e),
             },
             Resume::Incremental(cp) => incremental::run(self, cp).await?,
-        };
+            Resume::FileRepair(Some(request)) => crate::repair::list(self, &request).await?,
+            Resume::FileRepair(None) => ListingResult::aborted("missing file repair selection"),
+            Resume::Event(Some(request)) => crate::events::list(self, &request).await?,
+            Resume::Event(None) => ListingResult::aborted("missing event selection"),
+        })
+    }
+
+    async fn execute(&self, resume: Resume) -> Result<RunOutcome> {
+        self.check_cancelled().await?;
+        // Step 2: decode the saved cursor for this run's actual mode.
+        // Only read-only listing requests and quota waits are cancellable.
+        // Token rotation and page transactions must settle before stopping.
+        let listing = self.list(resume).await?;
+        self.check_cancelled().await?;
         self.stat(|s| s.failed_dirs = u64::from(listing.failed));
         if listing.paused {
             let stats = serde_json::to_value(self.stats_snapshot())?;
@@ -1354,11 +1772,7 @@ impl RunCtx<'_> {
         }
         if let Some(reason) = listing.abort {
             // Auth / app errors never reach the diff or delete phase.
-            self.finish(SyncRunStatus::AbortedError, Some(&reason))
-                .await?;
-            return Ok(RunOutcome::Aborted(
-                self.report(SyncRunStatus::AbortedError, Some(reason)).await,
-            ));
+            return self.abort(reason).await;
         }
         if listing.failed > 0 {
             let reason = format!(
@@ -1366,52 +1780,69 @@ impl RunCtx<'_> {
                 listing.failed,
                 if listing.failed == 1 { "" } else { "s" }
             );
-            self.finish(SyncRunStatus::AbortedError, Some(&reason))
-                .await?;
-            return Ok(RunOutcome::Aborted(
-                self.report(SyncRunStatus::AbortedError, Some(reason)).await,
-            ));
+            return self.abort(reason).await;
         }
-        // Only a full scan has seen every directory: pruning on a partial
-        // view would drop the snapshot of everything not listed.
+        // Only FULL completely lists its explicit scope. A partial run cannot prune.
         if self.mode == SyncRunMode::Full {
-            vane_db::repos::cloud_dirs::prune_before(&self.pool, self.task.id(), self.run_seq)
-                .await?;
+            vane_db::repos::cloud_dirs::prune_scope(
+                &self.pool,
+                self.task.id(),
+                self.run_seq,
+                self.path_target
+                    .as_deref()
+                    .ok_or_else(|| SyncError::Inconsistent("FULL scope missing".into()))?,
+            )
+            .await?;
         }
 
         // Steps 3–5: converge leftover intents (FULL only), diff, move,
         // create/update.
+        self.progress.stage(Stage::Reconciling);
         crate::materialize::run(self).await?;
+        self.check_cancelled().await?;
         // Steps 6–7: missing counters, delete budget, unlink or freeze —
         // FULL only. The delete module refuses partial runs on its own.
         let frozen = if self.mode == SyncRunMode::Full {
+            self.progress.stage(Stage::Deleting);
             crate::deletes::run(self).await?
         } else {
             false
         };
 
+        self.check_cancelled().await?;
+        self.progress.stage(Stage::Finalizing);
         // Step 8: finalize. The watermark is read before the staging rows go.
         let watermark = match self.mode {
-            // Everything uploaded after the scan started may have slipped
-            // past a directory listed earlier: the cursor restarts there.
-            SyncRunMode::Full => Some(self.started_at),
+            // A selected subtree says nothing about the global time watermark.
+            SyncRunMode::Full => None,
             // The newest timestamp the run listed; a partial view of one
             // subtree says nothing about the rest of the tree.
             SyncRunMode::Incremental => {
-                sync_runs::max_staged_mtime(&self.pool, self.run_id).await?
+                if self.stats_snapshot().download_failures + self.stats_snapshot().fs_errors > 0 {
+                    None
+                } else {
+                    Some(
+                        sync_runs::max_staged_mtime(&self.pool, self.run_id)
+                            .await?
+                            .unwrap_or(self.started_at)
+                            .max(self.started_at),
+                    )
+                }
             }
-            SyncRunMode::PathTrigger => None,
+            SyncRunMode::PathTrigger | SyncRunMode::FileRepair | SyncRunMode::Event => None,
         };
         let status = if frozen {
             SyncRunStatus::DeleteFrozen
         } else {
             SyncRunStatus::Completed
         };
-        self.finish(status, None).await?;
-        if let Some(until) = watermark {
-            sync_tasks::update_incremental_watermark(&self.pool, self.task.id(), until).await?;
-        }
-        Ok(if frozen {
+        let status = self.finish(status, None, watermark).await?;
+        Ok(if status == SyncRunStatus::Cancelled {
+            RunOutcome::Cancelled(
+                self.report(status, Some("stopped by operator".into()))
+                    .await,
+            )
+        } else if frozen {
             RunOutcome::DeleteFrozen(self.report(status, None).await)
         } else {
             RunOutcome::Completed(self.report(status, None).await)
@@ -1423,6 +1854,9 @@ impl RunCtx<'_> {
 fn run_class(mode: SyncRunMode) -> QuotaClass {
     match mode {
         SyncRunMode::Full => QuotaClass::Background,
-        SyncRunMode::Incremental | SyncRunMode::PathTrigger => QuotaClass::Incremental,
+        SyncRunMode::Incremental
+        | SyncRunMode::PathTrigger
+        | SyncRunMode::FileRepair
+        | SyncRunMode::Event => QuotaClass::Incremental,
     }
 }

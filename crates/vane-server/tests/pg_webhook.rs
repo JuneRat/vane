@@ -327,8 +327,8 @@ async fn run_endpoint_accepts_a_mode_and_refuses_what_it_cannot_run() {
     assert_eq!(body["mode"], "INCREMENTAL");
     wait_runs(&pool, t, 1).await;
     let runs = sync_runs::list_for_task(&pool, t, 10).await.unwrap();
-    assert_eq!(runs[0].mode, "FULL", "no watermark yet: degraded");
-    assert_eq!(runs[0].stats["degraded_to_full"], 1);
+    assert_eq!(runs[0].mode, "INCREMENTAL", "no implicit full scan");
+    assert_eq!(runs[0].stats["degraded_to_full"], 0);
     assert!(
         sync_tasks::get_row(&pool, t)
             .await
@@ -352,15 +352,15 @@ async fn run_endpoint_accepts_a_mode_and_refuses_what_it_cannot_run() {
     let runs = sync_runs::list_for_task(&pool, t, 10).await.unwrap();
     assert_eq!(runs[0].mode, "INCREMENTAL");
     assert_eq!(runs[0].stats["degraded_to_full"], 0);
-    assert_eq!(fx.storage.flat_calls.lock().unwrap().len(), 1);
+    assert_eq!(fx.storage.flat_calls.lock().unwrap().len(), 2);
 
-    // Default stays FULL; the body is optional.
+    // Full reconciliation explicitly selects the task root.
     let (status, body) = admin_call(
         Arc::clone(app),
         "POST",
         &format!("/api/v1/sync-tasks/{id}/run"),
         Some(TOKEN),
-        None,
+        Some(serde_json::json!({"mode":"FULL","directory":"/"})),
     )
     .await;
     assert_eq!(status, 200, "{body}");
@@ -625,7 +625,7 @@ async fn trigger_path_resolves_the_task_from_an_absolute_path_and_resumes_paused
 
     // Priority rule: a paused run of the task is resumed, nothing new is
     // layered on top, and the response says so.
-    let run = sync_runs::start(&pool, t, SyncRunMode::Full, 0, 0)
+    let run = sync_runs::start(&pool, t, SyncRunMode::Incremental, 0, 0)
         .await
         .unwrap();
     sync_runs::set_status(&pool, run.id, SyncRunStatus::PausedCooldown, None)
@@ -667,7 +667,7 @@ async fn scheduler_fires_the_incremental_cron_hot_reloads_it_and_prefers_paused_
         &fx.root(),
         serde_json::json!({
             "incremental_cron_expr": "*/30 * * * *",
-            "cron_expr": "0 0 3 * * *"
+            "cron_expr": null
         }),
     )
     .await;
@@ -677,7 +677,7 @@ async fn scheduler_fires_the_incremental_cron_hot_reloads_it_and_prefers_paused_
     let expected_slots = async {
         let tasks = sync_tasks::list(&pool).await.unwrap();
         (
-            tasks.iter().filter(|t| t.cron_expr().is_some()).count(),
+            0,
             tasks
                 .iter()
                 .filter(|t| t.incremental_cron_expr().is_some())
@@ -713,8 +713,9 @@ async fn scheduler_fires_the_incremental_cron_hot_reloads_it_and_prefers_paused_
     assert_eq!(status, 200, "{task}");
     assert_eq!(task["incremental_cron_expr"], "* * * * * *");
     assert_eq!(
-        task["cron_expr"], "0 0 3 * * *",
-        "the full schedule is untouched"
+        task["cron_expr"],
+        serde_json::Value::Null,
+        "full schedule is disabled"
     );
     scheduler.tick().await; // registers the new expression, waits for its slot
     assert!(!scheduler.is_running(t));
@@ -786,17 +787,12 @@ async fn scheduler_fires_the_incremental_cron_hot_reloads_it_and_prefers_paused_
     )
     .await;
     assert_eq!(status, 200);
-    let run = sync_runs::start(&pool, t, SyncRunMode::Full, 0, 0)
+    let run = sync_runs::start(&pool, t, SyncRunMode::Incremental, 0, 0)
         .await
         .unwrap();
-    sync_runs::commit_page(
-        &pool,
-        run.id,
-        &[],
-        &serde_json::json!({ "queue": [{ "dir_id": "0", "rel_path": "", "depth": 0 }], "cursors": [null] }),
-    )
-    .await
-    .unwrap();
+    sync_runs::commit_page(&pool, run.id, &[], &serde_json::json!({ "next_offset": 0 }))
+        .await
+        .unwrap();
     sync_runs::set_status(&pool, run.id, SyncRunStatus::PausedCooldown, None)
         .await
         .unwrap();
@@ -813,26 +809,16 @@ async fn scheduler_fires_the_incremental_cron_hot_reloads_it_and_prefers_paused_
     assert_eq!(runs[0].id, run.id.as_uuid());
     assert_eq!(runs[0].status, "COMPLETED");
 
-    // Simultaneous deadlines coalesce into one FULL, even while the
-    // incremental schedule is due on every tick.
+    // A full cron is refused even if incremental work is configured.
     let (status, _) = admin_call(
-        Arc::clone(app),
+        app.clone(),
         "PATCH",
         &format!("/api/v1/sync-tasks/{id}"),
         Some(TOKEN),
-        Some(serde_json::json!({"cron_expr":"* * * * * *", "incremental_cron_expr":"* * * * * *"})),
+        Some(serde_json::json!({"cron_expr":"* * * * * *"})),
     )
     .await;
-    assert_eq!(status, 200);
-    scheduler.tick().await;
-    wait_idle(app).await;
-    let previous = terminal_runs(&pool, t).await;
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    scheduler.tick().await;
-    wait_runs(&pool, t, previous + 1).await;
-    let runs = sync_runs::list_for_task(&pool, t, 50).await.unwrap();
-    assert_eq!(runs.len(), previous + 1);
-    assert_eq!(runs[0].mode, "FULL");
+    assert_eq!(status, 400);
     let (status, _) = admin_call(
         Arc::clone(app),
         "PATCH",

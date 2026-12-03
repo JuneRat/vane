@@ -16,6 +16,7 @@ pub mod approval;
 pub mod bfs;
 pub mod deletes;
 pub mod error;
+pub mod events;
 pub mod fsops;
 pub mod incremental;
 pub mod materialize;
@@ -23,7 +24,9 @@ pub mod names;
 pub mod notify;
 pub mod path_trigger;
 pub mod pipeline;
+pub mod progress;
 pub mod quota;
+pub mod repair;
 
 use std::{sync::Arc, time::Duration};
 

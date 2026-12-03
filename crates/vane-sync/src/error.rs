@@ -7,6 +7,12 @@ use vane_drivers::DriverError;
 /// Everything the sync engine can fail with.
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
+    /// Invalid, stale or ineligible operator file selection.
+    #[error("file repair selection: {0}")]
+    RepairSelection(String),
+    /// Operator requested a safe stop.
+    #[error("stopped by operator")]
+    Cancelled,
     /// Persistence failure.
     #[error("database: {0}")]
     Db(#[from] DbError),
