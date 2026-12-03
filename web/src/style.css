@@ -4,6 +4,29 @@
   background: #f5f7f6;
   font-size: 15px;
 }
+.file-search { display: flex; gap: 12px; align-items: end; margin: 16px 0; flex-wrap: wrap; }
+.file-search label { flex: 1; min-width: 180px; }
+.file-selection { margin: 20px 0 10px; }
+.file-list { margin: 20px 0; }
+.file-entry { border-top: 1px solid #dce5df; }
+.file-row { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 18px 0; }
+.file-row input[type="checkbox"] { width: 18px; height: 18px; margin: 0; }
+.file-toggle { padding: 0; background: none; color: #192a31; text-align: left; min-width: 0; }
+.file-toggle strong, .file-toggle span { display: block; overflow-wrap: anywhere; }
+.file-toggle span { color: #58716b; font-weight: 400; margin-top: 6px; font-size: 13px; }
+.file-summary { text-align: right; }
+.file-summary small { display: block; margin-top: 6px; }
+.file-detail { background: #f4f8f5; border-radius: 8px; padding: 18px; margin-bottom: 16px; }
+.file-facts { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 10px 18px; font-size: 14px; }
+.file-facts dt { color: #58716b; }
+.file-facts dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 650px) {
+  .file-row { grid-template-columns: 20px minmax(0, 1fr); gap: 10px; }
+  .file-summary { grid-column: 2; text-align: left; }
+  .file-summary small { display: inline-block; margin-left: 8px; }
+  .file-facts { grid-template-columns: 1fr; gap: 4px; }
+  .file-facts dd { margin-bottom: 10px; }
+}
 * {
   box-sizing: border-box;
 }
@@ -12,7 +35,8 @@ body {
 }
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
 }
 button {
@@ -270,7 +294,8 @@ label {
   color: #394f48;
 }
 input,
-select {
+select,
+textarea {
   border: 1px solid #baccc2;
   border-radius: 6px;
   padding: 10px;
@@ -359,6 +384,25 @@ select {
 .empty {
   padding: 12px 0;
 }
+.refresh-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 12px;
+}
+.refresh-tools label { margin: 0; }
+.refresh-time { margin: -12px 0 20px; }
+.advanced { margin: 20px 0; padding: 16px; border: 1px solid #d8e1dc; border-radius: 8px; }
+.advanced summary { cursor: pointer; font-weight: 600; }
+.budget { border: 1px solid #d8e1dc; border-radius: 8px; margin: 16px 0 0; padding: 12px; min-width: 0; }
+.budget legend { padding: 0 6px; font-weight: 600; }
+.danger-zone { border-top: 1px solid #e7c9c2; margin-top: 28px; }
+.facts { display: flex; flex-wrap: wrap; gap: 16px 48px; }
+.facts dt { color: #647773; font-size: 13px; }
+.facts dd { margin: 8px 0 0; }
+.schedule small { margin-bottom: 12px; }
+textarea { width: 100%; min-height: 80px; resize: vertical; }
 @media (max-width: 760px) {
   .shell {
     display: block;
@@ -369,7 +413,7 @@ select {
   }
   nav {
     display: flex;
-    overflow: auto;
+    flex-wrap: wrap;
   }
   nav button {
     white-space: nowrap;
@@ -393,6 +437,8 @@ select {
   main {
     padding: 20px 14px;
   }
+  header { align-items: flex-start; flex-wrap: wrap; }
+  .refresh-tools { justify-content: flex-start; }
   .panel {
     padding: 15px;
   }
@@ -403,3 +449,21 @@ select {
     width: 100%;
   }
 }
+
+.directory-picker { grid-column: 1 / -1; }
+.directory-picker section { margin-top: 12px; padding: 16px; border: 1px solid var(--border, #d9e1e7); border-radius: 10px; }
+.directory-list { list-style: none; padding: 0; display: grid; gap: 8px; }
+.directory-list button { text-align: left; overflow-wrap: anywhere; }
+
+.run-activities, .run-issues ul { padding-left: 20px; }
+.run-issues li { margin: 12px 0; }
+.run-issues code { display: block; overflow-wrap: anywhere; white-space: normal; }
+.run-detail code { overflow-wrap: anywhere; white-space: normal; }
+.diagnostic-results ol { list-style: none; padding: 0; display: grid; gap: 12px; }
+.diagnostic-check { border: 1px solid #d7e3df; border-left: 4px solid #7b8d87; border-radius: 8px; padding: 16px; overflow-wrap: anywhere; }
+.diagnostic-check.pass { border-left-color: #2b8069; }
+.diagnostic-check.fail { border-left-color: #ba4939; }
+.diagnostic-check.warn { border-left-color: #ad7b23; }
+.diagnostic-check > div { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.diagnostic-check p { margin: 12px 0 8px; }
+fieldset { border: 0; padding: 0; margin: 16px 0; min-width: 0; }

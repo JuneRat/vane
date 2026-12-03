@@ -1,6 +1,11 @@
 import { useState, useEffect, useRef } from "react";
 import QRCode from "qrcode";
+import { EventAuthorization, EventJobs, ScopedScan } from "./event-sync";
+import { DirectoryPicker } from "./directory-picker";
+import { RunStop } from "./runs";
 import { Prewarm } from "./prewarm";
+import { Schedule } from "./schedule";
+import { TaskSettings, taskSettings } from "./task-settings";
 import {
   ApiError,
   base,
@@ -13,14 +18,28 @@ import {
   type Library,
   type Server,
   type Task,
+  type Run,
 } from "./api";
 type Props = { call: Call; act: Action; onCreated?: () => void };
+const quotaFields: Record<string, { label: string; min: number; max: number; step: string }> = {
+  list_qps: { label: "目录列举速率（次/秒）", min: 0.001, max: 100, step: "any" },
+  downurl_qps: { label: "取链速率（次/秒）", min: 0.001, max: 100, step: "any" },
+  qpm: { label: "每分钟取链上限", min: 1, max: 4294967295, step: "1" },
+  qph: { label: "每小时取链上限", min: 1, max: 4294967295, step: "1" },
+  p0_reserve_ratio: { label: "播放保留比例（0.35–0.90）", min: 0.35, max: 0.9, step: "any" },
+  p2_max_hour_utilization: { label: "后台小时配额使用上限（0–1）", min: 0.001, max: 1, step: "any" },
+  sync_cooldown_secs: { label: "同步冷却（秒）", min: 1, max: 86400, step: "1" },
+  playback_cooldown_secs: { label: "播放冷却（秒）", min: 1, max: 86400, step: "1" },
+};
 export function AccountEditor({
   account,
+  tasks,
   call,
   act,
-}: { account: Account } & Props) {
+}: { account: Account; tasks: Task[] } & Props) {
+  const owned = tasks.filter((t) => t.account_id === account.id);
   return (
+    <>
     <form
       onSubmit={(e) => {
         e.preventDefault();
@@ -28,6 +47,7 @@ export function AccountEditor({
         void act(
           () =>
             call(base + "/accounts/" + account.id, "PATCH", {
+              name: String(f.get("account_name")).trim(),
               ip_scope: f.get("scope"),
               ...Object.fromEntries(
                 Object.keys(account.limits).map((k) => [k, Number(f.get(k))]),
@@ -38,14 +58,17 @@ export function AccountEditor({
       }}
     >
       <div className="fields">
+        <label>账号名称<input required name="account_name" maxLength={128} defaultValue={account.name} /></label>
         {Object.entries(account.limits).map(([key, v]) => (
           <label key={key}>
-            {key}
+            {quotaFields[key]?.label ?? key}
             <input
               required
               name={key}
               type="number"
-              step="any"
+              step={quotaFields[key]?.step ?? "any"}
+              min={quotaFields[key]?.min}
+              max={quotaFields[key]?.max}
               defaultValue={v}
             />
           </label>
@@ -61,6 +84,23 @@ export function AccountEditor({
       </div>
       <button>保存设置</button>
     </form>
+    <div className="actions">
+      <button className="quiet" type="button"
+        onClick={() => {
+          const disabled = account.status === "DISABLED";
+          if (!disabled && !confirm("停用账号「" + account.name + "」？该账号的同步与取链将不可用。")) return;
+          void act(() => call(base + "/accounts/" + account.id, "PATCH", { status: disabled ? "ACTIVE" : "DISABLED" }), disabled ? "账号已启用" : "账号已停用");
+        }}>{account.status === "DISABLED" ? "启用账号" : "停用账号"}</button>
+      <button className="danger" type="button" disabled={owned.length > 0}
+        onClick={() => {
+          if (!confirm("删除账号「" + account.name + "」及保存的授权凭据？再次使用需要扫码授权。")) return;
+          void act(() => call(base + "/accounts/" + account.id, "DELETE"), "账号已删除");
+        }}>删除账号</button>
+    </div>
+    <EventAuthorization account={account} call={call} act={act} />
+    {account.status === "REAUTH_REQUIRED" && <p>授权已失效，请使用下方重新授权恢复账号。</p>}
+    {owned.length > 0 && <small>删除账号前，请先删除其 {owned.length} 个同步任务：{owned.map((t) => t.name).join("、")}。</small>}
+    </>
   );
 }
 type Session = {
@@ -364,17 +404,21 @@ export function ServerEditor({
 }
 export function TaskEditor({
   task,
+  runs = [],
   accounts,
   servers,
   call,
   act,
   signal,
   onCreated,
+  revision = 0,
 }: {
   task?: Task;
+  runs?: Run[];
   accounts: Account[];
   servers: Server[];
   signal: AbortSignal;
+  revision?: number;
 } & Props) {
   const endpoint = base + "/sync-tasks" + (task ? "/" + task.id : "");
   const [bindings, setBindings] = useState<Binding[] | null>(null),
@@ -414,9 +458,10 @@ export function TaskEditor({
           const body = {
             name: f.get("name"),
             enabled: f.has("enabled"),
-            cron_expr: f.get("full") || null,
+            cron_expr: null,
             incremental_cron_expr: f.get("inc") || null,
-            ...(task
+            ...taskSettings(f),
+            ...(task?.has_records !== false && task
               ? {}
               : {
                   account_id: f.get("account"),
@@ -436,43 +481,17 @@ export function TaskEditor({
             任务名称
             <input name="name" required defaultValue={task?.name} />
           </label>
-          {!task && (
+          {(!task || task.has_records === false) && (
             <>
-              <label>
-                账号
-                <select required name="account">
-                  {accounts.map((a) => (
-                    <option value={a.id} key={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                远端根目录 ID
-                <input required name="rid" defaultValue="0" />
-              </label>
-              <label>
-                远端根路径
-                <input required name="remote" defaultValue="/" />
-              </label>
+              <DirectoryPicker accounts={accounts} task={task} call={call} />
               <label>
                 本地媒体目录
-                <input required name="local" placeholder="/media/Movies" />
+                <input required name="local" defaultValue={task?.local_root} placeholder="/media/Movies" />
               </label>
             </>
           )}
-          <label>
-            全量 Cron · UTC
-            <input name="full" defaultValue={task?.cron_expr || ""} />
-          </label>
-          <label>
-            增量 Cron · UTC
-            <input
-              name="inc"
-              defaultValue={task?.incremental_cron_expr || ""}
-            />
-          </label>
+          <p>全量扫描仅支持手动选择目录；自动同步使用事件与时间增量。</p>
+          <Schedule name="inc" label="增量" initial={task?.incremental_cron_expr} />
         </div>
         <label className="check">
           <input
@@ -482,30 +501,35 @@ export function TaskEditor({
           />
           启用
         </label>
-        {task && (
+        {task && task.has_records !== false && (
           <p>
             远端根目录 <code>{task.remote_root_path}</code> · ID{" "}
             <code>{task.remote_root_id}</code>
             <br />
             本地根目录 <code>{task.local_root}</code>
+            <small>已有运行或文件记录，账号与根目录已锁定。调整归属需要另建任务。</small>
           </p>
         )}
-        <button>保存任务</button>
+        <TaskSettings task={task} />
+        <button disabled={!task && !accounts.length}>保存任务</button>
       </form>
       {task && (
         <>
-          <Prewarm taskId={task.id} call={call} act={act} />
+          <ScopedScan task={task} call={call} act={act} />
+          <EventJobs task={task} call={call} act={act} revision={revision} />
+          <Prewarm taskId={task.id} call={call} act={act} revision={revision} />
           <p>
             增量水印 <code>{date(task.incremental_watermark)}</code>
           </p>
           <div className="actions">
-            {["FULL", "INCREMENTAL"].map((mode) => (
+            {runs.filter((run) => run.task_id === task.id && ["RUNNING", "PAUSED_COOLDOWN"].includes(run.status)).map((run) => <RunStop key={run.id} run={run} call={call} act={act} />)}
+            {["INCREMENTAL"].map((mode) => (
               <button
                 className="quiet"
                 key={mode}
                 onClick={() =>
-                  void act(
-                    () => call(endpoint + "/run", "POST", { mode }),
+                  (task.enabled || confirm("任务已停用，仍要手动运行一次？定时调度保持停用。")) && void act(
+                    () => call(endpoint + "/run", "POST", { mode, ...(!task.enabled ? { force: true } : {}) }),
                     "运行请求已受理",
                   )
                 }
@@ -649,6 +673,14 @@ export function TaskEditor({
             </div>
             <button>触发指定目录</button>
           </form>
+          <div className="danger-zone">
+            <h4>删除任务</h4>
+            <p>删除任务会清除文件管理记录、运行历史、媒体库绑定、预热设置和待审批记录。本地文件及网盘源文件保留；已有播放链接可能因失去托管记录而不可用。</p>
+            <button className="danger" type="button" onClick={() => {
+              if (prompt("删除任务将清除管理记录并使相关播放链接失效。请输入任务名称「" + task.name + "」确认：") !== task.name) return;
+              void act(() => call(endpoint, "DELETE"), "任务已删除，本地文件已保留");
+            }}>删除任务</button>
+          </div>
         </>
       )}
     </>

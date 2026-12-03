@@ -52,6 +52,7 @@ export type Account = {
   limits: Record<string, number>;
   refresh_token_expires_at: string;
   quota_state: Runtime;
+  events?: import("./event-sync").EventStatus;
 };
 export type Server = {
   id: string;
@@ -76,15 +77,38 @@ export type Task = {
   cron_expr: string | null;
   incremental_cron_expr: string | null;
   incremental_watermark: string | null;
+  delete_budget: { video: Thresholds; meta: Thresholds };
+  soft_delete_scans: number;
+  max_component_bytes: number;
+  fsync_files: boolean;
+  has_records: boolean;
+};
+export type Thresholds = { max_count: number; min_count: number; percent: number };
+export type ProxyNode = {
+  node_id: string;
+  last_seen_at: string;
+  snapshot_etag: string;
+};
+export type RunProgress = {
+  stage: string;
+  updated_at: string | null;
+  processed_files: number;
+  total_files: number | null;
+  activities: { kind: string; path: string | null; file_id: string | null }[];
+  issues: { code: string; path: string | null; file_id: string | null; at: string }[];
+  dropped_issues: number;
 };
 export type Run = {
+  scope_path?: string | null;
+  progress?: RunProgress | null;
+  cancel_requested?: boolean,
   id: string;
   task_id: string;
   mode: string;
   status: string;
   run_seq: number;
   failed_dirs: number;
-  stats: Record<string, number>;
+  stats: Record<string, number | string[]>;
   started_at: string;
   finished_at: string | null;
   error_summary: string | null;

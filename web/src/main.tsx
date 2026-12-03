@@ -16,8 +16,10 @@ import {
   type Account,
 } from "./api";
 import { AccountEditor, Authorize, ServerEditor, TaskEditor } from "./editors";
-import { Runs } from "./runs";
+import { Runs, RunHistory } from "./runs";
+import { Operations } from "./operations";
 import { Approvals } from "./approvals";
+import { ManagedFiles } from "./files";
 import "./style.css";
 
 const sections = [
@@ -25,9 +27,12 @@ const sections = [
   "网盘账号",
   "媒体服务器",
   "同步任务",
+  "托管文件",
   "删除审批",
+  "运行记录",
+  "节点与运维",
 ] as const;
-const icons = ["◫", "◉", "▤", "⇄", "☑"];
+const icons = ["◫", "◉", "▤", "⇄", "▧", "☑", "◷", "◎"];
 function Brand() {
   return (
     <div className="brand">
@@ -105,26 +110,54 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
     [busy, setBusy] = useState(false),
-    [open, setOpen] = useState("");
+    [open, setOpen] = useState(""),
+    [refreshSeconds, setRefreshSeconds] = useState(10),
+    [revision, setRevision] = useState(0),
+    [refreshedAt, setRefreshedAt] = useState<string | null>(null),
+    [refreshError, setRefreshError] = useState("");
   const ctrl = useMemo(() => new AbortController(), []),
     call = useMemo(() => client(token, ctrl.signal), [token, ctrl]),
     seq = useRef(0),
-    working = useRef(false);
+    working = useRef(false),
+    reading = useRef(false);
   const reload = useCallback(async () => {
     const n = ++seq.current;
-    const d = await load(call);
-    if (n === seq.current) setData(d);
+    reading.current = true;
+    try {
+      const d = await load(call);
+      if (n === seq.current) {
+        setData(d);
+        setRevision((v) => v + 1);
+        setRefreshedAt(new Date().toISOString());
+        setRefreshError("");
+      }
+    } catch (e) {
+      if (n === seq.current) throw e;
+    } finally {
+      if (n === seq.current) reading.current = false;
+    }
   }, [call]);
   useEffect(() => {
-    void reload().catch((e) => setError(String(e)));
+    void reload().catch((e) => setRefreshError(String(e)));
     return () => {
       ctrl.abort();
     };
   }, [reload, ctrl]);
+  useEffect(() => {
+    if (!refreshSeconds) return;
+    const refresh = () => {
+      if (document.visibilityState !== "visible" || working.current || reading.current) return;
+      void reload().catch((e) => setRefreshError(String(e)));
+    };
+    const timer = setInterval(refresh, refreshSeconds * 1000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
+  }, [reload, refreshSeconds]);
   const act = useCallback<Action>(
     async (fn, msg) => {
       if (working.current) return;
       working.current = true;
+      ++seq.current; // A read started before a write must not replace its result.
       setBusy(true);
       setError("");
       setNotice("");
@@ -136,6 +169,7 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
         setError(String(e));
       } finally {
         working.current = false;
+        reading.current = false;
         setBusy(false);
       }
     },
@@ -177,7 +211,7 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
     <div className="shell">
       <aside>
         <Brand />
-        <nav>
+        <nav aria-label="主导航">
           {sections.map((x, i) => (
             <button
               key={x}
@@ -199,6 +233,10 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
             <span className="crumb">控制面　/　{sections[tab]}</span>
             <h1>{sections[tab]}</h1>
           </div>
+          <div className="refresh-tools">
+          <label>自动刷新<select aria-label="自动刷新" value={refreshSeconds} onChange={(e) => setRefreshSeconds(Number(e.target.value))}>
+            <option value={0}>关闭</option><option value={10}>每 10 秒</option><option value={30}>每 30 秒</option><option value={60}>每 60 秒</option>
+          </select></label>
           <button
             className="quiet"
             disabled={busy}
@@ -206,7 +244,10 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
           >
             ↻　刷新
           </button>
+          </div>
         </header>
+        {refreshedAt && <small className="refresh-time">上次更新：{date(refreshedAt)}</small>}
+        {refreshError && <p role="alert" className="alert">自动刷新失败，当前显示上次成功的数据：{refreshError}</p>}
         {error && (
           <p role="alert" className="alert">
             {error}
@@ -217,7 +258,7 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
             {notice}
           </p>
         )}
-        {!data && !error && <p>正在读取控制面…</p>}
+        {!data && !error && !refreshError && <p>正在读取控制面…</p>}
         {data && (
           <fieldset disabled={busy} className="body">
             {tab === 0 && (
@@ -246,7 +287,7 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
                 </section>
                 <section className="panel">
                   <h2>近期运行</h2>
-                  <Runs runs={data.runs} tasks={data.tasks} />
+                  <Runs runs={data.runs} tasks={data.tasks} call={call} act={act} pollSeconds={busy ? 0 : refreshSeconds ? 2 : 0} />
                 </section>
               </>
             )}
@@ -265,7 +306,7 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
                     a.status,
                     <>
                       <Quota a={a} />
-                      <AccountEditor account={a} call={call} act={act} />
+                      <AccountEditor account={a} tasks={data.tasks} call={call} act={act} />
                       <Authorize account={a} call={call} act={act} />
                     </>,
                   ),
@@ -297,6 +338,7 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
                   "创建同步任务",
                   "网盘 → 媒体目录",
                   <TaskEditor
+                    runs={data.runs}
                     signal={ctrl.signal}
                     onCreated={closeNew}
                     accounts={data.accounts}
@@ -311,8 +353,10 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
                     t.name,
                     t.enabled ? "已启用" : "已停用",
                     <TaskEditor
+                    runs={data.runs}
                       signal={ctrl.signal}
                       task={t}
+                      revision={revision}
                       accounts={data.accounts}
                       servers={data.servers}
                       call={call}
@@ -322,7 +366,8 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
                 )}
               </>
             )}
-            {tab === 4 && (
+            {tab === 4 && <ManagedFiles call={call} act={act} tasks={data.tasks} revision={revision} onRuns={() => navigate(6)} />}
+            {tab === 5 && (
               <Approvals
                 pending={data.pending}
                 tasks={data.tasks}
@@ -331,6 +376,8 @@ function Console({ token, logout }: { token: string; logout: () => void }) {
                 reload={reload}
               />
             )}
+            {tab === 6 && <RunHistory call={call} act={act} tasks={data.tasks} revision={revision} pollSeconds={busy ? 0 : refreshSeconds ? 2 : 0} />}
+            {tab === 7 && <Operations call={call} health={data.health} revision={revision} tasks={data.tasks} servers={data.servers} />}
           </fieldset>
         )}
       </main>
