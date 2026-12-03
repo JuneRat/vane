@@ -53,6 +53,8 @@
 
 - **跨字段约束（有意不在存储层强绑，交给 `[Phase 2]` 三通道限流器在求值时取较严者）**：允许单独调小 `qph` 而不动 `qpm`（也允许 `qpm > qph`），分钟窗与小时窗各自独立判定、命中任一即拒绝；P2 的小时放行上限按 `min(p2_max_hour_utilization, 1 − p0_reserve_ratio)` 求值，**绝不侵入 P0 硬预留池**。JSONB 以 `f32` 最短十进制形式落库（`0.35` 即存 `0.35`，而非拓宽为 `f64` 后的 `0.3499999940395355`），反序列化回 `f32` 精确还原。
 
+管理 PATCH 在短事务中通过 `SELECT FOR UPDATE` 读取当前账号，合并限流、名称、IP 作用域与状态后一次 UPDATE，唯一约束或验证失败整体回滚；提交成功后更新进程限流器。管理接口仅允许请求 ACTIVE/DISABLED；当前 REAUTH_REQUIRED 拒绝两种状态写入，DISABLED 且 Refresh Token 已过期时拒绝启用，均需重新扫码。OAuth 重授权事务仍是恢复有效凭据的入口；不在账号事务内调用外部 HTTP。
+
 ### 2.2 `account_quota_states`（高频冷却与配额状态，1:1 隔离 MVCC 膨胀）
 
 | 列名 | 类型 | 约束与说明 |
@@ -188,6 +190,8 @@
 | `error_summary` | `TEXT` | 可空 |
 | `started_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT NOW()` |
 | `finished_at` | `TIMESTAMPTZ` | 可空 |
+
+管理接口手动触发 FULL / INCREMENTAL / PATH_TRIGGER 时，在返回 `202 + run_id` 前用 `start_with_checkpoint` 原子分配运行序号、创建 RUNNING 记录及初始断点。FULL/PATH_TRIGGER 保存定位阶段与目标，INCREMENTAL 保存 next_offset=0；响应后即使后台尚未执行就中断，启动对账仍可归档为 PAUSED_COOLDOWN 并恢复原 run_id。FULL 继续要求管理员明确同目录恢复，不能自动扩大扫描范围。
 
 运行历史查询支持可选任务、状态与模式过滤，按 `(started_at DESC, id DESC)` 稳定排序。`before` 游标引用已有运行的同一二元组并排他查询，避免新增运行导致偏移分页重复或遗漏；游标记录已删除时返回空页。查询参数及管理台行为见 [architecture.md §7.5](architecture.md#75-管理-web-ui-与运维接口)。迁移 `0006_panel_controls.sql` 新增 `cancel_requested BOOLEAN NOT NULL DEFAULT FALSE`：按运行 ID 持久化停止意图，与运行终态/水印事务串行化；停止已被受理则归档为 `CANCELLED`，清空暂存与断点，不推进水印。启动对账在任务锁空闲时优先结束带标记的 RUNNING/PAUSED_COOLDOWN，不能将其恢复为可续扫状态。停止只影响该次运行，任务开关和以后 Cron 不变。
 
@@ -386,9 +390,10 @@ WHERE id = $1 AND token_version = $3;
 PostgreSQL 会话级锁绑定在具体数据库会话上，而 `sqlx::pool::PoolConnection` 直接 `Drop` 只会归还连接池而不关闭会话，极易造成锁泄漏或同会话重入。必须遵守以下契约：
 
 1. **禁止直接在 `&PgPool` 上执行会话级加锁**：所有加锁统一通过 `PgAdvisoryLockGuard` 从连接池取出并独占持有一条**固定 `PoolConnection<Postgres>`**。
-2. **64 位确定性锁键命名空间（推荐实现）**：使用单参数 `pg_try_advisory_lock(key::bigint)` / `pg_advisory_lock(key::bigint)`，锁键采用「高 8 位域标签（`0x01` = `sync_task`、`0x02` = `account_token_refresh`、`0x03` = `prewarm`）+ 低 56 位实体 UUID 的 BLAKE3 确定性截断」，避免 32 位哈希碰撞与跨业务域串锁；任务级锁由同步运行、删除审批及 `sync_tasks` 管理变更共享。预热每个步骤以独立 `prewarm` 域锁防多实例并发，不占用同步任务锁；配置更新用 `sync_task` 锁和 `generation` 使旧工作失效。HTTP 期间只持会话锁，绝不打开事务。
-3. **显式确认解锁**：正常退出必须调用 `guard.unlock().await`，在同一条固定连接上执行 `pg_advisory_unlock(...)`；**仅当确认返回 `true` 后，才允许将该连接归还连接池**；服务端返回 `false`（会话已不持有该锁，守卫无法解释此状态）与 RPC 出错同样走下条的 `detach` 路径，绝不回收会话。
-4. **取消 / 超时 / Panic / 停机兜底**：
+2. **64 位确定性锁键命名空间（推荐实现）**：使用单参数 `pg_try_advisory_lock(key::bigint)` / `pg_advisory_lock(key::bigint)`，锁键采用「高 8 位域标签（`0x01` = `sync_task`、`0x02` = `account_token_refresh`、`0x03` = `prewarm`）+ 低 56 位实体 UUID 的 BLAKE3 确定性截断」，避免 32 位哈希碰撞与跨业务域串锁；任务级锁由同步运行、删除审批及 `sync_tasks` 管理变更共享。预热每个步骤以独立 `prewarm` 域锁防多实例并发，不占用同步任务锁；配置更新用 `sync_task` 锁和 `generation` 使旧工作失效。同步、预热及事件采集工作器为了执行互斥，可在外部 HTTP 期间持会话锁，绝不打开事务。管理端事件凭据验证的 OpenAPI/Cookie 探测在 AccountEvents 锁外完成，仅落库阶段加锁并二次验证账号。
+3. **管理操作非阻塞准入**：任务 PATCH/DELETE、预热配置/手动排队、事件启停/保存用 try-lock，锁忙立即返回 `409 task_busy`。`with_try_lock` 先捕获操作结果，再显式解锁，最后透传成功或错误；普通验证/数据库错误不能依赖 Drop 关闭连接。
+4. **显式确认解锁**：正常退出必须调用 `guard.unlock().await`，在同一条固定连接上执行 `pg_advisory_unlock(...)`；**仅当确认返回 `true` 后，才允许将该连接归还连接池**；服务端返回 `false`（会话已不持有该锁，守卫无法解释此状态）与 RPC 出错同样走下条的 `detach` 路径，绝不回收会话。
+5. **取消 / 超时 / Panic / 停机兜底**：
    - 若 `PgAdvisoryLockGuard` 在未确认解锁的状态下被 `Drop`（例如请求/任务被 `select!` 取消、Panic、解锁 RPC 超时或出错），**严禁将该连接归还连接池**——必须立即调用 `conn.detach()` 并关闭底层连接（交由后台短超时 close 或直接丢弃底层 socket），迫使 PostgreSQL 服务端立即销毁会话并释放锁。
    - 优雅停机收到终止信号后，先取消任务并等待有界宽限期（如 5 秒）执行显式 `unlock().await`；超时未释放的守卫强制关闭底层连接退出。实现为 `vane_server::RunRegistry`：后台同步运行统一经其派生，`drain(5 s)` 等待结束后对仍在运行者 `abort`——被中止的 future 释放守卫，`Drop` 分离会话，PostgreSQL 在会话销毁时释放锁（`graceful_shutdown_aborts_long_runs_and_leaves_no_advisory_lock` 验证停机后 `pg_try_advisory_lock` 立即可用）。
 

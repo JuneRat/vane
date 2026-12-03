@@ -128,6 +128,8 @@ pub struct App {
     pub source: ReloadSource,
     /// Database.
     pub pool: PgPool,
+    /// Reused bounded HTTP transport for administrator probes.
+    pub(crate) admin_http: reqwest::Client,
     /// Master key.
     pub key: Arc<MasterKey>,
     /// Where the master key came from.
@@ -182,6 +184,8 @@ pub enum BootError {
     Crypto(#[from] CryptoError),
     #[error("could not build operator alert HTTP client")]
     AlertClient,
+    #[error("could not build administrator HTTP client")]
+    AdminClient,
     /// Database.
     #[error(transparent)]
     Db(#[from] DbError),
@@ -304,7 +308,14 @@ impl App {
         )?);
         let alerts = crate::alerts::AlertWorker::spawn(pool.clone(), cfg.alert_webhook_url.clone())
             .map_err(|_| BootError::AlertClient)?;
+        let admin_http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|_| BootError::AdminClient)?;
         let app = Arc::new(Self {
+            admin_http,
             cfg: ArcSwap::from_pointee(cfg),
             source,
             pool,

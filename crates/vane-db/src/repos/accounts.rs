@@ -386,3 +386,33 @@ pub async fn update_window_snapshot(
     .await?;
     Ok(())
 }
+
+/// Lock one row for an atomic, validated administrator patch. No HTTP in this transaction.
+pub async fn get_for_update(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: AccountId,
+) -> Result<Option<AccountRow>> {
+    Ok(
+        sqlx::query_as("SELECT * FROM accounts WHERE id=$1 FOR UPDATE")
+            .bind(id.as_uuid())
+            .fetch_optional(&mut **tx)
+            .await?,
+    )
+}
+
+/// Apply the already validated patch while retaining the row lock used to merge it.
+pub async fn patch_locked(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: AccountId,
+    name: Option<&str>,
+    status: Option<AccountStatus>,
+    scope: Option<IpScope>,
+    limits: Option<RateLimits>,
+) -> Result<AccountRow> {
+    Ok(sqlx::query_as("UPDATE accounts SET name=COALESCE($2,name),
+        reauth_alert_after=CASE WHEN status<>COALESCE($3,status) THEN NULL ELSE reauth_alert_after END,
+        status=COALESCE($3,status),ip_scope=COALESCE($4,ip_scope),quota_config=COALESCE($5,quota_config),updated_at=NOW()
+        WHERE id=$1 RETURNING *")
+        .bind(id.as_uuid()).bind(name).bind(status.map(AccountStatus::as_str)).bind(scope.map(IpScope::as_str))
+        .bind(limits.map(|l|QuotaConfigJson::from_limits(l).to_value())).fetch_one(&mut **tx).await?)
+}

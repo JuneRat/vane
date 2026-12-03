@@ -229,7 +229,7 @@ async fn run_detail_observes_waiting_work_and_persists_stop_and_file_issues() {
         vec![sfile("9007199254740993", "A.mkv", 100 * 1024 * 1024, "pca")],
     );
     set_listing_delay(&fx.storage, Duration::from_secs(30));
-    assert_eq!(trigger(app, id).await.0, 200);
+    assert_eq!(trigger(app, id).await.0, 202);
     let observed = until(
         || async {
             let rows = sync_runs::list_for_task(&pool, task, 1).await.unwrap();

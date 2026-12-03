@@ -73,7 +73,7 @@ async fn manual_full_requires_explicit_directory_and_rejects_automatic_root_rout
             Some(serde_json::json!({"mode":"FULL","directory":"/"})),
         )
         .await;
-        assert_eq!(code, 200, "{body}");
+        assert_eq!(code, 202, "{body}");
         wait_runs(&pool, task, 1).await;
         let r = sync_runs::list_for_task(&pool, task, 1)
             .await
@@ -295,7 +295,7 @@ async fn event_worker_batches_sibling_files_and_exposes_scoped_metrics() {
         );
         let uri = format!("/api/v1/sync-tasks/{task}/events");
         let (_, queued) = admin_call(fx.app.clone(), "GET", &uri, Some(TOKEN), None).await;
-        assert_eq!(queued["metrics"]["pending"], 3);
+        assert_eq!(queued["metrics"]["pending"], "3");
         assert!(queued["metrics"]["oldest_pending_at"].is_string());
         sqlx::query(
             "UPDATE task_event_jobs SET observed_at=NOW()-INTERVAL '16 seconds' WHERE task_id=$1",
@@ -324,7 +324,7 @@ async fn event_worker_batches_sibling_files_and_exposes_scoped_metrics() {
             let (code, body) = admin_call(fx.app.clone(), "GET", endpoint, Some(TOKEN), None).await;
             assert_eq!(code, 200);
             let m = &body["metrics"];
-            assert_eq!(m["pending"], 0);
+            assert_eq!(m["pending"], "0");
             assert!(m["oldest_pending_at"].is_null());
             assert_eq!(m["directory_requests"], "1");
             assert_eq!(m["merged_reconciliations"], "2");
@@ -474,4 +474,89 @@ async fn restarted_event_service_settles_a_batch_resumed_by_the_scheduler() {
         events::set_enabled(&pool, account, false).await.unwrap();
     })
     .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn event_qr_poll_reads_memory_concurrently_while_upstream_is_slow() {
+    with_event_database(|pool| async move {
+        let (mut fx,wire)=fixture_with(&pool,|w|Box::pin(mount_instant_flow(w))).await;
+        Arc::get_mut(&mut fx.app).unwrap().events=Arc::new(EventService::with_client(EventClient::with_bases(&wire.uri(),&wire.uri(),&wire.uri()).unwrap()));
+        let account=create_account(&fx.app,&format!("qr-{}",fx.tag)).await;
+        wire.reset().await;
+        Mock::given(path("/api/1.0/web/1.0/token/")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"state":1,"data":{"uid":"opaque","time":123,"sign":"private-sign","qrcode":"login-content"}}))).mount(&wire).await;
+        Mock::given(path("/get/status/")).respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(3)).set_body_json(serde_json::json!({"state":1,"data":{"status":1}}))).mount(&wire).await;
+        let start=format!("/api/v1/accounts/{account}/events/qr");
+        let (code,body)=admin_call(fx.app.clone(),"POST",&start,Some(TOKEN),None).await;assert_eq!(code,200,"{body}");
+        let poll=format!("{start}/{}",body["session_id"].as_str().unwrap());
+        let (a,b)=tokio::time::timeout(Duration::from_secs(1),async {tokio::join!(admin_call(fx.app.clone(),"POST",&poll,Some(TOKEN),None),admin_call(fx.app.clone(),"POST",&poll,Some(TOKEN),None))}).await.unwrap();
+        assert_eq!(a.0,200);assert_eq!(b.0,200);assert_eq!(a.1["status"],"pending");
+        assert!(!a.1.to_string().contains("private-sign"));
+        fx.app.runs.drain(Duration::from_millis(20)).await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn event_cookie_validation_does_not_hold_account_lock_across_http() {
+    with_event_database(|pool|async move {
+        let (mut fx,wire)=fixture_with(&pool,|w|Box::pin(mount_instant_flow(w))).await;
+        Arc::get_mut(&mut fx.app).unwrap().events=Arc::new(EventService::with_client(EventClient::with_bases(&wire.uri(),&wire.uri(),&wire.uri()).unwrap()));
+        let account=create_account(&fx.app,&format!("unlocked-{}",fx.tag)).await;
+        Mock::given(path("/open/user/info")).respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(500)).set_body_json(serde_json::json!({"state":1,"data":{"user_id":"42"}}))).mount(&wire).await;
+        Mock::given(path("/android/behavior/detail")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"state":true,"data":{"list":[]}}))).mount(&wire).await;
+        let app=fx.app.clone();let write=tokio::spawn(async move {admin_call(app,"PUT",&format!("/api/v1/accounts/{account}/events"),Some(TOKEN),Some(serde_json::json!({"cookie":"UID=42_A1; CID=private-c; SEID=private-s; KID=private-k"}))).await});
+        assert!(until(||async {wire.received_requests().await.unwrap().iter().any(|r|r.url.path()=="/open/user/info")},Duration::from_secs(2)).await);
+        let guard=PgAdvisoryLockGuard::try_acquire(&pool,LockDomain::AccountEvents,account.as_uuid()).await.unwrap().expect("probe must not hold event lock");
+        guard.unlock().await.unwrap();assert_eq!(write.await.unwrap().0,200);
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn event_qr_failure_exposes_safe_identity_reason_and_new_session_clears_it() {
+    with_event_database(|pool| async move {
+        let (mut fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        Arc::get_mut(&mut fx.app).unwrap().events = Arc::new(EventService::with_client(
+            EventClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap(),
+        ));
+        let account = create_account(&fx.app, &format!("qr-error-{}", fx.tag)).await;
+        wire.reset().await;
+        Mock::given(path("/api/1.0/web/1.0/token/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"state":1,"data":{"uid":"opaque","time":123,"sign":"private-sign","qrcode":"login-content"}})))
+            .mount(&wire).await;
+        Mock::given(path("/get/status/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"state":1,"data":{"status":2}})))
+            .mount(&wire).await;
+        Mock::given(path("/app/1.0/alipaymini/1.0/login/qrcode/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"state":1,"data":{"cookie":{"UID":"43_A1","CID":"private-c","SEID":"private-s","KID":"private-k"}}})))
+            .mount(&wire).await;
+        Mock::given(path("/open/user/info"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"state":1,"data":{"user_id":"42"}})))
+            .mount(&wire).await;
+        let start = format!("/api/v1/accounts/{account}/events/qr");
+        let (code, body) = admin_call(fx.app.clone(), "POST", &start, Some(TOKEN), None).await;
+        assert_eq!(code, 200, "{body}");
+        let poll = format!("{start}/{}", body["session_id"].as_str().unwrap());
+        assert!(until(|| async {
+            admin_call(fx.app.clone(), "POST", &poll, Some(TOKEN), None).await.1["status"] == "failed"
+        }, Duration::from_secs(3)).await);
+        let (code, failed) = admin_call(fx.app.clone(), "POST", &poll, Some(TOKEN), None).await;
+        assert_eq!(code, 200);
+        assert_eq!(failed["error"], "扫码账号与当前 OpenAPI 账号不一致");
+        assert!(!failed.to_string().contains("private"));
+        assert!(!failed.to_string().contains("43_A1"));
+        assert!(events::source(&pool, account).await.unwrap().is_none());
+        // A replacement QR session starts clean, even after a terminal failure.
+        Mock::given(path("/get/status/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"state":1,"data":{"status":0}})))
+            .with_priority(1).mount(&wire).await;
+        let (_, next) = admin_call(fx.app.clone(), "POST", &start, Some(TOKEN), None).await;
+        let next_poll = format!("{start}/{}", next["session_id"].as_str().unwrap());
+        let (_, pending) = admin_call(fx.app.clone(), "POST", &next_poll, Some(TOKEN), None).await;
+        assert_eq!(pending["status"], "pending");
+        assert!(pending["error"].is_null());
+        assert_eq!(admin_call(fx.app.clone(), "POST", &poll, Some(TOKEN), None).await.0, 404);
+        fx.app.runs.drain(Duration::from_millis(20)).await;
+    }).await;
 }

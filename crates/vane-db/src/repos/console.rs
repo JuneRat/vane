@@ -1,0 +1,96 @@
+//! Bounded console snapshots. Aggregations execute once per resource, never per row.
+use crate::{
+    error::Result,
+    rows::{AccountQuotaStateRow, PendingDeleteRow, SyncTaskRow, TaskMediaServerRow},
+};
+use sqlx::PgPool;
+use std::collections::HashMap;
+use uuid::Uuid;
+
+pub async fn quotas(pool: &PgPool) -> Result<HashMap<Uuid, AccountQuotaStateRow>> {
+    let rows: Vec<AccountQuotaStateRow> = sqlx::query_as("SELECT * FROM account_quota_states")
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().map(|r| (r.account_id, r)).collect())
+}
+pub async fn bindings(pool: &PgPool) -> Result<Vec<TaskMediaServerRow>> {
+    Ok(
+        sqlx::query_as("SELECT * FROM task_media_servers ORDER BY task_id,media_server_id")
+            .fetch_all(pool)
+            .await?,
+    )
+}
+pub async fn tasks(pool: &PgPool) -> Result<Vec<SyncTaskRow>> {
+    Ok(sqlx::query_as("SELECT * FROM sync_tasks ORDER BY name,id")
+        .fetch_all(pool)
+        .await?)
+}
+pub async fn pending(
+    pool: &PgPool,
+    task: Option<Uuid>,
+    after: Option<Uuid>,
+    limit: i64,
+) -> Result<Vec<PendingDeleteRow>> {
+    Ok(sqlx::query_as("SELECT * FROM pending_deletes WHERE resolution='PENDING' AND ($1::uuid IS NULL OR task_id=$1) AND ($2::uuid IS NULL OR id>$2) ORDER BY id LIMIT $3")
+        .bind(task).bind(after).bind(limit.clamp(1,500)).fetch_all(pool).await?)
+}
+pub async fn account_events(pool: &PgPool) -> Result<HashMap<Uuid, serde_json::Value>> {
+    let rows: Vec<(Uuid, serde_json::Value)> = sqlx::query_as("WITH queue AS (
+        SELECT t.account_id,COUNT(*) FILTER(WHERE j.pending) AS pending,COUNT(*) FILTER(WHERE j.needs_review) AS needs_review,
+            MIN(j.pending_since) FILTER(WHERE j.pending) AS oldest_pending_at
+        FROM task_event_jobs j JOIN sync_tasks t ON t.id=j.task_id GROUP BY t.account_id
+    ), runs AS (
+        SELECT t.account_id,COUNT(*)::text AS batches,COALESCE(SUM((r.stats->>'directory_requests')::numeric),0)::text AS directory_requests,
+            COALESCE(SUM((r.stats->>'event_merged')::numeric) FILTER(WHERE r.status='COMPLETED'),0)::text AS merged_reconciliations
+        FROM sync_runs r JOIN sync_tasks t ON t.id=r.task_id WHERE r.mode='EVENT' GROUP BY t.account_id
+    ) SELECT a.id,jsonb_build_object('configured',s.account_id IS NOT NULL,'enabled',COALESCE(s.enabled,false),
+        'coverage_gap',COALESCE(s.coverage_gap,false),'last_poll_at',s.last_poll_at,'last_success_at',s.last_success_at,
+        'next_poll_at',s.next_poll_at,'issue_code',s.issue_code,'pending',COALESCE(q.pending,0)::text,'needs_review',COALESCE(q.needs_review,0)::text,
+        'metrics',jsonb_build_object('pending',COALESCE(q.pending,0)::text,'needs_review',COALESCE(q.needs_review,0)::text,
+        'oldest_pending_at',q.oldest_pending_at,'batches',COALESCE(r.batches,'0'),'directory_requests',COALESCE(r.directory_requests,'0'),
+        'merged_reconciliations',COALESCE(r.merged_reconciliations,'0'),'quiet_seconds',15,'max_wait_seconds',120,'batch_max_hints',64))
+        FROM accounts a LEFT JOIN account_event_sources s ON s.account_id=a.id LEFT JOIN queue q ON q.account_id=a.id LEFT JOIN runs r ON r.account_id=a.id")
+        .fetch_all(pool).await?;
+    Ok(rows.into_iter().collect())
+}
+pub async fn task_summaries(
+    pool: &PgPool,
+    task: Option<Uuid>,
+) -> Result<HashMap<Uuid, serde_json::Value>> {
+    let rows: Vec<(Uuid,serde_json::Value)> = sqlx::query_as("WITH files AS (
+        SELECT task_id,COUNT(*) FILTER(WHERE status IN ('CONFLICT_CREATE','CONFLICT_MOVE')) AS conflicts FROM media_files WHERE ($1::uuid IS NULL OR task_id=$1) GROUP BY task_id
+    ), pending AS (SELECT task_id,COUNT(*) AS count FROM pending_deletes WHERE resolution='PENDING' AND ($1::uuid IS NULL OR task_id=$1) GROUP BY task_id),
+    bindings AS (SELECT task_id,COUNT(*) AS count FROM task_media_servers WHERE ($1::uuid IS NULL OR task_id=$1) GROUP BY task_id),
+    jobs AS (SELECT task_id,COUNT(*) FILTER(WHERE pending) AS pending,COUNT(*) FILTER(WHERE needs_review) AS review FROM task_event_jobs WHERE ($1::uuid IS NULL OR task_id=$1) GROUP BY task_id),
+    active AS (SELECT DISTINCT ON(task_id) task_id,jsonb_build_object('id',id,'run_seq',run_seq,'mode',mode,'status',status,'cancel_requested',cancel_requested,'started_at',started_at) AS run
+        FROM sync_runs WHERE status IN ('RUNNING','PAUSED_COOLDOWN') AND ($1::uuid IS NULL OR task_id=$1) ORDER BY task_id,started_at DESC,id DESC)
+    SELECT t.id,jsonb_build_object('has_records',f.task_id IS NOT NULL OR EXISTS(SELECT 1 FROM sync_runs r WHERE r.task_id=t.id) OR p.task_id IS NOT NULL,
+        'active_run',a.run,'server_count',COALESCE(b.count,0)::text,'conflict_count',COALESCE(f.conflicts,0)::text,
+        'pending_delete_count',COALESCE(p.count,0)::text,'events_pending',COALESCE(j.pending,0)::text,'events_needs_review',COALESCE(j.review,0)::text)
+    FROM sync_tasks t LEFT JOIN files f ON f.task_id=t.id LEFT JOIN pending p ON p.task_id=t.id LEFT JOIN bindings b ON b.task_id=t.id
+    LEFT JOIN jobs j ON j.task_id=t.id LEFT JOIN active a ON a.task_id=t.id WHERE ($1::uuid IS NULL OR t.id=$1)").bind(task).fetch_all(pool).await?;
+    Ok(rows.into_iter().collect())
+}
+/// No credentials, path details, checkpoints or issue arrays enter the resident snapshot.
+pub async fn overview(pool: &PgPool) -> Result<serde_json::Value> {
+    Ok(sqlx::query_scalar("WITH alerts AS (
+        SELECT CASE WHEN status='REAUTH_REQUIRED' THEN 'reauth_required' ELSE 'token_expiring' END AS kind,'account' AS entity_type,id AS entity_id,name AS entity_name,1::bigint AS count,refresh_token_expires_at AS expires_at
+        FROM accounts WHERE status='REAUTH_REQUIRED' OR refresh_token_expires_at <= NOW()+INTERVAL '30 days'
+        UNION ALL SELECT 'pending_deletes','task',t.id,t.name,COUNT(*),NULL FROM pending_deletes p JOIN sync_tasks t ON t.id=p.task_id WHERE p.resolution='PENDING' GROUP BY t.id
+        UNION ALL SELECT 'conflict_files','task',t.id,t.name,COUNT(*),NULL FROM media_files f JOIN sync_tasks t ON t.id=f.task_id WHERE f.status IN ('CONFLICT_CREATE','CONFLICT_MOVE') GROUP BY t.id
+        UNION ALL SELECT 'events_needs_review','task',t.id,t.name,COUNT(*),NULL FROM task_event_jobs j JOIN sync_tasks t ON t.id=j.task_id WHERE j.needs_review GROUP BY t.id
+        UNION ALL SELECT 'events_coverage_gap','account',a.id,a.name,1,NULL FROM account_event_sources s JOIN accounts a ON a.id=s.account_id WHERE s.coverage_gap
+    ), recent AS (SELECT id,task_id,run_seq,mode,status,cancel_requested,started_at,finished_at,failed_dirs,'{}'::jsonb AS stats,scope_path FROM sync_runs ORDER BY started_at DESC,id DESC LIMIT 10)
+    SELECT jsonb_build_object('counts',jsonb_build_object(
+        'accounts_total',(SELECT COUNT(*)::text FROM accounts),'accounts_reauth_required',(SELECT COUNT(*)::text FROM accounts WHERE status='REAUTH_REQUIRED'),
+        'accounts_expiring_soon',(SELECT COUNT(*)::text FROM accounts WHERE refresh_token_expires_at <= NOW()+INTERVAL '30 days'),
+        'servers_total',(SELECT COUNT(*)::text FROM media_servers),'tasks_total',(SELECT COUNT(*)::text FROM sync_tasks),
+        'active_runs',(SELECT COUNT(*)::text FROM sync_runs WHERE status IN ('RUNNING','PAUSED_COOLDOWN')),
+        'pending_deletes',(SELECT COUNT(*)::text FROM pending_deletes WHERE resolution='PENDING'),
+        'conflict_files',(SELECT COUNT(*)::text FROM media_files WHERE status IN ('CONFLICT_CREATE','CONFLICT_MOVE')),
+        'events_pending',(SELECT COUNT(*)::text FROM task_event_jobs WHERE pending),'events_needs_review',(SELECT COUNT(*)::text FROM task_event_jobs WHERE needs_review),
+        'events_coverage_gap',(SELECT COUNT(*)::text FROM account_event_sources WHERE coverage_gap)),
+        'alerts',COALESCE((SELECT jsonb_agg(to_jsonb(a)||jsonb_build_object('count',a.count::text) ORDER BY kind,entity_id) FROM alerts a),'[]'::jsonb),
+        'recent_runs',COALESCE((SELECT jsonb_agg(to_jsonb(r) ORDER BY started_at DESC,id DESC) FROM recent r),'[]'::jsonb))")
+        .fetch_one(pool).await?)
+}

@@ -1,0 +1,250 @@
+export type Runtime = {
+  refresh_cooldown_until: string | null;
+  sync_cooldown_until: string | null;
+  playback_cooldown_until: string | null;
+  window_snapshot: {
+    windows: { minute: number; hour: number };
+    breakers: Record<string, { state: string; effective_factor: number }>;
+  } | null;
+};
+export type Account = {
+  id: string;
+  name: string;
+  status: string;
+  ip_scope: string;
+  limits: Record<string, number>;
+  refresh_token_expires_at: string;
+  quota_state: Runtime;
+  events?: EventStatus;
+};
+export type Server = {
+  id: string;
+  name: string;
+  server_kind: string;
+  upstream_url: string;
+  route_host: string | null;
+  resolver_host: string | null;
+  resolver_allow_cidrs: string[];
+  listen_port: number | null;
+  path_prefix_map: { container: string; host: string }[];
+  enabled: boolean;
+  bound_tasks?: string[];
+};
+export type Task = {
+  id: string;
+  name: string;
+  account_id: string;
+  remote_root_id: string;
+  remote_root_path: string;
+  local_root: string;
+  enabled: boolean;
+  cron_expr: string | null;
+  incremental_cron_expr: string | null;
+  incremental_watermark: string | null;
+  delete_budget: { video: Thresholds; meta: Thresholds };
+  soft_delete_scans: number;
+  max_component_bytes: number;
+  fsync_files: boolean;
+  has_records: boolean;
+  summary?: {
+    active_run: Run | null;
+    server_count: string;
+    conflict_count: string;
+    pending_delete_count: string;
+    events_pending: string;
+    events_needs_review: string;
+  };
+};
+export type Thresholds = {
+  max_count: number;
+  min_count: number;
+  percent: number;
+};
+export type ProxyNode = {
+  node_id: string;
+  last_seen_at: string;
+  snapshot_etag: string;
+};
+export type RunProgress = {
+  stage: string;
+  updated_at: string | null;
+  processed_files: number;
+  total_files: number | null;
+  activities: { kind: string; path: string | null; file_id: string | null }[];
+  issues: {
+    code: string;
+    path: string | null;
+    file_id: string | null;
+    at: string;
+  }[];
+  dropped_issues: number;
+};
+export type Run = {
+  scope_path?: string | null;
+  progress?: RunProgress | null;
+  cancel_requested?: boolean;
+  id: string;
+  task_id: string;
+  mode: string;
+  status: string;
+  run_seq: number;
+  failed_dirs: number;
+  stats: Record<string, number | string[]>;
+  started_at: string;
+  finished_at: string | null;
+  error_summary: string | null;
+};
+export type Pending = {
+  id: string;
+  task_id: string;
+  local_rel_path: string;
+  file_id: string;
+};
+export type Binding = { media_server_id: string; library_id: string | null };
+export type Library = { id: string; name: string };
+export type Data = {
+  accounts: Account[];
+  servers: Server[];
+  tasks: Task[];
+  runs: Run[];
+  pending: Pending[];
+  health: { status: string; database: string; version: string };
+};
+
+export type Overview = {
+  health: Data["health"] & { uptime_secs: number };
+  counts: Record<string, string>;
+  alerts: {
+    kind: string;
+    entity_type: string;
+    entity_id: string;
+    entity_name: string;
+    count: string;
+    expires_at: string | null;
+  }[];
+  recent_runs: Run[];
+};
+export type Action = (
+  fn: () => Promise<unknown>,
+  message: string,
+) => Promise<void>;
+export type Call = <T>(
+  path: string,
+  method?: string,
+  body?: unknown,
+  signal?: AbortSignal,
+) => Promise<T>;
+
+export type EventMetrics = {
+  pending: string;
+  needs_review: string;
+  oldest_pending_at: string | null;
+  batches: string;
+  directory_requests: string;
+  merged_reconciliations: string;
+  quiet_seconds: number;
+  max_wait_seconds: number;
+  batch_max_hints: number;
+};
+export type EventStatus = {
+  metrics?: EventMetrics;
+  configured: boolean;
+  enabled: boolean;
+  coverage_gap?: boolean;
+  last_success_at?: string | null;
+  issue_code?: string | null;
+  pending: string;
+  needs_review: string;
+};
+export type EventJob = {
+  id: string;
+  file_id: string;
+  name: string;
+  parent_id: string;
+  pending: boolean;
+  needs_review: boolean;
+  issue_code: string | null;
+  last_run_id: string | null;
+};
+export type EventQueue = { items: EventJob[]; metrics?: EventMetrics };
+export type PrewarmSettings = {
+  enabled: boolean;
+  cron_expr: string;
+  interval_secs: number;
+  max_items: number;
+};
+export type PrewarmView = {
+  config: PrewarmSettings;
+  manual_requested: boolean;
+  next_run_at: string | null;
+  state: {
+    status: string;
+    checked: number;
+    warmed: number;
+    skipped: number;
+    failed: number;
+    message: string | null;
+  };
+};
+
+export type ManagedFile = {
+  id: string;
+  task_id: string;
+  file_id: string;
+  category: string;
+  status: string;
+  remote_rel_path: string;
+  local_rel_path: string | null;
+  pending_target_path: string | null;
+  size_bytes: string;
+  sha1: string | null;
+  remote_mtime: string | null;
+  last_seen_at: string;
+  row_version: string;
+  missing_scans: number;
+  delete_protected: boolean;
+  can_retry: boolean;
+  can_rebuild_strm: boolean;
+};
+export type ManagedFilePage = { items: ManagedFile[]; next: string | null };
+export type ManagedFileDetail = {
+  file: ManagedFile;
+  task: {
+    id: string;
+    name: string;
+    remote_root_path: string;
+    local_root: string;
+  };
+  local: { state: string; checked_at: string };
+};
+
+export type DiagnosticSample = { id: string; path: string };
+export type DiagnosticCheck = {
+  id: string;
+  title: string;
+  status: "PASS" | "FAIL" | "WARN" | "SKIP";
+  detail: string;
+  advice: string;
+};
+export type DiagnosticReport = {
+  task_id: string;
+  media_server_id: string;
+  checked_at: string;
+  checks: DiagnosticCheck[];
+};
+
+export type ApprovalReport = {
+  resolved: string[];
+  cancelled_reappeared: string[];
+  skipped_stale: { id: string; reason: string }[];
+  left_pending: number;
+  aborted: string | null;
+};
+
+export type Directory = { id: string; name: string; path: string };
+export type DirectoryPage = {
+  current: Directory;
+  breadcrumbs: Directory[];
+  directories: Directory[];
+  next_offset: string | null;
+};

@@ -144,7 +144,7 @@ async fn stop_running_listing_releases_lock_keeps_watermark_and_targets_only_one
     );
     set_listing_delay(&fx.storage, Duration::from_secs(60));
     let (task, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
-    assert_eq!(trigger(app, id).await.0, 200);
+    assert_eq!(trigger(app, id).await.0, 202);
     assert!(
         until(
             || async { !fx.storage.listing_calls.lock().unwrap().is_empty() },

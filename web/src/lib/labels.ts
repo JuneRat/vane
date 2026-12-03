@@ -1,0 +1,39 @@
+export const errors: Record<string, string> = {
+  webhook_unauthorized: "Webhook Secret 无效，请检查独立密钥",
+  unauthorized: "管理员令牌已失效或已轮换，请重新输入",
+  task_busy: "任务正在处理，请稍后重试",
+  task_disabled: "任务已停用，请确认后手动运行",
+  reauth_required: "账号授权已失效，请重新扫码",
+  account_has_tasks: "请先删除账号关联的任务",
+  root_overlap: "根目录与已有任务重叠",
+  ownership_locked: "已有运行或文件记录，账号与根目录已锁定",
+  stale_selection: "选择的记录已变化，请刷新后重新选择",
+  rate_limited: "请求过于频繁，请稍后重试",
+  upstream_unavailable: "上游暂时不可用，请稍后重试",
+  webhook_disabled: "尚未配置 Webhook Secret，定点入库已关闭",
+};
+export const accountStatuses: Record<string, string> = {
+  ACTIVE: "正常",
+  DISABLED: "已停用",
+  REAUTH_REQUIRED: "需要重新授权",
+};
+export const accountTones = {
+  ACTIVE: "good",
+  DISABLED: "neutral",
+  REAUTH_REQUIRED: "danger",
+} as const;
+export const modes: Record<string, string> = {
+  FULL: "手动扫描",
+  INCREMENTAL: "增量同步",
+  PATH_TRIGGER: "定点入库",
+  EVENT: "事件核对",
+  FILE_REPAIR: "文件修复",
+};
+export const alerts: Record<string, string> = {
+  reauth_required: "需要重新授权",
+  token_expiring: "授权即将到期",
+  pending_deletes: "删除待审批",
+  events_needs_review: "事件待核对",
+  events_coverage_gap: "事件覆盖存在缺口",
+  conflict_files: "文件存在冲突",
+};

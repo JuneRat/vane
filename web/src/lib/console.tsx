@@ -1,0 +1,34 @@
+import { createContext, useContext, useCallback, useState } from "react";
+import type { Call, Overview, Action } from "../api";
+import { toast } from "../components/ui/Toast";
+export const ConsoleContext = createContext<{
+  call: Call;
+  signal: AbortSignal;
+  seconds: number;
+  overview?: Overview;
+  refresh: () => Promise<unknown>;
+} | null>(null);
+export function useConsole() {
+  const context = useContext(ConsoleContext);
+  if (!context) throw new Error("Missing console provider");
+  return context;
+}
+export function usePageAction(reload: () => Promise<unknown>) {
+  const { refresh } = useConsole();
+  const [revision, setRevision] = useState(0);
+  const act = useCallback<Action>(
+    async (fn, message) => {
+      try {
+        const value = await fn();
+        const notice = typeof value === "string" ? value : message;
+        if (notice) toast(notice);
+        setRevision((v) => v + 1);
+        await Promise.all([reload(), refresh()]);
+      } catch (e) {
+        toast(String(e), true);
+      }
+    },
+    [reload, refresh],
+  );
+  return { act, revision };
+}

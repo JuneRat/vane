@@ -13,3 +13,5 @@ pub mod sync_runs;
 pub mod sync_tasks;
 
 pub mod events;
+
+pub mod console;

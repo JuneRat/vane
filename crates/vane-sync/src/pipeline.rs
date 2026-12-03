@@ -1065,7 +1065,7 @@ pub struct ReservedRun {
 }
 
 impl ReservedRun {
-    /// Repair admissions are durable before the API acknowledges them.
+    /// Admissions are durable before the API acknowledges them.
     pub fn run_id(&self) -> Option<SyncRunId> {
         self.setup
             .admitted
@@ -1073,6 +1073,11 @@ impl ReservedRun {
             .or(self.setup.paused.as_ref())
             .map(|r| SyncRunId::from_uuid(r.id))
     }
+    /// Actual mode, including a resumed run.
+    pub fn mode(&self) -> SyncRunMode {
+        self.setup.mode
+    }
+
     /// Whether a paused run takes precedence over the new request.
     pub fn is_resume(&self) -> bool {
         self.setup.paused.is_some()
@@ -1244,11 +1249,50 @@ impl SyncEngine {
     ) -> Result<ReservedRun> {
         opts.validate_target(target)?;
         let guard = self.try_lock_task(task).await?;
-        Ok(ReservedRun {
-            engine: Arc::clone(self),
-            setup: self.prepare_run(task, opts, target).await?,
-            guard,
-        })
+        let setup = async {
+            let mut setup = self.prepare_run(task, opts, target).await?;
+            if setup.paused.is_none() {
+                let initial = if setup.mode == SyncRunMode::Incremental {
+                    serde_json::json!({"next_offset":0})
+                } else {
+                    serde_json::to_value(crate::bfs::Checkpoint::locating(
+                        QueueEntry {
+                            dir_id: setup.task.remote_root_id().as_str().into(),
+                            rel_path: String::new(),
+                            depth: 0,
+                        },
+                        usize::from(self.policy().config.max_concurrent_dir_fetches),
+                        target
+                            .ok_or_else(|| SyncError::Inconsistent("directory required".into()))?,
+                    ))?
+                };
+                let (video, meta) =
+                    media_files::baseline_counts_in_scope(&self.pool, task, target).await?;
+                let run = sync_runs::start_with_checkpoint(
+                    &self.pool,
+                    task,
+                    setup.mode,
+                    u32::try_from(video).unwrap_or(u32::MAX),
+                    u32::try_from(meta).unwrap_or(u32::MAX),
+                    Some(&initial),
+                )
+                .await?;
+                setup.admitted = sync_runs::get(&self.pool, run.id).await?;
+            }
+            Ok::<_, SyncError>(setup)
+        }
+        .await;
+        match setup {
+            Ok(setup) => Ok(ReservedRun {
+                engine: Arc::clone(self),
+                setup,
+                guard,
+            }),
+            Err(error) => {
+                guard.unlock().await?;
+                Err(error)
+            }
+        }
     }
 
     async fn try_lock_task(&self, task: TaskId) -> Result<PgAdvisoryLockGuard> {
@@ -1284,7 +1328,9 @@ impl SyncEngine {
         if outcome.is_err()
             && let Some(run) = admitted
             && sync_runs::get(&self.pool, run)
-                .await?
+                .await
+                .ok()
+                .flatten()
                 .is_some_and(|r| r.status == SyncRunStatus::Running.as_str())
         {
             let _ = sync_runs::finish(

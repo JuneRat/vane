@@ -5,6 +5,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
+#[path = "pg_admin/console.rs"]
+mod console_cases;
 #[path = "pg_admin/controls.rs"]
 mod controls;
 #[path = "pg_admin/diagnostics.rs"]
@@ -283,7 +285,7 @@ async fn trigger(app: &Arc<vane_server::App>, id: uuid::Uuid) -> (u16, serde_jso
 async fn trigger_when_free(app: &Arc<vane_server::App>, id: uuid::Uuid) {
     assert!(
         until(
-            || async { trigger(app, id).await.0 == 200 },
+            || async { trigger(app, id).await.0 == 202 },
             Duration::from_secs(10)
         )
         .await,
@@ -469,15 +471,13 @@ async fn device_flow_creates_or_reauthorizes_only_after_confirmation() {
     assert_eq!(creds.token_version, 1);
 
     // Re-authorization targets the same row: REAUTH_REQUIRED → ACTIVE, version 2.
-    let (status, _) = admin_call(
-        Arc::clone(app),
-        "PATCH",
-        &format!("/api/v1/accounts/{id}"),
-        Some(TOKEN),
-        Some(serde_json::json!({ "status": "REAUTH_REQUIRED" })),
+    accounts::set_status(
+        &pool,
+        AccountId::from_uuid(id.parse().unwrap()),
+        vane_core::enums::AccountStatus::ReauthRequired,
     )
-    .await;
-    assert_eq!(status, 200);
+    .await
+    .unwrap();
     // A stale refresh cooldown left by the dead token must not outlive the
     // re-authorisation.
     sqlx::query(
@@ -741,8 +741,8 @@ async fn sync_tasks_validate_roots_and_freeze_ownership_after_records() {
         None,
     )
     .await;
-    assert_eq!(status, 404, "{body}");
-    assert_eq!(body["error"]["code"], "not_found");
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"]["code"], "task_disabled");
     let (status, body) = admin_call(
         Arc::clone(app),
         "POST",
@@ -751,7 +751,8 @@ async fn sync_tasks_validate_roots_and_freeze_ownership_after_records() {
         Some(serde_json::json!({ "force": true, "directory":"/" })),
     )
     .await;
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 202, "{body}");
+    app.runs.drain(Duration::from_secs(5)).await;
     let (status, _) = admin_call(
         Arc::clone(app),
         "PATCH",
@@ -893,7 +894,7 @@ async fn run_trigger_completes_and_reports_busy() {
     guard.unlock().await.unwrap();
 
     let (status, body) = trigger(app, id).await;
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 202, "{body}");
     assert_eq!(body["status"], "started");
     wait_runs(&pool, t, 1).await;
     let (status, runs) = admin_call(
@@ -1075,7 +1076,7 @@ async fn pending_deletes_approve_and_reject_through_the_api() {
 
     // Run 1 materialises; runs 2 + 3 see the file gone → grace → frozen.
     let (status, _) = trigger(app, id).await;
-    assert_eq!(status, 200);
+    assert_eq!(status, 202);
     wait_runs(&pool, t, 1).await;
     assert!(std::path::Path::new(&file_path).exists());
     set_listing(&fx.storage, vec![]);
@@ -1787,7 +1788,7 @@ async fn graceful_shutdown_aborts_long_runs_and_leaves_no_advisory_lock() {
     set_listing_delay(&fx.storage, Duration::from_secs(30));
     let (_, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
     let (status, _) = trigger(app, id).await;
-    assert_eq!(status, 200);
+    assert_eq!(status, 202);
     assert!(
         until(|| lock_held(&pool, id), Duration::from_secs(10)).await,
         "run never took the lock"

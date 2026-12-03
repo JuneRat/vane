@@ -1,435 +1,334 @@
-import React, {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { Select } from "./components/ui/FormControls";
+import { Button } from "./components/ui/Button";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  base,
-  client,
-  date,
-  load,
-  type Action,
-  type Data,
-  type Account,
-} from "./api";
-import { AccountEditor, Authorize, ServerEditor, TaskEditor } from "./editors";
-import { Runs, RunHistory } from "./runs";
-import { Operations } from "./operations";
-import { Approvals } from "./approvals";
-import { ManagedFiles } from "./files";
+  LayoutDashboard,
+  Cloud,
+  Server,
+  FolderSync,
+  Files,
+  ShieldCheck,
+  History,
+  Activity,
+  LogOut,
+  RefreshCw,
+  Menu,
+  Sun,
+  Moon,
+  Monitor,
+} from "lucide-react";
+import { client, type Overview } from "./api";
+import { useRoute, navigate } from "./lib/router";
+import { ConsoleContext } from "./lib/console";
+import { usePollingQuery } from "./hooks/usePollingQuery";
+import { ToastViewport } from "./components/ui/Toast";
+import { ConfirmDialog } from "./components/ui/ConfirmDialog";
+import { LoginPage } from "./pages/LoginPage";
+import { OverviewPage } from "./pages/OverviewPage";
+import { AccountsPage } from "./pages/accounts/AccountsPage";
+import { ServersPage } from "./pages/servers/ServersPage";
+import { TasksPage } from "./pages/tasks/TasksPage";
+import { FilesPage, RunsPage, ApprovalsPage } from "./pages/AuditPages";
+import { OperationsPage } from "./pages/OperationsPage";
+import { date } from "./lib/format";
 import "./style.css";
-
-const sections = [
-  "总览",
-  "网盘账号",
-  "媒体服务器",
-  "同步任务",
-  "托管文件",
-  "删除审批",
-  "运行记录",
-  "节点与运维",
+type Theme = "light" | "dark" | "system";
+function savedTheme(): Theme {
+  try {
+    const value = localStorage.getItem("vane_theme");
+    return value === "light" || value === "dark" ? value : "system";
+  } catch {
+    return "system";
+  }
+}
+function applyTheme(theme: Theme) {
+  document.documentElement.dataset.theme =
+    theme === "system"
+      ? matchMedia("(prefers-color-scheme: dark)").matches
+        ? "dark"
+        : "light"
+      : theme;
+}
+applyTheme(savedTheme());
+const navigation = [
+  { group: "概览", items: [["overview", "总览", LayoutDashboard]] },
+  {
+    group: "核心配置",
+    items: [
+      ["accounts", "网盘账号", Cloud],
+      ["servers", "媒体服务器", Server],
+      ["tasks", "同步任务", FolderSync],
+    ],
+  },
+  {
+    group: "数据与审计",
+    items: [
+      ["files", "托管文件", Files],
+      ["approvals", "删除审批", ShieldCheck],
+      ["runs", "运行记录", History],
+    ],
+  },
+  { group: "运维工具", items: [["operations", "节点与运维", Activity]] },
 ] as const;
-const icons = ["◫", "◉", "▤", "⇄", "▧", "☑", "◷", "◎"];
-function Brand() {
-  return (
-    <div className="brand">
-      <i aria-hidden="true">V</i>Vane
-    </div>
+const titles: Record<string, string> = {
+  overview: "总览",
+  accounts: "网盘账号",
+  servers: "媒体服务器",
+  tasks: "同步任务",
+  files: "托管文件",
+  approvals: "删除审批",
+  runs: "运行记录",
+  operations: "节点与运维",
+};
+function Console({
+  token,
+  logout,
+}: {
+  token: string;
+  logout: (expired?: boolean) => void;
+}) {
+  const route = useRoute(),
+    [seconds, setSeconds] = useState(10),
+    [theme, setTheme] = useState<Theme>(savedTheme),
+    [drawer, setDrawer] = useState(false);
+  const [controller] = useState(() => new AbortController());
+  const unauthorized = useCallback(() => {
+    controller.abort();
+    logout(true);
+  }, [controller, logout]);
+  const call = useMemo(
+    () => client(token, controller.signal, unauthorized),
+    [token, controller, unauthorized],
   );
-}
-function Quota({ a }: { a: Account }) {
-  const q = a.quota_state,
-    snap = q.window_snapshot;
-  const [tick, setTick] = useState(0);
-  const now = Date.now();
+  const query = usePollingQuery<Overview>(call, "/api/v1/overview", seconds);
+  useEffect(() => () => controller.abort(), [controller]);
   useEffect(() => {
-    const next = Math.min(
-      ...[
-        q.sync_cooldown_until,
-        q.refresh_cooldown_until,
-        q.playback_cooldown_until,
-      ]
-        .map((t) => (t ? Date.parse(t) : NaN))
-        .filter((t) => t > Date.now()),
-    );
-    if (!Number.isFinite(next)) return;
-    const timer = setTimeout(
-      () => setTick((n) => n + 1),
-      Math.min(2147483647, Math.max(1, next - Date.now())),
-    );
-    return () => clearTimeout(timer);
-  }, [q, tick]);
-  const days = Math.ceil(
-    (Date.parse(a.refresh_token_expires_at) - Date.now()) / 86400000,
-  );
-  return (
-    <div className="quota">
-      <div>
-        <strong>{a.name}</strong>
-        <small>Refresh Token 剩余 {days} 天</small>
-      </div>
-      {(["minute", "hour"] as const).map((k, i) => {
-        const max = a.limits[i ? "qph" : "qpm"],
-          used = snap?.windows?.[k] ?? 0;
-        return (
-          <div key={k}>
-            <small>
-              {i ? "小时" : "分钟"}配额　{used} / {max}
-            </small>
-            <progress max={max} value={used} />
-          </div>
-        );
-      })}
-      <div>
-        {["sync", "playback"].map((k) => (
-          <small key={k}>
-            {k === "sync" ? "同步" : "播放"} ·{" "}
-            {snap?.breakers?.[k]?.state ?? "尚无采样"}{" "}
-            {snap?.breakers?.[k] &&
-              "× " + snap.breakers[k].effective_factor.toFixed(2)}
-          </small>
-        ))}
-      </div>
-      {(["sync", "playback", "refresh"] as const).map((k) => {
-        const until = q[`${k}_cooldown_until`];
-        return until && Date.parse(until) > now ? (
-          <small key={k}>
-            {k} 冷却至 {date(until)}
-          </small>
-        ) : null;
-      })}
-    </div>
-  );
-}
-function Console({ token, logout }: { token: string; logout: () => void }) {
-  const [tab, setTab] = useState<number>(0),
-    [data, setData] = useState<Data | null>(null),
-    [error, setError] = useState(""),
-    [notice, setNotice] = useState(""),
-    [busy, setBusy] = useState(false),
-    [open, setOpen] = useState(""),
-    [refreshSeconds, setRefreshSeconds] = useState(10),
-    [revision, setRevision] = useState(0),
-    [refreshedAt, setRefreshedAt] = useState<string | null>(null),
-    [refreshError, setRefreshError] = useState("");
-  const ctrl = useMemo(() => new AbortController(), []),
-    call = useMemo(() => client(token, ctrl.signal), [token, ctrl]),
-    seq = useRef(0),
-    working = useRef(false),
-    reading = useRef(false);
-  const reload = useCallback(async () => {
-    const n = ++seq.current;
-    reading.current = true;
+    applyTheme(theme);
     try {
-      const d = await load(call);
-      if (n === seq.current) {
-        setData(d);
-        setRevision((v) => v + 1);
-        setRefreshedAt(new Date().toISOString());
-        setRefreshError("");
-      }
-    } catch (e) {
-      if (n === seq.current) throw e;
-    } finally {
-      if (n === seq.current) reading.current = false;
+      localStorage.setItem("vane_theme", theme);
+    } catch {
+      /* appearance preference may be blocked */
     }
-  }, [call]);
-  useEffect(() => {
-    void reload().catch((e) => setRefreshError(String(e)));
-    return () => {
-      ctrl.abort();
-    };
-  }, [reload, ctrl]);
-  useEffect(() => {
-    if (!refreshSeconds) return;
-    const refresh = () => {
-      if (document.visibilityState !== "visible" || working.current || reading.current) return;
-      void reload().catch((e) => setRefreshError(String(e)));
-    };
-    const timer = setInterval(refresh, refreshSeconds * 1000);
-    document.addEventListener("visibilitychange", refresh);
-    return () => { clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
-  }, [reload, refreshSeconds]);
-  const act = useCallback<Action>(
-    async (fn, msg) => {
-      if (working.current) return;
-      working.current = true;
-      ++seq.current; // A read started before a write must not replace its result.
-      setBusy(true);
-      setError("");
-      setNotice("");
-      try {
-        const result = await fn();
-        setNotice(typeof result === "string" ? result : msg);
-        await reload();
-      } catch (e) {
-        setError(String(e));
-      } finally {
-        working.current = false;
-        reading.current = false;
-        setBusy(false);
-      }
-    },
-    [reload],
-  );
-  const closeNew = useCallback(
-    () => setOpen((current) => (current === "new" ? "" : current)),
-    [],
-  );
-  function navigate(n: number) {
-    setTab(n);
-    setOpen("");
-    setError("");
-    setNotice("");
-  }
-  function row(
-    id: string,
-    title: string,
-    detail: string,
-    content: React.ReactNode,
-  ) {
+    const media = matchMedia("(prefers-color-scheme: dark)");
+    const change = () => applyTheme(theme);
+    media.addEventListener("change", change);
+    return () => media.removeEventListener("change", change);
+  }, [theme]);
+  const count = (page: string) => {
+    const c = query.data?.counts;
+    if (!c) return "";
+    if (page === "accounts")
+      return c.accounts_reauth_required !== "0" ||
+        c.accounts_expiring_soon !== "0"
+        ? "!"
+        : "";
     return (
-      <article className="entry" key={id}>
-        <button
-          className="row"
-          aria-expanded={open === id}
-          onClick={() => setOpen(open === id ? "" : id)}
-        >
-          <strong>{title}</strong>
-          <span>
-            {detail}　{open === id ? "−" : "＋"}
-          </span>
-        </button>
-        {open === id && <div className="editor">{content}</div>}
-      </article>
+      (
+        {
+          files: c.conflict_files,
+          approvals: c.pending_deletes,
+          runs: c.active_runs,
+        } as Record<string, string>
+      )[page] || ""
     );
-  }
+  };
+  const context = useMemo(
+    () => ({
+      call,
+      signal: controller.signal,
+      seconds,
+      overview: query.data,
+      refresh: query.reload,
+    }),
+    [call, controller, seconds, query.data, query.reload],
+  );
   return (
-    <div className="shell">
-      <aside>
-        <Brand />
-        <nav aria-label="主导航">
-          {sections.map((x, i) => (
-            <button
-              key={x}
-              aria-current={i === tab ? "page" : undefined}
-              onClick={() => navigate(i)}
-            >
-              <b aria-hidden="true">{icons[i]}</b>
-              {x}
-            </button>
-          ))}
-        </nav>
-        <button className="leave" onClick={logout}>
-          退出控制面
-        </button>
-      </aside>
-      <main>
-        <header>
-          <div>
-            <span className="crumb">控制面　/　{sections[tab]}</span>
-            <h1>{sections[tab]}</h1>
+    <ConsoleContext.Provider value={context}>
+      <ConfirmDialog />
+      <div className="min-h-screen md:grid md:grid-cols-[210px_minmax(0,1fr)] lg:grid-cols-[238px_minmax(0,1fr)]">
+        <div className="flex items-center justify-between border-b border-line bg-sidebar px-5 py-3.5 md:hidden">
+          <div className="flex items-center gap-2.5 text-[21px] font-bold tracking-[-1px]">
+            <i className="flex size-[34px] items-center justify-center rounded-[10px] bg-brand text-[23px] text-white not-italic">
+              V
+            </i>
+            Vane
           </div>
-          <div className="refresh-tools">
-          <label>自动刷新<select aria-label="自动刷新" value={refreshSeconds} onChange={(e) => setRefreshSeconds(Number(e.target.value))}>
-            <option value={0}>关闭</option><option value={10}>每 10 秒</option><option value={30}>每 30 秒</option><option value={60}>每 60 秒</option>
-          </select></label>
-          <button
-            className="quiet"
-            disabled={busy}
-            onClick={() => void act(async () => {}, "数据已刷新")}
+          <Button
+            variant="ghost"
+            aria-label="打开导航"
+            aria-expanded={drawer}
+            onClick={() => setDrawer(!drawer)}
           >
-            ↻　刷新
-          </button>
+            <Menu size={22} />
+          </Button>
+        </div>
+        <aside
+          className={
+            "static h-auto flex-col overflow-y-auto border-r border-line bg-sidebar p-[18px] md:sticky md:top-0 md:h-screen md:py-7 " +
+            (drawer ? "flex" : "hidden md:flex")
+          }
+        >
+          <div className="mb-8 hidden items-center gap-2.5 text-2xl font-bold tracking-[-1px] md:flex">
+            <i className="flex size-[34px] items-center justify-center rounded-[10px] bg-brand text-[23px] text-white not-italic">
+              V
+            </i>
+            Vane{" "}
+            <small className="ml-auto block text-[10px] tracking-[1px] text-muted">
+              控制台
+            </small>
           </div>
-        </header>
-        {refreshedAt && <small className="refresh-time">上次更新：{date(refreshedAt)}</small>}
-        {refreshError && <p role="alert" className="alert">自动刷新失败，当前显示上次成功的数据：{refreshError}</p>}
-        {error && (
-          <p role="alert" className="alert">
-            {error}
-          </p>
-        )}
-        {notice && (
-          <p role="status" className="notice">
-            {notice}
-          </p>
-        )}
-        {!data && !error && !refreshError && <p>正在读取控制面…</p>}
-        {data && (
-          <fieldset disabled={busy} className="body">
-            {tab === 0 && (
-              <>
-                <div className="cards">
-                  {[
-                    ["服务状态", data.health.status === "ok" ? "在线" : "降级"],
-                    ["网盘账号", data.accounts.length],
-                    ["同步任务", data.tasks.length],
-                    ["待审批", data.pending.length],
-                  ].map(([k, v]) => (
-                    <div key={k}>
-                      <small>{k}</small>
-                      <strong>{v}</strong>
-                    </div>
-                  ))}
-                </div>
-                <section className="panel">
-                  <h2>账号配额</h2>
-                  {data.accounts.map((a) => (
-                    <Quota key={a.id} a={a} />
-                  ))}
-                  {!data.accounts.length && (
-                    <p className="empty">尚未绑定网盘账号。</p>
-                  )}
-                </section>
-                <section className="panel">
-                  <h2>近期运行</h2>
-                  <Runs runs={data.runs} tasks={data.tasks} call={call} act={act} pollSeconds={busy ? 0 : refreshSeconds ? 2 : 0} />
-                </section>
-              </>
+          <nav aria-label="主导航">
+            {navigation.map((group) => (
+              <div className="mb-2.5 md:mb-[22px]" key={group.group}>
+                <small className="mx-3 mb-2 block text-[10px] tracking-[2px] text-muted">
+                  {group.group}
+                </small>
+                {group.items.map(([path, label, Icon]) => (
+                  <button
+                    className="mb-1 flex w-full cursor-pointer items-center justify-start gap-2 rounded-[7px] px-3 py-2.5 text-sm font-medium text-muted aria-[current=page]:bg-accent-soft aria-[current=page]:font-semibold aria-[current=page]:text-accent hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-accent"
+                    key={path}
+                    aria-current={route.page === path ? "page" : undefined}
+                    onClick={() => {
+                      navigate(path);
+                      setDrawer(false);
+                    }}
+                  >
+                    <Icon size={18} />
+                    <span>{label}</span>
+                    {count(path) && count(path) !== "0" && (
+                      <b className="ml-auto min-w-[19px] rounded-[5px] bg-surface text-center text-[10px]">
+                        {count(path)}
+                      </b>
+                    )}
+                  </button>
+                ))}
+              </div>
+            ))}
+          </nav>
+          <div className="mt-3 flex flex-col gap-3 border-t border-line pt-[18px] md:mt-auto">
+            <label className="flex flex-row items-center gap-2 self-start text-sm font-medium text-muted">
+              外观
+              <Select
+                className="flex-1"
+                aria-label="外观"
+                value={theme}
+                onChange={(e) => setTheme(e.target.value as Theme)}
+              >
+                <option value="system">跟随系统</option>
+                <option value="light">浅色</option>
+                <option value="dark">深色</option>
+              </Select>
+              {theme === "dark" ? (
+                <Moon size={16} />
+              ) : theme === "light" ? (
+                <Sun size={16} />
+              ) : (
+                <Monitor size={16} />
+              )}
+            </label>
+            <Button variant="ghost" onClick={() => logout()}>
+              <LogOut size={16} />
+              退出控制面
+            </Button>
+            <small className="block font-normal wrap-anywhere text-xs text-muted pl-2.5">
+              Vane · {query.data?.health.version || "0.3.0"}
+            </small>
+          </div>
+        </aside>
+        <main className="mx-auto w-full min-w-0 max-w-[1600px] px-4 py-6 md:px-6 md:py-7 lg:px-10 lg:py-8">
+          <header className="mb-4 md:flex md:items-center md:justify-between md:gap-5">
+            <div>
+              <span className="text-[10px] tracking-[2.5px] text-muted">
+                VANE / CONTROL CENTER
+              </span>
+              <h1 className="text-[25px] leading-normal font-bold tracking-[-0.7px] md:text-2xl">
+                {titles[route.page] || "总览"}
+              </h1>
+              <small className="block font-normal wrap-anywhere text-xs text-muted">
+                你的媒体，直接抵达。
+              </small>
+            </div>
+            <div className="mt-[18px] flex items-end justify-between gap-2.5 md:mt-0">
+              <label className="flex min-w-[100px] flex-1 flex-col gap-1.5 self-start text-[11px] font-medium text-muted md:flex-none">
+                自动刷新
+                <Select
+                  aria-label="自动刷新"
+                  value={seconds}
+                  onChange={(e) => setSeconds(Number(e.target.value))}
+                >
+                  <option value={0}>关闭</option>
+                  <option value={10}>每 10 秒</option>
+                  <option value={30}>每 30 秒</option>
+                  <option value={60}>每 60 秒</option>
+                </Select>
+              </label>
+              <Button
+                variant="secondary"
+                aria-label="刷新"
+                onClick={() => dispatchEvent(new Event("vane:refresh"))}
+              >
+                <RefreshCw size={16} />
+                刷新
+              </Button>
+            </div>
+          </header>
+          {query.at && (
+            <small className="block font-normal wrap-anywhere text-muted mt-2.5 mb-5 text-left text-[11px] md:mt-0 md:text-right">
+              上次更新：{date(query.at)}
+            </small>
+          )}
+          {query.error && (
+            <p
+              className="my-2.5 wrap-anywhere rounded-lg border border-warn bg-surface px-4 py-3 text-sm text-warn"
+              role="alert"
+            >
+              数据可能过期，保留上次快照：{query.error}
+            </p>
+          )}
+          <div
+            className="flex min-w-0 flex-col gap-4 md:gap-5"
+            key={route.page + ":" + (route.id || "")}
+          >
+            {route.page === "accounts" ? (
+              <AccountsPage />
+            ) : route.page === "servers" ? (
+              <ServersPage />
+            ) : route.page === "tasks" ? (
+              <TasksPage />
+            ) : route.page === "files" ? (
+              <FilesPage key={route.key} />
+            ) : route.page === "approvals" ? (
+              <ApprovalsPage />
+            ) : route.page === "runs" ? (
+              <RunsPage key={route.key} />
+            ) : route.page === "operations" ? (
+              <OperationsPage />
+            ) : (
+              <OverviewPage />
             )}
-            {tab === 1 && (
-              <>
-                {row(
-                  "new",
-                  "添加 115 账号",
-                  "扫码授权",
-                  <Authorize call={call} act={act} onCreated={closeNew} />,
-                )}
-                {data.accounts.map((a) =>
-                  row(
-                    a.id,
-                    a.name,
-                    a.status,
-                    <>
-                      <Quota a={a} />
-                      <AccountEditor account={a} tasks={data.tasks} call={call} act={act} />
-                      <Authorize account={a} call={call} act={act} />
-                    </>,
-                  ),
-                )}
-              </>
-            )}
-            {tab === 2 && (
-              <>
-                {row(
-                  "new",
-                  "添加媒体服务器",
-                  "Emby / Jellyfin",
-                  <ServerEditor call={call} act={act} onCreated={closeNew} />,
-                )}
-                {data.servers.map((s) =>
-                  row(
-                    s.id,
-                    s.name,
-                    s.server_kind,
-                    <ServerEditor server={s} call={call} act={act} />,
-                  ),
-                )}
-              </>
-            )}
-            {tab === 3 && (
-              <>
-                {row(
-                  "new",
-                  "创建同步任务",
-                  "网盘 → 媒体目录",
-                  <TaskEditor
-                    runs={data.runs}
-                    signal={ctrl.signal}
-                    onCreated={closeNew}
-                    accounts={data.accounts}
-                    servers={data.servers}
-                    call={call}
-                    act={act}
-                  />,
-                )}
-                {data.tasks.map((t) =>
-                  row(
-                    t.id,
-                    t.name,
-                    t.enabled ? "已启用" : "已停用",
-                    <TaskEditor
-                    runs={data.runs}
-                      signal={ctrl.signal}
-                      task={t}
-                      revision={revision}
-                      accounts={data.accounts}
-                      servers={data.servers}
-                      call={call}
-                      act={act}
-                    />,
-                  ),
-                )}
-              </>
-            )}
-            {tab === 4 && <ManagedFiles call={call} act={act} tasks={data.tasks} revision={revision} onRuns={() => navigate(6)} />}
-            {tab === 5 && (
-              <Approvals
-                pending={data.pending}
-                tasks={data.tasks}
-                call={call}
-                act={act}
-                reload={reload}
-              />
-            )}
-            {tab === 6 && <RunHistory call={call} act={act} tasks={data.tasks} revision={revision} pollSeconds={busy ? 0 : refreshSeconds ? 2 : 0} />}
-            {tab === 7 && <Operations call={call} health={data.health} revision={revision} tasks={data.tasks} servers={data.servers} />}
-          </fieldset>
-        )}
-      </main>
-    </div>
+          </div>
+        </main>
+      </div>
+    </ConsoleContext.Provider>
   );
 }
 function App() {
   const [token, setToken] = useState(""),
-    [error, setError] = useState(""),
-    [pending, setPending] = useState(false);
-  if (token) return <Console token={token} logout={() => setToken("")} />;
+    [message, setMessage] = useState("");
+  const logout = useCallback((expired = false) => {
+    setToken("");
+    setMessage(expired ? "管理员令牌已失效或已轮换，请重新输入" : "");
+  }, []);
   return (
-    <main className="login">
-      <Brand />
-      <section>
-        <h1>登录控制面</h1>
-        <p>使用 Vane 的管理员令牌管理媒体库。</p>
-        <form
-          onSubmit={async (e) => {
-            e.preventDefault();
-            const form = e.currentTarget;
-            const t = String(new FormData(form).get("token") || "").trim();
-            setPending(true);
-            setError("");
-            try {
-              await client(t)(base + "/accounts");
-              form.reset();
-              setToken(t);
-            } catch (e) {
-              setError(String(e));
-            } finally {
-              setPending(false);
-            }
-          }}
-        >
-          <label>
-            管理员令牌
-            <input
-              name="token"
-              type="password"
-              autoComplete="off"
-              required
-              autoFocus
-            />
-          </label>
-          {error && <p role="alert">{error}</p>}
-          <button disabled={pending}>
-            {pending ? "正在验证…" : "进入控制面　→"}
-          </button>
-        </form>
-      </section>
-    </main>
+    <>
+      {token ? (
+        <Console token={token} logout={logout} />
+      ) : (
+        <LoginPage message={message} onLogin={setToken} />
+      )}
+      <ToastViewport />
+    </>
   );
 }
 createRoot(document.getElementById("root")!).render(<App />);

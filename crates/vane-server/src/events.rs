@@ -19,7 +19,7 @@ use vane_db::{
     repos::{accounts, events},
 };
 use vane_drivers::open115::events::{
-    EventClient, EventCookie, EventError, EventHint, QrTicket, changed_hints,
+    EventClient, EventCookie, EventError, EventHint, changed_hints,
 };
 use vane_sync::{
     Channel, Domain, RunStats,
@@ -28,7 +28,9 @@ use vane_sync::{
 
 pub(crate) struct Session {
     pub account: AccountId,
-    pub ticket: QrTicket,
+    pub status: &'static str,
+    pub error: Option<&'static str>,
+    pub cancel: tokio::sync::watch::Sender<bool>,
     pub expires: Instant,
 }
 pub struct EventService {

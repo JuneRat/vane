@@ -323,9 +323,10 @@ async fn run_endpoint_accepts_a_mode_and_refuses_what_it_cannot_run() {
         Some(serde_json::json!({ "mode": "INCREMENTAL" })),
     )
     .await;
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 202, "{body}");
     assert_eq!(body["mode"], "INCREMENTAL");
     wait_runs(&pool, t, 1).await;
+    wait_idle(app).await;
     let runs = sync_runs::list_for_task(&pool, t, 10).await.unwrap();
     assert_eq!(runs[0].mode, "INCREMENTAL", "no implicit full scan");
     assert_eq!(runs[0].stats["degraded_to_full"], 0);
@@ -347,8 +348,9 @@ async fn run_endpoint_accepts_a_mode_and_refuses_what_it_cannot_run() {
         Some(serde_json::json!({ "mode": "INCREMENTAL" })),
     )
     .await;
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 202, "{body}");
     wait_runs(&pool, t, 2).await;
+    wait_idle(app).await;
     let runs = sync_runs::list_for_task(&pool, t, 10).await.unwrap();
     assert_eq!(runs[0].mode, "INCREMENTAL");
     assert_eq!(runs[0].stats["degraded_to_full"], 0);
@@ -363,9 +365,10 @@ async fn run_endpoint_accepts_a_mode_and_refuses_what_it_cannot_run() {
         Some(serde_json::json!({"mode":"FULL","directory":"/"})),
     )
     .await;
-    assert_eq!(status, 200, "{body}");
+    assert_eq!(status, 202, "{body}");
     assert_eq!(body["mode"], "FULL");
     wait_runs(&pool, t, 3).await;
+    wait_idle(app).await;
     let runs = sync_runs::list_for_task(&pool, t, 10).await.unwrap();
     assert_eq!(runs[0].mode, "FULL");
     wait_idle(app).await;
@@ -639,6 +642,8 @@ async fn trigger_path_resolves_the_task_from_an_absolute_path_and_resumes_paused
     .await;
     assert_eq!(status, 202, "{body}");
     assert_eq!(body["status"], "resumed_paused_run");
+    assert_eq!(body["run_id"], run.id.as_uuid().to_string());
+    assert_eq!(body["mode"], "INCREMENTAL");
     wait_idle(app).await;
     let runs = sync_runs::list_for_task(&pool, t, 10).await.unwrap();
     assert_eq!(

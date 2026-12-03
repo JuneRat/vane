@@ -1,0 +1,193 @@
+import { Progress } from "../../components/ui/Progress";
+import { Button } from "../../components/ui/Button";
+import { useState } from "react";
+import { useConsole, usePageAction } from "../../lib/console";
+import { useRoute, navigate, href } from "../../lib/router";
+import { expiry, expiryTone } from "../../lib/format";
+import { accountStatuses, accountTones } from "../../lib/labels";
+import { usePollingQuery } from "../../hooks/usePollingQuery";
+import { AccountEditor } from "./AccountEditor";
+import { QrAuthFlow } from "../../components/domain/QrAuthFlow";
+import { EventAuthorization } from "../../components/domain/EventSync";
+import { QuotaMeter } from "../../components/domain/QuotaMeter";
+import { Modal } from "../../components/ui/Modal";
+import { Tabs } from "../../components/ui/Tabs";
+import { Card } from "../../components/ui/Card";
+import { Badge } from "../../components/ui/Badge";
+import type { Account, Task } from "../../api";
+export function AccountsPage() {
+  const { call, seconds } = useConsole(),
+    route = useRoute();
+  const query = usePollingQuery<Account[] | Account>(
+      call,
+      "/api/v1/accounts" + (route.id ? "/" + route.id : ""),
+      seconds,
+    ),
+    tasks = usePollingQuery<Task[]>(
+      call,
+      route.id ? "/api/v1/sync-tasks" : null,
+    );
+  const { act } = usePageAction(query.reload);
+  const [modal, setModal] = useState(false);
+  const list = Array.isArray(query.data) ? query.data : [];
+  const account =
+    query.data && !Array.isArray(query.data) ? query.data : undefined;
+  const section = route.section || "overview";
+  return (
+    <>
+      {query.error && (
+        <p
+          role="alert"
+          className="my-2.5 wrap-anywhere rounded-lg border border-warn bg-surface px-4 py-3 text-sm text-warn"
+        >
+          数据可能过期：{query.error}
+        </p>
+      )}
+      {route.id ? (
+        <>
+          <a
+            className="focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-accent text-accent hover:underline"
+            href="#/accounts"
+          >
+            返回账号列表
+          </a>
+          {account && (
+            <>
+              <div className="flex items-center gap-4">
+                <h2 className="text-xl font-semibold">{account.name}</h2>
+                <Badge
+                  tone={
+                    accountTones[account.status as keyof typeof accountTones] ||
+                    "neutral"
+                  }
+                >
+                  {accountStatuses[account.status]}
+                </Badge>
+              </div>
+              <Tabs
+                items={[
+                  ["overview", "概览与配额"],
+                  ["auth", "授权与事件同步"],
+                  ["settings", "限流与设置"],
+                ]}
+                value={section}
+                onChange={(s) => navigate(`accounts/${account.id}/${s}`)}
+              />
+              {section === "overview" ? (
+                <>
+                  <Card title="配额与授权">
+                    <QuotaMeter a={account} />
+                  </Card>
+                  <Card title="关联任务">
+                    {tasks.data
+                      ?.filter((t) => t.account_id === account.id)
+                      .map((t) => (
+                        <a
+                          className="focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-accent flex min-w-0 flex-wrap items-center gap-2.5 border-b border-line py-[18px] text-ink hover:text-accent hover:no-underline last:border-b-0 md:gap-[18px]"
+                          key={t.id}
+                          href={href(`tasks/${t.id}/sync`)}
+                        >
+                          {t.name}
+                          <span className="text-xs">{t.remote_root_path}</span>
+                        </a>
+                      ))}
+                  </Card>
+                </>
+              ) : section === "auth" ? (
+                <>
+                  <Card title="OpenAPI 授权">
+                    <p className="my-2.5 wrap-anywhere text-muted">
+                      {accountStatuses[account.status]} ·{" "}
+                      {expiry(account.refresh_token_expires_at)}
+                    </p>
+                    <Button onClick={() => setModal(true)}>
+                      {account.status === "REAUTH_REQUIRED"
+                        ? "重新扫码授权"
+                        : "更新 OpenAPI 授权"}
+                    </Button>
+                  </Card>
+                  <EventAuthorization account={account} call={call} act={act} />
+                </>
+              ) : (
+                <AccountEditor
+                  key={account.id}
+                  account={account}
+                  tasks={tasks.data || []}
+                  call={call}
+                  act={act}
+                />
+              )}
+            </>
+          )}
+        </>
+      ) : (
+        <Card
+          title="网盘账号"
+          description="管理 115 授权、配额与事件同步"
+          actions={
+            <Button onClick={() => setModal(true)}>添加 115 账号</Button>
+          }
+        >
+          {list.map((a) => (
+            <a
+              className="focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-accent flex min-w-0 flex-wrap items-center gap-2.5 border-b border-line py-[18px] text-ink hover:text-accent hover:no-underline last:border-b-0 md:gap-[18px]"
+              href={href(`accounts/${a.id}`)}
+              key={a.id}
+            >
+              <div className="min-w-[180px] flex-1 basis-full md:basis-auto">
+                <strong className="text-[15px]">{a.name}</strong>
+                <small
+                  className={
+                    "block font-normal wrap-anywhere text-xs " +
+                    expiryTone(a.refresh_token_expires_at)
+                  }
+                >
+                  Refresh Token {expiry(a.refresh_token_expires_at)}
+                </small>
+              </div>
+              <Badge
+                tone={
+                  accountTones[a.status as keyof typeof accountTones] ||
+                  "neutral"
+                }
+              >
+                {accountStatuses[a.status]}
+              </Badge>
+              <span className="text-xs">
+                事件{a.events?.enabled ? "已启用" : "未启用"}
+              </span>
+              <div className="min-w-[130px]">
+                <small className="block font-normal wrap-anywhere text-xs text-muted">
+                  分钟配额 {a.quota_state.window_snapshot?.windows?.minute || 0}{" "}
+                  / {a.limits.qpm}
+                </small>
+                <Progress
+                  max={a.limits.qpm}
+                  value={a.quota_state.window_snapshot?.windows?.minute || 0}
+                />
+              </div>
+            </a>
+          ))}
+          {!list.length && (
+            <p className="my-2.5 wrap-anywhere px-3 py-6 text-center text-sm text-muted">
+              尚未添加网盘账号
+            </p>
+          )}
+        </Card>
+      )}
+      {modal && (
+        <Modal
+          title={account ? "重新扫码授权" : "添加 115 账号"}
+          onClose={() => setModal(false)}
+        >
+          <QrAuthFlow
+            account={account}
+            call={call}
+            act={act}
+            onCreated={() => setModal(false)}
+          />
+        </Modal>
+      )}
+    </>
+  );
+}

@@ -24,6 +24,7 @@ const COLUMNS: &str = "id, task_id, account_id, driver_kind, file_id, play_key, 
 pub struct CatalogFilter<'a> {
     pub task: Option<TaskId>,
     pub status: Option<FileStatus>,
+    pub statuses: Vec<FileStatus>,
     pub category: Option<FileCategory>,
     pub query: &'a str,
     pub after: Option<Uuid>,
@@ -37,7 +38,7 @@ pub async fn catalog_page(
     let rows: Vec<MediaFileRow> = sqlx::query_as(&format!(
         "SELECT {COLUMNS} FROM media_files
          WHERE ($1::uuid IS NULL OR task_id = $1)
-           AND ($2::varchar IS NULL OR status = $2)
+           AND (cardinality($2::varchar[]) = 0 OR status = ANY($2))
            AND ($3::varchar IS NULL OR file_category = $3)
            AND ($4 = '' OR strpos(lower(remote_rel_path), lower($4)) > 0
              OR strpos(lower(coalesce(local_rel_path, '')), lower($4)) > 0
@@ -47,7 +48,14 @@ pub async fn catalog_page(
          ORDER BY id LIMIT $6"
     ))
     .bind(filter.task.map(|id| id.as_uuid()))
-    .bind(filter.status.map(FileStatus::as_str))
+    .bind(
+        filter
+            .status
+            .into_iter()
+            .chain(filter.statuses.iter().copied())
+            .map(FileStatus::as_str)
+            .collect::<Vec<_>>(),
+    )
     .bind(filter.category.map(FileCategory::as_str))
     .bind(filter.query)
     .bind(filter.after)
