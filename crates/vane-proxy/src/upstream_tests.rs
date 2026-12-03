@@ -4,7 +4,7 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use vane_core::{entity::UpstreamUrl, enums::ServerKind, ids::MediaServerId, secret::SecretString};
+use vane_core::{entity::UpstreamUrl, enums::ServerKind, ids::MediaServerId};
 
 use crate::{
     LinkResolver, MediaServerRoute, ProxyConfig, ProxyState, ResolveError, ResolveRequest,
@@ -106,7 +106,6 @@ async fn fixture(reply: Reply, trust: bool) -> (std::net::SocketAddr, Tasks) {
         id: MediaServerId::from_uuid(uuid::Uuid::from_u128(1)),
         kind: ServerKind::Emby,
         upstream: UpstreamUrl::new(&format!("https://localhost:{upstream_port}")).unwrap(),
-        api_key: SecretString::new("test-only"),
         route_host: Some("tls.media".to_owned()),
         resolver_host: None,
         resolver_allow_cidrs: Arc::from([]),

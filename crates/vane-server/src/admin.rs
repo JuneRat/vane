@@ -174,6 +174,10 @@ pub fn router(app: Arc<App>) -> Router {
 
 /// [`router`] with an explicit webhook limiter (tests construct their own).
 pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLimiter>) -> Router {
+    let core = crate::sidecar::CoreSidecar::new(app.proxy.clone(), {
+        let app = app.clone();
+        Arc::new(move || app.cfg().sidecar_token.clone())
+    });
     let state = Arc::new(AdminState {
         app,
         webhook_limiter,
@@ -228,6 +232,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route("/assets/app.css", get(ui_css))
         .fallback(ui_fallback)
         .with_state(state)
+        .merge(core.router())
 }
 
 fn static_asset(content: &'static str, content_type: &'static str) -> Response {
@@ -264,7 +269,9 @@ async fn ui_css() -> Response {
 }
 async fn ui_fallback(req: Request) -> Response {
     let p = req.uri().path();
-    if p == "/api"
+    if p == "/internal"
+        || p.starts_with("/internal/")
+        || p == "/api"
         || p.starts_with("/api/")
         || p.starts_with("/assets/")
         || req.method() != axum::http::Method::GET

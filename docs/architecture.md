@@ -430,3 +430,33 @@ MediaInfo 预热已于 2026-12-02 完成隔离测试库和真实 115 的[协议�
 - **同步恢复与文件安全**：断点事务提交前/后分别崩溃恢复、同一 `run_seq` 下 `missing_scans` 幂等不重复累加、四重删除门控与非覆盖移动（`NOREPLACE` / `persist_noclobber`）、`WRITING`/`MOVING` 写前意向恢复与清库重扫强指纹安全纳管（含异内容 NFO/无 `sha1` 元数据拒绝纳管）、路径清洗/Windows 保留名/截断/同名多版本粘性碰撞、符号链接 `dirfd` + `O_NOFOLLOW` 越界防护。
 - **数据库与锁安全**：`PgAdvisoryLockGuard` 取消/Panic/解锁失败时关闭底层连接（不脏归还连接池）、迁移脚本与部分索引受控 SQL 字面量（如 `'ACTIVE'`）与 `vane-core` 枚举一致性校验、已有记录任务禁止 `PATCH` 变更归属字段。
 - **平铺倒序增量与定点入库（P2-1.3）**：wiremock 断言 `list_flat_recent` 固定 `custom_order=2&o=user_utime&asc=0&show_dir=0&cur=0&record_open_time=0`、`limit` 钳制 ≤ 1150（请求 5000 → 发出 1150）、从不发送 `user__utime`，`dir_ancestors` 单次 `cid=<pid>&limit=1` 请求读取 `path[]`（数字 `cid` 精确为字符串、无 `path[]` 为 `Protocol`）；`#[ignore]` PG 集成测试覆盖：早停水印（第一条低于阈值的条目后不再请求下一页、水印单调推进到本轮最新 `upt`、无水印退化为 `FULL` 并播种）、未知 `pid` 经 `path[]` O(1) 回填 `cloud_dirs` 且本轮同目录只查一次、祖先链不含任务根即跨根拒绝（零落盘、零快照）、增量页偏移断点 429 暂停/续扫且暂停不推进水印、`PATH_TRIGGER` 逐级定位只列目标子树、不存在目标 `ABORTED_ERROR`、定位途中 429 带 `target` 断点续扫、目录上限截断与路径治理；**增量/定点零推进 `missing_scans`、零删除、零 `pending_deletes`**，且不收敛孤儿意向、不采纳"已消失"身份。`vane-server` 侧：`/run` 的 `mode` 校验与退化、`trigger-path` 未配置 `404` / 错误密钥与 Admin Token `401` / 正确密钥 `202` / 入口限流 `429`（含"限流先于鉴权"）、相对路径须带 `task_id`、绝对路径取最长根任务且并列 `400`、锁忙 `409`、存在暂停运行时优先续扫；双 Cron 热重载与清空剪枝、`PAUSED_COOLDOWN` 优先于增量槽。
+
+
+## 9. Phase 3：core 与无状态 proxy（2026-12-03）
+
+`vane [all]` 保持单进程默认部署。`vane core` 启动数据库、Admin API、同步调度、预热、告警与唯一 DirectLinkResolver/QuotaGovernor/Singleflight/CDN 缓存，默认仍提供内部 resolver；不绑定主代理或媒体服务器额外端口。`vane proxy` 只连接 core，持有脱敏路由策略、客户端鉴权/路径缓存及活跃播放窗口；不加载数据库、主密钥、115 App ID、网盘令牌或媒体服务器管理员 API Key。`MediaServerRoute` 已移除管理员密钥，后台通知仍从 core 的领域配置单独读取。
+
+### 9.1 启动与配置
+
+| TOML 键 | 环境变量 / CLI | 默认与要求 |
+| --- | --- | --- |
+| `sidecar_token` | `VANE_SIDECAR_TOKEN` / `--sidecar-token` | all/core 可选，缺省关闭内部端点；proxy 必填；必须与 Admin Token 不同 |
+| `core_url` | `VANE_CORE_URL` / `--core-url` | proxy 必填；HTTP(S) 基址，无 userinfo/query/fragment 或末尾斜杠 |
+| `sidecar_poll_secs` | `VANE_SIDECAR_POLL_SECS` / `--sidecar-poll-secs` | proxy 默认 5，范围 1–60 秒 |
+| `proxy_listen` | `VANE_PROXY_LISTEN` / `--proxy-listen` | all/proxy 默认 `0.0.0.0:8097`；core 不绑定 |
+| `resolver_enabled` | `VANE_RESOLVER_ENABLED` / `--resolver-enabled` | all/core 默认 true；proxy 默认 false，显式 resolver_listen 则默认启用 |
+| `resolver_listen` | `VANE_RESOLVER_LISTEN` / `--resolver-listen` | 启用时默认 `127.0.0.1:19798`；遵守 shared/strict 策略 |
+
+配置优先级仍为 CLI > env > TOML > defaults。proxy 使用独立的最小 bootstrap 类型，无需填充虚假控制面凭据。首份快照成功且领域校验通过后才绑定播放监听器并进入就绪；失败直接退出。后续轮询失败保留最后有效快照。`SIGHUP` 重读配置并刷新快照；core 同样热轮换独立令牌。监听地址及媒体服务器 `listen_port` 的新增/修改需要重启对应进程；快照发现端口变化会明确告警，不能把路由更新当成端口已绑定。SIGTERM/SIGINT 停止轮询及上报，再以 5 秒宽限期排空监听器。
+
+### 9.2 内部协议（core Admin listener）
+
+三端点仅接受独立 Sidecar Bearer；未配置令牌时均为 404，错令牌、Admin Token 或重复 Authorization 头为 401。控制面 SPA fallback 不接管 `/internal/` 路径。通信使用 reqwest/rustls，禁重定向、连接超时 5 秒、请求超时 30 秒；JSON 响应上限 2 MiB，上行正文上限 128 KiB，错误正文不进入日志。
+
+- `GET /internal/v1/proxy/snapshot`：version=1、servers 与 policy。路由含 id/kind/upstream/route_host/listen_port/resolver_host/resolver_allow_cidrs/allowed_tasks/task_roots/path_prefix_map；policy 含 internal_bases/trusted_proxy_hops/head_passthrough/resolver_isolation_mode。确定性排序后计算内容 ETag，支持 If-None-Match → 304；无任何凭据。proxy 还原时逐项调用 URL、Host、CIDR、路径和枚举构造器，拒绝重复或无效路由身份、未知版本/字段与越界集合。策略和表以同一 ArcSwap 原子替换，缓存清理；缓存路由身份包含上游及任务推断信息，防止旧上游授权穿过路由更新。
+- `POST /internal/v1/proxy/resolve`：driver/play_key/allowed_tasks/user_agent/client_ip/class。class 只允许既有 `P0_PLAYBACK`、`P2_BACKGROUND`；播放键仍为字符串，UA 原字节转发。成功返回 location/expires_at；错误 `{error:{code}}` 固定映射为 404 not_found（含跨账号歧义）、503 rate_limited、502 upstream。禁止序列化后端错误详情或歧义账号。所有 proxy 共享 core 的唯一 governor、取消安全 singleflight 与 CDN 缓存，无 Redis。
+- `POST /internal/v1/proxy/playback-active`：`{keys:[{play_key,age_ms}]}`，单批最多 256。proxy 本地立即标记，经最多 1024 个键的有界去重队列每秒异步批报；上报失败只告警、保留有界未过期观测，绝不等待网络后再播放。core 按观测年龄还原时间，旧观测不覆盖新观测、不延长十分钟 TTL。每次真实播放观测才入队，不能定时重报整份活跃窗口。跨节点上报生效后，媒体服务器 ffmpeg 访问 core `/p/` 获得同样的 P0/Lavf 提权；首次上报前存在至多一轮上报间隔的窗口，失败时仍按正常 P2 规则处理。
+
+### 9.3 验证
+
+离线环回测试组合 core HTTP 端点、两个媒体方言、mock 115 驱动和远端 resolver，覆盖权限拒绝、单跳 302、转码回源、两条 WebSocket 路径及真实双向帧、ETag/304 与实体变化后快照更新、缺失/错误/控制面令牌、快照零凭据、结构化错误脱敏和核心不可达 502。实际 proxy 子进程在清空环境、显式空 TOML 下启动，跨进程上报后 core `/p/` 的 Lavf 请求使用 P0，并通过 SIGHUP 与优雅 SIGTERM；边缘无数据库连接。队列边界和旧观测不覆盖新观测有确定性单元覆盖。所有默认 Mock 不访问真实网盘或生产实例。

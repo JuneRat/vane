@@ -499,7 +499,6 @@ pub async fn load_server_table(pool: &PgPool, key: &MasterKey) -> Result<ServerT
             id: server.id(),
             kind: server.server_kind(),
             upstream: server.upstream_url().clone(),
-            api_key: server.api_key().clone(),
             route_host: server.route_host().map(str::to_owned),
             resolver_host: server.resolver_host().map(str::to_owned),
             resolver_allow_cidrs: Arc::from(server.resolver_allow_cidrs().to_vec()),

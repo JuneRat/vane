@@ -81,11 +81,15 @@ impl Default for ProxyConfig {
 pub struct ProxyInitError(pub String);
 
 /// Shared state behind both routers.
+#[derive(Debug, Clone)]
+pub struct ProxySnapshot {
+    pub cfg: Arc<ProxyConfig>,
+    pub servers: Arc<ServerTable>,
+}
+
 pub struct ProxyState {
     /// Static policy; swapped lock-free by `set_config` (`SIGHUP`).
-    cfg: ArcSwap<ProxyConfig>,
-    /// `media_servers` routing table, swapped lock-free by the server crate.
-    pub servers: ArcSwap<ServerTable>,
+    snapshot: ArcSwap<ProxySnapshot>,
     /// Playback link source (implemented in `vane-server`).
     pub resolver: Arc<dyn LinkResolver>,
     upstream: upstream::UpstreamClient,
@@ -105,7 +109,7 @@ pub struct ProxyState {
 impl std::fmt::Debug for ProxyState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProxyState")
-            .field("cfg", &self.cfg.load())
+            .field("cfg", &self.snapshot.load().cfg)
             .finish_non_exhaustive()
     }
 }
@@ -128,8 +132,10 @@ impl ProxyState {
             .build();
         let upstream = upstream::UpstreamClient::new().map_err(ProxyInitError)?;
         Ok(Self {
-            cfg: ArcSwap::from_pointee(cfg),
-            servers: ArcSwap::from_pointee(servers),
+            snapshot: ArcSwap::from_pointee(ProxySnapshot {
+                cfg: Arc::new(cfg),
+                servers: Arc::new(servers),
+            }),
             resolver,
             upstream,
             auth_cache,
@@ -148,25 +154,51 @@ impl ProxyState {
     /// Current static policy snapshot.
     #[must_use]
     pub fn cfg(&self) -> Arc<ProxyConfig> {
-        self.cfg.load_full()
+        self.snapshot.load().cfg.clone()
     }
 
     /// Swap the static policy (`SIGHUP`): bases/aliases, `trusted_proxy_hops`,
     /// `head_passthrough` take effect on the next request. Cache TTLs (mapping,
     /// auth, active-playback) are fixed at construction.
     pub fn set_config(&self, cfg: ProxyConfig) {
-        self.cfg.store(Arc::new(cfg));
+        let cfg = Arc::new(cfg);
+        self.snapshot.rcu(|old| ProxySnapshot {
+            cfg: cfg.clone(),
+            servers: old.servers.clone(),
+        });
+        self.auth_cache.invalidate_all();
+        self.mapping_cache.invalidate_all();
     }
 
     /// Swap the routing table (Admin API write or `SIGHUP`).
     pub fn set_servers(&self, servers: ServerTable) {
-        self.servers.store(Arc::new(servers));
+        let servers = Arc::new(servers);
+        self.snapshot.rcu(|old| ProxySnapshot {
+            cfg: old.cfg.clone(),
+            servers: servers.clone(),
+        });
+        self.auth_cache.invalidate_all();
+        self.mapping_cache.invalidate_all();
     }
 
     /// Current routing table snapshot.
     #[must_use]
     pub fn servers(&self) -> Arc<ServerTable> {
-        self.servers.load_full()
+        self.snapshot.load().servers.clone()
+    }
+
+    /// Install the policy and routing table as one coherent lock-free snapshot.
+    pub fn set_snapshot(&self, cfg: ProxyConfig, servers: ServerTable) {
+        self.snapshot.store(Arc::new(ProxySnapshot {
+            cfg: Arc::new(cfg),
+            servers: Arc::new(servers),
+        }));
+        self.auth_cache.invalidate_all();
+        self.mapping_cache.invalidate_all();
+    }
+
+    pub fn snapshot(&self) -> Arc<ProxySnapshot> {
+        self.snapshot.load_full()
     }
 
     pub(crate) fn upstream(&self) -> &upstream::UpstreamClient {
@@ -243,9 +275,11 @@ pub async fn attach_connection_info(
     next: axum::middleware::Next,
 ) -> axum::response::Response {
     let peer = connect_info.map(|axum::Extension(ci)| ci.0.ip());
-    if let Some(ip) = client_ip(&req, peer, state.cfg().trusted_proxy_hops) {
+    let snapshot = state.snapshot();
+    if let Some(ip) = client_ip(&req, peer, snapshot.cfg.trusted_proxy_hops) {
         req.extensions_mut().insert(ClientIp(ip));
     }
+    req.extensions_mut().insert(snapshot);
     next.run(req).await
 }
 

@@ -11,7 +11,6 @@ use vane_core::{
     enums::{DriverKind, QuotaClass, ServerKind},
     ids::{MediaServerId, PlayKey, TaskId},
     path::LocalRoot,
-    secret::SecretString,
 };
 use vane_proxy::{
     LinkResolver, MediaServerRoute, ProxyConfig, ProxyState, ResolveError, ResolveRequest,
@@ -132,7 +131,6 @@ pub fn server_with_kind(id: u8, spec: ServerSpec, kind: ServerKind) -> MediaServ
         id: MediaServerId::from_uuid(uuid::Uuid::from_u128(u128::from(id))),
         kind,
         upstream: UpstreamUrl::new(&spec.upstream).unwrap(),
-        api_key: SecretString::new("admin-key"),
         route_host: spec.host.map(str::to_owned),
         resolver_host: None,
         resolver_allow_cidrs: Arc::from([]),

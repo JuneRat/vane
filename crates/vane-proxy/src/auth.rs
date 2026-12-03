@@ -21,6 +21,7 @@ use vane_core::{ids::MediaServerId, secret::SecretString};
 /// Authorization cache key: `(media_server_id, blake3(token)[..16], item_id)`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct AuthKey {
+    pub routing: [u8; 32],
     pub server: MediaServerId,
     pub token_hash: [u8; 16],
     pub item: String,
@@ -30,12 +31,19 @@ impl AuthKey {
     /// Build the key for a server/token/item triple.
     pub fn new(server: MediaServerId, token: &SecretString, item: &str) -> Self {
         Self {
+            routing: [0; 32],
             server,
             token_hash: blake3::hash(token.expose().as_bytes()).as_bytes()[..16]
                 .try_into()
                 .unwrap_or([0; 16]),
             item: item.to_owned(),
         }
+    }
+
+    pub fn for_route(server: &crate::MediaServerRoute, token: &SecretString, item: &str) -> Self {
+        let mut key = Self::new(server.id, token, item);
+        key.routing = server.cache_namespace();
+        key
     }
 }
 

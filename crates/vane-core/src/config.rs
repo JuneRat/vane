@@ -152,6 +152,15 @@ pub struct ConfigLayer {
     /// Explicit config file path (`--config` / `VANE_CONFIG`).
     #[serde(skip)]
     pub config_path: Option<PathBuf>,
+    /// Dedicated core/proxy protocol token; never the Admin token.
+    #[serde(deserialize_with = "de_secret")]
+    pub sidecar_token: Option<SecretString>,
+    /// Core control-plane HTTP(S) base for a stateless proxy.
+    pub core_url: Option<String>,
+    /// Snapshot poll interval (1–60 seconds).
+    pub sidecar_poll_secs: Option<u64>,
+    /// Whether to bind the internal /p/ listener.
+    pub resolver_enabled: Option<bool>,
     /// `VANE_DATABASE_URL` (redacted in `Debug`).
     pub database_url: Option<DatabaseUrl>,
     /// Persistent data directory (master key / salt live here).
@@ -199,6 +208,34 @@ pub struct ConfigLayer {
 }
 
 impl ConfigLayer {
+    /// Merge file, environment and CLI without requiring any role's credentials.
+    pub fn load_merged(
+        cli: &Self,
+        env: &dyn EnvSource,
+        default_paths: &[&str],
+    ) -> Result<(Self, Option<PathBuf>), ConfigError> {
+        let env_layer = ConfigLayer::from_env(env)?;
+        let explicit = cli
+            .config_path
+            .clone()
+            .or_else(|| env_layer.config_path.clone());
+        let (toml_layer, config_file) = match explicit {
+            Some(path) => {
+                let layer = ConfigLayer::from_toml_file(&path)?;
+                (layer, Some(path))
+            }
+            None => match default_paths.iter().map(Path::new).find(|p| p.is_file()) {
+                Some(path) => {
+                    let layer = ConfigLayer::from_toml_file(path)?;
+                    (layer, Some(path.to_path_buf()))
+                }
+                None => (ConfigLayer::default(), None),
+            },
+        };
+        let merged = toml_layer.overridden_by(&env_layer).overridden_by(cli);
+        Ok((merged, config_file))
+    }
+
     /// Read every recognised `VANE_*` variable. Empty strings count as unset.
     pub fn from_env(env: &dyn EnvSource) -> Result<Self, ConfigError> {
         let invalid = |key: &'static str, v: &str| ConfigError::EnvVar {
@@ -223,6 +260,12 @@ impl ConfigLayer {
             }))
         };
         Ok(Self {
+            sidecar_token: opt("VANE_SIDECAR_TOKEN").map(SecretString::new),
+            core_url: opt("VANE_CORE_URL"),
+            sidecar_poll_secs: opt("VANE_SIDECAR_POLL_SECS")
+                .map(|v| v.parse().map_err(|_| invalid("VANE_SIDECAR_POLL_SECS", &v)))
+                .transpose()?,
+            resolver_enabled: boolean("VANE_RESOLVER_ENABLED")?,
             config_path: opt(ENV_CONFIG).map(PathBuf::from),
             database_url: opt(ENV_DATABASE_URL).map(DatabaseUrl::new),
             data_dir: opt(ENV_DATA_DIR).map(PathBuf::from),
@@ -286,6 +329,10 @@ impl ConfigLayer {
             ($($f:ident),+ $(,)?) => { $( if over.$f.is_some() { self.$f = over.$f.clone(); } )+ };
         }
         take!(
+            sidecar_token,
+            core_url,
+            sidecar_poll_secs,
+            resolver_enabled,
             config_path,
             database_url,
             data_dir,
@@ -363,6 +410,10 @@ fn parse_bool(raw: &str) -> Option<bool> {
 /// Fully resolved, validated static configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaticConfig {
+    /// Dedicated core/proxy token; absence disables internal endpoints.
+    pub sidecar_token: Option<SecretString>,
+    /// Bind the internal resolver (default true for all/core).
+    pub resolver_enabled: bool,
     /// Config file that contributed TOML values, if any.
     pub config_file: Option<PathBuf>,
     /// PostgreSQL connection string (redacted in `Debug`).
@@ -444,25 +495,7 @@ impl StaticConfig {
         env: &dyn EnvSource,
         default_paths: &[&str],
     ) -> Result<Self, ConfigError> {
-        let env_layer = ConfigLayer::from_env(env)?;
-        let explicit = cli
-            .config_path
-            .clone()
-            .or_else(|| env_layer.config_path.clone());
-        let (toml_layer, config_file) = match explicit {
-            Some(path) => {
-                let layer = ConfigLayer::from_toml_file(&path)?;
-                (layer, Some(path))
-            }
-            None => match default_paths.iter().map(Path::new).find(|p| p.is_file()) {
-                Some(path) => {
-                    let layer = ConfigLayer::from_toml_file(path)?;
-                    (layer, Some(path.to_path_buf()))
-                }
-                None => (ConfigLayer::default(), None),
-            },
-        };
-        let merged = toml_layer.overridden_by(&env_layer).overridden_by(cli);
+        let (merged, config_file) = ConfigLayer::load_merged(cli, env, default_paths)?;
         StaticConfig::resolve(merged, config_file)
     }
 
@@ -536,7 +569,15 @@ impl StaticConfig {
                 .to_ascii_lowercase(),
         )
         .map_err(|_| invalid("nfo_extension", "must match ^[a-z0-9]{1,8}$"))?;
+        let sidecar_token = layer
+            .sidecar_token
+            .filter(|s| !s.expose().trim().is_empty());
+        if sidecar_token.as_ref().is_some_and(|s| s == &admin_token) {
+            return Err(invalid("sidecar_token", "must differ from admin_token"));
+        }
         Ok(Self {
+            sidecar_token,
+            resolver_enabled: layer.resolver_enabled.unwrap_or(true),
             config_file,
             database_url,
             data_dir,
@@ -591,6 +632,76 @@ impl StaticConfig {
     }
 }
 
+/// Minimal bootstrap for the stateless proxy role; no database or netdisk keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyBootstrapConfig {
+    pub core_url: crate::entity::UpstreamUrl,
+    pub sidecar_token: SecretString,
+    pub proxy_listen: SocketAddr,
+    pub resolver_listen: Option<SocketAddr>,
+    pub sidecar_poll_secs: u64,
+    pub log_level: LogLevel,
+}
+impl ProxyBootstrapConfig {
+    pub fn load(cli: &ConfigLayer, env: &dyn EnvSource) -> Result<Self, ConfigError> {
+        Self::load_with(cli, env, DEFAULT_CONFIG_PATHS)
+    }
+    pub fn load_with(
+        cli: &ConfigLayer,
+        env: &dyn EnvSource,
+        paths: &[&str],
+    ) -> Result<Self, ConfigError> {
+        Self::resolve(ConfigLayer::load_merged(cli, env, paths)?.0)
+    }
+    pub fn resolve(layer: ConfigLayer) -> Result<Self, ConfigError> {
+        let core_url = crate::entity::UpstreamUrl::new(
+            &layer.core_url.ok_or(ConfigError::Missing("core_url"))?,
+        )
+        .map_err(|_| ConfigError::Invalid {
+            field: "core_url",
+            reason: "expected an HTTP(S) base without credentials, query or fragment".into(),
+        })?;
+        let sidecar_token = layer
+            .sidecar_token
+            .filter(|s| !s.expose().trim().is_empty())
+            .ok_or(ConfigError::Missing("sidecar_token"))?;
+        if layer
+            .admin_token
+            .as_ref()
+            .is_some_and(|s| s == &sidecar_token)
+        {
+            return Err(ConfigError::Invalid {
+                field: "sidecar_token",
+                reason: "must differ from admin_token".into(),
+            });
+        }
+        let sidecar_poll_secs = layer.sidecar_poll_secs.unwrap_or(5);
+        if !(1..=60).contains(&sidecar_poll_secs) {
+            return Err(ConfigError::Invalid {
+                field: "sidecar_poll_secs",
+                reason: "must be 1–60".into(),
+            });
+        }
+        let enabled = layer
+            .resolver_enabled
+            .unwrap_or(layer.resolver_listen.is_some());
+        Ok(Self {
+            core_url,
+            sidecar_token,
+            proxy_listen: layer
+                .proxy_listen
+                .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 8097))),
+            resolver_listen: enabled.then(|| {
+                layer
+                    .resolver_listen
+                    .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 19798)))
+            }),
+            sidecar_poll_secs,
+            log_level: layer.log_level.unwrap_or_default(),
+        })
+    }
+}
+
 /// Default video extension whitelist.
 pub const DEFAULT_VIDEO_EXTS: &[&str] = &[
     "mkv", "mp4", "iso", "m2ts", "ts", "avi", "mov", "wmv", "flv", "webm", "mpg", "mpeg", "m4v",
@@ -604,6 +715,61 @@ pub const DEFAULT_IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "tbn", "
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_bootstrap_requires_only_dedicated_core_configuration() {
+        let cfg = ProxyBootstrapConfig::load_with(
+            &ConfigLayer::default(),
+            &map(&[
+                ("VANE_CORE_URL", "https://core.lan:19799"),
+                ("VANE_SIDECAR_TOKEN", "edge-secret"),
+            ]),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(cfg.sidecar_poll_secs, 5);
+        assert_eq!(cfg.resolver_listen, None);
+        assert_eq!(cfg.proxy_listen.port(), 8097);
+        assert!(!format!("{cfg:?}").contains("edge-secret"));
+        for layer in [
+            ConfigLayer::default(),
+            ConfigLayer {
+                core_url: Some("http://core".into()),
+                ..Default::default()
+            },
+            ConfigLayer {
+                core_url: Some("http://user:secret@core".into()),
+                sidecar_token: Some(SecretString::new("edge")),
+                ..Default::default()
+            },
+            ConfigLayer {
+                core_url: Some("http://core".into()),
+                sidecar_token: Some(SecretString::new("edge")),
+                sidecar_poll_secs: Some(0),
+                ..Default::default()
+            },
+            ConfigLayer {
+                core_url: Some("http://core".into()),
+                sidecar_token: Some(SecretString::new("edge")),
+                admin_token: Some(SecretString::new("edge")),
+                ..Default::default()
+            },
+        ] {
+            let e = ProxyBootstrapConfig::resolve(layer).unwrap_err();
+            assert!(!e.to_string().contains("user:secret"));
+        }
+        let cfg = ProxyBootstrapConfig::resolve(ConfigLayer {
+            core_url: Some("http://core".into()),
+            sidecar_token: Some(SecretString::new("edge")),
+            resolver_enabled: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(cfg.resolver_listen.unwrap().port(), 19798);
+        let mut layer = ConfigLayer::from_env(&map(&required_env())).unwrap();
+        layer.sidecar_token = layer.admin_token.clone();
+        assert!(StaticConfig::resolve(layer, None).is_err());
+    }
 
     fn map(pairs: &[(&'static str, &str)]) -> impl EnvSource {
         struct M(std::collections::HashMap<String, String>);

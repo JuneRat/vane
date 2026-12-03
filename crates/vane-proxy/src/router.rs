@@ -11,7 +11,6 @@ use vane_core::{
     enums::ServerKind,
     ids::{MediaServerId, TaskId},
     path::LocalRoot,
-    secret::SecretString,
 };
 
 /// One media server as seen by the proxy: routing key, upstream and the task
@@ -21,8 +20,6 @@ pub struct MediaServerRoute {
     pub id: MediaServerId,
     pub kind: ServerKind,
     pub upstream: UpstreamUrl,
-    /// Admin API key — background refresh notifications only, never playback auth.
-    pub api_key: SecretString,
     /// Lower-case `Host` to match exactly, if any.
     pub route_host: Option<String>,
     /// Internal resolver host and trusted source networks (enabled instances only).
@@ -46,7 +43,6 @@ impl std::fmt::Debug for MediaServerRoute {
             .field("id", &self.id)
             .field("kind", &self.kind)
             .field("upstream", &self.upstream)
-            .field("api_key", &self.api_key)
             .field("route_host", &self.route_host)
             .field("listen_port", &self.listen_port)
             .field("allowed_tasks", &self.allowed_tasks.len())
@@ -55,6 +51,27 @@ impl std::fmt::Debug for MediaServerRoute {
 }
 
 impl MediaServerRoute {
+    /// Cache identity changes when routing, upstream or task inference changes.
+    pub fn cache_namespace(&self) -> [u8; 32] {
+        let mut tasks: Vec<_> = self.allowed_tasks.iter().copied().collect();
+        tasks.sort();
+        *blake3::hash(
+            format!(
+                "{:?}",
+                (
+                    &self.upstream,
+                    self.kind,
+                    &self.route_host,
+                    self.listen_port,
+                    tasks,
+                    &self.task_roots,
+                    &self.path_prefix_map
+                )
+            )
+            .as_bytes(),
+        )
+        .as_bytes()
+    }
     /// Map an upstream `Item.Path` (container view) onto the host view using
     /// the longest matching `path_prefix_map` entry; `None` when none applies.
     #[must_use]
@@ -229,7 +246,6 @@ mod tests {
             id: MediaServerId::from_uuid(uuid::Uuid::from_u128(u128::from(id))),
             kind: ServerKind::Emby,
             upstream: UpstreamUrl::new("http://upstream").unwrap(),
-            api_key: SecretString::new("k"),
             route_host: host.map(|h| h.to_ascii_lowercase()),
             resolver_host: None,
             resolver_allow_cidrs: Arc::from([]),

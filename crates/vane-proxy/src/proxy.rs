@@ -199,7 +199,12 @@ async fn handle(State(state): State<SharedState>, req: Request) -> Response {
         .get(header::HOST)
         .and_then(|v| v.to_str().ok());
     let local_port = parts.extensions.get::<LocalPort>().map(|p| p.0);
-    let Some(server) = state.servers().route(host, local_port) else {
+    let snapshot = parts
+        .extensions
+        .get::<Arc<crate::ProxySnapshot>>()
+        .cloned()
+        .unwrap_or_else(|| state.snapshot());
+    let Some(server) = snapshot.servers.route(host, local_port) else {
         return plain(
             StatusCode::NOT_FOUND,
             "unknown media server for this Host/port",
@@ -259,6 +264,7 @@ fn stream_item(path: &str) -> Option<&str> {
 /// mapping cache knows a managed default source for it.
 async fn record_item(state: &SharedState, server: &Arc<MediaServerRoute>, item: &str) {
     let key = MappingKey {
+        routing: server.cache_namespace(),
         server: server.id,
         item: item.to_owned(),
         source: None,
@@ -348,6 +354,7 @@ async fn passthrough(
                 // transcode that follows on :19798 is promoted to P0.
                 state.playback().record(&play_key);
                 let key = MappingKey {
+                    routing: server.cache_namespace(),
                     server: server.id,
                     item: item.clone(),
                     source: s
@@ -442,9 +449,10 @@ async fn intercept(
         return passthrough(&state, server, parts, body).await;
     }
     let client_ip = parts.extensions.get::<ClientIp>().map(|c| c.0);
-    let auth_key = AuthKey::new(server.id, &token, &item);
+    let auth_key = AuthKey::for_route(server, &token, &item);
     let mut inferred_task: Option<Option<TaskId>> = state.auth_cache().get(&auth_key).await;
     let key = MappingKey {
+        routing: server.cache_namespace(),
         server: server.id,
         item: item.clone(),
         source: source_id.clone(),
@@ -610,6 +618,7 @@ async fn remember_lookup(
                 .mapping_cache()
                 .insert(
                     MappingKey {
+                        routing: server.cache_namespace(),
                         server: server.id,
                         item: item.to_owned(),
                         source: Some(id.clone()),
@@ -626,6 +635,7 @@ async fn remember_lookup(
         .mapping_cache()
         .insert(
             MappingKey {
+                routing: server.cache_namespace(),
                 server: server.id,
                 item: item.to_owned(),
                 source: None,

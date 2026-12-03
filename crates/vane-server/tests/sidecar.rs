@@ -1,0 +1,636 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+mod common;
+use common::*;
+use std::{collections::HashSet, sync::Arc, time::Duration};
+use vane_core::{
+    config::{ConfigLayer, ProxyBootstrapConfig},
+    entity::UpstreamUrl,
+    enums::{DriverKind, QuotaClass, ServerKind},
+    ids::{AccountId, MediaServerId, PlayKey, TaskId},
+    path::normalize_local_root,
+    secret::SecretString,
+    strm::InternalBase,
+};
+use vane_drivers::{DriverRegistry, StorageDriver};
+use vane_proxy::{
+    LinkResolver, MediaServerRoute, ProxyConfig, ProxyState, ResolveError, ResolveRequest,
+    ServerTable,
+};
+use vane_server::{
+    DirectLinkResolver, OrchestratorConfig, ResolverConfig, TokenOrchestrator,
+    sidecar::{CoreSidecar, PendingPlaybacks, RemoteLinkResolver, Snapshot, SnapshotSync},
+};
+use vane_sync::{ManualClock, QuotaGovernor};
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{header, method, path},
+};
+
+async fn serve(router: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    (url, task)
+}
+fn bootstrap(url: &str) -> ProxyBootstrapConfig {
+    ProxyBootstrapConfig::resolve(ConfigLayer {
+        core_url: Some(url.into()),
+        sidecar_token: Some(SecretString::new("dedicated-sidecar")),
+        ..Default::default()
+    })
+    .unwrap()
+}
+struct Fixture {
+    core: Arc<ProxyState>,
+    driver: Arc<MockDriver>,
+    task: TaskId,
+    key: PlayKey,
+    classes: Arc<std::sync::Mutex<Vec<QuotaClass>>>,
+}
+struct ObservedResolver {
+    inner: Arc<DirectLinkResolver>,
+    classes: Arc<std::sync::Mutex<Vec<QuotaClass>>>,
+}
+#[async_trait::async_trait]
+impl LinkResolver for ObservedResolver {
+    async fn resolve(
+        &self,
+        req: ResolveRequest<'_>,
+    ) -> Result<vane_proxy::ResolvedLink, ResolveError> {
+        self.classes.lock().unwrap().push(req.class);
+        self.inner.resolve(req).await
+    }
+}
+fn fixture(upstream: &str, kind: ServerKind) -> Fixture {
+    let account = AccountId::generate();
+    let task = TaskId::generate();
+    let key = PlayKey::new("sidecar_play_key").unwrap();
+    let driver = MockDriver::shared();
+    *driver.default_download.lock().unwrap() = Some(Download::Ok {
+        url: "https://cdn.example/movie.mkv",
+        expires_in_secs: Some(3600),
+    });
+    let store = MemoryStore::arc(creds("private-access-token", "private-refresh-token", 3600));
+    let dir = MockDirectory::arc(vec![MockDirectory::active(account)]);
+    let lookup = MockLookup::arc();
+    lookup.add(key.as_str(), account, task);
+    let mut drivers = DriverRegistry::empty();
+    drivers.register(driver.clone() as Arc<dyn StorageDriver>);
+    let tokens = Arc::new(TokenOrchestrator::new(
+        store,
+        drivers.clone(),
+        dir.clone(),
+        None,
+        OrchestratorConfig::default(),
+    ));
+    let resolver = Arc::new(
+        DirectLinkResolver::new(
+            lookup,
+            dir,
+            tokens,
+            drivers,
+            Arc::new(QuotaGovernor::new(ManualClock::shared())),
+            ResolverConfig::default(),
+        )
+        .unwrap(),
+    );
+    let route = MediaServerRoute {
+        id: MediaServerId::generate(),
+        kind,
+        upstream: UpstreamUrl::new(upstream).unwrap(),
+        route_host: Some("media.fixture".into()),
+        listen_port: None,
+        resolver_host: Some("resolver.fixture".into()),
+        resolver_allow_cidrs: Arc::from([]),
+        allowed_tasks: Arc::new(HashSet::from([task])),
+        task_roots: vec![(task, normalize_local_root("/media").unwrap())].into(),
+        path_prefix_map: Arc::from([]),
+    };
+    let classes = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let resolver = Arc::new(ObservedResolver {
+        inner: resolver,
+        classes: classes.clone(),
+    });
+    let core = Arc::new(
+        ProxyState::new(
+            ProxyConfig {
+                internal_bases: vec![InternalBase::new("http://core.fixture:19798").unwrap()],
+                ..Default::default()
+            },
+            ServerTable::new(vec![route]),
+            resolver,
+        )
+        .unwrap(),
+    );
+    Fixture {
+        core,
+        driver,
+        task,
+        key,
+        classes,
+    }
+}
+
+#[tokio::test]
+async fn dedicated_auth_etag_validated_refresh_and_sanitized_errors() {
+    let f = fixture("http://media.fixture:8096", ServerKind::Emby);
+    let token = Arc::new(std::sync::Mutex::new(None));
+    let api = CoreSidecar::new(f.core.clone(), {
+        let token = token.clone();
+        Arc::new(move || token.lock().unwrap().clone())
+    });
+    let (url, task) = serve(api.router()).await;
+    let client = reqwest::Client::new();
+    for (endpoint, post) in [
+        ("snapshot", false),
+        ("resolve", true),
+        ("playback-active", true),
+    ] {
+        let endpoint = format!("{url}/internal/v1/proxy/{endpoint}");
+        let r = if post {
+            client.post(&endpoint).json(&serde_json::json!({}))
+        } else {
+            client.get(&endpoint)
+        };
+        assert_eq!(
+            r.bearer_auth("admin-token").send().await.unwrap().status(),
+            404
+        );
+    }
+    *token.lock().unwrap() = Some(SecretString::new("dedicated-sidecar"));
+    for token in ["wrong-token", "admin-token"] {
+        assert_eq!(
+            client
+                .get(format!("{url}/internal/v1/proxy/snapshot"))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+    }
+    let response = client
+        .get(format!("{url}/internal/v1/proxy/snapshot"))
+        .bearer_auth("dedicated-sidecar")
+        .send()
+        .await
+        .unwrap();
+    let etag = response.headers()["etag"].to_str().unwrap().to_owned();
+    let json: serde_json::Value = response.json().await.unwrap();
+    let body = json.to_string();
+    for secret in [
+        "api_key",
+        "credentials",
+        "database_url",
+        "private-access-token",
+        "private-refresh-token",
+        "dedicated-sidecar",
+        "admin_token",
+    ] {
+        assert!(!body.contains(secret), "snapshot leaked {secret}");
+    }
+    assert!(
+        serde_json::from_value::<Snapshot>(json.clone())
+            .unwrap()
+            .checked()
+            .is_ok()
+    );
+    assert_eq!(
+        client
+            .get(format!("{url}/internal/v1/proxy/snapshot"))
+            .bearer_auth("dedicated-sidecar")
+            .header("if-none-match", &etag)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        304
+    );
+    let remote = RemoteLinkResolver::new(bootstrap(&url)).unwrap();
+    let sync = SnapshotSync::bootstrap(remote.clone()).await.unwrap();
+    assert!(!sync.poll().await.unwrap());
+    let mut route = (*f.core.servers().servers()[0]).clone();
+    route.resolver_host = Some("new.resolver".into());
+    f.core.set_servers(ServerTable::new(vec![route]));
+    assert!(sync.poll().await.unwrap());
+    assert_eq!(
+        sync.proxy().servers().servers()[0].resolver_host.as_deref(),
+        Some("new.resolver")
+    );
+    let mut invalid = json;
+    invalid["servers"][0]["upstream"] = serde_json::json!("http://user:secret@host");
+    assert!(
+        serde_json::from_value::<Snapshot>(invalid)
+            .unwrap()
+            .checked()
+            .is_err()
+    );
+    task.abort();
+    let req = ResolveRequest {
+        driver: DriverKind::Open115,
+        play_key: &f.key,
+        allowed_tasks: None,
+        user_agent: "UA",
+        client_ip: None,
+        class: QuotaClass::Background,
+    };
+    let error = remote.resolve(req).await.unwrap_err();
+    assert!(matches!(error, ResolveError::Upstream(_)));
+    assert!(!error.to_string().contains(&url));
+}
+
+#[tokio::test]
+async fn both_dialects_direct_play_scope_transcode_and_cross_node_activity() {
+    for kind in [ServerKind::Emby, ServerKind::Jellyfin] {
+        let media = MockServer::start().await;
+        let f = fixture(&media.uri(), kind);
+        let prefix = if kind == ServerKind::Emby {
+            "/emby"
+        } else {
+            ""
+        };
+        let item = serde_json::json!({"Id":"42","Path":"/media/Movie.strm","MediaSources":[{"Id":"ms","Path":"http://core.fixture:19798/p/115/sidecar_play_key.mkv"}]});
+        let (oracle, visible, hidden) = if kind == ServerKind::Emby {
+            (
+                "/emby/Items",
+                serde_json::json!({"TotalRecordCount":1,"Items":[item]}),
+                serde_json::json!({"TotalRecordCount":0,"Items":[]}),
+            )
+        } else {
+            ("/Items/42", item, serde_json::json!({}))
+        };
+        Mock::given(method("GET"))
+            .and(path(oracle))
+            .and(header("x-emby-token", "allowed"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&visible))
+            .mount(&media)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(oracle))
+            .and(header("x-emby-token", "forbidden"))
+            .respond_with(
+                ResponseTemplate::new(if kind == ServerKind::Emby { 200 } else { 404 })
+                    .set_body_json(&hidden),
+            )
+            .mount(&media)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(format!("{prefix}/Videos/42/stream")))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"transcoded".to_vec()))
+            .mount(&media)
+            .await;
+        let api = CoreSidecar::new(
+            f.core.clone(),
+            Arc::new(|| Some(SecretString::new("dedicated-sidecar"))),
+        );
+        let (core_url, core_task) = serve(api.router()).await;
+        let remote = RemoteLinkResolver::new(bootstrap(&core_url)).unwrap();
+        let sync = SnapshotSync::bootstrap(remote.clone()).await.unwrap();
+        let edge = sync.proxy();
+        let pending = Arc::new(PendingPlaybacks::default());
+        edge.playback().set_observer(pending.clone());
+        let (edge_url, edge_task) = serve(edge.proxy_router(8097)).await;
+        let (p_url, p_task) = serve(f.core.p_router(vane_proxy::PRouteScope::Configured)).await;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let stream = format!("{edge_url}{prefix}/Videos/42/stream?Static=true&MediaSourceId=ms");
+        let denied = client
+            .get(&stream)
+            .header("host", "media.fixture")
+            .header("x-emby-token", "forbidden")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), 404);
+        assert!(f.driver.download_calls().is_empty());
+        let allowed = client
+            .get(&stream)
+            .header("host", "media.fixture")
+            .header("x-emby-token", "allowed")
+            .header("user-agent", "player UA")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(allowed.status(), 302);
+        assert_eq!(
+            allowed.headers()["location"],
+            "https://cdn.example/movie.mkv"
+        );
+        assert_eq!(
+            f.driver.download_calls(),
+            vec!["sidecar_play_key|player UA"]
+        );
+        assert!(edge.playback().is_active(&f.key));
+        assert!(!f.core.playback().is_active(&f.key));
+        pending.report(&remote).await.unwrap();
+        assert!(f.core.playback().is_active(&f.key));
+        let p = client
+            .get(format!("{p_url}/p/115/{}.mkv", f.key))
+            .header("user-agent", "Lavf/60")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(p.status(), 302);
+        assert_eq!(
+            *f.classes.lock().unwrap(),
+            vec![QuotaClass::Playback, QuotaClass::Playback]
+        );
+        let transcode = client
+            .get(format!("{edge_url}{prefix}/Videos/42/stream?Static=false"))
+            .header("host", "media.fixture")
+            .header("x-emby-token", "allowed")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(transcode.status(), 200);
+        assert_eq!(transcode.text().await.unwrap(), "transcoded");
+        let empty = HashSet::from([TaskId::generate()]);
+        assert_eq!(
+            remote
+                .resolve(ResolveRequest {
+                    driver: DriverKind::Open115,
+                    play_key: &f.key,
+                    allowed_tasks: Some(&empty),
+                    user_agent: "UA",
+                    client_ip: None,
+                    class: QuotaClass::Playback
+                })
+                .await
+                .unwrap_err(),
+            ResolveError::NotFound
+        );
+        assert!(f.task != *empty.iter().next().unwrap());
+        core_task.abort();
+        let response = client
+            .get(&stream)
+            .header("host", "media.fixture")
+            .header("x-emby-token", "allowed")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 502);
+        edge_task.abort();
+        p_task.abort();
+    }
+}
+
+#[tokio::test]
+async fn snapshot_sidecar_keeps_websocket_frames_bidirectional() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = format!("http://{}", listener.local_addr().unwrap());
+    let upstream_task = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut bytes = Vec::new();
+                while !bytes.ends_with(b"\r\n\r\n") {
+                    bytes.push(stream.read_u8().await.unwrap());
+                }
+                stream.write_all(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: abc\r\n\r\n").await.unwrap();
+                let mut frame = [0u8; 8];
+                stream.read_exact(&mut frame).await.unwrap();
+                assert_eq!(frame, [0x81, 0x82, 1, 2, 3, 4, b'h' ^ 1, b'i' ^ 2]);
+                stream.write_all(&[0x81, 2, b'o', b'k']).await.unwrap();
+            });
+        }
+    });
+    let f = fixture(&upstream, ServerKind::Jellyfin);
+    let (url, core_task) = serve(
+        CoreSidecar::new(
+            f.core,
+            Arc::new(|| Some(SecretString::new("dedicated-sidecar"))),
+        )
+        .router(),
+    )
+    .await;
+    let sync = SnapshotSync::bootstrap(RemoteLinkResolver::new(bootstrap(&url)).unwrap())
+        .await
+        .unwrap();
+    let (url, edge_task) = serve(sync.proxy().proxy_router(8097)).await;
+    for path in ["/socket", "/embywebsocket"] {
+        let mut stream = tokio::net::TcpStream::connect(url.trim_start_matches("http://"))
+            .await
+            .unwrap();
+        stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: media.fixture\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").as_bytes()).await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(stream.read_u8().await.unwrap());
+        }
+        assert!(head.starts_with(b"HTTP/1.1 101"));
+        stream
+            .write_all(&[0x81, 0x82, 1, 2, 3, 4, b'h' ^ 1, b'i' ^ 2])
+            .await
+            .unwrap();
+        let mut frame = [0u8; 4];
+        tokio::time::timeout(Duration::from_secs(3), stream.read_exact(&mut frame))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame, [0x81, 2, b'o', b'k']);
+    }
+    core_task.abort();
+    edge_task.abort();
+    upstream_task.abort();
+}
+
+struct ChildGuard(std::process::Child);
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+#[tokio::test]
+async fn proxy_subprocess_needs_no_database_and_reports_activity_to_core() {
+    let media = MockServer::start().await;
+    let f = fixture(&media.uri(), ServerKind::Emby);
+    Mock::given(method("GET")).and(path("/emby/Items")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"TotalRecordCount":1,"Items":[{"Id":"42","Path":"/media/Movie.strm","MediaSources":[{"Id":"ms","Path":"http://core.fixture:19798/p/115/sidecar_play_key.mkv"}]}]}))).mount(&media).await;
+    let (core_url, core_task) = serve(
+        CoreSidecar::new(
+            f.core.clone(),
+            Arc::new(|| Some(SecretString::new("dedicated-sidecar"))),
+        )
+        .router(),
+    )
+    .await;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let config_dir = tempfile::tempdir().unwrap();
+    let config_path = config_dir.path().join("empty.toml");
+    std::fs::write(&config_path, "").unwrap();
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_vane"))
+        .args([
+            "proxy",
+            "--config",
+            config_path.to_str().unwrap(),
+            "--core-url",
+            &core_url,
+            "--sidecar-token",
+            "dedicated-sidecar",
+            "--proxy-listen",
+            &addr.to_string(),
+            "--sidecar-poll-secs",
+            "1",
+        ])
+        .env_clear()
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut child = ChildGuard(child);
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            assert!(
+                child.0.try_wait().unwrap().is_none(),
+                "stateless proxy exited before readiness"
+            );
+            if let Ok(r) = client
+                .get(format!("http://{addr}/emby/Videos/42/stream?Static=true"))
+                .header("host", "media.fixture")
+                .header("x-emby-token", "allowed")
+                .send()
+                .await
+            {
+                assert_eq!(r.status(), 302);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !f.core.playback().is_active(&f.key) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let (p_url, p_task) = serve(f.core.p_router(vane_proxy::PRouteScope::Configured)).await;
+    assert_eq!(
+        client
+            .get(format!("{p_url}/p/115/{}.mkv", f.key))
+            .header("user-agent", "Lavf/60")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        302
+    );
+    assert!(
+        f.classes
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|c| *c == QuotaClass::Playback)
+    );
+    assert!(
+        std::process::Command::new("/bin/kill")
+            .args(["-HUP", &child.0.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(child.0.try_wait().unwrap().is_none());
+    assert!(
+        std::process::Command::new("/bin/kill")
+            .args(["-TERM", &child.0.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    tokio::time::timeout(Duration::from_secs(7), async {
+        loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    core_task.abort();
+    p_task.abort();
+}
+
+#[tokio::test]
+async fn two_proxies_share_one_core_singleflight_and_upstream_changes_drop_cached_authority() {
+    let media = MockServer::start().await;
+    let f = fixture(&media.uri(), ServerKind::Emby);
+    f.driver.queue_download(Download::Delay(
+        Duration::from_millis(50),
+        Box::new(Download::Ok {
+            url: "https://cdn.example/one.mkv",
+            expires_in_secs: Some(3600),
+        }),
+    ));
+    let (url, core_task) = serve(
+        CoreSidecar::new(
+            f.core.clone(),
+            Arc::new(|| Some(SecretString::new("dedicated-sidecar"))),
+        )
+        .router(),
+    )
+    .await;
+    let a = RemoteLinkResolver::new(bootstrap(&url)).unwrap();
+    let b = RemoteLinkResolver::new(bootstrap(&url)).unwrap();
+    let tasks = HashSet::from([f.task]);
+    let request = || ResolveRequest {
+        driver: DriverKind::Open115,
+        play_key: &f.key,
+        allowed_tasks: Some(&tasks),
+        user_agent: "same UA",
+        client_ip: None,
+        class: QuotaClass::Playback,
+    };
+    let (one, two) = tokio::join!(a.resolve(request()), b.resolve(request()));
+    assert_eq!(one.unwrap(), two.unwrap());
+    assert_eq!(f.driver.download_calls().len(), 1);
+    Mock::given(method("GET")).and(path("/emby/Items")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"TotalRecordCount":1,"Items":[{"Id":"42","Path":"/media/Movie.strm","MediaSources":[{"Id":"ms","Path":"http://core.fixture:19798/p/115/sidecar_play_key.mkv"}]}]}))).mount(&media).await;
+    let sync = SnapshotSync::bootstrap(a).await.unwrap();
+    let (edge_url, edge_task) = serve(sync.proxy().proxy_router(8097)).await;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let stream = format!("{edge_url}/emby/Videos/42/stream?Static=true");
+    let play = || {
+        client
+            .get(&stream)
+            .header("host", "media.fixture")
+            .header("x-emby-token", "allowed")
+            .header("user-agent", "same UA")
+    };
+    assert_eq!(play().send().await.unwrap().status(), 302);
+    let denied = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&denied)
+        .await;
+    let mut route = (*f.core.servers().servers()[0]).clone();
+    route.upstream = UpstreamUrl::new(&denied.uri()).unwrap();
+    f.core.set_servers(ServerTable::new(vec![route]));
+    assert!(sync.poll().await.unwrap());
+    assert_eq!(play().send().await.unwrap().status(), 403);
+    assert_eq!(f.driver.download_calls().len(), 1);
+    core_task.abort();
+    edge_task.abort();
+}

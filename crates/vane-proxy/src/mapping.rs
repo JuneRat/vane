@@ -16,6 +16,7 @@ use vane_core::{
 /// Mapping cache key.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MappingKey {
+    pub routing: [u8; 32],
     pub server: MediaServerId,
     pub item: String,
     /// `MediaSourceId` (None when the request carried none — the item's default).

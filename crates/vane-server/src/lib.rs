@@ -17,6 +17,7 @@ mod metrics;
 pub mod prewarm;
 pub mod resolver;
 pub mod scheduler;
+pub mod sidecar;
 pub mod token;
 pub mod webhook;
 

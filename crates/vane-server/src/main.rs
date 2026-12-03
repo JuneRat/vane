@@ -58,12 +58,16 @@ async fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Command::All => run(cli.layer).await,
+        Command::All => run(cli.layer, false).await,
+        Command::Core => run(cli.layer, true).await,
+        Command::Proxy => run_proxy(cli.layer).await,
     }
 }
 
 enum Command {
     All,
+    Core,
+    Proxy,
     Healthcheck,
     VerifyRestore,
     Version,
@@ -91,6 +95,8 @@ const HELP: &str = "vane — netdisk media library sync + 302 direct-link playba
 
 USAGE:
     vane [all] [OPTIONS]          run the modular monolith (default)
+    vane core [OPTIONS]         run control plane and optional internal resolver
+    vane proxy [OPTIONS]        run stateless proxy (core-url + sidecar-token)
     vane healthcheck [--url URL]  GET the admin /healthz; exit 0 only on HTTP 200
     vane verify-restore           check restored credentials offline (VANE_DATABASE_URL,
                                   VANE_DATA_DIR and optional VANE_MASTER_KEY)
@@ -98,6 +104,10 @@ USAGE:
     vane help
 
 OPTIONS (override VANE_* env > TOML > defaults; see docs/architecture.md §7.1):
+    --core-url <URL>                core HTTP(S) control-plane base (proxy only)
+    --sidecar-token <TOKEN>          dedicated internal protocol token
+    --sidecar-poll-secs <N>          snapshot interval 1–60 (default 5)
+    --resolver-enabled <BOOL>        enable internal /p/ listener
     --config <PATH>                 TOML config file
     --log-level <LEVEL>             trace|debug|info|warn|error
     --data-dir <DIR>                data directory (master key lives here)
@@ -154,9 +164,21 @@ impl Cli {
             };
             match flag {
                 "all" if i == 0 => {}
+                "core" if i == 0 => cli.command = Command::Core,
+                "proxy" if i == 0 => cli.command = Command::Proxy,
                 "healthcheck" if i == 0 => cli.command = Command::Healthcheck,
                 "version" | "--version" | "-V" => cli.command = Command::Version,
                 "help" | "--help" | "-h" => cli.command = Command::Help,
+                "--core-url" => cli.layer.core_url = Some(value()?),
+                "--sidecar-token" => {
+                    cli.layer.sidecar_token = Some(vane_core::secret::SecretString::new(value()?))
+                }
+                "--sidecar-poll-secs" => {
+                    cli.layer.sidecar_poll_secs = Some(parsed("--sidecar-poll-secs", value()?)?)
+                }
+                "--resolver-enabled" => {
+                    cli.layer.resolver_enabled = Some(parsed("--resolver-enabled", value()?)?)
+                }
                 "--url" => cli.healthcheck_url = Some(value()?),
                 "--config" => cli.layer.config_path = Some(value()?.into()),
                 "--log-level" => cli.layer.log_level = Some(parsed("--log-level", value()?)?),
@@ -221,7 +243,7 @@ fn init_tracing(level: vane_core::enums::LogLevel) {
         .init();
 }
 
-async fn run(cli: ConfigLayer) -> ExitCode {
+async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
     let cfg = match StaticConfig::load(&cli, &vane_core::config::SystemEnv) {
         Ok(c) => c,
         Err(e) => {
@@ -260,46 +282,50 @@ async fn run(cli: ConfigLayer) -> ExitCode {
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let mut servers = Vec::new();
     let proxy = Arc::clone(&app.proxy);
-    // :8097 — reverse proxy; the real bound port becomes `LocalPort`.
-    if let Err(e) = bind(
-        cfg.proxy_listen,
-        shutdown_rx.clone(),
-        &mut servers,
-        move |port| proxy.proxy_router(port),
-    )
-    .await
-    {
-        tracing::error!(addr = %cfg.proxy_listen, error = %e, "cannot bind :8097 listener");
-        return ExitCode::from(1);
-    }
-    // Dedicated media-server ports share the :8097 interface.
-    let iface = cfg.proxy_listen.ip();
-    for port in app.extra_listen_ports() {
-        let proxy = Arc::clone(&app.proxy);
+    if !core_only {
+        // :8097 — reverse proxy; the real bound port becomes `LocalPort`.
         if let Err(e) = bind(
-            std::net::SocketAddr::new(iface, port),
+            cfg.proxy_listen,
             shutdown_rx.clone(),
             &mut servers,
             move |port| proxy.proxy_router(port),
         )
         .await
         {
-            tracing::error!(port, error = %e, "cannot bind media-server listener");
+            tracing::error!(addr = %cfg.proxy_listen, error = %e, "cannot bind :8097 listener");
             return ExitCode::from(1);
+        }
+        // Dedicated media-server ports share the :8097 interface.
+        let iface = cfg.proxy_listen.ip();
+        for port in app.extra_listen_ports() {
+            let proxy = Arc::clone(&app.proxy);
+            if let Err(e) = bind(
+                std::net::SocketAddr::new(iface, port),
+                shutdown_rx.clone(),
+                &mut servers,
+                move |port| proxy.proxy_router(port),
+            )
+            .await
+            {
+                tracing::error!(port, error = %e, "cannot bind media-server listener");
+                return ExitCode::from(1);
+            }
         }
     }
     // :19798 — shared internal /p/ resolver.
-    let resolver = Arc::clone(&app.proxy);
-    if let Err(e) = bind(
-        cfg.resolver_listen,
-        shutdown_rx.clone(),
-        &mut servers,
-        move |_| resolver.p_router(PRouteScope::Configured),
-    )
-    .await
-    {
-        tracing::error!(addr = %cfg.resolver_listen, error = %e, "cannot bind :19798 listener");
-        return ExitCode::from(1);
+    if cfg.resolver_enabled {
+        let resolver = Arc::clone(&app.proxy);
+        if let Err(e) = bind(
+            cfg.resolver_listen,
+            shutdown_rx.clone(),
+            &mut servers,
+            move |_| resolver.p_router(PRouteScope::Configured),
+        )
+        .await
+        {
+            tracing::error!(addr = %cfg.resolver_listen, error = %e, "cannot bind :19798 listener");
+            return ExitCode::from(1);
+        }
     }
     // :19799 — Admin API.
     let admin_app = Arc::clone(&app);
@@ -348,6 +374,102 @@ async fn run(cli: ConfigLayer) -> ExitCode {
     }
     let aborted = app.shutdown(GRACE).await;
     tracing::info!(aborted_runs = aborted, "shutdown complete");
+    ExitCode::SUCCESS
+}
+
+async fn run_proxy(cli: ConfigLayer) -> ExitCode {
+    use vane_core::config::ProxyBootstrapConfig;
+    use vane_server::sidecar::{PendingPlaybacks, RemoteLinkResolver, SnapshotSync, listen_ports};
+    let cfg = match ProxyBootstrapConfig::load(&cli, &vane_core::config::SystemEnv) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            eprintln!("configuration error: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    init_tracing(cfg.log_level);
+    let remote = match RemoteLinkResolver::new(cfg.clone()) {
+        Ok(remote) => remote,
+        Err(e) => {
+            tracing::error!(error = %e, "proxy initialization failed");
+            return ExitCode::FAILURE;
+        }
+    };
+    let sync = match SnapshotSync::bootstrap(remote.clone()).await {
+        Ok(sync) => sync,
+        Err(e) => {
+            tracing::error!(error = %e, "first core snapshot failed; proxy is not ready");
+            return ExitCode::FAILURE;
+        }
+    };
+    let proxy = sync.proxy();
+    let pending = Arc::new(PendingPlaybacks::default());
+    proxy.playback().set_observer(pending.clone());
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let mut servers = Vec::new();
+    let mut addresses = vec![cfg.proxy_listen];
+    addresses.extend(
+        listen_ports(&proxy)
+            .into_iter()
+            .filter(|p| *p != cfg.proxy_listen.port())
+            .map(|p| std::net::SocketAddr::new(cfg.proxy_listen.ip(), p)),
+    );
+    for addr in addresses {
+        let proxy = proxy.clone();
+        if let Err(e) = bind(addr, shutdown_rx.clone(), &mut servers, move |port| {
+            proxy.proxy_router(port)
+        })
+        .await
+        {
+            tracing::error!(error = %e, "cannot bind proxy listener");
+            return ExitCode::FAILURE;
+        }
+    }
+    if let Some(addr) = cfg.resolver_listen {
+        let proxy = proxy.clone();
+        if let Err(e) = bind(addr, shutdown_rx.clone(), &mut servers, move |_| {
+            proxy.p_router(PRouteScope::Configured)
+        })
+        .await
+        {
+            tracing::error!(error = %e, "cannot bind proxy resolver listener");
+            return ExitCode::FAILURE;
+        }
+    }
+    let polling = sync.spawn(shutdown_rx.clone());
+    let reporting = pending.spawn(remote.clone(), shutdown_rx);
+    tracing::info!("stateless proxy ready with validated core snapshot");
+    let mut signals = Signals::install();
+    loop {
+        tokio::select! {
+            _ = recv_terminated(&mut signals.terminate, &mut signals.interrupt) => break,
+            received = recv(&mut signals.hangup) => if received {
+                match ProxyBootstrapConfig::load(&cli, &vane_core::config::SystemEnv) {
+                    Ok(new) => {
+                        remote.reload(new);
+                        match sync.poll().await {
+                            Ok(_) => tracing::info!("proxy configuration reloaded; listener changes require restart"),
+                            Err(e) => tracing::warn!(error = %e, "proxy reload snapshot failed; retaining validated snapshot"),
+                        }
+                    }
+                    Err(e) => tracing::warn!(error = %e, "proxy SIGHUP rejected; retaining configuration"),
+                }
+            }
+        }
+    }
+    let _ = shutdown_tx.send(true);
+    let _ = polling.await;
+    let _ = reporting.await;
+    let deadline = tokio::time::Instant::now() + GRACE;
+    for mut handle in servers {
+        if tokio::time::timeout_at(deadline, &mut handle)
+            .await
+            .is_err()
+        {
+            handle.abort();
+        }
+    }
+    tracing::info!("proxy shutdown complete");
     ExitCode::SUCCESS
 }
 

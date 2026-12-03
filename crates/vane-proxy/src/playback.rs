@@ -11,17 +11,30 @@
 
 use std::{
     collections::HashMap,
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use vane_core::ids::PlayKey;
 
 /// `play_key → last seen` with a TTL; pruned on every write and lookup.
-#[derive(Debug)]
 pub struct ActivePlaybackWindow {
     ttl: Duration,
     entries: Mutex<HashMap<PlayKey, Instant>>,
+    observer: Mutex<Option<Arc<dyn PlaybackObserver>>>,
+}
+
+/// Nonblocking sighting sink; implementations must only enqueue bounded local work.
+pub trait PlaybackObserver: Send + Sync {
+    fn record(&self, key: &PlayKey, seen: Instant);
+}
+
+impl std::fmt::Debug for ActivePlaybackWindow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActivePlaybackWindow")
+            .field("ttl", &self.ttl)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ActivePlaybackWindow {
@@ -31,6 +44,7 @@ impl ActivePlaybackWindow {
         Self {
             ttl,
             entries: Mutex::new(HashMap::new()),
+            observer: Mutex::new(None),
         }
     }
 
@@ -49,7 +63,23 @@ impl ActivePlaybackWindow {
     pub fn record_at(&self, key: &PlayKey, now: Instant) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         prune(&mut entries, now, self.ttl);
-        entries.insert(key.clone(), now);
+        entries
+            .entry(key.clone())
+            .and_modify(|seen| *seen = (*seen).max(now))
+            .or_insert(now);
+        drop(entries);
+        let observer = self
+            .observer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(observer) = observer {
+            observer.record(key, now);
+        }
+    }
+
+    pub fn set_observer(&self, observer: Arc<dyn PlaybackObserver>) {
+        *self.observer.lock().unwrap_or_else(|e| e.into_inner()) = Some(observer);
     }
 
     /// Whether `key` was seen within the TTL.

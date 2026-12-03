@@ -60,10 +60,15 @@ async fn handle_p(
         return plain(StatusCode::NOT_FOUND, "not a /p/ path");
     };
     let client_ip = req.extensions().get::<ClientIp>().map(|c| c.0);
+    let snapshot = req
+        .extensions()
+        .get::<std::sync::Arc<crate::ProxySnapshot>>()
+        .cloned()
+        .unwrap_or_else(|| state.snapshot());
     let allowed: Option<HashSet<TaskId>> = match scope {
         PRouteScope::Shared => None,
         PRouteScope::Configured => {
-            if state.cfg().resolver_isolation_mode
+            if snapshot.cfg.resolver_isolation_mode
                 == vane_core::config::ResolverIsolationMode::Shared
             {
                 None
@@ -79,7 +84,7 @@ async fn handle_p(
                     },
                     None => None,
                 };
-                let Some(server) = state.servers().resolver_route(host, client_ip) else {
+                let Some(server) = snapshot.servers.resolver_route(host, client_ip) else {
                     return plain(StatusCode::NOT_FOUND, "not found");
                 };
                 if server.allowed_tasks.is_empty() {
@@ -89,7 +94,7 @@ async fn handle_p(
             }
         }
         PRouteScope::Server(id) => {
-            let table = state.servers();
+            let table = &snapshot.servers;
             let Some(server) = table.servers().iter().find(|s| s.id == id) else {
                 return plain(StatusCode::NOT_FOUND, "unknown media server scope");
             };
