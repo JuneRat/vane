@@ -1,5 +1,5 @@
-//! PlaybackInfo side-cache (architecture.md §3.3 "保守兼容模式"): the proxy
-//! passes `PlaybackInfo` through untouched and remembers, per media server, how
+//! PlaybackInfo side-cache (architecture.md §3.3): before adapting Jellyfin's
+//! client-facing protocol, the proxy remembers, per media server, how
 //! `(item_id, media_source_id)` maps onto a Vane-managed `/p/…` URL. The cache
 //! holds **paths only** — it never substitutes for the Layer-2 authorization.
 //!

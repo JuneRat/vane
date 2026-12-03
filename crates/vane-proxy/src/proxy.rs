@@ -7,8 +7,9 @@
 //!   Layer-2 oracle (dialect-specific `Items` lookup with the *client's* token;
 //!   no token → 401 without touching upstream) → managed
 //!   source → task-scoped `LinkResolver` → single-hop `302`;
-//! * everything else (HLS, transcode, PlaybackInfo, …) → transparent
-//!   pass-through, with a read-only mapping side-cache fed by `PlaybackInfo`.
+//! * `PlaybackInfo` → cache original managed paths; present Jellyfin's managed
+//!   direct-play HTTP sources as files so clients build authenticated streams;
+//! * everything else (HLS, transcode, …) → transparent pass-through.
 //!
 //! Invariants (architecture.md §3.2–§3.3):
 //! * the stream request is **never** forwarded once a client token is present
@@ -29,7 +30,10 @@ use axum::{
     response::Response,
 };
 use http::request::Parts;
-use vane_core::{enums::QuotaClass, ids::TaskId};
+use vane_core::{
+    enums::{QuotaClass, ServerKind},
+    ids::TaskId,
+};
 
 use crate::{
     ClientIp, LocalPort, MediaServerRoute, ResolveError, ResolveRequest, SharedState,
@@ -313,8 +317,8 @@ async fn passthrough(
     let upstream = state.upstream();
     let cfg = state.cfg();
     if let Some(item) = is_playback_info(&parts.method, parts.uri.path()) {
-        // Conservative mode: pass through untouched, but remember managed
-        // sources. The body is inspected and reqwest does not decompress, so
+        // Remember original managed sources before adapting Jellyfin's
+        // client-facing protocol. reqwest does not decompress, so
         // upstream is asked for an identity representation.
         headers.insert(
             header::ACCEPT_ENCODING,
@@ -331,7 +335,7 @@ async fn passthrough(
             uri.path_and_query()
                 .map_or_else(|| uri.path().to_owned(), |pq| pq.as_str().to_owned())
         );
-        let resp = match upstream
+        let mut resp = match upstream
             .buffered(&parts.method, &url, &headers, body_bytes.to_vec())
             .await
         {
@@ -339,9 +343,12 @@ async fn passthrough(
             Err(e) => return plain(StatusCode::BAD_GATEWAY, &e),
         };
         if resp.0.is_success()
-            && let Ok(v) = serde_json::from_slice::<serde_json::Value>(&resp.2)
-            && let Some(sources) = v.get("MediaSources").and_then(serde_json::Value::as_array)
+            && let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&resp.2)
+            && let Some(sources) = v
+                .get_mut("MediaSources")
+                .and_then(serde_json::Value::as_array_mut)
         {
+            let mut changed = false;
             for s in sources {
                 let Some(path) = s.get("Path").and_then(serde_json::Value::as_str) else {
                     continue;
@@ -375,6 +382,30 @@ async fn passthrough(
                         }),
                     )
                     .await;
+                // Jellyfin Web directly opens an Http source's Path, even
+                // when it names a Docker-only resolver. File protocol makes
+                // it construct /Videos/{id}/stream with Static=true, the
+                // exact MediaSourceId and its own api_key instead. Keep the
+                // server's compatibility flags and transcode URL unchanged.
+                if server.kind == ServerKind::Jellyfin
+                    && s.get("Protocol").and_then(serde_json::Value::as_str) == Some("Http")
+                    && s.get("SupportsDirectPlay")
+                        .and_then(serde_json::Value::as_bool)
+                        == Some(true)
+                {
+                    s["Protocol"] = serde_json::Value::String("File".to_owned());
+                    changed = true;
+                }
+            }
+            if changed {
+                resp.2 = match serde_json::to_vec(&v) {
+                    Ok(body) => body,
+                    Err(_) => return plain(StatusCode::BAD_GATEWAY, "invalid playback response"),
+                };
+                // Upstream validators describe the original representation.
+                for name in ["etag", "last-modified", "content-md5", "digest"] {
+                    resp.1.remove(name);
+                }
             }
         }
         return buffered_response(resp);
