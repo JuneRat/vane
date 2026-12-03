@@ -37,6 +37,7 @@ export function Prewarm({ taskId, call, act }: { taskId: string; call: Call; act
   return <section aria-label="MediaInfo 预热">
     <h3>MediaInfo 预热</h3>
     <p>按计划补齐音视频轨，跳过信息完整的条目。播放繁忙或配额不足时等待。</p>
+    <p>开启 Emby/Jellyfin 的 NFO Saver 后，预热请求可能触发服务器改写 NFO 并移除自定义注释。需要保留原文件时，请关闭保存器或将媒体目录只读挂载给媒体服务器。</p>
     <form key={JSON.stringify(view.config)} onSubmit={(e) => {
       e.preventDefault();
       const f = new FormData(e.currentTarget);

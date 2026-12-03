@@ -687,6 +687,22 @@ mod tests {
     use super::*;
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
     #[test]
+    fn sdr_and_both_measured_hdr10_dialects_are_complete() {
+        for video in [
+            json!({"Type":"Video","Codec":"h264","Width":640,"Height":360}),
+            json!({"Type":"Video","Codec":"hevc","Width":640,"Height":360,"VideoRange":"HDR","VideoRangeType":"HDR10","ColorSpace":"bt2020nc","ColorTransfer":"smpte2084","ColorPrimaries":"bt2020","BitDepth":10}),
+            json!({"Type":"Video","Codec":"hevc","Width":640,"Height":360,"VideoRange":"HDR 10","ColorSpace":"bt2020nc","ColorTransfer":"smpte2084","ColorPrimaries":"bt2020","BitDepth":10}),
+        ] {
+            let mut streams = vec![
+                video,
+                json!({"Type":"Audio","Codec":"aac","Channels":2,"SampleRate":48000}),
+            ];
+            assert!(complete(&streams));
+            streams[0].as_object_mut().unwrap().remove("Width");
+            assert!(!complete(&streams));
+        }
+    }
+    #[test]
     fn all_audio_and_video_tracks_must_have_probe_details() {
         let streams = vec![
             json!({"Type":"Video","Codec":"hevc","Width":3840,"Height":2160}),

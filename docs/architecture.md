@@ -406,7 +406,7 @@ HTTP 2xx 表示接收成功；同一事件和实体随后冷却 24 小时，仍�
 | 媒体服务器 | 多 Emby 4.8.x / 4.9.x（实测 4.9.5）+ Jellyfin 10.9+/10.10+ 标准端点 302 反代与双层鉴权 | Jellyfin 10.10+/后续新版方言细化与按库刷新完善 | `vane proxy` 独立 Sidecar 子命令 |
 | 可观测与运维 | `tracing` 结构化日志 + `/healthz` + `:19799` Admin API 引导闭环 | Prometheus `/metrics` + 轻量管理 Web UI（SPA 嵌入） | 多节点可观测聚合 |
 
-MediaInfo 预热已于 2026-12-02 完成隔离测试库和真实 115 的[协议验证及按任务定时实现](mediainfo-prewarm.md)：Emby 4.9.5.0 与 Jellyfin 10.10.7 可经 `PlaybackInfo` 补齐并保存音视频轨，保留已有 NFO；普通单条刷新未触发探测，Jellyfin 重复预热仍会读取源站。同实例补验同时覆盖真实同步、自动刷库、P0 让步和崩溃恢复。该项为已确认并落地的 Phase 3 子项，不变更 Phase 2 封板标签。
+MediaInfo 预热已于 2026-12-02 完成隔离测试库和真实 115 的[协议验证及按任务定时实现](mediainfo-prewarm.md)：Emby 4.9.5.0 与 Jellyfin 10.10.7 可经 `PlaybackInfo` 补齐并保存音视频轨，未启用 NFO Saver 时保留已有 NFO；2026-12-03 补验确认 HDR10 两端保存（Emby 不提供 VideoRangeType），开启 NFO Saver 后两端会改写 NFO；普通单条刷新未触发探测，Jellyfin 重复预热仍会读取源站。同实例补验同时覆盖真实同步、自动刷库、P0 让步和崩溃恢复。该项为已确认并落地的 Phase 3 子项，不变更 Phase 2 封板标签。
 
 ### 8.2 Phase 1 验收清单（Acceptance Checklist）
 

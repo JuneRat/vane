@@ -123,6 +123,7 @@ test("prewarm settings are task-scoped, disabled by default and show persisted p
   await page.getByRole("button", {name:"同步任务", exact:true}).click();
   await page.getByRole("button", {name:/电影/}).click();
   const region = page.getByRole("region", {name:"MediaInfo 预热"});
+  await region.getByText(/NFO Saver 后/).waitFor();
   assert.equal(await region.getByLabel("启用定时预热").isChecked(),false);
   await region.getByLabel("启用定时预热").check();
   await region.getByLabel("探测间隔（秒）").fill("30");
