@@ -10,6 +10,7 @@
 mod api;
 mod auth;
 pub mod error;
+pub mod events;
 mod http;
 pub mod model;
 
