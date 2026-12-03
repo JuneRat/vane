@@ -17,6 +17,11 @@ export const accountStatuses: Record<string, string> = {
   DISABLED: "已停用",
   REAUTH_REQUIRED: "需要重新授权",
 };
+export const breakerStates: Record<string, string> = {
+  closed: "正常",
+  open: "熔断中",
+  half_open: "恢复探测",
+};
 export const accountTones = {
   ACTIVE: "good",
   DISABLED: "neutral",

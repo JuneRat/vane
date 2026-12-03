@@ -327,7 +327,8 @@ export function ManagedFiles({
                   {statuses[file.status] ?? file.status}
                 </Badge>
                 <small className="block font-normal wrap-anywhere text-xs text-muted">
-                  {categories[file.category]} · {bytes(file.size_bytes)}
+                  {categories[file.category] ?? file.category} ·{" "}
+                  {bytes(file.size_bytes)}
                 </small>
                 {!filters.task_id && (
                   <small className="block font-normal wrap-anywhere text-xs text-muted">

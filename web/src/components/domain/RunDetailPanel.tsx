@@ -655,7 +655,7 @@ function RunDetail({
                   <strong>{issues[issue.code]?.[0] || issue.code}</strong> ·{" "}
                   {date(issue.at)}
                   {issue.path && (
-                    <code className="font-mono text-xs whitespace-normal wrap-anywhere">
+                    <code className="block font-mono text-xs whitespace-normal wrap-anywhere">
                       {issue.path}
                     </code>
                   )}

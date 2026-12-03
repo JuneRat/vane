@@ -1,5 +1,6 @@
 import { Progress } from "../ui/Progress";
 import { expiry, expiryTone } from "../../lib/format";
+import { breakerStates } from "../../lib/labels";
 import { useEffect, useState } from "react";
 import { date, type Account } from "../../api";
 export function QuotaMeter({ a }: { a: Account }) {
@@ -50,17 +51,20 @@ export function QuotaMeter({ a }: { a: Account }) {
         );
       })}
       <div>
-        {["sync", "playback"].map((k) => (
-          <small
-            className="block font-normal wrap-anywhere text-xs text-muted"
-            key={k}
-          >
-            {k === "sync" ? "同步" : "播放"} ·{" "}
-            {snap?.breakers?.[k]?.state ?? "尚无采样"}{" "}
-            {snap?.breakers?.[k] &&
-              "× " + snap.breakers[k].effective_factor.toFixed(2)}
-          </small>
-        ))}
+        {["sync", "playback"].map((k) => {
+          const breaker = snap?.breakers?.[k],
+            state = breaker?.state;
+          return (
+            <small
+              className="block font-normal wrap-anywhere text-xs text-muted"
+              key={k}
+            >
+              {k === "sync" ? "同步" : "播放"} ·{" "}
+              {breakerStates[state?.toLowerCase() ?? ""] ?? state ?? "尚无采样"}{" "}
+              {breaker && "× " + breaker.effective_factor.toFixed(2)}
+            </small>
+          );
+        })}
       </div>
       {(["sync", "playback", "refresh"] as const).map((k) => {
         const until = q[`${k}_cooldown_until`];

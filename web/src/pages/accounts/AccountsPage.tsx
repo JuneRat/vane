@@ -61,7 +61,7 @@ export function AccountsPage() {
                     "neutral"
                   }
                 >
-                  {accountStatuses[account.status]}
+                  {accountStatuses[account.status] ?? account.status}
                 </Badge>
               </div>
               <Tabs
@@ -97,7 +97,7 @@ export function AccountsPage() {
                 <>
                   <Card title="OpenAPI 授权">
                     <p className="my-2.5 wrap-anywhere text-muted">
-                      {accountStatuses[account.status]} ·{" "}
+                      {accountStatuses[account.status] ?? account.status} ·{" "}
                       {expiry(account.refresh_token_expires_at)}
                     </p>
                     <Button onClick={() => setModal(true)}>
@@ -151,7 +151,7 @@ export function AccountsPage() {
                   "neutral"
                 }
               >
-                {accountStatuses[a.status]}
+                {accountStatuses[a.status] ?? a.status}
               </Badge>
               <span className="text-xs">
                 事件{a.events?.enabled ? "已启用" : "未启用"}
