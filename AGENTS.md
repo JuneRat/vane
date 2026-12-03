@@ -4,7 +4,7 @@
 
 - **定位**：自托管 NAS 网盘媒体入库与 302 直链播放系统（Direct Play 单跳直链，转码透明回源）。
 - **Non-Goals**：不做 TMDB 刮削/洗版重命名器、FUSE/WebDAV 挂载、视频流中转/转码、Plex 支持。
-- **阶段纪律**：Phase 1 已封板（本地 tag `v0.1.0-phase1`，见 [验收记录](docs/acceptance-phase1.md)）。**Phase 2 已于 2026-12-02 封板**（本地 tag `v0.2.0-phase2`，见 [验收记录](docs/acceptance-phase2.md) 和 [阶段范围](docs/architecture.md#81-phase-1-最小实现-vs-phase-2-增强实现边界)）。后续按已确认的阶段范围开发，协议实测结论先回写 `docs/`，只按已知需求预留必要扩展点。
+- **阶段纪律**：Phase 1 已封板（本地 tag `v0.1.0-phase1`，见 [验收记录](docs/acceptance-phase1.md)）。**Phase 2 已于 2026-12-02 封板**（本地 tag `v0.2.0-phase2`，见 [验收记录](docs/acceptance-phase2.md) 和 [阶段范围](docs/architecture.md#81-phase-1-最小实现-vs-phase-2-增强实现边界)）。**Phase 3 / 0.3.0 已于 2026-12-03 封板**（本地 tag `v0.3.0`，见 [验收记录](docs/acceptance-phase3.md)）；范围为告警、备份、管理台与预热增强、代理加固、严格隔离、单 core + 多 proxy 及节点观测。后续按已确认的阶段范围开发，协议实测结论先回写 `docs/`，只按已知需求预留必要扩展点。
 - **参考与许可策略**：当前阶段面向自托管场景，不启用许可证白名单或依赖许可门禁；允许参考同类开源项目的协议细节与踩坑经验，但须按 Vane 自身架构独立编写，不生搬硬套外部设计（若未来公开发行宽松许可证版本，须另行补回依赖许可审计）。
 
 ## 2. 模块边界（单向依赖底线）
@@ -53,4 +53,4 @@
 具体技术选型、工程落地配置、子系统规格、表结构与必测边界均沉淀在 `docs/`，修改对应模块前先阅读：
 
 - 架构选型、工程配置、子系统规格、验收清单与必测边界：[docs/architecture.md](docs/architecture.md)
-- PostgreSQL 18 约束、10 表完整契约、状态转移、锁守卫与备份运维：[docs/database.md](docs/database.md)
+- PostgreSQL 18 约束、核心 10 表及 task_prewarm 扩展表契约、状态转移、锁守卫与备份运维：[docs/database.md](docs/database.md)

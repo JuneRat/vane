@@ -37,7 +37,7 @@ RUN mkdir -p /data && chown vane:vane /data
 USER vane
 VOLUME /data
 # :8097 reverse proxy, :19798 /p/ resolver, :19799 Admin API (compose controls exposure).
-EXPOSE 8097 19798 19799
+EXPOSE 8097 19798 19799 19800
 # Uses the binary itself: no curl/wget in the slim image.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD ["vane", "healthcheck", "--url", "http://127.0.0.1:19799/healthz"]

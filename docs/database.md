@@ -22,7 +22,7 @@
 
 > 除显式声明自然/联合主键的表（`account_quota_states`、`task_media_servers`、`sync_run_items`）外，其余各表均含 `id UUID PRIMARY KEY DEFAULT uuidv7()`、`created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`、`updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`（纯审计表 `sync_runs`、`pending_deletes` 按需省略 `updated_at`）。
 >
-> 标注 `[0002 迁移新增]` 的列由 `0002_phase2.sql` 追加（Phase 1 的 `0001_init.sql` 不提前创建）；标注 `[Phase 2]` / `[Phase 3]` 的**行为**尚未落地，仅为已落地列的预期用途。
+> 标注 `[0002 迁移新增]` 的列由 `0002_phase2.sql` 追加（Phase 1 的 `0001_init.sql` 不提前创建）；阶段标注保留各列与行为的引入时间；Phase 2 与 0.3.0 已实现的行为按相应验收记录核对，明确标为后续的驱动/分布式扩展仍未实现。
 
 ### 2.1 `accounts`（网盘账号）
 
@@ -420,3 +420,5 @@ bundle=$(./deploy/backup.py create /volume1/backups/vane) &&
 `drill` 可独立于原部署运行。先准备 `postgres:18-alpine` 和含 `verify-restore` 命令的 Vane 镜像。仓库默认使用 `vane:local`，也可用 `drill "$bundle" --image <镜像名>` 指定。脚本先校验归档，再创建无外网、无端口发布的 PostgreSQL 18 容器，在新卷中以单个事务恢复，逐项比对清单。随后一次性 Vane 容器只读挂载 `keys/`，通过隔离数据库的回环地址解密并校验全部账号和媒体服务器凭据。演练结束会清理临时容器和卷。源库与生产媒体目录均不参与演练。
 
 退出码为零表示归档、清单和凭据均已验证。库内没有任何凭据时，脚本会报告缺少可验证的样本并以非零退出。离线解密验证的是备份时的凭据；正式接管时，若 115 已轮换该快照中的 Refresh Token，需重新授权。
+
+0.3.0 继续使用上述 11 张持久化表（核心 10 表 + task_prewarm）；Sidecar 在线节点与快照健康时间只保存在进程内，不引入节点表、Redis 或第二份配置事实源。阶段门禁见 [Phase 3 验收](acceptance-phase3.md)。

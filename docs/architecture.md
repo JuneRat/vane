@@ -10,7 +10,7 @@
 
 ### 1.1 运行形态与核心链路
 
-- **运行形态**：单二进制模块化单体（`vane all`）。代理层对直链解析的依赖收口于 `LinkResolver` Trait，保留 Phase 3 扩展 `vane core` + `vane proxy` 无状态 Sidecar 的能力，现阶段不拆分为多服务/多仓库。
+- **运行形态**：单二进制，默认模块化单体（`vane [all]`）；0.3.0 同时提供 `vane core` + `vane proxy` 无状态 Sidecar（单 core + 多 proxy，见 §9）。代理取链仅依赖 `LinkResolver` Trait，继续保持同一仓库和 Crate DAG。
 - **核心链路**：网盘文件（Phase 1 聚焦 **115 OpenAPI**）→ 本地生成极简 `.strm` 并增量下载小体积元数据（字幕/NFO/图片）→ 原生支持**多个 Emby（4.8.x / 4.9.x，Wave 0 实测基线 4.9.5.0）隔离挂载**（**Jellyfin 10.9+/10.10+** 标准兼容端点尽力兼容）→ Direct Play 时在通过客户端用户鉴权后单跳 `302` 直拉网盘 CDN（NAS 零视频流量）；转码时透明回源保留媒体服务器原生转码能力。
 
 ### 1.2 当前选型（含兼容范围与选型理由）
@@ -398,15 +398,15 @@ HTTP 2xx 表示接收成功；同一事件和实体随后冷却 24 小时，仍�
 
 ### 8.1 Phase 1 最小实现 vs Phase 2 增强实现边界
 
-| 能力域 | Phase 1（当前核心闭环） | Phase 2（治理与多端增强） | Phase 3（扩展与分布式） |
+| 能力域 | Phase 1（当前核心闭环） | Phase 2（治理与多端增强） | Phase 3 / 后续路线（已封板项见下） |
 | --- | --- | --- | --- |
-| 网盘驱动 | `open115` OAuth2+PKCE、列举、UA 取链、原子刷新、确定性错误码 | 驱动健康度指标与告警增强 | 123 / 阿里云盘 / OpenList 兜底驱动 |
-| 限流与熔断 | 每账号 `list_qps` + `downurl_qps` 双 QPS 桶 + `429` 冷却暂停与断点保留 | 三通道配额（`P0`/`P1`/`P2` + 转码 `Lavf` 提权）+ 双域 AIMD 熔断 | 分布式配额协调 |
+| 网盘驱动 | `open115` OAuth2+PKCE、列举、UA 取链、原子刷新、确定性错误码 | 驱动健康度指标与告警增强 | 123 / 阿里云盘 / OpenList 兜底驱动（后续，未含于 0.3.0） |
+| 限流与熔断 | 每账号 `list_qps` + `downurl_qps` 双 QPS 桶 + `429` 冷却暂停与断点保留 | 三通道配额（`P0`/`P1`/`P2` + 转码 `Lavf` 提权）+ 双域 AIMD 熔断 | 单 core 统一配额 + 多 proxy；多 core 分布式协调后续 |
 | 同步引擎 | 有界 BFS 全量扫描 + 断点续扫、四重删除门控、非覆盖移动、原子落盘 | 平铺倒序增量同步 + Webhook 定点入库 | 夜间低速 MediaInfo 预热 |
 | 媒体服务器 | 多 Emby 4.8.x / 4.9.x（实测 4.9.5）+ Jellyfin 10.9+/10.10+ 标准端点 302 反代与双层鉴权 | Jellyfin 10.10+/后续新版方言细化与按库刷新完善 | `vane proxy` 独立 Sidecar 子命令 |
 | 可观测与运维 | `tracing` 结构化日志 + `/healthz` + `:19799` Admin API 引导闭环 | Prometheus `/metrics` + 轻量管理 Web UI（SPA 嵌入） | 多节点可观测聚合 |
 
-MediaInfo 预热已于 2026-12-02 完成隔离测试库和真实 115 的[协议验证及按任务定时实现](mediainfo-prewarm.md)：Emby 4.9.5.0 与 Jellyfin 10.10.7 可经 `PlaybackInfo` 补齐并保存音视频轨，未启用 NFO Saver 时保留已有 NFO；2026-12-03 补验确认 HDR10 两端保存（Emby 不提供 VideoRangeType），开启 NFO Saver 后两端会改写 NFO；普通单条刷新未触发探测，Jellyfin 重复预热仍会读取源站。同实例补验同时覆盖真实同步、自动刷库、P0 让步和崩溃恢复。该项为已确认并落地的 Phase 3 子项，不变更 Phase 2 封板标签。
+MediaInfo 预热已于 2026-12-02 完成隔离测试库和真实 115 的[协议验证及按任务定时实现](mediainfo-prewarm.md)：Emby 4.9.5.0 与 Jellyfin 10.10.7 可经 `PlaybackInfo` 补齐并保存音视频轨，未启用 NFO Saver 时保留已有 NFO；2026-12-03 补验确认 HDR10 两端保存（Emby 不提供 VideoRangeType），开启 NFO Saver 后两端会改写 NFO；普通单条刷新未触发探测，Jellyfin 重复预热仍会读取源站。同实例补验同时覆盖真实同步、自动刷库、P0 让步和崩溃恢复。该项包含于 0.3.0 Phase 3 封板，不变更 Phase 2 标签。Phase 3 同时封板告警、在线备份与管理台增强、HTTPS WS、resolver 严格隔离、单 core + 多 proxy 和节点观测，见 [验收记录](acceptance-phase3.md)。其他驱动与多 core 配额协调仍是后续路线。
 
 ### 8.2 Phase 1 验收清单（Acceptance Checklist）
 
@@ -453,9 +453,9 @@ MediaInfo 预热已于 2026-12-02 完成隔离测试库和真实 115 的[协议�
 
 三端点仅接受独立 Sidecar Bearer；未配置令牌时均为 404，错令牌、Admin Token 或重复 Authorization 头为 401。控制面 SPA fallback 不接管 `/internal/` 路径。通信使用 reqwest/rustls，禁重定向、连接超时 5 秒、请求超时 30 秒；JSON 响应上限 2 MiB，上行正文上限 128 KiB，错误正文不进入日志。
 
-- `GET /internal/v1/proxy/snapshot`：version=1、servers 与 policy。路由含 id/kind/upstream/route_host/listen_port/resolver_host/resolver_allow_cidrs/allowed_tasks/task_roots/path_prefix_map；policy 含 internal_bases/trusted_proxy_hops/head_passthrough/resolver_isolation_mode。确定性排序后计算内容 ETag，支持 If-None-Match → 304；无任何凭据。proxy 还原时逐项调用 URL、Host、CIDR、路径和枚举构造器，拒绝重复或无效路由身份、未知版本/字段与越界集合。策略和表以同一 ArcSwap 原子替换，缓存清理；缓存路由身份包含上游及任务推断信息，防止旧上游授权穿过路由更新。
+- `GET /internal/v1/proxy/snapshot`：version=1、servers 与 policy。路由含 id/kind/upstream/route_host/listen_port/resolver_host/resolver_allow_cidrs/allowed_tasks/task_roots/path_prefix_map；policy 含 internal_bases/trusted_proxy_hops/head_passthrough/resolver_isolation_mode。确定性排序后计算内容 ETag，支持 If-None-Match → 304；无任何凭据。proxy 还原时逐项调用 URL、Host、CIDR、路径和枚举构造器，拒绝重复或无效路由身份、未知版本/字段与越界集合。`task_roots` 用 `[task_id, local_root]` 元组数组，`path_prefix_map` 用 `[container, host]` 元组数组。策略和表以同一 ArcSwap 原子替换，缓存清理；缓存路由身份包含上游及任务推断信息，防止旧上游授权穿过路由更新。
 - `POST /internal/v1/proxy/resolve`：driver/play_key/allowed_tasks/user_agent/client_ip/class。class 只允许既有 `P0_PLAYBACK`、`P2_BACKGROUND`；播放键仍为字符串，UA 原字节转发。成功返回 location/expires_at；错误 `{error:{code}}` 固定映射为 404 not_found（含跨账号歧义）、503 rate_limited、502 upstream。禁止序列化后端错误详情或歧义账号。所有 proxy 共享 core 的唯一 governor、取消安全 singleflight 与 CDN 缓存，无 Redis。
-- `POST /internal/v1/proxy/playback-active`：`{keys:[{play_key,age_ms}]}`，单批最多 256。proxy 本地立即标记，经最多 1024 个键的有界去重队列每秒异步批报；上报失败只告警、保留有界未过期观测，绝不等待网络后再播放。core 按观测年龄还原时间，旧观测不覆盖新观测、不延长十分钟 TTL。每次真实播放观测才入队，不能定时重报整份活跃窗口。跨节点上报生效后，媒体服务器 ffmpeg 访问 core `/p/` 获得同样的 P0/Lavf 提权；首次上报前存在至多一轮上报间隔的窗口，失败时仍按正常 P2 规则处理。
+- `POST /internal/v1/proxy/playback-active`：`{keys:[{play_key,age_ms}]}`，单批最多 256。proxy 本地立即标记，经最多 1024 个键的有界去重队列每秒异步批报；上报失败只告警、保留有界未过期观测，绝不等待网络后再播放。core 按观测年龄扣除队列等待时间，较旧的还原时间不覆盖较新的时间，避免重试重复放大活跃窗口；跨节点网络传输时间仍存在少量偏差。每次真实播放观测才入队，不能定时重报整份活跃窗口。跨节点上报生效后，媒体服务器 ffmpeg 访问 core `/p/` 获得同样的 P0/Lavf 提权；首次上报前存在至多一轮上报间隔的窗口，失败时仍按正常 P2 规则处理。
 
 ### 9.3 验证
 
@@ -480,3 +480,7 @@ Prometheus 0.0.4 导出包括 `vane_node_info{node_id,role} 1`（三角色均有
 每次快照拉取携带 `X-Vane-Node-Id`。core 仅在独立令牌鉴权成功、节点 ID 合法并生成快照 ETag 后记录心跳（200/304 均更新）。缺失头兼容旧调用、不登记；重复或非法头为 400。运行态表最多 1024 项，满时淘汰最早心跳；按单调时间 90 秒 TTL 清理，无数据库表。Admin Bearer 保护的 `GET /api/v1/nodes` 返回活跃节点数组，每项只有 node_id、RFC3339 last_seen_at、snapshot_etag；core /metrics 同时导出 vane_connected_proxy_nodes。节点清理在查询、心跳及采集时自动进行，重启后重新登记。
 
 验证覆盖标识字符/长度及配置优先级、三角色身份格式与标签脱敏、proxy 就绪前/成功后/陈旧时健康响应、独立指标令牌/免鉴权切换、真实 200/304 心跳登记、错误令牌不登记、TTL 精确到期和容量限制，以及真实数据库上的 Admin 节点查询鉴权。
+
+### 9.5 容器角色与健康检查
+
+仓库镜像默认 CMD=all，健康检查默认访问 `127.0.0.1:19799/healthz`，兼容既有 Compose。core 容器使用 `command: ["core"]`，仍检查 Admin listener。proxy 容器使用 `command: ["proxy"]` 并提供 VANE_CORE_URL/VANE_SIDECAR_TOKEN；健康检查须覆盖为 `["CMD", "vane", "healthcheck", "--url", "http://127.0.0.1:19800/healthz"]`。若修改 metrics_listen，健康 URL 同步修改；关闭运维监听器时自行提供外部健康策略。仅 core 挂载数据库及加密材料，proxy 不挂载数据目录、媒体目录或主密钥。core/proxy 通信和内部 resolver 仅暴露于受控网络；容器跨网络访问时将相应监听器显式改绑 0.0.0.0，宿主端口映射仍限制暴露面。额外 media_servers.listen_port 仅 all/proxy 绑定。
