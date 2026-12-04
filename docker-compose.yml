@@ -19,7 +19,7 @@ services:
     environment:
       VANE_DATABASE_URL: postgres://${VANE_PG_USER:-vane}:${VANE_PG_PASSWORD:?set VANE_PG_PASSWORD in .env}@postgres:5432/${VANE_PG_DB:-vane}
       VANE_ADMIN_TOKEN: ${VANE_ADMIN_TOKEN:?set VANE_ADMIN_TOKEN in .env}
-      VANE_OPEN115_APP_ID: ${VANE_OPEN115_APP_ID:?set VANE_OPEN115_APP_ID in .env}
+      VANE_OPEN115_APP_ID: ${VANE_OPEN115_APP_ID:-}
       # Base URL written into every .strm; must be reachable from the Emby/Jellyfin containers.
       VANE_INTERNAL_BASE: ${VANE_INTERNAL_BASE:?set VANE_INTERNAL_BASE in .env}
       # Optional; when unset the data dir key file (generated on first start) is used.

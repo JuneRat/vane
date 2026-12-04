@@ -9,6 +9,8 @@ import {
   type Call,
 } from "../../api";
 import { Button } from "../ui/Button";
+import { usePollingQuery } from "../../hooks/usePollingQuery";
+import type { Open115Settings } from "../../pages/SettingsPage";
 type Session = { id: string; qr?: string; expires: number; state: string };
 export function QrAuthFlow({
   account,
@@ -23,6 +25,7 @@ export function QrAuthFlow({
   onCreated?: () => void;
   kind?: "openapi" | "events";
 }) {
+  const settings = usePollingQuery<Open115Settings>(call, kind === "openapi" ? `${base}/settings/115` : null);
   const [session, setSession] = useState<Session | null>(null),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
@@ -194,6 +197,11 @@ export function QrAuthFlow({
           void start();
         }}
       >
+        {kind === "openapi" && <p className="mb-4 text-sm text-muted">
+          {settings.data?.app_id ? `全局 App ID：${settings.data.app_id}` : settings.loading ? "正在读取全局 App ID…" : "请先在全局设置中配置 115 App ID。"}{" "}
+          <a className="text-accent hover:underline" href="#/settings">前往全局设置</a>
+        </p>}
+        {settings.error && kind === "openapi" && <p role="alert" className="text-warn">{settings.error}</p>}
         {kind === "openapi" && (
           <Field>
             授权账号名称
@@ -204,7 +212,7 @@ export function QrAuthFlow({
             />
           </Field>
         )}
-        <Button loading={busy}>
+        <Button loading={busy} disabled={kind === "openapi" && !settings.data?.app_id}>
           {kind === "events"
             ? "扫码授权事件同步"
             : account

@@ -125,7 +125,7 @@ pub(super) async fn resolve(
 
 /// Every replay consumes a listing slot. Local quota refusal is kept separate
 /// from an upstream 429, so it does not trip the cloud breaker or retry loop.
-async fn call<T, F, Fut>(app: &App, account: AccountId, op: F) -> ApiResult<T>
+pub(super) async fn call<T, F, Fut>(app: &App, account: AccountId, op: F) -> ApiResult<T>
 where
     F: Fn(Credentials) -> Fut,
     Fut: Future<Output = Result<T, DriverError>>,

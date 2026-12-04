@@ -15,3 +15,4 @@ pub mod sync_tasks;
 pub mod events;
 
 pub mod console;
+pub mod settings;

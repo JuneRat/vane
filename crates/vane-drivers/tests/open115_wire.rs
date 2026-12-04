@@ -690,3 +690,60 @@ async fn transport_failures_are_retryable_and_redacted() {
         "transport errors must not leak tokens: {err}"
     );
 }
+
+#[tokio::test]
+async fn user_profile_decodes_official_fields_without_losing_large_numbers() {
+    let wire = MockServer::start().await;
+    Mock::given(method("GET")).and(path("/open/user/info"))
+        .and(header("authorization", "Bearer ACCESS-TOKEN"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "state":true,"code":0,"data":{
+                "user_id":18446744073709551615_u64,"user_name":"测试昵称",
+                "vip_info":{"expire":"4102444800","level_name":"年费VIP"},
+                "rt_space_info":{"all_total":{"size":"18446744073709551615"},"all_use":{"size":0},"all_remain":{"size":1024}}
+            }
+        }))).expect(1).mount(&wire).await;
+    let user = driver(&wire.uri()).probe(&creds()).await.unwrap();
+    assert_eq!(user.user_id, "18446744073709551615");
+    assert_eq!(user.nickname.as_deref(), Some("测试昵称"));
+    assert_eq!(user.vip_label.as_deref(), Some("年费VIP"));
+    assert_eq!(user.is_vip, Some(true));
+    assert_eq!(user.vip_expires_at, Some(4_102_444_800));
+    assert_eq!(user.total_bytes, Some(u64::MAX));
+    assert_eq!(user.used_bytes, Some(0));
+    assert_eq!(user.remaining_bytes, Some(1024));
+}
+
+#[tokio::test]
+async fn user_profile_distinguishes_unknown_expired_and_invalid_optional_fields() {
+    for (data, expected) in [
+        (serde_json::json!({"user_id":"19"}), None),
+        (
+            serde_json::json!({"user_id":"19","vip_info":{"expire":0}}),
+            Some(false),
+        ),
+        (
+            serde_json::json!({"user_id":"19","vip_info":{"expire":"1"}}),
+            Some(false),
+        ),
+        (
+            serde_json::json!({"user_id":"19","user_name":"\n\t","vip_info":{"expire":"bad","level_name":""},"rt_space_info":{"all_use":{"size":-1}}}),
+            None,
+        ),
+    ] {
+        let wire = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/open/user/info"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"state":true,"code":0,"data":data})),
+            )
+            .mount(&wire)
+            .await;
+        let user = driver(&wire.uri()).probe(&creds()).await.unwrap();
+        assert_eq!(user.is_vip, expected);
+        assert!(user.nickname.is_none());
+        assert!(user.total_bytes.is_none());
+        assert!(user.used_bytes.is_none());
+    }
+}

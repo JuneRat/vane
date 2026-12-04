@@ -21,6 +21,8 @@ mod observability_cases;
 mod prewarm_cases;
 #[path = "pg_admin/roadmap.rs"]
 mod roadmap_cases;
+#[path = "pg_admin/settings.rs"]
+mod settings_cases;
 
 use std::{
     sync::{Arc, Mutex},

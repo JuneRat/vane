@@ -294,9 +294,15 @@ pub struct UserInfoData {
     /// User id (lenient).
     #[serde(rename = "user_id", deserialize_with = "opt_string")]
     pub user_id: Option<String>,
+    /// Nickname; never used as a Vane account identifier.
+    #[serde(default)]
+    pub user_name: Option<String>,
     /// VIP info.
     #[serde(rename = "vip_info", default)]
     pub vip_info: Option<serde_json::Value>,
+    /// Optional real-time space counters.
+    #[serde(default)]
+    pub rt_space_info: Option<serde_json::Value>,
 }
 
 #[cfg(test)]

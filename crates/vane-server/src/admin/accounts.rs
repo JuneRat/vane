@@ -340,7 +340,15 @@ pub(super) async fn device_code(
     if body.account_name.trim().is_empty() {
         return Err(ApiError::bad_request("account_name must not be empty"));
     }
-    let app_id = state.app.cfg().open115_app_id;
+    let app_id = settings::effective_app_id(&state.app)
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::CONFLICT,
+                "app_id_required",
+                "请先在全局设置中配置 115 App ID",
+            )
+        })?;
     let view = state
         .app
         .sessions

@@ -34,6 +34,11 @@ class ComposeExposureTests(unittest.TestCase):
         ports = {p["target"]: p["host_ip"] for p in self.config({"VANE_RESOLVER_BIND_ADDR": "192.168.1.10"})["ports"]}
         self.assertEqual(ports[19798], "192.168.1.10")
 
+    def test_app_id_can_be_configured_later_in_the_web_panel(self):
+        for spec in ["docker-compose.yml", "deploy/fnos/compose.yaml"]:
+            config = self.config({"VANE_OPEN115_APP_ID": ""}, spec=spec)
+            self.assertEqual(config["environment"]["VANE_OPEN115_APP_ID"], "")
+
     def test_fnos_resolver_remains_inside_container_network(self):
         config = self.config(spec="deploy/fnos/compose.yaml")
         self.assertNotIn(19798, [p["target"] for p in config["ports"]])

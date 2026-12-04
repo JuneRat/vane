@@ -498,8 +498,8 @@ pub struct StaticConfig {
     /// Raw master key spec (`hex:` / `base64:` / passphrase) if supplied; otherwise
     /// the key file in `data_dir` is used.
     pub master_key: Option<SecretString>,
-    /// 115 Open Platform App ID.
-    pub open115_app_id: u64,
+    /// Optional startup fallback for the global 115 Open Platform App ID.
+    pub open115_app_id: Option<u64>,
     /// Log level.
     pub log_level: LogLevel,
     /// `:8097` reverse-proxy listener.
@@ -612,10 +612,8 @@ impl StaticConfig {
             .admin_token
             .filter(|t| !t.expose().trim().is_empty())
             .ok_or(ConfigError::Missing("admin_token"))?;
-        let open115_app_id = layer
-            .open115_app_id
-            .ok_or(ConfigError::Missing("open115_app_id"))?;
-        if open115_app_id == 0 {
+        let open115_app_id = layer.open115_app_id;
+        if open115_app_id == Some(0) {
             return Err(invalid(
                 "open115_app_id",
                 "must be a positive 115 Open Platform App ID",
@@ -1170,7 +1168,7 @@ trusted_proxy_hops = 2
         let env = map(&required);
         let cfg = StaticConfig::load_with(&ConfigLayer::default(), &env, &[]).unwrap();
         assert_eq!(cfg.config_file, None);
-        assert_eq!(cfg.open115_app_id, 100197369);
+        assert_eq!(cfg.open115_app_id, Some(100197369));
         assert_eq!(cfg.admin_listen, "127.0.0.1:19799".parse().unwrap());
         assert_eq!(cfg.video_extensions[0].as_str(), "mkv");
         assert_eq!(cfg.nfo_extension.as_str(), "nfo");
@@ -1298,6 +1296,18 @@ trusted_proxy_hops = 2
             internal_base: Some("http://vane:19798".into()),
             ..Default::default()
         };
+        assert_eq!(
+            StaticConfig::resolve(
+                ConfigLayer {
+                    open115_app_id: None,
+                    ..base()
+                },
+                None
+            )
+            .unwrap()
+            .open115_app_id,
+            None
+        );
         assert!(matches!(
             StaticConfig::resolve(
                 ConfigLayer {

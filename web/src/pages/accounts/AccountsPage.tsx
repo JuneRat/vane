@@ -1,5 +1,6 @@
 import { Progress } from "../../components/ui/Progress";
-import { Button } from "../../components/ui/Button";
+import { AccountProfile } from "./AccountProfile";
+import { Button, ButtonLink } from "../../components/ui/Button";
 import { useState } from "react";
 import { useConsole, usePageAction } from "../../lib/console";
 import { useRoute, navigate, href } from "../../lib/router";
@@ -75,6 +76,9 @@ export function AccountsPage() {
               />
               {section === "overview" ? (
                 <>
+                  <Card title="115 账号资料">
+                    <AccountProfile key={`${account.id}:${account.token_version}:${account.status}`} account={account} />
+                  </Card>
                   <Card title="配额与授权">
                     <QuotaMeter a={account} />
                   </Card>
@@ -125,49 +129,29 @@ export function AccountsPage() {
           title="网盘账号"
           description="管理 115 授权、配额与事件同步"
           actions={
-            <Button onClick={() => setModal(true)}>添加 115 账号</Button>
+            <div className="flex flex-wrap gap-2"><ButtonLink href="#/settings">设置 App ID</ButtonLink><Button onClick={() => setModal(true)}>添加 115 账号</Button></div>
           }
         >
-          {list.map((a) => (
-            <a
-              className="focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-accent flex min-w-0 flex-wrap items-center gap-2.5 border-b border-line py-[18px] text-ink hover:text-accent hover:no-underline last:border-b-0 md:gap-[18px]"
-              href={href(`accounts/${a.id}`)}
-              key={a.id}
-            >
-              <div className="min-w-[180px] flex-1 basis-full md:basis-auto">
-                <strong className="text-[15px]">{a.name}</strong>
-                <small
-                  className={
-                    "block font-normal wrap-anywhere text-xs " +
-                    expiryTone(a.refresh_token_expires_at)
-                  }
-                >
-                  Refresh Token {expiry(a.refresh_token_expires_at)}
-                </small>
-              </div>
-              <Badge
-                tone={
-                  accountTones[a.status as keyof typeof accountTones] ||
-                  "neutral"
-                }
-              >
-                {accountStatuses[a.status] ?? a.status}
-              </Badge>
-              <span className="text-xs">
-                事件{a.events?.enabled ? "已启用" : "未启用"}
-              </span>
-              <div className="min-w-[130px]">
-                <small className="block font-normal wrap-anywhere text-xs text-muted">
-                  分钟配额 {a.quota_state.window_snapshot?.windows?.minute || 0}{" "}
-                  / {a.limits.qpm}
-                </small>
-                <Progress
-                  max={a.limits.qpm}
-                  value={a.quota_state.window_snapshot?.windows?.minute || 0}
-                />
-              </div>
-            </a>
-          ))}
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+            {list.map((a) => (
+              <article key={a.id} aria-label={`账号 ${a.name}`} className="min-w-0 space-y-4 rounded-xl border border-line bg-canvas p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <a className="min-w-0 wrap-anywhere text-base font-semibold text-accent hover:underline" href={href(`accounts/${a.id}`)}>{a.name}</a>
+                  <Badge tone={accountTones[a.status as keyof typeof accountTones] || "neutral"}>{accountStatuses[a.status] ?? a.status}</Badge>
+                </div>
+                <AccountProfile key={`${a.id}:${a.token_version}:${a.status}`} account={a} />
+                <div className="space-y-2 border-t border-line pt-3">
+                  <small className={`block text-xs ${expiryTone(a.refresh_token_expires_at)}`}>OpenAPI 授权 {expiry(a.refresh_token_expires_at)}</small>
+                  <div className="flex flex-wrap justify-between gap-2 text-xs text-muted">
+                    <span>事件同步{a.events?.enabled ? "已启用" : "未启用"}</span>
+                    <span>分钟配额 {a.quota_state.window_snapshot?.windows?.minute || 0} / {a.limits.qpm}</span>
+                  </div>
+                  <Progress max={a.limits.qpm} value={a.quota_state.window_snapshot?.windows?.minute || 0} />
+                  <ButtonLink href={href(`accounts/${a.id}`)}>管理账号</ButtonLink>
+                </div>
+              </article>
+            ))}
+          </div>
           {!list.length && (
             <p className="my-2.5 wrap-anywhere px-3 py-6 text-center text-sm text-muted">
               尚未添加网盘账号

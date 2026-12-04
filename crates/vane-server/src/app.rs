@@ -162,6 +162,7 @@ pub struct App {
     pub nodes: Arc<crate::nodes::NodeRegistry>,
     /// Recent sanitized service and playback logs, never persisted to the DB.
     pub logs: Arc<crate::logs::LogStore>,
+    pub(crate) profiles: crate::admin::profiles::Profiles,
     /// Debounced library refresh.
     pub notifier: Arc<Debouncer>,
     alerts: crate::alerts::AlertWorker,
@@ -343,6 +344,7 @@ impl App {
             .map_err(|_| BootError::AdminClient)?;
         let app = Arc::new(Self {
             logs,
+            profiles: crate::admin::profiles::Profiles::default(),
             admin_http,
             cfg: ArcSwap::from_pointee(cfg),
             source,

@@ -19,7 +19,7 @@ case $# in
     0)
         printf 'NAS 的局域网 IPv4 地址：'
         IFS= read -r vane_nas_ip
-        printf '115 已审核通过的 OpenAPI App ID：'
+        printf '115 已审核通过的 OpenAPI App ID（可留空，之后在 Web 全局设置中填写）：'
         IFS= read -r vane_app_id
         ;;
     2) vane_nas_ip=$1; vane_app_id=$2 ;;
@@ -37,7 +37,7 @@ case "$vane_nas_ip" in
     0.*|127.*) fail '请填写 NAS 的实际局域网地址。' ;;
 esac
 case "$vane_app_id" in
-    ''|*[!0-9]*) fail 'App ID 必须为数字字符串；无需填写 AppSecret。' ;;
+    *[!0-9]*) fail 'App ID 必须为数字字符串；无需填写 AppSecret。' ;;
 esac
 
 umask 077

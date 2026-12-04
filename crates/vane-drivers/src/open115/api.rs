@@ -270,18 +270,53 @@ pub async fn probe(http: &HttpClient, creds: &Credentials) -> Result<UserInfo, D
             .unwrap_or(serde_json::Value::Null),
     )
     .map_err(|e| DriverError::Protocol(format!("user/info data: {e}")))?;
-    let is_vip = data
+    let vip_expires_at = data
         .vip_info
         .as_ref()
         .and_then(|v| v.get("expire"))
-        .and_then(serde_json::Value::as_u64)
-        .map(|exp| exp > now_unix());
+        .and_then(profile_number);
+    let space = |field| {
+        data.rt_space_info
+            .as_ref()
+            .and_then(|v| v.get(field))
+            .and_then(|v| v.get("size"))
+            .and_then(profile_number)
+    };
+    let user_id = data
+        .user_id
+        .filter(|id| !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or_else(|| DriverError::Protocol("user/info without a valid user_id".into()))?;
     Ok(UserInfo {
-        user_id: data
-            .user_id
-            .ok_or_else(|| DriverError::Protocol("user/info without user_id".into()))?,
-        is_vip,
+        user_id,
+        is_vip: vip_expires_at.map(|exp| exp > now_unix()),
+        nickname: data.user_name.as_deref().and_then(profile_text),
+        vip_label: data
+            .vip_info
+            .as_ref()
+            .and_then(|v| v.get("level_name"))
+            .and_then(serde_json::Value::as_str)
+            .and_then(profile_text),
+        vip_expires_at,
+        total_bytes: space("all_total"),
+        used_bytes: space("all_use"),
+        remaining_bytes: space("all_remain"),
     })
+}
+
+fn profile_number(value: &serde_json::Value) -> Option<u64> {
+    match value {
+        serde_json::Value::String(s) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => {
+            s.parse().ok()
+        }
+        serde_json::Value::Number(n) => n.as_u64(),
+        _ => None,
+    }
+}
+
+fn profile_text(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty() && value.chars().count() <= 128 && !value.chars().any(char::is_control))
+        .then(|| value.to_owned())
 }
 
 fn now_unix() -> u64 {

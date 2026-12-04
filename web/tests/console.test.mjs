@@ -166,6 +166,7 @@ async function consolePage(
   const data = {
     "/healthz": { status: "ok", database: "ok", version: "0.3.0" },
     "/api/v1/accounts": [],
+    "/api/v1/settings/115": { app_id: "100197369", startup_app_id: "100197369", source: "startup" },
     "/api/v1/media-servers": [],
     "/api/v1/sync-tasks": tasks,
     "/api/v1/sync-runs": runs,
@@ -1956,7 +1957,7 @@ test("expired accounts require reauthorization and normalized saves replace the 
     "新名称（已归一化）",
   );
   await go(page, "accounts");
-  await page.getByText("Refresh Token 已过期", { exact: true }).waitFor();
+  await page.getByText("OpenAPI 授权 已过期", { exact: true }).waitFor();
 });
 
 test("all pages fit mobile and desktop in both themes under strict CSP", async (t) => {
@@ -2567,4 +2568,80 @@ test("logs pause polling retain last snapshot on failure and clear on admin expi
   const stopped = count;
   await page.clock.runFor(30001);
   assert.equal(count,stopped);
+});
+
+test("global 115 settings preserve drafts and save App IDs as exact strings", async (t) => {
+  let settings = { app_id: "100197369", startup_app_id: "100197369", source: "startup" }, saved;
+  const page = await consolePage(t, { clock: true, handle(req) {
+    if (new URL(req.url()).pathname !== "/api/v1/settings/115") return;
+    if (req.method() === "PUT") { saved = req.postDataJSON(); settings = { ...settings, ...saved, source: "database" }; }
+    if (req.method() === "DELETE") settings = { ...settings, app_id: settings.startup_app_id, source: "startup" };
+    return { json: settings };
+  }});
+  await go(page, "settings");
+  const input = page.getByLabel("115 App ID", { exact: true });
+  await input.fill("18446744073709551615");
+  await page.clock.runFor(11000);
+  assert.equal(await input.inputValue(), "18446744073709551615");
+  await page.getByRole("button", { name: "保存 App ID", exact: true }).click();
+  await page.getByRole("status").filter({ hasText: "115 App ID 已保存" }).waitFor();
+  assert.deepEqual(saved, { app_id: "18446744073709551615" });
+  await page.getByText("当前来源：面板保存", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "恢复启动配置", exact: true }).click();
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  assert.equal(settings.source, "database");
+  await page.getByRole("button", { name: "恢复启动配置", exact: true }).click();
+  await page.getByRole("button", { name: "确认", exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('input[inputmode="numeric"]')?.value === "100197369");
+});
+
+test("missing global App ID guides account creation to settings without starting authorization", async (t) => {
+  let starts = 0;
+  const page = await consolePage(t, { extra: { "/api/v1/settings/115": { app_id: null, startup_app_id: null, source: "unconfigured" } }, handle(req) {
+    if (req.url().endsWith("/device-code")) { starts++; return { status: 500 }; }
+  }});
+  await go(page, "accounts");
+  await page.getByRole("button", { name: "添加 115 账号", exact: true }).click();
+  await page.getByText("请先在全局设置中配置 115 App ID。", { exact: false }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "生成授权二维码", exact: true }).isDisabled(), true);
+  await page.getByRole("link", { name: "前往全局设置", exact: true }).click();
+  await page.getByLabel("115 App ID", { exact: true }).waitFor();
+  assert.equal(starts, 0);
+});
+
+test("115 account cards show actual identity membership capacity and stale errors", async (t) => {
+  let reads = 0, writes = 0;
+  const profile = { user: { user_id: "18446744073709551615", nickname: "昵称与别名不同", is_vip: true, vip_label: "年费VIP", vip_expires_at: "2027-12-03T00:00:00Z", total_bytes: "1099511627776", used_bytes: "0", remaining_bytes: "1099511627776" }, updated_at: "2026-12-04T10:00:00Z", error: null };
+  const page = await consolePage(t, { clock: true, extra: { "/api/v1/accounts": [account("acct", "家庭 115"), account("unknown", "备用账号")] }, handle(req) {
+    if (req.url().endsWith("/accounts/acct/profile")) {
+      if (req.method() === "POST") { writes++; profile.error = "115 资料暂时无法更新，请稍后重试或检查账号授权"; } else reads++;
+      return { json: profile };
+    }
+    if (req.url().endsWith("/accounts/unknown/profile")) return { json: { user: { user_id: "123", nickname: null, is_vip: null, vip_label: null }, updated_at: "2026-12-04T10:00:00Z", error: null } };
+  }});
+  await go(page, "accounts");
+  const card = page.getByRole("article", { name: "账号 家庭 115" });
+  await card.getByText("昵称与别名不同", { exact: true }).waitFor();
+  for (const pattern of [/18446744073709551615/, /年费VIP/, /0 B/, /1 TiB/]) assert.match(await card.textContent(), pattern);
+  const unknown = page.getByRole("article", { name: "账号 备用账号" });
+  await unknown.getByText("会员信息未知", { exact: true }).waitFor();
+  assert.doesNotMatch(await unknown.textContent(), /普通会员|年费VIP/);
+  await page.clock.runFor(21000);
+  assert.equal(reads, 1, "account list polling must not poll cloud profiles");
+  await card.getByRole("button", { name: "刷新资料" }).click();
+  await card.getByRole("alert").waitFor();
+  assert.equal(writes, 1);
+  assert.match(await card.getByRole("alert").textContent(), /上次成功读取/);
+  await card.getByText("昵称与别名不同", { exact: true }).waitFor();
+  await mkdir(new URL("../../target/web-account-review/", import.meta.url), { recursive: true });
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({width, height:1000});
+    for (const theme of ["light", "dark"]) {
+      if (width === 390) await page.getByRole("button", { name: "打开导航" }).click();
+      await page.getByLabel("外观", { exact: true }).selectOption(theme);
+      if (width === 390) await page.getByRole("button", { name: "打开导航" }).click();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.screenshot({path:new URL(`../../target/web-account-review/accounts-${width}-${theme}.png`,import.meta.url).pathname,fullPage:true,animations:"disabled"});
+    }
+  }
 });

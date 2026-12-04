@@ -8,6 +8,7 @@ export type Runtime = {
   } | null;
 };
 export type Account = {
+  token_version: number;
   id: string;
   name: string;
   status: string;

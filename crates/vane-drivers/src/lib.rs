@@ -107,6 +107,18 @@ pub struct UserInfo {
     pub user_id: String,
     /// Account holds a paid membership, when reported.
     pub is_vip: Option<bool>,
+    /// Display name supplied by 115, distinct from Vane's account alias.
+    pub nickname: Option<String>,
+    /// Upstream membership label, without inferring a tier from expiry.
+    pub vip_label: Option<String>,
+    /// Unix seconds; zero means no paid membership.
+    pub vip_expires_at: Option<u64>,
+    /// Real-time disk usage, in bytes when reported.
+    pub total_bytes: Option<u64>,
+    /// Used disk space.
+    pub used_bytes: Option<u64>,
+    /// Remaining disk space.
+    pub remaining_bytes: Option<u64>,
 }
 
 /// Classification shared by every driver so `vane-server` can run one

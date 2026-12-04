@@ -273,6 +273,7 @@ fn three_key_modes_restore_real_records_without_running_jobs() {
             .unwrap()
         };
         seed(&project, &key, true);
+        project.sql("INSERT INTO application_settings(key,value) VALUES ('open115_app_id','18446744073709551615')");
         let backup =
             String::from_utf8(success(project.command(script).args(["create", "backups"])))
                 .unwrap();
@@ -283,6 +284,10 @@ fn three_key_modes_restore_real_records_without_running_jobs() {
         for table in ["account_event_sources", "task_event_jobs", "task_prewarm"] {
             assert_eq!(manifest["inventory"][table], 1, "{table}");
         }
+        assert_eq!(
+            manifest["inventory"]["application_settings"]["open115_app_id"],
+            "18446744073709551615"
+        );
         let run = || {
             let mut cmd = project.command(script);
             cmd.arg("drill").arg(&bundle).args(["--image", &image]);

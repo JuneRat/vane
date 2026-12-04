@@ -18,6 +18,7 @@ import {
   Sun,
   Moon,
   Monitor,
+  Settings,
 } from "lucide-react";
 import { client, type Overview } from "./api";
 import { useRoute, navigate } from "./lib/router";
@@ -33,6 +34,7 @@ import { TasksPage } from "./pages/tasks/TasksPage";
 import { FilesPage, RunsPage, ApprovalsPage } from "./pages/AuditPages";
 import { OperationsPage } from "./pages/OperationsPage";
 import { LogsPage } from "./pages/LogsPage";
+import { SettingsPage } from "./pages/SettingsPage";
 import { date } from "./lib/format";
 import "./style.css";
 type Theme = "light" | "dark" | "system";
@@ -61,6 +63,7 @@ const navigation = [
       ["accounts", "网盘账号", Cloud],
       ["servers", "媒体服务器", Server],
       ["tasks", "同步任务", FolderSync],
+      ["settings", "全局设置", Settings],
     ],
   },
   {
@@ -83,6 +86,7 @@ const titles: Record<string, string> = {
   runs: "运行记录",
   operations: "节点与运维",
   logs: "日志",
+  settings: "全局设置",
 };
 function Console({
   token,
@@ -309,6 +313,8 @@ function Console({
               <OperationsPage />
             ) : route.page === "logs" ? (
               <LogsPage />
+            ) : route.page === "settings" ? (
+              <SettingsPage />
             ) : (
               <OverviewPage />
             )}

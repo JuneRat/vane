@@ -51,6 +51,8 @@ mod diagnostics;
 mod directories;
 mod events;
 mod files;
+pub(crate) mod profiles;
+mod settings;
 
 /// Shared handler state.
 pub struct AdminState {
@@ -236,11 +238,21 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route("/api/v1/nodes", get(nodes))
         .route("/api/v1/playback-stats", get(playback_stats))
         .route("/api/v1/overview", get(overview))
+        .route(
+            "/api/v1/settings/115",
+            get(settings::get)
+                .put(settings::put)
+                .delete(settings::reset),
+        )
         .route("/api/v1/media-files", get(files::list))
         .route("/api/v1/media-files/{id}", get(files::detail))
         .route("/api/v1/sync-tasks/{id}/repair", post(files::repair))
         .route("/api/v1/sync/trigger-path", post(trigger_path))
         .route("/api/v1/accounts", get(accounts_list).post(accounts_create))
+        .route(
+            "/api/v1/accounts/{id}/profile",
+            get(profiles::get).post(profiles::refresh),
+        )
         .route(
             "/api/v1/accounts/{id}/directories",
             get(directories::browse),
