@@ -140,6 +140,21 @@ impl<'a> Message<'a> {
                 "task",
                 "在管理台的删除审批页面核对该任务的冻结条目。",
             ),
+            AlertKind::EventAuthRequired => (
+                "event_auth_required",
+                "account",
+                "115 事件 Cookie 已失效，事件采集已自动停用；请在账号事件设置中更新 Cookie。",
+            ),
+            AlertKind::EventCoverageGap => (
+                "event_coverage_gap",
+                "account",
+                "115 事件采集存在超过 24 小时的观察缺口；请恢复采集、手动扫描受影响目录并确认缺口提示。",
+            ),
+            AlertKind::EventNeedsReview => (
+                "event_needs_review",
+                "task",
+                "115 事件有待核对提示；请在任务事件列表定位目录，手动扫描后重试或移除已核对提示。",
+            ),
         };
         Self {
             event,
@@ -196,7 +211,12 @@ fn payload(destination: &Destination, message: &Message<'_>) -> Option<serde_jso
         message.entity_type, message.entity_name, message.action, message.entity_id
     );
     if let Some(count) = message.pending_count {
-        text.push_str(&format!("\n待审批：{count}"));
+        let label = if message.event == "event_needs_review" {
+            "待核对"
+        } else {
+            "待审批"
+        };
+        text.push_str(&format!("\n{label}：{count}"));
     }
     if let Some(expires) = message.expires_at {
         text.push_str(&format!("\n凭据到期：{expires}"));
@@ -273,6 +293,61 @@ mod tests {
         Mock, MockServer, Request, ResponseTemplate,
         matchers::{method, path},
     };
+
+    #[tokio::test]
+    async fn event_alerts_send_actionable_payloads_without_credentials() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(3)
+            .mount(&server)
+            .await;
+        let client = Client::new();
+        let claim = Claim {
+            id: uuid::Uuid::now_v7(),
+            name: "事件测试".into(),
+            expires_at: None,
+            pending_count: Some(7),
+            claimed_until: OffsetDateTime::now_utc(),
+        };
+        let destination = Destination {
+            url: SecretString::new(server.uri()),
+            format: AlertFormat::Webhook,
+            recipient: None,
+        };
+        for (kind, event, entity) in [
+            (
+                AlertKind::EventAuthRequired,
+                "event_auth_required",
+                "account",
+            ),
+            (AlertKind::EventCoverageGap, "event_coverage_gap", "account"),
+            (AlertKind::EventNeedsReview, "event_needs_review", "task"),
+        ] {
+            let message = Message::new(kind, &claim);
+            assert_eq!(message.event, event);
+            assert_eq!(message.entity_type, entity);
+            assert!(deliver(&client, &destination, &message).await);
+        }
+        let messages = server.received_requests().await.unwrap();
+        for request in messages {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(body["entity_id"], claim.id.to_string());
+            assert!(body["action"].as_str().unwrap().contains("115"));
+            assert!(body.get("cookie").is_none());
+            assert!(body.get("expires_at").is_none());
+        }
+        let text = payload(
+            &Destination {
+                format: AlertFormat::Gotify,
+                ..destination
+            },
+            &Message::new(AlertKind::EventNeedsReview, &claim),
+        )
+        .unwrap();
+        assert!(text["message"].as_str().unwrap().contains("待核对：7"));
+        assert!(!text["message"].as_str().unwrap().contains("待审批"));
+    }
 
     #[tokio::test]
     async fn formatted_receivers_require_business_acknowledgements_and_send_native_payloads() {

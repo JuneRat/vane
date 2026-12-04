@@ -3,7 +3,7 @@
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
-use vane_core::enums::{AccountStatus, PendingDeleteResolution};
+use vane_core::enums::{AccountStatus, EventIssue, PendingDeleteResolution};
 
 use crate::error::Result;
 
@@ -12,13 +12,19 @@ pub enum AlertKind {
     RefreshExpiring,
     ReauthRequired,
     PendingDeletes,
+    EventAuthRequired,
+    EventCoverageGap,
+    EventNeedsReview,
 }
 
 impl AlertKind {
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 6] = [
         Self::RefreshExpiring,
         Self::ReauthRequired,
         Self::PendingDeletes,
+        Self::EventAuthRequired,
+        Self::EventCoverageGap,
+        Self::EventNeedsReview,
     ];
 
     fn column(self) -> &'static str {
@@ -26,6 +32,9 @@ impl AlertKind {
             Self::RefreshExpiring => "expiry_alert_after",
             Self::ReauthRequired => "reauth_alert_after",
             Self::PendingDeletes => "pending_alert_after",
+            Self::EventAuthRequired => "auth_alert_after",
+            Self::EventCoverageGap => "coverage_alert_after",
+            Self::EventNeedsReview => "event_review_alert_after",
         }
     }
 }
@@ -42,25 +51,65 @@ pub struct Claim {
 /// Claim one eligible entity. Other workers skip the locked row. A failed
 /// delivery or a crashed worker becomes eligible again after fifteen minutes.
 pub async fn claim(pool: &PgPool, kind: AlertKind) -> Result<Option<Claim>> {
-    if kind == AlertKind::PendingDeletes {
-        return Ok(sqlx::query_as(
+    let col = kind.column();
+    if matches!(
+        kind,
+        AlertKind::PendingDeletes | AlertKind::EventNeedsReview
+    ) {
+        let source = if kind == AlertKind::PendingDeletes {
+            "SELECT task_id, count(*) AS count FROM pending_deletes WHERE resolution = $1 GROUP BY task_id"
+        } else {
+            "SELECT task_id, count(*) AS count FROM task_event_jobs WHERE needs_review GROUP BY task_id"
+        };
+        let sql = format!(
             "WITH candidate AS (
                SELECT t.id, p.count FROM sync_tasks t
-               JOIN (SELECT task_id, count(*) AS count FROM pending_deletes
-                     WHERE resolution = $1 GROUP BY task_id) p ON p.task_id = t.id
-               WHERE t.pending_alert_after IS NULL OR t.pending_alert_after <= now()
-               ORDER BY t.pending_alert_after NULLS FIRST, t.id LIMIT 1 FOR UPDATE OF t SKIP LOCKED
+               JOIN ({source}) p ON p.task_id = t.id
+               WHERE t.{col} IS NULL OR t.{col} <= now()
+               ORDER BY t.{col} NULLS FIRST, t.id LIMIT 1 FOR UPDATE OF t SKIP LOCKED
              )
-             UPDATE sync_tasks t SET pending_alert_after = now() + interval '15 minutes'
+             UPDATE sync_tasks t SET {col} = now() + interval '15 minutes'
              FROM candidate c WHERE t.id = c.id
              RETURNING t.id, t.name, NULL::timestamptz AS expires_at, c.count AS pending_count,
-                       t.pending_alert_after AS claimed_until",
-        )
-        .bind(PendingDeleteResolution::Pending.as_str())
-        .fetch_optional(pool)
-        .await?);
+                       t.{col} AS claimed_until"
+        );
+        let query = sqlx::query_as(&sql);
+        let query = if kind == AlertKind::PendingDeletes {
+            query.bind(PendingDeleteResolution::Pending.as_str())
+        } else {
+            query
+        };
+        return Ok(query.fetch_optional(pool).await?);
     }
-    let col = kind.column();
+    if matches!(
+        kind,
+        AlertKind::EventAuthRequired | AlertKind::EventCoverageGap
+    ) {
+        let condition = if kind == AlertKind::EventAuthRequired {
+            "s.issue_code = $1"
+        } else {
+            "s.coverage_gap"
+        };
+        let sql = format!(
+            "WITH candidate AS (
+               SELECT s.account_id, a.name FROM account_event_sources s
+               JOIN accounts a ON a.id=s.account_id
+               WHERE {condition} AND (s.{col} IS NULL OR s.{col} <= now())
+               ORDER BY s.{col} NULLS FIRST, s.account_id LIMIT 1 FOR UPDATE OF s SKIP LOCKED
+             )
+             UPDATE account_event_sources s SET {col}=now()+interval '15 minutes'
+             FROM candidate c WHERE s.account_id=c.account_id
+             RETURNING s.account_id AS id,c.name,NULL::timestamptz AS expires_at,
+                       NULL::bigint AS pending_count,s.{col} AS claimed_until"
+        );
+        let query = sqlx::query_as(&sql);
+        let query = if kind == AlertKind::EventAuthRequired {
+            query.bind(EventIssue::Auth.as_str())
+        } else {
+            query
+        };
+        return Ok(query.fetch_optional(pool).await?);
+    }
     let (status, expiry) = match kind {
         AlertKind::RefreshExpiring => (
             AccountStatus::Active,
@@ -85,16 +134,18 @@ pub async fn claim(pool: &PgPool, kind: AlertKind) -> Result<Option<Claim>> {
         .await?)
 }
 
-/// Suppress the same condition for 24 hours only after a 2xx.
+/// Suppress the same condition for 24 hours only after the receiver acknowledges it.
 pub async fn acknowledge(pool: &PgPool, kind: AlertKind, claim: &Claim) -> Result<()> {
-    let table = if kind == AlertKind::PendingDeletes {
-        "sync_tasks"
-    } else {
-        "accounts"
+    let (table, id) = match kind {
+        AlertKind::PendingDeletes | AlertKind::EventNeedsReview => ("sync_tasks", "id"),
+        AlertKind::EventAuthRequired | AlertKind::EventCoverageGap => {
+            ("account_event_sources", "account_id")
+        }
+        AlertKind::RefreshExpiring | AlertKind::ReauthRequired => ("accounts", "id"),
     };
     let col = kind.column();
     let sql = format!(
-        "UPDATE {table} SET {col} = now() + interval '24 hours' WHERE id = $1 AND {col} = $2"
+        "UPDATE {table} SET {col} = now() + interval '24 hours' WHERE {id} = $1 AND {col} = $2"
     );
     sqlx::query(&sql)
         .bind(claim.id)

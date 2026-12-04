@@ -53,7 +53,7 @@ pub async fn enabled_accounts(pool: &PgPool) -> Result<Vec<Uuid>> {
 }
 /// Caller holds AccountEvents lock. Rotation invalidates in-flight snapshots.
 pub async fn save_cookie(pool: &PgPool, account: AccountId, envelope: &[u8]) -> Result<()> {
-    sqlx::query("INSERT INTO account_event_sources(account_id,cookie_enc) VALUES($1,$2) ON CONFLICT(account_id) DO UPDATE SET cookie_enc=$2,generation=account_event_sources.generation+1,enabled=TRUE,issue_code=NULL,next_poll_at=NOW(),updated_at=NOW()")
+    sqlx::query("INSERT INTO account_event_sources(account_id,cookie_enc) VALUES($1,$2) ON CONFLICT(account_id) DO UPDATE SET cookie_enc=$2,generation=account_event_sources.generation+1,enabled=TRUE,issue_code=NULL,auth_alert_after=NULL,next_poll_at=NOW(),updated_at=NOW()")
         .bind(account.as_uuid()).bind(envelope).execute(pool).await?;
     Ok(())
 }
@@ -109,7 +109,8 @@ async fn commit_observation(
     sqlx::query("UPDATE account_event_sources SET
         snapshot=CASE WHEN $3 THEN $2 ELSE snapshot END,
         partial_snapshot=CASE WHEN $3 THEN '[]'::jsonb ELSE $2 END,
-        coverage_gap=coverage_gap OR (last_success_at IS NOT NULL AND last_success_at<NOW()-INTERVAL '24 hours'),
+        coverage_gap=coverage_gap OR coverage_checked_at<NOW()-INTERVAL '24 hours',
+        coverage_checked_at=CASE WHEN $3 THEN NOW() ELSE coverage_checked_at END,
         last_poll_at=NOW(),last_success_at=CASE WHEN $3 THEN NOW() ELSE last_success_at END,
         next_poll_at=NOW()+INTERVAL '60 seconds',issue_code=$4,updated_at=NOW() WHERE account_id=$1")
         .bind(account.as_uuid()).bind(snapshot).bind(complete).bind((!complete).then_some(EventIssue::Coverage.as_str())).execute(&mut *tx).await?;
@@ -127,7 +128,7 @@ pub async fn poll_failed(
     } else {
         300
     };
-    sqlx::query("UPDATE account_event_sources SET last_poll_at=NOW(),issue_code=$3,next_poll_at=NOW()+make_interval(secs=>$4),enabled=CASE WHEN $5 THEN FALSE ELSE enabled END,updated_at=NOW() WHERE account_id=$1 AND generation=$2")
+    sqlx::query("UPDATE account_event_sources SET last_poll_at=NOW(),auth_alert_after=CASE WHEN $5 AND issue_code IS DISTINCT FROM $3 THEN NULL ELSE auth_alert_after END,issue_code=$3,next_poll_at=NOW()+make_interval(secs=>$4),enabled=CASE WHEN $5 THEN FALSE ELSE enabled END,updated_at=NOW() WHERE account_id=$1 AND generation=$2")
         .bind(account.as_uuid()).bind(generation).bind(issue.as_str()).bind(f64::from(delay)).bind(issue==EventIssue::Auth).execute(pool).await?;
     Ok(())
 }
@@ -207,6 +208,13 @@ pub async fn cleanup(pool: &PgPool) -> Result<()> {
     sqlx::query("DELETE FROM task_event_jobs WHERE pending=FALSE AND needs_review=FALSE AND updated_at<NOW()-INTERVAL '7 days'").execute(pool).await?;
     Ok(())
 }
+
+/// Detect lost observation windows even when polling is disabled, throttled or failing.
+/// Acknowledgment starts a new window; no successful HTTP request is required here.
+pub async fn mark_coverage_gaps(pool: &PgPool) -> Result<u64> {
+    Ok(sqlx::query("UPDATE account_event_sources SET coverage_gap=TRUE,coverage_alert_after=NULL,updated_at=NOW() WHERE NOT coverage_gap AND coverage_checked_at<NOW()-INTERVAL '24 hours'")
+        .execute(pool).await?.rows_affected())
+}
 pub fn invalid_snapshot() -> DbError {
     DbError::invariant("invalid normalized event snapshot")
 }
@@ -214,7 +222,7 @@ pub fn invalid_snapshot() -> DbError {
 /// Operator acknowledgement after manually reviewing affected directories.
 pub async fn acknowledge_gap(pool: &PgPool, account: AccountId) -> Result<()> {
     sqlx::query(
-        "UPDATE account_event_sources SET coverage_gap=FALSE,updated_at=NOW() WHERE account_id=$1",
+        "UPDATE account_event_sources SET coverage_gap=FALSE,coverage_checked_at=NOW(),coverage_alert_after=NULL,updated_at=NOW() WHERE account_id=$1",
     )
     .bind(account.as_uuid())
     .execute(pool)

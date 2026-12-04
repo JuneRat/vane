@@ -261,7 +261,9 @@ async fn event_snapshot_and_work_are_atomic_and_generation_fenced() {
         incomplete.issue_code.as_deref(),
         Some(EventIssue::Coverage.as_str())
     );
-    sqlx::query("UPDATE account_event_sources SET last_success_at=NOW()-INTERVAL '25 hours' WHERE account_id=$1").bind(a.id().as_uuid()).execute(&engine.pool).await.unwrap();
+    // Simulate 25 hours since the last complete observation, including the
+    // independent clock that an explicit gap acknowledgment can advance.
+    sqlx::query("UPDATE account_event_sources SET last_success_at=NOW()-INTERVAL '25 hours',coverage_checked_at=NOW()-INTERVAL '25 hours' WHERE account_id=$1").bind(a.id().as_uuid()).execute(&engine.pool).await.unwrap();
     events::commit_snapshot(&engine.pool, a.id(), 1, &snapshot, &[])
         .await
         .unwrap();

@@ -69,6 +69,7 @@ impl EventService {
         });
     }
     pub async fn tick(&self, app: &App) -> crate::Result<()> {
+        events::mark_coverage_gaps(&app.pool).await?;
         for id in events::enabled_accounts(&app.pool).await? {
             let account = AccountId::from_uuid(id);
             let Some(row) = accounts::get(&app.pool, account).await? else {

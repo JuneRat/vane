@@ -14,7 +14,7 @@
 - **SQLx 查询模式**：默认使用运行时 `sqlx::query` / `sqlx::query_as`（`FromRow`）；若后续启用编译期校验宏，必须同步提交 `.sqlx/` 目录并支持 `SQLX_OFFLINE=true`。
 - **端口与映射**：`vane-db` 实现 `vane-core` 中定义的 `CredentialStore` 与仓储端口；Row 到领域实体统一经 `TryFrom<Row>` 调用受检构造函数或 `rehydrate(Params)`，禁止绕过领域不变量。
 - **集成测试执行**：依赖真实 PG 18 的集成测试标记 `#[ignore]`，由 CI 独立拉起 `postgres:18-alpine` 执行 `cargo test --workspace -- --ignored`。 测试统一从 `VANE_TEST_DATABASE_URL` 读取连接串（CI 由 service 容器注入；本地未设置时用例直接跳过，保持 `--ignored` 绿灯）；每个用例使用 UUID 后缀的独立命名，可在同一数据库上重复执行。事件工作器会遍历所有启用账号，相关服务端测试使用独立临时数据库，避免不同主密钥与 HTTP Mock 相互干扰；测试成功或 panic 后均删除临时库。
-- **版本化迁移**：`crates/vane-db/migrations/` 由 `sqlx::migrate!()` 内嵌，`0001_init.sql` 为 Phase 1 基线，`0002_phase2.sql` 为 Phase 2 增量，`0003_alert_cooldowns.sql` 增加告警冷却时间，`0004_task_prewarm.sql` 增加预热配置表，`0005_resolver_isolation.sql` 增加实例隔离字段与索引。封板后追加 `0006_panel_controls.sql`（停止运行、单次预热及预热到期索引重建）、`0007_run_progress.sql`（运行进度）、`0008_managed_files.sql`（文件目录索引）、`0009_event_sync.sql`（独立事件凭据、提示队列及扫描范围）与 `0010_event_batches.sql`（批次受理版本、聚合期限和索引）。迁移文件**只能追加**，已执行文件不得改写；既有表和列禁止删除、重命名或改类型。新增列须可空或带兼容默认值，新子系统可追加表和索引；`0006` 只重建派生的预热到期索引，不删除业务数据。`tests/literals.rs` 对**每个**迁移文件校验受控字面量，`phase1_rows_survive_the_phase2_migration_in_place` 在一次性数据库里只应用 `0001` → 写入 Phase 1 真实形态的行 → 用完整迁移器补齐后续版本 → 用新 Row/仓储读回，证明原地升级无损可读。
+- **版本化迁移**：`crates/vane-db/migrations/` 由 `sqlx::migrate!()` 内嵌，`0001_init.sql` 为 Phase 1 基线，`0002_phase2.sql` 为 Phase 2 增量，`0003_alert_cooldowns.sql` 增加告警冷却时间，`0004_task_prewarm.sql` 增加预热配置表，`0005_resolver_isolation.sql` 增加实例隔离字段与索引。封板后追加 `0006_panel_controls.sql`（停止运行、单次预热及预热到期索引重建）、`0007_run_progress.sql`（运行进度）、`0008_managed_files.sql`（文件目录索引）、`0009_event_sync.sql`（独立事件凭据、提示队列及扫描范围）、`0010_event_batches.sql`（批次受理版本、聚合期限和索引）、`0011_task_sync_options.sql`（任务同步策略）、`0012_targeted_prewarm.sql`（定向预热）、`0013_run_retention.sql`（历史保留与事件累计计数）和 `0014_event_observability.sql`（事件告警期限、观察窗口检测与待核对索引）。迁移文件**只能追加**，已执行文件不得改写；既有表和列禁止删除、重命名或改类型。新增列须可空或带兼容默认值，新子系统可追加表和索引；`0006` 只重建派生的预热到期索引，不删除业务数据。`tests/literals.rs` 对**每个**迁移文件校验受控字面量，`phase1_rows_survive_the_phase2_migration_in_place` 在一次性数据库里只应用 `0001` → 写入 Phase 1 真实形态的行 → 用完整迁移器补齐后续版本 → 用新 Row/仓储读回，证明原地升级无损可读。
 
 ---
 
@@ -461,7 +461,9 @@ bundle=$(./deploy/backup.py create /volume1/backups/vane) &&
 
 账号事件锁域为 `0x04 AccountEvents`，用于采集、凭据轮换与启停；执行每个目录核对时再持任务锁。停用/轮换在账号锁后生效，已开始的任务遵循任务取消接口。无嵌套数据库事务或事务内网络访问。
 
-观察窗口为最近 24 小时，连续离线超过窗口置 coverage_gap，下一次完整采集不自动清除此历史缺口提示。管理员手动核对后可 PATCH 事件源带 `acknowledge_gap: true` 明确确认提示；这只清除提示，不扫描或修改文件。
+观察窗口为最近 24 小时，连续离线超过窗口置 coverage_gap，下一次完整采集不自动清除此历史缺口提示。管理员手动核对后可 PATCH 事件源带 `acknowledge_gap: true` 明确确认提示；不扫描或修改文件。迁移 `0014_event_observability.sql` 增加 `coverage_checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`，升级按 `COALESCE(last_success_at,created_at)` 回填；创建源、完整采集或确认缺口更新此检测起点，部分采集和失败不更新。每轮事件调度先对所有已配置源检查超时，包括从未成功和已停用的源；确认后仍离线满 24 小时才重新置位。
+
+`0014` 同时增加事件源 `auth_alert_after` / `coverage_alert_after` 和任务 `event_review_alert_after`（均为可空 TIMESTAMPTZ），复用 15 分钟领取、24 小时成功冷却和期限比较更新，三类条件独立；`task_event_jobs_review_idx(task_id) WHERE needs_review` 支持积压聚合。Cookie 更新清除授权告警期限；缺口确认清除缺口告警期限，新缺口重新允许告警。事件告警详见 [P0 运维](operations-p0.md)。
 
 ## 8. 事件批次与请求观测（迁移 0010）
 

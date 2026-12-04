@@ -142,6 +142,9 @@ use support::*;
 #[path = "pg_integration/retention.rs"]
 mod retention;
 
+#[path = "pg_integration/event_observability.rs"]
+mod event_observability;
+
 #[tokio::test]
 #[ignore]
 async fn migration_is_idempotent_and_server_is_pg18() {
