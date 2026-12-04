@@ -47,6 +47,7 @@ use crate::{
     auth_sessions::{SessionView, StartError},
 };
 
+mod combined_auth;
 mod diagnostics;
 mod directories;
 mod events;
@@ -285,6 +286,18 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         )
         .route("/api/v1/accounts/115/device-code", post(device_code))
         .route("/api/v1/accounts/115/poll", post(device_poll))
+        .route(
+            "/api/v1/accounts/115/combined-auth",
+            post(combined_auth::start),
+        )
+        .route(
+            "/api/v1/accounts/115/combined-auth/{session}",
+            get(combined_auth::get).delete(combined_auth::cancel),
+        )
+        .route(
+            "/api/v1/accounts/115/combined-auth/{session}/retry",
+            post(combined_auth::retry),
+        )
         .route(
             "/api/v1/accounts/{id}",
             get(account_get).patch(account_patch).delete(account_delete),

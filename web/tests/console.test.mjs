@@ -2727,3 +2727,96 @@ test("115 cloud quota distinguishes zero unknown and first-read failure on accou
   assert.equal(await panel.getByText("未知", { exact: true }).count(), 1);
   assert.equal(await panel.getByRole("alert").count(), 0);
 });
+
+const combinedPath = "/api/v1/accounts/115/combined-auth";
+const combined = (fields = {}) => ({session_id:"dual-1",app_id:"100197369",state:"pending",qrcode_content:"https://115.com/cookie-scan",expires_at:new Date(Date.now()+600000).toISOString(),cookie_ready:false,openapi_ready:false,can_retry:false,error:null,account_id:null,...fields});
+async function startCombined(page) {
+  await go(page,"accounts");
+  await page.getByRole("button",{name:"添加 115 账号",exact:true}).click();
+  assert.equal(await page.getByLabel("授权方式",{exact:true}).inputValue(),"combined");
+  await page.getByLabel("授权账号名称",{exact:true}).fill("家庭账号");
+  await page.getByRole("button",{name:"生成授权二维码",exact:true}).click();
+}
+
+test("single scan displays one QR and retries partial authorization before reporting success",async(t)=>{
+  let view=combined(),starts=0,retries=0;
+  const page=await consolePage(t,{handle(req){
+    const path=new URL(req.url()).pathname;
+    if(path===combinedPath){starts++;return {json:view};}
+    if(path.startsWith(combinedPath+"/")){
+      if(path.endsWith("/retry")){retries++;view=combined({state:"saving",qrcode_content:null,cookie_ready:true,openapi_ready:true});}
+      return {json:view};
+    }
+  }});
+  await startCombined(page);
+  await page.getByLabel("115 一次扫码授权二维码",{exact:true}).waitFor();
+  await mkdir(new URL("../../target/web-single-scan-review/",import.meta.url),{recursive:true});
+  for(const width of [390,1440])for(const theme of ["light","dark"]){
+    await page.setViewportSize({width,height:900});
+    await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    await page.screenshot({path:new URL(`../../target/web-single-scan-review/scan-${width}-${theme}.png`,import.meta.url).pathname,fullPage:true,animations:"disabled"});
+  }
+  view=combined({state:"partial",qrcode_content:null,cookie_ready:true,can_retry:true,error:"OpenAPI 授权未完成"});
+  await page.getByRole("button",{name:"重试 OpenAPI 授权",exact:true}).waitFor();
+  assert.equal(await page.getByLabel("115 一次扫码授权二维码",{exact:true}).count(),0);
+  assert.equal(await page.getByRole("dialog").count(),1);
+  await page.getByRole("button",{name:"重试 OpenAPI 授权",exact:true}).click();
+  await page.getByText("正在保存授权，请稍候",{exact:true}).waitFor();
+  assert.equal(await page.getByLabel("授权方式",{exact:true}).isDisabled(),true);
+  assert.equal(await page.getByRole("button",{name:"取消本次授权",exact:true}).isDisabled(),true);
+  await page.getByRole("button",{name:"关闭",exact:true}).click();
+  assert.equal(await page.getByRole("dialog").count(),1);
+  view=combined({state:"authorized",qrcode_content:null,cookie_ready:true,openapi_ready:true,account_id:"acct"});
+  await page.getByRole("dialog").waitFor({state:"hidden"});
+  await page.getByRole("status").filter({hasText:"OpenAPI 与事件授权已完成"}).waitFor();
+  assert.equal(starts,1);assert.equal(retries,1);
+  assert.equal(await page.evaluate(()=>Object.keys(localStorage).filter(k=>k!=="vane_theme").length),0);
+});
+
+test("single scan cancels on mode switch and discards delayed polling results",async(t)=>{
+  let cancelled=0,release;let polling=false;
+  const page=await consolePage(t,{handle:async(req)=>{
+    const path=new URL(req.url()).pathname;
+    if(path===combinedPath)return {json:combined()};
+    if(path.startsWith(combinedPath+"/")){
+      if(req.method()==="DELETE"){cancelled++;return {json:combined({state:"cancelled",qrcode_content:null})};}
+      polling=true;await new Promise(resolve=>release=resolve);
+      return {json:combined({state:"authorized",qrcode_content:null,account_id:"acct"})};
+    }
+  }});
+  await startCombined(page);
+  await page.getByLabel("115 一次扫码授权二维码",{exact:true}).waitFor();
+  for(let i=0;i<50&&!polling;i++)await new Promise(r=>setTimeout(r,20));
+  assert.equal(polling,true);
+  await page.getByLabel("授权方式",{exact:true}).selectOption("openapi");
+  release();
+  await page.getByRole("button",{name:"生成授权二维码",exact:true}).waitFor();
+  assert.equal(cancelled,1);
+  assert.equal(await page.getByRole("dialog").count(),1);
+  assert.equal(await page.getByLabel("115 一次扫码授权二维码",{exact:true}).count(),0);
+  assert.equal(await page.getByRole("status").filter({hasText:"OpenAPI 与事件授权已完成"}).count(),0);
+});
+
+test("single scan expiration clears QR and save retry never requests another QR",async(t)=>{
+  let missing=false,view=combined(),starts=0,retries=0;
+  const page=await consolePage(t,{handle(req){
+    const path=new URL(req.url()).pathname;
+    if(path===combinedPath){starts++;return {json:view};}
+    if(path.startsWith(combinedPath+"/")){
+      if(missing)return {status:404,json:{error:{message:"授权会话已过期"}}};
+      if(path.endsWith("/retry")){retries++;view=combined({state:"saving",qrcode_content:null,cookie_ready:true,openapi_ready:true});}
+      return {json:view};
+    }
+  }});
+  await startCombined(page);
+  await page.getByLabel("115 一次扫码授权二维码",{exact:true}).waitFor();
+  view=combined({state:"partial",qrcode_content:null,cookie_ready:true,openapi_ready:true,can_retry:true,error:"保存授权失败"});
+  await page.getByRole("button",{name:"重试保存",exact:true}).click();
+  await page.getByText("正在保存授权，请稍候",{exact:true}).waitFor();
+  missing=true;
+  await page.getByText("会话已过期，请重新生成二维码",{exact:true}).waitFor();
+  assert.equal(await page.getByLabel("115 一次扫码授权二维码",{exact:true}).count(),0);
+  assert.equal(await page.getByLabel("授权方式",{exact:true}).isDisabled(),false);
+  assert.equal(starts,1);assert.equal(retries,1);
+});

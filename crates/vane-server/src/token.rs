@@ -176,7 +176,10 @@ impl TokenOrchestrator {
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 
-    async fn load_stored(&self, account_id: AccountId) -> OrchestratorResult<(Credentials, u64)> {
+    pub(crate) async fn load_stored(
+        &self,
+        account_id: AccountId,
+    ) -> OrchestratorResult<(Credentials, u64)> {
         self.ensure_usable(account_id).await?;
         if let Some(buffered) = self.try_persist_pending(account_id).await? {
             return Ok(buffered);

@@ -19,6 +19,18 @@ const PHASE2: &str = include_str!("../migrations/0002_phase2.sql");
 /// do not know.
 const MIGRATIONS: &[(&str, &str)] = &[
     (
+        "0016_account_115_identities.sql",
+        include_str!("../migrations/0016_account_115_identities.sql"),
+    ),
+    (
+        "0015_application_settings.sql",
+        include_str!("../migrations/0015_application_settings.sql"),
+    ),
+    (
+        "0014_event_observability.sql",
+        include_str!("../migrations/0014_event_observability.sql"),
+    ),
+    (
         "0013_run_retention.sql",
         include_str!("../migrations/0013_run_retention.sql"),
     ),

@@ -174,6 +174,8 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 ### 5.1 115 OpenAPI 适配器与 Token 原子轮换
 
+2026-12-04 增加[一次扫码双凭据授权](open115-single-scan-auth.md)：复用 Cookie 登录后在后台确认独立 OpenAPI 设备码，校验同一实际 UID，分别加密并原子保存。新增受保护 `combined-auth` 会话 API；保留仅 OpenAPI 与独立 Cookie 入口。会话捕获全局 App ID，有容量/期限/取消/部分重试边界；已固定 UID 的旧入口同样检查身份和版本。当前 Cookie 会话与实际 App ID 的组合尚待真实手机验收，离线 Mock 不代表协议实测。
+
 - **主机与协议事实（Wave 0 按官方文档实测核实）**：认证走 `passportapi.115.com`，二维码状态轮询走 `qrcodeapi.115.com`，文件/取链/搜索走 `proapi.115.com/open/*`（`Authorization: Bearer <access_token>`）；响应头回显 `X-User-Id` / `X-App-Id` 便于诊断。官方文档为语雀 `115yun/open`：设备码 `shtpzfhewv5nag11`、刷新 `opnx8yezo4at2be6`、列举 `kz9ft9a7s57ep868`、取链 `um8whr91bxb5997o`、搜索 `ft2yelxzopusus38`、错误码 `rnq0cbz8tt7cu43i`。
 - **OAuth 2.0 + PKCE 设备扫码（三步流程，实测）**：
   1. `POST /open/authDeviceCode`（form：`client_id`、`code_challenge` = urlsafe base64(sha256(code_verifier)) 无填充、`code_challenge_method=sha256`；`code_verifier` 43–128 位）→ `data.{uid, time, qrcode, sign}`，其中 **`qrcode` 是二维码内容字符串，须由 Vane 自行渲染**（不是图片地址）；
@@ -490,6 +492,8 @@ HTTP 2xx 表示接收成功；同一事件和实体随后冷却 24 小时，仍�
 验证覆盖真实 PostgreSQL 与临时目录上的缺失补建、外来内容保护、符号链接、跨根与陈旧选择、创建/移动冲突、首次元数据下载失败、冷却重核验、停止、版本字符串、分页筛选和移动端页面交互。部署需重建包含本轮源码及 `web/dist` 的镜像，启动自动执行迁移 0008；原 `v0.3.0` 标签不变。
 
 ### 7.9 事件授权与队列管理（封板后补充，2026-12-03）
+
+2026-12-04 补充：账号页默认提供[一次扫码双凭据授权](open115-single-scan-auth.md#5-已落地的会话接口与落库契约)。独立更新 Cookie 入口保留，并在 HTTP 校验后通过实际 UID、OAuth token_version 和事件 generation 守卫拒绝并发旧结果。Cookie 失效仅停用事件能力，不触发 OAuth 自动重授。
 
 P1 增加事件父目录解析与批量重试/移除、独立的新视频自动定向预热，接口及持久化边界见 [日常使用增强](operations-p1.md)。
 

@@ -139,13 +139,23 @@ pub async fn start_device_auth(
         ("code_challenge", pkce.challenge.clone()),
         ("code_challenge_method", "sha256".to_owned()),
     ]);
-    let (status, _, body) = http.send(rb).await?;
+    let (status, _, body) = http.send_auth(rb).await?;
     error::check(status, &body)?;
     let env: DeviceCodeEnvelope = serde_json::from_slice(&body)
         .map_err(|e| DriverError::Protocol(format!("authDeviceCode: {e}")))?;
     let code = env
         .data
         .ok_or_else(|| DriverError::Protocol("authDeviceCode without data".into()))?;
+    if [&code.uid, &code.time, &code.sign, &code.qrcode]
+        .iter()
+        .any(|s| s.is_empty() || s.chars().any(char::is_control))
+        || code.uid.len() > 256
+        || code.time.len() > 32
+        || code.sign.len() > 512
+        || code.qrcode.len() > 4096
+    {
+        return Err(DriverError::Protocol("invalid authorization ticket".into()));
+    }
     Ok((pkce, code))
 }
 
@@ -156,7 +166,7 @@ pub async fn poll(http: &HttpClient, code: &DeviceCode) -> Result<PollStatus, Dr
         ("time", code.time.as_str()),
         ("sign", code.sign.as_str()),
     ]);
-    let (status, _, body) = http.send(rb).await?;
+    let (status, _, body) = http.send_auth(rb).await?;
     if !status.is_success() {
         return error::check(status, &body).map(|_| PollStatus::Invalid);
     }
@@ -191,7 +201,7 @@ pub async fn exchange(
         ("uid", code.uid.as_str()),
         ("code_verifier", pkce.verifier.expose()),
     ]);
-    let (status, _, body) = http.send(rb).await?;
+    let (status, _, body) = http.send_auth(rb).await?;
     error::check(status, &body)?;
     let env: TokenEnvelope = serde_json::from_slice(&body)
         .map_err(|e| DriverError::Protocol(format!("deviceCodeToToken: {e}")))?;
@@ -209,7 +219,7 @@ pub async fn refresh(
     let rb = http
         .auth_post_form("/open/refreshToken")
         .form(&[("refresh_token", refresh_token.expose())]);
-    let (status, _, body) = http.send(rb).await?;
+    let (status, _, body) = http.send_auth(rb).await?;
     error::check(status, &body)?;
     let env: TokenEnvelope = serde_json::from_slice(&body)
         .map_err(|e| DriverError::Protocol(format!("refreshToken: {e}")))?;

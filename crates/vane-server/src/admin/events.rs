@@ -52,11 +52,15 @@ async fn account(app: &App, id: Uuid) -> ApiResult<AccountId> {
 }
 async fn save(app: &App, id: Uuid, cookie: EventCookie) -> ApiResult<()> {
     let account_id = account(app, id).await?;
+    let generation = repo::source(&app.pool, account_id)
+        .await?
+        .map(|s| s.generation);
     // OpenAPI probe and Cookie authentication must both succeed before persisting.
-    let identity = app
+    let (identity, probed) = app
         .tokens
         .call(account_id, |creds| async move {
-            app.open115.probe(&creds).await
+            let identity = app.open115.probe(&creds).await?;
+            Ok((identity, creds))
         })
         .await
         .map_err(|_| {
@@ -74,6 +78,28 @@ async fn save(app: &App, id: Uuid, cookie: EventCookie) -> ApiResult<()> {
         ));
     }
     app.events.client.page(&cookie, 0).await.map_err(upstream)?;
+    // The orchestrator may have refreshed during verification. Match the exact
+    // pair used by the successful probe, then guard its current stored version.
+    let row = account_repo::get(&app.pool, account_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("account"))?;
+    let version = row.token_version;
+    let current = row
+        .into_domain(&app.key)
+        .map_err(|_| ApiError::internal("无法读取账号凭据"))?;
+    if current.credentials() != &probed {
+        return Err(ApiError::conflict("账号授权已变化，请重新扫码"));
+    }
+    if !vane_db::repos::account_auth::bind_identity(
+        &app.pool,
+        account_id,
+        version,
+        &identity.user_id,
+    )
+    .await?
+    {
+        return Err(ApiError::conflict("账号授权已变化或身份不一致，请重新扫码"));
+    }
     let envelope = app
         .key
         .seal(
@@ -83,7 +109,10 @@ async fn save(app: &App, id: Uuid, cookie: EventCookie) -> ApiResult<()> {
         .map_err(|_| ApiError::internal("事件凭据加密失败"))?;
     with_try_lock(&app.locks, LockDomain::AccountEvents, id, async {
         account(app, id).await?;
-        repo::save_cookie(&app.pool, account_id, &envelope).await?;
+        if !repo::save_cookie_checked(&app.pool, account_id, version, generation, &envelope).await?
+        {
+            return Err(ApiError::conflict("账号或事件授权已变化，请重新扫码"));
+        }
         Ok(())
     })
     .await

@@ -9,6 +9,8 @@ import { accountStatuses, accountTones } from "../../lib/labels";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { AccountEditor } from "./AccountEditor";
 import { QrAuthFlow } from "../../components/domain/QrAuthFlow";
+import { CombinedAuthFlow } from "../../components/domain/CombinedAuthFlow";
+import { Field, Select } from "../../components/ui/FormControls";
 import { EventAuthorization } from "../../components/domain/EventSync";
 import { QuotaMeter } from "../../components/domain/QuotaMeter";
 import { Modal } from "../../components/ui/Modal";
@@ -30,6 +32,7 @@ export function AccountsPage() {
     );
   const { act } = usePageAction(query.reload);
   const [modal, setModal] = useState(false);
+  const [authMode, setAuthMode] = useState("combined"), [authSaving, setAuthSaving] = useState(false);
   const list = Array.isArray(query.data) ? query.data : [];
   const account =
     query.data && !Array.isArray(query.data) ? query.data : undefined;
@@ -162,14 +165,18 @@ export function AccountsPage() {
       {modal && (
         <Modal
           title={account ? "重新扫码授权" : "添加 115 账号"}
-          onClose={() => setModal(false)}
+          onClose={() => { if (!authSaving) setModal(false); }}
         >
-          <QrAuthFlow
+          <Field className="mb-4">授权方式<Select aria-label="授权方式" value={authMode} disabled={authSaving} onChange={(e) => setAuthMode(e.target.value)}>
+            <option value="combined">一次扫码：OpenAPI + 事件同步</option>
+            <option value="openapi">仅 OpenAPI 授权</option>
+          </Select></Field>
+          {authMode === "combined" ? <CombinedAuthFlow account={account} call={call} act={act} onSaving={setAuthSaving} onCreated={() => setModal(false)} /> : <QrAuthFlow
             account={account}
             call={call}
             act={act}
             onCreated={() => setModal(false)}
-          />
+          />}
         </Modal>
       )}
     </>

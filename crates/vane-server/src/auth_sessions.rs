@@ -21,7 +21,7 @@ use vane_db::{
     repos::accounts::{self, Reauth},
 };
 use vane_drivers::{
-    DriverError, ErrorKind, Open115Driver,
+    DriverError, ErrorKind, Open115Driver, StorageDriver,
     open115::{DeviceCode, Pkce, PollStatus},
 };
 
@@ -56,6 +56,7 @@ struct Session {
     qrcode: String,
     account_name: String,
     target_account_id: Option<AccountId>,
+    target_version: Option<i64>,
     state: SessionState,
     expires_at: OffsetDateTime,
     pkce: Pkce,
@@ -126,11 +127,15 @@ impl AuthSessions {
         account_name: String,
         target_account_id: Option<AccountId>,
     ) -> Result<SessionView, StartError> {
-        if let Some(t) = target_account_id
-            && accounts::get(&pool, t).await?.is_none()
-        {
-            return Err(StartError::AccountNotFound(t));
-        }
+        let target_version = match target_account_id {
+            Some(t) => Some(
+                accounts::get(&pool, t)
+                    .await?
+                    .ok_or(StartError::AccountNotFound(t))?
+                    .token_version,
+            ),
+            None => None,
+        };
         // A new account's name must be free before the operator scans: the
         // UNIQUE constraint would otherwise only surface after the QR was
         // confirmed, wasting a 115 authorisation slot.
@@ -145,6 +150,7 @@ impl AuthSessions {
             qrcode: code.qrcode.clone(),
             account_name,
             target_account_id,
+            target_version,
             state: SessionState::Pending,
             expires_at: OffsetDateTime::now_utc()
                 + time::Duration::try_from(self.ttl).unwrap_or(time::Duration::minutes(10)),
@@ -347,6 +353,66 @@ impl Poller {
         };
         let state = match session.target_account_id {
             Some(target) => {
+                use vane_db::repos::account_auth::{self, Expected, Saved, Write};
+                match account_auth::identity(&self.pool, target).await {
+                    Ok(Some(user)) => {
+                        let outcome = async {
+                            let actual = self
+                                .driver
+                                .probe(&creds)
+                                .await
+                                .map_err(|_| "无法验证 OpenAPI 身份，请稍后重试")?;
+                            if actual.user_id != user {
+                                return Err("扫码账号与原账号不一致，未保存凭据");
+                            }
+                            let expected = Expected {
+                                token_version: session.target_version.ok_or("原账号版本不可用")?,
+                                event_generation: None,
+                            };
+                            let saved = account_auth::save(
+                                &self.pool,
+                                &self.key,
+                                Write::Existing {
+                                    id: target,
+                                    credentials: &creds,
+                                    expected: &expected,
+                                },
+                                &user,
+                                None,
+                                Uuid::parse_str(id).map_err(|_| "授权会话无效")?,
+                            )
+                            .await
+                            .map_err(|_| "保存 OpenAPI 授权失败")?;
+                            if saved != Saved::Applied {
+                                return Err("账号已被其他操作修改，请重新授权");
+                            }
+                            Ok(())
+                        }
+                        .await;
+                        self.sessions.set_state(
+                            id,
+                            match outcome {
+                                Ok(()) => SessionState::Exchanged {
+                                    account_id: target.as_uuid(),
+                                },
+                                Err(error) => SessionState::Failed {
+                                    error: error.into(),
+                                },
+                            },
+                        );
+                        return;
+                    }
+                    Err(_) => {
+                        self.sessions.set_state(
+                            id,
+                            SessionState::Failed {
+                                error: "无法读取账号身份，请稍后重试".into(),
+                            },
+                        );
+                        return;
+                    }
+                    Ok(None) => {}
+                }
                 match accounts::reauthorize(&self.pool, target, &creds, &self.key).await {
                     Ok(Reauth::Applied) => SessionState::Exchanged {
                         account_id: target.as_uuid(),

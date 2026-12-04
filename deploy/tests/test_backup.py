@@ -1,0 +1,42 @@
+"""Snapshot inventory compatibility without Docker or production credentials."""
+import importlib.util
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("vane_backup", Path(__file__).parents[1] / "backup.py")
+backup = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(backup)
+
+
+class BackupIdentityInventory(unittest.TestCase):
+    def test_snapshot_reads_identity_count_only_when_migration_exists(self):
+        for version in (14, 15, 16):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as root:
+                inventory = {"migrations": {str(v): "checksum" for v in range(1, version + 1)}}
+                lines = ["snapshot-id", json.dumps(inventory)]
+                if version >= 15:
+                    lines.append('{"open115_app_id":"18446744073709551615"}')
+                if version >= 16:
+                    lines.append("7")
+                stdin = io.StringIO()
+                with patch.object(backup.sp, "Popen") as popen, patch.object(backup.sp, "run") as run:
+                    session = popen.return_value.__enter__.return_value
+                    session.stdin = stdin
+                    session.stdout = io.StringIO("\n".join(lines) + "\n")
+                    session.wait.return_value = 0
+                    observed = []
+                    run.side_effect = lambda *args, **kwargs: observed.append(stdin.getvalue())
+                    result = backup.dump_snapshot(Path(root) / "vane.dump")
+                    self.assertEqual(result.get("account_115_identities"), 7 if version == 16 else None)
+                    self.assertEqual(backup.IDENTITIES_INVENTORY in observed[0], version == 16)
+                    self.assertIn("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", observed[0])
+                    self.assertIn("snapshot-id", run.call_args.args[0])
+                    self.assertTrue(stdin.closed)
+
+
+if __name__ == "__main__":
+    unittest.main()

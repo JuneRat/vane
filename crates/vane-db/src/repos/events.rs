@@ -57,6 +57,35 @@ pub async fn save_cookie(pool: &PgPool, account: AccountId, envelope: &[u8]) -> 
         .bind(account.as_uuid()).bind(envelope).execute(pool).await?;
     Ok(())
 }
+
+/// HTTP verification happened outside this transaction; reject superseded results.
+pub async fn save_cookie_checked(
+    pool: &PgPool,
+    account: AccountId,
+    token_version: i64,
+    generation: Option<i64>,
+    envelope: &[u8],
+) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    let current: Option<i64> =
+        sqlx::query_scalar("SELECT token_version FROM accounts WHERE id=$1 FOR UPDATE")
+            .bind(account.as_uuid())
+            .fetch_optional(&mut *tx)
+            .await?;
+    let source: Option<i64> = sqlx::query_scalar(
+        "SELECT generation FROM account_event_sources WHERE account_id=$1 FOR UPDATE",
+    )
+    .bind(account.as_uuid())
+    .fetch_optional(&mut *tx)
+    .await?;
+    if current != Some(token_version) || source != generation {
+        return Ok(false);
+    }
+    sqlx::query("INSERT INTO account_event_sources(account_id,cookie_enc) VALUES($1,$2) ON CONFLICT(account_id) DO UPDATE SET cookie_enc=$2,generation=account_event_sources.generation+1,enabled=TRUE,issue_code=NULL,auth_alert_after=NULL,next_poll_at=NOW(),updated_at=NOW()")
+        .bind(account.as_uuid()).bind(envelope).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(true)
+}
 pub async fn set_enabled(pool: &PgPool, account: AccountId, enabled: bool) -> Result<()> {
     sqlx::query("UPDATE account_event_sources SET enabled=$2,generation=generation+1,next_poll_at=NOW(),updated_at=NOW() WHERE account_id=$1").bind(account.as_uuid()).bind(enabled).execute(pool).await?;
     Ok(())

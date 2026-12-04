@@ -259,7 +259,7 @@ pub async fn probe(http: &HttpClient, creds: &Credentials) -> Result<UserInfo, D
     let rb = http
         .api_get(creds.access_token(), "/open/user/info")
         .header("User-Agent", "vane-open115");
-    let (status, _, body) = http.send(rb).await?;
+    let (status, _, body) = http.send_auth(rb).await?;
     error::check(status, &body)?;
     let envelope: serde_json::Value = serde_json::from_slice(&body)
         .map_err(|e| DriverError::Protocol(format!("user/info: {e}")))?;

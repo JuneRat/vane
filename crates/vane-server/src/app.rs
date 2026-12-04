@@ -169,6 +169,7 @@ pub struct App {
     alerts: crate::alerts::AlertWorker,
     /// Device-code sessions.
     pub sessions: Arc<AuthSessions>,
+    pub combined_auth: crate::combined_auth::Sessions,
     pub events: Arc<crate::events::EventService>,
     /// Background runs.
     pub runs: Arc<RunRegistry>,
@@ -365,6 +366,7 @@ impl App {
             nodes: Arc::new(crate::nodes::NodeRegistry::default()),
             notifier,
             sessions: Arc::new(AuthSessions::new(Duration::from_secs(10 * 60))),
+            combined_auth: crate::combined_auth::Sessions::default(),
             events: Arc::new(
                 crate::events::EventService::new().map_err(|_| BootError::AlertClient)?,
             ),
@@ -465,6 +467,7 @@ impl App {
     /// within `grace` (abort the rest — their advisory locks are released by
     /// the session teardown), then close the pool.
     pub async fn shutdown(&self, grace: Duration) -> usize {
+        self.combined_auth.shutdown();
         self.alerts.stop();
         self.notifier.shutdown();
         let aborted = self.runs.drain(grace).await;

@@ -116,4 +116,31 @@ impl HttpClient {
             .to_vec();
         Ok((status, headers, body))
     }
+
+    /// Small authorization/identity responses must remain bounded even without Content-Length.
+    pub async fn send_auth(
+        &self,
+        rb: RequestBuilder,
+    ) -> Result<(StatusCode, HeaderMap, Vec<u8>), DriverError> {
+        let mut response = rb
+            .send()
+            .await
+            .map_err(|_| DriverError::Transport("authorization request failed".into()))?;
+        let status = response.status();
+        let headers = response.headers().clone();
+        let mut body = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| DriverError::Transport("authorization response failed".into()))?
+        {
+            if body.len() + chunk.len() > 2 * 1024 * 1024 {
+                return Err(DriverError::Protocol(
+                    "authorization response exceeds limit".into(),
+                ));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok((status, headers, body))
+    }
 }

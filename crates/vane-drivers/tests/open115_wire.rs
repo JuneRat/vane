@@ -41,6 +41,8 @@ use support::*;
 
 #[path = "open115_wire/offline.rs"]
 mod offline;
+#[path = "open115_wire/single_scan.rs"]
+mod single_scan;
 
 #[tokio::test]
 async fn device_flow_runs_the_three_verified_steps() {

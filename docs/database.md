@@ -481,3 +481,14 @@ bundle=$(./deploy/backup.py create /volume1/backups/vane) &&
 `application_settings`：`id UUID PRIMARY KEY DEFAULT uuidv7()`、`key VARCHAR(64) UNIQUE NOT NULL`、`value TEXT NOT NULL`、`updated_at TIMESTAMPTZ NOT NULL DEFAULT now()`。当前只支持 `open115_app_id`；读写均验证正十进制 `u64`，持久化和 Admin JSON 按字符串传递。无该键时使用可选启动配置，不写回 TOML/环境；删除该键恢复默认值。单条 UPSERT 原子保存；生成扫码会话时读取已提交值，网络调用位于事务之外。详见 [接口与优先级](open115-account-settings.md)。
 
 该表随完整 `pg_dump` 备份/恢复；备份清单在迁移 0015 存在时额外记录设置的键值并在隔离恢复时核对，兼容旧版无此表的备份；账号资料与独立的 115 云下载配额均为可重新读取的有界内存缓存，不新增资料表，不要求备份。云下载配额不写入接口限流状态表 `account_quota_states`，不依赖事件 Cookie；接口与缓存契约见 [账号资料与云下载配额](open115-account-settings.md)。
+
+
+## 10. 115 真实身份绑定与双凭据原子保存（迁移 0016）
+
+`account_115_identities` 每账号一行：`account_id UUID PRIMARY KEY REFERENCES accounts ON DELETE CASCADE`、`user_id VARCHAR(32) NOT NULL`（1–32 位十进制数字字符串）、`last_auth_session_id UUID NULL`、`created_at/updated_at TIMESTAMPTZ`。不从账号别名或未经验证的 Cookie 回填 UID；迁移后的旧账号保持未绑定，直到成功探测且凭据版本未变时固定身份。UID 一经绑定不能通过重授覆盖。
+
+一次扫码的全部外部调用在事务外；保存时按 `AccountEvents → AccountTokenRefresh` 取得会话锁，再 `SELECT accounts FOR UPDATE`，检查实际 UID、捕获的 OAuth 版本及事件 generation。新账号和配额、身份、Cookie 行同事务创建；旧账号两份凭据同事务更新，失败整体回滚。锁等待设为 5 秒、单语句期限 15 秒。`last_auth_session_id` 使提交回执丢失后的重试幂等；已成功会话重复保存不再次轮换版本。保存前会话可取消，进入保存则必须等提交结果。
+
+独立 Cookie 更新同样锁账号行并检查 token_version/generation；仅 OpenAPI 重授在绑定 UID 存在时校验实际身份并以版本守卫更新，保留 Cookie。未绑定账号的旧重授路径先锁账号行再查身份，避免并发身份绑定被旧语句快照绕过。正常刷新使用原有 token_version 守卫，不改变已固定的身份。
+
+整库 `pg_dump` 包含此表；备份脚本在迁移 0016 存在时于同一快照记录 `account_115_identities` 行数，并在恢复时比对。兼容不含此清单字段的旧备份。临时授权会话只在进程内存中，不进入备份。详细 API 与失效边界见[一次扫码方案](open115-single-scan-auth.md)。

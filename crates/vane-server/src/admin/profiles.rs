@@ -129,6 +129,17 @@ async fn read(app: &App, id: AccountId, refresh: bool) -> ApiResult<Response> {
         .await;
         match result {
             Ok(user) => {
+                // Best-effort identity pin for legacy accounts; a concurrent
+                // Token rotation rejects this old version without overwriting identity.
+                if row.driver_kind == DriverKind::Open115.as_str() {
+                    let _ = vane_db::repos::account_auth::bind_identity(
+                        &app.pool,
+                        id,
+                        row.token_version,
+                        &user.user_id,
+                    )
+                    .await;
+                }
                 cached.snapshot = Snapshot {
                     user: Some(user.into()),
                     updated_at: OffsetDateTime::now_utc()

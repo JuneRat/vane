@@ -33,6 +33,7 @@ SELECT jsonb_build_object(
       (SELECT resolution, count(*) AS n FROM public.pending_deletes GROUP BY resolution) AS d))
 """
 KEY_FILES = {"file": ("master.key", 32), "passphrase": ("master.salt", 16)}
+IDENTITIES_INVENTORY = "SELECT count(*) FROM public.account_115_identities"
 SETTINGS_INVENTORY = "SELECT COALESCE(jsonb_object_agg(key, value), '{}'::jsonb) FROM public.application_settings"
 
 
@@ -59,6 +60,10 @@ def dump_snapshot(archive):
                 session.stdin.write(SETTINGS_INVENTORY + ";\n")
                 session.stdin.flush()
                 inventory["application_settings"] = json.loads(session.stdout.readline())
+            if "16" in inventory["migrations"]:
+                session.stdin.write(IDENTITIES_INVENTORY + ";\n")
+                session.stdin.flush()
+                inventory["account_115_identities"] = int(session.stdout.readline())
             with archive.open("xb") as out:
                 sp.run(PG + ["pg_dump", "-Fc", "--snapshot", snapshot], stdout=out, check=True)
         finally:
@@ -153,6 +158,9 @@ def drill(bundle, image):
         if "application_settings" in manifest["inventory"]:
             restored["application_settings"] = json.loads(sp.check_output(
                 db + PSQL + ["-U", "postgres", "-c", SETTINGS_INVENTORY]))
+        if "account_115_identities" in manifest["inventory"]:
+            restored["account_115_identities"] = int(sp.check_output(
+                db + PSQL + ["-U", "postgres", "-c", IDENTITIES_INVENTORY]))
         if restored != manifest["inventory"]:
             raise ValueError("restored migrations or record counts differ from the backup snapshot")
         sp.run(["docker", "run", "--rm", "--no-healthcheck", "--network", f"container:{pg}",

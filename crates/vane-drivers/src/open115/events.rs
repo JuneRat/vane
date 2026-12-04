@@ -234,12 +234,29 @@ impl EventClient {
             )
             .await?;
         let d = v.get("data").ok_or(EventError::Protocol)?;
-        Ok(QrTicket {
+        let ticket = QrTicket {
             uid: SecretString::new(string(d.get("uid")).ok_or(EventError::Protocol)?),
             time: string(d.get("time")).ok_or(EventError::Protocol)?,
             sign: SecretString::new(string(d.get("sign")).ok_or(EventError::Protocol)?),
             content: string(d.get("qrcode")).ok_or(EventError::Protocol)?,
-        })
+        };
+        if [
+            ticket.uid.expose(),
+            &ticket.time,
+            ticket.sign.expose(),
+            &ticket.content,
+        ]
+        .iter()
+        .any(|s| s.is_empty() || s.chars().any(char::is_control))
+            || ticket.uid.len() > 256
+            || ticket.time.len() > 32
+            || ticket.sign.len() > 512
+            || ticket.content.is_empty()
+            || ticket.content.len() > 4096
+        {
+            return Err(EventError::Protocol);
+        }
+        Ok(ticket)
     }
     pub async fn qr_poll(&self, t: &QrTicket) -> Result<i64, EventError> {
         let v = self
@@ -271,6 +288,50 @@ impl EventClient {
             .collect::<Vec<_>>()
             .join("; ");
         EventCookie::new(&raw)
+    }
+
+    /// Confirm only the OpenAPI device code created by this authorization flow.
+    /// Cookie login tickets must not be passed here as OAuth device codes.
+    pub async fn confirm_openapi(
+        &self,
+        cookie: &EventCookie,
+        code: &super::DeviceCode,
+    ) -> Result<(), EventError> {
+        if code.uid.is_empty() || code.uid.len() > 256 || code.uid.chars().any(char::is_control) {
+            return Err(EventError::Protocol);
+        }
+        for (path, params) in [
+            ("/api/2.0/prompt.php", vec![("uid", code.uid.as_str())]),
+            (
+                "/api/2.0/slogin.php",
+                vec![
+                    ("key", code.uid.as_str()),
+                    ("uid", code.uid.as_str()),
+                    ("client", "0"),
+                ],
+            ),
+        ] {
+            let value = self
+                .json(
+                    self.client
+                        .get(format!("{}{path}", self.qr))
+                        .header(reqwest::header::COOKIE, cookie.secret.expose())
+                        .query(&params),
+                )
+                .await?;
+            if !value
+                .get("state")
+                .is_some_and(|v| v == true || v == 1 || v == "1")
+                || ["code", "errno"].into_iter().any(|k| {
+                    value
+                        .get(k)
+                        .is_some_and(|v| !v.is_null() && number(v) != Some(0))
+                })
+            {
+                return Err(EventError::Protocol);
+            }
+        }
+        Ok(())
     }
 }
 fn number(v: &Value) -> Option<i64> {

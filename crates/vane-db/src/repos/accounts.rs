@@ -31,6 +31,16 @@ pub enum RefreshCas {
 /// Insert an account together with its 1:1 quota-state row (single transaction).
 pub async fn insert(pool: &PgPool, account: &Account, key: &MasterKey) -> Result<AccountRow> {
     let mut tx = pool.begin().await?;
+    let row = insert_in(&mut tx, account, key).await?;
+    tx.commit().await?;
+    Ok(row)
+}
+
+pub(super) async fn insert_in(
+    conn: &mut sqlx::PgConnection,
+    account: &Account,
+    key: &MasterKey,
+) -> Result<AccountRow> {
     let enc = seal_credentials(key, account.id(), account.credentials())?;
     let row = sqlx::query_as::<_, AccountRow>(
         "INSERT INTO accounts (id, name, driver_kind, status, credentials_enc, token_version,
@@ -47,13 +57,12 @@ pub async fn insert(pool: &PgPool, account: &Account, key: &MasterKey) -> Result
     .bind(account.credentials().refresh_token_expires_at())
     .bind(account.ip_scope().as_str())
     .bind(QuotaConfigJson::from_limits(account.limits()).to_value())
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut *conn)
     .await?;
     sqlx::query("INSERT INTO account_quota_states (account_id) VALUES ($1) ON CONFLICT (account_id) DO NOTHING")
         .bind(account.id().as_uuid())
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
-    tx.commit().await?;
     Ok(row)
 }
 
@@ -208,11 +217,21 @@ pub async fn reauthorize(
     // lifted — otherwise the first refresh after re-authorisation would sit
     // out a stale 10-minute cooldown.
     let mut tx = pool.begin().await?;
+    // Serialize with identity pinning before taking the statement snapshot.
+    // A subquery in UPDATE alone can miss an identity inserted while waiting
+    // for the row lock under READ COMMITTED.
+    let locked: Option<Uuid> = sqlx::query_scalar("SELECT id FROM accounts WHERE id=$1 FOR UPDATE")
+        .bind(id.as_uuid())
+        .fetch_optional(&mut *tx)
+        .await?;
+    if locked.is_none() {
+        return Ok(Reauth::NotFound);
+    }
     let updated: Option<Uuid> = sqlx::query_scalar(
         "UPDATE accounts
          SET credentials_enc = $2, refresh_token_expires_at = $3, token_version = token_version + 1,
              status = $4, expiry_alert_after = NULL, reauth_alert_after = NULL, updated_at = NOW()
-         WHERE id = $1
+         WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM account_115_identities WHERE account_id = $1)
          RETURNING id",
     )
     .bind(id.as_uuid())

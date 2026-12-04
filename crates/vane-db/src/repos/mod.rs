@@ -2,6 +2,7 @@
 //! typed functions over `&PgPool`; callers compose transactions where the
 //! architecture demands atomicity (see `sync_runs::commit_page`).
 
+pub mod account_auth;
 pub mod accounts;
 pub mod alerts;
 pub mod cloud_dirs;
