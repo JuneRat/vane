@@ -100,4 +100,5 @@ jobs:
       - name: Ignored integration tests against real PostgreSQL 18
         env:
           VANE_TEST_BACKUP_IMAGE: vane:backup-test
+          VANE_TEST_BUILD_REVISION: ${{ github.sha }}
         run: cargo test --workspace -- --ignored

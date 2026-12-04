@@ -47,3 +47,18 @@ VANE_INTERNAL_BASE=http://192.168.1.10:19798
 5. 升级后用新版本备份工具再次备份并演练，以纳入事件源、事件任务和自动预热数据。真机验收使用 [客户端检查表](client-acceptance.md)。
 
 回滚须停掉会写入的 Vane 进程，在新隔离卷恢复升级前数据库、匹配的主密钥和配置，再切回原镜像。不要让旧二进制直接连接升级后的库，也不要原地删除新表/迁移记录。数据库回滚不会撤销升级后媒体目录上的写入，应依靠对应媒体快照恢复并复核文件管理关系。
+
+## 候选镜像自动验收
+
+`crates/vane-server/tests/backup_drill.rs` 包含两项显式执行的镜像测试，均使用独立 Compose 项目、无外网的内部网络、临时卷和测试凭据，不连接现有部署。指定已构建的镜像和它实际嵌入的完整 revision：
+
+```sh
+VANE_TEST_BACKUP_IMAGE=vane:candidate-43a622f-amd64 \
+VANE_TEST_BUILD_REVISION=43a622f188e0e46c4474d25cead85d5806986ac1 \
+cargo test -p vane-server --test backup_drill --locked --offline -- --ignored --test-threads=1
+```
+
+- `candidate_upgrades_legacy_schemas_and_preserves_records_across_restart`：用仓库原始迁移和 SQLx 校验和分别建立 0005、0013 旧结构夹具，写入有效加密凭据与业务记录，再由候选服务启动执行后续迁移。检查迁移校验和、旧列保留、观察窗口回填、遗留 RUNNING 归档、定向预热意向和累计计数保留；重启服务后再次检查，并运行 `verify-restore` 解密账号、媒体服务器和事件 Cookie。此项不代表启动过旧版应用，也不代表生产库升级已经完成。
+- `three_key_modes_restore_real_records_without_running_jobs`：对候选镜像分别执行文件密钥、环境高熵密钥、口令三种模式的备份/隔离恢复，并拒绝错误密钥、损坏归档与清单计数不符。
+
+CI 将构建 SHA 同时传给镜像和测试，防止测试到来源不符的镜像。未设置镜像变量时测试会跳过，不能计作镜像验收通过。实际候选结果与真机边界见 [候选验收记录](acceptance-0.4-candidate.md)。

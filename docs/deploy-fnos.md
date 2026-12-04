@@ -127,3 +127,28 @@ sudo docker compose ps
 ```
 
 初始化脚本只运行一次。停服务可用 `sudo docker compose stop`；不要用 `down -v`，它会删除持久化卷。
+
+## 7. 使用已构建的候选镜像
+
+NAS 无须安装 Rust、Node 或编译工具链。可在其他机器构建 `linux/amd64` 镜像，再把镜像归档、匹配的源码归档、`candidate.compose.yaml` 和 `SHA256SUMS` 一起传到 NAS。源码归档供部署模板和备份脚本使用；本流程不在 NAS 编译。当前候选的版本、SHA 与验证边界见 [候选验收记录](acceptance-0.4-candidate.md)。
+
+在归档所在目录校验并导入（替换为包内实际文件名）：
+
+```sh
+sha256sum -c SHA256SUMS
+sudo docker load -i vane-0.4.0-dev-43a622f-linux-amd64.tar.gz
+sudo docker image inspect vane:candidate-43a622f-amd64 --format '{{.Os}}/{{.Architecture}}'
+sudo docker run --rm --network none vane:candidate-43a622f-amd64 version
+```
+
+全新部署：解压源码到空目录，按前文执行一次 `init.sh`；把包内 `candidate.compose.yaml` 复制到 `deploy/fnos/`。已有部署：先按 [升级说明](upgrade-0.4.md) 备份，在原部署目录增加该文件，保留原项目名、配置、密钥、媒体目录和卷。
+
+在 `deploy/fnos/` 中执行：
+
+```sh
+sudo docker compose -f compose.yaml -f candidate.compose.yaml config --quiet
+sudo docker compose -f compose.yaml -f candidate.compose.yaml up -d --no-build --pull never vane
+sudo docker compose -f compose.yaml -f candidate.compose.yaml ps
+```
+
+`candidate.compose.yaml` 只覆盖 Vane 镜像标签和平台。`--no-build` 保证使用导入镜像，`--pull never` 避免拉取同名镜像替换候选；之后操作也须携带两个 `-f`。全新部署还需先执行 `sudo docker compose -f compose.yaml -f candidate.compose.yaml pull postgres emby` 获取依赖镜像，启动时去掉最后的 `vane`，使 Emby 一起启动。上述包只包含 Vane，PostgreSQL 和 Emby 需要 NAS 能访问镜像仓库或另行导入。
