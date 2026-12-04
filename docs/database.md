@@ -424,7 +424,7 @@ bundle=$(./deploy/backup.py create /volume1/backups/vane) &&
     ./deploy/backup.py drill "$bundle" --image vane:restore-check
 ```
 
-每次 `create` 都建立独立的 `0700` 目录，文件权限为 `0600`。`vane.dump` 是整库的 PostgreSQL 自定义归档。`manifest.json` 最后写入，含归档 SHA-256、密钥模式、SQLx 迁移版本及校验和、账号数、媒体服务器数、任务数和按审批状态分组的记录数。清单查询与 `pg_dump` 共享同一个只读快照，备份期间可继续同步。媒体挂载目录与部署配置需单独备份。
+每次 `create` 都建立独立的 `0700` 目录，文件权限为 `0600`。`vane.dump` 是整库的 PostgreSQL 自定义归档。`manifest.json` 最后写入，含归档 SHA-256、密钥模式、SQLx 迁移版本及校验和、账号数、媒体服务器数、任务数、`account_event_sources` / `task_event_jobs` / `task_prewarm` 记录数和按审批状态分组的记录数。清单查询与 `pg_dump` 共享同一个只读快照，备份期间可继续同步。媒体挂载目录与部署配置需单独备份。
 
 | 部署时的主密钥 | 备份目录内的材料 | 演练时提供 |
 | --- | --- | --- |
@@ -434,9 +434,9 @@ bundle=$(./deploy/backup.py create /volume1/backups/vane) &&
 
 将包含 `master.key` 的备份放在加密介质上，持有这份目录即可解密凭据。环境密钥和口令由演练命令从终端隐藏输入，也可由密钥管理器注入 `VANE_MASTER_KEY` 环境变量。备份盘迁到新主机后，保留目录权限并让执行演练的用户能够读取这些文件。
 
-`drill` 可独立于原部署运行。先准备 `postgres:18-alpine` 和含 `verify-restore` 命令的 Vane 镜像。仓库默认使用 `vane:local`，也可用 `drill "$bundle" --image <镜像名>` 指定。脚本先校验归档，再创建无外网、无端口发布的 PostgreSQL 18 容器，在新卷中以单个事务恢复，逐项比对清单。随后一次性 Vane 容器只读挂载 `keys/`，通过隔离数据库的回环地址解密并校验全部账号和媒体服务器凭据。演练结束会清理临时容器和卷。源库与生产媒体目录均不参与演练。
+`drill` 可独立于原部署运行。先准备 `postgres:18-alpine` 和含 `verify-restore` 命令的 Vane 镜像。仓库默认使用 `vane:local`，也可用 `drill "$bundle" --image <镜像名>` 指定。脚本先校验归档，再创建无外网、无端口发布的 PostgreSQL 18 容器，在新卷中以单个事务恢复，逐项比对清单。随后一次性 Vane 容器只读挂载 `keys/`，通过隔离数据库的回环地址解密并校验全部账号、媒体服务器凭据与事件源 Cookie；事件源无论是否启用均须通过 `RowAad::EventCookie` 及 Cookie 格式验证。演练结束会清理临时容器和卷。源库与生产媒体目录均不参与演练。
 
-退出码为零表示归档、清单和凭据均已验证。库内没有任何凭据时，脚本会报告缺少可验证的样本并以非零退出。离线解密验证的是备份时的凭据；正式接管时，若 115 已轮换该快照中的 Refresh Token，需重新授权。
+退出码为零表示归档、清单和凭据均已验证。旧脚本生成的清单缺少这三项计数时，新脚本会拒绝通过演练，应使用对应旧版本演练或重新生成完整备份。库内没有任何凭据时，脚本会报告缺少可验证的样本并以非零退出。离线解密验证的是备份时的凭据；正式接管时，若 115 已轮换该快照中的 Refresh Token，需重新授权。
 
 0.3.0 继续使用上述 11 张持久化表（核心 10 表 + task_prewarm）；Sidecar 在线节点与快照健康时间只保存在进程内，不引入节点表、Redis 或第二份配置事实源。阶段门禁见 [Phase 3 验收](acceptance-phase3.md)。
 

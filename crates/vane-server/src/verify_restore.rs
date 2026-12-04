@@ -1,8 +1,12 @@
 //! Recovery-only entry point. Opening a pool does not migrate or bootstrap the app.
 
 use std::{env, path::PathBuf};
-use vane_core::crypto::load_existing_master_key;
-use vane_db::repos::{accounts, media_servers};
+use vane_core::{
+    crypto::{MasterKey, RowAad, load_existing_master_key},
+    ids::AccountId,
+};
+use vane_db::repos::{accounts, events, media_servers};
+use vane_drivers::open115::events::EventCookie;
 
 pub(super) async fn run() -> Result<(), &'static str> {
     let database = env::var("VANE_DATABASE_URL").map_err(|_| "VANE_DATABASE_URL is required")?;
@@ -19,8 +23,11 @@ pub(super) async fn run() -> Result<(), &'static str> {
     let servers = media_servers::list(&pool)
         .await
         .map_err(|_| "cannot read media servers")?;
-    let counts = (accounts.len(), servers.len());
-    if counts == (0, 0) {
+    let cookies = events::cookie_envelopes(&pool)
+        .await
+        .map_err(|_| "cannot read event source credentials")?;
+    let counts = (accounts.len(), servers.len(), cookies.len());
+    if counts == (0, 0, 0) {
         return Err("no stored credentials available to verify the key");
     }
     for account in accounts {
@@ -33,9 +40,64 @@ pub(super) async fn run() -> Result<(), &'static str> {
             .into_domain(&key)
             .map_err(|_| "media server credential or record is invalid")?;
     }
+    for (account, envelope) in cookies {
+        verify_event_cookie(&key, AccountId::from_uuid(account), &envelope)?;
+    }
     println!(
-        "Credentials verified: {} accounts, {} media servers",
-        counts.0, counts.1
+        "Credentials verified: {} accounts, {} media servers, {} event sources",
+        counts.0, counts.1, counts.2
     );
     Ok(())
+}
+
+fn verify_event_cookie(
+    key: &MasterKey,
+    account: AccountId,
+    envelope: &[u8],
+) -> Result<(), &'static str> {
+    let invalid = "event source credential or record is invalid";
+    let bytes = key
+        .open(envelope, &RowAad::EventCookie(account))
+        .map_err(|_| invalid)?;
+    let cookie = String::from_utf8(bytes).map_err(|_| invalid)?;
+    EventCookie::new(&cookie).map_err(|_| invalid)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vane_core::crypto::Argon2Params;
+
+    const COOKIE: &[u8] = b"UID=123_A1; CID=drill-cid; SEID=drill-seid; KID=drill-kid";
+
+    #[test]
+    fn cookie_recovery_checks_key_mode_identity_and_tampering_without_leaking_secrets() {
+        let account = AccountId::generate();
+        for key in [
+            MasterKey::from_high_entropy([42; 32]),
+            MasterKey::from_passphrase("drill", &[7; 16], Argon2Params::fast_for_tests()).unwrap(),
+        ] {
+            let mut envelope = key.seal(COOKIE, &RowAad::EventCookie(account)).unwrap();
+            assert_eq!(verify_event_cookie(&key, account, &envelope), Ok(()));
+            let wrong_row = AccountId::generate();
+            assert_eq!(
+                verify_event_cookie(&key, wrong_row, &envelope),
+                Err("event source credential or record is invalid")
+            );
+            let wrong_key = MasterKey::from_high_entropy([99; 32]);
+            assert!(verify_event_cookie(&wrong_key, account, &envelope).is_err());
+            envelope[30] ^= 1;
+            assert_eq!(
+                verify_event_cookie(&key, account, &envelope),
+                Err("event source credential or record is invalid")
+            );
+            let wrong_aad = key.seal(COOKIE, &RowAad::Account(account)).unwrap();
+            assert!(verify_event_cookie(&key, account, &wrong_aad).is_err());
+            for invalid in [b"not a cookie".as_slice(), &[255]] {
+                let envelope = key.seal(invalid, &RowAad::EventCookie(account)).unwrap();
+                assert!(verify_event_cookie(&key, account, &envelope).is_err());
+            }
+        }
+    }
 }

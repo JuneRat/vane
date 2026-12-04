@@ -78,6 +78,11 @@ impl Project<'_> {
             "-c", "SELECT jsonb_agg(jsonb_build_object('resolver_host',resolver_host,'resolver_allow_cidrs',resolver_allow_cidrs) ORDER BY id) FROM media_servers"]))
     }
 
+    fn events_snapshot(&self, database: &str) -> Vec<u8> {
+        success(self.compose().args(["exec", "-T", "postgres", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "fixture", "-d", database,
+            "-c", "SELECT jsonb_build_object('sources',(SELECT jsonb_agg(to_jsonb(s) ORDER BY account_id) FROM account_event_sources s),'jobs',(SELECT jsonb_agg(to_jsonb(j) ORDER BY id) FROM task_event_jobs j))"]))
+    }
+
     fn verify_prewarm_backup(&self, bundle: &Path) {
         let resolver = self.resolver_snapshot("source");
         let fields: serde_json::Value = serde_json::from_slice(&resolver).unwrap();
@@ -87,6 +92,10 @@ impl Project<'_> {
             2
         );
         let expected = self.prewarm_snapshot("source");
+        let events = self.events_snapshot("source");
+        let event_records: serde_json::Value = serde_json::from_slice(&events).unwrap();
+        assert_eq!(event_records["sources"][0]["enabled"], false);
+        assert_eq!(event_records["jobs"][0]["needs_review"], true);
         let records: serde_json::Value = serde_json::from_slice(&expected).unwrap();
         assert_eq!(records.as_array().unwrap().len(), 1);
         assert_eq!(records[0]["enabled"], true);
@@ -129,6 +138,11 @@ impl Project<'_> {
             expected,
             "restoring must preserve prewarm policy, generation, cursor and deadline"
         );
+        assert_eq!(
+            self.events_snapshot("prewarm_restore"),
+            events,
+            "restoring must preserve disabled Cookie envelopes and event reconciliation jobs"
+        );
     }
 }
 
@@ -150,6 +164,10 @@ fn seed(project: &Project, key: &MasterKey) {
     };
     let token = seal(br#"{"access_token":"drill-access","refresh_token":"drill-refresh","expires_at":"2030-01-01T00:00:00Z","refresh_token_expires_at":"2031-01-01T00:00:00Z"}"#, RowAad::Account(account));
     let api_key = seal(b"drill-api-key", RowAad::MediaServer(server));
+    let cookie = seal(
+        b"UID=123_A1; CID=drill-cid; SEID=drill-seid; KID=drill-kid",
+        RowAad::EventCookie(account),
+    );
     let sql = format!("
         INSERT INTO accounts(id,name,driver_kind,status,credentials_enc,refresh_token_expires_at)
         VALUES ('{account}','a','115','DISABLED',decode('{token}','hex'),now());
@@ -157,6 +175,11 @@ fn seed(project: &Project, key: &MasterKey) {
         VALUES ('{server}','s','JELLYFIN','http://fixture',decode('{api_key}','hex'),'fixture','resolver.fixture','[\"10.2.0.10/32\",\"2001:db8::/64\"]'::jsonb,false);
         INSERT INTO sync_tasks(name,account_id,remote_root_id,remote_root_path,local_root,enabled)
         VALUES ('task','{account}','0','/','/fixture',false);
+        INSERT INTO account_event_sources(account_id,cookie_enc,enabled,snapshot)
+        VALUES ('{account}',decode('{cookie}','hex'),false,'[{{\"file_id\":\"1\"}}]'::jsonb);
+        INSERT INTO task_event_jobs(task_id,file_id,hint,pending,needs_review,issue_code)
+        SELECT id,'1','{{\"file_id\":\"1\",\"parent_id\":\"0\",\"is_dir\":false}}'::jsonb,false,true,'EVENT_LOCATION_UNKNOWN'
+        FROM sync_tasks;
         INSERT INTO task_prewarm(task_id,enabled,cron_expr,interval_secs,max_items,next_run_at,state)
         SELECT id,true,'0 0 18 * * *',120,25,now()-interval '1 minute',
             jsonb_build_object('status','WAITING','server_id','{server}','offset',7,
@@ -222,6 +245,12 @@ fn three_key_modes_restore_real_records_without_running_jobs() {
             String::from_utf8(success(project.command(script).args(["create", "backups"])))
                 .unwrap();
         let bundle = dir.path().join(backup.trim());
+        let manifest_path = bundle.join("manifest.json");
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
+        for table in ["account_event_sources", "task_event_jobs", "task_prewarm"] {
+            assert_eq!(manifest["inventory"][table], 1, "{table}");
+        }
         let run = || {
             let mut cmd = project.command(script);
             cmd.arg("drill").arg(&bundle).args(["--image", &image]);
@@ -230,12 +259,24 @@ fn three_key_modes_restore_real_records_without_running_jobs() {
         let report = String::from_utf8(success(&mut run())).unwrap();
         assert!(
             report.contains("1 accounts, 1 media servers")
+                && report.contains("1 event sources")
+                && report.contains("1 event jobs")
+                && report.contains("1 prewarm records")
                 && report.contains("1 tasks")
                 && report.contains("'PENDING': 1"),
             "{report}"
         );
         project.verify_prewarm_backup(&bundle);
         if spec == "drill passphrase" {
+            for table in ["account_event_sources", "task_event_jobs", "task_prewarm"] {
+                let mut altered = manifest.clone();
+                altered["inventory"][table] = serde_json::json!(0);
+                std::fs::write(&manifest_path, serde_json::to_vec(&altered).unwrap()).unwrap();
+                let mismatch = run().output().unwrap();
+                assert!(!mismatch.status.success(), "{table}");
+                assert!(String::from_utf8_lossy(&mismatch.stderr).contains("record counts differ"));
+            }
+            std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
             let wrong = run()
                 .env("VANE_MASTER_KEY", "wrong test passphrase")
                 .output()

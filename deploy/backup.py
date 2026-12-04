@@ -26,6 +26,9 @@ SELECT jsonb_build_object(
   'accounts', (SELECT count(*) FROM public.accounts),
   'media_servers', (SELECT count(*) FROM public.media_servers),
   'sync_tasks', (SELECT count(*) FROM public.sync_tasks),
+  'account_event_sources', (SELECT count(*) FROM public.account_event_sources),
+  'task_event_jobs', (SELECT count(*) FROM public.task_event_jobs),
+  'task_prewarm', (SELECT count(*) FROM public.task_prewarm),
   'deletions_by_resolution', (SELECT jsonb_object_agg(resolution, n) FROM
       (SELECT resolution, count(*) AS n FROM public.pending_deletes GROUP BY resolution) AS d))
 """
@@ -150,7 +153,9 @@ def drill(bundle, image):
                 "-e", "VANE_DATA_DIR=/data", "-e", "VANE_MASTER_KEY",
                 image, "verify-restore"], env=env, check=True)
         print(f"Restore verified: migrations {', '.join(sorted(restored['migrations'], key=int))}, "
-              f"{restored['sync_tasks']} tasks, deletion records {restored['deletions_by_resolution'] or {}}")
+              f"{restored['sync_tasks']} tasks, {restored['account_event_sources']} event sources, "
+              f"{restored['task_event_jobs']} event jobs, {restored['task_prewarm']} prewarm records, "
+              f"deletion records {restored['deletions_by_resolution'] or {}}")
     finally:
         sp.run(["docker", "rm", "-fv", pg], stdout=sp.DEVNULL, check=True)
 

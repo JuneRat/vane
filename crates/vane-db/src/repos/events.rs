@@ -40,6 +40,14 @@ pub struct Job {
 pub async fn source(pool: &PgPool, account: AccountId) -> Result<Option<Source>> {
     Ok(sqlx::query_as("SELECT account_id,cookie_enc,generation,enabled,snapshot,partial_snapshot,coverage_gap,last_poll_at,last_success_at,next_poll_at,issue_code FROM account_event_sources WHERE account_id=$1").bind(account.as_uuid()).fetch_optional(pool).await?)
 }
+/// Recovery inventory includes disabled sources: their credentials must remain readable.
+pub async fn cookie_envelopes(pool: &PgPool) -> Result<Vec<(Uuid, Vec<u8>)>> {
+    Ok(sqlx::query_as(
+        "SELECT account_id,cookie_enc FROM account_event_sources ORDER BY account_id",
+    )
+    .fetch_all(pool)
+    .await?)
+}
 pub async fn enabled_accounts(pool: &PgPool) -> Result<Vec<Uuid>> {
     Ok(sqlx::query_scalar("SELECT account_id FROM account_event_sources WHERE enabled=TRUE ORDER BY next_poll_at, account_id").fetch_all(pool).await?)
 }
