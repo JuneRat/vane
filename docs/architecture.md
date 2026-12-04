@@ -51,7 +51,7 @@ vane/
 │   ├── vane-sync/              # 同步引擎、有界 BFS 与断点续扫、平铺倒序增量与定点入库（P2-1.3）、非覆盖移动识别、四重删除门控、POSIX 原子落盘、多实例刷库通知
 │   │   └── src/                # pipeline.rs（模式感知的 8 步编排 + BFS + 驱动调用状态机）/ bfs.rs（断点）/ incremental.rs（INCREMENTAL：水印早停、path[] 反查与回填、跨根拒绝）/ path_trigger.rs（PATH_TRIGGER：目标定位与有界子树扫描）/ materialize.rs（差分·移动·落盘·纳管）/ deletes.rs（四重门控，仅 FULL）/ approval.rs（审批执行器）/ fsops.rs（dirfd 原语）/ names.rs（分类与粘性命名）/ quota.rs（三通道配额与熔断）/ notify.rs
 │   ├── vane-proxy/             # LinkResolver Trait、/p/{driver}/{segment} 解析路由、多 Emby/JF 302 反代与 WS 透传（零 DB/驱动耦合）
-│   └── vane-server/            # CLI(vane all)、进程内 LinkResolver 实现、取消安全 Singleflight、Token 刷新编排、Admin API、ArcSwap 热更新与优雅停机
+│   └── vane-server/            # CLI(vane all / admin)、进程内 LinkResolver 实现、取消安全 Singleflight、Token 刷新编排、Admin API、ArcSwap 热更新与优雅停机
 │       └── src/                # lib.rs（AccountDirectory / ManagedLookup 端口 + Pg 实现）/ token.rs（TokenOrchestrator 状态机）/ resolver.rs（DirectLinkResolver + Singleflight）/ admin/（按资源拆分的 Admin API + trigger-path Webhook）/ scheduler.rs（双 Cron 调度）/ webhook.rs（Webhook 入口限流）/ app.rs（组合根）/ main.rs（CLI 装配）
 ├── web/                        # [Phase 2] 可选管理前端（React + TS + Vite）
 └── docker-compose.yml          # vane + postgres:18-alpine
@@ -487,6 +487,10 @@ P1 增加事件父目录解析与批量重试/移除、独立的新视频自动�
 - 账号事件状态与任务事件列表均返回 `metrics`：`pending`、`needs_review`（十进制字符串）、`oldest_pending_at`（RFC 3339 或 null），累计 `batches`、`directory_requests`、`merged_reconciliations`（均为十进制字符串），以及 `quiet_seconds=15`、`max_wait_seconds=120`、`batch_max_hints=64`。账号与任务页局部轮询更新积压和累计计数，最长等待另以 15 秒本地 ticker 更新。统计范围为该账号/任务持久化的 EVENT 累计计数（迁移 0013 起独立于历史保留）；目录请求统计实际 `list_dir` 尝试（含失败与重试，不含祖先链、平铺增量、采集、当前位置查询、下载）。合并数是完整列举成功的批次省去的重复目录核对数，不是节省的 HTTP 页数；截断批次不记合并收益。运行详情增加 `directory_requests`、`event_hints`、`event_merged`；观测沿用采样持久化，崩溃可能丢失最后一秒附近的请求计数。
 - 账号级 AccountEvents 锁隔离采集、授权轮换与启停；任务执行仍持 SyncTask 锁。事件请求进入 P1 列举配额，真实 429 持久化同步冷却，Cookie 失效只停用事件源，不覆盖 OAuth 凭据。普通接口失败等待 5 分钟，成功采集间隔 60 秒。离线期间可能遗漏历史，恢复后也不自动全量。
 - 手动目录扫描的 `scope_path` 在运行结束后仍保留并展示；首次旧库入库需明确选择目录。暂停 FULL 必须手动继续，旧版无范围断点需先停止。
+
+### 7.10 NAS 管理 CLI（封板后补充，2026-12-04）
+
+`vane admin` 是现有 Admin REST 的薄客户端，支持任务启停/手动同步、运行查询/取消/等待、预热入队及账号/实例/节点/播放统计查询。地址按 `--url > VANE_ADMIN_URL > http://127.0.0.1:19799/`；只从环境读取 `VANE_ADMIN_TOKEN`，不加载服务端配置、数据库、主密钥或 115 App ID。输出单个 JSON 并保留字符串 ID/大整数，错误只打印固定信息和已知码；禁止重定向与自动重试写请求。FULL 必须显式选择目录，202 表示受理，等待仅 `COMPLETED` 返回 0，超时不取消运行。命令、退出码、边界和 NAS 示例见 [管理 CLI](admin-cli.md)。
 
 ## 8. 演进里程碑与 Phase 1 验收清单
 

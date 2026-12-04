@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! vane [all] [OPTIONS]          run everything (default command)
+//! vane admin [OPTIONS] COMMAND manage an existing all/core over REST
 //! vane healthcheck [--url URL]  GET /healthz; exit 0 only on HTTP 200
 //! vane version | help
 //! ```
@@ -26,6 +27,7 @@ use vane_server::{
     App, ReloadSource, SchedulerConfig, admin, app::BootError, scheduler::Scheduler,
 };
 
+mod admin_cli;
 mod verify_restore;
 
 /// How long in-flight sync runs may take to finish after SIGTERM/SIGINT.
@@ -51,6 +53,7 @@ async fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::Healthcheck => healthcheck(cli.healthcheck_url.as_deref()).await,
+        Command::Admin(invocation) => admin_cli::run(invocation).await,
         Command::VerifyRestore => match verify_restore::run().await {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
@@ -69,6 +72,7 @@ enum Command {
     Core,
     Proxy,
     Healthcheck,
+    Admin(admin_cli::Invocation),
     VerifyRestore,
     Version,
     Help,
@@ -97,6 +101,7 @@ USAGE:
     vane [all] [OPTIONS]          run the modular monolith (default)
     vane core [OPTIONS]         run control plane and optional internal resolver
     vane proxy [OPTIONS]        run stateless proxy (core-url + sidecar-token)
+    vane admin [OPTIONS] COMMAND manage an existing all/core; see `vane admin help`
     vane healthcheck [--url URL]  GET the admin /healthz; exit 0 only on HTTP 200
     vane verify-restore           check restored credentials offline (VANE_DATABASE_URL,
                                   VANE_DATA_DIR and optional VANE_MASTER_KEY)
@@ -152,6 +157,10 @@ impl Cli {
             layer: ConfigLayer::default(),
             healthcheck_url: None,
         };
+        if args.first().is_some_and(|s| s == "admin") {
+            cli.command = Command::Admin(admin_cli::Invocation::parse(&args[1..])?);
+            return Ok(cli);
+        }
         let mut iter = args.iter().enumerate();
         if args.first().is_some_and(|s| s == "verify-restore") {
             if args.len() != 1 {

@@ -35,7 +35,7 @@ Admin Bearer 保护的 `GET /api/v1/playback-stats` 返回 `{"items":[...],"scop
 
 proxy 快照轮询后用独立 Sidecar Token 向 `POST /internal/v1/proxy/usage` 上报累计快照；接口最多 512 KiB、1024 个无重复组合，ID 与计数必须校验。上报最多等待 2 秒，失败不影响路由更新。core 每节点替换保存，不重复相加；最多 64 个节点、90 秒 TTL，离线/未成功上报节点退出聚合。节点 ID 须唯一。观测仅在内存，core 重启后等待下一次上报，不承诺跨重启审计统计。
 
-all/core 的 `/metrics` 和 proxy metrics 增加 `vane_instance_playback_requests_total{server_id,task_id,action="redirect|origin|transcode"}`；各进程仅导出自身计数，unknown 为未知任务。多 proxy 可用 Prometheus 聚合。两层直链鉴权和 NFO Saver 边界保持。NAS 管理使用现有 REST 和发送脚本，本阶段没有额外管理 CLI。
+all/core 的 `/metrics` 和 proxy metrics 增加 `vane_instance_playback_requests_total{server_id,task_id,action="redirect|origin|transcode"}`；各进程仅导出自身计数，unknown 为未知任务。多 proxy 可用 Prometheus 聚合。两层直链鉴权和 NFO Saver 边界保持。本阶段交付时 NAS 管理使用 REST 和发送脚本；后续独立补充 [vane admin CLI](admin-cli.md)，复用管理接口和既有鉴权。
 
 ## 验证记录
 
