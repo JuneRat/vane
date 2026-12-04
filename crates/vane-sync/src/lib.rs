@@ -43,7 +43,7 @@ use vane_drivers::DriverRegistry;
 
 pub use approval::{ApprovalOptions, ApprovalReport, ApprovalSelection};
 pub use error::{Result, SyncError};
-pub use fsops::RootDir;
+pub use fsops::{BlockingFs, RootDir};
 pub use names::Classifier;
 pub use notify::{Debouncer, HttpLibraryNotifier, RefreshNotifier};
 pub use pipeline::{RunOptions, RunOutcome, RunReport, RunStats};
@@ -275,6 +275,8 @@ pub struct SyncEngine {
     /// Three-channel quota governor and dual-domain breakers, shared with
     /// the playback resolver (architecture.md §5.3).
     pub governor: Arc<QuotaGovernor>,
+    /// Bounded blocking worker for disk operations performed by sync runs.
+    pub blocking_fs: BlockingFs,
     /// Metadata downloader.
     pub fetcher: Arc<dyn Fetcher>,
     /// Current policy snapshot.
@@ -292,6 +294,16 @@ impl std::fmt::Debug for SyncEngine {
 }
 
 impl SyncEngine {
+    /// Open a task root on the bounded blocking filesystem worker.
+    pub async fn open_root(&self, path: &str) -> Result<RootDir> {
+        let path = path.to_owned();
+        let diagnostic_path = path.clone();
+        self.blocking_fs
+            .run(move || RootDir::open(&path))
+            .await
+            .map_err(|error| SyncError::LocalRootUnavailable(diagnostic_path, error))
+    }
+
     /// Current policy snapshot.
     #[must_use]
     pub fn policy(&self) -> Arc<SyncPolicy> {

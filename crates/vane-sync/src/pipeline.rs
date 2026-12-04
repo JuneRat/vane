@@ -1258,9 +1258,7 @@ impl SyncEngine {
         }
         setup.mode = SyncRunMode::FileRepair;
         // Check the mount before creating a background audit record.
-        RootDir::open(setup.task.local_root().as_str()).map_err(|e| {
-            SyncError::LocalRootUnavailable(setup.task.local_root().as_str().to_owned(), e)
-        })?;
+        drop(self.open_root(setup.task.local_root().as_str()).await?);
         let run = sync_runs::start_with_checkpoint(
             &self.pool,
             task,
@@ -1413,31 +1411,29 @@ impl SyncEngine {
     ) -> Result<RunOutcome> {
         let task_id = setup.task.id();
         let admitted = setup.admitted.as_ref().map(|r| SyncRunId::from_uuid(r.id));
-        let outcome = self.run_locked(setup).await;
-        if outcome.is_err()
-            && let Some(run) = admitted
-            && sync_runs::get(&self.pool, run)
-                .await
-                .ok()
-                .flatten()
-                .is_some_and(|r| r.status == SyncRunStatus::Running.as_str())
-        {
-            let _ = sync_runs::finish(
-                &self.pool,
-                run,
-                SyncRunStatus::AbortedError,
-                Some("sync could not complete; check account, mount and run issues"),
-                &serde_json::json!({}),
-                None,
-            )
-            .await;
-        }
-        // Step 8: explicit release. On error the guard's Drop detaches the
-        // session, so the lock is never leaked either way.
-        if let Err(e) = guard.unlock().await {
-            tracing::error!(error = %e, "advisory unlock failed; session detached");
-        }
-        let outcome = outcome?;
+        let outcome = crate::fsops::with_task_lock(guard, async {
+            let outcome = self.run_locked(setup).await;
+            if outcome.is_err()
+                && let Some(run) = admitted
+                && sync_runs::get(&self.pool, run)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some_and(|r| r.status == SyncRunStatus::Running.as_str())
+            {
+                let _ = sync_runs::finish(
+                    &self.pool,
+                    run,
+                    SyncRunStatus::AbortedError,
+                    Some("sync could not complete; check account, mount and run issues"),
+                    &serde_json::json!({}),
+                    None,
+                )
+                .await;
+            }
+            outcome
+        })
+        .await?;
         if outcome.is_terminal()
             && let Some(n) = &self.notifier
         {
@@ -1557,9 +1553,7 @@ impl SyncEngine {
             );
         }
         let creds = self.creds.load(task.account_id()).await?;
-        let root = RootDir::open(task.local_root().as_str()).map_err(|e| {
-            SyncError::LocalRootUnavailable(task.local_root().as_str().to_owned(), e)
-        })?;
+        let root = self.open_root(task.local_root().as_str()).await?;
         let resumed = paused.is_some();
         let paused = paused.or(admitted);
         let saved_stats: RunStats = paused

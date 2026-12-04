@@ -13,8 +13,10 @@
 
 use std::{
     fs::File,
+    future::Future,
     io::{self, Read, Write},
     os::fd::OwnedFd,
+    sync::{Arc, Mutex},
 };
 
 use rand::RngCore;
@@ -23,6 +25,77 @@ use rustix::{
     io::Errno,
 };
 use vane_core::path::TEMP_PREFIX;
+
+tokio::task_local! {
+    static TASK_FS_LOCK: Arc<Mutex<vane_db::PgAdvisoryLockGuard>>;
+}
+
+/// Keep a task's database lock alive until its last blocking syscall ends,
+/// including when the async run is cancelled. Ordinary completion still
+/// confirms unlock before returning the connection to its pool.
+pub(crate) async fn with_task_lock<T, F>(
+    guard: vane_db::PgAdvisoryLockGuard,
+    operation: F,
+) -> crate::Result<T>
+where
+    F: Future<Output = crate::Result<T>>,
+{
+    let lease = Arc::new(Mutex::new(guard));
+    let outcome = TASK_FS_LOCK.scope(Arc::clone(&lease), operation).await;
+    if let Ok(guard) = Arc::try_unwrap(lease) {
+        let guard = guard
+            .into_inner()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Err(error) = guard.unlock().await {
+            tracing::error!(error = %error, "advisory unlock failed; session detached");
+        }
+    }
+    outcome
+}
+
+/// Bounded executor for filesystem syscalls that may block on a NAS disk.
+/// The permit lives in the blocking closure so cancellation of the async
+/// caller cannot release capacity while the syscall is still running.
+#[derive(Clone)]
+pub struct BlockingFs {
+    permits: Arc<tokio::sync::Semaphore>,
+}
+
+impl BlockingFs {
+    /// Create a worker gate with a fixed maximum number of simultaneous jobs.
+    #[must_use]
+    pub fn new(max_jobs: usize) -> Self {
+        Self {
+            permits: Arc::new(tokio::sync::Semaphore::new(max_jobs.max(1))),
+        }
+    }
+
+    /// Run one complete filesystem operation away from Tokio executor threads.
+    pub async fn run<T, F>(&self, operation: F) -> io::Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> io::Result<T> + Send + 'static,
+    {
+        let permit = Arc::clone(&self.permits)
+            .acquire_owned()
+            .await
+            .map_err(|_| io::Error::other("filesystem worker is shutting down"))?;
+        let task_lock = TASK_FS_LOCK.try_with(Arc::clone).ok();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let _task_lock = task_lock;
+            operation()
+        })
+        .await
+        .map_err(io::Error::other)?
+    }
+}
+
+impl Default for BlockingFs {
+    fn default() -> Self {
+        Self::new(4)
+    }
+}
 
 const DIR_755: Mode = Mode::from_bits_retain(0o755);
 const FILE_644: Mode = Mode::from_bits_retain(0o644);
@@ -340,4 +413,143 @@ pub fn is_unsupported(e: &io::Error) -> bool {
 
 fn is(e: &io::Error, want: Errno) -> bool {
     e.raw_os_error() == Some(want.raw_os_error())
+}
+
+#[cfg(test)]
+mod blocking_tests {
+    use super::BlockingFs;
+    use std::{
+        io,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
+        thread,
+        time::Duration,
+    };
+
+    #[tokio::test]
+    async fn filesystem_jobs_are_offloaded_and_limited() {
+        let worker = BlockingFs::new(2);
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let mut jobs = Vec::new();
+        for _ in 0..8 {
+            let worker = worker.clone();
+            let active = Arc::clone(&active);
+            let peak = Arc::clone(&peak);
+            jobs.push(tokio::spawn(async move {
+                worker
+                    .run(move || {
+                        let current = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(current, Ordering::SeqCst);
+                        thread::sleep(Duration::from_millis(10));
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        Ok::<_, io::Error>(())
+                    })
+                    .await
+            }));
+        }
+        for job in jobs {
+            job.await.unwrap().unwrap();
+        }
+        assert_eq!(peak.load(Ordering::SeqCst), 2);
+
+        let (release_tx, release_rx) = mpsc::channel();
+        let started = Arc::new(AtomicUsize::new(0));
+        let worker_job = {
+            let worker = worker.clone();
+            let started = Arc::clone(&started);
+            tokio::spawn(async move {
+                worker
+                    .run(move || {
+                        started.store(1, Ordering::SeqCst);
+                        release_rx.recv().map_err(io::Error::other)?;
+                        Ok::<_, io::Error>(())
+                    })
+                    .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while started.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(
+            Duration::from_millis(50),
+            tokio::time::sleep(Duration::from_millis(5)),
+        )
+        .await
+        .unwrap();
+        release_tx.send(()).unwrap();
+        worker_job.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn cancelled_filesystem_job_retains_capacity_and_task_lock_until_finished() {
+        let Ok(url) = std::env::var("VANE_TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = vane_db::pool::connect(&url).await.unwrap();
+        let locks = vane_db::PgLockManager::new(&pool);
+        let task = uuid::Uuid::now_v7();
+        let guard = locks
+            .try_acquire(vane_db::LockDomain::SyncTask, task)
+            .await
+            .unwrap()
+            .unwrap();
+        let worker = BlockingFs::new(1);
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let job = {
+            let worker = worker.clone();
+            tokio::spawn(super::with_task_lock(guard, async move {
+                worker
+                    .run(move || {
+                        let _ = started_tx.send(());
+                        release_rx.recv().map_err(io::Error::other)?;
+                        Ok(())
+                    })
+                    .await?;
+                Ok(())
+            }))
+        };
+        tokio::time::timeout(Duration::from_secs(2), started_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        job.abort();
+        assert!(job.await.unwrap_err().is_cancelled());
+        assert_eq!(worker.permits.available_permits(), 0);
+        assert!(
+            locks
+                .try_acquire(vane_db::LockDomain::SyncTask, task)
+                .await
+                .unwrap()
+                .is_none(),
+            "a replacement run must wait for the cancelled run's disk operation"
+        );
+        release_tx.send(()).unwrap();
+        let guard = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some(guard) = locks
+                    .try_acquire(vane_db::LockDomain::SyncTask, task)
+                    .await
+                    .unwrap()
+                {
+                    break guard;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(worker.permits.available_permits(), 1);
+        guard.unlock().await.unwrap();
+        pool.close().await;
+    }
 }

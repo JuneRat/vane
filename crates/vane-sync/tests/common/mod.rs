@@ -809,6 +809,7 @@ pub fn engine_with(
         drivers: reg,
         creds,
         governor: Arc::new(QuotaGovernor::new(SystemClock::shared())),
+        blocking_fs: vane_sync::BlockingFs::default(),
         fetcher,
         policy: arc_swap::ArcSwap::from_pointee(vane_sync::SyncPolicy {
             config: SyncConfig {

@@ -22,9 +22,7 @@ use vane_core::{
 };
 use vane_db::repos::{media_files, pending_deletes, sync_runs};
 
-use crate::{
-    SyncError, error::Result, fsops, materialize::cleanup_empty_dirs, names, pipeline::RunCtx,
-};
+use crate::{SyncError, error::Result, fsops, names, pipeline::RunCtx};
 
 /// Returns `true` when the delete phase was frozen for approval.
 pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<bool> {
@@ -171,16 +169,24 @@ pub(crate) async fn unlink_registered(ctx: &RunCtx<'_>, row: &MediaFile) -> Resu
         return Ok(());
     };
     let (dirs, name) = names::split_remote(rel)?;
-    let refs: Vec<&str> = dirs;
-    match fsops::open_dir_below(ctx.root.file(), &refs, false) {
-        Ok(dir) => {
-            fsops::unlink_file(&dir, name)?;
-        }
-        Err(e) if fsops::is_not_found(&e) || fsops::is_not_dir(&e) => {
-            tracing::debug!(path = rel, "directory already gone; nothing to unlink");
-        }
-        Err(e) => return Err(e.into()),
+    let dirs: Vec<String> = dirs.into_iter().map(str::to_owned).collect();
+    let name = name.to_owned();
+    let root = ctx.root.file().try_clone()?;
+    let removed = ctx
+        .engine
+        .blocking_fs
+        .run(move || {
+            let refs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+            match fsops::open_dir_below(&root, &refs, false) {
+                Ok(dir) => fsops::unlink_file(&dir, &name)?,
+                Err(error) if fsops::is_not_found(&error) || fsops::is_not_dir(&error) => {}
+                Err(error) => return Err(error),
+            }
+            crate::materialize::prune_empty_dirs_sync(&root, &refs)
+        })
+        .await?;
+    if removed > 0 {
+        ctx.stat(|s| s.empty_dirs_removed += u64::from(removed));
     }
-    cleanup_empty_dirs(ctx, refs.as_slice()).await?;
     Ok(())
 }

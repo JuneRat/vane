@@ -334,6 +334,7 @@ impl App {
             creds: orchestrator.clone() as Arc<dyn CredentialSource>,
             fetcher: Arc::new(HttpFetcher::new(Duration::from_secs(60))?),
             governor: Arc::clone(&governor),
+            blocking_fs: vane_sync::BlockingFs::default(),
             policy: ArcSwap::from_pointee(sync_policy(&cfg)),
             notifier: Some(Arc::clone(&notifier)),
             pool: pool.clone(),

@@ -290,16 +290,25 @@ fn strm_content(ctx: &RunCtx<'_>, item: &SyncRunItemRow) -> Result<StrmUrl> {
 }
 
 /// Whether a regular file sits at `rel` (symlinks and directories do not count).
-fn exists_regular(ctx: &RunCtx<'_>, rel: &str) -> Result<bool> {
+async fn exists_regular(ctx: &RunCtx<'_>, rel: &str) -> Result<bool> {
     let (dirs, name) = names::split_remote(rel)?;
-    let refs: Vec<&str> = dirs;
-    let Ok(dir) = fsops::open_dir_below(ctx.root.file(), &refs, false) else {
-        return Ok(false);
-    };
-    Ok(matches!(
-        fsops::entry_kind(&dir, name)?,
-        Some(fsops::EntryKind::Regular)
-    ))
+    let dirs: Vec<String> = dirs.into_iter().map(str::to_owned).collect();
+    let name = name.to_owned();
+    let root = ctx.root.file().try_clone()?;
+    Ok(ctx
+        .engine
+        .blocking_fs
+        .run(move || {
+            let refs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+            let Ok(dir) = fsops::open_dir_below(&root, &refs, false) else {
+                return Ok(false);
+            };
+            Ok(matches!(
+                fsops::entry_kind(&dir, &name)?,
+                Some(fsops::EntryKind::Regular)
+            ))
+        })
+        .await?)
 }
 
 /// The strong fingerprint of the bytes a live row is expected to hold on disk.
@@ -390,7 +399,7 @@ async fn allow_repair(ctx: &RunCtx<'_>, item: &SyncRunItemRow) -> Result<bool> {
         Some(IssueCode::RepairStale)
     } else if let Some(rel) = row.local_rel_path() {
         let fp = row_fingerprint(ctx, &row)?;
-        match read_target(ctx, rel, fp.max_bytes()) {
+        match read_target(ctx, rel, fp.max_bytes()).await {
             Ok(ReadOutcome::Absent) => None,
             Ok(ReadOutcome::Content(bytes))
                 if fp.matches(&ctx.policy.internal_base_aliases, &bytes) =>
@@ -413,10 +422,10 @@ async fn allow_repair(ctx: &RunCtx<'_>, item: &SyncRunItemRow) -> Result<bool> {
 /// Whether the regular file at `rel` carries exactly the row's own bytes.
 /// Anything else — absent, non-regular, foreign content — is `false`, so a
 /// path is only ever adopted on a strong fingerprint (database.md §4.5).
-fn holds_own_bytes(ctx: &RunCtx<'_>, row: &DomainFile, rel: &str) -> Result<bool> {
+async fn holds_own_bytes(ctx: &RunCtx<'_>, row: &DomainFile, rel: &str) -> Result<bool> {
     let fp = row_fingerprint(ctx, row)?;
     Ok(matches!(
-        read_target(ctx, rel, fp.max_bytes())?,
+        read_target(ctx, rel, fp.max_bytes()).await?,
         ReadOutcome::Content(b) if fp.matches(&ctx.policy.internal_base_aliases, &b)
     ))
 }
@@ -437,7 +446,7 @@ async fn converge_orphan_intent(ctx: &RunCtx<'_>, row: &DomainFile) -> Result<()
         FileStatus::Writing => {
             let target = current.local_rel_path().unwrap_or_default().to_owned();
             let fp = row_fingerprint(ctx, &current)?;
-            let outcome = read_target(ctx, &target, fp.max_bytes())?;
+            let outcome = read_target(ctx, &target, fp.max_bytes()).await?;
             let next = match outcome {
                 ReadOutcome::Content(b) if fp.matches(&ctx.policy.internal_base_aliases, &b) => {
                     t(FileStatus::Active, Some(&target))
@@ -451,10 +460,10 @@ async fn converge_orphan_intent(ctx: &RunCtx<'_>, row: &DomainFile) -> Result<()
         FileStatus::Moving => {
             let old = current.local_rel_path().unwrap_or_default().to_owned();
             let new = current.pending_target_path().unwrap_or_default().to_owned();
-            let next = if exists_regular(ctx, &old)? {
+            let next = if exists_regular(ctx, &old).await? {
                 // The move never happened: the file is still at the old path.
                 t(FileStatus::Active, Some(&old))
-            } else if holds_own_bytes(ctx, &current, &new)? {
+            } else if holds_own_bytes(ctx, &current, &new).await? {
                 // The rename completed before the crash.
                 t(FileStatus::Active, Some(&new))
             } else {
@@ -470,18 +479,27 @@ async fn converge_orphan_intent(ctx: &RunCtx<'_>, row: &DomainFile) -> Result<()
     Ok(())
 }
 
-fn read_target(ctx: &RunCtx<'_>, rel: &str, max: u64) -> Result<ReadOutcome> {
+async fn read_target(ctx: &RunCtx<'_>, rel: &str, max: u64) -> Result<ReadOutcome> {
     let (dirs, name) = names::split_remote(rel)?;
-    let refs: Vec<&str> = dirs;
-    let dir = match fsops::open_dir_below(ctx.root.file(), &refs, false) {
-        Ok(d) => d,
-        // The parent never got created before the crash: nothing was written.
-        Err(e) if fsops::is_not_found(&e) || fsops::is_not_dir(&e) => {
-            return Ok(ReadOutcome::Absent);
-        }
-        Err(e) => return Err(e.into()),
-    };
-    Ok(fsops::read_regular(&dir, name, max)?)
+    let dirs: Vec<String> = dirs.into_iter().map(str::to_owned).collect();
+    let name = name.to_owned();
+    let root = ctx.root.file().try_clone()?;
+    Ok(ctx
+        .engine
+        .blocking_fs
+        .run(move || {
+            let refs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+            let dir = match fsops::open_dir_below(&root, &refs, false) {
+                Ok(d) => d,
+                // The parent never got created before the crash: nothing was written.
+                Err(e) if fsops::is_not_found(&e) || fsops::is_not_dir(&e) => {
+                    return Ok(ReadOutcome::Absent);
+                }
+                Err(e) => return Err(e),
+            };
+            fsops::read_regular(&dir, &name, max)
+        })
+        .await?)
 }
 
 /// Plan the local path for a (new or renamed) remote file and register it.
@@ -617,7 +635,7 @@ async fn sync_item(
             // The held path stays reserved whichever way this goes.
             let (dir, name) = split_local(&cur);
             taken.entry(dir).or_default().insert(name.to_owned());
-            if exists_regular(ctx, &cur)? {
+            if exists_regular(ctx, &cur).await? {
                 // Blocked: the file stays at its old path; nothing is created
                 // at the target. Its content is brought in line in place first
                 // (an adopted object carries a new pick code), and only then
@@ -685,7 +703,7 @@ async fn sync_item(
             // copy is re-created even if the remote did not change.
             let on_disk = owned
                 && row.local_rel_path() == Some(desired.as_str())
-                && exists_regular(ctx, &desired)?;
+                && exists_regular(ctx, &desired).await?;
             if !on_disk || content_changed {
                 if ctx.downloads_halted() {
                     return Ok(());
@@ -947,69 +965,101 @@ async fn create_at(
         version = v;
     }
     let (dirs, name) = names::split_remote(desired)?;
-    let refs: Vec<&str> = dirs;
-    let dir = match fsops::open_dir_below(ctx.root.file(), &refs, true) {
-        Ok(d) => d,
-        Err(e) => {
-            tracing::error!(path = desired, error = %e, "cannot open/create parent directory");
-            ctx.record_fs_error();
-            return Ok(());
-        }
-    };
-    sweep(ctx, &dir);
-    let (tmp, tmp_name) = fsops::create_temp(&dir)?;
-    if let Err(e) = fsops::write_all(&tmp, bytes, ctx.task.fsync_files()) {
-        let _ = fsops::unlink_file(&dir, &tmp_name);
-        return Err(e.into());
+    let dirs: Vec<String> = dirs.into_iter().map(str::to_owned).collect();
+    let name = name.to_owned();
+    let root = ctx.root.file().try_clone()?;
+    let bytes = bytes.to_vec();
+    let fp = fp.clone();
+    let aliases = ctx.policy.internal_base_aliases.clone();
+    let fsync = ctx.task.fsync_files();
+    let result = ctx
+        .engine
+        .blocking_fs
+        .run(move || {
+            let refs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+            let dir = match fsops::open_dir_below(&root, &refs, true) {
+                Ok(dir) => dir,
+                Err(error) => {
+                    return Ok((CreateFsOutcome::ParentUnavailable(error.to_string()), 0));
+                }
+            };
+            let swept = fsops::sweep_temp_files(&dir).unwrap_or(0);
+            let (tmp, tmp_name) = fsops::create_temp(&dir)?;
+            if let Err(error) = fsops::write_all(&tmp, &bytes, fsync) {
+                let _ = fsops::unlink_file(&dir, &tmp_name);
+                return Err(error);
+            }
+            drop(tmp);
+            let outcome = match fsops::rename_noreplace(&dir, &tmp_name, &name) {
+                Ok(()) => CreateFsOutcome::Created,
+                Err(error) if fsops::is_already_exists(&error) => {
+                    let _ = fsops::unlink_file(&dir, &tmp_name);
+                    match fsops::read_regular(&dir, &name, fp.max_bytes())? {
+                        ReadOutcome::Content(existing) if fp.matches(&aliases, &existing) => {
+                            CreateFsOutcome::Adopted
+                        }
+                        _ => CreateFsOutcome::Conflict,
+                    }
+                }
+                Err(error) if fsops::is_unsupported(&error) => {
+                    let _ = fsops::unlink_file(&dir, &tmp_name);
+                    CreateFsOutcome::Unsupported(error.to_string())
+                }
+                Err(error) => {
+                    let _ = fsops::unlink_file(&dir, &tmp_name);
+                    return Err(error);
+                }
+            };
+            Ok((outcome, swept))
+        })
+        .await;
+    let (outcome, swept) = result?;
+    if swept > 0 {
+        ctx.stat(|s| s.temp_files_swept += swept);
     }
-    drop(tmp);
-    match fsops::rename_noreplace(&dir, &tmp_name, name) {
-        Ok(()) => {
+    match outcome {
+        CreateFsOutcome::Created => {
             settle(ctx, row.id(), version, FileStatus::Active, Some(desired)).await?;
             ctx.stat(|s| s.created += 1);
         }
-        Err(e) if fsops::is_already_exists(&e) => {
-            let _ = fsops::unlink_file(&dir, &tmp_name);
-            match fsops::read_regular(&dir, name, fp.max_bytes())? {
-                ReadOutcome::Content(existing)
-                    if fp.matches(&ctx.policy.internal_base_aliases, &existing) =>
-                {
-                    settle(ctx, row.id(), version, FileStatus::Active, Some(desired)).await?;
-                    ctx.stat(|s| s.adopted += 1);
-                }
-                _ => {
-                    settle(ctx, row.id(), version, FileStatus::ConflictCreate, None).await?;
-                    ctx.stat(|s| s.conflicts_create += 1);
-                    tracing::warn!(
-                        path = desired,
-                        "target occupied by a foreign file; left untouched (CONFLICT_CREATE)"
-                    );
-                }
-            }
+        CreateFsOutcome::Adopted => {
+            settle(ctx, row.id(), version, FileStatus::Active, Some(desired)).await?;
+            ctx.stat(|s| s.adopted += 1);
         }
-        Err(e) if fsops::is_unsupported(&e) => {
-            let _ = fsops::unlink_file(&dir, &tmp_name);
+        CreateFsOutcome::Conflict => {
+            settle(ctx, row.id(), version, FileStatus::ConflictCreate, None).await?;
+            ctx.stat(|s| s.conflicts_create += 1);
+            tracing::warn!(
+                path = desired,
+                "target occupied by a foreign file; left untouched (CONFLICT_CREATE)"
+            );
+        }
+        CreateFsOutcome::Unsupported(error) => {
             settle(ctx, row.id(), version, FileStatus::ConflictCreate, None).await?;
             ctx.stat(|s| {
                 s.unsupported_renames += 1;
                 s.conflicts_create += 1;
             });
-            tracing::error!(path = desired, error = %e, "filesystem lacks RENAME_NOREPLACE; refusing to fall back to a replacing rename");
+            tracing::error!(
+                path = desired,
+                error,
+                "filesystem lacks RENAME_NOREPLACE; refusing to fall back to a replacing rename"
+            );
         }
-        Err(e) => {
-            let _ = fsops::unlink_file(&dir, &tmp_name);
-            return Err(e.into());
+        CreateFsOutcome::ParentUnavailable(error) => {
+            tracing::error!(path = desired, error, "cannot open/create parent directory");
+            ctx.record_fs_error();
         }
     }
     Ok(())
 }
 
-fn sweep(ctx: &RunCtx<'_>, dir: &std::fs::File) {
-    match fsops::sweep_temp_files(dir) {
-        Ok(n) if n > 0 => ctx.stat(|s| s.temp_files_swept += n),
-        Ok(_) => {}
-        Err(e) => tracing::debug!(error = %e, "temp sweep failed"),
-    }
+enum CreateFsOutcome {
+    Created,
+    Adopted,
+    Conflict,
+    Unsupported(String),
+    ParentUnavailable(String),
 }
 
 async fn settle(
@@ -1040,22 +1090,74 @@ async fn ensure_owned_content(
         return Ok(());
     };
     let (dirs, name) = names::split_remote(rel)?;
-    let refs: Vec<&str> = dirs;
-    let dir = match fsops::open_dir_below(ctx.root.file(), &refs, false) {
-        Ok(d) => d,
-        Err(e) if ctx.repair.is_some() && fsops::is_not_found(&e) => {
-            return create_at(ctx, row, rel, bytes, fp).await;
+    let dirs: Vec<String> = dirs.into_iter().map(str::to_owned).collect();
+    let name = name.to_owned();
+    let root = ctx.root.file().try_clone()?;
+    let bytes_for_fs = bytes.to_vec();
+    let fp_for_fs = fp.clone();
+    let aliases = ctx.policy.internal_base_aliases.clone();
+    let repair_expected = ctx
+        .repair
+        .is_some()
+        .then(|| row_fingerprint(ctx, row))
+        .transpose()?;
+    let fsync = ctx.task.fsync_files();
+    let outcome = ctx
+        .engine
+        .blocking_fs
+        .run(move || {
+            let refs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+            let dir = match fsops::open_dir_below(&root, &refs, false) {
+                Ok(dir) => dir,
+                Err(error) if fsops::is_not_found(&error) || fsops::is_not_dir(&error) => {
+                    return Ok(EnsureFsOutcome::ParentMissing(error.to_string()));
+                }
+                Err(error) => return Err(error),
+            };
+            let current = fsops::read_regular(&dir, &name, fp_for_fs.max_bytes())?;
+            match current {
+                ReadOutcome::Content(current) if current == bytes_for_fs => {
+                    return Ok(EnsureFsOutcome::Unchanged);
+                }
+                ReadOutcome::Absent => return Ok(EnsureFsOutcome::Absent),
+                ReadOutcome::NotRegular(_) => return Ok(EnsureFsOutcome::NotRegular),
+                current => {
+                    if let Some(expected) = &repair_expected
+                        && !matches!(current, ReadOutcome::Content(ref content) if expected.matches(&aliases, content))
+                    {
+                        return Ok(EnsureFsOutcome::RepairOccupied);
+                    }
+                }
+            }
+            let (tmp, tmp_name) = fsops::create_temp(&dir)?;
+            if let Err(error) = fsops::write_all(&tmp, &bytes_for_fs, fsync) {
+                let _ = fsops::unlink_file(&dir, &tmp_name);
+                return Err(error);
+            }
+            drop(tmp);
+            if let Err(error) = fsops::rename_replace(&dir, &tmp_name, &name) {
+                let _ = fsops::unlink_file(&dir, &tmp_name);
+                return Err(error);
+            }
+            Ok(EnsureFsOutcome::Rewritten)
+        })
+        .await?;
+    match outcome {
+        EnsureFsOutcome::Unchanged => Ok(()),
+        EnsureFsOutcome::Absent => create_at(ctx, row, rel, bytes, fp).await,
+        EnsureFsOutcome::ParentMissing(_) if ctx.repair.is_some() => {
+            create_at(ctx, row, rel, bytes, fp).await
         }
-        Err(e) => {
-            tracing::warn!(path = rel, error = %e, "owned path's directory is gone; file will be re-created next run");
+        EnsureFsOutcome::ParentMissing(error) => {
+            tracing::warn!(
+                path = rel,
+                error,
+                "owned path's directory is gone; file will be re-created next run"
+            );
             ctx.record_fs_error();
-            return Ok(());
+            Ok(())
         }
-    };
-    match fsops::read_regular(&dir, name, fp.max_bytes()) {
-        Ok(ReadOutcome::Content(current)) if current == bytes => Ok(()),
-        Ok(ReadOutcome::Absent) => create_at(ctx, row, rel, bytes, fp).await,
-        Ok(ReadOutcome::NotRegular(_)) => {
+        EnsureFsOutcome::NotRegular => {
             tracing::error!(
                 path = rel,
                 "owned path is a symlink/non-regular file; refusing to touch it"
@@ -1063,36 +1165,26 @@ async fn ensure_owned_content(
             ctx.record_fs_error();
             Ok(())
         }
-        Ok(current) => {
-            if ctx.repair.is_some() {
-                let original = row_fingerprint(ctx, row)?;
-                if !matches!(current, ReadOutcome::Content(ref bytes) if original.matches(&ctx.policy.internal_base_aliases, bytes))
-                {
-                    crate::repair::skip(ctx, row, IssueCode::RepairLocalOccupied);
-                    return Err(SyncError::RepairSelection(
-                        "local content changed before repair".into(),
-                    ));
-                }
-            }
-            let (tmp, tmp_name) = fsops::create_temp(&dir)?;
-            if let Err(e) = fsops::write_all(&tmp, bytes, ctx.task.fsync_files()) {
-                let _ = fsops::unlink_file(&dir, &tmp_name);
-                return Err(e.into());
-            }
-            drop(tmp);
-            match fsops::rename_replace(&dir, &tmp_name, name) {
-                Ok(()) => {
-                    ctx.stat(|s| s.rewritten += 1);
-                    Ok(())
-                }
-                Err(e) => {
-                    let _ = fsops::unlink_file(&dir, &tmp_name);
-                    Err(e.into())
-                }
-            }
+        EnsureFsOutcome::RepairOccupied => {
+            crate::repair::skip(ctx, row, IssueCode::RepairLocalOccupied);
+            Err(SyncError::RepairSelection(
+                "local content changed before repair".into(),
+            ))
         }
-        Err(e) => Err(e.into()),
+        EnsureFsOutcome::Rewritten => {
+            ctx.stat(|s| s.rewritten += 1);
+            Ok(())
+        }
     }
+}
+
+enum EnsureFsOutcome {
+    Unchanged,
+    ParentMissing(String),
+    Absent,
+    NotRegular,
+    RepairOccupied,
+    Rewritten,
 }
 
 /// Move a managed file to a new path (step 4): `MOVING` intent →
@@ -1111,32 +1203,90 @@ async fn move_row(ctx: &RunCtx<'_>, row: &DomainFile, from: &str, to: &str) -> R
     };
     let (from_dirs, from_name) = names::split_remote(from)?;
     let (to_dirs, to_name) = names::split_remote(to)?;
-    let from_dir = fsops::open_dir_below(ctx.root.file(), &from_dirs, false);
-    let to_dir = fsops::open_dir_below(ctx.root.file(), &to_dirs, true);
-    let (Ok(from_dir), Ok(to_dir)) = (from_dir, to_dir) else {
-        return conflict_move(
-            ctx,
-            row.id(),
-            version,
-            from,
-            to,
-            "source or target directory unavailable",
-        )
-        .await;
+    let from_dirs: Vec<String> = from_dirs.into_iter().map(str::to_owned).collect();
+    let cleanup_dirs = from_dirs.clone();
+    let to_dirs: Vec<String> = to_dirs.into_iter().map(str::to_owned).collect();
+    let from_name = from_name.to_owned();
+    let to_name = to_name.to_owned();
+    let root = ctx.root.file().try_clone()?;
+    let expected = row_fingerprint(ctx, row)?;
+    let aliases = ctx.policy.internal_base_aliases.clone();
+    let outcome = ctx
+        .engine
+        .blocking_fs
+        .run(move || {
+            let from_refs: Vec<&str> = from_dirs.iter().map(String::as_str).collect();
+            let to_refs: Vec<&str> = to_dirs.iter().map(String::as_str).collect();
+            let from_dir = match fsops::open_dir_below(&root, &from_refs, false) {
+                Ok(dir) => dir,
+                Err(_) => return Ok(MoveFsOutcome::Unavailable),
+            };
+            let to_dir = match fsops::open_dir_below(&root, &to_refs, true) {
+                Ok(dir) => dir,
+                Err(_) => return Ok(MoveFsOutcome::Unavailable),
+            };
+            let swept = fsops::sweep_temp_files(&to_dir).unwrap_or(0);
+            match fsops::rename_noreplace_between(&from_dir, &from_name, &to_dir, &to_name) {
+                Ok(()) => Ok(MoveFsOutcome::Moved { swept }),
+                Err(error) if fsops::is_already_exists(&error) => {
+                    Ok(MoveFsOutcome::Occupied { swept })
+                }
+                Err(error) if fsops::is_unsupported(&error) => Ok(MoveFsOutcome::Unsupported {
+                    swept,
+                    error: error.to_string(),
+                }),
+                Err(error) => {
+                    let old_here = matches!(
+                        fsops::entry_kind(&from_dir, &from_name),
+                        Ok(Some(fsops::EntryKind::Regular))
+                    );
+                    let target_owned = if old_here {
+                        false
+                    } else {
+                        matches!(
+                            fsops::read_regular(&to_dir, &to_name, expected.max_bytes())?,
+                            ReadOutcome::Content(ref bytes)
+                                if expected.matches(&aliases, bytes)
+                        )
+                    };
+                    Ok(MoveFsOutcome::Unclear {
+                        swept,
+                        error: error.to_string(),
+                        old_here,
+                        target_owned,
+                    })
+                }
+            }
+        })
+        .await?;
+    let swept = match &outcome {
+        MoveFsOutcome::Moved { swept }
+        | MoveFsOutcome::Occupied { swept }
+        | MoveFsOutcome::Unsupported { swept, .. }
+        | MoveFsOutcome::Unclear { swept, .. } => *swept,
+        MoveFsOutcome::Unavailable => 0,
     };
-    sweep(ctx, &to_dir);
-    match fsops::rename_noreplace_between(&from_dir, from_name, &to_dir, to_name) {
-        Ok(()) => {
+    if swept > 0 {
+        ctx.stat(|s| s.temp_files_swept += swept);
+    }
+    match outcome {
+        MoveFsOutcome::Moved { .. } => {
             settle(ctx, row.id(), version, FileStatus::Active, Some(to)).await?;
-            cleanup_empty_dirs(ctx, &from_dirs).await?;
+            let refs: Vec<&str> = cleanup_dirs.iter().map(String::as_str).collect();
+            cleanup_empty_dirs(ctx, &refs).await?;
             ctx.stat(|s| s.moved += 1);
         }
-        Err(e) if fsops::is_already_exists(&e) => {
+        MoveFsOutcome::Occupied { .. } => {
             return conflict_move(ctx, row.id(), version, from, to, "target occupied").await;
         }
-        Err(e) if fsops::is_unsupported(&e) => {
+        MoveFsOutcome::Unsupported { error, .. } => {
             ctx.stat(|s| s.unsupported_renames += 1);
-            tracing::error!(from, to, error = %e, "filesystem lacks RENAME_NOREPLACE; move refused, old path kept");
+            tracing::error!(
+                from,
+                to,
+                error,
+                "filesystem lacks RENAME_NOREPLACE; move refused, old path kept"
+            );
             return conflict_move(
                 ctx,
                 row.id(),
@@ -1147,18 +1297,16 @@ async fn move_row(ctx: &RunCtx<'_>, row: &DomainFile, from: &str, to: &str) -> R
             )
             .await;
         }
-        Err(e) => {
-            // Unclear state (rename is atomic: it happened or it did not) — look at the disk.
-            let old_here = matches!(
-                fsops::entry_kind(&from_dir, from_name),
-                Ok(Some(fsops::EntryKind::Regular))
-            );
-            // The source is gone and the target holds a regular file: only a
-            // strong fingerprint proves the rename completed — a foreign file
-            // that merely sits there is never adopted as ours.
-            if !old_here && holds_own_bytes(ctx, row, to)? {
+        MoveFsOutcome::Unclear {
+            error,
+            old_here,
+            target_owned,
+            ..
+        } => {
+            if !old_here && target_owned {
                 settle(ctx, row.id(), version, FileStatus::Active, Some(to)).await?;
-                cleanup_empty_dirs(ctx, &from_dirs).await?;
+                let refs: Vec<&str> = cleanup_dirs.iter().map(String::as_str).collect();
+                cleanup_empty_dirs(ctx, &refs).await?;
                 ctx.stat(|s| s.moved += 1);
             } else {
                 return conflict_move(
@@ -1167,15 +1315,46 @@ async fn move_row(ctx: &RunCtx<'_>, row: &DomainFile, from: &str, to: &str) -> R
                     version,
                     from,
                     to,
-                    &format!("rename failed: {e}"),
+                    &format!("rename failed: {error}"),
                 )
                 .await;
             }
+        }
+        MoveFsOutcome::Unavailable => {
+            return conflict_move(
+                ctx,
+                row.id(),
+                version,
+                from,
+                to,
+                "source or target directory unavailable",
+            )
+            .await;
         }
     }
     media_files::get(pool, row.id())
         .await?
         .ok_or_else(|| SyncError::Inconsistent("row vanished".into()))
+}
+
+enum MoveFsOutcome {
+    Moved {
+        swept: u64,
+    },
+    Occupied {
+        swept: u64,
+    },
+    Unsupported {
+        swept: u64,
+        error: String,
+    },
+    Unclear {
+        swept: u64,
+        error: String,
+        old_here: bool,
+        target_owned: bool,
+    },
+    Unavailable,
 }
 
 async fn conflict_move(
@@ -1202,7 +1381,16 @@ async fn conflict_move(
 /// Remove directories that became empty after a move/deletion, deepest first,
 /// stopping at the first non-empty one (never recursive).
 pub(crate) async fn cleanup_empty_dirs(ctx: &RunCtx<'_>, dirs: &[&str]) -> Result<()> {
-    let removed = prune_empty_dirs(ctx.root.file(), dirs).await?;
+    let root = ctx.root.file().try_clone()?;
+    let dirs: Vec<String> = dirs.iter().map(|dir| (*dir).to_owned()).collect();
+    let removed = ctx
+        .engine
+        .blocking_fs
+        .run(move || {
+            let refs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+            prune_empty_dirs_sync(&root, &refs)
+        })
+        .await?;
     if removed > 0 {
         ctx.stat(|s| s.empty_dirs_removed += u64::from(removed));
     }
@@ -1210,7 +1398,7 @@ pub(crate) async fn cleanup_empty_dirs(ctx: &RunCtx<'_>, dirs: &[&str]) -> Resul
 }
 
 /// Root-relative empty-directory pruning; returns directories removed.
-pub(crate) async fn prune_empty_dirs(root: &std::fs::File, dirs: &[&str]) -> Result<u32> {
+pub(crate) fn prune_empty_dirs_sync(root: &std::fs::File, dirs: &[&str]) -> std::io::Result<u32> {
     let mut removed = 0;
     for i in (1..=dirs.len()).rev() {
         let parent = match fsops::open_dir_below(root, &dirs[..i - 1], false) {
@@ -1220,7 +1408,7 @@ pub(crate) async fn prune_empty_dirs(root: &std::fs::File, dirs: &[&str]) -> Res
         match fsops::remove_dir_if_empty(&parent, dirs[i - 1]) {
             Ok(true) => removed += 1,
             Ok(false) => break,
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(e),
         }
     }
     Ok(removed)

@@ -37,7 +37,7 @@ use vane_drivers::{DriverError, ErrorKind, StorageDriver};
 
 use crate::{
     Channel, QuotaGovernor, RootDir, SyncEngine, SyncError, error::Result, fsops,
-    materialize::prune_empty_dirs, names,
+    materialize::prune_empty_dirs_sync, names,
 };
 
 /// Which pending entries an approval/rejection applies to.
@@ -137,11 +137,7 @@ impl SyncEngine {
         opts: ApprovalOptions,
     ) -> Result<ApprovalReport> {
         let guard = crate::lock_task(&self.locks, task_id).await?;
-        let out = self.approve_locked(task_id, selection, opts).await;
-        if let Err(e) = guard.unlock().await {
-            tracing::error!(error = %e, "advisory unlock failed; session detached");
-        }
-        out
+        fsops::with_task_lock(guard, self.approve_locked(task_id, selection, opts)).await
     }
 
     /// Reject pending deletes: files stay, `delete_protected = TRUE` until the
@@ -225,9 +221,7 @@ impl SyncEngine {
                 account_id: task.account_id(),
                 page_size: self.policy().config.page_size,
             };
-            let root = RootDir::open(task.local_root().as_str()).map_err(|e| {
-                SyncError::LocalRootUnavailable(task.local_root().as_str().to_owned(), e)
-            })?;
+            let root = self.open_root(task.local_root().as_str()).await?;
             let mut aborted: Option<String> = None;
             for (p, file) in verified {
                 if aborted.is_some() {
@@ -238,7 +232,7 @@ impl SyncEngine {
                     Ok(Remote::Missing) => executable.push((p, file)),
                     Ok(Remote::Present) => {
                         // §4.3: the row and its entry settle in one transaction.
-                        let status = reappeared_status(&root, &file).await?;
+                        let status = reappeared_status(&self.blocking_fs, &root, &file).await?;
                         match pending_deletes::cancel_reappeared_together(
                             pool,
                             file.id(),
@@ -276,9 +270,7 @@ impl SyncEngine {
         }
 
         // Phase 3: unlink + short transaction per entry.
-        let root = RootDir::open(task.local_root().as_str()).map_err(|e| {
-            SyncError::LocalRootUnavailable(task.local_root().as_str().to_owned(), e)
-        })?;
+        let root = self.open_root(task.local_root().as_str()).await?;
         for (p, file) in executable {
             let Some(fresh) = media_files::get(pool, file.id()).await? else {
                 continue;
@@ -301,7 +293,7 @@ impl SyncEngine {
                 });
                 continue;
             }
-            unlink_with(&root, &fresh).await?;
+            unlink_with(&self.blocking_fs, &root, &fresh).await?;
             // One short transaction: DELETED (path kept for the audit) and
             // APPROVED_EXECUTED land together (database.md §4.4 #4).
             match pending_deletes::approve_together(
@@ -388,15 +380,22 @@ impl SyncEngine {
 }
 
 /// Unlink relative to the verified root; `ENOENT` is success.
-async fn unlink_with(root: &RootDir, file: &MediaFile) -> Result<()> {
+async fn unlink_with(worker: &crate::BlockingFs, root: &RootDir, file: &MediaFile) -> Result<()> {
     let (dirs, name) = names::split_remote(file.local_rel_path().unwrap_or_default())?;
-    let refs: Vec<&str> = dirs;
-    match fsops::open_dir_below(root.file(), &refs, false) {
-        Ok(dir) => fsops::unlink_file(&dir, name)?,
-        Err(e) if fsops::is_not_found(&e) || fsops::is_not_dir(&e) => {}
-        Err(e) => return Err(e.into()),
-    }
-    prune_empty_dirs(root.file(), &refs).await?;
+    let dirs: Vec<String> = dirs.into_iter().map(str::to_owned).collect();
+    let name = name.to_owned();
+    let root = root.file().try_clone()?;
+    worker
+        .run(move || {
+            let refs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+            match fsops::open_dir_below(&root, &refs, false) {
+                Ok(dir) => fsops::unlink_file(&dir, &name)?,
+                Err(error) if fsops::is_not_found(&error) || fsops::is_not_dir(&error) => {}
+                Err(error) => return Err(error),
+            }
+            prune_empty_dirs_sync(&root, &refs)
+        })
+        .await?;
     Ok(())
 }
 
@@ -547,21 +546,28 @@ async fn recheck_once(
 
 /// A frozen file reappeared (§4.3): the status its row takes — `ACTIVE` when
 /// the local copy is still there, `DELETED` so the next scan re-creates it.
-async fn reappeared_status(root: &RootDir, file: &MediaFile) -> Result<FileStatus> {
-    let rel = file.local_rel_path().unwrap_or_default();
-    let present = match names::split_remote(rel) {
-        Ok((dirs, name)) => {
+async fn reappeared_status(
+    worker: &crate::BlockingFs,
+    root: &RootDir,
+    file: &MediaFile,
+) -> Result<FileStatus> {
+    let path = file.local_rel_path().unwrap_or_default().to_owned();
+    let root = root.file().try_clone()?;
+    let present = worker
+        .run(move || {
+            let Ok((dirs, name)) = names::split_remote(&path) else {
+                return Ok(false);
+            };
             let refs: Vec<&str> = dirs;
-            match fsops::open_dir_below(root.file(), &refs, false) {
-                Ok(dir) => matches!(
+            match fsops::open_dir_below(&root, &refs, false) {
+                Ok(dir) => Ok(matches!(
                     fsops::entry_kind(&dir, name)?,
                     Some(fsops::EntryKind::Regular)
-                ),
-                Err(_) => false,
+                )),
+                Err(_) => Ok(false),
             }
-        }
-        Err(_) => false,
-    };
+        })
+        .await?;
     Ok(if present {
         FileStatus::Active
     } else {

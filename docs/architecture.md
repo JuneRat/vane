@@ -288,6 +288,8 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 ### 6.5 POSIX 原子写盘与路径治理不变量
 
+同步、意向恢复、删除及审批的根目录打开、读写、可选 fsync、移动和空目录清理均通过共享的受限 `BlockingFs` 在 Tokio blocking 线程执行，默认最多 4 个完整文件操作并行；目录打开到最终落位的操作在同一闭包内完成。准入许可由 blocking 闭包持有。异步运行取消后，已开始的磁盘操作继续完成，并保留同一任务的 Advisory Lock，完成后才销毁锁会话；新运行与管理修改不能提前进入。普通完成仍显式确认解锁。此隔离不代表已完成慢盘或播放延迟的负载验收。
+
 - **任务本地根目录禁重叠**：创建或更新 `sync_tasks` 时，校验规范化后的 `local_root` 严禁与其他任何任务**相同或存在父子嵌套包含关系**。
 - **符号链接与目录替换 TOCTOU 防护**：路径组件严禁包含 `.` / `..` / 绝对路径前缀；不仅做字符串路径 `strip_prefix` 校验，更须基于打开的 `local_root` 目录句柄（`dirfd`）逐级使用 `O_DIRECTORY | O_NOFOLLOW` 打开子目录（推荐 `rustix::fs::openat` 或 `cap-std` 安全封装），所有 `openat`/`renameat_with`/`unlinkat` 均相对已校验的父 `dirfd` 执行，从根源消除“检查符号链接后再按路径操作”的目录替换 TOCTOU 竞态。
 - **清洗、截断与碰撞检测**：
