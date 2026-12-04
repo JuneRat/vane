@@ -18,6 +18,15 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  deploy-tools:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 -m unittest discover -s deploy/tests -p 'test_*.py'
+
   web:
     runs-on: ubuntu-latest
     defaults:

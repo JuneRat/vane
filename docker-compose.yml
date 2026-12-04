@@ -44,9 +44,9 @@ services:
     ports:
       # Emby / Jellyfin reverse-proxy entry (docs/architecture.md §3.1).
       - "${VANE_BIND_ADDR:-0.0.0.0}:8097:8097"
-      # Internal /p/ resolver: LAN only — never expose through a public reverse proxy.
-      # Must match the host:port in VANE_INTERNAL_BASE.
-      - "${VANE_BIND_ADDR:-0.0.0.0}:19798:19798"
+      # Internal /p/ resolver: loopback by default. Set a private host interface
+      # explicitly for remote media servers; match VANE_INTERNAL_BASE.
+      - "${VANE_RESOLVER_BIND_ADDR:-127.0.0.1}:19798:19798"
       # Admin API: bound to the host loopback by default; widen deliberately.
       - "127.0.0.1:19799:19799"
     networks: [edge, backend]
