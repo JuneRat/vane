@@ -38,6 +38,7 @@ use vane_core::{
 
 use crate::{
     ClientIp, LocalPort, MediaServerRoute, ResolveError, ResolveRequest, SharedState,
+    access::{self, Action, note},
     auth::{
         AuthKey, ItemLookup, LookupUnavailable, extract_client_token, lookup_url, parse_lookup,
     },
@@ -160,6 +161,38 @@ fn classify(method: &Method, path: &str, query: &str, headers: &HeaderMap) -> Di
     Disposition::Passthrough
 }
 
+/// Classify only playback entry points for access logs. Segments, subtitles,
+/// PlaybackInfo, WebSockets and preflights must not flood the normal log.
+pub(crate) fn access_kind(req: &Request) -> Option<&'static str> {
+    if !matches!(*req.method(), Method::GET | Method::HEAD) {
+        return None;
+    }
+    match classify(
+        req.method(),
+        req.uri().path(),
+        req.uri().query().unwrap_or(""),
+        req.headers(),
+    ) {
+        Disposition::Intercept { is_download, .. } => {
+            Some(if is_download { "download" } else { "stream" })
+        }
+        Disposition::Passthrough => {
+            let path = req
+                .uri()
+                .path()
+                .strip_prefix("/emby")
+                .unwrap_or(req.uri().path());
+            let segments: Vec<_> = path.trim_matches('/').split('/').collect();
+            (segments.len() == 3
+                && segments[0].eq_ignore_ascii_case("Videos")
+                && (segments[2].to_ascii_lowercase().ends_with(".m3u8")
+                    || segments[2].to_ascii_lowercase().ends_with(".mpd")))
+            .then_some("manifest")
+        }
+        Disposition::Upgrade => None,
+    }
+}
+
 /// Transcoding knobs whose presence marks a request as progressive transcode.
 const TRANSCODE_KNOBS: &[&str] = &[
     "AudioCodec",
@@ -210,14 +243,19 @@ async fn handle(State(state): State<SharedState>, req: Request) -> Response {
         .cloned()
         .unwrap_or_else(|| state.snapshot());
     let Some(server) = snapshot.servers.route(host, local_port) else {
-        return plain(
-            StatusCode::NOT_FOUND,
-            "unknown media server for this Host/port",
+        return note(
+            plain(
+                StatusCode::NOT_FOUND,
+                "unknown media server for this Host/port",
+            ),
+            Action::Reject,
+            "unknown_server",
+            None,
         );
     };
     let path = parts.uri.path().to_owned();
     let query = parts.uri.query().unwrap_or("").to_owned();
-    match classify(&parts.method, &path, &query, &parts.headers) {
+    let response = match classify(&parts.method, &path, &query, &parts.headers) {
         Disposition::Upgrade => match state
             .upstream()
             .websocket_passthrough(server.upstream.as_str(), Request::from_parts(parts, body))
@@ -273,9 +311,15 @@ async fn handle(State(state): State<SharedState>, req: Request) -> Response {
                     .usage()
                     .record(server.id, task, crate::usage::Action::Transcode);
             }
-            response
+            note(
+                response,
+                Action::Transcode,
+                "streaming_manifest",
+                observation.flatten(),
+            )
         }
-    }
+    };
+    access::server(response, server.id)
 }
 
 /// `item` of a `/[emby/]Videos/{id}/…` stream path, when it is one.
@@ -485,12 +529,22 @@ async fn intercept(
     // `Static=false` or any other transcode knob, and not as a HEAD probe
     // under `head_passthrough` either.
     let Some(token) = extract_client_token(&parts) else {
-        return plain(StatusCode::UNAUTHORIZED, "missing client token");
+        return note(
+            plain(StatusCode::UNAUTHORIZED, "missing client token"),
+            Action::Reject,
+            "missing_token",
+            None,
+        );
     };
     // The token travels upstream in a header; bytes a header cannot carry are
     // a bogus token, not something to send as an empty header.
     let Ok(token_header) = HeaderValue::from_str(token.expose()) else {
-        return plain(StatusCode::UNAUTHORIZED, "invalid token");
+        return note(
+            plain(StatusCode::UNAUTHORIZED, "invalid token"),
+            Action::Reject,
+            "invalid_token",
+            None,
+        );
     };
     // Transcoded streams and (optionally) HEAD probes pass through untouched.
     let transcode = !is_download && !is_direct_play(parts.uri.query().unwrap_or(""));
@@ -516,7 +570,20 @@ async fn intercept(
                 },
             );
         }
-        return response;
+        return note(
+            response,
+            if transcode {
+                Action::Transcode
+            } else {
+                Action::Origin
+            },
+            if transcode {
+                "progressive_transcode"
+            } else {
+                "head_passthrough"
+            },
+            task,
+        );
     }
     let client_ip = parts.extensions.get::<ClientIp>().map(|c| c.0);
     let auth_key = AuthKey::for_route(server, &token, &item);
@@ -535,7 +602,14 @@ async fn intercept(
         // mapping cache forgot it.
         match oracle_lookup(&state, server, &item, &token_header, &auth_key).await {
             Ok(task) => inferred_task = Some(task),
-            Err(resp) => return *resp,
+            Err(resp) => {
+                return note(
+                    *resp,
+                    Action::Reject,
+                    "authorization_lookup",
+                    inferred_task.flatten(),
+                );
+            }
         }
         if managed.is_none() {
             managed = state.mapping_cache().get(&key).await;
@@ -544,20 +618,35 @@ async fn intercept(
     let Some(m) = managed.flatten() else {
         // Not a Vane-managed source: a local file version, a foreign .strm, or
         // a source id the media server did not list. Pass through.
-        return passthrough(&state, server, parts, body).await;
+        return note(
+            passthrough(&state, server, parts, body).await,
+            Action::Origin,
+            "unmanaged_source",
+            inferred_task.flatten(),
+        );
     };
     let allowed: HashSet<TaskId> = match inferred_task.flatten() {
         Some(t) if server.allowed_tasks.contains(&t) => HashSet::from([t]),
         Some(_) => {
-            return plain(
-                StatusCode::NOT_FOUND,
-                "task outside this media server's scope",
+            return note(
+                plain(
+                    StatusCode::NOT_FOUND,
+                    "task outside this media server's scope",
+                ),
+                Action::Reject,
+                "task_scope",
+                None,
             );
         }
         None => (*server.allowed_tasks).clone(),
     };
     if allowed.is_empty() {
-        return plain(StatusCode::NOT_FOUND, "no authorised task");
+        return note(
+            plain(StatusCode::NOT_FOUND, "no authorised task"),
+            Action::Reject,
+            "empty_scope",
+            None,
+        );
     }
     let observed_task = (allowed.len() == 1)
         .then(|| allowed.iter().next().copied())
@@ -575,7 +664,14 @@ async fn intercept(
     let user = if cfg.playback_rules.needs_user() {
         match authenticated_user(&state, server, &token, &token_header).await {
             Ok(user) => Some(user),
-            Err(response) => return *response,
+            Err(response) => {
+                return note(
+                    *response,
+                    Action::Reject,
+                    "policy_user_lookup",
+                    observed_task,
+                );
+            }
         }
     } else {
         None
@@ -594,7 +690,7 @@ async fn intercept(
                 .usage()
                 .record(server.id, observed_task, crate::usage::Action::Origin);
         }
-        return response;
+        return note(response, Action::Origin, "playback_policy", observed_task);
     }
     match state
         .resolver
@@ -622,19 +718,33 @@ async fn intercept(
                             observed_task,
                             crate::usage::Action::Redirect,
                         );
+                        note(response, Action::Redirect, "direct_play", observed_task)
+                    } else {
+                        note(response, Action::Reject, "invalid_redirect", observed_task)
                     }
-                    response
                 }
-                Err(_) => plain(StatusCode::BAD_GATEWAY, "invalid direct link rewrite"),
+                Err(_) => note(
+                    plain(StatusCode::BAD_GATEWAY, "invalid direct link rewrite"),
+                    Action::Reject,
+                    "invalid_rewrite",
+                    observed_task,
+                ),
             }
         }
-        Err(e) => plain(
-            match e {
-                ResolveError::NotFound | ResolveError::Ambiguous { .. } => StatusCode::NOT_FOUND,
-                ResolveError::RateLimited => StatusCode::SERVICE_UNAVAILABLE,
-                ResolveError::Upstream(_) => StatusCode::BAD_GATEWAY,
-            },
-            &e.to_string(),
+        Err(e) => note(
+            plain(
+                match e {
+                    ResolveError::NotFound | ResolveError::Ambiguous { .. } => {
+                        StatusCode::NOT_FOUND
+                    }
+                    ResolveError::RateLimited => StatusCode::SERVICE_UNAVAILABLE,
+                    ResolveError::Upstream(_) => StatusCode::BAD_GATEWAY,
+                },
+                &e.to_string(),
+            ),
+            Action::Resolve,
+            access::resolve_reason(&e),
+            observed_task,
         ),
     }
 }

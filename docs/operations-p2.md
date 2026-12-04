@@ -37,6 +37,36 @@ proxy 快照轮询后用独立 Sidecar Token 向 `POST /internal/v1/proxy/usage`
 
 all/core 的 `/metrics` 和 proxy metrics 增加 `vane_instance_playback_requests_total{server_id,task_id,action="redirect|origin|transcode"}`；各进程仅导出自身计数，unknown 为未知任务。多 proxy 可用 Prometheus 聚合。两层直链鉴权和 NFO Saver 边界保持。本阶段交付时 NAS 管理使用 REST 和发送脚本；后续独立补充 [vane admin CLI](admin-cli.md)，复用管理接口和既有鉴权。
 
+## 脱敏播放访问日志
+
+2026-12-04 增加 `playback_access` 事件，使用现有 tracing 输出到运行日志，默认 `info` 级别即可查看。覆盖客户端 GET/HEAD 播放流、original、下载、HLS/DASH 清单，以及内部 `/p/` 取链请求（含无效路径和方法拒绝）。普通 API、PlaybackInfo、字幕、WebSocket、OPTIONS 预检和视频分片不逐条打印。每个完成到响应头的请求一条：2xx/3xx 为 INFO，4xx/5xx 为 WARN；取消或进程退出导致未生成响应的不保证有记录。
+
+示例（UUID 和耗时为示意）：
+
+```text
+2026-12-04T08:00:00Z INFO playback_access listener="client" kind="stream" method="GET" server_id=00000000-0000-0000-0000-000000000001 task_id=00000000-0000-0000-0000-000000000002 action="redirect" reason="direct_play" status=302 failure="none" elapsed_ms=12.5
+```
+
+- `listener`：`client` 是面向播放器的代理；`internal` 是媒体服务器内部取链，可能来自后台预热，不能当作用户播放。
+- `kind`：`stream` / `download` / `manifest` / `resolve`；`method` 使用固定白名单，自定义方法统一记为 `OTHER`。
+- `server_id` / `task_id`：仅使用 Vane UUID；无法确认时为 `unknown`。不额外查库或访问上游补齐身份；内部 shared 入口不推测实例/任务。
+- `action`：`redirect` 为 Vane 成功发出的直链跳转，`origin` 为普通回源，`transcode` 为转码回源，`resolve` 为取链失败，`reject` 为前置拒绝或无效直链。上游透传返回的 302 仍记 `origin` / `transcode`，不冒充 Vane 直链命中。
+- `reason`：固定分流或失败原因，例如 `direct_play`、`playback_policy`、`head_passthrough`、`unmanaged_source`、`progressive_transcode`、`streaming_manifest`、`internal_resolve`、`missing_token`、`authorization_lookup`、`resolver_scope`、`link_rate_limited`、`resolver_upstream`。
+- `status` 是实际 HTTP 响应码；`failure` 是固定状态分类（例如 `unauthorized`、`not_found`、`bad_gateway`、`unavailable`），成功为 `none`。结合 `reason` 区分发生在哪个环节，不从原始错误正文猜原因。
+- `elapsed_ms` 从代理中间件收到请求计到响应头就绪，不读取或等待视频正文，不能表示完整下载/播放时长。302 只证明已发出跳转，不证明客户端随后成功访问 115 CDN。
+
+日志不记录请求路径/查询、条目或媒体源 ID、文件名、IP、UA、Host、Token、Cookie、请求/响应头、签名 Location 或原始错误正文。各独立 proxy 输出到自身容器日志；这些逐请求日志不入库，保留与轮转由容器日志系统负责，管理台播放计数口径保持原样。
+
+根 Compose 的查看命令：
+
+```sh
+docker compose logs --tail=100 -f vane
+```
+
+需要降低日志量时，在实际运行进程的环境中设置 `RUST_LOG=info,vane_proxy::access=warn`，保留失败记录；设置 `RUST_LOG=info,vane_proxy::access=off` 关闭这类日志。Docker 应将变量显式加入服务 `environment` 并重建容器；仅添加到未被 Compose 引用的 `.env` 不会传入容器。日志过滤在进程启动时加载，SIGHUP 不重载日志订阅器。
+
 ## 验证记录
+
+2026-12-04 播放访问日志追加验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline -- -D warnings`、`cargo test --workspace --offline` 全部通过（320 项通过、155 项按约定忽略）。新增 7 项离线回归覆盖 GET/HEAD/Range/下载、普通及转码回源、上游 302、不合法直链、鉴权和取链失败、内部入口作用域、敏感字段不入日志、日志级别过滤，以及阻塞上游正文时仍立即记录响应头且保持流式传输。本次未重跑真实数据库、浏览器或候选镜像验收；旧候选镜像尚不包含此功能。
 
 2026-12-04：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 和 `cargo test --workspace` 全通过（287 项通过，145 项真实库用例按约定忽略）。独立 PostgreSQL 18 回归通过 4 项清理/计数器边界、1 项旧库原地升级、8 项事件工作器和 1 项播放管理 API；Sidecar 7 项包含真实 proxy 子进程连续热改/撤销端口及统计上报，监听器 2 项验证占用重试和停机释放。代理 42 项通过，补充 HLS 成功计数与失败/分片排除回归；前端 typecheck/lint/build 和 38 项浏览器回归通过，Python 离线回归 16 项通过。客户端真机结果仍按 [P1 矩阵](operations-p1.md#客户端兼容矩阵与验证边界) 标记待测，没有用合成 UA 声称真机兼容。

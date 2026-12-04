@@ -12,7 +12,10 @@ use axum::{
 };
 use vane_core::{enums::QuotaClass, ids::TaskId, strm};
 
-use crate::{ClientIp, ResolveError, ResolveRequest, SharedState};
+use crate::{
+    ClientIp, ResolveError, ResolveRequest, SharedState,
+    access::{self, Action, note},
+};
 
 /// Scope a `/p/` listener serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,10 +57,15 @@ async fn handle_p(
             header::ALLOW,
             axum::http::HeaderValue::from_static("GET, HEAD"),
         );
-        return res;
+        return note(res, Action::Reject, "method_not_allowed", None);
     }
     let Some(pref) = strm::parse_p_path(req.uri().path()).ok() else {
-        return plain(StatusCode::NOT_FOUND, "not a /p/ path");
+        return note(
+            plain(StatusCode::NOT_FOUND, "not a /p/ path"),
+            Action::Reject,
+            "invalid_path",
+            None,
+        );
     };
     let client_ip = req.extensions().get::<ClientIp>().map(|c| c.0);
     let snapshot = req
@@ -65,6 +73,7 @@ async fn handle_p(
         .get::<std::sync::Arc<crate::ProxySnapshot>>()
         .cloned()
         .unwrap_or_else(|| state.snapshot());
+    let mut server_id = None;
     let allowed: Option<HashSet<TaskId>> = match scope {
         PRouteScope::Shared => None,
         PRouteScope::Configured => {
@@ -75,20 +84,46 @@ async fn handle_p(
             } else {
                 let hosts = req.headers().get_all(header::HOST);
                 if hosts.iter().count() > 1 {
-                    return plain(StatusCode::NOT_FOUND, "not found");
+                    return note(
+                        plain(StatusCode::NOT_FOUND, "not found"),
+                        Action::Reject,
+                        "resolver_scope",
+                        None,
+                    );
                 }
                 let host = match hosts.iter().next() {
                     Some(v) => match v.to_str() {
                         Ok(host) => Some(host),
-                        Err(_) => return plain(StatusCode::NOT_FOUND, "not found"),
+                        Err(_) => {
+                            return note(
+                                plain(StatusCode::NOT_FOUND, "not found"),
+                                Action::Reject,
+                                "resolver_scope",
+                                None,
+                            );
+                        }
                     },
                     None => None,
                 };
                 let Some(server) = snapshot.servers.resolver_route(host, client_ip) else {
-                    return plain(StatusCode::NOT_FOUND, "not found");
+                    return note(
+                        plain(StatusCode::NOT_FOUND, "not found"),
+                        Action::Reject,
+                        "resolver_scope",
+                        None,
+                    );
                 };
+                server_id = Some(server.id);
                 if server.allowed_tasks.is_empty() {
-                    return plain(StatusCode::NOT_FOUND, "not found");
+                    return access::server(
+                        note(
+                            plain(StatusCode::NOT_FOUND, "not found"),
+                            Action::Reject,
+                            "empty_scope",
+                            None,
+                        ),
+                        server.id,
+                    );
                 }
                 Some((*server.allowed_tasks).clone())
             }
@@ -96,11 +131,22 @@ async fn handle_p(
         PRouteScope::Server(id) => {
             let table = &snapshot.servers;
             let Some(server) = table.servers().iter().find(|s| s.id == id) else {
-                return plain(StatusCode::NOT_FOUND, "unknown media server scope");
+                return note(
+                    plain(StatusCode::NOT_FOUND, "unknown media server scope"),
+                    Action::Reject,
+                    "unknown_server",
+                    None,
+                );
             };
+            server_id = Some(server.id);
             Some((*server.allowed_tasks).clone())
         }
     };
+    let task_id = allowed.as_ref().and_then(|tasks| {
+        (tasks.len() == 1)
+            .then(|| tasks.iter().next().copied())
+            .flatten()
+    });
     let ua = req
         .headers()
         .get(header::USER_AGENT)
@@ -128,9 +174,25 @@ async fn handle_p(
             class,
         })
         .await;
-    match result {
-        Ok(link) => super::proxy::redirect_response(&link.location),
-        Err(e) => plain(resolve_status(&e), &e.to_string()),
+    let response = match result {
+        Ok(link) => {
+            let response = super::proxy::redirect_response(&link.location);
+            if response.status() == StatusCode::FOUND {
+                note(response, Action::Redirect, "internal_resolve", task_id)
+            } else {
+                note(response, Action::Reject, "invalid_redirect", task_id)
+            }
+        }
+        Err(e) => note(
+            plain(resolve_status(&e), &e.to_string()),
+            Action::Resolve,
+            access::resolve_reason(&e),
+            task_id,
+        ),
+    };
+    match server_id {
+        Some(id) => access::server(response, id),
+        None => response,
     }
 }
 

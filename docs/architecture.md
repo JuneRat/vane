@@ -118,6 +118,8 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 2026-12-04 P1 增加客户端/UA、认证用户与 CIDR 播放分流及可选 CDN base 改写，双层鉴权之后才应用。配置、业务边界与客户端协议/真机验证矩阵见 [日常使用增强](operations-p1.md#播放分流与网络适配)。
 
+2026-12-04 补充[脱敏播放访问日志](operations-p2.md#脱敏播放访问日志)：代理在响应头就绪时输出 `playback_access`，记录固定分流/失败分类、HTTP 状态、耗时与可确定的实例/任务 UUID。通过进程内响应扩展传递观测结果，不修改响应头/正文、鉴权或计数口径；不记录凭据、路径、签名直链与原始错误，不为观测新增 DB 或网络查询。普通 API、字幕和流分片不输出逐请求日志。
+
 > Jellyfin 网页端适配（2026-12-03）：对已识别的托管 HTTP 直播放源，`PlaybackInfo` 将客户端协议标记为 `File`，让 Jellyfin Web 构造携带用户令牌的同源媒体流请求，避免直接访问 Docker 内部 URL。详见 [实测记录与修复边界](jellyfin-web-playback.md)。内部解析 302 成功不代表浏览器直播放验收通过。
 
 - **`LinkResolver` 契约（保持 `vane-proxy` 零 DB/驱动耦合）**：

@@ -10,6 +10,7 @@ use std::{net::IpAddr, sync::Arc};
 use arc_swap::ArcSwap;
 use moka::future::Cache;
 
+mod access;
 pub mod auth;
 pub mod mapping;
 pub mod p_route;
@@ -264,6 +265,13 @@ async fn record_response(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
+    let started = std::time::Instant::now();
+    let kind = if listener == "internal" {
+        req.uri().path().starts_with("/p/").then_some("resolve")
+    } else {
+        proxy::access_kind(&req)
+    };
+    let method = access::method_label(req.method());
     let res = next.run(req).await;
     let status = match res.status().as_u16() {
         302 => "302",
@@ -274,6 +282,9 @@ async fn record_response(
         _ => "other",
     };
     vane_core::metrics::proxy(listener, status);
+    if let Some(kind) = kind {
+        access::record(&res, listener, kind, method, started.elapsed());
+    }
     res
 }
 
