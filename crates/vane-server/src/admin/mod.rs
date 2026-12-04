@@ -231,6 +231,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route("/healthz", get(healthz))
         .route("/metrics", get(metrics))
         .route("/api/v1/nodes", get(nodes))
+        .route("/api/v1/playback-stats", get(playback_stats))
         .route("/api/v1/overview", get(overview))
         .route("/api/v1/media-files", get(files::list))
         .route("/api/v1/media-files/{id}", get(files::detail))
@@ -336,6 +337,46 @@ fn static_asset(content: &'static str, content_type: &'static str) -> Response {
 
 async fn nodes(State(state): State<Arc<AdminState>>) -> Json<Vec<crate::nodes::NodePresence>> {
     Json(state.app.nodes.active())
+}
+async fn playback_stats(State(state): State<Arc<AdminState>>) -> Json<serde_json::Value> {
+    #[derive(serde::Serialize)]
+    struct ObservedRow {
+        node_id: vane_core::node::NodeId,
+        #[serde(flatten)]
+        row: vane_proxy::usage::Row,
+    }
+    let node_id = state.app.cfg().node_id.clone();
+    let mut rows: Vec<_> = state
+        .app
+        .proxy
+        .usage()
+        .rows()
+        .into_iter()
+        .map(|row| ObservedRow {
+            node_id: node_id.clone(),
+            row,
+        })
+        .collect();
+    let servers = state.app.proxy.servers();
+    for (node, usage) in state.app.nodes.usage() {
+        rows.extend(
+            usage
+                .into_iter()
+                .filter(|row| {
+                    servers.servers().iter().any(|s| {
+                        s.id.to_string() == row.server_id
+                            && row.task_id.as_ref().is_none_or(|id| {
+                                s.allowed_tasks.iter().any(|task| task.to_string() == *id)
+                            })
+                    })
+                })
+                .map(|row| ObservedRow {
+                    node_id: node.clone(),
+                    row,
+                }),
+        );
+    }
+    Json(serde_json::json!({"items":rows,"scope":"process_lifetime"}))
 }
 async fn ui_index() -> Response {
     let mut response = static_asset(

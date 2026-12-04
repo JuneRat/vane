@@ -14,6 +14,7 @@ mod alerts;
 pub mod app;
 pub mod auth_sessions;
 pub mod events;
+pub mod listeners;
 mod metrics;
 pub mod nodes;
 pub mod prewarm;

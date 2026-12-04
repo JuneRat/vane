@@ -18,15 +18,42 @@ pub struct NodePresence {
 }
 pub struct NodeRegistry {
     entries: Mutex<BTreeMap<NodeId, (Instant, NodePresence)>>,
+    usage: Mutex<BTreeMap<NodeId, (Instant, Vec<vane_proxy::usage::Row>)>>,
 }
 impl Default for NodeRegistry {
     fn default() -> Self {
         Self {
             entries: Mutex::new(BTreeMap::new()),
+            usage: Mutex::new(BTreeMap::new()),
         }
     }
 }
 impl NodeRegistry {
+    pub fn record_usage(&self, id: NodeId, rows: Vec<vane_proxy::usage::Row>) {
+        self.record_usage_at(id, rows, Instant::now());
+    }
+    fn record_usage_at(&self, id: NodeId, rows: Vec<vane_proxy::usage::Row>, now: Instant) {
+        let mut usage = self.usage.lock().unwrap_or_else(|e| e.into_inner());
+        usage.retain(|_, (seen, _)| now.saturating_duration_since(*seen) < NODE_TTL);
+        if rows.len() > 1024
+            || rows.iter().any(|r| !r.valid())
+            || (usage.len() >= 64 && !usage.contains_key(&id))
+        {
+            return;
+        }
+        usage.insert(id, (now, rows));
+    }
+    pub fn usage(&self) -> Vec<(NodeId, Vec<vane_proxy::usage::Row>)> {
+        self.usage_at(Instant::now())
+    }
+    fn usage_at(&self, now: Instant) -> Vec<(NodeId, Vec<vane_proxy::usage::Row>)> {
+        let mut usage = self.usage.lock().unwrap_or_else(|e| e.into_inner());
+        usage.retain(|_, (seen, _)| now.saturating_duration_since(*seen) < NODE_TTL);
+        usage
+            .iter()
+            .map(|(id, (_, rows))| (id.clone(), rows.clone()))
+            .collect()
+    }
     pub fn record(&self, id: NodeId, etag: String) {
         self.record_at(id, etag, Instant::now(), OffsetDateTime::now_utc());
     }
@@ -66,6 +93,31 @@ impl NodeRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn usage_reports_replace_cumulative_snapshots_and_expire_at_ttl() {
+        let nodes = NodeRegistry::default();
+        let now = Instant::now();
+        let id = NodeId::new("edge-a").unwrap();
+        let mut row = vane_proxy::usage::Row {
+            server_id: vane_core::ids::MediaServerId::generate().to_string(),
+            task_id: None,
+            redirects: "9007199254740993".into(),
+            origins: "1".into(),
+            transcodes: "0".into(),
+        };
+        nodes.record_usage_at(id.clone(), vec![row.clone()], now);
+        row.redirects = "9007199254740994".into();
+        nodes.record_usage_at(id.clone(), vec![row], now + Duration::from_secs(10));
+        assert_eq!(
+            nodes.usage_at(now + Duration::from_secs(99))[0].1[0].redirects,
+            "9007199254740994"
+        );
+        assert!(nodes.usage_at(now + Duration::from_secs(100)).is_empty());
+        for i in 0..70 {
+            nodes.record_usage_at(NodeId::new(&format!("n{i}")).unwrap(), vec![], now);
+        }
+        assert_eq!(nodes.usage_at(now).len(), 64);
+    }
     #[test]
     fn presence_expires_at_ttl_and_heartbeats_refresh_only_their_node() {
         let nodes = NodeRegistry::default();

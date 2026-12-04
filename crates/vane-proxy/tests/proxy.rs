@@ -86,6 +86,10 @@ async fn origin_policy_keeps_oracle_scope_and_uses_authenticated_user_instead_of
         assert_eq!(body(response).await, "upstream-bytes");
     }
     assert!(resolver.calls().await.is_empty());
+    let usage = state.usage().rows();
+    assert_eq!(usage.len(), 1);
+    assert_eq!(usage[0].origins, "2");
+    assert_eq!(usage[0].redirects, "0");
     // Changing static policy invalidates identity/mapping caches and applies to the next request.
     resolver.link("key1", "https://cdn.example/movie.mkv");
     state.set_config(config());
@@ -628,7 +632,8 @@ async fn hls_and_transcoded_requests_pass_through() {
     let resolver = Arc::new(RecordingResolver::new());
     resolver.link("key1", "https://cdn.example/key1.mkv");
     let (_, _, servers) = two_servers(&up.uri(), &up.uri());
-    let app = state(config(), servers, resolver.clone()).proxy_router(8097);
+    let state = state(config(), servers, resolver.clone());
+    let app = state.proxy_router(8097);
 
     for uri in [
         "/emby/Videos/42/master.m3u8",
@@ -648,6 +653,38 @@ async fn hls_and_transcoded_requests_pass_through() {
     assert!(
         resolver.calls().await.is_empty(),
         "HLS and transcode never resolve"
+    );
+    let rows = state.usage().rows();
+    assert_eq!(rows.len(), 1);
+    assert!(
+        rows[0].task_id.is_none(),
+        "uncached mappings stay in the unknown-task bucket"
+    );
+    assert_eq!(
+        rows[0].transcodes, "3",
+        "count two manifests and one stream, excluding segments"
+    );
+    assert_eq!(rows[0].redirects, "0");
+    up.reset().await;
+    Mock::given(path("/emby/Videos/42/stream"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&up)
+        .await;
+    assert_eq!(
+        app.oneshot(stream(
+            "/emby/Videos/42/stream?VideoCodec=aac",
+            Some(GOOD),
+            "UA"
+        ))
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        state.usage().rows()[0].transcodes,
+        "3",
+        "failed streams do not enter the success ratios"
     );
 }
 

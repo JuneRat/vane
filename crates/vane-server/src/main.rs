@@ -328,22 +328,6 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
             tracing::error!(addr = %cfg.proxy_listen, error = %e, "cannot bind :8097 listener");
             return ExitCode::from(1);
         }
-        // Dedicated media-server ports share the :8097 interface.
-        let iface = cfg.proxy_listen.ip();
-        for port in app.extra_listen_ports() {
-            let proxy = Arc::clone(&app.proxy);
-            if let Err(e) = bind(
-                std::net::SocketAddr::new(iface, port),
-                shutdown_rx.clone(),
-                &mut servers,
-                move |port| proxy.proxy_router(port),
-            )
-            .await
-            {
-                tracing::error!(port, error = %e, "cannot bind media-server listener");
-                return ExitCode::from(1);
-            }
-        }
     }
     // :19798 — shared internal /p/ resolver.
     if cfg.resolver_enabled {
@@ -380,6 +364,15 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
         shutdown_rx.clone(),
     );
     let prewarm = vane_server::prewarm::spawn(Arc::clone(&app), shutdown_rx.clone());
+    let dedicated = (!core_only).then(|| {
+        vane_server::listeners::ListenerManager::new(
+            app.proxy.clone(),
+            cfg.proxy_listen.ip(),
+            cfg.proxy_listen.port(),
+            [cfg.admin_listen.port(), cfg.resolver_listen.port()],
+        )
+        .spawn(shutdown_rx.clone())
+    });
 
     // SIGHUP reloads the static policy; SIGTERM/SIGINT shut down.
     let mut signals = Signals::install();
@@ -399,6 +392,9 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
     tracing::info!(signal = %reason, "shutting down: no new requests, finishing runs");
     let _ = shutdown_tx.send(true);
     let _ = prewarm.await;
+    if let Some(handle) = dedicated {
+        let _ = handle.await;
+    }
     let deadline = tokio::time::Instant::now() + GRACE;
     for handle in servers {
         if tokio::time::timeout_at(deadline, handle).await.is_err() {
@@ -412,7 +408,7 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
 
 async fn run_proxy(cli: ConfigLayer) -> ExitCode {
     use vane_core::config::ProxyBootstrapConfig;
-    use vane_server::sidecar::{PendingPlaybacks, RemoteLinkResolver, SnapshotSync, listen_ports};
+    use vane_server::sidecar::{PendingPlaybacks, RemoteLinkResolver, SnapshotSync};
     let cfg = match ProxyBootstrapConfig::load(&cli, &vane_core::config::SystemEnv) {
         Ok(cfg) => cfg,
         Err(e) => {
@@ -432,9 +428,10 @@ async fn run_proxy(cli: ConfigLayer) -> ExitCode {
     let mut servers = Vec::new();
     let health = Arc::new(vane_server::sidecar::SnapshotHealth::default());
     let operations = vane_server::sidecar::ProxyOperations::new(remote.clone(), health.clone());
+    let operations_router = operations.clone();
     if let Some(addr) = cfg.metrics_listen
         && let Err(e) = bind(addr, shutdown_rx.clone(), &mut servers, move |_| {
-            operations.router()
+            operations_router.router()
         })
         .await
     {
@@ -449,16 +446,10 @@ async fn run_proxy(cli: ConfigLayer) -> ExitCode {
         }
     };
     let proxy = sync.proxy();
+    operations.attach_proxy(proxy.clone());
     let pending = Arc::new(PendingPlaybacks::default());
     proxy.playback().set_observer(pending.clone());
-    let mut addresses = vec![cfg.proxy_listen];
-    addresses.extend(
-        listen_ports(&proxy)
-            .into_iter()
-            .filter(|p| *p != cfg.proxy_listen.port())
-            .map(|p| std::net::SocketAddr::new(cfg.proxy_listen.ip(), p)),
-    );
-    for addr in addresses {
+    for addr in [cfg.proxy_listen] {
         let proxy = proxy.clone();
         if let Err(e) = bind(addr, shutdown_rx.clone(), &mut servers, move |port| {
             proxy.proxy_router(port)
@@ -481,6 +472,16 @@ async fn run_proxy(cli: ConfigLayer) -> ExitCode {
         }
     }
     let polling = sync.spawn(shutdown_rx.clone());
+    let dedicated = vane_server::listeners::ListenerManager::new(
+        proxy.clone(),
+        cfg.proxy_listen.ip(),
+        cfg.proxy_listen.port(),
+        cfg.metrics_listen
+            .iter()
+            .chain(cfg.resolver_listen.iter())
+            .map(|addr| addr.port()),
+    )
+    .spawn(shutdown_rx.clone());
     let reporting = pending.spawn(remote.clone(), shutdown_rx);
     tracing::info!(
         node_id = cfg.node_id.as_str(),
@@ -508,6 +509,7 @@ async fn run_proxy(cli: ConfigLayer) -> ExitCode {
     let _ = shutdown_tx.send(true);
     let _ = polling.await;
     let _ = reporting.await;
+    let _ = dedicated.await;
     let deadline = tokio::time::Instant::now() + GRACE;
     for mut handle in servers {
         if tokio::time::timeout_at(deadline, &mut handle)

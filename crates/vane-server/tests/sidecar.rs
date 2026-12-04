@@ -39,6 +39,121 @@ async fn serve(router: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
     });
     (url, task)
 }
+
+#[tokio::test]
+async fn usage_reports_require_sidecar_auth_replace_counts_and_bound_payloads() {
+    let f = fixture("http://media.fixture:8096", ServerKind::Emby);
+    let api = CoreSidecar::new(
+        f.core,
+        Arc::new(|| Some(SecretString::new("dedicated-sidecar"))),
+    );
+    let (url, worker) = serve(api.router()).await;
+    let endpoint = format!("{url}/internal/v1/proxy/usage");
+    let client = reqwest::Client::new();
+    let mut row = serde_json::json!({"server_id":MediaServerId::generate().to_string(),"task_id":f.task.to_string(),"redirects":"9007199254740993","origins":"1","transcodes":"2"});
+    let body = serde_json::json!({"node_id":"edge-a","items":[row.clone()]});
+    assert_eq!(
+        client
+            .post(&endpoint)
+            .bearer_auth("admin-token")
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert!(api.nodes.usage().is_empty());
+    for count in ["9007199254740993", "9007199254740994"] {
+        row["redirects"] = count.into();
+        assert_eq!(
+            client
+                .post(&endpoint)
+                .bearer_auth("dedicated-sidecar")
+                .json(&serde_json::json!({"node_id":"edge-a","items":[row.clone()]}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            204
+        );
+        assert_eq!(api.nodes.usage()[0].1[0].redirects, count);
+    }
+    let duplicate = serde_json::json!({"node_id":"edge-a","items":[row.clone(),row.clone()]});
+    assert_eq!(
+        client
+            .post(&endpoint)
+            .bearer_auth("dedicated-sidecar")
+            .json(&duplicate)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    row["redirects"] = "secret-token-value".into();
+    let invalid = serde_json::json!({"node_id":"edge-a","items":[row]});
+    let response = client
+        .post(&endpoint)
+        .bearer_auth("dedicated-sidecar")
+        .json(&invalid)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    assert!(
+        !response
+            .text()
+            .await
+            .unwrap()
+            .contains("secret-token-value")
+    );
+    let items:Vec<_>=(0..1024).map(|_|serde_json::json!({"server_id":MediaServerId::generate().to_string(),"task_id":null,"redirects":"9007199254740993","origins":"9007199254740993","transcodes":"9007199254740993"})).collect();
+    let mut large = serde_json::json!({"node_id":"edge-b","items":items});
+    assert!(serde_json::to_vec(&large).unwrap().len() > 128 * 1024);
+    assert_eq!(
+        client
+            .post(&endpoint)
+            .bearer_auth("dedicated-sidecar")
+            .json(&large)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        204,
+        "route limit accepts a complete bounded snapshot"
+    );
+    let extra = large["items"][0].clone();
+    large["items"].as_array_mut().unwrap().push(extra);
+    assert_eq!(
+        client
+            .post(&endpoint)
+            .bearer_auth("dedicated-sidecar")
+            .json(&large)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    let invalid =
+        serde_json::json!({"node_id":"edge-a","items":[],"secret-token-value":"do-not-echo"});
+    let response = client
+        .post(&endpoint)
+        .bearer_auth("dedicated-sidecar")
+        .json(&invalid)
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        !response
+            .text()
+            .await
+            .unwrap()
+            .contains("secret-token-value")
+    );
+    worker.abort();
+}
 fn bootstrap(url: &str) -> ProxyBootstrapConfig {
     ProxyBootstrapConfig::resolve(ConfigLayer {
         core_url: Some(url.into()),
@@ -524,6 +639,59 @@ async fn proxy_subprocess_needs_no_database_and_reports_activity_to_core() {
     })
     .await
     .unwrap();
+    let mut previous = None;
+    for _ in 0..2 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let mut route = (*f.core.servers().servers()[0]).clone();
+        route.listen_port = Some(port);
+        f.core.set_servers(ServerTable::new(vec![route]));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(response) = client
+                    .get(format!(
+                        "http://127.0.0.1:{port}/emby/Videos/42/stream?Static=true"
+                    ))
+                    .header("host", "media.fixture")
+                    .header("x-emby-token", "allowed")
+                    .send()
+                    .await
+                {
+                    assert_eq!(response.status(), 302);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        if let Some(old) = previous {
+            assert!(
+                tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, old))
+                    .await
+                    .is_err()
+            );
+        }
+        previous = Some(port);
+        assert!(
+            child.0.try_wait().unwrap().is_none(),
+            "listen_port changes keep the process alive"
+        );
+    }
+    let mut route = (*f.core.servers().servers()[0]).clone();
+    route.listen_port = None;
+    f.core.set_servers(ServerTable::new(vec![route]));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, previous.unwrap()))
+            .await
+            .is_ok()
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
     let (p_url, p_task) = serve(f.core.p_router(vane_proxy::PRouteScope::Configured)).await;
     assert_eq!(
         client
@@ -656,8 +824,8 @@ async fn heartbeat_presence_and_proxy_operations_use_independent_authentication(
     cfg.metrics_token = Some(SecretString::new("metrics-only"));
     let remote = RemoteLinkResolver::new(cfg.clone()).unwrap();
     let health = Arc::new(SnapshotHealth::default());
-    let (ops_url, ops_task) =
-        serve(ProxyOperations::new(remote.clone(), health.clone()).router()).await;
+    let operations = ProxyOperations::new(remote.clone(), health.clone());
+    let (ops_url, ops_task) = serve(operations.router()).await;
     let client = reqwest::Client::new();
     assert_eq!(
         client
@@ -697,8 +865,22 @@ async fn heartbeat_presence_and_proxy_operations_use_independent_authentication(
     assert_eq!(active[0].node_id.as_str(), "edge-1");
     assert!(active[0].snapshot_etag.starts_with('"'));
     let seen = active[0].last_seen_at;
+    let proxy = sync.proxy();
+    operations.attach_proxy(proxy.clone());
+    proxy.usage().record(
+        proxy.servers().servers()[0].id,
+        Some(f.task),
+        vane_proxy::usage::Action::Redirect,
+    );
     assert!(!sync.poll().await.unwrap());
     assert!(nodes.active()[0].last_seen_at >= seen);
+    assert_eq!(nodes.usage()[0].1[0].redirects, "1");
+    assert!(!sync.poll().await.unwrap());
+    assert_eq!(
+        nodes.usage()[0].1[0].redirects,
+        "1",
+        "polls replace cumulative snapshots"
+    );
     let metrics = client
         .get(format!("{ops_url}/metrics"))
         .bearer_auth("metrics-only")
@@ -715,6 +897,7 @@ async fn heartbeat_presence_and_proxy_operations_use_independent_authentication(
     assert!(text.contains("vane_node_info{node_id=\"edge-1\",role=\"proxy\"} 1"));
     assert!(text.contains("vane_proxy_snapshot_age_seconds"));
     assert!(text.contains("vane_proxy_snapshot_sync_total{outcome=\"not_modified\"}"));
+    assert!(text.contains("vane_instance_playback_requests_total{"));
     for secret in [
         "metrics-only",
         "dedicated-sidecar",

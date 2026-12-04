@@ -5,6 +5,102 @@ use vane_server::prewarm as worker;
 
 #[tokio::test]
 #[ignore]
+async fn playback_observation_is_admin_only_and_filters_removed_routes() {
+    use vane_core::{ids::MediaServerId, node::NodeId};
+    use vane_proxy::usage::{Action, Row};
+    let Some(pool) = pg().await else {
+        return;
+    };
+    let fx = fixture(&pool).await;
+    let account = create_account(&fx.app, &format!("usage-{}", fx.tag)).await;
+    let (task, id) = create_task(&fx.app, account, format!("{}/usage", fx.root()), None).await;
+    let (_,server)=admin_call(fx.app.clone(),"POST","/api/v1/media-servers",Some(TOKEN),Some(json!({"name":format!("usage-{}",fx.tag),"server_kind":"EMBY","upstream_url":"http://127.0.0.1:1","api_key":"never-show-me","route_host":format!("{}.test",uuid::Uuid::now_v7())}))).await;
+    let server_id = server["id"]
+        .as_str()
+        .unwrap()
+        .parse::<MediaServerId>()
+        .unwrap();
+    assert_eq!(
+        admin_call(
+            fx.app.clone(),
+            "PUT",
+            &format!("/api/v1/sync-tasks/{id}/servers"),
+            Some(TOKEN),
+            Some(json!([{"media_server_id":server_id.to_string(),"library_id":"lib"}]))
+        )
+        .await
+        .0,
+        200
+    );
+    fx.app
+        .proxy
+        .usage()
+        .record(server_id, Some(task), Action::Redirect);
+    fx.app.nodes.record_usage(
+        NodeId::new("edge-usage").unwrap(),
+        vec![Row {
+            server_id: server_id.to_string(),
+            task_id: Some(task.to_string()),
+            redirects: "9007199254740993".into(),
+            origins: "2".into(),
+            transcodes: "1".into(),
+        }],
+    );
+    assert_eq!(
+        admin_call(fx.app.clone(), "GET", "/api/v1/playback-stats", None, None)
+            .await
+            .0,
+        401
+    );
+    let (code, body) = admin_call(
+        fx.app.clone(),
+        "GET",
+        "/api/v1/playback-stats",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(code, 200);
+    let rows: Vec<_> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["server_id"] == server_id.to_string())
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().any(|r| r["redirects"] == "9007199254740993"));
+    assert!(!body.to_string().contains("never-show-me"));
+    assert_eq!(
+        admin_call(
+            fx.app.clone(),
+            "DELETE",
+            &format!("/api/v1/media-servers/{server_id}"),
+            Some(TOKEN),
+            None
+        )
+        .await
+        .0,
+        204
+    );
+    let (_, body) = admin_call(
+        fx.app.clone(),
+        "GET",
+        "/api/v1/playback-stats",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert!(
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["server_id"] != server_id.to_string())
+    );
+}
+
+#[tokio::test]
+#[ignore]
 async fn task_options_api_retains_omitted_policy_and_rejects_invalid_input() {
     let Some(pool) = pg().await else { return };
     let fx = fixture(&pool).await;

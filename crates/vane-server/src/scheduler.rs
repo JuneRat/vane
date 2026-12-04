@@ -222,6 +222,18 @@ impl Scheduler {
     /// One pass: refresh-token expiry housekeeping, then dispatch.
     pub async fn tick(&self) {
         self.app.events.spawn_tick(Arc::clone(&self.app));
+        let cfg = self.app.cfg();
+        match vane_db::repos::sync_runs::prune_history(
+            &self.app.pool,
+            cfg.sync_runs_retention_days,
+            cfg.sync_runs_retention_count,
+        )
+        .await
+        {
+            Ok(rows) if rows > 0 => tracing::info!(rows, "expired sync history cleaned"),
+            Err(_) => tracing::warn!("sync history cleanup failed"),
+            _ => {}
+        }
         if let Err(e) = self.refresh_expiries().await {
             tracing::warn!(error = %e, "refresh-token expiry check failed");
         }

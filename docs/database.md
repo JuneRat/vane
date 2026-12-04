@@ -22,7 +22,9 @@
 
 2026-12-04 P1 追加迁移 `0011_task_sync_options.sql`（任务 JSON 同步策略）与 `0012_targeted_prewarm.sql`（独立 `auto_new` 默认关闭、共用探测期限 `auto_next_at`、`prewarm_targets` 意向队列）。新队列以文件/媒体服务器为联合键，任务/文件/服务器删除级联清理，含刷新回执、发现偏移、重试数和到期时间。配置换代清旧意向；HTTP 请求与回执写回分开，不持数据库事务。具体行为见 [P1 预热](operations-p1.md#新入库自动预热)。
 
-> 除显式声明自然/联合主键的表（`account_quota_states`、`task_media_servers`、`sync_run_items`）外，其余各表均含 `id UUID PRIMARY KEY DEFAULT uuidv7()`、`created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`、`updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`（纯审计表 `sync_runs`、`pending_deletes` 按需省略 `updated_at`）。
+2026-12-04 P2 追加 `0013_run_retention.sql`：`task_event_totals(task_id UUID PRIMARY KEY REFERENCES sync_tasks ON DELETE CASCADE, batches NUMERIC, directory_requests NUMERIC, merged_reconciliations NUMERIC)` 三项非负且默认 0。从既有 EVENT 历史回填一次，触发器在审计更新的同一事务累加正增量。`sync_runs_retention_idx(finished_at,id)` 为有结束时间记录的派生索引。按天/每任务条数的有界清理保护运行、续扫、审批和仍被事件核对引用的审计；计数独立于历史，整库备份包含此表。配置、口径与内存播放统计边界见 [P2 运维](operations-p2.md)。
+
+> 除显式声明自然/联合主键的表（`account_quota_states`、`task_media_servers`、`sync_run_items`、`task_prewarm`、`account_event_sources`、`prewarm_targets`、`task_event_totals`）外，其余各表均含 `id UUID PRIMARY KEY DEFAULT uuidv7()`、`created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`、`updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`（纯审计表 `sync_runs`、`pending_deletes` 按需省略 `updated_at`）。
 >
 > 标注 `[0002 迁移新增]` 的列由 `0002_phase2.sql` 追加（Phase 1 的 `0001_init.sql` 不提前创建）；阶段标注保留各列与行为的引入时间；Phase 2 与 0.3.0 已实现的行为按相应验收记录核对，明确标为后续的驱动/分布式扩展仍未实现。
 

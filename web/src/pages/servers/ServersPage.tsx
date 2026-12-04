@@ -6,6 +6,7 @@ import { ServerEditor } from "./ServerEditor";
 import { Card } from "../../components/ui/Card";
 import { Badge } from "../../components/ui/Badge";
 import type { Server } from "../../api";
+import { PlaybackStats } from "../../components/domain/PlaybackStats";
 export function ServersPage() {
   const { call, seconds } = useConsole(),
     route = useRoute(),
@@ -47,6 +48,7 @@ export function ServersPage() {
               onCreated={() => navigate("servers")}
             />
           )}
+          {server && <PlaybackStats call={call} seconds={seconds} serverId={server.id} />}
         </>
       ) : (
         <Card

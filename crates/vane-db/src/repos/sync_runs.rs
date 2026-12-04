@@ -20,6 +20,34 @@ const COLUMNS: &str =
     "id, task_id, run_seq, mode, status, failed_dirs, baseline_video_count, baseline_meta_count,
     bfs_checkpoint, stats, error_summary, started_at, finished_at, cancel_requested, progress, scope_path";
 
+/// Bounded retention. Active/paused runs and every unresolved/referring audit
+/// record remain protected; event totals live independently of this history.
+pub async fn prune_history(pool: &PgPool, days: u32, count: u32) -> Result<u64> {
+    if days > 36500 || count > 10_000_000 {
+        return Err(DbError::invariant("invalid history retention bounds"));
+    }
+    if days == 0 && count == 0 {
+        return Ok(0);
+    }
+    let statuses = vec![
+        SyncRunStatus::Completed.as_str(),
+        SyncRunStatus::AbortedError.as_str(),
+        SyncRunStatus::DeleteFrozen.as_str(),
+        SyncRunStatus::Cancelled.as_str(),
+    ];
+    Ok(sqlx::query("WITH ranked AS (
+        SELECT id,row_number() OVER(PARTITION BY task_id ORDER BY finished_at DESC,id DESC) AS rank
+        FROM sync_runs WHERE status=ANY($3::varchar[]) AND finished_at IS NOT NULL
+    ), candidates AS (
+        SELECT r.id FROM sync_runs r JOIN ranked k ON k.id=r.id
+        WHERE (($1>0 AND r.finished_at<NOW()-make_interval(days=>$1)) OR ($2>0 AND k.rank>$2))
+        AND NOT EXISTS(SELECT 1 FROM pending_deletes p WHERE p.sync_run_id=r.id)
+        AND NOT EXISTS(SELECT 1 FROM task_event_jobs j WHERE j.last_run_id=r.id AND (j.pending OR j.needs_review OR j.run_generation IS NOT NULL))
+        ORDER BY r.finished_at,r.id LIMIT 1000 FOR UPDATE OF r SKIP LOCKED
+    ) DELETE FROM sync_runs WHERE id IN(SELECT id FROM candidates)")
+        .bind(days as i32).bind(i64::from(count)).bind(statuses).execute(pool).await?.rows_affected())
+}
+
 /// A freshly allocated run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewRun {

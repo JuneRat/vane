@@ -54,7 +54,7 @@ function EventTelemetry({ metrics }: { metrics?: EventMetrics }) {
         ]}
       />
       <small className="block font-normal wrap-anywhere text-xs text-muted">
-        累计统计来自保留的事件运行记录。目录请求含重试，不含事件采集、位置查询和下载；合并数按省去的核对次数计。
+        累计统计独立持久化，清理旧运行记录后保留。目录请求含重试，不含事件采集、位置查询和下载；合并数按省去的核对次数计。
       </small>
       <p className="my-2.5 wrap-anywhere text-muted">
         同目录静默 {metrics.quiet_seconds} 秒后聚合处理，最长聚合等待{" "}

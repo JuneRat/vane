@@ -251,7 +251,29 @@ async fn handle(State(state): State<SharedState>, req: Request) -> Response {
             if let Some(item) = stream_item(&path) {
                 record_item(&state, &server, item).await;
             }
-            passthrough(&state, &server, parts, body).await
+            let observation = if (path.ends_with("/master.m3u8") || path.ends_with("/main.m3u8"))
+                && let Some(item) = stream_item(&path)
+                && let Some(token) = extract_client_token(&parts)
+            {
+                Some(
+                    state
+                        .auth_cache()
+                        .get(&AuthKey::for_route(&server, &token, item))
+                        .await
+                        .flatten(),
+                )
+            } else {
+                None
+            };
+            let response = passthrough(&state, &server, parts, body).await;
+            if response.status().is_success()
+                && let Some(task) = observation
+            {
+                state
+                    .usage()
+                    .record(server.id, task, crate::usage::Action::Transcode);
+            }
+            response
         }
     }
 }
@@ -471,14 +493,30 @@ async fn intercept(
         return plain(StatusCode::UNAUTHORIZED, "invalid token");
     };
     // Transcoded streams and (optionally) HEAD probes pass through untouched.
-    if (!is_download && !is_direct_play(parts.uri.query().unwrap_or("")))
-        || (parts.method == Method::HEAD && state.cfg().head_passthrough)
-    {
+    let transcode = !is_download && !is_direct_play(parts.uri.query().unwrap_or(""));
+    if transcode || (parts.method == Method::HEAD && state.cfg().head_passthrough) {
         // A progressive transcode of a managed item is playback activity:
         // keep its key active (only possible when the mapping is cached,
         // i.e. after a PlaybackInfo or an earlier play).
         record_item(&state, server, &item).await;
-        return passthrough(&state, server, parts, body).await;
+        let task = state
+            .auth_cache()
+            .get(&AuthKey::for_route(server, &token, &item))
+            .await
+            .flatten();
+        let response = passthrough(&state, server, parts, body).await;
+        if response.status().is_success() {
+            state.usage().record(
+                server.id,
+                task,
+                if transcode {
+                    crate::usage::Action::Transcode
+                } else {
+                    crate::usage::Action::Origin
+                },
+            );
+        }
+        return response;
     }
     let client_ip = parts.extensions.get::<ClientIp>().map(|c| c.0);
     let auth_key = AuthKey::for_route(server, &token, &item);
@@ -521,6 +559,9 @@ async fn intercept(
     if allowed.is_empty() {
         return plain(StatusCode::NOT_FOUND, "no authorised task");
     }
+    let observed_task = (allowed.len() == 1)
+        .then(|| allowed.iter().next().copied())
+        .flatten();
     let ua = parts
         .headers
         .get(header::USER_AGENT)
@@ -547,7 +588,13 @@ async fn intercept(
     {
         // The same Layer-2 oracle and task scope were checked above. No CDN request is needed.
         state.playback().record(&m.play_key);
-        return passthrough(&state, server, parts, body).await;
+        let response = passthrough(&state, server, parts, body).await;
+        if response.status().is_success() {
+            state
+                .usage()
+                .record(server.id, observed_task, crate::usage::Action::Origin);
+        }
+        return response;
     }
     match state
         .resolver
@@ -567,7 +614,17 @@ async fn intercept(
             // server's follow-up transcode fetches on :19798 rank as P0 too.
             state.playback().record(&m.play_key);
             match cfg.direct_link_rewrites.rewrite(&link.location) {
-                Ok(location) => redirect_response(&location),
+                Ok(location) => {
+                    let response = redirect_response(&location);
+                    if response.status() == StatusCode::FOUND {
+                        state.usage().record(
+                            server.id,
+                            observed_task,
+                            crate::usage::Action::Redirect,
+                        );
+                    }
+                    response
+                }
                 Err(_) => plain(StatusCode::BAD_GATEWAY, "invalid direct link rewrite"),
             }
         }

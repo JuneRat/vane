@@ -484,7 +484,7 @@ P1 增加事件父目录解析与批量重试/移除、独立的新视频自动�
 - 账号页“扫码授权事件同步”：`POST /api/v1/accounts/{id}/events/qr` 返回不超过 240 秒的二维码会话；`POST /api/v1/accounts/{id}/events/qr/{session}` 只读内存状态，不等待上游长轮询。扫码开始时预留容量（进程最多 32 个），替换同账号旧会话并取消其后台工作；受控后台任务推进 pending → scanned → confirmed → authorized / expired / failed，240 秒截止或停机时退出。轮询返回 `{status, error}`，`error` 为安全中文原因或 null；失败时保留账号不匹配、授权失效、接口限流等已知原因，未知内部错误使用固定兜底文案，不返回数据库、上游原文或凭据。前端展示失败原因并停止该会话轮询，重新生成时清除旧错误。新登录必须与当前 OpenAPI user_id 匹配，保留 UID/CID/SEID/KID，Cookie 不返回给浏览器。
 - `PUT /api/v1/accounts/{id}/events` 接受 `{"cookie":"…"}` 供受保护的管理客户端配置；在 AccountEvents 锁外完成 OpenAPI 身份与 Cookie 接口探测、密文封装，再 try-lock、二次校验账号有效并写入；管理保存/启停锁争用返回 409，成功或失败均显式解锁。`GET` 仅返回 configured/enabled、采集时间、issue_code、coverage_gap 与待处理/待核对计数。`PATCH {"enabled":false}` 暂停，重新启用仍受账号状态与冷却约束。离线超过观察窗口的 coverage_gap 提示持续保留，手动核对后可带 `acknowledge_gap:true` 确认清除。
 - `GET /api/v1/sync-tasks/{id}/events` 最多返回最近 100 项待处理/待核对记录；`POST .../events/{job}` 重新核对；`DELETE .../events/{job}` 仅清除已停止的提示，不改本地文件。列表提供文件/父目录 ID 和最近运行 ID。
-- 账号事件状态与任务事件列表均返回 `metrics`：`pending`、`needs_review`（十进制字符串）、`oldest_pending_at`（RFC 3339 或 null），累计 `batches`、`directory_requests`、`merged_reconciliations`（均为十进制字符串），以及 `quiet_seconds=15`、`max_wait_seconds=120`、`batch_max_hints=64`。账号与任务页局部轮询更新积压和累计计数，最长等待另以 15 秒本地 ticker 更新。统计范围为该账号/任务保留的 EVENT 运行；目录请求统计实际 `list_dir` 尝试（含失败与重试，不含祖先链、平铺增量、采集、当前位置查询、下载）。合并数是完整列举成功的批次省去的重复目录核对数，不是节省的 HTTP 页数；截断批次不记合并收益。运行详情增加 `directory_requests`、`event_hints`、`event_merged`；观测沿用采样持久化，崩溃可能丢失最后一秒附近的请求计数。
+- 账号事件状态与任务事件列表均返回 `metrics`：`pending`、`needs_review`（十进制字符串）、`oldest_pending_at`（RFC 3339 或 null），累计 `batches`、`directory_requests`、`merged_reconciliations`（均为十进制字符串），以及 `quiet_seconds=15`、`max_wait_seconds=120`、`batch_max_hints=64`。账号与任务页局部轮询更新积压和累计计数，最长等待另以 15 秒本地 ticker 更新。统计范围为该账号/任务持久化的 EVENT 累计计数（迁移 0013 起独立于历史保留）；目录请求统计实际 `list_dir` 尝试（含失败与重试，不含祖先链、平铺增量、采集、当前位置查询、下载）。合并数是完整列举成功的批次省去的重复目录核对数，不是节省的 HTTP 页数；截断批次不记合并收益。运行详情增加 `directory_requests`、`event_hints`、`event_merged`；观测沿用采样持久化，崩溃可能丢失最后一秒附近的请求计数。
 - 账号级 AccountEvents 锁隔离采集、授权轮换与启停；任务执行仍持 SyncTask 锁。事件请求进入 P1 列举配额，真实 429 持久化同步冷却，Cookie 失效只停用事件源，不覆盖 OAuth 凭据。普通接口失败等待 5 分钟，成功采集间隔 60 秒。离线期间可能遗漏历史，恢复后也不自动全量。
 - 手动目录扫描的 `scope_path` 在运行结束后仍保留并展示；首次旧库入库需明确选择目录。暂停 FULL 必须手动继续，旧版无范围断点需先停止。
 
@@ -541,7 +541,7 @@ MediaInfo 预热已于 2026-12-02 完成隔离测试库和真实 115 的[协议�
 | `resolver_enabled` | `VANE_RESOLVER_ENABLED` / `--resolver-enabled` | all/core 默认 true；proxy 默认 false，显式 resolver_listen 则默认启用 |
 | `resolver_listen` | `VANE_RESOLVER_LISTEN` / `--resolver-listen` | 启用时默认 `127.0.0.1:19798`；遵守 shared/strict 策略 |
 
-配置优先级仍为 CLI > env > TOML > defaults。proxy 使用独立的最小 bootstrap 类型，无需填充虚假控制面凭据。首份快照成功且领域校验通过后才绑定播放监听器并进入就绪；失败直接退出。后续轮询失败保留最后有效快照。`SIGHUP` 重读配置并刷新快照；core 同样热轮换独立令牌。监听地址及媒体服务器 `listen_port` 的新增/修改需要重启对应进程；快照发现端口变化会明确告警，不能把路由更新当成端口已绑定。SIGTERM/SIGINT 停止轮询及上报，再以 5 秒宽限期排空监听器。
+配置优先级仍为 CLI > env > TOML > defaults。proxy 使用独立的最小 bootstrap 类型，无需填充虚假控制面凭据。首份快照成功且领域校验通过后才绑定播放监听器并进入就绪；失败直接退出。后续轮询失败保留最后有效快照。`SIGHUP` 重读配置并刷新快照；core 同样热轮换独立令牌。基本监听地址变更需要重启对应进程；媒体服务器 `listen_port` 在 all/proxy 中随有效路由表动态启停，绑定失败每 5 秒重试并记录固定提示，不能把路由更新当成端口已绑定。Docker 映射仍由部署系统管理。SIGTERM/SIGINT 停止轮询及上报，再以 5 秒宽限期排空监听器。历史保留、事件累计计数与播放分流观测见 [P2 运维](operations-p2.md)，上游回调见 [标准接入模板](ecosystem-triggers.md)。
 
 ### 9.2 内部协议（core Admin listener）
 

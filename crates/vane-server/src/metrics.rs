@@ -8,6 +8,7 @@ use vane_db::repos::{accounts, media_files};
 
 pub(crate) async fn scrape(app: &App) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     let mut out = vane_core::metrics::encode()?;
+    out.push_str(&app.proxy.usage().prometheus());
     let cfg = app.cfg();
     out.push_str(&vane_core::metrics::node_info(&cfg.node_id, cfg.role));
     writeln!(

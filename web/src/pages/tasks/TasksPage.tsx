@@ -9,6 +9,7 @@ import { MediaBindings } from "./MediaBindings";
 import { TaskEventScan } from "../../components/domain/EventSync";
 import { RunStop } from "../../components/domain/RunDetailPanel";
 import { Prewarm } from "./Prewarm";
+import { PlaybackStats } from "../../components/domain/PlaybackStats";
 import { Card } from "../../components/ui/Card";
 import { Tabs } from "../../components/ui/Tabs";
 import { Badge } from "../../components/ui/Badge";
@@ -153,6 +154,7 @@ export function TasksPage() {
                       act={act}
                       revision={revision}
                     />
+                    <PlaybackStats call={call} seconds={seconds} taskId={task.id} />
                   </>
                 ) : (
                   <>

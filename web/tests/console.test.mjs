@@ -171,6 +171,7 @@ async function consolePage(
     "/api/v1/sync-runs": runs,
     "/api/v1/pending-deletes": pending,
     "/api/v1/nodes": [],
+    "/api/v1/playback-stats": { items: [] },
     "/api/v1/sync-tasks/a/servers": [],
     "/api/v1/sync-tasks/a/prewarm": prewarm(),
     "/api/v1/sync-tasks/a/events": { items: [] },
@@ -250,6 +251,24 @@ async function consolePage(
   await page.getByRole("heading", { name: "近期运行" }).waitFor();
   return page;
 }
+
+test("playback counters preserve large integers and scope totals to a task or server", async (t) => {
+  const server={id:"s",name:"媒体",server_kind:"EMBY",upstream_url:"http://emby:8096",route_host:"media.test",listen_port:null,path_prefix_map:[],enabled:true};
+  const items=[
+    {node_id:"edge-a",server_id:"s",task_id:"a",redirects:"9007199254740993",origins:"0",transcodes:"0"},
+    {node_id:"edge-b",server_id:"s",task_id:"a",redirects:"1",origins:"0",transcodes:"0"},
+    {node_id:"edge-a",server_id:"s",task_id:null,redirects:"0",origins:"0",transcodes:"10"},
+    {node_id:"edge-c",server_id:"other",task_id:"b",redirects:"99",origins:"0",transcodes:"0"},
+  ];
+  const page=await consolePage(t,{extra:{"/api/v1/playback-stats":{items},"/api/v1/media-servers":[server]}});
+  await go(page,"tasks/a/media");
+  await page.getByText("9007199254740994 · 100%",{exact:true}).waitFor();
+  assert.equal(await page.getByText("edge-a · 任务 未知",{exact:false}).count(),0);
+  assert.equal(await page.getByText("edge-c · 任务",{exact:false}).count(),0);
+  await go(page,"servers/s");
+  await page.getByText("edge-a · 任务 未知 · 302 0 / 回源 0 / 转码 10",{exact:true}).waitFor();
+  assert.equal(await page.getByText("edge-c · 任务",{exact:false}).count(),0);
+});
 
 test("run details distinguish stored zeroes, missing stats and unfinished runs", async (t) => {
   const common = {

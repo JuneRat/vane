@@ -21,6 +21,7 @@ pub mod router;
 mod upstream;
 #[cfg(test)]
 mod upstream_tests;
+pub mod usage;
 
 pub use p_route::PRouteScope;
 pub use playback::ActivePlaybackWindow;
@@ -94,6 +95,7 @@ pub struct ProxySnapshot {
 pub struct ProxyState {
     /// Static policy; swapped lock-free by `set_config` (`SIGHUP`).
     snapshot: ArcSwap<ProxySnapshot>,
+    routes_changed: tokio::sync::watch::Sender<()>,
     /// Playback link source (implemented in `vane-server`).
     pub resolver: Arc<dyn LinkResolver>,
     upstream: upstream::UpstreamClient,
@@ -109,6 +111,7 @@ pub struct ProxyState {
     /// `play_key`s recently seen in playback on `:8097`; drives the P0/P2
     /// class hint for `:19798` lookups (§5.3).
     playback: ActivePlaybackWindow,
+    usage: usage::Usage,
 }
 
 impl std::fmt::Debug for ProxyState {
@@ -141,6 +144,7 @@ impl ProxyState {
             .build();
         let upstream = upstream::UpstreamClient::new().map_err(ProxyInitError)?;
         Ok(Self {
+            routes_changed: tokio::sync::watch::channel(()).0,
             snapshot: ArcSwap::from_pointee(ProxySnapshot {
                 cfg: Arc::new(cfg),
                 servers: Arc::new(servers),
@@ -151,6 +155,7 @@ impl ProxyState {
             user_cache,
             mapping_cache,
             playback,
+            usage: usage::Usage::default(),
         })
     }
 
@@ -183,6 +188,7 @@ impl ProxyState {
 
     /// Swap the routing table (Admin API write or `SIGHUP`).
     pub fn set_servers(&self, servers: ServerTable) {
+        self.usage.retain(&servers);
         let servers = Arc::new(servers);
         self.snapshot.rcu(|old| ProxySnapshot {
             cfg: old.cfg.clone(),
@@ -191,6 +197,7 @@ impl ProxyState {
         self.auth_cache.invalidate_all();
         self.user_cache.invalidate_all();
         self.mapping_cache.invalidate_all();
+        self.routes_changed.send_replace(());
     }
 
     /// Current routing table snapshot.
@@ -201,6 +208,7 @@ impl ProxyState {
 
     /// Install the policy and routing table as one coherent lock-free snapshot.
     pub fn set_snapshot(&self, cfg: ProxyConfig, servers: ServerTable) {
+        self.usage.retain(&servers);
         self.snapshot.store(Arc::new(ProxySnapshot {
             cfg: Arc::new(cfg),
             servers: Arc::new(servers),
@@ -208,10 +216,17 @@ impl ProxyState {
         self.auth_cache.invalidate_all();
         self.user_cache.invalidate_all();
         self.mapping_cache.invalidate_all();
+        self.routes_changed.send_replace(());
     }
 
     pub fn snapshot(&self) -> Arc<ProxySnapshot> {
         self.snapshot.load_full()
+    }
+    pub fn subscribe_routes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.routes_changed.subscribe()
+    }
+    pub fn usage(&self) -> &usage::Usage {
+        &self.usage
     }
 
     pub(crate) fn upstream(&self) -> &upstream::UpstreamClient {

@@ -139,6 +139,9 @@ mod support {
 
 use support::*;
 
+#[path = "pg_integration/retention.rs"]
+mod retention;
+
 #[tokio::test]
 #[ignore]
 async fn migration_is_idempotent_and_server_is_pg18() {

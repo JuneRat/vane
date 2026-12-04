@@ -219,6 +219,8 @@ pub struct ConfigLayer {
     /// Ordered direct-play routing selectors; applies after client authorization.
     pub playback_rules: Option<Vec<crate::playback_policy::PlaybackRule>>,
     pub direct_link_rewrites: Option<Vec<crate::playback_policy::DirectLinkRewrite>>,
+    pub sync_runs_retention_days: Option<u32>,
+    pub sync_runs_retention_count: Option<u32>,
     /// `VANE_METRICS_UNAUTHENTICATED` (`true` / `false`).
     pub metrics_unauthenticated: Option<bool>,
 }
@@ -348,6 +350,18 @@ impl ConfigLayer {
                 })
                 .transpose()?,
             alert_recipient: opt("VANE_ALERT_RECIPIENT").map(SecretString::new),
+            sync_runs_retention_days: opt("VANE_SYNC_RUNS_RETENTION_DAYS")
+                .map(|v| {
+                    v.parse()
+                        .map_err(|_| invalid("VANE_SYNC_RUNS_RETENTION_DAYS", &v))
+                })
+                .transpose()?,
+            sync_runs_retention_count: opt("VANE_SYNC_RUNS_RETENTION_COUNT")
+                .map(|v| {
+                    v.parse()
+                        .map_err(|_| invalid("VANE_SYNC_RUNS_RETENTION_COUNT", &v))
+                })
+                .transpose()?,
             playback_rules: opt("VANE_PLAYBACK_RULES")
                 .map(|v| {
                     serde_json::from_str(&v).map_err(|_| ConfigError::EnvVar {
@@ -408,6 +422,8 @@ impl ConfigLayer {
             alert_recipient,
             playback_rules,
             direct_link_rewrites,
+            sync_runs_retention_days,
+            sync_runs_retention_count,
             metrics_unauthenticated
         );
         self
@@ -517,6 +533,8 @@ pub struct StaticConfig {
     pub alert_recipient: Option<SecretString>,
     pub playback_rules: crate::playback_policy::PlaybackPolicy,
     pub direct_link_rewrites: crate::playback_policy::DirectLinkRewrites,
+    pub sync_runs_retention_days: u32,
+    pub sync_runs_retention_count: u32,
     /// Serve `GET /metrics` without the bearer token (default `false`).
     pub metrics_unauthenticated: bool,
 }
@@ -653,6 +671,14 @@ impl StaticConfig {
             return Err(invalid("sidecar_token", "must differ from admin_token"));
         }
         let alert_format = layer.alert_format.unwrap_or_default();
+        let sync_runs_retention_days = layer.sync_runs_retention_days.unwrap_or(0);
+        let sync_runs_retention_count = layer.sync_runs_retention_count.unwrap_or(0);
+        if sync_runs_retention_days > 36500 || sync_runs_retention_count > 10_000_000 {
+            return Err(ConfigError::Invalid {
+                field: "sync_runs_retention",
+                reason: "days must be 0..36500 and count 0..10000000".into(),
+            });
+        }
         let alert_recipient = layer
             .alert_recipient
             .filter(|v| !v.expose().trim().is_empty());
@@ -724,6 +750,8 @@ impl StaticConfig {
                 .filter(|s| !s.expose().trim().is_empty()),
             alert_webhook_url: resolve_alert_url(layer.alert_webhook_url)?,
             alert_format,
+            sync_runs_retention_days,
+            sync_runs_retention_count,
             alert_recipient,
             playback_rules: crate::playback_policy::PlaybackPolicy::new(
                 layer.playback_rules.unwrap_or_default(),
@@ -868,6 +896,43 @@ pub const DEFAULT_IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "tbn", "
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retention_defaults_merge_and_bounds_are_validated() {
+        let mut env = required_env();
+        let default = StaticConfig::load_with(&ConfigLayer::default(), &map(&env), &[]).unwrap();
+        assert_eq!(
+            (
+                default.sync_runs_retention_days,
+                default.sync_runs_retention_count
+            ),
+            (0, 0)
+        );
+        env.extend([
+            ("VANE_SYNC_RUNS_RETENTION_DAYS", "30"),
+            ("VANE_SYNC_RUNS_RETENTION_COUNT", "1000"),
+        ]);
+        let cli = ConfigLayer {
+            sync_runs_retention_days: Some(7),
+            ..Default::default()
+        };
+        let cfg = StaticConfig::load_with(&cli, &map(&env), &[]).unwrap();
+        assert_eq!(
+            (cfg.sync_runs_retention_days, cfg.sync_runs_retention_count),
+            (7, 1000)
+        );
+        for invalid in [
+            ConfigLayer {
+                sync_runs_retention_days: Some(36501),
+                ..cli.clone()
+            },
+            ConfigLayer {
+                sync_runs_retention_count: Some(10_000_001),
+                ..cli.clone()
+            },
+        ] {
+            assert!(StaticConfig::load_with(&invalid, &map(&env), &[]).is_err());
+        }
+    }
     #[test]
     fn native_alert_and_playback_config_validate_merge_and_redact() {
         let mut env = required_env();

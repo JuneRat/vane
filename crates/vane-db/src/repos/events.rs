@@ -308,12 +308,16 @@ pub async fn metrics(
     .bind(task.map(|t| t.as_uuid()))
     .fetch_one(pool)
     .await?;
-    let runs = sqlx::query_as("SELECT COUNT(*)::text AS batches,
-        COALESCE(SUM((r.stats->>'directory_requests')::numeric),0)::text AS directory_requests,
-        COALESCE(SUM((r.stats->>'event_merged')::numeric) FILTER(WHERE r.status=$4),0)::text AS merged_reconciliations
-        FROM sync_runs r JOIN sync_tasks t ON t.id=r.task_id WHERE r.mode=$3
-        AND ($1::uuid IS NULL OR t.account_id=$1) AND ($2::uuid IS NULL OR t.id=$2)")
-        .bind(account.map(|a|a.as_uuid())).bind(task.map(|t|t.as_uuid()))
-        .bind(SyncRunMode::Event.as_str()).bind(SyncRunStatus::Completed.as_str()).fetch_one(pool).await?;
+    let runs = sqlx::query_as(
+        "SELECT COALESCE(SUM(r.batches),0)::text AS batches,
+        COALESCE(SUM(r.directory_requests),0)::text AS directory_requests,
+        COALESCE(SUM(r.merged_reconciliations),0)::text AS merged_reconciliations
+        FROM task_event_totals r JOIN sync_tasks t ON t.id=r.task_id WHERE TRUE
+        AND ($1::uuid IS NULL OR t.account_id=$1) AND ($2::uuid IS NULL OR t.id=$2)",
+    )
+    .bind(account.map(|a| a.as_uuid()))
+    .bind(task.map(|t| t.as_uuid()))
+    .fetch_one(pool)
+    .await?;
     Ok((queue, runs))
 }

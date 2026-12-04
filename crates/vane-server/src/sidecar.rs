@@ -287,6 +287,10 @@ impl CoreSidecar {
             .route("/internal/v1/proxy/snapshot", get(snapshot))
             .route("/internal/v1/proxy/resolve", post(resolve))
             .route("/internal/v1/proxy/playback-active", post(playback_active))
+            .route(
+                "/internal/v1/proxy/usage",
+                post(usage_report).layer(DefaultBodyLimit::max(512 * 1024)),
+            )
             .layer(DefaultBodyLimit::max(128 * 1024))
             .layer(axum::middleware::from_fn_with_state(
                 self.clone(),
@@ -324,6 +328,34 @@ async fn authorize(State(state): State<Arc<CoreSidecar>>, req: Request, next: Ne
 }
 fn failure(status: StatusCode, code: &'static str) -> Response {
     (status, Json(serde_json::json!({"error":{"code":code}}))).into_response()
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UsageReport {
+    node_id: vane_core::node::NodeId,
+    items: Vec<vane_proxy::usage::Row>,
+}
+async fn usage_report(
+    State(state): State<Arc<CoreSidecar>>,
+    body: Result<Json<UsageReport>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let body = match body {
+        Ok(Json(body)) => body,
+        Err(error) => return failure(error.status(), "invalid_usage"),
+    };
+    if body.items.len() > 1024 || body.items.iter().any(|row| !row.valid()) {
+        return failure(StatusCode::BAD_REQUEST, "invalid_usage");
+    }
+    let mut keys = HashSet::new();
+    if body
+        .items
+        .iter()
+        .any(|row| !keys.insert((&row.server_id, &row.task_id)))
+    {
+        return failure(StatusCode::BAD_REQUEST, "duplicate_usage");
+    }
+    state.nodes.record_usage(body.node_id, body.items);
+    StatusCode::NO_CONTENT.into_response()
 }
 async fn snapshot(State(state): State<Arc<CoreSidecar>>, req: Request) -> Response {
     let node_headers = req.headers().get_all("x-vane-node-id");
@@ -635,6 +667,18 @@ impl SnapshotSync {
     }
     pub async fn poll(&self) -> Result<bool, SidecarError> {
         let result = self.poll_inner().await;
+        let body = UsageReport {
+            node_id: self.remote.config().node_id.clone(),
+            items: self.proxy.usage().rows(),
+        };
+        let _ = tokio::time::timeout(
+            Duration::from_secs(2),
+            self.remote
+                .request(reqwest::Method::POST, "/internal/v1/proxy/usage")
+                .json(&body)
+                .send(),
+        )
+        .await;
         vane_core::metrics::snapshot_sync(match &result {
             Ok(true) => "ok",
             Ok(false) => "not_modified",
@@ -667,17 +711,6 @@ impl SnapshotSync {
             .await?
             .checked()
             .map_err(|_| SidecarError)?;
-        let before = listen_ports(&self.proxy);
-        let after: HashSet<_> = table
-            .servers()
-            .iter()
-            .filter_map(|s| s.listen_port)
-            .collect();
-        if before != after {
-            tracing::warn!(
-                "core snapshot listen_port changed; restart proxy to apply listener bindings"
-            );
-        }
         self.proxy.set_snapshot(cfg, table);
         *self.etag.lock().unwrap_or_else(|e| e.into_inner()) = etag;
         self.health.mark(Instant::now());
@@ -732,12 +765,20 @@ impl SnapshotHealth {
     }
 }
 pub struct ProxyOperations {
+    proxy: std::sync::OnceLock<Arc<ProxyState>>,
     remote: Arc<RemoteLinkResolver>,
     health: Arc<SnapshotHealth>,
 }
 impl ProxyOperations {
+    pub fn attach_proxy(&self, proxy: Arc<ProxyState>) {
+        let _ = self.proxy.set(proxy);
+    }
     pub fn new(remote: Arc<RemoteLinkResolver>, health: Arc<SnapshotHealth>) -> Arc<Self> {
-        Arc::new(Self { remote, health })
+        Arc::new(Self {
+            remote,
+            health,
+            proxy: std::sync::OnceLock::new(),
+        })
     }
     pub fn router(self: &Arc<Self>) -> Router {
         Router::new()
@@ -766,6 +807,9 @@ async fn proxy_metrics(State(state): State<Arc<ProxyOperations>>, req: Request) 
     let Ok(mut out) = vane_core::metrics::encode() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
+    if let Some(proxy) = state.proxy.get() {
+        out.push_str(&proxy.usage().prometheus());
+    }
     out.push_str(&vane_core::metrics::node_info(
         &cfg.node_id,
         vane_core::node::NodeRole::Proxy,
