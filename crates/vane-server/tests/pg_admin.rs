@@ -898,7 +898,7 @@ async fn concurrent_task_root_registration_is_serialized_for_create_and_patch() 
                 Some(serde_json::json!({
                     "name": format!("race-{}", uuid::Uuid::now_v7().simple()),
                     "account_id": account.as_uuid(),
-                    "remote_root_id": format!("{}", uuid::Uuid::now_v7().simple()),
+                    "remote_root_id": (uuid::Uuid::now_v7().as_u128() % 9_000_000_000_000_000_000 + 1).to_string(),
                     "remote_root_path": remote,
                     "local_root": local
                 })),
@@ -917,6 +917,17 @@ async fn concurrent_task_root_registration_is_serialized_for_create_and_patch() 
     assert!(statuses.contains(&201), "{statuses:?}: {left:?} {right:?}");
     assert!(statuses.contains(&409), "{statuses:?}: {left:?} {right:?}");
 
+    let (left, right) = tokio::join!(
+        make_create(format!("{root}/remote-race-one"), "/remote-race".to_owned()),
+        make_create(
+            format!("{root}/remote-race-two"),
+            "/remote-race/nested".to_owned()
+        ),
+    );
+    let statuses = [left.0, right.0];
+    assert!(statuses.contains(&201), "{statuses:?}: {left:?} {right:?}");
+    assert!(statuses.contains(&409), "{statuses:?}: {left:?} {right:?}");
+
     let create_disjoint = |suffix: &'static str, remote: &'static str| {
         let app = Arc::clone(&app);
         let root = root.clone();
@@ -929,7 +940,7 @@ async fn concurrent_task_root_registration_is_serialized_for_create_and_patch() 
                 Some(serde_json::json!({
                     "name": format!("patch-{suffix}-{}", uuid::Uuid::now_v7().simple()),
                     "account_id": account.as_uuid(),
-                    "remote_root_id": format!("{}", uuid::Uuid::now_v7().simple()),
+                    "remote_root_id": (uuid::Uuid::now_v7().as_u128() % 9_000_000_000_000_000_000 + 1).to_string(),
                     "remote_root_path": remote,
                     "local_root": format!("{root}/patch-{suffix}")
                 })),
@@ -944,9 +955,13 @@ async fn concurrent_task_root_registration_is_serialized_for_create_and_patch() 
     let first_id = first["id"].as_str().unwrap().to_owned();
     let second_id = second["id"].as_str().unwrap().to_owned();
     let target = format!("{root}/patch-race");
-    let patch = |id: String| {
+    let patch = |id: String, nested: bool| {
         let app = Arc::clone(&app);
-        let target = target.clone();
+        let target = if nested {
+            format!("{target}/nested")
+        } else {
+            target.clone()
+        };
         async move {
             admin_call(
                 app,
@@ -958,7 +973,7 @@ async fn concurrent_task_root_registration_is_serialized_for_create_and_patch() 
             .await
         }
     };
-    let (first, second) = tokio::join!(patch(first_id), patch(second_id));
+    let (first, second) = tokio::join!(patch(first_id, false), patch(second_id, true));
     let statuses = [first.0, second.0];
     assert!(
         statuses.contains(&200),
