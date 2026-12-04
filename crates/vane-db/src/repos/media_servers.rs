@@ -1,6 +1,6 @@
 //! `media_servers` + `task_media_servers` repository.
 
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 use vane_core::{
     crypto::MasterKey,
@@ -94,6 +94,16 @@ pub async fn list(pool: &PgPool) -> Result<Vec<MediaServerRow>> {
     .map_err(Into::into)
 }
 
+/// Read all server rows from the caller's repeatable-read routing snapshot.
+pub async fn list_in_tx(conn: &mut PgConnection) -> Result<Vec<MediaServerRow>> {
+    sqlx::query_as::<_, MediaServerRow>(
+        "SELECT id, name, server_kind, upstream_url, api_key_enc, route_host, listen_port, path_prefix_map, enabled, resolver_host, resolver_allow_cidrs FROM media_servers ORDER BY name",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(Into::into)
+}
+
 /// Delete a server; its task bindings cascade. Returns whether a row matched.
 pub async fn delete(pool: &PgPool, id: MediaServerId) -> Result<bool> {
     let n = sqlx::query("DELETE FROM media_servers WHERE id = $1")
@@ -146,4 +156,14 @@ pub async fn task_ids_for_server(pool: &PgPool, server_id: MediaServerId) -> Res
     .fetch_all(pool)
     .await
     .map_err(DbError::from)
+}
+
+/// Read all bindings from the caller's repeatable-read routing snapshot.
+pub async fn bindings_all_in_tx(conn: &mut PgConnection) -> Result<Vec<TaskMediaServerRow>> {
+    sqlx::query_as::<_, TaskMediaServerRow>(
+        "SELECT task_id, media_server_id, library_id FROM task_media_servers ORDER BY media_server_id, task_id",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(Into::into)
 }

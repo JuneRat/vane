@@ -880,6 +880,98 @@ async fn sync_tasks_validate_roots_and_freeze_ownership_after_records() {
 
 #[tokio::test]
 #[ignore]
+async fn concurrent_task_root_registration_is_serialized_for_create_and_patch() {
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let app = Arc::clone(&fx.app);
+    let account = create_account(&app, &format!("root-race-{}", fx.tag)).await;
+    let root = fx.root();
+
+    let make_create = |local: String, remote: String| {
+        let app = Arc::clone(&app);
+        async move {
+            admin_call(
+                app,
+                "POST",
+                "/api/v1/sync-tasks",
+                Some(TOKEN),
+                Some(serde_json::json!({
+                    "name": format!("race-{}", uuid::Uuid::now_v7().simple()),
+                    "account_id": account.as_uuid(),
+                    "remote_root_id": format!("{}", uuid::Uuid::now_v7().simple()),
+                    "remote_root_path": remote,
+                    "local_root": local
+                })),
+            )
+            .await
+        }
+    };
+    let (left, right) = tokio::join!(
+        make_create(format!("{root}/create-race"), "/remote-left".to_owned()),
+        make_create(
+            format!("{root}/create-race/nested"),
+            "/remote-right".to_owned()
+        ),
+    );
+    let statuses = [left.0, right.0];
+    assert!(statuses.contains(&201), "{statuses:?}: {left:?} {right:?}");
+    assert!(statuses.contains(&409), "{statuses:?}: {left:?} {right:?}");
+
+    let create_disjoint = |suffix: &'static str, remote: &'static str| {
+        let app = Arc::clone(&app);
+        let root = root.clone();
+        async move {
+            admin_call(
+                app,
+                "POST",
+                "/api/v1/sync-tasks",
+                Some(TOKEN),
+                Some(serde_json::json!({
+                    "name": format!("patch-{suffix}-{}", uuid::Uuid::now_v7().simple()),
+                    "account_id": account.as_uuid(),
+                    "remote_root_id": format!("{}", uuid::Uuid::now_v7().simple()),
+                    "remote_root_path": remote,
+                    "local_root": format!("{root}/patch-{suffix}")
+                })),
+            )
+            .await
+        }
+    };
+    let (first_status, first) = create_disjoint("one", "/patch-one").await;
+    let (second_status, second) = create_disjoint("two", "/patch-two").await;
+    assert_eq!(first_status, 201, "{first}");
+    assert_eq!(second_status, 201, "{second}");
+    let first_id = first["id"].as_str().unwrap().to_owned();
+    let second_id = second["id"].as_str().unwrap().to_owned();
+    let target = format!("{root}/patch-race");
+    let patch = |id: String| {
+        let app = Arc::clone(&app);
+        let target = target.clone();
+        async move {
+            admin_call(
+                app,
+                "PATCH",
+                &format!("/api/v1/sync-tasks/{id}"),
+                Some(TOKEN),
+                Some(serde_json::json!({"local_root": target})),
+            )
+            .await
+        }
+    };
+    let (first, second) = tokio::join!(patch(first_id), patch(second_id));
+    let statuses = [first.0, second.0];
+    assert!(
+        statuses.contains(&200),
+        "{statuses:?}: {first:?} {second:?}"
+    );
+    assert!(
+        statuses.contains(&409),
+        "{statuses:?}: {first:?} {second:?}"
+    );
+}
+
+#[tokio::test]
+#[ignore]
 async fn run_trigger_completes_and_reports_busy() {
     let Some(pool) = pg().await else { return };
     let fx = fixture(&pool).await;

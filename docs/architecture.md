@@ -158,14 +158,14 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
    - 在缓存外层维护独立的内存 Singleflight 协调表（`CacheKey -> InFlightCell`，如 `Mutex<HashMap<CacheKey, watch/broadcast>>`）：
      1. 请求先查 `moka.get(&key)`，命中即返；
      2. 未命中则进入协调表临界区：若已有 `InFlightCell` 直接订阅等待；若无，**在释放临界区及启动新任务前必须再次检查 `moka.get(&key)`（双检锁）**，防止“请求 B 刚查 miss 挂起 → 请求 A 写缓存并移除 `InFlightCell` → 请求 B 重复取链”的交错竞态；确认仍未命中后登记新 `InFlightCell` 并 **`tokio::spawn` 独立后台任务**；
-     3. 独立后台任务完整持有「获取 `downurl_qps` 令牌 → 10 秒硬超时调用上游取链 → 成功时**先 `moka.insert(key, link)` 再移除 `InFlightCell`** → 广播结果给全部订阅者 → 通过 Drop Guard 兜底清理 `InFlightCell`」的全生命周期；
+     3. 独立后台任务完整持有「获取 `downurl_qps` 令牌 → 账号级 Token 编排（含刷新与新凭据持久化）→ 上游取链 → 成功时**先 `moka.insert(key, link)` 再移除 `InFlightCell`** → 广播结果给全部订阅者 → 通过 Drop Guard 兜底清理 `InFlightCell`」的全生命周期；播放请求的 10 秒等待超时只结束该请求的等待，不取消取链或 Token 轮换收尾；
      4. 首个调用方若中途断开/取消，仅取消自身对订阅通道的等待，独立后台任务继续完成取链并写入 `moka` 缓存，后续并发或紧随其后的同 Key 请求共享同一次上游调用并命中缓存。
    - **必测不变量**：单元测试必须覆盖 ① 首个请求在取链中途 Drop 取消，后续同 Key 请求仅产生 **1 次**上游调用且最终命中缓存；② 请求 B 初检 miss 后挂起、请求 A 完成写缓存并清理 `InFlightCell`、请求 B 恢复进入临界区二次检查命中缓存，不产生第 2 次上游调用。
 5. **重定向安全**：强制校验 `Location` 协议仅限 `http`/`https` 并拦截回环/链路本地地址；响应头附加 `Cache-Control: private, no-store` 与 `Vary: User-Agent`。
 6. **落地约定（T3.1，`vane_server::resolver::DirectLinkResolver`）**：
    - 查库经 `ManagedLookup` 端口（生产为 `PgManagedLookup` → `resolve_candidates`），结果先过 `fail_closed_select`：`NotFound` → `404`；`Ambiguous`（≥ 2 个 `account_id`）→ 高优 `error!` 告警并返回 `ResolveError::Ambiguous`（代理映射为 `404`），**绝不**按 `last_seen_at`/`id` 排序猜测；账号非 `ACTIVE` 或驱动族不符 → `404`，不泄露存在性。
    - 缓存 Key `(account_id, play_key, blake3(ua)[..16], ip_scope_key)`，`ip_scope_key` 由 `accounts.ip_scope` 决定（`GLOBAL` → `""`；`IP_FAMILY` → `"4"`/`"6"`；`CLIENT_IP` → 客户端 IP；无 IP 时 `"x"`）。`moka::policy::Expiry` 以**插入时算好的 TTL** 建条：`min(cdn_expires_at − now − 5m, 50m)`，剩余不足 5 分钟**不入缓存**，`expires_at` 缺失 → 15 分钟；`expire_after_read` 原样返回剩余寿命，`expire_after_update` 沿用插入 TTL，读永不续期；错误结果永不缓存。
-   - 取链先查 `moka.get`，未命中进入临界区：`tokio::sync::Mutex` 门闩串行化"查协调表 → **二次 `moka.get`** → 登记 `InFlightCell`（`tokio::sync::watch` 通道）"，两个调用者不可能同时成为同一 Key 的发起者；发起者 `tokio::spawn` 独立后台任务（持有 `downurl_qps` 令牌等待 + 10 秒硬超时的取链 + §5.2 状态机），**先 `moka.insert` 再广播结果**，`CellGuard` 在任务结束时移除 cell；所有调用者（含发起者）只订阅通道，发起者中途 Drop 仅取消自身等待。等待方以"硬超时 + 5 秒宽限"兜底返回 `Upstream` 错误。
+   - 取链先查 `moka.get`，未命中进入临界区：`tokio::sync::Mutex` 门闩串行化"查协调表 → **二次 `moka.get`** → 登记 `InFlightCell`（`tokio::sync::watch` 通道）"，两个调用者不可能同时成为同一 Key 的发起者；发起者 `tokio::spawn` 独立后台任务（持有 `downurl_qps` 令牌等待、完整 Token 编排及取链），**先 `moka.insert` 再广播结果**，`CellGuard` 在任务结束时移除 cell。每个请求最多等待 10 秒；超时只返回播放错误，不取消后台任务，后续同 Key 请求仍可加入该任务。应用停机由 resolver 任务注册表等待后台收尾，超过统一停机宽限期才中止。
    - 播放取链遇 `429`（或刷新通道冷却中）→ 返回 `RateLimited`（代理映射 `503`）并联动 `set_sync_cooldown` 暂停同账号后台同步。`test-hooks` 特性暴露"初检未命中后、进入临界区前"的异步挂钩，用于确定性复现 §4.4 的交错竞态。
 
 ---
@@ -195,6 +195,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
   - 读写账号经 `AccountDirectory` 端口（生产为 `PgAccountDirectory`），凭据经 `CredentialStore`（`PgCredentialStore`）；实现 `vane_sync::CredentialSource`（`load` / `refresh_rejected` / `mark_reauth_required`），`vane-sync` 直接以引擎实例为凭据源。
   - `load`：access token 未过期直接返回；过期则 `refresh_locked(expected_version)`。**调用方始终拿到凭据对应的 `token_version`**（`load_stored`），状态机据此判断"版本是否推进"。
   - `refresh_locked`：账号级 `tokio::sync::Mutex` → 跨进程 `PgAdvisoryLockGuard(AccountTokenRefresh)`（无池时仅进程内）→ 重放内存中待持久化的新凭据 → **双检 `token_version`**：版本已推进即直接改用赢家的凭据、不调 115（注意：**不能**以"access token 看起来未过期"作为跳过条件——被新登入踢掉的 token 仍可能未到期却被拒）→ 刷新通道冷却中则直接返回 `InCooldown` → 事务外调 `StorageDriver::refresh` → 以旧 `refresh_token_expires_at` 组装新凭据 → CAS 落库 → **显式 `unlock()`** 归还 Advisory Lock 会话（database.md §5.2 #3，绝不靠 `Drop` 分离连接）。
+  - 轮换位于 Singleflight 派生的独立后台任务内：播放请求等待超时或客户端断开只结束调用方等待，刷新、CAS 持久化及有限重试继续运行；resolver 在应用停机时统一排空这批任务，超过停机宽限期才中止。
   - CAS 落库：`VersionConflict` 视为他人已赢（不覆盖），改用赢家的凭据对**及其 `token_version`**；`Backend` 错误有界退避重试（默认 5 次），耗尽后把新凭据对**缓冲在内存**（旧 refresh token 已作废），下次 `load` 优先重试持久化并直接从内存供给缓冲凭据（绑定其产出时的版本，不再读库——否则 DB 仍故障时会立刻再次失败），每次失败均 `error!` 告警。交给调用方的凭据与其 `token_version` 始终成对一致，绝不把未落库的废弃凭据配上赢家的版本。
   - `call(account, op)` 状态机：`AuthExpired` → `refresh_locked` + **仅重放 1 次**（同一 `token_version` 绝不二次刷新；该刷新额度与 `Retryable` 的有界重试计数**相互独立**，前置网络抖动不会吞掉刷新机会）；`RefreshThrottled` → 重读 `token_version`：已推进 → 直接用赢家凭据重放且不冷却，未推进 → `set_refresh_cooldown` 10 分钟并返回 `InCooldown`；`ReauthRequired` → `set_status(REAUTH_REQUIRED)` + 高优告警，后续调用直接拒绝；`AppMisconfigured` → 仅高优告警（提示检查全局 115 App ID 及其过审/有效期），账号状态不变；`RateLimited`/`Permanent` 原样上抛；`RefreshFailed`/`Retryable`/`Protocol`/`Transport` → 有界退避重试（默认 3 次）后上抛。`refresh` 调用自身返回 `RefreshThrottled` 时同样先重读版本。
 
@@ -232,7 +233,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 **2026-12-03 封板后策略更新**：完整扫描仅由管理员手动指定目录执行。取消全量 Cron、无水印转全量和错误后自动全量兜底。旧 `cron_expr` 留作兼容读取，调度器不执行它。协议实测见 [115 操作事件](open115-events.md)。
 
-所有运行与文件修复、删除审批共用任务级 `PgAdvisoryLockGuard`，网络请求不在数据库事务内执行。列表页面与持久化暂存、断点在短事务中提交；目录快照另行幂等回填。运行分为：
+所有运行与文件修复、删除审批共用任务级 `PgAdvisoryLockGuard`，网络请求不在数据库事务内执行。任务创建及归属根变更另持全局 `SyncRoots` 事务级 advisory lock，在一个短事务内读取全部根目录、检查本地根全局互斥与同账号远端根互斥，再写入任务；任务级锁保护单任务操作，共同根目录锁保护跨任务约束。列表页面与持久化暂存、断点在短事务中提交；目录快照另行幂等回填。运行分为：
 
 - **`FULL`：手动目录核对**。`POST /api/v1/sync-tasks/{id}/run` 必须提交 `{"mode":"FULL","directory":"Movies/2026"}`；目录相对任务根，`"/"` 是明确选择整个任务根。省略、空字符串、绝对非根路径、`..` 均拒绝。引擎专用入口 `run_scoped_full` 的空字符串表示显式选择任务根，普通 `run_task` 不接受无目标的 FULL。先定位并验证当前目录，再以它为种子 BFS；目录并发默认 1、最大 2，深度上限 64。`scope_path` 永久保留审计范围，断点保存 `target` 与目标 ID。仅所选子树参与快照淘汰、孤儿意向收敛、缺失计数和删除候选；路径按字面分隔符匹配，`A` 不包含 `AB`，`%` 和 `_` 不是通配符，删除预算基数也只计算该范围。匹配到相同 file_id 的迁移仍按真实位置收敛。若目录整体已消失，选择仍存在的父目录核对。
 - **FULL 的恢复**：429 或进程重启后停在 `PAUSED_COOLDOWN`，只有手动再次指定**同一目录**才可继续；调度器、Webhook、增量和事件入口均不续跑 FULL。旧版无明确目标的 FULL 断点需要先停止，再手动选择目录新开运行。无效断点中止，绝不重新从任务根全扫。所有失败页均阻断缺失与删除阶段。
@@ -255,6 +256,8 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 6. **仅当整轮 BFS 彻底完成且 `failed_dirs == 0`、无鉴权/频控中断时**，推进未见文件的缺失计数（以 `last_missing_run_seq < current_run_seq` 保证同一 `run_seq` 重试绝不重复累加 `missing_scans`），并将远端消失的 `CONFLICT_CREATE`（本地从未落盘）直接标 `DELETED`、达到 `soft_delete_scans` 的持盘记录纳入候选待删集；
 7. 按视频与元数据双维删除预算评估：未触发冻结则仅 `unlink` `media_files` 已登记文件并清理空目录；触发冻结则全部写入 `pending_deletes` 并将对应行置为 `DELETE_FROZEN`；终态收尾清理本次 `sync_run_items` 暂存数据；
 8. 显式释放 Advisory Lock，去抖 30–60 秒后仅通知 `task_media_servers` 关联媒体服务器刷库。
+
+物化阶段返回显式的完成、暂停或中止结果。元数据取链遇到 429 时将运行置为 PAUSED_COOLDOWN，保留已完成的目录断点与暂存项，跳过 FULL 删除和增量水印；恢复时沿用同一运行重新物化。取链发现账号需重授权或刷新失败时中止运行，同样不进入删除阶段。普通单文件下载或文件系统失败保留在统计中；它们使本轮增量水印不具备推进资格，但不改变完整目录枚举对 FULL 缺失判断的依据。阶段结果负责恢复、删除和水印资格，统计仅用于观测。
 
 ### 6.3 分类落盘与 `.strm` 命名规则
 
@@ -575,7 +578,7 @@ MediaInfo 预热已于 2026-12-02 完成隔离测试库和真实 115 的[协议�
 
 三端点仅接受独立 Sidecar Bearer；未配置令牌时均为 404，错令牌、Admin Token 或重复 Authorization 头为 401。控制面 SPA fallback 不接管 `/internal/` 路径。通信使用 reqwest/rustls，禁重定向、连接超时 5 秒、请求超时 30 秒；JSON 响应上限 2 MiB，上行正文上限 128 KiB，错误正文不进入日志。
 
-- `GET /internal/v1/proxy/snapshot`：version=1、servers 与 policy。路由含 id/kind/upstream/route_host/listen_port/resolver_host/resolver_allow_cidrs/allowed_tasks/task_roots/path_prefix_map；policy 含 internal_bases/trusted_proxy_hops/head_passthrough/resolver_isolation_mode。确定性排序后计算内容 ETag，支持 If-None-Match → 304；无任何凭据。proxy 还原时逐项调用 URL、Host、CIDR、路径和枚举构造器，拒绝重复或无效路由身份、未知版本/字段与越界集合。`task_roots` 用 `[task_id, local_root]` 元组数组，`path_prefix_map` 用 `[container, host]` 元组数组。策略和表以同一 ArcSwap 原子替换，缓存清理；缓存路由身份包含上游及任务推断信息，防止旧上游授权穿过路由更新。
+- `GET /internal/v1/proxy/snapshot`：version=1、单调 `config_revision`、servers 与 policy。core 在一个只读 `REPEATABLE READ` 事务中读取修订号、实例、绑定和任务根，避免拼出跨版本授权快照；路由含 id/kind/upstream/route_host/listen_port/resolver_host/resolver_allow_cidrs/allowed_tasks/task_roots/path_prefix_map，policy 含 internal_bases/trusted_proxy_hops/head_passthrough/resolver_isolation_mode。确定性排序后计算内容 ETag，支持 If-None-Match → 304；无任何凭据。proxy 还原时逐项调用 URL、Host、CIDR、路径和枚举构造器，拒绝重复或无效路由身份、未知版本/字段与越界集合。`task_roots` 用 `[task_id, local_root]` 元组数组，`path_prefix_map` 用 `[container, host]` 元组数组。策略和表以同一 ArcSwap 原子替换，拒绝低修订覆盖高修订并清理缓存。core 管理写入提交后重建失败会返回“已保存、待应用”并由后台重试；并发重建按修订单调发布。
 - `POST /internal/v1/proxy/resolve`：driver/play_key/allowed_tasks/user_agent/client_ip/class。class 只允许既有 `P0_PLAYBACK`、`P2_BACKGROUND`；播放键仍为字符串，UA 原字节转发。成功返回 location/expires_at；错误 `{error:{code}}` 固定映射为 404 not_found（含跨账号歧义）、503 rate_limited、502 upstream。禁止序列化后端错误详情或歧义账号。所有 proxy 共享 core 的唯一 governor、取消安全 singleflight 与 CDN 缓存，无 Redis。
 - `POST /internal/v1/proxy/playback-active`：`{keys:[{play_key,age_ms}]}`，单批最多 256。proxy 本地立即标记，经最多 1024 个键的有界去重队列每秒异步批报；上报失败只告警、保留有界未过期观测，绝不等待网络后再播放。core 按观测年龄扣除队列等待时间，较旧的还原时间不覆盖较新的时间，避免重试重复放大活跃窗口；跨节点网络传输时间仍存在少量偏差。每次真实播放观测才入队，不能定时重报整份活跃窗口。跨节点上报生效后，媒体服务器 ffmpeg 访问 core `/p/` 获得同样的 P0/Lavf 提权；首次上报前存在至多一轮上报间隔的窗口，失败时仍按正常 P2 规则处理。
 

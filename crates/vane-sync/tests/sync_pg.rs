@@ -768,6 +768,118 @@ async fn failing_directory_aborts_the_run_and_deletes_nothing() {
 
 #[tokio::test]
 #[ignore]
+async fn metadata_link_429_pauses_full_delete_and_resumes_materialization() {
+    let Some((_, a, t, driver, fetcher, engine, dir)) = setup().await else {
+        return;
+    };
+    sqlx::query("UPDATE sync_tasks SET soft_delete_scans = 1 WHERE id = $1")
+        .bind(t.id().as_uuid())
+        .execute(&engine.pool)
+        .await
+        .unwrap();
+    driver.root(tree_movies());
+    driver.set(
+        "1",
+        movies(vec![file("801", "Old.mkv", 100 * MB, "old-play", None)]),
+    );
+    run(&engine, &t).await;
+    assert!(dir.path().join("Movies/Old.strm").exists());
+
+    let bytes = b"<movie/>".to_vec();
+    driver.set(
+        "1",
+        movies(vec![file(
+            "802",
+            "New.nfo",
+            bytes.len() as u64,
+            "new-meta",
+            Some(&sha1_hex(&bytes)),
+        )]),
+    );
+    driver.downurl_behavior(Behavior::RateLimited);
+    let paused = engine
+        .run_scoped_full(t.id(), "", RunOptions::default())
+        .await
+        .unwrap();
+    let RunOutcome::PausedCooldown(report) = paused else {
+        panic!("metadata 429 must pause the run, got {paused:?}");
+    };
+    assert_eq!(report.stats.download_failures, 1);
+    let old = row_by_file_id(&engine.pool, t.id(), "801").await.unwrap();
+    assert_eq!((old.status(), old.missing_scans()), (FileStatus::Active, 0));
+    assert!(dir.path().join("Movies/Old.strm").exists());
+    assert_eq!(
+        sync_runs::get(&engine.pool, report.run_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        SyncRunStatus::PausedCooldown.as_str()
+    );
+
+    driver.downurl_behavior(Behavior::Ok);
+    fetcher.put("new-meta", bytes);
+    accounts::set_sync_cooldown(&engine.pool, a.id(), None)
+        .await
+        .unwrap();
+    let resumed = engine
+        .run_scoped_full(t.id(), "", RunOptions::default())
+        .await
+        .unwrap();
+    assert!(resumed.is_terminal());
+    assert_eq!(resumed.report().run_id, report.run_id);
+    assert_eq!(resumed.report().status, SyncRunStatus::Completed);
+    let old = row_by_file_id(&engine.pool, t.id(), "801").await.unwrap();
+    assert_eq!(old.status(), FileStatus::Deleted);
+    assert!(!dir.path().join("Movies/Old.strm").exists());
+    assert_eq!(read(&dir.path().join("Movies/New.nfo")), b"<movie/>");
+}
+
+#[tokio::test]
+#[ignore]
+async fn metadata_reauth_aborts_full_run_before_delete() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    sqlx::query("UPDATE sync_tasks SET soft_delete_scans = 1 WHERE id = $1")
+        .bind(t.id().as_uuid())
+        .execute(&engine.pool)
+        .await
+        .unwrap();
+    driver.root(tree_movies());
+    driver.set(
+        "1",
+        movies(vec![file("811", "Old.mkv", 100 * MB, "old-play", None)]),
+    );
+    run(&engine, &t).await;
+
+    let bytes = b"<movie/>".to_vec();
+    driver.set(
+        "1",
+        movies(vec![file(
+            "812",
+            "New.nfo",
+            bytes.len() as u64,
+            "new-meta",
+            Some(&sha1_hex(&bytes)),
+        )]),
+    );
+    driver.downurl_behavior(Behavior::Reauth);
+    let out = engine
+        .run_scoped_full(t.id(), "", RunOptions::default())
+        .await
+        .unwrap();
+    let RunOutcome::Aborted(report) = out else {
+        panic!("metadata reauth must abort the run, got {out:?}");
+    };
+    assert_eq!(report.status, SyncRunStatus::AbortedError);
+    let old = row_by_file_id(&engine.pool, t.id(), "811").await.unwrap();
+    assert_eq!((old.status(), old.missing_scans()), (FileStatus::Active, 0));
+    assert!(dir.path().join("Movies/Old.strm").exists());
+}
+
+#[tokio::test]
+#[ignore]
 async fn full_scan_keeps_failed_directory_gate_across_cooldown() {
     let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
         return;

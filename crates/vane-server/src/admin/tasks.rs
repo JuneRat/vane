@@ -164,30 +164,26 @@ pub(super) struct SyncTaskPatch {
     pub(super) fields: SyncTaskFields,
 }
 
-/// Reject a remote root that equals or nests another task's root of the same
-/// account (database.md §2.4: same account, no overlapping directory trees).
-pub(super) async fn ensure_remote_disjoint(
-    pool: &sqlx::PgPool,
-    account: AccountId,
-    remote_root_path: &str,
-    exclude: Option<TaskId>,
-) -> ApiResult<()> {
-    for other in sync_tasks::list_for_account(pool, account).await? {
-        if Some(other.id()) == exclude {
-            continue;
-        }
-        if remote_overlaps(other.remote_root_path().as_str(), remote_root_path) {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                "root_overlap",
-                format!(
-                    "remote root {remote_root_path:?} overlaps task {:?} ({:?}) of the same account",
-                    other.name(),
-                    other.remote_root_path().as_str()
-                ),
-            ));
-        }
+fn ensure_remote_paths_disjoint(remote_root_path: &str, existing: &[String]) -> ApiResult<()> {
+    if let Some(other) = existing
+        .iter()
+        .find(|path| remote_overlaps(path, remote_root_path))
+    {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "root_overlap",
+            format!("remote root {remote_root_path:?} overlaps existing task root {other:?}"),
+        ));
     }
+    Ok(())
+}
+
+async fn lock_root_registry(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> ApiResult<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(lock_key(LockDomain::SyncRoots, Uuid::nil()))
+        .execute(&mut **tx)
+        .await
+        .map_err(DbError::from)?;
     Ok(())
 }
 
@@ -280,38 +276,48 @@ pub(super) async fn tasks_create(
     }
     let remote_root_id =
         FileId::new(&body.remote_root_id).map_err(|e| ApiError::bad_request(e.to_string()))?;
-    ensure_remote_disjoint(
-        &state.app.pool,
-        AccountId::from_uuid(account.id),
-        &body.remote_root_path,
-        None,
-    )
-    .await?;
-    let roots: Vec<LocalRoot> = sync_tasks::local_roots(&state.app.pool)
-        .await?
+    let remote_root_path = RemotePath::new(&body.remote_root_path)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let normalized_root = parse_root(&body.local_root)?;
+    let mut tx = state.app.pool.begin().await.map_err(DbError::from)?;
+    lock_root_registry(&mut tx).await?;
+    let existing_local: Vec<String> =
+        sqlx::query_scalar("SELECT local_root FROM sync_tasks ORDER BY local_root")
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(DbError::from)?;
+    let roots: Vec<LocalRoot> = existing_local
         .iter()
         .map(|r| normalize_root(r).map_err(ApiError::from))
         .collect::<ApiResult<_>>()?;
+    SyncTask::ensure_root_disjoint(&normalized_root, &roots)
+        .map_err(|e| ApiError::new(StatusCode::CONFLICT, "root_overlap", e.to_string()))?;
+    let existing_remote: Vec<String> = sqlx::query_scalar(
+        "SELECT remote_root_path FROM sync_tasks WHERE account_id = $1 ORDER BY remote_root_path",
+    )
+    .bind(account.id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(DbError::from)?;
+    ensure_remote_paths_disjoint(remote_root_path.as_str(), &existing_remote)?;
     let max_bytes = body.fields.max_component_bytes.unwrap_or(240);
     // Root governance answers first: an unusable root is a 400, a root that
     // equals or nests another task's root is a 409 (database.md §2.5); every
     // other field problem is a 400 too.
-    let normalized_root = parse_root(&body.local_root)?;
-    SyncTask::ensure_root_disjoint(&normalized_root, &roots)
-        .map_err(|e| ApiError::new(StatusCode::CONFLICT, "root_overlap", e.to_string()))?;
     let task = SyncTask::create(
         &body.name,
         AccountId::from_uuid(account.id),
         remote_root_id,
-        &body.remote_root_path,
+        remote_root_path.as_str(),
         &body.local_root,
         &roots,
         max_bytes,
     )
     .map_err(|e| ApiError::bad_request(e.to_string()))?;
     let task = apply_fields(task, &body.fields)?;
-    sync_tasks::insert(&state.app.pool, &task).await?;
-    state.app.reload_servers().await?;
+    sync_tasks::insert_in_tx(&mut tx, &task).await?;
+    tx.commit().await.map_err(DbError::from)?;
+    reload_after_save(&state.app).await?;
     Ok((
         StatusCode::CREATED,
         Json(task_out(&state.app.pool, &task).await?),
@@ -382,28 +388,47 @@ pub(super) async fn task_patch_locked(
     let remote_root_path = body
         .remote_root_path
         .unwrap_or_else(|| current.remote_root_path().as_str().to_owned());
+    let remote_root_path =
+        RemotePath::new(&remote_root_path).map_err(|e| ApiError::bad_request(e.to_string()))?;
     let local_root = body
         .local_root
         .unwrap_or_else(|| current.local_root().as_str().to_owned());
-    if ownership_changed {
-        ensure_remote_disjoint(&app.pool, account, &remote_root_path, Some(task_id)).await?;
-        let new_root: LocalRoot = parse_root(&local_root)?;
-        let others: Vec<LocalRoot> = sync_tasks::list(&app.pool)
-            .await?
+    let root_tx = if ownership_changed {
+        let mut tx = app.pool.begin().await.map_err(DbError::from)?;
+        lock_root_registry(&mut tx).await?;
+        let other_local: Vec<String> = sqlx::query_scalar(
+            "SELECT local_root FROM sync_tasks WHERE id <> $1 ORDER BY local_root",
+        )
+        .bind(task_id.as_uuid())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(DbError::from)?;
+        let other_local: Vec<LocalRoot> = other_local
             .iter()
-            .filter(|t| t.id() != task_id)
-            .map(|t| t.local_root().clone())
-            .collect();
-        SyncTask::ensure_root_disjoint(&new_root, &others)
+            .map(|r| normalize_root(r).map_err(ApiError::from))
+            .collect::<ApiResult<_>>()?;
+        let new_root: LocalRoot = parse_root(&local_root)?;
+        SyncTask::ensure_root_disjoint(&new_root, &other_local)
             .map_err(|e| ApiError::new(StatusCode::CONFLICT, "root_overlap", e.to_string()))?;
-    }
+        let other_remote: Vec<String> = sqlx::query_scalar(
+            "SELECT remote_root_path FROM sync_tasks WHERE account_id = $1 AND id <> $2 ORDER BY remote_root_path",
+        )
+        .bind(account.as_uuid())
+        .bind(task_id.as_uuid())
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(DbError::from)?;
+        ensure_remote_paths_disjoint(remote_root_path.as_str(), &other_remote)?;
+        Some(tx)
+    } else {
+        None
+    };
     let updated = SyncTask::rehydrate(SyncTaskParams {
         id: task_id,
         name: body.name.unwrap_or_else(|| current.name().to_owned()),
         account_id: account,
         remote_root_id,
-        remote_root_path: vane_core::path::RemotePath::new(&remote_root_path)
-            .map_err(|e| ApiError::bad_request(e.to_string()))?,
+        remote_root_path,
         local_root: parse_root(&local_root)?,
         delete_budget: current.delete_budget(),
         soft_delete_scans: current.soft_delete_scans(),
@@ -416,12 +441,13 @@ pub(super) async fn task_patch_locked(
     })
     .map_err(|e| ApiError::bad_request(e.to_string()))?;
     let updated = apply_fields(updated, &body.fields)?;
-    if ownership_changed {
-        sync_tasks::update_all(&app.pool, &updated).await?;
+    if let Some(mut tx) = root_tx {
+        sync_tasks::update_all_in_tx(&mut tx, &updated).await?;
+        tx.commit().await.map_err(DbError::from)?;
     } else {
         sync_tasks::update(&app.pool, &updated).await?;
     }
-    app.reload_servers().await?;
+    reload_after_save(app).await?;
     task_out(&app.pool, &updated).await
 }
 
@@ -436,7 +462,7 @@ pub(super) async fn task_delete(
         Ok(())
     })
     .await?;
-    state.app.reload_servers().await?;
+    reload_after_save(&state.app).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -536,7 +562,7 @@ pub(super) async fn task_bindings_put(
     let refs: Vec<(MediaServerId, Option<&str>)> =
         bindings.iter().map(|(s, l)| (*s, l.as_deref())).collect();
     media_servers::set_task_bindings(&state.app.pool, task, &refs).await?;
-    state.app.reload_servers().await?;
+    reload_after_save(&state.app).await?;
     let rows: Vec<TaskMediaServerRow> =
         media_servers::bindings_for_task(&state.app.pool, task).await?;
     Ok(Json(

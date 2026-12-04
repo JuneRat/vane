@@ -1,6 +1,6 @@
 //! `sync_tasks` repository.
 
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use vane_core::{
     entity::SyncTask,
@@ -42,6 +42,34 @@ pub async fn insert(pool: &PgPool, task: &SyncTask) -> Result<SyncTaskRow> {
     .bind(task.incremental_cron_expr())
     .bind(serde_json::to_value(task.sync_options().params())?)
     .fetch_one(pool)
+    .await
+    .map_err(Into::into)
+}
+
+/// Insert a task inside the caller's root-registry transaction.
+pub async fn insert_in_tx(conn: &mut PgConnection, task: &SyncTask) -> Result<SyncTaskRow> {
+    sqlx::query_as::<_, SyncTaskRow>(&format!(
+        "INSERT INTO sync_tasks (id, name, account_id, remote_root_id, remote_root_path, local_root,
+                                 delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files,
+                                 cron_expr, enabled, incremental_cron_expr, sync_options)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+         RETURNING {COLUMNS}"
+    ))
+    .bind(task.id().as_uuid())
+    .bind(task.name())
+    .bind(task.account_id().as_uuid())
+    .bind(task.remote_root_id().as_str())
+    .bind(task.remote_root_path().as_str())
+    .bind(task.local_root().as_str())
+    .bind(DeleteBudgetJson::from_budget(task.delete_budget()).to_value())
+    .bind(i32::try_from(task.soft_delete_scans()).map_err(|_| DbError::invariant("soft_delete_scans exceeds i32"))?)
+    .bind(i32::try_from(task.max_component_bytes()).map_err(|_| DbError::invariant("max_component_bytes exceeds i32"))?)
+    .bind(task.fsync_files())
+    .bind(task.cron_expr())
+    .bind(task.enabled())
+    .bind(task.incremental_cron_expr())
+    .bind(serde_json::to_value(task.sync_options().params())?)
+    .fetch_one(&mut *conn)
     .await
     .map_err(Into::into)
 }
@@ -105,6 +133,35 @@ pub async fn update_all(pool: &PgPool, task: &SyncTask) -> Result<bool> {
     Ok(n > 0)
 }
 
+/// Persist all ownership fields inside the caller's root-registry transaction.
+pub async fn update_all_in_tx(conn: &mut PgConnection, task: &SyncTask) -> Result<bool> {
+    let n = sqlx::query(
+        "UPDATE sync_tasks SET name = $2, account_id = $3, remote_root_id = $4, remote_root_path = $5,
+                                local_root = $6, delete_budget_config = $7, soft_delete_scans = $8,
+                                max_component_bytes = $9, fsync_files = $10, cron_expr = $11, enabled = $12,
+                                incremental_cron_expr = $13, sync_options = $14, updated_at = NOW()
+         WHERE id = $1",
+    )
+    .bind(task.id().as_uuid())
+    .bind(task.name())
+    .bind(task.account_id().as_uuid())
+    .bind(task.remote_root_id().as_str())
+    .bind(task.remote_root_path().as_str())
+    .bind(task.local_root().as_str())
+    .bind(DeleteBudgetJson::from_budget(task.delete_budget()).to_value())
+    .bind(i32::try_from(task.soft_delete_scans()).map_err(|_| DbError::invariant("soft_delete_scans exceeds i32"))?)
+    .bind(i32::try_from(task.max_component_bytes()).map_err(|_| DbError::invariant("max_component_bytes exceeds i32"))?)
+    .bind(task.fsync_files())
+    .bind(task.cron_expr())
+    .bind(task.enabled())
+    .bind(task.incremental_cron_expr())
+    .bind(serde_json::to_value(task.sync_options().params())?)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    Ok(n > 0)
+}
+
 /// Advance the incremental-sync watermark to `until`, **never backwards**:
 /// the row is touched only when `until` is strictly newer than the stored
 /// value (or nothing is stored yet). Returns whether the watermark moved —
@@ -155,6 +212,15 @@ pub async fn list(pool: &PgPool) -> Result<Vec<SyncTask>> {
     let rows: Vec<SyncTaskRow> =
         sqlx::query_as(&format!("SELECT {COLUMNS} FROM sync_tasks ORDER BY name"))
             .fetch_all(pool)
+            .await?;
+    rows.into_iter().map(SyncTask::try_from).collect()
+}
+
+/// All tasks read from the caller's repeatable-read routing snapshot.
+pub async fn list_in_tx(conn: &mut PgConnection) -> Result<Vec<SyncTask>> {
+    let rows: Vec<SyncTaskRow> =
+        sqlx::query_as(&format!("SELECT {COLUMNS} FROM sync_tasks ORDER BY name"))
+            .fetch_all(&mut *conn)
             .await?;
     rows.into_iter().map(SyncTask::try_from).collect()
 }

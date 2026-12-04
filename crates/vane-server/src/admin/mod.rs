@@ -31,11 +31,11 @@ use vane_core::{
     },
     enums::{AccountStatus, DriverKind, IpScope, ServerKind, SyncRunMode, SyncRunStatus},
     ids::{AccountId, FileId, MediaServerId, TaskId},
-    path::{LocalRoot, validate_relative_path},
+    path::{LocalRoot, RemotePath, validate_relative_path},
     secret::SecretString,
 };
 use vane_db::{
-    DbError, LockDomain,
+    DbError, LockDomain, lock_key,
     repos::{accounts as account_repo, media_servers, sync_runs, sync_tasks},
     rows::{AccountRow, MediaServerRow, PendingDeleteRow, SyncRunRow, TaskMediaServerRow},
 };
@@ -185,6 +185,18 @@ impl From<StartError> for ApiError {
 }
 
 type ApiResult<T> = Result<T, ApiError>;
+
+/// Report post-commit routing failures as saved-but-not-yet-applied. App
+/// schedules an automatic retry before returning the error.
+pub(super) async fn reload_after_save(app: &App) -> ApiResult<usize> {
+    app.reload_servers().await.map_err(|e| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "routes_pending",
+            format!("configuration saved; runtime route application is pending: {e}"),
+        )
+    })
+}
 
 /// Management mutations never wait behind a long-running worker. Always confirm
 /// unlock on ordinary success/error; cancellation still uses the guard's detach.

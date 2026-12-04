@@ -44,6 +44,8 @@ pub struct SnapshotError;
 #[serde(deny_unknown_fields)]
 pub struct Snapshot {
     pub version: u8,
+    #[serde(default)]
+    pub config_revision: u64,
     pub servers: Vec<Route>,
     pub policy: Policy,
 }
@@ -116,6 +118,7 @@ impl Snapshot {
         servers.sort_by_key(|s| s.id);
         Self {
             version: 1,
+            config_revision: state.config_revision,
             servers,
             policy: Policy {
                 internal_bases: state
@@ -135,6 +138,13 @@ impl Snapshot {
 
     /// Restore through every domain constructor, reject ambiguous routing identities.
     pub fn checked(self) -> Result<(ProxyConfig, ServerTable), SnapshotError> {
+        let (_, cfg, table) = self.checked_with_revision()?;
+        Ok((cfg, table))
+    }
+
+    /// Validate and return the database revision carried by this snapshot.
+    pub fn checked_with_revision(self) -> Result<(u64, ProxyConfig, ServerTable), SnapshotError> {
+        let revision = self.config_revision;
         if self.version != 1
             || self.servers.len() > 256
             || self.policy.internal_bases.is_empty()
@@ -253,7 +263,7 @@ impl Snapshot {
                     .into(),
             });
         }
-        Ok((cfg, ServerTable::new(routes)))
+        Ok((revision, cfg, ServerTable::new(routes)))
     }
 }
 
@@ -780,11 +790,11 @@ impl SnapshotSync {
             .get(header::ETAG)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
-        let (cfg, table) = read_json::<Snapshot>(response)
+        let (revision, cfg, table) = read_json::<Snapshot>(response)
             .await?
-            .checked()
+            .checked_with_revision()
             .map_err(|_| SidecarError)?;
-        self.proxy.set_snapshot(cfg, table);
+        self.proxy.set_snapshot_versioned(cfg, table, revision);
         *self.etag.lock().unwrap_or_else(|e| e.into_inner()) = etag;
         self.health.mark(Instant::now());
         Ok(true)

@@ -74,6 +74,14 @@ struct Fixture {
 }
 
 fn fixture(accounts: Vec<AccountInfo>, store: Arc<MemoryStore>) -> Fixture {
+    fixture_with_resolver_config(accounts, store, ResolverConfig::default())
+}
+
+fn fixture_with_resolver_config(
+    accounts: Vec<AccountInfo>,
+    store: Arc<MemoryStore>,
+    resolver_config: ResolverConfig,
+) -> Fixture {
     let driver = MockDriver::shared();
     let account = accounts[0].id;
     let dir = MockDirectory::arc(accounts);
@@ -94,7 +102,7 @@ fn fixture(accounts: Vec<AccountInfo>, store: Arc<MemoryStore>) -> Fixture {
             reg
         },
         Arc::clone(&governor),
-        ResolverConfig::default(),
+        resolver_config,
     )
     .unwrap();
     Fixture {
@@ -163,6 +171,47 @@ async fn first_caller_dropped_mid_flight_does_not_double_fetch_and_still_caches(
         .unwrap();
     assert_eq!(c, b);
     assert_eq!(f.driver.download_calls().len(), 1);
+}
+
+#[tokio::test]
+async fn playback_timeout_does_not_cancel_token_rotation_or_persistence() {
+    let acct = AccountId::generate();
+    let store = MemoryStore::arc(creds("OLD", "R1", -10));
+    let f = fixture_with_resolver_config(
+        vec![MockDirectory::active(acct)],
+        Arc::clone(&store),
+        ResolverConfig {
+            hard_timeout: Duration::from_millis(20),
+            ..ResolverConfig::default()
+        },
+    );
+    f.driver.queue_refresh(Ok(tokens("NEW", "R2")));
+    *f.driver.refresh_delay.lock().unwrap() = Duration::from_millis(100);
+    f.driver
+        .default_download("https://cdn.example/rotated.mkv", Some(7200));
+    let allowed = std::collections::HashSet::from([f.task]);
+
+    let err = f
+        .resolver
+        .resolve(req(&f.key, "Lavf/61.7.100", Some(&allowed)))
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ResolveError::Upstream(_)));
+    assert_eq!(
+        f.resolver.inflight_len(),
+        1,
+        "the background call remains live"
+    );
+
+    wait_for(|| store.current().credentials.access_token().expose() == "NEW").await;
+    assert_eq!(driver_refresh_calls(&f.driver), 1);
+    wait_for(|| f.resolver.inflight_len() == 0).await;
+    assert_eq!(f.resolver.cache_len().await, 1);
+    assert_eq!(f.resolver.drain_fetches(Duration::from_secs(1)).await, 0);
+}
+
+fn driver_refresh_calls(driver: &MockDriver) -> usize {
+    driver.refresh_calls.lock().unwrap().len()
 }
 
 async fn wait_for(mut cond: impl FnMut() -> bool) {

@@ -11,10 +11,10 @@
 //! (listeners, database, master key) are reported as "restart required".
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -30,7 +30,7 @@ use vane_core::{
 };
 use vane_db::{
     DbError,
-    repos::{media_servers, sync_tasks},
+    repos::{media_servers, route_config, sync_tasks},
     rows::SyncRunRow,
 };
 use vane_drivers::{DriverError, DriverRegistry, Open115Driver};
@@ -64,6 +64,13 @@ pub struct ReloadSource {
 pub struct RunRegistry {
     handles: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     active: Arc<AtomicUsize>,
+}
+
+#[derive(Default)]
+struct RouteRetryState {
+    requested_epoch: AtomicU64,
+    scheduled: AtomicBool,
+    enabled: AtomicBool,
 }
 
 /// Decrements the active counter however the task ends (completion, panic or
@@ -173,6 +180,7 @@ pub struct App {
     pub events: Arc<crate::events::EventService>,
     /// Background runs.
     pub runs: Arc<RunRegistry>,
+    route_retry: Arc<RouteRetryState>,
     /// Entry rate limit of `POST /api/v1/sync/trigger-path`; shared by every
     /// router built over this process.
     pub webhook_limiter: Arc<WebhookLimiter>,
@@ -371,11 +379,13 @@ impl App {
                 crate::events::EventService::new().map_err(|_| BootError::AlertClient)?,
             ),
             runs: Arc::new(RunRegistry::default()),
+            route_retry: Arc::new(RouteRetryState::default()),
             webhook_limiter: Arc::new(WebhookLimiter::default()),
             alerts,
             started_at: OffsetDateTime::now_utc(),
         });
         app.reload_servers().await?;
+        app.route_retry.enabled.store(true, Ordering::SeqCst);
         app.start_quota_flush(app.pool.clone());
         Ok(app)
     }
@@ -423,10 +433,65 @@ impl App {
     /// `sync_tasks` and swap it in without blocking requests. Called after any
     /// Admin API write and at startup.
     pub async fn reload_servers(&self) -> Result<usize, ServerError> {
-        let table = load_server_table(&self.pool, &self.key).await?;
-        let n = table.servers().len();
-        self.proxy.set_servers(table);
-        Ok(n)
+        match load_server_snapshot(&self.pool, &self.key).await {
+            Ok((revision, table)) => {
+                let n = table.servers().len();
+                self.proxy.set_servers_versioned(revision, table);
+                Ok(n)
+            }
+            Err(e) => {
+                self.schedule_route_retry();
+                Err(e)
+            }
+        }
+    }
+
+    fn schedule_route_retry(&self) {
+        if !self.route_retry.enabled.load(Ordering::SeqCst) {
+            return;
+        }
+        self.route_retry
+            .requested_epoch
+            .fetch_add(1, Ordering::SeqCst);
+        if self
+            .route_retry
+            .scheduled
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let pool = self.pool.clone();
+        let key = Arc::clone(&self.key);
+        let proxy = Arc::clone(&self.proxy);
+        let retry = Arc::clone(&self.route_retry);
+        self.runs.spawn(async move {
+            loop {
+                let epoch = retry.requested_epoch.load(Ordering::SeqCst);
+                match load_server_snapshot(&pool, &key).await {
+                    Ok((revision, table)) => {
+                        proxy.set_servers_versioned(revision, table);
+                        if epoch == retry.requested_epoch.load(Ordering::SeqCst) {
+                            retry.scheduled.store(false, Ordering::SeqCst);
+                            if epoch == retry.requested_epoch.load(Ordering::SeqCst) {
+                                break;
+                            }
+                            if retry
+                                .scheduled
+                                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!(error = %e, "routing snapshot refresh failed; retrying");
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                }
+            }
+        });
     }
 
     /// Re-run the configuration loader and apply the static policy live.
@@ -470,9 +535,16 @@ impl App {
         self.combined_auth.shutdown();
         self.alerts.stop();
         self.notifier.shutdown();
-        let aborted = self.runs.drain(grace).await;
+        let (aborted_runs, aborted_fetches) =
+            tokio::join!(self.runs.drain(grace), self.resolver.drain_fetches(grace),);
+        let aborted = aborted_runs + aborted_fetches;
         if aborted > 0 {
-            tracing::warn!(aborted, grace = ?grace, "aborted sync runs that exceeded the shutdown grace period");
+            tracing::warn!(
+                aborted_runs,
+                aborted_fetches,
+                grace = ?grace,
+                "aborted background work that exceeded the shutdown grace period"
+            );
         }
         let flush = self
             .quota_flush
@@ -526,14 +598,35 @@ pub fn sync_policy(cfg: &StaticConfig) -> SyncPolicy {
 /// (`task_media_servers`) and the roots of **all** tasks for `Item.Path`
 /// inference (architecture.md §3.3).
 pub async fn load_server_table(pool: &PgPool, key: &MasterKey) -> Result<ServerTable, ServerError> {
-    let roots: Vec<(TaskId, LocalRoot)> = sync_tasks::list(pool)
-        .await?
+    Ok(load_server_snapshot(pool, key).await?.1)
+}
+
+async fn load_server_snapshot(
+    pool: &PgPool,
+    key: &MasterKey,
+) -> Result<(u64, ServerTable), ServerError> {
+    let mut tx = pool.begin().await.map_err(DbError::from)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await
+        .map_err(DbError::from)?;
+    let revision = route_config::revision_in_tx(&mut tx).await?;
+    let tasks = sync_tasks::list_in_tx(&mut tx).await?;
+    let roots: Vec<(TaskId, LocalRoot)> = tasks
         .iter()
         .map(|t| (t.id(), t.local_root().clone()))
         .collect();
     let task_roots: Arc<[(TaskId, LocalRoot)]> = roots.into();
+    let bindings = media_servers::bindings_all_in_tx(&mut tx).await?;
+    let mut allowed_by_server: HashMap<uuid::Uuid, HashSet<TaskId>> = HashMap::new();
+    for binding in bindings {
+        allowed_by_server
+            .entry(binding.media_server_id)
+            .or_default()
+            .insert(TaskId::from_uuid(binding.task_id));
+    }
     let mut routes = Vec::new();
-    for row in media_servers::list(pool).await? {
+    for row in media_servers::list_in_tx(&mut tx).await? {
         if !row.enabled {
             continue;
         }
@@ -547,11 +640,9 @@ pub async fn load_server_table(pool: &PgPool, key: &MasterKey) -> Result<ServerT
                 continue;
             }
         };
-        let allowed: HashSet<TaskId> = media_servers::task_ids_for_server(pool, server.id())
-            .await?
-            .into_iter()
-            .map(TaskId::from_uuid)
-            .collect();
+        let allowed = allowed_by_server
+            .remove(&server.id().as_uuid())
+            .unwrap_or_default();
         routes.push(MediaServerRoute {
             id: server.id(),
             kind: server.server_kind(),
@@ -565,7 +656,8 @@ pub async fn load_server_table(pool: &PgPool, key: &MasterKey) -> Result<ServerT
             path_prefix_map: Arc::from(server.path_prefix_map().to_vec()),
         });
     }
-    Ok(ServerTable::new(routes))
+    tx.commit().await.map_err(DbError::from)?;
+    Ok((revision, ServerTable::new(routes)))
 }
 
 /// Recent runs across tasks (Admin API listing), newest first.

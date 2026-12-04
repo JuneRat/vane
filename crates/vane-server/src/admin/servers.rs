@@ -172,7 +172,7 @@ pub(super) async fn servers_create(
     })
     .map_err(|e| ApiError::bad_request(e.to_string()))?;
     let row = media_servers::insert(&state.app.pool, &server, &state.app.key).await?;
-    state.app.reload_servers().await?;
+    reload_after_save(&state.app).await?;
     Ok((
         StatusCode::CREATED,
         Json(server_out(&state.app.pool, row).await?),
@@ -339,7 +339,7 @@ pub(super) async fn server_patch(
     })
     .map_err(|e| ApiError::bad_request(e.to_string()))?;
     media_servers::update(&state.app.pool, &updated, &state.app.key).await?;
-    state.app.reload_servers().await?;
+    reload_after_save(&state.app).await?;
     let row = media_servers::get(&state.app.pool, mid)
         .await?
         .ok_or_else(|| ApiError::not_found("media server"))?;
@@ -353,6 +353,6 @@ pub(super) async fn server_delete(
     if !media_servers::delete(&state.app.pool, MediaServerId::from_uuid(id)).await? {
         return Err(ApiError::not_found("media server"));
     }
-    state.app.reload_servers().await?;
+    reload_after_save(&state.app).await?;
     Ok(StatusCode::NO_CONTENT)
 }

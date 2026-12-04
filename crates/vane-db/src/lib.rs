@@ -14,5 +14,5 @@ pub mod rows;
 
 pub use credential_store::PgCredentialStore;
 pub use error::DbError;
-pub use lock::{LockDomain, PgAdvisoryLockGuard, PgLockManager};
+pub use lock::{LockDomain, PgAdvisoryLockGuard, PgLockManager, lock_key};
 pub use pool::{MIGRATOR, connect, migrate};

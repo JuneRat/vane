@@ -8,9 +8,9 @@
 //! 6 missing counters          7 delete budget → unlink or freeze   (FULL only)
 //! 8 finalize + watermark + notify                                     (lock released by the caller)
 //! ```
-//! Hard rules: no HTTP inside an open transaction; a `429` pauses with the
-//! checkpoint kept; any auth/rate-limit abort or `failed_dirs > 0` skips the
-//! diff and delete phases entirely.
+//! Hard rules: no HTTP inside an open transaction; rate limits pause with the
+//! checkpoint and staged items kept; listing interruptions skip diff/delete,
+//! while materialization interruptions skip deletion and watermarks.
 //!
 //! Modes (architecture.md §6.1, database.md §2.8):
 //! - `FULL` — manual BFS over an explicitly selected subtree; the only mode that
@@ -390,8 +390,10 @@ pub(crate) struct RunCtx<'a> {
     pub stats: Mutex<RunStats>,
     pub progress: Tracker,
     creds: RwLock<Credentials>,
-    /// Set when a download hit 429 / reauth: skip further downloads this run.
+    /// Set when materialization must pause or abort: skip further downloads.
     downloads_halted: AtomicBool,
+    /// Semantic materialization result, kept separately from observation counters.
+    materialize_state: Mutex<MaterializeState>,
     /// Incremental-run state (parent cache, watermark threshold); idle in
     /// the other modes.
     pub inc: incremental::State,
@@ -399,6 +401,27 @@ pub(crate) struct RunCtx<'a> {
     /// reads it back from its checkpoint).
     pub path_target: Option<String>,
     pub repair: Option<crate::repair::RepairRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MaterializeInterrupt {
+    Paused,
+    Aborted(String),
+}
+
+#[derive(Debug)]
+struct MaterializeState {
+    interrupt: Option<MaterializeInterrupt>,
+    watermark_eligible: bool,
+}
+
+impl Default for MaterializeState {
+    fn default() -> Self {
+        Self {
+            interrupt: None,
+            watermark_eligible: true,
+        }
+    }
 }
 
 impl RunCtx<'_> {
@@ -470,13 +493,60 @@ impl RunCtx<'_> {
         }
     }
 
-    /// Whether downloads were halted by a 429 / reauth during this run.
+    /// Whether metadata downloads were halted by a run-level condition.
     pub(crate) fn downloads_halted(&self) -> bool {
         self.downloads_halted.load(Ordering::SeqCst)
     }
 
-    pub(crate) fn halt_downloads(&self) {
+    pub(crate) fn pause_materialization(&self) {
         self.downloads_halted.store(true, Ordering::SeqCst);
+        let mut state = self
+            .materialize_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if state.interrupt.is_none() {
+            state.interrupt = Some(MaterializeInterrupt::Paused);
+        }
+    }
+
+    pub(crate) fn abort_materialization(&self, reason: impl Into<String>) {
+        self.downloads_halted.store(true, Ordering::SeqCst);
+        let mut state = self
+            .materialize_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        state.interrupt = Some(MaterializeInterrupt::Aborted(reason.into()));
+    }
+
+    pub(crate) fn materialize_interrupt(&self) -> Option<MaterializeInterrupt> {
+        self.materialize_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .interrupt
+            .clone()
+    }
+
+    pub(crate) fn watermark_eligible(&self) -> bool {
+        self.materialize_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .watermark_eligible
+    }
+
+    pub(crate) fn record_download_failure(&self) {
+        self.stat(|s| s.download_failures += 1);
+        self.materialize_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .watermark_eligible = false;
+    }
+
+    pub(crate) fn record_fs_error(&self) {
+        self.stat(|s| s.fs_errors += 1);
+        self.materialize_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .watermark_eligible = false;
     }
 
     /// Acquire a listing slot through the governor (P2 for a full scan, P1
@@ -1572,6 +1642,7 @@ impl SyncEngine {
             progress: Tracker::restore(saved_progress),
             creds: RwLock::new(creds),
             downloads_halted: AtomicBool::new(false),
+            materialize_state: Mutex::new(MaterializeState::default()),
             inc,
             path_target: match &resume {
                 Resume::Full(Some(cp)) | Resume::PathTrigger(Some(cp)) => cp.target.clone(),
@@ -1863,8 +1934,34 @@ impl RunCtx<'_> {
         // Steps 3–5: converge leftover intents (FULL only), diff, move,
         // create/update.
         self.progress.stage(Stage::Reconciling);
-        crate::materialize::run(self).await?;
+        let materialization = crate::materialize::run(self).await?;
         self.check_cancelled().await?;
+        let watermark_eligible = match materialization {
+            crate::materialize::MaterializeOutcome::Completed { watermark_eligible } => {
+                watermark_eligible
+            }
+            crate::materialize::MaterializeOutcome::Paused => {
+                let stats = serde_json::to_value(self.stats_snapshot())?;
+                sync_runs::merge_stats(&self.pool, self.run_id, &stats).await?;
+                sync_runs::set_status(
+                    &self.pool,
+                    self.run_id,
+                    SyncRunStatus::PausedCooldown,
+                    Some("HTTP 429: metadata download cooldown"),
+                )
+                .await?;
+                return Ok(RunOutcome::PausedCooldown(
+                    self.report(
+                        SyncRunStatus::PausedCooldown,
+                        Some("HTTP 429: metadata download cooldown".to_owned()),
+                    )
+                    .await,
+                ));
+            }
+            crate::materialize::MaterializeOutcome::Aborted(reason) => {
+                return self.abort(reason).await;
+            }
+        };
         // Steps 6–7: missing counters, delete budget, unlink or freeze —
         // FULL only. The delete module refuses partial runs on its own.
         let frozen = if self.mode == SyncRunMode::Full {
@@ -1883,7 +1980,7 @@ impl RunCtx<'_> {
             // The newest timestamp the run listed; a partial view of one
             // subtree says nothing about the rest of the tree.
             SyncRunMode::Incremental => {
-                if self.stats_snapshot().download_failures + self.stats_snapshot().fs_errors > 0 {
+                if !watermark_eligible {
                     None
                 } else {
                     Some(

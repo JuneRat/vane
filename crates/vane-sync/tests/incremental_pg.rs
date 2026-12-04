@@ -469,6 +469,70 @@ async fn incremental_429_pauses_at_the_page_offset_and_resumes_without_losing_gr
 
 #[tokio::test]
 #[ignore]
+async fn incremental_metadata_link_429_keeps_watermark_until_resume_succeeds() {
+    let Some((_, a, t, driver, fetcher, engine, dir)) = setup().await else {
+        return;
+    };
+    let watermark_before = ts(at(-86_400));
+    set_watermark(&engine.pool, t.id(), watermark_before).await;
+    let bytes = b"<movie/>".to_vec();
+    let newest = at(3_600);
+    driver.set_flat(FlatSpec {
+        entries: vec![FlatEntry::video(
+            "551",
+            "0",
+            "Movie.nfo",
+            bytes.len() as u64,
+            "pc-meta",
+            newest,
+        )],
+        ..FlatSpec::default()
+    });
+    driver.downurl_behavior(Behavior::RateLimited);
+    let paused = engine
+        .run_task(
+            t.id(),
+            RunOptions {
+                mode: SyncRunMode::Incremental,
+                ..RunOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    let RunOutcome::PausedCooldown(report) = paused else {
+        panic!("metadata 429 must pause the incremental run, got {paused:?}");
+    };
+    assert_eq!(report.stats.download_failures, 1);
+    assert_eq!(
+        watermark(&engine.pool, t.id()).await,
+        Some(watermark_before)
+    );
+    assert!(!dir.path().join("Movie.nfo").exists());
+
+    driver.downurl_behavior(Behavior::Ok);
+    fetcher.put("pc-meta", bytes);
+    accounts::set_sync_cooldown(&engine.pool, a.id(), None)
+        .await
+        .unwrap();
+    let resumed = engine
+        .run_task(
+            t.id(),
+            RunOptions {
+                mode: SyncRunMode::Incremental,
+                ..RunOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(resumed.is_terminal());
+    assert_eq!(resumed.report().run_id, report.run_id);
+    assert_eq!(resumed.report().status, SyncRunStatus::Completed);
+    assert!(watermark(&engine.pool, t.id()).await.unwrap() >= ts(newest));
+    assert_eq!(fs::read(dir.path().join("Movie.nfo")).unwrap(), b"<movie/>");
+}
+
+#[tokio::test]
+#[ignore]
 async fn partial_runs_never_advance_missing_scans_or_delete() {
     let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
         return;

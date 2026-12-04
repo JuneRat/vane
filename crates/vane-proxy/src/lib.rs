@@ -91,6 +91,8 @@ pub struct ProxyInitError(pub String);
 pub struct ProxySnapshot {
     pub cfg: Arc<ProxyConfig>,
     pub servers: Arc<ServerTable>,
+    /// Durable database revision captured with this route table.
+    pub config_revision: u64,
 }
 
 pub struct ProxyState {
@@ -149,6 +151,7 @@ impl ProxyState {
             snapshot: ArcSwap::from_pointee(ProxySnapshot {
                 cfg: Arc::new(cfg),
                 servers: Arc::new(servers),
+                config_revision: 0,
             }),
             resolver,
             upstream,
@@ -181,6 +184,7 @@ impl ProxyState {
         self.snapshot.rcu(|old| ProxySnapshot {
             cfg: cfg.clone(),
             servers: old.servers.clone(),
+            config_revision: old.config_revision,
         });
         self.auth_cache.invalidate_all();
         self.user_cache.invalidate_all();
@@ -189,16 +193,38 @@ impl ProxyState {
 
     /// Swap the routing table (Admin API write or `SIGHUP`).
     pub fn set_servers(&self, servers: ServerTable) {
+        let revision = self.snapshot.load().config_revision.saturating_add(1);
+        let _ = self.set_servers_versioned(revision, servers);
+    }
+
+    /// Install a database-derived route table only if it is not older than
+    /// the active snapshot. Returns false when a newer revision already won.
+    pub fn set_servers_versioned(&self, revision: u64, servers: ServerTable) -> bool {
         self.usage.retain(&servers);
         let servers = Arc::new(servers);
+        let mut accepted = false;
         self.snapshot.rcu(|old| ProxySnapshot {
             cfg: old.cfg.clone(),
-            servers: servers.clone(),
+            servers: if revision >= old.config_revision {
+                accepted = true;
+                servers.clone()
+            } else {
+                old.servers.clone()
+            },
+            config_revision: if revision >= old.config_revision {
+                revision
+            } else {
+                old.config_revision
+            },
         });
+        if !accepted {
+            return false;
+        }
         self.auth_cache.invalidate_all();
         self.user_cache.invalidate_all();
         self.mapping_cache.invalidate_all();
         self.routes_changed.send_replace(());
+        true
     }
 
     /// Current routing table snapshot.
@@ -209,15 +235,43 @@ impl ProxyState {
 
     /// Install the policy and routing table as one coherent lock-free snapshot.
     pub fn set_snapshot(&self, cfg: ProxyConfig, servers: ServerTable) {
+        let revision = self.snapshot.load().config_revision.saturating_add(1);
+        let _ = self.set_snapshot_versioned(cfg, servers, revision);
+    }
+
+    /// Install a sidecar snapshot without allowing an older core revision to
+    /// overwrite a newer route table already applied on this proxy.
+    pub fn set_snapshot_versioned(
+        &self,
+        cfg: ProxyConfig,
+        servers: ServerTable,
+        revision: u64,
+    ) -> bool {
         self.usage.retain(&servers);
-        self.snapshot.store(Arc::new(ProxySnapshot {
-            cfg: Arc::new(cfg),
-            servers: Arc::new(servers),
-        }));
+        let cfg = Arc::new(cfg);
+        let servers = Arc::new(servers);
+        let mut accepted = false;
+        self.snapshot.rcu(|old| {
+            if revision < old.config_revision {
+                accepted = false;
+                (**old).clone()
+            } else {
+                accepted = true;
+                ProxySnapshot {
+                    cfg: cfg.clone(),
+                    servers: servers.clone(),
+                    config_revision: revision,
+                }
+            }
+        });
+        if !accepted {
+            return false;
+        }
         self.auth_cache.invalidate_all();
         self.user_cache.invalidate_all();
         self.mapping_cache.invalidate_all();
         self.routes_changed.send_replace(());
+        true
     }
 
     pub fn snapshot(&self) -> Arc<ProxySnapshot> {

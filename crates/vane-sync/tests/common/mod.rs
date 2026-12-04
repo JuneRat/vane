@@ -256,6 +256,8 @@ pub struct MockDriver {
     pub calls: Mutex<Vec<(&'static str, u64)>>,
     pub search: Mutex<Search>,
     pub download_calls: Mutex<Vec<String>>,
+    /// Script the next metadata-link response for every play key.
+    pub downurl_behavior: Mutex<Behavior>,
     /// Scripted flat listing (`None`: the driver reports no support).
     pub flat: Mutex<Option<FlatSpec>>,
     /// `(offset, limit)` of every `list_flat_recent` call.
@@ -309,6 +311,9 @@ impl MockDriver {
             .entry(dir_id)
             .or_default()
             .behavior = b;
+    }
+    pub fn downurl_behavior(&self, behavior: Behavior) {
+        *self.downurl_behavior.lock().unwrap() = behavior;
     }
     pub fn calls(&self) -> Vec<(&'static str, u64)> {
         self.calls.lock().unwrap().clone()
@@ -565,6 +570,23 @@ impl StorageDriver for MockDriver {
             .lock()
             .unwrap()
             .push(play_key.as_str().to_owned());
+        match self.downurl_behavior.lock().unwrap().clone() {
+            Behavior::RateLimited => {
+                return Err(DriverError::Upstream {
+                    code: 429,
+                    message: "too many requests".into(),
+                    kind: ErrorKind::RateLimited,
+                });
+            }
+            Behavior::Reauth => {
+                return Err(DriverError::Upstream {
+                    code: 40140116,
+                    message: "refresh_token 无效".into(),
+                    kind: ErrorKind::ReauthRequired,
+                });
+            }
+            _ => {}
+        }
         Ok(DownloadLink {
             url: format!("http://cdn.test/{play_key}"),
             expires_at: None,

@@ -36,6 +36,8 @@ pub enum LockDomain {
     Prewarm = 0x03,
     /// Event collector and credential rotation per account.
     AccountEvents = 0x04,
+    /// Global task-root registry; acquired transactionally while roots are checked and written.
+    SyncRoots = 0x05,
 }
 
 impl LockDomain {
@@ -53,6 +55,7 @@ impl fmt::Display for LockDomain {
             Self::AccountTokenRefresh => "account_token_refresh",
             Self::Prewarm => "prewarm",
             Self::AccountEvents => "account_events",
+            Self::SyncRoots => "sync_roots",
         })
     }
 }

@@ -41,6 +41,13 @@ use crate::{
     pipeline::{RunCtx, Taken, dir_key},
 };
 
+/// Phase result consumed by the pipeline's destructive and watermark gates.
+pub(crate) enum MaterializeOutcome {
+    Completed { watermark_eligible: bool },
+    Paused,
+    Aborted(String),
+}
+
 /// Strong fingerprint deciding whether existing on-disk bytes are Vane's own.
 #[derive(Clone)]
 enum Fingerprint {
@@ -90,7 +97,7 @@ fn hex_sha1(bytes: &[u8]) -> String {
 /// `play_key` / `(sha1, size)`) are both skipped — they would otherwise
 /// converge a `WRITING` row in an unlisted directory to `DELETED`, or hand a
 /// copied file the identity of its still-existing original.
-pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<()> {
+pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<MaterializeOutcome> {
     let pool = ctx.db();
     let staged = sync_runs::staged_items(pool, ctx.run_id).await?;
     let staged_ids: HashSet<&str> = staged.iter().map(|i| i.file_id.as_str()).collect();
@@ -112,7 +119,7 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<()> {
             }
             if let Err(e) = converge_orphan_intent(ctx, &row).await {
                 tracing::error!(file_id = row.file_id().as_str(), error = %e, "converging orphan intent failed");
-                ctx.stat(|s| s.fs_errors += 1);
+                ctx.record_fs_error();
                 ctx.progress.issue(
                     IssueCode::FileOperationFailed,
                     row.local_rel_path(),
@@ -153,6 +160,9 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<()> {
     ctx.progress.total(staged.len());
     for item in &staged {
         ctx.check_cancelled().await?;
+        if ctx.materialize_interrupt().is_some() {
+            break;
+        }
         if ctx.repair.is_some() && !allow_repair(ctx, item).await? {
             ctx.progress.processed();
             continue;
@@ -169,7 +179,7 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<()> {
                 e @ (SyncError::Db(_) | SyncError::Core(_)) => return Err(e),
                 e => {
                     tracing::error!(file_id = %item.file_id, rel = %item.remote_rel_path, error = %e, "materialising file failed");
-                    ctx.stat(|s| s.fs_errors += 1);
+                    ctx.record_fs_error();
                 }
             }
         }
@@ -217,7 +227,15 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<()> {
         )
         .await?;
     }
-    Ok(())
+    Ok(match ctx.materialize_interrupt() {
+        Some(crate::pipeline::MaterializeInterrupt::Paused) => MaterializeOutcome::Paused,
+        Some(crate::pipeline::MaterializeInterrupt::Aborted(reason)) => {
+            MaterializeOutcome::Aborted(reason)
+        }
+        None => MaterializeOutcome::Completed {
+            watermark_eligible: ctx.watermark_eligible(),
+        },
+    })
 }
 
 /// `("a/b/", "name")` for a local relative path; `("", "name")` at the root,
@@ -934,7 +952,7 @@ async fn create_at(
         Ok(d) => d,
         Err(e) => {
             tracing::error!(path = desired, error = %e, "cannot open/create parent directory");
-            ctx.stat(|s| s.fs_errors += 1);
+            ctx.record_fs_error();
             return Ok(());
         }
     };
@@ -1030,7 +1048,7 @@ async fn ensure_owned_content(
         }
         Err(e) => {
             tracing::warn!(path = rel, error = %e, "owned path's directory is gone; file will be re-created next run");
-            ctx.stat(|s| s.fs_errors += 1);
+            ctx.record_fs_error();
             return Ok(());
         }
     };
@@ -1042,7 +1060,7 @@ async fn ensure_owned_content(
                 path = rel,
                 "owned path is a symlink/non-regular file; refusing to touch it"
             );
-            ctx.stat(|s| s.fs_errors += 1);
+            ctx.record_fs_error();
             Ok(())
         }
         Ok(current) => {
@@ -1245,13 +1263,13 @@ async fn download_meta(
         Some(&item.file_id),
     );
     let Some(key) = item_play_key(item)? else {
-        ctx.stat(|s| s.download_failures += 1);
+        ctx.record_download_failure();
         return Ok(None);
     };
     let ua = ctx.policy.config.download_user_agent.clone();
     let max = ctx.policy.config.classifier.max_bytes(category);
     if item_size(item) > max {
-        ctx.stat(|s| s.download_failures += 1);
+        ctx.record_download_failure();
         return Ok(None);
     }
     let mut refreshed = false;
@@ -1260,9 +1278,9 @@ async fn download_meta(
         // remaining downloads to the next run (no new cooldown: the breaker
         // already has one).
         if let Err(e) = ctx.acquire_downurl().await {
-            ctx.halt_downloads();
+            ctx.pause_materialization();
             tracing::warn!(file_id = %item.file_id, error = %e, "metadata download deferred: sync breaker open");
-            ctx.stat(|s| s.download_failures += 1);
+            ctx.record_download_failure();
             return Ok(None);
         }
         let creds = ctx.creds();
@@ -1281,9 +1299,9 @@ async fn download_meta(
                     continue;
                 }
                 // Every remaining download would fail the same way.
-                ctx.halt_downloads();
+                ctx.abort_materialization("credential refresh after AuthExpired failed");
                 tracing::warn!(file_id = %item.file_id, "download link refused and the credential could not be refreshed; remaining downloads deferred");
-                ctx.stat(|s| s.download_failures += 1);
+                ctx.record_download_failure();
                 return Ok(None);
             }
             Err(DriverError::Upstream {
@@ -1291,25 +1309,26 @@ async fn download_meta(
                 ..
             }) => {
                 ctx.mark_reauth_required().await;
-                ctx.halt_downloads();
+                ctx.abort_materialization("account requires re-authorization");
                 tracing::warn!(file_id = %item.file_id, "download link failed: refresh token dead; remaining downloads deferred");
-                ctx.stat(|s| s.download_failures += 1);
+                ctx.record_download_failure();
                 return Ok(None);
             }
             Err(DriverError::Upstream {
                 kind: ErrorKind::RateLimited,
                 ..
             }) => {
-                ctx.halt_downloads();
+                ctx.pause_materialization();
                 ctx.cool_down().await;
                 tracing::warn!(
                     "download channel rate limited; remaining downloads deferred to the next run"
                 );
+                ctx.record_download_failure();
                 return Ok(None);
             }
             Err(e) => {
                 tracing::warn!(file_id = %item.file_id, error = %e, "download link failed");
-                ctx.stat(|s| s.download_failures += 1);
+                ctx.record_download_failure();
                 return Ok(None);
             }
         }
@@ -1317,12 +1336,12 @@ async fn download_meta(
     match ctx.engine.fetcher.fetch(&link.url, &ua, max).await {
         Ok(bytes) if bytes.len() as u64 == item_size(item) => Ok(Some(bytes)),
         Ok(_) => {
-            ctx.stat(|s| s.download_failures += 1);
+            ctx.record_download_failure();
             Ok(None)
         }
         Err(e) => {
             tracing::warn!(file_id = %item.file_id, error = %e, "metadata download failed");
-            ctx.stat(|s| s.download_failures += 1);
+            ctx.record_download_failure();
             Ok(None)
         }
     }

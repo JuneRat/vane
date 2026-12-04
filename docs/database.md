@@ -96,7 +96,7 @@
 | `account_id` | `UUID` | `NOT NULL REFERENCES accounts(id) ON DELETE RESTRICT` |
 | `remote_root_id` | `VARCHAR(64)` | `NOT NULL`，网盘根目录 ID（19 位按字符串存） |
 | `remote_root_path` | `TEXT` | `NOT NULL`，规范化远端根路径 |
-| `local_root` | `TEXT` | `NOT NULL UNIQUE`，规范化本地绝对根目录（应用层同时校验禁父子嵌套重叠） |
+| `local_root` | `TEXT` | `NOT NULL UNIQUE`，规范化本地绝对根目录（应用层全局校验禁父子嵌套重叠） |
 | `last_run_seq` | `BIGINT` | `NOT NULL DEFAULT 0`，任务内严格单调递增同步序号计数器 |
 | `delete_budget_config` | `JSONB` | `NOT NULL DEFAULT '{}'::jsonb`，视频与元数据各自删除预算阈值 |
 | `pending_alert_after` | `TIMESTAMPTZ` | 可空，按任务汇总发送待审批删除告警的下一次允许领取时间 |
@@ -106,11 +106,11 @@
 | `sync_options` | `JSONB` | `[0011] NOT NULL DEFAULT '{}'::jsonb`，`exclude_dirs/exclude_files` 名称规则、`min_video_bytes` 最小视频字节数与 `download_nfo/download_subtitles/download_images`；旧行按兼容默认值经 `SyncOptions::new` 还原，规则及阈值约束见 [同步分类](architecture.md#63-分类落盘与-strm-命名规则) |
 | `cron_expr` | `VARCHAR(64)` | 兼容旧数据；调度器忽略。API 拒绝非空写入，完整扫描仅手动指定目录 |
 | `incremental_cron_expr` | `VARCHAR(64)` | `[0002 迁移新增]` 可空；增量同步（P2-1.3）的调度表达式，保留 Cron **归一化与校验**（5 段前补秒位、6/7 段原样、非法 `400`；`PATCH` 省略保持、`null` 清空），经 `SyncTaskParams` 同一长度规则（≤ 64）入库 |
-| `incremental_watermark` | `TIMESTAMPTZ` | 单调时间游标。NULL 时仅从本轮开始减安全窗口读取近期文件，不退化全量。仅无列表/下载/文件系统错误的 INCREMENTAL 推进到本轮开始与最大暂存 mtime 较大者；FULL/其他模式不推进，PATCH 不修改 |
+| `incremental_watermark` | `TIMESTAMPTZ` | 单调时间游标。NULL 时仅从本轮开始减安全窗口读取近期文件，不退化全量。仅无列表/下载/文件系统错误的 INCREMENTAL 推进到本轮开始与最大暂存 mtime 较大者；推进资格来自物化阶段结果而非观测计数；FULL/其他模式不推进，PATCH 不修改 |
 | `enabled` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` |
 
 - **约束与不可变性**：
-  - 同 `account_id` 下建 `UNIQUE (account_id, remote_root_id)`，且应用层在创建任务时拒绝同账号重叠目录树；
+  - 同 `account_id` 下建 `UNIQUE (account_id, remote_root_id)`；创建任务或修改无记录任务的归属根时，在 `SyncRoots` 事务级 advisory lock 下于同一短事务读取、检查并写入，拒绝任意任务间本地根父子重叠，以及同账号内远端根父子重叠；
   - **Phase 1 归属字段不可变**：任务一旦产生任何 `media_files`、`sync_runs` 或 `pending_deletes` 记录，普通 `PATCH` **严禁修改 `account_id`、`remote_root_id`、`local_root`**（返回 `409 Conflict`），所有任务管理变更均须持有任务级 `PgAdvisoryLockGuard`。
 
 ### 2.5 `task_media_servers`（M:N 绑定表）
@@ -259,6 +259,10 @@
 
 策略还原经 `vane_core::prewarm::PrewarmPolicy` 验证。配置和进度均用独立短语句提交；进度写回必须匹配 `task_id + generation + (enabled OR manual_requested)`。单次请求通过独立标记入队，拒绝已有排队/进行中的批次，沿用服务端/偏移游标；终态原子清标记，定时关闭时清调度期限。配置保存清单次标记并换代。轮次不创建 `sync_runs`，不推进同步水印、缺失计数或删除状态。进度按媒体服务器实例及偏移保存，故障后重新查询完整性；不复制媒体服务器轨道数据。具体字段含义、错误退避与停止语义见 [预热契约](mediainfo-prewarm.md)。整库备份包含本表；三种主密钥模式的恢复回归逐列比较配置、代次、调度期限和扫描状态。恢复实例接管时启用的任务会按保存期限继续，恢复演练本身仅执行只读校验入口。
 
+### 2.12 `route_config_state`（运行态路由配置修订）
+
+迁移 `[0017]` 建立单例行，`revision BIGINT NOT NULL` 从 1 开始。对 `sync_tasks` 的插入、删除及 `local_root` 更新，对 `media_servers` 的增删改，以及对 `task_media_servers` 的增删改，均在同一数据库事务内递增修订号；事务回滚不发布修订。它是 core 与 proxy 路由快照的版本来源，不是业务实体或可由管理 API 修改的配置。core 以只读 `REPEATABLE READ` 事务同时读取修订号、任务根、实例和绑定，sidecar 随快照携带修订号；proxy 只接受不低于当前值的快照，防止较旧的并发读取晚到覆盖新路由。
+
 ## 3. `media_files` 索引与热路径解析
 
 ### 3.1 索引设计
@@ -380,7 +384,7 @@
 
 ### 5.1 Token 轮换乐观锁（`accounts.token_version`）
 
-**严禁在打开的 PG 事务内调用外部 HTTP `/open/refreshToken`**。CAS 落盘时 `VersionConflict` 视为并发赢家已写入（不覆盖、改用存储中的新凭据）；DB 瞬断时有界退避重试，耗尽后新凭据对缓冲于进程内存并在下次加载时重试持久化（见 architecture.md §5.1 编排落地约定）。Wave 0 实测：刷新返回**全新**的双 Token（`expires_in = 7200`），旧 `refresh_token` 立即作废但其重放与数秒内的再次刷新均返回 `40140117`（故该码须先重读 `token_version` 再决定是否冷却，见 architecture.md §5.2）；**旧 `access_token` 在刷新后仍有效直至自然过期**，因此无需为播放通道做令牌切换同步。编排层在事务外完成刷新后，通过短事务提交：
+**严禁在打开的 PG 事务内调用外部 HTTP `/open/refreshToken`**。CAS 落盘时 `VersionConflict` 视为并发赢家已写入（不覆盖、改用存储中的新凭据）；DB 瞬断时有界退避重试，耗尽后新凭据对缓冲于进程内存并在下次加载时重试持久化（见 architecture.md §5.1 编排落地约定）。播放请求超时只结束请求方等待，Token 刷新任务继续完成 CAS 与重试；该任务由 resolver 的后台任务注册表纳入优雅停机排空，超过统一停机宽限期才中止。Wave 0 实测：刷新返回**全新**的双 Token（`expires_in = 7200`），旧 `refresh_token` 立即作废但其重放与数秒内的再次刷新均返回 `40140117`（故该码须先重读 `token_version` 再决定是否冷却，见 architecture.md §5.2）；**旧 `access_token` 在刷新后仍有效直至自然过期**，因此无需为播放通道做令牌切换同步。编排层在事务外完成刷新后，通过短事务提交：
 
 ```sql
 UPDATE accounts
@@ -396,7 +400,7 @@ PostgreSQL 会话级锁绑定在具体数据库会话上，而 `sqlx::pool::Pool
 
 1. **连接资源隔离**：组合根只创建一份 `PgLockManager` 并克隆给同步、事件、预热、管理操作、启动恢复和令牌编排器。普通查询池上限 10；后台锁池上限 4；令牌刷新锁池独立上限 2，总上限 16 条/进程。先获取进程级准入，再占用锁会话；阻塞准入等待不占数据库连接，try-lock 在容量满时立即返回忙（管理端沿用 `409 task_busy`）。后台工作持锁时仍可查询、提交进度和刷新令牌。此限额是每进程的，跨进程互斥仍由 PG advisory lock 保证。
 2. **禁止直接在 `&PgPool` 上执行会话级加锁**：所有加锁统一通过 `PgAdvisoryLockGuard` 从连接池取出并独占持有一条**固定 `PoolConnection<Postgres>`**。
-3. **64 位确定性锁键命名空间（推荐实现）**：使用单参数 `pg_try_advisory_lock(key::bigint)` / `pg_advisory_lock(key::bigint)`，锁键采用「高 8 位域标签（`0x01` = `sync_task`、`0x02` = `account_token_refresh`、`0x03` = `prewarm`、`0x04` = `account_events`）+ 低 56 位实体 UUID 的 BLAKE3 确定性截断」，避免 32 位哈希碰撞与跨业务域串锁；任务级锁由同步运行、删除审批及 `sync_tasks` 管理变更共享。预热每个步骤以独立 `prewarm` 域锁防多实例并发，不占用同步任务锁；配置更新用 `sync_task` 锁和 `generation` 使旧工作失效。同步、预热及事件采集工作器为了执行互斥，可在外部 HTTP 期间持会话锁，绝不打开事务。管理端事件凭据验证的 OpenAPI/Cookie 探测在 AccountEvents 锁外完成，仅落库阶段加锁并二次验证账号。
+3. **64 位确定性锁键命名空间（推荐实现）**：会话锁使用单参数 `pg_try_advisory_lock(key::bigint)` / `pg_advisory_lock(key::bigint)`，事务互斥使用对应的 `pg_advisory_xact_lock`；锁键采用「高 8 位域标签（`0x01` = `sync_task`、`0x02` = `account_token_refresh`、`0x03` = `prewarm`、`0x04` = `account_events`、`0x05` = 全局 `sync_roots`）+ 低 56 位实体 UUID 的 BLAKE3 确定性截断」，避免 32 位哈希碰撞与跨业务域串锁；任务级锁由同步运行、删除审批及 `sync_tasks` 管理变更共享。创建任务及更改无记录任务归属时，以固定 nil UUID 作为 `sync_roots` 实体键，在同一短事务先取 `pg_advisory_xact_lock`、再读全量根目录并完成校验与写入，事务结束自动释放，不依赖单任务锁解决跨任务交错。预热每个步骤以独立 `prewarm` 域锁防多实例并发，不占用同步任务锁；配置更新用 `sync_task` 锁和 `generation` 使旧工作失效。同步、预热及事件采集工作器为了执行互斥，可在外部 HTTP 期间持会话锁，绝不打开事务。管理端事件凭据验证的 OpenAPI/Cookie 探测在 AccountEvents 锁外完成，仅落库阶段加锁并二次验证账号。
 4. **管理操作非阻塞准入**：任务 PATCH/DELETE、预热配置/手动排队、事件启停/保存用 try-lock，锁忙立即返回 `409 task_busy`。`with_try_lock` 先捕获操作结果，再显式解锁，最后透传成功或错误；普通验证/数据库错误不能依赖 Drop 关闭连接。
 5. **显式确认解锁**：正常退出必须调用 `guard.unlock().await`，在同一条固定连接上执行 `pg_advisory_unlock(...)`；**仅当确认返回 `true` 后，才允许将该连接归还连接池**；服务端返回 `false`（会话已不持有该锁，守卫无法解释此状态）与 RPC 出错同样走下条的 `detach` 路径，绝不回收会话。
 6. **取消 / 超时 / Panic / 停机兜底**：

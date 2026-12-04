@@ -335,7 +335,7 @@ mod tests {
     #[test]
     fn rejects_empty_duplicate_and_invalid_version_selections() {
         let file = RepairFile {
-            id: Uuid::new_v4(),
+            id: Uuid::now_v7(),
             row_version: 1,
         };
         assert!(RepairRequest::new(RepairAction::Retry, vec![]).is_err());

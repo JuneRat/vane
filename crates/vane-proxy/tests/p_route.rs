@@ -15,7 +15,28 @@ use common::*;
 use tower::ServiceExt;
 use vane_core::enums::QuotaClass;
 use vane_core::ids::{MediaServerId, PlayKey, TaskId};
-use vane_proxy::{PRouteScope, ResolveError};
+use vane_proxy::{PRouteScope, ResolveError, ServerTable};
+
+#[test]
+fn older_routing_revision_cannot_replace_a_newer_snapshot() {
+    let resolver = Arc::new(RecordingResolver::new());
+    let state = state(config(), vec![], resolver);
+    assert!(state.set_snapshot_versioned(config(), ServerTable::new(vec![]), 20));
+    let stale = server(
+        1,
+        ServerSpec {
+            host: Some("stale.media"),
+            port: None,
+            upstream: "http://stale-upstream".to_owned(),
+            scope: vec![],
+            roots: vec![],
+            prefixes: vec![],
+        },
+    );
+    assert!(!state.set_snapshot_versioned(config(), ServerTable::new(vec![stale]), 19));
+    assert_eq!(state.snapshot().config_revision, 20);
+    assert!(state.servers().servers().is_empty());
+}
 
 fn get(uri: &str) -> Request<Body> {
     let mut req = request(axum::http::Method::GET, uri);

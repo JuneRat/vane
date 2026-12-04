@@ -18,7 +18,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -188,12 +191,68 @@ struct FetchDeps {
     cfg: ResolverConfig,
 }
 
+struct FetchWork {
+    key: CacheKey,
+    info: AccountInfo,
+    play_key: PlayKey,
+    user_agent: String,
+    class: QuotaClass,
+    cell: Arc<Cell>,
+}
+
 /// The `:8097` / `:19798` link source.
 pub struct DirectLinkResolver {
     lookup: Arc<dyn ManagedLookup>,
     deps: Arc<FetchDeps>,
+    fetches: Arc<FetchTaskRegistry>,
     #[cfg(feature = "test-hooks")]
     hooks: Hooks,
+}
+
+#[derive(Default)]
+struct FetchTaskRegistry {
+    handles: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    active: Arc<AtomicUsize>,
+}
+
+struct FetchActiveGuard(Arc<AtomicUsize>);
+
+impl Drop for FetchActiveGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl FetchTaskRegistry {
+    fn spawn(&self, fut: impl std::future::Future<Output = ()> + Send + 'static) {
+        self.active.fetch_add(1, Ordering::SeqCst);
+        let guard = FetchActiveGuard(Arc::clone(&self.active));
+        let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        handles.retain(|h| !h.is_finished());
+        handles.push(tokio::spawn(async move {
+            let _guard = guard;
+            fut.await;
+        }));
+    }
+
+    async fn drain(&self, grace: Duration) -> usize {
+        let deadline = tokio::time::Instant::now() + grace;
+        while self.active.load(Ordering::SeqCst) > 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let handles = std::mem::take(&mut *self.handles.lock().unwrap_or_else(|e| e.into_inner()));
+        let mut aborted = 0;
+        for handle in &handles {
+            if !handle.is_finished() {
+                handle.abort();
+                aborted += 1;
+            }
+        }
+        for handle in handles {
+            let _ = handle.await;
+        }
+        aborted
+    }
 }
 
 /// Async suspension point injected by race tests.
@@ -249,6 +308,7 @@ impl DirectLinkResolver {
                 gate: tokio::sync::Mutex::new(()),
                 cfg,
             }),
+            fetches: Arc::new(FetchTaskRegistry::default()),
             #[cfg(feature = "test-hooks")]
             hooks: Hooks::default(),
         })
@@ -269,6 +329,12 @@ impl DirectLinkResolver {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .len()
+    }
+
+    /// Finish in-flight token rotations during graceful shutdown; tasks that
+    /// exceed the shutdown grace are aborted with the rest of the app.
+    pub async fn drain_fetches(&self, grace: Duration) -> usize {
+        self.fetches.drain(grace).await
     }
 
     /// Install a hook invoked right after the initial cache miss and before
@@ -321,18 +387,18 @@ impl DirectLinkResolver {
             let ua = ua.clone();
             async move { driver.download_url(&creds, &play_key, &ua).await }
         });
-        match tokio::time::timeout(deps.cfg.hard_timeout, call).await {
-            Ok(Ok(link)) => {
+        match call.await {
+            Ok(link) => {
                 deps.governor.on_success(info.id, domain);
                 Ok(ResolvedLink {
                     location: link.url,
                     expires_at: link.expires_at,
                 })
             }
-            Ok(Err(OrchestrationError::Driver(vane_drivers::DriverError::Upstream {
+            Err(OrchestrationError::Driver(vane_drivers::DriverError::Upstream {
                 kind: vane_drivers::ErrorKind::RateLimited,
                 ..
-            }))) => {
+            })) => {
                 // A real 429: trip this request's breaker (a playback 429 also
                 // trips Sync inside the governor, §5.2) and persist exactly
                 // the deadlines the governor computed, so the database
@@ -342,7 +408,7 @@ impl DirectLinkResolver {
                 tracing::warn!(account = %info.id, ?domain, "link fetch rate limited: 503, breakers opened");
                 Err(ResolveError::RateLimited)
             }
-            Ok(Err(OrchestrationError::InCooldown { .. })) => {
+            Err(OrchestrationError::InCooldown { .. }) => {
                 // Refresh channel in cooldown (40140117): not a 429 — the
                 // breakers stay as they are, background sync is paused.
                 if let Err(e) = deps.orchestrator.pause_sync(info.id).await {
@@ -351,8 +417,7 @@ impl DirectLinkResolver {
                 tracing::warn!(account = %info.id, "link fetch refused: refresh channel in cooldown; playback 503, background sync paused");
                 Err(ResolveError::RateLimited)
             }
-            Ok(Err(e)) => Err(ResolveError::Upstream(e.to_string())),
-            Err(_) => Err(ResolveError::Upstream("downurl timed out".into())),
+            Err(e) => Err(ResolveError::Upstream(e.to_string())),
         }
     }
 
@@ -374,16 +439,16 @@ impl DirectLinkResolver {
         }
     }
 
-    fn spawn_fetch(
-        deps: Arc<FetchDeps>,
-        key: CacheKey,
-        info: AccountInfo,
-        play_key: PlayKey,
-        user_agent: String,
-        class: QuotaClass,
-        cell: Arc<Cell>,
-    ) {
-        tokio::spawn(async move {
+    fn spawn_fetch(fetches: Arc<FetchTaskRegistry>, deps: Arc<FetchDeps>, work: FetchWork) {
+        fetches.spawn(async move {
+            let FetchWork {
+                key,
+                info,
+                play_key,
+                user_agent,
+                class,
+                cell,
+            } = work;
             let _guard = CellGuard {
                 table: Arc::clone(&deps.inflight),
                 key: key.clone(),
@@ -493,20 +558,22 @@ impl LinkResolver for DirectLinkResolver {
         };
         if is_initiator {
             Self::spawn_fetch(
+                Arc::clone(&self.fetches),
                 Arc::clone(&self.deps),
-                key.clone(),
-                info,
-                req.play_key.clone(),
-                req.user_agent.to_owned(),
-                req.class,
-                Arc::clone(&cell),
+                FetchWork {
+                    key: key.clone(),
+                    info,
+                    play_key: req.play_key.clone(),
+                    user_agent: req.user_agent.to_owned(),
+                    class: req.class,
+                    cell: Arc::clone(&cell),
+                },
             );
         }
         // Everyone — including the initiator — waits on the subscription, so a
         // dropped caller only cancels its own wait.
         let mut rx = cell.subscribe();
-        let grace = self.deps.cfg.hard_timeout + Duration::from_secs(5);
-        match tokio::time::timeout(grace, rx.wait_for(|v| v.is_some())).await {
+        match tokio::time::timeout(self.deps.cfg.hard_timeout, rx.wait_for(|v| v.is_some())).await {
             Ok(Ok(value)) => value
                 .clone()
                 .unwrap_or_else(|| Err(ResolveError::Upstream("empty singleflight result".into()))),
