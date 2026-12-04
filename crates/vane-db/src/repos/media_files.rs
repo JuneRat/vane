@@ -6,7 +6,7 @@ use uuid::Uuid;
 use vane_core::{
     entity::MediaFile,
     enums::{DriverKind, FileCategory, FileStatus, PendingDeleteResolution},
-    ids::{MediaFileId, PlayKey, Sha1Hex, TaskId},
+    ids::{MediaFileId, PlayKey, Sha1Hex, SyncRunId, TaskId},
 };
 
 use crate::{
@@ -512,6 +512,34 @@ pub async fn list_live(pool: &PgPool, task_id: TaskId) -> Result<Vec<MediaFile>>
     .fetch_all(pool)
     .await?;
     rows.into_iter().map(MediaFile::try_from).collect()
+}
+
+/// Only existing identities observed by a partial run. Partial materialization
+/// never re-identifies vanished objects or converges unrelated orphan intents.
+pub async fn list_staged_live(
+    pool: &PgPool,
+    task_id: TaskId,
+    run_id: SyncRunId,
+) -> Result<Vec<MediaFile>> {
+    let rows: Vec<MediaFileRow> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM media_files m WHERE task_id = $1 AND status <> $2
+         AND EXISTS (SELECT 1 FROM sync_run_items s WHERE s.sync_run_id=$3 AND s.file_id=m.file_id)
+         ORDER BY remote_rel_path, file_id"
+    ))
+    .bind(task_id.as_uuid())
+    .bind(FileStatus::Deleted.as_str())
+    .bind(run_id.as_uuid())
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(MediaFile::try_from).collect()
+}
+
+/// Preserve collision protection across the entire task without loading full
+/// entities for files outside a partial scan.
+pub async fn live_local_paths(pool: &PgPool, task_id: TaskId) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT local_rel_path FROM media_files WHERE task_id=$1 AND status<>$2 AND local_rel_path IS NOT NULL"
+    ).bind(task_id.as_uuid()).bind(FileStatus::Deleted.as_str()).fetch_all(pool).await?)
 }
 
 /// Live rows that currently hold `rel_path` on disk (the partial unique index

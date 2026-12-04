@@ -860,7 +860,11 @@ pub async fn insert_intent(
         category,
         remote_rel,
         local.unwrap_or("placeholder"),
-        10,
+        if category == FileCategory::Video {
+            100 * 1024 * 1024
+        } else {
+            10
+        },
         None,
         None,
         OffsetDateTime::now_utc(),

@@ -198,3 +198,87 @@ async fn all_sync_modes_apply_task_threshold_and_metadata_rules() {
         assert!(driver.download_calls.lock().unwrap().is_empty(), "{mode}");
     }
 }
+
+#[tokio::test]
+#[ignore]
+async fn excluded_crash_intents_resume_only_after_policy_reincludes_them() {
+    let Some((_, _, original, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    fs::write(
+        dir.path().join("Writing.strm"),
+        strm_url("writing", "mkv").as_bytes(),
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("Moved.strm"),
+        strm_url("moving", "mkv").as_bytes(),
+    )
+    .unwrap();
+    let writing = insert_intent(
+        &engine.pool,
+        &original,
+        "801",
+        "Writing.mkv",
+        FileCategory::Video,
+        Some("writing"),
+        FileStatus::Writing,
+        Some("Writing.strm"),
+        None,
+    )
+    .await;
+    let moving = insert_intent(
+        &engine.pool,
+        &original,
+        "802",
+        "Moving.mkv",
+        FileCategory::Video,
+        Some("moving"),
+        FileStatus::Moving,
+        Some("Moving.strm"),
+        Some("Moved.strm"),
+    )
+    .await;
+    let excluded = configured(
+        &original,
+        SyncOptionsParams {
+            min_video_bytes: 200 * MB,
+            ..Default::default()
+        },
+    );
+    sync_tasks::update(&engine.pool, &excluded).await.unwrap();
+    driver.root(vec![]);
+    for _ in 0..3 {
+        let report = run(&engine, &excluded).await;
+        assert_eq!(report.stats.intents_converged, 0);
+        for expected in [&writing, &moving] {
+            let current = media_files::get(&engine.pool, expected.id())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(current.status(), expected.status());
+            assert_eq!(current.row_version(), expected.row_version());
+            assert_eq!(
+                current.pending_target_path(),
+                expected.pending_target_path()
+            );
+            assert_eq!(current.missing_scans(), 0);
+        }
+    }
+    sync_tasks::update(&engine.pool, &original).await.unwrap();
+    let report = run(&engine, &original).await;
+    assert_eq!(report.stats.intents_converged, 2);
+    for (expected, path) in [(&writing, "Writing.strm"), (&moving, "Moved.strm")] {
+        let current = media_files::get(&engine.pool, expected.id())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.status(), FileStatus::Active);
+        assert_eq!(current.local_rel_path(), Some(path));
+        assert_eq!(current.pending_target_path(), None);
+        assert_eq!(
+            read(&dir.path().join(path)),
+            strm_url(expected.play_key().unwrap().as_str(), "mkv").as_bytes()
+        );
+    }
+}

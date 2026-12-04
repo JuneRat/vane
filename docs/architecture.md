@@ -534,6 +534,8 @@ MediaInfo 预热已于 2026-12-02 完成隔离测试库和真实 115 的[协议�
 
 会话锁统一经组合根共享的 `PgLockManager`：查询 10、后台锁 4、刷新锁 2 个连接上限；后台饱和时普通查询和刷新仍有独立资源。调度的阻塞调用在信号量上等待；手动 try-lock 容量满返回 `409 task_busy`，尚未创建运行记录。事件采集内的任务准入使用 try-lock，容量不足保留提示待下轮处理。`vane_db_pool_connections` / `vane_db_pool_idle` 按 query/background/refresh 分池，`vane_lock_limit`、`vane_lock_admitted`、`vane_lock_waiting`、`vane_lock_busy_total` 和 `vane_lock_wait_seconds_sum/count` 按 background/refresh 观测准入；wait 统计包含取消等待，不代表所有 SQL 的延迟。
 
+物化阶段一次建立 `file_id`、缺失项 `play_key`、缺失项 `(sha1,size)` 哈希索引，匹配开销由逐项线性扫描变为平均 O(N+M)。歧义键整轮保持歧义，play key 不唯一时仍可尝试唯一指纹；过滤、目录作用域与再次读取数据库防止重复纳管的校验保持。部分扫描通过 staging EXISTS 只读取本轮 ID 的完整实体，另取全任务本地路径保留命名防冲突。FULL 仍需完整事实集合；staging、FULL 实体和本地路径仍有线性内存开销，未声称已实现全流程流式分页。
+
 ## 9. Phase 3：core 与无状态 proxy（2026-12-03）
 
 `vane [all]` 保持单进程默认部署。`vane core` 启动数据库、Admin API、同步调度、预热、告警与唯一 DirectLinkResolver/QuotaGovernor/Singleflight/CDN 缓存，默认仍提供内部 resolver；不绑定主代理或媒体服务器额外端口。`vane proxy` 只连接 core，持有脱敏路由策略、客户端鉴权/路径缓存及活跃播放窗口；不加载数据库、主密钥、115 App ID、网盘令牌或媒体服务器管理员 API Key。`MediaServerRoute` 已移除管理员密钥，后台通知仍从 core 的领域配置单独读取。

@@ -122,12 +122,26 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<()> {
         }
     }
 
-    let live = media_files::list_live(pool, ctx.task.id()).await?;
+    let live = if ctx.partial {
+        media_files::list_staged_live(pool, ctx.task.id(), ctx.run_id).await?
+    } else {
+        media_files::list_live(pool, ctx.task.id()).await?
+    };
+    let index = LiveIndex::new(&live, &staged_ids, !ctx.partial);
     let mut taken: Taken = HashMap::new();
-    for row in &live {
-        if let Some(rel) = row.local_rel_path() {
-            let (dir, name) = split_local(rel);
-            taken.entry(dir).or_default().insert(name.to_owned());
+    // Names outside a partial scan still reserve their local paths. Fetch only
+    // paths for that case, instead of every complete domain entity in the task.
+    let mut reserve = |rel: &str| {
+        let (dir, name) = split_local(rel);
+        taken.entry(dir).or_default().insert(name.to_owned());
+    };
+    if ctx.partial {
+        for rel in media_files::live_local_paths(pool, ctx.task.id()).await? {
+            reserve(&rel);
+        }
+    } else {
+        for rel in live.iter().filter_map(|row| row.local_rel_path()) {
+            reserve(rel);
         }
     }
 
@@ -150,7 +164,7 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<()> {
             Some(&item.file_id),
         );
         let before = ctx.stats_snapshot();
-        if let Err(e) = sync_item(ctx, item, &live, &staged_ids, &mut taken).await {
+        if let Err(e) = sync_item(ctx, item, &index, &mut taken).await {
             match e {
                 e @ (SyncError::Db(_) | SyncError::Core(_)) => return Err(e),
                 e => {
@@ -482,8 +496,7 @@ fn plan_path(
 async fn sync_item(
     ctx: &RunCtx<'_>,
     item: &SyncRunItemRow,
-    live: &[DomainFile],
-    staged_ids: &HashSet<&str>,
+    index: &LiveIndex<'_>,
     taken: &mut Taken,
 ) -> Result<()> {
     let pool = ctx.db();
@@ -501,10 +514,10 @@ async fn sync_item(
     // file_id)` — and the candidate not yet re-identified by an earlier
     // arrival of this run. The fallback reads "vanished" as "not staged this
     // run", which only a full scan is entitled to say.
-    let (existing, adopted) = match live.iter().find(|r| r.file_id().as_str() == item.file_id) {
+    let (existing, adopted) = match index.by_id.get(item.file_id.as_str()).copied() {
         Some(r) => (r, false),
         None if ctx.partial => return create_new(ctx, item, category, taken).await,
-        None => match move_candidate(live, item, staged_ids).filter(|r| {
+        None => match index.move_candidate(item).filter(|r| {
             ctx.covers(r.remote_rel_path())
                 && ctx.task.sync_options().includes_file(
                     r.remote_rel_path(),
@@ -744,38 +757,61 @@ async fn refresh_held_content(
     }
 }
 
-/// `Some` only when the iterator yields exactly one element.
-fn only<'a>(mut hits: impl Iterator<Item = &'a DomainFile>) -> Option<&'a DomainFile> {
-    let first = hits.next()?;
-    hits.next().is_none().then_some(first)
+/// A fixed snapshot: every file ID is indexed; only vanished identities are
+/// candidates for a full scan. Ambiguous keys stay ambiguous for the entire run,
+/// even after an earlier arrival adopts one row. Live DB checks still prevent
+/// adopting the same row twice. Partial scans never build fallback indexes.
+struct LiveIndex<'a> {
+    by_id: HashMap<&'a str, &'a DomainFile>,
+    by_play_key: HashMap<&'a str, Option<&'a DomainFile>>,
+    by_fingerprint: HashMap<(&'a str, u64), Option<&'a DomainFile>>,
 }
 
-/// Move matching beyond `file_id` (architecture.md §6.4): a live row whose
-/// remote copy vanished this run but whose `play_key`, or unique `(sha1,
-/// size)`, equals the new arrival's is the same object under a new id
-/// (copied on the netdisk, then the original deleted). Ambiguity — several
-/// vanished rows fit — yields `None` so nothing is guessed.
-fn move_candidate<'a>(
-    live: &'a [DomainFile],
-    item: &SyncRunItemRow,
-    staged_ids: &HashSet<&str>,
-) -> Option<&'a DomainFile> {
-    let vanished = |r: &&DomainFile| !staged_ids.contains(r.file_id().as_str());
-    if let Some(pk) = item.play_key.as_deref()
-        && let Some(r) = only(
-            live.iter()
-                .filter(vanished)
-                .filter(|r| r.play_key().is_some_and(|p| p.as_str() == pk)),
-        )
-    {
-        return Some(r);
+impl<'a> LiveIndex<'a> {
+    fn new(live: &'a [DomainFile], staged_ids: &HashSet<&str>, full: bool) -> Self {
+        let mut index = Self {
+            by_id: HashMap::with_capacity(live.len()),
+            by_play_key: HashMap::new(),
+            by_fingerprint: HashMap::new(),
+        };
+        for row in live {
+            index.by_id.insert(row.file_id().as_str(), row);
+            if !full || staged_ids.contains(row.file_id().as_str()) {
+                continue;
+            }
+            if let Some(pk) = row.play_key() {
+                index
+                    .by_play_key
+                    .entry(pk.as_str())
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(row));
+            }
+            if let Some(sha1) = row.sha1() {
+                index
+                    .by_fingerprint
+                    .entry((sha1.as_str(), row.size_bytes()))
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(row));
+            }
+        }
+        index
     }
-    if let Some(s) = item.sha1.as_deref() {
-        return only(live.iter().filter(vanished).filter(|r| {
-            r.sha1().is_some_and(|x| x.as_str() == s) && r.size_bytes() == item_size(item)
-        }));
+
+    /// Preserve precedence: a unique play key wins; an absent OR ambiguous
+    /// play key may fall back to a unique (SHA1, size) fingerprint.
+    fn move_candidate(&self, item: &SyncRunItemRow) -> Option<&'a DomainFile> {
+        if let Some(pk) = item.play_key.as_deref()
+            && let Some(Some(row)) = self.by_play_key.get(pk)
+        {
+            return Some(row);
+        }
+        item.sha1.as_deref().and_then(|sha1| {
+            self.by_fingerprint
+                .get(&(sha1, item_size(item)))
+                .copied()
+                .flatten()
+        })
     }
-    None
 }
 
 /// A remote file with no live row: open a `WRITING` intent (reusing a `DELETED`
@@ -1291,3 +1327,6 @@ async fn download_meta(
         }
     }
 }
+
+#[cfg(test)]
+mod index_tests;
