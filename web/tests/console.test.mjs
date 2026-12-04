@@ -2477,3 +2477,94 @@ test("admin 401 cancels an open confirmation and restores an unobstructed login"
   await page.getByLabel("管理员令牌").fill("next-token");
   assert.equal(await page.getByLabel("管理员令牌").inputValue(), "next-token");
 });
+
+const logFixture = (fields = {}) => ({
+  id: "019b0000-0000-7000-8000-000000000001", node_id: "core", at: "2026-12-04T09:00:00Z",
+  level: "INFO", kind: "playback", target: "vane_proxy::access", message: "playback_access",
+  fields: { action: "redirect", reason: "direct_play", status: "302", elapsed_ms: "12.5" }, omitted_fields: 0,
+  ...fields,
+});
+const logResponse = (items = [logFixture()], fields = {}) => ({
+  items, next_before: null, scope: "recent_memory", sources: [
+    { node_id: "core", local: true, stale: false, capacity: 2000, last_report_at: null },
+    { node_id: "edge-a", local: false, stale: true, capacity: 200, last_report_at: "2026-12-04T08:00:00Z" },
+  ], ...fields,
+});
+
+test("logs are independent from run history with server filters pagination and safe rendering", async (t) => {
+  const requests = [];
+  const page = await consolePage(t, { handle(req) {
+    const url = new URL(req.url());
+    if (url.pathname !== "/api/v1/logs") return;
+    requests.push(url.searchParams.toString());
+    if (url.searchParams.has("before")) return { json: logResponse([logFixture({ id: "older", message: "older event" })]) };
+    if (url.searchParams.has("q")) return { json: logResponse([]) };
+    return { json: logResponse([logFixture(), logFixture({ id:"service", kind:"service", level:"WARN", message:"<img src=x onerror=alert(1)>", target:"vane_server::scheduler", fields:{task:"a"}, omitted_fields:2 })], { next_before:"cursor-1" }) };
+  }});
+  await go(page, "logs");
+  await page.getByRole("heading", {name:"日志", exact:true}).waitFor();
+  await page.getByText("playback_access", {exact:true}).waitFor();
+  assert.equal(await page.getByRole("list", {name:"日志列表"}).locator("li").count(), 2);
+  assert.equal(await page.locator('img[src="x"]').count(), 0);
+  await page.getByText("上报超时，内容可能过期", {exact:true}).waitFor();
+  await page.getByRole("button", {name:"更早日志",exact:true}).click();
+  await page.getByText("older event", {exact:true}).waitFor();
+  assert.equal(new URLSearchParams(requests.at(-1)).get("before"), "cursor-1");
+  await page.getByLabel("日志类型", {exact:true}).selectOption("playback");
+  await page.getByText("playback_access", {exact:true}).waitFor();
+  assert.equal(new URLSearchParams(requests.at(-1)).has("before"), false);
+  await page.getByLabel("最低级别", {exact:true}).selectOption("WARN");
+  await page.getByLabel("日志节点", {exact:true}).selectOption("edge-a");
+  await page.getByLabel("关键词", {exact:true}).fill("status=401");
+  await page.getByRole("button", {name:"搜索日志",exact:true}).click();
+  await page.getByText("当前缓存没有符合条件的日志。", {exact:false}).waitFor();
+  const query = new URLSearchParams(requests.at(-1));
+  assert.equal(query.get("kind"), "playback");
+  assert.equal(query.get("level"), "WARN");
+  assert.equal(query.get("node_id"), "edge-a");
+  assert.equal(query.get("q"), "status=401");
+  await page.getByRole("button", {name:"重置筛选",exact:true}).click();
+  await page.getByText("playback_access", {exact:true}).waitFor();
+  assert.equal(await page.getByLabel("关键词", {exact:true}).inputValue(), "");
+  await mkdir(new URL("../../target/web-logs-review/", import.meta.url), {recursive:true});
+  for (const width of [390,1440]) {
+    await page.setViewportSize({width,height:1000});
+    for (const theme of ["light","dark"]) {
+      if (width === 390) await page.getByRole("button", {name:"打开导航"}).click();
+      await page.getByLabel("外观", {exact:true}).selectOption(theme);
+      if (width === 390) await page.getByRole("button", {name:"打开导航"}).click();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.screenshot({path:new URL(`../../target/web-logs-review/logs-${width}-${theme}.png`,import.meta.url).pathname,fullPage:true,animations:"disabled"});
+    }
+  }
+});
+
+test("logs pause polling retain last snapshot on failure and clear on admin expiry", async (t) => {
+  let count = 0, failure = false, expired = false;
+  const page = await consolePage(t, { clock:true, handle(req) {
+    if (new URL(req.url()).pathname !== "/api/v1/logs") return;
+    count++;
+    if (expired) return {status:401,json:{error:{code:"unauthorized",message:"expired"}}};
+    if (failure) return {status:503,json:{error:{code:"unavailable",message:"try again"}}};
+    return {json:logResponse()};
+  }});
+  await go(page,"logs");
+  await page.getByText("playback_access", {exact:true}).waitFor();
+  await page.getByRole("button",{name:"暂停自动刷新",exact:true}).click();
+  const paused = count;
+  await page.clock.runFor(10001);
+  assert.equal(count,paused);
+  failure = true;
+  await page.getByRole("button",{name:"刷新",exact:true}).click();
+  await page.getByRole("alert").filter({hasText:"日志读取失败"}).waitFor();
+  await page.getByText("playback_access", {exact:true}).waitFor();
+  failure = false;
+  expired = true;
+  await page.getByRole("button",{name:"恢复自动刷新",exact:true}).click();
+  await page.clock.runFor(10001);
+  await page.getByLabel("管理员令牌").waitFor();
+  assert.equal(await page.getByText("playback_access", {exact:true}).count(),0);
+  const stopped = count;
+  await page.clock.runFor(30001);
+  assert.equal(count,stopped);
+});

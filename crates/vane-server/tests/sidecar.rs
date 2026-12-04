@@ -41,6 +41,110 @@ async fn serve(router: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
 }
 
 #[tokio::test]
+async fn web_logs_capture_real_proxy_rejections_and_validate_sidecar_reports() {
+    use tower::ServiceExt;
+    use tracing::instrument::WithSubscriber;
+    use tracing_subscriber::prelude::*;
+    use vane_core::node::NodeId;
+    use vane_server::logs::{LogStore, Query};
+    let f = fixture("http://media.fixture:8096", ServerKind::Emby);
+    let edge = LogStore::new(NodeId::new("edge-a").unwrap());
+    let subscriber = tracing_subscriber::registry().with(edge.layer());
+    let response = f
+        .core
+        .proxy_router(8097)
+        .oneshot(
+            axum::http::Request::builder()
+                .uri("/Videos/private-item/stream?private=secret")
+                .header("Host", "media.fixture")
+                .header("Cookie", "private-cookie")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .with_subscriber(subscriber)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 401);
+    let logs = LogStore::new(NodeId::new("core").unwrap());
+    let api = CoreSidecar::with_logs(
+        f.core,
+        Arc::new(|| Some(SecretString::new("private-sidecar"))),
+        Arc::new(vane_server::nodes::NodeRegistry::default()),
+        logs.clone(),
+    );
+    let (url, worker) = serve(api.router()).await;
+    let client = reqwest::Client::new();
+    let endpoint = format!("{url}/internal/v1/proxy/logs");
+    let body = serde_json::to_value(edge.report()).unwrap();
+    assert!(!body.to_string().contains("private"));
+    assert_eq!(
+        client
+            .post(&endpoint)
+            .bearer_auth("admin")
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    assert!(logs.page(&Query::default()).items.is_empty());
+    let mut cfg = bootstrap(&url);
+    cfg.sidecar_token = SecretString::new("private-sidecar");
+    let remote = RemoteLinkResolver::new(cfg).unwrap();
+    remote.report_logs(&edge).await.unwrap();
+    remote.report_logs(&edge).await.unwrap();
+    let page = logs.page(&Query::default());
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].node_id.as_str(), "edge-a");
+    assert_eq!(page.items[0].entry.fields["status"], "401");
+    for bad in [
+        serde_json::json!({"node_id":"edge-a","items":[{"message":"private-cookie"}]}),
+        {
+            let mut v = body.clone();
+            v["items"][0]["fields"]["url"] = "https://cdn.example/?token=private".into();
+            v
+        },
+        {
+            let mut v = body.clone();
+            v["items"] = serde_json::json!(vec![v["items"][0].clone(); 201]);
+            v
+        },
+    ] {
+        let response = client
+            .post(&endpoint)
+            .bearer_auth("private-sidecar")
+            .json(&bad)
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_client_error());
+        assert!(!response.text().await.unwrap().contains("private"));
+    }
+    assert_eq!(
+        client
+            .post(&endpoint)
+            .bearer_auth("private-sidecar")
+            .header("Content-Type", "application/json")
+            .body(" ".repeat(1024 * 1024 + 1))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        413
+    );
+    assert_eq!(logs.page(&Query::default()).items.len(), 1);
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let reporting = vane_server::sidecar::spawn_log_reporter(remote, edge, stop_rx);
+    stop_tx.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), reporting)
+        .await
+        .unwrap()
+        .unwrap();
+    worker.abort();
+}
+
+#[tokio::test]
 async fn usage_reports_require_sidecar_auth_replace_counts_and_bound_payloads() {
     let f = fixture("http://media.fixture:8096", ServerKind::Emby);
     let api = CoreSidecar::new(

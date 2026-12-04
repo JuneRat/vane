@@ -264,14 +264,18 @@ impl Cli {
     }
 }
 
-fn init_tracing(level: vane_core::enums::LogLevel) {
-    use tracing_subscriber::EnvFilter;
+fn init_tracing(level: vane_core::enums::LogLevel, logs: &Arc<vane_server::logs::LogStore>) {
+    use tracing_subscriber::{EnvFilter, prelude::*};
     let filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(level.as_str()));
-    tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_target(false)
-        .compact()
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_target(false)
+                .compact(),
+        )
+        .with(logs.layer())
         .init();
 }
 
@@ -292,7 +296,8 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    init_tracing(cfg.log_level);
+    let logs = vane_server::logs::LogStore::new(cfg.node_id.clone());
+    init_tracing(cfg.log_level, &logs);
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         node_id = cfg.node_id.as_str(),
@@ -305,7 +310,7 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
         env: Box::new(vane_core::config::SystemEnv),
         default_paths: DEFAULT_CONFIG_PATHS.to_vec(),
     };
-    let app = match App::bootstrap(cfg, source).await {
+    let app = match App::bootstrap_with_logs(cfg, source, logs).await {
         Ok(a) => a,
         Err(e) => {
             match e {
@@ -429,7 +434,8 @@ async fn run_proxy(cli: ConfigLayer) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    init_tracing(cfg.log_level);
+    let logs = vane_server::logs::LogStore::new(cfg.node_id.clone());
+    init_tracing(cfg.log_level, &logs);
     let remote = match RemoteLinkResolver::new(cfg.clone()) {
         Ok(remote) => remote,
         Err(e) => {
@@ -495,6 +501,8 @@ async fn run_proxy(cli: ConfigLayer) -> ExitCode {
             .map(|addr| addr.port()),
     )
     .spawn(shutdown_rx.clone());
+    let log_reporting =
+        vane_server::sidecar::spawn_log_reporter(remote.clone(), logs, shutdown_rx.clone());
     let reporting = pending.spawn(remote.clone(), shutdown_rx);
     tracing::info!(
         node_id = cfg.node_id.as_str(),
@@ -522,6 +530,7 @@ async fn run_proxy(cli: ConfigLayer) -> ExitCode {
     let _ = shutdown_tx.send(true);
     let _ = polling.await;
     let _ = reporting.await;
+    let _ = log_reporting.await;
     let _ = dedicated.await;
     let deadline = tokio::time::Instant::now() + GRACE;
     for mut handle in servers {

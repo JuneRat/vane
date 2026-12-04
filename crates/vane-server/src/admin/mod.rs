@@ -210,14 +210,19 @@ pub fn router(app: Arc<App>) -> Router {
 
 /// [`router`] with an explicit webhook limiter (tests construct their own).
 pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLimiter>) -> Router {
-    let core = crate::sidecar::CoreSidecar::with_nodes(
+    let core = crate::sidecar::CoreSidecar::with_logs(
         app.proxy.clone(),
         {
             let app = app.clone();
             Arc::new(move || app.cfg().sidecar_token.clone())
         },
         app.nodes.clone(),
+        app.logs.clone(),
     );
+    let logs_router = crate::logs::router(app.logs.clone(), {
+        let app = app.clone();
+        Arc::new(move || Some(app.cfg().admin_token.clone()))
+    });
     let state = Arc::new(AdminState {
         http: app.admin_http.clone(),
         diagnostics: tokio::sync::Semaphore::new(2),
@@ -317,6 +322,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route("/assets/app.css", get(ui_css))
         .fallback(ui_fallback)
         .with_state(state)
+        .merge(logs_router)
         .merge(core.router())
 }
 

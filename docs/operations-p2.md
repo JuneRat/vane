@@ -55,7 +55,7 @@ all/core 的 `/metrics` 和 proxy metrics 增加 `vane_instance_playback_request
 - `status` 是实际 HTTP 响应码；`failure` 是固定状态分类（例如 `unauthorized`、`not_found`、`bad_gateway`、`unavailable`），成功为 `none`。结合 `reason` 区分发生在哪个环节，不从原始错误正文猜原因。
 - `elapsed_ms` 从代理中间件收到请求计到响应头就绪，不读取或等待视频正文，不能表示完整下载/播放时长。302 只证明已发出跳转，不证明客户端随后成功访问 115 CDN。
 
-日志不记录请求路径/查询、条目或媒体源 ID、文件名、IP、UA、Host、Token、Cookie、请求/响应头、签名 Location 或原始错误正文。各独立 proxy 输出到自身容器日志；这些逐请求日志不入库，保留与轮转由容器日志系统负责，管理台播放计数口径保持原样。
+日志不记录请求路径/查询、条目或媒体源 ID、文件名、IP、UA、Host、Token、Cookie、请求/响应头、签名 Location 或原始错误正文。各独立 proxy 输出到自身容器日志；这些逐请求日志不入库，容器历史保留与轮转由容器日志系统负责，管理台播放计数口径保持原样。Web 中的近期副本见下节。
 
 根 Compose 的查看命令：
 
@@ -65,7 +65,19 @@ docker compose logs --tail=100 -f vane
 
 需要降低日志量时，在实际运行进程的环境中设置 `RUST_LOG=info,vane_proxy::access=warn`，保留失败记录；设置 `RUST_LOG=info,vane_proxy::access=off` 关闭这类日志。Docker 应将变量显式加入服务 `environment` 并重建容器；仅添加到未被 Compose 引用的 `.env` 不会传入容器。日志过滤在进程启动时加载，SIGHUP 不重载日志订阅器。
 
+## Web 日志面板
+
+「运维工具 → 日志」（`#/logs`）独立于「运行记录」：运行记录是持久化的同步任务审计；日志展示服务启动、调度、同步/预热异常及逐次播放访问事件。可按日志类型、最低级别、节点和关键词筛选，关键词匹配消息、模块或 `key=value` 字段，例如 `status=302`。支持分页、回到最新、手动刷新及暂停自动刷新；翻到较早页时暂停周期刷新，失败时保留同一查询的旧内容并提示过期，管理员令牌失效后清除页面。
+
+- 本机进程保留最近 **2,000 条**已脱敏记录，满后淘汰最旧项；独立 proxy 每 **5 秒**上报自身最近 **200 条**的替换快照。相同上报不会重复追加；高频期间超出窗口的记录不保证送达。这是近期排障窗口，不承诺完整播放审计。进程重启后重新收集，长期历史继续使用容器日志。
+- core 最多缓存 **64 个**独立节点的日志快照；90 秒未成功上报标记「上报超时」，保留最后内容，1 小时后淘汰。节点 ID 必须唯一，不能与 core 相同。尚未升级的 proxy 不上报，因此面板不会显示其日志；查看它自身的容器日志。远端按日志来源时钟排序，应保持节点时钟同步。
+- Collector 位于 `vane-server` 组合根，作为现有 tracing 的额外 Layer；与标准输出共用 `RUST_LOG` / `VANE_LOG_LEVEL` 过滤。只收集 Vane 模块，不收集第三方 HTTP/SQL 调试正文。只保存显式审核的固定消息和经过值域校验的字段（UUID、数值、固定类别），不复制请求/响应、URL、路径、文件名、Cookie、Token、原始 error、span 上下文等字段。未知或动态消息显示「动态消息已省略」，并显示被省略的字段数量。新增日志模板或可公开字段需同步审核 `logs/messages.rs` 与 `logs.rs`；不是靠字符串替换猜测凭据。
+- `GET /api/v1/logs` 使用实时 Admin Bearer，所有响应 `Cache-Control: no-store`。可选查询：`kind=service|playback`、`level=TRACE|DEBUG|INFO|WARN|ERROR`（最低级别）、`node_id`、`q`（最多 128 字符，不含控制字符）、`before=<UUID>`、`limit=1..200`（默认 100）；非法和未知参数返回固定 400，不回显输入。返回 `items`、`next_before`、`sources` 和 `scope=recent_memory`；记录含 UUID `id`、`node_id`、RFC3339 `at`、`level/kind/target/message`、字符串值 `fields` 和 `omitted_fields`。记录按事件 UUID v7 降序分页；翻页仅覆盖当前仍留在缓存中的记录，旧游标可能返回空页。
+- `POST /internal/v1/proxy/logs` 使用独立 Sidecar Token（Admin Token 不可替代），只接收 `{node_id, items}`，最多 1 MiB / 200 条、无重复事件 ID，接收端再次校验消息与字段；无效快照整体拒绝。上报独立于播放与路由快照循环，单次最多 2 秒，失败不影响播放，也不递归打印上报失败日志。无需 Docker socket、文件读取接口、数据库表或新的对外监听端口。
+
 ## 验证记录
+
+2026-12-04 Web 日志追加验证：fmt、全工作区 Clippy（`-D warnings`）和离线默认测试通过（326 项通过、155 项按约定忽略）；新增回归覆盖原始敏感字段与动态文本排除、日志级别、内存上限/分页、远端快照替换及 TTL、管理员令牌轮换、无缓存响应、Sidecar 鉴权/载荷限制和真实代理拒绝事件。前端 typecheck/lint/build、40 项 Playwright 回归通过，包含日志筛选/分页、暂停刷新、错误保留、401 清除与 390px/1440px 浅深色布局；不将 Mock 回归计为播放器真机兼容验证。本轮无迁移，未重跑完整 PG ignored 集成测试。
 
 2026-12-04 播放访问日志追加验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline -- -D warnings`、`cargo test --workspace --offline` 全部通过（320 项通过、155 项按约定忽略）。新增 7 项离线回归覆盖 GET/HEAD/Range/下载、普通及转码回源、上游 302、不合法直链、鉴权和取链失败、内部入口作用域、敏感字段不入日志、日志级别过滤，以及阻塞上游正文时仍立即记录响应头且保持流式传输。本次未重跑真实数据库、浏览器或候选镜像验收；旧候选镜像尚不包含此功能。
 

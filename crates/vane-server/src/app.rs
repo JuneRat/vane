@@ -160,6 +160,8 @@ pub struct App {
     /// Reverse-proxy state.
     pub proxy: Arc<ProxyState>,
     pub nodes: Arc<crate::nodes::NodeRegistry>,
+    /// Recent sanitized service and playback logs, never persisted to the DB.
+    pub logs: Arc<crate::logs::LogStore>,
     /// Debounced library refresh.
     pub notifier: Arc<Debouncer>,
     alerts: crate::alerts::AlertWorker,
@@ -226,13 +228,24 @@ impl App {
         cfg: StaticConfig,
         source: ReloadSource,
     ) -> Result<Arc<Self>, BootError> {
-        Self::bootstrap_with(
+        let logs = crate::logs::LogStore::new(cfg.node_id.clone());
+        Self::bootstrap_with_logs(cfg, source, logs).await
+    }
+
+    /// Use the collector installed before bootstrap so startup events are retained.
+    pub async fn bootstrap_with_logs(
+        cfg: StaticConfig,
+        source: ReloadSource,
+        logs: Arc<crate::logs::LogStore>,
+    ) -> Result<Arc<Self>, BootError> {
+        Self::bootstrap_inner(
             cfg,
             source,
             BootstrapDeps {
                 open115: Arc::new(Open115Driver::new()?),
                 storage_overrides: Vec::new(),
             },
+            logs,
         )
         .await
     }
@@ -242,6 +255,16 @@ impl App {
         cfg: StaticConfig,
         source: ReloadSource,
         deps: BootstrapDeps,
+    ) -> Result<Arc<Self>, BootError> {
+        let logs = crate::logs::LogStore::new(cfg.node_id.clone());
+        Self::bootstrap_inner(cfg, source, deps, logs).await
+    }
+
+    async fn bootstrap_inner(
+        cfg: StaticConfig,
+        source: ReloadSource,
+        deps: BootstrapDeps,
+        logs: Arc<crate::logs::LogStore>,
     ) -> Result<Arc<Self>, BootError> {
         let BootstrapDeps {
             open115,
@@ -319,6 +342,7 @@ impl App {
             .build()
             .map_err(|_| BootError::AdminClient)?;
         let app = Arc::new(Self {
+            logs,
             admin_http,
             cfg: ArcSwap::from_pointee(cfg),
             source,

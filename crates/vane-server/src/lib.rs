@@ -15,6 +15,7 @@ pub mod app;
 pub mod auth_sessions;
 pub mod events;
 pub mod listeners;
+pub mod logs;
 /// Source revision baked into this binary; `unknown` for archives without provenance.
 pub const BUILD_REVISION: &str = env!("VANE_BUILD_REVISION");
 

@@ -262,6 +262,7 @@ pub struct CoreSidecar {
     pub proxy: Arc<ProxyState>,
     token: TokenSource,
     pub nodes: Arc<crate::nodes::NodeRegistry>,
+    pub logs: Option<Arc<crate::logs::LogStore>>,
 }
 impl CoreSidecar {
     pub fn new(proxy: Arc<ProxyState>, token: TokenSource) -> Arc<Self> {
@@ -280,6 +281,20 @@ impl CoreSidecar {
             proxy,
             token,
             nodes,
+            logs: None,
+        })
+    }
+    pub fn with_logs(
+        proxy: Arc<ProxyState>,
+        token: TokenSource,
+        nodes: Arc<crate::nodes::NodeRegistry>,
+        logs: Arc<crate::logs::LogStore>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            proxy,
+            token,
+            nodes,
+            logs: Some(logs),
         })
     }
     pub fn router(self: &Arc<Self>) -> Router {
@@ -287,6 +302,10 @@ impl CoreSidecar {
             .route("/internal/v1/proxy/snapshot", get(snapshot))
             .route("/internal/v1/proxy/resolve", post(resolve))
             .route("/internal/v1/proxy/playback-active", post(playback_active))
+            .route(
+                "/internal/v1/proxy/logs",
+                post(log_report).layer(DefaultBodyLimit::max(1024 * 1024)),
+            )
             .route(
                 "/internal/v1/proxy/usage",
                 post(usage_report).layer(DefaultBodyLimit::max(512 * 1024)),
@@ -298,6 +317,22 @@ impl CoreSidecar {
             ))
             .with_state(self.clone())
     }
+}
+async fn log_report(
+    State(state): State<Arc<CoreSidecar>>,
+    body: Result<Json<crate::logs::Report>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let body = match body {
+        Ok(Json(body)) => body,
+        Err(error) => return failure(error.status(), "invalid_logs"),
+    };
+    let Some(logs) = &state.logs else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !logs.receive(body) {
+        return failure(StatusCode::BAD_REQUEST, "invalid_logs");
+    }
+    StatusCode::NO_CONTENT.into_response()
 }
 pub fn bearer_matches(req: &Request, expected: &SecretString) -> bool {
     let headers = req.headers().get_all(header::AUTHORIZATION);
@@ -540,6 +575,44 @@ impl RemoteLinkResolver {
             .bearer_auth(cfg.sidecar_token.expose())
             .header("X-Vane-Node-Id", cfg.node_id.as_str())
     }
+    pub async fn report_logs(&self, store: &crate::logs::LogStore) -> Result<(), SidecarError> {
+        let response = self
+            .request(reqwest::Method::POST, "/internal/v1/proxy/logs")
+            .timeout(Duration::from_secs(2))
+            .json(&store.report())
+            .send()
+            .await
+            .map_err(|_| SidecarError)?;
+        if response.status() != reqwest::StatusCode::NO_CONTENT {
+            return Err(SidecarError);
+        }
+        Ok(())
+    }
+}
+
+/// Independent bounded telemetry: slow/failing core never delays route snapshots or playback.
+pub fn spawn_log_reporter(
+    remote: Arc<RemoteLinkResolver>,
+    logs: Arc<crate::logs::LogStore>,
+    mut stop: watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(5));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                _ = stop.changed() => break,
+                _ = tick.tick() => {
+                    tokio::select! {
+                        biased;
+                        _ = stop.changed() => break,
+                        _ = remote.report_logs(&logs) => {},
+                    }
+                }
+            }
+        }
+    })
 }
 async fn read_json<T: serde::de::DeserializeOwned>(
     mut response: reqwest::Response,

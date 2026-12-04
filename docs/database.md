@@ -447,6 +447,8 @@ bundle=$(./deploy/backup.py create /volume1/backups/vane) &&
 
 0.3.0 继续使用上述 11 张持久化表（核心 10 表 + task_prewarm）；Sidecar 在线节点与快照健康时间只保存在进程内，不引入节点表、Redis 或第二份配置事实源。阶段门禁见 [Phase 3 验收](acceptance-phase3.md)。
 
+2026-12-04 新增的 [Web 日志面板](operations-p2.md#web-日志面板)同样只使用有容量上限的进程内缓存，不添加日志表，不混入 `sync_runs`；数据库备份与运行历史清理不包含近期服务/播放日志。
+
 ## 7. 事件同步与手动扫描范围（迁移 0009）
 
 `sync_runs.scope_path TEXT NULL` 永久保存手动 FULL 的相对目录，空串明确代表任务根；旧记录/其他模式为 NULL。初始断点与运行同时写入，终态清理断点时不清除此列。新 FULL 无明确 target 的断点不能续扫。预算基数、缺失候选、孤儿意向与目录淘汰都只包含选定目录的子路径，使用 `starts_with(path, scope || '/')`，不使用未转义 LIKE。

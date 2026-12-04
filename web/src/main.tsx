@@ -10,6 +10,7 @@ import {
   Files,
   ShieldCheck,
   History,
+  ScrollText,
   Activity,
   LogOut,
   RefreshCw,
@@ -31,6 +32,7 @@ import { ServersPage } from "./pages/servers/ServersPage";
 import { TasksPage } from "./pages/tasks/TasksPage";
 import { FilesPage, RunsPage, ApprovalsPage } from "./pages/AuditPages";
 import { OperationsPage } from "./pages/OperationsPage";
+import { LogsPage } from "./pages/LogsPage";
 import { date } from "./lib/format";
 import "./style.css";
 type Theme = "light" | "dark" | "system";
@@ -69,7 +71,7 @@ const navigation = [
       ["runs", "运行记录", History],
     ],
   },
-  { group: "运维工具", items: [["operations", "节点与运维", Activity]] },
+  { group: "运维工具", items: [["logs", "日志", ScrollText], ["operations", "节点与运维", Activity]] },
 ] as const;
 const titles: Record<string, string> = {
   overview: "总览",
@@ -80,6 +82,7 @@ const titles: Record<string, string> = {
   approvals: "删除审批",
   runs: "运行记录",
   operations: "节点与运维",
+  logs: "日志",
 };
 function Console({
   token,
@@ -304,6 +307,8 @@ function Console({
               <RunsPage key={route.key} />
             ) : route.page === "operations" ? (
               <OperationsPage />
+            ) : route.page === "logs" ? (
+              <LogsPage />
             ) : (
               <OverviewPage />
             )}
