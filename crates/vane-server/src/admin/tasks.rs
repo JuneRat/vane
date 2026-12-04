@@ -326,7 +326,7 @@ pub(super) async fn task_patch(
     let task_id = TaskId::from_uuid(id);
     // Shared with sync runs and delete approvals (database.md §2.4).
     with_try_lock(
-        &state.app.pool,
+        &state.app.locks,
         LockDomain::SyncTask,
         id,
         task_patch_locked(&state.app, task_id, body),
@@ -429,7 +429,7 @@ pub(super) async fn task_delete(
     State(state): State<Arc<AdminState>>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
-    with_try_lock(&state.app.pool, LockDomain::SyncTask, id, async {
+    with_try_lock(&state.app.locks, LockDomain::SyncTask, id, async {
         if !sync_tasks::delete(&state.app.pool, TaskId::from_uuid(id)).await? {
             return Err(ApiError::not_found("sync task"));
         }

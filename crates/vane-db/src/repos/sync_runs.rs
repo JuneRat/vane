@@ -12,7 +12,7 @@ use vane_core::{
 
 use crate::{
     error::{DbError, Result},
-    lock::{LockDomain, PgAdvisoryLockGuard},
+    lock::{LockDomain, PgLockManager},
     rows::{StagedItem, SyncRunItemRow, SyncRunRow},
 };
 
@@ -425,7 +425,11 @@ pub async fn clear_checkpoint(pool: &PgPool, run_id: SyncRunId) -> Result<bool> 
 /// duration of that task's reconciliation so no run can start in between,
 /// then released. Bulk-archiving every `RUNNING` row unconditionally would
 /// abort live runs.
-pub async fn reconcile_stale_running(pool: &PgPool, reason: &str) -> Result<(u64, u64)> {
+pub async fn reconcile_stale_running(
+    pool: &PgPool,
+    locks: &PgLockManager,
+    reason: &str,
+) -> Result<(u64, u64)> {
     let candidates: Vec<Uuid> =
         sqlx::query_scalar("SELECT DISTINCT task_id FROM sync_runs WHERE status = $1 OR (status=$2 AND cancel_requested)")
             .bind(SyncRunStatus::Running.as_str())
@@ -435,9 +439,7 @@ pub async fn reconcile_stale_running(pool: &PgPool, reason: &str) -> Result<(u64
     let (mut paused, mut aborted) = (0u64, 0u64);
     for task_id in candidates {
         // `None` = the lock is held → a live run owns these rows; skip.
-        let Some(guard) =
-            PgAdvisoryLockGuard::try_acquire(pool, LockDomain::SyncTask, task_id).await?
-        else {
+        let Some(guard) = locks.try_acquire(LockDomain::SyncTask, task_id).await? else {
             continue;
         };
         let outcome = reconcile_task(pool, task_id, reason).await;

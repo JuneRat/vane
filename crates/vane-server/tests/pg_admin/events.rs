@@ -433,7 +433,7 @@ async fn restarted_event_service_settles_a_batch_resumed_by_the_scheduler() {
         .await
         .unwrap();
         drop(reserved); // Simulate process loss after durable admission.
-        vane_sync::reconcile_startup(&pool, "test restart")
+        vane_sync::reconcile_startup(&pool, &vane_db::PgLockManager::new(&pool), "test restart")
             .await
             .unwrap();
         let out = fx

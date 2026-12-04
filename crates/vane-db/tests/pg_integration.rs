@@ -333,6 +333,186 @@ async fn lock_guard_confirmed_unlock_busy_and_drop_release() {
     );
 }
 
+/// Wait for the server to actually queue the acquisition, not a timing guess.
+async fn wait_for_advisory_waiter(pool: &PgPool, key: i64) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND classid::bigint=$1 AND objid::bigint=$2 AND objsubid=1 AND NOT granted)",
+            )
+            .bind(key >> 32)
+            .bind(key & 0xffff_ffff)
+            .fetch_one(pool).await.unwrap();
+            if waiting { break; }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.expect("acquisition reached PostgreSQL lock queue");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn cancelled_and_failed_acquisition_never_recycle_the_waiting_session() {
+    let Some(url) = database_url() else { return };
+    let observer = connect(&url).await.unwrap();
+    let waiter_pool = connect(&url).await.unwrap();
+    let id = Uuid::now_v7();
+    let holder = PgAdvisoryLockGuard::acquire(&observer, LockDomain::SyncTask, id)
+        .await
+        .unwrap();
+    let pool = waiter_pool.clone();
+    let waiter =
+        tokio::spawn(
+            async move { PgAdvisoryLockGuard::acquire(&pool, LockDomain::SyncTask, id).await },
+        );
+    wait_for_advisory_waiter(&observer, holder.key()).await;
+    waiter.abort();
+    assert!(waiter.await.unwrap_err().is_cancelled());
+    assert_eq!(
+        waiter_pool.size(),
+        0,
+        "cancelled SQL must detach before returning to the pool"
+    );
+
+    // A server-side timeout is also an uncertain acquisition outcome.
+    let failure_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .unwrap();
+    sqlx::query("SET statement_timeout='100ms'")
+        .execute(&failure_pool)
+        .await
+        .unwrap();
+    assert!(
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            PgAdvisoryLockGuard::acquire(&failure_pool, LockDomain::SyncTask, id)
+        )
+        .await
+        .expect("server-side timeout must terminate lock acquisition")
+        .is_err()
+    );
+    assert_eq!(failure_pool.size(), 0, "failed SQL must detach too");
+    failure_pool.close().await;
+    assert!(holder.unlock().await.unwrap());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            // Independent observer cannot accidentally re-enter a leaked lock.
+            if let Some(guard) =
+                PgAdvisoryLockGuard::try_acquire(&observer, LockDomain::SyncTask, id)
+                    .await
+                    .unwrap()
+            {
+                assert!(guard.unlock().await.unwrap());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    waiter_pool.close().await;
+    observer.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore]
+async fn saturated_background_locks_leave_queries_and_refresh_capacity_available() {
+    let Some(pool) = pool().await else { return };
+    let locks = vane_db::PgLockManager::new(&pool);
+    let mut held = Vec::new();
+    for domain in [
+        LockDomain::SyncTask,
+        LockDomain::SyncTask,
+        LockDomain::Prewarm,
+        LockDomain::AccountEvents,
+    ] {
+        held.push(locks.acquire(domain, Uuid::now_v7()).await.unwrap());
+    }
+    assert!(
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            locks.try_acquire(LockDomain::SyncTask, Uuid::now_v7())
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .is_none()
+    );
+    let answer: i32 = tokio::time::timeout(
+        Duration::from_secs(1),
+        sqlx::query_scalar("SELECT 42").fetch_one(&pool),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(answer, 42, "normal queries retain their own sessions");
+    for _ in 0..2 {
+        held.push(
+            locks
+                .acquire(LockDomain::AccountTokenRefresh, Uuid::now_v7())
+                .await
+                .unwrap(),
+        );
+    }
+    assert!(
+        locks
+            .try_acquire(LockDomain::AccountTokenRefresh, Uuid::now_v7())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let waiter_locks = locks.clone();
+    let waiter = tokio::spawn(async move {
+        waiter_locks
+            .acquire(LockDomain::SyncTask, Uuid::now_v7())
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while locks.snapshots()[0].waiting != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        locks.snapshots()[0].connections,
+        4,
+        "queued work opens no extra session"
+    );
+    waiter.abort();
+    assert!(waiter.await.unwrap_err().is_cancelled());
+    assert_eq!(
+        locks.snapshots()[0].waiting,
+        0,
+        "cancelled queue accounting converges"
+    );
+    for guard in held {
+        assert!(guard.unlock().await.unwrap());
+    }
+    assert_eq!(locks.snapshots()[0].admitted, 0);
+    assert_eq!(locks.snapshots()[1].admitted, 0);
+    let guard = locks
+        .try_acquire(LockDomain::SyncTask, Uuid::now_v7())
+        .await
+        .unwrap()
+        .unwrap();
+    drop(guard);
+    assert_eq!(
+        locks.snapshots()[0].admitted,
+        0,
+        "abandoned holders return admission"
+    );
+    locks.close().await;
+    assert!(
+        locks
+            .acquire(LockDomain::SyncTask, Uuid::now_v7())
+            .await
+            .is_err()
+    );
+    pool.close().await;
+}
+
 #[tokio::test]
 #[ignore]
 async fn unlock_without_confirmation_detaches_the_connection() {
@@ -1552,9 +1732,13 @@ async fn sync_runs_sequence_page_checkpoint_and_reconciliation() {
     )
     .await
     .unwrap();
-    let (paused, aborted) = sync_runs::reconcile_stale_running(&pool, "restart during test")
-        .await
-        .unwrap();
+    let (paused, aborted) = sync_runs::reconcile_stale_running(
+        &pool,
+        &vane_db::PgLockManager::new(&pool),
+        "restart during test",
+    )
+    .await
+    .unwrap();
     assert!(paused >= 1 && aborted >= 1, "one of each in this test");
     assert_eq!(
         sync_runs::get(&pool, r1.id)

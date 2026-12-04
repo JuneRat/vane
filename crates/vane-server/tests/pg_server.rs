@@ -147,7 +147,7 @@ async fn pg_lookup_fails_closed_across_accounts_and_directory_writes_land() {
             reg
         },
         Arc::clone(&directory) as Arc<dyn AccountDirectory>,
-        Some(pool.clone()),
+        Some(vane_db::PgLockManager::new(&pool)),
         OrchestratorConfig {
             retry_backoff: Duration::from_millis(5),
             persist_backoff: Duration::from_millis(5),
@@ -211,7 +211,7 @@ async fn pg_lookup_fails_closed_across_accounts_and_directory_writes_land() {
             reg
         },
         Arc::clone(&directory) as Arc<dyn AccountDirectory>,
-        Some(pool.clone()),
+        Some(vane_db::PgLockManager::new(&pool)),
         OrchestratorConfig::default(),
     );
     orchestrator.pause_sync(a1.id()).await.unwrap();
@@ -255,6 +255,16 @@ async fn pg_token_orchestrator_refreshes_once_under_the_advisory_lock() {
     driver.queue_refresh(Ok(tokens("NEW", "R2")));
     let directory: Arc<dyn AccountDirectory> =
         MockDirectory::arc(vec![MockDirectory::active(a.id())]);
+    let locks = vane_db::PgLockManager::new(&pool);
+    let mut background = Vec::new();
+    for _ in 0..4 {
+        background.push(
+            locks
+                .acquire(vane_db::LockDomain::SyncTask, uuid::Uuid::now_v7())
+                .await
+                .unwrap(),
+        );
+    }
     let orchestrator = Arc::new(TokenOrchestrator::new(
         Arc::new(PgCredentialStore::new(pool.clone(), Arc::clone(&key))),
         {
@@ -263,7 +273,7 @@ async fn pg_token_orchestrator_refreshes_once_under_the_advisory_lock() {
             reg
         },
         directory,
-        Some(pool.clone()),
+        Some(locks.clone()),
         OrchestratorConfig {
             retry_backoff: Duration::from_millis(5),
             persist_backoff: Duration::from_millis(5),
@@ -280,7 +290,14 @@ async fn pg_token_orchestrator_refreshes_once_under_the_advisory_lock() {
         }));
     }
     for h in handles {
-        assert_eq!(h.await.unwrap().unwrap(), "NEW");
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), h)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+            "NEW"
+        );
     }
     assert_eq!(driver.refresh_calls(), 1);
     let stored = accounts::load_encrypted_credentials(&pool, a.id())
@@ -288,59 +305,38 @@ async fn pg_token_orchestrator_refreshes_once_under_the_advisory_lock() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.1, 2, "CAS bumped token_version in PostgreSQL");
+    for guard in background {
+        guard.unlock().await.unwrap();
+    }
+    locks.close().await;
 }
 
 #[tokio::test]
 #[ignore]
 async fn token_refresh_returns_the_advisory_session_to_the_pool() {
-    let Ok(url) = std::env::var("VANE_TEST_DATABASE_URL") else {
-        eprintln!("VANE_TEST_DATABASE_URL not set — skipping PostgreSQL integration test");
-        return;
-    };
-    // A dedicated pool whose sessions carry a unique application_name, so the
-    // test can tell whether the backend that held the advisory lock survived.
-    let app_name = format!("vane-lock-test-{}", tag());
-    let pool: PgPool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(10)
-        .after_connect({
-            let app_name = app_name.clone();
-            move |conn, _| {
-                let app_name = app_name.clone();
-                Box::pin(async move {
-                    // `SET` takes no bind parameters; set_config does.
-                    sqlx::query("SELECT set_config('application_name', $1, false)")
-                        .bind(&app_name)
-                        .execute(conn)
-                        .await?;
-                    Ok(())
-                })
-            }
-        })
-        .connect(&url)
-        .await
-        .unwrap();
-    migrate(&pool).await.unwrap();
-    let backend_pids = |pool: PgPool, app_name: String| async move {
-        let pids: Vec<i32> = sqlx::query_scalar(
-            "SELECT pid FROM pg_stat_activity WHERE application_name = $1 ORDER BY pid",
-        )
-        .bind(&app_name)
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        pids
-    };
+    let Some(pool) = pool().await else { return };
     let key = Arc::new(MasterKey::from_high_entropy([13u8; 32]));
     let a = account(&pool, &key).await;
-    let before = backend_pids(pool.clone(), app_name.clone()).await;
-    assert!(
-        before.len() >= 2,
-        "the fixture already used the pool: {before:?}"
-    );
-
+    let locks = vane_db::PgLockManager::new(&pool);
+    let mut guard = locks
+        .acquire(vane_db::LockDomain::AccountTokenRefresh, a.id().as_uuid())
+        .await
+        .unwrap();
+    let before: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(guard.connection())
+        .await
+        .unwrap();
+    guard.unlock().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while locks.snapshots()[1].idle == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     let driver = MockDriver::shared();
     driver.queue_refresh(Ok(tokens("NEW", "R2")));
-    let orchestrator = Arc::new(TokenOrchestrator::new(
+    let orchestrator = TokenOrchestrator::new(
         Arc::new(PgCredentialStore::new(pool.clone(), Arc::clone(&key))),
         {
             let mut reg = DriverRegistry::empty();
@@ -348,35 +344,44 @@ async fn token_refresh_returns_the_advisory_session_to_the_pool() {
             reg
         },
         MockDirectory::arc(vec![MockDirectory::active(a.id())]),
-        Some(pool.clone()),
+        Some(locks.clone()),
         OrchestratorConfig {
             retry_backoff: Duration::from_millis(5),
             persist_backoff: Duration::from_millis(5),
             ..OrchestratorConfig::default()
         },
-    ));
-    // The refresh holds the advisory lock on one pooled session while the CAS
-    // needs another. database.md §5.2 #3: afterwards the lock holder's backend
-    // must still be alive — it was unlocked and recycled, not detached and
-    // closed (which would burn one connection per refresh).
-    let c = orchestrator
-        .call(a.id(), fail_while("ACCESS", DriverErrorKind::AuthExpired))
+    );
+    assert_eq!(
+        orchestrator
+            .call(a.id(), fail_while("ACCESS", DriverErrorKind::AuthExpired))
+            .await
+            .unwrap(),
+        "NEW"
+    );
+    assert_eq!(driver.refresh_calls(), 1);
+    assert_eq!(locks.snapshots()[1].admitted, 0);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while locks.snapshots()[1].idle == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut guard = locks
+        .try_acquire(vane_db::LockDomain::AccountTokenRefresh, a.id().as_uuid())
+        .await
+        .unwrap()
+        .unwrap();
+    let after: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(guard.connection())
         .await
         .unwrap();
-    assert_eq!(c, "NEW");
-    assert_eq!(driver.refresh_calls(), 1);
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let after = backend_pids(pool.clone(), app_name.clone()).await;
-    let lost: Vec<i32> = before
-        .iter()
-        .copied()
-        .filter(|p| !after.contains(p))
-        .collect();
-    assert!(
-        lost.is_empty(),
-        "the advisory-lock session was destroyed instead of being returned: before {before:?}, after {after:?}"
+    assert_eq!(
+        before, after,
+        "confirmed refresh unlock recycles the actual lock session"
     );
-    // The lock itself is free again.
+    guard.unlock().await.unwrap();
+    // An independent query-pool session can also acquire the released key.
     let guard = vane_db::PgAdvisoryLockGuard::try_acquire(
         &pool,
         vane_db::LockDomain::AccountTokenRefresh,
@@ -384,7 +389,8 @@ async fn token_refresh_returns_the_advisory_session_to_the_pool() {
     )
     .await
     .unwrap()
-    .expect("refresh lock still held");
-    assert!(guard.unlock().await.unwrap());
+    .unwrap();
+    guard.unlock().await.unwrap();
+    locks.close().await;
     pool.close().await;
 }

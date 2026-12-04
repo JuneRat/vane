@@ -136,7 +136,7 @@ impl SyncEngine {
         selection: ApprovalSelection,
         opts: ApprovalOptions,
     ) -> Result<ApprovalReport> {
-        let guard = crate::lock_task(&self.pool, task_id).await?;
+        let guard = crate::lock_task(&self.locks, task_id).await?;
         let out = self.approve_locked(task_id, selection, opts).await;
         if let Err(e) = guard.unlock().await {
             tracing::error!(error = %e, "advisory unlock failed; session detached");
@@ -151,7 +151,7 @@ impl SyncEngine {
         task_id: TaskId,
         selection: ApprovalSelection,
     ) -> Result<ApprovalReport> {
-        let guard = crate::lock_task(&self.pool, task_id).await?;
+        let guard = crate::lock_task(&self.locks, task_id).await?;
         let out = self.reject_locked(task_id, selection).await;
         if let Err(e) = guard.unlock().await {
             tracing::error!(error = %e, "advisory unlock failed; session detached");

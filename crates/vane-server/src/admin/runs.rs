@@ -14,6 +14,7 @@ pub(super) async fn run_cancel(
     // The engine observes the persisted flag at safe boundaries. This waiter
     // also settles paused runs and the race between pause and lock release.
     let pool = state.app.pool.clone();
+    let locks = state.app.locks.clone();
     state.app.runs.spawn(async move {
         let result = async {
             loop {
@@ -28,10 +29,7 @@ pub(super) async fn run_cancel(
                 }
                 // Never pin a pool connection while waiting for a live run:
                 // its executor still needs database access to finish safely.
-                if let Some(lock) =
-                    PgAdvisoryLockGuard::try_acquire(&pool, LockDomain::SyncTask, run.task_id)
-                        .await?
-                {
+                if let Some(lock) = locks.try_acquire(LockDomain::SyncTask, run.task_id).await? {
                     let result = sync_runs::finish_cancelled(&pool, run_id).await;
                     lock.unlock().await?;
                     result?;

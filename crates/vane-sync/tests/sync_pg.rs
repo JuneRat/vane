@@ -1231,7 +1231,7 @@ async fn startup_reconciliation_archives_stale_runs_and_keeps_one_resumable() {
         .execute(&engine.pool)
         .await
         .unwrap();
-    let report = vane_sync::reconcile_startup(&engine.pool, "restart during test")
+    let report = vane_sync::reconcile_startup(&engine.pool, &engine.locks, "restart during test")
         .await
         .unwrap();
     assert!(report.paused >= 1 && report.aborted >= 1, "{report:?}");
@@ -1277,7 +1277,7 @@ async fn startup_reconciliation_archives_stale_runs_and_keeps_one_resumable() {
     .await
     .unwrap();
     assert!(
-        vane_sync::reconcile_startup(&engine.pool, "again")
+        vane_sync::reconcile_startup(&engine.pool, &engine.locks, "again")
             .await
             .unwrap()
             .orphan_staging
@@ -1297,7 +1297,7 @@ async fn startup_reconciliation_archives_stale_runs_and_keeps_one_resumable() {
     )
     .await
     .unwrap();
-    let report = vane_sync::reconcile_startup(&engine.pool, "again")
+    let report = vane_sync::reconcile_startup(&engine.pool, &engine.locks, "again")
         .await
         .unwrap();
     assert!(report.superseded >= 1, "{report:?}");

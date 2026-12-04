@@ -35,7 +35,7 @@ use vane_core::{
     secret::SecretString,
 };
 use vane_db::{
-    DbError, LockDomain, PgAdvisoryLockGuard,
+    DbError, LockDomain,
     repos::{accounts as account_repo, media_servers, sync_runs, sync_tasks},
     rows::{AccountRow, MediaServerRow, PendingDeleteRow, SyncRunRow, TaskMediaServerRow},
 };
@@ -185,20 +185,18 @@ type ApiResult<T> = Result<T, ApiError>;
 /// Management mutations never wait behind a long-running worker. Always confirm
 /// unlock on ordinary success/error; cancellation still uses the guard's detach.
 async fn with_try_lock<T>(
-    pool: &sqlx::PgPool,
+    locks: &vane_db::PgLockManager,
     domain: LockDomain,
     id: Uuid,
     work: impl std::future::Future<Output = ApiResult<T>>,
 ) -> ApiResult<T> {
-    let guard = PgAdvisoryLockGuard::try_acquire(pool, domain, id)
-        .await?
-        .ok_or_else(|| {
-            ApiError::new(
-                StatusCode::CONFLICT,
-                "task_busy",
-                "资源正在处理，请稍后重试",
-            )
-        })?;
+    let guard = locks.try_acquire(domain, id).await?.ok_or_else(|| {
+        ApiError::new(
+            StatusCode::CONFLICT,
+            "task_busy",
+            "资源正在处理，请稍后重试",
+        )
+    })?;
     let result = work.await;
     guard.unlock().await?;
     result

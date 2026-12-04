@@ -36,7 +36,7 @@ use vane_core::{
     enums::{AccountStatus, DriverKind},
     ids::AccountId,
 };
-use vane_db::{LockDomain, PgAdvisoryLockGuard};
+use vane_db::{LockDomain, PgLockManager};
 use vane_drivers::{DriverError, DriverRegistry, ErrorKind};
 
 use crate::{AccountDirectory, Result, ServerError};
@@ -127,7 +127,7 @@ pub struct TokenOrchestrator {
     directory: Arc<dyn AccountDirectory>,
     /// Present → every refresh is additionally serialised across processes
     /// with the `AccountTokenRefresh` advisory lock.
-    pool: Option<sqlx::PgPool>,
+    advisory_locks: Option<PgLockManager>,
     cfg: OrchestratorConfig,
     locks: AccountLocks,
     pending: Mutex<HashMap<AccountId, PendingPersist>>,
@@ -142,20 +142,20 @@ impl std::fmt::Debug for TokenOrchestrator {
 }
 
 impl TokenOrchestrator {
-    /// Build the orchestrator. `pool = None` keeps refresh serialisation
+    /// Build the orchestrator. `advisory_locks = None` keeps refresh serialisation
     /// in-process only (single instance deployments, tests).
     pub fn new(
         store: Arc<dyn CredentialStore>,
         drivers: DriverRegistry,
         directory: Arc<dyn AccountDirectory>,
-        pool: Option<sqlx::PgPool>,
+        advisory_locks: Option<PgLockManager>,
         cfg: OrchestratorConfig,
     ) -> Self {
         Self {
             store,
             drivers,
             directory,
-            pool,
+            advisory_locks,
             cfg,
             locks: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
@@ -371,15 +371,12 @@ impl TokenOrchestrator {
     ) -> OrchestratorResult<(Credentials, u64)> {
         let lock = self.account_lock(account_id);
         let _serialised = lock.lock().await;
-        let advisory = match &self.pool {
-            Some(pool) => Some(
-                PgAdvisoryLockGuard::acquire(
-                    pool,
-                    LockDomain::AccountTokenRefresh,
-                    account_id.as_uuid(),
-                )
-                .await
-                .map_err(|e| OrchestrationError::Directory(e.to_string()))?,
+        let advisory = match &self.advisory_locks {
+            Some(locks) => Some(
+                locks
+                    .acquire(LockDomain::AccountTokenRefresh, account_id.as_uuid())
+                    .await
+                    .map_err(|e| OrchestrationError::Directory(e.to_string()))?,
             ),
             None => None,
         };

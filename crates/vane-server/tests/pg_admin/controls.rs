@@ -256,9 +256,13 @@ async fn stop_paused_and_crash_pending_runs_never_resume() {
             );
         } else {
             sync_runs::request_cancel(&pool, run.id).await.unwrap();
-            sync_runs::reconcile_stale_running(&pool, "restart")
-                .await
-                .unwrap();
+            sync_runs::reconcile_stale_running(
+                &pool,
+                &vane_db::PgLockManager::new(&pool),
+                "restart",
+            )
+            .await
+            .unwrap();
         }
         let row = sync_runs::get(&pool, run.id).await.unwrap().unwrap();
         assert_eq!(row.status, "CANCELLED");

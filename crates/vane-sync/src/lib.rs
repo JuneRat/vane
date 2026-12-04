@@ -38,7 +38,7 @@ use vane_core::{
     credentials::{CredentialStore, Credentials},
     ids::{AccountId, TaskId},
 };
-use vane_db::{LockDomain, PgAdvisoryLockGuard};
+use vane_db::{LockDomain, PgAdvisoryLockGuard, PgLockManager};
 use vane_drivers::DriverRegistry;
 
 pub use approval::{ApprovalOptions, ApprovalReport, ApprovalSelection};
@@ -266,6 +266,8 @@ pub struct SyncPolicy {
 pub struct SyncEngine {
     /// Database.
     pub pool: PgPool,
+    /// Shared process-wide admission for session locks.
+    pub locks: PgLockManager,
     /// Drivers by kind.
     pub drivers: DriverRegistry,
     /// Credential source (refresh orchestration lives behind it).
@@ -319,9 +321,13 @@ pub struct ReconcileReport {
 /// Startup duty (architecture.md §6.1): archive stale `RUNNING` runs, keep at
 /// most one resumable run per task and drop staging rows of terminal runs.
 /// Must run before the scheduler starts.
-pub async fn reconcile_startup(pool: &PgPool, reason: &str) -> Result<ReconcileReport> {
+pub async fn reconcile_startup(
+    pool: &PgPool,
+    locks: &PgLockManager,
+    reason: &str,
+) -> Result<ReconcileReport> {
     let (paused, aborted) =
-        vane_db::repos::sync_runs::reconcile_stale_running(pool, reason).await?;
+        vane_db::repos::sync_runs::reconcile_stale_running(pool, locks, reason).await?;
     let mut superseded = 0;
     for task in vane_db::repos::sync_tasks::list(pool).await? {
         superseded += vane_db::repos::sync_runs::supersede_extra_paused(pool, task.id()).await?;
@@ -338,6 +344,11 @@ pub async fn reconcile_startup(pool: &PgPool, reason: &str) -> Result<ReconcileR
 /// Acquire the task-level advisory lock shared by sync runs, delete approvals
 /// and task management changes (database.md §5.2). The guard must be
 /// explicitly `unlock()`ed on the happy path; drop detaches the session.
-pub(crate) async fn lock_task(pool: &PgPool, task_id: TaskId) -> Result<PgAdvisoryLockGuard> {
-    Ok(PgAdvisoryLockGuard::acquire(pool, LockDomain::SyncTask, task_id.as_uuid()).await?)
+pub(crate) async fn lock_task(
+    locks: &PgLockManager,
+    task_id: TaskId,
+) -> Result<PgAdvisoryLockGuard> {
+    Ok(locks
+        .acquire(LockDomain::SyncTask, task_id.as_uuid())
+        .await?)
 }

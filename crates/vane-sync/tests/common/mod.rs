@@ -782,6 +782,7 @@ pub fn engine_with(
     let mut reg = vane_drivers::DriverRegistry::empty();
     reg.register(driver as Arc<dyn StorageDriver>);
     SyncEngine {
+        locks: vane_db::PgLockManager::new(&pool),
         pool,
         drivers: reg,
         creds,

@@ -16,7 +16,7 @@ use vane_core::{
     strm,
 };
 use vane_db::{
-    LockDomain, PgAdvisoryLockGuard,
+    LockDomain,
     repos::{media_files, media_servers, prewarm, sync_tasks},
 };
 use vane_sync::quota::Refusal;
@@ -219,8 +219,10 @@ pub async fn targeted_step(
     client: &Client,
     task_id: TaskId,
 ) -> Result<(), PrewarmError> {
-    let Some(lock) =
-        PgAdvisoryLockGuard::try_acquire(&app.pool, LockDomain::Prewarm, task_id.as_uuid()).await?
+    let Some(lock) = app
+        .locks
+        .try_acquire(LockDomain::Prewarm, task_id.as_uuid())
+        .await?
     else {
         return Ok(());
     };
@@ -389,8 +391,10 @@ async fn targeted_locked(app: &App, client: &Client, task_id: TaskId) -> Result<
 }
 
 pub async fn step(app: &App, client: &Client, task_id: TaskId) -> Result<(), PrewarmError> {
-    let Some(lock) =
-        PgAdvisoryLockGuard::try_acquire(&app.pool, LockDomain::Prewarm, task_id.as_uuid()).await?
+    let Some(lock) = app
+        .locks
+        .try_acquire(LockDomain::Prewarm, task_id.as_uuid())
+        .await?
     else {
         return Ok(());
     };

@@ -352,9 +352,13 @@ async fn durable_admission_recovers_without_allocating_another_run() {
             )
             .await
         );
-        vane_sync::reconcile_startup(&pool, "admission restart test")
-            .await
-            .unwrap();
+        vane_sync::reconcile_startup(
+            &pool,
+            &vane_db::PgLockManager::new(&pool),
+            "admission restart test",
+        )
+        .await
+        .unwrap();
         let resumed = fx
             .app
             .engine
@@ -375,4 +379,50 @@ async fn durable_admission_recovers_without_allocating_another_run() {
             .len(),
         2
     );
+}
+
+#[tokio::test]
+#[ignore]
+async fn background_saturation_keeps_health_and_admin_reads_available_and_refuses_new_runs() {
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let account = create_account(&fx.app, &format!("capacity-{}", fx.tag)).await;
+    let (task, id) = create_task(&fx.app, account, format!("{}/capacity", fx.root()), None).await;
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        held.push(
+            fx.app
+                .locks
+                .acquire(LockDomain::SyncTask, uuid::Uuid::now_v7())
+                .await
+                .unwrap(),
+        );
+    }
+    for path in ["/healthz", "/api/v1/sync-tasks"] {
+        let (status, body) = tokio::time::timeout(
+            Duration::from_secs(1),
+            admin_call(fx.app.clone(), "GET", path, Some(TOKEN), None),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, 200, "{body}");
+        if path == "/healthz" {
+            assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+        }
+    }
+    let (status, body) = tokio::time::timeout(Duration::from_secs(1), trigger(&fx.app, id))
+        .await
+        .unwrap();
+    assert_eq!(status, 409, "{body}");
+    assert!(
+        sync_runs::list_for_task(&pool, task, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    for guard in held {
+        guard.unlock().await.unwrap();
+    }
+    trigger_when_free(&fx.app, id).await;
+    wait_runs(&pool, task, 1).await;
 }

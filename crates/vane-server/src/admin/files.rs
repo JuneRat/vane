@@ -113,12 +113,10 @@ pub(super) async fn detail(
     let mut output = file_out(&file);
     let local = match Arc::clone(&state.file_inspections).try_acquire_owned() {
         Err(_) => "BUSY".to_owned(),
-        Ok(permit) => match PgAdvisoryLockGuard::try_acquire(
-            &app.pool,
-            LockDomain::SyncTask,
-            task.id().as_uuid(),
-        )
-        .await?
+        Ok(permit) => match app
+            .locks
+            .try_acquire(LockDomain::SyncTask, task.id().as_uuid())
+            .await?
         {
             None => "BUSY".to_owned(),
             Some(guard) => {

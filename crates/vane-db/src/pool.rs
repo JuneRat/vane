@@ -32,6 +32,16 @@ pub async fn connect(database_url: &str) -> Result<PgPool> {
     Ok(pool)
 }
 
+/// Dedicated session-lock pool with the same credentials and UTC bootstrap.
+/// Lazy connections avoid extra startup traffic when workers are disabled.
+pub(crate) fn lock_pool(query_pool: &PgPool, max_connections: u32) -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(max_connections)
+        .acquire_timeout(std::time::Duration::from_secs(10))
+        .after_connect(session_bootstrap)
+        .connect_lazy_with(query_pool.connect_options().as_ref().clone())
+}
+
 /// Apply all pending migrations. Each migration runs in its own transaction
 /// (PostgreSQL supports transactional DDL), so a failed migration leaves no
 /// partial schema behind. `uuidv7()` availability is asserted by

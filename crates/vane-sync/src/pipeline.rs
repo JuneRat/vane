@@ -1314,7 +1314,8 @@ impl SyncEngine {
     }
 
     async fn try_lock_task(&self, task: TaskId) -> Result<PgAdvisoryLockGuard> {
-        PgAdvisoryLockGuard::try_acquire(&self.pool, LockDomain::SyncTask, task.as_uuid())
+        self.locks
+            .try_acquire(LockDomain::SyncTask, task.as_uuid())
             .await?
             .ok_or(SyncError::TaskBusy(task))
     }
@@ -1329,7 +1330,7 @@ impl SyncEngine {
         let guard = if opts.nowait {
             self.try_lock_task(task_id).await?
         } else {
-            crate::lock_task(&self.pool, task_id).await?
+            crate::lock_task(&self.locks, task_id).await?
         };
         let setup = self.prepare_run(task_id, opts, target).await?;
         self.run_with_guard(setup, guard).await

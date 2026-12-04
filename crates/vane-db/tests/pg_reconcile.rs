@@ -109,9 +109,13 @@ async fn reconciliation_leaves_runs_of_locked_tasks_alone() {
     let guard = PgAdvisoryLockGuard::acquire(&pool, LockDomain::SyncTask, task.as_uuid())
         .await
         .unwrap();
-    sync_runs::reconcile_stale_running(&pool, "process restart")
-        .await
-        .unwrap();
+    sync_runs::reconcile_stale_running(
+        &pool,
+        &vane_db::PgLockManager::new(&pool),
+        "process restart",
+    )
+    .await
+    .unwrap();
     assert_eq!(
         status_of(&pool, run).await,
         (SyncRunStatus::Running, None),
@@ -124,9 +128,13 @@ async fn reconciliation_leaves_runs_of_locked_tasks_alone() {
 
     // Lock free → the row is a genuine leftover and gets archived (possibly
     // already by the sibling test's concurrent pass; ours makes it certain).
-    sync_runs::reconcile_stale_running(&pool, "process restart")
-        .await
-        .unwrap();
+    sync_runs::reconcile_stale_running(
+        &pool,
+        &vane_db::PgLockManager::new(&pool),
+        "process restart",
+    )
+    .await
+    .unwrap();
     assert_eq!(
         status_of(&pool, run).await,
         (
@@ -135,7 +143,7 @@ async fn reconciliation_leaves_runs_of_locked_tasks_alone() {
         )
     );
     // A later pass never re-reconciles a terminal row.
-    sync_runs::reconcile_stale_running(&pool, "second pass")
+    sync_runs::reconcile_stale_running(&pool, &vane_db::PgLockManager::new(&pool), "second pass")
         .await
         .unwrap();
     assert_eq!(
@@ -177,9 +185,13 @@ async fn reconciliation_pauses_checkpointed_runs_and_cleans_their_staging() {
     // Reconciliation is database-wide and the sibling test runs its own pass
     // concurrently, so totals are meaningless here — only our two rows matter:
     // after this call they have certainly been archived (by us or by it).
-    sync_runs::reconcile_stale_running(&pool, "process restart")
-        .await
-        .unwrap();
+    sync_runs::reconcile_stale_running(
+        &pool,
+        &vane_db::PgLockManager::new(&pool),
+        "process restart",
+    )
+    .await
+    .unwrap();
     let (r1_status, r1_reason) = status_of(&pool, r1).await;
     assert_eq!(r1_status, SyncRunStatus::PausedCooldown);
     assert!(

@@ -22,7 +22,7 @@ pub(super) async fn prewarm_put(
     let automatic = body.auto_new;
     let policy = body.validate().map_err(ApiError::bad_request)?;
     let task = TaskId::from_uuid(id);
-    with_try_lock(&state.app.pool, LockDomain::SyncTask, id, async {
+    with_try_lock(&state.app.locks, LockDomain::SyncTask, id, async {
         sync_tasks::get(&state.app.pool, task)
             .await?
             .ok_or_else(|| ApiError::not_found("sync task"))?;
@@ -68,7 +68,7 @@ pub(super) async fn prewarm_run(
     {
         return Err(ApiError::conflict("bind a media server before prewarming"));
     }
-    let queued = with_try_lock(&state.app.pool, LockDomain::Prewarm, id, async {
+    let queued = with_try_lock(&state.app.locks, LockDomain::Prewarm, id, async {
         let previous = crate::prewarm::view(&state.app.pool, task_id)
             .await
             .map_err(|e| ApiError::internal(e.to_string()))?;

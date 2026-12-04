@@ -128,6 +128,8 @@ pub struct App {
     pub source: ReloadSource,
     /// Database.
     pub pool: PgPool,
+    /// Shared bounded advisory-lock admission, independent of query sessions.
+    pub locks: vane_db::PgLockManager,
     /// Reused bounded HTTP transport for administrator probes.
     pub(crate) admin_http: reqwest::Client,
     /// Master key.
@@ -257,7 +259,8 @@ impl App {
         let (major, minor) = vane_db::pool::assert_server_capabilities(&pool).await?;
         tracing::info!(major, minor, "PostgreSQL ready, migrations applied");
 
-        let reconcile = vane_sync::reconcile_startup(&pool, "process restart").await?;
+        let locks = vane_db::PgLockManager::new(&pool);
+        let reconcile = vane_sync::reconcile_startup(&pool, &locks, "process restart").await?;
         if reconcile.paused + reconcile.aborted + reconcile.superseded + reconcile.orphan_staging
             > 0
         {
@@ -281,7 +284,7 @@ impl App {
             Arc::new(PgCredentialStore::new(pool.clone(), Arc::clone(&key))),
             drivers.clone(),
             Arc::new(PgAccountDirectory::new(pool.clone())),
-            Some(pool.clone()),
+            Some(locks.clone()),
             OrchestratorConfig::default(),
         ));
         let engine = Arc::new(SyncEngine {
@@ -291,6 +294,7 @@ impl App {
             policy: ArcSwap::from_pointee(sync_policy(&cfg)),
             notifier: Some(Arc::clone(&notifier)),
             pool: pool.clone(),
+            locks: locks.clone(),
             drivers: drivers.clone(),
         });
         let resolver = Arc::new(DirectLinkResolver::new(
@@ -319,6 +323,7 @@ impl App {
             cfg: ArcSwap::from_pointee(cfg),
             source,
             pool,
+            locks,
             key,
             key_source: key_material.source,
             open115,
@@ -447,6 +452,7 @@ impl App {
             let _ = stop.send(true);
             let _ = handle.await;
         }
+        self.locks.close().await;
         self.pool.close().await;
         aborted
     }

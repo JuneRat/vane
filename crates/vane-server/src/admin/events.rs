@@ -81,7 +81,7 @@ async fn save(app: &App, id: Uuid, cookie: EventCookie) -> ApiResult<()> {
             &RowAad::EventCookie(account_id),
         )
         .map_err(|_| ApiError::internal("事件凭据加密失败"))?;
-    with_try_lock(&app.pool, LockDomain::AccountEvents, id, async {
+    with_try_lock(&app.locks, LockDomain::AccountEvents, id, async {
         account(app, id).await?;
         repo::save_cookie(&app.pool, account_id, &envelope).await?;
         Ok(())
@@ -144,7 +144,7 @@ pub(super) async fn enabled(
     Path(id): Path<Uuid>,
     Json(body): Json<Enabled>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    with_try_lock(&state.app.pool, LockDomain::AccountEvents, id, async {
+    with_try_lock(&state.app.locks, LockDomain::AccountEvents, id, async {
         if repo::source(&state.app.pool, AccountId::from_uuid(id))
             .await?
             .is_none()

@@ -530,6 +530,10 @@ MediaInfo 预热已于 2026-12-02 完成隔离测试库和真实 115 的[协议�
 - **平铺倒序增量与定点入库（P2-1.3）**：wiremock 断言 `list_flat_recent` 固定 `custom_order=2&o=user_utime&asc=0&show_dir=0&cur=0&record_open_time=0`、`limit` 钳制 ≤ 1150（请求 5000 → 发出 1150）、从不发送 `user__utime`，`dir_ancestors` 单次 `cid=<pid>&limit=1` 请求读取 `path[]`（数字 `cid` 精确为字符串、无 `path[]` 为 `Protocol`）；`#[ignore]` PG 集成测试覆盖：早停水印（第一条低于阈值的条目后不再请求下一页、水印单调推进到本轮最新 `upt`、无水印仍为有界增量，绝不自动全量）、未知 `pid` 经 `path[]` O(1) 回填 `cloud_dirs` 且本轮同目录只查一次、祖先链不含任务根即跨根拒绝（零落盘、零快照）、增量页偏移断点 429 暂停/续扫且暂停不推进水印、`PATH_TRIGGER` 逐级定位只列目标子树、不存在目标 `ABORTED_ERROR`、定位途中 429 带 `target` 断点续扫、目录上限截断与路径治理；**增量/定点零推进 `missing_scans`、零删除、零 `pending_deletes`**，且不收敛孤儿意向、不采纳"已消失"身份。`vane-server` 侧：`/run` 的模式与显式目录校验、`trigger-path` 未配置 `404` / 错误密钥与 Admin Token `401` / 正确密钥 `202` / 入口限流 `429`（含"限流先于鉴权"）、相对路径须带 `task_id`、绝对路径取最长根任务且并列 `400`、锁忙 `409`、存在暂停运行时优先续扫；仅增量 Cron 热重载与清空剪枝，旧全量 Cron 不执行、`PAUSED_COOLDOWN` 优先于增量槽。
 
 
+## 8.2 0.4 开发线：容量与匹配加固
+
+会话锁统一经组合根共享的 `PgLockManager`：查询 10、后台锁 4、刷新锁 2 个连接上限；后台饱和时普通查询和刷新仍有独立资源。调度的阻塞调用在信号量上等待；手动 try-lock 容量满返回 `409 task_busy`，尚未创建运行记录。事件采集内的任务准入使用 try-lock，容量不足保留提示待下轮处理。`vane_db_pool_connections` / `vane_db_pool_idle` 按 query/background/refresh 分池，`vane_lock_limit`、`vane_lock_admitted`、`vane_lock_waiting`、`vane_lock_busy_total` 和 `vane_lock_wait_seconds_sum/count` 按 background/refresh 观测准入；wait 统计包含取消等待，不代表所有 SQL 的延迟。
+
 ## 9. Phase 3：core 与无状态 proxy（2026-12-03）
 
 `vane [all]` 保持单进程默认部署。`vane core` 启动数据库、Admin API、同步调度、预热、告警与唯一 DirectLinkResolver/QuotaGovernor/Singleflight/CDN 缓存，默认仍提供内部 resolver；不绑定主代理或媒体服务器额外端口。`vane proxy` 只连接 core，持有脱敏路由策略、客户端鉴权/路径缓存及活跃播放窗口；不加载数据库、主密钥、115 App ID、网盘令牌或媒体服务器管理员 API Key。`MediaServerRoute` 已移除管理员密钥，后台通知仍从 core 的领域配置单独读取。

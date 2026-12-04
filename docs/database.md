@@ -394,11 +394,13 @@ WHERE id = $1 AND token_version = $3;
 
 PostgreSQL 会话级锁绑定在具体数据库会话上，而 `sqlx::pool::PoolConnection` 直接 `Drop` 只会归还连接池而不关闭会话，极易造成锁泄漏或同会话重入。必须遵守以下契约：
 
-1. **禁止直接在 `&PgPool` 上执行会话级加锁**：所有加锁统一通过 `PgAdvisoryLockGuard` 从连接池取出并独占持有一条**固定 `PoolConnection<Postgres>`**。
-2. **64 位确定性锁键命名空间（推荐实现）**：使用单参数 `pg_try_advisory_lock(key::bigint)` / `pg_advisory_lock(key::bigint)`，锁键采用「高 8 位域标签（`0x01` = `sync_task`、`0x02` = `account_token_refresh`、`0x03` = `prewarm`）+ 低 56 位实体 UUID 的 BLAKE3 确定性截断」，避免 32 位哈希碰撞与跨业务域串锁；任务级锁由同步运行、删除审批及 `sync_tasks` 管理变更共享。预热每个步骤以独立 `prewarm` 域锁防多实例并发，不占用同步任务锁；配置更新用 `sync_task` 锁和 `generation` 使旧工作失效。同步、预热及事件采集工作器为了执行互斥，可在外部 HTTP 期间持会话锁，绝不打开事务。管理端事件凭据验证的 OpenAPI/Cookie 探测在 AccountEvents 锁外完成，仅落库阶段加锁并二次验证账号。
-3. **管理操作非阻塞准入**：任务 PATCH/DELETE、预热配置/手动排队、事件启停/保存用 try-lock，锁忙立即返回 `409 task_busy`。`with_try_lock` 先捕获操作结果，再显式解锁，最后透传成功或错误；普通验证/数据库错误不能依赖 Drop 关闭连接。
-4. **显式确认解锁**：正常退出必须调用 `guard.unlock().await`，在同一条固定连接上执行 `pg_advisory_unlock(...)`；**仅当确认返回 `true` 后，才允许将该连接归还连接池**；服务端返回 `false`（会话已不持有该锁，守卫无法解释此状态）与 RPC 出错同样走下条的 `detach` 路径，绝不回收会话。
-5. **取消 / 超时 / Panic / 停机兜底**：
+1. **连接资源隔离**：组合根只创建一份 `PgLockManager` 并克隆给同步、事件、预热、管理操作、启动恢复和令牌编排器。普通查询池上限 10；后台锁池上限 4；令牌刷新锁池独立上限 2，总上限 16 条/进程。先获取进程级准入，再占用锁会话；阻塞准入等待不占数据库连接，try-lock 在容量满时立即返回忙（管理端沿用 `409 task_busy`）。后台工作持锁时仍可查询、提交进度和刷新令牌。此限额是每进程的，跨进程互斥仍由 PG advisory lock 保证。
+2. **禁止直接在 `&PgPool` 上执行会话级加锁**：所有加锁统一通过 `PgAdvisoryLockGuard` 从连接池取出并独占持有一条**固定 `PoolConnection<Postgres>`**。
+3. **64 位确定性锁键命名空间（推荐实现）**：使用单参数 `pg_try_advisory_lock(key::bigint)` / `pg_advisory_lock(key::bigint)`，锁键采用「高 8 位域标签（`0x01` = `sync_task`、`0x02` = `account_token_refresh`、`0x03` = `prewarm`、`0x04` = `account_events`）+ 低 56 位实体 UUID 的 BLAKE3 确定性截断」，避免 32 位哈希碰撞与跨业务域串锁；任务级锁由同步运行、删除审批及 `sync_tasks` 管理变更共享。预热每个步骤以独立 `prewarm` 域锁防多实例并发，不占用同步任务锁；配置更新用 `sync_task` 锁和 `generation` 使旧工作失效。同步、预热及事件采集工作器为了执行互斥，可在外部 HTTP 期间持会话锁，绝不打开事务。管理端事件凭据验证的 OpenAPI/Cookie 探测在 AccountEvents 锁外完成，仅落库阶段加锁并二次验证账号。
+4. **管理操作非阻塞准入**：任务 PATCH/DELETE、预热配置/手动排队、事件启停/保存用 try-lock，锁忙立即返回 `409 task_busy`。`with_try_lock` 先捕获操作结果，再显式解锁，最后透传成功或错误；普通验证/数据库错误不能依赖 Drop 关闭连接。
+5. **显式确认解锁**：正常退出必须调用 `guard.unlock().await`，在同一条固定连接上执行 `pg_advisory_unlock(...)`；**仅当确认返回 `true` 后，才允许将该连接归还连接池**；服务端返回 `false`（会话已不持有该锁，守卫无法解释此状态）与 RPC 出错同样走下条的 `detach` 路径，绝不回收会话。
+6. **取消 / 超时 / Panic / 停机兜底**：
+   - 守卫在发送获取锁 SQL **之前**即进入 armed 状态，覆盖等待加锁、服务端已加锁但响应未读到、SQL 错误/超时等窗口；只有 try-lock 明确返回 false 或确认解锁成功才回收连接。
    - 若 `PgAdvisoryLockGuard` 在未确认解锁的状态下被 `Drop`（例如请求/任务被 `select!` 取消、Panic、解锁 RPC 超时或出错），**严禁将该连接归还连接池**——必须立即调用 `conn.detach()` 并关闭底层连接（交由后台短超时 close 或直接丢弃底层 socket），迫使 PostgreSQL 服务端立即销毁会话并释放锁。
    - 优雅停机收到终止信号后，先取消任务并等待有界宽限期（如 5 秒）执行显式 `unlock().await`；超时未释放的守卫强制关闭底层连接退出。实现为 `vane_server::RunRegistry`：后台同步运行统一经其派生，`drain(5 s)` 等待结束后对仍在运行者 `abort`——被中止的 future 释放守卫，`Drop` 分离会话，PostgreSQL 在会话销毁时释放锁（`graceful_shutdown_aborts_long_runs_and_leaves_no_advisory_lock` 验证停机后 `pg_try_advisory_lock` 立即可用）。
 

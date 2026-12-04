@@ -21,6 +21,75 @@ pub(crate) async fn scrape(app: &App) -> Result<String, Box<dyn std::error::Erro
         "# HELP vane_token_buffered_accounts Accounts awaiting credential persistence.\n# TYPE vane_token_buffered_accounts gauge\nvane_token_buffered_accounts {}",
         app.tokens.pending_count()
     )?;
+    for (name, help, samples) in [
+        (
+            "vane_db_pool_connections",
+            "Open PostgreSQL sessions by pool.",
+            vec![("query", app.pool.size() as f64)],
+        ),
+        (
+            "vane_db_pool_idle",
+            "Idle PostgreSQL sessions by pool.",
+            vec![("query", app.pool.num_idle() as f64)],
+        ),
+    ] {
+        writeln!(out, "# HELP {name} {help}\n# TYPE {name} gauge")?;
+        for (pool, value) in samples {
+            writeln!(out, "{name}{{pool=\"{pool}\"}} {value}")?;
+        }
+        for lane in app.locks.snapshots() {
+            let value = if name == "vane_db_pool_connections" {
+                lane.connections as f64
+            } else {
+                lane.idle as f64
+            };
+            writeln!(out, "{name}{{pool=\"{}\"}} {value}", lane.lane)?;
+        }
+    }
+    let snapshots = app.locks.snapshots();
+    for (name, kind, help, values) in [
+        (
+            "vane_lock_limit",
+            "gauge",
+            "Maximum admitted lock requests.",
+            snapshots.map(|s| s.limit as f64),
+        ),
+        (
+            "vane_lock_admitted",
+            "gauge",
+            "Lock holders and admitted SQL acquisitions.",
+            snapshots.map(|s| s.admitted as f64),
+        ),
+        (
+            "vane_lock_waiting",
+            "gauge",
+            "Requests awaiting admission without a session.",
+            snapshots.map(|s| s.waiting as f64),
+        ),
+        (
+            "vane_lock_busy_total",
+            "counter",
+            "Try-lock requests rejected by process admission.",
+            snapshots.map(|s| s.busy as f64),
+        ),
+        (
+            "vane_lock_wait_seconds_sum",
+            "counter",
+            "Cumulative admission wait, including cancellation.",
+            snapshots.map(|s| s.wait_seconds),
+        ),
+        (
+            "vane_lock_wait_seconds_count",
+            "counter",
+            "Completed or cancelled admission waits.",
+            snapshots.map(|s| s.wait_count as f64),
+        ),
+    ] {
+        writeln!(out, "# HELP {name} {help}\n# TYPE {name} {kind}")?;
+        for (s, value) in snapshots.iter().zip(values) {
+            writeln!(out, "{name}{{lane=\"{}\"}} {value}", s.lane)?;
+        }
+    }
     let backlog = media_files::backlog(&app.pool).await?;
     writeln!(
         out,

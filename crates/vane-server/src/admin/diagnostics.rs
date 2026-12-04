@@ -208,7 +208,12 @@ pub(super) async fn run(
 
     // Take the same task lock only around the local probe to avoid a concurrent
     // sync sweeping our temp file. Network checks hold no transaction or task lock.
-    match PgAdvisoryLockGuard::try_acquire(&state.app.pool, LockDomain::SyncTask, id).await? {
+    match state
+        .app
+        .locks
+        .try_acquire(LockDomain::SyncTask, id)
+        .await?
+    {
         None => report.add(
             "filesystem",
             "挂载目录与写入权限",

@@ -15,7 +15,7 @@ use vane_core::{
     ids::{AccountId, TaskId},
 };
 use vane_db::{
-    LockDomain, PgAdvisoryLockGuard,
+    LockDomain,
     repos::{accounts, events},
 };
 use vane_drivers::open115::events::{
@@ -84,9 +84,7 @@ impl EventService {
             {
                 continue;
             }
-            let Some(lock) =
-                PgAdvisoryLockGuard::try_acquire(&app.pool, LockDomain::AccountEvents, id).await?
-            else {
+            let Some(lock) = app.locks.try_acquire(LockDomain::AccountEvents, id).await? else {
                 continue;
             };
             let Some(source) = events::source(&app.pool, account).await? else {

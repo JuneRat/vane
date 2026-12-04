@@ -8,7 +8,16 @@
 //! unlock) detaches the connection so the server tears the session — and the
 //! lock — down.
 
-use std::{fmt, ops::DerefMut};
+use std::{
+    fmt,
+    ops::DerefMut,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
+    time::Instant,
+};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use sqlx::{PgConnection, Postgres, pool::PoolConnection, postgres::PgPool};
 use uuid::Uuid;
@@ -60,12 +69,170 @@ pub fn lock_key(domain: LockDomain, entity: Uuid) -> i64 {
     ((domain.tag() as u64) << 56 | low56) as i64
 }
 
+/// Process-wide bounded lock sessions, independent of the ordinary query pool.
+/// Clone this manager when wiring workers; constructing another manager creates
+/// another budget. Refresh has its own lane because background work can refresh
+/// credentials while holding a task/event/prewarm lock.
+#[derive(Clone)]
+pub struct PgLockManager {
+    background: Arc<LockLane>,
+    refresh: Arc<LockLane>,
+}
+
+struct LockLane {
+    pool: PgPool,
+    permits: Arc<Semaphore>,
+    limit: usize,
+    waiting: AtomicUsize,
+    wait_count: AtomicU64,
+    wait_nanos: AtomicU64,
+    busy: AtomicU64,
+}
+
+/// Non-sensitive admission and pool diagnostics for a fixed lock lane.
+#[derive(Debug, Clone, Copy)]
+pub struct LockSnapshot {
+    /// Fixed lane name (`background` or `refresh`).
+    pub lane: &'static str,
+    /// Maximum admitted lock holders/acquirers.
+    pub limit: usize,
+    /// Admitted holders, including SQL acquisition in progress.
+    pub admitted: usize,
+    /// Requests waiting for admission (without a database connection).
+    pub waiting: usize,
+    /// Completed or cancelled blocking admission attempts.
+    pub wait_count: u64,
+    /// Cumulative blocking admission time, including cancelled attempts.
+    pub wait_seconds: f64,
+    /// Try-lock requests rejected before opening a database connection.
+    pub busy: u64,
+    /// Current lock pool connections.
+    pub connections: u32,
+    /// Idle lock pool connections.
+    pub idle: usize,
+}
+
+struct AdmissionWait<'a> {
+    lane: &'a LockLane,
+    started: Instant,
+}
+
+impl Drop for AdmissionWait<'_> {
+    fn drop(&mut self) {
+        self.lane.waiting.fetch_sub(1, Ordering::Relaxed);
+        self.lane.wait_count.fetch_add(1, Ordering::Relaxed);
+        self.lane.wait_nanos.fetch_add(
+            self.started.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+            Ordering::Relaxed,
+        );
+    }
+}
+
+impl PgLockManager {
+    /// Create lazily connected pools: four background sessions and two refresh
+    /// sessions. The query pool is used only as a source of connection options.
+    #[must_use]
+    pub fn new(query_pool: &PgPool) -> Self {
+        let lane = |limit: u32| {
+            Arc::new(LockLane {
+                pool: crate::pool::lock_pool(query_pool, limit),
+                permits: Arc::new(Semaphore::new(limit as usize)),
+                limit: limit as usize,
+                waiting: AtomicUsize::new(0),
+                wait_count: AtomicU64::new(0),
+                wait_nanos: AtomicU64::new(0),
+                busy: AtomicU64::new(0),
+            })
+        };
+        Self {
+            background: lane(4),
+            refresh: lane(2),
+        }
+    }
+
+    fn lane(&self, domain: LockDomain) -> &LockLane {
+        match domain {
+            LockDomain::AccountTokenRefresh => &self.refresh,
+            _ => &self.background,
+        }
+    }
+
+    /// Reject immediately if the process budget is full or PostgreSQL reports
+    /// the entity busy. Establishing a connection still uses the pool timeout.
+    pub async fn try_acquire(
+        &self,
+        domain: LockDomain,
+        entity: Uuid,
+    ) -> Result<Option<PgAdvisoryLockGuard>> {
+        let lane = self.lane(domain);
+        let permit = match Arc::clone(&lane.permits).try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(tokio::sync::TryAcquireError::NoPermits) => {
+                lane.busy.fetch_add(1, Ordering::Relaxed);
+                return Ok(None);
+            }
+            Err(tokio::sync::TryAcquireError::Closed) => return Err(sqlx::Error::PoolClosed.into()),
+        };
+        let Some(mut guard) = PgAdvisoryLockGuard::try_acquire(&lane.pool, domain, entity).await?
+        else {
+            return Ok(None);
+        };
+        guard.admission = Some(permit);
+        Ok(Some(guard))
+    }
+
+    /// Wait for admission without occupying a database session, then acquire
+    /// the entity lock. Cancellation releases both admission and the session.
+    pub async fn acquire(&self, domain: LockDomain, entity: Uuid) -> Result<PgAdvisoryLockGuard> {
+        let lane = self.lane(domain);
+        lane.waiting.fetch_add(1, Ordering::Relaxed);
+        let wait = AdmissionWait {
+            lane,
+            started: Instant::now(),
+        };
+        let permit = Arc::clone(&lane.permits)
+            .acquire_owned()
+            .await
+            .map_err(|_| sqlx::Error::PoolClosed)?;
+        drop(wait);
+        let mut guard = PgAdvisoryLockGuard::acquire(&lane.pool, domain, entity).await?;
+        guard.admission = Some(permit);
+        Ok(guard)
+    }
+
+    /// Snapshot for the authenticated metrics endpoint; no entity IDs or URLs.
+    #[must_use]
+    pub fn snapshots(&self) -> [LockSnapshot; 2] {
+        [("background", &self.background), ("refresh", &self.refresh)].map(|(name, lane)| {
+            LockSnapshot {
+                lane: name,
+                limit: lane.limit,
+                admitted: lane.limit.saturating_sub(lane.permits.available_permits()),
+                waiting: lane.waiting.load(Ordering::Relaxed),
+                wait_count: lane.wait_count.load(Ordering::Relaxed),
+                wait_seconds: lane.wait_nanos.load(Ordering::Relaxed) as f64 / 1_000_000_000.0,
+                busy: lane.busy.load(Ordering::Relaxed),
+                connections: lane.pool.size(),
+                idle: lane.pool.num_idle(),
+            }
+        })
+    }
+
+    /// Stop admission and close lock pools after workers have been drained.
+    pub async fn close(&self) {
+        self.background.permits.close();
+        self.refresh.permits.close();
+        tokio::join!(self.background.pool.close(), self.refresh.pool.close());
+    }
+}
+
 /// RAII guard over one pooled connection holding a session advisory lock.
 pub struct PgAdvisoryLockGuard {
     conn: Option<PoolConnection<Postgres>>,
     key: i64,
     /// `true` while the server may still hold the lock (unlock not confirmed).
     armed: bool,
+    admission: Option<OwnedSemaphorePermit>,
 }
 
 impl fmt::Debug for PgAdvisoryLockGuard {
@@ -85,36 +252,39 @@ impl PgAdvisoryLockGuard {
         domain: LockDomain,
         entity: Uuid,
     ) -> Result<Option<Self>> {
-        let mut conn = pool.acquire().await?;
-        let key = lock_key(domain, entity);
+        // Arm before sending SQL: cancellation can happen after PostgreSQL
+        // acquires the lock but before the response reaches this future.
+        let mut guard = Self {
+            conn: Some(pool.acquire().await?),
+            key: lock_key(domain, entity),
+            armed: true,
+            admission: None,
+        };
         let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-            .bind(key)
-            .fetch_one(&mut *conn)
+            .bind(guard.key)
+            .fetch_one(guard.connection())
             .await?;
         if !locked {
-            return Ok(None); // conn dropped here holds no lock → safe to recycle
+            guard.armed = false; // explicit negative response: safe to recycle
+            return Ok(None);
         }
-        Ok(Some(Self {
-            conn: Some(conn),
-            key,
-            armed: true,
-        }))
+        Ok(Some(guard))
     }
 
     /// Blocking `pg_advisory_lock`; respects the pool's `acquire_timeout` for
     /// obtaining a connection, then waits on the server for the lock itself.
     pub async fn acquire(pool: &PgPool, domain: LockDomain, entity: Uuid) -> Result<Self> {
-        let mut conn = pool.acquire().await?;
-        let key = lock_key(domain, entity);
-        sqlx::query("SELECT pg_advisory_lock($1)")
-            .bind(key)
-            .execute(&mut *conn)
-            .await?;
-        Ok(Self {
-            conn: Some(conn),
-            key,
+        let mut guard = Self {
+            conn: Some(pool.acquire().await?),
+            key: lock_key(domain, entity),
             armed: true,
-        })
+            admission: None,
+        };
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(guard.key)
+            .execute(guard.connection())
+            .await?;
+        Ok(guard)
     }
 
     /// The 64-bit key held (for diagnostics).
