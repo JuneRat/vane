@@ -153,6 +153,8 @@ pub struct App {
     /// seconds and on state changes.
     pub governor: Arc<QuotaGovernor>,
     pub(crate) tokens: Arc<TokenOrchestrator>,
+    /// Shared upstream quota, retry, auth recovery and cooldown service.
+    pub(crate) upstream: crate::upstream::UpstreamCalls,
     /// Stop signal + handle of the snapshot flush loop.
     quota_flush: Mutex<
         Option<(
@@ -314,13 +316,20 @@ impl App {
             Arc::new(HttpLibraryNotifier::new(pool.clone(), Arc::clone(&key))?),
         );
         // One refresh orchestrator serves both the sync engine and the resolver.
+        let account_directory: Arc<dyn crate::AccountDirectory> =
+            Arc::new(PgAccountDirectory::new(pool.clone()));
         let orchestrator = Arc::new(TokenOrchestrator::new(
             Arc::new(PgCredentialStore::new(pool.clone(), Arc::clone(&key))),
             drivers.clone(),
-            Arc::new(PgAccountDirectory::new(pool.clone())),
+            Arc::clone(&account_directory),
             Some(locks.clone()),
             OrchestratorConfig::default(),
         ));
+        let upstream = crate::upstream::UpstreamCalls::new(
+            Arc::clone(&account_directory),
+            Arc::clone(&orchestrator),
+            Arc::clone(&governor),
+        );
         let engine = Arc::new(SyncEngine {
             creds: orchestrator.clone() as Arc<dyn CredentialSource>,
             fetcher: Arc::new(HttpFetcher::new(Duration::from_secs(60))?),
@@ -367,6 +376,7 @@ impl App {
             drivers,
             governor,
             tokens: orchestrator,
+            upstream,
             quota_flush: Mutex::new(None),
             engine,
             resolver,

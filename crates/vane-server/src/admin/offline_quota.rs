@@ -2,7 +2,9 @@
 use super::*;
 use crate::{AccountDirectory, PgAccountDirectory};
 use std::time::Instant;
+use vane_core::enums::QuotaClass;
 use vane_drivers::open115::offline::OfflineQuota;
+use vane_sync::Channel;
 
 pub(crate) struct Quotas {
     entries: moka::future::Cache<(AccountId, i64), Arc<tokio::sync::Mutex<Cached>>>,
@@ -158,13 +160,17 @@ async fn read(app: &App, id: AccountId, refresh: bool) -> ApiResult<Response> {
                     .map_err(|_| ApiError::internal("quota service busy"))?
                     .map_err(|_| ApiError::internal("quota service unavailable"))?;
             let info = PgAccountDirectory::new(app.pool.clone()).info(id).await?;
-            app.governor.configure(id, info.limits);
-            app.governor
-                .seed_cooldowns(id, info.sync_cooldown_until, info.playback_cooldown_until);
-            directories::call(app, id, |creds| async move {
-                app.open115.offline_quota(&creds).await
-            })
-            .await
+            app.upstream
+                .call(
+                    &info,
+                    Channel::List,
+                    QuotaClass::Incremental,
+                    Duration::from_secs(3),
+                    Duration::from_secs(30),
+                    |creds| async move { app.open115.offline_quota(&creds).await },
+                )
+                .await
+                .map_err(super::upstream_call_error)
         }
         .await;
         cached.complete(result);

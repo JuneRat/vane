@@ -215,6 +215,8 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 ### 5.3 限流与熔断演进（Phase 1 最小实现 vs Phase 2 增强实现）
 
+应用层 `UpstreamCalls` 统一目录浏览、账号资料、云下载配额、事件授权的 OpenAPI 探测和播放取链：安装账号策略与持久化冷却，每次原请求、鉴权重放及瞬态重试都重新申请配额；本地准入拒绝直接返回，不计为上游 429、不触发重试或写入冷却。HTTP 超时只包住单次驱动操作，Token 轮换与保存沿用独立后台收尾。真实 429 的冷却从 governor 剩余时间换算落库；刷新频控暂停同步时使用账号 `sync_cooldown_secs`，不增加 429 计数、不降低 AIMD 因子，也不打开播放熔断。Cookie 事件采集的 429 复用同一冷却落库服务。
+
 - **Phase 1（最小实现）**：每账号配置**两个独立 `governor` GCRA QPS 限流桶**——`list_qps`（初始保守默认 `1.0`，扫库列举）与 `downurl_qps`（初始保守默认 `2.0`，播放/探测取链；官方文档未给出任何数值限流，Wave 0 为避免触发频控**未做**阈值探测，数值列为长期运行观测项，支持在 `accounts.quota_config` 覆盖），防止扫库饿死播放或 `ffprobe` 突发打爆配额；配合 §5.2 错误码状态机与 `sync_cooldown_until` 冷却窗口。实现为 `vane_sync::RateLimiters`（`Channel::List` / `Channel::Downurl`，按 `(account, channel)` 建桶，QPS 变更时重建），`vane-server` 与 `vane-sync` 共用同一实例与时钟。
 - **Phase 2 三通道配额与双域 AIMD 熔断（P2-1.2 落地，`vane_sync::QuotaGovernor`）**：由 `vane-server` 装配一个 governor 实例同时注入 `SyncEngine` 与 `DirectLinkResolver`；一切时间经可注入 `Clock`（生产 `SystemClock`，测试 `ManualClock`），全部行为有合成时钟确定性单测。
   - **三通道配额（每账号独立 QPS GCRA + QPM/QPH 环形窗，`quota_config` 的 8 个键即其策略）**：

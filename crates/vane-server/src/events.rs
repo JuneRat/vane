@@ -284,10 +284,12 @@ impl EventService {
             _ => EventIssue::Unavailable,
         };
         if error == EventError::RateLimited {
-            app.governor.on_rate_limited(account, Domain::Sync);
-            app.tokens.pause_sync(account).await.map_err(|_| {
-                ServerError::Inconsistent("event cooldown could not be persisted".into())
-            })?;
+            app.upstream
+                .record_rate_limit(account, Domain::Sync)
+                .await
+                .map_err(|_| {
+                    ServerError::Inconsistent("event cooldown could not be persisted".into())
+                })?;
         }
         events::poll_failed(&app.pool, account, generation, issue).await?;
         Ok(())

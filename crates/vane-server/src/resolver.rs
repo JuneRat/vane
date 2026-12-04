@@ -36,11 +36,11 @@ use vane_core::{
 use vane_db::rows::fail_closed_select;
 use vane_drivers::DriverRegistry;
 use vane_proxy::{LinkResolver, ResolveError, ResolveRequest, ResolvedLink};
-use vane_sync::{Channel, Domain, QuotaGovernor, domain_of};
+use vane_sync::{Channel, QuotaGovernor, domain_of};
 
 use crate::{
     AccountDirectory, AccountInfo, ManagedLookup, Result, TokenOrchestrator,
-    token::OrchestrationError,
+    token::OrchestrationError, upstream::UpstreamCalls,
 };
 
 /// Resolver knobs.
@@ -178,10 +178,8 @@ type Cell = watch::Sender<Option<std::result::Result<ResolvedLink, ResolveError>
 /// Pieces the spawned fetch task needs (cloned into the task).
 struct FetchDeps {
     directory: Arc<dyn AccountDirectory>,
-    orchestrator: Arc<TokenOrchestrator>,
+    upstream: UpstreamCalls,
     drivers: DriverRegistry,
-    /// Shared with the sync engine: QPS/QPM/QPH admission and the breakers.
-    governor: Arc<QuotaGovernor>,
     cache: Cache<CacheKey, CachedLink>,
     /// `CacheKey -> InFlightCell` coordination table.
     inflight: Arc<Mutex<HashMap<CacheKey, Arc<Cell>>>>,
@@ -299,10 +297,9 @@ impl DirectLinkResolver {
         Ok(Self {
             lookup,
             deps: Arc::new(FetchDeps {
-                directory,
-                orchestrator,
+                directory: Arc::clone(&directory),
+                upstream: UpstreamCalls::new(directory, orchestrator, Arc::clone(&governor)),
                 drivers,
-                governor,
                 cache,
                 inflight: Arc::new(Mutex::new(HashMap::new())),
                 gate: tokio::sync::Mutex::new(()),
@@ -361,81 +358,43 @@ impl DirectLinkResolver {
                 info.driver_kind
             )));
         };
-        // Account policy and persisted cooldowns feed the governor (idempotent;
-        // an Admin PATCH or a cooldown written elsewhere takes effect here).
-        deps.governor.configure(info.id, info.limits);
-        deps.governor.seed_cooldowns(
-            info.id,
-            info.sync_cooldown_until,
-            info.playback_cooldown_until,
-        );
-        // P0 queues for at most 3 s and then 503s; P2 (a background probe)
-        // waits; an open breaker fails fast either way.
-        if let Err(e) = deps
-            .governor
-            .acquire(info.id, Channel::Downurl, class)
-            .await
-        {
-            tracing::warn!(account = %info.id, ?class, error = %e, "link fetch refused by the quota governor");
-            return Err(ResolveError::RateLimited);
-        }
         let domain = domain_of(class);
         let ua = user_agent;
-        let call = deps.orchestrator.call(info.id, |creds| {
-            let driver = driver.clone();
-            let play_key = play_key.clone();
-            let ua = ua.clone();
-            async move { driver.download_url(&creds, &play_key, &ua).await }
-        });
+        let call = deps.upstream.call(
+            &info,
+            Channel::Downurl,
+            class,
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+            |creds| {
+                let driver = driver.clone();
+                let play_key = play_key.clone();
+                let ua = ua.clone();
+                async move { driver.download_url(&creds, &play_key, &ua).await }
+            },
+        );
         match call.await {
-            Ok(link) => {
-                deps.governor.on_success(info.id, domain);
-                Ok(ResolvedLink {
-                    location: link.url,
-                    expires_at: link.expires_at,
-                })
-            }
+            Ok(link) => Ok(ResolvedLink {
+                location: link.url,
+                expires_at: link.expires_at,
+            }),
             Err(OrchestrationError::Driver(vane_drivers::DriverError::Upstream {
                 kind: vane_drivers::ErrorKind::RateLimited,
                 ..
             })) => {
-                // A real 429: trip this request's breaker (a playback 429 also
-                // trips Sync inside the governor, §5.2) and persist exactly
-                // the deadlines the governor computed, so the database
-                // cooldowns and the in-memory breakers agree.
-                deps.governor.on_rate_limited(info.id, domain);
-                Self::persist_cooldowns(&deps, info.id).await;
+                // The shared service already opened the appropriate breakers
+                // and persisted the exact governor deadlines.
                 tracing::warn!(account = %info.id, ?domain, "link fetch rate limited: 503, breakers opened");
                 Err(ResolveError::RateLimited)
             }
+            Err(OrchestrationError::AdmissionDenied) => Err(ResolveError::RateLimited),
             Err(OrchestrationError::InCooldown { .. }) => {
                 // Refresh channel in cooldown (40140117): not a 429 — the
                 // breakers stay as they are, background sync is paused.
-                if let Err(e) = deps.orchestrator.pause_sync(info.id).await {
-                    tracing::error!(account = %info.id, error = %e, "writing sync cooldown failed");
-                }
                 tracing::warn!(account = %info.id, "link fetch refused: refresh channel in cooldown; playback 503, background sync paused");
                 Err(ResolveError::RateLimited)
             }
             Err(e) => Err(ResolveError::Upstream(e.to_string())),
-        }
-    }
-
-    /// Write both cooldown columns from the breakers' remaining time.
-    async fn persist_cooldowns(deps: &FetchDeps, id: AccountId) {
-        let now = OffsetDateTime::now_utc();
-        for domain in [Domain::Sync, Domain::Playback] {
-            let Some(left) = deps.governor.retry_after(id, domain) else {
-                continue;
-            };
-            let until = now + time::Duration::try_from(left).unwrap_or(time::Duration::seconds(1));
-            let written = match domain {
-                Domain::Sync => deps.directory.set_sync_cooldown(id, Some(until)).await,
-                Domain::Playback => deps.directory.set_playback_cooldown(id, Some(until)).await,
-            };
-            if let Err(e) = written {
-                tracing::error!(account = %id, ?domain, error = %e, "writing breaker cooldown failed");
-            }
         }
     }
 

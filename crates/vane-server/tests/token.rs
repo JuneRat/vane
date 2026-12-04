@@ -50,6 +50,95 @@ fn count_op(
 }
 
 #[tokio::test]
+async fn every_auth_replay_and_transient_retry_requires_fresh_admission() {
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+
+    for kind in [
+        DriverErrorKind::AuthExpired,
+        DriverErrorKind::RefreshThrottled,
+        DriverErrorKind::Retryable,
+    ] {
+        let account = AccountId::generate();
+        let store = MemoryStore::arc(creds("OLD", "R1", 3600));
+        let driver = MockDriver::shared();
+        driver.queue_refresh(Ok(tokens("NEW", "R2")));
+        let directory = MockDirectory::arc(vec![MockDirectory::active(account)]);
+        let orch = orchestrator(store.clone(), driver.clone(), directory.clone(), fast_cfg());
+        let admissions = AtomicU32::new(0);
+        let attempts = AtomicU32::new(0);
+        let result = orch
+            .call_with_admission(
+                account,
+                || async {
+                    admissions.fetch_add(1, SeqCst);
+                    true
+                },
+                |credentials| {
+                    let first = attempts.fetch_add(1, SeqCst) == 0;
+                    let store = store.clone();
+                    async move {
+                        if first {
+                            if matches!(kind, DriverErrorKind::RefreshThrottled) {
+                                store.external_refresh(creds("WINNER", "R2", 3600));
+                            }
+                            Err(kind.into())
+                        } else {
+                            Ok(credentials.access_token().expose().to_owned())
+                        }
+                    }
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(admissions.load(SeqCst), 2);
+        assert_eq!(attempts.load(SeqCst), 2);
+        assert_eq!(
+            result,
+            match kind {
+                DriverErrorKind::AuthExpired => "NEW",
+                DriverErrorKind::RefreshThrottled => "WINNER",
+                _ => "OLD",
+            }
+        );
+        assert!(directory.refresh_cooldown.lock().unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn admission_refusal_stops_http_replays_without_becoming_an_upstream_error() {
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+
+    for allowed_attempts in [0, 1] {
+        let account = AccountId::generate();
+        let store = MemoryStore::arc(creds("OLD", "R1", 3600));
+        let driver = MockDriver::shared();
+        driver.queue_refresh(Ok(tokens("NEW", "R2")));
+        let directory = MockDirectory::arc(vec![MockDirectory::active(account)]);
+        let orch = orchestrator(store.clone(), driver.clone(), directory.clone(), fast_cfg());
+        let admissions = AtomicU32::new(0);
+        let attempts = Arc::new(AtomicU32::new(0));
+        let error = orch
+            .call_with_admission(
+                account,
+                || async { admissions.fetch_add(1, SeqCst) < allowed_attempts },
+                count_op(attempts.clone(), 1, DriverErrorKind::AuthExpired),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, OrchestrationError::AdmissionDenied));
+        assert_eq!(attempts.load(SeqCst), allowed_attempts);
+        assert_eq!(admissions.load(SeqCst), allowed_attempts + 1);
+        assert_eq!(driver.refresh_calls(), allowed_attempts as usize);
+        assert_eq!(
+            store.current().token_version,
+            u64::from(allowed_attempts) + 1
+        );
+        assert!(directory.statuses.lock().unwrap().is_empty());
+        assert!(directory.refresh_cooldown.lock().unwrap().is_none());
+    }
+}
+
+#[tokio::test]
 async fn concurrent_auth_expired_refreshes_exactly_once_and_replays_with_new_tokens() {
     let acct = AccountId::generate();
     let store = MemoryStore::arc(creds("OLD", "R1", 3600));

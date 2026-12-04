@@ -39,10 +39,11 @@ use vane_db::{
     repos::{accounts as account_repo, media_servers, sync_runs, sync_tasks},
     rows::{AccountRow, MediaServerRow, PendingDeleteRow, SyncRunRow, TaskMediaServerRow},
 };
+use vane_drivers::DriverError;
 use vane_sync::{ApprovalOptions, ApprovalSelection, RunOptions, SyncError};
 
 use crate::{
-    App, ServerError,
+    App, OrchestrationError, ServerError,
     app::{normalize_root, remote_overlaps},
     auth_sessions::{SessionView, StartError},
 };
@@ -196,6 +197,37 @@ pub(super) async fn reload_after_save(app: &App) -> ApiResult<usize> {
             format!("configuration saved; runtime route application is pending: {e}"),
         )
     })
+}
+
+pub(super) fn upstream_call_error(error: OrchestrationError) -> ApiError {
+    match error {
+        OrchestrationError::AdmissionDenied => ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "quota",
+            "上游配额不足或处于冷却，请稍后重试",
+        ),
+        OrchestrationError::Driver(DriverError::Upstream {
+            kind: vane_drivers::ErrorKind::RateLimited,
+            ..
+        }) => ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "upstream_quota",
+            "网盘限流，已进入同步冷却",
+        ),
+        OrchestrationError::InCooldown { .. } => ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "cooldown",
+            "账号授权正在冷却，请稍后重试",
+        ),
+        OrchestrationError::AccountUnavailable(_) => {
+            ApiError::conflict("账号不可用，请检查授权或启用状态")
+        }
+        _ => ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "upstream",
+            "网盘请求失败，请稍后重试或检查账号授权",
+        ),
+    }
 }
 
 /// Management mutations never wait behind a long-running worker. Always confirm

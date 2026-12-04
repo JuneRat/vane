@@ -88,6 +88,12 @@ async fn offline_quota_replays_expired_openapi_tokens_and_respects_shared_sync_c
     event_cases::with_event_database(|pool| async move {
         let (fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
         let id = create_account(&fx.app, "offline-refresh").await;
+        sqlx::query("UPDATE accounts SET quota_config=quota_config || $2 WHERE id=$1")
+            .bind(id.as_uuid())
+            .bind(json!({"sync_cooldown_secs":317}))
+            .execute(&pool)
+            .await
+            .unwrap();
         let uri = format!("/api/v1/accounts/{id}/offline-quota");
         fx.storage
             .queue_refresh(Ok(tokens("AT-ROTATED", "RT-ROTATED")));
@@ -141,6 +147,20 @@ async fn offline_quota_replays_expired_openapi_tokens_and_respects_shared_sync_c
         )
         .await;
         assert!(account["quota_state"]["sync_cooldown_until"].is_string());
+        let quota = accounts::quota_state(&pool, id).await.unwrap().unwrap();
+        let remaining = quota.sync_cooldown_until.unwrap() - time::OffsetDateTime::now_utc();
+        assert!(
+            remaining > time::Duration::seconds(315) && remaining <= time::Duration::seconds(317),
+            "{remaining:?}"
+        );
+        let memory_remaining = fx
+            .app
+            .governor
+            .retry_after(id, vane_sync::Domain::Sync)
+            .unwrap();
+        assert!(memory_remaining > Duration::from_secs(315));
+        assert!(memory_remaining <= Duration::from_secs(317));
+        assert!(quota.playback_cooldown_until.is_none());
         wire.verify().await;
         fx.app.shutdown(Duration::from_secs(1)).await;
     })

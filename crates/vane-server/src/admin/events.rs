@@ -1,13 +1,16 @@
 //! Administrator-only event authorization. Cookies never appear in responses.
 use super::*;
 use crate::events::Session;
+use crate::{AccountDirectory, PgAccountDirectory};
 use std::time::Instant;
 use vane_core::crypto::RowAad;
+use vane_core::enums::QuotaClass;
 use vane_db::repos::events as repo;
 use vane_drivers::{
     StorageDriver,
     open115::events::{EventCookie, EventError},
 };
+use vane_sync::Channel;
 
 fn upstream(error: EventError) -> ApiError {
     let (status, code, message) = match error {
@@ -56,12 +59,22 @@ async fn save(app: &App, id: Uuid, cookie: EventCookie) -> ApiResult<()> {
         .await?
         .map(|s| s.generation);
     // OpenAPI probe and Cookie authentication must both succeed before persisting.
+    let info = PgAccountDirectory::new(app.pool.clone())
+        .info(account_id)
+        .await?;
     let (identity, probed) = app
-        .tokens
-        .call(account_id, |creds| async move {
-            let identity = app.open115.probe(&creds).await?;
-            Ok((identity, creds))
-        })
+        .upstream
+        .call(
+            &info,
+            Channel::List,
+            QuotaClass::Incremental,
+            Duration::from_secs(3),
+            Duration::from_secs(30),
+            |creds| async move {
+                let identity = app.open115.probe(&creds).await?;
+                Ok((identity, creds))
+            },
+        )
         .await
         .map_err(|_| {
             ApiError::new(

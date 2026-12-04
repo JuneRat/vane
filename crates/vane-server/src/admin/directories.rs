@@ -1,10 +1,10 @@
 //! Authenticated, quota-governed directory browser. Never exposes file links.
 use super::*;
-use crate::{AccountDirectory, OrchestrationError, PgAccountDirectory};
-use std::{collections::HashSet, future::Future};
-use vane_core::{credentials::Credentials, enums::QuotaClass};
-use vane_drivers::{DriverError, ErrorKind, PathNode};
-use vane_sync::{Channel, Domain};
+use crate::{AccountDirectory, PgAccountDirectory};
+use std::collections::HashSet;
+use vane_core::enums::QuotaClass;
+use vane_drivers::PathNode;
+use vane_sync::Channel;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -97,12 +97,6 @@ pub(super) async fn resolve(
         return Err(ApiError::conflict("账号不可用，请检查授权"));
     }
     let driver = app.drivers.get(info.driver_kind).ok_or_else(upstream)?;
-    app.governor.configure(account, info.limits);
-    app.governor.seed_cooldowns(
-        account,
-        info.sync_cooldown_until,
-        info.playback_cooldown_until,
-    );
     let chain = if parent.as_str() == "0" {
         vec![PathNode {
             cid: "0".into(),
@@ -115,79 +109,19 @@ pub(super) async fn resolve(
             ));
         }
         let driver = driver.as_ref();
-        call(app, account, |creds| async move {
-            driver.dir_ancestors(&creds, parent).await
-        })
-        .await?
-    };
-    breadcrumbs(chain, parent.as_str())
-}
-
-/// Every replay consumes a listing slot. Local quota refusal is kept separate
-/// from an upstream 429, so it does not trip the cloud breaker or retry loop.
-pub(super) async fn call<T, F, Fut>(app: &App, account: AccountId, op: F) -> ApiResult<T>
-where
-    F: Fn(Credentials) -> Fut,
-    Fut: Future<Output = Result<T, DriverError>>,
-{
-    let result = app
-        .tokens
-        .call(account, |creds| async {
-            match tokio::time::timeout(
+        app.upstream
+            .call(
+                &info,
+                Channel::List,
+                QuotaClass::Incremental,
                 Duration::from_secs(3),
-                app.governor
-                    .acquire(account, Channel::List, QuotaClass::Incremental),
+                Duration::from_secs(30),
+                |creds| async move { driver.dir_ancestors(&creds, parent).await },
             )
             .await
-            {
-                Ok(Ok(())) => {}
-                _ => {
-                    return Ok(Err(ApiError::new(
-                        StatusCode::TOO_MANY_REQUESTS,
-                        "quota",
-                        "目录浏览配额不足或处于冷却，请稍后重试",
-                    )));
-                }
-            }
-            let result = tokio::time::timeout(Duration::from_secs(30), op(creds))
-                .await
-                .map_err(|_| DriverError::Transport("directory request timed out".into()))?;
-            match result {
-                Ok(value) => {
-                    app.governor.on_success(account, Domain::Sync);
-                    Ok(Ok(value))
-                }
-                Err(error) => Err(error),
-            }
-        })
-        .await;
-    match result {
-        Ok(value) => value,
-        Err(OrchestrationError::Driver(DriverError::Upstream {
-            kind: ErrorKind::RateLimited,
-            ..
-        })) => {
-            app.governor.on_rate_limited(account, Domain::Sync);
-            app.tokens
-                .pause_sync(account)
-                .await
-                .map_err(|_| upstream())?;
-            Err(ApiError::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                "upstream_quota",
-                "网盘限流，已进入同步冷却",
-            ))
-        }
-        Err(OrchestrationError::AccountUnavailable(_)) => {
-            Err(ApiError::conflict("账号不可用，请检查授权或启用状态"))
-        }
-        Err(OrchestrationError::InCooldown { .. }) => Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            "cooldown",
-            "账号授权正在冷却，请稍后重试",
-        )),
-        Err(_) => Err(upstream()),
-    }
+            .map_err(super::upstream_call_error)?
+    };
+    breadcrumbs(chain, parent.as_str())
 }
 
 pub(super) async fn browse(
@@ -217,12 +151,6 @@ pub(super) async fn browse(
         .ok_or_else(upstream)?;
     let driver = driver.as_ref();
     let parent = &parent;
-    state.app.governor.configure(account, info.limits);
-    state.app.governor.seed_cooldowns(
-        account,
-        info.sync_cooldown_until,
-        info.playback_cooldown_until,
-    );
     let chain = if parent.as_str() == "0" {
         vec![PathNode {
             cid: "0".into(),
@@ -234,17 +162,35 @@ pub(super) async fn browse(
                 "driver does not support directory paths",
             ));
         }
-        call(&state.app, account, |creds| async move {
-            driver.dir_ancestors(&creds, parent).await
-        })
-        .await?
+        state
+            .app
+            .upstream
+            .call(
+                &info,
+                Channel::List,
+                QuotaClass::Incremental,
+                Duration::from_secs(3),
+                Duration::from_secs(30),
+                |creds| async move { driver.dir_ancestors(&creds, parent).await },
+            )
+            .await
+            .map_err(super::upstream_call_error)?
     };
     let breadcrumbs = breadcrumbs(chain, parent.as_str())?;
     let current = breadcrumbs.last().ok_or_else(upstream)?;
-    let page = call(&state.app, account, |creds| async move {
-        driver.list_dir(&creds, parent, q.offset, q.limit).await
-    })
-    .await?;
+    let page = state
+        .app
+        .upstream
+        .call(
+            &info,
+            Channel::List,
+            QuotaClass::Incremental,
+            Duration::from_secs(3),
+            Duration::from_secs(30),
+            |creds| async move { driver.list_dir(&creds, parent, q.offset, q.limit).await },
+        )
+        .await
+        .map_err(super::upstream_call_error)?;
     if page.next_offset.is_some_and(|next| next <= q.offset) || page.entries.len() as u64 > q.limit
     {
         return Err(upstream());

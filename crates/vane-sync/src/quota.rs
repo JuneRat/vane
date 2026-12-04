@@ -382,6 +382,15 @@ impl Breaker {
         self.probe_inflight = false;
     }
 
+    /// Pause without treating an authorization cooldown as a quota incident.
+    fn pause_for(&mut self, now: Duration, cooldown: Duration) {
+        let requested = now + cooldown;
+        self.open_until = Some(self.open_until.unwrap_or(now).max(requested));
+        self.state = BreakerState::Open;
+        self.recovery_started = None;
+        self.probe_inflight = false;
+    }
+
     fn json(&self, now: Duration) -> Value {
         json!({
             "state": match self.state {
@@ -855,6 +864,24 @@ impl QuotaGovernor {
         a.dirty = true;
     }
 
+    /// Pause the sync breaker for the account's configured sync cooldown
+    /// without counting a 429 or reducing the AIMD rate factor. Returns the
+    /// remaining monotonic duration that callers should persist as the same
+    /// wall-clock deadline.
+    pub fn pause_sync(&self, account: AccountId) -> Duration {
+        let mut accts = self.lock();
+        let now = self.clock.now();
+        let a = accts
+            .entry(account)
+            .or_insert_with(|| Acct::new(RateLimits::default()));
+        let cooldown = Duration::from_secs(a.limits.sync_cooldown_secs());
+        a.sync.pause_for(now, cooldown);
+        a.dirty = true;
+        a.sync
+            .open_until
+            .map_or(Duration::ZERO, |until| until.saturating_sub(now))
+    }
+
     /// Breaker state of one domain.
     pub fn breaker_state(&self, account: AccountId, domain: Domain) -> BreakerState {
         let accts = self.lock();
@@ -1286,6 +1313,28 @@ mod tests {
             (g.factor(a, Domain::Sync), g.factor(a, Domain::Playback)),
             (0.5, 0.5)
         );
+    }
+
+    #[test]
+    fn sync_pause_uses_account_policy_without_recording_a_429() {
+        let clock = ManualClock::shared();
+        let g = gov(&clock);
+        let a = acct();
+        let custom = RateLimits::from_params(QuotaParams {
+            sync_cooldown_secs: 317,
+            ..QuotaParams::DEFAULT
+        })
+        .unwrap();
+        g.configure(a, custom);
+
+        assert_eq!(g.pause_sync(a), Duration::from_secs(317));
+        assert_eq!(
+            g.retry_after(a, Domain::Sync),
+            Some(Duration::from_secs(317))
+        );
+        assert_eq!(g.breaker_state(a, Domain::Sync), BreakerState::Open);
+        assert_eq!(g.factor(a, Domain::Sync), 1.0);
+        assert_eq!(g.breaker_state(a, Domain::Playback), BreakerState::Closed);
     }
 
     #[test]

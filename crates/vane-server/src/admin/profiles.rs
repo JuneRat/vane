@@ -2,7 +2,9 @@
 use super::*;
 use crate::{AccountDirectory, PgAccountDirectory};
 use std::time::Instant;
+use vane_core::enums::QuotaClass;
 use vane_drivers::UserInfo;
+use vane_sync::Channel;
 
 pub(crate) struct Profiles {
     entries: moka::future::Cache<(AccountId, i64), Arc<tokio::sync::Mutex<Cached>>>,
@@ -120,11 +122,18 @@ async fn read(app: &App, id: AccountId, refresh: bool) -> ApiResult<Response> {
                 .drivers
                 .get(info.driver_kind)
                 .ok_or_else(|| ApiError::internal("driver unavailable"))?;
-            app.governor.configure(id, info.limits);
-            app.governor
-                .seed_cooldowns(id, info.sync_cooldown_until, info.playback_cooldown_until);
             let driver = driver.as_ref();
-            directories::call(app, id, |creds| async move { driver.probe(&creds).await }).await
+            app.upstream
+                .call(
+                    &info,
+                    Channel::List,
+                    QuotaClass::Incremental,
+                    Duration::from_secs(3),
+                    Duration::from_secs(30),
+                    |creds| async move { driver.probe(&creds).await },
+                )
+                .await
+                .map_err(super::upstream_call_error)
         }
         .await;
         match result {

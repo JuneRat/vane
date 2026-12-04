@@ -27,6 +27,7 @@ pub mod resolver;
 pub mod scheduler;
 pub mod sidecar;
 pub mod token;
+mod upstream;
 pub mod webhook;
 
 use std::sync::Arc;

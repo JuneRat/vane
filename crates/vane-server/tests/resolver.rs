@@ -438,6 +438,47 @@ async fn playback_429_opens_the_breakers_persists_cooldowns_and_fails_fast_until
 }
 
 #[tokio::test]
+async fn refresh_throttling_pauses_sync_for_the_account_policy_without_a_quota_incident() {
+    let account = AccountId::generate();
+    let mut info = MockDirectory::active(account);
+    info.limits = vane_core::entity::RateLimits::from_params(vane_core::entity::QuotaParams {
+        sync_cooldown_secs: 317,
+        ..vane_core::entity::QuotaParams::DEFAULT
+    })
+    .unwrap();
+    let f = fixture(vec![info], MemoryStore::arc(creds("T", "R", 3600)));
+    f.driver
+        .queue_download(Download::Err(DriverErrorKind::RefreshThrottled));
+    let allowed = std::collections::HashSet::from([f.task]);
+    assert_eq!(
+        f.resolver
+            .resolve(req(&f.key, "UA", Some(&allowed)))
+            .await
+            .unwrap_err(),
+        ResolveError::RateLimited
+    );
+    let sync_remaining = f.dir.sync_cooldown.lock().unwrap().unwrap() - now();
+    assert!(
+        sync_remaining > time::Duration::seconds(315)
+            && sync_remaining <= time::Duration::seconds(317),
+        "{sync_remaining:?}"
+    );
+    assert_eq!(
+        f.governor.retry_after(account, Domain::Sync),
+        Some(Duration::from_secs(317))
+    );
+    let refresh_remaining = f.dir.refresh_cooldown.lock().unwrap().unwrap() - now();
+    assert!(refresh_remaining > time::Duration::minutes(9));
+    assert_eq!(f.governor.factor(account, Domain::Sync), 1.0);
+    assert_eq!(
+        f.governor.breaker_state(account, Domain::Playback),
+        BreakerState::Closed
+    );
+    assert!(f.dir.playback_cooldown.lock().unwrap().is_none());
+    assert_eq!(f.driver.refresh_calls(), 0);
+}
+
+#[tokio::test]
 async fn background_probes_yield_to_an_open_sync_breaker_but_playback_flows() {
     let acct = AccountId::generate();
     let f = fixture(
