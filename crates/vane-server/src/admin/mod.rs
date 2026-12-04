@@ -51,6 +51,7 @@ mod diagnostics;
 mod directories;
 mod events;
 mod files;
+pub(crate) mod offline_quota;
 pub(crate) mod profiles;
 mod settings;
 
@@ -252,6 +253,10 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route(
             "/api/v1/accounts/{id}/profile",
             get(profiles::get).post(profiles::refresh),
+        )
+        .route(
+            "/api/v1/accounts/{id}/offline-quota",
+            get(offline_quota::get).post(offline_quota::refresh),
         )
         .route(
             "/api/v1/accounts/{id}/directories",

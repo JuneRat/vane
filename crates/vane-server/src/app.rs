@@ -163,6 +163,7 @@ pub struct App {
     /// Recent sanitized service and playback logs, never persisted to the DB.
     pub logs: Arc<crate::logs::LogStore>,
     pub(crate) profiles: crate::admin::profiles::Profiles,
+    pub(crate) offline_quotas: crate::admin::offline_quota::Quotas,
     /// Debounced library refresh.
     pub notifier: Arc<Debouncer>,
     alerts: crate::alerts::AlertWorker,
@@ -345,6 +346,7 @@ impl App {
         let app = Arc::new(Self {
             logs,
             profiles: crate::admin::profiles::Profiles::default(),
+            offline_quotas: crate::admin::offline_quota::Quotas::default(),
             admin_http,
             cfg: ArcSwap::from_pointee(cfg),
             source,

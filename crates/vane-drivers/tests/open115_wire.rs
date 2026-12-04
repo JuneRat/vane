@@ -39,6 +39,9 @@ mod support {
 
 use support::*;
 
+#[path = "open115_wire/offline.rs"]
+mod offline;
+
 #[tokio::test]
 async fn device_flow_runs_the_three_verified_steps() {
     let server = MockServer::start().await;

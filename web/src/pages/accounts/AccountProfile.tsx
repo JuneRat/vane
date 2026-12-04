@@ -5,6 +5,7 @@ import { date } from "../../lib/format";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { Button } from "../../components/ui/Button";
 import { Badge } from "../../components/ui/Badge";
+import { OfflineQuota } from "./OfflineQuota";
 
 type Snapshot = {
   user: null | {
@@ -62,5 +63,6 @@ export function AccountProfile({ account }: { account: Account }) {
       }}>刷新资料</Button>
     </div>
     <p className="text-xs text-muted">资料缓存 5 分钟，手动刷新间隔至少 1 分钟。</p>
+    <OfflineQuota account={account} />
   </div>;
 }

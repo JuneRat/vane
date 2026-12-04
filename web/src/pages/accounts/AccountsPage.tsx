@@ -144,7 +144,7 @@ export function AccountsPage() {
                   <small className={`block text-xs ${expiryTone(a.refresh_token_expires_at)}`}>OpenAPI 授权 {expiry(a.refresh_token_expires_at)}</small>
                   <div className="flex flex-wrap justify-between gap-2 text-xs text-muted">
                     <span>事件同步{a.events?.enabled ? "已启用" : "未启用"}</span>
-                    <span>分钟配额 {a.quota_state.window_snapshot?.windows?.minute || 0} / {a.limits.qpm}</span>
+                    <span>Vane 接口请求（次/分钟）{a.quota_state.window_snapshot?.windows?.minute || 0} / {a.limits.qpm}</span>
                   </div>
                   <Progress max={a.limits.qpm} value={a.quota_state.window_snapshot?.windows?.minute || 0} />
                   <ButtonLink href={href(`accounts/${a.id}`)}>管理账号</ButtonLink>

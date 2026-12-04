@@ -480,4 +480,4 @@ bundle=$(./deploy/backup.py create /volume1/backups/vane) &&
 
 `application_settings`：`id UUID PRIMARY KEY DEFAULT uuidv7()`、`key VARCHAR(64) UNIQUE NOT NULL`、`value TEXT NOT NULL`、`updated_at TIMESTAMPTZ NOT NULL DEFAULT now()`。当前只支持 `open115_app_id`；读写均验证正十进制 `u64`，持久化和 Admin JSON 按字符串传递。无该键时使用可选启动配置，不写回 TOML/环境；删除该键恢复默认值。单条 UPSERT 原子保存；生成扫码会话时读取已提交值，网络调用位于事务之外。详见 [接口与优先级](open115-account-settings.md)。
 
-该表随完整 `pg_dump` 备份/恢复；备份清单在迁移 0015 存在时额外记录设置的键值并在隔离恢复时核对，兼容旧版无此表的备份；账号资料只是可重新读取的有界内存缓存，不新增资料表，不要求备份。
+该表随完整 `pg_dump` 备份/恢复；备份清单在迁移 0015 存在时额外记录设置的键值并在隔离恢复时核对，兼容旧版无此表的备份；账号资料与独立的 115 云下载配额均为可重新读取的有界内存缓存，不新增资料表，不要求备份。云下载配额不写入接口限流状态表 `account_quota_states`，不依赖事件 Cookie；接口与缓存契约见 [账号资料与云下载配额](open115-account-settings.md)。

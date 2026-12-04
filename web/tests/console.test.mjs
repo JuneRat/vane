@@ -229,6 +229,8 @@ async function consolePage(
       );
     } else if (path in data) {
       await route.fulfill({ json: data[path] });
+    } else if (/^\/api\/v1\/accounts\/[^/]+\/offline-quota$/.test(path)) {
+      await route.fulfill({ json: { quota: null, updated_at: null, error: null } });
     } else {
       const match = path.match(
         /^\/api\/v1\/(accounts|media-servers|sync-tasks|sync-runs)\/([^/]+)$/,
@@ -2644,4 +2646,84 @@ test("115 account cards show actual identity membership capacity and stale error
       await page.screenshot({path:new URL(`../../target/web-account-review/accounts-${width}-${theme}.png`,import.meta.url).pathname,fullPage:true,animations:"disabled"});
     }
   }
+});
+
+test("115 cloud download quota is independent precise and preserves stale snapshots", async (t) => {
+  let reads = 0, writes = 0, profiles = 0;
+  const quota = { quota: {
+    count: "18446744073709551615", used: "0", surplus: "9007199254740993",
+    package: [{ name: "会员云下载额度", count: "100", used: "30", surplus: "70", expire_info: [
+      { surplus: "20", expires_at: "2027-01-01T00:00:00Z" }, { surplus: "50", expires_at: null },
+    ] }],
+  }, updated_at: "2026-12-04T10:00:00Z", error: null };
+  const a = { ...account("acct", "家庭 115"), events: { enabled: false, issue_code: "AUTH_REQUIRED" } };
+  const page = await consolePage(t, { clock: true, extra: { "/api/v1/accounts": [a] }, handle(req) {
+    if (req.url().endsWith("/accounts/acct/profile")) {
+      profiles++;
+      return { json: { user: null, updated_at: null, error: "资料接口暂时不可用" } };
+    }
+    if (req.url().endsWith("/accounts/acct/offline-quota")) {
+      if (req.method() === "POST") { writes++; quota.error = "115 云下载配额暂时无法更新，请稍后重试或检查 OpenAPI 授权"; }
+      else reads++;
+      return { json: quota };
+    }
+  }});
+  await go(page, "accounts");
+  const panel = page.getByRole("region", { name: "115 云下载配额" });
+  await panel.getByText("18446744073709551615 次", { exact: true }).waitFor();
+  await panel.getByText("9007199254740993 次", { exact: true }).waitFor();
+  await panel.getByText("0 次", { exact: true }).waitFor();
+  await panel.locator("summary").click();
+  await panel.getByText("会员云下载额度", { exact: true }).waitFor();
+  assert.match(await panel.textContent(), /剩余 20 次.*2027/);
+  assert.match(await panel.textContent(), /剩余 50 次 · 到期时间未知/);
+  assert.match(await panel.textContent(), /事件 Cookie 失效不影响查询/);
+  await page.clock.runFor(21000);
+  assert.equal(reads, 1, "normal account polling does not refresh quota");
+  assert.equal(profiles, 1);
+  await panel.getByRole("button", { name: "刷新云下载配额" }).click();
+  await panel.getByRole("alert").waitFor();
+  assert.equal(writes, 1);
+  assert.equal(profiles, 1, "quota refresh cannot re-probe identity");
+  assert.match(await panel.getByRole("alert").textContent(), /显示上次成功读取的配额/);
+  await panel.getByText("9007199254740993 次", { exact: true }).waitFor();
+  await mkdir(new URL("../../target/web-quota-review/", import.meta.url), { recursive: true });
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 1000 });
+    for (const theme of ["light", "dark"]) {
+      if (width === 390) await page.getByRole("button", { name: "打开导航" }).click();
+      await page.getByLabel("外观", { exact: true }).selectOption(theme);
+      if (width === 390) await page.getByRole("button", { name: "打开导航" }).click();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.screenshot({ path: new URL(`../../target/web-quota-review/quota-${width}-${theme}.png`, import.meta.url).pathname, fullPage: true, animations: "disabled" });
+    }
+  }
+});
+
+test("115 cloud quota distinguishes zero unknown and first-read failure on account details", async (t) => {
+  let writes = 0;
+  const quota = { quota: null, updated_at: null, error: "OpenAPI 暂时不可用" };
+  const a = account("acct", "家庭 115");
+  const page = await consolePage(t, { extra: { "/api/v1/accounts": [a] }, handle(req) {
+    if (req.url().endsWith("/accounts/acct/profile")) return { json: { user: null, updated_at: null, error: null } };
+    if (req.url().endsWith("/accounts/acct/offline-quota")) {
+      if (req.method() === "POST") {
+        writes++;
+        quota.quota = { count: "0", used: null, surplus: "0", package: [] };
+        quota.updated_at = "2026-12-04T11:00:00Z"; quota.error = null;
+      }
+      return { json: quota };
+    }
+  }});
+  await go(page, "accounts/acct");
+  const panel = page.getByRole("region", { name: "115 云下载配额" });
+  await panel.getByRole("alert").waitFor();
+  assert.equal(await panel.getByText("未知", { exact: true }).count(), 3);
+  assert.doesNotMatch(await panel.textContent(), /0 次|上次成功/);
+  await panel.getByRole("button", { name: "刷新云下载配额" }).click();
+  await panel.getByText("115 未返回套餐明细", { exact: true }).waitFor();
+  assert.equal(writes, 1);
+  assert.equal(await panel.getByText("0 次", { exact: true }).count(), 2);
+  assert.equal(await panel.getByText("未知", { exact: true }).count(), 1);
+  assert.equal(await panel.getByRole("alert").count(), 0);
 });

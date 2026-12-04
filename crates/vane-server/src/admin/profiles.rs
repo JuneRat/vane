@@ -46,7 +46,7 @@ struct Profile {
     remaining_bytes: Option<String>,
 }
 
-fn timestamp(value: u64) -> Option<String> {
+pub(super) fn timestamp(value: u64) -> Option<String> {
     (value > 0)
         .then_some(value)
         .and_then(|v| i64::try_from(v).ok())

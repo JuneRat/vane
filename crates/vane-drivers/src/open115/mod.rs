@@ -13,6 +13,7 @@ pub mod error;
 pub mod events;
 mod http;
 pub mod model;
+pub mod offline;
 
 use std::sync::Arc;
 
@@ -128,6 +129,14 @@ impl Open115Driver {
     #[must_use]
     pub fn page_size(&self) -> u64 {
         self.page_size
+    }
+
+    /// Read the authorized user's cloud download allowance using OpenAPI only.
+    pub async fn offline_quota(
+        &self,
+        creds: &Credentials,
+    ) -> Result<offline::OfflineQuota, DriverError> {
+        measured("offline_quota", offline::quota(&self.http, creds)).await
     }
 
     /// Shared handle for the registry.
