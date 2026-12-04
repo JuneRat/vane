@@ -236,3 +236,25 @@ pub async fn target_count(pool: &PgPool, task: TaskId) -> Result<i64> {
             .await?,
     )
 }
+
+#[derive(sqlx::FromRow)]
+pub struct Sample {
+    pub task_id: Uuid,
+    pub enabled: bool,
+    pub auto_new: bool,
+    pub manual_requested: bool,
+    pub state: serde_json::Value,
+    pub automatic_pending: i64,
+    pub oldest_target_at: Option<OffsetDateTime>,
+}
+
+pub async fn samples(pool: &PgPool) -> Result<Vec<Sample>> {
+    Ok(sqlx::query_as(
+        "SELECT p.task_id,p.enabled,p.auto_new,p.manual_requested,p.state,
+        COUNT(q.media_file_id) AS automatic_pending,MIN(q.created_at) AS oldest_target_at
+        FROM task_prewarm p LEFT JOIN prewarm_targets q ON q.task_id=p.task_id
+        GROUP BY p.task_id ORDER BY p.task_id",
+    )
+    .fetch_all(pool)
+    .await?)
+}

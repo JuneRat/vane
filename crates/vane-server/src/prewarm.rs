@@ -81,6 +81,16 @@ pub enum Status {
     Partial,
     Error,
 }
+impl Status {
+    pub const ALL: [Self; 6] = [
+        Self::Idle,
+        Self::Running,
+        Self::Waiting,
+        Self::Completed,
+        Self::Partial,
+        Self::Error,
+    ];
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]

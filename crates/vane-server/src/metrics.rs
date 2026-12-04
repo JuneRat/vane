@@ -6,6 +6,8 @@ use vane_core::enums::{FileStatus, PendingDeleteResolution};
 use vane_core::ids::AccountId;
 use vane_db::repos::{accounts, media_files};
 
+mod operations;
+
 pub(crate) async fn scrape(app: &App) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     let mut out = vane_core::metrics::encode()?;
     writeln!(
@@ -186,5 +188,6 @@ pub(crate) async fn scrape(app: &App) -> Result<String, Box<dyn std::error::Erro
             out.push_str(&samples);
         }
     }
+    operations::append(&app.pool, &mut out).await?;
     Ok(out)
 }

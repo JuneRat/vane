@@ -15,6 +15,8 @@ mod diagnostic_cases;
 mod event_cases;
 #[path = "pg_admin/files.rs"]
 mod managed_file_cases;
+#[path = "pg_admin/observability.rs"]
+mod observability_cases;
 #[path = "pg_admin/prewarm.rs"]
 mod prewarm_cases;
 #[path = "pg_admin/roadmap.rs"]

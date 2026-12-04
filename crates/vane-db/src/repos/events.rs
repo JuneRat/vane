@@ -293,6 +293,46 @@ pub struct QueueMetrics {
     pub needs_review: i64,
     pub oldest_pending_at: Option<OffsetDateTime>,
 }
+
+#[derive(sqlx::FromRow)]
+pub struct TaskQueueSample {
+    pub task_id: Uuid,
+    pub pending: i64,
+    pub needs_review: i64,
+    pub oldest_pending_at: Option<OffsetDateTime>,
+}
+
+/// One bounded set of labels per configured task; never fetch hints or file IDs.
+pub async fn queue_samples(pool: &PgPool) -> Result<Vec<TaskQueueSample>> {
+    Ok(sqlx::query_as(
+        "SELECT t.id AS task_id,COUNT(j.id) FILTER(WHERE j.pending) AS pending,
+        COUNT(j.id) FILTER(WHERE j.needs_review) AS needs_review,
+        MIN(j.pending_since) FILTER(WHERE j.pending) AS oldest_pending_at
+        FROM sync_tasks t LEFT JOIN task_event_jobs j ON j.task_id=t.id
+        GROUP BY t.id ORDER BY t.id",
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
+#[derive(sqlx::FromRow)]
+pub struct SourceSample {
+    pub account_id: Uuid,
+    pub enabled: bool,
+    pub coverage_gap: bool,
+    pub last_success_at: Option<OffsetDateTime>,
+    pub issue_code: Option<String>,
+}
+
+/// Credential-free source health, including sources automatically disabled on auth failure.
+pub async fn source_samples(pool: &PgPool) -> Result<Vec<SourceSample>> {
+    Ok(sqlx::query_as(
+        "SELECT account_id,enabled,coverage_gap,last_success_at,issue_code
+        FROM account_event_sources ORDER BY account_id",
+    )
+    .fetch_all(pool)
+    .await?)
+}
 #[derive(sqlx::FromRow, serde::Serialize)]
 pub struct RunMetrics {
     pub batches: String,

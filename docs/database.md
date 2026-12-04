@@ -463,7 +463,7 @@ bundle=$(./deploy/backup.py create /volume1/backups/vane) &&
 
 观察窗口为最近 24 小时，连续离线超过窗口置 coverage_gap，下一次完整采集不自动清除此历史缺口提示。管理员手动核对后可 PATCH 事件源带 `acknowledge_gap: true` 明确确认提示；不扫描或修改文件。迁移 `0014_event_observability.sql` 增加 `coverage_checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`，升级按 `COALESCE(last_success_at,created_at)` 回填；创建源、完整采集或确认缺口更新此检测起点，部分采集和失败不更新。每轮事件调度先对所有已配置源检查超时，包括从未成功和已停用的源；确认后仍离线满 24 小时才重新置位。
 
-`0014` 同时增加事件源 `auth_alert_after` / `coverage_alert_after` 和任务 `event_review_alert_after`（均为可空 TIMESTAMPTZ），复用 15 分钟领取、24 小时成功冷却和期限比较更新，三类条件独立；`task_event_jobs_review_idx(task_id) WHERE needs_review` 支持积压聚合。Cookie 更新清除授权告警期限；缺口确认清除缺口告警期限，新缺口重新允许告警。事件告警详见 [P0 运维](operations-p0.md)。
+`0014` 同时增加事件源 `auth_alert_after` / `coverage_alert_after` 和任务 `event_review_alert_after`（均为可空 TIMESTAMPTZ），复用 15 分钟领取、24 小时成功冷却和期限比较更新，三类条件独立；`task_event_jobs_review_idx(task_id) WHERE needs_review` 支持积压聚合。Cookie 更新清除授权告警期限；缺口确认清除缺口告警期限，新缺口重新允许告警。指标查询仅批量取无凭据的源摘要和任务计数，详见 [P0 运维](operations-p0.md)。
 
 ## 8. 事件批次与请求观测（迁移 0010）
 

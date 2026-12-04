@@ -6,7 +6,7 @@ use vane_server::events::EventService;
 
 /// Workers visit every enabled source, so separate fixture keys and HTTP mocks
 /// must use separate databases. Tear down even when the test body panics.
-async fn with_event_database<F, Fut>(body: F)
+pub(super) async fn with_event_database<F, Fut>(body: F)
 where
     F: FnOnce(PgPool) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
