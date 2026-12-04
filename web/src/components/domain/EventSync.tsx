@@ -157,18 +157,34 @@ export function EventAuthorization({
   );
 }
 
-export function ScopedScan({
+export function TaskEventScan({ task, call, act, revision }: { task: Task; call: Call; act: Action; revision?: number }) {
+  const [directory, setDirectory] = useState("");
+  return <>
+    <ScopedScan task={task} call={call} act={act} directory={directory} setDirectory={setDirectory} />
+    <EventJobs task={task} call={call} act={act} revision={revision} onDirectory={(value) => {
+      setDirectory(value);
+      const input = document.getElementById(`scoped-directory-${task.id}`);
+      input?.scrollIntoView({ behavior: "smooth", block: "center" });
+      input?.focus();
+    }} />
+  </>;
+}
+
+function ScopedScan({
   task,
   call,
   act: after,
+  directory,
+  setDirectory,
 }: {
   task: Task;
   call: Call;
   act: Action;
+  directory: string;
+  setDirectory: (value: string) => void;
 }) {
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
-  const [directory, setDirectory] = useState(""),
-    [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(false);
   return (
     <section
       className="min-w-0 rounded-xl border border-line bg-surface p-4 shadow-panel md:p-[22px]"
@@ -208,6 +224,7 @@ export function ScopedScan({
         <Field>
           扫描目录（相对任务根）
           <Input
+            id={`scoped-directory-${task.id}`}
             required
             value={directory}
             onChange={(e) => setDirectory(e.target.value)}
@@ -248,16 +265,18 @@ export function ScopedScan({
   );
 }
 
-export function EventJobs({
+function EventJobs({
   task,
   call,
   act,
   revision,
+  onDirectory,
 }: {
   task: Task;
   call: Call;
   act: Action;
   revision?: number;
+  onDirectory: (value: string) => void;
 }) {
   const { seconds } = useConsole();
   const endpoint = base + "/sync-tasks/" + task.id + "/events";
@@ -271,6 +290,18 @@ export function EventJobs({
   }, [revision, reload]);
   const jobs = data?.items ?? [],
     metrics = data?.metrics;
+  const [selected, setSelected] = useState<string[]>([]);
+  const { act: run, busy } = useAsyncAction(async () => {
+    await reload();
+    await act(async () => {}, "");
+  });
+  const eligible = jobs.filter((j) => !j.pending && j.needs_review);
+  const ids = selected.filter((id) => eligible.some((j) => j.id === id));
+  const batch = (action: "retry" | "dismiss") => void run(async () => {
+    const result = await call<{changed: number; skipped: number}>(endpoint + "/batch", "POST", { ids, action });
+    setSelected([]);
+    if (result.skipped) await act(async () => {}, `已处理 ${result.changed} 项，${result.skipped} 项状态已变化`);
+  }, action === "retry" ? "已批量重新核对" : "已批量移除核对提示");
   return (
     <section
       className="min-w-0 rounded-xl border border-line bg-surface p-4 shadow-panel md:p-[22px]"
@@ -292,12 +323,22 @@ export function EventJobs({
           暂无待处理提示。事件历史可能遗漏变化，需完整核对时请手动选择目录。
         </p>
       )}
+      {!!eligible.length && <div className="my-3 flex flex-wrap items-center gap-2.5">
+        <Button variant="secondary" disabled={busy} onClick={() => setSelected(ids.length === eligible.length ? [] : eligible.map((j) => j.id))}>选择全部待核对</Button>
+        <Button variant="secondary" disabled={busy || !ids.length} onClick={() => batch("retry")}>批量重试（{ids.length}）</Button>
+        <Button variant="secondary" disabled={busy || !ids.length} onClick={async () => {
+          if (await confirmAction(`已手动核对所选 ${ids.length} 项，移除提示？`)) batch("dismiss");
+        }}>批量移除已核对提示</Button>
+      </div>}
       {jobs.map((j) => (
         <div
           className="min-w-0 rounded-xl border border-line bg-surface p-4 shadow-panel md:p-[22px]"
           key={j.id}
         >
           <strong>{j.name}</strong>
+          {!j.pending && j.needs_review && <Field inline>
+            <Input type="checkbox" checked={ids.includes(j.id)} onChange={(e) => setSelected(e.target.checked ? [...ids, j.id] : ids.filter((id) => id !== j.id))} />选择此提示
+          </Field>}
           <p className="my-2.5 wrap-anywhere text-muted">
             文件 ID {j.file_id} · 父目录 ID {j.parent_id}
           </p>
@@ -312,6 +353,10 @@ export function EventJobs({
             </small>
           )}
           <div className="my-3 flex flex-wrap items-center gap-2.5">
+            {j.needs_review && <Button variant="secondary" disabled={busy} onClick={() => void run(async () => {
+              const resolved = await call<{directory: string}>(endpoint + "/" + j.id + "/directory");
+              onDirectory(resolved.directory);
+            }, "已填入父目录，请确认后扫描")}>转到手动扫描父目录</Button>}
             <Button
               variant="secondary"
               disabled={j.pending}

@@ -5,7 +5,7 @@ use vane_db::repos::prewarm;
 use vane_server::prewarm as worker;
 
 async fn due(pool: &PgPool, id: TaskId) {
-    sqlx::query("UPDATE task_prewarm SET next_run_at=NOW()-interval '1 second' WHERE task_id=$1")
+    sqlx::query("UPDATE task_prewarm SET next_run_at=NOW()-interval '1 second',auto_next_at=NULL WHERE task_id=$1")
         .bind(id.as_uuid())
         .execute(pool)
         .await

@@ -68,6 +68,10 @@ pub struct Policy {
     pub trusted_proxy_hops: u32,
     pub head_passthrough: bool,
     pub resolver_isolation_mode: ResolverIsolationMode,
+    #[serde(default)]
+    pub playback_rules: Vec<vane_core::playback_policy::PlaybackRule>,
+    #[serde(default)]
+    pub direct_link_rewrites: Vec<vane_core::playback_policy::DirectLinkRewrite>,
 }
 
 impl Snapshot {
@@ -123,6 +127,8 @@ impl Snapshot {
                 trusted_proxy_hops: state.cfg.trusted_proxy_hops,
                 head_passthrough: state.cfg.head_passthrough,
                 resolver_isolation_mode: state.cfg.resolver_isolation_mode,
+                playback_rules: state.cfg.playback_rules.rules().to_vec(),
+                direct_link_rewrites: state.cfg.direct_link_rewrites.rules().to_vec(),
             },
         }
     }
@@ -146,6 +152,14 @@ impl Snapshot {
             trusted_proxy_hops: self.policy.trusted_proxy_hops,
             head_passthrough: self.policy.head_passthrough,
             resolver_isolation_mode: self.policy.resolver_isolation_mode,
+            playback_rules: vane_core::playback_policy::PlaybackPolicy::new(
+                self.policy.playback_rules,
+            )
+            .map_err(|_| SnapshotError)?,
+            direct_link_rewrites: vane_core::playback_policy::DirectLinkRewrites::new(
+                self.policy.direct_link_rewrites,
+            )
+            .map_err(|_| SnapshotError)?,
             ..ProxyConfig::default()
         };
         let mut ids = HashSet::new();

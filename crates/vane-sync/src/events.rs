@@ -171,6 +171,9 @@ pub(crate) async fn list(ctx: &RunCtx<'_>, batch: &EventBatch) -> Result<Listing
     let mut pages = 0;
     let max_dirs = ctx.policy.config.path_trigger_max_dirs.min(256);
     while let Some((entry, recursive)) = queue.pop_front() {
+        if !ctx.task.sync_options().includes_directory(&entry.rel_path) {
+            continue;
+        }
         if !seen.insert(entry.dir_id.clone()) {
             continue;
         }
@@ -205,6 +208,7 @@ pub(crate) async fn list(ctx: &RunCtx<'_>, batch: &EventBatch) -> Result<Listing
             }
             let classified = classify_page(
                 &ctx.policy.config.classifier,
+                ctx.task.sync_options(),
                 &entry,
                 &page,
                 ctx.policy.config.max_depth,

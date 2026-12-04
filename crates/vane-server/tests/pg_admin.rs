@@ -17,6 +17,8 @@ mod event_cases;
 mod managed_file_cases;
 #[path = "pg_admin/prewarm.rs"]
 mod prewarm_cases;
+#[path = "pg_admin/roadmap.rs"]
+mod roadmap_cases;
 
 use std::{
     sync::{Arc, Mutex},

@@ -185,9 +185,11 @@ pub(crate) async fn list(ctx: &RunCtx<'_>, request: &RepairRequest) -> Result<Li
             let rel = crate::incremental::join_rel(&parent, &entry.name);
             if validate_relative_path(&rel).is_err()
                 || ctx.policy.config.classifier.category(&entry.name) != Some(row.category())
-                || (row.category() == FileCategory::Video
-                    && (entry.play_key.is_none()
-                        || entry.size_bytes < crate::names::VIDEO_SAMPLE_MAX_BYTES))
+                || !ctx
+                    .task
+                    .sync_options()
+                    .includes_file(&rel, row.category(), entry.size_bytes)
+                || (row.category() == FileCategory::Video && entry.play_key.is_none())
             {
                 skip(ctx, &row, IssueCode::RepairRemoteChanged);
                 continue;

@@ -41,6 +41,7 @@ pub enum PrewarmError {
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub enabled: bool,
+    pub auto_new: bool,
     pub cron_expr: String,
     pub interval_secs: u32,
     pub max_items: u32,
@@ -54,6 +55,7 @@ impl Settings {
     fn from_policy(p: &PrewarmPolicy) -> Self {
         Self {
             enabled: p.enabled(),
+            auto_new: false,
             cron_expr: p.cron_expr().into(),
             interval_secs: p.interval_secs(),
             max_items: p.max_items(),
@@ -102,6 +104,7 @@ pub struct Progress {
 pub struct View {
     pub config: Settings,
     pub manual_requested: bool,
+    pub automatic_pending: i64,
     pub state: Progress,
     #[serde(with = "time::serde::rfc3339::option")]
     pub next_run_at: Option<OffsetDateTime>,
@@ -109,14 +112,19 @@ pub struct View {
 pub async fn view(pool: &sqlx::PgPool, task: TaskId) -> Result<View, PrewarmError> {
     match prewarm::get(pool, task).await? {
         Some(r) => Ok(View {
-            config: Settings::from_policy(&r.policy()?),
+            config: Settings {
+                auto_new: r.auto_new,
+                ..Settings::from_policy(&r.policy()?)
+            },
             manual_requested: r.manual_requested,
+            automatic_pending: prewarm::target_count(pool, task).await?,
             state: decode(&r.state)?,
             next_run_at: r.next_run_at,
         }),
         None => Ok(View {
             config: Settings::default(),
             manual_requested: false,
+            automatic_pending: 0,
             state: Progress::default(),
             next_run_at: None,
         }),
@@ -176,6 +184,17 @@ pub async fn tick(app: &App, client: &Client) -> Result<(), PrewarmError> {
             tracing::warn!(task=%task, error=%e, "prewarm step failed");
         }
     }
+    for task in prewarm::target_tasks(&app.pool).await? {
+        if prewarm::waiting_refresh(&app.pool, task).await? {
+            prewarm::defer_refresh(&app.pool, task).await?;
+            if let Some(notifier) = &app.engine.notifier {
+                notifier.schedule(task);
+            }
+        }
+        if let Err(e) = targeted_step(app, client, task).await {
+            tracing::warn!(task=%task, error=%e, "targeted prewarm step failed");
+        }
+    }
     Ok(())
 }
 
@@ -191,6 +210,182 @@ async fn persist(
         Status::Completed | Status::Partial | Status::Error
     );
     Ok(prewarm::save(&app.pool, record, Some(next), &state, terminal).await?)
+}
+
+/// Discovery reads bounded library pages; only an exact, active managed path
+/// from this durable new-file queue can reach PlaybackInfo.
+pub async fn targeted_step(
+    app: &App,
+    client: &Client,
+    task_id: TaskId,
+) -> Result<(), PrewarmError> {
+    let Some(lock) =
+        PgAdvisoryLockGuard::try_acquire(&app.pool, LockDomain::Prewarm, task_id.as_uuid()).await?
+    else {
+        return Ok(());
+    };
+    let result = targeted_locked(app, client, task_id).await;
+    lock.unlock().await?;
+    result
+}
+
+async fn targeted_locked(app: &App, client: &Client, task_id: TaskId) -> Result<(), PrewarmError> {
+    let Some(record) = prewarm::get(&app.pool, task_id).await? else {
+        return Ok(());
+    };
+    let now = OffsetDateTime::now_utc();
+    if !record.auto_new || record.auto_next_at.is_some_and(|t| t > now) {
+        return Ok(());
+    }
+    let Some(target) = prewarm::next_target(&app.pool, task_id).await? else {
+        return Ok(());
+    };
+    let Some(task) = sync_tasks::get(&app.pool, task_id).await? else {
+        return Ok(());
+    };
+    if !task.enabled() {
+        return Ok(());
+    }
+    let Some(file) = media_files::get(
+        &app.pool,
+        vane_core::ids::MediaFileId::from_uuid(target.media_file_id),
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    if file.task_id() != task_id
+        || file.category() != FileCategory::Video
+        || file.status() != FileStatus::Active
+        || !task.sync_options().includes_file(
+            file.remote_rel_path(),
+            file.category(),
+            file.size_bytes(),
+        )
+    {
+        if matches!(file.status(), FileStatus::Writing | FileStatus::Moving) {
+            prewarm::defer_target(&app.pool, &target, target.discovery_offset, false).await?;
+            return Ok(());
+        }
+        prewarm::finish_target(&app.pool, &target).await?;
+        return Ok(());
+    }
+    let bindings = media_servers::bindings_for_task(&app.pool, task_id).await?;
+    let Some(binding) = bindings
+        .iter()
+        .find(|b| b.media_server_id == target.media_server_id)
+    else {
+        prewarm::finish_target(&app.pool, &target).await?;
+        return Ok(());
+    };
+    let Some(server) =
+        media_servers::get(&app.pool, MediaServerId::from_uuid(target.media_server_id)).await?
+    else {
+        return Ok(());
+    };
+    let server = server.into_domain(&app.key)?;
+    if !server.enabled() {
+        return Ok(());
+    }
+    if recheck_target(
+        app,
+        &task,
+        &server,
+        binding.library_id.as_deref(),
+        &record,
+        true,
+    )
+    .await?
+    .is_none()
+        || app.governor.check_background(task.account_id()).is_err()
+    {
+        return Ok(());
+    }
+    if binding
+        .library_id
+        .as_deref()
+        .is_some_and(|id| !vane_sync::notify::valid_library_id(id))
+    {
+        return Err(PrewarmError::Protocol);
+    }
+    let limit = record.policy()?.max_items().min(100);
+    let mut query = vec![
+        ("Recursive", "true".into()),
+        ("Fields", "Path,MediaSources,MediaStreams".into()),
+        ("MediaTypes", "Video".into()),
+        ("Limit", limit.to_string()),
+        ("StartIndex", target.discovery_offset.to_string()),
+        ("SortBy", "SortName".into()),
+        ("SortOrder", "Ascending".into()),
+    ];
+    if let Some(id) = &binding.library_id {
+        query.push(("ParentId", id.clone()));
+    }
+    let result = async {
+        let page = items(client, &server, &query).await?;
+        if page.items.len() > limit as usize {
+            return Err(PrewarmError::Protocol);
+        }
+        let count = page.items.len();
+        let root = task.local_root().as_str().trim_end_matches('/');
+        let matched = page.items.into_iter().find(|item| {
+            item.path.as_deref().is_some_and(|path| {
+                let host = server
+                    .map_item_path_to_host(path)
+                    .unwrap_or_else(|| path.into());
+                host.strip_prefix(root).and_then(|r| r.strip_prefix('/')) == file.local_rel_path()
+            })
+        });
+        if let Some(item) = matched {
+            let mut progress = Progress::default();
+            return inspect_loaded_item(
+                app,
+                client,
+                &task,
+                &server,
+                binding.library_id.as_deref(),
+                &record,
+                &mut progress,
+                item,
+                true,
+            )
+            .await
+            .map(Some);
+        }
+        let offset = if count < limit as usize {
+            0
+        } else {
+            target.discovery_offset.saturating_add(count as i32)
+        };
+        prewarm::defer_target(&app.pool, &target, offset, count < limit as usize).await?;
+        Ok(None)
+    }
+    .await;
+    match result {
+        Ok(Some(Outcome::Skipped | Outcome::End | Outcome::Warmed { more: false })) => {
+            prewarm::finish_target(&app.pool, &target).await?;
+        }
+        Ok(Some(Outcome::Warmed { more: true } | Outcome::Wait)) => {
+            prewarm::defer_target(&app.pool, &target, target.discovery_offset, false).await?;
+        }
+        Ok(None) => {}
+        Err(error) => {
+            prewarm::defer_target(&app.pool, &target, target.discovery_offset, true).await?;
+            if target.attempts >= 5 {
+                prewarm::finish_target(&app.pool, &target).await?;
+            }
+            return Err(error);
+        }
+    }
+    // Pace scheduled and automatic work through the same per-task deadline.
+    prewarm::pace(
+        &app.pool,
+        &record,
+        OffsetDateTime::now_utc() + time::Duration::seconds(i64::from(record.interval_secs)),
+        true,
+    )
+    .await?;
+    Ok(())
 }
 
 pub async fn step(app: &App, client: &Client, task_id: TaskId) -> Result<(), PrewarmError> {
@@ -212,6 +407,7 @@ async fn step_locked(app: &App, client: &Client, task_id: TaskId) -> Result<(), 
     let policy = record.policy()?;
     if (!policy.enabled() && !record.manual_requested)
         || !record.next_run_at.is_some_and(|t| t <= now)
+        || record.auto_next_at.is_some_and(|t| t > now)
     {
         return Ok(());
     }
@@ -496,11 +692,16 @@ async fn recheck_target(
     server: &MediaServer,
     library: Option<&str>,
     record: &prewarm::Record,
+    automatic: bool,
 ) -> Result<Option<crate::AccountInfo>, PrewarmError> {
     let current = prewarm::get(&app.pool, task.id()).await?;
-    if !current
-        .is_some_and(|r| (r.enabled || r.manual_requested) && r.generation == record.generation)
-    {
+    if !current.is_some_and(|r| {
+        (if automatic {
+            r.auto_new
+        } else {
+            r.enabled || r.manual_requested
+        }) && r.generation == record.generation
+    }) {
         return Ok(None);
     }
     if !sync_tasks::get(&app.pool, task.id())
@@ -561,6 +762,24 @@ async fn inspect_item(
     let Some(item) = page.items.into_iter().next() else {
         return Ok(Outcome::End);
     };
+    inspect_loaded_item(
+        app, client, task, server, library, record, state, item, false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn inspect_loaded_item(
+    app: &App,
+    client: &Client,
+    task: &vane_core::entity::SyncTask,
+    server: &MediaServer,
+    library: Option<&str>,
+    record: &prewarm::Record,
+    state: &mut Progress,
+    item: Item,
+    automatic: bool,
+) -> Result<Outcome, PrewarmError> {
     if !vane_sync::notify::valid_library_id(&item.id) {
         return Err(PrewarmError::Protocol);
     }
@@ -618,7 +837,7 @@ async fn inspect_item(
         return Ok(Outcome::Wait);
     }
     // Recheck policy, binding and ownership immediately before the external side effect.
-    let Some(account) = recheck_target(app, task, server, library, record).await? else {
+    let Some(account) = recheck_target(app, task, server, library, record, automatic).await? else {
         return Ok(Outcome::Wait);
     };
     app.governor.configure(task.account_id(), account.limits);
@@ -639,14 +858,12 @@ async fn inspect_item(
     }
     state.status = Status::Running;
     state.message = Some("正在探测音视频轨".into());
-    if !persist(
-        app,
-        record,
-        state,
-        OffsetDateTime::now_utc() + time::Duration::seconds(60),
-    )
-    .await?
-    {
+    let deadline = OffsetDateTime::now_utc()
+        + time::Duration::seconds(i64::from(record.interval_secs).max(60));
+    if !prewarm::pace(&app.pool, record, deadline, automatic).await? {
+        return Ok(Outcome::Wait);
+    }
+    if !automatic && !persist(app, record, state, deadline).await? {
         return Ok(Outcome::Wait);
     }
     json_response(
@@ -661,7 +878,7 @@ async fn inspect_item(
     .await?;
     // The probe can outlive a disable or reconfiguration. Stop before issuing
     // another request, even though generation fencing also rejects old writes.
-    if recheck_target(app, task, server, library, record)
+    if recheck_target(app, task, server, library, record, automatic)
         .await?
         .is_none()
     {

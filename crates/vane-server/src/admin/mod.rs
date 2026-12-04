@@ -253,6 +253,11 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             post(events::qr_poll),
         )
         .route("/api/v1/sync-tasks/{id}/events", get(events::jobs))
+        .route("/api/v1/sync-tasks/{id}/events/batch", post(events::batch))
+        .route(
+            "/api/v1/sync-tasks/{id}/events/{job}/directory",
+            get(events::directory),
+        )
         .route(
             "/api/v1/sync-tasks/{id}/events/{job}",
             post(events::retry).delete(events::dismiss),
@@ -529,6 +534,7 @@ mod tests {
                 soft_delete_scans: 2,
                 path_policy: vane_core::path::PathPolicy::default(),
                 fsync_files: false,
+                sync_options: Default::default(),
                 cron_expr: None,
                 incremental_cron_expr: None,
                 enabled: true,

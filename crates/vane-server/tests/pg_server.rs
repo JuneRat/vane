@@ -85,6 +85,7 @@ async fn active_file(pool: &PgPool, task: TaskId, account: AccountId, pk: &str) 
         soft_delete_scans: 2,
         path_policy: vane_core::path::PathPolicy::default(),
         fsync_files: false,
+        sync_options: Default::default(),
         cron_expr: None,
         incremental_cron_expr: None,
         enabled: true,

@@ -36,7 +36,6 @@ use vane_drivers::{ListPage, PathNode};
 
 use crate::{
     error::Result,
-    names,
     pipeline::{DriverOutcome, ListingResult, PageResult, RunCtx, Stop},
 };
 
@@ -240,7 +239,9 @@ async fn classify(ctx: &RunCtx<'_>, page: &ListPage) -> std::result::Result<Flat
         let Some(category) = ctx.policy.config.classifier.category(&e.name) else {
             continue;
         };
-        if category == FileCategory::Video && e.size_bytes < names::VIDEO_SAMPLE_MAX_BYTES {
+        if category == FileCategory::Video
+            && e.size_bytes < ctx.task.sync_options().params().min_video_bytes
+        {
             ctx.stat(|s| s.samples_skipped += 1);
             continue;
         }
@@ -264,11 +265,19 @@ async fn classify(ctx: &RunCtx<'_>, page: &ListPage) -> std::result::Result<Flat
                 continue;
             }
         };
+        let rel = join_rel(&parent_rel, &e.name);
+        if !ctx
+            .task
+            .sync_options()
+            .includes_file(&rel, category, e.size_bytes)
+        {
+            continue;
+        }
         items.push(StagedItem {
             file_id: e.file_id.as_str().to_owned(),
             play_key: e.play_key.as_ref().map(|k| k.as_str().to_owned()),
             file_category: category,
-            remote_rel_path: join_rel(&parent_rel, &e.name),
+            remote_rel_path: rel,
             size_bytes: e.size_bytes,
             sha1: e.sha1.as_ref().map(|s| s.as_str().to_owned()),
             remote_mtime: e.mtime,

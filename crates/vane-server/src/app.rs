@@ -306,7 +306,7 @@ impl App {
             ServerTable::default(),
             resolver.clone(),
         )?);
-        let alerts = crate::alerts::AlertWorker::spawn(pool.clone(), cfg.alert_webhook_url.clone())
+        let alerts = crate::alerts::AlertWorker::spawn(pool.clone(), &cfg)
             .map_err(|_| BootError::AlertClient)?;
         let admin_http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -406,7 +406,7 @@ impl App {
         )?);
         self.proxy.set_config(proxy_config(&new));
         self.engine.set_policy(sync_policy(&new));
-        self.alerts.configure(new.alert_webhook_url.clone());
+        self.alerts.configure(&new);
         self.cfg.store(Arc::clone(&new));
         Ok(new)
     }
@@ -461,6 +461,8 @@ pub fn proxy_config(cfg: &StaticConfig) -> ProxyConfig {
             .collect(),
         trusted_proxy_hops: cfg.trusted_proxy_hops,
         resolver_isolation_mode: cfg.resolver_isolation_mode,
+        playback_rules: cfg.playback_rules.clone(),
+        direct_link_rewrites: cfg.direct_link_rewrites.clone(),
         ..ProxyConfig::default()
     }
 }

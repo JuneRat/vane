@@ -50,6 +50,8 @@ pub struct ProxyConfig {
     pub auth_ttl: std::time::Duration,
     /// Whether `HEAD` on a stream endpoint is passed through instead of 302.
     pub head_passthrough: bool,
+    pub playback_rules: vane_core::playback_policy::PlaybackPolicy,
+    pub direct_link_rewrites: vane_core::playback_policy::DirectLinkRewrites,
     /// Reverse-proxy hops in front of Vane whose `X-Forwarded-For` is trusted
     /// (0 = use the peer address; never trust the header blindly, §7.2).
     pub trusted_proxy_hops: u32,
@@ -67,6 +69,8 @@ impl Default for ProxyConfig {
             mapping_ttl: std::time::Duration::from_secs(10 * 60),
             auth_ttl: std::time::Duration::from_secs(45),
             head_passthrough: false,
+            playback_rules: Default::default(),
+            direct_link_rewrites: Default::default(),
             trusted_proxy_hops: 0,
             resolver_isolation_mode: vane_core::config::ResolverIsolationMode::Shared,
             active_playback_ttl: std::time::Duration::from_secs(10 * 60),
@@ -96,6 +100,7 @@ pub struct ProxyState {
     /// Key `(media_server_id, blake3(token)[..16], item_id)` → authorized and
     /// inferred task (`None` = authorized, task not inferable).
     auth_cache: Cache<auth::AuthKey, Option<vane_core::ids::TaskId>>,
+    user_cache: Cache<auth::AuthKey, String>,
     /// Key `(media_server_id, item_id, media_source_id)` → managed `/p/`
     /// source. `None` values are negative entries ("this source is a local
     /// file / foreign .strm") so such items do not re-query the oracle on
@@ -130,6 +135,10 @@ impl ProxyState {
             .max_capacity(50_000)
             .time_to_live(cfg.mapping_ttl)
             .build();
+        let user_cache = Cache::builder()
+            .max_capacity(10_000)
+            .time_to_live(cfg.auth_ttl)
+            .build();
         let upstream = upstream::UpstreamClient::new().map_err(ProxyInitError)?;
         Ok(Self {
             snapshot: ArcSwap::from_pointee(ProxySnapshot {
@@ -139,6 +148,7 @@ impl ProxyState {
             resolver,
             upstream,
             auth_cache,
+            user_cache,
             mapping_cache,
             playback,
         })
@@ -167,6 +177,7 @@ impl ProxyState {
             servers: old.servers.clone(),
         });
         self.auth_cache.invalidate_all();
+        self.user_cache.invalidate_all();
         self.mapping_cache.invalidate_all();
     }
 
@@ -178,6 +189,7 @@ impl ProxyState {
             servers: servers.clone(),
         });
         self.auth_cache.invalidate_all();
+        self.user_cache.invalidate_all();
         self.mapping_cache.invalidate_all();
     }
 
@@ -194,6 +206,7 @@ impl ProxyState {
             servers: Arc::new(servers),
         }));
         self.auth_cache.invalidate_all();
+        self.user_cache.invalidate_all();
         self.mapping_cache.invalidate_all();
     }
 
@@ -207,6 +220,9 @@ impl ProxyState {
 
     pub(crate) fn auth_cache(&self) -> &Cache<auth::AuthKey, Option<vane_core::ids::TaskId>> {
         &self.auth_cache
+    }
+    pub(crate) fn user_cache(&self) -> &Cache<auth::AuthKey, String> {
+        &self.user_cache
     }
 
     pub(crate) fn mapping_cache(

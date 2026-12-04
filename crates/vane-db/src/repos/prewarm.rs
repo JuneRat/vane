@@ -9,6 +9,8 @@ use vane_core::{ids::TaskId, prewarm::PrewarmPolicy};
 pub struct Record {
     pub task_id: Uuid,
     pub enabled: bool,
+    pub auto_new: bool,
+    pub auto_next_at: Option<OffsetDateTime>,
     pub manual_requested: bool,
     pub cron_expr: String,
     pub interval_secs: i32,
@@ -29,7 +31,7 @@ impl Record {
         )?)
     }
 }
-const COLUMNS: &str = "task_id, enabled, manual_requested, cron_expr, interval_secs, max_items, generation, next_run_at, state";
+const COLUMNS: &str = "task_id, enabled, auto_new, auto_next_at, manual_requested, cron_expr, interval_secs, max_items, generation, next_run_at, state";
 
 pub async fn get(pool: &PgPool, task: TaskId) -> Result<Option<Record>> {
     Ok(sqlx::query_as(&format!(
@@ -106,4 +108,131 @@ pub async fn request_manual(
         state=jsonb_build_object('server_id',task_prewarm.state->'server_id','offset',COALESCE(task_prewarm.state->'offset','0'::jsonb)), updated_at=NOW()
         WHERE NOT task_prewarm.manual_requested AND (task_prewarm.state->>'started_at' IS NULL OR task_prewarm.state->>'finished_at' IS NOT NULL)")
         .bind(task.as_uuid()).bind(not_before).execute(pool).await?.rows_affected() == 1)
+}
+
+/// Called while the sync task lock is held, before the refresh is scheduled.
+pub async fn enqueue_new(pool: &PgPool, task: TaskId, file: Uuid) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO prewarm_targets(task_id,media_file_id,media_server_id)
+        SELECT $1,$2,b.media_server_id FROM task_media_servers b
+        JOIN task_prewarm p ON p.task_id=b.task_id AND p.auto_new
+        JOIN media_servers s ON s.id=b.media_server_id AND s.enabled
+        WHERE b.task_id=$1 ON CONFLICT DO NOTHING",
+    )
+    .bind(task.as_uuid())
+    .bind(file)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn configure_auto(pool: &PgPool, task: TaskId, enabled: bool) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE task_prewarm SET auto_new=$2 WHERE task_id=$1")
+        .bind(task.as_uuid())
+        .bind(enabled)
+        .execute(&mut *tx)
+        .await?;
+    // Saving policy cancels old intents; switching on does not warm an existing library.
+    sqlx::query("DELETE FROM prewarm_targets WHERE task_id=$1")
+        .bind(task.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Only intents existing before this refresh request become eligible.
+pub async fn refreshed(
+    pool: &PgPool,
+    task: TaskId,
+    server: Uuid,
+    before: OffsetDateTime,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE prewarm_targets SET ready_at=NOW()+INTERVAL '30 seconds'
+        WHERE task_id=$1 AND media_server_id=$2 AND ready_at IS NULL AND created_at <= $3",
+    )
+    .bind(task.as_uuid())
+    .bind(server)
+    .bind(before)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[derive(Debug, sqlx::FromRow)]
+pub struct Target {
+    pub task_id: Uuid,
+    pub media_file_id: Uuid,
+    pub media_server_id: Uuid,
+    pub discovery_offset: i32,
+    pub attempts: i32,
+}
+pub async fn target_tasks(pool: &PgPool) -> Result<Vec<TaskId>> {
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT q.task_id FROM prewarm_targets q
+        JOIN task_prewarm p ON p.task_id=q.task_id AND p.auto_new
+        JOIN sync_tasks t ON t.id=q.task_id AND t.enabled JOIN accounts a ON a.id=t.account_id
+        WHERE a.status=$1 AND q.next_attempt_at<=NOW() AND (p.auto_next_at IS NULL OR p.auto_next_at<=NOW()) LIMIT 16")
+        .bind(vane_core::enums::AccountStatus::Active.as_str()).fetch_all(pool).await?;
+    Ok(ids.into_iter().map(TaskId::from_uuid).collect())
+}
+pub async fn next_target(pool: &PgPool, task: TaskId) -> Result<Option<Target>> {
+    Ok(sqlx::query_as(
+        "SELECT task_id,media_file_id,media_server_id,discovery_offset,attempts
+        FROM prewarm_targets WHERE task_id=$1 AND ready_at<=NOW() AND next_attempt_at<=NOW()
+        ORDER BY created_at,media_file_id,media_server_id LIMIT 1",
+    )
+    .bind(task.as_uuid())
+    .fetch_optional(pool)
+    .await?)
+}
+pub async fn waiting_refresh(pool: &PgPool, task: TaskId) -> Result<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM prewarm_targets WHERE task_id=$1 AND ready_at IS NULL AND next_attempt_at<=NOW())")
+        .bind(task.as_uuid()).fetch_one(pool).await?)
+}
+pub async fn defer_refresh(pool: &PgPool, task: TaskId) -> Result<()> {
+    sqlx::query("UPDATE prewarm_targets SET next_attempt_at=NOW()+INTERVAL '5 minutes' WHERE task_id=$1 AND ready_at IS NULL")
+        .bind(task.as_uuid()).execute(pool).await?;
+    Ok(())
+}
+pub async fn pace(
+    pool: &PgPool,
+    record: &Record,
+    next: OffsetDateTime,
+    automatic: bool,
+) -> Result<bool> {
+    Ok(sqlx::query("UPDATE task_prewarm SET auto_next_at=$3,
+        next_run_at=CASE WHEN $4 AND (enabled OR manual_requested) THEN GREATEST(next_run_at,$3) ELSE next_run_at END
+        WHERE task_id=$1 AND generation=$2 AND (CASE WHEN $4 THEN auto_new ELSE enabled OR manual_requested END)")
+        .bind(record.task_id).bind(record.generation).bind(next).bind(automatic).execute(pool).await?.rows_affected()==1)
+}
+pub async fn finish_target(pool: &PgPool, target: &Target) -> Result<()> {
+    sqlx::query("DELETE FROM prewarm_targets WHERE media_file_id=$1 AND media_server_id=$2")
+        .bind(target.media_file_id)
+        .bind(target.media_server_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+pub async fn defer_target(pool: &PgPool, target: &Target, offset: i32, failed: bool) -> Result<()> {
+    sqlx::query(
+        "UPDATE prewarm_targets SET discovery_offset=$3,attempts=attempts+$4,
+        next_attempt_at=NOW()+INTERVAL '5 minutes' WHERE media_file_id=$1 AND media_server_id=$2",
+    )
+    .bind(target.media_file_id)
+    .bind(target.media_server_id)
+    .bind(offset)
+    .bind(i32::from(failed))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+pub async fn target_count(pool: &PgPool, task: TaskId) -> Result<i64> {
+    Ok(
+        sqlx::query_scalar("SELECT COUNT(*) FROM prewarm_targets WHERE task_id=$1")
+            .bind(task.as_uuid())
+            .fetch_one(pool)
+            .await?,
+    )
 }

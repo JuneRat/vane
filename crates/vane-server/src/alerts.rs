@@ -6,25 +6,41 @@ use serde::Serialize;
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use tokio::sync::watch;
-use vane_core::secret::SecretString;
+use vane_core::{alert::AlertFormat, config::StaticConfig, secret::SecretString};
 use vane_db::repos::alerts::{self, AlertKind, Claim};
 
 const POLL: Duration = Duration::from_secs(60);
 
+#[derive(Clone, PartialEq, Eq)]
+struct Destination {
+    url: SecretString,
+    format: AlertFormat,
+    recipient: Option<SecretString>,
+}
+impl Destination {
+    fn from_config(cfg: &StaticConfig) -> Option<Self> {
+        cfg.alert_webhook_url.clone().map(|url| Self {
+            url,
+            format: cfg.alert_format,
+            recipient: cfg.alert_recipient.clone(),
+        })
+    }
+}
+
 /// Dropping or reconfiguring the source cancels the current polling cycle.
 /// Its short database lease makes an interrupted delivery eligible again.
 pub(crate) struct AlertWorker {
-    endpoint: watch::Sender<Option<SecretString>>,
+    endpoint: watch::Sender<Option<Destination>>,
     handle: tokio::task::JoinHandle<()>,
 }
 
 impl AlertWorker {
-    pub fn spawn(pool: PgPool, endpoint: Option<SecretString>) -> Result<Self, reqwest::Error> {
+    pub fn spawn(pool: PgPool, cfg: &StaticConfig) -> Result<Self, reqwest::Error> {
         let client = Client::builder()
             .timeout(Duration::from_secs(5))
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
-        let (endpoint, mut changes) = watch::channel(endpoint);
+        let (endpoint, mut changes) = watch::channel(Destination::from_config(cfg));
         let handle = tokio::spawn(async move {
             loop {
                 let current = changes.borrow_and_update().clone();
@@ -47,7 +63,8 @@ impl AlertWorker {
         Ok(Self { endpoint, handle })
     }
 
-    pub fn configure(&self, url: Option<SecretString>) {
+    pub fn configure(&self, cfg: &StaticConfig) {
+        let url = Destination::from_config(cfg);
         self.endpoint.send_if_modified(|current| {
             if *current == url {
                 return false;
@@ -68,7 +85,7 @@ impl Drop for AlertWorker {
     }
 }
 
-async fn poll(pool: &PgPool, client: &Client, url: &SecretString) -> Result<(), vane_db::DbError> {
+async fn poll(pool: &PgPool, client: &Client, url: &Destination) -> Result<(), vane_db::DbError> {
     // Round robin so a stream of newly frozen tasks cannot starve account alerts.
     for _ in 0..16 {
         let mut found = false;
@@ -139,11 +156,20 @@ impl<'a> Message<'a> {
 
 /// Retry transient failures only. URL, response body and transport error
 /// strings may contain receiver credentials and are never logged.
-async fn deliver(client: &Client, url: &SecretString, message: &Message<'_>) -> bool {
+async fn deliver(client: &Client, destination: &Destination, message: &Message<'_>) -> bool {
+    let Some(payload) = payload(destination, message) else {
+        return false;
+    };
     for attempt in 0..3 {
-        let response = client.post(url.expose()).json(message).send().await;
+        let response = client
+            .post(destination.url.expose())
+            .json(&payload)
+            .send()
+            .await;
         let status = response.as_ref().ok().map(|r| r.status());
-        if status.is_some_and(|s| s.is_success()) {
+        if let Ok(response) = response
+            && response_success(destination.format, response).await
+        {
             return true;
         }
         let transient = status.is_none_or(|s| {
@@ -162,6 +188,83 @@ async fn deliver(client: &Client, url: &SecretString, message: &Message<'_>) -> 
     false
 }
 
+fn payload(destination: &Destination, message: &Message<'_>) -> Option<serde_json::Value> {
+    use serde_json::json;
+    let title = "Vane 运维提醒";
+    let mut text = format!(
+        "{title}\n{}：{}\n{}\nID: {}",
+        message.entity_type, message.entity_name, message.action, message.entity_id
+    );
+    if let Some(count) = message.pending_count {
+        text.push_str(&format!("\n待审批：{count}"));
+    }
+    if let Some(expires) = message.expires_at {
+        text.push_str(&format!("\n凭据到期：{expires}"));
+    }
+    // The smallest supported text limit is WeCom's 2048-byte text body.
+    if text.len() > 1800 {
+        let mut end = 1800;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+    Some(match destination.format {
+        AlertFormat::Webhook => serde_json::to_value(message).ok()?,
+        AlertFormat::Telegram => {
+            json!({"chat_id":destination.recipient.as_ref()?.expose(),"text":text,"disable_web_page_preview":true})
+        }
+        AlertFormat::Feishu => json!({"msg_type":"text","content":{"text":text}}),
+        AlertFormat::Wecom | AlertFormat::Dingtalk => {
+            json!({"msgtype":"text","text":{"content":text}})
+        }
+        AlertFormat::Bark => {
+            let mut value = json!({"title":title,"body":text,"group":"Vane"});
+            if let Some(key) = &destination.recipient {
+                value["device_key"] = json!(key.expose());
+            }
+            value
+        }
+        AlertFormat::Gotify => json!({"title":title,"message":text,"priority":5}),
+    })
+}
+
+async fn response_success(format: AlertFormat, mut response: reqwest::Response) -> bool {
+    if !response.status().is_success() {
+        return false;
+    }
+    if format == AlertFormat::Webhook {
+        return true;
+    }
+    let mut bytes = Vec::new();
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) if bytes.len() + chunk.len() <= 64 * 1024 => {
+                bytes.extend_from_slice(&chunk)
+            }
+            Ok(None) => break,
+            _ => return false,
+        }
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return false;
+    };
+    match format {
+        AlertFormat::Webhook => true,
+        AlertFormat::Telegram => value["ok"].as_bool() == Some(true),
+        AlertFormat::Feishu => {
+            value
+                .get("code")
+                .or_else(|| value.get("StatusCode"))
+                .and_then(serde_json::Value::as_i64)
+                == Some(0)
+        }
+        AlertFormat::Wecom | AlertFormat::Dingtalk => value["errcode"].as_i64() == Some(0),
+        AlertFormat::Bark => value["code"].as_i64() == Some(200),
+        AlertFormat::Gotify => value["id"].as_u64().is_some_and(|id| id > 0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,6 +273,102 @@ mod tests {
         Mock, MockServer, Request, ResponseTemplate,
         matchers::{method, path},
     };
+
+    #[tokio::test]
+    async fn formatted_receivers_require_business_acknowledgements_and_send_native_payloads() {
+        use serde_json::json;
+        let claim = Claim {
+            id: uuid::Uuid::now_v7(),
+            name: "媒体任务".into(),
+            expires_at: None,
+            pending_count: Some(5),
+            claimed_until: OffsetDateTime::now_utc(),
+        };
+        let message = Message::new(AlertKind::PendingDeletes, &claim);
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        for (format, success, failure, field) in [
+            (
+                AlertFormat::Telegram,
+                json!({"ok":true}),
+                json!({"ok":false}),
+                "/text",
+            ),
+            (
+                AlertFormat::Feishu,
+                json!({"code":0}),
+                json!({"code":1}),
+                "/content/text",
+            ),
+            (
+                AlertFormat::Wecom,
+                json!({"errcode":0}),
+                json!({"errcode":40001}),
+                "/text/content",
+            ),
+            (
+                AlertFormat::Dingtalk,
+                json!({"errcode":0}),
+                json!({"errcode":310000}),
+                "/text/content",
+            ),
+            (
+                AlertFormat::Bark,
+                json!({"code":200}),
+                json!({"code":400}),
+                "/body",
+            ),
+            (
+                AlertFormat::Gotify,
+                json!({"id":1}),
+                json!({"error":"invalid token"}),
+                "/message",
+            ),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/receiver"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(success))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let destination = Destination {
+                url: SecretString::new(format!("{}/receiver", server.uri())),
+                format,
+                recipient: Some(SecretString::new("receiver-marker")),
+            };
+            assert!(deliver(&client, &destination, &message).await, "{format:?}");
+            let requests = server.received_requests().await.unwrap();
+            let sent: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+            let text = sent
+                .pointer(field)
+                .and_then(serde_json::Value::as_str)
+                .unwrap();
+            assert!(text.contains("Vane") && text.contains("媒体任务") && text.contains("5"));
+            if format == AlertFormat::Telegram {
+                assert_eq!(sent["chat_id"], "receiver-marker");
+            }
+            if format == AlertFormat::Bark {
+                assert_eq!(sent["device_key"], "receiver-marker");
+            }
+            Mock::given(method("POST"))
+                .and(path("/failure"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(failure))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let destination = Destination {
+                url: SecretString::new(format!("{}/failure", server.uri())),
+                ..destination
+            };
+            assert!(
+                !deliver(&client, &destination, &message).await,
+                "{format:?}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn webhook_retries_transient_failures_and_keeps_a_stable_json_payload() {
@@ -196,7 +395,11 @@ mod tests {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap();
-        let endpoint = SecretString::new(format!("{}/secret-receiver", receiver.uri()));
+        let endpoint = Destination {
+            url: SecretString::new(format!("{}/secret-receiver", receiver.uri())),
+            format: AlertFormat::Webhook,
+            recipient: None,
+        };
         assert!(deliver(&client, &endpoint, &msg).await);
         let requests = receiver.received_requests().await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
@@ -224,7 +427,11 @@ mod tests {
         assert!(
             !deliver(
                 &client,
-                &SecretString::new(format!("{}/redirect", receiver.uri())),
+                &Destination {
+                    url: SecretString::new(format!("{}/redirect", receiver.uri())),
+                    format: AlertFormat::Webhook,
+                    recipient: None
+                },
                 &msg
             )
             .await

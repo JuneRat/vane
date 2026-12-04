@@ -762,6 +762,7 @@ pub struct SyncTask {
     soft_delete_scans: u32,
     path_policy: PathPolicy,
     fsync_files: bool,
+    sync_options: crate::sync_options::SyncOptions,
     cron_expr: Option<Box<str>>,
     incremental_cron_expr: Option<Box<str>>,
     enabled: bool,
@@ -790,6 +791,8 @@ pub struct SyncTaskParams {
     pub path_policy: PathPolicy,
     /// `fsync` every written file.
     pub fsync_files: bool,
+    /// Task-specific filters and metadata download switches.
+    pub sync_options: crate::sync_options::SyncOptions,
     /// Cron expression for full scans, if scheduled.
     pub cron_expr: Option<String>,
     /// Cron expression for incremental runs (`[Phase 2]`, P2-1.3), if
@@ -845,6 +848,7 @@ impl SyncTask {
             path_policy: PathPolicy::new(max_component_bytes as usize)
                 .map_err(|_| fail("max_component_bytes must be 32..=255"))?,
             fsync_files: false,
+            sync_options: crate::sync_options::SyncOptions::default(),
             cron_expr: None,
             incremental_cron_expr: None,
             enabled: true,
@@ -884,6 +888,7 @@ impl SyncTask {
             soft_delete_scans: p.soft_delete_scans,
             path_policy: p.path_policy,
             fsync_files: p.fsync_files,
+            sync_options: p.sync_options,
             cron_expr,
             incremental_cron_expr,
             enabled: p.enabled,
@@ -944,6 +949,10 @@ impl SyncTask {
     #[must_use]
     pub fn fsync_files(&self) -> bool {
         self.fsync_files
+    }
+    /// Inclusion policy for this task, retained for the entire run.
+    pub fn sync_options(&self) -> &crate::sync_options::SyncOptions {
+        &self.sync_options
     }
     /// Cron expression for full scans, if any.
     #[must_use]
@@ -1595,6 +1604,7 @@ mod tests {
             soft_delete_scans: 2,
             path_policy: PathPolicy::new(240).unwrap(),
             fsync_files: false,
+            sync_options: Default::default(),
             cron_expr: None,
             incremental_cron_expr: None,
             enabled: true,

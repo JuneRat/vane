@@ -66,6 +66,7 @@ pub(super) struct SyncTaskOut {
     pub(super) soft_delete_scans: u32,
     pub(super) max_component_bytes: usize,
     pub(super) fsync_files: bool,
+    pub(super) sync_options: vane_core::sync_options::SyncOptionsParams,
     pub(super) cron_expr: Option<String>,
     /// Incremental-run schedule (P2-1.3); normalised like `cron_expr`.
     pub(super) incremental_cron_expr: Option<String>,
@@ -110,6 +111,7 @@ pub(super) fn task_snapshot(
         soft_delete_scans: task.soft_delete_scans(),
         max_component_bytes: task.max_component_bytes(),
         fsync_files: task.fsync_files(),
+        sync_options: task.sync_options().params().clone(),
         cron_expr: task.cron_expr().map(str::to_owned),
         incremental_cron_expr: task.incremental_cron_expr().map(str::to_owned),
         enabled: task.enabled(),
@@ -127,6 +129,7 @@ pub(super) struct SyncTaskFields {
     pub(super) soft_delete_scans: Option<u32>,
     pub(super) max_component_bytes: Option<u32>,
     pub(super) fsync_files: Option<bool>,
+    pub(super) sync_options: Option<vane_core::sync_options::SyncOptionsParams>,
     /// Absent = keep, `null` = clear, a string = validate and store
     /// normalised (5-field expressions get the seconds field prefixed).
     #[serde(default, deserialize_with = "double_option")]
@@ -207,6 +210,11 @@ pub(super) fn apply_fields(task: SyncTask, fields: &SyncTaskFields) -> ApiResult
             None => task.path_policy(),
         },
         fsync_files: fields.fsync_files.unwrap_or(task.fsync_files()),
+        sync_options: match &fields.sync_options {
+            Some(params) => vane_core::sync_options::SyncOptions::new(params.clone())
+                .map_err(|e| ApiError::bad_request(e.to_string()))?,
+            None => task.sync_options().clone(),
+        },
         cron_expr: match &fields.cron_expr {
             Some(Some(raw)) if !raw.trim().is_empty() => {
                 return Err(ApiError::bad_request(
@@ -401,6 +409,7 @@ pub(super) async fn task_patch_locked(
         soft_delete_scans: current.soft_delete_scans(),
         path_policy: current.path_policy(),
         fsync_files: current.fsync_files(),
+        sync_options: current.sync_options().clone(),
         cron_expr: current.cron_expr().map(str::to_owned),
         incremental_cron_expr: current.incremental_cron_expr().map(str::to_owned),
         enabled: current.enabled(),

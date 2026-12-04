@@ -749,6 +749,7 @@ pub fn with_budget(t: &SyncTask, video: BudgetThresholds, meta: BudgetThresholds
         soft_delete_scans: t.soft_delete_scans(),
         path_policy: PathPolicy::default(),
         fsync_files: t.fsync_files(),
+        sync_options: t.sync_options().clone(),
         cron_expr: t.cron_expr().map(str::to_owned),
         incremental_cron_expr: t.incremental_cron_expr().map(str::to_owned),
         enabled: t.enabled(),

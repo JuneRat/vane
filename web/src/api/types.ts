@@ -45,6 +45,7 @@ export type Task = {
   soft_delete_scans: number;
   max_component_bytes: number;
   fsync_files: boolean;
+  sync_options: SyncOptions;
   has_records: boolean;
   summary?: {
     active_run: Run | null;
@@ -54,6 +55,14 @@ export type Task = {
     events_pending: string;
     events_needs_review: string;
   };
+};
+export type SyncOptions = {
+  exclude_dirs: string[];
+  exclude_files: string[];
+  min_video_bytes: number;
+  download_nfo: boolean;
+  download_subtitles: boolean;
+  download_images: boolean;
 };
 export type Thresholds = {
   max_count: number;
@@ -169,11 +178,13 @@ export type EventJob = {
 export type EventQueue = { items: EventJob[]; metrics?: EventMetrics };
 export type PrewarmSettings = {
   enabled: boolean;
+  auto_new: boolean;
   cron_expr: string;
   interval_secs: number;
   max_items: number;
 };
 export type PrewarmView = {
+  automatic_pending: number;
   config: PrewarmSettings;
   manual_requested: boolean;
   next_run_at: string | null;

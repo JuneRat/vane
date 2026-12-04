@@ -6,7 +6,7 @@ import { useRoute, navigate, href } from "../../lib/router";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { TaskEditor } from "./TaskEditor";
 import { MediaBindings } from "./MediaBindings";
-import { ScopedScan, EventJobs } from "../../components/domain/EventSync";
+import { TaskEventScan } from "../../components/domain/EventSync";
 import { RunStop } from "../../components/domain/RunDetailPanel";
 import { Prewarm } from "./Prewarm";
 import { Card } from "../../components/ui/Card";
@@ -159,8 +159,7 @@ export function TasksPage() {
                     <Card>
                       <TaskActions task={task} call={call} act={act} />
                     </Card>
-                    <ScopedScan task={task} call={call} act={act} />
-                    <EventJobs
+                    <TaskEventScan
                       task={task}
                       call={call}
                       act={act}

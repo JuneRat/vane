@@ -19,6 +19,7 @@ pub(super) async fn prewarm_put(
     Path(id): Path<Uuid>,
     Json(body): Json<crate::prewarm::Settings>,
 ) -> ApiResult<Json<crate::prewarm::View>> {
+    let automatic = body.auto_new;
     let policy = body.validate().map_err(ApiError::bad_request)?;
     let task = TaskId::from_uuid(id);
     with_try_lock(&state.app.pool, LockDomain::SyncTask, id, async {
@@ -34,6 +35,7 @@ pub(super) async fn prewarm_put(
             None
         };
         vane_db::repos::prewarm::configure(&state.app.pool, task, &policy, next).await?;
+        vane_db::repos::prewarm::configure_auto(&state.app.pool, task, automatic).await?;
         Ok(())
     })
     .await?;

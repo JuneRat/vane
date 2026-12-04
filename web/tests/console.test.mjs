@@ -22,7 +22,51 @@ const task = (id, name, fields = {}) => ({
   soft_delete_scans: 2,
   max_component_bytes: 240,
   fsync_files: false,
+  sync_options: { exclude_dirs: [], exclude_files: [], min_video_bytes: 10485760, download_nfo: true, download_subtitles: true, download_images: true },
   ...fields,
+});
+
+test("task filters and automatic prewarm round trip independently", async (t) => {
+  const current = task("a", "电影"), warm = prewarm();
+  let saved;
+  const page = await consolePage(t, { handle(req) {
+    if (req.method() === "PATCH") { saved = req.postDataJSON(); Object.assign(current, saved); return { json: current }; }
+    if (req.method() === "PUT" && req.url().endsWith("/prewarm")) { warm.config = req.postDataJSON(); return { json: warm }; }
+  }});
+  await go(page, "tasks/a/settings");
+  await page.getByText("高级设置 · 同步过滤、元数据与删除保护", { exact: true }).click();
+  await page.getByLabel("排除目录名（每行一条）", { exact: true }).fill("@eaDir\nExtras\n花絮");
+  await page.getByLabel("排除文件名（每行一条）", { exact: true }).fill("*预告片*");
+  await page.getByLabel("最小视频体积（MiB）", { exact: true }).fill("2.5");
+  await page.getByLabel("下载网盘 NFO", { exact: true }).uncheck();
+  await page.getByRole("button", { name: "保存任务", exact: true }).click();
+  await page.getByRole("status").filter({ hasText: "任务已保存" }).waitFor();
+  assert.deepEqual(saved.sync_options.exclude_dirs, ["@eaDir", "Extras", "花絮"]);
+  assert.equal(saved.sync_options.min_video_bytes, 2621440);
+  assert.equal(saved.sync_options.download_nfo, false);
+  await go(page, "tasks/a/media");
+  await page.getByLabel("新入库视频自动预热（事件、增量和路径触发）").check();
+  await page.getByRole("button", { name: "保存预热设置" }).click();
+  await page.getByRole("status").filter({ hasText: "预热设置已保存" }).waitFor();
+  assert.equal(warm.config.auto_new, true);
+  assert.equal(warm.config.enabled, false);
+});
+
+test("review hints prefill a live directory and batch only reviewed selection", async (t) => {
+  const writes = [], queue = { items: [{id:"j",file_id:"9223372036854775800",name:"新剧",parent_id:"9",pending:false,needs_review:true},{id:"p",file_id:"2",name:"处理中",parent_id:"9",pending:true,needs_review:true}] };
+  const page = await consolePage(t, { extra: { "/api/v1/sync-tasks/a/events": queue }, handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (path.endsWith("/j/directory")) return { json: { directory: "Renamed/Season 1" } };
+    if (path.endsWith("/events/batch")) { writes.push(req.postDataJSON()); queue.items=[]; return { json: { changed:1,skipped:0 } }; }
+  }});
+  await go(page, "tasks/a/sync");
+  await page.getByRole("button", { name: "转到手动扫描父目录" }).first().click();
+  await page.getByRole("status").filter({ hasText: "已填入父目录" }).waitFor();
+  assert.equal(await page.getByLabel("扫描目录（相对任务根）").inputValue(), "Renamed/Season 1");
+  await page.getByRole("button", { name: "选择全部待核对" }).click();
+  await page.getByRole("button", { name: "批量重试（1）" }).click();
+  await page.getByRole("status").filter({ hasText: "已批量重新核对" }).waitFor();
+  assert.deepEqual(writes, [{ids:["j"],action:"retry"}]);
 });
 const account = (id, name) => ({
   id,
@@ -48,8 +92,10 @@ const account = (id, name) => ({
   },
 });
 const prewarm = () => ({
+  automatic_pending: 0,
   config: {
     enabled: false,
+    auto_new: false,
     cron_expr: "0 0 18 * * *",
     interval_secs: 60,
     max_items: 100,
@@ -607,7 +653,7 @@ test("task settings round trip zero budgets, preserve drafts on refresh and requ
   );
   await page.getByLabel("任务名称").fill("我的电影");
   await page
-    .getByText("高级设置 · 删除保护与文件写入", { exact: true })
+    .getByText("高级设置 · 同步过滤、元数据与删除保护", { exact: true })
     .click();
   await page.getByLabel("连续缺失扫描次数").fill("3");
   await page.getByLabel("文件名单段上限（字节）").fill("130");
@@ -2293,7 +2339,7 @@ test("numeric drafts can remain empty through polling and still submit typed num
   assert.equal(writes.at(-1).list_qps, 2.5);
   await go(page, "tasks/a/settings");
   await page
-    .getByText("高级设置 · 删除保护与文件写入", { exact: true })
+    .getByText("高级设置 · 同步过滤、元数据与删除保护", { exact: true })
     .click();
   const budget = page.getByLabel("视频 · 数量上限", { exact: true });
   await budget.fill("");

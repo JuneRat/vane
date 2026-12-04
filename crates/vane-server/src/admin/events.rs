@@ -333,6 +333,73 @@ pub(super) async fn dismiss(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub(super) async fn directory(
+    State(state): State<Arc<AdminState>>,
+    Path((id, job)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let task_id = TaskId::from_uuid(id);
+    let task = sync_tasks::get(&state.app.pool, task_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("task"))?;
+    let hint = repo::job(&state.app.pool, task_id, job)
+        .await?
+        .ok_or_else(|| ApiError::not_found("event job"))?;
+    let parent = hint
+        .hint
+        .get("parent_id")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| ApiError::conflict("事件没有可信父目录，请手动选择目录"))?;
+    let parent = vane_core::ids::FileId::new(parent)
+        .map_err(|_| ApiError::conflict("父目录不可解析，请手动选择目录"))?;
+    let chain = super::directories::resolve(&state.app, task.account_id(), &parent).await?;
+    let root = chain
+        .iter()
+        .position(|d| d.id == task.remote_root_id().as_str())
+        .ok_or_else(|| ApiError::conflict("父目录当前不在任务根内，请手动核对"))?;
+    let relative = chain[root + 1..]
+        .iter()
+        .map(|d| d.name.as_str())
+        .collect::<Vec<_>>()
+        .join("/");
+    let directory = if relative.is_empty() { "/" } else { &relative };
+    Ok(Json(
+        serde_json::json!({"directory":directory,"parent_id":parent.as_str()}),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Batch {
+    ids: Vec<Uuid>,
+    action: String,
+}
+pub(super) async fn batch(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    Json(mut body): Json<Batch>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if body.ids.is_empty()
+        || body.ids.len() > 100
+        || !matches!(body.action.as_str(), "retry" | "dismiss")
+    {
+        return Err(ApiError::bad_request(
+            "select 1..100 event jobs and retry or dismiss",
+        ));
+    }
+    body.ids.sort();
+    body.ids.dedup();
+    let changed = repo::batch(
+        &state.app.pool,
+        TaskId::from_uuid(id),
+        &body.ids,
+        body.action == "retry",
+    )
+    .await?;
+    Ok(Json(
+        serde_json::json!({"changed":changed,"skipped":body.ids.len() as u64-changed}),
+    ))
+}
+
 async fn metrics(
     app: &App,
     account: Option<AccountId>,

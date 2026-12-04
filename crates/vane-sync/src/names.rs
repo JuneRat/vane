@@ -19,8 +19,6 @@ use vane_core::{
     strm::ext_from_remote_name,
 };
 
-/// Videos below this size are samples and never materialised.
-pub const VIDEO_SAMPLE_MAX_BYTES: u64 = 10 * 1024 * 1024;
 /// Subtitle / NFO download ceiling.
 pub const SUBTITLE_NFO_MAX_BYTES: u64 = 50 * 1024 * 1024;
 /// Image download ceiling.

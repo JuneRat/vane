@@ -33,11 +33,159 @@ const GOOD: &str = "good-token";
 const MANAGED: &str = "http://vane.lan:19798/p/115/key1.mkv";
 const MANAGED_B: &str = "http://vane.lan:19798/p/115/key2.mkv";
 
+#[tokio::test]
+async fn origin_policy_keeps_oracle_scope_and_uses_authenticated_user_instead_of_claimed_user_id() {
+    use vane_core::playback_policy::PlaybackPolicy;
+    let up = MockServer::start().await;
+    mount_common(&up).await;
+    Mock::given(method("GET"))
+        .and(path("/emby/Users/Me"))
+        .and(header("X-Emby-Token", GOOD))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({"Id":"actual-user"})),
+        )
+        .expect(1)
+        .mount(&up)
+        .await;
+    let resolver = Arc::new(RecordingResolver::new());
+    let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+    let cfg = vane_proxy::ProxyConfig { playback_rules: PlaybackPolicy::new(serde_json::from_value(serde_json::json!([
+        {"action":"origin","clients":["Legacy"],"user_agents":["legacy"],"user_ids":["actual-user"],"source_cidrs":["192.0.2.0/24"]}
+    ])).unwrap()).unwrap(), ..config() };
+    let state = state(cfg, servers, resolver.clone());
+    let app = state.proxy_router(8097);
+    for token in [None, Some("denied"), Some("bad")] {
+        let mut req = stream("/emby/Videos/42/stream?Static=true", token, "Legacy/1");
+        req.extensions_mut().insert(axum::extract::ConnectInfo(
+            "192.0.2.10:1234".parse::<std::net::SocketAddr>().unwrap(),
+        ));
+        let status = app.clone().oneshot(req).await.unwrap().status();
+        assert!(matches!(
+            status,
+            StatusCode::UNAUTHORIZED | StatusCode::NOT_FOUND
+        ));
+    }
+    assert_eq!(hits(&up, "/emby/Videos/42/stream").await, 0);
+    for claimed in ["actual-user", "somebody-else"] {
+        let mut req = stream(
+            &format!("/emby/Videos/42/stream?Static=true&UserId={claimed}"),
+            Some(GOOD),
+            "Legacy/1",
+        );
+        req.headers_mut().insert(
+            "X-Emby-Authorization",
+            "MediaBrowser Client=\"Legacy\", UserId=\"spoofed\""
+                .parse()
+                .unwrap(),
+        );
+        req.extensions_mut().insert(axum::extract::ConnectInfo(
+            "192.0.2.10:1234".parse::<std::net::SocketAddr>().unwrap(),
+        ));
+        let response = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body(response).await, "upstream-bytes");
+    }
+    assert!(resolver.calls().await.is_empty());
+    // Changing static policy invalidates identity/mapping caches and applies to the next request.
+    resolver.link("key1", "https://cdn.example/movie.mkv");
+    state.set_config(config());
+    assert_eq!(
+        app.oneshot(stream(
+            "/emby/Videos/42/stream?Static=true",
+            Some(GOOD),
+            "Legacy/1"
+        ))
+        .await
+        .unwrap()
+        .status(),
+        StatusCode::FOUND
+    );
+}
+
 fn oracle_json(path: &str, source: &str) -> serde_json::Value {
     serde_json::json!({
         "TotalRecordCount": 1,
         "Items": [{"Id": "42", "Path": path, "MediaSources": [{"Id": "ms1", "Path": source}, {"Id": "ms-local", "Path": "/media/local.mkv"}]}]
     })
+}
+
+/// Synthetic request variants verify Vane's protocol contract, not installed client releases.
+#[tokio::test]
+async fn client_protocol_matrix_preserves_versions_download_subtitles_and_signed_rewrites() {
+    let up = MockServer::start().await;
+    mount_common(&up).await;
+    let subtitles = "/emby/Videos/42/ms1/Subtitles/0/Stream.srt";
+    Mock::given(path(subtitles))
+        .respond_with(ResponseTemplate::new(200).set_body_string("subtitle"))
+        .mount(&up)
+        .await;
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.link("key1", "https://cdn.example/a%2Fb?sign=x%2By");
+    let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+    let cfg = vane_proxy::ProxyConfig {
+        direct_link_rewrites: vane_core::playback_policy::DirectLinkRewrites::new(vec![
+            vane_core::playback_policy::DirectLinkRewrite {
+                from_host: "cdn.example".into(),
+                to_base: "https://relay.example/115".into(),
+            },
+        ])
+        .unwrap(),
+        ..config()
+    };
+    let app = state(cfg, servers, resolver.clone()).proxy_router(8097);
+    for client in ["Infuse", "VidHub", "SenPlayer", "Fileball", "Emby"] {
+        for variant in ["fixture-v1", "fixture-v2"] {
+            let ua = format!("{client}/{variant}");
+            for endpoint in [
+                "/emby/Videos/42/stream?Static=true&MediaSourceId=ms1",
+                "/emby/Items/42/Download?MediaSourceId=ms1",
+            ] {
+                for method in [Method::GET, Method::HEAD] {
+                    let mut req = stream(endpoint, Some(GOOD), &ua);
+                    *req.method_mut() = method;
+                    let res = app.clone().oneshot(req).await.unwrap();
+                    assert_eq!(res.status(), StatusCode::FOUND, "{client} {variant}");
+                    assert_eq!(
+                        res.headers()[header::LOCATION],
+                        "https://relay.example/115/a%2Fb?sign=x%2By"
+                    );
+                }
+            }
+            assert_eq!(
+                body(
+                    app.clone()
+                        .oneshot(stream(subtitles, Some(GOOD), &ua))
+                        .await
+                        .unwrap()
+                )
+                .await,
+                "subtitle"
+            );
+            assert_eq!(
+                body(
+                    app.clone()
+                        .oneshot(stream(
+                            "/emby/Videos/42/stream?Static=true&MediaSourceId=ms-local",
+                            Some(GOOD),
+                            &ua
+                        ))
+                        .await
+                        .unwrap()
+                )
+                .await,
+                "upstream-bytes"
+            );
+            assert!(
+                resolver
+                    .calls()
+                    .await
+                    .iter()
+                    .rev()
+                    .take(4)
+                    .all(|c| c.ua == ua)
+            );
+        }
+    }
 }
 
 async fn mount_common(up: &MockServer) {

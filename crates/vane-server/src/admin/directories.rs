@@ -25,9 +25,9 @@ fn page_limit() -> u64 {
 
 #[derive(Serialize)]
 pub(super) struct Directory {
-    id: String,
-    name: String,
-    path: String,
+    pub id: String,
+    pub name: String,
+    pub path: String,
 }
 #[derive(Serialize)]
 pub(super) struct Page {
@@ -83,6 +83,44 @@ fn breadcrumbs(chain: Vec<PathNode>, id: &str) -> ApiResult<Vec<Directory>> {
         });
     }
     Ok(result)
+}
+
+pub(super) async fn resolve(
+    app: &App,
+    account: AccountId,
+    parent: &FileId,
+) -> ApiResult<Vec<Directory>> {
+    let info = PgAccountDirectory::new(app.pool.clone())
+        .info(account)
+        .await?;
+    if info.status != AccountStatus::Active {
+        return Err(ApiError::conflict("账号不可用，请检查授权"));
+    }
+    let driver = app.drivers.get(info.driver_kind).ok_or_else(upstream)?;
+    app.governor.configure(account, info.limits);
+    app.governor.seed_cooldowns(
+        account,
+        info.sync_cooldown_until,
+        info.playback_cooldown_until,
+    );
+    let chain = if parent.as_str() == "0" {
+        vec![PathNode {
+            cid: "0".into(),
+            name: String::new(),
+        }]
+    } else {
+        if !driver.capabilities().ancestor_chain {
+            return Err(ApiError::bad_request(
+                "driver does not support directory paths",
+            ));
+        }
+        let driver = driver.as_ref();
+        call(app, account, |creds| async move {
+            driver.dir_ancestors(&creds, parent).await
+        })
+        .await?
+    };
+    breadcrumbs(chain, parent.as_str())
 }
 
 /// Every replay consumes a listing slot. Local quota refusal is kept separate

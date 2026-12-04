@@ -129,6 +129,10 @@ function PrewarmForm({
           启用定时预热
         </Field>
         <FieldGrid>
+          <Field inline>
+            <Input type="checkbox" checked={v.auto_new} onChange={(e) => draft.set({ ...v, auto_new: e.target.checked })} />
+            新入库视频自动预热（事件、增量和路径触发）
+          </Field>
           <Schedule
             name="cron"
             label="预热"
@@ -203,6 +207,7 @@ function PrewarmForm({
       </small>
       <p className="my-2.5 wrap-anywhere text-muted">
         {view.manual_requested && "单次预热已排队 / 执行中 · "}
+        自动预热待处理 {view.automatic_pending} ·
         {statuses[view.state.status] || view.state.status} · 已检查{" "}
         {view.state.checked} · 已补齐 {view.state.warmed} · 已跳过{" "}
         {view.state.skipped} · 失败 {view.state.failed}

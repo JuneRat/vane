@@ -735,7 +735,11 @@ async fn phase1_upgrade_body(pool: PgPool, key: Arc<MasterKey>) {
             .fetch_all(&pool)
             .await
             .unwrap();
-    assert_eq!(applied, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    let expected: Vec<_> = vane_db::pool::MIGRATOR
+        .iter()
+        .map(|migration| migration.version)
+        .collect();
+    assert_eq!(applied, expected);
     let prewarm_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM task_prewarm")
         .fetch_one(&pool)
         .await
@@ -956,6 +960,7 @@ fn task_params_of(t: &SyncTask) -> SyncTaskParams {
         soft_delete_scans: t.soft_delete_scans(),
         path_policy: t.path_policy(),
         fsync_files: t.fsync_files(),
+        sync_options: t.sync_options().clone(),
         cron_expr: t.cron_expr().map(str::to_owned),
         incremental_cron_expr: t.incremental_cron_expr().map(str::to_owned),
         enabled: t.enabled(),

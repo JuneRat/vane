@@ -41,7 +41,14 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<bool> {
     let live: Vec<_> = media_files::list_live(pool, task)
         .await?
         .into_iter()
-        .filter(|r| ctx.covers(r.remote_rel_path()))
+        .filter(|r| {
+            ctx.covers(r.remote_rel_path())
+                && ctx.task.sync_options().includes_file(
+                    r.remote_rel_path(),
+                    r.category(),
+                    r.size_bytes(),
+                )
+        })
         .collect();
     let soft = ctx.task.soft_delete_scans();
 

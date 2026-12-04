@@ -277,6 +277,7 @@ impl RefreshNotifier for HttpLibraryNotifier {
                 "{}{path}",
                 server.upstream_url().as_str().trim_end_matches('/'),
             );
+            let before = time::OffsetDateTime::now_utc();
             let res = self
                 .client
                 .post(&url)
@@ -293,6 +294,12 @@ impl RefreshNotifier for HttpLibraryNotifier {
             );
             match res {
                 Ok(r) if r.status().is_success() => {
+                    if vane_db::repos::prewarm::refreshed(&self.pool, task_id, id.as_uuid(), before)
+                        .await
+                        .is_err()
+                    {
+                        tracing::warn!(server = %id, "prewarm refresh receipt could not be saved");
+                    }
                     tracing::info!(server = %id, url = %url, "library refresh requested");
                 }
                 Ok(r) if r.status().as_u16() == 401 => {

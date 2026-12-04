@@ -13,7 +13,7 @@ use crate::{
     rows::SyncTaskRow,
 };
 
-const COLUMNS: &str = "id, name, account_id, remote_root_id, remote_root_path, local_root, last_run_seq, delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files, cron_expr, enabled, incremental_watermark, incremental_cron_expr";
+const COLUMNS: &str = "id, name, account_id, remote_root_id, remote_root_path, local_root, last_run_seq, delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files, sync_options, cron_expr, enabled, incremental_watermark, incremental_cron_expr";
 
 /// Insert a task. The caller must already hold the account's task-level lock if
 /// it is mutating an existing task; for inserts the unique indexes are the guard.
@@ -23,8 +23,8 @@ pub async fn insert(pool: &PgPool, task: &SyncTask) -> Result<SyncTaskRow> {
     sqlx::query_as::<_, SyncTaskRow>(&format!(
         "INSERT INTO sync_tasks (id, name, account_id, remote_root_id, remote_root_path, local_root,
                                  delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files,
-                                 cron_expr, enabled, incremental_cron_expr)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                                 cron_expr, enabled, incremental_cron_expr, sync_options)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
          RETURNING {COLUMNS}"
     ))
     .bind(task.id().as_uuid())
@@ -40,6 +40,7 @@ pub async fn insert(pool: &PgPool, task: &SyncTask) -> Result<SyncTaskRow> {
     .bind(task.cron_expr())
     .bind(task.enabled())
     .bind(task.incremental_cron_expr())
+    .bind(serde_json::to_value(task.sync_options().params())?)
     .fetch_one(pool)
     .await
     .map_err(Into::into)
@@ -53,7 +54,7 @@ pub async fn update(pool: &PgPool, task: &SyncTask) -> Result<bool> {
     let n = sqlx::query(
         "UPDATE sync_tasks SET name = $2, delete_budget_config = $3, soft_delete_scans = $4,
                                max_component_bytes = $5, fsync_files = $6, cron_expr = $7, enabled = $8,
-                               incremental_cron_expr = $9, updated_at = NOW()
+                               incremental_cron_expr = $9, sync_options = $10, updated_at = NOW()
          WHERE id = $1",
     )
     .bind(task.id().as_uuid())
@@ -65,6 +66,7 @@ pub async fn update(pool: &PgPool, task: &SyncTask) -> Result<bool> {
     .bind(task.cron_expr())
     .bind(task.enabled())
     .bind(task.incremental_cron_expr())
+    .bind(serde_json::to_value(task.sync_options().params())?)
     .execute(pool)
     .await?
     .rows_affected();
@@ -80,7 +82,7 @@ pub async fn update_all(pool: &PgPool, task: &SyncTask) -> Result<bool> {
         "UPDATE sync_tasks SET name = $2, account_id = $3, remote_root_id = $4, remote_root_path = $5,
                                 local_root = $6, delete_budget_config = $7, soft_delete_scans = $8,
                                 max_component_bytes = $9, fsync_files = $10, cron_expr = $11, enabled = $12,
-                                incremental_cron_expr = $13, updated_at = NOW()
+                                incremental_cron_expr = $13, sync_options = $14, updated_at = NOW()
          WHERE id = $1",
     )
     .bind(task.id().as_uuid())
@@ -96,6 +98,7 @@ pub async fn update_all(pool: &PgPool, task: &SyncTask) -> Result<bool> {
     .bind(task.cron_expr())
     .bind(task.enabled())
     .bind(task.incremental_cron_expr())
+    .bind(serde_json::to_value(task.sync_options().params())?)
     .execute(pool)
     .await?
     .rows_affected();

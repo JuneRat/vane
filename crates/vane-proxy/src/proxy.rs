@@ -33,6 +33,7 @@ use http::request::Parts;
 use vane_core::{
     enums::{QuotaClass, ServerKind},
     ids::TaskId,
+    playback_policy::PlaybackAction,
 };
 
 use crate::{
@@ -525,6 +526,29 @@ async fn intercept(
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
+    let cfg = parts
+        .extensions
+        .get::<Arc<crate::ProxySnapshot>>()
+        .map(|snapshot| snapshot.cfg.clone())
+        .unwrap_or_else(|| state.cfg());
+    let user = if cfg.playback_rules.needs_user() {
+        match authenticated_user(&state, server, &token, &token_header).await {
+            Ok(user) => Some(user),
+            Err(response) => return *response,
+        }
+    } else {
+        None
+    };
+    let client = client_name(&parts);
+    if cfg
+        .playback_rules
+        .action(&client, ua, user.as_deref(), client_ip)
+        == PlaybackAction::Origin
+    {
+        // The same Layer-2 oracle and task scope were checked above. No CDN request is needed.
+        state.playback().record(&m.play_key);
+        return passthrough(&state, server, parts, body).await;
+    }
     match state
         .resolver
         .resolve(ResolveRequest {
@@ -542,7 +566,10 @@ async fn intercept(
             // Keep the key in the active-playback window so the media
             // server's follow-up transcode fetches on :19798 rank as P0 too.
             state.playback().record(&m.play_key);
-            redirect_response(&link.location)
+            match cfg.direct_link_rewrites.rewrite(&link.location) {
+                Ok(location) => redirect_response(&location),
+                Err(_) => plain(StatusCode::BAD_GATEWAY, "invalid direct link rewrite"),
+            }
         }
         Err(e) => plain(
             match e {
@@ -553,6 +580,71 @@ async fn intercept(
             &e.to_string(),
         ),
     }
+}
+
+fn client_name(parts: &Parts) -> String {
+    for header in ["x-emby-authorization", "authorization"] {
+        if let Some(value) = parts.headers.get(header).and_then(|v| v.to_str().ok()) {
+            let value = value.strip_prefix("MediaBrowser ").unwrap_or(value);
+            for part in value.split(',') {
+                if let Some((key, value)) = part.trim().split_once('=')
+                    && key.trim().eq_ignore_ascii_case("client")
+                {
+                    return value.trim().trim_matches('"').to_owned();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+/// Query the token's real identity; request UserId parameters never select a user's rule.
+async fn authenticated_user(
+    state: &SharedState,
+    server: &Arc<MediaServerRoute>,
+    token: &vane_core::secret::SecretString,
+    token_header: &HeaderValue,
+) -> Result<String, Box<Response>> {
+    let key = AuthKey::for_route(server, token, "");
+    if let Some(user) = state.user_cache().get(&key).await {
+        return Ok(user);
+    }
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        HeaderName::from_static("x-emby-token"),
+        token_header.clone(),
+    );
+    let prefix = if server.kind == ServerKind::Emby {
+        "/emby"
+    } else {
+        ""
+    };
+    let url = format!(
+        "{}{prefix}/Users/Me",
+        server.upstream.as_str().trim_end_matches('/')
+    );
+    let response = state.upstream().get(&url, headers).await;
+    let failure = || {
+        Box::new(plain(
+            StatusCode::BAD_GATEWAY,
+            "cannot verify playback policy user",
+        ))
+    };
+    let Ok((status, _, bytes)) = response else {
+        return Err(failure());
+    };
+    if !status.is_success() {
+        return Err(failure());
+    }
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| failure())?;
+    let user = value
+        .get("Id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
+        .ok_or_else(failure)?
+        .to_owned();
+    state.user_cache().insert(key, user.clone()).await;
+    Ok(user)
 }
 
 /// Run the Layer-2 oracle with the client's token and refresh both caches.

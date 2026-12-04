@@ -1,19 +1,23 @@
-import { Input, FieldGrid, Field } from "../../components/ui/FormControls";
+import { Input, Textarea, FieldGrid, Field } from "../../components/ui/FormControls";
 import {
   numberDraft,
   numberValues,
   numberValue,
   type NumberDraft,
 } from "../../lib/forms";
-import type { Task, Thresholds } from "../../api";
+import type { Task, Thresholds, SyncOptions } from "../../api";
 type Settings = Pick<
   Task,
-  "soft_delete_scans" | "max_component_bytes" | "fsync_files" | "delete_budget"
+  "soft_delete_scans" | "max_component_bytes" | "fsync_files" | "delete_budget" | "sync_options"
 >;
 export const defaultTaskSettings: Settings = {
   soft_delete_scans: 2,
   max_component_bytes: 240,
   fsync_files: false,
+  sync_options: {
+    exclude_dirs: [], exclude_files: [], min_video_bytes: 10 * 1024 * 1024,
+    download_nfo: true, download_subtitles: true, download_images: true,
+  },
   delete_budget: {
     video: { max_count: 50, min_count: 5, percent: 1 },
     meta: { max_count: 200, min_count: 20, percent: 5 },
@@ -23,13 +27,25 @@ export type TaskSettingsDraft = {
   soft_delete_scans: string;
   max_component_bytes: string;
   fsync_files: boolean;
+  sync_options: Omit<SyncOptions, "exclude_dirs" | "exclude_files" | "min_video_bytes"> & {
+    exclude_dirs: string;
+    exclude_files: string;
+    min_video_bytes: string;
+  };
   delete_budget: {
     video: NumberDraft<Thresholds>;
     meta: NumberDraft<Thresholds>;
   };
 };
 export function taskSettingsDraft(settings: Settings): TaskSettingsDraft {
+  const options = settings.sync_options ?? defaultTaskSettings.sync_options;
   return {
+    sync_options: {
+      ...options,
+      exclude_dirs: options.exclude_dirs.join("\n"),
+      exclude_files: options.exclude_files.join("\n"),
+      min_video_bytes: String(options.min_video_bytes / (1024 * 1024)),
+    },
     fsync_files: settings.fsync_files ?? defaultTaskSettings.fsync_files,
     soft_delete_scans: String(
       settings.soft_delete_scans ?? defaultTaskSettings.soft_delete_scans,
@@ -49,7 +65,14 @@ export function taskSettingsDraft(settings: Settings): TaskSettingsDraft {
   };
 }
 export function taskSettingsValues(draft: TaskSettingsDraft): Settings {
+  const rules = (text: string) => text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
   return {
+    sync_options: {
+      ...draft.sync_options,
+      exclude_dirs: rules(draft.sync_options.exclude_dirs),
+      exclude_files: rules(draft.sync_options.exclude_files),
+      min_video_bytes: Math.round(numberValue(draft.sync_options.min_video_bytes) * 1024 * 1024),
+    },
     fsync_files: draft.fsync_files,
     soft_delete_scans: numberValue(draft.soft_delete_scans),
     max_component_bytes: numberValue(draft.max_component_bytes),
@@ -118,8 +141,43 @@ export function TaskSettings({
       }}
     >
       <summary className="cursor-pointer py-2 font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-accent">
-        高级设置 · 删除保护与文件写入
+        高级设置 · 同步过滤、元数据与删除保护
       </summary>
+      <FieldGrid>
+        {([
+          ["exclude_dirs", "排除目录名", "@eaDir\nExtras\n花絮"],
+          ["exclude_files", "排除文件名", "*预告片*\nsample*"],
+        ] as const).map(([key, title, placeholder]) => (
+          <Field key={key}>
+            {title}（每行一条）
+            <Textarea value={value.sync_options[key]} placeholder={placeholder}
+              onChange={(e) => onChange({ ...value, sync_options: { ...value.sync_options, [key]: e.target.value } })} />
+          </Field>
+        ))}
+        <Field>
+          最小视频体积（MiB）
+          <Input required type="number" min={0} max={1048576} step="any"
+            value={value.sync_options.min_video_bytes}
+            onChange={(e) => onChange({ ...value, sync_options: { ...value.sync_options, min_video_bytes: e.target.value } })} />
+        </Field>
+      </FieldGrid>
+      <small className="block font-normal wrap-anywhere text-xs text-muted">
+        名称忽略大小写，支持 * 和 ?；目录规则匹配任意层级。设为 0 可保留短视频。新规则排除的已有托管文件会保留。
+      </small>
+      {([
+        ["download_nfo", "下载网盘 NFO"],
+        ["download_subtitles", "下载网盘字幕"],
+        ["download_images", "下载网盘图片"],
+      ] as const).map(([key, label]) => (
+        <Field inline key={key}>
+          <Input type="checkbox" checked={value.sync_options[key]}
+            onChange={(e) => onChange({ ...value, sync_options: { ...value.sync_options, [key]: e.target.checked } })} />
+          {label}
+        </Field>
+      ))}
+      <small className="block font-normal wrap-anywhere text-xs text-muted">
+        关闭全部元数据下载后，只生成视频 .strm，适合使用本地 Emby / TMM 刮削。
+      </small>
       <p className="my-2.5 wrap-anywhere text-muted text-xs">
         仅完整且无错误的全量扫描推进缺失计数。视频与元数据任一预算超限，整批删除都会冻结待审。
       </p>

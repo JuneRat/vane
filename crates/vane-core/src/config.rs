@@ -213,6 +213,12 @@ pub struct ConfigLayer {
     /// Outbound operator alerts. URLs may contain a secret in their path or query.
     #[serde(deserialize_with = "de_secret")]
     pub alert_webhook_url: Option<SecretString>,
+    pub alert_format: Option<crate::alert::AlertFormat>,
+    #[serde(deserialize_with = "de_secret")]
+    pub alert_recipient: Option<SecretString>,
+    /// Ordered direct-play routing selectors; applies after client authorization.
+    pub playback_rules: Option<Vec<crate::playback_policy::PlaybackRule>>,
+    pub direct_link_rewrites: Option<Vec<crate::playback_policy::DirectLinkRewrite>>,
     /// `VANE_METRICS_UNAUTHENTICATED` (`true` / `false`).
     pub metrics_unauthenticated: Option<bool>,
 }
@@ -333,6 +339,31 @@ impl ConfigLayer {
             image_extensions: list(ENV_IMAGE_EXTENSIONS)?,
             nfo_extension: opt(ENV_NFO_EXTENSION),
             alert_webhook_url: opt(ENV_ALERT_WEBHOOK_URL).map(SecretString::new),
+            alert_format: opt("VANE_ALERT_FORMAT")
+                .map(|v| {
+                    v.parse().map_err(|_| ConfigError::EnvVar {
+                        key: "VANE_ALERT_FORMAT",
+                        reason: "unknown notification format".into(),
+                    })
+                })
+                .transpose()?,
+            alert_recipient: opt("VANE_ALERT_RECIPIENT").map(SecretString::new),
+            playback_rules: opt("VANE_PLAYBACK_RULES")
+                .map(|v| {
+                    serde_json::from_str(&v).map_err(|_| ConfigError::EnvVar {
+                        key: "VANE_PLAYBACK_RULES",
+                        reason: "expected a JSON rule array".into(),
+                    })
+                })
+                .transpose()?,
+            direct_link_rewrites: opt("VANE_DIRECT_LINK_REWRITES")
+                .map(|v| {
+                    serde_json::from_str(&v).map_err(|_| ConfigError::EnvVar {
+                        key: "VANE_DIRECT_LINK_REWRITES",
+                        reason: "expected a JSON rewrite array".into(),
+                    })
+                })
+                .transpose()?,
             webhook_secret: opt(ENV_WEBHOOK_SECRET).map(SecretString::new),
             metrics_unauthenticated: boolean(ENV_METRICS_UNAUTHENTICATED)?,
         })
@@ -373,6 +404,10 @@ impl ConfigLayer {
             nfo_extension,
             webhook_secret,
             alert_webhook_url,
+            alert_format,
+            alert_recipient,
+            playback_rules,
+            direct_link_rewrites,
             metrics_unauthenticated
         );
         self
@@ -478,6 +513,10 @@ pub struct StaticConfig {
     pub webhook_secret: Option<SecretString>,
     /// Outbound alert receiver, redacted in diagnostics.
     pub alert_webhook_url: Option<SecretString>,
+    pub alert_format: crate::alert::AlertFormat,
+    pub alert_recipient: Option<SecretString>,
+    pub playback_rules: crate::playback_policy::PlaybackPolicy,
+    pub direct_link_rewrites: crate::playback_policy::DirectLinkRewrites,
     /// Serve `GET /metrics` without the bearer token (default `false`).
     pub metrics_unauthenticated: bool,
 }
@@ -613,6 +652,31 @@ impl StaticConfig {
         if sidecar_token.as_ref().is_some_and(|s| s == &admin_token) {
             return Err(invalid("sidecar_token", "must differ from admin_token"));
         }
+        let alert_format = layer.alert_format.unwrap_or_default();
+        let alert_recipient = layer
+            .alert_recipient
+            .filter(|v| !v.expose().trim().is_empty());
+        if alert_recipient
+            .as_ref()
+            .is_some_and(|v| v.expose().len() > 1024 || v.expose().chars().any(char::is_control))
+        {
+            return Err(invalid(
+                "alert_recipient",
+                "must be at most 1024 bytes without control characters",
+            ));
+        }
+        if alert_format == crate::alert::AlertFormat::Telegram
+            && layer
+                .alert_webhook_url
+                .as_ref()
+                .is_some_and(|v| !v.expose().trim().is_empty())
+            && alert_recipient.is_none()
+        {
+            return Err(invalid(
+                "alert_recipient",
+                "Telegram requires a chat ID or channel username",
+            ));
+        }
         Ok(Self {
             node_id: resolve_node_id(layer.node_id, role)?,
             role,
@@ -659,6 +723,22 @@ impl StaticConfig {
                 .webhook_secret
                 .filter(|s| !s.expose().trim().is_empty()),
             alert_webhook_url: resolve_alert_url(layer.alert_webhook_url)?,
+            alert_format,
+            alert_recipient,
+            playback_rules: crate::playback_policy::PlaybackPolicy::new(
+                layer.playback_rules.unwrap_or_default(),
+            )
+            .map_err(|e| ConfigError::Invalid {
+                field: "playback_rules",
+                reason: e.to_string(),
+            })?,
+            direct_link_rewrites: crate::playback_policy::DirectLinkRewrites::new(
+                layer.direct_link_rewrites.unwrap_or_default(),
+            )
+            .map_err(|e| ConfigError::Invalid {
+                field: "direct_link_rewrites",
+                reason: e.to_string(),
+            })?,
             metrics_unauthenticated: layer.metrics_unauthenticated.unwrap_or(false),
         })
     }
@@ -788,6 +868,40 @@ pub const DEFAULT_IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "tbn", "
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn native_alert_and_playback_config_validate_merge_and_redact() {
+        let mut env = required_env();
+        env.extend([
+            ("VANE_ALERT_FORMAT", "telegram"),
+            ("VANE_ALERT_RECIPIENT", "recipient-secret"),
+            (
+                ENV_ALERT_WEBHOOK_URL,
+                "https://api.telegram.org/botSECRET/sendMessage",
+            ),
+            (
+                "VANE_PLAYBACK_RULES",
+                r#"[{"action":"origin","user_agents":["legacy"]}]"#,
+            ),
+            (
+                "VANE_DIRECT_LINK_REWRITES",
+                r#"[{"from_host":"cdn.example","to_base":"https://relay.example/private-prefix"}]"#,
+            ),
+        ]);
+        let cfg = StaticConfig::load_with(&ConfigLayer::default(), &map(&env), &[]).unwrap();
+        assert_eq!(cfg.alert_format, crate::alert::AlertFormat::Telegram);
+        assert_eq!(cfg.playback_rules.rules().len(), 1);
+        assert_eq!(cfg.direct_link_rewrites.rules().len(), 1);
+        let debug = format!("{cfg:?} {cfg}");
+        for secret in ["SECRET", "recipient-secret", "private-prefix"] {
+            assert!(!debug.contains(secret));
+        }
+        env.retain(|(key, _)| *key != "VANE_ALERT_RECIPIENT");
+        assert!(StaticConfig::load_with(&ConfigLayer::default(), &map(&env), &[]).is_err());
+        for key in ["VANE_PLAYBACK_RULES", "VANE_DIRECT_LINK_REWRITES"] {
+            let err = ConfigLayer::from_env(&map(&[(key, "invalid-secret")])).unwrap_err();
+            assert!(!format!("{err:?} {err}").contains("invalid-secret"));
+        }
+    }
     #[test]
     fn nodes_follow_role_defaults_and_metrics_never_reuse_sidecar_credentials() {
         for role in [NodeRole::All, NodeRole::Core] {

@@ -200,6 +200,7 @@ pub struct SyncTaskRow {
     pub soft_delete_scans: i32,
     pub max_component_bytes: i32,
     pub fsync_files: bool,
+    pub sync_options: serde_json::Value,
     pub cron_expr: Option<String>,
     pub enabled: bool,
     /// Newest `user_utime` seen by a finished incremental run, NULL until the
@@ -228,6 +229,9 @@ impl TryFrom<SyncTaskRow> for SyncTask {
                 r.max_component_bytes,
             )? as usize)?,
             fsync_files: r.fsync_files,
+            sync_options: vane_core::sync_options::SyncOptions::new(serde_json::from_value(
+                r.sync_options,
+            )?)?,
             cron_expr: r.cron_expr,
             incremental_cron_expr: r.incremental_cron_expr,
             enabled: r.enabled,

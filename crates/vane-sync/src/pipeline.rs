@@ -859,6 +859,7 @@ pub(crate) struct PageItems {
 /// Classify one listing page into staged files, sub-directories and counters.
 pub(crate) fn classify_page(
     classifier: &names::Classifier,
+    options: &vane_core::sync_options::SyncOptions,
     entry: &QueueEntry,
     page: &ListPage,
     max_depth: u32,
@@ -874,6 +875,9 @@ pub(crate) fn classify_page(
             format!("{}/{}", entry.rel_path, e.name)
         };
         if e.is_dir {
+            if !options.includes_directory(&rel) {
+                continue;
+            }
             if entry.depth >= max_depth {
                 too_deep += 1;
                 continue;
@@ -895,8 +899,11 @@ pub(crate) fn classify_page(
         let Some(category) = classifier.category(&e.name) else {
             continue;
         };
-        if category == FileCategory::Video && e.size_bytes < names::VIDEO_SAMPLE_MAX_BYTES {
+        if category == FileCategory::Video && e.size_bytes < options.params().min_video_bytes {
             samples += 1;
+            continue;
+        }
+        if !options.includes_file(&rel, category, e.size_bytes) {
             continue;
         }
         items.push(StagedItem {
@@ -933,6 +940,16 @@ async fn bfs_worker(
         let Some((entry, offset)) = next else {
             return Ok(());
         };
+        if !ctx.task.sync_options().includes_directory(&entry.rel_path) {
+            let checkpoint = {
+                let mut s = state.lock().await;
+                s.advance(worker, None, []);
+                s.snapshot()
+            };
+            ctx.commit_page(&[], &[], &serde_json::to_value(checkpoint)?)
+                .await?;
+            continue;
+        }
         match ctx
             .list_page(&vane_core::ids::FileId::new(&entry.dir_id)?, offset)
             .await
@@ -945,6 +962,7 @@ async fn bfs_worker(
                     samples,
                 } = classify_page(
                     &ctx.policy.config.classifier,
+                    ctx.task.sync_options(),
                     &entry,
                     &page,
                     ctx.policy.config.max_depth,

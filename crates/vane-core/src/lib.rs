@@ -6,6 +6,7 @@
 //! sanitisation and the basic rate-limit model. Zero HTTP / DB coupling
 //! (AGENTS.md §2, docs/architecture.md §1.3).
 
+pub mod alert;
 pub mod config;
 pub mod credentials;
 pub mod crypto;
@@ -17,8 +18,10 @@ pub mod isolation;
 pub mod metrics;
 pub mod node;
 pub mod path;
+pub mod playback_policy;
 pub mod prewarm;
 pub mod secret;
 pub mod strm;
+pub mod sync_options;
 
 pub use error::CoreError;

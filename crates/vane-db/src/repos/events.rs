@@ -156,6 +156,23 @@ pub async fn due_jobs(pool: &PgPool, account: AccountId) -> Result<Vec<Job>> {
 pub async fn jobs(pool: &PgPool, task: TaskId) -> Result<Vec<Job>> {
     Ok(sqlx::query_as("SELECT id,task_id,file_id,hint,generation,pending,needs_review,issue_code,last_run_id,pending_since,observed_at FROM task_event_jobs WHERE task_id=$1 AND (pending OR needs_review) ORDER BY updated_at DESC,id DESC LIMIT 100").bind(task.as_uuid()).fetch_all(pool).await?)
 }
+pub async fn job(pool: &PgPool, task: TaskId, id: Uuid) -> Result<Option<Job>> {
+    Ok(sqlx::query_as("SELECT id,task_id,file_id,hint,generation,pending,needs_review,issue_code,last_run_id,pending_since,observed_at FROM task_event_jobs WHERE task_id=$1 AND id=$2")
+        .bind(task.as_uuid()).bind(id).fetch_optional(pool).await?)
+}
+pub async fn batch(pool: &PgPool, task: TaskId, ids: &[Uuid], retry: bool) -> Result<u64> {
+    let sql = if retry {
+        "UPDATE task_event_jobs SET pending=TRUE,needs_review=FALSE,issue_code=NULL,generation=generation+1,next_attempt_at=NOW(),pending_since=NOW(),observed_at=NOW()-INTERVAL '15 seconds',updated_at=NOW() WHERE task_id=$1 AND id=ANY($2) AND NOT pending"
+    } else {
+        "DELETE FROM task_event_jobs WHERE task_id=$1 AND id=ANY($2) AND NOT pending AND needs_review"
+    };
+    Ok(sqlx::query(sql)
+        .bind(task.as_uuid())
+        .bind(ids)
+        .execute(pool)
+        .await?
+        .rows_affected())
+}
 pub async fn counts(pool: &PgPool, account: AccountId) -> Result<(i64, i64)> {
     Ok(sqlx::query_as("SELECT COUNT(*) FILTER(WHERE j.pending),COUNT(*) FILTER(WHERE j.needs_review) FROM task_event_jobs j JOIN sync_tasks t ON t.id=j.task_id WHERE t.account_id=$1").bind(account.as_uuid()).fetch_one(pool).await?)
 }

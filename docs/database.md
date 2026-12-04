@@ -20,6 +20,8 @@
 
 ## 2. 核心 10 表与预热扩展表契约
 
+2026-12-04 P1 追加迁移 `0011_task_sync_options.sql`（任务 JSON 同步策略）与 `0012_targeted_prewarm.sql`（独立 `auto_new` 默认关闭、共用探测期限 `auto_next_at`、`prewarm_targets` 意向队列）。新队列以文件/媒体服务器为联合键，任务/文件/服务器删除级联清理，含刷新回执、发现偏移、重试数和到期时间。配置换代清旧意向；HTTP 请求与回执写回分开，不持数据库事务。具体行为见 [P1 预热](operations-p1.md#新入库自动预热)。
+
 > 除显式声明自然/联合主键的表（`account_quota_states`、`task_media_servers`、`sync_run_items`）外，其余各表均含 `id UUID PRIMARY KEY DEFAULT uuidv7()`、`created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`、`updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`（纯审计表 `sync_runs`、`pending_deletes` 按需省略 `updated_at`）。
 >
 > 标注 `[0002 迁移新增]` 的列由 `0002_phase2.sql` 追加（Phase 1 的 `0001_init.sql` 不提前创建）；阶段标注保留各列与行为的引入时间；Phase 2 与 0.3.0 已实现的行为按相应验收记录核对，明确标为后续的驱动/分布式扩展仍未实现。
@@ -99,6 +101,7 @@
 | `soft_delete_scans` | `INTEGER` | `NOT NULL DEFAULT 2`，软删除宽限扫描次数（≥ 1） |
 | `max_component_bytes` | `INTEGER` | `NOT NULL DEFAULT 240`，单段文件名最大 UTF-8 字节数 |
 | `fsync_files` | `BOOLEAN` | `NOT NULL DEFAULT FALSE`，是否对落盘文件逐个 `sync_all()` |
+| `sync_options` | `JSONB` | `[0011] NOT NULL DEFAULT '{}'::jsonb`，`exclude_dirs/exclude_files` 名称规则、`min_video_bytes` 最小视频字节数与 `download_nfo/download_subtitles/download_images`；旧行按兼容默认值经 `SyncOptions::new` 还原，规则及阈值约束见 [同步分类](architecture.md#63-分类落盘与-strm-命名规则) |
 | `cron_expr` | `VARCHAR(64)` | 兼容旧数据；调度器忽略。API 拒绝非空写入，完整扫描仅手动指定目录 |
 | `incremental_cron_expr` | `VARCHAR(64)` | `[0002 迁移新增]` 可空；增量同步（P2-1.3）的调度表达式，保留 Cron **归一化与校验**（5 段前补秒位、6/7 段原样、非法 `400`；`PATCH` 省略保持、`null` 清空），经 `SyncTaskParams` 同一长度规则（≤ 64）入库 |
 | `incremental_watermark` | `TIMESTAMPTZ` | 单调时间游标。NULL 时仅从本轮开始减安全窗口读取近期文件，不退化全量。仅无列表/下载/文件系统错误的 INCREMENTAL 推进到本轮开始与最大暂存 mtime 较大者；FULL/其他模式不推进，PATCH 不修改 |

@@ -100,7 +100,14 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<()> {
     if !ctx.partial {
         for row in media_files::list_pending_intents(pool, ctx.task.id()).await? {
             ctx.check_cancelled().await?;
-            if !ctx.covers(row.remote_rel_path()) || staged_ids.contains(row.file_id().as_str()) {
+            if !ctx.covers(row.remote_rel_path())
+                || staged_ids.contains(row.file_id().as_str())
+                || !ctx.task.sync_options().includes_file(
+                    row.remote_rel_path(),
+                    row.category(),
+                    row.size_bytes(),
+                )
+            {
                 continue;
             }
             if let Err(e) = converge_orphan_intent(ctx, &row).await {
@@ -481,6 +488,13 @@ async fn sync_item(
 ) -> Result<()> {
     let pool = ctx.db();
     let category = parse_category(&item.file_category)?;
+    if !ctx
+        .task
+        .sync_options()
+        .includes_file(&item.remote_rel_path, category, item_size(item))
+    {
+        return Ok(());
+    }
     // Move matching: `file_id`, then the `play_key` / unique `(sha1, size)`
     // fallback for an object that lives on under a new id (architecture.md
     // §6.4). An adoption needs the new id to be free — `UNIQUE (task_id,
@@ -490,9 +504,14 @@ async fn sync_item(
     let (existing, adopted) = match live.iter().find(|r| r.file_id().as_str() == item.file_id) {
         Some(r) => (r, false),
         None if ctx.partial => return create_new(ctx, item, category, taken).await,
-        None => match move_candidate(live, item, staged_ids)
-            .filter(|r| ctx.covers(r.remote_rel_path()))
-        {
+        None => match move_candidate(live, item, staged_ids).filter(|r| {
+            ctx.covers(r.remote_rel_path())
+                && ctx.task.sync_options().includes_file(
+                    r.remote_rel_path(),
+                    r.category(),
+                    r.size_bytes(),
+                )
+        }) {
             Some(c)
                 if media_files::get_by_file_id(pool, ctx.task.id(), &item.file_id)
                     .await?
@@ -769,7 +788,7 @@ async fn create_new(
 ) -> Result<()> {
     let pool = ctx.db();
     if category == FileCategory::Video {
-        if item_size(item) < names::VIDEO_SAMPLE_MAX_BYTES {
+        if item_size(item) < ctx.task.sync_options().params().min_video_bytes {
             ctx.stat(|s| s.samples_skipped += 1);
             return Ok(());
         }
@@ -837,6 +856,16 @@ async fn create_new(
             )
         }
     };
+    if category == FileCategory::Video
+        && matches!(
+            ctx.mode,
+            vane_core::enums::SyncRunMode::Event
+                | vane_core::enums::SyncRunMode::Incremental
+                | vane_core::enums::SyncRunMode::PathTrigger
+        )
+    {
+        vane_db::repos::prewarm::enqueue_new(pool, ctx.task.id(), row.id().as_uuid()).await?;
+    }
     create_at(ctx, &row, &desired, &bytes, &fp).await
 }
 

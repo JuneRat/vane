@@ -116,6 +116,8 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 ### 3.3 `LinkResolver` 契约与端点路由策略
 
+2026-12-04 P1 增加客户端/UA、认证用户与 CIDR 播放分流及可选 CDN base 改写，双层鉴权之后才应用。配置、业务边界与客户端协议/真机验证矩阵见 [日常使用增强](operations-p1.md#播放分流与网络适配)。
+
 > Jellyfin 网页端适配（2026-12-03）：对已识别的托管 HTTP 直播放源，`PlaybackInfo` 将客户端协议标记为 `File`，让 Jellyfin Web 构造携带用户令牌的同源媒体流请求，避免直接访问 Docker 内部 URL。详见 [实测记录与修复边界](jellyfin-web-playback.md)。内部解析 302 成功不代表浏览器直播放验收通过。
 
 - **`LinkResolver` 契约（保持 `vane-proxy` 零 DB/驱动耦合）**：
@@ -252,7 +254,11 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 ### 6.3 分类落盘与 `.strm` 命名规则
 
-- **视频白名单**：写 `.strm`（过滤 < 10 MB 样本；字节完全一致跳过覆写以保护 `mtime`）。
+按任务过滤与三类元数据下载开关的 API、默认值及既有文件保护契约见 [日常使用增强](operations-p1.md#任务同步策略)。
+
+**按任务同步策略**：任务 API 的 `sync_options` 完整替换 `exclude_dirs`、`exclude_files`、`min_video_bytes`、`download_nfo`、`download_subtitles`、`download_images`。省略整个对象保留现值；新建或对象缺字段时默认规则为空、10 MiB、三个下载开关均开启。每份规则最多 64 条，每条 1–128 字符，禁止路径分隔符与控制字符；忽略大小写，以完整名称匹配，仅支持 `*`（任意字符）及 `?`（单字符）。目录规则检查任意层级及定点目标祖先。阈值允许 0–1 TiB（0 保留短视频）；管理台以 MiB 输入，API 以字节保存。运行开始时固定策略，适用于 FULL、INCREMENTAL、PATH_TRIGGER、EVENT 与显式文件修复。已有排除项保留本地文件、管理记录、缺失计数及未完成写前意向，不作为远端消失或改 ID 的移动候选。重新纳入策略后恢复普通同步和自动删除判定；显式删除审批仍是管理员操作。
+
+- **视频白名单**：写 `.strm`（按任务 `min_video_bytes` 过滤小视频，默认 < 10 MiB；字节完全一致跳过覆写以保护 `mtime`）。
   - **同名多版本 `.strm` 命名与粘性原则**：同目录下清洗后主文件名（stem）未被占用时，去源扩展名生成 `{stem}.strm`（兼容 Emby/JF 同名 `.nfo`/字幕配对）；**已落盘且处于 `ACTIVE` 的 `.strm` 路径具有粘性，绝不因同目录后续新增同名文件而改名**（防止 Emby 条目身份与观看进度丢失）；仅后续新到达的碰撞视频文件按确定性规则生成 `{stem} - {ext}.strm`（Wave 0 实测 Emby 4.9.5 对 `.strm` **永不**合并为多版本——连官方 `- 1080p`/`- 2160p` 命名亦各为独立条目、`PresentationUniqueKey` 互不相同；`{stem}.{ext}.strm` 会被解析成脏标题 "VaneSpike.mkv"，故改用 ` - {ext}` 形式让标题保持干净），若清洗/截断后仍碰撞，追加 `file_id` 6 位确定性 BLAKE3 哈希 `{stem} - {ext}.{hash6}.strm`。
 - **元数据**：字幕/NFO（≤ 50 MB）与图片（≤ 30 MB）按 `(size, sha1, mtime)` 增量下载到本地同目录，并作为**独立记录**入库 `media_files`（按 `file_category` 区分）。变更判定在刷新远端事实**之前**进行：远端 `size`/`sha1`/`mtime` 任一变化或本地副本缺失（以 `dirfd` 实际探测为准，而非仅看 DB 字段）即重新下载；下载/落盘失败不提交 `update_remote_meta`，变更信号保留到下一轮重试。
 - **其他**：杂项临时文件忽略。
@@ -296,7 +302,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 - **凭据与错误码边界**：引擎经 `CredentialSource` 取凭据（刷新编排留在 `vane-server`），`AuthExpired` 时对该请求调用 `refresh_rejected(rejected)` 强制刷新被拒的那对凭据（编排层双检：若存储中已是更新的对则直接复用，同一 `token_version` 绝不二次刷新）并**仅重放 1 次**——按单次请求计、无整轮配额，扫满数小时的库可多次续期；刷新失败即中止；`ReauthRequired` → 经 `CredentialSource::mark_reauth_required` 置账号 `REAUTH_REQUIRED` 后 `ABORTED_ERROR`（驱动在列举/下载链接/审批复核中直接返回该码时同样置位）；`AppMisconfigured`/刷新类错误 → `ABORTED_ERROR`；`Retryable`/`Transport`/超时 → 有界重试（默认 3 次、退避翻倍）后计入 `failed_dirs`；`Permanent` 直接计 `failed_dirs`。**`failed_dirs > 0`（含超出 `max_depth` 被跳过的目录）的运行整体 `ABORTED_ERROR`，不做差分、不落盘、绝不进入删除阶段**。
 - **BFS 与断点**：`list_qps` 经 governor GCRA 令牌桶限流；`max_concurrent_dir_fetches`（1..=2）个 worker 共享队列，断点为 `{ queue: [...], cursors: [ { dir_id, rel_path, depth, offset } | null, ... ] }`，与暂存页同事务提交；根目录在 BFS 开始时即写入 `cloud_dirs`（`remote_rel_path = ""`），供审批复核按父目录回退列举。
 - **路径与落盘**：全部目录/文件操作经 `rustix` 以 `local_root` 句柄逐级 `openat(O_DIRECTORY | O_NOFOLLOW)` 相对执行（零 `unsafe`）；遇到符号链接目录即拒绝（Linux `ELOOP`/macOS `ENOTDIR`），计入 `fs_errors` 并保留 `WRITING` 意向待修复后重试。新建临时文件用 `openat(O_CREAT | O_EXCL)` 直接在被校验的 dirfd 下创建 `.vane.tmp.*`（`tempfile_in` 只接受路径、无法做到 dirfd 相对，故未采用），落位用 `renameat_with(RENAME_NOREPLACE)`（Linux `RENAME_NOREPLACE`，macOS `renamex_np(RENAME_EXCL)`）；内核/文件系统不支持时**绝不**退化为覆盖式 rename，转 `CONFLICT_CREATE`/`CONFLICT_MOVE` 并以 `unsupported_renames` 告警。已受管且路径归属同一 `file_id` 的内容更新先读盘比对，仅在字节不同时用替换式 rename 原子覆盖（未变更文件保持 `mtime`）。规划路径时排除该行自身当前路径，避免"自己与自己碰撞"。
-- **差分与意图收敛**：先收敛远端已消失的 `WRITING`/`MOVING` 残留（`WRITING`：目标在盘且强指纹匹配 → `ACTIVE`，缺失（含父目录尚未创建）→ `DELETED`，异内容 → `CONFLICT_CREATE`；`MOVING`：旧路径在 → 回 `ACTIVE` 旧路径，旧路径不在且新路径**强指纹匹配** → `ACTIVE` 新路径，新路径为异内容文件 → `DELETED` 且不纳管、不触碰目标，均不在 → `DELETED`），再按 `remote_rel_path, file_id` 顺序逐条处理；`ACTIVE` 且远端路径未变的行路径粘性不变；移动被阻塞（`CONFLICT_MOVE`）的行保留旧路径且不再尝试在目标创建（旧路径已不在盘上时回退为新建流程），阻塞期间远端内容变化（含被采纳对象的新 pick code）先在持有路径就地刷新内容、落盘成功后才提交远端事实，下载延迟或失败则不提交以保留变更信号；移动失败后的"目标已有文件"同样只以强指纹判定移盘是否完成；远端 `size`/`sha1`/`mtime`/`pick_code` 变化经 `update_remote_meta` 刷新并递增 `row_version`（在本地内容对齐之后提交）；全部命中行批量 `touch_seen`——命中是远端事实，单文件本地 FS 报错（计入 `fs_errors`、运行继续）不影响其 `last_seen_run_seq` 刷新，因此绝不会推进缺失计数。`< 10 MB` 视频样本在分类阶段即跳过（计入 `samples_skipped`）。
+- **差分与意图收敛**：先收敛远端已消失的 `WRITING`/`MOVING` 残留（`WRITING`：目标在盘且强指纹匹配 → `ACTIVE`，缺失（含父目录尚未创建）→ `DELETED`，异内容 → `CONFLICT_CREATE`；`MOVING`：旧路径在 → 回 `ACTIVE` 旧路径，旧路径不在且新路径**强指纹匹配** → `ACTIVE` 新路径，新路径为异内容文件 → `DELETED` 且不纳管、不触碰目标，均不在 → `DELETED`），再按 `remote_rel_path, file_id` 顺序逐条处理；`ACTIVE` 且远端路径未变的行路径粘性不变；移动被阻塞（`CONFLICT_MOVE`）的行保留旧路径且不再尝试在目标创建（旧路径已不在盘上时回退为新建流程），阻塞期间远端内容变化（含被采纳对象的新 pick code）先在持有路径就地刷新内容、落盘成功后才提交远端事实，下载延迟或失败则不提交以保留变更信号；移动失败后的"目标已有文件"同样只以强指纹判定移盘是否完成；远端 `size`/`sha1`/`mtime`/`pick_code` 变化经 `update_remote_meta` 刷新并递增 `row_version`（在本地内容对齐之后提交）；全部命中行批量 `touch_seen`——命中是远端事实，单文件本地 FS 报错（计入 `fs_errors`、运行继续）不影响其 `last_seen_run_seq` 刷新，因此绝不会推进缺失计数。`min_video_bytes` 视频样本在分类阶段即跳过（计入 `samples_skipped`）。
 - **删除阶段**：远端消失的 `CONFLICT_CREATE` 直接标 `DELETED`（允许 `local_rel_path = NULL`，绝不触碰磁盘）；持盘且未见的行经 `advance_missing`（同 `run_seq` 幂等）推进，达到 `soft_delete_scans` 才成为候选；预算触发时在**同一事务**内逐行按版本守卫转 `DELETE_FROZEN` 并以冻结后的版本写 `pending_deletes.expected_row_version`（版本已变的候选跳过，绝不产生无审批条目的僵尸行）；文件重现则同一事务内 `AUTO_CANCELLED_REAPPEARED` + 回 `ACTIVE`。
 - **审批执行器**（`approve_pending`/`reject_pending`，持任务锁）：DB 重校验失败 → `SKIPPED_STALE`；远端复核中 `search_by_sha1` 按 `file_id` 过滤，无 `sha1` 经 `cloud_dirs` 反查父目录后分页 `list_dir`（父目录未知 → 仅该条 `SKIPPED_STALE`，批继续）；驱动 `Protocol`（连续两次空体）/`429`/鉴权错误 → **中止本轮复核**，其余条目保持 `PENDING`；重现条目仅撤销自身（`AUTO_CANCELLED_REAPPEARED`，本地文件在盘则回 `ACTIVE`，否则 `DELETED` 待下轮重建）；复核后再次核对版本再 `unlink`（`ENOENT` 视为成功）并只清理真正为空的目录。`skip_remote_recheck = true` 跳过复核。驳回 → `ACTIVE` + `delete_protected = TRUE` + `missing_scans = 0`。
 - **刷库通知实现**：`Debouncer`（按任务去抖与限时派发，见 §6.6）在后台任务中调用 `RefreshNotifier`；`HttpLibraryNotifier` 用 `media_servers.api_key_enc` 解密出的管理员 Key POST Emby `/emby/Library/Refresh` 或 `/emby/Items/{library_id}/Refresh?Recursive=true`，Jellyfin 为无 `/emby` 前缀的同形路径。
@@ -391,6 +397,8 @@ Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane a
 
 ### 7.6 无人值守告警
 
+2026-12-04 P1 增加 Telegram/飞书/企业微信/钉钉/Bark/Gotify 原生格式、业务回执与收件人配置，见 [发送配置](operations-p1.md#原生通知)。下文 HTTP 2xx 即成功仅指默认 `webhook` 格式。
+
 在 Compose 的 `.env` 设置 `VANE_ALERT_WEBHOOK_URL` 后重建服务，或在配置文件设置 `alert_webhook_url` 后发送 `SIGHUP`。空值默认关闭。接收端支持 HTTP(S) JSON POST。地址可在路径或查询串中携带接收密钥，配置摘要与发送失败日志均省略地址。入站定点同步继续使用独立的 `VANE_WEBHOOK_SECRET`。
 
 启用时，后台工作器启动即检查 PostgreSQL，完成一轮后每隔 60 秒检查仍待处理的事项。每条消息包含 `event`、`entity_type`、`entity_id`（UUID 字符串）、`entity_name`、`observed_at`（RFC 3339）与中文 `action`。
@@ -470,6 +478,8 @@ HTTP 2xx 表示接收成功；同一事件和实体随后冷却 24 小时，仍�
 验证覆盖真实 PostgreSQL 与临时目录上的缺失补建、外来内容保护、符号链接、跨根与陈旧选择、创建/移动冲突、首次元数据下载失败、冷却重核验、停止、版本字符串、分页筛选和移动端页面交互。部署需重建包含本轮源码及 `web/dist` 的镜像，启动自动执行迁移 0008；原 `v0.3.0` 标签不变。
 
 ### 7.9 事件授权与队列管理（封板后补充，2026-12-03）
+
+P1 增加事件父目录解析与批量重试/移除、独立的新视频自动定向预热，接口及持久化边界见 [日常使用增强](operations-p1.md)。
 
 - 账号页“扫码授权事件同步”：`POST /api/v1/accounts/{id}/events/qr` 返回不超过 240 秒的二维码会话；`POST /api/v1/accounts/{id}/events/qr/{session}` 只读内存状态，不等待上游长轮询。扫码开始时预留容量（进程最多 32 个），替换同账号旧会话并取消其后台工作；受控后台任务推进 pending → scanned → confirmed → authorized / expired / failed，240 秒截止或停机时退出。轮询返回 `{status, error}`，`error` 为安全中文原因或 null；失败时保留账号不匹配、授权失效、接口限流等已知原因，未知内部错误使用固定兜底文案，不返回数据库、上游原文或凭据。前端展示失败原因并停止该会话轮询，重新生成时清除旧错误。新登录必须与当前 OpenAPI user_id 匹配，保留 UID/CID/SEID/KID，Cookie 不返回给浏览器。
 - `PUT /api/v1/accounts/{id}/events` 接受 `{"cookie":"…"}` 供受保护的管理客户端配置；在 AccountEvents 锁外完成 OpenAPI 身份与 Cookie 接口探测、密文封装，再 try-lock、二次校验账号有效并写入；管理保存/启停锁争用返回 409，成功或失败均显式解锁。`GET` 仅返回 configured/enabled、采集时间、issue_code、coverage_gap 与待处理/待核对计数。`PATCH {"enabled":false}` 暂停，重新启用仍受账号状态与冷却约束。离线超过观察窗口的 coverage_gap 提示持续保留，手动核对后可带 `acknowledge_gap:true` 确认清除。
