@@ -1,8 +1,8 @@
 use super::*;
 use vane_core::{crypto::RowAad, enums::EventIssue};
 use vane_db::repos::events;
-use vane_drivers::open115::events::EventClient;
-use vane_server::events::EventService;
+use vane_drivers::open115::events::{EventClient, EventCookie};
+use vane_server::{App, events::EventService};
 
 /// Workers visit every enabled source, so separate fixture keys and HTTP mocks
 /// must use separate databases. Tear down even when the test body panics.
@@ -35,6 +35,112 @@ where
     if let Err(error) = outcome {
         std::panic::resume_unwind(error.into_panic());
     }
+}
+
+async fn wait_background_runs(app: &Arc<App>) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while app.runs.active() > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+#[ignore]
+async fn slow_event_poll_does_not_delay_another_accounts_observation() {
+    with_event_database(|pool| async move {
+        let (mut fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
+        Arc::get_mut(&mut fx.app).unwrap().events = Arc::new(EventService::with_client(
+            EventClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap(),
+        ));
+        let slow = create_account(&fx.app, "slow-poll").await;
+        let fast = create_account(&fx.app, "fast-poll").await;
+        for (account, cookie, delay) in [
+            (slow, "UID=42_A1; CID=slow; SEID=s; KID=k", Duration::from_secs(5)),
+            (fast, "UID=42_A1; CID=fast; SEID=s; KID=k", Duration::ZERO),
+        ] {
+            let encrypted = fx.app.key.seal(cookie.as_bytes(), &RowAad::EventCookie(account)).unwrap();
+            events::save_cookie(&pool, account, &encrypted).await.unwrap();
+            Mock::given(path("/android/behavior/detail"))
+                .and(wiremock::matchers::header(
+                    "cookie",
+                    EventCookie::new(cookie).unwrap().secret().expose(),
+                ))
+                .respond_with(ResponseTemplate::new(200)
+                    .set_delay(delay)
+                    .set_body_json(serde_json::json!({"state":true,"data":{"list":[]}})))
+                .expect(1)
+                .mount(&wire).await;
+        }
+        // Ensure a serial worker would start with the slow source.
+        sqlx::query("UPDATE account_event_sources SET next_poll_at=NOW()-INTERVAL '1 minute' WHERE account_id=$1")
+            .bind(slow.as_uuid()).execute(&pool).await.unwrap();
+        let app = fx.app.clone();
+        let tick = tokio::spawn(async move { app.events.tick(&app).await });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if events::source(&pool, fast).await.unwrap().unwrap().last_success_at.is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        assert!(events::source(&pool, slow).await.unwrap().unwrap().last_success_at.is_none());
+        tick.await.unwrap().unwrap();
+        wire.verify().await;
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn slow_event_sync_runs_in_background_and_releases_the_account_lock() {
+    with_event_database(|pool| async move {
+        let (mut fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
+        Arc::get_mut(&mut fx.app).unwrap().events = Arc::new(EventService::with_client(
+            EventClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap(),
+        ));
+        let account = create_account(&fx.app, "slow-sync").await;
+        sqlx::query("UPDATE accounts SET quota_config=quota_config || $2 WHERE id=$1")
+            .bind(account.as_uuid())
+            .bind(serde_json::json!({"list_qps":100.0}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (task, _) = create_task(&fx.app, account, format!("{}/slow-sync", fx.root()), None).await;
+        let cookie = fx.app.key.seal(b"UID=42_A1; CID=c; SEID=s; KID=k", &RowAad::EventCookie(account)).unwrap();
+        events::save_cookie(&pool, account, &cookie).await.unwrap();
+        let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
+        Mock::given(path("/android/behavior/detail"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"state":true,"data":{"list":[{"id":"101","type":24,"file_id":"101","parent_id":"0","file_category":1,"file_name":"Slow.mkv","update_time":stamp}]}})))
+            .expect(1).mount(&wire).await;
+        Mock::given(path("/files/get_info"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"state":true,"data":[{"fid":"101","cid":"0","n":"Slow.mkv"}]})))
+            .expect(1).mount(&wire).await;
+        set_listing(&fx.storage, vec![sfile("101", "Slow.mkv", 700 * 1024 * 1024, "slow-pick")]);
+        fx.app.events.tick(&fx.app).await.unwrap();
+        sqlx::query("UPDATE task_event_jobs SET observed_at=NOW()-INTERVAL '16 seconds' WHERE task_id=$1")
+            .bind(task.as_uuid()).execute(&pool).await.unwrap();
+        set_listing_delay(&fx.storage, Duration::from_secs(3));
+        tokio::time::timeout(Duration::from_secs(1), fx.app.events.tick(&fx.app)).await.unwrap().unwrap();
+        assert_eq!(fx.app.runs.active(), 1);
+        let guard = fx.app.locks.try_acquire(LockDomain::AccountEvents, account.as_uuid()).await.unwrap().unwrap();
+        guard.unlock().await.unwrap();
+        let runs = sync_runs::list_for_task(&pool, task, 10).await.unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].status, SyncRunStatus::Running.as_str());
+        // Another observation pass must neither wait for nor duplicate the batch.
+        tokio::time::timeout(Duration::from_secs(1), fx.app.events.tick(&fx.app)).await.unwrap().unwrap();
+        wait_background_runs(&fx.app).await;
+        let runs = sync_runs::list_for_task(&pool, task, 10).await.unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].status, SyncRunStatus::Completed.as_str());
+        assert_eq!(events::counts(&pool, account).await.unwrap(), (0, 0));
+        wire.verify().await;
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
 }
 
 #[tokio::test]
@@ -217,6 +323,7 @@ async fn event_worker_ingests_and_renames_from_current_state_without_full_scanni
             .await
             .unwrap();
             fx.app.events.tick(&fx.app).await.unwrap();
+            wait_background_runs(&fx.app).await;
             let row = vane_db::repos::media_files::get_by_file_id(&pool, task, "101")
                 .await
                 .unwrap()
@@ -305,6 +412,7 @@ async fn event_worker_batches_sibling_files_and_exposes_scoped_metrics() {
         .await
         .unwrap();
         fx.app.events.tick(&fx.app).await.unwrap();
+        wait_background_runs(&fx.app).await;
         let runs = sync_runs::list_for_task(&pool, task, 10).await.unwrap();
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].mode, "EVENT");

@@ -1,5 +1,6 @@
 //! Account-scoped event polling, bounded by page/work limits and the shared governor.
 use crate::{App, ServerError};
+use futures_util::{StreamExt, stream};
 use std::{
     collections::{HashMap, HashSet},
     sync::{
@@ -37,7 +38,13 @@ pub struct EventService {
     pub client: EventClient,
     pub(crate) sessions: Mutex<HashMap<Uuid, Session>>,
     running: AtomicBool,
+    sync_slots: Arc<tokio::sync::Semaphore>,
 }
+
+// The shared background lock budget is four; leave room for task locks
+// while account pollers still hold their AccountEvents sessions.
+const ACCOUNT_CONCURRENCY: usize = 2;
+const EVENT_SYNC_CONCURRENCY: usize = 4;
 impl EventService {
     pub fn new() -> Result<Self, EventError> {
         Ok(Self::with_client(EventClient::new()?))
@@ -47,6 +54,7 @@ impl EventService {
             client,
             sessions: Mutex::new(HashMap::new()),
             running: AtomicBool::new(false),
+            sync_slots: Arc::new(tokio::sync::Semaphore::new(EVENT_SYNC_CONCURRENCY)),
         }
     }
     pub fn spawn_tick(self: &Arc<Self>, app: Arc<App>) {
@@ -68,152 +76,163 @@ impl EventService {
             }
         });
     }
-    pub async fn tick(&self, app: &App) -> crate::Result<()> {
+    pub async fn tick(&self, app: &Arc<App>) -> crate::Result<()> {
         events::mark_coverage_gaps(&app.pool).await?;
-        for id in events::enabled_accounts(&app.pool).await? {
-            let account = AccountId::from_uuid(id);
-            let Some(row) = accounts::get(&app.pool, account).await? else {
-                continue;
-            };
-            if row.status != AccountStatus::Active.as_str() {
-                continue;
+        let ids = events::enabled_accounts(&app.pool).await?;
+        let mut results = stream::iter(ids)
+            .map(|id| self.tick_account(app, id))
+            .buffer_unordered(ACCOUNT_CONCURRENCY);
+        let mut first_error = None;
+        while let Some(result) = results.next().await {
+            if first_error.is_none() {
+                first_error = result.err();
             }
-            if accounts::quota_state(&app.pool, account)
-                .await?
-                .and_then(|q| q.sync_cooldown_until)
-                .is_some_and(|t| t > time::OffsetDateTime::now_utc())
-            {
-                continue;
-            }
-            let Some(lock) = app.locks.try_acquire(LockDomain::AccountEvents, id).await? else {
-                continue;
-            };
-            let Some(source) = events::source(&app.pool, account).await? else {
-                lock.unlock().await?;
-                continue;
-            };
-            if !source.enabled {
-                lock.unlock().await?;
-                continue;
-            }
-            self.reap(app, account).await?;
-            let cookie = app
-                .key
-                .open(&source.cookie_enc, &RowAad::EventCookie(account))
-                .ok()
-                .and_then(|b| String::from_utf8(b).ok())
-                .and_then(|s| EventCookie::new(&s).ok());
-            let Some(cookie) = cookie else {
-                events::poll_failed(&app.pool, account, source.generation, EventIssue::Auth)
-                    .await?;
-                lock.unlock().await?;
-                continue;
-            };
-            let limits = serde_json::from_value::<vane_db::json::QuotaConfigJson>(row.quota_config)
-                .map_err(|_| ServerError::Inconsistent("invalid event quota configuration".into()))?
-                .to_limits()
-                .map_err(|_| ServerError::Inconsistent("invalid event quota limits".into()))?;
-            app.governor.configure(account, limits);
-            let mut can_work = true;
-            if source.next_poll_at <= time::OffsetDateTime::now_utc() {
-                match self.snapshot(app, account, &cookie).await {
-                    Ok(snapshot) => {
-                        let previous: Vec<EventHint> = serde_json::from_value(source.snapshot)
-                            .map_err(|_| events::invalid_snapshot())?;
-                        let partial: Vec<EventHint> =
-                            serde_json::from_value(source.partial_snapshot)
-                                .map_err(|_| events::invalid_snapshot())?;
-                        let mut known: HashMap<String, EventHint> =
-                            previous.into_iter().map(|h| (h.id.clone(), h)).collect();
-                        known.extend(partial.into_iter().map(|h| (h.id.clone(), h)));
-                        let hints = if snapshot.complete {
-                            changed_hints(&known.into_values().collect::<Vec<_>>(), &snapshot.items)
-                        } else {
-                            // A missing item in a prefix is never evidence of disappearance.
-                            snapshot
-                                .items
-                                .iter()
-                                .filter(|h| {
-                                    h.affects_files()
-                                        && known.get(&h.id).is_none_or(|old| old != *h)
-                                })
-                                .cloned()
-                                .collect()
-                        };
-                        let hints = hints
-                            .into_iter()
-                            .map(|h| {
-                                Ok((
-                                    h.file_id.clone(),
-                                    serde_json::to_value(h)
-                                        .map_err(|_| events::invalid_snapshot())?,
-                                ))
-                            })
-                            .collect::<Result<Vec<_>, vane_db::DbError>>()?;
-                        let value = serde_json::to_value(snapshot.items)
-                            .map_err(|_| events::invalid_snapshot())?;
-                        if snapshot.complete {
-                            events::commit_snapshot(
-                                &app.pool,
-                                account,
-                                source.generation,
-                                &value,
-                                &hints,
-                            )
-                            .await?;
-                        } else {
-                            events::commit_partial(
-                                &app.pool,
-                                account,
-                                source.generation,
-                                &value,
-                                &hints,
-                            )
-                            .await?;
-                        }
-                    }
-                    Err(error) => {
-                        self.failure(app, account, source.generation, error).await?;
-                        can_work = false;
-                    }
-                }
-            } else if source
-                .issue_code
-                .as_deref()
-                .is_some_and(|code| code != EventIssue::Coverage.as_str())
-            {
-                can_work = false;
-            }
-            if can_work {
-                let mut batches: Vec<(Uuid, Vec<events::Job>)> = Vec::new();
-                for job in events::due_jobs(&app.pool, account).await? {
-                    if let Some((_, jobs)) = batches.iter_mut().find(|(id, _)| *id == job.task_id) {
-                        jobs.push(job);
-                    } else {
-                        batches.push((job.task_id, vec![job]));
-                    }
-                }
-                let mut positions = HashMap::new();
-                for (task, jobs) in batches {
-                    if let Err(error) = self
-                        .process_batch(
-                            app,
-                            account,
-                            &cookie,
-                            TaskId::from_uuid(task),
-                            &jobs,
-                            &mut positions,
-                        )
-                        .await
-                    {
-                        self.failure(app, account, source.generation, error).await?;
-                        break;
-                    }
-                }
-            }
-            lock.unlock().await?;
         }
         events::cleanup(&app.pool).await?;
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    async fn tick_account(&self, app: &Arc<App>, id: Uuid) -> crate::Result<()> {
+        let account = AccountId::from_uuid(id);
+        let Some(row) = accounts::get(&app.pool, account).await? else {
+            return Ok(());
+        };
+        if row.status != AccountStatus::Active.as_str() {
+            return Ok(());
+        }
+        if accounts::quota_state(&app.pool, account)
+            .await?
+            .and_then(|q| q.sync_cooldown_until)
+            .is_some_and(|t| t > time::OffsetDateTime::now_utc())
+        {
+            return Ok(());
+        }
+        let Some(lock) = app.locks.try_acquire(LockDomain::AccountEvents, id).await? else {
+            return Ok(());
+        };
+        let Some(source) = events::source(&app.pool, account).await? else {
+            lock.unlock().await?;
+            return Ok(());
+        };
+        if !source.enabled {
+            lock.unlock().await?;
+            return Ok(());
+        }
+        Self::reap(app, account).await?;
+        let cookie = app
+            .key
+            .open(&source.cookie_enc, &RowAad::EventCookie(account))
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .and_then(|s| EventCookie::new(&s).ok());
+        let Some(cookie) = cookie else {
+            events::poll_failed(&app.pool, account, source.generation, EventIssue::Auth).await?;
+            lock.unlock().await?;
+            return Ok(());
+        };
+        let limits = serde_json::from_value::<vane_db::json::QuotaConfigJson>(row.quota_config)
+            .map_err(|_| ServerError::Inconsistent("invalid event quota configuration".into()))?
+            .to_limits()
+            .map_err(|_| ServerError::Inconsistent("invalid event quota limits".into()))?;
+        app.governor.configure(account, limits);
+        let mut can_work = true;
+        if source.next_poll_at <= time::OffsetDateTime::now_utc() {
+            match self.snapshot(app, account, &cookie).await {
+                Ok(snapshot) => {
+                    let previous: Vec<EventHint> = serde_json::from_value(source.snapshot)
+                        .map_err(|_| events::invalid_snapshot())?;
+                    let partial: Vec<EventHint> = serde_json::from_value(source.partial_snapshot)
+                        .map_err(|_| events::invalid_snapshot())?;
+                    let mut known: HashMap<String, EventHint> =
+                        previous.into_iter().map(|h| (h.id.clone(), h)).collect();
+                    known.extend(partial.into_iter().map(|h| (h.id.clone(), h)));
+                    let hints = if snapshot.complete {
+                        changed_hints(&known.into_values().collect::<Vec<_>>(), &snapshot.items)
+                    } else {
+                        // A missing item in a prefix is never evidence of disappearance.
+                        snapshot
+                            .items
+                            .iter()
+                            .filter(|h| {
+                                h.affects_files() && known.get(&h.id).is_none_or(|old| old != *h)
+                            })
+                            .cloned()
+                            .collect()
+                    };
+                    let hints = hints
+                        .into_iter()
+                        .map(|h| {
+                            Ok((
+                                h.file_id.clone(),
+                                serde_json::to_value(h).map_err(|_| events::invalid_snapshot())?,
+                            ))
+                        })
+                        .collect::<Result<Vec<_>, vane_db::DbError>>()?;
+                    let value = serde_json::to_value(snapshot.items)
+                        .map_err(|_| events::invalid_snapshot())?;
+                    if snapshot.complete {
+                        events::commit_snapshot(
+                            &app.pool,
+                            account,
+                            source.generation,
+                            &value,
+                            &hints,
+                        )
+                        .await?;
+                    } else {
+                        events::commit_partial(
+                            &app.pool,
+                            account,
+                            source.generation,
+                            &value,
+                            &hints,
+                        )
+                        .await?;
+                    }
+                }
+                Err(error) => {
+                    self.failure(app, account, source.generation, error).await?;
+                    can_work = false;
+                }
+            }
+        } else if source
+            .issue_code
+            .as_deref()
+            .is_some_and(|code| code != EventIssue::Coverage.as_str())
+        {
+            can_work = false;
+        }
+        if can_work {
+            let mut batches: Vec<(Uuid, Vec<events::Job>)> = Vec::new();
+            for job in events::due_jobs(&app.pool, account).await? {
+                if let Some((_, jobs)) = batches.iter_mut().find(|(id, _)| *id == job.task_id) {
+                    jobs.push(job);
+                } else {
+                    batches.push((job.task_id, vec![job]));
+                }
+            }
+            let mut positions = HashMap::new();
+            for (task, jobs) in batches {
+                if let Err(error) = self
+                    .process_batch(
+                        app,
+                        account,
+                        &cookie,
+                        TaskId::from_uuid(task),
+                        &jobs,
+                        &mut positions,
+                    )
+                    .await
+                {
+                    self.failure(app, account, source.generation, error).await?;
+                    break;
+                }
+            }
+        }
+        lock.unlock().await?;
         Ok(())
     }
     async fn snapshot(
@@ -294,7 +313,7 @@ impl EventService {
         events::poll_failed(&app.pool, account, generation, issue).await?;
         Ok(())
     }
-    async fn reap(&self, app: &App, account: AccountId) -> crate::Result<()> {
+    async fn reap(app: &App, account: AccountId) -> crate::Result<()> {
         for link in events::finished_links(&app.pool, account).await? {
             let stats: RunStats = serde_json::from_value(link.stats.clone())
                 .map_err(|_| ServerError::Inconsistent("invalid event run statistics".into()))?;
@@ -319,7 +338,7 @@ impl EventService {
     }
     async fn process_batch(
         &self,
-        app: &App,
+        app: &Arc<App>,
         account: AccountId,
         cookie: &EventCookie,
         task: TaskId,
@@ -329,6 +348,9 @@ impl EventService {
             Result<vane_drivers::open115::events::CurrentObject, EventError>,
         >,
     ) -> Result<(), EventError> {
+        let Ok(sync_slot) = Arc::clone(&self.sync_slots).try_acquire_owned() else {
+            return Ok(());
+        };
         let mut requests = Vec::new();
         let mut links = Vec::new();
         for job in jobs {
@@ -427,10 +449,17 @@ impl EventService {
         }
         // A paused run retains its membership. The scheduler can resume it after restart,
         // and the next pass acknowledges precisely these generations from durable results.
-        let _ = reserved.run().await;
-        self.reap(app, account)
-            .await
-            .map_err(|_| EventError::Transport)?;
+        let app = Arc::clone(app);
+        let runs = Arc::clone(&app.runs);
+        runs.spawn(async move {
+            let _sync_slot = sync_slot;
+            if let Err(error) = reserved.run().await {
+                tracing::warn!(account = %account, error = %error, "event-triggered sync run failed");
+            }
+            if let Err(error) = Self::reap(&app, account).await {
+                tracing::warn!(account = %account, error = %error, "event batch completion could not be recorded");
+            }
+        });
         Ok(())
     }
 }

@@ -2988,6 +2988,7 @@ dependencies = [
  "blake3",
  "chrono",
  "cron",
+ "futures-util",
  "http",
  "http-body-util",
  "moka",
