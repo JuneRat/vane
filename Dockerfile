@@ -21,6 +21,9 @@ RUN rustc --version && cargo --version
 COPY Cargo.toml Cargo.lock clippy.toml ./
 COPY crates ./crates
 COPY --from=web /src/web/dist ./web/dist
+# .git is excluded from the context. Supply a verified SHA for release images.
+ARG VANE_BUILD_REVISION=unknown
+ENV VANE_BUILD_REVISION=${VANE_BUILD_REVISION}
 # BuildKit cache mount keeps compiled dependencies across rebuilds.
 RUN --mount=type=cache,target=/src/target \
     cargo build --release --locked -p vane-server --bin vane \

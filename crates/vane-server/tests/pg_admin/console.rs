@@ -408,6 +408,7 @@ async fn background_saturation_keeps_health_and_admin_reads_available_and_refuse
         assert_eq!(status, 200, "{body}");
         if path == "/healthz" {
             assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+            assert_eq!(body["revision"], vane_server::BUILD_REVISION);
         }
     }
     let (status, body) = tokio::time::timeout(Duration::from_secs(1), trigger(&fx.app, id))

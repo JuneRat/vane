@@ -1208,6 +1208,11 @@ async fn metrics_export_valid_persisted_quota_before_the_first_admission() {
         "vane_breaker_state{{account=\"{id}\",domain=\"sync\",state=\"open\"}} 1"
     )));
     assert!(!body.contains(&format!("account=\"{id}\",domain=\"playback\"")));
+    assert!(body.contains(&format!(
+        "vane_build_info{{version=\"{}\",revision=\"{}\"}} 1",
+        env!("CARGO_PKG_VERSION"),
+        vane_server::BUILD_REVISION
+    )));
     assert!(body.contains("vane_lock_limit{lane=\"background\"} 4"));
     assert!(body.contains("vane_lock_limit{lane=\"refresh\"} 2"));
     assert!(body.contains("vane_db_pool_connections{pool=\"query\"}"));

@@ -2886,7 +2886,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vane-core"
-version = "0.3.0"
+version = "0.4.0-dev"
 dependencies = [
  "argon2",
  "async-trait",
@@ -2910,7 +2910,7 @@ dependencies = [
 
 [[package]]
 name = "vane-db"
-version = "0.3.0"
+version = "0.4.0-dev"
 dependencies = [
  "async-trait",
  "blake3",
@@ -2926,7 +2926,7 @@ dependencies = [
 
 [[package]]
 name = "vane-drivers"
-version = "0.3.0"
+version = "0.4.0-dev"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2945,7 +2945,7 @@ dependencies = [
 
 [[package]]
 name = "vane-proxy"
-version = "0.3.0"
+version = "0.4.0-dev"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -2978,7 +2978,7 @@ dependencies = [
 
 [[package]]
 name = "vane-server"
-version = "0.3.0"
+version = "0.4.0-dev"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -3012,7 +3012,7 @@ dependencies = [
 
 [[package]]
 name = "vane-sync"
-version = "0.3.0"
+version = "0.4.0-dev"
 dependencies = [
  "arc-swap",
  "async-trait",

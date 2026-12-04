@@ -76,3 +76,5 @@ Vane 不写 NFO。MediaInfo 请求可能触发 Emby/Jellyfin NFO Saver，仍遵�
 | Emby 官方端 | 同上 | 待测 |
 
 独立双方言回归覆盖 Emby/Jellyfin 多 MediaSource、GET/HEAD 下载、大小写参数和层 2 拒绝；主流客户端名称的矩阵用两个明确标注 `fixture-v1/fixture-v2` 的合成请求验证相同路由契约。此处“多版本”指同一影片的多个 MediaSource；合成请求变体不代表客户端软件的发布版本。真机验收需记录实际客户端版本、OS、服务端版本、UA、直链/回源规则、出口网络，并逐项验证播放、拖动续播、两个媒体版本切换、下载、外置字幕和内嵌字幕；遇到 403 保留脱敏状态码与出口条件，不保存直链。实际客户端完成这些用例后才标注该版本兼容。协议测试入口为 `crates/vane-proxy/tests/proxy.rs`。
+
+真机逐项执行与结果记录见 [客户端验收检查表](client-acceptance.md)。

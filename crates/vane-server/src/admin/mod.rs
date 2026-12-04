@@ -493,6 +493,7 @@ async fn healthz(State(state): State<Arc<AdminState>>) -> Response {
         "status": if healthy { "ok" } else { "degraded" },
         "database": if healthy { "up" } else { "down" },
         "version": env!("CARGO_PKG_VERSION"),
+        "revision": crate::BUILD_REVISION,
         "uptime_secs": (OffsetDateTime::now_utc() - state.app.started_at).whole_seconds(),
     });
     (

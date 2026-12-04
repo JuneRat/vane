@@ -95,7 +95,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build the image for the isolated recovery drill
-        run: docker build -t vane:backup-test .
+        run: docker build --build-arg VANE_BUILD_REVISION="$GITHUB_SHA" -t vane:backup-test .
 
       - name: Ignored integration tests against real PostgreSQL 18
         env:

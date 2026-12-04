@@ -95,7 +95,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 ### 3.1 端口物理隔离与信任边界
 
 - **`:8097`（支持多端口监听）**：面向客户端的 Emby/Jellyfin 反代入口，按以下确定性优先级匹配 `media_server_id`：**`Host` 精确匹配 → 同端口显式兜底实例（`route_host IS NULL`）→ 默认拒绝（返回 `404` / `421`）**，并执行**实例任务作用域隔离**与**客户端用户鉴权**。
-- **`:19798`**：内部 `/p/` 解析入口，默认仅绑定内网/回环供媒体服务器 `ffmpeg`/`ffprobe` 访问，校验目标文件为 ACTIVE。根 Compose 的宿主发布由独立 `VANE_RESOLVER_BIND_ADDR` 控制，默认 `127.0.0.1`；`VANE_BIND_ADDR` 只控制 8097。远端媒体服务器须显式选择 NAS 私网接口并与 `VANE_INTERNAL_BASE` 对齐。`resolver_isolation_mode` / `VANE_RESOLVER_ISOLATION_MODE` / `--resolver-isolation-mode` 为 `shared | strict`，默认 `shared` 兼容既有部署，非法值启动或重载报错。`SIGHUP` 对下一请求生效，失败保留旧策略。共享内网模式传 `allowed_tasks=None`，仍执行跨账号 fail-closed；共享入口无客户端用户鉴权，严禁经公网反代暴露。Emby 4.9.5 的 PlaybackInfo 会向任意已登录用户泄露内部 URL，因此真实多租户部署应启用严格模式。
+- **`:19798`**：内部 `/p/` 解析入口，默认仅绑定内网/回环供媒体服务器 `ffmpeg`/`ffprobe` 访问，校验目标文件为 ACTIVE。根 Compose 的宿主发布由独立 `VANE_RESOLVER_BIND_ADDR` 控制，默认 `127.0.0.1`；`VANE_BIND_ADDR` 只控制 8097。远端媒体服务器须显式选择 NAS 私网接口并与 `VANE_INTERNAL_BASE` 对齐，见 [升级说明](upgrade-0.4.md)。`resolver_isolation_mode` / `VANE_RESOLVER_ISOLATION_MODE` / `--resolver-isolation-mode` 为 `shared | strict`，默认 `shared` 兼容既有部署，非法值启动或重载报错。`SIGHUP` 对下一请求生效，失败保留旧策略。共享内网模式传 `allowed_tasks=None`，仍执行跨账号 fail-closed；共享入口无客户端用户鉴权，严禁经公网反代暴露。Emby 4.9.5 的 PlaybackInfo 会向任意已登录用户泄露内部 URL，因此真实多租户部署应启用严格模式。
   - 严格模式仅从已启用且通过领域还原的实例中选择：请求 Host 去端口、小写后精确匹配 `resolver_host`；命中实例同时配置非空 `resolver_allow_cidrs` 时还须 ClientIp 命中任一 CIDR，失败立即 404。Host 无匹配时按 ClientIp 匹配非空 CIDR 的实例，恰好一个匹配才能收窄到其 `allowed_tasks`；零匹配、重叠歧义、空绑定及未授权文件均 404，不回落 shared。ClientIp 沿用 `trusted_proxy_hops`，IPv4-mapped IPv6 按 IPv4 规范化；重复或非法 Host 拒绝。
   - `media_servers.resolver_host` 是无端口的内部 Host（小写、可空、部分唯一）；`resolver_allow_cidrs` 为合法 IPv4/IPv6 CIDR 数组，默认 `[]`，保存时取网络地址，映射 IPv6 CIDR 要求前缀 ≥96 并转换为 IPv4。Admin POST/PATCH/GET 和管理台支持这两项；重名 Host 409、非法 CIDR/Host 400；PATCH 省略保持，Host null 清空，CIDR [] 清空。`.strm` 的固定 `/p/{driver}/{play_key}.{ext}` 格式保持；1:N 库共享可给各实例不同来源 CIDR，或不同 resolver_host 配合 `internal_base_aliases`。仅 Host 的配置依赖部署网络控制来源；同时配置 CIDR 能防止其他来源伪造 Host。
 - **`:19799`**：控制面 Admin API（Phase 1 提供 `/healthz` 与引导管理接口；`[Phase 2]` 补充 `/metrics`；强制鉴权，见 §7）。
@@ -532,9 +532,11 @@ MediaInfo 预热已于 2026-12-02 完成隔离测试库和真实 115 的[协议�
 
 ## 8.2 0.4 开发线：容量与匹配加固
 
+当前源码版本为 `0.4.0-dev`，不改写已封板的 `v0.3.0`。`vane version` 输出语义版本和构建 revision；all/core 的 `/healthz` 与总览 health 增加 `revision`，管理 `/metrics` 提供 `vane_build_info`。本地构建自动读取 Git，工作区有改动时带 `-dirty`；无 Git 的镜像通过 `VANE_BUILD_REVISION` build arg 注入，否则明确显示 `unknown`。升级与数据库兼容顺序见 [升级说明](upgrade-0.4.md)。
+
 会话锁统一经组合根共享的 `PgLockManager`：查询 10、后台锁 4、刷新锁 2 个连接上限；后台饱和时普通查询和刷新仍有独立资源。调度的阻塞调用在信号量上等待；手动 try-lock 容量满返回 `409 task_busy`，尚未创建运行记录。事件采集内的任务准入使用 try-lock，容量不足保留提示待下轮处理。`vane_db_pool_connections` / `vane_db_pool_idle` 按 query/background/refresh 分池，`vane_lock_limit`、`vane_lock_admitted`、`vane_lock_waiting`、`vane_lock_busy_total` 和 `vane_lock_wait_seconds_sum/count` 按 background/refresh 观测准入；wait 统计包含取消等待，不代表所有 SQL 的延迟。
 
-物化阶段一次建立 `file_id`、缺失项 `play_key`、缺失项 `(sha1,size)` 哈希索引，匹配开销由逐项线性扫描变为平均 O(N+M)。歧义键整轮保持歧义，play key 不唯一时仍可尝试唯一指纹；过滤、目录作用域与再次读取数据库防止重复纳管的校验保持。部分扫描通过 staging EXISTS 只读取本轮 ID 的完整实体，另取全任务本地路径保留命名防冲突。FULL 仍需完整事实集合；staging、FULL 实体和本地路径仍有线性内存开销，未声称已实现全流程流式分页。
+物化阶段一次建立 `file_id`、缺失项 `play_key`、缺失项 `(sha1,size)` 哈希索引，匹配开销由逐项线性扫描变为平均 O(N+M)。歧义键整轮保持歧义，play key 不唯一时仍可尝试唯一指纹；过滤、目录作用域与再次读取数据库防止重复纳管的校验保持。部分扫描通过 staging EXISTS 只读取本轮 ID 的完整实体，另取全任务本地路径保留命名防冲突。FULL 仍需完整事实集合；staging、FULL 实体和本地路径仍有线性内存开销，未声称已实现全流程流式分页。实测记录见 [加固验证](validation-0.4.md)。
 
 ## 9. Phase 3：core 与无状态 proxy（2026-12-03）
 

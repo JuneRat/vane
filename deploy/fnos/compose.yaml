@@ -12,6 +12,8 @@ services:
   vane:
     build:
       context: ../..
+      args:
+        VANE_BUILD_REVISION: ${VANE_BUILD_REVISION:-unknown}
     image: vane:fnos
     platform: linux/amd64
     restart: unless-stopped

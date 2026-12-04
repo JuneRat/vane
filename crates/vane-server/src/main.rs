@@ -45,7 +45,11 @@ async fn main() -> ExitCode {
     };
     match cli.command {
         Command::Version => {
-            println!("vane {}", env!("CARGO_PKG_VERSION"));
+            println!(
+                "vane {} ({})",
+                env!("CARGO_PKG_VERSION"),
+                vane_server::BUILD_REVISION
+            );
             ExitCode::SUCCESS
         }
         Command::Help => {

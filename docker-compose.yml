@@ -12,6 +12,8 @@ services:
     # Multi-stage static Dockerfile is delivered with the deployment task.
     build:
       context: .
+      args:
+        VANE_BUILD_REVISION: ${VANE_BUILD_REVISION:-unknown}
     image: vane:local
     restart: unless-stopped
     environment:
