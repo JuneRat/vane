@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 class ComposeExposureTests(unittest.TestCase):
     def config(self, overrides=None, spec="docker-compose.yml"):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("VANE_", "COMPOSE_"))}
-        env.update(VANE_PG_PASSWORD="fixture", VANE_ADMIN_TOKEN="fixture", VANE_OPEN115_APP_ID="1",
+        env.update(VANE_PG_PASSWORD="fixture", VANE_ADMIN_TOKEN="fixture",
                    VANE_INTERNAL_BASE="http://vane:19798", VANE_MEDIA_ROOT="/tmp/vane-fixture",
                    NAS_IP="192.168.1.10")
         env.update(overrides or {})
@@ -34,10 +34,10 @@ class ComposeExposureTests(unittest.TestCase):
         ports = {p["target"]: p["host_ip"] for p in self.config({"VANE_RESOLVER_BIND_ADDR": "192.168.1.10"})["ports"]}
         self.assertEqual(ports[19798], "192.168.1.10")
 
-    def test_app_id_can_be_configured_later_in_the_web_panel(self):
+    def test_app_id_is_never_forwarded_from_startup_configuration(self):
         for spec in ["docker-compose.yml", "deploy/fnos/compose.yaml"]:
-            config = self.config({"VANE_OPEN115_APP_ID": ""}, spec=spec)
-            self.assertEqual(config["environment"]["VANE_OPEN115_APP_ID"], "")
+            config = self.config({"VANE_OPEN115_APP_ID": "100197369"}, spec=spec)
+            self.assertNotIn("VANE_OPEN115_APP_ID", config["environment"])
 
     def test_fnos_resolver_remains_inside_container_network(self):
         config = self.config(spec="deploy/fnos/compose.yaml")

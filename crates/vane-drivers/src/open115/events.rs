@@ -37,6 +37,8 @@ pub enum EventError {
     Deferred,
     #[error("event snapshot exceeds page limit")]
     Truncated,
+    #[error("115 OpenAPI application is invalid or unavailable")]
+    AppMisconfigured,
 }
 
 /// Validated, redacted Cookie. Stored only through a separate encrypted envelope.
@@ -134,11 +136,22 @@ impl EventClient {
         })
     }
     async fn json(&self, request: reqwest::RequestBuilder) -> Result<Value, EventError> {
+        self.json_checked(request, false).await
+    }
+    async fn json_checked(
+        &self,
+        request: reqwest::RequestBuilder,
+        openapi: bool,
+    ) -> Result<Value, EventError> {
         let mut response = request.send().await.map_err(|_| EventError::Transport)?;
-        match response.status().as_u16() {
-            401 | 403 => return Err(EventError::Auth),
+        let status = response.status();
+        match status.as_u16() {
+            401 | 403 if !openapi => return Err(EventError::Auth),
             429 => return Err(EventError::RateLimited),
             200..=299 => {}
+            // OpenAPI confirmation may put application errors in a 4xx JSON
+            // envelope. Inspect its bounded body before judging Cookie health.
+            400..=499 if openapi => {}
             _ => return Err(EventError::Transport),
         }
         let mut bytes = Vec::new();
@@ -148,19 +161,34 @@ impl EventClient {
             }
             bytes.extend_from_slice(&chunk);
         }
-        let value: Value = serde_json::from_slice(&bytes).map_err(|_| EventError::Protocol)?;
+        let value: Value = serde_json::from_slice(&bytes).map_err(|_| match status.as_u16() {
+            401 | 403 => EventError::Auth,
+            400..=499 => EventError::Transport,
+            _ => EventError::Protocol,
+        })?;
+        let code = value
+            .get("errno")
+            .and_then(number)
+            .or_else(|| value.get("code").and_then(number));
+        if openapi
+            && code.is_some_and(|code| {
+                super::error::classify_code(code.unsigned_abs())
+                    == crate::ErrorKind::AppMisconfigured
+            })
+        {
+            return Err(EventError::AppMisconfigured);
+        }
+        match status.as_u16() {
+            401 | 403 => return Err(EventError::Auth),
+            200..=299 => {}
+            _ => return Err(EventError::Transport),
+        }
         if value.get("state").is_some_and(|v| v == false || v == 0) {
-            return Err(
-                match value
-                    .get("errno")
-                    .or_else(|| value.get("code"))
-                    .and_then(number)
-                {
-                    Some(99 | 990001 | 401 | 40101032) => EventError::Auth,
-                    Some(429) => EventError::RateLimited,
-                    _ => EventError::Protocol,
-                },
-            );
+            return Err(match code {
+                Some(99 | 990001 | 401 | 40101032) => EventError::Auth,
+                Some(429) => EventError::RateLimited,
+                _ => EventError::Protocol,
+            });
         }
         Ok(value)
     }
@@ -312,11 +340,12 @@ impl EventClient {
             ),
         ] {
             let value = self
-                .json(
+                .json_checked(
                     self.client
                         .get(format!("{}{path}", self.qr))
                         .header(reqwest::header::COOKIE, cookie.secret.expose())
                         .query(&params),
+                    true,
                 )
                 .await?;
             if !value

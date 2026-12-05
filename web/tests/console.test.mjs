@@ -320,7 +320,7 @@ async function consolePage(
   const data = {
     "/healthz": { status: "ok", database: "ok", version: "0.3.0" },
     "/api/v1/accounts": [],
-    "/api/v1/settings/115": { app_id: "100197369", startup_app_id: "100197369", source: "startup" },
+    "/api/v1/settings/115": { app_id: "100197369", source: "database" },
     "/api/v1/media-servers": [],
     "/api/v1/sync-tasks": tasks,
     "/api/v1/sync-runs": runs,
@@ -2727,11 +2727,11 @@ test("logs pause polling retain last snapshot on failure and clear on admin expi
 });
 
 test("global 115 settings preserve drafts and save App IDs as exact strings", async (t) => {
-  let settings = { app_id: "100197369", startup_app_id: "100197369", source: "startup" }, saved;
+  let settings = { app_id: "100197369", source: "database" }, saved;
   const page = await consolePage(t, { clock: true, handle(req) {
     if (new URL(req.url()).pathname !== "/api/v1/settings/115") return;
     if (req.method() === "PUT") { saved = req.postDataJSON(); settings = { ...settings, ...saved, source: "database" }; }
-    if (req.method() === "DELETE") settings = { ...settings, app_id: settings.startup_app_id, source: "startup" };
+    if (req.method() === "DELETE") settings = { app_id: null, source: "unconfigured" };
     return { json: settings };
   }});
   await go(page, "settings");
@@ -2742,19 +2742,21 @@ test("global 115 settings preserve drafts and save App IDs as exact strings", as
   await page.getByRole("button", { name: "保存 App ID", exact: true }).click();
   await page.getByRole("status").filter({ hasText: "115 App ID 已保存" }).waitFor();
   assert.deepEqual(saved, { app_id: "18446744073709551615" });
-  await page.getByText("当前来源：面板保存", { exact: false }).waitFor();
-  await page.getByRole("button", { name: "恢复启动配置", exact: true }).click();
+  await page.getByText("当前状态：已配置", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "清除 App ID", exact: true }).click();
   await page.getByRole("button", { name: "取消", exact: true }).click();
   assert.equal(settings.source, "database");
-  await page.getByRole("button", { name: "恢复启动配置", exact: true }).click();
+  await page.getByRole("button", { name: "清除 App ID", exact: true }).click();
   await page.getByRole("button", { name: "确认", exact: true }).click();
-  await page.waitForFunction(() => document.querySelector('input[inputmode="numeric"]')?.value === "100197369");
+  await page.waitForFunction(() => document.querySelector('input[inputmode="numeric"]')?.value === "");
+  assert.equal(settings.source, "unconfigured");
+  assert.equal(await page.getByRole("button", { name: "清除 App ID", exact: true }).count(), 0);
 });
 
 test("missing global App ID guides account creation to settings without starting authorization", async (t) => {
   let starts = 0;
-  const page = await consolePage(t, { extra: { "/api/v1/settings/115": { app_id: null, startup_app_id: null, source: "unconfigured" } }, handle(req) {
-    if (req.url().endsWith("/device-code")) { starts++; return { status: 500 }; }
+  const page = await consolePage(t, { extra: { "/api/v1/settings/115": { app_id: null, source: "unconfigured" } }, handle(req) {
+    if (req.url().endsWith("/device-code") || req.url().endsWith("/combined-auth")) { starts++; return { status: 500 }; }
   }});
   await go(page, "accounts");
   await page.getByRole("button", { name: "添加 115 账号", exact: true }).click();
@@ -2883,7 +2885,7 @@ test("115 cloud quota distinguishes zero unknown and first-read failure on accou
 });
 
 const combinedPath = "/api/v1/accounts/115/combined-auth";
-const combined = (fields = {}) => ({session_id:"dual-1",app_id:"100197369",state:"pending",qrcode_content:"https://115.com/cookie-scan",expires_at:new Date(Date.now()+600000).toISOString(),cookie_ready:false,openapi_ready:false,can_retry:false,error:null,account_id:null,...fields});
+const combined = (fields = {}) => ({session_id:"dual-1",app_id:"100197369",state:"pending",qrcode_content:"https://115.com/cookie-scan",expires_at:new Date(Date.now()+600000).toISOString(),cookie_ready:false,openapi_ready:false,can_retry:false,error:null,error_code:null,account_id:null,...fields});
 async function startCombined(page) {
   await go(page,"accounts");
   await page.getByRole("button",{name:"添加 115 账号",exact:true}).click();
@@ -2950,6 +2952,27 @@ test("single scan cancels on mode switch and discards delayed polling results",a
   assert.equal(await page.getByRole("dialog").count(),1);
   assert.equal(await page.getByLabel("115 一次扫码授权二维码",{exact:true}).count(),0);
   assert.equal(await page.getByRole("status").filter({hasText:"OpenAPI 与事件授权已完成"}).count(),0);
+});
+
+test("single scan shows invalid App ID guidance and offers settings instead of retrying the old application",async(t)=>{
+  let view=combined(),retries=0;
+  const page=await consolePage(t,{handle(req){
+    const path=new URL(req.url()).pathname;
+    if(path===combinedPath)return {json:view};
+    if(path.startsWith(combinedPath+"/")){
+      if(path.endsWith("/retry"))retries++;
+      return {json:view};
+    }
+  }});
+  await startCombined(page);
+  await page.getByLabel("115 一次扫码授权二维码",{exact:true}).waitFor();
+  view=combined({state:"partial",qrcode_content:null,cookie_ready:true,can_retry:false,error_code:"app_id_invalid",error:"115 App ID 已过期，请在全局设置中更新 App ID，然后重新生成授权二维码"});
+  await page.getByRole("alert").filter({hasText:"App ID 已过期"}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"重试 OpenAPI 授权",exact:true}).count(),0);
+  assert.equal(await page.getByText("重试不需要再次手机扫码",{exact:false}).count(),0);
+  await page.getByRole("link",{name:"修改 App ID",exact:true}).click();
+  await page.getByLabel("115 App ID",{exact:true}).waitFor();
+  assert.equal(retries,0);
 });
 
 test("single scan expiration clears QR and save retry never requests another QR",async(t)=>{

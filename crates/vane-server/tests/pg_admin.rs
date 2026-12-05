@@ -127,6 +127,7 @@ where
     let url = pool.connect_options().to_url_lossy();
     let env = test_env(dir.path(), url.as_str());
     let app = bootstrap_app(env, open115, Arc::clone(&storage)).await;
+    configure_test_app_id(&app).await;
     (
         Fixture {
             app,
@@ -225,7 +226,20 @@ async fn wait_exchanged(app: &Arc<vane_server::App>, session: &str) {
 }
 
 /// Authorize an account through the device flow (instant confirmation).
+async fn configure_test_app_id(app: &Arc<vane_server::App>) {
+    if vane_db::repos::settings::open115_app_id(&app.pool)
+        .await
+        .unwrap()
+        .is_none()
+    {
+        vane_db::repos::settings::set_open115_app_id(&app.pool, Some(100197369))
+            .await
+            .unwrap();
+    }
+}
+
 async fn create_account(app: &Arc<vane_server::App>, name: &str) -> AccountId {
+    configure_test_app_id(app).await;
     let (status, body) = admin_call(
         Arc::clone(app),
         "POST",

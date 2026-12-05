@@ -19,11 +19,9 @@ case $# in
     0)
         printf 'NAS 的局域网 IPv4 地址：'
         IFS= read -r vane_nas_ip
-        printf '115 已审核通过的 OpenAPI App ID（可留空，之后在 Web 全局设置中填写）：'
-        IFS= read -r vane_app_id
         ;;
-    2) vane_nas_ip=$1; vane_app_id=$2 ;;
-    *) fail '用法：sudo sh init.sh [NAS_IP 115_APP_ID]' ;;
+    1) vane_nas_ip=$1 ;;
+    *) fail '用法：sudo sh init.sh [NAS_IP]' ;;
 esac
 
 case "$vane_nas_ip" in
@@ -36,9 +34,6 @@ printf '%s\n' "$vane_nas_ip" | awk -F. '
 case "$vane_nas_ip" in
     0.*|127.*) fail '请填写 NAS 的实际局域网地址。' ;;
 esac
-case "$vane_app_id" in
-    *[!0-9]*) fail 'App ID 必须为数字字符串；无需填写 AppSecret。' ;;
-esac
 
 umask 077
 vane_pg_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
@@ -48,8 +43,8 @@ vane_admin_token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 vane_env_tmp=$(mktemp .env.init.XXXXXX)
 trap 'rm -f "$vane_env_tmp"' EXIT
 trap 'exit 1' HUP INT TERM
-printf 'NAS_IP=%s\nVANE_OPEN115_APP_ID=%s\nVANE_PG_PASSWORD=%s\nVANE_ADMIN_TOKEN=%s\n' \
-    "$vane_nas_ip" "$vane_app_id" "$vane_pg_password" "$vane_admin_token" > "$vane_env_tmp"
+printf 'NAS_IP=%s\nVANE_PG_PASSWORD=%s\nVANE_ADMIN_TOKEN=%s\n' \
+    "$vane_nas_ip" "$vane_pg_password" "$vane_admin_token" > "$vane_env_tmp"
 
 # mkdir fails if a path already exists; ownership changes apply only to new paths.
 mkdir -m 0755 media
@@ -61,3 +56,4 @@ ln "$vane_env_tmp" .env
 printf '%s\n' '初始化完成：新凭据保存在权限 0600 的 .env 中。'
 printf '%s\n' '接下来运行：sudo docker compose config --quiet'
 printf '%s\n' '然后运行：sudo docker compose up -d --build'
+printf '%s\n' '启动后在 Web 全局设置中填写 115 App ID，再添加网盘账号。'

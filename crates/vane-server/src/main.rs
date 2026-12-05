@@ -129,7 +129,6 @@ OPTIONS (override VANE_* env > TOML > defaults; see docs/architecture.md §7.1):
     --admin-token <TOKEN>           :19799 bearer token
     --webhook-secret <SECRET>       shared secret for the sync trigger webhook
     --master-key <SPEC>             hex:/base64: key or passphrase
-    --open115-app-id <ID>           115 Open Platform App ID
     --internal-base <URL>           canonical base written into every .strm
     --internal-base-aliases <CSV>   historical bases still matched
     --proxy-listen <ADDR>           :8097 (default 0.0.0.0:8097)
@@ -226,9 +225,6 @@ impl Cli {
                 }
                 "--master-key" => {
                     cli.layer.master_key = Some(vane_core::secret::SecretString::new(&value()?))
-                }
-                "--open115-app-id" => {
-                    cli.layer.open115_app_id = Some(parsed("--open115-app-id", value()?)?)
                 }
                 "--internal-base" => cli.layer.internal_base = Some(value()?),
                 "--internal-base-aliases" => {
@@ -643,6 +639,7 @@ mod tests {
     fn invalid_and_missing_values_are_refused_not_defaulted() {
         for args in [
             vec!["--open115-app-id", "not-a-number"],
+            vec!["--open115-app-id", "100197369"],
             vec!["--proxy-listen", "999.0.0.1:80"],
             vec!["--admin-listen"],
             vec!["--log-level", "loud"],
@@ -660,8 +657,6 @@ mod tests {
                 "{err}"
             );
         }
-        let ok = Cli::parse(&["--open115-app-id".to_owned(), "100197369".to_owned()]).unwrap();
-        assert_eq!(ok.layer.open115_app_id, Some(100197369));
     }
 
     #[test]

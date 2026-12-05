@@ -328,7 +328,7 @@ impl TokenOrchestrator {
                     code,
                     message,
                 } => {
-                    tracing::error!(account = %account_id, code, message, "115 application misconfigured (check VANE_OPEN115_APP_ID and its approval/expiry); account state left untouched");
+                    tracing::error!(account = %account_id, code, message, "115 application misconfigured (check the App ID in global settings and its approval/expiry); account state left untouched");
                     return Err(OrchestrationError::Driver(last));
                 }
                 DriverError::Upstream {

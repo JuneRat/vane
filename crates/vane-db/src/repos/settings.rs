@@ -2,7 +2,7 @@
 use crate::{DbError, error::Result};
 use sqlx::PgPool;
 
-/// Read the database override, validating stored values before use.
+/// Read the saved App ID, validating stored values before use.
 pub async fn open115_app_id(pool: &PgPool) -> Result<Option<u64>> {
     let value: Option<String> =
         sqlx::query_scalar("SELECT value FROM application_settings WHERE key = 'open115_app_id'")
@@ -23,7 +23,7 @@ pub fn parse_app_id(value: &str) -> Result<u64> {
     Err(DbError::invariant("App ID must be a positive decimal u64"))
 }
 
-/// Set an override, or remove it to use the startup fallback.
+/// Set the App ID, or remove it to disable new OpenAPI authorizations.
 pub async fn set_open115_app_id(pool: &PgPool, value: Option<u64>) -> Result<()> {
     match value {
         Some(id) => {

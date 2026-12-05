@@ -7,10 +7,10 @@ async fn global_app_id_is_optional_persistent_and_used_by_new_qr_sessions() {
     event_cases::with_event_database(|pool| async move {
         let (fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
         let app = &fx.app;
-        let mut cfg = (*app.cfg()).clone();
-        cfg.open115_app_id = None;
-        app.cfg.store(Arc::new(cfg));
         let uri = "/api/v1/settings/115";
+        vane_db::repos::settings::set_open115_app_id(&pool, None)
+            .await
+            .unwrap();
         for method in ["GET", "PUT", "DELETE"] {
             assert_eq!(
                 admin_call(
@@ -28,11 +28,24 @@ async fn global_app_id_is_optional_persistent_and_used_by_new_qr_sessions() {
         let (_, settings) = admin_call(app.clone(), "GET", uri, Some(TOKEN), None).await;
         assert_eq!(settings["source"], "unconfigured");
         assert!(settings["app_id"].is_null());
+        assert!(settings.get("startup_app_id").is_none());
         assert_eq!(
             admin_call(
                 app.clone(),
                 "POST",
                 "/api/v1/accounts/115/device-code",
+                Some(TOKEN),
+                Some(json!({"account_name":"test"}))
+            )
+            .await
+            .0,
+            409
+        );
+        assert_eq!(
+            admin_call(
+                app.clone(),
+                "POST",
+                "/api/v1/accounts/115/combined-auth",
                 Some(TOKEN),
                 Some(json!({"account_name":"test"}))
             )
@@ -98,10 +111,9 @@ async fn global_app_id_is_optional_persistent_and_used_by_new_qr_sessions() {
                 .any(|r| r.url.path() == "/open/authDeviceCode"
                     && String::from_utf8_lossy(&r.body).contains("client_id=18446744073709551615"))
         );
-        let mut cfg = (*app.cfg()).clone();
-        cfg.open115_app_id = Some(77);
+        let cfg = (*app.cfg()).clone();
         app.shutdown(Duration::from_secs(1)).await;
-        // New composition root and pool, same migrated DB: the override survives.
+        // New composition root and pool, same migrated DB: the setting survives.
         let restarted = vane_server::App::bootstrap_with(
             cfg,
             vane_server::ReloadSource {
@@ -121,10 +133,24 @@ async fn global_app_id_is_optional_persistent_and_used_by_new_qr_sessions() {
         .unwrap();
         let (_, saved) = admin_call(restarted.clone(), "GET", uri, Some(TOKEN), None).await;
         assert_eq!(saved["app_id"], "18446744073709551615");
-        assert_eq!(saved["startup_app_id"], "77");
+        assert!(saved.get("startup_app_id").is_none());
         let (_, reset) = admin_call(restarted.clone(), "DELETE", uri, Some(TOKEN), None).await;
-        assert_eq!(reset["app_id"], "77");
-        assert_eq!(reset["source"], "startup");
+        assert!(reset["app_id"].is_null());
+        assert_eq!(reset["source"], "unconfigured");
+        wire.reset().await;
+        for endpoint in ["device-code", "combined-auth"] {
+            let (status, error) = admin_call(
+                restarted.clone(),
+                "POST",
+                &format!("/api/v1/accounts/115/{endpoint}"),
+                Some(TOKEN),
+                Some(json!({"account_name":"after-clear"})),
+            )
+            .await;
+            assert_eq!(status, 409);
+            assert_eq!(error["error"]["code"], "app_id_required");
+        }
+        assert!(wire.received_requests().await.unwrap().is_empty());
         restarted.shutdown(Duration::from_secs(1)).await;
     })
     .await;

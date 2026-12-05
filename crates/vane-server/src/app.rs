@@ -730,7 +730,6 @@ mod tests {
                 database_url: Some(vane_core::config::DatabaseUrl::new("x")),
                 data_dir: Some(std::path::PathBuf::from("/data")),
                 admin_token: Some(vane_core::secret::SecretString::new("t")),
-                open115_app_id: Some(1),
                 internal_base: Some("http://vane:19798".into()),
                 internal_base_aliases: Some(vec!["http://old:19798".into()]),
                 trusted_proxy_hops: Some(2),

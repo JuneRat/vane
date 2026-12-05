@@ -107,3 +107,53 @@ async fn automatic_confirmation_fails_closed_and_never_follows_redirects() {
         EventError::Protocol
     );
 }
+
+#[tokio::test]
+async fn cookie_confirmation_reports_invalid_app_ids_without_misdiagnosing_cookie_expiry() {
+    let wire = MockServer::start().await;
+    let client = EventClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap();
+    for endpoint in ["/api/2.0/prompt.php", "/api/2.0/slogin.php"] {
+        for (status, state, field, business_code) in [
+            (200, json!(false), "code", json!(40140106)),
+            (400, json!(0), "errno", json!("40140107")),
+            (403, json!(false), "code", json!(40140108)),
+            (200, json!(true), "errno", json!(40140109)),
+            (200, json!("0"), "code", json!("40140110")),
+            (200, json!(false), "errno", json!(40140118)),
+        ] {
+            wire.reset().await;
+            if endpoint.ends_with("slogin.php") {
+                Mock::given(path("/api/2.0/prompt.php"))
+                    .respond_with(
+                        ResponseTemplate::new(200).set_body_json(json!({"state":true,"code":0})),
+                    )
+                    .expect(1)
+                    .mount(&wire)
+                    .await;
+            }
+            let mut body = json!({"state":state,"message":"private-cookie-and-ticket"});
+            body[field] = business_code;
+            Mock::given(path(endpoint))
+                .respond_with(ResponseTemplate::new(status).set_body_json(body))
+                .expect(1)
+                .mount(&wire)
+                .await;
+            let error = client
+                .confirm_openapi(&cookie(), &code())
+                .await
+                .unwrap_err();
+            assert_eq!(error, EventError::AppMisconfigured);
+            assert!(!format!("{error} {error:?}").contains("private"));
+            let requests = wire.received_requests().await.unwrap();
+            assert_eq!(
+                requests.len(),
+                if endpoint.ends_with("slogin.php") {
+                    2
+                } else {
+                    1
+                }
+            );
+            wire.verify().await;
+        }
+    }
+}

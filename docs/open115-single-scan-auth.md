@@ -75,7 +75,7 @@
 
 ## 5. 已落地的会话、接口与落库契约
 
-账号页默认选择“一次扫码：OpenAPI + 事件同步”。管理员提供账号别名；重新授权另传目标账号 UUID。会话开始时捕获全局有效 App ID，途中修改设置仅影响下一次会话。浏览器仅显示 Cookie 登录二维码，不显示后台 OpenAPI 二维码；凭据、PKCE 与原始扫码票据不返回浏览器，也不写浏览器存储。两份凭据验证完毕且事务提交成功后才显示整体成功。
+账号页默认选择“一次扫码：OpenAPI + 事件同步”。管理员提供账号别名；重新授权另传目标账号 UUID。App ID 仅来自全局设置，未填写或清除后停用新会话。会话开始时捕获已保存的 App ID，途中修改设置仅影响下一次会话。浏览器仅显示 Cookie 登录二维码，不显示后台 OpenAPI 二维码；凭据、PKCE 与原始扫码票据不返回浏览器，也不写浏览器存储。两份凭据验证完毕且事务提交成功后才显示整体成功。
 
 | Admin API | 请求与用途 |
 | --- | --- |
@@ -84,10 +84,10 @@
 | `POST /api/v1/accounts/115/combined-auth/{session}/retry` | 重试部分完成的会话；不重新登录 Cookie |
 | `DELETE /api/v1/accounts/115/combined-auth/{session}` | 取消保存前的会话并清理临时凭据；已进入 `saving` 返回 409，等待确定的提交结果 |
 
-均要求现有 Admin Bearer；成功响应为 `Cache-Control: no-store`。返回 `session_id`、字符串 `app_id`、`state`、可空 `qrcode_content`、RFC3339 `expires_at`、`cookie_ready`、`openapi_ready`、`can_retry`、脱敏 `error` 和可空 `account_id`。状态为 `starting → pending/scanned → authorizing → verifying → saving → authorized`；异常可进入 `partial / failed / cancelled / expired`。过期或不存在的会话读取返回 404。`cookie_ready`/`openapi_ready` 是本次流程进度，不能替代数据库中账号的实时健康状态。
+均要求现有 Admin Bearer；成功响应为 `Cache-Control: no-store`。返回 `session_id`、字符串 `app_id`、`state`、可空 `qrcode_content`、RFC3339 `expires_at`、`cookie_ready`、`openapi_ready`、`can_retry`、脱敏 `error`、可空 `error_code` 和可空 `account_id`。状态为 `starting → pending/scanned → authorizing → verifying → saving → authorized`；异常可进入 `partial / failed / cancelled / expired`。过期或不存在的会话读取返回 404。`cookie_ready`/`openapi_ready` 是本次流程进度，不能替代数据库中账号的实时健康状态。
 
 - 每进程最多 32 个会话；同一目标账号或同名新账号最多一个进行中会话，冲突 409，容量满 429。容量在网络调用前预留。整体期限 10 分钟，首次准备和扫码最多 4 分钟，后台约每 2 秒轮询一次；授权 HTTP 有超时、不跟随重定向、响应最多 2 MiB。
-- Cookie 已取得、OpenAPI 未完成时进入 `partial`，不会创建半成品账号。每会话最多 3 次尝试（含首次），只由管理员点击重试。已换得 Token 时复用该 Token 继续身份验证；两份凭据均已验证时，重试只做持久化、零 HTTP。App ID 已失效时应修改全局设置并重新生成会话，旧会话不会偷偷换应用。
+- Cookie 已取得、OpenAPI 未完成时进入 `partial`，不会创建半成品账号。每会话最多 3 次尝试（含首次），只由管理员点击重试。已换得 Token 时复用该 Token 继续身份验证；两份凭据均已验证时，重试只做持久化、零 HTTP。App ID 无效/未获批/停用/到期或开发者资质失效时，设备码申请、Cookie 确认或 Token 兑换阶段统一返回明确提示和 `error_code: "app_id_invalid"`，`can_retry: false`；页面提供「修改 App ID」入口。Cookie 确认接口的 2xx/4xx JSON 应用错误也保留该分类，不误报 Cookie 失效。修改全局设置后必须重新生成会话，旧会话不会换应用或继续重试。
 - 取消、超时、终止失败、完成或服务关闭会清理临时秘密。重启不恢复未完成授权。保存阶段不接受取消，也不在原期限到达时丢弃提交结果；成功结果至少保留 60 秒供轮询读取。数据库写入设置事务内 5 秒锁等待和单语句 15 秒上限；无法确认提交时保留同一会话标识供幂等重试。
 - 迁移 `0016_account_115_identities.sql` 保存经验证的实际 UID；别名不是身份凭据。旧账号首次串联前先用原 OAuth 探测并以 `token_version` 固定 UID；已绑定身份的账号可在旧 OAuth 失效时重新扫码。未绑定且无法验证原 OAuth 的旧账号须先恢复“仅 OpenAPI 授权”。资料成功读取和独立事件 Cookie 校验也可固定旧账号 UID；并发版本变化时拒绝旧结果。已有 UID 不允许用新扫码身份覆盖。
 - 新账号的 `accounts`、配额状态、UID、事件源在同一短事务创建。更新账号在网络请求完成后依次取得 `AccountEvents → AccountTokenRefresh` 会话锁，按捕获的 `token_version` 与事件 `generation` 检查再提交；任何一项已变化就拒绝覆盖。OAuth 和 Cookie 继续分别使用 `RowAad::Account` 与 `RowAad::EventCookie`。Cookie 更新沿用事件源既有快照/缺口语义。

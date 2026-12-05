@@ -38,7 +38,7 @@ pub enum State {
     Expired,
 }
 
-#[derive(Clone, Copy, Debug, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Failure {
     #[error("扫码会话过多，请稍后重试")]
     Capacity,
@@ -64,7 +64,9 @@ pub enum Failure {
     Limited,
     #[error("115 授权服务暂时不可用，请稍后重试")]
     Upstream,
-    #[error("当前会话的 App ID 无效或不可用；修改全局设置后请重新生成二维码")]
+    #[error(
+        "115 App ID 无效、已停用或已过期，也可能是应用未获批或开发者资质失效；请在全局设置中更新 App ID，然后重新生成授权二维码"
+    )]
     AppId,
     #[error("OpenAPI 授权未完成，请重试或选择仅 OpenAPI 授权")]
     OpenApi,
@@ -76,6 +78,7 @@ impl From<EventError> for Failure {
         match e {
             EventError::Auth | EventError::Cookie => Self::Cookie,
             EventError::RateLimited => Self::Limited,
+            EventError::AppMisconfigured => Self::AppId,
             _ => Self::Upstream,
         }
     }
@@ -102,6 +105,7 @@ pub struct View {
     pub openapi_ready: bool,
     pub can_retry: bool,
     pub error: Option<String>,
+    pub error_code: Option<&'static str>,
     pub account_id: Option<Uuid>,
 }
 
@@ -148,8 +152,10 @@ impl Session {
             openapi_ready: self.verified || self.state == State::Authorized,
             can_retry: self.state == State::Partial
                 && self.attempts < 3
-                && self.expires > Instant::now(),
+                && self.expires > Instant::now()
+                && self.error != Some(Failure::AppId),
             error: self.error.map(|e| e.to_string()),
+            error_code: (self.error == Some(Failure::AppId)).then_some("app_id_invalid"),
             account_id: self.account_id,
         }
     }

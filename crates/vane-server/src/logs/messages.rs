@@ -1,7 +1,7 @@
 //! Reviewed literal service messages. Dynamic messages never enter the Web log.
 // Keep this list explicit when adding new service events.
 pub(super) const MESSAGES: &[&str] = &[
-    "115 application misconfigured (check VANE_OPEN115_APP_ID and its approval/expiry); account state left untouched",
+    "115 application misconfigured (check the App ID in global settings and its approval/expiry); account state left untouched",
     "115 application misconfigured during refresh; account state left untouched",
     "115 authorization complete",
     "115 refresh token expires soon; re-authorize via POST /api/v1/accounts/115/device-code with target_account_id",

@@ -26,7 +26,6 @@ pub const ENV_DATABASE_URL: &str = "VANE_DATABASE_URL";
 pub const ENV_DATA_DIR: &str = "VANE_DATA_DIR";
 pub const ENV_ADMIN_TOKEN: &str = "VANE_ADMIN_TOKEN";
 pub const ENV_MASTER_KEY: &str = "VANE_MASTER_KEY";
-pub const ENV_OPEN115_APP_ID: &str = "VANE_OPEN115_APP_ID";
 pub const ENV_LOG_LEVEL: &str = "VANE_LOG_LEVEL";
 pub const ENV_PROXY_LISTEN: &str = "VANE_PROXY_LISTEN";
 pub const ENV_RESOLVER_LISTEN: &str = "VANE_RESOLVER_LISTEN";
@@ -181,8 +180,6 @@ pub struct ConfigLayer {
     /// Raw `VANE_MASTER_KEY` specification; resolved by [`crate::crypto`].
     #[serde(rename = "master_key", deserialize_with = "de_secret")]
     pub master_key: Option<SecretString>,
-    /// 115 Open Platform App ID owned by the operator.
-    pub open115_app_id: Option<u64>,
     /// `trace|debug|info|warn|error`.
     pub log_level: Option<LogLevel>,
     /// `:8097` Emby/Jellyfin reverse-proxy listener.
@@ -295,12 +292,6 @@ impl ConfigLayer {
             data_dir: opt(ENV_DATA_DIR).map(PathBuf::from),
             admin_token: opt(ENV_ADMIN_TOKEN).map(SecretString::new),
             master_key: opt(ENV_MASTER_KEY).map(SecretString::new),
-            open115_app_id: opt(ENV_OPEN115_APP_ID)
-                .map(|v| {
-                    v.parse::<u64>()
-                        .map_err(|_| invalid(ENV_OPEN115_APP_ID, &v))
-                })
-                .transpose()?,
             log_level: opt(ENV_LOG_LEVEL)
                 .map(|v| LogLevel::parse(&v).map_err(|_| invalid(ENV_LOG_LEVEL, &v)))
                 .transpose()?,
@@ -403,7 +394,6 @@ impl ConfigLayer {
             data_dir,
             admin_token,
             master_key,
-            open115_app_id,
             log_level,
             proxy_listen,
             resolver_listen,
@@ -498,8 +488,6 @@ pub struct StaticConfig {
     /// Raw master key spec (`hex:` / `base64:` / passphrase) if supplied; otherwise
     /// the key file in `data_dir` is used.
     pub master_key: Option<SecretString>,
-    /// Optional startup fallback for the global 115 Open Platform App ID.
-    pub open115_app_id: Option<u64>,
     /// Log level.
     pub log_level: LogLevel,
     /// `:8097` reverse-proxy listener.
@@ -547,7 +535,6 @@ impl fmt::Display for StaticConfig {
             .field("data_dir", &self.data_dir)
             .field("admin_token", &self.admin_token)
             .field("master_key", &self.master_key)
-            .field("open115_app_id", &self.open115_app_id)
             .field("log_level", &self.log_level)
             .field("proxy_listen", &self.proxy_listen)
             .field("resolver_listen", &self.resolver_listen)
@@ -612,13 +599,6 @@ impl StaticConfig {
             .admin_token
             .filter(|t| !t.expose().trim().is_empty())
             .ok_or(ConfigError::Missing("admin_token"))?;
-        let open115_app_id = layer.open115_app_id;
-        if open115_app_id == Some(0) {
-            return Err(invalid(
-                "open115_app_id",
-                "must be a positive 115 Open Platform App ID",
-            ));
-        }
         let internal_base = InternalBase::new(
             &layer
                 .internal_base
@@ -711,7 +691,6 @@ impl StaticConfig {
             data_dir,
             admin_token,
             master_key: layer.master_key.filter(|k| !k.is_empty()),
-            open115_app_id,
             log_level: layer.log_level.unwrap_or_default(),
             proxy_listen: layer
                 .proxy_listen
@@ -1079,7 +1058,6 @@ mod tests {
             (ENV_DATABASE_URL, "postgres://vane:pw@postgres:5432/vane"),
             (ENV_DATA_DIR, "/var/lib/vane"),
             (ENV_ADMIN_TOKEN, "admin-token"),
-            (ENV_OPEN115_APP_ID, "100197369"),
             (ENV_INTERNAL_BASE, "http://vane.lan:19798"),
         ]
     }
@@ -1123,6 +1101,16 @@ mod tests {
     }
 
     #[test]
+    fn open115_app_id_is_not_bootstrap_configuration() {
+        for value in ["100197369", "not-a-number"] {
+            let values = [("VANE_OPEN115_APP_ID", value)];
+            let env = map(&values);
+            assert_eq!(ConfigLayer::from_env(&env).unwrap(), ConfigLayer::default());
+        }
+        assert!(toml::from_str::<ConfigLayer>("open115_app_id = 100197369").is_err());
+    }
+
+    #[test]
     fn precedence_is_cli_over_env_over_toml_over_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let toml_path = dir.path().join("config.toml");
@@ -1132,7 +1120,6 @@ mod tests {
 database_url = "postgres://from-toml/vane"
 data_dir = "/data"
 admin_token = "toml-token"
-open115_app_id = 111
 log_level = "debug"
 proxy_listen = "0.0.0.0:9000"
 internal_base = "http://toml:19798"
@@ -1168,7 +1155,6 @@ trusted_proxy_hops = 2
         let env = map(&required);
         let cfg = StaticConfig::load_with(&ConfigLayer::default(), &env, &[]).unwrap();
         assert_eq!(cfg.config_file, None);
-        assert_eq!(cfg.open115_app_id, Some(100197369));
         assert_eq!(cfg.admin_listen, "127.0.0.1:19799".parse().unwrap());
         assert_eq!(cfg.video_extensions[0].as_str(), "mkv");
         assert_eq!(cfg.nfo_extension.as_str(), "nfo");
@@ -1260,14 +1246,6 @@ trusted_proxy_hops = 2
 
     #[test]
     fn env_parse_errors_name_the_variable() {
-        let err = ConfigLayer::from_env(&map(&[(ENV_OPEN115_APP_ID, "not-a-number")])).unwrap_err();
-        assert!(matches!(
-            err,
-            ConfigError::EnvVar {
-                key: ENV_OPEN115_APP_ID,
-                ..
-            }
-        ));
         let err = ConfigLayer::from_env(&map(&[(ENV_PROXY_LISTEN, "999.0.0.1:1")])).unwrap_err();
         assert!(matches!(
             err,
@@ -1292,22 +1270,9 @@ trusted_proxy_hops = 2
             database_url: Some(DatabaseUrl::new("x")),
             data_dir: Some(PathBuf::from("/data")),
             admin_token: Some(SecretString::new("t")),
-            open115_app_id: Some(1),
             internal_base: Some("http://vane:19798".into()),
             ..Default::default()
         };
-        assert_eq!(
-            StaticConfig::resolve(
-                ConfigLayer {
-                    open115_app_id: None,
-                    ..base()
-                },
-                None
-            )
-            .unwrap()
-            .open115_app_id,
-            None
-        );
         assert!(matches!(
             StaticConfig::resolve(
                 ConfigLayer {
@@ -1318,19 +1283,6 @@ trusted_proxy_hops = 2
             ),
             Err(ConfigError::Invalid {
                 field: "data_dir",
-                ..
-            })
-        ));
-        assert!(matches!(
-            StaticConfig::resolve(
-                ConfigLayer {
-                    open115_app_id: Some(0),
-                    ..base()
-                },
-                None
-            ),
-            Err(ConfigError::Invalid {
-                field: "open115_app_id",
                 ..
             })
         ));
@@ -1403,7 +1355,6 @@ trusted_proxy_hops = 2
             (ENV_MASTER_KEY, "hex:abcd"),
             (ENV_WEBHOOK_SECRET, "wh-s3cret"),
             (ENV_DATA_DIR, "/data"),
-            (ENV_OPEN115_APP_ID, "1"),
             (ENV_INTERNAL_BASE, "http://vane:19798"),
             (ENV_DATABASE_URL, "postgres://u:p@h/db"),
         ]);

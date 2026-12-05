@@ -251,6 +251,109 @@ async fn single_scan_pins_app_id_checks_pkce_and_commits_separate_envelopes() {
 
 #[tokio::test]
 #[ignore]
+async fn single_scan_invalid_app_id_is_visible_and_requires_a_new_session_after_settings_change() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, wire) = setup(&pool, Duration::from_secs(30)).await;
+        let mut last_uri = String::new();
+        for (stage, code, status) in [
+            ("/open/authDeviceCode", 40140106, 200),
+            ("/api/2.0/prompt.php", 40140110, 403),
+            ("/api/2.0/slogin.php", 40140109, 200),
+            ("/open/deviceCodeToToken", 40140118, 200),
+        ] {
+            wire.reset().await;
+            flow(&wire, "42", "42", false).await;
+            Mock::given(path(stage))
+                .respond_with(ResponseTemplate::new(status).set_body_json(
+                    json!({"state":false,"code":code,"message":"private-invalid-app-response"}),
+                ))
+                .expect(1)
+                .mount(&wire)
+                .await;
+            let uri = path_for(&start(&fx.app, "invalid-app", None).await);
+            let failed = wait(&fx.app, &uri, &["partial"]).await;
+            safe(&failed);
+            assert_eq!(failed["cookie_ready"], true);
+            assert_eq!(failed["openapi_ready"], false);
+            assert_eq!(failed["can_retry"], false);
+            assert_eq!(failed["error_code"], "app_id_invalid");
+            let error = failed["error"].as_str().unwrap();
+            assert!(
+                error.contains("App ID")
+                    && error.contains("全局设置")
+                    && error.contains("重新生成")
+            );
+            assert!(
+                accounts::get_by_name(&pool, "invalid-app")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            wire.verify().await;
+            let calls = wire.received_requests().await.unwrap().len();
+            assert_eq!(
+                admin_call(
+                    fx.app.clone(),
+                    "POST",
+                    &format!("{uri}/retry"),
+                    Some(TOKEN),
+                    None
+                )
+                .await
+                .0,
+                409
+            );
+            assert_eq!(wire.received_requests().await.unwrap().len(), calls);
+            last_uri = uri.clone();
+            if stage != "/open/deviceCodeToToken" {
+                admin_call(fx.app.clone(), "DELETE", &uri, Some(TOKEN), None).await;
+            }
+        }
+        admin_call(
+            fx.app.clone(),
+            "PUT",
+            "/api/v1/settings/115",
+            Some(TOKEN),
+            Some(json!({"app_id":"77"})),
+        )
+        .await;
+        let (_, old) = admin_call(fx.app.clone(), "GET", &last_uri, Some(TOKEN), None).await;
+        assert_eq!(old["app_id"], "100197369");
+        assert_eq!(old["error_code"], "app_id_invalid");
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "POST",
+                &format!("{last_uri}/retry"),
+                Some(TOKEN),
+                None
+            )
+            .await
+            .0,
+            409
+        );
+        admin_call(fx.app.clone(), "DELETE", &last_uri, Some(TOKEN), None).await;
+        wire.reset().await;
+        flow(&wire, "42", "42", false).await;
+        let fresh = start(&fx.app, "invalid-app", None).await;
+        assert_eq!(fresh["app_id"], "77");
+        let authorized = wait(&fx.app, &path_for(&fresh), &["authorized"]).await;
+        assert!(authorized["error_code"].is_null());
+        assert!(
+            wire.received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .any(|r| r.url.path() == "/open/authDeviceCode"
+                    && String::from_utf8_lossy(&r.body).contains("client_id=77"))
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
 async fn single_scan_partial_openapi_failure_retries_without_another_phone_scan() {
     event_cases::with_event_database(|pool| async move {
         let (fx, wire) = setup(&pool, Duration::from_secs(30)).await;
@@ -258,7 +361,7 @@ async fn single_scan_partial_openapi_failure_retries_without_another_phone_scan(
         Mock::given(path("/open/authDeviceCode"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(
-                    json!({"state":false,"code":40140118,"message":"private-token"}),
+                    json!({"state":false,"code":40110000,"message":"private-token"}),
                 ),
             )
             .up_to_n_times(1)

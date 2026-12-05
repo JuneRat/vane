@@ -3,13 +3,13 @@ import QRCode from "qrcode";
 import { ApiError, base, type Account, type Action, type Call } from "../../api";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import type { Open115Settings } from "../../pages/SettingsPage";
-import { Button } from "../ui/Button";
+import { Button, ButtonLink } from "../ui/Button";
 import { Field, Input } from "../ui/FormControls";
 
 type Session = {
   session_id: string; app_id: string; state: string; qrcode_content: string | null;
   expires_at: string; cookie_ready: boolean; openapi_ready: boolean; can_retry: boolean;
-  error: string | null; account_id: string | null;
+  error: string | null; error_code: string | null; account_id: string | null;
 };
 const terminal = ["authorized", "cancelled", "expired", "failed"];
 const labels: Record<string, string> = {
@@ -56,7 +56,7 @@ export function CombinedAuthFlow({ account, call, act, onCreated, onSaving }: {
         if (seq !== generation.current) return;
         if (e instanceof ApiError && e.status === 404) {
           ++generation.current;
-          show({ ...s, state: "expired", qrcode_content: null, cookie_ready: false, openapi_ready: false, can_retry: false, error: null });
+          show({ ...s, state: "expired", qrcode_content: null, cookie_ready: false, openapi_ready: false, can_retry: false, error: null, error_code: null });
         } else setError(String(e));
       });
     }, Math.max(0, Date.parse(expires) - Date.now()));
@@ -81,7 +81,7 @@ export function CombinedAuthFlow({ account, call, act, onCreated, onSaving }: {
         setError(String(e));
         if (e instanceof ApiError && e.status < 500 && e.status !== 429) {
           const s = current.current;
-          if (s) show({ ...s, state: e.status === 404 ? "expired" : "failed", qrcode_content: null, cookie_ready: false, openapi_ready: false, can_retry: false, error: null });
+          if (s) show({ ...s, state: e.status === 404 ? "expired" : "failed", qrcode_content: null, cookie_ready: false, openapi_ready: false, can_retry: false, error: null, error_code: null });
           return;
         }
       }
@@ -123,6 +123,7 @@ export function CombinedAuthFlow({ account, call, act, onCreated, onSaving }: {
     finally { running.current = false; if (seq === generation.current) setBusy(false); }
   }
   const saving = session?.state === "saving";
+  const invalidAppId = session?.error_code === "app_id_invalid";
   return <section className="space-y-4">
     <p className="text-sm text-muted">手机只需扫码一次，同时授权日常同步、播放与事件同步。事件 Cookie 过期后，OpenAPI 仍按自身授权状态运行。</p>
     <p className="text-sm text-muted">{settings.data?.app_id ? `全局 App ID：${settings.data.app_id}` : settings.loading ? "正在读取全局 App ID…" : "请先在全局设置中配置 115 App ID。"} <a className="text-accent hover:underline" href="#/settings">前往全局设置</a></p>
@@ -138,9 +139,10 @@ export function CombinedAuthFlow({ account, call, act, onCreated, onSaving }: {
         <li>事件登录：{session.cookie_ready ? "已取得" : "待完成"}</li>
         <li>OpenAPI：{session.openapi_ready ? "已验证" : "待完成"}</li>
       </ul>
-      {session.state === "partial" && <p className="text-sm text-warn">{session.openapi_ready ? "两份凭据已验证，重试仅重新保存。" : "已取得事件登录，OpenAPI 尚未完成。重试不需要再次手机扫码。"} 临时凭据在取消、会话到期或服务重启后清除。</p>}
+      {session.state === "partial" && !invalidAppId && <p className="text-sm text-warn">{session.openapi_ready ? "两份凭据已验证，重试仅重新保存。" : "已取得事件登录，OpenAPI 尚未完成。重试不需要再次手机扫码。"} 临时凭据在取消、会话到期或服务重启后清除。</p>}
       <div className="flex flex-wrap gap-2">
-        {session.can_retry && <Button type="button" loading={busy} onClick={() => void retry()}>{session.openapi_ready ? "重试保存" : "重试 OpenAPI 授权"}</Button>}
+        {invalidAppId && <ButtonLink href="#/settings">修改 App ID</ButtonLink>}
+        {session.can_retry && !invalidAppId && <Button type="button" loading={busy} onClick={() => void retry()}>{session.openapi_ready ? "重试保存" : "重试 OpenAPI 授权"}</Button>}
         {!terminal.includes(session.state) && <Button type="button" variant="ghost" disabled={busy || saving} onClick={() => void cancel()}>取消本次授权</Button>}
       </div>
     </div>}

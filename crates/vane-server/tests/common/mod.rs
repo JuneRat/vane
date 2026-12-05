@@ -789,7 +789,6 @@ pub fn test_env(data_dir: &std::path::Path, database_url: &str) -> MapEnv {
     env.set("VANE_DATABASE_URL", database_url);
     env.set("VANE_DATA_DIR", data_dir.to_str().unwrap());
     env.set("VANE_ADMIN_TOKEN", "test-token");
-    env.set("VANE_OPEN115_APP_ID", "100197369");
     env.set("VANE_INTERNAL_BASE", "http://vane.lan:19798");
     env.set("VANE_RESOLVER_LISTEN", "127.0.0.1:0");
     env.set("VANE_ADMIN_LISTEN", "127.0.0.1:0");

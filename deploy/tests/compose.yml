@@ -20,7 +20,6 @@ services:
       VANE_DATA_DIR: /data
       VANE_DATABASE_URL: postgres://fixture@postgres/source
       VANE_ADMIN_TOKEN: fixture
-      VANE_OPEN115_APP_ID: "1"
       VANE_INTERNAL_BASE: http://vane:19798
       VANE_MASTER_KEY: ${VANE_MASTER_KEY:-}
     healthcheck:

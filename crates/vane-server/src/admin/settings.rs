@@ -1,32 +1,25 @@
-//! Global application settings. The database override is read at session start.
+//! Global application settings. The saved App ID is read at session start.
 use super::*;
 use vane_db::repos::settings;
 
 #[derive(Serialize)]
 pub(super) struct Open115Settings {
     app_id: Option<String>,
-    startup_app_id: Option<String>,
     source: &'static str,
 }
 
 pub(super) async fn effective_app_id(app: &App) -> ApiResult<Option<u64>> {
-    Ok(settings::open115_app_id(&app.pool)
-        .await?
-        .or(app.cfg().open115_app_id))
+    Ok(settings::open115_app_id(&app.pool).await?)
 }
 
 pub(super) async fn get(State(state): State<Arc<AdminState>>) -> ApiResult<Response> {
     let stored = settings::open115_app_id(&state.app.pool).await?;
-    let startup = state.app.cfg().open115_app_id;
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         Json(Open115Settings {
-            app_id: stored.or(startup).map(|id| id.to_string()),
-            startup_app_id: startup.map(|id| id.to_string()),
+            app_id: stored.map(|id| id.to_string()),
             source: if stored.is_some() {
                 "database"
-            } else if startup.is_some() {
-                "startup"
             } else {
                 "unconfigured"
             },
