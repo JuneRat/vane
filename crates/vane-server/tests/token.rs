@@ -790,3 +790,95 @@ async fn disabled_accounts_and_unknown_drivers_are_refused() {
     let r = orch.load(acct).await.unwrap_err();
     assert!(matches!(r, OrchestrationError::AccountUnavailable(_)));
 }
+
+#[tokio::test]
+async fn rejected_pending_pair_never_falls_back_or_refreshes_an_unpersisted_version() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let acct = AccountId::generate();
+    let store = MemoryStore::arc(creds("A", "RA", -10));
+    *store.always_fail.lock().unwrap() = true;
+    let driver = MockDriver::shared();
+    driver.queue_refresh(Ok(tokens("B", "RB")));
+    let dir = MockDirectory::arc(vec![MockDirectory::active(acct)]);
+    let orch = orchestrator(store.clone(), driver.clone(), dir, fast_cfg());
+    let rejected = orch.load(acct).await.unwrap();
+    assert_eq!(rejected.access_token().expose(), "B");
+    assert_eq!(store.current().credentials.access_token().expose(), "A");
+    let reads = store.loads.load(SeqCst);
+    // Both readable-but-unwritable and fully unavailable stores preserve B.
+    for failed_reads in [0, 1] {
+        store.fail_next_loads.store(failed_reads, SeqCst);
+        let mut calls = Vec::new();
+        for _ in 0..8 {
+            let orch = orch.clone();
+            let rejected = rejected.clone();
+            calls.push(tokio::spawn(async move {
+                orch.refresh_rejected(acct, &rejected).await
+            }));
+        }
+        for call in calls {
+            assert!(
+                matches!(call.await.unwrap(), Err(OrchestrationError::PersistencePending(id)) if id == acct)
+            );
+        }
+        assert_eq!(store.loads.load(SeqCst), reads);
+        assert_eq!(driver.refresh_calls(), 1);
+        assert_eq!(orch.load(acct).await.unwrap().access_token().expose(), "B");
+    }
+    store.fail_next_loads.store(0, SeqCst);
+    *store.always_fail.lock().unwrap() = false;
+    driver.queue_refresh(Ok(tokens("C", "RC")));
+    let (first, second) = tokio::join!(
+        orch.refresh_rejected(acct, &rejected),
+        orch.refresh_rejected(acct, &rejected)
+    );
+    for result in [first, second] {
+        let pair = result.unwrap();
+        assert_eq!(pair.access_token().expose(), "C");
+        assert_eq!(pair.refresh_token().expose(), "RC");
+    }
+    assert_eq!(store.current().token_version, 3);
+    assert_eq!(
+        driver.refresh_calls(),
+        2,
+        "B persisted before its one refresh, concurrent callers share C"
+    );
+}
+
+#[tokio::test]
+async fn rejected_pending_pair_adopts_reauthorization_only_after_reading_the_winner() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let acct = AccountId::generate();
+    let store = MemoryStore::arc(creds("A", "RA", -10));
+    *store.always_fail.lock().unwrap() = true;
+    let driver = MockDriver::shared();
+    driver.queue_refresh(Ok(tokens("B", "RB")));
+    let dir = MockDirectory::arc(vec![MockDirectory::active(acct)]);
+    let orch = orchestrator(store.clone(), driver.clone(), dir, fast_cfg());
+    let rejected = orch.load(acct).await.unwrap();
+    store.external_refresh(creds("REAUTHORIZED", "NEW_REFRESH", 3600));
+    *store.always_fail.lock().unwrap() = false;
+    store.fail_next_loads.store(1, SeqCst);
+    assert!(matches!(
+        orch.refresh_rejected(acct, &rejected).await,
+        Err(OrchestrationError::Store(_))
+    ));
+    // A failed winner read must not discard the sole buffered pair. If writes
+    // fail again, it remains protected instead of silently selecting old state.
+    *store.always_fail.lock().unwrap() = true;
+    assert!(matches!(
+        orch.refresh_rejected(acct, &rejected).await,
+        Err(OrchestrationError::PersistencePending(_))
+    ));
+    *store.always_fail.lock().unwrap() = false;
+    let pair = orch.refresh_rejected(acct, &rejected).await.unwrap();
+    assert_eq!(pair.access_token().expose(), "REAUTHORIZED");
+    assert_eq!(pair.refresh_token().expose(), "NEW_REFRESH");
+    assert_eq!(store.current().token_version, 2);
+    assert_eq!(
+        driver.refresh_calls(),
+        1,
+        "the reauthorization winner needs no refresh"
+    );
+    assert_eq!(orch.load(acct).await.unwrap(), pair);
+}

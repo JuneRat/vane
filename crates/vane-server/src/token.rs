@@ -98,6 +98,9 @@ pub enum OrchestrationError {
     /// The shared upstream quota gate refused this attempt before HTTP.
     #[error("upstream quota admission refused")]
     AdmissionDenied,
+    /// A rejected fresh pair is still the only copy after a failed CAS write.
+    #[error("refreshed credentials for account {0} are awaiting persistence")]
+    PersistencePending(AccountId),
 }
 
 impl From<ServerError> for OrchestrationError {
@@ -113,6 +116,11 @@ impl From<ServerError> for OrchestrationError {
 pub type OrchestratorResult<T> = std::result::Result<T, OrchestrationError>;
 
 type AccountLocks = Mutex<HashMap<AccountId, Arc<AsyncMutex<()>>>>;
+
+enum RefreshReason<'a> {
+    Version(u64),
+    Rejected(&'a Credentials),
+}
 
 /// Fresh tokens that could not be persisted yet (DB blip). Keyed by account
 /// with the version they were produced from; the next load re-attempts the
@@ -183,6 +191,8 @@ impl TokenOrchestrator {
         &self,
         account_id: AccountId,
     ) -> OrchestratorResult<(Credentials, u64)> {
+        let lock = self.account_lock(account_id);
+        let serialised = lock.lock().await;
         self.ensure_usable(account_id).await?;
         if let Some(buffered) = self.try_persist_pending(account_id).await? {
             return Ok(buffered);
@@ -194,6 +204,7 @@ impl TokenOrchestrator {
         {
             return Ok((stored.credentials, stored.token_version));
         }
+        drop(serialised);
         self.refresh_locked(account_id, stored.token_version).await
     }
 
@@ -382,20 +393,15 @@ impl TokenOrchestrator {
     /// looked valid (kicked by a newer login, clock skew): refresh it right
     /// away. The refresh is double-checked under the locks like any other, so
     /// a concurrent winner's pair is reused and the same `token_version` is
-    /// never refreshed twice; a pair that is no longer the stored one means
-    /// someone already refreshed, and the stored pair is returned as is.
+    /// never refreshed twice. Pending persistence is resolved first; a refused
+    /// pending pair cannot fall back to the database's older pair.
     pub async fn refresh_rejected(
         &self,
         account_id: AccountId,
         rejected: &Credentials,
     ) -> OrchestratorResult<Credentials> {
-        self.ensure_usable(account_id).await?;
-        let stored = self.store.load(account_id).await?;
-        if stored.credentials.access_token().expose() != rejected.access_token().expose() {
-            return Ok(stored.credentials);
-        }
         Ok(self
-            .refresh_locked(account_id, stored.token_version)
+            .refresh_serialized(account_id, RefreshReason::Rejected(rejected))
             .await?
             .0)
     }
@@ -429,6 +435,15 @@ impl TokenOrchestrator {
         account_id: AccountId,
         expected_version: u64,
     ) -> OrchestratorResult<(Credentials, u64)> {
+        self.refresh_serialized(account_id, RefreshReason::Version(expected_version))
+            .await
+    }
+
+    async fn refresh_serialized(
+        &self,
+        account_id: AccountId,
+        reason: RefreshReason<'_>,
+    ) -> OrchestratorResult<(Credentials, u64)> {
         let lock = self.account_lock(account_id);
         let _serialised = lock.lock().await;
         let advisory = match &self.advisory_locks {
@@ -440,7 +455,7 @@ impl TokenOrchestrator {
             ),
             None => None,
         };
-        let out = self.refresh_under_lock(account_id, expected_version).await;
+        let out = self.refresh_under_lock(account_id, reason).await;
         // database.md §5.2 #3: release the lock explicitly so the session
         // goes back to the pool. Dropping the guard would detach and destroy
         // a connection on every refresh.
@@ -456,16 +471,42 @@ impl TokenOrchestrator {
     async fn refresh_under_lock(
         &self,
         account_id: AccountId,
-        expected_version: u64,
+        reason: RefreshReason<'_>,
     ) -> OrchestratorResult<(Credentials, u64)> {
-        if let Some(buffered) = self.try_persist_pending(account_id).await? {
-            return Ok(buffered);
-        }
+        self.ensure_usable(account_id).await?;
+        let buffered = self.try_persist_pending(account_id).await?;
+        let latest = if let Some((credentials, token_version)) = buffered {
+            match reason {
+                RefreshReason::Version(_) => return Ok((credentials, token_version)),
+                RefreshReason::Rejected(rejected) => {
+                    if credentials.access_token().expose() != rejected.access_token().expose() {
+                        return Ok((credentials, token_version));
+                    }
+                    if self
+                        .pending
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .contains_key(&account_id)
+                    {
+                        return Err(OrchestrationError::PersistencePending(account_id));
+                    }
+                }
+            }
+            StoredCredentials::new(credentials, token_version)
+                .map_err(|e| CredentialStoreError::Backend(Box::new(e)))?
+        } else {
+            self.store.load(account_id).await?
+        };
         // Double check under both locks: only an advanced token_version proves
         // a concurrent winner — an access token can be refused by 115 while
         // still looking unexpired (kicked by a newer login).
-        let latest: StoredCredentials = self.store.load(account_id).await?;
-        if latest.token_version != expected_version {
+        let changed = match reason {
+            RefreshReason::Version(expected) => latest.token_version != expected,
+            RefreshReason::Rejected(rejected) => {
+                latest.credentials.access_token().expose() != rejected.access_token().expose()
+            }
+        };
+        if changed {
             return Ok((latest.credentials, latest.token_version));
         }
         if let Some(until) = self.directory.refresh_cooldown_until(account_id).await?
@@ -603,8 +644,8 @@ impl TokenOrchestrator {
     /// Re-attempt a buffered persistence; `Some((pair, version))` when a pair
     /// was pending — the stored successor when it landed, the buffered pair
     /// under its original version while the store still refuses it. The
-    /// buffer is dropped on `VersionConflict` (a winner is stored; `None`
-    /// sends the caller down the normal read path).
+    /// buffer is dropped on `VersionConflict` only after the winner is read.
+    /// Every caller holds the account mutex through selection and publication.
     async fn try_persist_pending(
         &self,
         account_id: AccountId,
@@ -632,11 +673,12 @@ impl TokenOrchestrator {
             }
             Err(CredentialStoreError::VersionConflict { .. }) => {
                 vane_core::metrics::token("cas_conflict");
+                let winner = self.store.load(account_id).await?;
                 self.pending
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(&account_id);
-                Ok(None)
+                Ok(Some((winner.credentials, winner.token_version)))
             }
             Err(_) => {
                 // Still cannot persist: keep using the fresh pair from memory

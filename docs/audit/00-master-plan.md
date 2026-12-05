@@ -1,6 +1,6 @@
 # Codex / GPT 审计汇总裁决与修复路线图
 
-STATUS: REARBITRATED / 5_DONE / 1_PENDING_VERIFY / 9_TODO / 1_DEFERRED
+STATUS: REARBITRATED / 6_DONE / 1_PENDING_VERIFY / 8_TODO / 1_DEFERRED
 
 - 重新裁决日期：2026-12-05，Asia/Shanghai。
 - 当前核验基线：`main` @ `5a90a17b95a12ec3df85d43aee5a5e06fbacf286`，`0.4.0-dev`，包含既有未提交工作树。原始报告大多记录 `1149771`；GPT L2 在修复并行进行时读取过变化中的工作树，GPT L3 未重新确认 HEAD，因此不得把所有报告当作同一提交的快照。
@@ -19,13 +19,13 @@ STATUS: REARBITRATED / 5_DONE / 1_PENDING_VERIFY / 9_TODO / 1_DEFERRED
 
 | 当前处置状态 | P1 | P2 | 合计 | 含义 |
 | --- | ---: | ---: | ---: | --- |
-| DONE | 2 | 3 | 5 | AUD-01/05/06/10/12，源码与回归验证相符 |
+| DONE | 2 | 4 | 6 | AUD-01/05/06/10/12/13，源码与回归验证相符 |
 | PENDING_VERIFY | 1 | 0 | 1 | AUD-02，代码和自动化已完成，真实恢复演练未完成 |
-| TODO | 3 | 6 | 9 | 仍有明确待处理工作 |
+| TODO | 3 | 5 | 8 | 仍有明确待处理工作 |
 | DEFERRED | 0 | 1 | 1 | AUD-14，已声明的容量限制，等待测量驱动的治理 |
 | 合计 | 6 | 10 | 16 | 已修复项保留发现时的严重度用于追溯 |
 
-因此，**仍有代码或部署治理待处理的项目为 10 项（3 个 P1、7 个 P2，含 1 个 DEFERRED）；另有 1 项仅待人工演练。** 不能把历史 P1 六项说成当前仍有六项代码缺陷，也不能把四项代码修复说成审计已全部关闭。
+因此，**仍有代码或部署治理待处理的项目为 9 项（3 个 P1、6 个 P2，含 1 个 DEFERRED）；另有 1 项仅待人工演练。** 不能把历史 P1 六项说成当前仍有六项代码缺陷，也不能把四项代码修复说成审计已全部关闭。
 
 独立性采用保守口径：
 
@@ -62,7 +62,7 @@ STATUS: REARBITRATED / 5_DONE / 1_PENDING_VERIFY / 9_TODO / 1_DEFERRED
 | AUD-10 | GPT-L3-01 | [已核实] 源码链路；隔离受限不加票 | P1 | 全局游标先推进，跨 worker 的 staging 提交未同步 | `crates/vane-sync/src/pipeline.rs :: bfs_worker`；`crates/vane-db/src/repos/sync_runs.rs :: commit_page` | DONE / Phase 1 后续已执行 |
 | AUD-11 | GPT-L2-01、GPT-L3-02 | [已核实] 源码链路 | P1 | 外部替换后仍按历史登记路径更新、移动或删除 | `crates/vane-sync/src/materialize.rs :: ensure_owned_content / move_row`；`crates/vane-sync/src/deletes.rs :: unlink_registered`；`crates/vane-sync/src/approval.rs :: unlink_with` | TODO / Phase 2 优先 |
 | AUD-12 | GPT-L2-02、GPT-L3-03 | [已核实] 源码链路 | P2 | 审批复核提前报告成功，真实 429 不反馈共享冷却 | `crates/vane-sync/src/approval.rs :: RecheckCtx::acquire / remote_state`；`crates/vane-sync/src/quota.rs :: QuotaGovernor::on_success` | DONE / Phase 1 后续已执行 |
-| AUD-13 | GPT-L2-03、GPT-L3-04 | [已核实] ISOLATION_LIMITED | P2 | pending 凭据被拒时，只凭 token 不同误用数据库旧值 | `crates/vane-server/src/token.rs :: TokenOrchestrator::refresh_rejected / try_persist_pending` | TODO / Phase 1 后续 |
+| AUD-13 | GPT-L2-03、GPT-L3-04 | [已核实] ISOLATION_LIMITED | P2 | pending 凭据被拒时，只凭 token 不同误用数据库旧值 | `crates/vane-server/src/token.rs :: TokenOrchestrator::refresh_rejected / try_persist_pending` | DONE / Phase 1 后续已执行 |
 | AUD-14 | GPT-L1-03 | [已核实] 已知容量限制 | P2 | 部分运行仍加载全任务路径，FULL/staging 线性驻留 | `crates/vane-sync/src/materialize.rs :: run`；`crates/vane-db/src/repos/media_files.rs :: live_local_paths` | DEFERRED / Phase 3 测量后定界 |
 | AUD-15 | GPT-L1-04 | [已核实] 配置；实际权限待查 | P2 | 默认应用身份复用 PostgreSQL 初始化身份 | `docker-compose.yml :: services.vane.environment / services.postgres.environment`；`deploy/fnos/compose.yaml :: services` | TODO / Phase 2 部署治理 |
 | AUD-16 | GPT-L1-05 | [已核实] 配置；实际连接待查 | P2 | 原始密码直接插入 URI，结构分隔符改变连接串 | `docker-compose.yml :: services.vane.environment.VANE_DATABASE_URL`；`deploy/fnos/init.sh :: 凭据生成段` | TODO / Phase 1 后续 |
@@ -291,6 +291,8 @@ capture 对每实例复制全任务根，内存 Arc 的共享不会延续到 JSO
 
 ### AUD-13：pending 恢复不能只比较 token 字符串
 
+**2026-12-05 修复更新：DONE。** pending 与存储版本在账号锁内协调，拒绝旧凭据回退，失败持久化/CAS 赢家/读失败/并发回归通过，详见 [修复日志](04-fix-log.md)。以下保留发现时证据。
+
 `crates/vane-server/src/token.rs :: TokenOrchestrator::refresh_rejected`：
 
 ```rust
@@ -380,7 +382,7 @@ vane_pg_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 | AUD-06 DONE | 已修改错误分类、审批 PG 回归及 database | auto-test | 无语义依赖，历史顺序在 AUD-01 后 | 两处读取故障后同一审批、文件、冻结状态保留，恢复后可重试；业务 stale 仍可关闭 | 回退前暂停受影响审批；异常状态用受支持重扫/审批收敛，禁止批量直接改状态 |
 | AUD-10 DONE | bfs_worker、BfsState、页提交协调与恢复契约；网络仍在事务外 | auto-test | 无；先固定双 worker 交错 | A 推进后暂停、B 尝试提交、崩溃/续扫，检查点不越过未入库 A；反向提交不丢页；含过滤页、失败提交与 FULL 零误缺失/删除回归；PG 测试 ignore | 回退前停止相关扫描；受影响断点按明确重扫流程重建，不继续信任可能超前的 checkpoint |
 | AUD-12 DONE | 审批复核结果反馈与现有 Sync 冷却入口，同步配额契约 | auto-test | 保持 AUD-01/06 的待审语义 | 真成功才 on_success；真实 429 反馈且持久冷却；半开、鉴权重放后 429、本地配额拒绝分别覆盖，未验证项不删盘 | 回退前暂停受影响远端审批；保留已有冷却，不清状态以强行重试 |
-| AUD-13 TODO | refresh_rejected 与 pending/版本事实源、账号互斥，更新 Token 契约 | auto-test | 无硬依赖；与 AUD-03 协调接口 | Mock 构造 DB 可读写失败、pending B 被拒；不得返回旧 A；覆盖 CAS 赢家、重新授权、读失败及同一版本不二次错误轮换 | 停止新刷新，确认 pending 已持久化后回退；不得恢复旧凭据或丢弃缓冲 |
+| AUD-13 DONE | refresh_rejected 与 pending/版本事实源、账号互斥，更新 Token 契约 | auto-test | 无硬依赖；与 AUD-03 协调接口 | Mock 构造 DB 可读写失败、pending B 被拒；不得返回旧 A；覆盖 CAS 赢家、重新授权、读失败及同一版本不二次错误轮换 | 停止新刷新，确认 pending 已持久化后回退；不得恢复旧凭据或丢弃缓冲 |
 | AUD-16 TODO | 根 Compose 的原始密码/连接参数构造及文档；核对 fnOS 兼容 | auto-test＋manual-verify | 不依赖 AUD-15；接口需兼容旧卷 | 合成含 `#`、`/`、`?`、`%` 的密码经真实 SQLx 与隔离新卷连接；旧卷无需改实际密码；正常 fnOS 生成流程通过；日志不输出连接串 | 保留数据库原密码和数据卷；回到已验证连接配置，禁止靠删卷重置解决 |
 
 ### Phase 2：一致性、安全与部署加固

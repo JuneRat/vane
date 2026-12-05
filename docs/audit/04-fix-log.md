@@ -69,8 +69,8 @@
 | 合并ID | 原始编号 | 状态 | Commit Hash | 验证方式与结果 | 备注 |
 | --- | --- | --- | --- | --- | --- |
 | AUD-10 | GPT-L3-01 | DONE | `978c765` | fmt / 严格 workspace Clippy / workspace test 全通过（367 passed / 186 ignored）；隔离 PG 2 项通过 | 页提交和全局检查点串行发布 |
-| AUD-12 | GPT-L2-02、GPT-L3-03 | DONE | 本项提交（下项回填） | fmt / 严格 Clippy / workspace test 全通过（367 passed / 187 ignored）；隔离 PG 审批 5 项通过 | 真实响应反馈与持久冷却 |
-| AUD-13 | GPT-L2-03、GPT-L3-04 | TODO | — | 待执行 | pending 凭据与数据库版本 |
+| AUD-12 | GPT-L2-02、GPT-L3-03 | DONE | `373ec8f` | fmt / 严格 Clippy / workspace test 全通过（367 passed / 187 ignored）；隔离 PG 审批 5 项通过 | 真实响应反馈与持久冷却 |
+| AUD-13 | GPT-L2-03、GPT-L3-04 | DONE | 本项提交（下项回填） | fmt / 严格 Clippy / workspace test 全通过（369 passed / 187 ignored）；Token 20 项通过 | pending 与版本选择受同一账号锁保护 |
 | AUD-16 | GPT-L1-05 | TODO | — | 待执行 | 原始数据库密码与 URI 分离 |
 
 ### AUD-10 后续修复
@@ -85,3 +85,9 @@
 - 非 429 错误及取消释放半开探测占用，保留半开状态与 AIMD 因子；鉴权刷新后的唯一重放再次获取配额。实际 429 和失败均保持未验证条目 PENDING，不删盘。
 - 新增真实 PG＋Mock 回归覆盖搜索、父目录列举、AuthExpired→刷新→429，阻塞 HTTP 验证半开未提前关闭，验证本地拒绝无调用/无第二次减速、冷却持久化、后续成功关闭熔断。连同已有完整性/DB 故障等审批回归 5 passed；首次编译的测试类型导入路径错误已修正。
 - fmt、严格 workspace Clippy、workspace test 均 exit 0，默认 367 passed / 187 ignored / 0 failed。
+
+### AUD-13 后续修复
+
+- `refresh_rejected` 在账号互斥＋刷新会话锁内处理 pending、读取版本及选择凭据。pending 自身被拒且仍不能持久化时返回类型化 PersistencePending，保留缓冲，不返回数据库旧 Token、不刷新已轮换的旧 refresh token。持久化成功后才能刷新新版本；正常 load 的 pending 操作也在同一账号互斥内。
+- CAS 冲突后成功读取赢家才移除 pending，读失败保留；恢复后采用重新授权/并发刷新赢家。新增测试覆盖每轮 8 个并发调用、DB 可读写失败及读写失败、恢复后唯一刷新、重新授权赢家及冲突后读失败。
+- Token 专项 20 passed；fmt、严格 workspace Clippy、workspace test 均 exit 0（369 passed / 187 ignored / 0 failed）。本项只关闭存活进程中的凭据选错；AUD-03 的强制取消与进程退出恢复仍 TODO。
