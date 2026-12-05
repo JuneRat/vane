@@ -22,7 +22,9 @@ def identity(env, version):
     if not SHA.fullmatch(revision) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise ValueError("invalid repository or revision")
     ref = env.get("GITHUB_REF", "")
-    if env.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
+    if env.get("GITHUB_EVENT_NAME") == "workflow_dispatch" or (
+        env.get("GITHUB_EVENT_NAME") == "push" and ref.startswith("refs/heads/")
+    ):
         if ref != "refs/heads/" + env.get("VANE_DEFAULT_BRANCH", ""):
             raise ValueError("candidate runs must use the default branch")
         tag = "candidate-" + revision

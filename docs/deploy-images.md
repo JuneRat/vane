@@ -1,12 +1,61 @@
-# 预构建镜像部署
+# Docker 公开镜像发布与 NAS 试用
 
-镜像仓库为 `ghcr.io/junerat/vane`，支持 `linux/amd64` 和 `linux/arm64`。是否已有可下载候选、具体 revision/digest 和通过范围，以 [候选验收记录](acceptance-0.4-candidate.md) 与对应成功的 **Images** 工作流为准。当前版本仍为 `0.4.0-dev`，镜像发布不代表正式 0.4 封板或真机兼容验收。
+目标镜像仓库为 `ghcr.io/junerat/vane`，流水线构建 `linux/amd64` 和 `linux/arm64`。**截至 2026-12-05 本次交接，尚未取得 GHCR 发布成功和匿名拉取证据，不能直接把下文示例当成已存在的公开镜像。** 先由仓库维护者完成第 0 节，得到安装包和实际 digest，再在 NAS 执行第 1–3 节。
+
+当前版本仍为 `0.4.0-dev`。本地门禁已通过，但镜像发布、NAS 试用和正式 0.4 封板分别记录，见 [候选验收记录](acceptance-0.4-candidate.md)。本文使用 GHCR；未配置 Docker Hub，NAS 拉取公开镜像时不需要 Docker Hub 账号。
+
+## 0. 维护者：发布公开候选镜像
+
+### 0.1 触发候选发布
+
+仓库为 `https://github.com/JuneRat/vane`，默认分支 `main`。GitHub → 仓库 → **Actions → Images → Run workflow**，分支选 `main`，勾选 `publish` 后运行。只运行 CI 或保持 `publish=false` 都不会推送镜像。此操作不建立正式 `v0.4.0` tag。
+
+也可以在已登录 GitHub CLI 的电脑执行：
+
+```sh
+gh workflow list --repo JuneRat/vane
+gh workflow run images.yml --repo JuneRat/vane --ref main -f publish=true
+gh run list --repo JuneRat/vane --workflow images.yml --limit 5
+```
+
+找到刚触发的运行 ID，查看其所有检查与两个架构的构建；`publish` 成功后才算镜像上传完成。下载同一运行的部署 artifact：
+
+```sh
+# 替换为刚触发的实际运行 ID。
+RUN_ID='替换为运行ID'
+gh run watch "$RUN_ID" --repo JuneRat/vane --exit-status
+gh run download "$RUN_ID" --repo JuneRat/vane \
+  --pattern 'vane-deploy-*' --dir ./vane-release-download
+```
+
+如果 `Images` 未出现或命令返回 workflow 404：确认默认分支是 `main`，且仓库内存在 `.github/workflows/images.yml`，刷新 Actions 并检查是否有工作流语法错误。本仓库已加入发布文件变更的 `main` push 验证触发，用于显式激活/校验工作流；该自动验证不会发布镜像。不要为激活工作流随意建立正式版本 tag。
+
+成功运行的摘要和 `image.json` 提供真实的 `candidate-<完整 SHA>` 标签和 `ghcr.io/junerat/vane@sha256:...` 引用。后续全部使用该引用，不使用不存在的 `latest`。
+
+### 0.2 首次将 GHCR 包设为 Public
+
+首次推送后，在 GitHub 个人主页 **JuneRat → Packages → vane → Package settings**，在 **Danger Zone → Change visibility** 中选择 **Public** 并按页面确认。代码仓库公开不会自动把 GHCR 包变成公开；此项是包管理员的首次设置。工作流使用内置 `GITHUB_TOKEN` 上传，无需把个人 Token 放入仓库、Compose 或 NAS。
+
+在一台没有登录 GHCR 的 Docker 主机上，以 `image.json` 中的实际引用验证匿名访问：
+
+```sh
+IMAGE='ghcr.io/junerat/vane@sha256:替换为实际的64位digest'
+docker buildx imagetools inspect "$IMAGE"
+docker pull "$IMAGE"
+docker run --rm --network none "$IMAGE" version
+```
+
+清单应有且仅有 `linux/amd64` 和 `linux/arm64` 两个平台；`version` 必须与包内 `RELEASE.json` 的版本和 revision 一致。只有在未登录 GHCR 的主机上拉取成功，才能确认普通 NAS 用户可公开拉取。已登录账户的拉取成功不能作为匿名访问证据。
+
+GitHub 操作依据：[手动运行工作流](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)、[包权限与可见性](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)。
 
 ## 1. 获取匹配的安装包
 
 在 GitHub 仓库 `JuneRat/vane` 的 Actions → Images 中，选择目标提交且全部通过的发布运行，下载 `vane-deploy-candidate-<完整 SHA>` artifact。GitHub 下载 Actions artifact 需要登录，保留期为 90 天，请另行保存用于恢复。版本 tag 发布的包同时附在对应 GitHub Release 中。
 
 解压 artifact ZIP，得到 `vane-deploy.tar.gz`、`SHA256SUMS` 和 `image.json`。在 NAS 上：
+
+使用 `gh run download` 时 ZIP 已自动解压；进入下载目录中实际包含 `vane-deploy.tar.gz` 的目录，后续命令相同。
 
 ```sh
 sha256sum -c SHA256SUMS
@@ -33,6 +82,22 @@ sudo docker compose ps -a
 ```
 
 初始化只对全新目录运行一次，生成维护密码、运行密码、管理员令牌和 UID 10001 的媒体目录。已有 `.env` 或媒体目录会拒绝初始化。`migrate` 成功退出 0 后 Vane 才会启动。面板/播放/Emby 地址和后续设置见 [飞牛部署指南第 3–5 节](deploy-fnos.md#3-设置全新-emby)。两份凭据可以用当前默认的联合扫码入口获取；真实手机串联验收状态见 [双凭据授权](open115-single-scan-auth.md)。
+
+首次建议使用全新部署目录和新 Emby，不接管已有媒体目录。在 NAS 本地终端读取管理员令牌并登录，令牌只用于你自己的面板，不发送到聊天或问题单：
+
+```sh
+sudo sed -n 's/^VANE_ADMIN_TOKEN=//p' .env
+sudo docker compose exec vane vane version
+sudo docker compose exec vane vane healthcheck
+```
+
+| 入口 | 地址 |
+| --- | --- |
+| Vane 管理台 | `http://NAS_IP:19799` |
+| Emby 首次设置 | `http://NAS_IP:8096` |
+| 播放器连接 Vane | `http://NAS_IP:8097` |
+
+初始化会把入口绑定到你输入的 NAS 局域网地址；`19798` 与 PostgreSQL 不发布到宿主。若 NAS 已有应用占用 8096/8097/19799，请在启动前核对映射，勿停止无关服务来腾出端口。
 
 ## 3. 通用 Linux NAS 全新部署
 
@@ -71,6 +136,7 @@ docker compose ps -a
 
 ## 5. 发布规则与维护
 
+- **发布文件自动验证**：`main` 上修改 Images 工作流、发布脚本或 Dockerfile 时自动运行验证，`publish` job 跳过，不自动推送候选。
 - **手动验证**：在默认分支运行 Images，`publish=false` 是默认值。完整 CI 与两个原生架构构建/启动/受限账号/恢复演练通过后，只保留测试镜像 artifact，不推送 GHCR。
 - **候选发布**：默认分支手动选择 `publish=true`。标签是 `candidate-<完整 SHA>`；版本仍可为 `0.4.0-dev`。候选不更新稳定标签。
 - **版本发布**：推送 `vX.Y.Z` 或 `vX.Y.Z-rc.N`，必须与 `Cargo.toml` 的工作区版本完全一致；不接受 `dev` 标签或旧阶段标签。发布须通过相同门禁；不会写入 `latest`。
@@ -80,3 +146,26 @@ docker compose ps -a
 - **失败恢复**：若镜像已推送而安装包上传失败，不要覆盖标签重新发布。核对已有 manifest 和 revision，在对应源码 checkout 执行 `python3 deploy/release.py bundle <空输出目录> --image <已核验的 digest 引用> --revision <完整 SHA>` 恢复安装包。该命令只打包，不替代镜像验收；只有全部通过的运行及核实后的 digest 才能用于分发。
 
 脚本和工作流见 [release.py](../deploy/release.py)、[Images](../.github/workflows/images.yml)。自动化与本地模拟不覆盖手机扫码、Intel NAS、真实客户端或公网跨出口播放；这些仍按候选验收表单独执行。
+
+## 6. NAS 首次试用顺序与问题定位
+
+1. 在 Emby 完成初始化，电影库指向 `/media/Movies`，电视剧库指向 `/media/TV`，关闭向媒体目录写 NFO/图片；生成给 Vane 使用的 Emby API Key。
+2. Vane「全局设置」保存有效的 115 App ID，添加账号并完成扫码。两项授权分别核对结果；部分授权失败按提示重试。
+3. 添加 Emby，容器内上游填 `http://emby:8096`，监听端口 `8097`，两侧路径映射都填 `/media`，测试连接后读取媒体库。已有其他 Emby 部署须使用它的实际可达地址和映射。
+4. 建立任务并绑定相应媒体库，首次只选一个可控的小目录做手动扫描；确认受管 `.strm` 和元数据出现，检查任务记录及 Emby 刷库。
+5. 客户端手动连接 `http://NAS_IP:8097`，检查播放、拖动、音轨、字幕和转码回源；记录播放器/媒体服务器具体版本。302 成功不等于客户端访问 115 CDN 成功。
+6. 在测试目录新增或改名一个样本，观察事件 → 入库 → 刷库 → 播放；再重启 Vane 检查恢复。需要暂停试用时使用 `docker compose stop`，保留卷和目录。
+7. 用第 4 节备份命令生成备份，再执行一次隔离 `drill`。完成后将通过/未通过项填入 [客户端验收表](client-acceptance.md)，未实测保持待测。
+
+| 现象 | 先检查 |
+| --- | --- |
+| `ghcr.io` 返回 denied / unauthorized | 包是否 Public、引用和大小写是否准确；目标为 `ghcr.io/junerat/vane` |
+| manifest unknown / not found | 发布 job 是否成功、是否用了真实标签/digest；没有 `latest` 标签 |
+| no matching manifest | `uname -m` 与镜像平台；ARM NAS 使用通用模板，不使用固定 amd64 的飞牛模板 |
+| Vane 没启动，migrate 非 0 | `docker compose logs --tail=100 migrate postgres`；保留旧维护密码，为运行账号设置独立密码 |
+| 管理台打不开 | `docker compose ps -a`、NAS IP、端口冲突；通用模板的管理入口仅回环 |
+| 输出目录无权限 | 专用目录是否允许 UID 10001 写入、两侧挂载路径是否一致 |
+| 8097 返回无路由 | 先保存媒体服务器的监听端口配置，再测试客户端入口 |
+| 302 后黑屏或 403 | 查看播放诊断、UA 与公网出口；记录实际客户端访问结果 |
+
+排错时可提供镜像引用、`version` 输出、NAS/Docker/媒体端/客户端版本、失败步骤和经过检查的脱敏日志。不要提供 `.env`、主密钥、Token、Cookie、API Key、完整直链或完整展开后的 Compose 配置。

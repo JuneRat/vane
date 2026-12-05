@@ -32,6 +32,10 @@ class ReleaseIdentityTests(unittest.TestCase):
             release.identity(dict(self.env, GITHUB_REF="refs/heads/feature"), "0.4.0-dev")
         with self.assertRaises(ValueError):
             release.identity(dict(self.env, VANE_DEFAULT_BRANCH=""), "0.4.0-dev")
+        self.assertEqual(release.identity(dict(self.env, GITHUB_EVENT_NAME="push"), "0.4.0-dev"),
+                         release.identity(self.env, "0.4.0-dev"))
+        with self.assertRaises(ValueError):
+            release.identity(dict(self.env, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/topic"), "0.4.0-dev")
 
     def test_release_requires_exact_stable_or_rc_version(self):
         for version in ("0.4.0", "0.4.0-rc.1"):

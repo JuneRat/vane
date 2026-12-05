@@ -73,6 +73,14 @@ mod support {
         Uuid::now_v7().simple().to_string()
     }
 
+    pub(crate) fn pg_now() -> OffsetDateTime {
+        // PostgreSQL timestamps persist microseconds; Linux clocks can return
+        // nanoseconds. Exact round-trip fixtures must use representable values.
+        let now = OffsetDateTime::now_utc();
+        now.replace_nanosecond(now.nanosecond() / 1_000 * 1_000)
+            .unwrap()
+    }
+
     pub(crate) async fn account(pool: &PgPool, key: &MasterKey) -> Account {
         let a = Account::register(
             &format!("acct-{}", tag()),
@@ -131,7 +139,7 @@ mod support {
             10,
             None,
             None,
-            OffsetDateTime::now_utc(),
+            pg_now(),
         )
         .unwrap()
     }
@@ -791,7 +799,7 @@ async fn phase1_upgrade_body(pool: PgPool, key: Arc<MasterKey>) {
     .unwrap();
     assert!(!has_phase2, "0001 alone must not know the Phase 2 columns");
 
-    let now = OffsetDateTime::now_utc();
+    let now = pg_now();
     let mut account_ids = Vec::new();
     // Three Phase 1 `quota_config` shapes: the column default, the exact pair
     // Phase 1 wrote, and a partial override.
