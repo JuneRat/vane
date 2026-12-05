@@ -1,0 +1,142 @@
+name: Images
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a candidate to GHCR after all checks pass
+        type: boolean
+        default: false
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  metadata:
+    runs-on: ubuntu-24.04
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - id: meta
+        name: Validate release identity
+        env:
+          VANE_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python3 deploy/release.py metadata >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: metadata
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: metadata
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the native image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          provenance: false
+          tags: vane:release-${{ matrix.arch }}
+          build-args: |
+            VANE_BUILD_REVISION=${{ github.sha }}
+            VANE_IMAGE_SOURCE=https://github.com/${{ github.repository }}
+          cache-from: type=gha,scope=vane-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=vane-${{ matrix.arch }}
+      - name: Verify architecture and embedded revision
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.metadata.outputs.version }}
+        run: |
+          test "$(docker image inspect "vane:release-$ARCH" --format '{{.Os}}/{{.Architecture}}')" = "linux/$ARCH"
+          test "$(docker run --rm --network none "vane:release-$ARCH" version)" = "vane $VERSION ($GITHUB_SHA)"
+      - name: Rehearse migration, restricted runtime and recovery
+        env:
+          VANE_TEST_RUNTIME_IMAGE: vane:release-${{ matrix.arch }}
+        run: |
+          docker pull postgres:18-alpine
+          python3 -m unittest deploy.tests.test_runtime_role -v
+      - name: Export the tested image
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: docker save -o "$RUNNER_TEMP/vane-$ARCH.tar" "vane:release-$ARCH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vane-image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/vane-${{ matrix.arch }}.tar
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    needs: [metadata, checks, build]
+    if: github.event_name == 'push' || inputs.publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: docker/setup-buildx-action@v3
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: vane-image-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/images
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish only the tested images and verify the manifest
+        env:
+          VANE_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          VANE_IMAGE: ${{ needs.metadata.outputs.image }}
+          VANE_IMAGE_TAG: ${{ needs.metadata.outputs.tag }}
+          VANE_RELEASE_VERSION: ${{ needs.metadata.outputs.version }}
+        run: python3 deploy/release.py publish "$RUNNER_TEMP/images" "$RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vane-deploy-${{ needs.metadata.outputs.tag }}
+          path: ${{ runner.temp }}/release/*
+          if-no-files-found: error
+          retention-days: 90
+      - name: Attach versioned deployment assets to GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.metadata.outputs.tag }}
+        run: |
+          prerelease=()
+          if [[ "$RELEASE_TAG" == *-rc.* ]]; then prerelease=(--prerelease); fi
+          gh release create "$RELEASE_TAG" "$RUNNER_TEMP"/release/* \
+            --verify-tag --title "Vane $RELEASE_TAG" --generate-notes "${prerelease[@]}"

@@ -1,0 +1,149 @@
+"""Release identity and source-free deployment packaging boundaries."""
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from deploy import release
+
+
+REVISION = "a" * 40
+DIGEST = "sha256:" + "b" * 64
+IMAGE = "ghcr.io/junerat/vane@" + DIGEST
+
+
+class ReleaseIdentityTests(unittest.TestCase):
+    def setUp(self):
+        self.env = dict(GITHUB_SHA=REVISION, GITHUB_REPOSITORY="JuneRat/vane",
+                        GITHUB_REF="refs/heads/main", VANE_DEFAULT_BRANCH="main",
+                        GITHUB_EVENT_NAME="workflow_dispatch")
+
+    def test_candidate_uses_full_revision_and_lowercase_repository(self):
+        self.assertEqual(release.identity(self.env, "0.4.0-dev"), dict(
+            image="ghcr.io/junerat/vane", tag="candidate-" + REVISION, version="0.4.0-dev"))
+        with self.assertRaises(ValueError):
+            release.identity(dict(self.env, GITHUB_REF="refs/heads/feature"), "0.4.0-dev")
+        with self.assertRaises(ValueError):
+            release.identity(dict(self.env, VANE_DEFAULT_BRANCH=""), "0.4.0-dev")
+
+    def test_release_requires_exact_stable_or_rc_version(self):
+        for version in ("0.4.0", "0.4.0-rc.1"):
+            env = dict(self.env, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/tags/v" + version)
+            self.assertEqual(release.identity(env, version)["tag"], "v" + version)
+            with self.assertRaises(ValueError):
+                release.identity(env, "0.4.0-dev")
+        for tag in ("latest", "v0.4.0-dev", "v0.04.0", "v0.4.0-rc.01", "v0.4.0\nother=output"):
+            with self.assertRaises(ValueError):
+                release.identity(dict(self.env, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/tags/" + tag), tag[1:])
+
+    def test_invalid_origin_cannot_inject_workflow_outputs(self):
+        for override in (dict(GITHUB_SHA="a" * 7), dict(GITHUB_SHA=REVISION + "\n"),
+                         dict(GITHUB_REPOSITORY="owner/repo\nother=output"),
+                         dict(GITHUB_EVENT_NAME="pull_request")):
+            with self.assertRaises(ValueError):
+                release.identity(dict(self.env, **override), "0.4.0-dev")
+
+    def test_existing_tag_and_registry_errors_stop_publication(self):
+        for status, error in ((0, ""), (1, "unauthorized"), (1, "429 Too Many Requests"),
+                              (1, "connection timeout"), (1, "credentials not found in native keychain")):
+            result = subprocess.CompletedProcess([], status, "", error)
+            with patch.object(release.subprocess, "run", return_value=result):
+                with self.assertRaises((ValueError, RuntimeError)):
+                    release.require_unused_tag("ghcr.io/junerat/vane:candidate")
+        result = subprocess.CompletedProcess([], 1, "", "manifest unknown: not found")
+        with patch.object(release.subprocess, "run", return_value=result):
+            release.require_unused_tag("ghcr.io/junerat/vane:candidate")
+        result = subprocess.CompletedProcess([], 1, "", "ERROR: ghcr.io/junerat/vane:candidate: not found\n")
+        with patch.object(release.subprocess, "run", return_value=result):
+            release.require_unused_tag("ghcr.io/junerat/vane:candidate")
+
+    def test_manifest_must_reference_both_tested_images(self):
+        refs = ["ghcr.io/junerat/vane@sha256:" + c * 64 for c in "cd"]
+        manifest = dict(digest=DIGEST, manifests=[
+            dict(digest=ref.split("@")[1], platform=dict(os="linux", architecture=arch))
+            for ref, arch in zip(refs, ("amd64", "arm64"))])
+        release.validate_manifest(manifest, refs)
+        for altered in (dict(manifest, manifests=manifest["manifests"][:1]),
+                        dict(manifest, manifests=manifest["manifests"] * 2),
+                        dict(manifest, digest="unknown")):
+            with self.assertRaises(ValueError):
+                release.validate_manifest(altered, refs)
+        altered = copy.deepcopy(manifest)
+        altered["manifests"][1]["digest"] = "sha256:" + "e" * 64
+        with self.assertRaises(ValueError):
+            release.validate_manifest(altered, refs)
+
+    def test_bundle_requires_pinned_image_and_safe_revision(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for image, revision in (("ghcr.io/junerat/vane:latest", REVISION), (IMAGE, "dirty")):
+                with self.assertRaises(ValueError):
+                    release.bundle(Path(directory), image, "0.4.0-dev", revision)
+
+
+@unittest.skipUnless(shutil.which("docker"), "Docker Compose not installed")
+class DeploymentBundleTests(unittest.TestCase):
+    def test_bundle_is_source_free_and_preserves_compose_contract(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            poison = dict(VANE_PG_PASSWORD="local-secret-never-package", NAS_IP="192.0.2.99",
+                          VANE_IMAGE="private.invalid/image", COMPOSE_FILE="missing-local-override.yml")
+            with patch.dict(os.environ, poison):
+                archive = release.bundle(output, IMAGE, "0.4.0-dev", REVISION)
+            self.assertEqual((output / "SHA256SUMS").read_text().split()[0],
+                             hashlib.sha256(archive.read_bytes()).hexdigest())
+            with tarfile.open(archive) as tar:
+                names = tar.getnames()
+                self.assertFalse(any(Path(n).name in (".env", "Dockerfile", "Cargo.toml", "master.key") for n in names))
+                self.assertTrue(all(not n.startswith("/") and ".." not in Path(n).parts for n in names))
+                self.assertIn("vane-deploy/docs/deploy-images.md", names)
+                for spec in ("docker-compose.yml", "deploy/fnos/compose.yaml"):
+                    raw = tar.extractfile("vane-deploy/" + spec).read().decode()
+                    self.assertNotIn("local-secret-never-package", raw)
+                    self.assertNotIn(str(release.ROOT), raw)
+                    self.assertNotIn("192.0.2.99", raw)
+                    config = json.loads(raw)
+                    for service in ("vane", "migrate"):
+                        self.assertNotIn("build", config["services"][service])
+                        self.assertEqual(config["services"][service]["image"], "${VANE_IMAGE:-" + IMAGE + "}")
+                    # Compare normalized Compose after moving the package to another
+                    # directory. Relative mounts must still resolve at its own location.
+                    path = output / spec
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(raw)
+                    empty = output / "empty.env"
+                    empty.write_text("")
+                    env = {k: v for k, v in os.environ.items() if not k.startswith(("VANE_", "COMPOSE_", "PG"))}
+                    env.update(VANE_PG_PASSWORD="fixture", VANE_PG_RUNTIME_PASSWORD="runtime-fixture",
+                               VANE_ADMIN_TOKEN="fixture", NAS_IP="192.168.1.10",
+                               VANE_INTERNAL_BASE="http://vane:19798", VANE_MEDIA_ROOT=str(output / "media"))
+                    def normalized(path):
+                        return json.loads(subprocess.check_output(
+                            ["docker", "compose", "--env-file", str(empty), "-p", "release-fixture",
+                             "-f", str(path), "config", "--format", "json"], env=env, text=True))
+                    actual = normalized(path)
+                    expected = normalized(release.ROOT / spec)
+                    for service in ("vane", "migrate"):
+                        expected["services"][service].pop("build")
+                        expected["services"][service]["image"] = IMAGE
+                    if spec.endswith("compose.yaml"):
+                        for service in ("vane", "emby"):
+                            mount = next(v for v in expected["services"][service]["volumes"] if v["target"] == "/media")
+                            mount["source"] = str(path.parent / "media")
+                    self.assertEqual(actual, expected)
+                    self.assertEqual(actual["services"]["vane"]["environment"]["PGPASSWORD"], "runtime-fixture")
+                    self.assertEqual(actual["services"]["migrate"]["environment"]["PGPASSWORD"], "fixture")
+                    self.assertTrue(actual["networks"]["backend"]["internal"])
+                    self.assertNotIn("ports", actual["services"]["postgres"])
+            with self.assertRaises(ValueError):
+                release.bundle(output, IMAGE, "0.4.0-dev", REVISION)
+
+
+if __name__ == "__main__":
+    unittest.main()

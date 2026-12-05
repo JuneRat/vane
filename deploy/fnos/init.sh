@@ -56,5 +56,9 @@ ln "$vane_env_tmp" .env
 
 printf '%s\n' '初始化完成：新凭据保存在权限 0600 的 .env 中。'
 printf '%s\n' '接下来运行：sudo docker compose config --quiet'
-printf '%s\n' '然后运行：sudo docker compose up -d --build'
+if [ -f ../../RELEASE.json ]; then
+    printf '%s\n' '然后运行：sudo docker compose pull && sudo docker compose up -d --no-build'
+else
+    printf '%s\n' '然后运行：sudo docker compose up -d --build'
+fi
 printf '%s\n' '启动后在 Web 全局设置中填写 115 App ID，再添加网盘账号。'

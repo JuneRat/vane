@@ -57,12 +57,14 @@ VANE_INTERNAL_BASE=http://192.168.1.10:19798
 `crates/vane-server/tests/backup_drill.rs` 包含两项显式执行的镜像测试，均使用独立 Compose 项目、无外网的内部网络、临时卷和测试凭据，不连接现有部署。指定已构建的镜像和它实际嵌入的完整 revision：
 
 ```sh
-VANE_TEST_BACKUP_IMAGE=vane:candidate-43a622f-amd64 \
-VANE_TEST_BUILD_REVISION=43a622f188e0e46c4474d25cead85d5806986ac1 \
+VANE_TEST_BACKUP_IMAGE='替换为本次候选的镜像引用' \
+VANE_TEST_BUILD_REVISION='替换为该镜像实际内嵌的完整提交SHA' \
 cargo test -p vane-server --test backup_drill --locked --offline -- --ignored --test-threads=1
 ```
 
-- `candidate_upgrades_legacy_schemas_and_preserves_records_across_restart`：用仓库原始迁移和 SQLx 校验和分别建立 0005、0013 旧结构夹具，写入有效加密凭据与业务记录，再由候选服务启动执行后续迁移。检查迁移校验和、旧列保留、观察窗口回填、遗留 RUNNING 归档、定向预热意向和累计计数保留；重启服务后再次检查，并运行 `verify-restore` 解密账号、媒体服务器和事件 Cookie。此项不代表启动过旧版应用，也不代表生产库升级已经完成。
-- `three_key_modes_restore_real_records_without_running_jobs`：对候选镜像分别执行文件密钥、环境高熵密钥、口令三种模式的备份/隔离恢复，并拒绝错误密钥、损坏归档与清单计数不符。
+- `candidate_upgrades_legacy_schemas_and_preserves_records_across_restart`：用仓库原始迁移和 SQLx 校验和分别建立 0005、0013、0016 旧结构夹具，写入有效加密凭据与业务记录，再由候选服务启动执行后续迁移。检查迁移校验和、旧列保留、观察窗口回填、遗留 RUNNING 归档、定向预热意向和累计计数保留；0016 夹具同时检查全局 App ID、115 user_id 和授权会话身份。检查 0017 路由版本在实际路由更新后递增、重启后不重置，并运行 `verify-restore` 解密账号、媒体服务器和事件 Cookie。此项不代表启动过旧版应用，也不代表生产库升级已经完成。
+- `three_key_modes_restore_real_records_without_running_jobs`：对候选镜像分别执行文件密钥、环境高熵密钥、口令三种模式的备份/隔离恢复，逐值比对新增设置、账号身份及路由版本，并拒绝错误密钥、损坏归档与清单计数不符。
 
 CI 将构建 SHA 同时传给镜像和测试，防止测试到来源不符的镜像。未设置镜像变量时测试会跳过，不能计作镜像验收通过。实际候选结果与真机边界见 [候选验收记录](acceptance-0.4-candidate.md)。
+
+预构建镜像与安装包的获取、更新和标签规则见 [镜像部署指南](deploy-images.md)。两个架构各执行真实 Compose 的受限运行身份、数据库容器重建和恢复演练；完整 Rust 升级/三种密钥恢复由发布前 CI 执行。

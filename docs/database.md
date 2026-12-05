@@ -424,6 +424,8 @@ PostgreSQL 会话级锁绑定在具体数据库会话上，而 `sqlx::pool::Pool
 
 ## 6. 部署与备份恢复运维基线
 
+预构建镜像安装包和发布规则见 [镜像部署](deploy-images.md)。镜像部署沿用本节 PostgreSQL 18、维护/运行身份隔离及备份恢复约束；包内 `vane` 和 `migrate` 始终使用同一个 digest。
+
 根 Compose 与 fnOS 分开初始化/维护身份和运行身份。原 `VANE_PG_USER`（fnOS 固定 `vane`）及 `VANE_PG_PASSWORD` 保留给 PostgreSQL 初始化、备份恢复及一次性 `migrate` 服务；常驻 Vane 只取得固定角色 `vane_runtime` 的独立 `VANE_PG_RUNTIME_PASSWORD`，以 `PGPASSWORD` 传入。两份密码必须不同；命令在环境值相同时拒绝执行。数据库 URL 只含用户、主机、端口和库名，特殊字符不参与 URI 解析，不做百分号编码。手工 `.env` 中含 `$`、`#` 或空格的值用单引号保护，内含引号按 Compose dotenv 转义规则处理。直接配置完整 URL 仍受支持，显式 URL 密码优先于 PGPASSWORD；维护配置应使用独立 PGPASSWORD，勿同时设置不同值。
 
 `vane migrate` 仅从 `VANE_DATABASE_URL`/`PGPASSWORD` 连接，检查 PG 能力并执行嵌入迁移；提供 `VANE_PG_RUNTIME_PASSWORD` 时，在迁移成功后用事务创建/更新运行登录及授权。它不读取应用配置、主密钥或媒体目录，也不启动调度/网盘请求。Compose 等待该服务成功退出才启动 Vane；该服务只连接 backend，不挂载现有数据/媒体卷。运行角色无 SUPERUSER/CREATEDB/CREATEROLE/REPLICATION/BYPASSRLS、角色成员关系及对象所有权，获得 public 表 DML、序列读取/使用、函数执行和 schema USAGE；迁移历史只读。每次迁移后重新授权，覆盖新增表。已有同名角色若有高权限、所有权或 CREATE 权限则拒绝，保留原状态，由维护者核查冲突，不自动撤权。

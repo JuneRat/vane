@@ -9,6 +9,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -103,7 +104,7 @@ jobs:
           VANE_TEST_BUILD_REVISION: ${{ github.sha }}
         run: cargo test --workspace -- --ignored
 
-      - name: Restricted runtime identity and migration failures
+      - name: Restricted runtime identity and restored proxy snapshot
         run: |
           docker run -d --name vane-role-ci -e POSTGRES_PASSWORD=role-ci-fixture -p 127.0.0.1:55433:5432 postgres:18-alpine
           trap 'docker rm -f -v vane-role-ci' EXIT
@@ -113,7 +114,8 @@ jobs:
           done
           VANE_TEST_DATABASE_URL=postgres://postgres@127.0.0.1:55433/postgres \
           PGPASSWORD=role-ci-fixture VANE_TEST_ROLE_CONTAINER=vane-role-ci \
-          cargo test -p vane-server --test pg_runtime_role -- --ignored
+          VANE_TEST_RESTORE_CONTAINER=vane-role-ci \
+          cargo test -p vane-server --test pg_runtime_role --test pg_restore_snapshot -- --ignored
 
       - name: Compose runtime role, volume recreation and recovery
         env:

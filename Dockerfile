@@ -24,12 +24,17 @@ COPY --from=web /src/web/dist ./web/dist
 # .git is excluded from the context. Supply a verified SHA for release images.
 ARG VANE_BUILD_REVISION=unknown
 ENV VANE_BUILD_REVISION=${VANE_BUILD_REVISION}
+ARG TARGETARCH
 # BuildKit cache mount keeps compiled dependencies across rebuilds.
-RUN --mount=type=cache,target=/src/target \
+RUN --mount=type=cache,id=vane-target-${TARGETARCH},target=/src/target,sharing=locked \
     cargo build --release --locked -p vane-server --bin vane \
     && cp /src/target/release/vane /usr/local/bin/vane
 
 FROM debian:bookworm-slim AS runtime
+ARG VANE_BUILD_REVISION=unknown
+ARG VANE_IMAGE_SOURCE=https://github.com/JuneRat/vane
+LABEL org.opencontainers.image.source=${VANE_IMAGE_SOURCE} \
+      org.opencontainers.image.revision=${VANE_BUILD_REVISION}
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates tzdata \
     && rm -rf /var/lib/apt/lists/* \

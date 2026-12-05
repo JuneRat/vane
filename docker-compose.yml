@@ -43,7 +43,11 @@ services:
     volumes:
       - vane-data:/data
       # `.strm` / metadata output tree; must be the same share Emby/Jellyfin mounts.
-      - ${VANE_MEDIA_ROOT:?set VANE_MEDIA_ROOT in .env}:/media
+      - type: bind
+        source: ${VANE_MEDIA_ROOT:?set VANE_MEDIA_ROOT in .env}
+        target: /media
+        bind:
+          create_host_path: true
     ports:
       # Emby / Jellyfin reverse-proxy entry (docs/architecture.md §3.1).
       - "${VANE_BIND_ADDR:-0.0.0.0}:8097:8097"

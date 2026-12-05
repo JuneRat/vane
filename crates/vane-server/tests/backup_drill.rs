@@ -109,6 +109,11 @@ impl Project<'_> {
             "-c", "SELECT jsonb_build_object('sources',(SELECT jsonb_agg(to_jsonb(s) ORDER BY account_id) FROM account_event_sources s),'jobs',(SELECT jsonb_agg(to_jsonb(j) ORDER BY id) FROM task_event_jobs j))"]))
     }
 
+    fn settings_identity_routes_snapshot(&self, database: &str) -> Vec<u8> {
+        success(self.compose().args(["exec", "-T", "postgres", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "fixture", "-d", database,
+            "-c", "SELECT jsonb_build_object('settings',(SELECT jsonb_agg(to_jsonb(s) ORDER BY key) FROM application_settings s),'identities',(SELECT jsonb_agg(to_jsonb(i) ORDER BY account_id) FROM account_115_identities i),'routes',(SELECT revision FROM route_config_state WHERE singleton))"]))
+    }
+
     fn verify_prewarm_backup(&self, bundle: &Path) {
         let resolver = self.resolver_snapshot("source");
         let fields: serde_json::Value = serde_json::from_slice(&resolver).unwrap();
@@ -119,6 +124,12 @@ impl Project<'_> {
         );
         let expected = self.prewarm_snapshot("source");
         let events = self.events_snapshot("source");
+        let settings_identity_routes = self.settings_identity_routes_snapshot("source");
+        let current: serde_json::Value = serde_json::from_slice(&settings_identity_routes).unwrap();
+        assert_eq!(current["settings"][0]["value"], "18446744073709551615");
+        assert_eq!(current["identities"][0]["user_id"], "18446744073709551615");
+        assert!(current["identities"][0]["last_auth_session_id"].is_string());
+        assert!(current["routes"].as_i64().unwrap() > 1);
         let event_records: serde_json::Value = serde_json::from_slice(&events).unwrap();
         assert_eq!(event_records["sources"][0]["enabled"], false);
         assert_eq!(event_records["jobs"][0]["needs_review"], true);
@@ -168,6 +179,11 @@ impl Project<'_> {
             self.events_snapshot("prewarm_restore"),
             events,
             "restoring must preserve disabled Cookie envelopes and event reconciliation jobs"
+        );
+        assert_eq!(
+            self.settings_identity_routes_snapshot("prewarm_restore"),
+            settings_identity_routes,
+            "settings, verified identity, auth session and route revision survive restore"
         );
     }
 }
@@ -240,6 +256,12 @@ fn seed(project: &Project, key: &MasterKey, with_events: bool) {
     ]));
 }
 
+fn seed_settings_and_identity(project: &Project) {
+    project.sql("INSERT INTO application_settings(key,value) VALUES ('open115_app_id','18446744073709551615');
+        INSERT INTO account_115_identities(account_id,user_id,last_auth_session_id)
+        SELECT id,'18446744073709551615','019b2d34-0000-7000-8000-000000000001' FROM accounts");
+}
+
 #[test]
 #[ignore = "requires Docker Compose and VANE_TEST_BACKUP_IMAGE"]
 fn three_key_modes_restore_real_records_without_running_jobs() {
@@ -273,7 +295,7 @@ fn three_key_modes_restore_real_records_without_running_jobs() {
             .unwrap()
         };
         seed(&project, &key, true);
-        project.sql("INSERT INTO application_settings(key,value) VALUES ('open115_app_id','18446744073709551615')");
+        seed_settings_and_identity(&project);
         let backup =
             String::from_utf8(success(project.command(script).args(["create", "backups"])))
                 .unwrap();
@@ -293,6 +315,7 @@ fn three_key_modes_restore_real_records_without_running_jobs() {
             cmd.arg("drill").arg(&bundle).args(["--image", &image]);
             cmd
         };
+        assert_eq!(manifest["inventory"]["account_115_identities"], 1);
         let report = String::from_utf8(success(&mut run())).unwrap();
         assert!(
             report.contains("1 accounts, 1 media servers")
@@ -400,7 +423,7 @@ fn candidate_upgrades_legacy_schemas_and_preserves_records_across_restart() {
             "unexpected candidate revision"
         );
     }
-    for through in [5, 13] {
+    for through in [5, 13, 16] {
         let dir = tempdir().unwrap();
         let spec = format!("hex:{}", "42".repeat(32));
         let key = MasterKey::from_high_entropy([0x42; 32]);
@@ -416,6 +439,9 @@ fn candidate_upgrades_legacy_schemas_and_preserves_records_across_restart() {
         );
         apply_legacy_schema(&project, through);
         seed(&project, &key, through >= 9);
+        if through >= 16 {
+            seed_settings_and_identity(&project);
+        }
         if through >= 9 {
             project.sql("UPDATE account_event_sources SET created_at=NOW()-INTERVAL '48 hours',
                 last_success_at=NOW()-INTERVAL '25 hours';
@@ -424,6 +450,9 @@ fn candidate_upgrades_legacy_schemas_and_preserves_records_across_restart() {
                 UPDATE task_prewarm SET auto_new=TRUE;
                 INSERT INTO sync_runs(task_id,run_seq,mode,status,stats)
                 SELECT id,2,'EVENT','COMPLETED','{\"directory_requests\":3,\"event_merged\":2}' FROM sync_tasks");
+        }
+        if through >= 14 {
+            project.sql("UPDATE account_event_sources SET coverage_checked_at=last_success_at");
         }
         project.sql("UPDATE sync_tasks SET last_run_seq=3");
         let mut tables = vec![
@@ -442,6 +471,9 @@ fn candidate_upgrades_legacy_schemas_and_preserves_records_across_restart() {
                 "prewarm_targets",
                 "task_event_totals",
             ]);
+        }
+        if through >= 16 {
+            tables.extend(["application_settings", "account_115_identities"]);
         }
         let before: Vec<_> = tables
             .iter()
@@ -468,6 +500,16 @@ fn candidate_upgrades_legacy_schemas_and_preserves_records_across_restart() {
                 std::thread::sleep(std::time::Duration::from_secs(1));
             }
         }
+        // A route update must advance the durable revision; restarting must
+        // preserve the resulting value instead of reinitializing it.
+        let initial_revision = project.rows("route_config_state")[0]["revision"]
+            .as_i64()
+            .unwrap();
+        project.sql("UPDATE media_servers SET enabled=enabled");
+        let route_revision = project.rows("route_config_state")[0]["revision"]
+            .as_i64()
+            .unwrap();
+        assert_eq!(route_revision, initial_revision + 1);
         for pass in 0..2 {
             if pass == 1 {
                 success(project.compose().args(["restart", "vane"]));
@@ -490,6 +532,10 @@ fn candidate_upgrades_legacy_schemas_and_preserves_records_across_restart() {
                     Some(revision.as_str())
                 );
             }
+            assert_eq!(
+                project.rows("route_config_state")[0]["revision"],
+                route_revision
+            );
             let migrations = project.rows("_sqlx_migrations");
             let migrations = migrations.as_array().unwrap();
             assert_eq!(migrations.len(), vane_db::MIGRATOR.iter().count());

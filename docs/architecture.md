@@ -28,6 +28,8 @@
 
 ### 1.3 6-Crate Workspace 结构与工程落地配置
 
+预构建 `linux/amd64` / `linux/arm64` 镜像发布及免源码安装包见 [镜像部署指南](deploy-images.md)。镜像包从既有 Compose 生成，保留 PostgreSQL 18、一次性 migrate 和维护/运行双身份；源码 Compose 仍用于本地构建。
+
 飞牛 Intel NAS 与全新 Emby 的单机 Compose 配置、首次授权和试用步骤见 [飞牛部署指南](deploy-fnos.md)。该方案共置 Vane、PostgreSQL 和 Emby，容器间使用服务名访问，媒体目录同路径共享；默认仅在 NAS 指定局域网地址发布管理和播放入口。
 
 严格遵守 [AGENTS.md](../AGENTS.md) §2 依赖 DAG（工作区建立后在 CI 通过 `cargo metadata` 检查强制门禁）：
