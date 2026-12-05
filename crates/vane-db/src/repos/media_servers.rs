@@ -1,6 +1,6 @@
 //! `media_servers` + `task_media_servers` repository.
 
-use sqlx::{PgConnection, PgPool};
+use sqlx::{Executor, PgConnection, PgPool, Postgres};
 use uuid::Uuid;
 use vane_core::{
     crypto::MasterKey,
@@ -46,7 +46,11 @@ pub async fn insert(
 }
 
 /// Persist every mutable column of an existing server (full overwrite).
-pub async fn update(pool: &PgPool, server: &MediaServer, key: &MasterKey) -> Result<bool> {
+pub async fn update<'e>(
+    executor: impl Executor<'e, Database = Postgres>,
+    server: &MediaServer,
+    key: &MasterKey,
+) -> Result<bool> {
     let enc = MediaServerRow::seal_api_key(key, server.id(), server.api_key())?;
     let n = sqlx::query(
         "UPDATE media_servers SET name = $2, server_kind = $3, upstream_url = $4, api_key_enc = $5,
@@ -67,10 +71,25 @@ pub async fn update(pool: &PgPool, server: &MediaServer, key: &MasterKey) -> Res
     .bind(server.resolver_host())
     .bind(serde_json::to_value(server.resolver_allow_cidrs())
         .map_err(|_| DbError::invariant("invalid resolver CIDRs"))?)
-    .execute(pool)
+    .execute(executor)
     .await?
     .rows_affected();
     Ok(n > 0)
+}
+
+/// Read the latest committed row while serializing PATCH merge and deletion.
+/// The caller must retain this transaction through the corresponding update.
+pub async fn get_for_update(
+    conn: &mut PgConnection,
+    id: MediaServerId,
+) -> Result<Option<MediaServerRow>> {
+    sqlx::query_as::<_, MediaServerRow>(
+        "SELECT id, name, server_kind, upstream_url, api_key_enc, route_host, listen_port, path_prefix_map, enabled, resolver_host, resolver_allow_cidrs FROM media_servers WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id.as_uuid())
+    .fetch_optional(conn)
+    .await
+    .map_err(Into::into)
 }
 
 /// Fetch one row.

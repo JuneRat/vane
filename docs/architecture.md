@@ -372,7 +372,7 @@ Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane a
 - `POST /api/v1/accounts/{driver_kind}/device-code` & `POST /api/v1/accounts/{driver_kind}/poll`（Phase 1 `driver_kind = 115`）：发起与轮询 115 OAuth 2.0 + PKCE 设备扫码授权。**契约（Wave 0 实测）**：`device-code` 返回 `{session_id, qrcode_content, expires_at}`，`qrcode_content` 为 115 返回的二维码**内容字符串**（由 CLI 终端渲染或前端生成图片，Vane 不依赖任何第三方二维码服务）；115 的状态接口是**长轮询**，Vane 以后台任务代为轮询并维护会话状态机（`pending` → `scanned`（status 1，等待手机确认）→ `confirmed`（status 2）→ 自动换取令牌；`status -1` / `state 0` → `expired`），`poll` 只返回 Vane 侧会话状态、**绝不同步透传长轮询**。
   - **账号创建时机**：`device-code` 阶段仅在进程内存短 TTL 缓存（如 10 分钟）暂存 `{session_id, device_code, code_verifier, account_name, target_account_id}`（服务重启重新扫码即可，不在 DB 留半成品脏行）；**仅当 `poll` 换回有效 Token 并加密成功后**，才新建 `accounts` 行（或凭 `target_account_id` 原地更新 `REAUTH_REQUIRED` 账号凭据）。
 - `GET/POST/PATCH/DELETE /api/v1/accounts`：账号管理与限流/IP 作用域配置
-- `GET/POST/PATCH/DELETE /api/v1/media-servers`：多 Emby/JF 实例与 Host/Port 路由管理
+- `GET/POST/PATCH/DELETE /api/v1/media-servers`：多 Emby/JF 实例与 Host/Port 路由管理。PATCH 在同一短事务中以 `SELECT FOR UPDATE` 读取当前行、合并请求字段、领域校验并完整写回；并发改名/停用、密钥/路由变更保留各自未覆盖字段，同字段以后取得锁的请求为准。并发删除先提交则返回 404；失败事务不推进路由修订。事务内不访问外部 HTTP，提交后才重载路由。
 - `GET/POST/PATCH/DELETE /api/v1/sync-tasks` & `/api/v1/task-media-servers`：同步任务及 M:N 作用域绑定
   - **任务归属字段修改限制与共享锁（Phase 1 安全硬约束）**：`PATCH`/`DELETE /api/v1/sync-tasks/{id}` 必须与同步运行、删除审批共用同一任务级 `PgAdvisoryLockGuard`；**一旦任务已有任何 `media_files`、`sync_runs` 或 `pending_deletes` 记录，普通 `PATCH` 严禁修改 `account_id`、`remote_root_id`、`local_root`**（返回 `409 Conflict`，防止相对路径漂移误删目标目录下未受管文件；变更归属需另建任务或走独立迁移流程）。
 - `POST /api/v1/sync-tasks/{id}/run` & `GET /api/v1/sync-runs`：手动触发与查看审计；FULL 必须明确传 `directory`（相对目录或 `/`），INCREMENTAL 不接受目录；暂停 FULL 只能手动同目录续扫（§6.1）

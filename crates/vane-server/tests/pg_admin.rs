@@ -25,6 +25,8 @@ mod offline_task_cases;
 mod prewarm_cases;
 #[path = "pg_admin/roadmap.rs"]
 mod roadmap_cases;
+#[path = "pg_admin/server_patch.rs"]
+mod server_patch_cases;
 #[path = "pg_admin/settings.rs"]
 mod settings_cases;
 #[path = "pg_admin/shutdown.rs"]

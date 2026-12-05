@@ -1,0 +1,11 @@
+   Compiling vane-db v0.4.0-dev (/Users/sun/Code/vane/crates/vane-db)
+   Compiling vane-server v0.4.0-dev (/Users/sun/Code/vane/crates/vane-server)
+   Compiling vane-sync v0.4.0-dev (/Users/sun/Code/vane/crates/vane-sync)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 20.33s
+     Running tests/pg_admin.rs (target/debug/deps/pg_admin-07644a2bb593d315)
+
+running 1 test
+test server_patch_cases::concurrent_server_patch_preserves_committed_fields_and_observes_deletion ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 77 filtered out; finished in 0.33s
+

@@ -296,7 +296,8 @@ pub(super) async fn server_patch(
     Json(body): Json<MediaServerPatch>,
 ) -> ApiResult<Json<MediaServerOut>> {
     let mid = MediaServerId::from_uuid(id);
-    let row = media_servers::get(&state.app.pool, mid)
+    let mut tx = state.app.pool.begin().await.map_err(DbError::from)?;
+    let row = media_servers::get_for_update(&mut tx, mid)
         .await?
         .ok_or_else(|| ApiError::not_found("media server"))?;
     let current = row.into_domain(&state.app.key)?;
@@ -338,7 +339,10 @@ pub(super) async fn server_patch(
         enabled: body.enabled.unwrap_or(current.enabled()),
     })
     .map_err(|e| ApiError::bad_request(e.to_string()))?;
-    media_servers::update(&state.app.pool, &updated, &state.app.key).await?;
+    if !media_servers::update(&mut *tx, &updated, &state.app.key).await? {
+        return Err(ApiError::not_found("media server"));
+    }
+    tx.commit().await.map_err(DbError::from)?;
     reload_after_save(&state.app).await?;
     let row = media_servers::get(&state.app.pool, mid)
         .await?
