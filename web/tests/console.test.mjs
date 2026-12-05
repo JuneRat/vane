@@ -2908,6 +2908,9 @@ test("playback diagnostic deep links never substitute a different task or bound 
     "/api/v1/sync-tasks/b/servers": [{ media_server_id: "s2" }],
     "/api/v1/sync-tasks/b/diagnostic-samples": [],
   }, handle(req) { if (req.method() !== "GET") writes++; } });
+  await go(page, "operations?task_id=b&media_server_id=s2");
+  await page.waitForFunction(() => document.querySelector('[aria-label="自检媒体服务器"]')?.value === "s2");
+  assert.equal(await page.getByLabel("自检任务", { exact: true }).inputValue(), "b");
   await go(page, "operations?task_id=b&media_server_id=s");
   await page.getByText("播放请求关联的媒体服务器未绑定该任务", { exact: false }).waitFor();
   assert.equal(await page.getByLabel("自检任务", { exact: true }).inputValue(), "b");
@@ -3790,6 +3793,12 @@ test("server associations and event runs provide scoped links and deletion conte
   const associations = page.locator("section").filter({ has: page.getByRole("heading", { name: "已绑定的同步任务", exact: true }) });
   assert.equal(await associations.getByRole("link", { name: "电影", exact: true }).getAttribute("href"), "#/tasks/a/media");
   await associations.getByRole("link", { name: "剧集", exact: true }).waitFor();
+  const playback = page.locator("section").filter({ has: page.getByRole("heading", { name: "播放分流观测", exact: true }) });
+  await playback.waitFor();
+  const deleteButton = page.getByRole("button", { name: "删除服务器", exact: true });
+  const playbackBox = await playback.boundingBox();
+  const deleteBox = await deleteButton.boundingBox();
+  assert.ok(deleteBox.y > playbackBox.y + playbackBox.height, "delete action follows playback observations at the bottom of the detail page");
   for (const [name, placeholder] of [["上游地址", "http://127.0.0.1:8096"], ["路由 Host", "media.example.com"], ["监听端口", "18096"], ["容器路径", "/media"], ["Vane 路径", "/data/media"]]) {
     assert.equal(await page.getByLabel(name, { exact: true }).getAttribute("placeholder"), placeholder);
   }
@@ -3818,4 +3827,89 @@ test("account presets stay readable and advanced limits remain collapsed until r
   assert.equal(await page.getByLabel("目录列举速率（次/秒）", { exact: true }).isVisible(), false);
   await page.getByText("高级配额与冷却参数", { exact: true }).click();
   await page.getByLabel("目录列举速率（次/秒）", { exact: true }).waitFor();
+});
+
+for (const source of ["edited", "stored"]) {
+  test(`account validation reveals collapsed ${source} invalid limits before saving`, async (t) => {
+    const current = account("acct", "主要账号"), writes = [];
+    if (source === "stored") current.limits.list_qps = 101;
+    const page = await consolePage(t, {
+      extra: { "/api/v1/accounts": [current] },
+      handle(req) {
+        if (req.method() === "PATCH" && new URL(req.url()).pathname === "/api/v1/accounts/acct") {
+          const { name, ip_scope, ...limits } = req.postDataJSON();
+          writes.push({ name, ip_scope, ...limits });
+          Object.assign(current, { name, ip_scope, limits });
+          return { json: current };
+        }
+      },
+    });
+    await go(page, "accounts/acct/settings");
+    await page.getByLabel("账号名称", { exact: true }).fill("新的账号名称");
+    const limit = page.getByLabel("目录列举速率（次/秒）", { exact: true });
+    const summary = page.getByText("高级配额与冷却参数", { exact: true });
+    for (const value of source === "stored" ? ["101"] : ["", "0", "101"]) {
+      if (source === "edited") {
+        await summary.click();
+        await limit.fill(value);
+        await summary.click();
+      }
+      assert.equal(await limit.isVisible(), false);
+      await page.getByRole("button", { name: "保存设置", exact: true }).click();
+      await limit.waitFor();
+      assert.equal(await limit.evaluate((el) => el.closest("details").open), true);
+      assert.equal(await limit.evaluate((el) => el === document.activeElement), true);
+      assert.equal(await limit.evaluate((el) => el.validity.valid), false);
+      assert.equal(writes.length, 0, "invalid hidden limits never reach the API");
+      await limit.fill("1");
+      await summary.click();
+    }
+    await page.getByRole("button", { name: "保存设置", exact: true }).click();
+    await page.getByRole("status").filter({ hasText: "账号设置已保存" }).waitFor();
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].name, "新的账号名称");
+    assert.equal(writes[0].list_qps, 1);
+  });
+}
+
+test("operations keyboard tabs retain focus and task data while clearing webhook credentials", async (t) => {
+  let taskReads = 0;
+  const page = await consolePage(t, {
+    extra: { "/api/v1/sync-tasks/a/diagnostic-samples": [] },
+    handle(req) {
+      if (req.method() === "GET" && new URL(req.url()).pathname === "/api/v1/sync-tasks") taskReads++;
+    },
+  });
+  await page.getByLabel("自动刷新", { exact: true }).selectOption("0");
+  await go(page, "operations/diagnostics");
+  await page.getByLabel("自检任务", { exact: true }).waitFor();
+  const initialReads = taskReads;
+  const diagnostics = page.getByRole("tab", { name: "部署自检", exact: true });
+  await diagnostics.focus();
+  for (const [key, id, label] of [
+    ["ArrowRight", "webhook", "定点入库联调"],
+    ["ArrowRight", "nodes", "服务与代理节点"],
+    ["ArrowLeft", "webhook", "定点入库联调"],
+    ["ArrowLeft", "diagnostics", "部署自检"],
+    ["ArrowLeft", "reference", "环境变量与备份参考"],
+    ["ArrowRight", "diagnostics", "部署自检"],
+  ]) {
+    await page.keyboard.press(key);
+    await page.waitForURL(`**/#/operations/${id}`);
+    const tab = page.getByRole("tab", { name: label, exact: true });
+    assert.equal(await tab.getAttribute("aria-selected"), "true");
+    assert.equal(await tab.evaluate((el) => el === document.activeElement), true);
+    if (id === "webhook") {
+      const secret = page.getByLabel("Webhook Secret", { exact: true });
+      assert.equal(await secret.inputValue(), "", "returning to the form never restores its secret");
+      await secret.fill("transient-webhook-secret");
+      await tab.focus();
+    }
+  }
+  await page.getByLabel("自检任务", { exact: true }).waitFor();
+  assert.equal(taskReads, initialReads, "tab changes reuse the existing task list");
+  const refreshed = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/sync-tasks");
+  await page.getByRole("button", { name: "刷新", exact: true }).click();
+  await refreshed;
+  assert.equal(taskReads, initialReads + 1, "manual refresh still reloads the retained task list");
 });

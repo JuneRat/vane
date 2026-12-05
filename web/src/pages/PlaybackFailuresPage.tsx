@@ -11,9 +11,9 @@ import { href, parseRoute } from "../lib/router";
 
 const stages: Record<PlaybackFailureStage, { label: string; advice: string }> = {
   authorization: { label: "身份与权限", advice: "检查客户端登录状态、用户媒体库权限，以及反代是否保留认证信息。上游校验异常时也需检查媒体服务器连接。" },
-  routing: { label: "实例路由", advice: "检查请求 Host、监听端口与已启用媒体服务器的路由配置。" },
+  routing: { label: "媒体服务器路由", advice: "检查请求 Host、监听端口与已启用媒体服务器的路由配置。" },
   scope: { label: "任务与来源范围", advice: "核对媒体服务器绑定的任务。内部取链还需检查来源 CIDR、resolver Host 与隔离设置。" },
-  mapping: { label: "文件映射", advice: "核对托管文件状态、实例路径映射及媒体库扫描结果；在文件管理中选择需要检查或修复的文件。" },
+  mapping: { label: "文件映射", advice: "核对托管文件状态、媒体服务器路径映射及媒体库扫描结果；在文件管理中选择需要检查或修复的文件。" },
   quota: { label: "限流与配额", advice: "检查发生限流的服务及账号播放配额、冷却状态，等待恢复后再试，避免连续重复请求。" },
   upstream: { label: "上游请求", advice: "检查媒体服务器连接、账号授权和相关服务日志。当前记录未必能区分具体上游故障。" },
   response: { label: "直链响应", advice: "检查直链响应及域名改写配置，保留现有 URL 校验与权限保护。" },
@@ -23,7 +23,7 @@ const reasons: Record<string, string> = {
   missing_token: "播放请求缺少有效用户凭据", invalid_token: "播放用户凭据无法验证",
   authorization_lookup: "用户权限校验未通过或无法完成", policy_user_lookup: "无法确认分流规则使用的媒体用户",
   unknown_server: "没有匹配到可用媒体服务器", resolver_scope: "内部解析来源或范围未通过校验",
-  empty_scope: "媒体服务器没有可用任务范围", task_scope: "文件不在实例授权任务范围内",
+  empty_scope: "媒体服务器没有可用任务范围", task_scope: "文件不在媒体服务器授权任务范围内",
   invalid_path: "播放路径无效", file_not_found: "文件未找到、非活跃或不可见", ambiguous_file: "文件映射存在多个候选",
   link_rate_limited: "取链受到限流或冷却限制", resolver_upstream: "取链上游请求未完成",
   invalid_redirect: "直链响应未通过验证", invalid_rewrite: "直链改写结果未通过验证",
@@ -61,7 +61,7 @@ export function PlaybackFailuresPage() {
   const sources = data?.sources ?? [];
   const stale = sources.filter((s) => s.stale && (!filters.node_id || s.node_id === filters.node_id));
   return <>
-    <Card title="播放失败诊断" description="集中查看 Vane 已记录的失败请求，按节点、实例、任务和阶段定位。"
+    <Card title="播放失败诊断" description="集中查看 Vane 已记录的失败请求，按节点、媒体服务器、任务和阶段定位。"
       actions={<div className="flex flex-wrap gap-2">
         <Button variant="secondary" loading={query.loading} onClick={() => { if (before) setCursors([""]); else void query.reload(); }}>刷新诊断</Button>
         <Button variant="secondary" onClick={() => setPaused((v) => !v)}>{paused ? "恢复自动刷新" : "暂停自动刷新"}</Button>
@@ -96,7 +96,7 @@ export function PlaybackFailuresPage() {
           {sources.map((s) => <option key={s.node_id} value={s.node_id}>{s.node_id}{s.local ? "（本机）" : s.stale ? "（上报超时）" : ""}</option>)}
         </Select></Field>
         <Field>媒体服务器<Select aria-label="诊断媒体服务器" value={filters.server_id} onChange={(e) => change("server_id", e.target.value)}>
-          <option value="">全部实例</option>
+          <option value="">全部媒体服务器</option>
           {filters.server_id && !servers.data?.some((s) => s.id === filters.server_id) && <option value={filters.server_id}>{filters.server_id}（名称未知）</option>}
           {servers.data?.map((s) => <option key={s.id} value={s.id}>{s.name}{s.enabled ? "" : "（已停用）"}</option>)}
         </Select></Field>

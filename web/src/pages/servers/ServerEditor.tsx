@@ -5,7 +5,7 @@ import {
   Field,
   FieldGrid,
 } from "../../components/ui/FormControls";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type { Server, Library } from "../../api";
 import { confirmAction } from "../../components/ui/ConfirmDialog";
 import { navigate } from "../../lib/router";
@@ -34,7 +34,8 @@ export function ServerEditor({
   call,
   act: after,
   onCreated,
-}: { server?: Server } & Props) {
+  children,
+}: { server?: Server; children?: ReactNode } & Props) {
   const fields = (s: Server) => ({
     name: s.name,
     server_kind: s.server_kind,
@@ -292,6 +293,7 @@ export function ServerEditor({
           </small>
         )}
       </form>
+      {children}
       {server && (
         <div className="my-[22px] rounded-[10px] border border-danger p-5">
           <Button

@@ -295,7 +295,7 @@ function Console({
           )}
           <div
             className="flex min-w-0 flex-col gap-4 md:gap-5"
-            key={route.page + ":" + (route.id || "")}
+            key={route.page === "operations" ? "operations" : route.page + ":" + (route.id || "")}
           >
             {route.page === "accounts" ? (
               <AccountsPage />
@@ -310,7 +310,7 @@ function Console({
             ) : route.page === "runs" ? (
               <RunsPage key={route.key} />
             ) : route.page === "operations" ? (
-              <OperationsPage key={route.key} />
+              <OperationsPage />
             ) : route.page === "logs" ? (
               <LogsPage key={route.key} />
             ) : route.page === "playback" ? (

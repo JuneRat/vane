@@ -106,7 +106,7 @@ function DiagnosticForm({
         setSample(files[0]?.id || "");
         const requestedBound = bindings.some((b) => b.media_server_id === preferredServerId);
         setServer(preferredServerId ? requestedBound ? preferredServerId : "" : bindings[0]?.media_server_id || "");
-        setBindingWarning(preferredServerId && !requestedBound ? "播放请求关联的媒体服务器未绑定该任务，请先核对绑定并选择要检查的实例。" : "");
+        setBindingWarning(preferredServerId && !requestedBound ? "播放请求关联的媒体服务器未绑定该任务，请先核对绑定并选择要检查的媒体服务器。" : "");
       })
       .catch((e) => {
         if (generation.current === seq) setError(String(e));

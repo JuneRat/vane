@@ -120,7 +120,10 @@ export function AccountEditor({
               </Select>
             </Field>
           </FieldGrid>
-          <details className="my-4 rounded-lg border border-line p-3">
+          <details
+            className="my-4 rounded-lg border border-line p-3"
+            onInvalidCapture={(e) => { e.currentTarget.open = true; }}
+          >
             <summary className="cursor-pointer text-sm font-semibold focus-visible:outline-2 focus-visible:outline-accent">高级配额与冷却参数</summary>
             <p className="mt-2 text-xs text-muted">建议保留默认参数；出现持续限流时再按实际使用量调整，并为播放请求保留配额。</p>
             <FieldGrid>

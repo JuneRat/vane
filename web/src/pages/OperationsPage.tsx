@@ -12,13 +12,9 @@ import { Card } from "../components/ui/Card";
 import { Diagnostics } from "./Diagnostics";
 import { confirmAction } from "../components/ui/ConfirmDialog";
 export function OperationsPage() {
-  const { call, seconds, overview, signal } = useConsole();
+  const { call, seconds, overview } = useConsole();
   const route = useRoute();
   const tab = ["diagnostics", "webhook", "nodes", "reference"].includes(route.id || "") ? route.id! : "diagnostics";
-  const [task, setTask] = useState(""),
-    [path, setPath] = useState(""),
-    [secret, setSecret] = useState(""),
-    [busy, setBusy] = useState(false);
   const tasks = usePollingQuery<Task[]>(call, "/api/v1/sync-tasks"),
     servers = usePollingQuery<Server[]>(
       call,
@@ -29,7 +25,6 @@ export function OperationsPage() {
       tab === "nodes" ? "/api/v1/nodes" : null,
       seconds,
     );
-  const { act } = usePageAction(tasks.reload);
   return (
     <>
       <Tabs
@@ -44,86 +39,12 @@ export function OperationsPage() {
       />
       {tab === "diagnostics" ? (
         tasks.data && servers.data ? (
-          <Diagnostics call={call} tasks={tasks.data} servers={servers.data} />
+          <Diagnostics key={route.query.toString()} call={call} tasks={tasks.data} servers={servers.data} />
         ) : (
           <p className="my-2.5 wrap-anywhere text-muted">正在读取配置…</p>
         )
       ) : tab === "webhook" ? (
-        <Card title="测试定点入库">
-          <p className="my-2.5 wrap-anywhere text-muted">
-            选择任务后输入相对目录，或直接输入绝对远端路径。
-          </p>
-          <form
-            className="[&>button]:mt-3 [&>label]:mb-4 [&>section]:mb-[18px]"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const selected = tasks.data?.find((t) => t.id === task);
-              if (
-                selected &&
-                !selected.enabled &&
-                !(await confirmAction("任务已停用，仍要触发一次定点入库？"))
-              )
-                return;
-              const credential = secret;
-              setSecret("");
-              setBusy(true);
-              void act(async () => {
-                try {
-                  const result = await client(credential, signal)<{
-                    run_id: string;
-                    task_id: string;
-                    status: string;
-                  }>("/api/v1/sync/trigger-path", "POST", {
-                    ...(task ? { task_id: task } : {}),
-                    path,
-                    ...(selected && !selected.enabled ? { force: true } : {}),
-                  });
-                  navigate("runs", {
-                    task_id: result.task_id,
-                    run_id: result.run_id,
-                  });
-                  if (result.status === "resumed_paused_run")
-                    return "已优先续扫原运行，请在完成后重新触发目标路径";
-                } finally {
-                  setBusy(false);
-                }
-              }, "定点请求已受理");
-            }}
-          >
-            <FieldGrid>
-              <Field>
-                定点任务
-                <Select value={task} onChange={(e) => setTask(e.target.value)}>
-                  <option value="">由绝对路径定位</option>
-                  {tasks.data?.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.name}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field>
-                远端目录
-                <Input
-                  required
-                  value={path}
-                  onChange={(e) => setPath(e.target.value)}
-                />
-              </Field>
-              <Field>
-                Webhook Secret
-                <Input
-                  required
-                  type="password"
-                  autoComplete="off"
-                  value={secret}
-                  onChange={(e) => setSecret(e.target.value)}
-                />
-              </Field>
-            </FieldGrid>
-            <Button disabled={busy}>触发指定目录</Button>
-          </form>
-        </Card>
+        <WebhookForm key={route.query.toString()} tasks={tasks.data || []} reload={tasks.reload} />
       ) : tab === "nodes" ? (
         <>
           <Card title="服务信息">
@@ -177,6 +98,91 @@ export function OperationsPage() {
     </>
   );
 }
+function WebhookForm({ tasks, reload }: { tasks: Task[]; reload: () => Promise<void> }) {
+  const { signal } = useConsole();
+  const { act } = usePageAction(reload);
+  const [task, setTask] = useState(""),
+    [path, setPath] = useState(""),
+    [secret, setSecret] = useState(""),
+    [busy, setBusy] = useState(false);
+  return (
+    <Card title="测试定点入库">
+      <p className="my-2.5 wrap-anywhere text-muted">
+        选择任务后输入相对目录，或直接输入绝对远端路径。
+      </p>
+      <form
+        className="[&>button]:mt-3 [&>label]:mb-4 [&>section]:mb-[18px]"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const selected = tasks.find((t) => t.id === task);
+          if (
+            selected &&
+            !selected.enabled &&
+            !(await confirmAction("任务已停用，仍要触发一次定点入库？"))
+          )
+            return;
+          const credential = secret;
+          setSecret("");
+          setBusy(true);
+          void act(async () => {
+            try {
+              const result = await client(credential, signal)<{
+                run_id: string;
+                task_id: string;
+                status: string;
+              }>("/api/v1/sync/trigger-path", "POST", {
+                ...(task ? { task_id: task } : {}),
+                path,
+                ...(selected && !selected.enabled ? { force: true } : {}),
+              });
+              navigate("runs", {
+                task_id: result.task_id,
+                run_id: result.run_id,
+              });
+              if (result.status === "resumed_paused_run")
+                return "已优先续扫原运行，请在完成后重新触发目标路径";
+            } finally {
+              setBusy(false);
+            }
+          }, "定点请求已受理");
+        }}
+      >
+        <FieldGrid>
+          <Field>
+            定点任务
+            <Select value={task} onChange={(e) => setTask(e.target.value)}>
+              <option value="">由绝对路径定位</option>
+              {tasks.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field>
+            远端目录
+            <Input
+              required
+              value={path}
+              onChange={(e) => setPath(e.target.value)}
+            />
+          </Field>
+          <Field>
+            Webhook Secret
+            <Input
+              required
+              type="password"
+              autoComplete="off"
+              value={secret}
+              onChange={(e) => setSecret(e.target.value)}
+            />
+          </Field>
+        </FieldGrid>
+        <Button disabled={busy}>触发指定目录</Button>
+      </form>
+    </Card>
+  );
+}
 function Reference() {
   return (
     <>
@@ -228,7 +234,7 @@ function Reference() {
                   <code className="font-mono text-xs whitespace-normal wrap-anywhere">
                     VANE_RESOLVER_ISOLATION_MODE=shared|strict
                   </code>
-                  ，实例 Host / CIDR 在媒体服务器页面配置
+                  ，媒体服务器 Host / CIDR 在媒体服务器页面配置
                 </td>
               </tr>
               <tr>

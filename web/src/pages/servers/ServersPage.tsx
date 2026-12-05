@@ -41,17 +41,18 @@ export function ServersPage() {
               call={call}
               act={act}
               onCreated={(saved) => navigate(`servers/${saved.id}`)}
-            />
+            >
+              {server && <>
+                <Card title="已绑定的同步任务">
+                  {tasks.error && <p role="alert" className="text-sm text-warn">任务名称读取失败：{tasks.error}</p>}
+                  {server.bound_tasks?.length ? <ul className="divide-y divide-line">
+                    {server.bound_tasks.map((id) => <li key={id} className="py-2"><ButtonLink href={href(`tasks/${id}/media`)}><span className="min-w-0 wrap-anywhere whitespace-normal">{tasks.data?.find((task) => task.id === id)?.name || `名称未知（${id}）`}</span></ButtonLink></li>)}
+                  </ul> : <p className="py-2 text-sm text-muted">尚未绑定同步任务。<ButtonLink href="#/tasks">前往任务绑定</ButtonLink></p>}
+                </Card>
+                <PlaybackStats call={call} seconds={seconds} serverId={server.id} tasks={tasks.data} servers={[server]} />
+              </>}
+            </ServerEditor>
           )}
-          {server && <>
-            <Card title="已绑定的同步任务">
-              {tasks.error && <p role="alert" className="text-sm text-warn">任务名称读取失败：{tasks.error}</p>}
-              {server.bound_tasks?.length ? <ul className="divide-y divide-line">
-                {server.bound_tasks.map((id) => <li key={id} className="py-2"><ButtonLink href={href(`tasks/${id}/media`)}><span className="min-w-0 wrap-anywhere whitespace-normal">{tasks.data?.find((task) => task.id === id)?.name || `名称未知（${id}）`}</span></ButtonLink></li>)}
-              </ul> : <p className="py-2 text-sm text-muted">尚未绑定同步任务。<ButtonLink href="#/tasks">前往任务绑定</ButtonLink></p>}
-            </Card>
-            <PlaybackStats call={call} seconds={seconds} serverId={server.id} tasks={tasks.data} servers={[server]} />
-          </>}
         </>
       ) : (
         <Card
