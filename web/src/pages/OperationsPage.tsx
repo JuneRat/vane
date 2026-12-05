@@ -5,16 +5,17 @@ import { useState } from "react";
 import { client, type Task, type Server, type ProxyNode } from "../api";
 import { useConsole, usePageAction } from "../lib/console";
 import { usePollingQuery } from "../hooks/usePollingQuery";
-import { date } from "../lib/format";
-import { navigate } from "../lib/router";
+import { date, duration } from "../lib/format";
+import { navigate, useRoute } from "../lib/router";
 import { Tabs } from "../components/ui/Tabs";
 import { Card } from "../components/ui/Card";
 import { Diagnostics } from "./Diagnostics";
 import { confirmAction } from "../components/ui/ConfirmDialog";
 export function OperationsPage() {
   const { call, seconds, overview, signal } = useConsole();
-  const [tab, setTab] = useState("diagnostics"),
-    [task, setTask] = useState(""),
+  const route = useRoute();
+  const tab = ["diagnostics", "webhook", "nodes", "reference"].includes(route.id || "") ? route.id! : "diagnostics";
+  const [task, setTask] = useState(""),
     [path, setPath] = useState(""),
     [secret, setSecret] = useState(""),
     [busy, setBusy] = useState(false);
@@ -39,7 +40,7 @@ export function OperationsPage() {
           ["reference", "环境变量与备份参考"],
         ]}
         value={tab}
-        onChange={setTab}
+        onChange={(next) => navigate(`operations/${next}`, Object.fromEntries(route.query))}
       />
       {tab === "diagnostics" ? (
         tasks.data && servers.data ? (
@@ -136,6 +137,7 @@ export function OperationsPage() {
                     : overview?.health.status,
                 ],
                 ["数据库", overview?.health.database],
+                ["运行时长", duration(overview?.health.uptime_secs)],
               ]}
             />
           </Card>
@@ -178,11 +180,7 @@ export function OperationsPage() {
 function Reference() {
   return (
     <>
-      <details className="my-3.5 min-w-0 rounded-xl border border-line bg-surface p-4 shadow-panel md:p-[22px]">
-        <summary className="cursor-pointer py-2 font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-accent">
-          环境变量与备份参考
-        </summary>
-        <h2 className="text-lg font-semibold">部署与运维入口</h2>
+      <Card title="部署与运维入口">
         <p className="my-2.5 wrap-anywhere text-muted text-xs">
           以下配置由部署环境管理。修改环境变量后重建服务；配置文件中的可热重载策略可通过
           SIGHUP 更新。
@@ -271,7 +269,7 @@ function Reference() {
         <p className="my-2.5 wrap-anywhere text-muted text-xs">
           备份包含数据库及相应密钥材料；环境主密钥或口令需独立保管，媒体目录与部署配置需另外备份。
         </p>
-      </details>
+      </Card>
     </>
   );
 }

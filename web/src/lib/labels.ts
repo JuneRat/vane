@@ -27,6 +27,15 @@ export const accountTones = {
   DISABLED: "neutral",
   REAUTH_REQUIRED: "danger",
 } as const;
+export const runTones = {
+  COMPLETED: "good", RUNNING: "info", PAUSED_COOLDOWN: "warn",
+  DELETE_FROZEN: "warn", ABORTED_ERROR: "danger", CANCELLED: "neutral",
+} as const;
+export const fileTones = {
+  ACTIVE: "good", WRITING: "info", MOVING: "info", DELETE_FROZEN: "warn",
+  CONFLICT_CREATE: "danger", CONFLICT_MOVE: "danger", DELETED: "neutral",
+} as const;
+export const diagnosticTones = { PASS: "good", WARN: "warn", FAIL: "danger", SKIP: "neutral" } as const;
 export const modes: Record<string, string> = {
   FULL: "手动扫描",
   INCREMENTAL: "增量同步",

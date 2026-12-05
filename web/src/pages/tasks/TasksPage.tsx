@@ -108,12 +108,6 @@ export function TasksPage() {
       )}
       {route.id ? (
         <>
-          <a
-            className="focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-accent text-accent hover:underline"
-            href="#/tasks"
-          >
-            返回任务列表
-          </a>
           {creating ? (
             <TaskEditor
               accounts={accounts.data || []}
@@ -124,8 +118,8 @@ export function TasksPage() {
           ) : (
             task && (
               <>
-                <div className="flex items-center gap-4">
-                  <h2 className="text-xl font-semibold">{task.name}</h2>
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <h2 className="min-w-0 wrap-anywhere text-xl font-semibold">{task.name}</h2>
                   <Badge tone={task.enabled ? "good" : "neutral"}>
                     {task.enabled ? "已启用" : "已停用"}
                   </Badge>
@@ -168,7 +162,7 @@ export function TasksPage() {
                       act={act}
                       revision={revision}
                     />
-                    <PlaybackStats call={call} seconds={seconds} taskId={task.id} />
+                    <PlaybackStats call={call} seconds={seconds} taskId={task.id} tasks={[task]} servers={servers.data} />
                   </>
                 ) : (
                   <>

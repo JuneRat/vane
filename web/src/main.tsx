@@ -1,5 +1,6 @@
 import { Select } from "./components/ui/FormControls";
 import { Button } from "./components/ui/Button";
+import { Badge, type Tone } from "./components/ui/Badge";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -126,24 +127,34 @@ function Console({
     media.addEventListener("change", change);
     return () => media.removeEventListener("change", change);
   }, [theme]);
-  const count = (page: string) => {
+  useEffect(() => {
+    if (!drawer) return;
+    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setDrawer(false); };
+    addEventListener("keydown", close);
+    return () => removeEventListener("keydown", close);
+  }, [drawer]);
+  const indicator = (page: string): { value: string; label: string; tone: Tone } | undefined => {
     const c = query.data?.counts;
-    if (!c) return "";
-    if (page === "accounts")
-      return c.accounts_reauth_required !== "0" ||
-        c.accounts_expiring_soon !== "0"
-        ? "!"
-        : "";
-    return (
-      (
-        {
-          files: c.conflict_files,
-          approvals: c.pending_deletes,
-          runs: c.active_runs,
-        } as Record<string, string>
-      )[page] || ""
-    );
+    if (!c) return;
+    const positive = (key: string) => c[key] !== undefined && c[key] !== "0";
+    if (page === "accounts") {
+      const notices = [
+        ["accounts_reauth_required", "需重新授权"],
+        ["accounts_expiring_soon", "授权即将到期"],
+        ["events_coverage_gap", "事件覆盖缺口"],
+      ].filter(([key]) => positive(key)).map(([key, label]) => `${label} ${c[key]}`);
+      if (notices.length) return { value: "!", label: notices.join("，"), tone: positive("accounts_reauth_required") ? "danger" : "warn" };
+    }
+    const counters: Record<string, [string, string, Tone]> = {
+      files: ["conflict_files", "冲突文件", "danger"],
+      approvals: ["pending_deletes", "待审批删除", "warn"],
+      runs: ["active_runs", "活动运行", "info"],
+      tasks: ["events_needs_review", "待核对事件", "warn"],
+    };
+    const counter = counters[page];
+    if (counter && positive(counter[0])) return { value: c[counter[0]], label: `${counter[1]} ${c[counter[0]]}`, tone: counter[2] };
   };
+  const backLabels: Record<string, string> = { accounts: "返回账号列表", servers: "返回服务器列表", tasks: "返回任务列表" };
   const context = useMemo(
     () => ({
       call,
@@ -158,7 +169,7 @@ function Console({
     <ConsoleContext.Provider value={context}>
       <ConfirmDialog />
       <div className="min-h-screen md:grid md:grid-cols-[210px_minmax(0,1fr)] lg:grid-cols-[238px_minmax(0,1fr)]">
-        <div className="flex items-center justify-between border-b border-line bg-sidebar px-5 py-3.5 md:hidden">
+        <div className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-line bg-sidebar px-5 md:hidden">
           <div className="flex items-center gap-2.5 text-[21px] font-bold tracking-[-1px]">
             <i className="flex size-[34px] items-center justify-center rounded-[10px] bg-brand text-[23px] text-white not-italic">
               V
@@ -169,14 +180,17 @@ function Console({
             variant="ghost"
             aria-label="打开导航"
             aria-expanded={drawer}
+            aria-controls="console-navigation"
             onClick={() => setDrawer(!drawer)}
           >
             <Menu size={22} />
           </Button>
         </div>
+        {drawer && <button aria-label="关闭导航" className="fixed inset-x-0 top-16 bottom-0 z-20 bg-ink/30 md:hidden" onClick={() => setDrawer(false)} />}
         <aside
+          id="console-navigation"
           className={
-            "static h-auto flex-col overflow-y-auto border-r border-line bg-sidebar p-[18px] md:sticky md:top-0 md:h-screen md:py-7 " +
+            "fixed top-16 bottom-0 left-0 z-30 w-[min(320px,calc(100%-32px))] flex-col overflow-y-auto border-r border-line bg-sidebar p-[18px] shadow-panel md:sticky md:top-0 md:bottom-auto md:z-auto md:h-screen md:w-auto md:py-7 md:shadow-none " +
             (drawer ? "flex" : "hidden md:flex")
           }
         >
@@ -195,7 +209,9 @@ function Console({
                 <small className="mx-3 mb-2 block text-[10px] tracking-[2px] text-muted">
                   {group.group}
                 </small>
-                {group.items.map(([path, label, Icon]) => (
+                {group.items.map(([path, label, Icon]) => {
+                  const badge = indicator(path);
+                  return (
                   <button
                     className="mb-1 flex w-full cursor-pointer items-center justify-start gap-2 rounded-[7px] px-3 py-2.5 text-sm font-medium text-muted aria-[current=page]:bg-accent-soft aria-[current=page]:font-semibold aria-[current=page]:text-accent hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-accent"
                     key={path}
@@ -207,13 +223,9 @@ function Console({
                   >
                     <Icon size={18} />
                     <span>{label}</span>
-                    {count(path) && count(path) !== "0" && (
-                      <b className="ml-auto min-w-[19px] rounded-[5px] bg-surface text-center text-[10px]">
-                        {count(path)}
-                      </b>
-                    )}
+                    {badge && <span className="ml-auto" title={badge.label} aria-label={badge.label}><Badge tone={badge.tone}>{badge.value}</Badge></span>}
                   </button>
-                ))}
+                ); })}
               </div>
             ))}
           </nav>
@@ -243,52 +255,36 @@ function Console({
               退出控制面
             </Button>
             <small className="block font-normal wrap-anywhere text-xs text-muted pl-2.5">
-              Vane · {query.data?.health.version || "0.3.0"}
+              Vane · {query.data?.health.version || "—"}
             </small>
           </div>
         </aside>
-        <main className="mx-auto w-full min-w-0 max-w-[1600px] px-4 py-6 md:px-6 md:py-7 lg:px-10 lg:py-8">
-          <header className="mb-4 md:flex md:items-center md:justify-between md:gap-5">
-            <div>
-              <span className="text-[10px] tracking-[2.5px] text-muted">
-                VANE / CONTROL CENTER
-              </span>
-              <h1 className="text-[25px] leading-normal font-bold tracking-[-0.7px] md:text-2xl">
-                {titles[route.page] || "总览"}
-              </h1>
-              <small className="block font-normal wrap-anywhere text-xs text-muted">
-                你的媒体，直接抵达。
-              </small>
+        <main className="mx-auto w-full min-w-0 max-w-[1600px] px-4 py-4 md:px-6 md:py-5 lg:px-10 lg:py-6">
+          <header className="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
+              <h1 className="text-2xl font-bold tracking-[-0.7px]">{titles[route.page] || "总览"}</h1>
+              {route.id && backLabels[route.page] && <a className="text-xs text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent" href={`#/${route.page}`}>{backLabels[route.page]}</a>}
             </div>
-            <div className="mt-[18px] flex items-end justify-between gap-2.5 md:mt-0">
-              <label className="flex min-w-[100px] flex-1 flex-col gap-1.5 self-start text-[11px] font-medium text-muted md:flex-none">
-                自动刷新
-                <Select
-                  aria-label="自动刷新"
-                  value={seconds}
-                  onChange={(e) => setSeconds(Number(e.target.value))}
-                >
+            <div className="flex w-full flex-wrap items-center gap-2 text-xs md:w-auto">
+              <label className="flex shrink-0 items-center gap-2 whitespace-nowrap text-muted">
+                <span>自动刷新</span>
+                <span className="w-[100px]">
+                <Select aria-label="自动刷新" value={seconds} onChange={(e) => setSeconds(Number(e.target.value))}>
                   <option value={0}>关闭</option>
                   <option value={10}>每 10 秒</option>
                   <option value={30}>每 30 秒</option>
                   <option value={60}>每 60 秒</option>
                 </Select>
+                </span>
               </label>
-              <Button
-                variant="secondary"
-                aria-label="刷新"
-                onClick={() => dispatchEvent(new Event("vane:refresh"))}
-              >
-                <RefreshCw size={16} />
-                刷新
+              <Button variant="secondary" aria-label="刷新" onClick={() => dispatchEvent(new Event("vane:refresh"))}>
+                <RefreshCw size={16} /><span className="sr-only md:not-sr-only">刷新</span>
               </Button>
+              {query.at && <time className="ml-auto text-[11px] text-muted md:ml-1" dateTime={query.at} title={`上次更新：${date(query.at)}`}>
+                上次更新 {new Date(query.at).toLocaleTimeString("zh-CN", { hour12: false })}
+              </time>}
             </div>
           </header>
-          {query.at && (
-            <small className="block font-normal wrap-anywhere text-muted mt-2.5 mb-5 text-left text-[11px] md:mt-0 md:text-right">
-              上次更新：{date(query.at)}
-            </small>
-          )}
           {query.error && (
             <p
               className="my-2.5 wrap-anywhere rounded-lg border border-warn bg-surface px-4 py-3 text-sm text-warn"

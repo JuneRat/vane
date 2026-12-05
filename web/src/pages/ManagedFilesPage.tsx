@@ -8,6 +8,7 @@ import { usePollingQuery } from "../hooks/usePollingQuery";
 import { useEffect, useState } from "react";
 import { base, date, type Action, type Call, type Task } from "../api/index";
 import { bytes } from "../lib/format";
+import { fileTones } from "../lib/labels";
 
 const statuses: Record<string, string> = {
   ACTIVE: "已登记",
@@ -313,7 +314,7 @@ export function ManagedFiles({
                 </span>
               </button>
               <div className="basis-full pl-7 md:basis-auto md:pl-0">
-                <Badge tone={file.status === "ACTIVE" ? "good" : "neutral"}>
+                <Badge tone={fileTones[file.status as keyof typeof fileTones] || "neutral"}>
                   {statuses[file.status] ?? file.status}
                 </Badge>
                 <small className="block font-normal wrap-anywhere text-xs text-muted">

@@ -13,7 +13,8 @@ import { Runs } from "../components/domain/RunDetailPanel";
 import { QuotaMeter } from "../components/domain/QuotaMeter";
 import { usePollingQuery } from "../hooks/usePollingQuery";
 import { Card } from "../components/ui/Card";
-import type { Account, Task } from "../api";
+import type { Account, Task, Server as MediaServer } from "../api";
+import { PlaybackStats } from "../components/domain/PlaybackStats";
 import type { Open115Settings } from "./SettingsPage";
 import { InitializationChecklist } from "../components/domain/InitializationChecklist";
 export function OverviewPage() {
@@ -24,7 +25,8 @@ export function OverviewPage() {
       seconds,
     ),
     tasks = usePollingQuery<Task[]>(call, "/api/v1/sync-tasks", seconds),
-    settings = usePollingQuery<Open115Settings>(call, "/api/v1/settings/115", seconds);
+    settings = usePollingQuery<Open115Settings>(call, "/api/v1/settings/115", seconds),
+    servers = usePollingQuery<MediaServer[]>(call, "/api/v1/media-servers", seconds);
   const { act } = usePageAction(accounts.reload);
   if (!overview)
     return <p className="my-2.5 wrap-anywhere text-muted">正在读取总览…</p>;
@@ -97,6 +99,7 @@ export function OverviewPage() {
           </p>
         )}
       </Card>
+      <PlaybackStats call={call} seconds={seconds} tasks={tasks.data} servers={servers.data} />
       <Card title="账号配额">
         {accounts.error && <p role="alert" className="text-sm text-warn">账号配额读取失败{accounts.data ? "，显示上次数据" : ""}：{accounts.error}</p>}
         {!accounts.data && !accounts.error && <p className="text-sm text-muted">正在读取账号配额…</p>}

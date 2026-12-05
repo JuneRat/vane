@@ -5,7 +5,7 @@ import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { ServerEditor } from "./ServerEditor";
 import { Card } from "../../components/ui/Card";
 import { Badge } from "../../components/ui/Badge";
-import type { Server } from "../../api";
+import type { Server, Task } from "../../api";
 import { PlaybackStats } from "../../components/domain/PlaybackStats";
 export function ServersPage() {
   const { call, seconds } = useConsole(),
@@ -19,6 +19,7 @@ export function ServersPage() {
     seconds,
   );
   const { act } = usePageAction(query.reload);
+  const tasks = usePollingQuery<Task[]>(call, route.id && !creating ? "/api/v1/sync-tasks" : null, seconds);
   const server =
     query.data && !Array.isArray(query.data) ? query.data : undefined;
   return (
@@ -33,12 +34,6 @@ export function ServersPage() {
       )}
       {route.id ? (
         <>
-          <a
-            className="focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-accent text-accent hover:underline"
-            href="#/servers"
-          >
-            返回服务器列表
-          </a>
           {(creating || server) && (
             <ServerEditor
               key={route.id}
@@ -48,7 +43,7 @@ export function ServersPage() {
               onCreated={(saved) => navigate(`servers/${saved.id}`)}
             />
           )}
-          {server && <PlaybackStats call={call} seconds={seconds} serverId={server.id} />}
+          {server && <PlaybackStats call={call} seconds={seconds} serverId={server.id} tasks={tasks.data} servers={[server]} />}
         </>
       ) : (
         <Card

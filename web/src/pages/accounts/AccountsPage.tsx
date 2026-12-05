@@ -50,16 +50,10 @@ export function AccountsPage() {
       )}
       {route.id ? (
         <>
-          <a
-            className="focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-accent text-accent hover:underline"
-            href="#/accounts"
-          >
-            返回账号列表
-          </a>
           {account && (
             <>
-              <div className="flex items-center gap-4">
-                <h2 className="text-xl font-semibold">{account.name}</h2>
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <h2 className="min-w-0 wrap-anywhere text-xl font-semibold">{account.name}</h2>
                 <Badge
                   tone={
                     accountTones[account.status as keyof typeof accountTones] ||
@@ -87,7 +81,10 @@ export function AccountsPage() {
                   <Card title="配额与授权">
                     <QuotaMeter a={account} />
                   </Card>
-                  <Card title="关联任务">
+                  <Card title="关联任务" actions={<ButtonLink href={href("tasks/new", { account_id: account.id })}>新建同步任务</ButtonLink>}>
+                    {tasks.error && <p role="alert" className="text-sm text-warn">关联任务读取失败：{tasks.error}</p>}
+                    {!tasks.data && !tasks.error && <p className="text-sm text-muted">正在读取关联任务…</p>}
+                    {tasks.data && !tasks.data.some((t) => t.account_id === account.id) && <p className="py-3 text-sm text-muted">此账号尚未关联同步任务。</p>}
                     {tasks.data
                       ?.filter((t) => t.account_id === account.id)
                       .map((t) => (
@@ -112,9 +109,7 @@ export function AccountsPage() {
                       {expiry(account.refresh_token_expires_at)}
                     </p>
                     <Button onClick={() => setModal(true)}>
-                      {account.status === "REAUTH_REQUIRED"
-                        ? "重新扫码授权"
-                        : "更新 OpenAPI 授权"}
+                      扫码更新授权
                     </Button>
                   </Card>
                   <EventAuthorization account={account} call={call} act={act} />
@@ -146,7 +141,6 @@ export function AccountsPage() {
                   <a className="min-w-0 wrap-anywhere text-base font-semibold text-accent hover:underline" href={href(`accounts/${a.id}`)}>{a.name}</a>
                   <Badge tone={accountTones[a.status as keyof typeof accountTones] || "neutral"}>{accountStatuses[a.status] ?? a.status}</Badge>
                 </div>
-                <AccountProfile key={`${a.id}:${a.token_version}:${a.status}`} account={a} />
                 <div className="space-y-2 border-t border-line pt-3">
                   <small className={`block text-xs ${expiryTone(a.refresh_token_expires_at)}`}>OpenAPI 授权 {expiry(a.refresh_token_expires_at)}</small>
                   <div className="flex flex-wrap justify-between gap-2 text-xs text-muted">
@@ -154,7 +148,12 @@ export function AccountsPage() {
                     <span>Vane 接口请求（次/分钟）{a.quota_state.window_snapshot?.windows?.minute || 0} / {a.limits.qpm}</span>
                   </div>
                   <Progress max={a.limits.qpm} value={a.quota_state.window_snapshot?.windows?.minute || 0} />
-                  <ButtonLink href={href(`accounts/${a.id}`)}>管理账号</ButtonLink>
+                  <div className="flex flex-wrap gap-1">
+                    <ButtonLink href={href(`accounts/${a.id}/overview`)}>概览</ButtonLink>
+                    <ButtonLink href={href(`accounts/${a.id}/offline`)}>云下载</ButtonLink>
+                    <ButtonLink href={href(`accounts/${a.id}/auth`)}>授权</ButtonLink>
+                    <ButtonLink href={href(`accounts/${a.id}/settings`)}>设置</ButtonLink>
+                  </div>
                 </div>
               </article>
             ))}

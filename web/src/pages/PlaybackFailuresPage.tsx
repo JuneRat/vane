@@ -74,13 +74,16 @@ export function PlaybackFailuresPage() {
           <p className="text-xs text-muted">{label}</p><p className="mt-1 text-2xl font-semibold tabular-nums">{value ?? "—"}</p>
         </div>)}
       </div>
-      <p className="mt-4 text-sm leading-relaxed text-muted">统计只涵盖当前时间窗口和筛选条件内仍在缓存的 HTTP 4xx/5xx 请求。它不代表完整历史或播放失败率。内部取链还可能来自预热、探测或媒体服务器转码。</p>
+      <details className="mt-3 text-sm">
+        <summary className="cursor-pointer text-muted focus-visible:outline-2 focus-visible:outline-accent">统计范围与限制说明</summary>
+      <p className="mt-2 text-sm leading-relaxed text-muted">统计只涵盖当前时间窗口和筛选条件内仍在缓存的 HTTP 4xx/5xx 请求。它不代表完整历史或播放失败率。内部取链还可能来自预热、探测或媒体服务器转码。</p>
       <p className="mt-2 text-sm leading-relaxed text-muted">Vane 发出 302 后，播放器直接访问 CDN；后续 CDN 拒绝、缓冲与解码问题需要客户端日志确认。这里的耗时只到响应头就绪。</p>
       <p className="mt-2 text-xs text-muted">本机最近 2,000 条日志，各独立代理最近上报 200 条；满额淘汰，重启清空，采集受日志级别控制。缓存为空不等于所有播放正常。</p>
       {data && <p className="mt-2 text-xs text-muted">窗口：{date(data.window_start)} — {date(data.as_of)} · 最新匹配失败：{date(data.summary.latest_at)}</p>}
+      </details>
     </Card>
     <Card title="筛选失败请求">
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Field>时间窗口<Select aria-label="诊断时间窗口" value={filters.minutes} onChange={(e) => change("minutes", e.target.value)}>
           <option value="15">最近 15 分钟</option><option value="60">最近 1 小时</option><option value="1440">最近 24 小时</option>
         </Select></Field>
@@ -118,7 +121,7 @@ export function PlaybackFailuresPage() {
       </div>
       {tasks.error || servers.error ? <p role="alert" className="mt-3 text-sm text-warn">关联名称读取失败；可根据日志中的 ID 核对，部分关联入口暂不可用。</p> : null}
       {data && <div className="mt-4 flex flex-wrap gap-2" aria-label="失败阶段汇总">
-        {(Object.entries(data.summary.by_stage) as [PlaybackFailureStage, number][]).map(([stage, count]) => <Button key={stage} variant="secondary" onClick={() => change("stage", filters.stage === stage ? "" : stage)}>{(stages[stage] ?? stages.unknown).label}（{count}）</Button>)}
+        {(Object.entries(data.summary.by_stage) as [PlaybackFailureStage, number][]).map(([stage, count]) => <Button key={stage} variant={filters.stage === stage ? "primary" : "secondary"} aria-pressed={filters.stage === stage} onClick={() => change("stage", filters.stage === stage ? "" : stage)}>{(stages[stage] ?? stages.unknown).label}（{count}）</Button>)}
       </div>}
     </Card>
     <Card title="近期失败请求" description="最新在前，每页最多 50 条；重复 Range 请求按请求分别记录。">

@@ -3,7 +3,7 @@ import { Button } from "../ui/Button";
 import { Select, FieldGrid, Field } from "../ui/FormControls";
 import { Badge } from "../ui/Badge";
 import { confirmAction } from "../ui/ConfirmDialog";
-import { modes } from "../../lib/labels";
+import { modes, runTones } from "../../lib/labels";
 import { parseRoute } from "../../lib/router";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { Fragment, useCallback, useEffect, useState } from "react";
@@ -147,7 +147,7 @@ export function Runs({
                   </td>
                   <td className="border-b border-line px-2 py-3 align-top first:min-w-[120px] md:px-2.5 md:py-3.5">
                     <Badge
-                      tone={run.status === "COMPLETED" ? "good" : "neutral"}
+                      tone={runTones[run.status as keyof typeof runTones] || "neutral"}
                     >
                       {runStatuses[run.status] || run.status}
                     </Badge>

@@ -1,7 +1,7 @@
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { Card } from "../ui/Card";
 import { DataList } from "../ui/DataList";
-import type { Call } from "../../api";
+import type { Call, Task, Server } from "../../api";
 type Row = {
   node_id: string;
   server_id: string;
@@ -11,8 +11,8 @@ type Row = {
   transcodes: string;
 };
 export function PlaybackStats({
-  call, seconds, serverId, taskId,
-}: { call: Call; seconds: number; serverId?: string; taskId?: string }) {
+  call, seconds, serverId, taskId, tasks = [], servers = [],
+}: { call: Call; seconds: number; serverId?: string; taskId?: string; tasks?: Task[]; servers?: Server[] }) {
   const query = usePollingQuery<{ items: Row[] }>(call, "/api/v1/playback-stats", seconds);
   const rows = (query.data?.items ?? []).filter(
     (r) => (!serverId || r.server_id === serverId) && (!taskId || r.task_id === taskId),
@@ -37,7 +37,7 @@ export function PlaybackStats({
       </small>
       {rows.map((r) => (
         <p className="my-2 wrap-anywhere text-xs text-muted" key={`${r.node_id}:${r.server_id}:${r.task_id}`}>
-          {r.node_id} · 任务 {r.task_id ?? "未知"} · 302 {r.redirects} / 回源 {r.origins} / 转码 {r.transcodes}
+          {r.node_id} · {servers.find((s) => s.id === r.server_id)?.name || `媒体服务器 ${r.server_id}`} · 任务 {tasks.find((t) => t.id === r.task_id)?.name || (r.task_id ? `名称未知（${r.task_id}）` : "未知")} · 302 {r.redirects} / 回源 {r.origins} / 转码 {r.transcodes}
         </p>
       ))}
     </Card>

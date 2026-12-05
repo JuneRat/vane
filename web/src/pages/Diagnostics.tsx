@@ -12,6 +12,7 @@ import {
   type Task,
 } from "../api/index";
 import { parseRoute } from "../lib/router";
+import { diagnosticTones } from "../lib/labels";
 
 const statuses = { PASS: "通过", FAIL: "失败", WARN: "待确认", SKIP: "未验证" };
 
@@ -302,7 +303,7 @@ function DiagnosticForm({
               >
                 <div className="flex justify-between gap-3">
                   <strong>{c.title}</strong>
-                  <Badge tone={c.status === "PASS" ? "good" : "neutral"}>
+                  <Badge tone={diagnosticTones[c.status]}>
                     {statuses[c.status]}
                   </Badge>
                 </div>

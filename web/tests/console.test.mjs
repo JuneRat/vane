@@ -430,13 +430,15 @@ test("playback counters preserve large integers and scope totals to a task or se
     {node_id:"edge-c",server_id:"other",task_id:"b",redirects:"99",origins:"0",transcodes:"0"},
   ];
   const page=await consolePage(t,{extra:{"/api/v1/playback-stats":{items},"/api/v1/media-servers":[server]}});
+  await page.getByText("9007199254741093 · 100%",{exact:true}).waitFor();
+  await page.getByText("edge-a · 媒体 · 任务 电影 · 302 9007199254740993 / 回源 0 / 转码 0",{exact:true}).waitFor();
   await go(page,"tasks/a/media");
   await page.getByText("9007199254740994 · 100%",{exact:true}).waitFor();
-  assert.equal(await page.getByText("edge-a · 任务 未知",{exact:false}).count(),0);
-  assert.equal(await page.getByText("edge-c · 任务",{exact:false}).count(),0);
+  assert.equal(await page.getByText("任务 未知",{exact:false}).count(),0);
+  assert.equal(await page.getByText("edge-c ·",{exact:false}).count(),0);
   await go(page,"servers/s");
-  await page.getByText("edge-a · 任务 未知 · 302 0 / 回源 0 / 转码 10",{exact:true}).waitFor();
-  assert.equal(await page.getByText("edge-c · 任务",{exact:false}).count(),0);
+  await page.getByText("edge-a · 媒体 · 任务 未知 · 302 0 / 回源 0 / 转码 10",{exact:true}).waitFor();
+  assert.equal(await page.getByText("edge-c ·",{exact:false}).count(),0);
 });
 
 test("run details distinguish stored zeroes, missing stats and unfinished runs", async (t) => {
@@ -2779,7 +2781,10 @@ test("playback failure diagnostics filter complete cached summaries and link to 
   const total = page.getByText("缓存失败请求", { exact: true }).locator("..");
   assert.equal(await total.getByText("7", { exact: true }).count(), 1);
   await page.getByText("未关联媒体实例", { exact: true }).waitFor();
+  assert.equal(await page.getByText("Vane 发出 302 后", { exact: false }).isVisible(), false);
+  await page.getByText("统计范围与限制说明", { exact: true }).click();
   await page.getByText("Vane 发出 302 后", { exact: false }).waitFor();
+  await page.getByText("统计范围与限制说明", { exact: true }).click();
   await page.getByText("节点 edge-a 上报过期", { exact: false }).waitFor();
   await page.getByRole("button", { name: "更早失败", exact: true }).click();
   await page.getByText("取链上游请求未完成", { exact: true }).waitFor();
@@ -2789,6 +2794,7 @@ test("playback failure diagnostics filter complete cached summaries and link to 
   await page.getByLabel("诊断媒体实例", { exact: true }).selectOption("s2");
   await page.getByLabel("诊断同步任务", { exact: true }).selectOption("b");
   await page.getByLabel("诊断失败阶段", { exact: true }).selectOption("quota");
+  assert.equal(await page.getByRole("button", { name: "限流与配额（5）", exact: true }).getAttribute("aria-pressed"), "true");
   await page.getByLabel("诊断 HTTP 状态", { exact: true }).selectOption("429");
   await page.getByLabel("诊断请求入口", { exact: true }).selectOption("client");
   const refreshed = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/v1/playback-failures" && new URL(r.url()).searchParams.get("minutes") === "15");
@@ -2936,7 +2942,7 @@ test("missing global App ID guides account creation to settings without starting
   assert.equal(starts, 0);
 });
 
-test("115 account cards show actual identity membership capacity and stale errors", async (t) => {
+test("115 account summaries defer identity and quota reads to details", async (t) => {
   let reads = 0, writes = 0;
   const profile = { user: { user_id: "18446744073709551615", nickname: "昵称与别名不同", is_vip: true, vip_label: "年费VIP", vip_expires_at: "2027-12-03T00:00:00Z", total_bytes: "1099511627776", used_bytes: "0", remaining_bytes: "1099511627776" }, updated_at: "2026-12-04T10:00:00Z", error: null };
   const page = await consolePage(t, { clock: true, extra: { "/api/v1/accounts": [account("acct", "家庭 115"), account("unknown", "备用账号")] }, handle(req) {
@@ -2947,19 +2953,29 @@ test("115 account cards show actual identity membership capacity and stale error
     if (req.url().endsWith("/accounts/unknown/profile")) return { json: { user: { user_id: "123", nickname: null, is_vip: null, vip_label: null }, updated_at: "2026-12-04T10:00:00Z", error: null } };
   }});
   await go(page, "accounts");
-  const card = page.getByRole("article", { name: "账号 家庭 115" });
+  const summary = page.getByRole("article", { name: "账号 家庭 115" });
+  await summary.waitFor();
+  await page.clock.runFor(21000);
+  assert.equal(reads, 0, "account summaries never request cloud profiles");
+  assert.equal(await page.getByRole("region", { name: "115 云下载配额" }).count(), 0);
+  for (const name of ["概览", "云下载", "授权", "设置"]) await summary.getByRole("link", { name, exact: true }).waitFor();
+  await summary.getByRole("link", { name: "概览", exact: true }).click();
+  const card = page.locator("section").filter({ has: page.getByRole("heading", { name: "115 账号资料", exact: true }) });
   await card.getByText("昵称与别名不同", { exact: true }).waitFor();
   for (const pattern of [/18446744073709551615/, /年费VIP/, /0 B/, /1 TiB/]) assert.match(await card.textContent(), pattern);
-  const unknown = page.getByRole("article", { name: "账号 备用账号" });
-  await unknown.getByText("会员信息未知", { exact: true }).waitFor();
-  assert.doesNotMatch(await unknown.textContent(), /普通会员|年费VIP/);
   await page.clock.runFor(21000);
-  assert.equal(reads, 1, "account list polling must not poll cloud profiles");
+  assert.equal(reads, 1, "detail polling does not probe cloud profiles");
   await card.getByRole("button", { name: "刷新资料" }).click();
   await card.getByRole("alert").waitFor();
   assert.equal(writes, 1);
   assert.match(await card.getByRole("alert").textContent(), /上次成功读取/);
   await card.getByText("昵称与别名不同", { exact: true }).waitFor();
+  await go(page, "accounts/unknown/overview");
+  await page.getByText("会员信息未知", { exact: true }).waitFor();
+  assert.doesNotMatch(await card.textContent(), /普通会员|年费VIP/);
+  await page.getByText("此账号尚未关联同步任务。", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("link", { name: "新建同步任务" }).getAttribute("href"), "#/tasks/new?account_id=unknown");
+  await go(page, "accounts");
   await mkdir(new URL("../../target/web-account-review/", import.meta.url), { recursive: true });
   for (const width of [390, 1440]) {
     await page.setViewportSize({width, height:1000});
@@ -2994,6 +3010,10 @@ test("115 cloud download quota is independent precise and preserves stale snapsh
     }
   }});
   await go(page, "accounts");
+  await page.getByRole("article", { name: "账号 家庭 115" }).waitFor();
+  assert.equal(reads, 0);
+  assert.equal(profiles, 0);
+  await go(page, "accounts/acct/overview");
   const panel = page.getByRole("region", { name: "115 云下载配额" });
   await panel.getByText("18446744073709551615 次", { exact: true }).waitFor();
   await panel.getByText("9007199254740993 次", { exact: true }).waitFor();
@@ -3696,4 +3716,40 @@ test("new servers and tasks open saved details without a discard prompt", async 
   await page.getByRole("link", { name: "绑定媒体服务器", exact: true }).waitFor();
   await page.getByText("增量同步仅补近期新增", { exact: false }).waitFor();
   assert.equal(await page.getByRole("dialog").count(), 0);
+});
+
+test("compact shell overlays mobile navigation and labels attention counts", async (t) => {
+  const page = await consolePage(t, { handle(req) {
+    if (new URL(req.url()).pathname === "/api/v1/overview") return { json: { health: { status: "ok", database: "ok", uptime_secs: 0 }, counts: { accounts_total: "1", servers_total: "1", tasks_total: "2", accounts_reauth_required: "0", accounts_expiring_soon: "0", events_coverage_gap: "2", events_needs_review: "4", conflict_files: "3", pending_deletes: "5", active_runs: "1" }, alerts: [], recent_runs: [] } };
+  }});
+  assert.equal(await page.getByText("VANE / CONTROL CENTER", { exact: true }).count(), 0);
+  const before = await page.locator("main").boundingBox();
+  await page.getByRole("button", { name: "打开导航" }).click();
+  const after = await page.locator("main").boundingBox();
+  assert.equal(after.y, before.y, "opening navigation does not push page content");
+  for (const label of ["事件覆盖缺口 2", "待核对事件 4", "冲突文件 3", "待审批删除 5", "活动运行 1"]) await page.getByLabel(label, { exact: true }).waitFor();
+  await page.getByText("Vane · —", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  assert.equal(await page.getByRole("navigation", { name: "主导航" }).isVisible(), false);
+  await page.getByRole("button", { name: "打开导航" }).click();
+  await page.getByRole("button", { name: "关闭导航", exact: true }).click({ position: { x: 375, y: 20 } });
+  assert.equal(await page.getByRole("navigation", { name: "主导航" }).isVisible(), false);
+});
+
+test("operations tabs keep shareable routes and show reference and uptime directly", async (t) => {
+  const page = await consolePage(t, { handle(req) {
+    if (new URL(req.url()).pathname === "/api/v1/overview") return { json: { health: { status: "ok", database: "ok", uptime_secs: 90061 }, counts: {}, alerts: [], recent_runs: [] } };
+  }});
+  await go(page, "operations/nodes");
+  await page.getByText("1 天 1 小时 1 分 1 秒", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("tab", { name: "服务与代理节点" }).getAttribute("aria-selected"), "true");
+  await page.getByRole("tab", { name: "环境变量与备份参考" }).click();
+  await page.waitForURL("**/#/operations/reference");
+  await page.getByRole("table").waitFor();
+  await page.goBack();
+  await page.getByRole("heading", { name: "服务信息", exact: true }).waitFor();
+  await page.goForward();
+  await page.getByRole("table").waitFor();
+  await go(page, "operations/webhook");
+  await page.getByLabel("Webhook Secret", { exact: true }).waitFor();
 });

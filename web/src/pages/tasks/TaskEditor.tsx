@@ -10,7 +10,7 @@ import {
   type TaskSettingsDraft,
 } from "./TaskSettings";
 import { confirmAction } from "../../components/ui/ConfirmDialog";
-import { navigate } from "../../lib/router";
+import { navigate, parseRoute } from "../../lib/router";
 import { base, type Action, type Call } from "../../api";
 import { useDraftForm } from "../../hooks/useDraftForm";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
@@ -31,7 +31,7 @@ type TaskDraft = Pick<
 function taskDraft(task: Task | undefined, accounts: Account[]): TaskDraft {
   return {
     name: task?.name ?? "",
-    account_id: task?.account_id ?? accounts[0]?.id ?? "",
+    account_id: task?.account_id ?? accounts.find((a) => a.id === parseRoute().query.get("account_id"))?.id ?? accounts[0]?.id ?? "",
     remote_root_id: task?.remote_root_id ?? "0",
     remote_root_path: task?.remote_root_path ?? "/",
     local_root: task?.local_root ?? "",
