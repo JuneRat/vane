@@ -287,3 +287,44 @@ export type DirectoryPage = {
   directories: Directory[];
   next_offset: string | null;
 };
+
+export type PlaybackFailureStage = "authorization" | "routing" | "scope" | "mapping" | "quota" | "upstream" | "response" | "unknown";
+export type LogSource = {
+  node_id: string;
+  local: boolean;
+  stale: boolean;
+  capacity: number;
+  last_report_at: string | null;
+};
+export type PlaybackFailure = {
+  id: string;
+  node_id: string;
+  at: string;
+  status: number;
+  stage: PlaybackFailureStage;
+  reason: string | null;
+  action: string | null;
+  listener: "client" | "internal" | null;
+  kind: string | null;
+  method: string | null;
+  server_id: string | null;
+  task_id: string | null;
+  elapsed_ms: number | null;
+};
+export type PlaybackFailurePage = {
+  items: PlaybackFailure[];
+  next_before: string | null;
+  sources: LogSource[];
+  scope: "recent_memory";
+  as_of: string;
+  window_start: string;
+  summary: {
+    failures: number;
+    affected_nodes: number;
+    affected_servers: number;
+    affected_tasks: number;
+    by_stage: Partial<Record<PlaybackFailureStage, number>>;
+    by_status: Record<string, number>;
+    latest_at: string | null;
+  };
+};

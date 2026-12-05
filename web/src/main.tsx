@@ -19,6 +19,7 @@ import {
   Moon,
   Monitor,
   Settings,
+  TriangleAlert,
 } from "lucide-react";
 import { client, type Overview } from "./api";
 import { useRoute, navigate } from "./lib/router";
@@ -35,6 +36,7 @@ import { FilesPage, RunsPage, ApprovalsPage } from "./pages/AuditPages";
 import { OperationsPage } from "./pages/OperationsPage";
 import { LogsPage } from "./pages/LogsPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { PlaybackFailuresPage } from "./pages/PlaybackFailuresPage";
 import { date } from "./lib/format";
 import "./style.css";
 type Theme = "light" | "dark" | "system";
@@ -74,7 +76,7 @@ const navigation = [
       ["runs", "运行记录", History],
     ],
   },
-  { group: "运维工具", items: [["logs", "日志", ScrollText], ["operations", "节点与运维", Activity]] },
+  { group: "运维工具", items: [["playback", "播放诊断", TriangleAlert], ["logs", "日志", ScrollText], ["operations", "节点与运维", Activity]] },
 ] as const;
 const titles: Record<string, string> = {
   overview: "总览",
@@ -87,6 +89,7 @@ const titles: Record<string, string> = {
   operations: "节点与运维",
   logs: "日志",
   settings: "全局设置",
+  playback: "播放诊断",
 };
 function Console({
   token,
@@ -310,9 +313,11 @@ function Console({
             ) : route.page === "runs" ? (
               <RunsPage key={route.key} />
             ) : route.page === "operations" ? (
-              <OperationsPage />
+              <OperationsPage key={route.key} />
             ) : route.page === "logs" ? (
-              <LogsPage />
+              <LogsPage key={route.key} />
+            ) : route.page === "playback" ? (
+              <PlaybackFailuresPage key={route.key} />
             ) : route.page === "settings" ? (
               <SettingsPage />
             ) : (

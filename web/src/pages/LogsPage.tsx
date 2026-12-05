@@ -6,6 +6,7 @@ import { Button } from "../components/ui/Button";
 import { Badge, type Tone } from "../components/ui/Badge";
 import { Field, Input, Select } from "../components/ui/FormControls";
 import { date } from "../lib/format";
+import { parseRoute } from "../lib/router";
 
 type LogEntry = {
   id: string;
@@ -33,8 +34,15 @@ const actions: Record<string, string> = {
 
 export function LogsPage() {
   const { call, seconds } = useConsole();
-  const [filters, setFilters] = useState({ kind: "", level: "", node_id: "", q: "" });
-  const [draft, setDraft] = useState("");
+  const [filters, setFilters] = useState(() => {
+    const q = parseRoute().query;
+    return {
+      kind: ["service", "playback"].includes(q.get("kind") || "") ? q.get("kind")! : "",
+      level: ["TRACE", "DEBUG", "INFO", "WARN", "ERROR"].includes(q.get("level") || "") ? q.get("level")! : "",
+      node_id: q.get("node_id") || "", q: (q.get("q") || "").slice(0, 128),
+    };
+  });
+  const [draft, setDraft] = useState(filters.q);
   const [paused, setPaused] = useState(false);
   const [cursors, setCursors] = useState<string[]>([""]);
   const before = cursors.at(-1) || "";

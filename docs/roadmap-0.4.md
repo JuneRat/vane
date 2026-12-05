@@ -19,6 +19,7 @@
 - [x] 客户端/UA、真实媒体用户、来源 CIDR 分流；受限域名/前缀改写，保持两层鉴权。
 - [x] EVENT/INCREMENTAL/PATH_TRIGGER 新入库定向预热及持久化意向。
 - [x] 待核对父目录解析、填入手动扫描、批量重试与移除。
+- [x] 近期播放失败诊断：节点/实例/任务/阶段筛选、缓存汇总及日志/自检/文件管理入口；观测范围见 [播放失败诊断](playback-diagnostics.md)。
 - [ ] Infuse/VidHub/SenPlayer/Fileball/Emby 官方端实际版本验收；跨出口 403 的真实网络验证。按 [客户端检查表](client-acceptance.md) 记录，不把合成请求回归算成真机通过。
 
 上述已实现功能的配置和边界见 [日常使用增强](operations-p1.md)。

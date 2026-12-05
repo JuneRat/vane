@@ -2726,6 +2726,162 @@ test("logs pause polling retain last snapshot on failure and clear on admin expi
   assert.equal(count,stopped);
 });
 
+const playbackFailure = (id = "failure-1", fields = {}) => ({
+  id, node_id: "edge-a", at: "2026-12-05T03:00:00Z", status: 429, stage: "quota",
+  reason: "link_rate_limited", action: "resolve", listener: "client", kind: "stream", method: "GET",
+  server_id: "s2", task_id: "b", elapsed_ms: 12.5, ...fields,
+});
+const failurePage = (items = [playbackFailure()], fields = {}) => ({
+  items, next_before: null, scope: "recent_memory", as_of: "2026-12-05T03:10:00Z", window_start: "2026-12-05T02:10:00Z",
+  sources: logResponse().sources,
+  summary: { failures: 7, affected_nodes: 2, affected_servers: 1, affected_tasks: 1, by_stage: { quota: 5, mapping: 2 }, by_status: { "429": 5, "404": 2 }, latest_at: "2026-12-05T03:00:00Z" },
+  ...fields,
+});
+const diagnosticServers = () => [
+  { id: "s", name: "媒体实例 A", server_kind: "EMBY", enabled: true, upstream_url: "http://emby:8096", route_host: "a.test", path_prefix_map: [] },
+  { id: "s2", name: "媒体实例 B", server_kind: "JELLYFIN", enabled: true, upstream_url: "http://jellyfin:8096", route_host: "b.test", path_prefix_map: [] },
+];
+
+test("playback failure diagnostics filter complete cached summaries and link to scoped troubleshooting", async (t) => {
+  const requests = [], logReads = [], fileReads = [], writes = [];
+  const page = await consolePage(t, { extra: {
+    "/api/v1/media-servers": diagnosticServers(),
+    "/api/v1/sync-tasks/b/servers": [{ media_server_id: "s" }, { media_server_id: "s2" }],
+    "/api/v1/sync-tasks/b/diagnostic-samples": [],
+  }, handle(req) {
+    const url = new URL(req.url());
+    if (req.method() !== "GET") writes.push(url.pathname);
+    if (url.pathname === "/api/v1/playback-failures") {
+      requests.push(url.searchParams.toString());
+      if (url.searchParams.has("before")) return { json: failurePage([playbackFailure("older", { status: 502, stage: "upstream", reason: "resolver_upstream" })]) };
+      const filtered = ["node_id", "server_id", "task_id", "stage", "status", "listener"].some((key) => url.searchParams.has(key));
+      return { json: failurePage(filtered ? [playbackFailure()] : [playbackFailure(), playbackFailure("unlinked", { node_id: "core", server_id: null, task_id: null, status: 404, stage: "mapping", reason: "file_not_found", listener: "internal", elapsed_ms: null })], { next_before: "cursor-1" }) };
+    }
+    if (url.pathname === "/api/v1/logs") { logReads.push(url.searchParams); return { json: logResponse([logFixture({ fields: { task_id: "b", status: "429" } })]) }; }
+    if (url.pathname === "/api/v1/media-files") { fileReads.push(url.searchParams); return { json: { items: [], next: null } }; }
+  }});
+  await go(page, "playback");
+  await page.getByRole("heading", { name: "播放诊断", exact: true }).waitFor();
+  await page.getByText("取链受到限流或冷却限制", { exact: true }).waitFor();
+  const total = page.getByText("缓存失败请求", { exact: true }).locator("..");
+  assert.equal(await total.getByText("7", { exact: true }).count(), 1);
+  await page.getByText("未关联媒体实例", { exact: true }).waitFor();
+  await page.getByText("Vane 发出 302 后", { exact: false }).waitFor();
+  await page.getByText("节点 edge-a 上报过期", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "更早失败", exact: true }).click();
+  await page.getByText("取链上游请求未完成", { exact: true }).waitFor();
+  assert.equal(new URLSearchParams(requests.at(-1)).get("before"), "cursor-1");
+  assert.equal(await total.getByText("7", { exact: true }).count(), 1, "summary is not recomputed from this page's single row");
+  await page.getByLabel("诊断代理节点", { exact: true }).selectOption("edge-a");
+  await page.getByLabel("诊断媒体实例", { exact: true }).selectOption("s2");
+  await page.getByLabel("诊断同步任务", { exact: true }).selectOption("b");
+  await page.getByLabel("诊断失败阶段", { exact: true }).selectOption("quota");
+  await page.getByLabel("诊断 HTTP 状态", { exact: true }).selectOption("429");
+  await page.getByLabel("诊断请求入口", { exact: true }).selectOption("client");
+  const refreshed = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/v1/playback-failures" && new URL(r.url()).searchParams.get("minutes") === "15");
+  await page.getByLabel("诊断时间窗口", { exact: true }).selectOption("15"); await refreshed;
+  const query = new URLSearchParams(requests.at(-1));
+  for (const [key, value] of Object.entries({ minutes: "15", node_id: "edge-a", server_id: "s2", task_id: "b", stage: "quota", status: "429", listener: "client", limit: "50" })) assert.equal(query.get(key), value);
+  assert.equal(query.has("before"), false);
+  await page.getByRole("link", { name: "查看相关日志", exact: true }).click();
+  await page.getByText("playback_access", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("日志类型", { exact: true }).inputValue(), "playback");
+  assert.equal(await page.getByLabel("日志节点", { exact: true }).inputValue(), "edge-a");
+  assert.equal(await page.getByLabel("关键词", { exact: true }).inputValue(), "task_id=b");
+  assert.equal(logReads.at(-1).get("q"), "task_id=b");
+  await go(page, "playback");
+  await page.getByRole("link", { name: "进入部署自检", exact: true }).click();
+  await page.getByRole("button", { name: "运行自检", exact: true }).waitFor();
+  assert.equal(await page.getByLabel("自检任务", { exact: true }).inputValue(), "b");
+  assert.equal(await page.getByLabel("自检媒体服务器", { exact: true }).inputValue(), "s2");
+  assert.deepEqual(writes, [], "navigation never runs diagnostics or repair automatically");
+  await go(page, "playback");
+  const filesLoaded = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/v1/media-files" && new URL(r.url()).searchParams.get("task_id") === "b");
+  await page.getByRole("link", { name: "文件检查与修复", exact: true }).click();
+  await filesLoaded;
+  await page.getByLabel("文件所属任务").waitFor();
+  assert.equal(await page.getByLabel("文件所属任务").inputValue(), "b");
+  assert.equal(fileReads.at(-1).get("task_id"), "b");
+  assert.deepEqual(writes, []);
+  await go(page, "playback");
+  await page.getByText("取链受到限流或冷却限制", { exact: true }).waitFor();
+  await mkdir(new URL("../../target/web-playback-review/", import.meta.url), { recursive: true });
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 1000 });
+    for (const theme of ["light", "dark"]) {
+      if (width === 390) await page.getByRole("button", { name: "打开导航" }).click();
+      await page.getByLabel("外观", { exact: true }).selectOption(theme);
+      if (width === 390) await page.getByRole("button", { name: "打开导航" }).click();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+      await page.screenshot({ path: new URL(`../../target/web-playback-review/failures-${width}-${theme}.png`, import.meta.url).pathname, fullPage: true, animations: "disabled" });
+    }
+  }
+});
+
+test("playback failure diagnostics pause retain stale results and clear on admin expiry", async (t) => {
+  let count = 0, failure = false, expired = false;
+  const page = await consolePage(t, { clock: true, handle(req) {
+    if (new URL(req.url()).pathname !== "/api/v1/playback-failures") return;
+    count++;
+    if (expired) return { status: 401, json: { error: { code: "unauthorized", message: "expired" } } };
+    if (failure) return { status: 503, json: { error: { code: "unavailable", message: "try again" } } };
+    return { json: failurePage() };
+  }});
+  await go(page, "playback");
+  await page.getByText("取链受到限流或冷却限制", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "暂停自动刷新", exact: true }).click();
+  const paused = count; await page.clock.runFor(10001); assert.equal(count, paused);
+  failure = true;
+  await page.getByRole("button", { name: "刷新诊断", exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "诊断读取失败" }).waitFor();
+  await page.getByText("取链受到限流或冷却限制", { exact: true }).waitFor();
+  failure = false; expired = true;
+  await page.getByRole("button", { name: "恢复自动刷新", exact: true }).click();
+  await page.clock.runFor(10001);
+  await page.getByLabel("管理员令牌").waitFor();
+  assert.equal(await page.getByText("取链受到限流或冷却限制", { exact: true }).count(), 0);
+  const stopped = count; await page.clock.runFor(30001); assert.equal(count, stopped);
+});
+
+test("playback failure diagnostics handle empty caches and missing entities without unsafe actions", async (t) => {
+  let empty = false;
+  const servers = diagnosticServers(); servers[1].name = "媒体 <img src=x onerror=alert(1)>";
+  const page = await consolePage(t, { extra: { "/api/v1/media-servers": servers }, handle(req) {
+    if (new URL(req.url()).pathname === "/api/v1/playback-failures") return { json: empty
+      ? failurePage([], { summary: { failures: 0, affected_nodes: 0, affected_servers: 0, affected_tasks: 0, by_stage: {}, by_status: {}, latest_at: null } })
+      : failurePage([playbackFailure("unknown", { server_id: "deleted", task_id: "removed", stage: "unknown", reason: null, elapsed_ms: null }), playbackFailure()]) };
+  }});
+  await go(page, "playback");
+  await page.getByText("名称未知（deleted）", { exact: true }).waitFor();
+  await page.getByText("失败原因未记录", { exact: true }).waitFor();
+  assert.equal(await page.locator('img[src="x"]').count(), 0);
+  const unknown = page.getByRole("list", { name: "近期失败请求" }).locator("li").first();
+  assert.equal(await unknown.getByRole("link").count(), 1, "unresolved identities only offer logs");
+  empty = true;
+  await page.getByRole("button", { name: "刷新诊断", exact: true }).click();
+  await page.getByText("缓存中暂无符合条件的失败请求。", { exact: false }).waitFor();
+  assert.equal(await page.getByRole("list", { name: "近期失败请求" }).locator("li").count(), 0);
+});
+
+test("playback diagnostic deep links never substitute a different task or bound instance", async (t) => {
+  let writes = 0;
+  const page = await consolePage(t, { extra: {
+    "/api/v1/media-servers": diagnosticServers(),
+    "/api/v1/sync-tasks/b/servers": [{ media_server_id: "s2" }],
+    "/api/v1/sync-tasks/b/diagnostic-samples": [],
+  }, handle(req) { if (req.method() !== "GET") writes++; } });
+  await go(page, "operations?task_id=b&media_server_id=s");
+  await page.getByText("播放请求关联的媒体实例未绑定该任务", { exact: false }).waitFor();
+  assert.equal(await page.getByLabel("自检任务", { exact: true }).inputValue(), "b");
+  assert.equal(await page.getByLabel("自检媒体服务器", { exact: true }).inputValue(), "");
+  assert.equal(await page.getByRole("button", { name: "运行自检", exact: true }).isDisabled(), true);
+  await go(page, "operations?task_id=removed&media_server_id=s2");
+  await page.getByText("先创建或选择一个同步任务。", { exact: true }).waitFor();
+  assert.equal(await page.getByLabel("自检任务", { exact: true }).inputValue(), "removed");
+  assert.equal(await page.getByRole("button", { name: "运行自检", exact: true }).count(), 0);
+  assert.equal(writes, 0);
+});
+
 test("global 115 settings preserve drafts and save App IDs as exact strings", async (t) => {
   let settings = { app_id: "100197369", source: "database" }, saved;
   const page = await consolePage(t, { clock: true, handle(req) {

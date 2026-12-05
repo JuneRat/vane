@@ -75,11 +75,21 @@ docker compose logs --tail=100 -f vane
 - `GET /api/v1/logs` 使用实时 Admin Bearer，所有响应 `Cache-Control: no-store`。可选查询：`kind=service|playback`、`level=TRACE|DEBUG|INFO|WARN|ERROR`（最低级别）、`node_id`、`q`（最多 128 字符，不含控制字符）、`before=<UUID>`、`limit=1..200`（默认 100）；非法和未知参数返回固定 400，不回显输入。返回 `items`、`next_before`、`sources` 和 `scope=recent_memory`；记录含 UUID `id`、`node_id`、RFC3339 `at`、`level/kind/target/message`、字符串值 `fields` 和 `omitted_fields`。记录按事件 UUID v7 降序分页；翻页仅覆盖当前仍留在缓存中的记录，旧游标可能返回空页。
 - `POST /internal/v1/proxy/logs` 使用独立 Sidecar Token（Admin Token 不可替代），只接收 `{node_id, items}`，最多 1 MiB / 200 条、无重复事件 ID，接收端再次校验消息与字段；无效快照整体拒绝。上报独立于播放与路由快照循环，单次最多 2 秒，失败不影响播放，也不递归打印上报失败日志。无需 Docker socket、文件读取接口、数据库表或新的对外监听端口。
 
+## 播放失败诊断
+
+「运维工具 → 播放诊断」（`#/playback`）从上述日志缓存中筛选近期 HTTP 4xx/5xx 请求，展示涉及的节点、媒体实例、同步任务、固定失败原因与阶段建议。可按时间、节点、实例、任务、入口、阶段及状态筛选，并跳转到相关日志、部署自检、托管文件管理或实例设置。导航仅预选范围，不自动执行检查或修复；自检页会核对关联实例的任务绑定。
+
+`GET /api/v1/playback-failures` 沿用实时 Admin Bearer 与 `no-store`，无需新配置、数据库迁移或远端网盘请求。汇总覆盖当前筛选内仍在缓存的记录，不受当前分页影响；未知实体不计入对应实体数。缓存容量、过期、重启与日志级别边界沿用日志面板，24 小时窗口不会扩充缓存。内部取链不等于实际用户播放，成功 302 后的 CDN 与解码问题仍需客户端日志。参数、响应与阶段分类见 [播放失败诊断契约](playback-diagnostics.md)。
+
 ## core 独立恢复后的 proxy 收敛
 
 数据库恢复可能使 route_config_state 修订低于仍在运行的 proxy。proxy 拒绝低修订时不更新 ETag 或健康时间；持续失配超过 90 秒后健康检查返回 503。确认 core 已使用恢复后的库和正确主密钥启动、路由与绑定无误后，将受影响 proxy 摘流并逐个重启，使其重新 bootstrap；核对实际路由、节点快照标识与 `/healthz` 后再恢复流量。不要仅等待 304，也不要取消单调检查或放宽实例权限。尚未完成首次快照校验的节点不能放流；此流程不要求清除或重置数据库修订计数。
 
 ## 验证记录
+
+2026-12-05 播放失败诊断追加验证：fmt、全工作区 Clippy（`-D warnings`）和默认测试通过（360 项通过、182 项按约定忽略）；新增 5 项后端回归覆盖有效失败与时间窗口、原因分类、精确筛选及分页独立汇总、远端替换/过期/容量、实时管理员鉴权和安全参数错误。前端 typecheck/lint/build 与完整 56 项 Playwright 回归通过，新增 4 项验证筛选/分页、暂停与读取失败保留、401 清除、未知实体与文本转义、跳转预选绑定和导航不触发写操作；390px/1440px 浅深色截图已核对。本轮无迁移，未重跑 PG ignored 或播放器真机验收。
+
+同日本地 `vane:local` 镜像重建并更新单个 Vane 服务，构建标识为 `1149771a746b60ab91fdc4ec07685adafc40a3b8-dirty`。健康检查与数据库连接通过，诊断接口 200/401/非法状态筛选 400 及 `no-store`、嵌入页面资源均核对通过。原 PostgreSQL 容器、Vane 端口与挂载卷保持一致；此次为本地功能验证，不作为正式发布候选或播放器真机验收。
 
 2026-12-04 Web 日志追加验证：fmt、全工作区 Clippy（`-D warnings`）和离线默认测试通过（326 项通过、155 项按约定忽略）；新增回归覆盖原始敏感字段与动态文本排除、日志级别、内存上限/分页、远端快照替换及 TTL、管理员令牌轮换、无缓存响应、Sidecar 鉴权/载荷限制和真实代理拒绝事件。前端 typecheck/lint/build、40 项 Playwright 回归通过，包含日志筛选/分页、暂停刷新、错误保留、401 清除与 390px/1440px 浅深色布局；不将 Mock 回归计为播放器真机兼容验证。本轮无迁移，未重跑完整 PG ignored 集成测试。
 

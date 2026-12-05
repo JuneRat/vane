@@ -18,6 +18,7 @@ use uuid::Uuid;
 use vane_core::node::NodeId;
 
 mod messages;
+mod playback;
 
 pub const LOCAL_CAPACITY: usize = 2000;
 pub const REPORT_CAPACITY: usize = 200;
@@ -313,6 +314,18 @@ pub fn router(store: Arc<LogStore>, token: crate::sidecar::TokenSource) -> axum:
         }
         Json(state.store.page(&query)).into_response()
     }
+    async fn failures(
+        State(state): State<StateData>,
+        query: Result<AxumQuery<playback::Query>, axum::extract::rejection::QueryRejection>,
+    ) -> Response {
+        let Ok(AxumQuery(query)) = query else {
+            return invalid();
+        };
+        if !query.valid() {
+            return invalid();
+        }
+        Json(state.store.failures(&query)).into_response()
+    }
     fn invalid() -> Response {
         (
             StatusCode::BAD_REQUEST,
@@ -325,6 +338,7 @@ pub fn router(store: Arc<LogStore>, token: crate::sidecar::TokenSource) -> axum:
     let state = StateData { store, token };
     axum::Router::new()
         .route("/api/v1/logs", axum::routing::get(list))
+        .route("/api/v1/playback-failures", axum::routing::get(failures))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             authorize,

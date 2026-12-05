@@ -11,6 +11,7 @@ import {
   type Server,
   type Task,
 } from "../api/index";
+import { parseRoute } from "../lib/router";
 
 const statuses = { PASS: "通过", FAIL: "失败", WARN: "待确认", SKIP: "未验证" };
 
@@ -23,7 +24,8 @@ export function Diagnostics({
   tasks: Task[];
   servers: Server[];
 }) {
-  const [selected, setSelected] = useState(tasks[0]?.id || "");
+  const [selected, setSelected] = useState(() => parseRoute().query.get("task_id") || tasks[0]?.id || "");
+  const preferredServerId = parseRoute().query.get("media_server_id") || "";
   const task = tasks.find((t) => t.id === selected);
   return (
     <section
@@ -36,8 +38,9 @@ export function Diagnostics({
       </p>
       <Field>
         自检任务
-        <Select value={selected} onChange={(e) => setSelected(e.target.value)}>
+        <Select aria-label="自检任务" value={selected} onChange={(e) => setSelected(e.target.value)}>
           <option value="">选择任务</option>
+          {selected && !task && <option value={selected}>任务已删除或当前不可见</option>}
           {tasks.map((t) => (
             <option key={t.id} value={t.id}>
               {t.name}
@@ -51,6 +54,7 @@ export function Diagnostics({
           task={task}
           call={call}
           servers={servers}
+          preferredServerId={preferredServerId}
         />
       ) : (
         <p className="my-2.5 wrap-anywhere px-3 py-6 text-center text-sm text-muted">
@@ -64,10 +68,12 @@ function DiagnosticForm({
   call,
   task,
   servers,
+  preferredServerId,
 }: {
   call: Call;
   task: Task;
   servers: Server[];
+  preferredServerId: string;
 }) {
   const [server, setServer] = useState("");
   const [samples, setSamples] = useState<DiagnosticSample[]>([]);
@@ -80,6 +86,7 @@ function DiagnosticForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [report, setReport] = useState<DiagnosticReport | null>(null);
+  const [bindingWarning, setBindingWarning] = useState("");
   const generation = useRef(0);
   useEffect(() => {
     const requests = generation;
@@ -94,7 +101,9 @@ function DiagnosticForm({
         if (generation.current !== seq) return;
         setSamples(files);
         setSample(files[0]?.id || "");
-        setServer(bindings[0]?.media_server_id || "");
+        const requestedBound = bindings.some((b) => b.media_server_id === preferredServerId);
+        setServer(preferredServerId ? requestedBound ? preferredServerId : "" : bindings[0]?.media_server_id || "");
+        setBindingWarning(preferredServerId && !requestedBound ? "播放请求关联的媒体实例未绑定该任务，请先核对绑定并选择要检查的实例。" : "");
       })
       .catch((e) => {
         if (generation.current === seq) setError(String(e));
@@ -105,7 +114,7 @@ function DiagnosticForm({
     return () => {
       ++requests.current;
     };
-  }, [call, task.id]);
+  }, [call, task.id, preferredServerId]);
   async function run() {
     const seq = ++generation.current;
     setBusy(true);
@@ -139,6 +148,7 @@ function DiagnosticForm({
   const valid = servers.some((s) => s.id === server);
   return (
     <>
+      {bindingWarning && <p role="status" className="my-3 text-sm text-warn">{bindingWarning}</p>}
       <form
         className="[&>button]:mt-3 [&>label]:mb-4 [&>section]:mb-[18px]"
         autoComplete="off"
@@ -156,6 +166,7 @@ function DiagnosticForm({
             <Field>
               自检媒体服务器
               <Select
+                aria-label="自检媒体服务器"
                 required
                 value={server}
                 onChange={(e) => setServer(e.target.value)}
