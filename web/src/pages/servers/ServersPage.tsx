@@ -45,7 +45,7 @@ export function ServersPage() {
               server={server}
               call={call}
               act={act}
-              onCreated={() => navigate("servers")}
+              onCreated={(saved) => navigate(`servers/${saved.id}`)}
             />
           )}
           {server && <PlaybackStats call={call} seconds={seconds} serverId={server.id} />}

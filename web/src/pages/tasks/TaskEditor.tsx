@@ -16,7 +16,7 @@ import { useDraftForm } from "../../hooks/useDraftForm";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
 import { Card } from "../../components/ui/Card";
 import { Button } from "../../components/ui/Button";
-type Props = { call: Call; act: Action; onCreated?: () => void };
+type Props = { call: Call; act: Action; onCreated?: (task: Task) => void };
 type TaskDraft = Pick<
   Task,
   | "name"
@@ -86,7 +86,7 @@ export function TaskEditor({
                 },
               );
               draft.reset(taskDraft(saved, accounts));
-              if (!task) onCreated?.();
+              if (!task) onCreated?.(saved);
             }, "任务已保存");
           }}
         >

@@ -16,7 +16,7 @@ import { useDraftForm } from "../../hooks/useDraftForm";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
 import { Card } from "../../components/ui/Card";
 import { Button } from "../../components/ui/Button";
-type Props = { call: Call; act: Action; onCreated?: () => void };
+type Props = { call: Call; act: Action; onCreated?: (server: Server) => void };
 const newServer: Server = {
   id: "",
   name: "",
@@ -107,7 +107,7 @@ export function ServerEditor({
             draft.reset(fields(saved));
             setKey("");
             keyGuard.current = false;
-            if (!server) onCreated?.();
+            if (!server) onCreated?.(saved);
           }, "媒体服务器已保存");
         }}
       >

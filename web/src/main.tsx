@@ -63,10 +63,10 @@ const navigation = [
   {
     group: "核心配置",
     items: [
+      ["settings", "全局设置", Settings],
       ["accounts", "网盘账号", Cloud],
       ["servers", "媒体服务器", Server],
       ["tasks", "同步任务", FolderSync],
-      ["settings", "全局设置", Settings],
     ],
   },
   {

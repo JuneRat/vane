@@ -14,6 +14,8 @@ import { QuotaMeter } from "../components/domain/QuotaMeter";
 import { usePollingQuery } from "../hooks/usePollingQuery";
 import { Card } from "../components/ui/Card";
 import type { Account, Task } from "../api";
+import type { Open115Settings } from "./SettingsPage";
+import { InitializationChecklist } from "../components/domain/InitializationChecklist";
 export function OverviewPage() {
   const { overview, call, seconds } = useConsole();
   const accounts = usePollingQuery<Account[]>(
@@ -21,7 +23,8 @@ export function OverviewPage() {
       "/api/v1/accounts",
       seconds,
     ),
-    tasks = usePollingQuery<Task[]>(call, "/api/v1/sync-tasks");
+    tasks = usePollingQuery<Task[]>(call, "/api/v1/sync-tasks", seconds),
+    settings = usePollingQuery<Open115Settings>(call, "/api/v1/settings/115", seconds);
   const { act } = usePageAction(accounts.reload);
   if (!overview)
     return <p className="my-2.5 wrap-anywhere text-muted">正在读取总览…</p>;
@@ -33,6 +36,7 @@ export function OverviewPage() {
   ] as const;
   return (
     <>
+      <InitializationChecklist overview={overview} settings={settings.data} tasks={tasks.data} error={settings.error} />
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4 lg:gap-4">
         {cards.map(([title, key, path, Icon]) => (
           <a

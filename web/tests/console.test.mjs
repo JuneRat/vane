@@ -3641,3 +3641,59 @@ test("missing browser traversal events release the guard and preserve the draft"
   await page.getByRole("heading", { name: "近期运行", exact: true }).waitFor();
   assert.equal(new URL(page.url()).hash, "#/overview");
 });
+
+test("initialization checklist follows configuration and task bindings then hides", async (t) => {
+  const current = task("a", "新任务", { has_records: false, summary: { server_count: "0", active_run: null, conflict_count: "0", pending_delete_count: "3", events_pending: "7", events_needs_review: "2" } });
+  const settings = { app_id: null, source: "unconfigured" };
+  let fail = false;
+  const page = await consolePage(t, { extra: { "/api/v1/sync-tasks": [current] }, handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/v1/settings/115") return fail ? { status: 503, json: { error: { message: "设置暂时不可用" } } } : { json: settings };
+    if (path === "/api/v1/overview") return { json: { health: { status: "ok", database: "ok", version: "test", uptime_secs: 0 }, counts: { accounts_total: "1", servers_total: "1", tasks_total: "1" }, alerts: [], recent_runs: [] } };
+  }});
+  const checklist = page.locator("section").filter({ has: page.getByRole("heading", { name: "初始化检查清单", exact: true }) });
+  await checklist.getByRole("link", { name: "配置 115 App ID", exact: true }).waitFor();
+  assert.equal(await checklist.getByRole("link", { name: "绑定媒体服务器并执行首次手动扫描" }).getAttribute("href"), "#/tasks/a/media");
+  settings.app_id = "100197369";
+  current.summary.server_count = "1";
+  await page.getByRole("button", { name: "刷新", exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('a[aria-label="绑定媒体服务器并执行首次手动扫描"]')?.getAttribute("href") === "#/tasks/a/sync");
+  current.has_records = true;
+  await page.getByRole("button", { name: "刷新", exact: true }).click();
+  await checklist.waitFor({ state: "hidden" });
+  fail = true;
+  await page.getByRole("button", { name: "刷新", exact: true }).click();
+  await checklist.getByRole("alert").waitFor();
+  await go(page, "tasks");
+  await page.getByText("事件积压 7 · 待核对 2", { exact: false }).waitFor();
+  assert.equal(await page.getByRole("link", { name: "处理待审（3）" }).getAttribute("href"), "#/approvals?task_id=a");
+  assert.equal(await page.getByRole("link", { name: "管理任务", exact: true }).count(), 0);
+});
+
+test("new servers and tasks open saved details without a discard prompt", async (t) => {
+  let savedServer, savedTask;
+  const page = await consolePage(t, { extra: { "/api/v1/accounts": [account("acct", "115 账号")] }, handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/v1/media-servers" && req.method() === "POST") { savedServer = { ...req.postDataJSON(), id: "created-server", bound_tasks: [] }; return { json: savedServer }; }
+    if (path === "/api/v1/media-servers/created-server") return { json: savedServer };
+    if (path === "/api/v1/sync-tasks" && req.method() === "POST") { savedTask = task("created-task", "首次入库", { ...req.postDataJSON(), has_records: false, summary: { server_count: "0", active_run: null, conflict_count: "0", pending_delete_count: "0", events_pending: "0", events_needs_review: "0" } }); return { json: savedTask }; }
+    if (path === "/api/v1/sync-tasks/created-task") return { json: savedTask };
+  }});
+  await go(page, "servers/new");
+  await page.getByLabel("名称", { exact: true }).fill("测试 Jellyfin");
+  await page.getByLabel("上游地址", { exact: true }).fill("http://media.local:8096");
+  await page.getByLabel("API Key", { exact: true }).fill("test-key");
+  await page.getByLabel("监听端口", { exact: true }).fill("18096");
+  await page.getByRole("button", { name: "保存服务器", exact: true }).click();
+  await page.waitForURL("**/#/servers/created-server");
+  await page.getByRole("button", { name: "测试连接", exact: true }).waitFor();
+  assert.equal(await page.getByRole("dialog").count(), 0);
+  await go(page, "tasks/new");
+  await page.getByLabel("任务名称", { exact: true }).fill("首次入库");
+  await page.getByLabel("本地媒体目录", { exact: true }).fill("/media/new");
+  await page.getByRole("button", { name: "保存任务", exact: true }).click();
+  await page.waitForURL("**/#/tasks/created-task/sync");
+  await page.getByRole("link", { name: "绑定媒体服务器", exact: true }).waitFor();
+  await page.getByText("增量同步仅补近期新增", { exact: false }).waitFor();
+  assert.equal(await page.getByRole("dialog").count(), 0);
+});

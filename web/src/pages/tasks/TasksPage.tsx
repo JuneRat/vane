@@ -27,8 +27,9 @@ export function TaskActions({
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
   return (
     <div className="my-3 flex flex-wrap items-center gap-2.5">
+      {!task.has_records && <ButtonLink variant="primary" href={href(`tasks/${task.id}/sync`)}>开始首次扫描</ButtonLink>}
       <Button
-        variant="secondary"
+        variant={task.has_records ? "secondary" : "ghost"}
         disabled={busy}
         onClick={async () => {
           if (
@@ -68,6 +69,12 @@ export function TaskActions({
       >
         查看冲突（{task.summary?.conflict_count || "0"}）
       </ButtonLink>
+      {task.summary && task.summary.pending_delete_count !== "0" && (
+        <ButtonLink href={href("approvals", { task_id: task.id })}>
+          处理待审（{task.summary.pending_delete_count}）
+        </ButtonLink>
+      )}
+      {!task.has_records && <p className="basis-full text-xs text-muted">增量同步仅补近期新增，首次入库请进入任务执行手动扫描 /。</p>}
     </div>
   );
 }
@@ -112,7 +119,7 @@ export function TasksPage() {
               accounts={accounts.data || []}
               call={call}
               act={act}
-              onCreated={() => navigate("tasks")}
+              onCreated={(saved) => navigate(`tasks/${saved.id}/sync`)}
             />
           ) : (
             task && (
@@ -132,6 +139,13 @@ export function TasksPage() {
                   value={section}
                   onChange={(s) => navigate(`tasks/${task.id}/${s}`)}
                 />
+                {(!task.has_records || task.summary?.server_count === "0") && (
+                  <div className="flex flex-wrap items-center gap-2 rounded-lg border border-warn px-4 py-3 text-sm" role="note">
+                    <span>首次入库：先绑定媒体服务器，再手动扫描 /（任务根目录）。</span>
+                    {task.summary?.server_count === "0" && <ButtonLink href={href(`tasks/${task.id}/media`)}>绑定媒体服务器</ButtonLink>}
+                    {!task.has_records && section !== "sync" && <ButtonLink href={href(`tasks/${task.id}/sync`)}>前往手动扫描</ButtonLink>}
+                  </div>
+                )}
                 {section === "settings" ? (
                   <TaskEditor
                     key={task.id}
@@ -159,6 +173,7 @@ export function TasksPage() {
                 ) : (
                   <>
                     <Card>
+                      <p className="text-sm text-muted">手动扫描：扫描指定目录，首次入库请选择 /；增量同步：补充近期新增；事件同步：按网盘变更核对文件。</p>
                       <TaskActions task={task} call={call} act={act} />
                     </Card>
                     <TaskEventScan
@@ -189,7 +204,7 @@ export function TasksPage() {
               >
                 <a
                   href={href(`tasks/${t.id}/sync`)}
-                  className="focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-accent flex min-w-0 flex-wrap items-center gap-2.5 border-b border-line py-[18px] text-ink hover:text-accent hover:no-underline last:border-b-0 md:gap-[18px]"
+                  className="focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-accent flex min-w-0 flex-wrap items-center gap-2.5 pt-[18px] pb-2 text-ink hover:text-accent hover:no-underline md:gap-[18px]"
                 >
                   <div className="min-w-[180px] flex-1 basis-full md:basis-auto">
                     <strong className="text-[15px]">{t.name}</strong>
@@ -209,18 +224,15 @@ export function TasksPage() {
                     {t.enabled ? "已启用" : "已停用"}
                   </Badge>
                   {t.summary?.active_run && <Badge tone="info">正在运行</Badge>}
+                  {t.summary?.server_count === "0" && <Badge tone="warn">未绑定媒体库</Badge>}
                   <span className="text-xs">
                     冲突 {t.summary?.conflict_count || "0"} · 待审{" "}
                     {t.summary?.pending_delete_count || "0"}
+                    {" · 事件积压 "}{t.summary?.events_pending || "0"}
+                    {" · 待核对 "}{t.summary?.events_needs_review || "0"}
                   </span>
                 </a>
                 <TaskActions task={t} call={call} act={act} />
-                <a
-                  className="focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-accent text-accent hover:underline text-xs"
-                  href={href(`tasks/${t.id}/sync`)}
-                >
-                  管理任务
-                </a>
               </article>
             ))}
           {Array.isArray(query.data) && !query.data.length && (
