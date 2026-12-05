@@ -39,7 +39,7 @@ use vane_core::{
     credentials::CredentialStoreError,
     entity::RateLimits,
     enums::{AccountStatus, DriverKind, IpScope},
-    ids::{AccountId, PlayKey, TaskId},
+    ids::{AccountId, MediaServerId, PlayKey, TaskId},
 };
 use vane_db::{DbError, json::QuotaConfigJson, repos::accounts, rows::ResolveHit};
 use vane_drivers::DriverError;
@@ -228,12 +228,14 @@ fn account_info_from_row(
 /// caller applies the fail-closed rule to the hits.
 #[async_trait]
 pub trait ManagedLookup: Send + Sync {
-    /// Every `ACTIVE` hit inside `allowed_tasks` (`None` = shared mode).
+    /// Every `ACTIVE` hit inside both the claimed task set and the instance's
+    /// committed enabled bindings. Only `(None, None)` denotes shared mode.
     async fn resolve(
         &self,
         driver: DriverKind,
         play_key: &PlayKey,
         allowed_tasks: Option<&[TaskId]>,
+        media_server_id: Option<MediaServerId>,
     ) -> Result<Vec<ResolveHit>>;
 }
 
@@ -258,7 +260,18 @@ impl ManagedLookup for PgManagedLookup {
         driver: DriverKind,
         play_key: &PlayKey,
         allowed_tasks: Option<&[TaskId]>,
+        media_server_id: Option<MediaServerId>,
     ) -> Result<Vec<ResolveHit>> {
+        match (media_server_id, allowed_tasks) {
+            (Some(server), Some(tasks)) => {
+                return Ok(vane_db::repos::media_files::resolve_authorized(
+                    &self.pool, driver, play_key, tasks, server,
+                )
+                .await?);
+            }
+            (None, None) => {}
+            _ => return Ok(Vec::new()),
+        }
         Ok(vane_db::repos::media_files::resolve_candidates(
             &self.pool,
             driver,

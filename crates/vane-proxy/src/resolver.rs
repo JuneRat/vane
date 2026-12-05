@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use vane_core::{
     enums::{DriverKind, QuotaClass},
-    ids::{PlayKey, TaskId},
+    ids::{MediaServerId, PlayKey, TaskId},
 };
 
 /// Everything the resolver needs for one lookup.
@@ -19,6 +19,9 @@ pub struct ResolveRequest<'a> {
     pub driver: DriverKind,
     /// Opaque play key.
     pub play_key: &'a PlayKey,
+    /// Instance selected by the trusted proxy router. Required for task scope;
+    /// core rechecks its committed enabled state and bindings on every resolve.
+    pub media_server_id: Option<MediaServerId>,
     /// Tasks the requesting media server may serve. `None` = shared `:19798`
     /// mode (no task filter); `Some(set)` = `:8097` scope, possibly narrowed to
     /// one task by `path_prefix_map` inference.

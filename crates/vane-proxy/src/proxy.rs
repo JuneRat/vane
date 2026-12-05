@@ -697,6 +697,7 @@ async fn intercept(
         .resolve(ResolveRequest {
             driver: m.driver,
             play_key: &m.play_key,
+            media_server_id: Some(server.id),
             allowed_tasks: Some(&allowed),
             user_agent: ua,
             client_ip,

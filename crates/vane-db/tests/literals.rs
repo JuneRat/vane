@@ -161,6 +161,7 @@ fn every_upper_snake_literal_in_every_migration_is_a_known_enum_value() {
 #[test]
 fn hot_path_and_conflict_predicates_keep_exact_enum_literals() {
     use vane_db::repos::{
+        media_files::RESOLVE_AUTHORIZED_SQL,
         media_files::RESOLVE_SCOPED_SQL,
         media_files::RESOLVE_SHARED_SQL,
         pending_deletes::{FREEZE_SQL, PENDING_CONFLICT_CLAUSE},
@@ -179,6 +180,7 @@ fn hot_path_and_conflict_predicates_keep_exact_enum_literals() {
         assert!(sql.ends_with("LIMIT 16"));
     }
     assert!(RESOLVE_SCOPED_SQL.contains("task_id = ANY($3::uuid[])"));
+    assert!(RESOLVE_AUTHORIZED_SQL.contains("f.status = 'ACTIVE'"));
     assert!(
         !RESOLVE_SHARED_SQL.contains("task_id = ANY"),
         "shared mode must not filter by task"

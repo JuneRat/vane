@@ -228,6 +228,8 @@ pub enum Download {
     Err(DriverErrorKind),
     /// Sleep, then answer with the inner step.
     Delay(Duration, Box<Download>),
+    /// Wait for an explicit release, for deterministic revocation interleavings.
+    Gate(Arc<tokio::sync::Semaphore>, Box<Download>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -567,6 +569,10 @@ async fn resolve_download(mut d: Download) -> std::result::Result<DownloadLink, 
                 tokio::time::sleep(delay).await;
                 *inner
             }
+            Download::Gate(gate, inner) => {
+                gate.acquire().await.unwrap().forget();
+                *inner
+            }
         };
     }
 }
@@ -630,6 +636,7 @@ impl ManagedLookup for MockLookup {
         _driver: DriverKind,
         play_key: &PlayKey,
         allowed: Option<&[TaskId]>,
+        _media_server_id: Option<vane_core::ids::MediaServerId>,
     ) -> Result<Vec<ResolveHit>> {
         self.calls.fetch_add(1, SeqCst);
         Ok(self

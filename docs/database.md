@@ -281,6 +281,8 @@
 
 ### 3.2 热路径查询与跨账号碰撞 Fail-Closed 规则
 
+实例作用域的生产取链使用 `RESOLVE_AUTHORIZED_SQL`：在同一 SQL 语句中把请求的任务集与 `task_media_servers`、`media_servers.enabled` 交集，再选择 ACTIVE 文件。实例身份来自可信 proxy 路由，通过独立 Sidecar Bearer 传到 core；旧快照的任务集仅能收窄授权。缺失实例、实例停用/删除、无绑定或空交集均拒绝。每次取链先查库，命中 CDN 缓存仍不豁免；取链/等待 singleflight 完成后再次查询，并确认命中账号仍是生成链接的账号。在最后一次查询开始前已提交的解绑/停用立即生效，不等待快照或缓存 TTL；最后查询之后与响应发出间的并发提交，以及此前已发出的 CDN URL，不提供跨系统原子撤销保证。任何查询失败均不返回链接，不在查询事务中调用外部 HTTP。共享入口只接受显式 `(media_server_id=None, allowed_tasks=None)`，仍执行 ACTIVE 与跨账号 fail-closed。
+
 - **防歧义源头**：
   1. 同账号禁止创建重叠 `remote_root` 的任务；`[Phase 3]` 路径型驱动 `play_key` 哈希包含 `account_id`；
   2. `:8097` 反代优先利用上游 `Item.Path` 经 `media_servers.path_prefix_map` 映射到唯一 `task_id`（将 `$3` 收窄为单元素数组），从而精确定位归属账号。

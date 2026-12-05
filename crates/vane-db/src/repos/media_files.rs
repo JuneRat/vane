@@ -6,7 +6,7 @@ use uuid::Uuid;
 use vane_core::{
     entity::MediaFile,
     enums::{DriverKind, FileCategory, FileStatus, PendingDeleteResolution},
-    ids::{MediaFileId, PlayKey, Sha1Hex, SyncRunId, TaskId},
+    ids::{MediaFileId, MediaServerId, PlayKey, Sha1Hex, SyncRunId, TaskId},
 };
 
 use crate::{
@@ -415,6 +415,36 @@ pub const RESOLVE_SHARED_SQL: &str = "SELECT id, account_id, task_id, file_categ
          FROM media_files
          WHERE driver_kind = $1 AND play_key = $2 AND status = 'ACTIVE'
          LIMIT 16";
+
+/// Authorize against committed bindings in the same statement as the file
+/// lookup. A stale proxy may narrow the scope, but can never widen it.
+pub const RESOLVE_AUTHORIZED_SQL: &str =
+    "SELECT f.id, f.account_id, f.task_id, f.file_category, f.size_bytes
+         FROM media_files f
+         WHERE f.driver_kind = $1 AND f.play_key = $2 AND f.status = 'ACTIVE'
+           AND f.task_id = ANY($3::uuid[])
+           AND EXISTS (SELECT 1 FROM task_media_servers b
+                       JOIN media_servers s ON s.id = b.media_server_id
+                       WHERE b.task_id = f.task_id AND s.id = $4 AND s.enabled)
+         LIMIT 16";
+
+pub async fn resolve_authorized(
+    pool: &PgPool,
+    driver: DriverKind,
+    play_key: &PlayKey,
+    allowed_tasks: &[TaskId],
+    server: MediaServerId,
+) -> Result<Vec<ResolveHit>> {
+    let ids: Vec<Uuid> = allowed_tasks.iter().map(TaskId::as_uuid).collect();
+    sqlx::query_as(RESOLVE_AUTHORIZED_SQL)
+        .bind(driver.as_str())
+        .bind(play_key.as_str())
+        .bind(ids)
+        .bind(server.as_uuid())
+        .fetch_all(pool)
+        .await
+        .map_err(Into::into)
+}
 
 /// Playback hot path (database.md §3.2). Returns every active row for
 /// `(driver_kind, play_key)` inside `allowed_tasks` (`None` = `:19798` shared

@@ -34,6 +34,8 @@ fn req<'a>(
     ResolveRequest {
         driver: vane_core::enums::DriverKind::Open115,
         play_key: pk,
+        media_server_id: allowed
+            .map(|_| vane_core::ids::MediaServerId::from_uuid(uuid::Uuid::from_u128(1))),
         allowed_tasks: allowed,
         user_agent: ua,
         client_ip: Some("203.0.113.9".parse().unwrap()),

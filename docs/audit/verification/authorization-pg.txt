@@ -1,0 +1,37 @@
+   Compiling vane-db v0.4.0-dev (/Users/sun/Code/vane/crates/vane-db)
+   Compiling vane-proxy v0.4.0-dev (/Users/sun/Code/vane/crates/vane-proxy)
+   Compiling vane-server v0.4.0-dev (/Users/sun/Code/vane/crates/vane-server)
+   Compiling vane-sync v0.4.0-dev (/Users/sun/Code/vane/crates/vane-sync)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 29.66s
+     Running tests/pg_server.rs (target/debug/deps/pg_server-fa10c1f6b4651383)
+
+running 4 tests
+test token_refresh_returns_the_advisory_session_to_the_pool ... ok
+test pg_token_orchestrator_refreshes_once_under_the_advisory_lock ... ok
+test pg_lookup_fails_closed_across_accounts_and_directory_writes_land ... ok
+
+thread 'authorization::committed_authorization_overrides_stale_snapshots_cache_and_inflight_requests' (48047989) panicked at crates/vane-server/tests/pg_server/authorization.rs:201:5:
+assertion failed: vane_server::app::load_server_table(&pool, &key).await.is_err()
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test authorization::committed_authorization_overrides_stale_snapshots_cache_and_inflight_requests ... FAILED
+
+failures:
+
+failures:
+    authorization::committed_authorization_overrides_stale_snapshots_cache_and_inflight_requests
+
+test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.49s
+
+error: test failed, to rerun pass `-p vane-server --test pg_server`
+   Compiling vane-server v0.4.0-dev (/Users/sun/Code/vane/crates/vane-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 23.18s
+     Running tests/pg_server.rs (target/debug/deps/pg_server-fa10c1f6b4651383)
+
+running 4 tests
+test token_refresh_returns_the_advisory_session_to_the_pool ... ok
+test pg_token_orchestrator_refreshes_once_under_the_advisory_lock ... ok
+test pg_lookup_fails_closed_across_accounts_and_directory_writes_land ... ok
+test authorization::committed_authorization_overrides_stale_snapshots_cache_and_inflight_requests ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+

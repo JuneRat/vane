@@ -4,6 +4,8 @@
 //! CI runs them with `VANE_TEST_DATABASE_URL`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "pg_server/authorization.rs"]
+mod authorization;
 mod common;
 
 use std::{collections::HashSet, sync::Arc, time::Duration};
@@ -173,6 +175,7 @@ async fn pg_lookup_fails_closed_across_accounts_and_directory_writes_land() {
         .resolve(ResolveRequest {
             driver: DriverKind::Open115,
             play_key: &PlayKey::new(&pk).unwrap(),
+            media_server_id: None,
             allowed_tasks: None,
             user_agent: "Lavf/61.7.100",
             client_ip: None,
@@ -187,11 +190,28 @@ async fn pg_lookup_fails_closed_across_accounts_and_directory_writes_land() {
     assert!(driver.download_calls().is_empty());
 
     // Scoped to task 1 → the real row resolves and the link is fetched once.
+    let server = vane_core::entity::MediaServer::register(
+        &format!("server-{}", tag()),
+        vane_core::enums::ServerKind::Emby,
+        vane_core::entity::UpstreamUrl::new("http://media.fixture:8096").unwrap(),
+        vane_core::secret::SecretString::new("test-key"),
+        Some(&format!("{}.fixture", tag())),
+        None,
+        vec![],
+    )
+    .unwrap();
+    vane_db::repos::media_servers::insert(&pool, &server, &key)
+        .await
+        .unwrap();
+    vane_db::repos::media_servers::set_task_bindings(&pool, t1, &[(server.id(), None)])
+        .await
+        .unwrap();
     let scoped = HashSet::from([t1]);
     let link = resolver
         .resolve(ResolveRequest {
             driver: DriverKind::Open115,
             play_key: &PlayKey::new(&pk).unwrap(),
+            media_server_id: Some(server.id()),
             allowed_tasks: Some(&scoped),
             user_agent: "Lavf/61.7.100",
             client_ip: None,

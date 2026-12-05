@@ -438,11 +438,42 @@ impl LinkResolver for DirectLinkResolver {
         &self,
         req: ResolveRequest<'_>,
     ) -> std::result::Result<ResolvedLink, ResolveError> {
+        if req.media_server_id.is_some() != req.allowed_tasks.is_some() {
+            return Err(ResolveError::NotFound);
+        }
+        let (link, account) = self.resolve_inner(req.clone()).await?;
+        // Revalidate after waiting for the CDN/singleflight, including cache
+        // reads. Revocation during the wait must not release a fresh URL.
+        let tasks = collect_tasks(req.allowed_tasks);
+        let hits = self
+            .lookup
+            .resolve(
+                req.driver,
+                req.play_key,
+                req.allowed_tasks.map(|_| tasks.as_slice()),
+                req.media_server_id,
+            )
+            .await
+            .map_err(|_| ResolveError::Upstream("authorization lookup failed".into()))?;
+        match fail_closed_select(hits) {
+            vane_db::rows::ResolveOutcome::Single(hit) if hit.account_id == account.as_uuid() => {
+                Ok(link)
+            }
+            _ => Err(ResolveError::NotFound),
+        }
+    }
+}
+
+impl DirectLinkResolver {
+    async fn resolve_inner(
+        &self,
+        req: ResolveRequest<'_>,
+    ) -> std::result::Result<(ResolvedLink, AccountId), ResolveError> {
         let tasks = collect_tasks(req.allowed_tasks);
         let allowed = req.allowed_tasks.map(|_| tasks.as_slice());
         let hits = self
             .lookup
-            .resolve(req.driver, req.play_key, allowed)
+            .resolve(req.driver, req.play_key, allowed, req.media_server_id)
             .await
             .map_err(|e| {
                 tracing::error!(error = %e, "playback lookup failed");
@@ -471,7 +502,7 @@ impl LinkResolver for DirectLinkResolver {
         let key = CacheKey::new(&info, req.play_key, req.user_agent, req.client_ip);
         if let Some(c) = self.deps.cache.get(&key).await {
             vane_core::metrics::cache("hit");
-            return Ok(c.link);
+            return Ok((c.link, account));
         }
         vane_core::metrics::cache("miss");
         #[cfg(feature = "test-hooks")]
@@ -503,7 +534,7 @@ impl LinkResolver for DirectLinkResolver {
                 (existing, false)
             } else {
                 if let Some(c) = self.deps.cache.get(&key).await {
-                    return Ok(c.link);
+                    return Ok((c.link, account));
                 }
                 let (tx, _) = watch::channel(None);
                 let cell = Arc::new(tx);
@@ -532,12 +563,18 @@ impl LinkResolver for DirectLinkResolver {
         // Everyone — including the initiator — waits on the subscription, so a
         // dropped caller only cancels its own wait.
         let mut rx = cell.subscribe();
-        match tokio::time::timeout(self.deps.cfg.hard_timeout, rx.wait_for(|v| v.is_some())).await {
-            Ok(Ok(value)) => value
-                .clone()
-                .unwrap_or_else(|| Err(ResolveError::Upstream("empty singleflight result".into()))),
-            Ok(Err(_)) | Err(_) => Err(ResolveError::Upstream("link resolution timed out".into())),
-        }
+        let result =
+            match tokio::time::timeout(self.deps.cfg.hard_timeout, rx.wait_for(|v| v.is_some()))
+                .await
+            {
+                Ok(Ok(value)) => value.clone().unwrap_or_else(|| {
+                    Err(ResolveError::Upstream("empty singleflight result".into()))
+                }),
+                Ok(Err(_)) | Err(_) => {
+                    Err(ResolveError::Upstream("link resolution timed out".into()))
+                }
+            };
+        result.map(|link| (link, account))
     }
 }
 

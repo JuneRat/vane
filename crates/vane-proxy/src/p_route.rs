@@ -168,12 +168,24 @@ async fn handle_p(
         .resolve(ResolveRequest {
             driver: pref.driver,
             play_key: &pref.play_key,
+            media_server_id: server_id,
             allowed_tasks: allowed.as_ref(),
             user_agent: ua,
             client_ip,
             class,
         })
         .await;
+    if scope == PRouteScope::Configured
+        && server_id.is_none()
+        && state.cfg().resolver_isolation_mode == vane_core::config::ResolverIsolationMode::Strict
+    {
+        return note(
+            plain(StatusCode::NOT_FOUND, "not found"),
+            Action::Reject,
+            "resolver_scope",
+            None,
+        );
+    }
     let response = match result {
         Ok(link) => {
             let response = super::proxy::redirect_response(&link.location);

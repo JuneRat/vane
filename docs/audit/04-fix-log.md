@@ -6,7 +6,16 @@
 
 | 合并ID | 状态 | Commit Hash | 验证与边界 |
 | --- | --- | --- | --- |
-| AUD-11 | DONE | 本提交，后续回填 | 格式、严格 workspace Clippy、workspace test 全通过（369 passed / 193 ignored / 0 failed）；隔离 PostgreSQL 同步集成 59 passed |
+| AUD-11 | DONE | `083efc6` | 格式、严格 workspace Clippy、workspace test 全通过（369 passed / 193 ignored / 0 failed）；隔离 PostgreSQL 同步集成 59 passed |
+| AUD-04 | DONE | 本提交，后续回填 | 格式、严格 workspace Clippy、workspace test 全通过（370 passed / 194 ignored / 0 failed）；隔离 PG＋core HTTP 回归 4 passed |
+
+### AUD-04 当前实例授权
+
+- 请求新增可信路由选中的 media_server_id，core 使用单条 SQL 将声明任务集与当前实例启用状态、数据库绑定相交。CDN 缓存命中不绕过；等待取链后再次查库且校验账号，阻止在途撤权及账号变化后返回旧 URL。
+- shared 仅接受双 null；strict core 拒绝旧快照发来的 shared 请求，返回前重查策略。`/p/` 本地配置入口同样防止在途 shared 请求越过 strict 切换。协议 version=2 必须显式声明，缺失/旧版/未知版拒绝；新 proxy 遇旧 core 拒绝不会回退旧协议。架构/数据库已写兼容矩阵和最后查询后的并发窗口，已发出的 CDN URL 不在撤销范围。
+- 真实 PG、DirectLinkResolver、core HTTP 和 SnapshotSync 验证缓存命中后解绑/停用、跨实例/空集、旧 snapshot 503、已提交解绑后实际路由重建超时、等待 CDN 期间撤权及 shared→strict。首次故障注入使用非法实例行，但构建器按现有约定跳过坏行；改用隔离数据库 route_config_state 表锁＋100ms 语句超时，确认重建失败而 resolve 仍正常执行，4 项全部通过。
+- 证据：[PG](verification/authorization-pg.txt)、[Clippy](verification/authorization-clippy.txt)、[workspace](verification/authorization-workspace.txt)。本项未操作现有部署；发布须按契约成组升级 core/proxy。
+- 另启用 test-hooks 跑确定性交错 resolver 与 sidecar 回归，全部通过，见 [hooks 输出](verification/authorization-hooks.txt)。
 
 ### AUD-11 当前对象归属
 
@@ -15,7 +24,7 @@
 - 4 项新 PG 测试共覆盖 30 组场景：原地改写、原子替换、symlink、缺失/原件对照、元数据无 SHA1/原 SHA1、意向恢复和后续重试；全部 59 项同步 PG 回归通过。初次 2 个用例误用只接受成功报告的辅助函数；改为验证实际类型化错误、终态与 deleted=0 后通过。
 - [PG 输出](verification/ownership-pg.txt)、[Clippy](verification/ownership-clippy.txt)、[workspace](verification/ownership-workspace.txt) 留存。使用新临时 PostgreSQL 18 与临时目录，未操作既有数据库或媒体文件。NAS 真机文件系统未验证；强指纹检查与 syscall 非跨进程原子，外部写者须协调停写，契约明确不保证抵御并发恶意替换。
 
-当前合计：8 DONE / 1 PENDING_VERIFY / 6 TODO / 1 DEFERRED。AUD-02 实际恢复演练及其余项继续保留。
+当前合计：9 DONE / 1 PENDING_VERIFY / 5 TODO / 1 DEFERRED。AUD-02 实际恢复演练及其余项继续保留。
 
 - 起始日期：2026-12-05，Asia/Shanghai。
 - 路线图：[00-master-plan.md](00-master-plan.md)。本日志记录重新裁决前已执行的 Phase 1 四项：AUD-01/02/05/06；Phase 2 尚未执行。2026-12-05 重新裁决已将 GPT 报告纳入总计划，新增的 Phase 1 候选不属于这里的历史修复批次。

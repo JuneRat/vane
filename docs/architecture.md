@@ -599,8 +599,14 @@ MediaInfo 预热已于 2026-12-02 完成隔离测试库和真实 115 的[协议�
 
 - `GET /internal/v1/proxy/snapshot`：version=1、单调 `config_revision`、servers 与 policy。core 在一个只读 `REPEATABLE READ` 事务中读取修订号、实例、绑定和任务根，避免拼出跨版本授权快照；路由含 id/kind/upstream/route_host/listen_port/resolver_host/resolver_allow_cidrs/allowed_tasks/task_roots/path_prefix_map，policy 含 internal_bases/trusted_proxy_hops/head_passthrough/resolver_isolation_mode。确定性排序后计算内容 ETag，支持 If-None-Match → 304；无任何凭据。proxy 还原时逐项调用 URL、Host、CIDR、路径和枚举构造器，拒绝重复或无效路由身份、未知版本/字段与越界集合。`task_roots` 用 `[task_id, local_root]` 元组数组，`path_prefix_map` 用 `[container, host]` 元组数组。策略和表以同一 ArcSwap 原子替换，拒绝低修订覆盖高修订并清理缓存。core 管理写入提交后重建失败会返回“已保存、待应用”并由后台重试；并发重建按修订单调发布。
 - **快照应用确认**：首次 bootstrap 在公开服务状态、保存 ETag 和标记健康前，将 cfg、路由表与实际 config_revision 一起初始化，不使用默认 0 代替远端版本。单个 proxy 的条件轮询从读取 ETag 到安装和确认串行执行。只有快照安装成功才更新 ETag、健康时间及成功指标；低修订被拒绝时保留已应用快照与其 ETag，计同步失败，不续健康租期，也不清理使用计数。304 必须来自携带已应用 ETag 的条件请求，若响应另带 ETag 则必须与请求一致。core 恢复到较低数据库修订后，旧 proxy 会持续拒绝并在 90 秒阈值后不健康；须按恢复流程协调重启 proxy 重新 bootstrap，不能关闭修订单调检查。
-- `POST /internal/v1/proxy/resolve`：driver/play_key/allowed_tasks/user_agent/client_ip/class。class 只允许既有 `P0_PLAYBACK`、`P2_BACKGROUND`；播放键仍为字符串，UA 原字节转发。成功返回 location/expires_at；错误 `{error:{code}}` 固定映射为 404 not_found（含跨账号歧义）、503 rate_limited、502 upstream。禁止序列化后端错误详情或歧义账号。所有 proxy 共享 core 的唯一 governor、取消安全 singleflight 与 CDN 缓存，无 Redis。
+- `POST /internal/v1/proxy/resolve`：version=2，media_server_id/driver/play_key/allowed_tasks/user_agent/client_ip/class。class 只允许既有 `P0_PLAYBACK`、`P2_BACKGROUND`；播放键仍为字符串，UA 原字节转发。成功返回 location/expires_at；错误 `{error:{code}}` 固定映射为 404 not_found（含跨账号歧义）、503 rate_limited、502 upstream。禁止序列化后端错误详情或歧义账号。所有 proxy 共享 core 的唯一 governor、取消安全 singleflight 与 CDN 缓存，无 Redis。
 - `POST /internal/v1/proxy/playback-active`：`{keys:[{play_key,age_ms}]}`，单批最多 256。proxy 本地立即标记，经最多 1024 个键的有界去重队列每秒异步批报；上报失败只告警、保留有界未过期观测，绝不等待网络后再播放。core 按观测年龄扣除队列等待时间，较旧的还原时间不覆盖较新的时间，避免重试重复放大活跃窗口；跨节点网络传输时间仍存在少量偏差。每次真实播放观测才入队，不能定时重报整份活跃窗口。跨节点上报生效后，媒体服务器 ffmpeg 访问 core `/p/` 获得同样的 P0/Lavf 提权；首次上报前存在至多一轮上报间隔的窗口，失败时仍按正常 P2 规则处理。
+
+取链正文协议升级为 **version=2**，新增 `media_server_id`。`:8097` 和 strict `/p/` 必须传可信路由选中的实例 ID 与非空任务集；core 以数据库当前启用状态和绑定重新校验，旧快照不能扩大授权。shared `/p/` 显式传双 null；core 当前策略为 strict 时拒绝旧 proxy 的 shared 请求，且响应前再查策略。独立 Sidecar Token 表示受信代理身份，不向媒体客户端开放，也不把它解释为单实例租户凭据。
+
+core 每次取链先校验当前授权，返回前再校验，缓存命中和在途 singleflight 均适用。解绑/停用/删除提交后，最后一次授权查询看到新状态即返回 404；快照拉取故障、保存成功但路由重建失败不延长此授权。最后一次查询与发送响应之间仍有并发窗口，已发出的 CDN URL 只能等待服务商自然失效。共享模式保持明确的内网无实例隔离语义，strict 不降级 shared。
+
+协议兼容矩阵：新 core＋新 proxy 使用 version=2；旧 proxy 缺少版本或实例声明时新 core 拒绝；新 proxy 的新增字段被旧 core 拒绝，且新 proxy 不重试旧正文。此变更须 core/proxy 成组升级或先摘流升级，混用期间取链失败；回退须成组进行并重新装载授权，不提供降级绕过。快照格式此时仍为 version=1，快照及取链正文分别校验版本。
 
 ### 9.3 验证
 

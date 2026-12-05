@@ -1,0 +1,38 @@
+   Compiling vane-server v0.4.0-dev (/Users/sun/Code/vane/crates/vane-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 17.01s
+     Running tests/resolver.rs (target/debug/deps/resolver-24eb177046a10e13)
+
+running 11 tests
+test inactive_accounts_and_scope_mismatches_are_not_found ... ok
+test refresh_throttling_pauses_sync_for_the_account_policy_without_a_quota_incident ... ok
+test background_probes_yield_to_an_open_sync_breaker_but_playback_flows ... ok
+test fetch_side_auth_expired_refreshes_once_and_replays ... ok
+test playback_429_opens_the_breakers_persists_cooldowns_and_fails_fast_until_half_open ... ok
+test cross_account_play_key_collision_fails_closed_without_guessing ... ok
+test dynamic_ttl_caps_at_fifty_minutes_and_falls_back_to_fifteen ... ok
+test user_agent_is_forwarded_byte_for_byte_and_isolates_cache_entries ... ok
+test critical_section_double_check_hits_the_cache_filled_meanwhile ... ok
+test playback_timeout_does_not_cancel_token_rotation_or_persistence ... ok
+test first_caller_dropped_mid_flight_does_not_double_fetch_and_still_caches ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+
+     Running tests/sidecar.rs (target/debug/deps/sidecar-3c43b6b959588f93)
+
+running 13 tests
+test resolve_version_mismatch_never_retries_with_legacy_scope ... ok
+test snapshot_cases::unconditional_304_cannot_confirm_a_snapshot_without_an_etag ... ok
+test snapshot_cases::concurrent_polls_chain_conditions_from_the_last_installed_snapshot ... ok
+test snapshot_cases::bootstrap_preserves_revision_across_304_and_rejects_the_first_rollback ... ok
+test snapshot_sidecar_keeps_websocket_frames_bidirectional ... ok
+test heartbeat_presence_and_proxy_operations_use_independent_authentication ... ok
+test snapshot_cases::rejected_snapshot_keeps_the_applied_etag_and_does_not_renew_health ... ok
+test dedicated_auth_etag_validated_refresh_and_sanitized_errors ... ok
+test both_dialects_direct_play_scope_transcode_and_cross_node_activity ... ok
+test web_logs_capture_real_proxy_rejections_and_validate_sidecar_reports ... ok
+test usage_reports_require_sidecar_auth_replace_counts_and_bound_payloads ... ok
+test two_proxies_share_one_core_singleflight_and_upstream_changes_drop_cached_authority ... ok
+test proxy_subprocess_needs_no_database_and_reports_activity_to_core ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.31s
+

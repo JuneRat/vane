@@ -448,8 +448,10 @@ async fn snapshot(State(state): State<Arc<CoreSidecar>>, req: Request) -> Respon
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ResolveWire {
+    version: u8,
     driver: String,
     play_key: String,
+    media_server_id: Option<uuid::Uuid>,
     allowed_tasks: Option<Vec<uuid::Uuid>>,
     user_agent: String,
     client_ip: Option<std::net::IpAddr>,
@@ -479,11 +481,18 @@ async fn resolve(State(state): State<Arc<CoreSidecar>>, Json(wire): Json<Resolve
     ) else {
         return failure(StatusCode::BAD_REQUEST, "invalid_request");
     };
-    if wire.user_agent.len() > 8192
+    if wire.version != 2
+        || wire.media_server_id.is_some() != wire.allowed_tasks.is_some()
+        || wire.user_agent.len() > 8192
         || wire.allowed_tasks.as_ref().is_some_and(|a| a.len() > 10000)
         || !matches!(class, QuotaClass::Playback | QuotaClass::Background)
     {
         return failure(StatusCode::BAD_REQUEST, "invalid_request");
+    }
+    if wire.media_server_id.is_none()
+        && state.proxy.cfg().resolver_isolation_mode == ResolverIsolationMode::Strict
+    {
+        return failure(StatusCode::NOT_FOUND, "not_found");
     }
     let tasks = wire
         .allowed_tasks
@@ -494,6 +503,7 @@ async fn resolve(State(state): State<Arc<CoreSidecar>>, Json(wire): Json<Resolve
         .resolve(ResolveRequest {
             driver,
             play_key: &key,
+            media_server_id: wire.media_server_id.map(MediaServerId::from_uuid),
             allowed_tasks: tasks.as_ref(),
             user_agent: &wire.user_agent,
             client_ip: wire.client_ip,
@@ -501,6 +511,12 @@ async fn resolve(State(state): State<Arc<CoreSidecar>>, Json(wire): Json<Resolve
         })
         .await
     {
+        Ok(_)
+            if wire.media_server_id.is_none()
+                && state.proxy.cfg().resolver_isolation_mode == ResolverIsolationMode::Strict =>
+        {
+            failure(StatusCode::NOT_FOUND, "not_found")
+        }
         Ok(link) => Json(LinkWire {
             location: link.location,
             expires_at: link.expires_at,
@@ -654,8 +670,10 @@ impl LinkResolver for RemoteLinkResolver {
 impl RemoteLinkResolver {
     async fn resolve_inner(&self, req: ResolveRequest<'_>) -> Result<ResolvedLink, ResolveError> {
         let wire = ResolveWire {
+            version: 2,
             driver: req.driver.as_str().into(),
             play_key: req.play_key.as_str().into(),
+            media_server_id: req.media_server_id.map(|id| id.as_uuid()),
             allowed_tasks: req
                 .allowed_tasks
                 .map(|s| s.iter().map(TaskId::as_uuid).collect()),
@@ -1060,7 +1078,7 @@ mod tests {
             ("limited", 503, "rate_limited"),
             ("upstream", 502, "upstream"),
         ] {
-            let body = serde_json::json!({"driver":"115","play_key":key,"allowed_tasks":null,"user_agent":"private-user-agent","client_ip":null,"class":QuotaClass::Playback.as_str()});
+            let body = serde_json::json!({"version":2,"media_server_id":null,"driver":"115","play_key":key,"allowed_tasks":null,"user_agent":"private-user-agent","client_ip":null,"class":QuotaClass::Playback.as_str()});
             let req = Request::builder()
                 .method("POST")
                 .uri("/internal/v1/proxy/resolve")

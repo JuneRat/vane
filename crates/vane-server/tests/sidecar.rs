@@ -268,6 +268,36 @@ fn bootstrap(url: &str) -> ProxyBootstrapConfig {
     })
     .unwrap()
 }
+
+#[tokio::test]
+async fn resolve_version_mismatch_never_retries_with_legacy_scope() {
+    let core = MockServer::start().await;
+    let server = MediaServerId::generate();
+    Mock::given(method("POST"))
+        .and(path("/internal/v1/proxy/resolve"))
+        .and(wiremock::matchers::body_partial_json(serde_json::json!({
+            "version": 2, "media_server_id": server.as_uuid(),
+        })))
+        .respond_with(ResponseTemplate::new(422))
+        .expect(1)
+        .mount(&core)
+        .await;
+    let remote = RemoteLinkResolver::new(bootstrap(&core.uri())).unwrap();
+    let tasks = HashSet::from([TaskId::generate()]);
+    let key = PlayKey::new("fixture_key").unwrap();
+    let result = remote
+        .resolve(ResolveRequest {
+            driver: DriverKind::Open115,
+            play_key: &key,
+            media_server_id: Some(server),
+            allowed_tasks: Some(&tasks),
+            user_agent: "UA",
+            client_ip: None,
+            class: QuotaClass::Playback,
+        })
+        .await;
+    assert!(matches!(result, Err(ResolveError::Upstream(_))));
+}
 struct Fixture {
     core: Arc<ProxyState>,
     driver: Arc<MockDriver>,
@@ -458,6 +488,7 @@ async fn dedicated_auth_etag_validated_refresh_and_sanitized_errors() {
     let req = ResolveRequest {
         driver: DriverKind::Open115,
         play_key: &f.key,
+        media_server_id: None,
         allowed_tasks: None,
         user_agent: "UA",
         client_ip: None,
@@ -581,6 +612,7 @@ async fn both_dialects_direct_play_scope_transcode_and_cross_node_activity() {
                 .resolve(ResolveRequest {
                     driver: DriverKind::Open115,
                     play_key: &f.key,
+                    media_server_id: Some(f.core.servers().servers()[0].id),
                     allowed_tasks: Some(&empty),
                     user_agent: "UA",
                     client_ip: None,
@@ -872,6 +904,7 @@ async fn two_proxies_share_one_core_singleflight_and_upstream_changes_drop_cache
     let request = || ResolveRequest {
         driver: DriverKind::Open115,
         play_key: &f.key,
+        media_server_id: Some(f.core.servers().servers()[0].id),
         allowed_tasks: Some(&tasks),
         user_agent: "same UA",
         client_ip: None,
