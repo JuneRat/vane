@@ -13,7 +13,7 @@
 | AUD-07 | DONE | `5fba8af` | fmt、严格 workspace Clippy、workspace test 全通过（382 passed / 199 ignored / 0 failed）；PG 1 项覆盖 3 组确定性交错 |
 | AUD-09 | DONE | `682a9bd` | fmt、严格 workspace Clippy、workspace test 全通过（385 passed / 199 ignored / 0 failed）；sidecar 16 passed |
 | AUD-02 | DONE | `c3f8a58`＋`c8aadc9` | 实际 pg_dump/pg_restore、91 秒真实时钟与 proxy 子进程恢复通过；fmt/Clippy/workspace 通过（385 passed / 200 ignored / 0 failed） |
-| AUD-15 | DONE | 本次运行角色修复提交 | fmt、严格 workspace Clippy、workspace test 全通过（385 passed / 201 ignored / 0 failed）；真实 PG 新旧结构 1 passed；实际 Compose 生命周期 1 passed；部署 Python 22 passed |
+| AUD-15 | DONE | `bff4680` | fmt、严格 workspace Clippy、workspace test 全通过（385 passed / 201 ignored / 0 failed）；真实 PG 新旧结构 1 passed；实际 Compose 生命周期 1 passed；部署 Python 22 passed |
 
 ### AUD-15 独立运行身份与迁移维护
 
@@ -76,6 +76,8 @@
 - [PG 输出](verification/ownership-pg.txt)、[Clippy](verification/ownership-clippy.txt)、[workspace](verification/ownership-workspace.txt) 留存。使用新临时 PostgreSQL 18 与临时目录，未操作既有数据库或媒体文件。NAS 真机文件系统未验证；强指纹检查与 syscall 非跨进程原子，外部写者须协调停写，契约明确不保证抵御并发恶意替换。
 
 当前合计：15 DONE / 0 PENDING_VERIFY / 0 TODO / 1 DEFERRED。AUD-14 缺目标 NAS/实际规模及 release RSS/并发测量，保持 DEFERRED；不据桌面或微基准编造容量限制。所有原始报告保留，未执行 closeout。
+
+本轮两个专用 PostgreSQL 容器、实际 Compose 演练项目/卷及验证镜像标签均已清理；已有部署未参与测试或清理。
 
 - 起始日期：2026-12-05，Asia/Shanghai。
 - 路线图：[00-master-plan.md](00-master-plan.md)。本日志记录重新裁决前已执行的 Phase 1 四项：AUD-01/02/05/06；Phase 2 尚未执行。2026-12-05 重新裁决已将 GPT 报告纳入总计划，新增的 Phase 1 候选不属于这里的历史修复批次。
