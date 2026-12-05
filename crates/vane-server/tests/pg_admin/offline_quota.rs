@@ -21,7 +21,8 @@ async fn offline_quota_is_authenticated_cached_and_independent_of_event_cookie_a
             .and(wiremock::matchers::header("authorization", "Bearer AT-NEW"))
             .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(100)).set_body_json(json!({
                 "state":true,"code":0,"data":{"count":"18446744073709551615","used":0,"surplus":100,
-                    "package":[{"name":"会员配额","surplus":100,"expire_info":[{"surplus":100,"expire_time":1893456000}]}],
+                    "package":[{"name":"会员配额","surplus":100,"expire_info":[{"surplus":100,"expire_time":1893456000}]},
+                        {"name":"零额度套餐","count":0,"used":0,"surplus":0,"expire_info":null}],
                     "cookie":"SECRET-UPSTREAM-FIELD"}
             }))).expect(1).mount(&wire).await;
         // No event source has ever been configured. Concurrent reads coalesce.
@@ -35,6 +36,8 @@ async fn offline_quota_is_authenticated_cached_and_independent_of_event_cookie_a
         assert_eq!(left.1["quota"]["used"], "0");
         assert!(!left.1.to_string().contains("SECRET"));
         assert!(left.1["quota"]["package"][0]["expire_info"][0]["expires_at"].is_string());
+        assert_eq!(left.1["quota"]["package"][1]["count"], "0");
+        assert_eq!(left.1["quota"]["package"][1]["expire_info"], json!([]));
         assert_eq!(admin_call(app.clone(), "POST", &uri, Some(TOKEN), None).await, left);
         // Profile probes use their own cache and cannot invalidate the quota.
         assert!(admin_call(app.clone(), "GET", &format!("/api/v1/accounts/{id}/profile"), Some(TOKEN), None).await.1["error"].is_string());

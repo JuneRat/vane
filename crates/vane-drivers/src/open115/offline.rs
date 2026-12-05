@@ -1,6 +1,6 @@
 //! Read-only cloud download allowances; independent of event Cookies.
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use vane_core::credentials::Credentials;
 
 use super::{error, http::HttpClient, model::opt_u64};
@@ -38,8 +38,8 @@ pub struct QuotaPackage {
     /// Remaining allowance.
     #[serde(default, deserialize_with = "opt_u64")]
     pub surplus: Option<u64>,
-    /// Remaining allowances grouped by expiry.
-    #[serde(default)]
+    /// Remaining allowances grouped by expiry; 115 returns null for empty lists.
+    #[serde(default, deserialize_with = "expiry_list")]
     pub expire_info: Vec<QuotaExpiry>,
 }
 
@@ -52,6 +52,13 @@ pub struct QuotaExpiry {
     /// Upstream expiry timestamp in Unix seconds.
     #[serde(default, deserialize_with = "opt_u64")]
     pub expire_time: Option<u64>,
+}
+
+fn expiry_list<'de, D>(deserializer: D) -> Result<Vec<QuotaExpiry>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<Vec<QuotaExpiry>>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 pub(super) async fn quota(

@@ -32,6 +32,44 @@ async fn offline_quota_uses_bearer_only_and_decodes_packages_without_precision_l
 }
 
 #[tokio::test]
+async fn offline_quota_accepts_null_expiry_lists_from_zero_allowance_packages() {
+    let wire = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/open/offline/get_quota_info"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "state":true, "code":0, "data":{
+                "count":1500, "used":6, "surplus":1494,
+                "package":[
+                    {"name":"零额度套餐", "count":0, "used":0, "surplus":0, "expire_info":null},
+                    {"name":"会员配额", "count":1500, "used":6, "surplus":1494,
+                        "expire_info":[{"surplus":1494, "expire_time":1798732800}]},
+                    {"count":0, "expire_info":[]},
+                    {"count":0}
+                ]
+            }
+        })))
+        .expect(1)
+        .mount(&wire)
+        .await;
+    let quota = driver(&wire.uri()).offline_quota(&creds()).await.unwrap();
+    assert_eq!(
+        (quota.count, quota.used, quota.surplus),
+        (Some(1500), Some(6), Some(1494))
+    );
+    assert_eq!(quota.package.len(), 4);
+    for index in [0, 2, 3] {
+        assert_eq!(quota.package[index].count, Some(0));
+        assert!(quota.package[index].expire_info.is_empty());
+    }
+    assert_eq!(quota.package[1].expire_info.len(), 1);
+    assert_eq!(quota.package[1].expire_info[0].surplus, Some(1494));
+    assert_eq!(
+        quota.package[1].expire_info[0].expire_time,
+        Some(1798732800)
+    );
+}
+
+#[tokio::test]
 async fn offline_quota_distinguishes_zero_unknown_and_malformed_data() {
     let wire = MockServer::start().await;
     let driver = driver(&wire.uri());
@@ -69,6 +107,8 @@ async fn offline_quota_distinguishes_zero_unknown_and_malformed_data() {
         json!({"surplus":{"access_token":"SECRET"}}),
         json!({"package":[[]]}),
         json!({"package":[{"expire_info":[[]]}]}),
+        json!({"package":[{"expire_info":{}}]}),
+        json!({"package":[{"expire_info":"SECRET"}]}),
         json!({"package": [ {"name": "x".repeat(257)} ]}),
         json!({"package": vec![json!({});129]}),
         json!({"package":[{"expire_info":vec![json!({});1025]}]}),
