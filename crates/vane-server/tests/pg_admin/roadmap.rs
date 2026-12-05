@@ -153,9 +153,9 @@ async fn task_options_api_retains_omitted_policy_and_rejects_invalid_input() {
 #[ignore]
 async fn automatic_prewarm_only_probes_new_targets_after_refresh_and_obeys_pacing() {
     use vane_sync::RefreshNotifier;
-    let Some(pool) = pg().await else { return };
     for (kind, prefix) in [("EMBY", "/emby"), ("JELLYFIN", "")] {
-        let fx = fixture(&pool).await;
+        event_cases::with_event_database(move |pool| async move {
+            let fx = fixture(&pool).await;
         let account = create_account(&fx.app, &format!("auto-{}", fx.tag)).await;
         let (task, id) = create_task(&fx.app, account, format!("{}/lib", fx.root()), None).await;
         set_listing(
@@ -278,7 +278,9 @@ async fn automatic_prewarm_only_probes_new_targets_after_refresh_and_obeys_pacin
                 .iter()
                 .all(|r| !r.url.path().contains("/A/PlaybackInfo"))
         );
-        fx.app.shutdown(Duration::ZERO).await;
+            fx.app.shutdown(Duration::ZERO).await;
+        })
+        .await;
     }
 }
 

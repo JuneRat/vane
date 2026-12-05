@@ -219,117 +219,122 @@ async fn stop_running_listing_releases_lock_keeps_watermark_and_targets_only_one
 #[tokio::test]
 #[ignore]
 async fn stop_paused_and_crash_pending_runs_never_resume() {
-    let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool).await;
-    let account = create_account(&fx.app, &format!("paused-stop-{}", fx.tag)).await;
-    let (task, _) = create_task(&fx.app, account, format!("{}/lib", fx.root()), None).await;
-    for (status, api) in [
-        (SyncRunStatus::PausedCooldown, true),
-        (SyncRunStatus::Running, false),
-        (SyncRunStatus::PausedCooldown, false),
-    ] {
-        let run = sync_runs::start(&pool, task, SyncRunMode::Full, 0, 0)
-            .await
-            .unwrap();
-        sync_runs::commit_page(&pool, run.id, &[], &json!({"queue":[]}))
-            .await
-            .unwrap();
-        sync_runs::set_status(&pool, run.id, status, None)
-            .await
-            .unwrap();
-        if api {
-            let uri = format!("/api/v1/sync-runs/{}/cancel", run.id);
-            assert_eq!(
-                admin_call(fx.app.clone(), "POST", &uri, Some(TOKEN), None)
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let account = create_account(&fx.app, &format!("paused-stop-{}", fx.tag)).await;
+        let (task, _) = create_task(&fx.app, account, format!("{}/lib", fx.root()), None).await;
+        for (status, api) in [
+            (SyncRunStatus::PausedCooldown, true),
+            (SyncRunStatus::Running, false),
+            (SyncRunStatus::PausedCooldown, false),
+        ] {
+            let run = sync_runs::start(&pool, task, SyncRunMode::Full, 0, 0)
+                .await
+                .unwrap();
+            sync_runs::commit_page(&pool, run.id, &[], &json!({"queue":[]}))
+                .await
+                .unwrap();
+            sync_runs::set_status(&pool, run.id, status, None)
+                .await
+                .unwrap();
+            if api {
+                let uri = format!("/api/v1/sync-runs/{}/cancel", run.id);
+                assert_eq!(
+                    admin_call(fx.app.clone(), "POST", &uri, Some(TOKEN), None)
+                        .await
+                        .0,
+                    202
+                );
+                assert!(
+                    until(
+                        || async {
+                            sync_runs::get(&pool, run.id).await.unwrap().unwrap().status
+                                == "CANCELLED"
+                        },
+                        Duration::from_secs(5)
+                    )
                     .await
-                    .0,
-                202
-            );
-            assert!(
-                until(
-                    || async {
-                        sync_runs::get(&pool, run.id).await.unwrap().unwrap().status == "CANCELLED"
-                    },
-                    Duration::from_secs(5)
+                );
+            } else {
+                sync_runs::request_cancel(&pool, run.id).await.unwrap();
+                sync_runs::reconcile_stale_running(
+                    &pool,
+                    &vane_db::PgLockManager::new(&pool),
+                    "restart",
                 )
                 .await
-            );
-        } else {
-            sync_runs::request_cancel(&pool, run.id).await.unwrap();
-            sync_runs::reconcile_stale_running(
-                &pool,
-                &vane_db::PgLockManager::new(&pool),
-                "restart",
-            )
-            .await
-            .unwrap();
+                .unwrap();
+            }
+            let row = sync_runs::get(&pool, run.id).await.unwrap().unwrap();
+            assert_eq!(row.status, "CANCELLED");
+            assert!(row.bfs_checkpoint.is_none());
+            assert!(sync_runs::paused_run(&pool, task).await.unwrap().is_none());
         }
-        let row = sync_runs::get(&pool, run.id).await.unwrap().unwrap();
-        assert_eq!(row.status, "CANCELLED");
-        assert!(row.bfs_checkpoint.is_none());
-        assert!(sync_runs::paused_run(&pool, task).await.unwrap().is_none());
-    }
-    sync_tasks::delete(&pool, task).await.unwrap();
-    accounts::delete(&pool, account).await.unwrap();
+        sync_tasks::delete(&pool, task).await.unwrap();
+        accounts::delete(&pool, account).await.unwrap();
+    })
+    .await;
 }
 
 #[tokio::test]
 #[ignore]
 async fn accepted_stop_wins_finalization_without_advancing_watermark() {
-    let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool).await;
-    let account = create_account(&fx.app, &format!("finish-stop-{}", fx.tag)).await;
-    let (task, _) = create_task(&fx.app, account, format!("{}/lib", fx.root()), None).await;
-    let run = sync_runs::start(&pool, task, SyncRunMode::Full, 0, 0)
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let account = create_account(&fx.app, &format!("finish-stop-{}", fx.tag)).await;
+        let (task, _) = create_task(&fx.app, account, format!("{}/lib", fx.root()), None).await;
+        let run = sync_runs::start(&pool, task, SyncRunMode::Full, 0, 0)
+            .await
+            .unwrap();
+        sync_runs::request_cancel(&pool, run.id).await.unwrap();
+        let status = sync_runs::finish(
+            &pool,
+            run.id,
+            SyncRunStatus::Completed,
+            None,
+            &json!({"created":3}),
+            Some(time::OffsetDateTime::now_utc()),
+        )
         .await
         .unwrap();
-    sync_runs::request_cancel(&pool, run.id).await.unwrap();
-    let status = sync_runs::finish(
-        &pool,
-        run.id,
-        SyncRunStatus::Completed,
-        None,
-        &json!({"created":3}),
-        Some(time::OffsetDateTime::now_utc()),
-    )
-    .await
-    .unwrap();
-    assert_eq!(status, SyncRunStatus::Cancelled);
-    let row = sync_runs::get(&pool, run.id).await.unwrap().unwrap();
-    assert_eq!(row.stats["created"], 3);
-    assert_eq!(row.error_summary.as_deref(), Some("stopped by operator"));
-    assert!(
-        sync_tasks::get_row(&pool, task)
+        assert_eq!(status, SyncRunStatus::Cancelled);
+        let row = sync_runs::get(&pool, run.id).await.unwrap().unwrap();
+        assert_eq!(row.stats["created"], 3);
+        assert_eq!(row.error_summary.as_deref(), Some("stopped by operator"));
+        assert!(
+            sync_tasks::get_row(&pool, task)
+                .await
+                .unwrap()
+                .unwrap()
+                .incremental_watermark
+                .is_none()
+        );
+        let next = sync_runs::start(&pool, task, SyncRunMode::Full, 0, 0)
             .await
-            .unwrap()
-            .unwrap()
-            .incremental_watermark
-            .is_none()
-    );
-    let next = sync_runs::start(&pool, task, SyncRunMode::Full, 0, 0)
+            .unwrap();
+        sync_runs::finish(
+            &pool,
+            next.id,
+            SyncRunStatus::Completed,
+            None,
+            &json!({}),
+            Some(time::OffsetDateTime::now_utc()),
+        )
         .await
         .unwrap();
-    sync_runs::finish(
-        &pool,
-        next.id,
-        SyncRunStatus::Completed,
-        None,
-        &json!({}),
-        Some(time::OffsetDateTime::now_utc()),
-    )
-    .await
-    .unwrap();
-    assert!(!sync_runs::request_cancel(&pool, next.id).await.unwrap());
-    assert!(
-        sync_tasks::get_row(&pool, task)
-            .await
-            .unwrap()
-            .unwrap()
-            .incremental_watermark
-            .is_some()
-    );
-    sync_tasks::delete(&pool, task).await.unwrap();
-    accounts::delete(&pool, account).await.unwrap();
+        assert!(!sync_runs::request_cancel(&pool, next.id).await.unwrap());
+        assert!(
+            sync_tasks::get_row(&pool, task)
+                .await
+                .unwrap()
+                .unwrap()
+                .incremental_watermark
+                .is_some()
+        );
+        sync_tasks::delete(&pool, task).await.unwrap();
+        accounts::delete(&pool, account).await.unwrap();
+    })
+    .await;
 }
 
 #[tokio::test]

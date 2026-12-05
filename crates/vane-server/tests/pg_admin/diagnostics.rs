@@ -24,10 +24,10 @@ async fn diagnostics_checks_real_proxy_authorization_mapping_and_redacts_links()
     }
 }
 
-async fn diagnostic_chain(kind: &str) {
-    let prefix = if kind == "EMBY" { "/emby" } else { "" };
-    let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool).await;
+async fn diagnostic_chain(kind: &'static str) {
+    event_cases::with_event_database(move |pool| async move {
+        let prefix = if kind == "EMBY" { "/emby" } else { "" };
+        let fx = fixture(&pool).await;
     let app = &fx.app;
     let account = create_account(app, &format!("diag-{}", fx.tag)).await;
     // Tests share a database; unrelated accounts must not create a real
@@ -209,116 +209,122 @@ async fn diagnostic_chain(kind: &str) {
     assert_eq!(check(&report, "playback")["status"], "SKIP");
     proxy.abort();
     resolver.abort();
-    media_servers::delete(&pool, MediaServerId::from_uuid(server_id))
-        .await
-        .unwrap();
-    sync_tasks::delete(&pool, task).await.unwrap();
-    accounts::delete(&pool, account).await.unwrap();
+        media_servers::delete(&pool, MediaServerId::from_uuid(server_id))
+            .await
+            .unwrap();
+        sync_tasks::delete(&pool, task).await.unwrap();
+        accounts::delete(&pool, account).await.unwrap();
+    })
+    .await;
 }
 
 #[tokio::test]
 #[ignore]
 async fn run_detail_observes_waiting_work_and_persists_stop_and_file_issues() {
-    let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool).await;
-    let app = &fx.app;
-    let account = create_account(app, &format!("progress-{}", fx.tag)).await;
-    let (task, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
-    set_listing(
-        &fx.storage,
-        vec![sfile("9007199254740993", "A.mkv", 100 * 1024 * 1024, "pca")],
-    );
-    set_listing_delay(&fx.storage, Duration::from_secs(30));
-    assert_eq!(trigger(app, id).await.0, 202);
-    let observed = until(
-        || async {
-            let rows = sync_runs::list_for_task(&pool, task, 1).await.unwrap();
-            rows.first().is_some_and(|r| {
-                r.progress["activities"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|v| v["kind"] == "LISTING"))
-            })
-        },
-        Duration::from_secs(5),
-    )
-    .await;
-    assert!(
-        observed,
-        "progress must be visible while a request is waiting"
-    );
-    let row = sync_runs::list_for_task(&pool, task, 1)
-        .await
-        .unwrap()
-        .remove(0);
-    let endpoint = format!("/api/v1/sync-runs/{}", row.id);
-    assert_eq!(
-        admin_call(app.clone(), "GET", &endpoint, None, None)
-            .await
-            .0,
-        401
-    );
-    let (code, detail) = admin_call(app.clone(), "GET", &endpoint, Some(TOKEN), None).await;
-    assert_eq!(code, 200);
-    assert_eq!(detail["status"], "RUNNING");
-    assert_eq!(detail["progress"]["stage"], "LISTING");
-    assert_eq!(
-        admin_call(
-            app.clone(),
-            "POST",
-            &format!("{endpoint}/cancel"),
-            Some(TOKEN),
-            None
-        )
-        .await
-        .0,
-        202
-    );
-    assert!(
-        until(
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let app = &fx.app;
+        let account = create_account(app, &format!("progress-{}", fx.tag)).await;
+        let (task, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
+        set_listing(
+            &fx.storage,
+            vec![sfile("9007199254740993", "A.mkv", 100 * 1024 * 1024, "pca")],
+        );
+        set_listing_delay(&fx.storage, Duration::from_secs(30));
+        assert_eq!(trigger(app, id).await.0, 202);
+        let observed = until(
             || async {
-                sync_runs::get(&pool, SyncRunId::from_uuid(row.id))
-                    .await
-                    .unwrap()
-                    .is_some_and(|r| r.status == "CANCELLED" && r.progress["stage"] == "FINISHED")
+                let rows = sync_runs::list_for_task(&pool, task, 1).await.unwrap();
+                rows.first().is_some_and(|r| {
+                    r.progress["activities"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|v| v["kind"] == "LISTING"))
+                })
             },
-            Duration::from_secs(5)
+            Duration::from_secs(5),
         )
-        .await
-    );
-    let stopped = sync_runs::get(&pool, SyncRunId::from_uuid(row.id))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(stopped.progress["activities"], json!([]));
-    // Next run preserves a foreign file and reports the exact failing file ID.
-    set_listing_delay(&fx.storage, Duration::ZERO);
-    std::fs::write(format!("{}/lib/A.strm", fx.root()), "foreign-content").unwrap();
-    let result = app
-        .engine
-        .run_scoped_full(task, "", vane_sync::RunOptions::default())
-        .await
-        .unwrap();
-    let run = sync_runs::get(&pool, result.report().run_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(run.progress["processed_files"], 1);
-    assert_eq!(run.progress["total_files"], 1);
-    let issue = &run.progress["issues"][0];
-    assert_eq!(issue["code"], "CREATE_CONFLICT");
-    assert_eq!(issue["file_id"], "9007199254740993");
-    assert_eq!(issue["path"], "A.mkv");
-    assert_eq!(
-        std::fs::read_to_string(format!("{}/lib/A.strm", fx.root())).unwrap(),
-        "foreign-content"
-    );
-    let absent = format!("/api/v1/sync-runs/{}", uuid::Uuid::now_v7());
-    assert_eq!(
-        admin_call(app.clone(), "GET", &absent, Some(TOKEN), None)
+        .await;
+        assert!(
+            observed,
+            "progress must be visible while a request is waiting"
+        );
+        let row = sync_runs::list_for_task(&pool, task, 1)
+            .await
+            .unwrap()
+            .remove(0);
+        let endpoint = format!("/api/v1/sync-runs/{}", row.id);
+        assert_eq!(
+            admin_call(app.clone(), "GET", &endpoint, None, None)
+                .await
+                .0,
+            401
+        );
+        let (code, detail) = admin_call(app.clone(), "GET", &endpoint, Some(TOKEN), None).await;
+        assert_eq!(code, 200);
+        assert_eq!(detail["status"], "RUNNING");
+        assert_eq!(detail["progress"]["stage"], "LISTING");
+        assert_eq!(
+            admin_call(
+                app.clone(),
+                "POST",
+                &format!("{endpoint}/cancel"),
+                Some(TOKEN),
+                None
+            )
             .await
             .0,
-        404
-    );
-    sync_tasks::delete(&pool, task).await.unwrap();
-    accounts::delete(&pool, account).await.unwrap();
+            202
+        );
+        assert!(
+            until(
+                || async {
+                    sync_runs::get(&pool, SyncRunId::from_uuid(row.id))
+                        .await
+                        .unwrap()
+                        .is_some_and(|r| {
+                            r.status == "CANCELLED" && r.progress["stage"] == "FINISHED"
+                        })
+                },
+                Duration::from_secs(5)
+            )
+            .await
+        );
+        let stopped = sync_runs::get(&pool, SyncRunId::from_uuid(row.id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stopped.progress["activities"], json!([]));
+        // Next run preserves a foreign file and reports the exact failing file ID.
+        set_listing_delay(&fx.storage, Duration::ZERO);
+        std::fs::write(format!("{}/lib/A.strm", fx.root()), "foreign-content").unwrap();
+        let result = app
+            .engine
+            .run_scoped_full(task, "", vane_sync::RunOptions::default())
+            .await
+            .unwrap();
+        let run = sync_runs::get(&pool, result.report().run_id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.progress["processed_files"], 1);
+        assert_eq!(run.progress["total_files"], 1);
+        let issue = &run.progress["issues"][0];
+        assert_eq!(issue["code"], "CREATE_CONFLICT");
+        assert_eq!(issue["file_id"], "9007199254740993");
+        assert_eq!(issue["path"], "A.mkv");
+        assert_eq!(
+            std::fs::read_to_string(format!("{}/lib/A.strm", fx.root())).unwrap(),
+            "foreign-content"
+        );
+        let absent = format!("/api/v1/sync-runs/{}", uuid::Uuid::now_v7());
+        assert_eq!(
+            admin_call(app.clone(), "GET", &absent, Some(TOKEN), None)
+                .await
+                .0,
+            404
+        );
+        sync_tasks::delete(&pool, task).await.unwrap();
+        accounts::delete(&pool, account).await.unwrap();
+    })
+    .await;
 }

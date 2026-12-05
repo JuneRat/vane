@@ -321,64 +321,66 @@ async fn catalog_attention_and_pending_cursors_keep_scope_and_exact_versions() {
 #[ignore]
 async fn durable_admission_recovers_without_allocating_another_run() {
     use vane_core::enums::{SyncRunMode, SyncRunStatus};
-    let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool).await;
-    let account = create_account(&fx.app, &format!("console-recover-{}", fx.tag)).await;
-    let (task, _) = create_task(&fx.app, account, format!("{}/recover", fx.root()), None).await;
-    for (mode, target) in [
-        (SyncRunMode::Full, Some("")),
-        (SyncRunMode::Incremental, None),
-    ] {
-        let options = vane_sync::RunOptions {
-            mode,
-            ..Default::default()
-        };
-        let admission = fx
-            .app
-            .engine
-            .try_reserve(task, options, target)
-            .await
-            .unwrap();
-        let id = admission.run_id().unwrap();
-        let row = sync_runs::get(&pool, id).await.unwrap().unwrap();
-        assert_eq!(row.status, SyncRunStatus::Running.as_str());
-        assert!(row.bfs_checkpoint.is_some());
-        // Simulate loss after acknowledging admission, before the worker starts.
-        drop(admission);
-        assert!(
-            until(
-                || async { !lock_held(&pool, task.as_uuid()).await },
-                Duration::from_secs(5)
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let account = create_account(&fx.app, &format!("console-recover-{}", fx.tag)).await;
+        let (task, _) = create_task(&fx.app, account, format!("{}/recover", fx.root()), None).await;
+        for (mode, target) in [
+            (SyncRunMode::Full, Some("")),
+            (SyncRunMode::Incremental, None),
+        ] {
+            let options = vane_sync::RunOptions {
+                mode,
+                ..Default::default()
+            };
+            let admission = fx
+                .app
+                .engine
+                .try_reserve(task, options, target)
+                .await
+                .unwrap();
+            let id = admission.run_id().unwrap();
+            let row = sync_runs::get(&pool, id).await.unwrap().unwrap();
+            assert_eq!(row.status, SyncRunStatus::Running.as_str());
+            assert!(row.bfs_checkpoint.is_some());
+            // Simulate loss after acknowledging admission, before the worker starts.
+            drop(admission);
+            assert!(
+                until(
+                    || async { !lock_held(&pool, task.as_uuid()).await },
+                    Duration::from_secs(5)
+                )
+                .await
+            );
+            vane_sync::reconcile_startup(
+                &pool,
+                &vane_db::PgLockManager::new(&pool),
+                "admission restart test",
             )
             .await
-        );
-        vane_sync::reconcile_startup(
-            &pool,
-            &vane_db::PgLockManager::new(&pool),
-            "admission restart test",
-        )
-        .await
-        .unwrap();
-        let resumed = fx
-            .app
-            .engine
-            .try_reserve(task, options, target)
-            .await
             .unwrap();
-        assert_eq!(resumed.run_id(), Some(id));
-        assert!(resumed.is_resume());
-        assert_eq!(resumed.mode(), mode);
-        resumed.run().await.unwrap();
-        let row = sync_runs::get(&pool, id).await.unwrap().unwrap();
-        assert_eq!(row.status, SyncRunStatus::Completed.as_str());
-    }
-    assert_eq!(
-        sync_runs::list_for_task(&pool, task, 10)
-            .await
-            .unwrap()
-            .len(),
-        2
-    );
+            let resumed = fx
+                .app
+                .engine
+                .try_reserve(task, options, target)
+                .await
+                .unwrap();
+            assert_eq!(resumed.run_id(), Some(id));
+            assert!(resumed.is_resume());
+            assert_eq!(resumed.mode(), mode);
+            resumed.run().await.unwrap();
+            let row = sync_runs::get(&pool, id).await.unwrap().unwrap();
+            assert_eq!(row.status, SyncRunStatus::Completed.as_str());
+        }
+        assert_eq!(
+            sync_runs::list_for_task(&pool, task, 10)
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+    })
+    .await;
 }
 
 #[tokio::test]
