@@ -17,7 +17,9 @@ services:
     image: vane:local
     restart: unless-stopped
     environment:
-      VANE_DATABASE_URL: postgres://${VANE_PG_USER:-vane}:${VANE_PG_PASSWORD:?set VANE_PG_PASSWORD in .env}@postgres:5432/${VANE_PG_DB:-vane}
+      VANE_DATABASE_URL: postgres://${VANE_PG_USER:-vane}@postgres:5432/${VANE_PG_DB:-vane}
+      # SQLx reads the raw password separately; URI delimiters stay literal.
+      PGPASSWORD: ${VANE_PG_PASSWORD:?set VANE_PG_PASSWORD in .env}
       VANE_ADMIN_TOKEN: ${VANE_ADMIN_TOKEN:?set VANE_ADMIN_TOKEN in .env}
       # Base URL written into every .strm; must be reachable from the Emby/Jellyfin containers.
       VANE_INTERNAL_BASE: ${VANE_INTERNAL_BASE:?set VANE_INTERNAL_BASE in .env}

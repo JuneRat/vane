@@ -1,10 +1,10 @@
 # Codex / GPT 审计汇总裁决与修复路线图
 
-STATUS: REARBITRATED / 6_DONE / 1_PENDING_VERIFY / 8_TODO / 1_DEFERRED
+STATUS: PHASE1_REPAIRED / 7_DONE / 1_PENDING_VERIFY / 7_TODO / 1_DEFERRED
 
 - 重新裁决日期：2026-12-05，Asia/Shanghai。
-- 当前核验基线：`main` @ `5a90a17b95a12ec3df85d43aee5a5e06fbacf286`，`0.4.0-dev`，包含既有未提交工作树。原始报告大多记录 `1149771`；GPT L2 在修复并行进行时读取过变化中的工作树，GPT L3 未重新确认 HEAD，因此不得把所有报告当作同一提交的快照。
-- 输入：Codex 与 GPT 各自 L1–L3 六份报告、[既有修复日志](04-fix-log.md)、实际提交、当前源码、既有测试实现与原始结果。本轮仅更新审计文档，没有执行业务修复、提交或 closeout。
+- 重新裁决时核验基线：`main` @ `5a90a17b95a12ec3df85d43aee5a5e06fbacf286`，`0.4.0-dev`，包含既有未提交工作树。原始报告大多记录 `1149771`；GPT L2 在修复并行进行时读取过变化中的工作树，GPT L3 未重新确认 HEAD，因此不得把所有报告当作同一提交的快照。
+- 输入：Codex 与 GPT 各自 L1–L3 六份报告、[既有修复日志](04-fix-log.md)、实际提交、当前源码、既有测试实现与原始结果。重新裁决步骤只改审计文档；随后用户明确要求提交既有工作并继续修复，后续批次见 [修复日志](04-fix-log.md)。未执行 closeout。
 - 依据：[项目规范](../../AGENTS.md)、[架构契约](../architecture.md)、[数据库契约](../database.md)、[裁决规范](../../.agents/skills/layered-audit/references/arbitrator.md)。
 - 保留原有 `AUD-01` 至 `AUD-09`，新增项从 `AUD-10` 起编号，既有修复提交的对应关系不变。本文 Phase 1/2/3 均为审计修复批次，与已封板的产品阶段无关，也不自动扩充产品路线。
 
@@ -19,13 +19,13 @@ STATUS: REARBITRATED / 6_DONE / 1_PENDING_VERIFY / 8_TODO / 1_DEFERRED
 
 | 当前处置状态 | P1 | P2 | 合计 | 含义 |
 | --- | ---: | ---: | ---: | --- |
-| DONE | 2 | 4 | 6 | AUD-01/05/06/10/12/13，源码与回归验证相符 |
+| DONE | 2 | 5 | 7 | AUD-01/05/06/10/12/13/16，源码与回归验证相符 |
 | PENDING_VERIFY | 1 | 0 | 1 | AUD-02，代码和自动化已完成，真实恢复演练未完成 |
-| TODO | 3 | 5 | 8 | 仍有明确待处理工作 |
+| TODO | 3 | 4 | 7 | 仍有明确待处理工作 |
 | DEFERRED | 0 | 1 | 1 | AUD-14，已声明的容量限制，等待测量驱动的治理 |
 | 合计 | 6 | 10 | 16 | 已修复项保留发现时的严重度用于追溯 |
 
-因此，**仍有代码或部署治理待处理的项目为 9 项（3 个 P1、6 个 P2，含 1 个 DEFERRED）；另有 1 项仅待人工演练。** 不能把历史 P1 六项说成当前仍有六项代码缺陷，也不能把四项代码修复说成审计已全部关闭。
+因此，**仍有代码或部署治理待处理的项目为 8 项（3 个 P1、5 个 P2，含 1 个 DEFERRED）；另有 1 项仅待人工演练。** 不能把历史 P1 六项说成当前仍有六项代码缺陷，局部修复完成不代表审计已全部关闭。
 
 独立性采用保守口径：
 
@@ -40,11 +40,11 @@ STATUS: REARBITRATED / 6_DONE / 1_PENDING_VERIFY / 8_TODO / 1_DEFERRED
 
 没有足够证据列出三个严格的跨厂商共识风险。按当前影响列出三个最高优先风险组：
 
-1. **AUD-10：检查点可能越过尚未提交的页。** 恢复漏扫后，FULL 差分可能把仍存在的文件计为缺失。
+1. **AUD-04：core 未按当前实例授权约束旧快照请求。** 两份来源报告共识且源码已核实，解绑/停用后的新取链仍需强制约束。
 2. **AUD-11：历史路径登记不能识别外部替换。** 普通更新、移动和删除仍可能破坏同名外部对象。
 3. **AUD-03：新 Token 的唯一副本可能在强制取消或进程退出时丢失。** 普通播放取消已有保护，问题有明确故障前提。
 
-**AUD-04 同属未修复 P1，且有两来源报告共识，应优先处理。** AUD-02/05 修复了快照应用确认，但健康报告正确不等于旧节点的新取链已经被 core 强制撤权。优先级不依赖尚未发生的实际损失，也不把任何一项 P1 默认视为已接受风险。
+**AUD-10 的页提交检查点已修复并通过双 worker PG 中断回归。** AUD-02/05 修复了快照应用确认，但健康报告正确不等于旧节点的新取链已经被 core 强制撤权。优先级不依赖尚未发生的实际损失，也不把任何一项 P1 默认视为已接受风险。
 
 ## 3. 裁决总表
 
@@ -65,13 +65,13 @@ STATUS: REARBITRATED / 6_DONE / 1_PENDING_VERIFY / 8_TODO / 1_DEFERRED
 | AUD-13 | GPT-L2-03、GPT-L3-04 | [已核实] ISOLATION_LIMITED | P2 | pending 凭据被拒时，只凭 token 不同误用数据库旧值 | `crates/vane-server/src/token.rs :: TokenOrchestrator::refresh_rejected / try_persist_pending` | DONE / Phase 1 后续已执行 |
 | AUD-14 | GPT-L1-03 | [已核实] 已知容量限制 | P2 | 部分运行仍加载全任务路径，FULL/staging 线性驻留 | `crates/vane-sync/src/materialize.rs :: run`；`crates/vane-db/src/repos/media_files.rs :: live_local_paths` | DEFERRED / Phase 3 测量后定界 |
 | AUD-15 | GPT-L1-04 | [已核实] 配置；实际权限待查 | P2 | 默认应用身份复用 PostgreSQL 初始化身份 | `docker-compose.yml :: services.vane.environment / services.postgres.environment`；`deploy/fnos/compose.yaml :: services` | TODO / Phase 2 部署治理 |
-| AUD-16 | GPT-L1-05 | [已核实] 配置；实际连接待查 | P2 | 原始密码直接插入 URI，结构分隔符改变连接串 | `docker-compose.yml :: services.vane.environment.VANE_DATABASE_URL`；`deploy/fnos/init.sh :: 凭据生成段` | TODO / Phase 1 后续 |
+| AUD-16 | GPT-L1-05 | [已核实] 配置；实际连接待查 | P2 | 原始密码直接插入 URI，结构分隔符改变连接串 | `docker-compose.yml :: services.vane.environment.VANE_DATABASE_URL`；`deploy/fnos/init.sh :: 凭据生成段` | DONE / Phase 1 后续已执行 |
 
 根因边界：AUD-02 与 AUD-05 是轮询确认和首次安装两个缺陷；AUD-01、AUD-06、AUD-12 分别是搜索完整性、DB 错误分类、配额反馈，不能因共用审批文件就一并关闭。AUD-10 的扫描证据与 AUD-11 的磁盘归属也相互独立。AUD-13 是存活进程中的凭据选错，不能并入 AUD-03 后仅靠防取消解决。
 
-## 4. Codex 已修复四项的当前核对
+## 4. Codex 已修复四项的重新裁决核对（历史基线）
 
-四个提交均在当前 HEAD 的祖先链中。相关生产代码和直接回归测试从最后一项修复 `20e71fd` 到当前工作树无差异。这里的 DONE 是源码、测试实现与既有执行证据相符；本轮没有重跑 Cargo 或连接数据库。
+重新裁决当时，四个提交均在 HEAD 祖先链中，相关源码及直接回归测试从 `20e71fd` 到当时工作树无差异；该步骤没有重跑 Cargo 或连接数据库。后续批次进一步修改审批/Token 等代码，已实际重跑门禁及定向 PG 回归，结果见 §9 与修复日志。
 
 | 项目 | 修复提交 | 本轮源码核验 | 既有执行证据 | 保留限制 |
 | --- | --- | --- | --- | --- |
@@ -331,6 +331,8 @@ capture 对每实例复制全任务根，内存 Arc 的共享不会延续到 JSO
 
 ### AUD-16：密码原值与 URI 编码必须分开
 
+**2026-12-05 修复更新：DONE。** 两份 Compose 使用 PGPASSWORD 独立传原始密码；真实 SQLx 正反例、隔离新卷及旧卷复用连接、Compose 渲染通过。fnOS 初始化在临时 Linux 环境验证（ARM 主机模拟 Intel 架构检查），详见 [修复日志](04-fix-log.md)。以下保留发现时证据。
+
 `docker-compose.yml :: services.vane.environment`：
 
 ```yaml
@@ -368,11 +370,11 @@ vane_pg_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 
 ## 7. 渐进式修复路线图
 
-当前完成的是重新裁决。以下是可执行排期，不代表本轮已实施或已授权自动执行。各项按根因原子提交、同步正式 docs；存在业务脏树时须精确隔离，不得整树回滚。
+重新裁决后，用户授权先提交既有工作，再连续执行 Phase 1。已完成项以 DONE 与修复日志为准；Phase 2/3 保留排期。各项按根因原子提交、同步正式 docs；禁止整树回滚用户改动。
 
 ### Phase 1：既有修复验收与后续局部止血
 
-历史已执行顺序为 AUD-01→AUD-02→AUD-05→AUD-06；三个 DONE 不重新入队。后续候选顺序为 AUD-10→AUD-12→AUD-13→AUD-16，AUD-02 演练单独完成。AUD-11/04/03 的 P1 不能因需要 Phase 2 设计就被无限延后。
+历史已执行顺序为 AUD-01→AUD-02→AUD-05→AUD-06；三个 DONE 不重新入队。后续执行顺序为 AUD-10→AUD-12→AUD-13→AUD-16，AUD-02 演练单独完成。AUD-11/04/03 的 P1 不能因需要 Phase 2 设计就被无限延后。
 
 | 项目 | 改动范围 | 验证类型 | 前置依赖 | 验收指标 | 回滚方案 |
 | --- | --- | --- | --- | --- | --- |
@@ -383,7 +385,7 @@ vane_pg_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 | AUD-10 DONE | bfs_worker、BfsState、页提交协调与恢复契约；网络仍在事务外 | auto-test | 无；先固定双 worker 交错 | A 推进后暂停、B 尝试提交、崩溃/续扫，检查点不越过未入库 A；反向提交不丢页；含过滤页、失败提交与 FULL 零误缺失/删除回归；PG 测试 ignore | 回退前停止相关扫描；受影响断点按明确重扫流程重建，不继续信任可能超前的 checkpoint |
 | AUD-12 DONE | 审批复核结果反馈与现有 Sync 冷却入口，同步配额契约 | auto-test | 保持 AUD-01/06 的待审语义 | 真成功才 on_success；真实 429 反馈且持久冷却；半开、鉴权重放后 429、本地配额拒绝分别覆盖，未验证项不删盘 | 回退前暂停受影响远端审批；保留已有冷却，不清状态以强行重试 |
 | AUD-13 DONE | refresh_rejected 与 pending/版本事实源、账号互斥，更新 Token 契约 | auto-test | 无硬依赖；与 AUD-03 协调接口 | Mock 构造 DB 可读写失败、pending B 被拒；不得返回旧 A；覆盖 CAS 赢家、重新授权、读失败及同一版本不二次错误轮换 | 停止新刷新，确认 pending 已持久化后回退；不得恢复旧凭据或丢弃缓冲 |
-| AUD-16 TODO | 根 Compose 的原始密码/连接参数构造及文档；核对 fnOS 兼容 | auto-test＋manual-verify | 不依赖 AUD-15；接口需兼容旧卷 | 合成含 `#`、`/`、`?`、`%` 的密码经真实 SQLx 与隔离新卷连接；旧卷无需改实际密码；正常 fnOS 生成流程通过；日志不输出连接串 | 保留数据库原密码和数据卷；回到已验证连接配置，禁止靠删卷重置解决 |
+| AUD-16 DONE | 根 Compose 的原始密码/连接参数构造及文档；核对 fnOS 兼容 | auto-test＋manual-verify | 不依赖 AUD-15；接口需兼容旧卷 | 合成含 `#`、`/`、`?`、`%` 的密码经真实 SQLx 与隔离新卷连接；旧卷无需改实际密码；正常 fnOS 生成流程通过；日志不输出连接串 | 保留数据库原密码和数据卷；回到已验证连接配置，禁止靠删卷重置解决 |
 
 ### Phase 2：一致性、安全与部署加固
 
@@ -406,7 +408,9 @@ vane_pg_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 - **EV-01 — 条件性后续，不新增正式缺陷。改动范围：** 只有明确要求 core 回退后无需协调重启自动收敛，才设计不随旧备份一起回退的恢复世代协议。
   **验证类型：** `auto-test`＋隔离恢复 `manual-verify`。**前置依赖：** AUD-02/05/04/09 与实际需求。**验收指标：** 同世代拒绝乱序，新世代受控切换，ETag/健康/授权一致，旧世代晚到响应不能覆盖。**回滚方案：** 回到已验证的协调重启，成组回退，不取消版本检查。
 
-## 8. 本轮验证与交接
+## 8. 重新裁决步骤的历史验证
+
+以下记录为重新裁决当时的验证范围；后续代码修复与实际执行结果见下一节。
 
 - 读取六份来源报告并保留全部 22 个编号；根据当前源码复核所有保留项，尤其是单来源 P1 和四项已修复问题。原始报告保持历史原貌，当前状态以本表和修复日志的最新复核段为准。
 - 核对四个修复提交在 HEAD 中可达，相关生产源码/直接回归测试未在修复后改变；读取测试断言与留存结果，重算各批次 workspace 汇总。没有把留存日志称作本轮重跑，也没有重跑已不适合修复后状态的缺陷探针。
@@ -414,4 +418,12 @@ vane_pg_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 - 未连接现有数据库、网盘或真实媒体目录，没有部署或执行恢复演练。AUD-10/11 的动态故障回归、AUD-03/04 的完整生产边界、AUD-02 的恢复演练仍需后续证据。
 - 后续 Rust/Cargo/迁移变更须通过 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`；数据库测试标记 `#[ignore]` 并在隔离环境另跑，外部 HTTP 用离线 Mock。
 
-本轮只完成重新汇总与修复核对，不构成发布验收。优先推进 AUD-10、AUD-11、AUD-04 和 AUD-03（停机部分先完成 AUD-08），并补齐 AUD-02 的真实恢复记录。
+后续优先推进 AUD-11、AUD-04 和 AUD-03（停机部分先完成 AUD-08），并补齐 AUD-02 的真实恢复记录；本批局部修复不构成发布验收。
+
+
+## 9. 后续 Phase 1 实际执行结果（2026-12-05）
+
+- 用户授权先提交已有改动、再修复；原有工作已四次提交，修复起点为干净的 `466f195`。AUD-10/12/13/16 已分别修复、验证并原子提交，详见 [修复日志](04-fix-log.md)。
+- 最终 fmt、严格 workspace Clippy、workspace test 全部通过：369 passed / 189 ignored / 0 failed。另跑隔离 PG 检查点 2 项、审批 5 项、特殊密码 1 项；Token 专项 20 项、部署 Python 22 项均通过。默认忽略项不计为已执行。
+- 原始 22 个编号及历史报告保留；当前合并状态为 7 DONE、1 PENDING_VERIFY、7 TODO、1 DEFERRED。AUD-02 仍缺真实 core 回退及 proxy 恢复演练；AUD-03 的取消/退出风险没有因 AUD-13 而关闭。Phase 2 七项与 Phase 3 容量治理未进入本批。
+- 已验证独立临时 Compose 新旧卷真实 SQLx 连接；fnOS 脚本的 Intel 架构检查在 ARM Docker 主机上模拟，其余初始化操作在临时文件系统执行。不连接现有数据库、网盘或真实媒体目录，不作为 NAS 真机或正式发布验收。

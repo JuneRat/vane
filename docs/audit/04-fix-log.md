@@ -70,8 +70,8 @@
 | --- | --- | --- | --- | --- | --- |
 | AUD-10 | GPT-L3-01 | DONE | `978c765` | fmt / 严格 workspace Clippy / workspace test 全通过（367 passed / 186 ignored）；隔离 PG 2 项通过 | 页提交和全局检查点串行发布 |
 | AUD-12 | GPT-L2-02、GPT-L3-03 | DONE | `373ec8f` | fmt / 严格 Clippy / workspace test 全通过（367 passed / 187 ignored）；隔离 PG 审批 5 项通过 | 真实响应反馈与持久冷却 |
-| AUD-13 | GPT-L2-03、GPT-L3-04 | DONE | 本项提交（下项回填） | fmt / 严格 Clippy / workspace test 全通过（369 passed / 187 ignored）；Token 20 项通过 | pending 与版本选择受同一账号锁保护 |
-| AUD-16 | GPT-L1-05 | TODO | — | 待执行 | 原始数据库密码与 URI 分离 |
+| AUD-13 | GPT-L2-03、GPT-L3-04 | DONE | `c78b736` | fmt / 严格 Clippy / workspace test 全通过（369 passed / 187 ignored）；Token 20 项通过 | pending 与版本选择受同一账号锁保护 |
+| AUD-16 | GPT-L1-05 | DONE | 本项提交（最终回填） | fmt / 严格 Clippy / workspace test 全通过（369 passed / 189 ignored）；SQLx 特殊密码、隔离新旧卷连接及 22 项部署测试通过 | 原始密码经 PGPASSWORD 传递 |
 
 ### AUD-10 后续修复
 
@@ -91,3 +91,11 @@
 - `refresh_rejected` 在账号互斥＋刷新会话锁内处理 pending、读取版本及选择凭据。pending 自身被拒且仍不能持久化时返回类型化 PersistencePending，保留缓冲，不返回数据库旧 Token、不刷新已轮换的旧 refresh token。持久化成功后才能刷新新版本；正常 load 的 pending 操作也在同一账号互斥内。
 - CAS 冲突后成功读取赢家才移除 pending，读失败保留；恢复后采用重新授权/并发刷新赢家。新增测试覆盖每轮 8 个并发调用、DB 可读写失败及读写失败、恢复后唯一刷新、重新授权赢家及冲突后读失败。
 - Token 专项 20 passed；fmt、严格 workspace Clippy、workspace test 均 exit 0（369 passed / 187 ignored / 0 failed）。本项只关闭存活进程中的凭据选错；AUD-03 的强制取消与进程退出恢复仍 TODO。
+
+### AUD-16 后续修复
+
+- 根 Compose 与 fnOS 采用无密码 VANE_DATABASE_URL＋独立 PGPASSWORD，PostgreSQL 仍接收同一原始 POSTGRES_PASSWORD，无需改旧密码、无配置解析器/迁移变更。示例环境与 architecture/database/fnOS 文档同步说明原值、dotenv 引号、URL 显式密码优先级及保留旧卷升级。
+- 新增 ignored PG 测试在子进程隔离环境中调用真实 vane_db::connect / SQLx，验证含 `# / ? % @ + $`、引号、反斜杠和空格的合成密码；正确→错误→正确三次连接，不改密码，错误密码反例确实失败，输出不含密码。角色测试后删除。
+- 两份 Compose 渲染回归通过。首次断言未考虑 canonical 输出将 `$` 重新转义成 `$$`，按格式修正；独立容器再次确认实际接收的是原始单 `$`。隔离 Compose 新建专用卷，真实 SQLx 连接成功；保留该卷、改变初始化环境密码并重建数据库容器后，仍以原密码连接成功，验证旧卷无需改密码。最初就绪探测误命中仅供初始化的本地 socket 服务，改为等待最终 TCP 服务后通过。临时项目与专用卷均已删除。
+- `sh -n` 通过；fnOS init.sh 在无网络临时 Linux 文件系统中生成 64 位十六进制密码，验证 .env 为 0600、新媒体目录 owner=10001。当前 Docker 为 ARM，仅 uname 架构探测模拟 x86_64，未宣称 Intel NAS 真机部署验收。
+- fmt、严格 workspace Clippy、workspace test 均 exit 0（369 passed / 189 ignored / 0 failed）；PG 密码测试 1 passed；部署 Python 22 passed（其中 Compose 5 项）。

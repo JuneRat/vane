@@ -419,6 +419,8 @@ PostgreSQL 会话级锁绑定在具体数据库会话上，而 `sqlx::pool::Pool
 
 ## 6. 部署与备份恢复运维基线
 
+根 Compose 与 fnOS 将 `VANE_PG_PASSWORD` 原值分别传给 PostgreSQL 的 `POSTGRES_PASSWORD` 和 Vane 的 `PGPASSWORD`；`VANE_DATABASE_URL` 仅含用户、主机、端口及库名。SQLx 从独立环境字段读取密码，`#`、`/`、`?`、`%` 不参与 URI 解析，不要对共享密码做百分号编码。手工编辑 `.env` 时，含 `$`、`#` 或空格的值用单引号保护；内含引号时按 Compose dotenv 转义规则处理。旧卷保持原密码与数据卷，升级仅重建 Vane 服务即可；修改 POSTGRES_PASSWORD 不会自动更改已有角色密码，不能靠删卷解决连接问题。直接配置完整 `VANE_DATABASE_URL` 仍受支持；其中显式密码优先于 PGPASSWORD，勿同时设置不同值。
+
 - **网络与卷挂载隔离**：
   - 双容器 Docker Compose 中 `postgres:18-alpine` 仅连接内网桥接网络，**严禁向宿主机暴露 `5432` 端口**。
   - **PostgreSQL 18 卷挂载路径变更**：`postgres:18-alpine` 官方镜像默认 `PGDATA=/var/lib/postgresql/18/docker`、`VOLUME /var/lib/postgresql`。Docker Compose 必须将持久化卷挂载至 **`/var/lib/postgresql`**（切勿沿用 PG ≤ 17 的 `/var/lib/postgresql/data`，以免容器启动失败或数据写入匿名卷丢失）。

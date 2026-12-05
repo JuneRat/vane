@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @unittest.skipUnless(shutil.which("docker"), "Docker Compose not installed")
 class ComposeExposureTests(unittest.TestCase):
-    def config(self, overrides=None, spec="docker-compose.yml"):
+    def config(self, overrides=None, spec="docker-compose.yml", all_services=False):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("VANE_", "COMPOSE_"))}
         env.update(VANE_PG_PASSWORD="fixture", VANE_ADMIN_TOKEN="fixture",
                    VANE_INTERNAL_BASE="http://vane:19798", VANE_MEDIA_ROOT="/tmp/vane-fixture",
@@ -22,7 +22,19 @@ class ComposeExposureTests(unittest.TestCase):
             result = subprocess.run(["docker", "compose", "--env-file", empty_env.name,
                                      "-f", str(ROOT / spec), "config", "--format", "json"],
                                     env=env, cwd=ROOT, capture_output=True, text=True, check=True)
-        return json.loads(result.stdout)["services"]["vane"]
+        services = json.loads(result.stdout)["services"]
+        return services if all_services else services["vane"]
+
+    def test_database_password_remains_raw_outside_the_uri(self):
+        password = "synthetic:#/?%@+$'\\ space"
+        for spec in ["docker-compose.yml", "deploy/fnos/compose.yaml"]:
+            services = self.config({"VANE_PG_PASSWORD": password}, spec=spec, all_services=True)
+            env = services["vane"]["environment"]
+            # Canonical Compose output escapes dollars for safe re-parsing.
+            self.assertEqual(env["PGPASSWORD"], password.replace("$", "$$"))
+            self.assertEqual(services["postgres"]["environment"]["POSTGRES_PASSWORD"], password.replace("$", "$$"))
+            self.assertEqual(env["VANE_DATABASE_URL"], "postgres://vane@postgres:5432/vane")
+            self.assertNotIn(password, env["VANE_DATABASE_URL"])
 
     def test_public_playback_bind_does_not_publish_resolver(self):
         ports = {p["target"]: p["host_ip"] for p in self.config({"VANE_BIND_ADDR": "0.0.0.0"})["ports"]}

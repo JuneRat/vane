@@ -18,7 +18,8 @@ services:
     platform: linux/amd64
     restart: unless-stopped
     environment:
-      VANE_DATABASE_URL: postgres://vane:${VANE_PG_PASSWORD:?run init.sh first}@postgres:5432/vane
+      VANE_DATABASE_URL: postgres://vane@postgres:5432/vane
+      PGPASSWORD: ${VANE_PG_PASSWORD:?run init.sh first}
       VANE_ADMIN_TOKEN: ${VANE_ADMIN_TOKEN:?run init.sh first}
       VANE_INTERNAL_BASE: http://vane:19798
       VANE_DATA_DIR: /data
