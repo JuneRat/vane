@@ -9,8 +9,8 @@
 
 | 合并ID | 原始编号 | 状态 | Commit Hash | 验证方式与结果 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| AUD-01 | CODEX-L3-02 | DONE | 本提交，提交后登记哈希 | fmt / 严格 Clippy / workspace test 全通过（362 passed，183 ignored）；搜索 Mock 4 项、隔离 PG 审批 3 项通过 | 显式搜索完整性，证据不足保留审批 |
-| AUD-02 | CODEX-L1-02 | TODO | — | auto-test；恢复流程另验 | 已安装状态与 ETag/健康一致 |
+| AUD-01 | CODEX-L3-02 | DONE | `725761c` | fmt / 严格 Clippy / workspace test 全通过（362 passed，183 ignored）；搜索 Mock 4 项、隔离 PG 审批 3 项通过 | 显式搜索完整性，证据不足保留审批 |
+| AUD-02 | CODEX-L1-02 | PENDING_VERIFY | 本提交，提交后登记哈希 | fmt / 严格 Clippy / workspace test 全通过（366 passed，183 ignored）；3 项同步 Mock＋2 项 snapshot 回归通过 | 代码已修复；真实 core 数据库恢复与节点摘流/重启演练待验证 |
 | AUD-05 | CODEX-L3-01 | TODO | — | auto-test，待执行 | 首次安装真实修订 |
 | AUD-06 | CODEX-L2-02 | TODO | — | auto-test，待执行 | DB 错误保持审批可重试 |
 
@@ -25,3 +25,9 @@
 - SearchResult 显式表达完整性；满页、转换丢行均不能证明不存在，缺失 data 为协议错误。命中目标仍允许取消删除，未命中且不完整保留 PENDING。
 - 新增 2 项驱动 HTTP Mock 测试和 1 项真实 PG/临时磁盘审批回归。前两次测试失败来自夹具（缺少必填字段、非数字 FileId），已修正；最终相关测试及完整门禁全部通过。
 - 正式架构和数据库契约已同步。未实现搜索自动翻页；这是保守边界，不通过跳过远端复核绕过。
+
+### AUD-02
+
+- 条件请求、快照安装和 ETag 确认串行执行；拒绝低修订不续健康、不提交错误 ETag，并保留现有使用计数。304 必须关联已应用 ETag，携带不同 ETag 的响应拒绝。
+- 新增 3 项真实 HTTP Mock 同步测试与 1 项计数保留回归，覆盖低修订、错误/无条件 304、正常前进和并发轮询；完整提交门禁通过。
+- 架构及 operations-p2 已写明协调恢复流程。自动化验证没有执行真实数据库备份回退，故保留 PENDING_VERIFY：隔离环境恢复 core 数据库至低修订，确认旧 proxy 持续同步失败并在 90 秒阈值后 `/healthz` 为 503；核对恢复配置，将节点摘流重启，确认新快照、路由、健康后恢复流量。应与 AUD-05 成组部署后演练。

@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 mod common;
+#[path = "sidecar/snapshots.rs"]
+mod snapshot_cases;
 use common::*;
 use std::{collections::HashSet, sync::Arc, time::Duration};
 use vane_core::{

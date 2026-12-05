@@ -697,7 +697,9 @@ impl RemoteLinkResolver {
 pub struct SnapshotSync {
     remote: Arc<RemoteLinkResolver>,
     proxy: Arc<ProxyState>,
-    etag: Mutex<Option<String>>,
+    // Serialize the conditional request through installation and acknowledgement.
+    // An ETag always belongs to the snapshot that this synchronizer installed.
+    etag: tokio::sync::Mutex<Option<String>>,
     health: Arc<SnapshotHealth>,
 }
 impl SnapshotSync {
@@ -738,7 +740,7 @@ impl SnapshotSync {
         Ok(Arc::new(Self {
             remote,
             proxy,
-            etag: Mutex::new(etag),
+            etag: tokio::sync::Mutex::new(etag),
             health,
         }))
     }
@@ -770,15 +772,23 @@ impl SnapshotSync {
         result
     }
     async fn poll_inner(&self) -> Result<bool, SidecarError> {
-        let etag = self.etag.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let mut applied_etag = self.etag.lock().await;
         let mut req = self
             .remote
             .request(reqwest::Method::GET, "/internal/v1/proxy/snapshot");
-        if let Some(etag) = etag {
+        if let Some(etag) = applied_etag.as_ref() {
             req = req.header(header::IF_NONE_MATCH, etag);
         }
         let response = req.send().await.map_err(|_| SidecarError)?;
         if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+            if applied_etag.is_none()
+                || response
+                    .headers()
+                    .get(header::ETAG)
+                    .is_some_and(|tag| tag.to_str().ok() != applied_etag.as_deref())
+            {
+                return Err(SidecarError);
+            }
             self.health.mark(Instant::now());
             return Ok(false);
         }
@@ -794,8 +804,10 @@ impl SnapshotSync {
             .await?
             .checked_with_revision()
             .map_err(|_| SidecarError)?;
-        self.proxy.set_snapshot_versioned(cfg, table, revision);
-        *self.etag.lock().unwrap_or_else(|e| e.into_inner()) = etag;
+        if !self.proxy.set_snapshot_versioned(cfg, table, revision) {
+            return Err(SidecarError);
+        }
+        *applied_etag = etag;
         self.health.mark(Instant::now());
         Ok(true)
     }

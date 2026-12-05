@@ -38,6 +38,35 @@ fn older_routing_revision_cannot_replace_a_newer_snapshot() {
     assert!(state.servers().servers().is_empty());
 }
 
+#[test]
+fn rejected_snapshot_does_not_discard_active_usage_counters() {
+    let resolver = Arc::new(RecordingResolver::new());
+    let current = server(
+        1,
+        ServerSpec {
+            host: Some("media.current"),
+            port: None,
+            upstream: "http://upstream.current".to_owned(),
+            scope: vec![],
+            roots: vec![],
+            prefixes: vec![],
+        },
+    );
+    let id = current.id;
+    let state = state(config(), vec![], resolver);
+    assert!(state.set_snapshot_versioned(config(), ServerTable::new(vec![current]), 20));
+    state
+        .usage()
+        .record(id, None, vane_proxy::usage::Action::Redirect);
+    let before = state.usage().rows();
+    assert_eq!(before.len(), 1);
+    assert!(!state.set_snapshot_versioned(config(), ServerTable::new(vec![]), 19));
+    let after = state.usage().rows();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].server_id, before[0].server_id);
+    assert_eq!(after[0].redirects, "1");
+}
+
 fn get(uri: &str) -> Request<Body> {
     let mut req = request(axum::http::Method::GET, uri);
     req.headers_mut()

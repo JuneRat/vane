@@ -247,7 +247,6 @@ impl ProxyState {
         servers: ServerTable,
         revision: u64,
     ) -> bool {
-        self.usage.retain(&servers);
         let cfg = Arc::new(cfg);
         let servers = Arc::new(servers);
         let mut accepted = false;
@@ -267,6 +266,7 @@ impl ProxyState {
         if !accepted {
             return false;
         }
+        self.usage.retain(&servers);
         self.auth_cache.invalidate_all();
         self.user_cache.invalidate_all();
         self.mapping_cache.invalidate_all();
