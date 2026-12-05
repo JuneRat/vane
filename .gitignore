@@ -28,3 +28,10 @@ Thumbs.db
 .vscode/
 
 /web/node_modules/
+
+.agents
+
+# Local audit working copies and command logs; retained evidence is added explicitly.
+/docs/audit/verification/*.patch
+/docs/audit/verification/preexisting-sha256.json
+/docs/audit/verification/current-*.txt
