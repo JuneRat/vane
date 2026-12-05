@@ -1,5 +1,13 @@
 export const date = (s: string | null) =>
   s ? new Date(s).toLocaleString("zh-CN", { hour12: false }) : "—";
+export function bytes(value: string | null) {
+  if (value === null || !/^\d+$/.test(value)) return "未知";
+  const n = BigInt(value);
+  const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+  let unit = 0, divisor = 1n;
+  while (unit < units.length - 1 && n >= divisor * 1024n) { unit++; divisor *= 1024n; }
+  return `${Number(n * 10n / divisor) / 10} ${units[unit]}`;
+}
 export function expiry(s: string) {
   const days = Math.ceil((Date.parse(s) - Date.now()) / 86400000);
   return days <= 0

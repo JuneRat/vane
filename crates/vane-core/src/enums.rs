@@ -92,6 +92,32 @@ str_enum! {
 }
 
 str_enum! {
+    /// Cloud download task state; independent of Vane synchronization runs.
+    pub enum OfflineTaskStatus {
+        /// Waiting for upstream allocation.
+        Pending => "PENDING",
+        /// Download in progress at the netdisk.
+        Downloading => "DOWNLOADING",
+        /// The netdisk reports success.
+        Completed => "COMPLETED",
+        /// The netdisk reports failure.
+        Failed => "FAILED",
+        /// Missing or newly introduced upstream state.
+        Unknown => "UNKNOWN",
+    }
+}
+
+str_enum! {
+    /// Task records that can be cleared while retaining their source files.
+    pub enum OfflineClearScope {
+        /// Completed task records.
+        Completed => "COMPLETED",
+        /// Failed task records.
+        Failed => "FAILED",
+    }
+}
+
+str_enum! {
     /// `accounts.ip_scope` — cache-key isolation granularity for CDN links.
     pub enum IpScope {
         /// One cache entry per `(account, play_key, ua)`.
@@ -289,6 +315,8 @@ mod tests {
         }
         check!(DriverKind);
         check!(AccountStatus);
+        check!(OfflineTaskStatus);
+        check!(OfflineClearScope);
         check!(IpScope);
         check!(ServerKind);
         check!(FileCategory);

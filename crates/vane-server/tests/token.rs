@@ -50,6 +50,92 @@ fn count_op(
 }
 
 #[tokio::test]
+async fn mutations_do_not_replay_uncertain_outcomes() {
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+    use vane_drivers::DriverError;
+
+    for error in [
+        DriverError::Transport("connection lost".into()),
+        DriverError::Protocol("malformed response".into()),
+        DriverErrorKind::Retryable.into(),
+        DriverError::Upstream {
+            code: 40140121,
+            kind: ErrorKind::RefreshFailed,
+            message: "failed".into(),
+        },
+    ] {
+        let account = AccountId::generate();
+        let store = MemoryStore::arc(creds("OLD", "R1", 3600));
+        let driver = MockDriver::shared();
+        let directory = MockDirectory::arc(vec![MockDirectory::active(account)]);
+        let orch = orchestrator(store, driver.clone(), directory.clone(), fast_cfg());
+        let attempts = AtomicU32::new(0);
+        let admissions = AtomicU32::new(0);
+        let result = orch
+            .call_mutation_with_admission(
+                account,
+                || async {
+                    admissions.fetch_add(1, SeqCst);
+                    true
+                },
+                |_| {
+                    attempts.fetch_add(1, SeqCst);
+                    let error = match &error {
+                        DriverError::Transport(message) => DriverError::Transport(message.clone()),
+                        DriverError::Protocol(message) => DriverError::Protocol(message.clone()),
+                        DriverError::Upstream {
+                            code,
+                            kind,
+                            message,
+                        } => DriverError::Upstream {
+                            code: *code,
+                            kind: *kind,
+                            message: message.clone(),
+                        },
+                    };
+                    async move { Err::<(), _>(error) }
+                },
+            )
+            .await;
+        assert!(matches!(result, Err(OrchestrationError::Driver(_))));
+        assert_eq!(attempts.load(SeqCst), 1);
+        assert_eq!(admissions.load(SeqCst), 1);
+        assert_eq!(driver.refresh_calls(), 0);
+        assert!(directory.statuses.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn mutations_refresh_once_after_definite_auth_rejection_and_gate_the_replay() {
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+    for allow_replay in [true, false] {
+        let account = AccountId::generate();
+        let store = MemoryStore::arc(creds("OLD", "R1", 3600));
+        let driver = MockDriver::shared();
+        driver.queue_refresh(Ok(tokens("NEW", "R2")));
+        let directory = MockDirectory::arc(vec![MockDirectory::active(account)]);
+        let orch = orchestrator(store, driver.clone(), directory, fast_cfg());
+        let attempts = Arc::new(AtomicU32::new(0));
+        let admissions = AtomicU32::new(0);
+        let result = orch
+            .call_mutation_with_admission(
+                account,
+                || async { admissions.fetch_add(1, SeqCst) == 0 || allow_replay },
+                count_op(attempts.clone(), 1, DriverErrorKind::AuthExpired),
+            )
+            .await;
+        if allow_replay {
+            assert_eq!(result.unwrap(), "NEW");
+        } else {
+            assert!(matches!(result, Err(OrchestrationError::AdmissionDenied)));
+        }
+        assert_eq!(attempts.load(SeqCst), if allow_replay { 2 } else { 1 });
+        assert_eq!(admissions.load(SeqCst), 2);
+        assert_eq!(driver.refresh_calls(), 1);
+    }
+}
+
+#[tokio::test]
 async fn every_auth_replay_and_transient_retry_requires_fresh_admission() {
     use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 

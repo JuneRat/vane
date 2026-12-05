@@ -254,6 +254,33 @@ export type ApprovalReport = {
 };
 
 export type Directory = { id: string; name: string; path: string };
+export type OfflineTask = {
+  info_hash: string;
+  name: string | null;
+  status: "PENDING" | "DOWNLOADING" | "COMPLETED" | "FAILED" | "UNKNOWN";
+  percent_done: number | null;
+  size_bytes: string | null;
+  file_id: string | null;
+  wp_path_id: string | null;
+  added_at: string | null;
+  updated_at: string | null;
+};
+export type OfflineTaskPage = {
+  page: number;
+  page_count: string | null;
+  count: string | null;
+  next_page: string | null;
+  tasks: OfflineTask[];
+  updated_at: string | null;
+  error: string | null;
+};
+export type OfflineAddResult = {
+  index: number;
+  success: boolean;
+  code: number;
+  message: string;
+  info_hash: string | null;
+};
 export type DirectoryPage = {
   current: Directory;
   breadcrumbs: Directory[];

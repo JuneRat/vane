@@ -332,6 +332,8 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
 
 账号卡片单独展示 115 云下载任务配额：`GET/POST /api/v1/accounts/{id}/offline-quota` 经 OpenAPI Bearer 读取 `/open/offline/get_quota_info`，不依赖事件 Cookie；计数、套餐和到期明细与容量、Vane 接口请求限额区分。使用独立有界内存缓存（成功 5 分钟、尝试间隔至少 60 秒、Token 版本隔离），沿用 Admin 鉴权、TokenOrchestrator 与共享 P1/List governor；普通列表轮询不查询上游。接口、异常与数据边界见 [云下载配额](open115-account-settings.md#115-云下载配额)。
 
+账号详情的「云下载」页支持批量链接添加、保存目录选择、分页状态/进度、删除记录及清理已完成/失败任务。独立 `/api/v1/accounts/{id}/offline-tasks` 接口使用 OpenAPI Bearer 与共享 P1/List governor，写入仅对确定的鉴权失败重放，不对结果不确定的网络/协议故障重发；删除与清理保留网盘源文件。无新增持久化表，下载完成仍由既有同步策略处理。详见[云下载任务](open115-offline-tasks.md)。
+
 | 配置层 | 载体 | 管辖内容 | 变更生效方式 |
 | --- | --- | --- | --- |
 | **启动引导与静态策略层** | TOML 配置文件 + `VANE_*` 环境变量 + CLI 参数 | 监听地址/端口、DB 连接串、`VANE_MASTER_KEY`、可选的 115 应用默认值 `VANE_OPEN115_APP_ID`（面板未保存时使用）、数据目录、`trusted_proxy_hops`、日志级别、扩展名白名单、UA 规则、`internal_base` 别名、`[Phase 2]` `webhook_secret`（路径触发 Webhook 鉴权）与 `metrics_unauthenticated`（`/metrics` 免鉴权开关） | 引导项重启生效；静态策略项支持 `SIGHUP` 热重载至 `ArcSwap` |

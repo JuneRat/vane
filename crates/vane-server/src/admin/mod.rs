@@ -54,6 +54,7 @@ mod directories;
 mod events;
 mod files;
 pub(crate) mod offline_quota;
+pub(crate) mod offline_tasks;
 pub(crate) mod profiles;
 mod settings;
 
@@ -302,6 +303,18 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route(
             "/api/v1/accounts/{id}/offline-quota",
             get(offline_quota::get).post(offline_quota::refresh),
+        )
+        .route(
+            "/api/v1/accounts/{id}/offline-tasks",
+            get(offline_tasks::list).post(offline_tasks::add),
+        )
+        .route(
+            "/api/v1/accounts/{id}/offline-tasks/clear",
+            post(offline_tasks::clear),
+        )
+        .route(
+            "/api/v1/accounts/{id}/offline-tasks/{hash}",
+            axum::routing::delete(offline_tasks::delete),
         )
         .route(
             "/api/v1/accounts/{id}/directories",

@@ -1,5 +1,6 @@
 import { Progress } from "../../components/ui/Progress";
 import { AccountProfile } from "./AccountProfile";
+import { OfflineTasks } from "./OfflineTasks";
 import { Button, ButtonLink } from "../../components/ui/Button";
 import { useState } from "react";
 import { useConsole, usePageAction } from "../../lib/console";
@@ -71,6 +72,7 @@ export function AccountsPage() {
               <Tabs
                 items={[
                   ["overview", "概览与配额"],
+                  ["offline", "云下载"],
                   ["auth", "授权与事件同步"],
                   ["settings", "限流与设置"],
                 ]}
@@ -100,6 +102,8 @@ export function AccountsPage() {
                       ))}
                   </Card>
                 </>
+              ) : section === "offline" ? (
+                <OfflineTasks key={`${account.id}:${account.token_version}:${account.status}`} account={account} />
               ) : section === "auth" ? (
                 <>
                   <Card title="OpenAPI 授权">

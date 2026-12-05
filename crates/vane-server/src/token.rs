@@ -228,6 +228,41 @@ impl TokenOrchestrator {
         G: Fn() -> GFut,
         GFut: std::future::Future<Output = bool>,
     {
+        self.call_with_retry_policy(account_id, admission, op, true)
+            .await
+    }
+
+    /// Mutations retain definitive auth recovery but never retry an uncertain
+    /// transport, protocol or server failure that may already have taken effect.
+    pub async fn call_mutation_with_admission<T, F, Fut, G, GFut>(
+        &self,
+        account_id: AccountId,
+        admission: G,
+        op: F,
+    ) -> OrchestratorResult<T>
+    where
+        F: Fn(Credentials) -> Fut,
+        Fut: std::future::Future<Output = std::result::Result<T, DriverError>>,
+        G: Fn() -> GFut,
+        GFut: std::future::Future<Output = bool>,
+    {
+        self.call_with_retry_policy(account_id, admission, op, false)
+            .await
+    }
+
+    async fn call_with_retry_policy<T, F, Fut, G, GFut>(
+        &self,
+        account_id: AccountId,
+        admission: G,
+        op: F,
+        retry_transient: bool,
+    ) -> OrchestratorResult<T>
+    where
+        F: Fn(Credentials) -> Fut,
+        Fut: std::future::Future<Output = std::result::Result<T, DriverError>>,
+        G: Fn() -> GFut,
+        GFut: std::future::Future<Output = bool>,
+    {
         self.ensure_usable(account_id).await?;
         let (creds, mut version_used) = self.load_stored(account_id).await?;
         let mut last = match gated_attempt(&admission, &op, creds.clone()).await? {
@@ -318,7 +353,7 @@ impl TokenOrchestrator {
                 }
                 | DriverError::Protocol(_)
                 | DriverError::Transport(_) => {
-                    if attempt >= self.cfg.retry_attempts {
+                    if !retry_transient || attempt >= self.cfg.retry_attempts {
                         return Err(OrchestrationError::Driver(last));
                     }
                     attempt += 1;

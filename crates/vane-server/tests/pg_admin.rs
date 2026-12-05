@@ -19,6 +19,8 @@ mod managed_file_cases;
 mod observability_cases;
 #[path = "pg_admin/offline_quota.rs"]
 mod offline_quota_cases;
+#[path = "pg_admin/offline_tasks.rs"]
+mod offline_task_cases;
 #[path = "pg_admin/prewarm.rs"]
 mod prewarm_cases;
 #[path = "pg_admin/roadmap.rs"]

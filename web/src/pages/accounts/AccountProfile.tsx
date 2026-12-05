@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Account } from "../../api";
 import { useConsole } from "../../lib/console";
-import { date } from "../../lib/format";
+import { bytes, date } from "../../lib/format";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { Button } from "../../components/ui/Button";
 import { Badge } from "../../components/ui/Badge";
@@ -21,15 +21,6 @@ type Snapshot = {
   updated_at: string | null;
   error: string | null;
 };
-
-function bytes(value: string | null) {
-  if (value === null || !/^\d+$/.test(value)) return "未知";
-  const n = BigInt(value);
-  const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
-  let unit = 0, divisor = 1n;
-  while (unit < units.length - 1 && n >= divisor * 1024n) { unit++; divisor *= 1024n; }
-  return `${Number(n * 10n / divisor) / 10} ${units[unit]}`;
-}
 
 export function AccountProfile({ account }: { account: Account }) {
   const { call } = useConsole();

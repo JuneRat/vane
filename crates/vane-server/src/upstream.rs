@@ -59,6 +59,57 @@ impl UpstreamCalls {
         F: Fn(Credentials) -> Fut,
         Fut: Future<Output = Result<T, DriverError>>,
     {
+        self.execute(
+            info,
+            channel,
+            class,
+            (admission_timeout, operation_timeout),
+            op,
+            true,
+        )
+        .await
+    }
+
+    /// A write can be replayed after a definitive auth rejection, but not
+    /// after an uncertain network/server outcome.
+    pub(crate) async fn mutate<T, F, Fut>(
+        &self,
+        info: &AccountInfo,
+        channel: Channel,
+        class: vane_core::enums::QuotaClass,
+        admission_timeout: Duration,
+        operation_timeout: Duration,
+        op: F,
+    ) -> Result<T, OrchestrationError>
+    where
+        F: Fn(Credentials) -> Fut,
+        Fut: Future<Output = Result<T, DriverError>>,
+    {
+        self.execute(
+            info,
+            channel,
+            class,
+            (admission_timeout, operation_timeout),
+            op,
+            false,
+        )
+        .await
+    }
+
+    async fn execute<T, F, Fut>(
+        &self,
+        info: &AccountInfo,
+        channel: Channel,
+        class: vane_core::enums::QuotaClass,
+        timeouts: (Duration, Duration),
+        op: F,
+        retry_transient: bool,
+    ) -> Result<T, OrchestrationError>
+    where
+        F: Fn(Credentials) -> Fut,
+        Fut: Future<Output = Result<T, DriverError>>,
+    {
+        let (admission_timeout, operation_timeout) = timeouts;
         self.configure(info);
         let domain = domain_of(class);
         let governor = Arc::clone(&self.governor);
@@ -71,26 +122,28 @@ impl UpstreamCalls {
                     .map_err(|_| DriverError::Transport("upstream request timed out".into()))?
             }
         };
-        let result = self
-            .tokens
-            .call_with_admission(
-                account,
-                move || {
-                    let governor = Arc::clone(&governor);
-                    async move {
-                        matches!(
-                            tokio::time::timeout(
-                                admission_timeout,
-                                governor.acquire(account, channel, class),
-                            )
-                            .await,
-                            Ok(Ok(()))
-                        )
-                    }
-                },
-                operation,
-            )
-            .await;
+        let admission = move || {
+            let governor = Arc::clone(&governor);
+            async move {
+                matches!(
+                    tokio::time::timeout(
+                        admission_timeout,
+                        governor.acquire(account, channel, class),
+                    )
+                    .await,
+                    Ok(Ok(()))
+                )
+            }
+        };
+        let result = if retry_transient {
+            self.tokens
+                .call_with_admission(account, admission, operation)
+                .await
+        } else {
+            self.tokens
+                .call_mutation_with_admission(account, admission, operation)
+                .await
+        };
         match result {
             Ok(value) => {
                 self.governor.on_success(account, domain);

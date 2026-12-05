@@ -27,6 +27,9 @@ pub enum IdError {
     /// sha1 is not 40 hex characters.
     #[error("sha1 must be 40 hex characters, got {0:?}")]
     InvalidSha1(String),
+    /// Cloud download task identity is not a bounded hexadecimal string.
+    #[error("offline task hash must be 32-40 ASCII hex characters")]
+    InvalidOfflineTaskHash,
 }
 
 /// Lower-case hex SHA-1 digest as reported by the netdisk (`media_files.sha1`).
@@ -51,6 +54,35 @@ impl Sha1Hex {
 }
 
 impl fmt::Display for Sha1Hex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Cloud download task identity, distinct from a file's SHA-1 digest.
+///
+/// 115 also reports 35-character task hashes. Preserve the original bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct OfflineTaskHash(Box<str>);
+
+impl OfflineTaskHash {
+    /// Validate a bounded hexadecimal task identity without assuming SHA-1.
+    pub fn new(raw: &str) -> Result<Self, IdError> {
+        if (32..=40).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_hexdigit()) {
+            Ok(Self(raw.into()))
+        } else {
+            Err(IdError::InvalidOfflineTaskHash)
+        }
+    }
+
+    /// Task identity exactly as supplied by the provider.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for OfflineTaskHash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
     }
@@ -356,6 +388,28 @@ mod tests {
             "zzbbc874f1df3c4a96f630b312fa4c279e5a59d7",
         ] {
             assert!(Sha1Hex::new(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn offline_task_hash_preserves_variable_length_hex_and_rejects_unsafe_ids() {
+        for len in 32..=40 {
+            let raw = "A".repeat(len);
+            assert_eq!(OfflineTaskHash::new(&raw).unwrap().as_str(), raw);
+        }
+        assert!(Sha1Hex::new(&"a".repeat(35)).is_err());
+        for raw in [
+            String::new(),
+            "a".repeat(31),
+            "a".repeat(41),
+            "g".repeat(35),
+            format!("{} ", "a".repeat(34)),
+            format!("{}/", "a".repeat(34)),
+            "Ｓ".repeat(35),
+        ] {
+            let error = OfflineTaskHash::new(&raw).unwrap_err();
+            assert_eq!(error, IdError::InvalidOfflineTaskHash);
+            assert!(!error.to_string().contains(&format!("{raw:?}")));
         }
     }
 

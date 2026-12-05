@@ -173,6 +173,7 @@ pub struct App {
     pub logs: Arc<crate::logs::LogStore>,
     pub(crate) profiles: crate::admin::profiles::Profiles,
     pub(crate) offline_quotas: crate::admin::offline_quota::Quotas,
+    pub(crate) offline_tasks: crate::admin::offline_tasks::Tasks,
     /// Debounced library refresh.
     pub notifier: Arc<Debouncer>,
     alerts: crate::alerts::AlertWorker,
@@ -366,6 +367,7 @@ impl App {
             logs,
             profiles: crate::admin::profiles::Profiles::default(),
             offline_quotas: crate::admin::offline_quota::Quotas::default(),
+            offline_tasks: crate::admin::offline_tasks::Tasks::default(),
             admin_http,
             cfg: ArcSwap::from_pointee(cfg),
             source,

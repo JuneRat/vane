@@ -110,6 +110,160 @@ const prewarm = () => ({
     message: null,
   },
 });
+
+const offlineTask = (n, name, fields = {}) => ({
+  info_hash: n.toString(16).padStart(40, "0"), name, status: "DOWNLOADING", percent_done: 14.16,
+  size_bytes: "9007199254740993", file_id: "9007199254740995", wp_path_id: "9007199254740997",
+  added_at: null, updated_at: "2026-12-05T01:00:00Z", ...fields,
+});
+const offlinePage = (tasks, page = 1, fields = {}) => ({
+  page, page_count: "2", count: "31", next_page: page === 1 ? "2" : null,
+  tasks, updated_at: "2026-12-05T01:00:00Z", error: null, ...fields,
+});
+
+test("cloud download batches choose a directory, prevent double submit and retry only failed links", async (t) => {
+  let reads = 0;
+  const writes = [];
+  const root = { id: "0", name: "根目录", path: "/" }, destination = { id: "9007199254740997", name: "电影", path: "/电影" };
+  const page = await consolePage(t, { extra: { "/api/v1/accounts": [account("acct", "115 账号")] }, async handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (path.endsWith("/directories")) {
+      const nested = new URL(req.url()).searchParams.get("parent_id") !== "0";
+      return { json: { current: nested ? destination : root, breadcrumbs: nested ? [root, destination] : [root], directories: nested ? [] : [destination], next_offset: null } };
+    }
+    if (path.endsWith("/offline-tasks")) {
+      if (req.method() === "GET") { reads++; return { json: offlinePage([offlineTask(1,"测试电影")]) }; }
+      writes.push(req.postDataJSON());
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      return { json: { results: writes.length === 1 ? [
+        { index: 0, success: true, code: 0, message: "已添加", info_hash: offlineTask(1).info_hash },
+        { index: 1, success: false, code: 1000012, message: "115 云下载配额已用完", info_hash: null },
+      ] : [{ index: 0, success: true, code: 0, message: "已添加", info_hash: offlineTask(2).info_hash }] } };
+    }
+  }});
+  await go(page,"accounts/acct/overview");
+  assert.equal(reads,0,"other account sections do not fetch cloud tasks");
+  await page.getByRole("tab",{name:"云下载",exact:true}).click();
+  await page.getByText("测试电影",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"选择保存目录"}).click();
+  await page.getByRole("button",{name:"打开 电影",exact:true}).click();
+  await page.getByRole("button",{name:"选择当前目录"}).click();
+  await page.getByText("保存目录：/电影",{exact:false}).waitFor();
+  const draft=page.getByLabel("下载链接（每行一条）",{exact:true});
+  await draft.fill("https://example.com/a?signature=PRIVATE\nhttps://example.com/b");
+  const submit=page.getByRole("button",{name:"添加任务（2）",exact:true});
+  await submit.evaluate((el)=>{el.click();el.click();});
+  await page.getByRole("status").filter({hasText:"已添加 1 项，失败 1 项"}).waitFor();
+  assert.equal(writes.length,1);
+  assert.deepEqual(writes[0],{urls:["https://example.com/a?signature=PRIVATE","https://example.com/b"],wp_path_id:"9007199254740997"});
+  assert.equal(await submit.isDisabled(),true);
+  assert.equal(await draft.inputValue(),"https://example.com/a?signature=PRIVATE\nhttps://example.com/b");
+  await page.getByText("第 2 条：115 云下载配额已用完（错误码 1000012）",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"仅保留失败链接"}).click();
+  assert.equal(await draft.inputValue(),"https://example.com/b");
+  await page.getByRole("button",{name:"添加任务（1）",exact:true}).click();
+  await page.getByRole("status").filter({hasText:"已添加 1 项，失败 0 项"}).waitFor();
+  assert.equal(writes.length,2);
+  assert.deepEqual(writes[1].urls,["https://example.com/b"]);
+  assert.equal(await draft.inputValue(),"");
+  for (const width of [390,1440]) {
+    await page.setViewportSize({width,height:900});
+    for (const theme of ["light","dark"]) {
+      if (width===390) await page.getByRole("button",{name:"打开导航"}).click();
+      await page.getByLabel("外观",{exact:true}).selectOption(theme);
+      if (width===390) await page.getByRole("button",{name:"打开导航"}).click();
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+      await page.screenshot({path:new URL(`../../target/web-offline-review/tasks-${width}-${theme}.png`,import.meta.url).pathname,fullPage:true,animations:"disabled"});
+    }
+  }
+});
+
+test("cloud task paging, polling and confirmed deletion preserve failed selections", async (t) => {
+  let first=[offlineTask(1,"测试甲"),offlineTask(2,"测试乙",{status:"FAILED",percent_done:0})], reads=0;
+  const writes=[];
+  const page=await consolePage(t,{clock:true,extra:{"/api/v1/accounts":[account("acct","115 账号")]},handle(req){
+    const path=new URL(req.url()).pathname;
+    if (path.endsWith("/offline-tasks") && req.method()==="GET") { reads++; return {json:offlinePage(new URL(req.url()).searchParams.get("page")==="2"?[offlineTask(3,"第二页")]:first,Number(new URL(req.url()).searchParams.get("page")))}; }
+    if (path.includes("/offline-tasks/") && req.method()!=="GET") {
+      writes.push([req.method(),path,req.postDataJSON()]);
+      if (req.method()==="DELETE") {
+        if (path.endsWith(offlineTask(2).info_hash)) return {status:502,json:{error:{code:"offline_outcome_unknown",message:"115 返回结果不确定，请刷新任务列表核对后再操作"}}};
+        first=first.filter((t)=>!path.endsWith(t.info_hash));
+      } else first=[];
+      return {status:204};
+    }
+  }});
+  await go(page,"accounts/acct/offline");
+  await page.getByText("测试甲",{exact:true}).waitFor();
+  await page.getByLabel("选择 测试甲",{exact:true}).check();
+  await page.getByRole("button",{name:"下一页任务"}).click();
+  await page.getByText("第二页",{exact:true}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"删除选中（0）"}).isDisabled(),true);
+  await page.getByRole("button",{name:"上一页任务"}).click();
+  await page.getByText("测试甲",{exact:true}).waitFor();
+  const auto=page.getByLabel("每 15 秒自动刷新",{exact:true});
+  await auto.uncheck();
+  const count=reads; await page.clock.runFor(30001); assert.equal(reads,count);
+  await auto.check();
+  const refreshed=page.waitForResponse((r)=>new URL(r.url()).pathname.endsWith("/offline-tasks") && r.request().method()==="GET");
+  await page.clock.runFor(15001); await refreshed; assert.equal(reads,count+1);
+  await page.getByLabel("选择本页全部任务",{exact:true}).check();
+  await page.getByRole("button",{name:"删除选中（2）"}).click();
+  await page.getByRole("dialog").getByText("删除账号「115 账号」的 2 项云下载任务记录？",{exact:false}).waitFor();
+  assert.equal(writes.length,0);
+  await page.getByRole("dialog").getByRole("button",{name:"取消",exact:true}).click();
+  assert.equal(writes.length,0);
+  await page.getByRole("button",{name:"删除选中（2）"}).click();
+  await page.getByRole("dialog").getByRole("button",{name:"确认",exact:true}).click();
+  await page.getByRole("status").filter({hasText:"已删除 1 项任务记录，1 项未确认删除"}).waitFor();
+  assert.equal(await page.getByLabel("选择 测试乙",{exact:true}).isChecked(),true);
+  assert.equal(writes.length,2);
+  await page.getByRole("button",{name:"清理已完成",exact:true}).click();
+  await page.getByRole("dialog").getByText("包含其他页",{exact:false}).waitFor();
+  await page.getByRole("dialog").getByRole("button",{name:"确认",exact:true}).click();
+  await page.getByRole("status").filter({hasText:"已清理已完成任务记录"}).waitFor();
+  assert.deepEqual(writes[2],["POST","/api/v1/accounts/acct/offline-tasks/clear",{scope:"COMPLETED"}]);
+  await page.getByRole("button",{name:"清理失败",exact:true}).click();
+  await page.getByRole("dialog").getByRole("button",{name:"确认",exact:true}).click();
+  await page.getByRole("status").filter({hasText:"已清理失败任务记录"}).waitFor();
+  assert.deepEqual(writes[3][2],{scope:"FAILED"});
+});
+
+test("cloud download uncertain submissions and stale snapshots require review before further actions",async(t)=>{
+  let stale=true, writes=0, known=true;
+  const current=account("acct","115 账号");
+  const page=await consolePage(t,{extra:{"/api/v1/accounts":[current]},handle(req){
+    if (new URL(req.url()).pathname.endsWith("/offline-tasks")) {
+      if(req.method()==="GET") return {json:offlinePage([offlineTask(1,"旧任务")],1,{error:stale?"115 云下载任务暂时无法更新":null})};
+      writes++;
+      if (known) return {status:429,json:{error:{code:"upstream_quota",message:"网盘限流，已进入同步冷却"}}};
+      return {status:502,json:{error:{code:"offline_outcome_unknown",message:"115 返回结果不确定，请刷新任务列表核对后再操作"}}};
+    }
+  }});
+  await go(page,"accounts/acct/offline");
+  await page.getByText("旧任务",{exact:true}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"清理失败",exact:true}).isDisabled(),true);
+  assert.equal(await page.getByLabel("选择 旧任务",{exact:true}).isDisabled(),true);
+  stale=false;
+  await page.getByRole("button",{name:"刷新任务列表"}).click();
+  await page.getByRole("button",{name:"清理失败",exact:true}).waitFor();
+  const draft=page.getByLabel("下载链接（每行一条）",{exact:true});
+  await draft.fill("https://example.com/test");
+  await page.getByRole("button",{name:"添加任务（1）",exact:true}).click();
+  await page.getByRole("alert").filter({hasText:"网盘限流"}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"添加任务（1）",exact:true}).isEnabled(),true);
+  known=false;
+  await page.getByRole("button",{name:"添加任务（1）",exact:true}).click();
+  await page.getByRole("alert").filter({hasText:"结果不确定"}).waitFor();
+  assert.equal(writes,2);
+  assert.equal(await page.getByRole("button",{name:"添加任务（1）",exact:true}).isDisabled(),true);
+  assert.equal(await draft.inputValue(),"https://example.com/test");
+  await go(page,"accounts"); current.status="DISABLED";
+  await go(page,"accounts/acct/offline");
+  await page.getByRole("alert").filter({hasText:"账号不可用"}).waitFor();
+  assert.equal(await draft.isDisabled(),true);
+  assert.equal(await page.getByRole("button",{name:"刷新任务列表"}).isDisabled(),true);
+});
 const managedFile = (id, fields = {}) => ({
   id,
   task_id: "a",
