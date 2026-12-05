@@ -48,6 +48,7 @@ sqlx = { version = "0.8", default-features = false, features = [
 ] }
 serde_json = "1"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 vane-server = { path = ".", features = ["test-hooks"] }

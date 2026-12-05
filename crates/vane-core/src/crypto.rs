@@ -121,6 +121,8 @@ pub enum RowAad {
     Account(AccountId),
     /// Independent Cookie credential for event collection.
     EventCookie(AccountId),
+    /// Local recovery journal for a rotated token pair (not a database row).
+    TokenRecovery(AccountId),
     /// `media_servers.api_key_enc`.
     MediaServer(MediaServerId),
 }
@@ -131,6 +133,7 @@ impl RowAad {
     pub fn tag(&self) -> String {
         match self {
             Self::EventCookie(id) => format!("vane/event_cookie/{id}"),
+            Self::TokenRecovery(id) => format!("vane/token_recovery/{id}"),
             Self::Account(id) => format!("vane/accounts/{id}"),
             Self::MediaServer(id) => format!("vane/media_servers/{id}"),
         }

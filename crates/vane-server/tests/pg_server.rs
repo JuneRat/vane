@@ -7,6 +7,8 @@
 #[path = "pg_server/authorization.rs"]
 mod authorization;
 mod common;
+#[path = "pg_server/token_recovery.rs"]
+mod token_recovery;
 
 use std::{collections::HashSet, sync::Arc, time::Duration};
 

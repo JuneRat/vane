@@ -233,6 +233,8 @@ pub struct App {
 /// Bootstrap failures.
 #[derive(Debug, thiserror::Error)]
 pub enum BootError {
+    #[error(transparent)]
+    TokenRecovery(#[from] crate::token::OrchestrationError),
     /// Configuration.
     #[error(transparent)]
     Config(#[from] ConfigError),
@@ -358,13 +360,18 @@ impl App {
         // One refresh orchestrator serves both the sync engine and the resolver.
         let account_directory: Arc<dyn crate::AccountDirectory> =
             Arc::new(PgAccountDirectory::new(pool.clone()));
-        let orchestrator = Arc::new(TokenOrchestrator::new(
-            Arc::new(PgCredentialStore::new(pool.clone(), Arc::clone(&key))),
-            drivers.clone(),
-            Arc::clone(&account_directory),
-            Some(locks.clone()),
-            OrchestratorConfig::default(),
-        ));
+        let orchestrator = Arc::new(
+            TokenOrchestrator::new(
+                Arc::new(PgCredentialStore::new(pool.clone(), Arc::clone(&key))),
+                drivers.clone(),
+                Arc::clone(&account_directory),
+                Some(locks.clone()),
+                OrchestratorConfig::default(),
+            )
+            .with_recovery(&cfg.data_dir, key.clone())
+            .map_err(crate::token::OrchestrationError::from)?,
+        );
+        orchestrator.recover_pending().await?;
         let upstream = crate::upstream::UpstreamCalls::new(
             Arc::clone(&account_directory),
             Arc::clone(&orchestrator),
@@ -590,6 +597,7 @@ impl App {
     pub fn begin_shutdown(&self) {
         self.runs.close();
         self.resolver.close_fetches();
+        self.tokens.close_refreshes();
         self.route_retry.enabled.store(false, Ordering::SeqCst);
         self.combined_auth.shutdown();
         self.alerts.stop();
@@ -604,17 +612,19 @@ impl App {
     /// Complete shutdown using the same deadline as listeners and producers.
     pub async fn shutdown_until(&self, deadline: tokio::time::Instant) -> usize {
         self.begin_shutdown();
-        let (aborted_runs, aborted_fetches, (), ()) = tokio::join!(
+        let (aborted_runs, aborted_fetches, aborted_refreshes, (), ()) = tokio::join!(
             self.runs.drain_until(deadline),
             self.resolver.drain_fetches_until(deadline),
+            self.tokens.drain_refreshes_until(deadline),
             self.alerts.join_until(deadline),
             self.notifier.shutdown_until(deadline),
         );
-        let aborted = aborted_runs + aborted_fetches;
+        let aborted = aborted_runs + aborted_fetches + aborted_refreshes;
         if aborted > 0 {
             tracing::warn!(
                 aborted_runs,
                 aborted_fetches,
+                aborted_refreshes,
                 "aborted background work that exceeded the shutdown grace period"
             );
         }

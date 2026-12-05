@@ -112,7 +112,9 @@ async fn global_app_id_is_optional_persistent_and_used_by_new_qr_sessions() {
                     && String::from_utf8_lossy(&r.body).contains("client_id=18446744073709551615"))
         );
         let cfg = (*app.cfg()).clone();
+        let open115 = app.open115.clone();
         app.shutdown(Duration::from_secs(1)).await;
+        drop(fx.app); // Release the old core's exclusive recovery-directory lease.
         // New composition root and pool, same migrated DB: the setting survives.
         let restarted = vane_server::App::bootstrap_with(
             cfg,
@@ -125,7 +127,7 @@ async fn global_app_id_is_optional_persistent_and_used_by_new_qr_sessions() {
                 default_paths: vec![],
             },
             vane_server::BootstrapDeps {
-                open115: app.open115.clone(),
+                open115,
                 storage_overrides: vec![],
             },
         )

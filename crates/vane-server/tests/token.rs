@@ -3,6 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
+#[path = "token/recovery.rs"]
+mod recovery;
 
 use std::{sync::Arc, time::Duration};
 

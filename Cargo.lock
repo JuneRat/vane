@@ -3010,6 +3010,7 @@ dependencies = [
  "http-body-util",
  "moka",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "sqlx",

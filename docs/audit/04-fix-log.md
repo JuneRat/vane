@@ -8,7 +8,16 @@
 | --- | --- | --- | --- |
 | AUD-11 | DONE | `083efc6` | 格式、严格 workspace Clippy、workspace test 全通过（369 passed / 193 ignored / 0 failed）；隔离 PostgreSQL 同步集成 59 passed |
 | AUD-04 | DONE | `efa0887` | 格式、严格 workspace Clippy、workspace test 全通过（370 passed / 194 ignored / 0 failed）；隔离 PG＋core HTTP 回归 4 passed |
-| AUD-08 | DONE | 本提交，后续回填 | fmt、严格 workspace Clippy、workspace test 全通过（373 passed / 197 ignored / 0 failed）；隔离 PG 停机 5 passed；resolver 12 passed |
+| AUD-08 | DONE | `d4a4fbd` | fmt、严格 workspace Clippy、workspace test 全通过（373 passed / 197 ignored / 0 failed）；隔离 PG 停机 5 passed；resolver 12 passed |
+| AUD-03 | DONE | 本提交，后续回填 | fmt、严格 workspace Clippy、workspace test 全通过（382 passed / 198 ignored / 0 failed）；Token 27 passed、恢复文件 2 passed；真实 PG 恢复 1 passed、管理端 PG 77 passed |
+
+### AUD-03 新凭据所有权与持久恢复
+
+- TokenOrchestrator 自有受管理注册表，刷新不随播放/同步/审批调用方取消。收到新凭据后先登记 pending，使用独立 TokenRecovery(account_id) AAD 将版本与凭据整体加密，以 0600 临时文件写入、fsync、不覆盖重命名和目录 fsync，之后才首次 await CAS。恢复目录 0700 且 core 生命周期独占文件锁。
+- 启动读取并重放记录，只做 CAS、不刷新上游；写入成功、更高版本赢家已读到或账号确认删除后清理。读赢家失败保留；数据库版本回退、坏密钥/篡改/损坏/冲突/symlink 拒绝自动恢复。完整临时记录也能恢复。文件写失败仍尝试 DB 保存，双失败保留内存并明确报错。停机在同一截止时间内排空刷新并 join，再关 DB 池。
+- 取消等待上游响应、首次 CAS 阻塞、首次退避强制中止均有回归；子进程直接 exit 跳过全部 Drop，重建编排器后从文件恢复，覆盖原版本、重新授权赢家及账号删除，验证无重复刷新与无明文泄露。真实 PostgreSQL 行锁令写入 100ms 超时，重建后 CAS 成功且只刷新一次。全部管理端 PG 77 passed；首次重启夹具保留旧 App 导致目录锁拒绝，改为模拟真正退出、释放旧实例后通过。
+- 架构、数据库、运维文档写明保留 data_dir/主密钥、旧备份包不含运行恢复目录、回退前清空已重放记录及 fsync 保障边界。上游轮换但响应丢失、收到响应至 fsync 间强杀、磁盘故障仍不承诺跨系统原子恢复；不把这些固有窗口描述为全部消除。
+- 证据：[workspace](verification/token-recovery-workspace.txt)、[Clippy](verification/token-recovery-clippy.txt)、[PG 恢复](verification/token-recovery-pg.txt)、[管理 PG](verification/token-recovery-admin-pg.txt)。未操作现有部署或真实网盘。
 
 ### AUD-08 停机准入与统一预算
 
@@ -32,7 +41,7 @@
 - 4 项新 PG 测试共覆盖 30 组场景：原地改写、原子替换、symlink、缺失/原件对照、元数据无 SHA1/原 SHA1、意向恢复和后续重试；全部 59 项同步 PG 回归通过。初次 2 个用例误用只接受成功报告的辅助函数；改为验证实际类型化错误、终态与 deleted=0 后通过。
 - [PG 输出](verification/ownership-pg.txt)、[Clippy](verification/ownership-clippy.txt)、[workspace](verification/ownership-workspace.txt) 留存。使用新临时 PostgreSQL 18 与临时目录，未操作既有数据库或媒体文件。NAS 真机文件系统未验证；强指纹检查与 syscall 非跨进程原子，外部写者须协调停写，契约明确不保证抵御并发恶意替换。
 
-当前合计：10 DONE / 1 PENDING_VERIFY / 4 TODO / 1 DEFERRED。AUD-02 实际恢复演练及其余项继续保留。
+当前合计：11 DONE / 1 PENDING_VERIFY / 3 TODO / 1 DEFERRED。AUD-02 实际恢复演练及其余项继续保留。
 
 - 起始日期：2026-12-05，Asia/Shanghai。
 - 路线图：[00-master-plan.md](00-master-plan.md)。本日志记录重新裁决前已执行的 Phase 1 四项：AUD-01/02/05/06；Phase 2 尚未执行。2026-12-05 重新裁决已将 GPT 报告纳入总计划，新增的 Phase 1 候选不属于这里的历史修复批次。
