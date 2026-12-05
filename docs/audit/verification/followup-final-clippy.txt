@@ -1,0 +1,3 @@
+   Compiling vane-server v0.4.0-dev (/Users/sun/Code/vane/crates/vane-server)
+    Checking vane-db v0.4.0-dev (/Users/sun/Code/vane/crates/vane-db)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 13.73s

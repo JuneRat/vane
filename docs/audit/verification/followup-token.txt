@@ -1,0 +1,28 @@
+   Compiling vane-sync v0.4.0-dev (/Users/sun/Code/vane/crates/vane-sync)
+   Compiling vane-server v0.4.0-dev (/Users/sun/Code/vane/crates/vane-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 21.61s
+     Running tests/token.rs (target/debug/deps/token-8043bc0b44dc1137)
+
+running 20 tests
+test disabled_accounts_and_unknown_drivers_are_refused ... ok
+test app_misconfigured_alerts_but_never_touches_the_account ... ok
+test mutations_do_not_replay_uncertain_outcomes ... ok
+test admission_refusal_stops_http_replays_without_becoming_an_upstream_error ... ok
+test reauth_required_marks_the_account_and_stops_retries ... ok
+test mutations_refresh_once_after_definite_auth_rejection_and_gate_the_replay ... ok
+test proactive_refresh_only_when_expired_and_double_checked_under_lock ... ok
+test concurrent_auth_expired_refreshes_exactly_once_and_replays_with_new_tokens ... ok
+test refresh_rejected_refreshes_a_kicked_token_once_and_reuses_the_stored_successor ... ok
+test refresh_call_itself_throttled_adopts_the_winner_or_cools_down ... ok
+test refresh_throttled_with_advanced_version_replays_without_cooldown ... ok
+test refresh_throttled_with_unchanged_version_cools_down_for_ten_minutes ... ok
+test version_conflict_during_persist_adopts_the_winner ... ok
+test every_auth_replay_and_transient_retry_requires_fresh_admission ... ok
+test transient_failure_before_auth_expired_still_gets_its_refresh ... ok
+test buffered_tokens_are_served_without_touching_a_broken_store ... ok
+test rejected_pending_pair_adopts_reauthorization_only_after_reading_the_winner ... ok
+test rejected_pending_pair_never_falls_back_or_refreshes_an_unpersisted_version ... ok
+test rate_limited_is_surfaced_untouched_and_retryable_backs_off ... ok
+test db_blips_while_persisting_retry_and_never_lose_the_new_tokens ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s

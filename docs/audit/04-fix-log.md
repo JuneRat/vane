@@ -71,7 +71,7 @@
 | AUD-10 | GPT-L3-01 | DONE | `978c765` | fmt / 严格 workspace Clippy / workspace test 全通过（367 passed / 186 ignored）；隔离 PG 2 项通过 | 页提交和全局检查点串行发布 |
 | AUD-12 | GPT-L2-02、GPT-L3-03 | DONE | `373ec8f` | fmt / 严格 Clippy / workspace test 全通过（367 passed / 187 ignored）；隔离 PG 审批 5 项通过 | 真实响应反馈与持久冷却 |
 | AUD-13 | GPT-L2-03、GPT-L3-04 | DONE | `c78b736` | fmt / 严格 Clippy / workspace test 全通过（369 passed / 187 ignored）；Token 20 项通过 | pending 与版本选择受同一账号锁保护 |
-| AUD-16 | GPT-L1-05 | DONE | 本项提交（最终回填） | fmt / 严格 Clippy / workspace test 全通过（369 passed / 189 ignored）；SQLx 特殊密码、隔离新旧卷连接及 22 项部署测试通过 | 原始密码经 PGPASSWORD 传递 |
+| AUD-16 | GPT-L1-05 | DONE | `6d6888b` | fmt / 严格 Clippy / workspace test 全通过（369 passed / 189 ignored）；SQLx 特殊密码、隔离新旧卷连接及 22 项部署测试通过 | 原始密码经 PGPASSWORD 传递 |
 
 ### AUD-10 后续修复
 
@@ -99,3 +99,11 @@
 - 两份 Compose 渲染回归通过。首次断言未考虑 canonical 输出将 `$` 重新转义成 `$$`，按格式修正；独立容器再次确认实际接收的是原始单 `$`。隔离 Compose 新建专用卷，真实 SQLx 连接成功；保留该卷、改变初始化环境密码并重建数据库容器后，仍以原密码连接成功，验证旧卷无需改密码。最初就绪探测误命中仅供初始化的本地 socket 服务，改为等待最终 TCP 服务后通过。临时项目与专用卷均已删除。
 - `sh -n` 通过；fnOS init.sh 在无网络临时 Linux 文件系统中生成 64 位十六进制密码，验证 .env 为 0600、新媒体目录 owner=10001。当前 Docker 为 ARM，仅 uname 架构探测模拟 x86_64，未宣称 Intel NAS 真机部署验收。
 - fmt、严格 workspace Clippy、workspace test 均 exit 0（369 passed / 189 ignored / 0 failed）；PG 密码测试 1 passed；部署 Python 22 passed（其中 Compose 5 项）。
+
+## 后续批次最终汇总
+
+四项原子修复：`978c765`（BFS 检查点）、`373ec8f`（审批配额）、`c78b736`（pending 凭据）、`6d6888b`（数据库密码传递）。Phase 1 新增队列全部 DONE；AUD-02 仍 PENDING_VERIFY，Phase 2 七项尚未执行，AUD-14 仍 DEFERRED。
+
+留存实际输出：[检查点 PG](verification/followup-checkpoint-pg.txt)、[审批 PG](verification/followup-approval-pg.txt)、[Token](verification/followup-token.txt)、[密码 PG](verification/followup-password-pg.txt)、[新旧卷部署](verification/followup-password-deployment.txt)、[fnOS 初始化](verification/followup-fnos-init.txt)、[部署 Python](verification/followup-deploy-python.txt)、[最终 Clippy](verification/followup-final-clippy.txt)、[最终 workspace](verification/followup-final-workspace.txt)。记录保留初次夹具失败及修正结果；以最终成功结果为准。临时脚本、原始工作副本和 current 日志继续留在本地，不纳入提交。
+
+本轮自行创建的临时 PostgreSQL 容器及密码部署验证项目/专用卷均已删除，结束时 Docker 定向查询为空。93 个本地文档链接有效；16 项状态核对为 7 DONE / 1 PENDING_VERIFY / 7 TODO / 1 DEFERRED。提交均保留在本地 main；未推送、未操作现有部署、未执行 closeout。

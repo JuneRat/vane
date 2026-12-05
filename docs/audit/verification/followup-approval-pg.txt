@@ -1,0 +1,21 @@
+   Compiling vane-sync v0.4.0-dev (/Users/sun/Code/vane/crates/vane-sync)
+error[E0432]: unresolved import `vane_sync::Refusal`
+   --> crates/vane-sync/tests/sync_pg/approval.rs:117:80
+    |
+117 |     use vane_sync::{BreakerState, Channel, Domain, ManualClock, QuotaGovernor, Refusal};
+    |                                                                                ^^^^^^^ no `Refusal` in the root
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `vane-sync` (test "sync_pg") due to 1 previous error
+   Compiling vane-sync v0.4.0-dev (/Users/sun/Code/vane/crates/vane-sync)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.36s
+     Running tests/sync_pg.rs (target/debug/deps/sync_pg-d7844ae5a4e3181d)
+
+running 5 tests
+test approval_cases::approval_database_read_failures_preserve_pending_and_allow_retry ... ok
+test approval_cases::approval_quota_feedback_follows_real_search_and_listing_results ... ok
+test approval_incomplete_search_keeps_pending_until_presence_or_absence_is_proven ... ok
+test approval_protocol_failure_aborts_and_stale_entries_are_skipped ... ok
+test delete_budget_freezes_then_approval_rechecks_and_executes ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 50 filtered out; finished in 2.69s

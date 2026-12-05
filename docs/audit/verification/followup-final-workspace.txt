@@ -1,0 +1,770 @@
+   Compiling vane-server v0.4.0-dev (/Users/sun/Code/vane/crates/vane-server)
+   Compiling vane-db v0.4.0-dev (/Users/sun/Code/vane/crates/vane-db)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 16.39s
+     Running unittests src/lib.rs (target/debug/deps/vane_core-c559fdd60c5cdc6c)
+
+running 88 tests
+test config::tests::defaults_apply_when_nothing_is_configured ... ok
+test config::tests::boolean_env_switches_are_strict ... ok
+test config::tests::env_parse_errors_name_the_variable ... ok
+test config::tests::missing_required_fields_are_named ... ok
+test config::tests::open115_app_id_is_not_bootstrap_configuration ... ok
+test config::tests::no_file_is_fine_when_env_supplies_every_bootstrap_item ... ok
+test config::tests::explicit_missing_path_is_an_error_but_default_paths_are_optional ... ok
+test config::tests::nodes_follow_role_defaults_and_metrics_never_reuse_sidecar_credentials ... ok
+test config::tests::native_alert_and_playback_config_validate_merge_and_redact ... ok
+test config::tests::operator_receiver_is_optional_validated_and_redacted ... ok
+test config::tests::bad_toml_and_unknown_keys_are_rejected ... ok
+test config::tests::resolver_isolation_defaults_and_strict_precedence_refuse_invalid_values ... ok
+test config::tests::retention_defaults_merge_and_bounds_are_validated ... ok
+test config::tests::secrets_never_leak_through_debug_or_display ... ok
+test config::tests::proxy_bootstrap_requires_only_dedicated_core_configuration ... ok
+test config::tests::validation_rejects_bad_values ... ok
+test credentials::tests::debug_redacts_tokens ... ok
+test config::tests::phase2_static_switches_default_off_and_follow_precedence ... ok
+test config::tests::precedence_is_cli_over_env_over_toml_over_defaults ... ok
+test credentials::tests::empty_tokens_are_rejected ... ok
+test credentials::tests::expiry_helpers ... ok
+test credentials::tests::stored_credentials_requires_positive_version ... ok
+test credentials::tests::envelope_plaintext_roundtrip_and_serde ... ok
+test crypto::tests::parse_high_entropy_formats ... ok
+test credentials::tests::store_contract_is_compare_and_set ... ok
+test crypto::tests::malformed_envelopes_are_reported_precisely ... ok
+test crypto::tests::kdf_mode_mismatch_fails_fast_not_as_auth_failure ... ok
+test crypto::tests::aad_tamper_is_rejected ... ok
+test crypto::tests::envelope_layout_and_roundtrip ... ok
+test entity::tests::account_register_and_rehydrate ... ok
+test entity::tests::begin_write_opens_with_intent ... ok
+test entity::tests::delete_budget_math_matches_database_doc ... ok
+test crypto::tests::generated_key_file_is_persisted_reused_and_private ... ok
+test crypto::tests::passphrase_mode_persists_salt_and_is_deterministic ... ok
+test entity::tests::media_file_invariants_follow_the_state_table ... ok
+test entity::tests::media_server_requires_route_or_port_and_normalises_host ... ok
+test crypto::tests::env_high_entropy_overrides_key_file_with_warning ... ok
+test entity::tests::path_prefix_mapping_picks_longest_match ... ok
+test entity::tests::phase2_quota_knobs_are_bounds_checked ... ok
+test entity::tests::quota_defaults_are_valid_and_shared_by_both_literal_forms ... ok
+test entity::tests::rate_limit_bounds ... ok
+test enums::tests::driver_kind_wire_value_is_115 ... ok
+test entity::tests::sync_task_defaults_and_root_disjointness ... ok
+test enums::tests::file_status_matches_database_state_table ... ok
+test crypto::tests::data_dir_is_created_if_missing_and_bad_files_are_reported ... ok
+test ids::tests::file_id_accepts_digits_only ... ok
+test ids::tests::file_id_roundtrips_through_display ... ok
+test enums::tests::every_enum_roundtrips_and_lists_all_variants ... ok
+test ids::tests::offline_task_hash_preserves_variable_length_hex_and_rejects_unsafe_ids ... ok
+test ids::tests::parse_driver_segment_rejects_unknown_driver ... ok
+test ids::tests::sha1_normalises_case_and_rejects_bad_input ... ok
+test ids::tests::uuid_ids_parse_and_display ... ok
+test isolation::tests::hosts_are_normalized_and_ports_or_urls_refused ... ok
+test isolation::tests::networks_validate_canonicalize_and_match_both_ip_families ... ok
+test metrics::tests::node_info_formats_all_roles_with_only_controlled_labels ... ok
+test node::tests::identities_are_bounded_and_cannot_inject_metric_labels ... ok
+test path::tests::hash6_shape ... ok
+test path::tests::local_root_normalisation ... ok
+test path::tests::overlapping_roots_are_rejected_in_both_directions ... ok
+test path::tests::policy_bounds ... ok
+test path::tests::relative_path_validation ... ok
+test path::tests::reserved_components_are_rejected ... ok
+test path::tests::disambiguate_inserts_file_id_hash_before_extension ... ok
+test path::tests::truncation_keeps_extension_and_appends_deterministic_hash ... ok
+test path::tests::trailing_dots_and_spaces_are_stripped ... ok
+test path::tests::nfc_normalisation_and_smb_illegal_replacement ... ok
+test metrics::tests::driver_measurements_export_the_bounded_label_schema ... ok
+test path::tests::truncation_without_extension ... ok
+test prewarm::tests::defaults_are_disabled_and_rehydration_checks_bounds ... ok
+test secret::tests::debug_and_display_are_redacted ... ok
+test ids::tests::driver_segment_grammar_matches_regex ... ok
+test playback_policy::tests::link_rewrites_match_exact_hosts_preserve_signed_bytes_and_reject_unsafe_bases ... ok
+test path::tests::windows_reserved_names_get_suffix ... ok
+test secret::tests::expose_is_the_only_clear_text_access ... ok
+test playback_policy::tests::first_matching_rule_requires_all_selectors_and_handles_missing_identity ... ok
+test ids::tests::play_key_grammar_matches_regex ... ok
+test strm::tests::adoption_fingerprint_accepts_exact_and_alias_bases_only ... ok
+test strm::tests::ext_from_name ... ok
+test strm::tests::internal_base_validation ... ok
+test strm::tests::long_play_key_boundary ... ok
+test strm::tests::managed_url_detection ... ok
+test strm::tests::strm_is_pure_ascii_no_bom_no_trailing_newline ... ok
+test strm::tests::parse_p_path_rejects_injection_and_bad_segments ... ok
+test strm::tests::parse_p_path_accepts_bare_and_suffixed_keys ... ok
+test sync_options::tests::task_filters_cover_ancestors_wildcards_unicode_sizes_and_metadata_switches ... ok
+test ids::tests::ext_grammar_matches_regex ... ok
+test sync_options::tests::invalid_stored_or_external_options_cannot_bypass_construction ... ok
+test crypto::tests::restore_requires_existing_material_and_never_generates_replacements ... ok
+
+test result: ok. 88 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.45s
+
+     Running tests/workspace_dag.rs (target/debug/deps/workspace_dag-b9be18df79bd3ee5)
+
+running 1 test
+test workspace_members_follow_the_declared_dag ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/lib.rs (target/debug/deps/vane_db-e33e06973cf1b8b6)
+
+running 9 tests
+test json::tests::empty_objects_decode_to_documented_defaults ... ok
+test rows::tests::fail_closed_select_matches_database_doc ... ok
+test json::tests::invalid_numbers_are_rejected_on_decode ... ok
+test repos::settings::tests::app_id_is_positive_lossless_decimal ... ok
+test rows::tests::enum_parse_errors_carry_the_literal ... ok
+test json::tests::phase1_quota_jsonb_shapes_decode_to_phase2_defaults ... ok
+test lock::tests::lock_key_layout_matches_database_doc ... ok
+test json::tests::roundtrips ... ok
+test json::tests::quota_json_roundtrips_every_knob_and_matches_the_domain_defaults ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/literals.rs (target/debug/deps/literals-68254f5478a42dc1)
+
+running 7 tests
+test hot_path_and_conflict_predicates_keep_exact_enum_literals ... ok
+test resolver_isolation_migration_only_adds_defaulted_columns_and_partial_unique_index ... ok
+test every_upper_snake_literal_in_every_migration_is_a_known_enum_value ... ok
+test partial_index_predicates_use_exact_enum_spellings ... ok
+test phase_2_columns_are_absent_from_the_initial_migration ... ok
+test phase2_migration_is_purely_additive_with_the_documented_columns ... ok
+test all_ten_tables_and_required_indexes_exist ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/pg_integration.rs (target/debug/deps/pg_integration-37474232bb3012df)
+
+running 29 tests
+test cancelled_and_failed_acquisition_never_recycle_the_waiting_session ... ignored
+test concurrent_refresh_exactly_one_compare_and_set_wins ... ignored
+test cooldowns_are_written_per_channel ... ignored
+test credential_store_roundtrip_cas_and_aad_binding ... ignored
+test domain_mapping_rejects_violating_rows ... ignored
+test event_observability::coverage_detection_survives_failed_disabled_and_first_time_sources_and_acknowledgment ... ignored
+test event_observability::event_alerts_claim_once_retry_fence_acknowledgment_and_recheck_conditions ... ignored
+test event_observability::observability_upgrade_preserves_old_sources_and_initializes_coverage_clock ... ignored
+test incremental_cron_expr_round_trips_through_task_crud ... ignored
+test incremental_watermark_only_moves_forward ... ignored
+test lock_guard_confirmed_unlock_busy_and_drop_release ... ignored
+test media_file_transitions_missing_idempotence_and_path_uniqueness ... ignored
+test migration_is_idempotent_and_server_is_pg18 ... ignored
+test operator_alerts_lease_cool_down_and_recheck_current_conditions ... ignored
+test pending_delete_state_changes_land_in_single_transactions ... ignored
+test phase1_rows_survive_the_phase2_migration_in_place ... ignored
+test phase2_run_modes_round_trip_through_sync_runs ... ignored
+test progress_skips_busy_audit_rows_and_cannot_change_cancellation_or_checkpoint ... ignored
+test resolve_candidates_fail_closed_across_accounts ... ignored
+test resolver_isolation_columns_roundtrip_uniqueness_and_checked_rehydration ... ignored
+test retention::retention_count_is_per_task_and_either_limit_expires_terminal_history ... ignored
+test retention::retention_event_counters_commit_positive_deltas_and_backfill_once ... ignored
+test retention::retention_limits_each_cleanup_to_one_thousand_rows ... ignored
+test retention::retention_preserves_active_paused_and_referenced_audits_and_lifetime_totals ... ignored
+test saturated_background_locks_leave_queries_and_refresh_capacity_available ... ignored
+test sync_runs_sequence_page_checkpoint_and_reconciliation ... ignored
+test task_delete_cascades_pending_deletes_still_referencing_runs ... ignored
+test unlock_without_confirmation_detaches_the_connection ... ignored
+test window_snapshot_is_replaced_wholesale_and_leaves_cooldowns_alone ... ignored
+
+test result: ok. 0 passed; 0 failed; 29 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/pg_password.rs (target/debug/deps/pg_password-afd6ce2dc915701f)
+
+running 2 tests
+test password_environment_child ... ignored
+test raw_password_environment_connects_without_uri_interpolation ... ignored
+
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/pg_reconcile.rs (target/debug/deps/pg_reconcile-7050ede73aad133d)
+
+running 2 tests
+test reconciliation_leaves_runs_of_locked_tasks_alone ... ignored
+test reconciliation_pauses_checkpointed_runs_and_cleans_their_staging ... ignored
+
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/deps/vane_drivers-96527f8a0d040a46)
+
+running 16 tests
+test open115::error::tests::codes_map_to_the_state_machine ... ok
+test open115::auth::tests::token_data_requires_both_tokens ... ok
+test open115::error::tests::state_tolerates_numeric_and_boolean ... ok
+test open115::error::tests::failure_state_never_passes_as_success ... ok
+test open115::error::tests::gateway_5xx_with_an_echoed_code_is_retryable ... ok
+test open115::model::tests::path_chain_keeps_numeric_cids_exact_and_tolerates_absence ... ok
+test open115::error::tests::http_status_fallbacks ... ok
+test open115::events::tests::mutable_events_and_disappearing_delete_records_become_recheck_hints ... ok
+test open115::model::tests::lenient_decoders_keep_19_digit_ids_exact ... ok
+test open115::api::tests::expiry_is_read_from_the_t_parameter_regardless_of_order_or_fragment ... ok
+test open115::model::tests::unknown_categories_are_rejected_not_guessed ... ok
+test open115::auth::tests::pkce_shape_matches_rfc7636_s256 ... ok
+test open115::events::tests::cookie_validation_and_domain_data_are_redacted ... ok
+test open115::events::tests::pages_preserve_ids_and_auth_failures_never_echo_wire_secrets ... ok
+test open115::events::tests::current_location_checks_identity_and_never_follows_redirects ... ok
+test open115::events::tests::qr_exchange_preserves_all_four_cookie_parts ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/open115_wire.rs (target/debug/deps/open115_wire-04bf2d8e3e2689d2)
+
+running 28 tests
+test listing_keeps_19_digit_ids_as_strings_and_filters_unfinished_rows ... ok
+test offline::offline_quota_accepts_null_expiry_lists_from_zero_allowance_packages ... ok
+test offline::offline_quota_uses_bearer_only_and_decodes_packages_without_precision_loss ... ok
+test download_url_passes_the_user_agent_byte_for_byte_and_parses_expiry ... ok
+test offline_tasks::add_sends_multipart_and_correlates_partial_results_without_echoing_sources ... ok
+test dir_ancestors_reads_the_path_chain_with_a_single_bounded_request ... ok
+test offline_tasks::deletion_and_clear_can_only_keep_downloaded_files ... ok
+test offline_tasks::list_preserves_fractional_progress_large_ids_and_canonical_statuses ... ok
+test offline_tasks::validates_supported_sources_and_rejects_ambiguous_or_unbounded_batches ... ok
+test registry_resolves_open115_and_capabilities_are_declared ... ok
+test listing_errors_follow_the_state_machine ... ok
+test offline::offline_quota_preserves_existing_auth_rate_limit_and_business_error_mapping ... ok
+test search_by_sha1_uses_long_field_names_and_scopes_to_root ... ok
+test device_flow_runs_the_three_verified_steps ... ok
+test offline_tasks::reads_preserve_auth_recovery_while_writes_treat_all_5xx_as_uncertain ... ok
+test search_requires_an_explicit_result_array ... ok
+test single_scan::cookie_confirms_exact_openapi_ticket_without_bearer_or_pkce_disclosure ... ok
+test transport_failures_are_retryable_and_redacted ... ok
+test search_retries_one_empty_body_and_fails_closed_on_the_second ... ok
+test user_profile_decodes_official_fields_without_losing_large_numbers ... ok
+test offline::offline_quota_distinguishes_zero_unknown_and_malformed_data ... ok
+test user_profile_distinguishes_unknown_expired_and_invalid_optional_fields ... ok
+test refresh_maps_the_deterministic_error_codes ... ok
+test single_scan::automatic_confirmation_fails_closed_and_never_follows_redirects ... ok
+test single_scan::cookie_confirmation_reports_invalid_app_ids_without_misdiagnosing_cookie_expiry ... ok
+test offline_tasks::malformed_task_pages_and_results_fail_closed_with_safe_errors ... ok
+test flat_recent_listing_pins_the_measured_parameters_and_clamps_limit_to_1150 ... ok
+test search_preserves_incomplete_coverage_before_filtering_or_clamping ... ok
+
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running unittests src/lib.rs (target/debug/deps/vane_proxy-c2fe04394dcdb227)
+
+running 19 tests
+test proxy::tests::direct_play_detection_honours_static_and_knobs_case_insensitively ... ok
+test proxy::tests::multi_valued_request_headers_survive_hop_by_hop_stripping ... ok
+test mapping::tests::managed_urls_are_recognised_under_every_base ... ok
+test auth::tests::oracle_response_parsing_is_strict_per_dialect ... ok
+test proxy::tests::classify_reads_media_source_id_case_insensitively ... ok
+test auth::tests::token_extraction_covers_every_emby_jellyfin_form ... ok
+test redirect::tests::accepts_public_http_and_https ... ok
+test tests::query_parameters_match_case_insensitively_and_skip_empty_values ... ok
+test redirect::tests::rejects_internal_and_malformed ... ok
+test router::tests::task_inference_is_component_wise_and_unambiguous ... ok
+test router::tests::path_prefix_mapping_uses_longest_match ... ok
+test tests::client_ip_uses_peer_unless_forwarded_for_is_trusted ... ok
+test playback::tests::a_sighting_keeps_the_key_active_for_the_ttl ... ok
+test playback::tests::repeated_sightings_extend_the_window_and_keys_are_independent ... ok
+test router::tests::host_exact_then_port_fallback_then_deny ... ok
+test usage::tests::counters_never_store_tokens_urls_or_exceed_the_fixed_capacity ... ok
+test upstream_tests::tls_websocket_non_upgrade_response_streams_status_headers_and_body ... ok
+test upstream_tests::tls_websocket_untrusted_certificate_or_disconnect_is_sanitized_502 ... ok
+test upstream_tests::tls_websocket_upgrade_relays_handshake_and_bidirectional_frames ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/access_logs.rs (target/debug/deps/access_logs-bdef8274047dfa59)
+
+running 7 tests
+test internal_resolve_scopes_and_rejections_have_safe_context ... ok
+test origin_response_is_logged_before_streaming_body_finishes ... ok
+test rejection_logs_preserve_auth_boundaries_and_never_echo_oracle_errors ... ok
+test redirect_download_head_and_range_emit_one_safe_event_with_actual_scope ... ok
+test non_playback_requests_do_not_flood_logs_and_target_filter_can_mute_successes ... ok
+test origin_and_transcode_logs_distinguish_routing_including_upstream_302 ... ok
+test resolver_errors_and_invalid_redirects_log_only_fixed_classifications ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+     Running tests/jellyfin_playback.rs (target/debug/deps/jellyfin_playback-50c96545e3f18fd6)
+
+running 3 tests
+test failed_or_unparseable_playback_responses_remain_intact ... ok
+test adapted_sources_keep_user_authorization_and_exact_version_selection ... ok
+test playback_info_adapts_only_jellyfin_managed_direct_play_sources ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/p_route.rs (target/debug/deps/p_route-d48aad81a860baa8)
+
+running 9 tests
+test rejected_snapshot_does_not_discard_active_usage_counters ... ok
+test older_routing_revision_cannot_replace_a_newer_snapshot ... ok
+test error_responses_keep_their_status_when_the_message_is_undisplayable ... ok
+test shared_scope_resolves_with_ua_and_client_ip ... ok
+test lavf_lookups_are_promoted_to_p0_only_while_the_key_is_active ... ok
+test server_scope_passes_the_task_set_and_rejects_unknown_servers ... ok
+test rejects_bad_paths_methods_and_unsafe_locations ... ok
+test configured_resolver_changes_between_shared_and_strict_without_rebuilding_router ... ok
+test strict_resolver_matches_hosts_and_cidrs_and_refuses_forged_or_ambiguous_sources ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/proxy.rs (target/debug/deps/proxy-c8f0afd691e08a24)
+
+running 23 tests
+test anonymous_requests_never_reach_upstream_via_transcode_knobs_or_head_passthrough ... ok
+test invalid_or_forbidden_tokens_never_get_a_redirect ... ok
+test authorized_direct_play_gets_single_hop_302_with_narrowed_scope_and_cached_auth ... ok
+test explicit_local_media_source_never_falls_back_to_the_managed_version ... ok
+test jellyfin_dialect_queries_the_unprefixed_oracle_path ... ok
+test options_preflight_returns_204_with_cors_without_touching_upstream ... ok
+test no_token_is_refused_without_touching_upstream ... ok
+test hls_and_transcoded_requests_pass_through ... ok
+test local_only_items_pass_through_without_oracle_storms ... ok
+test passthrough_keeps_content_length_and_multi_valued_headers ... ok
+test dialects_keep_multisource_playback_info_and_head_downloads_consistent ... ok
+test playback_info_is_fetched_uncompressed_and_lowercase_parameters_work ... ok
+test playback_info_passes_through_and_seeds_the_mapping_cache ... ok
+test multi_instance_isolation_same_item_id_resolves_per_server ... ok
+test token_with_control_characters_is_refused_before_any_upstream_call ... ok
+test task_outside_server_scope_is_forbidden ... ok
+test unknown_host_is_denied_before_any_upstream_call ... ok
+test playback_signals_on_8097_keep_managed_keys_active ... ok
+test origin_policy_keeps_oracle_scope_and_uses_authenticated_user_instead_of_claimed_user_id ... ok
+test websocket_upgrade_is_piped_end_to_end ... ok
+test client_protocol_matrix_preserves_versions_download_subtitles_and_signed_rewrites ... ok
+test expired_mapping_is_refetched_through_the_oracle_instead_of_relaying ... ok
+test auth_cache_expiry_refetches_the_oracle ... ok
+
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.23s
+
+     Running unittests src/lib.rs (target/debug/deps/vane_server-2eefc96d4dbdbe21)
+
+running 42 tests
+test admin::events::tests::qr_failure_messages_never_forward_internal_or_upstream_details ... ok
+test admin::directories::tests::only_complete_safe_chains_become_paths ... ok
+test admin::offline_quota::tests::quota_cache_preserves_success_on_failure_and_limits_all_refresh_attempts ... ok
+test admin::tests::bearer_comparison_is_constant_time_and_strict ... ok
+test admin::tests::absolute_paths_resolve_to_the_most_specific_task_root ... ok
+test admin::tests::selection_requires_explicit_ids_and_refuses_an_empty_list ... ok
+test admin::tests::task_fields_distinguish_absent_null_and_value_for_cron ... ok
+test app::tests::remote_overlap_is_component_wise ... ok
+test admin::tests::webhook_paths_normalise_to_task_relative_directories ... ok
+test admin::tests::write_contracts_reject_unknown_fields_without_losing_flattened_task_fields ... ok
+test app::tests::policy_derivation_follows_the_static_config ... ok
+test admin::tests::account_patch_merges_quota_keys_onto_stored_values ... ok
+test combined_auth::tests::older_worker_cleanup_cannot_cancel_a_new_retry ... ok
+test logs::playback::tests::exact_filters_and_summaries_are_independent_of_the_page_cursor ... ok
+test logs::playback::tests::stages_preserve_known_causes_and_do_not_invent_missing_reasons ... ok
+test logs::playback::tests::failures_only_include_valid_failed_playback_inside_the_time_window ... ok
+test logs::tests::capture_redacts_unknown_fields_dynamic_text_and_third_party_events ... ok
+test logs::tests::collector_obeys_the_process_filter_and_bounds_long_untrusted_messages ... ok
+test logs::tests::log_api_requires_live_admin_token_rejects_filters_and_prevents_caching ... ok
+test logs::tests::remote_snapshots_replace_validate_atomically_and_expire_with_capacity_limits ... ok
+test metrics::operations::tests::absent_or_future_timestamps_never_produce_negative_ages ... ok
+test logs::playback::tests::failure_api_uses_live_admin_auth_and_fixed_nonreflecting_filter_errors ... ok
+test alerts::tests::event_alerts_send_actionable_payloads_without_credentials ... ok
+test nodes::tests::presence_expires_at_ttl_and_heartbeats_refresh_only_their_node ... ok
+test prewarm::tests::all_audio_and_video_tracks_must_have_probe_details ... ok
+test nodes::tests::usage_reports_replace_cumulative_snapshots_and_expire_at_ttl ... ok
+test prewarm::tests::schedule_defaults_and_bounds_are_explicit ... ok
+test admin::diagnostics::tests::filesystem_probe_preserves_foreign_files_and_refuses_symlinks ... ok
+test prewarm::tests::sdr_and_both_measured_hdr10_dialects_are_complete ... ok
+test scheduler::tests::cron_errors_name_the_field_being_validated ... ok
+test sidecar::tests::health_is_unready_until_validated_and_expires_at_the_threshold ... ok
+test scheduler::tests::five_field_cron_is_normalised_and_invalid_expressions_are_refused ... ok
+test sidecar::tests::resolve_wire_uses_fixed_errors_and_activity_rejects_invalid_batches ... ok
+test sidecar::tests::playback_queue_is_bounded_deduplicated_and_monotonic ... ok
+test logs::tests::ring_is_bounded_and_pagination_filters_survive_new_events ... ok
+test alerts::tests::formatted_receivers_require_business_acknowledgements_and_send_native_payloads ... ok
+test prewarm::tests::error_bodies_redirects_and_large_responses_are_not_exposed ... ok
+test logs::playback::tests::replacement_remote_snapshots_report_staleness_and_expire_without_duplication ... ok
+test nodes::tests::authenticated_node_table_has_a_fixed_capacity ... ok
+test app::tests::run_registry_drains_finished_and_aborts_stuck_runs ... ok
+test webhook::tests::window_admits_the_budget_then_refuses_until_it_elapses ... ok
+test alerts::tests::webhook_retries_transient_failures_and_keeps_a_stable_json_payload ... ok
+
+test result: ok. 42 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.02s
+
+     Running unittests src/main.rs (target/debug/deps/vane-4323a631be0df6c9)
+
+running 20 tests
+test admin_cli::tests::filters_keep_domain_literals_and_uuid_cursor ... ok
+test admin_cli::tests::malformed_or_duplicate_arguments_fail_without_echoing_input ... ok
+test admin_cli::tests::commands_use_existing_admin_resource_contracts ... ok
+test admin_cli::tests::full_scan_requires_explicit_scope_and_incremental_never_accepts_scope ... ok
+test admin_cli::tests::connection_uses_only_admin_environment_and_preserves_base_prefix ... ok
+test admin_cli::tests::response_redaction_preserves_string_ids_and_large_counters ... ok
+test admin_cli::tests::redirects_never_forward_credentials_or_repeat_mutations ... ok
+test admin_cli::tests::remote_error_messages_and_unknown_codes_are_never_printed ... ok
+test tests::invalid_and_missing_values_are_refused_not_defaulted ... ok
+test tests::webhook_secret_flag_is_parsed_as_a_secret_and_needs_a_value ... ok
+test admin_cli::tests::sends_bearer_json_and_uses_encoded_query_contract ... ok
+test admin_cli::tests::wait_rejects_unknown_status_or_another_run ... ok
+test admin_cli::tests::responses_are_bounded_and_invalid_json_is_redacted ... ok
+test admin_cli::tests::wait_reports_all_unsuccessful_terminal_statuses ... ok
+test verify_restore::tests::cookie_recovery_checks_key_mode_identity_and_tampering_without_leaking_secrets ... ok
+test admin_cli::tests::wait_follows_running_and_cooldown_until_completed ... ok
+test admin_cli::tests::chunked_response_is_bounded_without_a_content_length ... ok
+test admin_cli::tests::wait_deadline_also_bounds_in_flight_http_request ... ok
+test admin_cli::tests::wait_deadline_covers_sleep_and_never_cancels_server_run ... ok
+test admin_cli::tests::request_timeout_never_retries_a_write_or_exposes_url ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+     Running tests/admin_cli.rs (target/debug/deps/admin_cli-3b8c89244fbb6a6f)
+
+running 6 tests
+test full_scan_returns_acceptance_and_keeps_explicit_unicode_directory ... ok
+test json_output_and_prefix_override_work_without_database_or_key ... ok
+test admin_help_needs_no_token_or_server_configuration ... ok
+test missing_token_and_malformed_arguments_fail_before_any_request ... ok
+test server_errors_redirects_and_timeouts_never_print_remote_secrets ... ok
+test wait_exit_codes_distinguish_completed_failed_and_timed_out ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.17s
+
+     Running tests/backup_drill.rs (target/debug/deps/backup_drill-591ab2239b06b516)
+
+running 2 tests
+test candidate_upgrades_legacy_schemas_and_preserves_records_across_restart ... ignored, requires Docker Compose and VANE_TEST_BACKUP_IMAGE
+test three_key_modes_restore_real_records_without_running_jobs ... ignored, requires Docker Compose and VANE_TEST_BACKUP_IMAGE
+
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/listeners.rs (target/debug/deps/listeners-a8d69b4d8c463b49)
+
+running 2 tests
+test dedicated_ports_start_move_stop_and_retry_occupied_ports_without_restart ... ok
+test watched_routes_rebind_automatically_and_shutdown_releases_the_port ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/pg_admin.rs (target/debug/deps/pg_admin-99bbb8cfe0edf71a)
+
+running 74 tests
+test admin_api_requires_bearer_except_healthz ... ignored
+test concurrent_task_root_registration_is_serialized_for_create_and_patch ... ignored
+test console_cases::account_patch_is_atomic_and_cannot_clear_reauthorization_requirement ... ignored
+test console_cases::background_saturation_keeps_health_and_admin_reads_available_and_refuses_new_runs ... ignored
+test console_cases::catalog_attention_and_pending_cursors_keep_scope_and_exact_versions ... ignored
+test console_cases::console_snapshots_and_admitted_runs_are_queryable_without_secrets ... ignored
+test console_cases::durable_admission_recovers_without_allocating_another_run ... ignored
+test console_cases::management_writes_fail_fast_while_task_is_locked_and_release_after_errors ... ignored
+test controls::accepted_stop_wins_finalization_without_advancing_watermark ... ignored
+test controls::directory_browser_paginates_strings_refreshes_auth_and_respects_cooldown ... ignored
+test controls::repeated_stop_requests_do_not_pin_database_connections_waiting_for_task_lock ... ignored
+test controls::stop_during_materialization_finishes_current_file_then_skips_remaining_and_deletes ... ignored
+test controls::stop_during_token_rotation_preserves_the_new_credentials ... ignored
+test controls::stop_paused_and_crash_pending_runs_never_resume ... ignored
+test controls::stop_running_listing_releases_lock_keeps_watermark_and_targets_only_one_run ... ignored
+test device_flow_creates_or_reauthorizes_only_after_confirmation ... ignored
+test diagnostic_cases::diagnostics_checks_real_proxy_authorization_mapping_and_redacts_links ... ignored
+test diagnostic_cases::run_detail_observes_waiting_work_and_persists_stop_and_file_issues ... ignored
+test event_cases::event_authorization_checks_account_identity_encrypts_and_never_exposes_cookie ... ignored
+test event_cases::event_cookie_validation_does_not_hold_account_lock_across_http ... ignored
+test event_cases::event_qr_failure_exposes_safe_identity_reason_and_new_session_clears_it ... ignored
+test event_cases::event_qr_poll_reads_memory_concurrently_while_upstream_is_slow ... ignored
+test event_cases::event_worker_batches_sibling_files_and_exposes_scoped_metrics ... ignored
+test event_cases::event_worker_ingests_and_renames_from_current_state_without_full_scanning ... ignored
+test event_cases::manual_full_requires_explicit_directory_and_rejects_automatic_root_routes ... ignored
+test event_cases::restarted_event_service_settles_a_batch_resumed_by_the_scheduler ... ignored
+test event_cases::slow_event_poll_does_not_delay_another_accounts_observation ... ignored
+test event_cases::slow_event_sync_runs_in_background_and_releases_the_account_lock ... ignored
+test full_cron_is_rejected_and_legacy_values_never_dispatch ... ignored
+test graceful_shutdown_aborts_long_runs_and_leaves_no_advisory_lock ... ignored
+test graceful_shutdown_flushes_quota_changed_by_a_draining_run ... ignored
+test incremental_cron_shares_the_cron_contract_and_watermark_is_read_only ... ignored
+test library_discovery_and_refresh_use_the_bound_dialect_and_key ... ignored
+test managed_file_cases::managed_catalog_filters_literal_paths_paginates_and_reports_local_facts ... ignored
+test managed_file_cases::managed_repair_api_checks_versions_auth_scope_and_returns_durable_run_receipt ... ignored
+test media_servers_crud_bindings_and_routing_table_reload ... ignored
+test metrics_export_valid_persisted_quota_before_the_first_admission ... ignored
+test observability_cases::event_and_prewarm_metrics_are_scoped_secret_free_and_clear_when_queues_empty ... ignored
+test offline_quota_cases::offline_quota_is_authenticated_cached_and_independent_of_event_cookie_and_profiles ... ignored
+test offline_quota_cases::offline_quota_replays_expired_openapi_tokens_and_respects_shared_sync_cooldown ... ignored
+test offline_task_cases::offline_add_never_replays_uncertain_server_or_protocol_outcomes ... ignored
+test offline_task_cases::offline_list_failures_keep_the_same_version_snapshot_and_timestamp ... ignored
+test offline_task_cases::offline_mutations_refresh_expired_tokens_and_apply_shared_rate_limit_cooldown ... ignored
+test offline_task_cases::offline_tasks_validate_authorization_inputs_and_cache_each_account_version ... ignored
+test offline_task_cases::offline_writes_preserve_files_report_partial_results_and_invalidate_cached_pages ... ignored
+test pending_deletes_approve_and_reject_through_the_api ... ignored
+test prewarm_cases::manual_prewarm_is_durable_serialized_and_preserves_disabled_schedule ... ignored
+test prewarm_cases::prewarm_both_dialects_skip_complete_and_foreign_resume_and_serialize ... ignored
+test prewarm_cases::prewarm_cancellation_releases_lock_and_disabling_fences_inflight_result ... ignored
+test prewarm_cases::prewarm_settings_are_validated_and_stale_generation_cannot_write ... ignored
+test prewarm_cases::prewarm_stops_followup_requests_when_disabled_or_reconfigured_during_probe ... ignored
+test prewarm_cases::prewarm_waits_for_p0_and_bounds_remote_failures_without_secret_output ... ignored
+test roadmap_cases::automatic_prewarm_only_probes_new_targets_after_refresh_and_obeys_pacing ... ignored
+test roadmap_cases::event_batch_changes_only_selected_task_and_directory_uses_live_ancestry ... ignored
+test roadmap_cases::playback_observation_is_admin_only_and_filters_removed_routes ... ignored
+test roadmap_cases::task_options_api_retains_omitted_policy_and_rejects_invalid_input ... ignored
+test run_history_filters_and_cursor_survive_new_runs_and_timestamp_ties ... ignored
+test run_trigger_completes_and_reports_busy ... ignored
+test scheduler_resumes_paused_runs_and_flags_expired_refresh_tokens ... ignored
+test settings_cases::account_profiles_are_authenticated_coalesced_cached_and_invalidated_by_reauthorization ... ignored
+test settings_cases::global_app_id_is_optional_persistent_and_used_by_new_qr_sessions ... ignored
+test sighup_reload_swaps_proxy_policy_engine_policy_and_admin_token ... ignored
+test single_scan_cases::single_scan_cancellation_expiry_duplicate_capacity_and_retry_bounds ... ignored
+test single_scan_cases::single_scan_cookie_expiry_keeps_openapi_credentials_and_calls_independent ... ignored
+test single_scan_cases::single_scan_identity_pin_also_guards_legacy_openapi_reauth_and_keeps_cookie ... ignored
+test single_scan_cases::single_scan_independent_cookie_update_accepts_its_own_oauth_refresh ... ignored
+test single_scan_cases::single_scan_invalid_app_id_is_visible_and_requires_a_new_session_after_settings_change ... ignored
+test single_scan_cases::single_scan_partial_openapi_failure_retries_without_another_phone_scan ... ignored
+test single_scan_cases::single_scan_persistence_failure_rolls_back_and_retries_only_the_same_credentials ... ignored
+test single_scan_cases::single_scan_pins_app_id_checks_pkce_and_commits_separate_envelopes ... ignored
+test single_scan_cases::single_scan_reauth_detects_token_and_event_generation_changes ... ignored
+test single_scan_cases::single_scan_rejects_mismatched_new_and_existing_identities_without_writes ... ignored
+test single_scan_cases::single_scan_saving_is_not_cancelled_or_evicted_at_the_session_deadline ... ignored
+test sync_tasks_validate_roots_and_freeze_ownership_after_records ... ignored
+
+test result: ok. 0 passed; 0 failed; 74 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/pg_server.rs (target/debug/deps/pg_server-7cb8f699d27c9a26)
+
+running 3 tests
+test pg_lookup_fails_closed_across_accounts_and_directory_writes_land ... ignored
+test pg_token_orchestrator_refreshes_once_under_the_advisory_lock ... ignored
+test token_refresh_returns_the_advisory_session_to_the_pool ... ignored
+
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/pg_webhook.rs (target/debug/deps/pg_webhook-2af0565bb713e152)
+
+running 4 tests
+test run_endpoint_accepts_a_mode_and_refuses_what_it_cannot_run ... ignored
+test scheduler_fires_the_incremental_cron_hot_reloads_it_and_prefers_paused_runs ... ignored
+test trigger_path_resolves_the_task_from_an_absolute_path_and_resumes_paused_runs_first ... ignored
+test trigger_path_webhook_has_its_own_secret_and_an_entry_limit ... ignored
+
+test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/resolver.rs (target/debug/deps/resolver-052951061a6ce264)
+
+running 11 tests
+test inactive_accounts_and_scope_mismatches_are_not_found ... ok
+test cross_account_play_key_collision_fails_closed_without_guessing ... ok
+test fetch_side_auth_expired_refreshes_once_and_replays ... ok
+test user_agent_is_forwarded_byte_for_byte_and_isolates_cache_entries ... ok
+test refresh_throttling_pauses_sync_for_the_account_policy_without_a_quota_incident ... ok
+test background_probes_yield_to_an_open_sync_breaker_but_playback_flows ... ok
+test dynamic_ttl_caps_at_fifty_minutes_and_falls_back_to_fifteen ... ok
+test playback_429_opens_the_breakers_persists_cooldowns_and_fails_fast_until_half_open ... ok
+test critical_section_double_check_hits_the_cache_filled_meanwhile ... ok
+test playback_timeout_does_not_cancel_token_rotation_or_persistence ... ok
+test first_caller_dropped_mid_flight_does_not_double_fetch_and_still_caches ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+
+     Running tests/sidecar.rs (target/debug/deps/sidecar-77807ca10a3267cd)
+
+running 12 tests
+test snapshot_cases::unconditional_304_cannot_confirm_a_snapshot_without_an_etag ... ok
+test snapshot_sidecar_keeps_websocket_frames_bidirectional ... ok
+test snapshot_cases::concurrent_polls_chain_conditions_from_the_last_installed_snapshot ... ok
+test snapshot_cases::bootstrap_preserves_revision_across_304_and_rejects_the_first_rollback ... ok
+test dedicated_auth_etag_validated_refresh_and_sanitized_errors ... ok
+test snapshot_cases::rejected_snapshot_keeps_the_applied_etag_and_does_not_renew_health ... ok
+test heartbeat_presence_and_proxy_operations_use_independent_authentication ... ok
+test both_dialects_direct_play_scope_transcode_and_cross_node_activity ... ok
+test web_logs_capture_real_proxy_rejections_and_validate_sidecar_reports ... ok
+test usage_reports_require_sidecar_auth_replace_counts_and_bound_payloads ... ok
+test two_proxies_share_one_core_singleflight_and_upstream_changes_drop_cached_authority ... ok
+test proxy_subprocess_needs_no_database_and_reports_activity_to_core ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.22s
+
+     Running tests/token.rs (target/debug/deps/token-a8b0b2ad9e631777)
+
+running 20 tests
+test disabled_accounts_and_unknown_drivers_are_refused ... ok
+test app_misconfigured_alerts_but_never_touches_the_account ... ok
+test mutations_do_not_replay_uncertain_outcomes ... ok
+test proactive_refresh_only_when_expired_and_double_checked_under_lock ... ok
+test reauth_required_marks_the_account_and_stops_retries ... ok
+test admission_refusal_stops_http_replays_without_becoming_an_upstream_error ... ok
+test refresh_call_itself_throttled_adopts_the_winner_or_cools_down ... ok
+test mutations_refresh_once_after_definite_auth_rejection_and_gate_the_replay ... ok
+test refresh_rejected_refreshes_a_kicked_token_once_and_reuses_the_stored_successor ... ok
+test concurrent_auth_expired_refreshes_exactly_once_and_replays_with_new_tokens ... ok
+test refresh_throttled_with_advanced_version_replays_without_cooldown ... ok
+test refresh_throttled_with_unchanged_version_cools_down_for_ten_minutes ... ok
+test version_conflict_during_persist_adopts_the_winner ... ok
+test every_auth_replay_and_transient_retry_requires_fresh_admission ... ok
+test transient_failure_before_auth_expired_still_gets_its_refresh ... ok
+test rejected_pending_pair_adopts_reauthorization_only_after_reading_the_winner ... ok
+test buffered_tokens_are_served_without_touching_a_broken_store ... ok
+test rejected_pending_pair_never_falls_back_or_refreshes_an_unpersisted_version ... ok
+test db_blips_while_persisting_retry_and_never_lose_the_new_tokens ... ok
+test rate_limited_is_surfaced_untouched_and_retryable_backs_off ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+
+     Running unittests src/lib.rs (target/debug/deps/vane_sync-966b927649612471)
+
+running 39 tests
+test fsops::blocking_tests::cancelled_filesystem_job_retains_capacity_and_task_lock_until_finished ... ignored
+test incremental::tests::chain_without_the_task_root_is_refused ... ok
+test materialize::index_tests::matching_index_synthetic_measurement ... ignored
+test incremental::tests::rel_paths_join_without_a_leading_separator_at_the_root ... ok
+test names::tests::classification_follows_whitellists_and_ignores_the_rest ... ok
+test incremental::tests::early_stop_is_the_first_entry_below_watermark_minus_margin ... ok
+test incremental::tests::ancestors_only_chain_asks_for_the_parent_listing ... ok
+test incremental::tests::self_inclusive_chain_yields_rel_path_and_snapshot_records ... ok
+test bfs::tests::workers_have_independent_cursors_and_stop_is_honoured ... ok
+test bfs::tests::fresh_state_starts_at_the_root ... ok
+test notify::tests::refresh_paths_follow_the_server_dialect ... ok
+test names::tests::remote_paths_split_and_join ... ok
+test bfs::tests::checkpoint_round_trips_and_resumes_exactly_where_it_stopped ... ok
+test materialize::index_tests::index_preserves_ambiguity_fallback_and_copy_semantics ... ok
+test names::tests::metadata_names_disambiguate_by_file_id ... ok
+test quota::tests::an_open_breaker_fails_every_class_fast_without_moving_the_clock ... ok
+test progress::tests::concurrent_activities_and_bounded_issues_survive_roundtrip ... ok
+test quota::tests::aligning_to_the_persisted_cooldowns_pins_or_releases_the_breakers ... ok
+test quota::tests::configure_is_live_and_seeding_respects_an_open_breaker ... ok
+test quota::tests::half_open_probe_waiting_for_qps_does_not_claim_the_only_slot ... ok
+test quota::tests::background_preflight_observes_all_gates_without_spending_or_claiming ... ok
+test quota::tests::p0_activity_suppresses_p2_until_it_goes_idle ... ok
+test names::tests::sticky_strm_naming_escalates_only_on_managed_collisions ... ok
+test quota::tests::p2_yields_at_half_hour_utilisation_while_p1_continues ... ok
+test quota::tests::playback_429_trips_the_sync_breaker_too ... ok
+test quota::tests::p0_keeps_a_hard_reserve_and_p1_p2_stop_at_the_watermark ... ok
+test quota::tests::restore_replays_only_the_aimd_factor_never_the_open_state ... ok
+test quota::tests::half_open_probe_then_aimd_halves_and_ramps_back ... ok
+test quota::tests::stale_snapshot_cannot_restart_recovery_or_dirty_a_clean_account ... ok
+test quota::tests::gcra_spaces_requests_and_the_manual_clock_jumps ... ok
+test quota::tests::p0_fails_fast_when_the_wait_exceeds_its_queue_and_waits_otherwise ... ok
+test quota::tests::sync_breaker_never_takes_playback_down ... ok
+test quota::tests::sync_pause_uses_account_policy_without_recording_a_429 ... ok
+test repair::tests::rejects_empty_duplicate_and_invalid_version_selections ... ok
+test quota::tests::snapshot_and_flush_persist_dirty_accounts_only ... ok
+test notify::tests::busy_task_cannot_postpone_other_tasks_or_its_own_deadline ... ok
+test notify::tests::emby_and_unbound_jellyfin_refresh_need_no_discovery_query ... ok
+test notify::tests::empty_jellyfin_library_uses_discovery_but_unknown_results_stay_scoped ... ok
+test fsops::blocking_tests::filesystem_jobs_are_offloaded_and_limited ... ok
+
+test result: ok. 37 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/fsops_tests.rs (target/debug/deps/fsops_tests-7d8b39003777d70a)
+
+running 9 tests
+test unsupported_rename_errors_are_recognisable ... ok
+test size_capped_reads_and_too_large_detection ... ok
+test empty_directory_removal_is_never_recursive ... ok
+test noreplace_rename_refuses_to_clobber_and_replace_rename_replaces ... ok
+test open_dir_creates_missing_directories_and_keeps_existing ... ok
+test temp_sweep_removes_only_regular_vane_temp_files ... ok
+test dirfd_walk_refuses_symlinked_directories_and_files ... ok
+test regular_read_rejects_fifo_without_waiting_for_a_writer ... ok
+test mtime_is_preserved_when_nothing_is_written ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/incremental_pg.rs (target/debug/deps/incremental_pg-65c4f94ad447b308)
+
+running 16 tests
+test cached_path_trigger_first_page_429_resumes_with_its_seed ... ignored
+test incremental_429_pauses_at_the_page_offset_and_resumes_without_losing_ground ... ignored
+test incremental_listing_stops_at_the_watermark_and_advances_it ... ignored
+test incremental_metadata_link_429_keeps_watermark_until_resume_succeeds ... ignored
+test incremental_resolves_unknown_parents_through_path_chains_and_refuses_other_roots ... ignored
+test incremental_without_watermark_never_falls_back_to_full ... ignored
+test incremental_work_limit_keeps_watermark_and_never_falls_back ... ignored
+test legacy_subtree_checkpoint_restarts_the_walk_before_materialising ... ignored
+test moved_path_trigger_target_discards_staging_and_resolves_replacement ... ignored
+test partial_runs_neither_converge_intents_nor_adopt_vanished_identities ... ignored
+test partial_runs_never_advance_missing_scans_or_delete ... ignored
+test path_trigger_is_bounded_and_refuses_bad_paths ... ignored
+test path_trigger_resumes_a_walk_interrupted_before_reaching_the_target ... ignored
+test path_trigger_walks_down_to_the_target_and_scans_only_that_subtree ... ignored
+test unsupported_drivers_refuse_incremental_and_path_trigger_runs ... ignored
+test unusable_partial_checkpoints_end_the_same_run_and_clear_staging ... ignored
+
+test result: ok. 0 passed; 0 failed; 16 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/sync_pg.rs (target/debug/deps/sync_pg-bd23dcac7aa8d03b)
+
+running 55 tests
+test approval_cases::approval_database_read_failures_preserve_pending_and_allow_retry ... ignored
+test approval_cases::approval_quota_feedback_follows_real_search_and_listing_results ... ignored
+test approval_incomplete_search_keeps_pending_until_presence_or_absence_is_proven ... ignored
+test approval_protocol_failure_aborts_and_stale_entries_are_skipped ... ignored
+test blocked_adoption_keeps_the_held_copy_playable_and_retries_the_move ... ignored
+test blocked_move_keeps_the_old_path_reserved_for_later_files ... ignored
+test blocked_move_refreshes_the_held_copy_before_recording_new_facts ... ignored
+test blocked_move_with_a_vanished_source_recreates_without_clobbering ... ignored
+test changed_metadata_is_re_downloaded_and_a_failed_download_keeps_the_signal ... ignored
+test checkpoint_cases::concurrent_checkpoint_failed_commit_preserves_files ... ignored
+test checkpoint_cases::concurrent_checkpoint_interruption_replays_both_workers ... ignored
+test copy_then_delete_on_the_netdisk_is_matched_as_a_move ... ignored
+test crash_leftover_intents_converge_by_fingerprint ... ignored
+test delete_budget_freezes_then_approval_rechecks_and_executes ... ignored
+test disabled_tasks_refuse_to_run_unless_forced ... ignored
+test event_cases::event_batch_membership_survives_pause_and_fences_new_generations ... ignored
+test event_cases::event_batch_merges_same_directory_and_counts_actual_retry_attempts ... ignored
+test event_cases::event_batch_page_limit_is_shared_between_seed_directories ... ignored
+test event_cases::event_batch_resume_reloads_paths_and_supports_legacy_singleton_checkpoints ... ignored
+test event_cases::event_batch_uses_live_ancestors_for_coverage_and_keeps_root_shallow ... ignored
+test event_cases::event_debounce_shares_directory_deadline_and_continuous_arrivals_have_a_cap ... ignored
+test event_cases::event_directory_pages_are_bounded_without_missing_or_delete_effects ... ignored
+test event_cases::event_due_work_limits_tasks_and_hints_and_skips_busy_tasks ... ignored
+test event_cases::event_snapshot_and_work_are_atomic_and_generation_fenced ... ignored
+test event_cases::full_cooldown_requires_manual_same_directory_and_never_auto_resumes ... ignored
+test event_cases::manual_full_scope_is_literal_and_preserves_siblings_and_watermark ... ignored
+test event_cases::root_event_is_shallow_and_directory_move_updates_only_its_subtree ... ignored
+test failing_directory_aborts_the_run_and_deletes_nothing ... ignored
+test filter_cases::all_sync_modes_apply_task_threshold_and_metadata_rules ... ignored
+test filter_cases::excluded_crash_intents_resume_only_after_policy_reincludes_them ... ignored
+test filter_cases::task_filters_protect_existing_files_and_skip_excluded_subtrees ... ignored
+test first_scan_materialises_strm_and_metadata_then_is_a_noop ... ignored
+test foreign_files_are_never_overwritten_but_vane_files_are_adopted ... ignored
+test fs_error_on_an_owned_file_never_counts_as_remote_missing ... ignored
+test full_scan_keeps_failed_directory_gate_across_cooldown ... ignored
+test kicked_tokens_are_refreshed_per_request_and_reauth_marks_the_account ... ignored
+test metadata_link_429_pauses_full_delete_and_resumes_materialization ... ignored
+test metadata_reauth_aborts_full_run_before_delete ... ignored
+test missing_files_follow_the_grace_period_then_are_deleted ... ignored
+test moving_orphan_with_a_foreign_target_is_neither_adopted_nor_unlinked ... ignored
+test rate_limit_pauses_with_checkpoint_and_resumes_without_replaying ... ignored
+test reject_keeps_the_file_and_protects_it ... ignored
+test remote_rename_moves_with_noreplace_and_conflict_keeps_old_path ... ignored
+test repair_cases::admitted_repair_can_be_stopped_before_any_remote_or_local_work ... ignored
+test repair_cases::rebuild_is_selected_missing_only_and_never_advances_deletion_or_watermark ... ignored
+test repair_cases::repair_refuses_stale_cross_task_frozen_deleted_and_busy_selections ... ignored
+test repair_cases::repair_rejects_cross_root_ancestor_and_symlink_parent ... ignored
+test repair_cases::repair_resume_rechecks_remote_facts_and_preserves_exact_selection ... ignored
+test repair_cases::retry_recovers_create_move_and_initial_metadata_download_failures ... ignored
+test rescan_after_db_wipe_adopts_by_strong_fingerprint_only ... ignored
+test root_level_files_reserve_their_names_across_scans ... ignored
+test startup_reconciliation_archives_stale_runs_and_keeps_one_resumable ... ignored
+test sticky_naming_never_renames_an_active_strm ... ignored
+test symlinked_directory_inside_the_root_is_never_followed ... ignored
+test writing_orphan_without_a_parent_directory_converges_to_deleted ... ignored
+
+test result: ok. 0 passed; 0 failed; 55 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests vane_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests vane_db
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests vane_drivers
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests vane_proxy
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests vane_server
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests vane_sync
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

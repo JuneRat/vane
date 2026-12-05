@@ -1,0 +1,5 @@
+初始化完成：新凭据保存在权限 0600 的 .env 中。
+接下来运行：sudo docker compose config --quiet
+然后运行：sudo docker compose up -d --build
+启动后在 Web 全局设置中填写 115 App ID，再添加网盘账号。
+fnOS initialization produced a 64-character hex password and expected permissions in disposable storage (architecture probe stubbed).

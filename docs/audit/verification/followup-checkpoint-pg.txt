@@ -1,0 +1,42 @@
+   Compiling sqlx-core v0.8.6
+   Compiling tokio-rustls v0.26.6
+   Compiling hyper-rustls v0.27.10
+   Compiling sqlx-postgres v0.8.6
+   Compiling reqwest v0.12.28
+   Compiling vane-drivers v0.4.0-dev (/Users/sun/Code/vane/crates/vane-drivers)
+   Compiling sqlx-macros-core v0.8.6
+   Compiling sqlx-macros v0.8.6
+   Compiling sqlx v0.8.6
+   Compiling vane-db v0.4.0-dev (/Users/sun/Code/vane/crates/vane-db)
+   Compiling vane-sync v0.4.0-dev (/Users/sun/Code/vane/crates/vane-sync)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 34.33s
+     Running tests/sync_pg.rs (target/debug/deps/sync_pg-d7844ae5a4e3181d)
+
+running 2 tests
+test checkpoint_cases::concurrent_checkpoint_failed_commit_preserves_files ... FAILED
+test checkpoint_cases::concurrent_checkpoint_interruption_replays_both_workers ... ok
+
+failures:
+
+---- checkpoint_cases::concurrent_checkpoint_failed_commit_preserves_files stdout ----
+
+thread 'checkpoint_cases::concurrent_checkpoint_failed_commit_preserves_files' (47958174) panicked at crates/vane-sync/tests/sync_pg/checkpoint.rs:172:18:
+called `Result::unwrap()` on an `Err` value: Elapsed(())
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    checkpoint_cases::concurrent_checkpoint_failed_commit_preserves_files
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 52 filtered out; finished in 7.42s
+
+error: test failed, to rerun pass `-p vane-sync --test sync_pg`
+   Compiling vane-sync v0.4.0-dev (/Users/sun/Code/vane/crates/vane-sync)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.12s
+     Running tests/sync_pg.rs (target/debug/deps/sync_pg-d7844ae5a4e3181d)
+
+running 2 tests
+test checkpoint_cases::concurrent_checkpoint_failed_commit_preserves_files ... ok
+test checkpoint_cases::concurrent_checkpoint_interruption_replays_both_workers ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 52 filtered out; finished in 2.60s
