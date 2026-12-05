@@ -132,6 +132,17 @@ impl ProxyState {
         servers: ServerTable,
         resolver: Arc<dyn LinkResolver>,
     ) -> Result<Self, ProxyInitError> {
+        Self::new_versioned(cfg, servers, resolver, 0)
+    }
+
+    /// Construct the initial policy and route table under their actual revision,
+    /// before the state is exposed to requests or conditional snapshot polling.
+    pub fn new_versioned(
+        cfg: ProxyConfig,
+        servers: ServerTable,
+        resolver: Arc<dyn LinkResolver>,
+        config_revision: u64,
+    ) -> Result<Self, ProxyInitError> {
         let playback = ActivePlaybackWindow::new(cfg.active_playback_ttl);
         let auth_cache = Cache::builder()
             .max_capacity(10_000)
@@ -151,7 +162,7 @@ impl ProxyState {
             snapshot: ArcSwap::from_pointee(ProxySnapshot {
                 cfg: Arc::new(cfg),
                 servers: Arc::new(servers),
-                config_revision: 0,
+                config_revision,
             }),
             resolver,
             upstream,

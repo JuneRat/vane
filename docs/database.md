@@ -261,7 +261,7 @@
 
 ### 2.12 `route_config_state`（运行态路由配置修订）
 
-迁移 `[0017]` 建立单例行，`revision BIGINT NOT NULL` 从 1 开始。对 `sync_tasks` 的插入、删除及 `local_root` 更新，对 `media_servers` 的增删改，以及对 `task_media_servers` 的增删改，均在同一数据库事务内递增修订号；事务回滚不发布修订。它是 core 与 proxy 路由快照的版本来源，不是业务实体或可由管理 API 修改的配置。core 以只读 `REPEATABLE READ` 事务同时读取修订号、任务根、实例和绑定，sidecar 随快照携带修订号；proxy 只接受不低于当前值的快照，防止较旧的并发读取晚到覆盖新路由。
+迁移 `[0017]` 建立单例行，`revision BIGINT NOT NULL` 从 1 开始。对 `sync_tasks` 的插入、删除及 `local_root` 更新，对 `media_servers` 的增删改，以及对 `task_media_servers` 的增删改，均在同一数据库事务内递增修订号；事务回滚不发布修订。它是 core 与 proxy 路由快照的版本来源，不是业务实体或可由管理 API 修改的配置。首次 proxy bootstrap 同样必须保存这份修订，后续 304 不改变已安装版本。core 以只读 `REPEATABLE READ` 事务同时读取修订号、任务根、实例和绑定，sidecar 随快照携带修订号；proxy 只接受不低于当前值的快照，防止较旧的并发读取晚到覆盖新路由。
 
 ## 3. `media_files` 索引与热路径解析
 

@@ -733,9 +733,11 @@ impl SnapshotSync {
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
         let snapshot: Snapshot = read_json(response).await?;
-        let (cfg, table) = snapshot.checked().map_err(|_| SidecarError)?;
-        let proxy =
-            Arc::new(ProxyState::new(cfg, table, remote.clone()).map_err(|_| SidecarError)?);
+        let (revision, cfg, table) = snapshot.checked_with_revision().map_err(|_| SidecarError)?;
+        let proxy = Arc::new(
+            ProxyState::new_versioned(cfg, table, remote.clone(), revision)
+                .map_err(|_| SidecarError)?,
+        );
         health.mark(Instant::now());
         Ok(Arc::new(Self {
             remote,

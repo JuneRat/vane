@@ -25,6 +25,47 @@ async fn install(server: &MockServer, revision: u64, head_passthrough: bool, eta
 }
 
 #[tokio::test]
+async fn bootstrap_preserves_revision_across_304_and_rejects_the_first_rollback() {
+    let server = MockServer::start().await;
+    install(&server, 100, false, Some("\"100\"")).await;
+    let health = Arc::new(SnapshotHealth::default());
+    let sync = SnapshotSync::bootstrap_with_health(
+        RemoteLinkResolver::new(bootstrap(&server.uri())).unwrap(),
+        health.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sync.proxy().snapshot().config_revision, 100);
+    assert!(!sync.proxy().cfg().head_passthrough);
+    assert!(health.ready_at(Instant::now()));
+
+    server.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/internal/v1/proxy/snapshot"))
+        .and(header("if-none-match", "\"100\""))
+        .respond_with(ResponseTemplate::new(304).insert_header("etag", "\"100\""))
+        .expect(1)
+        .mount(&server)
+        .await;
+    assert!(!sync.poll().await.unwrap());
+    assert_eq!(sync.proxy().snapshot().config_revision, 100);
+    server.verify().await;
+
+    health.mark(Instant::now() - SNAPSHOT_MAX_AGE);
+    install(&server, 80, true, Some("\"80\"")).await;
+    assert!(sync.poll().await.is_err());
+    assert_eq!(sync.proxy().snapshot().config_revision, 100);
+    assert!(!sync.proxy().cfg().head_passthrough);
+    assert!(!health.ready_at(Instant::now()));
+
+    install(&server, 101, true, Some("\"101\"")).await;
+    assert!(sync.poll().await.unwrap());
+    assert_eq!(sync.proxy().snapshot().config_revision, 101);
+    assert!(sync.proxy().cfg().head_passthrough);
+    assert!(health.ready_at(Instant::now()));
+}
+
+#[tokio::test]
 async fn rejected_snapshot_keeps_the_applied_etag_and_does_not_renew_health() {
     let server = MockServer::start().await;
     install(&server, 90, false, Some("\"90\"")).await;

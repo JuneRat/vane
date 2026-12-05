@@ -10,8 +10,8 @@
 | 合并ID | 原始编号 | 状态 | Commit Hash | 验证方式与结果 | 备注 |
 | --- | --- | --- | --- | --- | --- |
 | AUD-01 | CODEX-L3-02 | DONE | `725761c` | fmt / 严格 Clippy / workspace test 全通过（362 passed，183 ignored）；搜索 Mock 4 项、隔离 PG 审批 3 项通过 | 显式搜索完整性，证据不足保留审批 |
-| AUD-02 | CODEX-L1-02 | PENDING_VERIFY | 本提交，提交后登记哈希 | fmt / 严格 Clippy / workspace test 全通过（366 passed，183 ignored）；3 项同步 Mock＋2 项 snapshot 回归通过 | 代码已修复；真实 core 数据库恢复与节点摘流/重启演练待验证 |
-| AUD-05 | CODEX-L3-01 | TODO | — | auto-test，待执行 | 首次安装真实修订 |
+| AUD-02 | CODEX-L1-02 | PENDING_VERIFY | `c3f8a58` | fmt / 严格 Clippy / workspace test 全通过（366 passed，183 ignored）；3 项同步 Mock＋2 项 snapshot 回归通过 | 代码已修复；真实 core 数据库恢复与节点摘流/重启演练待验证 |
+| AUD-05 | CODEX-L3-01 | DONE | 本提交，提交后登记哈希 | fmt / 严格 Clippy / workspace test 全通过（367 passed，183 ignored）；4 项组合快照回归通过 | 首次安装真实修订 |
 | AUD-06 | CODEX-L2-02 | TODO | — | auto-test，待执行 | DB 错误保持审批可重试 |
 
 ## 验证基线
@@ -31,3 +31,8 @@
 - 条件请求、快照安装和 ETag 确认串行执行；拒绝低修订不续健康、不提交错误 ETag，并保留现有使用计数。304 必须关联已应用 ETag，携带不同 ETag 的响应拒绝。
 - 新增 3 项真实 HTTP Mock 同步测试与 1 项计数保留回归，覆盖低修订、错误/无条件 304、正常前进和并发轮询；完整提交门禁通过。
 - 架构及 operations-p2 已写明协调恢复流程。自动化验证没有执行真实数据库备份回退，故保留 PENDING_VERIFY：隔离环境恢复 core 数据库至低修订，确认旧 proxy 持续同步失败并在 90 秒阈值后 `/healthz` 为 503；核对恢复配置，将节点摘流重启，确认新快照、路由、健康后恢复流量。应与 AUD-05 成组部署后演练。
+
+### AUD-05
+
+- 新增版本化 ProxyState 初始化入口，bootstrap 在发布服务状态前原子保留 cfg/table/config_revision；既有无版本构造入口继续使用 0。
+- 新增首次 100→304→80 拒绝→101 接受的真实 HTTP Mock 回归；与 AUD-02 的全部快照测试及完整门禁通过。architecture §9、database §2.12 已同步。
