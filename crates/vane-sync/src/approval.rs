@@ -39,7 +39,7 @@ use vane_drivers::{DriverError, ErrorKind, StorageDriver};
 
 use crate::{
     Channel, QuotaGovernor, RootDir, SyncEngine, SyncError, error::Result, fsops,
-    materialize::prune_empty_dirs_sync, names,
+    materialize::unlink_owned, names,
 };
 
 /// Which pending entries an approval/rejection applies to.
@@ -353,7 +353,7 @@ impl SyncEngine {
                 });
                 continue;
             }
-            unlink_with(&self.blocking_fs, &root, &fresh).await?;
+            unlink_owned(&self.blocking_fs, &root, &self.policy(), &fresh).await?;
             // One short transaction: DELETED (path kept for the audit) and
             // APPROVED_EXECUTED land together (database.md §4.4 #4).
             match pending_deletes::approve_together(
@@ -437,26 +437,6 @@ impl SyncEngine {
         }
         Ok(report)
     }
-}
-
-/// Unlink relative to the verified root; `ENOENT` is success.
-async fn unlink_with(worker: &crate::BlockingFs, root: &RootDir, file: &MediaFile) -> Result<()> {
-    let (dirs, name) = names::split_remote(file.local_rel_path().unwrap_or_default())?;
-    let dirs: Vec<String> = dirs.into_iter().map(str::to_owned).collect();
-    let name = name.to_owned();
-    let root = root.file().try_clone()?;
-    worker
-        .run(move || {
-            let refs: Vec<&str> = dirs.iter().map(String::as_str).collect();
-            match fsops::open_dir_below(&root, &refs, false) {
-                Ok(dir) => fsops::unlink_file(&dir, &name)?,
-                Err(error) if fsops::is_not_found(&error) || fsops::is_not_dir(&error) => {}
-                Err(error) => return Err(error),
-            }
-            prune_empty_dirs_sync(&root, &refs)
-        })
-        .await?;
-    Ok(())
 }
 
 #[derive(Debug, thiserror::Error)]

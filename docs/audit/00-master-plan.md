@@ -1,6 +1,6 @@
 # Codex / GPT 审计汇总裁决与修复路线图
 
-STATUS: PHASE1_REPAIRED / 7_DONE / 1_PENDING_VERIFY / 7_TODO / 1_DEFERRED
+STATUS: PHASE2_IN_PROGRESS / 8_DONE / 1_PENDING_VERIFY / 6_TODO / 1_DEFERRED
 
 - 重新裁决日期：2026-12-05，Asia/Shanghai。
 - 重新裁决时核验基线：`main` @ `5a90a17b95a12ec3df85d43aee5a5e06fbacf286`，`0.4.0-dev`，包含既有未提交工作树。原始报告大多记录 `1149771`；GPT L2 在修复并行进行时读取过变化中的工作树，GPT L3 未重新确认 HEAD，因此不得把所有报告当作同一提交的快照。
@@ -19,13 +19,13 @@ STATUS: PHASE1_REPAIRED / 7_DONE / 1_PENDING_VERIFY / 7_TODO / 1_DEFERRED
 
 | 当前处置状态 | P1 | P2 | 合计 | 含义 |
 | --- | ---: | ---: | ---: | --- |
-| DONE | 2 | 5 | 7 | AUD-01/05/06/10/12/13/16，源码与回归验证相符 |
+| DONE | 3 | 5 | 8 | AUD-01/05/06/10/11/12/13/16，源码与回归验证相符 |
 | PENDING_VERIFY | 1 | 0 | 1 | AUD-02，代码和自动化已完成，真实恢复演练未完成 |
-| TODO | 3 | 4 | 7 | 仍有明确待处理工作 |
+| TODO | 2 | 4 | 6 | 仍有明确待处理工作 |
 | DEFERRED | 0 | 1 | 1 | AUD-14，已声明的容量限制，等待测量驱动的治理 |
 | 合计 | 6 | 10 | 16 | 已修复项保留发现时的严重度用于追溯 |
 
-因此，**仍有代码或部署治理待处理的项目为 8 项（3 个 P1、5 个 P2，含 1 个 DEFERRED）；另有 1 项仅待人工演练。** 不能把历史 P1 六项说成当前仍有六项代码缺陷，局部修复完成不代表审计已全部关闭。
+因此，**仍有代码或部署治理待处理的项目为 7 项（2 个 P1、5 个 P2，含 1 个 DEFERRED）；另有 1 项仅待人工演练。** 不能把历史 P1 六项说成当前仍有六项代码缺陷，局部修复完成不代表审计已全部关闭。
 
 独立性采用保守口径：
 
@@ -41,7 +41,7 @@ STATUS: PHASE1_REPAIRED / 7_DONE / 1_PENDING_VERIFY / 7_TODO / 1_DEFERRED
 没有足够证据列出三个严格的跨厂商共识风险。按当前影响列出三个最高优先风险组：
 
 1. **AUD-04：core 未按当前实例授权约束旧快照请求。** 两份来源报告共识且源码已核实，解绑/停用后的新取链仍需强制约束。
-2. **AUD-11：历史路径登记不能识别外部替换。** 普通更新、移动和删除仍可能破坏同名外部对象。
+2. **AUD-11 已修复：当前对象强指纹保护。** 更新、移动、自动删和审批删保留不符对象；59 项隔离 PG 回归通过。检查与 syscall 间外部写者竞态边界已写入契约。
 3. **AUD-03：新 Token 的唯一副本可能在强制取消或进程退出时丢失。** 普通播放取消已有保护，问题有明确故障前提。
 
 **AUD-10 的页提交检查点已修复并通过双 worker PG 中断回归。** AUD-02/05 修复了快照应用确认，但健康报告正确不等于旧节点的新取链已经被 core 强制撤权。优先级不依赖尚未发生的实际损失，也不把任何一项 P1 默认视为已接受风险。
@@ -60,7 +60,7 @@ STATUS: PHASE1_REPAIRED / 7_DONE / 1_PENDING_VERIFY / 7_TODO / 1_DEFERRED
 | AUD-08 | CODEX-L1-03 | [已核实] 源码＋既有局部探针 | P2 | 排空未关闭准入，也未等待所有生产者 | `crates/vane-server/src/app.rs :: RunRegistry::spawn / drain`；`crates/vane-server/src/main.rs :: run` | TODO / Phase 2；先于 AUD-03 停机验收 |
 | AUD-09 | CODEX-L1-04 | [已核实] 源码＋既有序列化探针 | P2 | 每实例重复全任务根，合法配置可超过传输上限 | `crates/vane-server/src/sidecar.rs :: Snapshot::capture / read_json` | TODO / Phase 2 |
 | AUD-10 | GPT-L3-01 | [已核实] 源码链路；隔离受限不加票 | P1 | 全局游标先推进，跨 worker 的 staging 提交未同步 | `crates/vane-sync/src/pipeline.rs :: bfs_worker`；`crates/vane-db/src/repos/sync_runs.rs :: commit_page` | DONE / Phase 1 后续已执行 |
-| AUD-11 | GPT-L2-01、GPT-L3-02 | [已核实] 源码链路 | P1 | 外部替换后仍按历史登记路径更新、移动或删除 | `crates/vane-sync/src/materialize.rs :: ensure_owned_content / move_row`；`crates/vane-sync/src/deletes.rs :: unlink_registered`；`crates/vane-sync/src/approval.rs :: unlink_with` | TODO / Phase 2 优先 |
+| AUD-11 | GPT-L2-01、GPT-L3-02 | [已核实] 源码链路 | P1 | 外部替换后仍按历史登记路径更新、移动或删除 | `crates/vane-sync/src/materialize.rs :: ensure_owned_content / move_row`；`crates/vane-sync/src/deletes.rs :: unlink_registered`；`crates/vane-sync/src/materialize.rs :: unlink_owned` | DONE / Phase 2 |
 | AUD-12 | GPT-L2-02、GPT-L3-03 | [已核实] 源码链路 | P2 | 审批复核提前报告成功，真实 429 不反馈共享冷却 | `crates/vane-sync/src/approval.rs :: RecheckCtx::acquire / remote_state`；`crates/vane-sync/src/quota.rs :: QuotaGovernor::on_success` | DONE / Phase 1 后续已执行 |
 | AUD-13 | GPT-L2-03、GPT-L3-04 | [已核实] ISOLATION_LIMITED | P2 | pending 凭据被拒时，只凭 token 不同误用数据库旧值 | `crates/vane-server/src/token.rs :: TokenOrchestrator::refresh_rejected / try_persist_pending` | DONE / Phase 1 后续已执行 |
 | AUD-14 | GPT-L1-03 | [已核实] 已知容量限制 | P2 | 部分运行仍加载全任务路径，FULL/staging 线性驻留 | `crates/vane-sync/src/materialize.rs :: run`；`crates/vane-db/src/repos/media_files.rs :: live_local_paths` | DEFERRED / Phase 3 测量后定界 |
@@ -393,7 +393,7 @@ vane_pg_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 
 | 项目 | 改动范围 | 验证类型 | 前置依赖 | 验收指标 | 回滚方案 |
 | --- | --- | --- | --- | --- | --- |
-| AUD-11 TODO | 先定义外部改写/替换的托管语义；统一普通更新、移动源、自动删、审批删的对象归属验证与冲突状态，更新 architecture/database | auto-test；NAS 文件系统 manual-verify | 无；保留 AUD-01/06 的远端/DB 保护 | 合成外部替换后四种操作均保留对象且不记虚假成功；原内容、缺失、symlink、无 SHA1 元数据、意向恢复对照；明确检查/syscall 间外部写者边界 | 停止受影响破坏性操作后回退；保留冲突证据和磁盘对象，禁止为降级自动覆盖 |
+| AUD-11 DONE | 先定义外部改写/替换的托管语义；统一普通更新、移动源、自动删、审批删的对象归属验证与冲突状态，更新 architecture/database | auto-test；NAS 文件系统 manual-verify | 无；保留 AUD-01/06 的远端/DB 保护 | 合成外部替换后四种操作均保留对象且不记虚假成功；原内容、缺失、symlink、无 SHA1 元数据、意向恢复对照；明确检查/syscall 间外部写者边界 | 停止受影响破坏性操作后回退；保留冲突证据和磁盘对象，禁止为降级自动覆盖 |
 | AUD-04 TODO | resolve 携带可信实例作用域，core 按已提交绑定校验，明确 shared/strict 与旧节点行为 | auto-test＋manual-verify | AUD-02/05 代码基线已有；配合 AUD-09 协议升级 | snapshot 故障、resolve 可达，解绑/停用后在约定强制期限内拒绝新取链；含缓存命中、保存成功重载失败、空集、跨实例与在途请求；真实 resolver＋隔离 PG | core/proxy 按兼容矩阵成组回退；旧授权节点摘流重新加载，不退为 shared |
 | AUD-08 TODO | registry 封闭准入，汇合 scheduler 等生产者，拒绝派发的 reservation 清理，总停机预算 | auto-test | 无；AUD-03 停机部分的前置 | close 与 spawn 互斥；生产者 DB 等待后释放也不能在 drain 后派发；无遗留运行；关键凭据与 blocking 文件锁租约得到收尾 | 停调度/管理派发、等待关键工作完成后回退；保留恢复记录 |
 | AUD-03 TODO | 受管理刷新/持久化所有权、账号锁/CAS、pending 重试、关池顺序与退出恢复策略；需要持久恢复时单独评审加密记录与重放 | auto-test；持久恢复 manual-verify | AUD-08 完整停机；与 AUD-13 共用版本语义 | A：首次 CAS/退避/停机 abort 不丢唯一副本；B：已收到新凭据、持续写失败、重建进程后仍可恢复，或明确留存未解决风险；CAS 冲突/账号删除/DB 恢复均覆盖，不记录明文 Token | 停刷新、排空关键任务和恢复记录后回退；按当前版本使用凭据，禁止还原旧 Token；A/B 未全部处理不标 DONE |

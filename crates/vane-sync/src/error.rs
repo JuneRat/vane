@@ -7,6 +7,9 @@ use vane_drivers::DriverError;
 /// Everything the sync engine can fail with.
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
+    /// The registered path no longer proves ownership of the current object.
+    #[error("local ownership cannot be verified: {0}")]
+    LocalOwnershipConflict(String),
     /// Invalid, stale or ineligible operator file selection.
     #[error("file repair selection: {0}")]
     RepairSelection(String),

@@ -289,8 +289,8 @@ fn strm_content(ctx: &RunCtx<'_>, item: &SyncRunItemRow) -> Result<StrmUrl> {
     ))
 }
 
-/// Whether a regular file sits at `rel` (symlinks and directories do not count).
-async fn exists_regular(ctx: &RunCtx<'_>, rel: &str) -> Result<bool> {
+/// Whether any object occupies `rel`; this is not proof of ownership.
+async fn exists_entry(ctx: &RunCtx<'_>, rel: &str) -> Result<bool> {
     let (dirs, name) = names::split_remote(rel)?;
     let dirs: Vec<String> = dirs.into_iter().map(str::to_owned).collect();
     let name = name.to_owned();
@@ -300,13 +300,12 @@ async fn exists_regular(ctx: &RunCtx<'_>, rel: &str) -> Result<bool> {
         .blocking_fs
         .run(move || {
             let refs: Vec<&str> = dirs.iter().map(String::as_str).collect();
-            let Ok(dir) = fsops::open_dir_below(&root, &refs, false) else {
-                return Ok(false);
+            let dir = match fsops::open_dir_below(&root, &refs, false) {
+                Ok(dir) => dir,
+                Err(error) if fsops::is_not_found(&error) => return Ok(false),
+                Err(error) => return Err(error),
             };
-            Ok(matches!(
-                fsops::entry_kind(&dir, &name)?,
-                Some(fsops::EntryKind::Regular)
-            ))
+            Ok(fsops::entry_kind(&dir, &name)?.is_some())
         })
         .await?)
 }
@@ -331,6 +330,44 @@ fn fingerprint_for_row(policy: &crate::SyncPolicy, row: &DomainFile) -> Result<F
             sha1: row.sha1().cloned(),
         })
     }
+}
+
+/// Both automatic and approved deletion use the same current-content proof.
+/// Missing objects are idempotent success; unknown objects remain untouched.
+/// The task lock excludes Vane writers, not external writers between syscalls.
+pub(crate) async fn unlink_owned(
+    worker: &crate::BlockingFs,
+    root: &crate::RootDir,
+    policy: &crate::SyncPolicy,
+    row: &DomainFile,
+) -> Result<u32> {
+    let Some(rel) = row.local_rel_path() else {
+        return Ok(0);
+    };
+    let (dirs, name) = names::split_remote(rel)?;
+    let dirs: Vec<String> = dirs.into_iter().map(str::to_owned).collect();
+    let name = name.to_owned();
+    let root = root.file().try_clone()?;
+    let expected = fingerprint_for_row(policy, row)?;
+    let aliases = policy.internal_base_aliases.clone();
+    let removed = worker
+        .run(move || {
+            let refs: Vec<&str> = dirs.iter().map(String::as_str).collect();
+            match fsops::open_dir_below(&root, &refs, false) {
+                Ok(dir) => match fsops::read_regular(&dir, &name, expected.max_bytes())? {
+                    ReadOutcome::Absent => {}
+                    ReadOutcome::Content(bytes) if expected.matches(&aliases, &bytes) => {
+                        fsops::unlink_file(&dir, &name)?;
+                    }
+                    _ => return Ok(None),
+                },
+                Err(error) if fsops::is_not_found(&error) => {}
+                Err(error) => return Err(error),
+            }
+            prune_empty_dirs_sync(&root, &refs).map(Some)
+        })
+        .await?;
+    removed.ok_or_else(|| SyncError::LocalOwnershipConflict(rel.to_owned()))
 }
 
 /// Snapshot of the registered local path; never returns file contents or URLs.
@@ -460,9 +497,23 @@ async fn converge_orphan_intent(ctx: &RunCtx<'_>, row: &DomainFile) -> Result<()
         FileStatus::Moving => {
             let old = current.local_rel_path().unwrap_or_default().to_owned();
             let new = current.pending_target_path().unwrap_or_default().to_owned();
-            let next = if exists_regular(ctx, &old).await? {
+            let fp = row_fingerprint(ctx, &current)?;
+            let old_content = read_target(ctx, &old, fp.max_bytes()).await?;
+            let next = if matches!(&old_content, ReadOutcome::Content(b) if fp.matches(&ctx.policy.internal_base_aliases, b))
+            {
                 // The move never happened: the file is still at the old path.
                 t(FileStatus::Active, Some(&old))
+            } else if !matches!(old_content, ReadOutcome::Absent) {
+                conflict_move(
+                    ctx,
+                    id,
+                    current.row_version(),
+                    &old,
+                    &new,
+                    "source ownership changed",
+                )
+                .await?;
+                return Err(SyncError::LocalOwnershipConflict(old));
             } else if holds_own_bytes(ctx, &current, &new).await? {
                 // The rename completed before the crash.
                 t(FileStatus::Active, Some(&new))
@@ -492,7 +543,7 @@ async fn read_target(ctx: &RunCtx<'_>, rel: &str, max: u64) -> Result<ReadOutcom
             let dir = match fsops::open_dir_below(&root, &refs, false) {
                 Ok(d) => d,
                 // The parent never got created before the crash: nothing was written.
-                Err(e) if fsops::is_not_found(&e) || fsops::is_not_dir(&e) => {
+                Err(e) if fsops::is_not_found(&e) => {
                     return Ok(ReadOutcome::Absent);
                 }
                 Err(e) => return Err(e),
@@ -635,7 +686,7 @@ async fn sync_item(
             // The held path stays reserved whichever way this goes.
             let (dir, name) = split_local(&cur);
             taken.entry(dir).or_default().insert(name.to_owned());
-            if exists_regular(ctx, &cur).await? {
+            if holds_own_bytes(ctx, &row, &cur).await? {
                 // Blocked: the file stays at its old path; nothing is created
                 // at the target. Its content is brought in line in place first
                 // (an adopted object carries a new pick code), and only then
@@ -657,6 +708,12 @@ async fn sync_item(
                     .await?;
                 }
                 return Ok(());
+            }
+            if !matches!(
+                read_target(ctx, &cur, row_fingerprint(ctx, &row)?.max_bytes()).await?,
+                ReadOutcome::Absent
+            ) {
+                return Err(SyncError::LocalOwnershipConflict(cur));
             }
             // The source vanished (crash mid-move): fall through to step 5,
             // which re-creates the file at the target under the `WRITING`
@@ -703,7 +760,7 @@ async fn sync_item(
             // copy is re-created even if the remote did not change.
             let on_disk = owned
                 && row.local_rel_path() == Some(desired.as_str())
-                && exists_regular(ctx, &desired).await?;
+                && exists_entry(ctx, &desired).await?;
             if !on_disk || content_changed {
                 if ctx.downloads_halted() {
                     return Ok(());
@@ -1096,11 +1153,7 @@ async fn ensure_owned_content(
     let bytes_for_fs = bytes.to_vec();
     let fp_for_fs = fp.clone();
     let aliases = ctx.policy.internal_base_aliases.clone();
-    let repair_expected = ctx
-        .repair
-        .is_some()
-        .then(|| row_fingerprint(ctx, row))
-        .transpose()?;
+    let expected = row_fingerprint(ctx, row)?;
     let fsync = ctx.task.fsync_files();
     let outcome = ctx
         .engine
@@ -1109,8 +1162,8 @@ async fn ensure_owned_content(
             let refs: Vec<&str> = dirs.iter().map(String::as_str).collect();
             let dir = match fsops::open_dir_below(&root, &refs, false) {
                 Ok(dir) => dir,
-                Err(error) if fsops::is_not_found(&error) || fsops::is_not_dir(&error) => {
-                    return Ok(EnsureFsOutcome::ParentMissing(error.to_string()));
+                Err(error) if fsops::is_not_found(&error) => {
+                    return Ok(EnsureFsOutcome::Absent);
                 }
                 Err(error) => return Err(error),
             };
@@ -1122,10 +1175,8 @@ async fn ensure_owned_content(
                 ReadOutcome::Absent => return Ok(EnsureFsOutcome::Absent),
                 ReadOutcome::NotRegular(_) => return Ok(EnsureFsOutcome::NotRegular),
                 current => {
-                    if let Some(expected) = &repair_expected
-                        && !matches!(current, ReadOutcome::Content(ref content) if expected.matches(&aliases, content))
-                    {
-                        return Ok(EnsureFsOutcome::RepairOccupied);
+                    if !matches!(current, ReadOutcome::Content(ref content) if expected.matches(&aliases, content)) {
+                        return Ok(EnsureFsOutcome::Occupied);
                     }
                 }
             }
@@ -1145,31 +1196,11 @@ async fn ensure_owned_content(
     match outcome {
         EnsureFsOutcome::Unchanged => Ok(()),
         EnsureFsOutcome::Absent => create_at(ctx, row, rel, bytes, fp).await,
-        EnsureFsOutcome::ParentMissing(_) if ctx.repair.is_some() => {
-            create_at(ctx, row, rel, bytes, fp).await
-        }
-        EnsureFsOutcome::ParentMissing(error) => {
-            tracing::warn!(
-                path = rel,
-                error,
-                "owned path's directory is gone; file will be re-created next run"
-            );
-            ctx.record_fs_error();
-            Ok(())
-        }
-        EnsureFsOutcome::NotRegular => {
-            tracing::error!(
-                path = rel,
-                "owned path is a symlink/non-regular file; refusing to touch it"
-            );
-            ctx.record_fs_error();
-            Ok(())
-        }
-        EnsureFsOutcome::RepairOccupied => {
-            crate::repair::skip(ctx, row, IssueCode::RepairLocalOccupied);
-            Err(SyncError::RepairSelection(
-                "local content changed before repair".into(),
-            ))
+        EnsureFsOutcome::NotRegular | EnsureFsOutcome::Occupied => {
+            if ctx.repair.is_some() {
+                crate::repair::skip(ctx, row, IssueCode::RepairLocalOccupied);
+            }
+            Err(SyncError::LocalOwnershipConflict(rel.to_owned()))
         }
         EnsureFsOutcome::Rewritten => {
             ctx.stat(|s| s.rewritten += 1);
@@ -1180,10 +1211,9 @@ async fn ensure_owned_content(
 
 enum EnsureFsOutcome {
     Unchanged,
-    ParentMissing(String),
     Absent,
     NotRegular,
-    RepairOccupied,
+    Occupied,
     Rewritten,
 }
 
@@ -1221,6 +1251,11 @@ async fn move_row(ctx: &RunCtx<'_>, row: &DomainFile, from: &str, to: &str) -> R
                 Ok(dir) => dir,
                 Err(_) => return Ok(MoveFsOutcome::Unavailable),
             };
+            match fsops::read_regular(&from_dir, &from_name, expected.max_bytes())? {
+                ReadOutcome::Absent => {}
+                ReadOutcome::Content(bytes) if expected.matches(&aliases, &bytes) => {}
+                _ => return Ok(MoveFsOutcome::SourceConflict),
+            }
             let to_dir = match fsops::open_dir_below(&root, &to_refs, true) {
                 Ok(dir) => dir,
                 Err(_) => return Ok(MoveFsOutcome::Unavailable),
@@ -1264,12 +1299,16 @@ async fn move_row(ctx: &RunCtx<'_>, row: &DomainFile, from: &str, to: &str) -> R
         | MoveFsOutcome::Occupied { swept }
         | MoveFsOutcome::Unsupported { swept, .. }
         | MoveFsOutcome::Unclear { swept, .. } => *swept,
-        MoveFsOutcome::Unavailable => 0,
+        MoveFsOutcome::Unavailable | MoveFsOutcome::SourceConflict => 0,
     };
     if swept > 0 {
         ctx.stat(|s| s.temp_files_swept += swept);
     }
     match outcome {
+        MoveFsOutcome::SourceConflict => {
+            conflict_move(ctx, row.id(), version, from, to, "source ownership changed").await?;
+            return Err(SyncError::LocalOwnershipConflict(from.to_owned()));
+        }
         MoveFsOutcome::Moved { .. } => {
             settle(ctx, row.id(), version, FileStatus::Active, Some(to)).await?;
             let refs: Vec<&str> = cleanup_dirs.iter().map(String::as_str).collect();
@@ -1338,6 +1377,7 @@ async fn move_row(ctx: &RunCtx<'_>, row: &DomainFile, from: &str, to: &str) -> R
 }
 
 enum MoveFsOutcome {
+    SourceConflict,
     Moved {
         swept: u64,
     },

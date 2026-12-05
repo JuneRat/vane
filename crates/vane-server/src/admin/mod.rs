@@ -157,6 +157,11 @@ impl From<SyncError> for ApiError {
                 ApiError::new(StatusCode::CONFLICT, "stale_selection", e.to_string())
             }
             SyncError::RecheckAborted(m) => ApiError::conflict(m),
+            SyncError::LocalOwnershipConflict(_) => ApiError::new(
+                StatusCode::CONFLICT,
+                "local_ownership_conflict",
+                "local file ownership cannot be verified; file preserved",
+            ),
             SyncError::PathNotFound(m) => ApiError::not_found(m),
             SyncError::Unsupported(m) => ApiError::new(StatusCode::BAD_REQUEST, "unsupported", m),
             SyncError::Path(e) => ApiError::bad_request(e.to_string()),

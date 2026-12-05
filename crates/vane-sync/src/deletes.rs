@@ -22,7 +22,7 @@ use vane_core::{
 };
 use vane_db::repos::{media_files, pending_deletes, sync_runs};
 
-use crate::{SyncError, error::Result, fsops, names, pipeline::RunCtx};
+use crate::{SyncError, error::Result, pipeline::RunCtx};
 
 /// Returns `true` when the delete phase was frozen for approval.
 pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<bool> {
@@ -165,26 +165,9 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<bool> {
 /// directories it leaves empty. Only paths recorded in `media_files` ever
 /// reach this function.
 pub(crate) async fn unlink_registered(ctx: &RunCtx<'_>, row: &MediaFile) -> Result<()> {
-    let Some(rel) = row.local_rel_path() else {
-        return Ok(());
-    };
-    let (dirs, name) = names::split_remote(rel)?;
-    let dirs: Vec<String> = dirs.into_iter().map(str::to_owned).collect();
-    let name = name.to_owned();
-    let root = ctx.root.file().try_clone()?;
-    let removed = ctx
-        .engine
-        .blocking_fs
-        .run(move || {
-            let refs: Vec<&str> = dirs.iter().map(String::as_str).collect();
-            match fsops::open_dir_below(&root, &refs, false) {
-                Ok(dir) => fsops::unlink_file(&dir, &name)?,
-                Err(error) if fsops::is_not_found(&error) || fsops::is_not_dir(&error) => {}
-                Err(error) => return Err(error),
-            }
-            crate::materialize::prune_empty_dirs_sync(&root, &refs)
-        })
-        .await?;
+    let removed =
+        crate::materialize::unlink_owned(&ctx.engine.blocking_fs, &ctx.root, &ctx.policy, row)
+            .await?;
     if removed > 0 {
         ctx.stat(|s| s.empty_dirs_removed += u64::from(removed));
     }

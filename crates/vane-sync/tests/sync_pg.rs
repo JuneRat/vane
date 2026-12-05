@@ -14,6 +14,8 @@ mod common;
 mod event_cases;
 #[path = "sync_pg/filters.rs"]
 mod filter_cases;
+#[path = "sync_pg/ownership.rs"]
+mod ownership_cases;
 #[path = "sync_pg/repair.rs"]
 mod repair_cases;
 

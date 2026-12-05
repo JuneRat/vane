@@ -151,7 +151,7 @@
 | `play_key` | `VARCHAR(128)` | 可空（仅 `VIDEO` 必填，如 115 `pick_code`） |
 | `file_category` | `VARCHAR(32)` | `NOT NULL`，`VIDEO` / `SUBTITLE` / `NFO` / `IMAGE` |
 | `remote_rel_path` | `TEXT` | `NOT NULL` |
-| `local_rel_path` | `TEXT` | 可空；**精确代表 Vane 当前在磁盘上实际持有的相对路径**（`CONFLICT_CREATE` 未曾落盘时为 `NULL`） |
+| `local_rel_path` | `TEXT` | 可空；**Vane 登记并预约的相对路径；当前对象的归属须按 §4.5 强指纹重验**（`CONFLICT_CREATE` 未曾落盘时为 `NULL`） |
 | `pending_target_path` | `TEXT` | 可空；`MOVING` 写前意向或 `CONFLICT_MOVE` 阻塞时的目标相对路径 |
 | `size_bytes` | `BIGINT` | `NOT NULL` |
 | `sha1` | `VARCHAR(64)` | 可空，小写十六进制 |
@@ -376,8 +376,9 @@
 - **移动（`MOVING` 意向）**：
   1. 移盘前先在 DB 写入 `status = 'MOVING'`（保留 `local_rel_path = old_path`，写入 `pending_target_path = new_path`）；
   2. 执行 `renameat_with(NOREPLACE)`，成功后提交 `local_rel_path = new_path`、`pending_target_path = NULL`、`status = 'ACTIVE'`；
-  3. **崩溃恢复**：下次扫描发现残留 `MOVING` 行：若 `old_path` 仍在 → 移盘未发生，回 `ACTIVE` 旧路径并按当前远端路径重新执行移动；若 `old_path` 已不在且 `new_path` 为常规文件且**通过上述强指纹校验** → 移盘已完成，直接收敛为 `local_rel_path = new_path`、`status = 'ACTIVE'`；若 `old_path` 已不在而 `new_path` 上的文件**指纹不符**（外来文件恰好占用目标）→ **严禁纳管、严禁触碰目标**：远端仍在时置 `CONFLICT_MOVE` 并回退为新建流程（`WRITING` → 目标被占则 `CONFLICT_CREATE`），远端已消失时直接 `DELETED`（`local_rel_path = NULL`）；两者均不在 → `DELETED`。"仅存在常规文件"绝不足以判定移盘完成——纳管后紧随的内容校验会用替换式 `rename` 覆盖它。残留 `WRITING` 行的父目录尚未创建（`ENOENT`）视同目标缺失。
-- **物理删除**：本地 `unlinkat` 视 `ENOENT` 为幂等成功，再提交 DB `status = 'DELETED'`；若删盘后、提交 DB 前崩溃，下次扫描遇 `ENOENT` 自动收敛为 `DELETED`。残留 `.vane.tmp.*` 在同步遍历对应目录时顺带清理。
+  3. **崩溃恢复**：下次扫描发现残留 `MOVING` 行：若 `old_path` 仍在且匹配原记录强指纹 → 移盘未发生，回 `ACTIVE` 旧路径并按当前远端路径重新执行移动；旧路径为外来内容或不可验证对象时保留对象并记 `CONFLICT_MOVE`，不把它恢复为受管文件；若 `old_path` 已不在且 `new_path` 为常规文件且**通过上述强指纹校验** → 移盘已完成，直接收敛为 `local_rel_path = new_path`、`status = 'ACTIVE'`；若 `old_path` 已不在而 `new_path` 上的文件**指纹不符**（外来文件恰好占用目标）→ **严禁纳管、严禁触碰目标**：远端仍在时置 `CONFLICT_MOVE` 并回退为新建流程（`WRITING` → 目标被占则 `CONFLICT_CREATE`），远端已消失时直接 `DELETED`（`local_rel_path = NULL`）；两者均不在 → `DELETED`。"仅存在常规文件"绝不足以判定移盘完成——纳管后紧随的内容校验会用替换式 `rename` 覆盖它。残留 `WRITING` 行的父目录尚未创建（`ENOENT`）视同目标缺失。
+- **当前对象归属**：强指纹同样约束普通内容更新、移动源和物理删除，使用操作前已登记的内容事实，而非即将写入的新 SHA1/播放键。外部改写/替换不因路径登记而继续获得覆盖/移动/删除授权；无 SHA1 元数据也不能猜测。更新失败不刷新内容事实；移动冲突保留原路径与目标；删除冲突不转 `DELETED`，审批不转 `APPROVED_EXECUTED` 或 `SKIPPED_STALE`，仍为 `PENDING`。缺失可重建/幂等删除，与待写目标字节一致可零写入收敛。检查与 syscall 之间的外部写者竞争边界见 architecture §6.4。
+- **物理删除**：自动与审批删除共用 `unlink_owned`，先以原记录强指纹校验当前对象；校验失败返回类型化 `LocalOwnershipConflict` 且不清理目录。本地 `unlinkat` 视 `ENOENT` 为幂等成功，再提交 DB `status = 'DELETED'`；若删盘后、提交 DB 前崩溃，下次扫描遇 `ENOENT` 自动收敛为 `DELETED`。残留 `.vane.tmp.*` 在同步遍历对应目录时顺带清理。
 
 ---
 

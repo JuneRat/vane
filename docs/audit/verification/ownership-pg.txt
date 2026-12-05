@@ -1,0 +1,93 @@
+   Compiling vane-sync v0.4.0-dev (/Users/sun/Code/vane/crates/vane-sync)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.09s
+     Running tests/sync_pg.rs (target/debug/deps/sync_pg-d7844ae5a4e3181d)
+
+running 4 tests
+
+thread 'ownership_cases::current_ownership_guards_automatic_and_approved_deletes' (48026760) panicked at crates/vane-sync/tests/sync_pg.rs:75:10:
+called `Result::unwrap()` on an `Err` value: LocalOwnershipConflict("A.strm")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test ownership_cases::current_ownership_guards_automatic_and_approved_deletes ... FAILED
+test ownership_cases::current_ownership_checks_orphan_move_source_before_recovery ... ok
+
+thread 'ownership_cases::current_ownership_metadata_uses_previous_hash_and_refuses_unknown_hash' (48026762) panicked at crates/vane-sync/tests/sync_pg.rs:75:10:
+called `Result::unwrap()` on an `Err` value: LocalOwnershipConflict("A.nfo")
+test ownership_cases::current_ownership_metadata_uses_previous_hash_and_refuses_unknown_hash ... FAILED
+test ownership_cases::current_ownership_guards_updates_and_moves ... ok
+
+failures:
+
+failures:
+    ownership_cases::current_ownership_guards_automatic_and_approved_deletes
+    ownership_cases::current_ownership_metadata_uses_previous_hash_and_refuses_unknown_hash
+
+test result: FAILED. 2 passed; 2 failed; 0 ignored; 0 measured; 55 filtered out; finished in 0.79s
+
+error: test failed, to rerun pass `-p vane-sync --test sync_pg`
+   Compiling vane-sync v0.4.0-dev (/Users/sun/Code/vane/crates/vane-sync)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.02s
+     Running tests/sync_pg.rs (target/debug/deps/sync_pg-d7844ae5a4e3181d)
+
+running 59 tests
+test blocked_move_keeps_the_old_path_reserved_for_later_files ... ok
+test blocked_move_with_a_vanished_source_recreates_without_clobbering ... ok
+test blocked_adoption_keeps_the_held_copy_playable_and_retries_the_move ... ok
+test approval_incomplete_search_keeps_pending_until_presence_or_absence_is_proven ... ok
+test approval_protocol_failure_aborts_and_stale_entries_are_skipped ... ok
+test blocked_move_refreshes_the_held_copy_before_recording_new_facts ... ok
+test crash_leftover_intents_converge_by_fingerprint ... ok
+test changed_metadata_is_re_downloaded_and_a_failed_download_keeps_the_signal ... ok
+test disabled_tasks_refuse_to_run_unless_forced ... ok
+test approval_cases::approval_database_read_failures_preserve_pending_and_allow_retry ... ok
+test checkpoint_cases::concurrent_checkpoint_failed_commit_preserves_files ... ok
+test event_cases::event_batch_merges_same_directory_and_counts_actual_retry_attempts ... ok
+test event_cases::event_batch_membership_survives_pause_and_fences_new_generations ... ok
+test event_cases::event_debounce_shares_directory_deadline_and_continuous_arrivals_have_a_cap ... ok
+test event_cases::event_due_work_limits_tasks_and_hints_and_skips_busy_tasks ... ok
+test event_cases::event_snapshot_and_work_are_atomic_and_generation_fenced ... ok
+test delete_budget_freezes_then_approval_rechecks_and_executes ... ok
+test event_cases::event_batch_uses_live_ancestors_for_coverage_and_keeps_root_shallow ... ok
+test event_cases::event_batch_resume_reloads_paths_and_supports_legacy_singleton_checkpoints ... ok
+test approval_cases::approval_quota_feedback_follows_real_search_and_listing_results ... ok
+test event_cases::full_cooldown_requires_manual_same_directory_and_never_auto_resumes ... ok
+test copy_then_delete_on_the_netdisk_is_matched_as_a_move ... ok
+test event_cases::event_batch_page_limit_is_shared_between_seed_directories ... ok
+test event_cases::manual_full_scope_is_literal_and_preserves_siblings_and_watermark ... ok
+test failing_directory_aborts_the_run_and_deletes_nothing ... ok
+test first_scan_materialises_strm_and_metadata_then_is_a_noop ... ok
+test event_cases::event_directory_pages_are_bounded_without_missing_or_delete_effects ... ok
+test filter_cases::excluded_crash_intents_resume_only_after_policy_reincludes_them ... ok
+test foreign_files_are_never_overwritten_but_vane_files_are_adopted ... ok
+test filter_cases::task_filters_protect_existing_files_and_skip_excluded_subtrees ... ok
+test event_cases::root_event_is_shallow_and_directory_move_updates_only_its_subtree ... ok
+test fs_error_on_an_owned_file_never_counts_as_remote_missing ... ok
+test full_scan_keeps_failed_directory_gate_across_cooldown ... ok
+test kicked_tokens_are_refreshed_per_request_and_reauth_marks_the_account ... ok
+test filter_cases::all_sync_modes_apply_task_threshold_and_metadata_rules ... ok
+test metadata_reauth_aborts_full_run_before_delete ... ok
+test metadata_link_429_pauses_full_delete_and_resumes_materialization ... ok
+test moving_orphan_with_a_foreign_target_is_neither_adopted_nor_unlinked ... ok
+test ownership_cases::current_ownership_checks_orphan_move_source_before_recovery ... ok
+test missing_files_follow_the_grace_period_then_are_deleted ... ok
+test checkpoint_cases::concurrent_checkpoint_interruption_replays_both_workers ... ok
+test repair_cases::admitted_repair_can_be_stopped_before_any_remote_or_local_work ... ok
+test rate_limit_pauses_with_checkpoint_and_resumes_without_replaying ... ok
+test repair_cases::rebuild_is_selected_missing_only_and_never_advances_deletion_or_watermark ... ok
+test reject_keeps_the_file_and_protects_it ... ok
+test repair_cases::repair_refuses_stale_cross_task_frozen_deleted_and_busy_selections ... ok
+test remote_rename_moves_with_noreplace_and_conflict_keeps_old_path ... ok
+test repair_cases::repair_resume_rechecks_remote_facts_and_preserves_exact_selection ... ok
+test repair_cases::repair_rejects_cross_root_ancestor_and_symlink_parent ... ok
+test repair_cases::retry_recovers_create_move_and_initial_metadata_download_failures ... ok
+test writing_orphan_without_a_parent_directory_converges_to_deleted ... ok
+test root_level_files_reserve_their_names_across_scans ... ok
+test symlinked_directory_inside_the_root_is_never_followed ... ok
+test sticky_naming_never_renames_an_active_strm ... ok
+test rescan_after_db_wipe_adopts_by_strong_fingerprint_only ... ok
+test startup_reconciliation_archives_stale_runs_and_keeps_one_resumable ... ok
+test ownership_cases::current_ownership_metadata_uses_previous_hash_and_refuses_unknown_hash ... ok
+test ownership_cases::current_ownership_guards_updates_and_moves ... ok
+test ownership_cases::current_ownership_guards_automatic_and_approved_deletes ... ok
+
+test result: ok. 59 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.11s
+

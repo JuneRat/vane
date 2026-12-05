@@ -1,4 +1,21 @@
-# 审计 Phase 1 修复日志
+# 审计修复日志
+
+## 2026-12-05 Phase 2 继续修复
+
+用户要求“继续修复剩下的”，授权继续处理剩余路线图并沿用独立提交；历史记录与报告保留。
+
+| 合并ID | 状态 | Commit Hash | 验证与边界 |
+| --- | --- | --- | --- |
+| AUD-11 | DONE | 本提交，后续回填 | 格式、严格 workspace Clippy、workspace test 全通过（369 passed / 193 ignored / 0 failed）；隔离 PostgreSQL 同步集成 59 passed |
+
+### AUD-11 当前对象归属
+
+- 普通更新、移动源及自动/审批删除统一按原登记内容核验：STRM 规范 URL/别名，元数据非空 SHA1＋大小；不符、symlink、无 SHA1 元数据均不覆盖、移走或删除。删除共用 `unlink_owned`，缺失仍幂等成功。
+- 更新冲突保留旧内容事实并报告文件错误；移动记 CONFLICT_MOVE；审批保留 PENDING、返回 409 local_ownership_conflict，跳过远端复核不能绕过。修复了 MOVING 孤儿意向仅凭旧路径存在就重新纳管的入口；父目录非目录不再当作缺失。
+- 4 项新 PG 测试共覆盖 30 组场景：原地改写、原子替换、symlink、缺失/原件对照、元数据无 SHA1/原 SHA1、意向恢复和后续重试；全部 59 项同步 PG 回归通过。初次 2 个用例误用只接受成功报告的辅助函数；改为验证实际类型化错误、终态与 deleted=0 后通过。
+- [PG 输出](verification/ownership-pg.txt)、[Clippy](verification/ownership-clippy.txt)、[workspace](verification/ownership-workspace.txt) 留存。使用新临时 PostgreSQL 18 与临时目录，未操作既有数据库或媒体文件。NAS 真机文件系统未验证；强指纹检查与 syscall 非跨进程原子，外部写者须协调停写，契约明确不保证抵御并发恶意替换。
+
+当前合计：8 DONE / 1 PENDING_VERIFY / 6 TODO / 1 DEFERRED。AUD-02 实际恢复演练及其余项继续保留。
 
 - 起始日期：2026-12-05，Asia/Shanghai。
 - 路线图：[00-master-plan.md](00-master-plan.md)。本日志记录重新裁决前已执行的 Phase 1 四项：AUD-01/02/05/06；Phase 2 尚未执行。2026-12-05 重新裁决已将 GPT 报告纳入总计划，新增的 Phase 1 候选不属于这里的历史修复批次。
