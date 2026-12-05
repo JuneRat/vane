@@ -211,7 +211,6 @@ pub struct SearchRow {
 #[derive(Debug, Clone, Deserialize)]
 pub struct SearchResponse {
     /// Rows.
-    #[serde(default)]
     pub data: Vec<SearchRow>,
 }
 

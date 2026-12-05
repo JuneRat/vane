@@ -10,7 +10,8 @@
 //!    `search_by_sha1` filtered by `file_id` (files without `sha1`: list the
 //!    parent directory). A reappearing file cancels **only its own** entry
 //!    (`AUTO_CANCELLED_REAPPEARED`); a driver protocol failure (e.g. two empty
-//!    search bodies) or auth/rate-limit error **aborts the whole recheck** —
+//!    search bodies), incomplete negative search or auth/rate-limit error
+//!    **aborts the whole recheck** —
 //!    nothing unverified is deleted. `skip_remote_recheck` bypasses this;
 //! 3. verified-missing files are unlinked relative to the verified root
 //!    (`ENOENT` is success), empty directories pruned, then `DELETED` +
@@ -506,11 +507,15 @@ async fn recheck_once(
                 .driver
                 .search_by_sha1(creds, sha1, task.remote_root_id(), 1000)
                 .await?;
-            Ok(if hits.iter().any(|h| h.file_id == *file.file_id()) {
-                Remote::Present
+            if hits.entries.iter().any(|h| h.file_id == *file.file_id()) {
+                Ok(Remote::Present)
+            } else if hits.complete {
+                Ok(Remote::Missing)
             } else {
-                Remote::Missing
-            })
+                Err(SyncError::RecheckAborted(
+                    "SHA1 search is incomplete; file absence could not be verified".into(),
+                ))
+            }
         }
         None => {
             let parent = names::parent_of(file.remote_rel_path());

@@ -1,0 +1,27 @@
+# 审计 Phase 1 修复日志
+
+- 起始日期：2026-12-05，Asia/Shanghai。
+- 路线图：[00-master-plan.md](00-master-plan.md)。本轮范围仅为其中 Phase 1 的四项；Phase 2 尚未执行。
+- 起点：`main` @ `1149771a746b60ab91fdc4ec07685adafc40a3b8` 加已有工作树。
+- 用户明确授权在当前目录修复，保留并精确隔离现有未提交改动。原有 17 个文件的哈希及 tracked diff 已在本地 `verification/` 留存，暂存区起始为空；不会把播放诊断、前端或 `.gitignore` 改动纳入修复提交。
+- 技能引用的 `phase1-executor.md` 实际文件名为 `references/fix-executor.md`，已阅读；日志路径以 SKILL.md 和路线图约定的本文件为准。
+- 失败时只回退本项新增改动，不执行整树 checkout；保护用户已有工作优先。
+
+| 合并ID | 原始编号 | 状态 | Commit Hash | 验证方式与结果 | 备注 |
+| --- | --- | --- | --- | --- | --- |
+| AUD-01 | CODEX-L3-02 | DONE | 本提交，提交后登记哈希 | fmt / 严格 Clippy / workspace test 全通过（362 passed，183 ignored）；搜索 Mock 4 项、隔离 PG 审批 3 项通过 | 显式搜索完整性，证据不足保留审批 |
+| AUD-02 | CODEX-L1-02 | TODO | — | auto-test；恢复流程另验 | 已安装状态与 ETag/健康一致 |
+| AUD-05 | CODEX-L3-01 | TODO | — | auto-test，待执行 | 首次安装真实修订 |
+| AUD-06 | CODEX-L2-02 | TODO | — | auto-test，待执行 | DB 错误保持审批可重试 |
+
+## 验证基线
+
+`cargo test --workspace --offline` exit 0：360 passed、182 ignored，原始结果保存在本地 `verification/baseline-test.txt`。HTTP 使用本机 Mock；另启动独立、临时存储的 PostgreSQL 18 容器验证 ignored 测试，不连接现有数据库。
+
+## 执行记录
+
+### AUD-01
+
+- SearchResult 显式表达完整性；满页、转换丢行均不能证明不存在，缺失 data 为协议错误。命中目标仍允许取消删除，未命中且不完整保留 PENDING。
+- 新增 2 项驱动 HTTP Mock 测试和 1 项真实 PG/临时磁盘审批回归。前两次测试失败来自夹具（缺少必填字段、非数字 FileId），已修正；最终相关测试及完整门禁全部通过。
+- 正式架构和数据库契约已同步。未实现搜索自动翻页；这是保守边界，不通过跳过远端复核绕过。

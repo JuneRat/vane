@@ -435,9 +435,82 @@ async fn search_by_sha1_uses_long_field_names_and_scopes_to_root() {
         )
         .await
         .unwrap();
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].file_id.as_str(), "3573046917887689733");
-    assert_eq!(hits[0].ext.as_ref().map(|e| e.as_str()), Some("docx"));
+    assert!(hits.complete);
+    assert_eq!(hits.entries.len(), 1);
+    assert_eq!(hits.entries[0].file_id.as_str(), "3573046917887689733");
+    assert_eq!(
+        hits.entries[0].ext.as_ref().map(|e| e.as_str()),
+        Some("docx")
+    );
+}
+
+#[tokio::test]
+async fn search_preserves_incomplete_coverage_before_filtering_or_clamping() {
+    let server = MockServer::start().await;
+    let d = driver(&server.uri());
+    let sha1 = vane_core::ids::Sha1Hex::new(&"1".repeat(40)).unwrap();
+    let root = FileId::new("0").unwrap();
+    let valid = serde_json::json!({
+        "file_id": "9007199254740993", "parent_id": "0", "file_name": "Film.mkv",
+        "area_id": "1", "file_category": "1", "sha1": "1".repeat(40)
+    });
+    let mut invalid = valid.clone();
+    invalid["file_id"] = serde_json::json!("");
+    for (rows, requested_limit, wire_limit, expected_count) in [
+        (vec![valid.clone(); 2], 2, 2, 2),
+        (vec![valid.clone(), invalid.clone()], 2, 2, 1),
+        (vec![invalid], 2, 2, 0),
+        (vec![valid; 1000], 5000, 1000, 1000),
+    ] {
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/open/ufile/search"))
+            .and(query_param("offset", "0"))
+            .and(query_param("limit", wire_limit.to_string()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "state": true, "code": 0, "count": 0, "data": rows
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let result = d
+            .search_by_sha1(&creds(), &sha1, &root, requested_limit)
+            .await
+            .unwrap();
+        assert!(
+            !result.complete,
+            "a full or filtered page cannot prove absence"
+        );
+        assert_eq!(result.entries.len(), expected_count);
+        server.verify().await;
+    }
+}
+
+#[tokio::test]
+async fn search_requires_an_explicit_result_array() {
+    let server = MockServer::start().await;
+    let d = driver(&server.uri());
+    for body in [
+        serde_json::json!({"state": true, "code": 0}),
+        serde_json::json!({"state": true, "code": 0, "data": null}),
+    ] {
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/open/ufile/search"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+        let error = d
+            .search_by_sha1(
+                &creds(),
+                &vane_core::ids::Sha1Hex::new(&"1".repeat(40)).unwrap(),
+                &FileId::new("0").unwrap(),
+                20,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, DriverError::Protocol(_)));
+    }
 }
 
 #[tokio::test]
@@ -464,7 +537,7 @@ async fn search_retries_one_empty_body_and_fails_closed_on_the_second() {
         .await;
     let hits = d.search_by_sha1(&creds(), &sha1, &root, 20).await.unwrap();
     assert!(
-        hits.is_empty(),
+        hits.complete && hits.entries.is_empty(),
         "an explicit empty result page is a valid answer"
     );
     assert_eq!(

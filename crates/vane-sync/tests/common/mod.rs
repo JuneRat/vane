@@ -33,8 +33,8 @@ use vane_db::{
     rows::StagedItem,
 };
 use vane_drivers::{
-    DownloadLink, DriverError, ErrorKind, FileEntry, ListPage, RefreshedTokens, StorageDriver,
-    UserInfo,
+    DownloadLink, DriverError, ErrorKind, FileEntry, ListPage, RefreshedTokens, SearchResult,
+    StorageDriver, UserInfo,
 };
 use vane_sync::{
     CredentialSource, Fetcher, QuotaGovernor, StoreCredentialSource, SyncConfig, SyncEngine,
@@ -191,6 +191,8 @@ pub enum Search {
     Missing,
     /// Hits for every query.
     Present(Vec<&'static str>),
+    /// Partial matches: non-matches cannot establish absence.
+    Incomplete(Vec<&'static str>),
     /// Hits per queried sha1; unknown hashes answer "missing".
     BySha1(Vec<(String, Vec<&'static str>)>),
     Protocol,
@@ -600,15 +602,16 @@ impl StorageDriver for MockDriver {
         _sha1: &Sha1Hex,
         _root: &FileId,
         _limit: u64,
-    ) -> Result<Vec<FileEntry>, DriverError> {
+    ) -> Result<SearchResult, DriverError> {
         let hits = self.search.lock().unwrap().clone();
-        match hits {
+        let complete = !matches!(&hits, Search::Incomplete(_));
+        let entries = match hits {
             Search::Missing => Ok(vec![]),
             Search::BySha1(map) => Ok(match map.iter().find(|(h, _)| h == _sha1.as_str()) {
                 Some((_, ids)) => ids.iter().map(hit).collect(),
                 None => vec![],
             }),
-            Search::Present(ids) => Ok(ids
+            Search::Present(ids) | Search::Incomplete(ids) => Ok(ids
                 .iter()
                 .map(|id| FileEntry {
                     file_id: FileId::new(id).unwrap(),
@@ -630,7 +633,8 @@ impl StorageDriver for MockDriver {
                 message: "too many requests".into(),
                 kind: ErrorKind::RateLimited,
             }),
-        }
+        }?;
+        Ok(SearchResult { entries, complete })
     }
     async fn refresh(&self, _refresh_token: &SecretString) -> Result<RefreshedTokens, DriverError> {
         Err(DriverError::Upstream {

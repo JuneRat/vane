@@ -27,7 +27,7 @@ use vane_core::{
 };
 
 use crate::{
-    DownloadLink, DriverCapabilities, DriverError, FileEntry, ListPage, RefreshedTokens,
+    DownloadLink, DriverCapabilities, DriverError, ListPage, RefreshedTokens, SearchResult,
     StorageDriver, UserInfo,
 };
 
@@ -302,7 +302,7 @@ impl StorageDriver for Open115Driver {
         sha1: &Sha1Hex,
         root: &FileId,
         limit: u64,
-    ) -> Result<Vec<FileEntry>, DriverError> {
+    ) -> Result<SearchResult, DriverError> {
         measured(
             "search_by_sha1",
             api::search_by_sha1(&self.http, creds, sha1, root, limit.clamp(1, 1000)),

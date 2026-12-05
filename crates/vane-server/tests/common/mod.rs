@@ -23,7 +23,7 @@ use vane_core::{
 use vane_db::rows::ResolveHit;
 use vane_drivers::{
     DownloadLink, DriverCapabilities, DriverError, ErrorKind, FileEntry, ListPage, RefreshedTokens,
-    StorageDriver, UserInfo,
+    SearchResult, StorageDriver, UserInfo,
 };
 use vane_server::{AccountDirectory, AccountInfo, ManagedLookup, Result, ServerError};
 
@@ -510,8 +510,11 @@ impl StorageDriver for MockDriver {
         _s: &vane_core::ids::Sha1Hex,
         _r: &vane_core::ids::FileId,
         _l: u64,
-    ) -> std::result::Result<Vec<FileEntry>, DriverError> {
-        Ok(vec![])
+    ) -> std::result::Result<SearchResult, DriverError> {
+        Ok(SearchResult {
+            entries: vec![],
+            complete: true,
+        })
     }
     async fn refresh(
         &self,

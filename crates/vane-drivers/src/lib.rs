@@ -76,6 +76,17 @@ pub struct ListPage {
     pub total_count: Option<u64>,
 }
 
+/// Bounded content-hash search under one remote root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchResult {
+    /// Valid matches returned by the search. A match proves presence even
+    /// when the result set is incomplete.
+    pub entries: Vec<FileEntry>,
+    /// True only when the source was exhausted and no rows were discarded.
+    /// An absent file may be treated as missing only when this is true.
+    pub complete: bool,
+}
+
 /// A resolved download link.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadLink {
@@ -198,14 +209,15 @@ pub trait StorageDriver: Send + Sync {
         play_key: &PlayKey,
         user_agent: &str,
     ) -> Result<DownloadLink, DriverError>;
-    /// Files under `root` whose content hash equals `sha1`.
+    /// Files under `root` whose content hash equals `sha1`, with explicit
+    /// coverage. Reaching `limit` or discarding a row must not prove absence.
     async fn search_by_sha1(
         &self,
         creds: &Credentials,
         sha1: &Sha1Hex,
         root: &FileId,
         limit: u64,
-    ) -> Result<Vec<FileEntry>, DriverError>;
+    ) -> Result<SearchResult, DriverError>;
     /// Stateless token refresh (`/open/refreshToken`).
     async fn refresh(&self, refresh_token: &SecretString) -> Result<RefreshedTokens, DriverError>;
     /// Identity probe.

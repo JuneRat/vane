@@ -13,7 +13,7 @@ use super::{
     http::HttpClient,
     model::{DownUrlItem, ListResponse, PathNode, SearchResponse, UserInfoData},
 };
-use crate::{DownloadLink, DriverError, FileEntry, ListPage, UserInfo};
+use crate::{DownloadLink, DriverError, FileEntry, ListPage, SearchResult, UserInfo};
 
 /// Send a `/open/ufile/files` request and decode the envelope: the usable
 /// rows and the advisory total. `page_len` is the raw row count.
@@ -215,7 +215,7 @@ pub async fn search_by_sha1(
     sha1: &Sha1Hex,
     root: &FileId,
     limit: u64,
-) -> Result<Vec<FileEntry>, DriverError> {
+) -> Result<SearchResult, DriverError> {
     let request = || {
         http.api_get(creds.access_token(), "/open/ufile/search")
             .query(&[
@@ -242,11 +242,16 @@ pub async fn search_by_sha1(
     error::check(status, &body)?;
     let resp: SearchResponse =
         serde_json::from_slice(&body).map_err(|e| DriverError::Protocol(format!("search: {e}")))?;
-    Ok(resp
+    let raw_len = resp.data.len();
+    let entries: Vec<_> = resp
         .data
         .into_iter()
         .filter_map(|r| r.into_entry())
-        .collect())
+        .collect();
+    // `count` is unreliable. Only a short, fully decoded page can establish
+    // absence; filtered rows must not turn a full or malformed page into one.
+    let complete = (raw_len as u64) < limit && entries.len() == raw_len;
+    Ok(SearchResult { entries, complete })
 }
 
 /// `true` when the body is empty or ASCII whitespace only.

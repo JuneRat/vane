@@ -1016,6 +1016,110 @@ async fn delete_budget_freezes_then_approval_rechecks_and_executes() {
 
 #[tokio::test]
 #[ignore]
+async fn approval_incomplete_search_keeps_pending_until_presence_or_absence_is_proven() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    driver.root(vec![
+        file("941", "A.mkv", 100 * MB, "pca", Some(&"4".repeat(40))),
+        file("942", "B.mkv", 100 * MB, "pcb", Some(&"4".repeat(40))),
+    ]);
+    let strict = with_budget(
+        &t,
+        BudgetThresholds::new(0, 0, 0).unwrap(),
+        DeleteBudget::DEFAULT.meta,
+    );
+    sync_tasks::update(&engine.pool, &strict).await.unwrap();
+    run(&engine, &t).await;
+    driver.root(vec![]);
+    run(&engine, &t).await;
+    assert_eq!(run(&engine, &t).await.status, SyncRunStatus::DeleteFrozen);
+    let before = pending_deletes::list_pending(&engine.pool, t.id())
+        .await
+        .unwrap();
+    assert_eq!(before.len(), 2);
+
+    // Full pages and pages whose rows were all discarded must both be retryable.
+    for hits in [vec!["949"], vec![]] {
+        *driver.search.lock().unwrap() = Search::Incomplete(hits);
+        let report = engine
+            .approve_pending(t.id(), ApprovalSelection::All, ApprovalOptions::default())
+            .await
+            .unwrap();
+        assert!(
+            report
+                .aborted
+                .as_deref()
+                .is_some_and(|s| s.contains("incomplete"))
+        );
+        assert_eq!(report.left_pending, 2);
+        assert!(report.resolved.is_empty() && report.skipped_stale.is_empty());
+        for (id, name) in [("941", "A.strm"), ("942", "B.strm")] {
+            assert!(dir.path().join(name).is_file());
+            assert_eq!(
+                row_by_file_id(&engine.pool, t.id(), id)
+                    .await
+                    .unwrap()
+                    .status(),
+                FileStatus::DeleteFrozen
+            );
+        }
+        let pending = pending_deletes::list_pending(&engine.pool, t.id())
+            .await
+            .unwrap();
+        assert_eq!(
+            pending.iter().map(|p| p.id).collect::<Vec<_>>(),
+            before.iter().map(|p| p.id).collect::<Vec<_>>()
+        );
+    }
+
+    // A positive match proves presence even in an otherwise incomplete page.
+    let a = before.iter().find(|p| p.file_id == "941").unwrap();
+    *driver.search.lock().unwrap() = Search::Incomplete(vec!["941"]);
+    let report = engine
+        .approve_pending(
+            t.id(),
+            ApprovalSelection::Only(vec![vane_core::ids::PendingDeleteId::from_uuid(a.id)]),
+            ApprovalOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.cancelled_reappeared, vec![a.id]);
+    assert!(dir.path().join("A.strm").is_file());
+    assert_eq!(
+        row_by_file_id(&engine.pool, t.id(), "941")
+            .await
+            .unwrap()
+            .status(),
+        FileStatus::Active
+    );
+
+    // The remaining original approval can be retried after an exhaustive search.
+    *driver.search.lock().unwrap() = Search::Missing;
+    let report = engine
+        .approve_pending(t.id(), ApprovalSelection::All, ApprovalOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(report.resolved.len(), 1);
+    assert!(report.aborted.is_none());
+    assert!(!dir.path().join("B.strm").exists());
+    assert_eq!(
+        row_by_file_id(&engine.pool, t.id(), "942")
+            .await
+            .unwrap()
+            .status(),
+        FileStatus::Deleted
+    );
+    assert!(
+        pending_deletes::list_pending(&engine.pool, t.id())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+#[ignore]
 async fn approval_protocol_failure_aborts_and_stale_entries_are_skipped() {
     let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
         return;
