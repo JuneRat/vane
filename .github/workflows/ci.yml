@@ -102,3 +102,20 @@ jobs:
           VANE_TEST_BACKUP_IMAGE: vane:backup-test
           VANE_TEST_BUILD_REVISION: ${{ github.sha }}
         run: cargo test --workspace -- --ignored
+
+      - name: Restricted runtime identity and migration failures
+        run: |
+          docker run -d --name vane-role-ci -e POSTGRES_PASSWORD=role-ci-fixture -p 127.0.0.1:55433:5432 postgres:18-alpine
+          trap 'docker rm -f -v vane-role-ci' EXIT
+          for attempt in $(seq 1 30); do
+            docker exec vane-role-ci pg_isready -h 127.0.0.1 -U postgres && break
+            sleep 1
+          done
+          VANE_TEST_DATABASE_URL=postgres://postgres@127.0.0.1:55433/postgres \
+          PGPASSWORD=role-ci-fixture VANE_TEST_ROLE_CONTAINER=vane-role-ci \
+          cargo test -p vane-server --test pg_runtime_role -- --ignored
+
+      - name: Compose runtime role, volume recreation and recovery
+        env:
+          VANE_TEST_RUNTIME_IMAGE: vane:backup-test
+        run: python3 -m unittest deploy.tests.test_runtime_role -v

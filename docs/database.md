@@ -424,10 +424,16 @@ PostgreSQL 会话级锁绑定在具体数据库会话上，而 `sqlx::pool::Pool
 
 ## 6. 部署与备份恢复运维基线
 
-根 Compose 与 fnOS 将 `VANE_PG_PASSWORD` 原值分别传给 PostgreSQL 的 `POSTGRES_PASSWORD` 和 Vane 的 `PGPASSWORD`；`VANE_DATABASE_URL` 仅含用户、主机、端口及库名。SQLx 从独立环境字段读取密码，`#`、`/`、`?`、`%` 不参与 URI 解析，不要对共享密码做百分号编码。手工编辑 `.env` 时，含 `$`、`#` 或空格的值用单引号保护；内含引号时按 Compose dotenv 转义规则处理。旧卷保持原密码与数据卷，升级仅重建 Vane 服务即可；修改 POSTGRES_PASSWORD 不会自动更改已有角色密码，不能靠删卷解决连接问题。直接配置完整 `VANE_DATABASE_URL` 仍受支持；其中显式密码优先于 PGPASSWORD，勿同时设置不同值。
+根 Compose 与 fnOS 分开初始化/维护身份和运行身份。原 `VANE_PG_USER`（fnOS 固定 `vane`）及 `VANE_PG_PASSWORD` 保留给 PostgreSQL 初始化、备份恢复及一次性 `migrate` 服务；常驻 Vane 只取得固定角色 `vane_runtime` 的独立 `VANE_PG_RUNTIME_PASSWORD`，以 `PGPASSWORD` 传入。两份密码必须不同；命令在环境值相同时拒绝执行。数据库 URL 只含用户、主机、端口和库名，特殊字符不参与 URI 解析，不做百分号编码。手工 `.env` 中含 `$`、`#` 或空格的值用单引号保护，内含引号按 Compose dotenv 转义规则处理。直接配置完整 URL 仍受支持，显式 URL 密码优先于 PGPASSWORD；维护配置应使用独立 PGPASSWORD，勿同时设置不同值。
+
+`vane migrate` 仅从 `VANE_DATABASE_URL`/`PGPASSWORD` 连接，检查 PG 能力并执行嵌入迁移；提供 `VANE_PG_RUNTIME_PASSWORD` 时，在迁移成功后用事务创建/更新运行登录及授权。它不读取应用配置、主密钥或媒体目录，也不启动调度/网盘请求。Compose 等待该服务成功退出才启动 Vane；该服务只连接 backend，不挂载现有数据/媒体卷。运行角色无 SUPERUSER/CREATEDB/CREATEROLE/REPLICATION/BYPASSRLS、角色成员关系及对象所有权，获得 public 表 DML、序列读取/使用、函数执行和 schema USAGE；迁移历史只读。每次迁移后重新授权，覆盖新增表。已有同名角色若有高权限、所有权或 CREATE 权限则拒绝，保留原状态，由维护者核查冲突，不自动撤权。
+
+常驻进程启动只在已应用版本集合、成功标记、校验和全部精确匹配时跳过迁移 DDL；缺失、脏记录、额外版本或校验和变化仍拒绝通过。受限账号不能自动修补新表或迁移历史，须先执行维护命令；直接部署仍兼容具备迁移权限的显式账号，但不再是 Compose 默认值。执行迁移使用独立会话，失败或取消时关闭连接，避免 SQLx 校验失败后将持有迁移锁的会话归还池。
+
+已有部署升级须保留原 `.env`、数据库卷、data_dir 与主密钥，只新增一份随机运行密码；不重新运行 init.sh，不修改旧初始化密码。先备份、构建匹配镜像并停止旧 Vane，再执行 `docker compose run --rm migrate`，成功后 `docker compose up -d vane`。迁移失败时保持旧卷排查；修改 POSTGRES_PASSWORD 不会重置旧卷角色密码，禁止删卷解决。运行密码轮换也需先停 Vane、更新配置、执行 migrate，再重建 Vane。具体命令见 [fnOS 升级](deploy-fnos.md#6-持久化备份与更新)。
 
 - **网络与卷挂载隔离**：
-  - 双容器 Docker Compose 中 `postgres:18-alpine` 仅连接内网桥接网络，**严禁向宿主机暴露 `5432` 端口**。
+  - Docker Compose 中 `postgres:18-alpine` 与一次性 migrate 仅连接内网桥接网络，**严禁向宿主机暴露 `5432` 端口**。
   - **PostgreSQL 18 卷挂载路径变更**：`postgres:18-alpine` 官方镜像默认 `PGDATA=/var/lib/postgresql/18/docker`、`VOLUME /var/lib/postgresql`。Docker Compose 必须将持久化卷挂载至 **`/var/lib/postgresql`**（切勿沿用 PG ≤ 17 的 `/var/lib/postgresql/data`，以免容器启动失败或数据写入匿名卷丢失）。
 - **正确的备份与恢复配对**：
   - **推荐（单库归档 + 跨大版本迁移）**：
@@ -438,6 +444,8 @@ PostgreSQL 会话级锁绑定在具体数据库会话上，而 `sqlx::pool::Pool
     - 恢复：**必须使用 `psql -f all.sql`**（`pg_dumpall` 输出纯文本 SQL，不能使用 `pg_restore` 恢复）。
 - **异库恢复演练（T3.3 已实测）**：`pg_dump -Fc` 归档内无任何明文凭据；`pg_restore --no-owner` 到同实例的另一数据库后，用**备份的 `master.key`**（或同一口令 + `master.salt`）启动第二个 `vane` 实例即可解密 `accounts.credentials_enc` / `media_servers.api_key_enc`（同步列举、取链 302、刷库均正常）。若以另一种 kdf 模式的密钥打开，启动即 `ERROR media server api key cannot be decrypted … master key mode mismatch` 并禁用该实例路由，所有凭据读取在 0.5 s 内报 `envelope was sealed with high-entropy (0x01), running key is passphrase (0x02); migrate the key mode to decrypt`，绝不降级或部分解密。
 - **加密主密钥与 Salt 同步备份（强要求）**：数据库备份**必须同时离线安全备份凭据加密材料**（`VANE_MASTER_KEY` 环境变量值，或数据目录自动生成的 `0600` 随机密钥文件；若采用人工口令 + `Argon2id` 模式，须一并备份数据目录下的 `master.salt`）；缺失加密材料将导致恢复后的 `accounts.credentials_enc` 与 `media_servers.api_key_enc` 永久无法解密。
+
+备份工具继续在 postgres 容器内使用维护身份，不依赖常驻 Vane 的权限。单库归档不创建全局角色；正式恢复可由维护身份以 `--no-owner --no-acl` 还原，随后用匹配版本的 migrate 重建运行角色/授权，再启动 Vane。隔离 `verify-restore` 仍只检查数据和密钥，不代替迁移与运行权限验证。回退保留新角色及原卷，按匹配版本恢复原配置；不得通过撤销维护账号或删除卷实施回退。
 
 ### 6.1 Compose 在线备份与隔离恢复演练
 

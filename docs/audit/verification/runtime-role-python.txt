@@ -1,0 +1,28 @@
+test_snapshot_reads_identity_count_only_when_migration_exists (test_backup.BackupIdentityInventory) ... ok
+test_app_id_is_never_forwarded_from_startup_configuration (test_compose_defaults.ComposeExposureTests) ... ok
+test_database_password_remains_raw_outside_the_uri (test_compose_defaults.ComposeExposureTests) ... ok
+test_fnos_resolver_remains_inside_container_network (test_compose_defaults.ComposeExposureTests) ... ok
+test_private_resolver_interface_is_explicit (test_compose_defaults.ComposeExposureTests) ... ok
+test_public_playback_bind_does_not_publish_resolver (test_compose_defaults.ComposeExposureTests) ... ok
+test_account_binding_survives_session_rotation (test_open115_events_probe.ProbeTests) ... ok
+test_comparison_uses_ids_despite_server_clock_skew_and_tracks_retractions (test_open115_events_probe.ProbeTests) ... ok
+test_credential_file_permissions_symlinks_and_header_injection (test_open115_events_probe.ProbeTests) ... ok
+test_database_symlinks_and_shared_permissions_are_rejected (test_open115_events_probe.ProbeTests) ... ok
+test_directory_classification_and_mutable_history_are_retained (test_open115_events_probe.ProbeTests) ... ok
+test_ids_are_lossless_and_secret_fields_are_not_retained (test_open115_events_probe.ProbeTests) ... ok
+test_invalid_envelopes_and_ids_fail_closed (test_open115_events_probe.ProbeTests) ... ok
+test_offline_http_mock_bounds_and_sanitizes_failures (test_open115_events_probe.ProbeTests) ... ok
+test_oversized_and_non_json_http_responses_are_rejected (test_open115_events_probe.ProbeTests) ... ok
+test_rate_limit_and_page_limit_do_not_advance_checkpoint (test_open115_events_probe.ProbeTests) ... ok
+test_repeated_page_and_reversed_time_are_incomplete (test_open115_events_probe.ProbeTests) ... ok
+test_restart_rewinds_and_records_disappeared_delete_without_inventing_restore (test_open115_events_probe.ProbeTests) ... ok
+test_same_second_events_and_multiple_events_per_file_are_kept (test_open115_events_probe.ProbeTests) ... ok
+test_short_page_is_not_treated_as_exhaustion (test_open115_events_probe.ProbeTests) ... ok
+test_new_volume_runtime_backup_and_existing_volume_recreation (test_runtime_role.RuntimeRoleDrill) ... skipped 'set VANE_TEST_RUNTIME_IMAGE to a newly built Vane image'
+test_authenticated_post_and_bounded_public_result (test_trigger_path.TriggerTests) ... ok
+test_directory_contract_and_file_completion_template (test_trigger_path.TriggerTests) ... ok
+
+----------------------------------------------------------------------
+Ran 23 tests in 0.629s
+
+OK (skipped=1)

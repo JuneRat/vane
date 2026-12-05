@@ -37,14 +37,15 @@ esac
 
 umask 077
 vane_pg_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+vane_runtime_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 vane_admin_token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
-[ "${#vane_pg_password}" = 64 ] && [ "${#vane_admin_token}" = 64 ] ||
+[ "${#vane_pg_password}" = 64 ] && [ "${#vane_runtime_password}" = 64 ] && [ "${#vane_admin_token}" = 64 ] ||
     fail '生成随机凭据失败。'
 vane_env_tmp=$(mktemp .env.init.XXXXXX)
 trap 'rm -f "$vane_env_tmp"' EXIT
 trap 'exit 1' HUP INT TERM
-printf 'NAS_IP=%s\nVANE_PG_PASSWORD=%s\nVANE_ADMIN_TOKEN=%s\n' \
-    "$vane_nas_ip" "$vane_pg_password" "$vane_admin_token" > "$vane_env_tmp"
+printf 'NAS_IP=%s\nVANE_PG_PASSWORD=%s\nVANE_PG_RUNTIME_PASSWORD=%s\nVANE_ADMIN_TOKEN=%s\n' \
+    "$vane_nas_ip" "$vane_pg_password" "$vane_runtime_password" "$vane_admin_token" > "$vane_env_tmp"
 
 # mkdir fails if a path already exists; ownership changes apply only to new paths.
 mkdir -m 0755 media

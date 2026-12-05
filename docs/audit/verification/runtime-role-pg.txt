@@ -1,0 +1,12 @@
+   Compiling vane-db v0.4.0-dev (/Users/sun/Code/vane/crates/vane-db)
+   Compiling vane-server v0.4.0-dev (/Users/sun/Code/vane/crates/vane-server)
+   Compiling vane-sync v0.4.0-dev (/Users/sun/Code/vane/crates/vane-sync)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 15.33s
+     Running tests/pg_runtime_role.rs (target/debug/deps/pg_runtime_role-8dc761ae34317f40)
+
+running 1 test
+new database: migration CLI, separate password, denied DDL/file access, runtime bootstrap/DML/locks/quota flush, dump/restore and re-provision passed
+existing schema database: migration CLI, separate password, denied DDL/file access, runtime bootstrap/DML/locks/quota flush, dump/restore and re-provision passed
+test runtime_identity_migrates_new_and_old_databases_without_superuser_access ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.32s

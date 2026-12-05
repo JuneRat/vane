@@ -1,0 +1,7 @@
+test_new_volume_runtime_backup_and_existing_volume_recreation (deploy.tests.test_runtime_role.RuntimeRoleDrill) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 12.414s
+
+OK
+Actual Compose: new volume, one-shot migration, runtime login/health, backup.py, named-volume recreation preserving old password/data, pg_restore and runtime restart passed

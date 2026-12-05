@@ -1,0 +1,376 @@
+#0 building with "orbstack" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 2.05kB done
+#1 DONE 0.0s
+
+#2 resolve image config for docker-image://docker.io/docker/dockerfile:1
+#2 DONE 1.8s
+
+#3 docker-image://docker.io/docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+#3 resolve docker.io/docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183 0.0s done
+#3 CACHED
+
+#4 [internal] load metadata for docker.io/library/node:24-bookworm-slim
+#4 ...
+
+#5 [internal] load metadata for docker.io/library/rust:1-bookworm
+#5 DONE 1.6s
+
+#6 [internal] load metadata for docker.io/library/debian:bookworm-slim
+#6 ...
+
+#4 [internal] load metadata for docker.io/library/node:24-bookworm-slim
+#4 DONE 2.0s
+
+#6 [internal] load metadata for docker.io/library/debian:bookworm-slim
+#6 DONE 2.0s
+
+#7 [internal] load .dockerignore
+#7 transferring context: 197B done
+#7 DONE 0.0s
+
+#8 [internal] load build context
+#8 DONE 0.0s
+
+#9 [build 1/8] FROM docker.io/library/rust:1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85
+#9 resolve docker.io/library/rust:1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 0.0s done
+#9 DONE 0.0s
+
+#10 [runtime 1/4] FROM docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+#10 resolve docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+#10 resolve docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e 0.0s done
+#10 DONE 0.0s
+
+#11 [web 1/6] FROM docker.io/library/node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
+#11 resolve docker.io/library/node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f 0.0s done
+#11 DONE 0.0s
+
+#8 [internal] load build context
+#8 transferring context: 34.76kB 0.1s done
+#8 DONE 0.1s
+
+#12 [web 5/6] COPY web ./
+#12 CACHED
+
+#13 [web 4/6] RUN npm ci --ignore-scripts
+#13 CACHED
+
+#14 [web 2/6] WORKDIR /src/web
+#14 CACHED
+
+#15 [web 3/6] COPY web/package*.json ./
+#15 CACHED
+
+#16 [web 6/6] RUN npm run typecheck && npm run lint && npm run build
+#16 CACHED
+
+#17 [build 2/8] WORKDIR /src
+#17 CACHED
+
+#18 [build 3/8] COPY rust-toolchain.toml ./
+#18 CACHED
+
+#19 [build 4/8] RUN rustc --version && cargo --version
+#19 CACHED
+
+#20 [build 5/8] COPY Cargo.toml Cargo.lock clippy.toml ./
+#20 CACHED
+
+#21 [build 6/8] COPY crates ./crates
+#21 DONE 0.1s
+
+#22 [build 7/8] COPY --from=web /src/web/dist ./web/dist
+#22 DONE 0.1s
+
+#23 [build 8/8] RUN --mount=type=cache,target=/src/target     cargo build --release --locked -p vane-server --bin vane     && cp /src/target/release/vane /usr/local/bin/vane
+#23 0.160     Updating crates.io index
+#23 2.691  Downloading crates ...
+#23 3.104   Downloaded aead v0.5.2
+#23 3.314   Downloaded sqlx-mysql v0.8.6
+#23 3.381   Downloaded sqlx-postgres v0.8.6
+#23 3.403   Downloaded subtle v2.6.1
+#23 3.415   Downloaded sync_wrapper v1.0.2
+#23 3.421   Downloaded tagptr v0.2.0
+#23 3.441   Downloaded thread_local v1.1.10
+#23 3.450   Downloaded stringprep v0.1.5
+#23 3.463   Downloaded synstructure v0.14.0
+#23 3.464   Downloaded thiserror-impl v2.0.21
+#23 3.486   Downloaded thiserror v2.0.21
+#23 3.493   Downloaded potential_utf v0.1.6
+#23 3.539   Downloaded powerfmt v0.2.1
+#23 3.541   Downloaded untrusted v0.9.0
+#23 3.544   Downloaded zerofrom v0.1.8
+#23 3.546   Downloaded utf8_iter v1.1.0
+#23 3.548   Downloaded want v0.3.2
+#23 3.550   Downloaded block-buffer v0.10.4
+#23 3.552   Downloaded zerofrom-derive v0.1.8
+#23 3.561   Downloaded time-core v0.1.9
+#23 3.574   Downloaded universal-hash v0.5.1
+#23 3.578   Downloaded version_check v0.9.5
+#23 3.582   Downloaded tower-layer v0.3.3
+#23 3.583   Downloaded cfg_aliases v0.2.2
+#23 3.592   Downloaded atomic-waker v1.1.2
+#23 3.600   Downloaded yoke-derive v0.8.4
+#23 3.615   Downloaded tower-service v0.3.3
+#23 3.624   Downloaded cfg-if v1.0.5
+#23 3.629   Downloaded tokio-macros v2.7.2
+#23 3.630   Downloaded toml_write v0.1.2
+#23 3.632   Downloaded atoi v2.0.0
+#23 3.634   Downloaded webpki-roots v0.26.11
+#23 3.636   Downloaded poly1305 v0.8.0
+#23 3.639   Downloaded try-lock v0.2.5
+#23 3.643   Downloaded toml_datetime v0.6.11
+#23 3.649   Downloaded argon2 v0.5.3
+#23 3.651   Downloaded utf_types v1.0.0
+#23 3.652   Downloaded whoami v1.6.1
+#23 3.654   Downloaded writeable v0.6.4
+#23 3.662   Downloaded byteorder v1.5.0
+#23 3.664   Downloaded chacha20 v0.9.1
+#23 3.666   Downloaded constant_time_eq v0.6.2
+#23 3.671   Downloaded zmij v1.0.23
+#23 3.676   Downloaded async-trait v0.1.92
+#23 3.679   Downloaded stable_deref_trait v1.2.1
+#23 3.680   Downloaded tracing-log v0.2.0
+#23 3.681   Downloaded cipher v0.4.4
+#23 3.682   Downloaded cpufeatures v0.2.17
+#23 3.684   Downloaded tokio-rustls v0.26.6
+#23 3.686   Downloaded unicase v2.9.0
+#23 3.687   Downloaded base64ct v1.8.3
+#23 3.689   Downloaded zerovec-derive v0.11.7
+#23 3.690   Downloaded zeroize v1.9.2
+#23 3.691   Downloaded pin-project-lite v0.2.18
+#23 3.696   Downloaded chacha20 v0.10.2
+#23 3.698   Downloaded axum-core v0.5.6
+#23 3.704   Downloaded time-macros v0.2.32
+#23 3.705   Downloaded toml v0.8.23
+#23 3.707   Downloaded arrayvec v0.7.9
+#23 3.708   Downloaded ppv-lite86 v0.2.21
+#23 3.709   Downloaded unicode-properties v0.1.5
+#23 3.711   Downloaded tracing-attributes v0.1.31
+#23 3.712   Downloaded tokio-stream v0.1.19
+#23 3.716   Downloaded unicode-ident v1.0.27
+#23 3.717   Downloaded tinystr v0.8.5
+#23 3.718   Downloaded autocfg v1.5.1
+#23 3.722   Downloaded blake2 v0.10.6
+#23 3.725   Downloaded bitflags v2.13.2
+#23 3.727   Downloaded const-oid v0.9.6
+#23 3.728   Downloaded yoke v0.8.4
+#23 3.731   Downloaded unicode-bidi v0.3.18
+#23 3.732   Downloaded allocator-api2 v0.2.22
+#23 3.734   Downloaded shlex v2.0.1
+#23 3.735   Downloaded async-lock v3.5.0
+#23 3.736   Downloaded tinyvec v1.13.3
+#23 3.738   Downloaded uuid v1.29.3
+#23 3.744   Downloaded crossbeam-queue v0.3.14
+#23 3.744   Downloaded event-listener-strategy v0.5.4
+#23 3.745   Downloaded chacha20poly1305 v0.10.1
+#23 3.749   Downloaded toml_edit v0.22.27
+#23 3.751   Downloaded tracing-core v0.1.36
+#23 3.753   Downloaded base64 v0.22.1
+#23 3.755   Downloaded sqlx-sqlite v0.8.6
+#23 3.758   Downloaded arc-swap v1.9.5
+#23 3.760   Downloaded base64 v0.23.1
+#23 3.762   Downloaded bytes v1.12.2
+#23 3.764   Downloaded zerotrie v0.2.5
+#23 3.765   Downloaded quinn v0.11.12
+#23 3.767   Downloaded url v2.5.9
+#23 3.769   Downloaded portable-atomic v1.15.0
+#23 3.772   Downloaded typenum v1.20.1
+#23 3.774   Downloaded hmac v0.12.1
+#23 3.775   Downloaded tower v0.5.3
+#23 3.780   Downloaded http-body-util v0.1.5
+#23 3.781   Downloaded rand_pcg v0.10.3
+#23 3.782   Downloaded unicode-normalization v0.1.26
+#23 3.784   Downloaded zerovec v0.11.9
+#23 3.787   Downloaded time v0.3.55
+#23 3.794   Downloaded cc v1.12.0
+#23 3.796   Downloaded hyper-rustls v0.27.10
+#23 3.797   Downloaded tower-http v0.6.11
+#23 3.801   Downloaded aho-corasick v1.1.5
+#23 3.804   Downloaded winnow v0.7.15
+#23 3.808   Downloaded tokio-util v0.7.20
+#23 3.812   Downloaded axum v0.8.9
+#23 3.816   Downloaded webpki-roots v1.0.12
+#23 3.818   Downloaded lazy_static v1.5.1
+#23 3.819   Downloaded quinn-udp v0.5.16
+#23 3.820   Downloaded syn v2.0.119
+#23 3.825   Downloaded blake3 v1.8.8
+#23 3.829   Downloaded syn v3.0.10
+#23 3.835   Downloaded icu_locale_core v2.4.0
+#23 3.839   Downloaded rand_chacha v0.3.1
+#23 3.840   Downloaded tracing-subscriber v0.3.23
+#23 3.844   Downloaded chrono v0.4.45
+#23 3.848   Downloaded indexmap v2.14.2
+#23 3.850   Downloaded litemap v0.8.3
+#23 3.851   Downloaded vcpkg v0.2.15
+#23 3.873   Downloaded icu_properties_data v2.4.0
+#23 3.878   Downloaded rand_core v0.9.5
+#23 3.879   Downloaded zerocopy v0.8.66
+#23 3.892   Downloaded memchr v2.8.3
+#23 3.895   Downloaded tracing v0.1.44
+#23 3.903   Downloaded proc-macro2 v1.0.107
+#23 3.905   Downloaded tokio v1.54.1
+#23 3.927   Downloaded quote v1.0.47
+#23 3.929   Downloaded opaque-debug v0.3.1
+#23 3.929   Downloaded password-hash v0.5.0
+#23 3.930   Downloaded rand_chacha v0.9.0
+#23 3.930   Downloaded phf_generator v0.11.3
+#23 3.931   Downloaded pkcs8 v0.10.2
+#23 3.932   Downloaded pkg-config v0.3.34
+#23 3.932   Downloaded reqwest v0.12.28
+#23 3.935   Downloaded hyper-util v0.1.21
+#23 3.938   Downloaded rand_core v0.10.1
+#23 3.938   Downloaded prometheus v0.14.0
+#23 3.941   Downloaded rand_core v0.6.4
+#23 3.942   Downloaded icu_normalizer_data v2.4.0
+#23 3.943   Downloaded rand v0.9.5
+#23 3.944   Downloaded idna_adapter v1.2.2
+#23 3.945   Downloaded itoa v1.0.19
+#23 3.945   Downloaded linux-raw-sys v0.12.1
+#23 3.981   Downloaded log v0.4.35
+#23 3.982   Downloaded lru-slab v0.1.3
+#23 3.983   Downloaded rand v0.10.4
+#23 3.985   Downloaded nu-ansi-term v0.50.3
+#23 3.986   Downloaded rand v0.8.8
+#23 3.987   Downloaded num-traits v0.2.19
+#23 3.989   Downloaded parking_lot_core v0.9.12
+#23 3.990   Downloaded phf_macros v0.11.3
+#23 3.990   Downloaded http-body v1.1.0
+#23 3.990   Downloaded http v1.5.0
+#23 3.992   Downloaded icu_properties v2.4.0
+#23 3.994   Downloaded ipnet v2.12.3
+#23 3.995   Downloaded mime v0.3.18
+#23 3.996   Downloaded num-conv v0.2.2
+#23 3.996   Downloaded parking_lot v0.12.5
+#23 3.997   Downloaded home v0.5.12
+#23 3.997   Downloaded httpdate v1.0.3
+#23 3.998   Downloaded httparse v1.10.1
+#23 3.999   Downloaded libm v0.2.16
+#23 4.004   Downloaded quinn-proto v0.11.19
+#23 4.007   Downloaded rustls-pki-types v1.16.0
+#23 4.008   Downloaded libc v0.2.191
+#23 4.030   Downloaded num-bigint-dig v0.8.6
+#23 4.032   Downloaded pem-rfc7468 v0.7.0
+#23 4.033   Downloaded ryu v1.0.23
+#23 4.034   Downloaded scopeguard v1.2.0
+#23 4.035   Downloaded crc v3.4.0
+#23 4.035   Downloaded pkcs1 v0.7.5
+#23 4.036   Downloaded rustc-hash v2.1.3
+#23 4.037   Downloaded signature v2.2.0
+#23 4.037   Downloaded hyper v1.13.0
+#23 4.041   Downloaded sqlx-macros v0.8.6
+#23 4.041   Downloaded futures-io v0.3.34
+#23 4.041   Downloaded futures-task v0.3.34
+#23 4.042   Downloaded futures-core v0.3.34
+#23 4.042   Downloaded serde_spanned v0.6.9
+#23 4.043   Downloaded futures-sink v0.3.34
+#23 4.043   Downloaded mime_guess v2.0.5
+#23 4.044   Downloaded serde_urlencoded v0.7.1
+#23 4.044   Downloaded futures-macro v0.3.34
+#23 4.045   Downloaded heck v0.5.0
+#23 4.045   Downloaded equivalent v1.0.3
+#23 4.046   Downloaded hex v0.4.3
+#23 4.047   Downloaded errno v0.3.15
+#23 4.048   Downloaded siphasher v1.0.4
+#23 4.048   Downloaded fnv v1.0.7
+#23 4.049   Downloaded generic-array v0.14.7
+#23 4.050   Downloaded inout v0.1.4
+#23 4.050   Downloaded crypto-common v0.1.7
+#23 4.050   Downloaded iana-time-zone v0.1.65
+#23 4.052   Downloaded form_urlencoded v1.2.3
+#23 4.052   Downloaded sha1 v0.10.7
+#23 4.053   Downloaded percent-encoding v2.3.2
+#23 4.053   Downloaded idna v1.1.0
+#23 4.055   Downloaded spin v0.9.9
+#23 4.056   Downloaded rustversion v1.0.23
+#23 4.057   Downloaded crc-catalog v2.5.0
+#23 4.058   Downloaded sqlx-macros-core v0.8.6
+#23 4.059   Downloaded displaydoc v0.2.7
+#23 4.060   Downloaded matchit v0.8.4
+#23 4.061   Downloaded dotenvy v0.15.7
+#23 4.062   Downloaded futures-executor v0.3.34
+#23 4.062   Downloaded hashlink v0.10.0
+#23 4.063   Downloaded foldhash v0.1.5
+#23 4.063   Downloaded cron v0.17.0
+#23 4.064   Downloaded digest v0.10.7
+#23 4.065   Downloaded phf v0.11.3
+#23 4.066   Downloaded sha2 v0.10.9
+#23 4.067   Downloaded spki v0.7.3
+#23 4.067   Downloaded deranged v0.5.9
+#23 4.068   Downloaded either v1.19.0
+#23 4.068   Downloaded matchers v0.2.0
+#23 4.069   Downloaded phf_shared v0.11.3
+#23 4.069   Downloaded once_cell v1.21.4
+#23 4.070   Downloaded num-iter v0.1.46
+#23 4.071   Downloaded signal-hook-registry v1.4.8
+#23 4.072   Downloaded md-5 v0.10.6
+#23 4.072   Downloaded icu_collections v2.4.0
+#23 4.075   Downloaded serde_path_to_error v0.1.20
+#23 4.076   Downloaded smallvec v1.16.6
+#23 4.076   Downloaded event-listener v5.4.2
+#23 4.077   Downloaded find-msvc-tools v0.1.16
+#23 4.078   Downloaded slab v0.4.12
+#23 4.078   Downloaded icu_normalizer v2.4.0
+#23 4.084   Downloaded crossbeam-epoch v0.9.21
+#23 4.085   Downloaded regex-syntax v0.8.12
+#23 4.089   Downloaded futures-channel v0.3.34
+#23 4.090   Downloaded getrandom v0.2.17
+#23 4.091   Downloaded mio v1.2.5
+#23 4.094   Downloaded crossbeam-utils v0.8.23
+#23 4.095   Downloaded getrandom v0.4.3
+#23 4.097   Downloaded rsa v0.9.10
+#23 4.099   Downloaded sharded-slab v0.1.7
+#23 4.100   Downloaded serde_derive v1.0.229
+#23 4.102   Downloaded flume v0.11.1
+#23 4.103   Downloaded getrandom v0.3.4
+#23 4.105   Downloaded rustls-webpki v0.103.17
+#23 4.106   Downloaded der v0.7.10
+#23 4.109   Downloaded futures-intrusive v0.5.0
+#23 4.111   Downloaded socket2 v0.6.5
+#23 4.112   Downloaded serde v1.0.229
+#23 4.113   Downloaded serde_core v1.0.229
+#23 4.114   Downloaded crossbeam-channel v0.5.17
+#23 4.116   Downloaded sqlx-core v0.8.6
+#23 4.123   Downloaded hashbrown v0.15.5
+#23 4.126   Downloaded serde_json v1.0.154
+#23 4.133   Downloaded hashbrown v0.17.2
+#23 4.136   Downloaded h2 v0.4.21
+#23 4.139   Downloaded hkdf v0.12.4
+#23 4.142   Downloaded futures-util v0.3.34
+#23 4.147   Downloaded sqlx v0.8.6
+#23 4.177   Downloaded regex-automata v0.4.19
+#23 4.185   Downloaded rustls v0.23.46
+#23 4.190   Downloaded rustix v1.1.6
+#23 4.202   Downloaded num-integer v0.1.47
+#23 4.206   Downloaded libsqlite3-sys v0.30.1
+#23 4.247   Downloaded lock_api v0.4.14
+#23 4.248   Downloaded ring v0.17.14
+#23 4.269   Downloaded parking v2.2.1
+#23 4.269   Downloaded moka v0.12.16
+#23 4.273   Downloaded icu_provider v2.4.0
+#23 4.375    Compiling vane-db v0.4.0-dev (/src/crates/vane-db)
+#23 4.376    Compiling vane-server v0.4.0-dev (/src/crates/vane-server)
+#23 5.400    Compiling vane-sync v0.4.0-dev (/src/crates/vane-sync)
+#23 32.42     Finished `release` profile [optimized] target(s) in 32.26s
+#23 DONE 32.8s
+
+#24 [runtime 2/4] RUN apt-get update     && apt-get install -y --no-install-recommends ca-certificates tzdata     && rm -rf /var/lib/apt/lists/*     && useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin vane
+#24 CACHED
+
+#25 [runtime 3/4] COPY --from=build /usr/local/bin/vane /usr/local/bin/vane
+#25 DONE 0.0s
+
+#26 [runtime 4/4] RUN mkdir -p /data && chown vane:vane /data
+#26 DONE 0.2s
+
+#27 exporting to image
+#27 exporting layers
+#27 exporting layers 0.6s done
+#27 exporting manifest sha256:9f7d7156c1cf19c00ea77a9796952ba5043c51a8be9bab7cef11d15a3f5a330c 0.0s done
+#27 exporting config sha256:1386d75878464af471c9057f52238c3b314c5e55dbad64b73d0744e9ea51a86e 0.0s done
+#27 exporting attestation manifest sha256:5404001222d70ac5027a230e9982c7007d5c084b6a673af4661f7e61917ec764 0.0s done
+#27 exporting manifest list sha256:38a1d2d99c0650db031b65d06b5d11c40fec4af4cd584a61ad187708c49e44b0 done
+#27 naming to docker.io/library/vane:runtime-role-audit-20261205 done
+#27 unpacking to docker.io/library/vane:runtime-role-audit-20261205 0.1s done
+#27 DONE 0.7s

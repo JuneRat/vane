@@ -1,6 +1,6 @@
 //! Pool construction and embedded migrations (docs/database.md §1, §6).
 
-use sqlx::{PgPool, postgres::PgPoolOptions};
+use sqlx::{Connection, PgPool, postgres::PgPoolOptions};
 
 use crate::error::{DbError, Result};
 
@@ -47,7 +47,64 @@ pub(crate) fn lock_pool(query_pool: &PgPool, max_connections: u32) -> PgPool {
 /// partial schema behind. `uuidv7()` availability is asserted by
 /// [`assert_server_capabilities`].
 pub async fn migrate(pool: &PgPool) -> Result<()> {
-    MIGRATOR.run(pool).await?;
+    // A provisioned runtime role only needs SELECT on the migration history.
+    // Skip SQLx's CREATE TABLE IF NOT EXISTS when the schema is already exact.
+    // Missing, dirty, extra or changed migrations still go through SQLx's
+    // normal checks; a restricted role cannot silently apply new DDL.
+    if migrations_current(pool).await? {
+        return Ok(());
+    }
+    // SQLx only unlocks on success. Never return a session carrying a migration
+    // lock to the pool after a validation error or cancellation.
+    let mut connection = pool.acquire().await?.detach();
+    MIGRATOR.run_direct(&mut connection).await?;
+    connection.close().await?;
+    Ok(())
+}
+
+async fn migrations_current(pool: &PgPool) -> Result<bool> {
+    let exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('public._sqlx_migrations') IS NOT NULL")
+            .fetch_one(pool)
+            .await?;
+    if !exists {
+        return Ok(false);
+    }
+    let applied: Vec<(i64, bool, Vec<u8>)> =
+        sqlx::query_as("SELECT version, success, checksum FROM public._sqlx_migrations")
+            .fetch_all(pool)
+            .await?;
+    let expected: Vec<_> = MIGRATOR
+        .iter()
+        .filter(|m| !m.migration_type.is_down_migration())
+        .collect();
+    Ok(applied.len() == expected.len()
+        && expected.iter().all(|m| {
+            applied.iter().any(|(v, success, checksum)| {
+                *v == m.version && *success && checksum.as_slice() == m.checksum.as_ref()
+            })
+        }))
+}
+
+/// Provision the dedicated application identity after migrations, using a
+/// transaction-local parameter so passwords never become SQL/log text.
+/// Only this explicit maintenance operation needs the initializer identity.
+pub async fn provision_runtime(
+    pool: &PgPool,
+    password: &vane_core::secret::SecretString,
+) -> Result<()> {
+    if password.is_empty() {
+        return Err(DbError::invariant("runtime password must not be empty"));
+    }
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('vane.runtime_password', $1, true)")
+        .bind(password.expose())
+        .execute(&mut *tx)
+        .await?;
+    sqlx::raw_sql(include_str!("runtime_role.sql"))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }
 

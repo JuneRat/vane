@@ -10,16 +10,16 @@
 services:
   vane:
     # Multi-stage static Dockerfile is delivered with the deployment task.
-    build:
+    build: &vane-build
       context: .
       args:
         VANE_BUILD_REVISION: ${VANE_BUILD_REVISION:-unknown}
     image: vane:local
     restart: unless-stopped
     environment:
-      VANE_DATABASE_URL: postgres://${VANE_PG_USER:-vane}@postgres:5432/${VANE_PG_DB:-vane}
+      VANE_DATABASE_URL: postgres://vane_runtime@postgres:5432/${VANE_PG_DB:-vane}
       # SQLx reads the raw password separately; URI delimiters stay literal.
-      PGPASSWORD: ${VANE_PG_PASSWORD:?set VANE_PG_PASSWORD in .env}
+      PGPASSWORD: ${VANE_PG_RUNTIME_PASSWORD:?set a separate VANE_PG_RUNTIME_PASSWORD in .env}
       VANE_ADMIN_TOKEN: ${VANE_ADMIN_TOKEN:?set VANE_ADMIN_TOKEN in .env}
       # Base URL written into every .strm; must be reachable from the Emby/Jellyfin containers.
       VANE_INTERNAL_BASE: ${VANE_INTERNAL_BASE:?set VANE_INTERNAL_BASE in .env}
@@ -53,6 +53,22 @@ services:
       # Admin API: bound to the host loopback by default; widen deliberately.
       - "127.0.0.1:19799:19799"
     networks: [edge, backend]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  migrate:
+    build: *vane-build
+    image: vane:local
+    command: ["migrate"]
+    restart: "no"
+    healthcheck:
+      disable: true
+    environment:
+      VANE_DATABASE_URL: postgres://${VANE_PG_USER:-vane}@postgres:5432/${VANE_PG_DB:-vane}
+      PGPASSWORD: ${VANE_PG_PASSWORD:?set VANE_PG_PASSWORD in .env}
+      VANE_PG_RUNTIME_PASSWORD: ${VANE_PG_RUNTIME_PASSWORD:?set a separate VANE_PG_RUNTIME_PASSWORD in .env}
+    networks: [backend]
     depends_on:
       postgres:
         condition: service_healthy

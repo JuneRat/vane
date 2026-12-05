@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 class ComposeExposureTests(unittest.TestCase):
     def config(self, overrides=None, spec="docker-compose.yml", all_services=False):
         env = {k: v for k, v in os.environ.items() if not k.startswith(("VANE_", "COMPOSE_"))}
-        env.update(VANE_PG_PASSWORD="fixture", VANE_ADMIN_TOKEN="fixture",
+        env.update(VANE_PG_PASSWORD="fixture", VANE_PG_RUNTIME_PASSWORD="runtime-fixture", VANE_ADMIN_TOKEN="fixture",
                    VANE_INTERNAL_BASE="http://vane:19798", VANE_MEDIA_ROOT="/tmp/vane-fixture",
                    NAS_IP="192.168.1.10")
         env.update(overrides or {})
@@ -28,13 +28,18 @@ class ComposeExposureTests(unittest.TestCase):
     def test_database_password_remains_raw_outside_the_uri(self):
         password = "synthetic:#/?%@+$'\\ space"
         for spec in ["docker-compose.yml", "deploy/fnos/compose.yaml"]:
-            services = self.config({"VANE_PG_PASSWORD": password}, spec=spec, all_services=True)
+            services = self.config({"VANE_PG_PASSWORD": password, "VANE_PG_RUNTIME_PASSWORD": "runtime-" + password}, spec=spec, all_services=True)
             env = services["vane"]["environment"]
             # Canonical Compose output escapes dollars for safe re-parsing.
-            self.assertEqual(env["PGPASSWORD"], password.replace("$", "$$"))
+            self.assertEqual(env["PGPASSWORD"], ("runtime-" + password).replace("$", "$$"))
             self.assertEqual(services["postgres"]["environment"]["POSTGRES_PASSWORD"], password.replace("$", "$$"))
-            self.assertEqual(env["VANE_DATABASE_URL"], "postgres://vane@postgres:5432/vane")
+            self.assertEqual(env["VANE_DATABASE_URL"], "postgres://vane_runtime@postgres:5432/vane")
             self.assertNotIn(password, env["VANE_DATABASE_URL"])
+            self.assertEqual(services["migrate"]["environment"]["PGPASSWORD"], password.replace("$", "$$"))
+            self.assertEqual(services["migrate"]["command"], ["migrate"])
+            self.assertEqual(services["vane"]["depends_on"]["migrate"]["condition"], "service_completed_successfully")
+            self.assertNotIn("VANE_PG_RUNTIME_PASSWORD", env)
+            self.assertFalse(services["migrate"].get("volumes"))
 
     def test_public_playback_bind_does_not_publish_resolver(self):
         ports = {p["target"]: p["host_ip"] for p in self.config({"VANE_BIND_ADDR": "0.0.0.0"})["ports"]}

@@ -28,6 +28,7 @@ use vane_server::{
 };
 
 mod admin_cli;
+mod migrate;
 mod verify_restore;
 
 /// How long in-flight sync runs may take to finish after SIGTERM/SIGINT.
@@ -57,6 +58,7 @@ async fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Command::Healthcheck => healthcheck(cli.healthcheck_url.as_deref()).await,
+        Command::Migrate => migrate::run().await,
         Command::Admin(invocation) => admin_cli::run(invocation).await,
         Command::VerifyRestore => match verify_restore::run().await {
             Ok(()) => ExitCode::SUCCESS,
@@ -78,6 +80,7 @@ enum Command {
     Healthcheck,
     Admin(admin_cli::Invocation),
     VerifyRestore,
+    Migrate,
     Version,
     Help,
 }
@@ -109,6 +112,8 @@ USAGE:
     vane healthcheck [--url URL]  GET the admin /healthz; exit 0 only on HTTP 200
     vane verify-restore           check restored credentials offline (VANE_DATABASE_URL,
                                   VANE_DATA_DIR and optional VANE_MASTER_KEY)
+    vane migrate                  apply schema migrations; optionally provision vane_runtime
+                                  with VANE_PG_RUNTIME_PASSWORD (initializer login only)
     vane version
     vane help
 
@@ -165,6 +170,15 @@ impl Cli {
             return Ok(cli);
         }
         let mut iter = args.iter().enumerate();
+        if args.first().is_some_and(|s| s == "migrate") {
+            if args.len() != 1 {
+                return Err(CliError(
+                    "migrate accepts no arguments; use database environment settings".into(),
+                ));
+            }
+            cli.command = Command::Migrate;
+            return Ok(cli);
+        }
         if args.first().is_some_and(|s| s == "verify-restore") {
             if args.len() != 1 {
                 return Err(CliError("verify-restore accepts no arguments".into()));

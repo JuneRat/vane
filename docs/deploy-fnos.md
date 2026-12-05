@@ -40,16 +40,16 @@ sudo docker compose up -d --build
 sudo docker compose ps
 ```
 
-初始化只询问 NAS IP，生成随机数据库密码、管理员令牌，并建立新的媒体目录。它只接受全新目录：已有 `.env` 或 `media` 时会停止，保留原数据。Vane 以 UID `10001` 写入媒体目录；初始化将新目录设为该用户所有、权限 `0755`。Emby 以只读方式共享同一目录，读取 Vane 写入的 `.strm`、NFO、字幕和图片。
+初始化只询问 NAS IP，生成独立的数据库维护密码、运行密码和管理员令牌，并建立新的媒体目录。它只接受全新目录：已有 `.env` 或 `media` 时会停止，保留原数据。Vane 以 UID `10001` 写入媒体目录；初始化将新目录设为该用户所有、权限 `0755`。Emby 以只读方式共享同一目录，读取 Vane 写入的 `.strm`、NFO、字幕和图片。
 
-数据库密码由 `PGPASSWORD` 独立传给 Vane，不拼入 URI；初始化生成的 64 位十六进制密码继续适用。手工密码保持原值，含 `$`、`#` 或空格时在 `.env` 用单引号保护。已有部署升级保留 `.env` 和 `pgdata` 卷，不重新运行 init.sh、不改密码；更新镜像及配置后重建 Vane 服务即可。
+`VANE_PG_PASSWORD` 只交给 PostgreSQL 和一次性迁移服务；Vane 常驻服务使用 `vane_runtime` 与独立 `VANE_PG_RUNTIME_PASSWORD`。两份密码均通过原值环境字段传递，不拼入 URI；手工密码含 `$`、`#` 或空格时在 `.env` 用单引号保护。初始化密码和运行密码必须不同。旧部署按第 6 节新增运行密码后迁移，保留旧密码、数据卷与主密钥，不重新运行 init.sh。
 
 启动后先在管理台「核心配置 → 全局设置」填写并保存 115 App ID，再添加网盘账号；App ID 不通过初始化参数、环境变量或 TOML 提供。
 
-启动成功后，应看到三个服务运行，其中 `postgres`、`vane` 健康检查通过。构建失败先查看具体下载或编译错误；运行失败可执行：
+启动成功后，应看到三个服务运行，其中 `postgres`、`vane` 健康检查通过；`docker compose ps -a` 另显示 `migrate` 成功退出（0）。迁移失败会阻止 Vane 启动。构建失败先查看具体下载或编译错误；运行失败可执行：
 
 ```sh
-sudo docker compose logs --tail=100 vane postgres emby
+sudo docker compose logs --tail=100 vane migrate postgres emby
 ```
 
 此处管理员令牌是 NAS 初始化时新生成的值。在 NAS 终端查看后用于面板登录：
@@ -123,16 +123,22 @@ sudo python3 ../backup.py create /你的备份路径/vane
 
 该工具一起备份 Vane 数据库与自动生成的主密钥；此外保管好 `.env`、`compose.yaml`、媒体目录，并单独备份 Emby 配置卷。恢复约束和隔离演练见 [数据库备份说明](database.md#61-compose-在线备份与隔离恢复演练)。
 
-更新前备份，更新源码时保留现有 `.env` 和 `media`，继续使用原来的部署目录和项目名。然后：
+更新前备份，更新源码时保留现有 `.env` 和 `media`，继续使用原来的部署目录和项目名。首次升级到分离数据库身份的版本，在 `.env` 新增 `VANE_PG_RUNTIME_PASSWORD`，填写新生成的 64 位随机十六进制值（可用 `openssl rand -hex 32`），保持文件权限 0600；不要改动已有 `VANE_PG_PASSWORD`。后续升级保留两份密码。然后：
 
 ```sh
-sudo docker compose up -d --build vane
+sudo docker compose config --quiet
+sudo docker compose build vane
+sudo docker compose stop vane
+sudo docker compose run --rm migrate
+sudo docker compose up -d vane
 sudo docker compose ps
 ```
 
-初始化脚本只运行一次。停服务可用 `sudo docker compose stop`；不要用 `down -v`，它会删除持久化卷。
+确认 migrate 成功后再继续启动。运行角色若已有额外权限或所有权，命令会拒绝并保留原角色，须核查来源；不要通过撤销旧维护账号权限解决。备份/恢复继续使用 postgres 内的维护身份，恢复后用匹配镜像执行 migrate，再启动运行服务。回退时保留原卷和新角色，使用匹配版本的数据库、镜像与配置；旧源码归档的部署模板仍按其原身份连接。初始化脚本只运行一次。停服务可用 `sudo docker compose stop`；不要用 `down -v`，它会删除持久化卷。
 
 ## 7. 使用已构建的候选镜像
+
+本节 `43a622f` 是历史候选，须使用包内匹配的源码/Compose，不能与当前增加 migrate 服务的模板混用。新候选必须包含 `vane migrate`，覆盖文件须将 `vane` 和 `migrate` 都设为同一镜像标签/平台，并按第 6 节顺序执行维护命令。
 
 NAS 无须安装 Rust、Node 或编译工具链。可在其他机器构建 `linux/amd64` 镜像，再把镜像归档、匹配的源码归档、`candidate.compose.yaml` 和 `SHA256SUMS` 一起传到 NAS。源码归档供部署模板和备份脚本使用；本流程不在 NAS 编译。当前候选的版本、SHA 与验证边界见 [候选验收记录](acceptance-0.4-candidate.md)。
 

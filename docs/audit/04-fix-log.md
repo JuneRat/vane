@@ -12,7 +12,18 @@
 | AUD-03 | DONE | `9e6464d` | fmt、严格 workspace Clippy、workspace test 全通过（382 passed / 198 ignored / 0 failed）；Token 27 passed、恢复文件 2 passed；真实 PG 恢复 1 passed、管理端 PG 77 passed |
 | AUD-07 | DONE | `5fba8af` | fmt、严格 workspace Clippy、workspace test 全通过（382 passed / 199 ignored / 0 failed）；PG 1 项覆盖 3 组确定性交错 |
 | AUD-09 | DONE | `682a9bd` | fmt、严格 workspace Clippy、workspace test 全通过（385 passed / 199 ignored / 0 failed）；sidecar 16 passed |
-| AUD-02 | DONE | `c3f8a58`＋本次演练提交 | 实际 pg_dump/pg_restore、91 秒真实时钟与 proxy 子进程恢复通过；fmt/Clippy/workspace 通过（385 passed / 200 ignored / 0 failed） |
+| AUD-02 | DONE | `c3f8a58`＋`c8aadc9` | 实际 pg_dump/pg_restore、91 秒真实时钟与 proxy 子进程恢复通过；fmt/Clippy/workspace 通过（385 passed / 200 ignored / 0 failed） |
+| AUD-15 | DONE | 本次运行角色修复提交 | fmt、严格 workspace Clippy、workspace test 全通过（385 passed / 201 ignored / 0 failed）；真实 PG 新旧结构 1 passed；实际 Compose 生命周期 1 passed；部署 Python 22 passed |
+
+### AUD-15 独立运行身份与迁移维护
+
+- 两份 Compose 保留原初始化身份/密码，只给常驻 Vane 固定 vane_runtime 和独立运行密码；一次性 migrate 先执行迁移和授权，成功退出才允许 Vane 启动。维护容器无现有媒体/data_dir 挂载，仅连接 backend。fnOS 新部署产生两份不同的随机密码；旧部署只新增运行密码，保留原卷/主密钥/初始化密码。
+- 运行身份无超级用户、建库、建角色、复制或绕过 RLS 属性，不拥有对象/角色成员关系，也没有 public 建表权限；只授权业务 DML、序列、函数，迁移历史只读。已有同名角色有高权限/所有权/CREATE 权限时拒绝并保留原权限。CLI 不读取应用配置/密钥、不启动网盘请求，错误固定脱敏，环境中的初始化/运行密码相同时拒绝。
+- 启动精确核对已应用版本集合、成功标记和校验和，当前版本只读通过；缺失/失败/校验和损坏均拒绝。异常历史回归发现 SQLx 校验错误会留下会话迁移锁，已改为独立连接，成功显式关闭、错误/取消 Drop 关闭，不回池；带 5 秒超时的连续异常检查通过。
+- PG 测试分别建新库和缺最后一条迁移的旧库，真实 CLI 升级并保留加密账号；覆盖特殊字符密码、错密码拒绝、已有超管/CREATE 角色拒绝且不撤权、禁止 DDL/改迁移历史/pg_read_file、DML/Advisory Lock、真实 App 启动与最终配额落盘、pg_dump/pg_restore 及再次授权。首次配额断言误查冷却列，改为实际 window_snapshot factor；异常历史实验曾因上述锁缺陷阻塞，终止的是测试进程及测试库，修复后完整 1 项通过（3.32 秒）。
+- 新构建测试镜像（c8aadc9-dirty）在独立无外网/无宿主端口 Compose 项目演练：新命名卷 → migrate 成功 → 运行角色健康 → backup.py 实际备份 → 保留命名卷重建 PostgreSQL → 原密码/数据保留 → pg_restore → 重新授权及健康启动。初次密码负例误用容器内 loopback trust，改走容器网络进行密码认证，最终 1 项通过（12.414 秒），临时项目和卷自动清理。该流程已加入 CI。
+- fnOS 初始化在临时 Linux 文件系统验证独立 64 位十六进制凭据、0600 .env、UID 10001 媒体目录及重复执行不覆盖；ARM 主机只模拟 Intel uname 检查，不称 NAS 真机验证。现有备份工具仍在 postgres 使用维护身份，无需给常驻 Vane 高权限。部署/数据库/架构/升级文档同步，历史候选不得与新增 migrate 的模板混用。
+- 证据：[PG](verification/runtime-role-pg.txt)、[实际 Compose](verification/runtime-role-compose.txt)、[fnOS 初始化](verification/runtime-role-init.txt)、[部署 Python](verification/runtime-role-python.txt)、[镜像构建](verification/runtime-role-image.txt)、[Clippy](verification/runtime-role-clippy.txt)、[workspace](verification/runtime-role-workspace.txt)。未操作现有部署、真实网盘或媒体。
 
 ### AUD-02 实际数据库恢复演练
 
@@ -64,7 +75,7 @@
 - 4 项新 PG 测试共覆盖 30 组场景：原地改写、原子替换、symlink、缺失/原件对照、元数据无 SHA1/原 SHA1、意向恢复和后续重试；全部 59 项同步 PG 回归通过。初次 2 个用例误用只接受成功报告的辅助函数；改为验证实际类型化错误、终态与 deleted=0 后通过。
 - [PG 输出](verification/ownership-pg.txt)、[Clippy](verification/ownership-clippy.txt)、[workspace](verification/ownership-workspace.txt) 留存。使用新临时 PostgreSQL 18 与临时目录，未操作既有数据库或媒体文件。NAS 真机文件系统未验证；强指纹检查与 syscall 非跨进程原子，外部写者须协调停写，契约明确不保证抵御并发恶意替换。
 
-当前合计：14 DONE / 0 PENDING_VERIFY / 1 TODO / 1 DEFERRED。AUD-15 运行角色治理继续执行，AUD-14 容量测量保持 DEFERRED。
+当前合计：15 DONE / 0 PENDING_VERIFY / 0 TODO / 1 DEFERRED。AUD-14 缺目标 NAS/实际规模及 release RSS/并发测量，保持 DEFERRED；不据桌面或微基准编造容量限制。所有原始报告保留，未执行 closeout。
 
 - 起始日期：2026-12-05，Asia/Shanghai。
 - 路线图：[00-master-plan.md](00-master-plan.md)。本日志记录重新裁决前已执行的 Phase 1 四项：AUD-01/02/05/06；Phase 2 尚未执行。2026-12-05 重新裁决已将 GPT 报告纳入总计划，新增的 Phase 1 候选不属于这里的历史修复批次。

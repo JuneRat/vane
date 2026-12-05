@@ -10,7 +10,7 @@ x-logging: &logging
 
 services:
   vane:
-    build:
+    build: &vane-build
       context: ../..
       args:
         VANE_BUILD_REVISION: ${VANE_BUILD_REVISION:-unknown}
@@ -18,8 +18,8 @@ services:
     platform: linux/amd64
     restart: unless-stopped
     environment:
-      VANE_DATABASE_URL: postgres://vane@postgres:5432/vane
-      PGPASSWORD: ${VANE_PG_PASSWORD:?run init.sh first}
+      VANE_DATABASE_URL: postgres://vane_runtime@postgres:5432/vane
+      PGPASSWORD: ${VANE_PG_RUNTIME_PASSWORD:?add a separate runtime password or run init.sh for a new deployment}
       VANE_ADMIN_TOKEN: ${VANE_ADMIN_TOKEN:?run init.sh first}
       VANE_INTERNAL_BASE: http://vane:19798
       VANE_DATA_DIR: /data
@@ -45,6 +45,24 @@ services:
       - "${NAS_IP:?set the NAS LAN IPv4 address}:8097:8097"
       - "${NAS_IP:?set the NAS LAN IPv4 address}:19799:19799"
     networks: [edge, backend]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    logging: *logging
+
+  migrate:
+    build: *vane-build
+    image: vane:fnos
+    platform: linux/amd64
+    command: ["migrate"]
+    restart: "no"
+    healthcheck:
+      disable: true
+    environment:
+      VANE_DATABASE_URL: postgres://vane@postgres:5432/vane
+      PGPASSWORD: ${VANE_PG_PASSWORD:?keep the existing initialization password}
+      VANE_PG_RUNTIME_PASSWORD: ${VANE_PG_RUNTIME_PASSWORD:?add a separate runtime password}
+    networks: [backend]
     depends_on:
       postgres:
         condition: service_healthy
