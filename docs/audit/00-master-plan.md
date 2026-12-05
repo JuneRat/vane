@@ -51,7 +51,7 @@ STATUS: PHASE2_IN_PROGRESS / 9_DONE / 1_PENDING_VERIFY / 5_TODO / 1_DEFERRED
 | 合并ID | 原始编号 | 共识状态 | 最终级别 | 根因摘要 | 符号锚点 | 当前状态 / 建议阶段 |
 | --- | --- | --- | --- | --- | --- | --- |
 | AUD-01 | CODEX-L3-02 | [已核实] 修复核对 | P1 | 不完整 SHA1 搜索曾作为远端不存在的证据 | `crates/vane-sync/src/approval.rs :: recheck_once`；`crates/vane-drivers/src/open115/api.rs :: search_by_sha1` | DONE / Phase 1 已执行 |
-| AUD-02 | CODEX-L1-02 | [已核实] 修复核对 | P1 | 拒绝安装快照后曾提交 ETag 和健康 | `crates/vane-server/src/sidecar.rs :: SnapshotSync::poll_inner` | PENDING_VERIFY / Phase 1 演练 |
+| AUD-02 | CODEX-L1-02 | [已核实] 修复核对 | P1 | 拒绝安装快照后曾提交 ETag 和健康 | `crates/vane-server/src/sidecar.rs :: SnapshotSync::poll_inner` | DONE / 实际数据库恢复、91 秒失效和 proxy 子进程重启通过 |
 | AUD-03 | CODEX-L2-01、GPT-L1-01、GPT-L3-05 | [已核实] 重合但不加独立票 | P1 | 新凭据缺少贯穿取消及退出恢复的可靠交接 | `crates/vane-server/src/token.rs :: TokenOrchestrator::persist`；`crates/vane-server/src/app.rs :: App::shutdown` | DONE / Phase 2；受管理刷新、首次 CAS 前加密 fsync、重启 CAS 重放及真实 PG 故障回归 |
 | AUD-04 | CODEX-L1-01、GPT-L1-02 | [报告共识] 源码已核实 | P1 | core 不按当前实例授权收窄旧快照提交的任务集 | `crates/vane-server/src/sidecar.rs :: ResolveWire / resolve`；`crates/vane-db/src/repos/media_files.rs :: RESOLVE_AUTHORIZED_SQL` | DONE / Phase 2 |
 | AUD-05 | CODEX-L3-01 | [已核实] 修复核对 | P2 | bootstrap 曾把首份修订丢成 0 | `crates/vane-server/src/sidecar.rs :: SnapshotSync::bootstrap_inner`；`crates/vane-proxy/src/lib.rs :: ProxyState::new_versioned` | DONE / Phase 1 已执行 |
@@ -379,7 +379,7 @@ vane_pg_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 | 项目 | 改动范围 | 验证类型 | 前置依赖 | 验收指标 | 回滚方案 |
 | --- | --- | --- | --- | --- | --- |
 | AUD-01 DONE | 已修改搜索结果契约、驱动、审批及 architecture/database | auto-test | 无 | 满页/坏行未命中保持 PENDING；命中取消删除；完整缺失才执行；既有证据见 §4 | 回退前暂停无法完整复核的审批；不得以跳过复核代偿 |
-| AUD-02 PENDING_VERIFY | 现有快照应用确认；补恢复演练记录及运维说明 | auto-test 已完成；manual-verify 待做 | AUD-05 已完成，成组部署 | 隔离环境 core 数据库恢复到低修订；旧 proxy 拒绝、不续健康，90 秒后 healthz 503；摘流、核对配置、重启 bootstrap 后恢复；记录实际路由与节点状态 | 旧节点继续摘流，core/proxy 协调恢复；不放开单调检查 |
+| AUD-02 DONE | 现有快照应用确认；恢复演练记录及运维说明已补齐 | auto-test＋真实隔离恢复 | AUD-05 已完成，成组部署 | pg_dump/pg_restore 实际回退修订 3→2；真实等待 91 秒，90 次轮询 ETag 不变、healthz 503；停止测试节点再启动后健康 200，恢复 Host 路由通过 | 旧节点继续摘流，core/proxy 协调恢复；不放开单调检查 |
 | AUD-05 DONE | 已修改 bootstrap/new_versioned 及首次安装契约 | auto-test | AUD-02 组合回归 | 首次 revision 即真实值；100→304→80 不回退，101 可前进；证据见 §4 | 与快照变更成组回退并重启，核对首份配置后放流 |
 | AUD-06 DONE | 已修改错误分类、审批 PG 回归及 database | auto-test | 无语义依赖，历史顺序在 AUD-01 后 | 两处读取故障后同一审批、文件、冻结状态保留，恢复后可重试；业务 stale 仍可关闭 | 回退前暂停受影响审批；异常状态用受支持重扫/审批收敛，禁止批量直接改状态 |
 | AUD-10 DONE | bfs_worker、BfsState、页提交协调与恢复契约；网络仍在事务外 | auto-test | 无；先固定双 worker 交错 | A 推进后暂停、B 尝试提交、崩溃/续扫，检查点不越过未入库 A；反向提交不丢页；含过滤页、失败提交与 FULL 零误缺失/删除回归；PG 测试 ignore | 回退前停止相关扫描；受影响断点按明确重扫流程重建，不继续信任可能超前的 checkpoint |

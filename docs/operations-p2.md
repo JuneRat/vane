@@ -85,6 +85,8 @@ docker compose logs --tail=100 -f vane
 
 数据库恢复可能使 route_config_state 修订低于仍在运行的 proxy。proxy 拒绝低修订时不更新 ETag 或健康时间；持续失配超过 90 秒后健康检查返回 503。确认 core 已使用恢复后的库和正确主密钥启动、路由与绑定无误后，将受影响 proxy 摘流并逐个重启，使其重新 bootstrap；核对实际路由、节点快照标识与 `/healthz` 后再恢复流量。不要仅等待 304，也不要取消单调检查或放宽实例权限。尚未完成首次快照校验的节点不能放流；此流程不要求清除或重置数据库修订计数。
 
+2026-12-05 已在专用临时 PostgreSQL 18 验证真实 pg_dump/pg_restore：修订 3 回退至 2 后，旧 proxy 子进程实际等待 91 秒、90 次轮询未更新 ETag，健康返回 503；停止测试节点并重新启动后健康 200，恢复 Host 路由通过。复现测试为 `pg_restore_snapshot`（默认 ignored），须显式提供专用数据库 URL 与所属临时容器名，见[演练输出](audit/verification/snapshot-restore-pg.txt)。该结果只验证隔离恢复流程，不代表生产环境已执行恢复。
+
 ## Token 恢复记录
 
 core 的 `data_dir/token-recovery` 保存数据库暂时无法接收的新 Token 加密对，属于必须保留的运行数据。正常提交后文件自动清除；数据库故障后重启须挂载原 data_dir 并使用原主密钥，启动会先重放 CAS，再开放服务。一个目录仅由一个 core 独占；proxy 不使用它。目录权限 0700、文件权限 0600，不将内容贴入日志或工单。

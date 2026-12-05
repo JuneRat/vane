@@ -11,7 +11,15 @@
 | AUD-08 | DONE | `d4a4fbd` | fmt、严格 workspace Clippy、workspace test 全通过（373 passed / 197 ignored / 0 failed）；隔离 PG 停机 5 passed；resolver 12 passed |
 | AUD-03 | DONE | `9e6464d` | fmt、严格 workspace Clippy、workspace test 全通过（382 passed / 198 ignored / 0 failed）；Token 27 passed、恢复文件 2 passed；真实 PG 恢复 1 passed、管理端 PG 77 passed |
 | AUD-07 | DONE | `5fba8af` | fmt、严格 workspace Clippy、workspace test 全通过（382 passed / 199 ignored / 0 failed）；PG 1 项覆盖 3 组确定性交错 |
-| AUD-09 | DONE | 本提交，后续回填 | fmt、严格 workspace Clippy、workspace test 全通过（385 passed / 199 ignored / 0 failed）；sidecar 16 passed |
+| AUD-09 | DONE | `682a9bd` | fmt、严格 workspace Clippy、workspace test 全通过（385 passed / 199 ignored / 0 failed）；sidecar 16 passed |
+| AUD-02 | DONE | `c3f8a58`＋本次演练提交 | 实际 pg_dump/pg_restore、91 秒真实时钟与 proxy 子进程恢复通过；fmt/Clippy/workspace 通过（385 passed / 200 ignored / 0 failed） |
+
+### AUD-02 实际数据库恢复演练
+
+- 新建专用数据库、真实 App 组合根和 proxy 子进程。先备份修订 2，再变更 Host 至修订 3 并让 proxy 安装；停 core 后 pg_restore 真正恢复原数据库，再用原 data_dir/主密钥重启 core。
+- 未调整健康时钟，实际等待 91.004 秒。90 次快照轮询继续携带已安装的旧 ETag，未确认修订 2，旧 proxy `/healthz` 返回 503。停止测试 proxy 关闭流量入口，核对 core 恢复后的 Host/修订，再启动 proxy；无条件 bootstrap 后健康 200，实际 Host 请求到达模拟媒体服务器。
+- 新增 ignored 测试须显式提供 VANE_TEST_DATABASE_URL 与 VANE_TEST_RESTORE_CONTAINER；只在临时容器创建唯一数据库，测试后删除。初次编译补齐 ConnectOptions 导入和清理变量所有权后通过，运行 93.82 秒。没有恢复现有部署或改动真实流量。
+- [演练原始输出](verification/snapshot-restore-pg.txt)、[Clippy](verification/snapshot-restore-clippy.txt)、[workspace](verification/snapshot-restore-workspace.txt)。此前 PENDING_VERIFY 现关闭，历史缺证记录保留。
 
 ### AUD-09 共享任务根与协议容量
 
@@ -56,7 +64,7 @@
 - 4 项新 PG 测试共覆盖 30 组场景：原地改写、原子替换、symlink、缺失/原件对照、元数据无 SHA1/原 SHA1、意向恢复和后续重试；全部 59 项同步 PG 回归通过。初次 2 个用例误用只接受成功报告的辅助函数；改为验证实际类型化错误、终态与 deleted=0 后通过。
 - [PG 输出](verification/ownership-pg.txt)、[Clippy](verification/ownership-clippy.txt)、[workspace](verification/ownership-workspace.txt) 留存。使用新临时 PostgreSQL 18 与临时目录，未操作既有数据库或媒体文件。NAS 真机文件系统未验证；强指纹检查与 syscall 非跨进程原子，外部写者须协调停写，契约明确不保证抵御并发恶意替换。
 
-当前合计：13 DONE / 1 PENDING_VERIFY / 1 TODO / 1 DEFERRED。AUD-02 实际恢复演练及其余项继续保留。
+当前合计：14 DONE / 0 PENDING_VERIFY / 1 TODO / 1 DEFERRED。AUD-15 运行角色治理继续执行，AUD-14 容量测量保持 DEFERRED。
 
 - 起始日期：2026-12-05，Asia/Shanghai。
 - 路线图：[00-master-plan.md](00-master-plan.md)。本日志记录重新裁决前已执行的 Phase 1 四项：AUD-01/02/05/06；Phase 2 尚未执行。2026-12-05 重新裁决已将 GPT 报告纳入总计划，新增的 Phase 1 候选不属于这里的历史修复批次。

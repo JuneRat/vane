@@ -1,0 +1,189 @@
+//! Explicitly opt-in: disposable database, real pg_dump/pg_restore, real proxy
+//! process, and 90 seconds of wall time. Never targets the default database.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+mod common;
+use common::*;
+use sqlx::ConnectOptions;
+use std::{
+    io::Write,
+    net::SocketAddr,
+    process::{Command, Stdio},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use vane_core::{
+    entity::{MediaServer, UpstreamUrl},
+    enums::ServerKind,
+    secret::SecretString,
+};
+use vane_db::{
+    pool::{connect, migrate},
+    repos::media_servers,
+};
+use vane_drivers::open115::{Open115Bases, Open115Driver};
+use vane_server::{App, sidecar::CoreSidecar};
+
+struct Child(std::process::Child);
+impl Drop for Child {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+fn free_address() -> SocketAddr {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    l.local_addr().unwrap()
+}
+fn proxy(
+    core: SocketAddr,
+    play: SocketAddr,
+    health: SocketAddr,
+    config: &std::path::Path,
+) -> Child {
+    Child(
+        Command::new(env!("CARGO_BIN_EXE_vane"))
+            .args([
+                "proxy",
+                "--config",
+                config.to_str().unwrap(),
+                "--core-url",
+                &format!("http://{core}"),
+                "--sidecar-token",
+                "restore-fixture",
+                "--proxy-listen",
+                &play.to_string(),
+                "--metrics-listen",
+                &health.to_string(),
+                "--sidecar-poll-secs",
+                "1",
+                "--node-id",
+                "restore-edge",
+            ])
+            .env_clear()
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    )
+}
+async fn healthy(client: &reqwest::Client, addr: SocketAddr, child: &mut Child) {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            assert!(child.0.try_wait().unwrap().is_none());
+            if client
+                .get(format!("http://{addr}/healthz"))
+                .send()
+                .await
+                .is_ok_and(|r| r.status() == 200)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+async fn serve(
+    app: &Arc<App>,
+    addr: SocketAddr,
+    etags: Arc<Mutex<Vec<Option<String>>>>,
+) -> tokio::task::JoinHandle<()> {
+    let router = CoreSidecar::new(
+        app.proxy.clone(),
+        Arc::new(|| Some(SecretString::new("restore-fixture"))),
+    )
+    .router()
+    .layer(axum::middleware::from_fn(
+        move |req: axum::extract::Request, next: axum::middleware::Next| {
+            let etags = etags.clone();
+            async move {
+                if req.uri().path().ends_with("/snapshot") {
+                    etags.lock().unwrap().push(
+                        req.headers()
+                            .get("if-none-match")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned),
+                    );
+                }
+                next.run(req).await
+            }
+        },
+    ));
+    let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() })
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL container and 90 seconds of wall time"]
+async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_routes() {
+    let (Ok(url), Ok(container)) = (
+        std::env::var("VANE_TEST_DATABASE_URL"),
+        std::env::var("VANE_TEST_RESTORE_CONTAINER"),
+    ) else {
+        eprintln!(
+            "set VANE_TEST_DATABASE_URL and VANE_TEST_RESTORE_CONTAINER for the isolated restore drill"
+        );
+        return;
+    };
+    let admin = connect(&url).await.unwrap();
+    let name = format!("vane_restore_{}", uuid::Uuid::now_v7().simple());
+    let cleanup_name = name.clone();
+    sqlx::query(&format!("CREATE DATABASE {name}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    let options = admin.connect_options().as_ref().clone().database(&name);
+    let result=tokio::spawn(async move{
+        let pool=sqlx::PgPool::connect_with(options).await.unwrap();migrate(&pool).await.unwrap();
+        let root=tempfile::tempdir().unwrap();let config=root.path().join("empty.toml");std::fs::write(&config,"").unwrap();
+        let media=wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET")).respond_with(wiremock::ResponseTemplate::new(200).set_body_string("restored-media")).mount(&media).await;
+        let env=test_env(root.path(),pool.connect_options().to_url_lossy().as_str());
+        let driver=Arc::new(Open115Driver::with_bases(Open115Bases::all(&media.uri()),1000).unwrap());
+        let app=bootstrap_app(env.clone(),driver.clone(),MockDriver::shared()).await;
+        let server=MediaServer::register("restore",ServerKind::Emby,UpstreamUrl::new(&media.uri()).unwrap(),SecretString::new("fixture-key"),Some("restored.fixture"),None,vec![]).unwrap();
+        media_servers::insert(&pool,&server,&app.key).await.unwrap();app.reload_servers().await.unwrap();
+        let old_revision=app.proxy.snapshot().config_revision;
+        let dump=Command::new("docker").args(["exec",&container,"pg_dump","-U","postgres","-Fc","-d",&name]).stderr(Stdio::null()).output().unwrap();
+        assert!(dump.status.success(),"isolated pg_dump failed");
+        sqlx::query("UPDATE media_servers SET route_host='newer.fixture' WHERE id=$1").bind(server.id().as_uuid()).execute(&pool).await.unwrap();
+        app.reload_servers().await.unwrap();let newer=app.proxy.snapshot().config_revision;assert!(newer>old_revision);
+        let (core_addr,play_addr,health_addr)=(free_address(),free_address(),free_address());
+        let etags=Arc::new(Mutex::new(Vec::new()));let core=serve(&app,core_addr,etags.clone()).await;
+        let client=reqwest::Client::builder().timeout(Duration::from_secs(2)).build().unwrap();
+        let mut edge=proxy(core_addr,play_addr,health_addr,&config);healthy(&client,health_addr,&mut edge).await;
+        tokio::time::timeout(Duration::from_secs(5),async{while !etags.lock().unwrap().iter().any(Option::is_some){tokio::time::sleep(Duration::from_millis(50)).await;}}).await.unwrap();
+        let applied=etags.lock().unwrap().iter().flatten().last().unwrap().clone();
+        assert_eq!(client.get(format!("http://{play_addr}/System/Info/Public")).header("host","newer.fixture").send().await.unwrap().text().await.unwrap(),"restored-media");
+        core.abort();let _=core.await;app.shutdown(Duration::from_secs(1)).await;drop(app);
+        let mut restore=Command::new("docker").args(["exec","-i",&container,"pg_restore","--clean","--if-exists","--single-transaction","--no-owner","--no-acl","-U","postgres","-d",&name]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        restore.stdin.take().unwrap().write_all(&dump.stdout).unwrap();assert!(restore.wait().unwrap().success(),"isolated pg_restore failed");
+        let restored=bootstrap_app(env,driver,MockDriver::shared()).await;
+        assert_eq!(restored.proxy.snapshot().config_revision,old_revision);
+        assert_eq!(restored.proxy.servers().servers()[0].route_host.as_deref(),Some("restored.fixture"));
+        etags.lock().unwrap().clear();let core=serve(&restored,core_addr,etags.clone()).await;
+        let start=Instant::now();
+        // Deliberately real time: no SnapshotHealth::mark or virtual clock.
+        tokio::time::sleep(Duration::from_secs(91)).await;
+        assert_eq!(client.get(format!("http://{health_addr}/healthz")).send().await.unwrap().status(),503);
+        let requests=etags.lock().unwrap().clone();assert!(requests.len()>=2);
+        assert!(requests.iter().all(|tag|tag.as_deref()==Some(applied.as_str())),"rejected rollback must not acknowledge the lower ETag");
+        println!("restored revision {old_revision} < proxy revision {newer}; real elapsed {:?}; health 503; applied ETag unchanged across {} polls",start.elapsed(),requests.len());
+        // Remove the disposable edge from traffic by stopping its listener.
+        drop(edge);assert!(tokio::net::TcpStream::connect(play_addr).await.is_err());
+        etags.lock().unwrap().clear();let mut restarted=proxy(core_addr,play_addr,health_addr,&config);healthy(&client,health_addr,&mut restarted).await;
+        assert!(etags.lock().unwrap().first().unwrap().is_none(),"fresh bootstrap is unconditional");
+        assert_eq!(client.get(format!("http://{play_addr}/System/Info/Public")).header("host","restored.fixture").send().await.unwrap().text().await.unwrap(),"restored-media");
+        println!("proxy restarted: health 200, restored host routed to fixture; traffic validation passed");
+        drop(restarted);core.abort();let _=core.await;restored.shutdown(Duration::from_secs(1)).await;drop(restored);pool.close().await;
+    }).await;
+    sqlx::query(&format!("DROP DATABASE {cleanup_name} WITH (FORCE)"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    if let Err(error) = result {
+        std::panic::resume_unwind(error.into_panic());
+    }
+}

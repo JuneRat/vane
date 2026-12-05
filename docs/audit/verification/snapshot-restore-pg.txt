@@ -1,0 +1,12 @@
+   Compiling vane-server v0.4.0-dev (/Users/sun/Code/vane/crates/vane-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.26s
+     Running tests/pg_restore_snapshot.rs (target/debug/deps/pg_restore_snapshot-5ac50babba89b593)
+
+running 1 test
+test database_restore_expires_old_proxy_health_and_restart_reloads_restored_routes has been running for over 60 seconds
+restored revision 2 < proxy revision 3; real elapsed 91.004407458s; health 503; applied ETag unchanged across 90 polls
+proxy restarted: health 200, restored host routed to fixture; traffic validation passed
+test database_restore_expires_old_proxy_health_and_restart_reloads_restored_routes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 93.82s
+
