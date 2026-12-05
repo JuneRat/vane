@@ -238,7 +238,7 @@
 
 - 联合主键：`PRIMARY KEY (sync_run_id, file_id)`。
 - **单任务单可续扫运行**：运行进入前与启动对账时执行 `sync_runs::supersede_extra_paused`——同一任务除最新一条外的 `PAUSED_COOLDOWN` 运行置 `ABORTED_ERROR`（`error_summary = superseded…`）并删除其暂存行；`purge_orphan_staging` 在启动时删除所有终态运行残留的暂存行。三种模式的运行共用这张表：`INCREMENTAL` 每页、`PATH_TRIGGER` 定位的每一步与 BFS 的每页都以 `commit_page` 原子提交暂存行 + 断点；`max_staged_mtime(run_id)` 供增量运行在清空暂存前读取水印候选。
-- **页级原子契约**：BFS 每拉取完一页目录结果，**必须在同一短事务内** `UNNEST` 批量 `INSERT ... ON CONFLICT (sync_run_id, file_id) DO UPDATE` 写入本表并更新 `sync_runs.bfs_checkpoint`；运行进入终态（`COMPLETED` / `ABORTED_ERROR` / `DELETE_FROZEN` / `CANCELLED`）后立即删除该 `sync_run_id` 对应暂存行。
+- **页级原子契约**：BFS 每拉取完一页目录结果，**必须在同一短事务内** `UNNEST` 批量 `INSERT ... ON CONFLICT (sync_run_id, file_id) DO UPDATE` 写入本表并更新 `sync_runs.bfs_checkpoint`。BFS 调用方必须串行协调所有 worker 的检查点提交，仅在成功后发布内存进度；过滤空页也不得越过其他未提交页面。提交失败或中断时以最后成功的页事务恢复；运行进入终态（`COMPLETED` / `ABORTED_ERROR` / `DELETE_FROZEN` / `CANCELLED`）后立即删除该 `sync_run_id` 对应暂存行。
 
 ---
 

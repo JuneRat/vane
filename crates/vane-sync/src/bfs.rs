@@ -79,7 +79,7 @@ impl Checkpoint {
 }
 
 /// In-memory BFS state shared by the workers of one run.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct BfsState {
     queue: VecDeque<QueueEntry>,
     cursors: Vec<Option<Cursor>>,

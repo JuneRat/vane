@@ -254,6 +254,8 @@ pub struct AncestorSpec {
 #[derive(Default)]
 pub struct MockDriver {
     pub dirs: Mutex<BTreeMap<&'static str, DirSpec>>,
+    /// Optional per-directory response gates for deterministic concurrent scans.
+    pub list_gates: Mutex<BTreeMap<&'static str, Arc<tokio::sync::Semaphore>>>,
     /// `(dir_id, offset)` of every `list_dir` call.
     pub calls: Mutex<Vec<(&'static str, u64)>>,
     pub search: Mutex<Search>,
@@ -481,6 +483,10 @@ impl StorageDriver for MockDriver {
     ) -> Result<ListPage, DriverError> {
         let id: &'static str = LeakId::leak(dir_id.as_str());
         self.calls.lock().unwrap().push((id, offset));
+        let gate = self.list_gates.lock().unwrap().get(id).cloned();
+        if let Some(gate) = gate {
+            gate.acquire().await.unwrap().forget();
+        }
         let mut dirs = self.dirs.lock().unwrap();
         let Some(spec) = dirs.get_mut(id) else {
             return Err(DriverError::Upstream {

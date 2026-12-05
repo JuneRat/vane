@@ -812,6 +812,26 @@ impl RunCtx<'_> {
         Ok(())
     }
 
+    /// Serialize checkpoint publication with its durable page. HTTP has already
+    /// finished; another worker must not snapshot progress that is still in SQL.
+    async fn commit_bfs_page(
+        &self,
+        state: &AsyncMutex<BfsState>,
+        worker: usize,
+        next_offset: Option<u64>,
+        queued: Vec<QueueEntry>,
+        items: &[StagedItem],
+        dirs: &[CloudDirRecord],
+    ) -> Result<()> {
+        let mut current = state.lock().await;
+        let mut next = current.clone();
+        next.advance(worker, next_offset, queued);
+        self.commit_page(items, dirs, &serde_json::to_value(next.snapshot())?)
+            .await?;
+        *current = next;
+        Ok(())
+    }
+
     /// Bounded BFS over the remote tree (step 2). A `FULL` run starts at the
     /// explicitly selected directory; a `PATH_TRIGGER` run is seeded at its target by
     /// the caller and bounded to `path_trigger_max_dirs`.
@@ -1011,12 +1031,7 @@ async fn bfs_worker(
             return Ok(());
         };
         if !ctx.task.sync_options().includes_directory(&entry.rel_path) {
-            let checkpoint = {
-                let mut s = state.lock().await;
-                s.advance(worker, None, []);
-                s.snapshot()
-            };
-            ctx.commit_page(&[], &[], &serde_json::to_value(checkpoint)?)
+            ctx.commit_bfs_page(&state, worker, None, vec![], &[], &[])
                 .await?;
             continue;
         }
@@ -1054,13 +1069,7 @@ async fn bfs_worker(
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .admit(bound, &mut queued);
-                let next_offset = page.next_offset;
-                let checkpoint = {
-                    let mut s = state.lock().await;
-                    s.advance(worker, next_offset, queued);
-                    s.snapshot()
-                };
-                ctx.commit_page(&items, &records, &serde_json::to_value(checkpoint)?)
+                ctx.commit_bfs_page(&state, worker, page.next_offset, queued, &items, &records)
                     .await?;
             }
             PageResult::Paused => {

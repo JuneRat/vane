@@ -5,7 +5,7 @@ use vane_core::{
     sync_options::{SyncOptions, SyncOptionsParams},
 };
 
-fn configured(t: &SyncTask, options: SyncOptionsParams) -> SyncTask {
+pub(super) fn configured(t: &SyncTask, options: SyncOptionsParams) -> SyncTask {
     SyncTask::rehydrate(SyncTaskParams {
         id: t.id(),
         name: t.name().into(),

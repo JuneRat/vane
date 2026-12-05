@@ -58,3 +58,23 @@
 - 当前状态不变：AUD-01/05/06 为 DONE；AUD-02 的代码与自动化已完成，但实际 core 数据库回退、90 秒健康失效、摘流及 proxy 重启收敛仍无演练证据，继续 PENDING_VERIFY。
 - 新总计划保留原有 AUD-01 至 AUD-09，新增 AUD-10 至 AUD-16；共 16 项，其中 3 DONE、1 PENDING_VERIFY、11 TODO、1 DEFERRED。已修复远端搜索完整性和数据库错误分类，不代表审批的当前文件归属（AUD-11）及配额反馈（AUD-12）也已修复；快照确认修复也不消除当前授权核对（AUD-04）。
 - 原始厂商报告和此前执行记录保留为历史证据；当前处置与后续验收要求以总计划为准。本次重新裁决不授权自动继续修复，也不构成生产恢复或发布验收。
+
+
+## 2026-12-05 后续 Phase 1 批次
+
+用户明确要求“把这些提交了 然后再修复”。原有改动已分为 `e167469`（本地工具/临时文件忽略）、`dd8cd02`（竞品文档）、`1fdf3d9`（审计汇总与历史证据）、`466f195`（播放失败诊断）四个提交；开始修复时业务工作区干净。
+
+本批起点：`main` @ `466f195`。重新运行基线 fmt、严格 workspace Clippy、workspace test（367 passed / 184 ignored / 0 failed）；前端 typecheck、lint、build、浏览器测试（56 passed）通过，390 暗色与 1440 亮色截图已检查。首次默认沙箱拒绝 Chromium 启动及 HTTP Mock 本机端口；扩大本机执行权限后重跑通过。使用自行创建的独立 PostgreSQL 18 临时容器，无现有数据卷。
+
+| 合并ID | 原始编号 | 状态 | Commit Hash | 验证方式与结果 | 备注 |
+| --- | --- | --- | --- | --- | --- |
+| AUD-10 | GPT-L3-01 | DONE | 本项提交（下项回填） | fmt / 严格 workspace Clippy / workspace test 全通过（367 passed / 186 ignored）；隔离 PG 2 项通过 | 页提交和全局检查点串行发布 |
+| AUD-12 | GPT-L2-02、GPT-L3-03 | TODO | — | 待执行 | 远端复核配额反馈 |
+| AUD-13 | GPT-L2-03、GPT-L3-04 | TODO | — | 待执行 | pending 凭据与数据库版本 |
+| AUD-16 | GPT-L1-05 | TODO | — | 待执行 | 原始数据库密码与 URI 分离 |
+
+### AUD-10 后续修复
+
+- 普通页和过滤空页共用提交入口：锁内克隆候选 BFS 状态、推进游标、提交页面及检查点，成功后才发布内存状态。HTTP 在锁与 SQL 事务之外；失败/取消不会让另一 worker 提交超前进度。
+- 隔离 PG 用未提交的竞争 INSERT 精确阻塞单页，分别阻塞两个 worker，放行另一响应后验证检查点及 staging 未推进；中断后启动对账保留同一 run_id，原页均重扫。另取消真实 SQL 语句验证失败终止；两种路径均保留文件与 missing_scans=0，过滤目录不发 HTTP。首次故障用例因夹具行阻塞终态清理超时，调整释放顺序后两项全部通过。
+- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline -- -D warnings`、`cargo test --workspace --offline` 均 exit 0（367 passed / 186 ignored / 0 failed）。定向 PG 2 passed。历史 AUD-10 所述为修复前控制流，当前验收以本记录为准。

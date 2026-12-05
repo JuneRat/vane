@@ -7,6 +7,8 @@
 
 #[path = "sync_pg/approval.rs"]
 mod approval_cases;
+#[path = "sync_pg/checkpoint.rs"]
+mod checkpoint_cases;
 mod common;
 #[path = "sync_pg/events.rs"]
 mod event_cases;
