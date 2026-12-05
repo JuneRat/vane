@@ -12,7 +12,7 @@
 | AUD-01 | CODEX-L3-02 | DONE | `725761c` | fmt / 严格 Clippy / workspace test 全通过（362 passed，183 ignored）；搜索 Mock 4 项、隔离 PG 审批 3 项通过 | 显式搜索完整性，证据不足保留审批 |
 | AUD-02 | CODEX-L1-02 | PENDING_VERIFY | `c3f8a58` | fmt / 严格 Clippy / workspace test 全通过（366 passed，183 ignored）；3 项同步 Mock＋2 项 snapshot 回归通过 | 代码已修复；真实 core 数据库恢复与节点摘流/重启演练待验证 |
 | AUD-05 | CODEX-L3-01 | DONE | `b544fd3` | fmt / 严格 Clippy / workspace test 全通过（367 passed，183 ignored）；4 项组合快照回归通过 | 首次安装真实修订 |
-| AUD-06 | CODEX-L2-02 | DONE | 本提交，提交后登记哈希 | fmt / 严格 Clippy / workspace test 全通过（367 passed，184 ignored）；隔离 PG 审批 4 项通过 | 两处 DB 读取失败保持审批可重试 |
+| AUD-06 | CODEX-L2-02 | DONE | `20e71fd` | fmt / 严格 Clippy / workspace test 全通过（367 passed，184 ignored）；隔离 PG 审批 4 项通过 | 两处 DB 读取失败保持审批可重试 |
 
 ## 验证基线
 
@@ -42,3 +42,10 @@
 - revalidate 区分业务失效与类型化 Db 错误；仅已证明的版本、状态、路径等失效关闭为 SKIPPED_STALE，数据库查询或领域还原错误直接中止审批，保留有效 PENDING、DELETE_FROZEN 与本地文件。
 - 在独立临时数据库内注入两处读取故障：首个媒体查询因表锁触发 statement timeout（随后 pending_deletes 写入仍成功）；路径占用查询遇到非法领域数据。两次故障后同一审批 ID、媒体行和文件均保留，清除故障后成功重试原审批。
 - 审批 PG 回归 4 项通过，覆盖已有业务失效、远端协议错误及不完整搜索行为。fmt、严格 Clippy、完整 workspace test 全通过；实际命令与结果保存在本地 verification/aud-06-*.txt。database §4.4 已同步。
+
+## 本轮结果
+
+- 四项 Phase 1 代码修复已分别提交；三项 DONE，AUD-02 保留 PENDING_VERIFY，未将自动化测试代替真实恢复演练。Phase 2 五项仍未开始。
+- 最终门禁：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline -- -D warnings`、`cargo test --workspace --offline` 均 exit 0；默认测试 367 passed、184 ignored、0 failed。另行执行的隔离 PostgreSQL 审批测试为 4 passed、0 failed。
+- 扣除本轮明确新增的文档契约后，原有 17 个文件的 SHA-256 与修复前一致；未暂存其改动。审计路线图状态已同步，本轮两个审计文档的 14 个本地链接检查通过。
+- 本轮自行创建的临时 PostgreSQL 容器已停止并自动删除；未连接或修改现有数据库。过程日志、裁决稿和其他审计输入保留在本地，未执行 closeout、部署或推送。
