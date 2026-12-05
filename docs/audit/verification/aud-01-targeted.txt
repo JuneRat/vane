@@ -1,0 +1,40 @@
+   Compiling vane-drivers v0.4.0-dev (/Users/sun/Code/vane/crates/vane-drivers)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.18s
+     Running tests/open115_wire.rs (target/debug/deps/open115_wire-89c017e31812aae1)
+
+running 4 tests
+test search_by_sha1_uses_long_field_names_and_scopes_to_root ... ok
+test search_requires_an_explicit_result_array ... ok
+test search_retries_one_empty_body_and_fails_closed_on_the_second ... ok
+test search_preserves_incomplete_coverage_before_filtering_or_clamping ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.03s
+
+   Compiling vane-core v0.4.0-dev (/Users/sun/Code/vane/crates/vane-core)
+   Compiling reqwest v0.12.28
+   Compiling vane-drivers v0.4.0-dev (/Users/sun/Code/vane/crates/vane-drivers)
+   Compiling vane-db v0.4.0-dev (/Users/sun/Code/vane/crates/vane-db)
+   Compiling vane-sync v0.4.0-dev (/Users/sun/Code/vane/crates/vane-sync)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 27.56s
+     Running tests/sync_pg.rs (target/debug/deps/sync_pg-d7844ae5a4e3181d)
+
+running 3 tests
+test approval_incomplete_search_keeps_pending_until_presence_or_absence_is_proven ... FAILED
+test approval_protocol_failure_aborts_and_stale_entries_are_skipped ... ok
+test delete_budget_freezes_then_approval_rechecks_and_executes ... ok
+
+failures:
+
+---- approval_incomplete_search_keeps_pending_until_presence_or_absence_is_proven stdout ----
+
+thread 'approval_incomplete_search_keeps_pending_until_presence_or_absence_is_proven' (47798598) panicked at crates/vane-sync/tests/common/mod.rs:617:46:
+called `Result::unwrap()` on an `Err` value: InvalidFileId("other-file")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    approval_incomplete_search_keeps_pending_until_presence_or_absence_is_proven
+
+test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 48 filtered out; finished in 0.54s
+
+error: test failed, to rerun pass `-p vane-sync --test sync_pg`

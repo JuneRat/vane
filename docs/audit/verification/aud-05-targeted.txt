@@ -1,0 +1,12 @@
+   Compiling vane-proxy v0.4.0-dev (/Users/sun/Code/vane/crates/vane-proxy)
+   Compiling vane-server v0.4.0-dev (/Users/sun/Code/vane/crates/vane-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 18.54s
+     Running tests/sidecar.rs (target/debug/deps/sidecar-3c43b6b959588f93)
+
+running 4 tests
+test snapshot_cases::unconditional_304_cannot_confirm_a_snapshot_without_an_etag ... ok
+test snapshot_cases::concurrent_polls_chain_conditions_from_the_last_installed_snapshot ... ok
+test snapshot_cases::bootstrap_preserves_revision_across_304_and_rejects_the_first_rollback ... ok
+test snapshot_cases::rejected_snapshot_keeps_the_applied_etag_and_does_not_renew_health ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.02s

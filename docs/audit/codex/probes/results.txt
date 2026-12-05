@@ -1,0 +1,26 @@
+   Compiling vane-server v0.4.0-dev (/Users/sun/Code/vane/crates/vane-server)
+   Compiling vane-audit-probes v0.0.0 (/Users/sun/Code/vane/docs/audit/codex/probes)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.14s
+     Running unittests src/lib.rs (target/debug/deps/vane_audit_probes-9c35659b2522b921)
+
+running 6 tests
+OBSERVED RunRegistry: work accepted and executed after drain returned
+test probes::observed_registry_accepts_work_after_drain ... ok
+OBSERVED token cancellation: fresh pair received, RunRegistry drain aborts CAS, next load refreshes again, stored version stays 1
+test probes::observed_cancelled_persist_loses_refreshed_credentials ... ok
+OBSERVED core scope: active servers=0, caller task forwarded unchanged; resolver is mocked
+test probes::observed_core_forwards_claimed_scope_with_no_active_servers ... ok
+OBSERVED bootstrap: wire revision 100 -> installed revision 0 -> accepted revision 80
+test probes::observed_bootstrap_drops_revision_and_accepts_rollback ... ok
+OBSERVED rejected revision: active=100, next If-None-Match=80, ready=true after 200 and 304
+test probes::observed_rejected_revision_commits_etag_and_health ... ok
+OBSERVED Snapshot domain check succeeds, serialized bytes=2491619, HTTP limit=2097152
+test probes::observed_valid_snapshot_exceeds_transport_limit ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+   Doc-tests vane_audit_probes
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

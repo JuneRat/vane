@@ -1,0 +1,23 @@
+   Compiling vane-proxy v0.4.0-dev (/Users/sun/Code/vane/crates/vane-proxy)
+   Compiling vane-sync v0.4.0-dev (/Users/sun/Code/vane/crates/vane-sync)
+   Compiling vane-server v0.4.0-dev (/Users/sun/Code/vane/crates/vane-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 29.15s
+     Running tests/sidecar.rs (target/debug/deps/sidecar-3c43b6b959588f93)
+
+running 3 tests
+test snapshot_cases::unconditional_304_cannot_confirm_a_snapshot_without_an_etag ... ok
+test snapshot_cases::concurrent_polls_chain_conditions_from_the_last_installed_snapshot ... ok
+test snapshot_cases::rejected_snapshot_keeps_the_applied_etag_and_does_not_renew_health ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.02s
+
+   Compiling vane-core v0.4.0-dev (/Users/sun/Code/vane/crates/vane-core)
+   Compiling vane-proxy v0.4.0-dev (/Users/sun/Code/vane/crates/vane-proxy)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 17.78s
+     Running tests/p_route.rs (target/debug/deps/p_route-d3fd24e085f57b8f)
+
+running 2 tests
+test older_routing_revision_cannot_replace_a_newer_snapshot ... ok
+test rejected_snapshot_does_not_discard_active_usage_counters ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s

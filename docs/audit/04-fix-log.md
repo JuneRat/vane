@@ -1,7 +1,7 @@
 # 审计 Phase 1 修复日志
 
 - 起始日期：2026-12-05，Asia/Shanghai。
-- 路线图：[00-master-plan.md](00-master-plan.md)。本轮范围仅为其中 Phase 1 的四项；Phase 2 尚未执行。
+- 路线图：[00-master-plan.md](00-master-plan.md)。本日志记录重新裁决前已执行的 Phase 1 四项：AUD-01/02/05/06；Phase 2 尚未执行。2026-12-05 重新裁决已将 GPT 报告纳入总计划，新增的 Phase 1 候选不属于这里的历史修复批次。
 - 起点：`main` @ `1149771a746b60ab91fdc4ec07685adafc40a3b8` 加已有工作树。
 - 用户明确授权在当前目录修复，保留并精确隔离现有未提交改动。原有 17 个文件的哈希及 tracked diff 已在本地 `verification/` 留存，暂存区起始为空；不会把播放诊断、前端或 `.gitignore` 改动纳入修复提交。
 - 技能引用的 `phase1-executor.md` 实际文件名为 `references/fix-executor.md`，已阅读；日志路径以 SKILL.md 和路线图约定的本文件为准。
@@ -49,3 +49,12 @@
 - 最终门禁：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline -- -D warnings`、`cargo test --workspace --offline` 均 exit 0；默认测试 367 passed、184 ignored、0 failed。另行执行的隔离 PostgreSQL 审批测试为 4 passed、0 failed。
 - 扣除本轮明确新增的文档契约后，原有 17 个文件的 SHA-256 与修复前一致；未暂存其改动。审计路线图状态已同步，本轮两个审计文档的 14 个本地链接检查通过。
 - 本轮自行创建的临时 PostgreSQL 容器已停止并自动删除；未连接或修改现有数据库。过程日志、裁决稿和其他审计输入保留在本地，未执行 closeout、部署或推送。
+
+## 2026-12-05 重新裁决后的修复核对
+
+- 核验基线：`main` @ `5a90a17b95a12ec3df85d43aee5a5e06fbacf286` 加既有工作树；本次仅更新审计文档，没有新增修复提交或重跑 Cargo/PG 测试。
+- `725761c`、`c3f8a58`、`b544fd3`、`20e71fd` 均在当前 HEAD 祖先链中。相关生产源码和直接回归测试从 `20e71fd` 到当前工作树无差异；已重新阅读完整性判定、审批错误分类、快照安装确认、首次 revision 初始化及对应测试断言。
+- 从原始 workspace 日志重新汇总：AUD-01 为 362 passed / 183 ignored，AUD-02 为 366 / 183，AUD-05 为 367 / 183，AUD-06 为 367 / 184，均为 0 failed。最后一次隔离 PG 审批记录为 4 passed。AUD-01 PG 日志含第一次夹具 file_id 无效的失败和修正后的 3 passed，按最终结果判定，保留失败历史。
+- 当前状态不变：AUD-01/05/06 为 DONE；AUD-02 的代码与自动化已完成，但实际 core 数据库回退、90 秒健康失效、摘流及 proxy 重启收敛仍无演练证据，继续 PENDING_VERIFY。
+- 新总计划保留原有 AUD-01 至 AUD-09，新增 AUD-10 至 AUD-16；共 16 项，其中 3 DONE、1 PENDING_VERIFY、11 TODO、1 DEFERRED。已修复远端搜索完整性和数据库错误分类，不代表审批的当前文件归属（AUD-11）及配额反馈（AUD-12）也已修复；快照确认修复也不消除当前授权核对（AUD-04）。
+- 原始厂商报告和此前执行记录保留为历史证据；当前处置与后续验收要求以总计划为准。本次重新裁决不授权自动继续修复，也不构成生产恢复或发布验收。

@@ -1,0 +1,11 @@
+   Compiling vane-sync v0.4.0-dev (/Users/sun/Code/vane/crates/vane-sync)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 15.14s
+     Running tests/sync_pg.rs (target/debug/deps/sync_pg-d7844ae5a4e3181d)
+
+running 4 tests
+test approval_protocol_failure_aborts_and_stale_entries_are_skipped ... ok
+test approval_incomplete_search_keeps_pending_until_presence_or_absence_is_proven ... ok
+test delete_budget_freezes_then_approval_rechecks_and_executes ... ok
+test approval_cases::approval_database_read_failures_preserve_pending_and_allow_retry ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 48 filtered out; finished in 1.56s
