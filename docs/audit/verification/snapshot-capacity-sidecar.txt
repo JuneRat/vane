@@ -1,0 +1,24 @@
+   Compiling vane-server v0.4.0-dev (/Users/sun/Code/vane/crates/vane-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.03s
+     Running tests/sidecar.rs (target/debug/deps/sidecar-c599e09d5a2164bb)
+
+running 16 tests
+test capacity_cases::conflicting_roots_missing_roots_and_legacy_wire_are_rejected ... ok
+test resolve_version_mismatch_never_retries_with_legacy_scope ... ok
+test snapshot_cases::unconditional_304_cannot_confirm_a_snapshot_without_an_etag ... ok
+test snapshot_cases::bootstrap_preserves_revision_across_304_and_rejects_the_first_rollback ... ok
+test snapshot_cases::concurrent_polls_chain_conditions_from_the_last_installed_snapshot ... ok
+test dedicated_auth_etag_validated_refresh_and_sanitized_errors ... ok
+test heartbeat_presence_and_proxy_operations_use_independent_authentication ... ok
+test snapshot_cases::rejected_snapshot_keeps_the_applied_etag_and_does_not_renew_health ... ok
+test snapshot_sidecar_keeps_websocket_frames_bidirectional ... ok
+test both_dialects_direct_play_scope_transcode_and_cross_node_activity ... ok
+test web_logs_capture_real_proxy_rejections_and_validate_sidecar_reports ... ok
+test usage_reports_require_sidecar_auth_replace_counts_and_bound_payloads ... ok
+test two_proxies_share_one_core_singleflight_and_upstream_changes_drop_cached_authority ... ok
+test capacity_cases::forty_instances_share_a_thousand_roots_over_real_snapshot_http ... ok
+test capacity_cases::snapshot_size_boundary_is_shared_and_oversize_never_confirms_presence_or_health ... ok
+test proxy_subprocess_needs_no_database_and_reports_activity_to_core ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.29s
+

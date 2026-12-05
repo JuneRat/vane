@@ -1,4 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "sidecar/capacity.rs"]
+mod capacity_cases;
 mod common;
 #[path = "sidecar/snapshots.rs"]
 mod snapshot_cases;

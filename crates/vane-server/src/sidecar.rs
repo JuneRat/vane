@@ -1,6 +1,6 @@
 //! Dedicated, credential-free core/proxy HTTP protocol. All netdisk work stays in core.
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -33,6 +33,8 @@ use vane_proxy::{
 };
 
 const BODY_LIMIT: usize = 2 * 1024 * 1024;
+/// Serialized UTF-8 JSON limit, enforced by both the producer and consumer.
+pub const SNAPSHOT_BODY_LIMIT: usize = BODY_LIMIT;
 const MAX_PENDING: usize = 1024;
 const MAX_BATCH: usize = 256;
 
@@ -47,6 +49,7 @@ pub struct Snapshot {
     #[serde(default)]
     pub config_revision: u64,
     pub servers: Vec<Route>,
+    pub task_roots: Vec<(uuid::Uuid, String)>,
     pub policy: Policy,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,7 +63,6 @@ pub struct Route {
     pub resolver_host: Option<String>,
     pub resolver_allow_cidrs: Vec<String>,
     pub allowed_tasks: Vec<uuid::Uuid>,
-    pub task_roots: Vec<(uuid::Uuid, String)>,
     pub path_prefix_map: Vec<(String, String)>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,6 +81,19 @@ pub struct Policy {
 impl Snapshot {
     pub fn capture(proxy: &ProxyState) -> Self {
         let state = proxy.snapshot();
+        // Deduplicate exact tuples, never silently pick a root when the same
+        // task ID has conflicting paths. Validation below rejects that case.
+        let task_roots: BTreeSet<_> = state
+            .servers
+            .servers()
+            .iter()
+            .flat_map(|server| {
+                server
+                    .task_roots
+                    .iter()
+                    .map(|(id, root)| (id.as_uuid(), root.as_str()))
+            })
+            .collect();
         let mut servers: Vec<_> = state
             .servers
             .servers()
@@ -87,12 +102,6 @@ impl Snapshot {
                 let mut allowed_tasks: Vec<_> =
                     s.allowed_tasks.iter().map(TaskId::as_uuid).collect();
                 allowed_tasks.sort();
-                let mut task_roots: Vec<_> = s
-                    .task_roots
-                    .iter()
-                    .map(|(id, root)| (id.as_uuid(), root.as_str().to_owned()))
-                    .collect();
-                task_roots.sort();
                 Route {
                     id: s.id.as_uuid(),
                     kind: s.kind.as_str().into(),
@@ -106,7 +115,6 @@ impl Snapshot {
                         .map(ToString::to_string)
                         .collect(),
                     allowed_tasks,
-                    task_roots,
                     path_prefix_map: s
                         .path_prefix_map
                         .iter()
@@ -117,9 +125,13 @@ impl Snapshot {
             .collect();
         servers.sort_by_key(|s| s.id);
         Self {
-            version: 1,
+            version: 2,
             config_revision: state.config_revision,
             servers,
+            task_roots: task_roots
+                .into_iter()
+                .map(|(id, root)| (id, root.to_owned()))
+                .collect(),
             policy: Policy {
                 internal_bases: state
                     .cfg
@@ -136,6 +148,26 @@ impl Snapshot {
         }
     }
 
+    /// Bound allocation while serializing, including JSON escaping overhead.
+    pub fn encoded(&self) -> Result<Vec<u8>, SnapshotError> {
+        struct Bounded(Vec<u8>);
+        impl std::io::Write for Bounded {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if buf.len() > SNAPSHOT_BODY_LIMIT.saturating_sub(self.0.len()) {
+                    return Err(std::io::Error::other("snapshot exceeds size limit"));
+                }
+                self.0.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut writer = Bounded(Vec::new());
+        serde_json::to_writer(&mut writer, self).map_err(|_| SnapshotError)?;
+        Ok(writer.0)
+    }
+
     /// Restore through every domain constructor, reject ambiguous routing identities.
     pub fn checked(self) -> Result<(ProxyConfig, ServerTable), SnapshotError> {
         let (_, cfg, table) = self.checked_with_revision()?;
@@ -145,13 +177,28 @@ impl Snapshot {
     /// Validate and return the database revision carried by this snapshot.
     pub fn checked_with_revision(self) -> Result<(u64, ProxyConfig, ServerTable), SnapshotError> {
         let revision = self.config_revision;
-        if self.version != 1
+        if self.version != 2
             || self.servers.len() > 256
+            || self.task_roots.len() > 10000
             || self.policy.internal_bases.is_empty()
             || self.policy.internal_bases.len() > 128
         {
             return Err(SnapshotError);
         }
+        self.encoded()?;
+        let mut roots = HashSet::new();
+        let task_roots: Arc<[(TaskId, vane_core::path::LocalRoot)]> = self
+            .task_roots
+            .into_iter()
+            .map(|(id, root)| {
+                let id = TaskId::from_uuid(id);
+                if !roots.insert(id) {
+                    return Err(SnapshotError);
+                }
+                Ok((id, normalize_local_root(&root).map_err(|_| SnapshotError)?))
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .into();
         let cfg = ProxyConfig {
             internal_bases: self
                 .policy
@@ -182,7 +229,6 @@ impl Snapshot {
                 || s.listen_port == Some(0)
                 || (s.route_host.is_none() && s.listen_port.is_none())
                 || s.allowed_tasks.len() > 10000
-                || s.task_roots.len() > 10000
                 || s.resolver_allow_cidrs.len() > 256
                 || s.path_prefix_map.len() > 256
             {
@@ -223,20 +269,6 @@ impl Snapshot {
             if tasks.len() != s.allowed_tasks.len() {
                 return Err(SnapshotError);
             }
-            let mut roots = HashSet::new();
-            let task_roots = s
-                .task_roots
-                .into_iter()
-                .map(|(id, root)| {
-                    if !roots.insert(TaskId::from_uuid(id)) {
-                        return Err(SnapshotError);
-                    }
-                    Ok((
-                        TaskId::from_uuid(id),
-                        normalize_local_root(&root).map_err(|_| SnapshotError)?,
-                    ))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
             if tasks.iter().any(|id| !roots.contains(id)) {
                 return Err(SnapshotError);
             }
@@ -254,7 +286,7 @@ impl Snapshot {
                     .collect::<Result<Vec<_>, _>>()?
                     .into(),
                 allowed_tasks: Arc::new(tasks),
-                task_roots: task_roots.into(),
+                task_roots: task_roots.clone(),
                 path_prefix_map: s
                     .path_prefix_map
                     .iter()
@@ -418,9 +450,13 @@ async fn snapshot(State(state): State<Arc<CoreSidecar>>, req: Request) -> Respon
         },
         None => None,
     };
-    let Ok(bytes) = serde_json::to_vec(&Snapshot::capture(&state.proxy)) else {
-        return failure(StatusCode::INTERNAL_SERVER_ERROR, "snapshot");
+    let snapshot = Snapshot::capture(&state.proxy);
+    let Ok(bytes) = snapshot.encoded() else {
+        return failure(StatusCode::SERVICE_UNAVAILABLE, "snapshot_too_large");
     };
+    if snapshot.checked().is_err() {
+        return failure(StatusCode::INTERNAL_SERVER_ERROR, "snapshot");
+    }
     let etag = format!("\"{}\"", blake3::hash(&bytes).to_hex());
     if let Some(node) = node {
         state.nodes.record(node, etag.clone());

@@ -58,7 +58,7 @@ STATUS: PHASE2_IN_PROGRESS / 9_DONE / 1_PENDING_VERIFY / 5_TODO / 1_DEFERRED
 | AUD-06 | CODEX-L2-02 | [已核实] 修复核对 | P2 | DB 读取故障曾被当作业务失效关闭审批 | `crates/vane-sync/src/approval.rs :: revalidate / SyncEngine::approve_locked` | DONE / Phase 1 已执行 |
 | AUD-07 | CODEX-L2-03 | [已核实] 源码＋SQL | P2 | PATCH 从旧实体补齐字段并全行覆盖并发写入 | `crates/vane-server/src/admin/servers.rs :: server_patch`；`crates/vane-db/src/repos/media_servers.rs :: update` | DONE / Phase 2；行锁事务合并，3 组真实 PG 交错通过 |
 | AUD-08 | CODEX-L1-03 | [已核实] 源码＋既有局部探针 | P2 | 排空未关闭准入，也未等待所有生产者 | `crates/vane-server/src/app.rs :: RunRegistry::spawn / drain`；`crates/vane-server/src/main.rs :: run` | DONE / Phase 2；关闭准入、汇合生产者、清理预约、共享截止时间，PG 停机 5 passed |
-| AUD-09 | CODEX-L1-04 | [已核实] 源码＋既有序列化探针 | P2 | 每实例重复全任务根，合法配置可超过传输上限 | `crates/vane-server/src/sidecar.rs :: Snapshot::capture / read_json` | TODO / Phase 2 |
+| AUD-09 | CODEX-L1-04 | [已核实] 源码＋既有序列化探针 | P2 | 每实例重复全任务根，合法配置可超过传输上限 | `crates/vane-server/src/sidecar.rs :: Snapshot::capture / read_json` | DONE / Phase 2；快照 v2 顶层共享根，两端统一容量，40×1000 实际 HTTP 通过 |
 | AUD-10 | GPT-L3-01 | [已核实] 源码链路；隔离受限不加票 | P1 | 全局游标先推进，跨 worker 的 staging 提交未同步 | `crates/vane-sync/src/pipeline.rs :: bfs_worker`；`crates/vane-db/src/repos/sync_runs.rs :: commit_page` | DONE / Phase 1 后续已执行 |
 | AUD-11 | GPT-L2-01、GPT-L3-02 | [已核实] 源码链路 | P1 | 外部替换后仍按历史登记路径更新、移动或删除 | `crates/vane-sync/src/materialize.rs :: ensure_owned_content / move_row`；`crates/vane-sync/src/deletes.rs :: unlink_registered`；`crates/vane-sync/src/materialize.rs :: unlink_owned` | DONE / Phase 2 |
 | AUD-12 | GPT-L2-02、GPT-L3-03 | [已核实] 源码链路 | P2 | 审批复核提前报告成功，真实 429 不反馈共享冷却 | `crates/vane-sync/src/approval.rs :: RecheckCtx::acquire / remote_state`；`crates/vane-sync/src/quota.rs :: QuotaGovernor::on_success` | DONE / Phase 1 后续已执行 |
@@ -398,7 +398,7 @@ vane_pg_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 | AUD-08 DONE | registry 封闭准入，汇合 scheduler 等生产者，拒绝派发的 reservation 清理，总停机预算 | auto-test | 无；AUD-03 停机部分的前置 | close 与 spawn 互斥；生产者 DB 等待后释放也不能在 drain 后派发；暂停保留，新增预约收尾；blocking 文件锁租约不提前释放；关键凭据由 AUD-03 独立验收 | 停调度/管理派发、等待关键工作完成后回退；保留恢复记录 |
 | AUD-03 DONE | 受管理刷新、账号锁/CAS、关池顺序；独立 AAD 加密记录 fsync 后 CAS，启动重放，坏记录失败关闭 | auto-test＋独立子进程退出＋真实 PG 故障 | AUD-08 已完成；沿用 AUD-13 版本语义 | A：调用方取消、首次 CAS/退避 abort 有回归；B：子进程退出后文件恢复、真实 PG 写超时后 CAS；赢家/删除/回退版本/坏密钥/篡改/权限均验证 | 停刷新、排空恢复记录后回退，保留原 data_dir/密钥；响应未收到、fsync 前强杀与存储损坏仍为明确边界 |
 | AUD-07 DONE | PATCH 读改写同一行锁事务，提交后重载，更新管理 API 语义 | auto-test | 无迁移 | 并发停用/改名、换密钥/改路由保留各自变更；删除先提交返回 404；route revision 一致；隔离 PG 通过 | 无迁移直接回退并串行管理写入 |
-| AUD-09 TODO | 顶层共享任务根或提交前容量验证、wire 版本及双端上限，更新容量文档 | auto-test＋manual-verify | AUD-02/05；协调 AUD-04 的兼容矩阵 | 40×1000 可分发或保存前明确拒绝；长路径/转义/2 MiB 边界与旧节点验证；不截断根或破坏消歧 | 先以受支持操作降到旧格式可分发规模，再成组回退协议 |
+| AUD-09 DONE | 顶层共享任务根、wire v2、双端有界序列化/接收，更新容量文档 | auto-test＋实际环回 HTTP | AUD-02/05；与 AUD-04 的兼容矩阵同步 | 40×1000 可分发；长路径/转义/2 MiB 精确及越界、旧协议验证；不截断根或破坏消歧 | 先以受支持操作降到旧格式可分发规模，再成组回退协议 |
 | AUD-15 TODO | 区分初始化、迁移与运行身份；兼顾新卷/旧卷、启动迁移、备份恢复脚本与部署文档 | manual-verify；配置检查可 auto-test | 先在隔离环境确认实际角色与所需权限 | 运行角色无不必要超管权限；迁移、查询、锁、备份恢复和升级均成功；不读取生产秘密 | 在保留卷和原凭据前提下恢复经过验证的角色配置；禁止删卷、破坏旧数据或无计划撤权 |
 
 ### Phase 3：测量驱动的容量与条件性演进

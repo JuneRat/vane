@@ -10,7 +10,15 @@
 | AUD-04 | DONE | `efa0887` | 格式、严格 workspace Clippy、workspace test 全通过（370 passed / 194 ignored / 0 failed）；隔离 PG＋core HTTP 回归 4 passed |
 | AUD-08 | DONE | `d4a4fbd` | fmt、严格 workspace Clippy、workspace test 全通过（373 passed / 197 ignored / 0 failed）；隔离 PG 停机 5 passed；resolver 12 passed |
 | AUD-03 | DONE | `9e6464d` | fmt、严格 workspace Clippy、workspace test 全通过（382 passed / 198 ignored / 0 failed）；Token 27 passed、恢复文件 2 passed；真实 PG 恢复 1 passed、管理端 PG 77 passed |
-| AUD-07 | DONE | 本提交，后续回填 | fmt、严格 workspace Clippy、workspace test 全通过（382 passed / 199 ignored / 0 failed）；PG 1 项覆盖 3 组确定性交错 |
+| AUD-07 | DONE | `5fba8af` | fmt、严格 workspace Clippy、workspace test 全通过（382 passed / 199 ignored / 0 failed）；PG 1 项覆盖 3 组确定性交错 |
+| AUD-09 | DONE | 本提交，后续回填 | fmt、严格 workspace Clippy、workspace test 全通过（385 passed / 199 ignored / 0 failed）；sidecar 16 passed |
+
+### AUD-09 共享任务根与协议容量
+
+- Snapshot version=2 将全部任务根移至顶层，一次校验后实例共享同一 Arc；实例 allowed_tasks 保留原授权边界。捕获仅去重相同元组，相同 ID 不同根不静默覆盖。旧/缺失字段版本失败关闭，与 resolve v2 一并成组升级，不做旧协议重试。
+- 有界序列化及接收共用 2 MiB 上限，按 UTF-8 JSON 实际字节含转义计算；生产者超限 503，不生成 ETag、304 或节点快照在线记录。拒绝接收保持旧快照且不续健康；不截断根。
+- 实际 HTTP 验证 40 实例×1000 根，每实例只授权一个任务；长路径/中文/引号/反斜杠无损，正文小于 300000 字节，所有实例共享 Arc。精确 2 MiB 成功、超过一字节两端拒绝；重复/冲突根、缺根和旧 wire 拒绝。首次测试编译克隆了 Arc 而非路由实体，修正后 16 项 sidecar 全通过。
+- [sidecar](verification/snapshot-capacity-sidecar.txt)、[Clippy](verification/snapshot-capacity-clippy.txt)、[workspace](verification/snapshot-capacity-workspace.txt)。架构文档注明任意路径长度或密集授权组合仍受总字节上限，回退旧格式前必须重新核对容量。
 
 ### AUD-07 媒体服务器 PATCH 并发覆盖
 
@@ -48,7 +56,7 @@
 - 4 项新 PG 测试共覆盖 30 组场景：原地改写、原子替换、symlink、缺失/原件对照、元数据无 SHA1/原 SHA1、意向恢复和后续重试；全部 59 项同步 PG 回归通过。初次 2 个用例误用只接受成功报告的辅助函数；改为验证实际类型化错误、终态与 deleted=0 后通过。
 - [PG 输出](verification/ownership-pg.txt)、[Clippy](verification/ownership-clippy.txt)、[workspace](verification/ownership-workspace.txt) 留存。使用新临时 PostgreSQL 18 与临时目录，未操作既有数据库或媒体文件。NAS 真机文件系统未验证；强指纹检查与 syscall 非跨进程原子，外部写者须协调停写，契约明确不保证抵御并发恶意替换。
 
-当前合计：12 DONE / 1 PENDING_VERIFY / 2 TODO / 1 DEFERRED。AUD-02 实际恢复演练及其余项继续保留。
+当前合计：13 DONE / 1 PENDING_VERIFY / 1 TODO / 1 DEFERRED。AUD-02 实际恢复演练及其余项继续保留。
 
 - 起始日期：2026-12-05，Asia/Shanghai。
 - 路线图：[00-master-plan.md](00-master-plan.md)。本日志记录重新裁决前已执行的 Phase 1 四项：AUD-01/02/05/06；Phase 2 尚未执行。2026-12-05 重新裁决已将 GPT 报告纳入总计划，新增的 Phase 1 候选不属于这里的历史修复批次。
