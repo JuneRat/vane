@@ -27,6 +27,7 @@ import { ConsoleContext } from "./lib/console";
 import { usePollingQuery } from "./hooks/usePollingQuery";
 import { ToastViewport } from "./components/ui/Toast";
 import { ConfirmDialog } from "./components/ui/ConfirmDialog";
+import { confirmDiscard } from "./hooks/useUnsavedChanges";
 import { LoginPage } from "./pages/LoginPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { AccountsPage } from "./pages/accounts/AccountsPage";
@@ -237,7 +238,7 @@ function Console({
                 <Monitor size={16} />
               )}
             </label>
-            <Button variant="ghost" onClick={() => logout()}>
+            <Button variant="ghost" onClick={async () => { if (await confirmDiscard()) logout(); }}>
               <LogOut size={16} />
               退出控制面
             </Button>

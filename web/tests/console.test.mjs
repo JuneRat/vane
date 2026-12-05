@@ -205,6 +205,10 @@ test("cloud task paging, polling and confirmed deletion preserve failed selectio
   await auto.uncheck();
   const count=reads; await page.clock.runFor(30001); assert.equal(reads,count);
   await auto.check();
+  await page.getByLabel("自动刷新", { exact: true }).selectOption("0");
+  await page.clock.runFor(30001);
+  assert.equal(reads, count, "global off also stops cloud task polling");
+  await page.getByLabel("自动刷新", { exact: true }).selectOption("10");
   const refreshed=page.waitForResponse((r)=>new URL(r.url()).pathname.endsWith("/offline-tasks") && r.request().method()==="GET");
   await page.clock.runFor(15001); await refreshed; assert.equal(reads,count+1);
   await page.getByLabel("选择本页全部任务",{exact:true}).check();
@@ -258,6 +262,13 @@ test("cloud download uncertain submissions and stale snapshots require review be
   assert.equal(writes,2);
   assert.equal(await page.getByRole("button",{name:"添加任务（1）",exact:true}).isDisabled(),true);
   assert.equal(await draft.inputValue(),"https://example.com/test");
+  await page.getByRole("button", { name: "刷新任务列表" }).click();
+  assert.equal(await page.getByRole("button", { name: "添加任务（1）", exact: true }).isDisabled(), true);
+  await page.getByRole("button", { name: "确认未重复，允许重新提交" }).click();
+  assert.equal(await page.getByRole("button", { name: "添加任务（1）", exact: true }).isEnabled(), true);
+  await page.getByRole("button", { name: "添加任务（1）", exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "结果不确定" }).waitFor();
+  assert.equal(writes, 3, "the identical batch can be retried after explicit review");
   await go(page,"accounts"); current.status="DISABLED";
   await go(page,"accounts/acct/offline");
   await page.getByRole("alert").filter({hasText:"账号不可用"}).waitFor();
@@ -287,7 +298,7 @@ const managedFile = (id, fields = {}) => ({
 
 async function consolePage(
   t,
-  { runs = [], pending = [], review, handle, extra = {}, clock = false } = {},
+  { runs = [], pending = [], review, handle, extra = {}, clock = false, beforeLogin, readyHeading = "近期运行" } = {},
 ) {
   const browser = await chromium.launch({
     channel: process.env.PLAYWRIGHT_CHANNEL,
@@ -403,9 +414,10 @@ async function consolePage(
     }
   });
   await page.goto("http://vane.test/");
+  await beforeLogin?.(page);
   await page.getByLabel("管理员令牌").fill("test");
   await page.getByRole("button", { name: "进入控制面" }).click();
-  await page.getByRole("heading", { name: "近期运行" }).waitFor();
+  await page.getByRole("heading", { name: readyHeading, exact: true }).waitFor();
   return page;
 }
 
@@ -1065,6 +1077,7 @@ test("prewarm polling preserves unsaved settings and node failures preserve the 
   assert.equal(await region.getByLabel("探测间隔（秒）").inputValue(), "90");
   assert(await region.getByLabel("启用定时预热").isChecked());
   await go(page, "operations");
+  await confirmDialog(page);
   await page.getByRole("tab", { name: "服务与代理节点" }).click();
   await page.getByText("nas-proxy", { exact: true }).waitFor();
   unavailable = true;
@@ -2445,7 +2458,7 @@ test("approval deep links disclose their filter and reset pagination on task cha
       const taskId = url.searchParams.get("task_id") || "a";
       return {
         json: Array.from(
-          { length: url.searchParams.has("after") ? 1 : 200 },
+          { length: url.searchParams.has("after") ? 1 : 201 },
           (_, i) => ({
             id: `${taskId}-${i}`,
             task_id: taskId,
@@ -3152,4 +3165,479 @@ test("single scan expiration clears QR and save retry never requests another QR"
   assert.equal(await page.getByLabel("115 一次扫码授权二维码",{exact:true}).count(),0);
   assert.equal(await page.getByLabel("授权方式",{exact:true}).isDisabled(),false);
   assert.equal(starts,1);assert.equal(retries,1);
+});
+
+const editableServer = () => ({
+  id: "s", name: "媒体", server_kind: "EMBY", upstream_url: "http://emby:8096",
+  route_host: null, listen_port: 8096, path_prefix_map: [], enabled: true,
+});
+
+test("server port validation and dirty credentials require a successful save before probes", async (t) => {
+  const server = editableServer(), writes = [];
+  const page = await consolePage(t, { extra: { "/api/v1/media-servers": [server] }, handle(req) {
+    if (req.method() === "PATCH") {
+      writes.push(req.postDataJSON());
+      const { api_key: _key, ...fields } = req.postDataJSON();
+      Object.assign(server, fields);
+      return { json: server };
+    }
+    if (req.url().endsWith("/test")) return { json: {} };
+    if (req.url().endsWith("/libraries")) return { json: [] };
+  }});
+  await go(page, "servers/s");
+  const port = page.getByLabel("监听端口", { exact: true });
+  assert.equal(await port.getAttribute("type"), "text");
+  assert.equal(await port.getAttribute("inputmode"), "numeric");
+  await port.fill("8096");
+  await port.pressSequentially("e-");
+  assert.equal(await port.inputValue(), "8096e-", "invalid typing stays visible for correction");
+  for (const invalid of ["8096e-", "e", "-", "8096a", " ", "0", "65536", "1.5"]) {
+    await port.fill(invalid);
+    await page.getByRole("button", { name: "保存服务器", exact: true }).click();
+    await page.getByRole("alert").last().waitFor();
+    assert.equal(writes.length, 0);
+    assert.equal(await page.getByRole("button", { name: "测试连接", exact: true }).isDisabled(), true);
+  }
+  await port.fill("65535");
+  await page.getByRole("button", { name: "保存服务器", exact: true }).click();
+  await page.getByRole("status").filter({ hasText: "媒体服务器已保存" }).waitFor();
+  assert.equal(writes.at(-1).listen_port, 65535);
+  await port.fill("");
+  await page.getByRole("button", { name: "保存服务器", exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('input[type="password"]').value === "" && ![...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "测试连接").disabled);
+  assert.equal(writes.at(-1).listen_port, null);
+  await page.getByLabel("API Key", { exact: true }).fill("replacement-test-key");
+  await page.getByText("有未保存的修改", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "读取媒体库", exact: true }).isDisabled(), true);
+  await page.getByRole("link", { name: "返回服务器列表" }).click();
+  await confirmDialog(page, { cancel: true });
+  assert.equal(await page.getByLabel("API Key", { exact: true }).inputValue(), "replacement-test-key");
+  await page.getByRole("button", { name: "保存服务器", exact: true }).click();
+  await page.getByText("有未保存的修改", { exact: true }).waitFor({ state: "hidden" });
+  assert.equal(writes.at(-1).api_key, "replacement-test-key");
+  assert.equal(await page.getByLabel("API Key", { exact: true }).inputValue(), "");
+  assert.equal(await page.getByRole("button", { name: "测试连接", exact: true }).isEnabled(), true);
+});
+
+test("deep linked history retains every page row and removes its pin on paging or filtering", async (t) => {
+  const row = (n, fields = {}) => ({ ...activeRun(), id: `r${n}`, run_seq: n, status: "COMPLETED", ...fields });
+  const rows = Array.from({ length: 25 }, (_, n) => row(25 - n));
+  const linked = row(100);
+  let reads = 0;
+  const page = await consolePage(t, { clock: true, extra: { "/api/v1/sync-runs/r100": linked }, handle(req) {
+    const url = new URL(req.url());
+    if (url.pathname !== "/api/v1/sync-runs") return;
+    reads++;
+    if (url.searchParams.has("status") || url.searchParams.get("task_id") === "b" || url.searchParams.has("mode")) return { json: [] };
+    const start = url.searchParams.has("before") ? rows.findIndex((r) => r.id === url.searchParams.get("before")) + 1 : 0;
+    return { json: rows.slice(start, start + Number(url.searchParams.get("limit"))) };
+  }});
+  await go(page, "runs?task_id=a&run_id=r100");
+  await page.getByRole("button", { name: "电影 · #100", exact: true }).waitFor();
+  for (let n = 6; n <= 25; n++) assert.equal(await page.getByRole("button", { name: `电影 · #${n}`, exact: true }).count(), 1);
+  await page.getByRole("button", { name: "下一页", exact: true }).click();
+  await page.getByRole("button", { name: "电影 · #5", exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "电影 · #100", exact: true }).count(), 0);
+  const before = reads;
+  await page.clock.runFor(30001);
+  assert.equal(reads, before, "history pages do not poll");
+  await page.getByRole("button", { name: "刷新", exact: true }).click();
+  await page.waitForLoadState("networkidle");
+  assert.equal(reads, before + 1, "manual refresh remains available");
+  await page.getByRole("button", { name: "回到最新", exact: true }).click();
+  await page.getByRole("button", { name: "电影 · #25", exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "电影 · #100", exact: true }).count(), 0);
+  for (const [label, value] of [["筛选任务", "b"], ["筛选状态", "ABORTED_ERROR"], ["筛选模式", "FULL"]]) {
+    await go(page, "overview");
+    await page.getByRole("heading", { name: "近期运行" }).waitFor();
+    await go(page, "runs?task_id=a&run_id=r100");
+    await page.getByRole("button", { name: "电影 · #100", exact: true }).waitFor();
+    await page.getByLabel(label).selectOption(value);
+    await page.getByText("还没有同步运行记录。", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: "电影 · #100", exact: true }).count(), 0);
+  }
+});
+
+test("event partial batches refresh once and all row writes share the same submission lock", async (t) => {
+  const writes = [];
+  let queueReads = 0, taskReads = 0, overviewReads = 0, release;
+  const page = await consolePage(t, { handle: async (req) => {
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/v1/overview") overviewReads++;
+    if (path === "/api/v1/sync-tasks/a") taskReads++;
+    if (path === "/api/v1/sync-tasks/a/events" && req.method() === "GET") {
+      queueReads++;
+      return { json: { items: [{ id: "j", file_id: "1", name: "待核对", parent_id: "0", pending: false, needs_review: true }] } };
+    }
+    if (path.includes("/events/") && req.method() !== "GET") {
+      writes.push([path, req.method()]);
+      await new Promise((resolve) => { release = resolve; });
+      return { json: { changed: 0, skipped: 1 } };
+    }
+  }});
+  await go(page, "tasks/a/sync");
+  await page.getByRole("button", { name: "选择全部待核对" }).click();
+  await page.waitForLoadState("networkidle");
+  const counts = [queueReads, taskReads, overviewReads];
+  const batchRequest = page.waitForRequest((r) => r.url().endsWith("/events/batch"));
+  await page.getByRole("button", { name: "批量重试（1）" }).evaluate((el) => { el.click(); el.click(); });
+  await batchRequest;
+  assert.equal(writes.length, 1);
+  assert.equal(await page.getByRole("button", { name: "重新核对", exact: true }).isDisabled(), true);
+  release();
+  await page.getByRole("status").filter({ hasText: "已处理 0 项，1 项状态已变化" }).waitFor();
+  await page.waitForLoadState("networkidle");
+  assert.equal(await page.getByRole("status").filter({ hasText: "已批量重新核对" }).count(), 0);
+  assert.deepEqual([queueReads, taskReads, overviewReads], counts.map((n) => n + 1));
+  for (const label of ["重新核对", "已核对，移除提示"]) {
+    const previous = writes.length;
+    const request = page.waitForRequest((r) => r.url().endsWith("/events/j") && r.method() !== "GET");
+    await page.getByRole("button", { name: label, exact: true }).evaluate((el) => { el.click(); el.click(); });
+    await request;
+    await page.waitForFunction(() => [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "重新核对").disabled);
+    assert.equal(writes.length, previous + 1);
+    release();
+    await page.waitForLoadState("networkidle");
+  }
+});
+
+test("managed files isolate query failures, pause older pages and allow repairs across all tasks", async (t) => {
+  const file = managedFile("large", { size_bytes: "9007199254740993" });
+  const disabledFile = managedFile("disabled", { task_id: "b" });
+  let reads = 0, release;
+  const writes = [];
+  const page = await consolePage(t, { clock: true, extra: { "/api/v1/sync-tasks": [task("a", "电影"), task("b", "剧集", { enabled: false })] }, async handle(req) {
+    const url = new URL(req.url());
+    if (url.pathname === "/api/v1/media-files") {
+      reads++;
+      if (url.searchParams.get("task_id") === "a") return { status: 503, json: { error: { message: "旧筛选失败" } } };
+      if (url.searchParams.get("task_id") === "b") await new Promise((resolve) => { release = resolve; });
+      return { json: { items: [file, disabledFile], next: url.searchParams.has("after") ? null : "large" } };
+    }
+    if (url.pathname.startsWith("/api/v1/media-files/")) return { json: { file: url.pathname.endsWith("/disabled") ? disabledFile : file, task: { remote_root_path: "/Movies", local_root: "/media/a" }, local: { state: "MISSING", checked_at: null } } };
+    if (url.pathname.endsWith("/repair") && req.method() === "POST") { writes.push([url.pathname, req.postDataJSON()]); return { json: { run_id: "repair" } }; }
+  }});
+  await go(page, "files?task_id=a");
+  await page.getByRole("alert").filter({ hasText: "旧筛选失败" }).waitFor();
+  await page.getByLabel("文件所属任务").selectOption("b");
+  assert.equal(await page.getByRole("alert").filter({ hasText: "旧筛选失败" }).count(), 0, "old errors disappear before the new request finishes");
+  release();
+  await page.getByRole("button", { name: /large.mkv/ }).waitFor();
+  await page.getByLabel("文件所属任务").selectOption("");
+  await page.getByRole("button", { name: "下一页", exact: true }).click();
+  await page.getByText("第 2 页 · 每页 20 条", { exact: true }).waitFor();
+  await page.waitForLoadState("networkidle");
+  const before = reads;
+  await page.clock.runFor(30001);
+  assert.equal(reads, before);
+  await page.getByRole("button", { name: /disabled.mkv/ }).click();
+  const detail = page.getByRole("region", { name: "文件详情" });
+  await detail.getByRole("heading", { name: "本地缺失" }).waitFor();
+  assert.equal(await detail.getByRole("button", { name: "重试此文件" }).isDisabled(), true);
+  await page.getByRole("button", { name: /large.mkv/ }).click();
+  await detail.getByText("8 PiB（9007199254740993 字节）", { exact: true }).waitFor();
+  assert.equal(await detail.getByRole("button", { name: "重试此文件" }).isEnabled(), true);
+  assert.equal(await page.getByLabel("选择 large.mkv", { exact: true }).isDisabled(), true, "batch selection still requires a task");
+  await detail.getByRole("button", { name: "补建此 STRM" }).click();
+  await page.getByRole("status").filter({ hasText: "已提交 1 个文件补建" }).waitFor();
+  assert.deepEqual(writes, [["/api/v1/sync-tasks/a/repair", { action: "REBUILD_STRM", files: [{ id: "large", row_version: file.row_version }] }]]);
+});
+
+test("overview distinguishes loading and failed accounts from an empty account list", async (t) => {
+  let release, fail = true;
+  const page = await consolePage(t, { async handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/v1/accounts") {
+      if (fail) { await new Promise((resolve) => { release = resolve; }); return { status: 503, json: { error: { message: "账号服务故障" } } }; }
+      return { json: [] };
+    }
+    if (path === "/api/v1/sync-tasks") return { status: 503, json: { error: { message: "任务服务故障" } } };
+  }});
+  await page.getByText("正在读取账号配额…", { exact: true }).waitFor();
+  assert.equal(await page.getByText("添加账号后可查看配额与冷却状态。", { exact: false }).count(), 0);
+  release();
+  await page.getByRole("alert").filter({ hasText: "账号服务故障" }).waitFor();
+  await page.getByRole("alert").filter({ hasText: "任务服务故障" }).waitFor();
+  assert.equal(await page.getByText("添加账号后可查看配额与冷却状态。", { exact: false }).count(), 0);
+  fail = false;
+  await page.getByRole("button", { name: "刷新", exact: true }).click();
+  await page.getByText("添加账号后可查看配额与冷却状态。", { exact: false }).waitFor();
+});
+
+test("bindings respond to manual refresh, retain drafts and guard library requests per server", async (t) => {
+  let bindings = [], reads = 0, taskReads = 0, overviewReads = 0, release;
+  const server = editableServer();
+  const page = await consolePage(t, { extra: { "/api/v1/media-servers": [server] }, async handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/v1/overview") overviewReads++;
+    if (path === "/api/v1/sync-tasks/a") taskReads++;
+    if (path === "/api/v1/sync-tasks/a/servers") return { json: bindings };
+    if (path.endsWith("/libraries")) {
+      reads++;
+      await new Promise((resolve) => { release = resolve; });
+      return { json: [{ id: "lib", name: "电影库" }] };
+    }
+  }});
+  await go(page, "tasks/a/media");
+  await page.getByLabel("媒体", { exact: true }).waitFor();
+  bindings = [{ media_server_id: "s", library_id: null }];
+  await page.getByRole("button", { name: "刷新", exact: true }).click();
+  await page.getByRole("button", { name: "读取库", exact: true }).waitFor();
+  await page.waitForLoadState("networkidle");
+  const counts = [taskReads, overviewReads];
+  const request = page.waitForRequest((r) => r.url().endsWith("/libraries"));
+  await page.getByRole("button", { name: "读取库", exact: true }).evaluate((el) => { el.click(); el.click(); });
+  await request;
+  assert.equal(reads, 1);
+  release();
+  await page.getByRole("status").filter({ hasText: "媒体库已读取" }).waitFor();
+  await page.waitForLoadState("networkidle");
+  assert.deepEqual([taskReads, overviewReads], counts);
+  await page.getByLabel("绑定媒体库 媒体", { exact: true }).selectOption("lib");
+  await page.getByText("有未保存的修改", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "刷新", exact: true }).click();
+  await page.waitForLoadState("networkidle");
+  assert.equal(await page.getByLabel("绑定媒体库 媒体", { exact: true }).inputValue(), "lib");
+  await page.getByRole("tab", { name: "任务设置" }).click();
+  await confirmDialog(page, { cancel: true });
+  assert.equal(await page.getByLabel("绑定媒体库 媒体", { exact: true }).inputValue(), "lib");
+});
+
+test("approval lookahead hides empty pagination, never selects the sentinel and pauses old pages", async (t) => {
+  const rows = Array.from({ length: 201 }, (_, i) => ({ id: `p${i}`, task_id: "a", file_id: String(i), local_rel_path: `file-${i}.strm` }));
+  let count = 200, reads = 0;
+  const page = await consolePage(t, { clock: true, handle(req) {
+    const url = new URL(req.url());
+    if (url.pathname !== "/api/v1/pending-deletes") return;
+    reads++;
+    assert.equal(url.searchParams.get("limit"), "201");
+    const start = url.searchParams.has("after") ? rows.findIndex((r) => r.id === url.searchParams.get("after")) + 1 : 0;
+    return { json: rows.slice(start, count) };
+  }});
+  await go(page, "approvals");
+  await page.getByLabel(/^file-199\.strm/).waitFor();
+  assert.equal(await page.getByRole("button", { name: "下一页审批" }).count(), 0);
+  count = 201;
+  await page.getByRole("button", { name: "刷新", exact: true }).click();
+  await page.getByRole("button", { name: "下一页审批" }).waitFor();
+  assert.equal(await page.getByLabel(/^file-200\.strm/).count(), 0);
+  await page.getByRole("button", { name: "下一页审批" }).click();
+  await page.getByLabel(/^file-200\.strm/).waitFor();
+  const before = reads;
+  await page.clock.runFor(30001);
+  assert.equal(reads, before);
+  assert.equal(await page.getByRole("button", { name: "下一页审批" }).isDisabled(), true);
+  await page.getByRole("button", { name: "上一页审批" }).click();
+  await page.getByLabel(/^file-199\.strm/).waitFor();
+  count = 0;
+  await page.getByRole("button", { name: "刷新", exact: true }).click();
+  await page.getByLabel(/^file-199\.strm/).waitFor({ state: "hidden" });
+  assert.equal(await page.getByRole("button", { name: "下一页审批" }).count(), 0);
+});
+
+test("unsaved forms guard tabs links sidebar and history while normalized schedules reset presets", async (t) => {
+  const current = task("a", "电影"), acct = account("acct", "主账号");
+  const page = await consolePage(t, { extra: { "/api/v1/accounts": [acct], "/api/v1/sync-tasks": [current] }, handle(req) {
+    if (req.method() === "PATCH") { Object.assign(current, req.postDataJSON(), { incremental_cron_expr: "0 */15 * * * *" }); return { json: current }; }
+  }});
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("button", { name: "同步任务", exact: true }).click();
+  await page.locator('a[href="#/tasks/a/sync"]').first().click();
+  await page.getByRole("tab", { name: "任务设置" }).click();
+  await page.getByText("所属账号：主账号", { exact: false }).waitFor();
+  await page.getByLabel("任务名称").fill("未保存任务");
+  for (const trigger of [
+    () => page.getByRole("tab", { name: "同步与事件" }).click(),
+    () => page.getByRole("link", { name: "返回任务列表" }).click(),
+    () => page.getByRole("button", { name: "网盘账号", exact: true }).click(),
+    () => page.evaluate(() => history.back()),
+  ]) {
+    await trigger();
+    await confirmDialog(page, { cancel: true });
+    await page.waitForFunction(() => location.hash === "#/tasks/a/settings");
+    assert.equal(await page.getByLabel("任务名称").inputValue(), "未保存任务");
+  }
+  await page.getByLabel("增量 · 常用计划", { exact: true }).selectOption("custom");
+  assert.equal(await page.getByLabel("增量 · 常用计划", { exact: true }).inputValue(), "custom");
+  await page.getByLabel("增量 Cron · UTC", { exact: true }).fill("*/15 * * * *");
+  await page.getByRole("button", { name: "保存任务", exact: true }).click();
+  await page.getByText("有未保存的修改", { exact: true }).waitFor({ state: "hidden" });
+  assert.equal(await page.getByLabel("增量 · 常用计划", { exact: true }).inputValue(), "0 */15 * * * *");
+  await page.getByLabel("任务名称").fill("丢弃草稿");
+  await page.evaluate(() => history.back());
+  await confirmDialog(page);
+  await page.getByRole("button", { name: "运行增量", exact: true }).waitFor();
+  await page.evaluate(() => history.forward());
+  await page.getByLabel("任务名称").waitFor();
+  assert.equal(await page.getByLabel("任务名称").inputValue(), "未保存任务");
+  assert.equal(await page.getByRole("dialog").count(), 0);
+});
+
+async function browserStep(page, direction, hash) {
+  await page.evaluate((direction) => history.go(direction), direction);
+  await page.waitForFunction((hash) => location.hash === hash, hash);
+}
+
+for (const origin of ["sidebar", "history"]) {
+  for (const cancel of [true, false]) {
+    test(`navigation ${origin} confirmation reconciles repeated back/forward on ${cancel ? "cancel" : "accept"}`, async (t) => {
+      const page = await consolePage(t);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.getByRole("button", { name: "同步任务", exact: true }).click();
+      await page.locator('a[href="#/tasks/a/sync"]').first().click();
+      await page.getByRole("tab", { name: "任务设置" }).click();
+      await page.getByLabel("任务名称").waitFor();
+      await page.getByRole("button", { name: "网盘账号", exact: true }).click();
+      await page.getByRole("heading", { name: "网盘账号", exact: true }).first().waitFor();
+      await browserStep(page, -1, "#/tasks/a/settings");
+      await page.getByLabel("任务名称").fill("保留的草稿");
+      if (origin === "sidebar") {
+        await page.getByRole("button", { name: "媒体服务器", exact: true }).click();
+        await page.getByRole("dialog").waitFor();
+        await browserStep(page, 1, "#/accounts");
+        await browserStep(page, -1, "#/tasks/a/settings");
+        await browserStep(page, -1, "#/tasks/a/sync");
+      } else {
+        await browserStep(page, -1, "#/tasks/a/sync");
+        await page.getByRole("dialog").waitFor();
+        await browserStep(page, -1, "#/tasks");
+        await browserStep(page, 1, "#/tasks/a/sync");
+        await browserStep(page, -1, "#/tasks");
+      }
+      assert.equal(await page.getByRole("dialog").count(), 1);
+      assert.equal(await page.getByLabel("任务名称").inputValue(), "保留的草稿");
+      await confirmDialog(page, { cancel });
+      const destination = cancel ? "#/tasks/a/settings" : origin === "sidebar" ? "#/servers" : "#/tasks/a/sync";
+      await page.waitForFunction((hash) => location.hash === hash, destination);
+      if (cancel) {
+        assert.equal(await page.getByLabel("任务名称").inputValue(), "保留的草稿");
+        await browserStep(page, -1, "#/tasks/a/sync");
+        await confirmDialog(page);
+      } else if (origin === "sidebar") {
+        await page.getByRole("heading", { name: "媒体服务器", exact: true }).first().waitFor();
+        await browserStep(page, -1, "#/tasks/a/settings");
+        await page.getByLabel("任务名称").waitFor();
+        assert.equal(await page.getByLabel("任务名称").inputValue(), "电影");
+      }
+      await page.getByRole("dialog").waitFor({ state: "hidden" });
+      await page.getByRole("button", { name: "总览", exact: true }).click();
+      await page.getByRole("heading", { name: "近期运行", exact: true }).waitFor();
+      assert.equal(new URL(page.url()).hash, "#/overview");
+    });
+  }
+}
+
+for (const cancel of [true, false]) {
+  test(`unmarked login history uses a safe fallback on ${cancel ? "cancel" : "accept"}`, async (t) => {
+    const page = await consolePage(t, {
+      readyHeading: "任务设置",
+      beforeLogin: async (page) => {
+        await page.evaluate(() => {
+          history.replaceState(null, "", "#/tasks");
+          history.pushState(null, "", "#/tasks/a/settings");
+        });
+      },
+    });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.getByLabel("任务名称").fill("登录后草稿");
+    await browserStep(page, -1, "#/tasks");
+    assert.equal(await page.evaluate(() => history.state), null);
+    await confirmDialog(page, { cancel });
+    await page.waitForFunction((hash) => location.hash === hash, cancel ? "#/tasks/a/settings" : "#/tasks");
+    if (cancel) {
+      assert.equal(await page.getByLabel("任务名称").inputValue(), "登录后草稿");
+      await page.getByRole("button", { name: "总览", exact: true }).click();
+      await confirmDialog(page, { cancel: true });
+      assert.equal(new URL(page.url()).hash, "#/tasks/a/settings");
+      // Moving to the old forward entry (same hash, different index scope)
+      // must also be observed, without discarding the mounted draft.
+      const moved = page.evaluate(() => new Promise((resolve) => {
+        addEventListener("popstate", () => resolve(), { once: true });
+        history.forward();
+      }));
+      await moved;
+      await page.getByRole("button", { name: "总览", exact: true }).click();
+      await confirmDialog(page);
+    } else {
+      await page.getByRole("button", { name: "新建任务", exact: true }).waitFor();
+      await browserStep(page, 1, "#/tasks/a/settings");
+      await page.getByLabel("任务名称").waitFor();
+      assert.equal(await page.getByLabel("任务名称").inputValue(), "电影");
+      await page.getByRole("button", { name: "总览", exact: true }).click();
+    }
+    await page.getByRole("heading", { name: "近期运行", exact: true }).waitFor();
+    assert.equal(new URL(page.url()).hash, "#/overview");
+  });
+}
+
+test("anchors without href do not throw or change the accepted route", async (t) => {
+  const page = await consolePage(t);
+  const hash = new URL(page.url()).hash;
+  await page.evaluate(() => {
+    const anchor = document.createElement("a");
+    anchor.textContent = "占位链接";
+    document.querySelector("main").append(anchor);
+    anchor.click();
+  });
+  assert.equal(new URL(page.url()).hash, hash);
+  await page.getByRole("heading", { name: "近期运行", exact: true }).waitFor();
+});
+
+test("cloud uncertainty retry belongs only to the original links and destination", async (t) => {
+  let writes = 0;
+  const page = await consolePage(t, { extra: { "/api/v1/accounts": [account("acct", "115 账号")] }, handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (path.endsWith("/offline-tasks")) {
+      if (req.method() === "GET") return { json: offlinePage([]) };
+      writes++;
+      return { status: 502, json: { error: { code: "offline_outcome_unknown", message: "结果不确定" } } };
+    }
+    if (path.endsWith("/directories")) {
+      const root = { id: "0", name: "根目录", path: "/" };
+      const folder = { id: "100", name: "电影", path: "/电影" };
+      const nested = new URL(req.url()).searchParams.get("parent_id") === "100";
+      return { json: { current: nested ? folder : root, breadcrumbs: nested ? [root, folder] : [root], directories: nested ? [] : [folder], next_offset: null } };
+    }
+  }});
+  await go(page, "accounts/acct/offline");
+  const links = page.getByLabel("下载链接（每行一条）", { exact: true });
+  const retry = page.getByRole("button", { name: "确认未重复，允许重新提交", exact: true });
+  const submit = page.getByRole("button", { name: "添加任务（1）", exact: true });
+  await links.fill("https://example.com/original");
+  await submit.click();
+  await retry.waitFor();
+  await links.fill("https://example.com/other");
+  assert.equal(await retry.count(), 0);
+  assert.equal(await submit.isEnabled(), true);
+  await links.fill("https://example.com/original\n ");
+  await retry.waitFor();
+  assert.equal(await submit.isDisabled(), true);
+  await page.getByRole("button", { name: "选择保存目录", exact: true }).click();
+  await page.getByRole("button", { name: "打开 电影", exact: true }).click();
+  await page.getByRole("button", { name: "选择当前目录", exact: true }).click();
+  assert.equal(await retry.count(), 0);
+  assert.equal(await submit.isEnabled(), true);
+  assert.equal(writes, 1, "editing does not submit or clear protection of the old batch");
+});
+
+test("missing browser traversal events release the guard and preserve the draft", async (t) => {
+  const page = await consolePage(t, { clock: true });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("button", { name: "同步任务", exact: true }).click();
+  await page.locator('a[href="#/tasks/a/sync"]').first().click();
+  await page.getByRole("tab", { name: "任务设置" }).click();
+  await page.getByLabel("任务名称").fill("保留草稿");
+  await browserStep(page, -1, "#/tasks/a/sync");
+  await page.getByRole("dialog").waitFor();
+  // Fault injection: simulate a history traversal that emits no completion.
+  await page.evaluate(() => { history.go = () => {}; });
+  await confirmDialog(page, { cancel: true });
+  await page.clock.runFor(1001);
+  await page.waitForFunction(() => location.hash === "#/tasks/a/settings");
+  assert.equal(await page.getByLabel("任务名称").inputValue(), "保留草稿");
+  await page.evaluate(() => { delete history.go; });
+  await page.getByRole("button", { name: "总览", exact: true }).click();
+  await confirmDialog(page);
+  await page.getByRole("heading", { name: "近期运行", exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, "#/overview");
 });

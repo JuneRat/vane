@@ -46,16 +46,18 @@ function ApprovalList({ task }: { task: string }) {
   const tasks = usePollingQuery<Task[]>(call, "/api/v1/sync-tasks");
   const [cursors, setCursors] = useState<string[]>([""]);
   const params = new URLSearchParams({
-    limit: "200",
+    limit: "201",
     ...(task ? { task_id: task } : {}),
     ...(cursors.at(-1) ? { after: cursors.at(-1)! } : {}),
   });
   const pending = usePollingQuery<Pending[]>(
     call,
     "/api/v1/pending-deletes?" + params,
-    seconds,
+    cursors.length === 1 ? seconds : 0,
   );
   const { act } = usePageAction(pending.reload);
+  const items = pending.data?.slice(0, 200) || [];
+  const hasNext = (pending.data?.length || 0) > 200;
   return (
     <>
       {task && (
@@ -82,16 +84,16 @@ function ApprovalList({ task }: { task: string }) {
         </p>
       )}
       <Approvals
-        pending={pending.data || []}
+        pending={items}
         tasks={tasks.data || []}
         call={call}
         act={act}
         reload={pending.reload}
       />
-      <div className="my-3 flex flex-wrap items-center gap-2.5">
+      {(cursors.length > 1 || hasNext) && <div className="my-3 flex flex-wrap items-center gap-2.5">
         <Button
           variant="secondary"
-          disabled={cursors.length === 1}
+          disabled={pending.loading || cursors.length === 1}
           onClick={() => setCursors((v) => v.slice(0, -1))}
         >
           上一页审批
@@ -99,12 +101,13 @@ function ApprovalList({ task }: { task: string }) {
         <span className="text-xs">每页最多 200 项</span>
         <Button
           variant="secondary"
-          disabled={pending.data?.length !== 200}
-          onClick={() => setCursors((v) => [...v, pending.data!.at(-1)!.id])}
+          disabled={pending.loading || !!pending.error || !hasNext}
+          onClick={() => setCursors((v) => [...v, items[199].id])}
         >
           下一页审批
         </Button>
-      </div>
+      </div>}
+      {cursors.length > 1 && <p className="text-xs text-muted">查看历史页期间暂停自动刷新，可使用顶栏手动刷新。</p>}
     </>
   );
 }

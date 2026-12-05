@@ -31,8 +31,9 @@ export function Schedule({
     setLocal(next);
     onChange?.(next);
   };
-  const [custom, setCustom] = useState(false);
-  const preset = custom
+  const [customValue, setCustomValue] = useState<string | null>(null);
+  if (customValue !== null && customValue !== value) setCustomValue(null);
+  const preset = customValue === value
     ? "custom"
     : (presets.find(([, cron]) => cron === value)?.[1] ?? "custom");
   return (
@@ -43,7 +44,7 @@ export function Schedule({
           aria-label={label + " · 常用计划"}
           value={preset}
           onChange={(e) => {
-            setCustom(e.target.value === "custom");
+            setCustomValue(e.target.value === "custom" ? value : null);
             if (e.target.value !== "custom") setValue(e.target.value);
           }}
         >
@@ -65,7 +66,7 @@ export function Schedule({
           maxLength={64}
           required={required}
           onChange={(e) => {
-            setCustom(true);
+            setCustomValue(null);
             setValue(e.target.value);
           }}
           placeholder="0 0 18 * * *"

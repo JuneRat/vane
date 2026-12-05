@@ -9,6 +9,8 @@ import { useState } from "react";
 import type { Server, Library } from "../../api";
 import { confirmAction } from "../../components/ui/ConfirmDialog";
 import { navigate } from "../../lib/router";
+import { portValue } from "../../lib/forms";
+import { useUnsavedChanges } from "../../hooks/useUnsavedChanges";
 import { base, type Action, type Call } from "../../api";
 import { useDraftForm } from "../../hooks/useDraftForm";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
@@ -50,6 +52,8 @@ export function ServerEditor({
     [libraries, setLibraries] = useState<Library[]>([]),
     [reading, setReading] = useState(false);
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
+  const dirty = draft.dirty || key.length > 0;
+  const keyGuard = useUnsavedChanges(key.length > 0);
   const endpoint = base + "/media-servers" + (server ? "/" + server.id : "");
   const text = (
     k:
@@ -65,6 +69,8 @@ export function ServerEditor({
     <Field>
       {label}
       <Input
+        type="text"
+        inputMode={k === "listen_port" ? "numeric" : undefined}
         required={required}
         value={v[k]}
         onChange={(e) => draft.set({ ...v, [k]: e.target.value })}
@@ -78,8 +84,8 @@ export function ServerEditor({
         onSubmit={(e) => {
           e.preventDefault();
           const secret = key;
-          setKey("");
           void act(async () => {
+            const listenPort = portValue(v.listen_port);
             const saved = await call<Server>(
               endpoint,
               server ? "PATCH" : "POST",
@@ -92,13 +98,15 @@ export function ServerEditor({
                 resolver_allow_cidrs: v.resolver_cidrs
                   .split(/[\s,]+/)
                   .filter(Boolean),
-                listen_port: v.listen_port ? Number(v.listen_port) : null,
+                listen_port: listenPort,
                 path_prefix_map: v.path_prefix_map,
                 enabled: v.enabled,
                 ...(secret ? { api_key: secret } : {}),
               },
             );
             draft.reset(fields(saved));
+            setKey("");
+            keyGuard.current = false;
             if (!server) onCreated?.();
           }, "媒体服务器已保存");
         }}
@@ -144,7 +152,7 @@ export function ServerEditor({
               <Button
                 variant="secondary"
                 type="button"
-                disabled={reading}
+                disabled={reading || busy || dirty}
                 onClick={() => {
                   setReading(true);
                   void after(
@@ -161,7 +169,7 @@ export function ServerEditor({
               <Button
                 variant="secondary"
                 type="button"
-                disabled={reading}
+                disabled={reading || busy || dirty}
                 onClick={() => {
                   setReading(true);
                   void after(async () => {
@@ -176,6 +184,9 @@ export function ServerEditor({
                 读取媒体库
               </Button>
             </div>
+          )}
+          {server && dirty && (
+            <p className="text-xs text-muted">请先保存修改，再测试连接或读取媒体库。</p>
           )}
           {libraries.map((l) => (
             <p className="my-2.5 wrap-anywhere text-muted" key={l.id}>
@@ -271,7 +282,7 @@ export function ServerEditor({
           </details>
         </Card>
         <Button loading={busy}>保存服务器</Button>
-        {draft.dirty && (
+        {dirty && (
           <small className="block font-normal wrap-anywhere text-xs text-muted">
             有未保存的修改
           </small>
@@ -286,6 +297,9 @@ export function ServerEditor({
               if (await confirmAction("删除媒体服务器 " + server.name + "？"))
                 void act(async () => {
                   await call(endpoint, "DELETE");
+                  draft.reset(v);
+                  keyGuard.current = false;
+                  setKey("");
                   navigate("servers");
                 }, "已删除服务器");
             }}

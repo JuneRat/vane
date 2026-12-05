@@ -13,6 +13,13 @@ export function numberValue(value: string): number {
     throw new Error("请填写有效的数字");
   return number;
 }
+export function portValue(value: string): number | null {
+  if (value === "") return null;
+  const port = numberValue(value);
+  if (!Number.isInteger(port) || port < 1 || port > 65535)
+    throw new Error("监听端口必须是 1–65535 的整数");
+  return port;
+}
 export function numberValues<T extends Record<string, string>>(
   values: T,
 ): { [K in keyof T]: number } {

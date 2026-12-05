@@ -7,6 +7,7 @@ import { parseRoute, navigate } from "../lib/router";
 import { usePollingQuery } from "../hooks/usePollingQuery";
 import { useEffect, useState } from "react";
 import { base, date, type Action, type Call, type Task } from "../api/index";
+import { bytes } from "../lib/format";
 
 const statuses: Record<string, string> = {
   ACTIVE: "已登记",
@@ -46,17 +47,6 @@ const localStates: Record<string, [string, string]> = {
   BUSY: ["暂未检查", "同步或运维操作正在占用任务，请稍后刷新详情。"],
 };
 const join = (root: string, rel: string) => root.replace(/\/$/, "") + "/" + rel;
-function bytes(raw: string) {
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return raw + " B";
-  const unit =
-    n >= 1024 ** 3
-      ? ([1024 ** 3, "GiB"] as const)
-      : n >= 1024 ** 2
-        ? ([1024 ** 2, "MiB"] as const)
-        : ([1024, "KiB"] as const);
-  return n < 1024 ? `${raw} B` : `${(n / unit[0]).toFixed(1)} ${unit[1]}`;
-}
 
 export function ManagedFiles({
   call,
@@ -94,7 +84,7 @@ export function ManagedFiles({
   const cursor = cursors[cursors.length - 1];
   if (cursor) params.set("after", cursor);
   const path = base + "/media-files?" + params;
-  const query = usePollingQuery<ManagedFilePage>(call, path, pollSeconds);
+  const query = usePollingQuery<ManagedFilePage>(call, path, cursors.length === 1 ? pollSeconds : 0);
   const { loading, error, reload } = query;
   useEffect(() => {
     if (revision || refresh) void reload();
@@ -151,7 +141,7 @@ export function ManagedFiles({
             value={filters.task_id}
             onChange={(e) => filter("task_id", e.target.value)}
           >
-            <option value="">全部任务（只读）</option>
+            <option value="">全部任务</option>
             {tasks.map((t) => (
               <option key={t.id} value={t.id}>
                 {t.name}
@@ -344,7 +334,7 @@ export function ManagedFiles({
                 id={file.id}
                 call={call}
                 revision={revision + refresh}
-                editable={editable}
+                tasks={tasks}
                 repair={repair}
               />
             )}
@@ -356,6 +346,7 @@ export function ManagedFiles({
           </p>
         )}
       </div>
+      {cursors.length > 1 && <p className="text-xs text-muted">查看历史页期间暂停自动刷新，可手动刷新文件列表。</p>}
       <div className="my-3 flex flex-wrap items-center gap-2.5">
         <Button
           variant="secondary"
@@ -397,13 +388,13 @@ function FileDetail({
   id,
   call,
   revision,
-  editable,
+  tasks,
   repair,
 }: {
   id: string;
   call: Call;
   revision: number;
-  editable: boolean;
+  tasks: Task[];
   repair: (files: ManagedFile[], action: "RETRY" | "REBUILD_STRM") => void;
 }) {
   const [detail, setDetail] = useState<ManagedFileDetail | null>(null),
@@ -429,6 +420,7 @@ function FileDetail({
     };
   }, [id, call, revision, refresh]);
   const file = detail?.file;
+  const editable = !!tasks.find((t) => t.id === file?.task_id)?.enabled;
   const local = detail && localStates[detail.local.state];
   return (
     <div className="bg-canvas p-[18px]" role="region" aria-label="文件详情">
@@ -483,7 +475,7 @@ function FileDetail({
                 </code>,
               ],
               ["记录状态", statuses[file.status]],
-              ["远端大小", file.size_bytes + " 字节"],
+              ["远端大小", `${bytes(file.size_bytes)}（${file.size_bytes} 字节）`],
               ["SHA1", file.sha1 ?? "远端未提供"],
               ["远端修改时间", date(file.remote_mtime)],
               ["最近远端确认", date(file.last_seen_at)],

@@ -10,8 +10,8 @@ export function usePollingQuery<T>(
       data: T;
       at: string;
     } | null>(null),
-    [error, setError] = useState(""),
-    [loading, setLoading] = useState(false);
+    [failure, setFailure] = useState<{ path: string; message: string } | null>(null),
+    [loadingPath, setLoadingPath] = useState<string | null>(null);
   const sequence = useRef(0),
     inflight = useRef<AbortController | null>(null);
   const reload = useCallback(async () => {
@@ -20,19 +20,19 @@ export function usePollingQuery<T>(
     inflight.current?.abort();
     const controller = new AbortController();
     inflight.current = controller;
-    setLoading(true);
+    setLoadingPath(path);
     try {
       const data = await call<T>(path, "GET", undefined, controller.signal);
       if (seq === sequence.current) {
         setSnapshot({ path, data, at: new Date().toISOString() });
-        setError("");
+        setFailure(null);
       }
     } catch (e) {
       if (seq === sequence.current && !controller.signal.aborted)
-        setError(String(e));
+        setFailure({ path, message: String(e) });
     } finally {
       if (seq === sequence.current) {
-        setLoading(false);
+        setLoadingPath(null);
         inflight.current = null;
       }
     }
@@ -66,12 +66,13 @@ export function usePollingQuery<T>(
     ++sequence.current;
     inflight.current?.abort();
     inflight.current = null;
+    setLoadingPath(null);
   }, []);
   return {
     data: snapshot?.path === path ? snapshot.data : undefined,
     at: snapshot?.path === path ? snapshot.at : null,
-    error,
-    loading,
+    error: failure?.path === path ? failure.message : "",
+    loading: path !== null && loadingPath === path,
     reload,
     invalidate,
   };

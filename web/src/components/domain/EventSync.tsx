@@ -292,7 +292,7 @@ function EventJobs({
     metrics = data?.metrics;
   const [selected, setSelected] = useState<string[]>([]);
   const { act: run, busy } = useAsyncAction(async () => {
-    await reload();
+    if (revision === undefined) await reload();
     await act(async () => {}, "");
   });
   const eligible = jobs.filter((j) => !j.pending && j.needs_review);
@@ -300,7 +300,7 @@ function EventJobs({
   const batch = (action: "retry" | "dismiss") => void run(async () => {
     const result = await call<{changed: number; skipped: number}>(endpoint + "/batch", "POST", { ids, action });
     setSelected([]);
-    if (result.skipped) await act(async () => {}, `已处理 ${result.changed} 项，${result.skipped} 项状态已变化`);
+    if (result.skipped) return `已处理 ${result.changed} 项，${result.skipped} 项状态已变化`;
   }, action === "retry" ? "已批量重新核对" : "已批量移除核对提示");
   return (
     <section
@@ -359,9 +359,9 @@ function EventJobs({
             }, "已填入父目录，请确认后扫描")}>转到手动扫描父目录</Button>}
             <Button
               variant="secondary"
-              disabled={j.pending}
+              disabled={busy || j.pending}
               onClick={() =>
-                void act(
+                void run(
                   () => call(endpoint + "/" + j.id, "POST"),
                   "已重新加入事件队列",
                 )
@@ -372,8 +372,9 @@ function EventJobs({
             {j.needs_review && (
               <Button
                 variant="secondary"
+                disabled={busy}
                 onClick={() =>
-                  void act(
+                  void run(
                     () => call(endpoint + "/" + j.id, "DELETE"),
                     "已移除核对提示",
                   )

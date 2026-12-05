@@ -19,7 +19,7 @@ const statuses: Record<OfflineTask["status"], [string, Tone]> = {
 const lines = (text: string) => text.split(/\r?\n/).map((v) => v.trim()).filter(Boolean);
 
 export function OfflineTasks({ account }: { account: Account }) {
-  const { call } = useConsole();
+  const { call, seconds } = useConsole();
   const path = `/api/v1/accounts/${account.id}/offline-tasks`;
   const [page, setPage] = useState(1), [auto, setAuto] = useState(true);
   const [draft, setDraft] = useState(""), [directory, setDirectory] = useState<Directory>({ id: "0", name: "根目录", path: "/" });
@@ -27,9 +27,10 @@ export function OfflineTasks({ account }: { account: Account }) {
   const [selected, setSelected] = useState<string[]>([]), [error, setError] = useState(""), [notice, setNotice] = useState("");
   const [batch, setBatch] = useState<{ urls: string[]; results: OfflineAddResult[] } | null>(null);
   const [submitted, setSubmitted] = useState("");
+  const [uncertain, setUncertain] = useState(false);
   const locked = useRef(false);
   const active = account.status === "ACTIVE";
-  const query = usePollingQuery<OfflineTaskPage>(call, active ? `${path}?page=${page}` : null, auto && !busy ? 15 : 0);
+  const query = usePollingQuery<OfflineTaskPage>(call, active ? `${path}?page=${page}` : null, seconds && auto && !busy ? Math.max(15, seconds) : 0);
   const snapshot = query.data, tasks = snapshot?.tasks || [];
   const currentSelection = selected.filter((id) => tasks.some((t) => t.info_hash === id));
   const stale = !!(query.error || snapshot?.error), canManage = active && !busy && !stale && !!snapshot?.updated_at;
@@ -44,7 +45,7 @@ export function OfflineTasks({ account }: { account: Account }) {
   function finish() { locked.current = false; setBusy(false); }
   async function add() {
     if (!urls.length || urls.length > 115 || fingerprint === submitted || !begin()) return;
-    setSubmitted(fingerprint); setBatch(null);
+    setSubmitted(fingerprint); setBatch(null); setUncertain(false);
     try {
       const result = await call<{ results: OfflineAddResult[] }>(path, "POST", { urls, wp_path_id: directory.id });
       setBatch({ urls, results: result.results });
@@ -56,7 +57,10 @@ export function OfflineTasks({ account }: { account: Account }) {
     } catch (e) {
       if (e instanceof ApiError && ([400, 409, 429].includes(e.status) || ["offline_rejected", "offline_busy"].includes(e.code))) {
         setSubmitted(""); setError(String(e));
-      } else setError(`${String(e)}。请先核对任务列表，再调整链接重新提交。`);
+      } else {
+        setUncertain(true);
+        setError(`${String(e)}。请刷新并核对任务列表，确认未添加后再允许重新提交。`);
+      }
     }
     finally { finish(); }
   }
@@ -91,6 +95,9 @@ export function OfflineTasks({ account }: { account: Account }) {
   return <div className="space-y-5">
     {!active && <p role="alert" className="rounded-lg border border-warn p-3 text-sm text-warn">账号不可用，请先启用账号或更新 OpenAPI 授权。</p>}
     {error && <p role="alert" className="wrap-anywhere text-sm text-danger">{error}</p>}
+    {uncertain && fingerprint === submitted && <Button variant="secondary" disabled={busy} onClick={() => {
+      setSubmitted(""); setUncertain(false); setError("");
+    }}>确认未重复，允许重新提交</Button>}
     {notice && <p role="status" className="wrap-anywhere text-sm text-good">{notice}</p>}
     <Card title="添加云下载任务" description="每行一个链接，支持 HTTP、HTTPS、FTP、magnet 和 ed2k，一次最多 115 项。">
       <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); void add(); }}>
@@ -119,6 +126,7 @@ export function OfflineTasks({ account }: { account: Account }) {
         <p className="text-sm text-muted">共 {snapshot?.count ?? "未知"} 项 · 第 {page} / {snapshot?.page_count === "0" ? "1" : snapshot?.page_count ?? "未知"} 页</p>
         <Field inline><Input type="checkbox" checked={auto} disabled={!active} onChange={(e) => setAuto(e.target.checked)} />每 15 秒自动刷新</Field>
       </div>
+      <p className="mb-3 text-xs text-muted">受全局刷新设置约束；全局关闭时暂停，间隔取全局设置与 15 秒中的较大值。</p>
       {stale && <p role="alert" className="mb-3 wrap-anywhere text-sm text-warn">{query.error || snapshot?.error}{snapshot?.updated_at && "；显示上次成功读取的任务，请刷新后再管理。"}</p>}
       <div className="mb-4 flex flex-wrap gap-2">
         <Button variant="danger" disabled={!canManage || !currentSelection.length} onClick={() => void remove(currentSelection)}>删除选中（{currentSelection.length}）</Button>

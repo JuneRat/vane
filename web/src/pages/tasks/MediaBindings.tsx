@@ -1,9 +1,10 @@
 import { Input, Select } from "../../components/ui/FormControls";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { Task, Server, Binding, Library } from "../../api";
 import { base, type Action, type Call } from "../../api";
 import { useDraftForm } from "../../hooks/useDraftForm";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
+import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { Card } from "../../components/ui/Card";
 import { Button } from "../../components/ui/Button";
 type Props = { call: Call; act: Action; onCreated?: () => void };
@@ -13,24 +14,11 @@ export function MediaBindings({
   call,
   act: after,
 }: { task: Task; servers: Server[] } & Props) {
-  const [snapshot, setSnapshot] = useState<Binding[] | null>(null),
-    [catalog, setCatalog] = useState<Record<string, Library[]>>({}),
-    [error, setError] = useState("");
+  const [catalog, setCatalog] = useState<Record<string, Library[]>>({});
   const endpoint = `${base}/sync-tasks/${task.id}/servers`;
-  useEffect(() => {
-    let active = true;
-    void call<Binding[]>(endpoint)
-      .then((v) => {
-        if (active) setSnapshot(v);
-      })
-      .catch((e) => {
-        if (active) setError(String(e));
-      });
-    return () => {
-      active = false;
-    };
-  }, [call, endpoint]);
-  const draft = useDraftForm(snapshot),
+  const query = usePollingQuery<Binding[]>(call, endpoint);
+  const { error } = query;
+  const draft = useDraftForm(query.data ?? null),
     bindings = draft.value;
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
   return (
@@ -105,19 +93,7 @@ export function MediaBindings({
                         </option>
                       ))}
                     </Select>
-                    <Button
-                      variant="secondary"
-                      onClick={() =>
-                        void after(async () => {
-                          const list = await call<Library[]>(
-                            `${base}/media-servers/${s.id}/libraries`,
-                          );
-                          setCatalog((v) => ({ ...v, [s.id]: list }));
-                        }, "媒体库已读取")
-                      }
-                    >
-                      读取库
-                    </Button>
+                    <ReadLibraries call={call} serverId={s.id} onRead={(list) => setCatalog((v) => ({ ...v, [s.id]: list }))} />
                   </>
                 )}
               </div>
@@ -128,15 +104,23 @@ export function MediaBindings({
             onClick={() =>
               void act(async () => {
                 const saved = await call<Binding[]>(endpoint, "PUT", bindings);
-                setSnapshot(saved);
                 draft.reset(saved);
+                await query.reload();
               }, "绑定已保存")
             }
           >
             保存绑定
           </Button>
+          {draft.dirty && <p className="text-xs text-muted">有未保存的修改</p>}
         </>
       )}
     </Card>
   );
+}
+
+function ReadLibraries({ call, serverId, onRead }: { call: Call; serverId: string; onRead: (list: Library[]) => void }) {
+  const { act, busy } = useAsyncAction(async () => {});
+  return <Button variant="secondary" loading={busy} onClick={() => void act(async () => {
+    onRead(await call<Library[]>(`${base}/media-servers/${serverId}/libraries`));
+  }, "媒体库已读取")}>读取库</Button>;
 }

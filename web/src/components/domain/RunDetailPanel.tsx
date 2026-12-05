@@ -214,24 +214,29 @@ export function RunHistory({
   const cursor = cursors[cursors.length - 1];
   if (cursor) query.set("before", cursor);
   const path = base + "/sync-runs?" + query;
-  const queryResult = usePollingQuery<Run[]>(call, path, pollSeconds);
+  const activePoll = cursors.length === 1 ? pollSeconds : 0;
+  const queryResult = usePollingQuery<Run[]>(call, path, activePoll);
   const { error, loading, reload } = queryResult;
   useEffect(() => {
     if (revision) void reload();
   }, [revision, reload]);
-  const linkedId = parseRoute().query.get("run_id");
+  const [linkedId, setLinkedId] = useState(() => parseRoute().query.get("run_id"));
   const linked = usePollingQuery<Run>(
     call,
     linkedId ? base + "/sync-runs/" + linkedId : null,
   );
   const runs = queryResult.data || [];
+  const pageRuns = runs.slice(0, 20);
   const display =
-    linked.data && !runs.some((r) => r.id === linked.data?.id)
-      ? [linked.data, ...runs.slice(0, 19)]
-      : runs.slice(0, 20);
+    linked.data && cursors.length === 1 &&
+    (!filters.task_id || linked.data.task_id === filters.task_id) &&
+    !pageRuns.some((r) => r.id === linked.data?.id)
+      ? [linked.data, ...pageRuns]
+      : pageRuns;
   function filter(key: keyof typeof filters, value: string) {
     setFilters({ ...filters, [key]: value });
     setCursors([null]);
+    setLinkedId(null);
   }
   return (
     <section
@@ -304,7 +309,7 @@ export function RunHistory({
         tasks={tasks}
         call={call}
         act={act}
-        pollSeconds={pollSeconds ? 2 : 0}
+        pollSeconds={activePoll ? 2 : 0}
       />
       <div className="my-3 flex flex-wrap items-center gap-2.5">
         <Button
@@ -318,7 +323,10 @@ export function RunHistory({
         <Button
           variant="secondary"
           disabled={loading || !!error || runs.length <= 20}
-          onClick={() => setCursors((v) => [...v, runs[19].id])}
+          onClick={() => {
+            setLinkedId(null);
+            setCursors((v) => [...v, runs[19].id]);
+          }}
         >
           下一页
         </Button>
@@ -330,6 +338,7 @@ export function RunHistory({
           回到最新
         </Button>
       </div>
+      {cursors.length > 1 && <p className="text-xs text-muted">查看历史页期间暂停自动刷新，可手动刷新或回到最新。</p>}
     </section>
   );
 }

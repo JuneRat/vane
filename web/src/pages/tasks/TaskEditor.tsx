@@ -139,6 +139,8 @@ export function TaskEditor({
           </Field>
           {task?.has_records && (
             <p className="my-2.5 wrap-anywhere text-muted">
+              所属账号：{accounts.find((a) => a.id === task.account_id)?.name || task.account_id}
+              <br />
               远端根目录{" "}
               <code className="font-mono text-xs whitespace-normal wrap-anywhere">
                 {task.remote_root_path}
@@ -188,6 +190,7 @@ export function TaskEditor({
               )
                 void act(async () => {
                   await call(base + "/sync-tasks/" + task.id, "DELETE");
+                  draft.reset(v);
                   navigate("tasks");
                 }, "任务已删除，本地文件已保留");
             }}

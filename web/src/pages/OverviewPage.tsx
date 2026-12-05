@@ -94,10 +94,12 @@ export function OverviewPage() {
         )}
       </Card>
       <Card title="账号配额">
+        {accounts.error && <p role="alert" className="text-sm text-warn">账号配额读取失败{accounts.data ? "，显示上次数据" : ""}：{accounts.error}</p>}
+        {!accounts.data && !accounts.error && <p className="text-sm text-muted">正在读取账号配额…</p>}
         {accounts.data?.map((a) => (
           <QuotaMeter key={a.id} a={a} />
         ))}
-        {!accounts.data?.length && (
+        {!accounts.error && accounts.data?.length === 0 && (
           <p className="my-2.5 wrap-anywhere px-3 py-6 text-center text-sm text-muted">
             添加账号后可查看配额与冷却状态。
             <a
@@ -110,6 +112,7 @@ export function OverviewPage() {
         )}
       </Card>
       <Card title="近期运行">
+        {tasks.error && <p role="alert" className="text-sm text-warn">任务信息读取失败：{tasks.error}</p>}
         <Runs
           runs={overview.recent_runs}
           tasks={tasks.data || []}

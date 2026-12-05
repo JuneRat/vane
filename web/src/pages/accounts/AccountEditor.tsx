@@ -188,6 +188,7 @@ export function AccountEditor({
                 return;
               void act(async () => {
                 await call(`${base}/accounts/${account.id}`, "DELETE");
+                draft.reset(draft.value);
                 navigate("accounts");
               }, "账号已删除");
             }}
