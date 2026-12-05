@@ -62,8 +62,14 @@ pub struct ReloadSource {
 /// them or abort them after the grace period.
 #[derive(Default)]
 pub struct RunRegistry {
-    handles: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    state: Mutex<RunRegistryState>,
     active: Arc<AtomicUsize>,
+}
+
+#[derive(Default)]
+struct RunRegistryState {
+    closed: bool,
+    handles: Vec<tokio::task::JoinHandle<()>>,
 }
 
 #[derive(Default)]
@@ -84,19 +90,41 @@ impl Drop for ActiveGuard {
 }
 
 impl RunRegistry {
-    /// Spawn a background run; finished handles are pruned on each spawn.
-    pub fn spawn<F>(&self, fut: F)
+    /// Spawn unless admission has closed. A rejected future is dropped without
+    /// polling; resource guards must therefore be created before this call.
+    pub fn spawn<F>(&self, fut: F) -> bool
     where
         F: std::future::Future<Output = ()> + Send + 'static,
     {
+        self.spawn_with(fut, std::convert::identity).is_ok()
+    }
+
+    /// Return the owned work on rejection so durable reservations can be
+    /// settled while their advisory locks are still held.
+    pub fn spawn_with<T, F, Fut>(&self, work: T, make: F) -> Result<(), T>
+    where
+        T: Send + 'static,
+        F: FnOnce(T) -> Fut,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closed {
+            return Err(work);
+        }
+        let fut = make(work);
         self.active.fetch_add(1, Ordering::SeqCst);
         let guard = ActiveGuard(Arc::clone(&self.active));
-        let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
-        handles.retain(|h| !h.is_finished());
-        handles.push(tokio::spawn(async move {
+        state.handles.retain(|h| !h.is_finished());
+        state.handles.push(tokio::spawn(async move {
             let _guard = guard;
             fut.await;
         }));
+        Ok(())
+    }
+
+    /// Closing and spawning share one mutex; no task can arrive after drain.
+    pub fn close(&self) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
     }
 
     /// Runs currently executing.
@@ -108,23 +136,34 @@ impl RunRegistry {
     /// Wait up to `grace` for running tasks; abort the rest. Returns how many
     /// were aborted (their advisory locks are released by session teardown).
     pub async fn drain(&self, grace: Duration) -> usize {
-        let deadline = tokio::time::Instant::now() + grace;
-        while self.active() > 0 && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        self.drain_until(tokio::time::Instant::now() + grace).await
+    }
+
+    pub async fn drain_until(&self, deadline: tokio::time::Instant) -> usize {
+        let handles = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.closed = true;
+            std::mem::take(&mut state.handles)
+        };
         let mut aborted = 0;
-        let handles = std::mem::take(&mut *self.handles.lock().unwrap_or_else(|e| e.into_inner()));
-        for h in &handles {
-            if !h.is_finished() {
-                h.abort();
-                aborted += 1;
-            }
-        }
         for h in handles {
-            let _ = h.await;
+            aborted += usize::from(join_until(h, deadline).await);
         }
         aborted
     }
+}
+
+/// Join within the shared shutdown budget, then cancel and join the task.
+pub async fn join_until<T>(
+    mut handle: tokio::task::JoinHandle<T>,
+    deadline: tokio::time::Instant,
+) -> bool {
+    if tokio::time::timeout_at(deadline, &mut handle).await.is_ok() {
+        return false;
+    }
+    handle.abort();
+    let _ = handle.await;
+    true
 }
 
 /// The running application shared by every listener.
@@ -478,8 +517,12 @@ impl App {
         let key = Arc::clone(&self.key);
         let proxy = Arc::clone(&self.proxy);
         let retry = Arc::clone(&self.route_retry);
-        self.runs.spawn(async move {
+        if !self.runs.spawn(async move {
             loop {
+                if !retry.enabled.load(Ordering::SeqCst) {
+                    retry.scheduled.store(false, Ordering::SeqCst);
+                    break;
+                }
                 let epoch = retry.requested_epoch.load(Ordering::SeqCst);
                 match load_server_snapshot(&pool, &key).await {
                     Ok((revision, table)) => {
@@ -504,7 +547,9 @@ impl App {
                     }
                 }
             }
-        });
+        }) {
+            self.route_retry.scheduled.store(false, Ordering::SeqCst);
+        }
     }
 
     /// Re-run the configuration loader and apply the static policy live.
@@ -541,21 +586,35 @@ impl App {
         ports
     }
 
-    /// Graceful shutdown: stop the debouncer, let running sync runs finish
-    /// within `grace` (abort the rest — their advisory locks are released by
-    /// the session teardown), then close the pool.
-    pub async fn shutdown(&self, grace: Duration) -> usize {
+    /// Close admission before signalling listeners and background producers.
+    pub fn begin_shutdown(&self) {
+        self.runs.close();
+        self.resolver.close_fetches();
+        self.route_retry.enabled.store(false, Ordering::SeqCst);
         self.combined_auth.shutdown();
         self.alerts.stop();
         self.notifier.shutdown();
-        let (aborted_runs, aborted_fetches) =
-            tokio::join!(self.runs.drain(grace), self.resolver.drain_fetches(grace),);
+    }
+
+    pub async fn shutdown(&self, grace: Duration) -> usize {
+        self.shutdown_until(tokio::time::Instant::now() + grace)
+            .await
+    }
+
+    /// Complete shutdown using the same deadline as listeners and producers.
+    pub async fn shutdown_until(&self, deadline: tokio::time::Instant) -> usize {
+        self.begin_shutdown();
+        let (aborted_runs, aborted_fetches, (), ()) = tokio::join!(
+            self.runs.drain_until(deadline),
+            self.resolver.drain_fetches_until(deadline),
+            self.alerts.join_until(deadline),
+            self.notifier.shutdown_until(deadline),
+        );
         let aborted = aborted_runs + aborted_fetches;
         if aborted > 0 {
             tracing::warn!(
                 aborted_runs,
                 aborted_fetches,
-                grace = ?grace,
                 "aborted background work that exceeded the shutdown grace period"
             );
         }
@@ -566,10 +625,18 @@ impl App {
             .take();
         if let Some((stop, handle)) = flush {
             let _ = stop.send(true);
-            let _ = handle.await;
+            if join_until(handle, deadline).await {
+                tracing::warn!("final quota flush exceeded the shutdown deadline");
+            }
         }
-        self.locks.close().await;
-        self.pool.close().await;
+        if tokio::time::timeout_at(deadline, async {
+            tokio::join!(self.locks.close(), self.pool.close());
+        })
+        .await
+        .is_err()
+        {
+            tracing::warn!("database pools still draining at the shutdown deadline");
+        }
         aborted
     }
 }
@@ -767,5 +834,23 @@ mod tests {
         assert_eq!(aborted, 1, "only the stuck run is aborted");
         tokio::time::sleep(Duration::from_millis(20)).await;
         assert_eq!(registry.active(), 0);
+        let executed = Arc::new(AtomicBool::new(false));
+        let late = executed.clone();
+        assert!(!registry.spawn(async move {
+            late.store(true, Ordering::SeqCst);
+        }));
+        tokio::task::yield_now().await;
+        assert!(!executed.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_joins_share_one_deadline_and_cancel_every_handle() {
+        let one = tokio::spawn(tokio::time::sleep(Duration::from_secs(60)));
+        let two = tokio::spawn(tokio::time::sleep(Duration::from_secs(60)));
+        let start = tokio::time::Instant::now();
+        let deadline = start + Duration::from_secs(1);
+        assert!(join_until(one, deadline).await);
+        assert!(join_until(two, deadline).await);
+        assert_eq!(start.elapsed(), Duration::from_secs(1));
     }
 }

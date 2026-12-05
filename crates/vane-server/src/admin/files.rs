@@ -201,12 +201,15 @@ pub(super) async fn repair(
         .try_reserve_repair(task_id, request)
         .await?;
     let run_id = reserved.run_id().map(|id| id.as_uuid());
-    state.app.runs.spawn(async move {
+    if let Err(reserved) = state.app.runs.spawn_with(reserved, move |reserved| async move {
         match reserved.run().await {
             Ok(outcome) => tracing::info!(task = %task_id, status = ?outcome.report().status, "selected file repair finished"),
             Err(_) => tracing::warn!(task = %task_id, "selected file repair failed; inspect run issues"),
         }
-    });
+    }) {
+        reserved.abandon().await?;
+        return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "shutting_down", "server is shutting down"));
+    }
     Ok((
         StatusCode::ACCEPTED,
         Json(

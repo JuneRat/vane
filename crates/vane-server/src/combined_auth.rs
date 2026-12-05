@@ -40,6 +40,8 @@ pub enum State {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Failure {
+    #[error("server is shutting down")]
+    ShuttingDown,
     #[error("扫码会话过多，请稍后重试")]
     Capacity,
     #[error("该账号已有授权正在进行，请先取消原会话")]
@@ -258,7 +260,9 @@ impl Sessions {
                 let mut s=lock(&expire); if s.state!=State::Saving { s.stop(State::Expired); }
             }}
         });
-        self.spawn(app, session, true);
+        if !self.spawn(app, session, true) {
+            return Err(Failure::ShuttingDown);
+        }
         Ok(view)
     }
     fn find(&self, id: Uuid) -> Result<Shared, Failure> {
@@ -299,7 +303,9 @@ impl Sessions {
             s.error = None;
             s.view()
         };
-        self.spawn(app, session, false);
+        if !self.spawn(app, session, false) {
+            return Err(Failure::ShuttingDown);
+        }
         Ok(view)
     }
     pub fn shutdown(&self) {
@@ -315,10 +321,15 @@ impl Sessions {
             }
         }
     }
-    fn spawn(&self, app: Arc<App>, session: Shared, initial: bool) {
+    fn spawn(&self, app: Arc<App>, session: Shared, initial: bool) -> bool {
         let interval = self.poll_interval;
         let runs = app.runs.clone();
-        runs.spawn(async move { run(app, session, initial, interval).await });
+        let attempt = lock(&session).attempts;
+        let guard = WorkerGuard(session.clone(), attempt);
+        runs.spawn(async move {
+            let _guard = guard;
+            run(app, session, initial, interval).await
+        })
     }
 }
 struct WorkerGuard(Shared, u8);
@@ -332,8 +343,6 @@ impl Drop for WorkerGuard {
 }
 
 async fn run(app: Arc<App>, session: Shared, initial: bool, interval: Duration) {
-    let attempt = lock(&session).attempts;
-    let _guard = WorkerGuard(session.clone(), attempt);
     let (deadline, mut cancel) = {
         let s = lock(&session);
         (s.expires, s.cancel.subscribe())

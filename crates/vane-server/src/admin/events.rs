@@ -257,7 +257,7 @@ pub(super) async fn qr_start(
     };
     let out = serde_json::json!({"session_id":session,"qrcode":ticket.content,"expires_in":240});
     let app = state.app.clone();
-    state.app.runs.spawn(async move {
+    if !state.app.runs.spawn(async move {
         let work = async {
             loop {
                 let poll = app.events.client.qr_poll(&ticket).await;
@@ -286,7 +286,10 @@ pub(super) async fn qr_start(
             _ = tokio::time::sleep(Duration::from_secs(240)) => { set_session(&app, session, "expired", None); },
             _ = work => {},
         }
-    });
+    }) {
+        state.app.events.sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(&session);
+        return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "shutting_down", "server is shutting down"));
+    }
     Ok(Json(out))
 }
 // Only fixed, reviewed messages enter a session. Raw DB/provider errors may contain secrets.

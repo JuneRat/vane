@@ -63,14 +63,15 @@ impl EventService {
         }
         let service = Arc::clone(self);
         let runs = Arc::clone(&app.runs);
-        runs.spawn(async move {
-            struct Reset(Arc<EventService>);
-            impl Drop for Reset {
-                fn drop(&mut self) {
-                    self.0.running.store(false, Ordering::Release);
-                }
+        struct Reset(Arc<EventService>);
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                self.0.running.store(false, Ordering::Release);
             }
-            let _reset = Reset(Arc::clone(&service));
+        }
+        let reset = Reset(Arc::clone(&service));
+        runs.spawn(async move {
+            let _reset = reset;
             if service.tick(&app).await.is_err() {
                 tracing::warn!("event worker could not complete database work");
             }
@@ -451,7 +452,7 @@ impl EventService {
         // and the next pass acknowledges precisely these generations from durable results.
         let app = Arc::clone(app);
         let runs = Arc::clone(&app.runs);
-        runs.spawn(async move {
+        if let Err(reserved) = runs.spawn_with(reserved, move |reserved| async move {
             let _sync_slot = sync_slot;
             if let Err(error) = reserved.run().await {
                 tracing::warn!(account = %account, error = %error, "event-triggered sync run failed");
@@ -459,7 +460,10 @@ impl EventService {
             if let Err(error) = Self::reap(&app, account).await {
                 tracing::warn!(account = %account, error = %error, "event batch completion could not be recorded");
             }
-        });
+        }) {
+            reserved.abandon().await.map_err(|_| EventError::Transport)?;
+            return Err(EventError::Transport);
+        }
         Ok(())
     }
 }

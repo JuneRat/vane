@@ -410,9 +410,9 @@ impl Scheduler {
             .unwrap_or_else(|e| e.into_inner())
             .insert(task);
         let engine: Arc<SyncEngine> = Arc::clone(&self.app.engine);
-        let running = Arc::clone(&self.running);
+        let guard = RunningGuard(Arc::clone(&self.running), task);
         self.app.runs.spawn(async move {
-            let _guard = RunningGuard(running, task);
+            let _guard = guard;
             match engine.run_task(task, opts).await {
                 Ok(outcome) => tracing::info!(task = %task, reason = why, status = ?outcome.report().status, "scheduled sync run finished"),
                 Err(e) => tracing::warn!(task = %task, reason = why, error = %e, "scheduled sync run failed"),

@@ -1184,6 +1184,24 @@ impl ReservedRun {
     pub async fn run(self) -> Result<RunOutcome> {
         self.engine.run_with_guard(self.setup, self.guard).await
     }
+
+    /// A producer was stopped after durable admission but before dispatch.
+    /// Preserve paused work; settle a new RUNNING row before unlocking.
+    pub async fn abandon(self) -> Result<()> {
+        if let Some(run) = self.setup.admitted {
+            sync_runs::finish(
+                &self.engine.pool,
+                SyncRunId::from_uuid(run.id),
+                SyncRunStatus::AbortedError,
+                Some("server stopped before dispatch"),
+                &serde_json::json!({}),
+                None,
+            )
+            .await?;
+        }
+        self.guard.unlock().await?;
+        Ok(())
+    }
 }
 
 impl SyncEngine {

@@ -3,6 +3,7 @@ use crate::combined_auth::{Failure, View};
 
 fn error(error: Failure) -> ApiError {
     let status = match error {
+        Failure::ShuttingDown => StatusCode::SERVICE_UNAVAILABLE,
         Failure::Capacity => StatusCode::TOO_MANY_REQUESTS,
         Failure::Missing => StatusCode::NOT_FOUND,
         _ => StatusCode::CONFLICT,

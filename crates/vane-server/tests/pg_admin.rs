@@ -27,6 +27,8 @@ mod prewarm_cases;
 mod roadmap_cases;
 #[path = "pg_admin/settings.rs"]
 mod settings_cases;
+#[path = "pg_admin/shutdown.rs"]
+mod shutdown_cases;
 #[path = "pg_admin/single_scan.rs"]
 mod single_scan_cases;
 

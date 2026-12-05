@@ -9,7 +9,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -35,11 +38,12 @@ pub trait RefreshNotifier: Send + Sync {
 pub struct Debouncer {
     queue: Arc<RefreshQueue>,
     delay: Duration,
-    handle: tokio::task::JoinHandle<()>,
+    handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 #[derive(Default)]
 struct RefreshQueue {
+    closed: AtomicBool,
     pending: Mutex<HashMap<TaskId, RefreshDeadline>>,
     changed: Notify,
 }
@@ -56,7 +60,7 @@ impl Debouncer {
         Arc::new(Self {
             queue,
             delay,
-            handle,
+            handle: Mutex::new(Some(handle)),
         })
     }
 
@@ -64,6 +68,9 @@ impl Debouncer {
     pub fn schedule(&self, task_id: TaskId) {
         let due = Instant::now() + self.delay;
         let mut pending = self.queue.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if self.queue.closed.load(Ordering::Acquire) {
+            return;
+        }
         let entry = pending.entry(task_id).or_insert(RefreshDeadline {
             due,
             latest: due + self.delay,
@@ -74,13 +81,35 @@ impl Debouncer {
     }
 
     pub fn shutdown(&self) {
-        self.handle.abort();
+        let mut pending = self.queue.pending.lock().unwrap_or_else(|e| e.into_inner());
+        self.queue.closed.store(true, Ordering::Release);
+        pending.clear();
+        self.queue.changed.notify_one();
+    }
+
+    /// Cancel and join the worker and its HTTP children before closing DB pools.
+    pub async fn shutdown_until(&self, deadline: Instant) {
+        self.shutdown();
+        let handle = self.handle.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(mut handle) = handle
+            && tokio::time::timeout_at(deadline, &mut handle)
+                .await
+                .is_err()
+        {
+            // The worker owns its JoinSet and must finish cancelling AND
+            // joining its children. Aborting it here would detach that join.
+            tracing::warn!("library refresh cancellation exceeded the shutdown deadline");
+            let _ = handle.await;
+        }
     }
 }
 
 impl Drop for Debouncer {
     fn drop(&mut self) {
         self.shutdown();
+        if let Some(handle) = self.handle.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            handle.abort();
+        }
     }
 }
 
@@ -89,6 +118,10 @@ async fn run_refreshes(queue: Arc<RefreshQueue>, notifier: Arc<dyn RefreshNotifi
     let mut jobs = JoinSet::new();
     let mut job_tasks = HashMap::new();
     loop {
+        if queue.closed.load(Ordering::Acquire) {
+            jobs.shutdown().await;
+            break;
+        }
         let next = {
             let mut pending = queue.pending.lock().unwrap_or_else(|e| e.into_inner());
             let next = pending
@@ -319,6 +352,42 @@ impl RefreshNotifier for HttpLibraryNotifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_joins_active_refreshes_and_rejects_late_schedules() {
+        struct Held(Arc<AtomicBool>);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        struct Blocked {
+            active: Arc<AtomicBool>,
+            started: Notify,
+        }
+        #[async_trait]
+        impl RefreshNotifier for Blocked {
+            async fn refresh(&self, _: TaskId) {
+                self.active.store(true, Ordering::SeqCst);
+                let _guard = Held(self.active.clone());
+                self.started.notify_one();
+                std::future::pending::<()>().await;
+            }
+        }
+        let notifier = Arc::new(Blocked {
+            active: Arc::new(AtomicBool::new(false)),
+            started: Notify::new(),
+        });
+        let d = Debouncer::new(Duration::from_secs(1), notifier.clone());
+        d.schedule(TaskId::generate());
+        notifier.started.notified().await;
+        assert!(notifier.active.load(Ordering::SeqCst));
+        d.shutdown_until(Instant::now() + Duration::from_secs(1))
+            .await;
+        assert!(!notifier.active.load(Ordering::SeqCst));
+        d.schedule(TaskId::generate());
+        assert!(d.queue.pending.lock().unwrap().is_empty());
+    }
 
     struct Recorder {
         started: tokio::sync::mpsc::UnboundedSender<TaskId>,

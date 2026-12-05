@@ -372,7 +372,7 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
         return ExitCode::from(1);
     }
 
-    Scheduler::spawn(
+    let scheduler = Scheduler::spawn(
         Arc::clone(&app),
         SchedulerConfig::default(),
         shutdown_rx.clone(),
@@ -404,18 +404,20 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
         }
     };
     tracing::info!(signal = %reason, "shutting down: no new requests, finishing runs");
-    let _ = shutdown_tx.send(true);
-    let _ = prewarm.await;
-    if let Some(handle) = dedicated {
-        let _ = handle.await;
-    }
     let deadline = tokio::time::Instant::now() + GRACE;
+    app.begin_shutdown();
+    let _ = shutdown_tx.send(true);
+    servers.push(scheduler);
+    servers.push(prewarm);
+    if let Some(handle) = dedicated {
+        servers.push(handle);
+    }
     for handle in servers {
-        if tokio::time::timeout_at(deadline, handle).await.is_err() {
-            tracing::warn!("listener did not drain within the grace period");
+        if vane_server::app::join_until(handle, deadline).await {
+            tracing::warn!("listener or producer exceeded the shutdown deadline and was cancelled");
         }
     }
-    let aborted = app.shutdown(GRACE).await;
+    let aborted = app.shutdown_until(deadline).await;
     tracing::info!(aborted_runs = aborted, "shutdown complete");
     ExitCode::SUCCESS
 }

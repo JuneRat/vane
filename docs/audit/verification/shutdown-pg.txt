@@ -1,0 +1,14 @@
+   Compiling vane-sync v0.4.0-dev (/Users/sun/Code/vane/crates/vane-sync)
+   Compiling vane-server v0.4.0-dev (/Users/sun/Code/vane/crates/vane-server)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 15.61s
+     Running tests/pg_admin.rs (target/debug/deps/pg_admin-ab229f18ba3e1da5)
+
+running 5 tests
+test graceful_shutdown_flushes_quota_changed_by_a_draining_run ... ok
+test shutdown_cases::rejected_dispatch_settles_new_admission_but_preserves_paused_run ... ok
+test shutdown_cases::scheduler_released_from_database_wait_cannot_dispatch_after_drain ... ok
+test shutdown_cases::final_quota_flush_and_pool_close_cannot_extend_shutdown_budget ... ok
+test graceful_shutdown_aborts_long_runs_and_leaves_no_advisory_lock ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 72 filtered out; finished in 0.58s
+

@@ -282,6 +282,50 @@ async fn critical_section_double_check_hits_the_cache_filled_meanwhile() {
 }
 
 #[tokio::test]
+async fn drain_refuses_fetch_from_a_request_released_after_admission_closes() {
+    let account = AccountId::generate();
+    let f = fixture(
+        vec![MockDirectory::active(account)],
+        MemoryStore::arc(creds("T", "R", 3600)),
+    );
+    let started = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let (hook_started, hook_gate) = (started.clone(), gate.clone());
+    f.resolver.set_after_initial_miss(Arc::new(move || {
+        let started = hook_started.clone();
+        let gate = hook_gate.clone();
+        Box::pin(async move {
+            started.notify_one();
+            gate.acquire().await.unwrap().forget();
+        })
+    }));
+    let resolver = f.resolver.clone();
+    let key = f.key.clone();
+    let task = f.task;
+    let request = tokio::spawn(async move {
+        resolver
+            .resolve(req(
+                &key,
+                "late",
+                Some(&std::collections::HashSet::from([task])),
+            ))
+            .await
+    });
+    started.notified().await;
+    assert_eq!(f.resolver.drain_fetches(Duration::ZERO).await, 0);
+    gate.add_permits(1);
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), request)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    assert!(f.driver.download_calls().is_empty());
+    assert_eq!(f.resolver.inflight_len(), 0);
+}
+
+#[tokio::test]
 async fn cross_account_play_key_collision_fails_closed_without_guessing() {
     let a1 = AccountId::generate();
     let a2 = AccountId::generate();

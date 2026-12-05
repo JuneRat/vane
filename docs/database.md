@@ -416,7 +416,7 @@ PostgreSQL 会话级锁绑定在具体数据库会话上，而 `sqlx::pool::Pool
 6. **取消 / 超时 / Panic / 停机兜底**：
    - 守卫在发送获取锁 SQL **之前**即进入 armed 状态，覆盖等待加锁、服务端已加锁但响应未读到、SQL 错误/超时等窗口；只有 try-lock 明确返回 false 或确认解锁成功才回收连接。
    - 若 `PgAdvisoryLockGuard` 在未确认解锁的状态下被 `Drop`（例如请求/任务被 `select!` 取消、Panic、解锁 RPC 超时或出错），**严禁将该连接归还连接池**——必须立即调用 `conn.detach()` 并关闭底层连接（交由后台短超时 close 或直接丢弃底层 socket），迫使 PostgreSQL 服务端立即销毁会话并释放锁。
-   - 优雅停机收到终止信号后，先取消任务并等待有界宽限期（如 5 秒）执行显式 `unlock().await`；超时未释放的守卫强制关闭底层连接退出。实现为 `vane_server::RunRegistry`：后台同步运行统一经其派生，`drain(5 s)` 等待结束后对仍在运行者 `abort`——被中止的 future 释放守卫，`Drop` 分离会话，PostgreSQL 在会话销毁时释放锁（`graceful_shutdown_aborts_long_runs_and_leaves_no_advisory_lock` 验证停机后 `pg_try_advisory_lock` 立即可用）。
+   - 优雅停机先关闭 `RunRegistry` 准入，再停止并汇合生产者；监听器、生产者、运行排空、最后配额写回与关池共享信号时刻起的 5 秒截止时间。超时异步任务 `abort` 后 join，守卫 `Drop` 分离会话，PostgreSQL 在会话销毁时释放锁；已开始的 blocking 文件操作继续持有租约直至操作完成，不能为满足时限提前解锁。准入被拒时，`ReservedRun::abandon` 在任务锁内将新预约的 RUNNING 行记为 ABORTED_ERROR，然后显式解锁；已有 PAUSED_COOLDOWN 不改状态，以便重启后恢复。写库失败或强制中止仍由启动恢复核对孤儿状态。`graceful_shutdown_aborts_long_runs_and_leaves_no_advisory_lock` 与停机交错测试验证锁释放、拒绝派发和统一预算。
 
 ---
 

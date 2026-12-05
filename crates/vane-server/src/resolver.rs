@@ -18,10 +18,7 @@
 
 use std::{
     collections::HashMap,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -207,51 +204,7 @@ pub struct DirectLinkResolver {
     hooks: Hooks,
 }
 
-#[derive(Default)]
-struct FetchTaskRegistry {
-    handles: Mutex<Vec<tokio::task::JoinHandle<()>>>,
-    active: Arc<AtomicUsize>,
-}
-
-struct FetchActiveGuard(Arc<AtomicUsize>);
-
-impl Drop for FetchActiveGuard {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-impl FetchTaskRegistry {
-    fn spawn(&self, fut: impl std::future::Future<Output = ()> + Send + 'static) {
-        self.active.fetch_add(1, Ordering::SeqCst);
-        let guard = FetchActiveGuard(Arc::clone(&self.active));
-        let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
-        handles.retain(|h| !h.is_finished());
-        handles.push(tokio::spawn(async move {
-            let _guard = guard;
-            fut.await;
-        }));
-    }
-
-    async fn drain(&self, grace: Duration) -> usize {
-        let deadline = tokio::time::Instant::now() + grace;
-        while self.active.load(Ordering::SeqCst) > 0 && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let handles = std::mem::take(&mut *self.handles.lock().unwrap_or_else(|e| e.into_inner()));
-        let mut aborted = 0;
-        for handle in &handles {
-            if !handle.is_finished() {
-                handle.abort();
-                aborted += 1;
-            }
-        }
-        for handle in handles {
-            let _ = handle.await;
-        }
-        aborted
-    }
-}
+type FetchTaskRegistry = crate::RunRegistry;
 
 /// Async suspension point injected by race tests.
 #[cfg(feature = "test-hooks")]
@@ -334,6 +287,14 @@ impl DirectLinkResolver {
         self.fetches.drain(grace).await
     }
 
+    pub fn close_fetches(&self) {
+        self.fetches.close();
+    }
+
+    pub async fn drain_fetches_until(&self, deadline: tokio::time::Instant) -> usize {
+        self.fetches.drain_until(deadline).await
+    }
+
     /// Install a hook invoked right after the initial cache miss and before
     /// the singleflight critical section (race tests only).
     #[cfg(feature = "test-hooks")]
@@ -399,7 +360,13 @@ impl DirectLinkResolver {
     }
 
     fn spawn_fetch(fetches: Arc<FetchTaskRegistry>, deps: Arc<FetchDeps>, work: FetchWork) {
-        fetches.spawn(async move {
+        let guard = CellGuard {
+            table: deps.inflight.clone(),
+            key: work.key.clone(),
+        };
+        let signal = work.cell.clone();
+        if !fetches.spawn(async move {
+            let _guard = guard;
             let FetchWork {
                 key,
                 info,
@@ -408,10 +375,6 @@ impl DirectLinkResolver {
                 class,
                 cell,
             } = work;
-            let _guard = CellGuard {
-                table: Arc::clone(&deps.inflight),
-                key: key.clone(),
-            };
             let result = Self::fetch(Arc::clone(&deps), info, &play_key, user_agent, class).await;
             if let Ok(link) = &result
                 && let Some(ttl) = ttl_for(link, OffsetDateTime::now_utc(), &deps.cfg)
@@ -427,8 +390,12 @@ impl DirectLinkResolver {
                     )
                     .await;
             }
-            let _ = cell.send(Some(result));
-        });
+            cell.send_replace(Some(result));
+        }) {
+            signal.send_replace(Some(Err(ResolveError::Upstream(
+                "server is shutting down".into(),
+            ))));
+        }
     }
 }
 

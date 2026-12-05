@@ -164,12 +164,15 @@ pub(super) async fn trigger_path(
     if !resumed {
         response["mode"] = SyncRunMode::PathTrigger.as_str().into();
     }
-    state.app.runs.spawn(async move {
+    if let Err(run) = state.app.runs.spawn_with(run, move |run| async move {
         match run.run().await {
             Ok(outcome) => tracing::info!(task = %task_id, path = %target, status = ?outcome.report().status, "path-trigger run finished"),
             Err(e) => tracing::warn!(task = %task_id, path = %target, error = %e, "path-trigger run failed"),
         }
-    });
+    }) {
+        run.abandon().await?;
+        return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "shutting_down", "server is shutting down"));
+    }
     Ok((StatusCode::ACCEPTED, Json(response)))
 }
 

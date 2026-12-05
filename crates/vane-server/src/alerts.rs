@@ -1,5 +1,5 @@
 //! Periodic delivery of actionable conditions for self-hosted installations.
-use std::time::Duration;
+use std::{sync::Mutex, time::Duration};
 
 use reqwest::{Client, StatusCode};
 use serde::Serialize;
@@ -31,7 +31,7 @@ impl Destination {
 /// Its short database lease makes an interrupted delivery eligible again.
 pub(crate) struct AlertWorker {
     endpoint: watch::Sender<Option<Destination>>,
-    handle: tokio::task::JoinHandle<()>,
+    handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl AlertWorker {
@@ -60,7 +60,10 @@ impl AlertWorker {
                 }
             }
         });
-        Ok(Self { endpoint, handle })
+        Ok(Self {
+            endpoint,
+            handle: Mutex::new(Some(handle)),
+        })
     }
 
     pub fn configure(&self, cfg: &StaticConfig) {
@@ -75,7 +78,21 @@ impl AlertWorker {
     }
 
     pub fn stop(&self) {
-        self.handle.abort();
+        if let Some(handle) = self
+            .handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            handle.abort();
+        }
+    }
+
+    pub async fn join_until(&self, deadline: tokio::time::Instant) {
+        let handle = self.handle.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(handle) = handle {
+            crate::app::join_until(handle, deadline).await;
+        }
     }
 }
 

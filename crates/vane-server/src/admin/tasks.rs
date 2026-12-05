@@ -682,12 +682,15 @@ pub(super) async fn task_run(
         "started"
     };
     let mode = run.mode();
-    state.app.runs.spawn(async move {
+    if let Err(run) = state.app.runs.spawn_with(run, move |run| async move {
         match run.run().await {
             Ok(outcome) => tracing::info!(task = %task_id, mode = %mode, status = ?outcome.report().status, "manual sync run finished"),
             Err(e) => tracing::warn!(task = %task_id, mode = %mode, error = %e, "manual sync run failed"),
         }
-    });
+    }) {
+        run.abandon().await?;
+        return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "shutting_down", "server is shutting down"));
+    }
     Ok((
         StatusCode::ACCEPTED,
         Json(
