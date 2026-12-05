@@ -197,6 +197,7 @@ pub enum Search {
     BySha1(Vec<(String, Vec<&'static str>)>),
     Protocol,
     RateLimited,
+    AuthThenRateLimited,
 }
 
 /// One row of the flat reverse-chronological listing (files only).
@@ -259,6 +260,8 @@ pub struct MockDriver {
     /// `(dir_id, offset)` of every `list_dir` call.
     pub calls: Mutex<Vec<(&'static str, u64)>>,
     pub search: Mutex<Search>,
+    pub search_calls: std::sync::atomic::AtomicU32,
+    pub search_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     pub download_calls: Mutex<Vec<String>>,
     /// Script the next metadata-link response for every play key.
     pub downurl_behavior: Mutex<Behavior>,
@@ -609,6 +612,12 @@ impl StorageDriver for MockDriver {
         _root: &FileId,
         _limit: u64,
     ) -> Result<SearchResult, DriverError> {
+        self.search_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let gate = self.search_gate.lock().unwrap().clone();
+        if let Some(gate) = gate {
+            gate.acquire().await.unwrap().forget();
+        }
         let hits = self.search.lock().unwrap().clone();
         let complete = !matches!(&hits, Search::Incomplete(_));
         let entries = match hits {
@@ -634,7 +643,14 @@ impl StorageDriver for MockDriver {
             Search::Protocol => Err(DriverError::Protocol(
                 "search returned an empty body twice".into(),
             )),
-            Search::RateLimited => Err(DriverError::Upstream {
+            Search::AuthThenRateLimited if _creds.access_token().expose() == "ACCESS" => {
+                Err(DriverError::Upstream {
+                    code: 40140126,
+                    message: "access token rejected".into(),
+                    kind: ErrorKind::AuthExpired,
+                })
+            }
+            Search::RateLimited | Search::AuthThenRateLimited => Err(DriverError::Upstream {
                 code: 429,
                 message: "too many requests".into(),
                 kind: ErrorKind::RateLimited,

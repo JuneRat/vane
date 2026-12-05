@@ -111,6 +111,17 @@ struct RecheckCtx {
     page_size: u64,
 }
 
+struct RecheckPermit<'a>(Option<&'a RecheckCtx>);
+
+impl Drop for RecheckPermit<'_> {
+    fn drop(&mut self) {
+        if let Some(ctx) = self.0 {
+            ctx.governor
+                .on_inconclusive(ctx.account_id, crate::Domain::Sync);
+        }
+    }
+}
+
 impl RecheckCtx {
     /// One listing slot for a remote recheck — a background probe, P2. An
     /// open SyncBreaker aborts the whole recheck round (entries stay pending)
@@ -124,9 +135,48 @@ impl RecheckCtx {
             )
             .await
             .map_err(|e| SyncError::RecheckAborted(format!("quota: {e}")))?;
-        self.governor
-            .on_success(self.account_id, crate::Domain::Sync);
         Ok(())
+    }
+
+    async fn request<T>(
+        &self,
+        pool: &sqlx::PgPool,
+        call: impl std::future::Future<Output = std::result::Result<T, DriverError>>,
+    ) -> Result<T> {
+        self.acquire().await?;
+        let mut permit = RecheckPermit(Some(self));
+        let result = call.await;
+        let rate_limited = matches!(
+            &result,
+            Err(DriverError::Upstream {
+                kind: ErrorKind::RateLimited,
+                ..
+            })
+        );
+        if result.is_ok() {
+            permit.0 = None;
+            self.governor
+                .on_success(self.account_id, crate::Domain::Sync);
+        } else if rate_limited {
+            permit.0 = None;
+            self.governor
+                .on_rate_limited(self.account_id, crate::Domain::Sync);
+        }
+        drop(permit);
+        if rate_limited {
+            let cooldown = self
+                .governor
+                .retry_after(self.account_id, crate::Domain::Sync)
+                .and_then(|d| time::Duration::try_from(d).ok())
+                .unwrap_or(time::Duration::seconds(1800));
+            accounts::set_sync_cooldown(
+                pool,
+                self.account_id,
+                Some(OffsetDateTime::now_utc() + cooldown),
+            )
+            .await?;
+        }
+        result.map_err(Into::into)
     }
 }
 
@@ -217,6 +267,13 @@ impl SyncEngine {
                     .map_err(|e| SyncError::Inconsistent(format!("accounts.quota_config: {e}")))?
                     .to_limits()?;
             self.governor.configure(task.account_id(), limits);
+            if let Some(q) = accounts::quota_state(pool, task.account_id()).await? {
+                self.governor.seed_cooldowns(
+                    task.account_id(),
+                    q.sync_cooldown_until,
+                    q.playback_cooldown_until,
+                );
+            }
             let mut recheck = RecheckCtx {
                 driver,
                 creds: self.creds.load(task.account_id()).await?,
@@ -523,10 +580,12 @@ async fn recheck_once(
 ) -> Result<Remote> {
     match file.sha1() {
         Some(sha1) => {
-            ctx.acquire().await?;
             let hits = ctx
-                .driver
-                .search_by_sha1(creds, sha1, task.remote_root_id(), 1000)
+                .request(
+                    pool,
+                    ctx.driver
+                        .search_by_sha1(creds, sha1, task.remote_root_id(), 1000),
+                )
                 .await?;
             if hits.entries.iter().any(|h| h.file_id == *file.file_id()) {
                 Ok(Remote::Present)
@@ -548,14 +607,11 @@ async fn recheck_once(
             };
             let mut offset = 0u64;
             loop {
-                ctx.acquire().await?;
+                let dir_id = vane_core::ids::FileId::new(&dir.dir_id)?;
                 let page = ctx
-                    .driver
-                    .list_dir(
-                        creds,
-                        &vane_core::ids::FileId::new(&dir.dir_id)?,
-                        offset,
-                        ctx.page_size,
+                    .request(
+                        pool,
+                        ctx.driver.list_dir(creds, &dir_id, offset, ctx.page_size),
                     )
                     .await?;
                 if page.entries.iter().any(|e| e.file_id == *file.file_id()) {

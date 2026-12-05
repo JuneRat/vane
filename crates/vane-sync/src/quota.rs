@@ -841,6 +841,20 @@ impl QuotaGovernor {
         }
     }
 
+    /// Release a half-open probe without claiming success or another 429.
+    /// Used for inconclusive responses and cancelled approval requests.
+    pub fn on_inconclusive(&self, account: AccountId, domain: Domain) {
+        if let Some(a) = self.lock().get_mut(&account) {
+            let breaker = match domain {
+                Domain::Sync => &mut a.sync,
+                Domain::Playback => &mut a.playback,
+            };
+            if breaker.state == BreakerState::HalfOpen {
+                breaker.probe_inflight = false;
+            }
+        }
+    }
+
     /// Report an upstream `429`. A playback `429` opens `Playback` **and**
     /// trips `Sync` (§5.2: playback throttling pauses background sync); a
     /// sync `429` touches `Sync` only — a scan being throttled never takes

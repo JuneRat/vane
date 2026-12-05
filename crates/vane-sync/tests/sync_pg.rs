@@ -1187,6 +1187,10 @@ async fn approval_protocol_failure_aborts_and_stale_entries_are_skipped() {
     assert!(dir.path().join("A.strm").exists());
 
     // Stale: the row moved on since the freeze (version drift) → SKIPPED_STALE, file intact.
+    accounts::set_sync_cooldown(&engine.pool, t.account_id(), None)
+        .await
+        .unwrap();
+    engine.governor.align_cooldowns(t.account_id(), None, None);
     sqlx::query("UPDATE pending_deletes SET expected_row_version = expected_row_version + 1 WHERE file_id = '951'")
         .execute(&engine.pool)
         .await

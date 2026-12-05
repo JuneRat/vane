@@ -68,8 +68,8 @@
 
 | 合并ID | 原始编号 | 状态 | Commit Hash | 验证方式与结果 | 备注 |
 | --- | --- | --- | --- | --- | --- |
-| AUD-10 | GPT-L3-01 | DONE | 本项提交（下项回填） | fmt / 严格 workspace Clippy / workspace test 全通过（367 passed / 186 ignored）；隔离 PG 2 项通过 | 页提交和全局检查点串行发布 |
-| AUD-12 | GPT-L2-02、GPT-L3-03 | TODO | — | 待执行 | 远端复核配额反馈 |
+| AUD-10 | GPT-L3-01 | DONE | `978c765` | fmt / 严格 workspace Clippy / workspace test 全通过（367 passed / 186 ignored）；隔离 PG 2 项通过 | 页提交和全局检查点串行发布 |
+| AUD-12 | GPT-L2-02、GPT-L3-03 | DONE | 本项提交（下项回填） | fmt / 严格 Clippy / workspace test 全通过（367 passed / 187 ignored）；隔离 PG 审批 5 项通过 | 真实响应反馈与持久冷却 |
 | AUD-13 | GPT-L2-03、GPT-L3-04 | TODO | — | 待执行 | pending 凭据与数据库版本 |
 | AUD-16 | GPT-L1-05 | TODO | — | 待执行 | 原始数据库密码与 URI 分离 |
 
@@ -78,3 +78,10 @@
 - 普通页和过滤空页共用提交入口：锁内克隆候选 BFS 状态、推进游标、提交页面及检查点，成功后才发布内存状态。HTTP 在锁与 SQL 事务之外；失败/取消不会让另一 worker 提交超前进度。
 - 隔离 PG 用未提交的竞争 INSERT 精确阻塞单页，分别阻塞两个 worker，放行另一响应后验证检查点及 staging 未推进；中断后启动对账保留同一 run_id，原页均重扫。另取消真实 SQL 语句验证失败终止；两种路径均保留文件与 missing_scans=0，过滤目录不发 HTTP。首次故障用例因夹具行阻塞终态清理超时，调整释放顺序后两项全部通过。
 - `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline -- -D warnings`、`cargo test --workspace --offline` 均 exit 0（367 passed / 186 ignored / 0 failed）。定向 PG 2 passed。历史 AUD-10 所述为修复前控制流，当前验收以本记录为准。
+
+### AUD-12 后续修复
+
+- 删除审批搜索与分页统一执行准入→HTTP→结果反馈：只有真实成功反馈 on_success；真实 429 打开共享 SyncBreaker，并按 governor 剩余时间持久化 sync_cooldown_until。启动时 seed 持久冷却；本地配额拒绝不发 HTTP、不重复减速或延长冷却。
+- 非 429 错误及取消释放半开探测占用，保留半开状态与 AIMD 因子；鉴权刷新后的唯一重放再次获取配额。实际 429 和失败均保持未验证条目 PENDING，不删盘。
+- 新增真实 PG＋Mock 回归覆盖搜索、父目录列举、AuthExpired→刷新→429，阻塞 HTTP 验证半开未提前关闭，验证本地拒绝无调用/无第二次减速、冷却持久化、后续成功关闭熔断。连同已有完整性/DB 故障等审批回归 5 passed；首次编译的测试类型导入路径错误已修正。
+- fmt、严格 workspace Clippy、workspace test 均 exit 0，默认 367 passed / 187 ignored / 0 failed。
