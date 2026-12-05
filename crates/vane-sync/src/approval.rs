@@ -5,7 +5,8 @@
 //! 1. **DB revalidation** per entry: still `PENDING`, `local_root` unchanged,
 //!    file `DELETE_FROZEN` with the exact `row_version`, unseen since the
 //!    freeze, holding the recorded path with nobody else on it — otherwise
-//!    `SKIPPED_STALE`, nothing deleted;
+//!    `SKIPPED_STALE`, nothing deleted. Database failures abort approval and
+//!    leave otherwise valid entries pending for retry;
 //! 2. **remote recheck outside any transaction** (rate-limited on `list_qps`):
 //!    `search_by_sha1` filtered by `file_id` (files without `sha1`: list the
 //!    parent directory). A reappearing file cancels **only its own** entry
@@ -179,7 +180,8 @@ impl SyncEngine {
         for p in pending {
             match revalidate(pool, &task, &p).await {
                 Ok(file) => verified.push((p, file)),
-                Err(reason) => {
+                Err(RevalidationError::Database(error)) => return Err(error.into()),
+                Err(RevalidationError::Stale(reason)) => {
                     pending_deletes::resolve(
                         pool,
                         PendingDeleteId::from_uuid(p.id),
@@ -400,45 +402,64 @@ async fn unlink_with(worker: &crate::BlockingFs, root: &RootDir, file: &MediaFil
     Ok(())
 }
 
-/// Phase-1 revalidation of one pending entry. `Err` carries the stale reason.
+#[derive(Debug, thiserror::Error)]
+enum RevalidationError {
+    #[error("{0}")]
+    Stale(String),
+    #[error(transparent)]
+    Database(#[from] vane_db::DbError),
+}
+
+/// Revalidate a frozen entry. Only a proven business mismatch is stale;
+/// query and domain-restoration failures must leave the approval retryable.
 async fn revalidate(
     pool: &sqlx::PgPool,
     task: &SyncTask,
     p: &PendingDeleteRow,
-) -> std::result::Result<MediaFile, String> {
+) -> std::result::Result<MediaFile, RevalidationError> {
     if task.local_root().as_str() != p.local_root_snapshot {
-        return Err("local_root changed since the freeze".into());
+        return Err(RevalidationError::Stale(
+            "local_root changed since the freeze".into(),
+        ));
     }
     let file = media_files::get(pool, MediaFileId::from_uuid(p.media_file_id))
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "media file missing".to_owned())?;
+        .await?
+        .ok_or_else(|| RevalidationError::Stale("media file missing".to_owned()))?;
     if file.status() != FileStatus::DeleteFrozen {
-        return Err(format!("file status is {}", file.status()));
+        return Err(RevalidationError::Stale(format!(
+            "file status is {}",
+            file.status()
+        )));
     }
     let expected = u64::try_from(p.expected_row_version).unwrap_or(u64::MAX);
     if file.row_version() != expected {
-        return Err(format!(
+        return Err(RevalidationError::Stale(format!(
             "row_version {} != frozen {}",
             file.row_version(),
             expected
-        ));
+        )));
     }
     let freeze_seq = u64::try_from(p.sync_run_seq).unwrap_or(0);
     if file.last_seen_run_seq() >= freeze_seq {
-        return Err("file was seen after the freeze".into());
+        return Err(RevalidationError::Stale(
+            "file was seen after the freeze".into(),
+        ));
     }
     if file.local_rel_path() != Some(p.local_rel_path.as_str()) {
-        return Err("local_rel_path changed since the freeze".into());
+        return Err(RevalidationError::Stale(
+            "local_rel_path changed since the freeze".into(),
+        ));
     }
     if validate_relative_path(&p.local_rel_path).is_err() {
-        return Err("local_rel_path is not a safe relative path".into());
+        return Err(RevalidationError::Stale(
+            "local_rel_path is not a safe relative path".into(),
+        ));
     }
-    let holders = media_files::find_by_local_path(pool, task.id(), &p.local_rel_path)
-        .await
-        .map_err(|e| e.to_string())?;
+    let holders = media_files::find_by_local_path(pool, task.id(), &p.local_rel_path).await?;
     if holders.iter().any(|h| h.id() != file.id()) {
-        return Err("another managed row holds the same path".into());
+        return Err(RevalidationError::Stale(
+            "another managed row holds the same path".into(),
+        ));
     }
     Ok(file)
 }

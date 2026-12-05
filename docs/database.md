@@ -353,6 +353,7 @@
    - `media_files.status == 'DELETE_FROZEN'`、`media_files.row_version == pending_deletes.expected_row_version`、`media_files.last_seen_run_seq < pending_deletes.sync_run_seq`（基于严格单调 `run_seq` 与行版本确认冻结后无任何变更或重现）；
    - `media_files.local_rel_path == pending_deletes.local_rel_path`（非空且一致），且同任务下无其他持盘记录占用该路径；
    - 目标路径经 `dirfd` + `O_NOFOLLOW` 校验严格位于 `local_root` 内。
+   - 只有已确认的业务版本、路径、状态失效才进入 SKIPPED_STALE；文件读取或路径占用查询的数据库/领域还原错误以类型化 Db 错误中止本轮审批，当前及尚未处理的有效条目保持 PENDING，不修改 DELETE_FROZEN 媒体行，不删盘。即使下一次数据库写入已恢复，也不得将读取故障当作业务失效关闭审批；故障排除后可对同一条目重试。
    - 无 `sha1` 条目的父目录经 `cloud_dirs.remote_rel_path` 快照反查（根目录在 BFS 开始时即以 `remote_rel_path = ''` 入表）；父目录未知时**仅该条**置 `SKIPPED_STALE`，批次继续。
 3. **事务外远端缺失复核（防止冻结后文件已在网盘恢复）**：
    - 在打开的 PG 事务外，默认对通过 DB 重校验的条目按 `list_qps` 限流复核远端状态。115 开放平台**没有**单文件信息接口（Wave 0 核实），复核统一使用 `GET proapi.115.com/open/ufile/search?search_value=<sha1>&cid=<remote_root_id>&fc=2` 后按 `file_id` 过滤（`search_value` 支持 sha1；实测索引在移动/改名后约 1 秒内更新，偶发空响应体由驱动层自动重试一次，连续两次空体按 `Protocol` 错误处理并**中止本轮复核**（绝不视为"已不存在"）；`sha1` 为空的记录退回列举其 `parent_id` 目录查找 `fid`），确认该 `file_id` 仍不存在或已移出任务 `remote_root_id`（若发现已在任务内重现，**仅该条**立即中止删除并置 `AUTO_CANCELLED_REAPPEARED`，其余条目继续）；仅在管理员显式携带 `skip_remote_recheck = true` 时才跳过远端复核。

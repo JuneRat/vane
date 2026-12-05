@@ -11,8 +11,8 @@
 | --- | --- | --- | --- | --- | --- |
 | AUD-01 | CODEX-L3-02 | DONE | `725761c` | fmt / 严格 Clippy / workspace test 全通过（362 passed，183 ignored）；搜索 Mock 4 项、隔离 PG 审批 3 项通过 | 显式搜索完整性，证据不足保留审批 |
 | AUD-02 | CODEX-L1-02 | PENDING_VERIFY | `c3f8a58` | fmt / 严格 Clippy / workspace test 全通过（366 passed，183 ignored）；3 项同步 Mock＋2 项 snapshot 回归通过 | 代码已修复；真实 core 数据库恢复与节点摘流/重启演练待验证 |
-| AUD-05 | CODEX-L3-01 | DONE | 本提交，提交后登记哈希 | fmt / 严格 Clippy / workspace test 全通过（367 passed，183 ignored）；4 项组合快照回归通过 | 首次安装真实修订 |
-| AUD-06 | CODEX-L2-02 | TODO | — | auto-test，待执行 | DB 错误保持审批可重试 |
+| AUD-05 | CODEX-L3-01 | DONE | `b544fd3` | fmt / 严格 Clippy / workspace test 全通过（367 passed，183 ignored）；4 项组合快照回归通过 | 首次安装真实修订 |
+| AUD-06 | CODEX-L2-02 | DONE | 本提交，提交后登记哈希 | fmt / 严格 Clippy / workspace test 全通过（367 passed，184 ignored）；隔离 PG 审批 4 项通过 | 两处 DB 读取失败保持审批可重试 |
 
 ## 验证基线
 
@@ -36,3 +36,9 @@
 
 - 新增版本化 ProxyState 初始化入口，bootstrap 在发布服务状态前原子保留 cfg/table/config_revision；既有无版本构造入口继续使用 0。
 - 新增首次 100→304→80 拒绝→101 接受的真实 HTTP Mock 回归；与 AUD-02 的全部快照测试及完整门禁通过。architecture §9、database §2.12 已同步。
+
+### AUD-06
+
+- revalidate 区分业务失效与类型化 Db 错误；仅已证明的版本、状态、路径等失效关闭为 SKIPPED_STALE，数据库查询或领域还原错误直接中止审批，保留有效 PENDING、DELETE_FROZEN 与本地文件。
+- 在独立临时数据库内注入两处读取故障：首个媒体查询因表锁触发 statement timeout（随后 pending_deletes 写入仍成功）；路径占用查询遇到非法领域数据。两次故障后同一审批 ID、媒体行和文件均保留，清除故障后成功重试原审批。
+- 审批 PG 回归 4 项通过，覆盖已有业务失效、远端协议错误及不完整搜索行为。fmt、严格 Clippy、完整 workspace test 全通过；实际命令与结果保存在本地 verification/aud-06-*.txt。database §4.4 已同步。

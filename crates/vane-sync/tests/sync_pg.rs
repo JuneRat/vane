@@ -5,6 +5,8 @@
 //! Test-only crate: helpers may `unwrap()`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "sync_pg/approval.rs"]
+mod approval_cases;
 mod common;
 #[path = "sync_pg/events.rs"]
 mod event_cases;
@@ -31,8 +33,7 @@ use vane_sync::{ApprovalOptions, ApprovalSelection, RunOptions, RunOutcome, Sync
 
 /// Fresh account + task (local root = temp dir) + engine. The task row is
 /// inserted; the remote tree is empty.
-#[allow(clippy::type_complexity)]
-async fn setup() -> Option<(
+type SyncFixture = (
     Arc<MasterKey>,
     Account,
     SyncTask,
@@ -40,8 +41,13 @@ async fn setup() -> Option<(
     Arc<MockFetcher>,
     SyncEngine,
     tempfile::TempDir,
-)> {
-    let pool = pool().await?;
+);
+
+async fn setup() -> Option<SyncFixture> {
+    Some(setup_in_pool(pool().await?).await)
+}
+
+async fn setup_in_pool(pool: sqlx::PgPool) -> SyncFixture {
     let key = key();
     let a = account(&pool, &key).await;
     let dir = tempfile::tempdir().unwrap();
@@ -55,7 +61,7 @@ async fn setup() -> Option<(
         Arc::clone(&driver),
         Arc::clone(&fetcher),
     );
-    Some((key, a, t, driver, fetcher, engine, dir))
+    (key, a, t, driver, fetcher, engine, dir)
 }
 
 async fn run(engine: &SyncEngine, t: &SyncTask) -> vane_sync::RunReport {
