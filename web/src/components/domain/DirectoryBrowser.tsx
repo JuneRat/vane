@@ -1,7 +1,7 @@
 import { Select, Input, Field } from "../ui/FormControls";
 import { Button } from "../ui/Button";
 import type { Directory, DirectoryPage } from "../../api";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { base, type Account, type Call, type Task } from "../../api";
 export function DirectoryBrowser({
   accountId,
@@ -107,15 +107,18 @@ export function DirectoryBrowser({
             className="my-3 flex flex-wrap items-center gap-2.5"
             aria-label="网盘路径"
           >
-            {crumbs.map((d) => (
-              <Button
-                variant="ghost"
-                type="button"
-                key={d.id}
-                onClick={() => void browse(d.id)}
-              >
-                {d.name || "根目录"}
-              </Button>
+            {crumbs.map((d, index) => (
+              <Fragment key={d.id}>
+                {index > 0 && <span className="text-muted" aria-hidden="true">/</span>}
+                <Button
+                  variant="ghost"
+                  type="button"
+                  aria-current={index === crumbs.length - 1 ? "location" : undefined}
+                  onClick={() => void browse(d.id)}
+                >
+                  <span className="min-w-0 wrap-anywhere whitespace-normal">{d.name || "根目录"}</span>
+                </Button>
+              </Fragment>
             ))}
           </nav>
           <p className="my-2.5 wrap-anywhere text-muted">
@@ -137,7 +140,7 @@ export function DirectoryBrowser({
           >
             {rootConstraint ? "使用此扫描目录" : "选择当前目录"}
           </Button>
-          <ul className="list-none p-0">
+          <ul className="max-h-72 list-none overflow-y-auto p-0">
             {page.directories.map((d) => (
               <li className="my-1.5" key={d.id}>
                 <Button
@@ -145,7 +148,7 @@ export function DirectoryBrowser({
                   type="button"
                   onClick={() => void browse(d.id)}
                 >
-                  打开 {d.name}
+                  <span className="min-w-0 wrap-anywhere whitespace-normal">打开 {d.name}</span>
                 </Button>
               </li>
             ))}
@@ -153,7 +156,7 @@ export function DirectoryBrowser({
           {!page.directories.length && (
             <p className="my-2.5 wrap-anywhere text-muted">此页没有子目录。</p>
           )}
-          <div className="my-3 flex flex-wrap items-center gap-2.5">
+          {(offsets.length > 1 || page.next_offset) && <div className="my-3 flex flex-wrap items-center gap-2.5">
             <Button
               variant="secondary"
               type="button"
@@ -173,7 +176,7 @@ export function DirectoryBrowser({
             >
               下一页目录
             </Button>
-          </div>
+          </div>}
         </>
       )}
     </section>

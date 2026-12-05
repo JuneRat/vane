@@ -65,6 +65,7 @@ export function ServerEditor({
       | "listen_port",
     label: string,
     required = false,
+    placeholder?: string,
   ) => (
     <Field>
       {label}
@@ -72,6 +73,7 @@ export function ServerEditor({
         type="text"
         inputMode={k === "listen_port" ? "numeric" : undefined}
         required={required}
+        placeholder={placeholder}
         value={v[k]}
         onChange={(e) => draft.set({ ...v, [k]: e.target.value })}
       />
@@ -126,7 +128,7 @@ export function ServerEditor({
                 <option>JELLYFIN</option>
               </Select>
             </Field>
-            {text("upstream_url", "上游地址", true)}
+            {text("upstream_url", "上游地址", true, "http://127.0.0.1:8096")}
             <Field>
               API Key
               <Input
@@ -199,9 +201,10 @@ export function ServerEditor({
         </Card>
         <Card title="代理路由与路径映射">
           <FieldGrid>
-            {text("route_host", "路由 Host")}
-            {text("listen_port", "监听端口")}
+            {text("route_host", "路由 Host", false, "media.example.com")}
+            {text("listen_port", "监听端口", false, "18096")}
           </FieldGrid>
+          <p className="text-xs text-muted">路由 Host 填客户端访问的域名；监听端口填 Vane 的播放入口端口，至少配置一项。路径映射从媒体服务器看到的容器路径，转换为 Vane 可访问的本地路径。</p>
           {v.path_prefix_map.map((m, i) => (
             <div
               className="my-3 flex flex-wrap items-start gap-2.5 md:items-center"
@@ -215,6 +218,7 @@ export function ServerEditor({
                   {k === "container" ? "容器路径" : "Vane 路径"}
                   <Input
                     required
+                    placeholder={k === "container" ? "/media" : "/data/media"}
                     value={m[k]}
                     onChange={(e) =>
                       draft.set({
@@ -294,7 +298,7 @@ export function ServerEditor({
             variant="danger"
             disabled={busy}
             onClick={async () => {
-              if (await confirmAction("删除媒体服务器 " + server.name + "？"))
+              if (await confirmAction(`删除媒体服务器 ${server.name}？当前绑定 ${server.bound_tasks?.length || 0} 个同步任务，删除会移除这些绑定。`))
                 void act(async () => {
                   await call(endpoint, "DELETE");
                   draft.reset(v);

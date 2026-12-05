@@ -19,15 +19,17 @@ export function TaskActions({
   task,
   call,
   act: after,
+  showScanLink = false,
 }: {
   task: Task;
   call: Call;
   act: Action;
+  showScanLink?: boolean;
 }) {
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
   return (
     <div className="my-3 flex flex-wrap items-center gap-2.5">
-      {!task.has_records && <ButtonLink variant="primary" href={href(`tasks/${task.id}/sync`)}>开始首次扫描</ButtonLink>}
+      {showScanLink && !task.has_records && <ButtonLink variant="primary" href={href(`tasks/${task.id}/sync`)}>开始首次扫描</ButtonLink>}
       <Button
         variant={task.has_records ? "secondary" : "ghost"}
         disabled={busy}
@@ -226,7 +228,7 @@ export function TasksPage() {
                     {" · 待核对 "}{t.summary?.events_needs_review || "0"}
                   </span>
                 </a>
-                <TaskActions task={t} call={call} act={act} />
+                <TaskActions task={t} call={call} act={act} showScanLink />
               </article>
             ))}
           {Array.isArray(query.data) && !query.data.length && (

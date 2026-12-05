@@ -110,37 +110,41 @@ export function AccountEditor({
             <Field>
               缓存 IP 作用域
               <Select
+                aria-label="缓存 IP 作用域"
                 value={v.ip_scope}
                 onChange={(e) => draft.set({ ...v, ip_scope: e.target.value })}
               >
-                {["GLOBAL", "IP_FAMILY", "CLIENT_IP"].map((x) => (
-                  <option key={x}>{x}</option>
-                ))}
+                <option value="GLOBAL">全局共享（GLOBAL）</option>
+                <option value="IP_FAMILY">按 IPv4/IPv6 族隔离（IP_FAMILY）</option>
+                <option value="CLIENT_IP">按客户端 IP 隔离（CLIENT_IP）</option>
               </Select>
             </Field>
           </FieldGrid>
-          <h3 className="my-3 text-[15px] font-semibold">请求配额与冷却</h3>
-          <FieldGrid>
-            {Object.entries(quotaFields).map(([key, f]) => (
-              <Field key={key}>
-                {f.label}
-                <Input
-                  required
-                  type="number"
-                  min={f.min}
-                  max={f.max}
-                  step={f.step}
-                  value={v.limits[key] ?? ""}
-                  onChange={(e) =>
-                    draft.set({
-                      ...v,
-                      limits: { ...v.limits, [key]: e.target.value },
-                    })
-                  }
-                />
-              </Field>
-            ))}
-          </FieldGrid>
+          <details className="my-4 rounded-lg border border-line p-3">
+            <summary className="cursor-pointer text-sm font-semibold focus-visible:outline-2 focus-visible:outline-accent">高级配额与冷却参数</summary>
+            <p className="mt-2 text-xs text-muted">建议保留默认参数；出现持续限流时再按实际使用量调整，并为播放请求保留配额。</p>
+            <FieldGrid>
+              {Object.entries(quotaFields).map(([key, f]) => (
+                <Field key={key}>
+                  {f.label}
+                  <Input
+                    required
+                    type="number"
+                    min={f.min}
+                    max={f.max}
+                    step={f.step}
+                    value={v.limits[key] ?? ""}
+                    onChange={(e) =>
+                      draft.set({
+                        ...v,
+                        limits: { ...v.limits, [key]: e.target.value },
+                      })
+                    }
+                  />
+                </Field>
+              ))}
+            </FieldGrid>
+          </details>
           <Button loading={busy}>保存设置</Button>
           {draft.dirty && (
             <small className="block font-normal wrap-anywhere text-xs text-muted">

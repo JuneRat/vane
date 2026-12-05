@@ -8,7 +8,7 @@ import { useConsole } from "../../lib/console";
 import { QrAuthFlow } from "./QrAuthFlow";
 import { DirectoryBrowser } from "./DirectoryBrowser";
 import { confirmAction } from "../ui/ConfirmDialog";
-import { navigate } from "../../lib/router";
+import { navigate, href } from "../../lib/router";
 import {
   base,
   date,
@@ -330,62 +330,64 @@ function EventJobs({
           if (await confirmAction(`已手动核对所选 ${ids.length} 项，移除提示？`)) batch("dismiss");
         }}>批量移除已核对提示</Button>
       </div>}
-      {jobs.map((j) => (
-        <div
-          className="min-w-0 rounded-xl border border-line bg-surface p-4 shadow-panel md:p-[22px]"
-          key={j.id}
-        >
-          <strong>{j.name}</strong>
-          {!j.pending && j.needs_review && <Field inline>
-            <Input type="checkbox" checked={ids.includes(j.id)} onChange={(e) => setSelected(e.target.checked ? [...ids, j.id] : ids.filter((id) => id !== j.id))} />选择此提示
-          </Field>}
-          <p className="my-2.5 wrap-anywhere text-muted">
-            文件 ID {j.file_id} · 父目录 ID {j.parent_id}
-          </p>
-          <p className="my-2.5 wrap-anywhere text-muted">
-            {j.pending
-              ? "等待处理"
-              : (issues[j.issue_code ?? ""] ?? "请核对目录")}
-          </p>
-          {j.last_run_id && (
-            <small className="block font-normal wrap-anywhere text-xs text-muted">
-              运行记录：{j.last_run_id}
-            </small>
-          )}
-          <div className="my-3 flex flex-wrap items-center gap-2.5">
-            {j.needs_review && <Button variant="secondary" disabled={busy} onClick={() => void run(async () => {
-              const resolved = await call<{directory: string}>(endpoint + "/" + j.id + "/directory");
-              onDirectory(resolved.directory);
-            }, "已填入父目录，请确认后扫描")}>转到手动扫描父目录</Button>}
-            <Button
-              variant="secondary"
-              disabled={busy || j.pending}
-              onClick={() =>
-                void run(
-                  () => call(endpoint + "/" + j.id, "POST"),
-                  "已重新加入事件队列",
-                )
-              }
-            >
-              重新核对
-            </Button>
-            {j.needs_review && (
+      <ul className="divide-y divide-line">
+        {jobs.map((j) => (
+          <li
+            className="min-w-0 py-4"
+            key={j.id}
+          >
+            <strong>{j.name}</strong>
+            {!j.pending && j.needs_review && <Field inline>
+              <Input type="checkbox" checked={ids.includes(j.id)} onChange={(e) => setSelected(e.target.checked ? [...ids, j.id] : ids.filter((id) => id !== j.id))} />选择此提示
+            </Field>}
+            <p className="my-2.5 wrap-anywhere text-muted">
+              文件 ID {j.file_id} · 父目录 ID {j.parent_id}
+            </p>
+            <p className="my-2.5 wrap-anywhere text-muted">
+              {j.pending
+                ? "等待处理"
+                : (issues[j.issue_code ?? ""] ?? "请核对目录")}
+            </p>
+            {j.last_run_id && (
+              <small className="block font-normal wrap-anywhere text-xs text-muted">
+                <a className="text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent" href={href("runs", { task_id: task.id, run_id: j.last_run_id })}>运行记录：{j.last_run_id}</a>
+              </small>
+            )}
+            <div className="my-3 flex flex-wrap items-center gap-2.5">
+              {j.needs_review && <Button variant="secondary" disabled={busy} onClick={() => void run(async () => {
+                const resolved = await call<{directory: string}>(endpoint + "/" + j.id + "/directory");
+                onDirectory(resolved.directory);
+              }, "已填入父目录，请确认后扫描")}>转到手动扫描父目录</Button>}
               <Button
                 variant="secondary"
-                disabled={busy}
+                disabled={busy || j.pending}
                 onClick={() =>
                   void run(
-                    () => call(endpoint + "/" + j.id, "DELETE"),
-                    "已移除核对提示",
+                    () => call(endpoint + "/" + j.id, "POST"),
+                    "已重新加入事件队列",
                   )
                 }
               >
-                已核对，移除提示
+                重新核对
               </Button>
-            )}
-          </div>
-        </div>
-      ))}
+              {j.needs_review && (
+                <Button
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(
+                      () => call(endpoint + "/" + j.id, "DELETE"),
+                      "已移除核对提示",
+                    )
+                  }
+                >
+                  已核对，移除提示
+                </Button>
+              )}
+            </div>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }

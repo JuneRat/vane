@@ -1,4 +1,5 @@
 import { Button } from "../components/ui/Button";
+import { Field, Select } from "../components/ui/FormControls";
 import { useState } from "react";
 import { useConsole, usePageAction } from "../lib/console";
 import { usePollingQuery } from "../hooks/usePollingQuery";
@@ -60,6 +61,16 @@ function ApprovalList({ task }: { task: string }) {
   const hasNext = (pending.data?.length || 0) > 200;
   return (
     <>
+      <Field className="w-full md:max-w-sm">
+        按任务筛选
+        <Select aria-label="按任务筛选" value={task} onChange={(event) => navigate("approvals", { task_id: event.target.value })}>
+          <option value="">全部任务</option>
+          {task && !tasks.data?.some((item) => item.id === task) && <option value={task}>名称未知（{task}）</option>}
+          {tasks.data?.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </Select>
+      </Field>
+      {tasks.error && <p role="alert" className="text-sm text-warn">任务名称读取失败：{tasks.error}</p>}
+      <p className="text-xs text-muted">驳回所选会保留本地文件，并开启删除保护；远端文件重新出现后会解除保护。</p>
       {task && (
         <p
           role="status"

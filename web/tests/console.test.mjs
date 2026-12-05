@@ -777,12 +777,14 @@ test("account management saves flat limits, confirms disable/delete and respects
   });
   await go(page, "accounts");
   await go(page, "accounts/acct/settings");
+  await page.getByText("删除账号前，请先删除其", { exact: false }).waitFor();
   assert(
     await page
       .getByRole("button", { name: "删除账号", exact: true })
       .isDisabled(),
   );
   await page.getByLabel("账号名称", { exact: true }).fill("家庭账号");
+  await page.getByText("高级配额与冷却参数", { exact: true }).click();
   await page.getByLabel("每分钟取链上限").fill("90");
   await page.getByRole("button", { name: "保存设置" }).click();
   await page
@@ -804,6 +806,7 @@ test("account management saves flat limits, confirms disable/delete and respects
   await page.getByRole("button", { name: "停用账号" }).waitFor();
   assert.deepEqual(calls[2].body, { status: "ACTIVE" });
   await go(page, "accounts/free/settings");
+  while (await page.getByRole("button", { name: "关闭提示", exact: true }).count()) await page.getByRole("button", { name: "关闭提示", exact: true }).first().click();
   await page.getByRole("button", { name: "删除账号", exact: true }).click();
   await confirmDialog(page);
   await page
@@ -907,6 +910,7 @@ test("task settings round trip zero budgets, preserve drafts on refresh and requ
     .waitFor();
   assert.deepEqual(calls[1].body, { mode: "INCREMENTAL", force: true });
   await go(page, "tasks/a/settings");
+  while (await page.getByRole("button", { name: "关闭提示", exact: true }).count()) await page.getByRole("button", { name: "关闭提示", exact: true }).first().click();
   await page.getByRole("button", { name: "删除任务", exact: true }).click();
   await page
     .getByRole("dialog")
@@ -1133,7 +1137,7 @@ test("directory picker follows pagination and canonical breadcrumbs without losi
         json: {
           current: root,
           breadcrumbs: [root],
-          directories: url.searchParams.get("offset") === "100" ? [folder] : [],
+          directories: url.searchParams.get("offset") === "100" ? [...Array.from({ length: 30 }, (_, i) => ({ id: String(i + 1000), name: "长目录名称".repeat(12) + i, path: "/目录" + i })), folder] : [],
           next_offset: url.searchParams.get("offset") === "100" ? null : "100",
         },
       };
@@ -1149,7 +1153,13 @@ test("directory picker follows pagination and canonical breadcrumbs without losi
   const picker = page.getByRole("region", { name: "网盘目录选择" });
   await picker.getByText("此页没有子目录。").waitFor();
   await picker.getByRole("button", { name: "下一页目录" }).click();
+  await picker.getByRole("button", { name: "打开 电影" }).waitFor();
+  assert(await picker.getByRole("list").evaluate((list) => list.scrollHeight > list.clientHeight));
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   await picker.getByRole("button", { name: "打开 电影" }).click();
+  await picker.getByRole("navigation", { name: "网盘路径" }).getByRole("button", { name: "电影", exact: true }).waitFor();
+  assert.equal(await picker.getByRole("button", { name: "下一页目录", exact: true }).count(), 0);
+  assert.equal(await picker.getByRole("button", { name: "上一页目录", exact: true }).count(), 0);
   await picker.getByRole("button", { name: "选择当前目录" }).click();
   assert.equal(await page.getByLabel("远端根目录 ID").inputValue(), largeId);
   assert.equal(await page.getByLabel("远端根路径").inputValue(), "/电影");
@@ -1466,6 +1476,8 @@ test("deployment diagnostics preserve incomplete checks and clear transient play
   await page.getByLabel("媒体用户令牌（临时）").fill("never-store-user-secret");
   await page.getByRole("button", { name: "运行自检", exact: true }).click();
   await page.getByLabel("自检结果").waitFor();
+  assert.equal(await page.getByLabel("自检媒体服务器", { exact: true }).getByRole("option", { name: "家庭影院（已绑定）", exact: true }).getAttribute("value"), "server");
+  assert.match(await page.getByLabel("自检结果").getByText("待确认", { exact: true }).getAttribute("class"), /text-warn/);
   assert.equal(requests[0].playback.proxy_base, "https://media.example.com");
   assert.equal(requests[0].sample_id, "sample");
   assert.equal(requests[0].playback.user_token, "never-store-user-secret");
@@ -2165,6 +2177,8 @@ test("all pages fit mobile and desktop in both themes under strict CSP", async (
     "approvals",
     "runs",
     "operations",
+    "operations/nodes",
+    "operations/reference",
   ];
   await mkdir(new URL("../../target/web-console-review/", import.meta.url), {
     recursive: true,
@@ -2198,7 +2212,7 @@ test("all pages fit mobile and desktop in both themes under strict CSP", async (
           `${path} ${width}px ${theme}`,
         );
         if (
-          ["overview", "accounts/acct/settings", "tasks/a/sync"].includes(path)
+          ["overview", "accounts/acct/settings", "tasks/a/sync", "tasks/a/media", "servers/s", "operations/reference"].includes(path)
         )
           await page.screenshot({
             animations: "disabled",
@@ -2476,9 +2490,12 @@ test("approval deep links disclose their filter and reset pagination on task cha
   await page.getByRole("button", { name: "下一页审批" }).click();
   await page.waitForLoadState("networkidle");
   assert.equal(requests.at(-1).get("after"), "a-199");
-  await go(page, "approvals?task_id=b");
+  await page.getByLabel("按任务筛选", { exact: true }).selectOption("b");
+  await page.waitForURL("**/#/approvals?task_id=b");
   await page.getByRole("status").filter({ hasText: "剧集" }).waitFor();
   await page.getByRole("region", { name: /剧集/ }).waitFor();
+  await page.getByText("本页 200 项待审批", { exact: true }).waitFor();
+  await page.getByText("驳回所选会保留本地文件", { exact: false }).waitFor();
   assert.equal(requests.at(-1).get("task_id"), "b");
   assert.equal(requests.at(-1).has("after"), false);
   assert(await page.getByRole("button", { name: "上一页审批" }).isDisabled());
@@ -2517,6 +2534,7 @@ test("numeric drafts can remain empty through polling and still submit typed num
     },
   });
   await go(page, "accounts/acct/settings");
+  await page.getByText("高级配额与冷却参数", { exact: true }).click();
   const rate = page.getByLabel("目录列举速率（次/秒）", { exact: true });
   await rate.fill("");
   await page.clock.runFor(10001);
@@ -2639,6 +2657,7 @@ test("admin 401 cancels an open confirmation and restores an unobstructed login"
     },
   });
   await go(page, "tasks/a/settings");
+  while (await page.getByRole("button", { name: "关闭提示", exact: true }).count()) await page.getByRole("button", { name: "关闭提示", exact: true }).first().click();
   await page.getByRole("button", { name: "删除任务", exact: true }).click();
   await page.getByRole("dialog").waitFor();
   expired = true;
@@ -2753,8 +2772,8 @@ const failurePage = (items = [playbackFailure()], fields = {}) => ({
   ...fields,
 });
 const diagnosticServers = () => [
-  { id: "s", name: "媒体实例 A", server_kind: "EMBY", enabled: true, upstream_url: "http://emby:8096", route_host: "a.test", path_prefix_map: [] },
-  { id: "s2", name: "媒体实例 B", server_kind: "JELLYFIN", enabled: true, upstream_url: "http://jellyfin:8096", route_host: "b.test", path_prefix_map: [] },
+  { id: "s", name: "媒体服务器 A", server_kind: "EMBY", enabled: true, upstream_url: "http://emby:8096", route_host: "a.test", path_prefix_map: [] },
+  { id: "s2", name: "媒体服务器 B", server_kind: "JELLYFIN", enabled: true, upstream_url: "http://jellyfin:8096", route_host: "b.test", path_prefix_map: [] },
 ];
 
 test("playback failure diagnostics filter complete cached summaries and link to scoped troubleshooting", async (t) => {
@@ -2780,18 +2799,18 @@ test("playback failure diagnostics filter complete cached summaries and link to 
   await page.getByText("取链受到限流或冷却限制", { exact: true }).waitFor();
   const total = page.getByText("缓存失败请求", { exact: true }).locator("..");
   assert.equal(await total.getByText("7", { exact: true }).count(), 1);
-  await page.getByText("未关联媒体实例", { exact: true }).waitFor();
+  await page.getByText("未关联媒体服务器", { exact: true }).waitFor();
   assert.equal(await page.getByText("Vane 发出 302 后", { exact: false }).isVisible(), false);
   await page.getByText("统计范围与限制说明", { exact: true }).click();
   await page.getByText("Vane 发出 302 后", { exact: false }).waitFor();
   await page.getByText("统计范围与限制说明", { exact: true }).click();
-  await page.getByText("节点 edge-a 上报过期", { exact: false }).waitFor();
+  await page.getByText("节点 edge-a 上报超时", { exact: false }).waitFor();
   await page.getByRole("button", { name: "更早失败", exact: true }).click();
   await page.getByText("取链上游请求未完成", { exact: true }).waitFor();
   assert.equal(new URLSearchParams(requests.at(-1)).get("before"), "cursor-1");
   assert.equal(await total.getByText("7", { exact: true }).count(), 1, "summary is not recomputed from this page's single row");
   await page.getByLabel("诊断代理节点", { exact: true }).selectOption("edge-a");
-  await page.getByLabel("诊断媒体实例", { exact: true }).selectOption("s2");
+  await page.getByLabel("诊断媒体服务器", { exact: true }).selectOption("s2");
   await page.getByLabel("诊断同步任务", { exact: true }).selectOption("b");
   await page.getByLabel("诊断失败阶段", { exact: true }).selectOption("quota");
   assert.equal(await page.getByRole("button", { name: "限流与配额（5）", exact: true }).getAttribute("aria-pressed"), "true");
@@ -2890,7 +2909,7 @@ test("playback diagnostic deep links never substitute a different task or bound 
     "/api/v1/sync-tasks/b/diagnostic-samples": [],
   }, handle(req) { if (req.method() !== "GET") writes++; } });
   await go(page, "operations?task_id=b&media_server_id=s");
-  await page.getByText("播放请求关联的媒体实例未绑定该任务", { exact: false }).waitFor();
+  await page.getByText("播放请求关联的媒体服务器未绑定该任务", { exact: false }).waitFor();
   assert.equal(await page.getByLabel("自检任务", { exact: true }).inputValue(), "b");
   assert.equal(await page.getByLabel("自检媒体服务器", { exact: true }).inputValue(), "");
   assert.equal(await page.getByRole("button", { name: "运行自检", exact: true }).isDisabled(), true);
@@ -3684,10 +3703,16 @@ test("initialization checklist follows configuration and task bindings then hide
   fail = true;
   await page.getByRole("button", { name: "刷新", exact: true }).click();
   await checklist.getByRole("alert").waitFor();
+  current.has_records = false;
+  current.summary.server_count = "0";
   await go(page, "tasks");
   await page.getByText("事件积压 7 · 待核对 2", { exact: false }).waitFor();
   assert.equal(await page.getByRole("link", { name: "处理待审（3）" }).getAttribute("href"), "#/approvals?task_id=a");
   assert.equal(await page.getByRole("link", { name: "管理任务", exact: true }).count(), 0);
+  await page.getByText("未绑定媒体库", { exact: true }).waitFor();
+  await page.getByRole("link", { name: "开始首次扫描", exact: true }).click();
+  await page.waitForURL("**/#/tasks/a/sync");
+  assert.equal(await page.getByRole("link", { name: "开始首次扫描", exact: true }).count(), 0);
 });
 
 test("new servers and tasks open saved details without a discard prompt", async (t) => {
@@ -3752,4 +3777,45 @@ test("operations tabs keep shareable routes and show reference and uptime direct
   await page.getByRole("table").waitFor();
   await go(page, "operations/webhook");
   await page.getByLabel("Webhook Secret", { exact: true }).waitFor();
+});
+
+test("server associations and event runs provide scoped links and deletion context", async (t) => {
+  const server = { id: "s", name: "家庭影院", server_kind: "EMBY", upstream_url: "http://emby:8096", route_host: "media.test", listen_port: null, path_prefix_map: [{ container: "/media", host: "/data/media" }], resolver_allow_cidrs: [], enabled: true, bound_tasks: ["a", "b"] };
+  const run = { ...activeRun(), status: "COMPLETED", finished_at: "2026-12-05T04:01:00Z" };
+  const page = await consolePage(t, { runs: [run], extra: {
+    "/api/v1/media-servers": [server],
+    "/api/v1/sync-tasks/a/events": { items: [{ id: "j", name: "事件电影", file_id: "9007199254740993", parent_id: "0", pending: false, needs_review: true, last_run_id: "active" }] },
+  }});
+  await go(page, "servers/s");
+  const associations = page.locator("section").filter({ has: page.getByRole("heading", { name: "已绑定的同步任务", exact: true }) });
+  assert.equal(await associations.getByRole("link", { name: "电影", exact: true }).getAttribute("href"), "#/tasks/a/media");
+  await associations.getByRole("link", { name: "剧集", exact: true }).waitFor();
+  for (const [name, placeholder] of [["上游地址", "http://127.0.0.1:8096"], ["路由 Host", "media.example.com"], ["监听端口", "18096"], ["容器路径", "/media"], ["Vane 路径", "/data/media"]]) {
+    assert.equal(await page.getByLabel(name, { exact: true }).getAttribute("placeholder"), placeholder);
+  }
+  await page.getByRole("button", { name: "删除服务器", exact: true }).click();
+  await page.getByRole("dialog").getByText("当前绑定 2 个同步任务", { exact: false }).waitFor();
+  await page.getByRole("dialog").getByRole("button", { name: "取消", exact: true }).click();
+  await associations.getByRole("link", { name: "电影", exact: true }).click();
+  await page.waitForURL("**/#/tasks/a/media");
+  await go(page, "tasks/a/sync");
+  await page.getByRole("link", { name: "运行记录：active", exact: true }).click();
+  await page.waitForURL("**/#/runs?task_id=a&run_id=active");
+  await page.getByLabel("同步运行详情").waitFor();
+  assert.equal(await page.getByLabel("筛选模式", { exact: true }).getByRole("option", { name: "手动扫描", exact: true }).getAttribute("value"), "FULL");
+});
+
+test("account presets stay readable and advanced limits remain collapsed until requested", async (t) => {
+  const page = await consolePage(t, { extra: { "/api/v1/accounts": [account("acct", "主要账号"), account("other", "第二账号")] } });
+  await go(page, "accounts/other/overview");
+  await page.getByRole("link", { name: "新建同步任务", exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('select[name="account"]')?.value === "other");
+  assert.equal(await page.getByLabel("账号", { exact: true }).inputValue(), "other");
+  await go(page, "accounts/other/settings");
+  const scope = page.getByLabel("缓存 IP 作用域", { exact: true });
+  await scope.waitFor();
+  assert.deepEqual(await scope.getByRole("option").allTextContents(), ["全局共享（GLOBAL）", "按 IPv4/IPv6 族隔离（IP_FAMILY）", "按客户端 IP 隔离（CLIENT_IP）"]);
+  assert.equal(await page.getByLabel("目录列举速率（次/秒）", { exact: true }).isVisible(), false);
+  await page.getByText("高级配额与冷却参数", { exact: true }).click();
+  await page.getByLabel("目录列举速率（次/秒）", { exact: true }).waitFor();
 });

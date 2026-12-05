@@ -280,14 +280,11 @@ export function RunHistory({
           筛选模式
           <Select
             value={filters.mode}
+            aria-label="筛选模式"
             onChange={(e) => filter("mode", e.target.value)}
           >
             <option value="">全部模式</option>
-            <option value="FULL">手动目录扫描</option>
-            <option value="EVENT">事件核对</option>
-            <option value="INCREMENTAL">增量</option>
-            <option value="PATH_TRIGGER">定点入库</option>
-            <option value="FILE_REPAIR">文件修复</option>
+            {Object.entries(modes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </Select>
         </Field>
       </FieldGrid>

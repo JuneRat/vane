@@ -100,7 +100,7 @@ function TaskApprovals({
       <h2 className="text-lg font-semibold" id={"approval-" + taskId}>
         {name}{" "}
         <em className="text-xs font-normal text-muted not-italic">
-          {entries.length} 项待审批
+          本页 {entries.length} 项待审批
         </em>
       </h2>
       <div className="flex flex-wrap items-center gap-3">

@@ -32,7 +32,7 @@ export function ToastViewport() {
       {items.map((m) => (
         <div
           className={
-            "flex items-center gap-3 rounded-[10px] border border-current bg-surface px-4 py-3 text-sm shadow-panel " +
+            "pointer-events-auto flex items-center gap-3 rounded-[10px] border border-current bg-surface px-4 py-3 text-sm shadow-panel " +
             `${m.error ? "text-danger" : "text-good"}`
           }
           key={m.id}

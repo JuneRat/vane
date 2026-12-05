@@ -120,19 +120,21 @@ function PrewarmForm({
           }, "预热设置已保存");
         }}
       >
-        <Field inline>
-          <Input
-            type="checkbox"
-            checked={v.enabled}
-            onChange={(e) => draft.set({ ...v, enabled: e.target.checked })}
-          />
-          启用定时预热
-        </Field>
-        <FieldGrid>
+        <div className="flex flex-wrap items-center gap-x-6">
+          <Field inline>
+            <Input
+              type="checkbox"
+              checked={v.enabled}
+              onChange={(e) => draft.set({ ...v, enabled: e.target.checked })}
+            />
+            启用定时预热
+          </Field>
           <Field inline>
             <Input type="checkbox" checked={v.auto_new} onChange={(e) => draft.set({ ...v, auto_new: e.target.checked })} />
             新入库视频自动预热（事件、增量和路径触发）
           </Field>
+        </div>
+        <FieldGrid>
           <Schedule
             name="cron"
             label="预热"
@@ -140,30 +142,32 @@ function PrewarmForm({
             onChange={(cron_expr) => draft.set({ ...v, cron_expr })}
             required
           />
-          <Field>
-            探测间隔（秒）
-            <Input
-              required
-              type="number"
-              min={10}
-              max={3600}
-              value={v.interval_secs}
-              onChange={(e) =>
-                draft.set({ ...v, interval_secs: e.target.value })
-              }
-            />
-          </Field>
-          <Field>
-            每轮最多检查条目
-            <Input
-              required
-              type="number"
-              min={1}
-              max={1000}
-              value={v.max_items}
-              onChange={(e) => draft.set({ ...v, max_items: e.target.value })}
-            />
-          </Field>
+          <div className="grid gap-3.5">
+            <Field>
+              探测间隔（秒）
+              <Input
+                required
+                type="number"
+                min={10}
+                max={3600}
+                value={v.interval_secs}
+                onChange={(e) =>
+                  draft.set({ ...v, interval_secs: e.target.value })
+                }
+              />
+            </Field>
+            <Field>
+              每轮最多检查条目
+              <Input
+                required
+                type="number"
+                min={1}
+                max={1000}
+                value={v.max_items}
+                onChange={(e) => draft.set({ ...v, max_items: e.target.value })}
+              />
+            </Field>
+          </div>
         </FieldGrid>
         <small className="block font-normal wrap-anywhere text-xs text-muted">
           默认 UTC 18:00（北京时间次日
@@ -203,7 +207,7 @@ function PrewarmForm({
         )}
       </form>
       <small className="block font-normal wrap-anywhere text-xs text-muted">
-        立即预热使用已保存设置，保留定时开关；上轮刚结束时仍等待间隔或失败退避。需先启用任务并绑定媒体实例。
+        立即预热使用已保存设置，保留定时开关；上轮刚结束时仍等待间隔或失败退避。需先启用任务并绑定媒体服务器。
       </small>
       <p className="my-2.5 wrap-anywhere text-muted">
         {view.manual_requested && "单次预热已排队 / 执行中 · "}

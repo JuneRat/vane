@@ -78,6 +78,7 @@ function DiagnosticForm({
 }) {
   const [server, setServer] = useState("");
   const [samples, setSamples] = useState<DiagnosticSample[]>([]);
+  const [bindings, setBindings] = useState<Binding[] | null>(null);
   const [sample, setSample] = useState("");
   const [itemId, setItemId] = useState("");
   const [proxyBase, setProxyBase] = useState("");
@@ -101,10 +102,11 @@ function DiagnosticForm({
       .then(([files, bindings]) => {
         if (generation.current !== seq) return;
         setSamples(files);
+        setBindings(bindings);
         setSample(files[0]?.id || "");
         const requestedBound = bindings.some((b) => b.media_server_id === preferredServerId);
         setServer(preferredServerId ? requestedBound ? preferredServerId : "" : bindings[0]?.media_server_id || "");
-        setBindingWarning(preferredServerId && !requestedBound ? "播放请求关联的媒体实例未绑定该任务，请先核对绑定并选择要检查的实例。" : "");
+        setBindingWarning(preferredServerId && !requestedBound ? "播放请求关联的媒体服务器未绑定该任务，请先核对绑定并选择要检查的实例。" : "");
       })
       .catch((e) => {
         if (generation.current === seq) setError(String(e));
@@ -179,7 +181,8 @@ function DiagnosticForm({
                 {servers.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}
-                    {s.enabled ? "" : "（已禁用）"}
+                    {bindings === null ? "（绑定状态未知）" : bindings.some((binding) => binding.media_server_id === s.id) ? "（已绑定）" : "（未绑定）"}
+                    {s.enabled ? "" : "（已停用）"}
                   </option>
                 ))}
               </Select>

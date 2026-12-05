@@ -11,8 +11,8 @@ import { href, parseRoute } from "../lib/router";
 
 const stages: Record<PlaybackFailureStage, { label: string; advice: string }> = {
   authorization: { label: "身份与权限", advice: "检查客户端登录状态、用户媒体库权限，以及反代是否保留认证信息。上游校验异常时也需检查媒体服务器连接。" },
-  routing: { label: "实例路由", advice: "检查请求 Host、监听端口与已启用媒体实例的路由配置。" },
-  scope: { label: "任务与来源范围", advice: "核对媒体实例绑定的任务。内部取链还需检查来源 CIDR、resolver Host 与隔离设置。" },
+  routing: { label: "实例路由", advice: "检查请求 Host、监听端口与已启用媒体服务器的路由配置。" },
+  scope: { label: "任务与来源范围", advice: "核对媒体服务器绑定的任务。内部取链还需检查来源 CIDR、resolver Host 与隔离设置。" },
   mapping: { label: "文件映射", advice: "核对托管文件状态、实例路径映射及媒体库扫描结果；在文件管理中选择需要检查或修复的文件。" },
   quota: { label: "限流与配额", advice: "检查发生限流的服务及账号播放配额、冷却状态，等待恢复后再试，避免连续重复请求。" },
   upstream: { label: "上游请求", advice: "检查媒体服务器连接、账号授权和相关服务日志。当前记录未必能区分具体上游故障。" },
@@ -22,8 +22,8 @@ const stages: Record<PlaybackFailureStage, { label: string; advice: string }> = 
 const reasons: Record<string, string> = {
   missing_token: "播放请求缺少有效用户凭据", invalid_token: "播放用户凭据无法验证",
   authorization_lookup: "用户权限校验未通过或无法完成", policy_user_lookup: "无法确认分流规则使用的媒体用户",
-  unknown_server: "没有匹配到可用媒体实例", resolver_scope: "内部解析来源或范围未通过校验",
-  empty_scope: "媒体实例没有可用任务范围", task_scope: "文件不在实例授权任务范围内",
+  unknown_server: "没有匹配到可用媒体服务器", resolver_scope: "内部解析来源或范围未通过校验",
+  empty_scope: "媒体服务器没有可用任务范围", task_scope: "文件不在实例授权任务范围内",
   invalid_path: "播放路径无效", file_not_found: "文件未找到、非活跃或不可见", ambiguous_file: "文件映射存在多个候选",
   link_rate_limited: "取链受到限流或冷却限制", resolver_upstream: "取链上游请求未完成",
   invalid_redirect: "直链响应未通过验证", invalid_rewrite: "直链改写结果未通过验证",
@@ -69,7 +69,7 @@ export function PlaybackFailuresPage() {
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {([
           ["缓存失败请求", data?.summary.failures], ["涉及节点", data?.summary.affected_nodes],
-          ["涉及媒体实例", data?.summary.affected_servers], ["涉及同步任务", data?.summary.affected_tasks],
+          ["涉及媒体服务器", data?.summary.affected_servers], ["涉及同步任务", data?.summary.affected_tasks],
         ] as const).map(([label, value]) => <div key={label} className="min-w-0 rounded-lg border border-line p-3">
           <p className="text-xs text-muted">{label}</p><p className="mt-1 text-2xl font-semibold tabular-nums">{value ?? "—"}</p>
         </div>)}
@@ -93,9 +93,9 @@ export function PlaybackFailuresPage() {
         <Field>代理节点<Select aria-label="诊断代理节点" value={filters.node_id} onChange={(e) => change("node_id", e.target.value)}>
           <option value="">全部节点</option>
           {filters.node_id && !sources.some((s) => s.node_id === filters.node_id) && <option value={filters.node_id}>{filters.node_id}（暂无缓存）</option>}
-          {sources.map((s) => <option key={s.node_id} value={s.node_id}>{s.node_id}{s.local ? "（本机）" : s.stale ? "（上报过期）" : ""}</option>)}
+          {sources.map((s) => <option key={s.node_id} value={s.node_id}>{s.node_id}{s.local ? "（本机）" : s.stale ? "（上报超时）" : ""}</option>)}
         </Select></Field>
-        <Field>媒体实例<Select aria-label="诊断媒体实例" value={filters.server_id} onChange={(e) => change("server_id", e.target.value)}>
+        <Field>媒体服务器<Select aria-label="诊断媒体服务器" value={filters.server_id} onChange={(e) => change("server_id", e.target.value)}>
           <option value="">全部实例</option>
           {filters.server_id && !servers.data?.some((s) => s.id === filters.server_id) && <option value={filters.server_id}>{filters.server_id}（名称未知）</option>}
           {servers.data?.map((s) => <option key={s.id} value={s.id}>{s.name}{s.enabled ? "" : "（已停用）"}</option>)}
@@ -126,7 +126,7 @@ export function PlaybackFailuresPage() {
     </Card>
     <Card title="近期失败请求" description="最新在前，每页最多 50 条；重复 Range 请求按请求分别记录。">
       {query.error && <p role="alert" className="mb-3 text-sm text-warn">诊断读取失败，已有结果可能过期：{query.error}</p>}
-      {stale.map((s) => <p role="status" key={s.node_id} className="mb-3 wrap-anywhere text-sm text-warn">节点 {s.node_id} 上报过期，结果可能不完整。最近上报：{date(s.last_report_at)}</p>)}
+      {stale.map((s) => <p role="status" key={s.node_id} className="mb-3 wrap-anywhere text-sm text-warn">节点 {s.node_id} 上报超时，结果可能不完整。最近上报：{date(s.last_report_at)}</p>)}
       {query.loading && !data && <p role="status" className="text-muted">正在读取失败请求…</p>}
       {data?.items.length === 0 && <p role="status" className="py-4 text-muted">缓存中暂无符合条件的失败请求。较早记录可能已淘汰，实际播放结果仍需客户端确认。</p>}
       <ol aria-label="近期失败请求" className="divide-y divide-line">
@@ -153,7 +153,7 @@ function FailureRow({ row, server, task }: { row: PlaybackFailure; server?: Serv
     </div>
     <p className="mt-3 text-sm font-semibold">{row.reason ? reasons[row.reason] ?? "失败原因未分类" : "失败原因未记录"}</p>
     <dl className="mt-3 grid grid-cols-1 gap-2 text-sm md:grid-cols-2">
-      <div className="min-w-0"><dt className="text-xs text-muted">媒体实例</dt><dd className="wrap-anywhere">{server?.name || (row.server_id ? `名称未知（${row.server_id}）` : "未关联媒体实例")}</dd></div>
+      <div className="min-w-0"><dt className="text-xs text-muted">媒体服务器</dt><dd className="wrap-anywhere">{server?.name || (row.server_id ? `名称未知（${row.server_id}）` : "未关联媒体服务器")}</dd></div>
       <div className="min-w-0"><dt className="text-xs text-muted">同步任务</dt><dd className="wrap-anywhere">{task?.name || (row.task_id ? `名称未知（${row.task_id}）` : "未关联同步任务")}</dd></div>
     </dl>
     <p className="mt-2 wrap-anywhere text-xs text-muted">节点 {row.node_id} · {row.method ?? "方法未记录"} · {row.kind ? kinds[row.kind] ?? "请求类型未分类" : "请求类型未记录"} · 响应头耗时 {row.elapsed_ms === null ? "未记录" : `${row.elapsed_ms.toFixed(1)} ms`}</p>
@@ -162,7 +162,7 @@ function FailureRow({ row, server, task }: { row: PlaybackFailure; server?: Serv
       <ButtonLink href={href("logs", { kind: "playback", node_id: row.node_id, q: logQuery })}>查看相关日志</ButtonLink>
       {task && server && <ButtonLink href={href("operations", { task_id: task.id, media_server_id: server.id })}>进入部署自检</ButtonLink>}
       {task && <ButtonLink href={href("files", { task_id: task.id })}>文件检查与修复</ButtonLink>}
-      {server && <ButtonLink href={href("servers/" + server.id)}>媒体实例设置</ButtonLink>}
+      {server && <ButtonLink href={href("servers/" + server.id)}>媒体服务器设置</ButtonLink>}
     </div>
   </li>;
 }
