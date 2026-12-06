@@ -3818,6 +3818,12 @@ test("operations tabs keep shareable routes and show reference and uptime direct
   await page.getByRole("heading", { name: "服务信息", exact: true }).waitFor();
   await page.goForward();
   await page.getByRole("table").waitFor();
+  await page.getByRole("link", { name: "前往全局设置", exact: true }).click();
+  await page.waitForURL("**/#/settings");
+  await page.getByRole("heading", { name: "日常策略", exact: true }).waitFor();
+  await page.goBack();
+  await page.waitForURL("**/#/operations/reference");
+  await page.getByRole("table").waitFor();
   await go(page, "operations/webhook");
   await page.getByLabel("Webhook Secret", { exact: true }).waitFor();
 });

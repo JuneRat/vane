@@ -188,8 +188,12 @@ function Reference() {
     <>
       <Card title="部署与运维入口">
         <p className="my-2.5 wrap-anywhere text-muted text-xs">
-          以下配置由部署环境管理。修改环境变量后重建服务；配置文件中的可热重载策略可通过
-          SIGHUP 更新。
+          通知、播放规则、直链改写与同步历史保留可在全局设置中分别保存。
+          保存后，数据库配置覆盖对应的启动配置；关闭通知、空规则和 0 保留限制也会保留覆盖。
+        </p>
+        <p className="my-2.5 wrap-anywhere text-muted text-xs">
+          「恢复静态配置」会删除该组覆盖，使用当前已加载的启动值。
+          修改环境变量后重建服务；配置文件中的可热重载策略通过 SIGHUP 更新，数据库覆盖仍然优先生效。
         </p>
         <div className="block max-w-full overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
@@ -206,13 +210,13 @@ function Reference() {
             <tbody>
               <tr>
                 <td className="border-b border-line px-2 py-3 align-top first:min-w-[120px] md:px-2.5 md:py-3.5">
-                  告警接收地址
+                  日常策略
                 </td>
                 <td className="border-b border-line px-2 py-3 align-top first:min-w-[120px] md:px-2.5 md:py-3.5">
-                  <code className="font-mono text-xs whitespace-normal wrap-anywhere">
-                    VANE_ALERT_WEBHOOK_URL
-                  </code>
-                  ，留空关闭
+                  <a href="#/settings" className="text-accent underline">
+                    前往全局设置
+                  </a>
+                  ，查看配置来源、本机与代理生效状态；通知可保存后发送测试
                 </td>
               </tr>
               <tr>
