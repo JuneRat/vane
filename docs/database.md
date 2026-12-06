@@ -506,7 +506,7 @@ bundle=$(./deploy/backup.py create /volume1/backups/vane) &&
 
 ## 全局应用设置（0015）
 
-`application_settings`：`id UUID PRIMARY KEY DEFAULT uuidv7()`、`key VARCHAR(64) UNIQUE NOT NULL`、`value TEXT NOT NULL`、`updated_at TIMESTAMPTZ NOT NULL DEFAULT now()`。当前只支持 `open115_app_id`；读写均验证正十进制 `u64`，持久化和 Admin JSON 按字符串传递。该键为 App ID 的唯一配置来源，不读取 CLI/TOML/环境，也不写回本地配置；无该键或删除后停用新的 OpenAPI 授权会话。单条 UPSERT 原子保存；生成扫码会话时读取已提交值，网络调用位于事务之外。详见 [设置接口](open115-account-settings.md)。
+`application_settings`：`id UUID PRIMARY KEY DEFAULT uuidv7()`、`key VARCHAR(64) UNIQUE NOT NULL`、`value TEXT NOT NULL`、`updated_at TIMESTAMPTZ NOT NULL DEFAULT now()`。`open115_app_id` 读写均验证正十进制 `u64`，持久化和 Admin JSON 按字符串传递。该键为 App ID 的唯一配置来源，不读取 CLI/TOML/环境，也不写回本地配置；无该键或删除后停用新的 OpenAPI 授权会话。单条 UPSERT 原子保存；生成扫码会话时读取已提交值，网络调用位于事务之外。详见 [设置接口](open115-account-settings.md)。
 
 该表随完整 `pg_dump` 备份/恢复；备份清单在迁移 0015 存在时额外记录设置的键值并在隔离恢复时核对，兼容旧版无此表的备份；账号资料与独立的 115 云下载配额均为可重新读取的有界内存缓存，不新增资料表，不要求备份。云下载配额不写入接口限流状态表 `account_quota_states`，不依赖事件 Cookie；接口与缓存契约见 [账号资料与云下载配额](open115-account-settings.md)。
 
@@ -520,3 +520,10 @@ bundle=$(./deploy/backup.py create /volume1/backups/vane) &&
 独立 Cookie 更新同样锁账号行并检查 token_version/generation；仅 OpenAPI 重授在绑定 UID 存在时校验实际身份并以版本守卫更新，保留 Cookie。未绑定账号的旧重授路径先锁账号行再查身份，避免并发身份绑定被旧语句快照绕过。正常刷新使用原有 token_version 守卫，不改变已固定的身份。
 
 整库 `pg_dump` 包含此表；备份脚本在迁移 0016 存在时于同一快照记录 `account_115_identities` 行数，并在恢复时比对。兼容不含此清单字段的旧备份。临时授权会话只在进程内存中，不进入备份。详细 API 与失效边界见[一次扫码方案](open115-single-scan-auth.md)。
+
+
+## 11. 日常策略覆盖（迁移 0018）
+
+复用 `application_settings` 的 `notifications`、`playback_rules`、`direct_link_rewrites`、`retention` 四个键。行不存在才回落当前启动值；关闭/空数组/0 为有效覆盖。行 UUID 是该组乐观版本，每次保存替换 UUID；通知整组为主密钥 AEAD 密文 `sealed:1:<hex>`，AAD 绑定通知命名空间与 UUID，其余为受领域构造校验的 JSON。
+
+短事务先锁 `route_config_state` 单行，再检查该键 UUID 并写入/删除；迁移 0018 的触发器在同一事务提升持久化修订。通知加密和所有 HTTP 均在事务外。core 在同一 repeatable-read 快照中读取策略与路由，校验后一次发布；失败保留旧快照，周期核对补发布。整库备份保留值和 UUID，通知清单不含明文，隔离恢复校验全部策略及通知密文；旧库无该表时跳过策略读取。API 与来源/生效状态见 [日常策略设置](admin-policies.md)。

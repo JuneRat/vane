@@ -10,7 +10,7 @@ POST/PATCH 任务时整个 `sync_options` 省略表示使用默认/保留现值�
 
 ## 原生通知
 
-设置 `VANE_ALERT_WEBHOOK_URL`（完整接收地址）、`VANE_ALERT_FORMAT` 和可选 `VANE_ALERT_RECIPIENT`。支持 TOML 同名小写配置，SIGHUP 热生效；接收地址为空关闭发送。URL、收件人和接收回包不进入日志。机器人密钥只放本机配置。
+设置 `VANE_ALERT_WEBHOOK_URL`（完整接收地址）、`VANE_ALERT_FORMAT` 和可选 `VANE_ALERT_RECIPIENT`。支持 TOML 同名小写配置，SIGHUP 热生效；接收地址为空关闭发送。URL、收件人和接收回包不进入日志。机器人密钥可放启动配置，或经全局设置加密保存到数据库；接口只显示是否配置。管理台支持先保存、再测试接收器，来源、重载、恢复和回执边界见 [日常策略设置](admin-policies.md)。
 
 | 格式 | 完整接收地址示例（占位值） | 收件人 | 成功回执 |
 | --- | --- | --- | --- |
@@ -45,7 +45,7 @@ POST/PATCH 任务时整个 `sync_options` 省略表示使用默认/保留现值�
 [{"from_host":"cdn.example","to_base":"https://relay.example/115"}]
 ```
 
-最多 32 条，仅匹配完整源域名；目标 HTTP(S) base 可带路径前缀，不能带用户名、密码、查询或 fragment。请勿在前缀中放密钥。保持原始签名路径/查询串与解析时客户端 UA，不尝试绕过 115 的 IP 校验。反代须自行正确转发 Host、Range 与 UA，并使用与解析条件一致的出口；简单换域名无法保证解除跨出口 403。Vane 的两层鉴权在改写之前完成。配置 SIGHUP 生效，core 快照同步到 proxy；旧 proxy 拒绝新增策略字段，因此升级时先升级 proxy，再升级 core。
+最多 32 条，仅匹配完整源域名；目标 HTTP(S) base 可带路径前缀，不能带用户名、密码、查询或 fragment。请勿在前缀中放密钥。保持原始签名路径/查询串与解析时客户端 UA，不尝试绕过 115 的 IP 校验。反代须自行正确转发 Host、Range 与 UA，并使用与解析条件一致的出口；简单换域名无法保证解除跨出口 403。Vane 的两层鉴权在改写之前完成。无数据库覆盖时配置 SIGHUP 生效；也可从全局设置保存有序规则及改写，覆盖启动配置并显示 core 与活跃 proxy 的应用确认；旧 proxy 拒绝新增策略字段，因此升级时先升级 proxy，再升级 core。
 
 ## 新入库自动预热
 

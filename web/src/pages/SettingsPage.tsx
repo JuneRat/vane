@@ -7,6 +7,7 @@ import { Card } from "../components/ui/Card";
 import { Button, ButtonLink } from "../components/ui/Button";
 import { Field, Input } from "../components/ui/FormControls";
 import { confirmAction } from "../components/ui/ConfirmDialog";
+import { PolicySettings } from "./settings/PolicySettings";
 
 export type Open115Settings = {
   app_id: string | null;
@@ -16,10 +17,10 @@ export type Open115Settings = {
 export function SettingsPage() {
   const { call, seconds } = useConsole();
   const query = usePollingQuery<Open115Settings>(call, "/api/v1/settings/115", seconds);
-  return <Card title="全局设置" description="统一配置所有 115 账号使用的开放平台应用">
+  return <div className="space-y-5"><Card title="全局设置" description="统一配置所有 115 账号使用的开放平台应用">
     {query.error && <p role="alert" className="mb-4 text-warn">设置读取失败：{query.error}</p>}
     {query.data ? <Open115Editor value={query.data} call={call} reload={query.reload} /> : <p className="text-muted">正在读取设置…</p>}
-  </Card>;
+  </Card><PolicySettings /></div>;
 }
 
 function Open115Editor({ value, call, reload }: { value: Open115Settings; call: Call; reload: () => Promise<unknown> }) {

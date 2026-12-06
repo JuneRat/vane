@@ -51,10 +51,7 @@ async fn wait_background_runs(app: &Arc<App>) {
 #[ignore]
 async fn slow_event_poll_does_not_delay_another_accounts_observation() {
     with_event_database(|pool| async move {
-        let (mut fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
-        Arc::get_mut(&mut fx.app).unwrap().events = Arc::new(EventService::with_client(
-            EventClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap(),
-        ));
+        let (fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
         let slow = create_account(&fx.app, "slow-poll").await;
         let fast = create_account(&fx.app, "fast-poll").await;
         for (account, cookie, delay) in [
@@ -98,10 +95,7 @@ async fn slow_event_poll_does_not_delay_another_accounts_observation() {
 #[ignore]
 async fn slow_event_sync_runs_in_background_and_releases_the_account_lock() {
     with_event_database(|pool| async move {
-        let (mut fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
-        Arc::get_mut(&mut fx.app).unwrap().events = Arc::new(EventService::with_client(
-            EventClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap(),
-        ));
+        let (fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
         let account = create_account(&fx.app, "slow-sync").await;
         sqlx::query("UPDATE accounts SET quota_config=quota_config || $2 WHERE id=$1")
             .bind(account.as_uuid())
@@ -194,10 +188,7 @@ async fn manual_full_requires_explicit_directory_and_rejects_automatic_root_rout
 #[ignore]
 async fn event_authorization_checks_account_identity_encrypts_and_never_exposes_cookie() {
     with_event_database(|pool| async move {
-        let (mut fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
-        Arc::get_mut(&mut fx.app).unwrap().events = Arc::new(EventService::with_client(
-            EventClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap(),
-        ));
+        let (fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
         let app = &fx.app;
         let account = create_account(app, &format!("events-{}", fx.tag)).await;
         Mock::given(path("/open/user/info"))
@@ -279,10 +270,7 @@ async fn event_authorization_checks_account_identity_encrypts_and_never_exposes_
 #[ignore]
 async fn event_worker_ingests_and_renames_from_current_state_without_full_scanning() {
     with_event_database(|pool| async move {
-        let (mut fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
-        Arc::get_mut(&mut fx.app).unwrap().events = Arc::new(EventService::with_client(
-            EventClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap(),
-        ));
+        let (fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
         let account = create_account(&fx.app, &format!("worker-{}", fx.tag)).await;
         let (task, _) = create_task(&fx.app, account, format!("{}/worker", fx.root()), None).await;
         let cookie = b"UID=42_A1; CID=private-c; SEID=private-s; KID=private-k";
@@ -358,10 +346,7 @@ async fn event_worker_ingests_and_renames_from_current_state_without_full_scanni
 #[ignore]
 async fn event_worker_batches_sibling_files_and_exposes_scoped_metrics() {
     with_event_database(|pool| async move {
-        let (mut fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
-        Arc::get_mut(&mut fx.app).unwrap().events = Arc::new(EventService::with_client(
-            EventClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap(),
-        ));
+        let (fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
         let account = create_account(&fx.app, &format!("batch-{}", fx.tag)).await;
         let (task, _) = create_task(&fx.app, account, format!("{}/batch", fx.root()), None).await;
         let cookie = fx
@@ -588,8 +573,7 @@ async fn restarted_event_service_settles_a_batch_resumed_by_the_scheduler() {
 #[ignore]
 async fn event_qr_poll_reads_memory_concurrently_while_upstream_is_slow() {
     with_event_database(|pool| async move {
-        let (mut fx,wire)=fixture_with(&pool,|w|Box::pin(mount_instant_flow(w))).await;
-        Arc::get_mut(&mut fx.app).unwrap().events=Arc::new(EventService::with_client(EventClient::with_bases(&wire.uri(),&wire.uri(),&wire.uri()).unwrap()));
+        let (fx,wire)=fixture_with(&pool,|w|Box::pin(mount_instant_flow(w))).await;
         let account=create_account(&fx.app,&format!("qr-{}",fx.tag)).await;
         wire.reset().await;
         Mock::given(path("/api/1.0/web/1.0/token/")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"state":1,"data":{"uid":"opaque","time":123,"sign":"private-sign","qrcode":"login-content"}}))).mount(&wire).await;
@@ -608,8 +592,7 @@ async fn event_qr_poll_reads_memory_concurrently_while_upstream_is_slow() {
 #[ignore]
 async fn event_cookie_validation_does_not_hold_account_lock_across_http() {
     with_event_database(|pool|async move {
-        let (mut fx,wire)=fixture_with(&pool,|w|Box::pin(mount_instant_flow(w))).await;
-        Arc::get_mut(&mut fx.app).unwrap().events=Arc::new(EventService::with_client(EventClient::with_bases(&wire.uri(),&wire.uri(),&wire.uri()).unwrap()));
+        let (fx,wire)=fixture_with(&pool,|w|Box::pin(mount_instant_flow(w))).await;
         let account=create_account(&fx.app,&format!("unlocked-{}",fx.tag)).await;
         Mock::given(path("/open/user/info")).respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(500)).set_body_json(serde_json::json!({"state":1,"data":{"user_id":"42"}}))).mount(&wire).await;
         Mock::given(path("/android/behavior/detail")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"state":true,"data":{"list":[]}}))).mount(&wire).await;
@@ -624,10 +607,7 @@ async fn event_cookie_validation_does_not_hold_account_lock_across_http() {
 #[ignore]
 async fn event_qr_failure_exposes_safe_identity_reason_and_new_session_clears_it() {
     with_event_database(|pool| async move {
-        let (mut fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
-        Arc::get_mut(&mut fx.app).unwrap().events = Arc::new(EventService::with_client(
-            EventClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap(),
-        ));
+        let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
         let account = create_account(&fx.app, &format!("qr-error-{}", fx.tag)).await;
         wire.reset().await;
         Mock::given(path("/api/1.0/web/1.0/token/"))

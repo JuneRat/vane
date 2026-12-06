@@ -1,0 +1,38 @@
+# 日常策略设置（2026-12-06，P1）
+
+管理台「全局设置」除 115 App ID 外提供通知设置及手动测试、播放规则、直链改写、同步历史保留。四组分别保存，全部管理接口逐请求鉴权并返回 `Cache-Control: no-store`。
+
+## 配置来源与恢复
+
+每组在 `application_settings` 中存在一行时，数据库值覆盖启动配置；没有该行时，使用当前加载的启动配置，其内部优先级仍为 CLI > 环境变量 > TOML > 默认值。保存关闭的通知、空规则或 0 保留限制也是明确的数据库覆盖。页面区分「数据库配置」与「启动配置（含默认值）」，恢复静态配置须确认并删除该组覆盖。恢复不修改配置文件，随后使用当前已加载的启动值；尚未 SIGHUP 加载的文件改动不会提前生效。
+
+App ID 仍采用原有独立契约：只从数据库读取，清除后停用新授权，不回落启动配置。
+
+## 保存与生效
+
+`GET /api/v1/settings/policies` 返回十进制字符串 `revision`，以及 `notifications`、`playback_rules`、`direct_link_rewrites`、`retention` 四组 `{source, version, value}`。`source` 为 `database | startup`，`version` 为该行 UUID 或 null。
+
+`PUT /api/v1/settings/policies/{kind}` 接受 `{expected_version, value}`；`DELETE` 接受 `{expected_version}`。版本字段必须明确传入（未保存为 null）。每次保存替换该组 UUID；不同组之间互不使草稿过期。同组被其他管理员修改时返回 409 `settings_changed`，页面保留草稿并要求重新核对。写入先取得修订行锁，在短事务内检查版本和写库；加密和所有外部 HTTP 调用均在写事务外。
+
+响应 `effect` 包含 `core_applied`、字符串 `core_revision` 和活跃独立 proxy 的 `node_id/applied/last_seen_at`。本机先把同一数据库快照中的路由、策略和修订发布，再确认已生效。保存已提交但发布失败时，返回已保存值并显示等待生效；每 5 秒核对持久化修订，补齐被取消请求留下的发布。失败保留上一有效快照；无效密文或值不会覆盖运行状态，启动遇到无效保存策略则拒绝启动。
+
+独立 proxy 的确认来自下一次条件轮询携带的**已安装 ETag**，首次收到新快照不立即标记已同步。core 将该确认与当前快照比较；重复或非单一合法 ETag 不能作为确认。超过 90 秒未上报的节点沿用既有在线过期规则，不列入活跃节点。没有活跃节点不代表所有离线 proxy 已更新。历史保留按后续调度清理周期执行；状态确认不承诺已经删除全部过期历史。
+
+## 四组值与安全边界
+
+| 组 | `value` | 校验与语义 |
+| --- | --- | --- |
+| `notifications` | 写入 `{enabled, format, url?, recipient?}`；读取 `{enabled, format, url_configured, recipient_configured}` | URL/收件人省略保留当前值，null 清除，字符串替换；关闭通知可保留接收器。HTTP(S) URL ≤8192 字节，禁止 userinfo、fragment、控制字符；收件人 ≤1024 字节，无控制字符。启用必须有 URL，Telegram 还需 chat_id |
+| `playback_rules` | 有序规则数组 | 最多 64 条，每类条件最多 64 项；首条命中、不同条件 AND、同类 OR；空条件匹配全部，未匹配默认直链。身份与权限、实例任务隔离先于分流 |
+| `direct_link_rewrites` | `[{from_host, to_base}]` | 最多 32 条，完整源域名不可重复；目标 HTTP(S) 可带前缀，不能含 userinfo、查询或 fragment。原签名路径/查询与 UA 保留，不改变网盘出口限制 |
+| `retention` | `{days, count}` | 天数 0–36500、每任务条数 0–10000000；0 关闭相应限制。沿用终态/删除审批/事件引用保护，仅删除符合条件的运行审计 |
+
+通知整组明文使用主密钥 AEAD 加密为 `sealed:1:<hex>`，AAD 绑定 `vane/application_settings/notifications/{UUID}`。替换 UUID 时重新加密；复制到其他 UUID、篡改或错误主密钥均拒绝。读取、报错、日志与测试回执不返回 URL、收件人或上游原文。输入为密码框，已配置时留空保留，提交后清空。策略随整库备份恢复；清单只保存通知密文，恢复验证会校验通知密文与其他策略，兼容没有设置表的旧备份。
+
+## 通知测试
+
+先保存，再调用 `POST /api/v1/settings/notifications/test`，正文 `{expected_version}`。只使用已保存且本机已应用的配置；版本冲突为 409 `settings_changed`，等待发布为 409 `settings_pending`。进程内最多 1 项并发、两次至少间隔 5 秒，超限为 429。
+
+测试仅发送一次，期限 5 秒，禁止重定向，不重试，也不领取或确认业务告警。复用现有格式与 64 KiB 有界业务回执校验：通用 Webhook 为 HTTP 2xx，其余原生接收器检查成功字段。返回 `{success, code, message, http_status, settings_version, tested_at}`；连接/超时、HTTP 拒绝、业务拒绝分别使用固定安全原因。`success` 表示接收端确认，不承诺最终终端展示；测试关闭通知会返回 `disabled`，不会发送请求。配置随后变化时，该回执仍标识测试使用的版本与时间。
+
+播放格式与网络限制详见 [P1 运维](operations-p1.md#播放分流与网络适配)，历史清理保护详见 [P2 运维](operations-p2.md#同步历史保留)。

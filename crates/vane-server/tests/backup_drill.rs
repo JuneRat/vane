@@ -262,6 +262,25 @@ fn seed_settings_and_identity(project: &Project) {
         SELECT id,'18446744073709551615','019b2d34-0000-7000-8000-000000000001' FROM accounts");
 }
 
+fn seed_policies(project: &Project, key: &MasterKey) {
+    let id = Uuid::now_v7();
+    let policy = vane_core::operator::NotificationPolicy::new(
+        false,
+        vane_core::alert::AlertFormat::Telegram,
+        Some(vane_core::secret::SecretString::new(
+            "https://notify.example/PRIVATE",
+        )),
+        Some(vane_core::secret::SecretString::new("private-recipient")),
+    )
+    .unwrap();
+    let encrypted = vane_server::operator::encode_notification(id, &policy, key).unwrap();
+    assert!(!encrypted.contains("PRIVATE"));
+    project.sql(&format!("INSERT INTO application_settings(id,key,value) VALUES ('{id}','notifications','{encrypted}'),
+        (uuidv7(),'playback_rules','[{{\"action\":\"origin\",\"clients\":[\"legacy\"]}}]'),
+        (uuidv7(),'direct_link_rewrites','[{{\"from_host\":\"cdn.example\",\"to_base\":\"https://relay.example/115\"}}]'),
+        (uuidv7(),'retention','{{\"days\":7,\"count\":20}}')"));
+}
+
 #[test]
 #[ignore = "requires Docker Compose and VANE_TEST_BACKUP_IMAGE"]
 fn three_key_modes_restore_real_records_without_running_jobs() {
@@ -296,6 +315,7 @@ fn three_key_modes_restore_real_records_without_running_jobs() {
         };
         seed(&project, &key, true);
         seed_settings_and_identity(&project);
+        seed_policies(&project, &key);
         let backup =
             String::from_utf8(success(project.command(script).args(["create", "backups"])))
                 .unwrap();
@@ -310,6 +330,16 @@ fn three_key_modes_restore_real_records_without_running_jobs() {
             manifest["inventory"]["application_settings"]["open115_app_id"],
             "18446744073709551615"
         );
+        assert!(
+            manifest["inventory"]["application_settings"]["notifications"]
+                .as_str()
+                .unwrap()
+                .starts_with("sealed:1:")
+        );
+        assert!(
+            !manifest.to_string().contains("PRIVATE")
+                && !manifest.to_string().contains("private-recipient")
+        );
         let run = || {
             let mut cmd = project.command(script);
             cmd.arg("drill").arg(&bundle).args(["--image", &image]);
@@ -320,6 +350,7 @@ fn three_key_modes_restore_real_records_without_running_jobs() {
         assert!(
             report.contains("1 accounts, 1 media servers")
                 && report.contains("1 event sources")
+                && report.contains("1 notification settings")
                 && report.contains("1 event jobs")
                 && report.contains("1 prewarm records")
                 && report.contains("1 tasks")

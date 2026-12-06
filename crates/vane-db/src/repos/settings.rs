@@ -1,6 +1,64 @@
-//! Global 115 application configuration; no credentials are stored here.
+//! Global application settings; notification credentials use sealed envelopes.
 use crate::{DbError, error::Result};
 use sqlx::PgPool;
+
+/// Notification values are encrypted; never format raw setting values.
+pub struct PolicyRow {
+    pub id: uuid::Uuid,
+    pub kind: vane_core::operator::PolicyKind,
+    pub value: String,
+}
+
+pub async fn policies_in_tx(conn: &mut sqlx::PgConnection) -> Result<Vec<PolicyRow>> {
+    let rows: Vec<(uuid::Uuid, String, String)> = sqlx::query_as(
+        "SELECT id, key, value FROM application_settings WHERE key = ANY($1::varchar[]) ORDER BY key",
+    )
+    .bind(vane_core::operator::PolicyKind::ALL.map(|kind| kind.as_str()).to_vec())
+    .fetch_all(conn).await?;
+    rows.into_iter()
+        .map(|(id, key, value)| {
+            let kind = vane_core::operator::PolicyKind::ALL
+                .into_iter()
+                .find(|kind| kind.as_str() == key)
+                .ok_or_else(|| DbError::invariant("unknown operator policy key"))?;
+            Ok(PolicyRow { id, kind, value })
+        })
+        .collect()
+}
+
+/// Serialize policy writes with the revision trigger, then compare this
+/// setting's UUID. Changing another policy does not invalidate an editor.
+/// The new UUID also binds a freshly encrypted notification envelope.
+pub async fn set_policy(
+    pool: &PgPool,
+    kind: vane_core::operator::PolicyKind,
+    expected: Option<uuid::Uuid>,
+    replacement: Option<(uuid::Uuid, String)>,
+) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT revision FROM route_config_state WHERE singleton = TRUE FOR UPDATE")
+        .execute(&mut *tx)
+        .await?;
+    let current: Option<uuid::Uuid> =
+        sqlx::query_scalar("SELECT id FROM application_settings WHERE key = $1")
+            .bind(kind.as_str())
+            .fetch_optional(&mut *tx)
+            .await?;
+    if current != expected {
+        return Ok(false);
+    }
+    if let Some((id, value)) = replacement {
+        sqlx::query("INSERT INTO application_settings(id,key,value) VALUES ($1,$2,$3) ON CONFLICT(key) DO UPDATE SET id=EXCLUDED.id,value=EXCLUDED.value,updated_at=now()")
+            .bind(id).bind(kind.as_str()).bind(value).execute(&mut *tx).await?;
+    } else {
+        sqlx::query("DELETE FROM application_settings WHERE key = $1")
+            .bind(kind.as_str())
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
+}
 
 /// Read the saved App ID, validating stored values before use.
 pub async fn open115_app_id(pool: &PgPool) -> Result<Option<u64>> {

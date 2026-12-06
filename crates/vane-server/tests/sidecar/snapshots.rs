@@ -2,6 +2,63 @@ use super::*;
 use std::time::Instant;
 use vane_server::sidecar::{SNAPSHOT_MAX_AGE, SnapshotHealth};
 
+#[tokio::test]
+async fn node_presence_confirms_only_the_snapshot_installed_before_its_next_poll() {
+    let f = fixture("http://media.fixture:8096", ServerKind::Emby);
+    let core = f.core.clone();
+    let api = CoreSidecar::new(
+        f.core,
+        Arc::new(|| Some(SecretString::new("dedicated-sidecar"))),
+    );
+    let (url, worker) = serve(api.router()).await;
+    let mut cfg = bootstrap(&url);
+    cfg.sidecar_token = SecretString::new("dedicated-sidecar");
+    let sync = SnapshotSync::bootstrap(RemoteLinkResolver::new(cfg).unwrap())
+        .await
+        .unwrap();
+    let first = api.nodes.active().remove(0);
+    assert!(first.applied_snapshot_etag.is_none());
+    assert!(!sync.poll().await.unwrap());
+    assert_eq!(
+        api.nodes.active()[0].applied_snapshot_etag.as_ref(),
+        Some(&first.snapshot_etag)
+    );
+    let mut cfg = (*core.cfg()).clone();
+    cfg.head_passthrough = !cfg.head_passthrough;
+    core.set_config(cfg);
+    assert!(sync.poll().await.unwrap());
+    let changed = api.nodes.active().remove(0);
+    assert_ne!(changed.snapshot_etag, first.snapshot_etag);
+    assert_eq!(
+        changed.applied_snapshot_etag.as_ref(),
+        Some(&first.snapshot_etag)
+    );
+    assert!(!sync.poll().await.unwrap());
+    assert_eq!(
+        api.nodes.active()[0].applied_snapshot_etag.as_ref(),
+        Some(&changed.snapshot_etag)
+    );
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.append(
+        reqwest::header::IF_NONE_MATCH,
+        changed.snapshot_etag.parse().unwrap(),
+    );
+    headers.append(
+        reqwest::header::IF_NONE_MATCH,
+        first.snapshot_etag.parse().unwrap(),
+    );
+    reqwest::Client::new()
+        .get(format!("{url}/internal/v1/proxy/snapshot"))
+        .bearer_auth("dedicated-sidecar")
+        .header("x-vane-node-id", first.node_id.as_str())
+        .headers(headers)
+        .send()
+        .await
+        .unwrap();
+    assert!(api.nodes.active()[0].applied_snapshot_etag.is_none());
+    worker.abort();
+}
+
 fn snapshot(revision: u64, head_passthrough: bool) -> Snapshot {
     let f = fixture("http://media.fixture:8096", ServerKind::Emby);
     let mut value = Snapshot::capture(&f.core);

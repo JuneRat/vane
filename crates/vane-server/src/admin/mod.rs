@@ -55,6 +55,7 @@ mod events;
 mod files;
 pub(crate) mod offline_quota;
 pub(crate) mod offline_tasks;
+mod policies;
 pub(crate) mod profiles;
 mod settings;
 
@@ -195,7 +196,7 @@ type ApiResult<T> = Result<T, ApiError>;
 
 /// Report post-commit routing failures as saved-but-not-yet-applied. App
 /// schedules an automatic retry before returning the error.
-pub(super) async fn reload_after_save(app: &App) -> ApiResult<usize> {
+pub(super) async fn reload_after_save(app: &Arc<App>) -> ApiResult<usize> {
     app.reload_servers().await.map_err(|e| {
         ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -290,6 +291,15 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route("/api/v1/nodes", get(nodes))
         .route("/api/v1/playback-stats", get(playback_stats))
         .route("/api/v1/overview", get(overview))
+        .route("/api/v1/settings/policies", get(policies::get))
+        .route(
+            "/api/v1/settings/policies/{kind}",
+            axum::routing::put(policies::put).delete(policies::reset),
+        )
+        .route(
+            "/api/v1/settings/notifications/test",
+            post(policies::test_notification),
+        )
         .route(
             "/api/v1/settings/115",
             get(settings::get)

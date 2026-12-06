@@ -30,7 +30,7 @@ use vane_core::{
 };
 use vane_db::{
     DbError,
-    repos::{media_servers, route_config, sync_tasks},
+    repos::{media_servers, route_config, settings, sync_tasks},
     rows::SyncRunRow,
 };
 use vane_drivers::{DriverError, DriverRegistry, Open115Driver};
@@ -170,6 +170,8 @@ pub async fn join_until<T>(
 pub struct App {
     /// Static configuration; swapped by [`App::reload_config`].
     pub cfg: ArcSwap<StaticConfig>,
+    /// Persisted operator overrides and the unchanged startup fallback.
+    pub operator: crate::operator::Runtime,
     /// Reload inputs.
     pub source: ReloadSource,
     /// Database.
@@ -196,6 +198,12 @@ pub struct App {
     pub(crate) upstream: crate::upstream::UpstreamCalls,
     /// Stop signal + handle of the snapshot flush loop.
     quota_flush: Mutex<
+        Option<(
+            tokio::sync::watch::Sender<bool>,
+            tokio::task::JoinHandle<()>,
+        )>,
+    >,
+    operator_reload: Mutex<
         Option<(
             tokio::sync::watch::Sender<bool>,
             tokio::task::JoinHandle<()>,
@@ -275,6 +283,9 @@ pub struct BootstrapDeps {
     pub open115: Arc<Open115Driver>,
     /// Registered after the 115 adapter, overriding it per driver kind.
     pub storage_overrides: Vec<Arc<dyn vane_drivers::StorageDriver>>,
+    /// Optional protocol service injection before background workers start.
+    pub events: Option<Arc<crate::events::EventService>>,
+    pub combined_auth: Option<crate::combined_auth::Sessions>,
 }
 
 impl App {
@@ -299,6 +310,8 @@ impl App {
             BootstrapDeps {
                 open115: Arc::new(Open115Driver::new()?),
                 storage_overrides: Vec::new(),
+                events: None,
+                combined_auth: None,
             },
             logs,
         )
@@ -324,6 +337,8 @@ impl App {
         let BootstrapDeps {
             open115,
             storage_overrides,
+            events,
+            combined_auth,
         } = deps;
         let key_material =
             resolve_master_key(cfg.master_key.as_ref().map(|k| k.expose()), &cfg.data_dir)?;
@@ -352,6 +367,10 @@ impl App {
         }
         let governor = Arc::new(QuotaGovernor::new(SystemClock::shared()));
         let key = Arc::new(key_material.key);
+        let (revision, table, overrides) = load_server_snapshot(&pool, &key).await?;
+        let operator = crate::operator::Runtime::new(cfg.clone());
+        let cfg = overrides.effective(&cfg);
+        operator.overrides.store(Arc::new(overrides));
 
         let notifier = Debouncer::new(
             Duration::from_secs(45),
@@ -396,10 +415,11 @@ impl App {
             Arc::clone(&governor),
             ResolverConfig::default(),
         )?);
-        let proxy = Arc::new(ProxyState::new(
+        let proxy = Arc::new(ProxyState::new_versioned(
             proxy_config(&cfg),
-            ServerTable::default(),
+            table,
             resolver.clone(),
+            revision,
         )?);
         let alerts = crate::alerts::AlertWorker::spawn(pool.clone(), &cfg)
             .map_err(|_| BootError::AlertClient)?;
@@ -416,6 +436,7 @@ impl App {
             offline_tasks: crate::admin::offline_tasks::Tasks::default(),
             admin_http,
             cfg: ArcSwap::from_pointee(cfg),
+            operator,
             source,
             pool,
             locks,
@@ -427,25 +448,29 @@ impl App {
             tokens: orchestrator,
             upstream,
             quota_flush: Mutex::new(None),
+            operator_reload: Mutex::new(None),
             engine,
             resolver,
             proxy,
             nodes: Arc::new(crate::nodes::NodeRegistry::default()),
             notifier,
             sessions: Arc::new(AuthSessions::new(Duration::from_secs(10 * 60))),
-            combined_auth: crate::combined_auth::Sessions::default(),
-            events: Arc::new(
-                crate::events::EventService::new().map_err(|_| BootError::AlertClient)?,
-            ),
+            combined_auth: combined_auth.unwrap_or_default(),
+            events: match events {
+                Some(events) => events,
+                None => Arc::new(
+                    crate::events::EventService::new().map_err(|_| BootError::AlertClient)?,
+                ),
+            },
             runs: Arc::new(RunRegistry::default()),
             route_retry: Arc::new(RouteRetryState::default()),
             webhook_limiter: Arc::new(WebhookLimiter::default()),
             alerts,
             started_at: OffsetDateTime::now_utc(),
         });
-        app.reload_servers().await?;
         app.route_retry.enabled.store(true, Ordering::SeqCst);
         app.start_quota_flush(app.pool.clone());
+        app.start_operator_reload();
         Ok(app)
     }
 
@@ -491,11 +516,11 @@ impl App {
     /// Rebuild the routing table from `media_servers` / `task_media_servers` /
     /// `sync_tasks` and swap it in without blocking requests. Called after any
     /// Admin API write and at startup.
-    pub async fn reload_servers(&self) -> Result<usize, ServerError> {
+    pub async fn reload_servers(self: &Arc<Self>) -> Result<usize, ServerError> {
         match load_server_snapshot(&self.pool, &self.key).await {
-            Ok((revision, table)) => {
+            Ok((revision, table, overrides)) => {
                 let n = table.servers().len();
-                self.proxy.set_servers_versioned(revision, table);
+                self.publish_runtime(revision, table, overrides);
                 Ok(n)
             }
             Err(e) => {
@@ -505,7 +530,52 @@ impl App {
         }
     }
 
-    fn schedule_route_retry(&self) {
+    fn publish_runtime(
+        &self,
+        revision: u64,
+        table: ServerTable,
+        overrides: crate::operator::Overrides,
+    ) {
+        let _gate = self.operator.gate.lock().unwrap_or_else(|e| e.into_inner());
+        let cfg = Arc::new(overrides.effective(&self.operator.startup()));
+        if !self
+            .proxy
+            .set_snapshot_versioned(proxy_config(&cfg), table, revision)
+        {
+            return;
+        }
+        self.engine.set_policy(sync_policy(&cfg));
+        self.alerts.configure(&cfg);
+        self.operator.overrides.store(Arc::new(overrides));
+        self.cfg.store(cfg);
+    }
+
+    fn start_operator_reload(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let (stop, mut changes) = tokio::sync::watch::channel(false);
+        let handle = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    changed = changes.changed() => if changed.is_err() || *changes.borrow() { break; },
+                    () = tokio::time::sleep(Duration::from_secs(5)) => {
+                        let Some(app) = weak.upgrade() else { break; };
+                        let current: Result<i64, _> = sqlx::query_scalar("SELECT revision FROM route_config_state WHERE singleton = TRUE").fetch_one(&app.pool).await;
+                        if current.is_ok_and(|revision| u64::try_from(revision).ok() != Some(app.proxy.snapshot().config_revision))
+                            && let Err(error) = app.reload_servers().await {
+                            tracing::warn!(error = %error, "operator policy refresh deferred");
+                        }
+                    }
+                }
+            }
+        });
+        *self
+            .operator_reload
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((stop, handle));
+    }
+
+    fn schedule_route_retry(self: &Arc<Self>) {
         if !self.route_retry.enabled.load(Ordering::SeqCst) {
             return;
         }
@@ -520,9 +590,7 @@ impl App {
         {
             return;
         }
-        let pool = self.pool.clone();
-        let key = Arc::clone(&self.key);
-        let proxy = Arc::clone(&self.proxy);
+        let weak = Arc::downgrade(self);
         let retry = Arc::clone(&self.route_retry);
         if !self.runs.spawn(async move {
             loop {
@@ -530,10 +598,13 @@ impl App {
                     retry.scheduled.store(false, Ordering::SeqCst);
                     break;
                 }
+                let Some(app) = weak.upgrade() else {
+                    break;
+                };
                 let epoch = retry.requested_epoch.load(Ordering::SeqCst);
-                match load_server_snapshot(&pool, &key).await {
-                    Ok((revision, table)) => {
-                        proxy.set_servers_versioned(revision, table);
+                match load_server_snapshot(&app.pool, &app.key).await {
+                    Ok((revision, table, overrides)) => {
+                        app.publish_runtime(revision, table, overrides);
                         if epoch == retry.requested_epoch.load(Ordering::SeqCst) {
                             retry.scheduled.store(false, Ordering::SeqCst);
                             if epoch == retry.requested_epoch.load(Ordering::SeqCst) {
@@ -563,15 +634,18 @@ impl App {
     /// Returns the new configuration; listen addresses, the database URL, the
     /// data directory and the master key only take effect after a restart.
     pub fn reload_config(&self) -> Result<Arc<StaticConfig>, ConfigError> {
-        let new = Arc::new(StaticConfig::load_with_for_role(
+        let startup = StaticConfig::load_with_for_role(
             &self.source.cli,
             self.source.env.as_ref(),
             &self.source.default_paths,
             self.cfg().role,
-        )?);
+        )?;
+        let _gate = self.operator.gate.lock().unwrap_or_else(|e| e.into_inner());
+        let new = Arc::new(self.operator.overrides.load().effective(&startup));
         self.proxy.set_config(proxy_config(&new));
         self.engine.set_policy(sync_policy(&new));
         self.alerts.configure(&new);
+        self.operator.startup.store(Arc::new(startup));
         self.cfg.store(Arc::clone(&new));
         Ok(new)
     }
@@ -601,6 +675,14 @@ impl App {
         self.route_retry.enabled.store(false, Ordering::SeqCst);
         self.combined_auth.shutdown();
         self.alerts.stop();
+        if let Some((stop, _)) = self
+            .operator_reload
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            let _ = stop.send(true);
+        }
         self.notifier.shutdown();
     }
 
@@ -612,6 +694,14 @@ impl App {
     /// Complete shutdown using the same deadline as listeners and producers.
     pub async fn shutdown_until(&self, deadline: tokio::time::Instant) -> usize {
         self.begin_shutdown();
+        let operator = self
+            .operator_reload
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some((_, handle)) = operator {
+            join_until(handle, deadline).await;
+        }
         let (aborted_runs, aborted_fetches, aborted_refreshes, (), ()) = tokio::join!(
             self.runs.drain_until(deadline),
             self.resolver.drain_fetches_until(deadline),
@@ -694,13 +784,15 @@ pub async fn load_server_table(pool: &PgPool, key: &MasterKey) -> Result<ServerT
 async fn load_server_snapshot(
     pool: &PgPool,
     key: &MasterKey,
-) -> Result<(u64, ServerTable), ServerError> {
+) -> Result<(u64, ServerTable, crate::operator::Overrides), ServerError> {
     let mut tx = pool.begin().await.map_err(DbError::from)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await
         .map_err(DbError::from)?;
     let revision = route_config::revision_in_tx(&mut tx).await?;
+    let overrides =
+        crate::operator::Overrides::decode(settings::policies_in_tx(&mut tx).await?, key)?;
     let tasks = sync_tasks::list_in_tx(&mut tx).await?;
     let roots: Vec<(TaskId, LocalRoot)> = tasks
         .iter()
@@ -747,7 +839,7 @@ async fn load_server_snapshot(
         });
     }
     tx.commit().await.map_err(DbError::from)?;
-    Ok((revision, ServerTable::new(routes)))
+    Ok((revision, ServerTable::new(routes), overrides))
 }
 
 /// Recent runs across tasks (Admin API listing), newest first.

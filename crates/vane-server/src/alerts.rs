@@ -17,6 +17,80 @@ struct Destination {
     format: AlertFormat,
     recipient: Option<SecretString>,
 }
+
+#[derive(Serialize)]
+pub(crate) struct NotificationTest {
+    pub success: bool,
+    pub code: &'static str,
+    pub message: &'static str,
+    pub http_status: Option<u16>,
+}
+
+/// One explicit test send, with the same bounded business receipt parser as
+/// alerts. It never claims or acknowledges an operational alert and never retries.
+pub(crate) async fn test_notification(
+    client: &Client,
+    policy: &vane_core::operator::NotificationPolicy,
+) -> NotificationTest {
+    let mut result = NotificationTest {
+        success: false,
+        code: "disabled",
+        message: "通知尚未启用",
+        http_status: None,
+    };
+    let Some(url) = policy.url().filter(|_| policy.enabled()) else {
+        return result;
+    };
+    let destination = Destination {
+        url: url.clone(),
+        format: policy.format(),
+        recipient: policy.recipient().cloned(),
+    };
+    let message = Message {
+        event: "notification_test",
+        entity_type: "system",
+        entity_id: uuid::Uuid::nil(),
+        entity_name: "Vane 通知测试",
+        observed_at: OffsetDateTime::now_utc(),
+        action: "这是一条手动测试通知，用于确认接收地址和业务回执。",
+        expires_at: None,
+        pending_count: None,
+    };
+    let Some(payload) = payload(&destination, &message) else {
+        return result;
+    };
+    match client
+        .post(url.expose())
+        .timeout(Duration::from_secs(5))
+        .json(&payload)
+        .send()
+        .await
+    {
+        Ok(response) => {
+            result.http_status = Some(response.status().as_u16());
+            let http_ok = response.status().is_success();
+            result.success = response_success(destination.format, response).await;
+            (result.code, result.message) = if result.success {
+                ("sent", "通知测试发送成功，接收方已确认")
+            } else if http_ok {
+                (
+                    "business_rejected",
+                    "接收方未返回有效的成功回执，请检查机器人配置",
+                )
+            } else {
+                (
+                    "http_rejected",
+                    "接收方拒绝了通知请求，请检查接收地址和权限",
+                )
+            };
+        }
+        Err(_) => {
+            result.code = "transport_failed";
+            result.message = "通知发送超时或连接失败，请检查网络和接收地址";
+        }
+    }
+    result
+}
 impl Destination {
     fn from_config(cfg: &StaticConfig) -> Option<Self> {
         cfg.alert_webhook_url.clone().map(|url| Self {
@@ -310,6 +384,75 @@ mod tests {
         Mock, MockServer, Request, ResponseTemplate,
         matchers::{method, path},
     };
+
+    #[tokio::test]
+    async fn manual_notification_reports_failures_once_and_never_returns_receiver_data() {
+        let server = MockServer::start().await;
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        for (endpoint, response, expected) in [
+            (
+                "/ok",
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok":true})),
+                "sent",
+            ),
+            (
+                "/business",
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"ok":false,"description":"PRIVATE"})),
+                "business_rejected",
+            ),
+            (
+                "/large",
+                ResponseTemplate::new(200).set_body_string("PRIVATE".repeat(10000)),
+                "business_rejected",
+            ),
+            (
+                "/http",
+                ResponseTemplate::new(503).set_body_string("PRIVATE"),
+                "http_rejected",
+            ),
+            (
+                "/redirect",
+                ResponseTemplate::new(307)
+                    .insert_header("Location", format!("{}/ok", server.uri())),
+                "http_rejected",
+            ),
+            (
+                "/timeout",
+                ResponseTemplate::new(200).set_delay(Duration::from_secs(6)),
+                "transport_failed",
+            ),
+        ] {
+            Mock::given(method("POST"))
+                .and(path(endpoint))
+                .respond_with(response)
+                .expect(1)
+                .mount(&server)
+                .await;
+            let policy = vane_core::operator::NotificationPolicy::new(
+                true,
+                AlertFormat::Telegram,
+                Some(SecretString::new(format!("{}{endpoint}", server.uri()))),
+                Some(SecretString::new("PRIVATE-chat")),
+            )
+            .unwrap();
+            let result = test_notification(&client, &policy).await;
+            assert_eq!(result.code, expected);
+            assert_eq!(result.success, expected == "sent");
+            let result = serde_json::to_string(&result).unwrap();
+            assert!(!result.contains("PRIVATE") && !result.contains(&server.uri()));
+        }
+        let disabled =
+            vane_core::operator::NotificationPolicy::new(false, AlertFormat::Webhook, None, None)
+                .unwrap();
+        assert_eq!(test_notification(&client, &disabled).await.code, "disabled");
+        server.verify().await;
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 6);
+    }
 
     #[tokio::test]
     async fn event_alerts_send_actionable_payloads_without_credentials() {

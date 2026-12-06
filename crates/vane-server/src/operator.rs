@@ -1,0 +1,234 @@
+//! Validated DB overrides. The startup config remains the explicit fallback.
+use std::sync::{Arc, Mutex};
+
+use arc_swap::ArcSwap;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+use vane_core::{
+    alert::AlertFormat,
+    config::StaticConfig,
+    crypto::{MasterKey, RowAad},
+    operator::{NotificationPolicy, PolicyKind, RunRetention},
+    playback_policy::{DirectLinkRewrite, DirectLinkRewrites, PlaybackPolicy, PlaybackRule},
+    secret::SecretString,
+};
+use vane_db::repos::settings::PolicyRow;
+
+use crate::ServerError;
+
+#[derive(Clone)]
+pub enum PolicyValue {
+    Notifications(NotificationPolicy),
+    PlaybackRules(PlaybackPolicy),
+    DirectLinkRewrites(DirectLinkRewrites),
+    Retention(RunRetention),
+}
+
+#[derive(Clone)]
+pub struct PolicyEntry {
+    pub id: Uuid,
+    pub kind: PolicyKind,
+    pub value: PolicyValue,
+}
+
+#[derive(Clone, Default)]
+pub struct Overrides(pub Vec<PolicyEntry>);
+
+impl Overrides {
+    pub fn entry(&self, kind: PolicyKind) -> Option<&PolicyEntry> {
+        self.0.iter().find(|entry| entry.kind == kind)
+    }
+
+    pub fn decode(rows: Vec<PolicyRow>, key: &MasterKey) -> Result<Self, ServerError> {
+        rows.into_iter()
+            .map(|row| {
+                let invalid =
+                    || ServerError::Inconsistent("stored operator policy is invalid".into());
+                let value = match row.kind {
+                    PolicyKind::Notifications => PolicyValue::Notifications(
+                        decode_notification(row.id, &row.value, key).map_err(|_| invalid())?,
+                    ),
+                    PolicyKind::PlaybackRules => {
+                        let rules = serde_json::from_str::<Vec<PlaybackRule>>(&row.value)
+                            .map_err(|_| invalid())?;
+                        PolicyValue::PlaybackRules(
+                            PlaybackPolicy::new(rules).map_err(|_| invalid())?,
+                        )
+                    }
+                    PolicyKind::DirectLinkRewrites => {
+                        let rules = serde_json::from_str::<Vec<DirectLinkRewrite>>(&row.value)
+                            .map_err(|_| invalid())?;
+                        PolicyValue::DirectLinkRewrites(
+                            DirectLinkRewrites::new(rules).map_err(|_| invalid())?,
+                        )
+                    }
+                    PolicyKind::Retention => {
+                        let raw = serde_json::from_str::<RetentionInput>(&row.value)
+                            .map_err(|_| invalid())?;
+                        PolicyValue::Retention(
+                            RunRetention::new(raw.days, raw.count).map_err(|_| invalid())?,
+                        )
+                    }
+                };
+                Ok(PolicyEntry {
+                    id: row.id,
+                    kind: row.kind,
+                    value,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Self)
+    }
+
+    pub fn effective(&self, startup: &StaticConfig) -> StaticConfig {
+        let mut cfg = startup.clone();
+        for entry in &self.0 {
+            match &entry.value {
+                PolicyValue::Notifications(value) => value.apply(&mut cfg),
+                PolicyValue::PlaybackRules(value) => cfg.playback_rules = value.clone(),
+                PolicyValue::DirectLinkRewrites(value) => cfg.direct_link_rewrites = value.clone(),
+                PolicyValue::Retention(value) => value.apply(&mut cfg),
+            }
+        }
+        cfg
+    }
+
+    pub fn notifications(&self, startup: &StaticConfig) -> Result<NotificationPolicy, ServerError> {
+        match self
+            .entry(PolicyKind::Notifications)
+            .map(|entry| &entry.value)
+        {
+            Some(PolicyValue::Notifications(value)) => Ok(value.clone()),
+            _ => NotificationPolicy::from_config(startup).map_err(|_| {
+                ServerError::Inconsistent("startup notification policy is invalid".into())
+            }),
+        }
+    }
+}
+
+/// The mutex serializes only in-memory publication, never DB or network work.
+pub struct Runtime {
+    pub gate: Mutex<()>,
+    pub startup: ArcSwap<StaticConfig>,
+    pub overrides: ArcSwap<Overrides>,
+    pub notification_test: tokio::sync::Semaphore,
+    pub next_notification_test: Mutex<Option<tokio::time::Instant>>,
+}
+
+impl Runtime {
+    pub fn new(cfg: StaticConfig) -> Self {
+        Self {
+            gate: Mutex::new(()),
+            startup: ArcSwap::from_pointee(cfg),
+            overrides: ArcSwap::from_pointee(Overrides::default()),
+            notification_test: tokio::sync::Semaphore::new(1),
+            next_notification_test: Mutex::new(None),
+        }
+    }
+
+    pub fn startup(&self) -> Arc<StaticConfig> {
+        self.startup.load_full()
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RetentionInput {
+    pub days: u32,
+    pub count: u32,
+}
+
+// This is an explicit plaintext boundary used only for sealing/opening. It has
+// no Debug implementation and never enters API responses, logs or inventories.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct NotificationPlaintext {
+    enabled: bool,
+    format: AlertFormat,
+    url: Option<String>,
+    recipient: Option<String>,
+}
+
+pub fn encode_notification(
+    id: Uuid,
+    value: &NotificationPolicy,
+    key: &MasterKey,
+) -> Result<String, &'static str> {
+    let raw = serde_json::to_vec(&NotificationPlaintext {
+        enabled: value.enabled(),
+        format: value.format(),
+        url: value.url().map(|s| s.expose().to_owned()),
+        recipient: value.recipient().map(|s| s.expose().to_owned()),
+    })
+    .map_err(|_| "cannot encode notification policy")?;
+    let bytes = key
+        .seal(&raw, &RowAad::NotificationSetting(id))
+        .map_err(|_| "cannot encrypt notification policy")?;
+    let mut encoded = String::from("sealed:1:");
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(encoded, "{byte:02x}");
+    }
+    Ok(encoded)
+}
+
+pub fn decode_notification(
+    id: Uuid,
+    value: &str,
+    key: &MasterKey,
+) -> Result<NotificationPolicy, &'static str> {
+    let invalid = "stored notification policy is invalid";
+    let hex = value.strip_prefix("sealed:1:").ok_or(invalid)?;
+    if hex.len() > 64 * 1024 || hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid);
+    }
+    let bytes = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|_| invalid))
+        .collect::<Result<Vec<_>, _>>()?;
+    let raw = key
+        .open(&bytes, &RowAad::NotificationSetting(id))
+        .map_err(|_| invalid)?;
+    let raw = serde_json::from_slice::<NotificationPlaintext>(&raw).map_err(|_| invalid)?;
+    NotificationPolicy::new(
+        raw.enabled,
+        raw.format,
+        raw.url.map(SecretString::new),
+        raw.recipient.map(SecretString::new),
+    )
+    .map_err(|_| invalid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notification_envelopes_validate_key_row_and_shape() {
+        let key = MasterKey::from_high_entropy([42; 32]);
+        let id = Uuid::now_v7();
+        let policy = NotificationPolicy::new(
+            true,
+            AlertFormat::Webhook,
+            Some(SecretString::new("https://example.test/SECRET")),
+            None,
+        )
+        .unwrap();
+        let value = encode_notification(id, &policy, &key).unwrap();
+        assert!(!value.contains("SECRET"));
+        assert_eq!(decode_notification(id, &value, &key).unwrap(), policy);
+        assert!(decode_notification(Uuid::now_v7(), &value, &key).is_err());
+        assert!(decode_notification(id, &value, &MasterKey::from_high_entropy([43; 32])).is_err());
+        for invalid in ["SECRET", "sealed:1:x", "sealed:1:00", "sealed:2:00"] {
+            assert!(decode_notification(id, invalid, &key).is_err());
+        }
+        let raw = key
+            .seal(b"{\"enabled\":true}", &RowAad::NotificationSetting(id))
+            .unwrap();
+        let encoded = format!(
+            "sealed:1:{}",
+            raw.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        );
+        assert!(decode_notification(id, &encoded, &key).is_err());
+    }
+}

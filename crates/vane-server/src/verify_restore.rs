@@ -1,12 +1,14 @@
 //! Recovery-only entry point. Opening a pool does not migrate or bootstrap the app.
 
 use std::{env, path::PathBuf};
+use vane_core::operator::PolicyKind;
 use vane_core::{
     crypto::{MasterKey, RowAad, load_existing_master_key},
     ids::AccountId,
 };
-use vane_db::repos::{accounts, events, media_servers};
+use vane_db::repos::{accounts, events, media_servers, settings};
 use vane_drivers::open115::events::EventCookie;
+use vane_server::operator::Overrides;
 
 pub(super) async fn run() -> Result<(), &'static str> {
     let database = env::var("VANE_DATABASE_URL").map_err(|_| "VANE_DATABASE_URL is required")?;
@@ -26,10 +28,32 @@ pub(super) async fn run() -> Result<(), &'static str> {
     let cookies = events::cookie_envelopes(&pool)
         .await
         .map_err(|_| "cannot read event source credentials")?;
-    let counts = (accounts.len(), servers.len(), cookies.len());
-    if counts == (0, 0, 0) {
-        return Err("no stored credentials available to verify the key");
-    }
+    let has_settings: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.application_settings') IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .map_err(|_| "cannot inspect restored settings")?;
+    let policies = if has_settings {
+        let mut conn = pool
+            .acquire()
+            .await
+            .map_err(|_| "cannot read restored settings")?;
+        settings::policies_in_tx(&mut conn)
+            .await
+            .map_err(|_| "cannot read restored settings")?
+    } else {
+        Vec::new()
+    };
+    let notification_count = policies
+        .iter()
+        .filter(|row| row.kind == PolicyKind::Notifications)
+        .count();
+    let counts = (
+        accounts.len(),
+        servers.len(),
+        cookies.len(),
+        notification_count,
+    );
     for account in accounts {
         account
             .into_domain(&key)
@@ -43,9 +67,14 @@ pub(super) async fn run() -> Result<(), &'static str> {
     for (account, envelope) in cookies {
         verify_event_cookie(&key, AccountId::from_uuid(account), &envelope)?;
     }
+    Overrides::decode(policies, &key)
+        .map_err(|_| "operator policy credential or record is invalid")?;
+    if counts == (0, 0, 0, 0) {
+        return Err("no stored credentials available to verify the key");
+    }
     println!(
-        "Credentials verified: {} accounts, {} media servers, {} event sources",
-        counts.0, counts.1, counts.2
+        "Credentials verified: {} accounts, {} media servers, {} event sources, {} notification settings",
+        counts.0, counts.1, counts.2, counts.3
     );
     Ok(())
 }

@@ -22,6 +22,7 @@ pub const BUILD_REVISION: &str = env!("VANE_BUILD_REVISION");
 
 mod metrics;
 pub mod nodes;
+pub mod operator;
 pub mod prewarm;
 pub mod resolver;
 pub mod scheduler;

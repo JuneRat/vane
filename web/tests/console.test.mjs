@@ -121,6 +121,16 @@ const offlinePage = (tasks, page = 1, fields = {}) => ({
   tasks, updated_at: "2026-12-05T01:00:00Z", error: null, ...fields,
 });
 
+const policySettings = (fields = {}) => ({
+  revision: "9007199254740993",
+  notifications: {source:"startup",version:null,value:{enabled:false,format:"webhook",url_configured:false,recipient_configured:false}},
+  playback_rules: {source:"startup",version:null,value:[]},
+  direct_link_rewrites: {source:"startup",version:null,value:[]},
+  retention: {source:"startup",version:null,value:{days:0,count:0}},
+  effect: {core_applied:true,core_revision:"9007199254740993",proxies:[]},
+  ...fields,
+});
+
 test("cloud download batches choose a directory, prevent double submit and retry only failed links", async (t) => {
   let reads = 0;
   const writes = [];
@@ -332,6 +342,7 @@ async function consolePage(
     "/healthz": { status: "ok", database: "ok", version: "0.3.0" },
     "/api/v1/accounts": [],
     "/api/v1/settings/115": { app_id: "100197369", source: "database" },
+    "/api/v1/settings/policies": policySettings(),
     "/api/v1/media-servers": [],
     "/api/v1/sync-tasks": tasks,
     "/api/v1/sync-runs": runs,
@@ -3912,4 +3923,152 @@ test("operations keyboard tabs retain focus and task data while clearing webhook
   await page.getByRole("button", { name: "刷新", exact: true }).click();
   await refreshed;
   assert.equal(taskReads, initialReads + 1, "manual refresh still reloads the retained task list");
+});
+
+test("daily settings edit ordered rules, rewrite domains and confirmed history limits independently", async (t) => {
+  const current = policySettings(), writes = [];
+  const page = await consolePage(t, {extra:{"/api/v1/settings/policies":current}, handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (path.startsWith("/api/v1/settings/policies/") && req.method() === "PUT") {
+      const kind = path.split("/").at(-1), body = req.postDataJSON();
+      writes.push([kind,body]);
+      current[kind] = {source:"database",version:`policy-${writes.length}`,value:body.value};
+      return {json:current};
+    }
+  }});
+  await go(page,"settings");
+  await page.getByRole("heading",{name:"日常策略",exact:true}).waitFor();
+  await page.getByText("配置修订 9007199254740993 · 本机修订 9007199254740993",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"添加播放规则",exact:true}).click();
+  await page.getByLabel("规则 1 播放方式",{exact:true}).selectOption("origin");
+  await page.getByLabel("规则 1 UA 子串（每行一项）",{exact:true}).fill("legacy\nold-player");
+  await page.getByLabel("规则 1 来源 CIDR（每行一项）",{exact:true}).fill("192.168.0.0/24");
+  await page.getByRole("button",{name:"添加播放规则",exact:true}).click();
+  await page.getByLabel("规则 2 客户端名称（每行一项）",{exact:true}).fill("Infuse");
+  await page.getByRole("button",{name:"上移规则 2",exact:true}).click();
+  await page.getByRole("button",{name:"保存播放规则",exact:true}).click();
+  await page.getByRole("status").filter({hasText:"播放规则已保存"}).waitFor();
+  assert.equal(writes[0][0],"playback_rules");
+  assert.equal(writes[0][1].expected_version,null);
+  assert.deepEqual(writes[0][1].value[0].clients,["Infuse"]);
+  assert.deepEqual(writes[0][1].value[1].user_agents,["legacy","old-player"]);
+  assert.deepEqual(writes[0][1].value[1].source_cidrs,["192.168.0.0/24"]);
+  await page.getByRole("button",{name:"添加直链改写",exact:true}).click();
+  await page.getByLabel("改写 1 源域名",{exact:true}).fill("cdn.example");
+  await page.getByLabel("改写 1 目标地址",{exact:true}).fill("https://relay.example/115");
+  await page.getByRole("button",{name:"保存直链改写",exact:true}).click();
+  await page.getByRole("status").filter({hasText:"直链改写已保存"}).waitFor();
+  assert.deepEqual(writes[1],["direct_link_rewrites",{expected_version:null,value:[{from_host:"cdn.example",to_base:"https://relay.example/115"}]}]);
+  await page.getByLabel("运行记录保留天数",{exact:true}).fill("7");
+  await page.getByLabel("每任务保留运行条数",{exact:true}).fill("20");
+  await page.getByRole("button",{name:"保存历史保留",exact:true}).click();
+  assert.equal(writes.length,2,"cleanup changes wait for explicit confirmation");
+  await page.getByRole("dialog").getByRole("button",{name:"确认",exact:true}).click();
+  await page.getByRole("status").filter({hasText:"历史保留已保存"}).waitFor();
+  assert.deepEqual(writes[2],["retention",{expected_version:null,value:{days:7,count:20}}]);
+  assert.equal(current.playback_rules.version,"policy-1");
+});
+
+test("notifications retain hidden credentials, lock saving controls and show safe test receipts", async (t) => {
+  const current = policySettings({notifications:{source:"database",version:"v1",value:{enabled:true,format:"telegram",url_configured:true,recipient_configured:true}}});
+  const writes = [];
+  let unlockSave, testing = 0;
+  const page = await consolePage(t, {extra:{"/api/v1/settings/policies":current}, async handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/v1/settings/policies/notifications" && req.method() === "PUT") {
+      const body = req.postDataJSON(); writes.push(body);
+      if (writes.length === 1) await new Promise((resolve) => { unlockSave=resolve; });
+      current.notifications={source:"database",version:`v${writes.length+1}`,value:{enabled:body.value.enabled,format:body.value.format,url_configured:body.value.url!==null,recipient_configured:body.value.recipient!==null}};
+      return {json:current};
+    }
+    if (path === "/api/v1/settings/notifications/test") {
+      testing++;
+      return {json:{success:testing===1,message:testing===1?"通知测试发送成功，接收方已确认":"接收方未返回有效的成功回执，请检查机器人配置",http_status:200,settings_version:req.postDataJSON().expected_version,tested_at:"2026-12-06T00:00:00Z"}};
+    }
+  }});
+  await go(page,"settings");
+  const receiver=page.getByLabel("通知接收地址",{exact:true}), recipient=page.getByLabel("通知收件人",{exact:true});
+  assert.equal(await receiver.inputValue(),"");
+  assert.equal(await receiver.getAttribute("type"),"password");
+  assert.match(await receiver.getAttribute("placeholder"),/已配置/);
+  await recipient.fill("PRIVATE-new-chat");
+  assert.equal(await page.getByRole("button",{name:"测试已保存的通知",exact:true}).isDisabled(),true);
+  await page.getByRole("button",{name:"保存通知设置",exact:true}).click();
+  await page.waitForFunction(() => document.querySelector('input[type="password"][maxlength="1024"]')?.disabled);
+  assert.equal(await receiver.isDisabled(),true);
+  assert.equal(await page.getByLabel("通知格式",{exact:true}).isDisabled(),true);
+  unlockSave();
+  await page.getByRole("status").filter({hasText:"通知设置已保存"}).waitFor();
+  assert.deepEqual(writes[0],{expected_version:"v1",value:{enabled:true,format:"telegram",recipient:"PRIVATE-new-chat"}});
+  assert.equal(await recipient.inputValue(),"");
+  assert.equal((await page.locator("body").innerText()).includes("PRIVATE-new-chat"),false);
+  assert.equal((await page.evaluate(() => JSON.stringify({...localStorage,...sessionStorage}))).includes("PRIVATE"),false);
+  await page.getByRole("button",{name:"测试已保存的通知",exact:true}).click();
+  await page.getByRole("status").filter({hasText:"通知测试发送成功"}).first().waitFor();
+  await page.getByText("测试时间：",{exact:false}).waitFor();
+  await page.getByRole("button",{name:"测试已保存的通知",exact:true}).click();
+  await page.getByRole("status").filter({hasText:"接收方未返回有效的成功回执"}).first().waitFor();
+  await page.getByLabel("启用运维通知",{exact:false}).uncheck();
+  await page.getByLabel("清除已保存接收地址",{exact:false}).check();
+  await page.getByLabel("清除已保存收件人",{exact:false}).check();
+  await page.getByRole("button",{name:"保存通知设置",exact:true}).click();
+  await page.waitForFunction(() => document.querySelector('input[type="password"][maxlength="8192"]')?.placeholder.includes("填写完整"));
+  assert.deepEqual(writes[1].value,{enabled:false,format:"telegram",url:null,recipient:null});
+});
+
+test("policy conflicts preserve drafts and restore uses the latest confirmed group version", async (t) => {
+  const current=policySettings({retention:{source:"database",version:"v1",value:{days:1,count:2}}}), writes=[];
+  const page=await consolePage(t,{extra:{"/api/v1/settings/policies":current},handle(req){
+    const path=new URL(req.url()).pathname;
+    if (path.endsWith("/policies/retention") && req.method()==="PUT") {
+      writes.push(req.postDataJSON());
+      return {status:409,json:{error:{code:"settings_changed",message:"该策略已被修改，请重新读取并核对后再保存"}}};
+    }
+    if (path.endsWith("/policies/retention") && req.method()==="DELETE") {
+      writes.push(req.postDataJSON());
+      current.retention={source:"startup",version:null,value:{days:0,count:0}};
+      return {json:current};
+    }
+  }});
+  await go(page,"settings");
+  await page.getByLabel("运行记录保留天数",{exact:true}).fill("7");
+  current.retention={source:"database",version:"v2",value:{days:10,count:2}};
+  await page.getByRole("button",{name:"重新读取策略",exact:true}).click();
+  await page.getByRole("button",{name:"保存历史保留",exact:true}).click();
+  await page.getByRole("dialog").getByRole("button",{name:"确认",exact:true}).click();
+  await page.getByRole("alert").filter({hasText:"该策略已被修改"}).waitFor();
+  assert.equal(await page.getByLabel("运行记录保留天数",{exact:true}).inputValue(),"7");
+  assert.equal(writes[0].expected_version,"v1");
+  await page.getByRole("button",{name:"恢复静态配置",exact:true}).click();
+  assert.equal(writes.length,1);
+  await page.getByRole("dialog").getByRole("button",{name:"确认",exact:true}).click();
+  await page.getByRole("status").filter({hasText:"已恢复静态配置"}).waitFor();
+  assert.deepEqual(writes[1],{expected_version:"v2"});
+  assert.equal(await page.getByLabel("运行记录保留天数",{exact:true}).inputValue(),"0");
+});
+
+test("policy application status and stale reads stay visible in mobile and desktop themes", async (t) => {
+  const current=policySettings({effect:{core_applied:false,core_revision:"9007199254740992",proxies:[{node_id:"edge-"+"a".repeat(59),applied:false,last_seen_at:"2026-12-06T00:00:00Z"}]}});
+  let fail=false;
+  const page=await consolePage(t,{extra:{"/api/v1/settings/policies":current},handle(req){
+    if (new URL(req.url()).pathname==="/api/v1/settings/policies" && fail) return {status:503,json:{error:{message:"策略暂时不可用"}}};
+  }});
+  await go(page,"settings");
+  await page.getByText("本机等待生效",{exact:true}).waitFor();
+  await page.getByText("等待代理确认",{exact:true}).waitFor();
+  fail=true;
+  await page.getByRole("button",{name:"重新读取策略",exact:true}).click();
+  await page.getByRole("alert").filter({hasText:"策略读取失败，当前显示可能已过期"}).waitFor();
+  await page.getByLabel("运行记录保留天数",{exact:true}).waitFor();
+  await mkdir(new URL("../../target/web-policy-review/",import.meta.url),{recursive:true});
+  for (const width of [390,1440]) {
+    await page.setViewportSize({width,height:900});
+    for (const theme of ["light","dark"]) {
+      if (width===390) await page.getByRole("button",{name:"打开导航",exact:true}).click();
+      await page.getByLabel("外观",{exact:true}).selectOption(theme);
+      if (width===390) await page.getByRole("button",{name:"打开导航",exact:true}).click();
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+      await page.screenshot({path:new URL(`../../target/web-policy-review/settings-${width}-${theme}.png`,import.meta.url).pathname,fullPage:true,animations:"disabled"});
+    }
+  }
 });

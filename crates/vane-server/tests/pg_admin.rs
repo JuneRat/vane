@@ -21,6 +21,8 @@ mod observability_cases;
 mod offline_quota_cases;
 #[path = "pg_admin/offline_tasks.rs"]
 mod offline_task_cases;
+#[path = "pg_admin/policies.rs"]
+mod policy_cases;
 #[path = "pg_admin/prewarm.rs"]
 mod prewarm_cases;
 #[path = "pg_admin/roadmap.rs"]
@@ -120,6 +122,17 @@ async fn fixture_with<F>(pool: &PgPool, setup: F) -> (Fixture, MockServer)
 where
     F: FnOnce(&MockServer) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>,
 {
+    fixture_with_sessions(pool, setup, None).await
+}
+
+async fn fixture_with_sessions<F>(
+    pool: &PgPool,
+    setup: F,
+    sessions: Option<vane_server::combined_auth::Sessions>,
+) -> (Fixture, MockServer)
+where
+    F: FnOnce(&MockServer) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>,
+{
     init_tracing();
     let wire = MockServer::start().await;
     setup(&wire).await;
@@ -130,7 +143,17 @@ where
     let dir = tempfile::tempdir().unwrap();
     let url = pool.connect_options().to_url_lossy();
     let env = test_env(dir.path(), url.as_str());
-    let app = bootstrap_app(env, open115, Arc::clone(&storage)).await;
+    let events = Arc::new(vane_server::events::EventService::with_client(
+        vane_drivers::open115::events::EventClient::with_bases(
+            &wire.uri(),
+            &wire.uri(),
+            &wire.uri(),
+        )
+        .unwrap(),
+    ));
+    let app =
+        bootstrap_app_with_services(env, open115, Arc::clone(&storage), Some(events), sessions)
+            .await;
     configure_test_app_id(&app).await;
     (
         Fixture {

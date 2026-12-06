@@ -38,6 +38,8 @@ async fn diagnostic_chain(kind: &'static str) {
     let internal = format!("http://{}", resolver_listener.local_addr().unwrap());
     let mut cfg = (*app.cfg()).clone();
     cfg.internal_base = InternalBase::new(&internal).unwrap();
+    // The injected listener is also the startup fallback for later DB reloads.
+    app.operator.startup.store(Arc::new(cfg.clone()));
     app.engine.set_policy(vane_server::app::sync_policy(&cfg));
     app.proxy.set_config(vane_server::app::proxy_config(&cfg));
     app.cfg.store(Arc::new(cfg));

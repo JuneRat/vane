@@ -129,6 +129,8 @@ async fn global_app_id_is_optional_persistent_and_used_by_new_qr_sessions() {
             vane_server::BootstrapDeps {
                 open115,
                 storage_overrides: vec![],
+                events: None,
+                combined_auth: None,
             },
         )
         .await
@@ -168,7 +170,7 @@ async fn account_profiles_are_authenticated_coalesced_cached_and_invalidated_by_
         let env = test_env(dir.path(), pool.connect_options().to_url_lossy().as_str());
         let cfg = vane_core::config::StaticConfig::load_with(&Default::default(), &env, &[]).unwrap();
         let app = vane_server::App::bootstrap_with(cfg, vane_server::ReloadSource { cli: Default::default(), env: Box::new(env), default_paths: vec![] }, vane_server::BootstrapDeps {
-            open115: Arc::new(Open115Driver::with_bases(Open115Bases::all(&wire.uri()), 1000).unwrap()), storage_overrides: vec![],
+            open115: Arc::new(Open115Driver::with_bases(Open115Bases::all(&wire.uri()), 1000).unwrap()), storage_overrides: vec![], events: None, combined_auth: None,
         }).await.unwrap();
         let id = create_account(&app, "profile-alias").await;
         let uri = format!("/api/v1/accounts/{id}/profile");

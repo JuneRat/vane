@@ -3,20 +3,20 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 use vane_core::crypto::RowAad;
 use vane_db::repos::{account_auth, events};
-use vane_drivers::open115::{Pkce, events::EventClient};
-use vane_server::events::EventService;
+use vane_drivers::open115::Pkce;
 use wiremock::matchers::query_param;
 const START: &str = "/api/v1/accounts/115/combined-auth";
 
 async fn setup(pool: &PgPool, ttl: Duration) -> (Fixture, MockServer) {
-    let (mut fx, wire) = fixture_with(pool, |_| Box::pin(async {})).await;
-    let app = Arc::get_mut(&mut fx.app).unwrap();
-    app.events = Arc::new(EventService::with_client(
-        EventClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap(),
-    ));
-    app.combined_auth =
-        vane_server::combined_auth::Sessions::with_timing(ttl, Duration::from_millis(20));
-    (fx, wire)
+    fixture_with_sessions(
+        pool,
+        |_| Box::pin(async {}),
+        Some(vane_server::combined_auth::Sessions::with_timing(
+            ttl,
+            Duration::from_millis(20),
+        )),
+    )
+    .await
 }
 async fn flow(wire: &MockServer, cookie_user: &str, open_user: &str, pending: bool) {
     Mock::given(path("/api/1.0/web/1.0/token/")).respond_with(ResponseTemplate::new(200).set_body_json(json!({"state":true,"data":{

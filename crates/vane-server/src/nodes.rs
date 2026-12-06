@@ -15,6 +15,8 @@ pub struct NodePresence {
     #[serde(with = "time::serde::rfc3339")]
     pub last_seen_at: OffsetDateTime,
     pub snapshot_etag: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub applied_snapshot_etag: Option<String>,
 }
 pub struct NodeRegistry {
     entries: Mutex<BTreeMap<NodeId, (Instant, NodePresence)>>,
@@ -58,6 +60,25 @@ impl NodeRegistry {
         self.record_at(id, etag, Instant::now(), OffsetDateTime::now_utc());
     }
     pub fn record_at(&self, id: NodeId, etag: String, now: Instant, wall: OffsetDateTime) {
+        self.record_with_ack_at(id, etag, None, now, wall);
+    }
+    pub fn record_acknowledged(&self, id: NodeId, etag: String, acknowledged: Option<String>) {
+        self.record_with_ack_at(
+            id,
+            etag,
+            acknowledged,
+            Instant::now(),
+            OffsetDateTime::now_utc(),
+        );
+    }
+    fn record_with_ack_at(
+        &self,
+        id: NodeId,
+        etag: String,
+        acknowledged: Option<String>,
+        now: Instant,
+        wall: OffsetDateTime,
+    ) {
         let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         entries.retain(|_, (seen, _)| now.saturating_duration_since(*seen) < NODE_TTL);
         if entries.len() >= MAX_NODES
@@ -77,6 +98,7 @@ impl NodeRegistry {
                     node_id: id,
                     last_seen_at: wall,
                     snapshot_etag: etag,
+                    applied_snapshot_etag: acknowledged,
                 },
             ),
         );

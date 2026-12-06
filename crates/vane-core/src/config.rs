@@ -443,6 +443,12 @@ fn resolve_alert_url(raw: Option<SecretString>) -> Result<Option<SecretString>, 
     let Some(raw) = raw.filter(|v| !v.expose().trim().is_empty()) else {
         return Ok(None);
     };
+    crate::operator::NotificationPolicy::new(
+        false, crate::alert::AlertFormat::Webhook, Some(raw.clone()), None,
+    ).map_err(|_| ConfigError::Invalid {
+        field: "alert_webhook_url",
+        reason: "expected an HTTP(S) URL of at most 8192 bytes without userinfo, fragment or control characters".into(),
+    })?;
     let url = url::Url::parse(raw.expose())
         .ok()
         .filter(|url| {
@@ -651,7 +657,9 @@ impl StaticConfig {
         let alert_format = layer.alert_format.unwrap_or_default();
         let sync_runs_retention_days = layer.sync_runs_retention_days.unwrap_or(0);
         let sync_runs_retention_count = layer.sync_runs_retention_count.unwrap_or(0);
-        if sync_runs_retention_days > 36500 || sync_runs_retention_count > 10_000_000 {
+        if crate::operator::RunRetention::new(sync_runs_retention_days, sync_runs_retention_count)
+            .is_err()
+        {
             return Err(ConfigError::Invalid {
                 field: "sync_runs_retention",
                 reason: "days must be 0..36500 and count 0..10000000".into(),

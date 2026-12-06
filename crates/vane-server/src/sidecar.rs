@@ -459,7 +459,20 @@ async fn snapshot(State(state): State<Arc<CoreSidecar>>, req: Request) -> Respon
     }
     let etag = format!("\"{}\"", blake3::hash(&bytes).to_hex());
     if let Some(node) = node {
-        state.nodes.record(node, etag.clone());
+        let acknowledged = (req.headers().get_all(header::IF_NONE_MATCH).iter().count() == 1)
+            .then(|| req.headers().get(header::IF_NONE_MATCH))
+            .flatten()
+            .and_then(|value| value.to_str().ok())
+            .filter(|value| {
+                value.len() == 66
+                    && value.starts_with('"')
+                    && value.ends_with('"')
+                    && value[1..65].bytes().all(|b| b.is_ascii_hexdigit())
+            })
+            .map(str::to_owned);
+        state
+            .nodes
+            .record_acknowledged(node, etag.clone(), acknowledged);
     }
     let matches = req
         .headers()

@@ -812,6 +812,16 @@ pub async fn bootstrap_app(
     open115: Arc<vane_drivers::Open115Driver>,
     storage: Arc<MockDriver>,
 ) -> Arc<vane_server::App> {
+    bootstrap_app_with_services(env, open115, storage, None, None).await
+}
+
+pub async fn bootstrap_app_with_services(
+    env: MapEnv,
+    open115: Arc<vane_drivers::Open115Driver>,
+    storage: Arc<MockDriver>,
+    events: Option<Arc<vane_server::events::EventService>>,
+    combined_auth: Option<vane_server::combined_auth::Sessions>,
+) -> Arc<vane_server::App> {
     let data_dir = env.0.lock().unwrap().get("VANE_DATA_DIR").unwrap().clone();
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(&data_dir).unwrap();
@@ -826,6 +836,8 @@ pub async fn bootstrap_app(
         vane_server::BootstrapDeps {
             open115,
             storage_overrides: vec![storage as Arc<dyn StorageDriver>],
+            events,
+            combined_auth,
         },
     )
     .await

@@ -125,6 +125,8 @@ pub enum RowAad {
     TokenRecovery(AccountId),
     /// `media_servers.api_key_enc`.
     MediaServer(MediaServerId),
+    /// Encrypted global notification receiver settings.
+    NotificationSetting(uuid::Uuid),
 }
 
 impl RowAad {
@@ -136,6 +138,9 @@ impl RowAad {
             Self::TokenRecovery(id) => format!("vane/token_recovery/{id}"),
             Self::Account(id) => format!("vane/accounts/{id}"),
             Self::MediaServer(id) => format!("vane/media_servers/{id}"),
+            Self::NotificationSetting(id) => {
+                format!("vane/application_settings/notifications/{id}")
+            }
         }
     }
 }
