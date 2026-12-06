@@ -30,6 +30,31 @@ impl Default for SyncOptionsParams {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SyncOptions(SyncOptionsParams);
 
+/// First exclusion reason, borrowing the validated rule and sample where possible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum SyncDecision<'a> {
+    Included,
+    UnsupportedExtension,
+    ExcludedDirectory {
+        pattern: &'a str,
+        component: &'a str,
+    },
+    ExcludedFile {
+        pattern: &'a str,
+    },
+    VideoTooSmall {
+        minimum_bytes: u64,
+    },
+    MetadataDisabled,
+}
+
+impl SyncDecision<'_> {
+    pub fn included(&self) -> bool {
+        matches!(self, Self::Included)
+    }
+}
+
 impl SyncOptions {
     pub fn new(mut params: SyncOptionsParams) -> Result<Self, InvariantError> {
         if params.min_video_bytes > 1024 * 1024 * 1024 * 1024 {
@@ -73,33 +98,65 @@ impl SyncOptions {
     /// Names match case-insensitively, with `*` and `?` as the only wildcards.
     /// Every directory component is checked, including a targeted scan's ancestors.
     pub fn includes_directory(&self, relative: &str) -> bool {
-        relative.is_empty()
-            || relative
-                .split('/')
-                .all(|name| !matches_rules(&self.0.exclude_dirs, name))
+        self.evaluate_directory(relative).included()
     }
 
     pub fn includes_file(&self, relative: &str, category: FileCategory, size: u64) -> bool {
-        let (dirs, name) = relative.rsplit_once('/').unwrap_or(("", relative));
-        self.includes_directory(dirs)
-            && !matches_rules(&self.0.exclude_files, name)
-            && match category {
-                FileCategory::Video => size >= self.0.min_video_bytes,
-                FileCategory::Nfo => self.0.download_nfo,
-                FileCategory::Subtitle => self.0.download_subtitles,
-                FileCategory::Image => self.0.download_images,
+        self.evaluate_file(relative, Some(category), size)
+            .included()
+    }
+
+    pub fn evaluate_directory<'a>(&'a self, relative: &'a str) -> SyncDecision<'a> {
+        if !relative.is_empty() {
+            for component in relative.split('/') {
+                if let Some(pattern) = matching_rule(&self.0.exclude_dirs, component) {
+                    return SyncDecision::ExcludedDirectory { pattern, component };
+                }
             }
+        }
+        SyncDecision::Included
+    }
+
+    /// Classification precedes filtering. Within the policy, check ancestors,
+    /// then filename, then size/metadata switches. This is not an import plan.
+    pub fn evaluate_file<'a>(
+        &'a self,
+        relative: &'a str,
+        category: Option<FileCategory>,
+        size: u64,
+    ) -> SyncDecision<'a> {
+        let Some(category) = category else {
+            return SyncDecision::UnsupportedExtension;
+        };
+        let (dirs, name) = relative.rsplit_once('/').unwrap_or(("", relative));
+        let directory = self.evaluate_directory(dirs);
+        if !directory.included() {
+            return directory;
+        }
+        if let Some(pattern) = matching_rule(&self.0.exclude_files, name) {
+            return SyncDecision::ExcludedFile { pattern };
+        }
+        match category {
+            FileCategory::Video if size < self.0.min_video_bytes => SyncDecision::VideoTooSmall {
+                minimum_bytes: self.0.min_video_bytes,
+            },
+            FileCategory::Nfo if !self.0.download_nfo => SyncDecision::MetadataDisabled,
+            FileCategory::Subtitle if !self.0.download_subtitles => SyncDecision::MetadataDisabled,
+            FileCategory::Image if !self.0.download_images => SyncDecision::MetadataDisabled,
+            _ => SyncDecision::Included,
+        }
     }
 }
 
-fn matches_rules(rules: &[String], name: &str) -> bool {
+fn matching_rule<'a>(rules: &'a [String], name: &str) -> Option<&'a str> {
     if rules.is_empty() {
-        return false;
+        return None;
     }
     let name: Vec<_> = name.to_lowercase().chars().collect();
     rules
         .iter()
-        .any(|rule| glob_matches(&rule.to_lowercase(), &name))
+        .find(|rule| glob_matches(&rule.to_lowercase(), &name))
+        .map(String::as_str)
 }
 
 /// Dynamic programming keeps repeated wildcards bounded; no recursive backtracking.
@@ -124,6 +181,108 @@ fn glob_matches(pattern: &str, name: &[char]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explanations_share_runtime_decisions_and_report_normalized_patterns() {
+        let options = SyncOptions::new(SyncOptionsParams {
+            exclude_dirs: vec![" Extras ".into(), "*花絮*".into(), "Extras".into()],
+            exclude_files: vec!["sample?.*".into(), "*预告片*".into()],
+            min_video_bytes: 100,
+            download_nfo: false,
+            download_subtitles: false,
+            download_images: false,
+        })
+        .unwrap();
+        for (path, category, size, expected) in [
+            (
+                "Movie/EXTRAS/sample1.mkv",
+                FileCategory::Video,
+                1,
+                SyncDecision::ExcludedDirectory {
+                    pattern: "Extras",
+                    component: "EXTRAS",
+                },
+            ),
+            (
+                "Movie/幕后花絮/x.mkv",
+                FileCategory::Video,
+                100,
+                SyncDecision::ExcludedDirectory {
+                    pattern: "*花絮*",
+                    component: "幕后花絮",
+                },
+            ),
+            (
+                "sample中.MKV",
+                FileCategory::Video,
+                1,
+                SyncDecision::ExcludedFile {
+                    pattern: "sample?.*",
+                },
+            ),
+            (
+                "预告片.mkv",
+                FileCategory::Video,
+                100,
+                SyncDecision::ExcludedFile {
+                    pattern: "*预告片*",
+                },
+            ),
+            (
+                "movie.mkv",
+                FileCategory::Video,
+                99,
+                SyncDecision::VideoTooSmall { minimum_bytes: 100 },
+            ),
+            (
+                "movie.mkv",
+                FileCategory::Video,
+                100,
+                SyncDecision::Included,
+            ),
+            (
+                "movie.mkv",
+                FileCategory::Video,
+                u64::MAX,
+                SyncDecision::Included,
+            ),
+            (
+                "movie.nfo",
+                FileCategory::Nfo,
+                100,
+                SyncDecision::MetadataDisabled,
+            ),
+            (
+                "movie.srt",
+                FileCategory::Subtitle,
+                100,
+                SyncDecision::MetadataDisabled,
+            ),
+            (
+                "poster.jpg",
+                FileCategory::Image,
+                100,
+                SyncDecision::MetadataDisabled,
+            ),
+        ] {
+            assert_eq!(options.evaluate_file(path, Some(category), size), expected);
+            assert_eq!(
+                options.includes_file(path, category, size),
+                expected.included()
+            );
+        }
+        assert_eq!(
+            options.evaluate_file("Extras/readme.txt", None, 0),
+            SyncDecision::UnsupportedExtension
+        );
+        for path in ["", "Movie", "Movie/Extras/child", "花絮"] {
+            assert_eq!(
+                options.includes_directory(path),
+                options.evaluate_directory(path).included()
+            );
+        }
+        assert_eq!(options.params().exclude_dirs, ["*花絮*", "Extras"]);
+    }
 
     #[test]
     fn task_filters_cover_ancestors_wildcards_unicode_sizes_and_metadata_switches() {

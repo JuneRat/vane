@@ -56,6 +56,7 @@ mod files;
 pub(crate) mod offline_quota;
 pub(crate) mod offline_tasks;
 mod policies;
+mod previews;
 pub(crate) mod profiles;
 mod session;
 mod settings;
@@ -302,6 +303,15 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route("/api/v1/nodes", get(nodes))
         .route("/api/v1/playback-stats", get(playback_stats))
         .route("/api/v1/overview", get(overview))
+        .route(
+            "/api/v1/previews/sync-filter",
+            post(previews::sync_filter).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/api/v1/previews/playback-rules",
+            post(previews::playback_rules)
+                .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
         .route("/api/v1/settings/policies", get(policies::get))
         .route(
             "/api/v1/settings/policies/{kind}",

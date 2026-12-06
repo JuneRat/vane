@@ -26,6 +26,116 @@ const task = (id, name, fields = {}) => ({
   ...fields,
 });
 
+test("sync preview uses unsaved filters and exact byte strings without saving the task", async (t) => {
+  const previews = [], writes = [];
+  const page = await consolePage(t, { handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/v1/previews/sync-filter") {
+      const body = req.postDataJSON(); previews.push(body);
+      return {json:{included:false,category:body.sample.kind === "file" ? "VIDEO" : null,decision:{reason:"excluded_directory",pattern:"Extras",component:"Extras"}}};
+    }
+    if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method())) writes.push(path);
+  }});
+  await go(page, "tasks/a/settings");
+  await page.getByText("高级设置 · 同步过滤、元数据与删除保护", {exact:true}).click();
+  await page.getByLabel("排除目录名（每行一条）", {exact:true}).fill(" Extras ");
+  await page.getByLabel("最小视频体积（MiB）", {exact:true}).fill("2.5");
+  await page.getByLabel("连续缺失扫描次数", {exact:true}).fill("");
+  await page.getByLabel("样例目录（相对任务根）", {exact:true}).fill("Movie/Extras");
+  await page.getByLabel("样例大小（字节）", {exact:true}).fill("18446744073709551615");
+  await page.getByLabel("样例文件名", {exact:true}).press("Enter");
+  await page.getByRole("button", {name:"试跑同步过滤",exact:true}).click();
+  await page.getByRole("status").filter({hasText:"目录「Extras」命中排除规则「Extras」"}).waitFor();
+  assert.deepEqual(previews[0].sync_options.exclude_dirs, ["Extras"]);
+  assert.equal(previews[0].sync_options.min_video_bytes, 2621440);
+  assert.equal(previews[0].sample.size_bytes, "18446744073709551615");
+  await page.getByLabel("排除目录名（每行一条）", {exact:true}).fill("Extras\nTrailers");
+  assert.equal(await page.getByRole("status").filter({hasText:"命中排除规则"}).count(), 0);
+  await page.getByLabel("样例大小（字节）", {exact:true}).fill("18446744073709551616");
+  assert.equal(await page.getByRole("status").filter({hasText:"命中排除规则"}).count(), 0);
+  await page.getByRole("button", {name:"试跑同步过滤",exact:true}).click();
+  await page.getByRole("alert").filter({hasText:"样例大小须为"}).waitFor();
+  assert.equal(previews.length, 1, "invalid byte size is rejected before sending");
+  await page.getByLabel("样例类型", {exact:true}).selectOption("directory");
+  await page.getByRole("button", {name:"试跑同步过滤",exact:true}).click();
+  await page.getByRole("status").filter({hasText:"命中排除规则"}).waitFor();
+  assert.deepEqual(previews[1].sample, {kind:"directory",path:"Movie/Extras"});
+  assert.deepEqual(writes, []);
+});
+
+test("playback preview submits draft order and clears results after edits and late responses", async (t) => {
+  const previews = [], writes = [];
+  let release;
+  const page = await consolePage(t, { async handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/v1/previews/playback-rules") {
+      previews.push(req.postDataJSON());
+      if (previews.length === 1) await new Promise((resolve) => { release = resolve; });
+      if (previews.length === 3) return {status:400,json:{error:{message:"来源 IP 无效"}}};
+      return {json:previews.length === 2 ? {action:"redirect",matched_rule_index:null} : {action:"origin",matched_rule_index:0}};
+    }
+    if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method())) writes.push(path);
+  }});
+  t.after(() => release?.());
+  await go(page, "settings");
+  await page.getByRole("button", {name:"添加播放规则",exact:true}).click();
+  await page.getByLabel("规则 1 播放方式", {exact:true}).selectOption("origin");
+  await page.getByLabel("规则 1 客户端名称（每行一项）", {exact:true}).fill(" Infuse \nother");
+  await page.getByLabel("模拟媒体用户 ID", {exact:true}).fill("9007199254740993");
+  await page.getByLabel("模拟客户端名称", {exact:true}).fill("Infuse");
+  const first = page.waitForRequest((req) => req.url().endsWith("/previews/playback-rules"));
+  await page.getByRole("button", {name:"试跑播放规则",exact:true}).click();
+  await first;
+  assert.equal(await page.getByRole("button", {name:"试跑播放规则",exact:true}).isDisabled(), true);
+  await page.getByLabel("模拟客户端名称", {exact:true}).fill("edited");
+  release();
+  await page.getByRole("button", {name:"试跑播放规则",exact:true}).click();
+  await page.getByRole("status").filter({hasText:"未命中任何规则，使用默认直链"}).waitFor();
+  assert.equal(await page.getByRole("status").filter({hasText:"首条命中规则"}).count(), 0);
+  assert.deepEqual(previews[0].rules[0].clients, ["Infuse", "other"]);
+  assert.equal(previews[0].sample.user_id, "9007199254740993");
+  assert.equal(previews[0].sample.source_ip, null);
+  await page.getByLabel("模拟来源 IP", {exact:true}).fill("bad");
+  await page.getByRole("button", {name:"试跑播放规则",exact:true}).click();
+  await page.getByRole("alert").filter({hasText:"来源 IP 无效"}).waitFor();
+  await page.getByLabel("模拟来源 IP", {exact:true}).fill("2001:db8::1");
+  await page.getByRole("button", {name:"添加播放规则",exact:true}).click();
+  await page.getByLabel("规则 2 UA 子串（每行一项）", {exact:true}).fill("legacy");
+  await page.getByRole("button", {name:"上移规则 2",exact:true}).click();
+  await page.getByRole("button", {name:"试跑播放规则",exact:true}).click();
+  await page.getByRole("status").filter({hasText:"首条命中规则 1"}).waitFor();
+  assert.deepEqual(previews[3].rules[0].user_agents, ["legacy"]);
+  await page.getByRole("button", {name:"移除规则 1",exact:true}).click();
+  assert.equal(await page.getByRole("status").filter({hasText:"首条命中规则"}).count(), 0);
+  assert.deepEqual(writes, []);
+});
+
+test("rule previews fit mobile and desktop themes with long explanations", async (t) => {
+  const page = await consolePage(t, { extra:{"/api/v1/settings/policies":policySettings({playback_rules:{source:"startup",version:null,value:[{action:"origin",clients:[],user_agents:[],user_ids:[],source_cidrs:[]}]}})}, handle(req) {
+    if (req.url().endsWith("/previews/sync-filter")) return {json:{included:false,category:"VIDEO",decision:{reason:"excluded_file",pattern:"长".repeat(128)}}};
+    if (req.url().endsWith("/previews/playback-rules")) return {json:{action:"origin",matched_rule_index:0}};
+  }});
+  await mkdir(new URL("../../target/web-preview-review/",import.meta.url),{recursive:true});
+  for (const route of ["tasks/a/settings", "settings"]) {
+    await go(page, route);
+    if (route.startsWith("tasks/")) await page.getByText("高级设置 · 同步过滤、元数据与删除保护", {exact:true}).click();
+    const title = route.startsWith("tasks/") ? "试跑同步过滤" : "试跑播放规则";
+    await page.getByRole("button", {name:title,exact:true}).click();
+    await page.getByRole("status").filter({hasText:route.startsWith("tasks/") ? "命中排除规则" : "首条命中规则"}).waitFor();
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({width,height:900});
+      for (const theme of ["light","dark"]) {
+        if (width===390) await page.getByRole("button",{name:"打开导航",exact:true}).click();
+        await page.getByLabel("外观",{exact:true}).selectOption(theme);
+        if (width===390) await page.getByRole("button",{name:"打开导航",exact:true}).click();
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await page.screenshot({path:new URL(`../../target/web-preview-review/${route.startsWith("tasks/") ? "sync" : "playback"}-${width}-${theme}.png`,import.meta.url).pathname,fullPage:true,animations:"disabled"});
+      }
+    }
+  }
+});
+
 test("task filters and automatic prewarm round trip independently", async (t) => {
   const current = task("a", "电影"), warm = prewarm();
   let saved;
@@ -3983,6 +4093,7 @@ test("daily settings edit ordered rules, rewrite domains and confirmed history l
   await page.getByRole("button",{name:"上移规则 2",exact:true}).click();
   await page.getByRole("button",{name:"保存播放规则",exact:true}).click();
   await page.getByRole("status").filter({hasText:"播放规则已保存"}).waitFor();
+  await page.getByRole("status").filter({hasText:"播放规则已保存"}).getByRole("button",{name:"关闭提示",exact:true}).click();
   assert.equal(writes[0][0],"playback_rules");
   assert.equal(writes[0][1].expected_version,null);
   assert.deepEqual(writes[0][1].value[0].clients,["Infuse"]);
@@ -3993,6 +4104,7 @@ test("daily settings edit ordered rules, rewrite domains and confirmed history l
   await page.getByLabel("改写 1 目标地址",{exact:true}).fill("https://relay.example/115");
   await page.getByRole("button",{name:"保存直链改写",exact:true}).click();
   await page.getByRole("status").filter({hasText:"直链改写已保存"}).waitFor();
+  await page.getByRole("status").filter({hasText:"直链改写已保存"}).getByRole("button",{name:"关闭提示",exact:true}).click();
   assert.deepEqual(writes[1],["direct_link_rewrites",{expected_version:null,value:[{from_host:"cdn.example",to_base:"https://relay.example/115"}]}]);
   await page.getByLabel("运行记录保留天数",{exact:true}).fill("7");
   await page.getByLabel("每任务保留运行条数",{exact:true}).fill("20");

@@ -4,11 +4,12 @@
 
 ## 覆盖范围
 
-`crates/vane-server/tests/browser_e2e.rs` 启动正式 `App` 组合根，注册原生 `Open115Driver`；`web/tests/real-backend.e2e.mjs` 用 Chromium 操作嵌入前端、访问真实 HTTP API，未拦截或替换 Vane 响应。三条顺序流程共用一次入库结果：
+`crates/vane-server/tests/browser_e2e.rs` 启动正式 `App` 组合根，注册原生 `Open115Driver`；`web/tests/real-backend.e2e.mjs` 用 Chromium 操作嵌入前端、访问真实 HTTP API，未拦截或替换 Vane 响应。以下流程共用同一隔离环境：
 
 1. 在任务界面创建任务、读取并绑定媒体库、手动扫描 `/`，等待真实运行 `COMPLETED`，打开文件详情核对字符串 ID `9007199254740993`；刷新后通过真实 HttpOnly Cookie 恢复页面，写请求使用 CSRF nonce，浏览器存储只允许外观偏好。
 2. 使用有权客户端身份访问代理的 Emby `stream`，验证单跳 `302`、Location 和浏览器跟随后本地 CDN 的 `200`/响应正文。
 3. 在映射及取链缓存已填充后，验证无令牌 `401`、有效但无项目权限 `404`、失效令牌 `401`；从管理界面移除绑定后，原有权令牌立即 `404`。拒绝响应无 Location，不能再取链、访问 CDN 或回源中继媒体。
+4. 规则试跑扩展：创建任务前对未保存的排除目录规则试跑，确认返回真实命中原因且任务列表仍为空；播放规则编辑器对模拟用户 ID/IPv6 试跑，确认首条命中及缺身份默认回退，已保存策略/修订与 CDN 请求数均不变。
 
 浏览器完成后，Rust 从 PG 仓储独立读取 ACTIVE 文件和 FULL/COMPLETED 运行，核对本地 STRM 的完整字节、字符串文件 ID、play key 和解除绑定的落库结果。同目录的非托管标记文件须原样保留。115 协议夹具的 `downurl` 总调用数和 CDN 媒体请求数均须为 1，并核对取链/下载的 UA 一致及 CDN 无管理员/媒体凭据。
 

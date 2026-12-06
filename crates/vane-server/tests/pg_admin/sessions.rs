@@ -133,6 +133,48 @@ async fn login(app: &Arc<vane_server::App>, token: &str) -> (String, String) {
 
 #[tokio::test]
 #[ignore]
+async fn rule_previews_require_admin_and_csrf_and_leave_business_state_unchanged() {
+    use serde_json::json;
+    event_cases::with_event_database(|pool| async move {
+        let fx = browser_fixture(&pool, None).await;
+        let (cookie, csrf) = login(&fx.app, TOKEN).await;
+        let before = business_preview_snapshot(&pool).await;
+        let rules = fx.app.cfg().playback_rules.clone();
+        let requests = fx._wire.received_requests().await.unwrap().len();
+        for (path, body, expected) in [
+            ("/api/v1/previews/sync-filter", json!({"sync_options":{"exclude_dirs":["Extras"]},"sample":{"kind":"file","directory":"Movie/Extras","name":"movie.mkv","size_bytes":"9007199254740993"}}), json!({"included":false,"category":"VIDEO","decision":{"reason":"excluded_directory","pattern":"Extras","component":"Extras"}})),
+            ("/api/v1/previews/playback-rules", json!({"rules":[{"action":"origin","user_ids":["9007199254740993"],"source_cidrs":["2001:db8::/32"]}],"sample":{"client":"","user_agent":"","user_id":"9007199254740993","source_ip":"2001:db8::1"}}), json!({"action":"origin","matched_rule_index":0})),
+        ] {
+            assert_eq!(call(&fx.app, "POST", path, None, None, None, None, Some(body.clone())).await.0, 401);
+            assert_eq!(call(&fx.app, "POST", path, Some(&cookie), None, Some(ORIGIN), None, Some(body.clone())).await.0, 403);
+            assert_eq!(call(&fx.app, "POST", path, Some(&cookie), Some(&csrf), Some("http://other.test"), None, Some(body.clone())).await.0, 403);
+            let (status, headers, result) = call(&fx.app, "POST", path, Some(&cookie), Some(&csrf), Some(ORIGIN), None, Some(body.clone())).await;
+            assert_eq!(status, 200, "{result}");
+            assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+            assert_eq!(result, expected);
+            assert_eq!(call(&fx.app, "POST", path, None, None, None, Some(TOKEN), Some(body)).await.2, expected);
+            let (status, _, error) = call(&fx.app, "POST", path, None, None, None, Some(TOKEN), Some(json!({"secret":"must-not-echo"}))).await;
+            assert_eq!(status, 400);
+            assert!(!error.to_string().contains("must-not-echo"));
+            let oversized = if path.ends_with("sync-filter") { 65536 } else { 2 * 1024 * 1024 };
+            let (status, _, error) = call(&fx.app, "POST", path, None, None, None, Some(TOKEN), Some(json!({"sample":"x".repeat(oversized)}))).await;
+            assert_eq!(status, 400);
+            assert_eq!(error["error"]["code"], "bad_request");
+        }
+        assert_eq!(business_preview_snapshot(&pool).await, before);
+        assert_eq!(fx.app.cfg().playback_rules, rules);
+        assert_eq!(fx._wire.received_requests().await.unwrap().len(), requests);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}
+
+async fn business_preview_snapshot(pool: &PgPool) -> serde_json::Value {
+    sqlx::query_scalar("SELECT jsonb_build_object('settings', (SELECT count(*) FROM application_settings), 'tasks', (SELECT count(*) FROM sync_tasks), 'runs', (SELECT count(*) FROM sync_runs), 'files', (SELECT count(*) FROM media_files), 'pending', (SELECT count(*) FROM pending_deletes), 'revision', (SELECT to_jsonb(r) FROM route_config_state r))")
+        .fetch_one(pool).await.unwrap()
+}
+
+#[tokio::test]
+#[ignore]
 async fn browser_session_restores_admin_endpoints_and_keeps_other_credentials_separate() {
     event_cases::with_event_database(|pool| async move {
         let fx = browser_fixture(&pool, None).await;

@@ -141,6 +141,17 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     await page.getByLabel("远端根目录 ID", { exact: true }).fill("9");
     await page.getByLabel("远端根路径", { exact: true }).fill("/Movies");
     await page.getByLabel("本地媒体目录", { exact: true }).fill(fixture.media_root);
+    await page.getByText("高级设置 · 同步过滤、元数据与删除保护", { exact: true }).click();
+    await page.getByLabel("排除目录名（每行一条）", { exact: true }).fill("Extras");
+    await page.getByLabel("样例目录（相对任务根）", { exact: true }).fill("Movie/Extras");
+    const filtered = await submitted(page, "POST", "/api/v1/previews/sync-filter",
+      page.getByRole("button", { name: "试跑同步过滤", exact: true }), 200);
+    assert.equal(filtered.data.included, false);
+    assert.equal(filtered.data.decision.reason, "excluded_directory");
+    assert.equal(filtered.data.decision.pattern, "Extras");
+    await page.getByRole("status").filter({ hasText: "目录「Extras」命中排除规则「Extras」" }).waitFor();
+    assert.deepEqual((await browserApi(page, "/api/v1/sync-tasks")).data, [], "preview does not create the unsaved task");
+    await page.getByLabel("排除目录名（每行一条）", { exact: true }).fill("");
     const created = await submitted(page, "POST", "/api/v1/sync-tasks",
       page.getByRole("button", { name: "保存任务", exact: true }), 201);
     taskId = created.data.id;
@@ -236,6 +247,29 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     refused = true;
   });
   if (!refused) return;
+
+  await t.test("playback preview evaluates an unsaved draft without changing live policies", async () => {
+    const before = (await browserApi(page, "/api/v1/settings/policies")).data;
+    await go(page, "settings");
+    await page.getByRole("button", { name: "添加播放规则", exact: true }).click();
+    await page.getByLabel("规则 1 播放方式", { exact: true }).selectOption("origin");
+    await page.getByLabel("规则 1 媒体用户 ID（每行一项）", { exact: true }).fill("9007199254740993");
+    await page.getByLabel("规则 1 来源 CIDR（每行一项）", { exact: true }).fill("2001:db8::/32");
+    await page.getByLabel("模拟媒体用户 ID", { exact: true }).fill("9007199254740993");
+    await page.getByLabel("模拟来源 IP", { exact: true }).fill("2001:db8::1");
+    const preview = await submitted(page, "POST", "/api/v1/previews/playback-rules",
+      page.getByRole("button", { name: "试跑播放规则", exact: true }), 200);
+    assert.deepEqual(preview.data, { action: "origin", matched_rule_index: 0 });
+    await page.getByRole("status").filter({ hasText: "首条命中规则 1" }).waitFor();
+    const after = (await browserApi(page, "/api/v1/settings/policies")).data;
+    assert.deepEqual(after.playback_rules, before.playback_rules);
+    assert.equal(after.revision, before.revision);
+    await page.getByLabel("模拟媒体用户 ID", { exact: true }).fill("");
+    const fallback = await submitted(page, "POST", "/api/v1/previews/playback-rules",
+      page.getByRole("button", { name: "试跑播放规则", exact: true }), 200);
+    assert.deepEqual(fallback.data, { action: "redirect", matched_rule_index: null });
+    assert.equal(cdnResponses, 1, "simulated policy never fetches media");
+  });
 
   assert.deepEqual(pageErrors, [], "no uncaught errors from the real frontend");
   assert.deepEqual(await page.evaluate(() => window.cspViolations), [], "the embedded CSP remains enforced");

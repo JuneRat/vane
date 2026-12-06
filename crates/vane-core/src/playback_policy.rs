@@ -28,6 +28,13 @@ pub struct PlaybackRule {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PlaybackPolicy(Vec<PlaybackRule>);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct PlaybackDecision {
+    pub action: PlaybackAction,
+    /// Zero-based position in the submitted rules; None means default redirect.
+    pub matched_rule_index: Option<usize>,
+}
+
 impl PlaybackPolicy {
     pub fn new(rules: Vec<PlaybackRule>) -> Result<Self, InvariantError> {
         if rules.len() > 64 {
@@ -71,25 +78,33 @@ impl PlaybackPolicy {
         user: Option<&str>,
         ip: Option<IpAddr>,
     ) -> PlaybackAction {
+        self.evaluate(client, ua, user, ip).action
+    }
+
+    pub fn evaluate(
+        &self,
+        client: &str,
+        ua: &str,
+        user: Option<&str>,
+        ip: Option<IpAddr>,
+    ) -> PlaybackDecision {
         let ua = ua.to_ascii_lowercase();
-        self.0
-            .iter()
-            .find(|rule| {
-                (rule.clients.is_empty()
-                    || rule.clients.iter().any(|c| c.eq_ignore_ascii_case(client)))
-                    && (rule.user_agents.is_empty()
-                        || rule
-                            .user_agents
-                            .iter()
-                            .any(|pattern| ua.contains(&pattern.to_ascii_lowercase())))
-                    && (rule.user_ids.is_empty()
-                        || user.is_some_and(|id| rule.user_ids.iter().any(|u| u == id)))
-                    && (rule.source_cidrs.is_empty()
-                        || ip.is_some_and(|ip| {
-                            rule.source_cidrs.iter().any(|cidr| cidr.contains(ip))
-                        }))
-            })
-            .map_or(PlaybackAction::Redirect, |rule| rule.action)
+        let matched = self.0.iter().enumerate().find(|(_, rule)| {
+            (rule.clients.is_empty() || rule.clients.iter().any(|c| c.eq_ignore_ascii_case(client)))
+                && (rule.user_agents.is_empty()
+                    || rule
+                        .user_agents
+                        .iter()
+                        .any(|pattern| ua.contains(&pattern.to_ascii_lowercase())))
+                && (rule.user_ids.is_empty()
+                    || user.is_some_and(|id| rule.user_ids.iter().any(|u| u == id)))
+                && (rule.source_cidrs.is_empty()
+                    || ip.is_some_and(|ip| rule.source_cidrs.iter().any(|cidr| cidr.contains(ip))))
+        });
+        PlaybackDecision {
+            action: matched.map_or(PlaybackAction::Redirect, |(_, rule)| rule.action),
+            matched_rule_index: matched.map(|(index, _)| index),
+        }
     }
 }
 
@@ -180,6 +195,74 @@ impl DirectLinkRewrites {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explanations_identify_first_match_default_and_missing_selectors() {
+        let policy = PlaybackPolicy::new(serde_json::from_value(serde_json::json!([
+            {"action":"origin","clients":["Other","Infuse"],"user_agents":["old","infuse"],"user_ids":["alice","9007199254740993"],"source_cidrs":["192.168.1.0/24","2001:db8::/32"]},
+            {"action":"redirect","user_agents":["infuse"]}
+        ])).unwrap()).unwrap();
+        for ip in ["192.168.1.9", "2001:db8::1"] {
+            let decision = policy.evaluate(
+                "INFUSE",
+                "Infuse/8",
+                Some("9007199254740993"),
+                Some(ip.parse().unwrap()),
+            );
+            assert_eq!(
+                decision,
+                PlaybackDecision {
+                    action: PlaybackAction::Origin,
+                    matched_rule_index: Some(0)
+                }
+            );
+            assert_eq!(
+                decision.action,
+                policy.action(
+                    "INFUSE",
+                    "Infuse/8",
+                    Some("9007199254740993"),
+                    Some(ip.parse().unwrap())
+                )
+            );
+        }
+        for (client, user, ip) in [
+            ("Infuse", None, Some("192.168.1.9")),
+            ("Infuse", Some("Alice"), Some("192.168.1.9")),
+            ("Infuse", Some("alice"), None),
+            ("Infuse", Some("alice"), Some("192.168.2.9")),
+            ("Infuse mobile", Some("alice"), Some("192.168.1.9")),
+        ] {
+            let ip = ip.map(|ip| ip.parse().unwrap());
+            let decision = policy.evaluate(client, "Infuse/8", user, ip);
+            assert_eq!(
+                decision,
+                PlaybackDecision {
+                    action: PlaybackAction::Redirect,
+                    matched_rule_index: Some(1)
+                }
+            );
+            assert_eq!(decision.action, policy.action(client, "Infuse/8", user, ip));
+        }
+        assert_eq!(
+            policy.evaluate("", "", None, None),
+            PlaybackDecision {
+                action: PlaybackAction::Redirect,
+                matched_rule_index: None
+            }
+        );
+        let catch_all = PlaybackPolicy::new(
+            serde_json::from_value(serde_json::json!([
+                {"action":"origin"}, {"action":"redirect"}
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            catch_all.evaluate("", "", None, None).matched_rule_index,
+            Some(0)
+        );
+    }
 
     #[test]
     fn first_matching_rule_requires_all_selectors_and_handles_missing_identity() {
