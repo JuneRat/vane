@@ -16,6 +16,8 @@
 - **集成测试执行**：依赖真实 PG 18 的集成测试标记 `#[ignore]`，由 CI 独立拉起 `postgres:18-alpine` 执行 `cargo test --workspace -- --ignored`。测试统一从 `VANE_TEST_DATABASE_URL` 读取连接串（CI 由 service 容器注入；既有 PG 用例在本地未设置时跳过）。每个用例使用 UUID 后缀的独立命名，可在同一数据库上重复执行。事件工作器会遍历所有启用账号，相关服务端测试使用独立临时数据库，避免不同主密钥与 HTTP Mock 相互干扰；测试成功或 panic 后均删除临时库。[浏览器真实后端贯通用例](browser-e2e.md) 要求 CREATEDB，并仅迁移新建测试库；显式执行缺少 PG/Node/Chromium 时失败，避免把未执行算作通过。默认 Workspace 测试仍无需外部服务。
 - **版本化迁移**：`crates/vane-db/migrations/` 由 `sqlx::migrate!()` 内嵌，`0001_init.sql` 为 Phase 1 基线，`0002_phase2.sql` 为 Phase 2 增量，`0003_alert_cooldowns.sql` 增加告警冷却时间，`0004_task_prewarm.sql` 增加预热配置表，`0005_resolver_isolation.sql` 增加实例隔离字段与索引。封板后追加 `0006_panel_controls.sql`（停止运行、单次预热及预热到期索引重建）、`0007_run_progress.sql`（运行进度）、`0008_managed_files.sql`（文件目录索引）、`0009_event_sync.sql`（独立事件凭据、提示队列及扫描范围）、`0010_event_batches.sql`（批次受理版本、聚合期限和索引）、`0011_task_sync_options.sql`（任务同步策略）、`0012_targeted_prewarm.sql`（定向预热）、`0013_run_retention.sql`（历史保留与事件累计计数）和 `0014_event_observability.sql`（事件告警期限、观察窗口检测与待核对索引）。迁移文件**只能追加**，已执行文件不得改写；既有表和列禁止删除、重命名或改类型。新增列须可空或带兼容默认值，新子系统可追加表和索引；`0006` 只重建派生的预热到期索引，不删除业务数据。`tests/literals.rs` 对**每个**迁移文件校验受控字面量，`phase1_rows_survive_the_phase2_migration_in_place` 在一次性数据库里只应用 `0001` → 写入 Phase 1 真实形态的行 → 用完整迁移器补齐后续版本 → 用新 Row/仓储读回，证明原地升级无损可读。
 
+后续迁移索引：`0015_application_settings.sql` 增加全局应用设置表；`0016_account_115_identities.sql` 增加账号的 115 真实身份与授权会话绑定；`0017_route_config_revision.sql` 增加持久化路由修订及任务根、媒体服务器和绑定变更触发器；`0018_operator_policies.sql` 将通知、播放规则、直链改写和历史保留设置变更接入同一修订。完整迁移序列为 `0001–0018`，分别参见本文后续设置/身份/策略章节及 [路由恢复](operations-p2.md#core-独立恢复后的-proxy-收敛)、[日常策略](admin-policies.md)。该索引只描述已有结构，不代表新候选已完成升级与恢复验收。
+
 ---
 
 ## 2. 核心 10 表与预热扩展表契约

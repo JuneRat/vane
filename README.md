@@ -5,6 +5,7 @@
 当前开发版本：`0.4.0-dev`。`v0.3.0` 为已封板里程碑；开发线的升级限制和验证范围见下方文档。
 
 当前优先级与实际完成情况见 [0.4 任务核对](docs/roadmap-0.4.md)，事件告警和监控配置见 [115 运维闭环](docs/operations-p0.md)。
+实现状态、待验收项、工程落差与后续范围的汇总见 [项目现状报告](project_status_analysis.md)。
 Intel NAS 镜像的构建来源、升级/恢复结果与真机待测范围见 [0.4 候选验收](docs/acceptance-0.4-candidate.md)。
 
 ## 部署与使用
