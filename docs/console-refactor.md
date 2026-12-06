@@ -22,7 +22,7 @@
 - 前端：`npm ci --ignore-scripts`、typecheck、lint、build、`npm test`。离线 Playwright 保留原有 22 项业务回归，增加 401 生命周期、独立 Webhook 401、停用 FULL 确认与运行深链、过期账号/归一化草稿、390px/1440px 浅深色布局；所有用例使用真实 CSP 响应头并检查浏览器错误与 CSP 违规。
 - Linux 构建：`docker build --target web .` 验证 Tailwind v4 的原生可选依赖在 `npm ci --ignore-scripts` 下可用。构建产物提交于 `web/dist`；回归截图仅生成在已忽略的 `target/web-console-review/`。
 
-部署需重建含本次后端和前端产物的镜像。管理员 Token 仍只在内存中；刷新浏览器后需重新输入。
+部署需重建含本次后端和前端产物的镜像。本批次采用内存 Admin Token；2026-12-06 已由 [可撤销浏览器会话](browser-sessions.md) 替代，刷新可恢复，令牌不持久化到浏览器存储。
 
 ## 首轮验收结果
 

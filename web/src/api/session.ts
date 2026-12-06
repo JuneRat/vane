@@ -1,0 +1,39 @@
+import { ApiError } from "./client";
+
+export type BrowserSession = { csrf_token: string; expires_at: string };
+
+async function request(method: string, headers: Record<string, string>, signal?: AbortSignal) {
+  const response = await fetch("/api/v1/session", {
+    method, headers, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000),
+    credentials: "same-origin", cache: "no-store", redirect: "error",
+  });
+  if (!response.ok && response.status !== 401) {
+    const value = await response.json().catch(() => null);
+    throw new ApiError(response.status, value?.error?.message || "会话请求失败", value?.error?.code);
+  }
+  return response;
+}
+
+async function view(response: Response): Promise<BrowserSession> {
+  const value = await response.json();
+  if (typeof value?.csrf_token !== "string" || !/^[a-f0-9]{64}$/.test(value.csrf_token)
+    || typeof value?.expires_at !== "string" || !Number.isFinite(Date.parse(value.expires_at))) {
+    throw new ApiError(502, "浏览器会话响应无效，请重试");
+  }
+  return value;
+}
+
+export async function startSession(token: string): Promise<BrowserSession> {
+  const response = await request("POST", { Authorization: "Bearer " + token, "X-Vane-Client": "browser" });
+  if (response.status === 401) throw new ApiError(401, "管理员令牌无效，请重新输入");
+  return view(response);
+}
+
+export async function restoreSession(signal?: AbortSignal): Promise<BrowserSession | undefined> {
+  const response = await request("GET", { "X-Vane-Client": "browser" }, signal);
+  return response.status === 401 ? undefined : view(response);
+}
+
+export async function endSession(session: BrowserSession): Promise<void> {
+  await request("DELETE", { "X-Vane-CSRF": session.csrf_token });
+}

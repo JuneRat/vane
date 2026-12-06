@@ -27,7 +27,7 @@ all 在管理接口保存服务器后跟随路由变更；proxy 在下一份有�
 
 ## 播放分流观测
 
-Admin Bearer 保护的 `GET /api/v1/playback-stats` 返回 `{"items":[...],"scope":"process_lifetime"}`。每项含 `node_id`、`server_id`、可空 `task_id`，以及十进制字符串 `redirects`、`origins`、`transcodes`。服务器详情和任务媒体页按对应范围合并显示比例，使用大整数求和。
+Admin 鉴权保护的 `GET /api/v1/playback-stats` 返回 `{"items":[...],"scope":"process_lifetime"}`。每项含 `node_id`、`server_id`、可空 `task_id`，以及十进制字符串 `redirects`、`origins`、`transcodes`。服务器详情和任务媒体页按对应范围合并显示比例，使用大整数求和。
 
 计数为成功的播放入口请求：302 记直链；显式策略或 HEAD 透传的成功 2xx 记普通回源；渐进式转码和 HLS master/main 清单的成功 2xx 记转码回源。不计 HLS 分片、失败响应、字幕、PlaybackInfo 和外部/本地版本。包含下载与 Range，**不是播放人数或唯一会话**。能确定任务时归到任务，否则 `task_id=null`；未缓存映射的转码可能只能归到实例，任务页不包含未知任务计数。观测不新增权限查询。
 

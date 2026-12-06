@@ -1,17 +1,18 @@
 import { Input, Field } from "../components/ui/FormControls";
-import { useState } from "react";
-import { client } from "../api";
+import { useRef, useState } from "react";
+import { startSession, type BrowserSession } from "../api";
 import { Button } from "../components/ui/Button";
 export function LoginPage({
   onLogin,
   message,
 }: {
-  onLogin: (token: string) => void;
+  onLogin: (session: BrowserSession) => void;
   message: string;
 }) {
   const [token, setToken] = useState(""),
     [error, setError] = useState(message),
     [busy, setBusy] = useState(false);
+  const pending = useRef(false);
   return (
     <main className="grid min-h-screen place-items-center bg-[radial-gradient(ellipse_at_top_left,var(--accent-soft),var(--bg)_60%)] p-6">
       <div className="w-full max-w-[440px] rounded-[20px] border border-line bg-surface p-7 shadow-panel md:p-[42px]">
@@ -34,16 +35,18 @@ export function LoginPage({
           className="[&>button]:mt-3 [&>label]:mb-4 [&>section]:mb-[18px] my-7"
           onSubmit={async (e) => {
             e.preventDefault();
+            if (pending.current) return;
+            pending.current = true;
             setBusy(true);
             setError("");
             try {
-              await client(token)("/api/v1/overview");
-              const credential = token;
+              const session = await startSession(token);
               setToken("");
-              onLogin(credential);
+              onLogin(session);
             } catch (e) {
               setError(String(e));
             } finally {
+              pending.current = false;
               setBusy(false);
             }
           }}
@@ -71,7 +74,8 @@ export function LoginPage({
           </p>
         )}
         <small className="block font-normal wrap-anywhere text-xs text-muted">
-          令牌仅保留在当前页面内存，刷新后需要重新输入。
+          登录后刷新可恢复浏览器会话，最长 12 小时，空闲 2 小时到期。
+          退出、服务重启或管理员令牌轮换会使会话失效；管理员令牌不保存到浏览器存储。
         </small>
       </div>
     </main>

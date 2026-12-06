@@ -1,5 +1,6 @@
 import { errors } from "../lib/labels";
 import type { Call } from "./types";
+import type { BrowserSession } from "./session";
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -14,7 +15,7 @@ export class ApiError extends Error {
   }
 }
 export function client(
-  token: string,
+  credential: string | BrowserSession,
   signal?: AbortSignal,
   onUnauthorized?: () => void,
 ): Call {
@@ -32,8 +33,11 @@ export function client(
           : (requestSignal ?? signal),
       redirect: "error",
       cache: "no-store",
+      credentials: typeof credential === "string" ? "omit" : "same-origin",
       headers: {
-        Authorization: "Bearer " + token,
+        ...(typeof credential === "string"
+          ? { Authorization: "Bearer " + credential }
+          : { "X-Vane-CSRF": credential.csrf_token, "X-Vane-Client": "browser" }),
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),

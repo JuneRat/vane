@@ -308,12 +308,13 @@ const managedFile = (id, fields = {}) => ({
 
 async function consolePage(
   t,
-  { runs = [], pending = [], review, handle, extra = {}, clock = false, beforeLogin, readyHeading = "近期运行" } = {},
+  { runs = [], pending = [], review, handle, extra = {}, clock = false, beforeLogin, readyHeading = "近期运行", sessionHandle, autoLogin = true } = {},
 ) {
   const browser = await chromium.launch({
     channel: process.env.PLAYWRIGHT_CHANNEL,
   });
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
   page.setDefaultTimeout(5000);
   const pageErrors = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -374,8 +375,35 @@ async function consolePage(
     "/assets/app.js": ["assets/app.js", "text/javascript"],
     "/assets/app.css": ["assets/app.css", "text/css"],
   };
-  await page.route("**/*", async (route) => {
+  const session = { active: false, serial: 0, csrf: "", cookie: "", expires_at: "2099-12-03T16:00:00Z" };
+  await page.context().route("**/*", async (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path === "/api/v1/session") {
+      const req = route.request();
+      const override = await sessionHandle?.(req, session);
+      if (override) { await route.fulfill(override); return; }
+      if (req.method() === "POST" && req.headers().authorization === "Bearer test" && req.headers()["x-vane-client"] === "browser") {
+        session.active = true;
+        session.serial++;
+        session.cookie = session.serial.toString(16).padStart(64, "0");
+        session.csrf = (session.serial + 100).toString(16).padStart(64, "0");
+        await route.fulfill({ json: { csrf_token: session.csrf, expires_at: session.expires_at }, headers: { "set-cookie": `vane_admin_session=${session.cookie}; Path=/api/v1; HttpOnly; SameSite=Strict` } });
+        return;
+      }
+      const cookies = (await req.allHeaders()).cookie || "";
+      const matchesCookie = cookies.split(";").some((pair) => pair.trim() === `vane_admin_session=${session.cookie}`);
+      if (session.active && matchesCookie && req.method() === "GET") {
+        await route.fulfill({ json: { csrf_token: session.csrf, expires_at: session.expires_at } });
+        return;
+      }
+      if (req.method() === "DELETE" && (!session.active || req.headers()["x-vane-csrf"] === session.csrf)) {
+        session.active = false;
+        await route.fulfill({ status: 204, headers: { "set-cookie": "vane_admin_session=; Path=/api/v1; HttpOnly; SameSite=Strict; Max-Age=0" } });
+        return;
+      }
+      await route.fulfill({ status: 401, json: { error: { code: "unauthorized", message: "session expired" } }, headers: { "set-cookie": "vane_admin_session=; Path=/api/v1; HttpOnly; SameSite=Strict; Max-Age=0" } });
+      return;
+    }
     if (handle) {
       const response = await handle(route.request());
       if (response) {
@@ -426,6 +454,7 @@ async function consolePage(
   });
   await page.goto("http://vane.test/");
   await beforeLogin?.(page);
+  if (!autoLogin) return page;
   await page.getByLabel("管理员令牌").fill("test");
   await page.getByRole("button", { name: "进入控制面" }).click();
   await page.getByRole("heading", { name: readyHeading, exact: true }).waitFor();
@@ -2026,7 +2055,7 @@ test("resident polling fetches only overview and an admin 401 ends the entire se
   await page.clock.runFor(10001);
   await page.getByLabel("管理员令牌").waitFor();
   await page
-    .getByText("管理员令牌已失效或已轮换，请重新输入", { exact: true })
+    .getByText("浏览器会话已到期、被撤销或管理员令牌已轮换，请重新登录", { exact: true })
     .waitFor();
   assert.equal(await page.getByLabel("管理员令牌").inputValue(), "");
   release?.();
@@ -4071,4 +4100,140 @@ test("policy application status and stale reads stay visible in mobile and deskt
       await page.screenshot({path:new URL(`../../target/web-policy-review/settings-${width}-${theme}.png`,import.meta.url).pathname,fullPage:true,animations:"disabled"});
     }
   }
+});
+
+test("browser session restores after refresh with HttpOnly cookie and no stored credentials", async (t) => {
+  const sessionCalls = [], adminHeaders = [];
+  const page = await consolePage(t, {
+    sessionHandle(req) { sessionCalls.push(req.method()); },
+    async handle(req) {
+      if (new URL(req.url()).pathname.startsWith("/api/")) adminHeaders.push(await req.allHeaders());
+    },
+  });
+  await page.reload();
+  await page.getByRole("heading", { name: "近期运行", exact: true }).waitFor();
+  assert.deepEqual(sessionCalls, ["GET", "POST", "GET"]);
+  assert.equal(await page.getByLabel("管理员令牌").count(), 0);
+  assert(adminHeaders.length > 0);
+  for (const headers of adminHeaders) {
+    assert.equal(headers.authorization, undefined);
+    assert.match(headers["x-vane-csrf"], /^[a-f0-9]{64}$/);
+    assert.match(headers.cookie, /vane_admin_session=/);
+  }
+  const cookie = (await page.context().cookies()).find((value) => value.name === "vane_admin_session");
+  assert.equal(cookie.httpOnly, true);
+  assert.equal(cookie.path, "/api/v1");
+  assert.equal(cookie.sameSite, "Strict");
+  assert.equal(cookie.expires, -1);
+  assert.equal(await page.evaluate(() => document.cookie.includes("vane_admin_session")), false);
+  assert.deepEqual(await page.evaluate(() => Object.keys(localStorage)), ["vane_theme"]);
+  assert.deepEqual(await page.evaluate(() => Object.keys(sessionStorage)), []);
+});
+
+test("browser logout revokes its cookie across tabs and cannot restore after refresh", async (t) => {
+  let deletions = 0;
+  const page = await consolePage(t, { sessionHandle(req) { if (req.method() === "DELETE") deletions++; } });
+  const other = await page.context().newPage();
+  other.setDefaultTimeout(5000);
+  await other.goto("http://vane.test/");
+  await other.getByRole("heading", { name: "近期运行", exact: true }).waitFor();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("button", { name: "退出控制面", exact: true }).click();
+  await page.getByLabel("管理员令牌").waitFor();
+  await page.getByText("已退出，浏览器会话已撤销", { exact: true }).waitFor();
+  await other.getByLabel("管理员令牌").waitFor();
+  await other.getByText("此浏览器会话已在其他页面退出，请重新登录", { exact: true }).waitFor();
+  assert.equal(deletions, 1);
+  assert.equal((await page.context().cookies()).some((cookie) => cookie.name === "vane_admin_session"), false);
+  await page.reload();
+  await page.getByLabel("管理员令牌").waitFor();
+  assert.equal(await page.getByLabel("管理员令牌").inputValue(), "");
+  assert.equal(await page.getByRole("heading", { name: "近期运行", exact: true }).count(), 0);
+});
+
+test("failed browser logout preserves the session and allows one explicit retry", async (t) => {
+  let fail = true, deletions = 0;
+  const page = await consolePage(t, { sessionHandle(req) {
+    if (req.method() === "DELETE") {
+      deletions++;
+      if (fail) return { status: 503, json: { error: { code: "unavailable", message: "暂时无法撤销" } } };
+    }
+  }});
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.getByRole("button", { name: "退出控制面", exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "退出未完成，当前会话仍保留" }).waitFor();
+  assert.equal(await page.getByLabel("管理员令牌").count(), 0);
+  assert.equal((await page.context().cookies()).some((cookie) => cookie.name === "vane_admin_session"), true);
+  fail = false;
+  await page.getByRole("button", { name: "退出控制面", exact: true }).click();
+  await page.getByLabel("管理员令牌").waitFor();
+  assert.equal(deletions, 2);
+});
+
+test("session restoration failure can retry the live cookie without another login", async (t) => {
+  let fail = false, logins = 0;
+  const page = await consolePage(t, { sessionHandle(req) {
+    if (req.method() === "POST") logins++;
+    if (req.method() === "GET" && fail) return { status: 503, json: { error: { message: "控制面暂时不可用" } } };
+  }});
+  fail = true;
+  await page.reload();
+  await page.getByRole("heading", { name: "暂时无法恢复会话", exact: true }).waitFor();
+  assert.equal(await page.getByLabel("管理员令牌").count(), 0);
+  fail = false;
+  await page.getByRole("button", { name: "重试恢复", exact: true }).click();
+  await page.getByRole("heading", { name: "近期运行", exact: true }).waitFor();
+  assert.equal(logins, 1);
+});
+
+test("an expired browser session is cleared when restoring and requires a new login", async (t) => {
+  let state, logins = 0;
+  const page = await consolePage(t, { sessionHandle(req, session) {
+    state = session;
+    if (req.method() === "POST") logins++;
+  }});
+  state.active = false;
+  await page.reload();
+  await page.getByLabel("管理员令牌").waitFor();
+  assert.equal(await page.getByLabel("管理员令牌").inputValue(), "");
+  assert.equal((await page.context().cookies()).some((cookie) => cookie.name === "vane_admin_session"), false);
+  await page.getByLabel("管理员令牌").fill("test");
+  await page.getByRole("button", { name: "进入控制面", exact: true }).click();
+  await page.getByRole("heading", { name: "近期运行", exact: true }).waitFor();
+  assert.equal(logins, 2);
+});
+
+test("browser logout waits for draft confirmation before revoking the session", async (t) => {
+  let deletions = 0;
+  const page = await consolePage(t, { sessionHandle(req) { if (req.method() === "DELETE") deletions++; } });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await go(page, "tasks/new");
+  await page.getByLabel("任务名称").fill("退出前草稿");
+  await page.getByRole("button", { name: "退出控制面", exact: true }).click();
+  await confirmDialog(page, { cancel: true });
+  assert.equal(deletions, 0);
+  assert.equal(await page.getByLabel("任务名称").inputValue(), "退出前草稿");
+  await page.getByRole("button", { name: "退出控制面", exact: true }).click();
+  await confirmDialog(page);
+  await page.getByLabel("管理员令牌").waitFor();
+  assert.equal(deletions, 1);
+});
+
+test("a pending browser login cannot create duplicate sessions", async (t) => {
+  let release, logins = 0;
+  t.after(() => release?.());
+  const page = await consolePage(t, { autoLogin: false, async sessionHandle(req) {
+    if (req.method() === "POST") { logins++; await new Promise((resolve) => { release = resolve; }); }
+  }});
+  await page.getByLabel("管理员令牌").fill("test");
+  const started = page.waitForRequest((req) => new URL(req.url()).pathname === "/api/v1/session" && req.method() === "POST");
+  await page.getByRole("button", { name: "进入控制面", exact: true }).click();
+  await started;
+  await page.evaluate(() => {
+    for (let i = 0; i < 3; i++) document.querySelector("form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  assert.equal(logins, 1);
+  release();
+  await page.getByRole("heading", { name: "近期运行", exact: true }).waitFor();
+  assert.equal(logins, 1);
 });

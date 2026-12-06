@@ -1,7 +1,7 @@
 import { Select } from "./components/ui/FormControls";
 import { Button } from "./components/ui/Button";
 import { Badge, type Tone } from "./components/ui/Badge";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   LayoutDashboard,
@@ -22,11 +22,11 @@ import {
   Settings,
   TriangleAlert,
 } from "lucide-react";
-import { client, type Overview } from "./api";
+import { client, restoreSession, endSession, type BrowserSession, type Overview } from "./api";
 import { useRoute, navigate } from "./lib/router";
 import { ConsoleContext } from "./lib/console";
 import { usePollingQuery } from "./hooks/usePollingQuery";
-import { ToastViewport } from "./components/ui/Toast";
+import { toast, ToastViewport } from "./components/ui/Toast";
 import { ConfirmDialog } from "./components/ui/ConfirmDialog";
 import { confirmDiscard } from "./hooks/useUnsavedChanges";
 import { LoginPage } from "./pages/LoginPage";
@@ -94,24 +94,28 @@ const titles: Record<string, string> = {
   playback: "播放诊断",
 };
 function Console({
-  token,
+  session,
   logout,
+  expired,
 }: {
-  token: string;
-  logout: (expired?: boolean) => void;
+  session: BrowserSession;
+  logout: () => Promise<void>;
+  expired: () => void;
 }) {
   const route = useRoute(),
     [seconds, setSeconds] = useState(10),
     [theme, setTheme] = useState<Theme>(savedTheme),
     [drawer, setDrawer] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const logoutPending = useRef(false);
   const [controller] = useState(() => new AbortController());
   const unauthorized = useCallback(() => {
     controller.abort();
-    logout(true);
-  }, [controller, logout]);
+    expired();
+  }, [controller, expired]);
   const call = useMemo(
-    () => client(token, controller.signal, unauthorized),
-    [token, controller, unauthorized],
+    () => client(session, controller.signal, unauthorized),
+    [session, controller, unauthorized],
   );
   const query = usePollingQuery<Overview>(call, "/api/v1/overview", seconds);
   useEffect(() => () => controller.abort(), [controller]);
@@ -250,10 +254,26 @@ function Console({
                 <Monitor size={16} />
               )}
             </label>
-            <Button variant="ghost" onClick={async () => { if (await confirmDiscard()) logout(); }}>
+            <Button variant="ghost" loading={loggingOut} onClick={async () => {
+              if (logoutPending.current) return;
+              logoutPending.current = true;
+              try {
+                if (!await confirmDiscard()) return;
+                setLoggingOut(true);
+                await logout();
+              } catch (error) {
+                toast("退出未完成，当前会话仍保留，请重试：" + String(error), true);
+              } finally {
+                logoutPending.current = false;
+                setLoggingOut(false);
+              }
+            }}>
               <LogOut size={16} />
               退出控制面
             </Button>
+            <small className="block wrap-anywhere px-2.5 text-xs text-muted">
+              会话最晚到期 {date(session.expires_at)}
+            </small>
             <small className="block font-normal wrap-anywhere text-xs text-muted pl-2.5">
               Vane · {query.data?.health.version || "—"}
             </small>
@@ -327,19 +347,61 @@ function Console({
   );
 }
 function App() {
-  const [token, setToken] = useState(""),
-    [message, setMessage] = useState("");
-  const logout = useCallback((expired = false) => {
-    setToken("");
-    setMessage(expired ? "管理员令牌已失效或已轮换，请重新输入" : "");
+  type Auth = { status: "restoring" } | { status: "failed"; message: string }
+    | { status: "anonymous"; message: string } | { status: "authenticated"; session: BrowserSession };
+  const [auth, setAuth] = useState<Auth>({ status: "restoring" });
+  const [retry, setRetry] = useState(0);
+  const channel = useRef<BroadcastChannel | null>(null);
+  const expired = useCallback(() => {
+    setAuth({ status: "anonymous", message: "浏览器会话已到期、被撤销或管理员令牌已轮换，请重新登录" });
   }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    setAuth({ status: "restoring" });
+    restoreSession(AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]))
+      .then((session) => {
+        if (!controller.signal.aborted) setAuth(session
+          ? { status: "authenticated", session }
+          : { status: "anonymous", message: "" });
+      }).catch((error) => {
+        if (!controller.signal.aborted) setAuth({ status: "failed", message: String(error) });
+      });
+    return () => controller.abort();
+  }, [retry]);
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    const current = new BroadcastChannel("vane-admin-session");
+    channel.current = current;
+    current.onmessage = (event) => {
+      if (event.data === "revoked") setAuth({ status: "anonymous", message: "此浏览器会话已在其他页面退出，请重新登录" });
+      if (event.data === "replaced") setRetry((value) => value + 1);
+    };
+    return () => { channel.current = null; current.close(); };
+  }, []);
+  const logout = useCallback(async () => {
+    if (auth.status !== "authenticated") return;
+    const session = auth.session;
+    await endSession(session);
+    setAuth((current) => current.status === "authenticated" && current.session === session
+      ? { status: "anonymous", message: "已退出，浏览器会话已撤销" } : current);
+    channel.current?.postMessage("revoked");
+  }, [auth]);
   return (
     <>
-      {token ? (
-        <Console token={token} logout={logout} />
-      ) : (
-        <LoginPage message={message} onLogin={setToken} />
-      )}
+      {auth.status === "authenticated" ? <Console session={auth.session} logout={logout} expired={expired} />
+        : auth.status === "anonymous" ? <LoginPage message={auth.message} onLogin={(session) => {
+          setAuth({ status: "authenticated", session });
+          channel.current?.postMessage("replaced");
+        }} />
+        : <main className="grid min-h-screen place-items-center p-6">
+          <div className="w-full max-w-[440px] rounded-[20px] border border-line bg-surface p-7 shadow-panel">
+            <h1 className="text-2xl font-bold">{auth.status === "restoring" ? "正在恢复浏览器会话" : "暂时无法恢复会话"}</h1>
+            {auth.status === "restoring" ? <p role="status" className="mt-4 text-muted">正在连接控制面…</p>
+              : <><p role="alert" className="my-4 wrap-anywhere text-warn">{auth.message}</p>
+                <div className="flex gap-3"><Button onClick={() => setRetry((value) => value + 1)}>重试恢复</Button>
+                  <Button variant="secondary" onClick={() => setAuth({ status: "anonymous", message: "" })}>重新登录</Button></div></>}
+          </div>
+        </main>}
       <ToastViewport />
     </>
   );

@@ -284,6 +284,7 @@ async fn committed_policy_converges_without_the_saving_request_and_survives_rest
                 storage_overrides: vec![],
                 events: None,
                 combined_auth: None,
+                browser_sessions: None,
             },
         )
         .await

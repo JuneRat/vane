@@ -20,6 +20,7 @@ pub mod logs;
 /// Source revision baked into this binary; `unknown` for archives without provenance.
 pub const BUILD_REVISION: &str = env!("VANE_BUILD_REVISION");
 
+pub mod browser_sessions;
 mod metrics;
 pub mod nodes;
 pub mod operator;

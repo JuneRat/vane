@@ -1,0 +1,596 @@
+use super::*;
+use axum::body::{Body, to_bytes};
+use http::{HeaderMap, Request, header};
+use tower::ServiceExt;
+use vane_core::admin_session::{CLIENT_HEADER, COOKIE_NAME, CSRF_HEADER};
+use vane_server::browser_sessions::{BrowserSessions, SESSION_PATH};
+
+const ORIGIN: &str = "http://nas.test:19799";
+
+struct BrowserFixture {
+    app: Arc<vane_server::App>,
+    env: MapEnv,
+    _dir: tempfile::TempDir,
+    _wire: MockServer,
+}
+
+async fn browser_fixture(pool: &PgPool, sessions: Option<Arc<BrowserSessions>>) -> BrowserFixture {
+    let dir = tempfile::tempdir().unwrap();
+    let wire = MockServer::start().await;
+    let env = test_env(dir.path(), pool.connect_options().to_url_lossy().as_str());
+    env.set("VANE_WEBHOOK_SECRET", "webhook-test-only");
+    env.set("VANE_SIDECAR_TOKEN", "sidecar-test-only");
+    let app = bootstrap(&env, &wire, sessions).await;
+    BrowserFixture {
+        app,
+        env,
+        _dir: dir,
+        _wire: wire,
+    }
+}
+
+async fn bootstrap(
+    env: &MapEnv,
+    wire: &MockServer,
+    sessions: Option<Arc<BrowserSessions>>,
+) -> Arc<vane_server::App> {
+    let cfg = vane_core::config::StaticConfig::load_with(&Default::default(), env, &[]).unwrap();
+    vane_server::App::bootstrap_with(
+        cfg,
+        vane_server::ReloadSource {
+            cli: Default::default(),
+            env: Box::new(env.clone()),
+            default_paths: vec![],
+        },
+        vane_server::BootstrapDeps {
+            open115: Arc::new(
+                Open115Driver::with_bases(Open115Bases::all(&wire.uri()), 1000).unwrap(),
+            ),
+            storage_overrides: vec![],
+            events: None,
+            combined_auth: None,
+            browser_sessions: sessions,
+        },
+    )
+    .await
+    .unwrap()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn call(
+    app: &Arc<vane_server::App>,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    csrf: Option<&str>,
+    origin: Option<&str>,
+    bearer: Option<&str>,
+    body: Option<serde_json::Value>,
+) -> (u16, HeaderMap, serde_json::Value) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::HOST, "nas.test:19799");
+    if let Some(cookie) = cookie {
+        builder = builder.header(header::COOKIE, cookie);
+    }
+    if let Some(csrf) = csrf {
+        builder = builder.header(CSRF_HEADER, csrf);
+    }
+    if let Some(origin) = origin {
+        builder = builder.header(header::ORIGIN, origin);
+    }
+    if let Some(token) = bearer {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    if cookie.is_some() || path == SESSION_PATH {
+        builder = builder.header(CLIENT_HEADER, "browser");
+    }
+    let request = if let Some(body) = body {
+        builder
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+    } else {
+        builder.body(Body::empty())
+    }
+    .unwrap();
+    let response = vane_server::admin::router(app.clone())
+        .oneshot(request)
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let headers = response.headers().clone();
+    let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap();
+    let value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, headers, value)
+}
+
+async fn login(app: &Arc<vane_server::App>, token: &str) -> (String, String) {
+    let (status, headers, view) = call(
+        app,
+        "POST",
+        SESSION_PATH,
+        None,
+        None,
+        Some(ORIGIN),
+        Some(token),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    let cookie = headers[header::SET_COOKIE].to_str().unwrap();
+    assert!(cookie.contains("Path=/api/v1; HttpOnly; SameSite=Strict"));
+    assert!(!cookie.contains("Max-Age="));
+    let cookie = cookie.split(';').next().unwrap().to_owned();
+    assert!(cookie.starts_with(&format!("{COOKIE_NAME}=")));
+    let csrf = view["csrf_token"].as_str().unwrap().to_owned();
+    assert!(!view.to_string().contains(cookie.split('=').nth(1).unwrap()));
+    (cookie, csrf)
+}
+
+#[tokio::test]
+#[ignore]
+async fn browser_session_restores_admin_endpoints_and_keeps_other_credentials_separate() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = browser_fixture(&pool, None).await;
+        let denied_login = call(
+            &fx.app,
+            "POST",
+            SESSION_PATH,
+            None,
+            None,
+            Some(ORIGIN),
+            Some("wrong"),
+            None,
+        )
+        .await;
+        assert_eq!(denied_login.0, 401);
+        assert!(!denied_login.1.contains_key(header::SET_COOKIE));
+        let navigation = call(
+            &fx.app,
+            "GET",
+            "/api/v1/overview",
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(navigation.0, 401);
+        assert!(!navigation.1.contains_key(header::SET_COOKIE));
+        assert_eq!(
+            call(
+                &fx.app,
+                "POST",
+                SESSION_PATH,
+                None,
+                None,
+                None,
+                Some(TOKEN),
+                None
+            )
+            .await
+            .0,
+            403
+        );
+        let missing_marker = Request::builder()
+            .method("POST")
+            .uri(SESSION_PATH)
+            .header(header::HOST, "nas.test:19799")
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            vane_server::admin::router(fx.app.clone())
+                .oneshot(missing_marker)
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        let (cookie, csrf) = login(&fx.app, TOKEN).await;
+        let failed_relogin = call(
+            &fx.app,
+            "POST",
+            SESSION_PATH,
+            Some(&cookie),
+            None,
+            Some(ORIGIN),
+            Some("wrong"),
+            None,
+        )
+        .await;
+        assert_eq!(failed_relogin.0, 401);
+        assert!(!failed_relogin.1.contains_key(header::SET_COOKIE));
+        assert_eq!(
+            call(
+                &fx.app,
+                "GET",
+                SESSION_PATH,
+                Some(&cookie),
+                None,
+                None,
+                None,
+                None
+            )
+            .await
+            .0,
+            200
+        );
+        for path in [
+            SESSION_PATH,
+            "/api/v1/overview",
+            "/api/v1/logs",
+            "/api/v1/playback-failures",
+            "/api/v1/settings/policies",
+            "/api/v1/sync-tasks",
+            "/api/v1/media-files",
+            "/api/v1/nodes",
+        ] {
+            let (status, headers, _) =
+                call(&fx.app, "GET", path, Some(&cookie), None, None, None, None).await;
+            assert_eq!(status, 200, "{path}");
+            assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        }
+        let uri = "/api/v1/settings/115";
+        let body = Some(serde_json::json!({"app_id":"18446744073709551615"}));
+        for (origin, csrf) in [
+            (Some(ORIGIN), None),
+            (None, Some(csrf.as_str())),
+            (Some("http://nas.test:8097"), Some(csrf.as_str())),
+        ] {
+            assert_eq!(
+                call(
+                    &fx.app,
+                    "PUT",
+                    uri,
+                    Some(&cookie),
+                    csrf,
+                    origin,
+                    None,
+                    body.clone()
+                )
+                .await
+                .0,
+                403
+            );
+        }
+        assert!(
+            vane_db::repos::settings::open115_app_id(&pool)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            call(
+                &fx.app,
+                "PUT",
+                uri,
+                Some(&cookie),
+                Some(&csrf),
+                Some(ORIGIN),
+                None,
+                body
+            )
+            .await
+            .0,
+            200
+        );
+        assert_eq!(
+            call(
+                &fx.app,
+                "GET",
+                uri,
+                Some(&cookie),
+                None,
+                None,
+                Some("wrong"),
+                None
+            )
+            .await
+            .0,
+            401
+        );
+        assert_eq!(
+            admin_call(fx.app.clone(), "GET", uri, Some(TOKEN), None)
+                .await
+                .0,
+            200
+        );
+        assert_eq!(
+            call(
+                &fx.app,
+                "GET",
+                "/api/v1/logs",
+                Some(&cookie),
+                None,
+                Some("http://nas.test:8097"),
+                None,
+                None
+            )
+            .await
+            .0,
+            403
+        );
+        for path in ["/metrics", "/internal/v1/proxy/snapshot"] {
+            assert_eq!(
+                call(
+                    &fx.app,
+                    "GET",
+                    path,
+                    Some(&cookie),
+                    Some(&csrf),
+                    Some(ORIGIN),
+                    None,
+                    None
+                )
+                .await
+                .0,
+                401
+            );
+        }
+        assert_eq!(
+            call(
+                &fx.app,
+                "POST",
+                "/api/v1/sync/trigger-path",
+                Some(&cookie),
+                Some(&csrf),
+                Some(ORIGIN),
+                None,
+                Some(serde_json::json!({"path":"/Movies/New"}))
+            )
+            .await
+            .0,
+            401
+        );
+        assert_eq!(
+            call(
+                &fx.app,
+                "GET",
+                "/internal/v1/proxy/snapshot",
+                Some(&cookie),
+                None,
+                None,
+                Some("sidecar-test-only"),
+                None
+            )
+            .await
+            .0,
+            200
+        );
+        assert!(fx._wire.received_requests().await.unwrap().is_empty());
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn browser_logout_rejects_cross_origin_and_revokes_cookie_replay() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = browser_fixture(&pool, None).await;
+        let (cookie, csrf) = login(&fx.app, TOKEN).await;
+        let foreign = Request::builder()
+            .method("DELETE")
+            .uri(SESSION_PATH)
+            .header(header::HOST, "nas.test:8097")
+            .header(header::ORIGIN, "http://nas.test:8097")
+            .header(header::COOKIE, &cookie)
+            .header(CSRF_HEADER, &csrf)
+            .body(Body::empty())
+            .unwrap();
+        let rejected = vane_server::admin::router(fx.app.clone())
+            .oneshot(foreign)
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), 403);
+        assert!(!rejected.headers().contains_key(header::SET_COOKIE));
+        assert_eq!(
+            call(
+                &fx.app,
+                "DELETE",
+                SESSION_PATH,
+                Some(&cookie),
+                Some(&csrf),
+                Some("http://nas.test:8097"),
+                None,
+                None
+            )
+            .await
+            .0,
+            403
+        );
+        assert_eq!(
+            call(
+                &fx.app,
+                "DELETE",
+                SESSION_PATH,
+                Some(&cookie),
+                None,
+                Some(ORIGIN),
+                None,
+                None
+            )
+            .await
+            .0,
+            403
+        );
+        assert_eq!(
+            call(
+                &fx.app,
+                "GET",
+                SESSION_PATH,
+                Some(&cookie),
+                None,
+                None,
+                None,
+                None
+            )
+            .await
+            .0,
+            200
+        );
+        let (status, headers, _) = call(
+            &fx.app,
+            "DELETE",
+            SESSION_PATH,
+            Some(&cookie),
+            Some(&csrf),
+            Some(ORIGIN),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, 204);
+        assert!(
+            headers[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .contains("Max-Age=0")
+        );
+        for path in [SESSION_PATH, "/api/v1/overview", "/api/v1/logs"] {
+            let (status, headers, _) =
+                call(&fx.app, "GET", path, Some(&cookie), None, None, None, None).await;
+            assert_eq!(status, 401);
+            assert!(
+                headers[header::SET_COOKIE]
+                    .to_str()
+                    .unwrap()
+                    .contains("Max-Age=0")
+            );
+        }
+        assert_eq!(
+            call(
+                &fx.app,
+                "DELETE",
+                SESSION_PATH,
+                Some(&cookie),
+                None,
+                Some(ORIGIN),
+                None,
+                None
+            )
+            .await
+            .0,
+            204
+        );
+        login(&fx.app, TOKEN).await;
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn browser_sessions_expire_rotate_and_are_lost_on_core_restart() {
+    event_cases::with_event_database(|pool| async move {
+        let store = Arc::new(
+            BrowserSessions::with_limits(Duration::from_secs(2), Duration::from_millis(200), 8)
+                .unwrap(),
+        );
+        let fx = browser_fixture(&pool, Some(store)).await;
+        let (cookie, _) = login(&fx.app, TOKEN).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(
+            call(
+                &fx.app,
+                "GET",
+                SESSION_PATH,
+                Some(&cookie),
+                None,
+                None,
+                None,
+                None
+            )
+            .await
+            .0,
+            401
+        );
+        let (cookie, _) = login(&fx.app, TOKEN).await;
+        fx.env.set("VANE_METRICS_UNAUTHENTICATED", "true");
+        assert!(fx.app.reload_config().unwrap().metrics_unauthenticated);
+        assert_eq!(
+            call(
+                &fx.app,
+                "GET",
+                SESSION_PATH,
+                Some(&cookie),
+                None,
+                None,
+                None,
+                None
+            )
+            .await
+            .0,
+            200
+        );
+        fx.env.set("VANE_ADMIN_TOKEN", "sidecar-test-only");
+        assert!(fx.app.reload_config().is_err());
+        assert_eq!(
+            call(
+                &fx.app,
+                "GET",
+                SESSION_PATH,
+                Some(&cookie),
+                None,
+                None,
+                None,
+                None
+            )
+            .await
+            .0,
+            200
+        );
+        fx.env.set("VANE_ADMIN_TOKEN", "rotated-test-only");
+        fx.app.reload_config().unwrap();
+        assert_eq!(
+            call(
+                &fx.app,
+                "GET",
+                SESSION_PATH,
+                Some(&cookie),
+                None,
+                None,
+                None,
+                None
+            )
+            .await
+            .0,
+            401
+        );
+        assert_eq!(
+            admin_call(fx.app.clone(), "GET", "/api/v1/overview", Some(TOKEN), None)
+                .await
+                .0,
+            401
+        );
+        let (new_cookie, _) = login(&fx.app, "rotated-test-only").await;
+        fx.app.shutdown(Duration::from_secs(1)).await;
+        drop(fx.app);
+        let restarted = bootstrap(&fx.env, &fx._wire, None).await;
+        assert_eq!(
+            call(
+                &restarted,
+                "GET",
+                SESSION_PATH,
+                Some(&new_cookie),
+                None,
+                None,
+                None,
+                None
+            )
+            .await
+            .0,
+            401
+        );
+        login(&restarted, "rotated-test-only").await;
+        restarted.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}

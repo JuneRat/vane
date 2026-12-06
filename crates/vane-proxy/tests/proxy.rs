@@ -1422,6 +1422,68 @@ async fn passthrough_keeps_content_length_and_multi_valued_headers() {
     );
 }
 
+#[tokio::test]
+async fn buffered_and_streaming_media_transport_strip_only_management_credentials() {
+    let up = MockServer::start().await;
+    for path in ["/emby/System/Info/Public", "/emby/Items/42/PlaybackInfo"] {
+        Mock::given(wiremock::matchers::path(path))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"MediaSources":[]}))
+                    .append_header("set-cookie", "media=one; Path=/")
+                    .append_header(
+                        "set-cookie",
+                        "vane_admin_session=upstream-forgery; Path=/api/v1",
+                    )
+                    .append_header("set-cookie", "other=two; Path=/"),
+            )
+            .expect(1)
+            .mount(&up)
+            .await;
+    }
+    let resolver = Arc::new(RecordingResolver::new());
+    let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+    let app = state(config(), servers, resolver).proxy_router(8097);
+    for path in ["/emby/System/Info/Public", "/emby/Items/42/PlaybackInfo"] {
+        let mut req = stream(path, Some(GOOD), "UA");
+        for cookie in [
+            "a=1; vane_admin_session=browser-only; b=2",
+            "vane_admin_session=duplicate",
+            "c=3",
+        ] {
+            req.headers_mut()
+                .append(header::COOKIE, cookie.parse().unwrap());
+        }
+        req.headers_mut()
+            .insert("x-vane-csrf", "csrf-only".parse().unwrap());
+        req.headers_mut()
+            .insert("x-vane-client", "browser".parse().unwrap());
+        let response = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookies: Vec<_> = response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .map(|value| value.to_str().unwrap())
+            .collect();
+        assert_eq!(cookies, ["media=one; Path=/", "other=two; Path=/"]);
+        assert!(!body(response).await.contains("browser-only"));
+    }
+    for sent in up.received_requests().await.unwrap() {
+        let cookies: Vec<_> = sent
+            .headers
+            .get_all(header::COOKIE)
+            .iter()
+            .map(|value| value.to_str().unwrap())
+            .collect();
+        assert_eq!(cookies, ["a=1; b=2", "c=3"]);
+        assert!(!sent.headers.contains_key("x-vane-csrf"));
+        assert!(!sent.headers.contains_key("x-vane-client"));
+        assert_eq!(sent.headers["x-emby-token"], GOOD);
+    }
+    up.verify().await;
+}
+
 /// §5.3: every `:8097` request that names a managed item keeps its `play_key`
 /// in the active-playback window, so the media server's follow-up `:19798`
 /// transcode fetch ranks as P0; `:8097` lookups themselves are always P0.

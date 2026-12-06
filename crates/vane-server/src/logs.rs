@@ -276,6 +276,25 @@ pub struct Report {
 
 /// Standalone read router shares the live admin credential without requiring a DB.
 pub fn router(store: Arc<LogStore>, token: crate::sidecar::TokenSource) -> axum::Router {
+    use axum::response::IntoResponse;
+    router_with_authorization(
+        store,
+        Arc::new(move |req| {
+            if token().is_some_and(|value| crate::sidecar::bearer_matches(req, &value)) {
+                Ok(())
+            } else {
+                Err(Box::new((axum::http::StatusCode::UNAUTHORIZED, axum::Json(serde_json::json!({"error":{"code":"unauthorized","message":"missing or invalid bearer token"}}))).into_response()))
+            }
+        }),
+    )
+}
+
+pub type Authorizer =
+    Arc<dyn Fn(&axum::extract::Request) -> Result<(), Box<axum::response::Response>> + Send + Sync>;
+pub fn router_with_authorization(
+    store: Arc<LogStore>,
+    authorize_request: Authorizer,
+) -> axum::Router {
     use axum::{
         Json,
         extract::{Query as AxumQuery, Request, State},
@@ -286,15 +305,12 @@ pub fn router(store: Arc<LogStore>, token: crate::sidecar::TokenSource) -> axum:
     #[derive(Clone)]
     struct StateData {
         store: Arc<LogStore>,
-        token: crate::sidecar::TokenSource,
+        authorize_request: Authorizer,
     }
     async fn authorize(State(state): State<StateData>, req: Request, next: Next) -> Response {
-        let allowed =
-            (state.token)().is_some_and(|token| crate::sidecar::bearer_matches(&req, &token));
-        let mut response = if allowed {
-            next.run(req).await
-        } else {
-            (StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error":{"code":"unauthorized","message":"missing or invalid bearer token"}}))).into_response()
+        let mut response = match (state.authorize_request)(&req) {
+            Ok(()) => next.run(req).await,
+            Err(response) => *response,
         };
         response.headers_mut().insert(
             header::CACHE_CONTROL,
@@ -335,7 +351,10 @@ pub fn router(store: Arc<LogStore>, token: crate::sidecar::TokenSource) -> axum:
         )
             .into_response()
     }
-    let state = StateData { store, token };
+    let state = StateData {
+        store,
+        authorize_request,
+    };
     axum::Router::new()
         .route("/api/v1/logs", axum::routing::get(list))
         .route("/api/v1/playback-failures", axum::routing::get(failures))

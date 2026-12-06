@@ -172,6 +172,7 @@ pub struct App {
     pub cfg: ArcSwap<StaticConfig>,
     /// Persisted operator overrides and the unchanged startup fallback.
     pub operator: crate::operator::Runtime,
+    pub browser_sessions: Arc<crate::browser_sessions::BrowserSessions>,
     /// Reload inputs.
     pub source: ReloadSource,
     /// Database.
@@ -286,6 +287,7 @@ pub struct BootstrapDeps {
     /// Optional protocol service injection before background workers start.
     pub events: Option<Arc<crate::events::EventService>>,
     pub combined_auth: Option<crate::combined_auth::Sessions>,
+    pub browser_sessions: Option<Arc<crate::browser_sessions::BrowserSessions>>,
 }
 
 impl App {
@@ -312,6 +314,7 @@ impl App {
                 storage_overrides: Vec::new(),
                 events: None,
                 combined_auth: None,
+                browser_sessions: None,
             },
             logs,
         )
@@ -339,6 +342,7 @@ impl App {
             storage_overrides,
             events,
             combined_auth,
+            browser_sessions,
         } = deps;
         let key_material =
             resolve_master_key(cfg.master_key.as_ref().map(|k| k.expose()), &cfg.data_dir)?;
@@ -437,6 +441,7 @@ impl App {
             admin_http,
             cfg: ArcSwap::from_pointee(cfg),
             operator,
+            browser_sessions: browser_sessions.unwrap_or_else(|| Arc::new(Default::default())),
             source,
             pool,
             locks,
@@ -642,6 +647,9 @@ impl App {
         )?;
         let _gate = self.operator.gate.lock().unwrap_or_else(|e| e.into_inner());
         let new = Arc::new(self.operator.overrides.load().effective(&startup));
+        if new.admin_token != self.cfg().admin_token {
+            self.browser_sessions.revoke_all();
+        }
         self.proxy.set_config(proxy_config(&new));
         self.engine.set_policy(sync_policy(&new));
         self.alerts.configure(&new);
@@ -674,6 +682,7 @@ impl App {
         self.tokens.close_refreshes();
         self.route_retry.enabled.store(false, Ordering::SeqCst);
         self.combined_auth.shutdown();
+        self.browser_sessions.close();
         self.alerts.stop();
         if let Some((stop, _)) = self
             .operator_reload

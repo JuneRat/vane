@@ -365,7 +365,7 @@ http://<internal_host>:19798/p/{driver}/{play_key}.{ext}
   - **高熵密钥模式（`kdf_mode = 0x01`，推荐）**：`VANE_MASTER_KEY` 以 `hex:`（64 位十六进制 = 32B）或 `base64:`（解码为 32B）开头，或未设置环境变量时首次启动在 `data_dir/master.key` 自动生成 `0600` 权限 32B 随机密钥文件（打印强告警日志），统一经 `blake3::derive_key` 派生子密钥（零启动延迟）；
   - **人工口令模式（`kdf_mode = 0x02`）**：`VANE_MASTER_KEY` 为无上述前缀的非空字符串时视为人工口令，经 `Argon2id` + 首次启动生成并持久化到 `data_dir/master.salt`（`0600` 权限，须同步纳入备份）的随机 16B Salt 派生子密钥，**不使用固定 Salt**。
 - **二进制密文信封（存 `BYTEA`）**：统一格式为 `[version: 1B = 0x01][kdf_mode: 1B][nonce: 24B][XChaCha20-Poly1305 ciphertext + 16B tag]`，并绑定行级 AAD（`account_id` / `media_server_id`）防密文替换。解密前先校验 `kdf_mode` 与当前运行主密钥模式一致，若中途切换了密钥模式则直接快速报错（如 `MasterKeyModeMismatch`）提示迁移，不输出模糊的认证失败。
-- **控制面与 Webhook 鉴权**：`:19799` Admin API 与 `POST /api/v1/sync/trigger-path` 强制启用 Bearer Token / 独立 Webhook Secret 鉴权，默认仅监听回环或内网地址。Compose 将可选的 `VANE_WEBHOOK_SECRET` 传入服务容器。Webhook Secret 由静态层 `webhook_secret` / `VANE_WEBHOOK_SECRET` / `--webhook-secret` 提供（`SecretString` 恒脱敏）；**未配置即该端点保持关闭**（无论请求携带什么，一律 `404 webhook_disabled`），绝不回落到 Admin Bearer 令牌（带 Admin Token 请求 Webhook 同样 `401`）。P2-1.3 落地细节：secret 可经 `Authorization: Bearer <secret>` **或** `X-Vane-Webhook-Secret: <secret>` 携带，取值 `trim` 后与配置值**逐字节常数时间比较**（配置值不做 `trim`，与 §7.1 的空白语义一致）；缺失/错误一律 `401 unauthorized`。端点前另有一道**进程级固定窗口入口限流**（`WebhookLimiter`，默认 30 次 / 60 秒），**先于密钥比较**：预算耗尽后即便密钥正确也返回 `429 rate_limited`（含建议等待秒数），窗口期满自动恢复。`[Phase 2]` `/metrics` 默认仍经 Bearer，仅当 `metrics_unauthenticated = true` 时免鉴权（只可在自行鉴权的可信反代之后启用）。
+- **控制面与 Webhook 鉴权**：`:19799` 管理 API 强制启用 Admin Bearer 或可撤销浏览器会话鉴权，`POST /api/v1/sync/trigger-path` 使用独立 Webhook Secret，默认仅监听回环或内网地址。Compose 将可选的 `VANE_WEBHOOK_SECRET` 传入服务容器。Webhook Secret 由静态层 `webhook_secret` / `VANE_WEBHOOK_SECRET` / `--webhook-secret` 提供（`SecretString` 恒脱敏）；**未配置即该端点保持关闭**（无论请求携带什么，一律 `404 webhook_disabled`），绝不回落到 Admin Bearer 令牌（带 Admin Token 请求 Webhook 同样 `401`）。P2-1.3 落地细节：secret 可经 `Authorization: Bearer <secret>` **或** `X-Vane-Webhook-Secret: <secret>` 携带，取值 `trim` 后与配置值**逐字节常数时间比较**（配置值不做 `trim`，与 §7.1 的空白语义一致）；缺失/错误一律 `401 unauthorized`。端点前另有一道**进程级固定窗口入口限流**（`WebhookLimiter`，默认 30 次 / 60 秒），**先于密钥比较**：预算耗尽后即便密钥正确也返回 `429 rate_limited`（含建议等待秒数），窗口期满自动恢复。`[Phase 2]` `/metrics` 默认仍经 Bearer，仅当 `metrics_unauthenticated = true` 时免鉴权（只可在自行鉴权的可信反代之后启用）。
 - **前置反代**：部署在反代之后必须配置 `trusted_proxy_hops`，拒绝盲信未验证的 `X-Forwarded-For`。
 
 ### 7.3 Phase 1 引导与 Admin API 最小端点清单（`:19799`）
@@ -400,7 +400,7 @@ Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane a
 
 ### 7.5 管理 Web UI 与运维接口
 
-访问控制面根路径打开管理台。静态页面与脚本可匿名加载，管理 API 逐请求校验 Bearer。管理员令牌仅驻留页面内存，刷新或退出后需重新输入。115 二维码在浏览器本地生成，定点入库表单单独接收 Webhook Secret，提交时清空输入框，离开联调页签后丢弃表单与密钥；202 的优先续扫作为正常受理提示。扫码状态查询遇到临时网络或服务错误会退避重试，直至会话截止。
+访问控制面根路径打开管理台。静态页面与脚本可匿名加载，管理 API 逐请求校验 Admin Bearer 或可撤销的浏览器会话。登录用令牌换取 HttpOnly Cookie；刷新恢复，最长 12 小时、空闲 2 小时到期，注销、令牌轮换或 core 重启后失效。Origin / CSRF、凭据隔离与媒体代理过滤契约见 [浏览器会话](browser-sessions.md)。115 二维码在浏览器本地生成，定点入库表单单独接收 Webhook Secret，提交时清空输入框，离开联调页签后丢弃表单与密钥；202 的优先续扫作为正常受理提示。扫码状态查询遇到临时网络或服务错误会退避重试，直至会话截止。
 
 - 总览的近期运行按任务和运行序号展开，显示起止时间、耗时、失败目录数和该次运行保存的文件统计。旧运行缺失的统计保留为空。
 - 删除审批按任务分组。全选仅选中当时显示的条目，每次批准或驳回都显式提交该任务的所选 ID。审批深链显示任务筛选，可一键查看全部；切换或清除任务筛选时重置分页与选择。批准与驳回共用当前任务的提交锁，处理中同时禁用两按钮，其他任务可独立操作。默认逐条复核远端；跳过复核的批准需再次确认。回执分别列出已处理、远端重现撤销、记录已变化并跳过与仍待审批的数量。
@@ -411,8 +411,8 @@ Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane a
 - **运行记录页**：按任务、状态、模式在服务端筛选，每页显示 20 条并多取 1 条判断下一页，支持上一页和回到最新。`GET /api/v1/sync-runs` 继续返回数组，新增可选 `status`、`mode`、`before=<run UUID>`；沿用 `task_id` 和 `limit`（默认 20、范围 1–200）。状态/模式须为领域枚举，非法值或游标格式返回 400。全局及任务查询统一按 `(started_at DESC, id DESC)` 排序，`before` 以该运行在库内的起始时间和 ID 排他分页；新运行不推动旧页，游标不存在时返回空数组。筛选变化回到首页，过期查询响应不会覆盖新筛选结果。运行列表和单条详情展示已持久化采样；实时阶段与失败项见 §7.7。
 - **节点与运维页**：展示服务版本、数据库状态和 `GET /api/v1/nodes` 的活跃 proxy、最近心跳与快照标识；独立读取失败不影响其他页面，保留旧节点列表并明确提示。90 秒心跳过期的节点由服务端移除，单体部署可为空。页面同时给出告警、Webhook、内部隔离、指标与备份演练的配置入口说明。日常策略可从全局设置保存，监听、凭据与其他启动配置由部署环境管理；备份/恢复仍通过 [运维脚本](database.md#61-compose-在线备份与隔离恢复演练) 执行。
 - **全局设置**：提供 App ID、通知格式与测试、结构化有序播放规则、域名直链改写和历史保留，显示数据库/启动来源与本机及活跃 proxy 的应用确认。保留草稿、局部防重入、恢复/清理确认和通知凭据留空保留；契约见 [日常策略设置](admin-policies.md)。
-- **日志页**：`#/logs` 与运行记录独立，Admin Bearer 保护的 `GET /api/v1/logs` 展示服务事件及播放访问日志，支持类型/最低级别/节点/关键词筛选、游标分页与暂停刷新。`vane-server` 在 tracing 输出旁采集已审核消息及安全字段，本机内存上限 2,000 条；独立 proxy 经 Sidecar Token 保护的 `/internal/v1/proxy/logs` 每 5 秒上报最近 200 条的替换快照，core 上限 64 节点，90 秒标记过期、1 小时淘汰。响应禁止缓存，不引入数据库、Docker socket 或基础设施反向依赖；不保存任意原始文本和凭据。完整契约与保留边界见 [Web 日志面板](operations-p2.md#web-日志面板)。
-- **播放失败诊断**：`#/playback` 与 Admin Bearer 保护的 `GET /api/v1/playback-failures` 复用上述缓存，仅展示时间窗口内的 HTTP 4xx/5xx 播放请求。支持节点/实例/任务/阶段/入口/状态筛选及独立于分页的缓存汇总，按固定原因给出建议并关联日志、绑定校验后的部署自检与托管文件管理。无新存储和上游请求，不把缓存计数当作历史失败率，不推测 302 后的客户端/CDN 结果；完整契约见 [播放失败诊断](playback-diagnostics.md)。
+- **日志页**：`#/logs` 与运行记录独立，Admin 鉴权保护的 `GET /api/v1/logs` 展示服务事件及播放访问日志，支持类型/最低级别/节点/关键词筛选、游标分页与暂停刷新。`vane-server` 在 tracing 输出旁采集已审核消息及安全字段，本机内存上限 2,000 条；独立 proxy 经 Sidecar Token 保护的 `/internal/v1/proxy/logs` 每 5 秒上报最近 200 条的替换快照，core 上限 64 节点，90 秒标记过期、1 小时淘汰。响应禁止缓存，不引入数据库、Docker socket 或基础设施反向依赖；不保存任意原始文本和凭据。完整契约与保留边界见 [Web 日志面板](operations-p2.md#web-日志面板)。
+- **播放失败诊断**：`#/playback` 与 Admin 鉴权保护的 `GET /api/v1/playback-failures` 复用上述缓存，仅展示时间窗口内的 HTTP 4xx/5xx 播放请求。支持节点/实例/任务/阶段/入口/状态筛选及独立于分页的缓存汇总，按固定原因给出建议并关联日志、绑定校验后的部署自检与托管文件管理。无新存储和上游请求，不把缓存计数当作历史失败率，不推测 302 后的客户端/CDN 结果；完整契约见 [播放失败诊断](playback-diagnostics.md)。
 - **网盘目录选择**：`GET /api/v1/accounts/{id}/directories?parent_id=0&offset=0&limit=100` 返回 `current`、`breadcrumbs`、`directories`（均包含字符串 `id/name/path`）和字符串或 NULL 的 `next_offset`。仅管理员可调用；只读取 ACTIVE 账号，limit 1–200。祖先链必须完整包含网盘根与目录本身，路径段、重复 ID 和分页进度均校验，无法确定路径则拒绝。只向面板暴露目录，不返回文件取链或凭据；含文件的空目录页仍按原始列表翻页。每次查询及授权重放都占用 P1 列举配额，配额排队最多 3 秒、单次请求最多 30 秒；上游 429 开启同步冷却，错误响应使用脱敏提示。新建/尚无记录任务可通过选择器填写根目录，手动字段仍保留。
 - **停止当前同步**：`POST /api/v1/sync-runs/{id}/cancel` 按运行 ID 请求停止 RUNNING / PAUSED_COOLDOWN，返回 202；已结束返回 409，不存在返回 404。列表增加只读 `cancel_requested`。请求持久化后，目录请求及其配额等待可中断，授权轮换与页事务先完成；写入、移动、删除在当前完整文件操作结束后检查停止标记，不强行打断写前意向流程。已完成操作和缺失计数保留，不回滚。最终写入 `CANCELLED`、清理断点/暂存并释放任务锁，不推进水印、不续扫；启动对账也优先结束残留停止请求。结束事务与停止请求按审计行串行化，已受理的停止不会被正常完成覆盖。停止不修改任务开关与 Cron，下一定时槽仍可开启新运行。总览、任务页与运行历史提供停止按钮及确认说明。
 - **立即预热一次**：`POST /api/v1/sync-tasks/{id}/prewarm/run` 返回 202 与预热视图，持久化 `manual_requested` 后交给现有工作器；不存在任务 404，任务停用/账号非 ACTIVE/无媒体绑定/已有排队或运行中预热返回 409。使用已保存策略（无配置时为默认值），连续手动请求仍等待上轮结束后的间隔，错误终态至少退避 5 分钟；保留定时开关，在同一 Prewarm 锁、代次防护、P2 让步、间隔与检查上限下执行，进程重启可续行。达到 COMPLETED/PARTIAL/ERROR 后清除单次标记，定时关闭时 next_run_at 归空。保存配置会取消旧单次请求及其后续探测；已经发送的上游请求可能完成。
@@ -423,7 +423,7 @@ Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane a
 **控制台重构补充（2026-12-03）**：
 
 - Hash 路由支持 `#/overview`、`#/accounts/:id/{overview|auth|settings}`、`#/servers/:id`、`#/tasks/:id/{sync|settings|media}`、`#/files?task_id=…&status=…`、`#/approvals?task_id=…`、`#/runs?task_id=…&run_id=…` 和 `#/operations`；列表保留无 ID 路由，服务器/任务使用 `new` 创建。返回、前进、告警跳转与受理运行定位不丢参数。
-- Admin API 返回 401 时中止当前会话的全部请求，卸载页面/轮询，清空内存 Token 并返回登录提示。登录验证和独立 Webhook Secret 调用不触发全局退登。凭据不写浏览器存储；仅 `vane_theme` 保存浅色/深色/跟随系统外观偏好。
+- Admin API 返回 401 时中止当前会话的全部请求，卸载页面/轮询，丢弃内存会话元数据并返回登录提示。登录/恢复和独立 Webhook Secret 调用不触发全局退登。管理员令牌与会话 ID 不写 localStorage / sessionStorage；会话 ID 由 HttpOnly Cookie 承载，仅 `vane_theme` 保存浅色/深色/跟随系统外观偏好。
 - 原生 `<dialog>` 承载扫码弹窗、普通确认、输入任务名删除确认及跳过远端复核的单次高危确认；操作反馈用可关闭 Toast。移动端为导航抽屉。确认弹窗随管理员会话销毁，401 会取消待确认操作并恢复可交互的登录页。全站统一采用 Tailwind v4 工具类；`style.css` 只保留主题令牌和基础设置，公共控件及重复结构由薄 React 组件封装，禁止新增全局组件皮肤或动态拼接工具类名称。CSS 编译为静态单文件，保持严格 `style-src 'self'`，不添加内联脚本；具体维护约定见 [前端说明](../web/README.md)。
 - `GET /api/v1/overview` 返回 health（status/database/version/uptime_secs）、counts、alerts、最近 10 条轻量 recent_runs。counts 的账号/服务器/任务总数、需重授/临期、活跃运行、待审、冲突、事件积压/待核对/覆盖缺口及 alerts.count 均为十进制字符串；最近运行不包含完整 progress、issues、checkpoint 或统计数组，展开时读取单条详情。
 - `GET /api/v1/sync-tasks` 及单条查询增加只读 summary：active_run（id/run_seq/mode/status/cancel_requested/started_at）、server_count、conflict_count、pending_delete_count、events_pending、events_needs_review；计数均为字符串。单条摘要限定任务范围；has_records 与既有归属锁定契约一致。
@@ -650,7 +650,7 @@ core 每次取链先校验当前授权，返回前再校验，缓存命中和在
 
 Prometheus 0.0.4 导出包括 `vane_node_info{node_id,role} 1`（三角色均有）、现有 vane_playback_responses_total/vane_playback_routes_total、proxy 的 vane_proxy_snapshot_age_seconds（初始无快照为 NaN）、vane_proxy_snapshot_sync_total{outcome="ok|not_modified|error"} 及 vane_proxy_core_resolve_duration_seconds{outcome="ok|not_found|rate_limited|error"} 直方图。同步计数覆盖首份快照和后续轮询，取链计时覆盖完整 core HTTP 往返及错误。其余标签均是固定枚举，不含路径、IP、播放键、网盘文件 ID 或任何凭据。
 
-每次快照拉取携带 `X-Vane-Node-Id`。core 仅在独立令牌鉴权成功、节点 ID 合法并生成快照 ETag 后记录心跳（200/304 均更新）。缺失头兼容旧调用、不登记；重复或非法头为 400。运行态表最多 1024 项，满时淘汰最早心跳；按单调时间 90 秒 TTL 清理，无数据库表。Admin Bearer 保护的 `GET /api/v1/nodes` 返回活跃节点数组，每项只有 node_id、RFC3339 last_seen_at、snapshot_etag；core /metrics 同时导出 vane_connected_proxy_nodes。节点清理在查询、心跳及采集时自动进行，重启后重新登记。
+每次快照拉取携带 `X-Vane-Node-Id`。core 仅在独立令牌鉴权成功、节点 ID 合法并生成快照 ETag 后记录心跳（200/304 均更新）。缺失头兼容旧调用、不登记；重复或非法头为 400。运行态表最多 1024 项，满时淘汰最早心跳；按单调时间 90 秒 TTL 清理，无数据库表。Admin 鉴权保护的 `GET /api/v1/nodes` 返回活跃节点数组，每项只有 node_id、RFC3339 last_seen_at、snapshot_etag；core /metrics 同时导出 vane_connected_proxy_nodes。节点清理在查询、心跳及采集时自动进行，重启后重新登记。
 
 验证覆盖标识字符/长度及配置优先级、三角色身份格式与标签脱敏、proxy 就绪前/成功后/陈旧时健康响应、独立指标令牌/免鉴权切换、真实 200/304 心跳登记、错误令牌不登记、TTL 精确到期和容量限制，以及真实数据库上的 Admin 节点查询鉴权。
 

@@ -6,6 +6,7 @@
 //! sanitisation and the basic rate-limit model. Zero HTTP / DB coupling
 //! (AGENTS.md §2, docs/architecture.md §1.3).
 
+pub mod admin_session;
 pub mod alert;
 pub mod config;
 pub mod credentials;

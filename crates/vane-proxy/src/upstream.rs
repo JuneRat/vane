@@ -8,6 +8,69 @@ use bytes::Bytes;
 use http_body_util::Empty;
 use hyper::{StatusCode, body::Incoming};
 use hyper_util::rt::TokioExecutor;
+use vane_core::admin_session::{CLIENT_HEADER, COOKIE_NAME, CSRF_HEADER};
+
+/// Management credentials must never reach a media server, including when
+/// browsers share a host across the management and playback ports.
+fn client_header(name: &http::HeaderName, value: &http::HeaderValue) -> Option<http::HeaderValue> {
+    if name == CSRF_HEADER || name == CLIENT_HEADER {
+        return None;
+    }
+    if name != http::header::COOKIE {
+        return Some(value.clone());
+    }
+    let pairs: Vec<_> = value.as_bytes().split(|b| *b == b';').collect();
+    let reserved = |pair: &&[u8]| {
+        pair.split(|b| *b == b'=')
+            .next()
+            .is_some_and(|name| name.trim_ascii() == COOKIE_NAME.as_bytes())
+    };
+    if !pairs.iter().any(reserved) {
+        return Some(value.clone());
+    }
+    let mut filtered = Vec::new();
+    for pair in pairs.iter().filter(|pair| !reserved(pair)) {
+        let pair = pair.trim_ascii();
+        if pair.is_empty() {
+            continue;
+        }
+        if !filtered.is_empty() {
+            filtered.extend_from_slice(b"; ");
+        }
+        filtered.extend_from_slice(pair);
+    }
+    if filtered.is_empty() {
+        None
+    } else {
+        http::HeaderValue::from_bytes(&filtered).ok()
+    }
+}
+
+fn media_response_headers(headers: &http::HeaderMap) -> http::HeaderMap {
+    let mut filtered = http::HeaderMap::new();
+    for (name, value) in headers {
+        let reserved = name == http::header::SET_COOKIE
+            && value
+                .as_bytes()
+                .split(|b| *b == b'=')
+                .next()
+                .is_some_and(|name| name.trim_ascii() == COOKIE_NAME.as_bytes());
+        if !reserved {
+            filtered.append(name.clone(), value.clone());
+        }
+    }
+    filtered
+}
+
+fn media_request_headers(headers: &http::HeaderMap) -> http::HeaderMap {
+    let mut filtered = http::HeaderMap::new();
+    for (name, value) in headers {
+        if let Some(value) = client_header(name, value) {
+            filtered.append(name.clone(), value);
+        }
+    }
+    filtered
+}
 
 /// Hop-by-hop header names that never travel through the proxy.
 const HOP_BY_HOP: &[&str] = &[
@@ -104,12 +167,12 @@ impl UpstreamClient {
         let resp = self
             .http
             .get(url)
-            .headers(headers)
+            .headers(media_request_headers(&headers))
             .send()
             .await
             .map_err(|e| e.to_string())?;
         let status = resp.status();
-        let hm = resp.headers().clone();
+        let hm = media_response_headers(resp.headers());
         let body = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
         Ok((status, hm, body))
     }
@@ -125,13 +188,16 @@ impl UpstreamClient {
     ) -> Result<(StatusCode, http::HeaderMap, Vec<u8>), String> {
         let mut rb = self.http.request(method.clone(), url);
         for (k, v) in headers {
-            if !HOP_BY_HOP.iter().any(|h| h == k) {
-                rb = rb.header(k.clone(), v.clone());
+            if is_hop_by_hop(k, HOP_BY_HOP) {
+                continue;
+            }
+            if let Some(value) = client_header(k, v) {
+                rb = rb.header(k.clone(), value);
             }
         }
         let resp = rb.body(body).send().await.map_err(|e| e.to_string())?;
         let status = resp.status();
-        let hm = resp.headers().clone();
+        let hm = media_response_headers(resp.headers());
         let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
         Ok((status, hm, bytes))
     }
@@ -148,8 +214,11 @@ impl UpstreamClient {
         let url = format!("{}{}", base.trim_end_matches('/'), path_and_query(uri));
         let mut rb = self.http.request(method, &url);
         for (k, v) in &headers {
-            if !is_hop_by_hop(k, HOP_BY_HOP) {
-                rb = rb.header(k.clone(), v.clone());
+            if is_hop_by_hop(k, HOP_BY_HOP) {
+                continue;
+            }
+            if let Some(value) = client_header(k, v) {
+                rb = rb.header(k.clone(), value);
             }
         }
         let resp = rb
@@ -180,8 +249,11 @@ impl UpstreamClient {
         for (k, v) in parts.headers.iter() {
             let is_framing = k.as_str().eq_ignore_ascii_case("upgrade")
                 || k.as_str().eq_ignore_ascii_case("connection");
-            if is_framing || !is_hop_by_hop(k, HOP_BY_HOP) {
-                builder = builder.header(k.clone(), v.clone());
+            if !is_framing && is_hop_by_hop(k, HOP_BY_HOP) {
+                continue;
+            }
+            if let Some(value) = client_header(k, v) {
+                builder = builder.header(k.clone(), value);
             }
         }
         let ureq = builder
@@ -198,7 +270,7 @@ impl UpstreamClient {
         let up_on_upgrade = uresp.extensions_mut().remove::<hyper::upgrade::OnUpgrade>();
         let (uparts, _upbody) = uresp.into_parts();
         let mut resp = http::Response::builder().status(uparts.status);
-        for (k, v) in uparts.headers.iter() {
+        for (k, v) in &media_response_headers(&uparts.headers) {
             resp = resp.header(k.clone(), v.clone());
         }
         let resp = resp.body(Body::empty()).map_err(|e| e.to_string())?;
@@ -236,7 +308,7 @@ fn convert_hyper_response(resp: http::Response<Incoming>) -> http::Response<Body
 fn from_parts(status: StatusCode, headers: http::HeaderMap, body: Body) -> http::Response<Body> {
     let mut res = http::Response::new(body);
     *res.status_mut() = status;
-    for (k, v) in &headers {
+    for (k, v) in &media_response_headers(&headers) {
         if !is_hop_by_hop(k, RESP_HOP_BY_HOP) {
             res.headers_mut().append(k.clone(), v.clone());
         }

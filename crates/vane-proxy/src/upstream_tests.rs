@@ -76,17 +76,21 @@ async fn fixture(reply: Reply, trust: bool) -> (std::net::SocketAddr, Tasks) {
         let head = head.to_ascii_lowercase();
         assert!(!head.contains("keep-alive:"));
         assert!(!head.contains("proxy-authorization:"));
+        assert!(!head.contains("vane_admin_session"));
+        assert!(!head.contains("x-vane-csrf:"));
+        assert!(!head.contains("x-vane-client:"));
+        assert!(head.contains("cookie: media=one; other=two"));
         match reply {
             Reply::Disconnect => (),
             Reply::Forbidden => {
-                stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 6\r\nX-Upstream: tls\r\nConnection: close\r\n\r\n").await.unwrap();
+                stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 6\r\nX-Upstream: tls\r\nSet-Cookie: vane_admin_session=forged; Path=/api/v1\r\nSet-Cookie: media=one; Path=/\r\nConnection: close\r\n\r\n").await.unwrap();
                 stream.write_all(b"den").await.unwrap();
                 tokio::task::yield_now().await;
                 stream.write_all(b"ied").await.unwrap();
                 stream.shutdown().await.unwrap();
             }
             Reply::Upgrade => {
-                stream.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n").await.unwrap();
+                stream.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\nSet-Cookie: vane_admin_session=forged; Path=/api/v1\r\nSet-Cookie: media=one; Path=/\r\n\r\n").await.unwrap();
                 // The server sends a frame before the client speaks, then
                 // echoes a masked client text frame as an unmasked frame.
                 stream.write_all(b"\x81\x02hi").await.unwrap();
@@ -140,7 +144,7 @@ async fn fixture(reply: Reply, trust: bool) -> (std::net::SocketAddr, Tasks) {
 
 async fn handshake(addr: std::net::SocketAddr, path: &str) -> (tokio::net::TcpStream, String) {
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-    stream.write_all(format!("GET {path}?api_key=client-secret HTTP/1.1\r\nHost: tls.media\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nKeep-Alive: timeout=5\r\nProxy-Authorization: secret\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").as_bytes()).await.unwrap();
+    stream.write_all(format!("GET {path}?api_key=client-secret HTTP/1.1\r\nHost: tls.media\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nCookie: media=one; vane_admin_session=browser-only; other=two\r\nX-Vane-CSRF: csrf-only\r\nX-Vane-Client: browser\r\nKeep-Alive: timeout=5\r\nProxy-Authorization: secret\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").as_bytes()).await.unwrap();
     let head = String::from_utf8(read_head(&mut stream).await).unwrap();
     (stream, head)
 }
@@ -153,6 +157,11 @@ async fn tls_websocket_upgrade_relays_handshake_and_bidirectional_frames() {
             let (mut stream, head) = handshake(addr, path).await;
             assert!(head.starts_with("HTTP/1.1 101"), "{head}");
             assert!(head.to_ascii_lowercase().contains("sec-websocket-accept:"));
+            assert!(!head.contains("vane_admin_session"));
+            assert!(
+                head.to_ascii_lowercase()
+                    .contains("set-cookie: media=one; path=/")
+            );
             let mut greeting = [0u8; 4];
             stream.read_exact(&mut greeting).await.unwrap();
             assert_eq!(&greeting, b"\x81\x02hi");
@@ -189,6 +198,11 @@ async fn tls_websocket_non_upgrade_response_streams_status_headers_and_body() {
         assert!(head.to_ascii_lowercase().contains("content-length: 6"));
         assert!(head.to_ascii_lowercase().contains("x-upstream: tls"));
         assert!(!head.to_ascii_lowercase().contains("upgrade:"));
+        assert!(!head.contains("vane_admin_session"));
+        assert!(
+            head.to_ascii_lowercase()
+                .contains("set-cookie: media=one; path=/")
+        );
         let mut body = [0u8; 6];
         stream.read_exact(&mut body).await.unwrap();
         assert_eq!(&body, b"denied");

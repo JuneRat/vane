@@ -12,6 +12,7 @@
 | 构建标识 | `vane version`、all/core health/overview 和管理 metrics 显示版本与来源；本地脏树显示 `-dirty`，无来源显示 `unknown`。Docker 显式传完整 SHA，未提交源码应加 `-dirty`。 |
 | Sidecar | snapshot/resolve 正文均为 version=2，旧版不兼容。摘流后按 [协议兼容约定](architecture.md#92-内部协议core-admin-listener)成组替换 core/proxy，核对健康与路由后恢复流量；不通过旧协议重试。 |
 | 数据库身份 | Compose 常驻进程改用 vane_runtime；旧初始化身份和密码保留给 migrate/备份。旧 .env 新增独立 VANE_PG_RUNTIME_PASSWORD，先迁移再启动；不能只替换应用而跳过授权。 |
+| 浏览器会话 | 管理台登录换取可撤销 Cookie，刷新恢复；最长 12 小时、空闲 2 小时到期，退出/令牌轮换/core 重启后失效。无新表或启动配置，前置反代保留公开 Host 和端口；媒体代理剔除管理凭据，core/proxy 成组升级。CLI Bearer、Webhook 和 Sidecar 凭据沿用独立边界，见 [浏览器会话](browser-sessions.md)。 |
 
 NAS 私网地址示例（替换为实际接口）：
 

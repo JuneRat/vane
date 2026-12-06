@@ -57,6 +57,7 @@ pub(crate) mod offline_quota;
 pub(crate) mod offline_tasks;
 mod policies;
 pub(crate) mod profiles;
+mod session;
 mod settings;
 
 /// Shared handler state.
@@ -274,9 +275,13 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         app.nodes.clone(),
         app.logs.clone(),
     );
-    let logs_router = crate::logs::router(app.logs.clone(), {
+    let logs_router = crate::logs::router_with_authorization(app.logs.clone(), {
         let app = app.clone();
-        Arc::new(move || Some(app.cfg().admin_token.clone()))
+        Arc::new(move |req| {
+            app.browser_sessions
+                .authorize(req, &app.cfg().admin_token)
+                .map_err(|error| Box::new(session::reject_request(req, error)))
+        })
     });
     let state = Arc::new(AdminState {
         http: app.admin_http.clone(),
@@ -288,6 +293,12 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
     Router::new()
         .route("/healthz", get(healthz))
         .route("/metrics", get(metrics))
+        .route(
+            crate::browser_sessions::SESSION_PATH,
+            get(session::get)
+                .post(session::start)
+                .delete(session::logout),
+        )
         .route("/api/v1/nodes", get(nodes))
         .route("/api/v1/playback-stats", get(playback_stats))
         .route("/api/v1/overview", get(overview))
@@ -417,7 +428,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route("/api/v1/pending-deletes/reject", post(pending_reject))
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&state),
-            require_bearer,
+            require_admin,
         ))
         .route("/", get(ui_index))
         .route("/assets/app.js", get(ui_js))
@@ -545,14 +556,11 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// Bearer authentication for everything but `/healthz`.
-async fn require_bearer(
-    State(state): State<Arc<AdminState>>,
-    req: Request,
-    next: Next,
-) -> Response {
+/// Live Admin Bearer or browser-session authentication for management routes.
+async fn require_admin(State(state): State<Arc<AdminState>>, req: Request, next: Next) -> Response {
     if req.uri().path() == "/healthz"
         || (req.uri().path() == "/metrics" && state.app.cfg().metrics_unauthenticated)
+        || req.uri().path() == crate::browser_sessions::SESSION_PATH
     {
         return next.run(req).await;
     }
@@ -561,17 +569,20 @@ async fn require_bearer(
         // the handler authenticates and rate-limits on its own.
         return next.run(req).await;
     }
-    let expected = state.app.cfg().admin_token.expose().to_owned();
-    let presented = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(str::trim);
-    if presented.is_some_and(|t| !t.is_empty() && ct_eq(t.as_bytes(), expected.as_bytes())) {
-        next.run(req).await
-    } else {
-        ApiError::unauthorized().into_response()
+    match state
+        .app
+        .browser_sessions
+        .authorize(&req, &state.app.cfg().admin_token)
+    {
+        Ok(()) => {
+            let mut response = next.run(req).await;
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("no-store"),
+            );
+            response
+        }
+        Err(error) => session::reject_request(&req, error),
     }
 }
 

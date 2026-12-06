@@ -29,6 +29,8 @@ mod prewarm_cases;
 mod roadmap_cases;
 #[path = "pg_admin/server_patch.rs"]
 mod server_patch_cases;
+#[path = "pg_admin/sessions.rs"]
+mod session_cases;
 #[path = "pg_admin/settings.rs"]
 mod settings_cases;
 #[path = "pg_admin/shutdown.rs"]

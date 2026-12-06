@@ -838,6 +838,7 @@ pub async fn bootstrap_app_with_services(
             storage_overrides: vec![storage as Arc<dyn StorageDriver>],
             events,
             combined_auth,
+            browser_sessions: None,
         },
     )
     .await
