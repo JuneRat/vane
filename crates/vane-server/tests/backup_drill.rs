@@ -126,7 +126,13 @@ impl Project<'_> {
         let events = self.events_snapshot("source");
         let settings_identity_routes = self.settings_identity_routes_snapshot("source");
         let current: serde_json::Value = serde_json::from_slice(&settings_identity_routes).unwrap();
-        assert_eq!(current["settings"][0]["value"], "18446744073709551615");
+        let settings = current["settings"].as_array().unwrap();
+        assert_eq!(settings.len(), 5);
+        let app_id = settings
+            .iter()
+            .find(|setting| setting["key"] == "open115_app_id")
+            .expect("the backup fixture includes the App ID and all four policies");
+        assert_eq!(app_id["value"], "18446744073709551615");
         assert_eq!(current["identities"][0]["user_id"], "18446744073709551615");
         assert!(current["identities"][0]["last_auth_session_id"].is_string());
         assert!(current["routes"].as_i64().unwrap() > 1);
