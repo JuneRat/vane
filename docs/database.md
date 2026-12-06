@@ -503,7 +503,7 @@ bundle=$(./deploy/backup.py create /volume1/backups/vane) &&
 
 新增 `run_generation BIGINT NULL`、`run_directory_id VARCHAR(64) NULL`、`run_requires_review BOOLEAN`、`run_known BOOLEAN`（后二者 NOT NULL，默认 false）。批次在任务锁内先持久化 EVENT 运行及完整选择断点，再关联任务提示的受理版本；任何网络列举在关联完成后才开始。关联写入失败尝试终结空运行；进程若在两步之间崩溃，恢复仍只处理断点所选范围，未关联提示留待下轮重复核对，不会被错误确认。PAUSED_COOLDOWN 保留关联，重启后由调度器续跑，事件工作器从终态结果确认。完成时只有 generation 等于 run_generation 才清除 pending；新提示或显式重试递增版本后，旧批次仅释放关联。每轮最多收尾 128 项。
 
-`sync_runs.stats` 增加 `directory_requests`（实际目录请求尝试数）、`event_hints`（批次提示数）、`event_merged`（完整无截断列举省去的重复核对数），以及内部结果 `event_outside_directories`（字符串目录 ID 数组，逐提示判断跨根）。恢复时 event_hints/event_merged/越界结果/截断数按本次重核验重置，directory_requests 累加已持久化尝试数。计数属于观测信息，不作为断点事实或删除依据。账号/任务累计统计只读保留的 EVENT 运行，以 PostgreSQL numeric 聚合后转字符串输出；合并收益仅计 COMPLETED 的运行。面板最长等待取 pending 的最早 pending_since，队列空时为 null。所有聚合网络调用与队列收尾均不在打开的数据库事务内执行。
+`sync_runs.stats` 增加 `directory_requests`（实际目录请求尝试数）、`event_hints`（批次提示数）、`event_merged`（完整无截断列举省去的重复核对数），以及内部结果 `event_outside_directories`（字符串目录 ID 数组，逐提示判断跨根）。恢复时 event_hints/event_merged/越界结果/截断数按本次重核验重置，directory_requests 累加已持久化尝试数。计数属于观测信息，不作为断点事实或删除依据。迁移 `0013` 起，账号列表快照、账号事件详情与任务事件详情均从 `task_event_totals` 读取持久化 EVENT 累计，以 PostgreSQL numeric 聚合后转十进制字符串输出；历史清理不减少累计值，无累计记录时返回字符串 `"0"`，合并收益仅在 COMPLETED 的运行中累计。账号快照先分别按账号汇总队列与累计表，再连接账号，避免多任务或多条队列记录放大计数。面板最长等待取 pending 的最早 pending_since，队列空时为 null。所有聚合网络调用与队列收尾均不在打开的数据库事务内执行。
 
 
 ## 全局应用设置（0015）

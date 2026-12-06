@@ -39,17 +39,17 @@ pub async fn account_events(pool: &PgPool) -> Result<HashMap<Uuid, serde_json::V
         SELECT t.account_id,COUNT(*) FILTER(WHERE j.pending) AS pending,COUNT(*) FILTER(WHERE j.needs_review) AS needs_review,
             MIN(j.pending_since) FILTER(WHERE j.pending) AS oldest_pending_at
         FROM task_event_jobs j JOIN sync_tasks t ON t.id=j.task_id GROUP BY t.account_id
-    ), runs AS (
-        SELECT t.account_id,COUNT(*)::text AS batches,COALESCE(SUM((r.stats->>'directory_requests')::numeric),0)::text AS directory_requests,
-            COALESCE(SUM((r.stats->>'event_merged')::numeric) FILTER(WHERE r.status='COMPLETED'),0)::text AS merged_reconciliations
-        FROM sync_runs r JOIN sync_tasks t ON t.id=r.task_id WHERE r.mode='EVENT' GROUP BY t.account_id
+    ), totals AS (
+        SELECT t.account_id,SUM(r.batches)::text AS batches,SUM(r.directory_requests)::text AS directory_requests,
+            SUM(r.merged_reconciliations)::text AS merged_reconciliations
+        FROM task_event_totals r JOIN sync_tasks t ON t.id=r.task_id GROUP BY t.account_id
     ) SELECT a.id,jsonb_build_object('configured',s.account_id IS NOT NULL,'enabled',COALESCE(s.enabled,false),
         'coverage_gap',COALESCE(s.coverage_gap,false),'last_poll_at',s.last_poll_at,'last_success_at',s.last_success_at,
         'next_poll_at',s.next_poll_at,'issue_code',s.issue_code,'pending',COALESCE(q.pending,0)::text,'needs_review',COALESCE(q.needs_review,0)::text,
         'metrics',jsonb_build_object('pending',COALESCE(q.pending,0)::text,'needs_review',COALESCE(q.needs_review,0)::text,
         'oldest_pending_at',q.oldest_pending_at,'batches',COALESCE(r.batches,'0'),'directory_requests',COALESCE(r.directory_requests,'0'),
         'merged_reconciliations',COALESCE(r.merged_reconciliations,'0'),'quiet_seconds',15,'max_wait_seconds',120,'batch_max_hints',64))
-        FROM accounts a LEFT JOIN account_event_sources s ON s.account_id=a.id LEFT JOIN queue q ON q.account_id=a.id LEFT JOIN runs r ON r.account_id=a.id")
+        FROM accounts a LEFT JOIN account_event_sources s ON s.account_id=a.id LEFT JOIN queue q ON q.account_id=a.id LEFT JOIN totals r ON r.account_id=a.id")
         .fetch_all(pool).await?;
     Ok(rows.into_iter().collect())
 }

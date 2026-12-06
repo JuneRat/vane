@@ -368,7 +368,7 @@ pub struct RunMetrics {
     pub directory_requests: String,
     pub merged_reconciliations: String,
 }
-/// Observational totals over retained runs; no filenames or credentials enter telemetry.
+/// Lifetime event totals independent of history retention; no filenames or credentials enter telemetry.
 pub async fn metrics(
     pool: &PgPool,
     account: Option<AccountId>,

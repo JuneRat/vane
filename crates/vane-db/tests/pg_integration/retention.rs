@@ -1,6 +1,6 @@
 use super::*;
 use vane_core::ids::SyncRunId;
-use vane_db::repos::events;
+use vane_db::repos::{console, events};
 
 async fn task(pool: &PgPool) -> (Account, SyncTask) {
     let a = account(pool, &key()).await;
@@ -30,6 +30,111 @@ async fn totals(pool: &PgPool, t: TaskId) -> (String, String, String) {
         total.directory_requests,
         total.merged_reconciliations,
     )
+}
+
+#[tokio::test]
+#[ignore]
+async fn console_event_totals_match_details_before_and_after_retention() {
+    if database_url().is_none() {
+        return;
+    }
+    with_scratch_database(|pool| async move {
+        migrate(&pool).await.unwrap();
+        let primary = account(&pool, &key()).await;
+        let other = account(&pool, &key()).await;
+        let no_history = account(&pool, &key()).await;
+        let no_tasks = account(&pool, &key()).await;
+        let mut tasks = Vec::new();
+        for (owner, root_id, name) in [
+            (&primary, "1", "Movies"),
+            (&primary, "2", "Shows"),
+            (&other, "3", "Other"),
+            (&no_history, "4", "Empty"),
+        ] {
+            let task = SyncTask::create(
+                &format!("console-retention-{}", tag()),
+                owner.id(),
+                FileId::new(root_id).unwrap(),
+                &format!("/{name}"),
+                &format!("/media/{}-{name}", tag()),
+                &[],
+                240,
+            )
+            .unwrap();
+            sync_tasks::insert(&pool, &task).await.unwrap();
+            tasks.push(task);
+        }
+        let mut runs = Vec::new();
+        for (task, status, requests, merged) in [
+            (&tasks[0], SyncRunStatus::Completed, "9007199254740993", 2),
+            (&tasks[0], SyncRunStatus::AbortedError, "7", 999),
+            (&tasks[1], SyncRunStatus::Completed, "11", 3),
+            (&tasks[2], SyncRunStatus::Completed, "13", 5),
+        ] {
+            let run = old_run(&pool, task.id(), status, 90).await;
+            let stats = serde_json::json!({"directory_requests": requests, "event_merged": merged});
+            // Repeating the same progress must not double-count lifetime totals.
+            for _ in 0..2 {
+                sync_runs::merge_stats(&pool, run, &stats).await.unwrap();
+            }
+            runs.push(run);
+        }
+        // Multiple queue rows must not multiply the per-task lifetime counters.
+        for (task, file_id, pending, review) in [
+            (&tasks[0], "101", true, false),
+            (&tasks[1], "102", true, true),
+            (&tasks[1], "103", false, true),
+        ] {
+            sqlx::query("INSERT INTO task_event_jobs(task_id,file_id,hint,pending,needs_review) VALUES($1,$2,'{}',$3,$4)")
+                .bind(task.id().as_uuid()).bind(file_id).bind(pending).bind(review)
+                .execute(&pool).await.unwrap();
+        }
+        let mut before = None;
+        for prune in [false, true] {
+            if prune {
+                assert_eq!(sync_runs::prune_history(&pool, 30, 0).await.unwrap(), 4);
+                assert_eq!(sync_runs::prune_history(&pool, 30, 0).await.unwrap(), 0);
+                for run in &runs {
+                    assert!(sync_runs::get(&pool, *run).await.unwrap().is_none());
+                }
+            }
+            let snapshot = console::account_events(&pool).await.unwrap();
+            assert_eq!(snapshot.len(), 4);
+            for (owner, expected) in [
+                (&primary, ("3", "9007199254741011", "5")),
+                (&other, ("1", "13", "5")),
+                (&no_history, ("0", "0", "0")),
+                (&no_tasks, ("0", "0", "0")),
+            ] {
+                let metrics = &snapshot[&owner.id().as_uuid()]["metrics"];
+                let (_, details) = events::metrics(&pool, Some(owner.id()), None).await.unwrap();
+                for (field, detail, value) in [
+                    ("batches", details.batches, expected.0),
+                    ("directory_requests", details.directory_requests, expected.1),
+                    ("merged_reconciliations", details.merged_reconciliations, expected.2),
+                ] {
+                    assert_eq!(detail, value);
+                    assert_eq!(metrics[field].as_str(), Some(value), "{field}, pruned={prune}");
+                }
+            }
+            let primary_metrics = &snapshot[&primary.id().as_uuid()]["metrics"];
+            assert_eq!(primary_metrics["pending"], "2");
+            assert_eq!(primary_metrics["needs_review"], "2");
+            assert!(primary_metrics["oldest_pending_at"].is_string());
+            for owner in [&no_history, &no_tasks] {
+                let metrics = &snapshot[&owner.id().as_uuid()]["metrics"];
+                assert_eq!(metrics["pending"], "0");
+                assert_eq!(metrics["needs_review"], "0");
+                assert!(metrics["oldest_pending_at"].is_null());
+            }
+            if let Some(before) = &before {
+                assert_eq!(&snapshot, before, "history pruning must not change the snapshot");
+            } else {
+                before = Some(snapshot);
+            }
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
