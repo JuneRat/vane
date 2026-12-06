@@ -96,3 +96,21 @@ PostgreSQL 回归使用本次专用临时容器；数据库与同步测试命令
 账号高级参数在原生校验失败时自动展开，让浏览器聚焦非法字段，覆盖清空、上下限错误及已有超限配额。运维页签切换保留外层组件、键盘焦点和任务列表；仅自检查询参数变化时重建局部表单，保持深链选择与旧结果隔离。定点联调表单独立挂载，离开页签仍清空输入及 Webhook Secret。媒体服务器删除区域移到关联任务和播放观测之后，沿用原有确认、提交锁与草稿守卫；播放诊断和运维提示统一使用“媒体服务器”。
 
 新增 3 项离线回归，覆盖隐藏非法字段的展开/聚焦及修正后提交、方向键连续切换与首尾循环、任务列表复用/手动刷新、联调密钥清空；扩展既有深链参数变更和删除区位置检查。typecheck、lint、build、82 项 Playwright 及 `docker build --target web .` 全部通过，真实 CSP 与浏览器异常检查通过。已同步 `web/dist`，人工复核账号设置和服务器详情的 390px/1440px 浅深色截图。
+
+## 控制台彻底视觉与信息架构重构（2026-12-06）
+
+按用户要求对管理台进行视觉与交互彻底重构，采用现代极简设计系统（Zinc 中性浅深色表面 + 单色高对比主操作按钮 + 靛青焦点与语义状态胶囊），严格遵守 `style-src 'self'` CSP 与浏览器会话/CSRF 安全模型：
+
+- **信息架构收敛（11 项 → 6 项一级导航）**：
+  - `总览`：4 步快速开始引导条、4 项核心 KPI、统一待办收件箱、近期同步运行（侧滑详情抽屉）、播放分流与 115 配额水位。
+  - `同步任务`：任务列表直接呈现 `summary.bound_servers` 与 `summary.prewarm_*` 状态徽章，支持侧滑快捷扫描抽屉；新建任务整合为 3 步向导（目录 → 媒体库绑定与预热 → 过滤规则）；任务详情统一为 4 页签（同步与事件 / 媒体库与预热 / 文件与审批 / 规则与设置）。
+  - `网盘与云下载`：115 OpenAPI App ID 移至本页及授权弹窗内就地配置，免去跨页跳转；云下载改为表格 + 弹窗添加链接。
+  - `媒体与播放`：合并媒体服务器、播放诊断与分流/直链改写规则；媒体服务器页新增「生效代理路由预览」，按 `Host 优先 → 端口兜底` 展示实际命中并高亮 Host 抢占兜底提示；播放失败与运行/文件详情改用右侧滑出抽屉。
+  - `活动与文件`：统一聚合运行记录、托管文件、删除审批与实时脱敏日志。
+  - `系统设置`：左侧二级子导航聚合通知告警、历史保留、部署自检、定点入库联调、服务与代理节点及运维参考。
+  - 全部旧 Hash 路由（`#/servers`、`#/playback`、`#/runs`、`#/files`、`#/approvals`、`#/logs`、`#/operations`）保留透明兼容映射，并新增 `⌘K / Ctrl+K` 全局快捷命令面板。
+- **轻量后端扩展**：`vane-db::repos::console::task_summaries` 仅增补向后兼容的只读摘要字段（`bound_servers`、`prewarm_enabled`、`prewarm_auto_new`、`prewarm_manual_requested`、`prewarm_status`、`prewarm_automatic_pending`），无表结构迁移。
+- **验证结果**：
+  - 前端：`npm --prefix web run typecheck`、`lint`、`build` 及 11 项离线 Playwright 浏览器回归全部通过（覆盖浏览器会话/CSRF、6 工作区及旧路由兼容、`⌘K` 面板、生效代理路由表、3 步新建任务向导、列表预热/绑定徽章、快捷扫描/文件/失败侧滑抽屉、就地 115 App ID、严格 CSP 及 390px/1440px 浅深色布局）。`node --check web/tests/real-backend.e2e.mjs` 通过。
+  - 后端：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`（404 通过，0 失败，216 按约定忽略）全部通过；隔离 PostgreSQL 18 上的 `pg_admin` `console_cases` 7 项集成测试（含新增 `task_summary_includes_bound_servers_and_prewarm_status`）全部通过。
+  - 容器：`docker compose build vane`（含 Linux Node 24 前端构建与 Rust release 编译）及本地 `vane:local` 重建启动与健康检查通过。

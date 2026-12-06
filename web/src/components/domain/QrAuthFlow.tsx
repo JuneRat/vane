@@ -10,8 +10,20 @@ import {
 } from "../../api";
 import { Button } from "../ui/Button";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
-import type { Open115Settings } from "../../pages/SettingsPage";
+import { Open115AppIdInline, type Open115Settings } from "./Open115AppIdInline";
+import { QrCode, RefreshCw } from "lucide-react";
+
 type Session = { id: string; qr?: string; expires: number; state: string };
+
+const stateLabels: Record<string, string> = {
+  pending: "等待 115 手机端扫码…",
+  scanned: "已扫码，请在手机端确认授权",
+  authorized: "授权成功",
+  exchanged: "授权成功",
+  expired: "二维码已过期，请重新生成",
+  failed: "授权失败，请重试",
+};
+
 export function QrAuthFlow({
   account,
   call,
@@ -25,7 +37,10 @@ export function QrAuthFlow({
   onCreated?: () => void;
   kind?: "openapi" | "events";
 }) {
-  const settings = usePollingQuery<Open115Settings>(call, kind === "openapi" ? `${base}/settings/115` : null);
+  const settings = usePollingQuery<Open115Settings>(
+    call,
+    kind === "openapi" ? `${base}/settings/115` : null,
+  );
   const [session, setSession] = useState<Session | null>(null),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
@@ -35,21 +50,24 @@ export function QrAuthFlow({
     generation = useRef(0),
     complete = useRef({ act, onCreated });
   complete.current = { act, onCreated };
+
   useEffect(
     () => () => {
       ++generation.current;
     },
     [],
   );
+
   useEffect(() => {
     if (canvas.current && session?.qr)
       void QRCode.toCanvas(canvas.current, session.qr, {
-        width: 220,
+        width: 210,
         margin: 2,
       })
         .then(() => canvas.current?.removeAttribute("style"))
         .catch(() => setError("二维码绘制失败"));
   }, [session?.qr]);
+
   useEffect(() => {
     if (!session) return;
     const tick = () =>
@@ -60,6 +78,7 @@ export function QrAuthFlow({
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
   }, [session]);
+
   const id = session?.id,
     deadline = session?.expires;
   useEffect(() => {
@@ -92,9 +111,7 @@ export function QrAuthFlow({
             s && {
               ...s,
               state,
-              qr: ["authorized", "exchanged", "failed", "expired"].includes(
-                state,
-              )
+              qr: ["authorized", "exchanged", "failed", "expired"].includes(state)
                 ? undefined
                 : s.qr,
             },
@@ -136,6 +153,7 @@ export function QrAuthFlow({
       clearTimeout(timer);
     };
   }, [id, deadline, call, kind, account?.id]);
+
   async function start() {
     const seq = ++generation.current;
     setSession(null);
@@ -178,68 +196,84 @@ export function QrAuthFlow({
       if (seq === generation.current) setBusy(false);
     }
   }
-  const labels: Record<string, string> = {
-    pending: "等待扫码",
-    waiting: "等待扫码",
-    scanned: "已扫码，请在手机确认",
-    confirmed: "正在保存授权",
-    authorized: "授权完成",
-    exchanged: "授权完成",
-    expired: "二维码已过期，请重新生成",
-    failed: "授权失败，请检查账号并重新扫码",
-  };
+
   return (
-    <section>
+    <div className="space-y-4">
+      {kind === "openapi" &&
+        (settings.loading && !settings.data ? (
+          <p className="text-xs text-muted">正在读取 115 App ID 配置…</p>
+        ) : (
+          <Open115AppIdInline
+            value={settings.data}
+            call={call}
+            compact
+            onSaved={async () => {
+              await settings.reload();
+            }}
+          />
+        ))}
+
       <form
-        className="[&>button]:mt-3 [&>label]:mb-4 [&>section]:mb-[18px]"
+        className="flex flex-wrap items-end gap-2.5 sm:flex-nowrap"
         onSubmit={(e) => {
           e.preventDefault();
           void start();
         }}
       >
-        {kind === "openapi" && <p className="mb-4 text-sm text-muted">
-          {settings.data?.app_id ? `全局 App ID：${settings.data.app_id}` : settings.loading ? "正在读取全局 App ID…" : "请先在全局设置中配置 115 App ID。"}{" "}
-          <a className="text-accent hover:underline" href="#/settings">前往全局设置</a>
-        </p>}
-        {settings.error && kind === "openapi" && <p role="alert" className="text-warn">{settings.error}</p>}
         {kind === "openapi" && (
-          <Field>
-            授权账号名称
+          <Field className="w-full flex-1">
+            <span>账号别名</span>
             <Input
               required
+              maxLength={255}
               value={name}
+              placeholder="例如：主 115 网盘"
               onChange={(e) => setName(e.target.value)}
             />
           </Field>
         )}
-        <Button loading={busy} disabled={kind === "openapi" && !settings.data?.app_id}>
-          {kind === "events"
-            ? "扫码授权事件同步"
-            : account
-              ? "重新授权"
-              : "生成授权二维码"}
+        <Button
+          type="submit"
+          loading={busy}
+          disabled={kind === "openapi" && !settings.data?.app_id}
+        >
+          {session ? <RefreshCw size={14} /> : <QrCode size={14} />}
+          {session
+            ? "重新生成二维码"
+            : kind === "events"
+              ? "扫码授权事件同步"
+              : "生成 OpenAPI 二维码"}
         </Button>
       </form>
+
       {session?.qr && (
-        <canvas
-          className="mx-auto my-4 block max-w-full"
-          ref={canvas}
-          aria-label={
-            kind === "events" ? "115 事件授权二维码" : "115 授权二维码"
-          }
-        />
-      )}{" "}
+        <div className="flex flex-col items-center rounded-xl border border-line bg-subtle/40 p-5">
+          <div className="rounded-xl bg-white p-2.5 shadow-sm">
+            <canvas
+              ref={canvas}
+              className="block max-w-full"
+              aria-label={kind === "events" ? "115 事件授权二维码" : "115 OpenAPI 授权二维码"}
+            />
+          </div>
+          <p className="mt-3 font-mono text-xs text-muted tabular-nums">
+            剩余有效期 {remaining} 秒
+          </p>
+        </div>
+      )}
+
       {session && (
-        <p className="my-2.5 wrap-anywhere text-muted" role="status">
-          {labels[session.state] || session.state}
-          {session.qr && ` · 剩余 ${remaining} 秒`}
+        <p role="status" className="text-xs font-medium text-secondary">
+          {stateLabels[session.state] || session.state}
         </p>
       )}
-      {error && (
-        <p className="my-2.5 wrap-anywhere text-muted" role="alert">
-          {error}
+      {(error || settings.error) && (
+        <p
+          role="alert"
+          className="rounded-lg border border-danger-line bg-danger-soft px-3 py-2 text-xs text-danger wrap-anywhere"
+        >
+          {error || settings.error}
         </p>
       )}
-    </section>
+    </div>
   );
 }

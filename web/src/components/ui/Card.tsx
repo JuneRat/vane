@@ -1,31 +1,42 @@
 import type { ReactNode } from "react";
+
 export function Card({
   title,
   description,
   actions,
+  className = "",
+  flush = false,
   children,
 }: {
-  title?: string;
-  description?: string;
+  title?: ReactNode;
+  description?: ReactNode;
   actions?: ReactNode;
+  className?: string;
+  flush?: boolean;
   children: ReactNode;
 }) {
   return (
-    <section className="min-w-0 rounded-xl border border-line bg-surface p-4 shadow-panel md:p-[22px]">
+    <section
+      className={`min-w-0 rounded-xl border border-line bg-surface shadow-panel ${className}`}
+    >
       {(title || actions) && (
-        <div className="mb-[18px] flex flex-wrap items-start justify-between gap-4 md:flex-nowrap md:items-center">
-          <div>
-            <h2 className="text-lg font-semibold">{title}</h2>
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 py-3.5 md:flex-nowrap md:items-center md:px-5">
+          <div className="min-w-0">
+            {title && (
+              <h2 className="text-[15px] leading-snug font-semibold tracking-[-0.01em] text-ink">
+                {title}
+              </h2>
+            )}
             {description && (
-              <p className="my-1 text-xs wrap-anywhere text-muted">
+              <p className="mt-0.5 text-xs wrap-anywhere text-muted">
                 {description}
               </p>
             )}
           </div>
-          {actions}
+          {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
         </div>
       )}
-      <div className="min-w-0">{children}</div>
+      <div className={`min-w-0 ${flush ? "" : "p-4 md:p-5"}`}>{children}</div>
     </section>
   );
 }

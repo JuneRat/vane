@@ -6,17 +6,24 @@ import { chromium } from "playwright-core";
 
 // The Rust harness owns real listeners, database and filesystem cleanup.
 // This file deliberately does not match the default offline *.test.mjs glob.
-assert.ok(process.env.VANE_E2E_FIXTURE, "Run npm run test:e2e; the Rust harness supplies the isolated fixture.");
+assert.ok(
+  process.env.VANE_E2E_FIXTURE,
+  "Run npm run test:e2e; the Rust harness supplies the isolated fixture.",
+);
 const fixture = JSON.parse(await readFile(process.env.VANE_E2E_FIXTURE, "utf8"));
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 async function go(page, route) {
-  await page.evaluate((hash) => { window.location.hash = hash; }, "#/" + route);
+  await page.evaluate((hash) => {
+    window.location.hash = hash;
+  }, "#/" + route);
 }
 
 async function submitted(page, method, pathname, button, expectedStatus) {
-  const pending = page.waitForResponse((response) =>
-    new URL(response.url()).pathname === pathname && response.request().method() === method,
+  const pending = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === pathname &&
+      response.request().method() === method,
   );
   await button.click();
   const response = await pending;
@@ -57,7 +64,6 @@ function playbackUrl(token) {
 
 // A bounded HTTP proxy transports only the external CDN fixture. Chromium
 // bypasses it for Vane's loopback listeners, and follows the 302 natively.
-// This avoids public DNS and hosts that proxy non-localhost browser HTTP.
 async function cdnTransport() {
   let forwards = 0;
   const server = createServer((incoming, outgoing) => {
@@ -67,15 +73,25 @@ async function cdnTransport() {
       return;
     }
     forwards++;
-    const headers = { ...incoming.headers, host: new URL(fixture.cdn_transport_url).host };
+    const headers = {
+      ...incoming.headers,
+      host: new URL(fixture.cdn_transport_url).host,
+    };
     delete headers["proxy-connection"];
     delete headers["proxy-authorization"];
-    const upstream = request(fixture.cdn_transport_url, { headers, agent: false }, (response) => {
-      outgoing.writeHead(response.statusCode, response.headers);
-      response.on("error", () => outgoing.destroy());
-      response.pipe(outgoing);
+    const upstream = request(
+      fixture.cdn_transport_url,
+      { headers, agent: false },
+      (response) => {
+        outgoing.writeHead(response.statusCode, response.headers);
+        response.on("error", () => outgoing.destroy());
+        response.pipe(outgoing);
+      },
+    );
+    upstream.on("error", () => {
+      outgoing.writeHead(502);
+      outgoing.end();
     });
-    upstream.on("error", () => { outgoing.writeHead(502); outgoing.end(); });
     incoming.pipe(upstream);
   });
   await new Promise((resolve, reject) => {
@@ -96,7 +112,11 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
   let browser;
   const transport = await cdnTransport();
   t.after(async () => {
-    try { await browser?.close(); } finally { await transport.close(); }
+    try {
+      await browser?.close();
+    } finally {
+      await transport.close();
+    }
   });
   try {
     browser = await chromium.launch({
@@ -104,7 +124,10 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
       proxy: { server: transport.url, bypass: "127.0.0.1,localhost" },
     });
   } catch (error) {
-    throw new Error("Could not launch Playwright Chromium; install with npx playwright-core install --only-shell chromium", { cause: error });
+    throw new Error(
+      "Could not launch Playwright Chromium; install with npx playwright-core install --only-shell chromium",
+      { cause: error },
+    );
   }
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const pageErrors = [];
@@ -130,64 +153,101 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     assert.equal(initial.status(), 200);
     assert.ok((await initial.headerValue("content-security-policy")).includes("connect-src 'self'"));
     await page.getByLabel("管理员令牌", { exact: true }).fill("test-token");
-    const login = await submitted(page, "POST", "/api/v1/session",
-      page.getByRole("button", { name: "进入控制面", exact: true }), 200);
+    const login = await submitted(
+      page,
+      "POST",
+      "/api/v1/session",
+      page.getByRole("button", { name: "进入控制台" }),
+      200,
+    );
     assert.ok(login.data.csrf_token, "real session provides CSRF metadata");
-    await page.getByRole("heading", { name: "近期运行", exact: true }).waitFor();
+    await page.getByRole("heading", { name: "近期同步运行", exact: true }).waitFor();
 
+    // 3-step create wizard: Step 1 -> Step 2 (uncheck auto binding/prewarm to test explicit binding below) -> Step 3 (filter preview) -> Create
     await go(page, "tasks/new");
     await page.getByLabel("任务名称", { exact: true }).fill("浏览器贯通电影");
     await page.getByLabel("账号", { exact: true }).selectOption(fixture.account_id);
     await page.getByLabel("远端根目录 ID", { exact: true }).fill("9");
     await page.getByLabel("远端根路径", { exact: true }).fill("/Movies");
-    await page.getByLabel("本地媒体目录", { exact: true }).fill(fixture.media_root);
-    await page.getByText("高级设置 · 同步过滤、元数据与删除保护", { exact: true }).click();
+    await page.getByLabel("本地输出目录（容器内路径）", { exact: true }).fill(fixture.media_root);
+    await page.getByRole("button", { name: "下一步" }).click();
+    // Step 2: leave server unbound for explicit binding test, turn off default auto prewarm
+    const autoPrewarmSwitch = page.getByRole("switch", { name: /开启新入库视频自动预热/ });
+    if (await autoPrewarmSwitch.isChecked()) await autoPrewarmSwitch.click();
+    const serverSwitch = page.getByRole("switch", { name: new RegExp(fixture.server_name) });
+    if (await serverSwitch.count() && await serverSwitch.isChecked()) await serverSwitch.click();
+    await page.getByRole("button", { name: "下一步" }).click();
+
+    // Step 3: preview unsaved filter rule before creating
     await page.getByLabel("排除目录名（每行一条）", { exact: true }).fill("Extras");
     await page.getByLabel("样例目录（相对任务根）", { exact: true }).fill("Movie/Extras");
-    const filtered = await submitted(page, "POST", "/api/v1/previews/sync-filter",
-      page.getByRole("button", { name: "试跑同步过滤", exact: true }), 200);
+    const filtered = await submitted(
+      page,
+      "POST",
+      "/api/v1/previews/sync-filter",
+      page.getByRole("button", { name: "试跑同步过滤", exact: true }),
+      200,
+    );
     assert.equal(filtered.data.included, false);
     assert.equal(filtered.data.decision.reason, "excluded_directory");
     assert.equal(filtered.data.decision.pattern, "Extras");
     await page.getByRole("status").filter({ hasText: "目录「Extras」命中排除规则「Extras」" }).waitFor();
     assert.deepEqual((await browserApi(page, "/api/v1/sync-tasks")).data, [], "preview does not create the unsaved task");
     await page.getByLabel("排除目录名（每行一条）", { exact: true }).fill("");
-    const created = await submitted(page, "POST", "/api/v1/sync-tasks",
-      page.getByRole("button", { name: "保存任务", exact: true }), 201);
+    const created = await submitted(
+      page,
+      "POST",
+      "/api/v1/sync-tasks",
+      page.getByRole("button", { name: "创建同步任务" }),
+      201,
+    );
     taskId = created.data.id;
     assert.match(taskId, uuidPattern);
     assert.equal(created.data.remote_root_id, "9");
     assert.equal(created.request.headers().authorization, undefined, "management uses the Cookie session");
     assert.ok(created.request.headers()["x-vane-csrf"], "the real UI attaches its CSRF nonce");
-    await page.getByRole("status").filter({ hasText: "任务已保存" }).waitFor();
+    await page.getByRole("status").filter({ hasText: "同步任务已创建" }).waitFor();
 
     await go(page, `tasks/${taskId}/media`);
-    await page.getByLabel(fixture.server_name, { exact: true }).check();
+    await page.getByRole("switch", { name: new RegExp(fixture.server_name) }).click();
     const libraries = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/libraries"));
-    await page.getByRole("button", { name: "读取库", exact: true }).click();
+    await page.getByRole("button", { name: "读取媒体库" }).click();
     assert.equal((await libraries).status(), 200);
     await page.getByLabel("绑定媒体库 " + fixture.server_name, { exact: true }).selectOption("library-browser");
-    const bound = await submitted(page, "PUT", `/api/v1/sync-tasks/${taskId}/servers`,
-      page.getByRole("button", { name: "保存绑定", exact: true }), 200);
+    const bound = await submitted(
+      page,
+      "PUT",
+      `/api/v1/sync-tasks/${taskId}/servers`,
+      page.getByRole("button", { name: "保存绑定", exact: true }),
+      200,
+    );
     assert.equal(bound.data[0].library_id, "library-browser");
-    await page.getByRole("status").filter({ hasText: "绑定已保存" }).waitFor();
+    await page.getByRole("status").filter({ hasText: "媒体库绑定已保存" }).waitFor();
 
     await go(page, `tasks/${taskId}/sync`);
-    await page.getByLabel("扫描目录（相对任务根）", { exact: true }).fill("/");
-    const started = await submitted(page, "POST", `/api/v1/sync-tasks/${taskId}/run`,
-      page.getByRole("button", { name: "扫描所选目录", exact: true }), 202);
+    await page.getByLabel("相对目录路径", { exact: true }).fill("/");
+    const started = await submitted(
+      page,
+      "POST",
+      `/api/v1/sync-tasks/${taskId}/run`,
+      page.getByRole("button", { name: "扫描所选目录" }),
+      202,
+    );
     assert.equal(started.request.postDataJSON().mode, "FULL");
     runId = started.data.run_id;
     assert.match(runId, uuidPattern);
     const run = await completedRun(page, runId);
     assert.equal(run.task_id, taskId);
 
+    // Legacy hash route #/files?task_id=... transparently maps to Activity -> Managed Files
     await go(page, "files?task_id=" + taskId);
     await page.getByText("BrowserMovie.mkv", { exact: true }).waitFor();
     await page.getByText("BrowserMovie.mkv", { exact: true }).click();
-    await page.getByText("9007199254740993", { exact: true }).waitFor();
-    const restored = page.waitForResponse((response) =>
-      new URL(response.url()).pathname === "/api/v1/session" && response.request().method() === "GET",
+    await page.getByRole("dialog").getByText("9007199254740993", { exact: true }).waitFor();
+    const restored = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/api/v1/session" &&
+        response.request().method() === "GET",
     );
     await page.reload();
     assert.equal((await restored).status(), 200, "refresh restores the backend session");
@@ -197,7 +257,9 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     const session = cookies.find((cookie) => cookie.name === "vane_admin_session");
     assert.ok(session?.httpOnly && session.sameSite === "Strict" && session.path === "/api/v1");
     const storageKeys = await page.evaluate(() => ({
-      local: Object.keys(localStorage), session: Object.keys(sessionStorage), cookie: document.cookie,
+      local: Object.keys(localStorage),
+      session: Object.keys(sessionStorage),
+      cookie: document.cookie,
     }));
     assert.ok(storageKeys.local.every((key) => key === "vane_theme"));
     assert.deepEqual(storageKeys.session, []);
@@ -234,9 +296,14 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
       assert.equal(cdnResponses, 1, "rejected navigation never reaches CDN");
     }
     await go(page, `tasks/${taskId}/media`);
-    await page.getByLabel(fixture.server_name, { exact: true }).uncheck();
-    const unbound = await submitted(page, "PUT", `/api/v1/sync-tasks/${taskId}/servers`,
-      page.getByRole("button", { name: "保存绑定", exact: true }), 200);
+    await page.getByRole("switch", { name: new RegExp(fixture.server_name) }).click();
+    const unbound = await submitted(
+      page,
+      "PUT",
+      `/api/v1/sync-tasks/${taskId}/servers`,
+      page.getByRole("button", { name: "保存绑定", exact: true }),
+      200,
+    );
     assert.deepEqual(unbound.request.postDataJSON(), []);
     assert.deepEqual(unbound.data, []);
     const response = await playback.goto(playbackUrl("allowed-client"));
@@ -250,28 +317,42 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
 
   await t.test("playback preview evaluates an unsaved draft without changing live policies", async () => {
     const before = (await browserApi(page, "/api/v1/settings/policies")).data;
-    await go(page, "settings");
-    await page.getByRole("button", { name: "添加播放规则", exact: true }).click();
+    await go(page, "media/rules");
+    await page.getByRole("button", { name: "添加规则" }).click();
     await page.getByLabel("规则 1 播放方式", { exact: true }).selectOption("origin");
     await page.getByLabel("规则 1 媒体用户 ID（每行一项）", { exact: true }).fill("9007199254740993");
     await page.getByLabel("规则 1 来源 CIDR（每行一项）", { exact: true }).fill("2001:db8::/32");
     await page.getByLabel("模拟媒体用户 ID", { exact: true }).fill("9007199254740993");
     await page.getByLabel("模拟来源 IP", { exact: true }).fill("2001:db8::1");
-    const preview = await submitted(page, "POST", "/api/v1/previews/playback-rules",
-      page.getByRole("button", { name: "试跑播放规则", exact: true }), 200);
+    const preview = await submitted(
+      page,
+      "POST",
+      "/api/v1/previews/playback-rules",
+      page.getByRole("button", { name: "试跑播放规则", exact: true }),
+      200,
+    );
     assert.deepEqual(preview.data, { action: "origin", matched_rule_index: 0 });
-    await page.getByRole("status").filter({ hasText: "首条命中规则 1" }).waitFor();
+    await page.getByRole("status").filter({ hasText: "首条命中规则 #1" }).waitFor();
     const after = (await browserApi(page, "/api/v1/settings/policies")).data;
     assert.deepEqual(after.playback_rules, before.playback_rules);
     assert.equal(after.revision, before.revision);
     await page.getByLabel("模拟媒体用户 ID", { exact: true }).fill("");
-    const fallback = await submitted(page, "POST", "/api/v1/previews/playback-rules",
-      page.getByRole("button", { name: "试跑播放规则", exact: true }), 200);
+    const fallback = await submitted(
+      page,
+      "POST",
+      "/api/v1/previews/playback-rules",
+      page.getByRole("button", { name: "试跑播放规则", exact: true }),
+      200,
+    );
     assert.deepEqual(fallback.data, { action: "redirect", matched_rule_index: null });
     assert.equal(cdnResponses, 1, "simulated policy never fetches media");
   });
 
   assert.deepEqual(pageErrors, [], "no uncaught errors from the real frontend");
-  assert.deepEqual(await page.evaluate(() => window.cspViolations), [], "the embedded CSP remains enforced");
+  assert.deepEqual(
+    await page.evaluate(() => window.cspViolations),
+    [],
+    "the embedded CSP remains enforced",
+  );
   await writeFile(fixture.result_path, JSON.stringify({ task_id: taskId, run_id: runId }));
 });

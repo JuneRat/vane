@@ -60,15 +60,27 @@ pub async fn task_summaries(
     let rows: Vec<(Uuid,serde_json::Value)> = sqlx::query_as("WITH files AS (
         SELECT task_id,COUNT(*) FILTER(WHERE status IN ('CONFLICT_CREATE','CONFLICT_MOVE')) AS conflicts FROM media_files WHERE ($1::uuid IS NULL OR task_id=$1) GROUP BY task_id
     ), pending AS (SELECT task_id,COUNT(*) AS count FROM pending_deletes WHERE resolution='PENDING' AND ($1::uuid IS NULL OR task_id=$1) GROUP BY task_id),
-    bindings AS (SELECT task_id,COUNT(*) AS count FROM task_media_servers WHERE ($1::uuid IS NULL OR task_id=$1) GROUP BY task_id),
+    bindings AS (
+        SELECT b.task_id,COUNT(*) AS count,
+            jsonb_agg(jsonb_build_object('id',ms.id,'name',ms.name,'server_kind',ms.server_kind) ORDER BY ms.name,ms.id) AS servers
+        FROM task_media_servers b JOIN media_servers ms ON ms.id=b.media_server_id
+        WHERE ($1::uuid IS NULL OR b.task_id=$1) GROUP BY b.task_id
+    ),
     jobs AS (SELECT task_id,COUNT(*) FILTER(WHERE pending) AS pending,COUNT(*) FILTER(WHERE needs_review) AS review FROM task_event_jobs WHERE ($1::uuid IS NULL OR task_id=$1) GROUP BY task_id),
+    prewarm_q AS (SELECT task_id,COUNT(*) AS pending FROM prewarm_targets WHERE ($1::uuid IS NULL OR task_id=$1) GROUP BY task_id),
     active AS (SELECT DISTINCT ON(task_id) task_id,jsonb_build_object('id',id,'run_seq',run_seq,'mode',mode,'status',status,'cancel_requested',cancel_requested,'started_at',started_at) AS run
         FROM sync_runs WHERE status IN ('RUNNING','PAUSED_COOLDOWN') AND ($1::uuid IS NULL OR task_id=$1) ORDER BY task_id,started_at DESC,id DESC)
     SELECT t.id,jsonb_build_object('has_records',f.task_id IS NOT NULL OR EXISTS(SELECT 1 FROM sync_runs r WHERE r.task_id=t.id) OR p.task_id IS NOT NULL,
-        'active_run',a.run,'server_count',COALESCE(b.count,0)::text,'conflict_count',COALESCE(f.conflicts,0)::text,
-        'pending_delete_count',COALESCE(p.count,0)::text,'events_pending',COALESCE(j.pending,0)::text,'events_needs_review',COALESCE(j.review,0)::text)
+        'active_run',a.run,'server_count',COALESCE(b.count,0)::text,'bound_servers',COALESCE(b.servers,'[]'::jsonb),
+        'conflict_count',COALESCE(f.conflicts,0)::text,'pending_delete_count',COALESCE(p.count,0)::text,
+        'events_pending',COALESCE(j.pending,0)::text,'events_needs_review',COALESCE(j.review,0)::text,
+        'prewarm_enabled',COALESCE(pw.enabled,false),'prewarm_auto_new',COALESCE(pw.auto_new,false),
+        'prewarm_manual_requested',COALESCE(pw.manual_requested,false),
+        'prewarm_status',COALESCE(NULLIF(pw.state->>'status',''),'IDLE'),
+        'prewarm_automatic_pending',COALESCE(pwq.pending,0)::text)
     FROM sync_tasks t LEFT JOIN files f ON f.task_id=t.id LEFT JOIN pending p ON p.task_id=t.id LEFT JOIN bindings b ON b.task_id=t.id
-    LEFT JOIN jobs j ON j.task_id=t.id LEFT JOIN active a ON a.task_id=t.id WHERE ($1::uuid IS NULL OR t.id=$1)").bind(task).fetch_all(pool).await?;
+    LEFT JOIN jobs j ON j.task_id=t.id LEFT JOIN task_prewarm pw ON pw.task_id=t.id LEFT JOIN prewarm_q pwq ON pwq.task_id=t.id
+    LEFT JOIN active a ON a.task_id=t.id WHERE ($1::uuid IS NULL OR t.id=$1)").bind(task).fetch_all(pool).await?;
     Ok(rows.into_iter().collect())
 }
 /// No credentials, path details, checkpoints or issue arrays enter the resident snapshot.

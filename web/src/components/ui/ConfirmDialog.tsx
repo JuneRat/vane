@@ -2,6 +2,8 @@ import { Button } from "./Button";
 import { Input } from "./FormControls";
 import { useEffect, useRef, useState } from "react";
 import { Modal } from "./Modal";
+import { AlertTriangle } from "lucide-react";
+
 type Request = {
   message: string;
   name?: string;
@@ -9,6 +11,7 @@ type Request = {
   resolve: (ok: boolean) => void;
 };
 let dispatch: ((request: Request) => void) | undefined;
+
 export function confirmAction(
   message: string,
   options: { name?: string; danger?: boolean } = {},
@@ -18,6 +21,7 @@ export function confirmAction(
     else resolve(false);
   });
 }
+
 export function ConfirmDialog() {
   const [request, setRequest] = useState<Request | null>(null),
     [value, setValue] = useState(""),
@@ -44,45 +48,54 @@ export function ConfirmDialog() {
     setRequest(null);
   };
   return (
-    <Modal title="确认操作" onClose={() => finish(false)}>
-      <p className="my-2.5 wrap-anywhere text-muted">{request.message}</p>
-      {request.name && (
-        <label className="flex flex-col gap-1.5 self-start text-sm font-medium text-muted">
-          输入任务名称确认
-          <Input
-            autoFocus
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
-          />
-          <small className="block font-normal wrap-anywhere text-xs text-muted">
-            {request.name}
-          </small>
-        </label>
-      )}
-      {request.danger && (
-        <label className="my-3.5 flex flex-row items-center gap-[9px] self-start text-sm font-medium rounded-lg border border-danger bg-surface px-4 py-3 text-danger">
-          <Input
-            type="checkbox"
-            checked={ack}
-            onChange={(e) => setAck(e.target.checked)}
-          />
-          我理解跳过远端复核可能删除仍存在的远端文件对应的本地托管文件
-        </label>
-      )}
-      <div className="my-3 flex flex-wrap items-center gap-2.5">
-        <Button variant="secondary" onClick={() => finish(false)}>
-          取消
-        </Button>
-        <Button
-          variant="danger"
-          disabled={
-            (!!request.name && value !== request.name) ||
-            (!!request.danger && !ack)
-          }
-          onClick={() => finish(true)}
-        >
-          确认
-        </Button>
+    <Modal title="确认操作" size="sm" onClose={() => finish(false)}>
+      <div className="space-y-4">
+        <p className="text-[13px] leading-relaxed text-secondary wrap-anywhere">
+          {request.message}
+        </p>
+        {request.name && (
+          <label className="flex flex-col gap-1.5 text-xs font-medium text-secondary">
+            <span>输入名称确认</span>
+            <Input
+              autoFocus
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              placeholder={request.name}
+            />
+            <code className="font-mono text-[11px] text-muted wrap-anywhere">
+              {request.name}
+            </code>
+          </label>
+        )}
+        {request.danger && (
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-danger-line bg-danger-soft px-3.5 py-3 text-xs leading-relaxed font-medium text-danger">
+            <Input
+              type="checkbox"
+              className="mt-0.5"
+              checked={ack}
+              onChange={(e) => setAck(e.target.checked)}
+            />
+            <span className="flex items-start gap-1.5">
+              <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+              我理解跳过远端复核可能删除仍存在的远端文件对应的本地托管文件
+            </span>
+          </label>
+        )}
+        <div className="flex items-center justify-end gap-2 pt-2">
+          <Button variant="secondary" onClick={() => finish(false)}>
+            取消
+          </Button>
+          <Button
+            variant="danger"
+            disabled={
+              (!!request.name && value !== request.name) ||
+              (!!request.danger && !ack)
+            }
+            onClick={() => finish(true)}
+          >
+            确认
+          </Button>
+        </div>
       </div>
     </Modal>
   );

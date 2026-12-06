@@ -1,0 +1,134 @@
+import {
+  Activity,
+  Cloud,
+  FolderSync,
+  LayoutDashboard,
+  PlayCircle,
+  Settings,
+} from "lucide-react";
+
+export type NavSection =
+  | "overview"
+  | "tasks"
+  | "accounts"
+  | "media"
+  | "activity"
+  | "settings";
+
+export type ResolvedRoute = {
+  nav: NavSection;
+  sub: string;
+  itemId?: string;
+  taskSection?: string;
+  accountSection?: string;
+};
+
+export const navGroups = [
+  {
+    group: "工作台",
+    items: [
+      { id: "overview", label: "总览", icon: LayoutDashboard },
+      { id: "tasks", label: "同步任务", icon: FolderSync },
+      { id: "accounts", label: "网盘与云下载", icon: Cloud },
+      { id: "media", label: "媒体与播放", icon: PlayCircle },
+    ],
+  },
+  {
+    group: "观测与系统",
+    items: [
+      { id: "activity", label: "活动与文件", icon: Activity },
+      { id: "settings", label: "系统设置", icon: Settings },
+    ],
+  },
+] as const;
+
+export const navTitles: Record<NavSection, string> = {
+  overview: "总览",
+  tasks: "同步任务",
+  accounts: "网盘与云下载",
+  media: "媒体与播放",
+  activity: "活动与文件",
+  settings: "系统设置",
+};
+
+/**
+ * Resolves both new canonical routes and all legacy hash routes so existing
+ * bookmarks, alerts, and deep links keep working seamlessly.
+ */
+export function resolveRoute(route: {
+  page: string;
+  id?: string;
+  section?: string;
+}): ResolvedRoute {
+  switch (route.page) {
+    case "tasks":
+      return {
+        nav: "tasks",
+        sub: route.id ? "detail" : "list",
+        itemId: route.id,
+        taskSection: route.section || "sync",
+      };
+    case "accounts":
+      return {
+        nav: "accounts",
+        sub: route.id ? "detail" : "list",
+        itemId: route.id,
+        accountSection: route.section || "overview",
+      };
+    case "media": {
+      const sub =
+        route.id === "diagnostics" || route.id === "rules"
+          ? route.id
+          : "servers";
+      const itemId =
+        route.id === "servers"
+          ? route.section
+          : sub === "servers" && route.id && route.id !== "servers"
+            ? route.id
+            : undefined;
+      return { nav: "media", sub, itemId };
+    }
+    case "servers":
+      return { nav: "media", sub: "servers", itemId: route.id };
+    case "playback":
+      return { nav: "media", sub: "diagnostics" };
+    case "activity": {
+      const sub =
+        route.id && ["runs", "files", "approvals", "logs"].includes(route.id)
+          ? route.id
+          : "runs";
+      return { nav: "activity", sub };
+    }
+    case "runs":
+      return { nav: "activity", sub: "runs" };
+    case "files":
+      return { nav: "activity", sub: "files" };
+    case "approvals":
+      return { nav: "activity", sub: "approvals" };
+    case "logs":
+      return { nav: "activity", sub: "logs" };
+    case "settings": {
+      const valid = [
+        "notifications",
+        "retention",
+        "diagnostics",
+        "webhook",
+        "nodes",
+        "reference",
+      ];
+      return {
+        nav: "settings",
+        sub: route.id && valid.includes(route.id) ? route.id : "notifications",
+      };
+    }
+    case "operations": {
+      const valid = ["diagnostics", "webhook", "nodes", "reference"];
+      return {
+        nav: "settings",
+        sub: route.id && valid.includes(route.id) ? route.id : "diagnostics",
+      };
+    }
+    default:
+      return { nav: "overview", sub: "overview" };
+  }
+}

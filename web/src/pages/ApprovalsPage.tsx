@@ -1,5 +1,8 @@
 import { Button } from "../components/ui/Button";
 import { Input, Field } from "../components/ui/FormControls";
+import { Badge } from "../components/ui/Badge";
+import { Card } from "../components/ui/Card";
+import { EmptyState } from "../components/ui/EmptyState";
 import { useAsyncAction } from "../hooks/useAsyncAction";
 import type { ApprovalReport } from "../api";
 import { confirmAction } from "../components/ui/ConfirmDialog";
@@ -11,8 +14,10 @@ import {
   type Pending,
   type Task,
 } from "../api/index";
+import { ShieldCheck } from "lucide-react";
 
 type Actions = { call: Call; act: Action; reload: () => Promise<void> };
+
 function TaskApprovals({
   taskId,
   name,
@@ -63,7 +68,6 @@ function TaskApprovals({
           },
         );
       } catch (e) {
-        // Each file commits independently. Reconcile the list before offering a retry.
         try {
           await reload();
         } catch {
@@ -93,17 +97,46 @@ function TaskApprovals({
   }
 
   return (
-    <section
-      className="min-w-0 rounded-xl border border-line bg-surface p-4 shadow-panel md:p-[22px]"
-      aria-labelledby={"approval-" + taskId}
+    <Card
+      flush
+      title={
+        <span className="inline-flex items-center gap-2" id={"approval-" + taskId}>
+          <span>{name}</span>
+          <Badge tone="warn" dot>
+            {entries.length} 项待审批
+          </Badge>
+        </span>
+      }
+      actions={
+        <div className="flex flex-wrap items-center gap-2">
+          <Field inline>
+            <Input
+              type="checkbox"
+              checked={skip}
+              onChange={(e) => setSkip(e.target.checked)}
+            />
+            <span className="text-xs text-secondary">跳过远端复核</span>
+          </Field>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={busy || !picked.length}
+            onClick={() => review(false)}
+          >
+            驳回并保护 ({picked.length})
+          </Button>
+          <Button
+            variant="danger"
+            size="sm"
+            disabled={busy || !picked.length}
+            onClick={() => review(true)}
+          >
+            批准删除 ({picked.length})
+          </Button>
+        </div>
+      }
     >
-      <h2 className="text-lg font-semibold" id={"approval-" + taskId}>
-        {name}{" "}
-        <em className="text-xs font-normal text-muted not-italic">
-          本页 {entries.length} 项待审批
-        </em>
-      </h2>
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex items-center justify-between border-b border-line bg-subtle/40 px-4 py-2 text-xs">
         <Field inline>
           <Input
             type="checkbox"
@@ -115,59 +148,43 @@ function TaskApprovals({
               setSelected(new Set(all ? [] : entries.map((p) => p.id)))
             }
           />
-          全选当前显示项
-        </Field>
-        <span>已选 {picked.length} 项</span>
-        <Field inline>
-          <Input
-            type="checkbox"
-            checked={skip}
-            onChange={(e) => setSkip(e.target.checked)}
-          />
-          跳过远端复核
-        </Field>
-        <Button
-          variant="secondary"
-          disabled={busy || !picked.length}
-          onClick={() => review(false)}
-        >
-          驳回所选
-        </Button>
-        <Button
-          variant="danger"
-          disabled={busy || !picked.length}
-          onClick={() => review(true)}
-        >
-          批准删除所选
-        </Button>
-      </div>
-      {entries.map((p) => (
-        <label
-          className="flex flex-row items-center gap-3 border-t border-line py-3 text-sm font-medium text-muted"
-          key={p.id}
-        >
-          <Input
-            type="checkbox"
-            checked={selected.has(p.id)}
-            onChange={(e) => {
-              const checked = e.target.checked;
-              setSelected((current) => {
-                const next = new Set(current);
-                if (checked) next.add(p.id);
-                else next.delete(p.id);
-                return next;
-              });
-            }}
-          />
-          <span className="wrap-anywhere">
-            {p.local_rel_path}
-            <small className="block font-normal wrap-anywhere text-xs text-muted">
-              {p.file_id}
-            </small>
+          <span className="text-xs font-medium text-ink">
+            全选本页（已选 {picked.length} / {entries.length}）
           </span>
-        </label>
-      ))}
-    </section>
+        </Field>
+        <span className="text-[11px] text-muted">
+          驳回保留本地文件并开启删除保护
+        </span>
+      </div>
+      <div className="divide-y divide-line">
+        {entries.map((p) => (
+          <label
+            className="flex cursor-pointer items-center gap-3 px-4 py-2.5 text-xs transition-colors hover:bg-subtle/40"
+            key={p.id}
+          >
+            <Input
+              type="checkbox"
+              checked={selected.has(p.id)}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setSelected((current) => {
+                  const next = new Set(current);
+                  if (checked) next.add(p.id);
+                  else next.delete(p.id);
+                  return next;
+                });
+              }}
+            />
+            <span className="min-w-0 flex-1">
+              <span className="block text-[13px] font-medium text-ink wrap-anywhere">
+                {p.local_rel_path}
+              </span>
+              <code className="font-mono text-[11px] text-muted">{p.file_id}</code>
+            </span>
+          </label>
+        ))}
+      </div>
+    </Card>
   );
 }
 
@@ -178,9 +195,13 @@ export function Approvals({
 }: Actions & { pending: Pending[]; tasks: Task[] }) {
   if (!pending.length)
     return (
-      <p className="my-2.5 wrap-anywhere px-3 py-6 text-center text-sm text-muted">
-        当前没有待审批的删除。
-      </p>
+      <Card>
+        <EmptyState
+          icon={ShieldCheck}
+          title="没有待审批的删除请求"
+          description="当扫描缺失数量超出安全删除预算时，本地受管文件会自动冻结并在此等待人工审批。"
+        />
+      </Card>
     );
   const groups = new Map<string, Pending[]>();
   for (const p of pending) {
@@ -189,7 +210,7 @@ export function Approvals({
     else groups.set(p.task_id, [p]);
   }
   return (
-    <>
+    <div className="space-y-4">
       {Array.from(groups, ([id, entries]) => (
         <TaskApprovals
           key={id}
@@ -199,6 +220,6 @@ export function Approvals({
           {...actions}
         />
       ))}
-    </>
+    </div>
   );
 }

@@ -1,4 +1,4 @@
-import { Input, Field, FieldGrid } from "../../components/ui/FormControls";
+import { Input, Field, FieldGrid, Switch, HelpTip } from "../../components/ui/FormControls";
 import { numberValue } from "../../lib/forms";
 import { useEffect } from "react";
 import {
@@ -14,16 +14,22 @@ import { useDraftForm } from "../../hooks/useDraftForm";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
 import { useConsole } from "../../lib/console";
 import { Button } from "../../components/ui/Button";
+import { Badge, type Tone } from "../../components/ui/Badge";
+import { Card } from "../../components/ui/Card";
+import { DataList } from "../../components/ui/DataList";
+import { Flame, RefreshCw } from "lucide-react";
 
-const statuses: Record<string, string> = {
-  IDLE: "尚未运行",
-  RUNNING: "运行中",
-  WAITING: "等待重试",
-  COMPLETED: "本轮完成",
-  PARTIAL: "达到本轮上限",
-  ERROR: "本轮失败",
+const statuses: Record<string, [string, Tone]> = {
+  IDLE: ["空闲", "neutral"],
+  RUNNING: ["预热中", "info"],
+  WAITING: ["等待重试", "warn"],
+  COMPLETED: ["本轮完成", "good"],
+  PARTIAL: ["达本轮上限", "warn"],
+  ERROR: ["本轮失败", "danger"],
 };
+
 type Props = { taskId: string; call: Call; act: Action; revision?: number };
+
 export function Prewarm({ taskId, call, act, revision = 0 }: Props) {
   const { seconds } = useConsole();
   const endpoint = `${base}/sync-tasks/${taskId}/prewarm`;
@@ -34,12 +40,14 @@ export function Prewarm({ taskId, call, act, revision = 0 }: Props) {
   }, [revision, reload]);
   if (!query.data)
     return (
-      <p
-        className="my-2.5 wrap-anywhere text-muted"
-        role={query.error ? "alert" : "status"}
-      >
-        {query.error || "正在读取预热设置…"}
-      </p>
+      <Card title="MediaInfo 预热">
+        <p
+          className="py-4 text-xs text-muted"
+          role={query.error ? "alert" : "status"}
+        >
+          {query.error || "正在读取预热设置…"}
+        </p>
+      </Card>
     );
   return (
     <PrewarmForm
@@ -54,11 +62,13 @@ export function Prewarm({ taskId, call, act, revision = 0 }: Props) {
     />
   );
 }
+
 const prewarmDraft = (config: PrewarmView["config"]) => ({
   ...config,
   interval_secs: String(config.interval_secs),
   max_items: String(config.max_items),
 });
+
 function PrewarmForm({
   view,
   error,
@@ -82,101 +92,26 @@ function PrewarmForm({
     await reload();
     await after(async () => {}, "");
   });
+  const [statusLabel, statusTone] =
+    statuses[view.state.status] || [view.state.status, "neutral"];
+
   return (
-    <section
-      className="min-w-0 rounded-xl border border-line bg-surface p-4 shadow-panel md:p-[22px]"
-      aria-label="MediaInfo 预热"
-    >
-      <h3 className="my-3 text-[15px] font-semibold">MediaInfo 预热</h3>
-      <p className="my-2.5 wrap-anywhere text-muted">
-        按计划补齐音视频轨，跳过信息完整的条目。播放繁忙或配额不足时等待。
-      </p>
-      <details className="my-3.5">
-        <summary className="cursor-pointer py-2 font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-accent">
-          媒体文件写入注意事项
-        </summary>
-        <p className="my-2.5 wrap-anywhere text-muted text-xs">
-          开启 Emby/Jellyfin 的 NFO Saver 后，预热请求可能触发服务器改写 NFO
-          并移除自定义注释。需要保留原文件时，请关闭保存器或将媒体目录只读挂载给媒体服务器。
-        </p>
-      </details>
-      {error && (
-        <p className="my-2.5 wrap-anywhere text-muted" role="alert">
-          预热状态刷新失败，显示上次数据：{error}
-        </p>
-      )}
-      <form
-        className="[&>button]:mt-3 [&>label]:mb-4 [&>section]:mb-[18px]"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void act(async () => {
-            invalidate();
-            const saved = await call<PrewarmView>(endpoint, "PUT", {
-              ...v,
-              interval_secs: numberValue(v.interval_secs),
-              max_items: numberValue(v.max_items),
-            });
-            draft.reset(prewarmDraft(saved.config));
-          }, "预热设置已保存");
-        }}
-      >
-        <div className="flex flex-wrap items-center gap-x-6">
-          <Field inline>
-            <Input
-              type="checkbox"
-              checked={v.enabled}
-              onChange={(e) => draft.set({ ...v, enabled: e.target.checked })}
-            />
-            启用定时预热
-          </Field>
-          <Field inline>
-            <Input type="checkbox" checked={v.auto_new} onChange={(e) => draft.set({ ...v, auto_new: e.target.checked })} />
-            新入库视频自动预热（事件、增量和路径触发）
-          </Field>
-        </div>
-        <FieldGrid>
-          <Schedule
-            name="cron"
-            label="预热"
-            value={v.cron_expr}
-            onChange={(cron_expr) => draft.set({ ...v, cron_expr })}
-            required
-          />
-          <div className="grid gap-3.5">
-            <Field>
-              探测间隔（秒）
-              <Input
-                required
-                type="number"
-                min={10}
-                max={3600}
-                value={v.interval_secs}
-                onChange={(e) =>
-                  draft.set({ ...v, interval_secs: e.target.value })
-                }
-              />
-            </Field>
-            <Field>
-              每轮最多检查条目
-              <Input
-                required
-                type="number"
-                min={1}
-                max={1000}
-                value={v.max_items}
-                onChange={(e) => draft.set({ ...v, max_items: e.target.value })}
-              />
-            </Field>
-          </div>
-        </FieldGrid>
-        <small className="block font-normal wrap-anywhere text-xs text-muted">
-          默认 UTC 18:00（北京时间次日
-          02:00）。关闭后停止后续探测，正在处理的请求可能完成。
-        </small>
-        <div className="my-3 flex flex-wrap items-center gap-2.5">
-          <Button loading={busy}>保存预热设置</Button>
+    <Card
+      title={
+        <span className="inline-flex items-center gap-2">
+          <span>MediaInfo 预热</span>
+          <Badge tone={statusTone} dot>
+            {view.manual_requested ? "已排队" : statusLabel}
+          </Badge>
+          <HelpTip text="低速请求 Emby/Jellyfin 补齐缺失音视频轨与 HDR 信息，提升首次起播速度；走 P2 配额，播放繁忙时自动让步。若媒体服务开启 NFO Saver 且目录可写，可能触发服务器改写 NFO。" />
+        </span>
+      }
+      description="提前探测媒体轨信息，跳过已有完整信息的条目"
+      actions={
+        <div className="flex items-center gap-1.5">
           <Button
             variant="secondary"
+            size="sm"
             type="button"
             disabled={
               busy ||
@@ -190,36 +125,123 @@ function PrewarmForm({
               )
             }
           >
+            <Flame size={13} />
             立即预热一次
           </Button>
           <Button
-            variant="secondary"
+            variant="ghost"
+            size="icon"
             type="button"
+            aria-label="刷新预热状态"
             onClick={() => void reload()}
           >
-            刷新预热状态
+            <RefreshCw size={13} />
           </Button>
         </div>
-        {draft.dirty && (
-          <small className="block font-normal wrap-anywhere text-xs text-muted">
-            有未保存的修改
-          </small>
+      }
+    >
+      {error && (
+        <p className="mb-3 rounded-lg border border-warn-line bg-warn-soft px-3 py-2 text-xs text-warn" role="alert">
+          预热状态刷新失败，显示上次数据：{error}
+        </p>
+      )}
+
+      <div className="mb-4 rounded-lg border border-line bg-subtle/40 px-3.5 py-2.5">
+        <DataList
+          items={[
+            ["待自动预热", String(view.automatic_pending)],
+            ["本轮已补齐", String(view.state.warmed)],
+            ["已跳过", String(view.state.skipped)],
+            ["失败", String(view.state.failed)],
+            ["下次定时", date(view.next_run_at)],
+          ]}
+        />
+        {view.state.message && (
+          <p className="mt-2 border-t border-line/70 pt-2 text-[11px] text-muted wrap-anywhere">
+            {view.state.message}
+          </p>
         )}
+      </div>
+
+      <form
+        className="space-y-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void act(async () => {
+            invalidate();
+            const saved = await call<PrewarmView>(endpoint, "PUT", {
+              ...v,
+              interval_secs: numberValue(v.interval_secs),
+              max_items: numberValue(v.max_items),
+            });
+            draft.reset(prewarmDraft(saved.config));
+          }, "预热设置已保存");
+        }}
+      >
+        <div className="space-y-3 rounded-xl border border-line bg-subtle/20 p-3.5">
+          <Switch
+            checked={v.auto_new}
+            onChange={(checked) => draft.set({ ...v, auto_new: checked })}
+            label="新入库视频自动预热"
+            description="仅针对事件、增量与定点触发新入库的视频自动探测，不回扫存量"
+          />
+          <div className="border-t border-line/70 pt-3">
+            <Switch
+              checked={v.enabled}
+              onChange={(checked) => draft.set({ ...v, enabled: checked })}
+              label="启用定时预热"
+              description="按下方 UTC 计划低速巡检存量条目，补齐缺失的音视频轨"
+            />
+          </div>
+        </div>
+
+        <FieldGrid>
+          <Schedule
+            name="cron"
+            label="预热"
+            value={v.cron_expr}
+            onChange={(cron_expr) => draft.set({ ...v, cron_expr })}
+            required
+          />
+          <div className="space-y-3">
+            <Field>
+              <span>探测间隔（秒，10–3600）</span>
+              <Input
+                required
+                type="number"
+                className="font-mono"
+                min={10}
+                max={3600}
+                value={v.interval_secs}
+                onChange={(e) =>
+                  draft.set({ ...v, interval_secs: e.target.value })
+                }
+              />
+            </Field>
+            <Field>
+              <span>每轮最多检查条目（1–1000）</span>
+              <Input
+                required
+                type="number"
+                className="font-mono"
+                min={1}
+                max={1000}
+                value={v.max_items}
+                onChange={(e) => draft.set({ ...v, max_items: e.target.value })}
+              />
+            </Field>
+          </div>
+        </FieldGrid>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+          <span className="text-xs text-muted">
+            {draft.dirty ? "有未保存的预热更改" : "立即预热按已保存设置执行"}
+          </span>
+          <Button loading={busy} disabled={!draft.dirty}>
+            保存预热设置
+          </Button>
+        </div>
       </form>
-      <small className="block font-normal wrap-anywhere text-xs text-muted">
-        立即预热使用已保存设置，保留定时开关；上轮刚结束时仍等待间隔或失败退避。需先启用任务并绑定媒体服务器。
-      </small>
-      <p className="my-2.5 wrap-anywhere text-muted">
-        {view.manual_requested && "单次预热已排队 / 执行中 · "}
-        自动预热待处理 {view.automatic_pending} ·
-        {statuses[view.state.status] || view.state.status} · 已检查{" "}
-        {view.state.checked} · 已补齐 {view.state.warmed} · 已跳过{" "}
-        {view.state.skipped} · 失败 {view.state.failed}
-        <br />
-        {view.state.message}
-        <br />
-        下次调度：{date(view.next_run_at)}
-      </p>
-    </section>
+    </Card>
   );
 }

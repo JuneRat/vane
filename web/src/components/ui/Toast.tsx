@@ -1,11 +1,15 @@
 import { Button } from "./Button";
 import { useEffect, useState } from "react";
+import { CircleAlert, CircleCheck, X } from "lucide-react";
+
 type Message = { id: number; text: string; error: boolean };
 const listeners = new Set<(m: Message) => void>();
 let serial = 0;
+
 export function toast(text: string, error = false) {
   listeners.forEach((fn) => fn({ id: ++serial, text, error }));
 }
+
 export function ToastViewport() {
   const [items, setItems] = useState<Message[]>([]);
   useEffect(() => {
@@ -17,7 +21,7 @@ export function ToastViewport() {
           setItems((v) => v.filter((m) => m.id !== message.id));
           timers.delete(t);
         },
-        message.error ? 12000 : 6000,
+        message.error ? 12000 : 5000,
       );
       timers.add(t);
     };
@@ -28,24 +32,31 @@ export function ToastViewport() {
     };
   }, []);
   return (
-    <div className="pointer-events-none fixed right-4 bottom-4 z-100 flex w-[min(420px,calc(100vw-32px))] flex-col gap-2.5 md:right-6 md:bottom-6">
+    <div className="pointer-events-none fixed right-4 bottom-4 z-100 flex w-[min(400px,calc(100vw-32px))] flex-col gap-2 md:right-6 md:bottom-6">
       {items.map((m) => (
         <div
-          className={
-            "pointer-events-auto flex items-center gap-3 rounded-[10px] border border-current bg-surface px-4 py-3 text-sm shadow-panel " +
-            `${m.error ? "text-danger" : "text-good"}`
-          }
+          className={`pointer-events-auto flex items-start gap-2.5 rounded-xl border bg-surface px-3.5 py-3 text-[13px] shadow-float ${
+            m.error ? "border-danger-line" : "border-line"
+          }`}
           key={m.id}
           role={m.error ? "alert" : "status"}
         >
-          <span className="flex-1 wrap-anywhere">{m.text}</span>
+          {m.error ? (
+            <CircleAlert size={16} className="mt-0.5 shrink-0 text-danger" />
+          ) : (
+            <CircleCheck size={16} className="mt-0.5 shrink-0 text-good" />
+          )}
+          <span className="min-w-0 flex-1 leading-snug text-ink wrap-anywhere">
+            {m.text}
+          </span>
           <Button
             variant="ghost"
-            className="pointer-events-auto"
+            size="icon"
+            className="pointer-events-auto -my-1 -mr-1 size-6"
             aria-label="关闭提示"
             onClick={() => setItems((v) => v.filter((x) => x.id !== m.id))}
           >
-            ×
+            <X size={14} />
           </Button>
         </div>
       ))}

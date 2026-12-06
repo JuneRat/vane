@@ -4,6 +4,8 @@ import {
   Textarea,
   Field,
   FieldGrid,
+  Switch,
+  HelpTip,
 } from "../../components/ui/FormControls";
 import { useState, type ReactNode } from "react";
 import type { Server, Library } from "../../api";
@@ -15,8 +17,13 @@ import { base, type Action, type Call } from "../../api";
 import { useDraftForm } from "../../hooks/useDraftForm";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
 import { Card } from "../../components/ui/Card";
+import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
+import { StickySaveBar } from "../../components/ui/StickySaveBar";
+import { ArrowLeft, Plug, Plus, RefreshCw, Trash2 } from "lucide-react";
+
 type Props = { call: Call; act: Action; onCreated?: (server: Server) => void };
+
 const newServer: Server = {
   id: "",
   name: "",
@@ -29,6 +36,7 @@ const newServer: Server = {
   path_prefix_map: [],
   enabled: true,
 };
+
 export function ServerEditor({
   server,
   call,
@@ -47,7 +55,8 @@ export function ServerEditor({
     path_prefix_map: s.path_prefix_map,
     enabled: s.enabled,
   });
-  const draft = useDraftForm(fields(server || newServer)),
+  const initial = fields(server || newServer);
+  const draft = useDraftForm(initial),
     v = draft.value;
   const [key, setKey] = useState(""),
     [libraries, setLibraries] = useState<Library[]>([]),
@@ -56,34 +65,104 @@ export function ServerEditor({
   const dirty = draft.dirty || key.length > 0;
   const keyGuard = useUnsavedChanges(key.length > 0);
   const endpoint = base + "/media-servers" + (server ? "/" + server.id : "");
-  const text = (
-    k:
-      | "name"
-      | "upstream_url"
-      | "route_host"
-      | "resolver_host"
-      | "resolver_cidrs"
-      | "listen_port",
-    label: string,
-    required = false,
-    placeholder?: string,
-  ) => (
-    <Field>
-      {label}
-      <Input
-        type="text"
-        inputMode={k === "listen_port" ? "numeric" : undefined}
-        required={required}
-        placeholder={placeholder}
-        value={v[k]}
-        onChange={(e) => draft.set({ ...v, [k]: e.target.value })}
-      />
-    </Field>
-  );
+
   return (
-    <>
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <Button
+            variant="ghost"
+            size="icon"
+            type="button"
+            aria-label="返回服务器列表"
+            onClick={() => navigate("media/servers")}
+          >
+            <ArrowLeft size={16} />
+          </Button>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-semibold tracking-tight text-ink wrap-anywhere">
+                {server ? server.name : "添加媒体服务器"}
+              </h2>
+              {server && (
+                <>
+                  <Badge tone="neutral">{server.server_kind}</Badge>
+                  <Badge tone={server.enabled ? "good" : "neutral"} dot>
+                    {server.enabled ? "已启用" : "已停用"}
+                  </Badge>
+                </>
+              )}
+            </div>
+            {server && (
+              <p className="font-mono text-xs text-muted wrap-anywhere">
+                {server.upstream_url}
+              </p>
+            )}
+          </div>
+        </div>
+
+        {server && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              type="button"
+              disabled={reading || busy || dirty}
+              onClick={() => {
+                setReading(true);
+                void after(
+                  () =>
+                    call(endpoint + "/test", "POST").finally(() =>
+                      setReading(false),
+                    ),
+                  "连接成功，API Key 有效",
+                );
+              }}
+            >
+              <Plug size={13} />
+              测试连接
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              type="button"
+              disabled={reading || busy || dirty}
+              onClick={() => {
+                setReading(true);
+                void after(async () => {
+                  try {
+                    setLibraries(await call(endpoint + "/libraries"));
+                  } finally {
+                    setReading(false);
+                  }
+                }, "媒体库列表已读取");
+              }}
+            >
+              <RefreshCw size={13} className={reading ? "animate-spin" : ""} />
+              读取媒体库
+            </Button>
+          </div>
+        )}
+      </div>
+
+      {libraries.length > 0 && (
+        <Card title="已发现的媒体库" description="可在同步任务的「媒体库与预热」中按库绑定">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {libraries.map((l) => (
+              <div
+                key={l.id}
+                className="flex items-center justify-between gap-2 rounded-lg border border-line bg-subtle/40 px-3 py-2 text-xs"
+              >
+                <span className="truncate font-medium text-ink">{l.name}</span>
+                <code className="shrink-0 font-mono text-[11px] text-muted">{l.id}</code>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
       <form
-        className="[&>button]:mt-3 [&>label]:mb-4 [&>section]:mb-[18px]"
+        className="space-y-5"
         onSubmit={(e) => {
           e.preventDefault();
           const secret = key;
@@ -115,205 +194,254 @@ export function ServerEditor({
         }}
       >
         <Card title="基本连接">
-          <FieldGrid>
-            {text("name", "名称", true)}
-            <Field>
-              服务类型
-              <Select
-                value={v.server_kind}
-                onChange={(e) =>
-                  draft.set({ ...v, server_kind: e.target.value })
-                }
-              >
-                <option>EMBY</option>
-                <option>JELLYFIN</option>
-              </Select>
-            </Field>
-            {text("upstream_url", "上游地址", true, "http://127.0.0.1:8096")}
-            <Field>
-              API Key
-              <Input
-                type="password"
-                autoComplete="off"
-                required={!server}
-                value={key}
-                onChange={(e) => setKey(e.target.value)}
-                placeholder={server ? "留空沿用当前密钥" : ""}
-              />
-            </Field>
-          </FieldGrid>
-          <Field inline>
-            <Input
-              type="checkbox"
-              checked={v.enabled}
-              onChange={(e) => draft.set({ ...v, enabled: e.target.checked })}
-            />
-            启用
-          </Field>
-          {server && (
-            <div className="my-3 flex flex-wrap items-center gap-2.5">
-              <Button
-                variant="secondary"
-                type="button"
-                disabled={reading || busy || dirty}
-                onClick={() => {
-                  setReading(true);
-                  void after(
-                    () =>
-                      call(endpoint + "/test", "POST").finally(() =>
-                        setReading(false),
-                      ),
-                    "连接成功，API Key 有效",
-                  );
-                }}
-              >
-                测试连接
-              </Button>
-              <Button
-                variant="secondary"
-                type="button"
-                disabled={reading || busy || dirty}
-                onClick={() => {
-                  setReading(true);
-                  void after(async () => {
-                    try {
-                      setLibraries(await call(endpoint + "/libraries"));
-                    } finally {
-                      setReading(false);
-                    }
-                  }, "媒体库已读取");
-                }}
-              >
-                读取媒体库
-              </Button>
-            </div>
-          )}
-          {server && dirty && (
-            <p className="text-xs text-muted">请先保存修改，再测试连接或读取媒体库。</p>
-          )}
-          {libraries.map((l) => (
-            <p className="my-2.5 wrap-anywhere text-muted" key={l.id}>
-              {l.name}{" "}
-              <code className="font-mono text-xs whitespace-normal wrap-anywhere">
-                {l.id}
-              </code>
-            </p>
-          ))}
-        </Card>
-        <Card title="代理路由与路径映射">
-          <FieldGrid>
-            {text("route_host", "路由 Host", false, "media.example.com")}
-            {text("listen_port", "监听端口", false, "18096")}
-          </FieldGrid>
-          <p className="text-xs text-muted">路由 Host 填客户端访问的域名；监听端口填 Vane 的播放入口端口，至少配置一项。路径映射从媒体服务器看到的容器路径，转换为 Vane 可访问的本地路径。</p>
-          {v.path_prefix_map.map((m, i) => (
-            <div
-              className="my-3 flex flex-wrap items-start gap-2.5 md:items-center"
-              key={i}
-            >
-              {(["container", "host"] as const).map((k) => (
-                <Field
-                  className="min-w-[130px] flex-1 basis-full md:basis-auto"
-                  key={k}
-                >
-                  {k === "container" ? "容器路径" : "Vane 路径"}
-                  <Input
-                    required
-                    placeholder={k === "container" ? "/media" : "/data/media"}
-                    value={m[k]}
-                    onChange={(e) =>
-                      draft.set({
-                        ...v,
-                        path_prefix_map: v.path_prefix_map.map((x, j) =>
-                          j === i ? { ...x, [k]: e.target.value } : x,
-                        ),
-                      })
-                    }
-                  />
-                </Field>
-              ))}
-              <Button
-                variant="ghost"
-                type="button"
-                onClick={() =>
-                  draft.set({
-                    ...v,
-                    path_prefix_map: v.path_prefix_map.filter(
-                      (_, j) => j !== i,
-                    ),
-                  })
-                }
-              >
-                移除
-              </Button>
-            </div>
-          ))}
-          <Button
-            variant="secondary"
-            type="button"
-            onClick={() =>
-              draft.set({
-                ...v,
-                path_prefix_map: [
-                  ...v.path_prefix_map,
-                  { container: "", host: "" },
-                ],
-              })
-            }
-          >
-            添加映射
-          </Button>
-        </Card>
-        <Card>
-          <details className="my-3.5">
-            <summary className="cursor-pointer py-2 font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-accent">
-              严格隔离（可选）
-            </summary>
-            <p className="my-2.5 wrap-anywhere text-muted text-xs">
-              同时配置 Host 和 CIDR 时必须都匹配。共享模式保持原有访问规则。
-            </p>
+          <div className="space-y-4">
             <FieldGrid>
-              {text("resolver_host", "内部解析 Host")}
               <Field>
-                内部解析来源 CIDR
-                <Textarea
-                  value={v.resolver_cidrs}
+                <span>服务器名称</span>
+                <Input
+                  required
+                  placeholder="例如：家庭 Jellyfin"
+                  value={v.name}
+                  onChange={(e) => draft.set({ ...v, name: e.target.value })}
+                />
+              </Field>
+              <Field>
+                <span>服务类型</span>
+                <Select
+                  aria-label="服务类型"
+                  value={v.server_kind}
                   onChange={(e) =>
-                    draft.set({ ...v, resolver_cidrs: e.target.value })
+                    draft.set({ ...v, server_kind: e.target.value })
+                  }
+                >
+                  <option value="EMBY">EMBY</option>
+                  <option value="JELLYFIN">JELLYFIN</option>
+                </Select>
+              </Field>
+              <Field>
+                <span>上游地址</span>
+                <Input
+                  required
+                  className="font-mono"
+                  placeholder="http://emby:8096 或 http://10.0.0.10:8096"
+                  value={v.upstream_url}
+                  onChange={(e) =>
+                    draft.set({ ...v, upstream_url: e.target.value })
+                  }
+                />
+              </Field>
+              <Field>
+                <span>API Key</span>
+                <Input
+                  type="password"
+                  autoComplete="off"
+                  required={!server}
+                  value={key}
+                  onChange={(e) => setKey(e.target.value)}
+                  placeholder={server ? "留空沿用当前已加密密钥" : "粘贴服务端签发的 API Key"}
+                />
+              </Field>
+            </FieldGrid>
+
+            <div className="rounded-xl border border-line bg-subtle/25 p-3">
+              <Switch
+                checked={v.enabled}
+                onChange={(enabled) => draft.set({ ...v, enabled })}
+                label="启用此媒体服务器代理"
+                description="停用后不再匹配该实例的播放代理与自动刷库"
+              />
+            </div>
+          </div>
+        </Card>
+
+        <Card
+          title={
+            <span className="inline-flex items-center gap-1.5">
+              代理路由与路径映射
+              <HelpTip text="路由优先级：先精确匹配路由 Host，未命中才回退到监听端口兜底。路由 Host 和监听端口至少填写一项。" />
+            </span>
+          }
+        >
+          <div className="space-y-4">
+            <FieldGrid>
+              <Field>
+                <span>路由 Host（可选，优先匹配）</span>
+                <Input
+                  className="font-mono"
+                  placeholder="例如：emby.local 或留空走端口兜底"
+                  value={v.route_host}
+                  onChange={(e) =>
+                    draft.set({ ...v, route_host: e.target.value })
+                  }
+                />
+              </Field>
+              <Field>
+                <span>监听端口（可选，兜底或独立端口）</span>
+                <Input
+                  inputMode="numeric"
+                  className="font-mono"
+                  placeholder="例如：8097 或 8098"
+                  value={v.listen_port}
+                  onChange={(e) =>
+                    draft.set({ ...v, listen_port: e.target.value })
                   }
                 />
               </Field>
             </FieldGrid>
-          </details>
+
+            <div className="space-y-2.5 border-t border-line pt-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink">
+                  路径前缀映射
+                  <HelpTip text="将 Emby/Jellyfin 容器内看到的路径前缀转换为 Vane 可访问的本地路径（两者一致可填 /media → /media）。" />
+                </span>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  type="button"
+                  onClick={() =>
+                    draft.set({
+                      ...v,
+                      path_prefix_map: [
+                        ...v.path_prefix_map,
+                        { container: "", host: "" },
+                      ],
+                    })
+                  }
+                >
+                  <Plus size={12} />
+                  添加映射
+                </Button>
+              </div>
+              {v.path_prefix_map.length === 0 && (
+                <p className="text-xs text-muted">
+                  尚未配置路径映射；如媒体服务与 Vane 挂载路径相同，建议显式添加 /media → /media。
+                </p>
+              )}
+              {v.path_prefix_map.map((m, i) => (
+                <div
+                  className="grid grid-cols-1 items-end gap-2.5 rounded-lg border border-line bg-subtle/25 p-3 md:grid-cols-[1fr_1fr_auto]"
+                  key={i}
+                >
+                  {(["container", "host"] as const).map((k) => (
+                    <Field key={k}>
+                      <span>{k === "container" ? "媒体服务容器路径" : "Vane 本地路径"}</span>
+                      <Input
+                        required
+                        className="font-mono"
+                        placeholder={k === "container" ? "/media" : "/media"}
+                        value={m[k]}
+                        onChange={(e) =>
+                          draft.set({
+                            ...v,
+                            path_prefix_map: v.path_prefix_map.map((x, j) =>
+                              j === i ? { ...x, [k]: e.target.value } : x,
+                            ),
+                          })
+                        }
+                      />
+                    </Field>
+                  ))}
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    type="button"
+                    aria-label="移除路径映射"
+                    onClick={() =>
+                      draft.set({
+                        ...v,
+                        path_prefix_map: v.path_prefix_map.filter(
+                          (_, j) => j !== i,
+                        ),
+                      })
+                    }
+                  >
+                    <Trash2 size={14} />
+                  </Button>
+                </div>
+              ))}
+            </div>
+
+            <details className="rounded-xl border border-line bg-subtle/25 p-3.5">
+              <summary className="cursor-pointer text-xs font-semibold text-ink">
+                高级内部解析严格隔离（可选）
+              </summary>
+              <p className="mt-1.5 mb-3 text-xs text-muted">
+                仅在启用 VANE_RESOLVER_ISOLATION_MODE=strict 时生效；同时配置 Host 与 CIDR 需全部匹配。
+              </p>
+              <FieldGrid>
+                <Field>
+                  <span>内部解析 Host</span>
+                  <Input
+                    className="font-mono"
+                    value={v.resolver_host}
+                    onChange={(e) =>
+                      draft.set({ ...v, resolver_host: e.target.value })
+                    }
+                  />
+                </Field>
+                <Field>
+                  <span>内部解析来源 CIDR（每行或逗号分隔）</span>
+                  <Textarea
+                    className="font-mono text-xs"
+                    value={v.resolver_cidrs}
+                    onChange={(e) =>
+                      draft.set({ ...v, resolver_cidrs: e.target.value })
+                    }
+                  />
+                </Field>
+              </FieldGrid>
+            </details>
+
+            <div className="flex justify-end border-t border-line pt-3">
+              <Button loading={busy} disabled={!!server && !dirty}>
+                保存服务器
+              </Button>
+            </div>
+          </div>
         </Card>
-        <Button loading={busy}>保存服务器</Button>
-        {dirty && (
-          <small className="block font-normal wrap-anywhere text-xs text-muted">
-            有未保存的修改
-          </small>
-        )}
+
+        <StickySaveBar
+          dirty={dirty}
+          busy={busy}
+          onReset={() => {
+            draft.reset(initial);
+            setKey("");
+            keyGuard.current = false;
+          }}
+          saveLabel="保存服务器"
+        />
       </form>
+
       {children}
+
       {server && (
-        <div className="my-[22px] rounded-[10px] border border-danger p-5">
+        <Card
+          title="危险操作"
+          description={`删除媒体服务器将移除其与 ${server.bound_tasks?.length || 0} 个同步任务的绑定关系，不影响实际媒体文件。`}
+        >
           <Button
             variant="danger"
             disabled={busy}
             onClick={async () => {
-              if (await confirmAction(`删除媒体服务器 ${server.name}？当前绑定 ${server.bound_tasks?.length || 0} 个同步任务，删除会移除这些绑定。`))
+              if (
+                await confirmAction(
+                  `删除媒体服务器 ${server.name}？当前绑定 ${server.bound_tasks?.length || 0} 个同步任务，删除会移除这些绑定。`,
+                )
+              )
                 void act(async () => {
                   await call(endpoint, "DELETE");
                   draft.reset(v);
                   keyGuard.current = false;
                   setKey("");
-                  navigate("servers");
+                  navigate("media/servers");
                 }, "已删除服务器");
             }}
           >
             删除服务器
           </Button>
-        </div>
+        </Card>
       )}
-    </>
+    </div>
   );
 }

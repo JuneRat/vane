@@ -1,4 +1,4 @@
-import { Select, Input, Field } from "../ui/FormControls";
+import { Select, Input, Field, HelpTip } from "../ui/FormControls";
 import { useState } from "react";
 
 // Presets are UTC expressions accepted by the same backend cron parser as custom input.
@@ -33,13 +33,14 @@ export function Schedule({
   };
   const [customValue, setCustomValue] = useState<string | null>(null);
   if (customValue !== null && customValue !== value) setCustomValue(null);
-  const preset = customValue === value
-    ? "custom"
-    : (presets.find(([, cron]) => cron === value)?.[1] ?? "custom");
+  const preset =
+    customValue === value
+      ? "custom"
+      : (presets.find(([, cron]) => cron === value)?.[1] ?? "custom");
   return (
-    <div className="min-w-0">
+    <div className="min-w-0 space-y-3">
       <Field>
-        {label} · 常用计划
+        <span>{label}计划</span>
         <Select
           aria-label={label + " · 常用计划"}
           value={preset}
@@ -55,16 +56,20 @@ export function Schedule({
                 {text}
               </option>
             ))}
-          <option value="custom">自定义表达式</option>
+          <option value="custom">自定义 Cron 表达式</option>
         </Select>
       </Field>
       <Field>
-        {label} Cron · UTC
+        <span className="inline-flex items-center gap-1.5">
+          {label} Cron（UTC）
+          <HelpTip text="按 UTC 计算（北京时间减 8 小时）。支持 5 段标准 Cron，或首位为秒的 6/7 段表达式。" />
+        </span>
         <Input
           name={name}
           value={value}
           maxLength={64}
           required={required}
+          className="font-mono"
           onChange={(e) => {
             setCustomValue(null);
             setValue(e.target.value);
@@ -72,10 +77,6 @@ export function Schedule({
           placeholder="0 0 18 * * *"
         />
       </Field>
-      <small className="block font-normal wrap-anywhere text-xs text-muted">
-        使用 UTC；北京时间减 8 小时。支持 5 段表达式，或首位为秒的 6 / 7
-        段表达式。
-      </small>
     </div>
   );
 }

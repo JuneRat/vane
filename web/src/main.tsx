@@ -1,29 +1,33 @@
-import { Select } from "./components/ui/FormControls";
 import { Button } from "./components/ui/Button";
 import { Badge, type Tone } from "./components/ui/Badge";
+import { CommandPalette, type CommandItem } from "./components/ui/CommandPalette";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
-  LayoutDashboard,
-  Cloud,
-  Server,
-  FolderSync,
-  Files,
-  ShieldCheck,
-  History,
-  ScrollText,
-  Activity,
   LogOut,
   RefreshCw,
   Menu,
   Sun,
   Moon,
   Monitor,
-  Settings,
-  TriangleAlert,
+  Search,
+  FolderSync,
+  PlayCircle,
+  Cloud,
+  X,
 } from "lucide-react";
-import { client, restoreSession, endSession, type BrowserSession, type Overview } from "./api";
+import {
+  client,
+  restoreSession,
+  endSession,
+  type BrowserSession,
+  type Overview,
+  type Task,
+  type Server as MediaServer,
+  type Account,
+} from "./api";
 import { useRoute, navigate } from "./lib/router";
+import { navGroups, navTitles, resolveRoute, type NavSection } from "./lib/navigation";
 import { ConsoleContext } from "./lib/console";
 import { usePollingQuery } from "./hooks/usePollingQuery";
 import { toast, ToastViewport } from "./components/ui/Toast";
@@ -32,16 +36,15 @@ import { confirmDiscard } from "./hooks/useUnsavedChanges";
 import { LoginPage } from "./pages/LoginPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { AccountsPage } from "./pages/accounts/AccountsPage";
-import { ServersPage } from "./pages/servers/ServersPage";
 import { TasksPage } from "./pages/tasks/TasksPage";
-import { FilesPage, RunsPage, ApprovalsPage } from "./pages/AuditPages";
-import { OperationsPage } from "./pages/OperationsPage";
-import { LogsPage } from "./pages/LogsPage";
+import { MediaPage } from "./pages/media/MediaPage";
+import { ActivityPage } from "./pages/AuditPages";
 import { SettingsPage } from "./pages/SettingsPage";
-import { PlaybackFailuresPage } from "./pages/PlaybackFailuresPage";
 import { date } from "./lib/format";
 import "./style.css";
+
 type Theme = "light" | "dark" | "system";
+
 function savedTheme(): Theme {
   try {
     const value = localStorage.getItem("vane_theme");
@@ -50,6 +53,7 @@ function savedTheme(): Theme {
     return "system";
   }
 }
+
 function applyTheme(theme: Theme) {
   document.documentElement.dataset.theme =
     theme === "system"
@@ -58,41 +62,11 @@ function applyTheme(theme: Theme) {
         : "light"
       : theme;
 }
+
 applyTheme(savedTheme());
-const navigation = [
-  { group: "概览", items: [["overview", "总览", LayoutDashboard]] },
-  {
-    group: "核心配置",
-    items: [
-      ["settings", "全局设置", Settings],
-      ["accounts", "网盘账号", Cloud],
-      ["servers", "媒体服务器", Server],
-      ["tasks", "同步任务", FolderSync],
-    ],
-  },
-  {
-    group: "数据与审计",
-    items: [
-      ["files", "托管文件", Files],
-      ["approvals", "删除审批", ShieldCheck],
-      ["runs", "运行记录", History],
-    ],
-  },
-  { group: "运维工具", items: [["playback", "播放诊断", TriangleAlert], ["logs", "日志", ScrollText], ["operations", "节点与运维", Activity]] },
-] as const;
-const titles: Record<string, string> = {
-  overview: "总览",
-  accounts: "网盘账号",
-  servers: "媒体服务器",
-  tasks: "同步任务",
-  files: "托管文件",
-  approvals: "删除审批",
-  runs: "运行记录",
-  operations: "节点与运维",
-  logs: "日志",
-  settings: "全局设置",
-  playback: "播放诊断",
-};
+
+const pollSteps = [10, 30, 60, 0] as const;
+
 function Console({
   session,
   logout,
@@ -102,23 +76,42 @@ function Console({
   logout: () => Promise<void>;
   expired: () => void;
 }) {
-  const route = useRoute(),
-    [seconds, setSeconds] = useState(10),
-    [theme, setTheme] = useState<Theme>(savedTheme),
-    [drawer, setDrawer] = useState(false);
+  const route = useRoute();
+  const resolved = resolveRoute(route);
+  const [seconds, setSeconds] = useState<number>(10);
+  const [theme, setTheme] = useState<Theme>(savedTheme);
+  const [drawer, setDrawer] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const logoutPending = useRef(false);
   const [controller] = useState(() => new AbortController());
+
   const unauthorized = useCallback(() => {
     controller.abort();
     expired();
   }, [controller, expired]);
+
   const call = useMemo(
     () => client(session, controller.signal, unauthorized),
     [session, controller, unauthorized],
   );
+
   const query = usePollingQuery<Overview>(call, "/api/v1/overview", seconds);
+  const quickTasks = usePollingQuery<Task[]>(
+    call,
+    cmdOpen ? "/api/v1/sync-tasks" : null,
+  );
+  const quickServers = usePollingQuery<MediaServer[]>(
+    call,
+    cmdOpen ? "/api/v1/media-servers" : null,
+  );
+  const quickAccounts = usePollingQuery<Account[]>(
+    call,
+    cmdOpen ? "/api/v1/accounts" : null,
+  );
+
   useEffect(() => () => controller.abort(), [controller]);
+
   useEffect(() => {
     applyTheme(theme);
     try {
@@ -131,34 +124,110 @@ function Console({
     media.addEventListener("change", change);
     return () => media.removeEventListener("change", change);
   }, [theme]);
+
   useEffect(() => {
-    if (!drawer) return;
-    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setDrawer(false); };
-    addEventListener("keydown", close);
-    return () => removeEventListener("keydown", close);
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setCmdOpen((v) => !v);
+      } else if (event.key === "Escape" && drawer) {
+        setDrawer(false);
+      }
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
   }, [drawer]);
-  const indicator = (page: string): { value: string; label: string; tone: Tone } | undefined => {
+
+  const indicator = (
+    section: NavSection,
+  ): { value: string; label: string; tone: Tone } | undefined => {
     const c = query.data?.counts;
     if (!c) return;
     const positive = (key: string) => c[key] !== undefined && c[key] !== "0";
-    if (page === "accounts") {
+    if (section === "accounts") {
       const notices = [
         ["accounts_reauth_required", "需重新授权"],
         ["accounts_expiring_soon", "授权即将到期"],
         ["events_coverage_gap", "事件覆盖缺口"],
-      ].filter(([key]) => positive(key)).map(([key, label]) => `${label} ${c[key]}`);
-      if (notices.length) return { value: "!", label: notices.join("，"), tone: positive("accounts_reauth_required") ? "danger" : "warn" };
+      ]
+        .filter(([key]) => positive(key))
+        .map(([key, label]) => `${label} ${c[key]}`);
+      if (notices.length)
+        return {
+          value: "!",
+          label: notices.join("，"),
+          tone: positive("accounts_reauth_required") ? "danger" : "warn",
+        };
     }
-    const counters: Record<string, [string, string, Tone]> = {
-      files: ["conflict_files", "冲突文件", "danger"],
-      approvals: ["pending_deletes", "待审批删除", "warn"],
-      runs: ["active_runs", "活动运行", "info"],
-      tasks: ["events_needs_review", "待核对事件", "warn"],
-    };
-    const counter = counters[page];
-    if (counter && positive(counter[0])) return { value: c[counter[0]], label: `${counter[1]} ${c[counter[0]]}`, tone: counter[2] };
+    if (section === "tasks") {
+      if (positive("active_runs"))
+        return { value: c.active_runs, label: `活动运行 ${c.active_runs}`, tone: "info" };
+      if (positive("events_needs_review"))
+        return {
+          value: c.events_needs_review,
+          label: `待核对事件 ${c.events_needs_review}`,
+          tone: "warn",
+        };
+    }
+    if (section === "activity") {
+      const total =
+        Number(c.pending_deletes || 0) + Number(c.conflict_files || 0);
+      if (total > 0)
+        return {
+          value: String(total),
+          label: `待审批 ${c.pending_deletes || 0} · 冲突 ${c.conflict_files || 0}`,
+          tone: positive("conflict_files") ? "danger" : "warn",
+        };
+    }
   };
-  const backLabels: Record<string, string> = { accounts: "返回账号列表", servers: "返回服务器列表", tasks: "返回任务列表" };
+
+  const extraCommands = useMemo<CommandItem[]>(() => {
+    const out: CommandItem[] = [];
+    for (const t of quickTasks.data || []) {
+      out.push({
+        id: `task-${t.id}`,
+        group: "同步任务",
+        label: t.name,
+        hint: `${t.remote_root_path} → ${t.local_root}`,
+        keywords: `task ${t.remote_root_path} ${t.local_root}`,
+        icon: FolderSync,
+        run: () => {
+          setCmdOpen(false);
+          navigate(`tasks/${t.id}/sync`);
+        },
+      });
+    }
+    for (const s of quickServers.data || []) {
+      out.push({
+        id: `server-${s.id}`,
+        group: "媒体服务器",
+        label: s.name,
+        hint: `${s.server_kind} · ${s.upstream_url}`,
+        keywords: `server ${s.server_kind} ${s.route_host || ""}`,
+        icon: PlayCircle,
+        run: () => {
+          setCmdOpen(false);
+          navigate(`media/servers/${s.id}`);
+        },
+      });
+    }
+    for (const a of quickAccounts.data || []) {
+      out.push({
+        id: `account-${a.id}`,
+        group: "网盘账号",
+        label: a.name,
+        hint: a.status,
+        keywords: "115 account",
+        icon: Cloud,
+        run: () => {
+          setCmdOpen(false);
+          navigate(`accounts/${a.id}`);
+        },
+      });
+    }
+    return out;
+  }, [quickAccounts.data, quickServers.data, quickTasks.data]);
+
   const context = useMemo(
     () => ({
       call,
@@ -169,241 +238,421 @@ function Console({
     }),
     [call, controller, seconds, query.data, query.reload],
   );
+
+  const cyclePolling = () => {
+    const idx = pollSteps.indexOf(seconds as (typeof pollSteps)[number]);
+    setSeconds(pollSteps[(idx + 1) % pollSteps.length]);
+  };
+
   return (
     <ConsoleContext.Provider value={context}>
       <ConfirmDialog />
-      <div className="min-h-screen md:grid md:grid-cols-[210px_minmax(0,1fr)] lg:grid-cols-[238px_minmax(0,1fr)]">
-        <div className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-line bg-sidebar px-5 md:hidden">
-          <div className="flex items-center gap-2.5 text-[21px] font-bold tracking-[-1px]">
-            <i className="flex size-[34px] items-center justify-center rounded-[10px] bg-brand text-[23px] text-white not-italic">
+      <CommandPalette
+        open={cmdOpen}
+        onClose={() => setCmdOpen(false)}
+        onTheme={setTheme}
+        extra={extraCommands}
+      />
+
+      <div className="min-h-screen md:grid md:grid-cols-[224px_minmax(0,1fr)]">
+        {/* Mobile header */}
+        <div className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-line bg-sidebar/95 px-4 backdrop-blur-md md:hidden">
+          <div className="flex items-center gap-2 text-[15px] font-semibold tracking-[-0.02em]">
+            <i className="flex size-7 items-center justify-center rounded-lg bg-primary-bg text-xs font-bold text-primary-fg not-italic">
               V
             </i>
-            Vane
+            <span>Vane</span>
           </div>
-          <Button
-            variant="ghost"
-            aria-label="打开导航"
-            aria-expanded={drawer}
-            aria-controls="console-navigation"
-            onClick={() => setDrawer(!drawer)}
-          >
-            <Menu size={22} />
-          </Button>
+          <div className="flex items-center gap-1">
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="快捷命令"
+              onClick={() => setCmdOpen(true)}
+            >
+              <Search size={16} />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={drawer ? "关闭导航" : "打开导航"}
+              aria-expanded={drawer}
+              aria-controls="console-navigation"
+              onClick={() => setDrawer(!drawer)}
+            >
+              {drawer ? <X size={18} /> : <Menu size={18} />}
+            </Button>
+          </div>
         </div>
-        {drawer && <button aria-label="关闭导航" className="fixed inset-x-0 top-16 bottom-0 z-20 bg-ink/30 md:hidden" onClick={() => setDrawer(false)} />}
+
+        {drawer && (
+          <button
+            aria-label="关闭导航"
+            className="fixed inset-x-0 top-14 bottom-0 z-20 bg-black/40 backdrop-blur-[2px] md:hidden"
+            onClick={() => setDrawer(false)}
+          />
+        )}
+
+        {/* Sidebar */}
         <aside
           id="console-navigation"
           className={
-            "fixed top-16 bottom-0 left-0 z-30 w-[min(320px,calc(100%-32px))] flex-col overflow-y-auto border-r border-line bg-sidebar p-[18px] shadow-panel md:sticky md:top-0 md:bottom-auto md:z-auto md:h-screen md:w-auto md:py-7 md:shadow-none " +
+            "fixed top-14 bottom-0 left-0 z-30 w-[min(280px,calc(100%-48px))] flex-col overflow-y-auto border-r border-line bg-sidebar p-3 shadow-float md:sticky md:top-0 md:bottom-auto md:z-auto md:h-screen md:w-auto md:px-3 md:py-4 md:shadow-none " +
             (drawer ? "flex" : "hidden md:flex")
           }
         >
-          <div className="mb-8 hidden items-center gap-2.5 text-2xl font-bold tracking-[-1px] md:flex">
-            <i className="flex size-[34px] items-center justify-center rounded-[10px] bg-brand text-[23px] text-white not-italic">
-              V
-            </i>
-            Vane{" "}
-            <small className="ml-auto block text-[10px] tracking-[1px] text-muted">
-              控制台
-            </small>
+          <div className="mb-4 hidden items-center justify-between px-2 md:flex">
+            <a
+              href="#/overview"
+              className="flex items-center gap-2 text-[15px] font-semibold tracking-[-0.02em] text-ink hover:no-underline"
+            >
+              <i className="flex size-7 items-center justify-center rounded-lg bg-primary-bg text-xs font-bold text-primary-fg not-italic">
+                V
+              </i>
+              <span>Vane</span>
+            </a>
+            <span className="font-mono text-[10px] text-muted">
+              {query.data?.health.version || ""}
+            </span>
           </div>
-          <nav aria-label="主导航">
-            {navigation.map((group) => (
-              <div className="mb-2.5 md:mb-[22px]" key={group.group}>
-                <small className="mx-3 mb-2 block text-[10px] tracking-[2px] text-muted">
+
+          <button
+            type="button"
+            onClick={() => {
+              setDrawer(false);
+              setCmdOpen(true);
+            }}
+            className="mb-4 hidden w-full cursor-pointer items-center justify-between rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-muted transition-colors hover:border-line-strong hover:text-ink md:flex"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Search size={13} />
+              <span>快速跳转…</span>
+            </span>
+            <kbd className="rounded border border-line bg-subtle px-1.5 py-0.5 font-mono text-[10px]">
+              ⌘K
+            </kbd>
+          </button>
+
+          <nav aria-label="主导航" className="flex-1 space-y-5">
+            {navGroups.map((group) => (
+              <div key={group.group}>
+                <div className="mb-1.5 px-2.5 text-[11px] font-medium text-muted">
                   {group.group}
-                </small>
-                {group.items.map(([path, label, Icon]) => {
-                  const badge = indicator(path);
-                  return (
-                  <button
-                    className="mb-1 flex w-full cursor-pointer items-center justify-start gap-2 rounded-[7px] px-3 py-2.5 text-sm font-medium text-muted aria-[current=page]:bg-accent-soft aria-[current=page]:font-semibold aria-[current=page]:text-accent hover:bg-accent-soft focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-accent"
-                    key={path}
-                    aria-current={route.page === path ? "page" : undefined}
-                    onClick={() => {
-                      navigate(path);
-                      setDrawer(false);
-                    }}
-                  >
-                    <Icon size={18} />
-                    <span>{label}</span>
-                    {badge && <span className="ml-auto" title={badge.label} aria-label={badge.label}><Badge tone={badge.tone}>{badge.value}</Badge></span>}
-                  </button>
-                ); })}
+                </div>
+                <div className="space-y-0.5">
+                  {group.items.map(({ id, label, icon: Icon }) => {
+                    const badge = indicator(id);
+                    const active = resolved.nav === id;
+                    return (
+                      <button
+                        type="button"
+                        key={id}
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => {
+                          navigate(id);
+                          setDrawer(false);
+                        }}
+                        className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
+                          active
+                            ? "bg-surface text-ink shadow-[0_1px_2px_rgba(0,0,0,0.05)] ring-1 ring-line"
+                            : "text-muted hover:bg-surface/60 hover:text-ink"
+                        }`}
+                      >
+                        <Icon
+                          size={16}
+                          className={active ? "text-accent" : "text-muted"}
+                        />
+                        <span className="truncate">{label}</span>
+                        {badge && (
+                          <span
+                            className="ml-auto"
+                            title={badge.label}
+                            aria-label={badge.label}
+                          >
+                            <Badge tone={badge.tone}>{badge.value}</Badge>
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             ))}
           </nav>
-          <div className="mt-3 flex flex-col gap-3 border-t border-line pt-[18px] md:mt-auto">
-            <label className="flex flex-row items-center gap-2 self-start text-sm font-medium text-muted">
-              外观
-              <Select
-                className="flex-1"
-                aria-label="外观"
-                value={theme}
-                onChange={(e) => setTheme(e.target.value as Theme)}
+
+          {/* Sidebar Footer */}
+          <div className="mt-4 space-y-2.5 border-t border-line pt-3">
+            <div
+              role="group"
+              aria-label="外观切换"
+              className="grid grid-cols-3 gap-0.5 rounded-lg border border-line bg-surface p-0.5"
+            >
+              {(
+                [
+                  ["light", "浅色", Sun],
+                  ["dark", "深色", Moon],
+                  ["system", "系统", Monitor],
+                ] as const
+              ).map(([value, label, Icon]) => (
+                <button
+                  key={value}
+                  type="button"
+                  title={label}
+                  aria-label={`外观：${label}`}
+                  aria-pressed={theme === value}
+                  onClick={() => setTheme(value)}
+                  className={`flex cursor-pointer items-center justify-center gap-1 rounded-md py-1 text-[11px] font-medium transition-colors ${
+                    theme === value
+                      ? "bg-subtle text-ink"
+                      : "text-muted hover:text-ink"
+                  }`}
+                >
+                  <Icon size={12} />
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 px-1">
+              <span
+                className="truncate text-[11px] text-muted"
+                title={`会话最晚到期 ${date(session.expires_at)}`}
               >
-                <option value="system">跟随系统</option>
-                <option value="light">浅色</option>
-                <option value="dark">深色</option>
-              </Select>
-              {theme === "dark" ? (
-                <Moon size={16} />
-              ) : theme === "light" ? (
-                <Sun size={16} />
-              ) : (
-                <Monitor size={16} />
-              )}
-            </label>
-            <Button variant="ghost" loading={loggingOut} onClick={async () => {
-              if (logoutPending.current) return;
-              logoutPending.current = true;
-              try {
-                if (!await confirmDiscard()) return;
-                setLoggingOut(true);
-                await logout();
-              } catch (error) {
-                toast("退出未完成，当前会话仍保留，请重试：" + String(error), true);
-              } finally {
-                logoutPending.current = false;
-                setLoggingOut(false);
-              }
-            }}>
-              <LogOut size={16} />
-              退出控制面
-            </Button>
-            <small className="block wrap-anywhere px-2.5 text-xs text-muted">
-              会话最晚到期 {date(session.expires_at)}
-            </small>
-            <small className="block font-normal wrap-anywhere text-xs text-muted pl-2.5">
-              Vane · {query.data?.health.version || "—"}
-            </small>
+                会话至{" "}
+                {new Date(session.expires_at).toLocaleTimeString("zh-CN", {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  hour12: false,
+                })}
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                loading={loggingOut}
+                onClick={async () => {
+                  if (logoutPending.current) return;
+                  logoutPending.current = true;
+                  try {
+                    if (!(await confirmDiscard())) return;
+                    setLoggingOut(true);
+                    await logout();
+                  } catch (error) {
+                    toast(
+                      "退出未完成，当前会话仍保留，请重试：" + String(error),
+                      true,
+                    );
+                  } finally {
+                    logoutPending.current = false;
+                    setLoggingOut(false);
+                  }
+                }}
+              >
+                <LogOut size={13} />
+                退出
+              </Button>
+            </div>
           </div>
         </aside>
-        <main className="mx-auto w-full min-w-0 max-w-[1600px] px-4 py-4 md:px-6 md:py-5 lg:px-10 lg:py-6">
-          <header className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1">
-              <h1 className="text-2xl font-bold tracking-[-0.7px]">{titles[route.page] || "总览"}</h1>
-              {route.id && backLabels[route.page] && <a className="text-xs text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent" href={`#/${route.page}`}>{backLabels[route.page]}</a>}
-            </div>
-            <div className="flex w-full flex-wrap items-center gap-2 text-xs md:w-auto">
-              <label className="flex shrink-0 items-center gap-2 whitespace-nowrap text-muted">
-                <span>自动刷新</span>
-                <span className="w-[100px]">
-                <Select aria-label="自动刷新" value={seconds} onChange={(e) => setSeconds(Number(e.target.value))}>
-                  <option value={0}>关闭</option>
-                  <option value={10}>每 10 秒</option>
-                  <option value={30}>每 30 秒</option>
-                  <option value={60}>每 60 秒</option>
-                </Select>
+
+        {/* Main Content */}
+        <div className="flex min-w-0 flex-col">
+          <header className="sticky top-14 z-10 flex h-13 items-center justify-between gap-3 border-b border-line bg-canvas/90 px-4 backdrop-blur-md md:top-0 md:px-6 lg:px-8">
+            <h1 className="truncate text-[15px] font-semibold tracking-[-0.01em] text-ink">
+              {navTitles[resolved.nav]}
+            </h1>
+
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={cyclePolling}
+                title={
+                  query.at
+                    ? `上次更新 ${date(query.at)} · 点击切换自动刷新间隔`
+                    : "点击切换自动刷新间隔"
+                }
+                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 text-[11px] font-medium text-secondary transition-colors hover:border-line-strong hover:text-ink"
+              >
+                <span
+                  className={`size-1.5 rounded-full ${
+                    query.error
+                      ? "bg-warn"
+                      : seconds > 0
+                        ? "bg-good"
+                        : "bg-muted"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span className="font-mono tabular-nums">
+                  {seconds > 0 ? `${seconds}s` : "已暂停"}
                 </span>
-              </label>
-              <Button variant="secondary" aria-label="刷新" onClick={() => dispatchEvent(new Event("vane:refresh"))}>
-                <RefreshCw size={16} /><span className="sr-only md:not-sr-only">刷新</span>
+              </button>
+              <Button
+                variant="secondary"
+                size="icon"
+                className="size-7"
+                aria-label="刷新数据"
+                onClick={() => dispatchEvent(new Event("vane:refresh"))}
+              >
+                <RefreshCw size={13} />
               </Button>
-              {query.at && <time className="ml-auto text-[11px] text-muted md:ml-1" dateTime={query.at} title={`上次更新：${date(query.at)}`}>
-                上次更新 {new Date(query.at).toLocaleTimeString("zh-CN", { hour12: false })}
-              </time>}
             </div>
           </header>
-          {query.error && (
-            <p
-              className="my-2.5 wrap-anywhere rounded-lg border border-warn bg-surface px-4 py-3 text-sm text-warn"
-              role="alert"
-            >
-              数据可能过期，保留上次快照：{query.error}
-            </p>
-          )}
-          <div
-            className="flex min-w-0 flex-col gap-4 md:gap-5"
-            key={route.page === "operations" ? "operations" : route.page + ":" + (route.id || "")}
-          >
-            {route.page === "accounts" ? (
-              <AccountsPage />
-            ) : route.page === "servers" ? (
-              <ServersPage />
-            ) : route.page === "tasks" ? (
-              <TasksPage />
-            ) : route.page === "files" ? (
-              <FilesPage key={route.key} />
-            ) : route.page === "approvals" ? (
-              <ApprovalsPage />
-            ) : route.page === "runs" ? (
-              <RunsPage key={route.key} />
-            ) : route.page === "operations" ? (
-              <OperationsPage />
-            ) : route.page === "logs" ? (
-              <LogsPage key={route.key} />
-            ) : route.page === "playback" ? (
-              <PlaybackFailuresPage key={route.key} />
-            ) : route.page === "settings" ? (
-              <SettingsPage />
-            ) : (
-              <OverviewPage />
+
+          <main className="mx-auto w-full min-w-0 max-w-[1440px] flex-1 px-4 py-5 md:px-6 lg:px-8 lg:py-6">
+            {query.error && (
+              <p
+                className="mb-4 rounded-xl border border-warn-line bg-warn-soft px-3.5 py-2.5 text-xs text-warn wrap-anywhere"
+                role="alert"
+              >
+                数据可能过期，保留上次快照：{query.error}
+              </p>
             )}
-          </div>
-        </main>
+
+            <div
+              className="min-w-0"
+              key={
+                resolved.nav === "settings"
+                  ? "settings"
+                  : `${resolved.nav}:${resolved.sub}:${resolved.itemId || ""}`
+              }
+            >
+              {resolved.nav === "tasks" ? (
+                <TasksPage />
+              ) : resolved.nav === "accounts" ? (
+                <AccountsPage />
+              ) : resolved.nav === "media" ? (
+                <MediaPage />
+              ) : resolved.nav === "activity" ? (
+                <ActivityPage />
+              ) : resolved.nav === "settings" ? (
+                <SettingsPage />
+              ) : (
+                <OverviewPage />
+              )}
+            </div>
+          </main>
+        </div>
       </div>
     </ConsoleContext.Provider>
   );
 }
+
 function App() {
-  type Auth = { status: "restoring" } | { status: "failed"; message: string }
-    | { status: "anonymous"; message: string } | { status: "authenticated"; session: BrowserSession };
+  type Auth =
+    | { status: "restoring" }
+    | { status: "failed"; message: string }
+    | { status: "anonymous"; message: string }
+    | { status: "authenticated"; session: BrowserSession };
   const [auth, setAuth] = useState<Auth>({ status: "restoring" });
   const [retry, setRetry] = useState(0);
   const channel = useRef<BroadcastChannel | null>(null);
+
   const expired = useCallback(() => {
-    setAuth({ status: "anonymous", message: "浏览器会话已到期、被撤销或管理员令牌已轮换，请重新登录" });
+    setAuth({
+      status: "anonymous",
+      message: "浏览器会话已到期、被撤销或管理员令牌已轮换，请重新登录",
+    });
   }, []);
+
   useEffect(() => {
     const controller = new AbortController();
     setAuth({ status: "restoring" });
-    restoreSession(AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]))
+    restoreSession(
+      AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+    )
       .then((session) => {
-        if (!controller.signal.aborted) setAuth(session
-          ? { status: "authenticated", session }
-          : { status: "anonymous", message: "" });
-      }).catch((error) => {
-        if (!controller.signal.aborted) setAuth({ status: "failed", message: String(error) });
+        if (!controller.signal.aborted)
+          setAuth(
+            session
+              ? { status: "authenticated", session }
+              : { status: "anonymous", message: "" },
+          );
+      })
+      .catch((error) => {
+        if (!controller.signal.aborted)
+          setAuth({ status: "failed", message: String(error) });
       });
     return () => controller.abort();
   }, [retry]);
+
   useEffect(() => {
     if (typeof BroadcastChannel === "undefined") return;
     const current = new BroadcastChannel("vane-admin-session");
     channel.current = current;
     current.onmessage = (event) => {
-      if (event.data === "revoked") setAuth({ status: "anonymous", message: "此浏览器会话已在其他页面退出，请重新登录" });
+      if (event.data === "revoked")
+        setAuth({
+          status: "anonymous",
+          message: "此浏览器会话已在其他页面退出，请重新登录",
+        });
       if (event.data === "replaced") setRetry((value) => value + 1);
     };
-    return () => { channel.current = null; current.close(); };
+    return () => {
+      channel.current = null;
+      current.close();
+    };
   }, []);
+
   const logout = useCallback(async () => {
     if (auth.status !== "authenticated") return;
     const session = auth.session;
     await endSession(session);
-    setAuth((current) => current.status === "authenticated" && current.session === session
-      ? { status: "anonymous", message: "已退出，浏览器会话已撤销" } : current);
+    setAuth((current) =>
+      current.status === "authenticated" && current.session === session
+        ? { status: "anonymous", message: "已退出，浏览器会话已撤销" }
+        : current,
+    );
     channel.current?.postMessage("revoked");
   }, [auth]);
+
   return (
     <>
-      {auth.status === "authenticated" ? <Console session={auth.session} logout={logout} expired={expired} />
-        : auth.status === "anonymous" ? <LoginPage message={auth.message} onLogin={(session) => {
-          setAuth({ status: "authenticated", session });
-          channel.current?.postMessage("replaced");
-        }} />
-        : <main className="grid min-h-screen place-items-center p-6">
-          <div className="w-full max-w-[440px] rounded-[20px] border border-line bg-surface p-7 shadow-panel">
-            <h1 className="text-2xl font-bold">{auth.status === "restoring" ? "正在恢复浏览器会话" : "暂时无法恢复会话"}</h1>
-            {auth.status === "restoring" ? <p role="status" className="mt-4 text-muted">正在连接控制面…</p>
-              : <><p role="alert" className="my-4 wrap-anywhere text-warn">{auth.message}</p>
-                <div className="flex gap-3"><Button onClick={() => setRetry((value) => value + 1)}>重试恢复</Button>
-                  <Button variant="secondary" onClick={() => setAuth({ status: "anonymous", message: "" })}>重新登录</Button></div></>}
+      {auth.status === "authenticated" ? (
+        <Console session={auth.session} logout={logout} expired={expired} />
+      ) : auth.status === "anonymous" ? (
+        <LoginPage
+          message={auth.message}
+          onLogin={(session) => {
+            setAuth({ status: "authenticated", session });
+            channel.current?.postMessage("replaced");
+          }}
+        />
+      ) : (
+        <main className="grid min-h-screen place-items-center bg-canvas p-6">
+          <div className="w-full max-w-[400px] rounded-2xl border border-line bg-surface p-6 shadow-panel">
+            <h1 className="text-lg font-semibold text-ink">
+              {auth.status === "restoring"
+                ? "正在恢复浏览器会话"
+                : "暂时无法恢复会话"}
+            </h1>
+            {auth.status === "restoring" ? (
+              <p role="status" className="mt-2 text-xs text-muted">
+                正在连接控制面…
+              </p>
+            ) : (
+              <>
+                <p role="alert" className="my-3 text-xs text-danger wrap-anywhere">
+                  {auth.message}
+                </p>
+                <div className="flex gap-2">
+                  <Button onClick={() => setRetry((value) => value + 1)}>
+                    重试恢复
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    onClick={() => setAuth({ status: "anonymous", message: "" })}
+                  >
+                    重新登录
+                  </Button>
+                </div>
+              </>
+            )}
           </div>
-        </main>}
+        </main>
+      )}
       <ToastViewport />
     </>
   );
 }
+
 createRoot(document.getElementById("root")!).render(<App />);

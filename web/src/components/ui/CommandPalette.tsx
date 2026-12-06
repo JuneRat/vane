@@ -1,0 +1,182 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Activity,
+  Cloud,
+  FolderSync,
+  LayoutDashboard,
+  Moon,
+  PlayCircle,
+  Search,
+  Settings,
+  Sun,
+  Monitor,
+  ArrowRight,
+  ScrollText,
+  ShieldCheck,
+  Stethoscope,
+} from "lucide-react";
+import { navigate } from "../../lib/router";
+
+export type CommandItem = {
+  id: string;
+  group: string;
+  label: string;
+  hint?: string;
+  keywords?: string;
+  icon: typeof LayoutDashboard;
+  run: () => void;
+};
+
+export function CommandPalette({
+  open,
+  onClose,
+  onTheme,
+  extra = [],
+}: {
+  open: boolean;
+  onClose: () => void;
+  onTheme: (t: "light" | "dark" | "system") => void;
+  extra?: CommandItem[];
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
+
+  const items = useMemo<CommandItem[]>(() => {
+    const go = (path: string, params?: Record<string, string>) => () => {
+      onClose();
+      navigate(path, params);
+    };
+    const base: CommandItem[] = [
+      { id: "nav-overview", group: "页面导航", label: "总览", hint: "全局态势与待办", keywords: "overview home dashboard", icon: LayoutDashboard, run: go("overview") },
+      { id: "nav-tasks", group: "页面导航", label: "同步任务", hint: "入库、事件与 MediaInfo 预热", keywords: "tasks sync prewarm strm", icon: FolderSync, run: go("tasks") },
+      { id: "nav-tasks-new", group: "快捷操作", label: "新建同步任务", hint: "打开 3 步创建向导", keywords: "new task create", icon: FolderSync, run: go("tasks/new") },
+      { id: "nav-accounts", group: "页面导航", label: "网盘与云下载", hint: "115 App ID、扫码授权、配额与云下载", keywords: "accounts 115 storage offline", icon: Cloud, run: go("accounts") },
+      { id: "nav-media", group: "页面导航", label: "媒体与播放", hint: "Emby / Jellyfin 路由、失败诊断、分流规则", keywords: "servers media emby jellyfin playback 302", icon: PlayCircle, run: go("media") },
+      { id: "nav-playback-diag", group: "快捷操作", label: "查看播放失败诊断", hint: "按节点/阶段排查 4xx/5xx", keywords: "playback failure diag", icon: PlayCircle, run: go("media/diagnostics") },
+      { id: "nav-activity", group: "页面导航", label: "活动与文件", hint: "运行记录、托管文件、删除审批、日志", keywords: "activity runs files approvals logs", icon: Activity, run: go("activity") },
+      { id: "nav-approvals", group: "快捷操作", label: "处理删除审批", hint: "审核待删托管文件", keywords: "approvals delete", icon: ShieldCheck, run: go("activity/approvals") },
+      { id: "nav-logs", group: "快捷操作", label: "实时服务与播放日志", hint: "搜索 302 与系统日志", keywords: "logs", icon: ScrollText, run: go("activity/logs") },
+      { id: "nav-settings", group: "页面导航", label: "系统设置", hint: "通知告警、保留策略、部署自检、节点", keywords: "settings system operations webhook", icon: Settings, run: go("settings") },
+      { id: "nav-diag", group: "快捷操作", label: "运行部署自检", hint: "检查写入、媒体库映射与 302 播放", keywords: "diagnostics check", icon: Stethoscope, run: go("settings/diagnostics") },
+      ...extra,
+      { id: "theme-light", group: "外观", label: "切换到浅色外观", keywords: "theme light", icon: Sun, run: () => { onTheme("light"); onClose(); } },
+      { id: "theme-dark", group: "外观", label: "切换到深色外观", keywords: "theme dark", icon: Moon, run: () => { onTheme("dark"); onClose(); } },
+      { id: "theme-system", group: "外观", label: "外观跟随系统", keywords: "theme system", icon: Monitor, run: () => { onTheme("system"); onClose(); } },
+    ];
+    const q = query.trim().toLowerCase();
+    if (!q) return base;
+    return base
+      .filter((item) =>
+        `${item.label} ${item.hint || ""} ${item.keywords || ""} ${item.group}`
+          .toLowerCase()
+          .includes(q),
+      )
+      .sort((a, b) => {
+        const aLabel = a.label.toLowerCase().includes(q) ? 0 : 1;
+        const bLabel = b.label.toLowerCase().includes(q) ? 0 : 1;
+        return aLabel - bLabel;
+      });
+  }, [extra, onClose, onTheme, query]);
+
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (open) {
+      setQuery("");
+      setActive(0);
+      if (!dialog.open) dialog.showModal();
+      setTimeout(() => inputRef.current?.focus(), 0);
+    } else if (dialog.open) {
+      dialog.close();
+    }
+  }, [open]);
+
+  if (!open) return null;
+  const bounded = items.length ? Math.min(active, items.length - 1) : 0;
+
+  return (
+    <dialog
+      ref={ref}
+      aria-label="快捷命令面板"
+      className="vane-modal-anim m-auto mt-[12vh] w-[min(560px,calc(100vw-32px))] overflow-hidden rounded-2xl border border-line bg-surface p-0 text-ink shadow-float"
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      onClick={(e) => {
+        if (e.target === ref.current) onClose();
+      }}
+    >
+      <div className="flex items-center gap-2.5 border-b border-line px-4 py-3">
+        <Search size={16} className="shrink-0 text-muted" />
+        <input
+          ref={inputRef}
+          type="search"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setActive(0);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              setActive((i) => (items.length ? (i + 1) % items.length : 0));
+            } else if (e.key === "ArrowUp") {
+              e.preventDefault();
+              setActive((i) => (items.length ? (i - 1 + items.length) % items.length : 0));
+            } else if (e.key === "Enter" && items[bounded]) {
+              e.preventDefault();
+              items[bounded].run();
+            }
+          }}
+          placeholder="搜索页面、操作、任务或外观…"
+          className="w-full bg-transparent text-sm text-ink placeholder:text-muted outline-none"
+        />
+        <kbd className="rounded border border-line bg-subtle px-1.5 py-0.5 font-mono text-[10px] text-muted">
+          ESC
+        </kbd>
+      </div>
+      <div className="max-h-[55vh] overflow-y-auto p-2">
+        {items.length === 0 ? (
+          <p className="px-3 py-8 text-center text-xs text-muted">
+            没有匹配的页面或操作
+          </p>
+        ) : (
+          items.map((item, idx) => {
+            const Icon = item.icon;
+            const prevGroup = idx > 0 ? items[idx - 1].group : null;
+            const selected = idx === bounded;
+            return (
+              <div key={item.id}>
+                {item.group !== prevGroup && (
+                  <div className="px-2.5 pt-2 pb-1 text-[11px] font-medium text-muted">
+                    {item.group}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onMouseEnter={() => setActive(idx)}
+                  onClick={item.run}
+                  className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors ${
+                    selected ? "bg-subtle text-ink" : "text-secondary hover:bg-subtle/60"
+                  }`}
+                >
+                  <Icon size={15} className={selected ? "text-accent" : "text-muted"} />
+                  <span className="min-w-0 flex-1 truncate font-medium">{item.label}</span>
+                  {item.hint && (
+                    <span className="hidden truncate text-xs text-muted sm:inline">
+                      {item.hint}
+                    </span>
+                  )}
+                  <ArrowRight size={13} className={`shrink-0 ${selected ? "text-ink" : "opacity-0"}`} />
+                </button>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </dialog>
+  );
+}

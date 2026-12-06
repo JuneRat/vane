@@ -3,73 +3,170 @@
 @source "../index.html";
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
-/* Components use semantic Tailwind utilities; these are the only theme values. */
+/* Modern minimalist Zinc + Indigo design system (strictly CSP style-src 'self' compliant). */
 @theme {
-  --font-sans: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --spacing: 4px;
-  --breakpoint-md: 700px;
-  --breakpoint-lg: 1100px;
+  --breakpoint-md: 768px;
+  --breakpoint-lg: 1120px;
   --text-xs: 12px;
   --text-sm: 13px;
   --text-base: 14px;
-  --text-lg: 17px;
-  --text-xl: 22px;
-  --text-2xl: 28px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
 }
+
 @theme inline {
   --color-canvas: var(--bg);
   --color-surface: var(--surface);
+  --color-subtle: var(--surface-subtle);
   --color-sidebar: var(--sidebar);
   --color-ink: var(--text);
+  --color-secondary: var(--text-secondary);
   --color-muted: var(--muted);
   --color-line: var(--border);
+  --color-line-strong: var(--border-strong);
+  --color-primary-bg: var(--primary-bg);
+  --color-primary-fg: var(--primary-fg);
+  --color-primary-hover: var(--primary-hover);
   --color-accent: var(--accent);
   --color-accent-soft: var(--accent-soft);
+  --color-accent-line: var(--accent-border);
+  --color-brand: var(--brand);
   --color-good: var(--good);
+  --color-good-soft: var(--good-soft);
+  --color-good-line: var(--good-border);
   --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-warn-line: var(--warn-border);
   --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --color-danger-line: var(--danger-border);
   --color-info: var(--info);
-  --color-brand: #087f70;
+  --color-info-soft: var(--info-soft);
+  --color-info-line: var(--info-border);
   --shadow-panel: var(--shadow);
+  --shadow-float: var(--shadow-lg);
 }
+
 @layer base {
   :root {
     font-family: var(--font-sans);
     font-size: 14px;
     color-scheme: light;
-    --bg: #f5f7fa;
-    --surface: #fff;
-    --sidebar: #f9fbfc;
-    --text: #172b3d;
-    --muted: #556678;
-    --border: #dce4ea;
-    --accent: #087f70;
-    --accent-soft: #e4f4ef;
-    --good: #136746;
-    --warn: #875100;
-    --danger: #b32737;
-    --info: #245caa;
-    --shadow: 0 6px 24px #142d4410;
+    --bg: #fafafa;
+    --sidebar: #f4f4f5;
+    --surface: #ffffff;
+    --surface-subtle: #f4f4f5;
+    --text: #09090b;
+    --text-secondary: #3f3f46;
+    --muted: #71717a;
+    --border: #e4e4e7;
+    --border-strong: #d4d4d8;
+    --primary-bg: #18181b;
+    --primary-fg: #fafafa;
+    --primary-hover: #27272a;
+    --accent: #4f46e5;
+    --accent-soft: #eef2ff;
+    --accent-border: #c7d2fe;
+    --brand: #18181b;
+    --good: #059669;
+    --good-soft: #ecfdf5;
+    --good-border: #a7f3d0;
+    --warn: #b45309;
+    --warn-soft: #fffbeb;
+    --warn-border: #fde68a;
+    --danger: #e11d48;
+    --danger-soft: #fff1f2;
+    --danger-border: #fecdd3;
+    --info: #2563eb;
+    --info-soft: #eff6ff;
+    --info-border: #bfdbfe;
+    --shadow: 0 1px 2px rgba(9, 9, 11, 0.04), 0 1px 3px rgba(9, 9, 11, 0.02);
+    --shadow-lg: 0 16px 40px -12px rgba(9, 9, 11, 0.16), 0 0 0 1px rgba(9, 9, 11, 0.06);
   }
+
   [data-theme="dark"] {
     color-scheme: dark;
-    --bg: #10181f;
-    --surface: #17232d;
-    --sidebar: #132029;
-    --text: #e2eaf1;
-    --muted: #a9bac8;
-    --border: #324451;
-    --accent: #70ddc4;
-    --accent-soft: #203e3a;
-    --good: #80dfb1;
-    --warn: #f1c576;
-    --danger: #ffa0ad;
-    --info: #9dc6ff;
-    --shadow: 0 6px 24px #0002;
+    --bg: #09090b;
+    --sidebar: #0d0d10;
+    --surface: #111115;
+    --surface-subtle: #18181d;
+    --text: #fafafa;
+    --text-secondary: #d4d4d8;
+    --muted: #8b8b96;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --primary-bg: #fafafa;
+    --primary-fg: #09090b;
+    --primary-hover: #e4e4e7;
+    --accent: #818cf8;
+    --accent-soft: rgba(99, 102, 241, 0.15);
+    --accent-border: rgba(129, 140, 248, 0.3);
+    --brand: #fafafa;
+    --good: #34d399;
+    --good-soft: rgba(16, 185, 129, 0.12);
+    --good-border: rgba(52, 211, 153, 0.28);
+    --warn: #fbbf24;
+    --warn-soft: rgba(245, 158, 11, 0.12);
+    --warn-border: rgba(251, 191, 36, 0.28);
+    --danger: #fb7185;
+    --danger-soft: rgba(244, 63, 94, 0.13);
+    --danger-border: rgba(251, 113, 133, 0.3);
+    --info: #60a5fa;
+    --info-soft: rgba(59, 130, 246, 0.12);
+    --info-border: rgba(96, 165, 250, 0.28);
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --shadow-lg: 0 24px 60px -12px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.08);
   }
+
   body {
     background: var(--bg);
     color: var(--text);
-    line-height: 1.65;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
+
+  ::selection {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  dialog::backdrop {
+    background: rgba(9, 9, 11, 0.52);
+    backdrop-filter: blur(4px);
+  }
+}
+
+@keyframes vane-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes vane-modal-in {
+  from {
+    opacity: 0;
+    transform: scale(0.98) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.vane-drawer-anim {
+  animation: vane-drawer-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.vane-modal-anim {
+  animation: vane-modal-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
 }

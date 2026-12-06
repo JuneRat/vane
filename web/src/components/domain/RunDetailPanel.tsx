@@ -1,12 +1,16 @@
 import { DataList } from "../ui/DataList";
 import { Button } from "../ui/Button";
-import { Select, FieldGrid, Field } from "../ui/FormControls";
+import { Select, Field } from "../ui/FormControls";
 import { Badge } from "../ui/Badge";
+import { Card } from "../ui/Card";
+import { Drawer } from "../ui/Drawer";
+import { EmptyState } from "../ui/EmptyState";
+import { Progress } from "../ui/Progress";
 import { confirmAction } from "../ui/ConfirmDialog";
 import { modes, runTones } from "../../lib/labels";
 import { parseRoute } from "../../lib/router";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   base,
   date,
@@ -15,6 +19,7 @@ import {
   type Run,
   type Task,
 } from "../../api/index";
+import { ChevronRight, History, RefreshCw, Square } from "lucide-react";
 
 export const runStatuses: Record<string, string> = {
   RUNNING: "运行中",
@@ -26,15 +31,15 @@ export const runStatuses: Record<string, string> = {
 };
 
 const counters = {
-  repair_skipped: "修复跳过（见具体原因）",
+  repair_skipped: "修复跳过",
   dirs: "扫描目录",
-  directory_requests: "目录请求（含重试）",
+  directory_requests: "目录请求",
   event_hints: "批次事件数",
-  event_merged: "合并省去的重复核对",
+  event_merged: "合并省去核对",
   pages: "列举页数",
-  remote_files: "纳入扫描的文件",
+  remote_files: "纳入扫描文件",
   created: "新增",
-  adopted: "接管已有文件",
+  adopted: "接管已有",
   moved: "移动",
   updated: "更新",
   rewritten: "重写",
@@ -49,29 +54,29 @@ const counters = {
   samples_skipped: "跳过样片",
   skipped_no_play_key: "缺少播放键",
   unsupported_renames: "不支持的移动",
-  intents_converged: "已恢复的文件操作",
+  intents_converged: "恢复文件操作",
   unfrozen: "解除冻结",
-  conflict_create_expired: "已失效的创建冲突",
-  missing_advanced: "缺失计数推进",
+  conflict_create_expired: "过期创建冲突",
+  missing_advanced: "缺失推进",
   empty_dirs_removed: "清理空目录",
   temp_files_swept: "清理临时文件",
   degraded_to_full: "回退全量",
   backfilled_dirs: "补录目录",
-  truncated_dirs: "达到上限的目录",
+  truncated_dirs: "达上限目录",
 };
 
 function elapsed(run: Run) {
   if (!run.finished_at) return run.status === "RUNNING" ? "运行中" : "—";
   const ms = Date.parse(run.finished_at) - Date.parse(run.started_at);
   if (!Number.isFinite(ms) || ms < 0) return "—";
-  if (ms < 1000) return "< 1 秒";
+  if (ms < 1000) return "< 1s";
   const seconds = Math.floor(ms / 1000);
   const hours = Math.floor(seconds / 3600),
     minutes = Math.floor(seconds / 60) % 60;
   return [
-    hours && hours + " 小时",
-    (hours || minutes) && minutes + " 分",
-    (seconds % 60) + " 秒",
+    hours && `${hours}h`,
+    (hours || minutes) && `${minutes}m`,
+    `${seconds % 60}s`,
   ]
     .filter(Boolean)
     .join(" ");
@@ -90,7 +95,7 @@ export function Runs({
   act?: Action;
   pollSeconds?: number;
 }) {
-  const [open, setOpen] = useState(parseRoute().query.get("run_id") || "");
+  const [openId, setOpenId] = useState(parseRoute().query.get("run_id") || "");
   const [details, setDetails] = useState<Record<string, Run>>({});
   const receive = useCallback(
     (run: Run) =>
@@ -104,88 +109,123 @@ export function Runs({
       ),
     [],
   );
+
+  const selectedRun = runs.find((r) => r.id === openId);
+  const resolvedSelected = selectedRun
+    ? newerRun(selectedRun, details[selectedRun.id])
+    : undefined;
+
+  if (!runs.length) {
+    return (
+      <EmptyState
+        icon={History}
+        title="暂无同步运行记录"
+        description="执行手动扫描、增量同步或触发事件核对后，运行历史与实时进度会显示在这里。"
+      />
+    );
+  }
+
   return (
-    <div className="block max-w-full overflow-x-auto">
-      <table className="w-full border-collapse text-left text-xs">
-        <thead>
-          <tr>
-            <th className="border-b border-line p-2.5 text-[11px] font-medium whitespace-nowrap text-muted">
-              任务 / 运行
-            </th>
-            <th className="border-b border-line p-2.5 text-[11px] font-medium whitespace-nowrap text-muted">
-              模式
-            </th>
-            <th className="border-b border-line p-2.5 text-[11px] font-medium whitespace-nowrap text-muted">
-              状态
-            </th>
-            <th className="border-b border-line p-2.5 text-[11px] font-medium whitespace-nowrap text-muted">
-              开始时间
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {runs.map((stored) => {
-            const run = newerRun(stored, details[stored.id]);
-            const expanded = open === run.id;
-            return (
-              <Fragment key={run.id}>
-                <tr>
-                  <td className="border-b border-line px-2 py-3 align-top first:min-w-[120px] md:px-2.5 md:py-3.5">
+    <>
+      <div className="block max-w-full overflow-x-auto">
+        <table className="w-full border-collapse text-left text-xs">
+          <thead>
+            <tr className="border-b border-line text-[11px] font-medium text-muted">
+              <th className="px-4 py-2.5 whitespace-nowrap">任务 / 序号</th>
+              <th className="hidden px-3 py-2.5 whitespace-nowrap sm:table-cell">模式</th>
+              <th className="px-3 py-2.5 whitespace-nowrap">状态</th>
+              <th className="hidden px-3 py-2.5 whitespace-nowrap md:table-cell">耗时</th>
+              <th className="px-4 py-2.5 text-right whitespace-nowrap">开始时间</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {runs.map((stored) => {
+              const run = newerRun(stored, details[stored.id]);
+              const taskName =
+                tasks.find((t) => t.id === run.task_id)?.name || run.task_id;
+              return (
+                <tr
+                  key={run.id}
+                  onClick={() => setOpenId(run.id)}
+                  className="group cursor-pointer transition-colors hover:bg-subtle/60"
+                >
+                  <td className="px-4 py-3 align-middle">
                     <button
-                      className="inline-flex max-w-full cursor-pointer items-center justify-start gap-2 bg-transparent p-0 text-left font-semibold whitespace-normal text-ink focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-accent"
-                      aria-expanded={expanded}
-                      onClick={() => setOpen(expanded ? "" : run.id)}
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpenId(run.id);
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1.5 text-left text-[13px] font-medium whitespace-nowrap text-ink group-hover:text-accent focus-visible:outline-2 focus-visible:outline-accent"
                     >
-                      <span aria-hidden="true">{expanded ? "▾" : "▸"}</span>{" "}
-                      {tasks.find((t) => t.id === run.task_id)?.name ||
-                        run.task_id}{" "}
-                      · #{run.run_seq}
+                      <span>{taskName}</span>
+                      <span className="font-mono text-xs text-muted">#{run.run_seq}</span>
                     </button>
+                    {run.error_summary && (
+                      <p className="mt-0.5 max-w-md truncate text-[11px] text-danger">
+                        {run.error_summary}
+                      </p>
+                    )}
                   </td>
-                  <td className="border-b border-line px-2 py-3 align-top first:min-w-[120px] md:px-2.5 md:py-3.5">
+                  <td className="hidden px-3 py-3 align-middle sm:table-cell">
                     <Badge tone="neutral">{modes[run.mode] || run.mode}</Badge>
                   </td>
-                  <td className="border-b border-line px-2 py-3 align-top first:min-w-[120px] md:px-2.5 md:py-3.5">
-                    <Badge
-                      tone={runTones[run.status as keyof typeof runTones] || "neutral"}
-                    >
-                      {runStatuses[run.status] || run.status}
-                    </Badge>
-                    {run.error_summary && (
-                      <small className="block font-normal wrap-anywhere text-xs text-muted">
-                        {run.error_summary}
-                      </small>
-                    )}
-                    {call && act && <RunStop run={run} call={call} act={act} />}
+                  <td className="px-3 py-3 align-middle">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge
+                        tone={runTones[run.status as keyof typeof runTones] || "neutral"}
+                        dot
+                      >
+                        {runStatuses[run.status] || run.status}
+                      </Badge>
+                      {call && act && (
+                        <span onClick={(e) => e.stopPropagation()}>
+                          <RunStop run={run} call={call} act={act} />
+                        </span>
+                      )}
+                    </div>
                   </td>
-                  <td className="border-b border-line px-2 py-3 align-top first:min-w-[120px] md:px-2.5 md:py-3.5">
-                    {date(run.started_at)}
+                  <td className="hidden px-3 py-3 align-middle font-mono text-muted tabular-nums md:table-cell">
+                    {elapsed(run)}
+                  </td>
+                  <td className="px-4 py-3 text-right align-middle font-mono text-muted whitespace-nowrap tabular-nums">
+                    <span className="inline-flex items-center gap-1">
+                      {date(run.started_at)}
+                      <ChevronRight size={13} className="opacity-40 group-hover:opacity-100" />
+                    </span>
                   </td>
                 </tr>
-                {expanded && (
-                  <tr>
-                    <td colSpan={4} className="bg-canvas p-3.5 md:p-5">
-                      <RunDetail
-                        key={run.id}
-                        run={run}
-                        call={call}
-                        pollSeconds={pollSeconds}
-                        onUpdate={receive}
-                      />
-                    </td>
-                  </tr>
-                )}
-              </Fragment>
-            );
-          })}
-        </tbody>
-      </table>
-      {!runs.length && (
-        <p className="my-2.5 wrap-anywhere px-3 py-6 text-center text-sm text-muted">
-          还没有同步运行记录。
-        </p>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {resolvedSelected && (
+        <Drawer
+          title={
+            <span className="inline-flex items-center gap-2">
+              {tasks.find((t) => t.id === resolvedSelected.task_id)?.name || "同步运行"}
+              <span className="font-mono text-xs text-muted">
+                #{resolvedSelected.run_seq}
+              </span>
+            </span>
+          }
+          description={`${modes[resolvedSelected.mode] || resolvedSelected.mode} · 开始于 ${date(resolvedSelected.started_at)}`}
+          size="lg"
+          onClose={() => setOpenId("")}
+        >
+          <RunDetail
+            key={resolvedSelected.id}
+            run={resolvedSelected}
+            call={call}
+            act={act}
+            pollSeconds={pollSeconds}
+            onUpdate={receive}
+          />
+        </Drawer>
       )}
-    </div>
+    </>
   );
 }
 
@@ -195,22 +235,26 @@ export function RunHistory({
   tasks,
   revision,
   pollSeconds = 0,
+  fixedTaskId,
 }: {
   call: Call;
   act: Action;
   tasks: Task[];
   revision: number;
   pollSeconds?: number;
+  fixedTaskId?: string;
 }) {
   const [filters, setFilters] = useState({
-    task_id: parseRoute().query.get("task_id") || "",
+    task_id: fixedTaskId || parseRoute().query.get("task_id") || "",
     status: "",
     mode: "",
   });
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
+  const effectiveTask = fixedTaskId || filters.task_id;
   const query = new URLSearchParams({ limit: "21" });
-  for (const [key, value] of Object.entries(filters))
-    if (value) query.set(key, value);
+  if (effectiveTask) query.set("task_id", effectiveTask);
+  if (filters.status) query.set("status", filters.status);
+  if (filters.mode) query.set("mode", filters.mode);
   const cursor = cursors[cursors.length - 1];
   if (cursor) query.set("before", cursor);
   const path = base + "/sync-runs?" + query;
@@ -228,78 +272,80 @@ export function RunHistory({
   const runs = queryResult.data || [];
   const pageRuns = runs.slice(0, 20);
   const display =
-    linked.data && cursors.length === 1 &&
-    (!filters.task_id || linked.data.task_id === filters.task_id) &&
+    linked.data &&
+    cursors.length === 1 &&
+    (!effectiveTask || linked.data.task_id === effectiveTask) &&
     !pageRuns.some((r) => r.id === linked.data?.id)
       ? [linked.data, ...pageRuns]
       : pageRuns;
+
   function filter(key: keyof typeof filters, value: string) {
     setFilters({ ...filters, [key]: value });
     setCursors([null]);
     setLinkedId(null);
   }
+
   return (
-    <section
-      className="min-w-0 rounded-xl border border-line bg-surface p-4 shadow-panel md:p-[22px]"
-      aria-label="运行历史"
+    <Card
+      flush
+      title="运行历史"
+      description="点击任意记录在侧栏查看阶段进度、统计计数与异常明细"
+      actions={
+        <div className="flex flex-wrap items-center gap-2">
+          {!fixedTaskId && (
+            <Field>
+              <Select
+                aria-label="筛选任务"
+                value={filters.task_id}
+                onChange={(e) => filter("task_id", e.target.value)}
+              >
+                <option value="">全部任务</option>
+                {filters.task_id && !tasks.some((t) => t.id === filters.task_id) && (
+                  <option value={filters.task_id}>任务已删除</option>
+                )}
+                {tasks.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
+          <Field>
+            <Select
+              aria-label="筛选状态"
+              value={filters.status}
+              onChange={(e) => filter("status", e.target.value)}
+            >
+              <option value="">全部状态</option>
+              {Object.entries(runStatuses).map(([key, text]) => (
+                <option key={key} value={key}>
+                  {text}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field>
+            <Select
+              aria-label="筛选模式"
+              value={filters.mode}
+              onChange={(e) => filter("mode", e.target.value)}
+            >
+              <option value="">全部模式</option>
+              {Object.entries(modes).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+      }
     >
-      <FieldGrid>
-        <Field>
-          筛选任务
-          <Select
-            value={filters.task_id}
-            onChange={(e) => filter("task_id", e.target.value)}
-          >
-            <option value="">全部任务</option>
-            {filters.task_id &&
-              !tasks.some((t) => t.id === filters.task_id) && (
-                <option value={filters.task_id}>任务已删除</option>
-              )}
-            {tasks.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Field>
-          筛选状态
-          <Select
-            value={filters.status}
-            onChange={(e) => filter("status", e.target.value)}
-          >
-            <option value="">全部状态</option>
-            {Object.entries(runStatuses).map(([key, text]) => (
-              <option key={key} value={key}>
-                {text}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Field>
-          筛选模式
-          <Select
-            value={filters.mode}
-            aria-label="筛选模式"
-            onChange={(e) => filter("mode", e.target.value)}
-          >
-            <option value="">全部模式</option>
-            {Object.entries(modes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </Select>
-        </Field>
-      </FieldGrid>
       {error && (
-        <p
-          role="alert"
-          className="my-2.5 wrap-anywhere rounded-lg border border-warn bg-surface px-4 py-3 text-sm text-warn"
-        >
+        <p role="alert" className="mx-4 mt-3 rounded-lg border border-warn-line bg-warn-soft px-3 py-2 text-xs text-warn">
           运行记录读取失败{runs.length > 0 ? "，显示上次数据" : ""}：{error}
         </p>
-      )}
-      {loading && (
-        <small className="block font-normal wrap-anywhere text-xs text-muted">
-          正在更新运行记录…
-        </small>
       )}
       <Runs
         runs={display}
@@ -308,35 +354,43 @@ export function RunHistory({
         act={act}
         pollSeconds={activePoll ? 2 : 0}
       />
-      <div className="my-3 flex flex-wrap items-center gap-2.5">
-        <Button
-          variant="secondary"
-          disabled={loading || cursors.length === 1}
-          onClick={() => setCursors((v) => v.slice(0, -1))}
-        >
-          上一页
-        </Button>
-        <span className="text-xs">第 {cursors.length} 页 · 每页 20 条</span>
-        <Button
-          variant="secondary"
-          disabled={loading || !!error || runs.length <= 20}
-          onClick={() => {
-            setLinkedId(null);
-            setCursors((v) => [...v, runs[19].id]);
-          }}
-        >
-          下一页
-        </Button>
-        <Button
-          variant="secondary"
-          disabled={cursors.length === 1}
-          onClick={() => setCursors([null])}
-        >
-          回到最新
-        </Button>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line px-4 py-3 text-xs text-muted">
+        <span className="font-mono tabular-nums">
+          第 {cursors.length} 页 · 每页 20 条
+          {cursors.length > 1 ? "（翻页期间暂停自动刷新）" : ""}
+        </span>
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={loading || cursors.length === 1}
+            onClick={() => setCursors((v) => v.slice(0, -1))}
+          >
+            上一页
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={loading || !!error || runs.length <= 20}
+            onClick={() => {
+              setLinkedId(null);
+              setCursors((v) => [...v, runs[19].id]);
+            }}
+          >
+            下一页
+          </Button>
+          {cursors.length > 1 && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setCursors([null])}
+            >
+              回到最新
+            </Button>
+          )}
+        </div>
       </div>
-      {cursors.length > 1 && <p className="text-xs text-muted">查看历史页期间暂停自动刷新，可手动刷新或回到最新。</p>}
-    </section>
+    </Card>
   );
 }
 
@@ -355,6 +409,7 @@ export function RunStop({
   return (
     <Button
       variant="danger"
+      size="sm"
       type="button"
       disabled={requested || run.cancel_requested}
       onClick={async () => {
@@ -375,9 +430,8 @@ export function RunStop({
         }, "停止请求已受理，等待当前操作完成");
       }}
     >
-      {requested || run.cancel_requested
-        ? "正在停止…"
-        : "停止同步 #" + run.run_seq}
+      <Square size={11} />
+      {requested || run.cancel_requested ? "正在停止…" : "停止"}
     </Button>
   );
 }
@@ -391,57 +445,33 @@ const stages: Record<string, string> = {
   PAUSED: "等待冷却结束",
   FINISHED: "运行结束",
 };
+
 const activities: Record<string, string> = {
   LISTING: "列举目录",
-  QUOTA: "等待配额（可能正在为播放让步）",
+  QUOTA: "等待配额（正在为播放让步）",
   REFRESHING_CREDENTIALS: "刷新网盘授权",
   RETRY_BACKOFF: "等待重试",
   FILE: "处理文件",
   DOWNLOAD: "下载元数据",
   DELETE: "删除已登记文件",
 };
+
 const issues: Record<string, [string, string]> = {
-  REPAIR_STALE: [
-    "文件记录已变化",
-    "刷新文件列表后重新选择；已完成的操作不会再次套用旧版本。",
-  ],
-  REPAIR_REMOTE_MISSING: [
-    "原目录未找到该文件",
-    "文件可能已移动或离开任务范围，请手动扫描所在目录核对。",
-  ],
-  REPAIR_REMOTE_CHANGED: [
-    "远端内容或位置已改变",
-    "补建仅针对原位置的缺失 STRM；刷新后选中重试或手动扫描所在目录。",
-  ],
-  REPAIR_LOCAL_OCCUPIED: [
-    "本地内容无法确认归属",
-    "现有内容已保留。核对并自行移开占位文件后重试。",
-  ],
+  REPAIR_STALE: ["文件记录已变化", "刷新文件列表后重新选择；已完成的操作不会再次套用旧版本。"],
+  REPAIR_REMOTE_MISSING: ["原目录未找到该文件", "文件可能已移动或离开任务范围，请手动扫描所在目录核对。"],
+  REPAIR_REMOTE_CHANGED: ["远端内容或位置已改变", "补建仅针对原位置的缺失 STRM；刷新后选中重试或手动扫描。"],
+  REPAIR_LOCAL_OCCUPIED: ["本地内容无法确认归属", "现有内容已保留。核对并自行移开占位文件后重试。"],
   REPAIR_NOT_MISSING: ["STRM 已存在", "文件正常保留，无需补建。"],
-  LISTING_FAILED: [
-    "目录列举失败",
-    "检查账号、网络和限流状态；该轮不会进入删除阶段。",
-  ],
-  DEPTH_LIMIT: [
-    "超过目录深度限制",
-    "检查远端目录层级和 max_depth；该轮不会进入删除阶段。",
-  ],
+  LISTING_FAILED: ["目录列举失败", "检查账号、网络和限流状态；该轮不会进入删除阶段。"],
+  DEPTH_LIMIT: ["超过目录深度限制", "检查远端目录层级和 max_depth；该轮不会进入删除阶段。"],
   FILE_OPERATION_FAILED: ["文件操作失败", "检查挂载、权限和空间后重新同步。"],
-  DOWNLOAD_FAILED: [
-    "元数据下载未完成",
-    "检查网络、账号配额和文件大小限制，在事件队列重试或手动扫描所在目录。",
-  ],
-  CREATE_CONFLICT: [
-    "创建冲突",
-    "查看任务冲突列表，确认目标是否被其他文件占用。",
-  ],
+  DOWNLOAD_FAILED: ["元数据下载未完成", "检查网络、账号配额和文件大小限制，在事件队列重试或手动扫描。"],
+  CREATE_CONFLICT: ["创建冲突", "查看任务冲突列表，确认目标是否被其他文件占用。"],
   MOVE_CONFLICT: ["移动冲突", "旧文件已保留，检查目标占位文件。"],
-  UNSUPPORTED_RENAME: [
-    "文件系统不支持安全移动",
-    "检查文件系统是否支持原子非覆盖移动。",
-  ],
+  UNSUPPORTED_RENAME: ["文件系统不支持安全移动", "检查文件系统是否支持原子非覆盖移动。"],
   MISSING_PLAY_KEY: ["缺少播放键", "确认网盘文件可播放，再重新同步。"],
 };
+
 function newerRun(stored: Run, detail?: Run): Run {
   if (!detail) return stored;
   const terminal = (value: Run) =>
@@ -454,14 +484,17 @@ function newerRun(stored: Run, detail?: Run): Run {
     );
   return stamp(detail) >= stamp(stored) ? detail : stored;
 }
+
 function RunDetail({
   run,
   call,
+  act,
   pollSeconds,
   onUpdate,
 }: {
   run: Run;
   call?: Call;
+  act?: Action;
   pollSeconds: number;
   onUpdate: (run: Run) => void;
 }) {
@@ -501,6 +534,7 @@ function RunDetail({
       document.removeEventListener("visibilitychange", read);
     };
   }, [call, run.id, pollSeconds, refresh, onUpdate]);
+
   const current = run;
   const p = current.progress;
   const running = current.status === "RUNNING";
@@ -509,46 +543,67 @@ function RunDetail({
   const stats = Object.entries(counters).filter(
     ([key]) => typeof current.stats?.[key] === "number",
   );
+
   return (
-    <div aria-label="同步运行详情">
-      <div className="my-3 flex flex-wrap items-center gap-2.5">
-        <strong>{runStatuses[current.status] || current.status}</strong>
-        {call && (
-          <Button variant="secondary" onClick={() => setRefresh((v) => v + 1)}>
-            刷新详情
-          </Button>
-        )}
-        <small className="block font-normal wrap-anywhere text-xs text-muted">
-          {pollSeconds &&
-          ["RUNNING", "PAUSED_COOLDOWN"].includes(current.status)
-            ? `每 ${pollSeconds} 秒更新，离开页面时暂停`
-            : "显示已保存的运行信息"}
-        </small>
+    <div aria-label="同步运行详情" className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Badge
+            tone={runTones[current.status as keyof typeof runTones] || "neutral"}
+            dot
+          >
+            {runStatuses[current.status] || current.status}
+          </Badge>
+          {pollSeconds > 0 &&
+            ["RUNNING", "PAUSED_COOLDOWN"].includes(current.status) && (
+              <span className="text-[11px] text-muted">每 {pollSeconds}s 自动刷新</span>
+            )}
+        </div>
+        <div className="flex items-center gap-2">
+          {call && act && <RunStop run={current} call={call} act={act} />}
+          {call && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setRefresh((v) => v + 1)}
+            >
+              <RefreshCw size={12} />
+              刷新详情
+            </Button>
+          )}
+        </div>
       </div>
+
       {error && (
-        <p
-          role="alert"
-          className="my-2.5 wrap-anywhere rounded-lg border border-warn bg-surface px-4 py-3 text-sm text-warn"
-        >
+        <p role="alert" className="rounded-lg border border-warn-line bg-warn-soft px-3 py-2 text-xs text-warn">
           详情更新失败，保留上次数据：{error}
         </p>
       )}
-      {current.mode === "FULL" && (
-        <p className="my-2.5 wrap-anywhere text-muted">
-          手动扫描目录：
-          <code className="font-mono text-xs whitespace-normal wrap-anywhere">
-            {current.scope_path == null
-              ? "旧运行未指定范围，请停止后重新选择目录"
-              : current.scope_path || "/（任务根目录）"}
-          </code>
-          {current.status === "PAUSED_COOLDOWN" &&
-            " · 需要手动指定同一目录继续"}
+
+      {current.error_summary && (
+        <p className="rounded-lg border border-danger-line bg-danger-soft px-3 py-2 text-xs text-danger wrap-anywhere">
+          {current.error_summary}
         </p>
       )}
+
+      {current.mode === "FULL" && (
+        <div className="rounded-lg border border-line bg-subtle/40 px-3.5 py-2.5 text-xs">
+          <span className="text-muted">扫描范围：</span>
+          <code className="font-mono text-ink wrap-anywhere">
+            {current.scope_path == null
+              ? "旧运行未指定范围，请停止后重新选择"
+              : current.scope_path || "/（任务根目录）"}
+          </code>
+          {current.status === "PAUSED_COOLDOWN" && (
+            <span className="ml-2 text-warn">· 需手动指定同一目录继续</span>
+          )}
+        </div>
+      )}
+
       <DataList
         items={[
-          ["结束时间", date(current.finished_at)],
           ["耗时", elapsed(current)],
+          ["结束时间", date(current.finished_at)],
           [
             "失败目录",
             Math.max(
@@ -558,121 +613,100 @@ function RunDetail({
                 : 0,
             ),
           ],
+          ...(p
+            ? [
+                [
+                  "当前阶段",
+                  current.status === "PAUSED_COOLDOWN"
+                    ? current.mode === "FULL"
+                      ? "等待手动继续"
+                      : "等待冷却恢复"
+                    : !running
+                      ? "运行结束"
+                      : stages[p.stage] || p.stage,
+                ] as [string, string],
+              ]
+            : []),
         ]}
       />
-      {p ? (
-        <>
+
+      {p && p.total_files !== null && (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-xs text-muted">
+            <span>文件处理进度</span>
+            <span className="font-mono tabular-nums text-ink">
+              {p.processed_files} / {p.total_files}
+            </span>
+          </div>
+          <Progress max={Math.max(1, p.total_files)} value={p.processed_files} />
+        </div>
+      )}
+
+      {stale && (
+        <p role="status" className="rounded-lg border border-warn-line bg-warn-soft px-3 py-2 text-xs text-warn">
+          进度超过 15 秒未更新，请检查服务是否重启或数据库是否可用。
+        </p>
+      )}
+
+      {p && running && !current.cancel_requested && p.activities.length > 0 && (
+        <div className="space-y-1.5 rounded-lg border border-line bg-subtle/40 p-3">
+          <p className="text-[11px] font-medium text-muted">当前活动</p>
+          <ul className="space-y-1 text-xs">
+            {p.activities.map((a, i) => (
+              <li key={i} className="wrap-anywhere text-ink">
+                <span className="font-medium">{activities[a.kind] || a.kind}</span>
+                {a.path && (
+                  <code className="ml-1.5 font-mono text-[11px] text-muted">
+                    {a.path}
+                  </code>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {stats.length > 0 && (
+        <div className="space-y-2 border-t border-line pt-4">
+          <h3 className="text-xs font-semibold text-muted">执行统计</h3>
           <DataList
-            items={[
-              [
-                "当前阶段",
-                current.status === "PAUSED_COOLDOWN"
-                  ? current.mode === "FULL"
-                    ? "等待手动继续"
-                    : "等待冷却或调度恢复"
-                  : !running
-                    ? "运行结束"
-                    : stages[p.stage] || p.stage,
-              ],
-              ["进度采样时间", date(p.updated_at)],
-              ...(p.total_files !== null
-                ? [
-                    ["文件处理", `${p.processed_files} / ${p.total_files}`] as [
-                      string,
-                      string,
-                    ],
-                  ]
-                : []),
-            ]}
+            items={stats.map(([key, label]) => [label, current.stats[key]])}
           />
-          {stale && (
-            <p
-              className="my-2.5 wrap-anywhere rounded-lg border border-warn bg-surface px-4 py-3 text-sm text-warn"
-              role="status"
-            >
-              进度超过 15 秒未更新，请检查服务是否重启或数据库是否可用。
-            </p>
-          )}
-          {running && !current.cancel_requested && p.activities.length > 0 && (
-            <ul className="list-none p-0">
-              {p.activities.map((a, i) => (
-                <li key={i}>
-                  {activities[a.kind] || a.kind}
-                  {a.path && (
-                    <>
-                      {" "}
-                      ·{" "}
-                      <code className="font-mono text-xs whitespace-normal wrap-anywhere">
-                        {a.path}
-                      </code>
-                    </>
-                  )}
-                  {a.file_id && (
-                    <small className="block font-normal wrap-anywhere text-xs text-muted">
-                      文件 / 目录 ID：{a.file_id}
-                    </small>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-          {current.cancel_requested && running && (
-            <p className="my-2.5 wrap-anywhere text-muted">
-              已请求停止，正在等待当前安全操作完成。
-            </p>
-          )}
-          {running && p.stage === "LISTING" && (
-            <small className="block font-normal wrap-anywhere text-xs text-muted">
-              扫描总量尚未确定，下面显示已处理计数。
-            </small>
-          )}
-        </>
-      ) : (
-        <small className="block font-normal wrap-anywhere text-xs text-muted">
-          此记录尚无阶段采样；旧版历史记录保留原有统计。
-        </small>
+        </div>
       )}
-      {stats.length ? (
-        <DataList
-          items={stats.map(([key, label]) => [label, current.stats[key]])}
-        />
-      ) : (
-        <small className="block font-normal wrap-anywhere text-xs text-muted">
-          暂无已记录的文件统计。
-        </small>
-      )}
+
       {p && (
-        <div>
-          <h3 className="my-3 text-[15px] font-semibold">失败与冲突明细</h3>
-          {p.dropped_issues > 0 && (
-            <p className="my-2.5 wrap-anywhere text-muted">
-              保留最近 100 项，另有 {p.dropped_issues}{" "}
-              项未在此列出；统计计数包含全部结果。
-            </p>
-          )}
+        <div className="space-y-2.5 border-t border-line pt-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-semibold text-muted">失败与冲突明细</h3>
+            {p.dropped_issues > 0 && (
+              <span className="text-[11px] text-muted">
+                展示最近 100 项（另省略 {p.dropped_issues} 项）
+              </span>
+            )}
+          </div>
           {!p.issues.length ? (
-            <p className="my-2.5 wrap-anywhere text-muted">
-              尚无已记录的失败或冲突。
-            </p>
+            <p className="text-xs text-muted">无失败或冲突记录。</p>
           ) : (
-            <ul className="list-none p-0">
+            <ul className="divide-y divide-line rounded-lg border border-line bg-subtle/20">
               {p.issues.map((issue, i) => (
-                <li className="border-t border-line py-3" key={i}>
-                  <strong>{issues[issue.code]?.[0] || issue.code}</strong> ·{" "}
-                  {date(issue.at)}
+                <li className="space-y-1 px-3 py-2.5 text-xs" key={i}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-danger">
+                      {issues[issue.code]?.[0] || issue.code}
+                    </span>
+                    <span className="font-mono text-[11px] text-muted">
+                      {date(issue.at)}
+                    </span>
+                  </div>
                   {issue.path && (
-                    <code className="block font-mono text-xs whitespace-normal wrap-anywhere">
+                    <code className="block font-mono text-[11px] text-ink wrap-anywhere">
                       {issue.path}
                     </code>
                   )}
-                  {issue.file_id && (
-                    <small className="block font-normal wrap-anywhere text-xs text-muted">
-                      文件 / 目录 ID：{issue.file_id}
-                    </small>
+                  {issues[issue.code]?.[1] && (
+                    <p className="text-[11px] text-muted">{issues[issue.code][1]}</p>
                   )}
-                  <small className="block font-normal wrap-anywhere text-xs text-muted">
-                    {issues[issue.code]?.[1]}
-                  </small>
                 </li>
               ))}
             </ul>

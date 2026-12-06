@@ -2,6 +2,8 @@ import { Input, Field } from "../components/ui/FormControls";
 import { useRef, useState } from "react";
 import { startSession, type BrowserSession } from "../api";
 import { Button } from "../components/ui/Button";
+import { ArrowRight, KeyRound, ShieldCheck } from "lucide-react";
+
 export function LoginPage({
   onLogin,
   message,
@@ -14,69 +16,87 @@ export function LoginPage({
     [busy, setBusy] = useState(false);
   const pending = useRef(false);
   return (
-    <main className="grid min-h-screen place-items-center bg-[radial-gradient(ellipse_at_top_left,var(--accent-soft),var(--bg)_60%)] p-6">
-      <div className="w-full max-w-[440px] rounded-[20px] border border-line bg-surface p-7 shadow-panel md:p-[42px]">
-        <div className="mb-8 flex items-center gap-2.5 text-2xl font-bold tracking-[-1px]">
-          <i className="flex size-[34px] items-center justify-center rounded-[10px] bg-brand text-[23px] text-white not-italic">
+    <main className="relative grid min-h-screen place-items-center bg-canvas p-6">
+      <div className="w-full max-w-[400px]">
+        <div className="mb-6 flex items-center gap-2.5">
+          <div className="flex size-8 items-center justify-center rounded-lg bg-primary-bg text-sm font-bold text-primary-fg">
             V
-          </i>
-          Vane
+          </div>
+          <span className="text-base font-semibold tracking-[-0.02em] text-ink">
+            Vane
+          </span>
+          <span className="rounded-full border border-line bg-surface px-2 py-0.5 text-[11px] text-muted">
+            Console
+          </span>
         </div>
-        <p className="my-2.5 wrap-anywhere text-[10px] tracking-[2.5px] text-muted">
-          自托管媒体管理
-        </p>
-        <h1 className="text-[25px] leading-normal font-bold tracking-[-0.7px] md:text-2xl">
-          进入你的控制台
-        </h1>
-        <p className="my-2.5 wrap-anywhere text-muted">
-          连接网盘、管理入库，让媒体直接播放。
-        </p>
-        <form
-          className="[&>button]:mt-3 [&>label]:mb-4 [&>section]:mb-[18px] my-7"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            if (pending.current) return;
-            pending.current = true;
-            setBusy(true);
-            setError("");
-            try {
-              const session = await startSession(token);
-              setToken("");
-              onLogin(session);
-            } catch (e) {
-              setError(String(e));
-            } finally {
-              pending.current = false;
-              setBusy(false);
-            }
-          }}
-        >
-          <Field>
-            管理员令牌
-            <Input
-              type="password"
-              autoComplete="off"
-              required
-              value={token}
-              onChange={(e) => setToken(e.target.value)}
-            />
-          </Field>
-          <Button className="w-full" loading={busy}>
-            进入控制面
-          </Button>
-        </form>
-        {error && (
-          <p
-            role="alert"
-            className="my-2.5 wrap-anywhere rounded-lg border border-warn bg-surface px-4 py-3 text-sm text-warn"
-          >
-            {error}
+
+        <div className="rounded-2xl border border-line bg-surface p-6 shadow-panel md:p-7">
+          <h1 className="text-xl font-semibold tracking-[-0.02em] text-ink">
+            登录控制面
+          </h1>
+          <p className="mt-1 text-xs text-muted">
+            输入管理员令牌以建立可撤销的浏览器会话。
           </p>
-        )}
-        <small className="block font-normal wrap-anywhere text-xs text-muted">
-          登录后刷新可恢复浏览器会话，最长 12 小时，空闲 2 小时到期。
-          退出、服务重启或管理员令牌轮换会使会话失效；管理员令牌不保存到浏览器存储。
-        </small>
+
+          <form
+            className="mt-6 space-y-4"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (pending.current) return;
+              pending.current = true;
+              setBusy(true);
+              setError("");
+              try {
+                const session = await startSession(token);
+                setToken("");
+                onLogin(session);
+              } catch (e) {
+                setError(String(e));
+              } finally {
+                pending.current = false;
+                setBusy(false);
+              }
+            }}
+          >
+            <Field>
+              <span className="inline-flex items-center gap-1.5">
+                <KeyRound size={12} className="text-muted" />
+                管理员令牌
+              </span>
+              <Input
+                type="password"
+                autoComplete="off"
+                autoFocus
+                required
+                placeholder="粘贴 VANE_ADMIN_TOKEN"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                className="h-9 font-mono"
+              />
+            </Field>
+
+            {error && (
+              <p
+                role="alert"
+                className="rounded-lg border border-danger-line bg-danger-soft px-3 py-2 text-xs text-danger wrap-anywhere"
+              >
+                {error}
+              </p>
+            )}
+
+            <Button className="w-full" size="lg" loading={busy}>
+              <span>进入控制台</span>
+              <ArrowRight size={14} />
+            </Button>
+          </form>
+
+          <div className="mt-5 flex items-start gap-2 border-t border-line pt-4 text-[11px] leading-relaxed text-muted">
+            <ShieldCheck size={14} className="mt-0.5 shrink-0 text-good" />
+            <span>
+              令牌不写入浏览器存储；会话最长 12 小时（空闲 2 小时到期），退出、重启或轮换令牌即失效。
+            </span>
+          </div>
+        </div>
       </div>
     </main>
   );

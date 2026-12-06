@@ -51,10 +51,16 @@ export type Task = {
   summary?: {
     active_run: Run | null;
     server_count: string;
+    bound_servers?: { id: string; name: string; server_kind: string }[];
     conflict_count: string;
     pending_delete_count: string;
     events_pending: string;
     events_needs_review: string;
+    prewarm_enabled?: boolean;
+    prewarm_auto_new?: boolean;
+    prewarm_manual_requested?: boolean;
+    prewarm_status?: string;
+    prewarm_automatic_pending?: string;
   };
 };
 export type SyncOptions = {

@@ -429,3 +429,92 @@ async fn background_saturation_keeps_health_and_admin_reads_available_and_refuse
     trigger_when_free(&fx.app, id).await;
     wait_runs(&pool, task, 1).await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn task_summary_includes_bound_servers_and_prewarm_status() {
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let account = create_account(&fx.app, &format!("summary-{}", fx.tag)).await;
+    let (task, id) = create_task(&fx.app, account, format!("{}/summary", fx.root()), None).await;
+    let (status, initial) = admin_call(
+        fx.app.clone(),
+        "GET",
+        &format!("/api/v1/sync-tasks/{id}"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{initial}");
+    assert_eq!(initial["summary"]["bound_servers"], serde_json::json!([]));
+    assert_eq!(initial["summary"]["prewarm_enabled"], false);
+    assert_eq!(initial["summary"]["prewarm_auto_new"], false);
+    assert_eq!(initial["summary"]["prewarm_manual_requested"], false);
+    assert_eq!(initial["summary"]["prewarm_status"], "IDLE");
+    assert_eq!(initial["summary"]["prewarm_automatic_pending"], "0");
+
+    let (status, server) = admin_call(
+        fx.app.clone(),
+        "POST",
+        "/api/v1/media-servers",
+        Some(TOKEN),
+        Some(serde_json::json!({
+            "name": format!("summary-jf-{}", fx.tag),
+            "server_kind": "JELLYFIN",
+            "upstream_url": "http://127.0.0.1:18096",
+            "api_key": "summary-key",
+            "route_host": format!("summary-{}.local", fx.tag),
+        })),
+    )
+    .await;
+    assert_eq!(status, 201, "{server}");
+    let sid = server["id"].as_str().unwrap().to_owned();
+    let (status, _) = admin_call(
+        fx.app.clone(),
+        "PUT",
+        &format!("/api/v1/sync-tasks/{id}/servers"),
+        Some(TOKEN),
+        Some(serde_json::json!([
+            { "media_server_id": sid, "library_id": null }
+        ])),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let (status, _) = admin_call(
+        fx.app.clone(),
+        "PUT",
+        &format!("/api/v1/sync-tasks/{id}/prewarm"),
+        Some(TOKEN),
+        Some(serde_json::json!({
+            "enabled": true,
+            "auto_new": true,
+            "cron_expr": "0 18 * * *",
+            "interval_secs": 30,
+            "max_items": 50
+        })),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let (status, updated) = admin_call(
+        fx.app.clone(),
+        "GET",
+        &format!("/api/v1/sync-tasks/{id}"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{updated}");
+    assert_eq!(updated["summary"]["server_count"], "1");
+    assert_eq!(
+        updated["summary"]["bound_servers"],
+        serde_json::json!([{
+            "id": sid,
+            "name": format!("summary-jf-{}", fx.tag),
+            "server_kind": "JELLYFIN",
+        }])
+    );
+    assert_eq!(updated["summary"]["prewarm_enabled"], true);
+    assert_eq!(updated["summary"]["prewarm_auto_new"], true);
+    assert_eq!(updated["summary"]["prewarm_status"], "IDLE");
+    let _ = task;
+}

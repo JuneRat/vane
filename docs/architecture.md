@@ -447,6 +447,8 @@ Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane a
 
 **控制台表单与操作细节（2026-12-05）**：账号 IP 作用域显示中文含义及原值，八项配额/冷却参数默认折叠，提交遇到非法值时自动展开并聚焦字段；媒体服务器表单提供连接与路径映射示例，详情展示已绑定任务，删除区域位于关联任务与播放观测之后，删除确认说明绑定数量。预热开关集中在计划字段之前；目录列表限高滚动，面包屑分隔，单页隐藏分页。审批页提供与 URL 同步的任务筛选，分组计数仅指本页，驳回说明保留文件并开启删除保护。事件列表采用分隔行，关联运行可直达任务及运行筛选；自检选项标识绑定状态，未知时不假定未绑定。Toast 支持选择复制。统一媒体服务器、已停用、上报超时和运行模式标签。
 
+**控制台视觉与信息架构重构（2026-12-06）**：管理台一级导航收敛为 6 个工作区（`#/overview`、`#/tasks`、`#/accounts`、`#/media`、`#/activity`、`#/settings`），同时透明兼容原有 `#/servers`、`#/playback`、`#/runs`、`#/files`、`#/approvals`、`#/logs`、`#/operations` 路由并新增 `⌘K / Ctrl+K` 全局命令面板；115 OpenAPI App ID 支持在「网盘与云下载」及授权流程内就地保存；新建任务整合为 3 步向导（串联任务创建、媒体库绑定与 MediaInfo 预热）；媒体服务器页新增「生效代理路由预览」按 `Host 优先 → 端口兜底` 高亮实际命中与潜在抢占；运行明细、托管文件实盘核对与播放失败详情采用右侧滑出抽屉。`GET /api/v1/sync-tasks` 及单条查询的只读 `summary` 向后兼容地增补 `bound_servers`（`[{id, name, server_kind}]`）、`prewarm_enabled`、`prewarm_auto_new`、`prewarm_manual_requested`、`prewarm_status` 与 `prewarm_automatic_pending`（十进制字符串），无表结构迁移。详情见 [控制台重构记录](console-refactor.md)。
+
 ### 7.6 无人值守告警
 
 2026-12-04 P1 增加 Telegram/飞书/企业微信/钉钉/Bark/Gotify 原生格式、业务回执与收件人配置，见 [发送配置](operations-p1.md#原生通知)。下文 HTTP 2xx 即成功仅指默认 `webhook` 格式。

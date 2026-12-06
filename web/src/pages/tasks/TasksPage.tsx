@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Button, ButtonLink } from "../../components/ui/Button";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
 import { date } from "../../lib/format";
@@ -6,32 +7,57 @@ import { useRoute, navigate, href } from "../../lib/router";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { TaskEditor } from "./TaskEditor";
 import { MediaBindings } from "./MediaBindings";
-import { TaskEventScan } from "../../components/domain/EventSync";
+import { ScopedScan, TaskEventScan } from "../../components/domain/EventSync";
 import { RunStop } from "../../components/domain/RunDetailPanel";
 import { Prewarm } from "./Prewarm";
 import { PlaybackStats } from "../../components/domain/PlaybackStats";
+import { ManagedFiles } from "../ManagedFilesPage";
+import { Approvals } from "../ApprovalsPage";
 import { Card } from "../../components/ui/Card";
-import { Tabs } from "../../components/ui/Tabs";
+import { Tabs, SegmentedControl } from "../../components/ui/Tabs";
 import { Badge } from "../../components/ui/Badge";
+import { Drawer } from "../../components/ui/Drawer";
+import { EmptyState } from "../../components/ui/EmptyState";
 import { confirmAction } from "../../components/ui/ConfirmDialog";
-import type { Task, Account, Server, Action, Call } from "../../api";
-export function TaskActions({
+import type { Task, Account, Server, Pending, Action, Call } from "../../api";
+import {
+  ArrowLeft,
+  ArrowUpRight,
+  Flame,
+  FolderSearch,
+  FolderSync,
+  Play,
+  Plus,
+  RefreshCw,
+} from "lucide-react";
+
+function TaskQuickActions({
   task,
   call,
   act: after,
-  showScanLink = false,
+  onQuickScan,
 }: {
   task: Task;
   call: Call;
   act: Action;
-  showScanLink?: boolean;
+  onQuickScan?: () => void;
 }) {
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
   return (
-    <div className="my-3 flex flex-wrap items-center gap-2.5">
-      {showScanLink && !task.has_records && <ButtonLink variant="primary" href={href(`tasks/${task.id}/sync`)}>开始首次扫描</ButtonLink>}
+    <div className="flex flex-wrap items-center gap-1.5">
+      {onQuickScan && (
+        <Button
+          variant={task.has_records ? "secondary" : "primary"}
+          size="sm"
+          onClick={onQuickScan}
+        >
+          <FolderSearch size={13} />
+          {task.has_records ? "手动扫描" : "首次扫描"}
+        </Button>
+      )}
       <Button
-        variant={task.has_records ? "secondary" : "ghost"}
+        variant="secondary"
+        size="sm"
         disabled={busy}
         onClick={async () => {
           if (
@@ -50,41 +76,45 @@ export function TaskActions({
                 ...(!task.enabled ? { force: true } : {}),
               },
             );
-            navigate("runs", { task_id: task.id, run_id: r.run_id });
-          }, "运行请求已受理");
+            navigate("activity/runs", { task_id: task.id, run_id: r.run_id });
+          }, "增量运行已受理");
         }}
       >
-        运行增量
+        <RefreshCw size={12} />
+        增量
       </Button>
       {task.summary?.active_run && (
         <RunStop run={task.summary.active_run} call={call} act={act} />
       )}
-      <ButtonLink variant="ghost" href={href("files", { task_id: task.id })}>
-        查看托管文件
-      </ButtonLink>
-      <ButtonLink
-        variant="ghost"
-        href={href("files", {
-          task_id: task.id,
-          status: "CONFLICT_CREATE,CONFLICT_MOVE",
-        })}
-      >
-        查看冲突（{task.summary?.conflict_count || "0"}）
-      </ButtonLink>
-      {task.summary && task.summary.pending_delete_count !== "0" && (
-        <ButtonLink href={href("approvals", { task_id: task.id })}>
-          处理待审（{task.summary.pending_delete_count}）
-        </ButtonLink>
-      )}
-      {!task.has_records && <p className="basis-full text-xs text-muted">增量同步仅补近期新增，首次入库请进入任务执行手动扫描 /。</p>}
     </div>
   );
 }
+
+function prewarmBadge(task: Task) {
+  const s = task.summary;
+  if (!s) return null;
+  if (s.prewarm_manual_requested || s.prewarm_status === "RUNNING")
+    return { label: "预热运行中", tone: "info" as const };
+  const modes: string[] = [];
+  if (s.prewarm_auto_new) modes.push("自动");
+  if (s.prewarm_enabled) modes.push("定时");
+  if (modes.length) {
+    const pending = s.prewarm_automatic_pending && s.prewarm_automatic_pending !== "0"
+      ? ` · 待处理 ${s.prewarm_automatic_pending}`
+      : "";
+    return { label: `预热 ${modes.join("+")}${pending}`, tone: "good" as const };
+  }
+  return { label: "预热未开启", tone: "neutral" as const };
+}
+
 export function TasksPage() {
   const { call, seconds } = useConsole(),
     route = useRoute(),
     creating = route.id === "new",
     section = route.section || "sync";
+  const [scanTask, setScanTask] = useState<Task | null>(null);
+  const [scanDir, setScanDir] = useState("");
+
   const query = usePollingQuery<Task[] | Task>(
     call,
     creating ? null : "/api/v1/sync-tasks" + (route.id ? "/" + route.id : ""),
@@ -93,151 +123,443 @@ export function TasksPage() {
   const accounts = usePollingQuery<Account[]>(call, "/api/v1/accounts"),
     servers = usePollingQuery<Server[]>(
       call,
-      route.id && section === "media" ? "/api/v1/media-servers" : null,
+      creating || (route.id && section === "media")
+        ? "/api/v1/media-servers"
+        : null,
     );
   const { act, revision } = usePageAction(query.reload);
   const task =
     query.data && !Array.isArray(query.data) ? query.data : undefined;
+
   return (
-    <>
+    <div className="space-y-5">
       {query.error && (
         <p
           role="alert"
-          className="my-2.5 wrap-anywhere rounded-lg border border-warn bg-surface px-4 py-3 text-sm text-warn"
+          className="rounded-lg border border-warn-line bg-warn-soft px-3.5 py-2.5 text-xs text-warn"
         >
           数据可能过期：{query.error}
         </p>
       )}
+
       {route.id ? (
-        <>
-          {creating ? (
-            <TaskEditor
-              accounts={accounts.data || []}
-              call={call}
-              act={act}
-              onCreated={(saved) => navigate(`tasks/${saved.id}/sync`)}
-            />
-          ) : (
-            task && (
-              <>
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <h2 className="min-w-0 wrap-anywhere text-xl font-semibold">{task.name}</h2>
-                  <Badge tone={task.enabled ? "good" : "neutral"}>
-                    {task.enabled ? "已启用" : "已停用"}
-                  </Badge>
-                </div>
-                <Tabs
-                  items={[
-                    ["sync", "同步与事件"],
-                    ["settings", "任务设置"],
-                    ["media", "媒体库与预热"],
-                  ]}
-                  value={section}
-                  onChange={(s) => navigate(`tasks/${task.id}/${s}`)}
-                />
-                {(!task.has_records || task.summary?.server_count === "0") && (
-                  <div className="flex flex-wrap items-center gap-2 rounded-lg border border-warn px-4 py-3 text-sm" role="note">
-                    <span>首次入库：先绑定媒体服务器，再手动扫描 /（任务根目录）。</span>
-                    {task.summary?.server_count === "0" && <ButtonLink href={href(`tasks/${task.id}/media`)}>绑定媒体服务器</ButtonLink>}
-                    {!task.has_records && section !== "sync" && <ButtonLink href={href(`tasks/${task.id}/sync`)}>前往手动扫描</ButtonLink>}
+        creating ? (
+          <TaskEditor
+            accounts={accounts.data || []}
+            servers={servers.data || []}
+            call={call}
+            act={act}
+            onCreated={(saved) => navigate(`tasks/${saved.id}/sync`)}
+          />
+        ) : task ? (
+          <>
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex min-w-0 items-start gap-2.5">
+                <ButtonLink
+                  variant="ghost"
+                  size="icon"
+                  href="#/tasks"
+                  aria-label="返回任务列表"
+                >
+                  <ArrowLeft size={16} />
+                </ButtonLink>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-lg font-semibold tracking-tight text-ink wrap-anywhere">
+                      {task.name}
+                    </h2>
+                    <Badge tone={task.enabled ? "good" : "neutral"} dot>
+                      {task.enabled ? "已启用" : "已停用"}
+                    </Badge>
+                    {task.summary?.active_run && (
+                      <Badge tone="info" dot>
+                        运行中 #{task.summary.active_run.run_seq}
+                      </Badge>
+                    )}
                   </div>
-                )}
-                {section === "settings" ? (
-                  <TaskEditor
-                    key={task.id}
+                  <p className="mt-0.5 font-mono text-xs text-muted wrap-anywhere">
+                    {accounts.data?.find((a) => a.id === task.account_id)?.name ||
+                      task.account_id}
+                    {" · "}
+                    {task.remote_root_path} → {task.local_root}
+                  </p>
+                </div>
+              </div>
+              <TaskQuickActions task={task} call={call} act={act} />
+            </div>
+
+            {(!task.has_records || task.summary?.server_count === "0") && (
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warn-line bg-warn-soft px-4 py-3 text-xs text-warn"
+                role="note"
+              >
+                <span>
+                  {task.summary?.server_count === "0"
+                    ? "尚未绑定媒体服务器：请先绑定 Emby/Jellyfin 媒体库，再执行首次手动扫描。"
+                    : "尚未执行首次入库：在下方选择一个小测试目录（或 / 根目录）开始扫描。"}
+                </span>
+                <div className="flex items-center gap-2">
+                  {task.summary?.server_count === "0" && section !== "media" && (
+                    <ButtonLink size="sm" href={href(`tasks/${task.id}/media`)}>
+                      前往绑定媒体库
+                    </ButtonLink>
+                  )}
+                  {!task.has_records && section !== "sync" && (
+                    <ButtonLink size="sm" href={href(`tasks/${task.id}/sync`)}>
+                      前往首次扫描
+                    </ButtonLink>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <Tabs
+              items={[
+                [
+                  "sync",
+                  "同步与事件",
+                  task.summary?.events_needs_review &&
+                  task.summary.events_needs_review !== "0" ? (
+                    <Badge tone="warn">{task.summary.events_needs_review}</Badge>
+                  ) : null,
+                ],
+                [
+                  "media",
+                  "媒体库与预热",
+                  task.summary?.server_count === "0" ? (
+                    <Badge tone="warn">未绑定</Badge>
+                  ) : null,
+                ],
+                [
+                  "files",
+                  "文件与审批",
+                  Number(task.summary?.conflict_count || 0) +
+                    Number(task.summary?.pending_delete_count || 0) >
+                  0 ? (
+                    <Badge tone="danger">
+                      {Number(task.summary?.conflict_count || 0) +
+                        Number(task.summary?.pending_delete_count || 0)}
+                    </Badge>
+                  ) : null,
+                ],
+                ["settings", "规则与设置"],
+              ]}
+              value={section}
+              onChange={(s) => navigate(`tasks/${task.id}/${s}`)}
+            />
+
+            {section === "settings" ? (
+              <TaskEditor
+                key={task.id}
+                task={task}
+                accounts={accounts.data || []}
+                call={call}
+                act={act}
+              />
+            ) : section === "media" ? (
+              <div className="space-y-5">
+                <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
+                  <MediaBindings
                     task={task}
-                    accounts={accounts.data || []}
+                    servers={servers.data || []}
                     call={call}
                     act={act}
                   />
-                ) : section === "media" ? (
-                  <>
-                    <MediaBindings
-                      task={task}
-                      servers={servers.data || []}
-                      call={call}
-                      act={act}
-                    />
-                    <Prewarm
-                      taskId={task.id}
-                      call={call}
-                      act={act}
-                      revision={revision}
-                    />
-                    <PlaybackStats call={call} seconds={seconds} taskId={task.id} tasks={[task]} servers={servers.data} />
-                  </>
-                ) : (
-                  <>
-                    <Card>
-                      <p className="text-sm text-muted">手动扫描：扫描指定目录，首次入库请选择 /；增量同步：补充近期新增；事件同步：按网盘变更核对文件。</p>
-                      <TaskActions task={task} call={call} act={act} />
-                    </Card>
-                    <TaskEventScan
-                      task={task}
-                      call={call}
-                      act={act}
-                      revision={revision}
-                    />
-                  </>
-                )}
-              </>
-            )
-          )}
-        </>
+                  <Prewarm
+                    taskId={task.id}
+                    call={call}
+                    act={act}
+                    revision={revision}
+                  />
+                </div>
+                <PlaybackStats
+                  call={call}
+                  seconds={seconds}
+                  taskId={task.id}
+                  tasks={[task]}
+                  servers={servers.data}
+                  title="本任务播放分流"
+                />
+              </div>
+            ) : section === "files" ? (
+              <TaskFilesAndApprovals
+                task={task}
+                call={call}
+                act={act}
+                revision={revision}
+                seconds={seconds}
+              />
+            ) : (
+              <TaskEventScan
+                task={task}
+                call={call}
+                act={act}
+                revision={revision}
+              />
+            )}
+          </>
+        ) : (
+          <p className="py-6 text-xs text-muted">正在读取任务详情…</p>
+        )
       ) : (
         <Card
+          flush
           title="同步任务"
-          description="按目录组织入库，查看同步进度与待处理事项"
+          description="按目录组织入库；直接查看媒体库绑定、MediaInfo 预热状态与异常提醒"
           actions={
-            <Button onClick={() => navigate("tasks/new")}>新建任务</Button>
+            <Button onClick={() => navigate("tasks/new")}>
+              <Plus size={14} />
+              新建任务
+            </Button>
           }
         >
-          {Array.isArray(query.data) &&
-            query.data.map((t) => (
-              <article
-                className="border-b border-line pb-[18px] last:border-b-0"
-                key={t.id}
-              >
-                <a
-                  href={href(`tasks/${t.id}/sync`)}
-                  className="focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-accent flex min-w-0 flex-wrap items-center gap-2.5 pt-[18px] pb-2 text-ink hover:text-accent hover:no-underline md:gap-[18px]"
-                >
-                  <div className="min-w-[180px] flex-1 basis-full md:basis-auto">
-                    <strong className="text-[15px]">{t.name}</strong>
-                    <small className="block font-normal wrap-anywhere text-xs text-muted">
-                      {accounts.data?.find((a) => a.id === t.account_id)
-                        ?.name || t.account_id}{" "}
-                      · {t.remote_root_path} → {t.local_root}
-                    </small>
-                    <small className="block font-normal wrap-anywhere text-xs text-muted">
-                      增量水印：
-                      {t.incremental_watermark
-                        ? date(t.incremental_watermark)
-                        : "尚无"}
-                    </small>
-                  </div>
-                  <Badge tone={t.enabled ? "good" : "neutral"}>
-                    {t.enabled ? "已启用" : "已停用"}
-                  </Badge>
-                  {t.summary?.active_run && <Badge tone="info">正在运行</Badge>}
-                  {t.summary?.server_count === "0" && <Badge tone="warn">未绑定媒体库</Badge>}
-                  <span className="text-xs">
-                    冲突 {t.summary?.conflict_count || "0"} · 待审{" "}
-                    {t.summary?.pending_delete_count || "0"}
-                    {" · 事件积压 "}{t.summary?.events_pending || "0"}
-                    {" · 待核对 "}{t.summary?.events_needs_review || "0"}
-                  </span>
-                </a>
-                <TaskActions task={t} call={call} act={act} showScanLink />
-              </article>
-            ))}
-          {Array.isArray(query.data) && !query.data.length && (
-            <p className="my-2.5 wrap-anywhere px-3 py-6 text-center text-sm text-muted">
-              尚未创建同步任务
+          {Array.isArray(query.data) && query.data.length > 0 ? (
+            <div className="divide-y divide-line">
+              {query.data.map((t) => {
+                const pw = prewarmBadge(t);
+                const bound = t.summary?.bound_servers || [];
+                const conflicts = Number(t.summary?.conflict_count || 0);
+                const pendingDeletes = Number(
+                  t.summary?.pending_delete_count || 0,
+                );
+                const needsReview = Number(t.summary?.events_needs_review || 0);
+                return (
+                  <article
+                    key={t.id}
+                    className="flex flex-col gap-3 px-4 py-4 transition-colors hover:bg-subtle/35 md:px-5 lg:flex-row lg:items-center lg:justify-between"
+                  >
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <a
+                          href={href(`tasks/${t.id}/sync`)}
+                          className="text-[15px] font-semibold text-ink hover:text-accent hover:no-underline"
+                        >
+                          {t.name}
+                        </a>
+                        <Badge tone={t.enabled ? "good" : "neutral"} dot>
+                          {t.enabled ? "已启用" : "已停用"}
+                        </Badge>
+                        {t.summary?.active_run && (
+                          <Badge tone="info" dot>
+                            运行中 #{t.summary.active_run.run_seq}
+                          </Badge>
+                        )}
+                        {!t.has_records && (
+                          <Badge tone="accent">待首次扫描</Badge>
+                        )}
+                      </div>
+
+                      <div className="font-mono text-xs text-muted wrap-anywhere">
+                        {accounts.data?.find((a) => a.id === t.account_id)
+                          ?.name || t.account_id}
+                        {" · "}
+                        {t.remote_root_path} → {t.local_root}
+                        {t.incremental_watermark && (
+                          <span className="ml-2 text-[11px]">
+                            · 水印 {date(t.incremental_watermark)}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {bound.length > 0 ? (
+                          bound.map((s) => (
+                            <a
+                              key={s.id}
+                              href={href(`tasks/${t.id}/media`)}
+                              className="hover:no-underline"
+                            >
+                              <Badge tone="neutral">
+                                {s.name} ({s.server_kind})
+                              </Badge>
+                            </a>
+                          ))
+                        ) : t.summary?.server_count === "0" ? (
+                          <a
+                            href={href(`tasks/${t.id}/media`)}
+                            className="hover:no-underline"
+                          >
+                            <Badge tone="warn" dot>
+                              未绑定媒体库
+                            </Badge>
+                          </a>
+                        ) : (
+                          <Badge tone="neutral">
+                            已绑 {t.summary?.server_count} 个服务器
+                          </Badge>
+                        )}
+
+                        {pw && (
+                          <a
+                            href={href(`tasks/${t.id}/media`)}
+                            className="hover:no-underline"
+                          >
+                            <Badge tone={pw.tone}>
+                              <Flame size={11} />
+                              {pw.label}
+                            </Badge>
+                          </a>
+                        )}
+
+                        {conflicts > 0 && (
+                          <a
+                            href={href(`tasks/${t.id}/files`)}
+                            className="hover:no-underline"
+                          >
+                            <Badge tone="danger" dot>
+                              冲突 {conflicts}
+                            </Badge>
+                          </a>
+                        )}
+                        {pendingDeletes > 0 && (
+                          <a
+                            href={href(`tasks/${t.id}/files`)}
+                            className="hover:no-underline"
+                          >
+                            <Badge tone="warn" dot>
+                              待审删除 {pendingDeletes}
+                            </Badge>
+                          </a>
+                        )}
+                        {needsReview > 0 && (
+                          <a
+                            href={href(`tasks/${t.id}/sync`)}
+                            className="hover:no-underline"
+                          >
+                            <Badge tone="warn" dot>
+                              待核对事件 {needsReview}
+                            </Badge>
+                          </a>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      <TaskQuickActions
+                        task={t}
+                        call={call}
+                        act={act}
+                        onQuickScan={() => {
+                          setScanTask(t);
+                          setScanDir("");
+                        }}
+                      />
+                      <ButtonLink
+                        variant="ghost"
+                        size="sm"
+                        href={href(`tasks/${t.id}/sync`)}
+                      >
+                        详情
+                        <ArrowUpRight size={13} />
+                      </ButtonLink>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          ) : Array.isArray(query.data) ? (
+            <EmptyState
+              icon={FolderSync}
+              title="还没有同步任务"
+              description="创建一个同步任务，把 115 目录映射为本地 .strm 并自动绑定 Emby / Jellyfin。"
+              action={
+                <Button onClick={() => navigate("tasks/new")}>
+                  <Play size={13} />
+                  新建首个同步任务
+                </Button>
+              }
+            />
+          ) : (
+            <p className="px-4 py-8 text-center text-xs text-muted">
+              正在读取同步任务…
             </p>
           )}
         </Card>
       )}
-    </>
+
+      {scanTask && (
+        <Drawer
+          title={`手动扫描 · ${scanTask.name}`}
+          description="选择一个子目录（或 / 根目录）执行核对入库"
+          onClose={() => setScanTask(null)}
+        >
+          <ScopedScan
+            task={scanTask}
+            call={call}
+            act={async (fn, msg) => {
+              await act(fn, msg);
+              setScanTask(null);
+            }}
+            directory={scanDir}
+            setDirectory={setScanDir}
+          />
+        </Drawer>
+      )}
+    </div>
+  );
+}
+
+function TaskFilesAndApprovals({
+  task,
+  call,
+  act,
+  revision,
+  seconds,
+}: {
+  task: Task;
+  call: Call;
+  act: Action;
+  revision: number;
+  seconds: number;
+}) {
+  const [sub, setSub] = useState<"files" | "approvals">(
+    task.summary && task.summary.pending_delete_count !== "0"
+      ? "approvals"
+      : "files",
+  );
+  const pending = usePollingQuery<Pending[]>(
+    call,
+    sub === "approvals"
+      ? `/api/v1/pending-deletes?limit=200&task_id=${task.id}`
+      : null,
+    seconds,
+  );
+  return (
+    <div className="space-y-4">
+      <SegmentedControl
+        label="任务文件视图"
+        value={sub}
+        onChange={(v) => setSub(v as "files" | "approvals")}
+        items={[
+          ["files", "托管文件"],
+          [
+            "approvals",
+            "删除审批",
+            task.summary && task.summary.pending_delete_count !== "0" ? (
+              <Badge tone="warn">{task.summary.pending_delete_count}</Badge>
+            ) : null,
+          ],
+        ]}
+      />
+      {sub === "files" ? (
+        <ManagedFiles
+          call={call}
+          act={act}
+          tasks={[task]}
+          revision={revision}
+          pollSeconds={seconds}
+          fixedTaskId={task.id}
+          onRuns={() => navigate("activity/runs", { task_id: task.id })}
+        />
+      ) : (
+        <Approvals
+          pending={pending.data || []}
+          tasks={[task]}
+          call={call}
+          act={act}
+          reload={pending.reload}
+        />
+      )}
+    </div>
   );
 }
