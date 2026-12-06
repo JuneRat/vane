@@ -418,7 +418,7 @@ Phase 1 无 Web UI，通过 `:19799` Admin API（可选薄 CLI 封装如 `vane a
 - **立即预热一次**：`POST /api/v1/sync-tasks/{id}/prewarm/run` 返回 202 与预热视图，持久化 `manual_requested` 后交给现有工作器；不存在任务 404，任务停用/账号非 ACTIVE/无媒体绑定/已有排队或运行中预热返回 409。使用已保存策略（无配置时为默认值），连续手动请求仍等待上轮结束后的间隔，错误终态至少退避 5 分钟；保留定时开关，在同一 Prewarm 锁、代次防护、P2 让步、间隔与检查上限下执行，进程重启可续行。达到 COMPLETED/PARTIAL/ERROR 后清除单次标记，定时关闭时 next_run_at 归空。保存配置会取消旧单次请求及其后续探测；已经发送的上游请求可能完成。
 - `GET /api/v1/accounts` 与 `GET /api/v1/accounts/{id}` 包含只读 `quota_state`，其中列出同步、播放、刷新冷却期限和 `window_snapshot`。优先使用当前进程中的分钟/小时水位与熔断状态，无进程状态时读取最近持久化快照。
 - 兼容端点 `GET /api/v1/sync-tasks/{id}/conflicts?after=<uuid>&limit=50` 返回 `items` 和下一页游标 `next`，每页最多 200 条，包含创建冲突、移动冲突和冻结待审三类。
-- 管理台基于 React、TypeScript、Vite、Tailwind CSS v4 与 Lucide。前端改动后在 `web/` 执行 `npm ci --ignore-scripts`、`npm run typecheck`、`npm run lint` 和 `npm run build`。安装一次 `npx playwright-core install --only-shell chromium` 后，`npm test` 用离线 API 响应对构建产物运行浏览器回归。Rust 嵌入 `web/dist`，纯 Cargo 构建可直接使用随源码提交的产物。Docker 构建从锁文件重建资源后再编译服务。
+- 管理台基于 React、TypeScript、Vite、Tailwind CSS v4 与 Lucide。前端改动后在 `web/` 执行 `npm ci --ignore-scripts`、`npm run typecheck`、`npm run lint` 和 `npm run build`。安装一次 `npx playwright-core install --only-shell chromium` 后，`npm test` 用离线 API 响应对构建产物运行浏览器回归。`npm run test:e2e` 另行通过 ignored Rust 夹具连接真实控制面、同步与播放代理和临时 PG18，覆盖入库、授权 302 及缓存后的无权拒绝；仅外部 115/Emby/CDN 使用协议 Mock，前置条件与边界见 [贯通回归](browser-e2e.md)。Rust 嵌入 `web/dist`，纯 Cargo 构建可直接使用随源码提交的产物。Docker 构建从锁文件重建资源后再编译服务。
 
 **控制台重构补充（2026-12-03）**：
 

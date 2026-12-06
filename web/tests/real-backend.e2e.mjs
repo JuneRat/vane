@@ -1,0 +1,243 @@
+import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
+import { createServer, request } from "node:http";
+import { test } from "node:test";
+import { chromium } from "playwright-core";
+
+// The Rust harness owns real listeners, database and filesystem cleanup.
+// This file deliberately does not match the default offline *.test.mjs glob.
+assert.ok(process.env.VANE_E2E_FIXTURE, "Run npm run test:e2e; the Rust harness supplies the isolated fixture.");
+const fixture = JSON.parse(await readFile(process.env.VANE_E2E_FIXTURE, "utf8"));
+const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+async function go(page, route) {
+  await page.evaluate((hash) => { window.location.hash = hash; }, "#/" + route);
+}
+
+async function submitted(page, method, pathname, button, expectedStatus) {
+  const pending = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === pathname && response.request().method() === method,
+  );
+  await button.click();
+  const response = await pending;
+  assert.equal(response.status(), expectedStatus, `${method} ${pathname}`);
+  return { data: await response.json(), request: response.request() };
+}
+
+// All polling is browser fetch against the real same-origin API and session.
+async function browserApi(page, pathname) {
+  return page.evaluate(async (path) => {
+    const response = await fetch(path, {
+      credentials: "same-origin",
+      headers: { "X-Vane-Client": "browser" },
+    });
+    return { status: response.status, data: await response.json() };
+  }, pathname);
+}
+
+async function completedRun(page, runId) {
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    const response = await browserApi(page, "/api/v1/sync-runs/" + runId);
+    assert.equal(response.status, 200, "read the actual persisted run");
+    if (response.data.status === "COMPLETED") return response.data;
+    assert.equal(response.data.status, "RUNNING", "ingestion must not pause or fail");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.fail("real ingestion did not complete within 30 seconds");
+}
+
+function playbackUrl(token) {
+  const url = new URL("/emby/Videos/browser-item/stream", fixture.proxy_url);
+  url.searchParams.set("Static", "true");
+  url.searchParams.set("MediaSourceId", "source-browser");
+  if (token) url.searchParams.set("api_key", token);
+  return url.href;
+}
+
+// A bounded HTTP proxy transports only the external CDN fixture. Chromium
+// bypasses it for Vane's loopback listeners, and follows the 302 natively.
+// This avoids public DNS and hosts that proxy non-localhost browser HTTP.
+async function cdnTransport() {
+  let forwards = 0;
+  const server = createServer((incoming, outgoing) => {
+    if (incoming.method !== "GET" || incoming.url !== fixture.cdn_url) {
+      outgoing.writeHead(404);
+      outgoing.end();
+      return;
+    }
+    forwards++;
+    const headers = { ...incoming.headers, host: new URL(fixture.cdn_transport_url).host };
+    delete headers["proxy-connection"];
+    delete headers["proxy-authorization"];
+    const upstream = request(fixture.cdn_transport_url, { headers, agent: false }, (response) => {
+      outgoing.writeHead(response.statusCode, response.headers);
+      response.on("error", () => outgoing.destroy());
+      response.pipe(outgoing);
+    });
+    upstream.on("error", () => { outgoing.writeHead(502); outgoing.end(); });
+    incoming.pipe(upstream);
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    forwards: () => forwards,
+    close: async () => {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    },
+  };
+}
+
+test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000 }, async (t) => {
+  let browser;
+  const transport = await cdnTransport();
+  t.after(async () => {
+    try { await browser?.close(); } finally { await transport.close(); }
+  });
+  try {
+    browser = await chromium.launch({
+      channel: process.env.PLAYWRIGHT_CHANNEL,
+      proxy: { server: transport.url, bypass: "127.0.0.1,localhost" },
+    });
+  } catch (error) {
+    throw new Error("Could not launch Playwright Chromium; install with npx playwright-core install --only-shell chromium", { cause: error });
+  }
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const pageErrors = [];
+  let cdnResponses = 0;
+  context.on("page", (page) => {
+    page.setDefaultTimeout(10_000);
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    page.on("response", (response) => {
+      if (response.url() === fixture.cdn_url) cdnResponses++;
+    });
+  });
+  await context.addInitScript(() => {
+    window.cspViolations = [];
+    document.addEventListener("securitypolicyviolation", (event) => {
+      window.cspViolations.push(event.violatedDirective);
+    });
+  });
+  const page = await context.newPage();
+  let taskId, runId, ingested = false, played = false, refused = false;
+
+  await t.test("ingests from the task UI and restores the real browser session on refresh", async () => {
+    const initial = await page.goto(fixture.admin_url);
+    assert.equal(initial.status(), 200);
+    assert.ok((await initial.headerValue("content-security-policy")).includes("connect-src 'self'"));
+    await page.getByLabel("管理员令牌", { exact: true }).fill("test-token");
+    const login = await submitted(page, "POST", "/api/v1/session",
+      page.getByRole("button", { name: "进入控制面", exact: true }), 200);
+    assert.ok(login.data.csrf_token, "real session provides CSRF metadata");
+    await page.getByRole("heading", { name: "近期运行", exact: true }).waitFor();
+
+    await go(page, "tasks/new");
+    await page.getByLabel("任务名称", { exact: true }).fill("浏览器贯通电影");
+    await page.getByLabel("账号", { exact: true }).selectOption(fixture.account_id);
+    await page.getByLabel("远端根目录 ID", { exact: true }).fill("9");
+    await page.getByLabel("远端根路径", { exact: true }).fill("/Movies");
+    await page.getByLabel("本地媒体目录", { exact: true }).fill(fixture.media_root);
+    const created = await submitted(page, "POST", "/api/v1/sync-tasks",
+      page.getByRole("button", { name: "保存任务", exact: true }), 201);
+    taskId = created.data.id;
+    assert.match(taskId, uuidPattern);
+    assert.equal(created.data.remote_root_id, "9");
+    assert.equal(created.request.headers().authorization, undefined, "management uses the Cookie session");
+    assert.ok(created.request.headers()["x-vane-csrf"], "the real UI attaches its CSRF nonce");
+    await page.getByRole("status").filter({ hasText: "任务已保存" }).waitFor();
+
+    await go(page, `tasks/${taskId}/media`);
+    await page.getByLabel(fixture.server_name, { exact: true }).check();
+    const libraries = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/libraries"));
+    await page.getByRole("button", { name: "读取库", exact: true }).click();
+    assert.equal((await libraries).status(), 200);
+    await page.getByLabel("绑定媒体库 " + fixture.server_name, { exact: true }).selectOption("library-browser");
+    const bound = await submitted(page, "PUT", `/api/v1/sync-tasks/${taskId}/servers`,
+      page.getByRole("button", { name: "保存绑定", exact: true }), 200);
+    assert.equal(bound.data[0].library_id, "library-browser");
+    await page.getByRole("status").filter({ hasText: "绑定已保存" }).waitFor();
+
+    await go(page, `tasks/${taskId}/sync`);
+    await page.getByLabel("扫描目录（相对任务根）", { exact: true }).fill("/");
+    const started = await submitted(page, "POST", `/api/v1/sync-tasks/${taskId}/run`,
+      page.getByRole("button", { name: "扫描所选目录", exact: true }), 202);
+    assert.equal(started.request.postDataJSON().mode, "FULL");
+    runId = started.data.run_id;
+    assert.match(runId, uuidPattern);
+    const run = await completedRun(page, runId);
+    assert.equal(run.task_id, taskId);
+
+    await go(page, "files?task_id=" + taskId);
+    await page.getByText("BrowserMovie.mkv", { exact: true }).waitFor();
+    await page.getByText("BrowserMovie.mkv", { exact: true }).click();
+    await page.getByText("9007199254740993", { exact: true }).waitFor();
+    const restored = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === "/api/v1/session" && response.request().method() === "GET",
+    );
+    await page.reload();
+    assert.equal((await restored).status(), 200, "refresh restores the backend session");
+    await page.getByText("BrowserMovie.mkv", { exact: true }).waitFor();
+    assert.equal(await page.getByLabel("管理员令牌", { exact: true }).count(), 0);
+    const cookies = await context.cookies(fixture.admin_url + "/api/v1/session");
+    const session = cookies.find((cookie) => cookie.name === "vane_admin_session");
+    assert.ok(session?.httpOnly && session.sameSite === "Strict" && session.path === "/api/v1");
+    const storageKeys = await page.evaluate(() => ({
+      local: Object.keys(localStorage), session: Object.keys(sessionStorage), cookie: document.cookie,
+    }));
+    assert.ok(storageKeys.local.every((key) => key === "vane_theme"));
+    assert.deepEqual(storageKeys.session, []);
+    assert.ok(!storageKeys.cookie.includes("vane_admin_session"));
+    ingested = true;
+  });
+  if (!ingested) return;
+
+  const playback = await context.newPage();
+  await t.test("authorized playback follows exactly one real 302 to the local CDN", async () => {
+    const url = playbackUrl("allowed-client");
+    const redirected = playback.waitForResponse((response) => response.url() === url);
+    const final = await playback.goto(url);
+    const redirect = await redirected;
+    assert.equal(redirect.status(), 302);
+    assert.equal(await redirect.headerValue("location"), fixture.cdn_url);
+    assert.equal(final.url(), fixture.cdn_url);
+    assert.equal(final.status(), 200, `local CDN response (server: ${await final.headerValue("server")})`);
+    assert.equal(await final.text(), fixture.cdn_body);
+    assert.equal(final.request().redirectedFrom().url(), url);
+    assert.equal(cdnResponses, 1);
+    assert.equal(transport.forwards(), 1);
+    played = true;
+  });
+  if (!played) return;
+
+  await t.test("warm caches still reject missing, unprivileged and invalid identities and removed bindings", async () => {
+    for (const [token, status] of [[undefined, 401], ["denied-client", 404], ["invalid-client", 401]]) {
+      const url = playbackUrl(token);
+      const response = await playback.goto(url);
+      assert.equal(response.status(), status, "client authorization remains mandatory");
+      assert.equal(await response.headerValue("location"), null);
+      assert.equal(response.url(), url);
+      assert.equal(cdnResponses, 1, "rejected navigation never reaches CDN");
+    }
+    await go(page, `tasks/${taskId}/media`);
+    await page.getByLabel(fixture.server_name, { exact: true }).uncheck();
+    const unbound = await submitted(page, "PUT", `/api/v1/sync-tasks/${taskId}/servers`,
+      page.getByRole("button", { name: "保存绑定", exact: true }), 200);
+    assert.deepEqual(unbound.request.postDataJSON(), []);
+    assert.deepEqual(unbound.data, []);
+    const response = await playback.goto(playbackUrl("allowed-client"));
+    assert.equal(response.status(), 404, "an old mapping cannot bypass the new task scope");
+    assert.equal(await response.headerValue("location"), null);
+    assert.equal(cdnResponses, 1);
+    assert.equal(transport.forwards(), 1);
+    refused = true;
+  });
+  if (!refused) return;
+
+  assert.deepEqual(pageErrors, [], "no uncaught errors from the real frontend");
+  assert.deepEqual(await page.evaluate(() => window.cspViolations), [], "the embedded CSP remains enforced");
+  await writeFile(fixture.result_path, JSON.stringify({ task_id: taskId, run_id: runId }));
+});

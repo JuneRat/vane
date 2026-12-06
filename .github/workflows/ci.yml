@@ -72,7 +72,7 @@ jobs:
         run: cargo test -p vane-core --test workspace_dag
 
   postgres-integration:
-    name: PostgreSQL 18 integration (--ignored)
+    name: PostgreSQL 18 and real-backend browser integration (--ignored)
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -88,12 +88,27 @@ jobs:
           --health-timeout 3s
           --health-retries 10
     env:
-      # Consumed by vane-db integration tests marked #[ignore] (Wave 1).
+      # Consumed by ignored PG fixtures and the real-backend browser harness.
       VANE_TEST_DATABASE_URL: postgres://vane:vane@localhost:5432/vane
+      CARGO_BUILD_JOBS: "2"
     steps:
       - uses: actions/checkout@v4
 
       - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install real-backend browser test dependencies
+        working-directory: web
+        run: npm ci --ignore-scripts
+
+      - name: Install Chromium and system libraries
+        working-directory: web
+        run: npx playwright-core install --with-deps --only-shell chromium
 
       - name: Build the image for the isolated recovery drill
         run: docker build --build-arg VANE_BUILD_REVISION="$GITHUB_SHA" -t vane:backup-test .

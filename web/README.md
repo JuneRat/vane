@@ -35,3 +35,5 @@ npm test
 ```
 
 Playwright 使用离线 Mock 和真实 CSP 响应头，覆盖功能、竞态、390px/1440px 浅深色布局；截图输出到已忽略的 `target/`。修改后重建并保留 `web/dist`。从仓库根执行 `docker build --target web .` 验证 Linux 构建；Rust 门禁遵循根目录 `AGENTS.md`。
+
+`npm run test:e2e` 另行运行浏览器连接真实 Vane 后端和临时 PG18 的入库、授权播放及无权拒绝流程。需提供带 CREATEDB 权限的 `VANE_TEST_DATABASE_URL`；后端/数据库由 ignored Rust 夹具启动和清理，只有外部 115/Emby/CDN 使用协议 Mock。前置条件、命令与真机覆盖边界见 [贯通回归](../docs/browser-e2e.md)。
