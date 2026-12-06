@@ -6,7 +6,9 @@ import type {
   OfflineAddResult,
   OfflineTask,
   OfflineTaskPage,
+  Task,
 } from "../../api";
+import { driverOf } from "../../lib/drivers";
 import { useConsole } from "../../lib/console";
 import { bytes, date } from "../../lib/format";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
@@ -34,8 +36,15 @@ const lines = (text: string) =>
     .map((v) => v.trim())
     .filter(Boolean);
 
-export function OfflineTasks({ account }: { account: Account }) {
+export function OfflineTasks({
+  account,
+  syncTasks = [],
+}: {
+  account: Account;
+  syncTasks?: Task[];
+}) {
   const { call, seconds } = useConsole();
+  const driver = driverOf(account.driver_kind);
   const path = `/api/v1/accounts/${account.id}/offline-tasks`;
   const [page, setPage] = useState(1),
     [auto, setAuto] = useState(true);
@@ -190,7 +199,7 @@ export function OfflineTasks({ account }: { account: Account }) {
             : "添加磁力或 ed2k 链接到 115 云下载，删除记录不删除网盘源文件"
         }
         actions={
-          <div className="flex flex-wrap items-center gap-1.5">
+          <>
             <Button
               size="sm"
               disabled={!active}
@@ -238,7 +247,7 @@ export function OfflineTasks({ account }: { account: Account }) {
             >
               <RefreshCw size={14} className={query.loading ? "animate-spin" : ""} />
             </Button>
-          </div>
+          </>
         }
       >
         {(error || query.error || snapshot?.error) && (
@@ -429,26 +438,63 @@ export function OfflineTasks({ account }: { account: Account }) {
 
       {addOpen && (
         <Modal
-          title="添加 115 云下载任务"
-          description="每行一条磁力或 ed2k 链接（单次最多 115 条）"
+          title="添加云下载任务"
+          description={`投递到 [${driver.name}] ${account.name} · 每行一条磁力或 ed2k 链接（单次最多 115 条）`}
           size="md"
           onClose={() => !busy && setAddOpen(false)}
         >
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-subtle/40 px-3 py-2 text-xs">
-              <div className="min-w-0">
-                <span className="text-muted">保存目录：</span>
-                <code className="font-mono text-ink wrap-anywhere">{directory.path}</code>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-subtle/40 px-3 py-2 text-xs">
+                <div className="min-w-0">
+                  <span className="text-muted">保存目录：</span>
+                  <code className="font-mono text-ink wrap-anywhere">{directory.path}</code>
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setBrowser((v) => !v)}
+                >
+                  <FolderOpen size={13} />
+                  {browser ? "收起目录" : "选择目录"}
+                </Button>
               </div>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => setBrowser((v) => !v)}
-              >
-                <FolderOpen size={13} />
-                {browser ? "收起目录" : "选择目录"}
-              </Button>
+
+              {syncTasks.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                  <span className="text-muted">快捷同步目录：</span>
+                  {syncTasks.map((t) => {
+                    const activeDir = directory.id === t.remote_root_id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => {
+                          setDirectory({
+                            id: t.remote_root_id,
+                            name: t.name,
+                            path: t.remote_root_path,
+                          });
+                          setBrowser(false);
+                          setSubmitted("");
+                          setUncertain(false);
+                        }}
+                        className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-medium transition-colors ${
+                          activeDir
+                            ? "border-accent-line bg-accent-soft text-accent"
+                            : "border-line bg-surface text-secondary hover:border-line-strong hover:text-ink"
+                        }`}
+                      >
+                        <span>{t.name}</span>
+                        <span className="font-mono text-[10px] opacity-75">
+                          {t.remote_root_path}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {browser && (

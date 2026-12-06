@@ -10,7 +10,7 @@ import {
 export type NavSection =
   | "overview"
   | "tasks"
-  | "accounts"
+  | "storage"
   | "media"
   | "activity"
   | "settings";
@@ -29,7 +29,7 @@ export const navGroups = [
     items: [
       { id: "overview", label: "总览", icon: LayoutDashboard },
       { id: "tasks", label: "同步任务", icon: FolderSync },
-      { id: "accounts", label: "网盘与云下载", icon: Cloud },
+      { id: "storage", label: "存储", icon: Cloud },
       { id: "media", label: "媒体与播放", icon: PlayCircle },
     ],
   },
@@ -45,14 +45,14 @@ export const navGroups = [
 export const navTitles: Record<NavSection, string> = {
   overview: "总览",
   tasks: "同步任务",
-  accounts: "网盘与云下载",
+  storage: "存储",
   media: "媒体与播放",
   activity: "活动与文件",
   settings: "系统设置",
 };
 
 /**
- * Resolves both new canonical routes and all legacy hash routes so existing
+ * Resolves both canonical routes and legacy hash routes so existing
  * bookmarks, alerts, and deep links keep working seamlessly.
  */
 export function resolveRoute(route: {
@@ -68,12 +68,50 @@ export function resolveRoute(route: {
         itemId: route.id,
         taskSection: route.section || "sync",
       };
-    case "accounts":
+    case "storage": {
+      const sub =
+        route.id === "downloads" || route.id === "drivers"
+          ? route.id
+          : "sources";
+      if (sub === "sources") {
+        const itemId =
+          route.id === "sources"
+            ? route.section
+            : route.id && route.id !== "sources"
+              ? route.id
+              : undefined;
+        return {
+          nav: "storage",
+          sub: "sources",
+          itemId,
+          accountSection: "overview",
+        };
+      }
       return {
-        nav: "accounts",
-        sub: route.id ? "detail" : "list",
+        nav: "storage",
+        sub,
+        itemId: route.section,
+      };
+    }
+    case "accounts":
+      if (route.id && route.section === "offline") {
+        return {
+          nav: "storage",
+          sub: "downloads",
+          itemId: route.id,
+        };
+      }
+      return {
+        nav: "storage",
+        sub: "sources",
         itemId: route.id,
         accountSection: route.section || "overview",
+      };
+    case "downloads":
+      return {
+        nav: "storage",
+        sub: "downloads",
+        itemId: route.id,
       };
     case "media": {
       const sub =
@@ -108,6 +146,9 @@ export function resolveRoute(route: {
     case "logs":
       return { nav: "activity", sub: "logs" };
     case "settings": {
+      if (route.id === "drivers") {
+        return { nav: "storage", sub: "drivers" };
+      }
       const valid = [
         "notifications",
         "retention",

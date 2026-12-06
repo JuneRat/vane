@@ -33,7 +33,11 @@ export function Card({
               </p>
             )}
           </div>
-          {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
+          {actions && (
+            <div className="flex max-w-full flex-wrap items-center gap-2 md:shrink-0">
+              {actions}
+            </div>
+          )}
         </div>
       )}
       <div className={`min-w-0 ${flush ? "" : "p-4 md:p-5"}`}>{children}</div>

@@ -101,14 +101,14 @@ PostgreSQL 回归使用本次专用临时容器；数据库与同步测试命令
 
 按用户要求对管理台进行视觉与交互彻底重构，采用现代极简设计系统（Zinc 中性浅深色表面 + 单色高对比主操作按钮 + 靛青焦点与语义状态胶囊），严格遵守 `style-src 'self'` CSP 与浏览器会话/CSRF 安全模型：
 
-- **信息架构收敛（11 项 → 6 项一级导航）**：
-  - `总览`：4 步快速开始引导条、4 项核心 KPI、统一待办收件箱、近期同步运行（侧滑详情抽屉）、播放分流与 115 配额水位。
+- **信息架构收敛（11 项 → 6 项领域内聚的一级导航）**：
+  - `总览`：4 步快速开始引导条、4 项核心 KPI、统一待办收件箱、近期同步运行（侧滑详情抽屉）、播放分流与存储源配额水位。
   - `同步任务`：任务列表直接呈现 `summary.bound_servers` 与 `summary.prewarm_*` 状态徽章，支持侧滑快捷扫描抽屉；新建任务整合为 3 步向导（目录 → 媒体库绑定与预热 → 过滤规则）；任务详情统一为 4 页签（同步与事件 / 媒体库与预热 / 文件与审批 / 规则与设置）。
-  - `网盘与云下载`：115 OpenAPI App ID 移至本页及授权弹窗内就地配置，免去跨页跳转；云下载改为表格 + 弹窗添加链接。
+  - `存储`（`#/storage/{sources|downloads|drivers}`）：顶部 3 页签统一承载 `存储源`（管理已接入存储实例，「添加存储源」按驱动选择对应接入流程，未配置 App ID 时保留弹窗内快捷补填）、`云下载`（按驱动能力筛选目标源、集中展示离线配额与任务队列、支持一键选用同步任务目录及「脚本接入参数」脱敏复制抽屉）、`驱动配置`（115 OpenAPI App ID 等驱动级全局凭据，预留多驱动能力元数据 `lib/drivers.ts`）。
   - `媒体与播放`：合并媒体服务器、播放诊断与分流/直链改写规则；媒体服务器页新增「生效代理路由预览」，按 `Host 优先 → 端口兜底` 展示实际命中并高亮 Host 抢占兜底提示；播放失败与运行/文件详情改用右侧滑出抽屉。
   - `活动与文件`：统一聚合运行记录、托管文件、删除审批与实时脱敏日志。
   - `系统设置`：左侧二级子导航聚合通知告警、历史保留、部署自检、定点入库联调、服务与代理节点及运维参考。
-  - 全部旧 Hash 路由（`#/servers`、`#/playback`、`#/runs`、`#/files`、`#/approvals`、`#/logs`、`#/operations`）保留透明兼容映射，并新增 `⌘K / Ctrl+K` 全局快捷命令面板。
+  - 全部旧 Hash 路由（`#/accounts`、`#/accounts/:id/offline`、`#/downloads`、`#/settings/drivers`、`#/servers`、`#/playback`、`#/runs`、`#/files`、`#/approvals`、`#/logs`、`#/operations`）保留透明兼容映射，并新增 `⌘K / Ctrl+K` 全局快捷命令面板。
 - **轻量后端扩展**：`vane-db::repos::console::task_summaries` 仅增补向后兼容的只读摘要字段（`bound_servers`、`prewarm_enabled`、`prewarm_auto_new`、`prewarm_manual_requested`、`prewarm_status`、`prewarm_automatic_pending`），无表结构迁移。
 - **验证结果**：
   - 前端：`npm --prefix web run typecheck`、`lint`、`build` 及 11 项离线 Playwright 浏览器回归全部通过（覆盖浏览器会话/CSRF、6 工作区及旧路由兼容、`⌘K` 面板、生效代理路由表、3 步新建任务向导、列表预热/绑定徽章、快捷扫描/文件/失败侧滑抽屉、就地 115 App ID、严格 CSP 及 390px/1440px 浅深色布局）。`node --check web/tests/real-backend.e2e.mjs` 通过。

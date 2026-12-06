@@ -66,14 +66,14 @@ export function OverviewPage() {
           : ("neutral" as const),
     },
     {
-      label: "网盘账号",
+      label: "存储源",
       value: overview.counts.accounts_total || "0",
       sub:
         overview.counts.accounts_reauth_required &&
         overview.counts.accounts_reauth_required !== "0"
           ? `${overview.counts.accounts_reauth_required} 个需重新授权`
-          : "授权状态正常",
-      path: "accounts",
+          : "连接状态正常",
+      path: "storage/sources",
       icon: Cloud,
       tone:
         overview.counts.accounts_reauth_required &&
@@ -234,22 +234,22 @@ export function OverviewPage() {
           />
 
           <Card
-            title="115 账号配额与状态"
+            title="存储源配额与状态"
             actions={
-              <ButtonLink variant="ghost" size="sm" href={href("accounts")}>
-                管理账号
+              <ButtonLink variant="ghost" size="sm" href={href("storage/sources")}>
+                管理存储源
                 <ArrowUpRight size={13} />
               </ButtonLink>
             }
           >
             {accounts.error && (
               <p role="alert" className="mb-3 text-xs text-warn">
-                账号配额读取失败{accounts.data ? "，显示上次数据" : ""}：
+                存储源配额读取失败{accounts.data ? "，显示上次数据" : ""}：
                 {accounts.error}
               </p>
             )}
             {!accounts.data && !accounts.error && (
-              <p className="text-xs text-muted">正在读取账号配额…</p>
+              <p className="text-xs text-muted">正在读取存储源配额…</p>
             )}
             {accounts.data?.map((a) => (
               <QuotaMeter key={a.id} a={a} compact />
@@ -257,11 +257,11 @@ export function OverviewPage() {
             {!accounts.error && accounts.data?.length === 0 && (
               <EmptyState
                 icon={Cloud}
-                title="尚未添加 115 账号"
-                description="添加账号后即可查看配额水位、冷却状态与事件同步。"
+                title="尚未接入存储源"
+                description="添加存储源后即可查看配额水位、冷却状态与事件监听。"
                 action={
-                  <ButtonLink variant="primary" size="sm" href={href("accounts")}>
-                    添加 115 账号
+                  <ButtonLink variant="primary" size="sm" href={href("storage/sources")}>
+                    添加存储源
                   </ButtonLink>
                 }
               />

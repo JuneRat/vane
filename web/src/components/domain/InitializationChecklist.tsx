@@ -29,13 +29,13 @@ export function InitializationChecklist({
 
   const steps = [
     {
-      label: "配置 115 App ID 并扫码添加网盘账号",
+      label: "配置存储驱动并接入网盘存储源",
       done:
         settings && has("accounts_total") !== undefined
           ? !!settings.app_id && !!has("accounts_total")
           : undefined,
-      path: "accounts",
-      cta: !settings?.app_id ? "配置 App ID 与账号" : "添加账号",
+      path: !settings?.app_id ? "storage/drivers" : "storage/sources",
+      cta: !settings?.app_id ? "配置 115 驱动 App ID" : "添加存储源",
     },
     {
       label: "连接 Emby / Jellyfin 媒体服务器",

@@ -11,6 +11,7 @@ export type Account = {
   token_version: number;
   id: string;
   name: string;
+  driver_kind?: string;
   status: string;
   ip_scope: string;
   limits: Record<string, number>;

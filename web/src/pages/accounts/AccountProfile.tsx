@@ -5,7 +5,6 @@ import { bytes, date } from "../../lib/format";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { Button } from "../../components/ui/Button";
 import { Badge } from "../../components/ui/Badge";
-import { OfflineQuota } from "./OfflineQuota";
 import { RefreshCw } from "lucide-react";
 
 type Snapshot = {
@@ -119,8 +118,6 @@ export function AccountProfile({ account }: { account: Account }) {
           : "尚无资料快照"}
         （缓存 5 分钟，手动刷新间隔 1 分钟）
       </p>
-
-      <OfflineQuota account={account} />
     </div>
   );
 }

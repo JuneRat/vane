@@ -274,10 +274,10 @@ function Reference() {
       "115 OpenAPI App ID",
       <>
         在{" "}
-        <a href="#/accounts" className="text-accent hover:underline">
-          网盘与云下载
+        <a href="#/storage/drivers" className="text-accent hover:underline">
+          存储 → 驱动配置
         </a>{" "}
-        顶部或扫码弹窗内直接配置保存
+        管理（未配置时也可在添加存储源弹窗内快捷补填）
       </>,
     ],
     [

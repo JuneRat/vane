@@ -42,7 +42,7 @@ function Counters({ quota }: { quota: Counts | null | undefined }) {
       ).map(([label, value]) => (
         <div
           key={label}
-          className="rounded-lg border border-line bg-subtle/40 px-3 py-2"
+          className="min-w-0 rounded-lg border border-line bg-subtle/40 px-3 py-2"
         >
           <dt className="text-[11px] text-muted">{label}</dt>
           <dd className="mt-1 font-mono text-sm font-semibold text-ink tabular-nums">
@@ -54,7 +54,13 @@ function Counters({ quota }: { quota: Counts | null | undefined }) {
   );
 }
 
-export function OfflineQuota({ account }: { account: Account }) {
+export function OfflineQuota({
+  account,
+  standalone = false,
+}: {
+  account: Account;
+  standalone?: boolean;
+}) {
   const { call } = useConsole();
   const path = `/api/v1/accounts/${account.id}/offline-quota`;
   const query = usePollingQuery<Snapshot>(call, path);
@@ -65,7 +71,7 @@ export function OfflineQuota({ account }: { account: Account }) {
   return (
     <section
       aria-label="115 云下载配额"
-      className="space-y-3 border-t border-line pt-4"
+      className={standalone ? "space-y-3" : "space-y-3 border-t border-line pt-4"}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>

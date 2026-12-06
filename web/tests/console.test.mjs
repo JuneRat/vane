@@ -388,6 +388,10 @@ async function consolePage(
       await route.fulfill({ json: { quota: null, updated_at: null, error: null } });
       return;
     }
+    if (/^\/api\/v1\/accounts\/[^/]+\/offline-tasks$/.test(path)) {
+      await route.fulfill({ json: offlinePage([offlineTask(1, "示例离线任务")], 1) });
+      return;
+    }
     if (/^\/api\/v1\/accounts\/[^/]+\/profile$/.test(path)) {
       await route.fulfill({ json: { user: null, updated_at: null, error: null } });
       return;
@@ -436,13 +440,17 @@ test("login exchanges session, restores on reload, logs out and never persists t
   await page.getByRole("heading", { name: "登录控制面", exact: true }).waitFor();
 });
 
-test("6-section navigation, legacy routes and Cmd+K command palette work cleanly", async (t) => {
+test("6-section navigation, Storage hub tabs, legacy routes and Cmd+K palette work cleanly", async (t) => {
   const page = await consolePage(t);
   const navButtons = await page.locator("nav[aria-label='主导航'] button").allTextContents();
   assert.equal(navButtons.length, 6);
 
-  // Legacy hash route compatibility
+  // Legacy hash route compatibility including #/accounts, #/accounts/:id/offline, #/downloads, #/settings/drivers
   for (const [legacy, expectedHeading] of [
+    ["accounts", "已接入的存储源"],
+    ["accounts/acct/offline", "目标存储源"],
+    ["downloads", "目标存储源"],
+    ["settings/drivers", "存储驱动配置"],
     ["servers", "媒体服务器实例"],
     ["playback", "近期播放失败诊断"],
     ["files", "托管文件管理"],
@@ -607,7 +615,7 @@ test("sync filter preview and MediaInfo prewarm switches work cleanly without un
   await page.getByRole("status").filter({ hasText: "单次预热已排队" }).waitFor();
 });
 
-test("inline 115 App ID saves directly inside Accounts without visiting Settings", async (t) => {
+test("115 driver App ID lives in Storage -> Drivers and supports quick setup inside Add Storage Source modal", async (t) => {
   let appSetting = { app_id: null, source: "unconfigured" };
   const page = await consolePage(t, {
     extra: { "/api/v1/settings/115": appSetting },
@@ -619,27 +627,50 @@ test("inline 115 App ID saves directly inside Accounts without visiting Settings
           appSetting = { app_id: req.postDataJSON().app_id, source: "database" };
           return { json: appSetting };
         }
+        if (req.method() === "DELETE") {
+          appSetting = { app_id: null, source: "unconfigured" };
+          return { json: appSetting };
+        }
       }
     },
   });
-  await go(page, "accounts");
-  await page.getByLabel("115 App ID").fill("100197369");
-  await page.getByRole("button", { name: "保存 App ID" }).click();
-  await page.getByRole("status").filter({ hasText: "115 App ID 已保存" }).waitFor();
-  await page.getByText("100197369").waitFor();
+  // Unconfigured: Storage Sources list stays clean, Add Storage Source modal offers quick inline fallback
+  await go(page, "storage/sources");
+  await page.getByRole("heading", { name: "已接入的存储源" }).waitFor();
+  assert.equal(await page.getByLabel("115 App ID").count(), 0);
+  await page.getByRole("button", { name: "添加存储源" }).click();
+  const modal = page.getByRole("dialog");
+  await modal.getByText("选择存储驱动", { exact: true }).waitFor();
+  await modal.getByLabel("115 App ID").fill("100197369");
+  await modal.getByRole("button", { name: "保存 App ID" }).click();
+  await page.getByRole("status").filter({ hasText: "115 驱动 App ID 已保存" }).waitFor();
+  await modal.getByText("100197369").waitFor();
   assert.equal(appSetting.app_id, "100197369");
+  await modal.getByRole("button", { name: "关闭" }).click();
+
+  // Official management tab in Storage -> Drivers
+  await page.getByRole("tab", { name: "驱动配置" }).click();
+  await page.getByRole("heading", { name: "存储驱动配置" }).waitFor();
+  await page.getByText("驱动已就绪").waitFor();
+  await page.getByText("100197369").waitFor();
 });
 
-test("cloud download modal adds links and preserves failed rows on partial delete", async (t) => {
+test("Storage -> Cloud Downloads switches sources, opens API helper drawer, picks sync task root and handles partial delete", async (t) => {
   let items = [offlineTask(1, "电影甲"), offlineTask(2, "电影乙", { status: "FAILED", percent_done: 0 })];
   const writes = [];
   const page = await consolePage(t, {
+    extra: {
+      "/api/v1/accounts": [
+        account("acct", "主 115", { driver_kind: "115" }),
+        account("acct-2", "备用 115", { driver_kind: "115" }),
+      ],
+    },
     handle(req) {
       const path = new URL(req.url()).pathname;
       if (path.endsWith("/offline-tasks") && req.method() === "GET")
         return { json: offlinePage(items, 1) };
       if (path.endsWith("/offline-tasks") && req.method() === "POST") {
-        writes.push(req.postDataJSON());
+        writes.push([path, req.postDataJSON()]);
         return {
           json: {
             results: [{ index: 0, success: true, code: 0, message: "已添加", info_hash: offlineTask(3).info_hash }],
@@ -654,14 +685,29 @@ test("cloud download modal adds links and preserves failed rows on partial delet
       }
     },
   });
-  await go(page, "accounts/acct/offline");
+  await go(page, "storage/downloads");
+  await page.getByRole("heading", { name: "目标存储源" }).waitFor();
+  await page.getByLabel("选择目标存储源").selectOption("acct");
   await page.getByText("电影甲", { exact: true }).waitFor();
+
+  // Open API / Userscript helper drawer and verify account_id, task wp_path_id and redacted token placeholder
+  await page.getByRole("button", { name: "脚本接入参数" }).click();
+  const drawer = page.getByRole("dialog");
+  await drawer.getByText("http://127.0.0.1/api/v1/accounts/acct/offline-tasks", { exact: true }).waitFor();
+  await drawer.getByText("1234567890123456789").first().waitFor();
+  await drawer.getByText("Bearer <VANE_ADMIN_TOKEN>").waitFor();
+  await drawer.getByRole("button", { name: "关闭" }).click();
+
   await page.getByRole("button", { name: "添加云下载" }).click();
   const modal = page.getByRole("dialog");
+  // Quick-pick existing sync task remote directory
+  await modal.getByRole("button", { name: /电影/ }).click();
   await modal.getByPlaceholder("magnet:?xt=urn:btih:...").fill("magnet:?xt=urn:btih:abc");
   await modal.getByRole("button", { name: "提交添加（1）" }).click();
   await page.getByRole("status").filter({ hasText: "已添加 1 项，失败 0 项" }).waitFor();
-  assert.deepEqual(writes[0].urls, ["magnet:?xt=urn:btih:abc"]);
+  assert.equal(writes[0][0], "/api/v1/accounts/acct/offline-tasks");
+  assert.deepEqual(writes[0][1].urls, ["magnet:?xt=urn:btih:abc"]);
+  assert.equal(writes[0][1].wp_path_id, "1234567890123456789");
 
   await page.getByLabel("全选本页云下载").check();
   await page.getByRole("button", { name: "删除选中记录" }).click();
@@ -766,7 +812,7 @@ test("playback failure drawer, playback rule preview and webhook 401 keep admin 
   assert.equal(await page.getByLabel("管理员令牌").count(), 0, "webhook 401 must not log out admin");
 });
 
-test("all 6 workspaces fit 390px and 1440px in light and dark themes under strict CSP", async (t) => {
+test("all 6 workspaces and storage tabs fit 390px and 1440px in light and dark themes under strict CSP", async (t) => {
   const page = await consolePage(t, {
     runs: [{
       id: "r1", task_id: "a", mode: "EVENT", status: "COMPLETED", run_seq: 12,
@@ -775,7 +821,7 @@ test("all 6 workspaces fit 390px and 1440px in light and dark themes under stric
     }],
   });
   await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
-  const routes = ["overview", "tasks", "tasks/a/media", "accounts", "media/servers", "activity/runs", "settings/notifications"];
+  const routes = ["overview", "tasks", "tasks/a/media", "storage/sources", "storage/downloads", "storage/drivers", "media/servers", "activity/runs", "settings/notifications"];
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     for (const theme of ["light", "dark"]) {

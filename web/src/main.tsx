@@ -35,11 +35,12 @@ import { ConfirmDialog } from "./components/ui/ConfirmDialog";
 import { confirmDiscard } from "./hooks/useUnsavedChanges";
 import { LoginPage } from "./pages/LoginPage";
 import { OverviewPage } from "./pages/OverviewPage";
-import { AccountsPage } from "./pages/accounts/AccountsPage";
+import { StoragePage } from "./pages/storage/StoragePage";
 import { TasksPage } from "./pages/tasks/TasksPage";
 import { MediaPage } from "./pages/media/MediaPage";
 import { ActivityPage } from "./pages/AuditPages";
 import { SettingsPage } from "./pages/SettingsPage";
+import { driverOf } from "./lib/drivers";
 import { date } from "./lib/format";
 import "./style.css";
 
@@ -144,7 +145,7 @@ function Console({
     const c = query.data?.counts;
     if (!c) return;
     const positive = (key: string) => c[key] !== undefined && c[key] !== "0";
-    if (section === "accounts") {
+    if (section === "storage") {
       const notices = [
         ["accounts_reauth_required", "需重新授权"],
         ["accounts_expiring_soon", "授权即将到期"],
@@ -212,12 +213,13 @@ function Console({
       });
     }
     for (const a of quickAccounts.data || []) {
+      const drv = driverOf(a.driver_kind);
       out.push({
         id: `account-${a.id}`,
-        group: "网盘账号",
+        group: "存储源",
         label: a.name,
-        hint: a.status,
-        keywords: "115 account",
+        hint: `${drv.name} · ${a.status}`,
+        keywords: `storage account ${drv.id} ${drv.name}`,
         icon: Cloud,
         run: () => {
           setCmdOpen(false);
@@ -518,8 +520,8 @@ function Console({
             >
               {resolved.nav === "tasks" ? (
                 <TasksPage />
-              ) : resolved.nav === "accounts" ? (
-                <AccountsPage />
+              ) : resolved.nav === "storage" ? (
+                <StoragePage />
               ) : resolved.nav === "media" ? (
                 <MediaPage />
               ) : resolved.nav === "activity" ? (

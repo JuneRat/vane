@@ -43,12 +43,14 @@ export function CombinedAuthFlow({
   act,
   onCreated,
   onSaving,
+  onNavigateSettings,
 }: {
   account?: Account;
   call: Call;
   act: Action;
   onCreated?: () => void;
   onSaving: (saving: boolean) => void;
+  onNavigateSettings?: () => void;
 }) {
   const settings = usePollingQuery<Open115Settings>(call, `${base}/settings/115`);
   const [name, setName] = useState(account?.name || ""),
@@ -252,13 +254,14 @@ export function CombinedAuthFlow({
       </p>
 
       {settings.loading && !settings.data ? (
-        <p className="text-xs text-muted">正在读取 115 App ID 配置…</p>
+        <p className="text-xs text-muted">正在读取 115 驱动 App ID 配置…</p>
       ) : (
         <Open115AppIdInline
           value={settings.data}
           call={call}
-          compact
+          mode="auth-guard"
           defaultOpen={invalidAppId}
+          onNavigateSettings={onNavigateSettings}
           onSaved={async () => {
             await settings.reload();
           }}
@@ -273,7 +276,7 @@ export function CombinedAuthFlow({
         }}
       >
         <Field className="w-full flex-1">
-          <span>账号别名</span>
+          <span>存储源名称</span>
           <Input
             required
             value={name}
