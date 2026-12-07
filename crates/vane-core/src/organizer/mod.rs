@@ -1,6 +1,7 @@
 //! Deterministic inbox naming and immutable previews. No HTTP or database access.
 mod completion;
 mod config;
+mod disposition;
 mod engine;
 mod execution;
 mod model;
@@ -13,6 +14,7 @@ pub use completion::{
 pub use config::{
     CleanupMode, NamingInput, OrganizerRuleConfig, RenameOperation, RenamePipeline, RenameStep,
 };
+pub use disposition::{DispositionSnapshot, ExecutionDisposition};
 pub use engine::OrganizerEngine;
 pub use execution::{
     ExecutionBlockReason, ExecutionCommand, ExecutionFact, ExecutionJournal, ExecutionSnapshot,

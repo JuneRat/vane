@@ -145,7 +145,7 @@ cargo run -q -p vane-core --example organizer_preview < sample.json
 | GET `/api/v1/organizer/executions?rule_id=<uuid>` | 返回 `{executions}`，最近 50 次执行；每条包含重建的 commands、steps、环境、状态、字符串 revision、failure、cancel_requested 和 write_enabled |
 | GET `/api/v1/organizer/executions/{id}` | 当前持久化执行记录，零上游请求；RUNNING 不单独证明工作器仍在运行 |
 | POST `/api/v1/organizer/executions/{id}/cancel` | 请求体 `{}`，未知字段拒绝；200 返回记录，cancel_requested 持久化；开关关闭仍可取消 |
-| POST `/api/v1/organizer/executions/{id}/resume` | 请求体 `{}`，只接受 OPEN115 环境且开关开放；取得原规则/根锁后保存恢复控制请求、清取消标记并受理 202；COMPLETED/FAILED 不恢复，锁忙返回 409 |
+| POST `/api/v1/organizer/executions/{id}/resume` | 请求体 `{}`，只接受 OPEN115 环境且开关开放；取得原规则/根锁后保存恢复控制请求、清取消标记并受理 202；COMPLETED/FAILED 及 R3 已显式终止的执行不恢复，锁忙返回 409 |
 | GET `/api/v1/organizer/executions/{id}/audit?after_revision=-1&limit=50` | 状态审计按 revision 升序，limit=1..100，after_revision>=-1；返回 checkpoints、最近 100 条 controls 及字符串 next_revision，可用于下一页 |
 
 每个 journal CAS 与一个审计检查点在同一短事务提交。初始检查点保存完整初始快照；后续记录单步变化的前后值、failure、状态、摘要和时间，不反复复制整棵 baseline。取消与恢复控制请求单独记录，不伪造领域状态变化。迁移 0021 对已有 OFFLINE 日志只回填当前快照，无法重建旧修订历史。进程重启不自动继续整理写入；管理员检查原 execution ID 后显式恢复，未知 mkdir ID 必须人工核对并保持 NEEDS_REVIEW，不能删日志或新建执行来绕过。
@@ -164,7 +164,7 @@ OPEN115 且 auto_trigger_sync=true 时，只从同账号任务按组件边界选
 
 library 请求 UUID 与交接 UUID、固定 sync run ID 相同；一请求只拥有一个逻辑运行。统一工作器每 2 秒有界领取 16 项。首次预约精确复核目录直接条目和归档/任务祖先身份；恢复原运行允许正常的新条目，但仍核验原 ID 和路径。同路径替代目录、绑定或策略改变转复核，原运行关联保持不变；忙碌、冷却、停用或退出使已持久请求等待。
 
-整理准入持有受影响任务的 SyncTask 锁，并持久保存冻结的归档范围。进程中断、部分失败或取消后，对应 library 仍保持待核对占用；后来新增的重叠任务也受约束。已核验完成与统一交接提交后才释放业务占用，事件/手动同步不会把正在整理的目录提前物化。未完成历史的人工处置仍按后续生命周期批次推进。
+整理准入持有受影响任务的 SyncTask 锁，并持久保存冻结的归档范围。进程中断、部分失败或取消后，对应 library 仍保持待核对占用；后来新增的重叠任务也受约束。已核验完成与统一交接提交后才释放业务占用，事件/手动同步不会把正在整理的目录提前物化。R3 迁移 0026 已增加[无在途执行的显式终止](organizer-disposition.md)，保留原记录、关闭恢复并解除该执行占用；普通取消和未知写入继续保护。未知结果的人工处置仍待后续批次。
 
 管理身份只读 `GET /api/v1/organizer/executions/{id}/sync?after_step=-1&limit=50` 返回 `{captured,items,next_step}`。每项保留 directory、task、交接 status/issue_code、固定 sync_run，并增加 `library_request` 的 state/issue/cancel_requested。分页范围和身份约束保持原契约。整理完成与入库完成分别显示，入库失败不改写远端完成事实。
 

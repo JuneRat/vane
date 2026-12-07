@@ -623,7 +623,7 @@ pub(super) async fn run(
     let mut value = plan_view(&state.app, id, rule, &plan);
     value["execution"] =
         match vane_db::repos::organizer_executions::for_preview(&state.app.pool, id).await? {
-            Some(stored) => execution_view(&state.app, &stored),
+            Some(stored) => execution_view(&state.app, &stored).await?,
             None => Value::Null,
         };
     Ok(Json(value))
@@ -691,6 +691,21 @@ fn execution_error(error: crate::organizer_execution::ExecutionError) -> ApiErro
             "organizer_already_started",
             "此预演已消费或执行已结束，请查看已有执行记录",
         ),
+        ExecutionError::Disposed => ApiError::new(
+            StatusCode::CONFLICT,
+            "organizer_disposed",
+            "此执行已显式终止，不能恢复",
+        ),
+        ExecutionError::RevisionChanged => ApiError::new(
+            StatusCode::CONFLICT,
+            "organizer_revision_changed",
+            "执行记录已变化，请重新读取后处置",
+        ),
+        ExecutionError::DispositionIneligible => ApiError::new(
+            StatusCode::CONFLICT,
+            "organizer_disposition_ineligible",
+            "存在在途或未知写入，或执行已经完成，不能解除占用",
+        ),
         ExecutionError::WriteDisabled => ApiError::new(
             StatusCode::CONFLICT,
             "organizer_write_disabled",
@@ -714,23 +729,29 @@ fn execution_error(error: crate::organizer_execution::ExecutionError) -> ApiErro
     }
 }
 
-fn execution_view(
+async fn execution_view(
     app: &App,
     stored: &vane_db::repos::organizer_executions::StoredExecution,
-) -> Value {
+) -> ApiResult<Value> {
     let s = stored.journal.snapshot();
-    json!({"execution_id":s.execution_id,"preview_run_id":s.preview_run_id,"rule_id":s.rule_id,
+    let id = Uuid::parse_str(&s.execution_id)
+        .map_err(|_| ApiError::internal("invalid execution identity"))?;
+    let disposition = vane_db::repos::organizer_dispositions::get(&app.pool, id).await?;
+    Ok(
+        json!({"execution_id":s.execution_id,"preview_run_id":s.preview_run_id,"rule_id":s.rule_id,
         "status":s.status.as_str(),"environment":stored.environment.as_str(),"revision":stored.revision.to_string(),
         "plan_hash":s.plan_hash,"selected_item_ids":s.selected_item_ids,"cancel_requested":stored.cancel_requested,
         "failure":s.failure,"steps":s.steps,"commands":stored.journal.commands(),
-        "write_enabled":app.cfg().organizer_write_enabled})
+        "write_enabled":app.cfg().organizer_write_enabled,"journal_hash":stored.journal.hash().map_err(DbError::from)?,
+        "disposition":disposition.map(|d| d.snapshot().clone())}),
+    )
 }
 
 async fn start_execution(
     app: &Arc<App>,
     reservation: crate::organizer_execution::ExecutionReservation,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    let value = execution_view(app, reservation.stored());
+    let value = execution_view(app, reservation.stored()).await?;
     let worker_app = app.clone();
     if let Err(reservation) = app.runs.spawn_with(reservation, move |reservation| async move {
         if reservation.execute(&worker_app, Arc::new(std::sync::atomic::AtomicBool::new(false))).await.is_err() {
@@ -751,7 +772,47 @@ pub(super) async fn execution(
     let stored = vane_db::repos::organizer_executions::get(&state.app.pool, id)
         .await?
         .ok_or_else(|| ApiError::not_found("execution"))?;
-    Ok(Json(execution_view(&state.app, &stored)))
+    let value = execution_view(&state.app, &stored).await?;
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DispositionRequest {
+    kind: String,
+    expected_revision: i64,
+    expected_journal_hash: String,
+}
+pub(super) async fn disposition(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    body: Result<Json<DispositionRequest>, JsonRejection>,
+) -> ApiResult<Json<Value>> {
+    let Json(body) = body.map_err(|_| ApiError::bad_request("处置请求格式错误"))?;
+    if body
+        .kind
+        .parse::<vane_core::enums::OrganizerDispositionKind>()
+        .is_err()
+        || body.expected_revision < 0
+        || body.expected_journal_hash.len() != 64
+        || !body
+            .expected_journal_hash
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Err(ApiError::bad_request("invalid organizer disposition"));
+    }
+    let closed = crate::organizer_execution::abandon_remaining(
+        &state.app,
+        id,
+        body.expected_revision,
+        &body.expected_journal_hash,
+    )
+    .await
+    .map_err(execution_error)?;
+    Ok(Json(
+        json!({"execution_id":id,"disposition":closed.snapshot()}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -768,7 +829,7 @@ pub(super) async fn cancel_execution(
         .await?
         .ok_or_else(|| ApiError::not_found("execution"))?;
     vane_db::repos::organizer_executions::request_cancel(&state.app.pool, id).await?;
-    let mut value = execution_view(&state.app, &stored);
+    let mut value = execution_view(&state.app, &stored).await?;
     value["cancel_requested"] =
         json!(vane_db::repos::organizer_executions::cancel_requested(&state.app.pool, id).await?);
     Ok(Json(value))
@@ -907,7 +968,7 @@ pub(super) async fn execution_list(
     for id in ids {
         if let Some(stored) = vane_db::repos::organizer_executions::get(&state.app.pool, id).await?
         {
-            executions.push(execution_view(&state.app, &stored));
+            executions.push(execution_view(&state.app, &stored).await?);
         }
     }
     Ok(Json(json!({"executions":executions})))

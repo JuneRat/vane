@@ -48,6 +48,12 @@ pub enum ExecutionError {
     NotFound,
     #[error("organizer preview has already been consumed")]
     AlreadyStarted,
+    #[error("organizer execution has been explicitly closed")]
+    Disposed,
+    #[error("organizer execution revision changed")]
+    RevisionChanged,
+    #[error("organizer execution has unresolved writes or is complete")]
+    DispositionIneligible,
     #[error("organizer execution binding or roots changed")]
     BindingChanged,
     #[error("organizer execution scan failed or was incomplete")]
@@ -379,6 +385,12 @@ async fn reserve_resume(
         let mut stored = repo::get(&app.pool, id)
             .await?
             .ok_or(ExecutionError::NotFound)?;
+        if vane_db::repos::organizer_dispositions::get(&app.pool, id)
+            .await?
+            .is_some()
+        {
+            return Err(ExecutionError::Disposed);
+        }
         if stored.environment != environment {
             return Err(ExecutionError::EnvironmentChanged);
         }
@@ -412,6 +424,48 @@ async fn reserve_resume(
             Err(error)
         }
     }
+}
+/// Local operator disposition; it never enables or sends cloud writes.
+pub async fn abandon_remaining(
+    app: &App,
+    id: Uuid,
+    revision: i64,
+    hash: &str,
+) -> Result<vane_core::organizer::ExecutionDisposition> {
+    let stored = repo::get(&app.pool, id)
+        .await?
+        .ok_or(ExecutionError::NotFound)?;
+    let rule = Uuid::parse_str(&stored.journal.snapshot().rule_id)
+        .map_err(|_| ExecutionError::BindingChanged)?;
+    let (rule_guard, roots_guard) = locks(app, rule).await?;
+    let outcome = async {
+        let claims = repo::claims(&app.pool, id).await?;
+        let guards = claim_locks(app, &claims).await?;
+        let result = vane_db::repos::organizer_dispositions::close(&app.pool, id, revision, hash)
+            .await
+            .map_err(|error| match error {
+                vane_db::repos::organizer_dispositions::CloseError::Missing => {
+                    ExecutionError::NotFound
+                }
+                vane_db::repos::organizer_dispositions::CloseError::Changed => {
+                    ExecutionError::RevisionChanged
+                }
+                vane_db::repos::organizer_dispositions::CloseError::Ineligible => {
+                    ExecutionError::DispositionIneligible
+                }
+                vane_db::repos::organizer_dispositions::CloseError::Database(error) => {
+                    ExecutionError::Database(error)
+                }
+            });
+        for guard in guards {
+            guard.unlock().await?;
+        }
+        result
+    }
+    .await;
+    roots_guard.unlock().await?;
+    rule_guard.unlock().await?;
+    outcome
 }
 async fn checkpoint(app: &App, stored: &mut StoredExecution) -> Result<()> {
     stored.revision = repo::checkpoint(

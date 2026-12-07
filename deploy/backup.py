@@ -44,6 +44,7 @@ ORGANIZER_TABLES = (
     (21, "organizer_execution_checkpoints"), (21, "organizer_execution_controls"),
     (22, "organizer_sync_completions"), (22, "organizer_sync_requests"),
     (24, "organizer_task_claims"), (24, "organizer_claim_scopes"),
+    (26, "organizer_execution_dispositions"),
 )
 
 

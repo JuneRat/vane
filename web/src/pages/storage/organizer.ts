@@ -91,6 +91,8 @@ export type OrganizerPlan = {
 export type OrganizerExecution = {
   execution_id: string; preview_run_id: string; rule_id: string; plan_hash: string;
   environment: "OFFLINE" | "OPEN115"; revision: string;
+  journal_hash?: string;
+  disposition?: { kind: "abandon_remaining"; closed_revision: number } | null;
   status: "PENDING" | "RUNNING" | "COMPLETED" | "CANCELLED" | "PAUSED_RATE_LIMIT" | "NEEDS_REVIEW" | "FAILED";
   selected_item_ids: string[]; cancel_requested: boolean; failure: string | null; write_enabled: boolean;
   steps: { status: string; accepted: boolean; created_id: string | null; observed_mtime: string | null }[];

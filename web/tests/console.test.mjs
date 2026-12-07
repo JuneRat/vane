@@ -1187,3 +1187,29 @@ test("organizer sync status paginates readonly requests and keeps review separat
   await sync.getByText("等待同步", { exact: true }).waitFor();
   assert.ok(queries.includes("-1") && queries.includes("5"));
 });
+
+test("organizer disposition keeps original steps visible and permanently removes resume and cancel controls", async (t) => {
+  const e = { execution_id: "closed-exec", preview_run_id: "op1", rule_id: "org1", environment: "OPEN115", revision: "6", status: "CANCELLED", plan_hash: "a".repeat(64), selected_item_ids: ["ready"], cancel_requested: true, failure: null, write_enabled: true, disposition: { kind: "abandon_remaining", closed_revision: 6 }, commands: [{ kind: "CREATE_DIRECTORY", parent_id: "20", name: "ABP-123" }, { kind: "MOVE_FILE", file_id: "100", directory_step: 0 }], steps: [{ status: "VERIFIED", accepted: true, created_id: "900", observed_mtime: null }, { status: "PENDING", accepted: false, created_id: null, observed_mtime: null }] };
+  const writes = [];
+  const page = await consolePage(t, {
+    extra: { "/api/v1/organizer/rules": { rules: [{ ...organizerRule, config: organizerConfig }], write_enabled: true } },
+    handle: async (req) => {
+      const url = new URL(req.url());
+      if (req.method() !== "GET") writes.push(url.pathname);
+      if (url.pathname.endsWith("/plan")) return { json: { ...organizerPlan, execution: e, cleanup_mode: "KEEP" } };
+      if (url.pathname === "/api/v1/organizer/executions/closed-exec") return { json: e };
+      if (url.pathname.endsWith("/sync")) return { json: { captured: false, next_step: null, items: [] } };
+    },
+  });
+  await go(page, "storage/organizer");
+  await page.getByRole("button", { name: "预演整理计划", exact: true }).click();
+  await page.getByRole("button", { name: "查看此计划的执行", exact: true }).click();
+  await page.getByText("剩余计划已显式终止，占用已解除。已核验的云端效果保留，此执行不能恢复。", { exact: true }).waitFor();
+  await page.getByText("已取消", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "核对并继续", exact: true }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "请求取消整理", exact: true }).count(), 0);
+  assert.equal(await page.getByText("取消请求已保存，当前安全步骤核对后停止。停止的执行可显式恢复。", { exact: true }).count(), 0);
+  await page.getByText("新建目录 ABP-123", { exact: false }).waitFor();
+  await page.getByText("移动文件 100", { exact: false }).waitFor();
+  assert.deepEqual(writes, ["/api/v1/organizer/rules/org1/plan"]);
+});

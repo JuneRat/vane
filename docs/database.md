@@ -4,7 +4,7 @@
 
 ## 现有存储范围
 
-现有后端使用 PostgreSQL 18。本地迁移范围已经到 `0001–0025`；“核心 10 表 + 预热表”仅描述早期阶段，不是当前全部持久化内容。
+现有后端使用 PostgreSQL 18。本地迁移范围已经到 `0001–0026`；“核心 10 表 + 预热表”仅描述早期阶段，不是当前全部持久化内容。
 
 | 数据分组 | 主要对象 | 保存的事实 |
 | --- | --- | --- |
@@ -19,6 +19,7 @@
 | R2 节点授权 | proxy_grants、proxy_grant_servers | 独立节点凭据摘要、当前媒体范围和授权代次 |
 | R2 整理占用 | organizer_task_claims、organizer_claim_scopes | 已预约任务、冻结的归档身份与范围；中断后持续保护 |
 | R3 目录证据 | library_observations、library_observation_objects、library_coverage、library_missing | 单层分页事实、独立耗尽标记、覆盖缺口与逐对象缺失宽限；见[核对契约](library-reconciliation.md) |
+| R3 整理处置 | organizer_execution_dispositions | 无在途执行的独立终止事实、关闭修订和 journal 摘要；保留原日志与 claims，见[处置契约](organizer-disposition.md) |
 | 整理审计与交接 | organizer_execution_checkpoints、organizer_execution_controls、organizer_sync_completions、organizer_sync_requests | 控制记录、逐步审计、已完成归档及固定入库请求 |
 
 近期日志、部分播放观测与节点在线状态属于进程内缓存，数据库备份不包含这些观测。
@@ -45,6 +46,7 @@
 | 0019–0022 | 整理规则、预演、执行、控制审计及完成交接 |
 | 0024（本地原型） | 整理新完成请求进入同一 library 队列、持久整理占用、逐 proxy 授权；不自动转换旧交接或旧全局凭据 |
 | 0025（本地原型） | 来源/范围/动作策略、单层观察与轮转、受门控自动清理；完整 R3 尚未验收 |
+| 0026（本地原型） | 未完成整理的显式终止、修订栅栏及审计；无 IN_FLIGHT 才解除占用，不产生完成交接 |
 | 0023（本地原型） | library 调用凭据、持久请求、任务配置代次；不自动转换旧请求或删除现有数据 |
 
 既有部署维护使用匹配的迁移历史和校验和，由维护身份执行迁移并授予运行权限；常驻进程使用受限身份。操作步骤见[既有升级流程](upgrade-0.4.md)。

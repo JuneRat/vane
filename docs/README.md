@@ -19,7 +19,7 @@
 | --- | --- |
 | 115 账号与授权 | [全局设置与资料](open115-account-settings.md)、[一次扫码双凭据](open115-single-scan-auth.md) |
 | 115 变化发现与云下载 | [事件协议与限制](open115-events.md)、[云下载任务](open115-offline-tasks.md) |
-| 收件箱整理 | [业务契约](inbox-organizer.md)、[写接口协议实测](open115-organizer.md)、[未发布的格式扩展](inbox-organizer-formats.md)、[部署与恢复](inbox-organizer-deployment.md) |
+| 收件箱整理 | [业务契约](inbox-organizer.md)、[写接口协议实测](open115-organizer.md)、[未发布的格式扩展](inbox-organizer-formats.md)、[部署与恢复](inbox-organizer-deployment.md)、[R3 显式终止](organizer-disposition.md) |
 | 播放与媒体集成 | [R2 节点授权](proxy-grants.md)、[Jellyfin 网页播放](jellyfin-web-playback.md)、[MediaInfo 预热与保存器边界](mediainfo-prewarm.md)、[客户端验收](client-acceptance.md) |
 | 外部触发与规则 | [R1 持久入库请求](library-requests.md)、 [Webhook 接入](ecosystem-triggers.md)、[规则样例试跑](rule-previews.md) |
 | 自动核对与覆盖 | [R3 目录观察与自动缺失处置](library-reconciliation.md) |

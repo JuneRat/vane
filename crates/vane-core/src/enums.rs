@@ -105,6 +105,10 @@ str_enum! {
     pub enum OrganizerControlKind { CancelRequested => "CANCEL_REQUESTED", ResumeRequested => "RESUME_REQUESTED" }
 }
 str_enum! {
+    /// Closing the remaining plan preserves verified effects and the original lifecycle.
+    pub enum OrganizerDispositionKind { AbandonRemaining => "abandon_remaining" }
+}
+str_enum! {
     /// Delivery of a verified archive to an existing targeted sync task.
     pub enum OrganizerSyncStatus {
         Pending => "PENDING", Accepted => "ACCEPTED", Skipped => "SKIPPED",

@@ -14,13 +14,14 @@ const TABLES: &[(i64, &str, &str)] = &[
     (21, "organizer_execution_controls", "id"),
     (22, "organizer_sync_completions", "execution_id"),
     (22, "organizer_sync_requests", "id"),
+    (26, "organizer_execution_dispositions", "execution_id"),
 ];
 
 /// Each table is selected only when its migration exists. Older backups stay
 /// readable without applying newer migrations. Domain records use bounded pages.
 pub async fn verify(pool: &PgPool) -> Result<BTreeMap<&'static str, i64>> {
     let versions: BTreeSet<i64> = sqlx::query_scalar::<_, i64>(
-        "SELECT version FROM _sqlx_migrations WHERE success AND version BETWEEN 19 AND 22",
+        "SELECT version FROM _sqlx_migrations WHERE success AND version BETWEEN 19 AND 26",
     )
     .fetch_all(pool)
     .await?
@@ -168,6 +169,11 @@ async fn verify_row(pool: &PgPool, table: &str, id: Uuid, has_controls: bool) ->
             if let Some(run) = super::organizer_sync::bound_run(pool, &request.handoff).await? {
                 run.status()?;
             }
+        }
+        "organizer_execution_dispositions" => {
+            super::organizer_dispositions::get(pool, id)
+                .await?
+                .ok_or_else(missing)?;
         }
         _ => return Err(DbError::invariant("unsupported recovery table")),
     }

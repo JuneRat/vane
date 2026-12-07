@@ -201,6 +201,118 @@ async fn seed_observation(app: &Arc<App>, local: &std::path::Path) -> uuid::Uuid
     id
 }
 
+async fn seed_disposition(app: &Arc<App>) -> (uuid::Uuid, serde_json::Value) {
+    use vane_core::{
+        enums::{OrganizerExecutionEnvironment, OrganizerExecutionStatus},
+        organizer::{
+            ExecutionCommand, ExecutionFact, ExecutionJournal, InputEntry, OrganizerEngine,
+            OrganizerRule, OrganizerRuleParams,
+        },
+    };
+    use vane_db::repos::{organizer, organizer_executions as executions};
+    let (task, account): (uuid::Uuid, uuid::Uuid) =
+        sqlx::query_as("SELECT id,account_id FROM sync_tasks LIMIT 1")
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    let rule = OrganizerRule::new(OrganizerRuleParams {
+        id: uuid::Uuid::now_v7().to_string(),
+        name: "disposition-restore".into(),
+        account_id: account.to_string(),
+        source_dir_id: "10".into(),
+        source_dir_path: "/Inbox".into(),
+        target_dir_id: "20".into(),
+        target_dir_path: "/Archive".into(),
+        trash_dir_id: None,
+        trash_dir_path: None,
+        config: Default::default(),
+        auto_trigger_sync: true,
+    })
+    .unwrap();
+    let mut conn = app.pool.acquire().await.unwrap();
+    organizer::save(&mut conn, &rule, true).await.unwrap();
+    drop(conn);
+    let entry = InputEntry {
+        file_id: "100".into(),
+        parent_id: "10".into(),
+        name: "ABP-123-ch.mp4".into(),
+        relative_path: "ABP-123-ch.mp4".into(),
+        is_dir: false,
+        size_bytes: "200000000".into(),
+        sha1: Some("a".repeat(40)),
+        mtime: None,
+    };
+    let plan = OrganizerEngine::new(rule.params().config.clone())
+        .unwrap()
+        .plan(vec![entry.clone()], vec![], Some(rule.binding().unwrap()))
+        .unwrap();
+    let preview = organizer::save_plan(
+        &app.pool,
+        uuid::Uuid::parse_str(&rule.params().id).unwrap(),
+        &plan,
+    )
+    .await
+    .unwrap();
+    let id = uuid::Uuid::now_v7();
+    let mut journal = ExecutionJournal::new(
+        id.to_string(),
+        preview.to_string(),
+        &plan,
+        vec![plan.items()[0].item_id().to_owned()],
+        [(entry.file_id.clone(), ExecutionFact::from_input(&entry))].into(),
+    )
+    .unwrap();
+    executions::insert_with_claims(
+        &app.pool,
+        &plan,
+        &journal,
+        OrganizerExecutionEnvironment::Open115,
+        &[task],
+    )
+    .await
+    .unwrap();
+    let mut revision = 0;
+    let policy = vane_server::library::revision_for_test(app);
+    journal.start(&journal.expected(false).unwrap()).unwrap();
+    revision = executions::checkpoint(&app.pool, &plan, &journal, revision, &policy)
+        .await
+        .unwrap();
+    journal.dispatch().unwrap();
+    revision = executions::checkpoint(&app.pool, &plan, &journal, revision, &policy)
+        .await
+        .unwrap();
+    assert!(matches!(
+        journal.current(),
+        Some(ExecutionCommand::CreateDirectory { .. })
+    ));
+    journal.receipt(Some("900".into())).unwrap();
+    revision = executions::checkpoint(&app.pool, &plan, &journal, revision, &policy)
+        .await
+        .unwrap();
+    journal
+        .observe_after(&journal.expected(true).unwrap())
+        .unwrap();
+    revision = executions::checkpoint(&app.pool, &plan, &journal, revision, &policy)
+        .await
+        .unwrap();
+    journal
+        .stop(OrganizerExecutionStatus::Cancelled, "admission_denied")
+        .unwrap();
+    revision = executions::checkpoint(&app.pool, &plan, &journal, revision, &policy)
+        .await
+        .unwrap();
+    vane_server::organizer_execution::abandon_remaining(
+        app,
+        id,
+        revision,
+        &journal.hash().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(!executions::blocks_task(&app.pool, task).await.unwrap());
+    (id, executions::audit(&app.pool, id, -1, 100).await.unwrap())
+}
+
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL container and 90 seconds of wall time"]
 async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_routes() {
@@ -230,6 +342,7 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         let driver=Arc::new(Open115Driver::with_bases(Open115Bases::all(&media.uri()),1000).unwrap());
         let app=bootstrap_app(env.clone(),driver.clone(),MockDriver::shared()).await;
         let observation=seed_observation(&app,&root.path().join("library")).await;
+        let (disposition,audit)=seed_disposition(&app).await;
         let server=MediaServer::register("restore",ServerKind::Emby,UpstreamUrl::new(&media.uri()).unwrap(),SecretString::new("fixture-key"),Some("restored.fixture"),None,vec![]).unwrap();
         media_servers::insert(&pool,&server,&app.key).await.unwrap();app.reload_servers().await.unwrap();
         let node=NodeId::new("restore-edge").unwrap();
@@ -249,6 +362,13 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         core.abort();let _=core.await;app.shutdown(Duration::from_secs(1)).await;drop(app);
         let mut restore=Command::new("docker").args(["exec","-i",&container,"pg_restore","--clean","--if-exists","--single-transaction","--no-owner","--no-acl","-U","postgres","-d",&name]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         restore.stdin.take().unwrap().write_all(&dump.stdout).unwrap();assert!(restore.wait().unwrap().success(),"isolated pg_restore failed");
+        assert_eq!(vane_db::repos::organizer_recovery::verify(&pool).await.unwrap()["organizer_execution_dispositions"],1);
+        assert_eq!(vane_db::repos::organizer_executions::audit(&pool,disposition,-1,100).await.unwrap(),audit);
+        let closed=vane_db::repos::organizer_dispositions::get(&pool,disposition).await.unwrap().unwrap();
+        assert_eq!(closed.snapshot().kind,"abandon_remaining");
+        assert!(vane_db::repos::organizer_executions::request_resume(&pool,disposition).await.is_err());
+        let task:uuid::Uuid=sqlx::query_scalar("SELECT task_id FROM organizer_task_claims WHERE execution_id=$1").bind(disposition).fetch_one(&pool).await.unwrap();
+        assert!(!vane_db::repos::organizer_executions::blocks_task(&pool,task).await.unwrap());
         assert_eq!(vane_db::repos::library_observations::verify_restore(&pool).await.unwrap(),1);
         assert_eq!(vane_db::repos::library_observations::get(&pool,observation).await.unwrap().unwrap().state,"complete");
         let facts:i64=sqlx::query_scalar("SELECT count(*) FROM library_observation_objects WHERE request_id=$1").bind(observation).fetch_one(&pool).await.unwrap();assert_eq!(facts,1);

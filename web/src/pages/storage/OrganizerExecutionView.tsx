@@ -18,12 +18,13 @@ export function OrganizerExecutionView({ id, call, busy, work }: { id: string; c
   const [after, setAfter] = useState("-1");
   const audit = usePollingQuery<Audit>(call, showAudit ? `/api/v1/organizer/executions/${id}/audit?after_revision=${after}&limit=50` : null);
   const e = execution.data;
-  const terminal = e?.status === "COMPLETED" || e?.status === "FAILED";
+  const terminal = !!e?.disposition || e?.status === "COMPLETED" || e?.status === "FAILED";
   return <Card title="整理执行记录" description="以持久化记录为准。服务重启后需显式核对并继续，未知结果会停止写入。">
     {(execution.error || audit.error) && <p role="alert" className="text-xs text-danger wrap-anywhere">{execution.error || audit.error}</p>}
     {e ? <div className="space-y-3" aria-label="整理执行进度">
       <div className="flex flex-wrap gap-2"><Badge tone={e.status === "COMPLETED" ? "good" : e.status === "NEEDS_REVIEW" || e.status === "FAILED" ? "warn" : "neutral"}>{executionStatuses[e.status]}</Badge><span className="text-xs text-muted">已核验 {e.steps.filter((s) => s.status === "VERIFIED").length} / {e.steps.length} 步 · 修订 {e.revision}</span></div>
       <p className="text-xs text-muted wrap-anywhere">执行 ID：<code>{id}</code> · 环境：{e.environment}</p>
+      {e.disposition && <p role="status" className="text-xs text-warn">剩余计划已显式终止，占用已解除。已核验的云端效果保留，此执行不能恢复。</p>}
       {e.failure && <p className="text-xs text-warn">{failures[e.failure] || e.failure}</p>}
       {e.cancel_requested && !terminal && <p role="status" className="text-xs text-warn">取消请求已保存，当前安全步骤核对后停止。停止的执行可显式恢复。</p>}
       <div className="flex flex-wrap gap-2">

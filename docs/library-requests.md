@@ -112,3 +112,5 @@ needs_review 不自动改变目标或扩大策略。可取消原请求，处理�
 ## 与旧入口的过渡
 
 `POST /api/v1/sync/trigger-path` 与 `deploy/trigger_path.py` 仍使用[旧 Webhook 契约](ecosystem-triggers.md#旧接口接入)，不会自动获得新请求的持久等待和结果归属保证。新接入优先使用本文接口。整理新完成请求已接入同一入口；其他入口在后续批次迁入，R4 再完成旧数据切换与被替代路径移除。
+
+R3 本地增量允许管理员在没有 IN_FLIGHT 且 worker 已停止时[终止剩余计划并解除该执行占用](organizer-disposition.md)。普通取消仍保留占用；显式处置保存原 journal/status/hash、递增修订并关闭恢复，不生成完整整理交接。未知写入继续保护。

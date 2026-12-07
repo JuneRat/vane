@@ -164,7 +164,7 @@ pub async fn checkpoint(
     }
     old.journal.validate_successor(journal)?;
     let mut tx = pool.begin().await?;
-    let updated=sqlx::query_scalar::<_,i64>("UPDATE organizer_executions SET status=$1,state_hash=$2,state_json=$3,revision=revision+1,updated_at=now() WHERE id=$4 AND revision=$5 AND environment=$8 AND preview_run_id::text=$6 AND rule_id::text=$7 RETURNING revision")
+    let updated=sqlx::query_scalar::<_,i64>("UPDATE organizer_executions SET status=$1,state_hash=$2,state_json=$3,revision=revision+1,updated_at=now() WHERE id=$4 AND revision=$5 AND NOT EXISTS(SELECT 1 FROM organizer_execution_dispositions d WHERE d.execution_id=organizer_executions.id) AND environment=$8 AND preview_run_id::text=$6 AND rule_id::text=$7 RETURNING revision")
         .bind(s.status.as_str()).bind(journal.hash()?).bind(serde_json::to_value(s)?).bind(id).bind(revision).bind(&s.preview_run_id).bind(&s.rule_id).bind(old.environment.as_str()).fetch_optional(&mut *tx).await?;
     let updated =
         updated.ok_or_else(|| DbError::invariant("execution journal changed concurrently"))?;
@@ -185,7 +185,7 @@ pub async fn checkpoint(
     Ok(updated)
 }
 
-async fn append_checkpoint(
+pub(super) async fn append_checkpoint(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: Uuid,
     detail: serde_json::Value,
@@ -214,12 +214,15 @@ pub async fn request_cancel(pool: &PgPool, id: Uuid) -> Result<()> {
 /// Only the owner of both organizer locks may call this for explicit resume.
 pub async fn request_resume(pool: &PgPool, id: Uuid) -> Result<()> {
     let mut tx = pool.begin().await?;
-    sqlx::query(
-        "UPDATE organizer_executions SET cancel_requested=false,updated_at=now() WHERE id=$1",
+    let changed = sqlx::query(
+        "UPDATE organizer_executions SET cancel_requested=false,updated_at=now() WHERE id=$1 AND NOT EXISTS(SELECT 1 FROM organizer_execution_dispositions d WHERE d.execution_id=organizer_executions.id)",
     )
     .bind(id)
     .execute(&mut *tx)
-    .await?;
+    .await?.rows_affected();
+    if changed != 1 {
+        return Err(DbError::invariant("closed execution cannot resume"));
+    }
     sqlx::query("INSERT INTO organizer_execution_controls(execution_id,kind) VALUES($1,$2)")
         .bind(id)
         .bind(OrganizerControlKind::ResumeRequested.as_str())
@@ -276,7 +279,24 @@ pub async fn claims(pool: &PgPool, execution: Uuid) -> Result<Vec<Uuid>> {
     .await?)
 }
 
+/// Validate closure facts through the domain before releasing a persistent claim.
+/// Pages bound memory even when closed executions accumulate in history.
 pub async fn blocks_task(pool: &PgPool, task: Uuid) -> Result<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM organizer_task_claims c JOIN organizer_executions e ON e.id=c.execution_id WHERE c.task_id=$1 AND e.status<>'COMPLETED') OR EXISTS(SELECT 1 FROM organizer_claim_scopes c JOIN organizer_executions e ON e.id=c.execution_id JOIN sync_tasks t ON t.account_id=c.account_id WHERE t.id=$1 AND e.status<>'COMPLETED' AND (t.remote_root_path='/' OR t.remote_root_path=c.root_path OR starts_with(c.root_path,t.remote_root_path||'/') OR starts_with(t.remote_root_path,c.root_path||'/')))")
-        .bind(task).fetch_one(pool).await?)
+    let mut after: Option<Uuid> = None;
+    loop {
+        let ids: Vec<Uuid> = sqlx::query_scalar("SELECT e.id FROM organizer_executions e WHERE e.status<>'COMPLETED' AND ($2::uuid IS NULL OR e.id>$2) AND (EXISTS(SELECT 1 FROM organizer_task_claims c WHERE c.execution_id=e.id AND c.task_id=$1) OR EXISTS(SELECT 1 FROM organizer_claim_scopes c JOIN sync_tasks t ON t.account_id=c.account_id WHERE c.execution_id=e.id AND t.id=$1 AND (t.remote_root_path='/' OR t.remote_root_path=c.root_path OR starts_with(c.root_path,t.remote_root_path||'/') OR starts_with(t.remote_root_path,c.root_path||'/')))) ORDER BY e.id LIMIT 128")
+            .bind(task).bind(after).fetch_all(pool).await?;
+        if ids.is_empty() {
+            return Ok(false);
+        }
+        for id in &ids {
+            if super::organizer_dispositions::get(pool, *id)
+                .await?
+                .is_none()
+            {
+                return Ok(true);
+            }
+        }
+        after = ids.last().copied();
+    }
 }

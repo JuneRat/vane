@@ -5,6 +5,9 @@ use vane_server::organizer_sync::{
     dispatch_for_test, resume_periodic_for_test, suspend_periodic_for_test,
 };
 
+#[path = "organizer_disposition.rs"]
+mod disposition_cases;
+
 async fn archive_task(fx: &Fixture, account: AccountId) -> SyncTask {
     let root = format!("{}/archive-sync", fx.root());
     std::fs::create_dir_all(&root).unwrap();

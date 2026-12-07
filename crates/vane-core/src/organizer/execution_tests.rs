@@ -387,3 +387,108 @@ fn locally_declined_dispatch_can_stop_but_an_accepted_write_cannot_be_withdrawn(
         assert!(journal.not_sent(&world, cancelled).is_err());
     }
 }
+
+#[test]
+fn disposition_preserves_pending_cancelled_and_definitively_refused_facts() {
+    use crate::{enums::OrganizerExecutionEnvironment as Env, organizer::ExecutionDisposition};
+    for state in 0..3 {
+        let (_, mut j, mut world) = fixture(&["旅行-old.mp4"]);
+        if state > 0 {
+            j.start(&world).unwrap();
+            step(&mut j, &mut world, "900");
+            if state == 1 {
+                j.stop(Status::Cancelled, "admission_denied").unwrap();
+            } else {
+                j.dispatch().unwrap();
+                j.refused(&world, false).unwrap();
+            }
+        }
+        let original = j.snapshot().clone();
+        let d = ExecutionDisposition::abandon_remaining(&j, Env::Open115, 12, &j.hash().unwrap())
+            .unwrap();
+        assert_eq!(d.snapshot().closed_revision, 13);
+        assert_eq!(j.snapshot(), &original);
+        assert!(ExecutionDisposition::restore(&j, Env::Open115, 13, d.snapshot().clone()).is_ok());
+        assert!(
+            ExecutionDisposition::abandon_remaining(&j, Env::Open115, -1, &j.hash().unwrap())
+                .is_err()
+        );
+        assert!(
+            ExecutionDisposition::abandon_remaining(&j, Env::Open115, i64::MAX, &j.hash().unwrap())
+                .is_err()
+        );
+        assert!(
+            ExecutionDisposition::abandon_remaining(&j, Env::Open115, 12, &"0".repeat(64)).is_err()
+        );
+    }
+}
+
+#[test]
+fn disposition_rejects_every_inflight_command_even_with_an_accepted_receipt_and_completion() {
+    use crate::{enums::OrganizerExecutionEnvironment as Env, organizer::ExecutionDisposition};
+    let (_, mut j, mut world) = fixture(&["旅行-old.mp4"]);
+    j.start(&world).unwrap();
+    let mut kinds = std::collections::BTreeSet::new();
+    while let Some(command) = j.current().cloned() {
+        kinds.insert(match command {
+            ExecutionCommand::CreateDirectory { .. } => "mkdir",
+            ExecutionCommand::MoveFile { .. } => "move",
+            ExecutionCommand::RenameFile { .. } => "rename",
+        });
+        j.dispatch().unwrap();
+        assert!(
+            ExecutionDisposition::abandon_remaining(&j, Env::Open115, 0, &j.hash().unwrap())
+                .is_err()
+        );
+        let create = matches!(command, ExecutionCommand::CreateDirectory { .. });
+        j.receipt(create.then(|| "900".into())).unwrap();
+        assert!(
+            ExecutionDisposition::abandon_remaining(&j, Env::Open115, 0, &j.hash().unwrap())
+                .is_err()
+        );
+        world = j.expected(true).unwrap();
+        j.observe_after(&world).unwrap();
+    }
+    assert_eq!(
+        kinds,
+        std::collections::BTreeSet::from(["mkdir", "move", "rename"])
+    );
+    assert!(
+        ExecutionDisposition::abandon_remaining(&j, Env::Open115, 0, &j.hash().unwrap()).is_err()
+    );
+}
+
+#[test]
+fn disposition_restore_authenticates_all_bindings_and_format() {
+    use crate::{
+        enums::OrganizerExecutionEnvironment as Env,
+        organizer::{DispositionSnapshot, ExecutionDisposition},
+    };
+    let (_, j, _) = fixture(&["旅行-old.mp4"]);
+    let d =
+        ExecutionDisposition::abandon_remaining(&j, Env::Open115, 7, &j.hash().unwrap()).unwrap();
+    let original = serde_json::to_value(d.snapshot()).unwrap();
+    for (field, forged) in [
+        ("version", serde_json::json!(2)),
+        ("kind", serde_json::json!("force_ignore")),
+        ("execution_id", serde_json::json!(uuid::Uuid::now_v7())),
+        ("preview_run_id", serde_json::json!(uuid::Uuid::now_v7())),
+        ("rule_id", serde_json::json!(uuid::Uuid::now_v7())),
+        ("environment", serde_json::json!("OFFLINE")),
+        ("expected_revision", serde_json::json!(6)),
+        ("closed_revision", serde_json::json!(9)),
+        ("journal_hash", serde_json::json!("0".repeat(64))),
+    ] {
+        let mut value = original.clone();
+        value[field] = forged;
+        let snapshot: DispositionSnapshot = serde_json::from_value(value).unwrap();
+        assert!(
+            ExecutionDisposition::restore(&j, Env::Open115, 8, snapshot).is_err(),
+            "{field}"
+        );
+    }
+    assert!(ExecutionDisposition::restore(&j, Env::Open115, 7, d.snapshot().clone()).is_err());
+    let mut unknown = original;
+    unknown["extra"] = serde_json::json!(true);
+    assert!(serde_json::from_value::<DispositionSnapshot>(unknown).is_err());
+}
