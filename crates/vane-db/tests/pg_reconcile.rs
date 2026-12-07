@@ -99,11 +99,30 @@ async fn status_of(pool: &PgPool, run: Uuid) -> (SyncRunStatus, Option<String>) 
     (row.status().unwrap(), row.error_summary)
 }
 
+/// A completed pass can have skipped a task still owned by a sibling pass.
+/// Wait for that owner to commit before reading the fixture's final status.
+async fn reconciled_status_of(
+    pool: &PgPool,
+    task: TaskId,
+    run: Uuid,
+) -> (SyncRunStatus, Option<String>) {
+    let guard = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        PgAdvisoryLockGuard::acquire(pool, LockDomain::SyncTask, task.as_uuid()),
+    )
+    .await
+    .expect("sibling reconciliation must release the fixture task")
+    .unwrap();
+    let status = status_of(pool, run).await;
+    assert!(guard.unlock().await.unwrap());
+    status
+}
+
 #[tokio::test]
 #[ignore]
 async fn reconciliation_leaves_runs_of_locked_tasks_alone() {
     let Some(pool) = pool().await else { return };
-    let (_task, run, guard) = crashed_run(&pool).await;
+    let (task, run, guard) = crashed_run(&pool).await;
     assert_eq!(status_of(&pool, run).await.0, SyncRunStatus::Running);
 
     // A live run holds the task lock: reconciliation must not touch its rows
@@ -129,7 +148,7 @@ async fn reconciliation_leaves_runs_of_locked_tasks_alone() {
     );
 
     // Lock free → the row is a genuine leftover and gets archived (possibly
-    // already by the sibling test's concurrent pass; ours makes it certain).
+    // already by the sibling test's concurrent pass; wait for its lock below).
     sync_runs::reconcile_stale_running(
         &pool,
         &vane_db::PgLockManager::new(&pool),
@@ -138,7 +157,7 @@ async fn reconciliation_leaves_runs_of_locked_tasks_alone() {
     .await
     .unwrap();
     assert_eq!(
-        status_of(&pool, run).await,
+        reconciled_status_of(&pool, task, run).await,
         (
             SyncRunStatus::AbortedError,
             Some("process restart".to_owned())
@@ -149,7 +168,7 @@ async fn reconciliation_leaves_runs_of_locked_tasks_alone() {
         .await
         .unwrap();
     assert_eq!(
-        status_of(&pool, run).await,
+        reconciled_status_of(&pool, task, run).await,
         (
             SyncRunStatus::AbortedError,
             Some("process restart".to_owned())
@@ -166,7 +185,7 @@ async fn reconciliation_pauses_checkpointed_runs_and_cleans_their_staging() {
     };
     // Two crashed tasks: one resumable (checkpoint + staging rows), one not.
     let (t1, r1, g1) = crashed_run(&pool).await;
-    let (_t2, r2, g2) = crashed_run(&pool).await;
+    let (t2, r2, g2) = crashed_run(&pool).await;
     sync_runs::commit_page(
         &pool,
         vane_core::ids::SyncRunId::from_uuid(r1),
@@ -187,8 +206,8 @@ async fn reconciliation_pauses_checkpointed_runs_and_cleans_their_staging() {
     assert!(g2.unlock().await.unwrap());
 
     // Reconciliation is database-wide and the sibling test runs its own pass
-    // concurrently, so totals are meaningless here — only our two rows matter:
-    // after this call they have certainly been archived (by us or by it).
+    // concurrently, so totals are meaningless here — only our two rows matter.
+    // A busy task is skipped, so wait for its owner before asserting below.
     sync_runs::reconcile_stale_running(
         &pool,
         &vane_db::PgLockManager::new(&pool),
@@ -196,7 +215,7 @@ async fn reconciliation_pauses_checkpointed_runs_and_cleans_their_staging() {
     )
     .await
     .unwrap();
-    let (r1_status, r1_reason) = status_of(&pool, r1).await;
+    let (r1_status, r1_reason) = reconciled_status_of(&pool, t1, r1).await;
     assert_eq!(r1_status, SyncRunStatus::PausedCooldown);
     assert!(
         r1_reason
@@ -204,7 +223,10 @@ async fn reconciliation_pauses_checkpointed_runs_and_cleans_their_staging() {
             .is_some_and(|r| r.contains("restart") || r.contains("second pass")),
         "checkpointed run paused with a restart reason: {r1_reason:?}"
     );
-    assert_eq!(status_of(&pool, r2).await.0, SyncRunStatus::AbortedError);
+    assert_eq!(
+        reconciled_status_of(&pool, t2, r2).await.0,
+        SyncRunStatus::AbortedError
+    );
     // Staging rows of the paused run survive (they are its resume state).
     let staged: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM sync_run_items WHERE sync_run_id = $1")
