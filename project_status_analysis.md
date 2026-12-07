@@ -2,7 +2,7 @@
 
 更新日期：2026-12-06（Asia/Shanghai）。初次源码核对基线：`6f93c25b52cdedcb1b8519d3c00c4ef0d20b9cbd`，版本 `0.4.0-dev`，迁移 `0001–0018`。Phase 1、Phase 2 和 `v0.3.0` 已有封板记录，`v0.4.0` 尚未正式封板。
 
-已完成轻量工程落差修复和 `c8178de` 本地候选自动验收。用户当时明确暂不推送、继续本地开发；新增[规则样例试跑](docs/rule-previews.md)，其验证独立记录，不沿用旧候选镜像证据。2026-12-07 用户已授权提交、本机镜像替换、远端镜像推送和新版发布；当前版本 `0.4.0-rc.2`，进度见 [RC2 发布记录](docs/release-0.4.0-rc.2.md)。执行清单以 [0.4 路线图](docs/roadmap-0.4.md) 为准，发布证据归入 [候选验收](docs/acceptance-0.4-candidate.md)。
+已完成轻量工程落差修复和 `c8178de` 本地候选自动验收。用户当时明确暂不推送、继续本地开发；新增[规则样例试跑](docs/rule-previews.md)，其验证独立记录，不沿用旧候选镜像证据。2026-12-07 用户已授权提交、本机镜像替换、远端镜像推送和新版发布；当前版本 `0.4.0-rc.3`，进度见 [RC3 发布记录](docs/release-0.4.0-rc.3.md)。执行清单以 [0.4 路线图](docs/roadmap-0.4.md) 为准，发布证据归入 [候选验收](docs/acceptance-0.4-candidate.md)。
 
 2026-12-06 执行调整：轻量缺陷修复已完成，用户确认本轮先暂缓完整真机验收，继续候选自动门禁、隔离升级/恢复与镜像交付准备。随后用户补充 `fa12521` 本地部署的 iPad 浏览器与 VidHub 基础播放/302 通过、本机无明显大流量，见 [客户端实测记录](docs/client-acceptance.md)。NAS、播放器完整版本矩阵、手机扫码、真实账号云下载写操作和 AUD-14 目标规模测量继续待测，不据此建立正式 tag。
 
@@ -33,14 +33,14 @@
 | 授权播放与实例隔离 | Emby/Jellyfin 适配、用户权限及任务范围复核、Direct Play 单跳 302、UA 取链、转码透明回源、分流与受限改写 | [客户端矩阵](docs/operations-p1.md)、[贯通回归](docs/browser-e2e.md)；五类真实播放器、跨出口网络及新增服务端版本按矩阵验收 |
 | 媒体库刷新与预热 | 按任务绑定刷库、定时及新入库定向预热、持久化预热意向、播放优先配额让步 | [MediaInfo 预热](docs/mediainfo-prewarm.md)、[日常使用增强](docs/operations-p1.md)；既有 Emby 4.9.5.0/Jellyfin 10.10.7 实测不自动覆盖新版组合 |
 | 管理台、诊断与日常运维 | 嵌入式 React 控制台、日志和播放失败诊断、通知、日常策略设置、可撤销浏览器会话、REST 管理 CLI；本地新增任务/播放规则草稿试跑 | [日常策略](docs/admin-policies.md)、[会话](docs/browser-sessions.md)、[管理 CLI](docs/admin-cli.md)、[规则试跑](docs/rule-previews.md)；策略、会话及贯通回归已分别进入 `914727a`、`4c7c1d8`、`6f93c25`，规则试跑本地验证独立记录，不再列为待开发 |
-| 部署、持久化与自动验证 | 六 Crate 单向依赖、历史候选基线 18 个迁移、RC2 整理增量 0019–0022、单 core + 多 proxy、Compose、备份及隔离恢复演练、CI/Images 和真实后端浏览器回归 | [镜像部署](docs/deploy-images.md)、[备份恢复](docs/database.md#61-compose-在线备份与隔离恢复演练)、[贯通回归](docs/browser-e2e.md)、[收件箱整理](docs/inbox-organizer.md)；整理执行 API/控制台已接通，限定样本真实 KEEP/同步交接/恢复验收已完成、生产整理写开关关闭，发布、公开获取、NAS 和正式封板分别验收 |
+| 部署、持久化与自动验证 | 六 Crate 单向依赖、历史候选基线 18 个迁移、RC3 整理增量 0019–0022、单 core + 多 proxy、Compose、备份及隔离恢复演练、CI/Images 和真实后端浏览器回归 | [镜像部署](docs/deploy-images.md)、[备份恢复](docs/database.md#61-compose-在线备份与隔离恢复演练)、[贯通回归](docs/browser-e2e.md)、[收件箱整理](docs/inbox-organizer.md)；整理执行 API/控制台已接通，限定样本真实 KEEP/同步交接/恢复验收已完成、生产整理写开关关闭，发布、公开获取、NAS 和正式封板分别验收 |
 
 ## 3. 工程落差修复与文档整理
 
 | 项目 | 本次状态与依据 | 完成条件 | 发布影响 |
 | --- | --- | --- | --- |
 | 账号事件累计统计漂移 | 已修复：[console::account_events](crates/vane-db/src/repos/console.rs) 与 [events::metrics](crates/vane-db/src/repos/events.rs) 统一读取 `task_event_totals`，历史清理不减少累计 | 新回归先复现旧实现清理后批次从 3 变为 0，再验证修复；覆盖账号隔离、多任务/多队列、空值、大整数与重复进度写入，见 [P2 验证记录](docs/operations-p2.md#验证记录) | 纳入下一干净候选；本地修复通过不替代候选验收 |
-| 运维参考文案滞后 | 已修复：[OperationsPage](web/src/pages/OperationsPage.tsx) 引导到全局设置，明确数据库覆盖、SIGHUP 和恢复静态配置关系 | typecheck/lint/build、93 项浏览器回归及 Linux 构建通过；全局设置跳转/返回和移动/桌面布局已核对，见 [控制台记录](docs/console-refactor.md#运维参考页配置指引修正2026-12-06) | 嵌入式前端已重建，纳入下一干净候选 |
+| 运维参考文案滞后 | 已修复，原 OperationsPage 的配置说明随管理台重构纳入[系统设置](web/src/pages/SettingsPage.tsx)，明确数据库覆盖、SIGHUP 和恢复静态配置关系 | typecheck/lint/build、93 项浏览器回归及 Linux 构建通过；全局设置跳转/返回和移动/桌面布局已核对，见 [控制台记录](docs/console-refactor.md#运维参考页配置指引修正2026-12-06) | 嵌入式前端已重建，纳入下一干净候选 |
 | 数据库迁移总览滞后 | 本次文档整理已补齐：[版本化迁移](docs/database.md#1-postgresql-18-与-sqlx-通用约束) 原只列到 `0014` | 与现有 `0015–0018` 脚本及专题章节一致；不改写迁移文件 | 文档修正，不作为运行时修复或迁移验证证据 |
 
 以上新发现单独跟踪，不改写既有审计的 15 DONE / 1 DEFERRED 统计，也不将统计缺陷降为纯文案问题。
