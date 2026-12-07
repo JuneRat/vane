@@ -35,8 +35,8 @@ fn tag() -> String {
 }
 
 /// An account + task with one `RUNNING` run — what a crash mid-run leaves
-/// behind, since nothing holds the task lock here.
-async fn crashed_run(pool: &PgPool) -> (TaskId, Uuid) {
+/// behind after the caller releases the preparation lock.
+async fn crashed_run(pool: &PgPool) -> (TaskId, Uuid, PgAdvisoryLockGuard) {
     let now = OffsetDateTime::now_utc();
     let account = Account::register(
         &format!("acct-{}", tag()),
@@ -80,10 +80,15 @@ async fn crashed_run(pool: &PgPool) -> (TaskId, Uuid) {
     )
     .unwrap();
     sync_tasks::insert(pool, &task).await.unwrap();
+    // Sibling reconciliation is database-wide. Keep our task live until its
+    // complete crash state is ready, so it cannot archive a half-built fixture.
+    let guard = PgAdvisoryLockGuard::acquire(pool, LockDomain::SyncTask, task.id().as_uuid())
+        .await
+        .unwrap();
     let run = sync_runs::start(pool, task.id(), SyncRunMode::Full, 0, 0)
         .await
         .unwrap();
-    (task.id(), run.id.as_uuid())
+    (task.id(), run.id.as_uuid(), guard)
 }
 
 async fn status_of(pool: &PgPool, run: Uuid) -> (SyncRunStatus, Option<String>) {
@@ -98,7 +103,7 @@ async fn status_of(pool: &PgPool, run: Uuid) -> (SyncRunStatus, Option<String>) 
 #[ignore]
 async fn reconciliation_leaves_runs_of_locked_tasks_alone() {
     let Some(pool) = pool().await else { return };
-    let (task, run) = crashed_run(&pool).await;
+    let (_task, run, guard) = crashed_run(&pool).await;
     assert_eq!(status_of(&pool, run).await.0, SyncRunStatus::Running);
 
     // A live run holds the task lock: reconciliation must not touch its rows
@@ -106,9 +111,6 @@ async fn reconciliation_leaves_runs_of_locked_tasks_alone() {
     // every RUNNING row on any process start (e.g. a second instance booting
     // against the same database). Totals are not asserted: reconciliation is
     // database-wide and sibling tests leave their own leftovers behind.
-    let guard = PgAdvisoryLockGuard::acquire(&pool, LockDomain::SyncTask, task.as_uuid())
-        .await
-        .unwrap();
     sync_runs::reconcile_stale_running(
         &pool,
         &vane_db::PgLockManager::new(&pool),
@@ -163,8 +165,8 @@ async fn reconciliation_pauses_checkpointed_runs_and_cleans_their_staging() {
         return;
     };
     // Two crashed tasks: one resumable (checkpoint + staging rows), one not.
-    let (t1, r1) = crashed_run(&pool).await;
-    let (_t2, r2) = crashed_run(&pool).await;
+    let (t1, r1, g1) = crashed_run(&pool).await;
+    let (_t2, r2, g2) = crashed_run(&pool).await;
     sync_runs::commit_page(
         &pool,
         vane_core::ids::SyncRunId::from_uuid(r1),
@@ -181,6 +183,8 @@ async fn reconciliation_pauses_checkpointed_runs_and_cleans_their_staging() {
     )
     .await
     .unwrap();
+    assert!(g1.unlock().await.unwrap());
+    assert!(g2.unlock().await.unwrap());
 
     // Reconciliation is database-wide and the sibling test runs its own pass
     // concurrently, so totals are meaningless here — only our two rows matter:
