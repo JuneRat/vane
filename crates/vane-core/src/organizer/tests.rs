@@ -1,0 +1,803 @@
+use super::*;
+
+fn entries(rows: &[(&str, u64)]) -> Vec<InputEntry> {
+    let mut result = Vec::<InputEntry>::new();
+    for (path, size) in rows {
+        let name = path.rsplit('/').next().unwrap();
+        let parent = path.rsplit_once('/').map(|(p, _)| p);
+        let parent_id = parent.map_or("99".into(), |p| {
+            result
+                .iter()
+                .find(|e| e.relative_path == p)
+                .unwrap()
+                .file_id
+                .clone()
+        });
+        result.push(InputEntry {
+            file_id: (100 + result.len()).to_string(),
+            parent_id,
+            name: name.into(),
+            relative_path: (*path).into(),
+            is_dir: *size == 0,
+            size_bytes: size.to_string(),
+            sha1: None,
+            mtime: None,
+        });
+    }
+    result
+}
+
+fn plan(rows: &[(&str, u64)], config: OrganizerRuleConfig) -> OrganizerPlan {
+    OrganizerEngine::new(config)
+        .unwrap()
+        .plan(entries(rows), vec![], None)
+        .unwrap()
+}
+
+const BIG: u64 = 4 * 1024 * 1024 * 1024;
+
+#[test]
+fn design_truth_table_single_video_subtitle_and_advertisements() {
+    let p = plan(
+        &[("ABP-123-ch.mp4", BIG), ("ABP-123-ch.srt", 100)],
+        OrganizerRuleConfig::default(),
+    );
+    assert_eq!(p.items().len(), 1);
+    assert_eq!(p.items()[0].status(), ItemStatus::Ready);
+    assert_eq!(p.items()[0].folder_name(), Some("ABP-123"));
+    assert_eq!(
+        p.items()[0]
+            .files()
+            .iter()
+            .map(|f| f.target_name())
+            .collect::<Vec<_>>(),
+        ["ABP-123-C.mp4", "ABP-123-C.srt"]
+    );
+    let p = plan(
+        &[
+            ("489155.com@MUKD-586-LTX", 0),
+            ("489155.com@MUKD-586-LTX/489155.com@MUKD-586-LTX.mp4", BIG),
+            ("489155.com@MUKD-586-LTX/ad.mp4", 8 * 1024 * 1024),
+            ("489155.com@MUKD-586-LTX/readme.txt", 100),
+        ],
+        OrganizerRuleConfig {
+            cleanup_mode: CleanupMode::Delete,
+            ..Default::default()
+        },
+    );
+    let item = &p.items()[0];
+    assert_eq!(item.folder_name(), Some("MUKD-586"));
+    assert_eq!(item.files()[0].target_name(), "MUKD-586-LTX.mp4");
+    assert_eq!(item.cleanup().len(), 2);
+    assert!(item.remove_source_dir());
+    let p = plan(
+        &[("Heyzo-1245 奥手....mp4", BIG)],
+        OrganizerRuleConfig::default(),
+    );
+    assert_eq!(p.items()[0].files()[0].target_name(), "HEYZO-1245.mp4");
+}
+
+#[test]
+fn multipart_truth_table_preserves_language_markers() {
+    let p = plan(
+        &[
+            ("SSIS-001", 0),
+            ("SSIS-001/SSIS-001-ch-cd1.mp4", BIG),
+            ("SSIS-001/SSIS-001-ch-cd2.mp4", BIG),
+            ("SSIS-001/SSIS-001-ch-cd1.chs.srt", 100),
+        ],
+        OrganizerRuleConfig {
+            cleanup_mode: CleanupMode::MoveToTrashDir,
+            ..Default::default()
+        },
+    );
+    assert_eq!(p.items()[0].status(), ItemStatus::Ready);
+    assert_eq!(
+        p.items()[0]
+            .files()
+            .iter()
+            .map(|f| f.target_name())
+            .collect::<Vec<_>>(),
+        [
+            "SSIS-001-C-CD1.mp4",
+            "SSIS-001-C-CD1.chs.srt",
+            "SSIS-001-C-CD2.mp4"
+        ]
+    );
+    assert!(p.items()[0].remove_source_dir());
+}
+
+#[test]
+fn ambiguous_and_unmatched_items_have_no_actions() {
+    for (rows, status) in [
+        (
+            vec![
+                ("download", 0),
+                ("download/ABP-123.mp4", BIG),
+                ("download/MUKD-586.mp4", BIG),
+            ],
+            ItemStatus::SkipAmbiguousFolder,
+        ),
+        (
+            vec![
+                ("download", 0),
+                ("download/ABP-123.mp4", BIG),
+                ("download/ABP-123.mkv", BIG),
+            ],
+            ItemStatus::SkipFilenameConflict,
+        ),
+        (
+            vec![
+                ("download", 0),
+                ("download/ABP-123-cd1.mp4", BIG),
+                ("download/ABP-123-part1.mkv", BIG),
+            ],
+            ItemStatus::SkipFilenameConflict,
+        ),
+        (
+            vec![("random_video_01.mp4", BIG)],
+            ItemStatus::SkipUnmatched,
+        ),
+        (
+            vec![("ABP-123-MUKD-586.mp4", BIG)],
+            ItemStatus::SkipAmbiguousFolder,
+        ),
+    ] {
+        let p = plan(
+            &rows,
+            OrganizerRuleConfig {
+                cleanup_mode: CleanupMode::Delete,
+                ..Default::default()
+            },
+        );
+        assert_eq!(p.items()[0].status(), status);
+        assert!(p.items()[0].files().is_empty());
+        assert!(p.items()[0].cleanup().is_empty());
+        assert!(!p.items()[0].remove_source_dir());
+    }
+}
+
+#[test]
+fn target_and_internal_plan_collisions_fail_closed_for_every_item() {
+    let engine = OrganizerEngine::new(Default::default()).unwrap();
+    for name in ["ABP-123", "abp-123"] {
+        let p = engine
+            .plan(entries(&[("ABP-123.mp4", BIG)]), vec![name.into()], None)
+            .unwrap();
+        assert_eq!(p.items()[0].status(), ItemStatus::SkipTargetExists);
+        assert!(p.items()[0].files().is_empty());
+    }
+    let p = plan(
+        &[("ABP-123.mp4", BIG), ("ABP-123-ch.mkv", BIG)],
+        Default::default(),
+    );
+    assert!(
+        p.items()
+            .iter()
+            .all(|i| i.status() == ItemStatus::SkipPlanConflict && i.files().is_empty())
+    );
+}
+
+#[test]
+fn editable_preset_preserves_source_suffix_order_and_threshold() {
+    let p = plan(
+        &[
+            ("ABP-123-ch-LTX", 0),
+            ("ABP-123-ch-LTX/video.mp4", 104_857_600),
+        ],
+        Default::default(),
+    );
+    assert_eq!(p.items()[0].files()[0].target_name(), "ABP-123-C-LTX.mp4");
+    let p = plan(&[("ABP-123.mp4", 104_857_599)], Default::default());
+    assert_eq!(p.items()[0].status(), ItemStatus::SkipUnmatched);
+    let p = plan(
+        &[("abp-123-chinese-CH-c-ltx-U-UC-4k.MP4", BIG)],
+        Default::default(),
+    );
+    assert_eq!(
+        p.items()[0].files()[0].target_name(),
+        "ABP-123-C-LTX-U-UC-4K.MP4"
+    );
+}
+
+#[test]
+fn multipart_numbers_letters_and_preserved_suffixes_are_distinguished() {
+    for names in [
+        ["ABP-123-a.mp4", "ABP-123-b.mp4"],
+        ["ABP-123-01.mp4", "ABP-123-02.mp4"],
+        ["ABP-123-pt_1.mp4", "ABP-123-disk-2.mp4"],
+    ] {
+        let rows = [
+            ("folder", 0),
+            ("folder/ABP-123-a.mp4", BIG),
+            ("folder/ABP-123-b.mp4", BIG),
+        ];
+        let mut input = entries(&rows);
+        for (e, n) in input.iter_mut().skip(1).zip(names) {
+            e.name = n.into();
+            e.relative_path = format!("folder/{n}");
+        }
+        let p = OrganizerEngine::new(Default::default())
+            .unwrap()
+            .plan(input, vec![], None)
+            .unwrap();
+        assert_eq!(p.items()[0].status(), ItemStatus::Ready);
+        assert!(
+            p.items()[0]
+                .files()
+                .iter()
+                .any(|f| f.target_name() == "ABP-123-CD1.mp4")
+        );
+        assert!(
+            p.items()[0]
+                .files()
+                .iter()
+                .any(|f| f.target_name() == "ABP-123-CD2.mp4")
+        );
+    }
+    // The engine accepts any distinct final stems; it does not infer CD numbers.
+    let p = plan(
+        &[
+            ("folder", 0),
+            ("folder/ABP-123-C.mp4", BIG),
+            ("folder/ABP-123-U.mp4", BIG),
+        ],
+        Default::default(),
+    );
+    assert_eq!(p.items()[0].status(), ItemStatus::Ready);
+}
+
+#[test]
+fn subtitle_binding_is_exact_local_and_never_claims_an_ad_subtitle() {
+    let localized = plan(
+        &[
+            ("ABP-123", 0),
+            ("ABP-123/video.mp4", BIG),
+            ("ABP-123/unique.en.srt", 100),
+        ],
+        Default::default(),
+    );
+    assert_eq!(
+        localized.items()[0].files()[1].target_name(),
+        "ABP-123.en.srt"
+    );
+    let p = plan(
+        &[
+            ("ABP-123", 0),
+            ("ABP-123/video.mp4", BIG),
+            ("ABP-123/unique.srt", 100),
+        ],
+        Default::default(),
+    );
+    assert_eq!(p.items()[0].files().len(), 2);
+    let p = plan(
+        &[
+            ("ABP-123", 0),
+            ("ABP-123/video.mp4", BIG),
+            ("ABP-123/ad.mp4", 100),
+            ("ABP-123/ad.srt", 100),
+        ],
+        OrganizerRuleConfig {
+            cleanup_mode: CleanupMode::Delete,
+            ..Default::default()
+        },
+    );
+    assert_eq!(p.items()[0].files().len(), 1);
+    assert_eq!(p.items()[0].cleanup().len(), 2);
+    let p = plan(
+        &[
+            ("ABP-123.mp4", BIG),
+            ("other.srt", 100),
+            ("ABP-123.en.ass", 100),
+        ],
+        Default::default(),
+    );
+    assert_eq!(p.items()[0].files().len(), 2);
+    assert_eq!(p.items()[0].files()[1].target_name(), "ABP-123.en.ass");
+    let p = plan(
+        &[
+            ("ABP-123", 0),
+            ("ABP-123/video.mp4", BIG),
+            ("ABP-123/video.srt", 100),
+            ("ABP-123/video.SRT", 100),
+        ],
+        Default::default(),
+    );
+    assert_eq!(p.items()[0].status(), ItemStatus::SkipAmbiguousSubtitles);
+}
+
+#[test]
+fn keep_preserves_all_residue_and_nested_directory_topology() {
+    let p = plan(
+        &[
+            ("ABP-123", 0),
+            ("ABP-123/nested", 0),
+            ("ABP-123/nested/video.mp4", BIG),
+            ("ABP-123/readme.txt", 100),
+        ],
+        Default::default(),
+    );
+    assert_eq!(p.items()[0].status(), ItemStatus::Ready);
+    assert!(p.items()[0].cleanup().is_empty());
+    assert!(!p.items()[0].remove_source_dir());
+}
+
+#[test]
+fn hashes_bind_metadata_config_target_and_topology_but_ignore_listing_order() {
+    let engine = OrganizerEngine::new(Default::default()).unwrap();
+    let input = entries(&[("ABP-123.mp4", BIG), ("ABP-123.srt", 100)]);
+    let p = engine.plan(input.clone(), vec![], None).unwrap();
+    let mut reverse = input.clone();
+    reverse.reverse();
+    assert_eq!(p.hash(), engine.plan(reverse, vec![], None).unwrap().hash());
+    for (key, value) in [
+        ("size_bytes", "9007199254740993"),
+        ("sha1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        ("mtime", "2026-12-06T00:00:00Z"),
+        ("parent_id", "98"),
+    ] {
+        let mut json = serde_json::to_value(&input).unwrap();
+        json[0][key] = serde_json::json!(value);
+        let modified: Vec<InputEntry> = serde_json::from_value(json).unwrap();
+        assert_ne!(
+            p.hash(),
+            engine.plan(modified, vec![], None).unwrap().hash()
+        );
+    }
+    assert_ne!(
+        p.hash(),
+        engine
+            .plan(input.clone(), vec!["other".into()], None)
+            .unwrap()
+            .hash()
+    );
+    let mut snapshot = p.snapshot().clone();
+    assert_eq!(
+        p.hash(),
+        OrganizerPlan::restore(snapshot.clone(), p.hash())
+            .unwrap()
+            .hash()
+    );
+    snapshot.entries[0].size_bytes = "1".into();
+    assert_eq!(
+        OrganizerPlan::restore(snapshot, p.hash()).unwrap_err(),
+        OrganizerError::HashMismatch
+    );
+    let mut config = OrganizerRuleConfig::default();
+    config.folder_pipeline.steps.last_mut().unwrap().enabled = false;
+    let p2 = OrganizerEngine::new(config)
+        .unwrap()
+        .plan(input, vec![], None)
+        .unwrap();
+    assert_ne!(p.hash(), p2.hash());
+}
+
+fn replace(pattern: &str, replacement: &str) -> RenameStep {
+    RenameStep {
+        name: "replace".into(),
+        enabled: true,
+        operation: RenameOperation::Replace {
+            pattern: pattern.into(),
+            replacement: replacement.into(),
+            replace_all: true,
+            require_match: false,
+        },
+    }
+}
+fn extract(pattern: &str, replacement: &str) -> RenameStep {
+    RenameStep {
+        name: "extract".into(),
+        enabled: true,
+        operation: RenameOperation::Extract {
+            pattern: pattern.into(),
+            replacement: replacement.into(),
+        },
+    }
+}
+fn generic_config(steps: Vec<RenameStep>) -> OrganizerRuleConfig {
+    OrganizerRuleConfig {
+        folder_pipeline: RenamePipeline {
+            input: NamingInput::DirectoryName,
+            steps: vec![],
+        },
+        filename_pipeline: RenamePipeline {
+            input: NamingInput::VideoStem,
+            steps,
+        },
+        folder_fallback_to_directory: false,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn regex_pipeline_is_ordered_editable_and_business_neutral() {
+    let input = [
+        ("自定义归档目录", 0),
+        ("自定义归档目录/ad-系列_42_ch_part01.mp4", BIG),
+        ("自定义归档目录/ad-系列_42_ch_part01.zh.srt", 100),
+    ];
+    let config = generic_config(vec![
+        replace("^ad-", ""),
+        replace("_ch_", "_字幕_"),
+        replace(r"part0*([0-9]+)$", "片段${1}"),
+        replace("_", "-"),
+    ]);
+    let p = plan(&input, config.clone());
+    assert_eq!(p.items()[0].folder_name(), Some("自定义归档目录"));
+    assert_eq!(
+        p.items()[0].files()[0].target_name(),
+        "系列-42-字幕-片段1.mp4"
+    );
+    assert_eq!(
+        p.items()[0].files()[1].target_name(),
+        "系列-42-字幕-片段1.zh.srt"
+    );
+    let mut reordered = config.clone();
+    reordered.filename_pipeline.steps.swap(1, 3);
+    let reversed = plan(&input, reordered);
+    assert_eq!(
+        reversed.items()[0].files()[0].target_name(),
+        "系列-42-ch-片段1.mp4"
+    );
+    assert_ne!(p.hash(), reversed.hash());
+    let mut disabled = config;
+    disabled.filename_pipeline.steps[0].enabled = false;
+    assert_eq!(
+        plan(&input, disabled).items()[0].files()[0].target_name(),
+        "ad-系列-42-字幕-片段1.mp4"
+    );
+}
+
+#[test]
+fn capture_templates_support_multiple_named_optional_groups_and_literal_dollars() {
+    let config = generic_config(vec![extract(
+        r"^(?P<title>.+)_(?P<year>[0-9]{4})(?:_(x))?$",
+        "${year}-${title}-${3}-$$",
+    )]);
+    let p = plan(&[("电影", 0), ("电影/中文标题_2026.mp4", BIG)], config);
+    assert_eq!(
+        p.items()[0].files()[0].target_name(),
+        "2026-中文标题--$.mp4"
+    );
+    let p = plan(
+        &[("dir", 0), ("dir/aa-aa.mp4", BIG)],
+        generic_config(vec![extract("(aa)", "$0")]),
+    );
+    assert_eq!(p.items()[0].files()[0].target_name(), "aa.mp4");
+}
+
+#[test]
+fn replace_first_all_required_and_empty_matches_have_explicit_semantics() {
+    let mut step = replace("a", "x");
+    if let RenameOperation::Replace { replace_all, .. } = &mut step.operation {
+        *replace_all = false;
+    }
+    let input = [("dir", 0), ("dir/aaa.mp4", BIG)];
+    assert_eq!(
+        plan(&input, generic_config(vec![step])).items()[0].files()[0].target_name(),
+        "xaa.mp4"
+    );
+    assert_eq!(
+        plan(&input, generic_config(vec![replace("a", "x")])).items()[0].files()[0].target_name(),
+        "xxx.mp4"
+    );
+    assert_eq!(
+        plan(&input, generic_config(vec![replace("b", "x")])).items()[0].status(),
+        ItemStatus::Ready
+    );
+    let mut required = replace("b", "x");
+    if let RenameOperation::Replace { require_match, .. } = &mut required.operation {
+        *require_match = true;
+    }
+    let p = plan(&input, generic_config(vec![required]));
+    assert_eq!(p.items()[0].status(), ItemStatus::SkipUnmatched);
+    assert!(p.items()[0].files().is_empty());
+    assert_eq!(
+        plan(&input, generic_config(vec![replace("^|$", "-")])).items()[0].files()[0].target_name(),
+        "-aaa-.mp4"
+    );
+}
+
+#[test]
+fn empty_pipelines_case_steps_and_all_input_sources_are_supported() {
+    let input = [("名字", 0), ("名字/MiXeD.mp4", BIG)];
+    assert_eq!(
+        plan(&input, generic_config(vec![])).items()[0].files()[0].target_name(),
+        "MiXeD.mp4"
+    );
+    let lower = RenameStep {
+        name: "lower".into(),
+        enabled: true,
+        operation: RenameOperation::Lowercase {},
+    };
+    assert_eq!(
+        plan(&input, generic_config(vec![lower])).items()[0].files()[0].target_name(),
+        "mixed.mp4"
+    );
+    for source in [
+        NamingInput::FolderName,
+        NamingInput::MatchedSource,
+        NamingInput::DirectoryName,
+    ] {
+        let mut config = generic_config(vec![]);
+        config.filename_pipeline.input = source;
+        assert_eq!(
+            plan(&input, config).items()[0].files()[0].target_name(),
+            "名字.mp4"
+        );
+    }
+    let mut config = generic_config(vec![]);
+    config.folder_pipeline.input = NamingInput::VideoStem;
+    assert_eq!(
+        plan(&[("任意标题.mp4", BIG)], config).items()[0].folder_name(),
+        Some("任意标题")
+    );
+}
+
+#[test]
+fn traces_describe_failures_and_do_not_change_saved_plan_hashes() {
+    let config = generic_config(vec![
+        replace("ad-", ""),
+        replace("missing", ""),
+        extract("(title)", "${1}"),
+    ]);
+    let engine = OrganizerEngine::new(config).unwrap();
+    let input = entries(&[("folder", 0), ("folder/ad-title.mp4", BIG)]);
+    let preview = engine.preview(input.clone(), vec![]).unwrap();
+    assert_eq!(
+        preview.plan.hash(),
+        engine.plan(input, vec![], None).unwrap().hash()
+    );
+    assert_eq!(preview.traces.len(), 2);
+    let trace = &preview.traces[1];
+    assert_eq!(trace.steps[0].input, "ad-title");
+    assert_eq!(trace.steps[0].output.as_deref(), Some("title"));
+    assert_eq!(trace.steps[1].status, StepStatus::NoMatch);
+    assert_eq!(trace.steps[2].status, StepStatus::Applied);
+    assert_eq!(
+        OrganizerPlan::restore(preview.plan.snapshot().clone(), preview.plan.hash())
+            .unwrap()
+            .hash(),
+        preview.plan.hash()
+    );
+    let engine = OrganizerEngine::new(generic_config(vec![extract("(x)", "${1}")])).unwrap();
+    let preview = engine
+        .preview(entries(&[("dir", 0), ("dir/aaa.mp4", BIG)]), vec![])
+        .unwrap();
+    assert_eq!(
+        preview.traces[1].steps[0].status,
+        StepStatus::RequiredMatchMissing
+    );
+    assert!(preview.traces[1].output.is_none());
+    assert!(preview.plan.items()[0].files().is_empty());
+    let engine = OrganizerEngine::new(generic_config(vec![extract("([0-9]+)", "$1")])).unwrap();
+    let preview = engine
+        .preview(entries(&[("dir", 0), ("dir/a1b2.mp4", BIG)]), vec![])
+        .unwrap();
+    assert_eq!(
+        preview.plan.items()[0].status(),
+        ItemStatus::SkipFilenameConflict
+    );
+    assert_eq!(preview.traces[1].steps[0].status, StepStatus::Ambiguous);
+}
+
+#[test]
+fn generic_outputs_still_reject_paths_overflow_and_ambiguous_multi_video_names() {
+    for value in [
+        "../escape",
+        "a/b",
+        "",
+        ".",
+        "..",
+        "trailing.",
+        " spaced ",
+        &"界".repeat(86),
+    ] {
+        let p = plan(
+            &[("dir", 0), ("dir/video.mp4", BIG)],
+            generic_config(vec![replace("^.*$", value)]),
+        );
+        assert_eq!(p.items()[0].status(), ItemStatus::SkipInvalidName);
+        assert!(p.items()[0].files().is_empty());
+    }
+    let p = plan(
+        &[("dir", 0), ("dir/video.mp4", BIG)],
+        generic_config(vec![replace(".", &"a".repeat(256))]),
+    );
+    assert_eq!(p.items()[0].status(), ItemStatus::SkipInvalidName);
+    // Intermediate separators may be removed by later stages.
+    let p = plan(
+        &[("dir", 0), ("dir/video.mp4", BIG)],
+        generic_config(vec![replace("^", "../"), replace(r"^\.\./", "")]),
+    );
+    assert_eq!(p.items()[0].status(), ItemStatus::Ready);
+    let p = plan(
+        &[("dir", 0), ("dir/One.mp4", BIG), ("dir/one.mkv", BIG)],
+        generic_config(vec![]),
+    );
+    assert_eq!(p.items()[0].status(), ItemStatus::SkipFilenameConflict);
+    let p = plan(
+        &[("dir", 0), ("dir/第一部.mp4", BIG), ("dir/第二部.mkv", BIG)],
+        generic_config(vec![]),
+    );
+    assert_eq!(p.items()[0].status(), ItemStatus::Ready);
+    let p = plan(
+        &[("ABP-123", 0), ("ABP-123/MUKD-586.mp4", BIG)],
+        Default::default(),
+    );
+    assert_eq!(p.items()[0].status(), ItemStatus::SkipAmbiguousFolder);
+}
+
+#[test]
+fn hostile_regex_and_unbounded_configuration_are_rejected() {
+    for pattern in ["(", r"(?<=x)(foo)", r"(a{999999999})", &"a".repeat(257)] {
+        assert!(OrganizerEngine::new(generic_config(vec![replace(pattern, "")])).is_err());
+    }
+    for template in [
+        "$2",
+        "$missing",
+        "${1",
+        "$",
+        "$1suffix",
+        "${}",
+        &"x".repeat(1025),
+        "a\nb",
+    ] {
+        assert!(OrganizerEngine::new(generic_config(vec![extract("(x)", template)])).is_err());
+    }
+    assert!(OrganizerEngine::new(generic_config(vec![replace("a", ""); 33])).is_err());
+    let mut config = generic_config(vec![]);
+    config.version = 1;
+    assert!(OrganizerEngine::new(config).is_err());
+    let mut config = generic_config(vec![]);
+    config.min_video_bytes = u64::MAX;
+    assert!(OrganizerEngine::new(config).is_err());
+    let mut config = generic_config(vec![]);
+    config.folder_pipeline.input = NamingInput::FolderName;
+    assert!(OrganizerEngine::new(config).is_err());
+    assert!(OrganizerEngine::new(generic_config(vec![replace(r"(a+)+$", "")])).is_ok());
+    for json in [
+        serde_json::json!({"unexpected":"secret"}),
+        serde_json::json!({"code_patterns":["(x)"]}),
+        serde_json::json!({"strip_patterns":[]}),
+    ] {
+        assert!(serde_json::from_value::<OrganizerRuleConfig>(json).is_err());
+    }
+    assert!(
+        serde_json::from_value::<RenameOperation>(
+            serde_json::json!({"kind":"UPPERCASE","pattern":"x"})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn sample_trace_memory_and_entry_budgets_are_bounded() {
+    let engine = OrganizerEngine::new(generic_config(vec![replace("a", "a"); 32])).unwrap();
+    let rows: Vec<_> = (0..256)
+        .map(|i| InputEntry {
+            file_id: (100 + i).to_string(),
+            parent_id: "99".into(),
+            name: format!("{}-{i}.mp4", "a".repeat(230)),
+            relative_path: format!("{}-{i}.mp4", "a".repeat(230)),
+            is_dir: false,
+            size_bytes: BIG.to_string(),
+            sha1: None,
+            mtime: None,
+        })
+        .collect();
+    let mut config = engine.config().clone();
+    config.folder_pipeline.input = NamingInput::VideoStem;
+    let engine = OrganizerEngine::new(config).unwrap();
+    assert_eq!(
+        engine.preview(rows.clone(), vec![]).unwrap_err(),
+        OrganizerError::WorkLimit
+    );
+    assert!(engine.plan(rows.clone(), vec![], None).is_ok());
+    let mut overflow = rows;
+    overflow.push(overflow[0].clone());
+    assert_eq!(
+        engine.preview(overflow, vec![]).unwrap_err(),
+        OrganizerError::WorkLimit
+    );
+}
+
+#[test]
+fn invalid_snapshots_do_not_become_partial_plans() {
+    let engine = OrganizerEngine::new(Default::default()).unwrap();
+    for name in ["../bad.mp4", "a\\b.mp4", "a\n.mp4", &"界".repeat(86)] {
+        let mut input = entries(&[("ABP-123.mp4", BIG)]);
+        input[0].name = name.into();
+        input[0].relative_path = name.into();
+        assert!(engine.plan(input, vec![], None).is_err());
+    }
+    let mut input = entries(&[("ABP-123.mp4", BIG)]);
+    input.push(input[0].clone());
+    assert!(engine.plan(input, vec![], None).is_err());
+    let mut input = entries(&[("folder", 0), ("folder/ABP-123.mp4", BIG)]);
+    input.remove(0);
+    assert!(engine.plan(input, vec![], None).is_err());
+    let mut input = entries(&[("ABP-123.mp4", BIG)]);
+    input[0].size_bytes = "18446744073709551615".into();
+    let p = engine.plan(input, vec![], None).unwrap();
+    assert_eq!(
+        p.items()[0].files()[0].source().size_bytes,
+        "18446744073709551615"
+    );
+}
+
+#[test]
+fn rule_restoration_validates_ids_and_cleanup_contract() {
+    let params = OrganizerRuleParams {
+        id: uuid::Uuid::now_v7().to_string(),
+        name: "Inbox".into(),
+        account_id: uuid::Uuid::now_v7().to_string(),
+        source_dir_id: "9007199254740993".into(),
+        source_dir_path: "/Inbox".into(),
+        target_dir_id: "9007199254740994".into(),
+        target_dir_path: "/Archive".into(),
+        trash_dir_id: None,
+        trash_dir_path: None,
+        config: Default::default(),
+        auto_trigger_sync: true,
+    };
+    let rule = OrganizerRule::new(params.clone()).unwrap();
+    assert_eq!(rule.params().source_dir_id, "9007199254740993");
+    let mut p = params.clone();
+    p.source_dir_id = "00".into();
+    assert!(OrganizerRule::new(p).is_err());
+    let mut p = params.clone();
+    p.target_dir_id = p.source_dir_id.clone();
+    assert!(OrganizerRule::new(p).is_err());
+    let mut p = params;
+    p.config.cleanup_mode = CleanupMode::MoveToTrashDir;
+    assert!(OrganizerRule::new(p).is_err());
+}
+
+#[test]
+fn full_work_budget_and_shared_root_subtitles_are_bounded_and_fail_closed() {
+    let engine = OrganizerEngine::new(Default::default()).unwrap();
+    let rows: Vec<_> = (0..MAX_ENTRIES)
+        .map(|i| InputEntry {
+            file_id: (100 + i).to_string(),
+            parent_id: "99".into(),
+            name: format!("folder{i}"),
+            relative_path: format!("folder{i}"),
+            is_dir: true,
+            size_bytes: "0".into(),
+            sha1: None,
+            mtime: None,
+        })
+        .collect();
+    let p = engine.plan(rows, vec![], None).unwrap();
+    assert_eq!(p.items().len(), MAX_ENTRIES);
+    assert!(
+        p.items()
+            .iter()
+            .all(|i| i.status() == ItemStatus::SkipUnmatched)
+    );
+    let mut overflow = p.snapshot().entries.clone();
+    overflow.push(InputEntry {
+        file_id: "999999".into(),
+        name: "overflow".into(),
+        relative_path: "overflow".into(),
+        ..overflow[0].clone()
+    });
+    assert_eq!(
+        engine.plan(overflow, vec![], None).unwrap_err(),
+        OrganizerError::WorkLimit
+    );
+    let p = plan(
+        &[
+            ("ABP-123.mp4", BIG),
+            ("ABP-123.en.mp4", BIG),
+            ("ABP-123.en.srt", 100),
+        ],
+        Default::default(),
+    );
+    assert!(
+        p.items()
+            .iter()
+            .all(|i| i.status() == ItemStatus::SkipPlanConflict && i.files().is_empty())
+    );
+}

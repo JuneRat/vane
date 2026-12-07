@@ -16,5 +16,9 @@ pub mod sync_tasks;
 pub mod events;
 
 pub mod console;
+pub mod organizer;
+pub mod organizer_executions;
+pub mod organizer_recovery;
+pub mod organizer_sync;
 pub mod route_config;
 pub mod settings;

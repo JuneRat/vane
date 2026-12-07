@@ -15,7 +15,9 @@ path = "src/main.rs"
 
 [features]
 # Deterministic suspension points for the singleflight race tests.
-test-hooks = []
+test-hooks = ["vane-drivers/test-hooks"]
+# Opt-in protocol diagnostics, never enables the organizer executor.
+organizer-probe = ["vane-drivers/organizer-probe"]
 
 [dependencies]
 vane-core = { path = "../vane-core" }

@@ -175,6 +175,62 @@ async fn business_preview_snapshot(pool: &PgPool) -> serde_json::Value {
 
 #[tokio::test]
 #[ignore]
+async fn organizer_preview_obeys_csrf_without_upstream_or_db_writes() {
+    use serde_json::json;
+    event_cases::with_event_database(|pool| async move {
+        let fx=browser_fixture(&pool,None).await;
+        let (cookie,csrf)=login(&fx.app,TOKEN).await;
+        let body=json!({"config":{},"entries":[{"file_id":"9007199254740993","parent_id":"99","name":"ABP-123-ch.mp4","relative_path":"ABP-123-ch.mp4","is_dir":false,"size_bytes":"9007199254740993","sha1":null,"mtime":null}]});
+        let path="/api/v1/previews/organizer-rule";
+        let before=business_preview_snapshot(&pool).await;
+        let requests=fx._wire.received_requests().await.unwrap().len();
+        assert_eq!(call(&fx.app,"POST",path,None,None,None,None,Some(body.clone())).await.0,401);
+        assert_eq!(call(&fx.app,"POST",path,Some(&cookie),None,Some(ORIGIN),None,Some(body.clone())).await.0,403);
+        let (status,headers,result)=call(&fx.app,"POST",path,Some(&cookie),Some(&csrf),Some(ORIGIN),None,Some(body)).await;
+        assert_eq!(status,200,"{result}");assert_eq!(headers[header::CACHE_CONTROL],"no-store");
+        assert_eq!(result["items"][0]["files"][0]["target_name"],"ABP-123-C.mp4");
+        assert_eq!(result["traces"][0]["target"],"FOLDER");assert_eq!(result["traces"][1]["target"],"FILENAME");assert_eq!(result["traces"][1]["steps"][0]["status"],"NO_MATCH");
+        assert_eq!(business_preview_snapshot(&pool).await,before);
+        assert_eq!(fx._wire.received_requests().await.unwrap().len(),requests);
+        assert_eq!(call(&fx.app,"POST",path,None,None,None,Some(TOKEN),Some(json!({"secret":"never-echo"}))).await.0,400);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}
+
+#[cfg(feature = "organizer-probe")]
+#[tokio::test]
+#[ignore]
+async fn organizer_probe_requires_csrf_before_any_account_or_provider_access() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = browser_fixture(&pool, None).await;
+        let (cookie, _) = login(&fx.app, TOKEN).await;
+        let path = format!("/api/v1/accounts/{}/organizer-probe", uuid::Uuid::now_v7());
+        let before = fx._wire.received_requests().await.unwrap().len();
+        for path in [path.clone(), format!("{path}/files")] {
+            assert_eq!(
+                call(
+                    &fx.app,
+                    "POST",
+                    &path,
+                    Some(&cookie),
+                    None,
+                    Some(ORIGIN),
+                    None,
+                    Some(serde_json::json!({"test_dir_id":"10","test_dir_path":"/Test"}))
+                )
+                .await
+                .0,
+                403
+            );
+        }
+        assert_eq!(fx._wire.received_requests().await.unwrap().len(), before);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
 async fn browser_session_restores_admin_endpoints_and_keeps_other_credentials_separate() {
     event_cases::with_event_database(|pool| async move {
         let fx = browser_fixture(&pool, None).await;

@@ -7,8 +7,8 @@
 use std::collections::BTreeSet;
 
 use vane_core::enums::{
-    AccountStatus, DriverKind, FileCategory, FileStatus, IpScope, PendingDeleteResolution,
-    ServerKind, SyncRunMode, SyncRunStatus,
+    AccountStatus, DriverKind, FileCategory, FileStatus, IpScope, OrganizerRunMode,
+    OrganizerRunStatus, PendingDeleteResolution, ServerKind, SyncRunMode, SyncRunStatus,
 };
 
 const MIGRATION: &str = include_str!("../migrations/0001_init.sql");
@@ -18,6 +18,22 @@ const PHASE2: &str = include_str!("../migrations/0002_phase2.sql");
 /// them so a later `ALTER` cannot smuggle in a status spelling the enums
 /// do not know.
 const MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0022_organizer_sync_handoff.sql",
+        include_str!("../migrations/0022_organizer_sync_handoff.sql"),
+    ),
+    (
+        "0021_organizer_execution_control.sql",
+        include_str!("../migrations/0021_organizer_execution_control.sql"),
+    ),
+    (
+        "0020_organizer_execution_journal.sql",
+        include_str!("../migrations/0020_organizer_execution_journal.sql"),
+    ),
+    (
+        "0019_inbox_organizer.sql",
+        include_str!("../migrations/0019_inbox_organizer.sql"),
+    ),
     (
         "0016_account_115_identities.sql",
         include_str!("../migrations/0016_account_115_identities.sql"),
@@ -96,6 +112,20 @@ fn known_wire_values() -> BTreeSet<String> {
     add!(SyncRunMode);
     add!(SyncRunStatus);
     add!(PendingDeleteResolution);
+    add!(OrganizerRunMode);
+    add!(OrganizerRunStatus);
+    add!(vane_core::enums::OrganizerExecutionStatus);
+    add!(vane_core::enums::OrganizerExecutionEnvironment);
+    add!(vane_core::enums::OrganizerStepStatus);
+    add!(vane_core::enums::OrganizerControlKind);
+    add!(vane_core::enums::OrganizerSyncStatus);
+    for v in [
+        vane_core::organizer::CleanupMode::Delete,
+        vane_core::organizer::CleanupMode::MoveToTrashDir,
+        vane_core::organizer::CleanupMode::Keep,
+    ] {
+        all.insert(v.as_str().to_owned());
+    }
     all
 }
 

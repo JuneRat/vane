@@ -90,6 +90,15 @@ pub(super) async fn resolve(
     account: AccountId,
     parent: &FileId,
 ) -> ApiResult<Vec<Directory>> {
+    resolve_with_wait(app, account, parent, Duration::from_secs(3)).await
+}
+
+pub(super) async fn resolve_with_wait(
+    app: &App,
+    account: AccountId,
+    parent: &FileId,
+    admission_timeout: Duration,
+) -> ApiResult<Vec<Directory>> {
     let info = PgAccountDirectory::new(app.pool.clone())
         .info(account)
         .await?;
@@ -114,7 +123,7 @@ pub(super) async fn resolve(
                 &info,
                 Channel::List,
                 QuotaClass::Incremental,
-                Duration::from_secs(3),
+                admission_timeout,
                 Duration::from_secs(30),
                 |creds| async move { driver.dir_ancestors(&creds, parent).await },
             )

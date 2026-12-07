@@ -1,0 +1,62 @@
+import { useEffect, useRef, useState } from "react";
+import type { Account } from "../../api";
+import { Button } from "../../components/ui/Button";
+import { Card } from "../../components/ui/Card";
+import { Badge } from "../../components/ui/Badge";
+import { confirmAction } from "../../components/ui/ConfirmDialog";
+import { usePollingQuery } from "../../hooks/usePollingQuery";
+import { useConsole } from "../../lib/console";
+import { OrganizerEditor } from "./OrganizerEditor";
+import { OrganizerPlanView } from "./OrganizerPlanView";
+import { OrganizerExecutionView } from "./OrganizerExecutionView";
+import { executionStatuses, type OrganizerExecution, type OrganizerPlan, type OrganizerRule, type OrganizerRules } from "./organizer";
+
+export function OrganizerPage() {
+  const { call } = useConsole();
+  const rules = usePollingQuery<OrganizerRules>(call, "/api/v1/organizer/rules");
+  const accounts = usePollingQuery<Account[]>(call, "/api/v1/accounts");
+  const [editor, setEditor] = useState<OrganizerRule | "new" | null>(null);
+  const [plan, setPlan] = useState<OrganizerPlan | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [executionId, setExecutionId] = useState<string | null>(null);
+  const [historyRule, setHistoryRule] = useState<string | null>(null);
+  const history = usePollingQuery<{ executions: OrganizerExecution[] }>(call, historyRule ? `/api/v1/organizer/executions?rule_id=${historyRule}` : null);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => { pending.current?.abort(); }, []);
+  const work = async (key: string, fn: (signal: AbortSignal) => Promise<void>) => {
+    if (pending.current) return;
+    const controller = new AbortController(); pending.current = controller; setBusy(key); setError("");
+    try { await fn(controller.signal); }
+    catch (e) { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "操作失败"); }
+    finally { if (!controller.signal.aborted) setBusy(null); pending.current = null; }
+  };
+  return <div className="space-y-4">
+    <Card title="收件箱整理规则" description="指定收件箱 → 归档目录，使用可编辑正则管道预演并确认整理。" actions={<Button disabled={!!busy || !accounts.data?.length} onClick={() => setEditor("new")}>新增规则</Button>}>
+      <p className="mb-4 rounded-lg border border-warn-line bg-warn-soft p-3 text-xs text-warn">{rules.data?.write_enabled ? "云端写入已开放。首版限定小写 .mp4 + KEEP，保留杂项和原目录。" : "云端整理写入开关已关闭。可以试跑规则、预演和查询执行记录。"}</p>
+      {(rules.error || error) && <p role="alert" className="mb-3 text-xs text-danger wrap-anywhere">{error || rules.error}</p>}
+      {rules.loading && <p role="status" className="text-xs text-muted">正在读取整理规则…</p>}
+      {rules.data?.rules.length === 0 && <p className="text-sm text-muted">还没有整理规则。新增规则后可试跑样本，再预演收件箱。</p>}
+      <div className="space-y-3">{rules.data?.rules.map((rule) => <section key={rule.id} className="min-w-0 rounded-lg border border-line p-3">
+        <div className="flex flex-wrap items-start justify-between gap-2"><h3 className="text-sm font-semibold text-ink wrap-anywhere">{rule.name}</h3><Badge>{rule.config.cleanup_mode}</Badge></div>
+        <p className="mt-1 text-xs text-secondary wrap-anywhere"><code>{rule.source_dir_path}</code> → <code>{rule.target_dir_path}</code></p>
+        {rule.latest_run && <p className="mt-2 text-xs text-muted">最近预演：可执行 {rule.latest_run.stats.ready} / {rule.latest_run.stats.items} 项</p>}
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => setEditor(rule)}>编辑</Button>
+          <Button size="sm" loading={busy === rule.id} disabled={!!busy} onClick={() => void work(rule.id, async (signal) => { setPlan(null); const result = await call<OrganizerPlan>(`/api/v1/organizer/rules/${rule.id}/plan`, "POST", undefined, signal); if (!signal.aborted) setPlan(result); await rules.reload(); })}>预演整理计划</Button>
+          {rule.latest_run && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void work(rule.id, async (signal) => { setPlan(null); const result = await call<OrganizerPlan>(`/api/v1/organizer/runs/${rule.latest_run!.run_id}`, "GET", undefined, signal); if (!signal.aborted) setPlan(result); })}>查看最近计划</Button>}
+          <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setHistoryRule(rule.id)}>执行记录</Button>
+          <Button size="sm" variant="ghost" disabled={!!busy} onClick={async () => { if (!await confirmAction(`删除规则“${rule.name}”及其预演记录？网盘文件保持不变。`)) return; void work(rule.id, async (signal) => { await call(`/api/v1/organizer/rules/${rule.id}`, "DELETE", undefined, signal); setPlan(null); await rules.reload(); }); }}>删除规则</Button>
+        </div>
+      </section>)}</div>
+    </Card>
+    {plan && <Card title="预演整理计划" description="仅可执行条目允许勾选；冲突与歧义项保留原样。"><OrganizerPlanView key={plan.plan_hash} plan={plan} selection busy={!!busy} onExecute={async (ids) => {
+      const count = plan.items.filter((i) => ids.includes(i.item_id)).reduce((n, i) => n + i.files.length, 0);
+      if (!await confirmAction(`执行选中的 ${ids.length} 项整理，移动 ${count} 个 MP4 并按预演改名？杂项和原目录全部保留。`)) return;
+      await work(plan.run_id!, async (signal) => { const result = await call<OrganizerExecution>(`/api/v1/organizer/runs/${plan.run_id}/execute`, "POST", { plan_hash: plan.plan_hash, selected_item_ids: ids }, signal); if (!signal.aborted) { setExecutionId(result.execution_id); setPlan({ ...plan, execution: result }); } });
+    }} /><p className="mt-3 text-[11px] font-mono text-muted wrap-anywhere">计划 ID：{plan.run_id} · 摘要：{plan.plan_hash}</p>{plan.execution && <Button size="sm" variant="ghost" onClick={() => setExecutionId(plan.execution!.execution_id)}>查看此计划的执行</Button>}</Card>}
+    {historyRule && <Card title="整理执行历史" description="最近 50 次执行；每份预演只能消费一次。">{history.error && <p role="alert" className="text-xs text-danger">{history.error}</p>}{history.data?.executions.length === 0 && <p className="text-xs text-muted">此规则尚无执行记录。</p>}<div className="flex flex-wrap gap-2">{history.data?.executions.map((e) => <Button key={e.execution_id} variant="secondary" size="sm" onClick={() => setExecutionId(e.execution_id)}>{executionStatuses[e.status]} · {e.execution_id}</Button>)}</div></Card>}
+    {executionId && <OrganizerExecutionView key={executionId} id={executionId} call={call} busy={!!busy} work={work} />}
+    {editor && <OrganizerEditor key={editor === "new" ? "new" : editor.id} rule={editor === "new" ? undefined : editor} accounts={accounts.data || []} call={call} onClose={() => setEditor(null)} save={async (draft) => { await call(`/api/v1/organizer/rules${editor === "new" ? "" : `/${editor.id}`}`, editor === "new" ? "POST" : "PATCH", draft); setPlan(null); await rules.reload(); }} />}
+  </div>;
+}

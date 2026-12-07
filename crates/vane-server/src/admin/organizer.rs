@@ -1,0 +1,889 @@
+//! Preview-first organizer APIs; live KEEP execution requires an explicit config gate.
+use super::*;
+use crate::{AccountDirectory, PgAccountDirectory};
+use axum::extract::rejection::JsonRejection;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use vane_core::organizer::{
+    InputEntry, OrganizerEngine, OrganizerPlan, OrganizerPreview, OrganizerRule,
+    OrganizerRuleConfig, OrganizerRuleParams,
+};
+use vane_db::repos::organizer as repo;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Draft {
+    name: String,
+    account_id: Uuid,
+    source_dir_id: String,
+    source_dir_path: String,
+    target_dir_id: String,
+    target_dir_path: String,
+    trash_dir_id: Option<String>,
+    trash_dir_path: Option<String>,
+    #[serde(default)]
+    config: OrganizerRuleConfig,
+    #[serde(default = "enabled")]
+    auto_trigger_sync: bool,
+}
+fn enabled() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Patch {
+    name: Option<String>,
+    account_id: Option<Uuid>,
+    source_dir_id: Option<String>,
+    source_dir_path: Option<String>,
+    target_dir_id: Option<String>,
+    target_dir_path: Option<String>,
+    // Presence must distinguish omission from an explicit null.
+    #[serde(default, deserialize_with = "nullable")]
+    trash_dir_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "nullable")]
+    trash_dir_path: Option<Option<String>>,
+    config: Option<OrganizerRuleConfig>,
+    auto_trigger_sync: Option<bool>,
+}
+fn nullable<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
+}
+
+impl Draft {
+    fn rule(self, id: Uuid) -> ApiResult<OrganizerRule> {
+        OrganizerRule::new(OrganizerRuleParams {
+            id: id.to_string(),
+            name: self.name,
+            account_id: self.account_id.to_string(),
+            source_dir_id: self.source_dir_id,
+            source_dir_path: self.source_dir_path,
+            target_dir_id: self.target_dir_id,
+            target_dir_path: self.target_dir_path,
+            trash_dir_id: self.trash_dir_id,
+            trash_dir_path: self.trash_dir_path,
+            config: self.config,
+            auto_trigger_sync: self.auto_trigger_sync,
+        })
+        .map_err(|e| ApiError::bad_request(e.to_string()))
+    }
+}
+
+fn view(row: &repo::RuleRow, recent: Option<&repo::RunSummary>) -> ApiResult<Value> {
+    let rule = row.rule()?;
+    let mut v =
+        serde_json::to_value(rule.params()).map_err(|_| ApiError::internal("规则编码失败"))?;
+    v["created_at"] = json!(
+        row.created_at
+            .format(&time::format_description::well_known::Rfc3339)
+            .map_err(|_| ApiError::internal("时间编码失败"))?
+    );
+    v["updated_at"] = json!(
+        row.updated_at
+            .format(&time::format_description::well_known::Rfc3339)
+            .map_err(|_| ApiError::internal("时间编码失败"))?
+    );
+    v["latest_run"] = json!(recent);
+    Ok(v)
+}
+
+pub(super) async fn list(State(state): State<Arc<AdminState>>) -> ApiResult<Json<Value>> {
+    let rows = repo::list(&state.app.pool).await?;
+    let recent = repo::recent(&state.app.pool).await?;
+    let rules = rows
+        .iter()
+        .map(|r| view(r, recent.iter().find(|run| run.rule_id == r.id)))
+        .collect::<ApiResult<Vec<_>>>()?;
+    Ok(Json(
+        json!({"rules":rules,"write_enabled":state.app.cfg().organizer_write_enabled,"write_block_reason":if state.app.cfg().organizer_write_enabled { None } else { Some("organizer_write_disabled") }}),
+    ))
+}
+
+/// HTTP resolves roots before any transaction opens. Under the shared registry
+/// lock, compare the complete snapshot before committing either kind of root.
+pub(super) struct IsolationCheck {
+    account: Uuid,
+    records: Vec<repo::RootRecord>,
+    roots: BTreeMap<String, ResolvedRoot>,
+    only_organizer: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ResolvedRoot {
+    ids: Vec<String>,
+    path: String,
+}
+
+impl IsolationCheck {
+    async fn resolve(
+        app: &App,
+        account: Uuid,
+        extra: &[&str],
+        only_organizer: bool,
+    ) -> ApiResult<Self> {
+        Self::resolve_with_wait(app, account, extra, only_organizer, Duration::from_secs(3)).await
+    }
+
+    async fn resolve_with_wait(
+        app: &App,
+        account: Uuid,
+        extra: &[&str],
+        only_organizer: bool,
+        admission_timeout: Duration,
+    ) -> ApiResult<Self> {
+        let mut records = {
+            let mut conn = app.pool.acquire().await.map_err(DbError::from)?;
+            repo::roots(&mut conn, account).await?
+        };
+        if only_organizer {
+            records.retain(|r| r.kind == "organizer");
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        if !only_organizer || records.iter().any(|r| r.kind == "organizer") {
+            ids.extend(extra.iter().map(|id| (*id).to_owned()));
+            for record in &records {
+                if only_organizer && record.kind != "organizer" {
+                    continue;
+                }
+                ids.insert(record.source_id.clone());
+                if !only_organizer {
+                    ids.extend(
+                        record
+                            .target_id
+                            .iter()
+                            .chain(record.trash_id.iter())
+                            .cloned(),
+                    );
+                }
+            }
+        }
+        let mut roots = BTreeMap::new();
+        for id in ids {
+            let file = FileId::new(&id).map_err(|_| ApiError::internal("已保存目录 ID 无效"))?;
+            let chain = directories::resolve_with_wait(
+                app,
+                AccountId::from_uuid(account),
+                &file,
+                admission_timeout,
+            )
+            .await?;
+            let path = chain
+                .last()
+                .ok_or_else(|| ApiError::internal("网盘祖先链为空"))?
+                .path
+                .clone();
+            roots.insert(
+                id,
+                ResolvedRoot {
+                    ids: chain.into_iter().map(|d| d.id).collect(),
+                    path,
+                },
+            );
+        }
+        Ok(Self {
+            account,
+            records,
+            roots,
+            only_organizer,
+        })
+    }
+
+    fn overlap(&self, a: &str, b: &str) -> ApiResult<bool> {
+        let a_chain = self
+            .roots
+            .get(a)
+            .ok_or_else(|| ApiError::internal("目录未完成复核"))?;
+        let b_chain = self
+            .roots
+            .get(b)
+            .ok_or_else(|| ApiError::internal("目录未完成复核"))?;
+        Ok(a_chain.ids.iter().any(|id| id == b) || b_chain.ids.iter().any(|id| id == a))
+    }
+
+    async fn verify(&self, conn: &mut sqlx::PgConnection) -> ApiResult<()> {
+        let mut current = repo::roots(conn, self.account).await?;
+        if self.only_organizer {
+            current.retain(|r| r.kind == "organizer");
+        }
+        if current != self.records {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "organizer_registry_changed",
+                "目录配置在复核期间发生变化，请重新保存",
+            ));
+        }
+        Ok(())
+    }
+
+    fn rule(&self, rule: &OrganizerRule) -> ApiResult<()> {
+        let p = rule.params();
+        let mut own = vec![p.source_dir_id.as_str(), p.target_dir_id.as_str()];
+        own.extend(p.trash_dir_id.as_deref());
+        for (i, a) in own.iter().enumerate() {
+            for b in own.iter().skip(i + 1) {
+                if self.overlap(a, b)? {
+                    return Err(overlap());
+                }
+            }
+        }
+        for (id, path) in [
+            (&p.source_dir_id, &p.source_dir_path),
+            (&p.target_dir_id, &p.target_dir_path),
+        ] {
+            if self.roots.get(id).is_none_or(|root| root.path != *path) {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "organizer_path_changed",
+                    "目录路径与当前网盘位置不符，请重新选择目录",
+                ));
+            }
+        }
+        if let (Some(id), Some(path)) = (&p.trash_dir_id, &p.trash_dir_path)
+            && self.roots.get(id).is_none_or(|root| root.path != *path)
+        {
+            return Err(overlap());
+        }
+        for record in &self.records {
+            if record.kind == "organizer" && record.id.to_string() == p.id {
+                continue;
+            }
+            if record.kind == "task" {
+                if self.overlap(&p.source_dir_id, &record.source_id)? {
+                    return Err(overlap());
+                }
+            } else {
+                // Different rules cannot own overlapping inboxes or use another inbox as a destination.
+                for id in [&record.source_id]
+                    .into_iter()
+                    .chain(record.target_id.iter())
+                    .chain(record.trash_id.iter())
+                {
+                    if self.overlap(&p.source_dir_id, id)? {
+                        return Err(overlap());
+                    }
+                }
+                for id in own.iter().skip(1) {
+                    if self.overlap(id, &record.source_id)? {
+                        return Err(overlap());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn overlap() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "organizer_root_overlap",
+        "收件箱不得与同步根或其他规则的目录重叠；归档、收件箱和杂项回收目录须彼此隔离",
+    )
+}
+
+/// Caller holds rule then global registry session locks; HTTP remains outside transactions.
+pub(crate) async fn check_execution_roots(app: &App, rule: &OrganizerRule) -> ApiResult<()> {
+    let p = rule.params();
+    let account = Uuid::parse_str(&p.account_id).map_err(|_| ApiError::internal("规则账号无效"))?;
+    let mut extra = vec![p.source_dir_id.as_str(), p.target_dir_id.as_str()];
+    extra.extend(p.trash_dir_id.as_deref());
+    let check =
+        IsolationCheck::resolve_with_wait(app, account, &extra, false, Duration::from_secs(30))
+            .await?;
+    check.rule(rule)?;
+    let mut conn = app.pool.acquire().await.map_err(DbError::from)?;
+    check.verify(&mut conn).await
+}
+
+/// A protocol probe may not touch any registered source, destination or trash
+/// tree, including disabled sync tasks. The caller holds the registry session
+/// lock across this HTTP-only check and the bounded probe, without a transaction.
+#[cfg(feature = "organizer-probe")]
+pub(super) async fn check_probe(app: &App, account: Uuid, root: &str, path: &str) -> ApiResult<()> {
+    let check =
+        IsolationCheck::resolve_with_wait(app, account, &[root], false, Duration::from_secs(30))
+            .await?;
+    let resolved = check.roots.get(root).ok_or_else(overlap)?;
+    if resolved.path != path || resolved.ids.len() < 2 || root == "0" {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "organizer_probe_path_changed",
+            "测试目录须为路径一致且与已注册目录隔离的独立目录",
+        ));
+    }
+    for record in &check.records {
+        for other in [&record.source_id]
+            .into_iter()
+            .chain(record.target_id.iter())
+            .chain(record.trash_id.iter())
+        {
+            if check.overlap(root, other)? {
+                return Err(overlap());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn check_task(app: &App, account: Uuid, root: &str) -> ApiResult<IsolationCheck> {
+    let check = IsolationCheck::resolve(app, account, &[root], true).await?;
+    for record in check.records.iter().filter(|r| r.kind == "organizer") {
+        if check.overlap(root, &record.source_id)? {
+            return Err(overlap());
+        }
+    }
+    Ok(check)
+}
+pub(super) async fn verify_task(
+    check: &IsolationCheck,
+    conn: &mut sqlx::PgConnection,
+) -> ApiResult<()> {
+    check.verify(conn).await
+}
+
+async fn locked<T>(
+    app: &App,
+    id: Uuid,
+    work: impl std::future::Future<Output = ApiResult<T>>,
+) -> ApiResult<T> {
+    let guard = app
+        .locks
+        .try_acquire(LockDomain::Organizer, id)
+        .await?
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::CONFLICT,
+                "organizer_busy",
+                "该规则正在预演或保存，请稍后重试",
+            )
+        })?;
+    let result = work.await;
+    guard.unlock().await?;
+    result
+}
+
+async fn save(app: &App, rule: OrganizerRule, create: bool) -> ApiResult<Value> {
+    let p = rule.params();
+    let account =
+        Uuid::parse_str(&p.account_id).map_err(|_| ApiError::bad_request("账号 ID 无效"))?;
+    let row = account_repo::get(&app.pool, AccountId::from_uuid(account))
+        .await?
+        .ok_or_else(|| ApiError::not_found("account"))?;
+    if row.driver_kind != DriverKind::Open115.as_str() {
+        return Err(ApiError::bad_request("整理规则仅支持 115 账号"));
+    }
+    let mut extra = vec![p.source_dir_id.as_str(), p.target_dir_id.as_str()];
+    extra.extend(p.trash_dir_id.as_deref());
+    let check = IsolationCheck::resolve(app, account, &extra, false).await?;
+    check.rule(&rule)?;
+    let mut tx = app.pool.begin().await.map_err(DbError::from)?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(lock_key(LockDomain::SyncRoots, Uuid::nil()))
+        .execute(&mut *tx)
+        .await
+        .map_err(DbError::from)?;
+    check.verify(&mut tx).await?;
+    if create {
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM organizer_rules")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(DbError::from)?;
+        if count >= 512 {
+            return Err(ApiError::conflict("最多保存 512 条整理规则"));
+        }
+    }
+    repo::save(&mut tx, &rule, create).await?;
+    tx.commit().await.map_err(DbError::from)?;
+    let id = Uuid::parse_str(&p.id).map_err(|_| ApiError::internal("规则 ID 无效"))?;
+    let row = repo::get(&app.pool, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("rule"))?;
+    view(&row, None)
+}
+
+pub(super) async fn create(
+    State(state): State<Arc<AdminState>>,
+    body: Result<Json<Draft>, JsonRejection>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let Json(body) = body.map_err(|_| ApiError::bad_request("整理规则请求格式错误"))?;
+    let id = Uuid::now_v7();
+    let rule = body.rule(id)?;
+    let value = locked(&state.app, id, save(&state.app, rule, true)).await?;
+    Ok((StatusCode::CREATED, Json(value)))
+}
+
+pub(super) async fn patch(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    body: Result<Json<Patch>, JsonRejection>,
+) -> ApiResult<Json<Value>> {
+    let Json(body) = body.map_err(|_| ApiError::bad_request("整理规则请求格式错误"))?;
+    locked(&state.app, id, async {
+        let row = repo::get(&state.app.pool, id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("rule"))?;
+        let mut p = row.rule()?.params().clone();
+        if let Some(v) = body.name {
+            p.name = v;
+        }
+        if let Some(v) = body.account_id {
+            p.account_id = v.to_string();
+        }
+        if let Some(v) = body.source_dir_id {
+            p.source_dir_id = v;
+        }
+        if let Some(v) = body.source_dir_path {
+            p.source_dir_path = v;
+        }
+        if let Some(v) = body.target_dir_id {
+            p.target_dir_id = v;
+        }
+        if let Some(v) = body.target_dir_path {
+            p.target_dir_path = v;
+        }
+        if let Some(v) = body.trash_dir_id {
+            p.trash_dir_id = v;
+        }
+        if let Some(v) = body.trash_dir_path {
+            p.trash_dir_path = v;
+        }
+        if let Some(v) = body.config {
+            p.config = v;
+        }
+        if let Some(v) = body.auto_trigger_sync {
+            p.auto_trigger_sync = v;
+        }
+        let rule = OrganizerRule::new(p).map_err(|e| ApiError::bad_request(e.to_string()))?;
+        save(&state.app, rule, false).await.map(Json)
+    })
+    .await
+}
+
+pub(super) async fn delete(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    locked(&state.app, id, async {
+        let mut tx = state.app.pool.begin().await.map_err(DbError::from)?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(lock_key(LockDomain::SyncRoots, Uuid::nil()))
+            .execute(&mut *tx)
+            .await
+            .map_err(DbError::from)?;
+        let has_execution: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM organizer_executions WHERE rule_id=$1)",
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(DbError::from)?;
+        if has_execution {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "organizer_execution_retained",
+                "规则已有执行记录，须保留恢复与审计依据",
+            ));
+        }
+        if !repo::delete(&mut tx, id).await? {
+            return Err(ApiError::not_found("rule"));
+        }
+        tx.commit().await.map_err(DbError::from)?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Sample {
+    #[serde(default)]
+    config: OrganizerRuleConfig,
+    entries: Vec<InputEntry>,
+    #[serde(default)]
+    existing_target_names: Vec<String>,
+}
+pub(super) async fn preview(
+    State(state): State<Arc<AdminState>>,
+    body: Result<Json<Sample>, JsonRejection>,
+) -> ApiResult<Json<OrganizerPreview>> {
+    let Json(input) = body.map_err(|_| ApiError::bad_request("样本请求格式错误或超过 256 KiB"))?;
+    if input.entries.len() > 256 || input.existing_target_names.len() > 256 {
+        return Err(ApiError::bad_request("样本最多 256 个条目"));
+    }
+    let exts = state
+        .app
+        .cfg()
+        .video_extensions
+        .iter()
+        .map(|e| e.as_str().to_owned())
+        .collect::<Vec<_>>();
+    OrganizerEngine::with_video_extensions(input.config, &exts)
+        .and_then(|e| e.preview(input.entries, input.existing_target_names))
+        .map(Json)
+        .map_err(|e| ApiError::bad_request(e.to_string()))
+}
+
+fn plan_view(app: &App, id: Uuid, rule: Uuid, plan: &OrganizerPlan) -> Value {
+    json!({"run_id":id,"rule_id":rule,"execution":null,"mode":vane_core::enums::OrganizerRunMode::DryRun.as_str(),"status":vane_core::enums::OrganizerRunStatus::Planned.as_str(),"plan_hash":plan.hash(),"items":plan.items(),"cleanup_mode":plan.snapshot().config.cleanup_mode,
+        "execution_supported_item_ids":plan.items().iter().filter(|i| vane_core::organizer::ExecutionJournal::validate_selection(plan,&[i.item_id().to_owned()]).is_ok()).map(|i|i.item_id()).collect::<Vec<_>>(),"write_enabled":app.cfg().organizer_write_enabled})
+}
+
+pub(super) async fn plan(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    locked(&state.app, id, async {
+        let row = repo::get(&state.app.pool, id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("rule"))?;
+        let rule = row.rule()?;
+        let p = rule.params();
+        let mut extra = vec![p.source_dir_id.as_str(), p.target_dir_id.as_str()];
+        extra.extend(p.trash_dir_id.as_deref());
+        let check = IsolationCheck::resolve(&state.app, row.account_id, &extra, false).await?;
+        check.rule(&rule)?;
+        let info = PgAccountDirectory::new(state.app.pool.clone())
+            .info(AccountId::from_uuid(row.account_id))
+            .await?;
+        let source =
+            FileId::new(&p.source_dir_id).map_err(|_| ApiError::internal("源目录 ID 无效"))?;
+        let target =
+            FileId::new(&p.target_dir_id).map_err(|_| ApiError::internal("目标目录 ID 无效"))?;
+        let (entries, names) = crate::organizer::scan(&state.app, &info, &source, &target)
+            .await
+            .map_err(|e| match e {
+                crate::organizer::ScanError::Upstream(e) => upstream_call_error(e),
+                crate::organizer::ScanError::Incomplete => ApiError::new(
+                    StatusCode::CONFLICT,
+                    "organizer_scan_changed",
+                    "扫描不完整或目录内容发生变化，请重新预演",
+                ),
+                crate::organizer::ScanError::WorkLimit => ApiError::new(
+                    StatusCode::CONFLICT,
+                    "organizer_work_limit",
+                    "预演超过 8 层目录、10000 个条目或 512 页限制，请缩小收件箱",
+                ),
+            })?;
+        let exts = state
+            .app
+            .cfg()
+            .video_extensions
+            .iter()
+            .map(|e| e.as_str().to_owned())
+            .collect::<Vec<_>>();
+        let engine = OrganizerEngine::with_video_extensions(p.config.clone(), &exts)
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
+        let plan = engine
+            .plan(
+                entries,
+                names,
+                Some(
+                    rule.binding()
+                        .map_err(|e| ApiError::bad_request(e.to_string()))?,
+                ),
+            )
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
+        // Resolve again outside a transaction, then commit against the registry snapshot.
+        let after = IsolationCheck::resolve(&state.app, row.account_id, &extra, false).await?;
+        after.rule(&rule)?;
+        if check.records != after.records || check.roots != after.roots {
+            return Err(ApiError::conflict("目录在扫描期间发生变化，请重新预演"));
+        }
+        let run = repo::save_plan(&state.app.pool, id, &plan).await?;
+        Ok(Json(plan_view(&state.app, run, id, &plan)))
+    })
+    .await
+}
+
+pub(super) async fn run(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let (rule, plan) = repo::get_plan(&state.app.pool, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("run"))?;
+    let mut value = plan_view(&state.app, id, rule, &plan);
+    value["execution"] =
+        match vane_db::repos::organizer_executions::for_preview(&state.app.pool, id).await? {
+            Some(stored) => execution_view(&state.app, &stored),
+            None => Value::Null,
+        };
+    Ok(Json(value))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Execute {
+    plan_hash: String,
+    selected_item_ids: Vec<String>,
+}
+pub(super) async fn execute(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    body: Result<Json<Execute>, JsonRejection>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let Json(body) = body.map_err(|_| ApiError::bad_request("执行请求格式错误"))?;
+    let (_, plan) = repo::get_plan(&state.app.pool, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("run"))?;
+    if body.plan_hash != plan.hash()
+        || body.selected_item_ids.is_empty()
+        || body.selected_item_ids.len() > 10000
+    {
+        return Err(ApiError::bad_request("计划摘要或选中条目无效"));
+    }
+    let mut ids = std::collections::HashSet::new();
+    let ready: std::collections::HashSet<_> = plan
+        .items()
+        .iter()
+        .filter(|i| i.status() == vane_core::organizer::ItemStatus::Ready)
+        .map(|i| i.item_id())
+        .collect();
+    if body
+        .selected_item_ids
+        .iter()
+        .any(|id| !ids.insert(id) || !ready.contains(id.as_str()))
+    {
+        return Err(ApiError::bad_request("只能选择计划中可执行且不重复的条目"));
+    }
+    let reservation = crate::organizer_execution::prepare_live(
+        &state.app,
+        id,
+        &body.plan_hash,
+        body.selected_item_ids,
+    )
+    .await
+    .map_err(execution_error)?;
+    start_execution(&state.app, reservation).await
+}
+
+fn execution_error(error: crate::organizer_execution::ExecutionError) -> ApiError {
+    use crate::organizer_execution::ExecutionError;
+    match error {
+        ExecutionError::Database(e) => e.into(),
+        ExecutionError::Domain(e) => ApiError::bad_request(e.to_string()),
+        ExecutionError::NotFound => ApiError::not_found("organizer execution or preview"),
+        ExecutionError::Busy => ApiError::new(
+            StatusCode::CONFLICT,
+            "organizer_busy",
+            "整理规则或目录注册表正忙，请稍后重试",
+        ),
+        ExecutionError::AlreadyStarted => ApiError::new(
+            StatusCode::CONFLICT,
+            "organizer_already_started",
+            "此预演已消费或执行已结束，请查看已有执行记录",
+        ),
+        ExecutionError::WriteDisabled => ApiError::new(
+            StatusCode::CONFLICT,
+            "organizer_write_disabled",
+            "云端整理写入开关已关闭，当前仅支持预演和审计查询",
+        ),
+        ExecutionError::EnvironmentChanged | ExecutionError::LiveProvider => ApiError::new(
+            StatusCode::CONFLICT,
+            "organizer_environment_changed",
+            "执行环境不匹配，禁止跨环境恢复",
+        ),
+        ExecutionError::BindingChanged => ApiError::new(
+            StatusCode::CONFLICT,
+            "organizer_binding_changed",
+            "规则、账号或目录已变化，请重新核对",
+        ),
+        ExecutionError::Scan => ApiError::new(
+            StatusCode::CONFLICT,
+            "organizer_scan_changed",
+            "目录扫描未完成或事实已变化，请重新核对",
+        ),
+    }
+}
+
+fn execution_view(
+    app: &App,
+    stored: &vane_db::repos::organizer_executions::StoredExecution,
+) -> Value {
+    let s = stored.journal.snapshot();
+    json!({"execution_id":s.execution_id,"preview_run_id":s.preview_run_id,"rule_id":s.rule_id,
+        "status":s.status.as_str(),"environment":stored.environment.as_str(),"revision":stored.revision.to_string(),
+        "plan_hash":s.plan_hash,"selected_item_ids":s.selected_item_ids,"cancel_requested":stored.cancel_requested,
+        "failure":s.failure,"steps":s.steps,"commands":stored.journal.commands(),
+        "write_enabled":app.cfg().organizer_write_enabled})
+}
+
+async fn start_execution(
+    app: &Arc<App>,
+    reservation: crate::organizer_execution::ExecutionReservation,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let value = execution_view(app, reservation.stored());
+    let worker_app = app.clone();
+    if let Err(reservation) = app.runs.spawn_with(reservation, move |reservation| async move {
+        if reservation.execute(&worker_app, Arc::new(std::sync::atomic::AtomicBool::new(false))).await.is_err() {
+            // Durable checkpoint is authoritative. Never retry a possibly sent write here.
+            tracing::warn!("organizer worker stopped; inspect durable execution journal before explicit recovery");
+        }
+    }) {
+        reservation.release().await.map_err(execution_error)?;
+        return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE,"shutting_down","服务正在停止；执行记录已保留，请稍后核对并恢复"));
+    }
+    Ok((StatusCode::ACCEPTED, Json(value)))
+}
+
+pub(super) async fn execution(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let stored = vane_db::repos::organizer_executions::get(&state.app.pool, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("execution"))?;
+    Ok(Json(execution_view(&state.app, &stored)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Control {}
+
+pub(super) async fn cancel_execution(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    body: Result<Json<Control>, JsonRejection>,
+) -> ApiResult<Json<Value>> {
+    let Json(_) = body.map_err(|_| ApiError::bad_request("取消请求须为空 JSON 对象"))?;
+    let stored = vane_db::repos::organizer_executions::get(&state.app.pool, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("execution"))?;
+    vane_db::repos::organizer_executions::request_cancel(&state.app.pool, id).await?;
+    let mut value = execution_view(&state.app, &stored);
+    value["cancel_requested"] =
+        json!(vane_db::repos::organizer_executions::cancel_requested(&state.app.pool, id).await?);
+    Ok(Json(value))
+}
+
+pub(super) async fn resume_execution(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    body: Result<Json<Control>, JsonRejection>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let Json(_) = body.map_err(|_| ApiError::bad_request("恢复请求须为空 JSON 对象"))?;
+    let reservation = crate::organizer_execution::reserve_resume_live(&state.app, id)
+        .await
+        .map_err(execution_error)?;
+    start_execution(&state.app, reservation).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AuditPage {
+    #[serde(default = "audit_begin")]
+    after_revision: i64,
+    #[serde(default = "audit_limit")]
+    limit: i64,
+}
+fn audit_begin() -> i64 {
+    -1
+}
+fn audit_limit() -> i64 {
+    50
+}
+pub(super) async fn execution_audit(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    Query(page): Query<AuditPage>,
+) -> ApiResult<Json<Value>> {
+    if page.after_revision < -1 || !(1..=100).contains(&page.limit) {
+        return Err(ApiError::bad_request(
+            "审计页最多 100 条，after_revision 不得小于 -1",
+        ));
+    }
+    vane_db::repos::organizer_executions::get(&state.app.pool, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("execution"))?;
+    Ok(Json(
+        vane_db::repos::organizer_executions::audit(
+            &state.app.pool,
+            id,
+            page.after_revision,
+            page.limit,
+        )
+        .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ExecutionList {
+    rule_id: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SyncPage {
+    #[serde(default = "first_step")]
+    after_step: i32,
+    #[serde(default = "sync_page_limit")]
+    limit: i64,
+}
+fn first_step() -> i32 {
+    -1
+}
+fn sync_page_limit() -> i64 {
+    50
+}
+
+pub(super) async fn execution_sync(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    Query(page): Query<SyncPage>,
+) -> ApiResult<Json<Value>> {
+    if page.after_step < -1 || !(1..=100).contains(&page.limit) {
+        return Err(ApiError::bad_request(
+            "after_step must be >= -1; limit must be 1..100",
+        ));
+    }
+    vane_db::repos::organizer_executions::get(&state.app.pool, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("execution"))?;
+    let pool = &state.app.pool;
+    let mut requests =
+        vane_db::repos::organizer_sync::page(pool, id, page.after_step, page.limit + 1).await?;
+    let more = requests.len() > page.limit as usize;
+    if more {
+        requests.pop();
+    }
+    let next = if more {
+        requests.last().map(|q| q.handoff.snapshot().directory_step)
+    } else {
+        None
+    };
+    let mut items = Vec::with_capacity(requests.len());
+    for request in requests {
+        let run = if request.sync_run_id.is_some() {
+            vane_db::repos::organizer_sync::bound_run(pool, &request.handoff).await?
+        } else {
+            None
+        };
+        let run = run
+            .map(|run| -> ApiResult<Value> {
+                Ok(json!({"id":run.id,"status":run.status()?.as_str()}))
+            })
+            .transpose()?;
+        items.push(json!({"request_id":request.handoff.snapshot().request_id,
+            "directory":request.handoff.directory(),"task":request.handoff.snapshot().task,
+            "status":request.status.as_str(),"issue_code":request.issue_code,"sync_run":run}));
+    }
+    Ok(Json(
+        json!({"captured":vane_db::repos::organizer_sync::captured(pool,id).await?,"items":items,"next_step":next}),
+    ))
+}
+pub(super) async fn execution_list(
+    State(state): State<Arc<AdminState>>,
+    Query(query): Query<ExecutionList>,
+) -> ApiResult<Json<Value>> {
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM organizer_executions WHERE rule_id=$1 ORDER BY created_at DESC,id DESC LIMIT 50").bind(query.rule_id).fetch_all(&state.app.pool).await.map_err(DbError::from)?;
+    let mut executions = Vec::new();
+    for id in ids {
+        if let Some(stored) = vane_db::repos::organizer_executions::get(&state.app.pool, id).await?
+        {
+            executions.push(execution_view(&state.app, &stored));
+        }
+    }
+    Ok(Json(json!({"executions":executions})))
+}

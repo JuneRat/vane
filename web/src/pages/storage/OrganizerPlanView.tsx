@@ -1,0 +1,50 @@
+import { useState } from "react";
+import { OrganizerTraceView } from "./OrganizerTraceView";
+import { Badge } from "../../components/ui/Badge";
+import { Button } from "../../components/ui/Button";
+import { Drawer } from "../../components/ui/Drawer";
+import { Input } from "../../components/ui/FormControls";
+import { organizerStatuses, type OrganizerItem, type OrganizerPlan } from "./organizer";
+
+export function OrganizerPlanView({ plan, selection = false, busy = false, onExecute }: { plan: OrganizerPlan; selection?: boolean; busy?: boolean; onExecute?: (ids: string[]) => void }) {
+  const [selected, setSelected] = useState<string[]>([]);
+  const [detail, setDetail] = useState<OrganizerItem | null>(null);
+  const ready = plan.items.filter((i) => i.status === "READY");
+  const chosen = plan.items.filter((i) => selected.includes(i.item_id));
+  const supported = (id: string) => plan.execution_supported_item_ids?.includes(id) ?? false;
+  const keep = plan.cleanup_mode === "KEEP";
+  return (
+    <div className="space-y-3" aria-label="整理计划明细">
+      <p className="text-xs text-muted">共 {plan.items.length} 项，可执行 {ready.length} 项，跳过 {plan.items.length - ready.length} 项。</p>
+      {!plan.items.length && <p className="py-4 text-sm text-muted">收件箱中没有可整理的视频或下载目录。</p>}
+      {plan.items.map((item) => (
+        <section key={item.item_id} className="min-w-0 space-y-2 rounded-lg border border-line p-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <label className="flex min-w-0 items-start gap-2 text-sm text-ink">
+              {selection && <Input type="checkbox" aria-label={`选择 ${item.source.source_name}`} checked={selected.includes(item.item_id)} disabled={busy || !!plan.execution || item.status !== "READY"} onChange={(e) => setSelected((ids) => e.target.checked ? [...ids, item.item_id] : ids.filter((id) => id !== item.item_id))} />}
+              <span className="wrap-anywhere font-medium">{item.source.source_name}</span>
+            </label>
+            <Badge tone={item.status === "READY" ? "good" : "warn"}>{organizerStatuses[item.status] || item.status}</Badge>
+          </div>
+          {item.folder_name && <p className="text-xs text-secondary wrap-anywhere">目标文件夹：<code>{item.folder_name}</code></p>}
+          {item.files.length > 0 && <ul className="space-y-1 text-xs text-secondary">{item.files.map((file) => <li key={file.source.file_id} className="wrap-anywhere"><code>{file.source.relative_path}</code> → <code>{file.target_name}</code>{file.subtitle && "（字幕）"}</li>)}</ul>}
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+            <span>{keep ? "保留杂项和原目录" : `拟清理杂项 ${item.cleanup.filter((e) => !e.is_dir).length} 个文件、${item.cleanup.filter((e) => e.is_dir).length} 个目录${item.remove_source_dir ? "，并清理原下载目录" : "，保留原目录残留"}`}</span>
+            {selection && item.status === "READY" && plan.write_enabled && !supported(item.item_id) && <span className="text-warn">首版执行仅支持非零、有 SHA1 的小写 .mp4 + KEEP</span>}
+            {item.cleanup.length > 0 && <Button size="sm" variant="ghost" onClick={() => setDetail(item)}>查看杂项</Button>}
+          </div>
+        </section>
+      ))}
+      {plan.traces && plan.traces.length > 0 && <OrganizerTraceView traces={plan.traces} />}
+      {selection && <div className="space-y-2 rounded-lg border border-warn-line bg-warn-soft p-3">
+        <p className="text-xs text-warn">已选 {selected.length} 项，拟移动 {chosen.reduce((n, i) => n + i.files.length, 0)} 个文件。{keep ? "杂项与原目录全部保留。" : "首版执行需要将清理方式设为 KEEP。"}</p>
+        <Button disabled={busy || !!plan.execution || !plan.write_enabled || !keep || !selected.length || selected.some((id) => !supported(id)) || !onExecute} loading={busy} onClick={() => onExecute?.(selected)}>执行选中整理（{selected.length}）</Button>
+        <p className="text-xs text-warn">{plan.execution ? "此预演已消费，请查看执行记录。" : plan.write_enabled ? "确认后按预演逐步执行，每次写入都核对云端事实。" : "云端整理写入开关已关闭，当前仅支持预演。"}</p>
+      </div>}
+      {detail && <Drawer title="拟清理的杂项" description={detail.source.source_name} onClose={() => setDetail(null)}>
+        <ul className="space-y-2 text-xs text-secondary">{detail.cleanup.map((entry) => <li key={entry.file_id} className="wrap-anywhere"><code>{entry.relative_path}</code>（{entry.is_dir ? "目录" : `${entry.size_bytes} 字节`}）</li>)}</ul>
+        <p className="mt-4 text-xs text-muted">{keep ? "KEEP 会保留全部杂项和原目录。" : "清理模式尚未开放执行，请改用 KEEP。"}</p>
+      </Drawer>}
+    </div>
+  );
+}

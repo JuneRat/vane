@@ -19,6 +19,7 @@ pub mod isolation;
 pub mod metrics;
 pub mod node;
 pub mod operator;
+pub mod organizer;
 pub mod path;
 pub mod playback_policy;
 pub mod prewarm;

@@ -18,7 +18,7 @@ sqlx = { version = "0.8", default-features = false, features = [
     "macros",
 ] }
 thiserror = "2"
-uuid = { version = "1", features = ["v7"] }
+uuid = { version = "1", features = ["v7", "serde"] }
 time = { version = "0.3", features = ["std", "formatting", "parsing"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

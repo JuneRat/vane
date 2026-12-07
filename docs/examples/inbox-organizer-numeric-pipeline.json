@@ -1,0 +1,93 @@
+{
+  "version": 2,
+  "min_video_bytes": 104857600,
+  "cleanup_mode": "KEEP",
+  "folder_fallback_to_directory": true,
+  "folder_pipeline": {
+    "input": "VIDEO_STEM",
+    "steps": [
+      {
+        "name": "去广告域名",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "(?i)[a-z0-9.-]+\\.com@",
+          "replacement": ""
+        }
+      },
+      {
+        "name": "去方括号标签",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "\\[[^\\]]*\\]",
+          "replacement": ""
+        }
+      },
+      {
+        "name": "字母或数字编号示例",
+        "enabled": true,
+        "operation": {
+          "kind": "EXTRACT",
+          "pattern": "(?i)\\b((?:[a-z]{2,8}-[0-9]{2,6}|[0-9]{6}_[0-9]{3}))\\b",
+          "replacement": "${1}"
+        }
+      },
+      {
+        "name": "转大写",
+        "enabled": true,
+        "operation": {
+          "kind": "UPPERCASE"
+        }
+      }
+    ]
+  },
+  "filename_pipeline": {
+    "input": "MATCHED_SOURCE",
+    "steps": [
+      {
+        "name": "去广告域名",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "(?i)[a-z0-9.-]+\\.com@",
+          "replacement": ""
+        }
+      },
+      {
+        "name": "去方括号标签",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "\\[[^\\]]*\\]",
+          "replacement": ""
+        }
+      },
+      {
+        "name": "转大写",
+        "enabled": true,
+        "operation": {
+          "kind": "UPPERCASE"
+        }
+      },
+      {
+        "name": "中文标记示例",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "\\b(?:CH|CHINESE)\\b",
+          "replacement": "C"
+        }
+      },
+      {
+        "name": "保留样本编号与后缀",
+        "enabled": true,
+        "operation": {
+          "kind": "EXTRACT",
+          "pattern": "(?i)\\b((?:[a-z]{2,8}-[0-9]{2,6}|[0-9]{6}_[0-9]{3})(?:-(?:LTX|C|UC|4K|U|CD[1-9][0-9]?))*)\\b",
+          "replacement": "${1}"
+        }
+      }
+    ]
+  }
+}

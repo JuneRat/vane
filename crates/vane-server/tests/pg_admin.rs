@@ -21,6 +21,13 @@ mod observability_cases;
 mod offline_quota_cases;
 #[path = "pg_admin/offline_tasks.rs"]
 mod offline_task_cases;
+#[path = "pg_admin/organizer.rs"]
+mod organizer_cases;
+#[path = "pg_admin/organizer_execution.rs"]
+mod organizer_execution_cases;
+#[cfg(feature = "organizer-probe")]
+#[path = "pg_admin/organizer_probe.rs"]
+mod organizer_probe_cases;
 #[path = "pg_admin/policies.rs"]
 mod policy_cases;
 #[path = "pg_admin/prewarm.rs"]

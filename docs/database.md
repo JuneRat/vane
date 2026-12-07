@@ -461,7 +461,7 @@ bundle=$(./deploy/backup.py create /volume1/backups/vane) &&
     ./deploy/backup.py drill "$bundle" --image vane:restore-check
 ```
 
-每次 `create` 都建立独立的 `0700` 目录，文件权限为 `0600`。`vane.dump` 是整库的 PostgreSQL 自定义归档。`manifest.json` 最后写入，含归档 SHA-256、密钥模式、SQLx 迁移版本及校验和、账号数、媒体服务器数、任务数、`account_event_sources` / `task_event_jobs` / `task_prewarm` 记录数和按审批状态分组的记录数。清单查询与 `pg_dump` 共享同一个只读快照，备份期间可继续同步。媒体挂载目录与部署配置需单独备份。
+每次 `create` 都建立独立的 `0700` 目录，文件权限为 `0600`。`vane.dump` 是整库的 PostgreSQL 自定义归档。`manifest.json` 最后写入，含归档 SHA-256、密钥模式、SQLx 迁移版本及校验和、账号数、媒体服务器数、任务数、`account_event_sources` / `task_event_jobs` / `task_prewarm` 记录数和按审批状态分组的记录数。0019 起新增 `inventory.organizer`：按已存在的 0019–0022 分别计数规则、预演、执行日志、checkpoint、控制事件、完成快照及同步请求，不在旧结构查询尚不存在的表。清单查询与 `pg_dump` 共享同一个只读快照，备份期间可继续同步。媒体挂载目录与部署配置需单独备份。
 
 | 部署时的主密钥 | 备份目录内的材料 | 演练时提供 |
 | --- | --- | --- |
@@ -473,7 +473,9 @@ bundle=$(./deploy/backup.py create /volume1/backups/vane) &&
 
 `drill` 可独立于原部署运行。先准备 `postgres:18-alpine` 和含 `verify-restore` 命令的 Vane 镜像。仓库默认使用 `vane:local`，也可用 `drill "$bundle" --image <镜像名>` 指定。脚本先校验归档，再创建无外网、无端口发布的 PostgreSQL 18 容器，在新卷中以单个事务恢复，逐项比对清单。随后一次性 Vane 容器只读挂载 `keys/`，通过隔离数据库的回环地址解密并校验全部账号、媒体服务器凭据与事件源 Cookie；事件源无论是否启用均须通过 `RowAad::EventCookie` 及 Cookie 格式验证。演练结束会清理临时容器和卷。源库与生产媒体目录均不参与演练。
 
-退出码为零表示归档、清单和凭据均已验证。旧脚本生成的清单缺少这三项计数时，新脚本会拒绝通过演练，应使用对应旧版本演练或重新生成完整备份。库内没有任何凭据时，脚本会报告缺少可验证的样本并以非零退出。离线解密验证的是备份时的凭据；正式接管时，若 115 已轮换该快照中的 Refresh Token，需重新授权。
+恢复镜像的 `verify-restore` 还会按迁移版本只读校验整理记录：规则/预演/执行日志经领域构造及摘要认证，初始 checkpoint 完整快照、后续修订连续性及最新审计与 journal 绑定一致；完成记录必须对应完整的目录请求，交接摘要与原固定同步运行绑定一致。它不会规范化 RUNNING/IN_FLIGHT、清除取消标志或继续写入，也不会迁移、补齐缺失请求或启动派发。0020 的旧 OFFLINE 日志可在没有 0021 控制列时直接验证；原结构及状态保持不变。错误只输出固定脱敏分类。
+
+退出码为零表示归档、清单和凭据均已验证。旧脚本生成的清单缺少事件源、事件任务、预热三项计数时，新脚本会拒绝通过演练，应使用对应旧版本演练或重新生成完整备份。format=1 的旧清单没有 `organizer` 字段时不虚构该项计数，整理领域校验仍按还原库的迁移版本运行；新备份必须生成完整整理计数。库内没有任何凭据时，脚本会报告缺少可验证的样本并以非零退出。离线解密验证的是备份时的凭据；正式接管时，若 115 已轮换该快照中的 Refresh Token，需重新授权。
 
 0.3.0 继续使用上述 11 张持久化表（核心 10 表 + task_prewarm）；Sidecar 在线节点与快照健康时间只保存在进程内，不引入节点表、Redis 或第二份配置事实源。阶段门禁见 [Phase 3 验收](acceptance-phase3.md)。
 
@@ -529,3 +531,44 @@ bundle=$(./deploy/backup.py create /volume1/backups/vane) &&
 复用 `application_settings` 的 `notifications`、`playback_rules`、`direct_link_rewrites`、`retention` 四个键。行不存在才回落当前启动值；关闭/空数组/0 为有效覆盖。行 UUID 是该组乐观版本，每次保存替换 UUID；通知整组为主密钥 AEAD 密文 `sealed:1:<hex>`，AAD 绑定通知命名空间与 UUID，其余为受领域构造校验的 JSON。
 
 短事务先锁 `route_config_state` 单行，再检查该键 UUID 并写入/删除；迁移 0018 的触发器在同一事务提升持久化修订。通知加密和所有 HTTP 均在事务外。core 在同一 repeatable-read 快照中读取策略与路由，校验后一次发布；失败保留旧快照，周期核对补发布。整库备份保留值和 UUID，通知清单不含明文，隔离恢复校验全部策略及通知密文；旧库无该表时跳过策略读取。API 与来源/生效状态见 [日常策略设置](admin-policies.md)。
+
+## 12. 收件箱规则与预演快照（迁移 0019）
+
+`organizer_rules`：UUID/uuidv7 主键，唯一 name，account_id 外键 RESTRICT，source/target/trash 目录 ID 与路径，config_json JSONB（version=2 的文件夹/视频正则管道，含有序步骤与启用状态），auto_trigger_sync 默认 true，created_at/updated_at。源/目标 ID 为非根规范十进制字符串且不同，trash ID/path 同时存在或为空；MOVE_TO_TRASH_DIR 必须配置 trash。读取经 `OrganizerRule::new` 校验，不直接反序列化域实体。账号索引支持根注册查询。
+
+`organizer_runs`：UUID/uuidv7 主键，rule_id 外键 CASCADE，mode/status、64 位小写十六进制 plan_hash、plan_json、stats_json、error_summary、started_at/finished_at；`(rule_id,started_at DESC,id DESC)` 支持最近预演。当前仅写 DRY_RUN/PLANNED，数据库约束 DRY_RUN 必须为 PLANNED；EXECUTE 与后续状态仅保留交接设计的审计取值，离线执行使用下述独立日志。模式/状态事实源为 `OrganizerRunMode/OrganizerRunStatus`。plan_json 保存完整输入快照和规则/根绑定，读取经 `OrganizerPlan::restore` 重新求值并核对同时绑定输入与实际动作的摘要，拒绝篡改/不完整拓扑。命名管道改版摘要标记为 organizer-plan-v2，旧离线规则/计划需重建；样本逐步诊断不入库，不影响摘要。
+
+`LockDomain::Organizer=0x06` 以规则 UUID try-lock 串行预演、修改和删除。规则与同步根变更共用 `SyncRoots=0x05` 的 nil UUID 事务锁：先在事务外读取注册表/网盘祖先链，再在短事务内复读注册表；不一致 409，不在事务中发 HTTP。预演的会话锁不等于开放数据库事务。根隔离、样本 DTO、扫描预算与当前写门禁见[收件箱整理契约](inbox-organizer.md)。
+
+两表随整库 pg_dump/restore 保存；迁移完成后显式运行现有 migrate 授权流程，runtime_role 的 ALL TABLES 授权覆盖两表，不给运行账号 DDL 权限。没有执行日志的规则删除仍级联删除预演；有执行日志时按下述 RESTRICT 保留依据。当前没有额外整理历史自动清理策略。PostgreSQL 18 集成验收配置 VANE_TEST_DATABASE_URL 执行 ignored 用例；2026-12-06 初版独立临时 PG18 的完整 pg_admin 95 项及管道改版的 4 项整理/会话复核通过，见[验证记录](inbox-organizer.md)。
+
+## 13. 整理离线执行日志（迁移 0020）
+
+`organizer_executions`：UUID/uuidv7 主键，preview_run_id 唯一且外键 RESTRICT，rule_id 外键 RESTRICT，0020 的 environment 仅允许 OFFLINE；0021 扩展为 OFFLINE/OPEN115，status 来自 OrganizerExecutionStatus，非负 BIGINT revision，64 位小写十六进制 state_hash，JSONB state_json，created_at/updated_at。`(rule_id,created_at DESC,id DESC)` 支持按规则定位；一个预演只有一条执行日志，重启需恢复原日志。
+
+state_json 保存 version=1、绑定的预演/规则/plan_hash、选择项、完整 baseline、逐步状态/成功回执/已确认新建 ID/观察 mtime 和固定失败分类，不含凭据、pickcode 或上游报错原文。读取经 ExecutionJournal::restore 重新生成命令并校验所有不变量，再核对行绑定和摘要。checkpoint 校验旧→新为一个合法状态转移，最后 `UPDATE ... WHERE revision=expected RETURNING revision`；每步 IN_FLIGHT、回执、VERIFIED 分别独立提交，HTTP 不在事务内。IN_FLIGHT 的不确定结果不得简单重置；恢复与 429 契约见[执行器说明](inbox-organizer.md#keep-执行器)。
+
+与 0019 两表一同随 pg_dump/restore 保存，复用 migrate 后 ALL TABLES 授权；不引入自动日志清理。有执行记录的规则 DELETE 返回 409 organizer_execution_retained，数据库 RESTRICT 同时阻止级联丢失。0019–0021 尚未迁移生产数据库。普通构建现有受开关控制的执行路由/工作器，默认关闭；两份指定样本的完整 KEEP 和同步交接验收通过，正式写入仍须另行授权。
+
+
+## 14. 整理执行控制与逐步审计（迁移 0021）
+
+0019–0021 是整理候选的追加迁移，不修改已执行迁移。0021 保留旧 OFFLINE 数据，只扩展 environment 受控 CHECK，并新增 `cancel_requested BOOLEAN NOT NULL DEFAULT false`。整理子系统沿用 0019/0020 已声明的领域 CHECK；SQL 状态与控制类型均与 core 枚举门禁同步。
+
+`organizer_execution_checkpoints(execution_id UUID REFERENCES organizer_executions ON DELETE RESTRICT, revision BIGINT>=0, status TEXT, state_hash TEXT, detail_json JSONB object, recorded_at TIMESTAMPTZ)` 以 `(execution_id,revision)` 为自然主键。初始快照与每个 CAS 状态推进在同一事务追加审计；后续 detail_json 仅存 step_changes 的 index/previous/next 与 failure，完整当前 baseline 仍在不可变 journal 中。已有 OFFLINE 行回填当前修订，旧历史不虚构。审计分页最多 100 条。
+
+`organizer_execution_controls(id UUID/uuidv7, execution_id UUID REFERENCES organizer_executions ON DELETE RESTRICT, kind TEXT, recorded_at TIMESTAMPTZ)` 记录 CANCEL_REQUESTED / RESUME_REQUESTED。取消用条件 UPDATE 避免重复控制事件；显式恢复持规则和根会话锁清取消标记并记控制事件，禁止自动重启写入或环境提升。两表随整库备份恢复，默认不清理，HTTP 不进入数据库事务。完成后的持久交接见下节，后台派发与退出生命周期已接通；两份指定样本的真实云端验收及精确恢复通过，审计连续保存修订 0–19。
+
+## 15. 完成归档的同步交接（迁移 0022）
+
+`organizer_sync_completions`：execution_id UUID 主键及 organizer_executions RESTRICT 外键、state_hash（64 位小写十六进制）、state_json JSONB object、created_at。保存经构造验证的原规则与 execution ID；读取经 ExecutionCompletion 重新验证原 plan/journal、全部 VERIFIED 与 fingerprint 后核对摘要。与最终 COMPLETED journal CAS 和审计同事务写入，没有中间的丢交接窗口。旧 COMPLETED 不回填。
+
+`organizer_sync_requests`：UUID/uuidv7 主键、execution_id RESTRICT 外键、directory_step 非负整数，二者唯一；status 为 PENDING/ACCEPTED/SKIPPED/NO_MATCH/NEEDS_REVIEW；task_id RESTRICT 外键及 task_root_id/path/relative_path 四字段同时存在或同时为空，binding_hash 认证 request UUID、completion hash、目录步骤及任务绑定；sync_run_id 唯一 RESTRICT 外键，ACCEPTED 必须非空且等于 request.id；NEEDS_REVIEW 可保留原 run ID（仍等于 request.id），其余状态为空；issue_code、retry_after、created_at/updated_at。PENDING/ACCEPTED 必须具备任务绑定。到期索引包含 PENDING/ACCEPTED，仓储每批最多取 32 个；ACCEPTED 仅在关联原运行仍为 RUNNING/PAUSED_COOLDOWN 时进入派发候选。等待时 retry_after 延后 30 秒，终态和 NEEDS_REVIEW 不重派。读取重建 SyncHandoff，不信任裸 JSON 或路径字段。
+
+请求捕获使用同账号唯一最长远端根，停用任务也保留原绑定；无匹配、歧义或关闭自动同步的请求不会因以后改配置自动派发。事务中只读/写 PostgreSQL；根注册变化仍由全局 SyncRoots 会话锁隔离。`LockDomain::OrganizerSync=0x07` 以 request UUID 串行后台交接，按请求→全局 SyncRoots→任务锁顺序受理。首次预约前通过共享 Token/P1 配额完整复核原目录祖先链、归档根与任务根，以及直接子文件的 ID/名称/大小/SHA1/mtime；事实偏差记 NEEDS_REVIEW，停用/忙/冷却/暂时读取失败保留等待。
+
+`sync_runs.requested_target_id TEXT NULL` 为固定 PATH_TRIGGER 请求保存原目录身份；非空时 CHECK 要求 PATH_TRIGGER、非空 scope_path 和规范非根数字 ID。专用 start_path_request 使用预分配 ID，run_seq 增长与初始断点原子提交；普通同步入口保持既有 ID 分配规则。终态清 BFS 断点时保留 scope_path 和 requested_target_id。sync_runs 历史清理排除所有被 request ID 引用的运行（含已预约但未关联的窗口），防止 RESTRICT 导致整批清理失败。同步任务已有捕获请求时删除被 RESTRICT 阻止；§2.9 原级联行为只适用于没有这些新增引用的任务。
+
+两表与新增列随整库备份/恢复保存，不引入交接历史自动清理；runtime_role 复用迁移后的 ALL TABLES 授权。0019–0022 仍为未生产应用的候选迁移。恢复不得通过删除 request/completion/run 来解除未知状态；固定目录身份改变时停止并人工核对。工作器已接入 App 启动、完成通知及共享退出期限；请求关联前后两个崩溃窗口均恢复原 run ID。已持久预约的请求恢复时复核原绝对祖先路径，并由同步引擎再次校验目录身份；不重新要求文件集合与第一次受理前完全相同，允许正常新条目。普通同步入口不得隐式续跑未终结的固定请求，即使 force 也返回任务忙；启动收敛不得将固定请求作为多余暂停运行丢弃。两份指定样本的真实云端交接验收通过，两个固定原运行均 COMPLETED；真实完成记录另经整库备份、隔离还原与候选 verify-restore 只读校验，九张相关表的完整值保持一致，见[验收记录](inbox-organizer-acceptance.md)。
+
+管理台删除被完成交接引用的任务返回 `409 task_sync_handoff_retained`，保留请求及运行审计；未引用的任务沿用原删除行为。

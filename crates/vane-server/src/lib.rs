@@ -24,6 +24,10 @@ pub mod browser_sessions;
 mod metrics;
 pub mod nodes;
 pub mod operator;
+mod organizer;
+/// KEEP executor and explicit recovery; cloud admission is disabled by default.
+pub mod organizer_execution;
+pub mod organizer_sync;
 pub mod prewarm;
 pub mod resolver;
 pub mod scheduler;

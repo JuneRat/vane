@@ -70,7 +70,7 @@ export function resolveRoute(route: {
       };
     case "storage": {
       const sub =
-        route.id === "downloads" || route.id === "drivers"
+        route.id === "downloads" || route.id === "drivers" || route.id === "organizer"
           ? route.id
           : "sources";
       if (sub === "sources") {

@@ -15,6 +15,9 @@ mod http;
 pub mod model;
 pub mod offline;
 pub mod offline_tasks;
+#[cfg(feature = "organizer-probe")]
+pub mod organizer_probe;
+pub mod organizer_write;
 
 use std::sync::Arc;
 
@@ -112,6 +115,50 @@ impl std::fmt::Debug for Open115Driver {
 }
 
 impl Open115Driver {
+    /// Stateless typed transport; callers must use shared mutation admission and verify facts.
+    pub async fn organizer_write(
+        &self,
+        creds: &Credentials,
+        request: &organizer_write::OrganizerWrite,
+    ) -> Result<organizer_write::WriteReceipt, DriverError> {
+        measured(
+            "organizer_write",
+            organizer_write::send(&self.http, creds, request),
+        )
+        .await
+    }
+    /// Offline test harness eligibility. Numeric loopback hosts only; no DNS or redirects.
+    #[cfg(feature = "test-hooks")]
+    pub fn has_loopback_test_bases(&self) -> bool {
+        [
+            &self.http.bases.auth,
+            &self.http.bases.poll,
+            &self.http.bases.api,
+        ]
+        .iter()
+        .all(|base| {
+            url::Url::parse(base).is_ok_and(|u| {
+                u.scheme() == "http"
+                    && u.username().is_empty()
+                    && u.password().is_none()
+                    && u.query().is_none()
+                    && u.fragment().is_none()
+                    && matches!(u.path(), "" | "/")
+                    && matches!(u.host(),Some(url::Host::Ipv4(ip)) if ip.is_loopback())
+            })
+        })
+    }
+    /// Stage 0 transport only. Callers must isolate and verify disposable resources
+    /// and use the shared mutation admission service; no retries happen here.
+    #[cfg(feature = "organizer-probe")]
+    pub async fn organizer_probe(
+        &self,
+        creds: &Credentials,
+        request: &organizer_probe::ProbeWrite,
+    ) -> Result<organizer_probe::ProbeReply, DriverError> {
+        organizer_probe::send(&self.http, creds, request).await
+    }
+
     /// Production driver against the official hosts.
     pub fn new() -> Result<Self, DriverError> {
         Self::with_bases(Open115Bases::production(), DEFAULT_PAGE_SIZE)

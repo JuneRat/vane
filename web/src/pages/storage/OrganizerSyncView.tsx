@@ -1,0 +1,41 @@
+import { useState } from "react";
+import type { Call } from "../../api";
+import { Badge } from "../../components/ui/Badge";
+import { Button } from "../../components/ui/Button";
+import { usePollingQuery } from "../../hooks/usePollingQuery";
+import type { OrganizerSyncPage } from "./organizer";
+
+const statuses: Record<OrganizerSyncPage["items"][number]["status"], string> = {
+  PENDING: "等待同步", ACCEPTED: "同步已受理", SKIPPED: "已跳过同步", NO_MATCH: "没有匹配的同步任务", NEEDS_REVIEW: "同步待人工核对",
+};
+const issues: Record<string, string> = {
+  task_busy: "任务忙，等待下次派发", task_disabled: "任务停用，等待启用", rate_limited: "上游冷却或配额不足，等待重试",
+  upstream_unavailable: "目录读取暂不可用，等待重试", task_binding_changed: "原任务归属已变化",
+  archive_facts_changed: "归档文件事实与已完成记录不符", archive_root_changed: "原归档目录身份或路径已变化",
+  sync_admission_failed: "同步准入失败", server_stopping: "服务正在退出，原请求已保留",
+  offline_execution: "离线执行不触发同步", auto_sync_disabled: "完成时未启用自动同步",
+  task_root_invalid: "任务根配置无效", task_root_ambiguous: "任务根无法唯一确定", task_scope_invalid: "归档目录不能作为同步任务根",
+};
+const runStatuses: Record<string, string> = {
+  RUNNING: "同步运行中", COMPLETED: "同步已完成", PAUSED_COOLDOWN: "同步冷却暂停",
+  ABORTED_ERROR: "同步已中止", CANCELLED: "同步已取消", DELETE_FROZEN: "同步完成，删除已冻结",
+};
+
+export function OrganizerSyncView({ id, call, completed }: { id: string; call: Call; completed: boolean }) {
+  const [after, setAfter] = useState(-1);
+  const sync = usePollingQuery<OrganizerSyncPage>(call, `/api/v1/organizer/executions/${id}/sync?after_step=${after}&limit=50`, 3);
+  return <div className="space-y-2 border-t border-line pt-3" aria-label="归档后的同步状态">
+    <h3 className="text-sm font-medium text-ink">归档后的同步</h3>
+    <p className="text-xs text-muted">全部归档核验完成后，按完成时的任务绑定同步。同步结果与整理结果分别记录。</p>
+    {sync.error && <p role="alert" className="text-xs text-danger wrap-anywhere">{sync.error}</p>}
+    {!sync.data && !sync.error && <p role="status" className="text-xs text-muted">正在读取同步请求…</p>}
+    {sync.data && !sync.data.captured && <p className="text-xs text-muted">{completed ? "此历史执行没有捕获同步请求，不会自动补扫。" : "整理尚未全部完成，未触发同步。"}</p>}
+    {sync.data?.items.map((item) => <div key={item.request_id} className="space-y-1 rounded-lg border border-line p-2 text-xs wrap-anywhere">
+      <div className="flex flex-wrap items-center gap-2"><Badge tone={item.status === "NEEDS_REVIEW" ? "warn" : "neutral"}>{statuses[item.status]}</Badge><span>{item.directory.absolute_path}</span></div>
+      <p className="text-muted">目录 ID：{item.directory.directory_id}{item.task && ` · 原任务：${item.task.task_id}`}</p>
+      {item.issue_code && <p className="text-warn">{issues[item.issue_code] || "请查看请求记录并核对"}</p>}
+      {item.sync_run && <p><a className="text-brand underline" href={`#/activity/runs?run_id=${encodeURIComponent(item.sync_run.id)}`}>{runStatuses[item.sync_run.status] || item.sync_run.status} · 查看同步运行</a></p>}
+    </div>)}
+    <div className="flex flex-wrap gap-2"><Button size="sm" variant="ghost" onClick={() => void sync.reload()}>刷新同步状态</Button><Button size="sm" variant="ghost" disabled={after === -1} onClick={() => setAfter(-1)}>同步第一页</Button><Button size="sm" variant="ghost" disabled={sync.data?.next_step == null} onClick={() => { if (sync.data?.next_step != null) setAfter(sync.data.next_step); }}>下一页同步</Button></div>
+  </div>;
+}

@@ -279,8 +279,11 @@ pub(super) async fn tasks_create(
     let remote_root_path = RemotePath::new(&body.remote_root_path)
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
     let normalized_root = parse_root(&body.local_root)?;
+    let organizer_check =
+        super::organizer::check_task(&state.app, account.id, remote_root_id.as_str()).await?;
     let mut tx = state.app.pool.begin().await.map_err(DbError::from)?;
     lock_root_registry(&mut tx).await?;
+    super::organizer::verify_task(&organizer_check, &mut tx).await?;
     let existing_local: Vec<String> =
         sqlx::query_scalar("SELECT local_root FROM sync_tasks ORDER BY local_root")
             .fetch_all(&mut *tx)
@@ -393,9 +396,17 @@ pub(super) async fn task_patch_locked(
     let local_root = body
         .local_root
         .unwrap_or_else(|| current.local_root().as_str().to_owned());
+    let organizer_check = if ownership_changed {
+        Some(super::organizer::check_task(app, account.as_uuid(), remote_root_id.as_str()).await?)
+    } else {
+        None
+    };
     let root_tx = if ownership_changed {
         let mut tx = app.pool.begin().await.map_err(DbError::from)?;
         lock_root_registry(&mut tx).await?;
+        if let Some(check) = &organizer_check {
+            super::organizer::verify_task(check, &mut tx).await?;
+        }
         let other_local: Vec<String> = sqlx::query_scalar(
             "SELECT local_root FROM sync_tasks WHERE id <> $1 ORDER BY local_root",
         )
@@ -456,7 +467,25 @@ pub(super) async fn task_delete(
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
     with_try_lock(&state.app.locks, LockDomain::SyncTask, id, async {
-        if !sync_tasks::delete(&state.app.pool, TaskId::from_uuid(id)).await? {
+        let deleted = sync_tasks::delete(&state.app.pool, TaskId::from_uuid(id))
+            .await
+            .map_err(|error| match &error {
+                vane_db::DbError::ForeignKeyViolation(constraint)
+                    if matches!(
+                        constraint.as_str(),
+                        "organizer_sync_requests_task_id_fkey"
+                            | "organizer_sync_requests_sync_run_id_fkey"
+                    ) =>
+                {
+                    ApiError::new(
+                        StatusCode::CONFLICT,
+                        "task_sync_handoff_retained",
+                        "task is referenced by retained organizer sync requests",
+                    )
+                }
+                _ => ApiError::from(error),
+            })?;
+        if !deleted {
             return Err(ApiError::not_found("sync task"));
         }
         Ok(())

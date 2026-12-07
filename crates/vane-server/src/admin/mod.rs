@@ -55,6 +55,10 @@ mod events;
 mod files;
 pub(crate) mod offline_quota;
 pub(crate) mod offline_tasks;
+mod organizer;
+pub(crate) use organizer::check_execution_roots;
+#[cfg(feature = "organizer-probe")]
+mod organizer_probe;
 mod policies;
 mod previews;
 pub(crate) mod profiles;
@@ -291,7 +295,22 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         app,
         webhook_limiter,
     });
-    Router::new()
+    let router = Router::new();
+    #[cfg(feature = "organizer-probe")]
+    let router = router
+        .route(
+            "/api/v1/accounts/{id}/organizer-probe",
+            post(organizer_probe::probe).layer(axum::extract::DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/v1/accounts/{id}/organizer-probe/inventory",
+            get(organizer_probe::inventory),
+        )
+        .route(
+            "/api/v1/accounts/{id}/organizer-probe/files",
+            post(organizer_probe::file_probe).layer(axum::extract::DefaultBodyLimit::max(4096)),
+        );
+    router
         .route("/healthz", get(healthz))
         .route("/metrics", get(metrics))
         .route(
@@ -306,6 +325,48 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route(
             "/api/v1/previews/sync-filter",
             post(previews::sync_filter).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/api/v1/previews/organizer-rule",
+            post(organizer::preview).layer(axum::extract::DefaultBodyLimit::max(256 * 1024)),
+        )
+        .route(
+            "/api/v1/organizer/rules",
+            get(organizer::list).post(organizer::create),
+        )
+        .route(
+            "/api/v1/organizer/rules/{id}",
+            axum::routing::patch(organizer::patch).delete(organizer::delete),
+        )
+        .route("/api/v1/organizer/rules/{id}/plan", post(organizer::plan))
+        .route("/api/v1/organizer/runs/{id}", get(organizer::run))
+        .route(
+            "/api/v1/organizer/runs/{id}/execute",
+            post(organizer::execute),
+        )
+        .route(
+            "/api/v1/organizer/executions",
+            get(organizer::execution_list),
+        )
+        .route(
+            "/api/v1/organizer/executions/{id}",
+            get(organizer::execution),
+        )
+        .route(
+            "/api/v1/organizer/executions/{id}/audit",
+            get(organizer::execution_audit),
+        )
+        .route(
+            "/api/v1/organizer/executions/{id}/sync",
+            get(organizer::execution_sync),
+        )
+        .route(
+            "/api/v1/organizer/executions/{id}/cancel",
+            post(organizer::cancel_execution),
+        )
+        .route(
+            "/api/v1/organizer/executions/{id}/resume",
+            post(organizer::resume_execution),
         )
         .route(
             "/api/v1/previews/playback-rules",

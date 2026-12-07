@@ -1,0 +1,641 @@
+//! Dispatcher integration: real PG18 and the same loopback KEEP provider.
+use super::*;
+use vane_core::{entity::SyncTask, enums::OrganizerSyncStatus as HandoffStatus, ids::SyncRunId};
+use vane_server::organizer_sync::{
+    dispatch_for_test, resume_periodic_for_test, suspend_periodic_for_test,
+};
+
+async fn archive_task(fx: &Fixture, account: AccountId) -> SyncTask {
+    let root = format!("{}/archive-sync", fx.root());
+    std::fs::create_dir_all(&root).unwrap();
+    let task = SyncTask::create(
+        "archive",
+        account,
+        FileId::new("20").unwrap(),
+        "/Archive",
+        &root,
+        &[],
+        240,
+    )
+    .unwrap();
+    sync_tasks::insert(&fx.app.pool, &task).await.unwrap();
+    task
+}
+
+fn archive_chains(fx: &Fixture, stored: &journal::StoredExecution) {
+    let mut chains = fx.storage.ancestors.lock().unwrap();
+    let nodes = chains.as_mut().unwrap();
+    for (id, fact) in stored.journal.expected(false).unwrap() {
+        if fact.is_dir && fact.parent_id == "20" && id != "80" {
+            nodes.push((
+                id.clone(),
+                vec![
+                    ("0".into(), "".into()),
+                    ("20".into(), "Archive".into()),
+                    (id, fact.name),
+                ],
+            ));
+        }
+    }
+}
+
+fn mirror_archives(fx: &Fixture, stored: &journal::StoredExecution) {
+    let world = stored.journal.expected(false).unwrap();
+    for (id, fact) in &world {
+        if fact.is_dir && fact.parent_id == "20" && id != "80" {
+            set_dir(
+                &fx.storage,
+                id,
+                world
+                    .iter()
+                    .filter(|(_, f)| f.parent_id == *id)
+                    .map(|(id, f)| SimpleEntry {
+                        id: Box::leak(id.clone().into_boxed_str()),
+                        name: f.name.clone(),
+                        is_dir: f.is_dir,
+                        size: f.size_bytes.parse().unwrap(),
+                        pc: Some("test-pickcode"),
+                        sha1: f.sha1.clone(),
+                    })
+                    .collect(),
+            );
+        }
+    }
+    archive_chains(fx, stored);
+}
+
+async fn completed_model(fx: &Fixture) -> (SyncTask, journal::StoredExecution, Vec<Uuid>) {
+    suspend_periodic_for_test(&fx.app).await;
+    let (account, _, preview, hash, selected) = setup(fx).await;
+    let task = archive_task(fx, account).await;
+    let mut stored = prepare_offline(&fx.app, preview, &hash, selected)
+        .await
+        .unwrap();
+    let id = execution_id(&stored);
+    sqlx::query("UPDATE organizer_executions SET environment='OPEN115' WHERE id=$1")
+        .bind(id)
+        .execute(&fx.app.pool)
+        .await
+        .unwrap();
+    model_completion(&fx.app.pool, &mut stored, false).await;
+    mirror_archives(fx, &stored);
+    let ids = sync_request_ids(&fx.app.pool, id).await;
+    (task, stored, ids)
+}
+
+async fn settle(fx: &Fixture) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while fx.app.runs.active() > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+async fn run_count(fx: &Fixture, task: TaskId) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM sync_runs WHERE task_id=$1")
+        .bind(task.as_uuid())
+        .fetch_one(&fx.app.pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn verified_keep_dispatches_fixed_runs_and_readonly_pagination_separates_sync_results() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        suspend_periodic_for_test(&fx.app).await;
+        let (account, _, preview, hash, selected) = setup(&fx).await;
+        let task = archive_task(&fx, account).await;
+        let p = provider(
+            &fx,
+            &wire,
+            Fault::None,
+            0,
+            Arc::new(AtomicBool::new(false)),
+            0,
+        )
+        .await;
+        enable_live(&fx, true);
+        let id = start_live(&fx, preview, &hash, selected).await;
+        let stored = wait_execution(&fx, id).await;
+        assert_eq!(stored.journal.snapshot().status, Status::Completed);
+        assert_eq!(p.calls.load(SeqCst), 6);
+        archive_chains(&fx, &stored);
+        enable_live(&fx, false); // Normal sync is independent of the organizer write gate.
+        let ids = sync_request_ids(&pool, id).await;
+        assert_eq!(ids.len(), 2);
+        for request in &ids {
+            dispatch_for_test(&fx.app, *request).await.unwrap();
+            settle(&fx).await;
+        }
+        for request in &ids {
+            let saved = handoffs::get(&pool, *request).await.unwrap().unwrap();
+            assert_eq!(saved.status, HandoffStatus::Accepted);
+            assert_eq!(saved.sync_run_id, Some(*request));
+            assert_eq!(
+                handoffs::bound_run(&pool, &saved.handoff)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .status()
+                    .unwrap(),
+                SyncRunStatus::Completed
+            );
+            dispatch_for_test(&fx.app, *request).await.unwrap();
+        }
+        assert_eq!(run_count(&fx, task.id()).await, 2);
+        assert!(handoffs::due(&pool, 32).await.unwrap().is_empty());
+        let files: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM media_files WHERE task_id=$1 AND status='ACTIVE'",
+        )
+        .bind(task.id().as_uuid())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(files, 2);
+        assert_eq!(p.calls.load(SeqCst), 6); // Sync never sends cloud writes.
+        assert_eq!(fx.storage.dirs.lock().unwrap()["10"][0].name, "readme.txt");
+        let path = format!("/api/v1/organizer/executions/{id}/sync?limit=1");
+        let (status, _) = admin_call(fx.app.clone(), "GET", &path, None, None).await;
+        assert_eq!(status, 401);
+        let (status, page) = admin_call(fx.app.clone(), "GET", &path, Some(TOKEN), None).await;
+        assert_eq!(status, 200, "{page}");
+        assert_eq!(page["captured"], true);
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        assert_eq!(page["items"][0]["sync_run"]["status"], "COMPLETED");
+        let step = page["next_step"].as_i64().unwrap();
+        let (_, next) = admin_call(
+            fx.app.clone(),
+            "GET",
+            &format!("{path}&after_step={step}"),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(next["items"].as_array().unwrap().len(), 1);
+        assert!(next["next_step"].is_null());
+        assert_ne!(
+            next["items"][0]["request_id"],
+            page["items"][0]["request_id"]
+        );
+        for query in ["limit=0", "limit=101", "after_step=-2", "unknown=1"] {
+            let (status, _) = admin_call(
+                fx.app.clone(),
+                "GET",
+                &format!("/api/v1/organizer/executions/{id}/sync?{query}"),
+                Some(TOKEN),
+                None,
+            )
+            .await;
+            assert_eq!(status, 400);
+        }
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn both_admission_crash_windows_resume_the_same_run_without_rechecking_normal_new_files() {
+    for associated in [false, true] {
+        event_cases::with_event_database(move |pool| async move {
+            let (fx, _) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+            let (task, _, ids) = completed_model(&fx).await;
+            let id = ids[0];
+            let saved = handoffs::get(&pool, id).await.unwrap().unwrap();
+            let binding = saved.handoff.snapshot().task.as_ref().unwrap();
+            let reservation = fx
+                .app
+                .engine
+                .try_reserve_path_request(
+                    task.id(),
+                    SyncRunId::from_uuid(id),
+                    &binding.relative_path,
+                    &FileId::new(&saved.handoff.directory().directory_id).unwrap(),
+                )
+                .await
+                .unwrap();
+            if associated {
+                handoffs::accept(&pool, &saved.handoff).await.unwrap();
+            }
+            drop(reservation); // Simulate crash before RunRegistry.spawn.
+            if associated {
+                sqlx::query("UPDATE organizer_sync_requests SET retry_after=now() WHERE id=$1")
+                    .bind(id)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            assert!(handoffs::due(&pool, 32).await.unwrap().contains(&id));
+            fx.storage
+                .dirs
+                .lock()
+                .unwrap()
+                .get_mut(&saved.handoff.directory().directory_id)
+                .unwrap()
+                .push(hashed("333", "normal-new.mp4"));
+            dispatch_for_test(&fx.app, id).await.unwrap();
+            settle(&fx).await;
+            assert_eq!(
+                handoffs::get(&pool, id).await.unwrap().unwrap().sync_run_id,
+                Some(id)
+            );
+            assert_eq!(
+                sync_runs::get(&pool, SyncRunId::from_uuid(id))
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .status()
+                    .unwrap(),
+                SyncRunStatus::Completed
+            );
+            assert_eq!(run_count(&fx, task.id()).await, 1);
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>("SELECT last_run_seq FROM sync_tasks WHERE id=$1")
+                    .bind(task.id().as_uuid())
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap(),
+                1
+            );
+            dispatch_for_test(&fx.app, id).await.unwrap();
+            assert_eq!(run_count(&fx, task.id()).await, 1);
+            fx.app.shutdown(Duration::from_secs(1)).await;
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn first_admission_rejects_extra_changed_missing_files_and_replaced_or_moved_directories() {
+    for fault in 0..7 {
+        event_cases::with_event_database(move |pool| async move {
+            let (fx, _) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+            let (task, _, ids) = completed_model(&fx).await;
+            let id = ids[0];
+            let saved = handoffs::get(&pool, id).await.unwrap().unwrap();
+            let dir = &saved.handoff.directory().directory_id;
+            if fault < 4 {
+                let mut dirs = fx.storage.dirs.lock().unwrap();
+                let rows = dirs.get_mut(dir).unwrap();
+                match fault {
+                    0 => rows.push(hashed("333", "extra.mp4")),
+                    1 => rows[0].sha1 = Some("b".repeat(40)),
+                    2 => rows.clear(),
+                    _ => rows[0].name = "unexpected.mp4".into(),
+                }
+            } else {
+                let mut chains = fx.storage.ancestors.lock().unwrap();
+                let chain = &mut chains
+                    .as_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|(cid, _)| cid == dir)
+                    .unwrap()
+                    .1;
+                match fault {
+                    4 => chain[2].0 = "333".into(),
+                    5 => chain[1].1 = "MovedArchive".into(),
+                    _ => chain[1].0 = "333".into(),
+                }
+            }
+            dispatch_for_test(&fx.app, id).await.unwrap();
+            let saved = handoffs::get(&pool, id).await.unwrap().unwrap();
+            assert_eq!(saved.status, HandoffStatus::NeedsReview);
+            assert_eq!(
+                saved.issue_code.as_deref(),
+                Some(if fault < 4 {
+                    "archive_facts_changed"
+                } else {
+                    "archive_root_changed"
+                })
+            );
+            assert_eq!(run_count(&fx, task.id()).await, 0);
+            dispatch_for_test(&fx.app, id).await.unwrap();
+            assert_eq!(run_count(&fx, task.id()).await, 0);
+            fx.app.shutdown(Duration::from_secs(1)).await;
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn disabled_busy_cooling_and_failed_reads_wait_without_consuming_other_runs() {
+    for reason in 0..5 {
+        event_cases::with_event_database(move |pool|async move {
+            let (fx,_)=fixture_with(&pool,|w|Box::pin(mount_instant_flow(w))).await;
+            let (task,_,ids)=completed_model(&fx).await;
+            let id=ids[0]; let mut lock=None;
+            match reason {
+                0 => { sqlx::query("UPDATE sync_tasks SET enabled=false WHERE id=$1").bind(task.id().as_uuid()).execute(&pool).await.unwrap(); },
+                1 => { lock=Some(fx.app.locks.try_acquire(LockDomain::SyncTask,task.id().as_uuid()).await.unwrap().unwrap()); },
+                2 => { sqlx::query("INSERT INTO account_quota_states(account_id,sync_cooldown_until) VALUES($1,now()+interval '1 hour') ON CONFLICT(account_id) DO UPDATE SET sync_cooldown_until=excluded.sync_cooldown_until").bind(task.account_id().as_uuid()).execute(&pool).await.unwrap(); },
+                3 => { *fx.storage.ancestors.lock().unwrap()=None; },
+                _ => {
+                    let other=sync_runs::start(&pool,task.id(),SyncRunMode::Incremental,0,0).await.unwrap();
+                    sync_runs::set_status(&pool,other.id,SyncRunStatus::PausedCooldown,None).await.unwrap();
+                },
+            }
+            dispatch_for_test(&fx.app,id).await.unwrap();
+            let saved=handoffs::get(&pool,id).await.unwrap().unwrap();
+            assert_eq!(saved.status,HandoffStatus::Pending);
+            assert_eq!(saved.issue_code.as_deref(),Some(match reason {0=>"task_disabled",1|4=>"task_busy",2=>"rate_limited",_=>"upstream_unavailable"}));
+            assert!(saved.sync_run_id.is_none());
+            assert!(!handoffs::due(&pool,32).await.unwrap().contains(&id));
+            assert_eq!(run_count(&fx,task.id()).await,if reason==4 {1} else {0});
+            drop(lock);
+            fx.app.shutdown(Duration::from_secs(1)).await;
+        }).await;
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn accepted_binding_change_retains_original_run_and_stops_automatic_recovery() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, _) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        let (task, _, ids) = completed_model(&fx).await;
+        let id = ids[0];
+        let saved = handoffs::get(&pool, id).await.unwrap().unwrap();
+        let binding = saved.handoff.snapshot().task.as_ref().unwrap();
+        let admission = fx
+            .app
+            .engine
+            .try_reserve_path_request(
+                task.id(),
+                SyncRunId::from_uuid(id),
+                &binding.relative_path,
+                &FileId::new(&saved.handoff.directory().directory_id).unwrap(),
+            )
+            .await
+            .unwrap();
+        handoffs::accept(&pool, &saved.handoff).await.unwrap();
+        drop(admission);
+        sqlx::query("UPDATE sync_tasks SET remote_root_path='/Elsewhere' WHERE id=$1")
+            .bind(task.id().as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
+        dispatch_for_test(&fx.app, id).await.unwrap();
+        let saved = handoffs::get(&pool, id).await.unwrap().unwrap();
+        assert_eq!(saved.status, HandoffStatus::NeedsReview);
+        assert_eq!(saved.sync_run_id, Some(id));
+        assert_eq!(saved.issue_code.as_deref(), Some("task_binding_changed"));
+        assert_eq!(
+            handoffs::bound_run(&pool, &saved.handoff)
+                .await
+                .unwrap()
+                .unwrap()
+                .status()
+                .unwrap(),
+            SyncRunStatus::Running
+        );
+        assert!(!handoffs::due(&pool, 32).await.unwrap().contains(&id));
+        assert_eq!(run_count(&fx, task.id()).await, 1);
+        assert!(matches!(
+            fx.app
+                .engine
+                .try_reserve(
+                    task.id(),
+                    vane_sync::RunOptions {
+                        mode: SyncRunMode::Incremental,
+                        force: true,
+                        ..Default::default()
+                    },
+                    None
+                )
+                .await,
+            Err(vane_sync::SyncError::TaskBusy(_))
+        ));
+        sync_runs::set_status(
+            &pool,
+            SyncRunId::from_uuid(id),
+            SyncRunStatus::PausedCooldown,
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            fx.app
+                .engine
+                .try_reserve(
+                    task.id(),
+                    vane_sync::RunOptions {
+                        mode: SyncRunMode::Incremental,
+                        ..Default::default()
+                    },
+                    None
+                )
+                .await,
+            Err(vane_sync::SyncError::TaskBusy(_))
+        ));
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn concurrent_dispatch_and_live_owner_defer_never_duplicate_a_run() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, _) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        let (task, _, ids) = completed_model(&fx).await;
+        let id = ids[0];
+        let saved = handoffs::get(&pool, id).await.unwrap().unwrap();
+        let binding = saved.handoff.snapshot().task.as_ref().unwrap();
+        let admission = fx
+            .app
+            .engine
+            .try_reserve_path_request(
+                task.id(),
+                SyncRunId::from_uuid(id),
+                &binding.relative_path,
+                &FileId::new(&saved.handoff.directory().directory_id).unwrap(),
+            )
+            .await
+            .unwrap();
+        handoffs::accept(&pool, &saved.handoff).await.unwrap();
+        dispatch_for_test(&fx.app, id).await.unwrap();
+        let saved = handoffs::get(&pool, id).await.unwrap().unwrap();
+        assert_eq!(saved.status, HandoffStatus::Accepted);
+        assert_eq!(saved.issue_code.as_deref(), Some("task_busy"));
+        assert!(!handoffs::due(&pool, 32).await.unwrap().contains(&id));
+        drop(admission);
+        let (a, b) = tokio::join!(
+            dispatch_for_test(&fx.app, id),
+            dispatch_for_test(&fx.app, id)
+        );
+        a.unwrap();
+        b.unwrap();
+        settle(&fx).await;
+        assert_eq!(run_count(&fx, task.id()).await, 1);
+        assert_eq!(
+            sync_runs::get(&pool, SyncRunId::from_uuid(id))
+                .await
+                .unwrap()
+                .unwrap()
+                .status()
+                .unwrap(),
+            SyncRunStatus::Completed
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn app_restart_reconciles_and_recovers_both_fixed_request_crash_windows() {
+    for associated in [false, true] {
+        event_cases::with_event_database(move |pool|async move {
+            let (fx,_wire)=fixture_with(&pool,|w|Box::pin(mount_instant_flow(w))).await;
+            let (task,_,ids)=completed_model(&fx).await;
+            let id=ids[0];let saved=handoffs::get(&pool,id).await.unwrap().unwrap();
+            let binding=saved.handoff.snapshot().task.as_ref().unwrap();
+            let admission=fx.app.engine.try_reserve_path_request(task.id(),SyncRunId::from_uuid(id),&binding.relative_path,&FileId::new(&saved.handoff.directory().directory_id).unwrap()).await.unwrap();
+            if associated { handoffs::accept(&pool,&saved.handoff).await.unwrap(); }
+            drop(admission);
+            sqlx::query("UPDATE organizer_sync_requests SET retry_after=CASE WHEN id=$1 THEN now() ELSE now()+interval '1 hour' END").bind(id).execute(&pool).await.unwrap();
+            let Fixture { app: old_app, storage, tag: _, _dir: dir } = fx;
+            let open115 = old_app.open115.clone();
+            old_app.shutdown(Duration::from_secs(1)).await;
+            // A process exit releases the recovery-journal owner before a new process opens it.
+            drop(old_app);
+            let url = pool.connect_options().to_url_lossy();
+            let env = test_env(dir.path(), url.as_str());
+            let restarted = bootstrap_app_with_services(env,open115,storage,None,None).await;
+            tokio::time::timeout(Duration::from_secs(10),async {
+                loop {
+                    let saved=handoffs::get(&pool,id).await.unwrap().unwrap();
+                    if saved.status==HandoffStatus::Accepted && handoffs::bound_run(&pool,&saved.handoff).await.unwrap().unwrap().status().unwrap()==SyncRunStatus::Completed { break; }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await.unwrap();
+            let count:i64=sqlx::query_scalar("SELECT count(*) FROM sync_runs WHERE task_id=$1").bind(task.id().as_uuid()).fetch_one(&pool).await.unwrap();
+            assert_eq!(count,1);
+            assert_eq!(handoffs::get(&pool,id).await.unwrap().unwrap().sync_run_id,Some(id));
+            restarted.shutdown(Duration::from_secs(1)).await;
+        }).await;
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn live_partial_cancelled_and_unknown_mkdir_results_never_capture_sync_work() {
+    for fault in [Fault::MissingReceipt, Fault::LostReply] {
+        event_cases::with_event_database(move |pool| async move {
+            let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+            suspend_periodic_for_test(&fx.app).await;
+            let (account, _, preview, hash, selected) = setup(&fx).await;
+            let task = archive_task(&fx, account).await;
+            let p = provider(&fx, &wire, fault, 1, Arc::new(AtomicBool::new(false)), 0).await;
+            enable_live(&fx, true);
+            let id = start_live(&fx, preview, &hash, selected).await;
+            let stored = wait_execution(&fx, id).await;
+            assert_eq!(stored.journal.snapshot().status, Status::NeedsReview);
+            assert_eq!(p.calls.load(SeqCst), 1);
+            assert!(!handoffs::captured(&pool, id).await.unwrap());
+            assert!(sync_request_ids(&pool, id).await.is_empty());
+            assert_eq!(run_count(&fx, task.id()).await, 0);
+            let (_, page) = admin_call(
+                fx.app.clone(),
+                "GET",
+                &format!("/api/v1/organizer/executions/{id}/sync"),
+                Some(TOKEN),
+                None,
+            )
+            .await;
+            assert_eq!(page["captured"], false);
+            assert!(page["items"].as_array().unwrap().is_empty());
+            fx.app.shutdown(Duration::from_secs(1)).await;
+        })
+        .await;
+    }
+    event_cases::with_event_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        suspend_periodic_for_test(&fx.app).await;
+        let (account, _, preview, hash, selected) = setup(&fx).await;
+        let task = archive_task(&fx, account).await;
+        let p = provider(
+            &fx,
+            &wire,
+            Fault::SlowReply,
+            2,
+            Arc::new(AtomicBool::new(false)),
+            0,
+        )
+        .await;
+        enable_live(&fx, true);
+        let id = start_live(&fx, preview, &hash, selected).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while p.calls.load(SeqCst) < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        journal::request_cancel(&pool, id).await.unwrap();
+        let stored = wait_execution(&fx, id).await;
+        assert_eq!(stored.journal.snapshot().status, Status::Cancelled);
+        assert!(!handoffs::captured(&pool, id).await.unwrap());
+        assert!(sync_request_ids(&pool, id).await.is_empty());
+        assert_eq!(run_count(&fx, task.id()).await, 0);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn periodic_worker_recovers_durable_requests_and_shutdown_preserves_undispatched_runs() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, _) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        let (task, _, ids) = completed_model(&fx).await;
+        // Keep the other request outside this startup batch.
+        sqlx::query(
+            "UPDATE organizer_sync_requests SET retry_after=now()+interval '1 hour' WHERE id=$1",
+        )
+        .bind(ids[1])
+        .execute(&pool)
+        .await
+        .unwrap();
+        resume_periodic_for_test(&fx.app);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let saved = handoffs::get(&pool, ids[0]).await.unwrap().unwrap();
+                if let Some(run) = handoffs::bound_run(&pool, &saved.handoff).await.unwrap()
+                    && saved.status == HandoffStatus::Accepted
+                    && run.status().unwrap() == SyncRunStatus::Completed
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(run_count(&fx, task.id()).await, 1);
+        suspend_periodic_for_test(&fx.app).await;
+        fx.app.runs.close(); // Simulate shutdown between reservation and spawn.
+        dispatch_for_test(&fx.app, ids[1]).await.unwrap();
+        let saved = handoffs::get(&pool, ids[1]).await.unwrap().unwrap();
+        assert_eq!(saved.status, HandoffStatus::Accepted);
+        assert_eq!(saved.issue_code.as_deref(), Some("server_stopping"));
+        assert_eq!(
+            handoffs::bound_run(&pool, &saved.handoff)
+                .await
+                .unwrap()
+                .unwrap()
+                .status()
+                .unwrap(),
+            SyncRunStatus::Running
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}

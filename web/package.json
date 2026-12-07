@@ -1,7 +1,7 @@
 {
   "name": "vane-admin",
   "private": true,
-  "version": "0.4.0-dev",
+  "version": "0.4.0-rc.1",
   "type": "module",
   "scripts": {
     "dev": "vite",

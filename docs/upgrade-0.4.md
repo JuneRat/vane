@@ -1,6 +1,6 @@
 # 0.4 开发线升级说明
 
-更新日期：2026-12-06。当前版本 `0.4.0-dev`，尚未建立正式发布 tag。相对 `v0.3.0`，开发线已包含 `0006`–`0018`，另增加独立数据库运行身份及一次性迁移服务。
+更新日期：2026-12-07。当前发布候选 `0.4.0-rc.1`，正式 `v0.4.0` 尚未封板。相对 `v0.3.0`，已包含 `0006`–`0022`，另增加独立数据库运行身份及一次性迁移服务。发布范围与验证限制见 [RC1 发布记录](release-0.4.0-rc.1.md)。
 
 ## 变更与兼容
 
@@ -41,6 +41,10 @@ VANE_INTERNAL_BASE=http://192.168.1.10:19798
 | 0016 | 115 账号真实身份绑定 |
 | 0017 | 持久路由配置修订与变更触发器 |
 | 0018 | 四组日常策略覆盖的持久修订触发器；通知密文复用全局设置表 |
+| 0019 | 收件箱整理规则与不可变预演 |
+| 0020 | KEEP 执行日志与逐步回执 |
+| 0021 | 持久取消控制、检查点与连续审计 |
+| 0022 | 归档完成与固定原运行的同步交接 |
 
 四组日常策略保存后覆盖启动值；恢复静态配置删除该组覆盖，行为与升级后来源/生效状态见 [日常策略设置](admin-policies.md)。
 
@@ -58,7 +62,7 @@ VANE_INTERNAL_BASE=http://192.168.1.10:19798
 
 ## 候选镜像自动验收
 
-`crates/vane-server/tests/backup_drill.rs` 包含两项显式执行的镜像测试，均使用独立 Compose 项目、无外网的内部网络、临时卷和测试凭据，不连接现有部署。指定已构建的镜像和它实际嵌入的完整 revision：
+`crates/vane-server/tests/backup_drill.rs` 包含四项显式执行的镜像测试，均使用独立 Compose 项目、无外网的内部网络、临时卷和测试凭据，不连接现有部署。指定已构建的镜像和它实际嵌入的完整 revision（脏树镜像保留 `-dirty`）：
 
 ```sh
 VANE_TEST_BACKUP_IMAGE='替换为本次候选的镜像引用' \
@@ -66,8 +70,10 @@ VANE_TEST_BUILD_REVISION='替换为该镜像实际内嵌的完整提交SHA' \
 cargo test -p vane-server --test backup_drill --locked --offline -- --ignored --test-threads=1
 ```
 
-- `candidate_upgrades_legacy_schemas_and_preserves_records_across_restart`：用仓库原始迁移和 SQLx 校验和分别建立 0005、0013、0016 旧结构夹具，写入有效加密凭据与业务记录，再由候选服务启动执行后续迁移。检查迁移校验和、旧列保留、观察窗口回填、遗留 RUNNING 归档、定向预热意向和累计计数保留；0016 夹具同时检查全局 App ID、115 user_id 和授权会话身份。检查 0017 路由版本在实际路由更新后递增、重启后不重置，并运行 `verify-restore` 解密账号、媒体服务器和事件 Cookie。此项不代表启动过旧版应用，也不代表生产库升级已经完成。
+- `candidate_upgrades_legacy_schemas_and_preserves_records_across_restart`：用仓库原始迁移和 SQLx 校验和分别建立 0005、0013、0016、0018 旧结构夹具，写入有效加密凭据与业务记录，再由候选服务启动执行后续迁移（包括 0019–0022）。检查迁移校验和、旧列保留、观察窗口回填、遗留 RUNNING 归档、定向预热意向和累计计数保留；0016 及以后夹具同时检查全局 App ID、115 user_id 和授权会话身份。检查 0017 路由版本在实际路由更新后递增、重启后不重置，并运行 `verify-restore` 解密账号、媒体服务器和事件 Cookie。此项不代表启动过旧版应用，也不代表生产库升级已经完成。
 - `three_key_modes_restore_real_records_without_running_jobs`：对候选镜像分别执行文件密钥、环境高熵密钥、口令三种模式的备份/隔离恢复，逐值比对 App ID、四组日常策略（含通知密文）、账号身份及路由版本，并拒绝错误密钥、损坏归档与清单计数不符。夹具按设置键定位 App ID，不依赖新增设置后变化的列表排序；恢复前后仍比较完整设置快照。
+- `organizer_recovery_reads_legacy_schema_without_migration_or_dispatch`：在 0018、0019、0020、0021 原结构直接运行只读恢复入口，验证旧 OFFLINE 未知 mkdir、迁移历史及日志保持原值，不迁移或自动派发。
+- `organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs`：真实 pg_dump/restore 逐值保留六种非空整理执行、取消控制/逐步审计、受理未关联的固定运行和保留原运行的 NEEDS_REVIEW。恢复校验连续执行两次仍保持全部状态；规则、预演、journal、审计、completion、request、原运行绑定损坏或目录请求缺失均被拒绝，七张整理表的清单计数逐项负向验证。
 
 CI 将构建 SHA 同时传给镜像和测试，防止测试到来源不符的镜像。未设置镜像变量时测试会跳过，不能计作镜像验收通过。实际候选结果与真机边界见 [候选验收记录](acceptance-0.4-candidate.md)。
 

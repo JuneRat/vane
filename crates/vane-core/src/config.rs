@@ -45,6 +45,8 @@ pub const ENV_WEBHOOK_SECRET: &str = "VANE_WEBHOOK_SECRET";
 /// token (`true` / `false`, default `false`). Only ever enable behind a
 /// trusted reverse proxy that enforces access itself.
 pub const ENV_METRICS_UNAUTHENTICATED: &str = "VANE_METRICS_UNAUTHENTICATED";
+/// Explicit permission to dispatch organizer KEEP writes; false by default.
+pub const ENV_ORGANIZER_WRITE_ENABLED: &str = "VANE_ORGANIZER_WRITE_ENABLED";
 
 /// Optional outbound JSON alert receiver. The entire URL is a secret.
 pub const ENV_ALERT_WEBHOOK_URL: &str = "VANE_ALERT_WEBHOOK_URL";
@@ -220,6 +222,7 @@ pub struct ConfigLayer {
     pub sync_runs_retention_count: Option<u32>,
     /// `VANE_METRICS_UNAUTHENTICATED` (`true` / `false`).
     pub metrics_unauthenticated: Option<bool>,
+    pub organizer_write_enabled: Option<bool>,
 }
 
 impl ConfigLayer {
@@ -371,6 +374,7 @@ impl ConfigLayer {
                 .transpose()?,
             webhook_secret: opt(ENV_WEBHOOK_SECRET).map(SecretString::new),
             metrics_unauthenticated: boolean(ENV_METRICS_UNAUTHENTICATED)?,
+            organizer_write_enabled: boolean(ENV_ORGANIZER_WRITE_ENABLED)?,
         })
     }
 
@@ -414,7 +418,8 @@ impl ConfigLayer {
             direct_link_rewrites,
             sync_runs_retention_days,
             sync_runs_retention_count,
-            metrics_unauthenticated
+            metrics_unauthenticated,
+            organizer_write_enabled
         );
         self
     }
@@ -531,6 +536,8 @@ pub struct StaticConfig {
     pub sync_runs_retention_count: u32,
     /// Serve `GET /metrics` without the bearer token (default `false`).
     pub metrics_unauthenticated: bool,
+    /// Reloadable gate, checked again at every organizer write admission.
+    pub organizer_write_enabled: bool,
 }
 
 impl fmt::Display for StaticConfig {
@@ -550,6 +557,7 @@ impl fmt::Display for StaticConfig {
             .field("alert_webhook_url", &self.alert_webhook_url)
             .field("webhook_secret", &self.webhook_secret)
             .field("metrics_unauthenticated", &self.metrics_unauthenticated)
+            .field("organizer_write_enabled", &self.organizer_write_enabled)
             .finish_non_exhaustive()
     }
 }
@@ -753,6 +761,7 @@ impl StaticConfig {
                 reason: e.to_string(),
             })?,
             metrics_unauthenticated: layer.metrics_unauthenticated.unwrap_or(false),
+            organizer_write_enabled: layer.organizer_write_enabled.unwrap_or(false),
         })
     }
 
@@ -1383,6 +1392,36 @@ trusted_proxy_hops = 2
             Some("wh-s3cret"),
             "the clear value is reachable only through `expose`"
         );
+    }
+
+    #[test]
+    fn organizer_write_switch_defaults_off_and_obeys_strict_precedence() {
+        let cfg =
+            StaticConfig::load_with(&ConfigLayer::default(), &map(&required_env()), &[]).unwrap();
+        assert!(!cfg.organizer_write_enabled);
+        let mut env = required_env();
+        env.push((ENV_ORGANIZER_WRITE_ENABLED, "true"));
+        assert!(
+            StaticConfig::load_with(&ConfigLayer::default(), &map(&env), &[])
+                .unwrap()
+                .organizer_write_enabled
+        );
+        let cli = ConfigLayer {
+            organizer_write_enabled: Some(false),
+            ..ConfigLayer::default()
+        };
+        assert!(
+            !StaticConfig::load_with(&cli, &map(&env), &[])
+                .unwrap()
+                .organizer_write_enabled
+        );
+        assert_eq!(
+            toml::from_str::<ConfigLayer>("organizer_write_enabled = true")
+                .unwrap()
+                .organizer_write_enabled,
+            Some(true)
+        );
+        assert!(ConfigLayer::from_env(&map(&[(ENV_ORGANIZER_WRITE_ENABLED, "maybe")])).is_err());
     }
 
     #[test]

@@ -1,0 +1,1329 @@
+//! Dedicated PG18 databases and a mutable loopback provider; no real cloud calls.
+use super::*;
+use serde_json::json;
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+};
+use uuid::Uuid;
+use vane_core::{
+    enums::{OrganizerExecutionStatus as Status, OrganizerStepStatus as StepStatus},
+    ids::FileId,
+    organizer::{
+        ExecutionCommand, ExecutionJournal, ExecutionSnapshot, OrganizerRuleConfig,
+        RenameOperation, RenameStep,
+    },
+};
+use vane_db::repos::organizer_executions as journal;
+use vane_db::repos::organizer_sync as handoffs;
+use vane_server::organizer_execution::{OfflineExecutionError, prepare_offline, resume_offline};
+use wiremock::{Request, Respond};
+
+#[path = "organizer_sync.rs"]
+mod sync_dispatch;
+
+fn chains(fx: &Fixture) {
+    *fx.storage.ancestors.lock().unwrap() = Some(vec![
+        (
+            "10".into(),
+            vec![("0".into(), "".into()), ("10".into(), "Inbox".into())],
+        ),
+        (
+            "20".into(),
+            vec![("0".into(), "".into()), ("20".into(), "Archive".into())],
+        ),
+    ]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn offline_organizer_persisted_mkdir_receipt_recovers_without_claiming_or_creating_another_id()
+ {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        let (_, _, preview, hash, selected) = setup(&fx).await;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let p = provider(&fx, &wire, Fault::None, 0, cancel.clone(), 0).await;
+        let mut stored = prepare_offline(&fx.app, preview, &hash, selected)
+            .await
+            .unwrap();
+        let id = execution_id(&stored);
+        let before = stored.journal.expected(false).unwrap();
+        stored.journal.start(&before).unwrap();
+        stored.revision =
+            journal::checkpoint(&pool, &stored.plan, &stored.journal, stored.revision)
+                .await
+                .unwrap();
+        stored.journal.dispatch().unwrap();
+        stored.revision =
+            journal::checkpoint(&pool, &stored.plan, &stored.journal, stored.revision)
+                .await
+                .unwrap();
+        let Some(ExecutionCommand::CreateDirectory { parent_id, name }) = stored.journal.current()
+        else {
+            panic!("expected mkdir")
+        };
+        // Simulate success and its durable receipt, then a crash before tree verification.
+        fx.storage
+            .dirs
+            .lock()
+            .unwrap()
+            .get_mut(parent_id)
+            .unwrap()
+            .push(SimpleEntry {
+                id: "899",
+                name: name.clone(),
+                is_dir: true,
+                size: 0,
+                pc: None,
+                sha1: None,
+            });
+        set_dir(&fx.storage, "899", vec![]);
+        stored.journal.receipt(Some("899".into())).unwrap();
+        journal::checkpoint(&pool, &stored.plan, &stored.journal, stored.revision)
+            .await
+            .unwrap();
+        let result = resume_offline(&fx.app, id, cancel).await.unwrap();
+        assert_eq!(result.journal.snapshot().status, Status::Completed);
+        assert_eq!(
+            result.journal.snapshot().steps[0].created_id.as_deref(),
+            Some("899")
+        );
+        assert_eq!(p.calls.load(SeqCst), 5);
+        assert_eq!(p.next.load(SeqCst), 1);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+fn hashed(id: &'static str, name: &str) -> SimpleEntry {
+    let mut e = sfile(id, name, 200_000_000, "pickcode-never-expose");
+    e.sha1 = Some("a".repeat(40));
+    e
+}
+async fn setup(fx: &Fixture) -> (AccountId, Uuid, Uuid, String, Vec<String>) {
+    chains(fx);
+    let account = create_account(&fx.app, "offline-organizer-account").await;
+    sqlx::query("UPDATE accounts SET quota_config=quota_config || $2 WHERE id=$1")
+        .bind(account.as_uuid())
+        .bind(json!({"list_qps":100.0,"qpm":1000,"qph":10000}))
+        .execute(&fx.app.pool)
+        .await
+        .unwrap();
+    let mut config = OrganizerRuleConfig::default();
+    config.filename_pipeline.steps.push(RenameStep {
+        name: "自定义字幕".into(),
+        enabled: true,
+        operation: RenameOperation::Replace {
+            pattern: "-C$".into(),
+            replacement: "-字幕".into(),
+            replace_all: true,
+            require_match: false,
+        },
+    });
+    let (status,rule)=admin_call(fx.app.clone(),"POST","/api/v1/organizer/rules",Some(TOKEN),Some(json!({
+        "name":"offline","account_id":account.to_string(),"source_dir_id":"10","source_dir_path":"/Inbox",
+        "target_dir_id":"20","target_dir_path":"/Archive","config":config
+    }))).await;
+    assert_eq!(status, 201, "{rule}");
+    let rule = Uuid::parse_str(rule["id"].as_str().unwrap()).unwrap();
+    set_dir(
+        &fx.storage,
+        "10",
+        vec![
+            hashed("100", "ABP-123-ch.mp4"),
+            hashed("101", "489155.com@MUKD-586-LTX.mp4"),
+            sfile("102", "readme.txt", 200, "keep"),
+        ],
+    );
+    set_dir(
+        &fx.storage,
+        "20",
+        vec![SimpleEntry {
+            id: "80",
+            name: "既有归档".into(),
+            is_dir: true,
+            size: 0,
+            pc: None,
+            sha1: None,
+        }],
+    );
+    set_dir(&fx.storage, "80", vec![hashed("81", "unread.mp4")]);
+    let (status, plan) = admin_call(
+        fx.app.clone(),
+        "POST",
+        &format!("/api/v1/organizer/rules/{rule}/plan"),
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{plan}");
+    let preview = Uuid::parse_str(plan["run_id"].as_str().unwrap()).unwrap();
+    let hash = plan["plan_hash"].as_str().unwrap().to_owned();
+    let selected = plan["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["status"] == "READY")
+        .map(|i| i["item_id"].as_str().unwrap().into())
+        .collect();
+    (account, rule, preview, hash, selected)
+}
+#[derive(Clone, Copy, Debug)]
+enum Fault {
+    None,
+    MissingReceipt,
+    LostReply,
+    Unchanged,
+    AutomaticName,
+    ContentChanged,
+    Foreign,
+    RateLimit,
+    Refusal,
+    RootMoved,
+    SlowReply,
+}
+struct Provider {
+    storage: Arc<MockDriver>,
+    calls: AtomicUsize,
+    next: AtomicUsize,
+    fault: Fault,
+    at: usize,
+    cancel: Arc<AtomicBool>,
+    cancel_at: usize,
+}
+fn fields(request: &Request) -> BTreeMap<String, String> {
+    let body = std::str::from_utf8(&request.body).unwrap();
+    let boundary = request.headers["content-type"]
+        .to_str()
+        .unwrap()
+        .split("boundary=")
+        .nth(1)
+        .unwrap();
+    body.split(&format!("--{boundary}"))
+        .filter_map(|part| {
+            let (header, body) = part.split_once("\r\n\r\n")?;
+            let key = header.split("name=\"").nth(1)?.split('"').next()?;
+            Some((key.into(), body.trim_end_matches("\r\n").into()))
+        })
+        .collect()
+}
+impl Respond for Provider {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let call = self.calls.fetch_add(1, SeqCst) + 1;
+        let fault = if call == self.at {
+            self.fault
+        } else {
+            Fault::None
+        };
+        let fields = fields(request);
+        assert_eq!(request.method, "POST");
+        if call == self.cancel_at {
+            self.cancel.store(true, SeqCst);
+        }
+        if matches!(fault, Fault::RateLimit) {
+            return ResponseTemplate::new(429)
+                .set_body_json(json!({"state":false,"message":"secret-body"}));
+        }
+        if matches!(fault, Fault::Refusal) {
+            return ResponseTemplate::new(200)
+                .set_body_json(json!({"state":false,"code":20004,"message":"secret-body"}));
+        }
+        let mut dirs = self.storage.dirs.lock().unwrap();
+        let mut created = None;
+        if !matches!(fault, Fault::Unchanged) {
+            match request.url.path() {
+                "/open/folder/add" => {
+                    let id = ["900", "901", "902", "903"][self.next.fetch_add(1, SeqCst)];
+                    let rows = dirs.entry(fields["pid"].clone()).or_default();
+                    assert!(!rows.iter().any(|e| e.name == fields["file_name"]));
+                    rows.push(SimpleEntry {
+                        id,
+                        name: fields["file_name"].clone(),
+                        is_dir: true,
+                        size: 0,
+                        pc: None,
+                        sha1: None,
+                    });
+                    dirs.insert(id.into(), vec![]);
+                    created = Some(id);
+                }
+                "/open/ufile/move" => {
+                    assert!(!fields["file_ids"].contains(','));
+                    let id = &fields["file_ids"];
+                    let target = &fields["to_cid"];
+                    let source = dirs
+                        .iter()
+                        .find_map(|(p, rows)| rows.iter().any(|e| e.id == id).then(|| p.clone()))
+                        .unwrap();
+                    let rows = dirs.get_mut(&source).unwrap();
+                    let i = rows.iter().position(|e| e.id == id).unwrap();
+                    let mut moved = rows.remove(i);
+                    if matches!(fault, Fault::AutomaticName) {
+                        moved.name = moved.name.replace(".mp4", "(1).mp4");
+                    }
+                    if matches!(fault, Fault::ContentChanged) {
+                        moved.sha1 = Some("b".repeat(40));
+                    }
+                    dirs.entry(target.clone()).or_default().push(moved);
+                    if matches!(fault, Fault::Foreign) {
+                        dirs.get_mut(target)
+                            .unwrap()
+                            .push(hashed("999", "foreign.mp4"));
+                    }
+                }
+                "/open/ufile/update" => {
+                    let id = &fields["file_id"];
+                    let name = &fields["file_name"];
+                    let rows = dirs
+                        .values_mut()
+                        .find(|rows| rows.iter().any(|e| e.id == id))
+                        .unwrap();
+                    assert!(!rows.iter().any(|e| e.id != id && &e.name == name));
+                    rows.iter_mut().find(|e| e.id == id).unwrap().name = name.clone();
+                }
+                path => panic!("unexpected write {path}"),
+            }
+        }
+        drop(dirs);
+        if matches!(fault, Fault::RootMoved) {
+            self.storage
+                .ancestors
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|(id, _)| id == "20")
+                .unwrap()
+                .1[1]
+                .1 = "MovedArchive".into();
+        }
+        if matches!(fault, Fault::LostReply) {
+            return ResponseTemplate::new(200).set_body_string("secret-body");
+        }
+        if matches!(fault, Fault::MissingReceipt) {
+            created = None;
+        }
+        let response = ResponseTemplate::new(200)
+            .set_body_json(json!({"state":true,"data":created.map(|id|json!({"file_id":id}))}));
+        if matches!(fault, Fault::SlowReply) {
+            response.set_delay(Duration::from_secs(2))
+        } else {
+            response
+        }
+    }
+}
+async fn provider(
+    fx: &Fixture,
+    wire: &MockServer,
+    fault: Fault,
+    at: usize,
+    cancel: Arc<AtomicBool>,
+    cancel_at: usize,
+) -> Arc<Provider> {
+    let p = Arc::new(Provider {
+        storage: fx.storage.clone(),
+        calls: AtomicUsize::new(0),
+        next: AtomicUsize::new(0),
+        fault,
+        at,
+        cancel,
+        cancel_at,
+    });
+    struct Shared(Arc<Provider>);
+    impl Respond for Shared {
+        fn respond(&self, r: &Request) -> ResponseTemplate {
+            self.0.respond(r)
+        }
+    }
+    Mock::given(method("POST"))
+        .and(wiremock::matchers::path_regex(
+            "^/open/(folder/add|ufile/(move|update))$",
+        ))
+        .respond_with(Shared(p.clone()))
+        .mount(wire)
+        .await;
+    p
+}
+fn execution_id(j: &journal::StoredExecution) -> Uuid {
+    Uuid::parse_str(&j.journal.snapshot().execution_id).unwrap()
+}
+
+/// Model verified effects without HTTP to isolate the final transaction contract.
+async fn model_completion(
+    pool: &PgPool,
+    stored: &mut journal::StoredExecution,
+    stop_before_final: bool,
+) {
+    stored
+        .journal
+        .start(&stored.journal.expected(false).unwrap())
+        .unwrap();
+    stored.revision = journal::checkpoint(pool, &stored.plan, &stored.journal, stored.revision)
+        .await
+        .unwrap();
+    while let Some(command) = stored.journal.current().cloned() {
+        let index = stored.journal.current_index().unwrap();
+        stored.journal.dispatch().unwrap();
+        stored.revision = journal::checkpoint(pool, &stored.plan, &stored.journal, stored.revision)
+            .await
+            .unwrap();
+        stored
+            .journal
+            .receipt(
+                if matches!(command, ExecutionCommand::CreateDirectory { .. }) {
+                    Some((900 + index).to_string())
+                } else {
+                    None
+                },
+            )
+            .unwrap();
+        stored.revision = journal::checkpoint(pool, &stored.plan, &stored.journal, stored.revision)
+            .await
+            .unwrap();
+        stored
+            .journal
+            .observe_after(&stored.journal.expected(true).unwrap())
+            .unwrap();
+        if stop_before_final && stored.journal.snapshot().status == Status::Completed {
+            return;
+        }
+        stored.revision = journal::checkpoint(pool, &stored.plan, &stored.journal, stored.revision)
+            .await
+            .unwrap();
+    }
+}
+
+async fn sync_request_ids(pool: &PgPool, execution: Uuid) -> Vec<Uuid> {
+    sqlx::query_scalar(
+        "SELECT id FROM organizer_sync_requests WHERE execution_id=$1 ORDER BY directory_step",
+    )
+    .bind(execution)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn organizer_sync_handoff_commits_only_with_the_final_verified_checkpoint() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx,_) = fixture_with(&pool,|w|Box::pin(mount_instant_flow(w))).await;
+        let (_,_,preview,hash,selected) = setup(&fx).await;
+        let mut stored = prepare_offline(&fx.app,preview,&hash,selected).await.unwrap();
+        let id = execution_id(&stored);
+        assert!(sync_request_ids(&pool,id).await.is_empty());
+        model_completion(&pool,&mut stored,true).await;
+        let before = journal::get(&pool,id).await.unwrap().unwrap();
+        assert_eq!(before.journal.snapshot().status,Status::Running);
+        assert!(sync_request_ids(&pool,id).await.is_empty());
+        // Force a request insert failure: completed state and audit must roll back too.
+        sqlx::query("ALTER TABLE organizer_sync_requests ADD CONSTRAINT handoff_test_reject CHECK(false) NOT VALID").execute(&pool).await.unwrap();
+        assert!(journal::checkpoint(&pool,&stored.plan,&stored.journal,stored.revision).await.is_err());
+        assert_eq!(journal::get(&pool,id).await.unwrap().unwrap().revision,before.revision);
+        let completions: i64 = sqlx::query_scalar("SELECT count(*) FROM organizer_sync_completions").fetch_one(&pool).await.unwrap();
+        assert_eq!(completions,0);
+        sqlx::query("ALTER TABLE organizer_sync_requests DROP CONSTRAINT handoff_test_reject").execute(&pool).await.unwrap();
+        let revision = journal::checkpoint(&pool,&stored.plan,&stored.journal,stored.revision).await.unwrap();
+        let requests = sync_request_ids(&pool,id).await;
+        assert_eq!(requests.len(),2);
+        for request in &requests {
+            let saved = handoffs::get(&pool,*request).await.unwrap().unwrap();
+            assert_eq!(saved.status,vane_core::enums::OrganizerSyncStatus::Skipped);
+            assert_eq!(saved.issue_code.as_deref(),Some("offline_execution"));
+        }
+        assert!(handoffs::due(&pool,32).await.unwrap().is_empty());
+        assert!(journal::checkpoint(&pool,&stored.plan,&stored.journal,revision).await.is_err());
+        assert_eq!(sync_request_ids(&pool,id).await,requests);
+        let checkpoints: i64 = sqlx::query_scalar("SELECT count(*) FROM organizer_execution_checkpoints WHERE execution_id=$1").bind(id).fetch_one(&pool).await.unwrap();
+        assert_eq!(checkpoints,revision+1);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn organizer_sync_handoff_captures_ownership_and_rejects_tampering_after_rule_edits() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx,_) = fixture_with(&pool,|w|Box::pin(mount_instant_flow(w))).await;
+        let (account,rule,preview,hash,selected) = setup(&fx).await;
+        let task = vane_core::entity::SyncTask::create("archive",account,FileId::new("20").unwrap(),"/Archive",&format!("{}/archive-sync",fx.root()),&[],240).unwrap();
+        sync_tasks::insert(&pool,&task).await.unwrap();
+        // Disabled tasks are captured as pending; dispatch must wait, never force.
+        sqlx::query("UPDATE sync_tasks SET enabled=false WHERE id=$1").bind(task.id().as_uuid()).execute(&pool).await.unwrap();
+        let mut stored = prepare_offline(&fx.app,preview,&hash,selected).await.unwrap();
+        let id = execution_id(&stored);
+        sqlx::query("UPDATE organizer_executions SET environment='OPEN115' WHERE id=$1").bind(id).execute(&pool).await.unwrap();
+        model_completion(&pool,&mut stored,false).await;
+        let requests = sync_request_ids(&pool,id).await;
+        assert_eq!(requests.len(),2);
+        for request in &requests {
+            let saved = handoffs::get(&pool,*request).await.unwrap().unwrap();
+            assert_eq!(saved.status,vane_core::enums::OrganizerSyncStatus::Pending);
+            let binding = saved.handoff.snapshot().task.as_ref().unwrap();
+            assert_eq!(binding.task_id,task.id().to_string());
+            assert_eq!(binding.root_path,"/Archive");
+        }
+        // Later preferences cannot silently change the captured authorization.
+        sqlx::query("UPDATE organizer_rules SET auto_trigger_sync=false,target_dir_path='/Later' WHERE id=$1").bind(rule).execute(&pool).await.unwrap();
+        let saved = handoffs::get(&pool,requests[0]).await.unwrap().unwrap();
+        assert!(saved.completion.snapshot().rule.auto_trigger_sync);
+        assert_eq!(saved.completion.snapshot().rule.target_dir_path,"/Archive");
+        assert_eq!(saved.handoff.directory().absolute_path,format!("/Archive/{}",saved.handoff.directory().name));
+        handoffs::defer(&pool,&saved.handoff,false,"task_disabled").await.unwrap();
+        assert_eq!(handoffs::get(&pool,requests[0]).await.unwrap().unwrap().status,vane_core::enums::OrganizerSyncStatus::Pending);
+        sqlx::query("UPDATE organizer_sync_requests SET relative_path='OTHER' WHERE id=$1").bind(requests[0]).execute(&pool).await.unwrap();
+        assert!(handoffs::get(&pool,requests[0]).await.is_err());
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn organizer_sync_handoff_accepts_only_its_exact_run_and_retains_the_audit() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, _) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        let (account, _, preview, hash, selected) = setup(&fx).await;
+        let task = vane_core::entity::SyncTask::create(
+            "archive",
+            account,
+            FileId::new("20").unwrap(),
+            "/Archive",
+            &format!("{}/archive-sync", fx.root()),
+            &[],
+            240,
+        )
+        .unwrap();
+        sync_tasks::insert(&pool, &task).await.unwrap();
+        let mut stored = prepare_offline(&fx.app, preview, &hash, selected)
+            .await
+            .unwrap();
+        let id = execution_id(&stored);
+        sqlx::query("UPDATE organizer_executions SET environment='OPEN115' WHERE id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        model_completion(&pool, &mut stored, false).await;
+        let request = sync_request_ids(&pool, id).await[0];
+        let saved = handoffs::get(&pool, request).await.unwrap().unwrap();
+        assert!(handoffs::accept(&pool, &saved.handoff).await.is_err());
+        let binding = saved.handoff.snapshot().task.as_ref().unwrap();
+        let run_id = vane_core::ids::SyncRunId::from_uuid(request);
+        sync_runs::start_path_request(
+            &pool,
+            task.id(),
+            run_id,
+            &binding.relative_path,
+            &saved.handoff.directory().directory_id,
+            &json!({"target":binding.relative_path}),
+        )
+        .await
+        .unwrap();
+        handoffs::accept(&pool, &saved.handoff).await.unwrap();
+        let accepted = handoffs::get(&pool, request).await.unwrap().unwrap();
+        assert_eq!(
+            accepted.status,
+            vane_core::enums::OrganizerSyncStatus::Accepted
+        );
+        assert_eq!(accepted.sync_run_id, Some(request));
+        sync_runs::finish(
+            &pool,
+            run_id,
+            SyncRunStatus::Completed,
+            None,
+            &json!({}),
+            None,
+        )
+        .await
+        .unwrap();
+        sqlx::query("UPDATE sync_runs SET finished_at=now()-interval '10 days' WHERE id=$1")
+            .bind(request)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(sync_runs::prune_history(&pool, 1, 1).await.unwrap(), 0);
+        assert!(handoffs::get(&pool, request).await.unwrap().is_some());
+        // Captured ownership and audit cannot disappear through task deletion.
+        let (status, body) = admin_call(
+            fx.app.clone(),
+            "DELETE",
+            &format!("/api/v1/sync-tasks/{}", task.id()),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(status, 409, "{body}");
+        assert_eq!(body["error"]["code"], "task_sync_handoff_retained");
+        assert!(matches!(
+            sync_tasks::delete(&pool, task.id()).await,
+            Err(vane_db::DbError::ForeignKeyViolation(_))
+        ));
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn offline_organizer_nested_downloads_keep_residue_and_unknown_directories_are_not_followed()
+{
+    for foreign in [false, true] {
+        event_cases::with_event_database(move |pool| async move {
+            let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+            let (_, rule, _, _, _) = setup(&fx).await;
+            let directory = |id, name: &str| SimpleEntry {
+                id,
+                name: name.into(),
+                is_dir: true,
+                size: 0,
+                pc: None,
+                sha1: None,
+            };
+            set_dir(
+                &fx.storage,
+                "10",
+                vec![
+                    directory("50", "ABP-123-ch"),
+                    directory("51", "MUKD-586-LTX"),
+                ],
+            );
+            set_dir(
+                &fx.storage,
+                "50",
+                vec![
+                    hashed("100", "ABP-123-ch.mp4"),
+                    sfile("102", "readme.txt", 200, "keep"),
+                ],
+            );
+            set_dir(
+                &fx.storage,
+                "51",
+                vec![
+                    hashed("101", "489155.com@MUKD-586-LTX.mp4"),
+                    sfile("103", "small.mp4", 2_000_000, "keep"),
+                ],
+            );
+            let (status, preview) = admin_call(
+                fx.app.clone(),
+                "POST",
+                &format!("/api/v1/organizer/rules/{rule}/plan"),
+                Some(TOKEN),
+                None,
+            )
+            .await;
+            assert_eq!(status, 200, "{preview}");
+            let run = Uuid::parse_str(preview["run_id"].as_str().unwrap()).unwrap();
+            let selected = preview["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["item_id"].as_str().unwrap().into())
+                .collect();
+            let stored = prepare_offline(
+                &fx.app,
+                run,
+                preview["plan_hash"].as_str().unwrap(),
+                selected,
+            )
+            .await
+            .unwrap();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let p = provider(&fx, &wire, Fault::None, 0, cancel.clone(), 0).await;
+            if foreign {
+                fx.storage
+                    .dirs
+                    .lock()
+                    .unwrap()
+                    .get_mut("10")
+                    .unwrap()
+                    .push(directory("777", "foreign"));
+                set_dir(&fx.storage, "777", vec![hashed("778", "outside.mp4")]);
+            }
+            let result = resume_offline(&fx.app, execution_id(&stored), cancel)
+                .await
+                .unwrap();
+            if foreign {
+                assert_eq!(result.journal.snapshot().status, Status::NeedsReview);
+                assert_eq!(p.calls.load(SeqCst), 0);
+                assert!(
+                    !fx.storage
+                        .listing_calls
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|(id, _, _)| id == "777")
+                );
+            } else {
+                assert_eq!(result.journal.snapshot().status, Status::Completed);
+                assert_eq!(p.calls.load(SeqCst), 6);
+                let dirs = fx.storage.dirs.lock().unwrap();
+                assert_eq!(dirs["10"].len(), 2);
+                assert_eq!(dirs["50"][0].id, "102");
+                assert_eq!(dirs["51"][0].id, "103");
+            }
+            fx.app.shutdown(Duration::from_secs(1)).await;
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn offline_organizer_completes_custom_pipeline_keep_and_http_execute_stays_closed() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        let (_, rule, preview, hash, selected) = setup(&fx).await;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let p = provider(&fx, &wire, Fault::None, 0, cancel.clone(), 0).await;
+        let (status, error) = admin_call(
+            fx.app.clone(),
+            "POST",
+            &format!("/api/v1/organizer/runs/{preview}/execute"),
+            Some(TOKEN),
+            Some(json!({"plan_hash":hash,"selected_item_ids":selected})),
+        )
+        .await;
+        assert_eq!(status, 409);
+        assert_eq!(error["error"]["code"], "organizer_write_disabled");
+        assert_eq!(p.calls.load(SeqCst), 0);
+        let stored = prepare_offline(&fx.app, preview, &hash, selected.clone())
+            .await
+            .unwrap();
+        assert_eq!(stored.journal.snapshot().status, Status::Pending);
+        let result = resume_offline(&fx.app, execution_id(&stored), cancel)
+            .await
+            .unwrap();
+        assert_eq!(result.journal.snapshot().status, Status::Completed);
+        assert_eq!(p.calls.load(SeqCst), 6);
+        assert_eq!(fx.storage.dirs.lock().unwrap()["10"][0].id, "102");
+        {
+            let dirs = fx.storage.dirs.lock().unwrap();
+            assert!(
+                dirs["900"]
+                    .iter()
+                    .chain(dirs["901"].iter())
+                    .any(|e| e.name == "ABP-123-字幕.mp4")
+            );
+        }
+        assert!(
+            !fx.storage
+                .listing_calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(id, _, _)| id == "80")
+        );
+        assert!(fx.storage.download_calls().is_empty());
+        assert!(matches!(
+            prepare_offline(&fx.app, preview, &hash, selected).await,
+            Err(OfflineExecutionError::AlreadyStarted)
+        ));
+        resume_offline(
+            &fx.app,
+            execution_id(&result),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(p.calls.load(SeqCst), 6);
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "DELETE",
+                &format!("/api/v1/organizer/rules/{rule}"),
+                Some(TOKEN),
+                None
+            )
+            .await
+            .0,
+            409
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn offline_organizer_cancel_during_write_verifies_then_resumes_without_repeating_steps() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        let (_, _, preview, hash, selected) = setup(&fx).await;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let p = provider(&fx, &wire, Fault::None, 0, cancel.clone(), 2).await;
+        let stored = prepare_offline(&fx.app, preview, &hash, selected)
+            .await
+            .unwrap();
+        let result = resume_offline(&fx.app, execution_id(&stored), cancel.clone())
+            .await
+            .unwrap();
+        assert_eq!(result.journal.snapshot().status, Status::Cancelled);
+        assert_eq!(
+            result.journal.snapshot().steps[1].status,
+            StepStatus::Verified
+        );
+        assert_eq!(p.calls.load(SeqCst), 2);
+        cancel.store(false, SeqCst);
+        let result = resume_offline(&fx.app, execution_id(&stored), cancel)
+            .await
+            .unwrap();
+        assert_eq!(result.journal.snapshot().status, Status::Completed);
+        assert_eq!(p.calls.load(SeqCst), 6);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn offline_organizer_uncertain_mkdir_is_never_claimed_or_replayed() {
+    for fault in [Fault::MissingReceipt, Fault::LostReply] {
+        event_cases::with_event_database(move |pool| async move {
+            let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+            let (_, _, preview, hash, selected) = setup(&fx).await;
+            let cancel = Arc::new(AtomicBool::new(false));
+            let p = provider(&fx, &wire, fault, 1, cancel.clone(), 0).await;
+            let stored = prepare_offline(&fx.app, preview, &hash, selected)
+                .await
+                .unwrap();
+            let result = resume_offline(&fx.app, execution_id(&stored), cancel.clone())
+                .await
+                .unwrap();
+            assert_eq!(result.journal.snapshot().status, Status::NeedsReview);
+            assert_eq!(p.calls.load(SeqCst), 1);
+            assert!(result.journal.snapshot().steps[0].created_id.is_none());
+            let result = resume_offline(&fx.app, execution_id(&stored), cancel)
+                .await
+                .unwrap();
+            assert_eq!(result.journal.snapshot().status, Status::NeedsReview);
+            assert_eq!(p.calls.load(SeqCst), 1);
+            assert_eq!(fx.storage.dirs.lock().unwrap()["10"].len(), 3);
+            fx.app.shutdown(Duration::from_secs(1)).await;
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn offline_organizer_lost_file_reply_reconciles_but_unchanged_unknown_result_does_not_replay()
+{
+    for fault in [Fault::LostReply, Fault::Unchanged] {
+        event_cases::with_event_database(move |pool| async move {
+            let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+            let (_, _, preview, hash, selected) = setup(&fx).await;
+            let cancel = Arc::new(AtomicBool::new(false));
+            let p = provider(&fx, &wire, fault, 2, cancel.clone(), 0).await;
+            let stored = prepare_offline(&fx.app, preview, &hash, selected)
+                .await
+                .unwrap();
+            let result = resume_offline(&fx.app, execution_id(&stored), cancel.clone())
+                .await
+                .unwrap();
+            assert_eq!(result.journal.snapshot().status, Status::NeedsReview);
+            assert_eq!(p.calls.load(SeqCst), 2);
+            let result = resume_offline(&fx.app, execution_id(&stored), cancel)
+                .await
+                .unwrap();
+            if matches!(fault, Fault::LostReply) {
+                assert_eq!(result.journal.snapshot().status, Status::Completed);
+                assert_eq!(p.calls.load(SeqCst), 6);
+            } else {
+                assert_eq!(result.journal.snapshot().status, Status::NeedsReview);
+                assert_eq!(p.calls.load(SeqCst), 2);
+            }
+            fx.app.shutdown(Duration::from_secs(1)).await;
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn offline_organizer_automatic_names_foreign_content_and_moved_roots_stop_following_writes() {
+    for fault in [
+        Fault::AutomaticName,
+        Fault::ContentChanged,
+        Fault::Foreign,
+        Fault::RootMoved,
+    ] {
+        event_cases::with_event_database(move |pool| async move {
+            let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+            let (_, _, preview, hash, selected) = setup(&fx).await;
+            let cancel = Arc::new(AtomicBool::new(false));
+            let p = provider(&fx, &wire, fault, 2, cancel.clone(), 0).await;
+            let stored = prepare_offline(&fx.app, preview, &hash, selected)
+                .await
+                .unwrap();
+            let result = resume_offline(&fx.app, execution_id(&stored), cancel.clone())
+                .await
+                .unwrap();
+            assert_eq!(result.journal.snapshot().status, Status::NeedsReview);
+            assert_eq!(p.calls.load(SeqCst), 2);
+            let result = resume_offline(&fx.app, execution_id(&stored), cancel)
+                .await
+                .unwrap();
+            assert_eq!(result.journal.snapshot().status, Status::NeedsReview);
+            assert_eq!(p.calls.load(SeqCst), 2);
+            assert!(
+                fx.storage.dirs.lock().unwrap()["10"]
+                    .iter()
+                    .any(|e| e.id == "102")
+            );
+            fx.app.shutdown(Duration::from_secs(1)).await;
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn offline_organizer_rate_limit_pauses_and_definitive_refusal_is_terminal() {
+    for fault in [Fault::RateLimit, Fault::Refusal] {
+        event_cases::with_event_database(move |pool|async move {
+            let (fx,wire)=fixture_with(&pool,|w|Box::pin(mount_instant_flow(w))).await;
+            let (account,_,preview,hash,selected)=setup(&fx).await;
+            let cancel=Arc::new(AtomicBool::new(false));let p=provider(&fx,&wire,fault,1,cancel.clone(),0).await;
+            let stored=prepare_offline(&fx.app,preview,&hash,selected).await.unwrap();
+            let result=resume_offline(&fx.app,execution_id(&stored),cancel.clone()).await.unwrap();
+            let expected=if matches!(fault,Fault::RateLimit) {Status::PausedRateLimit} else {Status::Failed};
+            assert_eq!(result.journal.snapshot().status,expected);assert_eq!(p.calls.load(SeqCst),1);
+            if matches!(fault,Fault::RateLimit) {
+                // Explicit test clock recovery, only this disposable account.
+                fx.app.governor.align_cooldowns(account,None,None);
+                sqlx::query("UPDATE account_quota_states SET sync_cooldown_until=NULL,playback_cooldown_until=NULL WHERE account_id=$1").bind(account.as_uuid()).execute(&pool).await.unwrap();
+            }
+            let result=resume_offline(&fx.app,execution_id(&stored),cancel).await.unwrap();
+            if matches!(fault,Fault::RateLimit) {assert_eq!(result.journal.snapshot().status,Status::Completed);assert_eq!(p.calls.load(SeqCst),7);}
+            else {assert_eq!(result.journal.snapshot().status,Status::Failed);assert_eq!(p.calls.load(SeqCst),1);}
+            fx.app.shutdown(Duration::from_secs(1)).await;
+        }).await;
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn offline_organizer_crash_after_dispatch_and_effect_recovers_without_replay() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        let (_, _, preview, hash, selected) = setup(&fx).await;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let p = provider(&fx, &wire, Fault::SlowReply, 2, cancel.clone(), 0).await;
+        let stored = prepare_offline(&fx.app, preview, &hash, selected)
+            .await
+            .unwrap();
+        let id = execution_id(&stored);
+        let app = fx.app.clone();
+        let handle = tokio::spawn(async move { resume_offline(&app, id, cancel).await });
+        assert!(
+            until(
+                || async {
+                    p.calls.load(SeqCst) == 2 && !fx.storage.dirs.lock().unwrap()["900"].is_empty()
+                },
+                Duration::from_secs(10)
+            )
+            .await
+        );
+        handle.abort();
+        let _ = handle.await;
+        let saved = journal::get(&pool, id).await.unwrap().unwrap();
+        assert_eq!(
+            saved.journal.snapshot().steps[1].status,
+            StepStatus::InFlight
+        );
+        assert!(!saved.journal.snapshot().steps[1].accepted);
+        let result = resume_offline(&fx.app, id, Arc::new(AtomicBool::new(false)))
+            .await
+            .unwrap();
+        assert_eq!(result.journal.snapshot().status, Status::Completed);
+        assert_eq!(p.calls.load(SeqCst), 6);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn offline_organizer_cas_tamper_rule_changes_and_locks_are_fenced() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        let (_, rule, preview, hash, selected) = setup(&fx).await;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let p = provider(&fx, &wire, Fault::None, 0, cancel.clone(), 0).await;
+        let guard = PgAdvisoryLockGuard::acquire(&pool, LockDomain::Organizer, rule)
+            .await
+            .unwrap();
+        assert!(matches!(
+            prepare_offline(&fx.app, preview, &hash, selected.clone()).await,
+            Err(OfflineExecutionError::Busy)
+        ));
+        guard.unlock().await.unwrap();
+        let guard = PgAdvisoryLockGuard::acquire(&pool, LockDomain::SyncRoots, Uuid::nil())
+            .await
+            .unwrap();
+        assert!(matches!(
+            prepare_offline(&fx.app, preview, &hash, selected.clone()).await,
+            Err(OfflineExecutionError::Busy)
+        ));
+        guard.unlock().await.unwrap();
+        let mut stored = prepare_offline(&fx.app, preview, &hash, selected)
+            .await
+            .unwrap();
+        let id = execution_id(&stored);
+        let old = stored.journal.clone();
+        let world = stored.journal.expected(false).unwrap();
+        stored.journal.start(&world).unwrap();
+        stored.revision = journal::checkpoint(&pool, &stored.plan, &stored.journal, 0)
+            .await
+            .unwrap();
+        assert!(
+            journal::checkpoint(&pool, &stored.plan, &old, 0)
+                .await
+                .is_err()
+        );
+        assert!(
+            journal::checkpoint(&pool, &stored.plan, &old, stored.revision)
+                .await
+                .is_err()
+        );
+        sqlx::query("UPDATE organizer_executions SET state_hash=repeat('b',64) WHERE id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(journal::get(&pool, id).await.is_err());
+        sqlx::query("UPDATE organizer_executions SET state_hash=$2 WHERE id=$1")
+            .bind(id)
+            .bind(stored.journal.hash().unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (status, _) = admin_call(
+            fx.app.clone(),
+            "PATCH",
+            &format!("/api/v1/organizer/rules/{rule}"),
+            Some(TOKEN),
+            Some(json!({"name":"edited"})),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let result = resume_offline(&fx.app, id, cancel).await.unwrap();
+        assert_eq!(result.journal.snapshot().status, Status::NeedsReview);
+        assert_eq!(
+            result.journal.snapshot().failure.as_deref(),
+            Some("root_changed")
+        );
+        assert_eq!(p.calls.load(SeqCst), 0);
+        let snapshot: ExecutionSnapshot =
+            serde_json::from_value(serde_json::to_value(result.journal.snapshot()).unwrap())
+                .unwrap();
+        assert!(ExecutionJournal::restore(&result.plan, snapshot).is_ok());
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+fn enable_live(fx: &Fixture, enabled: bool) {
+    let mut cfg = (*fx.app.cfg()).clone();
+    cfg.organizer_write_enabled = enabled;
+    fx.app.cfg.store(Arc::new(cfg));
+}
+async fn wait_execution(fx: &Fixture, id: Uuid) -> journal::StoredExecution {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let stored = journal::get(&fx.app.pool, id).await.unwrap().unwrap();
+            if fx.app.runs.active() == 0 {
+                return stored;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+async fn start_live(fx: &Fixture, preview: Uuid, hash: &str, selected: Vec<String>) -> Uuid {
+    let (status, value) = admin_call(
+        fx.app.clone(),
+        "POST",
+        &format!("/api/v1/organizer/runs/{preview}/execute"),
+        Some(TOKEN),
+        Some(json!({"plan_hash":hash,"selected_item_ids":selected})),
+    )
+    .await;
+    assert_eq!(status, 202, "{value}");
+    assert_eq!(value["environment"], "OPEN115");
+    Uuid::parse_str(value["execution_id"].as_str().unwrap()).unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn organizer_execution_api_consumes_preview_once_and_commits_an_ordered_audit() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        let (_, rule, preview, hash, selected) = setup(&fx).await;
+        let p = provider(
+            &fx,
+            &wire,
+            Fault::None,
+            0,
+            Arc::new(AtomicBool::new(false)),
+            0,
+        )
+        .await;
+        enable_live(&fx, true);
+        let id = start_live(&fx, preview, &hash, selected.clone()).await;
+        let (status, _) = admin_call(
+            fx.app.clone(),
+            "POST",
+            &format!("/api/v1/organizer/runs/{preview}/execute"),
+            Some(TOKEN),
+            Some(json!({"plan_hash":hash,"selected_item_ids":selected})),
+        )
+        .await;
+        assert_eq!(status, 409);
+        let result = wait_execution(&fx, id).await;
+        assert_eq!(result.journal.snapshot().status, Status::Completed);
+        assert_eq!(p.calls.load(SeqCst), 6);
+        let audit = journal::audit(&pool, id, -1, 100).await.unwrap();
+        assert_eq!(
+            audit["checkpoints"].as_array().unwrap().len(),
+            (result.revision + 1) as usize
+        );
+        for (i, c) in audit["checkpoints"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(c["revision"], i.to_string());
+        }
+        assert_eq!(
+            audit["checkpoints"].as_array().unwrap().last().unwrap()["status"],
+            "COMPLETED"
+        );
+        let (status, value) = admin_call(
+            fx.app.clone(),
+            "GET",
+            &format!("/api/v1/organizer/executions?rule_id={rule}"),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(value["executions"][0]["execution_id"], id.to_string());
+        let (status, _) = admin_call(
+            fx.app.clone(),
+            "POST",
+            &format!("/api/v1/organizer/executions/{id}/resume"),
+            Some(TOKEN),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(status, 409);
+        assert_eq!(p.calls.load(SeqCst), 6);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn organizer_execution_api_persists_cancel_then_explicitly_resumes_after_verification() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        let (_, _, preview, hash, selected) = setup(&fx).await;
+        let p = provider(
+            &fx,
+            &wire,
+            Fault::SlowReply,
+            1,
+            Arc::new(AtomicBool::new(false)),
+            0,
+        )
+        .await;
+        enable_live(&fx, true);
+        let id = start_live(&fx, preview, &hash, selected).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while p.calls.load(SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            let (status, value) = admin_call(
+                fx.app.clone(),
+                "POST",
+                &format!("/api/v1/organizer/executions/{id}/cancel"),
+                Some(TOKEN),
+                Some(json!({})),
+            )
+            .await;
+            assert_eq!(status, 200);
+            assert_eq!(value["cancel_requested"], true);
+        }
+        let result = wait_execution(&fx, id).await;
+        assert_eq!(result.journal.snapshot().status, Status::Cancelled);
+        assert!(result.cancel_requested);
+        assert_eq!(p.calls.load(SeqCst), 1);
+        assert_eq!(
+            result.journal.snapshot().steps[0].status,
+            StepStatus::Verified
+        );
+        assert_eq!(
+            journal::audit(&pool, id, -1, 100).await.unwrap()["controls"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        enable_live(&fx, false);
+        let (status, _) = admin_call(
+            fx.app.clone(),
+            "POST",
+            &format!("/api/v1/organizer/executions/{id}/resume"),
+            Some(TOKEN),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(status, 409);
+        assert_eq!(p.calls.load(SeqCst), 1);
+        enable_live(&fx, true);
+        let (status, _) = admin_call(
+            fx.app.clone(),
+            "POST",
+            &format!("/api/v1/organizer/executions/{id}/resume"),
+            Some(TOKEN),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(status, 202);
+        assert_eq!(
+            wait_execution(&fx, id).await.journal.snapshot().status,
+            Status::Completed
+        );
+        assert_eq!(p.calls.load(SeqCst), 6);
+        assert_eq!(
+            journal::audit(&pool, id, -1, 100).await.unwrap()["controls"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn organizer_execution_api_recovers_a_lost_move_reply_without_replaying_it() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        let (_, _, preview, hash, selected) = setup(&fx).await;
+        let p = provider(
+            &fx,
+            &wire,
+            Fault::LostReply,
+            2,
+            Arc::new(AtomicBool::new(false)),
+            0,
+        )
+        .await;
+        enable_live(&fx, true);
+        let id = start_live(&fx, preview, &hash, selected).await;
+        let result = wait_execution(&fx, id).await;
+        assert_eq!(result.journal.snapshot().status, Status::NeedsReview);
+        assert_eq!(
+            result.journal.snapshot().steps[1].status,
+            StepStatus::InFlight
+        );
+        assert_eq!(p.calls.load(SeqCst), 2);
+        let (status, _) = admin_call(
+            fx.app.clone(),
+            "POST",
+            &format!("/api/v1/organizer/executions/{id}/resume"),
+            Some(TOKEN),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(status, 202);
+        assert_eq!(
+            wait_execution(&fx, id).await.journal.snapshot().status,
+            Status::Completed
+        );
+        assert_eq!(p.calls.load(SeqCst), 6);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn organizer_execution_cancel_during_quota_wait_withdraws_only_the_unsent_dispatch() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        let (_, _, preview, hash, selected) = setup(&fx).await;
+        let p = provider(
+            &fx,
+            &wire,
+            Fault::None,
+            0,
+            Arc::new(AtomicBool::new(false)),
+            0,
+        )
+        .await;
+        enable_live(&fx, true);
+        let reservation =
+            vane_server::organizer_execution::prepare_live(&fx.app, preview, &hash, selected)
+                .await
+                .unwrap();
+        let id = execution_id(reservation.stored());
+        sqlx::query(
+            "UPDATE accounts SET quota_config=jsonb_set(quota_config,'{list_qps}','5') WHERE id=$1",
+        )
+        .bind(
+            Uuid::parse_str(
+                &reservation
+                    .stored()
+                    .plan
+                    .snapshot()
+                    .binding
+                    .as_ref()
+                    .unwrap()
+                    .account_id,
+            )
+            .unwrap(),
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let app = fx.app.clone();
+        let worker = tokio::spawn(async move {
+            reservation
+                .execute(&app, Arc::new(AtomicBool::new(false)))
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let stored = journal::get(&pool, id).await.unwrap().unwrap();
+                if stored.journal.snapshot().steps[0].status == StepStatus::InFlight {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        journal::request_cancel(&pool, id).await.unwrap();
+        let result = worker.await.unwrap().unwrap();
+        assert_eq!(result.journal.snapshot().status, Status::Cancelled);
+        assert_eq!(
+            result.journal.snapshot().steps[0].status,
+            StepStatus::Pending
+        );
+        assert_eq!(p.calls.load(SeqCst), 0);
+        assert!(matches!(
+            resume_offline(&fx.app, id, Arc::new(AtomicBool::new(false))).await,
+            Err(OfflineExecutionError::EnvironmentChanged)
+        ));
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}

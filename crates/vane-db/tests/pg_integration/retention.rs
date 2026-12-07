@@ -245,8 +245,19 @@ async fn retention_event_counters_commit_positive_deltas_and_backfill_once() {
         };
         previous.run(&pool).await.unwrap();
         let (_, t) = task(&pool).await;
-        let done = old_run(&pool, t.id(), SyncRunStatus::Completed, 3).await;
-        let resumed = old_run(&pool, t.id(), SyncRunStatus::PausedCooldown, 3).await;
+        // The legacy schema predates requested_target_id. Seed its original
+        // columns directly; current repositories require the fully migrated schema.
+        let mut legacy_runs = Vec::new();
+        for (seq,status) in [(1,SyncRunStatus::Completed),(2,SyncRunStatus::PausedCooldown)] {
+            let id: Uuid = sqlx::query_scalar("INSERT INTO sync_runs(task_id,run_seq,mode,status,finished_at) VALUES($1,$2,$3,$4,NOW()-INTERVAL '3 days') RETURNING id")
+                .bind(t.id().as_uuid()).bind(seq as i64).bind(SyncRunMode::Event.as_str()).bind(status.as_str())
+                .fetch_one(&pool).await.unwrap();
+            legacy_runs.push(SyncRunId::from_uuid(id));
+        }
+        sqlx::query("UPDATE sync_tasks SET last_run_seq=2 WHERE id=$1")
+            .bind(t.id().as_uuid()).execute(&pool).await.unwrap();
+        let done = legacy_runs[0];
+        let resumed = legacy_runs[1];
         sync_runs::merge_stats(
             &pool,
             done,

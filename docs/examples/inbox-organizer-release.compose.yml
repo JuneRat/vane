@@ -1,0 +1,9 @@
+# Apply after docker-compose.yml and the existing local override.
+# Build the candidate separately; deployment commands must use --no-build.
+services:
+  vane:
+    image: ${VANE_ORGANIZER_CANDIDATE_IMAGE:?set the reviewed immutable candidate image}
+    environment:
+      VANE_ORGANIZER_WRITE_ENABLED: "false"
+  migrate:
+    image: ${VANE_ORGANIZER_CANDIDATE_IMAGE:?set the same reviewed candidate image}

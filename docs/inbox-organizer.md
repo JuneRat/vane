@@ -1,0 +1,158 @@
+# 115 收件箱规则整理
+
+2026-12-07 候选实现已接通规则、纯内存样本试跑、只读预演，以及默认关闭的 KEEP 执行 API / 后台工作器 / 控制台进度与恢复。两份指定样本的真实 KEEP 和固定 PATH_TRIGGER 完整验收通过，样本已精确恢复；异常恢复、Rust、PG18、前端和备份还原门禁通过，具备小写 `.mp4` + KEEP 的受控上线条件。正式部署、生产迁移和正式云端写入仍须分别授权。功能只处理显式配置的收件箱，不扩展为媒体库全局重命名或外部刮削。历史协议证据见[小写 MP4 单文件观察](open115-organizer.md#文件实测结果2026-12-06)，完整证据见[KEEP 验收记录](inbox-organizer-acceptance.md)，部署方案见[上线与恢复步骤](inbox-organizer-deployment.md)。
+
+## 正则管道规则引擎
+
+`vane-core::organizer` 零 HTTP / DB。配置经 `OrganizerEngine` 编译校验，DB 规则经 `OrganizerRule::new` 还原；计划读取经 `OrganizerPlan::restore` 校验并重新求值，域实体不直接反序列化。2026-12-06 按用户补充要求，将原固定的去广告 → 编号 → 后缀 → 分片流程替换为两条有序管道：`folder_pipeline` 产出目标文件夹名，`filename_pipeline` 产出视频基名。编号格式、后缀映射、分片识别都只是可删除、编辑、停用或重排的示例步骤，引擎没有编号字符集、后缀白名单或 CD 分片语义。
+
+配置 `version=2`、`min_video_bytes`（默认 100 MiB）、`folder_pipeline`、`filename_pipeline`、`folder_fallback_to_directory`（默认 true）、`cleanup_mode`（默认 KEEP）。每条管道含 `input` 和 `steps`；每一步含 `name`、`enabled`（默认 true）及 `operation`：
+
+| operation.kind | 字段与行为 |
+| --- | --- |
+| REPLACE | `pattern`、`replacement`、`replace_all`（默认 true）、`require_match`（默认 false）。替换全部或第一次匹配；未命中原样通过，必须命中时未匹配则整项跳过 |
+| EXTRACT | `pattern`、`replacement`。将捕获组模板展开为整个下一步输入；必须命中，多次匹配产出不同字符串时按管道目标标为文件夹歧义或视频名冲突 |
+| UPPERCASE / LOWERCASE | 无额外字段，Unicode 大写 / 小写转换 |
+
+替换和提取均支持 `$0`（整个匹配）、`$1` / `${1}`、`$name` / `${name}`、`$$`（字面美元符号）。紧接文字使用 `${1}suffix`，未知捕获组或不完整引用在保存/试跑时拒绝，未参与匹配的可选组展开为空。Rust regex 语法可用 `(?i)` 忽略大小写，不支持环视或模式内反向引用；没有脚本求值。停用步骤也校验正则与引用，运行时原样通过。
+
+文件夹管道输入可选 `VIDEO_STEM`（原视频名，去扩展名）或 `DIRECTORY_NAME`（收件箱根下的下载目录名）。前者开启 `folder_fallback_to_directory` 时，视频管道仅因必须匹配的步骤未命中才回退目录；无效/歧义输出不能通过回退掩盖。目录可提取时也与视频结果核对，两者不一致则整项跳过。后者对裸视频没有输入，整项跳过。
+
+视频管道输入可选 `VIDEO_STEM`、`DIRECTORY_NAME`、`MATCHED_SOURCE`（产出文件夹名的原视频/目录名称，默认）或 `FOLDER_NAME`（文件夹管道最终输出）。每一步只使用上一步输出，空管道原样通过。视频原扩展名及大小写自动保留；字幕跟随归属视频的新基名，保留原语言后缀与字幕扩展名。
+
+以下配置没有编号规则：以下载目录作为文件夹，将 `广告-标题_2026_ch_part01.mp4` 依次改成 `标题-2026-字幕-片段1.mp4`：
+
+```json
+{
+  "version": 2,
+  "min_video_bytes": 104857600,
+  "cleanup_mode": "KEEP",
+  "folder_fallback_to_directory": false,
+  "folder_pipeline": {"input": "DIRECTORY_NAME", "steps": []},
+  "filename_pipeline": {
+    "input": "VIDEO_STEM",
+    "steps": [
+      {"name": "去广告", "enabled": true, "operation": {"kind": "REPLACE", "pattern": "^广告-", "replacement": ""}},
+      {"name": "中文标记", "enabled": true, "operation": {"kind": "REPLACE", "pattern": "_ch_", "replacement": "_字幕_"}},
+      {"name": "分片标记", "enabled": true, "operation": {"kind": "REPLACE", "pattern": "part0*([0-9]+)$", "replacement": "片段${1}"}},
+      {"name": "分隔符", "enabled": true, "operation": {"kind": "REPLACE", "pattern": "_", "replacement": "-"}}
+    ]
+  }
+}
+```
+
+约束与计划安全：
+
+- 每条管道最多 32 步，步骤名 1–64 字节；正则 1–256 字节，替换模板最多 1024 字节，均禁止控制字符。线性 regex 引擎，单条编译/DFA 预算各 128 KiB，嵌套上限 32。配置错误包含管道与步骤序号，错误信息不回显正则或原始外部内容。
+- 中间字符串最多 1024 字节；最终文件夹名、视频基名和带扩展名目标最多 255 字节，禁止路径分隔符、控制字符、`.` / `..`、首尾空白、尾随点及非法文件名字符。允许中文和任意合法名称；中间非法字符可以由后续步骤删除。
+- 同一个下载目录的全部主视频必须产出完全一致的文件夹名。多个视频最终基名须各自唯一（NFC + 小写比较，即使扩展名不同也不能只靠扩展名区分）；引擎不再自动猜测分片或追加 `-CDN`，用户可通过正则显式实现。原输入顺序保留的不同合法后缀可构成不同视频名；单视频显式分片标记也由管道决定是否保留。
+- 复用运行配置的 `video_extensions`，支持 srt/ass/ssa/vtt/sub/sup/idx 字幕；裸视频仅绑定同目录、原基名完全相同的字幕，可带 `.chs/.cht/.zh/.en/.jp/.ja/.zh-cn/.zh-tw`。单主视频目录可回退唯一字幕，但与小广告视频同名的字幕不绑定；多视频仅精确绑定。
+- 目标同名文件和文件夹都跳过，比较用 Unicode NFC + 小写。计划内同目标文件夹或共用源文件时双方均跳过；未命中/歧义项不含任何移动或清理动作。
+
+默认示例预设提供去广告、提取编号、转大写、ch/chinese → C、数字/字母分片替换和后缀提取，用户可以全部改写。示例后缀按原名顺序输出，只有显式正则步骤做合并，不进行隐式白名单排序或通用去重。「清空命名步骤」使用目录名 / 原视频名，无步骤、关闭回退；不会改变体积阈值和清理偏好。
+
+DELETE/MOVE_TO_TRASH_DIR 只显示拟清理文件、子目录和原下载目录，没有云端执行入口；KEEP 保留全部残留，仅在写开关开放并显式确认支持项后执行归档。非法输入或不完整目录拓扑拒绝整个快照，不生成部分计划。
+
+此前固定规则格式仅在离线开发阶段使用，未部署。旧 `strip_patterns/code_patterns/uppercase_code/suffix_replacements/preserve_suffixes/auto_detect_parts` 配置字段不兼容并明确拒绝，离线草稿需重建；新摘要使用 `organizer-plan-v2` 标记，旧计划需重新预演。没有自动把旧摘要认证为新规则动作。
+
+## 目录与快照安全
+
+收件箱、目标、配置的杂项回收目录均要求规范的非根十进制 ID（字符串，不接受 `00`），彼此不能相同或互为祖先/子目录。保存时实时查询 `dir_ancestors`，路径须匹配实际位置。收件箱与同账号全部同步根不得重叠，含停用任务；同步任务新增/归属根变更反查整理收件箱。不同规则的收件箱也不得重叠或充当另一个规则的目标/回收目录；归档目标可以位于同步根内。
+
+规则/同步根保存先在事务外读取注册表和祖先链，再在短事务中持全局 `SyncRoots`（0x05、nil UUID）锁复读注册表。复核期间配置变更返回 `409 organizer_registry_changed`。规则 PATCH/DELETE/预演持 `Organizer`（0x06、规则 UUID）try-lock，忙返回 `409 organizer_busy`；普通完成显式解锁，取消沿用守卫断开会话。所有 HTTP 均在事务外。
+
+扫描复用共享 `UpstreamCalls`、`TokenOrchestrator` 和 `Channel::List / QuotaClass::Incremental`（P1），没有独立凭据或轮询。最多 8 层目录，目标重名检查和收件箱扫描合计最多 10000 个条目、512 页，每页 200。整理预演要求每页 count 稳定且终页完整计数吻合；分页游标与返回条目数吻合、无重复 ID/错误父目录。无 count、过滤缺项、计数变化、超限或 HTTP 失败均拒绝保存部分计划；扫描前后复核根位置。
+
+BLAKE3 摘要绑定版本标记、实际求值动作、管道配置（含步骤顺序与停用状态）、运行视频扩展名、规则/账号/源/目标/回收目录，以及源 ID/父 ID/名称/相对路径/类型/体积/SHA1/mtime、目标已占用名称。输入顺序不影响摘要；元数据或求值变化导致旧摘要还原失败。源 ID 与体积在 JSON 中均为十进制字符串。上游没有原子目录快照，**执行必须重新核验完整源事实和目标，不能凭 hash 直接写入**。
+
+## Admin API
+
+沿用 Admin Cookie + CSRF / Bearer、`no-store` 和 JSON DTO 未知字段拒绝，规则最多 512 条。
+
+| 接口 | 当前行为 |
+| --- | --- |
+| GET `/api/v1/organizer/rules` | `{rules,write_enabled,write_block_reason}`；关闭时原因为 `organizer_write_disabled`，开放时为 null，规则附最近预演摘要 |
+| POST `/api/v1/organizer/rules` | 创建规则，201 返回配置 |
+| PATCH `/api/v1/organizer/rules/{id}` | 部分更新，省略保持；trash 字段 null 清空，config 整组替换 |
+| DELETE `/api/v1/organizer/rules/{id}` | 204，仅删无执行记录的规则及预演快照；已有执行记录时 409 `organizer_execution_retained` |
+| POST `/api/v1/previews/organizer-rule` | `{config,entries,existing_target_names?}`；最多 256 KiB、256 个条目与 256 个目标名，纯内存且零业务写入/上游请求，返回原计划字段和 traces |
+| POST `/api/v1/organizer/rules/{id}/plan` | 只读扫描，保存 DRY_RUN/PLANNED，返回 run_id/plan_hash/items、cleanup_mode、execution_supported_item_ids、write_enabled 和 execution:null |
+| GET `/api/v1/organizer/runs/{id}` | 重新验证摘要并读取保存计划，附已有 execution 或 null |
+| POST `/api/v1/organizer/runs/{id}/execute` | 校验 `{plan_hash,selected_item_ids}`；重复/未知/不可执行项 400，开关关闭 409 `organizer_write_disabled`；通过完整事实核对后持锁受理 202，返回执行记录；每份预演只消费一次 |
+
+创建字段：`name,account_id,source_dir_id,source_dir_path,target_dir_id,target_dir_path,trash_dir_id?,trash_dir_path?,config?,auto_trigger_sync?`。config 省略使用领域默认值，auto_trigger_sync 默认 true。完成同步意向与后台派发、分页界面状态均已接通，两份指定样本的真实交接通过。entries 包含 `file_id,parent_id,name,relative_path,is_dir,size_bytes,sha1,mtime`；无 SHA1/mtime 传 null，嵌套目录条目不可省略。运行模式/状态以 `vane-core::enums::OrganizerRunMode/OrganizerRunStatus` 为事实源。
+
+项状态：READY、SKIP_UNMATCHED、SKIP_AMBIGUOUS_FOLDER、SKIP_FILENAME_CONFLICT、SKIP_AMBIGUOUS_SUBTITLES、SKIP_TARGET_EXISTS、SKIP_PLAN_CONFLICT、SKIP_INVALID_NAME。files 包含源事实与目标名，cleanup 包含拟清理事实，remove_source_dir 单独标明原目录处理。
+
+## 控制台与验收
+
+路由 `#/storage/organizer`，存储工作区为「存储源 / 云下载 / 收件箱整理 / 驱动配置」。规则编辑器含 DirectoryBrowser、阈值/清理方式、两条正则管道的输入选择与步骤增删/停用/上下移动，以及可载入的编号示例和清空步骤入口。样本每行 `相对路径|字节数`，目录以 `/` 结尾，省略体积取当前阈值与 100 MiB 中较大值，自动补齐目录。试跑额外返回 `traces`：源文件、管道目标、输入来源、初始输入、每步序号/名称/输入/输出/状态及最终结果。状态为 APPLIED/DISABLED/NO_MATCH/REQUIRED_MATCH_MISSING/AMBIGUOUS/OUTPUT_LIMIT，遇错误即停止当前管道；目录回退单独显示尝试结果。诊断仅用于样本，不写快照也不改变 hash，累计字符串与记录预算超过 2 MiB 拒绝试跑。编辑规则/样本立即清空旧试跑结果并取消旧请求；离开沿用未保存确认。预演支持勾选、跳过状态、目标名、杂项 Drawer、最近计划读取，执行按钮仅在开关开放、KEEP、所选项全部受支持且预演未消费时可用；确认后显示逐步进度。执行记录支持取消、显式恢复与分页审计，刷新页面可从规则的执行历史重新定位。
+
+离线测试覆盖可编辑示例真值表、中文/非编号名称、管道顺序/停用/空步骤、首个/全部替换、捕获组重排/命名/可选组/美元符号、必须命中、诊断与摘要一致、字幕误绑、名称/目标歧义、KEEP、正则及输出/诊断限制、Unicode/长度/精度、目录拓扑、摘要篡改以及扫描分页故障。PG18 用例在 `pg_admin/organizer.rs` 与 `sessions.rs`，均标 `#[ignore]`，覆盖 CRUD/预演往返、双向隔离、锁忙、篡改、HTTP 失败无部分落库、CSRF 和试跑零上游；未配置 `VANE_TEST_DATABASE_URL` 不视为真实 DB 验收通过。Playwright 覆盖草稿无误保存、旧结果失效、配置提交、计划勾选、执行禁用、杂项 Drawer、严格 CSP 和 390px/1440px 浅深色；截图在 `target/web-console-review/organizer*.png`。
+
+2026-12-06 初版离线验收：fmt、全 Workspace clippy（-D warnings）、默认 Rust 测试 420 项通过 / 220 项按约定忽略；独立临时 PostgreSQL 18 容器完整 pg_admin 95 项通过，4 项整理/会话复核通过；Web typecheck/lint/build 及 13 项离线 Playwright 通过。管道改版最终验收：fmt、全 Workspace clippy（-D warnings）通过；默认 Rust 测试 427 项通过 / 220 项忽略（含 20 项纯引擎测试）；独立临时 PG18 的 4 项整理/会话测试通过，覆盖自定义管道 JSON 往返、新旧预演恢复和写执行关闭；Web typecheck/lint/build、14 项离线 Playwright 通过，新增展开步骤和逐步诊断的 390px/1440px 浅深色截图复核通过。全量 Rust 的 Wiremock 测试在允许本地套接字的环境运行，全部使用离线 Mock；临时 PG 容器及子数据库已清理。前端构建仍有单个 bundle 超过 500 kB 的提示，不影响构建成功。
+
+真实写接口已观察 mkdir、单文件移动、小写 `.mp4` 政名和同名冲突行为；两份指定样本的完整 KEEP 和完成后 PATH_TRIGGER 受控验收通过。字幕、其他扩展名、批量及删除仍未验证，详见[协议记录](open115-organizer.md)。专用验收授权不等于正式云端写入授权。
+
+## KEEP 执行器
+
+首版仅接受绑定完整预演的 READY 选择、小写 `.mp4`、非零大小和 SHA1，严格 KEEP；拒绝字幕及全部清理动作。所有命令由预演重新生成，名称来自 version 2 的正则管道。目标文件夹逐项新建，文件单个移入，再按依赖顺序改名；完全相同的文件名跳过改名。多个原文件名经 NFC/小写后重复，或改名形成循环时，在任何写入前拒绝，不自行添加临时名。
+
+`organizer_executions`（迁移 0020/0021）保存 OFFLINE 或 OPEN115 日志，与不可变 DRY_RUN 分开；一个预演只能消费一次，恢复必须使用已有 execution ID。状态为 PENDING / RUNNING / COMPLETED / CANCELLED / PAUSED_RATE_LIMIT / NEEDS_REVIEW / FAILED。逐步状态为 PENDING / IN_FLIGHT / VERIFIED / REFUSED，成功回执与核验结果分别持久化。规则、预演、选择、baseline 不可变；还原重新构造命令和校验生命周期，checkpoint 要通过单步后继校验及 revision CAS，禁止跳步、倒退或改写事实。
+
+执行使用组合根的唯一 TokenOrchestrator、UpstreamCalls::mutate 和 P1 Incremental 配额；准入与操作期限各 30 秒。写驱动不重试，共享服务仅允许明确鉴权拒绝后的凭据恢复重放，未知网络/服务结果不重发。每次运行先以 rule → SyncRoots 顺序取会话 try-lock；持锁期间没有打开的数据库事务。每次写前后复查当前规则 fingerprint、ACTIVE 115 账号、注册根隔离与祖先路径。
+
+baseline 绑定完整源树和目标根直接条目。每轮共用 512 页 / 10,000 条预算，只有在父目录中看到确切 ID/名称/类型的已知源目录或有回执的新建目录才继续列举；不递归现有归档目录。核对全部 ID、父目录、名称、类型、字节数和 SHA1，未参与当前写入的文件 mtime 精确核对；合法当前写入后的 mtime 观察值落库，目录 mtime 忽略。成功响应后自动改名、未知条目、内容或位置变化均停止 NEEDS_REVIEW，不撤回、不清理。
+
+取消请求持久化在 `cancel_requested`，重复取消幂等；只在写入之间生效；正在进行的请求先完成回执落库与全事实核验，再记 CANCELLED。崩溃后单文件 move/rename 可通过完整、精确效果转 VERIFIED，禁止重新派发；没有新建 ID 回执时不能从同名目录猜测归属，必须停 NEEDS_REVIEW。未知结果即使树暂时未变，也不自动重发。明确拒绝并且完整树未变才记 FAILED；明确 429 立即记 REFUSED + PAUSED_RATE_LIMIT，等待共享冷却结束和显式恢复，恢复先核对完整树再重置本步。取消、异常均保留已完成进度和原始杂项。配额/凭据等待后、HTTP 发出前再次核对取消与开关；明确未发送的派发可核对完整树后退回待执行，取消记 CANCELLED，开关关闭记 NEEDS_REVIEW/admission_denied。任何可能已发送的超时或丢失响应禁止走该退回路径。
+
+离线入口仅在 `test-hooks` 下存在：`prepare_offline` 消费预演，`resume_offline` 显式运行或恢复，取消使用 AtomicBool 与持久标记；不能通过正式恢复 API 将 OFFLINE 日志提升为 OPEN115。普通执行入口由 `organizer_write_enabled` 默认关闭；启动/恢复取规则和全局根会话锁后才受理，锁保持到后台工作器停止，服务关闭拒绝新工作并保留日志。环境检查要求 auth/poll/api 全部是无凭据、无额外路径/query/fragment 的 HTTP 数字 IPv4 回环地址，拒绝正式主机、DNS localhost 和重定向。测试仅运行于独立临时 PG18 与本机 Wiremock，不部署服务、不迁移生产库、不发送真实网盘写请求、不触发同步。
+
+可用纯 core 样本命令生成不绑定执行的预演（零 HTTP/DB）：
+
+```bash
+cargo run -q -p vane-core --example organizer_preview < sample.json
+```
+
+输入为 `{config,entries,existing_target_names}`，最多 2 MiB；目标占用列表必须由调用方提供。两组真实文件的已有元数据试跑与可编辑的纯数字编号示例见[样本结果](inbox-organizer-sample-preview.md)。
+
+2026-12-06 离线执行器验证：新增 7 个 core 用例与 6 个写驱动/环境门禁用例；fmt、全 Workspace Clippy（-D warnings）及默认 Rust 测试 440 项通过。独立临时 PG18 的完整 pg_admin 104 项通过，随后新增并单独通过下载子目录/未知目录的 1 项回归，合计覆盖 10 个执行器用例。执行器验证包含 KEEP/自定义正则、取消、两种崩溃断点、未知写结果不重发、新建 ID 回执、自动改名、内容变化、429、规则变更、CAS、摘要篡改、重复启动、锁和删除记录保护；全部上游为 Wiremock 或 StorageDriver Mock。
+
+`organizer-probe` 构建的 Workspace Clippy 和 446 项默认测试通过，11 项诊断 PG 用例通过。Web typecheck/lint/build 及 14 项离线 Playwright 通过；现有单 bundle 超过 500 kB 的提示仍存在。日志分别保存在本机 `target/organizer-execution-*.log`，没有构建或部署新的服务镜像、执行生产迁移、开启正式写执行或触发 PATH_TRIGGER。临时 PG18 结束后清理，仅保留日志和样本产物。
+
+
+## 执行查询、取消与恢复接口（2026-12-07 候选）
+
+| 接口 | 契约 |
+| --- | --- |
+| GET `/api/v1/organizer/executions?rule_id=<uuid>` | 返回 `{executions}`，最近 50 次执行；每条包含重建的 commands、steps、环境、状态、字符串 revision、failure、cancel_requested 和 write_enabled |
+| GET `/api/v1/organizer/executions/{id}` | 当前持久化执行记录，零上游请求；RUNNING 不单独证明工作器仍在运行 |
+| POST `/api/v1/organizer/executions/{id}/cancel` | 请求体 `{}`，未知字段拒绝；200 返回记录，cancel_requested 持久化；开关关闭仍可取消 |
+| POST `/api/v1/organizer/executions/{id}/resume` | 请求体 `{}`，只接受 OPEN115 环境且开关开放；取得原规则/根锁后保存恢复控制请求、清取消标记并受理 202；COMPLETED/FAILED 不恢复，锁忙返回 409 |
+| GET `/api/v1/organizer/executions/{id}/audit?after_revision=-1&limit=50` | 状态审计按 revision 升序，limit=1..100，after_revision>=-1；返回 checkpoints、最近 100 条 controls 及字符串 next_revision，可用于下一页 |
+
+每个 journal CAS 与一个审计检查点在同一短事务提交。初始检查点保存完整初始快照；后续记录单步变化的前后值、failure、状态、摘要和时间，不反复复制整棵 baseline。取消与恢复控制请求单独记录，不伪造领域状态变化。迁移 0021 对已有 OFFLINE 日志只回填当前快照，无法重建旧修订历史。进程重启不自动继续整理写入；管理员检查原 execution ID 后显式恢复，未知 mkdir ID 必须人工核对并保持 NEEDS_REVIEW，不能删日志或新建执行来绕过。
+
+`VANE_ORGANIZER_WRITE_ENABLED` / TOML `organizer_write_enabled` 为严格布尔值，默认 false。TOML 可 SIGHUP 重载；环境变量覆盖来自当前进程，更改 Docker 环境需重建容器。关闭只阻止后续写派发，已开始的请求仍需回执落库与事实核验；不要用强杀替代正常取消。
+
+2026-12-07 执行入口与控制台候选验证见[KEEP 验收记录](inbox-organizer-acceptance.md)：早期 Rust 442 项默认测试、PG18 管理台 108 项及补充配额取消用例、前端当时 15 项离线回归通过；最终门禁及指定样本的完整真实 KEEP/同步通过情况以同一验收记录为准。
+
+## 完成后的同步交接（迁移 0022 候选）
+
+最后一个 VERIFIED 步骤将执行置为 COMPLETED 时，同一个短事务保存完整捕获规则及归档目录同步请求；任一插入失败时状态和对应审计一同回滚。取消、部分失败、NEEDS_REVIEW 不产生完成记录。捕获规则经领域构造并与原预演 fingerprint 精确核对，以后编辑规则不会改变原完成运行的偏好。旧 COMPLETED 不回填交接。
+
+每个已确认的新建目录产生一个固定请求。OPEN115 且 auto_trigger_sync=true 时，只从同账号现有任务按组件边界选择唯一最长根，保存 task ID、root ID/path、非空相对路径。没有匹配记 NO_MATCH；歧义、目标等于任务根或非法范围记 NEEDS_REVIEW；OFFLINE 或关闭自动同步记 SKIPPED。停用任务仍可捕获为 PENDING，后续派发必须等待启用，不 force。以上状态以 OrganizerSyncStatus 为事实源。
+
+通用 `SyncEngine::try_reserve_path_request` 接受固定 run ID 和预期目录 ID，不依赖整理子系统。请求 UUID 同时作为 sync run ID；再次受理只恢复原 RUNNING/PAUSED_COOLDOWN 或返回原终态，不增加第二个运行序号。其他暂停/运行中的任务返回忙；冷却和停用不分配运行。scope_path 与 requested_target_id 终态后保留，历史清理保护被交接引用的运行。每次开始或恢复实时核对原目录 ID 的准确相对路径，同路径替代目录立即中止，不能重新定位替代子树。
+
+后台工作器随 App 启动，每 30 秒读取最多 32 个到期请求，整理完成并释放执行锁后立即唤醒。持请求→全局 SyncRoots 锁，验证捕获任务的账号、根 ID 和绝对路径仍完全相同。首次预约前以共享 Token/P1 配额读取完整祖先链和目录直接条目，精确比较文件 ID、父 ID、名称、类型、字节数、SHA1 与已观察 mtime；额外/缺失文件、目录替换或路径变化均记 NEEDS_REVIEW。原收件箱不会因新下载被重新核对。
+
+固定同步运行持久创建后，ACCEPTED 关联原请求，再交给同一个 RunRegistry。受理已提交但请求未关联、请求已关联但工作器未启动两个崩溃窗口，都从请求 UUID 找回同一个原运行；不按最近同路径运行推断。到期选择包含关联原运行仍为 RUNNING/PAUSED_COOLDOWN 的 ACCEPTED。活 owner 持任务锁时等待，等待退避 30 秒；普通手动/调度同步不得隐式续跑固定请求，force 也不能绕过。启动收敛保留固定暂停请求的原恢复权。
+
+已有精确固定运行的恢复仍核对任务绑定与目录绝对祖先路径，同步引擎每次开始/恢复再验证原目录 ID 和相对路径。此时不重新要求受理前文件集合完全不变，允许正常的新条目。已关联的请求因绑定/身份变化进入 NEEDS_REVIEW 时保留 sync_run_id；自动交接不清理或替换原运行。整理写开关关闭不会阻止已经完成归档的正常同步。退出先关闭派发准入，并在 App 同一个 deadline 等待或中止工作器；未启动的固定运行保留为 RUNNING/PAUSED，下一次启动恢复，不标为一次新的失败运行。
+
+管理鉴权只读 `GET /api/v1/organizer/executions/{id}/sync?after_step=-1&limit=50` 返回 `{captured,items,next_step}`。after_step 为 >= -1 的目录步骤序号，limit 为 1–100；next_step 为下一页游标或 null。每项含 request_id、directory（step_index/directory_id/name/absolute_path）、捕获 task 或 null、status、固定 issue_code，以及已关联 sync_run 的字符串 id/status 或 null。不存在 execution 返回 404，非法/未知查询字段返回 400，写开关关闭时仍可查询。`captured=false` 在未全部完成时表示尚无交接；旧 COMPLETED 表示没有当时的捕获凭据，不会自动补扫。
+
+控制台分别展示等待、已受理、跳过、无匹配和待核对，并链接原同步运行。ACCEPTED 只证明关联了原运行；同步是否成功以原运行终态为准，失败不会改写已完成的整理结果。派发、分页、鉴权、并发、两种完整 App 重启窗口和禁止条件通过离线 PG18；两份指定真实样本的固定原运行均为 COMPLETED。
+
+已有捕获交接的同步任务删除返回 `409 task_sync_handoff_retained`，不删除完成依据和关联运行。

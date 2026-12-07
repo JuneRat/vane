@@ -43,6 +43,40 @@ pub(crate) async fn run(ctx: &RunCtx<'_>, checkpoint: Option<Checkpoint>) -> Res
         depth: 0,
     };
     let start = Checkpoint::locating(root.clone(), workers, &target);
+    if let Some(id) = &ctx.path_requested_id {
+        if checkpoint.as_ref().is_some_and(|cp| {
+            cp.target.as_deref() != Some(target.as_str())
+                || (!cp.locating && cp.target_dir_id.as_deref() != Some(id.as_str()))
+        }) {
+            return Ok(ListingResult::aborted(
+                "fixed path request checkpoint identity changed",
+            ));
+        }
+        let saved = checkpoint.as_ref().unwrap_or(&start);
+        match verify(ctx, id.as_str(), &target, saved).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return Ok(ListingResult::aborted(
+                    "fixed path request directory identity or location changed",
+                ));
+            }
+            Err(stop) => return stop.into_listing(),
+        }
+        if let Some(cp) = checkpoint.filter(|cp| !cp.locating) {
+            return ctx.bfs(Some(cp)).await;
+        }
+        return seed(
+            ctx,
+            QueueEntry {
+                dir_id: id.as_str().into(),
+                rel_path: target.clone(),
+                depth: 0,
+            },
+            &target,
+            workers,
+        )
+        .await;
+    }
     if let Some(cp) = checkpoint {
         let candidate = if cp.locating {
             cp.queue
@@ -165,6 +199,15 @@ async fn seed(
     path: &str,
     workers: usize,
 ) -> Result<ListingResult> {
+    if ctx
+        .path_requested_id
+        .as_ref()
+        .is_some_and(|id| id.as_str() != target.dir_id)
+    {
+        return Ok(ListingResult::aborted(
+            "fixed path request seed identity changed",
+        ));
+    }
     let cp = Checkpoint::seeded(target, workers, path);
     sync_runs_commit(ctx, &serde_json::to_value(&cp)?).await?;
     ctx.bfs(Some(cp)).await

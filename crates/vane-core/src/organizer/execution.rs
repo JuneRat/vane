@@ -1,0 +1,864 @@
+//! Deterministic KEEP executor journal. HTTP and persistence live outside core.
+use super::{
+    CleanupMode, ItemStatus, MAX_ENTRIES, OrganizerError as Error, OrganizerPlan,
+    config::{canonical_id, valid_name},
+    model::digest,
+};
+use crate::enums::{OrganizerExecutionStatus as Status, OrganizerStepStatus as StepStatus};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use unicode_normalization::UnicodeNormalization;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionFact {
+    pub parent_id: String,
+    pub name: String,
+    pub is_dir: bool,
+    pub size_bytes: String,
+    pub sha1: Option<String>,
+    pub mtime: Option<String>,
+}
+
+#[cfg(test)]
+#[path = "execution_tests.rs"]
+mod tests;
+pub type ExecutionWorld = BTreeMap<String, ExecutionFact>;
+
+impl ExecutionFact {
+    pub fn from_input(entry: &super::InputEntry) -> Self {
+        Self {
+            parent_id: entry.parent_id.clone(),
+            name: entry.name.clone(),
+            is_dir: entry.is_dir,
+            size_bytes: entry.size_bytes.clone(),
+            sha1: entry.sha1.clone(),
+            mtime: entry.mtime.clone(),
+        }
+    }
+    fn valid(&self) -> bool {
+        canonical_id(&self.parent_id)
+            && valid_name(&self.name)
+            && self.size_bytes.parse::<u64>().is_ok()
+            && self
+                .sha1
+                .as_ref()
+                .is_none_or(|s| crate::ids::Sha1Hex::new(s).is_ok())
+            && self.mtime.as_ref().is_none_or(|s| {
+                time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
+                    .is_ok()
+            })
+    }
+    fn matches(&self, other: &Self, ignore_mtime: bool) -> bool {
+        self.parent_id == other.parent_id
+            && self.name == other.name
+            && self.is_dir == other.is_dir
+            && self.size_bytes == other.size_bytes
+            && self.sha1 == other.sha1
+            && (self.is_dir || ignore_mtime || self.mtime == other.mtime)
+    }
+}
+
+/// All commands are regenerated from the authenticated preview; none are accepted from HTTP.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ExecutionCommand {
+    CreateDirectory {
+        parent_id: String,
+        name: String,
+    },
+    MoveFile {
+        file_id: String,
+        directory_step: usize,
+    },
+    RenameFile {
+        file_id: String,
+        directory_step: usize,
+        name: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionStep {
+    #[serde(
+        serialize_with = "serialize_enum",
+        deserialize_with = "deserialize_enum"
+    )]
+    pub status: StepStatus,
+    /// Persisted success receipt before post-write verification; not proof of tree state.
+    pub accepted: bool,
+    pub created_id: Option<String>,
+    pub observed_mtime: Option<String>,
+}
+impl Default for ExecutionStep {
+    fn default() -> Self {
+        Self {
+            status: StepStatus::Pending,
+            accepted: false,
+            created_id: None,
+            observed_mtime: None,
+        }
+    }
+}
+
+/// Untrusted storage DTO; restoration always reconstructs actions and validates facts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionSnapshot {
+    pub version: u8,
+    pub execution_id: String,
+    pub preview_run_id: String,
+    pub rule_id: String,
+    pub plan_hash: String,
+    pub selected_item_ids: Vec<String>,
+    pub baseline: ExecutionWorld,
+    pub steps: Vec<ExecutionStep>,
+    #[serde(
+        serialize_with = "serialize_enum",
+        deserialize_with = "deserialize_enum"
+    )]
+    pub status: Status,
+    /// Fixed local classification only, never upstream error text.
+    pub failure: Option<String>,
+}
+
+fn serialize_enum<T: std::fmt::Display, S: serde::Serializer>(
+    value: &T,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&value.to_string())
+}
+fn deserialize_enum<'de, T: std::str::FromStr, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    String::deserialize(deserializer)?
+        .parse()
+        .map_err(|_| serde::de::Error::custom("invalid execution state"))
+}
+
+#[derive(Debug, Clone)]
+pub struct ExecutionJournal {
+    snapshot: ExecutionSnapshot,
+    commands: Vec<ExecutionCommand>,
+}
+
+fn invalid(reason: &'static str) -> Error {
+    Error::InvalidExecution(reason)
+}
+
+fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCommand>, Error> {
+    if plan.snapshot().config.cleanup_mode != CleanupMode::Keep {
+        return Err(Error::UnsupportedExecution);
+    }
+    let binding = plan
+        .snapshot()
+        .binding
+        .as_ref()
+        .ok_or_else(|| invalid("bound preview required"))?;
+    if selected.is_empty() || selected.len() > MAX_ENTRIES {
+        return Err(invalid("empty or excessive selection"));
+    }
+    let ids: BTreeSet<_> = selected.iter().collect();
+    if ids.len() != selected.len() {
+        return Err(invalid("duplicate selection"));
+    }
+    let mut result = Vec::new();
+    for id in selected {
+        let item = plan
+            .items()
+            .iter()
+            .find(|item| item.item_id() == id)
+            .filter(|item| item.status() == ItemStatus::Ready)
+            .ok_or_else(|| invalid("unknown or non-ready selection"))?;
+        if !item.cleanup().is_empty() || item.remove_source_dir() || item.files().is_empty() {
+            return Err(Error::UnsupportedExecution);
+        }
+        let folder = item
+            .folder_name()
+            .ok_or_else(|| invalid("missing directory name"))?;
+        let directory_step = result.len();
+        result.push(ExecutionCommand::CreateDirectory {
+            parent_id: binding.target_dir_id.clone(),
+            name: folder.into(),
+        });
+        for file in item.files() {
+            let source = file.source();
+            if file.is_subtitle()
+                || source.is_dir
+                || !source.name.ends_with(".mp4")
+                || !file.target_name().ends_with(".mp4")
+                || source.sha1.is_none()
+                || source
+                    .size_bytes
+                    .parse::<u64>()
+                    .ok()
+                    .is_none_or(|size| size == 0)
+            {
+                return Err(Error::UnsupportedExecution);
+            }
+            result.push(ExecutionCommand::MoveFile {
+                file_id: source.file_id.clone(),
+                directory_step,
+            });
+        }
+        // Reorder acyclic renames so a target is vacated before its next owner.
+        // Cycles and duplicate transient names require staging, outside this first scope.
+        let key = |name: &str| name.nfc().collect::<String>().to_lowercase();
+        let mut original = BTreeMap::new();
+        for (i, file) in item.files().iter().enumerate() {
+            if original.insert(key(&file.source().name), i).is_some() {
+                return Err(Error::UnsupportedExecution);
+            }
+        }
+        let mut dependencies = vec![Vec::new(); item.files().len()];
+        let mut ready = BTreeSet::new();
+        for (i, file) in item.files().iter().enumerate() {
+            if let Some(&other) = original.get(&key(file.target_name()))
+                && other != i
+            {
+                dependencies[other].push(i);
+            } else {
+                ready.insert(i);
+            }
+        }
+        let mut renamed = 0;
+        while let Some(i) = ready.pop_first() {
+            let file = &item.files()[i];
+            if file.source().name != file.target_name() {
+                result.push(ExecutionCommand::RenameFile {
+                    file_id: file.source().file_id.clone(),
+                    directory_step,
+                    name: file.target_name().into(),
+                });
+            }
+            renamed += 1;
+            for &next in &dependencies[i] {
+                ready.insert(next);
+            }
+        }
+        if renamed != item.files().len() {
+            return Err(Error::UnsupportedExecution);
+        }
+    }
+    if result.len() > 3 * MAX_ENTRIES {
+        return Err(Error::WorkLimit);
+    }
+    Ok(result)
+}
+
+impl ExecutionJournal {
+    pub fn validate_selection(plan: &OrganizerPlan, selected: &[String]) -> Result<(), Error> {
+        commands(plan, selected).map(|_| ())
+    }
+    pub fn new(
+        execution_id: String,
+        preview_run_id: String,
+        plan: &OrganizerPlan,
+        selected: Vec<String>,
+        baseline: ExecutionWorld,
+    ) -> Result<Self, Error> {
+        let action = commands(plan, &selected)?;
+        let snapshot = ExecutionSnapshot {
+            version: 1,
+            execution_id,
+            preview_run_id,
+            rule_id: plan
+                .snapshot()
+                .binding
+                .as_ref()
+                .ok_or_else(|| invalid("bound preview required"))?
+                .rule_id
+                .clone(),
+            plan_hash: plan.hash().into(),
+            selected_item_ids: selected,
+            baseline,
+            steps: vec![ExecutionStep::default(); action.len()],
+            status: Status::Pending,
+            failure: None,
+        };
+        Self::restore(plan, snapshot)
+    }
+
+    pub fn restore(plan: &OrganizerPlan, snapshot: ExecutionSnapshot) -> Result<Self, Error> {
+        if snapshot.version != 1
+            || uuid::Uuid::parse_str(&snapshot.execution_id).is_err()
+            || uuid::Uuid::parse_str(&snapshot.preview_run_id).is_err()
+            || snapshot.plan_hash != plan.hash()
+            || plan
+                .snapshot()
+                .binding
+                .as_ref()
+                .is_none_or(|b| b.rule_id != snapshot.rule_id)
+        {
+            return Err(invalid("journal binding mismatch"));
+        }
+        let commands = commands(plan, &snapshot.selected_item_ids)?;
+        if commands.len() != snapshot.steps.len() || snapshot.baseline.len() > MAX_ENTRIES {
+            return Err(invalid("journal size mismatch"));
+        }
+        if snapshot.baseline.len()
+            + commands
+                .iter()
+                .filter(|c| matches!(c, ExecutionCommand::CreateDirectory { .. }))
+                .count()
+            > MAX_ENTRIES
+        {
+            return Err(Error::WorkLimit);
+        }
+        let binding = plan
+            .snapshot()
+            .binding
+            .as_ref()
+            .ok_or_else(|| invalid("bound preview required"))?;
+        let sources: ExecutionWorld = plan
+            .snapshot()
+            .entries
+            .iter()
+            .map(|e| (e.file_id.clone(), ExecutionFact::from_input(e)))
+            .collect();
+        if sources
+            .iter()
+            .any(|(id, f)| snapshot.baseline.get(id) != Some(f))
+        {
+            return Err(invalid("source baseline mismatch"));
+        }
+        let mut targets = Vec::new();
+        for (id, fact) in &snapshot.baseline {
+            if !canonical_id(id)
+                || id == "0"
+                || id == &fact.parent_id
+                || !fact.valid()
+                || id == &binding.source_dir_id
+                || id == &binding.target_dir_id
+            {
+                return Err(invalid("invalid baseline fact"));
+            }
+            if !sources.contains_key(id) {
+                if fact.parent_id != binding.target_dir_id {
+                    return Err(invalid("baseline outside roots"));
+                }
+                targets.push(fact.name.clone());
+            }
+        }
+        targets.sort();
+        targets.dedup();
+        if targets != plan.snapshot().existing_target_names {
+            return Err(invalid("target baseline mismatch"));
+        }
+        let mut prefix = true;
+        let mut active = 0;
+        let first_unverified = snapshot
+            .steps
+            .iter()
+            .position(|s| s.status != StepStatus::Verified);
+        let mut created = BTreeSet::new();
+        for (i, step) in snapshot.steps.iter().enumerate() {
+            if step.status == StepStatus::Verified {
+                if !prefix || !step.accepted {
+                    return Err(invalid("non-prefix completion"));
+                }
+            } else {
+                if step.status != StepStatus::Pending && Some(i) != first_unverified {
+                    return Err(invalid("dispatch beyond pending prefix"));
+                }
+                if step.status != StepStatus::Pending {
+                    active += 1;
+                }
+                prefix = false;
+            }
+            if step.status == StepStatus::Pending && step != &ExecutionStep::default() {
+                return Err(invalid("pending step has a receipt"));
+            }
+            if step.status == StepStatus::Refused
+                && (step.accepted || step.created_id.is_some() || step.observed_mtime.is_some())
+            {
+                return Err(invalid("refusal has a success receipt"));
+            }
+            if let Some(id) = &step.created_id
+                && (!matches!(commands[i], ExecutionCommand::CreateDirectory { .. })
+                    || !step.accepted
+                    || !canonical_id(id)
+                    || id == "0"
+                    || id == &binding.source_dir_id
+                    || id == &binding.target_dir_id
+                    || snapshot.baseline.contains_key(id)
+                    || !created.insert(id))
+            {
+                return Err(invalid("invalid create receipt"));
+            }
+            if matches!(commands[i], ExecutionCommand::CreateDirectory { .. })
+                && (step.accepted && step.created_id.is_none() || step.observed_mtime.is_some())
+            {
+                return Err(invalid("missing create receipt"));
+            }
+            if step.observed_mtime.as_ref().is_some_and(|time| {
+                time::OffsetDateTime::parse(time, &time::format_description::well_known::Rfc3339)
+                    .is_err()
+            }) {
+                return Err(invalid("invalid observation timestamp"));
+            }
+            if step.status != StepStatus::Verified && step.observed_mtime.is_some() {
+                return Err(invalid("unverified timestamp"));
+            }
+        }
+        if active > 1 {
+            return Err(invalid("multiple active dispatches"));
+        }
+        if snapshot.status == Status::Completed
+            && snapshot
+                .steps
+                .iter()
+                .any(|s| s.status != StepStatus::Verified)
+            || snapshot.status == Status::Pending
+                && snapshot
+                    .steps
+                    .iter()
+                    .any(|s| s.status != StepStatus::Pending)
+            || snapshot
+                .steps
+                .iter()
+                .all(|s| s.status == StepStatus::Verified)
+                && snapshot.status != Status::Completed
+            || snapshot
+                .steps
+                .iter()
+                .any(|s| s.status == StepStatus::InFlight)
+                && !matches!(snapshot.status, Status::Running | Status::NeedsReview)
+            || snapshot
+                .steps
+                .iter()
+                .any(|s| s.status == StepStatus::Refused)
+                && !matches!(
+                    snapshot.status,
+                    Status::Failed
+                        | Status::PausedRateLimit
+                        | Status::NeedsReview
+                        | Status::Cancelled
+                )
+        {
+            return Err(invalid("lifecycle mismatch"));
+        }
+        if snapshot.failure.as_deref().is_some_and(|code| {
+            !matches!(
+                code,
+                "facts_changed"
+                    | "uncertain_write"
+                    | "upstream_refused"
+                    | "rate_limited"
+                    | "root_changed"
+                    | "read_failed"
+                    | "admission_denied"
+            )
+        }) {
+            return Err(invalid("unknown failure classification"));
+        }
+        match (snapshot.status, snapshot.failure.as_deref()) {
+            (Status::Pending | Status::Running | Status::Completed | Status::Cancelled, None)
+            | (Status::PausedRateLimit, Some("rate_limited"))
+            | (Status::Failed, Some("upstream_refused"))
+            | (Status::NeedsReview, Some(_)) => {}
+            _ => return Err(invalid("failure classification contradicts lifecycle")),
+        }
+        if snapshot.status == Status::Failed && active == 0 {
+            return Err(invalid("failure lacks definitive refusal"));
+        }
+        Ok(Self { snapshot, commands })
+    }
+
+    /// A checkpoint represents exactly one public state transition. Regenerate
+    /// candidates rather than trusting caller-supplied progress or immutable facts.
+    pub fn validate_successor(&self, next: &Self) -> Result<(), Error> {
+        let identical = |candidate: &Self| candidate.snapshot == next.snapshot;
+        let mut candidate = self.clone();
+        if candidate.start(&self.expected(false)?).is_ok() && identical(&candidate) {
+            return Ok(());
+        }
+        let mut candidate = self.clone();
+        if candidate.dispatch().is_ok() && identical(&candidate) {
+            return Ok(());
+        }
+        if let Some(index) = self.current_index() {
+            let mut candidate = self.clone();
+            if candidate
+                .receipt(
+                    next.snapshot
+                        .steps
+                        .get(index)
+                        .and_then(|s| s.created_id.clone()),
+                )
+                .is_ok()
+                && identical(&candidate)
+            {
+                return Ok(());
+            }
+            let mut candidate = self.clone();
+            if let Ok(world) = next.expected(false)
+                && candidate.observe_after(&world).is_ok()
+                && identical(&candidate)
+            {
+                return Ok(());
+            }
+            for limited in [false, true] {
+                let mut candidate = self.clone();
+                if candidate.refused(&self.expected(false)?, limited).is_ok()
+                    && identical(&candidate)
+                {
+                    return Ok(());
+                }
+            }
+            for cancelled in [false, true] {
+                let mut candidate = self.clone();
+                if candidate
+                    .not_sent(&self.expected(false)?, cancelled)
+                    .is_ok()
+                    && identical(&candidate)
+                {
+                    return Ok(());
+                }
+            }
+            let mut candidate = self.clone();
+            if candidate.rate_limited().is_ok() && identical(&candidate) {
+                return Ok(());
+            }
+        }
+        let code = match next.snapshot.failure.as_deref() {
+            None => "admission_denied",
+            Some("facts_changed") => "facts_changed",
+            Some("uncertain_write") => "uncertain_write",
+            Some("upstream_refused") => "upstream_refused",
+            Some("rate_limited") => "rate_limited",
+            Some("root_changed") => "root_changed",
+            Some("read_failed") => "read_failed",
+            Some("admission_denied") => "admission_denied",
+            _ => return Err(invalid("unknown failure classification")),
+        };
+        let mut candidate = self.clone();
+        if candidate.stop(next.snapshot.status, code).is_ok() && identical(&candidate) {
+            return Ok(());
+        }
+        Err(invalid(
+            "checkpoint skips a transition or changes immutable facts",
+        ))
+    }
+
+    pub fn snapshot(&self) -> &ExecutionSnapshot {
+        &self.snapshot
+    }
+    pub fn hash(&self) -> Result<String, Error> {
+        digest(&self.snapshot)
+    }
+    pub fn commands(&self) -> &[ExecutionCommand] {
+        &self.commands
+    }
+    pub fn current_index(&self) -> Option<usize> {
+        self.snapshot
+            .steps
+            .iter()
+            .position(|s| s.status != StepStatus::Verified)
+    }
+    pub fn current(&self) -> Option<&ExecutionCommand> {
+        self.current_index().and_then(|i| self.commands.get(i))
+    }
+    pub fn directory_id(&self, index: usize) -> Result<&str, Error> {
+        self.snapshot
+            .steps
+            .get(index)
+            .filter(|s| s.status == StepStatus::Verified)
+            .and_then(|s| s.created_id.as_deref())
+            .ok_or_else(|| invalid("unverified directory reference"))
+    }
+
+    pub fn expected(&self, include_current: bool) -> Result<ExecutionWorld, Error> {
+        let mut world = self.snapshot.baseline.clone();
+        let current_index = self.current_index();
+        for (i, command) in self.commands.iter().enumerate() {
+            let step = &self.snapshot.steps[i];
+            let current = Some(i) == current_index;
+            if step.status != StepStatus::Verified
+                && !(include_current && current && step.status == StepStatus::InFlight)
+            {
+                break;
+            }
+            match command {
+                ExecutionCommand::CreateDirectory { parent_id, name } => {
+                    let id = step
+                        .created_id
+                        .as_ref()
+                        .ok_or_else(|| invalid("unknown created directory identity"))?;
+                    if world
+                        .insert(
+                            id.clone(),
+                            ExecutionFact {
+                                parent_id: parent_id.clone(),
+                                name: name.clone(),
+                                is_dir: true,
+                                size_bytes: "0".into(),
+                                sha1: None,
+                                mtime: None,
+                            },
+                        )
+                        .is_some()
+                    {
+                        return Err(invalid("created ID reused"));
+                    }
+                }
+                ExecutionCommand::MoveFile {
+                    file_id,
+                    directory_step,
+                } => {
+                    let fact = world
+                        .get_mut(file_id)
+                        .ok_or_else(|| invalid("missing planned file"))?;
+                    fact.parent_id = self.directory_id(*directory_step)?.into();
+                    if step.status == StepStatus::Verified {
+                        fact.mtime = step.observed_mtime.clone();
+                    }
+                }
+                ExecutionCommand::RenameFile { file_id, name, .. } => {
+                    let fact = world
+                        .get_mut(file_id)
+                        .ok_or_else(|| invalid("missing planned file"))?;
+                    fact.name = name.clone();
+                    if step.status == StepStatus::Verified {
+                        fact.mtime = step.observed_mtime.clone();
+                    }
+                }
+            }
+        }
+        Ok(world)
+    }
+    pub fn check_before(&self, actual: &ExecutionWorld) -> Result<(), Error> {
+        self.check(actual, false)
+    }
+    fn check(&self, actual: &ExecutionWorld, after: bool) -> Result<(), Error> {
+        let expected = self.expected(after)?;
+        let modified = if after {
+            match self.current() {
+                Some(
+                    ExecutionCommand::MoveFile { file_id, .. }
+                    | ExecutionCommand::RenameFile { file_id, .. },
+                ) => Some(file_id.as_str()),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if expected.len() != actual.len()
+            || expected.iter().any(|(id, fact)| {
+                actual.get(id).is_none_or(|other| {
+                    !other.valid() || !fact.matches(other, modified == Some(id.as_str()))
+                })
+            })
+        {
+            return Err(Error::ExecutionFactsChanged);
+        }
+        Ok(())
+    }
+    pub fn start(&mut self, actual: &ExecutionWorld) -> Result<(), Error> {
+        self.check_before(actual)?;
+        if !matches!(
+            self.snapshot.status,
+            Status::Pending
+                | Status::Running
+                | Status::Cancelled
+                | Status::PausedRateLimit
+                | Status::NeedsReview
+        ) || self
+            .snapshot
+            .steps
+            .iter()
+            .any(|s| s.status == StepStatus::InFlight)
+        {
+            return Err(invalid("reconciliation required"));
+        }
+        self.snapshot.status = Status::Running;
+        self.snapshot.failure = None;
+        if let Some(index) = self.current_index()
+            && self.snapshot.steps[index].status == StepStatus::Refused
+        {
+            self.snapshot.steps[index] = ExecutionStep::default();
+        }
+        Ok(())
+    }
+    pub fn dispatch(&mut self) -> Result<(), Error> {
+        if self.snapshot.status != Status::Running {
+            return Err(invalid("execution not running"));
+        }
+        let index = self
+            .current_index()
+            .ok_or_else(|| invalid("execution already complete"))?;
+        if self.snapshot.steps[index].status != StepStatus::Pending {
+            return Err(invalid("write already dispatched"));
+        }
+        self.snapshot.steps[index].status = StepStatus::InFlight;
+        Ok(())
+    }
+    pub fn receipt(&mut self, created_id: Option<String>) -> Result<(), Error> {
+        let index = self
+            .current_index()
+            .ok_or_else(|| invalid("no current dispatch"))?;
+        if self.snapshot.steps[index].status != StepStatus::InFlight
+            || self.snapshot.steps[index].accepted
+        {
+            return Err(invalid("invalid receipt transition"));
+        }
+        if matches!(
+            self.commands[index],
+            ExecutionCommand::CreateDirectory { .. }
+        ) != created_id.is_some()
+        {
+            return Err(invalid("receipt kind mismatch"));
+        }
+        if let Some(id) = &created_id
+            && (!canonical_id(id)
+                || id == "0"
+                || self.snapshot.baseline.contains_key(id)
+                || self.snapshot.baseline.values().any(|f| &f.parent_id == id)
+                || self
+                    .snapshot
+                    .steps
+                    .iter()
+                    .any(|s| s.created_id.as_ref() == Some(id)))
+        {
+            return Err(invalid("receipt ID reused or invalid"));
+        }
+        self.snapshot.steps[index].accepted = true;
+        self.snapshot.steps[index].created_id = created_id;
+        Ok(())
+    }
+    /// May reconcile a dispatched singleton file by exact effect; never replays the write.
+    pub fn observe_after(&mut self, actual: &ExecutionWorld) -> Result<(), Error> {
+        let index = self
+            .current_index()
+            .ok_or_else(|| invalid("no current dispatch"))?;
+        if !matches!(self.snapshot.status, Status::Running | Status::NeedsReview)
+            || self.snapshot.steps[index].status != StepStatus::InFlight
+        {
+            return Err(invalid("no in-flight write"));
+        }
+        self.check(actual, true)?;
+        let mtime = match &self.commands[index] {
+            ExecutionCommand::MoveFile { file_id, .. }
+            | ExecutionCommand::RenameFile { file_id, .. } => {
+                actual.get(file_id).and_then(|f| f.mtime.clone())
+            }
+            _ => None,
+        };
+        let step = &mut self.snapshot.steps[index];
+        step.accepted = true;
+        step.status = StepStatus::Verified;
+        step.observed_mtime = mtime;
+        self.snapshot.failure = None;
+        self.snapshot.status = if self.current_index().is_none() {
+            Status::Completed
+        } else {
+            Status::Running
+        };
+        Ok(())
+    }
+    pub fn stop(&mut self, status: Status, code: &'static str) -> Result<(), Error> {
+        if matches!(self.snapshot.status, Status::Completed | Status::Failed) {
+            return Err(invalid("terminal journal cannot be stopped"));
+        }
+        if !matches!(
+            status,
+            Status::NeedsReview | Status::Failed | Status::PausedRateLimit | Status::Cancelled
+        ) {
+            return Err(invalid("invalid stop state"));
+        }
+        if status != Status::NeedsReview
+            && self
+                .snapshot
+                .steps
+                .iter()
+                .any(|s| s.status == StepStatus::InFlight)
+        {
+            return Err(invalid("cannot stop an unresolved dispatch without review"));
+        }
+        if !matches!(
+            code,
+            "facts_changed"
+                | "uncertain_write"
+                | "upstream_refused"
+                | "rate_limited"
+                | "root_changed"
+                | "read_failed"
+                | "admission_denied"
+        ) {
+            return Err(invalid("unknown failure classification"));
+        }
+        if status == Status::Failed
+            && (code != "upstream_refused"
+                || !self
+                    .snapshot
+                    .steps
+                    .iter()
+                    .any(|s| s.status == StepStatus::Refused))
+            || status == Status::PausedRateLimit && code != "rate_limited"
+        {
+            return Err(invalid("stop classification mismatch"));
+        }
+        self.snapshot.status = status;
+        self.snapshot.failure = if status == Status::Cancelled {
+            None
+        } else {
+            Some(code.into())
+        };
+        Ok(())
+    }
+    /// The transport explicitly declined before dispatching HTTP. This is not
+    /// available for a timeout, lost response or any possibly sent request.
+    pub fn not_sent(&mut self, actual: &ExecutionWorld, cancelled: bool) -> Result<(), Error> {
+        self.check_before(actual)?;
+        let index = self
+            .current_index()
+            .ok_or_else(|| invalid("no current dispatch"))?;
+        if self.snapshot.steps[index].status != StepStatus::InFlight
+            || self.snapshot.steps[index].accepted
+        {
+            return Err(invalid("cannot withdraw an accepted dispatch"));
+        }
+        self.snapshot.steps[index] = ExecutionStep::default();
+        self.stop(
+            if cancelled {
+                Status::Cancelled
+            } else {
+                Status::NeedsReview
+            },
+            "admission_denied",
+        )
+    }
+    /// Only a definitive rejection plus unchanged tree permits returning to pending.
+    pub fn refused(&mut self, actual: &ExecutionWorld, rate_limited: bool) -> Result<(), Error> {
+        self.check_before(actual)?;
+        let index = self
+            .current_index()
+            .ok_or_else(|| invalid("no current dispatch"))?;
+        if self.snapshot.steps[index].status != StepStatus::InFlight
+            || self.snapshot.steps[index].accepted
+        {
+            return Err(invalid("invalid refusal transition"));
+        }
+        if rate_limited {
+            self.rate_limited()
+        } else {
+            self.snapshot.steps[index].status = StepStatus::Refused;
+            self.stop(Status::Failed, "upstream_refused")
+        }
+    }
+    /// A definite 429 is persisted immediately. Verification waits until the
+    /// shared cooldown permits reads; explicit start checks the unchanged tree.
+    pub fn rate_limited(&mut self) -> Result<(), Error> {
+        let index = self
+            .current_index()
+            .ok_or_else(|| invalid("no current dispatch"))?;
+        if self.snapshot.steps[index].status != StepStatus::InFlight
+            || self.snapshot.steps[index].accepted
+        {
+            return Err(invalid("invalid rate-limit transition"));
+        }
+        self.snapshot.steps[index].status = StepStatus::Refused;
+        self.stop(Status::PausedRateLimit, "rate_limited")
+    }
+}

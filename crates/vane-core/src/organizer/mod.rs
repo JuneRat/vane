@@ -1,0 +1,60 @@
+//! Deterministic inbox naming and immutable previews. No HTTP or database access.
+mod completion;
+mod config;
+mod engine;
+mod execution;
+mod model;
+mod pipeline;
+
+pub use completion::{
+    ArchivedDirectory, CompletionSnapshot, ExecutionCompletion, SyncHandoff, SyncHandoffSnapshot,
+    SyncTaskBinding,
+};
+pub use config::{
+    CleanupMode, NamingInput, OrganizerRuleConfig, RenameOperation, RenamePipeline, RenameStep,
+};
+pub use engine::OrganizerEngine;
+pub use execution::{
+    ExecutionCommand, ExecutionFact, ExecutionJournal, ExecutionSnapshot, ExecutionStep,
+    ExecutionWorld,
+};
+pub use model::{
+    InputEntry, InputItem, ItemStatus, OrganizerPlan, OrganizerPreview, OrganizerRule,
+    OrganizerRuleParams, PlanBinding, PlanItem, PlanSnapshot, PlannedFile,
+};
+pub use pipeline::{NamingTrace, PipelineTarget, RenameStepTrace, StepStatus};
+
+/// Bounded work and invariant failures. Messages never echo untrusted input.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OrganizerError {
+    #[error("organizer rule is invalid: {0}")]
+    InvalidRule(&'static str),
+    #[error("organizer {pipeline} pipeline step {index} is invalid: {reason}")]
+    InvalidStep {
+        pipeline: &'static str,
+        index: usize,
+        reason: &'static str,
+    },
+    #[error("organizer snapshot is invalid: {0}")]
+    InvalidSnapshot(&'static str),
+    #[error("organizer preview exceeds its work limit")]
+    WorkLimit,
+    #[error("organizer preview hash does not match its snapshot")]
+    HashMismatch,
+    #[error("organizer snapshot cannot be encoded")]
+    Encoding,
+    #[error("organizer execution is invalid: {0}")]
+    InvalidExecution(&'static str),
+    #[error(
+        "organizer execution requires KEEP and nonempty, hashed, lowercase MP4 files without subtitles"
+    )]
+    UnsupportedExecution,
+    #[error("organizer execution facts changed or are incomplete")]
+    ExecutionFactsChanged,
+}
+
+pub const MAX_ENTRIES: usize = 10_000;
+pub const MAX_DEPTH: usize = 8;
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,6 @@
+# Only append this file after separate authorization of the exact cloud batch.
+# Remove it and recreate vane as soon as the authorized window ends.
+services:
+  vane:
+    environment:
+      VANE_ORGANIZER_WRITE_ENABLED: "true"

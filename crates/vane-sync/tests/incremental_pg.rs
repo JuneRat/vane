@@ -19,9 +19,203 @@ use vane_core::{
     ids::{FileId, TaskId},
 };
 use vane_db::repos::{accounts, cloud_dirs, pending_deletes, sync_runs, sync_tasks};
-use vane_sync::{RunOptions, RunOutcome, SyncEngine};
+use vane_sync::{PathRequestAdmission, RunOptions, RunOutcome, SyncEngine};
 
 const MB: u64 = 1024 * 1024;
+
+#[tokio::test]
+#[ignore]
+async fn fixed_path_request_reuses_its_durable_run_after_a_dispatch_crash() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    let engine = Arc::new(engine);
+    driver.root(vec![subdir("1", "Movies")]);
+    driver.set(
+        "1",
+        DirSpec::new(vec![file("101", "Movie.mp4", 700 * MB, "pick", None)]),
+    );
+    let id = vane_core::ids::SyncRunId::from_uuid(uuid::Uuid::now_v7());
+    let target = FileId::new("1").unwrap();
+    let PathRequestAdmission::Reserved(reserved) = engine
+        .try_reserve_path_request(t.id(), id, "Movies", &target)
+        .await
+        .unwrap()
+    else {
+        panic!("new request")
+    };
+    assert_eq!(reserved.run_id(), Some(id));
+    assert!(matches!(
+        engine
+            .try_reserve_path_request(t.id(), id, "Movies", &target)
+            .await,
+        Err(vane_sync::SyncError::TaskBusy(_))
+    ));
+    let original = sync_runs::get(&engine.pool, id).await.unwrap().unwrap();
+    drop(reserved); // Process died after durable admission and before dispatch.
+    let admission = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            match engine
+                .try_reserve_path_request(t.id(), id, "Movies", &target)
+                .await
+            {
+                Err(vane_sync::SyncError::TaskBusy(_)) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await
+                }
+                outcome => break outcome.unwrap(),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let PathRequestAdmission::Reserved(resumed) = admission else {
+        panic!("resume original")
+    };
+    assert!(resumed.is_resume());
+    let done = resumed.run().await.unwrap();
+    assert_eq!(done.report().run_id, id);
+    assert_eq!(done.report().run_seq, original.seq());
+    assert_eq!(done.report().status, SyncRunStatus::Completed);
+    assert!(dir.path().join("Movies/Movie.strm").is_file());
+    assert_eq!(driver.calls(), vec![("1", 0)]);
+    assert!(
+        matches!(engine.try_reserve_path_request(t.id(),id,"Movies",&target).await.unwrap(),PathRequestAdmission::Settled(run) if run==id)
+    );
+    let runs = sync_runs::list_for_task(&engine.pool, t.id(), 10)
+        .await
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].scope_path.as_deref(), Some("Movies"));
+    assert_eq!(runs[0].requested_target_id.as_deref(), Some("1"));
+    assert!(runs[0].bfs_checkpoint.is_none());
+    assert!(matches!(
+        engine
+            .try_reserve_path_request(t.id(), id, "Other", &target)
+            .await,
+        Err(vane_sync::SyncError::Inconsistent(_))
+    ));
+}
+
+#[tokio::test]
+#[ignore]
+async fn fixed_path_request_rejects_a_replacement_directory_without_listing_or_replaying() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    let engine = Arc::new(engine);
+    driver.root(vec![subdir("1", "Movies")]);
+    driver.set("1", DirSpec::new(vec![]));
+    let id = vane_core::ids::SyncRunId::from_uuid(uuid::Uuid::now_v7());
+    let target = FileId::new("1").unwrap();
+    let PathRequestAdmission::Reserved(reserved) = engine
+        .try_reserve_path_request(t.id(), id, "Movies", &target)
+        .await
+        .unwrap()
+    else {
+        panic!("new request")
+    };
+    driver.root(vec![subdir("2", "Movies")]);
+    driver.set(
+        "2",
+        DirSpec::new(vec![file("201", "Replacement.mp4", 700 * MB, "pick", None)]),
+    );
+    let done = reserved.run().await.unwrap();
+    assert_eq!(done.report().status, SyncRunStatus::AbortedError);
+    assert!(driver.calls().is_empty());
+    assert!(!dir.path().join("Movies/Replacement.strm").exists());
+    assert!(
+        matches!(engine.try_reserve_path_request(t.id(),id,"Movies",&target).await.unwrap(),PathRequestAdmission::Settled(run) if run==id)
+    );
+    assert_eq!(
+        sync_runs::list_for_task(&engine.pool, t.id(), 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn fixed_path_request_waits_for_other_paused_work_disabled_tasks_and_cooldown() {
+    let Some((_, a, t, _, _, engine, _)) = setup().await else {
+        return;
+    };
+    let engine = Arc::new(engine);
+    let previous = sync_runs::start(&engine.pool, t.id(), SyncRunMode::Full, 0, 0)
+        .await
+        .unwrap();
+    sync_runs::set_status(
+        &engine.pool,
+        previous.id,
+        SyncRunStatus::PausedCooldown,
+        None,
+    )
+    .await
+    .unwrap();
+    let id = vane_core::ids::SyncRunId::from_uuid(uuid::Uuid::now_v7());
+    let target = FileId::new("1").unwrap();
+    assert!(matches!(
+        engine
+            .try_reserve_path_request(t.id(), id, "Movies", &target)
+            .await,
+        Err(vane_sync::SyncError::TaskBusy(_))
+    ));
+    assert_eq!(
+        sync_runs::get(&engine.pool, previous.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        SyncRunStatus::PausedCooldown.as_str()
+    );
+    sync_runs::finish(
+        &engine.pool,
+        previous.id,
+        SyncRunStatus::AbortedError,
+        Some("test"),
+        &json!({}),
+        None,
+    )
+    .await
+    .unwrap();
+    sqlx::query("UPDATE sync_tasks SET enabled=false WHERE id=$1")
+        .bind(t.id().as_uuid())
+        .execute(&engine.pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        engine
+            .try_reserve_path_request(t.id(), id, "Movies", &target)
+            .await,
+        Err(vane_sync::SyncError::TaskDisabled(_))
+    ));
+    sqlx::query("UPDATE sync_tasks SET enabled=true WHERE id=$1")
+        .bind(t.id().as_uuid())
+        .execute(&engine.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE account_quota_states SET sync_cooldown_until=now()+interval '1 minute' WHERE account_id=$1")
+        .bind(a.id().as_uuid())
+        .execute(&engine.pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        engine
+            .try_reserve_path_request(t.id(), id, "Movies", &target)
+            .await,
+        Err(vane_sync::SyncError::CoolingDown(_))
+    ));
+    assert!(sync_runs::get(&engine.pool, id).await.unwrap().is_none());
+    assert_eq!(
+        sync_tasks::get_row(&engine.pool, t.id())
+            .await
+            .unwrap()
+            .unwrap()
+            .last_run_seq,
+        1
+    );
+}
 
 /// Fresh account + task (local root = temp dir) + engine; the task's remote
 /// root is `root_id` at `remote_root_path`.

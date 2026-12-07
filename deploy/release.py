@@ -113,6 +113,8 @@ def bundle(output, image, version, revision):
         files = [".env.example", "AGENTS.md", "deploy/backup.py", "deploy/trigger_path.py",
                  "deploy/fnos/init.sh", "deploy/fnos/.env.example"]
         files.extend(str(path.relative_to(ROOT)) for path in sorted((ROOT / "docs").glob("*.md")))
+        files.extend(str(path.relative_to(ROOT)) for path in sorted((ROOT / "docs/examples").glob("*"))
+                     if path.is_file() and path.suffix in (".json", ".yml", ".yaml"))
         for name in files:
             dest = root / name
             dest.parent.mkdir(parents=True, exist_ok=True)

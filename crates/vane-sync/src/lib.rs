@@ -46,7 +46,7 @@ pub use error::{Result, SyncError};
 pub use fsops::{BlockingFs, RootDir};
 pub use names::Classifier;
 pub use notify::{Debouncer, HttpLibraryNotifier, RefreshNotifier};
-pub use pipeline::{RunOptions, RunOutcome, RunReport, RunStats};
+pub use pipeline::{PathRequestAdmission, RunOptions, RunOutcome, RunReport, RunStats};
 pub use quota::{
     AcquireError, BreakerState, Channel, Clock, Domain, GovernorConfig, ManualClock, QuotaGovernor,
     SnapshotSink, SystemClock, domain_of,

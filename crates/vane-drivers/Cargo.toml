@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+test-hooks = []
+# Stage 0 diagnostics only; ordinary builds have no diagnostic entry point.
+organizer-probe = []
+
 # Zero DB coupling (AGENTS.md §2). reqwest per architecture.md §1.2: rustls only,
 # no default TLS stack, redirects disabled so 302s can be validated explicitly.
 [dependencies]

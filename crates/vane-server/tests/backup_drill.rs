@@ -13,6 +13,9 @@ use vane_core::{
     ids::{AccountId, MediaServerId},
 };
 
+#[path = "backup_drill/organizer.rs"]
+mod organizer;
+
 fn success(cmd: &mut Command) -> Vec<u8> {
     let out = cmd.output().unwrap();
     assert!(
@@ -460,7 +463,7 @@ fn candidate_upgrades_legacy_schemas_and_preserves_records_across_restart() {
             "unexpected candidate revision"
         );
     }
-    for through in [5, 13, 16] {
+    for through in [5, 13, 16, 18] {
         let dir = tempdir().unwrap();
         let spec = format!("hex:{}", "42".repeat(32));
         let key = MasterKey::from_high_entropy([0x42; 32]);

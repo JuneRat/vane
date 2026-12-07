@@ -43,6 +43,8 @@ use support::*;
 mod offline;
 #[path = "open115_wire/offline_tasks.rs"]
 mod offline_tasks;
+#[path = "open115_wire/organizer_write.rs"]
+mod organizer_write;
 #[path = "open115_wire/single_scan.rs"]
 mod single_scan;
 

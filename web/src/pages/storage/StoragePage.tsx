@@ -4,6 +4,7 @@ import { Tabs } from "../../components/ui/Tabs";
 import { AccountsPage } from "../accounts/AccountsPage";
 import { DownloadsPage } from "../downloads/DownloadsPage";
 import { DriversSettings } from "../settings/DriversSettings";
+import { OrganizerPage } from "./OrganizerPage";
 
 export function StoragePage() {
   const route = useRoute();
@@ -21,6 +22,7 @@ export function StoragePage() {
         items={[
           ["sources", "存储源"],
           ["downloads", "云下载"],
+          ["organizer", "收件箱整理"],
           ["drivers", "驱动配置"],
         ]}
         value={sub}
@@ -29,6 +31,8 @@ export function StoragePage() {
 
       {sub === "downloads" ? (
         <DownloadsPage />
+      ) : sub === "organizer" ? (
+        <OrganizerPage />
       ) : sub === "drivers" ? (
         <DriversSettings />
       ) : (

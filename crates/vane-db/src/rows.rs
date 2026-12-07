@@ -407,6 +407,8 @@ pub struct SyncRunItemRow {
 /// `sync_runs` row.
 #[derive(Debug, Clone, PartialEq, FromRow)]
 pub struct SyncRunRow {
+    #[sqlx(default)]
+    pub requested_target_id: Option<String>,
     pub scope_path: Option<String>,
     pub progress: serde_json::Value,
     pub cancel_requested: bool,

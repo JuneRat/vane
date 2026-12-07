@@ -35,6 +35,19 @@ SELECT jsonb_build_object(
 KEY_FILES = {"file": ("master.key", 32), "passphrase": ("master.salt", 16)}
 IDENTITIES_INVENTORY = "SELECT count(*) FROM public.account_115_identities"
 SETTINGS_INVENTORY = "SELECT COALESCE(jsonb_object_agg(key, value), '{}'::jsonb) FROM public.application_settings"
+ORGANIZER_TABLES = (
+    (19, "organizer_rules"), (19, "organizer_runs"),
+    (20, "organizer_executions"),
+    (21, "organizer_execution_checkpoints"), (21, "organizer_execution_controls"),
+    (22, "organizer_sync_completions"), (22, "organizer_sync_requests"),
+)
+
+
+def organizer_inventory_sql(migrations):
+    # Identifiers are fixed here, never taken from a backup manifest or user input.
+    fields = [f"'{table}', (SELECT count(*) FROM public.{table})"
+              for version, table in ORGANIZER_TABLES if str(version) in migrations]
+    return "SELECT jsonb_build_object(" + ", ".join(fields) + ")"
 
 
 def checksum(path):
@@ -64,6 +77,10 @@ def dump_snapshot(archive):
                 session.stdin.write(IDENTITIES_INVENTORY + ";\n")
                 session.stdin.flush()
                 inventory["account_115_identities"] = int(session.stdout.readline())
+            if "19" in inventory["migrations"]:
+                session.stdin.write(organizer_inventory_sql(inventory["migrations"]) + ";\n")
+                session.stdin.flush()
+                inventory["organizer"] = json.loads(session.stdout.readline())
             with archive.open("xb") as out:
                 sp.run(PG + ["pg_dump", "-Fc", "--snapshot", snapshot], stdout=out, check=True)
         finally:
@@ -161,6 +178,10 @@ def drill(bundle, image):
         if "account_115_identities" in manifest["inventory"]:
             restored["account_115_identities"] = int(sp.check_output(
                 db + PSQL + ["-U", "postgres", "-c", IDENTITIES_INVENTORY]))
+        if "organizer" in manifest["inventory"]:
+            restored["organizer"] = json.loads(sp.check_output(
+                db + PSQL + ["-U", "postgres", "-c",
+                             organizer_inventory_sql(restored["migrations"])]))
         if restored != manifest["inventory"]:
             raise ValueError("restored migrations or record counts differ from the backup snapshot")
         sp.run(["docker", "run", "--rm", "--no-healthcheck", "--network", f"container:{pg}",

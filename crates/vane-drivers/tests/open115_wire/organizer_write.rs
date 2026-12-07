@@ -1,0 +1,255 @@
+use super::*;
+use serde_json::json;
+use vane_drivers::open115::organizer_write::OrganizerWrite;
+
+#[tokio::test]
+async fn singleton_keep_writes_use_exact_multipart_fields_and_preserve_large_ids() {
+    let wire = MockServer::start().await;
+    let driver = driver(&wire.uri());
+    let id = FileId::new("9007199254740993").unwrap();
+    for (request, endpoint, fields, reply) in [
+        (
+            OrganizerWrite::CreateDirectory {
+                parent: id.clone(),
+                name: "旅行".into(),
+            },
+            "/open/folder/add",
+            vec![("pid", "9007199254740993"), ("file_name", "旅行")],
+            json!({"state":true,"data":{"file_id":9007199254740995_u64}}),
+        ),
+        (
+            OrganizerWrite::MoveFile {
+                id: id.clone(),
+                parent: FileId::new("9007199254740995").unwrap(),
+            },
+            "/open/ufile/move",
+            vec![
+                ("file_ids", "9007199254740993"),
+                ("to_cid", "9007199254740995"),
+            ],
+            json!({"state":true}),
+        ),
+        (
+            OrganizerWrite::RenameFile {
+                id: id.clone(),
+                name: "旅行-字幕.mp4".into(),
+            },
+            "/open/ufile/update",
+            vec![
+                ("file_id", "9007199254740993"),
+                ("file_name", "旅行-字幕.mp4"),
+            ],
+            json!({"state":true}),
+        ),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(endpoint))
+            .and(header("authorization", "Bearer ACCESS-TOKEN"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+            .expect(1)
+            .mount(&wire)
+            .await;
+        let receipt = driver.organizer_write(&creds(), &request).await.unwrap();
+        assert_eq!(
+            receipt.created_id.as_ref().map(|id| id.as_str()),
+            matches!(request, OrganizerWrite::CreateDirectory { .. }).then_some("9007199254740995")
+        );
+        let requests = wire.received_requests().await.unwrap();
+        let last = requests.last().unwrap();
+        let body = String::from_utf8(last.body.clone()).unwrap();
+        assert!(
+            last.headers["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with("multipart/form-data; boundary=")
+        );
+        assert_eq!(body.matches("Content-Disposition").count(), fields.len());
+        for (key, value) in fields {
+            assert!(
+                body.contains(&format!("name=\"{key}\"\r\n\r\n{value}\r\n")),
+                "{body}"
+            );
+        }
+        assert!(!body.contains("ACCESS-TOKEN"));
+    }
+}
+
+#[tokio::test]
+async fn write_errors_are_typed_sanitized_and_never_retried_by_transport() {
+    for (status, body, kind) in [
+        (
+            200,
+            json!({"state":false,"code":20004,"message":"secret-body"}),
+            Some(ErrorKind::Permanent),
+        ),
+        (
+            200,
+            json!({"state":false,"code":40140125,"message":"secret-body"}),
+            Some(ErrorKind::AuthExpired),
+        ),
+        (
+            429,
+            json!({"message":"secret-body"}),
+            Some(ErrorKind::RateLimited),
+        ),
+        (
+            503,
+            json!({"state":false,"code":503,"message":"secret-body"}),
+            Some(ErrorKind::Retryable),
+        ),
+        (
+            200,
+            json!({"state":false,"code":0,"message":"secret-body"}),
+            Some(ErrorKind::Permanent),
+        ),
+        (
+            200,
+            json!({"data":{"file_id":"99"}}),
+            Some(ErrorKind::Permanent),
+        ),
+    ] {
+        let wire = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body))
+            .expect(1)
+            .mount(&wire)
+            .await;
+        let error = driver(&wire.uri())
+            .organizer_write(
+                &creds(),
+                &OrganizerWrite::RenameFile {
+                    id: FileId::new("88").unwrap(),
+                    name: "旅行.mp4".into(),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(Some(error.kind()), kind);
+        assert!(!error.to_string().contains("secret-body"));
+        assert_eq!(wire.received_requests().await.unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn successful_create_requires_explicit_valid_unreused_id() {
+    for reply in [
+        json!({"state":true}),
+        json!({"state":true,"data":{"cid":"99"}}),
+        json!({"state":true,"data":{"file_id":"0"}}),
+        json!({"state":true,"data":{"file_id":"088"}}),
+        json!({"state":true,"data":{"file_id":"88"}}),
+        json!({"state":true,"data":{"file_id":9.1}}),
+    ] {
+        let wire = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(reply))
+            .expect(1)
+            .mount(&wire)
+            .await;
+        assert!(matches!(
+            driver(&wire.uri())
+                .organizer_write(
+                    &creds(),
+                    &OrganizerWrite::CreateDirectory {
+                        parent: FileId::new("88").unwrap(),
+                        name: "旅行".into()
+                    }
+                )
+                .await,
+            Err(DriverError::Protocol(_))
+        ));
+    }
+}
+
+#[tokio::test]
+async fn malformed_bodies_and_redirects_stop_without_following_or_exposing_content() {
+    for response in [
+        ResponseTemplate::new(200).set_body_string("secret-body"),
+        ResponseTemplate::new(302)
+            .insert_header("Location", "/must-not-follow")
+            .set_body_json(json!({"state":true})),
+    ] {
+        let wire = MockServer::start().await;
+        Mock::given(path("/open/ufile/update"))
+            .respond_with(response)
+            .expect(1)
+            .mount(&wire)
+            .await;
+        let error = driver(&wire.uri())
+            .organizer_write(
+                &creds(),
+                &OrganizerWrite::RenameFile {
+                    id: FileId::new("88").unwrap(),
+                    name: "旅行.mp4".into(),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, DriverError::Protocol(_)));
+        assert!(!error.to_string().contains("secret-body"));
+        assert_eq!(wire.received_requests().await.unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn illegal_names_and_noncanonical_ids_fail_before_http() {
+    let wire = MockServer::start().await;
+    for n in [
+        "",
+        "../bad",
+        "x/y",
+        "x\\y",
+        "x:bad",
+        " x",
+        "x.",
+        "x\nsecret",
+    ] {
+        assert!(
+            driver(&wire.uri())
+                .organizer_write(
+                    &creds(),
+                    &OrganizerWrite::RenameFile {
+                        id: FileId::new("88").unwrap(),
+                        name: n.into()
+                    }
+                )
+                .await
+                .is_err()
+        );
+    }
+    assert!(FileId::new("arbitrary").is_err());
+    for id in ["0", "088"] {
+        assert!(
+            driver(&wire.uri())
+                .organizer_write(
+                    &creds(),
+                    &OrganizerWrite::MoveFile {
+                        id: FileId::new(id).unwrap(),
+                        parent: FileId::new("99").unwrap()
+                    }
+                )
+                .await
+                .is_err()
+        );
+    }
+    assert!(wire.received_requests().await.unwrap().is_empty());
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn offline_gate_rejects_dns_real_hosts_embedded_credentials_and_paths() {
+    assert!(driver("http://127.0.0.1:32123").has_loopback_test_bases());
+    for url in [
+        "http://localhost:32123",
+        "https://127.0.0.1:32123",
+        "http://example.com",
+        "http://127.0.0.1/path",
+        "http://127.0.0.1?token=x",
+        "http://127.0.0.1#frag",
+        "http://user:secret@127.0.0.1",
+        "http://[::1]:32123",
+    ] {
+        assert!(!driver(url).has_loopback_test_bases(), "{url}");
+    }
+    assert!(!Open115Driver::new().unwrap().has_loopback_test_bases());
+}

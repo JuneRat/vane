@@ -210,6 +210,7 @@ pub struct App {
             tokio::task::JoinHandle<()>,
         )>,
     >,
+    pub(crate) organizer_sync: crate::organizer_sync::Service,
     /// Sync engine.
     pub engine: Arc<SyncEngine>,
     /// Link resolver.
@@ -454,6 +455,7 @@ impl App {
             upstream,
             quota_flush: Mutex::new(None),
             operator_reload: Mutex::new(None),
+            organizer_sync: crate::organizer_sync::Service::default(),
             engine,
             resolver,
             proxy,
@@ -476,6 +478,7 @@ impl App {
         app.route_retry.enabled.store(true, Ordering::SeqCst);
         app.start_quota_flush(app.pool.clone());
         app.start_operator_reload();
+        app.organizer_sync.start(&app);
         Ok(app)
     }
 
@@ -678,6 +681,7 @@ impl App {
     /// Close admission before signalling listeners and background producers.
     pub fn begin_shutdown(&self) {
         self.runs.close();
+        self.organizer_sync.stop();
         self.resolver.close_fetches();
         self.tokens.close_refreshes();
         self.route_retry.enabled.store(false, Ordering::SeqCst);
@@ -703,6 +707,11 @@ impl App {
     /// Complete shutdown using the same deadline as listeners and producers.
     pub async fn shutdown_until(&self, deadline: tokio::time::Instant) -> usize {
         self.begin_shutdown();
+        if self.organizer_sync.join_until(deadline).await {
+            tracing::warn!(
+                "organizer sync dispatch exceeded the shutdown deadline; requests retained"
+            );
+        }
         let operator = self
             .operator_reload
             .lock()

@@ -46,7 +46,7 @@ use vane_core::{
     credentials::Credentials,
     entity::{RateLimits, SyncTask},
     enums::{DriverKind, FileCategory, QuotaClass, SyncRunMode, SyncRunStatus},
-    ids::{AccountId, SyncRunId, TaskId},
+    ids::{AccountId, FileId, SyncRunId, TaskId},
     path::validate_relative_path,
 };
 use vane_db::{
@@ -400,6 +400,8 @@ pub(crate) struct RunCtx<'a> {
     /// `PATH_TRIGGER` only: the target path of a fresh run (a resumed run
     /// reads it back from its checkpoint).
     pub path_target: Option<String>,
+    /// Fixed requests reject a replacement directory at the same path.
+    pub path_requested_id: Option<FileId>,
     pub repair: Option<crate::repair::RepairRequest>,
 }
 
@@ -1161,6 +1163,12 @@ pub struct ReservedRun {
     guard: PgAdvisoryLockGuard,
 }
 
+/// Admission of a caller-owned durable path request, independent of its producer.
+pub enum PathRequestAdmission {
+    Reserved(Box<ReservedRun>),
+    Settled(SyncRunId),
+}
+
 impl ReservedRun {
     /// Admissions are durable before the API acknowledges them.
     pub fn run_id(&self) -> Option<SyncRunId> {
@@ -1205,6 +1213,109 @@ impl ReservedRun {
 }
 
 impl SyncEngine {
+    /// Resume or admit this exact request once, retaining its object identity.
+    /// Holding the task lock proves that an existing RUNNING row has no owner.
+    pub async fn try_reserve_path_request(
+        self: &Arc<Self>,
+        task: TaskId,
+        run_id: SyncRunId,
+        relative_path: &str,
+        expected_directory_id: &FileId,
+    ) -> Result<PathRequestAdmission> {
+        validate_relative_path(relative_path)?;
+        if expected_directory_id.as_str() == "0" {
+            return Err(SyncError::Inconsistent(
+                "fixed request cannot target a root".into(),
+            ));
+        }
+        let guard = self.try_lock_task(task).await?;
+        let admission = async {
+            let existing = sync_runs::get(&self.pool, run_id).await?;
+            if let Some(row) = &existing {
+                if row.task_id != task.as_uuid()
+                    || row.mode()? != SyncRunMode::PathTrigger
+                    || row.scope_path.as_deref() != Some(relative_path)
+                    || row.requested_target_id.as_deref() != Some(expected_directory_id.as_str())
+                {
+                    return Err(SyncError::Inconsistent(
+                        "fixed request run binding mismatch".into(),
+                    ));
+                }
+                if !matches!(
+                    row.status()?,
+                    SyncRunStatus::Running | SyncRunStatus::PausedCooldown
+                ) {
+                    return Ok(None);
+                }
+            }
+            if sync_runs::has_other_unsettled(&self.pool, task, run_id).await? {
+                return Err(SyncError::TaskBusy(task));
+            }
+            let mut setup = self
+                .prepare_run_for(
+                    task,
+                    RunOptions {
+                        mode: SyncRunMode::PathTrigger,
+                        ..RunOptions::default()
+                    },
+                    Some(relative_path),
+                    Some(run_id),
+                )
+                .await?;
+            if let Some(quota) = accounts::quota_state(&self.pool, setup.task.account_id()).await?
+                && quota
+                    .sync_cooldown_until
+                    .is_some_and(|until| until > OffsetDateTime::now_utc())
+            {
+                return Err(SyncError::CoolingDown(task));
+            }
+            if let Some(existing) = existing {
+                setup.paused = Some(existing.clone());
+                setup.admitted = Some(existing);
+            } else {
+                let initial = serde_json::to_value(crate::bfs::Checkpoint::locating(
+                    QueueEntry {
+                        dir_id: setup.task.remote_root_id().as_str().into(),
+                        rel_path: String::new(),
+                        depth: 0,
+                    },
+                    usize::from(self.policy().config.max_concurrent_dir_fetches),
+                    relative_path,
+                ))?;
+                sync_runs::start_path_request(
+                    &self.pool,
+                    task,
+                    run_id,
+                    relative_path,
+                    expected_directory_id.as_str(),
+                    &initial,
+                )
+                .await?;
+                setup.admitted =
+                    Some(sync_runs::get(&self.pool, run_id).await?.ok_or_else(|| {
+                        SyncError::Inconsistent("fixed path run disappeared".into())
+                    })?);
+            }
+            Ok(Some(setup))
+        }
+        .await;
+        match admission {
+            Ok(Some(setup)) => Ok(PathRequestAdmission::Reserved(Box::new(ReservedRun {
+                engine: Arc::clone(self),
+                setup,
+                guard,
+            }))),
+            Ok(None) => {
+                guard.unlock().await?;
+                Ok(PathRequestAdmission::Settled(run_id))
+            }
+            Err(error) => {
+                guard.unlock().await?;
+                Err(error)
+            }
+        }
+    }
+
     /// Admit one durable event hint; never resume a different request implicitly.
     pub async fn try_reserve_event(
         self: &Arc<Self>,
@@ -1475,6 +1586,19 @@ impl SyncEngine {
         opts: RunOptions,
         target: Option<&str>,
     ) -> Result<RunSetup> {
+        self.prepare_run_for(task_id, opts, target, None).await
+    }
+
+    async fn prepare_run_for(
+        &self,
+        task_id: TaskId,
+        opts: RunOptions,
+        target: Option<&str>,
+        owner: Option<SyncRunId>,
+    ) -> Result<RunSetup> {
+        if sync_runs::has_caller_owned_unsettled(&self.pool, task_id, owner).await? {
+            return Err(SyncError::TaskBusy(task_id));
+        }
         let row = sync_tasks::get_row(&self.pool, task_id)
             .await?
             .ok_or(SyncError::TaskNotFound(task_id))?;
@@ -1583,6 +1707,12 @@ impl SyncEngine {
         let root = self.open_root(task.local_root().as_str()).await?;
         let resumed = paused.is_some();
         let paused = paused.or(admitted);
+        let path_requested_id = paused
+            .as_ref()
+            .and_then(|r| r.requested_target_id.as_deref())
+            .map(FileId::new)
+            .transpose()?;
+        let requested_scope = paused.as_ref().and_then(|r| r.scope_path.clone());
         let saved_stats: RunStats = paused
             .as_ref()
             .and_then(|r| serde_json::from_value(r.stats.clone()).ok())
@@ -1665,10 +1795,15 @@ impl SyncEngine {
             downloads_halted: AtomicBool::new(false),
             materialize_state: Mutex::new(MaterializeState::default()),
             inc,
-            path_target: match &resume {
-                Resume::Full(Some(cp)) | Resume::PathTrigger(Some(cp)) => cp.target.clone(),
-                _ => target,
+            path_target: if path_requested_id.is_some() {
+                requested_scope
+            } else {
+                match &resume {
+                    Resume::Full(Some(cp)) | Resume::PathTrigger(Some(cp)) => cp.target.clone(),
+                    _ => target,
+                }
             },
+            path_requested_id,
             repair: match &resume {
                 Resume::FileRepair(request) => request.clone(),
                 _ => None,

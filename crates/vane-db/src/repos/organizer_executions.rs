@@ -1,0 +1,226 @@
+//! CAS journal checkpoints, each committed independently of all external HTTP.
+use crate::{DbError, error::Result};
+use sqlx::PgPool;
+use uuid::Uuid;
+use vane_core::{
+    enums::{OrganizerControlKind, OrganizerExecutionEnvironment, OrganizerExecutionStatus},
+    organizer::{ExecutionJournal, ExecutionSnapshot, OrganizerPlan},
+};
+
+#[derive(sqlx::FromRow)]
+struct Row {
+    id: Uuid,
+    preview_run_id: Uuid,
+    rule_id: Uuid,
+    status: String,
+    environment: String,
+    cancel_requested: bool,
+    revision: i64,
+    state_hash: String,
+    state_json: serde_json::Value,
+}
+pub struct StoredExecution {
+    pub journal: ExecutionJournal,
+    pub revision: i64,
+    pub plan: OrganizerPlan,
+    pub environment: OrganizerExecutionEnvironment,
+    pub cancel_requested: bool,
+}
+
+async fn validated(pool: &PgPool, row: Row) -> Result<StoredExecution> {
+    let (rule, plan) = super::organizer::get_plan(pool, row.preview_run_id)
+        .await?
+        .ok_or_else(|| DbError::invariant("execution preview disappeared"))?;
+    let snapshot: ExecutionSnapshot = serde_json::from_value(row.state_json)?;
+    if snapshot.execution_id != row.id.to_string()
+        || snapshot.preview_run_id != row.preview_run_id.to_string()
+        || snapshot.rule_id != row.rule_id.to_string()
+        || rule != row.rule_id
+        || snapshot.status != row.status.parse::<OrganizerExecutionStatus>()?
+        || row.revision < 0
+    {
+        return Err(DbError::invariant("execution journal row binding mismatch"));
+    }
+    let journal = ExecutionJournal::restore(&plan, snapshot)?;
+    if journal.hash()? != row.state_hash {
+        return Err(DbError::invariant("execution journal hash mismatch"));
+    }
+    Ok(StoredExecution {
+        journal,
+        revision: row.revision,
+        plan,
+        environment: row.environment.parse()?,
+        cancel_requested: row.cancel_requested,
+    })
+}
+pub async fn get(pool: &PgPool, id: Uuid) -> Result<Option<StoredExecution>> {
+    let Some(row)=sqlx::query_as::<_,Row>("SELECT id,preview_run_id,rule_id,status,environment,cancel_requested,revision,state_hash,state_json FROM organizer_executions WHERE id=$1").bind(id).fetch_optional(pool).await? else {return Ok(None)};
+    Ok(Some(validated(pool, row).await?))
+}
+
+/// Read-only recovery also supports schema 0020, before persistent controls.
+pub(super) async fn get_for_recovery(
+    pool: &PgPool,
+    id: Uuid,
+    has_controls: bool,
+) -> Result<Option<StoredExecution>> {
+    if has_controls {
+        return get(pool, id).await;
+    }
+    let Some(row) = sqlx::query_as::<_, Row>("SELECT id,preview_run_id,rule_id,status,environment,false AS cancel_requested,revision,state_hash,state_json FROM organizer_executions WHERE id=$1")
+        .bind(id).fetch_optional(pool).await? else { return Ok(None) };
+    if row.environment != OrganizerExecutionEnvironment::Offline.as_str() {
+        return Err(DbError::invariant("legacy execution environment mismatch"));
+    }
+    Ok(Some(validated(pool, row).await?))
+}
+pub async fn for_preview(pool: &PgPool, id: Uuid) -> Result<Option<StoredExecution>> {
+    let Some(row)=sqlx::query_as::<_,Row>("SELECT id,preview_run_id,rule_id,status,environment,cancel_requested,revision,state_hash,state_json FROM organizer_executions WHERE preview_run_id=$1").bind(id).fetch_optional(pool).await? else {return Ok(None)};
+    Ok(Some(validated(pool, row).await?))
+}
+
+pub async fn insert(pool: &PgPool, plan: &OrganizerPlan, journal: &ExecutionJournal) -> Result<()> {
+    insert_in(pool, plan, journal, OrganizerExecutionEnvironment::Offline).await
+}
+
+pub async fn insert_in(
+    pool: &PgPool,
+    plan: &OrganizerPlan,
+    journal: &ExecutionJournal,
+    environment: OrganizerExecutionEnvironment,
+) -> Result<()> {
+    let s = journal.snapshot();
+    ExecutionJournal::restore(plan, s.clone())?;
+    let preview = Uuid::parse_str(&s.preview_run_id)
+        .map_err(|_| DbError::invariant("invalid preview UUID"))?;
+    let (rule, saved) = super::organizer::get_plan(pool, preview)
+        .await?
+        .ok_or_else(|| DbError::invariant("missing preview"))?;
+    if saved.hash() != plan.hash() || rule.to_string() != s.rule_id {
+        return Err(DbError::invariant("execution preview mismatch"));
+    }
+    if s.status != OrganizerExecutionStatus::Pending {
+        return Err(DbError::invariant("journal must start pending"));
+    }
+    let id = Uuid::parse_str(&s.execution_id)
+        .map_err(|_| DbError::invariant("invalid execution UUID"))?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO organizer_executions(id,preview_run_id,rule_id,status,state_hash,state_json,environment) VALUES ($1,$2,$3,$4,$5,$6,$7)")
+        .bind(id).bind(preview).bind(rule).bind(s.status.as_str()).bind(journal.hash()?).bind(serde_json::to_value(s)?).bind(environment.as_str()).execute(&mut *tx).await?;
+    append_checkpoint(&mut tx, id, serde_json::to_value(s)?).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn checkpoint(
+    pool: &PgPool,
+    plan: &OrganizerPlan,
+    journal: &ExecutionJournal,
+    revision: i64,
+) -> Result<i64> {
+    ExecutionJournal::restore(plan, journal.snapshot().clone())?;
+    if revision < 0 {
+        return Err(DbError::invariant("invalid journal revision"));
+    }
+    let s = journal.snapshot();
+    let id = Uuid::parse_str(&s.execution_id)
+        .map_err(|_| DbError::invariant("invalid execution UUID"))?;
+    let old = get(pool, id)
+        .await?
+        .ok_or_else(|| DbError::invariant("execution disappeared"))?;
+    if old.revision != revision || old.plan.hash() != plan.hash() {
+        return Err(DbError::invariant("execution journal changed concurrently"));
+    }
+    old.journal.validate_successor(journal)?;
+    let mut tx = pool.begin().await?;
+    let updated=sqlx::query_scalar::<_,i64>("UPDATE organizer_executions SET status=$1,state_hash=$2,state_json=$3,revision=revision+1,updated_at=now() WHERE id=$4 AND revision=$5 AND environment=$8 AND preview_run_id::text=$6 AND rule_id::text=$7 RETURNING revision")
+        .bind(s.status.as_str()).bind(journal.hash()?).bind(serde_json::to_value(s)?).bind(id).bind(revision).bind(&s.preview_run_id).bind(&s.rule_id).bind(old.environment.as_str()).fetch_optional(&mut *tx).await?;
+    let updated =
+        updated.ok_or_else(|| DbError::invariant("execution journal changed concurrently"))?;
+    let changes: Vec<_> = old.journal.snapshot().steps.iter().zip(&s.steps).enumerate()
+        .filter(|(_, (a,b))| a != b)
+        .map(|(index, (previous, next))| serde_json::json!({"index":index,"previous":previous,"next":next})).collect();
+    append_checkpoint(
+        &mut tx,
+        id,
+        serde_json::json!({"failure":s.failure,"step_changes":changes}),
+    )
+    .await?;
+    if s.status == OrganizerExecutionStatus::Completed {
+        super::organizer_sync::capture(&mut tx, plan, journal, old.environment).await?;
+    }
+    tx.commit().await?;
+    Ok(updated)
+}
+
+async fn append_checkpoint(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    detail: serde_json::Value,
+) -> Result<()> {
+    sqlx::query("INSERT INTO organizer_execution_checkpoints(execution_id,revision,status,state_hash,detail_json) SELECT id,revision,status,state_hash,$2 FROM organizer_executions WHERE id=$1")
+        .bind(id).bind(detail).execute(&mut **tx).await?;
+    Ok(())
+}
+
+/// Cancellation survives worker death. Repeating the request is idempotent.
+pub async fn request_cancel(pool: &PgPool, id: Uuid) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    let changed = sqlx::query("UPDATE organizer_executions SET cancel_requested=true,updated_at=now() WHERE id=$1 AND NOT cancel_requested AND status <> ALL($2::text[])")
+        .bind(id).bind(vec![OrganizerExecutionStatus::Completed.as_str(),OrganizerExecutionStatus::Failed.as_str()]).execute(&mut *tx).await?.rows_affected();
+    if changed > 0 {
+        sqlx::query("INSERT INTO organizer_execution_controls(execution_id,kind) VALUES($1,$2)")
+            .bind(id)
+            .bind(OrganizerControlKind::CancelRequested.as_str())
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Only the owner of both organizer locks may call this for explicit resume.
+pub async fn request_resume(pool: &PgPool, id: Uuid) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE organizer_executions SET cancel_requested=false,updated_at=now() WHERE id=$1",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("INSERT INTO organizer_execution_controls(execution_id,kind) VALUES($1,$2)")
+        .bind(id)
+        .bind(OrganizerControlKind::ResumeRequested.as_str())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn cancel_requested(pool: &PgPool, id: Uuid) -> Result<bool> {
+    sqlx::query_scalar("SELECT cancel_requested FROM organizer_executions WHERE id=$1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| DbError::invariant("execution disappeared"))
+}
+
+/// Bounded audit page. Each revision carries one transition, not a copy of the entire tree.
+pub async fn audit(
+    pool: &PgPool,
+    id: Uuid,
+    after_revision: i64,
+    limit: i64,
+) -> Result<serde_json::Value> {
+    if after_revision < -1 || !(1..=100).contains(&limit) {
+        return Err(DbError::invariant("invalid organizer audit page"));
+    }
+    let checkpoints: serde_json::Value = sqlx::query_scalar("SELECT COALESCE(jsonb_agg(jsonb_build_object('revision',revision::text,'status',status,'state_hash',state_hash,'detail',detail_json,'recorded_at',recorded_at) ORDER BY revision),'[]'::jsonb) FROM (SELECT * FROM organizer_execution_checkpoints WHERE execution_id=$1 AND revision>$2 ORDER BY revision LIMIT $3) page").bind(id).bind(after_revision).bind(limit).fetch_one(pool).await?;
+    let controls: serde_json::Value = sqlx::query_scalar("SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',kind,'recorded_at',recorded_at) ORDER BY recorded_at,id),'[]'::jsonb) FROM (SELECT * FROM organizer_execution_controls WHERE execution_id=$1 ORDER BY recorded_at DESC,id DESC LIMIT 100) page").bind(id).fetch_one(pool).await?;
+    let next = checkpoints
+        .as_array()
+        .and_then(|v| v.last())
+        .and_then(|v| v.get("revision"))
+        .cloned();
+    Ok(serde_json::json!({"checkpoints":checkpoints,"controls":controls,"next_revision":next}))
+}

@@ -1,0 +1,484 @@
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use unicode_normalization::UnicodeNormalization;
+
+use super::{
+    CleanupMode, InputEntry, InputItem, ItemStatus, NamingInput, OrganizerError, OrganizerPlan,
+    OrganizerPreview, OrganizerRuleConfig, PipelineTarget, PlanBinding, PlanItem, PlanSnapshot,
+    PlannedFile,
+    config::valid_name,
+    model::digest,
+    pipeline::{CompiledPipeline, TraceCollector},
+};
+
+/// Validated, compiled naming rules. Uses the configured Vane video whitelist.
+#[derive(Debug, Clone)]
+pub struct OrganizerEngine {
+    config: OrganizerRuleConfig,
+    folder: CompiledPipeline,
+    filename: CompiledPipeline,
+    video_extensions: Vec<String>,
+}
+
+struct Parsed {
+    code: String,
+    stem: String,
+}
+
+impl OrganizerEngine {
+    pub fn new(config: OrganizerRuleConfig) -> Result<Self, OrganizerError> {
+        Self::with_video_extensions(
+            config,
+            &crate::config::DEFAULT_VIDEO_EXTS
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    pub fn with_video_extensions(
+        config: OrganizerRuleConfig,
+        extensions: &[String],
+    ) -> Result<Self, OrganizerError> {
+        if config.min_video_bytes > 1024 * 1024 * 1024 * 1024 {
+            return Err(OrganizerError::InvalidRule(
+                "minimum video size exceeds 1 TiB",
+            ));
+        }
+        if config.version != 2 {
+            return Err(OrganizerError::InvalidRule(
+                "unsupported naming configuration version",
+            ));
+        }
+        if !matches!(
+            config.folder_pipeline.input,
+            NamingInput::VideoStem | NamingInput::DirectoryName
+        ) {
+            return Err(OrganizerError::InvalidRule(
+                "folder input must be VIDEO_STEM or DIRECTORY_NAME",
+            ));
+        }
+        if extensions.is_empty() || extensions.len() > 64 {
+            return Err(OrganizerError::InvalidRule(
+                "video extensions must contain 1..64 entries",
+            ));
+        }
+        let folder = CompiledPipeline::new(&config.folder_pipeline, PipelineTarget::Folder)?;
+        let filename = CompiledPipeline::new(&config.filename_pipeline, PipelineTarget::Filename)?;
+        let mut video_extensions = Vec::new();
+        for ext in extensions {
+            let ext = ext.to_ascii_lowercase();
+            if crate::ids::Ext::new(&ext).is_err() {
+                return Err(OrganizerError::InvalidRule("invalid video extension"));
+            }
+            video_extensions.push(ext);
+        }
+        video_extensions.sort();
+        video_extensions.dedup();
+        Ok(Self {
+            config,
+            folder,
+            filename,
+            video_extensions,
+        })
+    }
+
+    pub fn config(&self) -> &OrganizerRuleConfig {
+        &self.config
+    }
+
+    pub fn plan(
+        &self,
+        entries: Vec<InputEntry>,
+        existing_target_names: Vec<String>,
+        binding: Option<PlanBinding>,
+    ) -> Result<OrganizerPlan, OrganizerError> {
+        self.build_plan(entries, existing_target_names, binding, false)
+            .map(|preview| preview.plan)
+    }
+
+    /// Bounded local sample evaluation with step diagnostics. No upstream access.
+    pub fn preview(
+        &self,
+        entries: Vec<InputEntry>,
+        existing_target_names: Vec<String>,
+    ) -> Result<OrganizerPreview, OrganizerError> {
+        if entries.len() > 256 || existing_target_names.len() > 256 {
+            return Err(OrganizerError::WorkLimit);
+        }
+        self.build_plan(entries, existing_target_names, None, true)
+    }
+
+    fn build_plan(
+        &self,
+        entries: Vec<InputEntry>,
+        existing_target_names: Vec<String>,
+        binding: Option<PlanBinding>,
+        with_trace: bool,
+    ) -> Result<OrganizerPreview, OrganizerError> {
+        let mut traces = TraceCollector::new(with_trace);
+        let mut snapshot = PlanSnapshot {
+            config: self.config.clone(),
+            video_extensions: self.video_extensions.clone(),
+            binding,
+            entries,
+            existing_target_names,
+        };
+        snapshot.normalize()?;
+        let hash = digest(&snapshot)?;
+        let mut directory_members: BTreeMap<&str, Vec<&InputEntry>> = BTreeMap::new();
+        let mut root_subtitles: BTreeMap<(&str, &str), Vec<&InputEntry>> = BTreeMap::new();
+        for entry in &snapshot.entries {
+            if let Some((root, _)) = entry.relative_path.split_once('/') {
+                directory_members.entry(root).or_default().push(entry);
+            } else if !entry.is_dir && is_subtitle(&entry.name) {
+                let sub_stem = stem(&entry.name);
+                root_subtitles
+                    .entry((&entry.parent_id, sub_stem))
+                    .or_default()
+                    .push(entry);
+                if let Some((base, lang)) = sub_stem.rsplit_once('.')
+                    && language(lang)
+                {
+                    root_subtitles
+                        .entry((&entry.parent_id, base))
+                        .or_default()
+                        .push(entry);
+                }
+            }
+        }
+        let occupied: BTreeSet<_> = snapshot
+            .existing_target_names
+            .iter()
+            .map(|n| collision_key(n))
+            .collect();
+        let mut items = Vec::new();
+        for root in snapshot
+            .entries
+            .iter()
+            .filter(|e| !e.relative_path.contains('/'))
+        {
+            if !root.is_dir && !self.video(root) {
+                continue;
+            }
+            let members: Vec<_> = if root.is_dir {
+                directory_members
+                    .remove(root.relative_path.as_str())
+                    .unwrap_or_default()
+            } else {
+                // Bare videos may only claim subtitles matching their exact original stem.
+                let mut members = vec![root];
+                if let Some(subtitles) =
+                    root_subtitles.get(&(root.parent_id.as_str(), stem(&root.name)))
+                {
+                    members.extend(
+                        subtitles
+                            .iter()
+                            .copied()
+                            .filter(|e| e.file_id != root.file_id),
+                    );
+                }
+                members
+            };
+            let mut item = PlanItem {
+                item_id: digest(&(root.file_id.as_str(), hash.as_str()))?,
+                source: InputItem {
+                    source_id: root.file_id.clone(),
+                    source_name: root.name.clone(),
+                    is_dir: root.is_dir,
+                },
+                status: ItemStatus::Ready,
+                folder_name: None,
+                files: Vec::new(),
+                cleanup: Vec::new(),
+                remove_source_dir: false,
+            };
+            if let Err(status) = self.evaluate(root, &members, &mut item, &mut traces) {
+                item.skip(status);
+            }
+            if item.status == ItemStatus::Ready
+                && item
+                    .folder_name
+                    .as_ref()
+                    .is_some_and(|folder| occupied.contains(&collision_key(folder)))
+            {
+                item.skip(ItemStatus::SkipTargetExists);
+            }
+            items.push(item);
+        }
+        // Reserve all planned folders and source files before presenting any action.
+        let mut folders: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut files: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (i, item) in items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.status == ItemStatus::Ready)
+        {
+            if let Some(name) = &item.folder_name {
+                folders.entry(collision_key(name)).or_default().push(i);
+            }
+            for file in &item.files {
+                files.entry(&file.source.file_id).or_default().push(i);
+            }
+        }
+        let conflicting: BTreeSet<_> = folders
+            .values()
+            .chain(files.values())
+            .filter(|ids| ids.len() > 1)
+            .flat_map(|ids| ids.iter().copied())
+            .collect();
+        for i in conflicting {
+            items[i].skip(ItemStatus::SkipPlanConflict);
+        }
+        if traces.exceeded {
+            return Err(OrganizerError::WorkLimit);
+        }
+        let plan_hash = digest(&("organizer-plan-v2", &snapshot, &items))?;
+        Ok(OrganizerPreview {
+            plan: OrganizerPlan {
+                plan_hash,
+                items,
+                snapshot,
+            },
+            traces: traces.traces,
+        })
+    }
+
+    fn video(&self, entry: &InputEntry) -> bool {
+        !entry.is_dir
+            && self
+                .video_extensions
+                .iter()
+                .any(|e| e.eq_ignore_ascii_case(extension(&entry.name)))
+    }
+
+    fn main_video(&self, entry: &InputEntry) -> bool {
+        self.video(entry)
+            && entry
+                .size_bytes
+                .parse::<u64>()
+                .is_ok_and(|n| n >= self.config.min_video_bytes)
+    }
+
+    fn evaluate(
+        &self,
+        root: &InputEntry,
+        members: &[&InputEntry],
+        item: &mut PlanItem,
+        traces: &mut TraceCollector,
+    ) -> Result<(), ItemStatus> {
+        let videos: Vec<_> = members
+            .iter()
+            .copied()
+            .filter(|e| self.main_video(e))
+            .collect();
+        if videos.is_empty() {
+            return Err(ItemStatus::SkipUnmatched);
+        }
+        let parent = if root.is_dir {
+            Some(root.name.as_str())
+        } else {
+            None
+        };
+        let parsed = videos
+            .iter()
+            .map(|e| self.parse(e, parent, traces))
+            .collect::<Result<Vec<_>, _>>()?;
+        let code = &parsed[0].code;
+        if parsed.iter().any(|p| p.code != *code) {
+            return Err(ItemStatus::SkipAmbiguousFolder);
+        }
+        item.folder_name = Some(code.clone());
+        let multi = videos.len() > 1;
+        if multi
+            && parsed
+                .iter()
+                .map(|p| collision_key(&p.stem))
+                .collect::<HashSet<_>>()
+                .len()
+                != videos.len()
+        {
+            return Err(ItemStatus::SkipFilenameConflict);
+        }
+        let subtitles: Vec<_> = members
+            .iter()
+            .copied()
+            .filter(|e| !e.is_dir && is_subtitle(&e.name))
+            .collect();
+        let mut claimed = HashSet::new();
+        for (video, parsed) in videos.iter().zip(&parsed) {
+            let video_stem = &parsed.stem;
+            let target_name = format!("{video_stem}.{}", extension(&video.name));
+            if !valid_name(&target_name) {
+                return Err(ItemStatus::SkipInvalidName);
+            }
+            item.files.push(PlannedFile {
+                source: (*video).clone(),
+                target_name,
+                subtitle: false,
+            });
+            claimed.insert(video.file_id.as_str());
+            let exact: Vec<_> = subtitles
+                .iter()
+                .filter_map(|sub| {
+                    (sub.parent_id == video.parent_id)
+                        .then(|| subtitle_language(&sub.name, stem(&video.name)))
+                        .flatten()
+                        .map(|lang| (*sub, lang))
+                })
+                .collect();
+            // A unique unmatched subtitle is safe only if no smaller video claims it.
+            let bound = if exact.is_empty()
+                && root.is_dir
+                && !multi
+                && subtitles.len() == 1
+                && !members.iter().any(|e| {
+                    self.video(e)
+                        && e.file_id != video.file_id
+                        && subtitle_language(&subtitles[0].name, stem(&e.name)).is_some()
+                }) {
+                vec![(subtitles[0], unique_language(&subtitles[0].name))]
+            } else {
+                exact
+            };
+            for (sub, lang) in bound {
+                if !claimed.insert(sub.file_id.as_str()) {
+                    return Err(ItemStatus::SkipAmbiguousSubtitles);
+                }
+                let target_name = format!("{video_stem}{lang}.{}", extension(&sub.name));
+                if !valid_name(&target_name) {
+                    return Err(ItemStatus::SkipInvalidName);
+                }
+                item.files.push(PlannedFile {
+                    source: sub.clone(),
+                    target_name,
+                    subtitle: true,
+                });
+            }
+        }
+        let mut names = HashSet::new();
+        if item
+            .files
+            .iter()
+            .any(|f| !names.insert(collision_key(&f.target_name)))
+        {
+            return Err(ItemStatus::SkipAmbiguousSubtitles);
+        }
+        if root.is_dir && self.config.cleanup_mode != CleanupMode::Keep {
+            item.cleanup = members
+                .iter()
+                .filter(|e| !claimed.contains(e.file_id.as_str()))
+                .map(|e| (*e).clone())
+                .collect();
+            item.remove_source_dir = true;
+        }
+        Ok(())
+    }
+
+    fn parse(
+        &self,
+        entry: &InputEntry,
+        parent: Option<&str>,
+        traces: &mut TraceCollector,
+    ) -> Result<Parsed, ItemStatus> {
+        let original = stem(&entry.name);
+        let source = (entry.file_id.as_str(), entry.name.as_str());
+        let run_folder = |input, kind, traces: &mut TraceCollector| {
+            self.folder
+                .run(input, source, PipelineTarget::Folder, kind, traces)
+        };
+        let (code, matched_source) = match self.config.folder_pipeline.input {
+            NamingInput::DirectoryName => (
+                run_folder(
+                    parent.ok_or(ItemStatus::SkipUnmatched)?,
+                    NamingInput::DirectoryName,
+                    traces,
+                )?,
+                parent.ok_or(ItemStatus::SkipUnmatched)?,
+            ),
+            _ => {
+                let own = run_folder(original, NamingInput::VideoStem, traces);
+                // Only a missing required match may fall back. Invalid/ambiguous
+                // names must never be hidden by a successful directory result.
+                if own
+                    .as_ref()
+                    .is_err_and(|status| *status != ItemStatus::SkipUnmatched)
+                {
+                    return Err(own.err().unwrap_or(ItemStatus::SkipUnmatched));
+                }
+                let directory = if self.config.folder_fallback_to_directory {
+                    parent.map(|p| run_folder(p, NamingInput::DirectoryName, traces))
+                } else {
+                    None
+                };
+                if let Some(Err(status)) = &directory
+                    && *status != ItemStatus::SkipUnmatched
+                {
+                    return Err(*status);
+                }
+                match (own, directory) {
+                    (Ok(own), Some(Ok(directory))) if own != directory => {
+                        return Err(ItemStatus::SkipAmbiguousFolder);
+                    }
+                    (Ok(own), _) => (own, original),
+                    (Err(_), Some(Ok(directory))) => {
+                        (directory, parent.ok_or(ItemStatus::SkipUnmatched)?)
+                    }
+                    _ => return Err(ItemStatus::SkipUnmatched),
+                }
+            }
+        };
+        let input = match self.config.filename_pipeline.input {
+            NamingInput::VideoStem => original,
+            NamingInput::DirectoryName => parent.ok_or(ItemStatus::SkipUnmatched)?,
+            NamingInput::MatchedSource => matched_source,
+            NamingInput::FolderName => &code,
+        };
+        let stem = self.filename.run(
+            input,
+            source,
+            PipelineTarget::Filename,
+            self.config.filename_pipeline.input,
+            traces,
+        )?;
+        Ok(Parsed { code, stem })
+    }
+}
+
+fn stem(name: &str) -> &str {
+    name.rsplit_once('.').map_or(name, |(stem, _)| stem)
+}
+fn extension(name: &str) -> &str {
+    name.rsplit_once('.').map_or("", |(_, ext)| ext)
+}
+fn is_subtitle(name: &str) -> bool {
+    ["srt", "ass", "ssa", "vtt", "sub", "sup", "idx"]
+        .iter()
+        .any(|ext| ext.eq_ignore_ascii_case(extension(name)))
+}
+fn subtitle_language<'a>(name: &'a str, video_stem: &str) -> Option<&'a str> {
+    if !is_subtitle(name) {
+        return None;
+    }
+    let sub_stem = stem(name);
+    if sub_stem == video_stem {
+        return Some("");
+    }
+    let lang = sub_stem.strip_prefix(video_stem)?.strip_prefix('.')?;
+    language(lang).then(|| &sub_stem[video_stem.len()..])
+}
+fn language(value: &str) -> bool {
+    ["chs", "cht", "zh", "en", "jp", "ja", "zh-cn", "zh-tw"]
+        .iter()
+        .any(|l| l.eq_ignore_ascii_case(value))
+}
+fn unique_language(name: &str) -> &str {
+    let sub_stem = stem(name);
+    sub_stem
+        .rsplit_once('.')
+        .filter(|(_, lang)| language(lang))
+        .map_or("", |(base, _)| &sub_stem[base.len()..])
+}
+fn collision_key(value: &str) -> String {
+    value.nfc().collect::<String>().to_lowercase()
+}

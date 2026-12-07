@@ -43,6 +43,9 @@ pub enum SyncError {
     /// The task is disabled and the caller did not force the run.
     #[error("sync task {0} is disabled")]
     TaskDisabled(TaskId),
+    /// A durable request waits for the account's authoritative sync cooldown.
+    #[error("sync account for task {0} is cooling down")]
+    CoolingDown(TaskId),
     /// Another run (or approval) holds the task lock and `nowait` was set.
     #[error("sync task {0} is busy")]
     TaskBusy(TaskId),

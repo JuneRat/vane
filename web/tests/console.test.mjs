@@ -241,6 +241,7 @@ async function consolePage(
   const data = {
     "/healthz": { status: "ok", database: "ok", version: "0.4.0-dev", uptime_secs: 3661 },
     "/api/v1/accounts": [account("acct", "主 115")],
+    "/api/v1/organizer/rules": { rules: [], write_enabled: false, write_block_reason: "driver_write_unsupported" },
     "/api/v1/settings/115": { app_id: "100197369", source: "database" },
     "/api/v1/settings/policies": policySettings(),
     "/api/v1/media-servers": [server("srv-1", "nas-emby")],
@@ -821,7 +822,7 @@ test("all 6 workspaces and storage tabs fit 390px and 1440px in light and dark t
     }],
   });
   await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
-  const routes = ["overview", "tasks", "tasks/a/media", "storage/sources", "storage/downloads", "storage/drivers", "media/servers", "activity/runs", "settings/notifications"];
+  const routes = ["overview", "tasks", "tasks/a/media", "storage/sources", "storage/downloads", "storage/organizer", "storage/drivers", "media/servers", "activity/runs", "settings/notifications"];
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     for (const theme of ["light", "dark"]) {
@@ -847,4 +848,260 @@ test("all 6 workspaces and storage tabs fit 390px and 1440px in light and dark t
       });
     }
   }
+});
+
+const regexStep = (name, pattern, replacement) => ({ name, enabled: true, operation: { kind: "REPLACE", pattern, replacement, replace_all: true, require_match: false } });
+const organizerConfig = {
+  version: 2, min_video_bytes: 104857600, cleanup_mode: "KEEP", folder_fallback_to_directory: true,
+  folder_pipeline: { input: "VIDEO_STEM", steps: [regexStep("去广告", "^ad-", ""), { name: "编号", enabled: true, operation: { kind: "EXTRACT", pattern: String.raw`(?i)\b([a-z]+-[0-9]+)\b`, replacement: "${1}" } }, { name: "大写", enabled: true, operation: { kind: "UPPERCASE" } }] },
+  filename_pipeline: { input: "MATCHED_SOURCE", steps: [regexStep("去广告", "^ad-", ""), regexStep("中文标记", "-ch$", "-C"), { name: "大写", enabled: true, operation: { kind: "UPPERCASE" } }] },
+};
+const organizerTraces = [{ source_id: "100", source_name: "ABP-123-ch.mp4", target: "FILENAME", input_source: "VIDEO_STEM", input: "ABP-123-ch", output: "ABP-123-C", status: "READY", steps: [{ index: 1, name: "中文标记", input: "ABP-123-ch", output: "ABP-123-C", status: "APPLIED" }, { index: 2, name: "停用示例", input: "ABP-123-C", output: "ABP-123-C", status: "DISABLED" }] }];
+const organizerRule = {
+  id: "org1", name: "下载收件箱", account_id: "acct", source_dir_id: "10", source_dir_path: "/Inbox",
+  target_dir_id: "20", target_dir_path: "/Archive", trash_dir_id: null, trash_dir_path: null,
+  config: { ...organizerConfig, cleanup_mode: "DELETE" }, auto_trigger_sync: true, latest_run: null,
+};
+const organizerPlan = {
+  run_id: "op1", rule_id: "org1", plan_hash: "a".repeat(64), write_enabled: false,
+  items: [
+    { item_id: "ready", source: { source_id: "90", source_name: "ABP-123-ch", is_dir: true }, status: "READY", folder_name: "ABP-123", files: [{ source: { file_id: "100", relative_path: "ABP-123-ch/ABP-123-ch.mp4", size_bytes: "9007199254740993" }, target_name: "ABP-123-C.mp4", subtitle: false }], cleanup: [{ file_id: "101", relative_path: "ABP-123-ch/readme.txt", is_dir: false, size_bytes: "100" }], remove_source_dir: true },
+    { item_id: "skip", source: { source_id: "102", source_name: "MUKD-586.mp4", is_dir: false }, status: "SKIP_TARGET_EXISTS", folder_name: "MUKD-586", files: [], cleanup: [], remove_source_dir: false },
+  ],
+};
+
+test("organizer draft preview is local, invalidates stale results, saves validated transport and keeps cloud execution disabled", async (t) => {
+  const requests = [];
+  const page = await consolePage(t, {
+    extra: { "/api/v1/organizer/rules": { rules: [organizerRule], write_enabled: false, write_block_reason: "driver_write_unsupported" } },
+    handle: async (req) => {
+      const path = new URL(req.url()).pathname;
+      if (req.method() !== "GET") requests.push({ path, method: req.method(), body: req.postDataJSON(), headers: req.headers() });
+      if (path === "/api/v1/previews/organizer-rule") return { json: { ...organizerPlan, run_id: undefined, traces: organizerTraces } };
+      if (path === "/api/v1/organizer/rules/org1" && req.method() === "PATCH") return { json: { ...organizerRule, ...req.postDataJSON() } };
+      if (path === "/api/v1/organizer/rules/org1/plan") return { json: organizerPlan };
+    },
+  });
+  await go(page, "storage/organizer");
+  await page.getByRole("heading", { name: "收件箱整理规则" }).waitFor();
+  await page.getByRole("button", { name: "编辑", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "编辑收件箱规则" });
+  await editor.waitFor();
+  await editor.getByLabel("样本文件列表").fill("SSIS-001/SSIS-001-ch-cd1.mp4|9007199254740993\nSSIS-001/SSIS-001-ch-cd2.mp4|4294967296\nSSIS-001/SSIS-001-ch-cd1.chs.srt|100");
+  const preview = editor.getByRole("button", { name: "样本即时试跑", exact: true });
+  await preview.click();
+  await editor.getByText("ABP-123-C.mp4", { exact: true }).waitFor();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].path, "/api/v1/previews/organizer-rule");
+  assert.equal(requests[0].body.entries.find((e) => e.name.endsWith("cd1.mp4")).size_bytes, "9007199254740993");
+  assert.equal(requests[0].body.entries[0].is_dir, true);
+  assert.equal(requests[0].headers["x-vane-csrf"], "65".padStart(64, "0"));
+  await editor.locator("summary").filter({ hasText: "每步改名结果" }).click();
+  await editor.getByLabel("管道逐步结果").getByText("1. 中文标记 · 已应用", { exact: true }).waitFor();
+  await editor.getByLabel("管道逐步结果").getByText("2. 停用示例 · 已停用", { exact: true }).waitFor();
+  await editor.getByLabel("编辑视频名管道步骤 2", { exact: true }).click();
+  await editor.getByLabel("视频名管道步骤 2替换内容", { exact: true }).fill("-字幕");
+  assert.equal(await editor.getByText("ABP-123-C.mp4", { exact: true }).count(), 0);
+  await editor.getByLabel("规则名称", { exact: true }).fill("新的收件箱");
+  await editor.getByLabel("杂项清理方式", { exact: true }).selectOption("KEEP");
+  await editor.getByRole("button", { name: "保存规则" }).click();
+  await editor.waitFor({ state: "hidden" });
+  assert.equal(requests[1].path, "/api/v1/organizer/rules/org1");
+  assert.equal(requests[1].body.config.cleanup_mode, "KEEP");
+  assert.equal(requests[1].body.config.version, 2);
+  assert.equal(requests[1].body.config.filename_pipeline.steps[1].operation.replacement, "-字幕");
+  assert.equal("preserve_suffixes" in requests[1].body.config, false);
+  await page.getByRole("button", { name: "预演整理计划" }).click();
+  await page.getByRole("heading", { name: "预演整理计划" }).waitFor();
+  const selection = page.getByLabel("选择 ABP-123-ch", { exact: true });
+  await selection.check();
+  assert.equal(await page.getByLabel("选择 MUKD-586.mp4").isDisabled(), true);
+  assert.equal(await page.getByRole("button", { name: "执行选中整理（1）" }).isDisabled(), true);
+  await page.getByRole("button", { name: "查看杂项" }).click();
+  await page.getByRole("dialog", { name: "拟清理的杂项" }).waitFor();
+  await page.getByText("ABP-123-ch/readme.txt", { exact: true }).waitFor();
+  assert.equal(requests.some((r) => r.path.endsWith("/execute")), false);
+});
+
+test("organizer editor and populated plan fit mobile and desktop themes under CSP", async (t) => {
+  const page = await consolePage(t, {
+    extra: { "/api/v1/organizer/rules": { rules: [organizerRule], write_enabled: false } },
+    handle: async (req) => { const path = new URL(req.url()).pathname; return path.endsWith("/plan") ? { json: organizerPlan } : path.endsWith("/organizer-rule") ? { json: { ...organizerPlan, traces: organizerTraces } } : undefined; },
+  });
+  await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate((next) => { document.documentElement.dataset.theme = next; }, theme);
+      await go(page, "storage/organizer");
+      await page.getByRole("button", { name: "预演整理计划" }).click();
+      await page.getByRole("heading", { name: "预演整理计划" }).waitFor();
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+      await page.screenshot({ path: new URL(`../../target/web-console-review/organizer-${width}-${theme}.png`, import.meta.url).pathname, fullPage: true, animations: "disabled" });
+      await page.getByRole("button", { name: "编辑", exact: true }).click();
+      const editor = page.getByRole("dialog", { name: "编辑收件箱规则" });
+      await editor.waitFor();
+      assert.equal(await editor.evaluate((el) => el.scrollWidth > el.clientWidth), false);
+      await page.screenshot({ path: new URL(`../../target/web-console-review/organizer-editor-${width}-${theme}.png`, import.meta.url).pathname, fullPage: true, animations: "disabled" });
+      await editor.getByLabel("编辑视频名管道步骤 2", { exact: true }).click();
+      await editor.getByLabel("视频名管道步骤 2正则", { exact: true }).scrollIntoViewIfNeeded();
+      assert.equal(await editor.evaluate((el) => el.scrollWidth > el.clientWidth), false);
+      await page.screenshot({ path: new URL(`../../target/web-console-review/organizer-pipeline-${width}-${theme}.png`, import.meta.url).pathname, fullPage: true, animations: "disabled" });
+      await editor.getByRole("button", { name: "样本即时试跑", exact: true }).click();
+      await editor.getByText("ABP-123-C.mp4", { exact: true }).waitFor();
+      await editor.locator("summary").filter({ hasText: "每步改名结果" }).click();
+      await editor.getByLabel("管道逐步结果").scrollIntoViewIfNeeded();
+      assert.equal(await editor.evaluate((el) => el.scrollWidth > el.clientWidth), false);
+      await page.screenshot({ path: new URL(`../../target/web-console-review/organizer-traces-${width}-${theme}.png`, import.meta.url).pathname, fullPage: true, animations: "disabled" });
+      await editor.getByRole("button", { name: "取消", exact: true }).click();
+      await editor.waitFor({ state: "hidden" });
+    }
+  }
+});
+
+
+test("organizer pipeline steps can be added reordered disabled deleted and reset without evaluating regex in the browser", async (t) => {
+  const requests = [];
+  const page = await consolePage(t, {
+    extra: { "/api/v1/organizer/rules": { rules: [organizerRule], write_enabled: false } },
+    handle: async (req) => {
+      const path = new URL(req.url()).pathname;
+      if (req.method() === "POST" && path.endsWith("/organizer-rule")) { requests.push(req.postDataJSON()); return { json: { ...organizerPlan, traces: organizerTraces } }; }
+    },
+  });
+  await go(page, "storage/organizer");
+  await page.getByRole("button", { name: "编辑", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "编辑收件箱规则" });
+  await editor.getByRole("button", { name: "添加视频名管道步骤", exact: true }).click();
+  await editor.getByLabel("视频名管道步骤 4名称", { exact: true }).fill("捕获组重排");
+  await editor.getByLabel("视频名管道步骤 4正则", { exact: true }).fill(String.raw`(?P<title>.+)_(\d{4})`);
+  await editor.getByLabel("视频名管道步骤 4替换内容", { exact: true }).fill("${2}-${title}-$$");
+  await editor.getByLabel("视频名管道步骤 4操作", { exact: true }).selectOption("EXTRACT");
+  await editor.getByRole("button", { name: "视频名管道步骤 4上移", exact: true }).click();
+  await editor.getByRole("switch", { name: "视频名管道步骤 3启用", exact: true }).uncheck();
+  await editor.getByRole("button", { name: "样本即时试跑", exact: true }).click();
+  await editor.getByText("ABP-123-C.mp4", { exact: true }).waitFor();
+  assert.equal(requests[0].config.filename_pipeline.steps[2].name, "捕获组重排");
+  assert.equal(requests[0].config.filename_pipeline.steps[2].operation.kind, "EXTRACT");
+  assert.equal(requests[0].config.filename_pipeline.steps[2].operation.replacement, "${2}-${title}-$$");
+  assert.equal(requests[0].config.filename_pipeline.steps[2].enabled, false);
+  await editor.getByRole("button", { name: "视频名管道步骤 3删除", exact: true }).click();
+  assert.equal(await editor.getByText("ABP-123-C.mp4", { exact: true }).count(), 0);
+  await editor.getByRole("button", { name: "清空命名步骤", exact: true }).click();
+  await editor.getByRole("button", { name: "样本即时试跑", exact: true }).click();
+  await editor.getByText("ABP-123-C.mp4", { exact: true }).waitFor();
+  assert.deepEqual(requests[1].config.filename_pipeline, { input: "VIDEO_STEM", steps: [] });
+  assert.deepEqual(requests[1].config.folder_pipeline, { input: "DIRECTORY_NAME", steps: [] });
+  assert.equal(requests[1].config.folder_fallback_to_directory, false);
+  await editor.getByRole("button", { name: "载入编号示例", exact: true }).click();
+  await editor.getByRole("button", { name: "样本即时试跑", exact: true }).click();
+  await editor.getByText("ABP-123-C.mp4", { exact: true }).waitFor();
+  assert.equal(requests[2].config.filename_pipeline.steps.length, 11);
+  assert.equal(requests[2].config.folder_pipeline.steps.length, 4);
+  assert.equal(requests[2].config.cleanup_mode, "DELETE");
+  assert.equal(requests[2].config.folder_fallback_to_directory, true);
+});
+
+test("organizer KEEP execution confirms only selected items, persists cancel, resumes explicitly and shows audit", async (t) => {
+  const requests = [];
+  let current = {
+    execution_id: "exec1", preview_run_id: "op1", rule_id: "org1", environment: "OPEN115", revision: "3", status: "RUNNING",
+    plan_hash: "a".repeat(64), selected_item_ids: ["ready"], cancel_requested: false, failure: null, write_enabled: true,
+    commands: [{ kind: "CREATE_DIRECTORY", parent_id: "20", name: "ABP-123" }, { kind: "MOVE_FILE", file_id: "100", directory_step: 0 }, { kind: "RENAME_FILE", file_id: "100", directory_step: 0, name: "ABP-123-C.mp4" }],
+    steps: [{ status: "VERIFIED", accepted: true, created_id: "9007199254740993", observed_mtime: null }, { status: "PENDING", accepted: false, created_id: null, observed_mtime: null }, { status: "PENDING", accepted: false, created_id: null, observed_mtime: null }],
+  };
+  const page = await consolePage(t, {
+    extra: { "/api/v1/organizer/rules": { rules: [{ ...organizerRule, config: organizerConfig }], write_enabled: true } },
+    handle: async (req) => {
+      const path = new URL(req.url()).pathname;
+      if (req.method() !== "GET") requests.push({ path, body: req.postDataJSON() });
+      if (path.endsWith("/plan")) return { json: { ...organizerPlan, write_enabled: true, cleanup_mode: "KEEP", execution_supported_item_ids: ["ready"], items: organizerPlan.items.map((i) => ({ ...i, remove_source_dir: false, cleanup: [] })) } };
+      if (path.endsWith("/execute")) return { status: 202, json: current };
+      if (path.endsWith("/cancel")) { current = { ...current, status: "CANCELLED", cancel_requested: true }; return { json: current }; }
+      if (path.endsWith("/resume")) { current = { ...current, status: "COMPLETED", cancel_requested: false, steps: current.steps.map((s) => ({ ...s, status: "VERIFIED" })) }; return { status: 202, json: current }; }
+      if (path.endsWith("/audit")) return { json: { checkpoints: [{ revision: "0", status: "PENDING", recorded_at: "2026-12-07T00:00:00Z", detail: { step_changes: [] } }], controls: [{ kind: "CANCEL_REQUESTED", recorded_at: "2026-12-07T00:01:00Z" }], next_revision: "0" } };
+      if (path.endsWith("/sync")) return { json: current.status === "COMPLETED" ? { captured: true, next_step: null, items: [
+        { request_id: "request1", directory: { step_index: 0, directory_id: "9007199254740993", name: "ABP-123", absolute_path: "/Archive/ABP-123" }, task: { task_id: "a", root_id: "20", root_path: "/Archive", relative_path: "ABP-123" }, status: "ACCEPTED", issue_code: null, sync_run: { id: "sync1", status: "COMPLETED" } },
+        { request_id: "request2", directory: { step_index: 3, directory_id: "9007199254740994", name: "MUKD-586", absolute_path: "/Archive/MUKD-586" }, task: { task_id: "a", root_id: "20", root_path: "/Archive", relative_path: "MUKD-586" }, status: "PENDING", issue_code: "task_disabled", sync_run: null },
+      ] } : { captured: false, next_step: null, items: [] } };
+      if (path === "/api/v1/organizer/executions/exec1") return { json: current };
+    },
+  });
+  await go(page,"storage/organizer");
+  await page.getByRole("button",{name:"预演整理计划"}).click();
+  await page.getByLabel("选择 ABP-123-ch",{exact:true}).check();
+  const execute=page.getByRole("button",{name:"执行选中整理（1）"});
+  assert.equal(await execute.isEnabled(),true);
+  await execute.click();
+  let dialog=page.getByRole("dialog",{name:"确认操作"});
+  await dialog.getByRole("button",{name:"取消",exact:true}).click();
+  assert.equal(requests.some((r)=>r.path.endsWith("/execute")),false);
+  await execute.click();
+  dialog=page.getByRole("dialog",{name:"确认操作"});
+  await dialog.getByRole("button",{name:"确认",exact:true}).click();
+  await page.getByRole("heading",{name:"整理执行记录",exact:true}).waitFor();
+  await page.getByText("已核验 1 / 3 步 · 修订 3",{exact:true}).waitFor();
+  assert.deepEqual(requests.find((r)=>r.path.endsWith("/execute")).body,{plan_hash:"a".repeat(64),selected_item_ids:["ready"]});
+  assert.equal(await execute.isDisabled(),true);
+  await page.getByRole("button",{name:"请求取消整理",exact:true}).click();
+  await page.getByText("已取消",{exact:true}).waitFor();
+  assert.deepEqual(requests.find((r)=>r.path.endsWith("/cancel")).body,{});
+  await page.getByRole("button",{name:"核对并继续",exact:true}).click();
+  await page.getByRole("dialog",{name:"确认操作"}).getByRole("button",{name:"确认",exact:true}).click();
+  await page.getByText("已完成",{exact:true}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"核对并继续",exact:true}).count(),0);
+  const sync = page.getByLabel("归档后的同步状态", { exact: true });
+  await sync.getByRole("button", { name: "刷新同步状态", exact: true }).click();
+  await sync.getByText("同步已受理", { exact: true }).waitFor();
+  await sync.getByText("任务停用，等待启用", { exact: true }).waitFor();
+  assert.equal(await sync.getByRole("link", { name: "同步已完成 · 查看同步运行" }).getAttribute("href"), "#/activity/runs?run_id=sync1");
+  await page.getByRole("button",{name:"查看逐步审计",exact:true}).click();
+  await page.getByLabel("整理逐步审计").getByText("2026-12-07T00:01:00Z · 请求取消",{exact:true}).waitFor();
+  await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
+  for (const width of [390,1440]) {
+    await page.setViewportSize({width,height:width===390?844:900});
+    await page.evaluate(()=>window.scrollTo(0,0));
+    for (const theme of ["light","dark"]) {
+      await page.evaluate((next)=>{document.documentElement.dataset.theme=next;},theme);
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+      await page.screenshot({path:new URL(`../../target/web-console-review/organizer-execution-${width}-${theme}.png`,import.meta.url).pathname,fullPage:true,animations:"disabled"});
+    }
+  }
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+});
+
+
+test("organizer sync status paginates readonly requests and keeps review separate from archive success", async (t) => {
+  const queries = [];
+  const e = { execution_id: "sync-exec", preview_run_id: "op1", rule_id: "org1", environment: "OPEN115", revision: "10", status: "COMPLETED", plan_hash: "a".repeat(64), selected_item_ids: ["ready"], cancel_requested: false, failure: null, write_enabled: false, commands: [{ kind: "CREATE_DIRECTORY", parent_id: "20", name: "ABP-123" }], steps: [{ status: "VERIFIED", accepted: true, created_id: "9007199254740993", observed_mtime: null }] };
+  const item = (request_id, status, issue_code, sync_run = null) => ({ request_id, status, issue_code, sync_run, directory: { step_index: 0, directory_id: "9007199254740993", name: "ABP-123", absolute_path: "/Archive/ABP-123" }, task: { task_id: "a", root_id: "20", root_path: "/Archive", relative_path: "ABP-123" } });
+  const page = await consolePage(t, {
+    extra: { "/api/v1/organizer/rules": { rules: [{ ...organizerRule, config: organizerConfig }], write_enabled: false } },
+    handle: async (req) => {
+      const url = new URL(req.url());
+      if (url.pathname.endsWith("/plan")) return { json: { ...organizerPlan, execution: e, cleanup_mode: "KEEP" } };
+      if (url.pathname.endsWith("/sync")) {
+        assert.equal(req.method(), "GET");
+        queries.push(url.searchParams.get("after_step"));
+        return { json: url.searchParams.get("after_step") === "-1" ? { captured: true, next_step: 5, items: [item("pending", "PENDING", "task_busy"), item("skip", "SKIPPED", "auto_sync_disabled")] } : { captured: true, next_step: null, items: [item("review", "NEEDS_REVIEW", "archive_root_changed", { id: "retained-run", status: "ABORTED_ERROR" }), item("no-match", "NO_MATCH", null)] } };
+      }
+      if (url.pathname === "/api/v1/organizer/executions/sync-exec") return { json: e };
+    },
+  });
+  await go(page, "storage/organizer");
+  await page.getByRole("button", { name: "预演整理计划", exact: true }).click();
+  await page.getByRole("button", { name: "查看此计划的执行", exact: true }).click();
+  const sync = page.getByLabel("归档后的同步状态", { exact: true });
+  await sync.getByText("任务忙，等待下次派发", { exact: true }).waitFor();
+  await sync.getByText("完成时未启用自动同步", { exact: true }).waitFor();
+  await sync.getByRole("button", { name: "下一页同步", exact: true }).click();
+  await sync.getByText("同步待人工核对", { exact: true }).waitFor();
+  await sync.getByText("没有匹配的同步任务", { exact: true }).waitFor();
+  assert.equal(await sync.getByRole("link", { name: "同步已中止 · 查看同步运行" }).getAttribute("href"), "#/activity/runs?run_id=retained-run");
+  assert.equal(await sync.getByRole("button", { name: "下一页同步", exact: true }).isDisabled(), true);
+  await page.getByText("已完成", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "核对并继续", exact: true }).count(), 0);
+  await sync.getByRole("button", { name: "同步第一页", exact: true }).click();
+  await sync.getByText("等待同步", { exact: true }).waitFor();
+  assert.ok(queries.includes("-1") && queries.includes("5"));
 });

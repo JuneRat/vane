@@ -1,0 +1,146 @@
+//! Real PG18 persistence; all provider reads use the offline StorageDriver mock.
+use super::*;
+use serde_json::json;
+use uuid::Uuid;
+use vane_db::repos::organizer;
+
+fn chains(fx: &Fixture) {
+    *fx.storage.ancestors.lock().unwrap() = Some(vec![
+        (
+            "10".into(),
+            vec![("0".into(), "".into()), ("10".into(), "Inbox".into())],
+        ),
+        (
+            "20".into(),
+            vec![("0".into(), "".into()), ("20".into(), "Archive".into())],
+        ),
+        (
+            "30".into(),
+            vec![("0".into(), "".into()), ("30".into(), "Trash".into())],
+        ),
+        (
+            "11".into(),
+            vec![
+                ("0".into(), "".into()),
+                ("10".into(), "Inbox".into()),
+                ("11".into(), "Child".into()),
+            ],
+        ),
+        (
+            "40".into(),
+            vec![("0".into(), "".into()), ("40".into(), "Other".into())],
+        ),
+    ]);
+}
+
+fn draft(account: AccountId) -> serde_json::Value {
+    json!({"name":"Inbox rule","account_id":account.to_string(),"source_dir_id":"10","source_dir_path":"/Inbox",
+        "target_dir_id":"20","target_dir_path":"/Archive","config":{"cleanup_mode":"DELETE"}})
+}
+
+async fn create(fx: &Fixture, account: AccountId) -> Uuid {
+    let (status, body) = admin_call(
+        fx.app.clone(),
+        "POST",
+        "/api/v1/organizer/rules",
+        Some(TOKEN),
+        Some(draft(account)),
+    )
+    .await;
+    assert_eq!(status, 201, "{body}");
+    Uuid::parse_str(body["id"].as_str().unwrap()).unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn organizer_crud_preview_persistence_and_write_gate() {
+    event_cases::with_event_database(|pool|async move {
+        let fx=fixture(&pool).await;chains(&fx);
+        let account=create_account(&fx.app,"organizer-account").await;
+        let id=create(&fx,account).await;
+        fx.storage.dirs.lock().unwrap().insert("10".into(),vec![sfile("100","ABP-123-ch.mp4",4_294_967_296,"play1"),sfile("101","ABP-123-ch.srt",100,"play2")]);
+        let before=fx.storage.download_calls().len();
+        let (status,plan)=admin_call(fx.app.clone(),"POST",&format!("/api/v1/organizer/rules/{id}/plan"),Some(TOKEN),None).await;
+        assert_eq!(status,200,"{plan}");assert_eq!(plan["items"][0]["status"],"READY");
+        assert_eq!(plan["items"][0]["files"][0]["target_name"],"ABP-123-C.mp4");
+        let run=plan["run_id"].as_str().unwrap();
+        let (status,saved)=admin_call(fx.app.clone(),"GET",&format!("/api/v1/organizer/runs/{run}"),Some(TOKEN),None).await;
+        assert_eq!(status,200);assert_eq!(saved,plan);
+        let (status,blocked)=admin_call(fx.app.clone(),"POST",&format!("/api/v1/organizer/runs/{run}/execute"),Some(TOKEN),Some(json!({"plan_hash":plan["plan_hash"],"selected_item_ids":[plan["items"][0]["item_id"]]}))).await;
+        assert_eq!(status,409);assert_eq!(blocked["error"]["code"],"organizer_write_disabled");
+        assert_eq!(fx.storage.download_calls().len(),before);
+        let (_,list)=admin_call(fx.app.clone(),"GET","/api/v1/organizer/rules",Some(TOKEN),None).await;
+        assert_eq!(list["rules"][0]["latest_run"]["run_id"],run);assert_eq!(list["write_enabled"],false);
+        let (status,updated)=admin_call(fx.app.clone(),"PATCH",&format!("/api/v1/organizer/rules/{id}"),Some(TOKEN),Some(json!({"name":"Renamed rule"}))).await;
+        assert_eq!(status,200,"{updated}");assert_eq!(updated["config"]["cleanup_mode"],"DELETE");
+        // Persist a custom, ordered capture pipeline; saved previews retain their original configuration.
+        let mut config: vane_core::organizer::OrganizerRuleConfig = serde_json::from_value(updated["config"].clone()).unwrap();
+        config.filename_pipeline.steps = vec![vane_core::organizer::RenameStep { name: "custom".into(), enabled: true, operation: vane_core::organizer::RenameOperation::Replace { pattern: "^(.*)-ch$".into(), replacement: "${1}-字幕".into(), replace_all: true, require_match: true } }];
+        let config_json = serde_json::to_value(&config).unwrap();
+        let (status,updated)=admin_call(fx.app.clone(),"PATCH",&format!("/api/v1/organizer/rules/{id}"),Some(TOKEN),Some(json!({"config":config_json}))).await;
+        assert_eq!(status,200,"{updated}");assert_eq!(updated["config"],config_json);
+        let (status,custom)=admin_call(fx.app.clone(),"POST",&format!("/api/v1/organizer/rules/{id}/plan"),Some(TOKEN),None).await;
+        assert_eq!(status,200,"{custom}");assert_eq!(custom["items"][0]["files"][0]["target_name"],"ABP-123-字幕.mp4");assert_ne!(custom["plan_hash"],plan["plan_hash"]);
+        let (status,restored)=admin_call(fx.app.clone(),"GET",&format!("/api/v1/organizer/runs/{}",custom["run_id"].as_str().unwrap()),Some(TOKEN),None).await;
+        assert_eq!(status,200);assert_eq!(restored,custom);
+        let (status,original)=admin_call(fx.app.clone(),"GET",&format!("/api/v1/organizer/runs/{run}"),Some(TOKEN),None).await;
+        assert_eq!(status,200);assert_eq!(original,plan);
+        let (status,_)=admin_call(fx.app.clone(),"DELETE",&format!("/api/v1/organizer/rules/{id}"),Some(TOKEN),None).await;
+        assert_eq!(status,204);assert!(organizer::get_plan(&pool,Uuid::parse_str(run).unwrap()).await.unwrap().is_none());
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn organizer_rejects_root_overlap_wrong_paths_and_busy_rules() {
+    event_cases::with_event_database(|pool|async move {
+        let fx=fixture(&pool).await;chains(&fx);
+        let account=create_account(&fx.app,"organizer-safety").await;
+        for patch in [json!({"source_dir_id":"0","source_dir_path":"/"}),json!({"source_dir_id":"00"}),json!({"config":{"filename_pipeline":{"input":"VIDEO_STEM","steps":[{"name":"bad","operation":{"kind":"REPLACE","pattern":"(","replacement":""}}]}}}),json!({"config":{"cleanup_mode":"MOVE_TO_TRASH_DIR"}})] {
+            let mut body=draft(account);body.as_object_mut().unwrap().extend(patch.as_object().unwrap().clone());
+            assert_eq!(admin_call(fx.app.clone(),"POST","/api/v1/organizer/rules",Some(TOKEN),Some(body)).await.0,400);
+        }
+        let mut body=draft(account);body["target_dir_id"]=json!("11");body["target_dir_path"]=json!("/Inbox/Child");
+        let (status,error)=admin_call(fx.app.clone(),"POST","/api/v1/organizer/rules",Some(TOKEN),Some(body)).await;
+        assert_eq!(status,409);assert_eq!(error["error"]["code"],"organizer_root_overlap");
+        let mut body=draft(account);body["source_dir_path"]=json!("/Pretend");
+        assert_eq!(admin_call(fx.app.clone(),"POST","/api/v1/organizer/rules",Some(TOKEN),Some(body)).await.0,409);
+        let id=create(&fx,account).await;
+        let guard=PgAdvisoryLockGuard::acquire(&pool,LockDomain::Organizer,id).await.unwrap();
+        for method_path in [("POST",format!("/api/v1/organizer/rules/{id}/plan")),("DELETE",format!("/api/v1/organizer/rules/{id}")),("PATCH",format!("/api/v1/organizer/rules/{id}"))] {
+            let body=(method_path.0=="PATCH").then(||json!({"name":"Busy"}));
+            let (status,error)=admin_call(fx.app.clone(),method_path.0,&method_path.1,Some(TOKEN),body).await;
+            assert_eq!(status,409);assert_eq!(error["error"]["code"],"organizer_busy");
+        }
+        guard.unlock().await.unwrap();
+        // Source ownership is checked in both directions, including disabled tasks.
+        let (status,error)=admin_call(fx.app.clone(),"POST","/api/v1/sync-tasks",Some(TOKEN),Some(json!({"name":"Overlap","account_id":account.to_string(),"remote_root_id":"11","remote_root_path":"/Inbox/Child","local_root":format!("{}/overlap",fx.root())}))).await;
+        assert_eq!(status,409,"{error}");assert_eq!(error["error"]["code"],"organizer_root_overlap");
+        let (status,task)=admin_call(fx.app.clone(),"POST","/api/v1/sync-tasks",Some(TOKEN),Some(json!({"name":"Allowed archive","account_id":account.to_string(),"remote_root_id":"20","remote_root_path":"/Archive","local_root":format!("{}/archive",fx.root())}))).await;
+        assert_eq!(status,201,"{task}");
+        let (status,error)=admin_call(fx.app.clone(),"PATCH",&format!("/api/v1/organizer/rules/{id}"),Some(TOKEN),Some(json!({"source_dir_id":"20","source_dir_path":"/Archive","target_dir_id":"40","target_dir_path":"/Other"}))).await;
+        assert_eq!(status,409,"{error}");
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn organizer_snapshot_tampering_and_upstream_failures_leave_no_partial_plan() {
+    event_cases::with_event_database(|pool|async move {
+        let fx=fixture(&pool).await;chains(&fx);
+        let account=create_account(&fx.app,"organizer-fault").await;let id=create(&fx,account).await;
+        fx.storage.dirs.lock().unwrap().insert("10".into(),vec![sfile("100","ABP-123.mp4",4_294_967_296,"play1")]);
+        for _ in 0..4 { fx.storage.listing_errors.lock().unwrap().push_back(vane_drivers::DriverError::Protocol("must-not-echo-secret".into())); }
+        let (status,error)=admin_call(fx.app.clone(),"POST",&format!("/api/v1/organizer/rules/{id}/plan"),Some(TOKEN),None).await;
+        assert_eq!(status,502);assert!(!error.to_string().contains("must-not-echo-secret"));
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM organizer_runs").fetch_one(&pool).await.unwrap();assert_eq!(count,0);
+        fx.storage.listing_errors.lock().unwrap().clear();
+        let (status,plan)=admin_call(fx.app.clone(),"POST",&format!("/api/v1/organizer/rules/{id}/plan"),Some(TOKEN),None).await;
+        assert_eq!(status,200,"{plan}");let run=Uuid::parse_str(plan["run_id"].as_str().unwrap()).unwrap();
+        sqlx::query("UPDATE organizer_runs SET plan_json=jsonb_set(plan_json,'{entries,0,size_bytes}','\"1\"') WHERE id=$1").bind(run).execute(&pool).await.unwrap();
+        assert!(organizer::get_plan(&pool,run).await.is_err());
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}

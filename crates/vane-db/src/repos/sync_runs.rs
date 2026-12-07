@@ -18,7 +18,7 @@ use crate::{
 
 const COLUMNS: &str =
     "id, task_id, run_seq, mode, status, failed_dirs, baseline_video_count, baseline_meta_count,
-    bfs_checkpoint, stats, error_summary, started_at, finished_at, cancel_requested, progress, scope_path";
+    bfs_checkpoint, stats, error_summary, started_at, finished_at, cancel_requested, progress, scope_path, requested_target_id";
 
 /// Bounded retention. Active/paused runs and every unresolved/referring audit
 /// record remain protected; event totals live independently of this history.
@@ -43,6 +43,7 @@ pub async fn prune_history(pool: &PgPool, days: u32, count: u32) -> Result<u64> 
         WHERE (($1>0 AND r.finished_at<NOW()-make_interval(days=>$1)) OR ($2>0 AND k.rank>$2))
         AND NOT EXISTS(SELECT 1 FROM pending_deletes p WHERE p.sync_run_id=r.id)
         AND NOT EXISTS(SELECT 1 FROM task_event_jobs j WHERE j.last_run_id=r.id AND (j.pending OR j.needs_review OR j.run_generation IS NOT NULL))
+        AND NOT EXISTS(SELECT 1 FROM organizer_sync_requests q WHERE q.id=r.id)
         ORDER BY r.finished_at,r.id LIMIT 1000 FOR UPDATE OF r SKIP LOCKED
     ) DELETE FROM sync_runs WHERE id IN(SELECT id FROM candidates)")
         .bind(days as i32).bind(i64::from(count)).bind(statuses).execute(pool).await?.rows_affected())
@@ -79,8 +80,76 @@ pub async fn start_with_checkpoint(
     baseline_meta: u32,
     checkpoint: Option<&Value>,
 ) -> Result<NewRun> {
+    allocate_run(
+        pool,
+        task_id,
+        mode,
+        baseline_video,
+        baseline_meta,
+        checkpoint,
+        Allocation {
+            id: Uuid::now_v7(),
+            scope_path: if mode == SyncRunMode::Full {
+                checkpoint
+                    .and_then(|v| v.get("target"))
+                    .and_then(Value::as_str)
+            } else {
+                None
+            },
+            requested_target_id: None,
+        },
+    )
+    .await
+}
+
+/// Durable identity for a caller-owned path request. The caller holds the task
+/// lock and checks for an existing row before allocating this fixed ID.
+pub async fn start_path_request(
+    pool: &PgPool,
+    task_id: TaskId,
+    id: SyncRunId,
+    relative_path: &str,
+    target_id: &str,
+    checkpoint: &Value,
+) -> Result<NewRun> {
+    vane_core::path::validate_relative_path(relative_path)?;
+    vane_core::ids::FileId::new(target_id)?;
+    if target_id == "0" || checkpoint.get("target").and_then(Value::as_str) != Some(relative_path) {
+        return Err(DbError::invariant("invalid fixed path request"));
+    }
+    allocate_run(
+        pool,
+        task_id,
+        SyncRunMode::PathTrigger,
+        0,
+        0,
+        Some(checkpoint),
+        Allocation {
+            id: id.as_uuid(),
+            scope_path: Some(relative_path),
+            requested_target_id: Some(target_id),
+        },
+    )
+    .await
+}
+
+struct Allocation<'a> {
+    id: Uuid,
+    scope_path: Option<&'a str>,
+    requested_target_id: Option<&'a str>,
+}
+
+async fn allocate_run(
+    pool: &PgPool,
+    task_id: TaskId,
+    mode: SyncRunMode,
+    baseline_video: u32,
+    baseline_meta: u32,
+    checkpoint: Option<&Value>,
+    allocation: Allocation<'_>,
+) -> Result<NewRun> {
     let mut tx = pool.begin().await?;
-    let id = Uuid::now_v7();
+    let id = allocation.id;
     let run_seq: i64 = sqlx::query_scalar(
         "UPDATE sync_tasks SET last_run_seq = last_run_seq + 1, updated_at = NOW() WHERE id = $1 RETURNING last_run_seq",
     )
@@ -89,8 +158,8 @@ pub async fn start_with_checkpoint(
     .await?
     .ok_or_else(|| DbError::invariant("sync task vanished while allocating run_seq"))?;
     sqlx::query(
-        "INSERT INTO sync_runs (id, task_id, run_seq, mode, status, baseline_video_count, baseline_meta_count, bfs_checkpoint, scope_path)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        "INSERT INTO sync_runs (id, task_id, run_seq, mode, status, baseline_video_count, baseline_meta_count, bfs_checkpoint, scope_path, requested_target_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(id)
     .bind(task_id.as_uuid())
@@ -100,7 +169,8 @@ pub async fn start_with_checkpoint(
     .bind(i32::try_from(baseline_video).map_err(|_| DbError::invariant("baseline exceeds i32"))?)
     .bind(i32::try_from(baseline_meta).map_err(|_| DbError::invariant("baseline exceeds i32"))?)
     .bind(checkpoint)
-    .bind(if mode == SyncRunMode::Full { checkpoint.and_then(|v|v.get("target")).and_then(Value::as_str) } else { None })
+    .bind(allocation.scope_path)
+    .bind(allocation.requested_target_id)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -110,6 +180,14 @@ pub async fn start_with_checkpoint(
     })
 }
 
+/// Used under the task lock by fixed requests: no other paused or orphaned
+/// running request may be implicitly consumed or superseded.
+pub async fn has_other_unsettled(pool: &PgPool, task_id: TaskId, id: SyncRunId) -> Result<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sync_runs WHERE task_id=$1 AND id<>$2 AND status=ANY($3::text[]))")
+        .bind(task_id.as_uuid()).bind(id.as_uuid()).bind(vec![SyncRunStatus::Running.as_str(),SyncRunStatus::PausedCooldown.as_str()])
+        .fetch_one(pool).await?)
+}
+
 /// Fetch one run.
 pub async fn get(pool: &PgPool, id: SyncRunId) -> Result<Option<SyncRunRow>> {
     sqlx::query_as(&format!("SELECT {COLUMNS} FROM sync_runs WHERE id = $1"))
@@ -117,6 +195,18 @@ pub async fn get(pool: &PgPool, id: SyncRunId) -> Result<Option<SyncRunRow>> {
         .fetch_optional(pool)
         .await
         .map_err(Into::into)
+}
+
+/// Ordinary work cannot implicitly resume a caller-owned fixed path request.
+pub async fn has_caller_owned_unsettled(
+    pool: &PgPool,
+    task_id: TaskId,
+    owner: Option<SyncRunId>,
+) -> Result<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sync_runs WHERE task_id=$1 AND requested_target_id IS NOT NULL AND ($2::uuid IS NULL OR id<>$2) AND status=ANY($3::varchar[]))")
+        .bind(task_id.as_uuid()).bind(owner.map(|id|id.as_uuid()))
+        .bind(vec![SyncRunStatus::Running.as_str(),SyncRunStatus::PausedCooldown.as_str()])
+        .fetch_one(pool).await?)
 }
 
 /// The resumable (`PAUSED_COOLDOWN`) run of a task, if any.
@@ -129,15 +219,15 @@ pub async fn paused_run(pool: &PgPool, task_id: TaskId) -> Result<Option<SyncRun
         .map_err(Into::into)
 }
 
-/// Enforce "at most one resumable run per task": every `PAUSED_COOLDOWN` run
-/// except the newest is aborted (reason `superseded`) and its staging rows are
+/// Enforce "at most one ordinary resumable run per task": every ordinary
+/// `PAUSED_COOLDOWN` run except the newest is aborted (reason `superseded`) and its staging rows are
 /// deleted, in one transaction, so `sync_run_items` can never be orphaned by a
 /// newer run that was started while an older one was paused. Returns the number
-/// of runs superseded.
+/// of runs superseded. Fixed path requests retain their producer's recovery.
 pub async fn supersede_extra_paused(pool: &PgPool, task_id: TaskId) -> Result<u64> {
     let mut tx = pool.begin().await?;
     let stale: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM sync_runs WHERE task_id = $1 AND status = $2 ORDER BY run_seq DESC OFFSET 1",
+        "SELECT id FROM sync_runs WHERE task_id = $1 AND status = $2 AND requested_target_id IS NULL ORDER BY run_seq DESC OFFSET 1",
     )
     .bind(task_id.as_uuid())
     .bind(SyncRunStatus::PausedCooldown.as_str())

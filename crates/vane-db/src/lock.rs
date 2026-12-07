@@ -38,6 +38,10 @@ pub enum LockDomain {
     AccountEvents = 0x04,
     /// Global task-root registry; acquired transactionally while roots are checked and written.
     SyncRoots = 0x05,
+    /// One preview or configuration mutation per inbox organizer rule.
+    Organizer = 0x06,
+    /// One durable organizer-to-sync delivery request at a time.
+    OrganizerSync = 0x07,
 }
 
 impl LockDomain {
@@ -56,6 +60,8 @@ impl fmt::Display for LockDomain {
             Self::Prewarm => "prewarm",
             Self::AccountEvents => "account_events",
             Self::SyncRoots => "sync_roots",
+            Self::Organizer => "organizer",
+            Self::OrganizerSync => "organizer_sync",
         })
     }
 }

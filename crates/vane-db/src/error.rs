@@ -11,7 +11,7 @@ pub enum DbError {
     /// Unique constraint violated (SQLSTATE `23505`).
     #[error("unique constraint violated: {0}")]
     UniqueViolation(String),
-    /// Foreign key constraint violated (SQLSTATE `23503`).
+    /// Foreign key constraint violated (`23503`) or restricted deletion (`23001`).
     #[error("foreign key constraint violated: {0}")]
     ForeignKeyViolation(String),
     /// Any other driver/protocol error.
@@ -45,6 +45,7 @@ core_error_from!(
     vane_core::crypto::CryptoError,
     vane_core::credentials::CredentialError,
     vane_core::entity::InvariantError,
+    vane_core::organizer::OrganizerError,
 );
 
 impl From<sqlx::Error> for DbError {
@@ -55,7 +56,7 @@ impl From<sqlx::Error> for DbError {
                     let constraint = db.constraint().unwrap_or("?").to_owned();
                     return Self::UniqueViolation(constraint);
                 }
-                Some("23503") => {
+                Some("23503" | "23001") => {
                     let constraint = db.constraint().unwrap_or("?").to_owned();
                     return Self::ForeignKeyViolation(constraint);
                 }

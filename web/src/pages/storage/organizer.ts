@@ -1,0 +1,162 @@
+export type CleanupMode = "KEEP" | "DELETE" | "MOVE_TO_TRASH_DIR";
+export type NamingInput = "VIDEO_STEM" | "DIRECTORY_NAME" | "MATCHED_SOURCE" | "FOLDER_NAME";
+export type RenameOperation =
+  | { kind: "REPLACE"; pattern: string; replacement: string; replace_all: boolean; require_match: boolean }
+  | { kind: "EXTRACT"; pattern: string; replacement: string }
+  | { kind: "UPPERCASE" | "LOWERCASE" };
+export type RenameStep = { name: string; enabled: boolean; operation: RenameOperation };
+export type RenamePipeline = { input: NamingInput; steps: RenameStep[] };
+export type OrganizerConfig = {
+  version: 2;
+  min_video_bytes: number;
+  folder_pipeline: RenamePipeline;
+  filename_pipeline: RenamePipeline;
+  folder_fallback_to_directory: boolean;
+  cleanup_mode: CleanupMode;
+};
+const replace = (name: string, pattern: string, replacement: string): RenameStep => ({ name, enabled: true, operation: { kind: "REPLACE", pattern, replacement, replace_all: true, require_match: false } });
+const extract = (name: string, pattern: string, replacement: string): RenameStep => ({ name, enabled: true, operation: { kind: "EXTRACT", pattern, replacement } });
+const clean = [replace("去广告域名", String.raw`(?i)[a-z0-9.-]+\.com@`, ""), replace("去方括号标签", String.raw`\[[^\]]*\]`, "")];
+const uppercase: RenameStep = { name: "转大写", enabled: true, operation: { kind: "UPPERCASE" } };
+/** Editable example configuration; the backend alone evaluates naming. */
+export const defaultOrganizerConfig: OrganizerConfig = {
+  version: 2, min_video_bytes: 104857600, cleanup_mode: "KEEP", folder_fallback_to_directory: true,
+  folder_pipeline: { input: "VIDEO_STEM", steps: [...clean, extract("提取编号", String.raw`(?i)\b([a-z]{2,8}-[0-9]{2,6})\b`, "${1}"), uppercase] },
+  filename_pipeline: { input: "MATCHED_SOURCE", steps: [...clean, uppercase,
+    replace("中文标记", String.raw`\b(?:CH|CHINESE)\b`, "C"),
+    replace("合并连续中文标记", String.raw`(?:-C){2,}\b`, "-C"),
+    replace("数字分片标记", String.raw`-(?:CD|DISC|DISK|PART|PT)[-_ ]?0*([1-9][0-9]?)\b`, "-CD${1}"),
+    replace("字母 A 分片", "-A$", "-CD1"), replace("字母 B 分片", "-B$", "-CD2"), replace("字母 D 分片", "-D$", "-CD4"),
+    replace("末尾数字分片", String.raw`^([A-Z]{2,8}-[0-9]{2,6}.*)-0*([1-9][0-9]?)$`, "${1}-CD${2}"),
+    extract("保留编号与示例后缀", String.raw`\b([A-Z]{2,8}-[0-9]{2,6}(?:-(?:LTX|C|UC|4K|U|CD[1-9][0-9]?))*)\b`, "${1}"),
+  ] },
+};
+export const namingInputs: Record<NamingInput, string> = {
+  VIDEO_STEM: "原视频名（不含扩展名）", DIRECTORY_NAME: "下载目录名",
+  MATCHED_SOURCE: "产出文件夹名的原名称", FOLDER_NAME: "管道产出的文件夹名",
+};
+export type NamingTrace = {
+  source_id: string; source_name: string; target: "FOLDER" | "FILENAME"; input_source: NamingInput;
+  input: string; output: string | null; status: string;
+  steps: { index: number; name: string; input: string; output: string | null; status: string }[];
+};
+export type OrganizerDraft = {
+  name: string;
+  account_id: string;
+  source_dir_id: string;
+  source_dir_path: string;
+  target_dir_id: string;
+  target_dir_path: string;
+  trash_dir_id: string | null;
+  trash_dir_path: string | null;
+  config: OrganizerConfig;
+  auto_trigger_sync: boolean;
+};
+export type OrganizerRule = OrganizerDraft & {
+  id: string;
+  latest_run: { run_id: string; status: string; stats: { ready: number; items: number } } | null;
+};
+export type OrganizerRules = { rules: OrganizerRule[]; write_enabled: boolean; write_block_reason: string | null };
+export type OrganizerEntry = {
+  file_id: string;
+  parent_id: string;
+  name: string;
+  relative_path: string;
+  is_dir: boolean;
+  size_bytes: string;
+  sha1: string | null;
+  mtime: string | null;
+};
+export type OrganizerItem = {
+  item_id: string;
+  source: { source_id: string; source_name: string; is_dir: boolean };
+  status: string;
+  folder_name: string | null;
+  files: { source: OrganizerEntry; target_name: string; subtitle: boolean }[];
+  cleanup: OrganizerEntry[];
+  remove_source_dir: boolean;
+};
+export type OrganizerPlan = {
+  run_id?: string;
+  rule_id?: string;
+  plan_hash: string;
+  items: OrganizerItem[];
+  write_enabled?: boolean;
+  cleanup_mode?: CleanupMode;
+  execution_supported_item_ids?: string[];
+  execution?: OrganizerExecution | null;
+  traces?: NamingTrace[];
+};
+export type OrganizerExecution = {
+  execution_id: string; preview_run_id: string; rule_id: string; plan_hash: string;
+  environment: "OFFLINE" | "OPEN115"; revision: string;
+  status: "PENDING" | "RUNNING" | "COMPLETED" | "CANCELLED" | "PAUSED_RATE_LIMIT" | "NEEDS_REVIEW" | "FAILED";
+  selected_item_ids: string[]; cancel_requested: boolean; failure: string | null; write_enabled: boolean;
+  steps: { status: string; accepted: boolean; created_id: string | null; observed_mtime: string | null }[];
+  commands: ({ kind: "CREATE_DIRECTORY"; parent_id: string; name: string } | { kind: "MOVE_FILE"; file_id: string; directory_step: number } | { kind: "RENAME_FILE"; file_id: string; directory_step: number; name: string })[];
+};
+export const executionStatuses: Record<OrganizerExecution["status"], string> = {
+  PENDING: "待执行", RUNNING: "执行中", COMPLETED: "已完成", CANCELLED: "已取消",
+  PAUSED_RATE_LIMIT: "限流暂停", NEEDS_REVIEW: "待核对", FAILED: "已停止",
+};
+export type OrganizerSyncPage = {
+  captured: boolean; next_step: number | null;
+  items: {
+    request_id: string;
+    directory: { step_index: number; directory_id: string; name: string; absolute_path: string };
+    task: { task_id: string; root_id: string; root_path: string; relative_path: string } | null;
+    status: "PENDING" | "ACCEPTED" | "SKIPPED" | "NO_MATCH" | "NEEDS_REVIEW";
+    issue_code: string | null;
+    sync_run: { id: string; status: string } | null;
+  }[];
+};
+export const organizerStatuses: Record<string, string> = {
+  READY: "可执行",
+  SKIP_UNMATCHED: "未命中管道规则",
+  SKIP_AMBIGUOUS_FOLDER: "文件夹名有歧义",
+  SKIP_FILENAME_CONFLICT: "视频名无法唯一区分",
+  SKIP_AMBIGUOUS_SUBTITLES: "字幕冲突",
+  SKIP_TARGET_EXISTS: "目标已存在",
+  SKIP_PLAN_CONFLICT: "计划内目标冲突",
+  SKIP_INVALID_NAME: "目标名称无效",
+};
+
+/** Local sample transport only; naming decisions always come from vane-core. */
+export function organizerSamples(text: string, minimum: number): OrganizerEntry[] {
+  const entries = new Map<string, OrganizerEntry>();
+  const explicit = new Set<string>();
+  const add = (path: string, isDir: boolean, size: string): OrganizerEntry => {
+    const found = entries.get(path);
+    if (found) {
+      if (!found.is_dir || !isDir) throw new Error("样本路径重复或文件与目录重名");
+      return found;
+    }
+    const slash = path.lastIndexOf("/");
+    const parent = slash < 0 ? null : add(path.slice(0, slash), true, "0");
+    const entry: OrganizerEntry = {
+      file_id: String(entries.size + 100), parent_id: parent?.file_id || "99",
+      name: path.slice(slash + 1), relative_path: path, is_dir: isDir,
+      size_bytes: size, sha1: null, mtime: null,
+    };
+    entries.set(path, entry);
+    if (entries.size > 256) throw new Error("样本最多 256 个文件及目录");
+    return entry;
+  };
+  for (const line of text.split("\n").map((s) => s.trim()).filter(Boolean)) {
+    const parts = line.split("|");
+    if (parts.length > 2) throw new Error("每行使用 路径|字节数 格式");
+    const isDir = parts[0].endsWith("/");
+    const path = isDir ? parts[0].slice(0, -1) : parts[0];
+    if (path.length > 4096 || path.split("/").length > (isDir ? 8 : 9))
+      throw new Error("样本目录最多 8 层、路径最多 4096 字符");
+    if (!path || path.startsWith("/") || path.split("/").some((p) => !p || p === "." || p === ".."))
+      throw new Error("样本须为收件箱内的相对路径");
+    if (explicit.has(path)) throw new Error("样本路径重复");
+    explicit.add(path);
+    const size = isDir ? "0" : parts[1]?.trim() || String(Math.max(minimum, 104857600));
+    if (!/^\d{1,20}$/.test(size) || BigInt(size) > 18446744073709551615n) throw new Error("字节数须为 u64 范围的十进制整数");
+    add(path, isDir, size);
+  }
+  if (!entries.size) throw new Error("请先输入样本");
+  return [...entries.values()];
+}
