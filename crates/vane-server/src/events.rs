@@ -397,6 +397,13 @@ impl EventService {
                     .await
                     .map_err(|_| EventError::Transport)?
                     .is_some();
+            vane_db::repos::library_observations::prioritize(
+                &app.pool,
+                task.as_uuid(),
+                &request.directory_id,
+            )
+            .await
+            .map_err(|_| EventError::Transport)?;
             links.push(events::BatchLink {
                 job_id: job.id,
                 generation: job.generation,

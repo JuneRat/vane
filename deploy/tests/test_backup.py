@@ -14,7 +14,7 @@ spec.loader.exec_module(backup)
 
 class BackupIdentityInventory(unittest.TestCase):
     def test_snapshot_reads_identity_count_only_when_migration_exists(self):
-        for version in (14, 15, 16, 18, 19, 20, 21, 22, 23, 24):
+        for version in (14, 15, 16, 18, 19, 20, 21, 22, 23, 24, 25):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as root:
                 inventory = {"migrations": {str(v): "checksum" for v in range(1, version + 1)}}
                 lines = ["snapshot-id", json.dumps(inventory)]
@@ -32,6 +32,9 @@ class BackupIdentityInventory(unittest.TestCase):
                 proxy = {"proxy_grants": 2, "proxy_grant_servers": 3}
                 if version >= 24:
                     lines.append(json.dumps(proxy))
+                observations = {"library_observations": 2, "library_observation_objects": 12, "library_coverage": 3, "library_missing": 1}
+                if version >= 25:
+                    lines.append(json.dumps(observations))
                 stdin = io.StringIO()
                 with patch.object(backup.sp, "Popen") as popen, patch.object(backup.sp, "run") as run:
                     session = popen.return_value.__enter__.return_value
@@ -48,6 +51,8 @@ class BackupIdentityInventory(unittest.TestCase):
                     self.assertEqual(backup.LIBRARY_INVENTORY in observed[0], version >= 23)
                     self.assertEqual(result.get("proxy"), proxy if version >= 24 else None)
                     self.assertEqual(backup.PROXY_INVENTORY in observed[0], version >= 24)
+                    self.assertEqual(result.get("observations"), observations if version >= 25 else None)
+                    self.assertEqual(backup.OBSERVATION_INVENTORY in observed[0], version >= 25)
                     for required, table in backup.ORGANIZER_TABLES:
                         self.assertEqual(f"FROM public.{table}" in observed[0], version >= required)
                     self.assertIn("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", observed[0])

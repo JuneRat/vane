@@ -101,7 +101,73 @@ pub(super) struct Submit {
 fn view(request: &vane_library::Request) -> serde_json::Value {
     serde_json::json!({"request_id":request.id(),"run_id":request.id(),"task_id":request.target().binding.task_id,
         "path":request.target().relative_path,"directory_id":request.target().directory_id,
+        "source":match request.origin() { vane_library::Origin::Webhook(_)=>"webhook",vane_library::Origin::Organizer=>"organizer",vane_library::Origin::Scheduled=>"scheduled",vane_library::Origin::Event=>"event" },"scope":request.scope(),"actions":request.actions(),
         "state":request.state(),"issue":request.issue(),"cancel_requested":request.cancelled()})
+}
+
+#[derive(Deserialize)]
+pub(super) struct RequestPage {
+    after: Option<Uuid>,
+}
+#[derive(Deserialize)]
+pub(super) struct CoveragePage {
+    after: Option<String>,
+}
+pub(super) async fn admin_list(
+    State(state): State<Arc<AdminState>>,
+    Path(task): Path<Uuid>,
+    Query(query): Query<RequestPage>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let requests = repo::page(&state.app.pool, task, query.after)
+        .await
+        .map_err(error)?;
+    Ok(Json(
+        serde_json::json!({"items":requests.iter().map(view).collect::<Vec<_>>(),"next_cursor":requests.last().filter(|_|requests.len()==100).map(|r|r.id())}),
+    ))
+}
+pub(super) async fn coverage(
+    State(state): State<Arc<AdminState>>,
+    Path(task): Path<Uuid>,
+    Query(query): Query<CoveragePage>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if query
+        .after
+        .as_ref()
+        .is_some_and(|v| v.len() > 64 || FileId::new(v).is_err())
+    {
+        return Err(ApiError::bad_request("invalid coverage cursor"));
+    }
+    let items =
+        vane_db::repos::library_observations::coverage_page(&state.app.pool, task, query.after)
+            .await?;
+    Ok(Json(
+        serde_json::json!({"next_cursor":items.last().filter(|_|items.len()==100).map(|c|&c.directory_id),"items":items}),
+    ))
+}
+async fn admin_owned(state: &AdminState, task: Uuid, id: Uuid) -> ApiResult<vane_library::Request> {
+    repo::PgStore(state.app.pool.clone())
+        .get(id)
+        .await
+        .map_err(error)?
+        .filter(|r| r.target().binding.task_id == task)
+        .ok_or_else(|| ApiError::not_found("library request"))
+}
+pub(super) async fn admin_get(
+    State(state): State<Arc<AdminState>>,
+    Path((task, id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let request = admin_owned(&state, task, id).await?;
+    Ok(Json(
+        serde_json::json!({"request":view(&request),"observation":vane_db::repos::library_observations::get(&state.app.pool,id).await?}),
+    ))
+}
+pub(super) async fn admin_cancel(
+    State(state): State<Arc<AdminState>>,
+    Path((task, id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    admin_owned(&state, task, id).await?;
+    repo::cancel(&state.app.pool, id).await.map_err(error)?;
+    Ok(StatusCode::ACCEPTED)
 }
 pub(super) async fn submit(
     State(state): State<Arc<AdminState>>,

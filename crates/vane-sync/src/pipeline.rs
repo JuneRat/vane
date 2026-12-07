@@ -151,6 +151,9 @@ pub struct RunStats {
     pub missing_advanced: u64,
     /// Files unlinked.
     pub deleted: u64,
+    /// Missing objects retained because a current absence proof was unavailable.
+    #[serde(default)]
+    pub cleanup_deferred: u64,
     /// Files frozen into `pending_deletes`.
     pub frozen: u64,
     /// Empty directories removed after deletions.
@@ -403,6 +406,7 @@ pub(crate) struct RunCtx<'a> {
     /// Fixed requests reject a replacement directory at the same path.
     pub path_requested_id: Option<FileId>,
     pub repair: Option<crate::repair::RepairRequest>,
+    pub directory_request: Option<vane_library::Request>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -428,6 +432,13 @@ impl Default for MaterializeState {
 
 impl RunCtx<'_> {
     pub(crate) fn covers(&self, path: &str) -> bool {
+        if let Some(request) = &self.directory_request {
+            return vane_library::observation::contains(
+                request.scope(),
+                &request.target().relative_path,
+                path,
+            );
+        }
         self.mode == SyncRunMode::Full
             && self.path_target.as_deref().is_some_and(|scope| {
                 scope.is_empty()
@@ -1153,6 +1164,7 @@ struct RunSetup {
     limits: RateLimits,
     repair: Option<crate::repair::RepairRequest>,
     admitted: Option<SyncRunRow>,
+    directory_request: Option<vane_library::Request>,
 }
 
 /// A manual run admitted under its task lock. Moving it into a background
@@ -1213,6 +1225,104 @@ impl ReservedRun {
 }
 
 impl SyncEngine {
+    /// Explicit library scope and policy; the old run mode remains an adapter detail.
+    pub async fn try_reserve_library_request(
+        self: &Arc<Self>,
+        request: &vane_library::Request,
+    ) -> Result<PathRequestAdmission> {
+        let target = request.target();
+        if request.scope() == vane_library::Scope::Subtree {
+            return self
+                .try_reserve_path_request(
+                    TaskId::from_uuid(target.binding.task_id),
+                    SyncRunId::from_uuid(request.id()),
+                    &target.relative_path,
+                    &FileId::new(&target.directory_id)?,
+                )
+                .await;
+        }
+        target
+            .validate_scope(request.scope())
+            .map_err(|_| SyncError::Inconsistent("invalid directory request".into()))?;
+        let task = TaskId::from_uuid(target.binding.task_id);
+        let run_id = SyncRunId::from_uuid(request.id());
+        let guard = self.try_lock_task(task).await?;
+        let admission = async {
+            let existing = sync_runs::get(&self.pool, run_id).await?;
+            if let Some(row) = &existing {
+                if row.task_id != task.as_uuid()
+                    || row.mode()? != SyncRunMode::PathTrigger
+                    || row.library_scope()? != vane_library::Scope::Directory
+                    || row.scope_path.as_deref() != Some(target.relative_path.as_str())
+                    || row.requested_target_id.as_deref() != Some(target.directory_id.as_str())
+                    || (row.finished_at.is_none()
+                        && row
+                            .bfs_checkpoint
+                            .as_ref()
+                            .and_then(|cp| cp.get("directory_observation"))
+                            .and_then(serde_json::Value::as_bool)
+                            != Some(true))
+                {
+                    return Err(SyncError::Inconsistent(
+                        "directory run binding mismatch".into(),
+                    ));
+                }
+                if !matches!(
+                    row.status()?,
+                    SyncRunStatus::Running | SyncRunStatus::PausedCooldown
+                ) {
+                    return Ok(None);
+                }
+            }
+            if sync_runs::has_other_unsettled(&self.pool, task, run_id).await? {
+                return Err(SyncError::TaskBusy(task));
+            }
+            let mut setup = self
+                .prepare_run_for(
+                    task,
+                    RunOptions {
+                        mode: SyncRunMode::PathTrigger,
+                        ..RunOptions::default()
+                    },
+                    Some(&target.relative_path),
+                    Some(run_id),
+                )
+                .await?;
+            if let Some(quota) = accounts::quota_state(&self.pool, setup.task.account_id()).await?
+                && quota
+                    .sync_cooldown_until
+                    .is_some_and(|until| until > OffsetDateTime::now_utc())
+            {
+                return Err(SyncError::CoolingDown(task));
+            }
+            if let Some(row) = existing {
+                setup.paused = Some(row.clone());
+                setup.admitted = Some(row);
+            } else {
+                sync_runs::start_directory_request(&self.pool, request).await?;
+                setup.admitted = sync_runs::get(&self.pool, run_id).await?;
+            }
+            setup.directory_request = Some(request.clone());
+            Ok(Some(setup))
+        }
+        .await;
+        match admission {
+            Ok(Some(setup)) => Ok(PathRequestAdmission::Reserved(Box::new(ReservedRun {
+                engine: Arc::clone(self),
+                setup,
+                guard,
+            }))),
+            Ok(None) => {
+                guard.unlock().await?;
+                Ok(PathRequestAdmission::Settled(run_id))
+            }
+            Err(error) => {
+                guard.unlock().await?;
+                Err(error)
+            }
+        }
+    }
+
     /// Resume or admit this exact request once, retaining its object identity.
     /// Holding the task lock proves that an existing RUNNING row has no owner.
     pub async fn try_reserve_path_request(
@@ -1676,6 +1786,7 @@ impl SyncEngine {
             limits,
             repair: None,
             admitted: None,
+            directory_request: None,
         })
     }
 
@@ -1690,6 +1801,7 @@ impl SyncEngine {
             limits,
             repair,
             admitted,
+            directory_request,
         } = setup;
         let task_id = task.id();
         let driver_kind = driver.kind();
@@ -1784,7 +1896,11 @@ impl SyncEngine {
             account_id,
             driver_kind,
             driver,
-            class: run_class(run_mode),
+            class: if directory_request.is_some() {
+                QuotaClass::Background
+            } else {
+                run_class(run_mode)
+            },
             mode: run_mode,
             partial: run_mode != SyncRunMode::Full,
             run_id,
@@ -1807,6 +1923,7 @@ impl SyncEngine {
                 }
             },
             path_requested_id,
+            directory_request,
             repair: match &resume {
                 Resume::FileRepair(request) => request.clone(),
                 _ => None,
@@ -2031,6 +2148,9 @@ impl RunCtx<'_> {
     }
 
     async fn list(&self, resume: Resume) -> Result<ListingResult> {
+        if self.directory_request.is_some() {
+            return crate::directory::list(self).await;
+        }
         Ok(match resume {
             Resume::Broken(reason) => ListingResult::aborted(reason),
             Resume::Full(cp) => path_trigger::run(self, cp).await?,
@@ -2061,8 +2181,16 @@ impl RunCtx<'_> {
             let stats = serde_json::to_value(self.stats_snapshot())?;
             sync_runs::merge_stats(&self.pool, self.run_id, &stats).await?;
             return Ok(RunOutcome::PausedCooldown(
-                self.report(SyncRunStatus::PausedCooldown, Some("HTTP 429".to_owned()))
-                    .await,
+                self.report(
+                    SyncRunStatus::PausedCooldown,
+                    Some(if self.directory_request.is_some() {
+                        "directory observation paused; inspect observation and quota state"
+                            .to_owned()
+                    } else {
+                        "HTTP 429".to_owned()
+                    }),
+                )
+                .await,
             ));
         }
         if let Some(reason) = listing.abort {
@@ -2123,7 +2251,12 @@ impl RunCtx<'_> {
         };
         // Steps 6–7: missing counters, delete budget, unlink or freeze —
         // FULL only. The delete module refuses partial runs on its own.
-        let frozen = if self.mode == SyncRunMode::Full {
+        let frozen = if self.mode == SyncRunMode::Full
+            || self
+                .directory_request
+                .as_ref()
+                .is_some_and(|r| r.actions() == vane_library::Actions::Reconcile)
+        {
             self.progress.stage(Stage::Deleting);
             crate::deletes::run(self).await?
         } else {

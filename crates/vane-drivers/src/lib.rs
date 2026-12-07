@@ -82,9 +82,20 @@ pub struct SearchResult {
     /// Valid matches returned by the search. A match proves presence even
     /// when the result set is incomplete.
     pub entries: Vec<FileEntry>,
-    /// True only when the source was exhausted and no rows were discarded.
-    /// An absent file may be treated as missing only when this is true.
+    /// True only when the search was exhausted and no rows were discarded.
+    /// A negative hash result never proves that a particular object ID vanished.
     pub complete: bool,
+}
+
+/// Current identity lookup, independent of old content hashes and search indexes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ObjectPresence {
+    /// The queried identity currently exists (possibly with different content/location).
+    Present(FileId),
+    /// The adapter has authoritative, endpoint-specific evidence that the ID is absent.
+    Missing,
+    /// The response cannot establish either conclusion. No destructive authority.
+    Unknown,
 }
 
 /// A resolved download link.
@@ -194,6 +205,16 @@ pub trait StorageDriver: Send + Sync {
     fn kind(&self) -> DriverKind;
     /// Static capabilities.
     fn capabilities(&self) -> DriverCapabilities;
+    /// Read by the exact current object ID. Unsupported/ambiguous negatives are
+    /// unknown; auth and cooldown failures use the normal typed error path.
+    async fn object_presence(
+        &self,
+        creds: &Credentials,
+        file_id: &FileId,
+    ) -> Result<ObjectPresence, DriverError> {
+        let _ = (creds, file_id);
+        Ok(ObjectPresence::Unknown)
+    }
     /// One page of `dir_id`, starting at `offset` with at most `limit` entries.
     async fn list_dir(
         &self,

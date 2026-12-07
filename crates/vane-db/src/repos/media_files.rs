@@ -533,6 +533,17 @@ pub async fn count_by_status(pool: &PgPool, task_id: TaskId) -> Result<Vec<(Stri
 }
 
 /// Every live (non-`DELETED`) row of a task — the diff input of a sync run.
+/// Exact remote parent, bounded by the directory observation's entry budget.
+pub async fn list_live_directory(
+    pool: &PgPool,
+    task: TaskId,
+    parent: &str,
+) -> Result<Vec<MediaFile>> {
+    sqlx::query_as::<_, MediaFileRow>(&format!("SELECT {COLUMNS} FROM media_files WHERE task_id=$1 AND status<>'DELETED' AND regexp_replace(remote_rel_path,'(^|/)[^/]+$','')=$2 ORDER BY id LIMIT 50001"))
+        .bind(task.as_uuid()).bind(parent).fetch_all(pool).await?
+        .into_iter().map(TryInto::try_into).collect()
+}
+
 pub async fn list_live(pool: &PgPool, task_id: TaskId) -> Result<Vec<MediaFile>> {
     let rows: Vec<MediaFileRow> = sqlx::query_as(&format!(
         "SELECT {COLUMNS} FROM media_files WHERE task_id = $1 AND status <> $2 ORDER BY remote_rel_path, file_id"

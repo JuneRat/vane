@@ -391,6 +391,19 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route("/api/v1/media-files/{id}", get(files::detail))
         .route("/api/v1/sync-tasks/{id}/repair", post(files::repair))
         .route("/api/v1/sync/trigger-path", post(trigger_path))
+        .route("/api/v1/sync-tasks/{id}/coverage", get(library::coverage))
+        .route(
+            "/api/v1/sync-tasks/{id}/library-requests",
+            get(library::admin_list),
+        )
+        .route(
+            "/api/v1/sync-tasks/{id}/library-requests/{request}",
+            get(library::admin_get),
+        )
+        .route(
+            "/api/v1/sync-tasks/{id}/library-requests/{request}/cancel",
+            post(library::admin_cancel),
+        )
         .route("/api/v1/library/requests", post(library::submit))
         .route("/api/v1/library/requests/{id}", get(library::get))
         .route(

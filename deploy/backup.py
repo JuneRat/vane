@@ -33,6 +33,7 @@ SELECT jsonb_build_object(
       (SELECT resolution, count(*) AS n FROM public.pending_deletes GROUP BY resolution) AS d))
 """
 LIBRARY_INVENTORY = "SELECT jsonb_build_object('library_clients',(SELECT count(*) FROM library_clients),'library_requests',(SELECT count(*) FROM library_requests))"
+OBSERVATION_INVENTORY = "SELECT jsonb_build_object('library_observations',(SELECT count(*) FROM library_observations),'library_observation_objects',(SELECT count(*) FROM library_observation_objects),'library_coverage',(SELECT count(*) FROM library_coverage),'library_missing',(SELECT count(*) FROM library_missing))"
 PROXY_INVENTORY = "SELECT jsonb_build_object('proxy_grants',(SELECT count(*) FROM proxy_grants),'proxy_grant_servers',(SELECT count(*) FROM proxy_grant_servers))"
 KEY_FILES = {"file": ("master.key", 32), "passphrase": ("master.salt", 16)}
 IDENTITIES_INVENTORY = "SELECT count(*) FROM public.account_115_identities"
@@ -92,6 +93,10 @@ def dump_snapshot(archive):
                 session.stdin.write(PROXY_INVENTORY + ";\n")
                 session.stdin.flush()
                 inventory["proxy"] = json.loads(session.stdout.readline())
+            if "25" in inventory["migrations"]:
+                session.stdin.write(OBSERVATION_INVENTORY + ";\n")
+                session.stdin.flush()
+                inventory["observations"] = json.loads(session.stdout.readline())
             with archive.open("xb") as out:
                 sp.run(PG + ["pg_dump", "-Fc", "--snapshot", snapshot], stdout=out, check=True)
         finally:
@@ -199,6 +204,9 @@ def drill(bundle, image):
         if "proxy" in manifest["inventory"]:
             restored["proxy"] = json.loads(sp.check_output(
                 db + PSQL + ["-U", "postgres", "-c", PROXY_INVENTORY]))
+        if "observations" in manifest["inventory"]:
+            restored["observations"] = json.loads(sp.check_output(
+                db + PSQL + ["-U", "postgres", "-c", OBSERVATION_INVENTORY]))
         if restored != manifest["inventory"]:
             raise ValueError("restored migrations or record counts differ from the backup snapshot")
         sp.run(["docker", "run", "--rm", "--no-healthcheck", "--network", f"container:{pg}",

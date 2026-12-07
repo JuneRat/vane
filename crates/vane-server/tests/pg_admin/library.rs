@@ -125,6 +125,437 @@ async fn wait_state(app: &Arc<vane_server::App>, id: Uuid, expected: State) {
     );
 }
 
+async fn reconcile(fx: &Fixture, task: TaskId, directory: &str, path: &str) -> Uuid {
+    use vane_db::repos::library_observations as observations;
+    let (binding, _) = repo::binding(
+        &fx.app.pool,
+        task.as_uuid(),
+        vane_server::library::revision_for_test(&fx.app),
+    )
+    .await
+    .unwrap();
+    observations::seed(&fx.app.pool, &binding).await.unwrap();
+    observations::enqueue(
+        &fx.app.pool,
+        vane_library::Target {
+            binding,
+            relative_path: path.into(),
+            directory_id: directory.into(),
+        },
+        vane_library::Origin::Scheduled,
+    )
+    .await
+    .unwrap()
+    .unwrap()
+}
+async fn age_missing(pool: &PgPool, task: TaskId) {
+    sqlx::query("UPDATE media_files SET last_seen_at=now()-interval '2 days' WHERE task_id=$1")
+        .bind(task.as_uuid())
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE library_missing SET first_missing_at=now()-interval '25 hours' WHERE media_file_id IN(SELECT id FROM media_files WHERE task_id=$1)").bind(task.as_uuid()).execute(pool).await.unwrap();
+}
+fn hashed(id: &'static str, name: &str) -> SimpleEntry {
+    let mut entry = sfile(id, name, 700 * 1024 * 1024, id);
+    entry.sha1 = Some("0123456789abcdef0123456789abcdef01234567".into());
+    entry
+}
+
+#[tokio::test]
+#[ignore]
+async fn library_automatic_cleanup_freezes_the_whole_over_budget_scope() {
+    event_cases::with_event_database(|pool| async move {
+        use vane_db::repos::{media_files, pending_deletes};
+        let (fx, task, token, _) = setup(&pool).await;
+        let files: Vec<_> = (101..107)
+            .map(|id| {
+                hashed(
+                    Box::leak(id.to_string().into_boxed_str()),
+                    &format!("Movie-{id}.mkv"),
+                )
+            })
+            .collect();
+        fx.storage.dirs.lock().unwrap().insert("10".into(), files);
+        let initial = submit(&fx, &token, "initial", "Movie").await;
+        wait_state(&fx.app, initial, State::Succeeded).await;
+        fx.storage.dirs.lock().unwrap().insert("10".into(), vec![]);
+        let first = reconcile(&fx, task, "10", "Movie").await;
+        wait_state(&fx.app, first, State::Succeeded).await;
+        age_missing(&pool, task).await;
+        let second = reconcile(&fx, task, "10", "Movie").await;
+        wait_state(&fx.app, second, State::NeedsReview).await;
+        assert_eq!(*fx.storage.search_calls.lock().unwrap(), 0);
+        assert_eq!(
+            pending_deletes::list_pending(&pool, task)
+                .await
+                .unwrap()
+                .len(),
+            6
+        );
+        assert!(
+            media_files::list_live(&pool, task)
+                .await
+                .unwrap()
+                .iter()
+                .all(|r| r.status() == vane_core::enums::FileStatus::DeleteFrozen)
+        );
+        for id in 101..107 {
+            assert!(
+                std::path::Path::new(&format!("{}/library/Movie/Movie-{id}.strm", fx.root()))
+                    .exists()
+            );
+        }
+        let report = fx
+            .app
+            .engine
+            .approve_pending(
+                task,
+                vane_sync::ApprovalSelection::All,
+                vane_sync::ApprovalOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.left_pending, 6);
+        assert!(report.resolved.is_empty());
+        assert_eq!(
+            pending_deletes::list_pending(&pool, task)
+                .await
+                .unwrap()
+                .len(),
+            6
+        );
+        assert_eq!(*fx.storage.search_calls.lock().unwrap(), 0);
+        fx.storage.presence_calls.lock().unwrap().clear();
+        // Frozen evidence does not stop subsequent add/update observations.
+        let third = reconcile(&fx, task, "10", "Movie").await;
+        wait_state(&fx.app, third, State::Succeeded).await;
+        assert_eq!(
+            pending_deletes::list_pending(&pool, task)
+                .await
+                .unwrap()
+                .len(),
+            6
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn library_observation_page_failure_rolls_back_facts_staging_and_cursor() {
+    event_cases::with_event_database(|pool|async move {
+        use vane_db::repos::library_observations as observations;
+        let (fx,task,_,_)=setup(&pool).await;
+        let id=reconcile(&fx,task,"10","Movie").await;
+        let request=PgStore(pool.clone()).get(id).await.unwrap().unwrap();
+        let admitted=fx.app.engine.try_reserve_library_request(&request).await.unwrap();
+        let vane_sync::PathRequestAdmission::Reserved(run)=admitted else {panic!("expected reservation");};
+        observations::begin(&pool,id).await.unwrap();
+        // Fail the last SQL write, after facts and staging have been attempted.
+        sqlx::query("CREATE FUNCTION fail_observation_page() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test page rollback'; END $$").execute(&pool).await.unwrap();
+        sqlx::query("CREATE TRIGGER fail_observation_page BEFORE UPDATE OF bfs_checkpoint ON sync_runs FOR EACH ROW EXECUTE FUNCTION fail_observation_page()").execute(&pool).await.unwrap();
+        let next=vane_library::observation::Progress::fresh().page(Some(1),1,None).unwrap();
+        let item=vane_db::rows::StagedItem{file_id:"101".into(),play_key:Some("101".into()),file_category:vane_core::enums::FileCategory::Video,remote_rel_path:"Movie/Movie.mkv".into(),size_bytes:700*1024*1024,sha1:None,remote_mtime:None};
+        assert!(observations::commit_page(&pool,&request,0,next,&[("101".into(),serde_json::json!({"name":"Movie.mkv"}))],&[item],&[],1).await.is_err());
+        assert_eq!(observations::get(&pool,id).await.unwrap().unwrap().next_offset,0);
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM library_observation_objects WHERE request_id=$1").bind(id).fetch_one(&pool).await.unwrap(),0);
+        assert_eq!(sync_runs::staged_items(&pool,vane_core::ids::SyncRunId::from_uuid(id)).await.unwrap().len(),0);
+        sqlx::query("DROP TRIGGER fail_observation_page ON sync_runs").execute(&pool).await.unwrap();
+        drop(run);
+        wait_state(&fx.app,id,State::Succeeded).await;
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn library_observation_expiry_and_binding_changes_never_authorize_missing() {
+    event_cases::with_event_database(|pool|async move {
+        use vane_db::repos::library_observations as observations;
+        let (fx,task,_,_)=setup(&pool).await;
+        let id=reconcile(&fx,task,"10","Movie").await;
+        let request=PgStore(pool.clone()).get(id).await.unwrap().unwrap();
+        let admitted=fx.app.engine.try_reserve_library_request(&request).await.unwrap();
+        let vane_sync::PathRequestAdmission::Reserved(run)=admitted else {panic!("expected reservation");};
+        observations::begin(&pool,id).await.unwrap();
+        sqlx::query("UPDATE library_observations SET started_at=now()-interval '2 days' WHERE request_id=$1").bind(id).execute(&pool).await.unwrap();
+        drop(run);wait_state(&fx.app,id,State::Failed).await;
+        assert_eq!(observations::get(&pool,id).await.unwrap().unwrap().gap_reason.as_deref(),Some("directory observation expired"));
+        let changed=reconcile(&fx,task,"10","Movie").await;
+        sqlx::query("UPDATE sync_tasks SET soft_delete_scans=soft_delete_scans+1 WHERE id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
+        wait_state(&fx.app,changed,State::NeedsReview).await;
+        assert_eq!(PgStore(pool.clone()).get(changed).await.unwrap().unwrap().issue(),Some(vane_library::Issue::BindingChanged));
+        assert!(observations::get(&pool,changed).await.unwrap().is_none());
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM library_missing").fetch_one(&pool).await.unwrap(),0);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn library_rotation_discovers_children_and_repairs_a_missed_event() {
+    event_cases::with_event_database(|pool|async move {
+        use vane_db::repos::library_observations as observations;
+        let (fx,task,token,_)=setup(&pool).await;
+        vane_server::library::rotate_for_test(&fx.app,32).await.unwrap();
+        let root=repo::page(&pool,task.as_uuid(),None).await.unwrap().pop().unwrap();
+        assert_eq!(root.target().directory_id,"0");
+        assert_eq!(root.scope(),vane_library::Scope::Directory);
+        wait_state(&fx.app,root.id(),State::Succeeded).await;
+        let coverage=observations::coverage_page(&pool,task.as_uuid(),None).await.unwrap();
+        assert_eq!(coverage.len(),3);
+        assert!(coverage.iter().any(|c|c.directory_id=="10" && c.last_complete_at.is_none()));
+        vane_server::library::rotate_for_test(&fx.app,32).await.unwrap();
+        let first=repo::page(&pool,task.as_uuid(),None).await.unwrap().pop().unwrap();
+        assert_eq!(first.target().directory_id,"10");
+        wait_state(&fx.app,first.id(),State::Succeeded).await;
+        assert!(std::path::Path::new(&format!("{}/library/Movie/Movie.strm",fx.root())).exists());
+        // No event job is supplied; a subsequent directory rotation repairs it.
+        fx.storage.dirs.lock().unwrap().get_mut("10").unwrap().push(sfile("102","Lost.mkv",700*1024*1024,"pclost"));
+        sqlx::query("UPDATE library_coverage SET next_due=now()-interval '1 day' WHERE task_id=$1 AND directory_id='10'").bind(task.as_uuid()).execute(&pool).await.unwrap();
+        vane_server::library::rotate_for_test(&fx.app,32).await.unwrap();
+        let repair=repo::page(&pool,task.as_uuid(),None).await.unwrap().pop().unwrap();
+        wait_state(&fx.app,repair.id(),State::Succeeded).await;
+        assert!(std::path::Path::new(&format!("{}/library/Movie/Lost.strm",fx.root())).exists());
+        assert!(observations::get(&pool,repair.id()).await.unwrap().unwrap().progress().unwrap().complete());
+        let (status,body)=admin_call(fx.app.clone(),"GET",&format!("/api/v1/sync-tasks/{task}/coverage"),Some(TOKEN),None).await;
+        assert_eq!(status,200,"{body}");assert_eq!(body["items"].as_array().unwrap().len(),3);
+        assert_eq!(admin_call(fx.app.clone(),"GET",&format!("/api/v1/sync-tasks/{task}/coverage"),Some(&token),None).await.0,401);
+        assert_eq!(request(&fx.app,"POST","/api/v1/library/requests",&token,Some("root-blocked"),Some(serde_json::json!({"path":"/"}))).await.0,400);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn library_observation_resumes_exact_pages_and_rejects_cross_page_duplicates() {
+    event_cases::with_event_database(|pool| async move {
+        use vane_db::repos::library_observations as observations;
+        let (fx, task, _, _) = setup(&pool).await;
+        let entries: Vec<_> = (1000..2001)
+            .map(|id| {
+                sfile(
+                    Box::leak(id.to_string().into_boxed_str()),
+                    "ignored.txt",
+                    1,
+                    "ignored",
+                )
+            })
+            .collect();
+        fx.storage.dirs.lock().unwrap().insert("10".into(), entries);
+        let id = reconcile(&fx, task, "10", "Movie").await;
+        let request = PgStore(pool.clone()).get(id).await.unwrap().unwrap();
+        let admitted = fx
+            .app
+            .engine
+            .try_reserve_library_request(&request)
+            .await
+            .unwrap();
+        let vane_sync::PathRequestAdmission::Reserved(run) = admitted else {
+            panic!("expected reservation");
+        };
+        assert_eq!(
+            run.run().await.unwrap().report().status,
+            SyncRunStatus::PausedCooldown
+        );
+        let saved = observations::get(&pool, id).await.unwrap().unwrap();
+        assert_eq!(
+            (saved.pages, saved.next_offset, saved.state.as_str()),
+            (4, 800, "open")
+        );
+        assert!(observations::verify_restore(&pool).await.unwrap() > 0);
+        fx.storage.listing_calls.lock().unwrap().clear();
+        // A new engine owner uses the saved identity and SQL page cursor.
+        let admitted = fx
+            .app
+            .engine
+            .try_reserve_library_request(&request)
+            .await
+            .unwrap();
+        let vane_sync::PathRequestAdmission::Reserved(run) = admitted else {
+            panic!("expected resume");
+        };
+        assert!(run.is_resume());
+        assert_eq!(
+            run.run().await.unwrap().report().status,
+            SyncRunStatus::Completed
+        );
+        wait_state(&fx.app, id, State::Succeeded).await;
+        let offsets: Vec<_> = fx
+            .storage
+            .listing_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(dir, _, _)| dir == "10")
+            .map(|(_, offset, limit)| {
+                assert_eq!(*limit, 200);
+                *offset
+            })
+            .collect();
+        assert_eq!(offsets, vec![800, 1000]);
+        let mut entries: Vec<_> = (3000..3200)
+            .map(|id| {
+                sfile(
+                    Box::leak(id.to_string().into_boxed_str()),
+                    "ignored.txt",
+                    1,
+                    "ignored",
+                )
+            })
+            .collect();
+        entries.push(entries[0].clone());
+        fx.storage.dirs.lock().unwrap().insert("10".into(), entries);
+        let bad = reconcile(&fx, task, "10", "Movie").await;
+        wait_state(&fx.app, bad, State::Failed).await;
+        let saved = observations::get(&pool, bad).await.unwrap().unwrap();
+        assert_eq!((saved.state.as_str(), saved.next_offset), ("gap", 200));
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM library_missing")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn library_automatic_cleanup_requires_distinct_evidence_and_time_grace() {
+    event_cases::with_event_database(|pool| async move {
+        use vane_db::repos::{library_observations as observations, media_files};
+        let (fx, task, token, _) = setup(&pool).await;
+        fx.storage
+            .dirs
+            .lock()
+            .unwrap()
+            .insert("10".into(), vec![hashed("101", "Movie.mkv")]);
+        let initial = submit(&fx, &token, "initial", "Movie").await;
+        wait_state(&fx.app, initial, State::Succeeded).await;
+        fx.storage.dirs.lock().unwrap().insert("10".into(), vec![]);
+        let first = reconcile(&fx, task, "10", "Movie").await;
+        wait_state(&fx.app, first, State::Succeeded).await;
+        let row = media_files::get_by_file_id(&pool, task, "101")
+            .await
+            .unwrap()
+            .unwrap();
+        let seq = sync_runs::get(&pool, vane_core::ids::SyncRunId::from_uuid(first))
+            .await
+            .unwrap()
+            .unwrap()
+            .seq();
+        let request = PgStore(pool.clone()).get(first).await.unwrap().unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                observations::missing(&pool, &request, row.id(), seq, row.row_version())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .0,
+                1
+            );
+        }
+        assert!(fx.storage.presence_calls.lock().unwrap().is_empty());
+        age_missing(&pool, task).await;
+        fx.storage
+            .presence_results
+            .lock()
+            .unwrap()
+            .push_back(vane_drivers::ObjectPresence::Missing);
+        let second = reconcile(&fx, task, "10", "Movie").await;
+        wait_state(&fx.app, second, State::Succeeded).await;
+        assert_eq!(*fx.storage.presence_calls.lock().unwrap(), vec!["101"]);
+        assert_eq!(*fx.storage.search_calls.lock().unwrap(), 0);
+        assert_eq!(
+            media_files::get_by_file_id(&pool, task, "101")
+                .await
+                .unwrap()
+                .unwrap()
+                .status(),
+            vane_core::enums::FileStatus::Deleted
+        );
+        assert!(!std::path::Path::new(&format!("{}/library/Movie/Movie.strm", fx.root())).exists());
+        assert!(observations::verify_restore(&pool).await.unwrap() >= 2);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn library_automatic_cleanup_preserves_unknown_reappearing_and_foreign_files() {
+    event_cases::with_event_database(|pool| async move {
+        use vane_db::repos::media_files;
+        let (fx, task, token, _) = setup(&pool).await;
+        fx.storage.dirs.lock().unwrap().insert(
+            "10".into(),
+            vec![
+                hashed("101", "Movie.mkv"),
+                sfile("102", "Unknown.mkv", 700 * 1024 * 1024, "pcunknown"),
+            ],
+        );
+        let initial = submit(&fx, &token, "initial", "Movie").await;
+        wait_state(&fx.app, initial, State::Succeeded).await;
+        fx.storage.dirs.lock().unwrap().insert("10".into(), vec![]);
+        let first = reconcile(&fx, task, "10", "Movie").await;
+        wait_state(&fx.app, first, State::Succeeded).await;
+        age_missing(&pool, task).await;
+        // A stale old-hash search reports no results, but the same ID survives
+        // with different contents and location. Current identity protects it.
+        fx.storage.search_results.lock().unwrap().push_back(vane_drivers::SearchResult {
+            entries: vec![], complete: true,
+        });
+        fx.storage.dirs.lock().unwrap().insert("20".into(), vec![SimpleEntry {
+            sha1: Some("b".repeat(40)), ..hashed("101", "Changed.mkv")
+        }]);
+        fx.storage.presence_results.lock().unwrap().extend([
+            vane_drivers::ObjectPresence::Present(vane_core::ids::FileId::new("101").unwrap()),
+            vane_drivers::ObjectPresence::Unknown,
+        ]);
+        let second = reconcile(&fx, task, "10", "Movie").await;
+        wait_state(&fx.app, second, State::Succeeded).await;
+        for file in ["101", "102"] {
+            assert_eq!(
+                media_files::get_by_file_id(&pool, task, file)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .status(),
+                vane_core::enums::FileStatus::Active
+            );
+        }
+        assert_eq!(*fx.storage.search_calls.lock().unwrap(), 0);
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM library_missing WHERE media_file_id IN(SELECT id FROM media_files WHERE file_id='101')").fetch_one(&pool).await.unwrap(),0);
+        let third = reconcile(&fx, task, "10", "Movie").await;
+        wait_state(&fx.app, third, State::Succeeded).await;
+        age_missing(&pool, task).await;
+        let path = format!("{}/library/Movie/Movie.strm", fx.root());
+        std::fs::write(&path, "user-owned replacement").unwrap();
+        fx.storage.presence_results.lock().unwrap().push_back(vane_drivers::ObjectPresence::Missing);
+        let fourth = reconcile(&fx, task, "10", "Movie").await;
+        wait_state(&fx.app, fourth, State::Failed).await;
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "user-owned replacement"
+        );
+        assert_eq!(
+            media_files::get_by_file_id(&pool, task, "101")
+                .await
+                .unwrap()
+                .unwrap()
+                .status(),
+            vane_core::enums::FileStatus::Active
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
 #[tokio::test]
 #[ignore]
 async fn library_request_is_durable_idempotent_scoped_and_materializes_once() {
@@ -563,6 +994,154 @@ async fn library_capacity_rejects_new_work_but_preserves_idempotent_results() {
                 .await,
             Err(vane_library::Error::Changed)
         ));
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn library_observation_restores_full_last_page_without_publishing_coverage() {
+    event_cases::with_event_database(|pool| async move {
+        use vane_db::repos::library_observations as observations;
+        let (fx, task, _, _) = setup(&pool).await;
+        *fx.storage.probe_full_page.lock().unwrap() = true;
+        let entries = (1000..1800)
+            .map(|id| {
+                sfile(
+                    Box::leak(id.to_string().into_boxed_str()),
+                    "ignored.txt",
+                    1,
+                    "ignored",
+                )
+            })
+            .collect();
+        fx.storage.dirs.lock().unwrap().insert("10".into(), entries);
+        let id = reconcile(&fx, task, "10", "Movie").await;
+        let request = PgStore(pool.clone()).get(id).await.unwrap().unwrap();
+        let vane_sync::PathRequestAdmission::Reserved(run) = fx
+            .app
+            .engine
+            .try_reserve_library_request(&request)
+            .await
+            .unwrap()
+        else {
+            panic!("reservation");
+        };
+        assert_eq!(
+            run.run().await.unwrap().report().status,
+            SyncRunStatus::PausedCooldown
+        );
+        let saved = observations::get(&pool, id).await.unwrap().unwrap();
+        assert_eq!(
+            (saved.pages, saved.next_offset, saved.total, saved.exhausted),
+            (4, 800, Some(800), false)
+        );
+        assert!(!saved.progress().unwrap().complete());
+        assert!(observations::complete(&pool, id).await.is_err());
+        assert!(observations::verify_restore(&pool).await.unwrap() > 0);
+        // A cursor marker cannot substitute for the persisted run scope.
+        sqlx::query("UPDATE sync_runs SET scope_kind='subtree' WHERE id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            fx.app
+                .engine
+                .try_reserve_library_request(&request)
+                .await
+                .is_err()
+        );
+        assert!(observations::verify_restore(&pool).await.is_err());
+        sqlx::query("UPDATE sync_runs SET scope_kind='directory' WHERE id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        fx.storage.listing_calls.lock().unwrap().clear();
+        wait_state(&fx.app, id, State::Succeeded).await;
+        let saved = observations::get(&pool, id).await.unwrap().unwrap();
+        assert_eq!(
+            (
+                saved.pages,
+                saved.next_offset,
+                saved.exhausted,
+                saved.state.as_str()
+            ),
+            (5, 800, true, "complete")
+        );
+        assert!(
+            fx.storage
+                .listing_calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(dir, offset, _)| dir == "10" && *offset == 800)
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn library_current_presence_resets_grace_with_version_guard_and_keeps_protection() {
+    event_cases::with_event_database(|pool| async move {
+        use vane_db::repos::{library_observations as observations, media_files};
+        let (fx, task, token, _) = setup(&pool).await;
+        let initial = submit(&fx, &token, "initial", "Movie").await;
+        wait_state(&fx.app, initial, State::Succeeded).await;
+        fx.storage.dirs.lock().unwrap().insert("10".into(), vec![]);
+        let missing = reconcile(&fx, task, "10", "Movie").await;
+        wait_state(&fx.app, missing, State::Succeeded).await;
+        let row = media_files::get_by_file_id(&pool, task, "101")
+            .await
+            .unwrap()
+            .unwrap();
+        let protected_version =
+            media_files::set_delete_protected(&pool, row.id(), row.row_version(), true)
+                .await
+                .unwrap()
+                .unwrap();
+        let seq = sync_runs::get(&pool, vane_core::ids::SyncRunId::from_uuid(missing))
+            .await
+            .unwrap()
+            .unwrap()
+            .seq();
+        observations::record_presence(&pool, row.id(), row.row_version(), seq)
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM library_missing WHERE media_file_id=$1"
+            )
+            .bind(row.id().as_uuid())
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            1
+        );
+        observations::record_presence(&pool, row.id(), protected_version, seq)
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM library_missing WHERE media_file_id=$1"
+            )
+            .bind(row.id().as_uuid())
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            0
+        );
+        assert!(
+            media_files::get(&pool, row.id())
+                .await
+                .unwrap()
+                .unwrap()
+                .delete_protected()
+        );
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
     .await;

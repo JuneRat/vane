@@ -7,14 +7,14 @@ use std::{
 use uuid::Uuid;
 use vane_core::{
     enums::{AccountStatus, QuotaClass, SyncRunStatus},
-    ids::{AccountId, FileId, SyncRunId, TaskId},
+    ids::{AccountId, FileId, SyncRunId},
 };
 use vane_db::{
     LockDomain,
     repos::{library_requests as repo, sync_runs},
 };
 use vane_library::dispatch::{self as workflow, Completion, Materializer, VerificationError};
-use vane_library::{Error, Issue, Origin, Request, State, Store};
+use vane_library::{Error, Issue, Origin, Request, State, Store, Target};
 use vane_sync::{Channel, PathRequestAdmission, SyncError};
 
 pub(crate) fn revision(app: &App) -> String {
@@ -122,6 +122,60 @@ impl vane_cloud::DirectoryReader for CloudReader<'_> {
 }
 
 pub(crate) struct Source(pub Weak<App>);
+
+/// Admit a bounded, fair rotation pass; the ordinary library worker fulfills it.
+pub(crate) async fn rotate(app: &Arc<App>, limit: usize) -> Result<(), Error> {
+    let tasks = vane_db::repos::library_observations::rotation_tasks(&app.pool, limit)
+        .await
+        .map_err(db)?;
+    for task in tasks {
+        let (binding, enabled) = repo::binding(&app.pool, task, revision(app)).await?;
+        if !enabled {
+            continue;
+        }
+        vane_db::repos::library_observations::seed(&app.pool, &binding)
+            .await
+            .map_err(db)?;
+        let Some((directory_id, relative_path, event_hint)) =
+            vane_db::repos::library_observations::candidate(&app.pool, task)
+                .await
+                .map_err(db)?
+        else {
+            continue;
+        };
+        // Disabled/excluded scopes never become absence evidence.
+        let Some(config) =
+            vane_db::repos::sync_tasks::get(&app.pool, vane_core::ids::TaskId::from_uuid(task))
+                .await
+                .map_err(db)?
+        else {
+            continue;
+        };
+        if !config.sync_options().includes_directory(&relative_path) {
+            continue;
+        }
+        vane_db::repos::library_observations::enqueue(
+            &app.pool,
+            Target {
+                binding,
+                relative_path,
+                directory_id,
+            },
+            if event_hint {
+                Origin::Event
+            } else {
+                Origin::Scheduled
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "test-hooks")]
+pub async fn rotate_for_test(app: &Arc<App>, limit: usize) -> Result<(), Error> {
+    rotate(app, limit).await
+}
 #[async_trait::async_trait]
 impl vane_jobs::WorkSource for Source {
     async fn tick(&self, limit: usize) -> Result<(), vane_jobs::DispatchError> {
@@ -162,6 +216,7 @@ impl Materializer for Executor<'_> {
         let result = match run.status().map_err(db)? {
             SyncRunStatus::Running | SyncRunStatus::PausedCooldown => return Ok(None),
             SyncRunStatus::Cancelled => Completion::Cancelled,
+            SyncRunStatus::DeleteFrozen => Completion::Incomplete,
             SyncRunStatus::Completed => {
                 let stats: vane_sync::RunStats = serde_json::from_value(run.stats).map_err(db)?;
                 let incomplete = [
@@ -249,19 +304,8 @@ impl Materializer for Executor<'_> {
     async fn start(&self, request: &Request) -> Result<(), Error> {
         let app = self.0;
         let id = request.id();
-        let target = request.target();
-        let directory = FileId::new(&target.directory_id).map_err(|_| Error::Invalid)?;
         let store = repo::PgStore(app.pool.clone());
-        let admission = match app
-            .engine
-            .try_reserve_path_request(
-                TaskId::from_uuid(target.binding.task_id),
-                SyncRunId::from_uuid(id),
-                &target.relative_path,
-                &directory,
-            )
-            .await
-        {
+        let admission = match app.engine.try_reserve_library_request(request).await {
             Ok(value) => value,
             Err(error) => {
                 let issue = match error {
@@ -289,7 +333,13 @@ impl Materializer for Executor<'_> {
                 store.update(id, State::Running, None).await?;
                 let weak = Arc::downgrade(app);
                 if let Err(run) = app.runs.spawn_with(run, move |run| async move {
-                    let _ = run.run().await;
+                    let outcome = run.run().await;
+                    if outcome
+                        .as_ref()
+                        .is_ok_and(|out| matches!(out, vane_sync::RunOutcome::PausedCooldown(_)))
+                    {
+                        return;
+                    }
                     if let Some(app) = weak.upgrade() {
                         // Use the same request lock as polling/cancellation when publishing the result.
                         let _ = dispatch(&app, id).await;

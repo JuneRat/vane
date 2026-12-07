@@ -283,6 +283,7 @@ pub struct MockDriver {
     pub listing: Mutex<Option<Listing>>,
     pub listing_errors: Mutex<VecDeque<DriverError>>,
     pub listing_calls: Mutex<Vec<(String, u64, u64)>>,
+    pub probe_full_page: Mutex<bool>,
     /// Scripted flat reverse-chronological listing (files under the root).
     pub flat: Mutex<Vec<FlatEntry>>,
     /// Calls to `list_flat_recent`: `(offset, limit)`.
@@ -293,6 +294,10 @@ pub struct MockDriver {
     /// Listings of directories other than the root, by id (the root comes
     /// from [`Listing`]); a directory without an entry lists empty.
     pub dirs: Mutex<std::collections::HashMap<String, Vec<SimpleEntry>>>,
+    pub search_results: Mutex<VecDeque<SearchResult>>,
+    pub search_calls: Mutex<usize>,
+    pub presence_results: Mutex<VecDeque<vane_drivers::ObjectPresence>>,
+    pub presence_calls: Mutex<Vec<String>>,
 }
 
 pub fn tokens(access: &str, refresh: &str) -> RefreshedTokens {
@@ -476,10 +481,11 @@ impl StorageDriver for MockDriver {
             .skip(usize::try_from(offset).unwrap_or(usize::MAX))
             .take(usize::try_from(limit).unwrap_or(usize::MAX))
             .collect::<Vec<_>>();
+        let probe = *self.probe_full_page.lock().unwrap() && entries.len() as u64 == limit;
         let next = offset.saturating_add(entries.len() as u64);
         Ok(ListPage {
             entries,
-            next_offset: (next < total).then_some(next),
+            next_offset: (next < total || probe).then_some(next),
             total_count: Some(total),
         })
     }
@@ -506,6 +512,19 @@ impl StorageDriver for MockDriver {
             });
         resolve_download(next).await
     }
+    async fn object_presence(
+        &self,
+        _: &Credentials,
+        id: &vane_core::ids::FileId,
+    ) -> std::result::Result<vane_drivers::ObjectPresence, DriverError> {
+        self.presence_calls.lock().unwrap().push(id.to_string());
+        Ok(self
+            .presence_results
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(vane_drivers::ObjectPresence::Unknown))
+    }
     async fn search_by_sha1(
         &self,
         _c: &Credentials,
@@ -513,10 +532,16 @@ impl StorageDriver for MockDriver {
         _r: &vane_core::ids::FileId,
         _l: u64,
     ) -> std::result::Result<SearchResult, DriverError> {
-        Ok(SearchResult {
-            entries: vec![],
-            complete: true,
-        })
+        *self.search_calls.lock().unwrap() += 1;
+        Ok(self
+            .search_results
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(SearchResult {
+                entries: vec![],
+                complete: true,
+            }))
     }
     async fn refresh(
         &self,

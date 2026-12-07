@@ -407,6 +407,7 @@ pub struct SyncRunItemRow {
 /// `sync_runs` row.
 #[derive(Debug, Clone, PartialEq, FromRow)]
 pub struct SyncRunRow {
+    pub scope_kind: String,
     #[sqlx(default)]
     pub requested_target_id: Option<String>,
     pub scope_path: Option<String>,
@@ -428,6 +429,11 @@ pub struct SyncRunRow {
 }
 
 impl SyncRunRow {
+    /// Explicit library scope, independent of cursor and legacy run mode.
+    pub fn library_scope(&self) -> Result<vane_library::Scope> {
+        serde_json::from_value(serde_json::Value::String(self.scope_kind.clone()))
+            .map_err(Into::into)
+    }
     /// Parsed run status (fails loudly on an unknown literal).
     pub fn status(&self) -> Result<SyncRunStatus> {
         parse_enum(&self.status)

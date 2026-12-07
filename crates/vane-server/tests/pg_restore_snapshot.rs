@@ -117,6 +117,90 @@ async fn serve(
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() })
 }
 
+async fn seed_observation(app: &Arc<App>, local: &std::path::Path) -> uuid::Uuid {
+    use vane_core::{
+        entity::{Account, SyncTask},
+        enums::{DriverKind, SyncRunStatus},
+        ids::FileId,
+    };
+    use vane_db::repos::{
+        accounts, library_observations as observations, library_requests as requests, sync_runs,
+        sync_tasks,
+    };
+    use vane_library::{Origin, State, Store, Target};
+    vane_server::library::suspend_for_test(app).await;
+    let account = Account::register(
+        "observation-restore",
+        DriverKind::Open115,
+        creds("restore-at", "restore-rt", 3600),
+    )
+    .unwrap();
+    accounts::insert(&app.pool, &account, &app.key)
+        .await
+        .unwrap();
+    let task = SyncTask::create(
+        "observation-restore",
+        account.id(),
+        FileId::new("0").unwrap(),
+        "/",
+        local.to_str().unwrap(),
+        &[],
+        240,
+    )
+    .unwrap();
+    sync_tasks::insert(&app.pool, &task).await.unwrap();
+    let (binding, _) = requests::binding(
+        &app.pool,
+        task.id().as_uuid(),
+        vane_server::library::revision_for_test(app),
+    )
+    .await
+    .unwrap();
+    observations::seed(&app.pool, &binding).await.unwrap();
+    let id = observations::enqueue(
+        &app.pool,
+        Target {
+            binding,
+            relative_path: String::new(),
+            directory_id: "0".into(),
+        },
+        Origin::Scheduled,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let request = requests::PgStore(app.pool.clone())
+        .get(id)
+        .await
+        .unwrap()
+        .unwrap();
+    let run = sync_runs::start_directory_request(&app.pool, &request)
+        .await
+        .unwrap();
+    observations::begin(&app.pool, id).await.unwrap();
+    let progress = vane_library::observation::Progress::fresh()
+        .page(Some(1), 1, None)
+        .unwrap();
+    assert!(observations::commit_page(&app.pool,&request,0,progress,&[("10".into(),serde_json::json!({"parent_id":"0","name":"proof.txt","directory":false,"size_bytes":1,"sha1":null,"mtime":null}))],&[],&[],run.run_seq).await.unwrap());
+    observations::complete(&app.pool, id).await.unwrap();
+    requests::bind_run(&app.pool, &request).await.unwrap();
+    sync_runs::finish(
+        &app.pool,
+        run.id,
+        SyncRunStatus::Completed,
+        None,
+        &serde_json::json!({}),
+        None,
+    )
+    .await
+    .unwrap();
+    requests::update(&app.pool, id, State::Succeeded, None)
+        .await
+        .unwrap();
+    assert_eq!(observations::verify_restore(&app.pool).await.unwrap(), 1);
+    id
+}
+
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL container and 90 seconds of wall time"]
 async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_routes() {
@@ -145,6 +229,7 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         let env=test_env(root.path(),pool.connect_options().to_url_lossy().as_str());
         let driver=Arc::new(Open115Driver::with_bases(Open115Bases::all(&media.uri()),1000).unwrap());
         let app=bootstrap_app(env.clone(),driver.clone(),MockDriver::shared()).await;
+        let observation=seed_observation(&app,&root.path().join("library")).await;
         let server=MediaServer::register("restore",ServerKind::Emby,UpstreamUrl::new(&media.uri()).unwrap(),SecretString::new("fixture-key"),Some("restored.fixture"),None,vec![]).unwrap();
         media_servers::insert(&pool,&server,&app.key).await.unwrap();app.reload_servers().await.unwrap();
         let node=NodeId::new("restore-edge").unwrap();
@@ -164,6 +249,9 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         core.abort();let _=core.await;app.shutdown(Duration::from_secs(1)).await;drop(app);
         let mut restore=Command::new("docker").args(["exec","-i",&container,"pg_restore","--clean","--if-exists","--single-transaction","--no-owner","--no-acl","-U","postgres","-d",&name]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         restore.stdin.take().unwrap().write_all(&dump.stdout).unwrap();assert!(restore.wait().unwrap().success(),"isolated pg_restore failed");
+        assert_eq!(vane_db::repos::library_observations::verify_restore(&pool).await.unwrap(),1);
+        assert_eq!(vane_db::repos::library_observations::get(&pool,observation).await.unwrap().unwrap().state,"complete");
+        let facts:i64=sqlx::query_scalar("SELECT count(*) FROM library_observation_objects WHERE request_id=$1").bind(observation).fetch_one(&pool).await.unwrap();assert_eq!(facts,1);
         let restored=bootstrap_app(env,driver,MockDriver::shared()).await;
         assert_eq!(restored.proxy.snapshot().config_revision,old_revision);
         assert_eq!(restored.proxy.servers().servers()[0].route_host.as_deref(),Some("restored.fixture"));

@@ -27,7 +27,7 @@ use vane_core::{
     credentials::Credentials,
     entity::{MediaFile, SyncTask},
     enums::{DriverKind, FileStatus, PendingDeleteResolution},
-    ids::{MediaFileId, PendingDeleteId, TaskId},
+    ids::{MediaFileId, PendingDeleteId, SyncRunId, TaskId},
     path::validate_relative_path,
 };
 use vane_db::{
@@ -288,7 +288,13 @@ impl SyncEngine {
                     report.left_pending += 1;
                     continue;
                 }
-                match remote_state(pool, &task, &mut recheck, &self.creds, &file).await {
+                let run = vane_db::repos::sync_runs::get(pool, SyncRunId::from_uuid(p.sync_run_id))
+                    .await?
+                    .ok_or_else(|| SyncError::Inconsistent("frozen run missing".into()))?;
+                let identity_only = run.library_scope()? == vane_library::Scope::Directory;
+                match remote_state(pool, &task, &mut recheck, &self.creds, &file, identity_only)
+                    .await
+                {
                     Ok(Remote::Missing) => executable.push((p, file)),
                     Ok(Remote::Present) => {
                         // §4.3: the row and its entry settle in one transaction.
@@ -501,18 +507,18 @@ async fn revalidate(
     Ok(file)
 }
 
-/// Phase-2 remote recheck of one file. `search_by_sha1` filtered by `file_id`
-/// when the remote hash is known, otherwise the parent directory is listed
-/// page by page (115 has no single-file endpoint). Any driver failure is
-/// fail-closed: the caller aborts the whole recheck.
+/// Directory reconciliation uses authoritative current-ID evidence even after
+/// budget freezing. Older full-run approvals retain their legacy adapter.
+/// Any driver failure aborts the round with unverified entries still pending.
 async fn remote_state(
     pool: &sqlx::PgPool,
     task: &SyncTask,
     ctx: &mut RecheckCtx,
     creds: &Arc<dyn crate::CredentialSource>,
     file: &MediaFile,
+    identity_only: bool,
 ) -> Result<Remote> {
-    let first = recheck_once(pool, task, ctx, &ctx.creds, file).await;
+    let first = recheck_once(pool, task, ctx, &ctx.creds, file, identity_only).await;
     if !matches!(
         &first,
         Err(SyncError::Driver(DriverError::Upstream {
@@ -525,7 +531,7 @@ async fn remote_state(
     }
     // Exactly one refresh and one replay per entry.
     ctx.creds = creds.refresh_rejected(ctx.account_id, &ctx.creds).await?;
-    let second = recheck_once(pool, task, ctx, &ctx.creds, file).await;
+    let second = recheck_once(pool, task, ctx, &ctx.creds, file, identity_only).await;
     mark_if_reauth(creds, ctx.account_id, &second).await;
     match second {
         Err(SyncError::Driver(e)) => Err(SyncError::RecheckAborted(e.to_string())),
@@ -557,7 +563,21 @@ async fn recheck_once(
     ctx: &RecheckCtx,
     creds: &Credentials,
     file: &MediaFile,
+    identity_only: bool,
 ) -> Result<Remote> {
+    if identity_only {
+        use vane_drivers::ObjectPresence;
+        return match ctx
+            .request(pool, ctx.driver.object_presence(creds, file.file_id()))
+            .await?
+        {
+            ObjectPresence::Present(id) if id == *file.file_id() => Ok(Remote::Present),
+            ObjectPresence::Missing => Ok(Remote::Missing),
+            ObjectPresence::Unknown | ObjectPresence::Present(_) => Err(SyncError::RecheckAborted(
+                "current object identity is uncertain; frozen entries remain pending".into(),
+            )),
+        };
+    }
     match file.sha1() {
         Some(sha1) => {
             let hits = ctx

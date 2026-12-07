@@ -829,3 +829,103 @@ async fn user_profile_distinguishes_unknown_expired_and_invalid_optional_fields(
         assert!(user.used_bytes.is_none());
     }
 }
+
+#[tokio::test]
+async fn object_identity_lookup_never_infers_absence_from_ambiguous_negatives() {
+    use vane_drivers::ObjectPresence;
+    let wire = MockServer::start().await;
+    let d = driver(&wire.uri());
+    let id = FileId::new("3531545733687674737").unwrap();
+    for (body, expected) in [
+        (
+            serde_json::json!({"state":true,"code":0,"data":{"file_id":3531545733687674737u64,"sha1":"new-content"}}),
+            ObjectPresence::Present(id.clone()),
+        ),
+        (
+            serde_json::json!({"state":true,"data":{"file_id":"3531545733687674737"}}),
+            ObjectPresence::Present(id.clone()),
+        ),
+        (
+            serde_json::json!({"state":true,"data":{"file_id":"999"}}),
+            ObjectPresence::Unknown,
+        ),
+        (
+            serde_json::json!({"state":true,"data":[]}),
+            ObjectPresence::Unknown,
+        ),
+        (serde_json::json!({"state":true}), ObjectPresence::Unknown),
+        (
+            serde_json::json!({"state":false,"code":20018,"message":"upstream-secret"}),
+            ObjectPresence::Unknown,
+        ),
+    ] {
+        wire.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/open/folder/get_info"))
+            .and(query_param("file_id", id.as_str()))
+            .and(header("authorization", "Bearer ACCESS-TOKEN"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount(&wire)
+            .await;
+        assert_eq!(d.object_presence(&creds(), &id).await.unwrap(), expected);
+    }
+    for (status, body, kind) in [
+        (
+            200,
+            r#"{"state":false,"code":40140125,"message":"upstream-secret"}"#,
+            ErrorKind::AuthExpired,
+        ),
+        (429, "upstream-secret", ErrorKind::RateLimited),
+        (200, "", ErrorKind::Retryable),
+    ] {
+        wire.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/open/folder/get_info"))
+            .respond_with(ResponseTemplate::new(status).set_body_string(body))
+            .mount(&wire)
+            .await;
+        let error = d.object_presence(&creds(), &id).await.unwrap_err();
+        assert_eq!(error.kind(), kind);
+        assert!(!error.to_string().contains("upstream-secret"));
+    }
+    wire.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/open/folder/get_info"))
+        .respond_with(ResponseTemplate::new(404).set_body_string("upstream-secret"))
+        .mount(&wire)
+        .await;
+    assert_eq!(
+        d.object_presence(&creds(), &id).await.unwrap(),
+        ObjectPresence::Unknown
+    );
+}
+
+#[tokio::test]
+async fn directory_listing_probes_past_exact_200_and_400_boundaries() {
+    for total in [200u64, 400] {
+        let wire = MockServer::start().await;
+        let d = Open115Driver::with_bases(Open115Bases::all(&wire.uri()), 200).unwrap();
+        for offset in (0..=total).step_by(200) {
+            let rows: Vec<_> = (offset..(offset+200).min(total)).map(|n| serde_json::json!({
+                "fid":(n+1).to_string(),"pid":"0","fn":"ignored.txt","fc":"1","aid":"1","fta":"1"
+            })).collect();
+            Mock::given(method("GET"))
+                .and(path("/open/ufile/files"))
+                .and(query_param("offset", offset.to_string()))
+                .and(query_param("limit", "200"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "state":true,"count":total,"data":rows
+                })))
+                .expect(1)
+                .mount(&wire)
+                .await;
+            let page = d
+                .list_dir(&creds(), &FileId::new("0").unwrap(), offset, 200)
+                .await
+                .unwrap();
+            assert_eq!(page.next_offset, (offset < total).then_some(offset + 200));
+            assert_eq!(page.total_count, Some(total));
+        }
+    }
+}

@@ -1,6 +1,6 @@
 # 现有架构概览
 
-更新日期：2026-12-07。本页概括重设计开始前已经记录的系统行为，用于定位现有能力；目标架构与实施顺序见[原型重设计](prototype-architecture-redesign.md)，当前进度见[项目状态](status.md)。R1 已有[持久入库请求本地增量](library-requests.md)，其他新设计按各批次标注。
+更新日期：2026-12-07。本页概括重设计开始前已经记录的系统行为，用于定位现有能力；目标架构与实施顺序见[原型重设计](prototype-architecture-redesign.md)，当前进度见[项目状态](status.md)。R1–R2 的[持久入库请求](library-requests.md)与 R3 首批[目录观察和清理](library-reconciliation.md)分别记录本地增量。
 
 ## 产品与主链路
 

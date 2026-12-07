@@ -197,7 +197,7 @@ pub(super) async fn capture(
             target
                 .validate()
                 .map_err(|_| DbError::invariant("invalid library handoff target"))?;
-            sqlx::query("INSERT INTO library_requests(id,organizer_request_id,task_id,idempotency_key,target) VALUES($1,$1,$2,$3,$4)")
+            sqlx::query("INSERT INTO library_requests(id,organizer_request_id,task_id,idempotency_key,target,source) VALUES($1,$1,$2,$3,$4,'organizer')")
                 .bind(request_id).bind(root.id).bind(format!("organizer:{id}:{}",directory.step_index))
                 .bind(serde_json::to_value(target)?).execute(&mut *conn).await?;
         }

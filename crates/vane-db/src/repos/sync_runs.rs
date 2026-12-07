@@ -18,7 +18,7 @@ use crate::{
 
 const COLUMNS: &str =
     "id, task_id, run_seq, mode, status, failed_dirs, baseline_video_count, baseline_meta_count,
-    bfs_checkpoint, stats, error_summary, started_at, finished_at, cancel_requested, progress, scope_path, requested_target_id";
+    bfs_checkpoint, stats, error_summary, started_at, finished_at, cancel_requested, progress, scope_path, requested_target_id, scope_kind";
 
 /// Bounded retention. Active/paused runs and every unresolved/referring audit
 /// record remain protected; event totals live independently of this history.
@@ -134,6 +134,22 @@ pub async fn start_path_request(
     .await
 }
 
+pub async fn start_directory_request(
+    pool: &PgPool,
+    request: &vane_library::Request,
+) -> Result<NewRun> {
+    request
+        .target()
+        .validate_scope(vane_library::Scope::Directory)
+        .map_err(|_| DbError::invariant("invalid directory request"))?;
+    if request.scope() != vane_library::Scope::Directory {
+        return Err(DbError::invariant("directory scope required"));
+    }
+    allocate_run(pool, TaskId::from_uuid(request.target().binding.task_id), SyncRunMode::PathTrigger, 0, 0,
+        Some(&serde_json::json!({"target":request.target().relative_path,"directory_observation":true})),
+        Allocation { id: request.id(), scope_path: Some(&request.target().relative_path), requested_target_id: Some(&request.target().directory_id) }).await
+}
+
 struct Allocation<'a> {
     id: Uuid,
     scope_path: Option<&'a str>,
@@ -159,8 +175,8 @@ async fn allocate_run(
     .await?
     .ok_or_else(|| DbError::invariant("sync task vanished while allocating run_seq"))?;
     sqlx::query(
-        "INSERT INTO sync_runs (id, task_id, run_seq, mode, status, baseline_video_count, baseline_meta_count, bfs_checkpoint, scope_path, requested_target_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+        "INSERT INTO sync_runs (id, task_id, run_seq, mode, status, baseline_video_count, baseline_meta_count, bfs_checkpoint, scope_path, requested_target_id, scope_kind)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
     )
     .bind(id)
     .bind(task_id.as_uuid())
@@ -172,6 +188,7 @@ async fn allocate_run(
     .bind(checkpoint)
     .bind(allocation.scope_path)
     .bind(allocation.requested_target_id)
+    .bind(if checkpoint.and_then(|v|v.get("directory_observation")).and_then(Value::as_bool)==Some(true) {"directory"} else {"subtree"})
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -360,7 +377,7 @@ pub async fn restart_listing(pool: &PgPool, run_id: SyncRunId, checkpoint: &Valu
     Ok(())
 }
 
-async fn stage_items(
+pub(crate) async fn stage_items(
     tx: &mut Transaction<'_, Postgres>,
     run_id: SyncRunId,
     items: &[StagedItem],

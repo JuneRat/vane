@@ -303,6 +303,18 @@ impl StorageDriver for Open115Driver {
         .await
     }
 
+    async fn object_presence(
+        &self,
+        creds: &Credentials,
+        file_id: &FileId,
+    ) -> Result<crate::ObjectPresence, DriverError> {
+        measured(
+            "object_presence",
+            api::object_presence(&self.http, creds, file_id),
+        )
+        .await
+    }
+
     async fn list_flat_recent(
         &self,
         creds: &Credentials,

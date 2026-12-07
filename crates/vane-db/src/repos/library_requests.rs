@@ -19,6 +19,9 @@ struct Row {
     cancel_requested: bool,
     format_version: i32,
     run_id: Option<Uuid>,
+    source: String,
+    scope_kind: String,
+    actions: String,
 }
 fn decode(row: Row) -> Result<Request, Error> {
     let target: Target = serde_json::from_value(row.target).map_err(|_| Error::Invalid)?;
@@ -28,12 +31,14 @@ fn decode(row: Row) -> Result<Request, Error> {
     {
         return Err(Error::Invalid);
     }
-    let origin = match (row.caller_id, row.organizer_request_id) {
-        (Some(caller), None) => Origin::Webhook(caller),
-        (None, Some(id)) if id == row.id => Origin::Organizer,
+    let origin = match (row.source.as_str(), row.caller_id, row.organizer_request_id) {
+        ("webhook", Some(caller), None) => Origin::Webhook(caller),
+        ("organizer", None, Some(id)) if id == row.id => Origin::Organizer,
+        ("scheduled", None, None) => Origin::Scheduled,
+        ("event", None, None) => Origin::Event,
         _ => return Err(Error::Invalid),
     };
-    Request::restore(
+    Request::restore_scoped(
         row.id,
         origin,
         row.idempotency_key,
@@ -45,6 +50,10 @@ fn decode(row: Row) -> Result<Request, Error> {
             .transpose()
             .map_err(|_| Error::Invalid)?,
         row.cancel_requested,
+        serde_json::from_value(serde_json::Value::String(row.scope_kind))
+            .map_err(|_| Error::Invalid)?,
+        serde_json::from_value(serde_json::Value::String(row.actions))
+            .map_err(|_| Error::Invalid)?,
     )
 }
 fn wire<T: serde::Serialize>(value: T) -> Result<String, Error> {
@@ -149,6 +158,7 @@ impl Store for PgStore {
             Origin::Webhook(id) => Ok(client(&self.0, id)
                 .await?
                 .is_some_and(|c| c.enabled && c.task_id == request.target().binding.task_id)),
+            Origin::Scheduled | Origin::Event => Ok(true),
             Origin::Organizer => {
                 let saved = super::organizer_sync::get(&self.0, request.id())
                     .await
@@ -256,6 +266,12 @@ impl Store for PgStore {
     }
 }
 
+pub async fn page(pool: &PgPool, task: Uuid, after: Option<Uuid>) -> Result<Vec<Request>, Error> {
+    sqlx::query_as::<_, Row>("SELECT * FROM library_requests WHERE task_id=$1 AND ($2::uuid IS NULL OR id>$2) ORDER BY id LIMIT 100")
+        .bind(task).bind(after).fetch_all(pool).await.map_err(unavailable)?
+        .into_iter().map(decode).collect()
+}
+
 pub async fn due(pool: &PgPool, limit: usize) -> Result<Vec<Uuid>, Error> {
     if !(1..=32).contains(&limit) {
         return Err(Error::Invalid);
@@ -270,8 +286,13 @@ pub async fn update(
     state: State,
     issue: Option<Issue>,
 ) -> Result<(), Error> {
+    let mut tx = pool.begin().await.map_err(unavailable)?;
     sqlx::query("UPDATE library_requests SET status=$2,issue=$3,retry_after=now()+interval '2 seconds',updated_at=now() WHERE id=$1 AND status NOT IN ('succeeded','failed','cancelled')")
-        .bind(id).bind(wire(state)?).bind(issue.map(wire).transpose()?).execute(pool).await.map_err(unavailable)?;
+        .bind(id).bind(wire(state)?).bind(issue.map(wire).transpose()?).execute(&mut *tx).await.map_err(unavailable)?;
+    super::library_observations::settle_in_tx(&mut tx, id, state, issue.map(wire).transpose()?)
+        .await
+        .map_err(unavailable)?;
+    tx.commit().await.map_err(unavailable)?;
     if let Some(saved) = super::organizer_sync::get(pool, id)
         .await
         .map_err(unavailable)?
@@ -307,9 +328,9 @@ pub async fn update(
 }
 pub async fn bind_run(pool: &PgPool, request: &Request) -> Result<(), Error> {
     let target = request.target();
-    let n = sqlx::query("UPDATE library_requests q SET run_id=id WHERE id=$1 AND EXISTS(SELECT 1 FROM sync_runs r WHERE r.id=q.id AND r.task_id=q.task_id AND r.scope_path=$2 AND r.requested_target_id=$3 AND r.mode=$4)")
+    let n = sqlx::query("UPDATE library_requests q SET run_id=id WHERE id=$1 AND EXISTS(SELECT 1 FROM sync_runs r WHERE r.id=q.id AND r.task_id=q.task_id AND r.scope_path=$2 AND r.requested_target_id=$3 AND r.mode=$4 AND r.scope_kind=$5)")
         .bind(request.id()).bind(&target.relative_path).bind(&target.directory_id)
-        .bind(vane_core::enums::SyncRunMode::PathTrigger.as_str())
+        .bind(vane_core::enums::SyncRunMode::PathTrigger.as_str()).bind(wire(request.scope())?)
         .execute(pool).await.map_err(unavailable)?.rows_affected();
     if n != 1 {
         return Err(Error::Changed);
@@ -366,10 +387,21 @@ pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
     }
     let has_origin: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='library_requests' AND column_name='organizer_request_id')")
         .fetch_one(pool).await?;
-    let projection = if has_origin {
+    let has_scope: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='library_requests' AND column_name='scope_kind')").fetch_one(pool).await?;
+    if has_scope {
+        let invalid: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM library_requests q JOIN sync_runs r ON r.id=q.id WHERE q.scope_kind<>r.scope_kind)").fetch_one(pool).await?;
+        if invalid {
+            return Err(DbError::invariant(
+                "library request recovery scope mismatch",
+            ));
+        }
+    }
+    let projection = if has_scope {
         "*"
+    } else if has_origin {
+        "*, CASE WHEN caller_id IS NULL THEN 'organizer' ELSE 'webhook' END AS source, 'subtree'::text AS scope_kind, 'upsert'::text AS actions"
     } else {
-        "*, NULL::uuid AS organizer_request_id"
+        "*, NULL::uuid AS organizer_request_id, 'webhook'::text AS source, 'subtree'::text AS scope_kind, 'upsert'::text AS actions"
     };
     let mut after: Option<Uuid> = None;
     let mut count = 0;

@@ -3091,9 +3091,11 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "vane-cloud",
  "vane-core",
  "vane-db",
  "vane-drivers",
+ "vane-library",
  "wiremock",
 ]
 

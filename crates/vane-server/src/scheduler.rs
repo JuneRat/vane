@@ -169,9 +169,18 @@ impl Scheduler {
         tokio::spawn(async move {
             let scheduler = Self::new(app, cfg);
             tracing::info!(tick = ?scheduler.cfg.tick, "scheduler started");
+            let mut maintenance = tokio::time::interval(scheduler.cfg.tick);
+            maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut rotation = tokio::time::interval(Duration::from_secs(2));
+            rotation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! {
-                    _ = tokio::time::sleep(scheduler.cfg.tick) => scheduler.tick().await,
+                    _ = rotation.tick() => {
+                        if crate::library::rotate(&scheduler.app, 32).await.is_err() {
+                            tracing::warn!("directory rotation admission deferred");
+                        }
+                    }
+                    _ = maintenance.tick() => scheduler.tick().await,
                     _ = shutdown.changed() => break,
                 }
             }

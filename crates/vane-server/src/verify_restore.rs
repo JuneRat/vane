@@ -75,6 +75,9 @@ pub(super) async fn run() -> Result<(), &'static str> {
     vane_db::repos::library_requests::verify_restore(&pool)
         .await
         .map_err(|_| "library request recovery record is invalid")?;
+    vane_db::repos::library_observations::verify_restore(&pool)
+        .await
+        .map_err(|_| "library observation recovery record is invalid")?;
     let has_grants: bool =
         sqlx::query_scalar("SELECT to_regclass('public.proxy_grants') IS NOT NULL")
             .fetch_one(&pool)

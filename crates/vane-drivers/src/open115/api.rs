@@ -42,6 +42,53 @@ async fn send_listing(
 const ORDER_USER_UTIME_DESC: [(&str, &str); 3] =
     [("custom_order", "2"), ("o", "user_utime"), ("asc", "0")];
 
+/// GET /open/folder/get_info supports file IDs, not only directories (official
+/// reference rl8zrhe2nag21dfw). Only a successful matching ID proves presence.
+/// No definite negative response has been verified for this endpoint: empty
+/// data, HTTP 404 and business refusals must not authorize local deletion.
+pub async fn object_presence(
+    http: &HttpClient,
+    creds: &Credentials,
+    file_id: &FileId,
+) -> Result<crate::ObjectPresence, DriverError> {
+    use crate::{ErrorKind, ObjectPresence};
+    let (status, _, body) = http
+        .send(
+            http.api_get(creds.access_token(), "/open/folder/get_info")
+                .query(&[("file_id", file_id.as_str())])
+                .header("User-Agent", "vane-open115"),
+        )
+        .await?;
+    if let Err(err) = error::check(status, &body) {
+        return match err {
+            DriverError::Upstream {
+                kind: ErrorKind::Permanent,
+                ..
+            } => Ok(ObjectPresence::Unknown),
+            DriverError::Upstream { code, kind, .. } => Err(DriverError::Upstream {
+                code,
+                kind,
+                message: "object identity lookup unavailable".into(),
+            }),
+            _ => Err(DriverError::Protocol(
+                "invalid object identity response".into(),
+            )),
+        };
+    }
+    let value: serde_json::Value = serde_json::from_slice(&body)
+        .map_err(|_| DriverError::Protocol("invalid object identity response".into()))?;
+    let id = value.pointer("/data/file_id").and_then(|v| match v {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Number(n) => n.as_u64().map(|n| n.to_string()),
+        _ => None,
+    });
+    Ok(if id.as_deref() == Some(file_id.as_str()) {
+        ObjectPresence::Present(file_id.clone())
+    } else {
+        ObjectPresence::Unknown
+    })
+}
+
 /// List one page of `dir_id`. Ordering is pinned (`user_utime desc`, custom
 /// order, dirs first) so offset pagination is stable across checkpoints
 /// (architecture.md §5.1: otherwise the netdisk applies a "remembered" sort).
@@ -248,8 +295,8 @@ pub async fn search_by_sha1(
         .into_iter()
         .filter_map(|r| r.into_entry())
         .collect();
-    // `count` is unreliable. Only a short, fully decoded page can establish
-    // absence; filtered rows must not turn a full or malformed page into one.
+    // `count` is unreliable. A short, fully decoded page exhausts this search;
+    // it does not prove absence of an ID whose content or indexed location changed.
     let complete = (raw_len as u64) < limit && entries.len() == raw_len;
     Ok(SearchResult { entries, complete })
 }

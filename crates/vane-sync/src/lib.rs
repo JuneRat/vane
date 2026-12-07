@@ -15,6 +15,7 @@
 pub mod approval;
 pub mod bfs;
 pub mod deletes;
+mod directory;
 pub mod error;
 pub mod events;
 pub mod fsops;

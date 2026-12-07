@@ -2,7 +2,7 @@
 
 日期：2026-12-07。适用范围：本地原型重设计增量、迁移 `0023–0024`，尚未发布部署。批次进度和验证结果只在[项目状态](status.md)记录；整体目标见[重设计方案](prototype-architecture-redesign.md)。
 
-本轮贯通受限 Webhook → 固定目录身份 → 持久等待 → 范围入库 → 结果查询。仅执行指定子目录的新增、更新和安全物化，不推进缺失计数或自动清理。R2 已将整理完成交接接入同一调度入口，逐 proxy 授权见[节点契约](proxy-grants.md)。事件和周期核对在 R3 接入。
+本轮贯通受限 Webhook → 固定目录身份 → 持久等待 → 范围入库 → 结果查询。仅执行指定子目录的新增、更新和安全物化，不推进缺失计数或自动清理。R2 已将整理完成交接接入同一调度入口，逐 proxy 授权见[节点契约](proxy-grants.md)。R3 首批的来源/范围/策略扩展与周期核对见[目录观察契约](library-reconciliation.md)；本文的 Webhook 和整理交接始终为非清理请求。
 
 ## 模块与适配关系
 
@@ -16,7 +16,7 @@
 
 依赖门禁已纳入三个新 Crate。library 不接收 SQL、数据库连接、advisory lock 或 HTTP 类型；server 的适配器持有请求和任务执行锁，事务中不调用上游。播放继续使用独立的 proxy/resolver 路径，与新目录观察共用 `app.upstream` 的账号凭据、配额和冷却。
 
-R1 保留原 sync_tasks、sync_runs、文件登记与物化器作为适配基础。业务请求已独立，但完整 Observation/Coverage、缺失处置、共享 cloud 的全部业务能力及 media/playback 拆分仍按后续批次推进，不能据新 Crate 数量声称整体架构替换完成。
+R1 保留原 sync_tasks、sync_runs、文件登记与物化器作为适配基础。业务请求已独立，R3 首批已有单层 Observation/Coverage 和受门控缺失处置；共享 cloud 的全部业务能力及 media/playback 拆分仍按后续批次推进，不能据新 Crate 数量声称整体架构替换完成。
 
 ## 身份与接口
 

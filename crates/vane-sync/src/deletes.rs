@@ -27,6 +27,9 @@ use crate::{SyncError, error::Result, pipeline::RunCtx};
 /// Returns `true` when the delete phase was frozen for approval.
 pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<bool> {
     ctx.check_cancelled().await?;
+    if let Some(request) = &ctx.directory_request {
+        return directory_run(ctx, request).await;
+    }
     if ctx.mode != SyncRunMode::Full {
         return Err(SyncError::Inconsistent(format!(
             "the delete phase only follows a FULL scan; a {} run must never advance missing_scans or delete",
@@ -156,6 +159,137 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<bool> {
             pending_target_path: None,
         };
         media_files::transition(pool, row.id(), version, &t).await?;
+        ctx.stat(|s| s.deleted += 1);
+    }
+    Ok(false)
+}
+
+/// Automatic cleanup uses a complete, current observation, time grace and a
+/// fresh object recheck. Source classification grants no deletion authority.
+async fn directory_run(ctx: &RunCtx<'_>, request: &vane_library::Request) -> Result<bool> {
+    use vane_db::repos::library_observations as observations;
+    if request.scope() != vane_library::Scope::Directory
+        || request.actions() != vane_library::Actions::Reconcile
+    {
+        return Err(SyncError::Inconsistent(
+            "automatic cleanup policy mismatch".into(),
+        ));
+    }
+    let evidence = observations::get(ctx.db(), request.id())
+        .await?
+        .ok_or_else(|| SyncError::Inconsistent("automatic cleanup evidence missing".into()))?;
+    if evidence.state != "complete"
+        || !evidence.progress()?.complete()
+        || (time::OffsetDateTime::now_utc() - evidence.started_at).whole_seconds()
+            > vane_library::observation::MAX_AGE_SECONDS
+    {
+        return Err(SyncError::Inconsistent(
+            "automatic cleanup evidence incomplete or expired".into(),
+        ));
+    }
+    crate::directory::verify(ctx, request).await?;
+    let live =
+        observations::live_directory(ctx.db(), ctx.task.id(), &request.target().relative_path)
+            .await?;
+    if live.len() > 50_000 {
+        return Err(SyncError::Inconsistent(
+            "automatic cleanup managed window exceeded".into(),
+        ));
+    }
+    let live: Vec<_> = live
+        .into_iter()
+        .filter(|r| {
+            ctx.task
+                .sync_options()
+                .includes_file(r.remote_rel_path(), r.category(), r.size_bytes())
+        })
+        .collect();
+    let mut candidates = Vec::new();
+    for row in &live {
+        ctx.check_cancelled().await?;
+        if row.last_seen_run_seq() >= ctx.run_seq
+            || row.delete_protected()
+            || row.local_rel_path().is_none()
+            || !matches!(row.status(), FileStatus::Active | FileStatus::ConflictMove)
+        {
+            continue;
+        }
+        let Some((count, first)) =
+            observations::missing(ctx.db(), request, row.id(), ctx.run_seq, row.row_version())
+                .await?
+        else {
+            continue;
+        };
+        if count as u32 >= ctx.task.soft_delete_scans().max(2)
+            && (time::OffsetDateTime::now_utc() - first).whole_seconds() >= 86_400
+        {
+            candidates.push((row.clone(), row.row_version()));
+        } else {
+            ctx.stat(|s| s.missing_advanced += 1);
+        }
+    }
+    let counts = |rows: &[MediaFile]| {
+        rows.iter().fold((0u64, 0u64), |(v, m), r| {
+            if r.category() == FileCategory::Video {
+                (v + 1, m)
+            } else {
+                (v, m + 1)
+            }
+        })
+    };
+    let (baseline_video, baseline_meta) = counts(&live);
+    let (videos, meta) = candidates.iter().fold((0u64, 0u64), |(v, m), (r, _)| {
+        if r.category() == FileCategory::Video {
+            (v + 1, m)
+        } else {
+            (v, m + 1)
+        }
+    });
+    let budget = ctx.task.delete_budget();
+    // A separate bounded recheck window prevents one directory consuming
+    // thousands of foreground slots. Larger batches await explicit handling.
+    if budget.video.is_exceeded(videos, baseline_video)
+        || budget.meta.is_exceeded(meta, baseline_meta)
+        || candidates.len() > 100
+    {
+        let n = pending_deletes::freeze_together(
+            ctx.db(),
+            ctx.task.id(),
+            ctx.run_id.as_uuid(),
+            ctx.run_seq,
+            ctx.task.local_root().as_str(),
+            &candidates,
+        )
+        .await?;
+        ctx.stat(|s| s.frozen = n);
+        return Ok(true);
+    }
+    // Each effect uses an object probe immediately before its version and
+    // ownership checks; uncertain probes leave all remaining files untouched.
+    for (row, version) in candidates {
+        ctx.check_cancelled().await?;
+        crate::directory::verify(ctx, request).await?;
+        if !crate::directory::missing(ctx, &row).await? {
+            ctx.stat(|s| s.cleanup_deferred += 1);
+            continue;
+        }
+        let Some(fresh) = media_files::get(ctx.db(), row.id()).await? else {
+            continue;
+        };
+        if fresh.row_version() != version
+            || fresh.delete_protected()
+            || fresh.last_seen_run_seq() >= ctx.run_seq
+            || fresh.local_rel_path() != row.local_rel_path()
+        {
+            continue;
+        }
+        unlink_registered(ctx, &fresh).await?;
+        let t = media_files::Transition {
+            status: FileStatus::Deleted,
+            local_rel_path: fresh.local_rel_path().map(str::to_owned),
+            pending_target_path: None,
+        };
+        media_files::transition(ctx.db(), fresh.id(), version, &t).await?;
         ctx.stat(|s| s.deleted += 1);
     }
     Ok(false)

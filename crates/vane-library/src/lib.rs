@@ -3,6 +3,8 @@ use uuid::Uuid;
 use vane_core::{ids::FileId, path::validate_relative_path};
 pub use vane_jobs::State;
 pub mod dispatch;
+pub mod observation;
+pub use observation::{Actions, Scope};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
@@ -79,7 +81,17 @@ pub struct Target {
 }
 impl Target {
     pub fn validate(&self) -> Result<(), Error> {
+        self.validate_scope(Scope::Subtree)
+    }
+    pub fn validate_scope(&self, scope: Scope) -> Result<(), Error> {
         self.binding.validate()?;
+        if scope == Scope::Directory && self.relative_path.is_empty() {
+            return if self.directory_id == self.binding.root_id {
+                Ok(())
+            } else {
+                Err(Error::Invalid)
+            };
+        }
         if self.binding.relative(&self.relative_path)? != self.relative_path
             || self.directory_id == "0"
             || self.directory_id.starts_with('0')
@@ -114,6 +126,8 @@ pub enum Issue {
 pub enum Origin {
     Webhook(Uuid),
     Organizer,
+    Scheduled,
+    Event,
 }
 
 /// Rehydration always goes through `new`; serde cannot bypass the invariant.
@@ -126,6 +140,8 @@ pub struct Request {
     state: State,
     issue: Option<Issue>,
     cancel_requested: bool,
+    scope: Scope,
+    actions: Actions,
 }
 impl Request {
     pub fn new(
@@ -156,8 +172,40 @@ impl Request {
         issue: Option<Issue>,
         cancel_requested: bool,
     ) -> Result<Self, Error> {
+        Self::restore_scoped(
+            id,
+            origin,
+            key,
+            target,
+            state,
+            issue,
+            cancel_requested,
+            Scope::Subtree,
+            Actions::Upsert,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore_scoped(
+        id: Uuid,
+        origin: Origin,
+        key: String,
+        target: Target,
+        state: State,
+        issue: Option<Issue>,
+        cancel_requested: bool,
+        scope: Scope,
+        actions: Actions,
+    ) -> Result<Self, Error> {
         validate_key(&key)?;
-        target.validate()?;
+        target.validate_scope(scope)?;
+        if matches!(origin, Origin::Webhook(_) | Origin::Organizer)
+            && (scope != Scope::Subtree || actions != Actions::Upsert)
+        {
+            return Err(Error::Invalid);
+        }
+        if matches!(origin, Origin::Scheduled | Origin::Event) && scope != Scope::Directory {
+            return Err(Error::Invalid);
+        }
         if id.is_nil() || matches!(origin, Origin::Webhook(id) if id.is_nil()) {
             return Err(Error::Invalid);
         }
@@ -169,6 +217,8 @@ impl Request {
             state,
             issue,
             cancel_requested,
+            scope,
+            actions,
         })
     }
     pub fn id(&self) -> Uuid {
@@ -177,11 +227,17 @@ impl Request {
     pub fn caller_id(&self) -> Option<Uuid> {
         match self.origin {
             Origin::Webhook(id) => Some(id),
-            Origin::Organizer => None,
+            Origin::Organizer | Origin::Scheduled | Origin::Event => None,
         }
     }
     pub fn origin(&self) -> Origin {
         self.origin
+    }
+    pub fn scope(&self) -> Scope {
+        self.scope
+    }
+    pub fn actions(&self) -> Actions {
+        self.actions
     }
     pub fn key(&self) -> &str {
         &self.key

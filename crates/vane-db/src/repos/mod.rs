@@ -25,3 +25,5 @@ pub mod settings;
 
 pub mod library_requests;
 pub mod proxy_grants;
+
+pub mod library_observations;

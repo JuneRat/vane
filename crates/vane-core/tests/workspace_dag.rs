@@ -22,7 +22,16 @@ const EXPECTED_DAG: &[(&str, &[&str])] = &[
     ("vane-library", &["vane-cloud", "vane-core", "vane-jobs"]),
     ("vane-db", &["vane-core", "vane-library"]),
     ("vane-proxy", &["vane-core"]),
-    ("vane-sync", &["vane-core", "vane-db", "vane-drivers"]),
+    (
+        "vane-sync",
+        &[
+            "vane-cloud",
+            "vane-core",
+            "vane-db",
+            "vane-drivers",
+            "vane-library",
+        ],
+    ),
     (
         "vane-server",
         &[
