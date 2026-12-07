@@ -30,6 +30,15 @@ pub(super) struct Journal {
     key: Arc<MasterKey>,
 }
 
+impl Drop for Journal {
+    fn drop(&mut self) {
+        // Ownership ends with the last Arc<Journal>, even if a concurrent
+        // child spawn temporarily retains a duplicate of this descriptor.
+        // Closing only our descriptor can otherwise leave its flock alive.
+        let _ = fs::flock(&self.dir, FlockOperation::Unlock);
+    }
+}
+
 impl Journal {
     pub(super) fn open(data_dir: &Path, key: Arc<MasterKey>) -> Result<Self, RecoveryError> {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -198,6 +207,24 @@ mod tests {
             )
             .unwrap(),
         }
+    }
+
+    #[test]
+    fn journal_releases_ownership_before_duplicate_descriptors_close() {
+        let root = tempfile::tempdir().unwrap();
+        let key = Arc::new(MasterKey::from_high_entropy([42; 32]));
+        let owner = Arc::new(Journal::open(root.path(), key.clone()).unwrap());
+        let worker = owner.clone();
+        // Model a descriptor inherited while another thread starts a child.
+        let duplicate = owner.dir.try_clone().unwrap();
+        drop(owner);
+        assert!(Journal::open(root.path(), key.clone()).is_err());
+        drop(worker);
+        let restarted = Journal::open(root.path(), key.clone()).unwrap();
+        drop(duplicate);
+        assert!(Journal::open(root.path(), key.clone()).is_err());
+        drop(restarted);
+        assert!(Journal::open(root.path(), key).is_ok());
     }
 
     #[test]

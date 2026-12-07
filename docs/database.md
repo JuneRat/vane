@@ -396,7 +396,7 @@
 
 ### 5.1 Token 轮换乐观锁（`accounts.token_version`）
 
-pending 新凭据的选择、重试及移除与刷新共用账号互斥；CAS 冲突后须成功读到更高版本赢家才丢弃缓冲与加密恢复记录，版本回退拒绝恢复。若远端拒绝的是尚未持久化的新对，返回可重试 `PersistencePending`，不能因数据库 token 字符串不同就退回旧对；待 CAS 成功后才允许对新版本再刷新。新对在首次 CAS await 前写入 `data_dir/token-recovery`，启动先重放 CAS；确认账号删除则清理记录、不创建账号。密钥、原始版本、文件权限及故障边界见 architecture.md §5.1。
+pending 新凭据的选择、重试及移除与刷新共用账号互斥；CAS 冲突后须成功读到更高版本赢家才丢弃缓冲与加密恢复记录，版本回退拒绝恢复。若远端拒绝的是尚未持久化的新对，返回可重试 `PersistencePending`，不能因数据库 token 字符串不同就退回旧对；待 CAS 成功后才允许对新版本再刷新。新对在首次 CAS await 前写入 `data_dir/token-recovery`，启动先重放 CAS；确认账号删除则清理记录、不创建账号。恢复目录的独占锁在最后一个日志所有者释放时显式解除，旧描述符副本不延长所有权；密钥、原始版本、文件权限及故障边界见 architecture.md §5.1。
 
 **严禁在打开的 PG 事务内调用外部 HTTP `/open/refreshToken`**。CAS 落盘时 `VersionConflict` 不覆盖，确认版本推进后采用赢家；DB 瞬断时有界退避重试，耗尽后同时保留内存与加密恢复记录，下次加载或重启时重试持久化。播放、同步及审批调用方取消不取消 TokenOrchestrator 自有注册表中的刷新；统一停机截止时间到达时才 abort/join，完成后才关锁池/查询池。Wave 0 实测：刷新返回**全新**的双 Token（`expires_in = 7200`），旧 `refresh_token` 立即作废但其重放与数秒内的再次刷新均返回 `40140117`（故该码须先重读 `token_version` 再决定是否冷却，见 architecture.md §5.2）；**旧 `access_token` 在刷新后仍有效直至自然过期**，因此无需为播放通道做令牌切换同步。编排层在事务外完成刷新后，通过短事务提交：
 
