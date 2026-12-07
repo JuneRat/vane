@@ -2,7 +2,7 @@
 
 更新日期：2026-12-07（Asia/Shanghai）。初次源码核对基线：`6f93c25b52cdedcb1b8519d3c00c4ef0d20b9cbd`，版本 `0.4.0-dev`，迁移 `0001–0018`。Phase 1、Phase 2 和 `v0.3.0` 已有封板记录，`v0.4.0` 尚未正式封板。
 
-已完成轻量工程落差修复和 `c8178de` 本地候选自动验收。用户当时明确暂不推送、继续本地开发；新增[规则样例试跑](docs/rule-previews.md)，其验证独立记录，不沿用旧候选镜像证据。2026-12-07 用户已授权提交、本机镜像替换、远端镜像推送和新版发布；当前版本 `0.4.0-rc.6`，进度见 [RC6 发布记录](docs/release-0.4.0-rc.6.md)。执行清单以 [0.4 路线图](docs/roadmap-0.4.md) 为准，发布证据归入 [候选验收](docs/acceptance-0.4-candidate.md)。
+已完成轻量工程落差修复和 `c8178de` 本地候选自动验收。用户当时明确暂不推送、继续本地开发；新增[规则样例试跑](docs/rule-previews.md)，其验证独立记录，不沿用旧候选镜像证据。2026-12-07 用户已授权提交、本机镜像替换、远端镜像推送和新版发布；当前版本 `0.4.0-rc.7`，进度见 [RC7 发布记录](docs/release-0.4.0-rc.7.md)。执行清单以 [0.4 路线图](docs/roadmap-0.4.md) 为准，发布证据归入 [候选验收](docs/acceptance-0.4-candidate.md)。
 
 2026-12-06 执行调整：轻量缺陷修复已完成，用户确认本轮先暂缓完整真机验收，继续候选自动门禁、隔离升级/恢复与镜像交付准备。随后用户补充 `fa12521` 本地部署的 iPad 浏览器与 VidHub 基础播放/302 通过、本机无明显大流量，见 [客户端实测记录](docs/client-acceptance.md)。NAS、播放器完整版本矩阵、手机扫码、真实账号云下载写操作和 AUD-14 目标规模测量继续待测，不据此建立正式 tag。
 
@@ -33,7 +33,7 @@
 | 授权播放与实例隔离 | Emby/Jellyfin 适配、用户权限及任务范围复核、Direct Play 单跳 302、UA 取链、转码透明回源、分流与受限改写 | [客户端矩阵](docs/operations-p1.md)、[贯通回归](docs/browser-e2e.md)；五类真实播放器、跨出口网络及新增服务端版本按矩阵验收 |
 | 媒体库刷新与预热 | 按任务绑定刷库、定时及新入库定向预热、持久化预热意向、播放优先配额让步 | [MediaInfo 预热](docs/mediainfo-prewarm.md)、[日常使用增强](docs/operations-p1.md)；既有 Emby 4.9.5.0/Jellyfin 10.10.7 实测不自动覆盖新版组合 |
 | 管理台、诊断与日常运维 | 嵌入式 React 控制台、日志和播放失败诊断、通知、日常策略设置、可撤销浏览器会话、REST 管理 CLI；本地新增任务/播放规则草稿试跑 | [日常策略](docs/admin-policies.md)、[会话](docs/browser-sessions.md)、[管理 CLI](docs/admin-cli.md)、[规则试跑](docs/rule-previews.md)；策略、会话及贯通回归已分别进入 `914727a`、`4c7c1d8`、`6f93c25`，规则试跑本地验证独立记录，不再列为待开发 |
-| 部署、持久化与自动验证 | 六 Crate 单向依赖、历史候选基线 18 个迁移、RC6 整理增量 0019–0022、单 core + 多 proxy、Compose、备份及隔离恢复演练、CI/Images 和真实后端浏览器回归 | [镜像部署](docs/deploy-images.md)、[备份恢复](docs/database.md#61-compose-在线备份与隔离恢复演练)、[贯通回归](docs/browser-e2e.md)、[收件箱整理](docs/inbox-organizer.md)；整理执行 API/控制台已接通，限定样本真实 KEEP/同步交接/恢复验收已完成、生产整理写开关关闭，发布、公开获取、NAS 和正式封板分别验收 |
+| 部署、持久化与自动验证 | 六 Crate 单向依赖、历史候选基线 18 个迁移、RC7 整理增量 0019–0022、单 core + 多 proxy、Compose、备份及隔离恢复演练、CI/Images 和真实后端浏览器回归 | [镜像部署](docs/deploy-images.md)、[备份恢复](docs/database.md#61-compose-在线备份与隔离恢复演练)、[贯通回归](docs/browser-e2e.md)、[收件箱整理](docs/inbox-organizer.md)；整理执行 API/控制台已接通，限定样本真实 KEEP/同步交接/恢复验收已完成、生产整理写开关关闭，发布、公开获取、NAS 和正式封板分别验收 |
 
 ## 3. 工程落差修复与文档整理
 
