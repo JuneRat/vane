@@ -1,6 +1,6 @@
 # 115 收件箱规则整理
 
-2026-12-07 候选实现已接通规则、纯内存样本试跑、只读预演，以及默认关闭的 KEEP 执行 API / 后台工作器 / 控制台进度与恢复。两份指定样本的真实 KEEP 和固定 PATH_TRIGGER 完整验收通过，样本已精确恢复；异常恢复、Rust、PG18、前端和备份还原门禁通过，具备小写 `.mp4` + KEEP 的受控上线条件。正式部署、生产迁移和正式云端写入仍须分别授权。功能只处理显式配置的收件箱，不扩展为媒体库全局重命名或外部刮削。历史协议证据见[小写 MP4 单文件观察](open115-organizer.md#文件实测结果2026-12-06)，完整证据见[KEEP 验收记录](inbox-organizer-acceptance.md)，部署方案见[上线与恢复步骤](inbox-organizer-deployment.md)。
+RC8 已发布并部署本机，包含规则、纯内存样本试跑、只读预演，以及默认关闭的 KEEP 执行 API / 后台工作器 / 控制台进度与恢复；历史真实验收范围为小写 `.mp4` + KEEP，见 [RC8 发布记录](release-0.4.0-rc.8.md)。2026-12-07 用户确认继续扩展视频格式、字幕和多视频目录，随后明确视频格式不应另设执行白名单；本地执行日志 version 2 已实现，验证与未覆盖项见[格式扩展验收](inbox-organizer-formats.md)。扩展尚未发布或部署，生产整理写开关保持关闭；具体真实文件写入仍按授权范围执行，不以逐种视频格式实测作为额外准入条件。功能只处理显式配置的收件箱，不扩展为媒体库全局重命名或外部刮削。历史协议证据见[小写 MP4 单文件观察](open115-organizer.md#文件实测结果2026-12-06)，完整证据见[KEEP 验收记录](inbox-organizer-acceptance.md)，部署方案见[上线与恢复步骤](inbox-organizer-deployment.md)。
 
 ## 正则管道规则引擎
 
@@ -76,13 +76,26 @@ BLAKE3 摘要绑定版本标记、实际求值动作、管道配置（含步骤�
 | PATCH `/api/v1/organizer/rules/{id}` | 部分更新，省略保持；trash 字段 null 清空，config 整组替换 |
 | DELETE `/api/v1/organizer/rules/{id}` | 204，仅删无执行记录的规则及预演快照；已有执行记录时 409 `organizer_execution_retained` |
 | POST `/api/v1/previews/organizer-rule` | `{config,entries,existing_target_names?}`；最多 256 KiB、256 个条目与 256 个目标名，纯内存且零业务写入/上游请求，返回原计划字段和 traces |
-| POST `/api/v1/organizer/rules/{id}/plan` | 只读扫描，保存 DRY_RUN/PLANNED，返回 run_id/plan_hash/items、cleanup_mode、execution_supported_item_ids、write_enabled 和 execution:null |
+| POST `/api/v1/organizer/rules/{id}/plan` | 只读扫描，保存 DRY_RUN/PLANNED，返回 run_id/plan_hash/items、cleanup_mode、execution_supported_item_ids、execution_block_reasons、write_enabled 和 execution:null |
 | GET `/api/v1/organizer/runs/{id}` | 重新验证摘要并读取保存计划，附已有 execution 或 null |
 | POST `/api/v1/organizer/runs/{id}/execute` | 校验 `{plan_hash,selected_item_ids}`；重复/未知/不可执行项 400，开关关闭 409 `organizer_write_disabled`；通过完整事实核对后持锁受理 202，返回执行记录；每份预演只消费一次 |
 
 创建字段：`name,account_id,source_dir_id,source_dir_path,target_dir_id,target_dir_path,trash_dir_id?,trash_dir_path?,config?,auto_trigger_sync?`。config 省略使用领域默认值，auto_trigger_sync 默认 true。完成同步意向与后台派发、分页界面状态均已接通，两份指定样本的真实交接通过。entries 包含 `file_id,parent_id,name,relative_path,is_dir,size_bytes,sha1,mtime`；无 SHA1/mtime 传 null，嵌套目录条目不可省略。运行模式/状态以 `vane-core::enums::OrganizerRunMode/OrganizerRunStatus` 为事实源。
 
 项状态：READY、SKIP_UNMATCHED、SKIP_AMBIGUOUS_FOLDER、SKIP_FILENAME_CONFLICT、SKIP_AMBIGUOUS_SUBTITLES、SKIP_TARGET_EXISTS、SKIP_PLAN_CONFLICT、SKIP_INVALID_NAME。files 包含源事实与目标名，cleanup 包含拟清理事实，remove_source_dir 单独标明原目录处理。
+
+READY 仅表示预演就绪；执行支持列表独立判断，不依赖写开关。`execution_block_reasons` 是仅包含 READY 不支持项的 `{item_id: code}` 映射，无原始上游错误；GET 保存计划也返回此映射。各项只给出首个拒绝原因，后端执行时仍校验整组选择：
+
+| code | 含义 |
+| --- | --- |
+| KEEP_REQUIRED | 必须使用 KEEP，且没有清理动作 |
+| UNSUPPORTED_FILE_TYPE | 类型不在执行范围，或没有精确保留原扩展名 |
+| MISSING_FILE_IDENTITY | 任一视频/字幕为空或缺少 SHA1 |
+| SOURCE_NAME_CONFLICT | 原文件移入同一归档目录会重名 |
+| RENAME_CYCLE | 改名依赖形成循环 |
+| INVALID_SELECTION | 其他计划或选择约束不满足 |
+
+控制台区分预演就绪与满足执行条件，显示逐项拒绝原因，并在选择摘要和执行确认中分别统计视频、字幕。开关关闭时仍可查看原因，不能执行。
 
 ## 控制台与验收
 
@@ -96,7 +109,11 @@ BLAKE3 摘要绑定版本标记、实际求值动作、管道配置（含步骤�
 
 ## KEEP 执行器
 
-首版仅接受绑定完整预演的 READY 选择、小写 `.mp4`、非零大小和 SHA1，严格 KEEP；拒绝字幕及全部清理动作。所有命令由预演重新生成，名称来自 version 2 的正则管道。目标文件夹逐项新建，文件单个移入，再按依赖顺序改名；完全相同的文件名跳过改名。多个原文件名经 NFC/小写后重复，或改名形成循环时，在任何写入前拒绝，不自行添加临时名。
+新建执行日志 `version=2` 接受绑定完整预演的 READY 选择，包含快照 `video_extensions` 识别的视频及已绑定的 SRT/ASS/SSA/VTT/SUB/SUP/IDX 字幕。类型识别忽略扩展名大小写，目标必须精确保留原扩展名和大小写；每个视频、字幕都须非零大小并具有 SHA1。严格 KEEP，全部清理动作仍被拒绝。预演与执行共用同一视频格式配置，不再额外限定 MP4/MKV；默认包括 MKV、MP4、ISO、M2TS、TS、AVI、MOV、WMV、FLV、WEBM、MPG、MPEG、M4V、RMVB、VOB、3GP、TP、TRP，用户配置的其他视频扩展名同样适用。未被预演识别为视频或绑定字幕的文件仍按杂项保留。
+
+一个下载目录可含多个主视频，须产出同一目标文件夹和互不冲突的视频名；字幕沿用前述精确归属和单视频回退规则，多视频不猜测归属。未绑定字幕、小视频、其他杂项和原目录全部保留，不单独挑选某个字幕跳过后执行同一项。所有命令由预演重新生成，名称来自 version 2 的正则管道。目标文件夹逐项新建，视频和字幕单个移入，再按依赖顺序改名；完全相同的文件名跳过改名。多个原文件名经 NFC/小写后重复，或改名形成循环时，在任何写入前拒绝，不自行添加临时名，也不使用批量写接口。
+
+RC8 的日志 `version=1` 继续按原小写 `.mp4`、无字幕规则重建命令并恢复，状态推进不改版本，不能借旧日志加入新类型。日志版本与规则配置 `version=2` 是不同契约；未知日志版本拒绝。新程序可读取两版，RC8 不能读取新 version 2 日志；部署后若已产生新日志，回退必须恢复匹配的旧备份，不能直接把旧二进制接入含新日志的数据库。迁移仍为 0022，没有新增或改写 SQL。
 
 `organizer_executions`（迁移 0020/0021）保存 OFFLINE 或 OPEN115 日志，与不可变 DRY_RUN 分开；一个预演只能消费一次，恢复必须使用已有 execution ID。状态为 PENDING / RUNNING / COMPLETED / CANCELLED / PAUSED_RATE_LIMIT / NEEDS_REVIEW / FAILED。逐步状态为 PENDING / IN_FLIGHT / VERIFIED / REFUSED，成功回执与核验结果分别持久化。规则、预演、选择、baseline 不可变；还原重新构造命令和校验生命周期，checkpoint 要通过单步后继校验及 revision CAS，禁止跳步、倒退或改写事实。
 

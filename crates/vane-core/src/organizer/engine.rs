@@ -448,10 +448,10 @@ impl OrganizerEngine {
 fn stem(name: &str) -> &str {
     name.rsplit_once('.').map_or(name, |(stem, _)| stem)
 }
-fn extension(name: &str) -> &str {
+pub(super) fn extension(name: &str) -> &str {
     name.rsplit_once('.').map_or("", |(_, ext)| ext)
 }
-fn is_subtitle(name: &str) -> bool {
+pub(super) fn is_subtitle(name: &str) -> bool {
     ["srt", "ass", "ssa", "vtt", "sub", "sup", "idx"]
         .iter()
         .any(|ext| ext.eq_ignore_ascii_case(extension(name)))

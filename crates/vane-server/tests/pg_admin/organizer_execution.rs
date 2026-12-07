@@ -22,6 +22,9 @@ use wiremock::{Request, Respond};
 #[path = "organizer_sync.rs"]
 mod sync_dispatch;
 
+#[path = "organizer_formats.rs"]
+mod formats;
+
 fn chains(fx: &Fixture) {
     *fx.storage.ancestors.lock().unwrap() = Some(vec![
         (
@@ -259,7 +262,8 @@ impl Respond for Provider {
                     let i = rows.iter().position(|e| e.id == id).unwrap();
                     let mut moved = rows.remove(i);
                     if matches!(fault, Fault::AutomaticName) {
-                        moved.name = moved.name.replace(".mp4", "(1).mp4");
+                        let (stem, ext) = moved.name.rsplit_once('.').unwrap();
+                        moved.name = format!("{stem}(1).{ext}");
                     }
                     if matches!(fault, Fault::ContentChanged) {
                         moved.sha1 = Some("b".repeat(40));

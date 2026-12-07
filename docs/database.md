@@ -546,7 +546,9 @@ bundle=$(./deploy/backup.py create /volume1/backups/vane) &&
 
 `organizer_executions`：UUID/uuidv7 主键，preview_run_id 唯一且外键 RESTRICT，rule_id 外键 RESTRICT，0020 的 environment 仅允许 OFFLINE；0021 扩展为 OFFLINE/OPEN115，status 来自 OrganizerExecutionStatus，非负 BIGINT revision，64 位小写十六进制 state_hash，JSONB state_json，created_at/updated_at。`(rule_id,created_at DESC,id DESC)` 支持按规则定位；一个预演只有一条执行日志，重启需恢复原日志。
 
-state_json 保存 version=1、绑定的预演/规则/plan_hash、选择项、完整 baseline、逐步状态/成功回执/已确认新建 ID/观察 mtime 和固定失败分类，不含凭据、pickcode 或上游报错原文。读取经 ExecutionJournal::restore 重新生成命令并校验所有不变量，再核对行绑定和摘要。checkpoint 校验旧→新为一个合法状态转移，最后 `UPDATE ... WHERE revision=expected RETURNING revision`；每步 IN_FLIGHT、回执、VERIFIED 分别独立提交，HTTP 不在事务内。IN_FLIGHT 的不确定结果不得简单重置；恢复与 429 契约见[执行器说明](inbox-organizer.md#keep-执行器)。
+state_json 新建日志保存 version=2，兼容读取 RC8 的 version=1；还包含绑定的预演/规则/plan_hash、选择项、完整 baseline、逐步状态/成功回执/已确认新建 ID/观察 mtime 和固定失败分类，不含凭据、pickcode 或上游报错原文。读取经 ExecutionJournal::restore 重新生成命令并校验所有不变量，再核对行绑定和摘要。checkpoint 校验旧→新为一个合法状态转移，最后 `UPDATE ... WHERE revision=expected RETURNING revision`；每步 IN_FLIGHT、回执、VERIFIED 分别独立提交，HTTP 不在事务内。IN_FLIGHT 的不确定结果不得简单重置；恢复与 429 契约见[执行器说明](inbox-organizer.md#keep-执行器)。
+
+日志版本决定重建规则：version 1 仅接受原小写 MP4、无字幕命令；version 2 沿用预演快照 video_extensions 识别的视频与已绑定字幕，精确保留原扩展名大小写。单步后继禁止更改日志版本，恢复不会升级旧记录。`verify-restore` 复用同一领域还原逻辑检查两版日志、初始审计及完成交接。此格式扩展不改变迁移 0022 或旧行；RC8 二进制不能读取 version 2，产生新日志后回退须使用匹配的旧备份。具体验证边界见[格式扩展验收](inbox-organizer-formats.md)。
 
 与 0019 两表一同随 pg_dump/restore 保存，复用 migrate 后 ALL TABLES 授权；不引入自动日志清理。有执行记录的规则 DELETE 返回 409 organizer_execution_retained，数据库 RESTRICT 同时阻止级联丢失。0019–0022 已在 2026-12-07 的 RC3 本机升级中迁移并核对校验和，恢复点及结果见 [RC3 发布记录](release-0.4.0-rc.3.md)。普通构建现有受开关控制的执行路由/工作器，默认关闭；两份指定样本的完整 KEEP 和同步交接验收通过，正式写入仍须另行授权。
 
@@ -569,7 +571,7 @@ state_json 保存 version=1、绑定的预演/规则/plan_hash、选择项、完
 
 `sync_runs.requested_target_id TEXT NULL` 为固定 PATH_TRIGGER 请求保存原目录身份；非空时 CHECK 要求 PATH_TRIGGER、非空 scope_path 和规范非根数字 ID。专用 start_path_request 使用预分配 ID，run_seq 增长与初始断点原子提交；普通同步入口保持既有 ID 分配规则。终态清 BFS 断点时保留 scope_path 和 requested_target_id。sync_runs 历史清理排除所有被 request ID 引用的运行（含已预约但未关联的窗口），防止 RESTRICT 导致整批清理失败。同步任务已有捕获请求时删除被 RESTRICT 阻止；§2.9 原级联行为只适用于没有这些新增引用的任务。
 
-两表与新增列随整库备份/恢复保存，不引入交接历史自动清理；runtime_role 复用迁移后的 ALL TABLES 授权。0019–0022 仍为未生产应用的候选迁移。恢复不得通过删除 request/completion/run 来解除未知状态；固定目录身份改变时停止并人工核对。工作器已接入 App 启动、完成通知及共享退出期限；请求关联前后两个崩溃窗口均恢复原 run ID。已持久预约的请求恢复时复核原绝对祖先路径，并由同步引擎再次校验目录身份；不重新要求文件集合与第一次受理前完全相同，允许正常新条目。普通同步入口不得隐式续跑未终结的固定请求，即使 force 也返回任务忙；启动收敛不得将固定请求作为多余暂停运行丢弃。两份指定样本的真实云端交接验收通过，两个固定原运行均 COMPLETED；真实完成记录另经整库备份、隔离还原与候选 verify-restore 只读校验，九张相关表的完整值保持一致，见[验收记录](inbox-organizer-acceptance.md)。
+两表与新增列随整库备份/恢复保存，不引入交接历史自动清理；runtime_role 复用迁移后的 ALL TABLES 授权。0019–0022 已在本机应用并保留于 RC8 部署，见 [RC8 发布记录](release-0.4.0-rc.8.md)；本轮格式扩展不新增迁移。恢复不得通过删除 request/completion/run 来解除未知状态；固定目录身份改变时停止并人工核对。工作器已接入 App 启动、完成通知及共享退出期限；请求关联前后两个崩溃窗口均恢复原 run ID。已持久预约的请求恢复时复核原绝对祖先路径，并由同步引擎再次校验目录身份；不重新要求文件集合与第一次受理前完全相同，允许正常新条目。普通同步入口不得隐式续跑未终结的固定请求，即使 force 也返回任务忙；启动收敛不得将固定请求作为多余暂停运行丢弃。两份指定样本的真实云端交接验收通过，两个固定原运行均 COMPLETED；真实完成记录另经整库备份、隔离还原与候选 verify-restore 只读校验，九张相关表的完整值保持一致，见[验收记录](inbox-organizer-acceptance.md)。
 
 管理台删除被完成交接引用的任务返回 `409 task_sync_handoff_retained`，保留请求及运行审计；未引用的任务沿用原删除行为。
 

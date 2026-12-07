@@ -2,6 +2,7 @@
 use super::{
     CleanupMode, ItemStatus, MAX_ENTRIES, OrganizerError as Error, OrganizerPlan,
     config::{canonical_id, valid_name},
+    engine::{extension, is_subtitle},
     model::digest,
 };
 use crate::enums::{OrganizerExecutionStatus as Status, OrganizerStepStatus as StepStatus};
@@ -21,9 +22,30 @@ pub struct ExecutionFact {
 }
 
 #[cfg(test)]
+#[path = "execution_formats_tests.rs"]
+mod format_tests;
+#[cfg(test)]
 #[path = "execution_tests.rs"]
 mod tests;
 pub type ExecutionWorld = BTreeMap<String, ExecutionFact>;
+
+/// Stable, non-sensitive reasons why a READY preview cannot enter the executor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, thiserror::Error)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ExecutionBlockReason {
+    #[error("execution requires KEEP without cleanup actions")]
+    KeepRequired,
+    #[error("execution contains an unsupported file type")]
+    UnsupportedFileType,
+    #[error("execution requires nonempty files with SHA1 identities")]
+    MissingFileIdentity,
+    #[error("source names conflict in the shared archive directory")]
+    SourceNameConflict,
+    #[error("rename dependencies contain a cycle")]
+    RenameCycle,
+}
+
+const CURRENT_EXECUTION_VERSION: u8 = 2;
 
 impl ExecutionFact {
     pub fn from_input(entry: &super::InputEntry) -> Self {
@@ -147,9 +169,15 @@ fn invalid(reason: &'static str) -> Error {
     Error::InvalidExecution(reason)
 }
 
-fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCommand>, Error> {
+fn commands(
+    plan: &OrganizerPlan,
+    selected: &[String],
+    version: u8,
+) -> Result<Vec<ExecutionCommand>, Error> {
     if plan.snapshot().config.cleanup_mode != CleanupMode::Keep {
-        return Err(Error::UnsupportedExecution);
+        return Err(Error::UnsupportedExecution(
+            ExecutionBlockReason::KeepRequired,
+        ));
     }
     let binding = plan
         .snapshot()
@@ -172,7 +200,9 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
             .filter(|item| item.status() == ItemStatus::Ready)
             .ok_or_else(|| invalid("unknown or non-ready selection"))?;
         if !item.cleanup().is_empty() || item.remove_source_dir() || item.files().is_empty() {
-            return Err(Error::UnsupportedExecution);
+            return Err(Error::UnsupportedExecution(
+                ExecutionBlockReason::KeepRequired,
+            ));
         }
         let folder = item
             .folder_name()
@@ -184,18 +214,39 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
         });
         for file in item.files() {
             let source = file.source();
-            if file.is_subtitle()
-                || source.is_dir
-                || !source.name.ends_with(".mp4")
-                || !file.target_name().ends_with(".mp4")
-                || source.sha1.is_none()
+            // v1 remains byte-for-byte compatible with RC8 journal reconstruction.
+            // v2 preserves the original extension, including its exact casing.
+            let supported = if version == 1 {
+                !file.is_subtitle()
+                    && source.name.ends_with(".mp4")
+                    && file.target_name().ends_with(".mp4")
+            } else {
+                let ext = extension(&source.name);
+                ext == extension(file.target_name())
+                    && if file.is_subtitle() {
+                        is_subtitle(&source.name)
+                    } else {
+                        plan.snapshot()
+                            .video_extensions
+                            .iter()
+                            .any(|e| ext.eq_ignore_ascii_case(e))
+                    }
+            };
+            if source.is_dir || !supported {
+                return Err(Error::UnsupportedExecution(
+                    ExecutionBlockReason::UnsupportedFileType,
+                ));
+            }
+            if source.sha1.is_none()
                 || source
                     .size_bytes
                     .parse::<u64>()
                     .ok()
                     .is_none_or(|size| size == 0)
             {
-                return Err(Error::UnsupportedExecution);
+                return Err(Error::UnsupportedExecution(
+                    ExecutionBlockReason::MissingFileIdentity,
+                ));
             }
             result.push(ExecutionCommand::MoveFile {
                 file_id: source.file_id.clone(),
@@ -208,7 +259,9 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
         let mut original = BTreeMap::new();
         for (i, file) in item.files().iter().enumerate() {
             if original.insert(key(&file.source().name), i).is_some() {
-                return Err(Error::UnsupportedExecution);
+                return Err(Error::UnsupportedExecution(
+                    ExecutionBlockReason::SourceNameConflict,
+                ));
             }
         }
         let mut dependencies = vec![Vec::new(); item.files().len()];
@@ -238,7 +291,9 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
             }
         }
         if renamed != item.files().len() {
-            return Err(Error::UnsupportedExecution);
+            return Err(Error::UnsupportedExecution(
+                ExecutionBlockReason::RenameCycle,
+            ));
         }
     }
     if result.len() > 3 * MAX_ENTRIES {
@@ -249,7 +304,7 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
 
 impl ExecutionJournal {
     pub fn validate_selection(plan: &OrganizerPlan, selected: &[String]) -> Result<(), Error> {
-        commands(plan, selected).map(|_| ())
+        commands(plan, selected, CURRENT_EXECUTION_VERSION).map(|_| ())
     }
     pub fn new(
         execution_id: String,
@@ -258,9 +313,9 @@ impl ExecutionJournal {
         selected: Vec<String>,
         baseline: ExecutionWorld,
     ) -> Result<Self, Error> {
-        let action = commands(plan, &selected)?;
+        let action = commands(plan, &selected, CURRENT_EXECUTION_VERSION)?;
         let snapshot = ExecutionSnapshot {
-            version: 1,
+            version: CURRENT_EXECUTION_VERSION,
             execution_id,
             preview_run_id,
             rule_id: plan
@@ -281,7 +336,7 @@ impl ExecutionJournal {
     }
 
     pub fn restore(plan: &OrganizerPlan, snapshot: ExecutionSnapshot) -> Result<Self, Error> {
-        if snapshot.version != 1
+        if !matches!(snapshot.version, 1 | CURRENT_EXECUTION_VERSION)
             || uuid::Uuid::parse_str(&snapshot.execution_id).is_err()
             || uuid::Uuid::parse_str(&snapshot.preview_run_id).is_err()
             || snapshot.plan_hash != plan.hash()
@@ -293,7 +348,7 @@ impl ExecutionJournal {
         {
             return Err(invalid("journal binding mismatch"));
         }
-        let commands = commands(plan, &snapshot.selected_item_ids)?;
+        let commands = commands(plan, &snapshot.selected_item_ids, snapshot.version)?;
         if commands.len() != snapshot.steps.len() || snapshot.baseline.len() > MAX_ENTRIES {
             return Err(invalid("journal size mismatch"));
         }

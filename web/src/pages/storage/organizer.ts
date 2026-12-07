@@ -84,6 +84,7 @@ export type OrganizerPlan = {
   write_enabled?: boolean;
   cleanup_mode?: CleanupMode;
   execution_supported_item_ids?: string[];
+  execution_block_reasons?: Record<string, string>;
   execution?: OrganizerExecution | null;
   traces?: NamingTrace[];
 };
@@ -111,7 +112,7 @@ export type OrganizerSyncPage = {
   }[];
 };
 export const organizerStatuses: Record<string, string> = {
-  READY: "可执行",
+  READY: "预演就绪",
   SKIP_UNMATCHED: "未命中管道规则",
   SKIP_AMBIGUOUS_FOLDER: "文件夹名有歧义",
   SKIP_FILENAME_CONFLICT: "视频名无法唯一区分",
@@ -119,6 +120,15 @@ export const organizerStatuses: Record<string, string> = {
   SKIP_TARGET_EXISTS: "目标已存在",
   SKIP_PLAN_CONFLICT: "计划内目标冲突",
   SKIP_INVALID_NAME: "目标名称无效",
+};
+
+export const organizerExecutionBlockReasons: Record<string, string> = {
+  KEEP_REQUIRED: "执行需要 KEEP，保留杂项和原目录",
+  UNSUPPORTED_FILE_TYPE: "文件须匹配预演的视频或字幕类型，并保留原扩展名",
+  MISSING_FILE_IDENTITY: "所选视频和字幕都须非空并具有 SHA1",
+  SOURCE_NAME_CONFLICT: "源文件名在同一归档目录中重名，无法安全移动",
+  RENAME_CYCLE: "文件改名形成循环，请调整命名规则后重新预演",
+  INVALID_SELECTION: "当前计划无法执行，请检查计划范围后重新预演",
 };
 
 /** Local sample transport only; naming decisions always come from vane-core. */

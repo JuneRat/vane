@@ -5,8 +5,8 @@ use axum::extract::rejection::JsonRejection;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use vane_core::organizer::{
-    InputEntry, OrganizerEngine, OrganizerPlan, OrganizerPreview, OrganizerRule,
-    OrganizerRuleConfig, OrganizerRuleParams,
+    ExecutionJournal, InputEntry, ItemStatus, OrganizerEngine, OrganizerError, OrganizerPlan,
+    OrganizerPreview, OrganizerRule, OrganizerRuleConfig, OrganizerRuleParams,
 };
 use vane_db::repos::organizer as repo;
 
@@ -525,8 +525,25 @@ pub(super) async fn preview(
 }
 
 fn plan_view(app: &App, id: Uuid, rule: Uuid, plan: &OrganizerPlan) -> Value {
+    let mut supported = Vec::new();
+    let mut blocked = BTreeMap::new();
+    for item in plan
+        .items()
+        .iter()
+        .filter(|i| i.status() == ItemStatus::Ready)
+    {
+        match ExecutionJournal::validate_selection(plan, &[item.item_id().to_owned()]) {
+            Ok(()) => supported.push(item.item_id()),
+            Err(OrganizerError::UnsupportedExecution(reason)) => {
+                blocked.insert(item.item_id(), json!(reason));
+            }
+            Err(_) => {
+                blocked.insert(item.item_id(), json!("INVALID_SELECTION"));
+            }
+        }
+    }
     json!({"run_id":id,"rule_id":rule,"execution":null,"mode":vane_core::enums::OrganizerRunMode::DryRun.as_str(),"status":vane_core::enums::OrganizerRunStatus::Planned.as_str(),"plan_hash":plan.hash(),"items":plan.items(),"cleanup_mode":plan.snapshot().config.cleanup_mode,
-        "execution_supported_item_ids":plan.items().iter().filter(|i| vane_core::organizer::ExecutionJournal::validate_selection(plan,&[i.item_id().to_owned()]).is_ok()).map(|i|i.item_id()).collect::<Vec<_>>(),"write_enabled":app.cfg().organizer_write_enabled})
+        "execution_supported_item_ids":supported,"execution_block_reasons":blocked,"write_enabled":app.cfg().organizer_write_enabled})
 }
 
 pub(super) async fn plan(

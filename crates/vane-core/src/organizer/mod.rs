@@ -15,8 +15,8 @@ pub use config::{
 };
 pub use engine::OrganizerEngine;
 pub use execution::{
-    ExecutionCommand, ExecutionFact, ExecutionJournal, ExecutionSnapshot, ExecutionStep,
-    ExecutionWorld,
+    ExecutionBlockReason, ExecutionCommand, ExecutionFact, ExecutionJournal, ExecutionSnapshot,
+    ExecutionStep, ExecutionWorld,
 };
 pub use model::{
     InputEntry, InputItem, ItemStatus, OrganizerPlan, OrganizerPreview, OrganizerRule,
@@ -45,10 +45,8 @@ pub enum OrganizerError {
     Encoding,
     #[error("organizer execution is invalid: {0}")]
     InvalidExecution(&'static str),
-    #[error(
-        "organizer execution requires KEEP and nonempty, hashed, lowercase MP4 files without subtitles"
-    )]
-    UnsupportedExecution,
+    #[error("organizer execution is unsupported: {0}")]
+    UnsupportedExecution(ExecutionBlockReason),
     #[error("organizer execution facts changed or are incomplete")]
     ExecutionFactsChanged,
 }

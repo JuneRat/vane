@@ -350,11 +350,15 @@ fn rename_dependencies_vacate_names_first_and_cycles_or_duplicate_transient_name
     assert_eq!(renamed, ["101", "100"]);
     assert!(matches!(
         make(true, false),
-        Err(Error::UnsupportedExecution)
+        Err(Error::UnsupportedExecution(
+            ExecutionBlockReason::RenameCycle
+        ))
     ));
     assert!(matches!(
         make(false, true),
-        Err(Error::UnsupportedExecution)
+        Err(Error::UnsupportedExecution(
+            ExecutionBlockReason::SourceNameConflict
+        ))
     ));
 }
 

@@ -1100,6 +1100,59 @@ test("organizer KEEP execution confirms only selected items, persists cancel, re
 });
 
 
+test("organizer mixed video and subtitle plans show counts and enforce server eligibility", async (t) => {
+  let enabled = false;
+  const requests = [];
+  const files = [
+    ["100", "part1-old.MKV", "part1.MKV", false],
+    ["101", "part1-old.chs.SRT", "part1.chs.SRT", true],
+    ["102", "part2-old.mp4", "part2.mp4", false],
+    ["103", "part2-old.en.ass", "part2.en.ass", true],
+  ].map(([id, name, target, subtitle]) => ({ source: { file_id: id, relative_path: `collection/${name}`, size_bytes: subtitle ? "128" : "104857600" }, target_name: target, subtitle }));
+  const page = await consolePage(t, {
+    handle: async (req) => {
+      const path = new URL(req.url()).pathname;
+      if (path === "/api/v1/organizer/rules") return { json: { rules: [{ ...organizerRule, config: organizerConfig }], write_enabled: enabled } };
+      if (path.endsWith("/plan")) return { json: { ...organizerPlan, cleanup_mode: "KEEP", write_enabled: enabled,
+        execution_supported_item_ids: ["mixed"], execution_block_reasons: { missing: "MISSING_FILE_IDENTITY" },
+        items: [
+          { item_id: "mixed", source: { source_id: "50", source_name: "collection", is_dir: true }, status: "READY", folder_name: "collection", files, cleanup: [], remove_source_dir: false },
+          { item_id: "missing", source: { source_id: "51", source_name: "missing-identity", is_dir: true }, status: "READY", folder_name: "missing-identity", files: [], cleanup: [], remove_source_dir: false },
+        ] } };
+      if (path.endsWith("/execute")) requests.push(req.postDataJSON());
+    },
+  });
+  await go(page, "storage/organizer");
+  await page.getByRole("button", { name: "预演整理计划" }).click();
+  await page.getByText("所选视频和字幕都须非空并具有 SHA1", { exact: true }).waitFor();
+  await page.getByLabel("选择 collection", { exact: true }).check();
+  await page.getByText("已选 1 项，拟移动 2 个视频、2 个字幕。杂项与原目录全部保留。", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "执行选中整理（1）" }).isDisabled(), true);
+  assert.equal(requests.length, 0);
+  enabled = true;
+  await page.reload();
+  await page.getByText("云端写入已开放。KEEP 支持预演识别的视频和已绑定字幕；多视频逐个核验，保留杂项和原目录。", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "预演整理计划" }).click();
+  await page.getByLabel("选择 collection", { exact: true }).check();
+  assert.equal(await page.getByRole("button", { name: "执行选中整理（1）" }).isEnabled(), true);
+  await page.getByLabel("选择 missing-identity", { exact: true }).check();
+  assert.equal(await page.getByRole("button", { name: "执行选中整理（2）" }).isDisabled(), true);
+  await page.getByLabel("选择 missing-identity", { exact: true }).uncheck();
+  for (const target of ["part1.MKV", "part1.chs.SRT", "part2.mp4", "part2.en.ass"]) {
+    await page.getByText(target, { exact: true }).waitFor();
+  }
+  await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    await page.screenshot({ path: new URL(`../../target/web-console-review/organizer-formats-${width}.png`, import.meta.url).pathname, fullPage: true, animations: "disabled" });
+  }
+  await page.getByRole("button", { name: "执行选中整理（1）" }).click();
+  await page.getByText("执行选中的 1 项整理，移动 2 个视频、2 个字幕并按预演改名？杂项和原目录全部保留。", { exact: true }).waitFor();
+  await page.getByRole("dialog", { name: "确认操作" }).getByRole("button", { name: "取消", exact: true }).click();
+  assert.equal(requests.length, 0);
+});
+
 test("organizer sync status paginates readonly requests and keeps review separate from archive success", async (t) => {
   const queries = [];
   const e = { execution_id: "sync-exec", preview_run_id: "op1", rule_id: "org1", environment: "OPEN115", revision: "10", status: "COMPLETED", plan_hash: "a".repeat(64), selected_item_ids: ["ready"], cancel_requested: false, failure: null, write_enabled: false, commands: [{ kind: "CREATE_DIRECTORY", parent_id: "20", name: "ABP-123" }], steps: [{ status: "VERIFIED", accepted: true, created_id: "9007199254740993", observed_mtime: null }] };
