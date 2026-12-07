@@ -1,6 +1,6 @@
 # 收件箱整理部署与恢复方案
 
-2026-12-07：候选执行 API、持久取消/审计、控制台和可靠 PATH_TRIGGER 工作器已接通；Rust、PG18、前端、备份恢复及两份指定样本的完整真实 KEEP/同步交接验收通过，样本已恢复。具备限定小写 `.mp4` + KEEP 的受控上线条件；用户已授权提交、本机部署、生产迁移和远端 RC3 发布，实施结果见 [RC3 发布记录](release-0.4.0-rc.3.md)。生产云端整理写入继续关闭。
+2026-12-07：候选执行 API、持久取消/审计、控制台和可靠 PATH_TRIGGER 工作器已接通；Rust、PG18、前端、备份恢复及两份指定样本的完整真实 KEEP/同步交接验收通过，样本已恢复。具备限定小写 `.mp4` + KEEP 的受控上线条件；用户已授权提交、本机部署、生产迁移和远端 RC4 发布，实施结果见 [RC4 发布记录](release-0.4.0-rc.4.md)。生产云端整理写入继续关闭。
 
 ## 部署前可审核清单
 
@@ -29,7 +29,7 @@
 
 2026-12-07 只读核对：Compose 项目 `vane`，工作目录 `/Users/sun/Code/vane`，使用根 `docker-compose.yml` 和本机 `docker-compose.override.yml`。当前服务 `vane-vane-1` 使用 `vane:local`，实际镜像 ID `sha256:78b84c8acf7d7acabaa890d68b28456666910ef84ba9cf6bd3b9d738c31fc5de`，镜像来源 revision `fa12521369ada11c3e04c46edd9a37603b0bb55d`。应用挂载为 `vane_vane-data:/data` 与 `vane_local-media:/media`，本机 Jellyfin 已共享该媒体卷。执行前重新核对，不依赖此快照认定当前服务未变化。
 
-已提供两份独立叠加文件：[默认关闭的候选部署](examples/inbox-organizer-release.compose.yml)统一指定 vane/migrate 的同一候选镜像，并硬性设置写开关 false；[授权写入窗口](examples/inbox-organizer-write-window.compose.yml)单独打开写开关。保留本机覆盖文件和全部卷，只替换指定服务镜像；候选镜像使用独立标签，禁止构建覆盖 `vane:local`。以下命令说明保留既有卷的升级方式；前期独立镜像和还原演练是历史证据，实际 RC3 部署身份以 [发布记录](release-0.4.0-rc.3.md) 为准。
+已提供两份独立叠加文件：[默认关闭的候选部署](examples/inbox-organizer-release.compose.yml)统一指定 vane/migrate 的同一候选镜像，并硬性设置写开关 false；[授权写入窗口](examples/inbox-organizer-write-window.compose.yml)单独打开写开关。保留本机覆盖文件和全部卷，只替换指定服务镜像；候选镜像使用独立标签，禁止构建覆盖 `vane:local`。以下命令说明保留既有卷的升级方式；前期独立镜像和还原演练是历史证据，实际 RC4 部署身份以 [发布记录](release-0.4.0-rc.4.md) 为准。
 
 2026-12-07 已构建独立候选 `vane:organizer-keep-20261207-d31c039dd5f1`（arm64），内嵌 `e96851a6c50595b99dba8fcfb74eec470f76d20a-dirty`；构建输入 SHA256 为 `d31c039dd5f169b6fd1ad06b401025df82dfd2d7061f29eb6060d159aa5fc527`，来自冻结源码副本，不能只按 HEAD 认定内容。四项隔离镜像验收和真实 Compose 受限角色/保留卷/还原演练通过，详见[验收进度](inbox-organizer-acceptance.md)。
 
@@ -47,7 +47,7 @@ docker build --build-arg VANE_BUILD_REVISION='REPLACE_WITH_VERIFIED_REVISION-dir
 在已授权的正式迁移和部署中，先等现有工作安全退出并建立恢复点，再使用同一候选镜像：
 
 ```sh
-export VANE_ORGANIZER_CANDIDATE_IMAGE='vane:0.4.0-rc.3'
+export VANE_ORGANIZER_CANDIDATE_IMAGE='vane:0.4.0-rc.4'
 docker compose -f docker-compose.yml -f docker-compose.override.yml stop vane
 docker compose -f docker-compose.yml -f docker-compose.override.yml -f docs/examples/inbox-organizer-release.compose.yml run --rm --no-deps migrate
 docker compose -f docker-compose.yml -f docker-compose.override.yml -f docs/examples/inbox-organizer-release.compose.yml up -d --no-build --no-deps vane
