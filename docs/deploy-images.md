@@ -2,7 +2,7 @@
 
 目标镜像仓库为 `ghcr.io/junerat/vane`，流水线构建 `linux/amd64` 和 `linux/arm64`。**2026-12-06 已重新查询远端，确认旧候选 `fff14fd` 的 CI `47541787997` 和 Images `47541862175` 成功，两个架构及 publish job 均通过；本轮也已完成该旧候选两个架构的匿名全层下载、Docker 拉取和版本启动。** 该候选早于日常策略、浏览器会话和本轮修复。当前源码的新候选仍须完成第 0 节，取得对应安装包、实际 digest 和匿名完整拉取结果，再在 NAS 执行第 1–3 节。具体身份及适用范围见 [候选验收](acceptance-0.4-candidate.md#2026-12-06当前候选自动验收)。
 
-当前发布候选为 `0.4.0-rc.5`，发布身份和本机升级结果见 [RC5 发布记录](release-0.4.0-rc.5.md)。本地门禁已通过，但镜像发布、NAS 试用和正式 0.4 封板分别记录，见 [候选验收记录](acceptance-0.4-candidate.md)。本文使用 GHCR；未配置 Docker Hub，NAS 拉取公开镜像时不需要 Docker Hub 账号。
+当前发布候选为 `0.4.0-rc.6`，发布身份和本机升级结果见 [RC6 发布记录](release-0.4.0-rc.6.md)。本地门禁已通过，但镜像发布、NAS 试用和正式 0.4 封板分别记录，见 [候选验收记录](acceptance-0.4-candidate.md)。本文使用 GHCR；未配置 Docker Hub，NAS 拉取公开镜像时不需要 Docker Hub 账号。
 
 ## 0. 维护者：发布公开候选镜像
 

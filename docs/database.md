@@ -548,7 +548,7 @@ bundle=$(./deploy/backup.py create /volume1/backups/vane) &&
 
 state_json 保存 version=1、绑定的预演/规则/plan_hash、选择项、完整 baseline、逐步状态/成功回执/已确认新建 ID/观察 mtime 和固定失败分类，不含凭据、pickcode 或上游报错原文。读取经 ExecutionJournal::restore 重新生成命令并校验所有不变量，再核对行绑定和摘要。checkpoint 校验旧→新为一个合法状态转移，最后 `UPDATE ... WHERE revision=expected RETURNING revision`；每步 IN_FLIGHT、回执、VERIFIED 分别独立提交，HTTP 不在事务内。IN_FLIGHT 的不确定结果不得简单重置；恢复与 429 契约见[执行器说明](inbox-organizer.md#keep-执行器)。
 
-与 0019 两表一同随 pg_dump/restore 保存，复用 migrate 后 ALL TABLES 授权；不引入自动日志清理。有执行记录的规则 DELETE 返回 409 organizer_execution_retained，数据库 RESTRICT 同时阻止级联丢失。0019–0021 尚未迁移生产数据库。普通构建现有受开关控制的执行路由/工作器，默认关闭；两份指定样本的完整 KEEP 和同步交接验收通过，正式写入仍须另行授权。
+与 0019 两表一同随 pg_dump/restore 保存，复用 migrate 后 ALL TABLES 授权；不引入自动日志清理。有执行记录的规则 DELETE 返回 409 organizer_execution_retained，数据库 RESTRICT 同时阻止级联丢失。0019–0022 已在 2026-12-07 的 RC3 本机升级中迁移并核对校验和，恢复点及结果见 [RC3 发布记录](release-0.4.0-rc.3.md)。普通构建现有受开关控制的执行路由/工作器，默认关闭；两份指定样本的完整 KEEP 和同步交接验收通过，正式写入仍须另行授权。
 
 
 ## 14. 整理执行控制与逐步审计（迁移 0021）
