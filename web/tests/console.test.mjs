@@ -520,6 +520,35 @@ test("3-step create task wizard chains task creation, media bindings and prewarm
   assert.equal(calls[2][2].enabled, false);
 });
 
+test("advancing to custom filters leaves the task unsaved until explicit creation", async (t) => {
+  const created = [];
+  const page = await consolePage(t, {
+    handle(req) {
+      if (req.method() === "POST" && new URL(req.url()).pathname === "/api/v1/sync-tasks") {
+        created.push(req.postDataJSON());
+        return { status: 201, json: task("new-id", req.postDataJSON().name, { has_records: false }) };
+      }
+      if (req.method() === "PUT" && new URL(req.url()).pathname.startsWith("/api/v1/sync-tasks/new-id/")) {
+        return { json: req.postDataJSON() };
+      }
+    },
+  });
+  await go(page, "tasks/new");
+  await page.getByLabel("任务名称", { exact: true }).fill("自定义过滤电影库");
+  await page.getByLabel("远端根目录 ID", { exact: true }).fill("9007199254740993");
+  await page.getByLabel("本地输出目录（容器内路径）", { exact: true }).fill("/media/NewMovies");
+  await page.getByRole("button", { name: "下一步" }).click();
+  await page.getByRole("button", { name: "下一步" }).click();
+  await page.getByRole("button", { name: "创建同步任务", exact: true }).waitFor();
+  assert.deepEqual(created, []);
+  await page.getByLabel("排除目录名（每行一条）", { exact: true }).fill("Extras");
+  await page.getByRole("button", { name: "创建同步任务", exact: true }).click();
+  await page.getByRole("status").filter({ hasText: "同步任务已创建" }).waitFor();
+  assert.equal(created.length, 1);
+  assert.equal(created[0].remote_root_id, "9007199254740993");
+  assert.deepEqual(created[0].sync_options.exclude_dirs, ["Extras"]);
+});
+
 test("task list renders bound servers and prewarm badges and opens quick scan drawer", async (t) => {
   const started = [];
   const page = await consolePage(t, {

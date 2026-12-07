@@ -25,8 +25,10 @@ async function submitted(page, method, pathname, button, expectedStatus) {
       new URL(response.url()).pathname === pathname &&
       response.request().method() === method,
   );
-  await button.click();
-  const response = await pending;
+  const [response] = await Promise.all([pending, button.click()]).catch(async (error) => {
+    const alerts = await page.getByRole("alert").allTextContents();
+    throw new Error(`${error.message}\nPage alerts: ${alerts.join("; ")}`, { cause: error });
+  });
   assert.equal(response.status(), expectedStatus, `${method} ${pathname}`);
   return { data: await response.json(), request: response.request() };
 }
@@ -179,6 +181,8 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     await page.getByRole("button", { name: "下一步" }).click();
 
     // Step 3: preview unsaved filter rule before creating
+    await page.getByRole("button", { name: "创建同步任务", exact: true }).waitFor();
+    assert.deepEqual((await browserApi(page, "/api/v1/sync-tasks")).data, [], "changing wizard steps must not submit the task");
     await page.getByLabel("排除目录名（每行一条）", { exact: true }).fill("Extras");
     await page.getByLabel("样例目录（相对任务根）", { exact: true }).fill("Movie/Extras");
     const filtered = await submitted(

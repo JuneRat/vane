@@ -266,6 +266,7 @@ export function DirectoryPicker({
           <span>远端根目录 ID</span>
           <div className="flex w-full items-center gap-2">
             <Input
+              aria-label="远端根目录 ID"
               name="rid"
               required
               className="font-mono"

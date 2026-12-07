@@ -428,7 +428,12 @@ function TaskCreateWizard({
                     type="button"
                     variant="secondary"
                     disabled={!step1Valid}
-                    onClick={() => setStep((s) => (s === 1 ? 2 : 3))}
+                    onClick={(event) => {
+                      // React may reuse this node as the final submit button.
+                      // Cancel this click's default action before changing steps.
+                      event.preventDefault();
+                      setStep((s) => (s === 1 ? 2 : 3));
+                    }}
                   >
                     下一步
                     <ArrowRight size={14} />
