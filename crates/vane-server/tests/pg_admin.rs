@@ -13,6 +13,8 @@ mod controls;
 mod diagnostic_cases;
 #[path = "pg_admin/events.rs"]
 mod event_cases;
+#[path = "pg_admin/library.rs"]
+mod library_cases;
 #[path = "pg_admin/files.rs"]
 mod managed_file_cases;
 #[path = "pg_admin/observability.rs"]
@@ -32,6 +34,8 @@ mod organizer_probe_cases;
 mod policy_cases;
 #[path = "pg_admin/prewarm.rs"]
 mod prewarm_cases;
+#[path = "pg_admin/proxy_grants.rs"]
+mod proxy_grant_cases;
 #[path = "pg_admin/roadmap.rs"]
 mod roadmap_cases;
 #[path = "pg_admin/server_patch.rs"]

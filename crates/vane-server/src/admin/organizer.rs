@@ -882,9 +882,17 @@ pub(super) async fn execution_sync(
                 Ok(json!({"id":run.id,"status":run.status()?.as_str()}))
             })
             .transpose()?;
+        use vane_library::Store;
+        let request_id = Uuid::parse_str(&request.handoff.snapshot().request_id)
+            .map_err(|_| ApiError::internal("invalid handoff identity"))?;
+        let library = vane_db::repos::library_requests::PgStore(pool.clone())
+            .get(request_id)
+            .await
+            .map_err(|_| ApiError::internal("library result unavailable"))?
+            .map(|q| json!({"state":q.state(),"issue":q.issue(),"cancel_requested":q.cancelled()}));
         items.push(json!({"request_id":request.handoff.snapshot().request_id,
             "directory":request.handoff.directory(),"task":request.handoff.snapshot().task,
-            "status":request.status.as_str(),"issue_code":request.issue_code,"sync_run":run}));
+            "status":request.status.as_str(),"issue_code":request.issue_code,"sync_run":run,"library_request":library}));
     }
     Ok(Json(
         json!({"captured":vane_db::repos::organizer_sync::captured(pool,id).await?,"items":items,"next_step":next}),

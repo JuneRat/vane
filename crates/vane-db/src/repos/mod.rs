@@ -22,3 +22,6 @@ pub mod organizer_recovery;
 pub mod organizer_sync;
 pub mod route_config;
 pub mod settings;
+
+pub mod library_requests;
+pub mod proxy_grants;

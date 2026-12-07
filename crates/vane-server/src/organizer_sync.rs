@@ -1,111 +1,21 @@
-//! Durable, fixed-identity archive-to-sync delivery. No cloud mutation here.
-//! Request -> root registry -> task locks; external reads never hold a SQL transaction.
+//! Organizer-specific effect verification for the shared library dispatcher.
 use crate::{
     AccountDirectory, App, OrchestrationError, PgAccountDirectory, organizer::CompleteScan,
 };
 use std::{
     collections::{BTreeMap, HashSet},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     time::Duration,
 };
-use tokio::sync::{Notify, watch};
 use uuid::Uuid;
 use vane_core::{
-    enums::{AccountStatus, DriverKind, OrganizerSyncStatus as Status, QuotaClass, SyncRunStatus},
-    ids::{AccountId, FileId, SyncRunId, TaskId},
+    enums::{AccountStatus, DriverKind, QuotaClass},
+    ids::{AccountId, FileId},
     path::validate_relative_path,
 };
-use vane_db::{
-    DbError, LockDomain,
-    repos::{organizer_sync as repo, sync_tasks},
-};
+use vane_db::repos::organizer_sync as repo;
 use vane_drivers::{ErrorKind, PathNode};
-use vane_sync::{Channel, PathRequestAdmission, SyncError};
-
-type Worker = (watch::Sender<bool>, tokio::task::JoinHandle<()>);
-
-#[derive(Default)]
-pub(crate) struct Service {
-    wake: Arc<Notify>,
-    closed: Arc<AtomicBool>,
-    worker: Mutex<Option<Worker>>,
-}
-
-impl Service {
-    pub(crate) fn start(&self, app: &Arc<App>) {
-        let weak = Arc::downgrade(app);
-        let wake = Arc::clone(&self.wake);
-        let closed = Arc::clone(&self.closed);
-        let (stop, mut stopped) = watch::channel(false);
-        let handle = tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(30));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = stopped.changed() => break,
-                    _ = wake.notified() => {},
-                    _ = tick.tick() => {},
-                }
-                if closed.load(Ordering::SeqCst) {
-                    break;
-                }
-                let Some(app) = weak.upgrade() else {
-                    break;
-                };
-                let requests = match repo::due(&app.pool, 32).await {
-                    Ok(ids) => ids,
-                    Err(_) => {
-                        tracing::warn!(
-                            "organizer sync work selection failed; durable requests retained"
-                        );
-                        continue;
-                    }
-                };
-                for id in requests {
-                    if closed.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    if dispatch(&app, id).await.is_err() {
-                        // Untrusted row/driver errors must not expose credentials in logs.
-                        tracing::warn!(request_id=%id,"organizer sync delivery deferred; inspect durable request");
-                    }
-                }
-            }
-        });
-        *self.worker.lock().unwrap_or_else(|e| e.into_inner()) = Some((stop, handle));
-    }
-
-    pub(crate) fn notify(&self) {
-        self.wake.notify_one();
-    }
-
-    pub(crate) fn stop(&self) {
-        self.closed.store(true, Ordering::SeqCst);
-        if let Some((stop, _)) = self
-            .worker
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-        {
-            let _ = stop.send(true);
-        }
-    }
-
-    pub(crate) async fn join_until(&self, deadline: tokio::time::Instant) -> bool {
-        self.stop();
-        let worker = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take();
-        if let Some((_, handle)) = worker {
-            crate::app::join_until(handle, deadline).await
-        } else {
-            false
-        }
-    }
-}
-
+use vane_sync::Channel;
 struct Recheck {
     review: bool,
     issue: &'static str,
@@ -253,180 +163,48 @@ async fn verify_archive(
     Ok(())
 }
 
-async fn defer(
+pub(crate) async fn verify(
     app: &App,
-    request: &repo::StoredSyncRequest,
-    issue: Recheck,
-) -> Result<(), DbError> {
-    repo::defer_status(
-        &app.pool,
-        &request.handoff,
-        request.status,
-        issue.review,
-        issue.issue,
-    )
-    .await
-}
-
-async fn dispatch(app: &Arc<App>, id: Uuid) -> Result<(), DbError> {
-    if app.organizer_sync.closed.load(Ordering::SeqCst) {
-        return Ok(());
-    }
-    let Some(request_lock) = app.locks.try_acquire(LockDomain::OrganizerSync, id).await? else {
-        return Ok(());
-    };
-    let outcome = async {
-        let Some(request) = repo::get(&app.pool, id).await? else {
-            return Ok(());
-        };
-        if !matches!(request.status, Status::Pending | Status::Accepted) {
-            return Ok(());
-        }
-        let Some(root_lock) = app
-            .locks
-            .try_acquire(LockDomain::SyncRoots, Uuid::nil())
-            .await?
-        else {
-            defer(app, &request, Recheck::wait("task_busy")).await?;
-            return Ok(());
-        };
-        let outcome = dispatch_under_roots(app, id, request).await;
-        root_lock.unlock().await?;
-        outcome
-    }
-    .await;
-    request_lock.unlock().await?;
-    outcome
-}
-
-async fn dispatch_under_roots(
-    app: &Arc<App>,
-    id: Uuid,
-    mut request: repo::StoredSyncRequest,
-) -> Result<(), DbError> {
-    let original = repo::bound_run(&app.pool, &request.handoff).await?;
-    if original.is_some() && request.status == Status::Pending {
-        // Durable admission proves ownership even when association had not committed.
-        repo::accept(&app.pool, &request.handoff).await?;
-        request.status = Status::Accepted;
-        request.sync_run_id = Some(id);
-    }
-    if original.as_ref().is_some_and(|r| {
-        r.status()
-            .is_ok_and(|s| !matches!(s, SyncRunStatus::Running | SyncRunStatus::PausedCooldown))
-    }) {
-        return Ok(());
-    }
-    let binding = request
-        .handoff
-        .snapshot()
-        .task
-        .as_ref()
-        .ok_or_else(|| DbError::invariant("dispatch task missing"))?;
-    let task_id = TaskId::from_uuid(
-        Uuid::parse_str(&binding.task_id)
-            .map_err(|_| DbError::invariant("dispatch task invalid"))?,
-    );
-    let task = sync_tasks::get(&app.pool, task_id).await?;
-    let changed = task.as_ref().is_none_or(|t| {
-        t.account_id().to_string() != request.completion.snapshot().rule.account_id
-            || t.remote_root_id().as_str() != binding.root_id
-            || t.remote_root_path().as_str() != binding.root_path
-    });
-    if changed {
-        defer(app, &request, Recheck::review("task_binding_changed")).await?;
-        return Ok(());
-    }
-    if task.as_ref().is_some_and(|t| !t.enabled()) {
-        defer(app, &request, Recheck::wait("task_disabled")).await?;
-        return Ok(());
-    }
-    if original.is_none()
-        && let Err(issue) = verify_archive(app, &request, true).await
-    {
-        defer(app, &request, issue).await?;
-        return Ok(());
-    }
-    if app.organizer_sync.closed.load(Ordering::SeqCst) {
-        defer(app, &request, Recheck::wait("server_stopping")).await?;
-        return Ok(());
-    }
-    let directory = FileId::new(&request.handoff.directory().directory_id)
-        .map_err(|_| DbError::invariant("dispatch directory invalid"))?;
-    let admission = match app
-        .engine
-        .try_reserve_path_request(
-            task_id,
-            SyncRunId::from_uuid(id),
-            &binding.relative_path,
-            &directory,
-        )
+    request: &vane_library::Request,
+) -> Result<(), vane_library::dispatch::VerificationError> {
+    use vane_library::{Issue, dispatch::VerificationError};
+    let saved = repo::get(&app.pool, request.id())
         .await
-    {
-        Ok(admission) => admission,
-        Err(error) => {
-            let issue = match error {
-                SyncError::TaskBusy(_) => Recheck::wait("task_busy"),
-                SyncError::TaskDisabled(_) => Recheck::wait("task_disabled"),
-                SyncError::CoolingDown(_) => Recheck::wait("rate_limited"),
-                SyncError::Inconsistent(_) => Recheck::review("sync_admission_failed"),
-                _ => Recheck::wait("sync_admission_failed"),
+        .map_err(|_| VerificationError::Wait(Issue::CloudUnavailable))?
+        .ok_or(VerificationError::Review(Issue::TargetChanged))?;
+    let contents = repo::bound_run(&app.pool, &saved.handoff)
+        .await
+        .map_err(|_| VerificationError::Review(Issue::TargetChanged))?
+        .is_none();
+    verify_archive(app, &saved, contents)
+        .await
+        .map_err(|error| {
+            let issue = match error.issue {
+                "archive_facts_changed" => Issue::ArchiveFactsChanged,
+                "archive_root_changed" => Issue::ArchiveRootChanged,
+                "task_binding_changed" => Issue::BindingChanged,
+                "rate_limited" => Issue::RateLimited,
+                _ => Issue::CloudUnavailable,
             };
-            defer(app, &request, issue).await?;
-            return Ok(());
-        }
-    };
-    repo::accept(&app.pool, &request.handoff).await?;
-    request.status = Status::Accepted;
-    request.sync_run_id = Some(id);
-    match admission {
-        PathRequestAdmission::Settled(_) => {}
-        PathRequestAdmission::Reserved(reservation) => {
-            if original.is_some() {
-                // On recovery normal new files may exist; retain the accepted request,
-                // but verify its original absolute ancestry before resuming the same run.
-                if let Err(issue) = verify_archive(app, &request, false).await {
-                    defer(app, &request, issue).await?;
-                    drop(reservation);
-                    return Ok(());
-                }
+            if error.review {
+                VerificationError::Review(issue)
+            } else {
+                VerificationError::Wait(issue)
             }
-            if let Err(reservation) = app.runs.spawn_with(reservation, |reservation| async move {
-                if reservation.run().await.is_err() {
-                    tracing::warn!("organizer sync run stopped; durable run state retained");
-                }
-            }) {
-                // No abandon: retain RUNNING/PAUSED for the exact request on restart.
-                defer(app, &request, Recheck::wait("server_stopping")).await?;
-                drop(reservation);
-            }
-            return Ok(());
-        }
-    }
-    Ok(())
+        })
 }
 
-/// Deterministic dispatch without relying on the periodic timer in offline PG tests.
 #[cfg(feature = "test-hooks")]
-pub async fn dispatch_for_test(app: &Arc<App>, id: Uuid) -> Result<(), DbError> {
-    dispatch(app, id).await
+pub async fn dispatch_for_test(app: &Arc<App>, id: Uuid) -> Result<(), vane_library::Error> {
+    crate::library::dispatch_for_test(app, id).await
 }
-
 #[cfg(feature = "test-hooks")]
 pub async fn suspend_periodic_for_test(app: &App) {
-    let worker = app
-        .organizer_sync
-        .worker
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take();
-    if let Some((stop, handle)) = worker {
-        let _ = stop.send(true);
-        crate::app::join_until(handle, tokio::time::Instant::now() + Duration::from_secs(1)).await;
-    }
+    crate::library::suspend_for_test(app).await;
 }
-
 #[cfg(feature = "test-hooks")]
 pub fn resume_periodic_for_test(app: &Arc<App>) {
-    app.organizer_sync.start(app);
+    *app.library_worker.lock().unwrap_or_else(|e| e.into_inner()) = Some(vane_jobs::Worker::spawn(
+        Arc::new(crate::library::Source(Arc::downgrade(app))),
+    ));
 }

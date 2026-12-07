@@ -460,8 +460,31 @@ async fn browser_session_restores_admin_endpoints_and_keeps_other_credentials_se
             )
             .await
             .0,
-            200
+            401
         );
+        let (code, grant) = admin_call(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/proxy-grants",
+            Some(TOKEN),
+            Some(serde_json::json!({"node_id":"session-edge","server_ids":[]})),
+        )
+        .await;
+        assert_eq!(code, 201, "{grant}");
+        let request = Request::builder()
+            .uri("/internal/v1/proxy/snapshot")
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", grant["token"].as_str().unwrap()),
+            )
+            .header("X-Vane-Node-Id", "session-edge")
+            .body(Body::empty())
+            .unwrap();
+        let response = vane_server::admin::router(fx.app.clone())
+            .oneshot(request)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
         assert!(fx._wire.received_requests().await.unwrap().is_empty());
         fx.app.shutdown(Duration::from_secs(1)).await;
     })

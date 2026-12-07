@@ -32,6 +32,8 @@ SELECT jsonb_build_object(
   'deletions_by_resolution', (SELECT jsonb_object_agg(resolution, n) FROM
       (SELECT resolution, count(*) AS n FROM public.pending_deletes GROUP BY resolution) AS d))
 """
+LIBRARY_INVENTORY = "SELECT jsonb_build_object('library_clients',(SELECT count(*) FROM library_clients),'library_requests',(SELECT count(*) FROM library_requests))"
+PROXY_INVENTORY = "SELECT jsonb_build_object('proxy_grants',(SELECT count(*) FROM proxy_grants),'proxy_grant_servers',(SELECT count(*) FROM proxy_grant_servers))"
 KEY_FILES = {"file": ("master.key", 32), "passphrase": ("master.salt", 16)}
 IDENTITIES_INVENTORY = "SELECT count(*) FROM public.account_115_identities"
 SETTINGS_INVENTORY = "SELECT COALESCE(jsonb_object_agg(key, value), '{}'::jsonb) FROM public.application_settings"
@@ -40,6 +42,7 @@ ORGANIZER_TABLES = (
     (20, "organizer_executions"),
     (21, "organizer_execution_checkpoints"), (21, "organizer_execution_controls"),
     (22, "organizer_sync_completions"), (22, "organizer_sync_requests"),
+    (24, "organizer_task_claims"), (24, "organizer_claim_scopes"),
 )
 
 
@@ -81,6 +84,14 @@ def dump_snapshot(archive):
                 session.stdin.write(organizer_inventory_sql(inventory["migrations"]) + ";\n")
                 session.stdin.flush()
                 inventory["organizer"] = json.loads(session.stdout.readline())
+            if "23" in inventory["migrations"]:
+                session.stdin.write(LIBRARY_INVENTORY + ";\n")
+                session.stdin.flush()
+                inventory["library"] = json.loads(session.stdout.readline())
+            if "24" in inventory["migrations"]:
+                session.stdin.write(PROXY_INVENTORY + ";\n")
+                session.stdin.flush()
+                inventory["proxy"] = json.loads(session.stdout.readline())
             with archive.open("xb") as out:
                 sp.run(PG + ["pg_dump", "-Fc", "--snapshot", snapshot], stdout=out, check=True)
         finally:
@@ -182,6 +193,12 @@ def drill(bundle, image):
             restored["organizer"] = json.loads(sp.check_output(
                 db + PSQL + ["-U", "postgres", "-c",
                              organizer_inventory_sql(restored["migrations"])]))
+        if "library" in manifest["inventory"]:
+            restored["library"] = json.loads(sp.check_output(
+                db + PSQL + ["-U", "postgres", "-c", LIBRARY_INVENTORY]))
+        if "proxy" in manifest["inventory"]:
+            restored["proxy"] = json.loads(sp.check_output(
+                db + PSQL + ["-U", "postgres", "-c", PROXY_INVENTORY]))
         if restored != manifest["inventory"]:
             raise ValueError("restored migrations or record counts differ from the backup snapshot")
         sp.run(["docker", "run", "--rm", "--no-healthcheck", "--network", f"container:{pg}",

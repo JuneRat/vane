@@ -72,6 +72,19 @@ pub(super) async fn run() -> Result<(), &'static str> {
     if counts == (0, 0, 0, 0) {
         return Err("no stored credentials available to verify the key");
     }
+    vane_db::repos::library_requests::verify_restore(&pool)
+        .await
+        .map_err(|_| "library request recovery record is invalid")?;
+    let has_grants: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.proxy_grants') IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .map_err(|_| "proxy grant verification failed")?;
+    if has_grants {
+        vane_db::repos::proxy_grants::list(&pool)
+            .await
+            .map_err(|_| "proxy grant record is invalid")?;
+    }
     let organizer = organizer_recovery::verify(&pool)
         .await
         .map_err(|_| "organizer recovery record or binding is invalid")?;

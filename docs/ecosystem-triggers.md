@@ -1,6 +1,12 @@
-# MoviePilot / 115 转存机器人标准接入模板
+# MoviePilot / 115 转存机器人接入
 
-Vane 使用 `POST /api/v1/sync/trigger-path` 接收远端**目录路径**。MoviePilot 和各转存机器人的字段/插件版本并不统一；本阶段提供可直接配置的标准 HTTP 模板和 NAS 发送脚本，不按未知字段猜测扫描范围。无需中转服务，不启用自动 FULL 根扫描。
+本地原型 R1 已提供[持久入库请求](library-requests.md)：为单个任务签发受限凭据，使用稳定 Idempotency-Key 受理目录，忙碌时持久等待，并由调用方查询或取消自己的请求。新接入优先按该文档配置。该增量尚未发布部署。
+
+下面保留旧接口和 `deploy/trigger_path.py` 的行为，供已有版本接入使用；它们不会自动获得新接口的请求语义。
+
+## 旧接口接入
+
+Vane 旧接口使用 `POST /api/v1/sync/trigger-path` 接收目录路径，不按未知字段猜测扫描范围，不启用自动 FULL 根扫描。
 
 ## MoviePilot 整理完成 / 转存机器人完成回调
 

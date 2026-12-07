@@ -156,20 +156,16 @@ cargo run -q -p vane-core --example organizer_preview < sample.json
 
 ## 完成后的同步交接
 
-最后一个 VERIFIED 步骤将执行置为 COMPLETED 时，同一个短事务保存完整捕获规则及归档目录同步请求；任一插入失败时状态和对应审计一同回滚。取消、部分失败、NEEDS_REVIEW 不产生完成记录。捕获规则经领域构造并与原预演 fingerprint 精确核对，以后编辑规则不会改变原完成运行的偏好。旧 COMPLETED 不回填交接。
+R2 本地原型（迁移 0024）已将新完成目录接入[统一持久入库请求](library-requests.md#整理完成交接r2)。原迁移 0022 的完成证据和逐目录捕获审计继续保留，独立整理派发器已由 library Worker 替换；当前进度和验证见[项目状态](status.md)。原调度与真实样本记录属于[实现基线](reference/architecture-baseline.md)，不作为本轮新代码验收结果。
 
-每个已确认的新建目录产生一个固定请求。OPEN115 且 auto_trigger_sync=true 时，只从同账号现有任务按组件边界选择唯一最长根，保存 task ID、root ID/path、非空相对路径。没有匹配记 NO_MATCH；歧义、目标等于任务根或非法范围记 NEEDS_REVIEW；OFFLINE 或关闭自动同步记 SKIPPED。停用任务仍可捕获为 PENDING，后续派发必须等待启用，不 force。以上状态以 OrganizerSyncStatus 为事实源。
+最后一次 VERIFIED 将执行置为 COMPLETED 时，在同一个短事务保存完成规则、归档目录、交接审计及匹配目录的 library 请求。插入失败使状态和审计一起回滚。取消、部分失败和未知效果不产生完成记录，原 journal 持续保护恢复依据，旧 COMPLETED 不回填。
 
-通用 `SyncEngine::try_reserve_path_request` 接受固定 run ID 和预期目录 ID，不依赖整理子系统。请求 UUID 同时作为 sync run ID；再次受理只恢复原 RUNNING/PAUSED_COOLDOWN 或返回原终态，不增加第二个运行序号。其他暂停/运行中的任务返回忙；冷却和停用不分配运行。scope_path 与 requested_target_id 终态后保留，历史清理保护被交接引用的运行。每次开始或恢复实时核对原目录 ID 的准确相对路径，同路径替代目录立即中止，不能重新定位替代子树。
+OPEN115 且 auto_trigger_sync=true 时，只从同账号任务按组件边界选择唯一最长根；保存任务、账号、根 ID/path、配置代次、策略摘要、相对路径及新建目录 ID。停用任务可以捕获为等待，派发不得 force。无匹配记 NO_MATCH；歧义、范围非法或目标等于任务根记 NEEDS_REVIEW；OFFLINE 或关闭自动同步记 SKIPPED。未获得受检绑定的目录不自动重选任务。
 
-后台工作器随 App 启动，每 30 秒读取最多 32 个到期请求，整理完成并释放执行锁后立即唤醒。持请求→全局 SyncRoots 锁，验证捕获任务的账号、根 ID 和绝对路径仍完全相同。首次预约前以共享 Token/P1 配额读取完整祖先链和目录直接条目，精确比较文件 ID、父 ID、名称、类型、字节数、SHA1 与已观察 mtime；额外/缺失文件、目录替换或路径变化均记 NEEDS_REVIEW。原收件箱不会因新下载被重新核对。
+library 请求 UUID 与交接 UUID、固定 sync run ID 相同；一请求只拥有一个逻辑运行。统一工作器每 2 秒有界领取 16 项。首次预约精确复核目录直接条目和归档/任务祖先身份；恢复原运行允许正常的新条目，但仍核验原 ID 和路径。同路径替代目录、绑定或策略改变转复核，原运行关联保持不变；忙碌、冷却、停用或退出使已持久请求等待。
 
-固定同步运行持久创建后，ACCEPTED 关联原请求，再交给同一个 RunRegistry。受理已提交但请求未关联、请求已关联但工作器未启动两个崩溃窗口，都从请求 UUID 找回同一个原运行；不按最近同路径运行推断。到期选择包含关联原运行仍为 RUNNING/PAUSED_COOLDOWN 的 ACCEPTED。活 owner 持任务锁时等待，等待退避 30 秒；普通手动/调度同步不得隐式续跑固定请求，force 也不能绕过。启动收敛保留固定暂停请求的原恢复权。
+整理准入持有受影响任务的 SyncTask 锁，并持久保存冻结的归档范围。进程中断、部分失败或取消后，对应 library 仍保持待核对占用；后来新增的重叠任务也受约束。已核验完成与统一交接提交后才释放业务占用，事件/手动同步不会把正在整理的目录提前物化。未完成历史的人工处置仍按后续生命周期批次推进。
 
-已有精确固定运行的恢复仍核对任务绑定与目录绝对祖先路径，同步引擎每次开始/恢复再验证原目录 ID 和相对路径。此时不重新要求受理前文件集合完全不变，允许正常的新条目。已关联的请求因绑定/身份变化进入 NEEDS_REVIEW 时保留 sync_run_id；自动交接不清理或替换原运行。整理写开关关闭不会阻止已经完成归档的正常同步。退出先关闭派发准入，并在 App 同一个 deadline 等待或中止工作器；未启动的固定运行保留为 RUNNING/PAUSED，下一次启动恢复，不标为一次新的失败运行。
+管理身份只读 `GET /api/v1/organizer/executions/{id}/sync?after_step=-1&limit=50` 返回 `{captured,items,next_step}`。每项保留 directory、task、交接 status/issue_code、固定 sync_run，并增加 `library_request` 的 state/issue/cancel_requested。分页范围和身份约束保持原契约。整理完成与入库完成分别显示，入库失败不改写远端完成事实。
 
-管理鉴权只读 `GET /api/v1/organizer/executions/{id}/sync?after_step=-1&limit=50` 返回 `{captured,items,next_step}`。after_step 为 >= -1 的目录步骤序号，limit 为 1–100；next_step 为下一页游标或 null。每项含 request_id、directory（step_index/directory_id/name/absolute_path）、捕获 task 或 null、status、固定 issue_code，以及已关联 sync_run 的字符串 id/status 或 null。不存在 execution 返回 404，非法/未知查询字段返回 400，写开关关闭时仍可查询。`captured=false` 在未全部完成时表示尚无交接；旧 COMPLETED 表示没有当时的捕获凭据，不会自动补扫。
-
-控制台分别展示等待、已受理、跳过、无匹配和待核对，并链接原同步运行。ACCEPTED 只证明关联了原运行；同步是否成功以原运行终态为准，失败不会改写已完成的整理结果。派发、分页、鉴权、并发、两种完整 App 重启窗口和禁止条件通过离线 PG18；两份指定真实样本的固定原运行均为 COMPLETED。
-
-已有捕获交接的同步任务删除返回 `409 task_sync_handoff_retained`，不删除完成依据和关联运行。
+已有关联的任务、完成记录和运行受到 RESTRICT 外键及历史保留保护。真实部署和旧待处理交接转换须另行明确切换范围，本轮没有执行生产切换。

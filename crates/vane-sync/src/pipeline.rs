@@ -1596,6 +1596,9 @@ impl SyncEngine {
         target: Option<&str>,
         owner: Option<SyncRunId>,
     ) -> Result<RunSetup> {
+        if vane_db::repos::organizer_executions::blocks_task(&self.pool, task_id.as_uuid()).await? {
+            return Err(SyncError::TaskBusy(task_id));
+        }
         if sync_runs::has_caller_owned_unsettled(&self.pool, task_id, owner).await? {
             return Err(SyncError::TaskBusy(task_id));
         }

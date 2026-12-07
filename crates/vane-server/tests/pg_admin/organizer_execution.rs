@@ -53,15 +53,25 @@ async fn offline_organizer_persisted_mkdir_receipt_recovers_without_claiming_or_
         let id = execution_id(&stored);
         let before = stored.journal.expected(false).unwrap();
         stored.journal.start(&before).unwrap();
-        stored.revision =
-            journal::checkpoint(&pool, &stored.plan, &stored.journal, stored.revision)
-                .await
-                .unwrap();
+        stored.revision = journal::checkpoint(
+            &pool,
+            &stored.plan,
+            &stored.journal,
+            stored.revision,
+            &"0".repeat(64),
+        )
+        .await
+        .unwrap();
         stored.journal.dispatch().unwrap();
-        stored.revision =
-            journal::checkpoint(&pool, &stored.plan, &stored.journal, stored.revision)
-                .await
-                .unwrap();
+        stored.revision = journal::checkpoint(
+            &pool,
+            &stored.plan,
+            &stored.journal,
+            stored.revision,
+            &"0".repeat(64),
+        )
+        .await
+        .unwrap();
         let Some(ExecutionCommand::CreateDirectory { parent_id, name }) = stored.journal.current()
         else {
             panic!("expected mkdir")
@@ -83,9 +93,15 @@ async fn offline_organizer_persisted_mkdir_receipt_recovers_without_claiming_or_
             });
         set_dir(&fx.storage, "899", vec![]);
         stored.journal.receipt(Some("899".into())).unwrap();
-        journal::checkpoint(&pool, &stored.plan, &stored.journal, stored.revision)
-            .await
-            .unwrap();
+        journal::checkpoint(
+            &pool,
+            &stored.plan,
+            &stored.journal,
+            stored.revision,
+            &"0".repeat(64),
+        )
+        .await
+        .unwrap();
         let result = resume_offline(&fx.app, id, cancel).await.unwrap();
         assert_eq!(result.journal.snapshot().status, Status::Completed);
         assert_eq!(
@@ -355,7 +371,7 @@ fn execution_id(j: &journal::StoredExecution) -> Uuid {
 
 /// Model verified effects without HTTP to isolate the final transaction contract.
 async fn model_completion(
-    pool: &PgPool,
+    fx: &Fixture,
     stored: &mut journal::StoredExecution,
     stop_before_final: bool,
 ) {
@@ -363,15 +379,27 @@ async fn model_completion(
         .journal
         .start(&stored.journal.expected(false).unwrap())
         .unwrap();
-    stored.revision = journal::checkpoint(pool, &stored.plan, &stored.journal, stored.revision)
-        .await
-        .unwrap();
+    stored.revision = journal::checkpoint(
+        &fx.app.pool,
+        &stored.plan,
+        &stored.journal,
+        stored.revision,
+        &vane_server::library::revision_for_test(&fx.app),
+    )
+    .await
+    .unwrap();
     while let Some(command) = stored.journal.current().cloned() {
         let index = stored.journal.current_index().unwrap();
         stored.journal.dispatch().unwrap();
-        stored.revision = journal::checkpoint(pool, &stored.plan, &stored.journal, stored.revision)
-            .await
-            .unwrap();
+        stored.revision = journal::checkpoint(
+            &fx.app.pool,
+            &stored.plan,
+            &stored.journal,
+            stored.revision,
+            &vane_server::library::revision_for_test(&fx.app),
+        )
+        .await
+        .unwrap();
         stored
             .journal
             .receipt(
@@ -382,9 +410,15 @@ async fn model_completion(
                 },
             )
             .unwrap();
-        stored.revision = journal::checkpoint(pool, &stored.plan, &stored.journal, stored.revision)
-            .await
-            .unwrap();
+        stored.revision = journal::checkpoint(
+            &fx.app.pool,
+            &stored.plan,
+            &stored.journal,
+            stored.revision,
+            &vane_server::library::revision_for_test(&fx.app),
+        )
+        .await
+        .unwrap();
         stored
             .journal
             .observe_after(&stored.journal.expected(true).unwrap())
@@ -392,9 +426,15 @@ async fn model_completion(
         if stop_before_final && stored.journal.snapshot().status == Status::Completed {
             return;
         }
-        stored.revision = journal::checkpoint(pool, &stored.plan, &stored.journal, stored.revision)
-            .await
-            .unwrap();
+        stored.revision = journal::checkpoint(
+            &fx.app.pool,
+            &stored.plan,
+            &stored.journal,
+            stored.revision,
+            &vane_server::library::revision_for_test(&fx.app),
+        )
+        .await
+        .unwrap();
     }
 }
 
@@ -417,18 +457,18 @@ async fn organizer_sync_handoff_commits_only_with_the_final_verified_checkpoint(
         let mut stored = prepare_offline(&fx.app,preview,&hash,selected).await.unwrap();
         let id = execution_id(&stored);
         assert!(sync_request_ids(&pool,id).await.is_empty());
-        model_completion(&pool,&mut stored,true).await;
+        model_completion(&fx,&mut stored,true).await;
         let before = journal::get(&pool,id).await.unwrap().unwrap();
         assert_eq!(before.journal.snapshot().status,Status::Running);
         assert!(sync_request_ids(&pool,id).await.is_empty());
         // Force a request insert failure: completed state and audit must roll back too.
         sqlx::query("ALTER TABLE organizer_sync_requests ADD CONSTRAINT handoff_test_reject CHECK(false) NOT VALID").execute(&pool).await.unwrap();
-        assert!(journal::checkpoint(&pool,&stored.plan,&stored.journal,stored.revision).await.is_err());
+        assert!(journal::checkpoint(&pool,&stored.plan,&stored.journal,stored.revision, &"0".repeat(64)).await.is_err());
         assert_eq!(journal::get(&pool,id).await.unwrap().unwrap().revision,before.revision);
         let completions: i64 = sqlx::query_scalar("SELECT count(*) FROM organizer_sync_completions").fetch_one(&pool).await.unwrap();
         assert_eq!(completions,0);
         sqlx::query("ALTER TABLE organizer_sync_requests DROP CONSTRAINT handoff_test_reject").execute(&pool).await.unwrap();
-        let revision = journal::checkpoint(&pool,&stored.plan,&stored.journal,stored.revision).await.unwrap();
+        let revision = journal::checkpoint(&pool,&stored.plan,&stored.journal,stored.revision, &"0".repeat(64)).await.unwrap();
         let requests = sync_request_ids(&pool,id).await;
         assert_eq!(requests.len(),2);
         for request in &requests {
@@ -437,7 +477,7 @@ async fn organizer_sync_handoff_commits_only_with_the_final_verified_checkpoint(
             assert_eq!(saved.issue_code.as_deref(),Some("offline_execution"));
         }
         assert!(handoffs::due(&pool,32).await.unwrap().is_empty());
-        assert!(journal::checkpoint(&pool,&stored.plan,&stored.journal,revision).await.is_err());
+        assert!(journal::checkpoint(&pool,&stored.plan,&stored.journal,revision, &"0".repeat(64)).await.is_err());
         assert_eq!(sync_request_ids(&pool,id).await,requests);
         let checkpoints: i64 = sqlx::query_scalar("SELECT count(*) FROM organizer_execution_checkpoints WHERE execution_id=$1").bind(id).fetch_one(&pool).await.unwrap();
         assert_eq!(checkpoints,revision+1);
@@ -458,7 +498,7 @@ async fn organizer_sync_handoff_captures_ownership_and_rejects_tampering_after_r
         let mut stored = prepare_offline(&fx.app,preview,&hash,selected).await.unwrap();
         let id = execution_id(&stored);
         sqlx::query("UPDATE organizer_executions SET environment='OPEN115' WHERE id=$1").bind(id).execute(&pool).await.unwrap();
-        model_completion(&pool,&mut stored,false).await;
+        model_completion(&fx,&mut stored,false).await;
         let requests = sync_request_ids(&pool,id).await;
         assert_eq!(requests.len(),2);
         for request in &requests {
@@ -508,7 +548,7 @@ async fn organizer_sync_handoff_accepts_only_its_exact_run_and_retains_the_audit
             .execute(&pool)
             .await
             .unwrap();
-        model_completion(&pool, &mut stored, false).await;
+        model_completion(&fx, &mut stored, false).await;
         let request = sync_request_ids(&pool, id).await[0];
         let saved = handoffs::get(&pool, request).await.unwrap().unwrap();
         assert!(handoffs::accept(&pool, &saved.handoff).await.is_err());
@@ -978,16 +1018,17 @@ async fn offline_organizer_cas_tamper_rule_changes_and_locks_are_fenced() {
         let old = stored.journal.clone();
         let world = stored.journal.expected(false).unwrap();
         stored.journal.start(&world).unwrap();
-        stored.revision = journal::checkpoint(&pool, &stored.plan, &stored.journal, 0)
-            .await
-            .unwrap();
+        stored.revision =
+            journal::checkpoint(&pool, &stored.plan, &stored.journal, 0, &"0".repeat(64))
+                .await
+                .unwrap();
         assert!(
-            journal::checkpoint(&pool, &stored.plan, &old, 0)
+            journal::checkpoint(&pool, &stored.plan, &old, 0, &"0".repeat(64))
                 .await
                 .is_err()
         );
         assert!(
-            journal::checkpoint(&pool, &stored.plan, &old, stored.revision)
+            journal::checkpoint(&pool, &stored.plan, &old, stored.revision, &"0".repeat(64))
                 .await
                 .is_err()
         );

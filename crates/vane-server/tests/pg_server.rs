@@ -7,6 +7,8 @@
 #[path = "pg_server/authorization.rs"]
 mod authorization;
 mod common;
+#[path = "pg_server/proxy_grants.rs"]
+mod proxy_grant_cases;
 #[path = "pg_server/token_recovery.rs"]
 mod token_recovery;
 
@@ -78,12 +80,14 @@ async fn account(pool: &PgPool, key: &MasterKey) -> Account {
 
 /// Insert an `ACTIVE` video row for `(task, account, play_key)`.
 async fn active_file(pool: &PgPool, task: TaskId, account: AccountId, pk: &str) {
+    let remote_root = numeric_id();
     let t = vane_core::entity::SyncTask::rehydrate(vane_core::entity::SyncTaskParams {
         id: task,
         name: format!("task-{}", tag()),
         account_id: account,
-        remote_root_id: vane_core::ids::FileId::new("0").unwrap(),
-        remote_root_path: vane_core::path::RemotePath::new("/").unwrap(),
+        remote_root_id: vane_core::ids::FileId::new(&remote_root).unwrap(),
+        remote_root_path: vane_core::path::RemotePath::new(&format!("/Library-{remote_root}"))
+            .unwrap(),
         local_root: vane_core::path::normalize_local_root(&format!("/mnt/{}", tag())).unwrap(),
         delete_budget: vane_core::entity::DeleteBudget::DEFAULT,
         soft_delete_scans: 2,

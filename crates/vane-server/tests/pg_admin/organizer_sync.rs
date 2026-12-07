@@ -77,7 +77,7 @@ async fn completed_model(fx: &Fixture) -> (SyncTask, journal::StoredExecution, V
         .execute(&fx.app.pool)
         .await
         .unwrap();
-    model_completion(&fx.app.pool, &mut stored, false).await;
+    model_completion(fx, &mut stored, false).await;
     mirror_archives(fx, &stored);
     let ids = sync_request_ids(&fx.app.pool, id).await;
     (task, stored, ids)
@@ -99,6 +99,132 @@ async fn run_count(fx: &Fixture, task: TaskId) -> i64 {
         .fetch_one(&fx.app.pool)
         .await
         .unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn library_handoff_rolls_back_with_completion_and_recovers_exact_requests() {
+    use vane_library::Store;
+    event_cases::with_event_database(|pool| async move {
+        let fx=fixture(&pool).await;
+        suspend_periodic_for_test(&fx.app).await;
+        let (account,_,preview,hash,selected)=setup(&fx).await;
+        let task=archive_task(&fx,account).await;
+        let mut stored=prepare_offline(&fx.app,preview,&hash,selected).await.unwrap();
+        let id=execution_id(&stored);
+        sqlx::query("UPDATE organizer_executions SET environment='OPEN115' WHERE id=$1").bind(id).execute(&pool).await.unwrap();
+        model_completion(&fx,&mut stored,true).await;
+        let before=journal::get(&pool,id).await.unwrap().unwrap();
+        sqlx::query("ALTER TABLE library_requests ADD CONSTRAINT library_handoff_reject CHECK(false) NOT VALID").execute(&pool).await.unwrap();
+        assert!(journal::checkpoint(&pool,&stored.plan,&stored.journal,stored.revision,&vane_server::library::revision_for_test(&fx.app)).await.is_err());
+        assert_eq!(journal::get(&pool,id).await.unwrap().unwrap().revision,before.revision);
+        assert!(sync_request_ids(&pool,id).await.is_empty());
+        let count:i64=sqlx::query_scalar("SELECT count(*) FROM organizer_sync_completions").fetch_one(&pool).await.unwrap(); assert_eq!(count,0);
+        sqlx::query("ALTER TABLE library_requests DROP CONSTRAINT library_handoff_reject").execute(&pool).await.unwrap();
+        journal::checkpoint(&pool,&stored.plan,&stored.journal,stored.revision,&vane_server::library::revision_for_test(&fx.app)).await.unwrap();
+        mirror_archives(&fx,&stored);
+        let ids=sync_request_ids(&pool,id).await;
+        assert_eq!(ids.len(),2);
+        for request in &ids {
+            let q=vane_db::repos::library_requests::PgStore(pool.clone()).get(*request).await.unwrap().unwrap();
+            assert_eq!(q.origin(),vane_library::Origin::Organizer);
+            assert!(sqlx::query("UPDATE library_requests SET organizer_request_id=NULL WHERE id=$1")
+                .bind(request).execute(&pool).await.is_err(), "both origins cannot be null");
+            assert_eq!(q.target().binding.task_id,task.id().as_uuid());
+            sqlx::query("UPDATE library_requests SET target=jsonb_set(target,'{directory_id}', '\"999999\"') WHERE id=$1")
+                .bind(request).execute(&pool).await.unwrap();
+            assert!(vane_db::repos::library_requests::verify_restore(&pool).await.is_err(), "unallocated organizer target must match completion evidence");
+            sqlx::query("UPDATE library_requests SET target=$2 WHERE id=$1")
+                .bind(request).bind(serde_json::to_value(q.target()).unwrap()).execute(&pool).await.unwrap();
+            dispatch_for_test(&fx.app,*request).await.unwrap(); settle(&fx).await;
+            dispatch_for_test(&fx.app,*request).await.unwrap();
+            let q=vane_db::repos::library_requests::PgStore(pool.clone()).get(*request).await.unwrap().unwrap();
+            assert_eq!(q.state(),vane_library::State::Succeeded);
+        }
+        for request in &ids { dispatch_for_test(&fx.app,*request).await.unwrap(); }
+        assert_eq!(run_count(&fx,task.id()).await,2);
+        assert_eq!(vane_db::repos::library_requests::verify_restore(&pool).await.unwrap(),2);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn organizer_claims_block_current_and_new_libraries_until_verified_completion() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        suspend_periodic_for_test(&fx.app).await;
+        let (account, _, preview, hash, selected) = setup(&fx).await;
+        let task = archive_task(&fx, account).await;
+        enable_live(&fx, true);
+        let reservation =
+            vane_server::organizer_execution::prepare_live(&fx.app, preview, &hash, selected)
+                .await
+                .unwrap();
+        let id = execution_id(reservation.stored());
+        let directory = FileId::new("901").unwrap();
+        assert!(matches!(
+            fx.app
+                .engine
+                .try_reserve_path_request(task.id(), SyncRunId::generate(), "ABP-123", &directory)
+                .await,
+            Err(vane_sync::SyncError::TaskBusy(_))
+        ));
+        // Releasing session guards models a stopped process; persistent claims still fence sync.
+        let mut stored = reservation.release().await.unwrap();
+        assert!(
+            vane_db::repos::organizer_executions::blocks_task(&pool, task.id().as_uuid())
+                .await
+                .unwrap()
+        );
+        assert!(matches!(
+            fx.app
+                .engine
+                .try_reserve_path_request(task.id(), SyncRunId::generate(), "ABP-123", &directory)
+                .await,
+            Err(vane_sync::SyncError::TaskBusy(_))
+        ));
+        let later = SyncTask::create(
+            "later-library",
+            account,
+            FileId::new("0").unwrap(),
+            "/",
+            &format!("{}/later-library", fx.root()),
+            &[],
+            240,
+        )
+        .unwrap();
+        sync_tasks::insert(&pool, &later).await.unwrap();
+        assert!(
+            vane_db::repos::organizer_executions::blocks_task(&pool, later.id().as_uuid())
+                .await
+                .unwrap()
+        );
+        assert!(sync_request_ids(&pool, id).await.is_empty());
+        model_completion(&fx, &mut stored, false).await;
+        assert!(
+            !vane_db::repos::organizer_executions::blocks_task(&pool, task.id().as_uuid())
+                .await
+                .unwrap()
+        );
+        assert!(
+            !vane_db::repos::organizer_executions::blocks_task(&pool, later.id().as_uuid())
+                .await
+                .unwrap()
+        );
+        // The broader new root is fenced, but completion keeps the most specific library.
+        let handoff = handoffs::get(&pool, sync_request_ids(&pool, id).await[0])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(handoff.status, HandoffStatus::Pending);
+        assert_eq!(
+            handoff.handoff.snapshot().task.as_ref().unwrap().task_id,
+            task.id().as_uuid().to_string()
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
 }
 
 #[tokio::test]

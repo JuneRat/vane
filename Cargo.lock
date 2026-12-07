@@ -2902,6 +2902,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
+name = "vane-cloud"
+version = "0.4.0-rc.8"
+dependencies = [
+ "async-trait",
+ "thiserror",
+ "tokio",
+ "vane-core",
+]
+
+[[package]]
 name = "vane-core"
 version = "0.4.0-rc.8"
 dependencies = [
@@ -2939,6 +2949,7 @@ dependencies = [
  "tokio",
  "uuid",
  "vane-core",
+ "vane-library",
 ]
 
 [[package]]
@@ -2958,6 +2969,31 @@ dependencies = [
  "url",
  "vane-core",
  "wiremock",
+]
+
+[[package]]
+name = "vane-jobs"
+version = "0.4.0-rc.8"
+dependencies = [
+ "async-trait",
+ "serde",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "vane-library"
+version = "0.4.0-rc.8"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+ "vane-cloud",
+ "vane-core",
+ "vane-jobs",
 ]
 
 [[package]]
@@ -3023,9 +3059,12 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "vane-cloud",
  "vane-core",
  "vane-db",
  "vane-drivers",
+ "vane-jobs",
+ "vane-library",
  "vane-proxy",
  "vane-server",
  "vane-sync",

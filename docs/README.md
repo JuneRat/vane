@@ -20,11 +20,11 @@
 | 115 账号与授权 | [全局设置与资料](open115-account-settings.md)、[一次扫码双凭据](open115-single-scan-auth.md) |
 | 115 变化发现与云下载 | [事件协议与限制](open115-events.md)、[云下载任务](open115-offline-tasks.md) |
 | 收件箱整理 | [业务契约](inbox-organizer.md)、[写接口协议实测](open115-organizer.md)、[未发布的格式扩展](inbox-organizer-formats.md)、[部署与恢复](inbox-organizer-deployment.md) |
-| 播放与媒体集成 | [Jellyfin 网页播放](jellyfin-web-playback.md)、[MediaInfo 预热与保存器边界](mediainfo-prewarm.md)、[客户端验收](client-acceptance.md) |
-| 外部触发与规则 | [Webhook 接入](ecosystem-triggers.md)、[规则样例试跑](rule-previews.md) |
+| 播放与媒体集成 | [R2 节点授权](proxy-grants.md)、[Jellyfin 网页播放](jellyfin-web-playback.md)、[MediaInfo 预热与保存器边界](mediainfo-prewarm.md)、[客户端验收](client-acceptance.md) |
+| 外部触发与规则 | [R1 持久入库请求](library-requests.md)、 [Webhook 接入](ecosystem-triggers.md)、[规则样例试跑](rule-previews.md) |
 | 管理与授权 | [日常策略设置](admin-policies.md)、[浏览器会话](browser-sessions.md)、[管理 CLI](admin-cli.md) |
 
-专题分别标明已发布行为、本地原型增量或具名协议实验。重设计实施按 R0–R4 推进，目标设计不视为已有实现。具体结论保留原服务端版本、样本与日期；未验证组合继续标注未覆盖。
+专题分别标明已发布行为、本地原型增量或具名协议实验。R1 请求模型已有本地实现，R2 已接入整理统一交接与逐节点授权，周期核对仍待实施。具体结论保留原服务端版本、样本与日期；未验证组合继续标注未覆盖。
 
 ## 部署、运维与验证
 

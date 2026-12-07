@@ -30,13 +30,14 @@ async fn diagnostic_chain(kind: &'static str) {
         let fx = fixture(&pool).await;
     let app = &fx.app;
     let account = create_account(app, &format!("diag-{}", fx.tag)).await;
-    // Tests share a database; unrelated accounts must not create a real
-    // fail-closed collision in the unscoped internal resolver.
     let play_key: &'static str = Box::leak(format!("diag{}", fx.tag).into_boxed_str());
     let (task, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
     let resolver_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let internal = format!("http://{}", resolver_listener.local_addr().unwrap());
     let mut cfg = (*app.cfg()).clone();
+    // This legacy diagnostic case probes an unscoped STRM URL. Shared mode
+    // must now be explicit; strict node authorization has separate coverage.
+    cfg.resolver_isolation_mode = vane_core::config::ResolverIsolationMode::Shared;
     cfg.internal_base = InternalBase::new(&internal).unwrap();
     // The injected listener is also the startup fallback for later DB reloads.
     app.operator.startup.store(Arc::new(cfg.clone()));

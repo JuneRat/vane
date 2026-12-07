@@ -17,15 +17,21 @@ use serde::Deserialize;
 const EXPECTED_DAG: &[(&str, &[&str])] = &[
     ("vane-core", &[]),
     ("vane-drivers", &["vane-core"]),
-    ("vane-db", &["vane-core"]),
+    ("vane-cloud", &["vane-core"]),
+    ("vane-jobs", &[]),
+    ("vane-library", &["vane-cloud", "vane-core", "vane-jobs"]),
+    ("vane-db", &["vane-core", "vane-library"]),
     ("vane-proxy", &["vane-core"]),
     ("vane-sync", &["vane-core", "vane-db", "vane-drivers"]),
     (
         "vane-server",
         &[
+            "vane-cloud",
             "vane-core",
             "vane-db",
             "vane-drivers",
+            "vane-jobs",
+            "vane-library",
             "vane-proxy",
             "vane-sync",
         ],
@@ -112,7 +118,7 @@ fn workspace_members_follow_the_declared_dag() {
     assert_eq!(
         actual.len(),
         EXPECTED_DAG.len(),
-        "workspace must contain exactly the six Vane crates, found: {actual:?}"
+        "workspace must match the reviewed dependency boundaries, found: {actual:?}"
     );
 
     for (name, allowed) in &expected {

@@ -192,7 +192,7 @@ pub struct ConfigLayer {
     pub admin_listen: Option<SocketAddr>,
     /// Reverse-proxy hops in front of `:8097` whose `X-Forwarded-For` is trusted.
     pub trusted_proxy_hops: Option<u32>,
-    /// Shared (default) or fail-closed instance-scoped internal resolver.
+    /// Fail-closed instance-scoped internal resolver; shared requires explicit opt-in.
     pub resolver_isolation_mode: Option<ResolverIsolationMode>,
     /// Canonical base written into every `.strm`.
     pub internal_base: Option<String>,
@@ -718,7 +718,9 @@ impl StaticConfig {
                 .admin_listen
                 .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 19799))),
             trusted_proxy_hops: layer.trusted_proxy_hops.unwrap_or(0),
-            resolver_isolation_mode: layer.resolver_isolation_mode.unwrap_or_default(),
+            resolver_isolation_mode: layer
+                .resolver_isolation_mode
+                .unwrap_or(ResolverIsolationMode::Strict),
             internal_base,
             internal_base_aliases,
             video_extensions: exts(
@@ -1083,7 +1085,7 @@ mod tests {
     fn resolver_isolation_defaults_and_strict_precedence_refuse_invalid_values() {
         let mut values = required_env();
         let cfg = StaticConfig::load_with(&ConfigLayer::default(), &map(&values), &[]).unwrap();
-        assert_eq!(cfg.resolver_isolation_mode, ResolverIsolationMode::Shared);
+        assert_eq!(cfg.resolver_isolation_mode, ResolverIsolationMode::Strict);
         values.push((ENV_RESOLVER_ISOLATION_MODE, "strict"));
         assert_eq!(
             StaticConfig::load_with(&ConfigLayer::default(), &map(&values), &[])

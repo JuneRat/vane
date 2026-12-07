@@ -1,10 +1,10 @@
 # 现有数据库与恢复概览
 
-更新日期：2026-12-07。本页概括重设计前的数据职责和恢复边界。详细字段、索引与原状态转移见[数据库基线](reference/database-baseline.md)；新目标见[重设计方案](prototype-architecture-redesign.md)。
+更新日期：2026-12-07。本页概括重设计前的数据职责和恢复边界。详细字段、索引与原状态转移见[数据库基线](reference/database-baseline.md)；本地 R1 已增加[持久入库请求](library-requests.md#持久化恢复与数据映射)，其余目标见[重设计方案](prototype-architecture-redesign.md)。
 
 ## 现有存储范围
 
-现有后端使用 PostgreSQL 18。本地迁移范围已经到 `0001–0022`；“核心 10 表 + 预热表”仅描述早期阶段，不是当前全部持久化内容。
+现有后端使用 PostgreSQL 18。本地迁移范围已经到 `0001–0024`；“核心 10 表 + 预热表”仅描述早期阶段，不是当前全部持久化内容。
 
 | 数据分组 | 主要对象 | 保存的事实 |
 | --- | --- | --- |
@@ -15,6 +15,9 @@
 | 事件 | account_event_sources、task_event_jobs、task_event_totals | 事件凭据/覆盖观察、待核对提示和独立累计统计 |
 | 预热 | task_prewarm、prewarm_targets | 预热配置、进度与新入库意向 |
 | 整理 | organizer_rules、organizer_runs、organizer_executions | 规则、不可变预演与执行证据 |
+| R1 持久受理 | library_clients、library_requests、sync_tasks.library_generation | 单任务调用凭据摘要、固定目标、幂等身份、请求生命周期与绑定代次 |
+| R2 节点授权 | proxy_grants、proxy_grant_servers | 独立节点凭据摘要、当前媒体范围和授权代次 |
+| R2 整理占用 | organizer_task_claims、organizer_claim_scopes | 已预约任务、冻结的归档身份与范围；中断后持续保护 |
 | 整理审计与交接 | organizer_execution_checkpoints、organizer_execution_controls、organizer_sync_completions、organizer_sync_requests | 控制记录、逐步审计、已完成归档及固定入库请求 |
 
 近期日志、部分播放观测与节点在线状态属于进程内缓存，数据库备份不包含这些观测。
@@ -39,6 +42,8 @@
 | 0009–0014 | 事件提示与批次、同步策略、定向预热、历史保留和运维观测 |
 | 0015–0018 | 全局设置、真实账号身份、路由修订与日常策略覆盖 |
 | 0019–0022 | 整理规则、预演、执行、控制审计及完成交接 |
+| 0024（本地原型） | 整理新完成请求进入同一 library 队列、持久整理占用、逐 proxy 授权；不自动转换旧交接或旧全局凭据 |
+| 0023（本地原型） | library 调用凭据、持久请求、任务配置代次；不自动转换旧请求或删除现有数据 |
 
 既有部署维护使用匹配的迁移历史和校验和，由维护身份执行迁移并授予运行权限；常驻进程使用受限身份。操作步骤见[既有升级流程](upgrade-0.4.md)。
 

@@ -74,6 +74,44 @@ pub async fn verify(pool: &PgPool) -> Result<BTreeMap<&'static str, i64>> {
     if versions.contains(&21) {
         verify_audit(pool).await?;
     }
+    let has_scopes: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.organizer_claim_scopes') IS NOT NULL")
+            .fetch_one(pool)
+            .await?;
+    if has_scopes {
+        let mut after: Option<Uuid> = None;
+        let mut count = 0;
+        loop {
+            let scopes: Vec<(Uuid, Uuid, String, String)> = sqlx::query_as("SELECT execution_id,account_id,root_id,root_path FROM organizer_claim_scopes WHERE ($1::uuid IS NULL OR execution_id>$1) ORDER BY execution_id LIMIT 128")
+                .bind(after).fetch_all(pool).await?;
+            if scopes.is_empty() {
+                break;
+            }
+            for (id, account, root, path) in &scopes {
+                vane_core::ids::FileId::new(root)?;
+                vane_core::path::RemotePath::new(path)?;
+                let saved = super::organizer_executions::get(pool, *id)
+                    .await?
+                    .ok_or_else(|| DbError::invariant("organizer claim execution missing"))?;
+                if saved.environment != vane_core::enums::OrganizerExecutionEnvironment::Open115
+                    || saved.plan.snapshot().binding.as_ref().is_none_or(|b| {
+                        b.account_id != account.to_string() || b.target_dir_id != *root
+                    })
+                {
+                    return Err(DbError::invariant("organizer claim binding mismatch"));
+                }
+            }
+            count += scopes.len() as i64;
+            after = scopes.last().map(|s| s.0);
+        }
+        counts.insert("organizer_claim_scopes", count);
+        counts.insert(
+            "organizer_task_claims",
+            sqlx::query_scalar("SELECT count(*) FROM organizer_task_claims")
+                .fetch_one(pool)
+                .await?,
+        );
+    }
     Ok(counts)
 }
 

@@ -51,6 +51,7 @@ struct TaskRoot {
     id: Uuid,
     remote_root_id: String,
     remote_root_path: String,
+    library_generation: i64,
 }
 
 fn matching_task(
@@ -115,6 +116,7 @@ pub(super) async fn capture(
     plan: &OrganizerPlan,
     journal: &ExecutionJournal,
     environment: Environment,
+    library_policy: &str,
 ) -> Result<()> {
     let rule_id = uuid(&journal.snapshot().rule_id)?;
     let rule = super::organizer::get_for_share(conn, rule_id)
@@ -128,7 +130,7 @@ pub(super) async fn capture(
         .execute(&mut *conn).await?;
     let enabled = environment == Environment::Open115 && rule.params().auto_trigger_sync;
     let roots = if enabled {
-        let roots = sqlx::query_as::<_,TaskRoot>("SELECT id,remote_root_id,remote_root_path FROM sync_tasks WHERE account_id=$1 ORDER BY id LIMIT 1025 FOR SHARE")
+        let roots = sqlx::query_as::<_,TaskRoot>("SELECT id,remote_root_id,remote_root_path,library_generation FROM sync_tasks WHERE account_id=$1 ORDER BY id LIMIT 1025 FOR SHARE")
             .bind(uuid(&rule.params().account_id)?).fetch_all(&mut *conn).await?;
         if roots.len() > 1024 {
             return Err(DbError::invariant(
@@ -174,6 +176,31 @@ pub(super) async fn capture(
             .bind(status.as_str()).bind(task.map(|t|uuid(&t.task_id)).transpose()?)
             .bind(task.map(|t|&t.root_id)).bind(task.map(|t|&t.root_path)).bind(task.map(|t|&t.relative_path))
             .bind(handoff.hash()?).bind(issue).execute(&mut *conn).await?;
+        if status == Status::Pending {
+            let task = task.ok_or_else(|| DbError::invariant("library handoff task missing"))?;
+            let root = roots
+                .iter()
+                .find(|r| r.id.to_string() == task.task_id)
+                .ok_or_else(|| DbError::invariant("library handoff root missing"))?;
+            let target = vane_library::Target {
+                binding: vane_library::Binding {
+                    task_id: root.id,
+                    account_id: uuid(&rule.params().account_id)?,
+                    root_id: root.remote_root_id.clone(),
+                    root_path: root.remote_root_path.clone(),
+                    generation: root.library_generation,
+                    revision: library_policy.to_owned(),
+                },
+                relative_path: task.relative_path.clone(),
+                directory_id: directory.directory_id.clone(),
+            };
+            target
+                .validate()
+                .map_err(|_| DbError::invariant("invalid library handoff target"))?;
+            sqlx::query("INSERT INTO library_requests(id,organizer_request_id,task_id,idempotency_key,target) VALUES($1,$1,$2,$3,$4)")
+                .bind(request_id).bind(root.id).bind(format!("organizer:{id}:{}",directory.step_index))
+                .bind(serde_json::to_value(target)?).execute(&mut *conn).await?;
+        }
     }
     Ok(())
 }
@@ -439,6 +466,7 @@ mod tests {
             id: Uuid::now_v7(),
             remote_root_id: "20".into(),
             remote_root_path: path.into(),
+            library_generation: 1,
         }
     }
 

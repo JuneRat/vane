@@ -1,6 +1,6 @@
 # 现有架构概览
 
-更新日期：2026-12-07。本页概括重设计开始前已经记录的系统行为，用于定位现有能力；目标架构与实施顺序见[原型重设计](prototype-architecture-redesign.md)，当前进度见[项目状态](status.md)。新设计按各批次独立标注实现与验证。
+更新日期：2026-12-07。本页概括重设计开始前已经记录的系统行为，用于定位现有能力；目标架构与实施顺序见[原型重设计](prototype-architecture-redesign.md)，当前进度见[项目状态](status.md)。R1 已有[持久入库请求本地增量](library-requests.md)，其他新设计按各批次标注。
 
 ## 产品与主链路
 
@@ -19,7 +19,7 @@ Vane 将网盘文件映射为本地受管 STRM，并同步选定字幕、NFO 和
 | 内部 resolver | 供媒体服务器探测与转码取链；现有 shared/strict 策略各有明确网络边界 |
 | 管理入口 | 配置、控制、诊断；浏览器会话、CLI、Webhook 和 Sidecar 使用各自身份边界 |
 
-单 core + 多 proxy 已有实现。现有内部协议、快照修订、健康状态和恢复流程见[节点契约](reference/architecture-baseline.md#9-phase-3core-与无状态-proxy2026-12-03)；验证与部署状态单独记录。
+单 core + 多 proxy 已有实现。现有内部协议、快照修订、健康状态和恢复流程见[节点契约](reference/architecture-baseline.md#9-phase-3core-与无状态-proxy2026-12-03)；R2 本地增量的逐节点访问范围见[节点授权](proxy-grants.md)，验证与部署状态单独记录。
 
 播放隔离依赖实例绑定与媒体用户权限两层检查，缓存不代替授权；core 以当前绑定复核解析请求。严格内部解析不得降级为共享授权。精确端点及媒体方言差异见[授权契约](reference/architecture-baseline.md#3-多-emby--jellyfin-隔离用户鉴权与-302-反向代理)。
 
@@ -50,6 +50,10 @@ Vane 将网盘文件映射为本地受管 STRM，并同步选定字幕、NFO 和
 
 文件意向、运行进度、事件提示、预热和整理日志属于持久状态；近期日志、节点在线信息及部分播放统计为有界内存观测，不能当作完整审计。数据分组与恢复入口见[数据库概览](database.md)。
 
+## R1 本地增量与模块边界
+
+新增 vane-library、vane-cloud 和 vane-jobs；请求业务规则、受控目录观察、通用调度分别归属对应模块，vane-db 实现存储端口，server 装配并适配现有安全物化器。Webhook 已有独立持久受理、固定目标与运行身份、结果查询、取消和恢复。详细接口、预算和过渡边界见[R1 契约](library-requests.md)。整理新完成请求已接入同一调度器，原普通 Webhook 及其余入口仍按后续批次迁入。
+
 ## 现有模块与重设计的关系
 
 重设计前实现由 core、drivers、db、sync、proxy、server 六个 Crate 组成；Rust/Tokio、Axum/Hyper、SQLx/PostgreSQL 和嵌入式 React 管理台是已有技术选型。精确历史结构及配置键按需查阅[详细基线](reference/architecture-baseline.md)。
@@ -59,9 +63,9 @@ Vane 将网盘文件映射为本地受管 STRM，并同步选定字幕、NFO 和
 | 方面 | 现有行为 | 新设计目标 |
 | --- | --- | --- |
 | 同步组织 | 模式同时承载入口与执行语义 | 来源、范围、证据、动作策略独立 |
-| 工作受理 | 旧 Webhook 与整理交接各有入口 | 持久请求和可追踪的目标履行 |
+| 工作受理 | R1–R2 Webhook 与整理新完成请求共享持久入口 | 持久请求和可追踪的目标履行 |
 | 自动核对 | 完整扫描需手动选择范围 | 有预算的周期核对，补齐漏记 |
-| 内容隔离 | 实例绑定与用户权限，受信 Sidecar 调用 | 显式约束每个 proxy 的获准实例范围 |
+| 内容隔离 | 实例绑定与用户权限，受信 Sidecar 调用 | R2 已显式约束每个 proxy 的获准实例范围 |
 | 模块边界 | 六个技术模块及组合根 | 业务域拥有状态，共享网盘访问与作业机制 |
 
 部署操作继续参考[镜像安装](deploy-images.md)、[飞牛部署](deploy-fnos.md)和[既有版本升级](upgrade-0.4.md)。旧版本验收与阶段排期已移入[历史目录](history/README.md)。

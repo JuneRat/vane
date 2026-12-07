@@ -89,6 +89,19 @@ pub async fn insert_in(
     journal: &ExecutionJournal,
     environment: OrganizerExecutionEnvironment,
 ) -> Result<()> {
+    insert_with_claims(pool, plan, journal, environment, &[]).await
+}
+
+pub async fn insert_with_claims(
+    pool: &PgPool,
+    plan: &OrganizerPlan,
+    journal: &ExecutionJournal,
+    environment: OrganizerExecutionEnvironment,
+    claims: &[Uuid],
+) -> Result<()> {
+    if claims.len() > 1024 {
+        return Err(DbError::invariant("organizer claims exceed bound"));
+    }
     let s = journal.snapshot();
     ExecutionJournal::restore(plan, s.clone())?;
     let preview = Uuid::parse_str(&s.preview_run_id)
@@ -108,15 +121,33 @@ pub async fn insert_in(
     sqlx::query("INSERT INTO organizer_executions(id,preview_run_id,rule_id,status,state_hash,state_json,environment) VALUES ($1,$2,$3,$4,$5,$6,$7)")
         .bind(id).bind(preview).bind(rule).bind(s.status.as_str()).bind(journal.hash()?).bind(serde_json::to_value(s)?).bind(environment.as_str()).execute(&mut *tx).await?;
     append_checkpoint(&mut tx, id, serde_json::to_value(s)?).await?;
+    if environment == OrganizerExecutionEnvironment::Open115 {
+        let rule = super::organizer::get_for_share(&mut tx, rule)
+            .await?
+            .ok_or_else(|| DbError::invariant("organizer claim rule missing"))?
+            .rule()?;
+        sqlx::query("INSERT INTO organizer_claim_scopes(execution_id,account_id,root_id,root_path) VALUES($1,$2,$3,$4)")
+            .bind(id).bind(Uuid::parse_str(&rule.params().account_id).map_err(|_| DbError::invariant("invalid claim account"))?)
+            .bind(&rule.params().target_dir_id).bind(&rule.params().target_dir_path).execute(&mut *tx).await?;
+        for task in claims {
+            sqlx::query("INSERT INTO organizer_task_claims(execution_id,task_id) VALUES($1,$2)")
+                .bind(id)
+                .bind(task)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
     tx.commit().await?;
     Ok(())
 }
 
+/// The composition root supplies the immutable materialization policy revision.
 pub async fn checkpoint(
     pool: &PgPool,
     plan: &OrganizerPlan,
     journal: &ExecutionJournal,
     revision: i64,
+    library_policy: &str,
 ) -> Result<i64> {
     ExecutionJournal::restore(plan, journal.snapshot().clone())?;
     if revision < 0 {
@@ -147,7 +178,8 @@ pub async fn checkpoint(
     )
     .await?;
     if s.status == OrganizerExecutionStatus::Completed {
-        super::organizer_sync::capture(&mut tx, plan, journal, old.environment).await?;
+        super::organizer_sync::capture(&mut tx, plan, journal, old.environment, library_policy)
+            .await?;
     }
     tx.commit().await?;
     Ok(updated)
@@ -223,4 +255,28 @@ pub async fn audit(
         .and_then(|v| v.get("revision"))
         .cloned();
     Ok(serde_json::json!({"checkpoints":checkpoints,"controls":controls,"next_revision":next}))
+}
+
+/// Caller holds the root registry guard. Component boundaries avoid prefix aliases.
+pub async fn affected_tasks(pool: &PgPool, rule: Uuid) -> Result<Vec<Uuid>> {
+    let tasks = sqlx::query_scalar("SELECT t.id FROM sync_tasks t JOIN organizer_rules r ON r.account_id=t.account_id WHERE r.id=$1 AND (t.remote_root_path='/' OR t.remote_root_path=r.target_dir_path OR starts_with(r.target_dir_path,t.remote_root_path||'/') OR starts_with(t.remote_root_path,r.target_dir_path||'/')) ORDER BY t.id LIMIT 1025")
+        .bind(rule).fetch_all(pool).await?;
+    if tasks.len() > 1024 {
+        return Err(DbError::invariant("organizer claims exceed bound"));
+    }
+    Ok(tasks)
+}
+
+pub async fn claims(pool: &PgPool, execution: Uuid) -> Result<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT task_id FROM organizer_task_claims WHERE execution_id=$1 ORDER BY task_id",
+    )
+    .bind(execution)
+    .fetch_all(pool)
+    .await?)
+}
+
+pub async fn blocks_task(pool: &PgPool, task: Uuid) -> Result<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM organizer_task_claims c JOIN organizer_executions e ON e.id=c.execution_id WHERE c.task_id=$1 AND e.status<>'COMPLETED') OR EXISTS(SELECT 1 FROM organizer_claim_scopes c JOIN organizer_executions e ON e.id=c.execution_id JOIN sync_tasks t ON t.account_id=c.account_id WHERE t.id=$1 AND e.status<>'COMPLETED' AND (t.remote_root_path='/' OR t.remote_root_path=c.root_path OR starts_with(c.root_path,t.remote_root_path||'/') OR starts_with(t.remote_root_path,c.root_path||'/')))")
+        .bind(task).fetch_one(pool).await?)
 }

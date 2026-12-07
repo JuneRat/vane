@@ -210,7 +210,7 @@ pub struct App {
             tokio::task::JoinHandle<()>,
         )>,
     >,
-    pub(crate) organizer_sync: crate::organizer_sync::Service,
+    pub(crate) library_worker: Mutex<Option<vane_jobs::Worker>>,
     /// Sync engine.
     pub engine: Arc<SyncEngine>,
     /// Link resolver.
@@ -455,7 +455,7 @@ impl App {
             upstream,
             quota_flush: Mutex::new(None),
             operator_reload: Mutex::new(None),
-            organizer_sync: crate::organizer_sync::Service::default(),
+            library_worker: Mutex::new(None),
             engine,
             resolver,
             proxy,
@@ -478,7 +478,9 @@ impl App {
         app.route_retry.enabled.store(true, Ordering::SeqCst);
         app.start_quota_flush(app.pool.clone());
         app.start_operator_reload();
-        app.organizer_sync.start(&app);
+        *app.library_worker.lock().unwrap_or_else(|e| e.into_inner()) = Some(
+            vane_jobs::Worker::spawn(Arc::new(crate::library::Source(Arc::downgrade(&app)))),
+        );
         Ok(app)
     }
 
@@ -681,7 +683,14 @@ impl App {
     /// Close admission before signalling listeners and background producers.
     pub fn begin_shutdown(&self) {
         self.runs.close();
-        self.organizer_sync.stop();
+        if let Some(worker) = self
+            .library_worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            worker.stop();
+        }
         self.resolver.close_fetches();
         self.tokens.close_refreshes();
         self.route_retry.enabled.store(false, Ordering::SeqCst);
@@ -707,10 +716,13 @@ impl App {
     /// Complete shutdown using the same deadline as listeners and producers.
     pub async fn shutdown_until(&self, deadline: tokio::time::Instant) -> usize {
         self.begin_shutdown();
-        if self.organizer_sync.join_until(deadline).await {
-            tracing::warn!(
-                "organizer sync dispatch exceeded the shutdown deadline; requests retained"
-            );
+        let library_worker = self
+            .library_worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(worker) = library_worker {
+            worker.join(deadline).await;
         }
         let operator = self
             .operator_reload

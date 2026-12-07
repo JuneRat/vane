@@ -8,7 +8,7 @@ use std::{
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{DefaultBodyLimit, Request, State},
     http::{StatusCode, header},
     middleware::Next,
@@ -303,10 +303,26 @@ pub type TokenSource = Arc<dyn Fn() -> Option<SecretString> + Send + Sync>;
 pub struct CoreSidecar {
     pub proxy: Arc<ProxyState>,
     token: TokenSource,
+    grants: Option<sqlx::PgPool>,
     pub nodes: Arc<crate::nodes::NodeRegistry>,
     pub logs: Option<Arc<crate::logs::LogStore>>,
 }
 impl CoreSidecar {
+    pub fn with_grants(
+        proxy: Arc<ProxyState>,
+        pool: sqlx::PgPool,
+        nodes: Arc<crate::nodes::NodeRegistry>,
+        logs: Arc<crate::logs::LogStore>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            proxy,
+            token: Arc::new(|| None),
+            grants: Some(pool),
+            nodes,
+            logs: Some(logs),
+        })
+    }
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn new(proxy: Arc<ProxyState>, token: TokenSource) -> Arc<Self> {
         Self::with_nodes(
             proxy,
@@ -314,6 +330,7 @@ impl CoreSidecar {
             Arc::new(crate::nodes::NodeRegistry::default()),
         )
     }
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn with_nodes(
         proxy: Arc<ProxyState>,
         token: TokenSource,
@@ -322,10 +339,12 @@ impl CoreSidecar {
         Arc::new(Self {
             proxy,
             token,
+            grants: None,
             nodes,
             logs: None,
         })
     }
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn with_logs(
         proxy: Arc<ProxyState>,
         token: TokenSource,
@@ -335,6 +354,7 @@ impl CoreSidecar {
         Arc::new(Self {
             proxy,
             token,
+            grants: None,
             nodes,
             logs: Some(logs),
         })
@@ -362,12 +382,19 @@ impl CoreSidecar {
 }
 async fn log_report(
     State(state): State<Arc<CoreSidecar>>,
+    auth: Option<Extension<NodeAuth>>,
     body: Result<Json<crate::logs::Report>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let body = match body {
         Ok(Json(body)) => body,
         Err(error) => return failure(error.status(), "invalid_logs"),
     };
+    if auth
+        .as_ref()
+        .is_some_and(|a| a.grant.node_id() != &body.node_id)
+    {
+        return failure(StatusCode::FORBIDDEN, "node_mismatch");
+    }
     let Some(logs) = &state.logs else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -394,15 +421,71 @@ pub fn bearer_matches(req: &Request, expected: &SecretString) -> bool {
         && a.len() == b.len()
         && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
-async fn authorize(State(state): State<Arc<CoreSidecar>>, req: Request, next: Next) -> Response {
-    let Some(token) = (state.token)() else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    if !bearer_matches(&req, &token) {
-        return failure(StatusCode::UNAUTHORIZED, "unauthorized");
+#[derive(Clone)]
+struct NodeAuth {
+    grant: vane_db::repos::proxy_grants::Grant,
+    hash: String,
+}
+async fn current_auth(
+    state: &CoreSidecar,
+    auth: Option<&NodeAuth>,
+    server: Option<uuid::Uuid>,
+) -> Result<bool, vane_db::DbError> {
+    match (&state.grants, auth) {
+        (Some(pool), Some(auth)) => {
+            if server.is_some_and(|id| !auth.grant.allows(id)) {
+                return Ok(false);
+            }
+            vane_db::repos::proxy_grants::current(pool, &auth.grant, &auth.hash, server).await
+        }
+        (None, None) => Ok(true), // Test harnesses have no durable registry.
+        _ => Ok(false),
+    }
+}
+async fn authorize(
+    State(state): State<Arc<CoreSidecar>>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    if let Some(pool) = &state.grants {
+        let nodes = req.headers().get_all("x-vane-node-id");
+        let tokens = req.headers().get_all(header::AUTHORIZATION);
+        if nodes.iter().count() != 1 || tokens.iter().count() != 1 {
+            return failure(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
+        let node = nodes
+            .iter()
+            .next()
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| vane_core::node::NodeId::new(v).ok());
+        let token = tokens
+            .iter()
+            .next()
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .filter(|v| !v.is_empty() && v.len() <= 256);
+        let (Some(node), Some(token)) = (node, token) else {
+            return failure(StatusCode::UNAUTHORIZED, "unauthorized");
+        };
+        let hash = blake3::hash(token.as_bytes()).to_hex().to_string();
+        match vane_db::repos::proxy_grants::authenticate(pool, &node, &hash).await {
+            Ok(Some(grant)) => {
+                req.extensions_mut().insert(NodeAuth { grant, hash });
+            }
+            Ok(None) => return failure(StatusCode::UNAUTHORIZED, "unauthorized"),
+            Err(_) => return failure(StatusCode::SERVICE_UNAVAILABLE, "authorization_unavailable"),
+        }
+    } else {
+        let Some(token) = (state.token)() else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if !bearer_matches(&req, &token) {
+            return failure(StatusCode::UNAUTHORIZED, "unauthorized");
+        }
     }
     next.run(req).await
 }
+
 fn failure(status: StatusCode, code: &'static str) -> Response {
     (status, Json(serde_json::json!({"error":{"code":code}}))).into_response()
 }
@@ -414,12 +497,22 @@ struct UsageReport {
 }
 async fn usage_report(
     State(state): State<Arc<CoreSidecar>>,
+    auth: Option<Extension<NodeAuth>>,
     body: Result<Json<UsageReport>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let body = match body {
         Ok(Json(body)) => body,
         Err(error) => return failure(error.status(), "invalid_usage"),
     };
+    if auth.as_ref().is_some_and(|a| {
+        a.grant.node_id() != &body.node_id
+            || body
+                .items
+                .iter()
+                .any(|r| r.server_id.parse().map_or(true, |id| !a.grant.allows(id)))
+    }) {
+        return failure(StatusCode::FORBIDDEN, "node_scope");
+    }
     if body.items.len() > 1024 || body.items.iter().any(|row| !row.valid()) {
         return failure(StatusCode::BAD_REQUEST, "invalid_usage");
     }
@@ -450,14 +543,36 @@ async fn snapshot(State(state): State<Arc<CoreSidecar>>, req: Request) -> Respon
         },
         None => None,
     };
-    let snapshot = Snapshot::capture(&state.proxy);
+    let auth = req.extensions().get::<NodeAuth>();
+    let mut snapshot = Snapshot::capture(&state.proxy);
+    if let Some(auth) = auth {
+        snapshot.servers.retain(|s| auth.grant.allows(s.id));
+        let tasks: HashSet<_> = snapshot
+            .servers
+            .iter()
+            .flat_map(|s| s.allowed_tasks.iter().copied())
+            .collect();
+        snapshot.task_roots.retain(|(id, _)| tasks.contains(id));
+        snapshot.policy.resolver_isolation_mode = ResolverIsolationMode::Strict;
+    }
     let Ok(bytes) = snapshot.encoded() else {
         return failure(StatusCode::SERVICE_UNAVAILABLE, "snapshot_too_large");
     };
     if snapshot.checked().is_err() {
         return failure(StatusCode::INTERNAL_SERVER_ERROR, "snapshot");
     }
-    let etag = format!("\"{}\"", blake3::hash(&bytes).to_hex());
+    match current_auth(&state, auth, None).await {
+        Ok(true) => {}
+        Ok(false) => return failure(StatusCode::UNAUTHORIZED, "unauthorized"),
+        Err(_) => return failure(StatusCode::SERVICE_UNAVAILABLE, "authorization_unavailable"),
+    }
+    let mut digest = blake3::Hasher::new();
+    digest.update(&bytes);
+    if let Some(auth) = auth {
+        digest.update(auth.grant.node_id().as_str().as_bytes());
+        digest.update(&auth.grant.generation().to_be_bytes());
+    }
+    let etag = format!("\"{}\"", digest.finalize().to_hex());
     if let Some(node) = node {
         let acknowledged = (req.headers().get_all(header::IF_NONE_MATCH).iter().count() == 1)
             .then(|| req.headers().get(header::IF_NONE_MATCH))
@@ -522,7 +637,11 @@ struct ErrorWire {
 struct ErrorCode {
     code: String,
 }
-async fn resolve(State(state): State<Arc<CoreSidecar>>, Json(wire): Json<ResolveWire>) -> Response {
+async fn resolve(
+    State(state): State<Arc<CoreSidecar>>,
+    auth: Option<Extension<NodeAuth>>,
+    Json(wire): Json<ResolveWire>,
+) -> Response {
     let (Ok(driver), Ok(key), Ok(class)) = (
         wire.driver.parse::<DriverKind>(),
         PlayKey::new(&wire.play_key),
@@ -537,6 +656,15 @@ async fn resolve(State(state): State<Arc<CoreSidecar>>, Json(wire): Json<Resolve
         || !matches!(class, QuotaClass::Playback | QuotaClass::Background)
     {
         return failure(StatusCode::BAD_REQUEST, "invalid_request");
+    }
+    let auth = auth.as_ref().map(|a| &a.0);
+    if auth.is_some() && wire.media_server_id.is_none() {
+        return failure(StatusCode::NOT_FOUND, "not_found");
+    }
+    match current_auth(&state, auth, wire.media_server_id).await {
+        Ok(true) => {}
+        Ok(false) => return failure(StatusCode::NOT_FOUND, "not_found"),
+        Err(_) => return failure(StatusCode::SERVICE_UNAVAILABLE, "authorization_unavailable"),
     }
     if wire.media_server_id.is_none()
         && state.proxy.cfg().resolver_isolation_mode == ResolverIsolationMode::Strict
@@ -566,11 +694,15 @@ async fn resolve(State(state): State<Arc<CoreSidecar>>, Json(wire): Json<Resolve
         {
             failure(StatusCode::NOT_FOUND, "not_found")
         }
-        Ok(link) => Json(LinkWire {
-            location: link.location,
-            expires_at: link.expires_at,
-        })
-        .into_response(),
+        Ok(link) => match current_auth(&state, auth, wire.media_server_id).await {
+            Ok(true) => Json(LinkWire {
+                location: link.location,
+                expires_at: link.expires_at,
+            })
+            .into_response(),
+            Ok(false) => failure(StatusCode::NOT_FOUND, "not_found"),
+            Err(_) => failure(StatusCode::SERVICE_UNAVAILABLE, "authorization_unavailable"),
+        },
         Err(ResolveError::NotFound | ResolveError::Ambiguous { .. }) => {
             failure(StatusCode::NOT_FOUND, "not_found")
         }
@@ -591,6 +723,7 @@ struct Activity {
 }
 async fn playback_active(
     State(state): State<Arc<CoreSidecar>>,
+    auth: Option<Extension<NodeAuth>>,
     Json(wire): Json<Activity>,
 ) -> Response {
     if wire.keys.len() > MAX_BATCH {
@@ -608,6 +741,17 @@ async fn playback_active(
             && let Some(seen) = now.checked_sub(age)
         {
             keys.push((key, seen));
+        }
+    }
+    if let (Some(pool), Some(auth)) = (&state.grants, &auth) {
+        let values: Vec<_> = keys.iter().map(|(k, _)| k.as_str().to_owned()).collect();
+        let count: Result<i64, _> = sqlx::query_scalar("SELECT count(DISTINCT f.play_key) FROM media_files f JOIN task_media_servers b ON b.task_id=f.task_id JOIN proxy_grant_servers g ON g.server_id=b.media_server_id JOIN media_servers m ON m.id=g.server_id WHERE g.node_id=$1 AND f.play_key=ANY($2::text[]) AND f.status='ACTIVE' AND m.enabled")
+            .bind(auth.grant.node_id().as_str()).bind(&values).fetch_one(pool).await;
+        let unique: HashSet<_> = values.iter().collect();
+        match count {
+            Ok(count) if count == unique.len() as i64 => {}
+            Ok(_) => return failure(StatusCode::FORBIDDEN, "node_scope"),
+            Err(_) => return failure(StatusCode::SERVICE_UNAVAILABLE, "authorization_unavailable"),
         }
     }
     for (key, seen) in keys {

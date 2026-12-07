@@ -21,6 +21,9 @@ organizer-probe = ["vane-drivers/organizer-probe"]
 
 [dependencies]
 vane-core = { path = "../vane-core" }
+vane-cloud = { path = "../vane-cloud" }
+vane-library = { path = "../vane-library" }
+vane-jobs = { path = "../vane-jobs" }
 vane-db = { path = "../vane-db" }
 vane-drivers = { path = "../vane-drivers" }
 vane-proxy = { path = "../vane-proxy" }

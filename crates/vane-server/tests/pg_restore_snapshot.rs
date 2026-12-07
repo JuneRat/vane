@@ -14,11 +14,12 @@ use std::{
 use vane_core::{
     entity::{MediaServer, UpstreamUrl},
     enums::ServerKind,
+    node::NodeId,
     secret::SecretString,
 };
 use vane_db::{
     pool::{connect, migrate},
-    repos::media_servers,
+    repos::{media_servers, proxy_grants},
 };
 use vane_drivers::open115::{Open115Bases, Open115Driver};
 use vane_server::{App, sidecar::CoreSidecar};
@@ -89,9 +90,11 @@ async fn serve(
     addr: SocketAddr,
     etags: Arc<Mutex<Vec<Option<String>>>>,
 ) -> tokio::task::JoinHandle<()> {
-    let router = CoreSidecar::new(
+    let router = CoreSidecar::with_grants(
         app.proxy.clone(),
-        Arc::new(|| Some(SecretString::new("restore-fixture"))),
+        app.pool.clone(),
+        app.nodes.clone(),
+        app.logs.clone(),
     )
     .router()
     .layer(axum::middleware::from_fn(
@@ -144,6 +147,8 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         let app=bootstrap_app(env.clone(),driver.clone(),MockDriver::shared()).await;
         let server=MediaServer::register("restore",ServerKind::Emby,UpstreamUrl::new(&media.uri()).unwrap(),SecretString::new("fixture-key"),Some("restored.fixture"),None,vec![]).unwrap();
         media_servers::insert(&pool,&server,&app.key).await.unwrap();app.reload_servers().await.unwrap();
+        let node=NodeId::new("restore-edge").unwrap();
+        proxy_grants::create(&pool,&node,&blake3::hash(b"restore-fixture").to_hex(),&[server.id().as_uuid()]).await.unwrap();
         let old_revision=app.proxy.snapshot().config_revision;
         let dump=Command::new("docker").args(["exec",&container,"pg_dump","-U","postgres","-Fc","-d",&name]).stderr(Stdio::null()).output().unwrap();
         assert!(dump.status.success(),"isolated pg_dump failed");

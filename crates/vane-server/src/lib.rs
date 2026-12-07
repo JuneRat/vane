@@ -15,6 +15,7 @@ pub mod app;
 pub mod auth_sessions;
 pub mod combined_auth;
 pub mod events;
+pub mod library;
 pub mod listeners;
 pub mod logs;
 /// Source revision baked into this binary; `unknown` for archives without provenance.

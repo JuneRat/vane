@@ -1,0 +1,201 @@
+use super::*;
+use vane_db::repos::library_requests as repo;
+use vane_library::{Error, Store};
+
+fn error(error: Error) -> ApiError {
+    let (status, code) = match error {
+        Error::Invalid => (StatusCode::BAD_REQUEST, "invalid_library_request"),
+        Error::Conflict => (StatusCode::CONFLICT, "idempotency_conflict"),
+        Error::Capacity => (StatusCode::TOO_MANY_REQUESTS, "request_capacity"),
+        Error::Changed => (StatusCode::CONFLICT, "binding_changed"),
+        Error::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "request_store_unavailable"),
+    };
+    ApiError::new(status, code, error.to_string())
+}
+fn limit(state: &AdminState) -> ApiResult<()> {
+    state.webhook_limiter.admit().map_err(|_| {
+        ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "request rate exceeded",
+        )
+    })
+}
+async fn caller(state: &AdminState, headers: &header::HeaderMap) -> ApiResult<repo::Client> {
+    limit(state)?;
+    let token = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .filter(|v| v.len() <= 256)
+        .ok_or_else(ApiError::unauthorized)?;
+    let hash = blake3::hash(token.as_bytes()).to_hex().to_string();
+    repo::authenticate(&state.app.pool, &hash)
+        .await
+        .map_err(error)?
+        .ok_or_else(ApiError::unauthorized)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CreateClient {
+    name: String,
+}
+pub(super) async fn create_client(
+    State(state): State<Arc<AdminState>>,
+    Path(task): Path<Uuid>,
+    Json(body): Json<CreateClient>,
+) -> ApiResult<Response> {
+    if sync_tasks::get(&state.app.pool, TaskId::from_uuid(task))
+        .await?
+        .is_none()
+    {
+        return Err(ApiError::not_found("sync task"));
+    }
+    let id = Uuid::now_v7();
+    let random: [u8; 32] = rand::random();
+    let token = format!(
+        "vane_{}",
+        random
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    repo::create_client(
+        &state.app.pool,
+        id,
+        task,
+        &body.name,
+        &blake3::hash(token.as_bytes()).to_hex(),
+    )
+    .await
+    .map_err(error)?;
+    Ok((
+        StatusCode::CREATED,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(serde_json::json!({"id":id,"task_id":task,"token":token})),
+    )
+        .into_response())
+}
+pub(super) async fn clients(
+    State(state): State<Arc<AdminState>>,
+    Path(task): Path<Uuid>,
+) -> ApiResult<Json<Vec<repo::Client>>> {
+    Ok(Json(
+        repo::clients(&state.app.pool, task).await.map_err(error)?,
+    ))
+}
+pub(super) async fn revoke(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    if !repo::revoke(&state.app.pool, id).await.map_err(error)? {
+        return Err(ApiError::not_found("webhook client"));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Submit {
+    path: String,
+}
+fn view(request: &vane_library::Request) -> serde_json::Value {
+    serde_json::json!({"request_id":request.id(),"run_id":request.id(),"task_id":request.target().binding.task_id,
+        "path":request.target().relative_path,"directory_id":request.target().directory_id,
+        "state":request.state(),"issue":request.issue(),"cancel_requested":request.cancelled()})
+}
+pub(super) async fn submit(
+    State(state): State<Arc<AdminState>>,
+    headers: header::HeaderMap,
+    body: Option<Json<Submit>>,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    let caller = caller(&state, &headers).await?;
+    let key = headers
+        .get("idempotency-key")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| ApiError::bad_request("Idempotency-Key is required"))?;
+    vane_library::validate_key(key).map_err(error)?;
+    let Json(body) =
+        body.ok_or_else(|| ApiError::bad_request("a JSON body with path is required"))?;
+    let store = repo::PgStore(state.app.pool.clone());
+    if let Some(request) = store.find(caller.id, key).await.map_err(error)? {
+        request.replay(&body.path).map_err(error)?;
+        return Ok((StatusCode::ACCEPTED, Json(view(&request))));
+    }
+    let (binding, enabled) = repo::binding(
+        &state.app.pool,
+        caller.task_id,
+        crate::library::revision(&state.app),
+    )
+    .await
+    .map_err(error)?;
+    if !enabled {
+        return Err(error(Error::Changed));
+    }
+    let reader = crate::library::CloudReader::new(&state.app, binding.account_id)
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "cloud_unavailable",
+                "cloud access unavailable",
+            )
+        })?;
+    let result = tokio::time::timeout(
+        Duration::from_secs(30),
+        vane_library::accept(&store, &reader, caller.id, key, binding, &body.path),
+    )
+    .await
+    .map_err(|_| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "observation_timeout",
+            "directory observation timed out",
+        )
+    })?;
+    let request = result.map_err(|e| match e {
+        vane_library::AdmissionError::Request(e) => error(e),
+        vane_library::AdmissionError::Cloud(vane_cloud::Error::NotFound) => {
+            ApiError::not_found("remote directory")
+        }
+        vane_library::AdmissionError::Cloud(_) => ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "observation_unavailable",
+            "complete directory observation unavailable",
+        ),
+    })?;
+    Ok((StatusCode::ACCEPTED, Json(view(&request))))
+}
+async fn owned(
+    state: &AdminState,
+    headers: &header::HeaderMap,
+    id: Uuid,
+) -> ApiResult<vane_library::Request> {
+    let caller = caller(state, headers).await?;
+    repo::PgStore(state.app.pool.clone())
+        .get(id)
+        .await
+        .map_err(error)?
+        .filter(|r| {
+            r.caller_id() == Some(caller.id) && r.target().binding.task_id == caller.task_id
+        })
+        .ok_or_else(|| ApiError::not_found("library request"))
+}
+pub(super) async fn get(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    headers: header::HeaderMap,
+) -> ApiResult<Json<serde_json::Value>> {
+    Ok(Json(view(&owned(&state, &headers, id).await?)))
+}
+pub(super) async fn cancel(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    headers: header::HeaderMap,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    let request = owned(&state, &headers, id).await?;
+    if !request.state().terminal() {
+        repo::cancel(&state.app.pool, id).await.map_err(error)?;
+    }
+    let request = owned(&state, &headers, id).await?;
+    Ok((StatusCode::ACCEPTED, Json(view(&request))))
+}

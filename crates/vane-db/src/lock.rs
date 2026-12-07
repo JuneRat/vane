@@ -42,6 +42,12 @@ pub enum LockDomain {
     Organizer = 0x06,
     /// One durable organizer-to-sync delivery request at a time.
     OrganizerSync = 0x07,
+    /// Durable library request dispatch.
+    LibraryRequest = 0x08,
+    /// Short transaction for bounded library admission.
+    LibraryAdmission = 0x09,
+    /// Short bounded admission of durable proxy identities.
+    ProxyAdmission = 0x0a,
 }
 
 impl LockDomain {
@@ -62,6 +68,9 @@ impl fmt::Display for LockDomain {
             Self::SyncRoots => "sync_roots",
             Self::Organizer => "organizer",
             Self::OrganizerSync => "organizer_sync",
+            Self::LibraryRequest => "library_request",
+            Self::LibraryAdmission => "library_admission",
+            Self::ProxyAdmission => "proxy_admission",
         })
     }
 }

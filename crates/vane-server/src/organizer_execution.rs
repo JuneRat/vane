@@ -79,6 +79,20 @@ async fn locks(app: &App, rule: Uuid) -> Result<(PgAdvisoryLockGuard, PgAdvisory
         .ok_or(ExecutionError::Busy)?;
     Ok((rule, roots))
 }
+
+async fn claim_locks(app: &App, tasks: &[Uuid]) -> Result<Vec<PgAdvisoryLockGuard>> {
+    let mut guards = Vec::with_capacity(tasks.len());
+    for task in tasks {
+        guards.push(
+            app.locks
+                .try_acquire(LockDomain::SyncTask, *task)
+                .await?
+                .ok_or(ExecutionError::Busy)?,
+        );
+    }
+    Ok(guards)
+}
+
 async fn binding(app: &App, plan: &OrganizerPlan) -> Result<AccountInfo> {
     let b = plan
         .snapshot()
@@ -217,6 +231,7 @@ pub struct ExecutionReservation {
     stored: StoredExecution,
     rule_guard: PgAdvisoryLockGuard,
     roots_guard: PgAdvisoryLockGuard,
+    task_guards: Vec<PgAdvisoryLockGuard>,
     #[cfg(feature = "test-hooks")]
     admission_gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
@@ -235,6 +250,9 @@ impl ExecutionReservation {
         &self.stored
     }
     pub async fn release(self) -> Result<StoredExecution> {
+        for guard in self.task_guards {
+            guard.unlock().await?;
+        }
         self.roots_guard.unlock().await?;
         self.rule_guard.unlock().await?;
         Ok(self.stored)
@@ -251,9 +269,6 @@ impl ExecutionReservation {
         .await;
         let stored = self.release().await?;
         outcome?;
-        if stored.journal.snapshot().status == Status::Completed {
-            app.organizer_sync.notify();
-        }
         Ok(stored)
     }
 }
@@ -294,6 +309,12 @@ async fn prepare(
         if repo::for_preview(&app.pool, preview).await?.is_some() {
             return Err(ExecutionError::AlreadyStarted);
         }
+        let claims = if environment == Environment::Open115 {
+            repo::affected_tasks(&app.pool, rule).await?
+        } else {
+            Vec::new()
+        };
+        let task_guards = claim_locks(app, &claims).await?;
         let info = binding(app, &plan).await?;
         let actual = world(app, &info, &plan, None, false).await?;
         binding(app, &plan).await?;
@@ -307,19 +328,23 @@ async fn prepare(
             selected,
             actual,
         )?;
-        repo::insert_in(&app.pool, &plan, &journal, environment).await?;
-        Ok(StoredExecution {
-            journal,
-            revision: 0,
-            plan,
-            environment,
-            cancel_requested: false,
-        })
+        repo::insert_with_claims(&app.pool, &plan, &journal, environment, &claims).await?;
+        Ok((
+            StoredExecution {
+                journal,
+                revision: 0,
+                plan,
+                environment,
+                cancel_requested: false,
+            },
+            task_guards,
+        ))
     }
     .await;
     match outcome {
-        Ok(stored) => Ok(ExecutionReservation {
+        Ok((stored, task_guards)) => Ok(ExecutionReservation {
             stored,
+            task_guards,
             rule_guard,
             roots_guard,
             #[cfg(feature = "test-hooks")]
@@ -363,16 +388,19 @@ async fn reserve_resume(
         ) {
             return Err(ExecutionError::AlreadyStarted);
         }
+        let claims = repo::claims(&app.pool, id).await?;
+        let task_guards = claim_locks(app, &claims).await?;
         if explicit {
             repo::request_resume(&app.pool, id).await?;
             stored.cancel_requested = false;
         }
-        Ok(stored)
+        Ok((stored, task_guards))
     }
     .await;
     match outcome {
-        Ok(stored) => Ok(ExecutionReservation {
+        Ok((stored, task_guards)) => Ok(ExecutionReservation {
             stored,
+            task_guards,
             rule_guard,
             roots_guard,
             #[cfg(feature = "test-hooks")]
@@ -386,8 +414,14 @@ async fn reserve_resume(
     }
 }
 async fn checkpoint(app: &App, stored: &mut StoredExecution) -> Result<()> {
-    stored.revision =
-        repo::checkpoint(&app.pool, &stored.plan, &stored.journal, stored.revision).await?;
+    stored.revision = repo::checkpoint(
+        &app.pool,
+        &stored.plan,
+        &stored.journal,
+        stored.revision,
+        &crate::library::revision(app),
+    )
+    .await?;
     Ok(())
 }
 async fn review(app: &App, stored: &mut StoredExecution, code: &'static str) -> Result<()> {

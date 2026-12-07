@@ -7,6 +7,7 @@ rust-version.workspace = true
 # SQLx 0.8 runtime queries (docs/database.md §1): rustls only, no OpenSSL.
 [dependencies]
 vane-core = { path = "../vane-core" }
+vane-library = { path = "../vane-library" }
 sqlx = { version = "0.8", default-features = false, features = [
     "runtime-tokio",
     "tls-rustls-ring",

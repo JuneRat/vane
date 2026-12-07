@@ -53,9 +53,11 @@ mod diagnostics;
 mod directories;
 mod events;
 mod files;
+mod library;
 pub(crate) mod offline_quota;
 pub(crate) mod offline_tasks;
 mod organizer;
+mod proxy_grants;
 pub(crate) use organizer::check_execution_roots;
 #[cfg(feature = "organizer-probe")]
 mod organizer_probe;
@@ -271,12 +273,9 @@ pub fn router(app: Arc<App>) -> Router {
 
 /// [`router`] with an explicit webhook limiter (tests construct their own).
 pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLimiter>) -> Router {
-    let core = crate::sidecar::CoreSidecar::with_logs(
+    let core = crate::sidecar::CoreSidecar::with_grants(
         app.proxy.clone(),
-        {
-            let app = app.clone();
-            Arc::new(move || app.cfg().sidecar_token.clone())
-        },
+        app.pool.clone(),
         app.nodes.clone(),
         app.logs.clone(),
     );
@@ -392,6 +391,32 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route("/api/v1/media-files/{id}", get(files::detail))
         .route("/api/v1/sync-tasks/{id}/repair", post(files::repair))
         .route("/api/v1/sync/trigger-path", post(trigger_path))
+        .route("/api/v1/library/requests", post(library::submit))
+        .route("/api/v1/library/requests/{id}", get(library::get))
+        .route(
+            "/api/v1/library/requests/{id}/cancel",
+            post(library::cancel),
+        )
+        .route(
+            "/api/v1/sync-tasks/{id}/webhook-clients",
+            get(library::clients).post(library::create_client),
+        )
+        .route(
+            "/api/v1/webhook-clients/{id}",
+            axum::routing::delete(library::revoke),
+        )
+        .route(
+            "/api/v1/proxy-grants",
+            get(proxy_grants::list).post(proxy_grants::create),
+        )
+        .route(
+            "/api/v1/proxy-grants/{node}",
+            axum::routing::put(proxy_grants::replace),
+        )
+        .route(
+            "/api/v1/proxy-grants/{node}/rotate",
+            post(proxy_grants::rotate),
+        )
         .route("/api/v1/accounts", get(accounts_list).post(accounts_create))
         .route(
             "/api/v1/accounts/{id}/profile",
@@ -635,7 +660,10 @@ async fn require_admin(State(state): State<Arc<AdminState>>, req: Request, next:
     {
         return next.run(req).await;
     }
-    if req.uri().path() == "/api/v1/sync/trigger-path" {
+    if req.uri().path() == "/api/v1/sync/trigger-path"
+        || req.uri().path() == "/api/v1/library/requests"
+        || req.uri().path().starts_with("/api/v1/library/requests/")
+    {
         // Independent secret, never the admin token (architecture.md §7.2);
         // the handler authenticates and rate-limits on its own.
         return next.run(req).await;

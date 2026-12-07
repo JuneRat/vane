@@ -19,6 +19,10 @@ const PHASE2: &str = include_str!("../migrations/0002_phase2.sql");
 /// do not know.
 const MIGRATIONS: &[(&str, &str)] = &[
     (
+        "0023_library_requests.sql",
+        include_str!("../migrations/0023_library_requests.sql"),
+    ),
+    (
         "0022_organizer_sync_handoff.sql",
         include_str!("../migrations/0022_organizer_sync_handoff.sql"),
     ),
@@ -375,4 +379,30 @@ fn resolver_isolation_migration_only_adds_defaulted_columns_and_partial_unique_i
     assert!(sql.contains("resolver_allow_cidrs JSONB NOT NULL DEFAULT '[]'::jsonb"));
     assert!(sql.contains("ON media_servers (resolver_host) WHERE resolver_host IS NOT NULL"));
     assert!(!sql.contains("DROP ") && !sql.contains("RENAME ") && !sql.contains("ALTER COLUMN"));
+}
+
+#[test]
+fn durable_request_status_constraint_matches_the_job_states() {
+    let sql = include_str!("../migrations/0023_library_requests.sql");
+    let statuses = sql
+        .split("CHECK (status IN (")
+        .nth(1)
+        .unwrap()
+        .split(')')
+        .next()
+        .unwrap()
+        .split(',')
+        .map(|v| v.trim().trim_matches('\'').to_owned())
+        .collect::<BTreeSet<_>>();
+    let domain = vane_library::State::ALL
+        .into_iter()
+        .map(|state| {
+            serde_json::to_value(state)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(statuses, domain);
 }

@@ -1,0 +1,400 @@
+//! PostgreSQL adapter for durable library requests. No network work in transactions.
+use crate::{DbError, LockDomain, lock::lock_key};
+use sqlx::{FromRow, PgPool};
+use uuid::Uuid;
+use vane_library::{Binding, Error, Issue, Origin, Request, State, Store, Target};
+
+#[derive(Clone)]
+pub struct PgStore(pub PgPool);
+#[derive(FromRow)]
+struct Row {
+    id: Uuid,
+    caller_id: Option<Uuid>,
+    organizer_request_id: Option<Uuid>,
+    task_id: Uuid,
+    idempotency_key: String,
+    target: serde_json::Value,
+    status: String,
+    issue: Option<String>,
+    cancel_requested: bool,
+    format_version: i32,
+    run_id: Option<Uuid>,
+}
+fn decode(row: Row) -> Result<Request, Error> {
+    let target: Target = serde_json::from_value(row.target).map_err(|_| Error::Invalid)?;
+    if row.format_version != 1
+        || row.run_id.is_some_and(|id| id != row.id)
+        || target.binding.task_id != row.task_id
+    {
+        return Err(Error::Invalid);
+    }
+    let origin = match (row.caller_id, row.organizer_request_id) {
+        (Some(caller), None) => Origin::Webhook(caller),
+        (None, Some(id)) if id == row.id => Origin::Organizer,
+        _ => return Err(Error::Invalid),
+    };
+    Request::restore(
+        row.id,
+        origin,
+        row.idempotency_key,
+        target,
+        serde_json::from_value(serde_json::Value::String(row.status))
+            .map_err(|_| Error::Invalid)?,
+        row.issue
+            .map(|v| serde_json::from_value(serde_json::Value::String(v)))
+            .transpose()
+            .map_err(|_| Error::Invalid)?,
+        row.cancel_requested,
+    )
+}
+fn wire<T: serde::Serialize>(value: T) -> Result<String, Error> {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .ok_or(Error::Invalid)
+}
+fn unavailable(_: impl std::fmt::Debug) -> Error {
+    Error::Unavailable
+}
+
+/// Read identity and its generation in one statement.
+pub async fn binding(
+    pool: &PgPool,
+    task: Uuid,
+    revision: String,
+) -> Result<(Binding, bool), Error> {
+    let (account_id, root_id, root_path, generation, enabled): (Uuid, String, String, i64, bool) =
+        sqlx::query_as("SELECT account_id,remote_root_id,remote_root_path,library_generation,enabled FROM sync_tasks WHERE id=$1")
+        .bind(task).fetch_optional(pool).await.map_err(unavailable)?.ok_or(Error::Changed)?;
+    let binding = Binding {
+        task_id: task,
+        account_id,
+        root_id,
+        root_path,
+        generation,
+        revision,
+    };
+    binding.validate()?;
+    Ok((binding, enabled))
+}
+
+#[derive(Debug, Clone, FromRow, serde::Serialize)]
+pub struct Client {
+    pub id: Uuid,
+    pub task_id: Uuid,
+    pub name: String,
+    pub enabled: bool,
+}
+pub async fn client(pool: &PgPool, id: Uuid) -> Result<Option<Client>, Error> {
+    sqlx::query_as("SELECT id,task_id,name,enabled FROM library_clients WHERE id=$1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(unavailable)
+}
+pub async fn authenticate(pool: &PgPool, hash: &str) -> Result<Option<Client>, Error> {
+    sqlx::query_as(
+        "SELECT id,task_id,name,enabled FROM library_clients WHERE token_hash=$1 AND enabled",
+    )
+    .bind(hash)
+    .fetch_optional(pool)
+    .await
+    .map_err(unavailable)
+}
+pub async fn clients(pool: &PgPool, task: Uuid) -> Result<Vec<Client>, Error> {
+    sqlx::query_as("SELECT id,task_id,name,enabled FROM library_clients WHERE task_id=$1 ORDER BY id LIMIT 100")
+        .bind(task).fetch_all(pool).await.map_err(unavailable)
+}
+pub async fn create_client(
+    pool: &PgPool,
+    id: Uuid,
+    task: Uuid,
+    name: &str,
+    hash: &str,
+) -> Result<(), Error> {
+    if name.trim().is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+        return Err(Error::Invalid);
+    }
+    sqlx::query("INSERT INTO library_clients(id,task_id,name,token_hash) VALUES($1,$2,$3,$4)")
+        .bind(id)
+        .bind(task)
+        .bind(name.trim())
+        .bind(hash)
+        .execute(pool)
+        .await
+        .map_err(unavailable)?;
+    Ok(())
+}
+pub async fn revoke(pool: &PgPool, id: Uuid) -> Result<bool, Error> {
+    let mut tx = pool.begin().await.map_err(unavailable)?;
+    let changed = sqlx::query("UPDATE library_clients SET enabled=false WHERE id=$1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(unavailable)?
+        .rows_affected();
+    // Running materializers observe the same persisted cancellation flag.
+    sqlx::query("UPDATE library_requests SET cancel_requested=true,retry_after=now() WHERE caller_id=$1 AND status NOT IN ('succeeded','failed','cancelled')")
+        .bind(id).execute(&mut *tx).await.map_err(unavailable)?;
+    sqlx::query("UPDATE sync_runs SET cancel_requested=true WHERE id IN (SELECT run_id FROM library_requests WHERE caller_id=$1 AND cancel_requested) AND finished_at IS NULL")
+        .bind(id).execute(&mut *tx).await.map_err(unavailable)?;
+    tx.commit().await.map_err(unavailable)?;
+    Ok(changed > 0)
+}
+
+#[async_trait::async_trait]
+impl Store for PgStore {
+    async fn authorized(&self, request: &Request) -> Result<bool, Error> {
+        match request.origin() {
+            Origin::Webhook(id) => Ok(client(&self.0, id)
+                .await?
+                .is_some_and(|c| c.enabled && c.task_id == request.target().binding.task_id)),
+            Origin::Organizer => {
+                let saved = super::organizer_sync::get(&self.0, request.id())
+                    .await
+                    .map_err(unavailable)?
+                    .ok_or(Error::Invalid)?;
+                let target = request.target();
+                Ok(saved.handoff.snapshot().task.as_ref().is_some_and(|t| {
+                    t.task_id == target.binding.task_id.to_string()
+                        && t.root_id == target.binding.root_id
+                        && t.root_path == target.binding.root_path
+                        && t.relative_path == target.relative_path
+                }) && saved.handoff.directory().directory_id == target.directory_id
+                    && saved.completion.snapshot().rule.account_id
+                        == target.binding.account_id.to_string())
+            }
+        }
+    }
+    async fn update(&self, id: Uuid, state: State, issue: Option<Issue>) -> Result<(), Error> {
+        update(&self.0, id, state, issue).await
+    }
+    async fn get(&self, id: Uuid) -> Result<Option<Request>, Error> {
+        sqlx::query_as::<_, Row>("SELECT * FROM library_requests WHERE id=$1")
+            .bind(id)
+            .fetch_optional(&self.0)
+            .await
+            .map_err(unavailable)?
+            .map(decode)
+            .transpose()
+    }
+    async fn find(&self, caller: Uuid, key: &str) -> Result<Option<Request>, Error> {
+        sqlx::query_as::<_, Row>(
+            "SELECT * FROM library_requests WHERE caller_id=$1 AND idempotency_key=$2",
+        )
+        .bind(caller)
+        .bind(key)
+        .fetch_optional(&self.0)
+        .await
+        .map_err(unavailable)?
+        .map(decode)
+        .transpose()
+    }
+    async fn accept(&self, caller: Uuid, key: &str, target: &Target) -> Result<Request, Error> {
+        target.validate()?;
+        vane_library::validate_key(key)?;
+        let mut tx = self.0.begin().await.map_err(unavailable)?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(lock_key(LockDomain::LibraryAdmission, Uuid::nil()))
+            .execute(&mut *tx)
+            .await
+            .map_err(unavailable)?;
+        let owner: Option<(Uuid, bool)> =
+            sqlx::query_as("SELECT task_id,enabled FROM library_clients WHERE id=$1 FOR SHARE")
+                .bind(caller)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(unavailable)?;
+        if owner != Some((target.binding.task_id, true)) {
+            return Err(Error::Changed);
+        }
+        if let Some(row) = sqlx::query_as::<_, Row>(
+            "SELECT * FROM library_requests WHERE caller_id=$1 AND idempotency_key=$2",
+        )
+        .bind(caller)
+        .bind(key)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(unavailable)?
+        {
+            let original = decode(row)?;
+            if original.target().relative_path != target.relative_path {
+                return Err(Error::Conflict);
+            }
+            tx.commit().await.map_err(unavailable)?;
+            return Ok(original);
+        }
+        let generation: Option<(i64, bool)> = sqlx::query_as(
+            "SELECT library_generation,enabled FROM sync_tasks WHERE id=$1 FOR SHARE",
+        )
+        .bind(target.binding.task_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(unavailable)?;
+        if generation != Some((target.binding.generation, true)) {
+            return Err(Error::Changed);
+        }
+        let (total, own): (i64,i64) = sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE caller_id=$1) FROM library_requests WHERE status NOT IN ('succeeded','failed','cancelled')")
+            .bind(caller).fetch_one(&mut *tx).await.map_err(unavailable)?;
+        if total >= 10_000 || own >= 1_000 {
+            return Err(Error::Capacity);
+        }
+        let id = Uuid::now_v7();
+        sqlx::query("INSERT INTO library_requests(id,caller_id,task_id,idempotency_key,target) VALUES($1,$2,$3,$4,$5)")
+            .bind(id).bind(caller).bind(target.binding.task_id).bind(key).bind(serde_json::to_value(target).map_err(unavailable)?)
+            .execute(&mut *tx).await.map_err(unavailable)?;
+        tx.commit().await.map_err(unavailable)?;
+        Request::new(
+            id,
+            caller,
+            key.to_owned(),
+            target.clone(),
+            State::Waiting,
+            None,
+            false,
+        )
+    }
+}
+
+pub async fn due(pool: &PgPool, limit: usize) -> Result<Vec<Uuid>, Error> {
+    if !(1..=32).contains(&limit) {
+        return Err(Error::Invalid);
+    }
+    sqlx::query_scalar("SELECT id FROM library_requests WHERE retry_after<=now() AND (status IN ('waiting','running') OR (status='needs_review' AND cancel_requested)) ORDER BY retry_after,id LIMIT $1")
+        .bind(limit as i64).fetch_all(pool).await.map_err(unavailable)
+}
+/// Dispatch holds the per-request lock; cancellation is independently persistent.
+pub async fn update(
+    pool: &PgPool,
+    id: Uuid,
+    state: State,
+    issue: Option<Issue>,
+) -> Result<(), Error> {
+    sqlx::query("UPDATE library_requests SET status=$2,issue=$3,retry_after=now()+interval '2 seconds',updated_at=now() WHERE id=$1 AND status NOT IN ('succeeded','failed','cancelled')")
+        .bind(id).bind(wire(state)?).bind(issue.map(wire).transpose()?).execute(pool).await.map_err(unavailable)?;
+    if let Some(saved) = super::organizer_sync::get(pool, id)
+        .await
+        .map_err(unavailable)?
+        && matches!(
+            saved.status,
+            vane_core::enums::OrganizerSyncStatus::Pending
+                | vane_core::enums::OrganizerSyncStatus::Accepted
+        )
+        && let Some(issue) = issue
+    {
+        let code = match issue {
+            Issue::Busy | Issue::OrganizerBlocked => "task_busy",
+            Issue::Disabled => "task_disabled",
+            Issue::RateLimited => "rate_limited",
+            Issue::BindingChanged => "task_binding_changed",
+            Issue::ArchiveFactsChanged => "archive_facts_changed",
+            Issue::ArchiveRootChanged | Issue::TargetChanged => "archive_root_changed",
+            Issue::Stopping => "server_stopping",
+            _ => "upstream_unavailable",
+        };
+        super::organizer_sync::defer_status(
+            pool,
+            &saved.handoff,
+            saved.status,
+            state == State::NeedsReview,
+            code,
+        )
+        .await
+        .map_err(unavailable)?;
+    }
+
+    Ok(())
+}
+pub async fn bind_run(pool: &PgPool, request: &Request) -> Result<(), Error> {
+    let target = request.target();
+    let n = sqlx::query("UPDATE library_requests q SET run_id=id WHERE id=$1 AND EXISTS(SELECT 1 FROM sync_runs r WHERE r.id=q.id AND r.task_id=q.task_id AND r.scope_path=$2 AND r.requested_target_id=$3 AND r.mode=$4)")
+        .bind(request.id()).bind(&target.relative_path).bind(&target.directory_id)
+        .bind(vane_core::enums::SyncRunMode::PathTrigger.as_str())
+        .execute(pool).await.map_err(unavailable)?.rows_affected();
+    if n != 1 {
+        return Err(Error::Changed);
+    }
+    if request.origin() == Origin::Organizer {
+        let saved = super::organizer_sync::get(pool, request.id())
+            .await
+            .map_err(unavailable)?
+            .ok_or(Error::Invalid)?;
+        if saved.status == vane_core::enums::OrganizerSyncStatus::Pending {
+            super::organizer_sync::accept(pool, &saved.handoff)
+                .await
+                .map_err(unavailable)?;
+        }
+    }
+    Ok(())
+}
+pub async fn cancel(pool: &PgPool, id: Uuid) -> Result<(), Error> {
+    let mut tx = pool.begin().await.map_err(unavailable)?;
+    sqlx::query("UPDATE library_requests SET cancel_requested=true,retry_after=now(),updated_at=now() WHERE id=$1 AND status NOT IN ('succeeded','failed','cancelled')")
+        .bind(id).execute(&mut *tx).await.map_err(unavailable)?;
+    sqlx::query("UPDATE sync_runs SET cancel_requested=true WHERE id=$1 AND finished_at IS NULL")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(unavailable)?;
+    tx.commit().await.map_err(unavailable)
+}
+pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
+    let exists: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.library_requests') IS NOT NULL")
+            .fetch_one(pool)
+            .await?;
+    if !exists {
+        return Ok(0);
+    }
+    let mismatched: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+        SELECT 1 FROM library_requests q
+        LEFT JOIN library_clients c ON c.id=q.caller_id
+        LEFT JOIN sync_runs r ON r.id=q.id
+        WHERE c.task_id<>q.task_id OR (r.id IS NOT NULL AND (
+            r.task_id<>q.task_id OR r.mode<>$1
+            OR r.scope_path IS DISTINCT FROM q.target->>'relative_path'
+            OR r.requested_target_id IS DISTINCT FROM q.target->>'directory_id')))",
+    )
+    .bind(vane_core::enums::SyncRunMode::PathTrigger.as_str())
+    .fetch_one(pool)
+    .await?;
+    if mismatched {
+        return Err(DbError::invariant(
+            "library request recovery binding mismatch",
+        ));
+    }
+    let has_origin: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='library_requests' AND column_name='organizer_request_id')")
+        .fetch_one(pool).await?;
+    let projection = if has_origin {
+        "*"
+    } else {
+        "*, NULL::uuid AS organizer_request_id"
+    };
+    let mut after: Option<Uuid> = None;
+    let mut count = 0;
+    loop {
+        let rows = sqlx::query_as::<_, Row>(&format!(
+            "SELECT {projection} FROM library_requests WHERE ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT 100",
+        ))
+        .bind(after)
+        .fetch_all(pool)
+        .await?;
+        if rows.is_empty() {
+            return Ok(count);
+        }
+        for row in rows {
+            after = Some(row.id);
+            let request = decode(row).map_err(|_| DbError::invariant("invalid library request"))?;
+            if request.origin() == Origin::Organizer
+                && !PgStore(pool.clone())
+                    .authorized(&request)
+                    .await
+                    .map_err(|_| DbError::invariant("invalid organizer library binding"))?
+            {
+                return Err(DbError::invariant("invalid organizer library binding"));
+            }
+            count += 1;
+        }
+    }
+}
