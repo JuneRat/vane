@@ -112,6 +112,7 @@ async fn mount_instant_flow(wire: &MockServer) {
 
 struct Fixture {
     app: Arc<vane_server::App>,
+    env: MapEnv,
     storage: Arc<MockDriver>,
     tag: String,
     _dir: tempfile::TempDir,
@@ -160,13 +161,19 @@ where
         )
         .unwrap(),
     ));
-    let app =
-        bootstrap_app_with_services(env, open115, Arc::clone(&storage), Some(events), sessions)
-            .await;
+    let app = bootstrap_app_with_services(
+        env.clone(),
+        open115,
+        Arc::clone(&storage),
+        Some(events),
+        sessions,
+    )
+    .await;
     configure_test_app_id(&app).await;
     (
         Fixture {
             app,
+            env,
             storage,
             tag: uuid::Uuid::now_v7().simple().to_string(),
             _dir: dir,

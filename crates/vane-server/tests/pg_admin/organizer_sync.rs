@@ -119,12 +119,23 @@ async fn verified_keep_dispatches_fixed_runs_and_readonly_pagination_separates_s
         )
         .await;
         enable_live(&fx, true);
+        // Route updates also rebuild effective configuration. The test write
+        // gate must survive the same refresh as a configured deployment.
+        fx.app.reload_servers().await.unwrap();
+        assert!(fx.app.cfg().organizer_write_enabled);
         let id = start_live(&fx, preview, &hash, selected).await;
         let stored = wait_execution(&fx, id).await;
-        assert_eq!(stored.journal.snapshot().status, Status::Completed);
+        assert_eq!(
+            stored.journal.snapshot().status,
+            Status::Completed,
+            "{:?}",
+            stored.journal.snapshot().failure
+        );
         assert_eq!(p.calls.load(SeqCst), 6);
         archive_chains(&fx, &stored);
         enable_live(&fx, false); // Normal sync is independent of the organizer write gate.
+        fx.app.reload_servers().await.unwrap();
+        assert!(!fx.app.cfg().organizer_write_enabled);
         let ids = sync_request_ids(&pool, id).await;
         assert_eq!(ids.len(), 2);
         for request in &ids {
@@ -501,7 +512,7 @@ async fn app_restart_reconciles_and_recovers_both_fixed_request_crash_windows() 
             if associated { handoffs::accept(&pool,&saved.handoff).await.unwrap(); }
             drop(admission);
             sqlx::query("UPDATE organizer_sync_requests SET retry_after=CASE WHEN id=$1 THEN now() ELSE now()+interval '1 hour' END").bind(id).execute(&pool).await.unwrap();
-            let Fixture { app: old_app, storage, tag: _, _dir: dir } = fx;
+            let Fixture { app: old_app, storage, _dir: dir, .. } = fx;
             let open115 = old_app.open115.clone();
             old_app.shutdown(Duration::from_secs(1)).await;
             // A process exit releases the recovery-journal owner before a new process opens it.

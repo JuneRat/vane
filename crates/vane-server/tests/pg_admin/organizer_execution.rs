@@ -1025,16 +1025,17 @@ async fn offline_organizer_cas_tamper_rule_changes_and_locks_are_fenced() {
 }
 
 fn enable_live(fx: &Fixture, enabled: bool) {
-    let mut cfg = (*fx.app.cfg()).clone();
-    cfg.organizer_write_enabled = enabled;
-    fx.app.cfg.store(Arc::new(cfg));
+    fx.env
+        .set("VANE_ORGANIZER_WRITE_ENABLED", &enabled.to_string());
+    fx.app.reload_config().unwrap();
 }
 async fn wait_execution(fx: &Fixture, id: Uuid) -> journal::StoredExecution {
     tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            let stored = journal::get(&fx.app.pool, id).await.unwrap().unwrap();
             if fx.app.runs.active() == 0 {
-                return stored;
+                // Read after the worker exits: it can commit its final
+                // checkpoint between an earlier query and the active check.
+                return journal::get(&fx.app.pool, id).await.unwrap().unwrap();
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
