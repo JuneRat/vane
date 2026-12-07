@@ -220,11 +220,13 @@ async fn terminal_runs(pool: &PgPool, t: TaskId) -> usize {
 async fn wait_runs(pool: &PgPool, t: TaskId, n: usize) {
     assert!(
         until(
-            || async { terminal_runs(pool, t).await >= n },
+            // A terminal audit row is committed before post-run work releases
+            // the task lock. Subsequent admin mutations need both to finish.
+            || async { terminal_runs(pool, t).await >= n && !lock_held(pool, t.as_uuid()).await },
             Duration::from_secs(20)
         )
         .await,
-        "expected at least {n} terminal run(s)"
+        "expected at least {n} terminal run(s) and a released task lock"
     );
 }
 

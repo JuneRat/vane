@@ -162,3 +162,7 @@ python3 deploy/tests/mediainfo_probe.py --output /tmp/vane-mediainfo-report.json
 保存器场景使用 SDR 样片，在默认导入、空闲及刷新对照之后，通过 `GET /Library/VirtualFolders` 读取库配置，再调用 `POST /Library/VirtualFolders/LibraryOptions`，将对应库的 `LibraryOptions.MetadataSavers` 显式设为 `["Nfo"]` 并读回确认。媒体目录可写，避免只读权限掩盖改写。启用后、PlaybackInfo 前，两端 NFO 的 SHA-256、纳秒 mtime、XML 注释均保持；首次 PlaybackInfo 后，两端 SHA-256 与 mtime 均变化，原有注释消失。重复请求后内容保持为新 NFO（Jellyfin mtime 可再次变化），重启后保持改写结果。所有阶段标题剧情和 STRM 字节、纳秒 mtime 均保持。未启用保存器的 SDR/HDR10 场景则 NFO 全程保持。
 
 复跑脚本会校验以上已确认行为，报告保存原始及各阶段指纹、注释保留标志、六个 HDR 字段与缺失字段，且不含鉴权凭据。管理台启用预热前可见 NFO 保存器提示。
+
+### 预热夹具的同步完成边界（2026-12-07）
+
+管理 API 集成测试先同步样本再配置预热；共享 `wait_runs` 必须同时确认审计终态和任务锁已释放。终态落库早于同步后处理/解锁，单独等待状态会让后续预热 PUT 正确返回 `409 task_busy`。测试使用原 20 秒有界等待，不重试写接口、不改变生产锁契约。
