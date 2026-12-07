@@ -19,7 +19,7 @@
 
 生产直链校验拒绝回环 IP 和 localhost。夹具 Location 使用保留测试域名 `cdn.vane.test`；浏览器配置一个只转发这条 CDN GET 的回环 HTTP 代理，将请求送往本地 CDN 夹具，Vane 的回环监听器显式绕过该代理。浏览器原生跟随 302，全部响应均通过真实 HTTP 传输，不使用 Playwright route/fulfill。不更改生产校验，不依赖公共 DNS，也兼容会代理非 localhost 浏览器 HTTP 的开发环境。播放采用独立页面顶层导航，保留管理台 `connect-src 'self'` CSP。
 
-这验证 HTTP 播放路由与授权、302 跟随及外部 CDN 夹具响应，未验证浏览器到真实 CDN 的 DNS/网络、媒体解码、真实 115/Emby 容器扫描、播放器或 NAS 真机验收。既有 [客户端检查表](client-acceptance.md) 和 [候选验收](acceptance-0.4-candidate.md) 仍按各自声明范围执行。
+这验证 HTTP 播放路由与授权、302 跟随及外部 CDN 夹具响应，未验证浏览器到真实 CDN 的 DNS/网络、媒体解码、真实 115/Emby 容器扫描、播放器或 NAS 真机验收。既有 [客户端检查表](client-acceptance.md) 和 [候选验收](history/acceptance/acceptance-0.4-candidate.md) 仍按各自声明范围执行。
 
 ## 执行方式
 

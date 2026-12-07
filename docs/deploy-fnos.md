@@ -1,6 +1,6 @@
 # 飞牛 Intel NAS + 全新 Emby 部署
 
-本方案目标为 `linux/amd64`，Emby 使用仓库已实测的 `4.9.5.0`。优先使用 [预构建镜像安装包](deploy-images.md#2-飞牛-intel-nas-全新部署)，无需在 NAS 编译；本页第 1–2 节保留源码构建路径，第 3–5 节的服务配置两者通用。尚未在你的 NAS 上启动服务，验证边界见 [候选验收](acceptance-0.4-candidate.md)。
+本方案目标为 `linux/amd64`，Emby 使用仓库已实测的 `4.9.5.0`。优先使用 [预构建镜像安装包](deploy-images.md#2-飞牛-intel-nas-全新部署)，无需在 NAS 编译；本页第 1–2 节保留源码构建路径，第 3–5 节的服务配置两者通用。尚未在你的 NAS 上启动服务，验证边界见 [候选验收](history/acceptance/acceptance-0.4-candidate.md)。
 
 ## 1. 准备
 
@@ -121,7 +121,7 @@ Compose 项目名固定为 `vane-fnos`。三个命名卷分别保存 PostgreSQL�
 sudo python3 ../backup.py create /你的备份路径/vane
 ```
 
-该工具一起备份 Vane 数据库与自动生成的主密钥；此外保管好 `.env`、`compose.yaml`、媒体目录，并单独备份 Emby 配置卷。恢复约束和隔离演练见 [数据库备份说明](database.md#61-compose-在线备份与隔离恢复演练)。
+该工具一起备份 Vane 数据库与自动生成的主密钥；此外保管好 `.env`、`compose.yaml`、媒体目录，并单独备份 Emby 配置卷。恢复约束和隔离演练见 [数据库备份说明](reference/database-baseline.md#61-compose-在线备份与隔离恢复演练)。
 
 更新前备份，更新源码时保留现有 `.env` 和 `media`，继续使用原来的部署目录和项目名。首次升级到分离数据库身份的版本，在 `.env` 新增 `VANE_PG_RUNTIME_PASSWORD`，填写新生成的 64 位随机十六进制值（可用 `openssl rand -hex 32`），保持文件权限 0600；不要改动已有 `VANE_PG_PASSWORD`。后续升级保留两份密码。然后：
 
@@ -142,7 +142,7 @@ sudo docker compose ps
 
 本节 `43a622f` 是历史候选，须使用包内匹配的源码/Compose，不能与当前增加 migrate 服务的模板混用。新候选必须包含 `vane migrate`，覆盖文件须将 `vane` 和 `migrate` 都设为同一镜像标签/平台，并按第 6 节顺序执行维护命令。
 
-NAS 无须安装 Rust、Node 或编译工具链。可在其他机器构建 `linux/amd64` 镜像，再把镜像归档、匹配的源码归档、`candidate.compose.yaml` 和 `SHA256SUMS` 一起传到 NAS。源码归档供部署模板和备份脚本使用；本流程不在 NAS 编译。当前候选的版本、SHA 与验证边界见 [候选验收记录](acceptance-0.4-candidate.md)。
+NAS 无须安装 Rust、Node 或编译工具链。可在其他机器构建 `linux/amd64` 镜像，再把镜像归档、匹配的源码归档、`candidate.compose.yaml` 和 `SHA256SUMS` 一起传到 NAS。源码归档供部署模板和备份脚本使用；本流程不在 NAS 编译。本节历史候选的版本、SHA 与验证边界见[原候选验收记录](history/acceptance/acceptance-0.4-candidate.md)；后续发布与未完成验证见[项目状态](status.md)。
 
 在归档所在目录校验并导入（替换为包内实际文件名）：
 

@@ -1,6 +1,6 @@
 # Vane 控制台前端
 
-React + TypeScript + Tailwind CSS v4，由 Vite 输出一个 JS 和一个 CSS 文件，嵌入 `vane-server`。行为与 API 契约见 [架构 §7.5](../docs/architecture.md#75-管理-web-ui-与运维接口)。
+React + TypeScript + Tailwind CSS v4，由 Vite 输出一个 JS 和一个 CSS 文件，嵌入 `vane-server`。行为与 API 契约见 [架构 §7.5](../docs/reference/architecture-baseline.md#75-管理-web-ui-与运维接口)。
 
 ## 样式约定
 

@@ -25,7 +25,7 @@ all 在管理接口保存服务器后跟随路由变更；proxy 在下一份有�
 
 监听器退役先停止接收新连接，最多 5 秒排空。被其他进程占用时保存的路由仍有效，固定脱敏日志提示失败，每 5 秒重试；释放占用后自动恢复。Admin、resolver、proxy metrics 保留端口不被改作媒体端口。基本 proxy/Admin/resolver/metrics 监听地址变更仍须重启。Docker 宿主端口映射和防火墙规则由部署系统开放；程序热绑定不会修改 Compose 映射。
 
-原 [0.3.0 验收记录](acceptance-phase3.md#封板边界) 的独立端口重启限制是当时边界，已由本次实现解除，原标签保持。
+原 [0.3.0 验收记录](history/acceptance/acceptance-phase3.md#封板边界) 的独立端口重启限制是当时边界，已由本次实现解除，原标签保持。
 
 ## 播放分流观测
 

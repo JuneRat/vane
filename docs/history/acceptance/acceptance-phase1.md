@@ -1,6 +1,8 @@
 # Phase 1 端到端验收记录（T3.3）
 
-> 对照 [architecture.md §8.2](architecture.md#82-phase-1-验收清单acceptance-checklist) 逐项实测的记录。环境：Vane 以 `docker compose up --build` 运行于 macOS/OrbStack（arm64），PostgreSQL 18 容器；真实 115 开放平台（单个账号，App 走 PKCE 设备码）；真实 Emby **4.9.5.0** 运行在局域网 NAS，媒体目录经 SMB 共享同时挂给 Vane 容器与 Emby。全部密钥仅存在于 gitignored 的 `.env` / `target/spike/`（0600），本文与日志中零泄露。
+> 历史记录：保留原批次的范围、判断和证据；其中“当前”“后续”及授权描述均指记录当时，不构成新的执行指令。当前开发方向见[项目状态](../../status.md)，索引见[历史记录](../README.md)。
+
+> 对照 [architecture.md §8.2](../../reference/architecture-baseline.md#82-phase-1-验收清单acceptance-checklist) 逐项实测的记录。环境：Vane 以 `docker compose up --build` 运行于 macOS/OrbStack（arm64），PostgreSQL 18 容器；真实 115 开放平台（单个账号，App 走 PKCE 设备码）；真实 Emby **4.9.5.0** 运行在局域网 NAS，媒体目录经 SMB 共享同时挂给 Vane 容器与 Emby。全部密钥仅存在于 gitignored 的 `.env` / `target/spike/`（0600），本文与日志中零泄露。
 
 ## 结果总览
 

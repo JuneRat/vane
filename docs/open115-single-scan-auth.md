@@ -59,7 +59,7 @@
 | 通过事件及时发现新增、移动或改名 | 受影响；不能承诺新文件仍能及时自动入库 |
 | 使用该 Cookie 自动确认新的 OpenAPI 授权 | 不可用，需重新扫码取得有效 Cookie |
 
-现有 Vane 对 Cookie 鉴权失败的处理是将 `account_event_sources` 标记为 `AUTH_REQUIRED` 并停用事件源，**不因此覆盖 `accounts` 的 OAuth 凭据或将整个账号标记为 `REAUTH_REQUIRED`**。事件授权更新与 Token 轮换使用各自的凭据与版本守卫。依据：[事件授权契约](<architecture.md#79-事件授权与队列管理封板后补充2026-12-03>)、[事件源存储](<database.md#7-事件同步与手动扫描范围迁移-0009>)、[事件失败处理](<../crates/vane-db/src/repos/events.rs>)。
+现有 Vane 对 Cookie 鉴权失败的处理是将 `account_event_sources` 标记为 `AUTH_REQUIRED` 并停用事件源，**不因此覆盖 `accounts` 的 OAuth 凭据或将整个账号标记为 `REAUTH_REQUIRED`**。事件授权更新与 Token 轮换使用各自的凭据与版本守卫。依据：[事件授权契约](<reference/architecture-baseline.md#79-事件授权与队列管理封板后补充2026-12-03>)、[事件源存储](<reference/database-baseline.md#7-事件同步与手动扫描范围迁移-0009>)、[事件失败处理](<../crates/vane-db/src/repos/events.rs>)。
 
 该独立性不代表 OpenAPI 永久有效：Refresh Token 自身过期、授权撤销、应用失效或账号级限制仍可能中断 OpenAPI。Cookie 也不是 Refresh Token 的替代品。即使 Cookie 仍有效，OpenAPI 重新授权也应属于明确的授权操作，不在每次播放或后台轮询时反复触发。
 
@@ -100,7 +100,7 @@
 | 项目 | 当前证据 / 后续要求 |
 | --- | --- |
 | Vane 独立取得 Cookie、读取事件 | 已有真实账号协议记录，见[事件协议验证](<open115-events.md>)；不据此推定全部 Cookie 接口均可用 |
-| Vane 独立完成 OpenAPI PKCE 与刷新 | 已有实现及协议记录，见[架构 §5.1](<architecture.md#51-115-openapi-适配器与-token-原子轮换>) |
+| Vane 独立完成 OpenAPI PKCE 与刷新 | 已有实现及协议记录，见[架构 §5.1](<reference/architecture-baseline.md#51-115-openapi-适配器与-token-原子轮换>) |
 | Cookie 自动确认 OpenAPI 设备码 | 已核对第三方公开实现；Vane 当前 `alipaymini` Cookie 与配置 App ID 的组合尚待真实验证 |
 | 一次扫码完整串联 | 已实现；离线测试核对 Cookie/OpenAPI 两套设备码、PKCE 配对、捕获 App ID、大 UID、独立加密及原子落库；真实手机操作仍待验收 |
 | Cookie 失效不妨碍 OpenAPI | PG + HTTP Mock 验证事件鉴权失败停用事件源、不改 OAuth；后续身份读取、目录列举、取链与 Refresh Token 刷新均可用且不携带 Cookie |

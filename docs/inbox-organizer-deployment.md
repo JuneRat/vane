@@ -1,6 +1,6 @@
 # 收件箱整理部署与恢复方案
 
-2026-12-07：候选执行 API、持久取消/审计、控制台和可靠 PATH_TRIGGER 工作器已接通；Rust、PG18、前端、备份恢复及两份指定样本的完整真实 KEEP/同步交接验收通过，样本已恢复。具备限定小写 `.mp4` + KEEP 的受控上线条件；用户已授权提交、本机部署、生产迁移和远端 RC8 发布，实施结果见 [RC8 发布记录](release-0.4.0-rc.8.md)。生产云端整理写入继续关闭。
+2026-12-07：候选执行 API、持久取消/审计、控制台和可靠 PATH_TRIGGER 工作器已接通；Rust、PG18、前端、备份恢复及两份指定样本的完整真实 KEEP/同步交接验收通过，样本已恢复。限定小写 `.mp4` + KEEP 的首版已完成 RC8 发布及本机升级，实施结果见 [RC8 发布记录](history/releases/release-0.4.0-rc.8.md)。该批次记录的生产云端整理写入保持关闭；历史授权与验收只适用于原批次。
 
 RC8 之后的[格式扩展](inbox-organizer-formats.md)仍为本地增量：新日志 version 2 允许预演识别的所有视频格式、字幕与多视频目录，未进入上述发布资产。本部署记录中的首版范围仍指 RC8；扩展版本上线前须完成匹配镜像的升级/恢复检查，不设置逐种视频格式实测门槛；具体真实文件写入仍需授权。产生 version 2 日志后，RC8 不能直接读取该数据库，回退须恢复匹配的旧备份。
 
@@ -25,7 +25,7 @@ RC8 之后的[格式扩展](inbox-organizer-formats.md)仍为本地增量：新�
 
 授权范围不自动继承扩大：专用测试根 `/vane-organizer-test` 及两个已确认小 MP4 的授权不包括大主视频、正式媒体库、上传、下载或删除。`/vane-e2e` 是同步根，不能作为整理收件箱。真实执行前须重新读取位置和元数据；不要依赖历史 ID/路径快照直接派发。
 
-2026-12-07 的私有真实验收已完成：复用候选 App/API/控制台，独立 schema 22、私有密钥/数据目录及禁止刷新/下载的驱动守卫。具体计划获得用户明确批准后，原预演只消费一次，六步归档核验及两个固定 PATH_TRIGGER 原运行均完成；只生成两份私有 STRM。两个样本已精确恢复，写窗口关闭，原 27 个测试条目全部保留，四个新建测试目录保留。真实完成记录的备份还原及候选只读校验通过，详见[验收记录](inbox-organizer-acceptance.md#获批后的完整真实验收2026-12-07)。该私有原生环境不是正式 Linux 运行实例，原生产服务和数据库未升级。
+2026-12-07 的私有真实验收已完成：复用候选 App/API/控制台，独立 schema 22、私有密钥/数据目录及禁止刷新/下载的驱动守卫。具体计划获得用户明确批准后，原预演只消费一次，六步归档核验及两个固定 PATH_TRIGGER 原运行均完成；只生成两份私有 STRM。两个样本已精确恢复，写窗口关闭，原 27 个测试条目全部保留，四个新建测试目录保留。真实完成记录的备份还原及候选只读校验通过，详见[验收记录](history/acceptance/inbox-organizer-acceptance.md#获批后的完整真实验收2026-12-07)。该私有原生环境不是正式 Linux 运行实例，原生产服务和数据库未升级。
 
 ## 本机部署的具体候选操作
 
@@ -33,9 +33,9 @@ RC8 之后的[格式扩展](inbox-organizer-formats.md)仍为本地增量：新�
 
 2026-12-07 升级前只读核对：Compose 项目 `vane`，工作目录 `/Users/sun/Code/vane`，使用根 `docker-compose.yml` 和本机 `docker-compose.override.yml`。当前服务 `vane-vane-1` 使用 `vane:local`，实际镜像 ID `sha256:78b84c8acf7d7acabaa890d68b28456666910ef84ba9cf6bd3b9d738c31fc5de`，镜像来源 revision `fa12521369ada11c3e04c46edd9a37603b0bb55d`。应用挂载为 `vane_vane-data:/data` 与 `vane_local-media:/media`，本机 Jellyfin 已共享该媒体卷。执行前重新核对，不依赖此快照认定当前服务未变化。
 
-已提供两份独立叠加文件：[默认关闭的候选部署](examples/inbox-organizer-release.compose.yml)统一指定 vane/migrate 的同一候选镜像，并硬性设置写开关 false；[授权写入窗口](examples/inbox-organizer-write-window.compose.yml)单独打开写开关。保留本机覆盖文件和全部卷，只替换指定服务镜像；候选镜像使用独立标签，禁止构建覆盖 `vane:local`。以下命令说明保留既有卷的升级方式；前期独立镜像和还原演练是历史证据，实际 RC8 部署身份以 [发布记录](release-0.4.0-rc.8.md) 为准。
+已提供两份独立叠加文件：[默认关闭的候选部署](examples/inbox-organizer-release.compose.yml)统一指定 vane/migrate 的同一候选镜像，并硬性设置写开关 false；[授权写入窗口](examples/inbox-organizer-write-window.compose.yml)单独打开写开关。保留本机覆盖文件和全部卷，只替换指定服务镜像；候选镜像使用独立标签，禁止构建覆盖 `vane:local`。以下命令说明保留既有卷的升级方式；前期独立镜像和还原演练是历史证据，实际 RC8 部署身份以 [发布记录](history/releases/release-0.4.0-rc.8.md) 为准。
 
-2026-12-07 已构建独立候选 `vane:organizer-keep-20261207-d31c039dd5f1`（arm64），内嵌 `e96851a6c50595b99dba8fcfb74eec470f76d20a-dirty`；构建输入 SHA256 为 `d31c039dd5f169b6fd1ad06b401025df82dfd2d7061f29eb6060d159aa5fc527`，来自冻结源码副本，不能只按 HEAD 认定内容。四项隔离镜像验收和真实 Compose 受限角色/保留卷/还原演练通过，详见[验收进度](inbox-organizer-acceptance.md)。
+2026-12-07 已构建独立候选 `vane:organizer-keep-20261207-d31c039dd5f1`（arm64），内嵌 `e96851a6c50595b99dba8fcfb74eec470f76d20a-dirty`；构建输入 SHA256 为 `d31c039dd5f169b6fd1ad06b401025df82dfd2d7061f29eb6060d159aa5fc527`，来自冻结源码副本，不能只按 HEAD 认定内容。四项隔离镜像验收和真实 Compose 受限角色/保留卷/还原演练通过，详见[验收进度](history/acceptance/inbox-organizer-acceptance.md)。
 
 当前部署的私有数据库/密钥备份已用原镜像隔离还原，再仅对无网络副本执行 0018→0022 候选迁移。18 张原业务表按行数及完整旧列摘要核对，原记录保持一致；全部迁移校验和及受限运行身份的只读恢复校验通过。这个副本没有运行 App、调度器或 Token 刷新；当时生产仍为原镜像和 18 个迁移。私有备份路径和归档摘要保存在 `target/organizer-recovery-live-snapshot-drill.json`，密钥只在私有备份目录，未写入报告或源码。正式上线前还须按部署步骤建立包含配置、媒体目录和 Token 恢复日志的完整恢复点。
 

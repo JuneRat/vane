@@ -56,4 +56,4 @@
 - 候选镜像 `vane:observability-test`，`linux/arm64`，ID `sha256:5543613e52c269d05c4d1284b28df2ea8fd371bc71f45370a550adb9ca238c9d`，报告 `vane 0.4.0-dev (a3291f9a1eb568f68f655ffb2e5305544b89cf62-dirty)`。
 - 对上述镜像执行 `three_key_modes_restore_real_records_without_running_jobs`：1 项通过，覆盖文件密钥、高熵环境密钥、口令三种模式，并逐列比对恢复的事件源/队列。镜像生产代码与本轮门禁一致；之后只修正上述测试夹具并更新文档。
 
-本轮使用一次性数据库、离线 HTTP Mock 和独立候选镜像，没有修改生产部署。仍为开发版，未建立正式发布 tag；NAS/客户端真机范围仍见 [待办核对](roadmap-0.4.md)。
+上述 2026-12-04 批次使用一次性数据库、离线 HTTP Mock 和独立候选镜像，没有修改生产部署；当时仍为开发版，尚未建立正式发布 tag。该批次的 NAS/客户端待办保留在[历史路线图](history/planning/roadmap-0.4.md)，当前发布记录与未完成验证以[项目状态](status.md)为准。

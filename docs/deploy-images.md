@@ -1,6 +1,6 @@
 # Docker 公开镜像发布与 NAS 试用
 
-当前公开候选为 `v0.4.0-rc.8`，源码 `d8da57abd8431a0388d97f3453557622f3af5299`。2026-12-07 的 Images `47765429427` 全部门禁及后续纯测试修正 CI `47769134702` 通过，已发布 `linux/amd64`、`linux/arm64` 双架构镜像与部署包；匿名完整镜像层下载、空 Docker 凭据拉取及两平台版本启动均通过。固定引用为 `ghcr.io/junerat/vane@sha256:5269df733c35a68c92084eae5a3993b512971fb0bb08d76c5e206efbf9c5a949`，详细证据见 [RC8 发布记录](release-0.4.0-rc.8.md)。
+本文部署基线为 2026-12-07 记录的公开候选 `v0.4.0-rc.8`，源码 `d8da57abd8431a0388d97f3453557622f3af5299`。该批次的 Images `47765429427` 全部门禁及后续纯测试修正 CI `47769134702` 通过，已发布 `linux/amd64`、`linux/arm64` 双架构镜像与部署包；匿名完整镜像层下载、空 Docker 凭据拉取及两平台版本启动均通过。固定引用为 `ghcr.io/junerat/vane@sha256:5269df733c35a68c92084eae5a3993b512971fb0bb08d76c5e206efbf9c5a949`，详细证据见 [RC8 发布记录](history/releases/release-0.4.0-rc.8.md)。后续设计与未发布增量见[项目状态](status.md)。
 
 本机已完成 RC8 升级并保持整理写入关闭；NAS 真机试用及正式 0.4 封板仍待完成。本文使用 GHCR；未配置 Docker Hub，NAS 拉取公开镜像时不需要 Docker Hub 账号。
 
@@ -132,7 +132,7 @@ docker compose exec vane vane version
 docker compose ps -a
 ```
 
-核对 `version` 与 `RELEASE.json` 的源码 SHA，检查管理台健康和既有任务。回退需要匹配的旧数据库备份、镜像、配置和密钥；不要让旧二进制直接连接已升级数据库，也不要执行 `down -v`。同一镜像也用于 `backup.py drill <备份目录> --image <RELEASE.json 中的 digest 引用>`，见 [备份恢复](database.md#61-compose-在线备份与隔离恢复演练)。
+核对 `version` 与 `RELEASE.json` 的源码 SHA，检查管理台健康和既有任务。回退需要匹配的旧数据库备份、镜像、配置和密钥；不要让旧二进制直接连接已升级数据库，也不要执行 `down -v`。同一镜像也用于 `backup.py drill <备份目录> --image <RELEASE.json 中的 digest 引用>`，见 [备份恢复](reference/database-baseline.md#61-compose-在线备份与隔离恢复演练)。
 
 ## 5. 发布规则与维护
 

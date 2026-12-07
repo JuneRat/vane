@@ -1,6 +1,6 @@
 # 115 收件箱规则整理
 
-RC8 已发布并部署本机，包含规则、纯内存样本试跑、只读预演，以及默认关闭的 KEEP 执行 API / 后台工作器 / 控制台进度与恢复；历史真实验收范围为小写 `.mp4` + KEEP，见 [RC8 发布记录](release-0.4.0-rc.8.md)。2026-12-07 用户确认继续扩展视频格式、字幕和多视频目录，随后明确视频格式不应另设执行白名单；本地执行日志 version 2 已实现，验证与未覆盖项见[格式扩展验收](inbox-organizer-formats.md)。扩展尚未发布或部署，生产整理写开关保持关闭；具体真实文件写入仍按授权范围执行，不以逐种视频格式实测作为额外准入条件。功能只处理显式配置的收件箱，不扩展为媒体库全局重命名或外部刮削。历史协议证据见[小写 MP4 单文件观察](open115-organizer.md#文件实测结果2026-12-06)，完整证据见[KEEP 验收记录](inbox-organizer-acceptance.md)，部署方案见[上线与恢复步骤](inbox-organizer-deployment.md)。
+RC8 已发布并部署本机，包含规则、纯内存样本试跑、只读预演，以及默认关闭的 KEEP 执行 API / 后台工作器 / 控制台进度与恢复；历史真实验收范围为小写 `.mp4` + KEEP，见 [RC8 发布记录](history/releases/release-0.4.0-rc.8.md)。2026-12-07 用户确认继续扩展视频格式、字幕和多视频目录，随后明确视频格式不应另设执行白名单；本地执行日志 version 2 已实现，验证与未覆盖项见[格式扩展验收](inbox-organizer-formats.md)。扩展尚未发布或部署，生产整理写开关保持关闭；具体真实文件写入仍按授权范围执行，不以逐种视频格式实测作为额外准入条件。功能只处理显式配置的收件箱，不扩展为媒体库全局重命名或外部刮削。历史协议证据见[小写 MP4 单文件观察](open115-organizer.md#文件实测结果2026-12-06)，完整证据见[KEEP 验收记录](history/acceptance/inbox-organizer-acceptance.md)，部署方案见[上线与恢复步骤](inbox-organizer-deployment.md)。
 
 ## 正则管道规则引擎
 
@@ -131,7 +131,7 @@ baseline 绑定完整源树和目标根直接条目。每轮共用 512 页 / 10,
 cargo run -q -p vane-core --example organizer_preview < sample.json
 ```
 
-输入为 `{config,entries,existing_target_names}`，最多 2 MiB；目标占用列表必须由调用方提供。两组真实文件的已有元数据试跑与可编辑的纯数字编号示例见[样本结果](inbox-organizer-sample-preview.md)。
+输入为 `{config,entries,existing_target_names}`，最多 2 MiB；目标占用列表必须由调用方提供。两组真实文件的已有元数据试跑与可编辑的纯数字编号示例见[样本结果](history/validation/inbox-organizer-sample-preview.md)。
 
 2026-12-06 离线执行器验证：新增 7 个 core 用例与 6 个写驱动/环境门禁用例；fmt、全 Workspace Clippy（-D warnings）及默认 Rust 测试 440 项通过。独立临时 PG18 的完整 pg_admin 104 项通过，随后新增并单独通过下载子目录/未知目录的 1 项回归，合计覆盖 10 个执行器用例。执行器验证包含 KEEP/自定义正则、取消、两种崩溃断点、未知写结果不重发、新建 ID 回执、自动改名、内容变化、429、规则变更、CAS、摘要篡改、重复启动、锁和删除记录保护；全部上游为 Wiremock 或 StorageDriver Mock。
 
@@ -152,9 +152,9 @@ cargo run -q -p vane-core --example organizer_preview < sample.json
 
 `VANE_ORGANIZER_WRITE_ENABLED` / TOML `organizer_write_enabled` 为严格布尔值，默认 false。TOML 可 SIGHUP 重载；环境变量覆盖来自当前进程，更改 Docker 环境需重建容器。关闭只阻止后续写派发，已开始的请求仍需回执落库与事实核验；不要用强杀替代正常取消。
 
-2026-12-07 执行入口与控制台候选验证见[KEEP 验收记录](inbox-organizer-acceptance.md)：早期 Rust 442 项默认测试、PG18 管理台 108 项及补充配额取消用例、前端当时 15 项离线回归通过；最终门禁及指定样本的完整真实 KEEP/同步通过情况以同一验收记录为准。
+2026-12-07 执行入口与控制台候选验证见[KEEP 验收记录](history/acceptance/inbox-organizer-acceptance.md)：早期 Rust 442 项默认测试、PG18 管理台 108 项及补充配额取消用例、前端当时 15 项离线回归通过；最终门禁及指定样本的完整真实 KEEP/同步通过情况以同一验收记录为准。
 
-## 完成后的同步交接（迁移 0022 候选）
+## 完成后的同步交接
 
 最后一个 VERIFIED 步骤将执行置为 COMPLETED 时，同一个短事务保存完整捕获规则及归档目录同步请求；任一插入失败时状态和对应审计一同回滚。取消、部分失败、NEEDS_REVIEW 不产生完成记录。捕获规则经领域构造并与原预演 fingerprint 精确核对，以后编辑规则不会改变原完成运行的偏好。旧 COMPLETED 不回填交接。
 

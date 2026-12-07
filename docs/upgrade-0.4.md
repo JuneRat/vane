@@ -1,6 +1,6 @@
 # 0.4 开发线升级说明
 
-更新日期：2026-12-07。当前发布候选 `0.4.0-rc.8`，正式 `v0.4.0` 尚未封板。相对 `v0.3.0`，已包含 `0006`–`0022`，另增加独立数据库运行身份及一次性迁移服务。发布范围与验证限制见 [RC8 发布记录](release-0.4.0-rc.8.md)。
+更新日期：2026-12-07。本文适用于既有部署升级至 `0.4.0-rc.8`；该批次未完成正式 `v0.4.0` 封板。相对 `v0.3.0`，已包含 `0006`–`0022`，另增加独立数据库运行身份及一次性迁移服务。发布范围与验证限制见 [RC8 发布记录](history/releases/release-0.4.0-rc.8.md)。本轮原型重设计的内部兼容要求已解除，见[项目状态](status.md)；本文继续约束既有部署的维护操作。
 
 ## 变更与兼容
 
@@ -10,7 +10,7 @@
 | resolver 宿主地址 | 根 Compose 的 19798 改为 `VANE_RESOLVER_BIND_ADDR`，默认回环。旧 `VANE_BIND_ADDR` 只影响 8097。远端 Emby/Jellyfin 必须显式设 NAS 私网 IP，且与 `.strm` 的 `VANE_INTERNAL_BASE` 一致。 |
 | 同机容器 | 飞牛模板仍用 `http://vane:19798`，不发布 19798；此拓扑无须设置 resolver 宿主地址。不要给容器间访问填写 `127.0.0.1`。 |
 | 构建标识 | `vane version`、all/core health/overview 和管理 metrics 显示版本与来源；本地脏树显示 `-dirty`，无来源显示 `unknown`。Docker 显式传完整 SHA，未提交源码应加 `-dirty`。 |
-| Sidecar | snapshot/resolve 正文均为 version=2，旧版不兼容。摘流后按 [协议兼容约定](architecture.md#92-内部协议core-admin-listener)成组替换 core/proxy，核对健康与路由后恢复流量；不通过旧协议重试。 |
+| Sidecar | snapshot/resolve 正文均为 version=2，旧版不兼容。摘流后按 [协议兼容约定](reference/architecture-baseline.md#92-内部协议core-admin-listener)成组替换 core/proxy，核对健康与路由后恢复流量；不通过旧协议重试。 |
 | 数据库身份 | Compose 常驻进程改用 vane_runtime；旧初始化身份和密码保留给 migrate/备份。旧 .env 新增独立 VANE_PG_RUNTIME_PASSWORD，先迁移再启动；不能只替换应用而跳过授权。 |
 | 浏览器会话 | 管理台登录换取可撤销 Cookie，刷新恢复；最长 12 小时、空闲 2 小时到期，退出/令牌轮换/core 重启后失效。无新表或启动配置，前置反代保留公开 Host 和端口；媒体代理剔除管理凭据，core/proxy 成组升级。CLI Bearer、Webhook 和 Sidecar 凭据沿用独立边界，见 [浏览器会话](browser-sessions.md)。 |
 
@@ -75,6 +75,6 @@ cargo test -p vane-server --test backup_drill --locked --offline -- --ignored --
 - `organizer_recovery_reads_legacy_schema_without_migration_or_dispatch`：在 0018、0019、0020、0021 原结构直接运行只读恢复入口，验证旧 OFFLINE 未知 mkdir、迁移历史及日志保持原值，不迁移或自动派发。
 - `organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs`：真实 pg_dump/restore 逐值保留六种非空整理执行、取消控制/逐步审计、受理未关联的固定运行和保留原运行的 NEEDS_REVIEW。恢复校验连续执行两次仍保持全部状态；规则、预演、journal、审计、completion、request、原运行绑定损坏或目录请求缺失均被拒绝，七张整理表的清单计数逐项负向验证。
 
-CI 将构建 SHA 同时传给镜像和测试，防止测试到来源不符的镜像。未设置镜像变量时测试会跳过，不能计作镜像验收通过。实际候选结果与真机边界见 [候选验收记录](acceptance-0.4-candidate.md)。
+CI 将构建 SHA 同时传给镜像和测试，防止测试到来源不符的镜像。未设置镜像变量时测试会跳过，不能计作镜像验收通过。实际候选结果与真机边界见 [候选验收记录](history/acceptance/acceptance-0.4-candidate.md)。
 
 预构建镜像与安装包的获取、更新和标签规则见 [镜像部署指南](deploy-images.md)。两个架构各执行真实 Compose 的受限运行身份、数据库容器重建和恢复演练；完整 Rust 升级/三种密钥恢复由发布前 CI 执行。

@@ -1,11 +1,13 @@
 # Codex / GPT 审计汇总裁决与修复路线图
 
+> 适用范围：本文汇总历史审计及修复批次；原报告的源码行号和模块建议对应当时快照。旧六 Crate 约束不适用于本轮重设计，当前方案与进度见[重设计方案](../prototype-architecture-redesign.md)和[项目状态](../status.md)。AUD-14 仍待目标规模测量，文档整理不关闭该项，也不构成新架构审计。
+
 STATUS: PHASE2_COMPLETE / 15_DONE / 0_PENDING_VERIFY / 0_TODO / 1_DEFERRED
 
 - 重新裁决日期：2026-12-05，Asia/Shanghai。
 - 重新裁决时核验基线：`main` @ `5a90a17b95a12ec3df85d43aee5a5e06fbacf286`，`0.4.0-dev`，包含既有未提交工作树。原始报告大多记录 `1149771`；GPT L2 在修复并行进行时读取过变化中的工作树，GPT L3 未重新确认 HEAD，因此不得把所有报告当作同一提交的快照。
 - 输入：Codex 与 GPT 各自 L1–L3 六份报告、[既有修复日志](04-fix-log.md)、实际提交、当前源码、既有测试实现与原始结果。重新裁决步骤只改审计文档；随后用户明确要求提交既有工作并继续修复，后续批次见 [修复日志](04-fix-log.md)。未执行 closeout。
-- 依据：[项目规范](../../AGENTS.md)、[架构契约](../architecture.md)、[数据库契约](../database.md)、[裁决规范](../../.agents/skills/layered-audit/references/arbitrator.md)。
+- 依据：[项目规范](../../AGENTS.md)、[架构契约](../reference/architecture-baseline.md)、[数据库契约](../reference/database-baseline.md)、[裁决规范](../../.agents/skills/layered-audit/references/arbitrator.md)。
 - 保留原有 `AUD-01` 至 `AUD-09`，新增项从 `AUD-10` 起编号，既有修复提交的对应关系不变。本文 Phase 1/2/3 均为审计修复批次，与已封板的产品阶段无关，也不自动扩充产品路线。
 
 ## 1. 覆盖度、计数与独立性
@@ -318,7 +320,7 @@ capture 对每实例复制全任务根，内存 Arc 的共享不会延续到 JSO
             reserve(&rel);
 ```
 
-确认全量/staging 和部分运行全任务路径集合仍线性驻留。Codex 将其列为已知限制，GPT 给出 P2：两者实现判断一致，区别是是否计为正式治理项。本轮保留 P2、状态 DEFERRED，连接 [现有容量验证](../validation-0.4.md)，不称新增回归或已证 OOM。索引微基准不能代替同步 RSS、并发和目标 NAS 测量。
+确认全量/staging 和部分运行全任务路径集合仍线性驻留。Codex 将其列为已知限制，GPT 给出 P2：两者实现判断一致，区别是是否计为正式治理项。本轮保留 P2、状态 DEFERRED，连接 [现有容量验证](../history/validation/validation-0.4.md)，不称新增回归或已证 OOM。索引微基准不能代替同步 RSS、并发和目标 NAS 测量。
 
 ### AUD-15：默认数据库身份需要最小权限治理
 
