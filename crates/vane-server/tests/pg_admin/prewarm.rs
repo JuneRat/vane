@@ -132,9 +132,12 @@ async fn prewarm_settings_are_validated_and_stale_generation_cannot_write() {
                 400
             );
         }
+        let configured_after = time::OffsetDateTime::now_utc();
         settings(app, &uri, 2).await;
         let old = prewarm::get(&pool, task).await.unwrap().unwrap();
-        assert!(old.next_run_at.unwrap() > time::OffsetDateTime::now_utc());
+        // A one-second cron may already be due by the time SQL returns.
+        // The schedule must follow configuration, not the later observation.
+        assert!(old.next_run_at.unwrap() > configured_after);
         assert_eq!(old.policy().unwrap().cron_expr(), "* * * * * *");
         let (code, _) = admin_call(
             app.clone(),
