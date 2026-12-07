@@ -1,8 +1,8 @@
 # Docker 公开镜像发布与 NAS 试用
 
-目标镜像仓库为 `ghcr.io/junerat/vane`，流水线构建 `linux/amd64` 和 `linux/arm64`。**2026-12-06 已重新查询远端，确认旧候选 `fff14fd` 的 CI `47541787997` 和 Images `47541862175` 成功，两个架构及 publish job 均通过；本轮也已完成该旧候选两个架构的匿名全层下载、Docker 拉取和版本启动。** 该候选早于日常策略、浏览器会话和本轮修复。当前源码的新候选仍须完成第 0 节，取得对应安装包、实际 digest 和匿名完整拉取结果，再在 NAS 执行第 1–3 节。具体身份及适用范围见 [候选验收](acceptance-0.4-candidate.md#2026-12-06当前候选自动验收)。
+当前公开候选为 `v0.4.0-rc.8`，源码 `d8da57abd8431a0388d97f3453557622f3af5299`。2026-12-07 的 Images `47765429427` 全部门禁及后续纯测试修正 CI `47769134702` 通过，已发布 `linux/amd64`、`linux/arm64` 双架构镜像与部署包；匿名完整镜像层下载、空 Docker 凭据拉取及两平台版本启动均通过。固定引用为 `ghcr.io/junerat/vane@sha256:5269df733c35a68c92084eae5a3993b512971fb0bb08d76c5e206efbf9c5a949`，详细证据见 [RC8 发布记录](release-0.4.0-rc.8.md)。
 
-当前发布候选为 `0.4.0-rc.8`，发布身份和本机升级结果见 [RC8 发布记录](release-0.4.0-rc.8.md)。本地门禁已通过，但镜像发布、NAS 试用和正式 0.4 封板分别记录，见 [候选验收记录](acceptance-0.4-candidate.md)。本文使用 GHCR；未配置 Docker Hub，NAS 拉取公开镜像时不需要 Docker Hub 账号。
+本机已完成 RC8 升级并保持整理写入关闭；NAS 真机试用及正式 0.4 封板仍待完成。本文使用 GHCR；未配置 Docker Hub，NAS 拉取公开镜像时不需要 Docker Hub 账号。
 
 ## 0. 维护者：发布公开候选镜像
 
@@ -51,9 +51,9 @@ GitHub 操作依据：[手动运行工作流](https://docs.github.com/en/actions
 
 ## 1. 获取匹配的安装包
 
-在 GitHub 仓库 `JuneRat/vane` 的 Actions → Images 中，选择目标提交且全部通过的发布运行，下载 `vane-deploy-candidate-<完整 SHA>` artifact。GitHub 下载 Actions artifact 需要登录，保留期为 90 天，请另行保存用于恢复。版本 tag 发布的包同时附在对应 GitHub Release 中。
+RC8 可从 [GitHub Release](https://github.com/JuneRat/vane/releases/tag/v0.4.0-rc.8) 直接下载三份部署资产。其他手动候选可在 GitHub 仓库 `JuneRat/vane` 的 Actions → Images 中，选择目标提交且全部通过的发布运行，下载 `vane-deploy-candidate-<完整 SHA>` artifact。GitHub 下载 Actions artifact 需要登录，保留期为 90 天，请另行保存用于恢复。版本 tag 发布的包同时附在对应 GitHub Release 中。
 
-解压 artifact ZIP，得到 `vane-deploy.tar.gz`、`SHA256SUMS` 和 `image.json`。在 NAS 上：
+从 Release 下载上述三份文件，或解压 Actions artifact ZIP 得到它们。在 NAS 上：
 
 使用 `gh run download` 时 ZIP 已自动解压；进入下载目录中实际包含 `vane-deploy.tar.gz` 的目录，后续命令相同。
 
@@ -64,7 +64,7 @@ cd vane-deploy
 cat RELEASE.json
 ```
 
-`RELEASE.json` 记录版本、源码完整 SHA、双架构 manifest digest。包内通用 `docker-compose.yml` 和 `deploy/fnos/compose.yaml` 都已去掉 `build`，`vane` 与 `migrate` 固定同一个 digest；无需下载源码、Rust 或 Node。Docker 会按宿主架构选择对应镜像。飞牛模板仍明确固定 `linux/amd64`，不作为 ARM NAS 模板。
+`RELEASE.json` 记录版本、源码完整 SHA、双架构 manifest digest。包内通用 `docker-compose.yml` 和 `deploy/fnos/compose.yaml` 都已去掉 `build`，`vane` 与 `migrate` 默认使用同一个 digest，保留 `VANE_IMAGE` 显式覆盖入口；两个服务必须使用相同镜像身份，无需下载源码、Rust 或 Node。Docker 会按宿主架构选择对应镜像。飞牛模板仍明确固定 `linux/amd64`，不作为 ARM NAS 模板。
 
 包内文档的源码相对链接供仓库阅读；查看实现时请打开对应 revision 的 GitHub 源码。包内没有 `crates/` 或 `web/`。
 

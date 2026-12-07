@@ -27,7 +27,7 @@
 
 ## 本机部署的具体候选操作
 
-以下 `fa12521` 与独立 dirty 镜像记录属于升级前的历史准备批次。截至 RC8 准备时，本机已升级到 RC7、迁移 0022，整理写开关保持 false；RC8 的最终本机身份以发布记录为准。
+以下 `fa12521` 与独立 dirty 镜像记录属于升级前的历史准备批次。本机现已完成 RC7 → RC8 升级、迁移保持 0022，整理写开关保持 false；恢复点、既有记录、管理 API、控制台及代理检查通过，最终本机身份见发布记录。
 
 2026-12-07 升级前只读核对：Compose 项目 `vane`，工作目录 `/Users/sun/Code/vane`，使用根 `docker-compose.yml` 和本机 `docker-compose.override.yml`。当前服务 `vane-vane-1` 使用 `vane:local`，实际镜像 ID `sha256:78b84c8acf7d7acabaa890d68b28456666910ef84ba9cf6bd3b9d738c31fc5de`，镜像来源 revision `fa12521369ada11c3e04c46edd9a37603b0bb55d`。应用挂载为 `vane_vane-data:/data` 与 `vane_local-media:/media`，本机 Jellyfin 已共享该媒体卷。执行前重新核对，不依赖此快照认定当前服务未变化。
 
