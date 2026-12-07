@@ -217,8 +217,20 @@ pub struct ExecutionReservation {
     stored: StoredExecution,
     rule_guard: PgAdvisoryLockGuard,
     roots_guard: PgAdvisoryLockGuard,
+    #[cfg(feature = "test-hooks")]
+    admission_gate: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
 impl ExecutionReservation {
+    /// Suspend after quota admission, before the final cancellation check.
+    #[cfg(feature = "test-hooks")]
+    pub fn with_admission_gate(
+        mut self,
+        entered: Arc<tokio::sync::Notify>,
+        resume: Arc<tokio::sync::Notify>,
+    ) -> Self {
+        self.admission_gate = Some((entered, resume));
+        self
+    }
     pub fn stored(&self) -> &StoredExecution {
         &self.stored
     }
@@ -229,7 +241,14 @@ impl ExecutionReservation {
     }
     /// Own both admission locks before returning HTTP 202 or spawning work.
     pub async fn execute(mut self, app: &App, cancel: Arc<AtomicBool>) -> Result<StoredExecution> {
-        let outcome = run(app, &mut self.stored, &cancel).await;
+        let outcome = run(
+            app,
+            &mut self.stored,
+            &cancel,
+            #[cfg(feature = "test-hooks")]
+            self.admission_gate.as_ref(),
+        )
+        .await;
         let stored = self.release().await?;
         outcome?;
         if stored.journal.snapshot().status == Status::Completed {
@@ -303,6 +322,8 @@ async fn prepare(
             stored,
             rule_guard,
             roots_guard,
+            #[cfg(feature = "test-hooks")]
+            admission_gate: None,
         }),
         Err(error) => {
             roots_guard.unlock().await?;
@@ -354,6 +375,8 @@ async fn reserve_resume(
             stored,
             rule_guard,
             roots_guard,
+            #[cfg(feature = "test-hooks")]
+            admission_gate: None,
         }),
         Err(error) => {
             roots_guard.unlock().await?;
@@ -453,7 +476,15 @@ async fn stop_requested(app: &App, stored: &StoredExecution, cancel: &AtomicBool
         .map_err(|_| ExecutionError::BindingChanged)?;
     Ok(cancel.load(Ordering::Acquire) || repo::cancel_requested(&app.pool, id).await?)
 }
-async fn run(app: &App, stored: &mut StoredExecution, cancel: &AtomicBool) -> Result<()> {
+async fn run(
+    app: &App,
+    stored: &mut StoredExecution,
+    cancel: &AtomicBool,
+    #[cfg(feature = "test-hooks")] admission_gate: Option<&(
+        Arc<tokio::sync::Notify>,
+        Arc<tokio::sync::Notify>,
+    )>,
+) -> Result<()> {
     if matches!(
         stored.journal.snapshot().status,
         Status::Completed | Status::Failed
@@ -533,6 +564,11 @@ async fn run(app: &App, stored: &mut StoredExecution, cancel: &AtomicBool) -> Re
                     let driver = Arc::clone(&driver);
                     let request = request.clone();
                     async move {
+                        #[cfg(feature = "test-hooks")]
+                        if let Some((entered, resume)) = admission_gate {
+                            entered.notify_one();
+                            resume.notified().await;
+                        }
                         // Admission may have waited for quota or refreshed credentials.
                         // A locally declined attempt is provably not an upstream write.
                         let cancelled =

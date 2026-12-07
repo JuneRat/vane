@@ -106,276 +106,187 @@ async fn fake_server(
 #[tokio::test]
 #[ignore]
 async fn prewarm_settings_are_validated_and_stale_generation_cannot_write() {
-    let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool).await;
-    let (task, uri) = setup(&fx).await;
-    let app = &fx.app;
-    let (code, body) = admin_call(app.clone(), "GET", &uri, Some(TOKEN), None).await;
-    assert_eq!(code, 200);
-    assert_eq!(body["config"]["enabled"], false);
-    assert!(body["next_run_at"].is_null());
-    assert_eq!(
-        admin_call(app.clone(), "PUT", &uri, None, Some(json!({})))
-            .await
-            .0,
-        401
-    );
-    for invalid in [
-        json!({"cron_expr":"bad"}),
-        json!({"interval_secs":9}),
-        json!({"max_items":1001}),
-    ] {
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let (task, uri) = setup(&fx).await;
+        let app = &fx.app;
+        let (code, body) = admin_call(app.clone(), "GET", &uri, Some(TOKEN), None).await;
+        assert_eq!(code, 200);
+        assert_eq!(body["config"]["enabled"], false);
+        assert!(body["next_run_at"].is_null());
         assert_eq!(
-            admin_call(app.clone(), "PUT", &uri, Some(TOKEN), Some(invalid))
+            admin_call(app.clone(), "PUT", &uri, None, Some(json!({})))
                 .await
                 .0,
-            400
+            401
         );
-    }
-    settings(app, &uri, 2).await;
-    let old = prewarm::get(&pool, task).await.unwrap().unwrap();
-    assert!(old.next_run_at.unwrap() > time::OffsetDateTime::now_utc());
-    assert_eq!(old.policy().unwrap().cron_expr(), "* * * * * *");
-    let (code, _) = admin_call(
-        app.clone(),
-        "PUT",
-        &uri,
-        Some(TOKEN),
-        Some(json!({"enabled":false})),
-    )
+        for invalid in [
+            json!({"cron_expr":"bad"}),
+            json!({"interval_secs":9}),
+            json!({"max_items":1001}),
+        ] {
+            assert_eq!(
+                admin_call(app.clone(), "PUT", &uri, Some(TOKEN), Some(invalid))
+                    .await
+                    .0,
+                400
+            );
+        }
+        settings(app, &uri, 2).await;
+        let old = prewarm::get(&pool, task).await.unwrap().unwrap();
+        assert!(old.next_run_at.unwrap() > time::OffsetDateTime::now_utc());
+        assert_eq!(old.policy().unwrap().cron_expr(), "* * * * * *");
+        let (code, _) = admin_call(
+            app.clone(),
+            "PUT",
+            &uri,
+            Some(TOKEN),
+            Some(json!({"enabled":false})),
+        )
+        .await;
+        assert_eq!(code, 200);
+        assert!(
+            !prewarm::save(&pool, &old, None, &json!({"warmed":99}), false)
+                .await
+                .unwrap()
+        );
+        assert!(!prewarm::get(&pool, task).await.unwrap().unwrap().enabled);
+        sync_tasks::delete(&pool, task).await.unwrap();
+        assert!(prewarm::get(&pool, task).await.unwrap().is_none());
+    })
     .await;
-    assert_eq!(code, 200);
-    assert!(
-        !prewarm::save(&pool, &old, None, &json!({"warmed":99}), false)
-            .await
-            .unwrap()
-    );
-    assert!(!prewarm::get(&pool, task).await.unwrap().unwrap().enabled);
-    sync_tasks::delete(&pool, task).await.unwrap();
-    assert!(prewarm::get(&pool, task).await.unwrap().is_none());
 }
 
 #[tokio::test]
 #[ignore]
 async fn prewarm_both_dialects_skip_complete_and_foreign_resume_and_serialize() {
-    let Some(pool) = pg().await else { return };
-    for (kind, prefix) in [("JELLYFIN", ""), ("EMBY", "/emby")] {
-        let fx = fixture(&pool).await;
-        let (task, uri) = setup(&fx).await;
-        let app = &fx.app;
-        let up = MockServer::start().await;
-        bind(app, task, &up, kind).await;
-        let warmed = fake_server(&up, fx.root(), prefix, Duration::from_millis(150)).await;
-        settings(app, &uri, 2).await;
-        let nfo = std::path::PathBuf::from(format!("{}/lib/A.nfo", fx.root()));
-        std::fs::write(&nfo, "existing NFO").unwrap();
-        let modified = nfo.metadata().unwrap().modified().unwrap();
-        let c = worker::client().unwrap();
-        for _ in 0..2 {
+    event_cases::with_event_database(|pool| async move {
+        for (kind, prefix) in [("JELLYFIN", ""), ("EMBY", "/emby")] {
+            let fx = fixture(&pool).await;
+            let (task, uri) = setup(&fx).await;
+            let app = &fx.app;
+            let up = MockServer::start().await;
+            bind(app, task, &up, kind).await;
+            let warmed = fake_server(&up, fx.root(), prefix, Duration::from_millis(150)).await;
+            settings(app, &uri, 2).await;
+            let nfo = std::path::PathBuf::from(format!("{}/lib/A.nfo", fx.root()));
+            std::fs::write(&nfo, "existing NFO").unwrap();
+            let modified = nfo.metadata().unwrap().modified().unwrap();
+            let c = worker::client().unwrap();
+            for _ in 0..2 {
+                due(&pool, task).await;
+                worker::step(app, &c, task).await.unwrap();
+            }
+            let r = prewarm::get(&pool, task).await.unwrap().unwrap();
+            assert_eq!(r.state["status"], "PARTIAL");
+            assert_eq!(r.state["offset"], 2);
+            assert_eq!(r.state["skipped"], 2);
+            assert!(!warmed.load(Ordering::SeqCst));
             due(&pool, task).await;
-            worker::step(app, &c, task).await.unwrap();
-        }
-        let r = prewarm::get(&pool, task).await.unwrap().unwrap();
-        assert_eq!(r.state["status"], "PARTIAL");
-        assert_eq!(r.state["offset"], 2);
-        assert_eq!(r.state["skipped"], 2);
-        assert!(!warmed.load(Ordering::SeqCst));
-        due(&pool, task).await;
-        let (a, b) = tokio::join!(worker::step(app, &c, task), worker::step(app, &c, task));
-        a.unwrap();
-        b.unwrap();
-        let r = prewarm::get(&pool, task).await.unwrap().unwrap();
-        assert_eq!(r.state["warmed"], 1);
-        assert!(
-            r.next_run_at.unwrap() - time::OffsetDateTime::now_utc() > time::Duration::seconds(8),
-            "short cron cannot bypass probe spacing"
-        );
-        assert_eq!(r.state["offset"], 3);
-        assert!(r.next_run_at.unwrap() > time::OffsetDateTime::now_utc());
-        assert_eq!(std::fs::read_to_string(&nfo).unwrap(), "existing NFO");
-        assert_eq!(nfo.metadata().unwrap().modified().unwrap(), modified);
-        assert_eq!(
-            up.received_requests()
-                .await
-                .unwrap()
-                .iter()
-                .filter(|r| r.method == "POST")
-                .count(),
-            1
-        );
-        assert_eq!(
-            app.governor.window_counts(
-                sync_tasks::get(&pool, task)
+            let (a, b) = tokio::join!(worker::step(app, &c, task), worker::step(app, &c, task));
+            a.unwrap();
+            b.unwrap();
+            let r = prewarm::get(&pool, task).await.unwrap().unwrap();
+            assert_eq!(r.state["warmed"], 1);
+            assert!(
+                r.next_run_at.unwrap() - time::OffsetDateTime::now_utc()
+                    > time::Duration::seconds(8),
+                "short cron cannot bypass probe spacing"
+            );
+            assert_eq!(r.state["offset"], 3);
+            assert!(r.next_run_at.unwrap() > time::OffsetDateTime::now_utc());
+            assert_eq!(std::fs::read_to_string(&nfo).unwrap(), "existing NFO");
+            assert_eq!(nfo.metadata().unwrap().modified().unwrap(), modified);
+            assert_eq!(
+                up.received_requests()
                     .await
                     .unwrap()
-                    .unwrap()
-                    .account_id()
-            ),
-            (0, 0),
-            "preflight did not charge a fake driver call"
-        );
-        due(&pool, task).await;
-        worker::step(app, &c, task).await.unwrap();
-        assert_eq!(
-            prewarm::get(&pool, task).await.unwrap().unwrap().state["status"],
-            "COMPLETED"
-        );
-        sync_tasks::delete(&pool, task).await.unwrap();
-    }
+                    .iter()
+                    .filter(|r| r.method == "POST")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                app.governor.window_counts(
+                    sync_tasks::get(&pool, task)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .account_id()
+                ),
+                (0, 0),
+                "preflight did not charge a fake driver call"
+            );
+            due(&pool, task).await;
+            worker::step(app, &c, task).await.unwrap();
+            assert_eq!(
+                prewarm::get(&pool, task).await.unwrap().unwrap().state["status"],
+                "COMPLETED"
+            );
+            sync_tasks::delete(&pool, task).await.unwrap();
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
 #[ignore]
 async fn prewarm_waits_for_p0_and_bounds_remote_failures_without_secret_output() {
     use vane_core::enums::QuotaClass;
-    let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool).await;
-    let (task, uri) = setup(&fx).await;
-    let app = &fx.app;
-    let up = MockServer::start().await;
-    bind(app, task, &up, "JELLYFIN").await;
-    settings(app, &uri, 100).await;
-    let account = sync_tasks::get(&pool, task)
-        .await
-        .unwrap()
-        .unwrap()
-        .account_id();
-    app.governor
-        .try_acquire(account, vane_sync::Channel::Downurl, QuotaClass::Playback)
-        .unwrap();
-    let c = worker::client().unwrap();
-    due(&pool, task).await;
-    worker::step(app, &c, task).await.unwrap();
-    assert!(up.received_requests().await.unwrap().is_empty());
-    assert_eq!(
-        prewarm::get(&pool, task).await.unwrap().unwrap().state["status"],
-        "WAITING"
-    );
-    tokio::time::sleep(Duration::from_secs(6)).await;
-    Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(500).set_body_string("prewarm-secret"))
-        .mount(&up)
-        .await;
-    for _ in 0..3 {
-        due(&pool, task).await;
-        worker::step(app, &c, task).await.unwrap();
-    }
-    let r = prewarm::get(&pool, task).await.unwrap().unwrap();
-    assert_eq!(r.state["status"], "ERROR");
-    assert_eq!(r.state["failed"], 1);
-    assert!(!r.state.to_string().contains("prewarm-secret"));
-    assert!(r.next_run_at.unwrap() > time::OffsetDateTime::now_utc());
-    sync_tasks::delete(&pool, task).await.unwrap();
-}
-
-#[tokio::test]
-#[ignore]
-async fn prewarm_cancellation_releases_lock_and_disabling_fences_inflight_result() {
-    let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool).await;
-    let (task, uri) = setup(&fx).await;
-    let app = &fx.app;
-    let up = MockServer::start().await;
-    bind(app, task, &up, "JELLYFIN").await;
-    settings(app, &uri, 100).await;
-    let warmed = fake_server(&up, fx.root(), "", Duration::from_secs(10)).await;
-    sqlx::query("UPDATE task_prewarm SET state=$2,next_run_at=NOW() WHERE task_id=$1").bind(task.as_uuid()).bind(json!({"offset":2,"status":"RUNNING","server_id":media_servers::bindings_for_task(&pool,task).await.unwrap()[0].media_server_id})).execute(&pool).await.unwrap();
-    let a = app.clone();
-    let handle =
-        tokio::spawn(async move { worker::step(&a, &worker::client().unwrap(), task).await });
-    assert!(
-        until(
-            || async { warmed.load(Ordering::SeqCst) },
-            Duration::from_secs(3)
-        )
-        .await
-    );
-    handle.abort();
-    let _ = handle.await;
-    assert!(
-        until(
-            || async {
-                match PgAdvisoryLockGuard::try_acquire(&pool, LockDomain::Prewarm, task.as_uuid())
-                    .await
-                    .unwrap()
-                {
-                    Some(g) => {
-                        g.unlock().await.unwrap();
-                        true
-                    }
-                    None => false,
-                }
-            },
-            Duration::from_secs(3)
-        )
-        .await
-    );
-    // Recovery reads the persisted cursor; the server already completed its
-    // probe, so no second PlaybackInfo is necessary after the worker dies.
-    due(&pool, task).await;
-    worker::step(app, &worker::client().unwrap(), task)
-        .await
-        .unwrap();
-    assert_eq!(
-        up.received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .filter(|r| r.method == "POST")
-            .count(),
-        1
-    );
-    let old = prewarm::get(&pool, task).await.unwrap().unwrap();
-    assert_eq!(old.state["offset"], 3);
-    admin_call(
-        app.clone(),
-        "PUT",
-        &uri,
-        Some(TOKEN),
-        Some(json!({"enabled":false})),
-    )
-    .await;
-    assert!(
-        !prewarm::save(&pool, &old, old.next_run_at, &json!({"warmed":100}), false)
-            .await
-            .unwrap()
-    );
-    due(&pool, task).await;
-    worker::step(app, &worker::client().unwrap(), task)
-        .await
-        .unwrap();
-    assert_eq!(
-        up.received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .filter(|r| r.method == "POST")
-            .count(),
-        1
-    );
-    sync_tasks::delete(&pool, task).await.unwrap();
-}
-
-#[tokio::test]
-#[ignore]
-async fn prewarm_stops_followup_requests_when_disabled_or_reconfigured_during_probe() {
-    let Some(pool) = pg().await else { return };
-    for change in ["prewarm", "task", "generation"] {
+    event_cases::with_event_database(|pool| async move {
         let fx = fixture(&pool).await;
         let (task, uri) = setup(&fx).await;
         let app = &fx.app;
         let up = MockServer::start().await;
         bind(app, task, &up, "JELLYFIN").await;
         settings(app, &uri, 100).await;
-        let warmed = fake_server(&up, fx.root(), "", Duration::from_secs(1)).await;
-        let server =
-            media_servers::bindings_for_task(&pool, task).await.unwrap()[0].media_server_id;
-        sqlx::query("UPDATE task_prewarm SET state=$2,next_run_at=NOW() WHERE task_id=$1")
-            .bind(task.as_uuid())
-            .bind(json!({"offset":2,"status":"RUNNING","server_id":server}))
-            .execute(&pool)
+        let account = sync_tasks::get(&pool, task)
             .await
+            .unwrap()
+            .unwrap()
+            .account_id();
+        app.governor
+            .try_acquire(account, vane_sync::Channel::Downurl, QuotaClass::Playback)
             .unwrap();
+        let c = worker::client().unwrap();
+        due(&pool, task).await;
+        worker::step(app, &c, task).await.unwrap();
+        assert!(up.received_requests().await.unwrap().is_empty());
+        assert_eq!(
+            prewarm::get(&pool, task).await.unwrap().unwrap().state["status"],
+            "WAITING"
+        );
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("prewarm-secret"))
+            .mount(&up)
+            .await;
+        for _ in 0..3 {
+            due(&pool, task).await;
+            worker::step(app, &c, task).await.unwrap();
+        }
+        let r = prewarm::get(&pool, task).await.unwrap().unwrap();
+        assert_eq!(r.state["status"], "ERROR");
+        assert_eq!(r.state["failed"], 1);
+        assert!(!r.state.to_string().contains("prewarm-secret"));
+        assert!(r.next_run_at.unwrap() > time::OffsetDateTime::now_utc());
+        sync_tasks::delete(&pool, task).await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn prewarm_cancellation_releases_lock_and_disabling_fences_inflight_result() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let (task, uri) = setup(&fx).await;
+        let app = &fx.app;
+        let up = MockServer::start().await;
+        bind(app, task, &up, "JELLYFIN").await;
+        settings(app, &uri, 100).await;
+        let warmed = fake_server(&up, fx.root(), "", Duration::from_secs(10)).await;
+        sqlx::query("UPDATE task_prewarm SET state=$2,next_run_at=NOW() WHERE task_id=$1").bind(task.as_uuid()).bind(json!({"offset":2,"status":"RUNNING","server_id":media_servers::bindings_for_task(&pool,task).await.unwrap()[0].media_server_id})).execute(&pool).await.unwrap();
         let a = app.clone();
         let handle =
             tokio::spawn(async move { worker::step(&a, &worker::client().unwrap(), task).await });
@@ -386,175 +297,279 @@ async fn prewarm_stops_followup_requests_when_disabled_or_reconfigured_during_pr
             )
             .await
         );
-        if change == "generation" {
-            settings(app, &uri, 10).await;
-        } else {
-            let (method, target) = if change == "task" {
-                ("PATCH", format!("/api/v1/sync-tasks/{task}"))
-            } else {
-                ("PUT", uri.clone())
-            };
-            let (code, body) = admin_call(
-                app.clone(),
-                method,
-                &target,
-                Some(TOKEN),
-                Some(json!({"enabled":false})),
+        handle.abort();
+        let _ = handle.await;
+        assert!(
+            until(
+                || async {
+                    match PgAdvisoryLockGuard::try_acquire(&pool, LockDomain::Prewarm, task.as_uuid())
+                        .await
+                        .unwrap()
+                    {
+                        Some(g) => {
+                            g.unlock().await.unwrap();
+                            true
+                        }
+                        None => false,
+                    }
+                },
+                Duration::from_secs(3)
             )
-            .await;
-            assert_eq!(code, 200, "{body}");
-        }
-        handle.await.unwrap().unwrap();
-        let requests = up.received_requests().await.unwrap();
-        assert_eq!(requests.iter().filter(|r| r.method == "POST").count(), 1);
-        assert_eq!(
-            requests.iter().filter(|r| r.method == "GET").count(),
-            1,
-            "{change}: the retired probe must not issue a follow-up GET"
+            .await
         );
-        let state = worker::view(&pool, task).await.unwrap().state;
+        // Recovery reads the persisted cursor; the server already completed its
+        // probe, so no second PlaybackInfo is necessary after the worker dies.
+        due(&pool, task).await;
+        worker::step(app, &worker::client().unwrap(), task)
+            .await
+            .unwrap();
         assert_eq!(
-            state.warmed, 0,
-            "{change}: the retired probe must not report success"
+            up.received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|r| r.method == "POST")
+                .count(),
+            1
+        );
+        let old = prewarm::get(&pool, task).await.unwrap().unwrap();
+        assert_eq!(old.state["offset"], 3);
+        admin_call(
+            app.clone(),
+            "PUT",
+            &uri,
+            Some(TOKEN),
+            Some(json!({"enabled":false})),
+        )
+        .await;
+        assert!(
+            !prewarm::save(&pool, &old, old.next_run_at, &json!({"warmed":100}), false)
+                .await
+                .unwrap()
+        );
+        due(&pool, task).await;
+        worker::step(app, &worker::client().unwrap(), task)
+            .await
+            .unwrap();
+        assert_eq!(
+            up.received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|r| r.method == "POST")
+                .count(),
+            1
         );
         sync_tasks::delete(&pool, task).await.unwrap();
-    }
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn prewarm_stops_followup_requests_when_disabled_or_reconfigured_during_probe() {
+    event_cases::with_event_database(|pool| async move {
+        for change in ["prewarm", "task", "generation"] {
+            let fx = fixture(&pool).await;
+            let (task, uri) = setup(&fx).await;
+            let app = &fx.app;
+            let up = MockServer::start().await;
+            bind(app, task, &up, "JELLYFIN").await;
+            settings(app, &uri, 100).await;
+            let warmed = fake_server(&up, fx.root(), "", Duration::from_secs(1)).await;
+            let server =
+                media_servers::bindings_for_task(&pool, task).await.unwrap()[0].media_server_id;
+            sqlx::query("UPDATE task_prewarm SET state=$2,next_run_at=NOW() WHERE task_id=$1")
+                .bind(task.as_uuid())
+                .bind(json!({"offset":2,"status":"RUNNING","server_id":server}))
+                .execute(&pool)
+                .await
+                .unwrap();
+            let a = app.clone();
+            let handle =
+                tokio::spawn(
+                    async move { worker::step(&a, &worker::client().unwrap(), task).await },
+                );
+            assert!(
+                until(
+                    || async { warmed.load(Ordering::SeqCst) },
+                    Duration::from_secs(3)
+                )
+                .await
+            );
+            if change == "generation" {
+                settings(app, &uri, 10).await;
+            } else {
+                let (method, target) = if change == "task" {
+                    ("PATCH", format!("/api/v1/sync-tasks/{task}"))
+                } else {
+                    ("PUT", uri.clone())
+                };
+                let (code, body) = admin_call(
+                    app.clone(),
+                    method,
+                    &target,
+                    Some(TOKEN),
+                    Some(json!({"enabled":false})),
+                )
+                .await;
+                assert_eq!(code, 200, "{body}");
+            }
+            handle.await.unwrap().unwrap();
+            let requests = up.received_requests().await.unwrap();
+            assert_eq!(requests.iter().filter(|r| r.method == "POST").count(), 1);
+            assert_eq!(
+                requests.iter().filter(|r| r.method == "GET").count(),
+                1,
+                "{change}: the retired probe must not issue a follow-up GET"
+            );
+            let state = worker::view(&pool, task).await.unwrap().state;
+            assert_eq!(
+                state.warmed, 0,
+                "{change}: the retired probe must not report success"
+            );
+            sync_tasks::delete(&pool, task).await.unwrap();
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
 #[ignore]
 async fn manual_prewarm_is_durable_serialized_and_preserves_disabled_schedule() {
-    let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool).await;
-    let (task, uri) = setup(&fx).await;
-    let app = &fx.app;
-    let run_uri = format!("{uri}/run");
-    assert_eq!(
-        admin_call(app.clone(), "POST", &run_uri, None, None)
-            .await
-            .0,
-        401
-    );
-    assert_eq!(
-        admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
-            .await
-            .0,
-        409
-    );
-    let up = MockServer::start().await;
-    bind(app, task, &up, "JELLYFIN").await;
-    fake_server(&up, fx.root(), "", Duration::ZERO).await;
-    // No previous configuration row: defaults apply, schedule remains off.
-    let (first, second) = tokio::join!(
-        admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None),
-        admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
-    );
-    let mut codes = [first.0, second.0];
-    codes.sort();
-    assert_eq!(codes, [202, 409]);
-    let record = prewarm::get(&pool, task).await.unwrap().unwrap();
-    assert!(record.manual_requested);
-    assert!(!record.enabled);
-    assert!(prewarm::due(&pool).await.unwrap().contains(&task));
-    let c = worker::client().unwrap();
-    // Independent worker instances consume the same durable flag and cursor.
-    worker::step(app, &c, task).await.unwrap();
-    let record = prewarm::get(&pool, task).await.unwrap().unwrap();
-    assert_eq!(record.state["checked"], 1);
-    assert_eq!(
-        admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
-            .await
-            .0,
-        409
-    );
-    for _ in 0..3 {
-        due(&pool, task).await;
-        worker::step(app, &worker::client().unwrap(), task)
-            .await
-            .unwrap();
-    }
-    let record = prewarm::get(&pool, task).await.unwrap().unwrap();
-    assert_eq!(record.state["status"], "COMPLETED");
-    assert!(!record.enabled);
-    assert!(!record.manual_requested);
-    assert!(record.next_run_at.is_none());
-    assert!(!prewarm::due(&pool).await.unwrap().contains(&task));
-    // Queue again, then save settings: generation fences the stale worker.
-    assert_eq!(
-        admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
-            .await
-            .0,
-        202
-    );
-    let old = prewarm::get(&pool, task).await.unwrap().unwrap();
-    assert!(
-        old.next_run_at.unwrap() > time::OffsetDateTime::now_utc() + time::Duration::seconds(50),
-        "manual repeats preserve the probe interval"
-    );
-    let requests = up.received_requests().await.unwrap().len();
-    worker::step(app, &c, task).await.unwrap();
-    assert_eq!(up.received_requests().await.unwrap().len(), requests);
-    admin_call(
-        app.clone(),
-        "PUT",
-        &uri,
-        Some(TOKEN),
-        Some(json!({"enabled":false})),
-    )
-    .await;
-    assert!(
-        !prewarm::save(&pool, &old, old.next_run_at, &json!({}), false)
-            .await
-            .unwrap()
-    );
-    let record = prewarm::get(&pool, task).await.unwrap().unwrap();
-    assert!(!record.manual_requested);
-    // A manual batch also leaves an enabled recurring schedule enabled.
-    settings(app, &uri, 1).await;
-    assert_eq!(
-        admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
-            .await
-            .0,
-        202
-    );
-    worker::step(app, &c, task).await.unwrap();
-    let record = prewarm::get(&pool, task).await.unwrap().unwrap();
-    assert_eq!(record.state["status"], "PARTIAL");
-    assert!(record.enabled);
-    assert!(!record.manual_requested);
-    assert!(record.next_run_at.is_some());
-    // An error cannot be hammered by repeatedly pressing Run now.
-    sqlx::query("UPDATE task_prewarm SET state=jsonb_build_object('status','ERROR','started_at',NOW(),'finished_at',NOW()) WHERE task_id=$1")
-        .bind(task.as_uuid()).execute(&pool).await.unwrap();
-    assert_eq!(
-        admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
-            .await
-            .0,
-        202
-    );
-    let record = prewarm::get(&pool, task).await.unwrap().unwrap();
-    assert!(
-        record.next_run_at.unwrap()
-            > time::OffsetDateTime::now_utc() + time::Duration::seconds(290)
-    );
-    let task_uri = format!("/api/v1/sync-tasks/{task}");
-    assert_eq!(
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let (task, uri) = setup(&fx).await;
+        let app = &fx.app;
+        let run_uri = format!("{uri}/run");
+        assert_eq!(
+            admin_call(app.clone(), "POST", &run_uri, None, None)
+                .await
+                .0,
+            401
+        );
+        assert_eq!(
+            admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
+                .await
+                .0,
+            409
+        );
+        let up = MockServer::start().await;
+        bind(app, task, &up, "JELLYFIN").await;
+        fake_server(&up, fx.root(), "", Duration::ZERO).await;
+        // No previous configuration row: defaults apply, schedule remains off.
+        let (first, second) = tokio::join!(
+            admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None),
+            admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
+        );
+        let mut codes = [first.0, second.0];
+        codes.sort();
+        assert_eq!(codes, [202, 409]);
+        let record = prewarm::get(&pool, task).await.unwrap().unwrap();
+        assert!(record.manual_requested);
+        assert!(!record.enabled);
+        assert!(prewarm::due(&pool).await.unwrap().contains(&task));
+        let c = worker::client().unwrap();
+        // Independent worker instances consume the same durable flag and cursor.
+        worker::step(app, &c, task).await.unwrap();
+        let record = prewarm::get(&pool, task).await.unwrap().unwrap();
+        assert_eq!(record.state["checked"], 1);
+        assert_eq!(
+            admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
+                .await
+                .0,
+            409
+        );
+        for _ in 0..3 {
+            due(&pool, task).await;
+            worker::step(app, &worker::client().unwrap(), task)
+                .await
+                .unwrap();
+        }
+        let record = prewarm::get(&pool, task).await.unwrap().unwrap();
+        assert_eq!(record.state["status"], "COMPLETED");
+        assert!(!record.enabled);
+        assert!(!record.manual_requested);
+        assert!(record.next_run_at.is_none());
+        assert!(!prewarm::due(&pool).await.unwrap().contains(&task));
+        // Queue again, then save settings: generation fences the stale worker.
+        assert_eq!(
+            admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
+                .await
+                .0,
+            202
+        );
+        let old = prewarm::get(&pool, task).await.unwrap().unwrap();
+        assert!(
+            old.next_run_at.unwrap() > time::OffsetDateTime::now_utc() + time::Duration::seconds(50),
+            "manual repeats preserve the probe interval"
+        );
+        let requests = up.received_requests().await.unwrap().len();
+        worker::step(app, &c, task).await.unwrap();
+        assert_eq!(up.received_requests().await.unwrap().len(), requests);
         admin_call(
             app.clone(),
-            "PATCH",
-            &task_uri,
+            "PUT",
+            &uri,
             Some(TOKEN),
-            Some(json!({"enabled":false}))
+            Some(json!({"enabled":false})),
         )
-        .await
-        .0,
-        200
-    );
-    assert_eq!(
-        admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
+        .await;
+        assert!(
+            !prewarm::save(&pool, &old, old.next_run_at, &json!({}), false)
+                .await
+                .unwrap()
+        );
+        let record = prewarm::get(&pool, task).await.unwrap().unwrap();
+        assert!(!record.manual_requested);
+        // A manual batch also leaves an enabled recurring schedule enabled.
+        settings(app, &uri, 1).await;
+        assert_eq!(
+            admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
+                .await
+                .0,
+            202
+        );
+        worker::step(app, &c, task).await.unwrap();
+        let record = prewarm::get(&pool, task).await.unwrap().unwrap();
+        assert_eq!(record.state["status"], "PARTIAL");
+        assert!(record.enabled);
+        assert!(!record.manual_requested);
+        assert!(record.next_run_at.is_some());
+        // An error cannot be hammered by repeatedly pressing Run now.
+        sqlx::query("UPDATE task_prewarm SET state=jsonb_build_object('status','ERROR','started_at',NOW(),'finished_at',NOW()) WHERE task_id=$1")
+            .bind(task.as_uuid()).execute(&pool).await.unwrap();
+        assert_eq!(
+            admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
+                .await
+                .0,
+            202
+        );
+        let record = prewarm::get(&pool, task).await.unwrap().unwrap();
+        assert!(
+            record.next_run_at.unwrap()
+                > time::OffsetDateTime::now_utc() + time::Duration::seconds(290)
+        );
+        let task_uri = format!("/api/v1/sync-tasks/{task}");
+        assert_eq!(
+            admin_call(
+                app.clone(),
+                "PATCH",
+                &task_uri,
+                Some(TOKEN),
+                Some(json!({"enabled":false}))
+            )
             .await
             .0,
-        409
-    );
-    sync_tasks::delete(&pool, task).await.unwrap();
+            200
+        );
+        assert_eq!(
+            admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
+                .await
+                .0,
+            409
+        );
+        sync_tasks::delete(&pool, task).await.unwrap();
+    })
+    .await;
 }

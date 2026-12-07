@@ -1257,7 +1257,7 @@ async fn organizer_execution_api_recovers_a_lost_move_reply_without_replaying_it
 
 #[tokio::test]
 #[ignore]
-async fn organizer_execution_cancel_during_quota_wait_withdraws_only_the_unsent_dispatch() {
+async fn organizer_execution_cancel_after_quota_admission_withdraws_only_the_unsent_dispatch() {
     event_cases::with_event_database(|pool| async move {
         let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
         let (_, _, preview, hash, selected) = setup(&fx).await;
@@ -1276,43 +1276,32 @@ async fn organizer_execution_cancel_during_quota_wait_withdraws_only_the_unsent_
                 .await
                 .unwrap();
         let id = execution_id(reservation.stored());
-        sqlx::query(
-            "UPDATE accounts SET quota_config=jsonb_set(quota_config,'{list_qps}','5') WHERE id=$1",
-        )
-        .bind(
-            Uuid::parse_str(
-                &reservation
-                    .stored()
-                    .plan
-                    .snapshot()
-                    .binding
-                    .as_ref()
-                    .unwrap()
-                    .account_id,
-            )
-            .unwrap(),
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        let reservation = reservation.with_admission_gate(entered.clone(), resume.clone());
         let app = fx.app.clone();
         let worker = tokio::spawn(async move {
             reservation
                 .execute(&app, Arc::new(AtomicBool::new(false)))
                 .await
         });
-        tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                let stored = journal::get(&pool, id).await.unwrap().unwrap();
-                if stored.journal.snapshot().steps[0].status == StepStatus::InFlight {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .unwrap();
+        tokio::time::timeout(Duration::from_secs(20), entered.notified())
+            .await
+            .unwrap();
+        assert_eq!(
+            journal::get(&pool, id)
+                .await
+                .unwrap()
+                .unwrap()
+                .journal
+                .snapshot()
+                .steps[0]
+                .status,
+            StepStatus::InFlight
+        );
+        assert_eq!(p.calls.load(SeqCst), 0);
         journal::request_cancel(&pool, id).await.unwrap();
+        resume.notify_one();
         let result = worker.await.unwrap().unwrap();
         assert_eq!(result.journal.snapshot().status, Status::Cancelled);
         assert_eq!(
