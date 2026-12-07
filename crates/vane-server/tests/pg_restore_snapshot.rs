@@ -130,7 +130,7 @@ async fn seed_observation(app: &Arc<App>, local: &std::path::Path) -> uuid::Uuid
     use vane_library::{Origin, State, Store, Target};
     vane_server::library::suspend_for_test(app).await;
     let account = Account::register(
-        "observation-restore",
+        &format!("observation-restore-{}", uuid::Uuid::now_v7().simple()),
         DriverKind::Open115,
         creds("restore-at", "restore-rt", 3600),
     )
@@ -139,7 +139,7 @@ async fn seed_observation(app: &Arc<App>, local: &std::path::Path) -> uuid::Uuid
         .await
         .unwrap();
     let task = SyncTask::create(
-        "observation-restore",
+        &format!("observation-restore-{}", uuid::Uuid::now_v7().simple()),
         account.id(),
         FileId::new("0").unwrap(),
         "/",
@@ -197,7 +197,15 @@ async fn seed_observation(app: &Arc<App>, local: &std::path::Path) -> uuid::Uuid
     requests::update(&app.pool, id, State::Succeeded, None)
         .await
         .unwrap();
-    assert_eq!(observations::verify_restore(&app.pool).await.unwrap(), 1);
+    observations::verify_restore(&app.pool).await.unwrap();
+    assert_eq!(
+        observations::get(&app.pool, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        "complete"
+    );
     id
 }
 
@@ -343,6 +351,15 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         let app=bootstrap_app(env.clone(),driver.clone(),MockDriver::shared()).await;
         let observation=seed_observation(&app,&root.path().join("library")).await;
         let (disposition,audit)=seed_disposition(&app).await;
+        let archived_observation=seed_observation(&app,&root.path().join("archived-library")).await;
+        sqlx::query("UPDATE library_coverage SET request_id=NULL WHERE request_id=$1").bind(archived_observation).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE library_observations SET completed_at=now()-interval '40 days' WHERE request_id=$1").bind(archived_observation).execute(&pool).await.unwrap();
+        assert_eq!(vane_db::repos::library_observations::prune_details(&pool,1,0).await.unwrap(),1);
+        let retired_task:uuid::Uuid=sqlx::query_scalar("SELECT task_id FROM library_requests WHERE id=$1").bind(archived_observation).fetch_one(&pool).await.unwrap();
+        vane_db::repos::sync_tasks::retire(&pool,vane_core::ids::TaskId::from_uuid(retired_task)).await.unwrap();
+        let retired_rule:uuid::Uuid=sqlx::query_scalar("SELECT rule_id FROM organizer_executions WHERE id=$1").bind(disposition).fetch_one(&pool).await.unwrap();
+        let mut tx=pool.begin().await.unwrap();vane_db::repos::organizer::retire(&mut tx,retired_rule).await.unwrap();tx.commit().await.unwrap();
+
         let server=MediaServer::register("restore",ServerKind::Emby,UpstreamUrl::new(&media.uri()).unwrap(),SecretString::new("fixture-key"),Some("restored.fixture"),None,vec![]).unwrap();
         media_servers::insert(&pool,&server,&app.key).await.unwrap();app.reload_servers().await.unwrap();
         let node=NodeId::new("restore-edge").unwrap();
@@ -369,9 +386,15 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         assert!(vane_db::repos::organizer_executions::request_resume(&pool,disposition).await.is_err());
         let task:uuid::Uuid=sqlx::query_scalar("SELECT task_id FROM organizer_task_claims WHERE execution_id=$1").bind(disposition).fetch_one(&pool).await.unwrap();
         assert!(!vane_db::repos::organizer_executions::blocks_task(&pool,task).await.unwrap());
-        assert_eq!(vane_db::repos::library_observations::verify_restore(&pool).await.unwrap(),1);
+        assert_eq!(vane_db::repos::library_observations::verify_restore(&pool).await.unwrap(),2);
         assert_eq!(vane_db::repos::library_observations::get(&pool,observation).await.unwrap().unwrap().state,"complete");
         let facts:i64=sqlx::query_scalar("SELECT count(*) FROM library_observation_objects WHERE request_id=$1").bind(observation).fetch_one(&pool).await.unwrap();assert_eq!(facts,1);
+        vane_db::repos::sync_tasks::verify_lifecycle(&pool).await.unwrap();
+        assert!(vane_db::repos::sync_tasks::get(&pool,vane_core::ids::TaskId::from_uuid(retired_task)).await.unwrap().unwrap().retired_at().is_some());
+        assert!(vane_db::repos::organizer::get(&pool,retired_rule).await.unwrap().unwrap().retired_at.is_some());
+        let archived=vane_db::repos::library_observations::get(&pool,archived_observation).await.unwrap().unwrap();assert!(archived.details_archived_at.is_some());
+        let trimmed:i64=sqlx::query_scalar("SELECT count(*) FROM library_observation_objects WHERE request_id=$1").bind(archived_observation).fetch_one(&pool).await.unwrap();assert_eq!(trimmed,0);
+        assert!(vane_db::repos::sync_runs::start(&pool,vane_core::ids::TaskId::from_uuid(retired_task),vane_core::enums::SyncRunMode::Full,0,0).await.is_err());
         let restored=bootstrap_app(env,driver,MockDriver::shared()).await;
         assert_eq!(restored.proxy.snapshot().config_revision,old_revision);
         assert_eq!(restored.proxy.servers().servers()[0].route_host.as_deref(),Some("restored.fixture"));

@@ -6,6 +6,8 @@ MoviePilot 整理完成、115 转存机器人完成回调使用[标准 HTTP / NA
 
 ## 同步历史保留
 
+R3 本地迁移 `0027` 扩展当前保留配置至业务明细：完整且已替代的观察对象，以及已完成整理的中间审计 payload。身份、幂等与恢复事实保留，未完成和当前证据不清理。新准入和退役接口见[专题](resource-lifecycle.md)。
+
 `VANE_SYNC_RUNS_RETENTION_DAYS` / TOML `sync_runs_retention_days` 为保留天数（0–36500）；`VANE_SYNC_RUNS_RETENTION_COUNT` / `sync_runs_retention_count` 为**每任务**最近终态运行条数（0–10000000）。两项默认 0，表示禁用对应限制。全局设置可保存覆盖并显示来源，恢复静态配置后使用当前加载的启动值；无覆盖时 SIGHUP 热生效，完整契约见 [日常策略设置](admin-policies.md)。示例：
 
 ```text

@@ -23,7 +23,7 @@
 | 播放与媒体集成 | [R2 节点授权](proxy-grants.md)、[Jellyfin 网页播放](jellyfin-web-playback.md)、[MediaInfo 预热与保存器边界](mediainfo-prewarm.md)、[客户端验收](client-acceptance.md) |
 | 外部触发与规则 | [R1 持久入库请求](library-requests.md)、 [Webhook 接入](ecosystem-triggers.md)、[规则样例试跑](rule-previews.md) |
 | 自动核对与覆盖 | [R3 目录观察与自动缺失处置](library-reconciliation.md) |
-| 管理与授权 | [日常策略设置](admin-policies.md)、[浏览器会话](browser-sessions.md)、[管理 CLI](admin-cli.md) |
+| 管理与授权 | [日常策略设置](admin-policies.md)、[浏览器会话](browser-sessions.md)、[管理 CLI](admin-cli.md)、[R3 退役和历史保留](resource-lifecycle.md) |
 
 专题分别标明已发布行为、本地原型增量或具名协议实验。R1 请求模型已有本地实现，R2 已接入整理统一交接与逐节点授权，R3 首批已接入持久单层观察和目录轮转；Open115 确定缺失协议尚未核验，实际自动清理保持关闭，整体自动收敛及容量仍待完成。具体结论保留原服务端版本、样本与日期；未验证组合继续标注未覆盖。
 

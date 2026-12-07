@@ -118,6 +118,13 @@ pub async fn insert_with_claims(
     let id = Uuid::parse_str(&s.execution_id)
         .map_err(|_| DbError::invariant("invalid execution UUID"))?;
     let mut tx = pool.begin().await?;
+    let current_rule = super::organizer::get_for_share(&mut tx, rule)
+        .await?
+        .ok_or_else(|| DbError::invariant("organizer rule missing"))?
+        .rule()?;
+    if !current_rule.runnable() {
+        return Err(DbError::invariant("organizer rule is inactive"));
+    }
     sqlx::query("INSERT INTO organizer_executions(id,preview_run_id,rule_id,status,state_hash,state_json,environment) VALUES ($1,$2,$3,$4,$5,$6,$7)")
         .bind(id).bind(preview).bind(rule).bind(s.status.as_str()).bind(journal.hash()?).bind(serde_json::to_value(s)?).bind(environment.as_str()).execute(&mut *tx).await?;
     append_checkpoint(&mut tx, id, serde_json::to_value(s)?).await?;
@@ -250,7 +257,7 @@ pub async fn audit(
     if after_revision < -1 || !(1..=100).contains(&limit) {
         return Err(DbError::invariant("invalid organizer audit page"));
     }
-    let checkpoints: serde_json::Value = sqlx::query_scalar("SELECT COALESCE(jsonb_agg(jsonb_build_object('revision',revision::text,'status',status,'state_hash',state_hash,'detail',detail_json,'recorded_at',recorded_at) ORDER BY revision),'[]'::jsonb) FROM (SELECT * FROM organizer_execution_checkpoints WHERE execution_id=$1 AND revision>$2 ORDER BY revision LIMIT $3) page").bind(id).bind(after_revision).bind(limit).fetch_one(pool).await?;
+    let checkpoints: serde_json::Value = sqlx::query_scalar("SELECT COALESCE(jsonb_agg(jsonb_build_object('revision',revision::text,'status',status,'state_hash',state_hash,'detail',detail_json,'details_archived_at',details_archived_at,'recorded_at',recorded_at) ORDER BY revision),'[]'::jsonb) FROM (SELECT * FROM organizer_execution_checkpoints WHERE execution_id=$1 AND revision>$2 ORDER BY revision LIMIT $3) page").bind(id).bind(after_revision).bind(limit).fetch_one(pool).await?;
     let controls: serde_json::Value = sqlx::query_scalar("SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',kind,'recorded_at',recorded_at) ORDER BY recorded_at,id),'[]'::jsonb) FROM (SELECT * FROM organizer_execution_controls WHERE execution_id=$1 ORDER BY recorded_at DESC,id DESC LIMIT 100) page").bind(id).fetch_one(pool).await?;
     let next = checkpoints
         .as_array()
@@ -258,6 +265,42 @@ pub async fn audit(
         .and_then(|v| v.get("revision"))
         .cloned();
     Ok(serde_json::json!({"checkpoints":checkpoints,"controls":controls,"next_revision":next}))
+}
+
+/// Complete journals retain their plan, current/initial facts and every revision
+/// hash. Only intermediate transition payloads may be compacted, 1000 per pass.
+pub async fn prune_audit_details(pool: &PgPool, days: u32, count: u32) -> Result<u64> {
+    if days > 36500 || count > 10_000_000 {
+        return Err(DbError::invariant("invalid history retention bounds"));
+    }
+    if days == 0 && count == 0 {
+        return Ok(0);
+    }
+    let candidate: Option<Uuid> = sqlx::query_scalar("WITH ranked AS (
+        SELECT id,row_number() OVER(PARTITION BY rule_id ORDER BY updated_at DESC,id DESC) AS rank FROM organizer_executions WHERE status='COMPLETED'
+    ) SELECT e.id FROM organizer_executions e JOIN ranked k ON k.id=e.id
+    WHERE (($1>0 AND e.updated_at<NOW()-make_interval(days=>$1)) OR ($2>0 AND k.rank>$2))
+    AND EXISTS(SELECT 1 FROM organizer_execution_checkpoints c WHERE c.execution_id=e.id AND c.revision>(SELECT min(revision) FROM organizer_execution_checkpoints WHERE execution_id=e.id) AND c.revision<e.revision AND c.details_archived_at IS NULL)
+    AND NOT EXISTS(SELECT 1 FROM organizer_sync_requests s LEFT JOIN library_requests q ON q.id=s.id WHERE s.execution_id=e.id AND
+        (s.status='NEEDS_REVIEW' OR (s.status IN ('PENDING','ACCEPTED') AND (q.id IS NULL OR q.status NOT IN ('succeeded','failed','cancelled')))))
+    ORDER BY e.updated_at,e.id LIMIT 1")
+        .bind(days as i32).bind(i64::from(count)).fetch_optional(pool).await?;
+    let Some(id) = candidate else {
+        return Ok(0);
+    };
+    let saved = get(pool, id)
+        .await?
+        .ok_or_else(|| DbError::invariant("archive execution missing"))?;
+    if saved.journal.snapshot().status != OrganizerExecutionStatus::Completed {
+        return Err(DbError::invariant("archive execution not complete"));
+    }
+    let n=sqlx::query("UPDATE organizer_execution_checkpoints SET detail_json='{\"archived\":true}',details_archived_at=now() WHERE (execution_id,revision) IN (
+        SELECT c.execution_id,c.revision FROM organizer_execution_checkpoints c JOIN organizer_executions e ON e.id=c.execution_id
+        WHERE e.id=$1 AND e.status='COMPLETED' AND e.revision=$2 AND e.state_hash=$3
+        AND c.revision>(SELECT min(revision) FROM organizer_execution_checkpoints WHERE execution_id=e.id)
+        AND c.revision<e.revision AND c.details_archived_at IS NULL ORDER BY c.revision LIMIT 1000 FOR UPDATE OF c SKIP LOCKED)")
+        .bind(id).bind(saved.revision).bind(saved.journal.hash()?).execute(pool).await?.rows_affected();
+    Ok(n)
 }
 
 /// Caller holds the root registry guard. Component boundaries avoid prefix aliases.

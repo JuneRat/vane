@@ -636,7 +636,7 @@ function TaskEditForm({
 
       <Card
         title="危险操作"
-        description="清除该任务的管理记录、运行历史、绑定、预热与待审批记录；本地文件及网盘源文件均保留。"
+        description="永久退出调度并撤销入库凭据；保留根绑定、播放映射、文件登记和恢复历史。退役后不能重新启用。"
       >
         <Button
           variant="danger"
@@ -644,7 +644,7 @@ function TaskEditForm({
           onClick={async () => {
             if (
               !(await confirmAction(
-                `删除同步任务「${task.name}」？本地磁盘与网盘源文件不会被删除。`,
+                `永久退役同步任务「${task.name}」？将停止新入库，保留文件与播放映射，不能重新启用。`,
                 { name: task.name },
               ))
             )
@@ -653,10 +653,10 @@ function TaskEditForm({
               await call(`${base}/sync-tasks/${task.id}`, "DELETE");
               draft.reset(draft.value);
               navigate("tasks");
-            }, "同步任务已删除");
+            }, "同步任务已退役");
           }}
         >
-          删除同步任务
+          退役同步任务
         </Button>
       </Card>
     </div>

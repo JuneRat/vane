@@ -34,7 +34,7 @@ docker compose exec -T vane vane admin playback-stats
 | `runs wait UUID [--poll-secs N] [--wait-secs N]` | 轮询指定运行至终态；默认每 2 秒查询、最多等待 300 秒 |
 | `prewarm show TASK_UUID` / `prewarm run TASK_UUID` | 查询预热 / 按已保存策略入队一次；仍遵守 P2 让步、间隔与 NFO Saver 边界 |
 
-触发同步必须显式给 `--mode`，只能为 `FULL` 或 `INCREMENTAL`。目录不允许空、绝对路径（除 `/`）、`.`、`..`、空段、末尾 `/` 或控制字符。停用任务显式加 `--force` 可运行一次，不改变任务开关。任务锁、暂停运行优先级、账号授权、配额及删除门控均由现有服务端执行；用返回的 `mode` 和 `run_id` 确认实际恢复对象。
+触发同步必须显式给 `--mode`，只能为 `FULL` 或 `INCREMENTAL`。目录不允许空、绝对路径（除 `/`）、`.`、`..`、空段、末尾 `/` 或控制字符。停用任务显式加 `--force` 可运行一次，不改变任务开关；R3 [退役任务](resource-lifecycle.md)永久拒绝运行，`--force` 不得绕过。任务锁、暂停运行优先级、账号授权、配额及删除门控均由现有服务端执行；用返回的 `mode` 和 `run_id` 确认实际恢复对象。
 
 运行筛选的 STATUS/MODE 使用领域规范值，如 `RUNNING`、`PAUSED_COOLDOWN`、`COMPLETED`、`ABORTED_ERROR`、`DELETE_FROZEN`、`CANCELLED` 及 `FULL`、`INCREMENTAL`、`PATH_TRIGGER`、`EVENT`、`FILE_REPAIR`。重复参数、未知参数、非法 UUID 或越界数字直接拒绝。
 

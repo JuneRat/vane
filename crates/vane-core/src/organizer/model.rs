@@ -24,10 +24,28 @@ pub struct OrganizerRuleParams {
 }
 
 #[derive(Debug, Clone)]
-pub struct OrganizerRule(OrganizerRuleParams);
+pub struct OrganizerRule {
+    params: OrganizerRuleParams,
+    enabled: bool,
+    retired_at: Option<time::OffsetDateTime>,
+}
 
 impl OrganizerRule {
-    pub fn new(mut params: OrganizerRuleParams) -> Result<Self, OrganizerError> {
+    pub fn new(params: OrganizerRuleParams) -> Result<Self, OrganizerError> {
+        Self::restore_lifecycle(params, true, None)
+    }
+
+    /// Runtime lifecycle does not change the immutable plan fingerprint.
+    pub fn restore_lifecycle(
+        mut params: OrganizerRuleParams,
+        enabled: bool,
+        retired_at: Option<time::OffsetDateTime>,
+    ) -> Result<Self, OrganizerError> {
+        if enabled && retired_at.is_some() {
+            return Err(OrganizerError::InvalidRule(
+                "retired rule cannot be enabled",
+            ));
+        }
         for id in [&params.id, &params.account_id] {
             if uuid::Uuid::parse_str(id).is_err() {
                 return Err(OrganizerError::InvalidRule("invalid rule or account UUID"));
@@ -72,25 +90,37 @@ impl OrganizerRule {
                 ));
             }
         }
-        Ok(Self(params))
+        Ok(Self {
+            params,
+            enabled,
+            retired_at,
+        })
     }
 
     pub fn params(&self) -> &OrganizerRuleParams {
-        &self.0
+        &self.params
+    }
+
+    pub fn runnable(&self) -> bool {
+        self.enabled && self.retired_at.is_none()
+    }
+
+    pub fn retired_at(&self) -> Option<time::OffsetDateTime> {
+        self.retired_at
     }
 
     pub fn fingerprint(&self) -> Result<String, OrganizerError> {
-        digest(&self.0)
+        digest(&self.params)
     }
 
     pub fn binding(&self) -> Result<PlanBinding, OrganizerError> {
         Ok(PlanBinding {
-            rule_id: self.0.id.clone(),
+            rule_id: self.params.id.clone(),
             rule_hash: self.fingerprint()?,
-            account_id: self.0.account_id.clone(),
-            source_dir_id: self.0.source_dir_id.clone(),
-            target_dir_id: self.0.target_dir_id.clone(),
-            trash_dir_id: self.0.trash_dir_id.clone(),
+            account_id: self.params.account_id.clone(),
+            source_dir_id: self.params.source_dir_id.clone(),
+            target_dir_id: self.params.target_dir_id.clone(),
+            trash_dir_id: self.params.trash_dir_id.clone(),
         })
     }
 }

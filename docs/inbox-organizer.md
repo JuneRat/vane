@@ -67,14 +67,14 @@ BLAKE3 摘要绑定版本标记、实际求值动作、管道配置（含步骤�
 
 ## Admin API
 
-沿用 Admin Cookie + CSRF / Bearer、`no-store` 和 JSON DTO 未知字段拒绝，规则最多 512 条。
+沿用 Admin Cookie + CSRF / Bearer、`no-store` 和 JSON DTO 未知字段拒绝，日常规则最多 512 条；退役与历史查询见[R3 生命周期](resource-lifecycle.md)。
 
 | 接口 | 当前行为 |
 | --- | --- |
-| GET `/api/v1/organizer/rules` | `{rules,write_enabled,write_block_reason}`；关闭时原因为 `organizer_write_disabled`，开放时为 null，规则附最近预演摘要 |
+| GET `/api/v1/organizer/rules` | `{rules,next,write_enabled,write_block_reason}`；退役对象默认隐藏，`retired=true` 使用每页 100 项的 UUID 游标；关闭时原因为 `organizer_write_disabled`，开放时为 null，规则附最近预演摘要 |
 | POST `/api/v1/organizer/rules` | 创建规则，201 返回配置 |
-| PATCH `/api/v1/organizer/rules/{id}` | 部分更新，省略保持；trash 字段 null 清空，config 整组替换 |
-| DELETE `/api/v1/organizer/rules/{id}` | 204，仅删无执行记录的规则及预演快照；已有执行记录时 409 `organizer_execution_retained` |
+| PATCH `/api/v1/organizer/rules/{id}` | 部分更新，省略保持；trash 字段 null 清空，config 整组替换；`enabled` 仅启停时不访问网盘，退役后拒绝修改 |
+| DELETE `/api/v1/organizer/rules/{id}` | 204，永久退役并保留原配置、根、预演、执行与恢复依据；重复幂等，活动锁忙时拒绝 |
 | POST `/api/v1/previews/organizer-rule` | `{config,entries,existing_target_names?}`；最多 256 KiB、256 个条目与 256 个目标名，纯内存且零业务写入/上游请求，返回原计划字段和 traces |
 | POST `/api/v1/organizer/rules/{id}/plan` | 只读扫描，保存 DRY_RUN/PLANNED，返回 run_id/plan_hash/items、cleanup_mode、execution_supported_item_ids、execution_block_reasons、write_enabled 和 execution:null |
 | GET `/api/v1/organizer/runs/{id}` | 重新验证摘要并读取保存计划，附已有 execution 或 null |

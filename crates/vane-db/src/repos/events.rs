@@ -131,7 +131,7 @@ async fn commit_observation(
         .into_iter()
         .unzip();
     sqlx::query("INSERT INTO task_event_jobs(task_id,file_id,hint)
-        SELECT t.id,h.file_id,h.hint FROM sync_tasks t CROSS JOIN UNNEST($2::varchar[],$3::jsonb[]) AS h(file_id,hint) WHERE t.account_id=$1
+        SELECT t.id,h.file_id,h.hint FROM sync_tasks t CROSS JOIN UNNEST($2::varchar[],$3::jsonb[]) AS h(file_id,hint) WHERE t.account_id=$1 AND t.retired_at IS NULL
         ON CONFLICT(task_id,file_id) DO UPDATE SET hint=EXCLUDED.hint,generation=task_event_jobs.generation+1,pending=TRUE,needs_review=FALSE,issue_code=NULL,next_attempt_at=NOW(),
         pending_since=CASE WHEN task_event_jobs.pending THEN task_event_jobs.pending_since ELSE NOW() END,observed_at=NOW(),updated_at=NOW()")
         .bind(account.as_uuid()).bind(ids).bind(values).execute(&mut *tx).await?;

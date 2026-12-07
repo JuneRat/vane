@@ -136,6 +136,9 @@ pub(super) async fn trigger_path(
         }
     };
     let target = resolve_target(&task, &body.path)?;
+    if task.retired_at().is_some() {
+        return Err(SyncError::TaskRetired(task.id()).into());
+    }
     if !task.enabled() && !body.force {
         return Err(ApiError::from(SyncError::TaskDisabled(task.id())));
     }

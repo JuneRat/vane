@@ -156,6 +156,9 @@ impl From<SyncError> for ApiError {
     fn from(e: SyncError) -> Self {
         match e {
             SyncError::TaskNotFound(_) => ApiError::not_found(e.to_string()),
+            SyncError::TaskRetired(_) => {
+                ApiError::new(StatusCode::CONFLICT, "task_retired", e.to_string())
+            }
             SyncError::TaskDisabled(_) => {
                 ApiError::new(StatusCode::CONFLICT, "task_disabled", e.to_string())
             }
@@ -1022,4 +1025,12 @@ mod tests {
             quota_config: serde_json::Value::Null,
         }
     }
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ResourcePage {
+    #[serde(default)]
+    retired: bool,
+    after: Option<Uuid>,
 }

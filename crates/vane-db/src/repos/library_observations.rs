@@ -16,6 +16,7 @@ use vane_library::{
 #[derive(Debug, FromRow, serde::Serialize)]
 pub struct Observation {
     pub request_id: Uuid,
+    pub details_archived_at: Option<OffsetDateTime>,
     pub started_at: OffsetDateTime,
     pub completed_at: Option<OffsetDateTime>,
     pub pages: i32,
@@ -151,6 +152,66 @@ pub async fn complete(pool: &PgPool, id: Uuid) -> Result<(), DbError> {
     sqlx::query("UPDATE library_observations SET state='complete',completed_at=COALESCE(completed_at,now()),updated_at=now() WHERE request_id=$1 AND state<>'gap'")
         .bind(id).execute(pool).await?;
     Ok(())
+}
+
+/// Retain request identity and coverage summary, trim only superseded complete
+/// evidence. One pass locks one observation and removes at most 1000 objects.
+pub async fn prune_details(pool: &PgPool, days: u32, count: u32) -> Result<u64, DbError> {
+    if days > 36500 || count > 10_000_000 {
+        return Err(DbError::invariant("invalid history retention bounds"));
+    }
+    if days == 0 && count == 0 {
+        return Ok(0);
+    }
+    let mut tx = pool.begin().await?;
+    let saved: Option<Observation> = sqlx::query_as("WITH ranked AS (
+        SELECT q.id,row_number() OVER(PARTITION BY q.task_id ORDER BY o.completed_at DESC,q.id DESC) AS rank
+        FROM library_requests q JOIN library_observations o ON o.request_id=q.id WHERE q.status='succeeded' AND o.state='complete'
+    ) SELECT o.* FROM library_observations o JOIN library_requests q ON q.id=o.request_id
+        JOIN ranked k ON k.id=q.id JOIN sync_runs r ON r.id=q.id
+        WHERE r.status='COMPLETED' AND r.finished_at IS NOT NULL
+        AND (($1>0 AND o.completed_at<NOW()-make_interval(days=>$1)) OR ($2>0 AND k.rank>$2))
+        AND NOT EXISTS(SELECT 1 FROM library_coverage c WHERE c.request_id=q.id)
+        AND NOT EXISTS(SELECT 1 FROM library_missing m WHERE m.last_observation_id=q.id)
+        AND NOT EXISTS(SELECT 1 FROM pending_deletes p WHERE p.sync_run_id=q.id)
+        AND (o.details_archived_at IS NULL OR EXISTS(SELECT 1 FROM library_observation_objects p WHERE p.request_id=q.id))
+        ORDER BY o.completed_at,o.request_id LIMIT 1 FOR UPDATE OF o,q,r SKIP LOCKED")
+        .bind(days as i32).bind(i64::from(count)).fetch_optional(&mut *tx).await?;
+    let Some(saved) = saved else {
+        return Ok(0);
+    };
+    if !saved.progress()?.complete() {
+        return Err(DbError::invariant("invalid archive observation"));
+    }
+    // Recheck after row locks: a reference may have committed while this SELECT
+    // waited for a previously acquired observation SHARE lock.
+    let protected: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM library_coverage WHERE request_id=$1) OR EXISTS(SELECT 1 FROM library_missing WHERE last_observation_id=$1) OR EXISTS(SELECT 1 FROM pending_deletes WHERE sync_run_id=$1)").bind(saved.request_id).fetch_one(&mut *tx).await?;
+    if protected {
+        return Ok(0);
+    }
+
+    if saved.details_archived_at.is_none() {
+        let total: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM library_observation_objects WHERE request_id=$1",
+        )
+        .bind(saved.request_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if total != saved.next_offset {
+            return Err(DbError::invariant("archive observation facts mismatch"));
+        }
+        sqlx::query(
+            "UPDATE library_observations SET details_archived_at=now() WHERE request_id=$1",
+        )
+        .bind(saved.request_id)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let removed = sqlx::query("DELETE FROM library_observation_objects WHERE (request_id,file_id) IN (
+        SELECT request_id,file_id FROM library_observation_objects WHERE request_id=$1 ORDER BY file_id LIMIT 1000)")
+        .bind(saved.request_id).execute(&mut *tx).await?.rows_affected();
+    tx.commit().await?;
+    Ok(removed)
 }
 
 pub async fn seed(pool: &PgPool, binding: &Binding) -> Result<(), DbError> {
@@ -341,22 +402,33 @@ pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
     if !exists {
         return Ok(0);
     }
-    let invalid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM library_observations o JOIN library_requests q ON q.id=o.request_id
+    let has_archive: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='library_observations' AND column_name='details_archived_at')").fetch_one(pool).await?;
+    let archive_validation = if has_archive {
+        "(o.details_archived_at IS NULL AND o.next_offset<>(SELECT count(*) FROM library_observation_objects p WHERE p.request_id=o.request_id)) OR (o.details_archived_at IS NOT NULL AND (o.state<>'complete' OR q.status<>'succeeded' OR r.status<>'COMPLETED' OR r.finished_at IS NULL OR o.next_offset<(SELECT count(*) FROM library_observation_objects p WHERE p.request_id=o.request_id) OR EXISTS(SELECT 1 FROM library_coverage c WHERE c.request_id=o.request_id) OR EXISTS(SELECT 1 FROM library_missing m WHERE m.last_observation_id=o.request_id)))"
+    } else {
+        "o.next_offset<>(SELECT count(*) FROM library_observation_objects p WHERE p.request_id=o.request_id)"
+    };
+    let invalid:bool=sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM library_observations o JOIN library_requests q ON q.id=o.request_id
         LEFT JOIN sync_runs r ON r.id=q.id WHERE q.scope_kind<>'directory' OR r.scope_kind<>'directory' OR r.id IS NULL
         OR r.task_id<>q.task_id OR r.scope_path IS DISTINCT FROM q.target->>'relative_path'
         OR r.requested_target_id IS DISTINCT FROM q.target->>'directory_id'
         OR (r.finished_at IS NULL AND r.bfs_checkpoint->>'directory_observation' IS DISTINCT FROM 'true')
-        OR o.next_offset<>(SELECT count(*) FROM library_observation_objects p WHERE p.request_id=o.request_id))")
+        OR {archive_validation})"))
         .fetch_one(pool).await?;
     if invalid {
         return Err(DbError::invariant(
             "invalid library observation recovery binding",
         ));
     }
+    let projection = if has_archive {
+        "*"
+    } else {
+        "*, NULL::timestamptz AS details_archived_at"
+    };
     let mut after = None;
     let mut count = 0;
     loop {
-        let rows:Vec<Observation>=sqlx::query_as("SELECT * FROM library_observations WHERE ($1::uuid IS NULL OR request_id>$1) ORDER BY request_id LIMIT 100")
+        let rows:Vec<Observation>=sqlx::query_as(&format!("SELECT {projection} FROM library_observations WHERE ($1::uuid IS NULL OR request_id>$1) ORDER BY request_id LIMIT 100"))
             .bind(after).fetch_all(pool).await?;
         if rows.is_empty() {
             return Ok(count);

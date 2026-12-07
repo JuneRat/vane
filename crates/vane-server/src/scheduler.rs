@@ -232,6 +232,28 @@ impl Scheduler {
     pub async fn tick(&self) {
         self.app.events.spawn_tick(Arc::clone(&self.app));
         let cfg = self.app.cfg();
+        for result in [
+            vane_db::repos::library_observations::prune_details(
+                &self.app.pool,
+                cfg.sync_runs_retention_days,
+                cfg.sync_runs_retention_count,
+            )
+            .await,
+            vane_db::repos::organizer_executions::prune_audit_details(
+                &self.app.pool,
+                cfg.sync_runs_retention_days,
+                cfg.sync_runs_retention_count,
+            )
+            .await,
+        ] {
+            match result {
+                Ok(rows) if rows > 0 => {
+                    tracing::info!(rows, "expired business history detail archived")
+                }
+                Err(_) => tracing::warn!("business history archive failed"),
+                _ => {}
+            }
+        }
         match vane_db::repos::sync_runs::prune_history(
             &self.app.pool,
             cfg.sync_runs_retention_days,

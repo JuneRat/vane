@@ -13,7 +13,9 @@ import { executionStatuses, type OrganizerExecution, type OrganizerPlan, type Or
 
 export function OrganizerPage() {
   const { call } = useConsole();
-  const rules = usePollingQuery<OrganizerRules>(call, "/api/v1/organizer/rules");
+  const [showRetired, setShowRetired] = useState(false);
+  const [after, setAfter] = useState<string | null>(null);
+  const rules = usePollingQuery<OrganizerRules>(call, `/api/v1/organizer/rules${showRetired ? `?retired=true${after ? `&after=${after}` : ""}` : ""}`);
   const accounts = usePollingQuery<Account[]>(call, "/api/v1/accounts");
   const [editor, setEditor] = useState<OrganizerRule | "new" | null>(null);
   const [plan, setPlan] = useState<OrganizerPlan | null>(null);
@@ -32,23 +34,25 @@ export function OrganizerPage() {
     finally { if (!controller.signal.aborted) setBusy(null); pending.current = null; }
   };
   return <div className="space-y-4">
-    <Card title="收件箱整理规则" description="指定收件箱 → 归档目录，使用可编辑正则管道预演并确认整理。" actions={<Button disabled={!!busy || !accounts.data?.length} onClick={() => setEditor("new")}>新增规则</Button>}>
+    <Card title="收件箱整理规则" description="指定收件箱 → 归档目录，使用可编辑正则管道预演并确认整理。" actions={<><Button variant="ghost" onClick={() => {setShowRetired(!showRetired); setAfter(null);}}>{showRetired ? "日常规则" : "退役历史"}</Button><Button disabled={!!busy || !accounts.data?.length} onClick={() => setEditor("new")}>新增规则</Button></>}>
       <p className="mb-4 rounded-lg border border-warn-line bg-warn-soft p-3 text-xs text-warn">{rules.data?.write_enabled ? "云端写入已开放。KEEP 支持预演识别的视频和已绑定字幕；多视频逐个核验，保留杂项和原目录。" : "云端整理写入开关已关闭。可以试跑规则、预演和查询执行记录。"}</p>
       {(rules.error || error) && <p role="alert" className="mb-3 text-xs text-danger wrap-anywhere">{error || rules.error}</p>}
       {rules.loading && <p role="status" className="text-xs text-muted">正在读取整理规则…</p>}
       {rules.data?.rules.length === 0 && <p className="text-sm text-muted">还没有整理规则。新增规则后可试跑样本，再预演收件箱。</p>}
       <div className="space-y-3">{rules.data?.rules.map((rule) => <section key={rule.id} className="min-w-0 rounded-lg border border-line p-3">
-        <div className="flex flex-wrap items-start justify-between gap-2"><h3 className="text-sm font-semibold text-ink wrap-anywhere">{rule.name}</h3><Badge>{rule.config.cleanup_mode}</Badge></div>
+        <div className="flex flex-wrap items-start justify-between gap-2"><h3 className="text-sm font-semibold text-ink wrap-anywhere">{rule.name}</h3><Badge>{rule.retired_at ? "已退役" : rule.enabled === false ? "已停用" : rule.config.cleanup_mode}</Badge></div>
         <p className="mt-1 text-xs text-secondary wrap-anywhere"><code>{rule.source_dir_path}</code> → <code>{rule.target_dir_path}</code></p>
         {rule.latest_run && <p className="mt-2 text-xs text-muted">最近预演：预演就绪 {rule.latest_run.stats.ready} / {rule.latest_run.stats.items} 项</p>}
         <div className="mt-3 flex flex-wrap gap-2">
-          <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => setEditor(rule)}>编辑</Button>
-          <Button size="sm" loading={busy === rule.id} disabled={!!busy} onClick={() => void work(rule.id, async (signal) => { setPlan(null); const result = await call<OrganizerPlan>(`/api/v1/organizer/rules/${rule.id}/plan`, "POST", undefined, signal); if (!signal.aborted) setPlan(result); await rules.reload(); })}>预演整理计划</Button>
+          <Button size="sm" variant="secondary" disabled={!!busy || !!rule.retired_at} onClick={() => setEditor(rule)}>编辑</Button>
+          <Button size="sm" loading={busy === rule.id} disabled={!!busy || !!rule.retired_at || rule.enabled === false} onClick={() => void work(rule.id, async (signal) => { setPlan(null); const result = await call<OrganizerPlan>(`/api/v1/organizer/rules/${rule.id}/plan`, "POST", undefined, signal); if (!signal.aborted) setPlan(result); await rules.reload(); })}>预演整理计划</Button>
           {rule.latest_run && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void work(rule.id, async (signal) => { setPlan(null); const result = await call<OrganizerPlan>(`/api/v1/organizer/runs/${rule.latest_run!.run_id}`, "GET", undefined, signal); if (!signal.aborted) setPlan(result); })}>查看最近计划</Button>}
           <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setHistoryRule(rule.id)}>执行记录</Button>
-          <Button size="sm" variant="ghost" disabled={!!busy} onClick={async () => { if (!await confirmAction(`删除规则“${rule.name}”及其预演记录？网盘文件保持不变。`)) return; void work(rule.id, async (signal) => { await call(`/api/v1/organizer/rules/${rule.id}`, "DELETE", undefined, signal); setPlan(null); await rules.reload(); }); }}>删除规则</Button>
+          {!rule.retired_at && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void work(rule.id, async (signal) => { await call(`/api/v1/organizer/rules/${rule.id}`, "PATCH", {enabled: rule.enabled === false}, signal); await rules.reload(); })}>{rule.enabled === false ? "启用规则" : "停用规则"}</Button>}
+          <Button size="sm" variant="ghost" disabled={!!busy || !!rule.retired_at} onClick={async () => { if (!await confirmAction(`永久退役规则“${rule.name}”？保留所有计划、执行与占用依据，不能重新启用。`)) return; void work(rule.id, async (signal) => { await call(`/api/v1/organizer/rules/${rule.id}`, "DELETE", undefined, signal); setPlan(null); await rules.reload(); }); }}>退役规则</Button>
         </div>
       </section>)}</div>
+      {showRetired && <div className="flex gap-2 mt-3"><Button variant="ghost" size="sm" disabled={!after} onClick={() => setAfter(null)}>第一页</Button><Button variant="ghost" size="sm" disabled={!rules.data?.next} onClick={() => setAfter(rules.data!.next!)}>下一页</Button></div>}
     </Card>
     {plan && <Card title="预演整理计划" description="可勾选预演就绪项；满足执行条件后才能确认整理。"><OrganizerPlanView key={plan.plan_hash} plan={plan} selection busy={!!busy} onExecute={async (ids) => {
       const files = plan.items.filter((i) => ids.includes(i.item_id)).flatMap((i) => i.files);

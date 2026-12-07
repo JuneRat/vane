@@ -53,10 +53,12 @@ export type OrganizerDraft = {
   auto_trigger_sync: boolean;
 };
 export type OrganizerRule = OrganizerDraft & {
+  enabled?: boolean;
+  retired_at?: string | null;
   id: string;
   latest_run: { run_id: string; status: string; stats: { ready: number; items: number } } | null;
 };
-export type OrganizerRules = { rules: OrganizerRule[]; write_enabled: boolean; write_block_reason: string | null };
+export type OrganizerRules = { next?: string | null; rules: OrganizerRule[]; write_enabled: boolean; write_block_reason: string | null };
 export type OrganizerEntry = {
   file_id: string;
   parent_id: string;
@@ -89,6 +91,7 @@ export type OrganizerPlan = {
   traces?: NamingTrace[];
 };
 export type OrganizerExecution = {
+  rule_active?: boolean;
   execution_id: string; preview_run_id: string; rule_id: string; plan_hash: string;
   environment: "OFFLINE" | "OPEN115"; revision: string;
   journal_hash?: string;

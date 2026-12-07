@@ -491,11 +491,26 @@ async fn disposition_readonly_recovery_accepts_pre_0026_schema_without_creating_
         let (_, stored) = pending(&fx).await;
         let id = execution_id(&stored);
         fx.app.shutdown(Duration::from_secs(1)).await;
+        // Recreate the actual pre-0026 schema, including removal of later
+        // lifecycle columns. A migration gap is not a valid older backup.
+        sqlx::raw_sql(
+            "DROP FUNCTION freeze_retired_resource() CASCADE;
+             DROP FUNCTION guard_retired_task_admission() CASCADE;
+             DROP FUNCTION guard_archived_observation_reference() CASCADE;
+             DROP INDEX library_observations_archive_idx;
+             ALTER TABLE sync_tasks DROP COLUMN retired_at;
+             ALTER TABLE organizer_rules DROP COLUMN enabled, DROP COLUMN retired_at;
+             ALTER TABLE library_observations DROP COLUMN details_archived_at;
+             ALTER TABLE organizer_execution_checkpoints DROP COLUMN details_archived_at;",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         sqlx::query("DROP TABLE organizer_execution_dispositions")
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("DELETE FROM _sqlx_migrations WHERE version=26")
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version>=26")
             .execute(&pool)
             .await
             .unwrap();

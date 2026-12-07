@@ -1717,6 +1717,9 @@ impl SyncEngine {
             .ok_or(SyncError::TaskNotFound(task_id))?;
         let watermark = row.incremental_watermark;
         let task = SyncTask::try_from(row)?;
+        if task.retired_at().is_some() {
+            return Err(SyncError::TaskRetired(task_id));
+        }
         if !task.enabled() && !opts.force {
             return Err(SyncError::TaskDisabled(task_id));
         }

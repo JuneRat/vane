@@ -110,7 +110,7 @@ async fn binding(app: &App, plan: &OrganizerPlan) -> Result<AccountInfo> {
         .await?
         .ok_or(ExecutionError::BindingChanged)?
         .rule()?;
-    if rule.binding()? != *b {
+    if !rule.runnable() || rule.binding()? != *b {
         return Err(ExecutionError::BindingChanged);
     }
     let account = AccountId::from_uuid(
@@ -399,6 +399,13 @@ async fn reserve_resume(
             Status::Completed | Status::Failed
         ) {
             return Err(ExecutionError::AlreadyStarted);
+        }
+        let current = rules::get(&app.pool, rule)
+            .await?
+            .ok_or(ExecutionError::BindingChanged)?
+            .rule()?;
+        if !current.runnable() {
+            return Err(ExecutionError::BindingChanged);
         }
         let claims = repo::claims(&app.pool, id).await?;
         let task_guards = claim_locks(app, &claims).await?;

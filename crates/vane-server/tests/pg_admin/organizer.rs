@@ -4,7 +4,7 @@ use serde_json::json;
 use uuid::Uuid;
 use vane_db::repos::organizer;
 
-fn chains(fx: &Fixture) {
+pub(super) fn chains(fx: &Fixture) {
     *fx.storage.ancestors.lock().unwrap() = Some(vec![
         (
             "10".into(),
@@ -33,12 +33,12 @@ fn chains(fx: &Fixture) {
     ]);
 }
 
-fn draft(account: AccountId) -> serde_json::Value {
+pub(super) fn draft(account: AccountId) -> serde_json::Value {
     json!({"name":"Inbox rule","account_id":account.to_string(),"source_dir_id":"10","source_dir_path":"/Inbox",
         "target_dir_id":"20","target_dir_path":"/Archive","config":{"cleanup_mode":"DELETE"}})
 }
 
-async fn create(fx: &Fixture, account: AccountId) -> Uuid {
+pub(super) async fn create(fx: &Fixture, account: AccountId) -> Uuid {
     let (status, body) = admin_call(
         fx.app.clone(),
         "POST",
@@ -86,7 +86,7 @@ async fn organizer_crud_preview_persistence_and_write_gate() {
         let (status,original)=admin_call(fx.app.clone(),"GET",&format!("/api/v1/organizer/runs/{run}"),Some(TOKEN),None).await;
         assert_eq!(status,200);assert_eq!(original,plan);
         let (status,_)=admin_call(fx.app.clone(),"DELETE",&format!("/api/v1/organizer/rules/{id}"),Some(TOKEN),None).await;
-        assert_eq!(status,204);assert!(organizer::get_plan(&pool,Uuid::parse_str(run).unwrap()).await.unwrap().is_none());
+        assert_eq!(status,204);assert!(organizer::get_plan(&pool,Uuid::parse_str(run).unwrap()).await.unwrap().is_some());
         fx.app.shutdown(Duration::from_secs(1)).await;
     }).await;
 }

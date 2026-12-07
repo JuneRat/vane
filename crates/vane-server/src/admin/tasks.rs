@@ -71,6 +71,8 @@ pub(super) struct SyncTaskOut {
     /// Incremental-run schedule (P2-1.3); normalised like `cron_expr`.
     pub(super) incremental_cron_expr: Option<String>,
     pub(super) enabled: bool,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub(super) retired_at: Option<OffsetDateTime>,
     pub(super) last_run_seq: u64,
     /// Newest `user_utime` ingested by a finished incremental run; read-only.
     #[serde(with = "time::serde::rfc3339::option")]
@@ -96,7 +98,8 @@ pub(super) fn task_snapshot(
 ) -> ApiResult<SyncTaskOut> {
     let watermark = row.incremental_watermark;
     let (task, seq) = sync_tasks::to_domain(row)?;
-    let has_records = summary["has_records"].as_bool().unwrap_or(false);
+    let has_records =
+        task.retired_at().is_some() || summary["has_records"].as_bool().unwrap_or(false);
     if let Some(object) = summary.as_object_mut() {
         object.remove("has_records");
     }
@@ -115,6 +118,7 @@ pub(super) fn task_snapshot(
         cron_expr: task.cron_expr().map(str::to_owned),
         incremental_cron_expr: task.incremental_cron_expr().map(str::to_owned),
         enabled: task.enabled(),
+        retired_at: task.retired_at(),
         last_run_seq: seq,
         incremental_watermark: watermark,
         has_records,
@@ -239,16 +243,34 @@ pub(super) fn apply_fields(task: SyncTask, fields: &SyncTaskFields) -> ApiResult
 
 pub(super) async fn tasks_list(
     State(state): State<Arc<AdminState>>,
-) -> ApiResult<Json<Vec<SyncTaskOut>>> {
+    Query(page): Query<ResourcePage>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if page.retired {
+        let mut rows = sync_tasks::retired_page(&state.app.pool, page.after).await?;
+        let next = if rows.len() > 100 {
+            rows.pop();
+            rows.last().map(|r| r.id)
+        } else {
+            None
+        };
+        let items = rows
+            .into_iter()
+            .map(|r| task_snapshot(r, serde_json::json!({})))
+            .collect::<ApiResult<Vec<_>>>()?;
+        return Ok(Json(serde_json::json!({"items":items,"next":next})));
+    }
     let rows = vane_db::repos::console::tasks(&state.app.pool).await?;
     let mut summaries = vane_db::repos::console::task_summaries(&state.app.pool, None).await?;
     Ok(Json(
-        rows.into_iter()
-            .map(|r| {
-                let summary = summaries.remove(&r.id).unwrap_or_default();
-                task_snapshot(r, summary)
-            })
-            .collect::<ApiResult<_>>()?,
+        serde_json::to_value(
+            rows.into_iter()
+                .map(|r| {
+                    let summary = summaries.remove(&r.id).unwrap_or_default();
+                    task_snapshot(r, summary)
+                })
+                .collect::<ApiResult<Vec<_>>>()?,
+        )
+        .map_err(|_| ApiError::internal("task encoding failed"))?,
     ))
 }
 
@@ -352,6 +374,9 @@ pub(super) async fn task_patch_locked(
     let current = sync_tasks::get(&app.pool, task_id)
         .await?
         .ok_or_else(|| ApiError::not_found("sync task"))?;
+    if current.retired_at().is_some() {
+        return Err(SyncError::TaskRetired(task_id).into());
+    }
     let has_records = sync_tasks::has_records(&app.pool, task_id).await?;
     let ownership_changed = body
         .account_id
@@ -467,24 +492,7 @@ pub(super) async fn task_delete(
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
     with_try_lock(&state.app.locks, LockDomain::SyncTask, id, async {
-        let deleted = sync_tasks::delete(&state.app.pool, TaskId::from_uuid(id))
-            .await
-            .map_err(|error| match &error {
-                vane_db::DbError::ForeignKeyViolation(constraint)
-                    if matches!(
-                        constraint.as_str(),
-                        "organizer_sync_requests_task_id_fkey"
-                            | "organizer_sync_requests_sync_run_id_fkey"
-                    ) =>
-                {
-                    ApiError::new(
-                        StatusCode::CONFLICT,
-                        "task_sync_handoff_retained",
-                        "task is referenced by retained organizer sync requests",
-                    )
-                }
-                _ => ApiError::from(error),
-            })?;
+        let deleted = sync_tasks::retire(&state.app.pool, TaskId::from_uuid(id)).await?;
         if !deleted {
             return Err(ApiError::not_found("sync task"));
         }
@@ -672,6 +680,9 @@ pub(super) async fn task_run(
         directory,
     } = body.map(|Json(r)| r).unwrap_or_default();
     let mode = parse_run_mode(mode.as_deref())?;
+    if task.retired_at().is_some() {
+        return Err(SyncError::TaskRetired(task_id).into());
+    }
     if !task.enabled() && !force {
         // Refuse here instead of spawning a run that would only fail.
         return Err(ApiError::from(SyncError::TaskDisabled(task_id)));

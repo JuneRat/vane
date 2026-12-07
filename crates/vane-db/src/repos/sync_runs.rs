@@ -168,7 +168,7 @@ async fn allocate_run(
     let mut tx = pool.begin().await?;
     let id = allocation.id;
     let run_seq: i64 = sqlx::query_scalar(
-        "UPDATE sync_tasks SET last_run_seq = last_run_seq + 1, updated_at = NOW() WHERE id = $1 RETURNING last_run_seq",
+        "UPDATE sync_tasks SET last_run_seq = last_run_seq + 1, updated_at = NOW() WHERE id = $1 AND retired_at IS NULL RETURNING last_run_seq",
     )
     .bind(task_id.as_uuid())
     .fetch_optional(&mut *tx)

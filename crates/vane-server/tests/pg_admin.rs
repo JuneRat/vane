@@ -15,6 +15,8 @@ mod diagnostic_cases;
 mod event_cases;
 #[path = "pg_admin/library.rs"]
 mod library_cases;
+#[path = "pg_admin/lifecycle.rs"]
+mod lifecycle_cases;
 #[path = "pg_admin/files.rs"]
 mod managed_file_cases;
 #[path = "pg_admin/observability.rs"]
@@ -910,7 +912,7 @@ async fn sync_tasks_validate_roots_and_freeze_ownership_after_records() {
     )
     .await;
     assert_eq!(status, 409);
-    // Delete frees the roots.
+    // Retirement keeps the task identity and root ownership.
     let (status, _) = admin_call(
         Arc::clone(app),
         "DELETE",
@@ -920,7 +922,7 @@ async fn sync_tasks_validate_roots_and_freeze_ownership_after_records() {
     )
     .await;
     assert_eq!(status, 204);
-    let (status, _) = admin_call(
+    let (status, retired) = admin_call(
         Arc::clone(app),
         "GET",
         &format!("/api/v1/sync-tasks/{b_id}"),
@@ -928,19 +930,22 @@ async fn sync_tasks_validate_roots_and_freeze_ownership_after_records() {
         None,
     )
     .await;
-    assert_eq!(status, 404);
+    assert_eq!(status, 200, "{retired}");
+    assert_eq!(retired["enabled"], false);
+    assert!(retired["retired_at"].is_string(), "{retired}");
+    assert_eq!(retired["local_root"], format!("{root}/b2"));
+    assert_eq!(retired["remote_root_path"], "/media/movies");
     let (status, b) = create(format!("{root}/b2"), "/media/movies".to_owned(), account2).await;
-    assert_eq!(status, 201, "{b}");
-    // The moved task B (now at b2) still owns that root: conflict.
+    assert_eq!(status, 409, "{b}");
     let (status, _) = admin_call(
         Arc::clone(app),
         "DELETE",
-        &format!("/api/v1/sync-tasks/{}", b["id"].as_str().unwrap()),
+        &format!("/api/v1/accounts/{}", account2.as_uuid()),
         Some(TOKEN),
         None,
     )
     .await;
-    assert_eq!(status, 204);
+    assert_eq!(status, 409);
 }
 
 #[tokio::test]

@@ -310,7 +310,7 @@ impl Materializer for Executor<'_> {
             Err(error) => {
                 let issue = match error {
                     SyncError::TaskBusy(_) => Issue::Busy,
-                    SyncError::TaskDisabled(_) => Issue::Disabled,
+                    SyncError::TaskDisabled(_) | SyncError::TaskRetired(_) => Issue::Disabled,
                     _ => Issue::CloudUnavailable,
                 };
                 return store.update(id, State::Waiting, Some(issue)).await;

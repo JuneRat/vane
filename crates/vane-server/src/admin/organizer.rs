@@ -46,6 +46,7 @@ pub(super) struct Patch {
     trash_dir_path: Option<Option<String>>,
     config: Option<OrganizerRuleConfig>,
     auto_trigger_sync: Option<bool>,
+    enabled: Option<bool>,
 }
 fn nullable<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
     Option::<String>::deserialize(d).map(Some)
@@ -84,19 +85,43 @@ fn view(row: &repo::RuleRow, recent: Option<&repo::RunSummary>) -> ApiResult<Val
             .format(&time::format_description::well_known::Rfc3339)
             .map_err(|_| ApiError::internal("时间编码失败"))?
     );
+    v["enabled"] = json!(row.enabled);
+    v["retired_at"] = json!(
+        row.retired_at
+            .map(|t| t.format(&time::format_description::well_known::Rfc3339))
+            .transpose()
+            .map_err(|_| ApiError::internal("时间编码失败"))?
+    );
     v["latest_run"] = json!(recent);
     Ok(v)
 }
 
-pub(super) async fn list(State(state): State<Arc<AdminState>>) -> ApiResult<Json<Value>> {
-    let rows = repo::list(&state.app.pool).await?;
-    let recent = repo::recent(&state.app.pool).await?;
+pub(super) async fn list(
+    State(state): State<Arc<AdminState>>,
+    Query(page): Query<ResourcePage>,
+) -> ApiResult<Json<Value>> {
+    let mut rows = if page.retired {
+        repo::retired_page(&state.app.pool, page.after).await?
+    } else {
+        repo::list(&state.app.pool).await?
+    };
+    let next = if page.retired && rows.len() > 100 {
+        rows.pop();
+        rows.last().map(|r| r.id)
+    } else {
+        None
+    };
+    let recent = repo::recent(
+        &state.app.pool,
+        &rows.iter().map(|r| r.id).collect::<Vec<_>>(),
+    )
+    .await?;
     let rules = rows
         .iter()
         .map(|r| view(r, recent.iter().find(|run| run.rule_id == r.id)))
         .collect::<ApiResult<Vec<_>>>()?;
     Ok(Json(
-        json!({"rules":rules,"write_enabled":state.app.cfg().organizer_write_enabled,"write_block_reason":if state.app.cfg().organizer_write_enabled { None } else { Some("organizer_write_disabled") }}),
+        json!({"rules":rules,"next":next,"write_enabled":state.app.cfg().organizer_write_enabled,"write_block_reason":if state.app.cfg().organizer_write_enabled { None } else { Some("organizer_write_disabled") }}),
     ))
 }
 
@@ -385,10 +410,11 @@ async fn save(app: &App, rule: OrganizerRule, create: bool) -> ApiResult<Value> 
         .map_err(DbError::from)?;
     check.verify(&mut tx).await?;
     if create {
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM organizer_rules")
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(DbError::from)?;
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM organizer_rules WHERE retired_at IS NULL")
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(DbError::from)?;
         if count >= 512 {
             return Err(ApiError::conflict("最多保存 512 条整理规则"));
         }
@@ -423,6 +449,34 @@ pub(super) async fn patch(
         let row = repo::get(&state.app.pool, id)
             .await?
             .ok_or_else(|| ApiError::not_found("rule"))?;
+        if row.retired_at.is_some() {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "organizer_retired",
+                "规则已退役，不能修改或重新启用",
+            ));
+        }
+        if let Some(enabled) = body.enabled
+            && body.name.is_none()
+            && body.account_id.is_none()
+            && body.source_dir_id.is_none()
+            && body.source_dir_path.is_none()
+            && body.target_dir_id.is_none()
+            && body.target_dir_path.is_none()
+            && body.trash_dir_id.is_none()
+            && body.trash_dir_path.is_none()
+            && body.config.is_none()
+            && body.auto_trigger_sync.is_none()
+        {
+            row.rule()?;
+            if !repo::set_enabled(&state.app.pool, id, enabled).await? {
+                return Err(ApiError::not_found("rule"));
+            }
+            let updated = repo::get(&state.app.pool, id)
+                .await?
+                .ok_or_else(|| ApiError::not_found("rule"))?;
+            return view(&updated, None).map(Json);
+        }
         let mut p = row.rule()?.params().clone();
         if let Some(v) = body.name {
             p.name = v;
@@ -454,7 +508,8 @@ pub(super) async fn patch(
         if let Some(v) = body.auto_trigger_sync {
             p.auto_trigger_sync = v;
         }
-        let rule = OrganizerRule::new(p).map_err(|e| ApiError::bad_request(e.to_string()))?;
+        let rule = OrganizerRule::restore_lifecycle(p, body.enabled.unwrap_or(row.enabled), None)
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
         save(&state.app, rule, false).await.map(Json)
     })
     .await
@@ -471,21 +526,11 @@ pub(super) async fn delete(
             .execute(&mut *tx)
             .await
             .map_err(DbError::from)?;
-        let has_execution: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM organizer_executions WHERE rule_id=$1)",
-        )
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(DbError::from)?;
-        if has_execution {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                "organizer_execution_retained",
-                "规则已有执行记录，须保留恢复与审计依据",
-            ));
-        }
-        if !repo::delete(&mut tx, id).await? {
+        let row = repo::get(&state.app.pool, id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("rule"))?;
+        row.rule()?;
+        if !repo::retire(&mut tx, id).await? {
             return Err(ApiError::not_found("rule"));
         }
         tx.commit().await.map_err(DbError::from)?;
@@ -555,6 +600,13 @@ pub(super) async fn plan(
             .await?
             .ok_or_else(|| ApiError::not_found("rule"))?;
         let rule = row.rule()?;
+        if !rule.runnable() {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "organizer_inactive",
+                "规则已停用或退役",
+            ));
+        }
         let p = rule.params();
         let mut extra = vec![p.source_dir_id.as_str(), p.target_dir_id.as_str()];
         extra.extend(p.trash_dir_id.as_deref());
@@ -621,6 +673,11 @@ pub(super) async fn run(
         .await?
         .ok_or_else(|| ApiError::not_found("run"))?;
     let mut value = plan_view(&state.app, id, rule, &plan);
+    let current = repo::get(&state.app.pool, rule)
+        .await?
+        .ok_or_else(|| ApiError::not_found("rule"))?
+        .rule()?;
+    value["write_enabled"] = json!(state.app.cfg().organizer_write_enabled && current.runnable());
     value["execution"] =
         match vane_db::repos::organizer_executions::for_preview(&state.app.pool, id).await? {
             Some(stored) => execution_view(&state.app, &stored).await?,
@@ -733,6 +790,13 @@ async fn execution_view(
     app: &App,
     stored: &vane_db::repos::organizer_executions::StoredExecution,
 ) -> ApiResult<Value> {
+    let rule_id = Uuid::parse_str(&stored.journal.snapshot().rule_id)
+        .map_err(|_| ApiError::internal("invalid rule identity"))?;
+    let rule_active = repo::get(&app.pool, rule_id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("rule"))?
+        .rule()?
+        .runnable();
     let s = stored.journal.snapshot();
     let id = Uuid::parse_str(&s.execution_id)
         .map_err(|_| ApiError::internal("invalid execution identity"))?;
@@ -742,7 +806,7 @@ async fn execution_view(
         "status":s.status.as_str(),"environment":stored.environment.as_str(),"revision":stored.revision.to_string(),
         "plan_hash":s.plan_hash,"selected_item_ids":s.selected_item_ids,"cancel_requested":stored.cancel_requested,
         "failure":s.failure,"steps":s.steps,"commands":stored.journal.commands(),
-        "write_enabled":app.cfg().organizer_write_enabled,"journal_hash":stored.journal.hash().map_err(DbError::from)?,
+        "write_enabled":app.cfg().organizer_write_enabled && rule_active,"rule_active":rule_active,"journal_hash":stored.journal.hash().map_err(DbError::from)?,
         "disposition":disposition.map(|d| d.snapshot().clone())}),
     )
 }

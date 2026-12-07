@@ -743,6 +743,14 @@ fn rule_restoration_validates_ids_and_cleanup_contract() {
     };
     let rule = OrganizerRule::new(params.clone()).unwrap();
     assert_eq!(rule.params().source_dir_id, "9007199254740993");
+    let retired_at = time::OffsetDateTime::UNIX_EPOCH;
+    for retirement in [None, Some(retired_at)] {
+        let inactive = OrganizerRule::restore_lifecycle(params.clone(), false, retirement).unwrap();
+        assert!(!inactive.runnable());
+        assert_eq!(inactive.binding().unwrap(), rule.binding().unwrap());
+        assert_eq!(inactive.retired_at(), retirement);
+    }
+    assert!(OrganizerRule::restore_lifecycle(params.clone(), true, Some(retired_at)).is_err());
     let mut p = params.clone();
     p.source_dir_id = "00".into();
     assert!(OrganizerRule::new(p).is_err());

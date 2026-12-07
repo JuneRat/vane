@@ -13,13 +13,18 @@ use crate::{
     rows::SyncTaskRow,
 };
 
-const COLUMNS: &str = "id, name, account_id, remote_root_id, remote_root_path, local_root, last_run_seq, delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files, sync_options, cron_expr, enabled, incremental_watermark, incremental_cron_expr";
+const COLUMNS: &str = "id, name, account_id, remote_root_id, remote_root_path, local_root, last_run_seq, delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files, sync_options, cron_expr, enabled, incremental_watermark, incremental_cron_expr, retired_at";
 
 /// Insert a task. The caller must already hold the account's task-level lock if
 /// it is mutating an existing task; for inserts the unique indexes are the guard.
 /// `incremental_watermark` starts `NULL` and is advanced only by
 /// [`update_incremental_watermark`].
 pub async fn insert(pool: &PgPool, task: &SyncTask) -> Result<SyncTaskRow> {
+    if task.retired_at().is_some() {
+        return Err(DbError::invariant(
+            "retired task cannot be inserted as active",
+        ));
+    }
     sqlx::query_as::<_, SyncTaskRow>(&format!(
         "INSERT INTO sync_tasks (id, name, account_id, remote_root_id, remote_root_path, local_root,
                                  delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files,
@@ -48,6 +53,11 @@ pub async fn insert(pool: &PgPool, task: &SyncTask) -> Result<SyncTaskRow> {
 
 /// Insert a task inside the caller's root-registry transaction.
 pub async fn insert_in_tx(conn: &mut PgConnection, task: &SyncTask) -> Result<SyncTaskRow> {
+    if task.retired_at().is_some() {
+        return Err(DbError::invariant(
+            "retired task cannot be inserted as active",
+        ));
+    }
     sqlx::query_as::<_, SyncTaskRow>(&format!(
         "INSERT INTO sync_tasks (id, name, account_id, remote_root_id, remote_root_path, local_root,
                                  delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files,
@@ -83,7 +93,7 @@ pub async fn update(pool: &PgPool, task: &SyncTask) -> Result<bool> {
         "UPDATE sync_tasks SET name = $2, delete_budget_config = $3, soft_delete_scans = $4,
                                max_component_bytes = $5, fsync_files = $6, cron_expr = $7, enabled = $8,
                                incremental_cron_expr = $9, sync_options = $10, updated_at = NOW()
-         WHERE id = $1",
+         WHERE id = $1 AND retired_at IS NULL",
     )
     .bind(task.id().as_uuid())
     .bind(task.name())
@@ -111,7 +121,7 @@ pub async fn update_all(pool: &PgPool, task: &SyncTask) -> Result<bool> {
                                 local_root = $6, delete_budget_config = $7, soft_delete_scans = $8,
                                 max_component_bytes = $9, fsync_files = $10, cron_expr = $11, enabled = $12,
                                 incremental_cron_expr = $13, sync_options = $14, updated_at = NOW()
-         WHERE id = $1",
+         WHERE id = $1 AND retired_at IS NULL",
     )
     .bind(task.id().as_uuid())
     .bind(task.name())
@@ -140,7 +150,7 @@ pub async fn update_all_in_tx(conn: &mut PgConnection, task: &SyncTask) -> Resul
                                 local_root = $6, delete_budget_config = $7, soft_delete_scans = $8,
                                 max_component_bytes = $9, fsync_files = $10, cron_expr = $11, enabled = $12,
                                 incremental_cron_expr = $13, sync_options = $14, updated_at = NOW()
-         WHERE id = $1",
+         WHERE id = $1 AND retired_at IS NULL",
     )
     .bind(task.id().as_uuid())
     .bind(task.name())
@@ -209,10 +219,11 @@ pub async fn get_row(pool: &PgPool, id: TaskId) -> Result<Option<SyncTaskRow>> {
 
 /// All tasks, ordered by name.
 pub async fn list(pool: &PgPool) -> Result<Vec<SyncTask>> {
-    let rows: Vec<SyncTaskRow> =
-        sqlx::query_as(&format!("SELECT {COLUMNS} FROM sync_tasks ORDER BY name"))
-            .fetch_all(pool)
-            .await?;
+    let rows: Vec<SyncTaskRow> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM sync_tasks WHERE retired_at IS NULL ORDER BY name"
+    ))
+    .fetch_all(pool)
+    .await?;
     rows.into_iter().map(SyncTask::try_from).collect()
 }
 
@@ -232,6 +243,86 @@ pub async fn local_roots(pool: &PgPool) -> Result<Vec<String>> {
         .fetch_all(pool)
         .await
         .map_err(Into::into)
+}
+
+/// Daily listings exclude retirement; history is explicitly bounded by identity.
+pub async fn retired_page(pool: &PgPool, after: Option<uuid::Uuid>) -> Result<Vec<SyncTaskRow>> {
+    Ok(sqlx::query_as(&format!("SELECT {COLUMNS} FROM sync_tasks WHERE retired_at IS NOT NULL AND ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT 101"))
+        .bind(after).fetch_all(pool).await?)
+}
+
+/// Validate new lifecycle facts read-only, retaining support for older backups.
+pub async fn verify_lifecycle(pool: &PgPool) -> Result<()> {
+    let present: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='sync_tasks' AND column_name='retired_at')").fetch_one(pool).await?;
+    if !present {
+        return Ok(());
+    }
+    let mut after: Option<uuid::Uuid> = None;
+    loop {
+        let rows: Vec<SyncTaskRow> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM sync_tasks WHERE ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT 128"))
+            .bind(after).fetch_all(pool).await?;
+        if rows.is_empty() {
+            break;
+        }
+        for row in rows {
+            after = Some(row.id);
+            SyncTask::try_from(row)?;
+        }
+    }
+    let invalid: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sync_tasks t WHERE t.retired_at IS NOT NULL AND (
+        EXISTS(SELECT 1 FROM library_clients c WHERE c.task_id=t.id AND c.enabled) OR
+        EXISTS(SELECT 1 FROM library_requests q WHERE q.task_id=t.id AND q.status NOT IN ('succeeded','failed','cancelled') AND NOT q.cancel_requested) OR
+        EXISTS(SELECT 1 FROM sync_runs r WHERE r.task_id=t.id AND r.finished_at IS NULL AND NOT r.cancel_requested)))")
+        .fetch_one(pool).await?;
+    if invalid {
+        return Err(DbError::invariant("invalid retired task admission state"));
+    }
+    Ok(())
+}
+
+/// Caller holds SyncTask's session lock. Admission, cancellation and retirement
+/// commit together; unresolved local and organizer effects are never discarded.
+pub async fn retire(pool: &PgPool, id: TaskId) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(crate::lock::lock_key(
+            crate::LockDomain::LibraryAdmission,
+            uuid::Uuid::nil(),
+        ))
+        .execute(&mut *tx)
+        .await?;
+    let row: Option<SyncTaskRow> = sqlx::query_as(&format!(
+        "SELECT {COLUMNS} FROM sync_tasks WHERE id=$1 FOR UPDATE"
+    ))
+    .bind(id.as_uuid())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    let task = SyncTask::try_from(row)?;
+    if task.retired_at().is_none() {
+        sqlx::query(
+            "UPDATE sync_tasks SET enabled=false,retired_at=now(),updated_at=now() WHERE id=$1",
+        )
+        .bind(id.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE library_clients SET enabled=false WHERE task_id=$1")
+            .bind(id.as_uuid())
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("UPDATE library_requests SET cancel_requested=true,retry_after=now(),updated_at=now() WHERE task_id=$1 AND status NOT IN ('succeeded','failed','cancelled')")
+            .bind(id.as_uuid()).execute(&mut *tx).await?;
+        sqlx::query(
+            "UPDATE sync_runs SET cancel_requested=true WHERE task_id=$1 AND finished_at IS NULL",
+        )
+        .bind(id.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Whether the task already owns `media_files`, `sync_runs` or `pending_deletes`

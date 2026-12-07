@@ -189,6 +189,7 @@ impl MediaServerRow {
 /// through [`SyncTaskParams`].
 #[derive(Debug, Clone, PartialEq, FromRow)]
 pub struct SyncTaskRow {
+    pub retired_at: Option<OffsetDateTime>,
     pub id: Uuid,
     pub name: String,
     pub account_id: Uuid,
@@ -215,27 +216,33 @@ impl TryFrom<SyncTaskRow> for SyncTask {
     type Error = DbError;
     fn try_from(r: SyncTaskRow) -> Result<Self> {
         let budget: DeleteBudgetJson = serde_json::from_value(r.delete_budget_config)?;
-        Ok(SyncTask::rehydrate(SyncTaskParams {
-            id: TaskId::from_uuid(r.id),
-            name: r.name,
-            account_id: AccountId::from_uuid(r.account_id),
-            remote_root_id: FileId::new(&r.remote_root_id)?,
-            remote_root_path: RemotePath::new(&r.remote_root_path)?,
-            local_root: path::normalize_local_root(&r.local_root)?,
-            delete_budget: budget.to_budget()?,
-            soft_delete_scans: non_neg_u32("sync_tasks.soft_delete_scans", r.soft_delete_scans)?,
-            path_policy: PathPolicy::new(non_neg_u32(
-                "sync_tasks.max_component_bytes",
-                r.max_component_bytes,
-            )? as usize)?,
-            fsync_files: r.fsync_files,
-            sync_options: vane_core::sync_options::SyncOptions::new(serde_json::from_value(
-                r.sync_options,
-            )?)?,
-            cron_expr: r.cron_expr,
-            incremental_cron_expr: r.incremental_cron_expr,
-            enabled: r.enabled,
-        })?)
+        Ok(SyncTask::restore_lifecycle(
+            SyncTaskParams {
+                id: TaskId::from_uuid(r.id),
+                name: r.name,
+                account_id: AccountId::from_uuid(r.account_id),
+                remote_root_id: FileId::new(&r.remote_root_id)?,
+                remote_root_path: RemotePath::new(&r.remote_root_path)?,
+                local_root: path::normalize_local_root(&r.local_root)?,
+                delete_budget: budget.to_budget()?,
+                soft_delete_scans: non_neg_u32(
+                    "sync_tasks.soft_delete_scans",
+                    r.soft_delete_scans,
+                )?,
+                path_policy: PathPolicy::new(non_neg_u32(
+                    "sync_tasks.max_component_bytes",
+                    r.max_component_bytes,
+                )? as usize)?,
+                fsync_files: r.fsync_files,
+                sync_options: vane_core::sync_options::SyncOptions::new(serde_json::from_value(
+                    r.sync_options,
+                )?)?,
+                cron_expr: r.cron_expr,
+                incremental_cron_expr: r.incremental_cron_expr,
+                enabled: r.enabled,
+            },
+            r.retired_at,
+        )?)
     }
 }
 

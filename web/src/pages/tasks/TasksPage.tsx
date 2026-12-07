@@ -43,6 +43,7 @@ function TaskQuickActions({
   onQuickScan?: () => void;
 }) {
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
+  if (task.retired_at) return null;
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       {onQuickScan && (
@@ -91,6 +92,7 @@ function TaskQuickActions({
 }
 
 function prewarmBadge(task: Task) {
+  if (task.retired_at) return null;
   const s = task.summary;
   if (!s) return null;
   if (s.prewarm_manual_requested || s.prewarm_status === "RUNNING")
@@ -112,6 +114,9 @@ export function TasksPage() {
     route = useRoute(),
     creating = route.id === "new",
     section = route.section || "sync";
+  const [showRetired, setShowRetired] = useState(false);
+  const [historyAfter, setHistoryAfter] = useState<string | null>(null);
+  const retired = usePollingQuery<{items: Task[]; next: string | null}>(call, !route.id && showRetired ? `/api/v1/sync-tasks?retired=true${historyAfter ? `&after=${historyAfter}` : ""}` : null, seconds);
   const [scanTask, setScanTask] = useState<Task | null>(null);
   const [scanDir, setScanDir] = useState("");
 
@@ -130,15 +135,16 @@ export function TasksPage() {
   const { act, revision } = usePageAction(query.reload);
   const task =
     query.data && !Array.isArray(query.data) ? query.data : undefined;
+  const taskList = showRetired ? retired.data?.items : Array.isArray(query.data) ? query.data : undefined;
 
   return (
     <div className="space-y-5">
-      {query.error && (
+      {(query.error || retired.error) && (
         <p
           role="alert"
           className="rounded-lg border border-warn-line bg-warn-soft px-3.5 py-2.5 text-xs text-warn"
         >
-          数据可能过期：{query.error}
+          数据可能过期：{retired.error || query.error}
         </p>
       )}
 
@@ -169,7 +175,7 @@ export function TasksPage() {
                       {task.name}
                     </h2>
                     <Badge tone={task.enabled ? "good" : "neutral"} dot>
-                      {task.enabled ? "已启用" : "已停用"}
+                      {task.retired_at ? "已退役" : task.enabled ? "已启用" : "已停用"}
                     </Badge>
                     {task.summary?.active_run && (
                       <Badge tone="info" dot>
@@ -188,7 +194,7 @@ export function TasksPage() {
               <TaskQuickActions task={task} call={call} act={act} />
             </div>
 
-            {(!task.has_records || task.summary?.server_count === "0") && (
+            {!task.retired_at && (!task.has_records || task.summary?.server_count === "0") && (
               <div
                 className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warn-line bg-warn-soft px-4 py-3 text-xs text-warn"
                 role="note"
@@ -248,7 +254,7 @@ export function TasksPage() {
               onChange={(s) => navigate(`tasks/${task.id}/${s}`)}
             />
 
-            {section === "settings" ? (
+            {task.retired_at ? (<Card title="任务已退役" description="保留文件登记、根绑定和播放映射。未完成工作与待核对证据仍保留，此任务不能重新启用。"><p className="text-xs text-muted">退役时间：{date(task.retired_at)}</p><ButtonLink variant="ghost" href={href("activity/runs", {task_id: task.id})}>查看运行历史</ButtonLink><ButtonLink variant="ghost" href={href("activity/files", {task_id: task.id})}>查看受管文件</ButtonLink></Card>) : section === "settings" ? (
               <TaskEditor
                 key={task.id}
                 task={task}
@@ -304,18 +310,15 @@ export function TasksPage() {
       ) : (
         <Card
           flush
-          title="同步任务"
+          title={showRetired ? "已退役任务" : "同步任务"}
           description="按目录组织入库；直接查看媒体库绑定、MediaInfo 预热状态与异常提醒"
           actions={
-            <Button onClick={() => navigate("tasks/new")}>
-              <Plus size={14} />
-              新建任务
-            </Button>
+            <div className="flex gap-2"><Button variant="ghost" onClick={() => {setShowRetired(!showRetired); setHistoryAfter(null);}}>{showRetired ? "日常任务" : "退役历史"}</Button><Button onClick={() => navigate("tasks/new")}><Plus size={14} />新建任务</Button></div>
           }
         >
-          {Array.isArray(query.data) && query.data.length > 0 ? (
+          {taskList && taskList.length > 0 ? (
             <div className="divide-y divide-line">
-              {query.data.map((t) => {
+              {taskList.map((t) => {
                 const pw = prewarmBadge(t);
                 const bound = t.summary?.bound_servers || [];
                 const conflicts = Number(t.summary?.conflict_count || 0);
@@ -337,7 +340,7 @@ export function TasksPage() {
                           {t.name}
                         </a>
                         <Badge tone={t.enabled ? "good" : "neutral"} dot>
-                          {t.enabled ? "已启用" : "已停用"}
+                          {t.retired_at ? "已退役" : t.enabled ? "已启用" : "已停用"}
                         </Badge>
                         {t.summary?.active_run && (
                           <Badge tone="info" dot>
@@ -457,10 +460,10 @@ export function TasksPage() {
                 );
               })}
             </div>
-          ) : Array.isArray(query.data) ? (
+          ) : taskList ? (
             <EmptyState
               icon={FolderSync}
-              title="还没有同步任务"
+              title={showRetired ? "此页没有退役任务" : "还没有同步任务"}
               description="创建一个同步任务，把 115 目录映射为本地 .strm 并自动绑定 Emby / Jellyfin。"
               action={
                 <Button onClick={() => navigate("tasks/new")}>
@@ -474,6 +477,7 @@ export function TasksPage() {
               正在读取同步任务…
             </p>
           )}
+          {showRetired && <div className="flex gap-2 px-4 pb-3"><Button variant="ghost" size="sm" disabled={!historyAfter} onClick={() => setHistoryAfter(null)}>第一页</Button><Button variant="ghost" size="sm" disabled={!retired.data?.next} onClick={() => setHistoryAfter(retired.data!.next)}>下一页</Button></div>}
         </Card>
       )}
 

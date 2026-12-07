@@ -124,14 +124,25 @@ pub async fn create_client(
     if name.trim().is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
         return Err(Error::Invalid);
     }
+    let mut tx = pool.begin().await.map_err(unavailable)?;
+    let active: Option<bool> =
+        sqlx::query_scalar("SELECT retired_at IS NULL FROM sync_tasks WHERE id=$1 FOR SHARE")
+            .bind(task)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(unavailable)?;
+    if active != Some(true) {
+        return Err(Error::Changed);
+    }
     sqlx::query("INSERT INTO library_clients(id,task_id,name,token_hash) VALUES($1,$2,$3,$4)")
         .bind(id)
         .bind(task)
         .bind(name.trim())
         .bind(hash)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(unavailable)?;
+    tx.commit().await.map_err(unavailable)?;
     Ok(())
 }
 pub async fn revoke(pool: &PgPool, id: Uuid) -> Result<bool, Error> {
@@ -209,6 +220,15 @@ impl Store for PgStore {
             .execute(&mut *tx)
             .await
             .map_err(unavailable)?;
+        let active: Option<bool> =
+            sqlx::query_scalar("SELECT retired_at IS NULL FROM sync_tasks WHERE id=$1 FOR SHARE")
+                .bind(target.binding.task_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(unavailable)?;
+        if active != Some(true) {
+            return Err(Error::Changed);
+        }
         let owner: Option<(Uuid, bool)> =
             sqlx::query_as("SELECT task_id,enabled FROM library_clients WHERE id=$1 FOR SHARE")
                 .bind(caller)

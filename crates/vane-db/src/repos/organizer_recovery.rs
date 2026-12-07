@@ -21,7 +21,7 @@ const TABLES: &[(i64, &str, &str)] = &[
 /// readable without applying newer migrations. Domain records use bounded pages.
 pub async fn verify(pool: &PgPool) -> Result<BTreeMap<&'static str, i64>> {
     let versions: BTreeSet<i64> = sqlx::query_scalar::<_, i64>(
-        "SELECT version FROM _sqlx_migrations WHERE success AND version BETWEEN 19 AND 26",
+        "SELECT version FROM _sqlx_migrations WHERE success AND version BETWEEN 19 AND 27",
     )
     .fetch_all(pool)
     .await?
@@ -67,13 +67,28 @@ pub async fn verify(pool: &PgPool) -> Result<BTreeMap<&'static str, i64>> {
                 break;
             }
             for id in &ids {
-                verify_row(pool, table, *id, versions.contains(&21)).await?;
+                verify_row(
+                    pool,
+                    table,
+                    *id,
+                    versions.contains(&21),
+                    versions.contains(&27),
+                )
+                .await?;
             }
             after = ids.last().copied();
         }
     }
     if versions.contains(&21) {
         verify_audit(pool).await?;
+    }
+    if versions.contains(&27) {
+        let invalid: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM organizer_execution_checkpoints c JOIN organizer_executions e ON e.id=c.execution_id WHERE c.details_archived_at IS NOT NULL AND (
+            e.status<>'COMPLETED' OR c.revision=e.revision OR c.revision=(SELECT min(revision) FROM organizer_execution_checkpoints WHERE execution_id=e.id) OR c.detail_json<>'{\"archived\":true}'::jsonb))")
+            .fetch_one(pool).await?;
+        if invalid {
+            return Err(DbError::invariant("invalid archived organizer audit"));
+        }
     }
     let has_scopes: bool =
         sqlx::query_scalar("SELECT to_regclass('public.organizer_claim_scopes') IS NOT NULL")
@@ -116,11 +131,17 @@ pub async fn verify(pool: &PgPool) -> Result<BTreeMap<&'static str, i64>> {
     Ok(counts)
 }
 
-async fn verify_row(pool: &PgPool, table: &str, id: Uuid, has_controls: bool) -> Result<()> {
+async fn verify_row(
+    pool: &PgPool,
+    table: &str,
+    id: Uuid,
+    has_controls: bool,
+    lifecycle: bool,
+) -> Result<()> {
     let missing = || DbError::invariant("restored organizer record disappeared");
     match table {
         "organizer_rules" => {
-            super::organizer::get(pool, id)
+            super::organizer::get_for_recovery(pool, id, lifecycle)
                 .await?
                 .ok_or_else(missing)?
                 .rule()?;

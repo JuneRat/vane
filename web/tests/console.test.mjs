@@ -1213,3 +1213,66 @@ test("organizer disposition keeps original steps visible and permanently removes
   await page.getByText("移动文件 100", { exact: false }).waitFor();
   assert.deepEqual(writes, ["/api/v1/organizer/rules/org1/plan"]);
 });
+
+test("retired task history paginates and hides every task write action", async (t) => {
+  const retiredTask = task("retired-a", "退役电影", {enabled: false, retired_at: "2026-12-07T00:00:00Z"});
+  const historyReads = [];
+  const page = await consolePage(t, {handle: (req) => {
+    const url=new URL(req.url()); const method=req.method();
+    if (url.pathname === "/api/v1/sync-tasks" && url.searchParams.get("retired") === "true") {
+      historyReads.push(url.searchParams.get("after"));
+      return {json: {items: url.searchParams.has("after") ? [task("retired-b", "退役剧集", {enabled:false,retired_at:retiredTask.retired_at})] : [retiredTask], next: url.searchParams.has("after") ? null : "retired-a"}};
+    }
+    if (url.pathname === "/api/v1/sync-tasks/retired-a" && method === "GET") return {json:retiredTask};
+  }});
+  await go(page,"tasks");
+  await page.getByRole("button",{name:"退役历史",exact:true}).click();
+  await page.getByText("退役电影",{exact:true}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"首次扫描",exact:true}).count(),0);
+  assert.equal(await page.getByRole("button",{name:"增量",exact:true}).count(),0);
+  await page.getByRole("button",{name:"下一页",exact:true}).click();
+  await page.getByText("退役剧集",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"第一页",exact:true}).click();
+  await page.getByText("退役电影",{exact:true}).click();
+  await page.getByText("任务已退役",{exact:true}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"保存任务设置",exact:true}).count(),0);
+  assert.equal(await page.getByRole("button",{name:"增量",exact:true}).count(),0);
+  assert.ok(historyReads.includes("retired-a"));
+  await page.screenshot({path:new URL("../../target/web-console-review/lifecycle-retired-task.png",import.meta.url).pathname,fullPage:true,animations:"disabled"});
+});
+
+test("retired rule history keeps execution access and disables editing planning and reactivation", async (t) => {
+  const retiredRule={...organizerRule,config:organizerConfig,enabled:false,retired_at:"2026-12-07T00:00:00Z"};
+  const page = await consolePage(t,{handle:(req) => {
+    const url=new URL(req.url());
+    if (url.pathname === "/api/v1/organizer/rules" && url.searchParams.get("retired") === "true") return {json:{rules:[retiredRule],next:null,write_enabled:true}};
+  }});
+  await go(page,"storage/organizer");
+  await page.getByRole("button",{name:"退役历史",exact:true}).click();
+  await page.getByText("已退役",{exact:true}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"编辑",exact:true}).isDisabled(),true);
+  assert.equal(await page.getByRole("button",{name:"预演整理计划",exact:true}).isDisabled(),true);
+  assert.equal(await page.getByRole("button",{name:"退役规则",exact:true}).isDisabled(),true);
+  assert.equal(await page.getByRole("button",{name:"启用规则",exact:true}).count(),0);
+  assert.equal(await page.getByRole("button",{name:"执行记录",exact:true}).isEnabled(),true);
+  await page.screenshot({path:new URL("../../target/web-console-review/lifecycle-retired-rule.png",import.meta.url).pathname,fullPage:true,animations:"disabled"});
+});
+
+test("explicit disposition submits the displayed revision and hash and unknown writes remain protected", async (t) => {
+  const e={execution_id:"close-ui",preview_run_id:"p1",rule_id:"org1",plan_hash:organizerPlan.plan_hash,environment:"OPEN115",revision:"7",journal_hash:"a".repeat(64),status:"CANCELLED",cancel_requested:true,selected_item_ids:["i1"],failure:null,write_enabled:false,rule_active:false,steps:[{status:"VERIFIED",created_id:"90"},{status:"PENDING",created_id:null}],commands:[{kind:"CREATE_DIRECTORY",parent_id:"20",name:"ABP-123"},{kind:"MOVE_FILE",file_id:"100",directory_step:0}]};
+  const posts=[];
+  const page=await consolePage(t,{extra:{"/api/v1/organizer/rules":{rules:[{...organizerRule,config:organizerConfig}],write_enabled:false}},handle:(req)=>{
+    const url=new URL(req.url()); const method=req.method(); const body=method === "GET" ? null : req.postDataJSON();
+    if(url.pathname.endsWith("/plan")) return {json:{...organizerPlan,execution:e,cleanup_mode:"KEEP"}};
+    if(url.pathname === "/api/v1/organizer/executions/close-ui/disposition" && method === "POST") {posts.push(body);e.disposition={kind:"abandon_remaining",closed_revision:8};e.revision="8";return {json:e};}
+    if(url.pathname === "/api/v1/organizer/executions/close-ui") return {json:e};
+  }});
+  await go(page,"storage/organizer");
+  await page.getByRole("button",{name:"预演整理计划",exact:true}).click();
+  await page.getByRole("button",{name:"查看此计划的执行",exact:true}).click();
+  await page.getByRole("button",{name:"终止剩余计划",exact:true}).click();
+  await page.getByRole("button",{name:"确认",exact:true}).click();
+  await page.getByText("剩余计划已显式终止，占用已解除。已核验的云端效果保留，此执行不能恢复。",{exact:true}).waitFor();
+  assert.deepEqual(posts,[{kind:"abandon_remaining",expected_revision:7,expected_journal_hash:"a".repeat(64)}]);
+  assert.equal(await page.getByRole("button",{name:"终止剩余计划",exact:true}).count(),0);
+});
