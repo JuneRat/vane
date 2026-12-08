@@ -244,8 +244,14 @@ async fn retention_event_counters_commit_positive_deltas_and_backfill_once() {
             no_tx: false,
         };
         previous.run(&pool).await.unwrap();
-        let (_, t) = task(&pool).await;
-        // The legacy schema predates requested_target_id. Seed its original
+        let a = account(&pool, &key()).await;
+        let t = task_for(&a, &format!("/media/retention-{}", tag()));
+        // Current task repositories also read lifecycle columns added in 0027.
+        sqlx::query("INSERT INTO sync_tasks(id,name,account_id,remote_root_id,remote_root_path,local_root) VALUES($1,$2,$3,$4,$5,$6)")
+            .bind(t.id().as_uuid()).bind(t.name()).bind(a.id().as_uuid())
+            .bind(t.remote_root_id().as_str()).bind(t.remote_root_path().as_str())
+            .bind(t.local_root().as_str()).execute(&pool).await.unwrap();
+        // The legacy run schema predates requested_target_id. Seed its original
         // columns directly; current repositories require the fully migrated schema.
         let mut legacy_runs = Vec::new();
         for (seq,status) in [(1,SyncRunStatus::Completed),(2,SyncRunStatus::PausedCooldown)] {
