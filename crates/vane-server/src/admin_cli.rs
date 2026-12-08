@@ -13,6 +13,8 @@ use vane_core::{
 
 use super::CliError;
 
+mod requests;
+
 const DEFAULT_URL: &str = "http://127.0.0.1:19799/";
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -33,6 +35,11 @@ COMMANDS:
     servers list | show <UUID>
     tasks list | show <UUID> | enable <UUID> | disable <UUID>
     tasks run <UUID> --mode FULL|INCREMENTAL [--directory <DIR>] [--force]
+              [--idempotency-key <KEY>]   reuse a saved key after a lost receipt
+    requests list --task <UUID> [--after <UUID>]   newest first, up to 100 per page
+    requests show <UUID> --task <UUID> | cancel <UUID> --task <UUID>
+    requests wait <UUID> --task <UUID> [--poll-secs <N>] [--wait-secs <N>]
+                    poll: 1–60 (default 2); wait: 1–86400 (default 300)
     runs list [--task <UUID>] [--status <STATUS>] [--mode <MODE>]
               [--before <UUID>] [--limit <N>]   N: 1–200 (default 20)
     runs show <UUID> | cancel <UUID>
@@ -48,9 +55,12 @@ AUTH:
 
 OUTPUT:
     One JSON value on stdout. HTTP 202 means accepted, not finished.
+    requests wait follows request state even before a run is allocated.
+    Its exit codes: 0 succeeded; 3 failed; 4 cancelled; 5 needs_review; 6 deadline.
+    A wait deadline never cancels server work; use requests cancel explicitly.
     runs wait polls RUNNING/PAUSED_COOLDOWN, prints the last run at its wait deadline.
-    Exit 0: request succeeded, or wait reached COMPLETED.
-    Exit 1: runtime/config error, wait timeout, or other terminal run status.
+    Other commands exit 0 on HTTP success; runs wait only on COMPLETED.
+    Exit 1: runtime/config/protocol error, or unsuccessful runs wait.
     Exit 2: malformed arguments. Errors on stderr omit remote messages and secrets.
     Requests never follow redirects or automatically retry writes.
 ";
@@ -65,10 +75,23 @@ enum AdminCommand {
     Help,
     Request(Request),
     Wait {
-        request: Request,
+        request: Box<Request>,
+        target: WaitTarget,
         poll: Duration,
         wait: Duration,
     },
+}
+
+#[derive(Clone, Copy)]
+enum WaitTarget {
+    Run(uuid::Uuid),
+    Library { task: uuid::Uuid, id: uuid::Uuid },
+}
+
+enum WaitOutcome {
+    Pending,
+    Succeeded,
+    Failed(WaitFailure),
 }
 
 #[derive(Debug)]
@@ -177,6 +200,7 @@ impl Invocation {
                     AdminCommand::Request(resource_request(resource, args)?)
                 }
                 "runs" => runs_command(args)?,
+                "requests" => requests::command(args)?,
                 "recovery" => {
                     let request = match args.take()? {
                         "status" => Request::get("api/v1/recovery"),
@@ -256,11 +280,18 @@ fn task_run(path: String, mut args: Arguments<'_>) -> Result<Request, CliError> 
     let mut run_mode = None;
     let mut directory = None;
     let mut force = None;
+    let mut key = None;
     while !args.0.is_empty() {
         match args.take()? {
             "--mode" => unique(&mut run_mode, mode(args.take()?)?)?,
             "--directory" => unique(&mut directory, args.take()?.to_owned())?,
             "--force" => unique(&mut force, true)?,
+            "--idempotency-key" => {
+                let value = args.take()?;
+                vane_library::validate_key(value)
+                    .map_err(|_| invalid("invalid admin idempotency key"))?;
+                unique(&mut key, value.to_owned())?;
+            }
             _ => return Err(invalid("unknown admin run option")),
         }
     }
@@ -270,7 +301,8 @@ fn task_run(path: String, mut args: Arguments<'_>) -> Result<Request, CliError> 
             let dir = directory
                 .as_deref()
                 .ok_or_else(|| invalid("FULL requires --directory; / selects the task root"))?;
-            if dir.chars().any(char::is_control)
+            if dir.contains('\\')
+                || dir.chars().any(char::is_control)
                 || (dir != "/" && vane_core::path::validate_relative_path(dir).is_err())
             {
                 return Err(invalid("invalid task-relative scan directory"));
@@ -283,6 +315,9 @@ fn task_run(path: String, mut args: Arguments<'_>) -> Result<Request, CliError> 
     let mut body = json!({"mode":run_mode.as_str(), "force":force.unwrap_or(false)});
     if let Some(directory) = directory {
         body["directory"] = Value::String(directory);
+    }
+    if let Some(key) = key {
+        body["idempotency_key"] = Value::String(key);
     }
     Ok(Request::new(
         Method::POST,
@@ -330,7 +365,8 @@ fn runs_command(mut args: Arguments<'_>) -> Result<AdminCommand, CliError> {
             }
         }
         return Ok(AdminCommand::Wait {
-            request: Request::get(path),
+            request: Box::new(Request::get(path)),
+            target: WaitTarget::Run(run),
             poll: Duration::from_secs(poll.unwrap_or(2)),
             wait: Duration::from_secs(wait.unwrap_or(300)),
         });
@@ -383,6 +419,8 @@ enum AdminError {
     Json,
     #[error("invalid admin run response")]
     Run,
+    #[error("invalid admin library request response")]
+    LibraryRequest,
     #[error("could not write admin output")]
     Output,
 }
@@ -486,6 +524,7 @@ impl AdminClient {
             }),
             AdminCommand::Wait {
                 request,
+                target,
                 poll,
                 wait,
             } => {
@@ -497,40 +536,22 @@ impl AdminClient {
                         Err(_) => {
                             return Ok(AdminOutput {
                                 value: last,
-                                failure: Some(WaitFailure::Timeout),
+                                failure: Some(target.timeout()),
                             });
                         }
                     };
-                    let status: SyncRunStatus = value["status"]
-                        .as_str()
-                        .and_then(|s| s.parse().ok())
-                        .ok_or(AdminError::Run)?;
-                    // Refuse a misrouted response instead of waiting on a different run.
-                    let run_id = value["id"]
-                        .as_str()
-                        .and_then(|s| s.parse::<uuid::Uuid>().ok());
-                    let expected = request
-                        .path
-                        .rsplit('/')
-                        .next()
-                        .and_then(|s| s.parse::<uuid::Uuid>().ok());
-                    if run_id.is_none() || run_id != expected {
-                        return Err(AdminError::Run);
-                    }
-                    match status {
-                        SyncRunStatus::Running | SyncRunStatus::PausedCooldown => {
-                            last = Some(value)
-                        }
-                        SyncRunStatus::Completed => {
+                    match target.observe(&value)? {
+                        WaitOutcome::Pending => last = Some(value),
+                        WaitOutcome::Succeeded => {
                             return Ok(AdminOutput {
                                 value: Some(value),
                                 failure: None,
                             });
                         }
-                        other => {
+                        WaitOutcome::Failed(failure) => {
                             return Ok(AdminOutput {
                                 value: Some(value),
-                                failure: Some(WaitFailure::Terminal(other)),
+                                failure: Some(failure),
                             });
                         }
                     }
@@ -540,7 +561,7 @@ impl AdminClient {
                     {
                         return Ok(AdminOutput {
                             value: last,
-                            failure: Some(WaitFailure::Timeout),
+                            failure: Some(target.timeout()),
                         });
                     }
                 }
@@ -550,6 +571,37 @@ impl AdminClient {
                 failure: None,
             }),
         }
+    }
+}
+
+impl WaitTarget {
+    fn timeout(self) -> WaitFailure {
+        match self {
+            Self::Run(_) => WaitFailure::Timeout,
+            Self::Library { .. } => WaitFailure::RequestTimeout,
+        }
+    }
+
+    fn observe(self, value: &Value) -> Result<WaitOutcome, AdminError> {
+        let expected = match self {
+            Self::Library { task, id } => return requests::observe(value, task, id),
+            Self::Run(id) => id,
+        };
+        let status: SyncRunStatus = value["status"]
+            .as_str()
+            .and_then(|s| s.parse().ok())
+            .ok_or(AdminError::Run)?;
+        let run_id = value["id"]
+            .as_str()
+            .and_then(|s| s.parse::<uuid::Uuid>().ok());
+        if run_id != Some(expected) {
+            return Err(AdminError::Run);
+        }
+        Ok(match status {
+            SyncRunStatus::Running | SyncRunStatus::PausedCooldown => WaitOutcome::Pending,
+            SyncRunStatus::Completed => WaitOutcome::Succeeded,
+            other => WaitOutcome::Failed(WaitFailure::Terminal(other)),
+        })
     }
 }
 
@@ -572,6 +624,14 @@ fn known_error_code(raw: Option<&str>) -> Option<&'static str> {
         "reauth_required" => Some("reauth_required"),
         "rate_limited" => Some("rate_limited"),
         "upstream_unavailable" => Some("upstream_unavailable"),
+        "invalid_library_request" => Some("invalid_library_request"),
+        "idempotency_conflict" => Some("idempotency_conflict"),
+        "request_capacity" => Some("request_capacity"),
+        "binding_changed" => Some("binding_changed"),
+        "request_store_unavailable" => Some("request_store_unavailable"),
+        "cloud_unavailable" => Some("cloud_unavailable"),
+        "observation_timeout" => Some("observation_timeout"),
+        "observation_unavailable" => Some("observation_unavailable"),
         "internal" => Some("internal"),
         _ => None,
     }
@@ -612,6 +672,26 @@ enum WaitFailure {
     Timeout,
     #[error("admin run ended with {0}")]
     Terminal(SyncRunStatus),
+    #[error("admin request wait timed out; the request remains on the server")]
+    RequestTimeout,
+    #[error("admin request failed; inspect the result before submitting a new key")]
+    RequestFailed,
+    #[error("admin request cancelled; completed effects are not rolled back")]
+    RequestCancelled,
+    #[error("admin request needs_review; inspect the request before any explicit retry")]
+    RequestNeedsReview,
+}
+
+impl WaitFailure {
+    fn exit_code(&self) -> ExitCode {
+        ExitCode::from(match self {
+            Self::Timeout | Self::Terminal(_) => 1,
+            Self::RequestFailed => 3,
+            Self::RequestCancelled => 4,
+            Self::RequestNeedsReview => 5,
+            Self::RequestTimeout => 6,
+        })
+    }
 }
 
 pub(super) async fn run(invocation: Invocation) -> ExitCode {
@@ -637,7 +717,7 @@ pub(super) async fn run(invocation: Invocation) -> ExitCode {
             }
             if let Some(failure) = output.failure {
                 eprintln!("{failure}");
-                ExitCode::FAILURE
+                failure.exit_code()
             } else {
                 ExitCode::SUCCESS
             }
@@ -651,6 +731,8 @@ pub(super) async fn run(invocation: Invocation) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    mod requests;
+
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use wiremock::{
@@ -717,7 +799,8 @@ mod tests {
 
     fn wait(poll: Duration, duration: Duration) -> AdminCommand {
         AdminCommand::Wait {
-            request: Request::get(format!("api/v1/sync-runs/{ID}")),
+            request: Box::new(Request::get(format!("api/v1/sync-runs/{ID}"))),
+            target: WaitTarget::Run(ID.parse().unwrap()),
             poll,
             wait: duration,
         }

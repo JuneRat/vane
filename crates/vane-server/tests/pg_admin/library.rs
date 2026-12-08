@@ -4,6 +4,9 @@ use vane_db::repos::library_requests::{self as repo, PgStore};
 use vane_library::{State, Store};
 use vane_server::library::{dispatch_for_test, suspend_for_test};
 
+#[path = "library_cli.rs"]
+mod cli;
+
 async fn request(
     app: &Arc<vane_server::App>,
     method: &str,

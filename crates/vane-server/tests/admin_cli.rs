@@ -12,6 +12,9 @@ use wiremock::{
     matchers::{body_json, header, method, path},
 };
 
+#[path = "admin_cli/requests.rs"]
+mod requests;
+
 const ID: &str = "019ea40d-5810-7000-8000-000000000001";
 const TOKEN: &str = "private-admin-token-for-subprocess-test";
 
