@@ -8,10 +8,9 @@ use vane_core::{
 };
 
 fn valid_identity(user: &str) -> Result<()> {
-    if user.is_empty() || user.len() > 32 || !user.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(DbError::invariant("invalid 115 identity"));
-    }
-    Ok(())
+    vane_cloud::account::UserIdentity::parse(user)
+        .map(|_| ())
+        .map_err(|_| DbError::invariant("invalid 115 identity"))
 }
 
 pub async fn identity(pool: &PgPool, id: AccountId) -> Result<Option<String>> {

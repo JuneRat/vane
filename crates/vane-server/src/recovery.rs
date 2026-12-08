@@ -223,13 +223,13 @@ async fn probe_account(app: &App, id: AccountId) -> Result<(), Error> {
         .info(id)
         .await
         .map_err(|_| Error::Changed)?;
-    if info.status != AccountStatus::Active {
+    if info.status() != AccountStatus::Active {
         return Err(Error::Changed);
     }
     let expected = repos::account_auth::identity(&app.pool, id)
         .await?
         .ok_or(Error::Changed)?;
-    let driver = app.drivers.get(info.driver_kind).ok_or(Error::Changed)?;
+    let driver = app.drivers.get(info.driver_kind()).ok_or(Error::Changed)?;
     let observed = app
         .upstream
         .call(

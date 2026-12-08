@@ -118,14 +118,14 @@ impl PrewarmEnvironment for Environment<'_> {
             .info(account)
             .await
             .map_err(|_| EnvironmentError)?;
-        if info.status != AccountStatus::Active {
+        if info.status() != AccountStatus::Active {
             return Ok(ResourceState::Inactive);
         }
-        self.0.governor.configure(account, info.limits);
+        self.0.governor.configure(account, info.limits());
         self.0.governor.seed_cooldowns(
             account,
-            info.sync_cooldown_until,
-            info.playback_cooldown_until,
+            info.sync_cooldown_until(),
+            info.playback_cooldown_until(),
         );
         if play_key.is_some_and(|key| self.0.proxy.playback().is_active(key)) {
             return Ok(ResourceState::Wait(Duration::from_secs(5)));

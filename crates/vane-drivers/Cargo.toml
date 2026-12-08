@@ -12,6 +12,7 @@ organizer-probe = []
 # Zero DB coupling (AGENTS.md §2). reqwest per architecture.md §1.2: rustls only,
 # no default TLS stack, redirects disabled so 302s can be validated explicitly.
 [dependencies]
+vane-cloud = { path = "../vane-cloud" }
 vane-core = { path = "../vane-core" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json", "stream", "multipart"] }
 serde = { version = "1", features = ["derive"] }

@@ -119,7 +119,7 @@ impl Probe<'_> {
     async fn verify(&self) -> Result<(), Failure> {
         organizer::check_probe(
             self.app,
-            self.info.id.as_uuid(),
+            self.info.id().as_uuid(),
             self.root.as_str(),
             &self.root_path,
         )
@@ -409,7 +409,7 @@ pub(super) async fn probe(
     let info = PgAccountDirectory::new(state.app.pool.clone())
         .info(AccountId::from_uuid(account))
         .await?;
-    if info.status != AccountStatus::Active || info.driver_kind != DriverKind::Open115 {
+    if info.status() != AccountStatus::Active || info.driver_kind() != DriverKind::Open115 {
         return Err(ApiError::conflict("诊断仅支持 ACTIVE 的 115 账号"));
     }
     let guard = state

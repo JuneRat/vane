@@ -24,6 +24,7 @@
 | 播放与媒体集成 | [R3 media 域与后台准入](media-integration.md)、[R2 节点授权](proxy-grants.md)、[Jellyfin 网页播放](jellyfin-web-playback.md)、[MediaInfo 预热与保存器边界](mediainfo-prewarm.md)、[客户端验收](client-acceptance.md) |
 | 外部触发与规则 | [持久入库请求、手动扫描、增量 cron 与事件批次](library-requests.md)、 [Webhook 接入](ecosystem-triggers.md)、[规则样例试跑](rule-previews.md) |
 | 自动核对与覆盖 | [R3 目录观察与自动缺失处置](library-reconciliation.md) |
+| 共享账号访问与凭据编排 | [cloud 职责与窄端口](cloud-access.md) |
 | 请求速率与后台容量 | [共享限流、后台份额和整理准入](resource-admission.md) |
 | 管理与授权 | [日常策略设置](admin-policies.md)、[浏览器会话](browser-sessions.md)、[管理 CLI](admin-cli.md)、[R3 退役和历史保留](resource-lifecycle.md) |
 

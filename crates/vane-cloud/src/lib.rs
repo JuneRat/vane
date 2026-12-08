@@ -1,4 +1,11 @@
-//! Bounded directory identity observation. Adapters must share account credentials/quota.
+//! Shared account access, credential lifecycle, resource admission and identity observation.
+pub mod account;
+pub mod driver;
+pub mod quota;
+pub mod quota_config;
+pub mod token;
+pub mod traffic;
+pub mod upstream;
 use std::collections::HashSet;
 use vane_core::{ids::FileId, path::validate_relative_path};
 

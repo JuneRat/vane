@@ -36,7 +36,7 @@ use crate::{
 
 pub use auth::{DeviceCode, Pkce, PollStatus, TokenSet};
 pub use http::Open115Bases;
-pub use model::PathNode;
+pub use vane_cloud::driver::PathNode;
 
 /// Default page size for directory listings (Wave 0: official default 32; ~7000 is
 /// the community-safe ceiling — 1000 keeps latency and payload modest).

@@ -114,12 +114,12 @@ pub(crate) async fn scan(
     source: &FileId,
     target: &FileId,
 ) -> Result<(Vec<InputEntry>, Vec<String>), ScanError> {
-    if info.status != AccountStatus::Active {
-        return Err(OrchestrationError::AccountUnavailable(info.id).into());
+    if info.status() != AccountStatus::Active {
+        return Err(OrchestrationError::AccountUnavailable(info.id()).into());
     }
     let driver = app
         .drivers
-        .get(info.driver_kind)
+        .get(info.driver_kind())
         .ok_or(ScanError::Incomplete)?;
     scan_with(
         P1Reader {
@@ -143,7 +143,7 @@ pub(crate) async fn list_complete(
 ) -> Result<Vec<FileEntry>, ScanError> {
     let driver = app
         .drivers
-        .get(info.driver_kind)
+        .get(info.driver_kind())
         .ok_or(ScanError::Incomplete)?;
     Scan {
         reader: P1Reader {
@@ -164,12 +164,12 @@ pub(crate) async fn list_complete(
 pub(crate) struct CompleteScan<'a>(Scan<P1Reader<'a>>);
 impl<'a> CompleteScan<'a> {
     pub(crate) fn new(app: &'a App, info: &'a AccountInfo) -> Result<Self, ScanError> {
-        if info.status != AccountStatus::Active {
+        if info.status() != AccountStatus::Active {
             return Err(ScanError::Incomplete);
         }
         let driver = app
             .drivers
-            .get(info.driver_kind)
+            .get(info.driver_kind())
             .ok_or(ScanError::Incomplete)?;
         Ok(Self(Scan {
             reader: P1Reader {

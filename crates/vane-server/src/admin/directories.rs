@@ -102,10 +102,10 @@ pub(super) async fn resolve_with_wait(
     let info = PgAccountDirectory::new(app.pool.clone())
         .info(account)
         .await?;
-    if info.status != AccountStatus::Active {
+    if info.status() != AccountStatus::Active {
         return Err(ApiError::conflict("账号不可用，请检查授权"));
     }
-    let driver = app.drivers.get(info.driver_kind).ok_or_else(upstream)?;
+    let driver = app.drivers.get(info.driver_kind()).ok_or_else(upstream)?;
     let chain = if parent.as_str() == "0" {
         vec![PathNode {
             cid: "0".into(),
@@ -150,13 +150,13 @@ pub(super) async fn browse(
     let info = PgAccountDirectory::new(state.app.pool.clone())
         .info(account)
         .await?;
-    if info.status != AccountStatus::Active {
+    if info.status() != AccountStatus::Active {
         return Err(ApiError::conflict("账号不可用，请检查授权或启用状态"));
     }
     let driver = state
         .app
         .drivers
-        .get(info.driver_kind)
+        .get(info.driver_kind())
         .ok_or_else(upstream)?;
     let driver = driver.as_ref();
     let parent = &parent;

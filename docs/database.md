@@ -25,6 +25,8 @@
 
 R3 迁移 `0029` 扩展 `resources` 策略修订发布并为未完成整理记录增加索引。新建整理 journal 在短事务中与当前积压上限原子检查；不删除已有记录。字段与状态映射见[资源准入](resource-admission.md)。
 
+接续路线第 5 项将账号端口、刷新规则和 quota JSON codec 归属 [cloud](cloud-access.md)，没有新增迁移。accounts、account_quota_states、account_115_identities 与加密恢复日志沿用原格式；恢复保护继续拒绝旧日志重放。
+
 近期日志、部分播放观测与节点在线状态属于进程内缓存，数据库备份不包含这些观测。
 
 R4 第五批旧 Webhook 退役与脚本迁入没有新增迁移，不转换或删除旧运行、检查点及凭据；新调用凭据仍由管理员逐任务签发，见[接入迁移](ecosystem-triggers.md#旧接口接入)。

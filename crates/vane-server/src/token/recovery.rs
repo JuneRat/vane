@@ -11,19 +11,10 @@ use vane_core::{
 };
 use vane_sync::fsops::{self, EntryKind, ReadOutcome};
 
-use super::PendingPersist;
+use vane_cloud::token::{PendingPersist, RecoveryError, RotationJournal};
 
 const MAX_RECORD: u64 = 1024 * 1024;
 const HEADER: &[u8] = b"vane-token-recovery-v1\0";
-
-/// Fixed messages deliberately exclude decrypted bytes and filesystem paths.
-#[derive(Debug, thiserror::Error)]
-pub enum RecoveryError {
-    #[error("token recovery storage is unavailable or already in use")]
-    Storage,
-    #[error("token recovery record is invalid, conflicting, or cannot be decrypted")]
-    Invalid,
-}
 
 pub(super) struct Journal {
     dir: File,
@@ -103,13 +94,12 @@ impl Journal {
         }
         let credentials =
             Credentials::from_envelope_plaintext(&body[8..]).map_err(|_| RecoveryError::Invalid)?;
-        Ok(PendingPersist {
-            expected_version,
-            credentials,
-        })
+        PendingPersist::new(expected_version, credentials)
     }
+}
 
-    pub(super) fn load(&self) -> Result<HashMap<AccountId, PendingPersist>, RecoveryError> {
+impl RotationJournal for Journal {
+    fn load(&self) -> Result<HashMap<AccountId, PendingPersist>, RecoveryError> {
         let mut pending = HashMap::new();
         for (id, name) in self.records()? {
             let record = self.read(id, &name)?;
@@ -123,11 +113,11 @@ impl Journal {
     }
 
     /// Check directory durability support before asking upstream to rotate.
-    pub(super) fn preflight(&self) -> Result<(), RecoveryError> {
+    fn preflight(&self) -> Result<(), RecoveryError> {
         self.dir.sync_all().map_err(|_| RecoveryError::Storage)
     }
 
-    pub(super) fn save(&self, id: AccountId, record: &PendingPersist) -> Result<(), RecoveryError> {
+    fn save(&self, id: AccountId, record: &PendingPersist) -> Result<(), RecoveryError> {
         let name = format!("{id}.pending");
         if fsops::entry_kind(&self.dir, &name)
             .map_err(|_| RecoveryError::Storage)?
@@ -139,10 +129,10 @@ impl Journal {
             return self.preflight();
         }
         let mut plain = HEADER.to_vec();
-        plain.extend_from_slice(&record.expected_version.to_be_bytes());
+        plain.extend_from_slice(&record.expected_version().to_be_bytes());
         plain.extend_from_slice(
             &record
-                .credentials
+                .credentials()
                 .to_envelope_plaintext()
                 .map_err(|_| RecoveryError::Invalid)?,
         );
@@ -170,11 +160,7 @@ impl Journal {
         self.preflight()
     }
 
-    pub(super) fn remove(
-        &self,
-        id: AccountId,
-        expected: &PendingPersist,
-    ) -> Result<(), RecoveryError> {
+    fn remove(&self, id: AccountId, expected: &PendingPersist) -> Result<(), RecoveryError> {
         let records = self.records()?;
         for (record_id, name) in &records {
             if *record_id == id && self.read(id, name)? != *expected {
@@ -197,16 +183,17 @@ mod tests {
     use vane_core::secret::SecretString;
 
     fn record() -> PendingPersist {
-        PendingPersist {
-            expected_version: 7,
-            credentials: Credentials::new(
+        PendingPersist::new(
+            7,
+            Credentials::new(
                 SecretString::new("RECOVERY_ACCESS"),
                 SecretString::new("RECOVERY_REFRESH"),
                 time::OffsetDateTime::now_utc() + time::Duration::hours(2),
                 time::OffsetDateTime::now_utc() + time::Duration::days(10),
             )
             .unwrap(),
-        }
+        )
+        .unwrap()
     }
 
     #[test]
@@ -297,7 +284,11 @@ mod tests {
                 "conflict" => {
                     std::fs::rename(&path, path.with_extension("saved.tmp")).unwrap();
                     let mut next = record.clone();
-                    next.expected_version += 1;
+                    next = PendingPersist::new(
+                        next.expected_version() + 1,
+                        next.credentials().clone(),
+                    )
+                    .unwrap();
                     journal.save(id, &next).unwrap();
                 }
                 _ => unreachable!(),

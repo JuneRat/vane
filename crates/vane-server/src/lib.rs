@@ -47,7 +47,6 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use vane_core::{
     credentials::CredentialStoreError,
-    entity::RateLimits,
     enums::{AccountStatus, DriverKind, IpScope},
     ids::{AccountId, MediaServerId, PlayKey, TaskId},
 };
@@ -66,6 +65,8 @@ pub use webhook::WebhookLimiter;
 /// Library failures.
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
+    #[error(transparent)]
+    Account(#[from] vane_cloud::account::AccountError),
     /// Persistence failure.
     #[error("database: {0}")]
     Db(#[from] DbError),
@@ -83,52 +84,7 @@ pub enum ServerError {
 /// Result alias.
 pub type Result<T> = std::result::Result<T, ServerError>;
 
-/// What the engine needs to know about an account (database.md §2.1).
-#[derive(Debug, Clone, PartialEq)]
-pub struct AccountInfo {
-    /// Primary key.
-    pub id: AccountId,
-    /// Driver family.
-    pub driver_kind: DriverKind,
-    /// `ACTIVE` / `REAUTH_REQUIRED` / `DISABLED`.
-    pub status: AccountStatus,
-    /// `quota_config` limits.
-    pub limits: RateLimits,
-    /// CDN cache isolation scope.
-    pub ip_scope: IpScope,
-    /// Persisted sync-channel cooldown (`account_quota_states`), if any.
-    pub sync_cooldown_until: Option<OffsetDateTime>,
-    /// Persisted playback-channel cooldown, if any.
-    pub playback_cooldown_until: Option<OffsetDateTime>,
-}
-
-/// Read/write access to `accounts` + `account_quota_states` for the token
-/// state machine and the resolver. Bound to PostgreSQL by
-/// [`PgAccountDirectory`]; tests record calls instead.
-#[async_trait]
-pub trait AccountDirectory: Send + Sync {
-    /// Account facts; `Err` when the row is missing or unreadable.
-    async fn info(&self, id: AccountId) -> Result<AccountInfo>;
-    /// Overwrite `accounts.status`.
-    async fn set_status(&self, id: AccountId, status: AccountStatus) -> Result<()>;
-    /// Current refresh-channel cooldown, if any.
-    async fn refresh_cooldown_until(&self, id: AccountId) -> Result<Option<OffsetDateTime>>;
-    /// Set or clear the refresh-channel cooldown.
-    async fn set_refresh_cooldown(
-        &self,
-        id: AccountId,
-        until: Option<OffsetDateTime>,
-    ) -> Result<()>;
-    /// Set or clear the sync-channel cooldown (a playback 429 pauses sync too).
-    async fn set_sync_cooldown(&self, id: AccountId, until: Option<OffsetDateTime>) -> Result<()>;
-    /// Set or clear the playback-channel cooldown (`PlaybackBreaker`).
-    async fn set_playback_cooldown(
-        &self,
-        id: AccountId,
-        until: Option<OffsetDateTime>,
-    ) -> Result<()>;
-}
-
+pub use vane_cloud::account::{AccountDirectory, AccountFacts, AccountInfo};
 /// `vane-db` implementation of [`AccountDirectory`].
 pub struct PgAccountDirectory {
     /// Pool.
@@ -145,23 +101,36 @@ impl PgAccountDirectory {
 
 #[async_trait]
 impl AccountDirectory for PgAccountDirectory {
-    async fn info(&self, id: AccountId) -> Result<AccountInfo> {
+    async fn info(&self, id: AccountId) -> vane_cloud::account::AccountResult<AccountInfo> {
         let row = accounts::get(&self.pool, id)
-            .await?
-            .ok_or_else(|| ServerError::Inconsistent(format!("account {id} missing")))?;
-        let quota = accounts::quota_state(&self.pool, id).await?;
+            .await
+            .map_err(|_| vane_cloud::account::AccountError::Backend)?
+            .ok_or(vane_cloud::account::AccountError::Missing)?;
+        let quota = accounts::quota_state(&self.pool, id)
+            .await
+            .map_err(|_| vane_cloud::account::AccountError::Backend)?;
         account_info_from_row(id, &row, quota)
+            .map_err(|_| vane_cloud::account::AccountError::Invalid)
     }
 
-    async fn set_status(&self, id: AccountId, status: AccountStatus) -> Result<()> {
+    async fn set_status(
+        &self,
+        id: AccountId,
+        status: AccountStatus,
+    ) -> vane_cloud::account::AccountResult<()> {
         Ok(accounts::set_status(&self.pool, id, status)
             .await
-            .map(|_| ())?)
+            .map(|_| ())
+            .map_err(|_| vane_cloud::account::AccountError::Backend)?)
     }
 
-    async fn refresh_cooldown_until(&self, id: AccountId) -> Result<Option<OffsetDateTime>> {
+    async fn refresh_cooldown_until(
+        &self,
+        id: AccountId,
+    ) -> vane_cloud::account::AccountResult<Option<OffsetDateTime>> {
         Ok(accounts::quota_state(&self.pool, id)
-            .await?
+            .await
+            .map_err(|_| vane_cloud::account::AccountError::Backend)?
             .and_then(|q| q.refresh_cooldown_until))
     }
 
@@ -169,20 +138,30 @@ impl AccountDirectory for PgAccountDirectory {
         &self,
         id: AccountId,
         until: Option<OffsetDateTime>,
-    ) -> Result<()> {
-        Ok(accounts::set_refresh_cooldown(&self.pool, id, until).await?)
+    ) -> vane_cloud::account::AccountResult<()> {
+        Ok(accounts::set_refresh_cooldown(&self.pool, id, until)
+            .await
+            .map_err(|_| vane_cloud::account::AccountError::Backend)?)
     }
 
-    async fn set_sync_cooldown(&self, id: AccountId, until: Option<OffsetDateTime>) -> Result<()> {
-        Ok(accounts::set_sync_cooldown(&self.pool, id, until).await?)
+    async fn set_sync_cooldown(
+        &self,
+        id: AccountId,
+        until: Option<OffsetDateTime>,
+    ) -> vane_cloud::account::AccountResult<()> {
+        Ok(accounts::set_sync_cooldown(&self.pool, id, until)
+            .await
+            .map_err(|_| vane_cloud::account::AccountError::Backend)?)
     }
 
     async fn set_playback_cooldown(
         &self,
         id: AccountId,
         until: Option<OffsetDateTime>,
-    ) -> Result<()> {
-        Ok(accounts::set_playback_cooldown(&self.pool, id, until).await?)
+    ) -> vane_cloud::account::AccountResult<()> {
+        Ok(accounts::set_playback_cooldown(&self.pool, id, until)
+            .await
+            .map_err(|_| vane_cloud::account::AccountError::Backend)?)
     }
 }
 
@@ -190,15 +169,15 @@ impl AccountDirectory for PgAccountDirectory {
 /// by `vane_sync::QuotaGovernor::flush` through this sink — never from
 /// inside an open transaction.
 #[async_trait]
-impl vane_sync::SnapshotSink for PgAccountDirectory {
+impl vane_cloud::quota::SnapshotSink for PgAccountDirectory {
     async fn persist(
         &self,
         account: AccountId,
         snapshot: serde_json::Value,
-    ) -> std::result::Result<(), String> {
+    ) -> std::result::Result<(), vane_cloud::quota::SnapshotError> {
         accounts::update_window_snapshot(&self.pool, account, &snapshot)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|_| vane_cloud::quota::SnapshotError)
     }
 }
 
@@ -219,11 +198,11 @@ fn account_info_from_row(
         .ip_scope
         .parse()
         .map_err(|e| ServerError::Inconsistent(format!("accounts.ip_scope: {e}")))?;
-    let limits: RateLimits = serde_json::from_value::<QuotaConfigJson>(row.quota_config.clone())
+    let limits = serde_json::from_value::<QuotaConfigJson>(row.quota_config.clone())
         .map_err(|e| ServerError::Inconsistent(format!("accounts.quota_config: {e}")))?
         .to_limits()
         .map_err(|e| ServerError::Inconsistent(format!("accounts.quota_config: {e}")))?;
-    Ok(AccountInfo {
+    Ok(AccountInfo::from_facts(AccountFacts {
         id,
         driver_kind,
         status,
@@ -231,7 +210,7 @@ fn account_info_from_row(
         ip_scope,
         sync_cooldown_until: quota.as_ref().and_then(|q| q.sync_cooldown_until),
         playback_cooldown_until: quota.as_ref().and_then(|q| q.playback_cooldown_until),
-    })
+    }))
 }
 
 /// Active-row lookup for `(driver_kind, play_key)` (database.md §3.2). The

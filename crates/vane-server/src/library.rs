@@ -33,7 +33,7 @@ impl<'a> CloudReader<'a> {
             .info(AccountId::from_uuid(account))
             .await
             .map_err(|_| vane_cloud::Error::Unavailable)?;
-        if info.status != AccountStatus::Active {
+        if info.status() != AccountStatus::Active {
             return Err(vane_cloud::Error::Unavailable);
         }
         Ok(Self { app, info })
@@ -52,7 +52,7 @@ impl vane_cloud::DirectoryReader for CloudReader<'_> {
         let driver = self
             .app
             .drivers
-            .get(self.info.driver_kind)
+            .get(self.info.driver_kind())
             .ok_or(vane_cloud::Error::Unavailable)?;
         let id = FileId::new(id).map_err(|_| vane_cloud::Error::Incomplete)?;
         let nodes = self
@@ -84,7 +84,7 @@ impl vane_cloud::DirectoryReader for CloudReader<'_> {
         let driver = self
             .app
             .drivers
-            .get(self.info.driver_kind)
+            .get(self.info.driver_kind())
             .ok_or(vane_cloud::Error::Unavailable)?;
         let id = FileId::new(id).map_err(|_| vane_cloud::Error::Incomplete)?;
         let page = self

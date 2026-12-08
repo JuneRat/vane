@@ -251,11 +251,11 @@ async fn pg_lookup_fails_closed_across_accounts_and_directory_writes_land() {
         .await
         .unwrap();
     assert_eq!(
-        directory.info(a1.id()).await.unwrap().status,
+        directory.info(a1.id()).await.unwrap().status(),
         AccountStatus::ReauthRequired
     );
     assert_eq!(
-        directory.info(a1.id()).await.unwrap().limits.list_qps(),
+        directory.info(a1.id()).await.unwrap().limits().list_qps(),
         100.0
     );
     directory

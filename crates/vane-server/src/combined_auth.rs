@@ -521,7 +521,7 @@ async fn receive_cookie(app: &App, session: &Shared, interval: Duration) -> Resu
     if lock(session)
         .expected_user
         .as_deref()
-        .is_some_and(|user| user != cookie.user_id())
+        .is_some_and(|user| vane_cloud::account::verify_identity(cookie.user_id(), user).is_err())
     {
         return Err(Failure::Identity);
     }
@@ -579,10 +579,10 @@ async fn authorize(app: &App, session: &Shared) -> Result<(), Failure> {
     }
     let user = app.open115.probe(&credentials).await?.user_id;
     let mut s = lock(session);
-    if user != cookie.user_id()
+    if vane_cloud::account::verify_identity(cookie.user_id(), &user).is_err()
         || s.expected_user
             .as_deref()
-            .is_some_and(|expected| expected != user)
+            .is_some_and(|expected| vane_cloud::account::verify_identity(expected, &user).is_err())
     {
         return Err(Failure::Identity);
     }

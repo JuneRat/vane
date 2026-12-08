@@ -16,15 +16,21 @@ use serde::Deserialize;
 /// Allowed internal (path) dependencies per member, mirroring AGENTS.md §2.
 const EXPECTED_DAG: &[(&str, &[&str])] = &[
     ("vane-core", &[]),
-    ("vane-drivers", &["vane-core"]),
-    ("vane-cloud", &["vane-core"]),
+    ("vane-drivers", &["vane-cloud", "vane-core"]),
+    ("vane-cloud", &["vane-core", "vane-jobs"]),
     ("vane-jobs", &[]),
     ("vane-media", &["vane-core"]),
     ("vane-organizer", &["vane-core"]),
     ("vane-library", &["vane-cloud", "vane-core", "vane-jobs"]),
     (
         "vane-db",
-        &["vane-core", "vane-library", "vane-media", "vane-organizer"],
+        &[
+            "vane-cloud",
+            "vane-core",
+            "vane-library",
+            "vane-media",
+            "vane-organizer",
+        ],
     ),
     ("vane-proxy", &["vane-core", "vane-media"]),
     (

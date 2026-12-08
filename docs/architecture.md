@@ -2,6 +2,8 @@
 
 更新日期：2026-12-08。本页概括重设计开始前已经记录的系统行为，用于定位现有能力；目标架构与实施顺序见[原型重设计](prototype-architecture-redesign.md)，当前进度见[项目状态](status.md)。R1–R2 的[持久入库请求](library-requests.md)、R3 的[目录观察和清理](library-reconciliation.md)及[media 域](media-integration.md)分别记录本地增量。
 
+接续路线第 5 项的现行账号职责见[共享 cloud](cloud-access.md)：刷新、配额、发送闸门与账号端口已迁入 cloud；server 保留基础设施装配。本文其他部分仍按各专题标明的实现批次解释。
+
 ## 产品与主链路
 
 Vane 将网盘文件映射为本地受管 STRM，并同步选定字幕、NFO 和图片，交给 Emby/Jellyfin 建库。客户端经媒体服务器用户鉴权和 Vane 内容范围检查后，Direct Play 获得指向网盘 CDN 的单跳 302；转码请求回到媒体服务器处理。

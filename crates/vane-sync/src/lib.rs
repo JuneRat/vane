@@ -7,7 +7,7 @@
 //! (docs/architecture.md §6, docs/database.md §4).
 //!
 //! Boundaries (AGENTS.md §2): depends on `vane-core`, `vane-db` and
-//! `vane-drivers` only. Token refresh orchestration stays in `vane-server`:
+//! `vane-drivers` and shared business ports. Token refresh belongs to `vane-cloud`:
 //! the engine obtains credentials through [`CredentialSource`] and asks it
 //! again on `AuthExpired`. No HTTP call is ever issued inside an open
 //! database transaction.
@@ -50,7 +50,7 @@ pub use notify::{Debouncer, RefreshNotifier};
 pub use pipeline::{PathRequestAdmission, RunOptions, RunOutcome, RunReport, RunStats};
 pub use quota::{
     AcquireError, BreakerState, Channel, Clock, Domain, GovernorConfig, ManualClock, QuotaGovernor,
-    SnapshotSink, SystemClock, domain_of,
+    SnapshotError, SnapshotSink, SystemClock, domain_of,
 };
 
 /// Tunables of the engine (architecture.md §6.1/§6.6 defaults).
@@ -135,7 +135,7 @@ impl SyncConfig {
     }
 }
 
-/// Source of account credentials. `vane-server` implements the refresh
+/// Source of account credentials. The composition root adapts the shared cloud
 /// orchestration behind this; the engine simply asks again after `AuthExpired`.
 #[async_trait]
 pub trait CredentialSource: Send + Sync {

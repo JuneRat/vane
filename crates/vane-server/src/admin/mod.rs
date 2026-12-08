@@ -145,10 +145,17 @@ impl From<ServerError> for ApiError {
     fn from(e: ServerError) -> Self {
         match e {
             ServerError::Db(d) => d.into(),
-            ServerError::Credentials(_) | ServerError::Driver(_) | ServerError::Inconsistent(_) => {
-                ApiError::internal(e.to_string())
-            }
+            ServerError::Credentials(_)
+            | ServerError::Driver(_)
+            | ServerError::Inconsistent(_)
+            | ServerError::Account(_) => ApiError::internal(e.to_string()),
         }
+    }
+}
+
+impl From<vane_cloud::account::AccountError> for ApiError {
+    fn from(error: vane_cloud::account::AccountError) -> Self {
+        Self::internal(error.to_string())
     }
 }
 

@@ -25,7 +25,7 @@ use vane_drivers::{
     DownloadLink, DriverCapabilities, DriverError, ErrorKind, FileEntry, ListPage, RefreshedTokens,
     SearchResult, StorageDriver, UserInfo,
 };
-use vane_server::{AccountDirectory, AccountInfo, ManagedLookup, Result, ServerError};
+use vane_server::{AccountDirectory, AccountFacts, AccountInfo, ManagedLookup, Result};
 
 pub fn ts(secs: i64) -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp(secs).unwrap()
@@ -152,7 +152,7 @@ impl MockDirectory {
         })
     }
     pub fn active(id: AccountId) -> AccountInfo {
-        AccountInfo {
+        AccountInfo::from_facts(AccountFacts {
             id,
             driver_kind: DriverKind::Open115,
             status: AccountStatus::Active,
@@ -160,7 +160,7 @@ impl MockDirectory {
             ip_scope: IpScope::Global,
             sync_cooldown_until: None,
             playback_cooldown_until: None,
-        }
+        })
     }
     pub fn status_recorded(&self, s: AccountStatus) -> bool {
         self.statuses.lock().unwrap().contains(&s)
@@ -169,40 +169,51 @@ impl MockDirectory {
 
 #[async_trait]
 impl AccountDirectory for MockDirectory {
-    async fn info(&self, id: AccountId) -> Result<AccountInfo> {
+    async fn info(&self, id: AccountId) -> vane_cloud::account::AccountResult<AccountInfo> {
         self.accounts
             .lock()
             .unwrap()
             .iter()
-            .find(|a| a.id == id)
+            .find(|a| a.id() == id)
             .cloned()
-            .ok_or_else(|| ServerError::Inconsistent(format!("account {id} missing")))
+            .ok_or(vane_cloud::account::AccountError::Missing)
     }
-    async fn set_status(&self, id: AccountId, status: AccountStatus) -> Result<()> {
+    async fn set_status(
+        &self,
+        id: AccountId,
+        status: AccountStatus,
+    ) -> vane_cloud::account::AccountResult<()> {
         self.statuses.lock().unwrap().push(status);
         if let Some(a) = self
             .accounts
             .lock()
             .unwrap()
             .iter_mut()
-            .find(|a| a.id == id)
+            .find(|a| a.id() == id)
         {
-            a.status = status;
+            *a = a.clone().with_status(status);
         }
         Ok(())
     }
-    async fn refresh_cooldown_until(&self, _id: AccountId) -> Result<Option<OffsetDateTime>> {
+    async fn refresh_cooldown_until(
+        &self,
+        _id: AccountId,
+    ) -> vane_cloud::account::AccountResult<Option<OffsetDateTime>> {
         Ok(*self.refresh_cooldown.lock().unwrap())
     }
     async fn set_refresh_cooldown(
         &self,
         _id: AccountId,
         until: Option<OffsetDateTime>,
-    ) -> Result<()> {
+    ) -> vane_cloud::account::AccountResult<()> {
         *self.refresh_cooldown.lock().unwrap() = until;
         Ok(())
     }
-    async fn set_sync_cooldown(&self, _id: AccountId, until: Option<OffsetDateTime>) -> Result<()> {
+    async fn set_sync_cooldown(
+        &self,
+        _id: AccountId,
+        until: Option<OffsetDateTime>,
+    ) -> vane_cloud::account::AccountResult<()> {
         *self.sync_cooldown.lock().unwrap() = until;
         Ok(())
     }
@@ -210,7 +221,7 @@ impl AccountDirectory for MockDirectory {
         &self,
         _id: AccountId,
         until: Option<OffsetDateTime>,
-    ) -> Result<()> {
+    ) -> vane_cloud::account::AccountResult<()> {
         *self.playback_cooldown.lock().unwrap() = until;
         Ok(())
     }

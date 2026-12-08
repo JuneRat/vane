@@ -2,6 +2,8 @@
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::watch, task::JoinHandle};
 pub mod capacity;
+mod registry;
+pub use registry::{RunRegistry, join_until};
 mod dispatch;
 pub use dispatch::{BoundedDispatcher, Handler};
 

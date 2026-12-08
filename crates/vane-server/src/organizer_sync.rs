@@ -104,17 +104,17 @@ async fn verify_archive(
         .info(AccountId::from_uuid(account))
         .await
         .map_err(|_| Recheck::wait("upstream_unavailable"))?;
-    if info.driver_kind != DriverKind::Open115 {
+    if info.driver_kind() != DriverKind::Open115 {
         return Err(Recheck::review("task_binding_changed"));
     }
-    if info.status != AccountStatus::Active {
+    if info.status() != AccountStatus::Active {
         return Err(Recheck::wait("upstream_unavailable"));
     }
     let directory = FileId::new(&request.handoff.directory().directory_id)
         .map_err(|_| Recheck::review("archive_root_changed"))?;
     let driver = app
         .drivers
-        .get(info.driver_kind)
+        .get(info.driver_kind())
         .ok_or(Recheck::wait("upstream_unavailable"))?;
     let chain = app
         .upstream

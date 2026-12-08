@@ -105,7 +105,7 @@ pub(in super::super) async fn inventory(
     let info = PgAccountDirectory::new(state.app.pool.clone())
         .info(AccountId::from_uuid(account))
         .await?;
-    if info.status != AccountStatus::Active || info.driver_kind != DriverKind::Open115 {
+    if info.status() != AccountStatus::Active || info.driver_kind() != DriverKind::Open115 {
         return Err(ApiError::conflict("诊断仅支持 ACTIVE 的 115 账号"));
     }
     let guard = state
@@ -118,7 +118,7 @@ pub(in super::super) async fn inventory(
         organizer::check_probe(&state.app, account, root.as_str(), &body.test_dir_path).await?;
         let entries = facts(&state.app, &info, &root).await?;
         organizer::check_probe(&state.app, account, root.as_str(), &body.test_dir_path).await?;
-        let snapshot_hash = hash(info.id, root.as_str(), &body.test_dir_path, &entries)?;
+        let snapshot_hash = hash(info.id(), root.as_str(), &body.test_dir_path, &entries)?;
         Ok(Json(serde_json::json!({
             "account_id":account.to_string(), "test_dir_id":root.to_string(),
             "test_dir_path":body.test_dir_path, "snapshot_hash":snapshot_hash,
@@ -198,7 +198,7 @@ impl FileProbe<'_> {
     async fn verify(&self, allowed: Option<&Allowed>) -> Result<Option<Fact>, Failure> {
         organizer::check_probe(
             self.app,
-            self.info.id.as_uuid(),
+            self.info.id().as_uuid(),
             self.root.as_str(),
             &self.root_path,
         )
@@ -267,7 +267,7 @@ impl FileProbe<'_> {
         }
         organizer::check_probe(
             self.app,
-            self.info.id.as_uuid(),
+            self.info.id().as_uuid(),
             self.root.as_str(),
             &self.root_path,
         )
@@ -600,7 +600,7 @@ impl FileProbe<'_> {
         }
         organizer::check_probe(
             self.app,
-            self.info.id.as_uuid(),
+            self.info.id().as_uuid(),
             self.root.as_str(),
             &self.root_path,
         )
@@ -649,7 +649,7 @@ pub(in super::super) async fn file_probe(
     let info = PgAccountDirectory::new(state.app.pool.clone())
         .info(AccountId::from_uuid(account))
         .await?;
-    if info.status != AccountStatus::Active || info.driver_kind != DriverKind::Open115 {
+    if info.status() != AccountStatus::Active || info.driver_kind() != DriverKind::Open115 {
         return Err(ApiError::conflict("诊断仅支持 ACTIVE 的 115 账号"));
     }
     let guard = state
@@ -661,7 +661,7 @@ pub(in super::super) async fn file_probe(
     let work = async {
         organizer::check_probe(&state.app, account, root.as_str(), &body.test_dir_path).await?;
         let expected = facts(&state.app, &info, &root).await?;
-        if hash(info.id, root.as_str(), &body.test_dir_path, &expected)? != body.snapshot_hash {
+        if hash(info.id(), root.as_str(), &body.test_dir_path, &expected)? != body.snapshot_hash {
             return Err(ApiError::new(
                 StatusCode::CONFLICT,
                 "organizer_probe_snapshot_changed",

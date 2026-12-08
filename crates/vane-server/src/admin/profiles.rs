@@ -120,7 +120,7 @@ async fn read(app: &App, id: AccountId, refresh: bool) -> ApiResult<Response> {
             let info = PgAccountDirectory::new(app.pool.clone()).info(id).await?;
             let driver = app
                 .drivers
-                .get(info.driver_kind)
+                .get(info.driver_kind())
                 .ok_or_else(|| ApiError::internal("driver unavailable"))?;
             let driver = driver.as_ref();
             app.upstream

@@ -362,7 +362,8 @@ impl Poller {
                                 .probe(&creds)
                                 .await
                                 .map_err(|_| "无法验证 OpenAPI 身份，请稍后重试")?;
-                            if actual.user_id != user {
+                            if vane_cloud::account::verify_identity(&user, &actual.user_id).is_err()
+                            {
                                 return Err("扫码账号与原账号不一致，未保存凭据");
                             }
                             let expected = Expected {

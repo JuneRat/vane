@@ -92,7 +92,7 @@ impl CacheKey {
         let ua_hash: [u8; 16] = blake3::hash(user_agent.as_bytes()).as_bytes()[..16]
             .try_into()
             .unwrap_or([0; 16]);
-        let ip_scope = match (info.ip_scope, client_ip) {
+        let ip_scope = match (info.ip_scope(), client_ip) {
             (IpScope::Global, _) => String::new(),
             (IpScope::IpFamily, Some(ip)) => if ip.is_ipv4() { "4" } else { "6" }.to_owned(),
             (IpScope::IpFamily, None) => "x".to_owned(),
@@ -100,7 +100,7 @@ impl CacheKey {
             (IpScope::ClientIp, None) => "x".to_owned(),
         };
         Self {
-            account: info.id,
+            account: info.id(),
             play_key: play_key.clone(),
             ua_hash,
             ip_scope,
@@ -251,7 +251,11 @@ impl DirectLinkResolver {
             lookup,
             deps: Arc::new(FetchDeps {
                 directory: Arc::clone(&directory),
-                upstream: UpstreamCalls::new(directory, orchestrator, Arc::clone(&governor)),
+                upstream: UpstreamCalls::new(
+                    directory,
+                    orchestrator.service(),
+                    Arc::clone(&governor),
+                ),
                 drivers,
                 cache,
                 inflight: Arc::new(Mutex::new(HashMap::new())),
@@ -313,10 +317,10 @@ impl DirectLinkResolver {
         user_agent: String,
         class: QuotaClass,
     ) -> std::result::Result<ResolvedLink, ResolveError> {
-        let Some(driver) = deps.drivers.get(info.driver_kind) else {
+        let Some(driver) = deps.drivers.get(info.driver_kind()) else {
             return Err(ResolveError::Upstream(format!(
                 "no driver for {}",
-                info.driver_kind
+                info.driver_kind()
             )));
         };
         let domain = domain_of(class);
@@ -345,14 +349,14 @@ impl DirectLinkResolver {
             })) => {
                 // The shared service already opened the appropriate breakers
                 // and persisted the exact governor deadlines.
-                tracing::warn!(account = %info.id, ?domain, "link fetch rate limited: 503, breakers opened");
+                tracing::warn!(account = %info.id(), ?domain, "link fetch rate limited: 503, breakers opened");
                 Err(ResolveError::RateLimited)
             }
             Err(OrchestrationError::AdmissionDenied) => Err(ResolveError::RateLimited),
             Err(OrchestrationError::InCooldown { .. }) => {
                 // Refresh channel in cooldown (40140117): not a 429 — the
                 // breakers stay as they are, background sync is paused.
-                tracing::warn!(account = %info.id, "link fetch refused: refresh channel in cooldown; playback 503, background sync paused");
+                tracing::warn!(account = %info.id(), "link fetch refused: refresh channel in cooldown; playback 503, background sync paused");
                 Err(ResolveError::RateLimited)
             }
             Err(e) => Err(ResolveError::Upstream(e.to_string())),
@@ -463,7 +467,7 @@ impl DirectLinkResolver {
             .info(account)
             .await
             .map_err(|e| ResolveError::Upstream(e.to_string()))?;
-        if info.status != AccountStatus::Active || info.driver_kind != req.driver {
+        if info.status() != AccountStatus::Active || info.driver_kind() != req.driver {
             return Err(ResolveError::NotFound);
         }
         let key = CacheKey::new(&info, req.play_key, req.user_agent, req.client_ip);

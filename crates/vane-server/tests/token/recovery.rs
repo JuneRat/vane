@@ -379,3 +379,41 @@ async fn recovery_refuses_database_version_rollback_and_preserves_record() {
     assert_eq!(db.current().token_version, 1);
     assert_eq!(driver.refresh_calls(), 1);
 }
+
+#[tokio::test]
+async fn held_recovery_keeps_pending_rotation_and_refuses_replay_without_false_success() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = AccountId::generate();
+    let store = MemoryStore::arc(creds("OLD", "R1", -1));
+    *store.always_fail.lock().unwrap() = true;
+    let driver = MockDriver::shared();
+    driver.queue_refresh(Ok(tokens("NEW", "R2")));
+    let o = durable(store.clone(), driver.clone(), id, dir.path(), fast_cfg());
+    assert_eq!(o.load(id).await.unwrap().access_token().expose(), "NEW");
+    o.drain_refreshes_until(tokio::time::Instant::now() + Duration::from_secs(2))
+        .await;
+    drop(o);
+    *store.always_fail.lock().unwrap() = false;
+    let restored = durable(store.clone(), driver.clone(), id, dir.path(), fast_cfg());
+    let protected = (*restored)
+        .clone()
+        .with_control(Arc::new(HeldRefreshControl));
+    let before = store.stores.load(SeqCst);
+    assert!(matches!(
+        protected.recover_pending().await,
+        Err(OrchestrationError::AdmissionDenied)
+    ));
+    assert!(matches!(
+        protected.load(id).await,
+        Err(OrchestrationError::AdmissionDenied)
+    ));
+    assert_eq!(store.stores.load(SeqCst), before);
+    assert_eq!(store.current().token_version, 1);
+    assert_eq!(protected.pending_count(), 1);
+    assert_eq!(driver.refresh_calls(), 1);
+    assert!(
+        dir.path()
+            .join(format!("token-recovery/{id}.pending"))
+            .is_file()
+    );
+}

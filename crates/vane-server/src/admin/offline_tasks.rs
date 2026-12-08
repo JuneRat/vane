@@ -103,7 +103,7 @@ async fn account(
     }
     let quota = account_repo::quota_state(&app.pool, id).await?;
     let info = crate::account_info_from_row(id, &row, quota)?;
-    if info.status != AccountStatus::Active {
+    if info.status() != AccountStatus::Active {
         return Err(ApiError::conflict(
             "账号不可用，请检查 OpenAPI 授权或启用状态",
         ));

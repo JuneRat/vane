@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 # SQLx 0.8 runtime queries (docs/database.md §1): rustls only, no OpenSSL.
 [dependencies]
+vane-cloud = { path = "../vane-cloud" }
 vane-organizer = { path = "../vane-organizer" }
 tracing = "0.1"
 vane-media = { path = "../vane-media" }

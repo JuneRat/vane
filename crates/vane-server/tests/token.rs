@@ -420,7 +420,7 @@ async fn app_misconfigured_alerts_but_never_touches_the_account() {
         "app errors are not account errors"
     );
     assert_eq!(
-        dir.accounts.lock().unwrap()[0].status,
+        dir.accounts.lock().unwrap()[0].status(),
         AccountStatus::Active
     );
     assert!(dir.refresh_cooldown.lock().unwrap().is_none());
@@ -438,7 +438,7 @@ async fn app_misconfigured_alerts_but_never_touches_the_account() {
         })
     ));
     assert_eq!(
-        dir.accounts.lock().unwrap()[0].status,
+        dir.accounts.lock().unwrap()[0].status(),
         AccountStatus::Active
     );
 }
@@ -787,7 +787,7 @@ async fn disabled_accounts_and_unknown_drivers_are_refused() {
     let acct = AccountId::generate();
     let store = MemoryStore::arc(creds("VALID", "R1", 3600));
     let mut info = MockDirectory::active(acct);
-    info.status = AccountStatus::Disabled;
+    info = info.with_status(AccountStatus::Disabled);
     let dir = MockDirectory::arc(vec![info]);
     let orch = orchestrator(store, MockDriver::shared(), dir, fast_cfg());
     let r = orch.load(acct).await.unwrap_err();
@@ -884,4 +884,198 @@ async fn rejected_pending_pair_adopts_reauthorization_only_after_reading_the_win
         "the reauthorization winner needs no refresh"
     );
     assert_eq!(orch.load(acct).await.unwrap(), pair);
+}
+
+#[tokio::test]
+async fn account_disabled_while_waiting_for_quota_never_sends_the_operation() {
+    use vane_server::AccountDirectory;
+    let id = AccountId::generate();
+    let directory = MockDirectory::arc(vec![MockDirectory::active(id)]);
+    let driver = MockDriver::shared();
+    let o = orchestrator(
+        MemoryStore::arc(creds("OLD", "R1", 3600)),
+        driver.clone(),
+        directory.clone(),
+        fast_cfg(),
+    );
+    let result: Result<(), OrchestrationError> = o
+        .call_mutation_with_admission(
+            id,
+            || async {
+                directory
+                    .set_status(id, AccountStatus::Disabled)
+                    .await
+                    .unwrap();
+                true
+            },
+            |_| async { panic!("disabled account sent an upstream operation") },
+        )
+        .await;
+    assert!(
+        matches!(result, Err(OrchestrationError::AccountUnavailable(account)) if account == id)
+    );
+    assert_eq!(driver.refresh_calls(), 0);
+}
+
+#[tokio::test]
+async fn rotation_during_quota_wait_replays_with_the_shared_winner_without_refreshing() {
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+    let id = AccountId::generate();
+    let store = MemoryStore::arc(creds("OLD", "R1", 3600));
+    let driver = MockDriver::shared();
+    let o = orchestrator(
+        store.clone(),
+        driver.clone(),
+        MockDirectory::arc(vec![MockDirectory::active(id)]),
+        fast_cfg(),
+    );
+    let attempts = AtomicU32::new(0);
+    let result = o
+        .call_with_admission(
+            id,
+            || async {
+                if store.current().token_version == 1 {
+                    store.external_refresh(creds("WINNER", "R2", 3600));
+                }
+                true
+            },
+            |credentials| {
+                attempts.fetch_add(1, SeqCst);
+                async move {
+                    if credentials.access_token().expose() == "OLD" {
+                        Err(DriverErrorKind::AuthExpired.into())
+                    } else {
+                        Ok(credentials.access_token().expose().to_owned())
+                    }
+                }
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(result, "WINNER");
+    assert_eq!(attempts.load(SeqCst), 2);
+    assert_eq!(driver.refresh_calls(), 0);
+    assert_eq!(store.current().token_version, 2);
+}
+
+struct HeldRefreshControl;
+#[async_trait::async_trait]
+impl vane_cloud::token::RefreshControl for HeldRefreshControl {
+    async fn allowed(&self) -> vane_cloud::account::AccountResult<bool> {
+        Ok(false)
+    }
+    async fn lock(
+        &self,
+        _: AccountId,
+    ) -> vane_cloud::account::AccountResult<Option<Box<dyn vane_cloud::token::RefreshLease>>> {
+        Ok(None)
+    }
+}
+
+#[tokio::test]
+async fn cloud_services_share_cooldown_without_consuming_playback_or_replaying_writes() {
+    use vane_cloud::{
+        quota::{Channel, ManualClock, QuotaGovernor},
+        upstream::UpstreamCalls,
+    };
+    use vane_core::enums::QuotaClass;
+    let id = AccountId::generate();
+    let directory = MockDirectory::arc(vec![MockDirectory::active(id)]);
+    let info = directory.accounts.lock().unwrap()[0].clone();
+    let o = orchestrator(
+        MemoryStore::arc(creds("OLD", "R1", 3600)),
+        MockDriver::shared(),
+        directory.clone(),
+        fast_cfg(),
+    );
+    let governor = Arc::new(QuotaGovernor::new(Arc::new(ManualClock::new())));
+    let shared = Arc::new((**o).clone());
+    let background = UpstreamCalls::new(directory.clone(), shared.clone(), governor.clone());
+    let playback = UpstreamCalls::new(directory.clone(), shared, governor.clone());
+    let result: Result<(), OrchestrationError> = background
+        .call(
+            &info,
+            Channel::List,
+            QuotaClass::Incremental,
+            Duration::from_millis(100),
+            Duration::from_secs(1),
+            |_| async { Err(DriverErrorKind::RateLimited.into()) },
+        )
+        .await;
+    assert!(matches!(result, Err(OrchestrationError::Driver(_))));
+    assert!(directory.sync_cooldown.lock().unwrap().is_some());
+    let refused: Result<(), OrchestrationError> = background
+        .mutate(
+            &info,
+            Channel::List,
+            QuotaClass::Incremental,
+            Duration::from_millis(100),
+            Duration::from_secs(1),
+            |_| async { panic!("cooling background sent a write") },
+        )
+        .await;
+    assert!(matches!(refused, Err(OrchestrationError::AdmissionDenied)));
+    let played = playback
+        .call(
+            &info,
+            Channel::Downurl,
+            QuotaClass::Playback,
+            Duration::from_millis(100),
+            Duration::from_secs(1),
+            |_| async { Ok(302) },
+        )
+        .await
+        .unwrap();
+    assert_eq!(played, 302);
+    assert!(
+        governor
+            .retry_after(id, vane_cloud::quota::Domain::Sync)
+            .is_some()
+    );
+    assert!(
+        governor
+            .retry_after(id, vane_cloud::quota::Domain::Playback)
+            .is_none()
+    );
+}
+
+#[test]
+fn cloud_failures_do_not_display_provider_or_storage_secrets() {
+    let storage = OrchestrationError::Store(vane_core::credentials::CredentialStoreError::Backend(
+        Box::new(std::io::Error::other("private-token-value")),
+    ));
+    let provider = OrchestrationError::Driver(vane_drivers::DriverError::Transport(
+        "private-cookie-value".into(),
+    ));
+    for error in [storage, provider] {
+        assert!(!error.to_string().contains("private-"));
+        assert!(!format!("{error:?}").contains("private-"));
+    }
+    for version in [0, i64::MAX as u64, u64::MAX] {
+        assert!(vane_cloud::token::PendingPersist::new(version, creds("NEW", "R2", 3600)).is_err());
+    }
+}
+
+#[tokio::test]
+async fn exhausted_stored_version_refuses_refresh_before_rotating_the_provider_pair() {
+    let id = AccountId::generate();
+    let store = MemoryStore::arc(creds("OLD", "R1", -1));
+    store.inner.lock().unwrap().as_mut().unwrap().token_version = i64::MAX as u64;
+    let driver = MockDriver::shared();
+    let o = orchestrator(
+        store.clone(),
+        driver.clone(),
+        MockDirectory::arc(vec![MockDirectory::active(id)]),
+        fast_cfg(),
+    );
+    assert!(matches!(
+        o.load(id).await,
+        Err(OrchestrationError::Store(
+            vane_core::credentials::CredentialStoreError::InvalidVersion(_)
+        ))
+    ));
+    assert_eq!(driver.refresh_calls(), 0);
+    assert_eq!(store.stores.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(o.pending_count(), 0);
+    assert_eq!(store.current().credentials.access_token().expose(), "OLD");
 }

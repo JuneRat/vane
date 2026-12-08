@@ -11,7 +11,7 @@ use vane_core::{
 use super::{
     error,
     http::HttpClient,
-    model::{DownUrlItem, ListResponse, PathNode, SearchResponse, UserInfoData},
+    model::{DownUrlItem, ListResponse, SearchResponse, UserInfoData},
 };
 use crate::{DownloadLink, DriverError, FileEntry, ListPage, SearchResult, UserInfo};
 
@@ -182,7 +182,7 @@ pub async fn dir_ancestors(
     http: &HttpClient,
     creds: &Credentials,
     dir_id: &FileId,
-) -> Result<Vec<PathNode>, DriverError> {
+) -> Result<Vec<vane_cloud::driver::PathNode>, DriverError> {
     let rb = http
         .api_get(creds.access_token(), "/open/ufile/files")
         .query(&[
@@ -207,7 +207,14 @@ pub async fn dir_ancestors(
             "files response carried no path[] for the queried directory".into(),
         ));
     }
-    Ok(resp.path)
+    Ok(resp
+        .path
+        .into_iter()
+        .map(|node| vane_cloud::driver::PathNode {
+            cid: node.cid,
+            name: node.name,
+        })
+        .collect())
 }
 
 /// Resolve a download link bound to `user_agent` (POST form `pick_code`).

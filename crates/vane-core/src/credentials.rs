@@ -219,7 +219,7 @@ pub enum CredentialStoreError {
 }
 
 /// Persistence port for account tokens. Implemented by `vane-db`; the refresh
-/// orchestration in `vane-server` is the only writer (architecture.md §5.1).
+/// orchestration in `vane-cloud` is the only automatic writer (architecture.md §5.1).
 ///
 /// `store_refreshed` is a compare-and-set: it must persist `credentials` and
 /// bump `token_version` **only if** the stored version still equals

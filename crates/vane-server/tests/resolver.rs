@@ -85,7 +85,7 @@ fn fixture_with_resolver_config(
     resolver_config: ResolverConfig,
 ) -> Fixture {
     let driver = MockDriver::shared();
-    let account = accounts[0].id;
+    let account = accounts[0].id();
     let dir = MockDirectory::arc(accounts);
     let lookup = MockLookup::arc();
     let task = TaskId::generate();
@@ -487,11 +487,13 @@ async fn playback_429_opens_the_breakers_persists_cooldowns_and_fails_fast_until
 async fn refresh_throttling_pauses_sync_for_the_account_policy_without_a_quota_incident() {
     let account = AccountId::generate();
     let mut info = MockDirectory::active(account);
-    info.limits = vane_core::entity::RateLimits::from_params(vane_core::entity::QuotaParams {
-        sync_cooldown_secs: 317,
-        ..vane_core::entity::QuotaParams::DEFAULT
-    })
-    .unwrap();
+    info = info.with_limits(
+        vane_core::entity::RateLimits::from_params(vane_core::entity::QuotaParams {
+            sync_cooldown_secs: 317,
+            ..vane_core::entity::QuotaParams::DEFAULT
+        })
+        .unwrap(),
+    );
     let f = fixture(vec![info], MemoryStore::arc(creds("T", "R", 3600)));
     f.driver
         .queue_download(Download::Err(DriverErrorKind::RefreshThrottled));
@@ -694,7 +696,7 @@ async fn user_agent_is_forwarded_byte_for_byte_and_isolates_cache_entries() {
 async fn inactive_accounts_and_scope_mismatches_are_not_found() {
     let acct = AccountId::generate();
     let mut info = MockDirectory::active(acct);
-    info.status = AccountStatus::ReauthRequired;
+    info = info.with_status(AccountStatus::ReauthRequired);
     let f = fixture(vec![info], MemoryStore::arc(creds("T", "R", 3600)));
     f.driver
         .default_download("https://cdn.example/x.mkv", Some(7200));
@@ -707,7 +709,10 @@ async fn inactive_accounts_and_scope_mismatches_are_not_found() {
         ResolveError::NotFound
     );
     // Outside the allowed task scope the lookup finds nothing.
-    f.dir.accounts.lock().unwrap()[0].status = AccountStatus::Active;
+    {
+        let mut accounts = f.dir.accounts.lock().unwrap();
+        accounts[0] = accounts[0].clone().with_status(AccountStatus::Active);
+    }
     assert_eq!(
         f.resolver
             .resolve(req(
