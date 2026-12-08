@@ -64,7 +64,7 @@ pub enum ProgressError {
     Schedule(#[from] ScheduleError),
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(try_from = "StoredProgress")]
 pub struct Progress {
     status: Status,
@@ -232,6 +232,20 @@ impl Progress {
                 .map(|deadline| deadline.max(now))
                 .ok_or(ProgressError::InvalidTransition),
             None => Ok(now),
+        }
+    }
+
+    pub fn manual_busy(&self) -> bool {
+        matches!(self.status, Status::Running | Status::Waiting)
+            || (self.started_at.is_some() && self.finished_at.is_none())
+    }
+
+    /// A new manual batch continues the cursor, with fresh counters and no old error.
+    pub fn manual_cursor(&self) -> Self {
+        Self {
+            server_id: self.server_id,
+            offset: self.offset,
+            ..Self::default()
         }
     }
 

@@ -1,8 +1,8 @@
 //! `vane-db` — PostgreSQL 18 persistence for Vane.
 //!
 //! Owns the `sqlx::PgPool`, versioned migrations, Row ↔ domain `TryFrom`
-//! mapping, repositories, the `CredentialStore` implementation and the
-//! `PgAdvisoryLockGuard` (docs/database.md §5.2). Depends on `vane-core` only.
+//! mapping, repositories, business storage ports, the `CredentialStore`
+//! implementation and the `PgAdvisoryLockGuard` (docs/database.md §5.2).
 
 pub mod credential_store;
 pub mod error;
@@ -18,3 +18,5 @@ pub use lock::{LockDomain, PgAdvisoryLockGuard, PgLockManager, lock_key};
 pub use pool::{MIGRATOR, connect, migrate};
 pub mod media_registry;
 pub use media_registry::PgMediaRegistry;
+pub mod prewarm_store;
+pub use prewarm_store::PgPrewarmStore;

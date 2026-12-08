@@ -36,7 +36,7 @@ impl Record {
         )?)
     }
 }
-const COLUMNS: &str = "task_id, enabled, auto_new, auto_next_at, manual_requested, cron_expr, interval_secs, max_items, generation, next_run_at, state";
+pub(crate) const COLUMNS: &str = "task_id, enabled, auto_new, auto_next_at, manual_requested, cron_expr, interval_secs, max_items, generation, next_run_at, state";
 
 pub async fn get(pool: &PgPool, task: TaskId) -> Result<Option<Record>> {
     Ok(sqlx::query_as(&format!(
@@ -78,7 +78,8 @@ pub async fn due(pool: &PgPool) -> Result<Vec<TaskId>> {
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT p.task_id FROM task_prewarm p
         JOIN sync_tasks t ON t.id=p.task_id JOIN accounts a ON a.id=t.account_id
-        WHERE (p.enabled OR p.manual_requested) AND t.enabled AND a.status=$1 AND p.next_run_at <= NOW()
+        WHERE (p.enabled OR p.manual_requested) AND t.enabled AND t.retired_at IS NULL AND a.status=$1 AND p.next_run_at <= NOW()
+        AND (p.auto_next_at IS NULL OR p.auto_next_at<=NOW())
         ORDER BY p.next_run_at,p.task_id LIMIT 16",
     )
     .bind(vane_core::enums::AccountStatus::Active.as_str())
@@ -109,21 +110,6 @@ pub async fn save(
     .await?
     .rows_affected()
         == 1)
-}
-
-/// Caller holds Prewarm lock. Conditional upsert also rejects a queued/manual
-/// or paced in-progress batch, whose lock is free between probe requests.
-pub async fn request_manual(
-    pool: &PgPool,
-    task: TaskId,
-    not_before: OffsetDateTime,
-) -> Result<bool> {
-    Ok(sqlx::query("INSERT INTO task_prewarm (task_id,manual_requested,next_run_at)
-        VALUES ($1,TRUE,GREATEST(NOW(),$2)) ON CONFLICT (task_id) DO UPDATE SET
-        manual_requested=TRUE, next_run_at=GREATEST(NOW(),$2), generation=uuidv7(),
-        state=jsonb_build_object('server_id',task_prewarm.state->'server_id','offset',COALESCE(task_prewarm.state->'offset','0'::jsonb)), updated_at=NOW()
-        WHERE NOT task_prewarm.manual_requested AND (task_prewarm.state->>'started_at' IS NULL OR task_prewarm.state->>'finished_at' IS NOT NULL)")
-        .bind(task.as_uuid()).bind(not_before).execute(pool).await?.rows_affected() == 1)
 }
 
 /// Called while the sync task lock is held, before the refresh is scheduled.
@@ -170,10 +156,12 @@ pub struct Target {
     pub attempts: i32,
 }
 pub async fn target_tasks(pool: &PgPool) -> Result<Vec<TaskId>> {
-    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT q.task_id FROM prewarm_targets q
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT q.task_id FROM prewarm_targets q
         JOIN task_prewarm p ON p.task_id=q.task_id AND p.auto_new
         JOIN sync_tasks t ON t.id=q.task_id AND t.enabled JOIN accounts a ON a.id=t.account_id
-        WHERE a.status=$1 AND q.next_attempt_at<=NOW() AND (p.auto_next_at IS NULL OR p.auto_next_at<=NOW()) LIMIT 16")
+        WHERE a.status=$1 AND t.retired_at IS NULL AND q.next_attempt_at<=NOW()
+        AND (q.ready_at IS NULL OR q.ready_at<=NOW()) AND (p.auto_next_at IS NULL OR p.auto_next_at<=NOW())
+        GROUP BY q.task_id ORDER BY MIN(q.next_attempt_at),q.task_id LIMIT 16")
         .bind(vane_core::enums::AccountStatus::Active.as_str()).fetch_all(pool).await?;
     Ok(ids.into_iter().map(TaskId::from_uuid).collect())
 }

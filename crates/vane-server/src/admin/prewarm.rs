@@ -49,48 +49,23 @@ pub(super) async fn prewarm_run(
     Path(id): Path<Uuid>,
 ) -> ApiResult<(StatusCode, Json<crate::prewarm::View>)> {
     let task_id = TaskId::from_uuid(id);
-    let task = sync_tasks::get(&state.app.pool, task_id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("sync task"))?;
-    if !task.enabled() {
-        return Err(ApiError::conflict("enable the task before prewarming"));
-    }
-    let account = account_repo::get(&state.app.pool, task.account_id())
-        .await?
-        .ok_or_else(|| ApiError::not_found("account"))?;
-    if account.status != AccountStatus::Active.as_str() {
-        return Err(ApiError::conflict("account is not active"));
-    }
-    if media_servers::bindings_for_task(&state.app.pool, task_id)
-        .await?
-        .is_empty()
-    {
-        return Err(ApiError::conflict("bind a media server before prewarming"));
-    }
-    let queued = with_try_lock(&state.app.locks, LockDomain::Prewarm, id, async {
-        let previous = crate::prewarm::view(&state.app.pool, task_id)
+    with_try_lock(&state.app.locks, LockDomain::Prewarm, id, async {
+        let store = vane_db::PgPrewarmStore::new(state.app.pool.clone(), state.app.key.clone());
+        vane_media::prewarm::PrewarmCommands::new(&store)
+            .run_now(task_id, OffsetDateTime::now_utc())
             .await
-            .map_err(|e| ApiError::internal(e.to_string()))?;
-        let config = previous.config;
-        let policy = vane_media::prewarm::PrewarmPolicy::new(
-            config.enabled,
-            config.cron_expr,
-            config.interval_secs,
-            config.max_items,
-        )
-        .map_err(|_| ApiError::internal("invalid stored prewarm policy"))?;
-        let not_before = previous
-            .state
-            .manual_not_before(&policy, OffsetDateTime::now_utc())
-            .map_err(|_| ApiError::internal("invalid stored prewarm deadline"))?;
-        let queued =
-            vane_db::repos::prewarm::request_manual(&state.app.pool, task_id, not_before).await?;
-        Ok(queued)
+            .map_err(|error| {
+                use vane_media::prewarm::CommandError;
+                match error {
+                    CommandError::MissingTask => ApiError::not_found("sync task"),
+                    CommandError::InvalidState | CommandError::Storage => {
+                        ApiError::internal(error.to_string())
+                    }
+                    _ => ApiError::conflict(error.to_string()),
+                }
+            })
     })
     .await?;
-    if !queued {
-        return Err(ApiError::conflict("prewarm is already queued or running"));
-    }
     let view = crate::prewarm::view(&state.app.pool, task_id)
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;

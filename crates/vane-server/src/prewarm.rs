@@ -16,7 +16,9 @@ use vane_db::{
 pub use vane_media::prewarm::{Progress, Status};
 use vane_media::{
     MediaServer,
-    prewarm::{Attempt, Failure, PrewarmPolicy, ProgressError},
+    prewarm::{
+        Attempt, Failure, ManagedVideo, Ownership, PrewarmPolicy, ProgressError, VideoStoreError,
+    },
 };
 use vane_media::{
     control::{ControlError, MediaControl, VideoQuery},
@@ -29,6 +31,8 @@ use vane_sync::quota::Refusal;
 pub enum PrewarmError {
     #[error("prewarm database operation failed")]
     Database(#[from] vane_db::DbError),
+    #[error(transparent)]
+    Managed(#[from] VideoStoreError),
     #[error("prewarm media server request failed")]
     Transport,
     #[error("prewarm media server returned HTTP {0}")]
@@ -122,7 +126,7 @@ pub fn next_schedule(
 impl PrewarmError {
     fn failure(&self) -> Failure {
         match self {
-            Self::Database(_) => Failure::Database,
+            Self::Database(_) | Self::Managed(_) => Failure::Database,
             Self::Transport => Failure::Transport,
             Self::Http(status) => Failure::Http(*status),
             Self::Protocol => Failure::Protocol,
@@ -252,6 +256,10 @@ async fn targeted_locked(app: &App, client: &Client, task_id: TaskId) -> Result<
         prewarm::finish_target(&app.pool, &record, &target).await?;
         return Ok(());
     }
+    let Some(expected_video) = ManagedVideo::for_task(&task, &file) else {
+        prewarm::finish_target(&app.pool, &record, &target).await?;
+        return Ok(());
+    };
     let bindings = media_servers::bindings_for_task(&app.pool, task_id).await?;
     let Some(binding) = bindings
         .iter()
@@ -338,6 +346,7 @@ async fn targeted_locked(app: &App, client: &Client, task_id: TaskId) -> Result<
                 &mut progress,
                 item,
                 true,
+                Some(&expected_video),
             )
             .await
             .map(Some);
@@ -581,7 +590,7 @@ async fn inspect_item(
         return Ok(Outcome::End);
     };
     inspect_loaded_item(
-        app, client, task, server, library, record, state, item, false,
+        app, client, task, server, library, record, state, item, false, None,
     )
     .await
 }
@@ -597,6 +606,7 @@ async fn inspect_loaded_item(
     state: &mut Progress,
     item: Item,
     automatic: bool,
+    expected_video: Option<&ManagedVideo>,
 ) -> Result<Outcome, PrewarmError> {
     if !vane_media::control::valid_library_id(item.id()) {
         return Err(PrewarmError::Protocol);
@@ -614,26 +624,28 @@ async fn inspect_loaded_item(
     if vane_core::path::validate_relative_path(rel).is_err() {
         return Ok(Outcome::Skipped);
     }
-    let owned = media_files::find_by_local_path(&app.pool, task.id(), rel).await?;
-    if !owned
+    let references: Option<Vec<_>> = item
+        .sources()
         .iter()
-        .any(|f| f.status() == FileStatus::Active && f.category() == FileCategory::Video)
-    {
+        .map(|source| managed_ref(app, source))
+        .collect();
+    let Some(references) = references else {
         return Ok(Outcome::Skipped);
-    }
-    let mut candidates = Vec::new();
-    for source in item.sources() {
-        let Some(pref) = managed_ref(app, source) else {
+    };
+    let store = vane_db::PgPrewarmStore::new(app.pool.clone(), app.key.clone());
+    let Some(ownership) = Ownership::load(&store, task, rel, &references).await? else {
+        return Ok(Outcome::Skipped);
+    };
+    let ownership = if let Some(expected) = expected_video {
+        let Some(ownership) = ownership.require_item(expected) else {
             return Ok(Outcome::Skipped);
         };
-        let files = media_files::find_by_play_key(&app.pool, task.id(), &pref.play_key).await?;
-        if !files.iter().any(|f| {
-            f.status() == FileStatus::Active
-                && f.category() == FileCategory::Video
-                && f.driver_kind() == pref.driver
-        }) {
-            return Ok(Outcome::Skipped);
-        }
+        ownership
+    } else {
+        ownership
+    };
+    let mut candidates = Vec::new();
+    for (source, pref) in item.sources().iter().zip(&references) {
         if complete(source.streams()) {
             continue;
         }
@@ -643,7 +655,7 @@ async fn inspect_loaded_item(
         else {
             continue;
         };
-        candidates.push((id, pref));
+        candidates.push((id, pref.clone()));
     }
     let Some((source_id, pref)) = candidates.first() else {
         return Ok(Outcome::Skipped);
@@ -669,11 +681,7 @@ async fn inspect_loaded_item(
     {
         return Ok(Outcome::Wait);
     }
-    let files = media_files::find_by_play_key(&app.pool, task.id(), &pref.play_key).await?;
-    if !files
-        .iter()
-        .any(|f| f.status() == FileStatus::Active && f.driver_kind() == pref.driver)
-    {
+    if !ownership.current(&store, task).await? {
         return Ok(Outcome::Skipped);
     }
     state.probing()?;
@@ -691,6 +699,7 @@ async fn inspect_loaded_item(
     if recheck_target(app, task, server, library, record, automatic)
         .await?
         .is_none()
+        || !ownership.current(&store, task).await?
     {
         return Ok(Outcome::Wait);
     }
@@ -708,6 +717,9 @@ async fn inspect_loaded_item(
         });
     if !confirmed {
         return Err(PrewarmError::Incomplete);
+    }
+    if !ownership.current(&store, task).await? {
+        return Ok(Outcome::Skipped);
     }
     Ok(Outcome::Warmed {
         more: candidates.len() > 1,

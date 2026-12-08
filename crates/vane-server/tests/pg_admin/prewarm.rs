@@ -2,6 +2,7 @@ use super::*;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use vane_db::repos::{media_files, prewarm};
+use vane_media::prewarm::{CommandError, ManualRequest, PrewarmCommandStore};
 use vane_server::prewarm as worker;
 
 async fn due(pool: &PgPool, id: TaskId) {
@@ -493,7 +494,7 @@ async fn prewarm_cancellation_releases_lock_and_disabling_fences_inflight_result
 #[ignore]
 async fn prewarm_stops_followup_requests_when_disabled_or_reconfigured_during_probe() {
     event_cases::with_event_database(|pool| async move {
-        for change in ["prewarm", "task", "generation"] {
+        for change in ["prewarm", "task", "generation", "version"] {
             let fx = fixture(&pool).await;
             let (task, uri) = setup(&fx).await;
             let app = &fx.app;
@@ -520,6 +521,9 @@ async fn prewarm_stops_followup_requests_when_disabled_or_reconfigured_during_pr
             );
             if change == "generation" {
                 settings(app, &uri, 10).await;
+            } else if change == "version" {
+                sqlx::query("UPDATE media_files SET row_version=row_version+1 WHERE task_id=$1 AND file_category='VIDEO'")
+                    .bind(task.as_uuid()).execute(&pool).await.unwrap();
             } else {
                 let (method, target) = if change == "task" {
                     ("PATCH", format!("/api/v1/sync-tasks/{task}"))
@@ -700,19 +704,28 @@ async fn manual_prewarm_is_durable_serialized_and_preserves_disabled_schedule() 
 async fn prewarm_rechecks_configuration_after_waiting_for_read_or_probe_admission() {
     use vane_media::control::MediaControl;
     event_cases::with_event_database(|pool| async move {
-        for phase in ["read", "probe"] {
-            let changes = if phase == "read" {
-                ["prewarm", "binding", "server"]
+        for phase in ["read", "probe", "automatic"] {
+            let changes: &[&str] = if phase == "read" {
+                &["prewarm", "binding", "server"]
+            } else if phase == "automatic" {
+                &["version", "replacement"]
             } else {
-                ["generation", "binding", "server"]
+                &["generation", "binding", "server", "category", "version", "path", "replacement"]
             };
-            for change in changes {
+            for &change in changes {
                 let fx = fixture(&pool).await;
                 let (task, uri) = setup(&fx).await;
                 let app = &fx.app;
                 let up = MockServer::start().await;
                 bind(app, task, &up, "JELLYFIN").await;
                 settings(app, &uri, 100).await;
+                if phase=="automatic" {
+                    let (code,body)=admin_call(app.clone(),"PUT",&uri,Some(TOKEN),Some(json!({"auto_new":true,"max_items":100}))).await;
+                    assert_eq!(code,200,"{body}");
+                    let file=media_files::list_live(&pool,task).await.unwrap()[0].id();
+                    prewarm::enqueue_new(&pool,task,file.as_uuid()).await.unwrap();
+                    sqlx::query("UPDATE prewarm_targets SET ready_at=NOW() WHERE task_id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
+                }
                 let server = vane_core::ids::MediaServerId::from_uuid(
                     media_servers::bindings_for_task(&pool, task).await.unwrap()[0].media_server_id,
                 );
@@ -743,8 +756,11 @@ async fn prewarm_rechecks_configuration_after_waiting_for_read_or_probe_admissio
                     None
                 };
                 let a = app.clone();
-                let handle = tokio::spawn(async move { worker::step(&a, task).await });
-                if phase == "probe" {
+                let handle = tokio::spawn(async move {
+                    if phase=="automatic" { worker::targeted_step(&a,task).await }
+                    else { worker::step(&a, task).await }
+                });
+                if phase != "read" {
                     assert!(
                         until(
                             || async { !up.received_requests().await.unwrap().is_empty() },
@@ -795,6 +811,22 @@ async fn prewarm_rechecks_configuration_after_waiting_for_read_or_probe_admissio
                         .await;
                         assert_eq!(code, 200, "{body}");
                     }
+                    "category" => {
+                        sqlx::query("UPDATE media_files SET file_category='SUBTITLE' WHERE task_id=$1 AND file_category='VIDEO'")
+                            .bind(task.as_uuid()).execute(&pool).await.unwrap();
+                    }
+                    "version" => {
+                        sqlx::query("UPDATE media_files SET row_version=row_version+1 WHERE task_id=$1 AND file_category='VIDEO'")
+                            .bind(task.as_uuid()).execute(&pool).await.unwrap();
+                    }
+                    "path" | "replacement" => {
+                        sqlx::query("UPDATE media_files SET local_rel_path='B.strm',row_version=row_version+1 WHERE task_id=$1 AND file_category='VIDEO'")
+                            .bind(task.as_uuid()).execute(&pool).await.unwrap();
+                        if change=="replacement" {
+                            sqlx::query("INSERT INTO media_files(id,task_id,account_id,driver_kind,file_id,play_key,file_category,remote_rel_path,local_rel_path,size_bytes,status,row_version,last_seen_at) SELECT uuidv7(),task_id,account_id,driver_kind,'7002',play_key,file_category,'C.mkv','A.strm',size_bytes,status,1,last_seen_at FROM media_files WHERE task_id=$1 AND file_category='VIDEO'")
+                                .bind(task.as_uuid()).execute(&pool).await.unwrap();
+                        }
+                    }
                     _ => {
                         let (code, body) = admin_call(
                             app.clone(),
@@ -815,7 +847,7 @@ async fn prewarm_rechecks_configuration_after_waiting_for_read_or_probe_admissio
                     .unwrap();
                 assert_eq!(
                     up.received_requests().await.unwrap().len(),
-                    usize::from(phase == "probe"),
+                    usize::from(phase != "read"),
                     "{phase}/{change}"
                 );
                 assert_eq!(worker::view(&pool, task).await.unwrap().state.warmed(), 0);
@@ -824,4 +856,165 @@ async fn prewarm_rechecks_configuration_after_waiting_for_read_or_probe_admissio
         }
     })
     .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn manual_prewarm_requalifies_current_resources_and_rejects_changed_snapshots() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let (task, uri) = setup(&fx).await;
+        let app = &fx.app;
+        let up = MockServer::start().await;
+        bind(app, task, &up, "JELLYFIN").await;
+        let store = vane_db::PgPrewarmStore::new(pool.clone(),app.key.clone());
+        let absent = ManualRequest::new(task,store.snapshot(task).await.unwrap(),time::OffsetDateTime::now_utc()).unwrap();
+        settings(app,&uri,10).await;
+        assert_eq!(store.enqueue_manual(&absent).await,Err(CommandError::Changed));
+        let request = ManualRequest::new(task,store.snapshot(task).await.unwrap(),time::OffsetDateTime::now_utc()).unwrap();
+        let before: Value = sqlx::query_scalar("SELECT to_jsonb(p) FROM task_prewarm p WHERE task_id=$1").bind(task.as_uuid()).fetch_one(&pool).await.unwrap();
+        let account = sync_tasks::get(&pool,task).await.unwrap().unwrap().account_id();
+        let server = media_servers::bindings_for_task(&pool,task).await.unwrap()[0].media_server_id;
+        for (change, expected) in [
+            ("task",CommandError::DisabledTask), ("account",CommandError::InactiveAccount),
+            ("server",CommandError::NoBinding), ("binding",CommandError::NoBinding),
+        ] {
+            let mut tx=pool.begin().await.unwrap();
+            match change {
+                "task" => { sqlx::query("UPDATE sync_tasks SET enabled=false WHERE id=$1").bind(task.as_uuid()).execute(&mut *tx).await.unwrap(); }
+                "account" => { sqlx::query("UPDATE accounts SET status='DISABLED' WHERE id=$1").bind(account.as_uuid()).execute(&mut *tx).await.unwrap(); }
+                "server" => { sqlx::query("UPDATE media_servers SET enabled=false WHERE id=$1").bind(server).execute(&mut *tx).await.unwrap(); }
+                _ => { sqlx::query("DELETE FROM task_media_servers WHERE task_id=$1").bind(task.as_uuid()).execute(&mut *tx).await.unwrap(); }
+            }
+            let pool2=pool.clone(); let key=app.key.clone(); let r=request.clone();
+            let handle=tokio::spawn(async move { vane_db::PgPrewarmStore::new(pool2,key).enqueue_manual(&r).await });
+            assert!(until(|| async {
+                sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND (query LIKE 'SELECT account_id,enabled,%' OR query LIKE 'SELECT status FROM accounts%' OR query LIKE 'SELECT s.*,b.library_id%'))")
+                    .fetch_one(&pool).await.unwrap()
+            },Duration::from_secs(3)).await,"{change}: admission should wait for current qualification");
+            assert!(!handle.is_finished());
+            tx.commit().await.unwrap();
+            assert_eq!(tokio::time::timeout(Duration::from_secs(3),handle).await.unwrap().unwrap(),Err(expected),"{change}");
+            let after: Value = sqlx::query_scalar("SELECT to_jsonb(p) FROM task_prewarm p WHERE task_id=$1").bind(task.as_uuid()).fetch_one(&pool).await.unwrap();
+            assert_eq!(after,before,"{change}: rejection cannot mutate intent, generation or progress");
+            match change {
+                "task" => { sqlx::query("UPDATE sync_tasks SET enabled=true WHERE id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap(); }
+                "account" => { sqlx::query("UPDATE accounts SET status='ACTIVE' WHERE id=$1").bind(account.as_uuid()).execute(&pool).await.unwrap(); }
+                "server" => { sqlx::query("UPDATE media_servers SET enabled=true WHERE id=$1").bind(server).execute(&pool).await.unwrap(); }
+                _ => { sqlx::query("INSERT INTO task_media_servers(task_id,media_server_id,library_id) VALUES ($1,$2,'lib1')").bind(task.as_uuid()).bind(server).execute(&pool).await.unwrap(); }
+            }
+        }
+        // A damaged binding does not make a manual request eligible.
+        sqlx::query("UPDATE task_media_servers SET library_id='../bad' WHERE task_id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
+        assert_eq!(store.enqueue_manual(&request).await,Err(CommandError::NoBinding));
+        sqlx::query("UPDATE task_media_servers SET library_id='lib1' WHERE task_id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
+        // Progress/pacing can change within a generation: compare the checked
+        // snapshot, not just the configuration generation.
+        sqlx::query("UPDATE task_prewarm SET auto_next_at=NOW()+interval '10 minutes' WHERE task_id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
+        assert_eq!(store.enqueue_manual(&request).await,Err(CommandError::Changed));
+        let request = ManualRequest::new(task,store.snapshot(task).await.unwrap(),time::OffsetDateTime::now_utc()).unwrap();
+        sqlx::query("UPDATE task_prewarm SET state=$2 WHERE task_id=$1").bind(task.as_uuid()).bind(json!({"status":"RUNNING","offset":2})).execute(&pool).await.unwrap();
+        assert_eq!(store.enqueue_manual(&request).await,Err(CommandError::Changed));
+        assert_eq!(admin_call(app.clone(),"POST",&format!("{uri}/run"),Some(TOKEN),None).await.0,409,"old running state without timestamps still cannot be replaced by a manual batch");
+        sqlx::query("UPDATE task_prewarm SET state='{}' WHERE task_id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
+        let request = ManualRequest::new(task,store.snapshot(task).await.unwrap(),time::OffsetDateTime::now_utc()).unwrap();
+        settings(app,&uri,20).await;
+        assert_eq!(store.enqueue_manual(&request).await,Err(CommandError::Changed));
+        assert!(up.received_requests().await.unwrap().is_empty());
+        sync_tasks::delete(&pool,task).await.unwrap();
+        assert_eq!(store.enqueue_manual(&request).await,Err(CommandError::MissingTask));
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn manual_prewarm_store_serializes_first_configuration_without_an_advisory_lock() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let (task, uri) = setup(&fx).await;
+        let up = MockServer::start().await;
+        bind(&fx.app, task, &up, "JELLYFIN").await;
+        let store = vane_db::PgPrewarmStore::new(pool.clone(), fx.app.key.clone());
+        let request = ManualRequest::new(task, None, time::OffsetDateTime::now_utc()).unwrap();
+        let (a, b) = tokio::join!(
+            store.enqueue_manual(&request),
+            store.enqueue_manual(&request)
+        );
+        assert!(matches!(
+            (a, b),
+            (Ok(()), Err(CommandError::Changed)) | (Err(CommandError::Changed), Ok(()))
+        ));
+        let record = prewarm::get(&pool, task).await.unwrap().unwrap();
+        assert!(record.manual_requested && !record.enabled);
+        assert_eq!(
+            worker::view(&pool, task)
+                .await
+                .unwrap()
+                .config
+                .interval_secs,
+            60
+        );
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "POST",
+                &format!("{uri}/run"),
+                Some(TOKEN),
+                None
+            )
+            .await
+            .0,
+            409
+        );
+        sync_tasks::delete(&pool, task).await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn prewarm_poll_selects_eligible_work_before_the_limit() {
+    event_cases::with_event_database(|pool| async move {
+        let fx=fixture(&pool).await;
+        let (base,uri)=setup(&fx).await;
+        let up=MockServer::start().await;
+        bind(&fx.app,base,&up,"JELLYFIN").await;
+        settings(&fx.app,&uri,10).await;
+        let server=media_servers::bindings_for_task(&pool,base).await.unwrap()[0].media_server_id;
+        let mut tasks=Vec::new();
+        for i in 0..18 {
+            let task=TaskId::generate();
+            sqlx::query("INSERT INTO sync_tasks(id,name,account_id,remote_root_id,remote_root_path,local_root) SELECT $1,$2,account_id,$3,'/',$4 FROM sync_tasks WHERE id=$5")
+                .bind(task.as_uuid()).bind(format!("poll-{task}")).bind((8000+i).to_string())
+                .bind(format!("{}/poll-{i}",fx.root())).bind(base.as_uuid()).execute(&pool).await.unwrap();
+            prewarm::configure(&pool,task,&vane_media::prewarm::PrewarmPolicy::new(true,"* * * * * *".into(),10,10).unwrap(),true,Some(time::OffsetDateTime::now_utc()-time::Duration::hours(1))).await.unwrap();
+            if i<16 {
+                sqlx::query("UPDATE task_prewarm SET auto_next_at=NOW()+interval '1 hour' WHERE task_id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
+            } else {
+                sqlx::query("UPDATE task_prewarm SET next_run_at=NOW()-interval '1 second' WHERE task_id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
+            }
+            let file=uuid::Uuid::now_v7();
+            sqlx::query("INSERT INTO media_files(id,task_id,account_id,driver_kind,file_id,play_key,file_category,remote_rel_path,local_rel_path,size_bytes,status,row_version,last_seen_at) SELECT $1,$2,account_id,driver_kind,file_id,play_key,file_category,remote_rel_path,local_rel_path,size_bytes,status,row_version,last_seen_at FROM media_files WHERE task_id=$3 AND file_category='VIDEO' LIMIT 1")
+                .bind(file).bind(task.as_uuid()).bind(base.as_uuid()).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO prewarm_targets(task_id,media_file_id,media_server_id,ready_at,next_attempt_at) VALUES ($1,$2,$3,CASE WHEN $4 THEN NOW()+interval '1 hour' ELSE NOW()-interval '1 second' END,NOW()-interval '1 hour')")
+                .bind(task.as_uuid()).bind(file).bind(server).bind(i<16).execute(&pool).await.unwrap();
+            tasks.push(task);
+        }
+        let selected=prewarm::due(&pool).await.unwrap();
+        assert!(selected.len()<=3);
+        assert!(tasks[..16].iter().all(|task|!selected.contains(task)));
+        assert!(tasks[16..].iter().all(|task|selected.contains(task)));
+        // Remove pacing to isolate the discovery deadline filter.
+        sqlx::query("UPDATE task_prewarm SET auto_next_at=NULL").execute(&pool).await.unwrap();
+        assert_eq!(prewarm::target_tasks(&pool).await.unwrap(),tasks[16..]);
+        sqlx::query("UPDATE prewarm_targets SET ready_at=NULL WHERE task_id=$1").bind(tasks[0].as_uuid()).execute(&pool).await.unwrap();
+        let selected=prewarm::target_tasks(&pool).await.unwrap();
+        assert!(selected.contains(&tasks[0]),"waiting refresh remains eligible");
+        prewarm::defer_refresh(&pool,tasks[0]).await.unwrap();
+        assert_eq!(prewarm::target_tasks(&pool).await.unwrap(),tasks[16..]);
+        let selected=prewarm::due(&pool).await.unwrap();
+        assert_eq!(selected.len(),16,"polling remains bounded after qualification");
+        for task in tasks { sync_tasks::delete(&pool,task).await.unwrap(); }
+        sync_tasks::delete(&pool,base).await.unwrap();
+    }).await;
 }
