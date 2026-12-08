@@ -589,18 +589,21 @@ impl RunCtx<'_> {
     /// Persist the already recorded sync incident. Local admission refusal
     /// and finalization do not create or extend an upstream 429.
     pub(crate) async fn cool_down(&self) {
-        let Some(cooldown) = self
-            .engine
-            .governor
-            .retry_after(self.account_id, Domain::Sync)
-            .and_then(|d| time::Duration::try_from(d).ok())
-        else {
-            return;
-        };
-        let until = OffsetDateTime::now_utc() + cooldown;
-        if let Err(e) = accounts::set_sync_cooldown(&self.pool, self.account_id, Some(until)).await
-        {
-            tracing::error!(error = %e, "writing sync cooldown failed");
+        for write in self.engine.governor.pending_cooldowns(self.account_id) {
+            if write.domain() != Domain::Sync {
+                continue;
+            }
+            match accounts::extend_cooldown(
+                &self.pool,
+                self.account_id,
+                write.domain(),
+                write.until(),
+            )
+            .await
+            {
+                Ok(()) => self.engine.governor.acknowledge_cooldown(&write),
+                Err(e) => tracing::error!(error = %e, "writing sync cooldown failed"),
+            }
         }
     }
 
@@ -2032,17 +2035,18 @@ impl SyncEngine {
         let account_id = task.account_id();
         self.governor
             .configure_versioned(account_id, quota_revision, limits);
-        // The persisted cooldown columns are authoritative for the breakers
-        // (restart, another process, or an administrator clearing one); the
-        // last snapshot brings back the AIMD rates.
-        if let Some(q) = accounts::quota_state(&self.pool, account_id).await? {
+        // Capture before the read; an incident during it or an unconfirmed
+        // local write cannot be undone by an older database observation.
+        let observation = self.governor.observe_cooldowns(account_id);
+        let quota = accounts::quota_state(&self.pool, account_id).await?;
+        if let Some(q) = &quota {
             self.governor.restore(account_id, &q.window_snapshot);
-            self.governor.align_cooldowns(
-                account_id,
-                q.sync_cooldown_until,
-                q.playback_cooldown_until,
-            );
         }
+        self.governor.align_cooldowns(
+            observation,
+            quota.as_ref().and_then(|q| q.sync_cooldown_until),
+            quota.as_ref().and_then(|q| q.playback_cooldown_until),
+        );
         let creds = self.creds.load(task.account_id()).await?;
         let root = self.open_root(task.local_root().as_str()).await?;
         let resumed = paused.is_some();

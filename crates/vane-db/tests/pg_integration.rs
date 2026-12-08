@@ -695,6 +695,62 @@ async fn unlock_without_confirmation_detaches_the_connection() {
 
 #[tokio::test]
 #[ignore]
+async fn incident_cooldowns_merge_concurrent_and_late_writes_without_erasing_other_facts() {
+    use vane_cloud::quota::Domain;
+    let Some(pool) = pool().await else { return };
+    let a = account(&pool, &key()).await;
+    let now = pg_now();
+    let short = now + time::Duration::minutes(1);
+    let long = now + time::Duration::minutes(10);
+    let refresh = now + time::Duration::minutes(20);
+    let snapshot = serde_json::json!({"fixture":"preserved"});
+    accounts::set_refresh_cooldown(&pool, a.id(), Some(refresh))
+        .await
+        .unwrap();
+    accounts::update_window_snapshot(&pool, a.id(), &snapshot)
+        .await
+        .unwrap();
+    for domain in [Domain::Sync, Domain::Playback] {
+        let (first, second) = tokio::join!(
+            accounts::extend_cooldown(&pool, a.id(), domain, long),
+            accounts::extend_cooldown(&pool, a.id(), domain, short),
+        );
+        first.unwrap();
+        second.unwrap();
+        accounts::extend_cooldown(&pool, a.id(), domain, short)
+            .await
+            .unwrap();
+    }
+    let q = accounts::quota_state(&pool, a.id()).await.unwrap().unwrap();
+    assert_eq!(q.sync_cooldown_until, Some(long));
+    assert_eq!(q.playback_cooldown_until, Some(long));
+    assert_eq!(q.refresh_cooldown_until, Some(refresh));
+    assert_eq!(q.window_snapshot, snapshot);
+    accounts::set_sync_cooldown(&pool, a.id(), None)
+        .await
+        .unwrap();
+    let q = accounts::quota_state(&pool, a.id()).await.unwrap().unwrap();
+    assert_eq!(
+        q.sync_cooldown_until, None,
+        "explicit clear remains separate from incident extension"
+    );
+    assert_eq!(q.playback_cooldown_until, Some(long));
+    assert_eq!(q.refresh_cooldown_until, Some(refresh));
+    accounts::extend_cooldown(&pool, a.id(), Domain::Sync, short)
+        .await
+        .unwrap();
+    assert_eq!(
+        accounts::quota_state(&pool, a.id())
+            .await
+            .unwrap()
+            .unwrap()
+            .sync_cooldown_until,
+        Some(short)
+    );
+}
+
+#[tokio::test]
+#[ignore]
 async fn cooldowns_are_written_per_channel() {
     let Some(pool) = pool().await else { return };
     let key = key();

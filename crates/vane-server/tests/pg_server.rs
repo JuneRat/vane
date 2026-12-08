@@ -60,6 +60,74 @@ fn numeric_id() -> String {
     format!("{:0>19}", digits)
 }
 
+#[tokio::test]
+#[ignore]
+async fn cloud_cooldown_write_failure_retries_and_restores_without_false_ack() {
+    use vane_cloud::quota::{BreakerState, Domain, ManualClock};
+    let Some(pool) = pool().await else { return };
+    let key = MasterKey::from_high_entropy([31; 32]);
+    let account = Account::register(
+        &format!("cooldown-{}", tag()),
+        DriverKind::Open115,
+        creds("A", "R", 3600),
+    )
+    .unwrap();
+    let id = account.id();
+    let governor = QuotaGovernor::new(ManualClock::shared());
+    governor.configure(id, account.limits());
+    governor.on_rate_limited(id, Domain::Playback);
+    let pending = governor.pending_cooldowns(id);
+    let sink = PgAccountDirectory::new(pool.clone());
+    assert_eq!(
+        governor.flush_cooldowns(&sink).await,
+        0,
+        "missing account must fail its foreign key"
+    );
+    assert_eq!(governor.pending_cooldowns(id), pending);
+    governor.align_cooldowns(governor.observe_cooldowns(id), None, None);
+    assert_eq!(governor.breaker_state(id, Domain::Sync), BreakerState::Open);
+    accounts::insert(&pool, &account, &key).await.unwrap();
+    assert_eq!(governor.flush_cooldowns(&sink).await, 2);
+    assert!(governor.pending_cooldowns(id).is_empty());
+    let q = accounts::quota_state(&pool, id).await.unwrap().unwrap();
+    for write in pending {
+        let stored = match write.domain() {
+            Domain::Sync => q.sync_cooldown_until,
+            Domain::Playback => q.playback_cooldown_until,
+        };
+        // PostgreSQL timestamps preserve microseconds; time keeps nanoseconds.
+        assert!((stored.unwrap() - write.until()).abs() < time::Duration::microseconds(1));
+    }
+    let restored = QuotaGovernor::new(ManualClock::shared());
+    let observation = restored.observe_cooldowns(id);
+    restored.align_cooldowns(
+        observation,
+        q.sync_cooldown_until,
+        q.playback_cooldown_until,
+    );
+    assert_eq!(restored.breaker_state(id, Domain::Sync), BreakerState::Open);
+    assert_eq!(
+        restored.breaker_state(id, Domain::Playback),
+        BreakerState::Open
+    );
+    accounts::set_sync_cooldown(&pool, id, None).await.unwrap();
+    let observation = restored.observe_cooldowns(id);
+    let q = accounts::quota_state(&pool, id).await.unwrap().unwrap();
+    restored.align_cooldowns(
+        observation,
+        q.sync_cooldown_until,
+        q.playback_cooldown_until,
+    );
+    assert_eq!(
+        restored.breaker_state(id, Domain::Sync),
+        BreakerState::HalfOpen
+    );
+    assert_eq!(
+        restored.breaker_state(id, Domain::Playback),
+        BreakerState::Open
+    );
+}
+
 async fn account(pool: &PgPool, key: &MasterKey) -> Account {
     let a = Account::register(
         &format!("acct-{}", tag()),

@@ -316,6 +316,36 @@ pub async fn quota_samples(pool: &PgPool) -> Result<Vec<QuotaSample>> {
     .await?)
 }
 
+/// Persist a local incident without shortening a concurrently stored deadline.
+/// Explicit replacement/clearing remains separate from incident recording.
+pub async fn extend_cooldown(
+    pool: &PgPool,
+    id: AccountId,
+    domain: vane_cloud::quota::Domain,
+    until: OffsetDateTime,
+) -> Result<()> {
+    let query = match domain {
+        vane_cloud::quota::Domain::Sync =>
+            "INSERT INTO account_quota_states (account_id, sync_cooldown_until)
+             VALUES ($1, $2)
+             ON CONFLICT (account_id) DO UPDATE SET
+               sync_cooldown_until = GREATEST(account_quota_states.sync_cooldown_until, EXCLUDED.sync_cooldown_until),
+               updated_at = NOW()",
+        vane_cloud::quota::Domain::Playback =>
+            "INSERT INTO account_quota_states (account_id, playback_cooldown_until)
+             VALUES ($1, $2)
+             ON CONFLICT (account_id) DO UPDATE SET
+               playback_cooldown_until = GREATEST(account_quota_states.playback_cooldown_until, EXCLUDED.playback_cooldown_until),
+               updated_at = NOW()",
+    };
+    sqlx::query(query)
+        .bind(id.as_uuid())
+        .bind(until)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// Set or clear the sync-channel cooldown (`None` clears the column). Only this
 /// column is written: a `429` on the sync channel must never wipe the refresh
 /// channel's cooldown, and vice versa.

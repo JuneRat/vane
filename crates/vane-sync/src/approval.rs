@@ -150,17 +150,14 @@ impl RecheckCtx {
                 .on_rate_limited(self.account_id, crate::Domain::Sync);
         }
         if rate_limited {
-            let cooldown = self
-                .governor
-                .retry_after(self.account_id, crate::Domain::Sync)
-                .and_then(|d| time::Duration::try_from(d).ok())
-                .unwrap_or(time::Duration::seconds(1800));
-            accounts::set_sync_cooldown(
-                pool,
-                self.account_id,
-                Some(OffsetDateTime::now_utc() + cooldown),
-            )
-            .await?;
+            for write in self.governor.pending_cooldowns(self.account_id) {
+                if write.domain() != crate::Domain::Sync {
+                    continue;
+                }
+                accounts::extend_cooldown(pool, self.account_id, write.domain(), write.until())
+                    .await?;
+                self.governor.acknowledge_cooldown(&write);
+            }
         }
         result.map_err(Into::into)
     }

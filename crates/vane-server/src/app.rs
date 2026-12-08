@@ -426,8 +426,8 @@ impl App {
     /// `account_quota_states.window_snapshot` through `PgAccountDirectory` —
     /// standalone statements, never inside a transaction that does network
     /// I/O. Breaker transitions set the dirty flag, so a state change lands on
-    /// the next tick; the cooldown columns themselves are written eagerly by
-    /// whoever tripped the breaker.
+    /// the next tick. Incident deadlines are written eagerly; unconfirmed
+    /// writes are retried here without renewing or shortening the deadline.
     fn start_quota_flush(&self, pool: sqlx::PgPool) {
         let (stop, mut stopped) = tokio::sync::watch::channel(false);
         let governor = Arc::clone(&self.governor);
@@ -438,6 +438,7 @@ impl App {
             loop {
                 tokio::select! {
                     _ = tick.tick() => {
+                        let _ = governor.flush_cooldowns(&sink).await;
                         let n = governor.flush(&sink).await;
                         if n > 0 {
                             tracing::debug!(accounts = n, "quota snapshots persisted");
@@ -447,6 +448,7 @@ impl App {
                 }
             }
             // Final pass so the last state is not lost on shutdown.
+            let _ = governor.flush_cooldowns(&sink).await;
             let _ = governor.flush(&sink).await;
         });
         if let Ok(mut slot) = self.quota_flush.lock() {

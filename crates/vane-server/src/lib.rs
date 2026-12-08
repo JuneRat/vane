@@ -144,24 +144,28 @@ impl AccountDirectory for PgAccountDirectory {
             .map_err(|_| vane_cloud::account::AccountError::Backend)?)
     }
 
-    async fn set_sync_cooldown(
+    async fn extend_sync_cooldown(
         &self,
         id: AccountId,
-        until: Option<OffsetDateTime>,
+        until: OffsetDateTime,
     ) -> vane_cloud::account::AccountResult<()> {
-        Ok(accounts::set_sync_cooldown(&self.pool, id, until)
-            .await
-            .map_err(|_| vane_cloud::account::AccountError::Backend)?)
+        Ok(
+            accounts::extend_cooldown(&self.pool, id, vane_cloud::quota::Domain::Sync, until)
+                .await
+                .map_err(|_| vane_cloud::account::AccountError::Backend)?,
+        )
     }
 
-    async fn set_playback_cooldown(
+    async fn extend_playback_cooldown(
         &self,
         id: AccountId,
-        until: Option<OffsetDateTime>,
+        until: OffsetDateTime,
     ) -> vane_cloud::account::AccountResult<()> {
-        Ok(accounts::set_playback_cooldown(&self.pool, id, until)
-            .await
-            .map_err(|_| vane_cloud::account::AccountError::Backend)?)
+        Ok(
+            accounts::extend_cooldown(&self.pool, id, vane_cloud::quota::Domain::Playback, until)
+                .await
+                .map_err(|_| vane_cloud::account::AccountError::Backend)?,
+        )
     }
 }
 
@@ -178,6 +182,18 @@ impl vane_cloud::quota::SnapshotSink for PgAccountDirectory {
         accounts::update_window_snapshot(&self.pool, account, &snapshot)
             .await
             .map_err(|_| vane_cloud::quota::SnapshotError)
+    }
+}
+
+#[async_trait]
+impl vane_cloud::quota::CooldownSink for PgAccountDirectory {
+    async fn persist_cooldown(
+        &self,
+        write: &vane_cloud::quota::CooldownWrite,
+    ) -> std::result::Result<(), vane_cloud::quota::CooldownError> {
+        accounts::extend_cooldown(&self.pool, write.account(), write.domain(), write.until())
+            .await
+            .map_err(|_| vane_cloud::quota::CooldownError)
     }
 }
 

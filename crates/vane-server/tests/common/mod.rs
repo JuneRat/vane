@@ -210,20 +210,22 @@ impl AccountDirectory for MockDirectory {
         *self.refresh_cooldown.lock().unwrap() = until;
         Ok(())
     }
-    async fn set_sync_cooldown(
+    async fn extend_sync_cooldown(
         &self,
         _id: AccountId,
-        until: Option<OffsetDateTime>,
+        until: OffsetDateTime,
     ) -> vane_cloud::account::AccountResult<()> {
-        *self.sync_cooldown.lock().unwrap() = until;
+        let mut current = self.sync_cooldown.lock().unwrap();
+        *current = Some(current.map_or(until, |u| u.max(until)));
         Ok(())
     }
-    async fn set_playback_cooldown(
+    async fn extend_playback_cooldown(
         &self,
         _id: AccountId,
-        until: Option<OffsetDateTime>,
+        until: OffsetDateTime,
     ) -> vane_cloud::account::AccountResult<()> {
-        *self.playback_cooldown.lock().unwrap() = until;
+        let mut current = self.playback_cooldown.lock().unwrap();
+        *current = Some(current.map_or(until, |u| u.max(until)));
         Ok(())
     }
 }

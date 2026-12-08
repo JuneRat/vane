@@ -261,6 +261,52 @@ pub trait SnapshotSink: Send + Sync {
     async fn persist(&self, account: AccountId, snapshot: Value) -> Result<(), SnapshotError>;
 }
 
+/// One fixed deadline from a local incident. Only the governor can create it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CooldownWrite {
+    account: AccountId,
+    domain: Domain,
+    incident: Uuid,
+    until: OffsetDateTime,
+}
+
+impl CooldownWrite {
+    pub fn account(&self) -> AccountId {
+        self.account
+    }
+    pub fn domain(&self) -> Domain {
+        self.domain
+    }
+    pub fn until(&self) -> OffsetDateTime {
+        self.until
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("account cooldown storage unavailable")]
+pub struct CooldownError;
+
+/// Incident writes must extend the stored deadline, never shorten it.
+#[async_trait::async_trait]
+pub trait CooldownSink: Send + Sync {
+    async fn persist_cooldown(&self, write: &CooldownWrite) -> Result<(), CooldownError>;
+}
+
+/// Capture before starting a storage read. A local incident or probe transition
+/// during that read invalidates only the affected domain's observation.
+#[derive(Debug)]
+pub struct CooldownObservation {
+    account: AccountId,
+    sync: (Uuid, bool),
+    playback: (Uuid, bool),
+}
+
+#[derive(Debug, Clone)]
+struct PendingCooldown {
+    incident: Uuid,
+    until: OffsetDateTime,
+}
+
 /// GCRA with burst 1: `tat` is when the next slot opens.
 #[derive(Debug, Clone, Copy, Default)]
 struct Gcra {
@@ -336,6 +382,9 @@ pub enum BreakerState {
 #[derive(Debug, Clone)]
 struct Breaker {
     generation: Uuid,
+    cooldown_seeded: bool,
+    pending_cooldown: Option<PendingCooldown>,
+    wall_until: Option<OffsetDateTime>,
     state: BreakerState,
     open_until: Option<Duration>,
     /// Rate multiplier after the last decrease.
@@ -349,6 +398,9 @@ impl Default for Breaker {
     fn default() -> Self {
         Self {
             generation: Uuid::now_v7(),
+            cooldown_seeded: false,
+            pending_cooldown: None,
+            wall_until: None,
             state: BreakerState::Closed,
             open_until: None,
             factor: 1.0,
@@ -391,8 +443,10 @@ impl Breaker {
 
     fn on_success(&mut self, now: Duration) {
         if self.state != BreakerState::Closed {
+            self.generation = Uuid::now_v7();
             self.state = BreakerState::Closed;
             self.open_until = None;
+            self.wall_until = None;
             self.recovery_started = Some(now);
         }
         self.probe_inflight = false;
@@ -406,9 +460,10 @@ impl Breaker {
         self.generation = Uuid::now_v7();
         self.factor = (self.effective_factor(now) / 2.0).max(FACTOR_FLOOR);
         self.state = BreakerState::Open;
-        self.open_until = Some(now + cooldown);
+        self.open_until = Some(self.open_until.unwrap_or(now).max(now + cooldown));
         self.recovery_started = None;
         self.probe_inflight = false;
+        self.record_cooldown(now);
     }
 
     /// Pause without treating an authorization cooldown as a quota incident.
@@ -419,6 +474,20 @@ impl Breaker {
         self.state = BreakerState::Open;
         self.recovery_started = None;
         self.probe_inflight = false;
+        self.record_cooldown(now);
+    }
+
+    fn record_cooldown(&mut self, now: Duration) {
+        let remaining = self.open_until.unwrap_or(now).saturating_sub(now);
+        let delay = time::Duration::try_from(remaining).unwrap_or(time::Duration::MAX);
+        let requested = OffsetDateTime::now_utc().saturating_add(delay);
+        let until = self.wall_until.map_or(requested, |u| u.max(requested));
+        self.wall_until = Some(until);
+        self.cooldown_seeded = true;
+        self.pending_cooldown = Some(PendingCooldown {
+            incident: self.generation,
+            until,
+        });
     }
 
     fn json(&self, now: Duration) -> Value {
@@ -535,6 +604,20 @@ impl Drop for Admission {
             }
         }
     }
+}
+
+fn pending_cooldowns(account: AccountId, a: &Acct) -> Vec<CooldownWrite> {
+    [(Domain::Sync, &a.sync), (Domain::Playback, &a.playback)]
+        .into_iter()
+        .filter_map(|(domain, b)| {
+            b.pending_cooldown.as_ref().map(|p| CooldownWrite {
+                account,
+                domain,
+                incident: p.incident,
+                until: p.until,
+            })
+        })
+        .collect()
 }
 
 impl Debug for QuotaGovernor {
@@ -654,10 +737,9 @@ impl QuotaGovernor {
         self.lock().get(&account).map(|a| a.limits)
     }
 
-    /// Seed the breakers from the persisted cooldown columns (restart, or
-    /// first touch after another process wrote them). Only a *closed*
-    /// in-memory breaker is moved — an already open one keeps its own, newer
-    /// verdict. Wall-clock `until`s are converted to the governor's clock.
+    /// Seed each breaker once on first touch after restart. Reused account
+    /// snapshots cannot resurrect an incident whose probe already succeeded.
+    /// Later storage changes require a captured cooldown observation.
     pub fn seed_cooldowns(
         &self,
         account: AccountId,
@@ -674,28 +756,43 @@ impl QuotaGovernor {
             .entry(account)
             .or_insert_with(|| Acct::new(RateLimits::default()));
         for (b, until) in [(&mut a.sync, sync_until), (&mut a.playback, playback_until)] {
+            if b.cooldown_seeded {
+                continue;
+            }
+            b.cooldown_seeded = true;
             if let Some(d) = remaining(until)
+                && d > Duration::ZERO
                 && b.state == BreakerState::Closed
             {
                 b.state = BreakerState::Open;
                 b.generation = Uuid::now_v7();
                 b.open_until = Some(now + d);
+                b.wall_until = until;
                 a.dirty = true;
             }
         }
     }
 
-    /// Make the persisted cooldown columns authoritative for both breakers:
-    /// an in-memory breaker may fast-fail and steer AIMD, but it never outlives
-    /// the cooldown written for it. A live column pins `open_until` to its own
-    /// deadline (shorter *or* longer than memory); a cleared column moves an
-    /// open breaker to half-open so the next request is the probe — the AIMD
-    /// rate is kept. Called at a well-defined point (run start, under the task
-    /// lock), never on the hot lookup path where a concurrent trip could be
-    /// undone by a stale read.
+    /// Begin before the storage query, including when no quota row exists yet.
+    pub fn observe_cooldowns(&self, account: AccountId) -> CooldownObservation {
+        let mut accts = self.lock();
+        let a = accts
+            .entry(account)
+            .or_insert_with(|| Acct::new(RateLimits::default()));
+        CooldownObservation {
+            account,
+            sync: (a.sync.generation, a.sync.pending_cooldown.is_none()),
+            playback: (a.playback.generation, a.playback.pending_cooldown.is_none()),
+        }
+    }
+
+    /// Apply a storage observation only while its domain is unchanged and no
+    /// local deadline was pending at read start or remains unconfirmed now.
+    /// Explicit clearing releases an acknowledged open breaker to half-open;
+    /// it never interrupts a probe or treats an uncertain write as persisted.
     pub fn align_cooldowns(
         &self,
-        account: AccountId,
+        observation: CooldownObservation,
         sync_until: Option<OffsetDateTime>,
         playback_until: Option<OffsetDateTime>,
     ) {
@@ -705,16 +802,24 @@ impl QuotaGovernor {
         };
         let mut accts = self.lock();
         let now = self.clock.now();
-        let a = accts
-            .entry(account)
-            .or_insert_with(|| Acct::new(RateLimits::default()));
-        for (b, until) in [(&mut a.sync, sync_until), (&mut a.playback, playback_until)] {
+        let Some(a) = accts.get_mut(&observation.account) else {
+            return;
+        };
+        for (b, until, (generation, eligible)) in [
+            (&mut a.sync, sync_until, observation.sync),
+            (&mut a.playback, playback_until, observation.playback),
+        ] {
+            if !eligible || b.generation != generation || b.pending_cooldown.is_some() {
+                continue;
+            }
+            b.cooldown_seeded = true;
             match remaining(until) {
                 Some(d) if d > Duration::ZERO && b.state != BreakerState::HalfOpen => {
-                    if b.state != BreakerState::Open || b.open_until != Some(now + d) {
+                    if b.state != BreakerState::Open || b.wall_until != until {
                         b.state = BreakerState::Open;
                         b.generation = Uuid::now_v7();
                         b.open_until = Some(now + d);
+                        b.wall_until = until;
                         a.dirty = true;
                     }
                 }
@@ -722,12 +827,59 @@ impl QuotaGovernor {
                     b.state = BreakerState::HalfOpen;
                     b.generation = Uuid::now_v7();
                     b.open_until = None;
+                    b.wall_until = None;
                     b.probe_inflight = false;
                     a.dirty = true;
                 }
                 _ => {}
             }
         }
+    }
+
+    /// Fixed incident deadlines, retained across failed or cancelled writes.
+    pub fn pending_cooldowns(&self, account: AccountId) -> Vec<CooldownWrite> {
+        let accts = self.lock();
+        accts
+            .get(&account)
+            .map_or_else(Vec::new, |a| pending_cooldowns(account, a))
+    }
+
+    /// Call only after the storage write succeeds. A delayed acknowledgement
+    /// cannot consume a newer incident, including one for the same deadline.
+    pub fn acknowledge_cooldown(&self, write: &CooldownWrite) {
+        if let Some(a) = self.lock().get_mut(&write.account) {
+            let b = match write.domain {
+                Domain::Sync => &mut a.sync,
+                Domain::Playback => &mut a.playback,
+            };
+            if b.pending_cooldown
+                .as_ref()
+                .is_some_and(|p| p.incident == write.incident)
+            {
+                b.pending_cooldown = None;
+            }
+        }
+    }
+
+    /// Background and shutdown retry path. No network or database await holds
+    /// the governor lock; uncertainty keeps the original write for the next pass.
+    pub async fn flush_cooldowns(&self, sink: &dyn CooldownSink) -> usize {
+        let pending: Vec<_> = self
+            .lock()
+            .iter()
+            .flat_map(|(id, a)| pending_cooldowns(*id, a))
+            .collect();
+        let mut written = 0;
+        for write in pending {
+            match sink.persist_cooldown(&write).await {
+                Ok(()) => {
+                    self.acknowledge_cooldown(&write);
+                    written += 1;
+                }
+                Err(error) => tracing::warn!(%error, "persisting account cooldown failed"),
+            }
+        }
+        written
     }
 
     /// Restore AIMD rates from a previously persisted snapshot
@@ -1536,7 +1688,10 @@ mod tests {
         g.configure(a, short_cooldowns(1_000, 1_000));
         ok(&g, &clock, a, Channel::List, QuotaClass::Incremental);
         g.on_rate_limited(a, Domain::Sync);
-        g.align_cooldowns(a, None, None);
+        for write in g.pending_cooldowns(a) {
+            g.acknowledge_cooldown(&write);
+        }
+        g.align_cooldowns(g.observe_cooldowns(a), None, None);
         assert_eq!(
             retry(g.try_acquire(a, Channel::List, QuotaClass::Incremental)),
             SLOT
@@ -1718,6 +1873,13 @@ mod tests {
         let now = OffsetDateTime::now_utc();
         g.seed_cooldowns(a, Some(now - time::Duration::minutes(1)), None);
         assert_eq!(g.breaker_state(a, Domain::Sync), BreakerState::Closed);
+        g.seed_cooldowns(a, Some(now + time::Duration::hours(1)), None);
+        assert_eq!(
+            g.breaker_state(a, Domain::Sync),
+            BreakerState::Closed,
+            "stale snapshots cannot reinitialize a seeded breaker"
+        );
+        let a = acct();
         g.seed_cooldowns(
             a,
             Some(now + time::Duration::minutes(5)),
@@ -1839,26 +2001,36 @@ mod tests {
         g.configure(a, short_cooldowns(1_000, 1_000));
         let now = OffsetDateTime::now_utc();
         // Nothing persisted, nothing open: a no-op.
-        g.align_cooldowns(a, None, None);
+        g.align_cooldowns(g.observe_cooldowns(a), None, None);
         assert_eq!(g.breaker_state(a, Domain::Sync), BreakerState::Closed);
         // A live column opens (and pins) the breaker like a seed would.
-        g.align_cooldowns(a, Some(now + time::Duration::seconds(120)), None);
+        g.align_cooldowns(
+            g.observe_cooldowns(a),
+            Some(now + time::Duration::seconds(120)),
+            None,
+        );
         assert_eq!(g.breaker_state(a, Domain::Sync), BreakerState::Open);
         // Wall-clock conversion costs a fraction of a millisecond.
         near(g.retry_after(a, Domain::Sync), Duration::from_secs(120));
-        // A trip in memory writes its own deadline; the column is authoritative
-        // again on the next alignment (shorter here: 30 s left of the 60 s one).
+        // Acknowledged incident writes may then be explicitly replaced or cleared.
         g.on_rate_limited(a, Domain::Playback);
         assert_eq!(
             g.retry_after(a, Domain::Playback),
             Some(Duration::from_secs(1))
         );
-        g.align_cooldowns(a, None, Some(now + time::Duration::seconds(30)));
+        for write in g.pending_cooldowns(a) {
+            g.acknowledge_cooldown(&write);
+        }
+        g.align_cooldowns(
+            g.observe_cooldowns(a),
+            None,
+            Some(now + time::Duration::seconds(30)),
+        );
         near(g.retry_after(a, Domain::Playback), Duration::from_secs(30));
         // A cleared column releases the open sync breaker to half-open: the
         // next request is the probe, the halved rate stays.
         assert_eq!(g.factor(a, Domain::Sync), 0.5);
-        g.align_cooldowns(a, None, None);
+        g.align_cooldowns(g.observe_cooldowns(a), None, None);
         assert_eq!(g.breaker_state(a, Domain::Sync), BreakerState::HalfOpen);
         assert_eq!(g.factor(a, Domain::Sync), 0.5);
         assert_eq!(
@@ -1876,7 +2048,11 @@ mod tests {
             g.try_acquire(a, Channel::List, QuotaClass::Background),
             Ok(())
         );
-        g.align_cooldowns(a, Some(now + time::Duration::hours(2)), None);
+        g.align_cooldowns(
+            g.observe_cooldowns(a),
+            Some(now + time::Duration::hours(2)),
+            None,
+        );
         assert_eq!(g.breaker_state(a, Domain::Sync), BreakerState::HalfOpen);
     }
     #[test]
@@ -1969,6 +2145,166 @@ mod tests {
             0.25,
             "cancellation does not count as another 429 or refund AIMD"
         );
+    }
+
+    #[test]
+    fn stale_cooldown_reads_cannot_clear_new_incidents_or_reopen_completed_probes() {
+        let clock = ManualClock::shared();
+        let g = Arc::new(gov(&clock));
+        let a = acct();
+        g.configure(a, short_cooldowns(1_000, 1_000));
+        let stale = g.observe_cooldowns(a);
+        g.on_rate_limited(a, Domain::Sync);
+        let incident = g.pending_cooldowns(a).pop().unwrap();
+        g.acknowledge_cooldown(&incident);
+        let now = OffsetDateTime::now_utc();
+        g.align_cooldowns(stale, None, Some(now + time::Duration::seconds(30)));
+        assert_eq!(g.breaker_state(a, Domain::Sync), BreakerState::Open);
+        assert_eq!(
+            g.breaker_state(a, Domain::Playback),
+            BreakerState::Open,
+            "the unchanged domain still accepts the observation"
+        );
+        near(g.retry_after(a, Domain::Sync), Duration::from_secs(1));
+
+        let before_probe = g.observe_cooldowns(a);
+        clock.advance(Duration::from_secs(1));
+        // The actual probe guard closes the incident. An old live column must
+        // not resurrect it when the read completes after that success.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let probe = rt
+            .block_on(g.acquire_owned(a, Channel::List, QuotaClass::Incremental))
+            .unwrap();
+        probe.success();
+        g.align_cooldowns(before_probe, Some(incident.until()), None);
+        assert_eq!(g.breaker_state(a, Domain::Sync), BreakerState::Closed);
+        g.seed_cooldowns(a, Some(incident.until()), None);
+        assert_eq!(
+            g.breaker_state(a, Domain::Sync),
+            BreakerState::Closed,
+            "an old account snapshot cannot reseed the completed incident"
+        );
+    }
+
+    #[test]
+    fn pending_deadlines_and_reads_started_before_acknowledgement_keep_protection() {
+        let clock = ManualClock::shared();
+        let g = gov(&clock);
+        let a = acct();
+        g.configure(a, short_cooldowns(1_000, 1_000));
+        g.on_rate_limited(a, Domain::Sync);
+        let write = g.pending_cooldowns(a).pop().unwrap();
+        g.align_cooldowns(g.observe_cooldowns(a), None, None);
+        assert_eq!(g.breaker_state(a, Domain::Sync), BreakerState::Open);
+        let read_while_pending = g.observe_cooldowns(a);
+        g.acknowledge_cooldown(&write);
+        g.align_cooldowns(read_while_pending, None, None);
+        assert_eq!(
+            g.breaker_state(a, Domain::Sync),
+            BreakerState::Open,
+            "the read may precede the committed incident write"
+        );
+        g.align_cooldowns(g.observe_cooldowns(a), None, None);
+        assert_eq!(g.breaker_state(a, Domain::Sync), BreakerState::HalfOpen);
+        assert_eq!(
+            g.factor(a, Domain::Sync),
+            0.5,
+            "explicit clearing does not undo AIMD"
+        );
+    }
+
+    #[derive(Default)]
+    struct CooldownRecorder {
+        writes: Mutex<Vec<CooldownWrite>>,
+        fail: Mutex<bool>,
+    }
+    #[async_trait::async_trait]
+    impl CooldownSink for CooldownRecorder {
+        async fn persist_cooldown(&self, write: &CooldownWrite) -> Result<(), CooldownError> {
+            self.writes.lock().unwrap().push(write.clone());
+            if *self.fail.lock().unwrap() {
+                Err(CooldownError)
+            } else {
+                Ok(())
+            }
+        }
+    }
+    #[derive(Default)]
+    struct BlockedCooldownSink {
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+    #[async_trait::async_trait]
+    impl CooldownSink for BlockedCooldownSink {
+        async fn persist_cooldown(&self, _write: &CooldownWrite) -> Result<(), CooldownError> {
+            self.entered.notify_one();
+            self.release.notified().await;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_and_failed_cooldown_writes_retry_the_fixed_deadline() {
+        let clock = ManualClock::shared();
+        let g = Arc::new(gov(&clock));
+        let a = acct();
+        g.configure(a, short_cooldowns(1_000, 1_000));
+        g.on_rate_limited(a, Domain::Sync);
+        let original = g.pending_cooldowns(a);
+        let blocked = Arc::new(BlockedCooldownSink::default());
+        let task = tokio::spawn({
+            let g = g.clone();
+            let blocked = blocked.clone();
+            async move { g.flush_cooldowns(blocked.as_ref()).await }
+        });
+        blocked.entered.notified().await;
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(g.pending_cooldowns(a), original);
+        let recorder = CooldownRecorder::default();
+        *recorder.fail.lock().unwrap() = true;
+        assert_eq!(g.flush_cooldowns(&recorder).await, 0);
+        g.align_cooldowns(g.observe_cooldowns(a), None, None);
+        assert_eq!(g.breaker_state(a, Domain::Sync), BreakerState::Open);
+        clock.advance(Duration::from_millis(500));
+        *recorder.fail.lock().unwrap() = false;
+        assert_eq!(g.flush_cooldowns(&recorder).await, 1);
+        assert!(g.pending_cooldowns(a).is_empty());
+        assert_eq!(
+            *recorder.writes.lock().unwrap(),
+            vec![original[0].clone(), original[0].clone()],
+            "retrying persistence must not renew the deadline"
+        );
+    }
+
+    #[tokio::test]
+    async fn late_cooldown_acknowledgement_cannot_consume_a_new_incident() {
+        let clock = ManualClock::shared();
+        let g = Arc::new(gov(&clock));
+        let a = acct();
+        g.configure(a, short_cooldowns(1_000, 1_000));
+        g.on_rate_limited(a, Domain::Sync);
+        let old = g.pending_cooldowns(a);
+        let blocked = Arc::new(BlockedCooldownSink::default());
+        let task = tokio::spawn({
+            let g = g.clone();
+            let blocked = blocked.clone();
+            async move { g.flush_cooldowns(blocked.as_ref()).await }
+        });
+        blocked.entered.notified().await;
+        g.on_rate_limited(a, Domain::Sync);
+        let newest = g.pending_cooldowns(a);
+        assert_ne!(old[0].incident, newest[0].incident);
+        blocked.release.notify_one();
+        assert_eq!(task.await.unwrap(), 1);
+        assert_eq!(g.pending_cooldowns(a), newest);
+        g.align_cooldowns(g.observe_cooldowns(a), None, None);
+        assert_eq!(g.breaker_state(a, Domain::Sync), BreakerState::Open);
+        assert_eq!(g.factor(a, Domain::Sync), 0.25);
+        assert_eq!(g.flush_cooldowns(&CooldownRecorder::default()).await, 1);
+        assert!(g.pending_cooldowns(a).is_empty());
     }
 
     #[test]

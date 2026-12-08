@@ -12,7 +12,6 @@ use std::{
 
 use crate::driver::{DriverError, ErrorKind};
 use crate::quota::{Channel, Domain, QuotaGovernor, domain_of};
-use time::OffsetDateTime;
 use vane_core::{credentials::Credentials, ids::AccountId};
 
 use crate::{
@@ -209,29 +208,16 @@ impl UpstreamCalls {
         }
     }
 
-    /// Apply and persist a real upstream 429 for non-token channels such as
-    /// cookie-based event polling. The governor determines the exact deadline.
-    pub async fn record_rate_limit(
-        &self,
-        account: AccountId,
-        domain: Domain,
-    ) -> Result<(), OrchestrationError> {
-        let info = self
-            .directory
-            .info(account)
-            .await
-            .map_err(OrchestrationError::from)?;
-        self.configure(&info);
-        self.rate_limited_with_info(&info, domain).await
+    /// Record a real response immediately using the already installed account
+    /// policy. This synchronous step survives caller cancellation before I/O.
+    pub fn record_rate_limit(&self, account: AccountId, domain: Domain) {
+        self.governor.on_rate_limited(account, domain);
     }
 
-    async fn rate_limited_with_info(
-        &self,
-        info: &AccountInfo,
-        domain: Domain,
-    ) -> Result<(), OrchestrationError> {
-        self.governor.on_rate_limited(info.id(), domain);
-        self.persist_open_cooldowns(info.id()).await
+    /// Persist the already recorded incidents. Repeated finalization is not
+    /// another quota event and never refreshes the saved deadline.
+    pub async fn persist_cooldowns(&self, account: AccountId) -> Result<(), OrchestrationError> {
+        self.persist_open_cooldowns(account).await
     }
 
     async fn pause_sync_with_info(&self, info: &AccountInfo) -> Result<(), OrchestrationError> {
@@ -240,22 +226,21 @@ impl UpstreamCalls {
     }
 
     async fn persist_open_cooldowns(&self, account: AccountId) -> Result<(), OrchestrationError> {
-        let now = OffsetDateTime::now_utc();
-        for domain in [Domain::Sync, Domain::Playback] {
-            let Some(remaining) = self.governor.retry_after(account, domain) else {
-                continue;
-            };
-            let delay = time::Duration::try_from(remaining).unwrap_or(time::Duration::seconds(1));
-            let until = now + delay;
-            match domain {
-                Domain::Sync => self.directory.set_sync_cooldown(account, Some(until)).await,
+        for write in self.governor.pending_cooldowns(account) {
+            match write.domain() {
+                Domain::Sync => {
+                    self.directory
+                        .extend_sync_cooldown(account, write.until())
+                        .await
+                }
                 Domain::Playback => {
                     self.directory
-                        .set_playback_cooldown(account, Some(until))
+                        .extend_playback_cooldown(account, write.until())
                         .await
                 }
             }
             .map_err(OrchestrationError::from)?;
+            self.governor.acknowledge_cooldown(&write);
         }
         Ok(())
     }

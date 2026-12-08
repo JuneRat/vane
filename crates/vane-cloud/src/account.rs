@@ -53,17 +53,14 @@ pub trait AccountDirectory: Send + Sync {
         id: AccountId,
         until: Option<OffsetDateTime>,
     ) -> AccountResult<()>;
-    /// Set or clear the sync-channel cooldown (a playback 429 pauses sync too).
-    async fn set_sync_cooldown(
+    /// Extend the sync deadline; a delayed incident must never shorten it.
+    async fn extend_sync_cooldown(&self, id: AccountId, until: OffsetDateTime)
+    -> AccountResult<()>;
+    /// Extend the playback deadline without touching another domain.
+    async fn extend_playback_cooldown(
         &self,
         id: AccountId,
-        until: Option<OffsetDateTime>,
-    ) -> AccountResult<()>;
-    /// Set or clear the playback-channel cooldown (`PlaybackBreaker`).
-    async fn set_playback_cooldown(
-        &self,
-        id: AccountId,
-        until: Option<OffsetDateTime>,
+        until: OffsetDateTime,
     ) -> AccountResult<()>;
 }
 

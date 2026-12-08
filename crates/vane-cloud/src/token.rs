@@ -487,9 +487,7 @@ impl TokenOrchestrator {
     /// Write the sync-channel cooldown (playback `429` pauses background sync).
     pub async fn pause_sync(&self, account_id: AccountId) -> AccountResult<()> {
         let until = OffsetDateTime::now_utc() + duration(self.cfg.sync_cooldown);
-        self.directory
-            .set_sync_cooldown(account_id, Some(until))
-            .await
+        self.directory.extend_sync_cooldown(account_id, until).await
     }
 
     /// The pair last handed out was refused with `AuthExpired` although it

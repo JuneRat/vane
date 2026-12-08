@@ -958,7 +958,7 @@ async fn offline_organizer_rate_limit_pauses_and_definitive_refusal_is_terminal(
             assert_eq!(result.journal.snapshot().status,expected);assert_eq!(p.calls.load(SeqCst),1);
             if matches!(fault,Fault::RateLimit) {
                 // Explicit test clock recovery, only this disposable account.
-                fx.app.governor.align_cooldowns(account,None,None);
+                fx.app.governor.align_cooldowns(fx.app.governor.observe_cooldowns(account),None,None);
                 sqlx::query("UPDATE account_quota_states SET sync_cooldown_until=NULL,playback_cooldown_until=NULL WHERE account_id=$1").bind(account.as_uuid()).execute(&pool).await.unwrap();
             }
             let result=resume_offline(&fx.app,execution_id(&stored),cancel).await.unwrap();

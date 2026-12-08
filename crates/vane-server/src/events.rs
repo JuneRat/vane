@@ -250,7 +250,11 @@ impl EventService {
                 tokio::time::sleep(Duration::from_millis(5100)).await;
             }
             let permit = slot(app, account).await?;
-            let rows = self.client.page(cookie, page * 100).await?;
+            let response = self.client.page(cookie, page * 100).await;
+            if response.as_ref().err() == Some(&EventError::RateLimited) {
+                app.upstream.record_rate_limit(account, Domain::Sync);
+            }
+            let rows = response?;
             let end = rows.len() < 100;
             for hint in rows {
                 // Offset drift cannot be called a complete observation; retry from zero next poll.
@@ -304,12 +308,9 @@ impl EventService {
             _ => EventIssue::Unavailable,
         };
         if error == EventError::RateLimited {
-            app.upstream
-                .record_rate_limit(account, Domain::Sync)
-                .await
-                .map_err(|_| {
-                    ServerError::Inconsistent("event cooldown could not be persisted".into())
-                })?;
+            app.upstream.persist_cooldowns(account).await.map_err(|_| {
+                ServerError::Inconsistent("event cooldown could not be persisted".into())
+            })?;
         }
         events::poll_failed(&app.pool, account, generation, issue).await?;
         Ok(())
@@ -372,6 +373,9 @@ impl EventService {
             } else {
                 let permit = slot(app, account).await?;
                 let position = self.client.current(cookie, &hint.file_id).await;
+                if position.as_ref().err() == Some(&EventError::RateLimited) {
+                    app.upstream.record_rate_limit(account, Domain::Sync);
+                }
                 if position.is_ok() {
                     permit.success();
                 }
