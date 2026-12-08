@@ -1505,16 +1505,19 @@ async fn download_meta(
         // P1 slot for a metadata link. An open SyncBreaker defers the
         // remaining downloads to the next run (no new cooldown: the breaker
         // already has one).
-        if let Err(e) = ctx.acquire_downurl().await {
-            ctx.pause_materialization();
-            tracing::warn!(file_id = %item.file_id, error = %e, "metadata download deferred: sync breaker open");
-            ctx.record_download_failure();
-            return Ok(None);
-        }
+        let permit = match ctx.acquire_downurl().await {
+            Ok(permit) => permit,
+            Err(e) => {
+                ctx.pause_materialization();
+                tracing::warn!(file_id = %item.file_id, error = %e, "metadata download deferred: sync breaker open");
+                ctx.record_download_failure();
+                return Ok(None);
+            }
+        };
         let creds = ctx.creds();
         match ctx.driver.download_url(&creds, &key, &ua).await {
             Ok(l) => {
-                ctx.sync_succeeded();
+                permit.success();
                 break l;
             }
             // One refresh and one replay per download; no per-run budget.
@@ -1522,6 +1525,7 @@ async fn download_meta(
                 kind: ErrorKind::AuthExpired,
                 ..
             }) if !refreshed => {
+                drop(permit);
                 refreshed = true;
                 if ctx.refresh_creds(&creds).await {
                     continue;
@@ -1547,6 +1551,9 @@ async fn download_meta(
                 ..
             }) => {
                 ctx.pause_materialization();
+                ctx.engine
+                    .governor
+                    .on_rate_limited(ctx.account_id, crate::Domain::Sync);
                 ctx.cool_down().await;
                 tracing::warn!(
                     "download channel rate limited; remaining downloads deferred to the next run"

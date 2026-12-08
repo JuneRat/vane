@@ -42,6 +42,7 @@ use std::{
 use super::quota_config::QuotaConfigJson;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
+use uuid::Uuid;
 use vane_core::{entity::RateLimits, enums::QuotaClass, ids::AccountId};
 
 /// API channel a request hits — selects the QPS bucket.
@@ -313,6 +314,7 @@ pub enum BreakerState {
 
 #[derive(Debug, Clone)]
 struct Breaker {
+    generation: Uuid,
     state: BreakerState,
     open_until: Option<Duration>,
     /// Rate multiplier after the last decrease.
@@ -325,6 +327,7 @@ struct Breaker {
 impl Default for Breaker {
     fn default() -> Self {
         Self {
+            generation: Uuid::now_v7(),
             state: BreakerState::Closed,
             open_until: None,
             factor: 1.0,
@@ -379,6 +382,7 @@ impl Breaker {
     }
 
     fn on_failure(&mut self, now: Duration, cooldown: Duration) {
+        self.generation = Uuid::now_v7();
         self.factor = (self.effective_factor(now) / 2.0).max(FACTOR_FLOOR);
         self.state = BreakerState::Open;
         self.open_until = Some(now + cooldown);
@@ -388,6 +392,7 @@ impl Breaker {
 
     /// Pause without treating an authorization cooldown as a quota incident.
     fn pause_for(&mut self, now: Duration, cooldown: Duration) {
+        self.generation = Uuid::now_v7();
         let requested = now + cooldown;
         self.open_until = Some(self.open_until.unwrap_or(now).max(requested));
         self.state = BreakerState::Open;
@@ -466,6 +471,47 @@ pub struct QuotaGovernor {
     clock: Arc<dyn Clock>,
     cfg: GovernorConfig,
     accounts: Mutex<HashMap<AccountId, Acct>>,
+}
+
+/// Ownership of one charged attempt. Dropping a cancelled or inconclusive
+/// attempt releases only its probe; consumed quota is never refunded.
+#[must_use = "retain the admission until the attempt finishes or is cancelled"]
+pub struct Admission {
+    governor: Arc<QuotaGovernor>,
+    account: AccountId,
+    domain: Domain,
+    generation: Uuid,
+}
+
+impl Admission {
+    /// A delayed response cannot close a newer incident or another probe.
+    pub fn success(self) {
+        let mut accounts = self.governor.lock();
+        if let Some(a) = accounts.get_mut(&self.account) {
+            let breaker = match self.domain {
+                Domain::Sync => &mut a.sync,
+                Domain::Playback => &mut a.playback,
+            };
+            if breaker.generation == self.generation {
+                breaker.on_success(self.governor.clock.now());
+                a.dirty = true;
+            }
+        }
+    }
+}
+
+impl Drop for Admission {
+    fn drop(&mut self) {
+        if let Some(a) = self.governor.lock().get_mut(&self.account) {
+            let breaker = match self.domain {
+                Domain::Sync => &mut a.sync,
+                Domain::Playback => &mut a.playback,
+            };
+            if breaker.generation == self.generation && breaker.state == BreakerState::HalfOpen {
+                breaker.probe_inflight = false;
+            }
+        }
+    }
 }
 
 impl Debug for QuotaGovernor {
@@ -577,6 +623,7 @@ impl QuotaGovernor {
                 && b.state == BreakerState::Closed
             {
                 b.state = BreakerState::Open;
+                b.generation = Uuid::now_v7();
                 b.open_until = Some(now + d);
                 a.dirty = true;
             }
@@ -611,12 +658,14 @@ impl QuotaGovernor {
                 Some(d) if d > Duration::ZERO && b.state != BreakerState::HalfOpen => {
                     if b.state != BreakerState::Open || b.open_until != Some(now + d) {
                         b.state = BreakerState::Open;
+                        b.generation = Uuid::now_v7();
                         b.open_until = Some(now + d);
                         a.dirty = true;
                     }
                 }
                 _ if b.state == BreakerState::Open => {
                     b.state = BreakerState::HalfOpen;
+                    b.generation = Uuid::now_v7();
                     b.open_until = None;
                     b.probe_inflight = false;
                     a.dirty = true;
@@ -672,13 +721,14 @@ impl QuotaGovernor {
         api: Channel,
         class: QuotaClass,
     ) -> Result<(), Refusal> {
-        self.admit(account, api, class, true)
+        self.admit(account, api, class, true).map(|_| ())
     }
 
     /// Check background eligibility without consuming a download-link token or
     /// claiming the half-open probe. The resolver charges the actual HTTP call.
     pub fn check_background(&self, account: AccountId) -> Result<(), Refusal> {
         self.admit(account, Channel::Downurl, QuotaClass::Background, false)
+            .map(|_| ())
     }
 
     fn admit(
@@ -687,7 +737,7 @@ impl QuotaGovernor {
         api: Channel,
         class: QuotaClass,
         record: bool,
-    ) -> Result<(), Refusal> {
+    ) -> Result<Uuid, Refusal> {
         let mut accts = self.lock();
         let a = accts
             .entry(account)
@@ -763,11 +813,12 @@ impl QuotaGovernor {
             return Err(Refusal::RetryAt(w));
         }
         if !record {
-            return Ok(());
+            return Ok(breaker.generation);
         }
         // Reserve a half-open probe only after every admission gate has passed.
         if breaker.state != BreakerState::Closed {
             breaker.state = BreakerState::HalfOpen;
+            breaker.generation = Uuid::now_v7();
             breaker.probe_inflight = true;
         }
         // Admitted: record.
@@ -785,7 +836,7 @@ impl QuotaGovernor {
         }
         a.dirty = true;
         vane_core::metrics::quota(class.as_str(), "allowed");
-        Ok(())
+        Ok(breaker.generation)
     }
 
     /// Acquire a slot, waiting as the class allows: P0 queues for at most
@@ -797,11 +848,39 @@ impl QuotaGovernor {
         api: Channel,
         class: QuotaClass,
     ) -> Result<(), AcquireError> {
+        self.acquire_generation(account, api, class)
+            .await
+            .map(|_| ())
+    }
+
+    /// Charge an attempt with scoped probe ownership. Production callers
+    /// retain this guard until the actual response or cancellation.
+    pub async fn acquire_owned(
+        self: &Arc<Self>,
+        account: AccountId,
+        api: Channel,
+        class: QuotaClass,
+    ) -> Result<Admission, AcquireError> {
+        let generation = self.acquire_generation(account, api, class).await?;
+        Ok(Admission {
+            governor: Arc::clone(self),
+            account,
+            domain: domain_of(class),
+            generation,
+        })
+    }
+
+    async fn acquire_generation(
+        &self,
+        account: AccountId,
+        api: Channel,
+        class: QuotaClass,
+    ) -> Result<Uuid, AcquireError> {
         let deadline =
             (class == QuotaClass::Playback).then(|| self.clock.now() + self.cfg.p0_queue_timeout);
         loop {
-            match self.try_acquire(account, api, class) {
-                Ok(()) => return Ok(()),
+            match self.admit(account, api, class, true) {
+                Ok(generation) => return Ok(generation),
                 Err(Refusal::CircuitOpen {
                     domain,
                     retry_after,
@@ -1786,6 +1865,54 @@ mod tests {
         assert!(
             g.check_background(a).is_err(),
             "actual half-open probe is exclusive"
+        );
+    }
+    #[tokio::test]
+    async fn older_admission_cannot_close_or_release_a_newer_probe() {
+        let clock = ManualClock::shared();
+        let governor = Arc::new(QuotaGovernor::new(clock.clone()));
+        let account = acct();
+        governor.configure(account, short_cooldowns(1_000, 1_000));
+        let old = governor
+            .acquire_owned(account, Channel::List, QuotaClass::Incremental)
+            .await
+            .unwrap();
+        governor.on_rate_limited(account, Domain::Sync);
+        clock.advance(Duration::from_secs(1));
+        let probe = governor
+            .acquire_owned(account, Channel::List, QuotaClass::Incremental)
+            .await
+            .unwrap();
+        old.success();
+        assert_eq!(
+            governor.breaker_state(account, Domain::Sync),
+            BreakerState::HalfOpen
+        );
+        assert!(matches!(
+            governor.try_acquire(account, Channel::List, QuotaClass::Incremental),
+            Err(Refusal::RetryAt(_))
+        ));
+        probe.success();
+        assert_eq!(
+            governor.breaker_state(account, Domain::Sync),
+            BreakerState::Closed
+        );
+        governor.on_rate_limited(account, Domain::Sync);
+        clock.advance(Duration::from_secs(1));
+        let cancelled = governor
+            .acquire_owned(account, Channel::List, QuotaClass::Incremental)
+            .await
+            .unwrap();
+        drop(cancelled);
+        let retry = governor
+            .acquire_owned(account, Channel::List, QuotaClass::Incremental)
+            .await
+            .unwrap();
+        retry.success();
+        assert_eq!(
+            governor.factor(account, Domain::Sync),
+            0.25,
+            "cancellation does not count as another 429 or refund AIMD"
         );
     }
 }

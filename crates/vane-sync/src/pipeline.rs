@@ -565,48 +565,38 @@ impl RunCtx<'_> {
     /// Acquire a listing slot through the governor (P2 for a full scan, P1
     /// for an incremental run). P2 waits while P0 is active; an open
     /// `SyncBreaker` fails fast so the run pauses instead of hammering.
-    pub(crate) async fn acquire_list(&self) -> std::result::Result<(), AcquireError> {
+    pub(crate) async fn acquire_list(
+        &self,
+    ) -> std::result::Result<crate::quota::Admission, AcquireError> {
         let _activity = self.progress.activity(ActivityKind::Quota, None, None);
         self.engine
             .governor
-            .acquire(self.account_id, Channel::List, self.class)
+            .acquire_owned(self.account_id, Channel::List, self.class)
             .await
     }
 
     /// Acquire a download-link slot for a metadata fetch (P1).
-    pub(crate) async fn acquire_downurl(&self) -> std::result::Result<(), AcquireError> {
+    pub(crate) async fn acquire_downurl(
+        &self,
+    ) -> std::result::Result<crate::quota::Admission, AcquireError> {
         let _activity = self.progress.activity(ActivityKind::Quota, None, None);
         tokio::select! {
-            result = self.engine.governor.acquire(self.account_id, Channel::Downurl, QuotaClass::Incremental) => result,
+            result = self.engine.governor.acquire_owned(self.account_id, Channel::Downurl, QuotaClass::Incremental) => result,
             _ = self.wait_for_cancel() => Err(AcquireError::RateLimited),
         }
     }
 
-    /// A listing or metadata link succeeded: feed the `SyncBreaker`'s
-    /// half-open probe and AIMD recovery.
-    pub(crate) fn sync_succeeded(&self) {
-        self.engine
-            .governor
-            .on_success(self.account_id, Domain::Sync);
-    }
-
-    /// A sync-channel `429`: open the `SyncBreaker` for the account's
-    /// `sync_cooldown_secs` (playback is untouched — §5.3 isolation) and
-    /// persist the same deadline as `sync_cooldown_until` so the scheduler
-    /// holds off for exactly as long as the breaker does.
+    /// Persist the already recorded sync incident. Local admission refusal
+    /// and finalization do not create or extend an upstream 429.
     pub(crate) async fn cool_down(&self) {
-        self.engine
-            .governor
-            .on_rate_limited(self.account_id, Domain::Sync);
-        let cooldown = self
+        let Some(cooldown) = self
             .engine
             .governor
             .retry_after(self.account_id, Domain::Sync)
             .and_then(|d| time::Duration::try_from(d).ok())
-            .unwrap_or_else(|| {
-                time::Duration::try_from(self.policy.config.cooldown)
-                    .unwrap_or(time::Duration::seconds(1800))
-            });
+        else {
+            return;
+        };
         let until = OffsetDateTime::now_utc() + cooldown;
         if let Err(e) = accounts::set_sync_cooldown(&self.pool, self.account_id, Some(until)).await
         {
@@ -631,11 +621,11 @@ impl RunCtx<'_> {
             if let Err(error) = self.check_cancelled().await {
                 return DriverOutcome::Aborted(error.to_string());
             }
-            match self.cancel_safe(self.acquire_list()).await {
-                Ok(Ok(())) => {}
+            let permit = match self.cancel_safe(self.acquire_list()).await {
+                Ok(Ok(permit)) => permit,
                 Ok(Err(_)) => return DriverOutcome::Paused,
                 Err(error) => return DriverOutcome::Aborted(error.to_string()),
-            }
+            };
             let creds = self.creds();
             let call = match self
                 .cancel_safe(tokio::time::timeout(cfg.page_timeout, f(creds.clone())))
@@ -646,12 +636,26 @@ impl RunCtx<'_> {
             };
             let err = match call {
                 Ok(Ok(v)) => {
-                    self.sync_succeeded();
+                    permit.success();
                     return DriverOutcome::Ok(v);
                 }
                 Ok(Err(e)) => e,
                 Err(_) => DriverError::Transport("page timeout".into()),
             };
+            // The actual incident is recorded before another response can
+            // arrive; pause/finalization only persists this same deadline.
+            if matches!(
+                &err,
+                DriverError::Upstream {
+                    kind: ErrorKind::RateLimited,
+                    ..
+                }
+            ) {
+                self.engine
+                    .governor
+                    .on_rate_limited(self.account_id, Domain::Sync);
+            }
+            drop(permit);
             match &err {
                 DriverError::Upstream {
                     kind: ErrorKind::RateLimited,

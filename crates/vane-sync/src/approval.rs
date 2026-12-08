@@ -111,31 +111,19 @@ struct RecheckCtx {
     page_size: u64,
 }
 
-struct RecheckPermit<'a>(Option<&'a RecheckCtx>);
-
-impl Drop for RecheckPermit<'_> {
-    fn drop(&mut self) {
-        if let Some(ctx) = self.0 {
-            ctx.governor
-                .on_inconclusive(ctx.account_id, crate::Domain::Sync);
-        }
-    }
-}
-
 impl RecheckCtx {
     /// One listing slot for a remote recheck — a background probe, P2. An
     /// open SyncBreaker aborts the whole recheck round (entries stay pending)
     /// instead of hammering a throttled account.
-    async fn acquire(&self) -> Result<()> {
+    async fn acquire(&self) -> Result<crate::quota::Admission> {
         self.governor
-            .acquire(
+            .acquire_owned(
                 self.account_id,
                 Channel::List,
                 vane_core::enums::QuotaClass::Background,
             )
             .await
-            .map_err(|e| SyncError::RecheckAborted(format!("quota: {e}")))?;
-        Ok(())
+            .map_err(|e| SyncError::RecheckAborted(format!("quota: {e}")))
     }
 
     async fn request<T>(
@@ -143,8 +131,7 @@ impl RecheckCtx {
         pool: &sqlx::PgPool,
         call: impl std::future::Future<Output = std::result::Result<T, DriverError>>,
     ) -> Result<T> {
-        self.acquire().await?;
-        let mut permit = RecheckPermit(Some(self));
+        let permit = self.acquire().await?;
         let result = call.await;
         let rate_limited = matches!(
             &result,
@@ -154,15 +141,14 @@ impl RecheckCtx {
             })
         );
         if result.is_ok() {
-            permit.0 = None;
-            self.governor
-                .on_success(self.account_id, crate::Domain::Sync);
-        } else if rate_limited {
-            permit.0 = None;
+            permit.success();
+        } else {
+            drop(permit);
+        }
+        if rate_limited {
             self.governor
                 .on_rate_limited(self.account_id, crate::Domain::Sync);
         }
-        drop(permit);
         if rate_limited {
             let cooldown = self
                 .governor

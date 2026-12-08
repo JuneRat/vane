@@ -4,7 +4,11 @@
 //! refresh replays and transient retries), owns token error handling, and
 //! persists breaker deadlines from the same governor snapshot.
 
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use crate::driver::{DriverError, ErrorKind};
 use crate::quota::{Channel, Domain, QuotaGovernor, domain_of};
@@ -117,25 +121,51 @@ impl UpstreamCalls {
         let domain = domain_of(class);
         let governor = Arc::clone(&self.governor);
         let account = info.id();
+        let permit = Arc::new(Mutex::new(None));
         let operation = |credentials| {
             let future = op(credentials);
+            let permit = Arc::clone(&permit);
             async move {
-                tokio::time::timeout(operation_timeout, future)
+                let result = tokio::time::timeout(operation_timeout, future)
                     .await
-                    .map_err(|_| DriverError::Transport("upstream request timed out".into()))?
+                    .unwrap_or_else(|_| {
+                        Err(DriverError::Transport("upstream request timed out".into()))
+                    });
+                if matches!(
+                    &result,
+                    Err(DriverError::Upstream {
+                        kind: ErrorKind::RateLimited,
+                        ..
+                    })
+                ) {
+                    self.governor.on_rate_limited(account, domain);
+                }
+                if result.is_err() {
+                    permit.lock().unwrap_or_else(|e| e.into_inner()).take();
+                }
+                result
             }
         };
+        let attempt_permit = Arc::clone(&permit);
         let admission = move || {
             let governor = Arc::clone(&governor);
+            let permit = Arc::clone(&attempt_permit);
             async move {
-                matches!(
-                    tokio::time::timeout(
-                        admission_timeout,
-                        governor.acquire(account, channel, class),
-                    )
-                    .await,
-                    Ok(Ok(()))
+                // Release an inconclusive/auth-rejected attempt before waiting
+                // for the next slot, including the sole half-open probe.
+                permit.lock().unwrap_or_else(|e| e.into_inner()).take();
+                match tokio::time::timeout(
+                    admission_timeout,
+                    governor.acquire_owned(account, channel, class),
                 )
+                .await
+                {
+                    Ok(Ok(owned)) => {
+                        *permit.lock().unwrap_or_else(|e| e.into_inner()) = Some(owned);
+                        true
+                    }
+                    _ => false,
+                }
             }
         };
         let result = crate::traffic::scope(class, async {
@@ -152,7 +182,9 @@ impl UpstreamCalls {
         .await;
         match result {
             Ok(value) => {
-                self.governor.on_success(account, domain);
+                if let Some(owned) = permit.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    owned.success();
+                }
                 Ok(value)
             }
             Err(
@@ -165,7 +197,7 @@ impl UpstreamCalls {
                     ..
                 }),
             ) => {
-                self.rate_limited_with_info(info, domain).await?;
+                self.persist_open_cooldowns(account).await?;
                 Err(error)
             }
             Err(error @ OrchestrationError::InCooldown { .. }) => {

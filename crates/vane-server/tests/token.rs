@@ -23,6 +23,119 @@ fn fast_cfg() -> OrchestratorConfig {
     }
 }
 
+#[tokio::test]
+async fn cloud_delayed_success_cannot_clear_a_new_cooldown() {
+    use vane_cloud::{
+        quota::{BreakerState, Channel, Domain, ManualClock, QuotaGovernor},
+        upstream::UpstreamCalls,
+    };
+    use vane_core::enums::QuotaClass;
+    let id = AccountId::generate();
+    let directory = MockDirectory::arc(vec![MockDirectory::active(id)]);
+    let info = directory.accounts.lock().unwrap()[0].clone();
+    let tokens = orchestrator(
+        MemoryStore::arc(creds("OLD", "R1", 3600)),
+        MockDriver::shared(),
+        directory.clone(),
+        fast_cfg(),
+    );
+    let governor = Arc::new(QuotaGovernor::new(ManualClock::shared()));
+    let cloud = UpstreamCalls::new(directory, Arc::new((**tokens).clone()), governor.clone());
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let request = tokio::spawn({
+        let entered = entered.clone();
+        let release = release.clone();
+        async move {
+            cloud
+                .call(
+                    &info,
+                    Channel::List,
+                    QuotaClass::Incremental,
+                    Duration::from_secs(1),
+                    Duration::from_secs(5),
+                    |_| {
+                        let entered = entered.clone();
+                        let release = release.clone();
+                        async move {
+                            entered.notify_one();
+                            release.notified().await;
+                            Ok(())
+                        }
+                    },
+                )
+                .await
+        }
+    });
+    entered.notified().await;
+    governor.on_rate_limited(id, Domain::Sync);
+    release.notify_one();
+    request.await.unwrap().unwrap();
+    assert_eq!(governor.breaker_state(id, Domain::Sync), BreakerState::Open);
+}
+
+#[tokio::test]
+async fn cloud_cancelled_probe_releases_its_admission() {
+    use vane_cloud::{
+        quota::{BreakerState, Channel, Domain, ManualClock, QuotaGovernor},
+        upstream::UpstreamCalls,
+    };
+    use vane_core::enums::QuotaClass;
+    let id = AccountId::generate();
+    let directory = MockDirectory::arc(vec![MockDirectory::active(id)]);
+    let info = directory.accounts.lock().unwrap()[0].clone();
+    let tokens = orchestrator(
+        MemoryStore::arc(creds("OLD", "R1", 3600)),
+        MockDriver::shared(),
+        directory.clone(),
+        fast_cfg(),
+    );
+    let clock = ManualClock::shared();
+    let governor = Arc::new(QuotaGovernor::new(clock.clone()));
+    governor.configure(id, info.limits());
+    governor.on_rate_limited(id, Domain::Sync);
+    clock.advance(Duration::from_secs(info.limits().sync_cooldown_secs()));
+    let cloud = UpstreamCalls::new(directory, Arc::new((**tokens).clone()), governor.clone());
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let request = tokio::spawn({
+        let cloud = cloud.clone();
+        let info = info.clone();
+        let entered = entered.clone();
+        async move {
+            cloud
+                .mutate(
+                    &info,
+                    Channel::List,
+                    QuotaClass::Incremental,
+                    Duration::from_secs(1),
+                    Duration::from_secs(5),
+                    |_| {
+                        let entered = entered.clone();
+                        async move {
+                            entered.notify_one();
+                            std::future::pending::<Result<(), vane_drivers::DriverError>>().await
+                        }
+                    },
+                )
+                .await
+        }
+    });
+    entered.notified().await;
+    assert_eq!(
+        governor.breaker_state(id, Domain::Sync),
+        BreakerState::HalfOpen
+    );
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    clock.advance(Duration::from_secs(10));
+    assert!(
+        governor
+            .try_acquire(id, Channel::List, QuotaClass::Incremental)
+            .is_ok(),
+        "cancelled probe kept the only half-open slot"
+    );
+}
+
 fn orchestrator(
     store: Arc<MemoryStore>,
     driver: Arc<MockDriver>,

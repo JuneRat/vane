@@ -248,7 +248,7 @@ impl EventService {
             if page > 0 {
                 tokio::time::sleep(Duration::from_millis(5100)).await;
             }
-            slot(app, account).await?;
+            let permit = slot(app, account).await?;
             let rows = self.client.page(cookie, page * 100).await?;
             let end = rows.len() < 100;
             for hint in rows {
@@ -265,6 +265,7 @@ impl EventService {
                 }
                 previous_time = stamp;
                 if stamp < cutoff {
+                    permit.success();
                     return Ok(Snapshot {
                         items: result,
                         complete: true,
@@ -272,7 +273,7 @@ impl EventService {
                 }
                 result.push(hint);
             }
-            app.governor.on_success(account, Domain::Sync);
+            permit.success();
             if end {
                 return Ok(Snapshot {
                     items: result,
@@ -368,10 +369,10 @@ impl EventService {
             let position = if let Some(position) = positions.get(&hint.file_id) {
                 position.clone()
             } else {
-                slot(app, account).await?;
+                let permit = slot(app, account).await?;
                 let position = self.client.current(cookie, &hint.file_id).await;
                 if position.is_ok() {
-                    app.governor.on_success(account, Domain::Sync);
+                    permit.success();
                 }
                 positions.insert(hint.file_id.clone(), position.clone());
                 position
@@ -428,15 +429,15 @@ impl EventService {
         Ok(())
     }
 }
-async fn slot(app: &App, account: AccountId) -> Result<(), EventError> {
+async fn slot(app: &App, account: AccountId) -> Result<vane_cloud::quota::Admission, EventError> {
     match tokio::time::timeout(
         Duration::from_secs(30),
         app.governor
-            .acquire(account, Channel::List, QuotaClass::Incremental),
+            .acquire_owned(account, Channel::List, QuotaClass::Incremental),
     )
     .await
     {
-        Ok(Ok(())) => Ok(()),
+        Ok(Ok(permit)) => Ok(permit),
         _ => Err(EventError::Deferred),
     }
 }
