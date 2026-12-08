@@ -134,10 +134,12 @@ impl SyncConfig {
 }
 
 /// Source of account credentials. The composition root adapts the shared cloud
-/// orchestration behind this; the engine simply asks again after `AuthExpired`.
+/// orchestration behind this. Every attempt asks after quota admission, and
+/// again after `AuthExpired`; a run must not cache a credential pair.
 #[async_trait]
 pub trait CredentialSource: Send + Sync {
-    /// Current token pair for `account_id` (implementations may refresh first).
+    /// Current usable token pair for `account_id` (implementations may refresh
+    /// first). Production sources also reject unavailable accounts.
     async fn load(&self, account_id: AccountId) -> Result<Credentials>;
 
     /// The pair last returned by `load` was refused with `AuthExpired`

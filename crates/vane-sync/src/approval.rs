@@ -106,6 +106,7 @@ enum Remote {
 struct RecheckCtx {
     driver: Arc<dyn StorageDriver>,
     creds: Credentials,
+    source: Arc<dyn crate::CredentialSource>,
     governor: Arc<QuotaGovernor>,
     account_id: vane_core::ids::AccountId,
     page_size: u64,
@@ -126,13 +127,17 @@ impl RecheckCtx {
             .map_err(|e| SyncError::RecheckAborted(format!("quota: {e}")))
     }
 
-    async fn request<T>(
-        &self,
+    async fn request<T, Fut>(
+        &mut self,
         pool: &sqlx::PgPool,
-        call: impl std::future::Future<Output = std::result::Result<T, DriverError>>,
-    ) -> Result<T> {
+        call: impl FnOnce(Credentials) -> Fut,
+    ) -> Result<T>
+    where
+        Fut: std::future::Future<Output = std::result::Result<T, DriverError>>,
+    {
         let permit = self.acquire().await?;
-        let result = call.await;
+        self.creds = self.source.load(self.account_id).await?;
+        let result = call(self.creds.clone()).await;
         let rate_limited = matches!(
             &result,
             Err(DriverError::Upstream {
@@ -266,6 +271,7 @@ impl SyncEngine {
             let mut recheck = RecheckCtx {
                 driver,
                 creds: self.creds.load(task.account_id()).await?,
+                source: Arc::clone(&self.creds),
                 governor: Arc::clone(&self.governor),
                 account_id: task.account_id(),
                 page_size: self.policy().config.page_size,
@@ -507,7 +513,7 @@ async fn remote_state(
     file: &MediaFile,
     identity_only: bool,
 ) -> Result<Remote> {
-    let first = recheck_once(pool, task, ctx, &ctx.creds, file, identity_only).await;
+    let first = recheck_once(pool, task, ctx, file, identity_only).await;
     if !matches!(
         &first,
         Err(SyncError::Driver(DriverError::Upstream {
@@ -520,7 +526,7 @@ async fn remote_state(
     }
     // Exactly one refresh and one replay per entry.
     ctx.creds = creds.refresh_rejected(ctx.account_id, &ctx.creds).await?;
-    let second = recheck_once(pool, task, ctx, &ctx.creds, file, identity_only).await;
+    let second = recheck_once(pool, task, ctx, file, identity_only).await;
     mark_if_reauth(creds, ctx.account_id, &second).await;
     match second {
         Err(SyncError::Driver(e)) => Err(SyncError::RecheckAborted(e.to_string())),
@@ -549,15 +555,18 @@ async fn mark_if_reauth(
 async fn recheck_once(
     pool: &sqlx::PgPool,
     task: &SyncTask,
-    ctx: &RecheckCtx,
-    creds: &Credentials,
+    ctx: &mut RecheckCtx,
     file: &MediaFile,
     identity_only: bool,
 ) -> Result<Remote> {
     if identity_only {
         use vane_drivers::ObjectPresence;
+        let driver = Arc::clone(&ctx.driver);
+        let id = file.file_id().clone();
         return match ctx
-            .request(pool, ctx.driver.object_presence(creds, file.file_id()))
+            .request(pool, move |creds| async move {
+                driver.object_presence(&creds, &id).await
+            })
             .await?
         {
             ObjectPresence::Present(id) if id == *file.file_id() => Ok(Remote::Present),
@@ -569,12 +578,13 @@ async fn recheck_once(
     }
     match file.sha1() {
         Some(sha1) => {
+            let driver = Arc::clone(&ctx.driver);
+            let sha1 = sha1.clone();
+            let root = task.remote_root_id().clone();
             let hits = ctx
-                .request(
-                    pool,
-                    ctx.driver
-                        .search_by_sha1(creds, sha1, task.remote_root_id(), 1000),
-                )
+                .request(pool, move |creds| async move {
+                    driver.search_by_sha1(&creds, &sha1, &root, 1000).await
+                })
                 .await?;
             if hits.entries.iter().any(|h| h.file_id == *file.file_id()) {
                 Ok(Remote::Present)
@@ -597,11 +607,12 @@ async fn recheck_once(
             let mut offset = 0u64;
             loop {
                 let dir_id = vane_core::ids::FileId::new(&dir.dir_id)?;
+                let driver = Arc::clone(&ctx.driver);
+                let page_size = ctx.page_size;
                 let page = ctx
-                    .request(
-                        pool,
-                        ctx.driver.list_dir(creds, &dir_id, offset, ctx.page_size),
-                    )
+                    .request(pool, move |creds| async move {
+                        driver.list_dir(&creds, &dir_id, offset, page_size).await
+                    })
                     .await?;
                 if page.entries.iter().any(|e| e.file_id == *file.file_id()) {
                     return Ok(Remote::Present);

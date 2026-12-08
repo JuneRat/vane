@@ -302,6 +302,9 @@ pub struct MockDriver {
     pub listing: Mutex<Option<Listing>>,
     pub listing_errors: Mutex<VecDeque<DriverError>>,
     pub listing_calls: Mutex<Vec<(String, u64, u64)>>,
+    pub listing_tokens: Mutex<Vec<String>>,
+    pub download_tokens: Mutex<Vec<String>>,
+    pub recheck_tokens: Mutex<Vec<String>>,
     pub probe_full_page: Mutex<bool>,
     pub probe_identity: Mutex<Option<String>>,
     pub identity_calls: AtomicU32,
@@ -424,11 +427,15 @@ impl StorageDriver for MockDriver {
     }
     async fn list_dir(
         &self,
-        _c: &Credentials,
+        c: &Credentials,
         d: &vane_core::ids::FileId,
         offset: u64,
         limit: u64,
     ) -> std::result::Result<ListPage, DriverError> {
+        self.listing_tokens
+            .lock()
+            .unwrap()
+            .push(c.access_token().expose().into());
         self.listing_calls
             .lock()
             .unwrap()
@@ -513,10 +520,14 @@ impl StorageDriver for MockDriver {
 
     async fn download_url(
         &self,
-        _c: &Credentials,
+        c: &Credentials,
         play_key: &PlayKey,
         ua: &str,
     ) -> std::result::Result<DownloadLink, DriverError> {
+        self.download_tokens
+            .lock()
+            .unwrap()
+            .push(c.access_token().expose().into());
         self.download_calls
             .lock()
             .unwrap()
@@ -535,9 +546,13 @@ impl StorageDriver for MockDriver {
     }
     async fn object_presence(
         &self,
-        _: &Credentials,
+        c: &Credentials,
         id: &vane_core::ids::FileId,
     ) -> std::result::Result<vane_drivers::ObjectPresence, DriverError> {
+        self.recheck_tokens
+            .lock()
+            .unwrap()
+            .push(c.access_token().expose().into());
         self.presence_calls.lock().unwrap().push(id.to_string());
         Ok(self
             .presence_results
@@ -548,11 +563,15 @@ impl StorageDriver for MockDriver {
     }
     async fn search_by_sha1(
         &self,
-        _c: &Credentials,
+        c: &Credentials,
         _s: &vane_core::ids::Sha1Hex,
         _r: &vane_core::ids::FileId,
         _l: u64,
     ) -> std::result::Result<SearchResult, DriverError> {
+        self.recheck_tokens
+            .lock()
+            .unwrap()
+            .push(c.access_token().expose().into());
         *self.search_calls.lock().unwrap() += 1;
         Ok(self
             .search_results

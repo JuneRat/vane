@@ -1,5 +1,5 @@
 //! Account-scoped event polling, bounded by page/work limits and the shared governor.
-use crate::{App, ServerError};
+use crate::{AccountDirectory, App, PgAccountDirectory, ServerError};
 use futures_util::{StreamExt, stream};
 use std::{
     collections::{HashMap, HashSet},
@@ -12,7 +12,7 @@ use std::{
 use uuid::Uuid;
 use vane_core::{
     crypto::RowAad,
-    enums::{AccountStatus, EventIssue, QuotaClass, SyncRunStatus},
+    enums::{AccountStatus, DriverKind, EventIssue, QuotaClass, SyncRunStatus},
     ids::{AccountId, TaskId},
 };
 use vane_db::{
@@ -140,7 +140,10 @@ impl EventService {
         app.governor.configure_versioned(account, revision, limits);
         let mut can_work = true;
         if source.next_poll_at <= time::OffsetDateTime::now_utc() {
-            match self.snapshot(app, account, &cookie).await {
+            match self
+                .snapshot(app, (account, source.generation), &cookie)
+                .await
+            {
                 Ok(snapshot) => {
                     let previous: Vec<EventHint> = serde_json::from_value(source.snapshot)
                         .map_err(|_| events::invalid_snapshot())?;
@@ -238,9 +241,10 @@ impl EventService {
     async fn snapshot(
         &self,
         app: &App,
-        account: AccountId,
+        source: (AccountId, i64),
         cookie: &EventCookie,
     ) -> Result<Snapshot, EventError> {
+        let (account, generation) = source;
         let cutoff = time::OffsetDateTime::now_utc().unix_timestamp() - 86400;
         let mut previous_time = i64::MAX;
         let mut result = Vec::new();
@@ -249,7 +253,7 @@ impl EventService {
             if page > 0 {
                 tokio::time::sleep(Duration::from_millis(5100)).await;
             }
-            let permit = slot(app, account).await?;
+            let permit = slot(app, account, generation).await?;
             let response = self.client.page(cookie, page * 100).await;
             if response.as_ref().err() == Some(&EventError::RateLimited) {
                 app.upstream.record_rate_limit(account, Domain::Sync);
@@ -371,7 +375,7 @@ impl EventService {
             let position = if let Some(position) = positions.get(&hint.file_id) {
                 position.clone()
             } else {
-                let permit = slot(app, account).await?;
+                let permit = slot(app, account, source_generation).await?;
                 let position = self.client.current(cookie, &hint.file_id).await;
                 if position.as_ref().err() == Some(&EventError::RateLimited) {
                     app.upstream.record_rate_limit(account, Domain::Sync);
@@ -434,17 +438,41 @@ impl EventService {
         Ok(())
     }
 }
-async fn slot(app: &App, account: AccountId) -> Result<vane_cloud::quota::Admission, EventError> {
-    match tokio::time::timeout(
+async fn slot(
+    app: &App,
+    account: AccountId,
+    generation: i64,
+) -> Result<vane_cloud::quota::Admission, EventError> {
+    let permit = match tokio::time::timeout(
         Duration::from_secs(30),
         app.governor
             .acquire_owned(account, Channel::List, QuotaClass::Incremental),
     )
     .await
     {
-        Ok(Ok(permit)) => Ok(permit),
-        _ => Err(EventError::Deferred),
+        Ok(Ok(permit)) => permit,
+        _ => return Err(EventError::Deferred),
+    };
+    let info = PgAccountDirectory::new(app.pool.clone())
+        .info(account)
+        .await
+        .map_err(|_| EventError::Transport)?;
+    if info.id() != account
+        || info.status() != AccountStatus::Active
+        || info.driver_kind() != DriverKind::Open115
+        || info
+            .sync_cooldown_until()
+            .is_some_and(|until| until > time::OffsetDateTime::now_utc())
+    {
+        return Err(EventError::Deferred);
     }
+    let source = events::source(&app.pool, account)
+        .await
+        .map_err(|_| EventError::Transport)?;
+    if source.is_none_or(|source| !source.enabled || source.generation != generation) {
+        return Err(EventError::Deferred);
+    }
+    Ok(permit)
 }
 
 struct Snapshot {

@@ -4,6 +4,8 @@
 //! them with `VANE_TEST_DATABASE_URL`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "pg_admin/cloud_wait.rs"]
+mod cloud_wait_cases;
 mod common;
 #[path = "pg_admin/console.rs"]
 mod console_cases;

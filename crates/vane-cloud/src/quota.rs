@@ -1192,6 +1192,40 @@ impl QuotaGovernor {
             .map_or(Duration::ZERO, |until| until.saturating_sub(now))
     }
 
+    /// Install the fixed deadline of a known authorization incident. Repeated
+    /// observations, including after restart, neither renew it nor replace an
+    /// unconfirmed incident. A real 429 still creates its own generation.
+    pub fn pause_sync_until(&self, account: AccountId, until: OffsetDateTime) {
+        let now_wall = OffsetDateTime::now_utc();
+        let Ok(remaining) = Duration::try_from(until - now_wall) else {
+            return;
+        };
+        if remaining.is_zero() {
+            return;
+        }
+        let mut accts = self.lock();
+        let now = self.clock.now();
+        let a = accts
+            .entry(account)
+            .or_insert_with(|| Acct::new(RateLimits::default()));
+        if a.sync.wall_until.is_some_and(|current| current >= until) {
+            return;
+        }
+        let b = &mut a.sync;
+        b.generation = Uuid::now_v7();
+        b.open_until = Some(b.open_until.unwrap_or(now).max(now + remaining));
+        b.wall_until = Some(until);
+        b.state = BreakerState::Open;
+        b.recovery_started = None;
+        b.probe_inflight = false;
+        b.cooldown_seeded = true;
+        b.pending_cooldown = Some(PendingCooldown {
+            incident: b.generation,
+            until,
+        });
+        a.dirty = true;
+    }
+
     /// Breaker state of one domain.
     pub fn breaker_state(&self, account: AccountId, domain: Domain) -> BreakerState {
         let accts = self.lock();
@@ -2188,6 +2222,43 @@ mod tests {
             BreakerState::Closed,
             "an old account snapshot cannot reseed the completed incident"
         );
+    }
+
+    #[test]
+    fn fixed_authorization_deadline_survives_repeated_observation_and_restart() {
+        let clock = ManualClock::shared();
+        let g = gov(&clock);
+        let a = acct();
+        let until = OffsetDateTime::now_utc() + time::Duration::seconds(317);
+        g.pause_sync_until(a, until);
+        let first = g.pending_cooldowns(a);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].until(), until);
+        near(g.retry_after(a, Domain::Sync), Duration::from_secs(317));
+        clock.advance(Duration::from_secs(5));
+        g.pause_sync_until(a, until);
+        assert_eq!(g.pending_cooldowns(a), first);
+        near(g.retry_after(a, Domain::Sync), Duration::from_secs(312));
+        g.acknowledge_cooldown(&first[0]);
+        g.pause_sync_until(a, until);
+        assert!(g.pending_cooldowns(a).is_empty());
+        assert_eq!(g.factor(a, Domain::Sync), 1.0);
+
+        let restarted = gov(&ManualClock::shared());
+        restarted.seed_cooldowns(a, Some(until), None);
+        restarted.pause_sync_until(a, until);
+        assert!(restarted.pending_cooldowns(a).is_empty());
+        assert_eq!(restarted.factor(a, Domain::Sync), 1.0);
+
+        let later = until + time::Duration::seconds(10);
+        g.pause_sync_until(a, later);
+        let next = g.pending_cooldowns(a);
+        assert_eq!(next[0].until(), later);
+        g.acknowledge_cooldown(&first[0]);
+        assert_eq!(g.pending_cooldowns(a), next);
+        g.on_rate_limited(a, Domain::Sync);
+        assert_ne!(g.pending_cooldowns(a), next);
+        assert_eq!(g.factor(a, Domain::Sync), 0.5);
     }
 
     #[test]

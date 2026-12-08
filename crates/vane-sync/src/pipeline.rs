@@ -31,7 +31,7 @@ use std::{
     collections::{HashMap, HashSet},
     future::Future,
     sync::{
-        Arc, Mutex, RwLock,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -392,7 +392,6 @@ pub(crate) struct RunCtx<'a> {
     pub root: RootDir,
     pub stats: Mutex<RunStats>,
     pub progress: Tracker,
-    creds: RwLock<Credentials>,
     /// Set when materialization must pause or abort: skip further downloads.
     downloads_halted: AtomicBool,
     /// Semantic materialization result, kept separately from observation counters.
@@ -463,9 +462,14 @@ impl RunCtx<'_> {
         self.stats.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Current credentials.
-    pub(crate) fn creds(&self) -> Credentials {
-        self.creds.read().unwrap_or_else(|e| e.into_inner()).clone()
+    /// Recheck current account access after a quota wait. The shared source
+    /// owns rotation, pending persistence and account availability.
+    pub(crate) async fn current_creds(&self) -> Result<Credentials> {
+        let result = self
+            .cancel_safe(self.engine.creds.load(self.account_id))
+            .await?;
+        self.check_cancelled().await?;
+        result
     }
 
     /// Replace `rejected` after `AuthExpired`: the token was kicked or simply
@@ -482,10 +486,7 @@ impl RunCtx<'_> {
             .refresh_rejected(self.account_id, rejected)
             .await
         {
-            Ok(c) => {
-                *self.creds.write().unwrap_or_else(|e| e.into_inner()) = c;
-                true
-            }
+            Ok(_) => true,
             Err(e) => {
                 tracing::error!(account = %self.account_id, error = %e, "credential refresh after AuthExpired failed");
                 false
@@ -629,7 +630,10 @@ impl RunCtx<'_> {
                 Ok(Err(_)) => return DriverOutcome::Paused,
                 Err(error) => return DriverOutcome::Aborted(error.to_string()),
             };
-            let creds = self.creds();
+            let creds = match self.current_creds().await {
+                Ok(creds) => creds,
+                Err(error) => return DriverOutcome::Aborted(error.to_string()),
+            };
             let call = match self
                 .cancel_safe(tokio::time::timeout(cfg.page_timeout, f(creds.clone())))
                 .await
@@ -2047,7 +2051,7 @@ impl SyncEngine {
             quota.as_ref().and_then(|q| q.sync_cooldown_until),
             quota.as_ref().and_then(|q| q.playback_cooldown_until),
         );
-        let creds = self.creds.load(task.account_id()).await?;
+        self.creds.load(task.account_id()).await?;
         let root = self.open_root(task.local_root().as_str()).await?;
         let resumed = paused.is_some();
         let paused = paused.or(admitted);
@@ -2141,7 +2145,6 @@ impl SyncEngine {
             root,
             stats: Mutex::new(saved_stats),
             progress: Tracker::restore(saved_progress),
-            creds: RwLock::new(creds),
             downloads_halted: AtomicBool::new(false),
             materialize_state: Mutex::new(MaterializeState::default()),
             inc,

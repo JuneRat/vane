@@ -512,10 +512,9 @@ async fn refresh_throttling_pauses_sync_for_the_account_policy_without_a_quota_i
             && sync_remaining <= time::Duration::seconds(317),
         "{sync_remaining:?}"
     );
-    assert_eq!(
-        f.governor.retry_after(account, Domain::Sync),
-        Some(Duration::from_secs(317))
-    );
+    let monotonic = f.governor.retry_after(account, Domain::Sync).unwrap();
+    assert!(monotonic <= Duration::from_secs(317));
+    assert!(monotonic > Duration::from_millis(316_950));
     let refresh_remaining = f.dir.refresh_cooldown.lock().unwrap().unwrap() - now();
     assert!(refresh_remaining > time::Duration::minutes(9));
     assert_eq!(f.governor.factor(account, Domain::Sync), 1.0);
@@ -524,6 +523,75 @@ async fn refresh_throttling_pauses_sync_for_the_account_policy_without_a_quota_i
         BreakerState::Closed
     );
     assert!(f.dir.playback_cooldown.lock().unwrap().is_none());
+    assert_eq!(f.driver.refresh_calls(), 0);
+
+    // A later expired pair observes the same stored refresh refusal. Neither
+    // the known incident's fixed sync deadline nor its AIMD factor is renewed.
+    let deadline = f.dir.sync_cooldown.lock().unwrap().unwrap();
+    f.store.external_refresh(creds("EXPIRED", "R", -1));
+    f.clock.advance(Duration::from_secs(5));
+    {
+        let mut accounts = f.dir.accounts.lock().unwrap();
+        accounts[0] = accounts[0].clone().with_policy(
+            vane_cloud::quota::PolicyRevision::new(3).unwrap(),
+            vane_cloud::account::RateLimits::from_params(vane_cloud::account::QuotaParams {
+                sync_cooldown_secs: 1800,
+                ..vane_cloud::account::QuotaParams::DEFAULT
+            })
+            .unwrap(),
+        );
+    }
+    for _ in 0..2 {
+        assert_eq!(
+            f.resolver
+                .resolve(req(&f.key, "UA", Some(&allowed)))
+                .await
+                .unwrap_err(),
+            ResolveError::RateLimited
+        );
+        assert_eq!(*f.dir.sync_cooldown.lock().unwrap(), Some(deadline));
+        assert_eq!(f.governor.factor(account, Domain::Sync), 1.0);
+        let remaining = f.governor.retry_after(account, Domain::Sync).unwrap();
+        assert!(remaining <= Duration::from_secs(312));
+        assert!(remaining > Duration::from_millis(311_950));
+    }
+    assert_eq!(f.driver.refresh_calls(), 0);
+    assert_eq!(f.driver.download_calls().len(), 1);
+}
+
+#[tokio::test]
+async fn new_refresh_refusal_uses_the_accepted_policy_instead_of_the_calls_old_snapshot() {
+    let account = AccountId::generate();
+    let f = fixture(
+        vec![MockDirectory::active(account)],
+        MemoryStore::arc(creds("T", "R", 3600)),
+    );
+    f.governor.configure_versioned(
+        account,
+        vane_cloud::quota::PolicyRevision::new(2).unwrap(),
+        vane_cloud::account::RateLimits::from_params(vane_cloud::account::QuotaParams {
+            sync_cooldown_secs: 431,
+            ..vane_cloud::account::QuotaParams::DEFAULT
+        })
+        .unwrap(),
+    );
+    f.driver
+        .queue_download(Download::Err(DriverErrorKind::RefreshThrottled));
+    let allowed = std::collections::HashSet::from([f.task]);
+    assert_eq!(
+        f.resolver
+            .resolve(req(&f.key, "UA", Some(&allowed)))
+            .await
+            .unwrap_err(),
+        ResolveError::RateLimited
+    );
+    let remaining = f.dir.sync_cooldown.lock().unwrap().unwrap() - now();
+    assert!(
+        remaining > time::Duration::seconds(430) && remaining <= time::Duration::seconds(431),
+        "{remaining:?}"
+    );
+    assert_eq!(f.governor.factor(account, Domain::Sync), 1.0);
+    assert_eq!(f.driver.download_calls().len(), 1);
     assert_eq!(f.driver.refresh_calls(), 0);
 }
 

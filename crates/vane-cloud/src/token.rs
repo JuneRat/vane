@@ -108,6 +108,9 @@ pub enum OrchestrationError {
     InCooldown {
         /// End of the cooldown.
         until: OffsetDateTime,
+        /// True only when this call recorded a new provider refusal. Reading
+        /// an existing deadline must not apply a changed sync policy to it.
+        newly_recorded: bool,
     },
     /// Credentials could not be obtained or persisted.
     #[error("credential storage unavailable")]
@@ -425,7 +428,10 @@ impl TokenOrchestrator {
                         .set_refresh_cooldown(account_id, Some(until))
                         .await?;
                     tracing::warn!(account = %account_id, %until, "40140117 with unchanged token_version: real throttling, refresh channel cooled down");
-                    return Err(OrchestrationError::InCooldown { until });
+                    return Err(OrchestrationError::InCooldown {
+                        until,
+                        newly_recorded: true,
+                    });
                 }
                 DriverError::Upstream {
                     kind: ErrorKind::ReauthRequired,
@@ -489,6 +495,10 @@ impl TokenOrchestrator {
     pub async fn pause_sync(&self, account_id: AccountId) -> AccountResult<()> {
         let until = OffsetDateTime::now_utc() + duration(self.cfg.sync_cooldown);
         self.directory.extend_sync_cooldown(account_id, until).await
+    }
+
+    pub(crate) fn refresh_cooldown_duration(&self) -> Duration {
+        self.cfg.refresh_cooldown
     }
 
     /// The pair last handed out was refused with `AuthExpired` although it
@@ -640,7 +650,10 @@ impl TokenOrchestrator {
         if let Some(until) = self.directory.refresh_cooldown_until(account_id).await?
             && until > OffsetDateTime::now_utc()
         {
-            return Err(OrchestrationError::InCooldown { until });
+            return Err(OrchestrationError::InCooldown {
+                until,
+                newly_recorded: false,
+            });
         }
         let info = self.directory.info(account_id).await?;
         let driver = self
@@ -678,7 +691,10 @@ impl TokenOrchestrator {
                     .set_refresh_cooldown(account_id, Some(until))
                     .await?;
                 tracing::warn!(account = %account_id, %until, "refresh throttled with unchanged token_version: cooled down");
-                return Err(OrchestrationError::InCooldown { until });
+                return Err(OrchestrationError::InCooldown {
+                    until,
+                    newly_recorded: true,
+                });
             }
             Err(DriverError::Upstream {
                 kind: ErrorKind::AppMisconfigured,

@@ -1516,7 +1516,14 @@ async fn download_meta(
                 return Ok(None);
             }
         };
-        let creds = ctx.creds();
+        let creds = match ctx.current_creds().await {
+            Ok(creds) => creds,
+            Err(error) => {
+                ctx.abort_materialization(error.to_string());
+                ctx.record_download_failure();
+                return Ok(None);
+            }
+        };
         match ctx.driver.download_url(&creds, &key, &ua).await {
             Ok(l) => {
                 permit.success();

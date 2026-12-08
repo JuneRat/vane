@@ -201,8 +201,17 @@ impl UpstreamCalls {
                 self.persist_open_cooldowns(account).await?;
                 Err(error)
             }
-            Err(error @ OrchestrationError::InCooldown { .. }) => {
-                self.pause_sync_with_info(info).await?;
+            Err(
+                error @ OrchestrationError::InCooldown {
+                    until,
+                    newly_recorded,
+                },
+            ) => {
+                if newly_recorded {
+                    self.pause_sync_with_info(info, until).await?;
+                } else {
+                    self.persist_open_cooldowns(account).await?;
+                }
                 Err(error)
             }
             Err(error) => Err(error),
@@ -221,8 +230,26 @@ impl UpstreamCalls {
         self.persist_open_cooldowns(account).await
     }
 
-    async fn pause_sync_with_info(&self, info: &AccountInfo) -> Result<(), OrchestrationError> {
-        self.governor.pause_sync(info.id());
+    async fn pause_sync_with_info(
+        &self,
+        info: &AccountInfo,
+        refresh_until: time::OffsetDateTime,
+    ) -> Result<(), OrchestrationError> {
+        // Both deadlines belong to the original refresh incident. Observing
+        // its stored refusal later must not start another sync cooldown.
+        let refresh_delay = time::Duration::try_from(self.tokens.refresh_cooldown_duration())
+            .unwrap_or(time::Duration::MAX);
+        // A call's account snapshot may predate an accepted policy update.
+        // Choose the shared governor's current policy for this new incident.
+        let limits = self
+            .governor
+            .limits(info.id())
+            .unwrap_or_else(|| info.limits());
+        let sync_delay = time::Duration::seconds(limits.sync_cooldown_secs() as i64);
+        let sync_until = refresh_until
+            .saturating_sub(refresh_delay)
+            .saturating_add(sync_delay);
+        self.governor.pause_sync_until(info.id(), sync_until);
         self.persist_open_cooldowns(info.id()).await
     }
 

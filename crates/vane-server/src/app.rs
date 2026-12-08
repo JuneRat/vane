@@ -227,6 +227,7 @@ impl App {
                 browser_sessions: None,
             },
             logs,
+            None,
         )
         .await
     }
@@ -238,7 +239,26 @@ impl App {
         deps: BootstrapDeps,
     ) -> Result<Arc<Self>, BootError> {
         let logs = crate::logs::LogStore::new(cfg.node_id.clone());
-        Self::bootstrap_inner(cfg, source, deps, logs).await
+        Self::bootstrap_inner(cfg, source, deps, logs, None).await
+    }
+
+    /// Keep the real assembly while controlling quota waits in regression tests.
+    #[cfg(feature = "test-hooks")]
+    pub async fn bootstrap_with_clock(
+        cfg: StaticConfig,
+        source: ReloadSource,
+        deps: BootstrapDeps,
+        clock: Arc<dyn vane_cloud::quota::Clock>,
+    ) -> Result<Arc<Self>, BootError> {
+        let logs = crate::logs::LogStore::new(cfg.node_id.clone());
+        Self::bootstrap_inner(
+            cfg,
+            source,
+            deps,
+            logs,
+            Some(Arc::new(QuotaGovernor::new(clock))),
+        )
+        .await
     }
 
     async fn bootstrap_inner(
@@ -246,6 +266,7 @@ impl App {
         source: ReloadSource,
         deps: BootstrapDeps,
         logs: Arc<crate::logs::LogStore>,
+        governor: Option<Arc<QuotaGovernor>>,
     ) -> Result<Arc<Self>, BootError> {
         let BootstrapDeps {
             open115,
@@ -285,7 +306,8 @@ impl App {
         for d in storage_overrides {
             drivers.register(d);
         }
-        let governor = Arc::new(QuotaGovernor::new(SystemClock::shared()));
+        let governor =
+            governor.unwrap_or_else(|| Arc::new(QuotaGovernor::new(SystemClock::shared())));
         let key = Arc::new(key_material.key);
         let (revision, table, overrides) = load_server_snapshot(&pool, &key).await?;
         let operator = crate::operator::Runtime::new(cfg.clone());
