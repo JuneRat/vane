@@ -376,6 +376,10 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             post(organizer::disposition),
         )
         .route(
+            "/api/v1/organizer/executions/{id}/review",
+            post(organizer::review_execution),
+        )
+        .route(
             "/api/v1/previews/playback-rules",
             post(previews::playback_rules)
                 .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024)),

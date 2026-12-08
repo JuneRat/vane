@@ -29,7 +29,7 @@ impl OrganizerEngine {
     pub fn new(config: OrganizerRuleConfig) -> Result<Self, OrganizerError> {
         Self::with_video_extensions(
             config,
-            &crate::config::DEFAULT_VIDEO_EXTS
+            &vane_core::config::DEFAULT_VIDEO_EXTS
                 .iter()
                 .map(|s| (*s).to_owned())
                 .collect::<Vec<_>>(),
@@ -68,7 +68,7 @@ impl OrganizerEngine {
         let mut video_extensions = Vec::new();
         for ext in extensions {
             let ext = ext.to_ascii_lowercase();
-            if crate::ids::Ext::new(&ext).is_err() {
+            if vane_core::ids::Ext::new(&ext).is_err() {
                 return Err(OrganizerError::InvalidRule("invalid video extension"));
             }
             video_extensions.push(ext);

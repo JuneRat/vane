@@ -71,3 +71,5 @@ R3 新增 `vane-media`，媒体实体、权限方言、受检元数据、轨道�
 | 模块边界 | R1 增加 cloud/library/jobs，R3 增加 media；旧适配器仍逐批替换 | 业务域拥有状态，共享网盘访问与作业机制 |
 
 部署操作继续参考[镜像安装](deploy-images.md)、[飞牛部署](deploy-fnos.md)和[既有版本升级](upgrade-0.4.md)。旧版本验收与阶段排期已移入[历史目录](history/README.md)。
+
+R3 第八批将整理业务移至 `vane-organizer`，拥有规则、计划、执行/完成证据、处置及只读核验应用服务。db 实现核验持久端口，server 提供共享网盘读取和会话锁装配；控制台将只读核验与明确终止分开。原日志与占用解除的区别见[未知写入处置](organizer-disposition.md#未知写入的只读核验与处置)。

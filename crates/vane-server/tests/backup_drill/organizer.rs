@@ -1,13 +1,11 @@
 //! Nonempty KEEP journals and durable sync handoffs in an isolated restore.
 use super::*;
 use serde_json::json;
-use vane_core::{
-    enums::{OrganizerExecutionStatus as Status, OrganizerStepStatus as StepStatus},
-    organizer::{
-        ExecutionCommand, ExecutionCompletion, ExecutionFact, ExecutionJournal, InputEntry,
-        ItemStatus, OrganizerEngine, OrganizerPlan, OrganizerRule, OrganizerRuleParams,
-        RenameOperation, RenameStep, SyncHandoff, SyncTaskBinding,
-    },
+use vane_organizer::{
+    ExecutionCommand, ExecutionCompletion, ExecutionFact, ExecutionJournal, InputEntry, ItemStatus,
+    OrganizerEngine, OrganizerPlan, OrganizerRule, OrganizerRuleParams, RenameOperation,
+    RenameStep, SyncHandoff, SyncTaskBinding, enums::OrganizerExecutionStatus as Status,
+    enums::OrganizerStepStatus as StepStatus,
 };
 
 const TABLES: &[&str] = &[
@@ -151,7 +149,7 @@ fn fixture_in<'a>(project: &'a Project<'a>, label: &str, schema: i64) -> Journal
         .as_str()
         .unwrap()
         .to_owned();
-    let mut config = vane_core::organizer::OrganizerRuleConfig::default();
+    let mut config = vane_organizer::OrganizerRuleConfig::default();
     config.filename_pipeline.steps.push(RenameStep {
         name: "可编辑后缀".into(),
         enabled: true,

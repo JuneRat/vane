@@ -4,7 +4,7 @@ RC8 已发布并部署本机，包含规则、纯内存样本试跑、只读预�
 
 ## 正则管道规则引擎
 
-`vane-core::organizer` 零 HTTP / DB。配置经 `OrganizerEngine` 编译校验，DB 规则经 `OrganizerRule::new` 还原；计划读取经 `OrganizerPlan::restore` 校验并重新求值，域实体不直接反序列化。2026-12-06 按用户补充要求，将原固定的去广告 → 编号 → 后缀 → 分片流程替换为两条有序管道：`folder_pipeline` 产出目标文件夹名，`filename_pipeline` 产出视频基名。编号格式、后缀映射、分片识别都只是可删除、编辑、停用或重排的示例步骤，引擎没有编号字符集、后缀白名单或 CD 分片语义。
+`vane-organizer`（R3 第八批从 core 迁出）零 HTTP / DB。配置经 `OrganizerEngine` 编译校验，DB 规则经 `OrganizerRule::new` 还原；计划读取经 `OrganizerPlan::restore` 校验并重新求值，域实体不直接反序列化。2026-12-06 按用户补充要求，将原固定的去广告 → 编号 → 后缀 → 分片流程替换为两条有序管道：`folder_pipeline` 产出目标文件夹名，`filename_pipeline` 产出视频基名。编号格式、后缀映射、分片识别都只是可删除、编辑、停用或重排的示例步骤，引擎没有编号字符集、后缀白名单或 CD 分片语义。
 
 配置 `version=2`、`min_video_bytes`（默认 100 MiB）、`folder_pipeline`、`filename_pipeline`、`folder_fallback_to_directory`（默认 true）、`cleanup_mode`（默认 KEEP）。每条管道含 `input` 和 `steps`；每一步含 `name`、`enabled`（默认 true）及 `operation`：
 
@@ -128,7 +128,7 @@ baseline 绑定完整源树和目标根直接条目。每轮共用 512 页 / 10,
 可用纯 core 样本命令生成不绑定执行的预演（零 HTTP/DB）：
 
 ```bash
-cargo run -q -p vane-core --example organizer_preview < sample.json
+cargo run -q -p vane-organizer --example organizer_preview < sample.json
 ```
 
 输入为 `{config,entries,existing_target_names}`，最多 2 MiB；目标占用列表必须由调用方提供。两组真实文件的已有元数据试跑与可编辑的纯数字编号示例见[样本结果](history/validation/inbox-organizer-sample-preview.md)。
@@ -164,7 +164,7 @@ OPEN115 且 auto_trigger_sync=true 时，只从同账号任务按组件边界选
 
 library 请求 UUID 与交接 UUID、固定 sync run ID 相同；一请求只拥有一个逻辑运行。统一工作器每 2 秒有界领取 16 项。首次预约精确复核目录直接条目和归档/任务祖先身份；恢复原运行允许正常的新条目，但仍核验原 ID 和路径。同路径替代目录、绑定或策略改变转复核，原运行关联保持不变；忙碌、冷却、停用或退出使已持久请求等待。
 
-整理准入持有受影响任务的 SyncTask 锁，并持久保存冻结的归档范围。进程中断、部分失败或取消后，对应 library 仍保持待核对占用；后来新增的重叠任务也受约束。已核验完成与统一交接提交后才释放业务占用，事件/手动同步不会把正在整理的目录提前物化。R3 迁移 0026 已增加[无在途执行的显式终止](organizer-disposition.md)，保留原记录、关闭恢复并解除该执行占用；普通取消和未知写入继续保护。未知结果的人工处置仍待后续批次。
+整理准入持有受影响任务的 SyncTask 锁，并持久保存冻结的归档范围。进程中断、部分失败或取消后，对应 library 仍保持待核对占用；后来新增的重叠任务也受约束。已核验完成与统一交接提交后才释放业务占用，事件/手动同步不会把正在整理的目录提前物化。R3 迁移 0026 已增加[无在途执行的显式终止](organizer-disposition.md)，保留原记录、关闭恢复并解除该执行占用；普通取消继续保护。R3 第八批增加[未知写入只读核验与人工终止](organizer-disposition.md#未知写入的只读核验与处置)，仅在完整动作前后布局一致且管理员确认时解除占用；偏离布局或核验不完整仍保护。
 
 管理身份只读 `GET /api/v1/organizer/executions/{id}/sync?after_step=-1&limit=50` 返回 `{captured,items,next_step}`。每项保留 directory、task、交接 status/issue_code、固定 sync_run，并增加 `library_request` 的 state/issue/cancel_requested。分页范围和身份约束保持原契约。整理完成与入库完成分别显示，入库失败不改写远端完成事实。
 

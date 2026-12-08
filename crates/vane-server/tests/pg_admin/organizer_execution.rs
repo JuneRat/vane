@@ -6,16 +6,14 @@ use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
 };
 use uuid::Uuid;
-use vane_core::{
-    enums::{OrganizerExecutionStatus as Status, OrganizerStepStatus as StepStatus},
-    ids::FileId,
-    organizer::{
-        ExecutionCommand, ExecutionJournal, ExecutionSnapshot, OrganizerRuleConfig,
-        RenameOperation, RenameStep,
-    },
-};
+use vane_core::ids::FileId;
 use vane_db::repos::organizer_executions as journal;
 use vane_db::repos::organizer_sync as handoffs;
+use vane_organizer::{
+    ExecutionCommand, ExecutionJournal, ExecutionSnapshot, OrganizerRuleConfig, RenameOperation,
+    RenameStep, enums::OrganizerExecutionStatus as Status,
+    enums::OrganizerStepStatus as StepStatus,
+};
 use vane_server::organizer_execution::{OfflineExecutionError, prepare_offline, resume_offline};
 use wiremock::{Request, Respond};
 
@@ -473,7 +471,7 @@ async fn organizer_sync_handoff_commits_only_with_the_final_verified_checkpoint(
         assert_eq!(requests.len(),2);
         for request in &requests {
             let saved = handoffs::get(&pool,*request).await.unwrap().unwrap();
-            assert_eq!(saved.status,vane_core::enums::OrganizerSyncStatus::Skipped);
+            assert_eq!(saved.status,vane_organizer::enums::OrganizerSyncStatus::Skipped);
             assert_eq!(saved.issue_code.as_deref(),Some("offline_execution"));
         }
         assert!(handoffs::due(&pool,32).await.unwrap().is_empty());
@@ -503,7 +501,7 @@ async fn organizer_sync_handoff_captures_ownership_and_rejects_tampering_after_r
         assert_eq!(requests.len(),2);
         for request in &requests {
             let saved = handoffs::get(&pool,*request).await.unwrap().unwrap();
-            assert_eq!(saved.status,vane_core::enums::OrganizerSyncStatus::Pending);
+            assert_eq!(saved.status,vane_organizer::enums::OrganizerSyncStatus::Pending);
             let binding = saved.handoff.snapshot().task.as_ref().unwrap();
             assert_eq!(binding.task_id,task.id().to_string());
             assert_eq!(binding.root_path,"/Archive");
@@ -515,7 +513,7 @@ async fn organizer_sync_handoff_captures_ownership_and_rejects_tampering_after_r
         assert_eq!(saved.completion.snapshot().rule.target_dir_path,"/Archive");
         assert_eq!(saved.handoff.directory().absolute_path,format!("/Archive/{}",saved.handoff.directory().name));
         handoffs::defer(&pool,&saved.handoff,false,"task_disabled").await.unwrap();
-        assert_eq!(handoffs::get(&pool,requests[0]).await.unwrap().unwrap().status,vane_core::enums::OrganizerSyncStatus::Pending);
+        assert_eq!(handoffs::get(&pool,requests[0]).await.unwrap().unwrap().status,vane_organizer::enums::OrganizerSyncStatus::Pending);
         sqlx::query("UPDATE organizer_sync_requests SET relative_path='OTHER' WHERE id=$1").bind(requests[0]).execute(&pool).await.unwrap();
         assert!(handoffs::get(&pool,requests[0]).await.is_err());
         fx.app.shutdown(Duration::from_secs(1)).await;
@@ -568,7 +566,7 @@ async fn organizer_sync_handoff_accepts_only_its_exact_run_and_retains_the_audit
         let accepted = handoffs::get(&pool, request).await.unwrap().unwrap();
         assert_eq!(
             accepted.status,
-            vane_core::enums::OrganizerSyncStatus::Accepted
+            vane_organizer::enums::OrganizerSyncStatus::Accepted
         );
         assert_eq!(accepted.sync_run_id, Some(request));
         sync_runs::finish(

@@ -5,12 +5,9 @@ use std::{
     time::Duration,
 };
 
-use vane_core::{
-    enums::{AccountStatus, QuotaClass},
-    ids::FileId,
-    organizer::{InputEntry, MAX_DEPTH, MAX_ENTRIES},
-};
+use vane_core::{enums::AccountStatus, enums::QuotaClass, ids::FileId};
 use vane_drivers::{FileEntry, ListPage, StorageDriver};
+use vane_organizer::{InputEntry, MAX_DEPTH, MAX_ENTRIES};
 use vane_sync::Channel;
 
 use crate::{AccountInfo, App, OrchestrationError};

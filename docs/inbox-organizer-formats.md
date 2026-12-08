@@ -36,7 +36,7 @@
 
 测试源码：
 
-- `crates/vane-core/src/organizer/execution_formats_tests.rs`：默认全部视频扩展名及自定义类型、混合类型、七种字幕扩展名、大小写与语言后缀、原杂项保留、每个检查点还原、v1 命令兼容、身份/KEEP 拒绝、链式与循环改名。
+- `crates/vane-organizer/src/execution_formats_tests.rs`：默认全部视频扩展名及自定义类型、混合类型、七种字幕扩展名、大小写与语言后缀、原杂项保留、每个检查点还原、v1 命令兼容、身份/KEEP 拒绝、链式与循环改名。
 - `crates/vane-server/tests/pg_admin/organizer_formats.rs`：真实 PG18 与回环 HTTP Mock；配置扩展名经 API 执行与恢复、正常执行/审计/同步捕获、字幕 move/rename 丢响应恢复、部分完成后取消恢复、内容变化/自动改名停止、缺 SHA1 零写入、v1 日志原版本恢复，以及 v1/v2 的只读恢复检查。
 - `web/tests/console.test.mjs`：视频/字幕统计、不可执行原因、关闭开关、混选禁用、确认取消无执行请求与 390px/1440px 布局。
 

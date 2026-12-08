@@ -1,6 +1,7 @@
 //! Dispatcher integration: real PG18 and the same loopback KEEP provider.
 use super::*;
-use vane_core::{entity::SyncTask, enums::OrganizerSyncStatus as HandoffStatus, ids::SyncRunId};
+use vane_core::{entity::SyncTask, ids::SyncRunId};
+use vane_organizer::enums::OrganizerSyncStatus as HandoffStatus;
 use vane_server::organizer_sync::{
     dispatch_for_test, resume_periodic_for_test, suspend_periodic_for_test,
 };

@@ -5,6 +5,9 @@ use thiserror::Error;
 /// PostgreSQL-specific failure modes plus transparent wrapping of domain errors.
 #[derive(Debug, Error)]
 pub enum DbError {
+    /// Organizer-owned invariant and snapshot failures.
+    #[error(transparent)]
+    Organizer(#[from] vane_organizer::OrganizerError),
     /// A domain invariant failed while mapping a row back into `vane-core`.
     #[error(transparent)]
     Core(#[from] vane_core::CoreError),
@@ -45,7 +48,6 @@ core_error_from!(
     vane_core::crypto::CryptoError,
     vane_core::credentials::CredentialError,
     vane_core::entity::InvariantError,
-    vane_core::organizer::OrganizerError,
 );
 
 impl From<sqlx::Error> for DbError {

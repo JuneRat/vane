@@ -19,7 +19,7 @@
 | R2 节点授权 | proxy_grants、proxy_grant_servers | 独立节点凭据摘要、当前媒体范围和授权代次 |
 | R2 整理占用 | organizer_task_claims、organizer_claim_scopes | 已预约任务、冻结的归档身份与范围；中断后持续保护 |
 | R3 目录证据 | library_observations、library_observation_objects、library_coverage、library_missing | 单层分页事实、独立耗尽标记、覆盖缺口与逐对象缺失宽限；见[核对契约](library-reconciliation.md) |
-| R3 整理处置 | organizer_execution_dispositions | 无在途执行的独立终止事实、关闭修订和 journal 摘要；保留原日志与 claims，见[处置契约](organizer-disposition.md) |
+| R3 整理处置 | organizer_execution_dispositions | 无在途终止或未知写入核验后的独立处置、关闭修订、journal 摘要与核验事实；保留原日志与 claims，见[处置契约](organizer-disposition.md) |
 | 整理审计与交接 | organizer_execution_checkpoints、organizer_execution_controls、organizer_sync_completions、organizer_sync_requests | 控制记录、逐步审计、已完成归档及固定入库请求 |
 
 近期日志、部分播放观测与节点在线状态属于进程内缓存，数据库备份不包含这些观测。
@@ -72,3 +72,5 @@ R3 media 域沿用 `media_servers`、`task_media_servers`、`task_prewarm` 和 `
 ## R3 资源退役与历史归档
 
 本地迁移 `0027` 新增任务/规则退役、规则运行开关和观察/审计明细归档标记。旧物理删除不再作为管理 API 的对象退出方式，身份、根、播放映射和恢复引用保留；恢复只读核验兼容旧格式。资格、分页、事务边界与保留策略见[专题](resource-lifecycle.md)。
+
+整理处置快照 version=2 支持未知写入的受检观察，沿用迁移 0026 表；version=1 无在途终止仍可读取，原执行日志版本不变。核验、审计与还原约束见[未知写入处置](organizer-disposition.md#未知写入的只读核验与处置)。旧二进制不能把新处置当作无在途终止，应使用配套版本恢复。

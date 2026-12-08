@@ -103,7 +103,7 @@ needs_review 不自动改变目标或扩大策略。可取消原请求，处理�
 
 管理接口 `GET /api/v1/organizer/executions/{id}/sync` 在原交接项增加 `library_request: {state,issue,cancel_requested}` 或 null，独立表达入库结果。PENDING/ACCEPTED 是交接审计及运行关联状态，入库是否完成以 library_request 状态及固定运行结果判断。无匹配、歧义或停用自动同步的目录保留原审计状态，不凭路径重新绑定到其他任务。
 
-整理开始前，在 root registry guard 下预约受影响任务的 SyncTask 执行锁，并将任务身份及冻结的账号/归档根范围与 journal 同事务保存。活动、暂停、取消、结果未知或未完成的整理阻止对应 library 的物化；冻结范围也阻止之后新增的重叠任务。进程中断释放 session lock 后，持久占用仍生效。已验证 COMPLETED 或迁移 0026 的[无在途显式终止](organizer-disposition.md)经完整证据还原后解除占用。未知写入仍保护；迁移 0027 的退役保留原执行和 claims，不能通过普通同步或删除审计绕开。
+整理开始前，在 root registry guard 下预约受影响任务的 SyncTask 执行锁，并将任务身份及冻结的账号/归档根范围与 journal 同事务保存。活动、暂停、取消、结果未知或未完成的整理阻止对应 library 的物化；冻结范围也阻止之后新增的重叠任务。进程中断释放 session lock 后，持久占用仍生效。已验证 COMPLETED 或迁移 0026 的[无在途显式终止](organizer-disposition.md)经完整证据还原后解除占用。未知写入亦可经[完整布局核验与显式处置](organizer-disposition.md#未知写入的只读核验与处置)解除；未处置或核验不完整时仍保护。迁移 0027 的退役保留原执行和 claims，不能通过普通同步或删除审计绕开。
 
 `organizer_task_claims` 保存受影响任务，`organizer_claim_scopes` 保存冻结的账号与远端根身份/路径。整理占用状态由原 journal 决定，没有独立可擅自重置的完成标记。网络调用均在事务外；任务锁跨外部操作保留，但不持有开放 SQL 事务。
 
@@ -113,4 +113,4 @@ needs_review 不自动改变目标或扩大策略。可取消原请求，处理�
 
 `POST /api/v1/sync/trigger-path` 与 `deploy/trigger_path.py` 仍使用[旧 Webhook 契约](ecosystem-triggers.md#旧接口接入)，不会自动获得新请求的持久等待和结果归属保证。新接入优先使用本文接口。整理新完成请求已接入同一入口；其他入口在后续批次迁入，R4 再完成旧数据切换与被替代路径移除。
 
-R3 本地增量允许管理员在没有 IN_FLIGHT 且 worker 已停止时[终止剩余计划并解除该执行占用](organizer-disposition.md)。普通取消仍保留占用；显式处置保存原 journal/status/hash、递增修订并关闭恢复，不生成完整整理交接。未知写入继续保护。
+R3 本地增量允许管理员在没有 IN_FLIGHT 且 worker 已停止时[终止剩余计划并解除该执行占用](organizer-disposition.md)。普通取消仍保留占用；显式处置保存原 journal/status/hash、递增修订并关闭恢复，不生成完整整理交接。未知写入需经过只读布局核验、确认和提交前复核，再以独立处置解除占用；原 IN_FLIGHT 和 journal 保留。

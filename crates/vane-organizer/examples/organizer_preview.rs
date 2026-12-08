@@ -1,7 +1,7 @@
 //! Bounded stdin-only preview, with no database or HTTP dependencies.
 use serde::Deserialize;
 use std::io::{self, Read};
-use vane_core::organizer::{InputEntry, OrganizerEngine, OrganizerRuleConfig};
+use vane_organizer::{InputEntry, OrganizerEngine, OrganizerRuleConfig};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -109,7 +109,8 @@ pub async fn verify(pool: &PgPool) -> Result<BTreeMap<&'static str, i64>> {
                 let saved = super::organizer_executions::get(pool, *id)
                     .await?
                     .ok_or_else(|| DbError::invariant("organizer claim execution missing"))?;
-                if saved.environment != vane_core::enums::OrganizerExecutionEnvironment::Open115
+                if saved.environment
+                    != vane_organizer::enums::OrganizerExecutionEnvironment::Open115
                     || saved.plan.snapshot().binding.as_ref().is_none_or(|b| {
                         b.account_id != account.to_string() || b.target_dir_id != *root
                     })
@@ -210,8 +211,8 @@ async fn verify_initial_checkpoint(
         "SELECT status,state_hash,detail_json FROM organizer_execution_checkpoints WHERE execution_id=$1 ORDER BY revision LIMIT 1",
     ).bind(id).fetch_optional(pool).await?
         .ok_or_else(|| DbError::invariant("restored initial checkpoint missing"))?;
-    let snapshot: vane_core::organizer::ExecutionSnapshot = serde_json::from_value(detail)?;
-    let initial = vane_core::organizer::ExecutionJournal::restore(&execution.plan, snapshot)?;
+    let snapshot: vane_organizer::ExecutionSnapshot = serde_json::from_value(detail)?;
+    let initial = vane_organizer::ExecutionJournal::restore(&execution.plan, snapshot)?;
     if initial.snapshot().execution_id != id.to_string()
         || initial.snapshot().preview_run_id != execution.journal.snapshot().preview_run_id
         || initial.snapshot().rule_id != execution.journal.snapshot().rule_id

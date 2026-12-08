@@ -74,8 +74,8 @@ async fn organizer_crud_preview_persistence_and_write_gate() {
         let (status,updated)=admin_call(fx.app.clone(),"PATCH",&format!("/api/v1/organizer/rules/{id}"),Some(TOKEN),Some(json!({"name":"Renamed rule"}))).await;
         assert_eq!(status,200,"{updated}");assert_eq!(updated["config"]["cleanup_mode"],"DELETE");
         // Persist a custom, ordered capture pipeline; saved previews retain their original configuration.
-        let mut config: vane_core::organizer::OrganizerRuleConfig = serde_json::from_value(updated["config"].clone()).unwrap();
-        config.filename_pipeline.steps = vec![vane_core::organizer::RenameStep { name: "custom".into(), enabled: true, operation: vane_core::organizer::RenameOperation::Replace { pattern: "^(.*)-ch$".into(), replacement: "${1}-字幕".into(), replace_all: true, require_match: true } }];
+        let mut config: vane_organizer::OrganizerRuleConfig = serde_json::from_value(updated["config"].clone()).unwrap();
+        config.filename_pipeline.steps = vec![vane_organizer::RenameStep { name: "custom".into(), enabled: true, operation: vane_organizer::RenameOperation::Replace { pattern: "^(.*)-ch$".into(), replacement: "${1}-字幕".into(), replace_all: true, require_match: true } }];
         let config_json = serde_json::to_value(&config).unwrap();
         let (status,updated)=admin_call(fx.app.clone(),"PATCH",&format!("/api/v1/organizer/rules/{id}"),Some(TOKEN),Some(json!({"config":config_json}))).await;
         assert_eq!(status,200,"{updated}");assert_eq!(updated["config"],config_json);

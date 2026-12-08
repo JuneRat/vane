@@ -162,7 +162,7 @@ impl SyncHandoff {
             ))?
             .clone();
         if let Some(task) = &snapshot.task {
-            let root = crate::path::RemotePath::new(&task.root_path)
+            let root = vane_core::path::RemotePath::new(&task.root_path)
                 .map_err(|_| OrganizerError::InvalidExecution("invalid sync task root"))?;
             if uuid::Uuid::parse_str(&task.task_id).is_err()
                 || !super::config::canonical_id(&task.root_id)
@@ -172,7 +172,7 @@ impl SyncHandoff {
                 || task.root_path.len() > 4096
                 || task.relative_path.len() > 4096
                 || task.relative_path.contains('\\')
-                || crate::path::validate_relative_path(&task.relative_path).is_err()
+                || vane_core::path::validate_relative_path(&task.relative_path).is_err()
                 || format!(
                     "{}/{}",
                     task.root_path.trim_end_matches('/'),
@@ -205,7 +205,7 @@ impl SyncHandoff {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::organizer::{ExecutionFact, OrganizerEngine};
+    use crate::{ExecutionFact, OrganizerEngine};
 
     fn fixture() -> (OrganizerRule, OrganizerPlan, ExecutionJournal) {
         let rule = OrganizerRule::new(OrganizerRuleParams {
@@ -222,7 +222,7 @@ mod tests {
             auto_trigger_sync: true,
         })
         .unwrap();
-        let entry = crate::organizer::InputEntry {
+        let entry = crate::InputEntry {
             file_id: "100".into(),
             parent_id: "10".into(),
             name: "ABP-123-ch.mp4".into(),

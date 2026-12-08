@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// Parse failure shared by all `FromStr` implementations produced by
-/// [`crate::enums::str_enum!`].
+/// [`crate::str_enum!`].
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("invalid {type_name} `{input}`, expected one of: {}", expected.join(", "))]
 pub struct EnumParseError {
@@ -21,8 +21,6 @@ pub struct EnumParseError {
 /// Umbrella error for the domain core.
 #[derive(Debug, Error)]
 pub enum CoreError {
-    #[error(transparent)]
-    Organizer(#[from] crate::organizer::OrganizerError),
     /// A status/type string did not match any enum variant.
     #[error(transparent)]
     Enum(#[from] EnumParseError),

@@ -1,8 +1,11 @@
 use super::*;
-use crate::organizer::{
+use crate::{
     InputEntry, NamingInput, OrganizerEngine, OrganizerRuleConfig, PlanBinding, RenameOperation,
     RenamePipeline, RenameStep,
 };
+
+#[path = "review_tests.rs"]
+mod review_tests;
 
 fn fixture(names: &[&str]) -> (OrganizerPlan, ExecutionJournal, ExecutionWorld) {
     let inputs = names
@@ -390,7 +393,7 @@ fn locally_declined_dispatch_can_stop_but_an_accepted_write_cannot_be_withdrawn(
 
 #[test]
 fn disposition_preserves_pending_cancelled_and_definitively_refused_facts() {
-    use crate::{enums::OrganizerExecutionEnvironment as Env, organizer::ExecutionDisposition};
+    use crate::{ExecutionDisposition, enums::OrganizerExecutionEnvironment as Env};
     for state in 0..3 {
         let (_, mut j, mut world) = fixture(&["旅行-old.mp4"]);
         if state > 0 {
@@ -425,7 +428,7 @@ fn disposition_preserves_pending_cancelled_and_definitively_refused_facts() {
 
 #[test]
 fn disposition_rejects_every_inflight_command_even_with_an_accepted_receipt_and_completion() {
-    use crate::{enums::OrganizerExecutionEnvironment as Env, organizer::ExecutionDisposition};
+    use crate::{ExecutionDisposition, enums::OrganizerExecutionEnvironment as Env};
     let (_, mut j, mut world) = fixture(&["旅行-old.mp4"]);
     j.start(&world).unwrap();
     let mut kinds = std::collections::BTreeSet::new();
@@ -461,8 +464,7 @@ fn disposition_rejects_every_inflight_command_even_with_an_accepted_receipt_and_
 #[test]
 fn disposition_restore_authenticates_all_bindings_and_format() {
     use crate::{
-        enums::OrganizerExecutionEnvironment as Env,
-        organizer::{DispositionSnapshot, ExecutionDisposition},
+        DispositionSnapshot, ExecutionDisposition, enums::OrganizerExecutionEnvironment as Env,
     };
     let (_, j, _) = fixture(&["旅行-old.mp4"]);
     let d =

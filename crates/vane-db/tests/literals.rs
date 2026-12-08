@@ -7,10 +7,11 @@
 use std::collections::BTreeSet;
 use vane_media::ServerKind;
 
-use vane_core::enums::{
-    AccountStatus, DriverKind, FileCategory, FileStatus, IpScope, OrganizerRunMode,
-    OrganizerRunStatus, PendingDeleteResolution, SyncRunMode, SyncRunStatus,
+use vane_core::{
+    enums::AccountStatus, enums::DriverKind, enums::FileCategory, enums::FileStatus,
+    enums::IpScope, enums::PendingDeleteResolution, enums::SyncRunMode, enums::SyncRunStatus,
 };
+use vane_organizer::{enums::OrganizerRunMode, enums::OrganizerRunStatus};
 
 const MIGRATION: &str = include_str!("../migrations/0001_init.sql");
 const PHASE2: &str = include_str!("../migrations/0002_phase2.sql");
@@ -119,15 +120,15 @@ fn known_wire_values() -> BTreeSet<String> {
     add!(PendingDeleteResolution);
     add!(OrganizerRunMode);
     add!(OrganizerRunStatus);
-    add!(vane_core::enums::OrganizerExecutionStatus);
-    add!(vane_core::enums::OrganizerExecutionEnvironment);
-    add!(vane_core::enums::OrganizerStepStatus);
-    add!(vane_core::enums::OrganizerControlKind);
-    add!(vane_core::enums::OrganizerSyncStatus);
+    add!(vane_organizer::enums::OrganizerExecutionStatus);
+    add!(vane_organizer::enums::OrganizerExecutionEnvironment);
+    add!(vane_organizer::enums::OrganizerStepStatus);
+    add!(vane_organizer::enums::OrganizerControlKind);
+    add!(vane_organizer::enums::OrganizerSyncStatus);
     for v in [
-        vane_core::organizer::CleanupMode::Delete,
-        vane_core::organizer::CleanupMode::MoveToTrashDir,
-        vane_core::organizer::CleanupMode::Keep,
+        vane_organizer::CleanupMode::Delete,
+        vane_organizer::CleanupMode::MoveToTrashDir,
+        vane_organizer::CleanupMode::Keep,
     ] {
         all.insert(v.as_str().to_owned());
     }

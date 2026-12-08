@@ -3,6 +3,9 @@ use super::*;
 use vane_db::repos::organizer_dispositions as dispositions;
 use vane_server::organizer_execution::{ExecutionError, abandon_remaining, reserve_resume_live};
 
+#[path = "organizer_review.rs"]
+mod review_cases;
+
 async fn pending(fx: &Fixture) -> (SyncTask, journal::StoredExecution) {
     suspend_periodic_for_test(&fx.app).await;
     vane_server::library::suspend_for_test(&fx.app).await;
@@ -437,7 +440,7 @@ async fn disposition_releases_only_its_execution_when_another_claim_remains() {
             &pool,
             &stored.plan,
             &other,
-            vane_core::enums::OrganizerExecutionEnvironment::Open115,
+            vane_organizer::enums::OrganizerExecutionEnvironment::Open115,
             &[task.id().as_uuid()],
         )
         .await

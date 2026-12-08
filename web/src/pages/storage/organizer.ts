@@ -90,12 +90,18 @@ export type OrganizerPlan = {
   execution?: OrganizerExecution | null;
   traces?: NamingTrace[];
 };
+export type OrganizerReview = {
+  version: number; execution_id: string; revision: number; journal_hash: string;
+  step: number; position: "before" | "after";
+  directory: {id: string; source: "receipt" | "operator"} | null;
+  observed_started_at: string; observed_finished_at: string;
+};
 export type OrganizerExecution = {
   rule_active?: boolean;
   execution_id: string; preview_run_id: string; rule_id: string; plan_hash: string;
   environment: "OFFLINE" | "OPEN115"; revision: string;
   journal_hash?: string;
-  disposition?: { kind: "abandon_remaining"; closed_revision: number } | null;
+  disposition?: { kind: "abandon_remaining" | "abandon_reviewed"; closed_revision: number; review?: OrganizerReview } | null;
   status: "PENDING" | "RUNNING" | "COMPLETED" | "CANCELLED" | "PAUSED_RATE_LIMIT" | "NEEDS_REVIEW" | "FAILED";
   selected_item_ids: string[]; cancel_requested: boolean; failure: string | null; write_enabled: boolean;
   steps: { status: string; accepted: boolean; created_id: string | null; observed_mtime: string | null }[];

@@ -3,10 +3,10 @@ use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use vane_core::enums::{OrganizerRunMode, OrganizerRunStatus};
-use vane_core::organizer::{
+use vane_organizer::{
     OrganizerPlan, OrganizerRule, OrganizerRuleConfig, OrganizerRuleParams, PlanSnapshot,
 };
+use vane_organizer::{enums::OrganizerRunMode, enums::OrganizerRunStatus};
 
 use crate::{DbError, error::Result};
 
@@ -243,7 +243,7 @@ pub async fn save_plan(pool: &PgPool, rule: Uuid, plan: &OrganizerPlan) -> Resul
     let snapshot = serde_json::to_value(plan.snapshot())?;
     // Round-trip validation fences callers and catches accidental snapshot corruption.
     OrganizerPlan::restore(plan.snapshot().clone(), plan.hash())?;
-    let stats = serde_json::json!({"items":plan.items().len(),"ready":plan.items().iter().filter(|i| i.status()==vane_core::organizer::ItemStatus::Ready).count()});
+    let stats = serde_json::json!({"items":plan.items().len(),"ready":plan.items().iter().filter(|i| i.status()==vane_organizer::ItemStatus::Ready).count()});
     let id = sqlx::query_scalar("INSERT INTO organizer_runs (rule_id,mode,status,plan_hash,plan_json,stats_json,finished_at) VALUES ($1,$2,$3,$4,$5,$6,now()) RETURNING id")
         .bind(rule).bind(OrganizerRunMode::DryRun.as_str()).bind(OrganizerRunStatus::Planned.as_str()).bind(plan.hash()).bind(snapshot).bind(stats).fetch_one(&mut *tx).await?;
     tx.commit().await?;

@@ -2952,6 +2952,7 @@ dependencies = [
  "vane-core",
  "vane-library",
  "vane-media",
+ "vane-organizer",
 ]
 
 [[package]]
@@ -3015,6 +3016,23 @@ dependencies = [
  "uuid",
  "vane-core",
  "wiremock",
+]
+
+[[package]]
+name = "vane-organizer"
+version = "0.4.0-rc.8"
+dependencies = [
+ "async-trait",
+ "blake3",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "time",
+ "tokio",
+ "unicode-normalization",
+ "uuid",
+ "vane-core",
 ]
 
 [[package]]
@@ -3088,6 +3106,7 @@ dependencies = [
  "vane-jobs",
  "vane-library",
  "vane-media",
+ "vane-organizer",
  "vane-proxy",
  "vane-server",
  "vane-sync",

@@ -3,9 +3,20 @@ mod completion;
 mod config;
 mod disposition;
 mod engine;
+pub mod enums;
 mod execution;
 mod model;
 mod pipeline;
+mod review;
+pub use review::{
+    DirectoryIdentitySource, ExecutionReview, ObservedWorld, ReviewError, ReviewPosition,
+    ReviewSnapshot, ReviewedDirectory,
+};
+mod review_service;
+pub use review_service::{
+    ReviewExecution, ReviewObserver, ReviewObserverError, ReviewService, ReviewServiceError,
+    ReviewStore, ReviewStoreError,
+};
 
 pub use completion::{
     ArchivedDirectory, CompletionSnapshot, ExecutionCompletion, SyncHandoff, SyncHandoffSnapshot,

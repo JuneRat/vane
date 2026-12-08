@@ -1,14 +1,14 @@
 # 未完成整理的显式处置（R3）
 
-日期：2026-12-07。适用范围：本地原型增量、迁移 `0026`，尚未发布部署。验证结果见[项目状态](status.md)。本接口只保存本地处置事实，不发送网盘写请求；对真实执行的处置仍由管理员主动提交。关联契约见[整理统一交接](library-requests.md#整理完成交接r2)、[整理业务契约](inbox-organizer.md)和[原型重设计](prototype-architecture-redesign.md)。
+日期：2026-12-08。适用范围：本地原型增量、迁移 `0026`，尚未发布部署。验证结果见[项目状态](status.md)。本接口可读取远端事实并保存本地处置，不发送网盘写请求；对真实执行的处置仍由管理员主动提交。关联契约见[整理统一交接](library-requests.md#整理完成交接r2)、[整理业务契约](inbox-organizer.md)和[原型重设计](prototype-architecture-redesign.md)。
 
 ## 语义与资格
 
 普通取消停止后续派发，保留已完成副作用和持久占用，之后可显式恢复。新增 `abandon_remaining` 表示**终止本执行的剩余计划并解除其占用**；它永久关闭本执行的恢复入口，不撤销网盘效果，不将原状态改为 COMPLETED，也不产生完整整理交接。
 
-处置只接受没有 IN_FLIGHT 步骤且尚未 COMPLETED 的受检执行日志。可包含合法连续的 VERIFIED 前缀、剩余 PENDING 或确定 REFUSED；已完成步骤、原计划、journal/hash、取消和失败事实保持不变。PENDING 执行也可处置，但当前 worker 或恢复预约仍持锁时返回忙碌。日志版本与所有身份必须经过原领域还原校验。
+`abandon_remaining` 只接受没有 IN_FLIGHT 步骤且尚未 COMPLETED 的受检执行日志。可包含合法连续的 VERIFIED 前缀、剩余 PENDING 或确定 REFUSED；已完成步骤、原计划、journal/hash、取消和失败事实保持不变。PENDING 执行也可处置，但当前 worker 或恢复预约仍持锁时返回忙碌。日志版本与所有身份必须经过原领域还原校验。
 
-mkdir、move、rename 只要还在 IN_FLIGHT，就不能解除占用，包括成功回执已保存但尚未完成效果核验的情况。树暂时未变、旧 SHA1 未命中或没有回执都不能证明请求未发送；没有 mkdir ID 回执时不能从同名目录猜测归属。本接口不接受强制忽略、补写步骤或自选解除范围。
+通过 `abandon_remaining` 时，mkdir、move、rename 只要还在 IN_FLIGHT，就不能解除占用，包括成功回执已保存但尚未完成效果核验的情况。树暂时未变、旧 SHA1 未命中或没有回执都不能证明请求未发送；没有 mkdir ID 回执时不能从同名目录猜测归属。本处置不接受强制忽略、补写步骤或自选解除范围。
 
 部分 VERIFIED 成果继续由原 journal 和审计保存。后续独立入库观察可以核对实际内容，处置不保证全部内容已经归档或入库。仍有其他未完成整理占用时，对应任务继续被阻止。
 
@@ -34,7 +34,7 @@ claims 和冻结范围行继续保存。任务准入通过领域恢复验证处�
 {"kind":"abandon_remaining","expected_revision":5,"expected_journal_hash":"<当前 journal 的 64 位小写十六进制摘要>"}
 ```
 
-请求只接受上述三个字段。`expected_revision` 为非负整数；摘要必须匹配当前记录。GET execution、执行历史和预演中的 execution 均返回 `journal_hash` 与独立 `disposition`（未处置为 null），原 `revision` 仍以十进制字符串显示。200 返回 execution_id 和处置快照；快照 version=1，包含处置类型、执行/预演/规则身份、环境、expected_revision、closed_revision 和 journal_hash。记录时间由数据库与审计保存。
+`abandon_remaining` 请求只接受上述三个字段（可选核验字段必须为空）。`expected_revision` 为非负整数；摘要必须匹配当前记录。GET execution、执行历史和预演中的 execution 均返回 `journal_hash` 与独立 `disposition`（未处置为 null），原 `revision` 仍以十进制字符串显示。200 返回 execution_id 和处置快照；快照 version=1，包含处置类型、执行/预演/规则身份、环境、expected_revision、closed_revision 和 journal_hash。记录时间由数据库与审计保存。
 
 | 情况 | 响应 |
 | --- | --- |
@@ -43,7 +43,7 @@ claims 和冻结范围行继续保存。任务准入通过领域恢复验证处�
 | execution 不存在 | 404 |
 | worker、恢复或任务会话锁忙 | 409 `organizer_busy` |
 | 当前或已处置记录与请求 revision/hash 不匹配 | 409 `organizer_revision_changed` |
-| 存在 IN_FLIGHT 或已 COMPLETED | 409 `organizer_disposition_ineligible` |
+| abandon_remaining 存在 IN_FLIGHT 或已 COMPLETED | 409 `organizer_disposition_ineligible` |
 | 对已处置执行提交恢复（写开关开放时） | 409 `organizer_disposed` |
 
 同一原 expected_revision/hash 重复处置返回原快照，不再次增加修订或审计；不同修订/摘要不能覆盖原事实。写开关关闭时恢复仍首先按既有写入门禁拒绝。
@@ -54,6 +54,40 @@ claims 和冻结范围行继续保存。任务准入通过领域恢复验证处�
 
 `organizer_execution_dispositions` 以 execution_id 为主键和限制性外键；预演、规则继续由原 execution 的限制性引用保存。字段为 expected_revision、closed_revision（必须为 expected+1）、journal_hash、受检 JSON 快照、created_at。处置记录由业务入口一次写入，不提供修改或撤销接口；原 claims 和日志不删除。
 
-备份清单纳入迁移 0026 的表计数。只读恢复核验先按实际迁移版本选择表，再恢复原日志与处置绑定、校验审计和无在途资格；旧 schema 不要求存在新表。还原到处置前的时间点仍保留当时占用，不能从当前文件树反推历史处置。数据库恢复不会撤销已发生的网盘变更。
+备份清单纳入迁移 0026 的表计数。只读恢复核验先按实际迁移版本选择表，再恢复原日志与处置绑定、校验审计和对应处置资格；旧 schema 不要求存在新表。还原到处置前的时间点仍保留当时占用，不能从当前文件树反推历史处置。数据库恢复不会撤销已发生的网盘变更。
 
-本接口仍不解决未知写入的业务核对与人工处置或恢复写入准入。迁移 0027 的任务/规则退役与有界明细保留见[专题](resource-lifecycle.md)，它们不解除未知占用。
+本批接入下节限定布局内的未知写入核验和处置；任意偏离布局的修复及旧备份恢复后的副作用准入仍待完成。迁移 0027 的任务/规则退役与有界明细保留见[专题](resource-lifecycle.md)，它们不解除未知占用。
+
+
+## 未知写入的只读核验与处置
+
+R3 第八批本地增量把整理实体、状态、预演、执行日志、完成证据、处置和核验应用服务迁入 `vane-organizer`。业务域只依赖共享 core，不依赖数据库、HTTP 或驱动；db 实现 `ReviewStore`，server 桥接共享网盘读取与会话锁。旧执行器的网盘写入装配仍在 server；本批不代表其余域或所有整理用例均已完成迁移。依赖门禁同步维护。
+
+新增 `POST /api/v1/organizer/executions/{id}/review` 只读核验。要求 OPEN115 环境、RUNNING/NEEDS_REVIEW 状态且恰好一个 IN_FLIGHT 步骤，原规则、账号和根身份仍匹配。规则停用或退役不阻止核验；账号仍须 ACTIVE。沿用 Organizer → SyncRoots → 原 claims 的 SyncTask 会话锁，锁忙时拒绝；不要求打开网盘写开关。通过共享账号凭据与 P1 配额读取，沿用每次扫描至多 512 页、10,000 项及分页完整性检查。
+
+```json
+{"expected_revision":5,"expected_journal_hash":"<journal 摘要>","directory_id":"<可选的明确目录 ID>"}
+```
+
+只接受上述字段，revision 为非负整数，摘要为 64 位小写十六进制；目录 ID 是不以 0 开头的 1–19 位数字字符串。身份、内容、大小、SHA1、名字、父目录及原计划内其他对象均须匹配完整布局，遗漏、额外对象、扫描失败或截断均保留占用。目录 mtime 不参与效果匹配，当前 move/rename 文件可具有新的合法 mtime，并进入核验摘要。
+
+- `before`：本次观察与动作前布局一致。即使已有成功回执，也只表达当前布局，不能证明原请求没有发送、被拒绝或以后不会生效。
+- `after`：本次观察与该动作的完整效果一致。move/rename 按原文件 ID 核验；mkdir 使用原回执 ID，原回执不可替换。无回执时必须由管理员明确填写已核对的目录 ID，再核验其父目录、名字及完整内容；不根据同名目录自动认领，也不证明该目录由原请求创建。
+
+仅观察到已有目录而没有回执/管理员 ID 时返回 `409 organizer_review_directory_required`。提供不适用或冲突 ID 返回 `organizer_review_identity_invalid`；不完整或偏离原布局返回 `organizer_scan_changed`。未发送的步骤、已完成执行、确定拒绝等不符合该入口，继续使用原处置或恢复规则。
+
+200 返回 `review` 和 `review_hash`。review version=1，绑定执行、预演、规则、环境、revision、journal_hash、当前步骤、布局位置、目录 ID 与来源、文件 mtime、world_hash 和观察起止时间。预览不新增数据库记录，不更改 journal 或解除占用。摘要绑定全部内容身份，但不包含观察时间，使提交时的新观察可以与用户确认的内容比较。
+
+管理员接受观察结果后可调用原 disposition 地址：
+
+```json
+{"kind":"abandon_reviewed","expected_revision":5,"expected_journal_hash":"<journal 摘要>","expected_review_hash":"<确认的 review_hash>","directory_id":"<与核验一致的可选目录 ID>"}
+```
+
+提交时重新取得会话锁、读取执行与绑定、完整扫描，再比较确认摘要；变化返回 `409 organizer_review_changed`，不会自动接受新布局。短事务锁定 execution 行复核 revision/hash，并锁定规则和账号复核当前资格。处置、revision+1 和审计仍同事务保存。没有事务内网络请求。
+
+新增处置快照 version=2、kind=`abandon_reviewed`，内嵌本次受检 review；沿用 0026 表，无新增 SQL 迁移。读库和恢复时从原日志重建允许布局，校验 review 绑定及布局摘要，再核对原/关闭修订的审计证据。原 journal/status/hash、IN_FLIGHT、回执、已验证前缀、claims 和冻结范围全部保留，永远不补写 VERIFIED/REFUSED/COMPLETED，也不产生完整整理交接。仅解除本执行占用并永久关闭恢复；其他未处置执行仍保护对应范围。
+
+同一 expected_revision/journal_hash/review_hash/管理员目录 ID 重试返回原处置，不重新访问上游。不同处置或确认内容不能覆盖已保存事实。控制台展示观察位置、时间和目录身份来源，确认前说明未知记录保留；提交失败后需重新核验。
+
+远端读取不构成原子快照；本地锁不能阻止网盘外部修改或延迟请求在观察后生效。本处置记录的是管理员接受当前观察后终止剩余计划的决定，不是上游历史因果证明。偏离原动作前后布局、目录身份无法确认或原绑定失效时仍保持保护。后续独立入库以新的实际观察为准。真实上游组合未在本批验收，验证仅使用离线效果模型和 Mock。

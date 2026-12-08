@@ -129,7 +129,7 @@ fn valid_path(path: &str) -> Result<String, OrganizerError> {
     if path.len() > 4096 || path.contains('\\') || path.chars().any(char::is_control) {
         return Err(OrganizerError::InvalidRule("invalid directory path"));
     }
-    crate::path::RemotePath::new(path)
+    vane_core::path::RemotePath::new(path)
         .map(|p| p.as_str().to_owned())
         .map_err(|_| OrganizerError::InvalidRule("directory path must be absolute"))
 }
@@ -230,7 +230,7 @@ impl PlanSnapshot {
                 || entry
                     .sha1
                     .as_ref()
-                    .is_some_and(|s| crate::ids::Sha1Hex::new(s).is_err())
+                    .is_some_and(|s| vane_core::ids::Sha1Hex::new(s).is_err())
                 || entry.mtime.as_ref().is_some_and(|s| {
                     time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
                         .is_err()

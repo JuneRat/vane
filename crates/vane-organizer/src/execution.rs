@@ -65,7 +65,7 @@ impl ExecutionFact {
             && self
                 .sha1
                 .as_ref()
-                .is_none_or(|s| crate::ids::Sha1Hex::new(s).is_ok())
+                .is_none_or(|s| vane_core::ids::Sha1Hex::new(s).is_ok())
             && self.mtime.as_ref().is_none_or(|s| {
                 time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
                     .is_ok()

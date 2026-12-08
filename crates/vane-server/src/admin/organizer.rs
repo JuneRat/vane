@@ -4,11 +4,11 @@ use crate::{AccountDirectory, PgAccountDirectory};
 use axum::extract::rejection::JsonRejection;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use vane_core::organizer::{
+use vane_db::repos::organizer as repo;
+use vane_organizer::{
     ExecutionJournal, InputEntry, ItemStatus, OrganizerEngine, OrganizerError, OrganizerPlan,
     OrganizerPreview, OrganizerRule, OrganizerRuleConfig, OrganizerRuleParams,
 };
-use vane_db::repos::organizer as repo;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -587,7 +587,7 @@ fn plan_view(app: &App, id: Uuid, rule: Uuid, plan: &OrganizerPlan) -> Value {
             }
         }
     }
-    json!({"run_id":id,"rule_id":rule,"execution":null,"mode":vane_core::enums::OrganizerRunMode::DryRun.as_str(),"status":vane_core::enums::OrganizerRunStatus::Planned.as_str(),"plan_hash":plan.hash(),"items":plan.items(),"cleanup_mode":plan.snapshot().config.cleanup_mode,
+    json!({"run_id":id,"rule_id":rule,"execution":null,"mode":vane_organizer::enums::OrganizerRunMode::DryRun.as_str(),"status":vane_organizer::enums::OrganizerRunStatus::Planned.as_str(),"plan_hash":plan.hash(),"items":plan.items(),"cleanup_mode":plan.snapshot().config.cleanup_mode,
         "execution_supported_item_ids":supported,"execution_block_reasons":blocked,"write_enabled":app.cfg().organizer_write_enabled})
 }
 
@@ -711,7 +711,7 @@ pub(super) async fn execute(
     let ready: std::collections::HashSet<_> = plan
         .items()
         .iter()
-        .filter(|i| i.status() == vane_core::organizer::ItemStatus::Ready)
+        .filter(|i| i.status() == vane_organizer::ItemStatus::Ready)
         .map(|i| i.item_id())
         .collect();
     if body
@@ -735,6 +735,7 @@ pub(super) async fn execute(
 fn execution_error(error: crate::organizer_execution::ExecutionError) -> ApiError {
     use crate::organizer_execution::ExecutionError;
     match error {
+        ExecutionError::Review(error) => review_error(error),
         ExecutionError::Database(e) => e.into(),
         ExecutionError::Domain(e) => ApiError::bad_request(e.to_string()),
         ExecutionError::NotFound => ApiError::not_found("organizer execution or preview"),
@@ -846,6 +847,10 @@ pub(super) struct DispositionRequest {
     kind: String,
     expected_revision: i64,
     expected_journal_hash: String,
+    #[serde(default)]
+    expected_review_hash: Option<String>,
+    #[serde(default)]
+    directory_id: Option<String>,
 }
 pub(super) async fn disposition(
     State(state): State<Arc<AdminState>>,
@@ -855,7 +860,7 @@ pub(super) async fn disposition(
     let Json(body) = body.map_err(|_| ApiError::bad_request("处置请求格式错误"))?;
     if body
         .kind
-        .parse::<vane_core::enums::OrganizerDispositionKind>()
+        .parse::<vane_organizer::enums::OrganizerDispositionKind>()
         .is_err()
         || body.expected_revision < 0
         || body.expected_journal_hash.len() != 64
@@ -866,16 +871,114 @@ pub(super) async fn disposition(
     {
         return Err(ApiError::bad_request("invalid organizer disposition"));
     }
-    let closed = crate::organizer_execution::abandon_remaining(
+    let closed = match body.kind.as_str() {
+        "abandon_remaining"
+            if body.expected_review_hash.is_none() && body.directory_id.is_none() =>
+        {
+            crate::organizer_execution::abandon_remaining(
+                &state.app,
+                id,
+                body.expected_revision,
+                &body.expected_journal_hash,
+            )
+            .await
+        }
+        "abandon_reviewed"
+            if body.expected_review_hash.as_deref().is_some_and(valid_hash)
+                && valid_directory(body.directory_id.as_deref()) =>
+        {
+            crate::organizer_execution::abandon_reviewed(
+                &state.app,
+                id,
+                body.expected_revision,
+                &body.expected_journal_hash,
+                body.expected_review_hash
+                    .as_deref()
+                    .ok_or_else(|| ApiError::bad_request("缺少核验摘要"))?,
+                body.directory_id.as_deref(),
+            )
+            .await
+        }
+        _ => return Err(ApiError::bad_request("invalid organizer disposition")),
+    }
+    .map_err(execution_error)?;
+    Ok(Json(
+        json!({"execution_id":id,"disposition":closed.snapshot()}),
+    ))
+}
+
+fn valid_hash(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+fn valid_directory(id: Option<&str>) -> bool {
+    id.is_none_or(|id| !id.starts_with('0') && FileId::new(id).is_ok())
+}
+
+fn review_error(error: vane_organizer::ReviewServiceError) -> ApiError {
+    use vane_organizer::{ReviewError, ReviewServiceError as E};
+    let (code, message) = match error {
+        E::Missing => return ApiError::not_found("organizer execution"),
+        E::Storage => return ApiError::internal("organizer review storage unavailable or invalid"),
+        E::Changed => ("organizer_revision_changed", "执行或绑定已变化，请重新核验"),
+        E::Disposed => ("organizer_disposed", "此执行已处置，不能再次核验或修改"),
+        E::ObservationChanged => (
+            "organizer_review_changed",
+            "当前布局与确认的核验结果不同，请重新核验",
+        ),
+        E::Observation | E::Review(ReviewError::WorldChanged) => (
+            "organizer_scan_changed",
+            "目录核验不完整或布局与原计划不符，占用保留",
+        ),
+        E::Review(ReviewError::NeedsDirectoryIdentity) => (
+            "organizer_review_directory_required",
+            "新建目录没有回执，请明确填写核对过的目录 ID",
+        ),
+        E::Review(ReviewError::InvalidIdentity) => (
+            "organizer_review_identity_invalid",
+            "目录 ID 不适用或与原记录冲突",
+        ),
+        E::Review(ReviewError::Ineligible | ReviewError::InvalidSnapshot) => (
+            "organizer_disposition_ineligible",
+            "此执行不满足未知写入核验条件",
+        ),
+    };
+    ApiError::new(StatusCode::CONFLICT, code, message)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReviewRequest {
+    expected_revision: i64,
+    expected_journal_hash: String,
+    #[serde(default)]
+    directory_id: Option<String>,
+}
+pub(super) async fn review_execution(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    body: Result<Json<ReviewRequest>, JsonRejection>,
+) -> ApiResult<Json<Value>> {
+    let Json(body) = body.map_err(|_| ApiError::bad_request("核验请求格式错误"))?;
+    if body.expected_revision < 0
+        || !valid_hash(&body.expected_journal_hash)
+        || !valid_directory(body.directory_id.as_deref())
+    {
+        return Err(ApiError::bad_request("invalid organizer review"));
+    }
+    let review = crate::organizer_execution::inspect_unknown(
         &state.app,
         id,
         body.expected_revision,
         &body.expected_journal_hash,
+        body.directory_id.as_deref(),
     )
     .await
     .map_err(execution_error)?;
     Ok(Json(
-        json!({"execution_id":id,"disposition":closed.snapshot()}),
+        json!({"review":review.snapshot(), "review_hash":review.hash().map_err(|_| ApiError::internal("invalid review hash"))?}),
     ))
 }
 

@@ -4,12 +4,10 @@ use crate::{DbError, error::Result};
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use vane_core::{
-    enums::{OrganizerExecutionEnvironment as Environment, OrganizerSyncStatus as Status},
-    organizer::{
-        CompletionSnapshot, ExecutionCompletion, ExecutionJournal, OrganizerPlan, SyncHandoff,
-        SyncTaskBinding,
-    },
+use vane_organizer::{
+    CompletionSnapshot, ExecutionCompletion, ExecutionJournal, OrganizerPlan, SyncHandoff,
+    SyncTaskBinding, enums::OrganizerExecutionEnvironment as Environment,
+    enums::OrganizerSyncStatus as Status,
 };
 
 const COLUMNS: &str = "id,execution_id,directory_step,status,task_id,task_root_id,task_root_path,relative_path,binding_hash,sync_run_id,issue_code,retry_after";

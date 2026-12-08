@@ -1,6 +1,6 @@
 //! Expanded formats use the ordinary API against a disposable database and loopback HTTP.
 use super::*;
-use vane_core::organizer::{NamingInput, RenamePipeline};
+use vane_organizer::{NamingInput, RenamePipeline};
 
 async fn setup_formats(fx: &Fixture) -> (Uuid, Uuid, String, Vec<String>) {
     let (_, rule, _, _, _) = setup(fx).await;

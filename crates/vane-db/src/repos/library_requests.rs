@@ -318,8 +318,8 @@ pub async fn update(
         .map_err(unavailable)?
         && matches!(
             saved.status,
-            vane_core::enums::OrganizerSyncStatus::Pending
-                | vane_core::enums::OrganizerSyncStatus::Accepted
+            vane_organizer::enums::OrganizerSyncStatus::Pending
+                | vane_organizer::enums::OrganizerSyncStatus::Accepted
         )
         && let Some(issue) = issue
     {
@@ -360,7 +360,7 @@ pub async fn bind_run(pool: &PgPool, request: &Request) -> Result<(), Error> {
             .await
             .map_err(unavailable)?
             .ok_or(Error::Invalid)?;
-        if saved.status == vane_core::enums::OrganizerSyncStatus::Pending {
+        if saved.status == vane_organizer::enums::OrganizerSyncStatus::Pending {
             super::organizer_sync::accept(pool, &saved.handoff)
                 .await
                 .map_err(unavailable)?;

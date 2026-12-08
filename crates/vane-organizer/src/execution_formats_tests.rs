@@ -1,5 +1,5 @@
 use super::*;
-use crate::organizer::{
+use crate::{
     InputEntry, NamingInput, OrganizerEngine, OrganizerRuleConfig, PlanBinding, RenameOperation,
     RenamePipeline, RenameStep,
 };
@@ -311,7 +311,7 @@ fn execution_uses_preview_extensions_including_custom_types_and_preserves_other_
         &["movie-old.mkv", "movie-old.chs.srt", "notes.bin"],
         vec![replace("-old$", "")],
     );
-    for ext in crate::config::DEFAULT_VIDEO_EXTS
+    for ext in vane_core::config::DEFAULT_VIDEO_EXTS
         .iter()
         .copied()
         .chain(["vanevid"])

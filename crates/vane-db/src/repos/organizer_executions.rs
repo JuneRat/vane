@@ -2,9 +2,9 @@
 use crate::{DbError, error::Result};
 use sqlx::PgPool;
 use uuid::Uuid;
-use vane_core::{
-    enums::{OrganizerControlKind, OrganizerExecutionEnvironment, OrganizerExecutionStatus},
-    organizer::{ExecutionJournal, ExecutionSnapshot, OrganizerPlan},
+use vane_organizer::{
+    ExecutionJournal, ExecutionSnapshot, OrganizerPlan, enums::OrganizerControlKind,
+    enums::OrganizerExecutionEnvironment, enums::OrganizerExecutionStatus,
 };
 
 #[derive(sqlx::FromRow)]

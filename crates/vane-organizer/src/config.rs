@@ -200,5 +200,5 @@ pub(super) fn valid_name(value: &str) -> bool {
 }
 
 pub(super) fn canonical_id(id: &str) -> bool {
-    crate::ids::FileId::new(id).is_ok() && (id == "0" || !id.starts_with('0'))
+    vane_core::ids::FileId::new(id).is_ok() && (id == "0" || !id.starts_with('0'))
 }

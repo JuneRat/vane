@@ -14,15 +14,7 @@ use std::{
 };
 use uuid::Uuid;
 use vane_core::{
-    enums::{
-        AccountStatus, DriverKind, OrganizerExecutionEnvironment as Environment,
-        OrganizerExecutionStatus as Status, OrganizerStepStatus, QuotaClass,
-    },
-    ids::{AccountId, FileId},
-    organizer::{
-        ExecutionCommand, ExecutionFact, ExecutionJournal, ExecutionWorld, OrganizerError,
-        OrganizerPlan,
-    },
+    enums::AccountStatus, enums::DriverKind, enums::QuotaClass, ids::AccountId, ids::FileId,
 };
 use vane_db::{
     DbError, LockDomain, PgAdvisoryLockGuard,
@@ -32,6 +24,11 @@ use vane_db::{
     },
 };
 use vane_drivers::{DriverError, ErrorKind, FileEntry, open115::organizer_write::OrganizerWrite};
+use vane_organizer::{
+    ExecutionCommand, ExecutionFact, ExecutionJournal, ExecutionWorld, OrganizerError,
+    OrganizerPlan, enums::OrganizerExecutionEnvironment as Environment,
+    enums::OrganizerExecutionStatus as Status, enums::OrganizerStepStatus,
+};
 use vane_sync::Channel;
 
 #[derive(Debug, thiserror::Error)]
@@ -59,11 +56,16 @@ pub enum ExecutionError {
     #[error("organizer execution scan failed or was incomplete")]
     Scan,
     #[error(transparent)]
+    Review(#[from] vane_organizer::ReviewServiceError),
+    #[error(transparent)]
     Domain(#[from] OrganizerError),
     #[error(transparent)]
     Database(#[from] DbError),
 }
 type Result<T> = std::result::Result<T, ExecutionError>;
+
+mod operator_review;
+pub use operator_review::{abandon_reviewed, inspect_unknown};
 
 #[cfg(feature = "test-hooks")]
 fn offline(app: &App) -> Result<()> {
@@ -100,6 +102,13 @@ async fn claim_locks(app: &App, tasks: &[Uuid]) -> Result<Vec<PgAdvisoryLockGuar
 }
 
 async fn binding(app: &App, plan: &OrganizerPlan) -> Result<AccountInfo> {
+    checked_binding(app, plan, true).await
+}
+async fn checked_binding(
+    app: &App,
+    plan: &OrganizerPlan,
+    require_runnable: bool,
+) -> Result<AccountInfo> {
     let b = plan
         .snapshot()
         .binding
@@ -110,7 +119,7 @@ async fn binding(app: &App, plan: &OrganizerPlan) -> Result<AccountInfo> {
         .await?
         .ok_or(ExecutionError::BindingChanged)?
         .rule()?;
-    if !rule.runnable() || rule.binding()? != *b {
+    if (require_runnable && !rule.runnable()) || rule.binding()? != *b {
         return Err(ExecutionError::BindingChanged);
     }
     let account = AccountId::from_uuid(
@@ -438,7 +447,7 @@ pub async fn abandon_remaining(
     id: Uuid,
     revision: i64,
     hash: &str,
-) -> Result<vane_core::organizer::ExecutionDisposition> {
+) -> Result<vane_organizer::ExecutionDisposition> {
     let stored = repo::get(&app.pool, id)
         .await?
         .ok_or(ExecutionError::NotFound)?;

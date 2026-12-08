@@ -1276,3 +1276,38 @@ test("explicit disposition submits the displayed revision and hash and unknown w
   assert.deepEqual(posts,[{kind:"abandon_remaining",expected_revision:7,expected_journal_hash:"a".repeat(64)}]);
   assert.equal(await page.getByRole("button",{name:"终止剩余计划",exact:true}).count(),0);
 });
+
+test("unknown organizer review keeps explicit identity and confirms the observed hash without continuing writes", async (t) => {
+  const e = {execution_id:"review-ui",preview_run_id:"p1",rule_id:"org1",plan_hash:organizerPlan.plan_hash,environment:"OPEN115",revision:"7",journal_hash:"a".repeat(64),status:"NEEDS_REVIEW",cancel_requested:false,selected_item_ids:["i1"],failure:"uncertain_write",write_enabled:false,rule_active:false,steps:[{status:"IN_FLIGHT",created_id:null},{status:"PENDING",created_id:null}],commands:[{kind:"CREATE_DIRECTORY",parent_id:"20",name:"ABP-123"},{kind:"MOVE_FILE",file_id:"100",directory_step:0}]};
+  const calls=[];
+  const review={version:1,execution_id:e.execution_id,revision:7,journal_hash:e.journal_hash,step:0,position:"after",directory:{id:"1234567890123456789",source:"operator"},observed_started_at:"2026-12-08T01:00:00Z",observed_finished_at:"2026-12-08T01:00:01Z"};
+  const page=await consolePage(t,{viewport:{width:430,height:932},extra:{"/api/v1/organizer/rules":{rules:[{...organizerRule,config:organizerConfig}],write_enabled:false}},handle:(req)=>{
+    const url=new URL(req.url());const method=req.method();
+    if(url.pathname.endsWith("/plan"))return {json:{...organizerPlan,execution:e,cleanup_mode:"KEEP"}};
+    if(url.pathname === "/api/v1/organizer/executions/review-ui")return {json:e};
+    if(url.pathname === "/api/v1/organizer/executions/review-ui/sync")return {json:{captured:false,items:[],next_step:null}};
+    if(method === "POST" && url.pathname.startsWith("/api/v1/organizer/executions/review-ui/")){
+      const body=req.postDataJSON();calls.push({path:url.pathname,body});
+      if(url.pathname.endsWith("/review"))return {json:{review,review_hash:"b".repeat(64)}};
+      if(url.pathname.endsWith("/disposition")){e.disposition={kind:"abandon_reviewed",closed_revision:8,review};e.revision="8";return {json:e};}
+    }
+  }});
+  await go(page,"storage/organizer");await page.getByRole("button",{name:"预演整理计划",exact:true}).click();await page.getByRole("button",{name:"查看此计划的执行",exact:true}).click();
+  assert.equal(await page.getByRole("button",{name:"终止剩余计划",exact:true}).count(),0);
+  await page.getByLabel("核对的目录 ID",{exact:true}).fill("1234567890123456789");
+  await page.getByRole("button",{name:"只读核验未知写入",exact:true}).click();
+  await page.getByText("第 1 步：当前布局与动作后效果一致",{exact:true}).waitFor();
+  assert.equal(calls.length,1);
+  await page.getByLabel("核对的目录 ID",{exact:true}).fill("1234567890123456788");
+  assert.equal(await page.getByRole("button",{name:"确认核验并终止剩余计划",exact:true}).count(),0);
+  await page.getByLabel("核对的目录 ID",{exact:true}).fill("1234567890123456789");
+  await mkdir(new URL("../../target/web-console-review/",import.meta.url),{recursive:true});
+  await page.screenshot({path:new URL("../../target/web-console-review/organizer-unknown-review.png",import.meta.url).pathname,fullPage:true,animations:"disabled"});
+  await page.getByRole("button",{name:"确认核验并终止剩余计划",exact:true}).click();await page.getByRole("button",{name:"确认",exact:true}).click();
+  await page.getByText("剩余计划已显式终止，占用已解除。已核验的云端效果保留，此执行不能恢复。",{exact:true}).waitFor();
+  assert.deepEqual(calls,[{path:"/api/v1/organizer/executions/review-ui/review",body:{expected_revision:7,expected_journal_hash:"a".repeat(64),directory_id:"1234567890123456789"}},{path:"/api/v1/organizer/executions/review-ui/disposition",body:{expected_revision:7,expected_journal_hash:"a".repeat(64),directory_id:"1234567890123456789",kind:"abandon_reviewed",expected_review_hash:"b".repeat(64)}}]);
+  assert.equal(await page.getByRole("button",{name:"只读核验未知写入",exact:true}).count(),0);
+  assert.equal(await page.getByText("规则已停用或退役，不能继续写入；原执行与占用仍保留。",{exact:true}).count(),0);
+  assert.equal(await page.getByRole("button",{name:"核对并继续",exact:true}).count(),0);
+  await page.getByText("已派发，待核对",{exact:false}).waitFor();
+});

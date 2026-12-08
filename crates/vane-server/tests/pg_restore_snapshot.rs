@@ -205,15 +205,13 @@ async fn seed_observation(app: &Arc<App>, local: &std::path::Path) -> uuid::Uuid
     id
 }
 
-async fn seed_disposition(app: &Arc<App>) -> (uuid::Uuid, serde_json::Value) {
-    use vane_core::{
-        enums::{OrganizerExecutionEnvironment, OrganizerExecutionStatus},
-        organizer::{
-            ExecutionCommand, ExecutionFact, ExecutionJournal, InputEntry, OrganizerEngine,
-            OrganizerRule, OrganizerRuleParams,
-        },
-    };
+async fn seed_disposition(app: &Arc<App>, reviewed: bool) -> (uuid::Uuid, serde_json::Value) {
     use vane_db::repos::{organizer, organizer_executions as executions};
+    use vane_organizer::{
+        ExecutionCommand, ExecutionFact, ExecutionJournal, InputEntry, OrganizerEngine,
+        OrganizerRule, OrganizerRuleParams, enums::OrganizerExecutionEnvironment,
+        enums::OrganizerExecutionStatus,
+    };
     let (task, account): (uuid::Uuid, uuid::Uuid) =
         sqlx::query_as("SELECT id,account_id FROM sync_tasks LIMIT 1")
             .fetch_one(&app.pool)
@@ -221,7 +219,7 @@ async fn seed_disposition(app: &Arc<App>) -> (uuid::Uuid, serde_json::Value) {
             .unwrap();
     let rule = OrganizerRule::new(OrganizerRuleParams {
         id: uuid::Uuid::now_v7().to_string(),
-        name: "disposition-restore".into(),
+        name: format!("disposition-restore-{reviewed}"),
         account_id: account.to_string(),
         source_dir_id: "10".into(),
         source_dir_path: "/Inbox".into(),
@@ -299,20 +297,40 @@ async fn seed_disposition(app: &Arc<App>) -> (uuid::Uuid, serde_json::Value) {
     revision = executions::checkpoint(&app.pool, &plan, &journal, revision, &policy)
         .await
         .unwrap();
-    journal
-        .stop(OrganizerExecutionStatus::Cancelled, "admission_denied")
-        .unwrap();
+    if reviewed {
+        journal.dispatch().unwrap();
+    } else {
+        journal
+            .stop(OrganizerExecutionStatus::Cancelled, "admission_denied")
+            .unwrap();
+    }
     revision = executions::checkpoint(&app.pool, &plan, &journal, revision, &policy)
         .await
         .unwrap();
-    vane_server::organizer_execution::abandon_remaining(
-        app,
-        id,
-        revision,
-        &journal.hash().unwrap(),
-    )
-    .await
-    .unwrap();
+    if reviewed {
+        use vane_organizer::{ExecutionReview, ObservedWorld, ReviewStore};
+        let at = time::OffsetDateTime::now_utc();
+        let review = ExecutionReview::observe(
+            &journal,
+            OrganizerExecutionEnvironment::Open115,
+            revision,
+            ObservedWorld::new(journal.expected(true).unwrap(), at, at).unwrap(),
+            None,
+        )
+        .unwrap();
+        let store = vane_db::repos::organizer_dispositions::PgReviewStore(app.pool.clone());
+        let execution = store.load(id).await.unwrap().unwrap();
+        store.close(id, &execution, &review).await.unwrap();
+    } else {
+        vane_server::organizer_execution::abandon_remaining(
+            app,
+            id,
+            revision,
+            &journal.hash().unwrap(),
+        )
+        .await
+        .unwrap();
+    }
     assert!(!executions::blocks_task(&app.pool, task).await.unwrap());
     (id, executions::audit(&app.pool, id, -1, 100).await.unwrap())
 }
@@ -346,7 +364,8 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         let driver=Arc::new(Open115Driver::with_bases(Open115Bases::all(&media.uri()),1000).unwrap());
         let app=bootstrap_app(env.clone(),driver.clone(),MockDriver::shared()).await;
         let observation=seed_observation(&app,&root.path().join("library")).await;
-        let (disposition,audit)=seed_disposition(&app).await;
+        let (disposition,audit)=seed_disposition(&app,false).await;
+        let (reviewed,reviewed_audit)=seed_disposition(&app,true).await;
         let archived_observation=seed_observation(&app,&root.path().join("archived-library")).await;
         sqlx::query("UPDATE library_coverage SET request_id=NULL WHERE request_id=$1").bind(archived_observation).execute(&pool).await.unwrap();
         sqlx::query("UPDATE library_observations SET completed_at=now()-interval '40 days' WHERE request_id=$1").bind(archived_observation).execute(&pool).await.unwrap();
@@ -375,7 +394,13 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         core.abort();let _=core.await;app.shutdown(Duration::from_secs(1)).await;drop(app);
         let mut restore=Command::new("docker").args(["exec","-i",&container,"pg_restore","--clean","--if-exists","--single-transaction","--no-owner","--no-acl","-U","postgres","-d",&name]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         restore.stdin.take().unwrap().write_all(&dump.stdout).unwrap();assert!(restore.wait().unwrap().success(),"isolated pg_restore failed");
-        assert_eq!(vane_db::repos::organizer_recovery::verify(&pool).await.unwrap()["organizer_execution_dispositions"],1);
+        assert_eq!(vane_db::repos::organizer_recovery::verify(&pool).await.unwrap()["organizer_execution_dispositions"],2);
+        assert_eq!(vane_db::repos::organizer_executions::audit(&pool,reviewed,-1,100).await.unwrap(),reviewed_audit);
+        let reviewed_closure=vane_db::repos::organizer_dispositions::get(&pool,reviewed).await.unwrap().unwrap();
+        assert_eq!(reviewed_closure.snapshot().kind,"abandon_reviewed");
+        assert_eq!(reviewed_closure.review().unwrap().snapshot().position,vane_organizer::ReviewPosition::After);
+        assert!(vane_db::repos::organizer_executions::get(&pool,reviewed).await.unwrap().unwrap().journal.snapshot().steps.iter().any(|step|step.status==vane_organizer::enums::OrganizerStepStatus::InFlight));
+        assert!(vane_db::repos::organizer_executions::request_resume(&pool,reviewed).await.is_err());
         assert_eq!(vane_db::repos::organizer_executions::audit(&pool,disposition,-1,100).await.unwrap(),audit);
         let closed=vane_db::repos::organizer_dispositions::get(&pool,disposition).await.unwrap().unwrap();
         assert_eq!(closed.snapshot().kind,"abandon_remaining");
