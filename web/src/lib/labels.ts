@@ -1,5 +1,5 @@
 export const errors: Record<string, string> = {
-  webhook_unauthorized: "Webhook Secret 无效，请检查独立密钥",
+  webhook_unauthorized: "任务专用调用凭据无效或已撤销",
   unauthorized: "管理员令牌已失效或已轮换，请重新输入",
   background_capacity: "后台容量已满，等待下次派发",
   task_busy: "任务正在处理，请稍后重试",
@@ -11,7 +11,7 @@ export const errors: Record<string, string> = {
   stale_selection: "选择的记录已变化，请刷新后重新选择",
   rate_limited: "请求过于频繁，请稍后重试",
   upstream_unavailable: "上游暂时不可用，请稍后重试",
-  webhook_disabled: "尚未配置 Webhook Secret，定点入库已关闭",
+  webhook_retired: "旧 Webhook 已退役，请使用任务专用持久入库请求",
 };
 export const accountStatuses: Record<string, string> = {
   ACTIVE: "正常",

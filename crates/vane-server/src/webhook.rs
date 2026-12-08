@@ -1,11 +1,8 @@
 //! Entry rate limit of the sync-trigger webhook (architecture.md §7.3).
 //!
-//! A fixed-window counter in front of `POST /api/v1/sync/trigger-path`: at
-//! most `limit` requests per `window` are admitted process-wide, whatever
-//! their credentials — a flooded endpoint must neither brute-force the
-//! secret comparison nor pile up targeted runs. Refusals answer `429` with
-//! the time left in the window. Nothing is persisted; the window lives with
-//! the process.
+//! A shared fixed-window counter for task-scoped library submit, query and
+//! cancel calls. Refusals answer `429`; the process owns the window, while
+//! requests and credential ownership remain durable in the library store.
 
 use std::{
     sync::{

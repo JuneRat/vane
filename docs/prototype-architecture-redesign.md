@@ -193,7 +193,7 @@ R1 开始即保留 playback 的独立边界和多节点接口，R2 完成节点�
 
 入口迁入前须先区分来源、范围、证据与动作策略。`scheduled/event` 请求限定单层目录，增量 cron 与事件批次不能只改来源字段就强行复用，也不能借 `manual` 绕过约束。确需扩展时，同时修改受检构造、持久格式、还原校验和专题文档；新迁移不得覆写已使用的迁移文件。
 
-scheduler 的单层 `library::rotate` 与增量 cron 是两类请求：前者保持 scheduled/directory，后者已通过独立 cron 来源、持久游标及触发身份受理，精确契约见[请求专题](library-requests.md#增量-cron-持久受理r4-第三批)。事件目录提优先级仍独立；事件批次已使用 `event_batch/selection/upsert` 与成员代次原子受理，由同一 worker 分配固定 EVENT 运行并结算，契约见[事件批次持久受理](library-requests.md#事件批次持久受理r4-第四批)。旧无请求运行保留原记录，不自动转换。
+scheduler 的单层 `library::rotate` 与增量 cron 是两类请求：前者保持 scheduled/directory，后者已通过独立 cron 来源、持久游标及触发身份受理，精确契约见[请求专题](library-requests.md#增量-cron-持久受理r4-第三批)。事件目录提优先级仍独立；事件批次已使用 `event_batch/selection/upsert` 与成员代次原子受理，由同一 worker 分配固定 EVENT 运行并结算，契约见[事件批次持久受理](library-requests.md#事件批次持久受理r4-第四批)。旧无请求运行保留原记录，不自动转换。旧共享密钥 Webhook 已退役为固定 410，发送脚本使用任务专用持久契约，具体替换与数据范围见[接入迁移](ecosystem-triggers.md#旧接口接入)。
 
 旧暂停运行、未决整理和恢复保护不得被新入口绕过。先完成替代链路，再移除对应旧路径；无须为旧内部设计无限保留兼容层，但真实数据处置必须明确。模块迁移按调用链所需的最小范围推进，不与入口改造混成一次全仓重写。
 

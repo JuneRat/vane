@@ -865,8 +865,8 @@ test("playback failure drawer, playback rule preview and webhook 401 keep admin 
         previews.push(req.postDataJSON());
         return { json: { action: "origin", matched_rule_index: 0 } };
       }
-      if (path === "/api/v1/sync/trigger-path") {
-        return { status: 401, json: { error: { code: "webhook_unauthorized", message: "invalid secret" } } };
+      if (path === "/api/v1/library/requests") {
+        return { status: 401, json: { error: { code: "unauthorized", message: "invalid credential" } } };
       }
     },
   });
@@ -888,10 +888,12 @@ test("playback failure drawer, playback rule preview and webhook 401 keep admin 
   await go(page, "settings/webhook");
   await page.getByRole("dialog").getByRole("button", { name: "确认" }).click();
   await page.getByLabel("远端目录路径").fill("/Movies/Test");
-  await page.getByLabel("Webhook Secret").fill("wrong-secret");
-  await page.getByRole("button", { name: "触发指定目录入库" }).click();
-  await page.getByRole("alert").filter({ hasText: "Webhook Secret 无效" }).waitFor();
-  assert.equal(await page.getByLabel("Webhook Secret").inputValue(), "");
+  await page.getByLabel("幂等键").fill("saved-event-key");
+  await page.getByLabel("任务专用调用凭据").fill("wrong-scoped-token");
+  await page.getByRole("button", { name: "提交目录入库请求" }).click();
+  await page.getByRole("alert").filter({ hasText: "任务专用调用凭据无效" }).waitFor();
+  assert.equal(await page.getByLabel("任务专用调用凭据").inputValue(), "");
+  assert.equal(await page.getByLabel("幂等键").inputValue(), "saved-event-key");
   assert.equal(await page.getByLabel("管理员令牌").count(), 0, "webhook 401 must not log out admin");
 });
 
@@ -1528,4 +1530,51 @@ test("event batch requests show precise selection and keep cancellation durable"
   await dialog.getByText("正在取消",{exact:true}).waitFor();
   assert.equal(cancelled,1);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+});
+
+test("webhook requests reuse a saved key, omit admin credentials and open durable request details", async (t) => {
+  const request = {request_id:"018f1c72-0000-7000-8000-000000000095",run_id:"018f1c72-0000-7000-8000-000000000095",task_id:"a",path:"Movie",directory_id:"9223372036854775800",source:"webhook",scope:"subtree",actions:"upsert",manual:null,state:"waiting",issue:"busy",cancel_requested:false};
+  const sent = [];
+  let legacy = 0;
+  const endpoint = `/api/v1/sync-tasks/a/library-requests/${request.request_id}`;
+  const page = await consolePage(t,{viewport:{width:390,height:844},handle(req) {
+    const path = new URL(req.url()).pathname;
+    if(path === "/api/v1/sync/trigger-path") { legacy++; return {status:410,json:{error:{code:"webhook_retired"}}}; }
+    if(path === "/api/v1/library/requests") {
+      sent.push({body:req.postDataJSON(),headers:req.headers()});
+      if(sent.length===1) return {status:503,json:{error:{message:"receipt unavailable"}}};
+      return {status:202,json:request};
+    }
+    if(path === "/api/v1/sync-tasks/a/library-requests") return {json:{items:[request],next_cursor:null}};
+    if(path === endpoint) return {json:{request,run:null}};
+  }});
+  await go(page,"settings/webhook");
+  assert.equal(await page.getByLabel("目标任务（可选）").count(),0);
+  await page.getByLabel("幂等键").fill("saved-before-submit");
+  await page.getByLabel("远端目录路径").fill("Movie");
+  await page.getByLabel("任务专用调用凭据").fill("scoped-test-token");
+  await page.getByRole("button",{name:"提交目录入库请求"}).click();
+  await page.getByRole("alert").filter({hasText:"receipt unavailable"}).waitFor();
+  assert.equal(await page.getByLabel("幂等键").inputValue(),"saved-before-submit");
+  assert.equal(await page.getByLabel("远端目录路径").inputValue(),"Movie");
+  assert.equal(await page.getByLabel("任务专用调用凭据").inputValue(),"");
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+  await mkdir(new URL("../../target/web-console-review/",import.meta.url),{recursive:true});
+  await page.screenshot({path:new URL("../../target/web-console-review/webhook-request.png",import.meta.url).pathname,fullPage:true,animations:"disabled"});
+  await page.getByLabel("任务专用调用凭据").fill("scoped-test-token");
+  await page.getByRole("button",{name:"提交目录入库请求"}).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("等待执行",{exact:true}).waitFor();
+  assert.equal(await dialog.getByLabel("同步运行详情").count(),0);
+  assert.equal(sent.length,2);
+  assert.deepEqual(sent.map(x=>x.body),[{path:"Movie"},{path:"Movie"}]);
+  assert.deepEqual(sent.map(x=>x.headers["idempotency-key"]),["saved-before-submit","saved-before-submit"]);
+  for(const {headers} of sent) {
+    assert.equal(headers.authorization,"Bearer scoped-test-token");
+    assert.equal(headers.cookie,undefined);
+    assert.equal(headers["x-vane-csrf"],undefined);
+  }
+  assert.equal(legacy,0);
+  assert.equal(await page.getByLabel("管理员令牌").count(),0);
+  assert.equal(await page.evaluate(()=>[...Object.values(sessionStorage),...Object.values(localStorage)].some(x=>x.includes("scoped-test-token"))),false);
 });

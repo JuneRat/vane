@@ -18,6 +18,7 @@ export function client(
   credential: string | BrowserSession,
   signal?: AbortSignal,
   onUnauthorized?: () => void,
+  idempotencyKey?: string,
 ): Call {
   return async <T>(
     path: string,
@@ -39,6 +40,7 @@ export function client(
           ? { Authorization: "Bearer " + credential }
           : { "X-Vane-CSRF": credential.csrf_token, "X-Vane-Client": "browser" }),
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(idempotencyKey === undefined ? {} : { "Idempotency-Key": idempotencyKey }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -46,14 +48,14 @@ export function client(
       if (
         response.status === 401 &&
         path.startsWith("/api/") &&
-        !path.startsWith("/api/v1/sync/trigger-path")
+        !path.startsWith("/api/v1/library/requests")
       )
         onUnauthorized?.();
       const value = await response.json().catch(() => null);
       throw new ApiError(
         response.status,
         value?.error?.message || "请求失败 " + response.status,
-        path.startsWith("/api/v1/sync/trigger-path") && response.status === 401
+        path.startsWith("/api/v1/library/requests") && response.status === 401
           ? "webhook_unauthorized"
           : value?.error?.code,
       );

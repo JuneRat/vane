@@ -142,7 +142,7 @@ OPTIONS (override VANE_* env > TOML > defaults; see docs/architecture.md §7.1):
     --data-dir <DIR>                data directory (master key lives here)
     --database-url <URL>            PostgreSQL 18 connection string
     --admin-token <TOKEN>           :19799 bearer token
-    --webhook-secret <SECRET>       shared secret for the sync trigger webhook
+    --webhook-secret <SECRET>       legacy option; trigger webhook is retired
     --master-key <SPEC>             hex:/base64: key or passphrase
     --internal-base <URL>           canonical base written into every .strm
     --internal-base-aliases <CSV>   historical bases still matched

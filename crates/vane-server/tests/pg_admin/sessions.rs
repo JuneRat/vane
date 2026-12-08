@@ -464,7 +464,7 @@ async fn browser_session_restores_admin_endpoints_and_keeps_other_credentials_se
             )
             .await
             .0,
-            401
+            410
         );
         assert_eq!(
             call(

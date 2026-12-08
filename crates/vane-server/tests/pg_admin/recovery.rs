@@ -148,7 +148,10 @@ async fn recovery_holds_survive_restart_and_gate_direct_workers_and_http() {
         fx.env
             .set("VANE_WEBHOOK_SECRET", "recovery-webhook-test-only");
         fx.app.reload_config().unwrap();
-        for url in ["/api/v1/library/requests", "/api/v1/sync/trigger-path"] {
+        for (url, expected) in [
+            ("/api/v1/library/requests", 401),
+            ("/api/v1/sync/trigger-path", 410),
+        ] {
             assert_eq!(
                 admin_call(
                     fx.app.clone(),
@@ -159,7 +162,7 @@ async fn recovery_holds_survive_restart_and_gate_direct_workers_and_http() {
                 )
                 .await
                 .0,
-                401
+                expected
             );
         }
         assert_eq!(
@@ -172,7 +175,7 @@ async fn recovery_holds_survive_restart_and_gate_direct_workers_and_http() {
             )
             .await
             .0,
-            409
+            410
         );
         assert_eq!(
             admin_call(

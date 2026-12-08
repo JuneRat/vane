@@ -38,8 +38,8 @@ pub const ENV_VIDEO_EXTENSIONS: &str = "VANE_VIDEO_EXTENSIONS";
 pub const ENV_SUBTITLE_EXTENSIONS: &str = "VANE_SUBTITLE_EXTENSIONS";
 pub const ENV_IMAGE_EXTENSIONS: &str = "VANE_IMAGE_EXTENSIONS";
 pub const ENV_NFO_EXTENSION: &str = "VANE_NFO_EXTENSION";
-/// `VANE_WEBHOOK_SECRET` — shared secret for the `POST /api/v1/sync/trigger-path`
-/// webhook (`[Phase 2]`); absent disables the endpoint.
+/// Legacy shared secret, parsed for old configurations. The trigger endpoint
+/// is retired; task-scoped library credentials are stored in PostgreSQL.
 pub const ENV_WEBHOOK_SECRET: &str = "VANE_WEBHOOK_SECRET";
 /// `VANE_METRICS_UNAUTHENTICATED` — serve `GET /metrics` without the bearer
 /// token (`true` / `false`, default `false`). Only ever enable behind a
@@ -206,7 +206,7 @@ pub struct ConfigLayer {
     pub image_extensions: Option<Vec<String>>,
     /// NFO extension (single).
     pub nfo_extension: Option<String>,
-    /// `VANE_WEBHOOK_SECRET` — `[Phase 2]` webhook auth; blank counts as unset.
+    /// Legacy webhook value; parsed but no longer grants HTTP access.
     #[serde(rename = "webhook_secret", deserialize_with = "de_secret")]
     pub webhook_secret: Option<SecretString>,
     /// Outbound operator alerts. URLs may contain a secret in their path or query.

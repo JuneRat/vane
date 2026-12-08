@@ -243,7 +243,7 @@ pub struct App {
     /// Background runs.
     pub runs: Arc<RunRegistry>,
     route_retry: Arc<RouteRetryState>,
-    /// Entry rate limit of `POST /api/v1/sync/trigger-path`; shared by every
+    /// Entry rate limit of task-scoped library requests; shared by every
     /// router built over this process.
     pub webhook_limiter: Arc<WebhookLimiter>,
     /// Process start.

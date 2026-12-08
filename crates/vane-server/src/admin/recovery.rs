@@ -76,9 +76,10 @@ pub(super) async fn gate(
                     | "/api/v1/sync-runs/{id}/cancel"
                     | "/api/v1/sync-tasks/{id}/library-requests/{request}/cancel"
                     | "/api/v1/pending-deletes/reject"
-                    // These callers authenticate inside their handlers before
-                    // checking recovery; existing replays remain inspectable.
+                    // Retirement only explains migration; it cannot cause effects.
                     | "/api/v1/sync/trigger-path"
+                    // Library callers authenticate before checking recovery;
+                    // existing replays remain inspectable.
                     | "/api/v1/library/requests"
                     | "/api/v1/library/requests/{id}/cancel"
             ))

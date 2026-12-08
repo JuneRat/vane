@@ -41,7 +41,7 @@ use vane_db::{
     rows::{AccountRow, MediaServerRow, PendingDeleteRow, SyncRunRow, TaskMediaServerRow},
 };
 use vane_drivers::DriverError;
-use vane_sync::{ApprovalOptions, ApprovalSelection, RunOptions, SyncError};
+use vane_sync::{ApprovalOptions, ApprovalSelection, SyncError};
 
 use crate::{
     App, OrchestrationError, ServerError,
@@ -707,14 +707,6 @@ fn parse_root(raw: &str) -> ApiResult<vane_core::path::LocalRoot> {
     vane_core::path::normalize_local_root(raw).map_err(|e| ApiError::bad_request(e.to_string()))
 }
 
-/// Constant-time comparison for the bearer token.
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
 /// Live Admin Bearer or browser-session authentication for management routes.
 async fn require_admin(State(state): State<Arc<AdminState>>, req: Request, next: Next) -> Response {
     if req.uri().path() == "/healthz"
@@ -727,8 +719,8 @@ async fn require_admin(State(state): State<Arc<AdminState>>, req: Request, next:
         || req.uri().path() == "/api/v1/library/requests"
         || req.uri().path().starts_with("/api/v1/library/requests/")
     {
-        // Independent secret, never the admin token (architecture.md §7.2);
-        // the handler authenticates and rate-limits on its own.
+        // The retired route only returns its migration notice. Library handlers
+        // authenticate task-scoped credentials and share the entry limiter.
         return next.run(req).await;
     }
     match state
@@ -814,90 +806,6 @@ use tasks::*;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn bearer_comparison_is_constant_time_and_strict() {
-        assert!(ct_eq(b"abc", b"abc"));
-        assert!(!ct_eq(b"abc", b"abd"));
-        assert!(!ct_eq(b"abc", b"ab"));
-        assert!(
-            ct_eq(b"", b""),
-            "length is not secret; the middleware rejects empty tokens before comparing"
-        );
-        assert!(!ct_eq(b"token ", b"token"));
-    }
-
-    #[test]
-    fn absolute_paths_resolve_to_the_most_specific_task_root() {
-        assert!(root_covers("/", "/anything/deep"));
-        assert!(root_covers("/media", "/media"));
-        assert!(root_covers("/media/", "/media/movies/x"));
-        assert!(!root_covers("/media", "/media2"));
-        assert!(!root_covers("/media/movies", "/media"));
-        assert_eq!(longest_root(&[]), Ok(None));
-        assert_eq!(longest_root(&[1, 7, 3]), Ok(Some(1)));
-        assert_eq!(longest_root(&[7, 1, 7]), Err(2), "two tasks, same root");
-        assert_eq!(longest_root(&[7, 7, 7]), Err(3));
-    }
-
-    #[test]
-    fn webhook_paths_normalise_to_task_relative_directories() {
-        let task = |root: &str| {
-            SyncTask::rehydrate(SyncTaskParams {
-                id: TaskId::generate(),
-                name: "t".into(),
-                account_id: AccountId::generate(),
-                remote_root_id: FileId::new("0").unwrap(),
-                remote_root_path: vane_core::path::RemotePath::new(root).unwrap(),
-                local_root: vane_core::path::normalize_local_root("/tmp/vane-webhook-paths")
-                    .unwrap(),
-                delete_budget: DeleteBudget::DEFAULT,
-                soft_delete_scans: 2,
-                path_policy: vane_core::path::PathPolicy::default(),
-                fsync_files: false,
-                sync_options: Default::default(),
-                cron_expr: None,
-                incremental_cron_expr: None,
-                enabled: true,
-            })
-            .unwrap()
-        };
-        let media = task("/media");
-        assert_eq!(
-            resolve_target(&media, "/media/movies/x/").unwrap(),
-            "movies/x"
-        );
-        assert!(
-            resolve_target(&media, "/media").is_err(),
-            "the root itself is refused"
-        );
-        assert!(
-            resolve_target(&media, "/elsewhere/x").is_err(),
-            "outside the root"
-        );
-        assert_eq!(resolve_target(&media, " movies/x ").unwrap(), "movies/x");
-        for bad in [
-            "",
-            "/",
-            "/media/",
-            "movies/",
-            "../x",
-            "movies//x",
-            "/media//movies",
-            "/media///movies",
-            "a/./b",
-        ] {
-            assert!(resolve_target(&media, bad).is_err(), "{bad:?}");
-        }
-        // A task rooted at `/` owns every absolute path.
-        let everything = task("/");
-        assert_eq!(
-            resolve_target(&everything, "/anything/deep").unwrap(),
-            "anything/deep"
-        );
-        assert!(resolve_target(&everything, "/").is_err());
-        assert!(resolve_target(&everything, "//movies").is_err());
-    }
 
     #[test]
     fn selection_requires_explicit_ids_and_refuses_an_empty_list() {
@@ -1042,7 +950,6 @@ mod tests {
             serde_json::json!({"name":"changed","enabled":false,"incremental_cron_expr":"0 0 * * * *","max_component_bytes":240}),
         );
         strict::<RunRequest>(serde_json::json!({"mode":"FULL","directory":"/","force":true}));
-        strict::<TriggerPathRequest>(serde_json::json!({"task_id":id,"path":"Movies"}));
         strict::<ApprovalRequest>(
             serde_json::json!({"task_id":id,"ids":[id],"skip_remote_recheck":false}),
         );

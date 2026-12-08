@@ -643,8 +643,7 @@ pub(super) struct RunRequest {
     pub(super) directory: Option<String>,
 }
 
-/// Parse a run mode a client may request; `PATH_TRIGGER` needs a target and
-/// is only reachable through `POST /api/v1/sync/trigger-path`.
+/// Parse management scan modes. Scoped webhook requests use the library API.
 pub(super) fn parse_run_mode(raw: Option<&str>) -> ApiResult<SyncRunMode> {
     let Some(m) = raw else {
         return Ok(SyncRunMode::Full);
@@ -652,7 +651,7 @@ pub(super) fn parse_run_mode(raw: Option<&str>) -> ApiResult<SyncRunMode> {
     match m.parse::<SyncRunMode>() {
         Ok(mode @ (SyncRunMode::Full | SyncRunMode::Incremental)) => Ok(mode),
         Ok(SyncRunMode::PathTrigger) => Err(ApiError::bad_request(
-            "mode PATH_TRIGGER needs a target path: use POST /api/v1/sync/trigger-path",
+            "mode PATH_TRIGGER uses POST /api/v1/library/requests with task-scoped credentials",
         )),
         Ok(SyncRunMode::Event) => Err(ApiError::bad_request(
             "EVENT is dispatched by the event queue",

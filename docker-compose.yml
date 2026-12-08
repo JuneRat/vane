@@ -33,7 +33,6 @@ services:
       VANE_DIRECT_LINK_REWRITES: ${VANE_DIRECT_LINK_REWRITES:-}
       VANE_SYNC_RUNS_RETENTION_DAYS: ${VANE_SYNC_RUNS_RETENTION_DAYS:-0}
       VANE_SYNC_RUNS_RETENTION_COUNT: ${VANE_SYNC_RUNS_RETENTION_COUNT:-0}
-      VANE_WEBHOOK_SECRET: ${VANE_WEBHOOK_SECRET:-}
       VANE_DATA_DIR: /data
       VANE_LOG_LEVEL: ${VANE_LOG_LEVEL:-info}
       # Bind all interfaces *inside* the container; host exposure is controlled by

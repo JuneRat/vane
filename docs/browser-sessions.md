@@ -1,6 +1,6 @@
 # 管理台浏览器会话
 
-更新日期：2026-12-06。控制面采用单 core 的可撤销浏览器会话；CLI、Webhook 和独立 proxy 的凭据边界保持各自契约。
+更新日期：2026-12-08。控制面采用单 core 的可撤销浏览器会话；CLI、Webhook 和独立 proxy 的凭据边界保持各自契约。
 
 ## 登录、恢复与退出
 
@@ -27,7 +27,8 @@ Cookie 为 host-only、`Path=/api/v1; HttpOnly; SameSite=Strict`；HTTPS 登录�
 | `DELETE /api/v1/session` | 同源 Origin；有效 Cookie 另须匹配 CSRF nonce |
 | 其他管理 `/api/v1/`（含日志与播放诊断） | Admin Bearer 或 Cookie；Cookie 写请求须 Origin + `X-Vane-CSRF` |
 | `/metrics` | 原有实时 Admin Bearer 或显式免鉴权配置，Cookie 不授予访问 |
-| `/api/v1/sync/trigger-path` | 独立 Webhook Secret；前端调用不发送会话 Cookie |
+| `/api/v1/library/requests` 及其查询/取消 | 任务专用受限 Bearer；Cookie 不授予访问 |
+| `/api/v1/sync/trigger-path` | 已退役，固定返回 410 迁移提示，不执行工作 |
 | `/internal/v1/proxy/*` | 独立 Sidecar Bearer，Cookie 不授予访问 |
 
 显式 Authorization 优先：错误、重复或畸形 Bearer 不回落到 Cookie。重复/畸形管理 Cookie、不同 Host/端口、写请求缺失/重复/错误 Origin 或 CSRF 均拒绝。带 Origin 的读请求同样核对绑定来源。管理数据、会话成功及失败响应均 `Cache-Control: no-store`。

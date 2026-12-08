@@ -10,6 +10,8 @@ mod cli;
 mod cron;
 #[path = "library_events.rs"]
 mod events;
+#[path = "library_webhook_script.rs"]
+mod webhook_script;
 
 async fn request(
     app: &Arc<vane_server::App>,

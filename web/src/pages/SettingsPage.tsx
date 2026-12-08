@@ -1,6 +1,6 @@
 import { ResourceSection } from "./settings/ResourceSettings";
 import { useState } from "react";
-import { client, type Task, type Server, type ProxyNode } from "../api";
+import { client, type Task, type Server, type ProxyNode, type LibraryRequest } from "../api";
 import { useConsole, usePageAction } from "../lib/console";
 import { usePollingQuery } from "../hooks/usePollingQuery";
 import { date, duration } from "../lib/format";
@@ -10,8 +10,7 @@ import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
 import { DataList } from "../components/ui/DataList";
 import { EmptyState } from "../components/ui/EmptyState";
-import { Select, Input, FieldGrid, Field } from "../components/ui/FormControls";
-import { confirmAction } from "../components/ui/ConfirmDialog";
+import { Input, FieldGrid, Field } from "../components/ui/FormControls";
 import { Diagnostics } from "./Diagnostics";
 import {
   NotificationsSection,
@@ -111,7 +110,6 @@ export function SettingsPage() {
         ) : tab === "webhook" ? (
           <WebhookForm
             key={route.query.toString()}
-            tasks={tasks.data || []}
             reload={tasks.reload}
           />
         ) : tab === "nodes" ? (
@@ -176,72 +174,55 @@ export function SettingsPage() {
 }
 
 function WebhookForm({
-  tasks,
   reload,
 }: {
-  tasks: Task[];
   reload: () => Promise<void>;
 }) {
   const { signal } = useConsole();
   const { act } = usePageAction(reload);
-  const [task, setTask] = useState(""),
-    [path, setPath] = useState(""),
+  const [path, setPath] = useState(""),
+    [key, setKey] = useState(""),
     [secret, setSecret] = useState(""),
     [busy, setBusy] = useState(false);
 
   return (
     <Card
       title="定点入库 Webhook 联调"
-      description="模拟 MoviePilot 或外部脚本调用 POST /api/v1/sync/trigger-path 触发指定目录扫描"
+      description="使用任务专用凭据提交子目录，保存幂等键后再发送；回执丢失时用原键和原路径重试。"
     >
       <form
         className="space-y-4"
         onSubmit={async (e) => {
           e.preventDefault();
-          const selected = tasks.find((t) => t.id === task);
-          if (
-            selected &&
-            !selected.enabled &&
-            !(await confirmAction("任务已停用，仍要触发一次定点入库？"))
-          )
-            return;
           const credential = secret;
           setSecret("");
           setBusy(true);
           void act(async () => {
             try {
-              const result = await client(credential, signal)<{
-                run_id: string;
-                task_id: string;
-                status: string;
-              }>("/api/v1/sync/trigger-path", "POST", {
-                ...(task ? { task_id: task } : {}),
-                path,
-                ...(selected && !selected.enabled ? { force: true } : {}),
+              const result = await client(credential, signal, undefined, key)<LibraryRequest>(
+                "/api/v1/library/requests", "POST", { path },
+              );
+              navigate(`tasks/${result.task_id}/sync`, {
+                request_id: result.request_id,
               });
-              navigate("activity/runs", {
-                task_id: result.task_id,
-                run_id: result.run_id,
-              });
-              if (result.status === "resumed_paused_run")
-                return "已优先续扫原运行，请在完成后重新触发目标路径";
             } finally {
               setBusy(false);
             }
-          }, "定点请求已受理");
+          }, "入库请求已持久受理");
         }}
       >
         <FieldGrid cols={3}>
           <Field>
-            <span>目标任务（可选）</span>
-            <Select value={task} onChange={(e) => setTask(e.target.value)}>
-              <option value="">由绝对路径自动定位</option>
-              {tasks.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </Select>
+            <span>幂等键</span>
+            <Input
+              required
+              maxLength={128}
+              pattern="[!-~]{1,128}"
+              className="font-mono"
+              placeholder="已保存的上游事件唯一键"
+              value={key}
+              onChange={(e) => setKey(e.target.value)}
+            />
           </Field>
           <Field>
             <span>远端目录路径</span>
@@ -254,7 +235,7 @@ function WebhookForm({
             />
           </Field>
           <Field>
-            <span>Webhook Secret</span>
+            <span>任务专用调用凭据</span>
             <Input
               required
               type="password"
@@ -265,7 +246,7 @@ function WebhookForm({
           </Field>
         </FieldGrid>
         <div className="flex justify-end">
-          <Button loading={busy}>触发指定目录入库</Button>
+          <Button loading={busy}>提交目录入库请求</Button>
         </div>
       </form>
     </Card>
@@ -295,9 +276,10 @@ function Reference() {
       </>,
     ],
     [
-      "定点入库密钥",
+      "入库调用凭据",
       <>
-        <code className="font-mono text-ink">VANE_WEBHOOK_SECRET</code>（独立于管理员令牌）
+        管理员为每个任务签发受限凭据；脚本通过{" "}
+        <code className="font-mono text-ink">VANE_LIBRARY_TOKEN</code> 读取，不使用旧共享密钥。
       </>,
     ],
     [
