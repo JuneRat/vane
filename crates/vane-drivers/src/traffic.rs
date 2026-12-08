@@ -33,6 +33,15 @@ pub struct Traffic {
     state: Mutex<State>,
     changed: Notify,
 }
+/// Current process-local wire admission; carries no account or request data.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct TrafficSnapshot {
+    pub background_active: usize,
+    pub playback_active: usize,
+    pub background_waiting: usize,
+    pub playback_waiting: usize,
+    pub closed: bool,
+}
 struct State {
     policy: ResourcePolicy,
     last: [Option<Instant>; 8],
@@ -53,6 +62,17 @@ struct Waiter {
 pub struct AdmissionError;
 
 impl Traffic {
+    pub fn snapshot(&self) -> TrafficSnapshot {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        TrafficSnapshot {
+            background_active: state.active[0],
+            playback_active: state.active[1],
+            background_waiting: state.waiting[0],
+            playback_waiting: state.waiting[1],
+            closed: state.closed,
+        }
+    }
+
     pub fn new(policy: ResourcePolicy) -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(State {
@@ -228,6 +248,11 @@ mod tests {
             .await
             .unwrap();
         assert!(!worker.is_finished());
+        let usage = t.snapshot();
+        assert_eq!(usage.background_active, 1);
+        assert_eq!(usage.playback_active, 1);
+        assert_eq!(usage.background_waiting, 1);
+        assert_eq!(usage.playback_waiting, 0);
         worker.abort();
         let _ = worker.await;
         drop(busy);
@@ -235,6 +260,7 @@ mod tests {
         assert_eq!(t.state.lock().unwrap().waiting, [0, 0]);
         assert_eq!(t.state.lock().unwrap().active, [0, 0]);
         t.close();
+        assert!(t.snapshot().closed);
         assert!(t.acquire(Lane::Auth).await.is_err());
     }
 }

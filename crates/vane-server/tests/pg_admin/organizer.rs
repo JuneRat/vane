@@ -53,6 +53,59 @@ pub(super) async fn create(fx: &Fixture, account: AccountId) -> Uuid {
 
 #[tokio::test]
 #[ignore]
+async fn admitted_organizer_preview_waits_for_slow_account_slots() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        chains(&fx);
+        let account = create_account(&fx.app, "slow-organizer").await;
+        let rule = create(&fx, account).await;
+        fx.storage.dirs.lock().unwrap().insert(
+            "10".into(),
+            vec![sfile("100", "ABP-123-ch.mp4", 4_294_967_296, "slowplay")],
+        );
+        let limits = vane_core::entity::RateLimits::new(0.25, 2.0).unwrap();
+        accounts::set_limits(&pool, account, limits).await.unwrap();
+        fx.app.governor.configure(account, limits);
+        fx.app
+            .governor
+            .acquire(
+                account,
+                vane_sync::Channel::List,
+                vane_core::enums::QuotaClass::Incremental,
+            )
+            .await
+            .unwrap();
+        let (status, body) = tokio::time::timeout(
+            Duration::from_secs(60),
+            admin_call(
+                fx.app.clone(),
+                "POST",
+                &format!("/api/v1/organizer/rules/{rule}/plan"),
+                Some(TOKEN),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["items"][0]["status"], "READY");
+        assert!(fx.storage.download_calls().is_empty());
+        let (_, usage) = admin_call(
+            fx.app.clone(),
+            "GET",
+            "/api/v1/settings/policies",
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(usage["resource_usage"]["organizer"]["running"], 0);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
 async fn organizer_crud_preview_persistence_and_write_gate() {
     event_cases::with_event_database(|pool|async move {
         let fx=fixture(&pool).await;chains(&fx);

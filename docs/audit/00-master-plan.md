@@ -1,6 +1,6 @@
 # Codex / GPT 审计汇总裁决与修复路线图
 
-> 适用范围：本文汇总历史审计及修复批次；原报告的源码行号和模块建议对应当时快照。旧六 Crate 约束不适用于本轮重设计，当前方案与进度见[重设计方案](../prototype-architecture-redesign.md)和[项目状态](../status.md)。AUD-14 仍待目标规模测量，文档整理不关闭该项，也不构成新架构审计。
+> 适用范围：本文汇总历史审计及修复批次；原报告的源码行号和模块建议对应当时快照。旧六 Crate 约束不适用于本轮重设计，当前方案与进度见[重设计方案](../prototype-architecture-redesign.md)和[项目状态](../status.md)。AUD-14 已有[离线容量基线](../capacity-baseline.md)，全量物化抗干扰与目标 NAS 仍未通过，保持 DEFERRED；不构成新架构审计。
 
 STATUS: PHASE2_COMPLETE / 15_DONE / 0_PENDING_VERIFY / 0_TODO / 1_DEFERRED
 
@@ -307,6 +307,8 @@ capture 对每实例复制全任务根，内存 Arc 的共享不会延续到 JSO
 数据库可读但写入持续失败，B 在 pending、数据库仍为 A，B 随后被上游拒绝时，此入口在检查 pending 前返回不同的 A，把较旧凭据当作赢家。正常加载和锁内刷新会优先处理 pending，但该提前返回绕过了它们。P2 保留；pending 没有被删除，不能描述成永久凭据丢失。隔离限制不影响源码事实，但不产生独立共识票。
 
 ### AUD-14：容量治理应由完整测量驱动
+
+2026-12-08 补充：[离线目标规模证据](../capacity-baseline.md#本轮结果)已覆盖 30 万文件物化及两个/四个 proxy。core 采样 RSS 峰值 303.08 MiB，功能场景通过但全量物化播放抗干扰失败；线性驻留、NAS 与统一容器预算仍未解决。用户明确开发阶段暂缓性能调优，本项保持 DEFERRED。以下保留原裁决依据。
 
 `crates/vane-sync/src/materialize.rs :: run`：
 

@@ -1,0 +1,651 @@
+use super::*;
+use reqwest::{Client, Method};
+use std::{
+    collections::BTreeMap,
+    process::{Child, Command, Stdio},
+    time::Instant,
+};
+
+pub fn unused_addr() -> String {
+    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    socket.local_addr().unwrap().to_string()
+}
+struct Children(Vec<Child>);
+impl Drop for Children {
+    fn drop(&mut self) {
+        for child in &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+impl Children {
+    fn ids(&self) -> Vec<u32> {
+        self.0.iter().map(Child::id).collect()
+    }
+}
+fn client() -> Client {
+    Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(35))
+        .build()
+        .unwrap()
+}
+async fn http(
+    client: &Client,
+    c: &Config,
+    method: Method,
+    path: &str,
+    body: Option<Value>,
+) -> (u16, Value) {
+    let mut req = client
+        .request(method, format!("http://{}{path}", c.admin))
+        .bearer_auth("test-token");
+    if let Some(body) = body {
+        req = req.json(&body);
+    }
+    let response = req.send().await.unwrap();
+    let status = response.status().as_u16();
+    let bytes = response.bytes().await.unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+async fn ready(client: &Client, c: &Config, children: &mut Children) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            assert!(
+                children
+                    .0
+                    .iter_mut()
+                    .all(|p| p.try_wait().unwrap().is_none()),
+                "capacity child exited; inspect child log"
+            );
+            if client
+                .get(format!("http://{}/healthz", c.admin))
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+fn rss(ids: &[u32]) -> Vec<u64> {
+    ids.iter()
+        .map(|id| {
+            let output = Command::new("ps")
+                .args(["-o", "rss=", "-p", &id.to_string()])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .trim()
+                .parse::<u64>()
+                .unwrap()
+                * 1024
+        })
+        .collect()
+}
+#[derive(Serialize, Clone)]
+struct Sample {
+    round: usize,
+    session: usize,
+    kind: &'static str,
+    elapsed_ms: f64,
+    scheduled_ms: f64,
+    status: u16,
+    valid_location: bool,
+}
+fn quantiles(values: impl Iterator<Item = f64>) -> Value {
+    let mut values: Vec<_> = values.collect();
+    values.sort_by(f64::total_cmp);
+    if values.is_empty() {
+        return Value::Null;
+    }
+    let q = |p: f64| {
+        values[((values.len() as f64 * p).ceil() as usize)
+            .saturating_sub(1)
+            .min(values.len() - 1)]
+    };
+    json!({"count":values.len(),"p50_ms":q(0.50),"p95_ms":q(0.95),"p99_ms":q(0.99),"max_ms":values.last()})
+}
+async fn playback(client: Client, ports: Vec<String>, rounds: usize, offset: usize) -> Vec<Sample> {
+    let start = tokio::time::Instant::now() + Duration::from_millis(250);
+    let mut clients = tokio::task::JoinSet::new();
+    for session in 0..5 {
+        let client = client.clone();
+        let port = ports[session % ports.len()].clone();
+        clients.spawn(async move {
+            let mut samples = Vec::new();
+            for round in 0..rounds {
+                let scheduled =
+                    start + Duration::from_millis((round * 2000 + session * 350) as u64);
+                tokio::time::sleep_until(scheduled).await;
+                let before = Instant::now();
+                // Changing the UA every second cold round re-resolves the same item;
+                // intervening Range requests model seeks without downloading the CDN.
+                let item = offset + session * 100 + round / 10;
+                let response = client
+                    .get(format!(
+                        "http://{port}/emby/Videos/{item}/stream?Static=true"
+                    ))
+                    .header("host", "capacity.fixture")
+                    .header("x-emby-token", format!("fixture-viewer-{session}"))
+                    .header(
+                        "user-agent",
+                        format!("capacity-client-{session}-{}", round / 5),
+                    )
+                    .header("range", format!("bytes={}-", round * 1024 * 1024))
+                    .send()
+                    .await;
+                let (status, valid_location) = match response {
+                    Ok(r) => (
+                        r.status().as_u16(),
+                        r.headers()
+                            .get("location")
+                            .and_then(|v| v.to_str().ok())
+                            .is_some_and(|v| v.starts_with("https://cdn.example/")),
+                    ),
+                    Err(_) => (0, false),
+                };
+                samples.push(Sample {
+                    round,
+                    session,
+                    kind: if round % 5 == 0 {
+                        "cold_or_reresolve"
+                    } else {
+                        "seek"
+                    },
+                    elapsed_ms: before.elapsed().as_secs_f64() * 1000.0,
+                    scheduled_ms: tokio::time::Instant::now()
+                        .duration_since(scheduled)
+                        .as_secs_f64()
+                        * 1000.0,
+                    status,
+                    valid_location,
+                });
+            }
+            samples
+        });
+    }
+    let mut samples = Vec::new();
+    while let Some(result) = clients.join_next().await {
+        samples.extend(result.unwrap());
+    }
+    samples
+}
+
+async fn start(c: &Config, path: &Path, tokens: &[String], n: usize) -> (Children, Vec<String>) {
+    let mut children = Children(Vec::new());
+    let log = std::fs::File::create(c.root.join("core.log")).unwrap();
+    children.0.push(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "capacity_core_worker",
+                "--nocapture",
+            ])
+            .env_clear()
+            .env("VANE_CAPACITY_CHILD", path)
+            .env("RUST_BACKTRACE", "1")
+            .stdout(log.try_clone().unwrap())
+            .stderr(log)
+            .spawn()
+            .unwrap(),
+    );
+    let client = client();
+    ready(&client, c, &mut children).await;
+    let empty = c.root.join("empty.toml");
+    std::fs::write(&empty, "").unwrap();
+    let mut ports = Vec::new();
+    for (i, token) in tokens.iter().take(n).enumerate() {
+        let port = unused_addr();
+        let core = format!("http://{}", c.admin);
+        children.0.push(
+            Command::new(env!("CARGO_BIN_EXE_vane"))
+                .args([
+                    "proxy",
+                    "--config",
+                    empty.to_str().unwrap(),
+                    "--core-url",
+                    &core,
+                    "--node-id",
+                    &format!("capacity-{i}"),
+                    "--proxy-listen",
+                    &port,
+                    "--metrics-listen",
+                    "127.0.0.1:0",
+                    "--sidecar-poll-secs",
+                    "1",
+                ])
+                .env_clear()
+                .env("VANE_SIDECAR_TOKEN", token)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        ports.push(port);
+    }
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let mut ready = true;
+            for port in &ports {
+                if tokio::net::TcpStream::connect(port).await.is_err() {
+                    ready = false;
+                    break;
+                }
+            }
+            if ready {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    (children, ports)
+}
+async fn stop(c: &Config, mut children: Children) {
+    std::fs::write(c.root.join("stop"), "").unwrap();
+    tokio::time::timeout(Duration::from_secs(12), async {
+        loop {
+            if let Some(status) = children.0[0].try_wait().unwrap() {
+                assert!(status.success(), "core shutdown failed");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(children);
+    std::fs::remove_file(c.root.join("stop")).unwrap();
+}
+async fn monitor(
+    client: Client,
+    c: Config,
+    ids: Vec<u32>,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) -> Vec<Value> {
+    let mut samples = Vec::new();
+    let start = Instant::now();
+    loop {
+        let (status, usage) =
+            http(&client, &c, Method::GET, "/api/v1/settings/policies", None).await;
+        assert_eq!(status, 200);
+        let ids2 = ids.clone();
+        let rss = tokio::task::spawn_blocking(move || rss(&ids2))
+            .await
+            .unwrap();
+        let (_, runs) = http(
+            &client,
+            &c,
+            Method::GET,
+            &format!("/api/v1/sync-runs?task_id={}&limit=1", c.task),
+            None,
+        )
+        .await;
+        samples.push(json!({"elapsed_secs":start.elapsed().as_secs_f64(),"rss_bytes":rss,"background":usage["resource_usage"],"cloud":usage["cloud_usage"],"refresh_pending":usage["refresh_pending"],"latest_runs":runs}));
+        tokio::select! {_=stop.changed()=>break, _=tokio::time::sleep(Duration::from_secs(1))=>{}}
+    }
+    samples
+}
+
+pub async fn run(
+    c: &Config,
+    path: &Path,
+    tokens: &[String],
+    calls: Arc<mock::Calls>,
+    seed_secs: f64,
+    db_bytes: i64,
+    videos: usize,
+) -> Value {
+    let rounds = std::env::var("VANE_CAPACITY_ROUNDS")
+        .ok()
+        .map(|s| s.parse::<usize>().unwrap())
+        .unwrap_or(30);
+    assert!((5..=120).contains(&rounds));
+    let client = client();
+    let mut phases = Vec::new();
+    let mut checks = BTreeMap::new();
+    let pool = vane_db::connect(&c.database).await.unwrap();
+    for n in [2, 4] {
+        for background in [false, true] {
+            let (children, ports) = start(c, path, tokens, n).await;
+            let before = calls.snapshot();
+            let plans_before: i64 = sqlx::query_scalar("SELECT count(*) FROM organizer_runs")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            let began = Instant::now();
+            let (tx, rx) = tokio::sync::watch::channel(false);
+            let monitoring = tokio::spawn(monitor(client.clone(), c.clone(), children.ids(), rx));
+            let mut jobs = tokio::task::JoinSet::new();
+            let organizer_refusals = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            if background {
+                let prewarm = format!("/api/v1/sync-tasks/{}/prewarm", c.task);
+                let (status,body)=http(&client,c,Method::PUT,&prewarm,Some(json!({"enabled":true,"cron_expr":"0 0 0 * * *","interval_secs":10,"max_items":100}))).await;
+                assert_eq!(status, 200, "{body}");
+                let (status, body) =
+                    http(&client, c, Method::POST, &format!("{prewarm}/run"), None).await;
+                assert_eq!(status, 202, "{body}");
+                assert_eq!(
+                    client
+                        .post(format!("http://{}/refresh", c.control))
+                        .send()
+                        .await
+                        .unwrap()
+                        .status(),
+                    204
+                );
+                let plan_config = c.clone();
+                let plan_client = Client::builder()
+                    .no_proxy()
+                    .timeout(Duration::from_secs(180))
+                    .build()
+                    .unwrap();
+                let refusals = organizer_refusals.clone();
+                jobs.spawn(async move {
+                    loop {
+                        let (status, body) = http(
+                            &plan_client,
+                            &plan_config,
+                            Method::POST,
+                            &format!("/api/v1/organizer/rules/{}/plan", plan_config.rule),
+                            None,
+                        )
+                        .await;
+                        if status == 429
+                            && matches!(
+                                body["error"]["code"].as_str(),
+                                Some("quota" | "organizer_capacity" | "organizer_wait_timeout")
+                            )
+                        {
+                            refusals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            tokio::time::sleep(Duration::from_millis(2137)).await;
+                        } else {
+                            assert_eq!(status, 200, "organizer plan: {body}");
+                            assert!(
+                                body["items"]
+                                    .as_array()
+                                    .unwrap()
+                                    .iter()
+                                    .any(|item| item["status"] == "READY"),
+                                "organizer workload must produce actionable plans"
+                            );
+                            tokio::time::sleep(Duration::from_millis(250)).await;
+                        }
+                    }
+                });
+                let (status, body) = http(
+                    &client,
+                    c,
+                    Method::POST,
+                    &format!("/api/v1/sync-tasks/{}/run", c.task),
+                    Some(json!({"mode":"FULL","directory":"huge-a"})),
+                )
+                .await;
+                assert_eq!(status, 202, "sync: {body}");
+            }
+            eprintln!(
+                "capacity: {n} proxies, background={background}, five sessions x {rounds} requests"
+            );
+            let samples = playback(client.clone(), ports, rounds, 0).await;
+            let after = calls.snapshot();
+            let plans_after: i64 = sqlx::query_scalar("SELECT count(*) FROM organizer_runs")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            let background_exercised = !background
+                || (after["lists"].as_u64() > before["lists"].as_u64()
+                    && plans_after > plans_before
+                    && (rounds < 30
+                        || (after["probes"].as_u64() > before["probes"].as_u64()
+                            && after["refreshes"].as_u64() > before["refreshes"].as_u64())));
+            let (_, prewarm) = http(
+                &client,
+                c,
+                Method::GET,
+                &format!("/api/v1/sync-tasks/{}/prewarm", c.task),
+                None,
+            )
+            .await;
+            if let Some(error) = jobs.try_join_next() {
+                panic!("background plan loop stopped: {error:?}");
+            }
+            jobs.shutdown().await;
+            let phase_secs = began.elapsed().as_secs_f64();
+            tx.send(true).unwrap();
+            let monitoring = monitoring.await.unwrap();
+            let errors = samples
+                .iter()
+                .filter(|s| s.status != 302 || !s.valid_location)
+                .count();
+            let summary = quantiles(samples.iter().map(|s| s.elapsed_ms));
+            let mut statuses = BTreeMap::new();
+            for s in &samples {
+                *statuses.entry(s.status).or_insert(0usize) += 1;
+            }
+            let phase = json!({"proxies":n,"background":background,"duration_secs":phase_secs,"errors":errors,"statuses":statuses,"latency":summary,
+            "cold":quantiles(samples.iter().filter(|s|s.kind=="cold_or_reresolve").map(|s|s.elapsed_ms)),
+            "seek":quantiles(samples.iter().filter(|s|s.kind=="seek").map(|s|s.elapsed_ms)),
+            "scheduled_latency":quantiles(samples.iter().map(|s|s.scheduled_ms)),"calls_before":before,"calls_after":after,"monitor":monitoring,"requests":samples,"prewarm":prewarm,"organizer_plans":plans_after-plans_before,"organizer_admission_refusals":organizer_refusals.load(std::sync::atomic::Ordering::Relaxed),"background_exercised":background_exercised});
+            phases.push(phase);
+            let partial_path = std::env::var("VANE_CAPACITY_REPORT").unwrap();
+            std::fs::write(
+                partial_path,
+                serde_json::to_vec_pretty(&json!({"schema":1,"complete":false,"phases":phases}))
+                    .unwrap(),
+            )
+            .unwrap();
+            // Stop ongoing work through the production cancellation endpoint before restarting core.
+            let active: Vec<uuid::Uuid> = sqlx::query_scalar(
+                "SELECT id FROM sync_runs WHERE status IN ('RUNNING','PAUSED_COOLDOWN')",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            for id in active {
+                let (status, body) = http(
+                    &client,
+                    c,
+                    Method::POST,
+                    &format!("/api/v1/sync-runs/{id}/cancel"),
+                    None,
+                )
+                .await;
+                assert_eq!(status, 202, "cancel: {body}");
+            }
+            tokio::time::timeout(Duration::from_secs(35),async {
+                loop {
+                    let active:i64=sqlx::query_scalar("SELECT count(*) FROM sync_runs WHERE status IN ('RUNNING','PAUSED_COOLDOWN')").fetch_one(&pool).await.unwrap();
+                    if active==0{break;}tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }).await.unwrap();
+            let (status, body) = http(
+                &client,
+                c,
+                Method::PUT,
+                &format!("/api/v1/sync-tasks/{}/prewarm", c.task),
+                Some(json!({"enabled":false})),
+            )
+            .await;
+            assert_eq!(status, 200, "disable prewarm between phases: {body}");
+            stop(c, children).await;
+        }
+    }
+    for pair in phases.as_chunks::<2>().0 {
+        let baseline = pair[0]["latency"]["p95_ms"].as_f64().unwrap();
+        let actual = pair[1]["latency"]["p95_ms"].as_f64().unwrap();
+        checks.insert(format!("{}_proxy_interference",pair[0]["proxies"]),json!({"baseline_ms":baseline,"background_ms":actual,"allowed_increase_ms":(baseline*0.2).max(50.0),"passed":actual<=baseline+(baseline*0.2).max(50.0)}));
+    }
+    let memory = materialization(c, path, tokens, &pool, &client, videos).await;
+    checks.insert(
+        "functional".into(),
+        json!(
+            phases
+                .iter()
+                .all(|p| p["errors"] == 0 && p["background_exercised"] == true)
+                && memory["playback_errors"] == 0
+        ),
+    );
+    let baseline = memory["baseline_latency"]["p95_ms"].as_f64().unwrap();
+    let actual = memory["playback_latency"]["p95_ms"].as_f64().unwrap();
+    checks.insert("4_proxy_materialization_interference".into(),json!({"baseline_ms":baseline,"background_ms":actual,"allowed_increase_ms":(baseline*0.2).max(50.0),"passed":actual<=baseline+(baseline*0.2).max(50.0)}));
+    let probes = growth_probes(c, path, tokens, &client).await;
+    let platform = Command::new("uname").args(["-srm"]).output().unwrap();
+    let report = json!({"schema":1,"complete":true,"revision":vane_server::BUILD_REVISION,"platform":String::from_utf8_lossy(&platform.stdout).trim(),
+        "videos":videos,"companion_files":videos*2,"directories":videos/10,"mock_delay_ms":25,"seed_secs":seed_secs,"database_bytes_after_seed":db_bytes,
+        "resource_policy":vane_core::resources::ResourceParams::default(),"account_quota":"production defaults","phases":phases,"checks":checks,"materialization":memory,"growth_probes":probes,
+        "memory_scope":"RSS bytes: first PID is isolated core, remaining PIDs are proxy processes; parent mock/load/fixture excluded. PostgreSQL container memory is measured separately, never added to RSS.",
+        "limits":["local loopback and PostgreSQL container; not NAS certification","302 only; no CDN byte transfer or client decoding","organizer preview only; no cloud write execution","full materialization resumes a seeded completed listing; no claim of full wire traversal throughput","p99 is descriptive with limited samples"]});
+    pool.close().await;
+    report
+}
+
+async fn growth_probes(c: &Config, path: &Path, tokens: &[String], client: &Client) -> Value {
+    let (children, _) = start(c, path, tokens, 4).await;
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let monitoring = tokio::spawn(monitor(client.clone(), c.clone(), children.ids(), rx));
+    let paths: Value = client
+        .post(format!("http://{}/paths", c.control))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut queues = Vec::new();
+    for count in [1000, 10_000, 100_000] {
+        let result: Value = client
+            .post(format!("http://{}/queue/{count}", c.control))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(result["pending"], count);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        queues.push(json!({"result":result,"rss_bytes":rss(&children.ids())}));
+    }
+    tx.send(true).unwrap();
+    let monitoring = monitoring.await.unwrap();
+    stop(c, children).await;
+    json!({"live_paths":paths,"refresh_keys":queues,"monitor":monitoring,"note":"synthetic distinct task keys, each scheduled twice; one-hour delay, no HTTP, not a real multi-task library"})
+}
+
+async fn materialization(
+    c: &Config,
+    path: &Path,
+    tokens: &[String],
+    pool: &sqlx::PgPool,
+    client: &Client,
+    videos: usize,
+) -> Value {
+    use vane_core::{
+        enums::{SyncRunMode, SyncRunStatus},
+        ids::SyncRunId,
+    };
+    use vane_db::repos::sync_runs;
+    let (baseline_children, baseline_ports) = start(c, path, tokens, 4).await;
+    eprintln!("capacity: matched four-proxy materialization baseline");
+    let baseline_samples = playback(client.clone(), baseline_ports, 30, 500).await;
+    stop(c, baseline_children).await;
+    let (children, ports) = start(c, path, tokens, 4).await;
+    let checkpoint =
+        json!({"queue":[],"cursors":[null],"target":"","target_dir_id":"9","locating":false});
+    let run = sync_runs::start_with_checkpoint(
+        pool,
+        c.task,
+        SyncRunMode::Full,
+        videos as u32,
+        (videos * 2) as u32,
+        Some(&checkpoint),
+    )
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO sync_run_items(sync_run_id,file_id,play_key,file_category,remote_rel_path,size_bytes,sha1,remote_mtime) SELECT $1,file_id,play_key,file_category,remote_rel_path,size_bytes,sha1,remote_mtime FROM media_files WHERE task_id=$2")
+        .bind(run.id.as_uuid()).bind(c.task.as_uuid()).execute(pool).await.unwrap();
+    sqlx::query("UPDATE cloud_dirs SET last_seen_run_seq=$1 WHERE task_id=$2")
+        .bind(run.run_seq as i64)
+        .bind(c.task.as_uuid())
+        .execute(pool)
+        .await
+        .unwrap();
+    sync_runs::set_status(pool, run.id, SyncRunStatus::PausedCooldown, None)
+        .await
+        .unwrap();
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let monitoring = tokio::spawn(monitor(client.clone(), c.clone(), children.ids(), rx));
+    let began = Instant::now();
+    let (status, body) = http(
+        client,
+        c,
+        Method::POST,
+        &format!("/api/v1/sync-tasks/{}/run", c.task),
+        Some(json!({"mode":"FULL","directory":"/"})),
+    )
+    .await;
+    assert_eq!(status, 202, "materialization start: {body}");
+    eprintln!(
+        "capacity: full materialization of {} rows with four proxies",
+        videos * 3
+    );
+    let players = tokio::spawn(playback(client.clone(), ports, 30, 500));
+    let row = tokio::time::timeout(Duration::from_secs(1800), async {
+        loop {
+            let r = sync_runs::get(pool, SyncRunId::from_uuid(run.id.as_uuid()))
+                .await
+                .unwrap()
+                .unwrap();
+            if r.status != "RUNNING" && r.status != "PAUSED_COOLDOWN" {
+                break r;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let seconds = began.elapsed().as_secs_f64();
+    let samples = players.await.unwrap();
+    tx.send(true).unwrap();
+    let monitor = monitoring.await.unwrap();
+    let result = json!({"seconds":seconds,"rows":videos*3,"status":row.status,"stats":row.stats,"progress":row.progress,
+        "monitor":monitor,"baseline_latency":quantiles(baseline_samples.iter().map(|s|s.elapsed_ms)),"baseline_requests":baseline_samples,
+        "playback_requests":samples,"playback_latency":quantiles(samples.iter().map(|s|s.elapsed_ms)),"playback_errors":samples.iter().chain(baseline_samples.iter()).filter(|s|s.status!=302||!s.valid_location).count()});
+    assert_eq!(row.status, "COMPLETED", "materialization failed: {result}");
+    assert_eq!(
+        row.progress["processed_files"],
+        videos * 3,
+        "incomplete materialization"
+    );
+    assert_eq!(
+        row.stats["fs_errors"], 0,
+        "materialization filesystem errors"
+    );
+    assert_eq!(
+        row.stats["download_failures"], 0,
+        "unexpected metadata downloads"
+    );
+    stop(c, children).await;
+    result
+}
+
+#[test]
+fn nearest_rank_quantiles_cover_tails_and_empty_input() {
+    assert!(quantiles(std::iter::empty()).is_null());
+    let q = quantiles((1..=100).map(f64::from));
+    assert_eq!(q["p95_ms"], 95.0);
+    assert_eq!(q["p99_ms"], 99.0);
+}

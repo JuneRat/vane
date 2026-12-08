@@ -50,6 +50,15 @@ struct RefreshDeadline {
 }
 
 impl Debouncer {
+    /// Number of distinct task keys waiting for dispatch (not active HTTP calls).
+    pub fn pending_count(&self) -> usize {
+        self.queue
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+
     pub fn new(delay: Duration, notifier: Arc<dyn RefreshNotifier>) -> Arc<Self> {
         let queue = Arc::new(RefreshQueue::default());
         let handle = tokio::spawn(run_refreshes(queue.clone(), notifier));
@@ -182,8 +191,12 @@ mod tests {
             started: Notify::new(),
         });
         let d = Debouncer::new(Duration::from_secs(1), notifier.clone());
-        d.schedule(TaskId::generate());
+        let task = TaskId::generate();
+        d.schedule(task);
+        d.schedule(task);
+        assert_eq!(d.pending_count(), 1);
         notifier.started.notified().await;
+        assert_eq!(d.pending_count(), 0);
         assert!(notifier.active.load(Ordering::SeqCst));
         d.shutdown_until(Instant::now() + Duration::from_secs(1))
             .await;

@@ -34,12 +34,13 @@
 - 运维：[事件告警与监控](operations-p0.md)、[同步策略与客户端边界](operations-p1.md)、[历史保留和节点观测](operations-p2.md)、[播放诊断](playback-diagnostics.md)。
 - 数据保护：[数据库与恢复入口](database.md#备份与恢复)、[旧备份恢复后的写入准入](recovery-admission.md)。
 - 开发验证：[前端开发](../web/README.md)、[真实后端浏览器回归](browser-e2e.md)。
+- 容量验证：[离线容量与播放干扰基线](capacity-baseline.md)。
 
 ## 历史与审计
 
 [历史索引](history/README.md)保存旧版本发布、阶段验收、完成的修复批次、旧路线图与调研。历史记录不再承担当前计划入口，也不自动授权新的部署或写操作。
 
-[审计总计划](audit/00-master-plan.md)及原始报告继续保留审计编号和证据链。AUD-14 尚待目标规模测量，文档归档不代表该项关闭，也不代表新架构经过审计。
+[审计总计划](audit/00-master-plan.md)及原始报告继续保留审计编号和证据链。AUD-14 已有[离线容量证据](capacity-baseline.md)，仍待物化抗干扰与 NAS 验证，文档归档不代表该项关闭，也不代表新架构经过审计。
 
 ## 维护规则
 

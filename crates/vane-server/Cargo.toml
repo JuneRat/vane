@@ -18,6 +18,12 @@ path = "src/main.rs"
 test-hooks = ["vane-drivers/test-hooks"]
 # Opt-in protocol diagnostics, never enables the organizer executor.
 organizer-probe = ["vane-drivers/organizer-probe"]
+# Explicit release-only capacity experiment; excluded from ordinary PG regressions.
+capacity-tests = []
+
+[[test]]
+name = "capacity"
+required-features = ["capacity-tests"]
 
 [dependencies]
 vane-organizer = { path = "../vane-organizer" }

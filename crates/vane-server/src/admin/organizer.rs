@@ -611,7 +611,14 @@ pub(super) async fn plan(
         let p = rule.params();
         let mut extra = vec![p.source_dir_id.as_str(), p.target_dir_id.as_str()];
         extra.extend(p.trash_dir_id.as_deref());
-        let check = IsolationCheck::resolve(&state.app, row.account_id, &extra, false).await?;
+        let check = IsolationCheck::resolve_with_wait(
+            &state.app,
+            row.account_id,
+            &extra,
+            false,
+            crate::organizer::READ_ADMISSION_TIMEOUT,
+        )
+        .await?;
         check.rule(&rule)?;
         let info = PgAccountDirectory::new(state.app.pool.clone())
             .info(AccountId::from_uuid(row.account_id))
@@ -655,7 +662,14 @@ pub(super) async fn plan(
             )
             .map_err(|e| ApiError::bad_request(e.to_string()))?;
         // Resolve again outside a transaction, then commit against the registry snapshot.
-        let after = IsolationCheck::resolve(&state.app, row.account_id, &extra, false).await?;
+        let after = IsolationCheck::resolve_with_wait(
+            &state.app,
+            row.account_id,
+            &extra,
+            false,
+            crate::organizer::READ_ADMISSION_TIMEOUT,
+        )
+        .await?;
         after.rule(&rule)?;
         if check.records != after.records || check.roots != after.roots {
             return Err(ApiError::conflict("目录在扫描期间发生变化，请重新预演"));

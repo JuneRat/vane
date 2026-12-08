@@ -96,6 +96,8 @@ pub(super) async fn get(State(state): State<Arc<AdminState>>) -> ApiResult<Respo
         "retention":setting(&stored, PolicyKind::Retention, RetentionInput { days:effective.sync_runs_retention_days,count:effective.sync_runs_retention_count }),
         "resources":setting(&stored, PolicyKind::Resources, effective.resources),
         "resource_usage":state.app.background.snapshot(),
+        "cloud_usage":state.app.traffic.snapshot(),
+        "refresh_pending":state.app.notifier.pending_count(),
         "organizer_backlog":{"used":unfinished,"limit":effective.resources.params().organizer_unfinished},
         "effect":{"core_applied":core_applied,"core_revision":core_revision.to_string(),"proxies":proxies},
     }))).into_response())

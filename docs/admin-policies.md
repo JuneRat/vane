@@ -14,6 +14,8 @@ App ID 仍采用原有独立契约：只从数据库读取，清除后停用新�
 
 `GET /api/v1/settings/policies` 返回十进制字符串 `revision`，以及 `notifications`、`playback_rules`、`direct_link_rewrites`、`retention`、`resources` 五组 `{source, version, value}`。`source` 为 `database | startup`，`version` 为该行 UUID 或 null。
 
+容量观测字段 `resource_usage`、`cloud_usage`、`refresh_pending` 和 `organizer_backlog` 分别提供后台份额、网盘发送闸门、未派发刷库键和持久整理积压；精确定义见[资源准入](resource-admission.md#后台份额与等待)。它们只反映采样时状态，不包含账号或请求内容。
+
 `PUT /api/v1/settings/policies/{kind}` 接受 `{expected_version, value}`；`DELETE` 接受 `{expected_version}`。版本字段必须明确传入（未保存为 null）。每次保存替换该组 UUID；不同组之间互不使草稿过期。同组被其他管理员修改时返回 409 `settings_changed`，页面保留草稿并要求重新核对。写入先取得修订行锁，在短事务内检查版本和写库；加密和所有外部 HTTP 调用均在写事务外。
 
 响应 `effect` 包含 `core_applied`、字符串 `core_revision` 和活跃独立 proxy 的 `node_id/applied/last_seen_at`。本机先把同一数据库快照中的路由、策略和修订发布，再确认已生效。保存已提交但发布失败时，返回已保存值并显示等待生效；每 5 秒核对持久化修订，补齐被取消请求留下的发布。失败保留上一有效快照；无效密文或值不会覆盖运行状态，启动遇到无效保存策略则拒绝启动。

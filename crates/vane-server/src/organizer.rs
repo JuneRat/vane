@@ -12,6 +12,10 @@ use vane_sync::Channel;
 
 use crate::{AccountInfo, App, OrchestrationError};
 
+/// Admitted organizer work retains its bounded workload permit while waiting
+/// for a shared account slot. Interactive directory browsing uses its own short wait.
+pub(crate) const READ_ADMISSION_TIMEOUT: Duration = Duration::from_secs(30);
+
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ScanError {
     #[error(transparent)]
@@ -122,7 +126,7 @@ pub(crate) async fn scan(
             app,
             info,
             driver,
-            admission_timeout: Duration::from_secs(3),
+            admission_timeout: READ_ADMISSION_TIMEOUT,
         },
         source,
         target,

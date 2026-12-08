@@ -422,6 +422,9 @@ async fn resource_policy_validates_cas_reload_resize_and_restart() {
         value["organizer_waiting"] = json!(0);
         let before = revision(&pool).await;
         let saved = save(&fx.app, "resources", Value::Null, value.clone()).await;
+        assert!(saved["cloud_usage"]["background_active"].is_u64());
+        assert!(saved["cloud_usage"]["playback_waiting"].is_u64());
+        assert!(saved["refresh_pending"].is_u64());
         assert!(revision(&pool).await > before);
         assert_eq!(saved["resource_usage"]["sync"]["running"], 2);
         assert_eq!(saved["resource_usage"]["sync"]["limit"], 1);
