@@ -101,7 +101,7 @@ pub(super) struct Submit {
 fn view(request: &vane_library::Request) -> serde_json::Value {
     serde_json::json!({"request_id":request.id(),"run_id":request.id(),"task_id":request.target().binding.task_id,
         "path":request.target().relative_path,"directory_id":request.target().directory_id,
-        "source":match request.origin() { vane_library::Origin::Webhook(_)=>"webhook",vane_library::Origin::Organizer=>"organizer",vane_library::Origin::Scheduled=>"scheduled",vane_library::Origin::Event=>"event",vane_library::Origin::Manual=>"manual" },"scope":request.scope(),"actions":request.actions(),"manual":request.manual(),
+        "source":match request.origin() { vane_library::Origin::Webhook(_)=>"webhook",vane_library::Origin::Organizer=>"organizer",vane_library::Origin::Scheduled=>"scheduled",vane_library::Origin::Event=>"event",vane_library::Origin::Manual=>"manual",vane_library::Origin::Cron=>"cron" },"scope":request.scope(),"actions":request.actions(),"manual":request.manual(),"cron":request.cron(),
         "state":request.state(),"issue":request.issue(),"cancel_requested":request.cancelled()})
 }
 

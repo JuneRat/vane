@@ -55,7 +55,6 @@ async fn scheduler_released_from_database_wait_cannot_dispatch_after_drain() {
         app.runs.drain(Duration::from_millis(50)).await;
         blocker.rollback().await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), ticking).await.unwrap().unwrap();
-        assert_eq!(scheduler.running(), 0, "rejected scheduler slot is released");
         assert_eq!(app.runs.active(), 0);
         assert!(fx.storage.listing_calls.lock().unwrap().is_empty());
         assert_eq!(sync_runs::get(&pool, run.id).await.unwrap().unwrap().status, "PAUSED_COOLDOWN");

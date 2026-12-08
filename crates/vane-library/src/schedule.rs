@@ -1,0 +1,120 @@
+//! UTC cron identities and coalescing. Adapters persist the cursor atomically
+//! with admission; no clock, database or network is owned by this module.
+use chrono::{DateTime, Utc};
+use cron::Schedule;
+use uuid::Uuid;
+
+use crate::{Error, Request};
+
+pub fn normalize(field: &str, raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.len() > 256 {
+        return Err(format!("{field} exceeds 256 bytes"));
+    }
+    let normalized = match trimmed.split_whitespace().count() {
+        5 => format!("0 {trimmed}"),
+        6 | 7 => trimmed.to_owned(),
+        n => return Err(format!("{field} must have 5, 6 or 7 fields (got {n})")),
+    };
+    if normalized.len() > 256 {
+        return Err(format!("{field} exceeds 256 bytes"));
+    }
+    normalized
+        .parse::<Schedule>()
+        .map_err(|_| format!("invalid {field}"))?;
+    Ok(normalized)
+}
+
+/// Strictly after `now`; overdue intervals are never enumerated or queued.
+pub fn next_after(expression: &str, now: i64) -> Result<Option<i64>, Error> {
+    let now = DateTime::<Utc>::from_timestamp(now, 0).ok_or(Error::Invalid)?;
+    let schedule = expression.parse::<Schedule>().map_err(|_| Error::Invalid)?;
+    Ok(schedule.after(&now).next().map(|t| t.timestamp()))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "TriggerWire")]
+pub struct Trigger {
+    generation: Uuid,
+    expression: String,
+    due_at: i64,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TriggerWire {
+    generation: Uuid,
+    expression: String,
+    due_at: i64,
+}
+impl TryFrom<TriggerWire> for Trigger {
+    type Error = Error;
+    fn try_from(w: TriggerWire) -> Result<Self, Error> {
+        Self::new(w.generation, w.expression, w.due_at)
+    }
+}
+impl Trigger {
+    pub fn new(generation: Uuid, expression: String, due_at: i64) -> Result<Self, Error> {
+        if generation.is_nil()
+            || expression.is_empty()
+            || normalize("cron", &expression).map_err(|_| Error::Invalid)? != expression
+            || due_at < 1
+            || next_after(&expression, due_at - 1)? != Some(due_at)
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(Self {
+            generation,
+            expression,
+            due_at,
+        })
+    }
+    pub fn generation(&self) -> Uuid {
+        self.generation
+    }
+    pub fn expression(&self) -> &str {
+        &self.expression
+    }
+    pub fn due_at(&self) -> i64 {
+        self.due_at
+    }
+    pub fn key(&self) -> String {
+        format!("cron:{}:{}", self.generation, self.due_at)
+    }
+}
+
+#[async_trait::async_trait]
+pub trait Store: Send + Sync {
+    /// Initialize/reset the durable cursor, or atomically accept its oldest
+    /// overdue trigger and advance to the next future time. Busy/capacity retain
+    /// the cursor. The current binding is captured within that same transaction.
+    async fn poll(&self, task: Uuid, revision: &str, now: i64) -> Result<Option<Request>, Error>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn overdue_intervals_coalesce_and_identity_survives_serialization() {
+        let expression = normalize("cron", "*/5 * * * *").unwrap();
+        let due = next_after(&expression, 1_800_000_000).unwrap().unwrap();
+        let trigger = Trigger::new(Uuid::now_v7(), expression.clone(), due).unwrap();
+        let restored: Trigger =
+            serde_json::from_value(serde_json::to_value(&trigger).unwrap()).unwrap();
+        assert_eq!(trigger, restored);
+        assert_eq!(trigger.key(), restored.key());
+        let next = next_after(&expression, due + 3601).unwrap().unwrap();
+        assert!(next > due + 3601);
+        assert_eq!(next_after(&expression, next - 1).unwrap(), Some(next));
+        assert!(Trigger::new(trigger.generation(), expression, due + 1).is_err());
+    }
+    #[test]
+    fn exhausted_schedule_and_invalid_restore() {
+        assert_eq!(next_after("0 0 0 1 1 * 2020", 1_800_000_000).unwrap(), None);
+        let invalid = serde_json::json!({"generation":Uuid::nil(),"expression":"* * * * * *","due_at":1_800_000_000});
+        assert!(serde_json::from_value::<Trigger>(invalid).is_err());
+    }
+}

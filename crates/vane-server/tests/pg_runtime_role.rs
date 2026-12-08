@@ -344,14 +344,34 @@ async fn check_database(
         )
         .await
         .unwrap();
-    let run =
-        sync_runs::start_manual_request(&runtime, &request, &serde_json::json!({"target":""}))
-            .await
-            .unwrap();
+    let run = sync_runs::start_scan_request(&runtime, &request, &serde_json::json!({"target":""}))
+        .await
+        .unwrap();
     library_requests::bind_run(&runtime, &request)
         .await
         .unwrap();
-    assert_eq!(library_requests::verify_restore(&runtime).await.unwrap(), 1);
+    use vane_library::schedule::Store as CronStore;
+    sqlx::query("UPDATE sync_tasks SET incremental_cron_expr='* * * * * *' WHERE id=$1")
+        .bind(task.id().as_uuid())
+        .execute(&runtime)
+        .await
+        .unwrap();
+    let store = library_requests::PgStore(runtime.clone());
+    store
+        .poll(task.id().as_uuid(), &"a".repeat(64), 1_800_000_000)
+        .await
+        .unwrap();
+    let cron = store
+        .poll(task.id().as_uuid(), &"a".repeat(64), 1_800_000_010)
+        .await
+        .unwrap()
+        .unwrap();
+    let cron_run =
+        sync_runs::start_scan_request(&runtime, &cron, &serde_json::json!({"next_offset":0}))
+            .await
+            .unwrap();
+    library_requests::bind_run(&runtime, &cron).await.unwrap();
+    assert_eq!(library_requests::verify_restore(&runtime).await.unwrap(), 2);
 
     let quota = accounts::quota_state(&runtime, saved.id())
         .await
@@ -438,7 +458,52 @@ async fn check_database(
             .mode,
         "FULL"
     );
-    assert_eq!(library_requests::verify_restore(&runtime).await.unwrap(), 1);
+    let restored_cron = store.get(cron.id()).await.unwrap().unwrap();
+    assert_eq!(restored_cron.cron(), cron.cron());
+    assert_eq!(restored_cron.target(), cron.target());
+    assert_eq!(
+        sync_runs::get(&runtime, cron_run.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .mode,
+        "INCREMENTAL"
+    );
+    assert!(
+        store
+            .poll(task.id().as_uuid(), &"a".repeat(64), 1_800_000_020)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let due: i64 = sqlx::query_scalar("SELECT next_due FROM library_cron_cursors WHERE task_id=$1")
+        .bind(task.id().as_uuid())
+        .fetch_one(&runtime)
+        .await
+        .unwrap();
+    assert_eq!(due, 1_800_000_011);
+    assert_eq!(library_requests::verify_restore(&runtime).await.unwrap(), 2);
+    sqlx::query("UPDATE library_cron_cursors SET next_due=next_due+1 WHERE task_id=$1")
+        .bind(task.id().as_uuid())
+        .execute(&runtime)
+        .await
+        .unwrap();
+    assert!(library_requests::verify_restore(&runtime).await.is_err());
+    sqlx::query("UPDATE library_cron_cursors SET next_due=$2 WHERE task_id=$1")
+        .bind(task.id().as_uuid())
+        .bind(due)
+        .execute(&runtime)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE library_requests SET cron_trigger=jsonb_set(cron_trigger,'{due_at}','0') WHERE id=$1").bind(cron.id()).execute(&runtime).await.unwrap();
+    assert!(library_requests::verify_restore(&runtime).await.is_err());
+    sqlx::query("UPDATE library_requests SET cron_trigger=$2 WHERE id=$1")
+        .bind(cron.id())
+        .bind(serde_json::to_value(cron.cron()).unwrap())
+        .execute(&runtime)
+        .await
+        .unwrap();
+    assert_eq!(library_requests::verify_restore(&runtime).await.unwrap(), 2);
     sqlx::query("UPDATE library_requests SET manual_options=jsonb_set(manual_options,'{force}','\"bad\"') WHERE id=$1")
         .bind(request.id()).execute(&runtime).await.unwrap();
     assert!(library_requests::verify_restore(&runtime).await.is_err());
@@ -454,6 +519,14 @@ async fn check_database(
     sync_runs::finish_cancelled(&runtime, run.id).await.unwrap();
     store
         .update(request.id(), vane_library::State::Cancelled, None)
+        .await
+        .unwrap();
+    library_requests::cancel(&runtime, cron.id()).await.unwrap();
+    sync_runs::finish_cancelled(&runtime, cron_run.id)
+        .await
+        .unwrap();
+    store
+        .update(cron.id(), vane_library::State::Cancelled, None)
         .await
         .unwrap();
     let restored = vane_db::repos::settings::policies_in_tx(&mut runtime.acquire().await.unwrap())

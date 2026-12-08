@@ -14,7 +14,7 @@ const states = {
   waiting: "等待执行", running: "正在执行", needs_review: "需要核对",
   succeeded: "已完成", failed: "执行失败", cancelled: "已取消",
 };
-const sources = { manual: "手动", webhook: "Webhook", organizer: "整理交接", scheduled: "定时", event: "事件" };
+const sources = { manual: "手动", webhook: "Webhook", organizer: "整理交接", scheduled: "目录轮转", cron: "增量定时", event: "事件" };
 const issues: Record<string, string> = {
   capacity: "后台执行名额已满，空闲后继续",
   busy: "任务被其他工作占用，释放后继续",
@@ -52,7 +52,7 @@ export function LibraryRequests({ taskId, call, seconds, revision }: { taskId: s
       <ul className="divide-y divide-line">
         {query.data?.items.map(request => <li key={request.request_id} className="flex flex-wrap items-center justify-between gap-3 py-3">
           <div className="min-w-0 space-y-1">
-            <div className="flex flex-wrap items-center gap-2"><span className="min-w-0 wrap-anywhere text-sm">{sources[request.source]} · {request.manual?.mode === "INCREMENTAL" ? "增量扫描" : request.scope === "directory" ? "单层核对" : "递归扫描"} · {request.path || "/"}</span><Badge tone={tone(request)}>{label(request)}</Badge></div>
+            <div className="flex flex-wrap items-center gap-2"><span className="min-w-0 wrap-anywhere text-sm">{sources[request.source]} · {(request.source === "cron" || request.manual?.mode === "INCREMENTAL") ? "增量扫描" : request.scope === "directory" ? "单层核对" : "递归扫描"} · {request.path || "/"}</span><Badge tone={tone(request)}>{label(request)}</Badge></div>
             <p className="font-mono text-[11px] text-muted">{request.request_id}</p>
             {request.issue && <p className="text-xs text-muted">{issues[request.issue] || request.issue}</p>}
           </div>

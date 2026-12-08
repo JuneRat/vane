@@ -150,19 +150,19 @@ pub async fn start_directory_request(
         Allocation { id: request.id(), scope_path: Some(&request.target().relative_path), requested_target_id: Some(&request.target().directory_id) }).await
 }
 
-pub async fn start_manual_request(
+pub async fn start_scan_request(
     pool: &PgPool,
     request: &vane_library::Request,
     checkpoint: &Value,
 ) -> Result<NewRun> {
-    let options = request
-        .manual()
-        .ok_or_else(|| DbError::invariant("manual options required"))?;
-    if options.mode == vane_library::ManualMode::Full
+    let mode = request
+        .scan_mode()
+        .ok_or_else(|| DbError::invariant("scan strategy required"))?;
+    if mode == vane_library::ManualMode::Full
         && checkpoint.get("target").and_then(Value::as_str)
             != Some(request.target().relative_path.as_str())
     {
-        return Err(DbError::invariant("manual checkpoint target mismatch"));
+        return Err(DbError::invariant("scan checkpoint target mismatch"));
     }
     allocate_run(
         pool,

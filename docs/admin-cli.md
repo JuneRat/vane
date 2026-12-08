@@ -89,7 +89,7 @@ python3 /path/to/vane/deploy/admin_request.py --task "$TASK_ID" \
   --mode INCREMENTAL --idempotency-key "$OPERATION_KEY" --wait-secs 300
 ```
 
-两种脚本均不自动重试或取消。提交失败后用原键和原选项重跑；等待超时可用保存的 request_id 再等，或原键重跑脚本取得同一请求。failed、cancelled、needs_review 原键重放仍返回原结果；核对原因后确实需要新工作才换新键。该操作键只用于手动请求，不替代后续旧 cron 迁入时的持久调度身份。
+两种脚本均不自动重试或取消。提交失败后用原键和原选项重跑；等待超时可用保存的 request_id 再等，或原键重跑脚本取得同一请求。failed、cancelled、needs_review 原键重放仍返回原结果；核对原因后确实需要新工作才换新键。该操作键只用于手动请求，不替代[增量 cron](library-requests.md#增量-cron-持久受理r4-第三批)自动生成的持久触发身份。
 
 手动扫描子目录和排队预热：
 

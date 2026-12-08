@@ -4,6 +4,7 @@ use vane_core::{ids::FileId, path::validate_relative_path};
 pub use vane_jobs::State;
 pub mod dispatch;
 pub mod observation;
+pub mod schedule;
 pub use observation::{Actions, Scope};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -130,6 +131,7 @@ pub enum Origin {
     Scheduled,
     Event,
     Manual,
+    Cron,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -179,6 +181,7 @@ pub struct Request {
     scope: Scope,
     actions: Actions,
     manual: Option<ManualOptions>,
+    cron: Option<schedule::Trigger>,
 }
 impl Request {
     pub fn new(
@@ -259,12 +262,42 @@ impl Request {
         actions: Actions,
         manual: Option<ManualOptions>,
     ) -> Result<Self, Error> {
+        Self::restore_with_metadata(
+            id,
+            origin,
+            key,
+            target,
+            state,
+            issue,
+            cancel_requested,
+            scope,
+            actions,
+            manual,
+            None,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore_with_metadata(
+        id: Uuid,
+        origin: Origin,
+        key: String,
+        target: Target,
+        state: State,
+        issue: Option<Issue>,
+        cancel_requested: bool,
+        scope: Scope,
+        actions: Actions,
+        manual: Option<ManualOptions>,
+        cron: Option<schedule::Trigger>,
+    ) -> Result<Self, Error> {
         validate_key(&key)?;
-        if (origin == Origin::Manual) != manual.is_some() {
+        if (origin == Origin::Manual) != manual.is_some()
+            || (origin == Origin::Cron) != cron.is_some()
+        {
             return Err(Error::Invalid);
         }
-        if let Some(options) = manual {
-            // Root access belongs exclusively to the admin manual origin.
+        if manual.is_some() || cron.is_some() {
+            // Only explicitly validated scan origins can select the task root.
             target.validate_scope(if target.relative_path.is_empty() {
                 Scope::Directory
             } else {
@@ -272,7 +305,9 @@ impl Request {
             })?;
             if scope != Scope::Subtree
                 || actions != Actions::Upsert
-                || (options.mode == ManualMode::Incremental && !target.relative_path.is_empty())
+                || ((cron.is_some() || manual.is_some_and(|o| o.mode == ManualMode::Incremental))
+                    && !target.relative_path.is_empty())
+                || cron.as_ref().is_some_and(|trigger| key != trigger.key())
             {
                 return Err(Error::Invalid);
             }
@@ -301,6 +336,7 @@ impl Request {
             scope,
             actions,
             manual,
+            cron,
         })
     }
     pub fn id(&self) -> Uuid {
@@ -309,7 +345,11 @@ impl Request {
     pub fn caller_id(&self) -> Option<Uuid> {
         match self.origin {
             Origin::Webhook(id) => Some(id),
-            Origin::Organizer | Origin::Scheduled | Origin::Event | Origin::Manual => None,
+            Origin::Organizer
+            | Origin::Scheduled
+            | Origin::Event
+            | Origin::Manual
+            | Origin::Cron => None,
         }
     }
     pub fn origin(&self) -> Origin {
@@ -323,6 +363,15 @@ impl Request {
     }
     pub fn manual(&self) -> Option<ManualOptions> {
         self.manual
+    }
+    pub fn cron(&self) -> Option<&schedule::Trigger> {
+        self.cron.as_ref()
+    }
+    /// Scan strategy is independent of who admitted the request.
+    pub fn scan_mode(&self) -> Option<ManualMode> {
+        self.manual
+            .map(|o| o.mode)
+            .or_else(|| self.cron.as_ref().map(|_| ManualMode::Incremental))
     }
     pub fn replay_manual(&self, options: ManualOptions, relative: &str) -> Result<(), Error> {
         if self.manual == Some(options) && self.target.relative_path == relative {
@@ -509,7 +558,7 @@ mod tests {
     }
 
     #[test]
-    fn only_manual_subtree_requests_can_select_root_and_override_disabled() {
+    fn manual_root_access_requires_explicit_options() {
         let binding = binding();
         let target = Target {
             directory_id: binding.root_id.clone(),
@@ -584,5 +633,127 @@ mod tests {
         };
         assert!(incremental.relative(Some("/")).is_err());
         assert_eq!(incremental.relative(None), Ok(String::new()));
+    }
+
+    #[test]
+    fn cron_requires_its_trigger_and_root_upsert_strategy() {
+        let target = Target {
+            directory_id: "9".into(),
+            relative_path: String::new(),
+            binding: binding(),
+        };
+        let trigger =
+            schedule::Trigger::new(Uuid::now_v7(), "* * * * * *".into(), 1_800_000_000).unwrap();
+        let build = |origin, target, scope, actions, manual, cron, key| {
+            Request::restore_with_metadata(
+                Uuid::now_v7(),
+                origin,
+                key,
+                target,
+                State::Waiting,
+                None,
+                false,
+                scope,
+                actions,
+                manual,
+                cron,
+            )
+        };
+        let q = build(
+            Origin::Cron,
+            target.clone(),
+            Scope::Subtree,
+            Actions::Upsert,
+            None,
+            Some(trigger.clone()),
+            trigger.key(),
+        )
+        .unwrap();
+        assert_eq!(q.scan_mode(), Some(ManualMode::Incremental));
+        assert!(q.manual().is_none());
+        for (scope, actions) in [
+            (Scope::Directory, Actions::Upsert),
+            (Scope::Subtree, Actions::Reconcile),
+        ] {
+            assert!(
+                build(
+                    Origin::Cron,
+                    target.clone(),
+                    scope,
+                    actions,
+                    None,
+                    Some(trigger.clone()),
+                    trigger.key()
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            build(
+                Origin::Cron,
+                Target {
+                    directory_id: "20".into(),
+                    relative_path: "Movie".into(),
+                    ..target.clone()
+                },
+                Scope::Subtree,
+                Actions::Upsert,
+                None,
+                Some(trigger.clone()),
+                trigger.key()
+            )
+            .is_err()
+        );
+        assert!(
+            build(
+                Origin::Cron,
+                target.clone(),
+                Scope::Subtree,
+                Actions::Upsert,
+                Some(ManualOptions {
+                    mode: ManualMode::Incremental,
+                    force: true
+                }),
+                Some(trigger.clone()),
+                trigger.key()
+            )
+            .is_err()
+        );
+        assert!(
+            build(
+                Origin::Cron,
+                target.clone(),
+                Scope::Subtree,
+                Actions::Upsert,
+                None,
+                None,
+                trigger.key()
+            )
+            .is_err()
+        );
+        assert!(
+            build(
+                Origin::Scheduled,
+                target.clone(),
+                Scope::Directory,
+                Actions::Upsert,
+                None,
+                Some(trigger.clone()),
+                trigger.key()
+            )
+            .is_err()
+        );
+        assert!(
+            build(
+                Origin::Cron,
+                target,
+                Scope::Subtree,
+                Actions::Upsert,
+                None,
+                Some(trigger),
+                "forged".into()
+            )
+            .is_err()
+        );
     }
 }

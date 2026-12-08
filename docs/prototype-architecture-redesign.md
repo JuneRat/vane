@@ -193,7 +193,7 @@ R1 开始即保留 playback 的独立边界和多节点接口，R2 完成节点�
 
 入口迁入前须先区分来源、范围、证据与动作策略。现有 `scheduled/event` 请求限定单层目录，旧增量 cron 与事件批次不能只改来源字段就强行复用，也不能借 `manual` 绕过约束。确需扩展时，同时修改受检构造、持久格式、还原校验和专题文档；新迁移不得覆写已使用的迁移文件。
 
-目前 scheduler 已调用 `library::rotate` 做单层轮转，但旧增量 cron 仍直接调用引擎 `try_reserve`；events 已为目录核对提优先级，但旧批次仍使用 `try_reserve_event_batch` 和 `attach_batch`。两组能力分别存在，不能据“有 scheduled/event 来源”判定旧入口已经统一。
+scheduler 的单层 `library::rotate` 与增量 cron 是两类请求：前者保持 scheduled/directory，后者已通过独立 cron 来源、持久游标及触发身份受理，精确契约见[请求专题](library-requests.md#增量-cron-持久受理r4-第三批)。events 已为目录核对提优先级，但旧批次仍使用 `try_reserve_event_batch` 和 `attach_batch`，不能据“有 event 来源”判定旧事件入口已经统一。
 
 旧暂停运行、未决整理和恢复保护不得被新入口绕过。先完成替代链路，再移除对应旧路径；无须为旧内部设计无限保留兼容层，但真实数据处置必须明确。模块迁移按调用链所需的最小范围推进，不与入口改造混成一次全仓重写。
 

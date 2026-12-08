@@ -2990,6 +2990,8 @@ name = "vane-library"
 version = "0.4.0-rc.8"
 dependencies = [
  "async-trait",
+ "chrono",
+ "cron",
  "serde",
  "serde_json",
  "thiserror",
@@ -3080,7 +3082,6 @@ dependencies = [
  "axum",
  "blake3",
  "chrono",
- "cron",
  "futures-util",
  "http",
  "http-body-util",

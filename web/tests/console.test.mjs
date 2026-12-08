@@ -1485,3 +1485,25 @@ test("manual requests survive lost acknowledgements and show waiting, cancellati
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   assert.deepEqual(await page.evaluate(() => Object.keys(sessionStorage)),[]);
 });
+
+test("cron requests display their independent source and use durable cancellation", async (t) => {
+  const request = {request_id:"018f1c72-0000-7000-8000-000000000098",run_id:"018f1c72-0000-7000-8000-000000000098",task_id:"a",path:"",directory_id:"0",source:"cron",scope:"subtree",actions:"upsert",manual:null,cron:{generation:"018f1c72-0000-7000-8000-000000000097",expression:"0 */30 * * * *",due_at:1800000000},state:"waiting",issue:"rate_limited",cancel_requested:false};
+  let cancelled = 0;
+  const endpoint = `/api/v1/sync-tasks/a/library-requests/${request.request_id}`;
+  const page = await consolePage(t,{viewport:{width:390,height:844},handle(req) {
+    const path = new URL(req.url()).pathname;
+    if(path === "/api/v1/sync-tasks/a/library-requests") return {json:{items:[request],next_cursor:null}};
+    if(path === endpoint) return {json:{request,run:null}};
+    if(path === endpoint+"/cancel") { cancelled++; request.cancel_requested=true; return {status:202,json:request}; }
+  }});
+  await go(page,"tasks/a/sync");
+  await page.getByText("增量定时 · 增量扫描 · /",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"查看请求",exact:true}).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("增量定时",{exact:true}).waitFor();
+  assert.equal(await dialog.getByLabel("同步运行详情").count(),0);
+  await dialog.getByRole("button",{name:"取消请求",exact:true}).click();
+  await dialog.getByText("正在取消",{exact:true}).waitFor();
+  assert.equal(cancelled,1);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+});

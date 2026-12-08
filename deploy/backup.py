@@ -36,6 +36,7 @@ LIBRARY_INVENTORY = "SELECT jsonb_build_object('library_clients',(SELECT count(*
 OBSERVATION_INVENTORY = "SELECT jsonb_build_object('library_observations',(SELECT count(*) FROM library_observations),'library_observation_objects',(SELECT count(*) FROM library_observation_objects),'library_coverage',(SELECT count(*) FROM library_coverage),'library_missing',(SELECT count(*) FROM library_missing))"
 PROXY_INVENTORY = "SELECT jsonb_build_object('proxy_grants',(SELECT count(*) FROM proxy_grants),'proxy_grant_servers',(SELECT count(*) FROM proxy_grant_servers))"
 RECOVERY_INVENTORY = "SELECT jsonb_build_object('state',COALESCE((SELECT jsonb_agg(to_jsonb(r)) FROM recovery_admission r),'[]'::jsonb),'audit_count',(SELECT count(*) FROM recovery_admission_audit))"
+CRON_INVENTORY = "SELECT count(*) FROM library_cron_cursors"
 KEY_FILES = {"file": ("master.key", 32), "passphrase": ("master.salt", 16)}
 IDENTITIES_INVENTORY = "SELECT count(*) FROM public.account_115_identities"
 SETTINGS_INVENTORY = "SELECT COALESCE(jsonb_object_agg(key, value), '{}'::jsonb) FROM public.application_settings"
@@ -103,6 +104,10 @@ def dump_snapshot(archive):
                 session.stdin.write(RECOVERY_INVENTORY + ";\n")
                 session.stdin.flush()
                 inventory["recovery"] = json.loads(session.stdout.readline())
+            if "31" in inventory["migrations"]:
+                session.stdin.write(CRON_INVENTORY + ";\n")
+                session.stdin.flush()
+                inventory["cron_cursors"] = int(session.stdout.readline())
             with archive.open("xb") as out:
                 sp.run(PG + ["pg_dump", "-Fc", "--snapshot", snapshot], stdout=out, check=True)
         finally:
@@ -217,6 +222,9 @@ def drill(bundle, image):
         if "recovery" in manifest["inventory"]:
             restored["recovery"] = json.loads(sp.check_output(
                 db + PSQL + ["-U", "postgres", "-c", RECOVERY_INVENTORY]))
+        if "cron_cursors" in manifest["inventory"]:
+            restored["cron_cursors"] = int(sp.check_output(
+                db + PSQL + ["-U", "postgres", "-c", CRON_INVENTORY]))
         if restored != manifest["inventory"]:
             raise ValueError("restored migrations or record counts differ from the backup snapshot")
         sp.run(["docker", "run", "--rm", "--no-healthcheck", "--network", f"container:{pg}",

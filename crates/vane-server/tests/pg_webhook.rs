@@ -1,8 +1,8 @@
 //! P2-1.3 Admin API surface against PostgreSQL 18: `POST
 //! /api/v1/sync-tasks/{id}/run` with a `mode`, the `POST
 //! /api/v1/sync/trigger-path` webhook (independent secret, entry rate limit,
-//! task/path resolution, paused-run priority) and the scheduler's two
-//! schedules. In-process router via `tower::ServiceExt`. `#[ignore]`; CI
+//! task/path resolution, paused-run priority) and durable incremental cron
+//! admission. In-process router via `tower::ServiceExt`. `#[ignore]`; CI
 //! runs them with `VANE_TEST_DATABASE_URL`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -90,7 +90,15 @@ async fn fixture(pool: &PgPool, with_secret: bool) -> Fixture {
         env.set("VANE_WEBHOOK_SECRET", SECRET);
     }
     let app = bootstrap_app(env.clone(), open115, Arc::clone(&storage)).await;
-    let _ = pool;
+    if vane_db::repos::settings::open115_app_id(pool)
+        .await
+        .unwrap()
+        .is_none()
+    {
+        vane_db::repos::settings::set_open115_app_id(pool, Some(100197369))
+            .await
+            .unwrap();
+    }
     Fixture {
         app,
         storage,
@@ -144,8 +152,7 @@ async fn wait_runs(pool: &PgPool, t: TaskId, n: usize) {
     );
 }
 
-/// Wait until every background run of the process has finished (the
-/// scheduler's in-memory `running` set clears with the same task).
+/// Wait until background runs have finished.
 async fn wait_idle(app: &Arc<vane_server::App>) {
     let _ = until(|| async { app.runs.active() == 0 }, Duration::from_secs(20)).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -657,7 +664,7 @@ async fn trigger_path_resolves_the_task_from_an_absolute_path_and_resumes_paused
 
 #[tokio::test]
 #[ignore]
-async fn scheduler_fires_the_incremental_cron_hot_reloads_it_and_prefers_paused_runs() {
+async fn scheduler_admits_incremental_cron_hot_reloads_and_preserves_legacy_paused_runs() {
     let Some(pool) = pg().await else { return };
     let fx = fixture(&pool, false).await;
     let app = &fx.app;
@@ -677,26 +684,20 @@ async fn scheduler_fires_the_incremental_cron_hot_reloads_it_and_prefers_paused_
     )
     .await;
     let scheduler = Scheduler::new(Arc::clone(app), SchedulerConfig::default());
-    // Slots are cached per stored expression; the shared database may hold
-    // tasks of other tests, so the expected counts are read from it.
-    let expected_slots = async {
-        let tasks = sync_tasks::list(&pool).await.unwrap();
-        (
-            0,
-            tasks
-                .iter()
-                .filter(|t| t.incremental_cron_expr().is_some())
-                .count(),
-        )
-    }
-    .await;
-    // A 30-minute slot and a 3 AM slot: nothing is due, both are cached.
     scheduler.tick().await;
-    assert_eq!(
-        (scheduler.cached_crons(), scheduler.cached_incremental()),
-        expected_slots
+    let cursor: (uuid::Uuid, Option<i64>) =
+        sqlx::query_as("SELECT generation,next_due FROM library_cron_cursors WHERE task_id=$1")
+            .bind(t.as_uuid())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(cursor.1.is_some());
+    assert!(
+        sync_runs::list_for_task(&pool, t, 5)
+            .await
+            .unwrap()
+            .is_empty()
     );
-    assert!(!scheduler.is_running(t));
     sync_tasks::update_incremental_watermark(
         &pool,
         t,
@@ -723,17 +724,21 @@ async fn scheduler_fires_the_incremental_cron_hot_reloads_it_and_prefers_paused_
         "full schedule is disabled"
     );
     scheduler.tick().await; // registers the new expression, waits for its slot
-    assert!(!scheduler.is_running(t));
+    assert!(
+        sync_runs::list_for_task(&pool, t, 5)
+            .await
+            .unwrap()
+            .is_empty()
+    );
     tokio::time::sleep(Duration::from_millis(1300)).await;
     scheduler.tick().await;
     assert!(
         until(
             || async {
-                scheduler.is_running(t)
-                    || !sync_runs::list_for_task(&pool, t, 5)
-                        .await
-                        .unwrap()
-                        .is_empty()
+                !sync_runs::list_for_task(&pool, t, 5)
+                    .await
+                    .unwrap()
+                    .is_empty()
             },
             Duration::from_secs(5)
         )
@@ -757,7 +762,7 @@ async fn scheduler_fires_the_incremental_cron_hot_reloads_it_and_prefers_paused_
     );
     wait_idle(app).await;
 
-    // Clearing the incremental schedule drops its slot and stops the runs.
+    // Clearing the schedule stops new admission and retains the audit cursor.
     let (status, task) = admin_call(
         Arc::clone(app),
         "PATCH",
@@ -768,11 +773,6 @@ async fn scheduler_fires_the_incremental_cron_hot_reloads_it_and_prefers_paused_
     .await;
     assert_eq!(status, 200, "{task}");
     scheduler.tick().await;
-    assert_eq!(
-        (scheduler.cached_crons(), scheduler.cached_incremental()),
-        (expected_slots.0, expected_slots.1 - 1),
-        "only our incremental slot left the cache"
-    );
     let before = sync_runs::list_for_task(&pool, t, 50).await.unwrap().len();
     tokio::time::sleep(Duration::from_millis(1300)).await;
     scheduler.tick().await;
@@ -781,8 +781,7 @@ async fn scheduler_fires_the_incremental_cron_hot_reloads_it_and_prefers_paused_
         before
     );
 
-    // Paused priority: with a resumable paused run present, a due
-    // incremental schedule resumes it instead of layering a new run.
+    // An old paused run is preserved; the new durable request waits behind it.
     let (status, _) = admin_call(
         Arc::clone(app),
         "PATCH",
@@ -801,18 +800,24 @@ async fn scheduler_fires_the_incremental_cron_hot_reloads_it_and_prefers_paused_
     sync_runs::set_status(&pool, run.id, SyncRunStatus::PausedCooldown, None)
         .await
         .unwrap();
-    // A due slot would start an INCREMENTAL run; the paused run is resumed
-    // instead (it may finish before the tick returns — assert the outcome).
     scheduler.tick().await;
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    Scheduler::new(app.clone(), SchedulerConfig::default())
+        .tick()
+        .await;
+    assert!(until(|| async {
+        sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM library_requests WHERE task_id=$1 AND source='cron' AND issue='busy')")
+            .bind(t.as_uuid()).fetch_one(&pool).await.unwrap()
+    },Duration::from_secs(5)).await);
     wait_idle(app).await;
     let runs = sync_runs::list_for_task(&pool, t, 50).await.unwrap();
     assert_eq!(
         runs.len(),
         before + 1,
-        "resumed, nothing layered on top: {runs:?}"
+        "legacy run preserved, request waits: {runs:?}"
     );
     assert_eq!(runs[0].id, run.id.as_uuid());
-    assert_eq!(runs[0].status, "COMPLETED");
+    assert_eq!(runs[0].status, "PAUSED_COOLDOWN");
 
     // A full cron is refused even if incremental work is configured.
     let (status, _) = admin_call(

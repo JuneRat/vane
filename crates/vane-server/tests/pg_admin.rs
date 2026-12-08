@@ -1569,14 +1569,14 @@ async fn sighup_reload_swaps_proxy_policy_engine_policy_and_admin_token() {
 
 #[tokio::test]
 #[ignore]
-async fn scheduler_resumes_paused_runs_and_flags_expired_refresh_tokens() {
+async fn scheduler_preserves_legacy_paused_runs_and_flags_expired_refresh_tokens() {
     let Some(pool) = pg().await else { return };
     let fx = fixture(&pool).await;
     let app = &fx.app;
     let account = create_account(app, &format!("acct-{}", fx.tag)).await;
     set_listing(&fx.storage, vec![]);
     let (t, _) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
-    // Slow listings keep the resumed run in flight across the next tick.
+    // Listings must not start for an unowned paused run.
     set_listing_delay(&fx.storage, Duration::from_secs(2));
     // A resumable paused run with no cooldown, and an expiring refresh token.
     let run = sync_runs::start(&pool, t, SyncRunMode::Incremental, 0, 0)
@@ -1602,15 +1602,6 @@ async fn scheduler_resumes_paused_runs_and_flags_expired_refresh_tokens() {
         1,
         "second tick never layers a new run"
     );
-    wait_runs(&pool, t, 1).await;
-    assert!(
-        until(
-            || async { scheduler.running() == 0 },
-            Duration::from_secs(5)
-        )
-        .await,
-        "registry still reports the task as running"
-    );
     let (_, runs) = admin_call(
         Arc::clone(app),
         "GET",
@@ -1622,9 +1613,9 @@ async fn scheduler_resumes_paused_runs_and_flags_expired_refresh_tokens() {
     assert_eq!(
         runs.as_array().unwrap().len(),
         1,
-        "same run resumed, no new run"
+        "legacy run preserved, no new run"
     );
-    assert_eq!(runs[0]["status"], "COMPLETED");
+    assert_eq!(runs[0]["status"], "PAUSED_COOLDOWN");
     // A disabled task is never dispatched.
     let (status, _) = admin_call(
         Arc::clone(app),
@@ -1642,7 +1633,10 @@ async fn scheduler_resumes_paused_runs_and_flags_expired_refresh_tokens() {
         .await
         .unwrap();
     scheduler.tick().await;
-    assert!(!scheduler.is_running(t), "disabled tasks stay paused");
+    assert_eq!(
+        sync_runs::get(&pool, run.id).await.unwrap().unwrap().status,
+        "PAUSED_COOLDOWN"
+    );
 
     // An expired refresh token flips the account to REAUTH_REQUIRED.
     sqlx::query(
@@ -1659,8 +1653,7 @@ async fn scheduler_resumes_paused_runs_and_flags_expired_refresh_tokens() {
         vane_core::enums::AccountStatus::ReauthRequired.as_str()
     );
 
-    // A REAUTH_REQUIRED account is never dispatched — not even a paused run
-    // that would otherwise be resumed on every tick.
+    // An inactive account and its legacy paused runs remain untouched.
     let (status, _) = admin_call(
         Arc::clone(app),
         "PATCH",
@@ -1677,10 +1670,6 @@ async fn scheduler_resumes_paused_runs_and_flags_expired_refresh_tokens() {
         .await
         .unwrap();
     scheduler.tick().await;
-    assert!(
-        !scheduler.is_running(t),
-        "inactive account: paused run stays put"
-    );
     let row = sync_runs::get(&pool, run.id).await.unwrap().unwrap();
     assert_eq!(row.status, "PAUSED_COOLDOWN");
 }
@@ -1715,8 +1704,6 @@ async fn full_cron_is_rejected_and_legacy_values_never_dispatch() {
     scheduler.tick().await;
     tokio::time::sleep(Duration::from_millis(1200)).await;
     scheduler.tick().await;
-    assert_eq!(scheduler.cached_crons(), 0);
-    assert!(!scheduler.is_running(task));
     assert!(
         sync_runs::list_for_task(&pool, task, 5)
             .await
@@ -1730,7 +1717,6 @@ async fn full_cron_is_rejected_and_legacy_values_never_dispatch() {
         .await
         .unwrap();
     scheduler.tick().await;
-    assert!(!scheduler.is_running(task));
     assert_eq!(
         sync_runs::get(&pool, run.id).await.unwrap().unwrap().status,
         "PAUSED_COOLDOWN"

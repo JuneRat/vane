@@ -1234,8 +1234,8 @@ impl SyncEngine {
         self: &Arc<Self>,
         request: &vane_library::Request,
     ) -> Result<PathRequestAdmission> {
-        if request.manual().is_some() {
-            return self.try_reserve_manual_request(request).await;
+        if request.scan_mode().is_some() {
+            return self.try_reserve_scan_request(request).await;
         }
         let target = request.target();
         if request.scope() == vane_library::Scope::Subtree {
@@ -1332,15 +1332,15 @@ impl SyncEngine {
         }
     }
 
-    /// Manual scans retain their strategy and exact run, including after a crash
+    /// Manual and cron scans retain their strategy and exact run, including after a crash
     /// between allocation and dispatch. No other paused run may be consumed.
-    async fn try_reserve_manual_request(
+    async fn try_reserve_scan_request(
         self: &Arc<Self>,
         request: &vane_library::Request,
     ) -> Result<PathRequestAdmission> {
-        let options = request
-            .manual()
-            .ok_or_else(|| SyncError::Inconsistent("manual options missing".into()))?;
+        if request.scan_mode().is_none() {
+            return Err(SyncError::Inconsistent("scan strategy missing".into()));
+        }
         let target = request.target();
         let task = TaskId::from_uuid(target.binding.task_id);
         let run_id = SyncRunId::from_uuid(request.id());
@@ -1356,9 +1356,7 @@ impl SyncEngine {
                     || row.scope_path.as_deref() != Some(&target.relative_path)
                     || row.requested_target_id.as_deref() != Some(&target.directory_id)
                 {
-                    return Err(SyncError::Inconsistent(
-                        "manual run binding mismatch".into(),
-                    ));
+                    return Err(SyncError::Inconsistent("scan run binding mismatch".into()));
                 }
                 if !matches!(
                     row.status()?,
@@ -1375,7 +1373,7 @@ impl SyncEngine {
                     task,
                     RunOptions {
                         mode,
-                        force: options.force,
+                        force: request.manual().is_some_and(|options| options.force),
                         ..RunOptions::default()
                     },
                     (mode == SyncRunMode::Full).then_some(target.relative_path.as_str()),
@@ -1408,7 +1406,7 @@ impl SyncEngine {
                         &target.relative_path,
                     ))?
                 };
-                sync_runs::start_manual_request(&self.pool, request, &initial).await?;
+                sync_runs::start_scan_request(&self.pool, request, &initial).await?;
                 setup.admitted = sync_runs::get(&self.pool, run_id).await?;
             }
             Ok(Some(setup))

@@ -119,9 +119,10 @@ export type LibraryRequest = {
   task_id: string;
   path: string;
   directory_id: string;
-  source: "manual" | "webhook" | "organizer" | "scheduled" | "event";
+  source: "manual" | "webhook" | "organizer" | "scheduled" | "event" | "cron";
   scope: "subtree" | "directory";
   actions: "upsert" | "reconcile";
+  cron?: { generation: string; expression: string; due_at: number } | null;
   manual: { mode: "FULL" | "INCREMENTAL"; force: boolean } | null;
   state: "waiting" | "running" | "needs_review" | "succeeded" | "failed" | "cancelled";
   issue: string | null;

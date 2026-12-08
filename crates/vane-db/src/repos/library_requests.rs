@@ -26,6 +26,7 @@ struct Row {
     scope_kind: String,
     actions: String,
     manual_options: Option<serde_json::Value>,
+    cron_trigger: Option<serde_json::Value>,
 }
 fn decode(row: Row) -> Result<Request, Error> {
     let target: Target = serde_json::from_value(row.target).map_err(|_| Error::Invalid)?;
@@ -41,9 +42,10 @@ fn decode(row: Row) -> Result<Request, Error> {
         ("scheduled", None, None) => Origin::Scheduled,
         ("event", None, None) => Origin::Event,
         ("manual", None, None) => Origin::Manual,
+        ("cron", None, None) => Origin::Cron,
         _ => return Err(Error::Invalid),
     };
-    Request::restore_with_manual(
+    Request::restore_with_metadata(
         row.id,
         origin,
         row.idempotency_key,
@@ -60,6 +62,10 @@ fn decode(row: Row) -> Result<Request, Error> {
         serde_json::from_value(serde_json::Value::String(row.actions))
             .map_err(|_| Error::Invalid)?,
         row.manual_options
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| Error::Invalid)?,
+        row.cron_trigger
             .map(serde_json::from_value)
             .transpose()
             .map_err(|_| Error::Invalid)?,
@@ -178,7 +184,7 @@ impl Store for PgStore {
             Origin::Webhook(id) => Ok(client(&self.0, id)
                 .await?
                 .is_some_and(|c| c.enabled && c.task_id == request.target().binding.task_id)),
-            Origin::Scheduled | Origin::Event | Origin::Manual => Ok(true),
+            Origin::Scheduled | Origin::Event | Origin::Manual | Origin::Cron => Ok(true),
             Origin::Organizer => {
                 let saved = super::organizer_sync::get(&self.0, request.id())
                     .await
@@ -359,7 +365,7 @@ impl ManualStore for PgStore {
 /// Legacy run mode is an execution-adapter detail, independent of source/scope/actions.
 pub fn run_mode(request: &Request) -> vane_core::enums::SyncRunMode {
     use vane_core::enums::SyncRunMode;
-    match request.manual().map(|options| options.mode) {
+    match request.scan_mode() {
         Some(ManualMode::Full) => SyncRunMode::Full,
         Some(ManualMode::Incremental) => SyncRunMode::Incremental,
         None => SyncRunMode::PathTrigger,
@@ -477,8 +483,12 @@ pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
     if !exists {
         return Ok(0);
     }
+    super::library_cron::verify_restore(pool).await?;
+    let has_cron: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='library_requests' AND column_name='cron_trigger')").fetch_one(pool).await?;
     let has_manual: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='library_requests' AND column_name='manual_options')").fetch_one(pool).await?;
-    let mode = if has_manual {
+    let mode = if has_cron {
+        "CASE WHEN q.source='cron' THEN 'INCREMENTAL' WHEN q.source='manual' THEN q.manual_options->>'mode' ELSE 'PATH_TRIGGER' END"
+    } else if has_manual {
         "CASE WHEN q.source='manual' THEN q.manual_options->>'mode' ELSE 'PATH_TRIGGER' END"
     } else {
         "'PATH_TRIGGER'"
@@ -519,6 +529,11 @@ pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
         "*, CASE WHEN caller_id IS NULL THEN 'organizer' ELSE 'webhook' END AS source, 'subtree'::text AS scope_kind, 'upsert'::text AS actions, NULL::jsonb AS manual_options"
     } else {
         "*, NULL::uuid AS organizer_request_id, 'webhook'::text AS source, 'subtree'::text AS scope_kind, 'upsert'::text AS actions, NULL::jsonb AS manual_options"
+    };
+    let projection = if has_cron {
+        projection.to_owned()
+    } else {
+        format!("{projection}, NULL::jsonb AS cron_trigger")
     };
     let mut after: Option<Uuid> = None;
     let mut count = 0;

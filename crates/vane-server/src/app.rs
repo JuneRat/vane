@@ -127,6 +127,10 @@ impl RunRegistry {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
     }
 
+    pub(crate) fn is_closed(&self) -> bool {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).closed
+    }
+
     /// Runs currently executing.
     #[must_use]
     pub fn active(&self) -> usize {
