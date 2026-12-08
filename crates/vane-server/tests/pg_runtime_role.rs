@@ -371,7 +371,57 @@ async fn check_database(
             .await
             .unwrap();
     library_requests::bind_run(&runtime, &cron).await.unwrap();
-    assert_eq!(library_requests::verify_restore(&runtime).await.unwrap(), 2);
+    use vane_db::repos::events;
+    use vane_library::events::{Batch, Member, Store as EventStore};
+    events::save_cookie(
+        &runtime,
+        saved.id(),
+        &key.seal(
+            b"UID=42_A1; CID=c; SEID=s; KID=k",
+            &vane_core::crypto::RowAad::EventCookie(saved.id()),
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    events::commit_snapshot(
+        &runtime,
+        saved.id(),
+        1,
+        &serde_json::json!([]),
+        &[(
+            "101".into(),
+            serde_json::json!({"file_id":"101","parent_id":"0","is_dir":false}),
+        )],
+    )
+    .await
+    .unwrap();
+    let job = events::jobs(&runtime, task.id()).await.unwrap().remove(0);
+    let batch = Batch::new(
+        1,
+        vec![
+            Member::new(
+                job.id,
+                job.generation,
+                job.file_id,
+                "0".into(),
+                false,
+                false,
+                false,
+            )
+            .unwrap(),
+        ],
+    )
+    .unwrap();
+    let event = store
+        .accept_events(&cron.target().binding, &batch)
+        .await
+        .unwrap();
+    let event_run = sync_runs::start_event_request(&runtime, &event)
+        .await
+        .unwrap();
+    library_requests::bind_run(&runtime, &event).await.unwrap();
+    assert_eq!(library_requests::verify_restore(&runtime).await.unwrap(), 3);
 
     let quota = accounts::quota_state(&runtime, saved.id())
         .await
@@ -458,6 +508,32 @@ async fn check_database(
             .mode,
         "FULL"
     );
+    let restored_event = store.get(event.id()).await.unwrap().unwrap();
+    assert_eq!(restored_event.events(), event.events());
+    assert_eq!(
+        sync_runs::get(&runtime, event_run.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .bfs_checkpoint,
+        Some(batch.checkpoint())
+    );
+    assert_eq!(
+        events::job(&runtime, task.id(), job.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .last_run_id,
+        Some(event.id())
+    );
+    sqlx::query("UPDATE library_requests SET event_batch=jsonb_set(event_batch,'{source_generation}','0') WHERE id=$1").bind(event.id()).execute(&runtime).await.unwrap();
+    assert!(library_requests::verify_restore(&runtime).await.is_err());
+    sqlx::query("UPDATE library_requests SET event_batch=$2 WHERE id=$1")
+        .bind(event.id())
+        .bind(serde_json::to_value(&batch).unwrap())
+        .execute(&runtime)
+        .await
+        .unwrap();
     let restored_cron = store.get(cron.id()).await.unwrap().unwrap();
     assert_eq!(restored_cron.cron(), cron.cron());
     assert_eq!(restored_cron.target(), cron.target());
@@ -482,7 +558,7 @@ async fn check_database(
         .await
         .unwrap();
     assert_eq!(due, 1_800_000_011);
-    assert_eq!(library_requests::verify_restore(&runtime).await.unwrap(), 2);
+    assert_eq!(library_requests::verify_restore(&runtime).await.unwrap(), 3);
     sqlx::query("UPDATE library_cron_cursors SET next_due=next_due+1 WHERE task_id=$1")
         .bind(task.id().as_uuid())
         .execute(&runtime)
@@ -503,7 +579,7 @@ async fn check_database(
         .execute(&runtime)
         .await
         .unwrap();
-    assert_eq!(library_requests::verify_restore(&runtime).await.unwrap(), 2);
+    assert_eq!(library_requests::verify_restore(&runtime).await.unwrap(), 3);
     sqlx::query("UPDATE library_requests SET manual_options=jsonb_set(manual_options,'{force}','\"bad\"') WHERE id=$1")
         .bind(request.id()).execute(&runtime).await.unwrap();
     assert!(library_requests::verify_restore(&runtime).await.is_err());
@@ -519,6 +595,16 @@ async fn check_database(
     sync_runs::finish_cancelled(&runtime, run.id).await.unwrap();
     store
         .update(request.id(), vane_library::State::Cancelled, None)
+        .await
+        .unwrap();
+    library_requests::cancel(&runtime, event.id())
+        .await
+        .unwrap();
+    sync_runs::finish_cancelled(&runtime, event_run.id)
+        .await
+        .unwrap();
+    store
+        .update(event.id(), vane_library::State::Cancelled, None)
         .await
         .unwrap();
     library_requests::cancel(&runtime, cron.id()).await.unwrap();

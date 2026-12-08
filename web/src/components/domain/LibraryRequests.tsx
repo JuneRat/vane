@@ -14,7 +14,7 @@ const states = {
   waiting: "等待执行", running: "正在执行", needs_review: "需要核对",
   succeeded: "已完成", failed: "执行失败", cancelled: "已取消",
 };
-const sources = { manual: "手动", webhook: "Webhook", organizer: "整理交接", scheduled: "目录轮转", cron: "增量定时", event: "事件" };
+const sources = { manual: "手动", webhook: "Webhook", organizer: "整理交接", scheduled: "目录轮转", cron: "增量定时", event: "事件目录核对", event_batch: "事件批次" };
 const issues: Record<string, string> = {
   capacity: "后台执行名额已满，空闲后继续",
   busy: "任务被其他工作占用，释放后继续",
@@ -52,7 +52,7 @@ export function LibraryRequests({ taskId, call, seconds, revision }: { taskId: s
       <ul className="divide-y divide-line">
         {query.data?.items.map(request => <li key={request.request_id} className="flex flex-wrap items-center justify-between gap-3 py-3">
           <div className="min-w-0 space-y-1">
-            <div className="flex flex-wrap items-center gap-2"><span className="min-w-0 wrap-anywhere text-sm">{sources[request.source]} · {(request.source === "cron" || request.manual?.mode === "INCREMENTAL") ? "增量扫描" : request.scope === "directory" ? "单层核对" : "递归扫描"} · {request.path || "/"}</span><Badge tone={tone(request)}>{label(request)}</Badge></div>
+            <div className="flex flex-wrap items-center gap-2"><span className="min-w-0 wrap-anywhere text-sm">{sources[request.source]} · {(request.source === "cron" || request.manual?.mode === "INCREMENTAL") ? "增量扫描" : request.scope === "selection" ? `${request.events?.members.length ?? 0} 条定点提示` : request.scope === "directory" ? "单层核对" : "递归扫描"} · {request.path || "/"}</span><Badge tone={tone(request)}>{label(request)}</Badge></div>
             <p className="font-mono text-[11px] text-muted">{request.request_id}</p>
             {request.issue && <p className="text-xs text-muted">{issues[request.issue] || request.issue}</p>}
           </div>
@@ -79,6 +79,7 @@ function RequestDetail({ endpoint, call, seconds, onChanged }: { endpoint: strin
         {!terminal(request) && <Button variant="danger" disabled={busy || request.cancel_requested} onClick={() => void act(() => call(endpoint + "/cancel", "POST"), "取消请求已受理")}>取消请求</Button>}
       </div>
       <DataList items={[["请求编号", request.request_id], ["目录", request.path || "/"], ["目录 ID", request.directory_id], ["来源", sources[request.source]], ["处理策略", request.actions === "upsert" ? "新增、更新与安全物化" : "完整观察后核对"], ["停用时运行一次", request.manual?.force ? "是" : "否"]]} />
+      {request.events && <Card title="事件目标"><ul className="space-y-2 text-xs">{request.events.members.map(member => <li key={member.job_id} className="wrap-anywhere">文件 ID {member.file_id} → 目录 ID {member.directory_id} · {member.recursive ? "子树" : "单层"}{member.requires_review ? " · 位置不确定，需核对" : ""}</li>)}</ul></Card>}
       {request.issue && <p role="status" className="text-sm text-warn">{issues[request.issue] || request.issue}</p>}
       {request.state === "needs_review" && <p className="text-xs text-muted">不会自动更换目标或重试。核对原因后取消本请求，再提交新请求。</p>}
       {query.data?.run ? <RunDetail run={query.data.run} pollSeconds={0} onUpdate={ignoreUpdate} /> : <p className="text-xs text-muted">{terminal(request) ? "本请求未启动扫描。" : "尚未分配运行，等待期间可以取消请求。"}</p>}

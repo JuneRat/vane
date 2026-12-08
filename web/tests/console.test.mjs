@@ -1507,3 +1507,25 @@ test("cron requests display their independent source and use durable cancellatio
   assert.equal(cancelled,1);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
 });
+
+test("event batch requests show precise selection and keep cancellation durable", async (t) => {
+  const request = {request_id:"018f1c72-0000-7000-8000-000000000096",run_id:"018f1c72-0000-7000-8000-000000000096",task_id:"a",path:"",directory_id:"0",source:"event_batch",scope:"selection",actions:"upsert",manual:null,events:{source_generation:2,members:[{job_id:"job-a",generation:1,file_id:"9223372036854775800",directory_id:"9223372036854775801",recursive:true,requires_review:false,known:true},{job_id:"job-b",generation:3,file_id:"103",directory_id:"0",recursive:false,requires_review:true,known:true}]},state:"waiting",issue:"capacity",cancel_requested:false};
+  let cancelled = 0;
+  const endpoint = `/api/v1/sync-tasks/a/library-requests/${request.request_id}`;
+  const page = await consolePage(t,{viewport:{width:390,height:844},handle(req) {
+    const path = new URL(req.url()).pathname;
+    if(path === "/api/v1/sync-tasks/a/library-requests") return {json:{items:[request],next_cursor:null}};
+    if(path === endpoint) return {json:{request,run:null}};
+    if(path === endpoint+"/cancel") { cancelled++; request.cancel_requested=true; return {status:202,json:request}; }
+  }});
+  await go(page,"tasks/a/sync");
+  await page.getByText("事件批次 · 2 条定点提示 · /",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"查看请求",exact:true}).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("文件 ID 9223372036854775800 → 目录 ID 9223372036854775801 · 子树",{exact:true}).waitFor();
+  await dialog.getByText("文件 ID 103 → 目录 ID 0 · 单层 · 位置不确定，需核对",{exact:true}).waitFor();
+  await dialog.getByRole("button",{name:"取消请求",exact:true}).click();
+  await dialog.getByText("正在取消",{exact:true}).waitFor();
+  assert.equal(cancelled,1);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+});

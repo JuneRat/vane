@@ -10,7 +10,7 @@ use vane_library::{
 #[derive(Clone)]
 pub struct PgStore(pub PgPool);
 #[derive(FromRow)]
-struct Row {
+pub(super) struct Row {
     id: Uuid,
     caller_id: Option<Uuid>,
     organizer_request_id: Option<Uuid>,
@@ -27,8 +27,9 @@ struct Row {
     actions: String,
     manual_options: Option<serde_json::Value>,
     cron_trigger: Option<serde_json::Value>,
+    event_batch: Option<serde_json::Value>,
 }
-fn decode(row: Row) -> Result<Request, Error> {
+pub(super) fn decode(row: Row) -> Result<Request, Error> {
     let target: Target = serde_json::from_value(row.target).map_err(|_| Error::Invalid)?;
     if row.format_version != 1
         || row.run_id.is_some_and(|id| id != row.id)
@@ -43,9 +44,10 @@ fn decode(row: Row) -> Result<Request, Error> {
         ("event", None, None) => Origin::Event,
         ("manual", None, None) => Origin::Manual,
         ("cron", None, None) => Origin::Cron,
+        ("event_batch", None, None) => Origin::EventBatch,
         _ => return Err(Error::Invalid),
     };
-    Request::restore_with_metadata(
+    Request::restore_with_events(
         row.id,
         origin,
         row.idempotency_key,
@@ -66,6 +68,10 @@ fn decode(row: Row) -> Result<Request, Error> {
             .transpose()
             .map_err(|_| Error::Invalid)?,
         row.cron_trigger
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| Error::Invalid)?,
+        row.event_batch
             .map(serde_json::from_value)
             .transpose()
             .map_err(|_| Error::Invalid)?,
@@ -184,7 +190,11 @@ impl Store for PgStore {
             Origin::Webhook(id) => Ok(client(&self.0, id)
                 .await?
                 .is_some_and(|c| c.enabled && c.task_id == request.target().binding.task_id)),
-            Origin::Scheduled | Origin::Event | Origin::Manual | Origin::Cron => Ok(true),
+            Origin::Scheduled
+            | Origin::Event
+            | Origin::Manual
+            | Origin::Cron
+            | Origin::EventBatch => Ok(true),
             Origin::Organizer => {
                 let saved = super::organizer_sync::get(&self.0, request.id())
                     .await
@@ -365,6 +375,9 @@ impl ManualStore for PgStore {
 /// Legacy run mode is an execution-adapter detail, independent of source/scope/actions.
 pub fn run_mode(request: &Request) -> vane_core::enums::SyncRunMode {
     use vane_core::enums::SyncRunMode;
+    if request.events().is_some() {
+        return SyncRunMode::Event;
+    }
     match request.scan_mode() {
         Some(ManualMode::Full) => SyncRunMode::Full,
         Some(ManualMode::Incremental) => SyncRunMode::Incremental,
@@ -404,6 +417,9 @@ pub async fn update(
     let mut tx = pool.begin().await.map_err(unavailable)?;
     sqlx::query("UPDATE library_requests SET status=$2,issue=$3,retry_after=now()+interval '2 seconds',updated_at=now() WHERE id=$1 AND status NOT IN ('succeeded','failed','cancelled')")
         .bind(id).bind(wire(state)?).bind(issue.map(wire).transpose()?).execute(&mut *tx).await.map_err(unavailable)?;
+    super::library_events::settle_in_tx(&mut tx, id, state)
+        .await
+        .map_err(unavailable)?;
     super::library_observations::settle_in_tx(&mut tx, id, state, issue.map(wire).transpose()?)
         .await
         .map_err(unavailable)?;
@@ -451,6 +467,10 @@ pub async fn bind_run(pool: &PgPool, request: &Request) -> Result<(), Error> {
     if n != 1 {
         return Err(Error::Changed);
     }
+    if request.events().is_some() {
+        sqlx::query("UPDATE task_event_jobs SET last_run_id=$1 WHERE library_request_id=$1 AND run_generation IS NOT NULL")
+            .bind(request.id()).execute(pool).await.map_err(unavailable)?;
+    }
     if request.origin() == Origin::Organizer {
         let saved = super::organizer_sync::get(pool, request.id())
             .await
@@ -486,7 +506,10 @@ pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
     super::library_cron::verify_restore(pool).await?;
     let has_cron: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='library_requests' AND column_name='cron_trigger')").fetch_one(pool).await?;
     let has_manual: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='library_requests' AND column_name='manual_options')").fetch_one(pool).await?;
-    let mode = if has_cron {
+    let has_events: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='library_requests' AND column_name='event_batch')").fetch_one(pool).await?;
+    let mode = if has_events {
+        "CASE WHEN q.source='event_batch' THEN 'EVENT' WHEN q.source='cron' THEN 'INCREMENTAL' WHEN q.source='manual' THEN q.manual_options->>'mode' ELSE 'PATH_TRIGGER' END"
+    } else if has_cron {
         "CASE WHEN q.source='cron' THEN 'INCREMENTAL' WHEN q.source='manual' THEN q.manual_options->>'mode' ELSE 'PATH_TRIGGER' END"
     } else if has_manual {
         "CASE WHEN q.source='manual' THEN q.manual_options->>'mode' ELSE 'PATH_TRIGGER' END"
@@ -535,6 +558,11 @@ pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
     } else {
         format!("{projection}, NULL::jsonb AS cron_trigger")
     };
+    let projection = if has_events {
+        projection
+    } else {
+        format!("{projection}, NULL::jsonb AS event_batch")
+    };
     let mut after: Option<Uuid> = None;
     let mut count = 0;
     loop {
@@ -558,6 +586,7 @@ pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
             {
                 return Err(DbError::invariant("invalid organizer library binding"));
             }
+            super::library_events::verify_request(pool, &request).await?;
             count += 1;
         }
     }

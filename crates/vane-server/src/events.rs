@@ -22,10 +22,8 @@ use vane_db::{
 use vane_drivers::open115::events::{
     EventClient, EventCookie, EventError, EventHint, changed_hints,
 };
-use vane_sync::{
-    Channel, Domain, RunStats,
-    events::{EventBatch, EventRequest},
-};
+use vane_library::events::{Batch, Member, Store};
+use vane_sync::{Channel, Domain, RunStats};
 
 pub(crate) struct Session {
     pub account: AccountId,
@@ -38,13 +36,11 @@ pub struct EventService {
     pub client: EventClient,
     pub(crate) sessions: Mutex<HashMap<Uuid, Session>>,
     running: AtomicBool,
-    sync_slots: Arc<tokio::sync::Semaphore>,
 }
 
 // The shared background lock budget is four; leave room for task locks
 // while account pollers still hold their AccountEvents sessions.
 const ACCOUNT_CONCURRENCY: usize = 2;
-const EVENT_SYNC_CONCURRENCY: usize = 4;
 impl EventService {
     pub fn new() -> Result<Self, EventError> {
         Ok(Self::with_client(EventClient::new()?))
@@ -54,7 +50,6 @@ impl EventService {
             client,
             sessions: Mutex::new(HashMap::new()),
             running: AtomicBool::new(false),
-            sync_slots: Arc::new(tokio::sync::Semaphore::new(EVENT_SYNC_CONCURRENCY)),
         }
     }
     pub fn spawn_tick(self: &Arc<Self>, app: Arc<App>) {
@@ -223,7 +218,7 @@ impl EventService {
                 if let Err(error) = self
                     .process_batch(
                         app,
-                        account,
+                        (account, source.generation),
                         &cookie,
                         TaskId::from_uuid(task),
                         &jobs,
@@ -343,7 +338,7 @@ impl EventService {
     async fn process_batch(
         &self,
         app: &Arc<App>,
-        account: AccountId,
+        source: (AccountId, i64),
         cookie: &EventCookie,
         task: TaskId,
         jobs: &[events::Job],
@@ -352,14 +347,24 @@ impl EventService {
             Result<vane_drivers::open115::events::CurrentObject, EventError>,
         >,
     ) -> Result<(), EventError> {
-        let Ok(sync_slot) = Arc::clone(&self.sync_slots).try_acquire_owned() else {
+        let (binding, _) = vane_db::repos::library_requests::binding(
+            &app.pool,
+            task.as_uuid(),
+            crate::library::revision(app),
+        )
+        .await
+        .map_err(|_| EventError::Transport)?;
+        let (account, source_generation) = source;
+        if binding.account_id != account.as_uuid() {
             return Ok(());
-        };
-        let mut requests = Vec::new();
-        let mut links = Vec::new();
+        }
+        let mut members = Vec::new();
         for job in jobs {
             let hint: EventHint =
                 serde_json::from_value(job.hint.clone()).map_err(|_| EventError::Protocol)?;
+            if hint.file_id != job.file_id {
+                return Err(EventError::Protocol);
+            }
             let position = if let Some(position) = positions.get(&hint.file_id) {
                 position.clone()
             } else {
@@ -371,25 +376,17 @@ impl EventService {
                 positions.insert(hint.file_id.clone(), position.clone());
                 position
             };
-            let (request, review) = match position {
+            let (directory_id, recursive, review) = match position {
                 Ok(object) => (
-                    EventRequest {
-                        directory_id: if object.is_dir {
-                            object.file_id
-                        } else {
-                            object.parent_id
-                        },
-                        recursive: object.is_dir,
+                    if object.is_dir {
+                        object.file_id
+                    } else {
+                        object.parent_id
                     },
+                    object.is_dir,
                     false,
                 ),
-                Err(EventError::Protocol) => (
-                    EventRequest {
-                        directory_id: hint.parent_id.clone(),
-                        recursive: false,
-                    },
-                    true,
-                ),
+                Err(EventError::Protocol) => (hint.parent_id.clone(), false, true),
                 Err(error) => return Err(error),
             };
             let known = vane_db::repos::media_files::get_by_file_id(&app.pool, task, &hint.file_id)
@@ -403,80 +400,30 @@ impl EventService {
             vane_db::repos::library_observations::prioritize(
                 &app.pool,
                 task.as_uuid(),
-                &request.directory_id,
+                &directory_id,
             )
             .await
             .map_err(|_| EventError::Transport)?;
-            links.push(events::BatchLink {
-                job_id: job.id,
-                generation: job.generation,
-                directory_id: request.directory_id.clone(),
-                requires_review: review,
-                known,
-            });
-            requests.push(request);
+            members.push(
+                Member::new(
+                    job.id,
+                    job.generation,
+                    job.file_id.clone(),
+                    directory_id,
+                    recursive,
+                    review,
+                    known,
+                )
+                .map_err(|_| EventError::Protocol)?,
+            );
         }
-        let reserved = match app
-            .engine
-            .try_reserve_event_batch(task, EventBatch { requests })
+        let batch = Batch::new(source_generation, members).map_err(|_| EventError::Protocol)?;
+        match vane_db::repos::library_requests::PgStore(app.pool.clone())
+            .accept_events(&binding, &batch)
             .await
         {
-            Ok(run) => run,
-            Err(
-                vane_sync::SyncError::Capacity(_)
-                | vane_sync::SyncError::TaskBusy(_)
-                | vane_sync::SyncError::TaskDisabled(_),
-            ) => {
-                for job in jobs {
-                    events::settle(&app.pool, job, None, true, None)
-                        .await
-                        .map_err(|_| EventError::Transport)?;
-                }
-                return Ok(());
-            }
-            Err(_) => {
-                for job in jobs {
-                    events::settle(&app.pool, job, None, false, Some(EventIssue::Failed))
-                        .await
-                        .map_err(|_| EventError::Transport)?;
-                }
-                return Ok(());
-            }
-        };
-        let run_id = reserved.run_id().ok_or(EventError::Protocol)?;
-        if events::attach_batch(&app.pool, run_id.as_uuid(), &links)
-            .await
-            .is_err()
-        {
-            // Admission already persisted the run. Release it as terminal while
-            // still holding the task lock so a transient link failure cannot
-            // strand RUNNING work until the next process restart.
-            let _ = vane_db::repos::sync_runs::finish(
-                &app.pool,
-                run_id,
-                SyncRunStatus::AbortedError,
-                Some("event batch membership could not be saved"),
-                &serde_json::json!({}),
-                None,
-            )
-            .await;
-            return Err(EventError::Transport);
-        }
-        // A paused run retains its membership. The scheduler can resume it after restart,
-        // and the next pass acknowledges precisely these generations from durable results.
-        let app = Arc::clone(app);
-        let runs = Arc::clone(&app.runs);
-        if let Err(reserved) = runs.spawn_with(reserved, move |reserved| async move {
-            let _sync_slot = sync_slot;
-            if let Err(error) = reserved.run().await {
-                tracing::warn!(account = %account, error = %error, "event-triggered sync run failed");
-            }
-            if let Err(error) = Self::reap(&app, account).await {
-                tracing::warn!(account = %account, error = %error, "event batch completion could not be recorded");
-            }
-        }) {
-            reserved.abandon().await.map_err(|_| EventError::Transport)?;
-            return Err(EventError::Transport);
+            Ok(_) | Err(vane_library::Error::Capacity | vane_library::Error::Changed) => {}
+            Err(_) => return Err(EventError::Transport),
         }
         Ok(())
     }

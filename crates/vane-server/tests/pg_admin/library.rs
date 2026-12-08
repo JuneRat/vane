@@ -8,6 +8,8 @@ use vane_server::library::{dispatch_for_test, suspend_for_test};
 mod cli;
 #[path = "library_cron.rs"]
 mod cron;
+#[path = "library_events.rs"]
+mod events;
 
 async fn request(
     app: &Arc<vane_server::App>,

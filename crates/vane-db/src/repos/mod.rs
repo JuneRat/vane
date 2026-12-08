@@ -25,6 +25,7 @@ pub mod route_config;
 pub mod settings;
 
 pub mod library_cron;
+pub mod library_events;
 pub mod library_requests;
 pub mod proxy_grants;
 

@@ -180,6 +180,27 @@ pub async fn start_scan_request(
     .await
 }
 
+/// Allocate the request's exact selection; ownership is independent of queue members.
+pub async fn start_event_request(pool: &PgPool, request: &vane_library::Request) -> Result<NewRun> {
+    let batch = request
+        .events()
+        .ok_or_else(|| DbError::invariant("event selection required"))?;
+    allocate_run(
+        pool,
+        TaskId::from_uuid(request.target().binding.task_id),
+        SyncRunMode::Event,
+        0,
+        0,
+        Some(&batch.checkpoint()),
+        Allocation {
+            id: request.id(),
+            scope_path: Some(""),
+            requested_target_id: Some(&request.target().directory_id),
+        },
+    )
+    .await
+}
+
 struct Allocation<'a> {
     id: Uuid,
     scope_path: Option<&'a str>,
@@ -218,7 +239,7 @@ async fn allocate_run(
     .bind(checkpoint)
     .bind(allocation.scope_path)
     .bind(allocation.requested_target_id)
-    .bind(if checkpoint.and_then(|v|v.get("directory_observation")).and_then(Value::as_bool)==Some(true) {"directory"} else {"subtree"})
+    .bind(if checkpoint.and_then(|v|v.get("directory_observation")).and_then(Value::as_bool)==Some(true) {"directory"} else if mode==SyncRunMode::Event && allocation.requested_target_id.is_some() {"selection"} else {"subtree"})
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

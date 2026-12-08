@@ -6,6 +6,7 @@ use crate::Error;
 pub enum Scope {
     Subtree,
     Directory,
+    Selection,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -104,6 +105,7 @@ impl Progress {
 
 pub fn contains(scope: Scope, directory: &str, path: &str) -> bool {
     match scope {
+        Scope::Selection => false, // A selection is not continuous coverage of any path.
         Scope::Directory => path.rsplit_once('/').map_or("", |(parent, _)| parent) == directory,
         Scope::Subtree => {
             directory.is_empty()

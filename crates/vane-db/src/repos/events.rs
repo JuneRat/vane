@@ -168,8 +168,8 @@ pub async fn due_jobs(pool: &PgPool, account: AccountId) -> Result<Vec<Job>> {
         SELECT j.*, CASE WHEN j.hint->>'is_dir'='true' THEN j.file_id
             ELSE COALESCE(j.hint->>'parent_id',j.file_id) END AS target
         FROM task_event_jobs j JOIN sync_tasks t ON t.id=j.task_id
-        WHERE t.account_id=$1 AND t.enabled=TRUE AND j.pending=TRUE AND j.run_generation IS NULL
-            AND NOT EXISTS(SELECT 1 FROM sync_runs r WHERE r.task_id=t.id AND r.status=ANY($2::varchar[]))
+        WHERE t.account_id=$1 AND t.enabled=TRUE AND t.retired_at IS NULL AND j.pending=TRUE AND j.run_generation IS NULL
+            AND NOT EXISTS(SELECT 1 FROM library_requests q WHERE q.task_id=t.id AND q.source='event_batch' AND q.status NOT IN ('succeeded','failed','cancelled'))
     ), ready AS (
         SELECT task_id,target,MIN(pending_since) AS oldest FROM waiting GROUP BY task_id,target
         HAVING MIN(next_attempt_at)<=NOW() AND
@@ -181,7 +181,7 @@ pub async fn due_jobs(pool: &PgPool, account: AccountId) -> Result<Vec<Job>> {
       FROM waiting j JOIN ready r ON r.task_id=j.task_id AND r.target=j.target
         JOIN tasks t ON t.task_id=j.task_id
       WHERE j.next_attempt_at<=NOW() ORDER BY t.oldest,j.pending_since,j.id LIMIT 64")
-      .bind(account.as_uuid()).bind(vec![SyncRunStatus::Running.as_str(),SyncRunStatus::PausedCooldown.as_str()]).fetch_all(pool).await?)
+      .bind(account.as_uuid()).fetch_all(pool).await?)
 }
 pub async fn jobs(pool: &PgPool, task: TaskId) -> Result<Vec<Job>> {
     Ok(sqlx::query_as("SELECT id,task_id,file_id,hint,generation,pending,needs_review,issue_code,last_run_id,pending_since,observed_at FROM task_event_jobs WHERE task_id=$1 AND (pending OR needs_review) ORDER BY updated_at DESC,id DESC LIMIT 100").bind(task.as_uuid()).fetch_all(pool).await?)
@@ -299,7 +299,7 @@ pub async fn finished_links(pool: &PgPool, account: AccountId) -> Result<Vec<Lin
     Ok(sqlx::query_as("SELECT j.id,j.last_run_id AS run_id,j.run_generation,
         j.run_directory_id AS directory_id,j.run_requires_review AS requires_review,j.run_known AS known,r.status,r.stats
         FROM task_event_jobs j JOIN sync_tasks t ON t.id=j.task_id JOIN sync_runs r ON r.id=j.last_run_id
-        WHERE t.account_id=$1 AND j.run_generation IS NOT NULL AND r.status<>ALL($2::varchar[])
+        WHERE t.account_id=$1 AND j.library_request_id IS NULL AND j.run_generation IS NOT NULL AND r.status<>ALL($2::varchar[])
         ORDER BY j.pending_since,j.id LIMIT 128")
         .bind(account.as_uuid()).bind(vec![SyncRunStatus::Running.as_str(),SyncRunStatus::PausedCooldown.as_str()])
         .fetch_all(pool).await?)

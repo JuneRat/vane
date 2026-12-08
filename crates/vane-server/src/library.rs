@@ -235,11 +235,25 @@ impl Materializer for Executor<'_> {
                     stats.unsupported_renames,
                     stats.skipped_no_play_key,
                     stats.unknown_parent_skipped,
-                    stats.cross_root_skipped,
+                    if request.events().is_some() {
+                        0
+                    } else {
+                        stats.cross_root_skipped
+                    },
                 ]
                 .iter()
                 .any(|count| *count > 0);
-                if incomplete {
+                let event_review = request.events().is_some_and(|batch| {
+                    batch.members().iter().any(|m| {
+                        m.requires_review()
+                            || (m.known()
+                                && stats
+                                    .event_outside_directories
+                                    .iter()
+                                    .any(|id| id == m.directory_id()))
+                    })
+                });
+                if incomplete || event_review {
                     Completion::Incomplete
                 } else {
                     Completion::Complete

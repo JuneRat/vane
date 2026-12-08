@@ -4,7 +4,7 @@
 
 ## 现有存储范围
 
-现有后端使用 PostgreSQL 18。本地迁移范围已经到 `0001–0031`；“核心 10 表 + 预热表”仅描述早期阶段，不是当前全部持久化内容。
+现有后端使用 PostgreSQL 18。本地迁移范围已经到 `0001–0032`；“核心 10 表 + 预热表”仅描述早期阶段，不是当前全部持久化内容。
 
 | 数据分组 | 主要对象 | 保存的事实 |
 | --- | --- | --- |
@@ -12,7 +12,7 @@
 | 应用与媒体配置 | application_settings、media_servers、task_media_servers、route_config_state | 设置覆盖、媒体实例、任务内容绑定和路由修订 |
 | 受管目录与文件 | sync_tasks、cloud_dirs、media_files | 同步策略、远端目录观察和本地受管登记 |
 | 运行与缺失处置 | sync_runs、sync_run_items、pending_deletes | 运行、页级暂存、断点与删除审批依据 |
-| 事件 | account_event_sources、task_event_jobs、task_event_totals | 事件凭据/覆盖观察、待核对提示和独立累计统计 |
+| 事件 | account_event_sources、task_event_jobs、task_event_totals | 事件凭据/覆盖观察、待核对提示、持久请求关联和独立累计统计 |
 | 预热 | task_prewarm、prewarm_targets | 预热配置、进度与新入库意向 |
 | 整理 | organizer_rules、organizer_runs、organizer_executions | 规则、不可变预演与执行证据 |
 | R1 持久受理 | library_clients、library_requests、sync_tasks.library_generation | 单任务调用凭据摘要、固定目标、幂等身份、请求生命周期与绑定代次 |
@@ -26,6 +26,8 @@
 R3 迁移 `0029` 扩展 `resources` 策略修订发布并为未完成整理记录增加索引。新建整理 journal 在短事务中与当前积压上限原子检查；不删除已有记录。字段与状态映射见[资源准入](resource-admission.md)。
 
 近期日志、部分播放观测与节点在线状态属于进程内缓存，数据库备份不包含这些观测。
+
+R4 第四批迁移 `0032` 增加事件批次元数据、目标集合范围和提示请求关联；受理、成员占用与结算均保持事务原子性，旧运行不转换。规则见[事件批次契约](library-requests.md#事件批次持久受理r4-第四批)。
 
 R4 第三批迁移 `0031` 增加任务调度代次、增量 cron 游标及请求触发元数据；游标与受理事务原子提交，旧运行不转换。规则见[增量 cron 契约](library-requests.md#增量-cron-持久受理r4-第三批)。
 
@@ -62,6 +64,7 @@ R3 media 域沿用 `media_servers`、`task_media_servers`、`task_prewarm` 和 `
 | 0029（本地原型） | 可配置网盘限流与后台容量策略发布、未完成整理索引；新建 journal 与积压检查原子提交 |
 | 0030（本地原型） | 手动来源、扫描选项和幂等键；请求固定 FULL/INCREMENTAL 运行，原请求和旧运行不改写 |
 | 0031（本地原型） | cron 来源及触发元数据、任务调度代次、持久游标；一任务至多一个未终结 cron 请求，固定 INCREMENTAL 根更新 |
+| 0032（本地原型） | event_batch 来源、selection 范围及受检成员快照；提示与请求原子关联，固定 EVENT 运行与代次结算 |
 
 既有部署维护使用匹配的迁移历史和校验和，由维护身份执行迁移并授予运行权限；常驻进程使用受限身份。操作步骤见[既有升级流程](upgrade-0.4.md)。
 

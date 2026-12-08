@@ -22,7 +22,7 @@
 | 115 变化发现与云下载 | [事件协议与限制](open115-events.md)、[云下载任务](open115-offline-tasks.md) |
 | 收件箱整理 | [业务契约](inbox-organizer.md)、[写接口协议实测](open115-organizer.md)、[未发布的格式扩展](inbox-organizer-formats.md)、[部署与恢复](inbox-organizer-deployment.md)、[R3 核验与显式处置](organizer-disposition.md) |
 | 播放与媒体集成 | [R3 media 域与后台准入](media-integration.md)、[R2 节点授权](proxy-grants.md)、[Jellyfin 网页播放](jellyfin-web-playback.md)、[MediaInfo 预热与保存器边界](mediainfo-prewarm.md)、[客户端验收](client-acceptance.md) |
-| 外部触发与规则 | [持久入库请求、手动扫描与增量 cron](library-requests.md)、 [Webhook 接入](ecosystem-triggers.md)、[规则样例试跑](rule-previews.md) |
+| 外部触发与规则 | [持久入库请求、手动扫描、增量 cron 与事件批次](library-requests.md)、 [Webhook 接入](ecosystem-triggers.md)、[规则样例试跑](rule-previews.md) |
 | 自动核对与覆盖 | [R3 目录观察与自动缺失处置](library-reconciliation.md) |
 | 请求速率与后台容量 | [共享限流、后台份额和整理准入](resource-admission.md) |
 | 管理与授权 | [日常策略设置](admin-policies.md)、[浏览器会话](browser-sessions.md)、[管理 CLI](admin-cli.md)、[R3 退役和历史保留](resource-lifecycle.md) |

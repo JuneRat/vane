@@ -1234,6 +1234,9 @@ impl SyncEngine {
         self: &Arc<Self>,
         request: &vane_library::Request,
     ) -> Result<PathRequestAdmission> {
+        if request.events().is_some() {
+            return self.try_reserve_event_request(request).await;
+        }
         if request.scan_mode().is_some() {
             return self.try_reserve_scan_request(request).await;
         }
@@ -1407,6 +1410,99 @@ impl SyncEngine {
                     ))?
                 };
                 sync_runs::start_scan_request(&self.pool, request, &initial).await?;
+                setup.admitted = sync_runs::get(&self.pool, run_id).await?;
+            }
+            Ok(Some(setup))
+        }
+        .await;
+        match admission {
+            Ok(Some(setup)) => Ok(PathRequestAdmission::Reserved(Box::new(ReservedRun {
+                _capacity: capacity,
+                engine: Arc::clone(self),
+                setup,
+                guard,
+            }))),
+            Ok(None) => {
+                guard.unlock().await?;
+                Ok(PathRequestAdmission::Settled(run_id))
+            }
+            Err(error) => {
+                guard.unlock().await?;
+                Err(error)
+            }
+        }
+    }
+
+    async fn try_reserve_event_request(
+        self: &Arc<Self>,
+        request: &vane_library::Request,
+    ) -> Result<PathRequestAdmission> {
+        let target = request.target();
+        let task = TaskId::from_uuid(target.binding.task_id);
+        let run_id = SyncRunId::from_uuid(request.id());
+        let mode = SyncRunMode::Event;
+        let batch = request
+            .events()
+            .ok_or_else(|| SyncError::Inconsistent("event selection required".into()))?;
+        let capacity = self.capacity.try_acquire().map_err(SyncError::Capacity)?;
+        let guard = self.try_lock_task(task).await?;
+        let admission = async {
+            let existing = sync_runs::get(&self.pool, run_id).await?;
+            if let Some(row) = &existing {
+                if row.task_id != task.as_uuid()
+                    || row.mode()? != mode
+                    || row.library_scope()? != vane_library::Scope::Selection
+                    || row.scope_path.as_deref() != Some(&target.relative_path)
+                    || row.requested_target_id.as_deref() != Some(&target.directory_id)
+                {
+                    return Err(SyncError::Inconsistent("event run binding mismatch".into()));
+                }
+                if !matches!(
+                    row.status()?,
+                    SyncRunStatus::Running | SyncRunStatus::PausedCooldown
+                ) {
+                    return Ok(None);
+                }
+                if row.bfs_checkpoint.as_ref() != Some(&batch.checkpoint()) {
+                    return Err(SyncError::Inconsistent(
+                        "event selection checkpoint mismatch".into(),
+                    ));
+                }
+            }
+            if sync_runs::has_other_unsettled(&self.pool, task, run_id).await? {
+                return Err(SyncError::TaskBusy(task));
+            }
+            let mut setup = self
+                .prepare_run_for(
+                    task,
+                    RunOptions {
+                        mode,
+                        force: false,
+                        ..RunOptions::default()
+                    },
+                    None,
+                    Some(run_id),
+                )
+                .await?;
+            if accounts::quota_state(&self.pool, setup.task.account_id())
+                .await?
+                .is_some_and(|q| {
+                    q.sync_cooldown_until
+                        .is_some_and(|until| until > OffsetDateTime::now_utc())
+                })
+            {
+                return Err(SyncError::CoolingDown(task));
+            }
+            if !setup.driver.capabilities().ancestor_chain {
+                return Err(SyncError::Unsupported(
+                    "event sync requires ancestor chains".into(),
+                ));
+            }
+            if let Some(row) = existing {
+                setup.paused = Some(row.clone());
+                setup.admitted = Some(row);
+            } else {
+                sync_runs::start_event_request(&self.pool, request).await?;
                 setup.admitted = sync_runs::get(&self.pool, run_id).await?;
             }
             Ok(Some(setup))

@@ -3,6 +3,7 @@ use uuid::Uuid;
 use vane_core::{ids::FileId, path::validate_relative_path};
 pub use vane_jobs::State;
 pub mod dispatch;
+pub mod events;
 pub mod observation;
 pub mod schedule;
 pub use observation::{Actions, Scope};
@@ -132,6 +133,7 @@ pub enum Origin {
     Event,
     Manual,
     Cron,
+    EventBatch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -182,6 +184,7 @@ pub struct Request {
     actions: Actions,
     manual: Option<ManualOptions>,
     cron: Option<schedule::Trigger>,
+    events: Option<events::Batch>,
 }
 impl Request {
     pub fn new(
@@ -290,13 +293,51 @@ impl Request {
         manual: Option<ManualOptions>,
         cron: Option<schedule::Trigger>,
     ) -> Result<Self, Error> {
+        Self::restore_with_events(
+            id,
+            origin,
+            key,
+            target,
+            state,
+            issue,
+            cancel_requested,
+            scope,
+            actions,
+            manual,
+            cron,
+            None,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore_with_events(
+        id: Uuid,
+        origin: Origin,
+        key: String,
+        target: Target,
+        state: State,
+        issue: Option<Issue>,
+        cancel_requested: bool,
+        scope: Scope,
+        actions: Actions,
+        manual: Option<ManualOptions>,
+        cron: Option<schedule::Trigger>,
+        events: Option<events::Batch>,
+    ) -> Result<Self, Error> {
         validate_key(&key)?;
-        if (origin == Origin::Manual) != manual.is_some()
+        if (origin == Origin::EventBatch) != events.is_some()
+            || (scope == Scope::Selection) != events.is_some()
+            || (origin == Origin::Manual) != manual.is_some()
             || (origin == Origin::Cron) != cron.is_some()
         {
             return Err(Error::Invalid);
         }
-        if manual.is_some() || cron.is_some() {
+        if let Some(batch) = &events {
+            target.validate_scope(Scope::Directory)?;
+            if !target.relative_path.is_empty() || actions != Actions::Upsert || key != batch.key()
+            {
+                return Err(Error::Invalid);
+            }
+        } else if manual.is_some() || cron.is_some() {
             // Only explicitly validated scan origins can select the task root.
             target.validate_scope(if target.relative_path.is_empty() {
                 Scope::Directory
@@ -337,6 +378,7 @@ impl Request {
             actions,
             manual,
             cron,
+            events,
         })
     }
     pub fn id(&self) -> Uuid {
@@ -349,7 +391,8 @@ impl Request {
             | Origin::Scheduled
             | Origin::Event
             | Origin::Manual
-            | Origin::Cron => None,
+            | Origin::Cron
+            | Origin::EventBatch => None,
         }
     }
     pub fn origin(&self) -> Origin {
@@ -366,6 +409,9 @@ impl Request {
     }
     pub fn cron(&self) -> Option<&schedule::Trigger> {
         self.cron.as_ref()
+    }
+    pub fn events(&self) -> Option<&events::Batch> {
+        self.events.as_ref()
     }
     /// Scan strategy is independent of who admitted the request.
     pub fn scan_mode(&self) -> Option<ManualMode> {

@@ -39,7 +39,10 @@ where
 
 async fn wait_background_runs(app: &Arc<App>) {
     tokio::time::timeout(Duration::from_secs(10), async {
-        while app.runs.active() > 0 {
+        loop {
+            let ids: Vec<uuid::Uuid>=sqlx::query_scalar("SELECT id FROM library_requests WHERE source='event_batch' AND status IN ('waiting','running')").fetch_all(&app.pool).await.unwrap();
+            for id in &ids { vane_server::library::dispatch_for_test(app,*id).await.unwrap(); }
+            if ids.is_empty() && app.runs.active()==0 { break; }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
@@ -98,6 +101,7 @@ async fn slow_event_poll_does_not_delay_another_accounts_observation() {
 async fn slow_event_sync_runs_in_background_and_releases_the_account_lock() {
     with_event_database(|pool| async move {
         let (fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
+        vane_server::library::suspend_for_test(&fx.app).await;
         // This test measures dispatch latency separately from configurable wire pacing.
         assert_eq!(admin_call(fx.app.clone(), "PUT", "/api/v1/settings/policies/resources", Some(TOKEN), Some(serde_json::json!({"expected_version":null,"value":{"event_qps":100}}))).await.0, 200);
         let account = create_account(&fx.app, "slow-sync").await;
@@ -116,7 +120,7 @@ async fn slow_event_sync_runs_in_background_and_releases_the_account_lock() {
             .expect(1).mount(&wire).await;
         Mock::given(path("/files/get_info"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"state":true,"data":[{"fid":"101","cid":"0","n":"Slow.mkv"}]})))
-            .expect(2).mount(&wire).await;
+            .expect(1).mount(&wire).await;
         set_listing(&fx.storage, vec![sfile("101", "Slow.mkv", 700 * 1024 * 1024, "slow-pick")]);
         fx.app.events.tick(&fx.app).await.unwrap();
         sqlx::query("UPDATE task_event_jobs SET observed_at=NOW()-INTERVAL '16 seconds' WHERE task_id=$1")
@@ -129,12 +133,15 @@ async fn slow_event_sync_runs_in_background_and_releases_the_account_lock() {
         let pending: (bool, bool, Option<String>) = sqlx::query_as("SELECT pending,needs_review,issue_code FROM task_event_jobs WHERE task_id=$1")
             .bind(task.as_uuid()).fetch_one(&pool).await.unwrap();
         assert_eq!(pending, (true, false, None));
+        let request: uuid::Uuid=sqlx::query_scalar("SELECT id FROM library_requests WHERE task_id=$1 AND source='event_batch'").bind(task.as_uuid()).fetch_one(&pool).await.unwrap();
+        vane_server::library::dispatch_for_test(&fx.app,request).await.unwrap();
         drop(first);
         drop(second);
         sqlx::query("UPDATE task_event_jobs SET next_attempt_at=NOW() WHERE task_id=$1")
             .bind(task.as_uuid()).execute(&pool).await.unwrap();
         set_listing_delay(&fx.storage, Duration::from_secs(3));
         tokio::time::timeout(Duration::from_secs(1), fx.app.events.tick(&fx.app)).await.unwrap().unwrap();
+        vane_server::library::dispatch_for_test(&fx.app,request).await.unwrap();
         assert_eq!(fx.app.runs.active(), 1);
         let guard = fx.app.locks.try_acquire(LockDomain::AccountEvents, account.as_uuid()).await.unwrap().unwrap();
         guard.unlock().await.unwrap();
@@ -488,7 +495,7 @@ async fn event_worker_batches_sibling_files_and_exposes_scoped_metrics() {
 
 #[tokio::test]
 #[ignore]
-async fn restarted_event_service_settles_a_batch_resumed_by_the_scheduler() {
+async fn restarted_event_service_settles_an_explicitly_resumed_legacy_batch() {
     with_event_database(|pool| async move {
         let (fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
         let account = create_account(&fx.app, &format!("reap-{}", fx.tag)).await;

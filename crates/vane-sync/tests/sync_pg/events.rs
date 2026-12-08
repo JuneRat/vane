@@ -755,7 +755,7 @@ async fn event_batch_membership_survives_pause_and_fences_new_generations() {
 
 #[tokio::test]
 #[ignore]
-async fn event_due_work_limits_tasks_and_hints_and_skips_busy_tasks() {
+async fn event_due_work_limits_tasks_and_hints_without_dropping_busy_tasks() {
     let Some((key, a, t, _, _, engine, _dir)) = setup().await else {
         return;
     };
@@ -810,12 +810,12 @@ async fn event_due_work_limits_tasks_and_hints_and_skips_busy_tasks() {
     )
     .await
     .unwrap();
-    assert!(
-        events::due_jobs(&engine.pool, a.id())
-            .await
-            .unwrap()
-            .iter()
-            .all(|j| j.task_id != t.id().as_uuid())
+    // A running legacy task no longer removes hints from durable admission.
+    // Execution waits behind that run after the request is accepted.
+    let after_busy = events::due_jobs(&engine.pool, a.id()).await.unwrap();
+    assert_eq!(
+        after_busy.iter().map(|j| j.id).collect::<Vec<_>>(),
+        due.iter().map(|j| j.id).collect::<Vec<_>>()
     );
     sync_runs::finish(
         &engine.pool,
