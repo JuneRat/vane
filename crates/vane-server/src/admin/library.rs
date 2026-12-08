@@ -187,6 +187,7 @@ pub(super) async fn submit(
         request.replay(&body.path).map_err(error)?;
         return Ok((StatusCode::ACCEPTED, Json(view(&request))));
     }
+    vane_db::repos::recovery::require(&state.app.pool).await?;
     let (binding, enabled) = repo::binding(
         &state.app.pool,
         caller.task_id,

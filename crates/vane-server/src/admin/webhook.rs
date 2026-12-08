@@ -117,6 +117,7 @@ pub(super) async fn trigger_path(
             vane_core::metrics::webhook("unauthorized");
         }
     })?;
+    vane_db::repos::recovery::require(&state.app.pool).await?;
     let Json(body) =
         body.ok_or_else(|| ApiError::bad_request("a JSON body with `path` is required"))?;
     let task = match body.task_id {

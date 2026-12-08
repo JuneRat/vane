@@ -78,6 +78,9 @@ impl EventService {
         });
     }
     pub async fn tick(&self, app: &Arc<App>) -> crate::Result<()> {
+        if !vane_db::repos::recovery::allowed(&app.pool).await? {
+            return Ok(());
+        }
         events::mark_coverage_gaps(&app.pool).await?;
         let ids = events::enabled_accounts(&app.pool).await?;
         let mut results = stream::iter(ids)

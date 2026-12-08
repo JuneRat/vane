@@ -230,6 +230,12 @@ impl Scheduler {
 
     /// One pass: refresh-token expiry housekeeping, then dispatch.
     pub async fn tick(&self) {
+        if !vane_db::repos::recovery::allowed(&self.app.pool)
+            .await
+            .unwrap_or(false)
+        {
+            return;
+        }
         self.app.events.spawn_tick(Arc::clone(&self.app));
         let cfg = self.app.cfg();
         for result in [

@@ -90,3 +90,7 @@ docker compose -f docker-compose.yml -f docker-compose.override.yml -f docs/exam
 ## R3 本地处置格式增量
 
 迁移 `0026` 新增[显式终止记录](organizer-disposition.md)，备份计数和只读恢复核验包含该表、原 journal 与关闭修订的审计。旧二进制不具备关闭后拒绝恢复的约束，不能将含有效处置事实的数据库直接交给旧执行器。此增量尚未部署；未处置的未知写入保持占用，恢复到处置前的备份也恢复当时占用。R3 第八批的 `abandon_reviewed` version=2 保存独立的核验与管理员决定，原 IN_FLIGHT 仍保留；恢复必须使用理解该格式及其准入约束的配套二进制，见[处置契约](organizer-disposition.md#未知写入的只读核验与处置)。
+
+## R3 旧备份接管增量
+
+本地迁移 0028 将实际后台准入与 `verify-restore` 的只读格式检查分开。正式恢复配套原型时，必须在启动 core 前执行 `vane prepare-recovery`；整理执行/续跑在保护期内拒绝，未知写入核验和显式终止仍可使用。取消/处置与当前账号、根、媒体绑定核验后才能确认开放，详见[恢复准入](recovery-admission.md)。此增量尚不代表已有部署已升级。

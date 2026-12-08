@@ -140,6 +140,7 @@ struct PendingPersist {
 /// Orchestrates refreshes and runs the error-code state machine.
 #[derive(Clone)]
 pub struct TokenOrchestrator {
+    admission: Option<sqlx::PgPool>,
     store: Arc<dyn CredentialStore>,
     drivers: DriverRegistry,
     directory: Arc<dyn AccountDirectory>,
@@ -181,7 +182,13 @@ impl TokenOrchestrator {
             pending: Arc::new(Mutex::new(HashMap::new())),
             refreshes: Arc::new(crate::RunRegistry::default()),
             journal: None,
+            admission: None,
         }
+    }
+
+    pub(crate) fn with_admission(mut self, pool: sqlx::PgPool) -> Self {
+        self.admission = Some(pool);
+        self
     }
 
     /// Production bootstrap must enable durable recovery before any refresh.
@@ -546,6 +553,11 @@ impl TokenOrchestrator {
         account_id: AccountId,
         reason: RefreshReason,
     ) -> OrchestratorResult<(Credentials, u64)> {
+        if let Some(pool) = &self.admission {
+            vane_db::repos::recovery::require(pool)
+                .await
+                .map_err(|_| OrchestrationError::AdmissionDenied)?;
+        }
         self.ensure_usable(account_id).await?;
         let buffered = self.try_persist_pending(account_id).await?;
         let latest = if let Some((credentials, token_version)) = buffered {
@@ -788,6 +800,14 @@ impl TokenOrchestrator {
             .get(&account_id)
             .cloned();
         let Some(p) = pending else { return Ok(None) };
+        if let Some(pool) = &self.admission
+            && !vane_db::repos::recovery::allowed(pool)
+                .await
+                .map_err(|_| OrchestrationError::AdmissionDenied)?
+        {
+            return Ok(None);
+        }
+
         let journal_error = self.save_pending(account_id, &p).err();
         match self
             .store

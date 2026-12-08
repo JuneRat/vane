@@ -4,7 +4,7 @@
 
 ## 现有存储范围
 
-现有后端使用 PostgreSQL 18。本地迁移范围已经到 `0001–0027`；“核心 10 表 + 预热表”仅描述早期阶段，不是当前全部持久化内容。
+现有后端使用 PostgreSQL 18。本地迁移范围已经到 `0001–0028`；“核心 10 表 + 预热表”仅描述早期阶段，不是当前全部持久化内容。
 
 | 数据分组 | 主要对象 | 保存的事实 |
 | --- | --- | --- |
@@ -20,6 +20,7 @@
 | R2 整理占用 | organizer_task_claims、organizer_claim_scopes | 已预约任务、冻结的归档身份与范围；中断后持续保护 |
 | R3 目录证据 | library_observations、library_observation_objects、library_coverage、library_missing | 单层分页事实、独立耗尽标记、覆盖缺口与逐对象缺失宽限；见[核对契约](library-reconciliation.md) |
 | R3 整理处置 | organizer_execution_dispositions | 无在途终止或未知写入核验后的独立处置、关闭修订、journal 摘要与核验事实；保留原日志与 claims，见[处置契约](organizer-disposition.md) |
+| R3 恢复准入 | recovery_admission、recovery_admission_audit | 显式恢复代次、持久保护与开放审计；见[恢复准入](recovery-admission.md) |
 | 整理审计与交接 | organizer_execution_checkpoints、organizer_execution_controls、organizer_sync_completions、organizer_sync_requests | 控制记录、逐步审计、已完成归档及固定入库请求 |
 
 近期日志、部分播放观测与节点在线状态属于进程内缓存，数据库备份不包含这些观测。
@@ -51,6 +52,7 @@ R3 media 域沿用 `media_servers`、`task_media_servers`、`task_prewarm` 和 `
 | 0025（本地原型） | 来源/范围/动作策略、单层观察与轮转、受门控自动清理；完整 R3 尚未验收 |
 | 0026（本地原型） | 未完成整理的显式终止、修订栅栏及审计；无 IN_FLIGHT 才解除占用，不产生完成交接 |
 | 0027（本地原型） | 任务/规则永久退役、规则独立启停开关、已完成观察和整理审计明细归档；保留根与历史身份 |
+| 0028（本地原型） | 旧备份恢复后的持久保护、当前绑定核验、显式开放与审计；原业务记录不由迁移改写 |
 
 既有部署维护使用匹配的迁移历史和校验和，由维护身份执行迁移并授予运行权限；常驻进程使用受限身份。操作步骤见[既有升级流程](upgrade-0.4.md)。
 
@@ -67,7 +69,7 @@ R3 media 域沿用 `media_servers`、`task_media_servers`、`task_prewarm` 和 `
 - [core 恢复后的 proxy 收敛](operations-p2.md#core-独立恢复后的-proxy-收敛)。
 - [整理部署与恢复](inbox-organizer-deployment.md)。
 
-恢复旧时间点不会撤销此后已经发生的文件操作、网盘变更或凭据轮换。新架构将恢复模式、未知副作用核验和节点重新就绪纳入统一设计，见[恢复目标](prototype-architecture-redesign.md#9-生命周期与恢复)。
+恢复旧时间点不会撤销此后已经发生的文件操作、网盘变更或凭据轮换。本地 R3 已实现[显式恢复保护与写入准入](recovery-admission.md)：恢复/migrate 后、启动 core 前执行 `prepare-recovery`，再核验和确认开放；不会自动识别任意手工还原。节点重新就绪仍按独立契约判断，见[恢复目标](prototype-architecture-redesign.md#9-生命周期与恢复)。
 
 ## R3 资源退役与历史归档
 

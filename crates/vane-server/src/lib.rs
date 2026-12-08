@@ -31,6 +31,7 @@ mod organizer;
 pub mod organizer_execution;
 pub mod organizer_sync;
 pub mod prewarm;
+pub mod recovery;
 pub mod resolver;
 pub mod scheduler;
 pub mod sidecar;

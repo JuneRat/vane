@@ -1,3 +1,4 @@
+import { RecoveryAdmission } from "../components/domain/RecoveryAdmission";
 import { Badge } from "../components/ui/Badge";
 import { ButtonLink } from "../components/ui/Button";
 import { EmptyState } from "../components/ui/EmptyState";
@@ -107,6 +108,7 @@ export function OverviewPage() {
 
   return (
     <div className="space-y-5">
+      {overview.recovery?.held && <RecoveryAdmission key={overview.recovery.epoch} />}
       <InitializationChecklist
         overview={overview}
         settings={settings.data}

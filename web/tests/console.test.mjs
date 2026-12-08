@@ -3,6 +3,48 @@ import { mkdir, readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { chromium } from "playwright-core";
 
+test("restored database admission stays blocked until review and explicit confirmation", async (t) => {
+  const epoch = "018f1c72-0000-7000-8000-000000000001";
+  const recovery = { epoch, held: true, evidence_hash: null };
+  const calls = [];
+  let blocked = true;
+  const page = await consolePage(t, {
+    viewport: { width: 390, height: 844 },
+    extra: { "/api/v1/overview": { recovery } },
+    handle: (req) => {
+      const path = new URL(req.url()).pathname;
+      if (path === "/api/v1/recovery/review") {
+        calls.push("review");
+        return { json: { epoch, ready: !blocked, blockers: { sync_runs: blocked ? 1 : 0 }, issues: [], evidence_hash: blocked ? null : "c".repeat(64) } };
+      }
+      if (path === "/api/v1/recovery/admit") {
+        calls.push(req.postDataJSON());
+        recovery.held = false;
+        return { status: 204 };
+      }
+    },
+  });
+  await go(page, "overview");
+  await page.getByText("旧备份恢复保护", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "确认开放后台写入", exact: true }).count(), 0);
+  await page.getByRole("button", { name: "核验恢复状态", exact: true }).click();
+  await page.getByText("未结束的同步运行：1", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "确认开放后台写入", exact: true }).count(), 0);
+  blocked = false;
+  await page.getByRole("button", { name: "核验恢复状态", exact: true }).click();
+  await page.getByText("当前绑定已通过核验，未发现阻止开放的旧任务。", { exact: true }).waitFor();
+  await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
+  await page.screenshot({ path: new URL("../../target/web-console-review/recovery-admission.png", import.meta.url).pathname, fullPage: true, animations: "disabled" });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  await page.getByRole("button", { name: "确认开放后台写入", exact: true }).click();
+  assert.equal(calls.length, 2);
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("checkbox").check();
+  await dialog.getByRole("button", { name: "确认", exact: true }).click();
+  await page.getByText("旧备份恢复保护", { exact: true }).waitFor({ state: "detached" });
+  assert.deepEqual(calls, ["review", "review", { epoch, evidence_hash: "c".repeat(64), acknowledge_current_state: true }]);
+});
+
 const task = (id, name, fields = {}) => ({
   id,
   name,

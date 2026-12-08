@@ -168,6 +168,8 @@ pub async fn join_until<T>(
 
 /// The running application shared by every listener.
 pub struct App {
+    pub(crate) recovery_review: tokio::sync::Semaphore,
+    recovery_lease: Mutex<Option<vane_db::repos::recovery::RuntimeLease>>,
     /// Static configuration; swapped by [`App::reload_config`].
     pub cfg: ArcSwap<StaticConfig>,
     /// Persisted operator overrides and the unchanged startup fallback.
@@ -357,12 +359,18 @@ impl App {
         tracing::info!(source = ?key_material.source, "master key ready");
 
         let pool = vane_db::connect(cfg.database_url.expose()).await?;
+        let recovery_lease = vane_db::repos::recovery::RuntimeLease::acquire(&pool).await?;
         vane_db::migrate(&pool).await?;
         let (major, minor) = vane_db::pool::assert_server_capabilities(&pool).await?;
         tracing::info!(major, minor, "PostgreSQL ready, migrations applied");
 
+        vane_db::repos::recovery::verify_restore(&pool).await?;
         let locks = vane_db::PgLockManager::new(&pool);
-        let reconcile = vane_sync::reconcile_startup(&pool, &locks, "process restart").await?;
+        let reconcile = if vane_db::repos::recovery::allowed(&pool).await? {
+            vane_sync::reconcile_startup(&pool, &locks, "process restart").await?
+        } else {
+            vane_sync::ReconcileReport::default()
+        };
         if reconcile.paused + reconcile.aborted + reconcile.superseded + reconcile.orphan_staging
             > 0
         {
@@ -401,10 +409,13 @@ impl App {
                 Some(locks.clone()),
                 OrchestratorConfig::default(),
             )
+            .with_admission(pool.clone())
             .with_recovery(&cfg.data_dir, key.clone())
             .map_err(crate::token::OrchestrationError::from)?,
         );
-        orchestrator.recover_pending().await?;
+        if vane_db::repos::recovery::allowed(&pool).await? {
+            orchestrator.recover_pending().await?;
+        }
         let upstream = crate::upstream::UpstreamCalls::new(
             Arc::clone(&account_directory),
             Arc::clone(&orchestrator),
@@ -444,6 +455,8 @@ impl App {
             .build()
             .map_err(|_| BootError::AdminClient)?;
         let app = Arc::new(Self {
+            recovery_lease: Mutex::new(Some(recovery_lease)),
+            recovery_review: tokio::sync::Semaphore::new(1),
             logs,
             profiles: crate::admin::profiles::Profiles::default(),
             offline_quotas: crate::admin::offline_quota::Quotas::default(),
@@ -776,6 +789,14 @@ impl App {
         .is_err()
         {
             tracing::warn!("database pools still draining at the shutdown deadline");
+        }
+        let lease = self
+            .recovery_lease
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(lease) = lease {
+            let _ = lease.close().await;
         }
         aborted
     }

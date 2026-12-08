@@ -356,10 +356,44 @@ async fn check_database(
             .name,
         "runtime-updated"
     );
+    // Recovery preparation starts with only a database URL, and the runtime
+    // grants include the latch, audit and the final admission table locks.
+    let prepared = Command::new(env!("CARGO_BIN_EXE_vane"))
+        .arg("prepare-recovery")
+        .env_clear()
+        .env(
+            "VANE_DATABASE_URL",
+            runtime.connect_options().to_url_lossy().as_str(),
+        )
+        .output()
+        .unwrap();
+    assert!(prepared.status.success());
+    use vane_db::repos::recovery;
+    let state = recovery::status(&runtime).await.unwrap().unwrap();
+    assert!(state.held);
+    recovery::verify_restore(&runtime).await.unwrap();
+    let lease = recovery::RuntimeLease::acquire(&runtime).await.unwrap();
+    assert!(recovery::prepare(&runtime).await.is_err());
+    let snapshot = recovery::snapshot(&mut runtime.acquire().await.unwrap())
+        .await
+        .unwrap();
+    let hash = "a".repeat(64);
+    recovery::admit(
+        &runtime,
+        state.epoch,
+        &snapshot,
+        &hash,
+        &serde_json::json!({"version":1,"hash":hash}),
+    )
+    .await
+    .unwrap();
+    assert!(recovery::allowed(&runtime).await.unwrap());
+    recovery::verify_restore(&runtime).await.unwrap();
+    lease.close().await.unwrap();
     runtime.close().await;
 
     println!(
-        "{} database: migration CLI, separate password, denied DDL/file access, runtime bootstrap/DML/locks/quota flush, dump/restore and re-provision passed",
+        "{} database: migration CLI, separate password, denied DDL/file access, runtime bootstrap/DML/locks/quota flush, dump/restore, re-provision and recovery admission passed",
         if old { "existing schema" } else { "new" }
     );
 }

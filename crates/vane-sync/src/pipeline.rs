@@ -1657,6 +1657,7 @@ impl SyncEngine {
         setup: RunSetup,
         guard: PgAdvisoryLockGuard,
     ) -> Result<RunOutcome> {
+        vane_db::repos::recovery::require(&self.pool).await?;
         let task_id = setup.task.id();
         let admitted = setup.admitted.as_ref().map(|r| SyncRunId::from_uuid(r.id));
         let outcome = crate::fsops::with_task_lock(guard, async {
@@ -1706,6 +1707,7 @@ impl SyncEngine {
         target: Option<&str>,
         owner: Option<SyncRunId>,
     ) -> Result<RunSetup> {
+        vane_db::repos::recovery::require(&self.pool).await?;
         if vane_db::repos::organizer_executions::blocks_task(&self.pool, task_id.as_uuid()).await? {
             return Err(SyncError::TaskBusy(task_id));
         }

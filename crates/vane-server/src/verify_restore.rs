@@ -72,6 +72,9 @@ pub(super) async fn run() -> Result<(), &'static str> {
     if counts == (0, 0, 0, 0) {
         return Err("no stored credentials available to verify the key");
     }
+    vane_db::repos::recovery::verify_restore(&pool)
+        .await
+        .map_err(|_| "recovery admission record is invalid")?;
     vane_db::repos::sync_tasks::verify_lifecycle(&pool)
         .await
         .map_err(|_| "resource retirement record is invalid")?;

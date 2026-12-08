@@ -213,6 +213,7 @@ impl SyncEngine {
         selection: ApprovalSelection,
         opts: ApprovalOptions,
     ) -> Result<ApprovalReport> {
+        vane_db::repos::recovery::require(&self.pool).await?;
         let pool = &self.pool;
         let task = sync_tasks::get(pool, task_id)
             .await?

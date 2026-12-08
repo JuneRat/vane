@@ -125,6 +125,12 @@ pub(crate) struct Source(pub Weak<App>);
 
 /// Admit a bounded, fair rotation pass; the ordinary library worker fulfills it.
 pub(crate) async fn rotate(app: &Arc<App>, limit: usize) -> Result<(), Error> {
+    if !vane_db::repos::recovery::allowed(&app.pool)
+        .await
+        .map_err(db)?
+    {
+        return Ok(());
+    }
     let tasks = vane_db::repos::library_observations::rotation_tasks(&app.pool, limit)
         .await
         .map_err(db)?;
@@ -357,6 +363,17 @@ impl Materializer for Executor<'_> {
 }
 
 async fn dispatch(app: &Arc<App>, id: Uuid) -> Result<(), Error> {
+    let allowed = vane_db::repos::recovery::allowed(&app.pool)
+        .await
+        .map_err(db)?;
+    if !allowed
+        && !repo::PgStore(app.pool.clone())
+            .get(id)
+            .await?
+            .is_some_and(|r| r.cancelled())
+    {
+        return Ok(());
+    }
     let Some(lock) = app
         .locks
         .try_acquire(LockDomain::LibraryRequest, id)

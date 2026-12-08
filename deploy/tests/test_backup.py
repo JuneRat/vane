@@ -14,7 +14,7 @@ spec.loader.exec_module(backup)
 
 class BackupIdentityInventory(unittest.TestCase):
     def test_snapshot_reads_identity_count_only_when_migration_exists(self):
-        for version in (14, 15, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27):
+        for version in (14, 15, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as root:
                 inventory = {"migrations": {str(v): "checksum" for v in range(1, version + 1)}}
                 lines = ["snapshot-id", json.dumps(inventory)]
@@ -35,6 +35,9 @@ class BackupIdentityInventory(unittest.TestCase):
                 observations = {"library_observations": 2, "library_observation_objects": 12, "library_coverage": 3, "library_missing": 1}
                 if version >= 25:
                     lines.append(json.dumps(observations))
+                recovery = {"state": [{"held": True, "epoch": "fixture"}], "audit_count": 3}
+                if version >= 28:
+                    lines.append(json.dumps(recovery))
                 stdin = io.StringIO()
                 with patch.object(backup.sp, "Popen") as popen, patch.object(backup.sp, "run") as run:
                     session = popen.return_value.__enter__.return_value
@@ -53,6 +56,8 @@ class BackupIdentityInventory(unittest.TestCase):
                     self.assertEqual(backup.PROXY_INVENTORY in observed[0], version >= 24)
                     self.assertEqual(result.get("observations"), observations if version >= 25 else None)
                     self.assertEqual(backup.OBSERVATION_INVENTORY in observed[0], version >= 25)
+                    self.assertEqual(result.get("recovery"), recovery if version >= 28 else None)
+                    self.assertEqual(backup.RECOVERY_INVENTORY in observed[0], version >= 28)
                     for required, table in backup.ORGANIZER_TABLES:
                         self.assertEqual(f"FROM public.{table}" in observed[0], version >= required)
                     self.assertIn("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", observed[0])

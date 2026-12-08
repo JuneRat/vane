@@ -5,6 +5,8 @@ use thiserror::Error;
 /// PostgreSQL-specific failure modes plus transparent wrapping of domain errors.
 #[derive(Debug, Error)]
 pub enum DbError {
+    #[error("restored database requires explicit background admission")]
+    RecoveryHeld,
     /// Organizer-owned invariant and snapshot failures.
     #[error(transparent)]
     Organizer(#[from] vane_organizer::OrganizerError),

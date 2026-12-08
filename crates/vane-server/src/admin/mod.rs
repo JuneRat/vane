@@ -59,6 +59,7 @@ pub(crate) mod offline_quota;
 pub(crate) mod offline_tasks;
 mod organizer;
 mod proxy_grants;
+mod recovery;
 pub(crate) use organizer::check_execution_roots;
 #[cfg(feature = "organizer-probe")]
 mod organizer_probe;
@@ -145,6 +146,11 @@ impl From<ServerError> for ApiError {
 impl From<DbError> for ApiError {
     fn from(e: DbError) -> Self {
         match &e {
+            DbError::RecoveryHeld => ApiError::new(
+                StatusCode::CONFLICT,
+                "recovery_held",
+                "旧备份恢复保护中，请先核验并开放后台写入",
+            ),
             DbError::UniqueViolation(constraint) => {
                 ApiError::conflict(format!("duplicate value (violates {constraint})"))
             }
@@ -156,6 +162,7 @@ impl From<DbError> for ApiError {
 impl From<SyncError> for ApiError {
     fn from(e: SyncError) -> Self {
         match e {
+            SyncError::Db(DbError::RecoveryHeld) => DbError::RecoveryHeld.into(),
             SyncError::TaskNotFound(_) => ApiError::not_found(e.to_string()),
             SyncError::TaskRetired(_) => {
                 ApiError::new(StatusCode::CONFLICT, "task_retired", e.to_string())
@@ -544,9 +551,16 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route("/api/v1/sync-runs/{id}/cancel", post(run_cancel))
         .route("/api/v1/sync-runs/{id}", get(run_get))
         .route("/api/v1/sync-tasks/{id}/prewarm/run", post(prewarm_run))
+        .route("/api/v1/recovery", get(recovery::status))
+        .route("/api/v1/recovery/review", post(recovery::review))
+        .route("/api/v1/recovery/admit", post(recovery::admit))
         .route("/api/v1/pending-deletes", get(pending_list))
         .route("/api/v1/pending-deletes/approve", post(pending_approve))
         .route("/api/v1/pending-deletes/reject", post(pending_reject))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&state),
+            recovery::gate,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&state),
             require_admin,

@@ -449,7 +449,7 @@ PostgreSQL 会话级锁绑定在具体数据库会话上，而 `sqlx::pool::Pool
 - **异库恢复演练（T3.3 已实测）**：`pg_dump -Fc` 归档内无任何明文凭据；`pg_restore --no-owner` 到同实例的另一数据库后，用**备份的 `master.key`**（或同一口令 + `master.salt`）启动第二个 `vane` 实例即可解密 `accounts.credentials_enc` / `media_servers.api_key_enc`（同步列举、取链 302、刷库均正常）。若以另一种 kdf 模式的密钥打开，启动即 `ERROR media server api key cannot be decrypted … master key mode mismatch` 并禁用该实例路由，所有凭据读取在 0.5 s 内报 `envelope was sealed with high-entropy (0x01), running key is passphrase (0x02); migrate the key mode to decrypt`，绝不降级或部分解密。
 - **加密主密钥与 Salt 同步备份（强要求）**：数据库备份**必须同时离线安全备份凭据加密材料**（`VANE_MASTER_KEY` 环境变量值，或数据目录自动生成的 `0600` 随机密钥文件；若采用人工口令 + `Argon2id` 模式，须一并备份数据目录下的 `master.salt`）；缺失加密材料将导致恢复后的 `accounts.credentials_enc` 与 `media_servers.api_key_enc` 永久无法解密。
 
-备份工具继续在 postgres 容器内使用维护身份，不依赖常驻 Vane 的权限。单库归档不创建全局角色；正式恢复可由维护身份以 `--no-owner --no-acl` 还原，随后用匹配版本的 migrate 重建运行角色/授权，再启动 Vane。隔离 `verify-restore` 仍只检查数据和密钥，不代替迁移与运行权限验证。回退保留新角色及原卷，按匹配版本恢复原配置；不得通过撤销维护账号或删除卷实施回退。
+备份工具继续在 postgres 容器内使用维护身份，不依赖常驻 Vane 的权限。单库归档不创建全局角色；正式恢复可由维护身份以 `--no-owner --no-acl` 还原，随后用匹配版本的 migrate 重建运行角色/授权。迁移 0028 及之后的本地原型在启动 core 前还须执行 `vane prepare-recovery`，按[恢复准入](../recovery-admission.md)核验并明确开放后台写入。隔离 `verify-restore` 仍只检查数据和密钥，不代替迁移与运行权限验证。回退保留新角色及原卷，按匹配版本恢复原配置；不得通过撤销维护账号或删除卷实施回退。
 
 ### 6.1 Compose 在线备份与隔离恢复演练
 

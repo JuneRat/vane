@@ -31,7 +31,7 @@
 
 - 安装：[预构建镜像](deploy-images.md)、[飞牛 NAS](deploy-fnos.md)、[0.4 既有部署升级](upgrade-0.4.md)。
 - 运维：[事件告警与监控](operations-p0.md)、[同步策略与客户端边界](operations-p1.md)、[历史保留和节点观测](operations-p2.md)、[播放诊断](playback-diagnostics.md)。
-- 数据保护：[数据库与恢复入口](database.md#备份与恢复)。
+- 数据保护：[数据库与恢复入口](database.md#备份与恢复)、[旧备份恢复后的写入准入](recovery-admission.md)。
 - 开发验证：[前端开发](../web/README.md)、[真实后端浏览器回归](browser-e2e.md)。
 
 ## 历史与审计

@@ -1,0 +1,563 @@
+//! Restore admission against isolated PostgreSQL and offline providers.
+use super::*;
+use serde_json::json;
+use uuid::Uuid;
+use vane_db::repos::{library_requests as requests, recovery};
+use vane_library::{State, Store};
+
+async fn held_restart(pool: &PgPool, fx: Fixture) -> Fixture {
+    assert!(
+        recovery::prepare(pool).await.is_err(),
+        "running core owns its maintenance lease"
+    );
+    let Fixture {
+        app,
+        env,
+        storage,
+        tag,
+        _dir,
+    } = fx;
+    let driver = app.open115.clone();
+    app.shutdown(Duration::from_secs(3)).await;
+    drop(app);
+    let first = recovery::prepare(pool).await.unwrap();
+    assert_eq!(recovery::prepare(pool).await.unwrap().epoch, first.epoch);
+    let app = bootstrap_app(env.clone(), driver, storage.clone()).await;
+    vane_server::library::suspend_for_test(&app).await;
+    Fixture {
+        app,
+        env,
+        storage,
+        tag,
+        _dir,
+    }
+}
+async fn checked_task(pool: &PgPool) -> (Fixture, AccountId, TaskId) {
+    let fx = fixture(pool).await;
+    vane_server::library::suspend_for_test(&fx.app).await;
+    let account = create_account(&fx.app, "recovery").await;
+    let root = format!("{}/library", fx.root());
+    std::fs::create_dir(&root).unwrap();
+    let (task, _) = create_task(&fx.app, account, root, None).await;
+    let version = accounts::get(pool, account)
+        .await
+        .unwrap()
+        .unwrap()
+        .token_version;
+    assert!(
+        vane_db::repos::account_auth::bind_identity(pool, account, version, "12345")
+            .await
+            .unwrap()
+    );
+    *fx.storage.probe_identity.lock().unwrap() = Some("12345".into());
+    (fx, account, task)
+}
+async fn review(app: &Arc<vane_server::App>) -> serde_json::Value {
+    let (status, body) = admin_call(
+        app.clone(),
+        "POST",
+        "/api/v1/recovery/review",
+        Some(TOKEN),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    body
+}
+fn confirmation(value: &serde_json::Value) -> serde_json::Value {
+    json!({"epoch":value["epoch"],"evidence_hash":value["evidence_hash"],"acknowledge_current_state":true})
+}
+
+#[tokio::test]
+#[ignore]
+async fn recovery_holds_survive_restart_and_gate_direct_workers_and_http() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, _, task) = checked_task(&pool).await;
+        let run = sync_runs::start(&pool, task, SyncRunMode::Incremental, 0, 0)
+            .await
+            .unwrap();
+        let before = sync_runs::get(&pool, run.id).await.unwrap().unwrap();
+        let fx = held_restart(&pool, fx).await;
+        assert!(!recovery::allowed(&pool).await.unwrap());
+        assert_eq!(
+            sync_runs::get(&pool, run.id).await.unwrap().unwrap(),
+            before,
+            "startup must preserve old run evidence"
+        );
+        Scheduler::new(fx.app.clone(), SchedulerConfig::default())
+            .tick()
+            .await;
+        fx.app.events.tick(&fx.app).await.unwrap();
+        vane_server::prewarm::step(&fx.app, task).await.unwrap();
+        vane_server::prewarm::targeted_step(&fx.app, task)
+            .await
+            .unwrap();
+        vane_server::library::rotate_for_test(&fx.app, 16)
+            .await
+            .unwrap();
+        assert!(matches!(
+            fx.app
+                .engine
+                .run_task(
+                    task,
+                    vane_sync::RunOptions {
+                        force: true,
+                        mode: SyncRunMode::Incremental,
+                        ..Default::default()
+                    }
+                )
+                .await,
+            Err(vane_sync::SyncError::Db(vane_db::DbError::RecoveryHeld))
+        ));
+        assert!(matches!(
+            vane_server::organizer_execution::prepare_live(
+                &fx.app,
+                Uuid::now_v7(),
+                &"0".repeat(64),
+                vec![]
+            )
+            .await,
+            Err(vane_server::organizer_execution::ExecutionError::Database(
+                vane_db::DbError::RecoveryHeld
+            ))
+        ));
+        for (method, url, body) in [
+            (
+                "POST",
+                format!("/api/v1/sync-tasks/{task}/run"),
+                Some(json!({"mode":"INCREMENTAL","force":true})),
+            ),
+            (
+                "POST",
+                format!("/api/v1/sync-tasks/{task}/prewarm/run"),
+                None,
+            ),
+            (
+                "POST",
+                "/api/v1/pending-deletes/approve".into(),
+                Some(json!({})),
+            ),
+        ] {
+            let (code, value) = admin_call(fx.app.clone(), method, &url, Some(TOKEN), body).await;
+            assert_eq!(code, 409, "{value}");
+            assert_eq!(value["error"]["code"], "recovery_held");
+        }
+        assert!(fx.storage.listing_calls.lock().unwrap().is_empty());
+        assert!(fx.storage.flat_calls.lock().unwrap().is_empty());
+        assert_eq!(fx.storage.refresh_calls(), 0);
+        fx.env
+            .set("VANE_WEBHOOK_SECRET", "recovery-webhook-test-only");
+        fx.app.reload_config().unwrap();
+        for url in ["/api/v1/library/requests", "/api/v1/sync/trigger-path"] {
+            assert_eq!(
+                admin_call(
+                    fx.app.clone(),
+                    "POST",
+                    url,
+                    Some("wrong"),
+                    Some(json!({"path":"Movie"}))
+                )
+                .await
+                .0,
+                401
+            );
+        }
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "POST",
+                "/api/v1/sync/trigger-path",
+                Some("recovery-webhook-test-only"),
+                Some(json!({"path":"Movie"}))
+            )
+            .await
+            .0,
+            409
+        );
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "POST",
+                &format!("/api/v1/organizer/executions/{}/cancel", Uuid::now_v7()),
+                Some(TOKEN),
+                Some(json!({}))
+            )
+            .await
+            .0,
+            404
+        );
+        let view = review(&fx.app).await;
+        assert_eq!(view["ready"], false);
+        assert_eq!(view["blockers"]["sync_runs"], 1);
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "POST",
+                "/api/v1/recovery/review",
+                None,
+                None
+            )
+            .await
+            .0,
+            401
+        );
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "POST",
+                &format!("/api/v1/sync-runs/{}/cancel", run.id),
+                Some(TOKEN),
+                None
+            )
+            .await
+            .0,
+            202
+        );
+        assert!(
+            until(
+                || async {
+                    sync_runs::get(&pool, run.id).await.unwrap().unwrap().status == "CANCELLED"
+                },
+                Duration::from_secs(3)
+            )
+            .await
+        );
+        let view = review(&fx.app).await;
+        assert_eq!(view["ready"], true, "{view}");
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "POST",
+                "/api/v1/recovery/admit",
+                Some(TOKEN),
+                Some(confirmation(&view))
+            )
+            .await
+            .0,
+            204
+        );
+        assert!(recovery::allowed(&pool).await.unwrap());
+        recovery::verify_restore(&pool).await.unwrap();
+        fx.app.shutdown(Duration::from_secs(2)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn recovery_refuses_changed_identity_roots_confirmation_and_rolls_back_audit_failure() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx,_,task)=checked_task(&pool).await;
+        let fx=held_restart(&pool,fx).await;
+        *fx.storage.probe_identity.lock().unwrap()=Some("67890".into());
+        let bad=review(&fx.app).await; assert_eq!(bad["ready"],false); assert!(!bad["issues"].as_array().unwrap().is_empty());
+        *fx.storage.probe_identity.lock().unwrap()=Some("12345".into());
+        let good=review(&fx.app).await;assert_eq!(good["ready"],true,"{good}");
+        let mut unack=confirmation(&good);unack["acknowledge_current_state"]=json!(false);
+        assert_eq!(admin_call(fx.app.clone(),"POST","/api/v1/recovery/admit",Some(TOKEN),Some(unack)).await.0,400);
+        sqlx::query("UPDATE sync_tasks SET enabled=false WHERE id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
+        assert_eq!(admin_call(fx.app.clone(),"POST","/api/v1/recovery/admit",Some(TOKEN),Some(confirmation(&good))).await.0,409);
+        let good=review(&fx.app).await;assert_eq!(good["ready"],true,"{good}");
+        sqlx::raw_sql("CREATE FUNCTION fail_recovery_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='admitted' THEN RAISE EXCEPTION 'fixture'; END IF; RETURN NEW; END $$; CREATE TRIGGER fail_recovery_audit BEFORE INSERT ON recovery_admission_audit FOR EACH ROW EXECUTE FUNCTION fail_recovery_audit()").execute(&pool).await.unwrap();
+        assert_eq!(admin_call(fx.app.clone(),"POST","/api/v1/recovery/admit",Some(TOKEN),Some(confirmation(&good))).await.0,409);
+        assert!(!recovery::allowed(&pool).await.unwrap());
+        sqlx::query("DROP TRIGGER fail_recovery_audit ON recovery_admission_audit").execute(&pool).await.unwrap();
+        assert_eq!(admin_call(fx.app.clone(),"POST","/api/v1/recovery/admit",Some(TOKEN),Some(confirmation(&good))).await.0,204);
+        let count=fx.storage.identity_calls.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(admin_call(fx.app.clone(),"POST","/api/v1/recovery/admit",Some(TOKEN),Some(confirmation(&good))).await.0,204);
+        assert_eq!(fx.storage.identity_calls.load(std::sync::atomic::Ordering::SeqCst),count,"idempotent retry must not probe upstream");
+        fx.app.shutdown(Duration::from_secs(2)).await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn recovery_retains_requests_until_explicit_cancel_and_never_refreshes_old_credentials() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, account, task) = checked_task(&pool).await;
+        let (binding, _) = requests::binding(
+            &pool,
+            task.as_uuid(),
+            vane_server::library::revision_for_test(&fx.app),
+        )
+        .await
+        .unwrap();
+        let client = Uuid::now_v7();
+        requests::create_client(&pool, client, task.as_uuid(), "restore", &"b".repeat(64))
+            .await
+            .unwrap();
+        let request = requests::PgStore(pool.clone())
+            .accept(
+                client,
+                "held",
+                &vane_library::Target {
+                    binding,
+                    relative_path: "Movie".into(),
+                    directory_id: "10".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let fx = held_restart(&pool, fx).await;
+        vane_server::library::dispatch_for_test(&fx.app, request.id())
+            .await
+            .unwrap();
+        assert_eq!(
+            requests::PgStore(pool.clone())
+                .get(request.id())
+                .await
+                .unwrap()
+                .unwrap()
+                .state(),
+            State::Waiting
+        );
+        let view = review(&fx.app).await;
+        assert_eq!(view["blockers"]["library_requests"], 1);
+        requests::cancel(&pool, request.id()).await.unwrap();
+        vane_server::library::dispatch_for_test(&fx.app, request.id())
+            .await
+            .unwrap();
+        assert_eq!(
+            requests::PgStore(pool.clone())
+                .get(request.id())
+                .await
+                .unwrap()
+                .unwrap()
+                .state(),
+            State::Cancelled
+        );
+        let expired = creds("old-access", "old-refresh", -10);
+        let envelope = vane_db::rows::seal_credentials(&fx.app.key, account, &expired).unwrap();
+        sqlx::query("UPDATE accounts SET credentials_enc=$2 WHERE id=$1")
+            .bind(account.as_uuid())
+            .bind(envelope)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let view = review(&fx.app).await;
+        assert_eq!(view["ready"], false);
+        assert_eq!(
+            fx.storage.refresh_calls(),
+            0,
+            "restore review must not rotate old refresh tokens"
+        );
+        assert!(fx.storage.listing_calls.lock().unwrap().is_empty());
+        fx.app.shutdown(Duration::from_secs(2)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn recovery_keeps_pending_credentials_without_replaying_after_restart_or_read() {
+    use vane_core::credentials::CredentialStore;
+    event_cases::with_event_database(|pool| async move {
+        let (fx, account, _) = checked_task(&pool).await;
+        let store = vane_db::PgCredentialStore::new(pool.clone(), fx.app.key.clone());
+        let before = store.load(account).await.unwrap();
+        // Preserve the real encrypted journal when the post-refresh CAS fails.
+        sqlx::raw_sql("CREATE FUNCTION fail_recovery_credentials() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.token_version<>OLD.token_version THEN RAISE EXCEPTION 'fixture'; END IF; RETURN NEW; END $$; CREATE TRIGGER fail_recovery_credentials BEFORE UPDATE ON accounts FOR EACH ROW EXECUTE FUNCTION fail_recovery_credentials()")
+            .execute(&pool).await.unwrap();
+        fx.storage.queue_refresh(Ok(tokens("recovery-new-access", "recovery-new-refresh")));
+        fx.storage.listing_errors.lock().unwrap().push_back(DriverErrorKind::AuthExpired.into());
+        let uri = format!("/api/v1/accounts/{account}/directories");
+        assert_eq!(admin_call(fx.app.clone(),"GET",&uri,Some(TOKEN),None).await.0,200);
+        sqlx::query("DROP TRIGGER fail_recovery_credentials ON accounts")
+            .execute(&pool).await.unwrap();
+        let path = format!("{}/token-recovery/{account}.pending",fx.root());
+        let journal = std::fs::read(&path).unwrap();
+        let fx = held_restart(&pool,fx).await;
+        assert_eq!(store.load(account).await.unwrap().token_version,before.token_version);
+        assert_eq!(admin_call(fx.app.clone(),"GET",&uri,Some(TOKEN),None).await.0,200);
+        assert_eq!(store.load(account).await.unwrap().token_version,before.token_version);
+        assert_eq!(std::fs::read(&path).unwrap(),journal);
+        let view = review(&fx.app).await;
+        assert_eq!(view["ready"],false);
+        assert_eq!(view["blockers"]["credential_journal"],1);
+        assert_eq!(fx.storage.refresh_calls(),1,"no additional token rotation during recovery");
+        assert_eq!(fx.storage.identity_calls.load(std::sync::atomic::Ordering::SeqCst),0);
+        fx.app.shutdown(Duration::from_secs(2)).await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn recovery_rechecks_local_mount_identity_and_commit_snapshot() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, _, task) = checked_task(&pool).await;
+        let fx = held_restart(&pool, fx).await;
+        let good = review(&fx.app).await;
+        assert_eq!(good["ready"], true);
+        let root = format!("{}/library", fx.root());
+        std::fs::write(format!("{root}/foreign.txt"), "preserve").unwrap();
+        std::fs::rename(&root, format!("{}/original", fx.root())).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "POST",
+                "/api/v1/recovery/admit",
+                Some(TOKEN),
+                Some(confirmation(&good))
+            )
+            .await
+            .0,
+            409
+        );
+        assert_eq!(
+            std::fs::read_to_string(format!("{}/original/foreign.txt", fx.root())).unwrap(),
+            "preserve"
+        );
+        let expected = recovery::snapshot(&mut pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE sync_tasks SET enabled=false WHERE id=$1")
+            .bind(task.as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let epoch: Uuid = good["epoch"].as_str().unwrap().parse().unwrap();
+        let hash = good["evidence_hash"].as_str().unwrap();
+        assert!(
+            recovery::admit(
+                &pool,
+                epoch,
+                &expected,
+                hash,
+                &json!({"version":1,"hash":hash})
+            )
+            .await
+            .is_err()
+        );
+        assert!(!recovery::allowed(&pool).await.unwrap());
+        let good = review(&fx.app).await;
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "POST",
+                "/api/v1/recovery/admit",
+                Some(TOKEN),
+                Some(confirmation(&good))
+            )
+            .await
+            .0,
+            204
+        );
+        fx.app.shutdown(Duration::from_secs(2)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn recovery_media_probe_is_readonly_and_invalid_or_failed_bindings_block_admission() {
+    use vane_core::{entity::UpstreamUrl, secret::SecretString};
+    use vane_media::{MediaServer, ServerKind};
+    event_cases::with_event_database(|pool| async move {
+        let (fx, _, task) = checked_task(&pool).await;
+        let wire = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"Items":[],"TotalRecordCount":0})),
+            )
+            .mount(&wire)
+            .await;
+        let server = MediaServer::register(
+            "recovery-media",
+            ServerKind::Emby,
+            UpstreamUrl::new(&wire.uri()).unwrap(),
+            SecretString::new("fixture-key"),
+            Some("restore.test"),
+            None,
+            vec![],
+        )
+        .unwrap();
+        media_servers::insert(&pool, &server, &fx.app.key)
+            .await
+            .unwrap();
+        media_servers::set_task_bindings(&pool, task, &[(server.id(), Some("library"))])
+            .await
+            .unwrap();
+        let fx = held_restart(&pool, fx).await;
+        let view = review(&fx.app).await;
+        assert_eq!(view["ready"], true, "{view}");
+        assert!(
+            wire.received_requests()
+                .await
+                .unwrap()
+                .iter()
+                .all(|r| r.method == "GET")
+        );
+        wire.reset().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&wire)
+            .await;
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "POST",
+                "/api/v1/recovery/admit",
+                Some(TOKEN),
+                Some(confirmation(&view))
+            )
+            .await
+            .0,
+            409
+        );
+        assert!(!recovery::allowed(&pool).await.unwrap());
+        sqlx::query("UPDATE media_servers SET api_key_enc='\\x00' WHERE id=$1")
+            .bind(server.id().as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let view = review(&fx.app).await;
+        assert_eq!(
+            view["ready"], false,
+            "invalid binding must not disappear from recovery verification"
+        );
+        fx.app.shutdown(Duration::from_secs(2)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn recovery_resets_absence_grace_atomically_but_preserves_observation_history() {
+    use vane_db::repos::library_observations as observations;
+    event_cases::with_event_database(|pool| async move {
+        let (fx,account,task)=checked_task(&pool).await;
+        let (binding,_)=requests::binding(&pool,task.as_uuid(),vane_server::library::revision_for_test(&fx.app)).await.unwrap();
+        let generation=binding.generation;
+        observations::seed(&pool,&binding).await.unwrap();
+        let id=observations::enqueue(&pool,vane_library::Target{binding,relative_path:String::new(),directory_id:"0".into()},vane_library::Origin::Scheduled).await.unwrap().unwrap();
+        let request=requests::PgStore(pool.clone()).get(id).await.unwrap().unwrap();
+        let run=sync_runs::start_directory_request(&pool,&request).await.unwrap();
+        observations::begin(&pool,id).await.unwrap();
+        let progress=vane_library::observation::Progress::fresh().page(Some(0),0,None).unwrap();
+        assert!(observations::commit_page(&pool,&request,0,progress,&[],&[],&[],run.run_seq).await.unwrap());
+        observations::complete(&pool,id).await.unwrap();
+        requests::bind_run(&pool,&request).await.unwrap();
+        sync_runs::finish(&pool,run.id,SyncRunStatus::Completed,None,&json!({}),None).await.unwrap();
+        requests::update(&pool,id,State::Succeeded,None).await.unwrap();
+        let file:Uuid=sqlx::query_scalar("INSERT INTO media_files(task_id,account_id,driver_kind,file_id,file_category,remote_rel_path,size_bytes,status,missing_scans,last_missing_run_seq) VALUES($1,$2,'OPEN115','100','VIDEO','Movie.mkv',1,'ACTIVE',2,1) RETURNING id")
+            .bind(task.as_uuid()).bind(account.as_uuid()).fetch_one(&pool).await.unwrap();
+        sqlx::query("INSERT INTO library_missing(media_file_id,binding_generation,first_missing_at,last_observation_id,observations) VALUES($1,$2,now()-interval '3 days',$3,2)")
+            .bind(file).bind(generation).bind(id).execute(&pool).await.unwrap();
+        let fx=held_restart(&pool,fx).await;
+        let good=review(&fx.app).await;assert_eq!(good["ready"],true,"{good}");
+        sqlx::raw_sql("CREATE FUNCTION reject_recovery_release() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NOT NEW.held THEN RAISE EXCEPTION 'fixture'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_recovery_release BEFORE UPDATE ON recovery_admission FOR EACH ROW EXECUTE FUNCTION reject_recovery_release()").execute(&pool).await.unwrap();
+        assert_eq!(admin_call(fx.app.clone(),"POST","/api/v1/recovery/admit",Some(TOKEN),Some(confirmation(&good))).await.0,409);
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM library_missing").fetch_one(&pool).await.unwrap(),1);
+        assert_eq!(sqlx::query_scalar::<_,i32>("SELECT missing_scans FROM media_files WHERE id=$1").bind(file).fetch_one(&pool).await.unwrap(),2);
+        sqlx::query("DROP TRIGGER reject_recovery_release ON recovery_admission").execute(&pool).await.unwrap();
+        assert_eq!(admin_call(fx.app.clone(),"POST","/api/v1/recovery/admit",Some(TOKEN),Some(confirmation(&good))).await.0,204);
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM library_missing").fetch_one(&pool).await.unwrap(),0);
+        assert_eq!(sqlx::query_as::<_,(i32,i64,i64)>("SELECT missing_scans,last_missing_run_seq,row_version FROM media_files WHERE id=$1").bind(file).fetch_one(&pool).await.unwrap(),(0,0,2));
+        assert_eq!(observations::get(&pool,id).await.unwrap().unwrap().state,"complete");
+        let evidence:serde_json::Value=sqlx::query_scalar("SELECT evidence FROM recovery_admission_audit WHERE action='admitted'").fetch_one(&pool).await.unwrap();
+        assert_eq!(evidence["reset_library_missing"],1);assert_eq!(evidence["reset_legacy_missing"],1);
+        recovery::verify_restore(&pool).await.unwrap();
+        fx.app.shutdown(Duration::from_secs(2)).await;
+    }).await;
+}

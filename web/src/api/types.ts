@@ -130,6 +130,7 @@ export type Data = {
 };
 
 export type Overview = {
+  recovery?: { epoch: string; held: boolean; evidence_hash: string | null } | null;
   health: Data["health"] & { uptime_secs: number };
   counts: Record<string, string>;
   alerts: {

@@ -75,3 +75,7 @@ docker compose exec -T vane vane admin prewarm run "$TASK_ID"
 离线 HTTP Mock 和真实 CLI 子进程覆盖命令映射、扫描范围、Unicode 目录、鉴权、反代路径、大整数字符串、脱敏、拒绝重定向、请求/等待超时、暂停后完成及各终态退出码。子进程在无有效数据库、主密钥、App ID 或配置文件的环境执行，证明客户端不依赖服务端引导。该验证不访问真实网盘、NAS 或播放客户端。
 
 2026-12-04：新增 17 项 CLI 单元测试和 6 项子进程测试通过，包含无 Content-Length 的分块响应超限；`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 全部通过（310 项通过，145 项真实数据库用例按规范忽略）。31 项本地文档链接及锚点核对通过。
+
+## 恢复准入
+
+恢复数据库并执行匹配迁移后、启动 core 前，使用 `vane prepare-recovery` 持久开启恢复保护。启动后可用 `vane admin recovery status` 查询，`vane admin --timeout-secs 120 recovery review` 核验，`vane admin --timeout-secs 120 recovery admit <epoch> <evidence_hash>` 明确接受当前观察并开放后台写入。后者会重新核验，不能通过重复提交旧摘要绕过状态变化。完整顺序、取消与处置边界见[恢复准入](recovery-admission.md)。

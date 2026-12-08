@@ -29,6 +29,7 @@ use vane_server::{
 
 mod admin_cli;
 mod migrate;
+mod prepare_recovery;
 mod verify_restore;
 
 /// How long in-flight sync runs may take to finish after SIGTERM/SIGINT.
@@ -60,6 +61,13 @@ async fn main() -> ExitCode {
         Command::Healthcheck => healthcheck(cli.healthcheck_url.as_deref()).await,
         Command::Migrate => migrate::run().await,
         Command::Admin(invocation) => admin_cli::run(invocation).await,
+        Command::PrepareRecovery => match prepare_recovery::run().await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("{message}");
+                ExitCode::FAILURE
+            }
+        },
         Command::VerifyRestore => match verify_restore::run().await {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
@@ -80,6 +88,7 @@ enum Command {
     Healthcheck,
     Admin(admin_cli::Invocation),
     VerifyRestore,
+    PrepareRecovery,
     Migrate,
     Version,
     Help,
@@ -110,6 +119,7 @@ USAGE:
     vane proxy [OPTIONS]        run stateless proxy (core-url + sidecar-token)
     vane admin [OPTIONS] COMMAND manage an existing all/core; see `vane admin help`
     vane healthcheck [--url URL]  GET the admin /healthz; exit 0 only on HTTP 200
+    vane prepare-recovery         arm recovery protection offline after restore/migrate
     vane verify-restore           check restored credentials offline (VANE_DATABASE_URL,
                                   VANE_DATA_DIR and optional VANE_MASTER_KEY)
     vane migrate                  apply schema migrations; optionally provision vane_runtime
@@ -177,6 +187,13 @@ impl Cli {
                 ));
             }
             cli.command = Command::Migrate;
+            return Ok(cli);
+        }
+        if args.first().is_some_and(|s| s == "prepare-recovery") {
+            if args.len() != 1 {
+                return Err(CliError("prepare-recovery accepts no arguments".into()));
+            }
+            cli.command = Command::PrepareRecovery;
             return Ok(cli);
         }
         if args.first().is_some_and(|s| s == "verify-restore") {

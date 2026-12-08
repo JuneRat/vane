@@ -284,6 +284,8 @@ pub struct MockDriver {
     pub listing_errors: Mutex<VecDeque<DriverError>>,
     pub listing_calls: Mutex<Vec<(String, u64, u64)>>,
     pub probe_full_page: Mutex<bool>,
+    pub probe_identity: Mutex<Option<String>>,
+    pub identity_calls: AtomicU32,
     /// Scripted flat reverse-chronological listing (files under the root).
     pub flat: Mutex<Vec<FlatEntry>>,
     /// Calls to `list_flat_recent`: `(offset, limit)`.
@@ -571,7 +573,20 @@ impl StorageDriver for MockDriver {
             })
     }
     async fn probe(&self, _c: &Credentials) -> std::result::Result<UserInfo, DriverError> {
-        Err(DriverError::Protocol("not used".into()))
+        self.identity_calls.fetch_add(1, SeqCst);
+        match self.probe_identity.lock().unwrap().clone() {
+            Some(user_id) => Ok(UserInfo {
+                user_id,
+                is_vip: None,
+                nickname: None,
+                vip_label: None,
+                vip_expires_at: None,
+                total_bytes: None,
+                used_bytes: None,
+                remaining_bytes: None,
+            }),
+            None => Err(DriverError::Protocol("not used".into())),
+        }
     }
 }
 

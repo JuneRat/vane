@@ -27,6 +27,8 @@ OPTIONS (before COMMAND):
 
 COMMANDS:
     overview | nodes | playback-stats
+    recovery status | review | admit <EPOCH_UUID> <EVIDENCE_HASH>
+        admit acknowledges current observations and rechecks before enabling writes
     accounts list | show <UUID>
     servers list | show <UUID>
     tasks list | show <UUID> | enable <UUID> | disable <UUID>
@@ -175,6 +177,32 @@ impl Invocation {
                     AdminCommand::Request(resource_request(resource, args)?)
                 }
                 "runs" => runs_command(args)?,
+                "recovery" => {
+                    let request = match args.take()? {
+                        "status" => Request::get("api/v1/recovery"),
+                        "review" => Request::new(Method::POST, "api/v1/recovery/review", None),
+                        "admit" => {
+                            let epoch = id(args.take()?)?;
+                            let hash = args.take()?;
+                            if hash.len() != 64
+                                || !hash
+                                    .bytes()
+                                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                            {
+                                return Err(invalid("invalid recovery evidence hash"));
+                            }
+                            Request::new(
+                                Method::POST,
+                                "api/v1/recovery/admit",
+                                Some(
+                                    json!({"epoch":epoch,"evidence_hash":hash,"acknowledge_current_state":true}),
+                                ),
+                            )
+                        }
+                        _ => return Err(invalid("unknown recovery command")),
+                    };
+                    AdminCommand::Request(request)
+                }
                 "prewarm" => {
                     let action = args.take()?;
                     let task = id(args.take()?)?;
@@ -634,6 +662,25 @@ mod tests {
 
     const ID: &str = "019ea40d-5810-7000-8000-000000000001";
     const TOKEN: &str = "private-admin-token-for-tests";
+
+    #[test]
+    fn recovery_confirmation_carries_the_displayed_epoch_and_hash() {
+        let hash = "c".repeat(64);
+        let invocation = parse(&["recovery", "admit", ID, &hash]);
+        let req = request(&invocation);
+        assert_eq!(req.method, Method::POST);
+        assert_eq!(req.path, "api/v1/recovery/admit");
+        assert_eq!(
+            req.body,
+            Some(json!({"epoch":ID,"evidence_hash":hash,"acknowledge_current_state":true}))
+        );
+        for bad in ["", "wrong", &"A".repeat(64)] {
+            assert!(
+                Invocation::parse(&["recovery".into(), "admit".into(), ID.into(), bad.into()])
+                    .is_err()
+            );
+        }
+    }
 
     struct Env(Vec<(&'static str, String)>);
 

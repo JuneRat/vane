@@ -288,7 +288,8 @@ impl ExecutionReservation {
     }
 }
 
-fn live(app: &App) -> Result<()> {
+async fn live(app: &App) -> Result<()> {
+    vane_db::repos::recovery::require(&app.pool).await?;
     if !app.cfg().organizer_write_enabled {
         return Err(ExecutionError::WriteDisabled);
     }
@@ -301,7 +302,7 @@ pub async fn prepare_live(
     plan_hash: &str,
     selected: Vec<String>,
 ) -> Result<ExecutionReservation> {
-    live(app)?;
+    live(app).await?;
     prepare(app, preview, plan_hash, selected, Environment::Open115).await
 }
 
@@ -334,7 +335,7 @@ async fn prepare(
         let actual = world(app, &info, &plan, None, false).await?;
         binding(app, &plan).await?;
         if environment == Environment::Open115 {
-            live(app)?;
+            live(app).await?;
         }
         let journal = ExecutionJournal::new(
             Uuid::now_v7().to_string(),
@@ -375,7 +376,7 @@ async fn prepare(
 
 /// Explicit operator action. Never automatically restart cloud writes at boot.
 pub async fn reserve_resume_live(app: &App, id: Uuid) -> Result<ExecutionReservation> {
-    live(app)?;
+    live(app).await?;
     reserve_resume(app, id, Environment::Open115, true).await
 }
 async fn reserve_resume(
@@ -643,7 +644,7 @@ async fn run(
         if stop_requested(app, stored, cancel).await? {
             continue;
         }
-        if stored.environment == Environment::Open115 && live(app).is_err() {
+        if stored.environment == Environment::Open115 && live(app).await.is_err() {
             review(app, stored, "admission_denied").await?;
             return Ok(());
         }

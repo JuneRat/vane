@@ -123,7 +123,8 @@ impl AlertWorker {
                     changed = changes.changed() => if changed.is_err() { break; },
                     () = async {
                         if let Some(url) = current {
-                            if let Err(e) = poll(&pool, &client, &url).await {
+                            if vane_db::repos::recovery::allowed(&pool).await.unwrap_or(false)
+                                && let Err(e) = poll(&pool, &client, &url).await {
                                 tracing::warn!(error = %e, "operator alert database poll failed");
                             }
                             tokio::time::sleep(POLL).await;

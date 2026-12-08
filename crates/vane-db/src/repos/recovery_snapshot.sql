@@ -1,0 +1,15 @@
+SELECT jsonb_build_object(
+ 'tasks', COALESCE((SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM sync_tasks t),'[]'::jsonb),
+ 'rules', COALESCE((SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM organizer_rules r),'[]'::jsonb),
+ 'accounts', COALESCE((SELECT jsonb_agg(jsonb_build_object('id',a.id,'status',a.status,'version',a.token_version,'driver',a.driver_kind,'identity',i.user_id,'credential_hash',md5(a.credentials_enc::text)) ORDER BY a.id) FROM accounts a LEFT JOIN account_115_identities i ON i.account_id=a.id),'[]'::jsonb),
+ 'servers', COALESCE((SELECT jsonb_agg((to_jsonb(s)-'api_key_enc') || jsonb_build_object('credential_hash',md5(s.api_key_enc::text)) ORDER BY id) FROM media_servers s),'[]'::jsonb),
+ 'bindings', COALESCE((SELECT jsonb_agg(to_jsonb(b) ORDER BY task_id,media_server_id) FROM task_media_servers b),'[]'::jsonb),
+ 'blockers',jsonb_build_object(
+   'sync_runs',(SELECT count(*) FROM sync_runs WHERE status IN ('RUNNING','PAUSED_COOLDOWN')),
+   'library_requests',(SELECT count(*) FROM library_requests WHERE status NOT IN ('succeeded','failed','cancelled')),
+   'organizer_executions',(SELECT count(*) FROM organizer_executions e WHERE status NOT IN ('COMPLETED','FAILED') AND NOT EXISTS(SELECT 1 FROM organizer_execution_dispositions d WHERE d.execution_id=e.id)),
+   'local_intents',(SELECT count(*) FROM media_files WHERE status IN ('WRITING','MOVING')),
+   'pending_deletes',(SELECT count(*) FROM pending_deletes WHERE resolution='PENDING'),
+   'prewarm_runs',(SELECT count(*) FROM task_prewarm WHERE manual_requested OR state->>'status' IN ('RUNNING','WAITING')),
+   'prewarm_targets',(SELECT count(*) FROM prewarm_targets)
+ ))

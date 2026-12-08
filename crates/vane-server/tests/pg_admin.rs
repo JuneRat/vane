@@ -40,6 +40,8 @@ mod policy_cases;
 mod prewarm_cases;
 #[path = "pg_admin/proxy_grants.rs"]
 mod proxy_grant_cases;
+#[path = "pg_admin/recovery.rs"]
+mod recovery_cases;
 #[path = "pg_admin/roadmap.rs"]
 mod roadmap_cases;
 #[path = "pg_admin/server_patch.rs"]

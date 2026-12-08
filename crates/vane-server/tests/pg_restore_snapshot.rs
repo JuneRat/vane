@@ -416,7 +416,17 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         let archived=vane_db::repos::library_observations::get(&pool,archived_observation).await.unwrap().unwrap();assert!(archived.details_archived_at.is_some());
         let trimmed:i64=sqlx::query_scalar("SELECT count(*) FROM library_observation_objects WHERE request_id=$1").bind(archived_observation).fetch_one(&pool).await.unwrap();assert_eq!(trimmed,0);
         assert!(vane_db::repos::sync_runs::start(&pool,vane_core::ids::TaskId::from_uuid(retired_task),vane_core::enums::SyncRunMode::Full,0,0).await.is_err());
+        let recovery=vane_db::repos::recovery::prepare(&pool).await.unwrap();
+        vane_db::repos::recovery::verify_restore(&pool).await.unwrap();
+        let held_dump=Command::new("docker").args(["exec",&container,"pg_dump","-U","postgres","-Fc","-d",&name]).stderr(Stdio::null()).output().unwrap();
+        assert!(held_dump.status.success());
+        let mut held_restore=Command::new("docker").args(["exec","-i",&container,"pg_restore","--clean","--if-exists","--single-transaction","--no-owner","--no-acl","-U","postgres","-d",&name]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        held_restore.stdin.take().unwrap().write_all(&held_dump.stdout).unwrap();assert!(held_restore.wait().unwrap().success());
+        vane_db::repos::recovery::verify_restore(&pool).await.unwrap();
         let restored=bootstrap_app(env,driver,MockDriver::shared()).await;
+        assert!(vane_db::repos::recovery::status(&pool).await.unwrap().unwrap().held);
+        assert_eq!(vane_db::repos::recovery::status(&pool).await.unwrap().unwrap().epoch,recovery.epoch);
+        assert!(!vane_db::repos::recovery::allowed(&pool).await.unwrap());
         assert_eq!(restored.proxy.snapshot().config_revision,old_revision);
         assert_eq!(restored.proxy.servers().servers()[0].route_host.as_deref(),Some("restored.fixture"));
         etags.lock().unwrap().clear();let core=serve(&restored,core_addr,etags.clone()).await;

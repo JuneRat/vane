@@ -158,6 +158,12 @@ impl PrewarmEnvironment for Environment<'_> {
 }
 
 async fn execute(app: &App, task: TaskId, mode: Option<WorkMode>) -> Result<(), PrewarmError> {
+    if !vane_db::repos::recovery::allowed(&app.pool)
+        .await
+        .map_err(|_| PrewarmError::Storage)?
+    {
+        return Ok(());
+    }
     let Some(lock) = app
         .locks
         .try_acquire(LockDomain::Prewarm, task.as_uuid())
