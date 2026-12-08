@@ -2,7 +2,10 @@
 use crate::{DbError, LockDomain, lock::lock_key};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
-use vane_library::{Binding, Error, Issue, Origin, Request, State, Store, Target};
+use vane_library::{
+    Binding, Error, Issue, ManualMode, ManualOptions, ManualStore, Origin, Request, State, Store,
+    Target,
+};
 
 #[derive(Clone)]
 pub struct PgStore(pub PgPool);
@@ -22,6 +25,7 @@ struct Row {
     source: String,
     scope_kind: String,
     actions: String,
+    manual_options: Option<serde_json::Value>,
 }
 fn decode(row: Row) -> Result<Request, Error> {
     let target: Target = serde_json::from_value(row.target).map_err(|_| Error::Invalid)?;
@@ -36,9 +40,10 @@ fn decode(row: Row) -> Result<Request, Error> {
         ("organizer", None, Some(id)) if id == row.id => Origin::Organizer,
         ("scheduled", None, None) => Origin::Scheduled,
         ("event", None, None) => Origin::Event,
+        ("manual", None, None) => Origin::Manual,
         _ => return Err(Error::Invalid),
     };
-    Request::restore_scoped(
+    Request::restore_with_manual(
         row.id,
         origin,
         row.idempotency_key,
@@ -53,6 +58,10 @@ fn decode(row: Row) -> Result<Request, Error> {
         serde_json::from_value(serde_json::Value::String(row.scope_kind))
             .map_err(|_| Error::Invalid)?,
         serde_json::from_value(serde_json::Value::String(row.actions))
+            .map_err(|_| Error::Invalid)?,
+        row.manual_options
+            .map(serde_json::from_value)
+            .transpose()
             .map_err(|_| Error::Invalid)?,
     )
 }
@@ -169,7 +178,7 @@ impl Store for PgStore {
             Origin::Webhook(id) => Ok(client(&self.0, id)
                 .await?
                 .is_some_and(|c| c.enabled && c.task_id == request.target().binding.task_id)),
-            Origin::Scheduled | Origin::Event => Ok(true),
+            Origin::Scheduled | Origin::Event | Origin::Manual => Ok(true),
             Origin::Organizer => {
                 let saved = super::organizer_sync::get(&self.0, request.id())
                     .await
@@ -286,10 +295,90 @@ impl Store for PgStore {
     }
 }
 
+#[async_trait::async_trait]
+impl ManualStore for PgStore {
+    async fn find_manual(&self, task: Uuid, key: &str) -> Result<Option<Request>, Error> {
+        sqlx::query_as::<_, Row>("SELECT * FROM library_requests WHERE task_id=$1 AND source='manual' AND idempotency_key=$2")
+            .bind(task).bind(key).fetch_optional(&self.0).await.map_err(unavailable)?.map(decode).transpose()
+    }
+    async fn accept_manual(
+        &self,
+        key: &str,
+        target: &Target,
+        options: ManualOptions,
+    ) -> Result<Request, Error> {
+        let request = Request::restore_with_manual(
+            Uuid::now_v7(),
+            Origin::Manual,
+            key.to_owned(),
+            target.clone(),
+            State::Waiting,
+            None,
+            false,
+            vane_library::Scope::Subtree,
+            vane_library::Actions::Upsert,
+            Some(options),
+        )?;
+        let mut tx = self.0.begin().await.map_err(unavailable)?;
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(lock_key(LockDomain::LibraryAdmission, Uuid::nil()))
+            .execute(&mut *tx)
+            .await
+            .map_err(unavailable)?;
+        // Replay wins over changed configuration, retirement and exhausted capacity.
+        if let Some(row) = sqlx::query_as::<_, Row>("SELECT * FROM library_requests WHERE task_id=$1 AND source='manual' AND idempotency_key=$2")
+            .bind(target.binding.task_id).bind(key).fetch_optional(&mut *tx).await.map_err(unavailable)? {
+            let original = decode(row)?;
+            original.replay_manual(options, &target.relative_path)?;
+            tx.commit().await.map_err(unavailable)?;
+            return Ok(original);
+        }
+        let binding: Option<(i64, bool)> = sqlx::query_as(
+            "SELECT library_generation,retired_at IS NULL FROM sync_tasks WHERE id=$1 FOR SHARE",
+        )
+        .bind(target.binding.task_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(unavailable)?;
+        if binding != Some((target.binding.generation, true)) {
+            return Err(Error::Changed);
+        }
+        let (total, own): (i64,i64) = sqlx::query_as("SELECT count(*),count(*) FILTER(WHERE task_id=$1 AND source='manual') FROM library_requests WHERE status NOT IN ('succeeded','failed','cancelled')")
+            .bind(target.binding.task_id).fetch_one(&mut *tx).await.map_err(unavailable)?;
+        if total >= 10_000 || own >= 1_000 {
+            return Err(Error::Capacity);
+        }
+        sqlx::query("INSERT INTO library_requests(id,task_id,idempotency_key,target,source,manual_options) VALUES($1,$2,$3,$4,'manual',$5)")
+            .bind(request.id()).bind(target.binding.task_id).bind(key).bind(serde_json::to_value(target).map_err(unavailable)?).bind(serde_json::to_value(options).map_err(unavailable)?)
+            .execute(&mut *tx).await.map_err(unavailable)?;
+        tx.commit().await.map_err(unavailable)?;
+        Ok(request)
+    }
+}
+
+/// Legacy run mode is an execution-adapter detail, independent of source/scope/actions.
+pub fn run_mode(request: &Request) -> vane_core::enums::SyncRunMode {
+    use vane_core::enums::SyncRunMode;
+    match request.manual().map(|options| options.mode) {
+        Some(ManualMode::Full) => SyncRunMode::Full,
+        Some(ManualMode::Incremental) => SyncRunMode::Incremental,
+        None => SyncRunMode::PathTrigger,
+    }
+}
+
 pub async fn page(pool: &PgPool, task: Uuid, after: Option<Uuid>) -> Result<Vec<Request>, Error> {
     sqlx::query_as::<_, Row>("SELECT * FROM library_requests WHERE task_id=$1 AND ($2::uuid IS NULL OR id>$2) ORDER BY id LIMIT 100")
         .bind(task).bind(after).fetch_all(pool).await.map_err(unavailable)?
         .into_iter().map(decode).collect()
+}
+
+pub async fn recent_page(
+    pool: &PgPool,
+    task: Uuid,
+    before: Option<Uuid>,
+) -> Result<Vec<Request>, Error> {
+    sqlx::query_as::<_, Row>("SELECT * FROM library_requests WHERE task_id=$1 AND ($2::uuid IS NULL OR id<$2) ORDER BY id DESC LIMIT 100")
+        .bind(task).bind(before).fetch_all(pool).await.map_err(unavailable)?.into_iter().map(decode).collect()
 }
 
 pub async fn due(pool: &PgPool, limit: usize) -> Result<Vec<Uuid>, Error> {
@@ -351,7 +440,7 @@ pub async fn bind_run(pool: &PgPool, request: &Request) -> Result<(), Error> {
     let target = request.target();
     let n = sqlx::query("UPDATE library_requests q SET run_id=id WHERE id=$1 AND EXISTS(SELECT 1 FROM sync_runs r WHERE r.id=q.id AND r.task_id=q.task_id AND r.scope_path=$2 AND r.requested_target_id=$3 AND r.mode=$4 AND r.scope_kind=$5)")
         .bind(request.id()).bind(&target.relative_path).bind(&target.directory_id)
-        .bind(vane_core::enums::SyncRunMode::PathTrigger.as_str()).bind(wire(request.scope())?)
+        .bind(run_mode(request).as_str()).bind(wire(request.scope())?)
         .execute(pool).await.map_err(unavailable)?.rows_affected();
     if n != 1 {
         return Err(Error::Changed);
@@ -388,17 +477,22 @@ pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
     if !exists {
         return Ok(0);
     }
-    let mismatched: bool = sqlx::query_scalar(
+    let has_manual: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='library_requests' AND column_name='manual_options')").fetch_one(pool).await?;
+    let mode = if has_manual {
+        "CASE WHEN q.source='manual' THEN q.manual_options->>'mode' ELSE 'PATH_TRIGGER' END"
+    } else {
+        "'PATH_TRIGGER'"
+    };
+    let mismatched: bool = sqlx::query_scalar(&format!(
         "SELECT EXISTS(
         SELECT 1 FROM library_requests q
         LEFT JOIN library_clients c ON c.id=q.caller_id
         LEFT JOIN sync_runs r ON r.id=q.id
         WHERE c.task_id<>q.task_id OR (r.id IS NOT NULL AND (
-            r.task_id<>q.task_id OR r.mode<>$1
+            r.task_id<>q.task_id OR r.mode IS DISTINCT FROM {mode}
             OR r.scope_path IS DISTINCT FROM q.target->>'relative_path'
-            OR r.requested_target_id IS DISTINCT FROM q.target->>'directory_id')))",
-    )
-    .bind(vane_core::enums::SyncRunMode::PathTrigger.as_str())
+            OR r.requested_target_id IS DISTINCT FROM q.target->>'directory_id')))"
+    ))
     .fetch_one(pool)
     .await?;
     if mismatched {
@@ -417,12 +511,14 @@ pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
             ));
         }
     }
-    let projection = if has_scope {
+    let projection = if has_manual {
         "*"
+    } else if has_scope {
+        "*, NULL::jsonb AS manual_options"
     } else if has_origin {
-        "*, CASE WHEN caller_id IS NULL THEN 'organizer' ELSE 'webhook' END AS source, 'subtree'::text AS scope_kind, 'upsert'::text AS actions"
+        "*, CASE WHEN caller_id IS NULL THEN 'organizer' ELSE 'webhook' END AS source, 'subtree'::text AS scope_kind, 'upsert'::text AS actions, NULL::jsonb AS manual_options"
     } else {
-        "*, NULL::uuid AS organizer_request_id, 'webhook'::text AS source, 'subtree'::text AS scope_kind, 'upsert'::text AS actions"
+        "*, NULL::uuid AS organizer_request_id, 'webhook'::text AS source, 'subtree'::text AS scope_kind, 'upsert'::text AS actions, NULL::jsonb AS manual_options"
     };
     let mut after: Option<Uuid> = None;
     let mut count = 0;

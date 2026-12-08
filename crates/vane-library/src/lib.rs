@@ -129,6 +129,41 @@ pub enum Origin {
     Organizer,
     Scheduled,
     Event,
+    Manual,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ManualMode {
+    Full,
+    Incremental,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManualOptions {
+    pub mode: ManualMode,
+    pub force: bool,
+}
+impl ManualOptions {
+    /// Manual paths are explicit and relative; only `/` selects the task root.
+    pub fn relative(self, directory: Option<&str>) -> Result<String, Error> {
+        match (self.mode, directory) {
+            (ManualMode::Incremental, None) | (ManualMode::Full, Some("/")) => Ok(String::new()),
+            (ManualMode::Full, Some(path)) => {
+                validate_relative_path(path).map_err(|_| Error::Invalid)?;
+                if path.len() > 1024
+                    || path.contains('\\')
+                    || path.split('/').count() > 64
+                    || path.chars().any(char::is_control)
+                {
+                    return Err(Error::Invalid);
+                }
+                Ok(path.to_owned())
+            }
+            _ => Err(Error::Invalid),
+        }
+    }
 }
 
 /// Rehydration always goes through `new`; serde cannot bypass the invariant.
@@ -143,6 +178,7 @@ pub struct Request {
     cancel_requested: bool,
     scope: Scope,
     actions: Actions,
+    manual: Option<ManualOptions>,
 }
 impl Request {
     pub fn new(
@@ -197,8 +233,52 @@ impl Request {
         scope: Scope,
         actions: Actions,
     ) -> Result<Self, Error> {
+        Self::restore_with_manual(
+            id,
+            origin,
+            key,
+            target,
+            state,
+            issue,
+            cancel_requested,
+            scope,
+            actions,
+            None,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore_with_manual(
+        id: Uuid,
+        origin: Origin,
+        key: String,
+        target: Target,
+        state: State,
+        issue: Option<Issue>,
+        cancel_requested: bool,
+        scope: Scope,
+        actions: Actions,
+        manual: Option<ManualOptions>,
+    ) -> Result<Self, Error> {
         validate_key(&key)?;
-        target.validate_scope(scope)?;
+        if (origin == Origin::Manual) != manual.is_some() {
+            return Err(Error::Invalid);
+        }
+        if let Some(options) = manual {
+            // Root access belongs exclusively to the admin manual origin.
+            target.validate_scope(if target.relative_path.is_empty() {
+                Scope::Directory
+            } else {
+                scope
+            })?;
+            if scope != Scope::Subtree
+                || actions != Actions::Upsert
+                || (options.mode == ManualMode::Incremental && !target.relative_path.is_empty())
+            {
+                return Err(Error::Invalid);
+            }
+        } else {
+            target.validate_scope(scope)?;
+        }
         if matches!(origin, Origin::Webhook(_) | Origin::Organizer)
             && (scope != Scope::Subtree || actions != Actions::Upsert)
         {
@@ -220,6 +300,7 @@ impl Request {
             cancel_requested,
             scope,
             actions,
+            manual,
         })
     }
     pub fn id(&self) -> Uuid {
@@ -228,7 +309,7 @@ impl Request {
     pub fn caller_id(&self) -> Option<Uuid> {
         match self.origin {
             Origin::Webhook(id) => Some(id),
-            Origin::Organizer | Origin::Scheduled | Origin::Event => None,
+            Origin::Organizer | Origin::Scheduled | Origin::Event | Origin::Manual => None,
         }
     }
     pub fn origin(&self) -> Origin {
@@ -239,6 +320,16 @@ impl Request {
     }
     pub fn actions(&self) -> Actions {
         self.actions
+    }
+    pub fn manual(&self) -> Option<ManualOptions> {
+        self.manual
+    }
+    pub fn replay_manual(&self, options: ManualOptions, relative: &str) -> Result<(), Error> {
+        if self.manual == Some(options) && self.target.relative_path == relative {
+            Ok(())
+        } else {
+            Err(Error::Conflict)
+        }
     }
     pub fn key(&self) -> &str {
         &self.key
@@ -278,6 +369,57 @@ pub trait Store: Send + Sync {
     async fn accept(&self, caller: Uuid, key: &str, target: &Target) -> Result<Request, Error>;
     async fn authorized(&self, request: &Request) -> Result<bool, Error>;
     async fn update(&self, id: Uuid, state: State, issue: Option<Issue>) -> Result<(), Error>;
+}
+
+#[async_trait::async_trait]
+pub trait ManualStore: Store {
+    async fn find_manual(&self, task: Uuid, key: &str) -> Result<Option<Request>, Error>;
+    async fn accept_manual(
+        &self,
+        key: &str,
+        target: &Target,
+        options: ManualOptions,
+    ) -> Result<Request, Error>;
+}
+
+pub async fn accept_manual(
+    store: &dyn ManualStore,
+    reader: &dyn vane_cloud::DirectoryReader,
+    key: &str,
+    binding: Binding,
+    relative_path: String,
+    options: ManualOptions,
+) -> Result<Request, AdmissionError> {
+    validate_key(key)?;
+    if let Some(request) = store.find_manual(binding.task_id, key).await? {
+        request.replay_manual(options, &relative_path)?;
+        return Ok(request);
+    }
+    binding.validate()?;
+    let directory_id = if relative_path.is_empty() {
+        vane_cloud::verify(
+            reader,
+            &binding.root_id,
+            &binding.root_path,
+            &binding.root_id,
+            "",
+        )
+        .await?;
+        binding.root_id.clone()
+    } else {
+        vane_cloud::locate(reader, &binding.root_id, &binding.root_path, &relative_path).await?
+    };
+    Ok(store
+        .accept_manual(
+            key,
+            &Target {
+                binding,
+                relative_path,
+                directory_id,
+            },
+            options,
+        )
+        .await?)
 }
 
 /// Network observation precedes the short acceptance transaction. Retry finds
@@ -364,5 +506,83 @@ mod tests {
         assert!(request.replay("/Media/Movie/").is_ok());
         assert_eq!(request.replay("Another"), Err(Error::Conflict));
         assert_eq!(validate_key("a b"), Err(Error::Invalid));
+    }
+
+    #[test]
+    fn only_manual_subtree_requests_can_select_root_and_override_disabled() {
+        let binding = binding();
+        let target = Target {
+            directory_id: binding.root_id.clone(),
+            binding,
+            relative_path: String::new(),
+        };
+        let options = ManualOptions {
+            mode: ManualMode::Full,
+            force: true,
+        };
+        assert!(target.validate().is_err());
+        let build = |origin, manual, target| {
+            Request::restore_with_manual(
+                Uuid::now_v7(),
+                origin,
+                "scan".into(),
+                target,
+                State::Waiting,
+                None,
+                false,
+                Scope::Subtree,
+                Actions::Upsert,
+                manual,
+            )
+        };
+        let request = build(Origin::Manual, Some(options), target.clone()).unwrap();
+        assert!(request.replay_manual(options, "").is_ok());
+        assert_eq!(
+            request.replay_manual(
+                ManualOptions {
+                    force: false,
+                    ..options
+                },
+                ""
+            ),
+            Err(Error::Conflict)
+        );
+        assert!(
+            build(
+                Origin::Webhook(Uuid::now_v7()),
+                Some(options),
+                target.clone()
+            )
+            .is_err()
+        );
+        assert!(build(Origin::Manual, None, target.clone()).is_err());
+        assert!(
+            build(
+                Origin::Manual,
+                Some(options),
+                Target {
+                    directory_id: "42".into(),
+                    ..target
+                }
+            )
+            .is_err()
+        );
+        for invalid in [
+            None,
+            Some(""),
+            Some("../outside"),
+            Some("/absolute"),
+            Some("a\\b"),
+            Some("a\nb"),
+        ] {
+            assert!(options.relative(invalid).is_err());
+        }
+        assert_eq!(options.relative(Some("/")), Ok(String::new()));
+        let incremental = ManualOptions {
+            mode: ManualMode::Incremental,
+            force: false,
+        };
+        assert!(incremental.relative(Some("/")).is_err());
+        assert_eq!(incremental.relative(None), Ok(String::new()));
     }
 }

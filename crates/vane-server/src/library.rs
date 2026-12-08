@@ -291,6 +291,13 @@ impl Materializer for Executor<'_> {
     }
     async fn cancel(&self, request: &Request) -> Result<bool, Error> {
         repo::cancel(&self.0.pool, request.id()).await?;
+        if sync_runs::get(&self.0.pool, SyncRunId::from_uuid(request.id()))
+            .await
+            .map_err(db)?
+            .is_none()
+        {
+            return Ok(true);
+        }
         let Some(lock) = self
             .0
             .locks
@@ -315,8 +322,12 @@ impl Materializer for Executor<'_> {
             Ok(value) => value,
             Err(error) => {
                 let issue = match error {
+                    SyncError::Capacity(vane_jobs::capacity::AdmissionError::Closed) => {
+                        Issue::Stopping
+                    }
                     SyncError::Capacity(_) => Issue::Capacity,
                     SyncError::TaskBusy(_) => Issue::Busy,
+                    SyncError::CoolingDown(_) => Issue::RateLimited,
                     SyncError::TaskDisabled(_) | SyncError::TaskRetired(_) => Issue::Disabled,
                     _ => Issue::CloudUnavailable,
                 };

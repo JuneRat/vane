@@ -104,7 +104,7 @@ async fn submit(fx: &Fixture, token: &str, key: &str, path: &str) -> Uuid {
     assert_eq!(status, 202, "{body}");
     body["request_id"].as_str().unwrap().parse().unwrap()
 }
-async fn wait_state(app: &Arc<vane_server::App>, id: Uuid, expected: State) {
+pub(super) async fn wait_state(app: &Arc<vane_server::App>, id: Uuid, expected: State) {
     assert!(
         until(
             || async {
@@ -866,9 +866,28 @@ async fn library_running_cancellation_and_revocation_stop_the_owned_run() {
                 .unwrap()
                 .delay
                 .lock()
-                .unwrap() = Duration::from_millis(300);
+                .unwrap() = Duration::from_secs(1);
             dispatch_for_test(&fx.app, id).await.unwrap();
             assert!(fx.app.runs.active() > 0);
+            sqlx::query(
+                "UPDATE library_requests SET retry_after=now()-interval '1 second' WHERE id=$1",
+            )
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert!(repo::due(&pool, 16).await.unwrap().contains(&id));
+            dispatch_for_test(&fx.app, id).await.unwrap();
+            assert!(!repo::due(&pool, 16).await.unwrap().contains(&id));
+            assert_eq!(
+                PgStore(pool.clone())
+                    .get(id)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .issue(),
+                None
+            );
             if revoke {
                 repo::revoke(&pool, client).await.unwrap();
             } else {
@@ -1179,4 +1198,299 @@ async fn library_current_presence_resets_grace_with_version_guard_and_keeps_prot
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
     .await;
+}
+
+async fn manual(
+    fx: &Fixture,
+    task: TaskId,
+    key: &str,
+    directory: Option<&str>,
+    force: bool,
+) -> Uuid {
+    let mut body = serde_json::json!({"mode":if directory.is_some(){"FULL"}else{"INCREMENTAL"},"force":force,"idempotency_key":key});
+    if let Some(directory) = directory {
+        body["directory"] = directory.into();
+    }
+    let (status, value) = admin_call(
+        fx.app.clone(),
+        "POST",
+        &format!("/api/v1/sync-tasks/{task}/run"),
+        Some(TOKEN),
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, 202, "{value}");
+    assert_eq!(value["source"], "manual");
+    assert_eq!(value["actions"], "upsert");
+    value["request_id"].as_str().unwrap().parse().unwrap()
+}
+
+#[tokio::test]
+#[ignore]
+async fn manual_requests_replay_options_wait_when_disabled_and_cancel_before_allocation() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx,task,token,_) = setup(&pool).await;
+        sqlx::query("UPDATE sync_tasks SET enabled=false WHERE id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
+        let (id, duplicate) = tokio::join!(
+            manual(&fx, task,"disabled",Some("/"),false),
+            manual(&fx, task,"disabled",Some("/"),false)
+        );
+        assert_eq!(duplicate,id);
+        dispatch_for_test(&fx.app,id).await.unwrap();
+        let request = PgStore(pool.clone()).get(id).await.unwrap().unwrap();
+        assert_eq!(request.state(),State::Waiting);
+        assert_eq!(request.issue(),Some(vane_library::Issue::Disabled));
+        let uri = format!("/api/v1/sync-tasks/{task}/library-requests/{id}");
+        let (code,view) = admin_call(fx.app.clone(),"GET",&uri,Some(TOKEN),None).await;
+        assert_eq!(code,200); assert!(view["run"].is_null());
+        for body in [serde_json::json!({"mode":"FULL","directory":"/","force":true,"idempotency_key":"disabled"}),serde_json::json!({"mode":"INCREMENTAL","idempotency_key":"disabled"}),serde_json::json!({"mode":"FULL","directory":"Movie","idempotency_key":"disabled"})] {
+            assert_eq!(admin_call(fx.app.clone(),"POST",&format!("/api/v1/sync-tasks/{task}/run"),Some(TOKEN),Some(body)).await.0,409);
+        }
+        assert_eq!(admin_call(fx.app.clone(),"GET",&uri,Some(&token),None).await.0,401);
+        assert_eq!(admin_call(fx.app.clone(),"POST",&format!("/api/v1/sync-tasks/{task}/run"),Some(&token),Some(serde_json::json!({"directory":"/"}))).await.0,401);
+        assert_eq!(admin_call(fx.app.clone(),"POST",&format!("{uri}/cancel"),Some(TOKEN),None).await.0,202);
+        wait_state(&fx.app,id,State::Cancelled).await;
+        assert!(sync_runs::get(&pool,vane_core::ids::SyncRunId::from_uuid(id)).await.unwrap().is_none());
+        let forced = manual(&fx,task,"forced",Some("/"),true).await;
+        wait_state(&fx.app,forced,State::Succeeded).await;
+        assert!(!sync_tasks::get(&pool,task).await.unwrap().unwrap().enabled());
+        sqlx::query("UPDATE sync_tasks SET fsync_files=NOT fsync_files WHERE id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
+        // Replay ignores current binding and never locates a new target.
+        assert_eq!(manual(&fx,task,"forced",Some("/"),true).await,forced);
+        let (_, page) = admin_call(fx.app.clone(),"GET",&format!("/api/v1/sync-tasks/{task}/library-requests?newest_first=true"),Some(TOKEN),None).await;
+        assert_eq!(page["items"][0]["request_id"],forced.to_string());
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn manual_requests_never_consume_another_paused_run() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, task, _, _) = setup(&pool).await;
+        let old = sync_runs::start_with_checkpoint(
+            &pool,
+            task,
+            SyncRunMode::Incremental,
+            0,
+            0,
+            Some(&serde_json::json!({"next_offset":0})),
+        )
+        .await
+        .unwrap();
+        sync_runs::set_status(&pool, old.id, SyncRunStatus::PausedCooldown, None)
+            .await
+            .unwrap();
+        let id = manual(&fx, task, "blocked", None, false).await;
+        dispatch_for_test(&fx.app, id).await.unwrap();
+        let saved = PgStore(pool.clone()).get(id).await.unwrap().unwrap();
+        assert_eq!(saved.state(), State::Waiting);
+        assert_eq!(saved.issue(), Some(vane_library::Issue::Busy));
+        assert!(
+            sync_runs::get(&pool, vane_core::ids::SyncRunId::from_uuid(id))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        repo::cancel(&pool, id).await.unwrap();
+        wait_state(&fx.app, id, State::Cancelled).await;
+        assert_eq!(
+            sync_runs::get(&pool, old.id).await.unwrap().unwrap().status,
+            "PAUSED_COOLDOWN"
+        );
+        assert_eq!(
+            sync_tasks::get_row(&pool, task)
+                .await
+                .unwrap()
+                .unwrap()
+                .last_run_seq,
+            1
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn manual_capacity_and_binding_guards_preserve_existing_requests() {
+    event_cases::with_event_database(|pool| async move {
+        use vane_library::{ManualOptions, ManualMode, ManualStore};
+        let (fx, task, _, _) = setup(&pool).await;
+        let id = manual(&fx, task, "original", Some("/"), false).await;
+        let store = PgStore(pool.clone());
+        let original = store.get(id).await.unwrap().unwrap();
+        let options = ManualOptions { mode: ManualMode::Full, force: false };
+        sqlx::query("INSERT INTO library_requests(id,task_id,idempotency_key,target,source,manual_options) SELECT gen_random_uuid(),task_id,'capacity-'||n,target,source,manual_options FROM library_requests CROSS JOIN generate_series(1,999) n WHERE id=$1")
+            .bind(id).execute(&pool).await.unwrap();
+        assert_eq!(store.accept_manual("excess", original.target(), options).await.unwrap_err(), vane_library::Error::Capacity);
+        assert_eq!(store.accept_manual("original", original.target(), options).await.unwrap().id(), id);
+        assert_eq!(admin_call(fx.app.clone(), "POST", &format!("/api/v1/sync-tasks/{task}/run"), Some(TOKEN), Some(serde_json::json!({"directory":"/","force":true,"idempotency_key":"forced-excess"}))).await.0, 429);
+        repo::cancel(&pool, id).await.unwrap();
+        wait_state(&fx.app, id, State::Cancelled).await;
+        assert!(store.accept_manual("released", original.target(), options).await.is_ok());
+        sqlx::query("UPDATE sync_tasks SET fsync_files=NOT fsync_files WHERE id=$1")
+            .bind(task.as_uuid()).execute(&pool).await.unwrap();
+        assert_eq!(store.accept_manual("stale", original.target(), options).await.unwrap_err(), vane_library::Error::Changed);
+        assert_eq!(store.accept_manual("original", original.target(), options).await.unwrap().id(), id);
+        // Restore rejects options that bypassed the domain constructor.
+        sqlx::query("UPDATE library_requests SET manual_options='{}' WHERE id=$1")
+            .bind(id).execute(&pool).await.unwrap();
+        assert!(repo::verify_restore(&pool).await.is_err());
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn manual_recursive_scan_is_upsert_only_and_target_changes_require_review() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, task, _, _) = setup(&pool).await;
+        let first = manual(&fx, task, "initial", Some("/"), false).await;
+        wait_state(&fx.app, first, State::Succeeded).await;
+        fx.storage.dirs.lock().unwrap().insert("10".into(), vec![]);
+        for key in ["absent-1", "absent-2", "absent-3"] {
+            let id = manual(&fx, task, key, Some("/"), false).await;
+            wait_state(&fx.app, id, State::Succeeded).await;
+        }
+        let file = vane_db::repos::media_files::get_by_file_id(&pool, task, "101")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(file.missing_scans(), 0);
+        assert!(std::path::Path::new(&format!("{}/library/Movie/Movie.strm", fx.root())).exists());
+        let moved = manual(&fx, task, "moved", Some("Movie"), false).await;
+        fx.storage.ancestors.lock().unwrap().as_mut().unwrap()[0].1[1].1 = "Moved".into();
+        wait_state(&fx.app, moved, State::NeedsReview).await;
+        assert_eq!(
+            PgStore(pool.clone())
+                .get(moved)
+                .await
+                .unwrap()
+                .unwrap()
+                .issue(),
+            Some(vane_library::Issue::TargetChanged)
+        );
+        assert_eq!(
+            manual(&fx, task, "moved", Some("Movie"), false).await,
+            moved
+        );
+        assert!(repo::verify_restore(&pool).await.unwrap() > 0);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn manual_restart_preserves_root_mode_and_allocated_identity() {
+    for directory in [Some("/"), None] {
+        for allocate in [false, true] {
+            event_cases::with_event_database(move |pool| async move {
+                let (fx, task, _, _) = setup(&pool).await;
+                let id = manual(&fx, task, "restart", directory, false).await;
+                if allocate {
+                    let request = PgStore(pool.clone()).get(id).await.unwrap().unwrap();
+                    drop(
+                        fx.app
+                            .engine
+                            .try_reserve_library_request(&request)
+                            .await
+                            .unwrap(),
+                    );
+                    assert_eq!(
+                        sqlx::query_scalar::<_, Option<Uuid>>(
+                            "SELECT run_id FROM library_requests WHERE id=$1"
+                        )
+                        .bind(id)
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap(),
+                        None
+                    );
+                    assert!(repo::verify_restore(&pool).await.unwrap() > 0);
+                }
+                let Fixture {
+                    app: old,
+                    storage,
+                    env,
+                    _dir: dir,
+                    ..
+                } = fx;
+                let open115 = old.open115.clone();
+                old.shutdown(Duration::from_secs(1)).await;
+                drop(old);
+                let restarted =
+                    bootstrap_app_with_services(env, open115, storage, None, None).await;
+                wait_state(&restarted, id, State::Succeeded).await;
+                let rows = sync_runs::list_for_task(&pool, task, 10).await.unwrap();
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].id, id);
+                assert_eq!(
+                    rows[0].mode,
+                    if directory.is_some() {
+                        "FULL"
+                    } else {
+                        "INCREMENTAL"
+                    }
+                );
+                assert_eq!(rows[0].requested_target_id.as_deref(), Some("0"));
+                assert_eq!(rows[0].scope_path.as_deref(), Some(""));
+                assert_eq!(
+                    PgStore(pool.clone())
+                        .get(id)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .target()
+                        .relative_path,
+                    ""
+                );
+                assert!(repo::verify_restore(&pool).await.unwrap() > 0);
+                restarted.shutdown(Duration::from_secs(1)).await;
+                drop(dir);
+            })
+            .await;
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn manual_running_cancellation_through_either_api_stops_the_original_request() {
+    for legacy in [false, true] {
+        event_cases::with_event_database(move |pool| async move {
+            let (fx, task, _, _) = setup(&pool).await;
+            let id = manual(&fx, task, "cancel-running", Some("/"), false).await;
+            set_listing_delay(&fx.storage, Duration::from_millis(500));
+            dispatch_for_test(&fx.app, id).await.unwrap();
+            assert!(fx.app.runs.active() > 0);
+            let uri = if legacy {
+                format!("/api/v1/sync-runs/{id}/cancel")
+            } else {
+                format!("/api/v1/sync-tasks/{task}/library-requests/{id}/cancel")
+            };
+            assert_eq!(
+                admin_call(fx.app.clone(), "POST", &uri, Some(TOKEN), None)
+                    .await
+                    .0,
+                202
+            );
+            wait_state(&fx.app, id, State::Cancelled).await;
+            assert_eq!(
+                sync_runs::get(&pool, vane_core::ids::SyncRunId::from_uuid(id))
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                "CANCELLED"
+            );
+            assert_eq!(
+                manual(&fx, task, "cancel-running", Some("/"), false).await,
+                id
+            );
+            fx.app.shutdown(Duration::from_secs(1)).await;
+        })
+        .await;
+    }
 }

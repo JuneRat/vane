@@ -4,6 +4,22 @@ pub(super) async fn run_cancel(
     State(state): State<Arc<AdminState>>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    use vane_library::Store;
+    let requests = vane_db::repos::library_requests::PgStore(state.app.pool.clone());
+    if requests
+        .get(id)
+        .await
+        .map_err(|_| ApiError::internal("request store unavailable"))?
+        .is_some()
+    {
+        vane_db::repos::library_requests::cancel(&state.app.pool, id)
+            .await
+            .map_err(|_| ApiError::internal("request store unavailable"))?;
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({"status":"cancelling", "run_id":id, "request_id":id})),
+        ));
+    }
     let run_id = vane_core::ids::SyncRunId::from_uuid(id);
     let run = sync_runs::get(&state.app.pool, run_id)
         .await?
@@ -61,6 +77,7 @@ pub(super) struct RunsQuery {
 
 #[derive(Serialize)]
 pub(super) struct SyncRunOut {
+    pub(super) request_owned: bool,
     pub(super) scope_path: Option<String>,
     pub(super) progress: Option<vane_sync::progress::RunProgress>,
     pub(super) cancel_requested: bool,
@@ -82,6 +99,7 @@ pub(super) struct SyncRunOut {
 
 pub(super) fn run_out(r: SyncRunRow) -> SyncRunOut {
     SyncRunOut {
+        request_owned: r.requested_target_id.is_some(),
         scope_path: r.scope_path,
         progress: if r.progress.as_object().is_some_and(|v| !v.is_empty()) {
             serde_json::from_value(r.progress).ok()

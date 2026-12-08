@@ -8,6 +8,8 @@ import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { TaskEditor } from "./TaskEditor";
 import { MediaBindings } from "./MediaBindings";
 import { ScopedScan, TaskEventScan } from "../../components/domain/EventSync";
+import { submitManual } from "../../api/manual";
+import { LibraryRequests } from "../../components/domain/LibraryRequests";
 import { RunStop } from "../../components/domain/RunDetailPanel";
 import { Prewarm } from "./Prewarm";
 import { PlaybackStats } from "../../components/domain/PlaybackStats";
@@ -69,15 +71,11 @@ function TaskQuickActions({
           )
             return;
           void act(async () => {
-            const r = await call<{ run_id: string }>(
-              `/api/v1/sync-tasks/${task.id}/run`,
-              "POST",
-              {
-                mode: "INCREMENTAL",
-                ...(!task.enabled ? { force: true } : {}),
-              },
-            );
-            navigate("activity/runs", { task_id: task.id, run_id: r.run_id });
+            const r = await submitManual(call, task.id, {
+              mode: "INCREMENTAL",
+              ...(!task.enabled ? { force: true } : {}),
+            });
+            navigate(`tasks/${task.id}/sync`, { request_id: r.request_id });
           }, "增量运行已受理");
         }}
       >
@@ -296,12 +294,15 @@ export function TasksPage() {
                 seconds={seconds}
               />
             ) : (
+              <>
               <TaskEventScan
                 task={task}
                 call={call}
                 act={act}
                 revision={revision}
               />
+              <LibraryRequests key={task.id} taskId={task.id} call={call} seconds={seconds} revision={revision} />
+              </>
             )}
           </>
         ) : (

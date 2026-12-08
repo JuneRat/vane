@@ -1,6 +1,6 @@
 use super::*;
 use vane_db::repos::library_requests as repo;
-use vane_library::{Error, Store};
+use vane_library::{Error, ManualMode, ManualOptions, ManualStore, Store};
 
 fn error(error: Error) -> ApiError {
     let (status, code) = match error {
@@ -101,13 +101,84 @@ pub(super) struct Submit {
 fn view(request: &vane_library::Request) -> serde_json::Value {
     serde_json::json!({"request_id":request.id(),"run_id":request.id(),"task_id":request.target().binding.task_id,
         "path":request.target().relative_path,"directory_id":request.target().directory_id,
-        "source":match request.origin() { vane_library::Origin::Webhook(_)=>"webhook",vane_library::Origin::Organizer=>"organizer",vane_library::Origin::Scheduled=>"scheduled",vane_library::Origin::Event=>"event" },"scope":request.scope(),"actions":request.actions(),
+        "source":match request.origin() { vane_library::Origin::Webhook(_)=>"webhook",vane_library::Origin::Organizer=>"organizer",vane_library::Origin::Scheduled=>"scheduled",vane_library::Origin::Event=>"event",vane_library::Origin::Manual=>"manual" },"scope":request.scope(),"actions":request.actions(),"manual":request.manual(),
         "state":request.state(),"issue":request.issue(),"cancel_requested":request.cancelled()})
+}
+
+pub(super) async fn submit_manual(
+    state: &AdminState,
+    task: Uuid,
+    body: RunRequest,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    let mode = match parse_run_mode(body.mode.as_deref())? {
+        SyncRunMode::Full => ManualMode::Full,
+        SyncRunMode::Incremental => ManualMode::Incremental,
+        _ => return Err(error(Error::Invalid)),
+    };
+    let options = ManualOptions {
+        mode,
+        force: body.force,
+    };
+    let relative = options.relative(body.directory.as_deref()).map_err(error)?;
+    let key = body
+        .idempotency_key
+        .unwrap_or_else(|| Uuid::now_v7().to_string());
+    vane_library::validate_key(&key).map_err(error)?;
+    let store = repo::PgStore(state.app.pool.clone());
+    if let Some(request) = store.find_manual(task, &key).await.map_err(error)? {
+        request.replay_manual(options, &relative).map_err(error)?;
+        return Ok((StatusCode::ACCEPTED, Json(view(&request))));
+    }
+    vane_db::repos::recovery::require(&state.app.pool).await?;
+    let task_row = sync_tasks::get(&state.app.pool, TaskId::from_uuid(task))
+        .await?
+        .ok_or_else(|| ApiError::not_found("sync task"))?;
+    if task_row.retired_at().is_some() {
+        return Err(SyncError::TaskRetired(task_row.id()).into());
+    }
+    let (binding, _) = repo::binding(&state.app.pool, task, crate::library::revision(&state.app))
+        .await
+        .map_err(error)?;
+    let reader = crate::library::CloudReader::new(&state.app, binding.account_id)
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "cloud_unavailable",
+                "cloud access unavailable",
+            )
+        })?;
+    let request = tokio::time::timeout(
+        Duration::from_secs(30),
+        vane_library::accept_manual(&store, &reader, &key, binding, relative, options),
+    )
+    .await
+    .map_err(|_| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "observation_timeout",
+            "directory observation timed out",
+        )
+    })?
+    .map_err(|e| match e {
+        vane_library::AdmissionError::Request(e) => error(e),
+        vane_library::AdmissionError::Cloud(vane_cloud::Error::NotFound) => {
+            ApiError::not_found("remote directory")
+        }
+        vane_library::AdmissionError::Cloud(_) => ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "observation_unavailable",
+            "complete directory observation unavailable",
+        ),
+    })?;
+    Ok((StatusCode::ACCEPTED, Json(view(&request))))
 }
 
 #[derive(Deserialize)]
 pub(super) struct RequestPage {
     after: Option<Uuid>,
+    #[serde(default)]
+    newest_first: bool,
 }
 #[derive(Deserialize)]
 pub(super) struct CoveragePage {
@@ -118,9 +189,12 @@ pub(super) async fn admin_list(
     Path(task): Path<Uuid>,
     Query(query): Query<RequestPage>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let requests = repo::page(&state.app.pool, task, query.after)
-        .await
-        .map_err(error)?;
+    let requests = if query.newest_first {
+        repo::recent_page(&state.app.pool, task, query.after).await
+    } else {
+        repo::page(&state.app.pool, task, query.after).await
+    }
+    .map_err(error)?;
     Ok(Json(
         serde_json::json!({"items":requests.iter().map(view).collect::<Vec<_>>(),"next_cursor":requests.last().filter(|_|requests.len()==100).map(|r|r.id())}),
     ))
@@ -157,17 +231,23 @@ pub(super) async fn admin_get(
     Path((task, id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let request = admin_owned(&state, task, id).await?;
+    let run = sync_runs::get(&state.app.pool, vane_core::ids::SyncRunId::from_uuid(id))
+        .await?
+        .map(run_out);
     Ok(Json(
-        serde_json::json!({"request":view(&request),"observation":vane_db::repos::library_observations::get(&state.app.pool,id).await?}),
+        serde_json::json!({"request":view(&request),"run":run,"observation":vane_db::repos::library_observations::get(&state.app.pool,id).await?}),
     ))
 }
 pub(super) async fn admin_cancel(
     State(state): State<Arc<AdminState>>,
     Path((task, id)): Path<(Uuid, Uuid)>,
-) -> ApiResult<StatusCode> {
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
     admin_owned(&state, task, id).await?;
     repo::cancel(&state.app.pool, id).await.map_err(error)?;
-    Ok(StatusCode::ACCEPTED)
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(view(&admin_owned(&state, task, id).await?)),
+    ))
 }
 pub(super) async fn submit(
     State(state): State<Arc<AdminState>>,

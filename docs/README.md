@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | 当前做到哪里 | [项目状态](status.md) | 当前工作、已有发布基线、未完成验证 |
 | 接下来如何设计和实施 | [原型架构重设计](prototype-architecture-redesign.md) | 已确认产品目标与技术方案；明确标注尚未实现 |
+| 将当前工作交给新会话 | [2026-12-08 交接说明](handoff-2026-12-08.md) | 带日期的工作区快照、接续入口和注意事项；后续进度仍以项目状态为准 |
 | 开发规则 | [AGENTS.md](../AGENTS.md) | 当前依赖原则、编码、安全和验证要求 |
 | 现有系统如何工作 | [架构概览](architecture.md) | 重设计前行为、职责与信任边界 |
 | 现有数据如何组织 | [数据库概览](database.md) | 现有数据分组、不变量、迁移与恢复入口 |
@@ -21,7 +22,7 @@
 | 115 变化发现与云下载 | [事件协议与限制](open115-events.md)、[云下载任务](open115-offline-tasks.md) |
 | 收件箱整理 | [业务契约](inbox-organizer.md)、[写接口协议实测](open115-organizer.md)、[未发布的格式扩展](inbox-organizer-formats.md)、[部署与恢复](inbox-organizer-deployment.md)、[R3 核验与显式处置](organizer-disposition.md) |
 | 播放与媒体集成 | [R3 media 域与后台准入](media-integration.md)、[R2 节点授权](proxy-grants.md)、[Jellyfin 网页播放](jellyfin-web-playback.md)、[MediaInfo 预热与保存器边界](mediainfo-prewarm.md)、[客户端验收](client-acceptance.md) |
-| 外部触发与规则 | [R1 持久入库请求](library-requests.md)、 [Webhook 接入](ecosystem-triggers.md)、[规则样例试跑](rule-previews.md) |
+| 外部触发与规则 | [持久入库请求与手动扫描](library-requests.md)、 [Webhook 接入](ecosystem-triggers.md)、[规则样例试跑](rule-previews.md) |
 | 自动核对与覆盖 | [R3 目录观察与自动缺失处置](library-reconciliation.md) |
 | 请求速率与后台容量 | [共享限流、后台份额和整理准入](resource-admission.md) |
 | 管理与授权 | [日常策略设置](admin-policies.md)、[浏览器会话](browser-sessions.md)、[管理 CLI](admin-cli.md)、[R3 退役和历史保留](resource-lifecycle.md) |
@@ -49,3 +50,4 @@
 3. 过时路线图、完成批次和重复进展移入历史目录。仍有参考价值的协议限制、恢复依据和失败记录保留。
 4. 移动文档同步调整引用路径与章节锚点。主文档提供概要与精确入口，不复制整份历史清单。
 5. 新架构实现一个子系统后，同步更新其现行说明，并收窄旧基线的适用范围，避免长期维护两套相互冲突的规则。
+6. 带日期的交接说明只保存当时工作区与接续上下文，不成为第二份长期状态或路线图；后续仍更新对应权威文档，失效交接按需移入历史目录。

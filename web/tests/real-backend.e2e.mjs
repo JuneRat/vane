@@ -44,16 +44,24 @@ async function browserApi(page, pathname) {
   }, pathname);
 }
 
-async function completedRun(page, runId) {
+async function completedRequest(page, taskId, id, expected = "succeeded") {
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
-    const response = await browserApi(page, "/api/v1/sync-runs/" + runId);
-    assert.equal(response.status, 200, "read the actual persisted run");
-    if (response.data.status === "COMPLETED") return response.data;
-    assert.equal(response.data.status, "RUNNING", "ingestion must not pause or fail");
+    const response = await browserApi(page, `/api/v1/sync-tasks/${taskId}/library-requests/${id}`);
+    assert.equal(response.status, 200, "read the persisted request before a run exists");
+    if (response.data.request.state === expected) return response.data;
+    assert.ok(["waiting","running"].includes(response.data.request.state), JSON.stringify(response.data));
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  assert.fail("real ingestion did not complete within 30 seconds");
+  assert.fail("request did not settle within 30 seconds");
+}
+
+async function browserMutation(page, path, method, body, csrf = true) {
+  return page.evaluate(async ({ path, method, body, csrf }) => {
+    const session = await (await fetch("/api/v1/session", {headers:{"X-Vane-Client":"browser"}})).json();
+    const response = await fetch(path, {method,credentials:"same-origin",headers:{"Content-Type":"application/json","X-Vane-Client":"browser",...(csrf?{"X-Vane-CSRF":session.csrf_token}:{})},body:JSON.stringify(body)});
+    return {status:response.status,data:await response.json().catch(() => null)};
+  }, {path,method,body,csrf});
 }
 
 function playbackUrl(token) {
@@ -240,8 +248,26 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     assert.equal(started.request.postDataJSON().mode, "FULL");
     runId = started.data.run_id;
     assert.match(runId, uuidPattern);
-    const run = await completedRun(page, runId);
-    assert.equal(run.task_id, taskId);
+    assert.equal(started.data.request_id, runId);
+    assert.match(started.request.postDataJSON().idempotency_key, uuidPattern);
+    const completed = await completedRequest(page, taskId, runId);
+    assert.equal(completed.run.task_id, taskId);
+    assert.equal(completed.run.status, "COMPLETED");
+    await page.reload();
+    await page.getByRole("dialog").getByLabel("同步运行详情").waitFor();
+    const requestUrl = `/api/v1/sync-tasks/${taskId}/run`;
+    assert.equal((await browserMutation(page,requestUrl,"POST",{directory:"/"},false)).status,403);
+    assert.equal((await browserMutation(page,`/api/v1/sync-tasks/${taskId}`,"PATCH",{enabled:false})).status,200);
+    const queued = await browserMutation(page,requestUrl,"POST",{directory:"/",idempotency_key:"browser-cancel-waiting"});
+    assert.equal(queued.status,202);
+    await go(page,`tasks/${taskId}/sync?request_id=${queued.data.request_id}`);
+    const dialog = page.getByRole("dialog");
+    await dialog.getByText("任务已停用，启用后继续",{exact:true}).waitFor();
+    await dialog.getByRole("button",{name:"取消请求",exact:true}).click();
+    const cancelled = await completedRequest(page,taskId,queued.data.request_id,"cancelled");
+    assert.equal(cancelled.run,null);
+    await dialog.getByText("已取消",{exact:true}).waitFor();
+    assert.equal((await browserMutation(page,`/api/v1/sync-tasks/${taskId}`,"PATCH",{enabled:true})).status,200);
 
     // Legacy hash route #/files?task_id=... transparently maps to Activity -> Managed Files
     await go(page, "files?task_id=" + taskId);

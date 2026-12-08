@@ -310,6 +310,49 @@ async fn check_database(
     app.shutdown(Duration::from_secs(2)).await;
     drop(app);
 
+    // The restricted login can persist a manual request and its exact run;
+    // a real dump/restore must preserve the mode, root identity and override.
+    use vane_db::repos::{library_requests, sync_runs, sync_tasks};
+    use vane_library::{ManualMode, ManualOptions, ManualStore, Store, Target};
+    let task = vane_core::entity::SyncTask::create(
+        "manual-restore",
+        saved.id(),
+        vane_core::ids::FileId::new("0").unwrap(),
+        "/",
+        root.path().join("library").to_str().unwrap(),
+        &[],
+        240,
+    )
+    .unwrap();
+    sync_tasks::insert(&runtime, &task).await.unwrap();
+    let (binding, _) = library_requests::binding(&runtime, task.id().as_uuid(), "a".repeat(64))
+        .await
+        .unwrap();
+    let manual_options = ManualOptions {
+        mode: ManualMode::Full,
+        force: true,
+    };
+    let request = library_requests::PgStore(runtime.clone())
+        .accept_manual(
+            "restore-manual",
+            &Target {
+                binding,
+                relative_path: String::new(),
+                directory_id: "0".into(),
+            },
+            manual_options,
+        )
+        .await
+        .unwrap();
+    let run =
+        sync_runs::start_manual_request(&runtime, &request, &serde_json::json!({"target":""}))
+            .await
+            .unwrap();
+    library_requests::bind_run(&runtime, &request)
+        .await
+        .unwrap();
+    assert_eq!(library_requests::verify_restore(&runtime).await.unwrap(), 1);
+
     let quota = accounts::quota_state(&runtime, saved.id())
         .await
         .unwrap()
@@ -374,6 +417,45 @@ async fn check_database(
     .unwrap();
 
     migrate(&runtime).await.unwrap();
+    let store = library_requests::PgStore(runtime.clone());
+    let restored_request = store.get(request.id()).await.unwrap().unwrap();
+    assert_eq!(restored_request.manual(), Some(manual_options));
+    assert_eq!(restored_request.target(), request.target());
+    assert_eq!(
+        store
+            .find_manual(task.id().as_uuid(), "restore-manual")
+            .await
+            .unwrap()
+            .unwrap()
+            .id(),
+        request.id()
+    );
+    assert_eq!(
+        sync_runs::get(&runtime, run.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .mode,
+        "FULL"
+    );
+    assert_eq!(library_requests::verify_restore(&runtime).await.unwrap(), 1);
+    sqlx::query("UPDATE library_requests SET manual_options=jsonb_set(manual_options,'{force}','\"bad\"') WHERE id=$1")
+        .bind(request.id()).execute(&runtime).await.unwrap();
+    assert!(library_requests::verify_restore(&runtime).await.is_err());
+    sqlx::query("UPDATE library_requests SET manual_options=$2 WHERE id=$1")
+        .bind(request.id())
+        .bind(serde_json::to_value(manual_options).unwrap())
+        .execute(&runtime)
+        .await
+        .unwrap();
+    library_requests::cancel(&runtime, request.id())
+        .await
+        .unwrap();
+    sync_runs::finish_cancelled(&runtime, run.id).await.unwrap();
+    store
+        .update(request.id(), vane_library::State::Cancelled, None)
+        .await
+        .unwrap();
     let restored = vane_db::repos::settings::policies_in_tx(&mut runtime.acquire().await.unwrap())
         .await
         .unwrap();

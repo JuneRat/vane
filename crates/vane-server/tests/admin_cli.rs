@@ -120,7 +120,7 @@ async fn full_scan_returns_acceptance_and_keeps_explicit_unicode_directory() {
         ))
         .respond_with(
             ResponseTemplate::new(202)
-                .set_body_json(json!({"status":"started","run_id":ID,"mode":"FULL"})),
+                .set_body_json(json!({"state":"waiting","request_id":ID,"run_id":ID,"manual":{"mode":"FULL","force":true}})),
         )
         .expect(1)
         .mount(&server)

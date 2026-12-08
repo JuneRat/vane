@@ -1,3 +1,4 @@
+import { submitManual } from "../../api/manual";
 import { DataList } from "../ui/DataList";
 import { Input, Field, HelpTip } from "../ui/FormControls";
 import { Button } from "../ui/Button";
@@ -225,7 +226,7 @@ export function ScopedScan({
       title={
         <span className="inline-flex items-center gap-1.5">
           手动目录扫描
-          <HelpTip text="递归扫描选中目录，按删除宽限与预算核对托管文件。首次入库建议先选一个测试子目录，/ 代表整个任务根目录。" />
+          <HelpTip text="递归扫描选中目录，新增、更新与安全物化文件；当前不推进缺失计数或自动删除。首次入库建议先选一个测试子目录，/ 代表整个任务根目录。" />
         </span>
       }
       description={
@@ -248,16 +249,11 @@ export function ScopedScan({
           )
             return;
           void act(async () => {
-            const r = await call<{ run_id: string }>(
-              `${base}/sync-tasks/${task.id}/run`,
-              "POST",
-              {
-                mode: "FULL",
-                directory,
-                ...(!task.enabled ? { force: true } : {}),
-              },
-            );
-            navigate("activity/runs", { task_id: task.id, run_id: r.run_id });
+            const r = await submitManual(call, task.id, {
+              mode: "FULL", directory,
+              ...(!task.enabled ? { force: true } : {}),
+            });
+            navigate(`tasks/${task.id}/sync`, { request_id: r.request_id });
           }, "指定目录扫描已受理");
         }}
       >
@@ -365,7 +361,7 @@ function EventJobs({
       title={
         <span className="inline-flex items-center gap-1.5">
           事件队列与待核对
-          <HelpTip text="同目录静默 15 秒后聚合核对（最长等待 120 秒，每批最多 64 条）。事件不直接删除本地文件，删除与恢复需手动扫描核对。" />
+          <HelpTip text="同目录静默 15 秒后聚合核对（最长等待 120 秒，每批最多 64 条）。事件不直接删除本地文件；手动扫描用于核对入库，自动缺失删除仍未启用。" />
         </span>
       }
       actions={
@@ -425,7 +421,7 @@ function EventJobs({
           <EmptyState
             icon={Radio}
             title="暂无待处理或待核对事件"
-            description="网盘新增、改名或移动后会自动进入事件队列；完整核对或删除请使用上方手动目录扫描。"
+            description="网盘新增、改名或移动后会自动进入事件队列；目录入库请使用上方手动扫描，自动缺失删除仍未启用。"
           />
         ) : (
           <ul className="divide-y divide-line">

@@ -485,7 +485,7 @@ function newerRun(stored: Run, detail?: Run): Run {
   return stamp(detail) >= stamp(stored) ? detail : stored;
 }
 
-function RunDetail({
+export function RunDetail({
   run,
   call,
   act,
@@ -595,7 +595,7 @@ function RunDetail({
               : current.scope_path || "/（任务根目录）"}
           </code>
           {current.status === "PAUSED_COOLDOWN" && (
-            <span className="ml-2 text-warn">· 需手动指定同一目录继续</span>
+            <span className="ml-2 text-warn">· {current.request_owned ? "原请求将在冷却后自动继续" : "旧运行需先取消，再提交新的目录扫描"}</span>
           )}
         </div>
       )}
@@ -619,7 +619,7 @@ function RunDetail({
                   "当前阶段",
                   current.status === "PAUSED_COOLDOWN"
                     ? current.mode === "FULL"
-                      ? "等待手动继续"
+                      ? (current.request_owned ? "等待原请求继续" : "等待处理旧运行")
                       : "等待冷却恢复"
                     : !running
                       ? "运行结束"

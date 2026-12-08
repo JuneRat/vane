@@ -215,7 +215,7 @@ async fn diagnostic_chain(kind: &'static str) {
         media_servers::delete(&pool, MediaServerId::from_uuid(server_id))
             .await
             .unwrap();
-        sync_tasks::delete(&pool, task).await.unwrap();
+        delete_manual_fixture_task(&pool, task).await;
         accounts::delete(&pool, account).await.unwrap();
     })
     .await;
@@ -326,7 +326,7 @@ async fn run_detail_observes_waiting_work_and_persists_stop_and_file_issues() {
                 .0,
             404
         );
-        sync_tasks::delete(&pool, task).await.unwrap();
+        delete_manual_fixture_task(&pool, task).await;
         accounts::delete(&pool, account).await.unwrap();
     })
     .await;

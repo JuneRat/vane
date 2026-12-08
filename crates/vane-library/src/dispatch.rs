@@ -62,7 +62,7 @@ pub async fn eligibility(
     if binding != request.target().binding {
         return Ok(Eligibility::Review(Issue::BindingChanged));
     }
-    if !enabled {
+    if !enabled && !request.manual().is_some_and(|options| options.force) {
         return Ok(Eligibility::Wait(Issue::Disabled));
     }
     Ok(Eligibility::Ready)
@@ -128,6 +128,11 @@ pub async fn dispatch(
         return Ok(());
     }
     if executor.busy(request.target().binding.task_id).await? {
+        if request.state() == State::Running {
+            // Keep the retry cursor moving so active runs cannot monopolize
+            // the bounded due page ahead of requests waiting on other tasks.
+            return store.update(id, State::Running, None).await;
+        }
         return store.update(id, request.state(), Some(Issue::Busy)).await;
     }
     match executor.verify(&request).await {

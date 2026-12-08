@@ -1234,6 +1234,9 @@ impl SyncEngine {
         self: &Arc<Self>,
         request: &vane_library::Request,
     ) -> Result<PathRequestAdmission> {
+        if request.manual().is_some() {
+            return self.try_reserve_manual_request(request).await;
+        }
         let target = request.target();
         if request.scope() == vane_library::Scope::Subtree {
             return self
@@ -1308,6 +1311,106 @@ impl SyncEngine {
                 setup.admitted = sync_runs::get(&self.pool, run_id).await?;
             }
             setup.directory_request = Some(request.clone());
+            Ok(Some(setup))
+        }
+        .await;
+        match admission {
+            Ok(Some(setup)) => Ok(PathRequestAdmission::Reserved(Box::new(ReservedRun {
+                _capacity: capacity,
+                engine: Arc::clone(self),
+                setup,
+                guard,
+            }))),
+            Ok(None) => {
+                guard.unlock().await?;
+                Ok(PathRequestAdmission::Settled(run_id))
+            }
+            Err(error) => {
+                guard.unlock().await?;
+                Err(error)
+            }
+        }
+    }
+
+    /// Manual scans retain their strategy and exact run, including after a crash
+    /// between allocation and dispatch. No other paused run may be consumed.
+    async fn try_reserve_manual_request(
+        self: &Arc<Self>,
+        request: &vane_library::Request,
+    ) -> Result<PathRequestAdmission> {
+        let options = request
+            .manual()
+            .ok_or_else(|| SyncError::Inconsistent("manual options missing".into()))?;
+        let target = request.target();
+        let task = TaskId::from_uuid(target.binding.task_id);
+        let run_id = SyncRunId::from_uuid(request.id());
+        let mode = vane_db::repos::library_requests::run_mode(request);
+        let capacity = self.capacity.try_acquire().map_err(SyncError::Capacity)?;
+        let guard = self.try_lock_task(task).await?;
+        let admission = async {
+            let existing = sync_runs::get(&self.pool, run_id).await?;
+            if let Some(row) = &existing {
+                if row.task_id != task.as_uuid()
+                    || row.mode()? != mode
+                    || row.library_scope()? != vane_library::Scope::Subtree
+                    || row.scope_path.as_deref() != Some(&target.relative_path)
+                    || row.requested_target_id.as_deref() != Some(&target.directory_id)
+                {
+                    return Err(SyncError::Inconsistent(
+                        "manual run binding mismatch".into(),
+                    ));
+                }
+                if !matches!(
+                    row.status()?,
+                    SyncRunStatus::Running | SyncRunStatus::PausedCooldown
+                ) {
+                    return Ok(None);
+                }
+            }
+            if sync_runs::has_other_unsettled(&self.pool, task, run_id).await? {
+                return Err(SyncError::TaskBusy(task));
+            }
+            let mut setup = self
+                .prepare_run_for(
+                    task,
+                    RunOptions {
+                        mode,
+                        force: options.force,
+                        ..RunOptions::default()
+                    },
+                    (mode == SyncRunMode::Full).then_some(target.relative_path.as_str()),
+                    Some(run_id),
+                )
+                .await?;
+            if accounts::quota_state(&self.pool, setup.task.account_id())
+                .await?
+                .is_some_and(|q| {
+                    q.sync_cooldown_until
+                        .is_some_and(|until| until > OffsetDateTime::now_utc())
+                })
+            {
+                return Err(SyncError::CoolingDown(task));
+            }
+            if let Some(row) = existing {
+                setup.paused = Some(row.clone());
+                setup.admitted = Some(row);
+            } else {
+                let initial = if mode == SyncRunMode::Incremental {
+                    serde_json::json!({"next_offset":0})
+                } else {
+                    serde_json::to_value(crate::bfs::Checkpoint::locating(
+                        QueueEntry {
+                            dir_id: target.binding.root_id.clone(),
+                            rel_path: String::new(),
+                            depth: 0,
+                        },
+                        usize::from(self.policy().config.max_concurrent_dir_fetches),
+                        &target.relative_path,
+                    ))?
+                };
+                sync_runs::start_manual_request(&self.pool, request, &initial).await?;
+                setup.admitted = sync_runs::get(&self.pool, run_id).await?;
+            }
             Ok(Some(setup))
         }
         .await;
@@ -1922,7 +2025,9 @@ impl SyncEngine {
                 run_class(run_mode)
             },
             mode: run_mode,
-            partial: run_mode != SyncRunMode::Full,
+            // Durable manual requests are upsert-only, even with a recursive
+            // FULL listing strategy. Missing reconciliation remains separate.
+            partial: run_mode != SyncRunMode::Full || path_requested_id.is_some(),
             run_id,
             run_seq,
             resumed,
@@ -2226,7 +2331,7 @@ impl RunCtx<'_> {
             return self.abort(reason).await;
         }
         // Only FULL completely lists its explicit scope. A partial run cannot prune.
-        if self.mode == SyncRunMode::Full {
+        if self.mode == SyncRunMode::Full && !self.partial {
             vane_db::repos::cloud_dirs::prune_scope(
                 &self.pool,
                 self.task.id(),
@@ -2271,7 +2376,7 @@ impl RunCtx<'_> {
         };
         // Steps 6–7: missing counters, delete budget, unlink or freeze —
         // FULL only. The delete module refuses partial runs on its own.
-        let frozen = if self.mode == SyncRunMode::Full
+        let frozen = if (self.mode == SyncRunMode::Full && !self.partial)
             || self
                 .directory_request
                 .as_ref()

@@ -203,7 +203,7 @@ async fn stop_running_listing_releases_lock_keeps_watermark_and_targets_only_one
         admin_call(app.clone(), "POST", &uri, Some(TOKEN), None)
             .await
             .0,
-        409
+        202
     );
     wait_runs(&pool, task, 2).await;
     let latest = sync_runs::list_for_task(&pool, task, 1)
@@ -212,7 +212,7 @@ async fn stop_running_listing_releases_lock_keeps_watermark_and_targets_only_one
         .remove(0);
     assert_eq!(latest.status, "COMPLETED");
     assert!(!latest.cancel_requested);
-    sync_tasks::delete(&pool, task).await.unwrap();
+    delete_manual_fixture_task(&pool, task).await;
     accounts::delete(&pool, account).await.unwrap();
 }
 
@@ -270,7 +270,7 @@ async fn stop_paused_and_crash_pending_runs_never_resume() {
             assert!(row.bfs_checkpoint.is_none());
             assert!(sync_runs::paused_run(&pool, task).await.unwrap().is_none());
         }
-        sync_tasks::delete(&pool, task).await.unwrap();
+        delete_manual_fixture_task(&pool, task).await;
         accounts::delete(&pool, account).await.unwrap();
     })
     .await;
@@ -331,7 +331,7 @@ async fn accepted_stop_wins_finalization_without_advancing_watermark() {
                 .incremental_watermark
                 .is_some()
         );
-        sync_tasks::delete(&pool, task).await.unwrap();
+        delete_manual_fixture_task(&pool, task).await;
         accounts::delete(&pool, account).await.unwrap();
     })
     .await;
@@ -425,7 +425,7 @@ async fn stop_during_materialization_finishes_current_file_then_skips_remaining_
             .unwrap()
             .is_empty()
     );
-    sync_tasks::delete(&pool, task).await.unwrap();
+    delete_manual_fixture_task(&pool, task).await;
     accounts::delete(&pool, account).await.unwrap();
 }
 
@@ -479,7 +479,7 @@ async fn stop_during_token_rotation_preserves_the_new_credentials() {
     assert_eq!(saved.credentials.access_token().expose(), "AT-AFTER-STOP");
     assert_eq!(saved.credentials.refresh_token().expose(), "RT-AFTER-STOP");
     assert_eq!(fx.storage.refresh_calls(), 1);
-    sync_tasks::delete(&pool, task).await.unwrap();
+    delete_manual_fixture_task(&pool, task).await;
     accounts::delete(&pool, account).await.unwrap();
 }
 
@@ -523,6 +523,6 @@ async fn repeated_stop_requests_do_not_pin_database_connections_waiting_for_task
         )
         .await
     );
-    sync_tasks::delete(&pool, task).await.unwrap();
+    delete_manual_fixture_task(&pool, task).await;
     accounts::delete(&pool, account).await.unwrap();
 }

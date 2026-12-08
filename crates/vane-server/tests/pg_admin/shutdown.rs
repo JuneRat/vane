@@ -73,11 +73,11 @@ async fn closed_admission_creates_no_run_and_preserves_paused_run() {
         let (task, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
         app.begin_shutdown();
         let (status, body) = trigger(app, id).await;
-        assert_eq!(status, 503, "{body}");
+        assert_eq!(status, 202, "{body}");
         let rows = sync_runs::list_for_task(&pool, task, 10).await.unwrap();
         assert!(
             rows.is_empty(),
-            "closed capacity rejects before a durable reservation"
+            "shutdown retains requests without allocating runs"
         );
         assert!(!lock_held(&pool, id).await);
         assert_eq!(app.runs.active(), 0);
@@ -99,7 +99,7 @@ async fn closed_admission_creates_no_run_and_preserves_paused_run() {
             Some(serde_json::json!({"mode":"INCREMENTAL"})),
         )
         .await;
-        assert_eq!(status, 503, "{body}");
+        assert_eq!(status, 202, "{body}");
         assert_eq!(
             sync_runs::get(&pool, run.id).await.unwrap().unwrap().status,
             "PAUSED_COOLDOWN"

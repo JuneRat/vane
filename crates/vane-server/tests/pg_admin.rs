@@ -361,6 +361,15 @@ async fn trigger(app: &Arc<vane_server::App>, id: uuid::Uuid) -> (u16, serde_jso
     )
     .await
 }
+/// Teardown for synthetic manual scans; production retention remains RESTRICT.
+async fn delete_manual_fixture_task(pool: &PgPool, task: TaskId) {
+    sqlx::query("DELETE FROM library_requests WHERE task_id=$1 AND source='manual'")
+        .bind(task.as_uuid())
+        .execute(pool)
+        .await
+        .unwrap();
+    sync_tasks::delete(pool, task).await.unwrap();
+}
 /// Trigger a run, tolerating the short window where the previous run has
 /// completed but not yet released the task lock.
 async fn trigger_when_free(app: &Arc<vane_server::App>, id: uuid::Uuid) {
@@ -666,6 +675,15 @@ async fn device_flow_creates_or_reauthorizes_only_after_confirmation() {
 async fn sync_tasks_validate_roots_and_freeze_ownership_after_records() {
     let Some(pool) = pg().await else { return };
     let fx = fixture(&pool).await;
+    // Manual admission verifies the configured remote root before persisting.
+    *fx.storage.ancestors.lock().unwrap() = Some(vec![(
+        "100".into(),
+        vec![
+            ("0".into(), String::new()),
+            ("50".into(), "media".into()),
+            ("100".into(), "movies".into()),
+        ],
+    )]);
     let app = &fx.app;
     let account = create_account(app, &format!("acct-{}", fx.tag)).await;
     let account2 = create_account(app, &format!("acct2-{}", fx.tag)).await;
@@ -804,7 +822,7 @@ async fn sync_tasks_validate_roots_and_freeze_ownership_after_records() {
         .unwrap();
     assert_eq!(row["name"], name_before, "no partial write");
     assert_eq!(row["status"], "ACTIVE");
-    // A disabled task refuses /run without force (404) and runs with force.
+    // Disabled tasks retain requests; force permits an explicit one-shot run.
     let (status, _) = admin_call(
         Arc::clone(app),
         "PATCH",
@@ -819,11 +837,16 @@ async fn sync_tasks_validate_roots_and_freeze_ownership_after_records() {
         "POST",
         &format!("/api/v1/sync-tasks/{a_id}/run"),
         Some(TOKEN),
-        None,
+        Some(serde_json::json!({"directory":"/"})),
     )
     .await;
-    assert_eq!(status, 409, "{body}");
-    assert_eq!(body["error"]["code"], "task_disabled");
+    assert_eq!(status, 202, "{body}");
+    vane_db::repos::library_requests::cancel(
+        &app.pool,
+        body["request_id"].as_str().unwrap().parse().unwrap(),
+    )
+    .await
+    .unwrap();
     let (status, body) = admin_call(
         Arc::clone(app),
         "POST",
@@ -833,7 +856,12 @@ async fn sync_tasks_validate_roots_and_freeze_ownership_after_records() {
     )
     .await;
     assert_eq!(status, 202, "{body}");
-    app.runs.drain(Duration::from_secs(5)).await;
+    library_cases::wait_state(
+        app,
+        body["request_id"].as_str().unwrap().parse().unwrap(),
+        vane_library::State::Succeeded,
+    )
+    .await;
     let (status, _) = admin_call(
         Arc::clone(app),
         "PATCH",
@@ -1061,7 +1089,7 @@ async fn concurrent_task_root_registration_is_serialized_for_create_and_patch() 
 
 #[tokio::test]
 #[ignore]
-async fn run_trigger_completes_and_reports_busy() {
+async fn run_trigger_persists_while_busy_and_completes_the_same_request() {
     let Some(pool) = pg().await else { return };
     let fx = fixture(&pool).await;
     let app = &fx.app;
@@ -1069,7 +1097,7 @@ async fn run_trigger_completes_and_reports_busy() {
     set_listing(&fx.storage, vec![]);
     let (t, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
 
-    // Hold the task lock: the trigger answers 409 instead of queueing.
+    // Hold the task lock: acceptance persists without allocating an execution.
     let guard = PgAdvisoryLockGuard::acquire(&pool, LockDomain::SyncTask, id)
         .await
         .unwrap();
@@ -1081,12 +1109,20 @@ async fn run_trigger_completes_and_reports_busy() {
         Some(serde_json::json!({ "force": false, "directory":"/" })),
     )
     .await;
-    assert_eq!(status, 409, "{body}");
+    assert_eq!(status, 202, "{body}");
+    let request: uuid::Uuid = body["request_id"].as_str().unwrap().parse().unwrap();
+    vane_server::library::dispatch_for_test(app, request)
+        .await
+        .unwrap();
+    assert!(
+        sync_runs::get(&pool, vane_core::ids::SyncRunId::from_uuid(request))
+            .await
+            .unwrap()
+            .is_none()
+    );
     guard.unlock().await.unwrap();
 
-    let (status, body) = trigger(app, id).await;
-    assert_eq!(status, 202, "{body}");
-    assert_eq!(body["status"], "started");
+    library_cases::wait_state(app, request, vane_library::State::Succeeded).await;
     wait_runs(&pool, t, 1).await;
     let (status, runs) = admin_call(
         Arc::clone(app),
@@ -1272,7 +1308,10 @@ async fn pending_deletes_approve_and_reject_through_the_api() {
     assert!(std::path::Path::new(&file_path).exists());
     set_listing(&fx.storage, vec![]);
     for n in [2, 3] {
-        trigger_when_free(app, id).await;
+        app.engine
+            .run_scoped_full(t, "", vane_sync::RunOptions::default())
+            .await
+            .unwrap();
         wait_runs(&pool, t, n).await;
     }
     let pending_uri = format!("/api/v1/pending-deletes?task_id={id}");
@@ -1304,7 +1343,10 @@ async fn pending_deletes_approve_and_reject_through_the_api() {
         .await
         .unwrap();
     for n in [4, 5] {
-        trigger_when_free(app, id).await;
+        app.engine
+            .run_scoped_full(t, "", vane_sync::RunOptions::default())
+            .await
+            .unwrap();
         wait_runs(&pool, t, n).await;
     }
     let (status, pending) =
@@ -1990,8 +2032,12 @@ async fn graceful_shutdown_aborts_long_runs_and_leaves_no_advisory_lock() {
     let (status, _) = trigger(app, id).await;
     assert_eq!(status, 202);
     assert!(
-        until(|| lock_held(&pool, id), Duration::from_secs(10)).await,
-        "run never took the lock"
+        until(
+            || async { app.runs.active() == 1 && lock_held(&pool, id).await },
+            Duration::from_secs(10)
+        )
+        .await,
+        "run never entered execution under its task lock"
     );
     assert_eq!(app.runs.active(), 1, "run in flight");
     let start = Instant::now();

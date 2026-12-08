@@ -120,7 +120,7 @@ async fn retired_task_preserves_identity_cancels_work_and_rejects_force_and_new_
             (
                 "POST",
                 format!("{url}/run"),
-                json!({"mode":"FULL","force":true}),
+                json!({"mode":"FULL","directory":"/","force":true}),
             ),
         ] {
             let (status, error) =

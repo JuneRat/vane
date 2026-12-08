@@ -634,8 +634,9 @@ pub(super) async fn bindings_all(
 pub(super) struct RunRequest {
     #[serde(default)]
     pub(super) force: bool,
+    /// Stable per-task identity for retries; omitted keys create a new request.
+    pub(super) idempotency_key: Option<String>,
     /// `FULL` (default, requires directory) or `INCREMENTAL`.
-    /// Paused FULL requires a matching explicit directory to resume.
     #[serde(default)]
     pub(super) mode: Option<String>,
     /// Explicit relative directory; "/" selects the task root.
@@ -670,71 +671,5 @@ pub(super) async fn task_run(
     Path(id): Path<Uuid>,
     body: Option<Json<RunRequest>>,
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
-    let task_id = TaskId::from_uuid(id);
-    let task = sync_tasks::get(&state.app.pool, task_id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("sync task"))?;
-    let RunRequest {
-        force,
-        mode,
-        directory,
-    } = body.map(|Json(r)| r).unwrap_or_default();
-    let mode = parse_run_mode(mode.as_deref())?;
-    if task.retired_at().is_some() {
-        return Err(SyncError::TaskRetired(task_id).into());
-    }
-    if !task.enabled() && !force {
-        // Refuse here instead of spawning a run that would only fail.
-        return Err(ApiError::from(SyncError::TaskDisabled(task_id)));
-    }
-    let opts = RunOptions {
-        force,
-        mode,
-        ..RunOptions::default()
-    };
-    let target = if mode == SyncRunMode::Full {
-        let raw = directory
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                ApiError::bad_request("全量扫描必须明确指定 directory；/ 表示任务根目录")
-            })?;
-        if raw == "/" {
-            Some("")
-        } else {
-            validate_relative_path(raw)
-                .map_err(|_| ApiError::bad_request("directory 必须是任务内的相对目录，或 /"))?;
-            Some(raw)
-        }
-    } else {
-        if directory.is_some() {
-            return Err(ApiError::bad_request("directory 只用于手动全量扫描"));
-        }
-        None
-    };
-    let run = state.app.engine.try_reserve(task_id, opts, target).await?;
-    let run_id = run
-        .run_id()
-        .ok_or_else(|| ApiError::internal("missing admitted run"))?;
-    let status = if run.is_resume() {
-        "resumed_paused_run"
-    } else {
-        "started"
-    };
-    let mode = run.mode();
-    if let Err(run) = state.app.runs.spawn_with(run, move |run| async move {
-        match run.run().await {
-            Ok(outcome) => tracing::info!(task = %task_id, mode = %mode, status = ?outcome.report().status, "manual sync run finished"),
-            Err(e) => tracing::warn!(task = %task_id, mode = %mode, error = %e, "manual sync run failed"),
-        }
-    }) {
-        run.abandon().await?;
-        return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "shutting_down", "server is shutting down"));
-    }
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(
-            serde_json::json!({"status":status,"task_id":id,"run_id":run_id.as_uuid(),"mode":mode.as_str()}),
-        ),
-    ))
+    library::submit_manual(&state, id, body.map(|Json(r)| r).unwrap_or_default()).await
 }

@@ -314,6 +314,7 @@ async function consolePage(
     "/api/v1/sync-tasks/a/servers": [{ media_server_id: "srv-1", library_id: null }],
     "/api/v1/sync-tasks/a/prewarm": prewarm(),
     "/api/v1/sync-tasks/a/events": { items: [] },
+    "/api/v1/sync-tasks/a/library-requests": { items: [], next_cursor: null },
     "/api/v1/sync-tasks/a/diagnostic-samples": [],
     ...extra,
   };
@@ -625,7 +626,7 @@ test("task list renders bound servers and prewarm badges and opens quick scan dr
     handle(req) {
       if (req.method() === "POST" && req.url().endsWith("/sync-tasks/a/run")) {
         started.push(req.postDataJSON());
-        return { status: 202, json: { run_id: "r-new", task_id: "a", mode: "FULL" } };
+        return { status: 202, json: { request_id: "r-new", run_id: "r-new", task_id: "a", mode: "FULL" } };
       }
     },
   });
@@ -639,7 +640,9 @@ test("task list renders bound servers and prewarm badges and opens quick scan dr
   const drawer = page.getByRole("dialog");
   await drawer.getByLabel("相对目录路径").fill("2026");
   await drawer.getByRole("button", { name: "扫描所选目录" }).click();
-  assert.deepEqual(started, [{ mode: "FULL", directory: "2026" }]);
+  assert.equal(started.length, 1);
+  assert.match(started[0].idempotency_key, /^[0-9a-f-]{36}$/);
+  assert.deepEqual({ ...started[0], idempotency_key: undefined }, { mode: "FULL", directory: "2026", idempotency_key: undefined });
 });
 
 test("sync filter preview and MediaInfo prewarm switches work cleanly without unintended writes", async (t) => {
@@ -1412,4 +1415,73 @@ test("resource limits preserve decimals and drafts, publish versions and show bo
   await page.getByText("已恢复启动配置", { exact: true }).waitFor();
   assert.deepEqual(resets, [{ expected_version: "resource-version-1" }]);
   assert.equal(await rate.inputValue(), "2");
+});
+
+
+test("manual requests survive lost acknowledgements and show waiting, cancellation and results", async (t) => {
+  const request = { request_id: "018f1c72-0000-7000-8000-000000000099", run_id: "018f1c72-0000-7000-8000-000000000099", task_id: "a", path: "", directory_id: "9007199254740993", source: "manual", scope: "subtree", actions: "upsert", manual: {mode:"FULL",force:false}, state: "waiting", issue: "busy", cancel_requested: false };
+  const sent = [];
+  let run = null;
+  let reads = 0;
+  const endpoint = `/api/v1/sync-tasks/a/library-requests/${request.request_id}`;
+  const page = await consolePage(t, { viewport: { width: 390, height: 844 }, handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/v1/sync-tasks/a/run") {
+      sent.push(req.postDataJSON());
+      if (sent.length === 1) return { status: 503, json: {error:{message:"acknowledgement lost"}} };
+      return {status:202,json:request};
+    }
+    if (path === "/api/v1/sync-tasks/a/library-requests") return {json:{items:sent.length?[request]:[],next_cursor:null}};
+    if (path === endpoint) { reads++; return {json:{request,run}}; }
+    if (path === endpoint + "/cancel") { request.cancel_requested = true; return {status:202,json:request}; }
+  }});
+  await page.addInitScript(() => Object.defineProperty(crypto, "randomUUID", { value: undefined }));
+  await page.reload();
+  await go(page,"tasks/a/sync");
+  await page.getByLabel("相对目录路径",{exact:true}).fill("/");
+  await page.getByRole("button",{name:"扫描所选目录"}).click();
+  await page.getByRole("alert").filter({hasText:"acknowledgement lost"}).waitFor();
+  await page.reload();
+  await page.getByLabel("相对目录路径",{exact:true}).fill("/");
+  await page.getByRole("button",{name:"扫描所选目录"}).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("等待执行",{exact:true}).waitFor();
+  assert.equal(sent[0].idempotency_key,sent[1].idempotency_key);
+  await dialog.getByText("任务被其他工作占用，释放后继续",{exact:true}).waitFor();
+  await dialog.getByText("9007199254740993",{exact:true}).waitFor();
+  assert.equal(await dialog.getByLabel("同步运行详情").count(),0);
+  await page.reload();
+  await dialog.getByText("等待执行",{exact:true}).waitFor();
+  await dialog.getByRole("button",{name:"取消请求",exact:true}).click();
+  await dialog.getByText("正在取消",{exact:true}).waitFor();
+  assert.equal(await dialog.getByRole("button",{name:"取消请求",exact:true}).isDisabled(),true);
+  request.state = "cancelled"; request.issue = null;
+  await page.evaluate(() => dispatchEvent(new Event("vane:refresh")));
+  await dialog.getByText("已取消",{exact:true}).waitFor();
+  assert.equal(await dialog.getByRole("button",{name:"取消请求",exact:true}).count(),0);
+  request.cancel_requested = false; request.state = "needs_review"; request.issue = "incomplete";
+  run = {id:request.run_id,task_id:"a",mode:"FULL",status:"COMPLETED",request_owned:true,scope_path:"",run_seq:1,failed_dirs:0,stats:{created:2,conflicts_create:1},started_at:"2026-12-08T01:00:00Z",finished_at:"2026-12-08T01:00:01Z",error_summary:null};
+  await page.evaluate(() => dispatchEvent(new Event("vane:refresh")));
+  await dialog.getByText("需要核对",{exact:true}).waitFor();
+  await dialog.getByLabel("同步运行详情").waitFor();
+  await dialog.getByRole("button",{name:"关闭",exact:true}).click();
+  await page.clock.install();
+  for (let i = 0; i < 5 && await page.getByRole("button",{name:"已暂停",exact:true}).count() === 0; i++) {
+    await page.getByTitle(/点击切换自动刷新间隔/).click();
+  }
+  await page.getByRole("button",{name:"已暂停",exact:true}).waitFor();
+  await page.getByRole("button",{name:"查看请求",exact:true}).click();
+  await dialog.getByLabel("同步运行详情").waitFor();
+  const pausedReads = reads;
+  await page.clock.runFor(30_000);
+  assert.equal(reads, pausedReads, "global pause stops request detail polling");
+  await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === endpoint),
+    page.evaluate(() => dispatchEvent(new Event("vane:refresh"))),
+  ]);
+  assert.ok(reads > pausedReads, "manual refresh remains available");
+  await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
+  await page.screenshot({path:new URL("../../target/web-console-review/manual-request.png",import.meta.url).pathname,fullPage:true,animations:"disabled"});
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  assert.deepEqual(await page.evaluate(() => Object.keys(sessionStorage)),[]);
 });

@@ -134,6 +134,7 @@ async fn console_snapshots_and_admitted_runs_are_queryable_without_secrets() {
     let (task, id) = create_task(&fx.app, account, format!("{}/read", fx.root()), None).await;
     let (code, body) = trigger(&fx.app, id).await;
     assert_eq!(code, 202, "{body}");
+    wait_runs(&pool, task, 1).await;
     let run = body["run_id"].as_str().unwrap();
     assert_eq!(
         admin_call(
@@ -416,7 +417,7 @@ async fn background_saturation_keeps_health_and_admin_reads_available_and_refuse
     let (status, body) = tokio::time::timeout(Duration::from_secs(1), trigger(&fx.app, id))
         .await
         .unwrap();
-    assert_eq!(status, 409, "{body}");
+    assert_eq!(status, 202, "{body}");
     assert!(
         sync_runs::list_for_task(&pool, task, 10)
             .await
@@ -426,7 +427,12 @@ async fn background_saturation_keeps_health_and_admin_reads_available_and_refuse
     for guard in held {
         guard.unlock().await.unwrap();
     }
-    trigger_when_free(&fx.app, id).await;
+    library_cases::wait_state(
+        &fx.app,
+        body["request_id"].as_str().unwrap().parse().unwrap(),
+        vane_library::State::Succeeded,
+    )
+    .await;
     wait_runs(&pool, task, 1).await;
 }
 

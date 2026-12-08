@@ -24,7 +24,11 @@ async fn setup(fx: &Fixture) -> (TaskId, String) {
         vec![sfile("7001", "A.mkv", 100 * 1024 * 1024, "pca")],
     );
     let (task, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
-    trigger_when_free(app, id).await;
+    // Prewarm tests seed media through the engine; manual-request retention has separate coverage.
+    app.engine
+        .run_scoped_full(task, "", vane_sync::RunOptions::default())
+        .await
+        .unwrap();
     wait_runs(&app.pool, task, 1).await;
     let uri = format!("/api/v1/sync-tasks/{id}/prewarm");
     (task, uri)

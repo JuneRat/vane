@@ -1,8 +1,8 @@
-# 持久入库请求（R1–R2）
+# 持久入库请求（R1–R4 本地增量）
 
-日期：2026-12-07。适用范围：本地原型重设计增量、迁移 `0023–0024`，尚未发布部署。批次进度和验证结果只在[项目状态](status.md)记录；整体目标见[重设计方案](prototype-architecture-redesign.md)。
+日期：2026-12-08。适用范围：本地原型重设计增量、迁移 `0023–0025` 与 `0030`，尚未发布部署。批次进度和验证结果只在[项目状态](status.md)记录；整体目标见[重设计方案](prototype-architecture-redesign.md)。
 
-本轮贯通受限 Webhook → 固定目录身份 → 持久等待 → 范围入库 → 结果查询。仅执行指定子目录的新增、更新和安全物化，不推进缺失计数或自动清理。R2 已将整理完成交接接入同一调度入口，逐 proxy 授权见[节点契约](proxy-grants.md)。R3 首批的来源/范围/策略扩展与周期核对见[目录观察契约](library-reconciliation.md)；本文的 Webhook 和整理交接始终为非清理请求。
+本轮贯通受限 Webhook → 固定目录身份 → 持久等待 → 范围入库 → 结果查询。仅执行指定子目录的新增、更新和安全物化，不推进缺失计数或自动清理。R2 已将整理完成交接接入同一调度入口，逐 proxy 授权见[节点契约](proxy-grants.md)。R3 首批的来源/范围/策略扩展与周期核对见[目录观察契约](library-reconciliation.md)。R4 首批将管理手动扫描接入同一请求模型；Webhook、整理交接和手动请求均为非清理请求，手动来源可显式选择任务根。
 
 ## 模块与适配关系
 
@@ -56,6 +56,34 @@ Content-Type: application/json
 
 同凭据、同键和规范化后相同路径复用原请求，不重新定位同路径的新目录，也不新建运行；同键不同有效路径返回 409。幂等键为 1–128 字节可见 ASCII。不同事件必须使用不同键，重试必须复用原键。撤销的凭据始终返回 401，读取他人请求返回 404。
 
+## 管理手动扫描（R4 首批）
+
+`POST /api/v1/sync-tasks/{task_id}/run` 使用管理身份/浏览器会话，浏览器写入仍验证 CSRF。原直接运行入口已替换为持久受理，202 返回与上文相同的请求视图，另含 `source=manual`、`scope=subtree`、`actions=upsert` 和 `manual: {mode,force}`。示例：
+
+```json
+{"mode":"FULL","directory":"Movie","force":false,"idempotency_key":"operator-scan-1"}
+```
+
+- `FULL` 为默认模式，必须明确给 `directory`；`/` 代表任务根，其他值必须是任务内的相对路径。`INCREMENTAL` 扫描任务根的近期文件，禁止 `directory`。两者均保存模式、根及目标目录身份。
+- `idempotency_key` 可省略，服务端将为每次调用生成新键；需要安全重试的调用方应固定键。同任务、同键、相同目录/模式/force 返回原身份，任一选项改变返回 409。重放先于当前配置、容量、退役和恢复保护检查，不重新定位目录。
+- 停用任务可以受理并以 `disabled` 等待；`force=true` 只允许本请求运行一次，不更改任务开关，不能绕过退役、恢复保护、容量或目录身份核验。
+- 全局未终结请求上限仍为 10,000；每任务手动来源最多 1,000（含待复核）。容量满时新请求返回 429，原键重放不受影响。
+- 忙时持久等待，不续跑其他请求或旧暂停任务。旧无请求 FULL 运行需先取消后重新提交扫描；本批不转换旧运行。已有请求分配的 FULL/INCREMENTAL 在冷却或重启后恢复同一个 run ID。
+- 递归扫描仅新增、更新和安全物化，不推进 missing、删除预算或目录缺失裁剪。完整扫描方式不等于清理授权。
+
+管理查询与操作：
+
+| 方法与路径 | 结果 |
+| --- | --- |
+| `GET /api/v1/sync-tasks/{task_id}/library-requests?newest_first=true` | 最新在前，每页最多 100 条，`next_cursor` 作为下一页 `after`；默认仍按 ID 升序供已有调用方使用 |
+| `GET /api/v1/sync-tasks/{task_id}/library-requests/{id}` | `{request,run,observation}`；运行尚未分配时 `run=null`，不把未开始误判成运行查询失败 |
+| `POST /api/v1/sync-tasks/{task_id}/library-requests/{id}/cancel` | 202 返回更新后的请求；等待/运行中均持久取消，终态保持原结果 |
+| `POST /api/v1/sync-runs/{id}/cancel` | 若 ID 属于持久请求则取消同一请求；原运行记录取消仍适用于旧运行 |
+
+受限 Webhook 身份不能使用管理接口，也不能通过手动选项取得根访问权。控制台在任务同步页展示各来源请求、等待原因、取消状态和运行结果；`request_id` 深链在刷新后恢复。尚未分配运行时只查询请求；待复核提示取消原请求、核对原因后提交新键。请求详情开启自动刷新时每 2 秒查询，全局暂停时停止周期查询，手动刷新仍有效；历史列表翻页暂停自动刷新。
+
+浏览器在当前标签页 sessionStorage 保存未确认提交的幂等键，回执丢失或刷新重试继续用同一键；成功收到回包后移除，下一次明确提交生成新键。存储中没有凭据。关闭标签页后的脚本重试仍需调用方自行保存键。CLI 当前仅输出受理 JSON，请求查询、等待、取消与幂等键参数将在后续批次补齐；尚未分配的 run ID 不能直接用于运行查询。
+
 ## 状态与重试
 
 | state | 含义与处理 |
@@ -67,7 +95,7 @@ Content-Type: application/json
 | failed | 运行已确定失败；原结果可查询，不自动创建替代运行 |
 | cancelled | 取消已经处理；此前完成的副作用不回滚 |
 
-`issue` 给出固定分类：busy、disabled、cloud_unavailable、rate_limited、binding_changed、target_changed、stopping、incomplete、execution_failed 等，不返回上游错误体或凭据；整理核验的账号冷却与配额拒绝保留 rate_limited 等待原因。
+`issue` 给出固定分类：capacity、busy、disabled、cloud_unavailable、rate_limited、binding_changed、target_changed、stopping、incomplete、execution_failed 等，不返回上游错误体或凭据；整理核验的账号冷却与配额拒绝保留 rate_limited 等待原因。
 
 needs_review 不自动改变目标或扩大策略。可取消原请求，处理目录身份、配置或冲突后用新键提交。已确定失败也须显式使用新键重试。重复原键始终返回原身份和结果。
 
@@ -86,6 +114,8 @@ needs_review 不自动改变目标或扩大策略。可取消原请求，处理�
 - `library_requests`：调用方或整理来源和幂等键、format_version=1、受检目标快照、状态/问题、取消标记、运行关联和下次调度时间。
 
 请求固定账号、根 ID/路径、配置代次、物化策略摘要、相对路径和目录 ID。请求 ID 与运行 ID 相同；唯一约束阻止一请求产生多个逻辑运行，外键使用 RESTRICT 保留恢复依据。数据库还原必须经过 Request 的受检构造。
+
+迁移 `0030_manual_library_requests.sql` 为 `library_requests` 增加 `manual_options`，扩展来源/策略约束及 `(task_id,idempotency_key)` 的手动来源唯一索引。仅 manual 来源有选项，领域还原严格校验模式、force、范围与根身份；`sync_runs.requested_target_id` 扩展至请求所有的 FULL/INCREMENTAL。恢复核验按来源校验运行模式、范围和目标，包括分配运行后尚未写回 `run_id` 的窗口。旧行保持原身份和字段值，旧格式恢复投影补充空选项。
 
 新表初始为空，旧运行不自动补成新请求，旧 Webhook 凭据也不自动转换；现有受管文件、真实目录和云端数据无需删除或重建。迁移只在隔离测试库验证；真实实例切换需另按明确范围执行。
 
@@ -111,7 +141,7 @@ needs_review 不自动改变目标或扩大策略。可取消原请求，处理�
 
 ## 与旧入口的过渡
 
-`POST /api/v1/sync/trigger-path` 与 `deploy/trigger_path.py` 仍使用[旧 Webhook 契约](ecosystem-triggers.md#旧接口接入)，不会自动获得新请求的持久等待和结果归属保证。新接入优先使用本文接口。整理新完成请求已接入同一入口；其他入口在后续批次迁入，R4 再完成旧数据切换与被替代路径移除。
+`POST /api/v1/sync/trigger-path` 与 `deploy/trigger_path.py` 仍使用[旧 Webhook 契约](ecosystem-triggers.md#旧接口接入)，不会自动获得新请求的持久等待和结果归属保证。新接入优先使用本文接口。整理新完成请求和管理手动扫描已接入同一入口；旧增量 cron、旧事件执行路径及 CLI 请求操作仍在后续批次收拢，R4 再完成旧数据切换与被替代路径移除。
 
 R3 本地增量允许管理员在没有 IN_FLIGHT 且 worker 已停止时[终止剩余计划并解除该执行占用](organizer-disposition.md)。普通取消仍保留占用；显式处置保存原 journal/status/hash、递增修订并关闭恢复，不生成完整整理交接。未知写入需经过只读布局核验、确认和提交前复核，再以独立处置解除占用；原 IN_FLIGHT 和 journal 保留。
 

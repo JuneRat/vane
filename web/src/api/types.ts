@@ -98,6 +98,7 @@ export type RunProgress = {
   dropped_issues: number;
 };
 export type Run = {
+  request_owned?: boolean;
   scope_path?: string | null;
   progress?: RunProgress | null;
   cancel_requested?: boolean;
@@ -111,6 +112,20 @@ export type Run = {
   started_at: string;
   finished_at: string | null;
   error_summary: string | null;
+};
+export type LibraryRequest = {
+  request_id: string;
+  run_id: string;
+  task_id: string;
+  path: string;
+  directory_id: string;
+  source: "manual" | "webhook" | "organizer" | "scheduled" | "event";
+  scope: "subtree" | "directory";
+  actions: "upsert" | "reconcile";
+  manual: { mode: "FULL" | "INCREMENTAL"; force: boolean } | null;
+  state: "waiting" | "running" | "needs_review" | "succeeded" | "failed" | "cancelled";
+  issue: string | null;
+  cancel_requested: boolean;
 };
 export type Pending = {
   id: string;
