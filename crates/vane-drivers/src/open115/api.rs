@@ -44,8 +44,8 @@ const ORDER_USER_UTIME_DESC: [(&str, &str); 3] =
 
 /// GET /open/folder/get_info supports file IDs, not only directories (official
 /// reference rl8zrhe2nag21dfw). Only a successful matching ID proves presence.
-/// No definite negative response has been verified for this endpoint: empty
-/// data, HTTP 404 and business refusals must not authorize local deletion.
+/// Live samples include 430004 and success with empty data, but do not establish
+/// why the original IDs are unavailable. Neither shape authorizes deletion.
 pub async fn object_presence(
     http: &HttpClient,
     creds: &Credentials,
@@ -53,7 +53,7 @@ pub async fn object_presence(
 ) -> Result<crate::ObjectPresence, DriverError> {
     use crate::{ErrorKind, ObjectPresence};
     let (status, _, body) = http
-        .send(
+        .send_auth(
             http.api_get(creds.access_token(), "/open/folder/get_info")
                 .query(&[("file_id", file_id.as_str())])
                 .header("User-Agent", "vane-open115"),
@@ -77,6 +77,17 @@ pub async fn object_presence(
     }
     let value: serde_json::Value = serde_json::from_slice(&body)
         .map_err(|_| DriverError::Protocol("invalid object identity response".into()))?;
+    // This endpoint documents a boolean state. Do not accept a truthy malformed
+    // value or let the shared envelope's errno precedence hide a conflicting code.
+    if value.get("state") != Some(&serde_json::Value::Bool(true))
+        || ["code", "errno"].into_iter().any(|key| {
+            value
+                .get(key)
+                .is_some_and(|code| !code.is_null() && code.as_i64() != Some(0))
+        })
+    {
+        return Ok(ObjectPresence::Unknown);
+    }
     let id = value.pointer("/data/file_id").and_then(|v| match v {
         serde_json::Value::String(s) => Some(s.clone()),
         serde_json::Value::Number(n) => n.as_u64().map(|n| n.to_string()),

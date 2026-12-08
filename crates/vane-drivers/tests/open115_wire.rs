@@ -902,6 +902,141 @@ async fn object_identity_lookup_never_infers_absence_from_ambiguous_negatives() 
 }
 
 #[tokio::test]
+async fn object_identity_live_negative_shapes_stay_unknown() {
+    use vane_drivers::ObjectPresence;
+    let wire = MockServer::start().await;
+    let id = FileId::new("3531545733687674737").unwrap();
+    // Shapes observed on 2026-12-08. No controlled deletion/permission matrix
+    // yet establishes an authoritative negative; these are not Missing fixtures.
+    for body in [
+        serde_json::json!({"state":false,"code":430004,"data":[]}),
+        serde_json::json!({"state":true,"code":0,"data":[]}),
+        serde_json::json!({"state":false,"code":40140123,"data":[]}),
+    ] {
+        wire.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/open/folder/get_info"))
+            .and(query_param("file_id", id.as_str()))
+            .and(header("authorization", "Bearer ACCESS-TOKEN"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount(&wire)
+            .await;
+        assert_eq!(
+            driver(&wire.uri())
+                .object_presence(&creds(), &id)
+                .await
+                .unwrap(),
+            ObjectPresence::Unknown
+        );
+    }
+}
+
+#[tokio::test]
+async fn object_identity_rejects_conflicting_and_malformed_success_envelopes() {
+    use vane_drivers::ObjectPresence;
+    let wire = MockServer::start().await;
+    let id = FileId::new("42").unwrap();
+    for body in [
+        serde_json::json!({"state":true,"code":430004,"errno":0,"data":{"file_id":"42"}}),
+        serde_json::json!({"state":2,"code":0,"data":{"file_id":"42"}}),
+        serde_json::json!({"state":"1","code":0,"data":{"file_id":"42"}}),
+        serde_json::json!({"state":true,"data":{"file_id":42.0}}),
+        serde_json::json!({"state":true,"data":{"file_id":true}}),
+        serde_json::json!({"state":true,"data":{"file_id":null}}),
+    ] {
+        wire.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/open/folder/get_info"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount(&wire)
+            .await;
+        assert_eq!(
+            driver(&wire.uri())
+                .object_presence(&creds(), &id)
+                .await
+                .unwrap(),
+            ObjectPresence::Unknown
+        );
+    }
+}
+
+#[tokio::test]
+async fn object_identity_moved_or_changed_content_is_still_present() {
+    use vane_drivers::ObjectPresence;
+    let wire = MockServer::start().await;
+    let id = FileId::new("9223372036854775807").unwrap();
+    for category in ["0", "1"] {
+        wire.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/open/folder/get_info"))
+            .and(query_param("file_id", id.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "state":true,"code":0,"data":{
+                    "file_id":id.as_str(),"file_category":category,
+                    "file_name":"renamed","sha1":"changed",
+                    "paths":[{"file_id":123,"file_name":"different parent"}]
+                }
+            })))
+            .expect(1)
+            .mount(&wire)
+            .await;
+        assert_eq!(
+            driver(&wire.uri())
+                .object_presence(&creds(), &id)
+                .await
+                .unwrap(),
+            ObjectPresence::Present(id.clone())
+        );
+    }
+}
+
+#[tokio::test]
+async fn object_identity_bounds_body_and_does_not_follow_redirects() {
+    use vane_drivers::ObjectPresence;
+    let wire = MockServer::start().await;
+    let destination = MockServer::start().await;
+    let id = FileId::new("42").unwrap();
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&destination)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/open/folder/get_info"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("Location", format!("{}/PRIVATE", destination.uri())),
+        )
+        .expect(1)
+        .mount(&wire)
+        .await;
+    assert_eq!(
+        driver(&wire.uri())
+            .object_presence(&creds(), &id)
+            .await
+            .unwrap(),
+        ObjectPresence::Unknown
+    );
+    wire.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/open/folder/get_info"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "state":true,"data":{"file_id":"42","file_name":"PRIVATE".repeat(400_000)}
+        })))
+        .expect(1)
+        .mount(&wire)
+        .await;
+    let error = driver(&wire.uri())
+        .object_presence(&creds(), &id)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, vane_drivers::DriverError::Protocol(_)));
+    assert!(!error.to_string().contains("PRIVATE"));
+}
+
+#[tokio::test]
 async fn directory_listing_probes_past_exact_200_and_400_boundaries() {
     for total in [200u64, 400] {
         let wire = MockServer::start().await;
