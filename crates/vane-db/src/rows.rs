@@ -72,11 +72,19 @@ pub struct AccountRow {
     pub refresh_token_expires_at: OffsetDateTime,
     pub ip_scope: String,
     pub quota_config: serde_json::Value,
+    pub quota_revision: i64,
 }
 
 impl AccountRow {
+    pub fn quota_revision(&self) -> Result<vane_cloud::quota::PolicyRevision> {
+        u64::try_from(self.quota_revision)
+            .ok()
+            .and_then(|v| vane_cloud::quota::PolicyRevision::new(v).ok())
+            .ok_or_else(|| DbError::invariant("accounts.quota_revision is invalid"))
+    }
     /// Decrypt the credential envelope and rebuild the domain account.
     pub fn into_domain(self, key: &MasterKey) -> Result<Account> {
+        self.quota_revision()?;
         let id = AccountId::from_uuid(self.id);
         let plain = key.open(&self.credentials_enc, &RowAad::Account(id))?;
         let credentials = Credentials::from_envelope_plaintext(&plain)?;

@@ -121,8 +121,8 @@ async fn observability_upgrade_preserves_old_sources_and_initializes_coverage_cl
             migrations: std::borrow::Cow::Owned(vane_db::MIGRATOR.iter().filter(|m| m.version < 14).cloned().collect()),
             ignore_missing: false, locking: true, no_tx: false,
         }.run(&pool).await.unwrap();
-        let a = account(&pool, &key()).await;
-        let b = account(&pool, &key()).await;
+        let a = legacy_account(&pool, &key()).await;
+        let b = legacy_account(&pool, &key()).await;
         for (id, complete) in [(a.id(), true), (b.id(), false)] {
             sqlx::query("INSERT INTO account_event_sources(account_id,cookie_enc,created_at,last_success_at) VALUES($1,$2,NOW()-INTERVAL '48 hours',CASE WHEN $3 THEN NOW()-INTERVAL '25 hours' ELSE NULL END)")
                 .bind(id.as_uuid()).bind(b"preserved-envelope".as_slice()).bind(complete).execute(&pool).await.unwrap();

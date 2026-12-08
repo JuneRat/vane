@@ -1,4 +1,5 @@
 //! Account resource facts and storage port, independent of HTTP and PostgreSQL.
+use crate::quota::PolicyRevision;
 use async_trait::async_trait;
 use time::OffsetDateTime;
 use vane_core::{
@@ -27,6 +28,7 @@ pub struct AccountInfo {
     status: AccountStatus,
     /// `quota_config` limits.
     limits: RateLimits,
+    quota_revision: PolicyRevision,
     /// CDN cache isolation scope.
     ip_scope: IpScope,
     /// Persisted sync-channel cooldown (`account_quota_states`), if any.
@@ -71,6 +73,7 @@ pub struct AccountFacts {
     pub driver_kind: DriverKind,
     pub status: AccountStatus,
     pub limits: RateLimits,
+    pub quota_revision: PolicyRevision,
     pub ip_scope: IpScope,
     pub sync_cooldown_until: Option<OffsetDateTime>,
     pub playback_cooldown_until: Option<OffsetDateTime>,
@@ -82,6 +85,7 @@ impl AccountInfo {
             driver_kind: facts.driver_kind,
             status: facts.status,
             limits: facts.limits,
+            quota_revision: facts.quota_revision,
             ip_scope: facts.ip_scope,
             sync_cooldown_until: facts.sync_cooldown_until,
             playback_cooldown_until: facts.playback_cooldown_until,
@@ -91,8 +95,9 @@ impl AccountInfo {
         self.status = status;
         self
     }
-    pub fn with_limits(mut self, limits: RateLimits) -> Self {
+    pub fn with_policy(mut self, revision: PolicyRevision, limits: RateLimits) -> Self {
         self.limits = limits;
+        self.quota_revision = revision;
         self
     }
     pub fn id(&self) -> AccountId {
@@ -106,6 +111,9 @@ impl AccountInfo {
     }
     pub fn limits(&self) -> RateLimits {
         self.limits
+    }
+    pub fn quota_revision(&self) -> PolicyRevision {
+        self.quota_revision
     }
     pub fn ip_scope(&self) -> IpScope {
         self.ip_scope

@@ -47,7 +47,7 @@ pub(super) async fn insert_in(
                                refresh_token_expires_at, ip_scope, quota_config)
          VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $8)
          RETURNING id, created_at, updated_at, name, driver_kind, status, credentials_enc,
-                   token_version, refresh_token_expires_at, ip_scope, quota_config",
+                   token_version, refresh_token_expires_at, ip_scope, quota_config, quota_revision",
     )
     .bind(account.id().as_uuid())
     .bind(account.name())

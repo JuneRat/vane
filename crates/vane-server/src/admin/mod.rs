@@ -980,6 +980,7 @@ mod tests {
             refresh_token_expires_at: OffsetDateTime::UNIX_EPOCH,
             ip_scope: "GLOBAL".into(),
             quota_config: serde_json::Value::Null,
+            quota_revision: 1,
         }
     }
 }

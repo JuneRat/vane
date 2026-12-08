@@ -157,6 +157,7 @@ impl MockDirectory {
             driver_kind: DriverKind::Open115,
             status: AccountStatus::Active,
             limits: RateLimits::new(100.0, 100.0).unwrap(),
+            quota_revision: vane_cloud::quota::PolicyRevision::INITIAL,
             ip_scope: IpScope::Global,
             sync_cooldown_until: None,
             playback_cooldown_until: None,

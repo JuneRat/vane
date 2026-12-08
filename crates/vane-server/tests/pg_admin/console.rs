@@ -3,6 +3,70 @@ use serde_json::json;
 
 #[tokio::test]
 #[ignore]
+async fn account_quota_revision_patch_retains_policy_when_old_callers_resume() {
+    use vane_server::{AccountDirectory, PgAccountDirectory};
+    let Some(pool) = pg().await else { return };
+    let fx = fixture(&pool).await;
+    let id = create_account(&fx.app, &format!("quota-revision-{}", fx.tag)).await;
+    let directory = PgAccountDirectory::new(pool.clone());
+    let old_info = directory.info(id).await.unwrap();
+    let path = format!("/api/v1/accounts/{id}");
+    let (code, _) = admin_call(
+        fx.app.clone(),
+        "PATCH",
+        &path,
+        Some(TOKEN),
+        Some(json!({"list_qps":0.5,"qpm":17})),
+    )
+    .await;
+    assert_eq!(code, 200);
+    let committed = directory.info(id).await.unwrap();
+    assert!(committed.quota_revision() > old_info.quota_revision());
+    assert_eq!(fx.app.governor.limits(id), Some(committed.limits()));
+    fx.app
+        .governor
+        .configure_versioned(id, old_info.quota_revision(), old_info.limits());
+    assert_eq!(fx.app.governor.limits(id), Some(committed.limits()));
+    let stored = accounts::get(&pool, id).await.unwrap().unwrap();
+    let (code, _) = admin_call(
+        fx.app.clone(),
+        "PATCH",
+        &path,
+        Some(TOKEN),
+        Some(json!({"list_qps":0.5,"qpm":17})),
+    )
+    .await;
+    assert_eq!(code, 200);
+    assert_eq!(
+        accounts::get(&pool, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .quota_revision,
+        stored.quota_revision
+    );
+    let (code, _) = admin_call(
+        fx.app.clone(),
+        "PATCH",
+        &path,
+        Some(TOKEN),
+        Some(json!({"list_qps":0})),
+    )
+    .await;
+    assert_eq!(code, 400);
+    assert_eq!(
+        accounts::get(&pool, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .quota_revision,
+        stored.quota_revision
+    );
+    assert_eq!(fx.app.governor.limits(id), Some(committed.limits()));
+}
+
+#[tokio::test]
+#[ignore]
 async fn management_writes_fail_fast_while_task_is_locked_and_release_after_errors() {
     let Some(pool) = pg().await else { return };
     let fx = fixture(&pool).await;

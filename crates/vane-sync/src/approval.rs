@@ -257,7 +257,8 @@ impl SyncEngine {
                 serde_json::from_value::<QuotaConfigJson>(account.quota_config.clone())
                     .map_err(|e| SyncError::Inconsistent(format!("accounts.quota_config: {e}")))?
                     .to_limits()?;
-            self.governor.configure(task.account_id(), limits);
+            self.governor
+                .configure_versioned(task.account_id(), account.quota_revision()?, limits);
             if let Some(q) = accounts::quota_state(pool, task.account_id()).await? {
                 self.governor.seed_cooldowns(
                     task.account_id(),

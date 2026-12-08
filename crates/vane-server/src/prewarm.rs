@@ -121,7 +121,9 @@ impl PrewarmEnvironment for Environment<'_> {
         if info.status() != AccountStatus::Active {
             return Ok(ResourceState::Inactive);
         }
-        self.0.governor.configure(account, info.limits());
+        self.0
+            .governor
+            .configure_versioned(account, info.quota_revision(), info.limits());
         self.0.governor.seed_cooldowns(
             account,
             info.sync_cooldown_until(),

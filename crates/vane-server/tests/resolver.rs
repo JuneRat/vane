@@ -487,7 +487,8 @@ async fn playback_429_opens_the_breakers_persists_cooldowns_and_fails_fast_until
 async fn refresh_throttling_pauses_sync_for_the_account_policy_without_a_quota_incident() {
     let account = AccountId::generate();
     let mut info = MockDirectory::active(account);
-    info = info.with_limits(
+    info = info.with_policy(
+        vane_cloud::quota::PolicyRevision::new(2).unwrap(),
         vane_core::entity::RateLimits::from_params(vane_core::entity::QuotaParams {
             sync_cooldown_secs: 317,
             ..vane_core::entity::QuotaParams::DEFAULT

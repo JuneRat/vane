@@ -242,7 +242,10 @@ pub(super) async fn account_patch(
             .await?;
     tx.commit().await.map_err(DbError::from)?;
     if let Some(l) = limits {
-        state.app.governor.configure(account_id, l);
+        state
+            .app
+            .governor
+            .configure_versioned(account_id, row.quota_revision()?, l);
     }
     Ok(Json(account_out(&state.app, &row).await?))
 }

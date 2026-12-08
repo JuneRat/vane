@@ -196,6 +196,27 @@ pub const FACTOR_FLOOR: f32 = 0.125;
 /// How long a request waits when another one already holds the half-open probe.
 const HALF_OPEN_RETRY: Duration = Duration::from_secs(1);
 
+/// Database-ordered account policy identity, independent of token rotation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PolicyRevision(u64);
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[error("account quota revision is invalid")]
+pub struct PolicyRevisionError;
+
+impl PolicyRevision {
+    pub const INITIAL: Self = Self(1);
+    pub fn new(value: u64) -> Result<Self, PolicyRevisionError> {
+        if value == 0 || value > i64::MAX as u64 {
+            return Err(PolicyRevisionError);
+        }
+        Ok(Self(value))
+    }
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
 /// Why a request was not admitted right now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
@@ -421,6 +442,7 @@ impl Breaker {
 
 #[derive(Debug)]
 struct Acct {
+    quota_revision: Option<PolicyRevision>,
     limits: RateLimits,
     list: Gcra,
     downurl: Gcra,
@@ -436,6 +458,7 @@ struct Acct {
 impl Acct {
     fn new(limits: RateLimits) -> Self {
         Self {
+            quota_revision: None,
             limits,
             list: Gcra {
                 tau: tau_for(limits.list_qps()),
@@ -563,10 +586,40 @@ impl QuotaGovernor {
     /// admission — an Admin API PATCH is live immediately, even for runs in
     /// flight. Accounts never configured fall back to the defaults.
     pub fn configure(&self, account: AccountId, limits: RateLimits) {
+        self.install_policy(account, None, limits);
+    }
+
+    /// Stale and reordered policy snapshots never overwrite a newer commit.
+    /// The accepted revision does not reset charged windows or breakers.
+    pub fn configure_versioned(
+        &self,
+        account: AccountId,
+        revision: PolicyRevision,
+        limits: RateLimits,
+    ) {
+        self.install_policy(account, Some(revision), limits);
+    }
+
+    fn install_policy(
+        &self,
+        account: AccountId,
+        revision: Option<PolicyRevision>,
+        limits: RateLimits,
+    ) {
         let mut accts = self.lock();
+        if let Some(a) = accts.get(&account) {
+            match (revision, a.quota_revision) {
+                (None, Some(_)) => return,
+                (Some(incoming), Some(current)) if incoming <= current => return,
+                _ => {}
+            }
+        }
         match accts.get_mut(&account) {
-            Some(a) if a.limits == limits => {}
             Some(a) => {
+                a.quota_revision = revision;
+                if a.limits == limits {
+                    return;
+                }
                 if (a.limits.list_qps() - limits.list_qps()).abs() > f32::EPSILON {
                     a.list = Gcra {
                         tau: tau_for(limits.list_qps()),
@@ -588,7 +641,9 @@ impl QuotaGovernor {
                 a.dirty = true;
             }
             None => {
-                accts.insert(account, Acct::new(limits));
+                let mut a = Acct::new(limits);
+                a.quota_revision = revision;
+                accts.insert(account, a);
             }
         }
     }
@@ -1914,5 +1969,42 @@ mod tests {
             0.25,
             "cancellation does not count as another 429 or refund AIMD"
         );
+    }
+
+    #[test]
+    fn policy_revision_rejects_invalid_restoration() {
+        assert_eq!(PolicyRevision::new(0), Err(PolicyRevisionError));
+        assert_eq!(
+            PolicyRevision::new(i64::MAX as u64 + 1),
+            Err(PolicyRevisionError)
+        );
+        assert_eq!(
+            PolicyRevision::new(i64::MAX as u64).unwrap().get(),
+            i64::MAX as u64
+        );
+    }
+
+    #[test]
+    fn stale_policies_cannot_replace_newer_limits_or_reset_consumed_quota() {
+        let clock = ManualClock::shared();
+        let g = gov(&clock);
+        let a = acct();
+        g.configure_versioned(a, PolicyRevision::INITIAL, limits(20, 1_000));
+        for _ in 0..6 {
+            ok(&g, &clock, a, Channel::Downurl, QuotaClass::Incremental);
+        }
+        g.configure_versioned(a, PolicyRevision::new(3).unwrap(), limits(10, 1_000));
+        g.configure_versioned(a, PolicyRevision::new(2).unwrap(), limits(100, 1_000));
+        g.configure_versioned(a, PolicyRevision::new(3).unwrap(), limits(200, 1_000));
+        g.configure(a, limits(300, 1_000));
+        assert_eq!(g.limits(a).unwrap().qpm(), 10);
+        assert!(matches!(
+            hit(&g, &clock, a, Channel::Downurl, QuotaClass::Incremental),
+            Err(Refusal::RetryAt(_))
+        ));
+        g.on_rate_limited(a, Domain::Sync);
+        g.configure_versioned(a, PolicyRevision::INITIAL, limits(20, 1_000));
+        assert_eq!(g.breaker_state(a, Domain::Sync), BreakerState::Open);
+        assert_eq!(g.factor(a, Domain::Sync), 0.5);
     }
 }

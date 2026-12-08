@@ -75,6 +75,40 @@ async fn cloud_delayed_success_cannot_clear_a_new_cooldown() {
 }
 
 #[tokio::test]
+async fn cloud_call_with_old_account_snapshot_keeps_the_committed_policy() {
+    use vane_cloud::{
+        quota::{Channel, ManualClock, PolicyRevision, QuotaGovernor},
+        upstream::UpstreamCalls,
+    };
+    use vane_core::{entity::RateLimits, enums::QuotaClass};
+    let id = AccountId::generate();
+    let directory = MockDirectory::arc(vec![MockDirectory::active(id)]);
+    let old_info = directory.accounts.lock().unwrap()[0].clone();
+    let tokens = orchestrator(
+        MemoryStore::arc(creds("OLD", "R1", 3600)),
+        MockDriver::shared(),
+        directory.clone(),
+        fast_cfg(),
+    );
+    let governor = Arc::new(QuotaGovernor::new(ManualClock::shared()));
+    let committed = RateLimits::new(0.25, 0.5).unwrap();
+    governor.configure_versioned(id, PolicyRevision::new(2).unwrap(), committed);
+    let cloud = UpstreamCalls::new(directory, Arc::new((**tokens).clone()), governor.clone());
+    cloud
+        .call(
+            &old_info,
+            Channel::List,
+            QuotaClass::Incremental,
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            |_| async { Ok(()) },
+        )
+        .await
+        .unwrap();
+    assert_eq!(governor.limits(id), Some(committed));
+}
+
+#[tokio::test]
 async fn cloud_cancelled_probe_releases_its_admission() {
     use vane_cloud::{
         quota::{BreakerState, Channel, Domain, ManualClock, QuotaGovernor},

@@ -42,7 +42,8 @@ impl UpstreamCalls {
 
     /// Install the current account policy before an upstream attempt.
     pub fn configure(&self, info: &AccountInfo) {
-        self.governor.configure(info.id(), info.limits());
+        self.governor
+            .configure_versioned(info.id(), info.quota_revision(), info.limits());
         self.governor.seed_cooldowns(
             info.id(),
             info.sync_cooldown_until(),

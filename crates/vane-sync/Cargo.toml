@@ -4,9 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
-# DAG (AGENTS.md §2): core + db + drivers only. Filesystem primitives are
+# Shared cloud owns account quota and credential orchestration. Filesystem primitives are
 # rustix (safe `openat` / `renameat_with(NOREPLACE)` / `unlinkat`, no unsafe);
-# rate limiting is the in-crate GCRA governor (quota.rs); HTTP is reqwest with rustls and no redirects.
+# quota.rs re-exports the cloud governor; HTTP is reqwest with rustls and no redirects.
 [dependencies]
 vane-jobs = { path = "../vane-jobs" }
 vane-library = { path = "../vane-library" }

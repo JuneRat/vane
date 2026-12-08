@@ -89,6 +89,28 @@ mod support {
         a
     }
 
+    /// Seed the original accounts schema when a test deliberately stops
+    /// before migration 0033. Current repositories require the current schema.
+    pub(crate) async fn legacy_account(pool: &PgPool, key: &MasterKey) -> Account {
+        let a = Account::register(
+            &format!("legacy-acct-{}", tag()),
+            DriverKind::Open115,
+            creds(&tag()),
+        )
+        .unwrap();
+        let encrypted = seal_credentials(key, a.id(), a.credentials()).unwrap();
+        sqlx::query("INSERT INTO accounts(id,name,driver_kind,status,credentials_enc,token_version,refresh_token_expires_at,ip_scope,quota_config) VALUES($1,$2,$3,$4,$5,1,$6,$7,$8)")
+            .bind(a.id().as_uuid()).bind(a.name()).bind(a.driver_kind().as_str()).bind(a.status().as_str())
+            .bind(encrypted).bind(a.credentials().refresh_token_expires_at()).bind(a.ip_scope().as_str())
+            .bind(vane_db::json::QuotaConfigJson::from_limits(a.limits()).to_value()).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO account_quota_states(account_id) VALUES($1)")
+            .bind(a.id().as_uuid())
+            .execute(pool)
+            .await
+            .unwrap();
+        a
+    }
+
     pub(crate) fn task_for(a: &Account, root: &str) -> SyncTask {
         SyncTask::create(
             &format!("task-{}", tag()),
@@ -143,6 +165,112 @@ mod support {
 }
 
 use support::*;
+
+#[tokio::test]
+#[ignore]
+async fn account_quota_revision_orders_concurrent_commits_and_rolls_back_atomically() {
+    let Some(pool) = pool().await else { return };
+    let key = key();
+    let account = account(&pool, &key).await;
+    let id = account.id();
+    let initial = accounts::get(&pool, id).await.unwrap().unwrap();
+    assert_eq!(initial.quota_revision().unwrap().get(), 1);
+    accounts::set_limits(&pool, id, account.limits())
+        .await
+        .unwrap();
+    accounts::set_name(&pool, id, &format!("quota-version-{}", tag()))
+        .await
+        .unwrap();
+    accounts::set_sync_cooldown(&pool, id, Some(pg_now() + time::Duration::minutes(1)))
+        .await
+        .unwrap();
+    assert_eq!(
+        accounts::get(&pool, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .quota_revision,
+        1
+    );
+
+    let first_limits = RateLimits::new(0.5, 2.0).unwrap();
+    let last_limits = RateLimits::new(0.25, 1.0).unwrap();
+    let mut rollback = pool.begin().await.unwrap();
+    accounts::get_for_update(&mut rollback, id)
+        .await
+        .unwrap()
+        .unwrap();
+    let provisional =
+        accounts::patch_locked(&mut rollback, id, None, None, None, Some(first_limits))
+            .await
+            .unwrap();
+    assert_eq!(provisional.quota_revision, 2);
+    rollback.rollback().await.unwrap();
+    assert_eq!(
+        accounts::get(&pool, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .quota_revision,
+        1
+    );
+
+    let mut first = pool.begin().await.unwrap();
+    accounts::get_for_update(&mut first, id)
+        .await
+        .unwrap()
+        .unwrap();
+    let first_row = accounts::patch_locked(&mut first, id, None, None, None, Some(first_limits))
+        .await
+        .unwrap();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let mut second = tokio::spawn({
+        let pool = pool.clone();
+        let entered = entered.clone();
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            entered.notify_one();
+            accounts::get_for_update(&mut tx, id)
+                .await
+                .unwrap()
+                .unwrap();
+            let row = accounts::patch_locked(&mut tx, id, None, None, None, Some(last_limits))
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            row
+        }
+    });
+    entered.notified().await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), &mut second)
+            .await
+            .is_err(),
+        "the second writer bypassed the account row lock"
+    );
+    first.commit().await.unwrap();
+    let last_row = tokio::time::timeout(Duration::from_secs(5), second)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((first_row.quota_revision, last_row.quota_revision), (2, 3));
+    let governor = vane_cloud::quota::QuotaGovernor::new(vane_cloud::quota::ManualClock::shared());
+    governor.configure_versioned(id, last_row.quota_revision().unwrap(), last_limits);
+    governor.configure_versioned(id, first_row.quota_revision().unwrap(), first_limits);
+    assert_eq!(
+        governor.limits(id),
+        Some(last_limits),
+        "reordered publications restored an older quota"
+    );
+    accounts::set_status(&pool, id, vane_core::enums::AccountStatus::Disabled)
+        .await
+        .unwrap();
+    let final_row = accounts::get(&pool, id).await.unwrap().unwrap();
+    assert_eq!(final_row.quota_revision, 3);
+    assert_eq!(final_row.credentials_enc, initial.credentials_enc);
+    assert_eq!(final_row.token_version, initial.token_version);
+    assert_eq!(final_row.into_domain(&key).unwrap().limits(), last_limits);
+}
 
 #[path = "pg_integration/retention.rs"]
 mod retention;

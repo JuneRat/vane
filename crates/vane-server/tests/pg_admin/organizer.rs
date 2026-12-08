@@ -65,7 +65,16 @@ async fn admitted_organizer_preview_waits_for_slow_account_slots() {
         );
         let limits = vane_core::entity::RateLimits::new(0.25, 2.0).unwrap();
         accounts::set_limits(&pool, account, limits).await.unwrap();
-        fx.app.governor.configure(account, limits);
+        fx.app.governor.configure_versioned(
+            account,
+            accounts::get(&pool, account)
+                .await
+                .unwrap()
+                .unwrap()
+                .quota_revision()
+                .unwrap(),
+            limits,
+        );
         fx.app
             .governor
             .acquire(

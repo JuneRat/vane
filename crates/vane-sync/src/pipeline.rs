@@ -1168,6 +1168,7 @@ struct RunSetup {
     target: Option<String>,
     driver: Arc<dyn StorageDriver>,
     limits: RateLimits,
+    quota_revision: vane_cloud::quota::PolicyRevision,
     repair: Option<crate::repair::RepairRequest>,
     admitted: Option<SyncRunRow>,
     directory_request: Option<vane_library::Request>,
@@ -2005,6 +2006,7 @@ impl SyncEngine {
             target: target.map(str::to_owned),
             driver,
             limits,
+            quota_revision: account.quota_revision()?,
             repair: None,
             admitted: None,
             directory_request: None,
@@ -2020,6 +2022,7 @@ impl SyncEngine {
             target,
             driver,
             limits,
+            quota_revision,
             repair,
             admitted,
             directory_request,
@@ -2027,7 +2030,8 @@ impl SyncEngine {
         let task_id = task.id();
         let driver_kind = driver.kind();
         let account_id = task.account_id();
-        self.governor.configure(account_id, limits);
+        self.governor
+            .configure_versioned(account_id, quota_revision, limits);
         // The persisted cooldown columns are authoritative for the breakers
         // (restart, another process, or an administrator clearing one); the
         // last snapshot brings back the AIMD rates.

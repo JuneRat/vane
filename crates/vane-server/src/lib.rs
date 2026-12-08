@@ -207,6 +207,7 @@ fn account_info_from_row(
         driver_kind,
         status,
         limits,
+        quota_revision: row.quota_revision()?,
         ip_scope,
         sync_cooldown_until: quota.as_ref().and_then(|q| q.sync_cooldown_until),
         playback_cooldown_until: quota.as_ref().and_then(|q| q.playback_cooldown_until),

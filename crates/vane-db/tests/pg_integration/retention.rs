@@ -244,7 +244,7 @@ async fn retention_event_counters_commit_positive_deltas_and_backfill_once() {
             no_tx: false,
         };
         previous.run(&pool).await.unwrap();
-        let a = account(&pool, &key()).await;
+        let a = legacy_account(&pool, &key()).await;
         let t = task_for(&a, &format!("/media/retention-{}", tag()));
         // Current task repositories also read lifecycle columns added in 0027.
         sqlx::query("INSERT INTO sync_tasks(id,name,account_id,remote_root_id,remote_root_path,local_root) VALUES($1,$2,$3,$4,$5,$6)")
