@@ -1,6 +1,8 @@
 //! Bounded polling and request lifecycle. Business handlers own retry eligibility.
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::watch, task::JoinHandle};
+mod dispatch;
+pub use dispatch::{BoundedDispatcher, Handler};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -74,7 +76,56 @@ impl Worker {
             .is_err()
         {
             self.handle.abort();
-            let _ = self.handle.await;
+            let _ = (&mut self.handle).await;
+        }
+    }
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.stop();
+        self.handle.abort();
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use tokio::sync::Notify;
+
+    struct WaitingSource(Arc<Notify>);
+    #[async_trait::async_trait]
+    impl WorkSource for WaitingSource {
+        async fn tick(&self, _: usize) -> Result<(), DispatchError> {
+            self.0.notify_one();
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test]
+    async fn dropping_or_joining_worker_cancels_pending_poll_and_releases_source() {
+        for join in [false, true] {
+            let entered = Arc::new(Notify::new());
+            let source = Arc::new(WaitingSource(entered.clone()));
+            let retained = Arc::downgrade(&source);
+            let worker = Worker::spawn(source);
+            tokio::time::timeout(Duration::from_secs(2), entered.notified())
+                .await
+                .unwrap();
+            if join {
+                worker
+                    .join(tokio::time::Instant::now() + Duration::from_secs(2))
+                    .await;
+            } else {
+                drop(worker);
+            }
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while retained.upgrade().is_some() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
         }
     }
 }

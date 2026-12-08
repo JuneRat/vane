@@ -94,6 +94,15 @@ pub async fn save(
     next: Option<OffsetDateTime>,
     progress: &Progress,
 ) -> Result<bool> {
+    save_fenced(pool, record.task_id, record.generation, next, progress).await
+}
+pub(crate) async fn save_fenced(
+    pool: &PgPool,
+    task: Uuid,
+    generation: Uuid,
+    next: Option<OffsetDateTime>,
+    progress: &Progress,
+) -> Result<bool> {
     let state = serde_json::to_value(progress)?;
     let terminal = progress.status().terminal();
     Ok(sqlx::query(
@@ -101,8 +110,8 @@ pub async fn save(
         manual_requested=CASE WHEN $5 THEN FALSE ELSE manual_requested END,state=$4,updated_at=NOW()
         WHERE task_id=$1 AND generation=$2 AND (enabled OR manual_requested)",
     )
-    .bind(record.task_id)
-    .bind(record.generation)
+    .bind(task)
+    .bind(generation)
     .bind(next)
     .bind(&state)
     .bind(terminal)
@@ -157,6 +166,7 @@ pub struct Target {
 }
 pub async fn target_tasks(pool: &PgPool) -> Result<Vec<TaskId>> {
     let ids: Vec<Uuid> = sqlx::query_scalar("SELECT q.task_id FROM prewarm_targets q
+        JOIN media_servers s ON s.id=q.media_server_id AND s.enabled
         JOIN task_prewarm p ON p.task_id=q.task_id AND p.auto_new
         JOIN sync_tasks t ON t.id=q.task_id AND t.enabled JOIN accounts a ON a.id=t.account_id
         WHERE a.status=$1 AND t.retired_at IS NULL AND q.next_attempt_at<=NOW()
@@ -167,9 +177,10 @@ pub async fn target_tasks(pool: &PgPool) -> Result<Vec<TaskId>> {
 }
 pub async fn next_target(pool: &PgPool, task: TaskId) -> Result<Option<Target>> {
     Ok(sqlx::query_as(
-        "SELECT task_id,media_file_id,media_server_id,discovery_offset,attempts
-        FROM prewarm_targets WHERE task_id=$1 AND ready_at<=NOW() AND next_attempt_at<=NOW()
-        ORDER BY created_at,media_file_id,media_server_id LIMIT 1",
+        "SELECT q.task_id,q.media_file_id,q.media_server_id,q.discovery_offset,q.attempts
+        FROM prewarm_targets q JOIN media_servers s ON s.id=q.media_server_id AND s.enabled
+        WHERE q.task_id=$1 AND q.ready_at<=NOW() AND q.next_attempt_at<=NOW()
+        ORDER BY q.created_at,q.media_file_id,q.media_server_id LIMIT 1",
     )
     .bind(task.as_uuid())
     .fetch_optional(pool)
@@ -190,18 +201,35 @@ pub async fn pace(
     next: OffsetDateTime,
     automatic: bool,
 ) -> Result<bool> {
+    pace_fenced(pool, record.task_id, record.generation, next, automatic).await
+}
+pub(crate) async fn pace_fenced(
+    pool: &PgPool,
+    task: Uuid,
+    generation: Uuid,
+    next: OffsetDateTime,
+    automatic: bool,
+) -> Result<bool> {
     Ok(sqlx::query("UPDATE task_prewarm SET auto_next_at=$3,
         next_run_at=CASE WHEN $4 AND (enabled OR manual_requested) THEN GREATEST(next_run_at,$3) ELSE next_run_at END
         WHERE task_id=$1 AND generation=$2 AND (CASE WHEN $4 THEN auto_new ELSE enabled OR manual_requested END)")
-        .bind(record.task_id).bind(record.generation).bind(next).bind(automatic).execute(pool).await?.rows_affected()==1)
+        .bind(task).bind(generation).bind(next).bind(automatic).execute(pool).await?.rows_affected()==1)
 }
 pub async fn finish_target(pool: &PgPool, record: &Record, target: &Target) -> Result<bool> {
+    finish_target_fenced(pool, record.task_id, record.generation, target).await
+}
+pub(crate) async fn finish_target_fenced(
+    pool: &PgPool,
+    task: Uuid,
+    generation: Uuid,
+    target: &Target,
+) -> Result<bool> {
     Ok(sqlx::query("DELETE FROM prewarm_targets q WHERE media_file_id=$1 AND media_server_id=$2
         AND q.task_id=$3 AND q.task_id=$5 AND EXISTS (SELECT 1 FROM task_prewarm p WHERE p.task_id=q.task_id AND p.generation=$4 AND p.auto_new)")
         .bind(target.media_file_id)
         .bind(target.media_server_id)
-        .bind(record.task_id)
-        .bind(record.generation)
+        .bind(task)
+        .bind(generation)
         .bind(target.task_id)
         .execute(pool)
         .await?.rows_affected() == 1)
@@ -213,8 +241,26 @@ pub async fn defer_target(
     offset: i32,
     failed: bool,
 ) -> Result<bool> {
+    defer_target_fenced(
+        pool,
+        record.task_id,
+        record.generation,
+        target,
+        offset,
+        failed,
+    )
+    .await
+}
+pub(crate) async fn defer_target_fenced(
+    pool: &PgPool,
+    task: Uuid,
+    generation: Uuid,
+    target: &Target,
+    offset: i32,
+    failed: bool,
+) -> Result<bool> {
     Ok(sqlx::query(
-        "UPDATE prewarm_targets q SET discovery_offset=$3,attempts=attempts+$4,
+        "UPDATE prewarm_targets q SET discovery_offset=$3,attempts=CASE WHEN attempts=2147483647 THEN attempts ELSE attempts+$4 END,
         next_attempt_at=NOW()+INTERVAL '5 minutes' WHERE media_file_id=$1 AND media_server_id=$2
         AND q.task_id=$5 AND q.task_id=$7 AND EXISTS (SELECT 1 FROM task_prewarm p WHERE p.task_id=q.task_id AND p.generation=$6 AND p.auto_new)",
     )
@@ -222,8 +268,8 @@ pub async fn defer_target(
     .bind(target.media_server_id)
     .bind(offset)
     .bind(i32::from(failed))
-    .bind(record.task_id)
-    .bind(record.generation)
+    .bind(task)
+    .bind(generation)
     .bind(target.task_id)
     .execute(pool)
     .await?.rows_affected() == 1)

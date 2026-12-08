@@ -11,6 +11,13 @@ pub use commands::{
 };
 mod ownership;
 pub use ownership::{ManagedVideo, ManagedVideoStore, Ownership, VideoStoreError};
+mod work;
+pub use work::{
+    EnvironmentError, PrewarmEnvironment, PrewarmWorkStore, ResourceState, RunSnapshot, Target,
+    TargetDisposition, WorkMode, WorkStoreError,
+};
+mod service;
+pub use service::{PrewarmError, PrewarmService};
 
 #[derive(Debug, Clone, Copy, thiserror::Error)]
 #[error("invalid prewarm cron_expr or no future execution")]

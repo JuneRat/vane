@@ -94,8 +94,8 @@ impl Ownership {
         Some(self)
     }
 
-    pub async fn load(
-        store: &dyn ManagedVideoStore,
+    pub async fn load<S: ManagedVideoStore + ?Sized>(
+        store: &S,
         task: &SyncTask,
         path: &str,
         references: &[PlayRef],
@@ -132,9 +132,9 @@ impl Ownership {
         }
         Ok(Some(Self { item, sources }))
     }
-    pub async fn current(
+    pub async fn current<S: ManagedVideoStore + ?Sized>(
         &self,
-        store: &dyn ManagedVideoStore,
+        store: &S,
         task: &SyncTask,
     ) -> Result<bool, VideoStoreError> {
         for group in std::iter::once(&self.item).chain(self.sources.iter()) {

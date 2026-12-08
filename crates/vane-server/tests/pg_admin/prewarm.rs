@@ -2,8 +2,12 @@ use super::*;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use vane_db::repos::{media_files, prewarm};
-use vane_media::prewarm::{CommandError, ManualRequest, PrewarmCommandStore};
+use vane_media::prewarm::{
+    CommandError, ManualRequest, PrewarmCommandStore, PrewarmWorkStore, WorkMode,
+};
 use vane_server::prewarm as worker;
+#[path = "prewarm_jobs.rs"]
+mod jobs_cases;
 
 async fn due(pool: &PgPool, id: TaskId) {
     sqlx::query("UPDATE task_prewarm SET next_run_at=NOW()-interval '1 second',auto_next_at=NULL WHERE task_id=$1")
@@ -210,6 +214,14 @@ async fn prewarm_policy_replacement_rolls_back_generation_state_and_queue_on_can
         prewarm::enqueue_new(&pool, task, file.as_uuid())
             .await
             .unwrap();
+        let store = vane_db::PgPrewarmStore::new(pool.clone(),app.key.clone());
+        let old_run = vane_media::prewarm::RunSnapshot::new(old.snapshot().unwrap(),old.auto_new,old.next_run_at);
+        let target = vane_media::prewarm::Target::new(task,file,vane_core::ids::MediaServerId::from_uuid(old_target.media_server_id),old_target.discovery_offset as u32,old_target.attempts as u32).unwrap();
+        assert!(store.mode(&old_run).await.unwrap().is_none());
+        assert!(!store.save(&old_run,time::OffsetDateTime::now_utc(),&worker::Progress::default()).await.unwrap());
+        assert!(!store.pace(&old_run,time::OffsetDateTime::now_utc(),WorkMode::Automatic).await.unwrap());
+        assert!(!store.settle(&old_run,&target,vane_media::prewarm::TargetDisposition::Finish).await.unwrap());
+        assert!(!store.defer_refresh(&old_run).await.unwrap());
         assert!(
             !prewarm::defer_target(&pool, &old, &old_target, 42, true)
                 .await
@@ -230,6 +242,12 @@ async fn prewarm_policy_replacement_rolls_back_generation_state_and_queue_on_can
         .unwrap();
         assert_eq!((offset, attempts), (0, 0));
         assert!(prewarm::defer_target(&pool, &current, &old_target, 1, false).await.unwrap());
+        sqlx::query("UPDATE prewarm_targets SET attempts=2147483647 WHERE task_id=$1")
+            .bind(task.as_uuid()).execute(&pool).await.unwrap();
+        assert!(prewarm::defer_target(&pool, &current, &old_target, 1, true).await.unwrap());
+        let attempts:i32=sqlx::query_scalar("SELECT attempts FROM prewarm_targets WHERE task_id=$1")
+            .bind(task.as_uuid()).fetch_one(&pool).await.unwrap();
+        assert_eq!(attempts,i32::MAX,"discovery retries saturate without wrapping or discarding intent");
         assert!(
             prewarm::finish_target(&pool, &current, &old_target)
                 .await
@@ -1004,8 +1022,29 @@ async fn prewarm_poll_selects_eligible_work_before_the_limit() {
         assert!(selected.len()<=3);
         assert!(tasks[..16].iter().all(|task|!selected.contains(task)));
         assert!(tasks[16..].iter().all(|task|selected.contains(task)));
+        let store=vane_db::PgPrewarmStore::new(pool.clone(),fx.app.key.clone());
+        let selected=store.candidates(16,&[]).await.unwrap();
+        assert!(tasks[..16].iter().all(|task|!selected.contains(task)));
+        assert!(tasks[16..].iter().all(|task|selected.contains(task)));
         // Remove pacing to isolate the discovery deadline filter.
         sqlx::query("UPDATE task_prewarm SET auto_next_at=NULL").execute(&pool).await.unwrap();
+        let mut excluded=tasks[..16].to_vec(); excluded.push(base);
+        assert_eq!(store.candidates(1,&excluded).await.unwrap(),vec![tasks[16]]);
+        assert_eq!(store.mode(&store.load(tasks[0]).await.unwrap().unwrap()).await.unwrap(),Some(WorkMode::Scheduled));
+        sqlx::query("UPDATE prewarm_targets SET ready_at=NOW()-interval '2 hours',next_attempt_at=NOW()-interval '2 hours' WHERE task_id=$1").bind(tasks[16].as_uuid()).execute(&pool).await.unwrap();
+        assert_eq!(store.mode(&store.load(tasks[16]).await.unwrap().unwrap()).await.unwrap(),Some(WorkMode::Automatic));
+        // Shared pacing is part of the effective deadline, not just a due filter.
+        sqlx::query("UPDATE task_prewarm SET auto_next_at=NOW()-interval '5 minutes' WHERE task_id=$1")
+            .bind(tasks[16].as_uuid()).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE task_prewarm SET auto_next_at=NOW()-interval '10 minutes' WHERE task_id=$1")
+            .bind(tasks[17].as_uuid()).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE prewarm_targets SET ready_at=NOW()-interval '3 hours',next_attempt_at=NOW()-interval '3 hours' WHERE task_id=$1")
+            .bind(tasks[16].as_uuid()).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE prewarm_targets SET ready_at=NOW()-interval '2 hours',next_attempt_at=NOW()-interval '2 hours' WHERE task_id=$1")
+            .bind(tasks[17].as_uuid()).execute(&pool).await.unwrap();
+        assert_eq!(store.candidates(1,&excluded).await.unwrap(),vec![tasks[17]],"the oldest original intent cannot override the effective pacing deadline");
+        sqlx::query("UPDATE task_prewarm SET auto_next_at=NULL WHERE task_id=ANY($1)")
+            .bind(vec![tasks[16].as_uuid(),tasks[17].as_uuid()]).execute(&pool).await.unwrap();
         assert_eq!(prewarm::target_tasks(&pool).await.unwrap(),tasks[16..]);
         sqlx::query("UPDATE prewarm_targets SET ready_at=NULL WHERE task_id=$1").bind(tasks[0].as_uuid()).execute(&pool).await.unwrap();
         let selected=prewarm::target_tasks(&pool).await.unwrap();

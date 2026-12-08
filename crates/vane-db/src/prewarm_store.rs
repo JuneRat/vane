@@ -1,6 +1,6 @@
 //! Short PostgreSQL transactions implement media command and managed-video ports.
 use crate::{
-    repos::{media_files, prewarm},
+    repos::{media_files, prewarm, sync_tasks},
     rows::MediaServerRow,
 };
 use async_trait::async_trait;
@@ -13,7 +13,8 @@ use vane_core::{
 use vane_media::{
     prewarm::{
         CommandError, ManagedVideo, ManagedVideoStore, ManualRequest, PrewarmCommandStore,
-        PrewarmSnapshot, VideoStoreError,
+        PrewarmSnapshot, PrewarmWorkStore, Progress, RunSnapshot, Target, TargetDisposition,
+        VideoStoreError, WorkMode, WorkStoreError,
     },
     refresh::BoundLibrary,
 };
@@ -38,6 +39,189 @@ impl prewarm::Record {
             self.manual_requested,
             self.auto_next_at,
         )
+    }
+    fn run_snapshot(&self) -> Result<RunSnapshot, WorkStoreError> {
+        Ok(RunSnapshot::new(
+            self.snapshot().map_err(|_| WorkStoreError)?,
+            self.auto_new,
+            self.next_run_at,
+        ))
+    }
+}
+
+// Both polling and per-task selection use the same current eligibility/deadlines.
+const ELIGIBLE_WORK: &str = "SELECT p.task_id,p.generation,0 AS mode,GREATEST(p.next_run_at,p.auto_next_at) AS due_at
+    FROM task_prewarm p JOIN sync_tasks t ON t.id=p.task_id JOIN accounts a ON a.id=t.account_id
+    WHERE (p.enabled OR p.manual_requested) AND t.enabled AND t.retired_at IS NULL AND a.status=$3
+    AND p.next_run_at<=NOW() AND (p.auto_next_at IS NULL OR p.auto_next_at<=NOW())
+    UNION ALL
+    SELECT p.task_id,p.generation,1 AS mode,MIN(GREATEST(q.next_attempt_at,q.ready_at,p.auto_next_at)) AS due_at
+    FROM task_prewarm p JOIN prewarm_targets q ON q.task_id=p.task_id
+    JOIN media_servers s ON s.id=q.media_server_id AND s.enabled
+    JOIN sync_tasks t ON t.id=p.task_id JOIN accounts a ON a.id=t.account_id
+    WHERE p.auto_new AND t.enabled AND t.retired_at IS NULL AND a.status=$3
+    AND q.next_attempt_at<=NOW() AND (q.ready_at IS NULL OR q.ready_at<=NOW())
+    AND (p.auto_next_at IS NULL OR p.auto_next_at<=NOW()) GROUP BY p.task_id,p.generation";
+
+#[async_trait]
+impl PrewarmWorkStore for PgPrewarmStore {
+    async fn candidates(
+        &self,
+        limit: usize,
+        excluded: &[TaskId],
+    ) -> Result<Vec<TaskId>, WorkStoreError> {
+        let ids: Vec<Uuid> = sqlx::query_scalar(&format!("WITH work AS ({ELIGIBLE_WORK}) SELECT task_id FROM work
+            WHERE NOT(task_id=ANY($1::uuid[])) GROUP BY task_id ORDER BY MIN(due_at),task_id LIMIT $2"))
+            .bind(excluded.iter().map(|id|id.as_uuid()).collect::<Vec<_>>()).bind(limit.min(16) as i64).bind(AccountStatus::Active.as_str())
+            .fetch_all(&self.pool).await.map_err(|_|WorkStoreError)?;
+        Ok(ids.into_iter().map(TaskId::from_uuid).collect())
+    }
+    async fn mode(&self, run: &RunSnapshot) -> Result<Option<WorkMode>, WorkStoreError> {
+        let mode: Option<i32> = sqlx::query_scalar(&format!(
+            "WITH work AS ({ELIGIBLE_WORK}) SELECT mode FROM work
+            WHERE task_id=$1 AND generation=$2 ORDER BY due_at,mode LIMIT 1"
+        ))
+        .bind(run.task().as_uuid())
+        .bind(run.generation())
+        .bind(AccountStatus::Active.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|_| WorkStoreError)?;
+        match mode {
+            Some(0) => Ok(Some(WorkMode::Scheduled)),
+            Some(1) => Ok(Some(WorkMode::Automatic)),
+            None => Ok(None),
+            _ => Err(WorkStoreError),
+        }
+    }
+    async fn load(&self, task: TaskId) -> Result<Option<RunSnapshot>, WorkStoreError> {
+        prewarm::get(&self.pool, task)
+            .await
+            .map_err(|_| WorkStoreError)?
+            .map(|row| row.run_snapshot())
+            .transpose()
+    }
+    async fn task(&self, task: TaskId) -> Result<Option<SyncTask>, WorkStoreError> {
+        sync_tasks::get(&self.pool, task)
+            .await
+            .map_err(|_| WorkStoreError)
+    }
+    async fn binding(
+        &self,
+        task: TaskId,
+        server: vane_core::ids::MediaServerId,
+    ) -> Result<Option<BoundLibrary>, WorkStoreError> {
+        let row: Option<BindingRow> = sqlx::query_as("SELECT s.*,b.library_id FROM media_servers s JOIN task_media_servers b ON b.media_server_id=s.id WHERE b.task_id=$1 AND s.id=$2")
+            .bind(task.as_uuid()).bind(server.as_uuid()).fetch_optional(&self.pool).await.map_err(|_|WorkStoreError)?;
+        row.map(|row| {
+            BoundLibrary::new(
+                row.server
+                    .into_domain(&self.key)
+                    .map_err(|_| WorkStoreError)?,
+                row.library_id,
+            )
+            .map_err(|_| WorkStoreError)
+        })
+        .transpose()
+    }
+    async fn file(
+        &self,
+        id: vane_core::ids::MediaFileId,
+    ) -> Result<Option<vane_core::entity::MediaFile>, WorkStoreError> {
+        media_files::get(&self.pool, id)
+            .await
+            .map_err(|_| WorkStoreError)
+    }
+    async fn next_target(&self, task: TaskId) -> Result<Option<Target>, WorkStoreError> {
+        prewarm::next_target(&self.pool, task)
+            .await
+            .map_err(|_| WorkStoreError)?
+            .map(|row| {
+                Target::new(
+                    TaskId::from_uuid(row.task_id),
+                    vane_core::ids::MediaFileId::from_uuid(row.media_file_id),
+                    vane_core::ids::MediaServerId::from_uuid(row.media_server_id),
+                    u32::try_from(row.discovery_offset).map_err(|_| WorkStoreError)?,
+                    u32::try_from(row.attempts).map_err(|_| WorkStoreError)?,
+                )
+            })
+            .transpose()
+    }
+    async fn save(
+        &self,
+        run: &RunSnapshot,
+        next: time::OffsetDateTime,
+        progress: &Progress,
+    ) -> Result<bool, WorkStoreError> {
+        prewarm::save_fenced(
+            &self.pool,
+            run.task().as_uuid(),
+            run.generation(),
+            Some(next),
+            progress,
+        )
+        .await
+        .map_err(|_| WorkStoreError)
+    }
+    async fn pace(
+        &self,
+        run: &RunSnapshot,
+        next: time::OffsetDateTime,
+        mode: WorkMode,
+    ) -> Result<bool, WorkStoreError> {
+        prewarm::pace_fenced(
+            &self.pool,
+            run.task().as_uuid(),
+            run.generation(),
+            next,
+            mode == WorkMode::Automatic,
+        )
+        .await
+        .map_err(|_| WorkStoreError)
+    }
+    async fn settle(
+        &self,
+        run: &RunSnapshot,
+        target: &Target,
+        disposition: TargetDisposition,
+    ) -> Result<bool, WorkStoreError> {
+        let row = prewarm::Target {
+            task_id: target.task().as_uuid(),
+            media_file_id: target.file().as_uuid(),
+            media_server_id: target.server().as_uuid(),
+            discovery_offset: i32::try_from(target.offset()).map_err(|_| WorkStoreError)?,
+            attempts: i32::try_from(target.attempts()).map_err(|_| WorkStoreError)?,
+        };
+        match disposition {
+            TargetDisposition::Finish => {
+                prewarm::finish_target_fenced(
+                    &self.pool,
+                    run.task().as_uuid(),
+                    run.generation(),
+                    &row,
+                )
+                .await
+            }
+            TargetDisposition::Defer { offset, failed } => {
+                prewarm::defer_target_fenced(
+                    &self.pool,
+                    run.task().as_uuid(),
+                    run.generation(),
+                    &row,
+                    i32::try_from(offset).map_err(|_| WorkStoreError)?,
+                    failed,
+                )
+                .await
+            }
+        }
+        .map_err(|_| WorkStoreError)
+    }
+    async fn defer_refresh(&self, run: &RunSnapshot) -> Result<bool, WorkStoreError> {
+        Ok(sqlx::query("UPDATE prewarm_targets q SET next_attempt_at=NOW()+interval '5 minutes'
+            WHERE q.task_id=$1 AND q.ready_at IS NULL AND q.next_attempt_at<=NOW()
+            AND EXISTS(SELECT 1 FROM media_servers s WHERE s.id=q.media_server_id AND s.enabled)
+            AND EXISTS(SELECT 1 FROM task_prewarm p WHERE p.task_id=q.task_id AND p.generation=$2 AND p.auto_new)")
+            .bind(run.task().as_uuid()).bind(run.generation()).execute(&self.pool).await.map_err(|_|WorkStoreError)?.rows_affected()>0)
     }
 }
 

@@ -56,7 +56,7 @@ Vane 将网盘文件映射为本地受管 STRM，并同步选定字幕、NFO 和
 
 ## 现有模块与重设计的关系
 
-R3 新增 `vane-media`，媒体实体、权限方言、受检元数据、轨道规则和刷新应用服务已有独立实现。db 实现 media 存储端口，proxy 使用权限协议，server 装配同一个后台媒体客户端并保持预热持久栅栏；sync 只保留刷新输出端口。当前精确依赖门禁由 `crates/vane-core/tests/workspace_dag.rs` 核验，media 不依赖 db、sync 或 proxy。预热排程、受检进度、单次命令和受管视频证据已归属 media；轮询、进度/定向队列桥接和任务/账号/实例配置复核仍在 server，后续迁入范围见[media 过渡边界](media-integration.md#过渡范围)。
+R3 新增 `vane-media`，媒体实体、权限方言、受检元数据、轨道规则和刷新应用服务已有独立实现。db 实现 media 存储端口，proxy 使用权限协议，server 装配同一个后台媒体客户端并保持预热持久栅栏；sync 只保留刷新输出端口。当前精确依赖门禁由 `crates/vane-core/tests/workspace_dag.rs` 核验，media 不依赖 db、sync 或 proxy。预热排程、进度、命令、执行编排和受管证据已归属 media；db 适配执行存储，jobs 承担轮询/有界派发，server 桥接运行环境与锁。现行 library 实体及容量/恢复过渡范围见[media 说明](media-integration.md#过渡范围)。
 
 重设计前实现由 core、drivers、db、sync、proxy、server 六个 Crate 组成；Rust/Tokio、Axum/Hyper、SQLx/PostgreSQL 和嵌入式 React 管理台是已有技术选型。精确历史结构及配置键按需查阅[详细基线](reference/architecture-baseline.md)。
 

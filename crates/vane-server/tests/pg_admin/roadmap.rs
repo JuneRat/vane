@@ -267,6 +267,9 @@ async fn automatic_prewarm_only_probes_new_targets_after_refresh_and_obeys_pacin
             .execute(&pool)
             .await
             .unwrap();
+        // Prior discovery misses are not proof that this queued file vanished.
+        sqlx::query("UPDATE prewarm_targets SET attempts=6 WHERE task_id=$1")
+            .bind(task.as_uuid()).execute(&pool).await.unwrap();
         worker::targeted_step(&fx.app, task).await.unwrap();
         assert!(ready.load(std::sync::atomic::Ordering::SeqCst));
         assert_eq!(prewarm::target_count(&pool, task).await.unwrap(), 0);

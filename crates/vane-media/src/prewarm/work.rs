@@ -1,0 +1,232 @@
+//! Checked work snapshots and durable execution ports, with no infrastructure handles.
+use super::{ManagedVideoStore, PrewarmPolicy, PrewarmSnapshot, Progress};
+use crate::{metadata::Source, refresh::BoundLibrary};
+use async_trait::async_trait;
+use std::time::Duration;
+use time::OffsetDateTime;
+use vane_core::{
+    entity::{MediaFile, SyncTask},
+    ids::{AccountId, MediaFileId, MediaServerId, PlayKey, TaskId},
+    strm::PlayRef,
+};
+
+#[derive(Debug, Clone)]
+pub struct RunSnapshot {
+    configuration: PrewarmSnapshot,
+    automatic: bool,
+    next_run_at: Option<OffsetDateTime>,
+}
+impl RunSnapshot {
+    pub fn new(
+        configuration: PrewarmSnapshot,
+        automatic: bool,
+        next_run_at: Option<OffsetDateTime>,
+    ) -> Self {
+        Self {
+            configuration,
+            automatic,
+            next_run_at,
+        }
+    }
+    pub fn task(&self) -> TaskId {
+        self.configuration.task()
+    }
+    pub fn generation(&self) -> uuid::Uuid {
+        self.configuration.generation()
+    }
+    pub fn policy(&self) -> &PrewarmPolicy {
+        self.configuration.policy()
+    }
+    pub fn progress(&self) -> &Progress {
+        self.configuration.progress()
+    }
+    pub fn next_run_at(&self) -> Option<OffsetDateTime> {
+        self.next_run_at
+    }
+    pub fn enabled_for(&self, mode: WorkMode) -> bool {
+        match mode {
+            WorkMode::Scheduled => self.policy().enabled() || self.configuration.manual_requested(),
+            WorkMode::Automatic => self.automatic,
+        }
+    }
+    pub fn due(&self, mode: WorkMode, now: OffsetDateTime) -> bool {
+        self.enabled_for(mode)
+            && !self
+                .configuration
+                .auto_next_at()
+                .is_some_and(|next| next > now)
+            && (mode == WorkMode::Automatic || self.next_run_at.is_some_and(|next| next <= now))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkMode {
+    Scheduled,
+    Automatic,
+}
+
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+#[error("prewarm work storage unavailable or invalid")]
+pub struct WorkStoreError;
+
+#[derive(Debug, Clone)]
+pub struct Target {
+    task: TaskId,
+    file: MediaFileId,
+    server: MediaServerId,
+    offset: u32,
+    attempts: u32,
+}
+impl Target {
+    pub fn new(
+        task: TaskId,
+        file: MediaFileId,
+        server: MediaServerId,
+        offset: u32,
+        attempts: u32,
+    ) -> Result<Self, WorkStoreError> {
+        if task.as_uuid().is_nil()
+            || file.as_uuid().is_nil()
+            || server.as_uuid().is_nil()
+            || offset > i32::MAX as u32
+            || attempts > i32::MAX as u32
+        {
+            return Err(WorkStoreError);
+        }
+        Ok(Self {
+            task,
+            file,
+            server,
+            offset,
+            attempts,
+        })
+    }
+    pub fn task(&self) -> TaskId {
+        self.task
+    }
+    pub fn file(&self) -> MediaFileId {
+        self.file
+    }
+    pub fn server(&self) -> MediaServerId {
+        self.server
+    }
+    pub fn offset(&self) -> u32 {
+        self.offset
+    }
+    pub fn attempts(&self) -> u32 {
+        self.attempts
+    }
+    pub fn failed(&self) -> TargetDisposition {
+        if self.attempts >= 5 {
+            TargetDisposition::Finish
+        } else {
+            TargetDisposition::Defer {
+                offset: self.offset,
+                failed: true,
+            }
+        }
+    }
+}
+pub enum TargetDisposition {
+    Finish,
+    Defer { offset: u32, failed: bool },
+}
+
+#[async_trait]
+pub trait PrewarmWorkStore: ManagedVideoStore {
+    async fn candidates(
+        &self,
+        limit: usize,
+        excluded: &[TaskId],
+    ) -> Result<Vec<TaskId>, WorkStoreError>;
+    async fn mode(&self, run: &RunSnapshot) -> Result<Option<WorkMode>, WorkStoreError>;
+    async fn load(&self, task: TaskId) -> Result<Option<RunSnapshot>, WorkStoreError>;
+    async fn task(&self, task: TaskId) -> Result<Option<SyncTask>, WorkStoreError>;
+    async fn binding(
+        &self,
+        task: TaskId,
+        server: MediaServerId,
+    ) -> Result<Option<BoundLibrary>, WorkStoreError>;
+    async fn file(&self, id: MediaFileId) -> Result<Option<MediaFile>, WorkStoreError>;
+    async fn next_target(&self, task: TaskId) -> Result<Option<Target>, WorkStoreError>;
+    async fn save(
+        &self,
+        run: &RunSnapshot,
+        next: OffsetDateTime,
+        progress: &Progress,
+    ) -> Result<bool, WorkStoreError>;
+    async fn pace(
+        &self,
+        run: &RunSnapshot,
+        next: OffsetDateTime,
+        mode: WorkMode,
+    ) -> Result<bool, WorkStoreError>;
+    async fn settle(
+        &self,
+        run: &RunSnapshot,
+        target: &Target,
+        disposition: TargetDisposition,
+    ) -> Result<bool, WorkStoreError>;
+    /// Fence the refresh wait by generation; defer only current, due waiting intents.
+    async fn defer_refresh(&self, run: &RunSnapshot) -> Result<bool, WorkStoreError>;
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ResourceState {
+    Ready,
+    Inactive,
+    Wait(Duration),
+}
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+#[error("prewarm resource context unavailable")]
+pub struct EnvironmentError;
+#[async_trait]
+pub trait PrewarmEnvironment: Send + Sync {
+    /// Refresh current account facts into the shared governor; do not consume
+    /// playback quota or claim a half-open probe merely to check eligibility.
+    async fn resources(
+        &self,
+        account: AccountId,
+        play_key: Option<&PlayKey>,
+    ) -> Result<ResourceState, EnvironmentError>;
+    fn play_ref(&self, source: &Source) -> Option<PlayRef>;
+    fn schedule_refresh(&self, task: TaskId);
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    #[test]
+    fn restored_target_ids_and_integer_bounds_cannot_wrap_or_bypass_construction() {
+        let task = TaskId::generate();
+        let file = MediaFileId::generate();
+        let server = MediaServerId::generate();
+        assert!(Target::new(TaskId::from_uuid(uuid::Uuid::nil()), file, server, 0, 0).is_err());
+        assert!(
+            Target::new(
+                task,
+                MediaFileId::from_uuid(uuid::Uuid::nil()),
+                server,
+                0,
+                0
+            )
+            .is_err()
+        );
+        assert!(
+            Target::new(
+                task,
+                file,
+                MediaServerId::from_uuid(uuid::Uuid::nil()),
+                0,
+                0
+            )
+            .is_err()
+        );
+        assert!(Target::new(task, file, server, u32::MAX, 0).is_err());
+        assert!(Target::new(task, file, server, 0, u32::MAX).is_err());
+        let target = Target::new(task, file, server, 100, 6).unwrap();
+        assert_eq!(target.offset(), 100);
+        assert!(matches!(target.failed(), TargetDisposition::Finish));
+    }
+}

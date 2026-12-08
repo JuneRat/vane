@@ -38,6 +38,21 @@ impl PrewarmSnapshot {
     pub fn generation(&self) -> Uuid {
         self.generation
     }
+    pub fn task(&self) -> TaskId {
+        self.task
+    }
+    pub fn policy(&self) -> &PrewarmPolicy {
+        &self.policy
+    }
+    pub fn progress(&self) -> &Progress {
+        &self.progress
+    }
+    pub fn manual_requested(&self) -> bool {
+        self.manual_requested
+    }
+    pub fn auto_next_at(&self) -> Option<OffsetDateTime> {
+        self.auto_next_at
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
