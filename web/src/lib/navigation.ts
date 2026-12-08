@@ -152,6 +152,7 @@ export function resolveRoute(route: {
       const valid = [
         "notifications",
         "retention",
+        "resources",
         "diagnostics",
         "webhook",
         "nodes",

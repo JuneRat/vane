@@ -60,6 +60,8 @@ struct NotificationView {
 
 pub(super) async fn get(State(state): State<Arc<AdminState>>) -> ApiResult<Response> {
     let stored = stored(&state.app).await?;
+    let unfinished =
+        vane_db::repos::organizer_executions::unfinished_count(&state.app.pool).await?;
     let _gate = state
         .app
         .operator
@@ -92,6 +94,9 @@ pub(super) async fn get(State(state): State<Arc<AdminState>>) -> ApiResult<Respo
         "playback_rules":setting(&stored, PolicyKind::PlaybackRules, effective.playback_rules.rules()),
         "direct_link_rewrites":setting(&stored, PolicyKind::DirectLinkRewrites, effective.direct_link_rewrites.rules()),
         "retention":setting(&stored, PolicyKind::Retention, RetentionInput { days:effective.sync_runs_retention_days,count:effective.sync_runs_retention_count }),
+        "resources":setting(&stored, PolicyKind::Resources, effective.resources),
+        "resource_usage":state.app.background.snapshot(),
+        "organizer_backlog":{"used":unfinished,"limit":effective.resources.params().organizer_unfinished},
         "effect":{"core_applied":core_applied,"core_revision":core_revision.to_string(),"proxies":proxies},
     }))).into_response())
 }
@@ -200,6 +205,11 @@ pub(super) async fn put(
                 serde_json::from_value(body.value).map_err(|_| invalid())?;
             let rules = DirectLinkRewrites::new(raw).map_err(|_| invalid())?;
             serde_json::to_string(rules.rules()).map_err(|_| invalid())?
+        }
+        PolicyKind::Resources => {
+            let value: vane_core::resources::ResourcePolicy =
+                serde_json::from_value(body.value).map_err(|_| invalid())?;
+            serde_json::to_string(&value).map_err(|_| invalid())?
         }
         PolicyKind::Retention => {
             let raw: RetentionInput = serde_json::from_value(body.value).map_err(|_| invalid())?;

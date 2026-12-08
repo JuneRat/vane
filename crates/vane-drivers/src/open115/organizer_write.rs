@@ -46,17 +46,23 @@ fn sanitized(error: DriverError) -> DriverError {
             kind,
             message: "organizer write refused".into(),
         },
+        DriverError::AdmissionDenied => DriverError::AdmissionDenied,
         DriverError::Protocol(_) => {
             DriverError::Protocol("organizer write response is invalid or incomplete".into())
         }
         _ => DriverError::Transport("organizer write request or response failed".into()),
     }
 }
-pub(super) async fn send(
+pub(super) async fn send<F, Fut>(
     http: &HttpClient,
     creds: &Credentials,
     request: &OrganizerWrite,
-) -> Result<WriteReceipt, DriverError> {
+    check: F,
+) -> Result<WriteReceipt, DriverError>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = Result<(), DriverError>>,
+{
     let (path, fields) = match request {
         OrganizerWrite::CreateDirectory { parent, name: n } => (
             "/open/folder/add",
@@ -77,9 +83,10 @@ pub(super) async fn send(
             form.text(key, value)
         });
     let (status, _, body) = http
-        .send_auth(
+        .send_auth_checked(
             http.api_post_form(creds.access_token(), path)
                 .multipart(form),
+            check,
         )
         .await
         .map_err(sanitized)?;

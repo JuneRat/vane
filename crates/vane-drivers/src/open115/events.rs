@@ -110,17 +110,24 @@ pub struct QrTicket {
 /// Endpoint override is for deterministic mock tests. Redirects are always disabled.
 pub struct EventClient {
     client: reqwest::Client,
+    traffic: crate::traffic::Gate,
     app: String,
     web: String,
     qr: String,
 }
 impl EventClient {
+    pub fn set_traffic(&self, traffic: std::sync::Arc<crate::traffic::Traffic>) {
+        self.traffic.install(traffic);
+    }
+
     pub fn new() -> Result<Self, EventError> {
-        Self::with_bases(
+        let client = Self::with_bases(
             "https://proapi.115.com",
             "https://webapi.115.com",
             "https://qrcodeapi.115.com",
-        )
+        )?;
+        client.set_traffic(crate::traffic::Traffic::new(Default::default()));
+        Ok(client)
     }
     pub fn with_bases(app: &str, web: &str, qr: &str) -> Result<Self, EventError> {
         let client = reqwest::Client::builder()
@@ -130,6 +137,7 @@ impl EventClient {
             .map_err(|_| EventError::Transport)?;
         Ok(Self {
             client,
+            traffic: Default::default(),
             app: app.trim_end_matches('/').into(),
             web: web.trim_end_matches('/').into(),
             qr: qr.trim_end_matches('/').into(),
@@ -143,7 +151,28 @@ impl EventClient {
         request: reqwest::RequestBuilder,
         openapi: bool,
     ) -> Result<Value, EventError> {
-        let mut response = request.send().await.map_err(|_| EventError::Transport)?;
+        let request = request.build().map_err(|_| EventError::Transport)?;
+        let path = request.url().path();
+        let lane = if path.contains("qrcode")
+            || path.contains("login")
+            || path == "/get/status/"
+            || path == "/api/1.0/web/1.0/token/"
+            || openapi
+        {
+            crate::traffic::Lane::Auth
+        } else {
+            crate::traffic::Lane::Event
+        };
+        let _permit = self
+            .traffic
+            .acquire(lane)
+            .await
+            .map_err(|_| EventError::Transport)?;
+        let mut response = self
+            .client
+            .execute(request)
+            .await
+            .map_err(|_| EventError::Transport)?;
         let status = response.status();
         match status.as_u16() {
             401 | 403 if !openapi => return Err(EventError::Auth),

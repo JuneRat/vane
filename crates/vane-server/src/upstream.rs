@@ -135,21 +135,27 @@ impl UpstreamCalls {
                 )
             }
         };
-        let result = if retry_transient {
-            self.tokens
-                .call_with_admission(account, admission, operation)
-                .await
-        } else {
-            self.tokens
-                .call_mutation_with_admission(account, admission, operation)
-                .await
-        };
+        let result = vane_drivers::traffic::scope(class, async {
+            if retry_transient {
+                self.tokens
+                    .call_with_admission(account, admission, operation)
+                    .await
+            } else {
+                self.tokens
+                    .call_mutation_with_admission(account, admission, operation)
+                    .await
+            }
+        })
+        .await;
         match result {
             Ok(value) => {
                 self.governor.on_success(account, domain);
                 Ok(value)
             }
-            Err(OrchestrationError::AdmissionDenied) => Err(OrchestrationError::AdmissionDenied),
+            Err(
+                OrchestrationError::AdmissionDenied
+                | OrchestrationError::Driver(DriverError::AdmissionDenied),
+            ) => Err(OrchestrationError::AdmissionDenied),
             Err(
                 error @ OrchestrationError::Driver(DriverError::Upstream {
                     kind: ErrorKind::RateLimited,

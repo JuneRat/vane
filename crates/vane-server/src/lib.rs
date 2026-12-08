@@ -13,6 +13,7 @@ pub mod admin;
 mod alerts;
 pub mod app;
 pub mod auth_sessions;
+mod background;
 pub mod combined_auth;
 pub mod events;
 pub mod library;

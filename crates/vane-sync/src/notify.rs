@@ -23,6 +23,9 @@ use vane_core::ids::TaskId;
 /// Asks the media servers bound to a task to refresh their libraries.
 #[async_trait]
 pub trait RefreshNotifier: Send + Sync {
+    fn concurrency(&self) -> usize {
+        4
+    }
     /// Refresh every bound server; a confirmed empty Jellyfin library needs discovery.
     async fn refresh(&self, task_id: TaskId);
 }
@@ -107,7 +110,7 @@ impl Drop for Debouncer {
 }
 
 async fn run_refreshes(queue: Arc<RefreshQueue>, notifier: Arc<dyn RefreshNotifier>) {
-    const MAX_IN_FLIGHT: usize = 4;
+    const MAX_IN_FLIGHT: usize = 16;
     let mut jobs = JoinSet::new();
     let mut job_tasks = HashMap::new();
     loop {
@@ -123,7 +126,7 @@ async fn run_refreshes(queue: Arc<RefreshQueue>, notifier: Arc<dyn RefreshNotifi
                 .map(|(&id, window)| (window.due, id))
                 .min();
             if let Some((due, id)) = next
-                && jobs.len() < MAX_IN_FLIGHT
+                && jobs.len() < notifier.concurrency().clamp(1, MAX_IN_FLIGHT)
                 && due <= Instant::now()
             {
                 pending.remove(&id);
@@ -144,7 +147,7 @@ async fn run_refreshes(queue: Arc<RefreshQueue>, notifier: Arc<dyn RefreshNotifi
                 job_tasks.remove(&job);
             },
             _ = async { if let Some(due) = next { tokio::time::sleep_until(due).await } },
-                if next.is_some() && jobs.len() < MAX_IN_FLIGHT => {},
+                if next.is_some() && jobs.len() < notifier.concurrency().clamp(1, MAX_IN_FLIGHT) => {},
         }
     }
 }

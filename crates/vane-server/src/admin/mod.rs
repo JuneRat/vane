@@ -124,11 +124,20 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (
+        let mut response = (
             self.status,
             Json(serde_json::json!({ "error": { "code": self.code, "message": self.message } })),
         )
-            .into_response()
+            .into_response();
+        if matches!(
+            self.code,
+            "background_capacity" | "organizer_capacity" | "organizer_wait_timeout"
+        ) {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, header::HeaderValue::from_static("2"));
+        }
+        response
     }
 }
 
@@ -146,6 +155,11 @@ impl From<ServerError> for ApiError {
 impl From<DbError> for ApiError {
     fn from(e: DbError) -> Self {
         match &e {
+            DbError::OrganizerCapacity => ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "organizer_backlog_full",
+                "未结束整理记录已达上限，请先核对、恢复或显式终止已有执行",
+            ),
             DbError::RecoveryHeld => ApiError::new(
                 StatusCode::CONFLICT,
                 "recovery_held",
@@ -170,6 +184,16 @@ impl From<SyncError> for ApiError {
             SyncError::TaskDisabled(_) => {
                 ApiError::new(StatusCode::CONFLICT, "task_disabled", e.to_string())
             }
+            SyncError::Capacity(vane_jobs::capacity::AdmissionError::Closed) => ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "shutting_down",
+                "服务正在停止，未受理同步请求",
+            ),
+            SyncError::Capacity(_) => ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "background_capacity",
+                "同步容量已满，请稍后重试",
+            ),
             SyncError::TaskBusy(_) => {
                 ApiError::new(StatusCode::CONFLICT, "task_busy", e.to_string())
             }

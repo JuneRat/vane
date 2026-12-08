@@ -220,6 +220,7 @@ pub struct ConfigLayer {
     pub direct_link_rewrites: Option<Vec<crate::playback_policy::DirectLinkRewrite>>,
     pub sync_runs_retention_days: Option<u32>,
     pub sync_runs_retention_count: Option<u32>,
+    pub resources: Option<crate::resources::ResourcePolicy>,
     /// `VANE_METRICS_UNAUTHENTICATED` (`true` / `false`).
     pub metrics_unauthenticated: Option<bool>,
     pub organizer_write_enabled: Option<bool>,
@@ -372,6 +373,14 @@ impl ConfigLayer {
                     })
                 })
                 .transpose()?,
+            resources: opt("VANE_RESOURCES")
+                .map(|v| {
+                    serde_json::from_str(&v).map_err(|_| ConfigError::EnvVar {
+                        key: "VANE_RESOURCES",
+                        reason: "expected validated resource policy JSON".into(),
+                    })
+                })
+                .transpose()?,
             webhook_secret: opt(ENV_WEBHOOK_SECRET).map(SecretString::new),
             metrics_unauthenticated: boolean(ENV_METRICS_UNAUTHENTICATED)?,
             organizer_write_enabled: boolean(ENV_ORGANIZER_WRITE_ENABLED)?,
@@ -418,6 +427,7 @@ impl ConfigLayer {
             direct_link_rewrites,
             sync_runs_retention_days,
             sync_runs_retention_count,
+            resources,
             metrics_unauthenticated,
             organizer_write_enabled
         );
@@ -534,6 +544,7 @@ pub struct StaticConfig {
     pub direct_link_rewrites: crate::playback_policy::DirectLinkRewrites,
     pub sync_runs_retention_days: u32,
     pub sync_runs_retention_count: u32,
+    pub resources: crate::resources::ResourcePolicy,
     /// Serve `GET /metrics` without the bearer token (default `false`).
     pub metrics_unauthenticated: bool,
     /// Reloadable gate, checked again at every organizer write admission.
@@ -747,6 +758,7 @@ impl StaticConfig {
             alert_format,
             sync_runs_retention_days,
             sync_runs_retention_count,
+            resources: layer.resources.unwrap_or_default(),
             alert_recipient,
             playback_rules: crate::playback_policy::PlaybackPolicy::new(
                 layer.playback_rules.unwrap_or_default(),
@@ -892,6 +904,36 @@ pub const DEFAULT_IMAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "tbn", "
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn resource_policy_loads_toml_and_environment_as_validated_groups() {
+        let file: ConfigLayer =
+            toml::from_str("[resources]\nauth_qps = 0.25\norganizer_waiting = 0").unwrap();
+        assert_eq!(file.resources.unwrap().params().auth_qps, 0.25);
+        assert_eq!(file.resources.unwrap().params().organizer_waiting, 0);
+        let mut env = required_env();
+        env.push(("VANE_RESOURCES", r#"{"cloud_qps":3,"sync_running":1}"#));
+        let cfg = StaticConfig::resolve(
+            file.overridden_by(&ConfigLayer::from_env(&map(&env)).unwrap()),
+            None,
+        )
+        .unwrap();
+        assert_eq!(cfg.resources.params().cloud_qps, 3.0);
+        assert_eq!(cfg.resources.params().sync_running, 1);
+        assert_eq!(
+            cfg.resources.params().auth_qps,
+            2.0,
+            "an environment group replaces the file group"
+        );
+        for raw in [
+            r#"{"cloud_qps":0}"#,
+            r#"{"organizer_waiting":65}"#,
+            r#"{"unknown":1}"#,
+        ] {
+            assert!(ConfigLayer::from_env(&map(&[("VANE_RESOURCES", raw)])).is_err());
+        }
+        assert!(toml::from_str::<ConfigLayer>("[resources]\nauth_qps = nan").is_err());
+    }
+
     #[test]
     fn retention_defaults_merge_and_bounds_are_validated() {
         let mut env = required_env();

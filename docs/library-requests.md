@@ -114,3 +114,7 @@ needs_review 不自动改变目标或扩大策略。可取消原请求，处理�
 `POST /api/v1/sync/trigger-path` 与 `deploy/trigger_path.py` 仍使用[旧 Webhook 契约](ecosystem-triggers.md#旧接口接入)，不会自动获得新请求的持久等待和结果归属保证。新接入优先使用本文接口。整理新完成请求已接入同一入口；其他入口在后续批次迁入，R4 再完成旧数据切换与被替代路径移除。
 
 R3 本地增量允许管理员在没有 IN_FLIGHT 且 worker 已停止时[终止剩余计划并解除该执行占用](organizer-disposition.md)。普通取消仍保留占用；显式处置保存原 journal/status/hash、递增修订并关闭恢复，不生成完整整理交接。未知写入需经过只读布局核验、确认和提交前复核，再以独立处置解除占用；原 IN_FLIGHT 和 journal 保留。
+
+## 资源容量等待
+
+R3 共享同步容量覆盖目录请求、事件、手动运行与修复，取得任务锁前检查。容量不足时持久请求保持 `waiting`，`issue=capacity`；后续轮询继续，取消与重启语义不变。配置和其他后台份额见[资源准入](resource-admission.md)。

@@ -1,0 +1,240 @@
+//! One shared wire-request budget, including auth, retries and CDN metadata.
+//! No credentials, account identities or business queues live here.
+use std::{
+    future::Future,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{sync::Notify, time::Instant};
+use vane_core::{enums::QuotaClass, resources::ResourcePolicy};
+
+#[derive(Clone, Copy, Debug)]
+pub enum Lane {
+    Read,
+    Downurl,
+    Write,
+    Auth,
+    Event,
+    Content,
+}
+tokio::task_local! { static PLAYBACK: bool; }
+pub fn current_class() -> QuotaClass {
+    if PLAYBACK.try_with(|p| *p).unwrap_or(false) {
+        QuotaClass::Playback
+    } else {
+        QuotaClass::Background
+    }
+}
+pub async fn scope<T>(class: QuotaClass, future: impl Future<Output = T>) -> T {
+    PLAYBACK.scope(class == QuotaClass::Playback, future).await
+}
+
+pub struct Traffic {
+    state: Mutex<State>,
+    changed: Notify,
+}
+struct State {
+    policy: ResourcePolicy,
+    last: [Option<Instant>; 8],
+    active: [usize; 2],
+    waiting: [usize; 2],
+    closed: bool,
+}
+pub struct Permit {
+    traffic: Arc<Traffic>,
+    priority: usize,
+}
+struct Waiter {
+    traffic: Arc<Traffic>,
+    priority: usize,
+}
+#[derive(Debug, thiserror::Error)]
+#[error("cloud request admission unavailable")]
+pub struct AdmissionError;
+
+impl Traffic {
+    pub fn new(policy: ResourcePolicy) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(State {
+                policy,
+                last: [None; 8],
+                active: [0; 2],
+                waiting: [0; 2],
+                closed: false,
+            }),
+            changed: Notify::new(),
+        })
+    }
+    /// Preserve actual sends and in-flight counts across both increases and decreases.
+    pub fn configure(&self, policy: ResourcePolicy) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).policy = policy;
+        self.changed.notify_waiters();
+    }
+    pub fn close(&self) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
+        self.changed.notify_waiters();
+    }
+    pub async fn acquire(self: &Arc<Self>, lane: Lane) -> Result<Permit, AdmissionError> {
+        let priority = usize::from(PLAYBACK.try_with(|p| *p).unwrap_or(false));
+        {
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if s.closed || s.waiting[priority] >= [128, 32][priority] {
+                return Err(AdmissionError);
+            }
+            s.waiting[priority] += 1;
+        }
+        let _waiter = Waiter {
+            traffic: self.clone(),
+            priority,
+        };
+        let timeout = Duration::from_secs(if priority == 1 { 3 } else { 30 });
+        tokio::time::timeout(timeout, async {
+            loop {
+                let changed = self.changed.notified();
+                tokio::pin!(changed);
+                changed.as_mut().enable();
+                let delay = {
+                    let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if s.closed {
+                        return Err(AdmissionError);
+                    }
+                    let p = s.policy.params();
+                    let max = [p.cloud_background_in_flight, p.cloud_playback_in_flight][priority];
+                    let now = Instant::now();
+                    let lane_index = lane as usize;
+                    let lane_qps = [
+                        p.read_qps,
+                        p.downurl_qps,
+                        p.write_qps,
+                        p.auth_qps,
+                        p.event_qps,
+                        p.content_qps,
+                    ][lane_index];
+                    let mut delay = Duration::ZERO;
+                    for (index, qps) in [
+                        (lane_index, lane_qps),
+                        (6, p.cloud_qps),
+                        (7, p.cloud_qps * (1.0 - p.playback_reserve)),
+                    ] {
+                        if index == 7 && priority == 1 {
+                            continue;
+                        }
+                        if let Some(last) = s.last[index] {
+                            delay = delay.max(
+                                (last + Duration::from_secs_f64(1.0 / qps))
+                                    .saturating_duration_since(now),
+                            );
+                        }
+                    }
+                    if s.active[priority] < max
+                        && (priority == 1 || s.waiting[1] == 0)
+                        && delay.is_zero()
+                    {
+                        s.last[lane_index] = Some(now);
+                        s.last[6] = Some(now);
+                        if priority == 0 {
+                            s.last[7] = Some(now);
+                        }
+                        s.active[priority] += 1;
+                        return Ok(Permit {
+                            traffic: self.clone(),
+                            priority,
+                        });
+                    }
+                    delay.max(Duration::from_millis(10))
+                };
+                tokio::select! { () = tokio::time::sleep(delay) => {}, () = &mut changed => {} }
+            }
+        })
+        .await
+        .map_err(|_| AdmissionError)?
+    }
+}
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.traffic
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active[self.priority] -= 1;
+        self.traffic.changed.notify_waiters();
+    }
+}
+impl Drop for Waiter {
+    fn drop(&mut self) {
+        self.traffic
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .waiting[self.priority] -= 1;
+        self.traffic.changed.notify_waiters();
+    }
+}
+
+/// Transport installation belongs to the composition root. Test clients may omit it.
+#[derive(Default)]
+pub struct Gate(Mutex<Option<Arc<Traffic>>>);
+impl Gate {
+    pub fn install(&self, traffic: Arc<Traffic>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(traffic);
+    }
+    pub async fn acquire(&self, lane: Lane) -> Result<Option<Permit>, AdmissionError> {
+        let traffic = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        match traffic {
+            Some(t) => t.acquire(lane).await.map(Some),
+            None => Ok(None),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vane_core::resources::ResourceParams;
+    #[tokio::test(start_paused = true)]
+    async fn every_lane_shares_total_budget_and_reload_keeps_debt() {
+        let t = Traffic::new(ResourcePolicy::default());
+        drop(t.acquire(Lane::Read).await.unwrap());
+        let begin = Instant::now();
+        drop(t.acquire(Lane::Auth).await.unwrap());
+        assert!(begin.elapsed() >= Duration::from_secs_f64(1.0 / (8.0 * 0.65)));
+        t.configure(
+            ResourcePolicy::try_from(ResourceParams {
+                cloud_qps: 1.0,
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let begin = Instant::now();
+        drop(t.acquire(Lane::Write).await.unwrap());
+        assert!(begin.elapsed() >= Duration::from_secs_f64(1.0 / 0.65));
+    }
+    #[tokio::test(start_paused = true)]
+    async fn playback_has_independent_concurrency_and_cancel_releases_waiter() {
+        let t = Traffic::new(
+            ResourcePolicy::try_from(ResourceParams {
+                cloud_background_in_flight: 1,
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let busy = t.acquire(Lane::Read).await.unwrap();
+        let worker = {
+            let t = t.clone();
+            tokio::spawn(async move { t.acquire(Lane::Read).await })
+        };
+        tokio::task::yield_now().await;
+        let play = scope(QuotaClass::Playback, t.acquire(Lane::Downurl))
+            .await
+            .unwrap();
+        assert!(!worker.is_finished());
+        worker.abort();
+        let _ = worker.await;
+        drop(busy);
+        drop(play);
+        assert_eq!(t.state.lock().unwrap().waiting, [0, 0]);
+        assert_eq!(t.state.lock().unwrap().active, [0, 0]);
+        t.close();
+        assert!(t.acquire(Lane::Auth).await.is_err());
+    }
+}

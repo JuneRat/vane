@@ -348,6 +348,7 @@ impl TokenOrchestrator {
         let mut attempt: u32 = 0;
         loop {
             match &last {
+                DriverError::AdmissionDenied => return Err(OrchestrationError::AdmissionDenied),
                 DriverError::Upstream {
                     kind: ErrorKind::AuthExpired,
                     ..
@@ -508,8 +509,11 @@ impl TokenOrchestrator {
     ) -> OrchestratorResult<(Credentials, u64)> {
         let owned = self.clone();
         let (send, receive) = tokio::sync::oneshot::channel();
+        let class = vane_drivers::traffic::current_class();
         if !self.refreshes.spawn(async move {
-            let result = owned.refresh_serialized(account_id, reason).await;
+            let result =
+                vane_drivers::traffic::scope(class, owned.refresh_serialized(account_id, reason))
+                    .await;
             let _ = send.send(result);
         }) {
             return Err(OrchestrationError::ShuttingDown);

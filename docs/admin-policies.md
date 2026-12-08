@@ -1,6 +1,6 @@
 # 日常策略设置（2026-12-06，P1）
 
-管理台「全局设置」除 115 App ID 外提供通知设置及手动测试、播放规则、直链改写、同步历史保留。四组分别保存，全部管理接口逐请求鉴权并返回 `Cache-Control: no-store`。
+管理台「全局设置」除 115 App ID 外提供通知设置及手动测试、播放规则、直链改写、同步历史保留，以及[网盘限流与后台容量](resource-admission.md)。五组分别保存，全部管理接口逐请求鉴权并返回 `Cache-Control: no-store`。
 
 「运维工具 → 环境变量与备份参考」提供全局设置入口，并说明数据库覆盖、SIGHUP 与恢复静态配置的关系。通知关闭应在对应设置中保存，不能以清空环境变量代替删除或修改数据库覆盖。
 
@@ -12,7 +12,7 @@ App ID 仍采用原有独立契约：只从数据库读取，清除后停用新�
 
 ## 保存与生效
 
-`GET /api/v1/settings/policies` 返回十进制字符串 `revision`，以及 `notifications`、`playback_rules`、`direct_link_rewrites`、`retention` 四组 `{source, version, value}`。`source` 为 `database | startup`，`version` 为该行 UUID 或 null。
+`GET /api/v1/settings/policies` 返回十进制字符串 `revision`，以及 `notifications`、`playback_rules`、`direct_link_rewrites`、`retention`、`resources` 五组 `{source, version, value}`。`source` 为 `database | startup`，`version` 为该行 UUID 或 null。
 
 `PUT /api/v1/settings/policies/{kind}` 接受 `{expected_version, value}`；`DELETE` 接受 `{expected_version}`。版本字段必须明确传入（未保存为 null）。每次保存替换该组 UUID；不同组之间互不使草稿过期。同组被其他管理员修改时返回 409 `settings_changed`，页面保留草稿并要求重新核对。写入先取得修订行锁，在短事务内检查版本和写库；加密和所有外部 HTTP 调用均在写事务外。
 
@@ -20,13 +20,14 @@ App ID 仍采用原有独立契约：只从数据库读取，清除后停用新�
 
 独立 proxy 的确认来自下一次条件轮询携带的**已安装 ETag**，首次收到新快照不立即标记已同步。core 将该确认与当前快照比较；重复或非单一合法 ETag 不能作为确认。超过 90 秒未上报的节点沿用既有在线过期规则，不列入活跃节点。没有活跃节点不代表所有离线 proxy 已更新。历史保留按后续调度清理周期执行；状态确认不承诺已经删除全部过期历史。
 
-## 四组值与安全边界
+## 策略值与安全边界
 
 | 组 | `value` | 校验与语义 |
 | --- | --- | --- |
 | `notifications` | 写入 `{enabled, format, url?, recipient?}`；读取 `{enabled, format, url_configured, recipient_configured}` | URL/收件人省略保留当前值，null 清除，字符串替换；关闭通知可保留接收器。HTTP(S) URL ≤8192 字节，禁止 userinfo、fragment、控制字符；收件人 ≤1024 字节，无控制字符。启用必须有 URL，Telegram 还需 chat_id |
 | `playback_rules` | 有序规则数组 | 最多 64 条，每类条件最多 64 项；首条命中、不同条件 AND、同类 OR；空条件匹配全部，未匹配默认直链。身份与权限、实例任务隔离先于分流 |
 | `direct_link_rewrites` | `[{from_host, to_base}]` | 最多 32 条，完整源域名不可重复；目标 HTTP(S) 可带前缀，不能含 userinfo、查询或 fragment。原签名路径/查询与 UA 保留，不改变网盘出口限制 |
+| `resources` | 受检资源策略对象 | 所有网盘请求速率、播放预留、后台并发与整理积压；字段范围和恢复语义见[资源准入](resource-admission.md) |
 | `retention` | `{days, count}` | 天数 0–36500、每任务条数 0–10000000；0 关闭相应限制。沿用终态/删除审批/事件引用保护，仅删除符合条件的运行审计 |
 
 通知整组明文使用主密钥 AEAD 加密为 `sealed:1:<hex>`，AAD 绑定 `vane/application_settings/notifications/{UUID}`。替换 UUID 时重新加密；复制到其他 UUID、篡改或错误主密钥均拒绝。读取、报错、日志与测试回执不返回 URL、收件人或上游原文。输入为密码框，已配置时留空保留，提交后清空。策略随整库备份恢复；清单只保存通知密文，恢复验证会校验通知密文与其他策略，兼容没有设置表的旧备份。

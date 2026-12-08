@@ -10,14 +10,16 @@ pub enum PolicyKind {
     PlaybackRules,
     DirectLinkRewrites,
     Retention,
+    Resources,
 }
 
 impl PolicyKind {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Notifications,
         Self::PlaybackRules,
         Self::DirectLinkRewrites,
         Self::Retention,
+        Self::Resources,
     ];
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -25,6 +27,7 @@ impl PolicyKind {
             Self::PlaybackRules => "playback_rules",
             Self::DirectLinkRewrites => "direct_link_rewrites",
             Self::Retention => "retention",
+            Self::Resources => "resources",
         }
     }
 }

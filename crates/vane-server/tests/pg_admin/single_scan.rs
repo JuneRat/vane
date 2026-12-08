@@ -733,6 +733,8 @@ async fn single_scan_saving_is_not_cancelled_or_evicted_at_the_session_deadline(
     use tower::ServiceExt;
     event_cases::with_event_database(|pool| async move {
         let (fx, wire) = setup(&pool, Duration::from_secs(2)).await;
+        // Keep the deliberately short session deadline independent of wire pacing.
+        assert_eq!(admin_call(fx.app.clone(), "PUT", "/api/v1/settings/policies/resources", Some(TOKEN), Some(json!({"expected_version":null,"value":{"cloud_qps":100,"auth_qps":100,"read_qps":100,"event_qps":100}}))).await.0, 200);
         flow(&wire, "42", "42", true).await;
         let id = pinned(&fx, &pool).await;
         let uri = path_for(&start(&fx.app, "original", Some(id)).await);

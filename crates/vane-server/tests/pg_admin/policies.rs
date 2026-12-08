@@ -407,3 +407,97 @@ async fn saved_retention_reaches_the_real_scheduler_without_deleting_unfinished_
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn resource_policy_validates_cas_reload_resize_and_restart() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        let first = fx.app.engine.capacity.try_acquire().unwrap();
+        let second = fx.app.engine.capacity.try_acquire().unwrap();
+        let mut value =
+            serde_json::to_value(vane_core::resources::ResourcePolicy::default()).unwrap();
+        value["sync_running"] = json!(1);
+        value["auth_qps"] = json!(0.5);
+        value["organizer_waiting"] = json!(0);
+        let before = revision(&pool).await;
+        let saved = save(&fx.app, "resources", Value::Null, value.clone()).await;
+        assert!(revision(&pool).await > before);
+        assert_eq!(saved["resource_usage"]["sync"]["running"], 2);
+        assert_eq!(saved["resource_usage"]["sync"]["limit"], 1);
+        drop(first);
+        assert!(fx.app.engine.capacity.try_acquire().is_err());
+        drop(second);
+        assert!(fx.app.engine.capacity.try_acquire().is_ok());
+        assert_eq!(fx.app.cfg().resources.params().auth_qps, 0.5);
+        for invalid in [
+            json!({"read_qps":0}),
+            json!({"organizer_running":0}),
+            json!({"organizer_unfinished":0}),
+            json!({"playback_reserve":0.1}),
+        ] {
+            assert_eq!(
+                admin_call(
+                    fx.app.clone(),
+                    "PUT",
+                    &format!("{POLICIES}/resources"),
+                    Some(TOKEN),
+                    Some(json!({"expected_version":saved["resources"]["version"],"value":invalid}))
+                )
+                .await
+                .0,
+                400
+            );
+        }
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "PUT",
+                &format!("{POLICIES}/resources"),
+                Some(TOKEN),
+                Some(json!({"expected_version":null,"value":value}))
+            )
+            .await
+            .0,
+            409
+        );
+        fx.env
+            .set("VANE_RESOURCES", r#"{"auth_qps":1,"sync_running":3}"#);
+        fx.app.reload_config().unwrap();
+        assert_eq!(fx.app.cfg().resources.params().auth_qps, 0.5);
+        assert_eq!(fx.app.cfg().resources.params().sync_running, 1);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+        drop(fx.app);
+        let restarted = bootstrap_app(
+            fx.env.clone(),
+            Arc::new(Open115Driver::with_bases(Open115Bases::all(&wire.uri()), 1000).unwrap()),
+            fx.storage.clone(),
+        )
+        .await;
+        assert_eq!(restarted.cfg().resources.params().sync_running, 1);
+        assert_eq!(restarted.cfg().resources.params().auth_qps, 0.5);
+        assert_eq!(restarted.engine.capacity.snapshot().running, 0);
+        assert_eq!(
+            admin_call(
+                restarted.clone(),
+                "DELETE",
+                &format!("{POLICIES}/resources"),
+                Some(TOKEN),
+                Some(json!({"expected_version":saved["resources"]["version"]}))
+            )
+            .await
+            .0,
+            200
+        );
+        assert_eq!(
+            restarted.cfg().resources.params(),
+            vane_core::resources::ResourceParams {
+                auth_qps: 1.0,
+                sync_running: 3,
+                ..Default::default()
+            }
+        );
+        restarted.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}

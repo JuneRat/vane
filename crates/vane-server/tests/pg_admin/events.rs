@@ -52,6 +52,8 @@ async fn wait_background_runs(app: &Arc<App>) {
 async fn slow_event_poll_does_not_delay_another_accounts_observation() {
     with_event_database(|pool| async move {
         let (fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
+        // Admit both observations within the assertion window regardless of database read ordering.
+        assert_eq!(admin_call(fx.app.clone(), "PUT", "/api/v1/settings/policies/resources", Some(TOKEN), Some(serde_json::json!({"expected_version":null,"value":{"event_qps":2}}))).await.0, 200);
         let slow = create_account(&fx.app, "slow-poll").await;
         let fast = create_account(&fx.app, "fast-poll").await;
         for (account, cookie, delay) in [
@@ -96,6 +98,8 @@ async fn slow_event_poll_does_not_delay_another_accounts_observation() {
 async fn slow_event_sync_runs_in_background_and_releases_the_account_lock() {
     with_event_database(|pool| async move {
         let (fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
+        // This test measures dispatch latency separately from configurable wire pacing.
+        assert_eq!(admin_call(fx.app.clone(), "PUT", "/api/v1/settings/policies/resources", Some(TOKEN), Some(serde_json::json!({"expected_version":null,"value":{"event_qps":100}}))).await.0, 200);
         let account = create_account(&fx.app, "slow-sync").await;
         sqlx::query("UPDATE accounts SET quota_config=quota_config || $2 WHERE id=$1")
             .bind(account.as_uuid())
@@ -112,10 +116,22 @@ async fn slow_event_sync_runs_in_background_and_releases_the_account_lock() {
             .expect(1).mount(&wire).await;
         Mock::given(path("/files/get_info"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"state":true,"data":[{"fid":"101","cid":"0","n":"Slow.mkv"}]})))
-            .expect(1).mount(&wire).await;
+            .expect(2).mount(&wire).await;
         set_listing(&fx.storage, vec![sfile("101", "Slow.mkv", 700 * 1024 * 1024, "slow-pick")]);
         fx.app.events.tick(&fx.app).await.unwrap();
         sqlx::query("UPDATE task_event_jobs SET observed_at=NOW()-INTERVAL '16 seconds' WHERE task_id=$1")
+            .bind(task.as_uuid()).execute(&pool).await.unwrap();
+        let first = fx.app.engine.capacity.try_acquire().unwrap();
+        let second = fx.app.engine.capacity.try_acquire().unwrap();
+        fx.app.events.tick(&fx.app).await.unwrap();
+        assert_eq!(events::counts(&pool, account).await.unwrap(), (1, 0));
+        assert!(sync_runs::list_for_task(&pool, task, 10).await.unwrap().is_empty());
+        let pending: (bool, bool, Option<String>) = sqlx::query_as("SELECT pending,needs_review,issue_code FROM task_event_jobs WHERE task_id=$1")
+            .bind(task.as_uuid()).fetch_one(&pool).await.unwrap();
+        assert_eq!(pending, (true, false, None));
+        drop(first);
+        drop(second);
+        sqlx::query("UPDATE task_event_jobs SET next_attempt_at=NOW() WHERE task_id=$1")
             .bind(task.as_uuid()).execute(&pool).await.unwrap();
         set_listing_delay(&fx.storage, Duration::from_secs(3));
         tokio::time::timeout(Duration::from_secs(1), fx.app.events.tick(&fx.app)).await.unwrap().unwrap();

@@ -324,6 +324,7 @@ pub async fn update(
         && let Some(issue) = issue
     {
         let code = match issue {
+            Issue::Capacity => "background_capacity",
             Issue::Busy | Issue::OrganizerBlocked => "task_busy",
             Issue::Disabled => "task_disabled",
             Issue::RateLimited => "rate_limited",

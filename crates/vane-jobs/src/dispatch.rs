@@ -11,6 +11,10 @@ use tokio::task::JoinHandle;
 #[async_trait]
 pub trait Handler: Send + Sync + 'static {
     type Key: Clone + Eq + Hash + Send + Sync + 'static;
+    /// Optional live ceiling; decreases do not cancel active work.
+    fn running_limit(&self) -> Option<usize> {
+        None
+    }
     async fn select(
         &self,
         limit: usize,
@@ -97,9 +101,14 @@ impl<H: Handler> WorkSource for BoundedDispatcher<H> {
         if limit == 0 {
             return Ok(());
         }
+        let running_limit = self
+            .handler
+            .running_limit()
+            .unwrap_or(self.running_limit)
+            .min(self.running_limit);
         let selection = {
             let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.closed || state.active.len() >= self.running_limit {
+            if state.closed || state.active.len() >= running_limit {
                 return Ok(());
             }
             state
@@ -127,7 +136,7 @@ impl<H: Handler> WorkSource for BoundedDispatcher<H> {
                 state.pending.push_back(key);
             }
         }
-        let count = limit.min(self.running_limit.saturating_sub(state.active.len()));
+        let count = limit.min(running_limit.saturating_sub(state.active.len()));
         for _ in 0..count {
             let Some(key) = state.pending.pop_front() else {
                 break;

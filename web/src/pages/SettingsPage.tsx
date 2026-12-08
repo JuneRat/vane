@@ -1,3 +1,4 @@
+import { ResourceSection } from "./settings/ResourceSettings";
 import { useState } from "react";
 import { client, type Task, type Server, type ProxyNode } from "../api";
 import { useConsole, usePageAction } from "../lib/console";
@@ -29,6 +30,7 @@ export type { Open115Settings } from "../components/domain/Open115AppIdInline";
 
 const navItems = [
   { id: "notifications", label: "通知告警", icon: Bell },
+  { id: "resources", label: "限流与后台容量", icon: Cpu },
   { id: "retention", label: "历史保留", icon: Clock },
   { id: "diagnostics", label: "部署自检", icon: Stethoscope },
   { id: "webhook", label: "定点入库联调", icon: Webhook },
@@ -91,6 +93,8 @@ export function SettingsPage() {
       <div className="min-w-0 space-y-5">
         {tab === "notifications" ? (
           <NotificationsSection />
+        ) : tab === "resources" ? (
+          <ResourceSection />
         ) : tab === "retention" ? (
           <RetentionSection />
         ) : tab === "diagnostics" ? (

@@ -99,6 +99,31 @@ pub async fn insert_with_claims(
     environment: OrganizerExecutionEnvironment,
     claims: &[Uuid],
 ) -> Result<()> {
+    insert_bounded(
+        pool,
+        plan,
+        journal,
+        environment,
+        claims,
+        vane_core::resources::ResourceParams::default().organizer_unfinished,
+    )
+    .await
+}
+
+/// Serialize new journals with policy publication. Existing unresolved writes remain protected.
+/// Capacity reductions never remove records and never block explicit recovery of old work.
+pub async fn insert_bounded(
+    pool: &PgPool,
+    plan: &OrganizerPlan,
+    journal: &ExecutionJournal,
+    environment: OrganizerExecutionEnvironment,
+    claims: &[Uuid],
+    fallback: usize,
+) -> Result<()> {
+    if !(1..=1024).contains(&fallback) {
+        return Err(DbError::invariant("invalid organizer capacity"));
+    }
+
     if claims.len() > 1024 {
         return Err(DbError::invariant("organizer claims exceed bound"));
     }
@@ -118,6 +143,22 @@ pub async fn insert_with_claims(
     let id = Uuid::parse_str(&s.execution_id)
         .map_err(|_| DbError::invariant("invalid execution UUID"))?;
     let mut tx = pool.begin().await?;
+    sqlx::query("SELECT revision FROM route_config_state WHERE singleton=TRUE FOR UPDATE")
+        .execute(&mut *tx)
+        .await?;
+    let saved: Option<String> =
+        sqlx::query_scalar("SELECT value FROM application_settings WHERE key='resources'")
+            .fetch_optional(&mut *tx)
+            .await?;
+    let limit = saved
+        .map(|value| serde_json::from_str::<vane_core::resources::ResourcePolicy>(&value))
+        .transpose()?
+        .map_or(fallback, |policy| policy.params().organizer_unfinished);
+    let used: i64 = sqlx::query_scalar("SELECT count(*) FROM (SELECT e.id FROM organizer_executions e WHERE e.status<>'COMPLETED' AND NOT EXISTS(SELECT 1 FROM organizer_execution_dispositions d WHERE d.execution_id=e.id) LIMIT $1) pending")
+        .bind(limit as i64).fetch_one(&mut *tx).await?;
+    if used >= limit as i64 {
+        return Err(DbError::OrganizerCapacity);
+    }
     let current_rule = super::organizer::get_for_share(&mut tx, rule)
         .await?
         .ok_or_else(|| DbError::invariant("organizer rule missing"))?
@@ -342,4 +383,9 @@ pub async fn blocks_task(pool: &PgPool, task: Uuid) -> Result<bool> {
         }
         after = ids.last().copied();
     }
+}
+
+/// Number of protected unfinished records; completed or explicitly disposed records release capacity.
+pub async fn unfinished_count(pool: &PgPool) -> Result<i64> {
+    Ok(sqlx::query_scalar("SELECT count(*) FROM organizer_executions e WHERE e.status<>'COMPLETED' AND NOT EXISTS(SELECT 1 FROM organizer_execution_dispositions d WHERE d.execution_id=e.id)").fetch_one(pool).await?)
 }

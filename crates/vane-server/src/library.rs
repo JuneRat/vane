@@ -315,6 +315,7 @@ impl Materializer for Executor<'_> {
             Ok(value) => value,
             Err(error) => {
                 let issue = match error {
+                    SyncError::Capacity(_) => Issue::Capacity,
                     SyncError::TaskBusy(_) => Issue::Busy,
                     SyncError::TaskDisabled(_) | SyncError::TaskRetired(_) => Issue::Disabled,
                     _ => Issue::CloudUnavailable,

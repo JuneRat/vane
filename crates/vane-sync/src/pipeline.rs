@@ -705,7 +705,9 @@ impl RunCtx<'_> {
                         }
                     };
                 }
-                DriverError::Protocol(_) | DriverError::Transport(_) => {
+                DriverError::AdmissionDenied
+                | DriverError::Protocol(_)
+                | DriverError::Transport(_) => {
                     if attempt >= cfg.retry_attempts {
                         self.progress.issue(IssueCode::ListingFailed, None, None);
                         return DriverOutcome::Failed;
@@ -1170,6 +1172,7 @@ struct RunSetup {
 /// A manual run admitted under its task lock. Moving it into a background
 /// worker keeps the same PostgreSQL session locked through execution.
 pub struct ReservedRun {
+    _capacity: vane_jobs::capacity::Permit,
     engine: Arc<SyncEngine>,
     setup: RunSetup,
     guard: PgAdvisoryLockGuard,
@@ -1202,6 +1205,7 @@ impl ReservedRun {
 
     /// Execute the admitted run without releasing its lock between tasks.
     pub async fn run(self) -> Result<RunOutcome> {
+        let _capacity = self._capacity;
         self.engine.run_with_guard(self.setup, self.guard).await
     }
 
@@ -1246,6 +1250,7 @@ impl SyncEngine {
             .map_err(|_| SyncError::Inconsistent("invalid directory request".into()))?;
         let task = TaskId::from_uuid(target.binding.task_id);
         let run_id = SyncRunId::from_uuid(request.id());
+        let capacity = self.capacity.try_acquire().map_err(SyncError::Capacity)?;
         let guard = self.try_lock_task(task).await?;
         let admission = async {
             let existing = sync_runs::get(&self.pool, run_id).await?;
@@ -1308,6 +1313,7 @@ impl SyncEngine {
         .await;
         match admission {
             Ok(Some(setup)) => Ok(PathRequestAdmission::Reserved(Box::new(ReservedRun {
+                _capacity: capacity,
                 engine: Arc::clone(self),
                 setup,
                 guard,
@@ -1338,6 +1344,7 @@ impl SyncEngine {
                 "fixed request cannot target a root".into(),
             ));
         }
+        let capacity = self.capacity.try_acquire().map_err(SyncError::Capacity)?;
         let guard = self.try_lock_task(task).await?;
         let admission = async {
             let existing = sync_runs::get(&self.pool, run_id).await?;
@@ -1411,6 +1418,7 @@ impl SyncEngine {
         .await;
         match admission {
             Ok(Some(setup)) => Ok(PathRequestAdmission::Reserved(Box::new(ReservedRun {
+                _capacity: capacity,
                 engine: Arc::clone(self),
                 setup,
                 guard,
@@ -1443,6 +1451,7 @@ impl SyncEngine {
         request: crate::events::EventBatch,
     ) -> Result<ReservedRun> {
         request.validate()?;
+        let capacity = self.capacity.try_acquire().map_err(SyncError::Capacity)?;
         let guard = self.try_lock_task(task).await?;
         let mut setup = self
             .prepare_run(
@@ -1474,6 +1483,7 @@ impl SyncEngine {
         setup.mode = SyncRunMode::Event;
         setup.admitted = sync_runs::get(&self.pool, run.id).await?;
         Ok(ReservedRun {
+            _capacity: capacity,
             engine: Arc::clone(self),
             setup,
             guard,
@@ -1487,6 +1497,7 @@ impl SyncEngine {
         task: TaskId,
         request: crate::repair::RepairRequest,
     ) -> Result<ReservedRun> {
+        let capacity = self.capacity.try_acquire().map_err(SyncError::Capacity)?;
         let guard = self.try_lock_task(task).await?;
         let mut setup = self.prepare_run(task, RunOptions::default(), None).await?;
         if setup.paused.is_some() {
@@ -1519,6 +1530,7 @@ impl SyncEngine {
         setup.admitted = sync_runs::get(&self.pool, run.id).await?;
         setup.repair = Some(request);
         Ok(ReservedRun {
+            _capacity: capacity,
             engine: Arc::clone(self),
             setup,
             guard,
@@ -1582,6 +1594,7 @@ impl SyncEngine {
         target: Option<&str>,
     ) -> Result<ReservedRun> {
         opts.validate_target(target)?;
+        let capacity = self.capacity.try_acquire().map_err(SyncError::Capacity)?;
         let guard = self.try_lock_task(task).await?;
         let setup = async {
             let mut setup = self.prepare_run(task, opts, target).await?;
@@ -1618,6 +1631,7 @@ impl SyncEngine {
         .await;
         match setup {
             Ok(setup) => Ok(ReservedRun {
+                _capacity: capacity,
                 engine: Arc::clone(self),
                 setup,
                 guard,
@@ -1643,6 +1657,7 @@ impl SyncEngine {
         target: Option<&str>,
     ) -> Result<RunOutcome> {
         opts.validate_target(target)?;
+        let _capacity = self.capacity.try_acquire().map_err(SyncError::Capacity)?;
         let guard = if opts.nowait {
             self.try_lock_task(task_id).await?
         } else {

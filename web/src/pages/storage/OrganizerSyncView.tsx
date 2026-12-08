@@ -9,6 +9,7 @@ const statuses: Record<OrganizerSyncPage["items"][number]["status"], string> = {
   PENDING: "等待同步", ACCEPTED: "同步已受理", SKIPPED: "已跳过同步", NO_MATCH: "没有匹配的同步任务", NEEDS_REVIEW: "同步待人工核对",
 };
 const issues: Record<string, string> = {
+  background_capacity: "后台容量已满，等待下次派发",
   task_busy: "任务忙，等待下次派发", task_disabled: "任务停用，等待启用", rate_limited: "上游冷却或配额不足，等待重试",
   upstream_unavailable: "目录读取暂不可用，等待重试", task_binding_changed: "原任务归属已变化",
   archive_facts_changed: "归档文件事实与已完成记录不符", archive_root_changed: "原归档目录身份或路径已变化",

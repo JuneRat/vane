@@ -649,6 +649,40 @@ async fn library_request_is_durable_idempotent_scoped_and_materializes_once() {
 
 #[tokio::test]
 #[ignore]
+async fn library_sync_capacity_waits_without_allocating_a_run_then_completes() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, task, token, _) = setup(&pool).await;
+        let first = fx.app.engine.capacity.try_acquire().unwrap();
+        let second = fx.app.engine.capacity.try_acquire().unwrap();
+        let id = submit(&fx, &token, "capacity-wait", "Movie").await;
+        dispatch_for_test(&fx.app, id).await.unwrap();
+        let waiting = PgStore(pool.clone()).get(id).await.unwrap().unwrap();
+        assert_eq!(waiting.state(), State::Waiting);
+        assert_eq!(waiting.issue(), Some(vane_library::Issue::Capacity));
+        assert!(
+            sync_runs::list_for_task(&pool, task, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        drop(first);
+        drop(second);
+        dispatch_for_test(&fx.app, id).await.unwrap();
+        wait_state(&fx.app, id, State::Succeeded).await;
+        assert_eq!(
+            sync_runs::list_for_task(&pool, task, 10)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
 async fn library_busy_paused_and_cancelled_requests_keep_their_own_targets() {
     event_cases::with_event_database(|pool| async move {
         let (fx, task, token, _) = setup(&pool).await;

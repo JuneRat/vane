@@ -344,7 +344,19 @@ async fn prepare(
             selected,
             actual,
         )?;
-        repo::insert_with_claims(&app.pool, &plan, &journal, environment, &claims).await?;
+        repo::insert_bounded(
+            &app.pool,
+            &plan,
+            &journal,
+            environment,
+            &claims,
+            app.operator
+                .startup()
+                .resources
+                .params()
+                .organizer_unfinished,
+        )
+        .await?;
         Ok((
             StoredExecution {
                 journal,
@@ -669,34 +681,52 @@ async fn run(
                     let driver = Arc::clone(&driver);
                     let request = request.clone();
                     async move {
-                        #[cfg(feature = "test-hooks")]
-                        if let Some((entered, resume)) = admission_gate {
-                            entered.notify_one();
-                            resume.notified().await;
-                        }
-                        // Admission may have waited for quota or refreshed credentials.
-                        // A locally declined attempt is provably not an upstream write.
-                        let cancelled =
-                            repo::cancel_requested(&app.pool, id).await.map_err(|_| {
-                                DriverError::Transport("organizer admission check failed".into())
-                            })?;
-                        if cancelled
-                            || cancel.load(Ordering::Acquire)
-                            || (environment == Environment::Open115
-                                && !app.cfg().organizer_write_enabled)
-                        {
-                            declined.store(true, Ordering::Release);
-                            // Do not report a successful upstream response to the governor.
-                            return Err(DriverError::Transport(
-                                "organizer dispatch declined locally".into(),
-                            ));
-                        }
-                        driver.organizer_write(&creds, &request).await
+                        driver
+                            .organizer_write_checked(&creds, &request, || async {
+                                #[cfg(feature = "test-hooks")]
+                                if let Some((entered, resume)) = admission_gate {
+                                    entered.notify_one();
+                                    resume.notified().await;
+                                }
+                                // Admission may have waited for quota or refreshed credentials.
+                                // A locally declined attempt is provably not an upstream write.
+                                let cancelled =
+                                    repo::cancel_requested(&app.pool, id).await.map_err(|_| {
+                                        DriverError::Transport(
+                                            "organizer admission check failed".into(),
+                                        )
+                                    })?;
+                                if cancelled
+                                    || cancel.load(Ordering::Acquire)
+                                    || (environment == Environment::Open115
+                                        && !app.cfg().organizer_write_enabled)
+                                {
+                                    declined.store(true, Ordering::Release);
+                                    // Do not report a successful upstream response to the governor.
+                                    return Err(DriverError::Transport(
+                                        "organizer dispatch declined locally".into(),
+                                    ));
+                                }
+                                Ok(())
+                            })
+                            .await
                     }
                 },
             )
             .await;
         match result {
+            Err(OrchestrationError::AdmissionDenied) => {
+                let Some((_, actual)) = checked_world(app, stored, false).await? else {
+                    return Ok(());
+                };
+                let cancelled = stop_requested(app, stored, cancel).await?;
+                if stored.journal.not_sent(&actual, cancelled).is_err() {
+                    review(app, stored, "facts_changed").await?;
+                } else {
+                    checkpoint(app, stored).await?;
+                }
+                return Ok(());
+            }
             Err(_) if locally_declined.load(Ordering::Acquire) => {
                 let Some((_, actual)) = checked_world(app, stored, false).await? else {
                     return Ok(());

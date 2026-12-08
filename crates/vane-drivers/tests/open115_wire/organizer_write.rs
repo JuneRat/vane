@@ -253,3 +253,77 @@ fn offline_gate_rejects_dns_real_hosts_embedded_credentials_and_paths() {
     }
     assert!(!Open115Driver::new().unwrap().has_loopback_test_bases());
 }
+
+#[tokio::test(start_paused = true)]
+async fn business_recheck_happens_after_wire_wait_and_refusal_sends_nothing() {
+    use vane_drivers::traffic::{Lane, Traffic};
+    let driver = driver("http://127.0.0.1:9");
+    let traffic = Traffic::new(Default::default());
+    driver.set_traffic(traffic.clone());
+    drop(traffic.acquire(Lane::Write).await.unwrap());
+    let start = tokio::time::Instant::now();
+    let result = driver
+        .organizer_write_checked(
+            &creds(),
+            &OrganizerWrite::RenameFile {
+                id: FileId::new("88").unwrap(),
+                name: "new.mp4".into(),
+            },
+            || async {
+                assert!(start.elapsed() >= std::time::Duration::from_secs(1));
+                Err(DriverError::Protocol("cancelled after waiting".into()))
+            },
+        )
+        .await;
+    // A connection to this unused port would instead report a transport error.
+    assert!(matches!(result, Err(DriverError::Protocol(_))));
+}
+
+#[tokio::test]
+async fn shared_closed_gate_blocks_openapi_auth_events_and_writes_before_http() {
+    use vane_drivers::open115::events::EventClient;
+    use vane_drivers::traffic::Traffic;
+    let wire = MockServer::start().await;
+    let traffic = Traffic::new(Default::default());
+    traffic.close();
+    let driver = driver(&wire.uri());
+    driver.set_traffic(traffic.clone());
+    let events = EventClient::with_bases(&wire.uri(), &wire.uri(), &wire.uri()).unwrap();
+    events.set_traffic(traffic);
+    assert!(matches!(
+        driver.probe(&creds()).await,
+        Err(DriverError::AdmissionDenied)
+    ));
+    assert!(matches!(
+        driver.start_device_auth(APP_ID).await,
+        Err(DriverError::AdmissionDenied)
+    ));
+    assert!(matches!(
+        driver.refresh(&SecretString::new("test-refresh")).await,
+        Err(DriverError::AdmissionDenied)
+    ));
+    assert!(matches!(
+        driver.offline_quota(&creds()).await,
+        Err(DriverError::AdmissionDenied)
+    ));
+    assert!(
+        driver
+            .list_dir(&creds(), &FileId::new("0").unwrap(), 0, 10)
+            .await
+            .is_err()
+    );
+    assert!(
+        driver
+            .organizer_write(
+                &creds(),
+                &OrganizerWrite::RenameFile {
+                    id: FileId::new("88").unwrap(),
+                    name: "new.mp4".into()
+                }
+            )
+            .await
+            .is_err()
+    );
+    assert!(events.qr_start().await.is_err());
+    assert!(wire.received_requests().await.unwrap().is_empty());
+}

@@ -164,6 +164,9 @@ async fn execute(app: &App, task: TaskId, mode: Option<WorkMode>) -> Result<(), 
     {
         return Ok(());
     }
+    let Ok(_capacity) = app.background.prewarm.try_acquire() else {
+        return Ok(());
+    };
     let Some(lock) = app
         .locks
         .try_acquire(LockDomain::Prewarm, task.as_uuid())
@@ -197,6 +200,13 @@ pub struct Source(Weak<App>);
 #[async_trait::async_trait]
 impl vane_jobs::Handler for Source {
     type Key = TaskId;
+    fn running_limit(&self) -> Option<usize> {
+        Some(
+            self.0
+                .upgrade()
+                .map_or(0, |app| app.cfg().resources.params().prewarm_running),
+        )
+    }
     async fn select(
         &self,
         limit: usize,
@@ -224,10 +234,10 @@ impl vane_jobs::Handler for Source {
 pub fn dispatcher(
     app: &Arc<App>,
 ) -> Result<Arc<vane_jobs::BoundedDispatcher<Source>>, vane_jobs::DispatchError> {
-    // Two prewarm steps leave room in the shared four-session background lock lane.
+    // Key-only dispatcher ceiling; live resource admission below controls actual work.
     Ok(Arc::new(vane_jobs::BoundedDispatcher::new(
         Arc::new(Source(Arc::downgrade(app))),
-        2,
+        16,
         16,
     )?))
 }

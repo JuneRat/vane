@@ -56,6 +56,7 @@ async fn measured<T>(
         Ok(_) => "ok",
         Err(e) => {
             let kind = match e {
+                DriverError::AdmissionDenied => "AdmissionDenied",
                 DriverError::Protocol(_) => "Protocol",
                 DriverError::Transport(_) => "Transport",
                 DriverError::Upstream { kind, .. } => match kind {
@@ -115,6 +116,10 @@ impl std::fmt::Debug for Open115Driver {
 }
 
 impl Open115Driver {
+    pub fn set_traffic(&self, traffic: Arc<crate::traffic::Traffic>) {
+        self.http.traffic.install(traffic);
+    }
+
     /// Stateless typed transport; callers must use shared mutation admission and verify facts.
     pub async fn organizer_write(
         &self,
@@ -123,7 +128,24 @@ impl Open115Driver {
     ) -> Result<organizer_write::WriteReceipt, DriverError> {
         measured(
             "organizer_write",
-            organizer_write::send(&self.http, creds, request),
+            organizer_write::send(&self.http, creds, request, || async { Ok(()) }),
+        )
+        .await
+    }
+    /// Revalidate business admission after all wire waits, before any bytes are sent.
+    pub async fn organizer_write_checked<F, Fut>(
+        &self,
+        creds: &Credentials,
+        request: &organizer_write::OrganizerWrite,
+        check: F,
+    ) -> Result<organizer_write::WriteReceipt, DriverError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<(), DriverError>>,
+    {
+        measured(
+            "organizer_write",
+            organizer_write::send(&self.http, creds, request, check),
         )
         .await
     }
@@ -161,7 +183,9 @@ impl Open115Driver {
 
     /// Production driver against the official hosts.
     pub fn new() -> Result<Self, DriverError> {
-        Self::with_bases(Open115Bases::production(), DEFAULT_PAGE_SIZE)
+        let driver = Self::with_bases(Open115Bases::production(), DEFAULT_PAGE_SIZE)?;
+        driver.set_traffic(crate::traffic::Traffic::new(Default::default()));
+        Ok(driver)
     }
 
     /// Driver against explicit base URLs (tests point every base at wiremock).

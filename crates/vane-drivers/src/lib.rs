@@ -18,6 +18,7 @@ use vane_core::{
 };
 
 pub mod open115;
+pub mod traffic;
 
 pub use open115::Open115Driver;
 pub use open115::model::PathNode;
@@ -168,6 +169,8 @@ pub enum ErrorKind {
 /// Driver failure with the upstream code attached for the state machine.
 #[derive(Debug, thiserror::Error)]
 pub enum DriverError {
+    #[error("cloud request admission unavailable")]
+    AdmissionDenied,
     /// Upstream returned a recognised or unrecognised error code.
     #[error("open115 error {code}: {message}")]
     Upstream {
@@ -192,7 +195,7 @@ impl DriverError {
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::Upstream { kind, .. } => *kind,
-            Self::Protocol(_) | Self::Transport(_) => ErrorKind::Retryable,
+            Self::AdmissionDenied | Self::Protocol(_) | Self::Transport(_) => ErrorKind::Retryable,
         }
     }
 }

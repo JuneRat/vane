@@ -595,6 +595,7 @@ pub(super) async fn plan(
     State(state): State<Arc<AdminState>>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
+    let _permit = organizer_admission(&state.app).await?;
     locked(&state.app, id, async {
         let row = repo::get(&state.app.pool, id)
             .await?
@@ -698,6 +699,10 @@ pub(super) async fn execute(
     body: Result<Json<Execute>, JsonRejection>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let Json(body) = body.map_err(|_| ApiError::bad_request("执行请求格式错误"))?;
+    if body.selected_item_ids.is_empty() || body.selected_item_ids.len() > 10000 {
+        return Err(ApiError::bad_request("选中条目数量无效"));
+    }
+    let permit = organizer_admission(&state.app).await?;
     let (_, plan) = repo::get_plan(&state.app.pool, id)
         .await?
         .ok_or_else(|| ApiError::not_found("run"))?;
@@ -729,7 +734,7 @@ pub(super) async fn execute(
     )
     .await
     .map_err(execution_error)?;
-    start_execution(&state.app, reservation).await
+    start_execution(&state.app, reservation, permit).await
 }
 
 fn execution_error(error: crate::organizer_execution::ExecutionError) -> ApiError {
@@ -812,13 +817,44 @@ async fn execution_view(
     )
 }
 
+async fn organizer_admission(app: &App) -> ApiResult<vane_jobs::capacity::Permit> {
+    vane_db::repos::recovery::require(&app.pool).await?;
+    let wait = std::time::Duration::from_secs(app.cfg().resources.params().organizer_wait_secs);
+    app.background
+        .organizer
+        .acquire(wait)
+        .await
+        .map_err(|error| {
+            use vane_jobs::capacity::AdmissionError;
+            match error {
+                AdmissionError::Closed => ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "shutting_down",
+                    "服务正在停止，未受理整理请求",
+                ),
+                AdmissionError::Full => ApiError::new(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "organizer_capacity",
+                    "整理等待队列已满，未受理；请稍后重试",
+                ),
+                AdmissionError::Timeout => ApiError::new(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "organizer_wait_timeout",
+                    "等待整理容量超时，未受理；请稍后重试",
+                ),
+            }
+        })
+}
+
 async fn start_execution(
     app: &Arc<App>,
     reservation: crate::organizer_execution::ExecutionReservation,
+    permit: vane_jobs::capacity::Permit,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let value = execution_view(app, reservation.stored()).await?;
     let worker_app = app.clone();
-    if let Err(reservation) = app.runs.spawn_with(reservation, move |reservation| async move {
+    if let Err((reservation, _permit)) = app.runs.spawn_with((reservation, permit), move |(reservation, permit)| async move {
+        let _permit = permit;
         if reservation.execute(&worker_app, Arc::new(std::sync::atomic::AtomicBool::new(false))).await.is_err() {
             // Durable checkpoint is authoritative. Never retry a possibly sent write here.
             tracing::warn!("organizer worker stopped; inspect durable execution journal before explicit recovery");
@@ -1008,10 +1044,11 @@ pub(super) async fn resume_execution(
     body: Result<Json<Control>, JsonRejection>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let Json(_) = body.map_err(|_| ApiError::bad_request("恢复请求须为空 JSON 对象"))?;
+    let permit = organizer_admission(&state.app).await?;
     let reservation = crate::organizer_execution::reserve_resume_live(&state.app, id)
         .await
         .map_err(execution_error)?;
-    start_execution(&state.app, reservation).await
+    start_execution(&state.app, reservation, permit).await
 }
 
 #[derive(Deserialize)]

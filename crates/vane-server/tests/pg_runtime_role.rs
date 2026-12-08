@@ -255,6 +255,30 @@ async fn check_database(
     guard.unlock().await.unwrap();
     locks.close().await;
 
+    let resource_version = uuid::Uuid::now_v7();
+    let resource_value = r#"{"auth_qps":0.5,"organizer_unfinished":7}"#.to_owned();
+    let revision_before: i64 =
+        sqlx::query_scalar("SELECT revision FROM route_config_state WHERE singleton=TRUE")
+            .fetch_one(&runtime)
+            .await
+            .unwrap();
+    assert!(
+        vane_db::repos::settings::set_policy(
+            &runtime,
+            vane_core::operator::PolicyKind::Resources,
+            None,
+            Some((resource_version, resource_value)),
+        )
+        .await
+        .unwrap()
+    );
+    let revision_after: i64 =
+        sqlx::query_scalar("SELECT revision FROM route_config_state WHERE singleton=TRUE")
+            .fetch_one(&runtime)
+            .await
+            .unwrap();
+    assert!(revision_after > revision_before);
+
     let root = tempfile::tempdir().unwrap();
 
     let env = test_env(
@@ -277,6 +301,8 @@ async fn check_database(
     let app = bootstrap_app(env, driver, MockDriver::shared()).await;
 
     assert_eq!(app.pool.connect_options().get_username(), "vane_runtime");
+    assert_eq!(app.cfg().resources.params().auth_qps, 0.5);
+    assert_eq!(app.cfg().resources.params().organizer_unfinished, 7);
 
     app.governor
         .on_rate_limited(saved.id(), vane_sync::Domain::Playback);
@@ -348,6 +374,27 @@ async fn check_database(
     .unwrap();
 
     migrate(&runtime).await.unwrap();
+    let restored = vane_db::repos::settings::policies_in_tx(&mut runtime.acquire().await.unwrap())
+        .await
+        .unwrap();
+    let restored = vane_server::operator::Overrides::decode(restored, &key).unwrap();
+    assert_eq!(
+        restored
+            .entry(vane_core::operator::PolicyKind::Resources)
+            .unwrap()
+            .id,
+        resource_version
+    );
+    assert!(
+        vane_db::repos::settings::set_policy(
+            &runtime,
+            vane_core::operator::PolicyKind::Resources,
+            Some(resource_version),
+            None,
+        )
+        .await
+        .unwrap()
+    );
     assert_eq!(
         accounts::get(&runtime, saved.id())
             .await

@@ -21,6 +21,7 @@ pub mod node;
 pub mod operator;
 pub mod path;
 pub mod playback_policy;
+pub mod resources;
 pub mod secret;
 pub mod strm;
 pub mod sync_options;

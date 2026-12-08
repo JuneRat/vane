@@ -1,3 +1,4 @@
+import type { Resources, ResourceUsage } from "./ResourceSettings";
 import { useState } from "react";
 import type { Call } from "../../api";
 import { useConsole } from "../../lib/console";
@@ -61,6 +62,9 @@ export type Policies = {
   playback_rules: Setting<Rule[]>;
   direct_link_rewrites: Setting<Rewrite[]>;
   retention: Setting<Retention>;
+  resources: Setting<Resources>;
+  resource_usage: ResourceUsage;
+  organizer_backlog: { used: number; limit: number };
   effect: {
     core_applied: boolean;
     core_revision: string;

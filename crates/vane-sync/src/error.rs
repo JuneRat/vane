@@ -7,6 +7,8 @@ use vane_drivers::DriverError;
 /// Everything the sync engine can fail with.
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
+    #[error("background sync admission: {0}")]
+    Capacity(#[from] vane_jobs::capacity::AdmissionError),
     /// The registered path no longer proves ownership of the current object.
     #[error("local ownership cannot be verified: {0}")]
     LocalOwnershipConflict(String),

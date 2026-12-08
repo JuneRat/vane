@@ -3137,6 +3137,7 @@ dependencies = [
  "vane-core",
  "vane-db",
  "vane-drivers",
+ "vane-jobs",
  "vane-library",
  "wiremock",
 ]

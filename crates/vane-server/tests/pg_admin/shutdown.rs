@@ -65,7 +65,7 @@ async fn scheduler_released_from_database_wait_cannot_dispatch_after_drain() {
 
 #[tokio::test]
 #[ignore]
-async fn rejected_dispatch_settles_new_admission_but_preserves_paused_run() {
+async fn closed_admission_creates_no_run_and_preserves_paused_run() {
     isolated(|pool| async move {
         let fx = fixture(&pool).await;
         let app = &fx.app;
@@ -75,8 +75,10 @@ async fn rejected_dispatch_settles_new_admission_but_preserves_paused_run() {
         let (status, body) = trigger(app, id).await;
         assert_eq!(status, 503, "{body}");
         let rows = sync_runs::list_for_task(&pool, task, 10).await.unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].status, "ABORTED_ERROR");
+        assert!(
+            rows.is_empty(),
+            "closed capacity rejects before a durable reservation"
+        );
         assert!(!lock_held(&pool, id).await);
         assert_eq!(app.runs.active(), 0);
         assert!(fx.storage.listing_calls.lock().unwrap().is_empty());

@@ -44,6 +44,7 @@ impl Open115Bases {
 /// Client with redirects disabled and rustls only (architecture.md §1.2).
 pub struct HttpClient {
     client: Client,
+    pub traffic: crate::traffic::Gate,
     pub bases: Open115Bases,
 }
 
@@ -69,7 +70,11 @@ impl HttpClient {
             .timeout(CALL_TIMEOUT)
             .build()
             .map_err(|e| DriverError::Transport(format!("building HTTP client: {e}")))?;
-        Ok(Self { client, bases })
+        Ok(Self {
+            client,
+            bases,
+            traffic: Default::default(),
+        })
     }
 
     /// Authorised GET against the API family.
@@ -103,8 +108,17 @@ impl HttpClient {
         &self,
         rb: RequestBuilder,
     ) -> Result<(StatusCode, HeaderMap, Vec<u8>), DriverError> {
-        let resp = rb
-            .send()
+        let request = rb
+            .build()
+            .map_err(|_| DriverError::Transport("invalid cloud request".into()))?;
+        let _permit = self
+            .traffic
+            .acquire(request_lane(&request))
+            .await
+            .map_err(|_| DriverError::AdmissionDenied)?;
+        let resp = self
+            .client
+            .execute(request)
             .await
             .map_err(|e| DriverError::Transport(e.to_string()))?;
         let status = resp.status();
@@ -122,8 +136,29 @@ impl HttpClient {
         &self,
         rb: RequestBuilder,
     ) -> Result<(StatusCode, HeaderMap, Vec<u8>), DriverError> {
-        let mut response = rb
-            .send()
+        self.send_auth_checked(rb, || async { Ok(()) }).await
+    }
+    pub async fn send_auth_checked<F, Fut>(
+        &self,
+        rb: RequestBuilder,
+        check: F,
+    ) -> Result<(StatusCode, HeaderMap, Vec<u8>), DriverError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<(), DriverError>>,
+    {
+        let request = rb
+            .build()
+            .map_err(|_| DriverError::Transport("invalid cloud request".into()))?;
+        let _permit = self
+            .traffic
+            .acquire(request_lane(&request))
+            .await
+            .map_err(|_| DriverError::AdmissionDenied)?;
+        check().await?;
+        let mut response = self
+            .client
+            .execute(request)
             .await
             .map_err(|_| DriverError::Transport("authorization request failed".into()))?;
         let status = response.status();
@@ -142,5 +177,22 @@ impl HttpClient {
             body.extend_from_slice(&chunk);
         }
         Ok((status, headers, body))
+    }
+}
+
+fn request_lane(request: &reqwest::Request) -> crate::traffic::Lane {
+    use crate::traffic::Lane;
+    let path = request.url().path();
+    if path == "/open/ufile/downurl" {
+        Lane::Downurl
+    } else if path.starts_with("/open/auth")
+        || path.contains("Token")
+        || path.starts_with("/get/status")
+    {
+        Lane::Auth
+    } else if request.method() == reqwest::Method::GET {
+        Lane::Read
+    } else {
+        Lane::Write
     }
 }

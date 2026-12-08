@@ -26,7 +26,7 @@ use vane_core::{
     ids::{AccountId, TaskId},
 };
 use vane_db::repos::{accounts, sync_runs, sync_tasks};
-use vane_sync::{RunOptions, SyncEngine};
+use vane_sync::RunOptions;
 
 use crate::App;
 
@@ -363,7 +363,8 @@ impl Scheduler {
                         mode: SyncRunMode::Incremental,
                     },
                     "resuming PAUSED_COOLDOWN run",
-                );
+                )
+                .await;
                 continue;
             }
             let incremental_due = task
@@ -380,7 +381,8 @@ impl Scheduler {
                     ..RunOptions::default()
                 },
                 slot.column(),
-            );
+            )
+            .await;
         }
         // A cleared expression (or a deleted task) drops its cached slot, so
         // a re-added expression never inherits a stale `next_due`.
@@ -441,20 +443,39 @@ impl Scheduler {
         }
     }
 
-    fn spawn_run(&self, task: TaskId, opts: RunOptions, why: &'static str) {
+    async fn spawn_run(&self, task: TaskId, opts: RunOptions, why: &'static str) {
+        // Reserve before spawning: a large set of due schedules cannot create
+        // an unbounded population of tasks waiting for capacity/session locks.
+        let run = match self.app.engine.try_reserve(task, opts, None).await {
+            Ok(run) => run,
+            Err(vane_sync::SyncError::Capacity(_) | vane_sync::SyncError::TaskBusy(_)) => {
+                if let Some(entry) = self
+                    .cron_incremental
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get_mut(&task)
+                {
+                    entry.next_due = Some(Utc::now());
+                }
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(%task,%error,"scheduled sync admission deferred");
+                return;
+            }
+        };
         self.running
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(task);
-        let engine: Arc<SyncEngine> = Arc::clone(&self.app.engine);
-        let guard = RunningGuard(Arc::clone(&self.running), task);
-        self.app.runs.spawn(async move {
+        let guard = RunningGuard(self.running.clone(), task);
+        if let Err((run, _guard)) = self.app.runs.spawn_with((run, guard), move |(run, guard)| async move {
             let _guard = guard;
-            match engine.run_task(task, opts).await {
+            match run.run().await {
                 Ok(outcome) => tracing::info!(task = %task, reason = why, status = ?outcome.report().status, "scheduled sync run finished"),
                 Err(e) => tracing::warn!(task = %task, reason = why, error = %e, "scheduled sync run failed"),
             }
-        });
+        }) && run.abandon().await.is_err() { tracing::warn!(%task,"scheduled sync shutdown settlement failed"); }
     }
 }
 

@@ -182,6 +182,14 @@ const policySettings = (fields = {}) => ({
   playback_rules: { source: "startup", version: null, value: [] },
   direct_link_rewrites: { source: "startup", version: null, value: [] },
   retention: { source: "startup", version: null, value: { days: 0, count: 0 } },
+  resources: { source: "startup", version: null, value: {
+    cloud_qps: 8, playback_reserve: 0.35, read_qps: 2, downurl_qps: 4, write_qps: 1, auth_qps: 2, event_qps: 0.2, content_qps: 2,
+    cloud_background_in_flight: 4, cloud_playback_in_flight: 2, sync_running: 2, organizer_running: 1, organizer_waiting: 8,
+    organizer_unfinished: 32, organizer_wait_secs: 10, prewarm_running: 2, refresh_running: 1,
+  } },
+  resource_usage: Object.fromEntries(["sync", "organizer", "prewarm", "refresh"].map(key => [key,{running:0,waiting:0,limit:2,waiting_limit:8,closed:false}])),
+  organizer_backlog: { used: 3, limit: 32 },
+
   effect: { core_applied: true, core_revision: "9007199254740993", proxies: [] },
   ...fields,
 });
@@ -1352,4 +1360,56 @@ test("unknown organizer review keeps explicit identity and confirms the observed
   assert.equal(await page.getByText("规则已停用或退役，不能继续写入；原执行与占用仍保留。",{exact:true}).count(),0);
   assert.equal(await page.getByRole("button",{name:"核对并继续",exact:true}).count(),0);
   await page.getByText("已派发，待核对",{exact:false}).waitFor();
+});
+
+
+test("resource limits preserve decimals and drafts, publish versions and show bounded capacity on mobile", async (t) => {
+  let policy = policySettings();
+  const writes = [];
+  const resets = [];
+  const page = await consolePage(t, { viewport: { width: 390, height: 844 }, handle: req => {
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/v1/settings/policies/resources" && req.method() === "PUT") {
+      const body = req.postDataJSON(); writes.push(body);
+      policy.resources = { source: "database", version: "resource-version-1", value: body.value };
+      return { json: policy };
+    }
+    if (path === "/api/v1/settings/policies/resources" && req.method() === "DELETE") {
+      resets.push(req.postDataJSON());
+      policy = policySettings();
+      return { json: policy };
+    }
+    if (path === "/api/v1/settings/policies") return { json: policy };
+  } });
+  await go(page, "settings/resources");
+  await page.getByText("本机策略已生效", { exact: true }).waitFor();
+  const rate = page.getByRole("spinbutton", { name: "扫码、授权轮询、凭据刷新（次/秒）" });
+  await rate.fill(""); assert.equal(await rate.inputValue(), "");
+  await rate.fill("0.25");
+  await page.getByRole("spinbutton", { name: "整理等待队列上限" }).fill("0");
+  await page.getByRole("button", { name: "保存限流与容量", exact: true }).click();
+  await page.getByText("网盘限流与后台容量已保存", { exact: true }).waitFor();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].expected_version, null);
+  assert.equal(writes[0].value.auth_qps, 0.25);
+  assert.equal(writes[0].value.organizer_waiting, 0);
+  assert.equal(writes[0].value.playback_reserve, 0.35);
+  await page.getByText("未结束整理记录：3 / 32", { exact: false }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
+  await page.screenshot({ path: new URL("../../target/web-console-review/resources.png", import.meta.url).pathname, fullPage: true, animations: "disabled" });
+  await rate.fill("0.5");
+  await page.getByRole("button", { name: "保存限流与容量", exact: true }).click();
+  await page.getByRole("button", { name: "保存限流与容量", exact: true }).isDisabled();
+  assert.equal(writes[1].expected_version, "resource-version-1");
+  await page.getByRole("button", { name: "恢复启动配置", exact: true }).click();
+  let dialog = page.getByRole("dialog", { name: "确认操作" });
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  assert.equal(resets.length, 0);
+  await page.getByRole("button", { name: "恢复启动配置", exact: true }).click();
+  dialog = page.getByRole("dialog", { name: "确认操作" });
+  await dialog.getByRole("button", { name: "确认", exact: true }).click();
+  await page.getByText("已恢复启动配置", { exact: true }).waitFor();
+  assert.deepEqual(resets, [{ expected_version: "resource-version-1" }]);
+  assert.equal(await rate.inputValue(), "2");
 });

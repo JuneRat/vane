@@ -83,6 +83,7 @@ async fn mutations_do_not_replay_uncertain_outcomes() {
                 |_| {
                     attempts.fetch_add(1, SeqCst);
                     let error = match &error {
+                        DriverError::AdmissionDenied => DriverError::AdmissionDenied,
                         DriverError::Transport(message) => DriverError::Transport(message.clone()),
                         DriverError::Protocol(message) => DriverError::Protocol(message.clone()),
                         DriverError::Upstream {

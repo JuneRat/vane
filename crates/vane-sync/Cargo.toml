@@ -8,6 +8,7 @@ rust-version.workspace = true
 # rustix (safe `openat` / `renameat_with(NOREPLACE)` / `unlinkat`, no unsafe);
 # rate limiting is the in-crate GCRA governor (quota.rs); HTTP is reqwest with rustls and no redirects.
 [dependencies]
+vane-jobs = { path = "../vane-jobs" }
 vane-library = { path = "../vane-library" }
 vane-cloud = { path = "../vane-cloud" }
 vane-core = { path = "../vane-core" }

@@ -2124,6 +2124,7 @@ async fn library_discovery_and_refresh_use_the_bound_dialect_and_key() {
             pool.clone(),
             app.key.clone(),
             app.media_control.clone(),
+            vane_jobs::capacity::Capacity::new(1, 4),
         )
         .refresh(task)
         .await;

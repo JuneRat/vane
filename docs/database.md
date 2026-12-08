@@ -4,7 +4,7 @@
 
 ## 现有存储范围
 
-现有后端使用 PostgreSQL 18。本地迁移范围已经到 `0001–0028`；“核心 10 表 + 预热表”仅描述早期阶段，不是当前全部持久化内容。
+现有后端使用 PostgreSQL 18。本地迁移范围已经到 `0001–0029`；“核心 10 表 + 预热表”仅描述早期阶段，不是当前全部持久化内容。
 
 | 数据分组 | 主要对象 | 保存的事实 |
 | --- | --- | --- |
@@ -22,6 +22,8 @@
 | R3 整理处置 | organizer_execution_dispositions | 无在途终止或未知写入核验后的独立处置、关闭修订、journal 摘要与核验事实；保留原日志与 claims，见[处置契约](organizer-disposition.md) |
 | R3 恢复准入 | recovery_admission、recovery_admission_audit | 显式恢复代次、持久保护与开放审计；见[恢复准入](recovery-admission.md) |
 | 整理审计与交接 | organizer_execution_checkpoints、organizer_execution_controls、organizer_sync_completions、organizer_sync_requests | 控制记录、逐步审计、已完成归档及固定入库请求 |
+
+R3 迁移 `0029` 扩展 `resources` 策略修订发布并为未完成整理记录增加索引。新建整理 journal 在短事务中与当前积压上限原子检查；不删除已有记录。字段与状态映射见[资源准入](resource-admission.md)。
 
 近期日志、部分播放观测与节点在线状态属于进程内缓存，数据库备份不包含这些观测。
 
@@ -53,6 +55,7 @@ R3 media 域沿用 `media_servers`、`task_media_servers`、`task_prewarm` 和 `
 | 0026（本地原型） | 未完成整理的显式终止、修订栅栏及审计；无 IN_FLIGHT 才解除占用，不产生完成交接 |
 | 0027（本地原型） | 任务/规则永久退役、规则独立启停开关、已完成观察和整理审计明细归档；保留根与历史身份 |
 | 0028（本地原型） | 旧备份恢复后的持久保护、当前绑定核验、显式开放与审计；原业务记录不由迁移改写 |
+| 0029（本地原型） | 可配置网盘限流与后台容量策略发布、未完成整理索引；新建 journal 与积压检查原子提交 |
 
 既有部署维护使用匹配的迁移历史和校验和，由维护身份执行迁移并授予运行权限；常驻进程使用受限身份。操作步骤见[既有升级流程](upgrade-0.4.md)。
 

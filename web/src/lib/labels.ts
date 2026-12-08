@@ -1,6 +1,7 @@
 export const errors: Record<string, string> = {
   webhook_unauthorized: "Webhook Secret 无效，请检查独立密钥",
   unauthorized: "管理员令牌已失效或已轮换，请重新输入",
+  background_capacity: "后台容量已满，等待下次派发",
   task_busy: "任务正在处理，请稍后重试",
   task_disabled: "任务已停用，请确认后手动运行",
   reauth_required: "账号授权已失效，请重新扫码",

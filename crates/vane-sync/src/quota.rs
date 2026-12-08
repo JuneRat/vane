@@ -508,8 +508,8 @@ impl QuotaGovernor {
         self.accounts.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Install (or replace) an account's policy. QPS changes reset the two
-    /// buckets; windows and breakers are kept. Takes effect on the next
+    /// Install (or replace) an account's policy. QPS changes retain the last
+    /// admission; windows and breakers are kept. Takes effect on the next
     /// admission — an Admin API PATCH is live immediately, even for runs in
     /// flight. Accounts never configured fall back to the defaults.
     pub fn configure(&self, account: AccountId, limits: RateLimits) {
@@ -520,13 +520,18 @@ impl QuotaGovernor {
                 if (a.limits.list_qps() - limits.list_qps()).abs() > f32::EPSILON {
                     a.list = Gcra {
                         tau: tau_for(limits.list_qps()),
-                        tat: None,
+                        tat: a
+                            .list
+                            .tat
+                            .map(|tat| tat.saturating_sub(a.list.tau) + tau_for(limits.list_qps())),
                     };
                 }
                 if (a.limits.downurl_qps() - limits.downurl_qps()).abs() > f32::EPSILON {
                     a.downurl = Gcra {
                         tau: tau_for(limits.downurl_qps()),
-                        tat: None,
+                        tat: a.downurl.tat.map(|tat| {
+                            tat.saturating_sub(a.downurl.tau) + tau_for(limits.downurl_qps())
+                        }),
                     };
                 }
                 a.limits = limits;
@@ -1019,6 +1024,40 @@ fn snapshot_json(a: &Acct, now: Duration) -> Value {
 mod tests {
     use super::*;
     use vane_core::entity::QuotaParams;
+
+    #[test]
+    fn live_rate_changes_do_not_mint_an_immediate_admission() {
+        let clock = Arc::new(ManualClock::new());
+        let g = gov(&clock);
+        let account = acct();
+        g.configure(account, RateLimits::default());
+        assert!(
+            g.try_acquire(account, Channel::List, QuotaClass::Incremental)
+                .is_ok()
+        );
+        g.configure(
+            account,
+            RateLimits::from_params(QuotaParams {
+                list_qps: 0.5,
+                ..QuotaParams::DEFAULT
+            })
+            .unwrap(),
+        );
+        assert!(
+            g.try_acquire(account, Channel::List, QuotaClass::Incremental)
+                .is_err()
+        );
+        clock.advance(Duration::from_secs(1));
+        assert!(
+            g.try_acquire(account, Channel::List, QuotaClass::Incremental)
+                .is_err()
+        );
+        clock.advance(Duration::from_secs(1));
+        assert!(
+            g.try_acquire(account, Channel::List, QuotaClass::Incremental)
+                .is_ok()
+        );
+    }
 
     /// QPS at the defensive maximum: one GCRA slot every 10 ms, so every
     /// request first steps the clock by one slot ([`hit`]) and the windows —

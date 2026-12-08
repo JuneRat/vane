@@ -168,6 +168,8 @@ pub async fn join_until<T>(
 
 /// The running application shared by every listener.
 pub struct App {
+    pub(crate) background: crate::background::Background,
+    pub(crate) traffic: Arc<vane_drivers::traffic::Traffic>,
     pub(crate) recovery_review: tokio::sync::Semaphore,
     recovery_lease: Mutex<Option<vane_db::repos::recovery::RuntimeLease>>,
     /// Static configuration; swapped by [`App::reload_config`].
@@ -389,6 +391,16 @@ impl App {
         let cfg = overrides.effective(&cfg);
         operator.overrides.store(Arc::new(overrides));
 
+        let background = crate::background::Background::new(cfg.resources);
+        let traffic = vane_drivers::traffic::Traffic::new(cfg.resources);
+        open115.set_traffic(traffic.clone());
+        let events = match events {
+            Some(events) => events,
+            None => {
+                Arc::new(crate::events::EventService::new().map_err(|_| BootError::AlertClient)?)
+            }
+        };
+        events.client.set_traffic(traffic.clone());
         let media_control = Arc::new(vane_media::http::MediaClient::new()?);
         let notifier = Debouncer::new(
             Duration::from_secs(45),
@@ -396,6 +408,7 @@ impl App {
                 pool.clone(),
                 Arc::clone(&key),
                 media_control.clone(),
+                background.refresh.clone(),
             )),
         );
         // One refresh orchestrator serves both the sync engine and the resolver.
@@ -423,7 +436,10 @@ impl App {
         );
         let engine = Arc::new(SyncEngine {
             creds: orchestrator.clone() as Arc<dyn CredentialSource>,
-            fetcher: Arc::new(HttpFetcher::new(Duration::from_secs(60))?),
+            fetcher: Arc::new(
+                HttpFetcher::new(Duration::from_secs(60))?.with_traffic(traffic.clone()),
+            ),
+            capacity: background.sync.clone(),
             governor: Arc::clone(&governor),
             blocking_fs: vane_sync::BlockingFs::default(),
             policy: ArcSwap::from_pointee(sync_policy(&cfg)),
@@ -455,6 +471,8 @@ impl App {
             .build()
             .map_err(|_| BootError::AdminClient)?;
         let app = Arc::new(Self {
+            background,
+            traffic,
             recovery_lease: Mutex::new(Some(recovery_lease)),
             recovery_review: tokio::sync::Semaphore::new(1),
             logs,
@@ -486,12 +504,7 @@ impl App {
             media_control,
             sessions: Arc::new(AuthSessions::new(Duration::from_secs(10 * 60))),
             combined_auth: combined_auth.unwrap_or_default(),
-            events: match events {
-                Some(events) => events,
-                None => Arc::new(
-                    crate::events::EventService::new().map_err(|_| BootError::AlertClient)?,
-                ),
-            },
+            events,
             runs: Arc::new(RunRegistry::default()),
             route_retry: Arc::new(RouteRetryState::default()),
             webhook_limiter: Arc::new(WebhookLimiter::default()),
@@ -578,6 +591,8 @@ impl App {
             return;
         }
         self.engine.set_policy(sync_policy(&cfg));
+        self.background.configure(cfg.resources);
+        self.traffic.configure(cfg.resources);
         self.alerts.configure(&cfg);
         self.operator.overrides.store(Arc::new(overrides));
         self.cfg.store(cfg);
@@ -680,6 +695,8 @@ impl App {
         }
         self.proxy.set_config(proxy_config(&new));
         self.engine.set_policy(sync_policy(&new));
+        self.background.configure(new.resources);
+        self.traffic.configure(new.resources);
         self.alerts.configure(&new);
         self.operator.startup.store(Arc::new(startup));
         self.cfg.store(Arc::clone(&new));
@@ -705,6 +722,8 @@ impl App {
 
     /// Close admission before signalling listeners and background producers.
     pub fn begin_shutdown(&self) {
+        self.background.close();
+        self.traffic.close();
         self.runs.close();
         if let Some(worker) = self
             .library_worker

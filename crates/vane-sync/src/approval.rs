@@ -188,6 +188,7 @@ impl SyncEngine {
         selection: ApprovalSelection,
         opts: ApprovalOptions,
     ) -> Result<ApprovalReport> {
+        let _capacity = self.capacity.try_acquire().map_err(SyncError::Capacity)?;
         let guard = crate::lock_task(&self.locks, task_id).await?;
         fsops::with_task_lock(guard, self.approve_locked(task_id, selection, opts)).await
     }

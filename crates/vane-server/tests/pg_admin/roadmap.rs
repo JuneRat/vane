@@ -242,7 +242,7 @@ async fn automatic_prewarm_only_probes_new_targets_after_refresh_and_obeys_pacin
             .await;
         worker::targeted_step(&fx.app, task).await.unwrap();
         assert!(up.received_requests().await.unwrap().is_empty());
-        vane_server::media::MediaLibraryNotifier::new(pool.clone(), fx.app.key.clone(), fx.app.media_control.clone())
+        vane_server::media::MediaLibraryNotifier::new(pool.clone(), fx.app.key.clone(), fx.app.media_control.clone(), vane_jobs::capacity::Capacity::new(1, 4))
             .refresh(task)
             .await;
         assert!(!ready.load(std::sync::atomic::Ordering::SeqCst));

@@ -200,9 +200,15 @@ pub trait Fetcher: Send + Sync {
 /// size-capped streaming.
 pub struct HttpFetcher {
     client: reqwest::Client,
+    traffic: vane_drivers::traffic::Gate,
 }
 
 impl HttpFetcher {
+    pub fn with_traffic(self, traffic: Arc<vane_drivers::traffic::Traffic>) -> Self {
+        self.traffic.install(traffic);
+        self
+    }
+
     /// Build the client (`redirect::Policy::none()`: CDN URLs are final).
     pub fn new(timeout: Duration) -> Result<Self> {
         let client = reqwest::Client::builder()
@@ -211,13 +217,21 @@ impl HttpFetcher {
             .timeout(timeout)
             .build()
             .map_err(|e| SyncError::Credentials(format!("building HTTP client: {e}")))?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            traffic: Default::default(),
+        })
     }
 }
 
 #[async_trait]
 impl Fetcher for HttpFetcher {
     async fn fetch(&self, url: &str, user_agent: &str, max_bytes: u64) -> Result<Vec<u8>> {
+        let _permit = self
+            .traffic
+            .acquire(vane_drivers::traffic::Lane::Content)
+            .await
+            .map_err(|_| SyncError::Credentials("cloud request admission unavailable".into()))?;
         let mut resp = self
             .client
             .get(url)
@@ -265,6 +279,8 @@ pub struct SyncPolicy {
 
 /// The engine. Cheap to clone behind an `Arc`; one instance serves every task.
 pub struct SyncEngine {
+    /// Shared bounded sync execution capacity, acquired before any session lock.
+    pub capacity: Arc<vane_jobs::capacity::Capacity>,
     /// Database.
     pub pool: PgPool,
     /// Shared process-wide admission for session locks.

@@ -1534,3 +1534,108 @@ async fn retiring_rule_keeps_unknown_write_and_claims_and_rejects_resume_before_
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn organizer_unfinished_capacity_is_atomic_and_disposition_releases_it() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let (_, rule, preview, hash, selected) = setup(&fx).await;
+        let stored = prepare_offline(&fx.app, preview, &hash, selected.clone())
+            .await
+            .unwrap();
+        let (status, _) = admin_call(
+            fx.app.clone(),
+            "PUT",
+            "/api/v1/settings/policies/resources",
+            Some(TOKEN),
+            Some(json!({"expected_version":null,"value":{"organizer_unfinished":1}})),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let preview2 = vane_db::repos::organizer::save_plan(&pool, rule, &stored.plan)
+            .await
+            .unwrap();
+        assert!(matches!(
+            prepare_offline(&fx.app, preview2, &hash, selected.clone()).await,
+            Err(OfflineExecutionError::Database(
+                vane_db::DbError::OrganizerCapacity
+            ))
+        ));
+        assert!(
+            journal::for_preview(&pool, preview2)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(journal::unfinished_count(&pool).await.unwrap(), 1);
+        vane_server::organizer_execution::abandon_remaining(
+            &fx.app,
+            execution_id(&stored),
+            stored.revision,
+            &stored.journal.hash().unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(journal::unfinished_count(&pool).await.unwrap(), 0);
+        let preview3 = vane_db::repos::organizer::save_plan(&pool, rule, &stored.plan)
+            .await
+            .unwrap();
+        let a = ExecutionJournal::new(
+            Uuid::now_v7().to_string(),
+            preview2.to_string(),
+            &stored.plan,
+            selected.clone(),
+            stored.journal.expected(false).unwrap(),
+        )
+        .unwrap();
+        let b = ExecutionJournal::new(
+            Uuid::now_v7().to_string(),
+            preview3.to_string(),
+            &stored.plan,
+            selected,
+            stored.journal.expected(false).unwrap(),
+        )
+        .unwrap();
+        // Independent transactions must not both admit the last remaining slot.
+        let (a, b) = tokio::join!(
+            journal::insert_bounded(&pool, &stored.plan, &a, stored.environment, &[], 32),
+            journal::insert_bounded(&pool, &stored.plan, &b, stored.environment, &[], 32)
+        );
+        assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
+        assert!(
+            matches!(a, Err(vane_db::DbError::OrganizerCapacity))
+                || matches!(b, Err(vane_db::DbError::OrganizerCapacity))
+        );
+        assert_eq!(journal::unfinished_count(&pool).await.unwrap(), 1);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn organizer_waiting_is_bounded_times_out_and_cancellation_releases_capacity() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let (account, rule, _, _, _) = setup(&fx).await;
+        let (status, _) = admin_call(fx.app.clone(), "PUT", "/api/v1/settings/policies/resources", Some(TOKEN), Some(json!({"expected_version":null,"value":{"organizer_running":1,"organizer_waiting":1,"organizer_wait_secs":1}}))).await;
+        assert_eq!(status, 200);
+        let (status, _) = admin_call(fx.app.clone(), "PATCH", &format!("/api/v1/accounts/{account}"), Some(TOKEN), Some(json!({"list_qps":0.1}))).await;
+        assert_eq!(status, 200);
+        let first = { let app=fx.app.clone(); tokio::spawn(async move { admin_call(app,"POST",&format!("/api/v1/organizer/rules/{rule}/plan"),Some(TOKEN),None).await }) };
+        assert!(until(|| async { let (_,v)=admin_call(fx.app.clone(),"GET","/api/v1/settings/policies",Some(TOKEN),None).await; v["resource_usage"]["organizer"]["running"]==1 },Duration::from_secs(2)).await);
+        let waiting = { let app=fx.app.clone(); tokio::spawn(async move { admin_call(app,"POST",&format!("/api/v1/organizer/rules/{rule}/plan"),Some(TOKEN),None).await }) };
+        assert!(until(|| async { let (_,v)=admin_call(fx.app.clone(),"GET","/api/v1/settings/policies",Some(TOKEN),None).await; v["resource_usage"]["organizer"]["waiting"]==1 },Duration::from_secs(1)).await);
+        let (status, value)=admin_call(fx.app.clone(),"POST",&format!("/api/v1/organizer/rules/{rule}/plan"),Some(TOKEN),None).await;
+        assert_eq!(status,429); assert_eq!(value["error"]["code"],"organizer_capacity");
+        let (status,value)=waiting.await.unwrap();
+        assert_eq!(status,429); assert_eq!(value["error"]["code"],"organizer_wait_timeout");
+        first.abort(); let _=first.await;
+        let (_,v)=admin_call(fx.app.clone(),"GET","/api/v1/settings/policies",Some(TOKEN),None).await;
+        assert_eq!(v["resource_usage"]["organizer"]["running"],0);
+        assert_eq!(v["resource_usage"]["organizer"]["waiting"],0);
+        assert_eq!(journal::unfinished_count(&pool).await.unwrap(),0);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}

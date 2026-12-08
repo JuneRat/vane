@@ -1,6 +1,7 @@
 //! Bounded polling and request lifecycle. Business handlers own retry eligibility.
 use std::{sync::Arc, time::Duration};
 use tokio::{sync::watch, task::JoinHandle};
+pub mod capacity;
 mod dispatch;
 pub use dispatch::{BoundedDispatcher, Handler};
 

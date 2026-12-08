@@ -169,3 +169,7 @@ library 请求 UUID 与交接 UUID、固定 sync run ID 相同；一请求只拥
 管理身份只读 `GET /api/v1/organizer/executions/{id}/sync?after_step=-1&limit=50` 返回 `{captured,items,next_step}`。每项保留 directory、task、交接 status/issue_code、固定 sync_run，并增加 `library_request` 的 state/issue/cancel_requested。分页范围和身份约束保持原契约。整理完成与入库完成分别显示，入库失败不改写远端完成事实。
 
 已有关联的任务、完成记录和运行受到 RESTRICT 外键及历史保留保护。真实部署和旧待处理交接转换须另行明确切换范围，本轮没有执行生产切换。
+
+## 准入容量
+
+R3 已接入[整理等待与未决记录上限](resource-admission.md#整理准入和恢复)。计划扫描、执行与显式恢复共享有界并发；等待满额或超时明确拒绝，未创建记录不返回 202。新建 journal 与未决上限在事务内原子检查，取消不解除未知副作用保护，重启不自动继续云端写入。

@@ -22,6 +22,7 @@ pub enum PolicyValue {
     PlaybackRules(PlaybackPolicy),
     DirectLinkRewrites(DirectLinkRewrites),
     Retention(RunRetention),
+    Resources(vane_core::resources::ResourcePolicy),
 }
 
 #[derive(Clone)]
@@ -62,6 +63,9 @@ impl Overrides {
                             DirectLinkRewrites::new(rules).map_err(|_| invalid())?,
                         )
                     }
+                    PolicyKind::Resources => PolicyValue::Resources(
+                        serde_json::from_str(&row.value).map_err(|_| invalid())?,
+                    ),
                     PolicyKind::Retention => {
                         let raw = serde_json::from_str::<RetentionInput>(&row.value)
                             .map_err(|_| invalid())?;
@@ -88,6 +92,7 @@ impl Overrides {
                 PolicyValue::PlaybackRules(value) => cfg.playback_rules = value.clone(),
                 PolicyValue::DirectLinkRewrites(value) => cfg.direct_link_rewrites = value.clone(),
                 PolicyValue::Retention(value) => value.apply(&mut cfg),
+                PolicyValue::Resources(value) => cfg.resources = *value,
             }
         }
         cfg

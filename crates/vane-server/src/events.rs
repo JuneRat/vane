@@ -422,7 +422,11 @@ impl EventService {
             .await
         {
             Ok(run) => run,
-            Err(vane_sync::SyncError::TaskBusy(_) | vane_sync::SyncError::TaskDisabled(_)) => {
+            Err(
+                vane_sync::SyncError::Capacity(_)
+                | vane_sync::SyncError::TaskBusy(_)
+                | vane_sync::SyncError::TaskDisabled(_),
+            ) => {
                 for job in jobs {
                     events::settle(&app.pool, job, None, true, None)
                         .await
