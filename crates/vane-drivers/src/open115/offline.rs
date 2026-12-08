@@ -1,7 +1,8 @@
 //! Read-only cloud download allowances; independent of event Cookies.
 
 use serde::{Deserialize, Deserializer};
-use vane_core::credentials::Credentials;
+
+use vane_cloud::credentials::Credentials;
 
 use super::{error, http::HttpClient, model::opt_u64};
 use crate::DriverError;

@@ -5,6 +5,12 @@ use thiserror::Error;
 /// PostgreSQL-specific failure modes plus transparent wrapping of domain errors.
 #[derive(Debug, Error)]
 pub enum DbError {
+    #[error(transparent)]
+    Credential(#[from] vane_cloud::credentials::CredentialError),
+    #[error(transparent)]
+    CredentialSnapshot(#[from] vane_cloud::credentials::CredentialStoreError),
+    #[error(transparent)]
+    AccountInvariant(#[from] vane_cloud::account::AccountInvariantError),
     #[error("organizer unfinished execution capacity is full")]
     OrganizerCapacity,
     #[error("restored database requires explicit background admission")]
@@ -50,7 +56,6 @@ core_error_from!(
     vane_core::strm::StrmError,
     vane_core::path::PathError,
     vane_core::crypto::CryptoError,
-    vane_core::credentials::CredentialError,
     vane_core::entity::InvariantError,
 );
 

@@ -3,10 +3,12 @@
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
-use vane_core::{
+use vane_cloud::{
+    account::{Account, RateLimits},
     credentials::Credentials,
+};
+use vane_core::{
     crypto::MasterKey,
-    entity::{Account, RateLimits},
     enums::{AccountStatus, IpScope},
     ids::AccountId,
 };
@@ -44,8 +46,8 @@ pub(super) async fn insert_in(
     let enc = seal_credentials(key, account.id(), account.credentials())?;
     let row = sqlx::query_as::<_, AccountRow>(
         "INSERT INTO accounts (id, name, driver_kind, status, credentials_enc, token_version,
-                               refresh_token_expires_at, ip_scope, quota_config)
-         VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $8)
+                               refresh_token_expires_at, ip_scope, quota_config, quota_revision)
+         VALUES ($1, $2, $3, $4, $5, 1, $6, $7, $8, $9)
          RETURNING id, created_at, updated_at, name, driver_kind, status, credentials_enc,
                    token_version, refresh_token_expires_at, ip_scope, quota_config, quota_revision",
     )
@@ -57,6 +59,7 @@ pub(super) async fn insert_in(
     .bind(account.credentials().refresh_token_expires_at())
     .bind(account.ip_scope().as_str())
     .bind(QuotaConfigJson::from_limits(account.limits()).to_value())
+    .bind(account.quota_revision().get() as i64)
     .fetch_one(&mut *conn)
     .await?;
     sqlx::query("INSERT INTO account_quota_states (account_id) VALUES ($1) ON CONFLICT (account_id) DO NOTHING")

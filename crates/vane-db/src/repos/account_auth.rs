@@ -2,10 +2,8 @@
 use crate::{DbError, error::Result, rows::seal_credentials};
 use sqlx::PgPool;
 use uuid::Uuid;
-use vane_core::{
-    credentials::Credentials, crypto::MasterKey, entity::Account, enums::AccountStatus,
-    ids::AccountId,
-};
+use vane_cloud::{account::Account, credentials::Credentials};
+use vane_core::{crypto::MasterKey, enums::AccountStatus, ids::AccountId};
 
 fn valid_identity(user: &str) -> Result<()> {
     vane_cloud::account::UserIdentity::parse(user)

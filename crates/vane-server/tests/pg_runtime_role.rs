@@ -9,7 +9,8 @@ use std::{
     sync::Arc,
     time::Duration,
 };
-use vane_core::{crypto::MasterKey, entity::Account, enums::DriverKind};
+use vane_cloud::account::Account;
+use vane_core::{crypto::MasterKey, enums::DriverKind};
 use vane_db::{
     pool::{MIGRATOR, connect, migrate},
     repos::accounts,

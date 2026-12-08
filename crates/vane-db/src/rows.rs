@@ -12,14 +12,14 @@ use std::{convert::TryFrom, str::FromStr};
 use sqlx::FromRow;
 use time::OffsetDateTime;
 use uuid::Uuid;
+use vane_cloud::{
+    account::{Account, AccountParams},
+    credentials::Credentials,
+};
 use vane_core::{
     CoreError,
-    credentials::Credentials,
     crypto::{MasterKey, RowAad},
-    entity::{
-        Account, AccountParams, InvariantError, MediaFile, MediaFileParams, SyncTask,
-        SyncTaskParams, UpstreamUrl,
-    },
+    entity::{InvariantError, MediaFile, MediaFileParams, SyncTask, SyncTaskParams, UpstreamUrl},
     enums::{FileCategory, PendingDeleteResolution, SyncRunMode, SyncRunStatus},
     error::EnumParseError,
     ids::{AccountId, FileId, MediaFileId, MediaServerId, PlayKey, Sha1Hex, TaskId},
@@ -84,10 +84,14 @@ impl AccountRow {
     }
     /// Decrypt the credential envelope and rebuild the domain account.
     pub fn into_domain(self, key: &MasterKey) -> Result<Account> {
-        self.quota_revision()?;
+        let quota_revision = self.quota_revision()?;
         let id = AccountId::from_uuid(self.id);
         let plain = key.open(&self.credentials_enc, &RowAad::Account(id))?;
-        let credentials = Credentials::from_envelope_plaintext(&plain)?;
+        let credentials = vane_cloud::credentials::StoredCredentials::new(
+            Credentials::from_envelope_plaintext(&plain)?,
+            self.token_version(),
+        )?
+        .into_credentials();
         let limits = serde_json::from_value::<QuotaConfigJson>(self.quota_config)?.to_limits()?;
         Ok(Account::rehydrate(AccountParams {
             id,
@@ -96,6 +100,7 @@ impl AccountRow {
             status: parse_enum(&self.status)?,
             ip_scope: parse_enum(&self.ip_scope)?,
             limits,
+            quota_revision,
             credentials,
         })?)
     }
@@ -496,6 +501,59 @@ impl PendingDeleteRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_restoration_checks_credential_and_quota_versions_through_cloud() {
+        let now = OffsetDateTime::now_utc();
+        let credentials = Credentials::new(
+            SecretString::new("fixture-access"),
+            SecretString::new("fixture-refresh"),
+            now + time::Duration::hours(1),
+            now + time::Duration::days(365),
+        )
+        .unwrap();
+        let account = Account::register(
+            "fixture-account",
+            vane_core::enums::DriverKind::Open115,
+            credentials.clone(),
+        )
+        .unwrap();
+        let key = MasterKey::from_high_entropy([41; 32]);
+        let row = AccountRow {
+            id: account.id().as_uuid(),
+            created_at: now,
+            updated_at: now,
+            name: account.name().to_owned(),
+            driver_kind: account.driver_kind().as_str().to_owned(),
+            status: account.status().as_str().to_owned(),
+            credentials_enc: seal_credentials(&key, account.id(), &credentials).unwrap(),
+            token_version: 3,
+            refresh_token_expires_at: credentials.refresh_token_expires_at(),
+            ip_scope: account.ip_scope().as_str().to_owned(),
+            quota_config: QuotaConfigJson::from_limits(account.limits()).to_value(),
+            quota_revision: 7,
+        };
+        let restored = row.clone().into_domain(&key).unwrap();
+        assert_eq!(restored.quota_revision().get(), 7);
+        assert_eq!(restored.credentials(), &credentials);
+        let mut bad = row.clone();
+        bad.token_version = 0;
+        assert!(matches!(
+            bad.into_domain(&key),
+            Err(DbError::CredentialSnapshot(
+                vane_cloud::credentials::CredentialStoreError::InvalidVersion(0)
+            ))
+        ));
+        let mut bad = row.clone();
+        bad.quota_revision = 0;
+        assert!(bad.into_domain(&key).is_err());
+        let mut bad = row;
+        bad.quota_config = serde_json::json!({"qpm":0});
+        assert!(matches!(
+            bad.into_domain(&key),
+            Err(DbError::AccountInvariant(_))
+        ));
+    }
 
     #[test]
     fn fail_closed_select_matches_database_doc() {

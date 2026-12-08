@@ -14,12 +14,13 @@ use sha1::{Digest, Sha1};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
-use vane_core::{
+use vane_cloud::{
+    account::{Account, RateLimits},
     credentials::{CredentialStore, Credentials},
+};
+use vane_core::{
     crypto::MasterKey,
-    entity::{
-        Account, BudgetThresholds, DeleteBudget, MediaFile, RateLimits, SyncTask, SyncTaskParams,
-    },
+    entity::{BudgetThresholds, DeleteBudget, MediaFile, SyncTask, SyncTaskParams},
     enums::{AccountStatus, DriverKind, FileCategory, FileStatus, SyncRunMode},
     ids::{AccountId, Ext, FileId, PlayKey, Sha1Hex, TaskId},
     path::{PathPolicy, RemotePath},
@@ -136,13 +137,13 @@ impl CredentialSource for RotatingCredentialSource {
             .map_err(|e| SyncError::Credentials(e.to_string()))?;
         let fresh = Credentials::new(
             SecretString::new(format!("T{}", n + 1)),
-            current.credentials.refresh_token().clone(),
+            current.credentials().refresh_token().clone(),
             OffsetDateTime::now_utc() + time::Duration::hours(2),
-            current.credentials.refresh_token_expires_at(),
+            current.credentials().refresh_token_expires_at(),
         )
         .unwrap();
         self.store
-            .store_refreshed(account_id, current.token_version, &fresh)
+            .store_refreshed(account_id, current.token_version(), &fresh)
             .await
             .map_err(|e| SyncError::Credentials(e.to_string()))?;
         Ok(fresh)

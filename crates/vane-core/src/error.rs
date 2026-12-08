@@ -39,12 +39,6 @@ pub enum CoreError {
     /// Static configuration failure.
     #[error(transparent)]
     Config(#[from] crate::config::ConfigError),
-    /// Credential shape violation (empty token, malformed envelope plaintext).
-    #[error(transparent)]
-    Credential(#[from] crate::credentials::CredentialError),
-    /// Credential store port failure.
-    #[error(transparent)]
-    CredentialStore(#[from] crate::credentials::CredentialStoreError),
     /// A domain invariant was violated while constructing or rehydrating.
     #[error(transparent)]
     Invariant(#[from] crate::entity::InvariantError),

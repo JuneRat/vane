@@ -1,7 +1,8 @@
 //! Singleton KEEP operations. No retry, delete, upload or response-message exposure.
 use super::{error, http::HttpClient};
 use crate::DriverError;
-use vane_core::{credentials::Credentials, ids::FileId, path::validate_relative_path};
+use vane_cloud::credentials::Credentials;
+use vane_core::{ids::FileId, path::validate_relative_path};
 
 #[derive(Debug, Clone)]
 pub enum OrganizerWrite {

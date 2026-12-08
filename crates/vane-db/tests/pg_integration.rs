@@ -13,10 +13,13 @@ use std::{sync::Arc, time::Duration};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
-use vane_core::{
+use vane_cloud::{
+    account::{Account, QuotaParams, RateLimits},
     credentials::{CredentialStore, CredentialStoreError, Credentials},
+};
+use vane_core::{
     crypto::MasterKey,
-    entity::{Account, MediaFile, QuotaParams, RateLimits, SyncTask, SyncTaskParams, UpstreamUrl},
+    entity::{MediaFile, SyncTask, SyncTaskParams, UpstreamUrl},
     enums::{
         DriverKind, FileCategory, FileStatus, PendingDeleteResolution, SyncRunMode, SyncRunStatus,
     },
@@ -269,7 +272,25 @@ async fn account_quota_revision_orders_concurrent_commits_and_rolls_back_atomica
     assert_eq!(final_row.quota_revision, 3);
     assert_eq!(final_row.credentials_enc, initial.credentials_enc);
     assert_eq!(final_row.token_version, initial.token_version);
-    assert_eq!(final_row.into_domain(&key).unwrap().limits(), last_limits);
+    let restored = final_row.into_domain(&key).unwrap();
+    assert_eq!(restored.limits(), last_limits);
+    assert_eq!(restored.quota_revision().get(), 3);
+    // A checked imported entity must preserve its accepted policy version
+    // when it is first inserted under a new account identity.
+    let imported = Account::rehydrate(vane_cloud::account::AccountParams {
+        id: AccountId::generate(),
+        name: format!("imported-{}", tag()),
+        driver_kind: restored.driver_kind(),
+        status: restored.status(),
+        ip_scope: restored.ip_scope(),
+        limits: restored.limits(),
+        quota_revision: restored.quota_revision(),
+        credentials: restored.credentials().clone(),
+    })
+    .unwrap();
+    let inserted = accounts::insert(&pool, &imported, &key).await.unwrap();
+    assert_eq!(inserted.quota_revision().unwrap().get(), 3);
+    assert_eq!(inserted.into_domain(&key).unwrap().limits(), last_limits);
 }
 
 #[path = "pg_integration/retention.rs"]
@@ -296,8 +317,8 @@ async fn credential_store_roundtrip_cas_and_aad_binding() {
     let store = PgCredentialStore::new(pool.clone(), key.clone());
 
     let loaded = store.load(a.id()).await.unwrap();
-    assert_eq!(loaded.token_version, 1);
-    assert_eq!(loaded.credentials, *a.credentials());
+    assert_eq!(loaded.token_version(), 1);
+    assert_eq!(loaded.credentials(), a.credentials());
 
     // CAS: wrong version is rejected without touching the row.
     let fresh = creds("fresh");
@@ -308,13 +329,13 @@ async fn credential_store_roundtrip_cas_and_aad_binding() {
             ..
         }
     ));
-    assert_eq!(store.load(a.id()).await.unwrap().token_version, 1);
+    assert_eq!(store.load(a.id()).await.unwrap().token_version(), 1);
 
     // CAS: correct version applies and bumps.
     store.store_refreshed(a.id(), 1, &fresh).await.unwrap();
     let loaded = store.load(a.id()).await.unwrap();
-    assert_eq!(loaded.token_version, 2);
-    assert_eq!(loaded.credentials, fresh);
+    assert_eq!(loaded.token_version(), 2);
+    assert_eq!(loaded.credentials(), &fresh);
 
     // Unknown account.
     assert!(matches!(
@@ -336,8 +357,16 @@ async fn credential_store_roundtrip_cas_and_aad_binding() {
         .unwrap();
     let err = store.load(b.id()).await.unwrap_err();
     let rendered = err.to_string();
-    assert!(matches!(err, CredentialStoreError::Backend(_)));
-    assert!(rendered.contains("authentication failed"), "{rendered}");
+    let CredentialStoreError::Backend(source) = &err else {
+        panic!("unexpected credential error: {rendered}");
+    };
+    assert!(matches!(
+        source.downcast_ref::<DbError>(),
+        Some(DbError::Core(vane_core::CoreError::Crypto(
+            vane_core::crypto::CryptoError::AuthenticationFailed
+        )))
+    ));
+    assert_eq!(rendered, "credential store backend unavailable");
     assert!(
         !rendered.contains("access-"),
         "no token material in errors: {rendered}"
@@ -380,7 +409,7 @@ async fn concurrent_refresh_exactly_one_compare_and_set_wins() {
         (1, 1),
         "exactly one writer may win the CAS"
     );
-    assert_eq!(store.load(a.id()).await.unwrap().token_version, 2);
+    assert_eq!(store.load(a.id()).await.unwrap().token_version(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

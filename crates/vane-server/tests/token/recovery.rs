@@ -1,9 +1,9 @@
 use super::*;
 use std::{path::Path, sync::atomic::Ordering::SeqCst};
-use vane_core::{
-    credentials::{CredentialStore, CredentialStoreError, Credentials, StoredCredentials},
-    crypto::MasterKey,
+use vane_cloud::credentials::{
+    CredentialStore, CredentialStoreError, Credentials, StoredCredentials,
 };
+use vane_core::crypto::MasterKey;
 
 fn durable(
     store: Arc<dyn CredentialStore>,
@@ -64,7 +64,7 @@ async fn caller_abort_while_waiting_for_refresh_response_still_persists_the_pair
             .await,
         0
     );
-    assert_eq!(db.current().credentials.access_token().expose(), "NEW");
+    assert_eq!(db.current().credentials().access_token().expose(), "NEW");
     assert_eq!(driver.refresh_calls(), 1);
 }
 #[async_trait::async_trait]
@@ -123,7 +123,7 @@ async fn caller_abort_during_first_cas_does_not_cancel_managed_persistence() {
             .await,
         0
     );
-    assert_eq!(db.current().credentials.access_token().expose(), "NEW");
+    assert_eq!(db.current().credentials().access_token().expose(), "NEW");
     assert_eq!(driver.refresh_calls(), 1);
     assert_eq!(
         std::fs::read_dir(dir.path().join("token-recovery"))
@@ -133,7 +133,7 @@ async fn caller_abort_during_first_cas_does_not_cancel_managed_persistence() {
     );
     assert!(matches!(
         orchestrator
-            .refresh_rejected(id, &db.current().credentials)
+            .refresh_rejected(id, db.current().credentials())
             .await,
         Err(OrchestrationError::ShuttingDown)
     ));
@@ -199,7 +199,7 @@ async fn forced_shutdown_at_first_cas_or_backoff_recovers_without_refreshing_aga
             restarted.load(id).await.unwrap().access_token().expose(),
             "NEW"
         );
-        assert_eq!(db.current().token_version, 2);
+        assert_eq!(db.current().token_version(), 2);
         assert_eq!(driver.refresh_calls(), 1);
         assert_eq!(
             std::fs::read_dir(dir.path().join("token-recovery"))
@@ -291,14 +291,14 @@ async fn process_exit_during_database_outage_replays_cas_handles_winner_and_dele
         restarted.recover_pending().await.unwrap();
         if state != "deleted" {
             assert_eq!(
-                db.current().credentials.access_token().expose(),
+                db.current().credentials().access_token().expose(),
                 if state == "winner" {
                     "WINNER"
                 } else {
                     "NEW_RECOVERY_ACCESS"
                 }
             );
-            assert_eq!(db.current().token_version, 2);
+            assert_eq!(db.current().token_version(), 2);
         }
         assert_eq!(driver.refresh_calls(), 0);
         assert_eq!(
@@ -346,7 +346,7 @@ async fn recovery_refuses_database_version_rollback_and_preserves_record() {
     let dir = tempfile::tempdir().unwrap();
     let id = AccountId::generate();
     let db = MemoryStore::arc(creds("OLD", "R1", -1));
-    db.inner.lock().unwrap().as_mut().unwrap().token_version = 7;
+    db.set_version(7);
     *db.always_fail.lock().unwrap() = true;
     let driver = MockDriver::shared();
     driver.queue_refresh(Ok(tokens("NEW", "R2")));
@@ -364,7 +364,7 @@ async fn recovery_refuses_database_version_rollback_and_preserves_record() {
     o.drain_refreshes_until(tokio::time::Instant::now() + Duration::from_secs(1))
         .await;
     drop(o);
-    db.inner.lock().unwrap().as_mut().unwrap().token_version = 1;
+    db.set_version(1);
     *db.always_fail.lock().unwrap() = false;
     let restarted = durable(db.clone(), driver.clone(), id, dir.path(), fast_cfg());
     assert!(matches!(
@@ -376,7 +376,7 @@ async fn recovery_refuses_database_version_rollback_and_preserves_record() {
             .join(format!("token-recovery/{id}.pending"))
             .is_file()
     );
-    assert_eq!(db.current().token_version, 1);
+    assert_eq!(db.current().token_version(), 1);
     assert_eq!(driver.refresh_calls(), 1);
 }
 
@@ -408,7 +408,7 @@ async fn held_recovery_keeps_pending_rotation_and_refuses_replay_without_false_s
         Err(OrchestrationError::AdmissionDenied)
     ));
     assert_eq!(store.stores.load(SeqCst), before);
-    assert_eq!(store.current().token_version, 1);
+    assert_eq!(store.current().token_version(), 1);
     assert_eq!(protected.pending_count(), 1);
     assert_eq!(driver.refresh_calls(), 1);
     assert!(

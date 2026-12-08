@@ -1,9 +1,6 @@
-//! OAuth credentials and the `CredentialStore` port (architecture.md §5.1).
-//!
-//! `vane-core` owns the shape and the port; `vane-db` implements the port with
-//! the AEAD envelope from [`crate::crypto`], and `vane-server` orchestrates the
-//! refresh protocol on top of it. `vane-drivers` never touches this module —
-//! it only receives tokens per call.
+//! Checked OAuth credentials and their persistence port, owned by cloud.
+//! Infrastructure implements encryption and CAS; the cloud orchestrator owns
+//! automatic refresh and preserves the initial refresh-token expiry.
 
 use std::fmt;
 
@@ -11,7 +8,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use crate::{ids::AccountId, secret::SecretString};
+use vane_core::{ids::AccountId, secret::SecretString};
 
 /// Credential shape violations.
 #[derive(Debug, thiserror::Error)]
@@ -23,7 +20,7 @@ pub enum CredentialError {
         which: &'static str,
     },
     /// JSON (de)serialisation failure.
-    #[error("credentials json: {0}")]
+    #[error("invalid credential envelope json")]
     Json(#[source] serde_json::Error),
     /// Timestamp outside RFC 3339 formatting range.
     #[error("credentials timestamp: {0}")]
@@ -172,21 +169,37 @@ struct Wire {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredCredentials {
     /// Decrypted token pair.
-    pub credentials: Credentials,
+    credentials: Credentials,
     /// `accounts.token_version` at load time; CAS token for `store_refreshed`.
-    pub token_version: u64,
+    token_version: u64,
 }
 
 impl StoredCredentials {
-    /// Validate: versions start at 1.
+    /// Validate the positive BIGINT range used by credential persistence.
     pub fn new(credentials: Credentials, token_version: u64) -> Result<Self, CredentialStoreError> {
-        if token_version == 0 {
+        if token_version == 0 || token_version > i64::MAX as u64 {
             return Err(CredentialStoreError::InvalidVersion(token_version));
         }
         Ok(Self {
             credentials,
             token_version,
         })
+    }
+
+    /// Borrow the validated token pair.
+    #[must_use]
+    pub fn credentials(&self) -> &Credentials {
+        &self.credentials
+    }
+    /// Positive compare-and-set version of this snapshot.
+    #[must_use]
+    pub fn token_version(&self) -> u64 {
+        self.token_version
+    }
+    /// Consume the snapshot without separating tokens from their version.
+    #[must_use]
+    pub fn into_parts(self) -> (Credentials, u64) {
+        (self.credentials, self.token_version)
     }
 
     /// The decrypted pair.
@@ -202,8 +215,8 @@ pub enum CredentialStoreError {
     /// Account row does not exist.
     #[error("credentials for account {0} not found")]
     NotFound(AccountId),
-    /// `token_version` is zero.
-    #[error("token_version must be >= 1, got {0}")]
+    /// `token_version` is outside the positive BIGINT range.
+    #[error("token_version must be within 1..=i64::MAX, got {0}")]
     InvalidVersion(u64),
     /// CAS failure: another writer advanced `token_version` first.
     #[error("token_version conflict for account {account_id}: expected {expected_version}")]
@@ -214,7 +227,7 @@ pub enum CredentialStoreError {
         expected_version: u64,
     },
     /// Storage/decryption failure.
-    #[error("credential store backend: {0}")]
+    #[error("credential store backend unavailable")]
     Backend(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 
@@ -240,6 +253,7 @@ pub trait CredentialStore: Send + Sync {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -320,6 +334,22 @@ mod tests {
     fn stored_credentials_requires_positive_version() {
         assert!(StoredCredentials::new(sample(), 0).is_err());
         assert!(StoredCredentials::new(sample(), 1).is_ok());
+        assert!(StoredCredentials::new(sample(), i64::MAX as u64).is_ok());
+        assert!(StoredCredentials::new(sample(), i64::MAX as u64 + 1).is_err());
+    }
+
+    #[test]
+    fn credential_errors_do_not_display_backend_or_plaintext_values() {
+        let error = Credentials::from_envelope_plaintext(
+            br#"{"access_token":"ACCESS-SECRET","refresh_token":"REFRESH-SECRET","expires_at":{"private":"VALUE-SECRET"}}"#,
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "invalid credential envelope json");
+        let backend = CredentialStoreError::Backend(Box::new(std::io::Error::other(
+            "ACCESS-SECRET REFRESH-SECRET",
+        )));
+        assert_eq!(backend.to_string(), "credential store backend unavailable");
+        assert!(std::error::Error::source(&backend).is_some());
     }
 
     struct MemoryStore {

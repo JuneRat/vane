@@ -12,9 +12,10 @@ use std::{fs, sync::Arc};
 use common::*;
 use serde_json::json;
 use time::OffsetDateTime;
+use vane_cloud::account::Account;
 use vane_core::{
     crypto::MasterKey,
-    entity::{Account, SyncTask},
+    entity::SyncTask,
     enums::{FileCategory, FileStatus, SyncRunMode, SyncRunStatus},
     ids::{FileId, TaskId},
 };

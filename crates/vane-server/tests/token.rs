@@ -76,11 +76,12 @@ async fn cloud_delayed_success_cannot_clear_a_new_cooldown() {
 
 #[tokio::test]
 async fn cloud_call_with_old_account_snapshot_keeps_the_committed_policy() {
+    use vane_cloud::account::RateLimits;
     use vane_cloud::{
         quota::{Channel, ManualClock, PolicyRevision, QuotaGovernor},
         upstream::UpstreamCalls,
     };
-    use vane_core::{entity::RateLimits, enums::QuotaClass};
+    use vane_core::enums::QuotaClass;
     let id = AccountId::generate();
     let directory = MockDirectory::arc(vec![MockDirectory::active(id)]);
     let old_info = directory.accounts.lock().unwrap()[0].clone();
@@ -185,8 +186,8 @@ fn count_op(
     n: Arc<std::sync::atomic::AtomicU32>,
     fail_until: u32,
     kind: DriverErrorKind,
-) -> impl Fn(vane_core::credentials::Credentials) -> Fut {
-    move |c: vane_core::credentials::Credentials| {
+) -> impl Fn(vane_cloud::credentials::Credentials) -> Fut {
+    move |c: vane_cloud::credentials::Credentials| {
         let n = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(async move {
             if n < fail_until {
@@ -366,7 +367,7 @@ async fn admission_refusal_stops_http_replays_without_becoming_an_upstream_error
         assert_eq!(admissions.load(SeqCst), allowed_attempts + 1);
         assert_eq!(driver.refresh_calls(), allowed_attempts as usize);
         assert_eq!(
-            store.current().token_version,
+            store.current().token_version(),
             u64::from(allowed_attempts) + 1
         );
         assert!(directory.statuses.lock().unwrap().is_empty());
@@ -409,10 +410,10 @@ async fn concurrent_auth_expired_refreshes_exactly_once_and_replays_with_new_tok
         1,
         "same token_version → exactly one refresh"
     );
-    assert_eq!(store.current().token_version, 2);
+    assert_eq!(store.current().token_version(), 2);
     // Refresh never extends the refresh token's absolute expiry.
     assert_eq!(
-        store.current().credentials.refresh_token_expires_at(),
+        store.current().credentials().refresh_token_expires_at(),
         ts(1_900_000_000)
     );
 }
@@ -451,7 +452,7 @@ async fn refresh_throttled_with_unchanged_version_cools_down_for_ten_minutes() {
 
     // While cooling down, an expired access token is not refreshed either.
     *store.inner.lock().unwrap() = Some(
-        vane_core::credentials::StoredCredentials::new(creds("EXPIRED", "R1", -10), 1).unwrap(),
+        vane_cloud::credentials::StoredCredentials::new(creds("EXPIRED", "R1", -10), 1).unwrap(),
     );
     let r = orch.load(acct).await.unwrap_err();
     assert!(matches!(r, OrchestrationError::InCooldown { .. }));
@@ -493,7 +494,7 @@ async fn refresh_throttled_with_advanced_version_replays_without_cooldown() {
         "no cooldown when token_version advanced"
     );
     assert_eq!(driver.refresh_calls(), 0);
-    assert_eq!(store.current().token_version, 2);
+    assert_eq!(store.current().token_version(), 2);
     assert_eq!(
         store.stores.load(std::sync::atomic::Ordering::SeqCst),
         0,
@@ -530,7 +531,7 @@ async fn refresh_call_itself_throttled_adopts_the_winner_or_cools_down() {
     // (b) Nobody else refreshed: real throttling → 10-minute cooldown, no tokens.
     driver.clear_on_refresh();
     *store.inner.lock().unwrap() = Some(
-        vane_core::credentials::StoredCredentials::new(creds("EXPIRED", "R3", -10), 5).unwrap(),
+        vane_cloud::credentials::StoredCredentials::new(creds("EXPIRED", "R3", -10), 5).unwrap(),
     );
     *dir.refresh_cooldown.lock().unwrap() = None;
     driver.queue_refresh(Err(DriverErrorKind::RefreshThrottled.into()));
@@ -573,7 +574,7 @@ async fn app_misconfigured_alerts_but_never_touches_the_account() {
     assert!(dir.refresh_cooldown.lock().unwrap().is_none());
     // Same during a refresh.
     *store.inner.lock().unwrap() = Some(
-        vane_core::credentials::StoredCredentials::new(creds("EXPIRED", "R1", -10), 1).unwrap(),
+        vane_cloud::credentials::StoredCredentials::new(creds("EXPIRED", "R1", -10), 1).unwrap(),
     );
     driver.queue_refresh(Err(DriverErrorKind::AppMisconfigured.into()));
     let r = orch.load(acct).await.unwrap_err();
@@ -706,16 +707,16 @@ async fn proactive_refresh_only_when_expired_and_double_checked_under_lock() {
     // Expired: one refresh; a second concurrent load re-reads under the lock and
     // simply uses the winner's pair.
     *store.inner.lock().unwrap() = Some(
-        vane_core::credentials::StoredCredentials::new(creds("EXPIRED", "R1", -10), 7).unwrap(),
+        vane_cloud::credentials::StoredCredentials::new(creds("EXPIRED", "R1", -10), 7).unwrap(),
     );
     driver.queue_refresh(Ok(tokens("FRESH", "R2")));
     let (a, b) = tokio::join!(orch.load(acct), orch.load(acct));
     assert_eq!(a.unwrap().access_token().expose(), "FRESH");
     assert_eq!(b.unwrap().access_token().expose(), "FRESH");
     assert_eq!(driver.refresh_calls(), 1);
-    assert_eq!(store.current().token_version, 8);
+    assert_eq!(store.current().token_version(), 8);
     assert_eq!(
-        store.current().credentials.refresh_token_expires_at(),
+        store.current().credentials().refresh_token_expires_at(),
         ts(1_900_000_000),
         "absolute refresh expiry preserved"
     );
@@ -744,19 +745,19 @@ async fn db_blips_while_persisting_retry_and_never_lose_the_new_tokens() {
         3,
         "two blips then success"
     );
-    assert_eq!(store.current().token_version, 2);
+    assert_eq!(store.current().token_version(), 2);
 
     // DB stays down: after bounded retries the pair is buffered in memory; the
     // next load serves it and persists once the DB recovers.
     *store.always_fail.lock().unwrap() = true;
     *store.inner.lock().unwrap() = Some(
-        vane_core::credentials::StoredCredentials::new(creds("EXPIRED2", "R3", -10), 2).unwrap(),
+        vane_cloud::credentials::StoredCredentials::new(creds("EXPIRED2", "R3", -10), 2).unwrap(),
     );
     driver.queue_refresh(Ok(tokens("FRESH2", "R4")));
     let c = orch.load(acct).await.unwrap();
     assert_eq!(c.access_token().expose(), "FRESH2");
     assert_eq!(
-        store.current().credentials.access_token().expose(),
+        store.current().credentials().access_token().expose(),
         "EXPIRED2",
         "not persisted yet"
     );
@@ -764,11 +765,11 @@ async fn db_blips_while_persisting_retry_and_never_lose_the_new_tokens() {
     let c = orch.load(acct).await.unwrap();
     assert_eq!(c.access_token().expose(), "FRESH2");
     assert_eq!(
-        store.current().credentials.access_token().expose(),
+        store.current().credentials().access_token().expose(),
         "FRESH2",
         "buffered pair persisted on the next load"
     );
-    assert_eq!(store.current().token_version, 3);
+    assert_eq!(store.current().token_version(), 3);
     assert_eq!(
         driver.refresh_calls(),
         2,
@@ -810,10 +811,10 @@ async fn version_conflict_during_persist_adopts_the_winner() {
         "exactly one CAS attempt"
     );
     assert_eq!(
-        store.current().credentials.access_token().expose(),
+        store.current().credentials().access_token().expose(),
         "THEIRS"
     );
-    assert_eq!(store.current().token_version, 2);
+    assert_eq!(store.current().token_version(), 2);
     assert!(
         dir.refresh_cooldown.lock().unwrap().is_none(),
         "a lost CAS is not throttling"
@@ -852,7 +853,7 @@ async fn transient_failure_before_auth_expired_still_gets_its_refresh() {
     );
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
     assert_eq!(driver.refresh_calls(), 1);
-    assert_eq!(store.current().token_version, 2);
+    assert_eq!(store.current().token_version(), 2);
 }
 
 #[tokio::test]
@@ -884,8 +885,11 @@ async fn buffered_tokens_are_served_without_touching_a_broken_store() {
     *store.always_fail.lock().unwrap() = false;
     let c = orch.load(acct).await.unwrap();
     assert_eq!(c.access_token().expose(), "FRESH");
-    assert_eq!(store.current().token_version, 2);
-    assert_eq!(store.current().credentials.access_token().expose(), "FRESH");
+    assert_eq!(store.current().token_version(), 2);
+    assert_eq!(
+        store.current().credentials().access_token().expose(),
+        "FRESH"
+    );
     assert_eq!(driver.refresh_calls(), 1);
 }
 
@@ -913,13 +917,13 @@ async fn refresh_rejected_refreshes_a_kicked_token_once_and_reuses_the_stored_su
     );
     assert_eq!(c.refresh_token().expose(), "R2");
     assert_eq!(driver.refresh_calls(), 1);
-    assert_eq!(store.current().token_version, 2);
+    assert_eq!(store.current().token_version(), 2);
     // Asked again with the same stale pair: the store already moved on, so
     // the stored successor is returned without a second refresh.
     let c = orch.refresh_rejected(acct, &kicked).await.unwrap();
     assert_eq!(c.access_token().expose(), "NEW");
     assert_eq!(driver.refresh_calls(), 1);
-    assert_eq!(store.current().token_version, 2);
+    assert_eq!(store.current().token_version(), 2);
     // An account that is already REAUTH_REQUIRED is refused without a call.
     dir.set_status(acct, AccountStatus::ReauthRequired)
         .await
@@ -953,7 +957,7 @@ async fn rejected_pending_pair_never_falls_back_or_refreshes_an_unpersisted_vers
     let orch = orchestrator(store.clone(), driver.clone(), dir, fast_cfg());
     let rejected = orch.load(acct).await.unwrap();
     assert_eq!(rejected.access_token().expose(), "B");
-    assert_eq!(store.current().credentials.access_token().expose(), "A");
+    assert_eq!(store.current().credentials().access_token().expose(), "A");
     let reads = store.loads.load(SeqCst);
     // Both readable-but-unwritable and fully unavailable stores preserve B.
     for failed_reads in [0, 1] {
@@ -987,7 +991,7 @@ async fn rejected_pending_pair_never_falls_back_or_refreshes_an_unpersisted_vers
         assert_eq!(pair.access_token().expose(), "C");
         assert_eq!(pair.refresh_token().expose(), "RC");
     }
-    assert_eq!(store.current().token_version, 3);
+    assert_eq!(store.current().token_version(), 3);
     assert_eq!(
         driver.refresh_calls(),
         2,
@@ -1024,7 +1028,7 @@ async fn rejected_pending_pair_adopts_reauthorization_only_after_reading_the_win
     let pair = orch.refresh_rejected(acct, &rejected).await.unwrap();
     assert_eq!(pair.access_token().expose(), "REAUTHORIZED");
     assert_eq!(pair.refresh_token().expose(), "NEW_REFRESH");
-    assert_eq!(store.current().token_version, 2);
+    assert_eq!(store.current().token_version(), 2);
     assert_eq!(
         driver.refresh_calls(),
         1,
@@ -1081,7 +1085,7 @@ async fn rotation_during_quota_wait_replays_with_the_shared_winner_without_refre
         .call_with_admission(
             id,
             || async {
-                if store.current().token_version == 1 {
+                if store.current().token_version() == 1 {
                     store.external_refresh(creds("WINNER", "R2", 3600));
                 }
                 true
@@ -1102,7 +1106,7 @@ async fn rotation_during_quota_wait_replays_with_the_shared_winner_without_refre
     assert_eq!(result, "WINNER");
     assert_eq!(attempts.load(SeqCst), 2);
     assert_eq!(driver.refresh_calls(), 0);
-    assert_eq!(store.current().token_version, 2);
+    assert_eq!(store.current().token_version(), 2);
 }
 
 struct HeldRefreshControl;
@@ -1188,9 +1192,10 @@ async fn cloud_services_share_cooldown_without_consuming_playback_or_replaying_w
 
 #[test]
 fn cloud_failures_do_not_display_provider_or_storage_secrets() {
-    let storage = OrchestrationError::Store(vane_core::credentials::CredentialStoreError::Backend(
-        Box::new(std::io::Error::other("private-token-value")),
-    ));
+    let storage =
+        OrchestrationError::Store(vane_cloud::credentials::CredentialStoreError::Backend(
+            Box::new(std::io::Error::other("private-token-value")),
+        ));
     let provider = OrchestrationError::Driver(vane_drivers::DriverError::Transport(
         "private-cookie-value".into(),
     ));
@@ -1207,7 +1212,7 @@ fn cloud_failures_do_not_display_provider_or_storage_secrets() {
 async fn exhausted_stored_version_refuses_refresh_before_rotating_the_provider_pair() {
     let id = AccountId::generate();
     let store = MemoryStore::arc(creds("OLD", "R1", -1));
-    store.inner.lock().unwrap().as_mut().unwrap().token_version = i64::MAX as u64;
+    store.set_version(i64::MAX as u64);
     let driver = MockDriver::shared();
     let o = orchestrator(
         store.clone(),
@@ -1218,11 +1223,11 @@ async fn exhausted_stored_version_refuses_refresh_before_rotating_the_provider_p
     assert!(matches!(
         o.load(id).await,
         Err(OrchestrationError::Store(
-            vane_core::credentials::CredentialStoreError::InvalidVersion(_)
+            vane_cloud::credentials::CredentialStoreError::InvalidVersion(_)
         ))
     ));
     assert_eq!(driver.refresh_calls(), 0);
     assert_eq!(store.stores.load(std::sync::atomic::Ordering::SeqCst), 0);
     assert_eq!(o.pending_count(), 0);
-    assert_eq!(store.current().credentials.access_token().expose(), "OLD");
+    assert_eq!(store.current().credentials().access_token().expose(), "OLD");
 }

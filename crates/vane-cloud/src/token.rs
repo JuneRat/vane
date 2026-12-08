@@ -27,12 +27,12 @@ use std::{
     time::Duration,
 };
 
+use crate::credentials::{CredentialStore, CredentialStoreError, Credentials, StoredCredentials};
 use crate::driver::{DriverError, DriverRegistry, ErrorKind};
 use async_trait::async_trait;
 use time::OffsetDateTime;
 use tokio::sync::Mutex as AsyncMutex;
 use vane_core::{
-    credentials::{CredentialStore, CredentialStoreError, Credentials, StoredCredentials},
     enums::{AccountStatus, DriverKind},
     ids::AccountId,
 };
@@ -292,13 +292,14 @@ impl TokenOrchestrator {
         }
         let stored = self.store.load(account_id).await?;
         if !stored
-            .credentials
+            .credentials()
             .access_token_expired(OffsetDateTime::now_utc())
         {
-            return Ok((stored.credentials, stored.token_version));
+            return Ok(stored.into_parts());
         }
         drop(serialised);
-        self.refresh_locked(account_id, stored.token_version).await
+        self.refresh_locked(account_id, stored.token_version())
+            .await
     }
 
     /// Run `op` with valid credentials, applying the §5.2 state machine to
@@ -402,15 +403,15 @@ impl TokenOrchestrator {
                 } => {
                     // Not throttling until the stored version proves it.
                     let latest = self.store.load(account_id).await?;
-                    if latest.token_version != version_used {
+                    if latest.token_version() != version_used {
                         tracing::info!(account = %account_id, "40140117 with advanced token_version: replaying with the winner's tokens, no cooldown");
-                        version_used = latest.token_version;
+                        version_used = latest.token_version();
                         match gated_attempt(
                             self,
                             account_id,
                             &admission,
                             &op,
-                            latest.credentials.clone(),
+                            latest.credentials().clone(),
                         )
                         .await?
                         {
@@ -625,16 +626,16 @@ impl TokenOrchestrator {
         // a concurrent winner — an access token can be refused by 115 while
         // still looking unexpired (kicked by a newer login).
         let changed = match reason {
-            RefreshReason::Version(expected) => latest.token_version != expected,
+            RefreshReason::Version(expected) => latest.token_version() != expected,
             RefreshReason::Rejected(rejected) => {
-                latest.credentials.access_token().expose() != rejected.access_token().expose()
+                latest.credentials().access_token().expose() != rejected.access_token().expose()
             }
         };
         if changed {
-            return Ok((latest.credentials, latest.token_version));
+            return Ok(latest.into_parts());
         }
-        if latest.token_version >= i64::MAX as u64 {
-            return Err(CredentialStoreError::InvalidVersion(latest.token_version).into());
+        if latest.token_version() >= i64::MAX as u64 {
+            return Err(CredentialStoreError::InvalidVersion(latest.token_version()).into());
         }
         if let Some(until) = self.directory.refresh_cooldown_until(account_id).await?
             && until > OffsetDateTime::now_utc()
@@ -650,7 +651,7 @@ impl TokenOrchestrator {
             journal.preflight()?;
         }
         // Outside any transaction: the stateless refresh call.
-        let refreshed = match driver.refresh(latest.credentials.refresh_token()).await {
+        let refreshed = match driver.refresh(latest.credentials().refresh_token()).await {
             Ok(t) => t,
             Err(DriverError::Upstream {
                 kind: ErrorKind::ReauthRequired,
@@ -669,8 +670,8 @@ impl TokenOrchestrator {
             }) => {
                 // Re-read: if someone else advanced the version, adopt theirs.
                 let after = self.store.load(account_id).await?;
-                if after.token_version != latest.token_version {
-                    return Ok((after.credentials, after.token_version));
+                if after.token_version() != latest.token_version() {
+                    return Ok(after.into_parts());
                 }
                 let until = OffsetDateTime::now_utc() + duration(self.cfg.refresh_cooldown);
                 self.directory
@@ -700,13 +701,14 @@ impl TokenOrchestrator {
             refreshed.access_token.clone(),
             refreshed.refresh_token.clone(),
             now + time::Duration::seconds(i64::try_from(refreshed.expires_in).unwrap_or(7200)),
-            latest.credentials.refresh_token_expires_at(),
+            latest.credentials().refresh_token_expires_at(),
         )
         .map_err(|e| CredentialStoreError::Backend(Box::new(e)))?;
         // The pair handed back is always coherent with its version: our own
         // fresh pair under the version it was stored at, or — when another
         // writer won the CAS — that winner's pair under the winner's version.
-        self.persist(account_id, latest.token_version, fresh).await
+        self.persist(account_id, latest.token_version(), fresh)
+            .await
     }
 
     /// CAS-persist fresh tokens with bounded retries and report the pair to
@@ -749,7 +751,7 @@ impl TokenOrchestrator {
                     // Another writer won the race; its tokens are at least as
                     // new and are what everyone will refresh from.
                     let winner = self.pending_winner(account_id, &pending).await?;
-                    return Ok((winner.credentials, winner.token_version));
+                    return Ok(winner.into_parts());
                 }
                 Err(CredentialStoreError::NotFound(id)) => {
                     self.clear_pending(account_id, &pending)?;
@@ -810,7 +812,7 @@ impl TokenOrchestrator {
         pending: &PendingPersist,
     ) -> OrchestratorResult<StoredCredentials> {
         match self.store.load(id).await {
-            Ok(winner) if winner.token_version > pending.expected_version => {
+            Ok(winner) if winner.token_version() > pending.expected_version => {
                 self.clear_pending(id, pending)?;
                 Ok(winner)
             }
@@ -860,7 +862,7 @@ impl TokenOrchestrator {
             Err(CredentialStoreError::VersionConflict { .. }) => {
                 vane_core::metrics::token("cas_conflict");
                 let winner = self.pending_winner(account_id, &p).await?;
-                Ok(Some((winner.credentials, winner.token_version)))
+                Ok(Some(winner.into_parts()))
             }
             Err(CredentialStoreError::NotFound(id)) => {
                 self.clear_pending(account_id, &p)?;

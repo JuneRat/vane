@@ -35,10 +35,8 @@ use arc_swap::ArcSwap;
 
 use async_trait::async_trait;
 use sqlx::PgPool;
-use vane_core::{
-    credentials::{CredentialStore, Credentials},
-    ids::{AccountId, TaskId},
-};
+use vane_cloud::credentials::{CredentialStore, Credentials};
+use vane_core::ids::{AccountId, TaskId};
 use vane_db::{LockDomain, PgAdvisoryLockGuard, PgLockManager};
 use vane_drivers::DriverRegistry;
 

@@ -42,9 +42,9 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use tokio::sync::Mutex as AsyncMutex;
+use vane_cloud::{account::RateLimits, credentials::Credentials};
 use vane_core::{
-    credentials::Credentials,
-    entity::{RateLimits, SyncTask},
+    entity::SyncTask,
     enums::{DriverKind, FileCategory, QuotaClass, SyncRunMode, SyncRunStatus},
     ids::{AccountId, FileId, SyncRunId, TaskId},
     path::validate_relative_path,

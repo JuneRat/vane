@@ -476,8 +476,11 @@ async fn stop_during_token_rotation_preserves_the_new_credentials() {
     );
     let store = vane_db::PgCredentialStore::new(pool.clone(), Arc::clone(&app.key));
     let saved = store.load(account).await.unwrap();
-    assert_eq!(saved.credentials.access_token().expose(), "AT-AFTER-STOP");
-    assert_eq!(saved.credentials.refresh_token().expose(), "RT-AFTER-STOP");
+    assert_eq!(saved.credentials().access_token().expose(), "AT-AFTER-STOP");
+    assert_eq!(
+        saved.credentials().refresh_token().expose(),
+        "RT-AFTER-STOP"
+    );
     assert_eq!(fx.storage.refresh_calls(), 1);
     delete_manual_fixture_task(&pool, task).await;
     accounts::delete(&pool, account).await.unwrap();

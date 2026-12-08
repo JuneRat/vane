@@ -1,6 +1,8 @@
 //! Shared account access, credential lifecycle, resource admission and identity observation.
 pub mod account;
+pub mod credentials;
 pub mod driver;
+pub mod model;
 pub mod quota;
 pub mod quota_config;
 pub mod token;

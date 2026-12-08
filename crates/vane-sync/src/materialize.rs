@@ -176,7 +176,9 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<MaterializeOutcome> {
         let before = ctx.stats_snapshot();
         if let Err(e) = sync_item(ctx, item, &index, &mut taken).await {
             match e {
-                e @ (SyncError::Db(_) | SyncError::Core(_)) => return Err(e),
+                e @ (SyncError::Db(_) | SyncError::Core(_) | SyncError::AccountInvariant(_)) => {
+                    return Err(e);
+                }
                 e => {
                     tracing::error!(file_id = %item.file_id, rel = %item.remote_rel_path, error = %e, "materialising file failed");
                     ctx.record_fs_error();

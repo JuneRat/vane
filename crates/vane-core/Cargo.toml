@@ -21,7 +21,6 @@ unicode-normalization = "0.1"
 toml = "0.8"
 time = { version = "0.3", features = ["std", "formatting", "parsing"] }
 uuid = { version = "1", features = ["v7", "serde"] }
-async-trait = "0.1"
 regex = "1"
 
 [dev-dependencies]

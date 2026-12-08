@@ -102,51 +102,56 @@ async fn playback_observation_is_admin_only_and_filters_removed_routes() {
 #[tokio::test]
 #[ignore]
 async fn task_options_api_retains_omitted_policy_and_rejects_invalid_input() {
-    let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool).await;
-    let account = create_account(&fx.app, &format!("filters-{}", fx.tag)).await;
-    let (_, id) = create_task(&fx.app, account, format!("{}/lib", fx.root()), None).await;
-    let uri = format!("/api/v1/sync-tasks/{id}");
-    let options = json!({"exclude_dirs":["Extras"],"min_video_bytes":1,"download_nfo":false});
-    let (code, body) = admin_call(
-        fx.app.clone(),
-        "PATCH",
-        &uri,
-        Some(TOKEN),
-        Some(json!({"sync_options":options})),
-    )
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        // Configuration assertions own dispatch; no periodic worker may allocate a run.
+        vane_server::library::suspend_for_test(&fx.app).await;
+        let account = create_account(&fx.app, &format!("filters-{}", fx.tag)).await;
+        let (_, id) = create_task(&fx.app, account, format!("{}/lib", fx.root()), None).await;
+        let uri = format!("/api/v1/sync-tasks/{id}");
+        let options = json!({"exclude_dirs":["Extras"],"min_video_bytes":1,"download_nfo":false});
+        let (code, body) = admin_call(
+            fx.app.clone(),
+            "PATCH",
+            &uri,
+            Some(TOKEN),
+            Some(json!({"sync_options":options})),
+        )
+        .await;
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(body["sync_options"]["exclude_dirs"], json!(["Extras"]));
+        assert_eq!(body["sync_options"]["download_images"], true);
+        let (code, body) = admin_call(
+            fx.app.clone(),
+            "PATCH",
+            &uri,
+            Some(TOKEN),
+            Some(json!({"name":format!("renamed-{}",fx.tag)})),
+        )
+        .await;
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(body["sync_options"]["download_nfo"], false);
+        for invalid in [
+            json!({"exclude_dirs":["../"]}),
+            json!({"min_video_bytes":1099511627777u64}),
+            json!({"unknown":true}),
+        ] {
+            assert!(matches!(
+                admin_call(
+                    fx.app.clone(),
+                    "PATCH",
+                    &uri,
+                    Some(TOKEN),
+                    Some(json!({"sync_options":invalid}))
+                )
+                .await
+                .0,
+                400 | 422
+            ));
+        }
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
     .await;
-    assert_eq!(code, 200, "{body}");
-    assert_eq!(body["sync_options"]["exclude_dirs"], json!(["Extras"]));
-    assert_eq!(body["sync_options"]["download_images"], true);
-    let (code, body) = admin_call(
-        fx.app.clone(),
-        "PATCH",
-        &uri,
-        Some(TOKEN),
-        Some(json!({"name":format!("renamed-{}",fx.tag)})),
-    )
-    .await;
-    assert_eq!(code, 200, "{body}");
-    assert_eq!(body["sync_options"]["download_nfo"], false);
-    for invalid in [
-        json!({"exclude_dirs":["../"]}),
-        json!({"min_video_bytes":1099511627777u64}),
-        json!({"unknown":true}),
-    ] {
-        assert!(matches!(
-            admin_call(
-                fx.app.clone(),
-                "PATCH",
-                &uri,
-                Some(TOKEN),
-                Some(json!({"sync_options":invalid}))
-            )
-            .await
-            .0,
-            400 | 422
-        ));
-    }
 }
 
 #[tokio::test]

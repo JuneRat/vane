@@ -353,7 +353,7 @@ async fn recovery_retains_requests_until_explicit_cancel_and_never_refreshes_old
 #[tokio::test]
 #[ignore]
 async fn recovery_keeps_pending_credentials_without_replaying_after_restart_or_read() {
-    use vane_core::credentials::CredentialStore;
+    use vane_cloud::credentials::CredentialStore;
     event_cases::with_event_database(|pool| async move {
         let (fx, account, _) = checked_task(&pool).await;
         let store = vane_db::PgCredentialStore::new(pool.clone(), fx.app.key.clone());
@@ -370,9 +370,9 @@ async fn recovery_keeps_pending_credentials_without_replaying_after_restart_or_r
         let path = format!("{}/token-recovery/{account}.pending",fx.root());
         let journal = std::fs::read(&path).unwrap();
         let fx = held_restart(&pool,fx).await;
-        assert_eq!(store.load(account).await.unwrap().token_version,before.token_version);
+        assert_eq!(store.load(account).await.unwrap().token_version(),before.token_version());
         assert_eq!(admin_call(fx.app.clone(),"GET",&uri,Some(TOKEN),None).await.0,200);
-        assert_eq!(store.load(account).await.unwrap().token_version,before.token_version);
+        assert_eq!(store.load(account).await.unwrap().token_version(),before.token_version());
         assert_eq!(std::fs::read(&path).unwrap(),journal);
         let view = review(&fx.app).await;
         assert_eq!(view["ready"],false);

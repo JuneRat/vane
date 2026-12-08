@@ -22,8 +22,8 @@ pub mod organizer_write;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use vane_cloud::credentials::Credentials;
 use vane_core::{
-    credentials::Credentials,
     enums::DriverKind,
     ids::{FileId, PlayKey, Sha1Hex},
     secret::SecretString,

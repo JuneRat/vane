@@ -3,10 +3,8 @@
 use std::collections::HashMap;
 
 use time::OffsetDateTime;
-use vane_core::{
-    credentials::Credentials,
-    ids::{FileId, PlayKey, Sha1Hex},
-};
+use vane_cloud::credentials::Credentials;
+use vane_core::ids::{FileId, PlayKey, Sha1Hex};
 
 use super::{
     error,

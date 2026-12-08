@@ -7,6 +7,8 @@ use vane_drivers::DriverError;
 /// Everything the sync engine can fail with.
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
+    #[error("account domain: {0}")]
+    AccountInvariant(#[from] vane_cloud::account::AccountInvariantError),
     #[error("background sync admission: {0}")]
     Capacity(#[from] vane_jobs::capacity::AdmissionError),
     /// The registered path no longer proves ownership of the current object.

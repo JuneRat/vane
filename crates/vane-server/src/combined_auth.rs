@@ -7,9 +7,8 @@ use std::{
 };
 use time::OffsetDateTime;
 use uuid::Uuid;
-use vane_core::{
-    credentials::Credentials, crypto::RowAad, entity::Account, enums::DriverKind, ids::AccountId,
-};
+use vane_cloud::{account::Account, credentials::Credentials};
+use vane_core::{crypto::RowAad, enums::DriverKind, ids::AccountId};
 use vane_db::{
     LockDomain,
     repos::{

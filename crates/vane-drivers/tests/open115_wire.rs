@@ -5,7 +5,8 @@
 use std::sync::Arc;
 
 use time::OffsetDateTime;
-use vane_core::{credentials::Credentials, enums::DriverKind, ids::FileId, secret::SecretString};
+use vane_cloud::credentials::Credentials;
+use vane_core::{enums::DriverKind, ids::FileId, secret::SecretString};
 use vane_drivers::{
     DriverError, DriverRegistry, ErrorKind, ListPage, Open115Driver, StorageDriver,
     open115::{Open115Bases, Pkce, PollStatus},

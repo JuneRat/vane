@@ -63,8 +63,8 @@ use std::{
 use common::*;
 use sqlx::{ConnectOptions, PgPool};
 use time::format_description::well_known::Rfc3339;
+use vane_cloud::credentials::CredentialStore;
 use vane_core::{
-    credentials::CredentialStore,
     enums::{SyncRunMode, SyncRunStatus},
     ids::{AccountId, TaskId},
 };
@@ -557,8 +557,8 @@ async fn device_flow_creates_or_reauthorizes_only_after_confirmation() {
     let creds = CredentialStore::load(&store, AccountId::from_uuid(id.parse().unwrap()))
         .await
         .unwrap();
-    assert_eq!(creds.credentials.access_token().expose(), "AT-NEW");
-    assert_eq!(creds.token_version, 1);
+    assert_eq!(creds.credentials().access_token().expose(), "AT-NEW");
+    assert_eq!(creds.token_version(), 1);
 
     // Re-authorization targets the same row: REAUTH_REQUIRED → ACTIVE, version 2.
     accounts::set_status(
@@ -673,234 +673,236 @@ async fn device_flow_creates_or_reauthorizes_only_after_confirmation() {
 #[tokio::test]
 #[ignore]
 async fn sync_tasks_validate_roots_and_freeze_ownership_after_records() {
-    let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool).await;
-    // Manual admission verifies the configured remote root before persisting.
-    *fx.storage.ancestors.lock().unwrap() = Some(vec![(
-        "100".into(),
-        vec![
-            ("0".into(), String::new()),
-            ("50".into(), "media".into()),
-            ("100".into(), "movies".into()),
-        ],
-    )]);
-    let app = &fx.app;
-    let account = create_account(app, &format!("acct-{}", fx.tag)).await;
-    let account2 = create_account(app, &format!("acct2-{}", fx.tag)).await;
-    let root = fx.root();
-    let create = |local: String, remote: String, account: AccountId| {
-        let app = Arc::clone(app);
-        async move {
-            admin_call(
-                app,
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        // Configuration assertions own dispatch; no periodic worker may allocate a run.
+        vane_server::library::suspend_for_test(&fx.app).await;
+        // Manual admission verifies the configured remote root before persisting.
+        *fx.storage.ancestors.lock().unwrap() = Some(vec![(
+            "100".into(),
+            vec![
+                ("0".into(), String::new()),
+                ("50".into(), "media".into()),
+                ("100".into(), "movies".into()),
+            ],
+        )]);
+        let app = &fx.app;
+        let account = create_account(app, &format!("acct-{}", fx.tag)).await;
+        let account2 = create_account(app, &format!("acct2-{}", fx.tag)).await;
+        let root = fx.root();
+        let create = |local: String, remote: String, account: AccountId| {
+            let app = Arc::clone(app);
+            async move {
+                admin_call(
+                    app,
+                    "POST",
+                    "/api/v1/sync-tasks",
+                    Some(TOKEN),
+                    Some(serde_json::json!({
+                        "name": format!("t-{}", uuid::Uuid::now_v7().simple()),
+                        "account_id": account.as_uuid(),
+                        "remote_root_id": "100",
+                        "remote_root_path": remote,
+                        "local_root": local
+                    })),
+                )
+                .await
+            }
+        };
+        // Disjoint roots are accepted (the roots are created on disk first).
+        std::fs::create_dir_all(format!("{root}/a")).unwrap();
+        let (status, a) = create(format!("{root}/a"), "/media/movies".to_owned(), account).await;
+        assert_eq!(status, 201, "{a}");
+        let a_id = a["id"].as_str().unwrap().to_owned();
+        // Same / nested local root → 409.
+        for local in [
+            format!("{root}/a"),
+            format!("{root}/a/sub"),
+            root.to_string(),
+        ] {
+            let (status, b) = create(local.clone(), "/other".to_owned(), account).await;
+            assert_eq!(status, 409, "{local}: {b}");
+        }
+        // Same account, overlapping remote root → 409.
+        for remote in ["/media/movies/sub", "/media", "/media/movies"] {
+            let (status, b) = create(
+                format!("{root}/b-{}", uuid::Uuid::now_v7().simple()),
+                remote.to_owned(),
+                account,
+            )
+            .await;
+            assert_eq!(status, 409, "{remote}: {b}");
+        }
+        // Field problems are 400s, not 409s — only root overlap is a conflict.
+        for (what, body) in [
+            ("empty name", serde_json::json!({ "name": "  " })),
+            (
+                "relative local_root",
+                serde_json::json!({ "local_root": "media/a" }),
+            ),
+            (
+                "local_root with ..",
+                serde_json::json!({ "local_root": format!("{root}/a/../b") }),
+            ),
+            (
+                "relative remote_root_path",
+                serde_json::json!({ "remote_root_path": "movies" }),
+            ),
+            (
+                "max_component_bytes below 32",
+                serde_json::json!({ "max_component_bytes": 16 }),
+            ),
+        ] {
+            let mut req = serde_json::json!({
+                "name": format!("t-{}", uuid::Uuid::now_v7().simple()),
+                "account_id": account.as_uuid(),
+                "remote_root_id": "100",
+                "remote_root_path": "/media/other",
+                "local_root": format!("{root}/c-{}", uuid::Uuid::now_v7().simple())
+            });
+            for (k, v) in body.as_object().unwrap() {
+                req[k] = v.clone();
+            }
+            let (status, b) = admin_call(
+                Arc::clone(app),
                 "POST",
                 "/api/v1/sync-tasks",
                 Some(TOKEN),
-                Some(serde_json::json!({
-                    "name": format!("t-{}", uuid::Uuid::now_v7().simple()),
-                    "account_id": account.as_uuid(),
-                    "remote_root_id": "100",
-                    "remote_root_path": remote,
-                    "local_root": local
-                })),
+                Some(req),
             )
-            .await
+            .await;
+            assert_eq!(status, 400, "{what}: {b}");
+            assert_eq!(b["error"]["code"], "bad_request", "{what}: {b}");
         }
-    };
-    // Disjoint roots are accepted (the roots are created on disk first).
-    std::fs::create_dir_all(format!("{root}/a")).unwrap();
-    let (status, a) = create(format!("{root}/a"), "/media/movies".to_owned(), account).await;
-    assert_eq!(status, 201, "{a}");
-    let a_id = a["id"].as_str().unwrap().to_owned();
-    // Same / nested local root → 409.
-    for local in [
-        format!("{root}/a"),
-        format!("{root}/a/sub"),
-        root.to_string(),
-    ] {
-        let (status, b) = create(local.clone(), "/other".to_owned(), account).await;
-        assert_eq!(status, 409, "{local}: {b}");
-    }
-    // Same account, overlapping remote root → 409.
-    for remote in ["/media/movies/sub", "/media", "/media/movies"] {
-        let (status, b) = create(
-            format!("{root}/b-{}", uuid::Uuid::now_v7().simple()),
-            remote.to_owned(),
-            account,
-        )
-        .await;
-        assert_eq!(status, 409, "{remote}: {b}");
-    }
-    // Field problems are 400s, not 409s — only root overlap is a conflict.
-    for (what, body) in [
-        ("empty name", serde_json::json!({ "name": "  " })),
-        (
-            "relative local_root",
-            serde_json::json!({ "local_root": "media/a" }),
-        ),
-        (
-            "local_root with ..",
-            serde_json::json!({ "local_root": format!("{root}/a/../b") }),
-        ),
-        (
-            "relative remote_root_path",
-            serde_json::json!({ "remote_root_path": "movies" }),
-        ),
-        (
-            "max_component_bytes below 32",
-            serde_json::json!({ "max_component_bytes": 16 }),
-        ),
-    ] {
-        let mut req = serde_json::json!({
-            "name": format!("t-{}", uuid::Uuid::now_v7().simple()),
-            "account_id": account.as_uuid(),
-            "remote_root_id": "100",
-            "remote_root_path": "/media/other",
-            "local_root": format!("{root}/c-{}", uuid::Uuid::now_v7().simple())
-        });
-        for (k, v) in body.as_object().unwrap() {
-            req[k] = v.clone();
-        }
-        let (status, b) = admin_call(
+        // Account PATCH validates before writing: an empty name changes nothing.
+        let (status, before) = admin_call(
             Arc::clone(app),
-            "POST",
-            "/api/v1/sync-tasks",
+            "GET",
+            "/api/v1/accounts",
             Some(TOKEN),
-            Some(req),
+            None,
         )
         .await;
-        assert_eq!(status, 400, "{what}: {b}");
-        assert_eq!(b["error"]["code"], "bad_request", "{what}: {b}");
-    }
-    // Account PATCH validates before writing: an empty name changes nothing.
-    let (status, before) = admin_call(
-        Arc::clone(app),
-        "GET",
-        "/api/v1/accounts",
-        Some(TOKEN),
-        None,
-    )
-    .await;
-    assert_eq!(status, 200);
-    let name_before = before
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["id"] == account.as_uuid().to_string())
-        .and_then(|a| a["name"].as_str())
-        .unwrap()
-        .to_owned();
-    for (body, code) in [
-        (serde_json::json!({ "name": "" }), 400),
-        (serde_json::json!({ "name": "x".repeat(129) }), 400),
-        (serde_json::json!({ "list_qps": -1.0 }), 400),
-        (serde_json::json!({ "status": "ZOMBIE" }), 400),
-    ] {
-        let (status, err) = admin_call(
+        assert_eq!(status, 200);
+        let name_before = before
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == account.as_uuid().to_string())
+            .and_then(|a| a["name"].as_str())
+            .unwrap()
+            .to_owned();
+        for (body, code) in [
+            (serde_json::json!({ "name": "" }), 400),
+            (serde_json::json!({ "name": "x".repeat(129) }), 400),
+            (serde_json::json!({ "list_qps": -1.0 }), 400),
+            (serde_json::json!({ "status": "ZOMBIE" }), 400),
+        ] {
+            let (status, err) = admin_call(
+                Arc::clone(app),
+                "PATCH",
+                &format!("/api/v1/accounts/{}", account.as_uuid()),
+                Some(TOKEN),
+                Some(body),
+            )
+            .await;
+            assert_eq!(status, code, "{err}");
+        }
+        let (_, after) = admin_call(
+            Arc::clone(app),
+            "GET",
+            "/api/v1/accounts",
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        let row = after
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == account.as_uuid().to_string())
+            .unwrap();
+        assert_eq!(row["name"], name_before, "no partial write");
+        assert_eq!(row["status"], "ACTIVE");
+        // Disabled tasks retain requests; force permits an explicit one-shot run.
+        let (status, _) = admin_call(
             Arc::clone(app),
             "PATCH",
-            &format!("/api/v1/accounts/{}", account.as_uuid()),
+            &format!("/api/v1/sync-tasks/{a_id}"),
             Some(TOKEN),
-            Some(body),
+            Some(serde_json::json!({ "enabled": false })),
         )
         .await;
-        assert_eq!(status, code, "{err}");
-    }
-    let (_, after) = admin_call(
-        Arc::clone(app),
-        "GET",
-        "/api/v1/accounts",
-        Some(TOKEN),
-        None,
-    )
-    .await;
-    let row = after
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["id"] == account.as_uuid().to_string())
+        assert_eq!(status, 200);
+        let (status, body) = admin_call(
+            Arc::clone(app),
+            "POST",
+            &format!("/api/v1/sync-tasks/{a_id}/run"),
+            Some(TOKEN),
+            Some(serde_json::json!({"directory":"/"})),
+        )
+        .await;
+        assert_eq!(status, 202, "{body}");
+        vane_db::repos::library_requests::cancel(
+            &app.pool,
+            body["request_id"].as_str().unwrap().parse().unwrap(),
+        )
+        .await
         .unwrap();
-    assert_eq!(row["name"], name_before, "no partial write");
-    assert_eq!(row["status"], "ACTIVE");
-    // Disabled tasks retain requests; force permits an explicit one-shot run.
-    let (status, _) = admin_call(
-        Arc::clone(app),
-        "PATCH",
-        &format!("/api/v1/sync-tasks/{a_id}"),
-        Some(TOKEN),
-        Some(serde_json::json!({ "enabled": false })),
-    )
-    .await;
-    assert_eq!(status, 200);
-    let (status, body) = admin_call(
-        Arc::clone(app),
-        "POST",
-        &format!("/api/v1/sync-tasks/{a_id}/run"),
-        Some(TOKEN),
-        Some(serde_json::json!({"directory":"/"})),
-    )
-    .await;
-    assert_eq!(status, 202, "{body}");
-    vane_db::repos::library_requests::cancel(
-        &app.pool,
-        body["request_id"].as_str().unwrap().parse().unwrap(),
-    )
-    .await
-    .unwrap();
-    let (status, body) = admin_call(
-        Arc::clone(app),
-        "POST",
-        &format!("/api/v1/sync-tasks/{a_id}/run"),
-        Some(TOKEN),
-        Some(serde_json::json!({ "force": true, "directory":"/" })),
-    )
-    .await;
-    assert_eq!(status, 202, "{body}");
-    library_cases::wait_state(
-        app,
-        body["request_id"].as_str().unwrap().parse().unwrap(),
-        vane_library::State::Succeeded,
-    )
-    .await;
-    let (status, _) = admin_call(
-        Arc::clone(app),
-        "PATCH",
-        &format!("/api/v1/sync-tasks/{a_id}"),
-        Some(TOKEN),
-        Some(serde_json::json!({ "enabled": true })),
-    )
-    .await;
-    assert_eq!(status, 200);
-    // Another account may use the same remote root.
-    std::fs::create_dir_all(format!("{root}/b")).unwrap();
-    let (status, b) = create(format!("{root}/b"), "/media/movies".to_owned(), account2).await;
-    assert_eq!(status, 201, "{b}");
-    let b_id = b["id"].as_str().unwrap().to_owned();
+        let (status, body) = admin_call(
+            Arc::clone(app),
+            "POST",
+            &format!("/api/v1/sync-tasks/{a_id}/run"),
+            Some(TOKEN),
+            Some(serde_json::json!({ "force": true, "directory":"/" })),
+        )
+        .await;
+        assert_eq!(status, 202, "{body}");
+        library_cases::wait_state(
+            app,
+            body["request_id"].as_str().unwrap().parse().unwrap(),
+            vane_library::State::Succeeded,
+        )
+        .await;
+        let (status, _) = admin_call(
+            Arc::clone(app),
+            "PATCH",
+            &format!("/api/v1/sync-tasks/{a_id}"),
+            Some(TOKEN),
+            Some(serde_json::json!({ "enabled": true })),
+        )
+        .await;
+        assert_eq!(status, 200);
+        // Another account may use the same remote root.
+        std::fs::create_dir_all(format!("{root}/b")).unwrap();
+        let (status, b) = create(format!("{root}/b"), "/media/movies".to_owned(), account2).await;
+        assert_eq!(status, 201, "{b}");
+        let b_id = b["id"].as_str().unwrap().to_owned();
 
-    // Ownership is mutable while the task has no records.
-    std::fs::create_dir_all(format!("{root}/b2")).unwrap();
-    let (status, body) = admin_call(
-        Arc::clone(app),
-        "PATCH",
-        &format!("/api/v1/sync-tasks/{b_id}"),
-        Some(TOKEN),
-        Some(serde_json::json!({ "local_root": format!("{root}/b2") })),
-    )
-    .await;
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(body["local_root"], format!("{root}/b2"));
+        // Ownership is mutable while the task has no records.
+        std::fs::create_dir_all(format!("{root}/b2")).unwrap();
+        let (status, body) = admin_call(
+            Arc::clone(app),
+            "PATCH",
+            &format!("/api/v1/sync-tasks/{b_id}"),
+            Some(TOKEN),
+            Some(serde_json::json!({ "local_root": format!("{root}/b2") })),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["local_root"], format!("{root}/b2"));
 
-    // Records freeze ownership: mutable fields still pass, ownership → 409.
-    sync_runs::start(
-        &pool,
-        TaskId::from_uuid(a_id.parse().unwrap()),
-        SyncRunMode::Full,
-        0,
-        0,
-    )
-    .await
-    .unwrap();
-    let (status, body) = admin_call(
+        // Records freeze ownership: mutable fields still pass, ownership → 409.
+        sync_runs::start(
+            &pool,
+            TaskId::from_uuid(a_id.parse().unwrap()),
+            SyncRunMode::Full,
+            0,
+            0,
+        )
+        .await
+        .unwrap();
+        let (status, body) = admin_call(
         Arc::clone(app),
         "PATCH",
         &format!("/api/v1/sync-tasks/{a_id}"),
@@ -908,83 +910,88 @@ async fn sync_tasks_validate_roots_and_freeze_ownership_after_records() {
         Some(serde_json::json!({ "name": format!("renamed-{}", fx.tag), "soft_delete_scans": 3 })),
     )
     .await;
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(body["name"], format!("renamed-{}", fx.tag));
-    assert_eq!(body["has_records"], true);
-    for (field, value) in [
-        ("account_id", serde_json::json!(account2.as_uuid())),
-        ("remote_root_id", serde_json::json!("999")),
-        ("remote_root_path", serde_json::json!("/elsewhere")),
-        ("local_root", serde_json::json!(format!("{root}/moved"))),
-    ] {
-        let (status, body) = admin_call(
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["name"], format!("renamed-{}", fx.tag));
+        assert_eq!(body["has_records"], true);
+        for (field, value) in [
+            ("account_id", serde_json::json!(account2.as_uuid())),
+            ("remote_root_id", serde_json::json!("999")),
+            ("remote_root_path", serde_json::json!("/elsewhere")),
+            ("local_root", serde_json::json!(format!("{root}/moved"))),
+        ] {
+            let (status, body) = admin_call(
+                Arc::clone(app),
+                "PATCH",
+                &format!("/api/v1/sync-tasks/{a_id}"),
+                Some(TOKEN),
+                Some(serde_json::json!({ field: value })),
+            )
+            .await;
+            assert_eq!(status, 409, "{field}: {body}");
+            assert!(
+                body["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("immutable"),
+                "{body}"
+            );
+        }
+        // An account with tasks cannot be deleted.
+        let (status, _) = admin_call(
             Arc::clone(app),
-            "PATCH",
-            &format!("/api/v1/sync-tasks/{a_id}"),
+            "DELETE",
+            &format!("/api/v1/accounts/{}", account.as_uuid()),
             Some(TOKEN),
-            Some(serde_json::json!({ field: value })),
+            None,
         )
         .await;
-        assert_eq!(status, 409, "{field}: {body}");
-        assert!(
-            body["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("immutable"),
-            "{body}"
-        );
-    }
-    // An account with tasks cannot be deleted.
-    let (status, _) = admin_call(
-        Arc::clone(app),
-        "DELETE",
-        &format!("/api/v1/accounts/{}", account.as_uuid()),
-        Some(TOKEN),
-        None,
-    )
+        assert_eq!(status, 409);
+        // Retirement keeps the task identity and root ownership.
+        let (status, _) = admin_call(
+            Arc::clone(app),
+            "DELETE",
+            &format!("/api/v1/sync-tasks/{b_id}"),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(status, 204);
+        let (status, retired) = admin_call(
+            Arc::clone(app),
+            "GET",
+            &format!("/api/v1/sync-tasks/{b_id}"),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{retired}");
+        assert_eq!(retired["enabled"], false);
+        assert!(retired["retired_at"].is_string(), "{retired}");
+        assert_eq!(retired["local_root"], format!("{root}/b2"));
+        assert_eq!(retired["remote_root_path"], "/media/movies");
+        let (status, b) = create(format!("{root}/b2"), "/media/movies".to_owned(), account2).await;
+        assert_eq!(status, 409, "{b}");
+        let (status, _) = admin_call(
+            Arc::clone(app),
+            "DELETE",
+            &format!("/api/v1/accounts/{}", account2.as_uuid()),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(status, 409);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
     .await;
-    assert_eq!(status, 409);
-    // Retirement keeps the task identity and root ownership.
-    let (status, _) = admin_call(
-        Arc::clone(app),
-        "DELETE",
-        &format!("/api/v1/sync-tasks/{b_id}"),
-        Some(TOKEN),
-        None,
-    )
-    .await;
-    assert_eq!(status, 204);
-    let (status, retired) = admin_call(
-        Arc::clone(app),
-        "GET",
-        &format!("/api/v1/sync-tasks/{b_id}"),
-        Some(TOKEN),
-        None,
-    )
-    .await;
-    assert_eq!(status, 200, "{retired}");
-    assert_eq!(retired["enabled"], false);
-    assert!(retired["retired_at"].is_string(), "{retired}");
-    assert_eq!(retired["local_root"], format!("{root}/b2"));
-    assert_eq!(retired["remote_root_path"], "/media/movies");
-    let (status, b) = create(format!("{root}/b2"), "/media/movies".to_owned(), account2).await;
-    assert_eq!(status, 409, "{b}");
-    let (status, _) = admin_call(
-        Arc::clone(app),
-        "DELETE",
-        &format!("/api/v1/accounts/{}", account2.as_uuid()),
-        Some(TOKEN),
-        None,
-    )
-    .await;
-    assert_eq!(status, 409);
 }
 
 #[tokio::test]
 #[ignore]
 async fn concurrent_task_root_registration_is_serialized_for_create_and_patch() {
-    let Some(pool) = pg().await else { return };
+    event_cases::with_event_database(|pool| async move {
     let fx = fixture(&pool).await;
+    // Configuration assertions own dispatch; no periodic worker may allocate a run.
+    vane_server::library::suspend_for_test(&fx.app).await;
     let app = Arc::clone(&fx.app);
     let account = create_account(&app, &format!("root-race-{}", fx.tag)).await;
     let root = fx.root();
@@ -1085,6 +1092,8 @@ async fn concurrent_task_root_registration_is_serialized_for_create_and_patch() 
         statuses.contains(&409),
         "{statuses:?}: {first:?} {second:?}"
     );
+    fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
 }
 
 #[tokio::test]
@@ -1734,245 +1743,251 @@ async fn full_cron_is_rejected_and_legacy_values_never_dispatch() {
 #[tokio::test]
 #[ignore]
 async fn incremental_cron_shares_the_cron_contract_and_watermark_is_read_only() {
-    let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool).await;
-    let app = &fx.app;
-    let account = create_account(app, &format!("acct-{}", fx.tag)).await;
-    set_listing(&fx.storage, vec![]);
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let app = &fx.app;
+        // This case checks configuration and read-only watermarks. The persistent
+        // worker now observes incremental schedules; dispatch and busy behavior
+        // are covered separately, so it must not race these PATCH assertions.
+        vane_server::library::suspend_for_test(app).await;
+        let account = create_account(app, &format!("acct-{}", fx.tag)).await;
+        set_listing(&fx.storage, vec![]);
 
-    // Creation accepts the incremental schedule under the same contract: a
-    // 5-field expression is stored normalised, the full-scan schedule stays
-    // NULL, and a fresh task reports a NULL watermark (never a 1970 epoch).
-    // A dedicated account: the main task below also takes root `/`, and two
-    // `/` roots on one account are a 409.
-    let inc_account = create_account(app, &format!("acct-inc-{}", fx.tag)).await;
-    let inc_root = format!("{}/lib-inc", fx.root());
-    std::fs::create_dir_all(&inc_root).unwrap();
-    let created = |name: &str, expr: &str, root: &str| {
-        admin_call(
-            Arc::clone(app),
-            "POST",
-            "/api/v1/sync-tasks",
-            Some(TOKEN),
-            Some(serde_json::json!({
-                "name": name,
-                "account_id": inc_account.as_uuid(),
-                "remote_root_id": "0",
-                "remote_root_path": "/",
-                "local_root": root,
-                "incremental_cron_expr": expr
-            })),
-        )
-    };
-    // Garbage at creation is a 400 that names the offending key. It runs
-    // before the valid POST on purpose: root governance precedes field
-    // validation, and a second `/` root for the same account would be a 409.
-    let (status, err) = created(&format!("t-bad-{}", fx.tag), "every tuesday", &inc_root).await;
-    assert_eq!(status, 400, "{err}");
-    let message = err["error"]["message"].as_str().unwrap();
-    assert!(message.contains("incremental_cron_expr"), "{message}");
-    assert!(
-        !message.contains(" cron_expr "),
-        "must not blame cron_expr: {message}"
-    );
-    assert!(
-        sync_tasks::list_for_account(&pool, inc_account)
+        // Creation accepts the incremental schedule under the same contract: a
+        // 5-field expression is stored normalised, the full-scan schedule stays
+        // NULL, and a fresh task reports a NULL watermark (never a 1970 epoch).
+        // A dedicated account: the main task below also takes root `/`, and two
+        // `/` roots on one account are a 409.
+        let inc_account = create_account(app, &format!("acct-inc-{}", fx.tag)).await;
+        let inc_root = format!("{}/lib-inc", fx.root());
+        std::fs::create_dir_all(&inc_root).unwrap();
+        let created = |name: &str, expr: &str, root: &str| {
+            admin_call(
+                Arc::clone(app),
+                "POST",
+                "/api/v1/sync-tasks",
+                Some(TOKEN),
+                Some(serde_json::json!({
+                    "name": name,
+                    "account_id": inc_account.as_uuid(),
+                    "remote_root_id": "0",
+                    "remote_root_path": "/",
+                    "local_root": root,
+                    "incremental_cron_expr": expr
+                })),
+            )
+        };
+        // Garbage at creation is a 400 that names the offending key. It runs
+        // before the valid POST on purpose: root governance precedes field
+        // validation, and a second `/` root for the same account would be a 409.
+        let (status, err) = created(&format!("t-bad-{}", fx.tag), "every tuesday", &inc_root).await;
+        assert_eq!(status, 400, "{err}");
+        let message = err["error"]["message"].as_str().unwrap();
+        assert!(message.contains("incremental_cron_expr"), "{message}");
+        assert!(
+            !message.contains(" cron_expr "),
+            "must not blame cron_expr: {message}"
+        );
+        assert!(
+            sync_tasks::list_for_account(&pool, inc_account)
+                .await
+                .unwrap()
+                .is_empty(),
+            "nothing was created"
+        );
+
+        let (status, task) = created(&format!("t-inc-{}", fx.tag), "*/15 * * * *", &inc_root).await;
+        assert_eq!(status, 201, "{task}");
+        assert_eq!(task["incremental_cron_expr"], "0 */15 * * * *");
+        assert!(task["cron_expr"].is_null(), "{task}");
+        assert!(task["incremental_watermark"].is_null(), "{task}");
+        let inc_id: uuid::Uuid = task["id"].as_str().unwrap().parse().unwrap();
+        let row = sync_tasks::get_row(&pool, TaskId::from_uuid(inc_id))
             .await
             .unwrap()
-            .is_empty(),
-        "nothing was created"
-    );
+            .unwrap();
+        assert_eq!(row.incremental_cron_expr.as_deref(), Some("0 */15 * * * *"));
+        assert_eq!(row.cron_expr, None);
 
-    let (status, task) = created(&format!("t-inc-{}", fx.tag), "*/15 * * * *", &inc_root).await;
-    assert_eq!(status, 201, "{task}");
-    assert_eq!(task["incremental_cron_expr"], "0 */15 * * * *");
-    assert!(task["cron_expr"].is_null(), "{task}");
-    assert!(task["incremental_watermark"].is_null(), "{task}");
-    let inc_id: uuid::Uuid = task["id"].as_str().unwrap().parse().unwrap();
-    let row = sync_tasks::get_row(&pool, TaskId::from_uuid(inc_id))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(row.incremental_cron_expr.as_deref(), Some("0 */15 * * * *"));
-    assert_eq!(row.cron_expr, None);
-
-    let (t, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
-    let patch = |body: serde_json::Value| {
-        let app = Arc::clone(app);
-        async move {
+        let (t, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
+        let patch = |body: serde_json::Value| {
+            let app = Arc::clone(app);
+            async move {
+                admin_call(
+                    app,
+                    "PATCH",
+                    &format!("/api/v1/sync-tasks/{id}"),
+                    Some(TOKEN),
+                    Some(body),
+                )
+                .await
+            }
+        };
+        let get = || async {
             admin_call(
-                app,
-                "PATCH",
+                Arc::clone(app),
+                "GET",
                 &format!("/api/v1/sync-tasks/{id}"),
                 Some(TOKEN),
-                Some(body),
+                None,
             )
             .await
-        }
-    };
-    let get = || async {
-        admin_call(
+        };
+
+        // The familiar 5-field form normalises exactly like `cron_expr`, and a
+        // fresh task reports a NULL watermark (never a 1970 epoch).
+        let (status, task) =
+            patch(serde_json::json!({ "incremental_cron_expr": "*/10 * * * *" })).await;
+        assert_eq!(status, 200, "{task}");
+        assert_eq!(task["incremental_cron_expr"], "0 */10 * * * *");
+        assert_eq!(
+            task["cron_expr"],
+            serde_json::Value::Null,
+            "full-scan schedule untouched"
+        );
+        assert_eq!(task["incremental_watermark"], serde_json::Value::Null);
+        // Garbage is refused before anything is written.
+        let (status, err) =
+            patch(serde_json::json!({ "incremental_cron_expr": "every tuesday" })).await;
+        assert_eq!(status, 400, "{err}");
+        let (status, err) = patch(serde_json::json!({ "incremental_cron_expr": "* * * *" })).await;
+        assert_eq!(status, 400, "4 fields: {err}");
+        let (_, task) = get().await;
+        assert_eq!(
+            task["incremental_cron_expr"], "0 */10 * * * *",
+            "unchanged by refused patches"
+        );
+
+        // The two keys are independent: clearing `cron_expr` never touches the
+        // incremental schedule, and `null` on the incremental key clears only it.
+        // (`cron_expr` is deliberately never given a value in this test: a sibling
+        // test asserts the database-wide cron-cache count, which only ever looks
+        // at `cron_expr`.)
+        let (status, task) = patch(serde_json::json!({ "cron_expr": null })).await;
+        assert_eq!(status, 200, "{task}");
+        assert_eq!(
+            task["incremental_cron_expr"], "0 */10 * * * *",
+            "clearing cron_expr leaves the incremental schedule alone: {task}"
+        );
+        assert!(task["cron_expr"].is_null(), "{task}");
+        let (status, task) = patch(serde_json::json!({ "incremental_cron_expr": null })).await;
+        assert_eq!(status, 200, "{task}");
+        assert!(task["incremental_cron_expr"].is_null(), "{task}");
+        let row = sync_tasks::get_row(&pool, t).await.unwrap().unwrap();
+        assert_eq!(
+            row.incremental_cron_expr, None,
+            "cleared in the database too"
+        );
+        assert_eq!(row.cron_expr, None);
+        assert_eq!(row.incremental_watermark, None);
+
+        // The watermark is advanced only by its dedicated statement and then shows
+        // up RFC 3339-encoded; a PATCH never resets it.
+        let wm = time::OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
+        assert!(
+            sync_tasks::update_incremental_watermark(&pool, t, wm)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !sync_tasks::update_incremental_watermark(&pool, t, wm - time::Duration::seconds(1))
+                .await
+                .unwrap(),
+            "older candidates never move the cursor"
+        );
+        let (status, task) =
+            patch(serde_json::json!({ "incremental_cron_expr": "0 */5 * * * *" })).await;
+        assert_eq!(status, 200, "{task}");
+        assert_eq!(
+            task["incremental_watermark"],
+            wm.format(&Rfc3339).unwrap(),
+            "read-only, monotonic, survives PATCH"
+        );
+        let row = sync_tasks::get_row(&pool, t).await.unwrap().unwrap();
+        assert_eq!(row.incremental_watermark, Some(wm));
+        assert_eq!(row.incremental_cron_expr.as_deref(), Some("0 */5 * * * *"));
+        // An account's quota_config is PATCHed key-by-key onto the stored value
+        // and echoed back as the same flat eight-key shape.
+        let (status, acct) = admin_call(
             Arc::clone(app),
-            "GET",
-            &format!("/api/v1/sync-tasks/{id}"),
+            "PATCH",
+            &format!("/api/v1/accounts/{}", account.as_uuid()),
             Some(TOKEN),
-            None,
+            Some(serde_json::json!({ "qpm": 30, "p0_reserve_ratio": 0.5 })),
         )
-        .await
-    };
+        .await;
+        assert_eq!(status, 200, "{acct}");
+        let limits = &acct["limits"];
+        assert_eq!(limits["qpm"], 30);
+        assert_eq!(limits["p0_reserve_ratio"], 0.5);
+        assert_eq!(
+            limits["list_qps"], 1.0,
+            "untouched keys keep their stored value"
+        );
+        assert_eq!(limits["downurl_qps"], 2.0);
+        assert_eq!(limits["qph"], 1200);
+        assert_eq!(limits["sync_cooldown_secs"], 1800);
+        assert_eq!(limits["playback_cooldown_secs"], 60);
+        assert_eq!(limits.as_object().unwrap().len(), 8);
+        let (status, err) = admin_call(
+            Arc::clone(app),
+            "PATCH",
+            &format!("/api/v1/accounts/{}", account.as_uuid()),
+            Some(TOKEN),
+            Some(serde_json::json!({ "p0_reserve_ratio": 0.1 })),
+        )
+        .await;
+        assert_eq!(status, 400, "below the 35% floor: {err}");
+        let stored = accounts::get(&pool, account).await.unwrap().unwrap();
+        assert_eq!(
+            stored.quota_config["p0_reserve_ratio"], 0.5,
+            "refused patch wrote nothing"
+        );
+        // The request shape is flat: a body modelled on the response is a 400
+        // that names the offending key, not a silent 200 with nothing written.
+        let (status, err) = admin_call(
+            Arc::clone(app),
+            "PATCH",
+            &format!("/api/v1/accounts/{}", account.as_uuid()),
+            Some(TOKEN),
+            Some(serde_json::json!({ "limits": { "qpm": 60 } })),
+        )
+        .await;
+        assert_eq!(status, 400, "{err}");
+        assert_eq!(err["error"]["code"], "bad_request", "{err}");
+        assert!(
+            err["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("\"limits\""),
+            "{err}"
+        );
+        let stored = accounts::get(&pool, account).await.unwrap().unwrap();
+        assert_eq!(
+            stored.quota_config["qpm"], 30,
+            "unchanged by the refused shape"
+        );
+        // The Admin PATCH is live in the governor for the very next admission —
+        // no restart, no SIGHUP (§5.3).
+        let live = app
+            .governor
+            .limits(account)
+            .expect("the PATCH configured the account");
+        assert_eq!((live.qpm(), live.p0_reserve_ratio()), (30, 0.5));
+        assert_eq!(
+            live.list_qps(),
+            1.0,
+            "untouched keys keep their stored value"
+        );
+        assert_eq!(live.downurl_qps(), 2.0);
 
-    // The familiar 5-field form normalises exactly like `cron_expr`, and a
-    // fresh task reports a NULL watermark (never a 1970 epoch).
-    let (status, task) =
-        patch(serde_json::json!({ "incremental_cron_expr": "*/10 * * * *" })).await;
-    assert_eq!(status, 200, "{task}");
-    assert_eq!(task["incremental_cron_expr"], "0 */10 * * * *");
-    assert_eq!(
-        task["cron_expr"],
-        serde_json::Value::Null,
-        "full-scan schedule untouched"
-    );
-    assert_eq!(task["incremental_watermark"], serde_json::Value::Null);
-    // Garbage is refused before anything is written.
-    let (status, err) =
-        patch(serde_json::json!({ "incremental_cron_expr": "every tuesday" })).await;
-    assert_eq!(status, 400, "{err}");
-    let (status, err) = patch(serde_json::json!({ "incremental_cron_expr": "* * * *" })).await;
-    assert_eq!(status, 400, "4 fields: {err}");
-    let (_, task) = get().await;
-    assert_eq!(
-        task["incremental_cron_expr"], "0 */10 * * * *",
-        "unchanged by refused patches"
-    );
-
-    // The two keys are independent: clearing `cron_expr` never touches the
-    // incremental schedule, and `null` on the incremental key clears only it.
-    // (`cron_expr` is deliberately never given a value in this test: a sibling
-    // test asserts the database-wide cron-cache count, which only ever looks
-    // at `cron_expr`.)
-    let (status, task) = patch(serde_json::json!({ "cron_expr": null })).await;
-    assert_eq!(status, 200, "{task}");
-    assert_eq!(
-        task["incremental_cron_expr"], "0 */10 * * * *",
-        "clearing cron_expr leaves the incremental schedule alone: {task}"
-    );
-    assert!(task["cron_expr"].is_null(), "{task}");
-    let (status, task) = patch(serde_json::json!({ "incremental_cron_expr": null })).await;
-    assert_eq!(status, 200, "{task}");
-    assert!(task["incremental_cron_expr"].is_null(), "{task}");
-    let row = sync_tasks::get_row(&pool, t).await.unwrap().unwrap();
-    assert_eq!(
-        row.incremental_cron_expr, None,
-        "cleared in the database too"
-    );
-    assert_eq!(row.cron_expr, None);
-    assert_eq!(row.incremental_watermark, None);
-
-    // The watermark is advanced only by its dedicated statement and then shows
-    // up RFC 3339-encoded; a PATCH never resets it.
-    let wm = time::OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
-    assert!(
-        sync_tasks::update_incremental_watermark(&pool, t, wm)
-            .await
-            .unwrap()
-    );
-    assert!(
-        !sync_tasks::update_incremental_watermark(&pool, t, wm - time::Duration::seconds(1))
-            .await
-            .unwrap(),
-        "older candidates never move the cursor"
-    );
-    let (status, task) =
-        patch(serde_json::json!({ "incremental_cron_expr": "0 */5 * * * *" })).await;
-    assert_eq!(status, 200, "{task}");
-    assert_eq!(
-        task["incremental_watermark"],
-        wm.format(&Rfc3339).unwrap(),
-        "read-only, monotonic, survives PATCH"
-    );
-    let row = sync_tasks::get_row(&pool, t).await.unwrap().unwrap();
-    assert_eq!(row.incremental_watermark, Some(wm));
-    assert_eq!(row.incremental_cron_expr.as_deref(), Some("0 */5 * * * *"));
-    // An account's quota_config is PATCHed key-by-key onto the stored value
-    // and echoed back as the same flat eight-key shape.
-    let (status, acct) = admin_call(
-        Arc::clone(app),
-        "PATCH",
-        &format!("/api/v1/accounts/{}", account.as_uuid()),
-        Some(TOKEN),
-        Some(serde_json::json!({ "qpm": 30, "p0_reserve_ratio": 0.5 })),
-    )
+        // Tidy up the schedule with the worker still suspended.
+        let (status, task) = patch(serde_json::json!({ "incremental_cron_expr": null })).await;
+        assert_eq!(status, 200, "{task}");
+        assert!(task["incremental_cron_expr"].is_null(), "{task}");
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
     .await;
-    assert_eq!(status, 200, "{acct}");
-    let limits = &acct["limits"];
-    assert_eq!(limits["qpm"], 30);
-    assert_eq!(limits["p0_reserve_ratio"], 0.5);
-    assert_eq!(
-        limits["list_qps"], 1.0,
-        "untouched keys keep their stored value"
-    );
-    assert_eq!(limits["downurl_qps"], 2.0);
-    assert_eq!(limits["qph"], 1200);
-    assert_eq!(limits["sync_cooldown_secs"], 1800);
-    assert_eq!(limits["playback_cooldown_secs"], 60);
-    assert_eq!(limits.as_object().unwrap().len(), 8);
-    let (status, err) = admin_call(
-        Arc::clone(app),
-        "PATCH",
-        &format!("/api/v1/accounts/{}", account.as_uuid()),
-        Some(TOKEN),
-        Some(serde_json::json!({ "p0_reserve_ratio": 0.1 })),
-    )
-    .await;
-    assert_eq!(status, 400, "below the 35% floor: {err}");
-    let stored = accounts::get(&pool, account).await.unwrap().unwrap();
-    assert_eq!(
-        stored.quota_config["p0_reserve_ratio"], 0.5,
-        "refused patch wrote nothing"
-    );
-    // The request shape is flat: a body modelled on the response is a 400
-    // that names the offending key, not a silent 200 with nothing written.
-    let (status, err) = admin_call(
-        Arc::clone(app),
-        "PATCH",
-        &format!("/api/v1/accounts/{}", account.as_uuid()),
-        Some(TOKEN),
-        Some(serde_json::json!({ "limits": { "qpm": 60 } })),
-    )
-    .await;
-    assert_eq!(status, 400, "{err}");
-    assert_eq!(err["error"]["code"], "bad_request", "{err}");
-    assert!(
-        err["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("\"limits\""),
-        "{err}"
-    );
-    let stored = accounts::get(&pool, account).await.unwrap().unwrap();
-    assert_eq!(
-        stored.quota_config["qpm"], 30,
-        "unchanged by the refused shape"
-    );
-    // The Admin PATCH is live in the governor for the very next admission —
-    // no restart, no SIGHUP (§5.3).
-    let live = app
-        .governor
-        .limits(account)
-        .expect("the PATCH configured the account");
-    assert_eq!((live.qpm(), live.p0_reserve_ratio()), (30, 0.5));
-    assert_eq!(
-        live.list_qps(),
-        1.0,
-        "untouched keys keep their stored value"
-    );
-    assert_eq!(live.downurl_qps(), 2.0);
-
-    // Tidy up the incremental schedule we set for the watermark check (it is
-    // not scheduler-visible yet, but leave the row as we found it).
-    let (status, task) = patch(serde_json::json!({ "incremental_cron_expr": null })).await;
-    assert_eq!(status, 200, "{task}");
-    assert!(task["incremental_cron_expr"].is_null(), "{task}");
 }
 
 #[tokio::test]
@@ -2008,41 +2023,54 @@ async fn graceful_shutdown_flushes_quota_changed_by_a_draining_run() {
 #[tokio::test]
 #[ignore]
 async fn graceful_shutdown_aborts_long_runs_and_leaves_no_advisory_lock() {
-    let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool).await;
-    let app = &fx.app;
-    let account = create_account(app, &format!("acct-{}", fx.tag)).await;
-    set_listing(&fx.storage, vec![]);
-    set_listing_delay(&fx.storage, Duration::from_secs(30));
-    let (_, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
-    let (status, _) = trigger(app, id).await;
-    assert_eq!(status, 202);
-    assert!(
-        until(
-            || async { app.runs.active() == 1 && lock_held(&pool, id).await },
-            Duration::from_secs(10)
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        // Dispatch the fixed request and observe its actual delayed driver call.
+        vane_server::library::suspend_for_test(&fx.app).await;
+        let app = &fx.app;
+        let account = create_account(app, &format!("acct-{}", fx.tag)).await;
+        set_listing(&fx.storage, vec![]);
+        set_listing_delay(&fx.storage, Duration::from_secs(30));
+        let (_, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
+        fx.storage.listing_calls.lock().unwrap().clear();
+        let (status, body) = trigger(app, id).await;
+        assert_eq!(status, 202, "{body}");
+        let request = body["request_id"].as_str().unwrap().parse().unwrap();
+        vane_server::library::dispatch_for_test(app, request)
+            .await
+            .unwrap();
+        assert!(
+            until(
+                || async {
+                    let entered_listing = !fx.storage.listing_calls.lock().unwrap().is_empty();
+                    entered_listing && app.runs.active() == 1 && lock_held(&pool, id).await
+                },
+                Duration::from_secs(10)
+            )
+            .await,
+            "run never entered the delayed listing under its task lock"
+        );
+        assert_eq!(app.runs.active(), 1, "run in flight");
+        let start = Instant::now();
+        let aborted = app.shutdown(Duration::from_millis(300)).await;
+        assert_eq!(
+            aborted, 1,
+            "the long run was aborted after the grace period"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "shutdown respects the grace bound"
+        );
+        // The aborted guard detached its session; the server releases the lock.
+        let free = until(
+            || async { !lock_held(&pool, id).await },
+            Duration::from_secs(5),
         )
-        .await,
-        "run never entered execution under its task lock"
-    );
-    assert_eq!(app.runs.active(), 1, "run in flight");
-    let start = Instant::now();
-    let aborted = app.shutdown(Duration::from_millis(300)).await;
-    assert_eq!(
-        aborted, 1,
-        "the long run was aborted after the grace period"
-    );
-    assert!(
-        start.elapsed() < Duration::from_secs(5),
-        "shutdown respects the grace bound"
-    );
-    // The aborted guard detached its session; the server releases the lock.
-    let free = until(
-        || async { !lock_held(&pool, id).await },
-        Duration::from_secs(5),
-    )
+        .await;
+        assert!(free, "no advisory lock may survive shutdown");
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
     .await;
-    assert!(free, "no advisory lock may survive shutdown");
 }
 
 #[tokio::test]

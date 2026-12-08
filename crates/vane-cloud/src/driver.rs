@@ -1,10 +1,10 @@
 //! Stateless netdisk ports and typed provider outcomes; no HTTP or database types.
 use std::{collections::HashMap, sync::Arc};
 
+use crate::credentials::Credentials;
 use async_trait::async_trait;
 use time::OffsetDateTime;
 use vane_core::{
-    credentials::Credentials,
     enums::DriverKind,
     ids::{Ext, FileId, PlayKey, Sha1Hex},
     secret::SecretString,

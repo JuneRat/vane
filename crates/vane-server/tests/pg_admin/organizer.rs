@@ -63,7 +63,7 @@ async fn admitted_organizer_preview_waits_for_slow_account_slots() {
             "10".into(),
             vec![sfile("100", "ABP-123-ch.mp4", 4_294_967_296, "slowplay")],
         );
-        let limits = vane_core::entity::RateLimits::new(0.25, 2.0).unwrap();
+        let limits = vane_cloud::account::RateLimits::new(0.25, 2.0).unwrap();
         accounts::set_limits(&pool, account, limits).await.unwrap();
         fx.app.governor.configure_versioned(
             account,

@@ -2,7 +2,8 @@
 //! Only fixed endpoints, singleton IDs and bounded, sanitized observations exist.
 
 use serde::Serialize;
-use vane_core::{credentials::Credentials, ids::FileId};
+use vane_cloud::credentials::Credentials;
+use vane_core::ids::FileId;
 
 use super::{error, http::HttpClient};
 use crate::{DriverError, ErrorKind};

@@ -205,7 +205,7 @@ async fn playback_timeout_does_not_cancel_token_rotation_or_persistence() {
         "the background call remains live"
     );
 
-    wait_for(|| store.current().credentials.access_token().expose() == "NEW").await;
+    wait_for(|| store.current().credentials().access_token().expose() == "NEW").await;
     assert_eq!(driver_refresh_calls(&f.driver), 1);
     wait_for(|| f.resolver.inflight_len() == 0).await;
     assert_eq!(f.resolver.cache_len().await, 1);
@@ -489,9 +489,9 @@ async fn refresh_throttling_pauses_sync_for_the_account_policy_without_a_quota_i
     let mut info = MockDirectory::active(account);
     info = info.with_policy(
         vane_cloud::quota::PolicyRevision::new(2).unwrap(),
-        vane_core::entity::RateLimits::from_params(vane_core::entity::QuotaParams {
+        vane_cloud::account::RateLimits::from_params(vane_cloud::account::QuotaParams {
             sync_cooldown_secs: 317,
-            ..vane_core::entity::QuotaParams::DEFAULT
+            ..vane_cloud::account::QuotaParams::DEFAULT
         })
         .unwrap(),
     );
@@ -755,6 +755,6 @@ async fn fetch_side_auth_expired_refreshes_once_and_replays() {
         2,
         "one replay with the refreshed pair"
     );
-    assert_eq!(f.store.current().token_version, 2);
+    assert_eq!(f.store.current().token_version(), 2);
     assert!(!f.dir.status_recorded(AccountStatus::ReauthRequired));
 }

@@ -27,9 +27,10 @@ use std::{
 
 use common::*;
 use time::OffsetDateTime;
+use vane_cloud::account::Account;
 use vane_core::crypto::MasterKey;
 use vane_core::{
-    entity::{Account, BudgetThresholds, DeleteBudget, SyncTask},
+    entity::{BudgetThresholds, DeleteBudget, SyncTask},
     enums::{FileCategory, FileStatus, PendingDeleteResolution, SyncRunStatus},
 };
 use vane_db::repos::{accounts, media_files, pending_deletes, sync_runs, sync_tasks};

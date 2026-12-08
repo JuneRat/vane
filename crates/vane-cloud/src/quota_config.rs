@@ -1,7 +1,8 @@
 //! Account quota persistence format; validated through the domain constructor.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use vane_core::entity::{QuotaParams, RateLimits};
+
+use crate::account::{QuotaParams, RateLimits};
 /// `accounts.quota_config`. Every key defaults, so a Phase 1 row — `{}`, or
 /// `{"list_qps": …, "downurl_qps": …}` written before the Phase 2 keys
 /// existed — decodes without a rewrite, and a Phase 2 row read by older code
@@ -72,8 +73,8 @@ impl QuotaConfigJson {
     }
 
     /// Decode into domain limits (validates every field).
-    pub fn to_limits(self) -> Result<RateLimits, vane_core::CoreError> {
-        Ok(self.to_params().validate()?)
+    pub fn to_limits(self) -> Result<RateLimits, crate::model::AccountInvariantError> {
+        self.to_params().validate()
     }
 
     /// As a JSONB value.

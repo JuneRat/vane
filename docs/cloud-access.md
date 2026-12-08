@@ -4,7 +4,7 @@
 
 ## 职责与调用链
 
-`vane-cloud` 拥有账号快照、115 用户身份校验、驱动窄端口、凭据刷新状态机、账号 governor 和全局发送闸门。它只依赖 `vane-core` 与通用 `vane-jobs`，不接收 SQL、HTTP 客户端或文件系统句柄。`vane-drivers` 实现无状态网盘 HTTP；`vane-db` 实现凭据和身份存储；server 装配 PostgreSQL 会话锁、加密日志和进程生命周期。
+`vane-cloud` 拥有账号实体与快照、115 用户身份校验、凭据实体与存储端口、驱动窄端口、凭据刷新状态机、账号 governor 和全局发送闸门。它只依赖 `vane-core` 与通用 `vane-jobs`，不接收 SQL、HTTP 客户端或文件系统句柄。`vane-drivers` 实现无状态网盘 HTTP；`vane-db` 实现凭据和身份存储；server 装配 PostgreSQL 会话锁、加密日志和进程生命周期。
 
 | 调用方 | 实际账号访问 | 共享事实与保护 |
 | --- | --- | --- |
@@ -15,15 +15,19 @@
 | Cookie 事件/扫码与授权 | EventClient/Open115 HTTP 使用同一 Traffic | Cookie 与 OpenAPI 分别持久化；不因 Cookie 失效开放另一身份；事件 429 写同一账号同步冷却 |
 | 附属文件下载 | CDN Fetcher 使用同一 Traffic | 受总量和 content 速率约束；客户端收到 302 后的 CDN 流量不经过 Vane |
 
-生产装配只创建一个 governor、Traffic 与刷新状态机；服务克隆共享内部锁、pending 轮换、运行注册表和配额。旧导出路径只重导出同一实现，不创建第二套状态。新增业务不得创建私有刷新器或 governor。
+生产装配只创建一个 governor、Traffic 与刷新状态机；服务克隆共享内部锁、pending 轮换、运行注册表和配额。仍保留的旧导出路径只重导出同一实现，不创建第二套状态；core 的账号与凭据导出已经移除。新增业务不得创建私有刷新器或 governor。
 
 ## 窄端口与不变量
+
+账号实体 `Account`、输入 `AccountParams`、受检配额 `RateLimits/QuotaParams` 及类型化 `AccountInvariantError` 归属 cloud；core 不再导出账号或凭据实现。新账号使用配额版本 1，数据库还原保留原受检版本，插入已还原实体也保留该版本。配额默认值由 `QuotaParams::DEFAULT` 提供，JSON codec 与 governor 不再各自维护默认值。
+
+`Credentials` 与 `CredentialStore` 归属 cloud。`StoredCredentials` 字段私有，构造要求 token_version 在 `1..=i64::MAX`，提供借用和显式消费接口；参与 CAS 编排时连同版本消费，只读调用可显式仅取凭据。数据库凭据读取和账号还原复用该入口。凭据不提供通用 serde 序列化，只能显式生成待加密明文。凭据 JSON 与存储 backend 的 Display 返回固定安全信息，底层 source 仅保留给类型化错误链；不能通过展示错误链输出敏感明文。各适配器和调用方已改用 cloud 类型，没有保留 core 别名或独立快照实现。
 
 `AccountDirectory` 返回由 `AccountFacts` 构造的只读 `AccountInfo`；账号 ID、状态、driver 类型、限额及冷却均使用现有受检类型。Token 服务拒绝目录返回的账号 ID 与请求账号不一致。115 用户身份由 `UserIdentity` 校验，保留原 1–32 位十进制字符串契约与精确比较；不经过浮点数、路径或昵称推断。重新授权和数据库身份还原复用同一规则，持久绑定仍以当前 token_version 及事务复核为准。
 
 `StorageDriver` 的列表、详情、取链和刷新端口及其结果/错误归属 cloud；Open115 将自己的 wire `path[]` 转成端口实体。`RefreshControl` 提供恢复准入和账号刷新锁，`RefreshLease` 明确释放会话；`RotationJournal` 在收到新凭据后同步保存/校验/移除恢复记录。`PendingPersist` 私有封装并校验原版本；JSON quota codec 与 governor 快照使用同一事实源。
 
-账号状态在初次加载、等待刷新锁后以及每次配额等待完成后、发送操作前复核。等待中停用账号拒绝发送；等待中轮换凭据遇到确定鉴权拒绝时采用已保存赢家，不重复刷新。上游错误码仍按原确定性状态机处理，日志不输出上游原始消息。
+Token 编排器在初次加载、等待刷新锁后以及每次配额等待完成后、发送操作前复核账号状态。等待中停用账号拒绝发送；等待中轮换凭据遇到确定鉴权拒绝时采用已保存赢家，不重复刷新。上游错误码仍按原确定性状态机处理，日志不输出上游原始消息。同步和 Cookie 事件的等待后复核仍按实际调用链单独审视，不以 Token 编排器的保证替代这些适配器的验证。
 
 刷新按账号互斥与 PostgreSQL 会话锁串行，锁后重读版本。外部刷新不在数据库事务内执行；新凭据保留原 refresh_token 绝对到期时间。CAS 冲突采用已保存赢家；失败先同步加密日志并保留 pending，再有界重试。调用方取消不取消已发出的受管刷新；停止关闭刷新准入并使用统一退出期限。`jobs::RunRegistry` 只管理任务所有权和退出，不判断轮换成功或恢复资格。
 

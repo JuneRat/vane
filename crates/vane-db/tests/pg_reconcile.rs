@@ -9,8 +9,9 @@
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
+use vane_cloud::account::Account;
 use vane_core::{
-    entity::{Account, SyncTask},
+    entity::SyncTask,
     enums::{DriverKind, SyncRunMode, SyncRunStatus},
     ids::{AccountId, FileId, TaskId},
     secret::SecretString,
@@ -41,7 +42,7 @@ async fn crashed_run(pool: &PgPool) -> (TaskId, Uuid, PgAdvisoryLockGuard) {
     let account = Account::register(
         &format!("acct-{}", tag()),
         DriverKind::Open115,
-        vane_core::credentials::Credentials::new(
+        vane_cloud::credentials::Credentials::new(
             SecretString::new("access"),
             SecretString::new("refresh"),
             now + time::Duration::hours(2),

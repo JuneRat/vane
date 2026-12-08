@@ -2,7 +2,7 @@
 
 更新日期：2026-12-08。本页概括重设计开始前已经记录的系统行为，用于定位现有能力；目标架构与实施顺序见[原型重设计](prototype-architecture-redesign.md)，当前进度见[项目状态](status.md)。R1–R2 的[持久入库请求](library-requests.md)、R3 的[目录观察和清理](library-reconciliation.md)及[media 域](media-integration.md)分别记录本地增量。
 
-接续路线第 5 项的现行账号职责见[共享 cloud](cloud-access.md)：刷新、配额、发送闸门与账号端口已迁入 cloud；server 保留基础设施装配。本文其他部分仍按各专题标明的实现批次解释。
+接续路线第 5 项的现行账号职责见[共享 cloud](cloud-access.md)：账号/凭据实体与端口、刷新、配额和发送闸门已迁入 cloud；core 不再拥有账号或凭据实现，server 保留基础设施装配。本文其他部分仍按各专题标明的实现批次解释。
 
 ## 产品与主链路
 

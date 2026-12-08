@@ -10,9 +10,10 @@ use std::{
     time::Duration,
 };
 
+use crate::credentials::Credentials;
 use crate::driver::{DriverError, ErrorKind};
 use crate::quota::{Channel, Domain, QuotaGovernor, domain_of};
-use vane_core::{credentials::Credentials, ids::AccountId};
+use vane_core::ids::AccountId;
 
 use crate::{
     account::{AccountDirectory, AccountInfo},

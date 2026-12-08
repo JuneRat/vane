@@ -17,9 +17,10 @@ use std::{
     time::Duration,
 };
 use tokio::net::TcpListener;
+use vane_cloud::account::Account;
 use vane_core::{
     config::StaticConfig,
-    entity::{Account, SyncTask},
+    entity::SyncTask,
     enums::DriverKind,
     ids::{FileId, TaskId},
 };

@@ -40,10 +40,11 @@ use std::{
 };
 
 use super::quota_config::QuotaConfigJson;
+use crate::account::RateLimits;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use vane_core::{entity::RateLimits, enums::QuotaClass, ids::AccountId};
+use vane_core::{enums::QuotaClass, ids::AccountId};
 
 /// API channel a request hits — selects the QPS bucket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1313,7 +1314,8 @@ fn snapshot_json(a: &Acct, now: Duration) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vane_core::entity::QuotaParams;
+
+    use crate::account::QuotaParams;
 
     #[test]
     fn live_rate_changes_do_not_mint_an_immediate_admission() {

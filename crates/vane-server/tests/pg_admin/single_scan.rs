@@ -443,14 +443,14 @@ async fn confirm(wire: &MockServer) {
 }
 async fn pinned(fx: &Fixture, pool: &PgPool) -> AccountId {
     let now = time::OffsetDateTime::now_utc();
-    let credentials = vane_core::credentials::Credentials::new(
+    let credentials = vane_cloud::credentials::Credentials::new(
         vane_core::secret::SecretString::new("AT-OLD"),
         vane_core::secret::SecretString::new("RT-OLD"),
         now + time::Duration::hours(2),
         now + time::Duration::days(365),
     )
     .unwrap();
-    let account = vane_core::entity::Account::register(
+    let account = vane_cloud::account::Account::register(
         "original",
         vane_core::enums::DriverKind::Open115,
         credentials,

@@ -4,8 +4,8 @@
 use std::{collections::HashMap, fs::File, path::Path, sync::Arc};
 
 use rustix::fs::{self, FlockOperation, Mode, OFlags};
+use vane_cloud::credentials::Credentials;
 use vane_core::{
-    credentials::Credentials,
     crypto::{MasterKey, RowAad},
     ids::AccountId,
 };

@@ -114,8 +114,9 @@ async fn serve(
 }
 
 async fn seed_observation(app: &Arc<App>, local: &std::path::Path) -> uuid::Uuid {
+    use vane_cloud::account::Account;
     use vane_core::{
-        entity::{Account, SyncTask},
+        entity::SyncTask,
         enums::{DriverKind, SyncRunStatus},
         ids::FileId,
     };

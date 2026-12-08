@@ -13,9 +13,8 @@ use std::{
 
 use time::OffsetDateTime;
 use uuid::Uuid;
-use vane_core::{
-    credentials::Credentials, crypto::MasterKey, entity::Account, enums::DriverKind, ids::AccountId,
-};
+use vane_cloud::{account::Account, credentials::Credentials};
+use vane_core::{crypto::MasterKey, enums::DriverKind, ids::AccountId};
 use vane_db::{
     DbError,
     repos::accounts::{self, Reauth},

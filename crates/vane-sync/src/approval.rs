@@ -23,8 +23,8 @@ use std::sync::Arc;
 use serde::Serialize;
 use time::OffsetDateTime;
 use uuid::Uuid;
+use vane_cloud::credentials::Credentials;
 use vane_core::{
-    credentials::Credentials,
     entity::{MediaFile, SyncTask},
     enums::{DriverKind, FileStatus, PendingDeleteResolution},
     ids::{MediaFileId, PendingDeleteId, SyncRunId, TaskId},
@@ -250,7 +250,7 @@ impl SyncEngine {
                 .drivers
                 .get(driver_kind)
                 .ok_or_else(|| SyncError::NoDriver(driver_kind.to_string()))?;
-            let limits: vane_core::entity::RateLimits =
+            let limits: vane_cloud::account::RateLimits =
                 serde_json::from_value::<QuotaConfigJson>(account.quota_config.clone())
                     .map_err(|e| SyncError::Inconsistent(format!("accounts.quota_config: {e}")))?
                     .to_limits()?;

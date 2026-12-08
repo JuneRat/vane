@@ -13,9 +13,11 @@ use std::{
 
 use async_trait::async_trait;
 use time::OffsetDateTime;
-use vane_core::{
+use vane_cloud::{
+    account::RateLimits,
     credentials::{CredentialStore, CredentialStoreError, Credentials, StoredCredentials},
-    entity::RateLimits,
+};
+use vane_core::{
     enums::{AccountStatus, DriverKind, IpScope},
     ids::{AccountId, PlayKey, TaskId},
     secret::SecretString,
@@ -69,6 +71,11 @@ impl MemoryStore {
             always_fail: Mutex::new(false),
         })
     }
+    pub fn set_version(&self, version: u64) {
+        let mut slot = self.inner.lock().unwrap();
+        let current = slot.as_mut().unwrap();
+        *current = StoredCredentials::new(current.credentials().clone(), version).unwrap();
+    }
     pub fn current(&self) -> StoredCredentials {
         self.inner.lock().unwrap().clone().unwrap()
     }
@@ -76,8 +83,7 @@ impl MemoryStore {
     pub fn external_refresh(&self, c: Credentials) {
         let mut g = self.inner.lock().unwrap();
         let cur = g.as_mut().unwrap();
-        cur.token_version += 1;
-        cur.credentials = c;
+        *cur = StoredCredentials::new(c, cur.token_version() + 1).unwrap();
     }
 }
 
@@ -122,14 +128,13 @@ impl CredentialStore for MemoryStore {
         }
         let mut g = self.inner.lock().unwrap();
         let cur = g.as_mut().ok_or(CredentialStoreError::NotFound(id))?;
-        if cur.token_version != expected_version {
+        if cur.token_version() != expected_version {
             return Err(CredentialStoreError::VersionConflict {
                 account_id: id,
                 expected_version,
             });
         }
-        cur.token_version += 1;
-        cur.credentials = c.clone();
+        *cur = StoredCredentials::new(c.clone(), cur.token_version() + 1)?;
         Ok(())
     }
 }

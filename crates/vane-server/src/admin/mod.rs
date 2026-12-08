@@ -24,12 +24,10 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
+use vane_cloud::account::{QuotaParams, RateLimits};
 use vane_core::{
     CoreError,
-    entity::{
-        BudgetThresholds, DeleteBudget, QuotaParams, RateLimits, SyncTask, SyncTaskParams,
-        UpstreamUrl,
-    },
+    entity::{BudgetThresholds, DeleteBudget, SyncTask, SyncTaskParams, UpstreamUrl},
     enums::{AccountStatus, DriverKind, IpScope, SyncRunMode, SyncRunStatus},
     ids::{AccountId, FileId, MediaServerId, TaskId},
     path::{LocalRoot, RemotePath, validate_relative_path},

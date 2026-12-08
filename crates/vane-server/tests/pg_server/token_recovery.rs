@@ -1,5 +1,6 @@
 use super::*;
-use vane_core::credentials::CredentialStore;
+
+use vane_cloud::credentials::CredentialStore;
 
 #[tokio::test]
 #[ignore]
@@ -49,7 +50,7 @@ async fn encrypted_recovery_replays_real_postgres_cas_after_write_timeout() {
     .with_recovery(root.path(), key.clone())
     .unwrap();
     assert_eq!(
-        o.refresh_rejected(account.id(), &before.credentials)
+        o.refresh_rejected(account.id(), before.credentials())
             .await
             .unwrap()
             .access_token()
@@ -63,8 +64,8 @@ async fn encrypted_recovery_replays_real_postgres_cas_after_write_timeout() {
     blocker.rollback().await.unwrap();
     let store = Arc::new(PgCredentialStore::new(pool.clone(), key.clone()));
     assert_eq!(
-        store.load(account.id()).await.unwrap().token_version,
-        before.token_version
+        store.load(account.id()).await.unwrap().token_version(),
+        before.token_version()
     );
     let restarted = TokenOrchestrator::new(
         store.clone(),
@@ -77,8 +78,8 @@ async fn encrypted_recovery_replays_real_postgres_cas_after_write_timeout() {
     .unwrap();
     restarted.recover_pending().await.unwrap();
     let after = store.load(account.id()).await.unwrap();
-    assert_eq!(after.token_version, before.token_version + 1);
-    assert_eq!(after.credentials.access_token().expose(), "PG_NEW");
+    assert_eq!(after.token_version(), before.token_version() + 1);
+    assert_eq!(after.credentials().access_token().expose(), "PG_NEW");
     assert_eq!(driver.refresh_calls(), 1);
     assert_eq!(
         std::fs::read_dir(root.path().join("token-recovery"))

@@ -4,8 +4,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use sqlx::PgPool;
+use vane_cloud::credentials::{
+    CredentialStore, CredentialStoreError, Credentials, StoredCredentials,
+};
 use vane_core::{
-    credentials::{CredentialStore, CredentialStoreError, Credentials, StoredCredentials},
     crypto::{MasterKey, RowAad},
     ids::AccountId,
 };

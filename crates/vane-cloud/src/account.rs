@@ -1,9 +1,9 @@
 //! Account resource facts and storage port, independent of HTTP and PostgreSQL.
+pub use crate::model::{Account, AccountInvariantError, AccountParams, QuotaParams, RateLimits};
 use crate::quota::PolicyRevision;
 use async_trait::async_trait;
 use time::OffsetDateTime;
 use vane_core::{
-    entity::RateLimits,
     enums::{AccountStatus, DriverKind, IpScope},
     ids::AccountId,
 };

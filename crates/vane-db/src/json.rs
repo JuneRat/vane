@@ -117,7 +117,8 @@ pub fn path_prefix_map_from_value(v: &Value) -> Result<Vec<PathPrefixMapping>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vane_core::entity::{QuotaParams, RateLimits};
+
+    use vane_cloud::account::{QuotaParams, RateLimits};
 
     #[test]
     fn empty_objects_decode_to_documented_defaults() {

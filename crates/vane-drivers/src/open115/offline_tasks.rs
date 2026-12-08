@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use reqwest::multipart::Form;
 use serde::{Deserialize, Deserializer, de};
 use serde_json::Value;
+use vane_cloud::credentials::Credentials;
 use vane_core::{
-    credentials::Credentials,
     enums::{OfflineClearScope, OfflineTaskStatus},
     ids::{FileId, OfflineTaskHash},
 };

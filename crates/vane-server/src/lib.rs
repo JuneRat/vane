@@ -45,8 +45,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use sqlx::PgPool;
 use time::OffsetDateTime;
+use vane_cloud::credentials::CredentialStoreError;
 use vane_core::{
-    credentials::CredentialStoreError,
     enums::{AccountStatus, DriverKind, IpScope},
     ids::{AccountId, MediaServerId, PlayKey, TaskId},
 };

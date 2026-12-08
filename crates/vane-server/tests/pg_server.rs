@@ -16,9 +16,9 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use common::*;
 use sqlx::PgPool;
+use vane_cloud::account::Account;
 use vane_core::{
     crypto::MasterKey,
-    entity::Account,
     enums::{AccountStatus, DriverKind},
     ids::{AccountId, PlayKey, TaskId},
 };
@@ -139,7 +139,7 @@ async fn account(pool: &PgPool, key: &MasterKey) -> Account {
     accounts::set_limits(
         pool,
         a.id(),
-        vane_core::entity::RateLimits::new(100.0, 100.0).unwrap(),
+        vane_cloud::account::RateLimits::new(100.0, 100.0).unwrap(),
     )
     .await
     .unwrap();
