@@ -20,6 +20,7 @@ test-hooks = ["vane-drivers/test-hooks"]
 organizer-probe = ["vane-drivers/organizer-probe"]
 
 [dependencies]
+vane-media = { path = "../vane-media" }
 vane-core = { path = "../vane-core" }
 vane-cloud = { path = "../vane-cloud" }
 vane-library = { path = "../vane-library" }

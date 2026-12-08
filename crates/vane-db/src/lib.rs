@@ -16,3 +16,5 @@ pub use credential_store::PgCredentialStore;
 pub use error::DbError;
 pub use lock::{LockDomain, PgAdvisoryLockGuard, PgLockManager, lock_key};
 pub use pool::{MIGRATOR, connect, migrate};
+pub mod media_registry;
+pub use media_registry::PgMediaRegistry;

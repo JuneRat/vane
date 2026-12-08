@@ -1,13 +1,14 @@
 use super::*;
 use vane_core::{
     config::{ConfigLayer, ProxyBootstrapConfig},
-    entity::{MediaServer, UpstreamUrl},
-    enums::{QuotaClass, ServerKind},
+    entity::UpstreamUrl,
+    enums::QuotaClass,
     node::NodeId,
     secret::SecretString,
     strm::InternalBase,
 };
 use vane_db::repos::{media_servers, proxy_grants};
+use vane_media::{MediaServer, ServerKind};
 use vane_proxy::{ProxyConfig, ProxyState};
 use vane_server::sidecar::{CoreSidecar, RemoteLinkResolver, SnapshotSync};
 use wiremock::{

@@ -6,6 +6,7 @@
 //! Test-only crate: fixtures and helper functions outside `#[test]` may
 //! `unwrap()` just like the test bodies themselves.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use vane_media::{MediaServer, ServerKind};
 
 use std::{sync::Arc, time::Duration};
 
@@ -15,13 +16,9 @@ use uuid::Uuid;
 use vane_core::{
     credentials::{CredentialStore, CredentialStoreError, Credentials},
     crypto::MasterKey,
-    entity::{
-        Account, MediaFile, MediaServer, QuotaParams, RateLimits, SyncTask, SyncTaskParams,
-        UpstreamUrl,
-    },
+    entity::{Account, MediaFile, QuotaParams, RateLimits, SyncTask, SyncTaskParams, UpstreamUrl},
     enums::{
-        DriverKind, FileCategory, FileStatus, PendingDeleteResolution, ServerKind, SyncRunMode,
-        SyncRunStatus,
+        DriverKind, FileCategory, FileStatus, PendingDeleteResolution, SyncRunMode, SyncRunStatus,
     },
     ids::{AccountId, FileId, MediaFileId, PlayKey, TaskId},
     secret::SecretString,

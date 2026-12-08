@@ -3,12 +3,12 @@
 //! `Host` exact match → same-port explicit fallback (`route_host IS NULL`
 //! instance bound to the port the request arrived on) → default deny. The
 //! table lives behind `ArcSwap` so Admin API writes take effect without a restart.
+use vane_media::{PathPrefixMapping, ServerKind};
 
 use std::{collections::HashSet, sync::Arc};
 
 use vane_core::{
-    entity::{PathPrefixMapping, UpstreamUrl},
-    enums::ServerKind,
+    entity::UpstreamUrl,
     ids::{MediaServerId, TaskId},
     path::LocalRoot,
 };

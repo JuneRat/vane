@@ -22,7 +22,6 @@ pub mod operator;
 pub mod organizer;
 pub mod path;
 pub mod playback_policy;
-pub mod prewarm;
 pub mod secret;
 pub mod strm;
 pub mod sync_options;

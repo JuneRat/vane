@@ -5,10 +5,11 @@
 //! everything else binds `as_str()`.
 
 use std::collections::BTreeSet;
+use vane_media::ServerKind;
 
 use vane_core::enums::{
     AccountStatus, DriverKind, FileCategory, FileStatus, IpScope, OrganizerRunMode,
-    OrganizerRunStatus, PendingDeleteResolution, ServerKind, SyncRunMode, SyncRunStatus,
+    OrganizerRunStatus, PendingDeleteResolution, SyncRunMode, SyncRunStatus,
 };
 
 const MIGRATION: &str = include_str!("../migrations/0001_init.sql");

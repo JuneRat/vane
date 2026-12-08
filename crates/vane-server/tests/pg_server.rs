@@ -196,9 +196,9 @@ async fn pg_lookup_fails_closed_across_accounts_and_directory_writes_land() {
     assert!(driver.download_calls().is_empty());
 
     // Scoped to task 1 → the real row resolves and the link is fetched once.
-    let server = vane_core::entity::MediaServer::register(
+    let server = vane_media::MediaServer::register(
         &format!("server-{}", tag()),
-        vane_core::enums::ServerKind::Emby,
+        vane_media::ServerKind::Emby,
         vane_core::entity::UpstreamUrl::new("http://media.fixture:8096").unwrap(),
         vane_core::secret::SecretString::new("test-key"),
         Some(&format!("{}.fixture", tag())),

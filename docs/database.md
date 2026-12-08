@@ -1,10 +1,10 @@
 # 现有数据库与恢复概览
 
-更新日期：2026-12-07。本页概括重设计前的数据职责和恢复边界。详细字段、索引与原状态转移见[数据库基线](reference/database-baseline.md)；本地 R1 已增加[持久入库请求](library-requests.md#持久化恢复与数据映射)，其余目标见[重设计方案](prototype-architecture-redesign.md)。
+更新日期：2026-12-08。本页概括重设计前的数据职责和恢复边界。详细字段、索引与原状态转移见[数据库基线](reference/database-baseline.md)；本地 R1 已增加[持久入库请求](library-requests.md#持久化恢复与数据映射)，其余目标见[重设计方案](prototype-architecture-redesign.md)。
 
 ## 现有存储范围
 
-现有后端使用 PostgreSQL 18。本地迁移范围已经到 `0001–0026`；“核心 10 表 + 预热表”仅描述早期阶段，不是当前全部持久化内容。
+现有后端使用 PostgreSQL 18。本地迁移范围已经到 `0001–0027`；“核心 10 表 + 预热表”仅描述早期阶段，不是当前全部持久化内容。
 
 | 数据分组 | 主要对象 | 保存的事实 |
 | --- | --- | --- |
@@ -23,6 +23,8 @@
 | 整理审计与交接 | organizer_execution_checkpoints、organizer_execution_controls、organizer_sync_completions、organizer_sync_requests | 控制记录、逐步审计、已完成归档及固定入库请求 |
 
 近期日志、部分播放观测与节点在线状态属于进程内缓存，数据库备份不包含这些观测。
+
+R3 media 域沿用 `media_servers`、`task_media_servers`、`task_prewarm` 和 `prewarm_targets`，没有新增迁移；配置密文和预热策略通过新领域入口还原。分页注册表、刷新回执及当前配置复核见[媒体集成](media-integration.md)。
 
 ## 数据正确性要求
 

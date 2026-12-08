@@ -3,7 +3,8 @@ use crate::error::{DbError, Result};
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
-use vane_core::{ids::TaskId, prewarm::PrewarmPolicy};
+use vane_core::ids::TaskId;
+use vane_media::prewarm::PrewarmPolicy;
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct Record {

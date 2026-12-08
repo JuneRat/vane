@@ -1014,7 +1014,7 @@ async fn jellyfin_dialect_queries_the_unprefixed_oracle_path() {
             roots: vec![(t1, "/media")],
             prefixes: vec![],
         },
-        vane_core::enums::ServerKind::Jellyfin,
+        vane_media::ServerKind::Jellyfin,
     );
     let app = state(config(), vec![jf], resolver.clone()).proxy_router(8097);
 
@@ -1053,7 +1053,7 @@ async fn jellyfin_dialect_queries_the_unprefixed_oracle_path() {
 
 #[tokio::test]
 async fn dialects_keep_multisource_playback_info_and_head_downloads_consistent() {
-    use vane_core::enums::ServerKind;
+    use vane_media::ServerKind;
     for kind in [ServerKind::Emby, ServerKind::Jellyfin] {
         let up = MockServer::start().await;
         let envelope = oracle_json("/media/movies/Movie.strm", MANAGED);

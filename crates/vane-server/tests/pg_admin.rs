@@ -19,6 +19,8 @@ mod library_cases;
 mod lifecycle_cases;
 #[path = "pg_admin/files.rs"]
 mod managed_file_cases;
+#[path = "pg_admin/media.rs"]
+mod media_cases;
 #[path = "pg_admin/observability.rs"]
 mod observability_cases;
 #[path = "pg_admin/offline_quota.rs"]
@@ -2116,10 +2118,13 @@ async fn library_discovery_and_refresh_use_the_bound_dialect_and_key() {
             .0,
             200
         );
-        vane_sync::HttpLibraryNotifier::new(pool.clone(), app.key.clone())
-            .unwrap()
-            .refresh(task)
-            .await;
+        vane_server::media::MediaLibraryNotifier::new(
+            pool.clone(),
+            app.key.clone(),
+            app.media_control.clone(),
+        )
+        .refresh(task)
+        .await;
     }
 }
 

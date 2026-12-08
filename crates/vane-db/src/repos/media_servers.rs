@@ -4,9 +4,9 @@ use sqlx::{Executor, PgConnection, PgPool, Postgres};
 use uuid::Uuid;
 use vane_core::{
     crypto::MasterKey,
-    entity::MediaServer,
     ids::{MediaServerId, TaskId},
 };
+use vane_media::MediaServer;
 
 use crate::{
     error::{DbError, Result},

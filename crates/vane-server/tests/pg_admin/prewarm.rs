@@ -175,10 +175,9 @@ async fn prewarm_both_dialects_skip_complete_and_foreign_resume_and_serialize() 
             let nfo = std::path::PathBuf::from(format!("{}/lib/A.nfo", fx.root()));
             std::fs::write(&nfo, "existing NFO").unwrap();
             let modified = nfo.metadata().unwrap().modified().unwrap();
-            let c = worker::client().unwrap();
             for _ in 0..2 {
                 due(&pool, task).await;
-                worker::step(app, &c, task).await.unwrap();
+                worker::step(app, task).await.unwrap();
             }
             let r = prewarm::get(&pool, task).await.unwrap().unwrap();
             assert_eq!(r.state["status"], "PARTIAL");
@@ -186,7 +185,7 @@ async fn prewarm_both_dialects_skip_complete_and_foreign_resume_and_serialize() 
             assert_eq!(r.state["skipped"], 2);
             assert!(!warmed.load(Ordering::SeqCst));
             due(&pool, task).await;
-            let (a, b) = tokio::join!(worker::step(app, &c, task), worker::step(app, &c, task));
+            let (a, b) = tokio::join!(worker::step(app, task), worker::step(app, task));
             a.unwrap();
             b.unwrap();
             let r = prewarm::get(&pool, task).await.unwrap().unwrap();
@@ -221,7 +220,7 @@ async fn prewarm_both_dialects_skip_complete_and_foreign_resume_and_serialize() 
                 "preflight did not charge a fake driver call"
             );
             due(&pool, task).await;
-            worker::step(app, &c, task).await.unwrap();
+            worker::step(app, task).await.unwrap();
             assert_eq!(
                 prewarm::get(&pool, task).await.unwrap().unwrap().state["status"],
                 "COMPLETED"
@@ -251,9 +250,8 @@ async fn prewarm_waits_for_p0_and_bounds_remote_failures_without_secret_output()
         app.governor
             .try_acquire(account, vane_sync::Channel::Downurl, QuotaClass::Playback)
             .unwrap();
-        let c = worker::client().unwrap();
         due(&pool, task).await;
-        worker::step(app, &c, task).await.unwrap();
+        worker::step(app, task).await.unwrap();
         assert!(up.received_requests().await.unwrap().is_empty());
         assert_eq!(
             prewarm::get(&pool, task).await.unwrap().unwrap().state["status"],
@@ -266,7 +264,7 @@ async fn prewarm_waits_for_p0_and_bounds_remote_failures_without_secret_output()
             .await;
         for _ in 0..3 {
             due(&pool, task).await;
-            worker::step(app, &c, task).await.unwrap();
+            worker::step(app, task).await.unwrap();
         }
         let r = prewarm::get(&pool, task).await.unwrap().unwrap();
         assert_eq!(r.state["status"], "ERROR");
@@ -292,7 +290,7 @@ async fn prewarm_cancellation_releases_lock_and_disabling_fences_inflight_result
         sqlx::query("UPDATE task_prewarm SET state=$2,next_run_at=NOW() WHERE task_id=$1").bind(task.as_uuid()).bind(json!({"offset":2,"status":"RUNNING","server_id":media_servers::bindings_for_task(&pool,task).await.unwrap()[0].media_server_id})).execute(&pool).await.unwrap();
         let a = app.clone();
         let handle =
-            tokio::spawn(async move { worker::step(&a, &worker::client().unwrap(), task).await });
+            tokio::spawn(async move { worker::step(&a, task).await });
         assert!(
             until(
                 || async { warmed.load(Ordering::SeqCst) },
@@ -323,7 +321,7 @@ async fn prewarm_cancellation_releases_lock_and_disabling_fences_inflight_result
         // Recovery reads the persisted cursor; the server already completed its
         // probe, so no second PlaybackInfo is necessary after the worker dies.
         due(&pool, task).await;
-        worker::step(app, &worker::client().unwrap(), task)
+        worker::step(app, task)
             .await
             .unwrap();
         assert_eq!(
@@ -351,7 +349,7 @@ async fn prewarm_cancellation_releases_lock_and_disabling_fences_inflight_result
                 .unwrap()
         );
         due(&pool, task).await;
-        worker::step(app, &worker::client().unwrap(), task)
+        worker::step(app, task)
             .await
             .unwrap();
         assert_eq!(
@@ -389,10 +387,7 @@ async fn prewarm_stops_followup_requests_when_disabled_or_reconfigured_during_pr
                 .await
                 .unwrap();
             let a = app.clone();
-            let handle =
-                tokio::spawn(
-                    async move { worker::step(&a, &worker::client().unwrap(), task).await },
-                );
+            let handle = tokio::spawn(async move { worker::step(&a, task).await });
             assert!(
                 until(
                     || async { warmed.load(Ordering::SeqCst) },
@@ -472,9 +467,8 @@ async fn manual_prewarm_is_durable_serialized_and_preserves_disabled_schedule() 
         assert!(record.manual_requested);
         assert!(!record.enabled);
         assert!(prewarm::due(&pool).await.unwrap().contains(&task));
-        let c = worker::client().unwrap();
         // Independent worker instances consume the same durable flag and cursor.
-        worker::step(app, &c, task).await.unwrap();
+        worker::step(app, task).await.unwrap();
         let record = prewarm::get(&pool, task).await.unwrap().unwrap();
         assert_eq!(record.state["checked"], 1);
         assert_eq!(
@@ -485,7 +479,7 @@ async fn manual_prewarm_is_durable_serialized_and_preserves_disabled_schedule() 
         );
         for _ in 0..3 {
             due(&pool, task).await;
-            worker::step(app, &worker::client().unwrap(), task)
+            worker::step(app, task)
                 .await
                 .unwrap();
         }
@@ -508,7 +502,7 @@ async fn manual_prewarm_is_durable_serialized_and_preserves_disabled_schedule() 
             "manual repeats preserve the probe interval"
         );
         let requests = up.received_requests().await.unwrap().len();
-        worker::step(app, &c, task).await.unwrap();
+        worker::step(app, task).await.unwrap();
         assert_eq!(up.received_requests().await.unwrap().len(), requests);
         admin_call(
             app.clone(),
@@ -533,7 +527,7 @@ async fn manual_prewarm_is_durable_serialized_and_preserves_disabled_schedule() 
                 .0,
             202
         );
-        worker::step(app, &c, task).await.unwrap();
+        worker::step(app, task).await.unwrap();
         let record = prewarm::get(&pool, task).await.unwrap().unwrap();
         assert_eq!(record.state["status"], "PARTIAL");
         assert!(record.enabled);
@@ -573,6 +567,137 @@ async fn manual_prewarm_is_durable_serialized_and_preserves_disabled_schedule() 
             409
         );
         sync_tasks::delete(&pool, task).await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn prewarm_rechecks_configuration_after_waiting_for_read_or_probe_admission() {
+    use vane_media::control::MediaControl;
+    event_cases::with_event_database(|pool| async move {
+        for phase in ["read", "probe"] {
+            let changes = if phase == "read" {
+                ["prewarm", "binding", "server"]
+            } else {
+                ["generation", "binding", "server"]
+            };
+            for change in changes {
+                let fx = fixture(&pool).await;
+                let (task, uri) = setup(&fx).await;
+                let app = &fx.app;
+                let up = MockServer::start().await;
+                bind(app, task, &up, "JELLYFIN").await;
+                settings(app, &uri, 100).await;
+                let server = vane_core::ids::MediaServerId::from_uuid(
+                    media_servers::bindings_for_task(&pool, task).await.unwrap()[0].media_server_id,
+                );
+                sqlx::query("UPDATE task_prewarm SET state=$2,next_run_at=NOW() WHERE task_id=$1")
+                    .bind(task.as_uuid())
+                    .bind(json!({"offset":2,"status":"RUNNING","server_id":server.as_uuid()}))
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                Mock::given(method("GET"))
+                    .and(path("/Items"))
+                    .respond_with(
+                        ResponseTemplate::new(200)
+                            .set_body_json(json!({"Items":[item(&fx.root(),false)]}))
+                            .set_delay(Duration::from_millis(500)),
+                    )
+                    .expect(if phase == "read" { 0 } else { 1 })
+                    .mount(&up)
+                    .await;
+                Mock::given(method("POST"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+                    .expect(0)
+                    .mount(&up)
+                    .await;
+                let mut held = if phase == "read" {
+                    Some(app.media_control.admit(server).await.unwrap())
+                } else {
+                    None
+                };
+                let a = app.clone();
+                let handle = tokio::spawn(async move { worker::step(&a, task).await });
+                if phase == "probe" {
+                    assert!(
+                        until(
+                            || async { !up.received_requests().await.unwrap().is_empty() },
+                            Duration::from_secs(3)
+                        )
+                        .await
+                    );
+                    // Enqueue ahead of the probe while its list request still holds admission.
+                    held = Some(
+                        tokio::time::timeout(
+                            Duration::from_secs(3),
+                            app.media_control.admit(server),
+                        )
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    );
+                } else {
+                    let key = vane_db::lock_key(LockDomain::Prewarm, task.as_uuid());
+                    assert!(
+                        until(
+                            || async {
+                                // Observe without taking the worker's try-lock.
+                                sqlx::query_scalar::<_, bool>(
+                                    "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND granted AND objsubid=1 AND ((classid::bigint << 32) | objid::bigint)=$1 AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))"
+                                ).bind(key).fetch_one(&pool).await.unwrap()
+                            },
+                            Duration::from_secs(3)
+                        )
+                        .await
+                    );
+                }
+                assert!(!handle.is_finished());
+                match change {
+                    "generation" => settings(app, &uri, 10).await,
+                    "prewarm" => {
+                        let (code,body)=admin_call(app.clone(),"PUT",&uri,Some(TOKEN),Some(json!({"enabled":false}))).await;
+                        assert_eq!(code,200,"{body}");
+                    }
+                    "binding" => {
+                        let (code, body) = admin_call(
+                            app.clone(),
+                            "PUT",
+                            &format!("/api/v1/sync-tasks/{task}/servers"),
+                            Some(TOKEN),
+                            Some(json!([])),
+                        )
+                        .await;
+                        assert_eq!(code, 200, "{body}");
+                    }
+                    _ => {
+                        let (code, body) = admin_call(
+                            app.clone(),
+                            "PATCH",
+                            &format!("/api/v1/media-servers/{server}"),
+                            Some(TOKEN),
+                            Some(json!({"enabled":false})),
+                        )
+                        .await;
+                        assert_eq!(code, 200, "{body}");
+                    }
+                }
+                drop(held);
+                tokio::time::timeout(Duration::from_secs(3), handle)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    up.received_requests().await.unwrap().len(),
+                    usize::from(phase == "probe"),
+                    "{phase}/{change}"
+                );
+                assert_eq!(worker::view(&pool, task).await.unwrap().state.warmed, 0);
+                sync_tasks::delete(&pool, task).await.unwrap();
+            }
+        }
     })
     .await;
 }

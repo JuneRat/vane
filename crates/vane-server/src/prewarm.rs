@@ -1,23 +1,26 @@
 //! Scheduled, resumable MediaInfo probes. Never writes media files or NFOs.
 use crate::{AccountDirectory, App, PgAccountDirectory};
 use chrono::{DateTime, Utc};
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 use time::OffsetDateTime;
 use tokio::sync::watch;
 use uuid::Uuid;
 use vane_core::{
-    entity::MediaServer,
-    enums::{AccountStatus, FileCategory, FileStatus, ServerKind},
+    enums::{AccountStatus, FileCategory, FileStatus},
     ids::{MediaServerId, TaskId},
-    prewarm::PrewarmPolicy,
     strm,
 };
 use vane_db::{
     LockDomain,
     repos::{media_files, media_servers, prewarm, sync_tasks},
+};
+use vane_media::{MediaServer, prewarm::PrewarmPolicy};
+use vane_media::{
+    control::{ControlError, MediaControl, VideoQuery},
+    http::MediaClient as Client,
+    metadata::{Item, Source, complete},
 };
 use vane_sync::quota::Refusal;
 
@@ -158,29 +161,25 @@ pub fn next_schedule(
     OffsetDateTime::from_unix_timestamp(next.timestamp()).map_err(|_| PrewarmError::Schedule)
 }
 
-pub fn client() -> Result<Client, PrewarmError> {
-    Client::builder()
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(30))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| PrewarmError::Transport)
+impl From<ControlError> for PrewarmError {
+    fn from(error: ControlError) -> Self {
+        match error {
+            ControlError::Transport => Self::Transport,
+            ControlError::Http(status) => Self::Http(status),
+            ControlError::Protocol | ControlError::InvalidRequest => Self::Protocol,
+        }
+    }
 }
-
 /// The scheduler owns this loop. Cancellation drops its lock guard; cursor and
 /// retry deadline were persisted before submitting a probe.
 pub fn spawn(app: Arc<App>, mut shutdown: watch::Receiver<bool>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let Ok(client) = client() else {
-            tracing::error!("prewarm HTTP client initialization failed");
-            return;
-        };
         loop {
             tokio::select! {
                 biased;
                 _ = shutdown.changed() => break,
                 () = async {
-                    if let Err(e) = tick(&app, &client).await { tracing::warn!(error=%e, "prewarm poll failed"); }
+                    if let Err(e) = tick(&app).await { tracing::warn!(error=%e, "prewarm poll failed"); }
                     tokio::time::sleep(Duration::from_secs(5)).await;
                 } => {}
             }
@@ -188,9 +187,9 @@ pub fn spawn(app: Arc<App>, mut shutdown: watch::Receiver<bool>) -> tokio::task:
     })
 }
 
-pub async fn tick(app: &App, client: &Client) -> Result<(), PrewarmError> {
+pub async fn tick(app: &App) -> Result<(), PrewarmError> {
     for task in prewarm::due(&app.pool).await? {
-        if let Err(e) = step(app, client, task).await {
+        if let Err(e) = step(app, task).await {
             tracing::warn!(task=%task, error=%e, "prewarm step failed");
         }
     }
@@ -201,7 +200,7 @@ pub async fn tick(app: &App, client: &Client) -> Result<(), PrewarmError> {
                 notifier.schedule(task);
             }
         }
-        if let Err(e) = targeted_step(app, client, task).await {
+        if let Err(e) = targeted_step(app, task).await {
             tracing::warn!(task=%task, error=%e, "targeted prewarm step failed");
         }
     }
@@ -224,11 +223,7 @@ async fn persist(
 
 /// Discovery reads bounded library pages; only an exact, active managed path
 /// from this durable new-file queue can reach PlaybackInfo.
-pub async fn targeted_step(
-    app: &App,
-    client: &Client,
-    task_id: TaskId,
-) -> Result<(), PrewarmError> {
+pub async fn targeted_step(app: &App, task_id: TaskId) -> Result<(), PrewarmError> {
     let Some(lock) = app
         .locks
         .try_acquire(LockDomain::Prewarm, task_id.as_uuid())
@@ -236,7 +231,7 @@ pub async fn targeted_step(
     else {
         return Ok(());
     };
-    let result = targeted_locked(app, client, task_id).await;
+    let result = targeted_locked(app, &app.media_control, task_id).await;
     lock.unlock().await?;
     result
 }
@@ -316,32 +311,40 @@ async fn targeted_locked(app: &App, client: &Client, task_id: TaskId) -> Result<
     if binding
         .library_id
         .as_deref()
-        .is_some_and(|id| !vane_sync::notify::valid_library_id(id))
+        .is_some_and(|id| !vane_media::control::valid_library_id(id))
     {
         return Err(PrewarmError::Protocol);
     }
     let limit = record.policy()?.max_items().min(100);
-    let mut query = vec![
-        ("Recursive", "true".into()),
-        ("Fields", "Path,MediaSources,MediaStreams".into()),
-        ("MediaTypes", "Video".into()),
-        ("Limit", limit.to_string()),
-        ("StartIndex", target.discovery_offset.to_string()),
-        ("SortBy", "SortName".into()),
-        ("SortOrder", "Ascending".into()),
-    ];
-    if let Some(id) = &binding.library_id {
-        query.push(("ParentId", id.clone()));
-    }
+    let query = VideoQuery::new(
+        binding.library_id.as_deref(),
+        u32::try_from(target.discovery_offset).map_err(|_| PrewarmError::Protocol)?,
+        limit as u16,
+    )?;
     let result = async {
-        let page = items(client, &server, &query).await?;
-        if page.items.len() > limit as usize {
+        let permit = client.admit(server.id()).await?;
+        if recheck_target(
+            app,
+            &task,
+            &server,
+            binding.library_id.as_deref(),
+            &record,
+            true,
+        )
+        .await?
+        .is_none()
+        {
+            return Ok(Some(Outcome::Wait));
+        }
+        let page = client.videos(&permit, &server, &query).await?;
+        drop(permit);
+        if page.items().len() > limit as usize {
             return Err(PrewarmError::Protocol);
         }
-        let count = page.items.len();
+        let count = page.items().len();
         let root = task.local_root().as_str().trim_end_matches('/');
-        let matched = page.items.into_iter().find(|item| {
-            item.path.as_deref().is_some_and(|path| {
+        let matched = page.into_items().into_iter().find(|item| {
+            item.path().is_some_and(|path| {
                 let host = server
                     .map_item_path_to_host(path)
                     .unwrap_or_else(|| path.into());
@@ -400,7 +403,7 @@ async fn targeted_locked(app: &App, client: &Client, task_id: TaskId) -> Result<
     Ok(())
 }
 
-pub async fn step(app: &App, client: &Client, task_id: TaskId) -> Result<(), PrewarmError> {
+pub async fn step(app: &App, task_id: TaskId) -> Result<(), PrewarmError> {
     let Some(lock) = app
         .locks
         .try_acquire(LockDomain::Prewarm, task_id.as_uuid())
@@ -408,7 +411,7 @@ pub async fn step(app: &App, client: &Client, task_id: TaskId) -> Result<(), Pre
     else {
         return Ok(());
     };
-    let result = step_locked(app, client, task_id).await;
+    let result = step_locked(app, &app.media_control, task_id).await;
     lock.unlock().await?;
     result
 }
@@ -597,101 +600,9 @@ enum Outcome {
     Wait,
 }
 
-#[derive(Debug, Deserialize)]
-struct Page {
-    #[serde(rename = "Items")]
-    items: Vec<Item>,
-}
-#[derive(Debug, Deserialize)]
-struct Item {
-    #[serde(rename = "Id")]
-    id: String,
-    #[serde(rename = "Path")]
-    path: Option<String>,
-    #[serde(rename = "MediaSources", default)]
-    sources: Vec<Source>,
-}
-#[derive(Debug, Deserialize)]
-struct Source {
-    #[serde(rename = "Id")]
-    id: Option<String>,
-    #[serde(rename = "Path")]
-    path: Option<String>,
-    #[serde(rename = "MediaStreams", default)]
-    streams: Vec<Value>,
-}
-
-/// A silent file is conservatively retried at the next scheduled pass: we
-/// cannot infer "no audio track exists" from a missing audio result.
-fn complete(streams: &[Value]) -> bool {
-    let video = streams
-        .iter()
-        .filter(|s| s["Type"] == "Video")
-        .collect::<Vec<_>>();
-    let audio = streams
-        .iter()
-        .filter(|s| s["Type"] == "Audio")
-        .collect::<Vec<_>>();
-    let codec = |s: &&Value| s["Codec"].as_str().is_some_and(|s| !s.is_empty());
-    !video.is_empty()
-        && !audio.is_empty()
-        && video.iter().all(|s| {
-            codec(s)
-                && s["Width"].as_u64().is_some_and(|v| v > 0)
-                && s["Height"].as_u64().is_some_and(|v| v > 0)
-        })
-        && audio.iter().all(|s| {
-            codec(s)
-                && s["Channels"].as_u64().is_some_and(|v| v > 0)
-                && s["SampleRate"].as_u64().is_some_and(|v| v > 0)
-        })
-}
-
-fn prefix(server: &MediaServer) -> &'static str {
-    if server.server_kind() == ServerKind::Emby {
-        "/emby"
-    } else {
-        ""
-    }
-}
-fn endpoint(server: &MediaServer, path: &str) -> String {
-    format!("{}{}{path}", server.upstream_url().as_str(), prefix(server))
-}
-async fn json_response(request: reqwest::RequestBuilder) -> Result<Value, PrewarmError> {
-    let mut response = request.send().await.map_err(|_| PrewarmError::Transport)?;
-    if !response.status().is_success() {
-        return Err(PrewarmError::Http(response.status().as_u16()));
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| PrewarmError::Transport)?
-    {
-        if bytes.len() + chunk.len() > 2 * 1024 * 1024 {
-            return Err(PrewarmError::Protocol);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    serde_json::from_slice(&bytes).map_err(|_| PrewarmError::Protocol)
-}
-async fn items(
-    client: &Client,
-    server: &MediaServer,
-    query: &[(&str, String)],
-) -> Result<Page, PrewarmError> {
-    let value = json_response(
-        client
-            .get(endpoint(server, "/Items"))
-            .header("X-Emby-Token", server.api_key().expose())
-            .query(query),
-    )
-    .await?;
-    serde_json::from_value(value).map_err(|_| PrewarmError::Protocol)
-}
 fn managed_ref(app: &App, source: &Source) -> Option<strm::PlayRef> {
     let cfg = app.cfg();
-    let path = source.path.as_deref()?;
+    let path = source.path()?;
     std::iter::once(&cfg.internal_base)
         .chain(cfg.internal_base_aliases.iter())
         .find_map(|base| {
@@ -720,7 +631,13 @@ async fn recheck_target(
     }
     if !sync_tasks::get(&app.pool, task.id())
         .await?
-        .is_some_and(|t| t.enabled())
+        .is_some_and(|t| {
+            t.enabled()
+                && t.account_id() == task.account_id()
+                && t.local_root() == task.local_root()
+                && t.remote_root_id() == task.remote_root_id()
+                && t.sync_options() == task.sync_options()
+        })
     {
         return Ok(None);
     }
@@ -754,26 +671,23 @@ async fn inspect_item(
     record: &prewarm::Record,
     state: &mut Progress,
 ) -> Result<Outcome, PrewarmError> {
-    if library.is_some_and(|id| !vane_sync::notify::valid_library_id(id)) {
+    if library.is_some_and(|id| !vane_media::control::valid_library_id(id)) {
         return Err(PrewarmError::Protocol);
     }
-    let mut query = vec![
-        ("Recursive", "true".into()),
-        ("Fields", "Path,MediaSources,MediaStreams".into()),
-        ("MediaTypes", "Video".into()),
-        ("Limit", "1".into()),
-        ("StartIndex", state.offset.to_string()),
-        ("SortBy", "SortName".into()),
-        ("SortOrder", "Ascending".into()),
-    ];
-    if let Some(id) = library {
-        query.push(("ParentId", id.into()));
+    let query = VideoQuery::new(library, state.offset, 1)?;
+    let permit = client.admit(server.id()).await?;
+    if recheck_target(app, task, server, library, record, false)
+        .await?
+        .is_none()
+    {
+        return Ok(Outcome::Wait);
     }
-    let page = items(client, server, &query).await?;
-    if page.items.len() > 1 {
+    let page = client.videos(&permit, server, &query).await?;
+    drop(permit);
+    if page.items().len() > 1 {
         return Err(PrewarmError::Protocol);
     }
-    let Some(item) = page.items.into_iter().next() else {
+    let Some(item) = page.into_items().into_iter().next() else {
         return Ok(Outcome::End);
     };
     inspect_loaded_item(
@@ -794,10 +708,10 @@ async fn inspect_loaded_item(
     item: Item,
     automatic: bool,
 ) -> Result<Outcome, PrewarmError> {
-    if !vane_sync::notify::valid_library_id(&item.id) {
+    if !vane_media::control::valid_library_id(item.id()) {
         return Err(PrewarmError::Protocol);
     }
-    let Some(path) = item.path.as_deref() else {
+    let Some(path) = item.path() else {
         return Ok(Outcome::Skipped);
     };
     let host = server
@@ -818,7 +732,7 @@ async fn inspect_loaded_item(
         return Ok(Outcome::Skipped);
     }
     let mut candidates = Vec::new();
-    for source in &item.sources {
+    for source in item.sources() {
         let Some(pref) = managed_ref(app, source) else {
             return Ok(Outcome::Skipped);
         };
@@ -830,13 +744,12 @@ async fn inspect_loaded_item(
         }) {
             return Ok(Outcome::Skipped);
         }
-        if complete(&source.streams) {
+        if complete(source.streams()) {
             continue;
         }
         let Some(id) = source
-            .id
-            .as_deref()
-            .filter(|id| vane_sync::notify::valid_library_id(id))
+            .id()
+            .filter(|id| vane_media::control::valid_library_id(id))
         else {
             continue;
         };
@@ -850,6 +763,7 @@ async fn inspect_loaded_item(
     {
         return Ok(Outcome::Wait);
     }
+    let permit = client.admit(server.id()).await?;
     // Recheck policy, binding and ownership immediately before the external side effect.
     let Some(account) = recheck_target(app, task, server, library, record, automatic).await? else {
         return Ok(Outcome::Wait);
@@ -860,7 +774,9 @@ async fn inspect_loaded_item(
         account.sync_cooldown_until,
         account.playback_cooldown_until,
     );
-    if app.governor.check_background(task.account_id()).is_err() {
+    if app.proxy.playback().is_active(&pref.play_key)
+        || app.governor.check_background(task.account_id()).is_err()
+    {
         return Ok(Outcome::Wait);
     }
     let files = media_files::find_by_play_key(&app.pool, task.id(), &pref.play_key).await?;
@@ -880,16 +796,7 @@ async fn inspect_loaded_item(
     if !automatic && !persist(app, record, state, deadline).await? {
         return Ok(Outcome::Wait);
     }
-    json_response(
-        client
-            .post(endpoint(
-                server,
-                &format!("/Items/{}/PlaybackInfo", item.id),
-            ))
-            .header("X-Emby-Token", server.api_key().expose())
-            .json(&json!({"MediaSourceId":source_id})),
-    )
-    .await?;
+    client.probe(&permit, server, item.id(), source_id).await?;
     // The probe can outlive a disable or reconfiguration. Stop before issuing
     // another request, even though generation fencing also rejects old writes.
     if recheck_target(app, task, server, library, record, automatic)
@@ -898,24 +805,17 @@ async fn inspect_loaded_item(
     {
         return Ok(Outcome::Wait);
     }
-    let checked = items(
-        client,
-        server,
-        &[
-            ("Ids", item.id.clone()),
-            ("Fields", "Path,MediaSources,MediaStreams".into()),
-        ],
-    )
-    .await?;
+    let checked = client.item(&permit, server, item.id()).await?;
+    drop(permit);
     let confirmed = checked
-        .items
+        .items()
         .iter()
-        .filter(|i| i.id == item.id)
-        .flat_map(|i| &i.sources)
+        .filter(|i| i.id() == item.id())
+        .flat_map(|i| i.sources())
         .any(|s| {
-            s.id.as_deref() == Some(source_id)
+            s.id() == Some(source_id)
                 && managed_ref(app, s).as_ref() == Some(pref)
-                && complete(&s.streams)
+                && complete(s.streams())
         });
     if !confirmed {
         return Err(PrewarmError::Incomplete);
@@ -928,44 +828,6 @@ async fn inspect_loaded_item(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
-    #[test]
-    fn sdr_and_both_measured_hdr10_dialects_are_complete() {
-        for video in [
-            json!({"Type":"Video","Codec":"h264","Width":640,"Height":360}),
-            json!({"Type":"Video","Codec":"hevc","Width":640,"Height":360,"VideoRange":"HDR","VideoRangeType":"HDR10","ColorSpace":"bt2020nc","ColorTransfer":"smpte2084","ColorPrimaries":"bt2020","BitDepth":10}),
-            json!({"Type":"Video","Codec":"hevc","Width":640,"Height":360,"VideoRange":"HDR 10","ColorSpace":"bt2020nc","ColorTransfer":"smpte2084","ColorPrimaries":"bt2020","BitDepth":10}),
-        ] {
-            let mut streams = vec![
-                video,
-                json!({"Type":"Audio","Codec":"aac","Channels":2,"SampleRate":48000}),
-            ];
-            assert!(complete(&streams));
-            streams[0].as_object_mut().unwrap().remove("Width");
-            assert!(!complete(&streams));
-        }
-    }
-    #[test]
-    fn all_audio_and_video_tracks_must_have_probe_details() {
-        let streams = vec![
-            json!({"Type":"Video","Codec":"hevc","Width":3840,"Height":2160}),
-            json!({"Type":"Audio","Codec":"aac","Channels":6,"SampleRate":48000}),
-        ];
-        assert!(complete(&streams));
-        assert!(!complete(&[]));
-        assert!(!complete(&streams[..1]));
-        for key in ["Codec", "Channels", "SampleRate"] {
-            let mut partial = streams.clone();
-            partial[1].as_object_mut().unwrap().remove(key);
-            assert!(!complete(&partial));
-        }
-        let mut partial = streams;
-        partial.push(json!({"Type":"Audio","Codec":"aac"}));
-        assert!(
-            !complete(&partial),
-            "second audio track may not be hidden by first complete one"
-        );
-    }
     #[test]
     fn schedule_defaults_and_bounds_are_explicit() {
         let policy = Settings {
@@ -998,32 +860,5 @@ mod tests {
             .validate()
             .is_err()
         );
-    }
-    #[tokio::test]
-    async fn error_bodies_redirects_and_large_responses_are_not_exposed() {
-        let up = MockServer::start().await;
-        Mock::given(method("GET"))
-            .respond_with(
-                ResponseTemplate::new(302)
-                    .insert_header("Location", "http://secret.invalid/token")
-                    .set_body_string("SECRET"),
-            )
-            .mount(&up)
-            .await;
-        let error = json_response(client().unwrap().get(up.uri()))
-            .await
-            .unwrap_err();
-        assert_eq!(error.to_string(), "prewarm media server returned HTTP 302");
-        up.reset().await;
-        Mock::given(method("GET"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_string("x".repeat(2 * 1024 * 1024 + 1)),
-            )
-            .mount(&up)
-            .await;
-        assert!(matches!(
-            json_response(client().unwrap().get(up.uri())).await,
-            Err(PrewarmError::Protocol)
-        ));
     }
 }

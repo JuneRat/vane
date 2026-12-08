@@ -19,9 +19,10 @@ const EXPECTED_DAG: &[(&str, &[&str])] = &[
     ("vane-drivers", &["vane-core"]),
     ("vane-cloud", &["vane-core"]),
     ("vane-jobs", &[]),
+    ("vane-media", &["vane-core"]),
     ("vane-library", &["vane-cloud", "vane-core", "vane-jobs"]),
-    ("vane-db", &["vane-core", "vane-library"]),
-    ("vane-proxy", &["vane-core"]),
+    ("vane-db", &["vane-core", "vane-library", "vane-media"]),
+    ("vane-proxy", &["vane-core", "vane-media"]),
     (
         "vane-sync",
         &[
@@ -41,6 +42,7 @@ const EXPECTED_DAG: &[(&str, &[&str])] = &[
             "vane-drivers",
             "vane-jobs",
             "vane-library",
+            "vane-media",
             "vane-proxy",
             "vane-sync",
         ],

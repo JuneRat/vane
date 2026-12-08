@@ -46,7 +46,7 @@ pub use approval::{ApprovalOptions, ApprovalReport, ApprovalSelection};
 pub use error::{Result, SyncError};
 pub use fsops::{BlockingFs, RootDir};
 pub use names::Classifier;
-pub use notify::{Debouncer, HttpLibraryNotifier, RefreshNotifier};
+pub use notify::{Debouncer, RefreshNotifier};
 pub use pipeline::{PathRequestAdmission, RunOptions, RunOutcome, RunReport, RunStats};
 pub use quota::{
     AcquireError, BreakerState, Channel, Clock, Domain, GovernorConfig, ManualClock, QuotaGovernor,

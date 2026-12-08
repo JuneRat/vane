@@ -1,5 +1,5 @@
 //! Validated policy for task-scoped, low-speed MediaInfo probing.
-use crate::entity::InvariantError;
+use vane_core::entity::InvariantError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrewarmPolicy {
@@ -65,6 +65,7 @@ impl PrewarmPolicy {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     #[test]

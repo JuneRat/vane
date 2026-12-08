@@ -588,7 +588,7 @@ pub(super) async fn task_bindings_put(
             )));
         }
         if let Some(lib) = &b.library_id
-            && !vane_sync::notify::valid_library_id(lib)
+            && !vane_media::control::valid_library_id(lib)
         {
             return Err(ApiError::bad_request(
                 "library_id must contain 1..=128 letters, digits, underscores or hyphens",

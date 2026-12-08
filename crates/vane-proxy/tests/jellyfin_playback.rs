@@ -1,5 +1,6 @@
 //! Jellyfin client-facing PlaybackInfo and the authenticated stream it selects.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use vane_media::ServerKind;
 
 mod common;
 
@@ -12,7 +13,7 @@ use axum::{
 use common::*;
 use http_body_util::BodyExt;
 use tower::ServiceExt;
-use vane_core::{enums::ServerKind, ids::TaskId};
+use vane_core::ids::TaskId;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path},

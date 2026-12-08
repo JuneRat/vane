@@ -4,6 +4,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use vane_media::{PathPrefixMapping, ServerKind};
 
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
@@ -19,8 +20,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use vane_core::{
     config::ProxyBootstrapConfig,
-    entity::{PathPrefixMapping, UpstreamUrl},
-    enums::{DriverKind, QuotaClass, ServerKind},
+    entity::UpstreamUrl,
+    enums::{DriverKind, QuotaClass},
     ids::{MediaServerId, PlayKey, TaskId},
     isolation::{ResolverCidr, ResolverIsolationMode, resolver_host},
     path::normalize_local_root,

@@ -219,9 +219,11 @@ async fn automatic_prewarm_only_probes_new_targets_after_refresh_and_obeys_pacin
         let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = ready.clone();
         let root = fx.root();
-        Mock::given(method("GET")).and(path(format!("{prefix}/Items"))).respond_with(move |_:&wiremock::Request| {
+        Mock::given(method("GET")).and(path(format!("{prefix}/Items"))).respond_with(move |req:&wiremock::Request| {
             let item=|name:&str,key:&str|json!({"Id":name,"Path":format!("{root}/lib/{name}.strm"),"MediaSources":[{"Id":format!("s-{name}"),"Path":format!("http://vane.lan:19798/p/115/{key}.mkv"),"MediaStreams":if flag.load(std::sync::atomic::Ordering::SeqCst) && name=="B" { json!([{"Type":"Video","Codec":"hevc","Width":3840,"Height":2160,"VideoRange":"HDR"},{"Type":"Audio","Codec":"aac","Channels":2,"SampleRate":48000}]) }else{json!([])}}]});
-            ResponseTemplate::new(200).set_body_json(json!({"Items":[item("A","pca"),item("B","pcb")],"TotalRecordCount":2}))
+            let ids=req.url.query_pairs().find(|(key,_)|key=="Ids").map(|(_,value)|value.into_owned());
+            let items=if ids.as_deref()==Some("B") {vec![item("B","pcb")]} else {vec![item("A","pca"),item("B","pcb")]};
+            ResponseTemplate::new(200).set_body_json(json!({"Items":items,"TotalRecordCount":2}))
         }).mount(&up).await;
         let flag = ready.clone();
         Mock::given(method("POST"))
@@ -238,11 +240,9 @@ async fn automatic_prewarm_only_probes_new_targets_after_refresh_and_obeys_pacin
             .respond_with(ResponseTemplate::new(204))
             .mount(&up)
             .await;
-        let client = worker::client().unwrap();
-        worker::targeted_step(&fx.app, &client, task).await.unwrap();
+        worker::targeted_step(&fx.app, task).await.unwrap();
         assert!(up.received_requests().await.unwrap().is_empty());
-        vane_sync::HttpLibraryNotifier::new(pool.clone(), fx.app.key.clone())
-            .unwrap()
+        vane_server::media::MediaLibraryNotifier::new(pool.clone(), fx.app.key.clone(), fx.app.media_control.clone())
             .refresh(task)
             .await;
         assert!(!ready.load(std::sync::atomic::Ordering::SeqCst));
@@ -260,14 +260,14 @@ async fn automatic_prewarm_only_probes_new_targets_after_refresh_and_obeys_pacin
         .execute(&pool)
         .await
         .unwrap();
-        worker::targeted_step(&fx.app, &client, task).await.unwrap();
+        worker::targeted_step(&fx.app, task).await.unwrap();
         assert!(!ready.load(std::sync::atomic::Ordering::SeqCst));
         sqlx::query("UPDATE task_prewarm SET auto_next_at=NULL WHERE task_id=$1")
             .bind(task.as_uuid())
             .execute(&pool)
             .await
             .unwrap();
-        worker::targeted_step(&fx.app, &client, task).await.unwrap();
+        worker::targeted_step(&fx.app, task).await.unwrap();
         assert!(ready.load(std::sync::atomic::Ordering::SeqCst));
         assert_eq!(prewarm::target_count(&pool, task).await.unwrap(), 0);
         assert!(!prewarm::get(&pool, task).await.unwrap().unwrap().enabled);

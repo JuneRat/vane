@@ -1,6 +1,6 @@
 # 现有架构概览
 
-更新日期：2026-12-07。本页概括重设计开始前已经记录的系统行为，用于定位现有能力；目标架构与实施顺序见[原型重设计](prototype-architecture-redesign.md)，当前进度见[项目状态](status.md)。R1–R2 的[持久入库请求](library-requests.md)与 R3 首批[目录观察和清理](library-reconciliation.md)分别记录本地增量。
+更新日期：2026-12-08。本页概括重设计开始前已经记录的系统行为，用于定位现有能力；目标架构与实施顺序见[原型重设计](prototype-architecture-redesign.md)，当前进度见[项目状态](status.md)。R1–R2 的[持久入库请求](library-requests.md)、R3 的[目录观察和清理](library-reconciliation.md)及[media 域](media-integration.md)分别记录本地增量。
 
 ## 产品与主链路
 
@@ -56,6 +56,8 @@ Vane 将网盘文件映射为本地受管 STRM，并同步选定字幕、NFO 和
 
 ## 现有模块与重设计的关系
 
+R3 新增 `vane-media`，媒体实体、权限方言、受检元数据、轨道规则和刷新应用服务已有独立实现。db 实现 media 存储端口，proxy 使用权限协议，server 装配同一个后台媒体客户端并保持预热持久栅栏；sync 只保留刷新输出端口。当前精确依赖门禁由 `crates/vane-core/tests/workspace_dag.rs` 核验，media 不依赖 db、sync 或 proxy。预热状态推进仍在 server，后续迁入范围见[media 过渡边界](media-integration.md#过渡范围)。
+
 重设计前实现由 core、drivers、db、sync、proxy、server 六个 Crate 组成；Rust/Tokio、Axum/Hyper、SQLx/PostgreSQL 和嵌入式 React 管理台是已有技术选型。精确历史结构及配置键按需查阅[详细基线](reference/architecture-baseline.md)。
 
 固定六 Crate 的依赖图已从开发规范中解除。新模块按业务所有权、端口和适配器划分，已确认的目标集中在[重设计方案](prototype-architecture-redesign.md)。
@@ -66,6 +68,6 @@ Vane 将网盘文件映射为本地受管 STRM，并同步选定字幕、NFO 和
 | 工作受理 | R1–R2 Webhook 与整理新完成请求共享持久入口 | 持久请求和可追踪的目标履行 |
 | 自动核对 | 完整扫描需手动选择范围 | 有预算的周期核对，补齐漏记 |
 | 内容隔离 | 实例绑定与用户权限，受信 Sidecar 调用 | R2 已显式约束每个 proxy 的获准实例范围 |
-| 模块边界 | 六个技术模块及组合根 | 业务域拥有状态，共享网盘访问与作业机制 |
+| 模块边界 | R1 增加 cloud/library/jobs，R3 增加 media；旧适配器仍逐批替换 | 业务域拥有状态，共享网盘访问与作业机制 |
 
 部署操作继续参考[镜像安装](deploy-images.md)、[飞牛部署](deploy-fnos.md)和[既有版本升级](upgrade-0.4.md)。旧版本验收与阶段排期已移入[历史目录](history/README.md)。

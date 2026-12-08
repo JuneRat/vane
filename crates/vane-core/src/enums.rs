@@ -176,16 +176,6 @@ str_enum! {
 }
 
 str_enum! {
-    /// `media_servers.server_kind`.
-    pub enum ServerKind {
-        /// Emby.
-        Emby => "EMBY",
-        /// Jellyfin.
-        Jellyfin => "JELLYFIN",
-    }
-}
-
-str_enum! {
     /// `media_files.file_category`.
     pub enum FileCategory {
         /// Video (materialised as `.strm`).
@@ -364,7 +354,6 @@ mod tests {
         check!(OfflineTaskStatus);
         check!(OfflineClearScope);
         check!(IpScope);
-        check!(ServerKind);
         check!(FileCategory);
         check!(FileStatus);
         check!(SyncRunMode);

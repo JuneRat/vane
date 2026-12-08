@@ -9,6 +9,7 @@
 //!   lock; ownership fields are frozen once the task has records (409);
 //! - task roots are disjoint locally and per account remotely (409);
 //! - every entity write swaps the proxy routing table lock-free.
+use vane_media::{MediaServer, MediaServerParams, PathPrefixMapping, ServerKind};
 
 use std::{sync::Arc, time::Duration};
 
@@ -26,10 +27,10 @@ use uuid::Uuid;
 use vane_core::{
     CoreError,
     entity::{
-        BudgetThresholds, DeleteBudget, MediaServer, MediaServerParams, PathPrefixMapping,
-        QuotaParams, RateLimits, SyncTask, SyncTaskParams, UpstreamUrl,
+        BudgetThresholds, DeleteBudget, QuotaParams, RateLimits, SyncTask, SyncTaskParams,
+        UpstreamUrl,
     },
-    enums::{AccountStatus, DriverKind, IpScope, ServerKind, SyncRunMode, SyncRunStatus},
+    enums::{AccountStatus, DriverKind, IpScope, SyncRunMode, SyncRunStatus},
     ids::{AccountId, FileId, MediaServerId, TaskId},
     path::{LocalRoot, RemotePath, validate_relative_path},
     secret::SecretString,

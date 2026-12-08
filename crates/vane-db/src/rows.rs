@@ -2,9 +2,10 @@
 //!
 //! Tables whose rows carry ciphertext (`accounts`, `media_servers`) are mapped
 //! through explicit `into_domain(&MasterKey)`; everything else is a plain
-//! `TryFrom`. Every mapping ends in `vane_core::entity::*::rehydrate`, so the
-//! database — which has no `CHECK` constraints — can never produce a domain
-//! object that violates an invariant.
+//! `TryFrom`. Every mapping passes through its owning domain's checked
+//! constructor, including media instance restoration. SQL constraints provide
+//! an additional guard and do not replace domain validation.
+use vane_media::{MediaServer, MediaServerParams};
 
 use std::{convert::TryFrom, str::FromStr};
 
@@ -16,8 +17,8 @@ use vane_core::{
     credentials::Credentials,
     crypto::{MasterKey, RowAad},
     entity::{
-        Account, AccountParams, InvariantError, MediaFile, MediaFileParams, MediaServer,
-        MediaServerParams, SyncTask, SyncTaskParams, UpstreamUrl,
+        Account, AccountParams, InvariantError, MediaFile, MediaFileParams, SyncTask,
+        SyncTaskParams, UpstreamUrl,
     },
     enums::{FileCategory, PendingDeleteResolution, SyncRunMode, SyncRunStatus},
     error::EnumParseError,

@@ -36,8 +36,8 @@ use vane_db::{
 use vane_drivers::{DriverError, DriverRegistry, Open115Driver};
 use vane_proxy::{MediaServerRoute, ProxyConfig, ProxyState, ServerTable};
 use vane_sync::{
-    CredentialSource, Debouncer, HttpFetcher, HttpLibraryNotifier, QuotaGovernor, SyncEngine,
-    SyncError, SyncPolicy, SystemClock,
+    CredentialSource, Debouncer, HttpFetcher, QuotaGovernor, SyncEngine, SyncError, SyncPolicy,
+    SystemClock,
 };
 
 use vane_db::PgCredentialStore;
@@ -225,6 +225,8 @@ pub struct App {
     pub(crate) offline_tasks: crate::admin::offline_tasks::Tasks,
     /// Debounced library refresh.
     pub notifier: Arc<Debouncer>,
+    /// Shared background media transport and admission.
+    pub media_control: Arc<vane_media::http::MediaClient>,
     alerts: crate::alerts::AlertWorker,
     /// Device-code sessions.
     pub sessions: Arc<AuthSessions>,
@@ -243,6 +245,8 @@ pub struct App {
 /// Bootstrap failures.
 #[derive(Debug, thiserror::Error)]
 pub enum BootError {
+    #[error(transparent)]
+    MediaControl(#[from] vane_media::control::ControlError),
     #[error(transparent)]
     TokenRecovery(#[from] crate::token::OrchestrationError),
     /// Configuration.
@@ -377,9 +381,14 @@ impl App {
         let cfg = overrides.effective(&cfg);
         operator.overrides.store(Arc::new(overrides));
 
+        let media_control = Arc::new(vane_media::http::MediaClient::new()?);
         let notifier = Debouncer::new(
             Duration::from_secs(45),
-            Arc::new(HttpLibraryNotifier::new(pool.clone(), Arc::clone(&key))?),
+            Arc::new(crate::media::MediaLibraryNotifier::new(
+                pool.clone(),
+                Arc::clone(&key),
+                media_control.clone(),
+            )),
         );
         // One refresh orchestrator serves both the sync engine and the resolver.
         let account_directory: Arc<dyn crate::AccountDirectory> =
@@ -461,6 +470,7 @@ impl App {
             proxy,
             nodes: Arc::new(crate::nodes::NodeRegistry::default()),
             notifier,
+            media_control,
             sessions: Arc::new(AuthSessions::new(Duration::from_secs(10 * 60))),
             combined_auth: combined_auth.unwrap_or_default(),
             events: match events {

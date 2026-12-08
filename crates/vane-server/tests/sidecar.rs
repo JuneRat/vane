@@ -1,4 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use vane_media::ServerKind;
 #[path = "sidecar/capacity.rs"]
 mod capacity_cases;
 mod common;
@@ -9,7 +10,7 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 use vane_core::{
     config::{ConfigLayer, ProxyBootstrapConfig},
     entity::UpstreamUrl,
-    enums::{DriverKind, QuotaClass, ServerKind},
+    enums::{DriverKind, QuotaClass},
     ids::{AccountId, MediaServerId, PlayKey, TaskId},
     path::normalize_local_root,
     secret::SecretString,

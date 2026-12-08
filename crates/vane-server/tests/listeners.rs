@@ -1,7 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use async_trait::async_trait;
 use std::{collections::HashSet, sync::Arc};
-use vane_core::{entity::UpstreamUrl, enums::ServerKind, ids::MediaServerId};
+use vane_core::{entity::UpstreamUrl, ids::MediaServerId};
+use vane_media::ServerKind;
 use vane_proxy::{
     LinkResolver, MediaServerRoute, ProxyConfig, ProxyState, ResolveError, ResolveRequest,
     ResolvedLink, ServerTable,

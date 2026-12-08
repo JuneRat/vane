@@ -1,6 +1,7 @@
 //! Explicitly opt-in: disposable database, real pg_dump/pg_restore, real proxy
 //! process, and 90 seconds of wall time. Never targets the default database.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+use vane_media::{MediaServer, ServerKind};
 mod common;
 use common::*;
 use sqlx::ConnectOptions;
@@ -11,12 +12,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use vane_core::{
-    entity::{MediaServer, UpstreamUrl},
-    enums::ServerKind,
-    node::NodeId,
-    secret::SecretString,
-};
+use vane_core::{entity::UpstreamUrl, node::NodeId, secret::SecretString};
 use vane_db::{
     pool::{connect, migrate},
     repos::{media_servers, proxy_grants},

@@ -7,6 +7,7 @@ rust-version.workspace = true
 # Zero DB / driver coupling (AGENTS.md §2): the proxy only talks to the
 # `LinkResolver` port and to upstream media servers.
 [dependencies]
+vane-media = { path = "../vane-media" }
 vane-core = { path = "../vane-core" }
 axum = "0.8"
 hyper = { version = "1", features = ["http1", "client"] }

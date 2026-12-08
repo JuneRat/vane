@@ -22,6 +22,7 @@ pub mod logs;
 pub const BUILD_REVISION: &str = env!("VANE_BUILD_REVISION");
 
 pub mod browser_sessions;
+pub mod media;
 mod metrics;
 pub mod nodes;
 pub mod operator;

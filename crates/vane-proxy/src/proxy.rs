@@ -21,6 +21,7 @@
 //!   managed source; an explicit `MediaSourceId` must match exactly.
 
 use std::{collections::HashSet, sync::Arc};
+use vane_media::ServerKind;
 
 use axum::{
     Router,
@@ -30,18 +31,13 @@ use axum::{
     response::Response,
 };
 use http::request::Parts;
-use vane_core::{
-    enums::{QuotaClass, ServerKind},
-    ids::TaskId,
-    playback_policy::PlaybackAction,
-};
+use vane_core::{enums::QuotaClass, ids::TaskId, playback_policy::PlaybackAction};
+use vane_media::permission::{ItemLookup, lookup_response, lookup_url};
 
 use crate::{
     ClientIp, LocalPort, MediaServerRoute, ResolveError, ResolveRequest, SharedState,
     access::{self, Action, note},
-    auth::{
-        AuthKey, ItemLookup, LookupUnavailable, extract_client_token, lookup_url, parse_lookup,
-    },
+    auth::{AuthKey, extract_client_token},
     mapping::{ManagedSource, MappingKey, extract_managed},
     redirect::validate_location,
 };
@@ -843,16 +839,16 @@ async fn oracle_lookup(
         .await
     {
         Ok((status, _, resp_body)) if status.is_success() => {
-            match parse_lookup(server.kind, &resp_body) {
+            match lookup_response(server.kind, item, &resp_body) {
                 Ok(lookup) => {
-                    if !lookup.visible {
+                    if !lookup.visible() {
                         return Err(Box::new(plain(StatusCode::NOT_FOUND, "forbidden")));
                     }
                     let task = remember_lookup(state, server, item, &lookup).await;
                     state.auth_cache().insert(auth_key.clone(), task).await;
                     Ok(task)
                 }
-                Err(LookupUnavailable(e)) => Err(lookup_failed(e)),
+                Err(e) => Err(lookup_failed(e.to_string())),
             }
         }
         Ok((status, _, _)) => {
@@ -884,15 +880,15 @@ async fn remember_lookup(
     lookup: &ItemLookup,
 ) -> Option<TaskId> {
     let cfg = state.cfg();
-    let host_path = lookup.path.as_deref().map(|p| {
+    let host_path = lookup.path().map(|p| {
         server
             .map_item_path_to_host(p)
             .unwrap_or_else(|| p.to_owned())
     });
     let task = host_path.as_deref().and_then(|h| server.infer_task(h));
     let mut first: Option<ManagedSource> = None;
-    for src in &lookup.sources {
-        let Some(path) = src.path.as_deref() else {
+    for src in lookup.sources() {
+        let Some(path) = src.path() else {
             continue;
         };
         let managed = extract_managed(&cfg.internal_bases, path).map(|(driver, play_key, ext)| {
@@ -904,7 +900,7 @@ async fn remember_lookup(
                 raw_url: path.to_owned(),
             }
         });
-        if let Some(id) = &src.id {
+        if let Some(id) = src.id() {
             state
                 .mapping_cache()
                 .insert(
@@ -912,7 +908,7 @@ async fn remember_lookup(
                         routing: server.cache_namespace(),
                         server: server.id,
                         item: item.to_owned(),
-                        source: Some(id.clone()),
+                        source: Some(id.to_owned()),
                     },
                     managed.clone(),
                 )

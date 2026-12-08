@@ -2947,9 +2947,11 @@ dependencies = [
  "thiserror",
  "time",
  "tokio",
+ "tracing",
  "uuid",
  "vane-core",
  "vane-library",
+ "vane-media",
 ]
 
 [[package]]
@@ -2997,6 +2999,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "vane-media"
+version = "0.4.0-rc.8"
+dependencies = [
+ "async-trait",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "time",
+ "tokio",
+ "tracing",
+ "vane-core",
+ "wiremock",
+]
+
+[[package]]
 name = "vane-proxy"
 version = "0.4.0-rc.8"
 dependencies = [
@@ -3028,6 +3046,7 @@ dependencies = [
  "url",
  "uuid",
  "vane-core",
+ "vane-media",
  "wiremock",
 ]
 
@@ -3065,6 +3084,7 @@ dependencies = [
  "vane-drivers",
  "vane-jobs",
  "vane-library",
+ "vane-media",
  "vane-proxy",
  "vane-server",
  "vane-sync",

@@ -1,10 +1,11 @@
 //! Loopback TLS protocol tests; all certificates and keys are ephemeral.
 
 use std::{collections::HashSet, sync::Arc, time::Duration};
+use vane_media::ServerKind;
 
 use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use vane_core::{entity::UpstreamUrl, enums::ServerKind, ids::MediaServerId};
+use vane_core::{entity::UpstreamUrl, ids::MediaServerId};
 
 use crate::{
     LinkResolver, MediaServerRoute, ProxyConfig, ProxyState, ResolveError, ResolveRequest,

@@ -2,13 +2,14 @@
 
 #![cfg(test)]
 #![allow(dead_code)]
+use vane_media::{PathPrefixMapping, ServerKind};
 
 use std::{collections::HashSet, net::IpAddr, sync::Arc};
 
 use async_trait::async_trait;
 use vane_core::{
-    entity::{PathPrefixMapping, UpstreamUrl},
-    enums::{DriverKind, QuotaClass, ServerKind},
+    entity::UpstreamUrl,
+    enums::{DriverKind, QuotaClass},
     ids::{MediaServerId, PlayKey, TaskId},
     path::LocalRoot,
 };

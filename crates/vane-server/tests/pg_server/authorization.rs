@@ -3,14 +3,15 @@ use axum::{http::StatusCode, response::IntoResponse};
 use std::sync::atomic::{AtomicBool, Ordering};
 use vane_core::{
     config::{ConfigLayer, ProxyBootstrapConfig},
-    entity::{MediaServer, UpstreamUrl},
-    enums::{QuotaClass, ServerKind},
+    entity::UpstreamUrl,
+    enums::QuotaClass,
     ids::MediaServerId,
     isolation::ResolverIsolationMode,
     secret::SecretString,
     strm::InternalBase,
 };
 use vane_db::repos::media_servers;
+use vane_media::{MediaServer, ServerKind};
 use vane_proxy::{ProxyConfig, ProxyState};
 use vane_server::sidecar::{CoreSidecar, RemoteLinkResolver, SnapshotSync};
 
