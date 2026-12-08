@@ -4,7 +4,7 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use vane_core::ids::TaskId;
-use vane_media::prewarm::PrewarmPolicy;
+use vane_media::prewarm::{PrewarmPolicy, Progress};
 
 #[derive(Debug, sqlx::FromRow)]
 pub struct Record {
@@ -21,6 +21,10 @@ pub struct Record {
     pub state: serde_json::Value,
 }
 impl Record {
+    pub fn progress(&self) -> Result<Progress> {
+        serde_json::from_value(self.state.clone())
+            .map_err(|_| DbError::invariant("invalid persisted prewarm progress"))
+    }
     pub fn policy(&self) -> Result<PrewarmPolicy> {
         Ok(PrewarmPolicy::new(
             self.enabled,
@@ -43,20 +47,30 @@ pub async fn get(pool: &PgPool, task: TaskId) -> Result<Option<Record>> {
     .await?)
 }
 
-/// Standalone autocommit: disabling/reconfiguring fences an in-flight result.
+/// Atomic full replacement: reconfiguration fences in-flight results and cancels old intents.
 pub async fn configure(
     pool: &PgPool,
     task: TaskId,
     policy: &PrewarmPolicy,
+    automatic: bool,
     next: Option<OffsetDateTime>,
 ) -> Result<()> {
-    sqlx::query("INSERT INTO task_prewarm (task_id,enabled,cron_expr,interval_secs,max_items,next_run_at)
-        VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (task_id) DO UPDATE SET
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO task_prewarm (task_id,enabled,cron_expr,interval_secs,max_items,next_run_at,auto_new)
+        VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (task_id) DO UPDATE SET
         enabled=EXCLUDED.enabled, cron_expr=EXCLUDED.cron_expr, interval_secs=EXCLUDED.interval_secs,
-        max_items=EXCLUDED.max_items, next_run_at=EXCLUDED.next_run_at, generation=uuidv7(), manual_requested=FALSE, state='{}', updated_at=NOW()")
+        max_items=EXCLUDED.max_items, next_run_at=EXCLUDED.next_run_at, auto_new=EXCLUDED.auto_new,
+        generation=uuidv7(), manual_requested=FALSE, state='{}', updated_at=NOW()")
         .bind(task.as_uuid()).bind(policy.enabled()).bind(policy.cron_expr())
-        .bind(i64::from(policy.interval_secs()) as i32).bind(i64::from(policy.max_items()) as i32)
-        .bind(next).execute(pool).await?;
+        .bind(policy.interval_secs() as i32).bind(policy.max_items() as i32)
+        .bind(next).bind(automatic).execute(&mut *tx).await?;
+    // Policy, generation and cancellation commit together. Keep auto_next_at:
+    // saving settings cannot bypass pacing from an already submitted probe.
+    sqlx::query("DELETE FROM prewarm_targets WHERE task_id=$1")
+        .bind(task.as_uuid())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -77,9 +91,10 @@ pub async fn save(
     pool: &PgPool,
     record: &Record,
     next: Option<OffsetDateTime>,
-    state: &serde_json::Value,
-    terminal: bool,
+    progress: &Progress,
 ) -> Result<bool> {
+    let state = serde_json::to_value(progress)?;
+    let terminal = progress.status().terminal();
     Ok(sqlx::query(
         "UPDATE task_prewarm SET next_run_at=CASE WHEN $5 AND NOT enabled THEN NULL ELSE $3 END,
         manual_requested=CASE WHEN $5 THEN FALSE ELSE manual_requested END,state=$4,updated_at=NOW()
@@ -88,7 +103,7 @@ pub async fn save(
     .bind(record.task_id)
     .bind(record.generation)
     .bind(next)
-    .bind(state)
+    .bind(&state)
     .bind(terminal)
     .execute(pool)
     .await?
@@ -124,22 +139,6 @@ pub async fn enqueue_new(pool: &PgPool, task: TaskId, file: Uuid) -> Result<()> 
     .bind(file)
     .execute(pool)
     .await?;
-    Ok(())
-}
-
-pub async fn configure_auto(pool: &PgPool, task: TaskId, enabled: bool) -> Result<()> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("UPDATE task_prewarm SET auto_new=$2 WHERE task_id=$1")
-        .bind(task.as_uuid())
-        .bind(enabled)
-        .execute(&mut *tx)
-        .await?;
-    // Saving policy cancels old intents; switching on does not warm an existing library.
-    sqlx::query("DELETE FROM prewarm_targets WHERE task_id=$1")
-        .bind(task.as_uuid())
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
     Ok(())
 }
 
@@ -208,26 +207,38 @@ pub async fn pace(
         WHERE task_id=$1 AND generation=$2 AND (CASE WHEN $4 THEN auto_new ELSE enabled OR manual_requested END)")
         .bind(record.task_id).bind(record.generation).bind(next).bind(automatic).execute(pool).await?.rows_affected()==1)
 }
-pub async fn finish_target(pool: &PgPool, target: &Target) -> Result<()> {
-    sqlx::query("DELETE FROM prewarm_targets WHERE media_file_id=$1 AND media_server_id=$2")
+pub async fn finish_target(pool: &PgPool, record: &Record, target: &Target) -> Result<bool> {
+    Ok(sqlx::query("DELETE FROM prewarm_targets q WHERE media_file_id=$1 AND media_server_id=$2
+        AND q.task_id=$3 AND q.task_id=$5 AND EXISTS (SELECT 1 FROM task_prewarm p WHERE p.task_id=q.task_id AND p.generation=$4 AND p.auto_new)")
         .bind(target.media_file_id)
         .bind(target.media_server_id)
+        .bind(record.task_id)
+        .bind(record.generation)
+        .bind(target.task_id)
         .execute(pool)
-        .await?;
-    Ok(())
+        .await?.rows_affected() == 1)
 }
-pub async fn defer_target(pool: &PgPool, target: &Target, offset: i32, failed: bool) -> Result<()> {
-    sqlx::query(
-        "UPDATE prewarm_targets SET discovery_offset=$3,attempts=attempts+$4,
-        next_attempt_at=NOW()+INTERVAL '5 minutes' WHERE media_file_id=$1 AND media_server_id=$2",
+pub async fn defer_target(
+    pool: &PgPool,
+    record: &Record,
+    target: &Target,
+    offset: i32,
+    failed: bool,
+) -> Result<bool> {
+    Ok(sqlx::query(
+        "UPDATE prewarm_targets q SET discovery_offset=$3,attempts=attempts+$4,
+        next_attempt_at=NOW()+INTERVAL '5 minutes' WHERE media_file_id=$1 AND media_server_id=$2
+        AND q.task_id=$5 AND q.task_id=$7 AND EXISTS (SELECT 1 FROM task_prewarm p WHERE p.task_id=q.task_id AND p.generation=$6 AND p.auto_new)",
     )
     .bind(target.media_file_id)
     .bind(target.media_server_id)
     .bind(offset)
     .bind(i32::from(failed))
+    .bind(record.task_id)
+    .bind(record.generation)
+    .bind(target.task_id)
     .execute(pool)
-    .await?;
-    Ok(())
+    .await?.rows_affected() == 1)
 }
 pub async fn target_count(pool: &PgPool, task: TaskId) -> Result<i64> {
     Ok(

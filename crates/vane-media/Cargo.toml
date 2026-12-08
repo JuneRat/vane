@@ -9,11 +9,14 @@ vane-core = { path = "../vane-core" }
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+cron = "0.17"
+uuid = { version = "1", features = ["serde"] }
 
 async-trait = "0.1"
 tracing = "0.1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json"] }
-time = { version = "0.3", features = ["std", "formatting", "parsing"] }
+time = { version = "0.3", features = ["std", "formatting", "parsing", "serde"] }
 tokio = { version = "1", features = ["sync"] }
 
 [dev-dependencies]

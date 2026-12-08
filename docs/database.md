@@ -24,7 +24,7 @@
 
 近期日志、部分播放观测与节点在线状态属于进程内缓存，数据库备份不包含这些观测。
 
-R3 media 域沿用 `media_servers`、`task_media_servers`、`task_prewarm` 和 `prewarm_targets`，没有新增迁移；配置密文和预热策略通过新领域入口还原。分页注册表、刷新回执及当前配置复核见[媒体集成](media-integration.md)。
+R3 media 域沿用 `media_servers`、`task_media_servers`、`task_prewarm` 和 `prewarm_targets`，没有新增迁移；配置密文、预热策略和进度通过新领域入口还原。预热配置、代次/单次标记/进度重置与旧自动意向取消同事务提交，探测间隔继续保留；存储只接受受检进度并按领域终态清除单次标记。分页注册表、刷新回执及当前配置复核见[媒体集成](media-integration.md)。
 
 ## 数据正确性要求
 

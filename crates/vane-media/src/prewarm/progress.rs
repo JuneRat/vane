@@ -1,0 +1,535 @@
+//! Durable batch rules. Adapters supply outcomes, never mutate progress fields.
+use super::{PrewarmPolicy, ScheduleError};
+use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+use uuid::Uuid;
+use vane_core::entity::InvariantError;
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Status {
+    #[default]
+    Idle,
+    Running,
+    Waiting,
+    Completed,
+    Partial,
+    Error,
+}
+impl Status {
+    pub const ALL: [Self; 6] = [
+        Self::Idle,
+        Self::Running,
+        Self::Waiting,
+        Self::Completed,
+        Self::Partial,
+        Self::Error,
+    ];
+    pub fn terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Partial | Self::Error)
+    }
+}
+
+/// Fixed, safe failure reasons; upstream bodies and URLs never enter state.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+pub enum Failure {
+    #[error("prewarm database operation failed")]
+    Database,
+    #[error("prewarm media server request failed")]
+    Transport,
+    #[error("prewarm media server returned HTTP {0}")]
+    Http(u16),
+    #[error("invalid prewarm media server response")]
+    Protocol,
+    #[error("media tracks remain incomplete after probing")]
+    Incomplete,
+    #[error("invalid prewarm cron_expr")]
+    Schedule,
+}
+
+pub enum Attempt {
+    NoBindings,
+    End { next_server: Option<Uuid> },
+    Skipped,
+    Warmed { more: bool },
+    Wait,
+    Failed(Failure),
+}
+
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+pub enum ProgressError {
+    #[error("invalid prewarm progress transition")]
+    InvalidTransition,
+    #[error(transparent)]
+    Schedule(#[from] ScheduleError),
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(try_from = "StoredProgress")]
+pub struct Progress {
+    status: Status,
+    server_id: Option<Uuid>,
+    offset: u32,
+    checked: u32,
+    warmed: u32,
+    skipped: u32,
+    failed: u32,
+    retries: u32,
+    message: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    started_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    finished_at: Option<OffsetDateTime>,
+}
+
+// Empty state and the legacy cursor-only manual request are valid. Older
+// checkpoints can omit timestamps; begin() supplies a start before resuming.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct StoredProgress {
+    status: Status,
+    server_id: Option<Uuid>,
+    offset: u32,
+    checked: u32,
+    warmed: u32,
+    skipped: u32,
+    failed: u32,
+    retries: u32,
+    message: Option<String>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    started_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    finished_at: Option<OffsetDateTime>,
+}
+impl TryFrom<StoredProgress> for Progress {
+    type Error = InvariantError;
+    fn try_from(s: StoredProgress) -> Result<Self, Self::Error> {
+        if s.checked > 1000
+            || s.warmed > s.checked
+            || s.skipped > s.checked
+            || u64::from(s.warmed) + u64::from(s.skipped) > u64::from(s.checked)
+            || s.failed
+                > s.checked
+                    .saturating_add(u32::from(s.status == Status::Error))
+            || s.retries > 2
+            || s.server_id.is_some_and(|id| id.is_nil())
+            || s.message
+                .as_ref()
+                .is_some_and(|m| m.len() > 512 || m.chars().any(char::is_control))
+            || s.started_at
+                .zip(s.finished_at)
+                .is_some_and(|(start, end)| end < start)
+            || (!s.status.terminal() && s.finished_at.is_some())
+        {
+            return Err(InvariantError("invalid persisted prewarm progress".into()));
+        }
+        Ok(Self {
+            status: s.status,
+            server_id: s.server_id,
+            offset: s.offset,
+            checked: s.checked,
+            warmed: s.warmed,
+            skipped: s.skipped,
+            failed: s.failed,
+            retries: s.retries,
+            message: s.message,
+            started_at: s.started_at,
+            finished_at: s.finished_at,
+        })
+    }
+}
+
+impl Progress {
+    pub fn status(&self) -> Status {
+        self.status
+    }
+    pub fn server_id(&self) -> Option<Uuid> {
+        self.server_id
+    }
+    pub fn offset(&self) -> u32 {
+        self.offset
+    }
+    pub fn checked(&self) -> u32 {
+        self.checked
+    }
+    pub fn warmed(&self) -> u32 {
+        self.warmed
+    }
+    pub fn skipped(&self) -> u32 {
+        self.skipped
+    }
+    pub fn failed(&self) -> u32 {
+        self.failed
+    }
+    pub fn retries(&self) -> u32 {
+        self.retries
+    }
+    pub fn finished_at(&self) -> Option<OffsetDateTime> {
+        self.finished_at
+    }
+
+    pub fn begin(
+        &mut self,
+        policy: &PrewarmPolicy,
+        now: OffsetDateTime,
+    ) -> Result<(), ProgressError> {
+        if matches!(self.status, Status::Running | Status::Waiting)
+            && (self.checked >= policy.max_items()
+                || self.started_at.is_some_and(|start| now < start))
+        {
+            return Err(ProgressError::InvalidTransition);
+        }
+        if !matches!(self.status, Status::Running | Status::Waiting) {
+            *self = Self {
+                server_id: self.server_id,
+                offset: self.offset,
+                ..Self::default()
+            };
+        }
+        self.status = Status::Running;
+        self.started_at.get_or_insert(now);
+        Ok(())
+    }
+    pub fn select_server(&mut self, server: Uuid) -> Result<(), ProgressError> {
+        if server.is_nil() {
+            return Err(ProgressError::InvalidTransition);
+        }
+        if self.server_id != Some(server) {
+            self.offset = 0;
+            self.server_id = Some(server);
+        }
+        Ok(())
+    }
+    pub fn wait_for_resources(&mut self) -> Result<(), ProgressError> {
+        if self.status.terminal() {
+            return Err(ProgressError::InvalidTransition);
+        }
+        self.status = Status::Waiting;
+        self.message = Some("等待播放空闲、后台配额或冷却结束".into());
+        Ok(())
+    }
+    pub fn probing(&mut self) -> Result<(), ProgressError> {
+        if self.status.terminal() {
+            return Err(ProgressError::InvalidTransition);
+        }
+        self.status = Status::Running;
+        self.message = Some("正在探测音视频轨".into());
+        Ok(())
+    }
+    pub fn manual_not_before(
+        &self,
+        policy: &PrewarmPolicy,
+        now: OffsetDateTime,
+    ) -> Result<OffsetDateTime, ProgressError> {
+        let delay = if self.status == Status::Error {
+            policy.interval_secs().max(300)
+        } else {
+            policy.interval_secs()
+        };
+        match self.finished_at {
+            Some(finished) => finished
+                .checked_add(time::Duration::seconds(i64::from(delay)))
+                .map(|deadline| deadline.max(now))
+                .ok_or(ProgressError::InvalidTransition),
+            None => Ok(now),
+        }
+    }
+
+    /// Commit state and deadline together. A schedule error leaves the original
+    /// checkpoint intact; terminal batches retain the cursor for the next run.
+    pub fn advance(
+        &mut self,
+        policy: &PrewarmPolicy,
+        attempt: Attempt,
+        now: OffsetDateTime,
+    ) -> Result<OffsetDateTime, ProgressError> {
+        if !matches!(self.status, Status::Running | Status::Waiting)
+            || self.checked >= policy.max_items()
+            || self.started_at.is_some_and(|start| now < start)
+            || matches!(&attempt, Attempt::End { next_server: Some(id) } if id.is_nil())
+        {
+            return Err(ProgressError::InvalidTransition);
+        }
+        let mut s = self.clone();
+        let mut delay = policy.interval_secs();
+        match attempt {
+            Attempt::NoBindings => {
+                s.status = Status::Completed;
+                s.server_id = None;
+                s.offset = 0;
+                s.message = Some("本轮扫描完成".into());
+                delay = 5;
+            }
+            Attempt::End { next_server } => {
+                s.offset = 0;
+                s.retries = 0;
+                s.server_id = next_server;
+                s.status = if next_server.is_none() {
+                    Status::Completed
+                } else {
+                    Status::Running
+                };
+                s.message = Some("本实例扫描完成".into());
+                delay = 5;
+            }
+            Attempt::Skipped => {
+                s.checked = s.checked.saturating_add(1);
+                s.skipped = s.skipped.saturating_add(1);
+                s.offset = s.offset.saturating_add(1);
+                s.retries = 0;
+                s.status = Status::Running;
+                s.message = Some("信息完整或不属于可预热的托管视频，已跳过".into());
+                delay = 5;
+            }
+            Attempt::Warmed { more } => {
+                s.checked = s.checked.saturating_add(1);
+                s.warmed = s.warmed.saturating_add(1);
+                s.retries = 0;
+                s.status = Status::Running;
+                if !more {
+                    s.offset = s.offset.saturating_add(1);
+                }
+                s.message = Some("音视频轨已补齐".into());
+            }
+            Attempt::Wait => {
+                s.status = Status::Waiting;
+                s.message = Some("播放中、配置已变化或后台配额等待".into());
+            }
+            Attempt::Failed(failure) => {
+                s.retries = s.retries.saturating_add(1);
+                s.status = Status::Waiting;
+                s.message = Some(failure.to_string());
+                delay = 300;
+                if s.retries >= 3 || matches!(failure, Failure::Http(401 | 403)) {
+                    s.failed = s.failed.saturating_add(1);
+                    s.retries = 0;
+                    if matches!(failure, Failure::Incomplete) {
+                        s.checked = s.checked.saturating_add(1);
+                        s.offset = s.offset.saturating_add(1);
+                        s.status = Status::Running;
+                        s.message = Some("三次探测仍不完整，跳过本项；下次遍历重试".into());
+                        delay = policy.interval_secs();
+                    } else {
+                        s.status = Status::Error;
+                    }
+                }
+            }
+        }
+        if s.checked >= policy.max_items() && s.status == Status::Running {
+            s.status = Status::Partial;
+            s.message = Some("达到本轮检查上限，下次从当前位置继续".into());
+        }
+        let paced = now
+            .checked_add(time::Duration::seconds(i64::from(delay)))
+            .ok_or(ProgressError::InvalidTransition)?;
+        let next = if s.status.terminal() {
+            s.finished_at = Some(now);
+            if policy.enabled() {
+                policy.next_schedule(now)?.max(paced)
+            } else {
+                paced
+            }
+        } else {
+            paced
+        };
+        *self = s;
+        Ok(next)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn now() -> OffsetDateTime {
+        OffsetDateTime::from_unix_timestamp(1796688000).unwrap()
+    }
+    fn policy(limit: u32) -> PrewarmPolicy {
+        PrewarmPolicy::new(true, "* * * * * *".into(), 10, limit).unwrap()
+    }
+    fn running() -> Progress {
+        let mut s = Progress::default();
+        s.begin(&policy(100), now()).unwrap();
+        s.select_server(Uuid::from_u128(1)).unwrap();
+        s
+    }
+    #[test]
+    fn legacy_empty_cursor_and_checkpoint_roundtrip_through_validation() {
+        for raw in [
+            json!({}),
+            json!({"server_id":null,"offset":4}),
+            json!({"status":"RUNNING","offset":2}),
+        ] {
+            let mut state: Progress = serde_json::from_value(raw).unwrap();
+            let offset = state.offset();
+            state.begin(&policy(100), now()).unwrap();
+            assert_eq!(state.offset(), offset);
+            state.probing().unwrap();
+            let saved = serde_json::to_value(&state).unwrap();
+            let restored: Progress = serde_json::from_value(saved.clone()).unwrap();
+            assert_eq!(serde_json::to_value(restored).unwrap(), saved);
+            assert_eq!(saved["started_at"], "2026-12-08T00:00:00Z");
+        }
+    }
+    #[test]
+    fn invalid_recovered_counts_status_time_and_unknown_fields_are_rejected() {
+        for raw in [
+            json!({"status":"UNTRUSTED-TOKEN"}),
+            json!({"checked":-1}),
+            json!({"checked":1,"warmed":1,"skipped":1}),
+            json!({"warmed":1}),
+            json!({"checked":1001}),
+            json!({"failed":2}),
+            json!({"retries":3}),
+            json!({"server_id":Uuid::nil()}),
+            json!({"unknown":"UNTRUSTED-TOKEN"}),
+            json!({"status":"RUNNING","finished_at":"2026-12-08T00:00:00Z"}),
+            json!({"status":"COMPLETED","started_at":"2026-12-08T01:00:00Z","finished_at":"2026-12-08T00:00:00Z"}),
+        ] {
+            assert!(serde_json::from_value::<Progress>(raw).is_err());
+        }
+    }
+    #[test]
+    fn multiple_sources_share_cursor_and_partial_batches_resume_without_old_counts() {
+        let mut s = running();
+        assert_eq!(
+            s.advance(&policy(2), Attempt::Warmed { more: true }, now())
+                .unwrap(),
+            now() + time::Duration::seconds(10)
+        );
+        assert_eq!((s.checked(), s.warmed(), s.offset()), (1, 1, 0));
+        let next = s
+            .advance(
+                &policy(2),
+                Attempt::Warmed { more: false },
+                now() + time::Duration::seconds(10),
+            )
+            .unwrap();
+        assert_eq!(
+            (s.checked(), s.warmed(), s.offset(), s.status()),
+            (2, 2, 1, Status::Partial)
+        );
+        assert!(next >= now() + time::Duration::seconds(20));
+        assert!(s.advance(&policy(2), Attempt::Skipped, now()).is_err());
+        s.begin(&policy(2), next).unwrap();
+        assert_eq!(
+            (s.checked(), s.warmed(), s.offset(), s.server_id()),
+            (0, 0, 1, Some(Uuid::from_u128(1)))
+        );
+        s.advance(
+            &policy(2),
+            Attempt::End {
+                next_server: Some(Uuid::from_u128(2)),
+            },
+            next,
+        )
+        .unwrap();
+        assert_eq!(
+            (s.offset(), s.server_id(), s.status()),
+            (0, Some(Uuid::from_u128(2)), Status::Running)
+        );
+    }
+    #[test]
+    fn incomplete_retries_skip_one_item_but_auth_and_transport_end_the_batch() {
+        let mut s = running();
+        for i in 0..3 {
+            let next = s
+                .advance(&policy(100), Attempt::Failed(Failure::Incomplete), now())
+                .unwrap();
+            if i < 2 {
+                assert_eq!(next, now() + time::Duration::seconds(300));
+                assert_eq!(s.offset(), 0);
+            }
+        }
+        assert_eq!(
+            (s.status(), s.failed(), s.checked(), s.retries(), s.offset()),
+            (Status::Running, 1, 1, 0, 1)
+        );
+        for failure in [Failure::Http(401), Failure::Http(403), Failure::Transport] {
+            let mut s = running();
+            let attempts = if matches!(failure, Failure::Transport) {
+                3
+            } else {
+                1
+            };
+            for _ in 0..attempts {
+                s.advance(&policy(100), Attempt::Failed(failure), now())
+                    .unwrap();
+            }
+            assert_eq!(
+                (s.status(), s.failed(), s.checked(), s.retries(), s.offset()),
+                (Status::Error, 1, 0, 0, 0)
+            );
+            assert_eq!(
+                s.manual_not_before(&policy(100), now()).unwrap(),
+                now() + time::Duration::seconds(300)
+            );
+        }
+    }
+    #[test]
+    fn waiting_and_checkpoints_do_not_advance_or_clear_retry_evidence() {
+        let mut s = running();
+        s.advance(&policy(100), Attempt::Failed(Failure::Transport), now())
+            .unwrap();
+        s.wait_for_resources().unwrap();
+        s.probing().unwrap();
+        s.advance(&policy(100), Attempt::Wait, now()).unwrap();
+        assert_eq!(
+            (s.status(), s.checked(), s.offset(), s.retries()),
+            (Status::Waiting, 0, 0, 1)
+        );
+        let next = s.advance(&policy(100), Attempt::Skipped, now()).unwrap();
+        assert_eq!(
+            (s.checked(), s.skipped(), s.offset(), s.retries()),
+            (1, 1, 1, 0)
+        );
+        assert_eq!(next, now() + time::Duration::seconds(5));
+    }
+    #[test]
+    fn exhausted_schedule_cannot_partially_commit_and_disabled_manual_needs_no_cron() {
+        let p = PrewarmPolicy::new(true, "0 0 0 1 1 * 2020".into(), 10, 1).unwrap();
+        let mut s = running();
+        let before = serde_json::to_value(&s).unwrap();
+        assert!(
+            s.advance(&p, Attempt::Warmed { more: false }, now())
+                .is_err()
+        );
+        assert_eq!(serde_json::to_value(&s).unwrap(), before);
+        let p = PrewarmPolicy::new(false, p.cron_expr().into(), 10, 1).unwrap();
+        s.advance(&p, Attempt::Warmed { more: false }, now())
+            .unwrap();
+        assert_eq!(s.status(), Status::Partial);
+        assert_eq!(
+            s.manual_not_before(&p, now()).unwrap(),
+            now() + time::Duration::seconds(10)
+        );
+    }
+    #[test]
+    fn recovered_future_starts_and_unrepresentable_deadlines_fail_without_mutation() {
+        let mut future: Progress =
+            serde_json::from_value(json!({"status":"RUNNING","started_at":"2026-12-09T00:00:00Z"}))
+                .unwrap();
+        let before = serde_json::to_value(&future).unwrap();
+        assert!(future.begin(&policy(100), now()).is_err());
+        assert!(
+            future
+                .advance(&policy(100), Attempt::Skipped, now())
+                .is_err()
+        );
+        assert_eq!(serde_json::to_value(future).unwrap(), before);
+        let terminal: Progress = serde_json::from_value(
+            json!({"status":"COMPLETED","finished_at":"9999-12-31T23:59:59Z"}),
+        )
+        .unwrap();
+        assert!(terminal.manual_not_before(&policy(100), now()).is_err());
+        let mut active = running();
+        let before = serde_json::to_value(&active).unwrap();
+        assert!(
+            active
+                .advance(&policy(100), Attempt::Wait, terminal.finished_at().unwrap())
+                .is_err()
+        );
+        assert_eq!(serde_json::to_value(active).unwrap(), before);
+    }
+}

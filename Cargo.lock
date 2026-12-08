@@ -3003,6 +3003,8 @@ name = "vane-media"
 version = "0.4.0-rc.8"
 dependencies = [
  "async-trait",
+ "chrono",
+ "cron",
  "reqwest",
  "serde",
  "serde_json",
@@ -3010,6 +3012,7 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
+ "uuid",
  "vane-core",
  "wiremock",
 ]

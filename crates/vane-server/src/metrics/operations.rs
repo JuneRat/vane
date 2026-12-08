@@ -167,7 +167,7 @@ pub(super) async fn append(
             gauges.sample(
                 "vane_prewarm_state",
                 format_args!("task=\"{id}\",state={}", serde_json::to_string(&status)?),
-                u8::from(progress.as_ref().is_some_and(|p| p.status == status)),
+                u8::from(progress.as_ref().is_some_and(|p| p.status() == status)),
             )?;
         }
         gauges.sample(
@@ -178,10 +178,10 @@ pub(super) async fn append(
         // Invalid state is explicit; do not report fabricated zero progress.
         if let Some(p) = progress {
             for (result, count) in [
-                ("checked", p.checked),
-                ("warmed", p.warmed),
-                ("skipped", p.skipped),
-                ("failed", p.failed),
+                ("checked", p.checked()),
+                ("warmed", p.warmed()),
+                ("skipped", p.skipped()),
+                ("failed", p.failed()),
             ] {
                 gauges.sample(
                     "vane_prewarm_items",

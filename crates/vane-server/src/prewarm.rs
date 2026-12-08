@@ -1,12 +1,9 @@
 //! Scheduled, resumable MediaInfo probes. Never writes media files or NFOs.
 use crate::{AccountDirectory, App, PgAccountDirectory};
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 use time::OffsetDateTime;
 use tokio::sync::watch;
-use uuid::Uuid;
 use vane_core::{
     enums::{AccountStatus, FileCategory, FileStatus},
     ids::{MediaServerId, TaskId},
@@ -16,7 +13,11 @@ use vane_db::{
     LockDomain,
     repos::{media_files, media_servers, prewarm, sync_tasks},
 };
-use vane_media::{MediaServer, prewarm::PrewarmPolicy};
+pub use vane_media::prewarm::{Progress, Status};
+use vane_media::{
+    MediaServer,
+    prewarm::{Attempt, Failure, PrewarmPolicy, ProgressError},
+};
 use vane_media::{
     control::{ControlError, MediaControl, VideoQuery},
     http::MediaClient as Client,
@@ -65,52 +66,18 @@ impl Settings {
         }
     }
     pub(crate) fn validate(self) -> Result<PrewarmPolicy, String> {
-        let cron = crate::scheduler::normalize_cron("prewarm cron_expr", &self.cron_expr)?;
-        let policy = PrewarmPolicy::new(self.enabled, cron, self.interval_secs, self.max_items)
+        let policy = PrewarmPolicy::new(
+            self.enabled,
+            self.cron_expr,
+            self.interval_secs,
+            self.max_items,
+        )
+        .map_err(|e| e.to_string())?;
+        policy
+            .next_schedule(OffsetDateTime::now_utc())
             .map_err(|e| e.to_string())?;
-        next_schedule(&policy, OffsetDateTime::now_utc()).map_err(|e| e.to_string())?;
         Ok(policy)
     }
-}
-
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum Status {
-    #[default]
-    Idle,
-    Running,
-    Waiting,
-    Completed,
-    Partial,
-    Error,
-}
-impl Status {
-    pub const ALL: [Self; 6] = [
-        Self::Idle,
-        Self::Running,
-        Self::Waiting,
-        Self::Completed,
-        Self::Partial,
-        Self::Error,
-    ];
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Progress {
-    pub status: Status,
-    pub server_id: Option<Uuid>,
-    pub offset: u32,
-    pub checked: u32,
-    pub warmed: u32,
-    pub skipped: u32,
-    pub failed: u32,
-    pub retries: u32,
-    pub message: Option<String>,
-    #[serde(with = "time::serde::rfc3339::option")]
-    pub started_at: Option<OffsetDateTime>,
-    #[serde(with = "time::serde::rfc3339::option")]
-    pub finished_at: Option<OffsetDateTime>,
 }
 
 #[derive(Serialize)]
@@ -131,7 +98,7 @@ pub async fn view(pool: &sqlx::PgPool, task: TaskId) -> Result<View, PrewarmErro
             },
             manual_requested: r.manual_requested,
             automatic_pending: prewarm::target_count(pool, task).await?,
-            state: decode(&r.state)?,
+            state: r.progress()?,
             next_run_at: r.next_run_at,
         }),
         None => Ok(View {
@@ -143,22 +110,26 @@ pub async fn view(pool: &sqlx::PgPool, task: TaskId) -> Result<View, PrewarmErro
         }),
     }
 }
-fn decode(value: &Value) -> Result<Progress, PrewarmError> {
-    serde_json::from_value(value.clone()).map_err(|_| PrewarmError::Protocol)
-}
-
 pub fn next_schedule(
     policy: &PrewarmPolicy,
     now: OffsetDateTime,
 ) -> Result<OffsetDateTime, PrewarmError> {
-    let schedule: cron::Schedule = policy
-        .cron_expr()
-        .parse()
-        .map_err(|_| PrewarmError::Schedule)?;
-    let now: DateTime<Utc> = DateTime::from_timestamp(now.unix_timestamp(), now.nanosecond())
-        .ok_or(PrewarmError::Schedule)?;
-    let next = schedule.after(&now).next().ok_or(PrewarmError::Schedule)?;
-    OffsetDateTime::from_unix_timestamp(next.timestamp()).map_err(|_| PrewarmError::Schedule)
+    policy
+        .next_schedule(now)
+        .map_err(|_| PrewarmError::Schedule)
+}
+
+impl PrewarmError {
+    fn failure(&self) -> Failure {
+        match self {
+            Self::Database(_) => Failure::Database,
+            Self::Transport => Failure::Transport,
+            Self::Http(status) => Failure::Http(*status),
+            Self::Protocol => Failure::Protocol,
+            Self::Incomplete => Failure::Incomplete,
+            Self::Schedule => Failure::Schedule,
+        }
+    }
 }
 
 impl From<ControlError> for PrewarmError {
@@ -167,6 +138,14 @@ impl From<ControlError> for PrewarmError {
             ControlError::Transport => Self::Transport,
             ControlError::Http(status) => Self::Http(status),
             ControlError::Protocol | ControlError::InvalidRequest => Self::Protocol,
+        }
+    }
+}
+impl From<ProgressError> for PrewarmError {
+    fn from(error: ProgressError) -> Self {
+        match error {
+            ProgressError::InvalidTransition => Self::Protocol,
+            ProgressError::Schedule(_) => Self::Schedule,
         }
     }
 }
@@ -213,12 +192,7 @@ async fn persist(
     progress: &Progress,
     next: OffsetDateTime,
 ) -> Result<bool, PrewarmError> {
-    let state = serde_json::to_value(progress).map_err(|_| PrewarmError::Protocol)?;
-    let terminal = matches!(
-        progress.status,
-        Status::Completed | Status::Partial | Status::Error
-    );
-    Ok(prewarm::save(&app.pool, record, Some(next), &state, terminal).await?)
+    Ok(prewarm::save(&app.pool, record, Some(next), progress).await?)
 }
 
 /// Discovery reads bounded library pages; only an exact, active managed path
@@ -271,10 +245,11 @@ async fn targeted_locked(app: &App, client: &Client, task_id: TaskId) -> Result<
         )
     {
         if matches!(file.status(), FileStatus::Writing | FileStatus::Moving) {
-            prewarm::defer_target(&app.pool, &target, target.discovery_offset, false).await?;
+            prewarm::defer_target(&app.pool, &record, &target, target.discovery_offset, false)
+                .await?;
             return Ok(());
         }
-        prewarm::finish_target(&app.pool, &target).await?;
+        prewarm::finish_target(&app.pool, &record, &target).await?;
         return Ok(());
     }
     let bindings = media_servers::bindings_for_task(&app.pool, task_id).await?;
@@ -282,7 +257,7 @@ async fn targeted_locked(app: &App, client: &Client, task_id: TaskId) -> Result<
         .iter()
         .find(|b| b.media_server_id == target.media_server_id)
     else {
-        prewarm::finish_target(&app.pool, &target).await?;
+        prewarm::finish_target(&app.pool, &record, &target).await?;
         return Ok(());
     };
     let Some(server) =
@@ -372,22 +347,24 @@ async fn targeted_locked(app: &App, client: &Client, task_id: TaskId) -> Result<
         } else {
             target.discovery_offset.saturating_add(count as i32)
         };
-        prewarm::defer_target(&app.pool, &target, offset, count < limit as usize).await?;
+        prewarm::defer_target(&app.pool, &record, &target, offset, count < limit as usize).await?;
         Ok(None)
     }
     .await;
     match result {
         Ok(Some(Outcome::Skipped | Outcome::End | Outcome::Warmed { more: false })) => {
-            prewarm::finish_target(&app.pool, &target).await?;
+            prewarm::finish_target(&app.pool, &record, &target).await?;
         }
         Ok(Some(Outcome::Warmed { more: true } | Outcome::Wait)) => {
-            prewarm::defer_target(&app.pool, &target, target.discovery_offset, false).await?;
+            prewarm::defer_target(&app.pool, &record, &target, target.discovery_offset, false)
+                .await?;
         }
         Ok(None) => {}
         Err(error) => {
-            prewarm::defer_target(&app.pool, &target, target.discovery_offset, true).await?;
+            prewarm::defer_target(&app.pool, &record, &target, target.discovery_offset, true)
+                .await?;
             if target.attempts >= 5 {
-                prewarm::finish_target(&app.pool, &target).await?;
+                prewarm::finish_target(&app.pool, &record, &target).await?;
             }
             return Err(error);
         }
@@ -434,16 +411,8 @@ async fn step_locked(app: &App, client: &Client, task_id: TaskId) -> Result<(), 
     if !task.enabled() {
         return Ok(());
     }
-    let mut state = decode(&record.state)?;
-    if !matches!(state.status, Status::Running | Status::Waiting) {
-        state = Progress {
-            server_id: state.server_id,
-            offset: state.offset,
-            status: Status::Running,
-            started_at: Some(now),
-            ..Progress::default()
-        };
-    }
+    let mut state = record.progress()?;
+    state.begin(&policy, now)?;
     let info = PgAccountDirectory::new(app.pool.clone())
         .info(task.account_id())
         .await
@@ -461,8 +430,7 @@ async fn step_locked(app: &App, client: &Client, task_id: TaskId) -> Result<(), 
         let delay = match reason {
             Refusal::RetryAt(d) | Refusal::CircuitOpen { retry_after: d, .. } => d,
         };
-        state.status = Status::Waiting;
-        state.message = Some("等待播放空闲、后台配额或冷却结束".into());
+        state.wait_for_resources()?;
         persist(
             app,
             &record,
@@ -474,28 +442,15 @@ async fn step_locked(app: &App, client: &Client, task_id: TaskId) -> Result<(), 
     }
     let bindings = media_servers::bindings_for_task(&app.pool, task_id).await?;
     let start = state
-        .server_id
+        .server_id()
         .and_then(|id| bindings.iter().position(|b| b.media_server_id == id))
         .unwrap_or(0);
     let Some(binding) = bindings.get(start) else {
-        state.status = Status::Completed;
-        state.finished_at = Some(now);
-        state.server_id = None;
-        state.offset = 0;
-        state.message = Some("本轮扫描完成".into());
-        persist(
-            app,
-            &record,
-            &state,
-            next_schedule(&policy, OffsetDateTime::now_utc())?,
-        )
-        .await?;
+        let next = state.advance(&policy, Attempt::NoBindings, OffsetDateTime::now_utc())?;
+        persist(app, &record, &state, next).await?;
         return Ok(());
     };
-    if state.server_id != Some(binding.media_server_id) {
-        state.offset = 0;
-        state.server_id = Some(binding.media_server_id);
-    }
+    state.select_server(binding.media_server_id)?;
     let server = media_servers::get(&app.pool, MediaServerId::from_uuid(binding.media_server_id))
         .await?
         .ok_or(PrewarmError::Protocol)?
@@ -514,81 +469,16 @@ async fn step_locked(app: &App, client: &Client, task_id: TaskId) -> Result<(), 
     } else {
         Ok(Outcome::End)
     };
-    let mut delay = i64::from(policy.interval_secs());
-    match result {
-        Ok(Outcome::End) => {
-            state.offset = 0;
-            state.retries = 0;
-            state.server_id = bindings.get(start + 1).map(|b| b.media_server_id);
-            if state.server_id.is_none() {
-                state.status = Status::Completed;
-                state.finished_at = Some(now);
-            } else {
-                state.status = Status::Running;
-            }
-            state.message = Some("本实例扫描完成".into());
-            delay = 5;
-        }
-        Ok(Outcome::Skipped) => {
-            state.checked += 1;
-            state.skipped += 1;
-            state.offset = state.offset.saturating_add(1);
-            state.retries = 0;
-            state.status = Status::Running;
-            state.message = Some("信息完整或不属于可预热的托管视频，已跳过".into());
-            delay = 5;
-        }
-        Ok(Outcome::Warmed { more }) => {
-            state.checked += 1;
-            state.warmed += 1;
-            state.retries = 0;
-            state.status = Status::Running;
-            if !more {
-                state.offset = state.offset.saturating_add(1);
-            }
-            state.message = Some("音视频轨已补齐".into());
-        }
-        Ok(Outcome::Wait) => {
-            state.status = Status::Waiting;
-            state.message = Some("播放中、配置已变化或后台配额等待".into());
-        }
-        Err(e) => {
-            state.retries += 1;
-            state.status = Status::Waiting;
-            state.message = Some(e.to_string());
-            delay = 300;
-            if state.retries >= 3 || matches!(e, PrewarmError::Http(401 | 403)) {
-                state.failed += 1;
-                state.retries = 0;
-                if matches!(e, PrewarmError::Incomplete) {
-                    state.checked += 1;
-                    state.offset = state.offset.saturating_add(1);
-                    state.status = Status::Running;
-                    state.message = Some("三次探测仍不完整，跳过本项；下次遍历重试".into());
-                    delay = i64::from(policy.interval_secs());
-                } else {
-                    state.status = Status::Error;
-                    state.finished_at = Some(now);
-                }
-            }
-        }
-    }
-    if state.checked >= policy.max_items() && matches!(state.status, Status::Running) {
-        state.status = Status::Partial;
-        state.finished_at = Some(now);
-        state.message = Some("达到本轮检查上限，下次从当前位置继续".into());
-    }
-    let next = if matches!(
-        state.status,
-        Status::Completed | Status::Partial | Status::Error
-    ) {
-        let finished = OffsetDateTime::now_utc();
-        state.finished_at = Some(finished);
-        // A very frequent cron must not bypass pacing at a batch boundary.
-        next_schedule(&policy, finished)?.max(finished + time::Duration::seconds(delay))
-    } else {
-        OffsetDateTime::now_utc() + time::Duration::seconds(delay)
+    let attempt = match result {
+        Ok(Outcome::End) => Attempt::End {
+            next_server: bindings.get(start + 1).map(|b| b.media_server_id),
+        },
+        Ok(Outcome::Skipped) => Attempt::Skipped,
+        Ok(Outcome::Warmed { more }) => Attempt::Warmed { more },
+        Ok(Outcome::Wait) => Attempt::Wait,
+        Err(error) => Attempt::Failed(error.failure()),
     };
+    let next = state.advance(&policy, attempt, OffsetDateTime::now_utc())?;
     persist(app, &record, &state, next).await?;
     Ok(())
 }
@@ -674,7 +564,7 @@ async fn inspect_item(
     if library.is_some_and(|id| !vane_media::control::valid_library_id(id)) {
         return Err(PrewarmError::Protocol);
     }
-    let query = VideoQuery::new(library, state.offset, 1)?;
+    let query = VideoQuery::new(library, state.offset(), 1)?;
     let permit = client.admit(server.id()).await?;
     if recheck_target(app, task, server, library, record, false)
         .await?
@@ -786,8 +676,7 @@ async fn inspect_loaded_item(
     {
         return Ok(Outcome::Skipped);
     }
-    state.status = Status::Running;
-    state.message = Some("正在探测音视频轨".into());
+    state.probing()?;
     let deadline = OffsetDateTime::now_utc()
         + time::Duration::seconds(i64::from(record.interval_secs).max(60));
     if !prewarm::pace(&app.pool, record, deadline, automatic).await? {

@@ -56,8 +56,7 @@ async fn event_and_prewarm_metrics_are_scoped_secret_free_and_clear_when_queues_
         assert_eq!(code, 201, "{server}");
         let server_id = server["id"].as_str().unwrap().parse::<uuid::Uuid>().unwrap();
         assert_eq!(admin_call(app.clone(), "PUT", &format!("/api/v1/sync-tasks/{task}/servers"), Some(TOKEN), Some(json!([{"media_server_id":server_id,"library_id":"lib"}]))).await.0, 200);
-        prewarm::configure(&pool, task, &vane_media::prewarm::PrewarmPolicy::default(), None).await.unwrap();
-        prewarm::configure_auto(&pool, task, true).await.unwrap();
+        prewarm::configure(&pool, task, &vane_media::prewarm::PrewarmPolicy::default(), true, None).await.unwrap();
         for file in vane_db::repos::media_files::list_live(&pool, task).await.unwrap() {
             prewarm::enqueue_new(&pool, task, file.id().as_uuid()).await.unwrap();
         }
@@ -111,8 +110,7 @@ async fn event_and_prewarm_metrics_are_scoped_secret_free_and_clear_when_queues_
         assert_eq!(sample(&body, &format!("vane_prewarm_state{{task=\"{task}\",state=\"UNKNOWN\"}}")), 1.0);
         assert!(!body.contains("METRIC-SECRET"));
         sqlx::query("DELETE FROM task_event_jobs WHERE task_id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
-        prewarm::configure_auto(&pool, task, false).await.unwrap();
-        prewarm::configure(&pool, task, &vane_media::prewarm::PrewarmPolicy::default(), None).await.unwrap();
+        prewarm::configure(&pool, task, &vane_media::prewarm::PrewarmPolicy::default(), false, None).await.unwrap();
         events::save_cookie(&pool, account, b"replaced").await.unwrap();
         let source = events::source(&pool, account).await.unwrap().unwrap();
         events::commit_snapshot(&pool, account, source.generation, &json!([]), &[]).await.unwrap();

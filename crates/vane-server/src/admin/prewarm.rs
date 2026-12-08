@@ -34,8 +34,7 @@ pub(super) async fn prewarm_put(
         } else {
             None
         };
-        vane_db::repos::prewarm::configure(&state.app.pool, task, &policy, next).await?;
-        vane_db::repos::prewarm::configure_auto(&state.app.pool, task, automatic).await?;
+        vane_db::repos::prewarm::configure(&state.app.pool, task, &policy, automatic, next).await?;
         Ok(())
     })
     .await?;
@@ -72,17 +71,18 @@ pub(super) async fn prewarm_run(
         let previous = crate::prewarm::view(&state.app.pool, task_id)
             .await
             .map_err(|e| ApiError::internal(e.to_string()))?;
-        let delay = if previous.state.status == crate::prewarm::Status::Error {
-            previous.config.interval_secs.max(300)
-        } else {
-            previous.config.interval_secs
-        };
+        let config = previous.config;
+        let policy = vane_media::prewarm::PrewarmPolicy::new(
+            config.enabled,
+            config.cron_expr,
+            config.interval_secs,
+            config.max_items,
+        )
+        .map_err(|_| ApiError::internal("invalid stored prewarm policy"))?;
         let not_before = previous
             .state
-            .finished_at
-            .map_or(OffsetDateTime::now_utc(), |finished| {
-                finished + time::Duration::seconds(i64::from(delay))
-            });
+            .manual_not_before(&policy, OffsetDateTime::now_utc())
+            .map_err(|_| ApiError::internal("invalid stored prewarm deadline"))?;
         let queued =
             vane_db::repos::prewarm::request_manual(&state.app.pool, task_id, not_before).await?;
         Ok(queued)

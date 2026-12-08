@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
-use vane_db::repos::prewarm;
+use vane_db::repos::{media_files, prewarm};
 use vane_server::prewarm as worker;
 
 async fn due(pool: &PgPool, id: TaskId) {
@@ -149,13 +149,136 @@ async fn prewarm_settings_are_validated_and_stale_generation_cannot_write() {
         .await;
         assert_eq!(code, 200);
         assert!(
-            !prewarm::save(&pool, &old, None, &json!({"warmed":99}), false)
+            !prewarm::save(&pool, &old, None, &worker::Progress::default())
                 .await
                 .unwrap()
         );
         assert!(!prewarm::get(&pool, task).await.unwrap().unwrap().enabled);
         sync_tasks::delete(&pool, task).await.unwrap();
         assert!(prewarm::get(&pool, task).await.unwrap().is_none());
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn prewarm_policy_replacement_rolls_back_generation_state_and_queue_on_cancel_failure() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let (task, uri) = setup(&fx).await;
+        let app = &fx.app;
+        let up = MockServer::start().await;
+        bind(app, task, &up, "JELLYFIN").await;
+        let (code, body) = admin_call(app.clone(), "PUT", &uri, Some(TOKEN), Some(json!({"enabled":true,"auto_new":true}))).await;
+        assert_eq!(code, 200, "{body}");
+        let file = media_files::list_live(&pool, task).await.unwrap()[0].id();
+        prewarm::enqueue_new(&pool, task, file.as_uuid()).await.unwrap();
+        assert_eq!(prewarm::target_count(&pool, task).await.unwrap(), 1);
+        sqlx::query("UPDATE prewarm_targets SET ready_at=NOW() WHERE task_id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
+        let old_target = prewarm::next_target(&pool,task).await.unwrap().unwrap();
+        let old = prewarm::get(&pool, task).await.unwrap().unwrap();
+        let before: Value = sqlx::query_scalar("SELECT to_jsonb(p) FROM task_prewarm p WHERE task_id=$1")
+            .bind(task.as_uuid()).fetch_one(&pool).await.unwrap();
+        sqlx::query("CREATE FUNCTION reject_prewarm_cancel() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected prewarm cancellation failure'; END $$")
+            .execute(&pool).await.unwrap();
+        sqlx::query("CREATE TRIGGER reject_prewarm_cancel BEFORE DELETE ON prewarm_targets FOR EACH ROW EXECUTE FUNCTION reject_prewarm_cancel()")
+            .execute(&pool).await.unwrap();
+        let (code, _) = admin_call(app.clone(), "PUT", &uri, Some(TOKEN), Some(json!({"enabled":false,"auto_new":false,"interval_secs":20}))).await;
+        assert_eq!(code, 500);
+        let after: Value = sqlx::query_scalar("SELECT to_jsonb(p) FROM task_prewarm p WHERE task_id=$1")
+            .bind(task.as_uuid()).fetch_one(&pool).await.unwrap();
+        assert_eq!(after,before,"a failed queue cancellation must roll back the entire replacement");
+        assert_eq!(prewarm::target_count(&pool,task).await.unwrap(),1);
+        assert!(prewarm::save(&pool,&old,old.next_run_at,&worker::Progress::default()).await.unwrap());
+        sqlx::query("DROP TRIGGER reject_prewarm_cancel ON prewarm_targets").execute(&pool).await.unwrap();
+        let paced = time::OffsetDateTime::now_utc()+time::Duration::seconds(60);
+        prewarm::pace(&pool,&old,paced,true).await.unwrap();
+        let (code, body) = admin_call(app.clone(),"PUT",&uri,Some(TOKEN),Some(json!({"auto_new":true}))).await;
+        assert_eq!(code,200,"{body}");
+        let current = prewarm::get(&pool,task).await.unwrap().unwrap();
+        assert_ne!(current.generation,old.generation);
+        assert!(current.auto_new);
+        assert!(!current.enabled && !current.manual_requested);
+        assert_eq!(current.state,json!({}));
+        // PostgreSQL stores microseconds; compare the fetched persisted value.
+        assert!(current.auto_next_at.unwrap() > time::OffsetDateTime::now_utc());
+        assert_eq!(prewarm::target_count(&pool,task).await.unwrap(),0,"enabling automatic work does not enqueue old files");
+        assert!(!prewarm::save(&pool,&old,old.next_run_at,&worker::Progress::default()).await.unwrap());
+        // Reuse the same file/server key in a fresh generation. Old completion
+        // and retry writes must not consume or defer this new intent.
+        prewarm::enqueue_new(&pool, task, file.as_uuid())
+            .await
+            .unwrap();
+        assert!(
+            !prewarm::defer_target(&pool, &old, &old_target, 42, true)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !prewarm::finish_target(&pool, &old, &old_target)
+                .await
+                .unwrap()
+        );
+        assert_eq!(prewarm::target_count(&pool, task).await.unwrap(), 1);
+        let (offset, attempts): (i32, i32) = sqlx::query_as(
+            "SELECT discovery_offset,attempts FROM prewarm_targets WHERE task_id=$1",
+        )
+        .bind(task.as_uuid())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((offset, attempts), (0, 0));
+        assert!(prewarm::defer_target(&pool, &current, &old_target, 1, false).await.unwrap());
+        assert!(
+            prewarm::finish_target(&pool, &current, &old_target)
+                .await
+                .unwrap()
+        );
+        sync_tasks::delete(&pool,task).await.unwrap();
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn prewarm_recovery_rejects_invalid_policy_and_progress_before_media_requests() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let (task, uri) = setup(&fx).await;
+        let app = &fx.app;
+        let up = MockServer::start().await;
+        bind(app, task, &up, "JELLYFIN").await;
+        settings(app, &uri, 2).await;
+        sqlx::query("UPDATE task_prewarm SET cron_expr='CORRUPT-POLICY-SECRET' WHERE task_id=$1")
+            .bind(task.as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
+        due(&pool, task).await;
+        let error = worker::step(app, task).await.unwrap_err().to_string();
+        assert!(!error.contains("SECRET"));
+        sqlx::query("UPDATE task_prewarm SET cron_expr='* * * * * *' WHERE task_id=$1")
+            .bind(task.as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
+        for raw in [
+            json!({"status":"CORRUPT-STATE-SECRET"}),
+            json!({"status":"RUNNING","checked":1,"warmed":2,"message":"CORRUPT-STATE-SECRET"}),
+            json!({"status":"RUNNING","retries":3}),
+            json!({"status":"RUNNING","checked":2,"skipped":2}),
+        ] {
+            sqlx::query("UPDATE task_prewarm SET state=$2 WHERE task_id=$1")
+                .bind(task.as_uuid())
+                .bind(raw)
+                .execute(&pool)
+                .await
+                .unwrap();
+            due(&pool, task).await;
+            let error = worker::step(app, task).await.unwrap_err().to_string();
+            assert!(!error.contains("SECRET"));
+        }
+        assert!(up.received_requests().await.unwrap().is_empty());
+        sync_tasks::delete(&pool, task).await.unwrap();
     })
     .await;
 }
@@ -344,7 +467,7 @@ async fn prewarm_cancellation_releases_lock_and_disabling_fences_inflight_result
         )
         .await;
         assert!(
-            !prewarm::save(&pool, &old, old.next_run_at, &json!({"warmed":100}), false)
+            !prewarm::save(&pool, &old, old.next_run_at, &worker::Progress::default())
                 .await
                 .unwrap()
         );
@@ -423,7 +546,8 @@ async fn prewarm_stops_followup_requests_when_disabled_or_reconfigured_during_pr
             );
             let state = worker::view(&pool, task).await.unwrap().state;
             assert_eq!(
-                state.warmed, 0,
+                state.warmed(),
+                0,
                 "{change}: the retired probe must not report success"
             );
             sync_tasks::delete(&pool, task).await.unwrap();
@@ -513,7 +637,7 @@ async fn manual_prewarm_is_durable_serialized_and_preserves_disabled_schedule() 
         )
         .await;
         assert!(
-            !prewarm::save(&pool, &old, old.next_run_at, &json!({}), false)
+            !prewarm::save(&pool, &old, old.next_run_at, &worker::Progress::default())
                 .await
                 .unwrap()
         );
@@ -694,7 +818,7 @@ async fn prewarm_rechecks_configuration_after_waiting_for_read_or_probe_admissio
                     usize::from(phase == "probe"),
                     "{phase}/{change}"
                 );
-                assert_eq!(worker::view(&pool, task).await.unwrap().state.warmed, 0);
+                assert_eq!(worker::view(&pool, task).await.unwrap().state.warmed(), 0);
                 sync_tasks::delete(&pool, task).await.unwrap();
             }
         }
