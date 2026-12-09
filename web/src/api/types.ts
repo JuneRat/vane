@@ -108,7 +108,7 @@ export type Run = {
   status: string;
   run_seq: number;
   failed_dirs: number;
-  stats: Record<string, number | string[]>;
+  stats: Record<string, number | string[] | boolean>;
   started_at: string;
   finished_at: string | null;
   error_summary: string | null;

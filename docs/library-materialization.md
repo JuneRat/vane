@@ -13,7 +13,7 @@ library 拥有真实物化应用服务：staged 事实还原、范围与过滤�
 | Metadata | 单个受检 staged 文件，按分类和声明大小限制的下载结果 | 同一共享 cloud 凭据/配额、UA 绑定的 CDN 传输 |
 | MaterializationObserver | 取消检查、无秘密的阶段/问题、统计及物化中断事实 | sync 的受管运行和进度持久化 |
 
-library 不接受 PgPool、SQL row、HTTP client、RootDir 或整个运行环境。受管状态转换、RunStats、进度/问题类型与物化中断状态以 library 为单一事实源，db/sync 重导出同一类型。数据库与文件系统适配器仍实现低层 CAS、受管意向和原子不覆盖操作；任务锁、运行分配、观察入口和下游通知暂由原运行适配链桥接。
+library 不接受 PgPool、SQL row、HTTP client、RootDir 或整个运行环境。受管状态转换、RunStats、进度/问题类型与物化中断状态以 library 为单一事实源，db/sync 重导出同一类型。数据库与文件系统适配器仍实现低层 CAS、受管意向和原子不覆盖操作；固定请求的策略、恢复证据、完成判定与预约后复核由 library 定义；任务锁、运行分配、观察入口和下游通知由适配链实现。
 
 ## 输入、范围与身份
 

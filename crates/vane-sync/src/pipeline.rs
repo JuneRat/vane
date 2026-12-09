@@ -1091,6 +1091,17 @@ impl ReservedRun {
         self.engine.run_with_guard(self.setup, self.guard).await
     }
 
+    /// Return capacity only after the task lock is explicitly released. Keep
+    /// the fixed durable run available for the same request to resume or cancel.
+    pub async fn release(self) -> Result<()> {
+        if !self.guard.unlock().await? {
+            return Err(SyncError::Inconsistent(
+                "task reservation unlock was not confirmed".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// A producer was stopped after durable admission but before dispatch.
     /// Preserve paused work; settle a new RUNNING row before unlocking.
     pub async fn abandon(self) -> Result<()> {
@@ -1111,148 +1122,39 @@ impl ReservedRun {
 }
 
 impl SyncEngine {
-    /// Explicit library scope and policy; the old run mode remains an adapter detail.
+    /// Library chooses scope, recovery eligibility and strategy; this adapter
+    /// holds capacity/task ownership and supplies current storage observations.
     pub async fn try_reserve_library_request(
         self: &Arc<Self>,
         request: &vane_library::Request,
     ) -> Result<PathRequestAdmission> {
-        if request.events().is_some() {
-            return self.try_reserve_event_request(request).await;
-        }
-        if request.scan_mode().is_some() {
-            return self.try_reserve_scan_request(request).await;
-        }
+        use vane_library::execution::{self, Recovery, Strategy};
         let target = request.target();
-        if request.scope() == vane_library::Scope::Subtree {
-            return self
-                .try_reserve_path_request(
-                    TaskId::from_uuid(target.binding.task_id),
-                    SyncRunId::from_uuid(request.id()),
-                    &target.relative_path,
-                    &FileId::new(&target.directory_id)?,
-                )
-                .await;
-        }
-        target
-            .validate_scope(request.scope())
-            .map_err(|_| SyncError::Inconsistent("invalid directory request".into()))?;
         let task = TaskId::from_uuid(target.binding.task_id);
         let run_id = SyncRunId::from_uuid(request.id());
+        let strategy = Strategy::for_request(request);
+        let mode = strategy.mode();
         let capacity = self.capacity.try_acquire().map_err(SyncError::Capacity)?;
         let guard = self.try_lock_task(task).await?;
         let admission = async {
             let existing = sync_runs::get(&self.pool, run_id).await?;
             if let Some(row) = &existing {
-                if row.task_id != task.as_uuid()
-                    || row.mode()? != SyncRunMode::PathTrigger
-                    || row.library_scope()? != vane_library::Scope::Directory
-                    || row.scope_path.as_deref() != Some(target.relative_path.as_str())
-                    || row.requested_target_id.as_deref() != Some(target.directory_id.as_str())
-                    || (row.finished_at.is_none()
-                        && row
-                            .bfs_checkpoint
-                            .as_ref()
-                            .and_then(|cp| cp.get("directory_observation"))
-                            .and_then(serde_json::Value::as_bool)
-                            != Some(true))
-                {
-                    return Err(SyncError::Inconsistent(
-                        "directory run binding mismatch".into(),
-                    ));
-                }
-                if !matches!(
-                    row.status()?,
-                    SyncRunStatus::Running | SyncRunStatus::PausedCooldown
-                ) {
+                let decision =
+                    execution::recovery(request, &row.library_evidence()?).map_err(|_| {
+                        SyncError::Inconsistent("fixed request run evidence mismatch".into())
+                    })?;
+                if decision == Recovery::Settled {
                     return Ok(None);
                 }
             }
             if sync_runs::has_other_unsettled(&self.pool, task, run_id).await? {
                 return Err(SyncError::TaskBusy(task));
             }
-            let mut setup = self
-                .prepare_run_for(
-                    task,
-                    RunOptions {
-                        mode: SyncRunMode::PathTrigger,
-                        ..RunOptions::default()
-                    },
-                    Some(&target.relative_path),
-                    Some(run_id),
-                )
-                .await?;
-            if let Some(quota) = accounts::quota_state(&self.pool, setup.task.account_id()).await?
-                && quota
-                    .sync_cooldown_until
-                    .is_some_and(|until| until > OffsetDateTime::now_utc())
-            {
-                return Err(SyncError::CoolingDown(task));
-            }
-            if let Some(row) = existing {
-                setup.paused = Some(row.clone());
-                setup.admitted = Some(row);
-            } else {
-                sync_runs::start_directory_request(&self.pool, request).await?;
-                setup.admitted = sync_runs::get(&self.pool, run_id).await?;
-            }
-            setup.directory_request = Some(request.clone());
-            Ok(Some(setup))
-        }
-        .await;
-        match admission {
-            Ok(Some(setup)) => Ok(PathRequestAdmission::Reserved(Box::new(ReservedRun {
-                _capacity: capacity,
-                engine: Arc::clone(self),
-                setup,
-                guard,
-            }))),
-            Ok(None) => {
-                guard.unlock().await?;
-                Ok(PathRequestAdmission::Settled(run_id))
-            }
-            Err(error) => {
-                guard.unlock().await?;
-                Err(error)
-            }
-        }
-    }
-
-    /// Manual and cron scans retain their strategy and exact run, including after a crash
-    /// between allocation and dispatch. No other paused run may be consumed.
-    async fn try_reserve_scan_request(
-        self: &Arc<Self>,
-        request: &vane_library::Request,
-    ) -> Result<PathRequestAdmission> {
-        if request.scan_mode().is_none() {
-            return Err(SyncError::Inconsistent("scan strategy missing".into()));
-        }
-        let target = request.target();
-        let task = TaskId::from_uuid(target.binding.task_id);
-        let run_id = SyncRunId::from_uuid(request.id());
-        let mode = vane_db::repos::library_requests::run_mode(request);
-        let capacity = self.capacity.try_acquire().map_err(SyncError::Capacity)?;
-        let guard = self.try_lock_task(task).await?;
-        let admission = async {
-            let existing = sync_runs::get(&self.pool, run_id).await?;
-            if let Some(row) = &existing {
-                if row.task_id != task.as_uuid()
-                    || row.mode()? != mode
-                    || row.library_scope()? != vane_library::Scope::Subtree
-                    || row.scope_path.as_deref() != Some(&target.relative_path)
-                    || row.requested_target_id.as_deref() != Some(&target.directory_id)
-                {
-                    return Err(SyncError::Inconsistent("scan run binding mismatch".into()));
-                }
-                if !matches!(
-                    row.status()?,
-                    SyncRunStatus::Running | SyncRunStatus::PausedCooldown
-                ) {
-                    return Ok(None);
-                }
-            }
-            if sync_runs::has_other_unsettled(&self.pool, task, run_id).await? {
-                return Err(SyncError::TaskBusy(task));
-            }
+            let scan_target = matches!(
+                strategy,
+                Strategy::Directory | Strategy::Subtree | Strategy::Full
+            )
+            .then_some(target.relative_path.as_str());
             let mut setup = self
                 .prepare_run_for(
                     task,
@@ -1261,7 +1163,7 @@ impl SyncEngine {
                         force: request.manual().is_some_and(|options| options.force),
                         ..RunOptions::default()
                     },
-                    (mode == SyncRunMode::Full).then_some(target.relative_path.as_str()),
+                    scan_target,
                     Some(run_id),
                 )
                 .await?;
@@ -1274,108 +1176,7 @@ impl SyncEngine {
             {
                 return Err(SyncError::CoolingDown(task));
             }
-            if let Some(row) = existing {
-                setup.paused = Some(row.clone());
-                setup.admitted = Some(row);
-            } else {
-                let initial = if mode == SyncRunMode::Incremental {
-                    serde_json::json!({"next_offset":0})
-                } else {
-                    serde_json::to_value(crate::bfs::Checkpoint::locating(
-                        QueueEntry {
-                            dir_id: target.binding.root_id.clone(),
-                            rel_path: String::new(),
-                            depth: 0,
-                        },
-                        usize::from(self.policy().config.max_concurrent_dir_fetches),
-                        &target.relative_path,
-                    ))?
-                };
-                sync_runs::start_scan_request(&self.pool, request, &initial).await?;
-                setup.admitted = sync_runs::get(&self.pool, run_id).await?;
-            }
-            Ok(Some(setup))
-        }
-        .await;
-        match admission {
-            Ok(Some(setup)) => Ok(PathRequestAdmission::Reserved(Box::new(ReservedRun {
-                _capacity: capacity,
-                engine: Arc::clone(self),
-                setup,
-                guard,
-            }))),
-            Ok(None) => {
-                guard.unlock().await?;
-                Ok(PathRequestAdmission::Settled(run_id))
-            }
-            Err(error) => {
-                guard.unlock().await?;
-                Err(error)
-            }
-        }
-    }
-
-    async fn try_reserve_event_request(
-        self: &Arc<Self>,
-        request: &vane_library::Request,
-    ) -> Result<PathRequestAdmission> {
-        let target = request.target();
-        let task = TaskId::from_uuid(target.binding.task_id);
-        let run_id = SyncRunId::from_uuid(request.id());
-        let mode = SyncRunMode::Event;
-        let batch = request
-            .events()
-            .ok_or_else(|| SyncError::Inconsistent("event selection required".into()))?;
-        let capacity = self.capacity.try_acquire().map_err(SyncError::Capacity)?;
-        let guard = self.try_lock_task(task).await?;
-        let admission = async {
-            let existing = sync_runs::get(&self.pool, run_id).await?;
-            if let Some(row) = &existing {
-                if row.task_id != task.as_uuid()
-                    || row.mode()? != mode
-                    || row.library_scope()? != vane_library::Scope::Selection
-                    || row.scope_path.as_deref() != Some(&target.relative_path)
-                    || row.requested_target_id.as_deref() != Some(&target.directory_id)
-                {
-                    return Err(SyncError::Inconsistent("event run binding mismatch".into()));
-                }
-                if !matches!(
-                    row.status()?,
-                    SyncRunStatus::Running | SyncRunStatus::PausedCooldown
-                ) {
-                    return Ok(None);
-                }
-                if row.bfs_checkpoint.as_ref() != Some(&batch.checkpoint()) {
-                    return Err(SyncError::Inconsistent(
-                        "event selection checkpoint mismatch".into(),
-                    ));
-                }
-            }
-            if sync_runs::has_other_unsettled(&self.pool, task, run_id).await? {
-                return Err(SyncError::TaskBusy(task));
-            }
-            let mut setup = self
-                .prepare_run_for(
-                    task,
-                    RunOptions {
-                        mode,
-                        force: false,
-                        ..RunOptions::default()
-                    },
-                    None,
-                    Some(run_id),
-                )
-                .await?;
-            if accounts::quota_state(&self.pool, setup.task.account_id())
-                .await?
-                .is_some_and(|q| {
-                    q.sync_cooldown_until
-                        .is_some_and(|until| until > OffsetDateTime::now_utc())
-                })
-            {
-                return Err(SyncError::CoolingDown(task));
-            }
-            if !setup.driver.capabilities().ancestor_chain {
+            if strategy == Strategy::Events && !setup.driver.capabilities().ancestor_chain {
                 return Err(SyncError::Unsupported(
                     "event sync requires ancestor chains".into(),
                 ));
@@ -1384,8 +1185,53 @@ impl SyncEngine {
                 setup.paused = Some(row.clone());
                 setup.admitted = Some(row);
             } else {
-                sync_runs::start_event_request(&self.pool, request).await?;
-                setup.admitted = sync_runs::get(&self.pool, run_id).await?;
+                match strategy {
+                    Strategy::Directory => {
+                        sync_runs::start_directory_request(&self.pool, request).await?;
+                    }
+                    Strategy::Events => {
+                        sync_runs::start_event_request(&self.pool, request).await?;
+                    }
+                    Strategy::Incremental => {
+                        sync_runs::start_scan_request(
+                            &self.pool,
+                            request,
+                            &serde_json::json!({"next_offset": 0}),
+                        )
+                        .await?;
+                    }
+                    Strategy::Subtree | Strategy::Full => {
+                        let initial = serde_json::to_value(crate::bfs::Checkpoint::locating(
+                            QueueEntry {
+                                dir_id: target.binding.root_id.clone(),
+                                rel_path: String::new(),
+                                depth: 0,
+                            },
+                            usize::from(self.policy().config.max_concurrent_dir_fetches),
+                            &target.relative_path,
+                        ))?;
+                        if strategy == Strategy::Full {
+                            sync_runs::start_scan_request(&self.pool, request, &initial).await?;
+                        } else {
+                            sync_runs::start_path_request(
+                                &self.pool,
+                                task,
+                                run_id,
+                                &target.relative_path,
+                                &target.directory_id,
+                                &initial,
+                            )
+                            .await?;
+                        }
+                    }
+                }
+                setup.admitted =
+                    Some(sync_runs::get(&self.pool, run_id).await?.ok_or_else(|| {
+                        SyncError::Inconsistent("fixed request run disappeared".into())
+                    })?);
+            }
+            if strategy == Strategy::Directory {
+                setup.directory_request = Some(request.clone());
             }
             Ok(Some(setup))
         }
@@ -2354,6 +2200,7 @@ impl RunCtx<'_> {
                 return self.abort(reason).await;
             }
         };
+        self.stat(|s| s.materialization_incomplete = !watermark_eligible);
         // Steps 6–7: missing counters, delete budget, unlink or freeze —
         // FULL only. The delete module refuses partial runs on its own.
         let frozen = if (self.mode == SyncRunMode::Full && !self.partial)

@@ -1,5 +1,6 @@
 use super::*;
 use uuid::Uuid;
+use vane_core::ids::SyncRunId;
 use vane_db::repos::library_requests::{self as repo, PgStore};
 use vane_library::{State, Store};
 use vane_server::library::{dispatch_for_test, suspend_for_test};
@@ -1502,4 +1503,97 @@ async fn manual_running_cancellation_through_either_api_stops_the_original_reque
         })
         .await;
     }
+}
+
+#[tokio::test]
+#[ignore]
+async fn library_reservation_release_precedes_cancellation_and_capacity_reuse() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, task, token, _) = setup(&pool).await;
+        let (status, body) = request(
+            &fx.app,
+            "POST",
+            "/api/v1/library/requests",
+            &token,
+            Some("release-before-cancel"),
+            Some(serde_json::json!({"path":"Movie"})),
+        )
+        .await;
+        assert_eq!(status, 202, "{body}");
+        let id: Uuid = body["request_id"].as_str().unwrap().parse().unwrap();
+        let q = PgStore(pool.clone()).get(id).await.unwrap().unwrap();
+        let vane_sync::PathRequestAdmission::Reserved(run) =
+            fx.app.engine.try_reserve_library_request(&q).await.unwrap()
+        else {
+            panic!("reservation");
+        };
+        assert_eq!(fx.app.engine.capacity.snapshot().running, 1);
+        repo::cancel(&pool, id).await.unwrap();
+        dispatch_for_test(&fx.app, id).await.unwrap();
+        assert_ne!(
+            PgStore(pool.clone())
+                .get(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .state(),
+            State::Cancelled
+        );
+        run.release().await.unwrap();
+        assert_eq!(fx.app.engine.capacity.snapshot().running, 0);
+        // No retry sleep: release() confirms the PostgreSQL unlock before returning.
+        dispatch_for_test(&fx.app, id).await.unwrap();
+        assert_eq!(
+            PgStore(pool.clone())
+                .get(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .state(),
+            State::Cancelled
+        );
+        assert_eq!(
+            sync_runs::get(&pool, SyncRunId::from_uuid(id))
+                .await
+                .unwrap()
+                .unwrap()
+                .status,
+            "CANCELLED"
+        );
+        let lock = fx
+            .app
+            .locks
+            .try_acquire(vane_db::lock::LockDomain::SyncTask, task.as_uuid())
+            .await
+            .unwrap()
+            .unwrap();
+        lock.unlock().await.unwrap();
+        assert!(!std::path::Path::new(&format!("{}/library/Movie/Movie.strm", fx.root())).exists());
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn library_corrupt_fixed_checkpoint_requires_review_without_a_replacement_run() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, task, token, _) = setup(&pool).await;
+        let (status, body) = request(&fx.app, "POST", "/api/v1/library/requests", &token, Some("checkpoint-review"), Some(serde_json::json!({"path":"Movie"}))).await;
+        assert_eq!(status, 202, "{body}");
+        let id: Uuid = body["request_id"].as_str().unwrap().parse().unwrap();
+        let q = PgStore(pool.clone()).get(id).await.unwrap().unwrap();
+        let vane_sync::PathRequestAdmission::Reserved(run) = fx.app.engine.try_reserve_library_request(&q).await.unwrap() else { panic!("reservation"); };
+        run.release().await.unwrap();
+        sqlx::query("UPDATE sync_runs SET bfs_checkpoint=jsonb_set(bfs_checkpoint,'{target}','\"Other\"') WHERE id=$1").bind(id).execute(&pool).await.unwrap();
+        assert!(fx.app.engine.try_reserve_library_request(&q).await.is_err());
+        dispatch_for_test(&fx.app, id).await.unwrap();
+        assert_eq!(PgStore(pool.clone()).get(id).await.unwrap().unwrap().state(), State::NeedsReview);
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM sync_runs WHERE task_id=$1").bind(task.as_uuid()).fetch_one(&pool).await.unwrap(), 1);
+        assert!(!std::path::Path::new(&format!("{}/library/Movie/Movie.strm",fx.root())).exists());
+        repo::cancel(&pool,id).await.unwrap();
+        dispatch_for_test(&fx.app,id).await.unwrap();
+        assert_eq!(PgStore(pool.clone()).get(id).await.unwrap().unwrap().state(), State::Cancelled);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
 }

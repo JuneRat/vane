@@ -6,7 +6,7 @@ use std::{
 };
 use uuid::Uuid;
 use vane_core::{
-    enums::{AccountStatus, QuotaClass, SyncRunStatus},
+    enums::{AccountStatus, QuotaClass},
     ids::{AccountId, FileId, SyncRunId},
 };
 use vane_db::{
@@ -14,7 +14,7 @@ use vane_db::{
     repos::{library_requests as repo, sync_runs},
 };
 use vane_library::dispatch::{self as workflow, Completion, Materializer, VerificationError};
-use vane_library::{Error, Issue, Origin, Request, State, Store, Target};
+use vane_library::{Error, Issue, Origin, Request, Store, Target};
 use vane_sync::{Channel, PathRequestAdmission, SyncError};
 
 pub(crate) fn revision(app: &App) -> String {
@@ -217,51 +217,23 @@ impl Materializer for Executor<'_> {
         else {
             return Ok(None);
         };
-        // Reconnect the crash window between allocation and request association.
-        repo::bind_run(&self.0.pool, request).await?;
-        let result = match run.status().map_err(db)? {
-            SyncRunStatus::Running | SyncRunStatus::PausedCooldown => return Ok(None),
-            SyncRunStatus::Cancelled => Completion::Cancelled,
-            SyncRunStatus::DeleteFrozen => Completion::Incomplete,
-            SyncRunStatus::Completed => {
-                let stats: vane_sync::RunStats = serde_json::from_value(run.stats).map_err(db)?;
-                let incomplete = [
-                    stats.truncated_dirs,
-                    stats.failed_dirs,
-                    stats.download_failures,
-                    stats.fs_errors,
-                    stats.conflicts_create,
-                    stats.conflicts_move,
-                    stats.unsupported_renames,
-                    stats.skipped_no_play_key,
-                    stats.unknown_parent_skipped,
-                    if request.events().is_some() {
-                        0
-                    } else {
-                        stats.cross_root_skipped
-                    },
-                ]
-                .iter()
-                .any(|count| *count > 0);
-                let event_review = request.events().is_some_and(|batch| {
-                    batch.members().iter().any(|m| {
-                        m.requires_review()
-                            || (m.known()
-                                && stats
-                                    .event_outside_directories
-                                    .iter()
-                                    .any(|id| id == m.directory_id()))
-                    })
-                });
-                if incomplete || event_review {
-                    Completion::Incomplete
+        let evidence = run.library_evidence().map_err(db)?;
+        let stats: vane_library::run_stats::RunStats =
+            serde_json::from_value(run.stats.clone()).map_err(db)?;
+        match vane_library::execution::completion(request, &evidence, &stats) {
+            Ok(result) => {
+                repo::bind_run(&self.0.pool, request).await?;
+                Ok(result)
+            }
+            Err(Error::Changed | Error::Invalid) => {
+                if self.busy(request.target().binding.task_id).await? {
+                    Ok(None)
                 } else {
-                    Completion::Complete
+                    Ok(Some(Completion::Incomplete))
                 }
             }
-            _ => Completion::Failed,
-        };
-        Ok(Some(result))
+            Err(error) => Err(error),
+        }
     }
     async fn busy(&self, task: Uuid) -> Result<bool, Error> {
         if vane_db::repos::organizer_executions::blocks_task(&self.0.pool, task)
@@ -305,13 +277,13 @@ impl Materializer for Executor<'_> {
     }
     async fn cancel(&self, request: &Request) -> Result<bool, Error> {
         repo::cancel(&self.0.pool, request.id()).await?;
-        if sync_runs::get(&self.0.pool, SyncRunId::from_uuid(request.id()))
+        let Some(run) = sync_runs::get(&self.0.pool, SyncRunId::from_uuid(request.id()))
             .await
             .map_err(db)?
-            .is_none()
-        {
+        else {
             return Ok(true);
-        }
+        };
+        vane_library::execution::validate_identity(request, &run.library_evidence().map_err(db)?)?;
         let Some(lock) = self
             .0
             .locks
@@ -329,62 +301,50 @@ impl Materializer for Executor<'_> {
         Ok(true)
     }
     async fn start(&self, request: &Request) -> Result<(), Error> {
-        let app = self.0;
-        let id = request.id();
-        let store = repo::PgStore(app.pool.clone());
-        let admission = match app.engine.try_reserve_library_request(request).await {
-            Ok(value) => value,
-            Err(error) => {
-                let issue = match error {
-                    SyncError::Capacity(vane_jobs::capacity::AdmissionError::Closed) => {
-                        Issue::Stopping
-                    }
-                    SyncError::Capacity(_) => Issue::Capacity,
-                    SyncError::TaskBusy(_) => Issue::Busy,
-                    SyncError::CoolingDown(_) => Issue::RateLimited,
-                    SyncError::TaskDisabled(_) | SyncError::TaskRetired(_) => Issue::Disabled,
-                    _ => Issue::CloudUnavailable,
-                };
-                return store.update(id, State::Waiting, Some(issue)).await;
-            }
-        };
-        repo::bind_run(&app.pool, request).await?;
-        match admission {
-            PathRequestAdmission::Settled(_) => {
-                workflow::settle(&store, self, request).await?;
-            }
-            PathRequestAdmission::Reserved(run) => {
-                // Recheck authorization and policy after network work, while the task is reserved.
-                let fresh = store.get(id).await?.ok_or(Error::Changed)?;
-                let decision = workflow::eligibility(&store, self, &fresh).await?;
-                if decision != workflow::Eligibility::Ready {
-                    drop(run);
-                    workflow::apply_eligibility(&store, self, &fresh, decision).await?;
-                    return Ok(());
-                }
-                store.update(id, State::Running, None).await?;
-                let weak = Arc::downgrade(app);
-                if let Err(run) = app.runs.spawn_with(run, move |run| async move {
-                    let outcome = run.run().await;
-                    if outcome
-                        .as_ref()
-                        .is_ok_and(|out| matches!(out, vane_sync::RunOutcome::PausedCooldown(_)))
-                    {
-                        return;
-                    }
-                    if let Some(app) = weak.upgrade() {
-                        // Use the same request lock as polling/cancellation when publishing the result.
-                        let _ = dispatch(&app, id).await;
-                    }
-                }) {
-                    drop(run);
-                    store
-                        .update(id, State::Waiting, Some(Issue::Stopping))
-                        .await?;
-                }
-            }
+        workflow::start_reserved(&repo::PgStore(self.0.pool.clone()), self, request).await
+    }
+}
+
+#[async_trait::async_trait]
+impl workflow::RunExecutor for Executor<'_> {
+    type Reservation = Box<vane_sync::pipeline::ReservedRun>;
+    async fn reserve(
+        &self,
+        request: &Request,
+    ) -> Result<workflow::Admission<Self::Reservation>, Issue> {
+        match self.0.engine.try_reserve_library_request(request).await {
+            Ok(PathRequestAdmission::Reserved(run)) => Ok(workflow::Admission::Reserved(run)),
+            Ok(PathRequestAdmission::Settled(_)) => Ok(workflow::Admission::Settled),
+            Err(error) => Err(match error {
+                SyncError::Capacity(vane_jobs::capacity::AdmissionError::Closed) => Issue::Stopping,
+                SyncError::Capacity(_) => Issue::Capacity,
+                SyncError::TaskBusy(_) => Issue::Busy,
+                SyncError::CoolingDown(_) => Issue::RateLimited,
+                SyncError::TaskDisabled(_) | SyncError::TaskRetired(_) => Issue::Disabled,
+                _ => Issue::CloudUnavailable,
+            }),
         }
-        Ok(())
+    }
+    async fn bind(&self, request: &Request) -> Result<(), Error> {
+        repo::bind_run(&self.0.pool, request).await
+    }
+    async fn release(&self, run: Self::Reservation) -> Result<(), Error> {
+        run.release().await.map_err(db)
+    }
+    fn launch(&self, run: Self::Reservation, id: Uuid) -> Result<(), Self::Reservation> {
+        let weak = Arc::downgrade(self.0);
+        self.0.runs.spawn_with(run, move |run| async move {
+            let outcome = run.run().await;
+            if outcome
+                .as_ref()
+                .is_ok_and(|out| matches!(out, vane_sync::RunOutcome::PausedCooldown(_)))
+            {
+                return;
+            }
+            if let Some(app) = weak.upgrade() {
+                let _ = dispatch(&app, id).await;
+            }
+        })
     }
 }
 

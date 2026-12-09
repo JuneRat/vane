@@ -454,6 +454,20 @@ pub struct SyncRunRow {
 }
 
 impl SyncRunRow {
+    pub fn library_evidence(&self) -> Result<vane_library::execution::RunEvidence<'_>> {
+        Ok(vane_library::execution::RunEvidence {
+            id: self.id,
+            task: self.task_id,
+            mode: self.mode()?,
+            status: self.status()?,
+            scope: self.library_scope()?,
+            relative_path: self.scope_path.as_deref(),
+            directory_id: self.requested_target_id.as_deref(),
+            checkpoint: self.bfs_checkpoint.as_ref(),
+            finished: self.finished_at.is_some(),
+        })
+    }
+
     /// Explicit library scope, independent of cursor and legacy run mode.
     pub fn library_scope(&self) -> Result<vane_library::Scope> {
         serde_json::from_value(serde_json::Value::String(self.scope_kind.clone()))

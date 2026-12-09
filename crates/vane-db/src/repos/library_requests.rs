@@ -3,8 +3,7 @@ use crate::{DbError, LockDomain, lock::lock_key};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 use vane_library::{
-    Binding, Error, Issue, ManualMode, ManualOptions, ManualStore, Origin, Request, State, Store,
-    Target,
+    Binding, Error, Issue, ManualOptions, ManualStore, Origin, Request, State, Store, Target,
 };
 
 #[derive(Clone)]
@@ -372,18 +371,7 @@ impl ManualStore for PgStore {
     }
 }
 
-/// Legacy run mode is an execution-adapter detail, independent of source/scope/actions.
-pub fn run_mode(request: &Request) -> vane_core::enums::SyncRunMode {
-    use vane_core::enums::SyncRunMode;
-    if request.events().is_some() {
-        return SyncRunMode::Event;
-    }
-    match request.scan_mode() {
-        Some(ManualMode::Full) => SyncRunMode::Full,
-        Some(ManualMode::Incremental) => SyncRunMode::Incremental,
-        None => SyncRunMode::PathTrigger,
-    }
-}
+pub use vane_library::execution::run_mode;
 
 pub async fn page(pool: &PgPool, task: Uuid, after: Option<Uuid>) -> Result<Vec<Request>, Error> {
     sqlx::query_as::<_, Row>("SELECT * FROM library_requests WHERE task_id=$1 AND ($2::uuid IS NULL OR id>$2) ORDER BY id LIMIT 100")
@@ -587,6 +575,15 @@ pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
                 return Err(DbError::invariant("invalid organizer library binding"));
             }
             super::library_events::verify_request(pool, &request).await?;
+            if has_events
+                && let Some(run) =
+                    super::sync_runs::get(pool, vane_core::ids::SyncRunId::from_uuid(request.id()))
+                        .await?
+            {
+                vane_library::execution::recovery(&request, &run.library_evidence()?).map_err(
+                    |_| DbError::invariant("library fixed run recovery evidence mismatch"),
+                )?;
+            }
             count += 1;
         }
     }

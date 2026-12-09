@@ -143,3 +143,84 @@ pub async fn dispatch(
         }
     }
 }
+
+/// Reservation carries the adapter's capacity and task ownership together.
+/// It is consumed exactly once by launch or explicit release.
+pub enum Admission<R> {
+    Reserved(R),
+    Settled,
+}
+#[async_trait::async_trait]
+pub trait RunExecutor: Materializer {
+    type Reservation: Send;
+    async fn reserve(&self, request: &Request) -> Result<Admission<Self::Reservation>, Issue>;
+    async fn bind(&self, request: &Request) -> Result<(), Error>;
+    async fn release(&self, reservation: Self::Reservation) -> Result<(), Error>;
+    /// A stopping process returns ownership; library releases it before waiting.
+    fn launch(&self, reservation: Self::Reservation, id: Uuid) -> Result<(), Self::Reservation>;
+}
+
+/// Recheck policy under the reservation; every rejected admission releases its
+/// task lock before cancellation attempts to acquire that same lock.
+pub async fn start_reserved<E: RunExecutor>(
+    store: &dyn Store,
+    executor: &E,
+    request: &Request,
+) -> Result<(), Error> {
+    let id = request.id();
+    let admission = match executor.reserve(request).await {
+        Ok(admission) => admission,
+        Err(issue) => return store.update(id, State::Waiting, Some(issue)).await,
+    };
+    let reservation = match admission {
+        Admission::Settled => {
+            executor.bind(request).await?;
+            settle(store, executor, request).await?;
+            return Ok(());
+        }
+        Admission::Reserved(reservation) => reservation,
+    };
+    let decision = async {
+        executor.bind(request).await?;
+        let fresh = store.get(id).await?.ok_or(Error::Changed)?;
+        if fresh.target() != request.target()
+            || fresh.origin() != request.origin()
+            || fresh.scope() != request.scope()
+            || fresh.actions() != request.actions()
+            || fresh.manual() != request.manual()
+            || fresh.events() != request.events()
+            || fresh.cron() != request.cron()
+        {
+            return Err(Error::Changed);
+        }
+        let decision = eligibility(store, executor, &fresh).await?;
+        Ok((fresh, decision))
+    }
+    .await;
+    let (fresh, decision) = match decision {
+        Ok(result) => result,
+        Err(error) => {
+            executor.release(reservation).await?;
+            return Err(error);
+        }
+    };
+    if decision != Eligibility::Ready {
+        executor.release(reservation).await?;
+        apply_eligibility(store, executor, &fresh, decision).await?;
+        return Ok(());
+    }
+    if let Err(error) = store.update(id, State::Running, None).await {
+        executor.release(reservation).await?;
+        return Err(error);
+    }
+    if let Err(reservation) = executor.launch(reservation, id) {
+        executor.release(reservation).await?;
+        store
+            .update(id, State::Waiting, Some(Issue::Stopping))
+            .await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

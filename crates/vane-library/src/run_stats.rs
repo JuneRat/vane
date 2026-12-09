@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RunStats {
+    /// Explicit final materialization eligibility, including uncounted incomplete receipts.
+    pub materialization_incomplete: bool,
     /// Remote directories listed successfully.
     pub dirs: u64,
     /// Pages fetched.

@@ -76,7 +76,7 @@ R3 新增 `vane-media`，媒体实体、权限方言、受检元数据、轨道�
 
 R3 第八批将整理业务移至 `vane-organizer`，拥有规则、计划、执行/完成证据、处置及只读核验应用服务。db 实现核验持久端口，server 提供共享网盘读取和会话锁装配；控制台将只读核验与明确终止分开。原日志与占用解除的区别见[未知写入处置](organizer-disposition.md#未知写入的只读核验与处置)。
 
-接续第 6 项观察及执行子批把完整分页、预演遍历、执行布局构造、新建与恢复资格和写执行应用服务归入 organizer，依赖共享 cloud 的分页事实端口。server 适配 PostgreSQL 会话锁、存储与原子交接、共享网盘和进程生命周期；旧 server 扫描与执行说明的业务归属已由[整理契约](inbox-organizer.md#keep-执行器)替代。library 规则和物化编排继续按独立子批迁入。
+接续第 6 项观察及执行子批把完整分页、预演遍历、执行布局构造、新建与恢复资格和写执行应用服务归入 organizer，依赖共享 cloud 的分页事实端口。server 适配 PostgreSQL 会话锁、存储与原子交接、共享网盘和进程生命周期；旧 server 扫描与执行说明的业务归属已由[整理契约](inbox-organizer.md#keep-执行器)替代。library 规则、物化及固定运行资格的现行归属见下文。
 
 R3 第九批增加[旧备份恢复后的写入准入](recovery-admission.md)。离线准备写入持久保护状态；启动后先取消或处置旧工作、核验当前身份与根绑定，再由管理员明确开放。该流程同时阻止旧凭据自动刷新，并在开放事务中重置缺失宽限进度；未知本地意向继续阻断。
 
@@ -84,4 +84,4 @@ R3 第九批增加[旧备份恢复后的写入准入](recovery-admission.md)。�
 
 共享网盘发送限流由 drivers 的 `traffic` 适配器实现，受 core 中受检资源策略约束，由 server 统一装配到 Open115、事件和 CDN 元数据传输。通用有界 FIFO 容量归属 jobs，sync 新增对 jobs 的单向依赖以覆盖全部执行入口；业务继续决定等待、重试和恢复资格。后台份额、配置及整理未决记录语义见[资源准入](resource-admission.md)。
 
-接续第 6 项的 library 实体子批将任务/受管文件、文件状态、预算、过滤、分类和命名规则从旧 core/sync 归入 library，db、sync、media 和 server 直接调用同一实现。core 保留共享 ID、路径和 URL 原语；media 增加单向 library 依赖，精确图由 workspace DAG 门禁核对。[完整物化执行编排](library-materialization.md)已迁入 library，sync 仅实现数据库、共享 cloud/CDN 与受管文件效果；固定运行准入及完成适配继续按后续子批迁入。契约见[实体与规则归属](library-requests.md#入库实体与规则归属)。
+接续第 6 项的 library 实体子批将任务/受管文件、文件状态、预算、过滤、分类和命名规则从旧 core/sync 归入 library，db、sync、media 和 server 直接调用同一实现。core 保留共享 ID、路径和 URL 原语；media 增加单向 library 依赖，精确图由 workspace DAG 门禁核对。[完整物化执行编排](library-materialization.md)已迁入 library，sync 仅实现数据库、共享 cloud/CDN 与受管文件效果；固定运行策略、预约后复核、完成判定与恢复资格也由 library 定义；sync/server 只适配运行记录、锁、容量与派发。契约见[实体与规则归属](library-requests.md#入库实体与规则归属)。
