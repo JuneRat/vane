@@ -597,6 +597,30 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             post(recovery::credential_review),
         )
         .route(
+            "/api/v1/recovery/credentials/{id}/prepare",
+            post(recovery::credential_prepare),
+        )
+        .route(
+            "/api/v1/recovery/credentials/{id}/copy-review",
+            post(recovery::credential_copy_review),
+        )
+        .route(
+            "/api/v1/recovery/credentials/{id}/copy",
+            post(recovery::credential_copy),
+        )
+        .route(
+            "/api/v1/recovery/credentials/{id}/complete",
+            post(recovery::credential_complete),
+        )
+        .route(
+            "/api/v1/recovery/credentials/{id}/settlement-review",
+            post(recovery::credential_settlement_review),
+        )
+        .route(
+            "/api/v1/recovery/credentials/{id}/settle",
+            post(recovery::credential_settle),
+        )
+        .route(
             "/api/v1/recovery/files/{id}/review",
             post(recovery::file_review),
         )

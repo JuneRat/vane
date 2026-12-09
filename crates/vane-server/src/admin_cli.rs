@@ -36,6 +36,11 @@ COMMANDS:
     recovery files dispose <FILE_UUID> <EPOCH_UUID> <EVIDENCE_HASH> <ACTION>
         ACTION: retain_source | retain_target | abandon_intent; uses the reviewed layout
     recovery credentials list | review <ACCOUNT_UUID>
+    recovery credentials prepare|copy|complete <ACCOUNT_UUID> <EPOCH_UUID> <EVIDENCE_HASH> <ACTION>
+    recovery credentials copy-review <ACCOUNT_UUID>
+    recovery credentials settlement-review <ACCOUNT_UUID> <PREPARATION_UUID>
+    recovery credentials settle <ACCOUNT_UUID> <PREPARATION_UUID> <EPOCH_UUID> <EVIDENCE_HASH> <ACTION>
+        ACTION: supersede_by_reauthorization; each phase requires new reviewed evidence
     accounts list | show <UUID>
     servers list | show <UUID>
     tasks list | show <UUID> | enable <UUID> | disable <UUID>
@@ -233,25 +238,7 @@ impl Invocation {
 fn recovery_command(mut args: Arguments<'_>) -> Result<Request, CliError> {
     let request = match args.take()? {
         "files" => return recovery_files(args),
-        "credentials" => {
-            let request = match args.take()? {
-                "list" => Request::get("api/v1/recovery/credentials"),
-                "review" => {
-                    let account = id(args.take()?)?;
-                    if account.is_nil() {
-                        return Err(invalid("invalid recovery account"));
-                    }
-                    Request::new(
-                        Method::POST,
-                        format!("api/v1/recovery/credentials/{account}/review"),
-                        None,
-                    )
-                }
-                _ => return Err(invalid("unknown credential recovery command")),
-            };
-            args.finish()?;
-            return Ok(request);
-        }
+        "credentials" => return recovery_credentials(args),
         "status" => Request::get("api/v1/recovery"),
         "review" => Request::new(Method::POST, "api/v1/recovery/review", None),
         "admit" => {
@@ -270,6 +257,57 @@ fn recovery_command(mut args: Arguments<'_>) -> Result<Request, CliError> {
     };
     args.finish()?;
     Ok(request)
+}
+fn recovery_credentials(mut args: Arguments<'_>) -> Result<Request, CliError> {
+    let phase = args.take()?;
+    if phase == "list" {
+        args.finish()?;
+        return Ok(Request::get("api/v1/recovery/credentials"));
+    }
+    if !matches!(
+        phase,
+        "review" | "prepare" | "copy-review" | "copy" | "complete" | "settlement-review" | "settle"
+    ) {
+        return Err(invalid("unknown credential recovery command"));
+    }
+    let account = id(args.take()?)?;
+    if account.is_nil() {
+        return Err(invalid("invalid recovery account"));
+    }
+    let preparation = if matches!(phase, "settlement-review" | "settle") {
+        let preparation = id(args.take()?)?;
+        if preparation.is_nil() {
+            return Err(invalid("invalid recovery preparation"));
+        }
+        Some(preparation)
+    } else {
+        None
+    };
+    let mut body = if matches!(phase, "prepare" | "copy" | "complete" | "settle") {
+        let epoch = id(args.take()?)?;
+        let hash = args.take()?;
+        let action = args.take()?;
+        if epoch.is_nil()
+            || !vane_library::intent_recovery::valid_hash(hash)
+            || action != "supersede_by_reauthorization"
+        {
+            return Err(invalid("invalid credential recovery confirmation"));
+        }
+        Some(
+            json!({"epoch":epoch,"evidence_hash":hash,"action":action,"acknowledge_current_state":true}),
+        )
+    } else {
+        None
+    };
+    if let Some(preparation) = preparation {
+        body.get_or_insert_with(|| json!({}))["preparation_id"] = json!(preparation);
+    }
+    args.finish()?;
+    Ok(Request::new(
+        Method::POST,
+        format!("api/v1/recovery/credentials/{account}/{phase}"),
+        body,
+    ))
 }
 fn recovery_files(mut args: Arguments<'_>) -> Result<Request, CliError> {
     let action = args.take()?;

@@ -65,18 +65,197 @@ fn credential_error(error: vane_cloud::recovery_journal::Error) -> ApiError {
 pub(super) async fn credential_list(
     State(state): State<Arc<AdminState>>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let recovery = vane_db::repos::recovery::status(&state.app.pool)
-        .await?
-        .filter(|r| r.held)
-        .ok_or_else(|| credential_error(vane_cloud::recovery_journal::Error::NotHeld))?;
-    Ok(Json(
-        serde_json::json!({"epoch":recovery.epoch,"accounts":state.app.tokens.pending_accounts().into_iter().map(|id| id.as_uuid()).collect::<Vec<_>>()}),
-    ))
+    let inventory = crate::credential_recovery::inventory(&state.app)
+        .await
+        .map_err(credential_error)?;
+    Ok(Json(serde_json::to_value(inventory).map_err(|_| {
+        credential_error(vane_cloud::recovery_journal::Error::Invalid)
+    })?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CredentialConfirmation {
+    epoch: Uuid,
+    evidence_hash: String,
+    action: vane_cloud::recovery_journal::disposition::Action,
+    acknowledge_current_state: bool,
+}
+impl CredentialConfirmation {
+    fn check(&self) -> ApiResult<()> {
+        if !self.acknowledge_current_state
+            || self.epoch.is_nil()
+            || !vane_library::intent_recovery::valid_hash(&self.evidence_hash)
+        {
+            return Err(ApiError::bad_request(
+                "a valid recovery epoch, evidence and explicit acknowledgement are required",
+            ));
+        }
+        Ok(())
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PreparationIdentity {
+    preparation_id: Uuid,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SettlementConfirmation {
+    preparation_id: Uuid,
+    epoch: Uuid,
+    evidence_hash: String,
+    action: vane_cloud::recovery_journal::disposition::Action,
+    acknowledge_current_state: bool,
+}
+async fn credential_perform(
+    state: &AdminState,
+    id: Uuid,
+    command: crate::credential_recovery::Command,
+) -> ApiResult<Json<serde_json::Value>> {
+    if id.is_nil() {
+        return Err(ApiError::bad_request(
+            "a valid recovery account is required",
+        ));
+    }
+    use crate::credential_recovery::Receipt;
+    let receipt = crate::credential_recovery::perform(
+        &state.app,
+        vane_core::ids::AccountId::from_uuid(id),
+        command,
+    )
+    .await
+    .map_err(credential_error)?;
+    let value = match receipt {
+        Receipt::Preparation(p) => {
+            serde_json::json!({"preparation":p.snapshot(),"receipt_hash":p.hash().map_err(credential_error)?})
+        }
+        Receipt::Attempt(a) => {
+            serde_json::json!({"attempt":a.snapshot(),"receipt_hash":a.hash().map_err(credential_error)?})
+        }
+        Receipt::Completion(c) => {
+            serde_json::json!({"completion":c.snapshot(),"receipt_hash":c.hash().map_err(credential_error)?})
+        }
+        Receipt::CopyReview(r) => {
+            serde_json::json!({"review":r.snapshot(),"evidence_hash":r.hash().map_err(credential_error)?,"actions":crate::credential_recovery::copy_actions(&state.app,&r).await.map_err(credential_error)?})
+        }
+        Receipt::SettlementReview(r) => {
+            serde_json::json!({"review":r.snapshot(),"evidence_hash":r.hash().map_err(credential_error)?})
+        }
+    };
+    Ok(Json(value))
+}
+pub(super) async fn credential_prepare(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<CredentialConfirmation>,
+) -> ApiResult<Json<serde_json::Value>> {
+    body.check()?;
+    credential_perform(
+        &state,
+        id,
+        crate::credential_recovery::Command::Prepare {
+            epoch: body.epoch,
+            hash: body.evidence_hash,
+            action: body.action,
+        },
+    )
+    .await
+}
+pub(super) async fn credential_copy_review(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    credential_perform(&state, id, crate::credential_recovery::Command::ReviewCopy).await
+}
+pub(super) async fn credential_copy(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<CredentialConfirmation>,
+) -> ApiResult<Json<serde_json::Value>> {
+    body.check()?;
+    credential_perform(
+        &state,
+        id,
+        crate::credential_recovery::Command::Copy {
+            epoch: body.epoch,
+            hash: body.evidence_hash,
+        },
+    )
+    .await
+}
+pub(super) async fn credential_complete(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<CredentialConfirmation>,
+) -> ApiResult<Json<serde_json::Value>> {
+    body.check()?;
+    credential_perform(
+        &state,
+        id,
+        crate::credential_recovery::Command::Complete {
+            epoch: body.epoch,
+            hash: body.evidence_hash,
+        },
+    )
+    .await
+}
+pub(super) async fn credential_settlement_review(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<PreparationIdentity>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if body.preparation_id.is_nil() {
+        return Err(ApiError::bad_request(
+            "a valid preparation identity is required",
+        ));
+    }
+    credential_perform(
+        &state,
+        id,
+        crate::credential_recovery::Command::ReviewSettlement {
+            preparation: body.preparation_id,
+        },
+    )
+    .await
+}
+pub(super) async fn credential_settle(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<SettlementConfirmation>,
+) -> ApiResult<Json<serde_json::Value>> {
+    CredentialConfirmation {
+        epoch: body.epoch,
+        evidence_hash: body.evidence_hash.clone(),
+        action: body.action,
+        acknowledge_current_state: body.acknowledge_current_state,
+    }
+    .check()?;
+    if body.preparation_id.is_nil() {
+        return Err(ApiError::bad_request(
+            "a valid preparation identity is required",
+        ));
+    }
+    credential_perform(
+        &state,
+        id,
+        crate::credential_recovery::Command::Settle {
+            preparation: body.preparation_id,
+            epoch: body.epoch,
+            hash: body.evidence_hash,
+        },
+    )
+    .await
 }
 pub(super) async fn credential_review(
     State(state): State<Arc<AdminState>>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<serde_json::Value>> {
+    if id.is_nil() {
+        return Err(ApiError::bad_request(
+            "a valid recovery account is required",
+        ));
+    }
     let review =
         crate::credential_recovery::review(&state.app, vane_core::ids::AccountId::from_uuid(id))
             .await
@@ -178,6 +357,12 @@ pub(super) async fn gate(
                     | "/api/v1/recovery/files/{id}/review"
                     | "/api/v1/recovery/files/{id}/disposition"
                     | "/api/v1/recovery/credentials/{id}/review"
+                    | "/api/v1/recovery/credentials/{id}/prepare"
+                    | "/api/v1/recovery/credentials/{id}/copy-review"
+                    | "/api/v1/recovery/credentials/{id}/copy"
+                    | "/api/v1/recovery/credentials/{id}/complete"
+                    | "/api/v1/recovery/credentials/{id}/settlement-review"
+                    | "/api/v1/recovery/credentials/{id}/settle"
                     | "/api/v1/accounts/115/device-code"
                     | "/api/v1/accounts/115/poll"
                     | "/api/v1/accounts/115/combined-auth"

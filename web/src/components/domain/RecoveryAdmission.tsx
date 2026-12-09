@@ -19,6 +19,7 @@ const labels: Record<string, string> = {
   organizer_executions: "待处置的整理执行", local_intents: "未决本地写入",
   pending_deletes: "旧删除审批", prewarm_runs: "待重置的预热进度",
   prewarm_targets: "待重置的自动预热", credential_journal: "待核对的凭据恢复记录",
+  credential_preparations: "未完成的凭据归档准备",
 };
 const destinations: Record<string, [string, string]> = {
   sync_runs: ["activity/runs", "查看并取消旧运行"], library_requests: ["tasks", "选择任务并取消旧请求"],
@@ -26,7 +27,7 @@ const destinations: Record<string, [string, string]> = {
   prewarm_runs: ["tasks", "选择任务并重置预热"], prewarm_targets: ["tasks", "选择任务并重置自动预热"],
 };
 export function RecoveryAdmission() {
-  const { call, refresh } = useConsole();
+  const { call, refresh, overview } = useConsole();
   const [review, setReview] = useState<Review>();
   const { act, busy } = useAsyncAction(refresh);
   return <Card title="旧备份恢复保护">
@@ -38,7 +39,7 @@ export function RecoveryAdmission() {
         setReview(await call<Review>("/api/v1/recovery/review", "POST"));
       }, "恢复核验已完成")}>核验恢复状态</Button>
       {review && <div role="status" className="space-y-2">
-        {Object.entries(review.blockers).filter(([, n]) => n > 0).map(([key, n]) => <div key={key}><p>{labels[key] ?? key}：{n}</p>{destinations[key] && <a className="text-brand underline" href={`#/${destinations[key][0]}`}>{destinations[key][1]}</a>}{key === "local_intents" && <LocalIntentRecovery epoch={review.epoch} onSettled={() => setReview(undefined)} />}{key === "credential_journal" && <CredentialRecovery key={review.epoch} epoch={review.epoch} />}</div>)}
+        {Object.entries(review.blockers).filter(([, n]) => n > 0).map(([key, n]) => <div key={key}><p>{labels[key] ?? key}：{n}</p>{destinations[key] && <a className="text-brand underline" href={`#/${destinations[key][0]}`}>{destinations[key][1]}</a>}{key === "local_intents" && <LocalIntentRecovery epoch={review.epoch} onSettled={() => setReview(undefined)} />}</div>)}
         {review.issues.map((item) => <p key={`${item.kind}:${item.id}`} className="wrap-anywhere">{item.kind === "account" ? "账号身份或凭据" : "目录或媒体绑定"}未通过：{item.id}</p>)}
         {review.ready && <>
           <p>当前绑定已通过核验，未发现阻止开放的旧任务。</p>
@@ -51,6 +52,7 @@ export function RecoveryAdmission() {
           }}>确认开放后台写入</Button>
         </>}
       </div>}
+      {overview?.recovery?.held && <CredentialRecovery key={overview.recovery.epoch} epoch={overview.recovery.epoch} onChanged={() => setReview(undefined)} />}
     </div>
   </Card>;
 }

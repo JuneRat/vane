@@ -1,6 +1,6 @@
 # 凭据日志的复制归档与显式处置
 
-本专题区分受检领域协议和外部效果。2026-12-10 接续只读核验提交 `e64ce59`，cloud 的准备、尝试、完成及引用还原规则已完成本地实现与验证，结果见[领域协议验证](validation/recovery-credential-copy-protocol-2026-12-10.md)。接续新还原身份 `4f79d33` 后，0037 持久审计已接入，验证结果见[持久审计验证](validation/recovery-credential-dispositions-2026-12-10.md)。日志 catalogue 文件核验、归档内容保留和受检内存结算端口已接入；接续应用服务已贯通持久登记、实际复制/fsync、完成 CAS 与结算。管理处置和配套数据盘还原仍待实施；已有管理行为见[逐账号只读核验](cloud-access.md#凭据日志的逐账号只读核验)。
+本专题区分受检领域协议和外部效果。2026-12-10 接续只读核验提交 `e64ce59`，cloud 的准备、尝试、完成及引用还原规则已完成本地实现与验证，结果见[领域协议验证](validation/recovery-credential-copy-protocol-2026-12-10.md)。接续新还原身份 `4f79d33` 后，0037 持久审计已接入，验证结果见[持久审计验证](validation/recovery-credential-dispositions-2026-12-10.md)。日志 catalogue 文件核验、归档内容保留和受检内存结算端口已接入；应用服务已贯通持久登记、实际复制/fsync、完成 CAS 与结算。管理 API、CLI 和控制台已接入下述分阶段处置；配套数据盘还原仍待实施。
 
 ## 受检领域协议
 
@@ -46,7 +46,7 @@ Journal 从数据库受检 Protocol 构造不可变 catalogue，明确区分活�
 
 ## 已接入的复制与结算应用服务
 
-cloud 的 `DispositionService` 决定准备、复制核验、整套尝试、完成和终态结算的阶段。server 装配持久回执、共享无刷新探针、账号恢复锁和 `BlockingFs`；数据库端口仍只执行短事务。每个管理应用调用有单独恢复核验槽和 90 秒上限；HTTP/CLI/控制台的动作入口尚未接入。确认只使用账号、当前 epoch、核验摘要与固定动作，不接受文件路径、凭据或客户端指定的归档名字。
+cloud 的 `DispositionService` 决定准备、复制核验、整套尝试、完成和终态结算的阶段。server 装配持久回执、共享无刷新探针、账号恢复锁和 `BlockingFs`；数据库端口仍只执行短事务。每个管理应用调用有单独恢复核验槽和 90 秒上限。确认只使用账号、当前 epoch、核验摘要与固定动作，不接受文件路径、凭据或客户端指定的归档名字。
 
 准备保存新的独立回执；复制必须先成功提交 Attempt，随后等待文件容量。容量取得后重新读取当前 held 输入、同身份证明、密文与配额版本，使用共享发送栅栏执行无刷新身份探针，再复查输入和受检 catalogue，才能派发文件线程。失败的准备或尝试事务不创建任何目标。已经完整的尝试拒绝新复制，完成阶段重新同步全部存在的原来源与保留副本，包括旧零长度/部分尝试，目录 fsync 后才提交终态。
 
@@ -58,7 +58,29 @@ Journal 只接受 catalogue 中最新的未完成尝试。当前布局扣除该�
 
 完成提交后的取消或回执丢失，使用独立 `SettlementReview` 接续。该核验绑定当前 held 代次、当前同身份授权、原准备/完成身份与摘要、当前完整保留布局；短事务重新确认当前输入和原终态引用，仅做发布和比较结算，不创建副本，也不覆写历史完成记录。新授权、新恢复代次或合法文件对象身份变化须重新取得摘要；偏离历史保留内容、缺失最终副本或错误身份继续拒绝。
 
-本子批不新增迁移，沿用 0001–0037；原账号、凭据、配额配置与文件字节不由处置改写；共享限流窗口仍按正常生命周期保存。实际效果及故障回归见[复制执行验证](validation/recovery-credential-execution-2026-12-10.md)。管理列表覆盖持久回执、409 时的接续入口、阶段确认与成套 `/data` 备份仍是后续独立子批。
+本子批不新增迁移，沿用 0001–0037；原账号、凭据、配额配置与文件字节不由处置改写；共享限流窗口仍按正常生命周期保存。实际效果及故障回归见[复制执行验证](validation/recovery-credential-execution-2026-12-10.md)。成套 `/data` 备份仍是后续独立子批。
+
+## 管理处置入口
+
+管理 API、CLI 与控制台沿用同一 cloud 应用服务，保护期内允许这些具名阶段；Admin Bearer 或浏览器会话、CSRF 与同源要求保持。所有写入确认必须给 `epoch`、64 位小写十六进制 `evidence_hash`、固定 `action=supersede_by_reauthorization` 和 `acknowledge_current_state=true`。JSON 体拒绝未知字段；账号、代次和准备 UUID 均拒绝 nil。核验不接受客户端凭据或路径。
+
+| POST `/api/v1/recovery/credentials/{id}/` 下的阶段 | 输入与输出 |
+| --- | --- |
+| `review` | 无 JSON 体；当前原日志核验 `review` 与 `evidence_hash` |
+| `prepare` | 写入确认；持久 `preparation` 快照与 `receipt_hash` |
+| `copy-review` | 无 JSON 体；当前 `review`、`evidence_hash` 与允许阶段 `actions` |
+| `copy` | 写入确认；完成本次文件复制后返回持久 `attempt` 快照与 `receipt_hash` |
+| `complete` | 写入确认；持久 `completion` 快照与 `receipt_hash` |
+| `settlement-review` | `preparation_id`；当前终态 `review` 与 `evidence_hash` |
+| `settle` | 写入确认及 `preparation_id`；返回原 `completion` 快照与 `receipt_hash` |
+
+`copy-review.actions` 复用受检领域构造入口，整套完整时只有 `complete`，需要新尝试且预算允许时只有 `copy`，尝试预算耗尽时为空。它只是本次核验的阶段提示，后续命令仍重新核验摘要、授权、布局和持久引用。旧摘要、错误身份或引用返回冲突；存储不可用为 503，找不到准备为 404，非法确认参数为 400，错误 JSON/动作/未知字段由提取器拒绝为 422。
+
+`GET /api/v1/recovery/credentials` 返回当前 held `epoch`、仍有内存 pending 的 `accounts`，及按账号/准备身份排序的平铺 `records`。每条记录包含 `account_id`、`pending`、可空 `preparation_id/completion_id`、`source_count/attempt_count`。活动 pending 没有准备身份且来源数量为零，真实来源须另行核验；未完成准备和历史完成回执来自受检持久 catalogue，重启或内存结算后仍展示。同账号可以同时有历史回执和较新活动日志。列表上限 8192 条、前后检查相同 held 代次，不授予处置/开放资格，也不据列表判断文件完整性。
+
+控制台在首页的 held 状态下独立展示凭据入口，整体 review 返回 409 时仍可查看准备与终态回执。每页 20 条记录，按准备而非账号区分历史；核验比对当前代次、账号、准备/完成身份和摘要，外部大整数保留字符串。各写入阶段单独确认，提交前清除旧核验与整体开放确认，成功或失败均刷新持久列表；取消确认不发送请求。响应丢失后先查列表并重新核验，不自动重试写入；完成回执使用当前代次的独立结算摘要，原回执的历史 epoch 不充当当前授权。管理完成仅解除对应阻断，仍须整体 review/admit。
+
+CLI 的明确位置参数与超时见[管理 CLI](admin-cli.md)。本批验证记录见[管理闭环验证](validation/recovery-credential-management-2026-12-10.md)。
 
 ## 接续文件步骤
 

@@ -303,13 +303,16 @@ async fn recovery_execution_failed_completion_and_lost_terminal_receipt_resume_w
         assert_eq!(counts(&pool).await,(1,1,0));assert_eq!(files(&fx),original);assert_eq!(pending_count_for_test(&fx.app),1);
         sqlx::query("DROP TRIGGER refuse_execution_complete ON credential_recovery_completions").execute(&pool).await.unwrap();
         let (started,release)=suspension(&fx,true);let app=fx.app.clone();
-        let task=tokio::spawn(async move {perform(&app,account,Command::Complete{epoch:r.snapshot().epoch,hash:r.hash().unwrap()}).await});
+        let task=tokio::spawn(async move {admin_call(app,"POST",&format!("/api/v1/recovery/credentials/{account}/complete"),Some(TOKEN),Some(json!({"epoch":r.snapshot().epoch,"evidence_hash":r.hash().unwrap(),"action":"supersede_by_reauthorization","acknowledge_current_state":true}))).await});
         tokio::time::timeout(Duration::from_secs(10),started).await.unwrap().unwrap();assert_eq!(counts(&pool).await,(1,1,1));
         task.abort();assert!(task.await.unwrap_err().is_cancelled());release.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(5),wait_worker_for_test(&fx.app,account)).await.unwrap().unwrap();set_checkpoint_for_test(&fx.app,None).unwrap();
         assert_eq!(pending_count_for_test(&fx.app),1);
         assert_eq!(admin_call(fx.app.clone(),"POST","/api/v1/recovery/review",Some(TOKEN),None).await.0,409);
-        let r=settlement(&fx,account,&prep).await;perform(&fx.app,account,Command::Settle{preparation:prep.snapshot().id,epoch:r.snapshot().epoch,hash:r.hash().unwrap()}).await.unwrap();
+        let (status,list)=admin_call(fx.app.clone(),"GET","/api/v1/recovery/credentials",Some(TOKEN),None).await;
+        assert_eq!(status,200);assert!(list["records"].as_array().unwrap().iter().any(|r| r["preparation_id"]==json!(prep.snapshot().id) && r["completion_id"].is_string()));
+        let (status,r)=admin_call(fx.app.clone(),"POST",&format!("/api/v1/recovery/credentials/{account}/settlement-review"),Some(TOKEN),Some(json!({"preparation_id":prep.snapshot().id}))).await;assert_eq!(status,200,"{r}");
+        let (status,body)=admin_call(fx.app.clone(),"POST",&format!("/api/v1/recovery/credentials/{account}/settle"),Some(TOKEN),Some(json!({"preparation_id":prep.snapshot().id,"epoch":r["review"]["epoch"],"evidence_hash":r["evidence_hash"],"action":"supersede_by_reauthorization","acknowledge_current_state":true}))).await;assert_eq!(status,200,"{body}");
         assert_eq!(pending_count_for_test(&fx.app),0);assert_eq!(files(&fx),original);assert_eq!(counts(&pool).await,(1,1,1));
         let fx=held_restart(&pool,fx).await;assert_eq!(pending_count_for_test(&fx.app),0);assert_eq!(files(&fx),original);fx.app.shutdown(Duration::from_secs(2)).await;
     }).await;

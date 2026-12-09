@@ -311,6 +311,7 @@ async function consolePage(
     },
     "/api/v1/logs": { items: [], next_before: null, scope: "recent_memory", sources: [] },
     "/api/v1/media-files": { items: [], next: null },
+    "/api/v1/recovery/credentials": { epoch: extra["/api/v1/overview"]?.recovery?.epoch, accounts: [], records: [] },
     "/api/v1/sync-tasks/a/servers": [{ media_server_id: "srv-1", library_id: null }],
     "/api/v1/sync-tasks/a/prewarm": prewarm(),
     "/api/v1/sync-tasks/a/events": { items: [] },
@@ -1728,7 +1729,7 @@ test("credential recovery reviews account logs without consuming or opening them
   const page = await consolePage(t, { viewport: { width: 390, height: 844 }, extra: { "/api/v1/overview": { recovery: { epoch, held: true } } }, handle(req) {
     const url = new URL(req.url());
     if (url.pathname === "/api/v1/recovery/review") return { json: { epoch, ready: false, evidence_hash: null, blockers: { credential_journal: 1 }, issues: [] } };
-    if (url.pathname === "/api/v1/recovery/credentials") return { json: { epoch, accounts: [account] } };
+    if (url.pathname === "/api/v1/recovery/credentials") return { json: { epoch, accounts: [account], records: [{ account_id: account, pending: true, preparation_id: null, completion_id: null, source_count: 0, attempt_count: 0 }] } };
     if (url.pathname === `/api/v1/recovery/credentials/${account}/review`) {
       checks++;
       if (checks === 1) return { status: 409, json: { error: { message: "current same-identity reauthorization is required" } } };
@@ -1752,4 +1753,103 @@ test("credential recovery reviews account logs without consuming or opening them
   await page.getByText("凭据恢复记录已刷新", { exact: true }).waitFor();
   assert.equal(await page.getByText("当前身份：90071992547409931234；本次授权版本：2", { exact: true }).count(), 0);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+});
+
+test("credential management confirms each phase and resumes a lost completion while whole review conflicts", async (t) => {
+  const epoch = "018f1c72-0000-7000-8000-000000000001";
+  const account = "018f1c72-0000-7000-8000-000000000002";
+  const preparation = "018f1c72-0000-7000-8000-000000000003";
+  const completion = "018f1c72-0000-7000-8000-000000000004";
+  const attempt = "018f1c72-0000-7000-8000-000000000005";
+  let stage = "active", checks = 0;
+  const submissions = [], admissions = [];
+  const identity = { epoch, account_id: account, authorization_evidence: { user_id: "90071992547409931234", token_version: "2" } };
+  const base = `/api/v1/recovery/credentials/${account}/`;
+  const page = await consolePage(t, { viewport: { width: 390, height: 844 }, extra: { "/api/v1/overview": { recovery: { epoch, held: true } } }, handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/v1/recovery/review") return { status: 409, json: { error: { message: "credential memory settlement is pending" } } };
+    if (path === "/api/v1/recovery/credentials") return { json: { epoch, accounts: stage === "completed" ? [] : [account], records: [{ account_id: account, pending: stage !== "completed", preparation_id: stage === "active" ? null : preparation, completion_id: stage === "completed" ? completion : null, source_count: stage === "active" ? 0 : 1, attempt_count: stage === "active" || stage === "prepared" ? 0 : 1 }] } };
+    if (path === base + "review") return { json: { review: { ...identity, observation: { sources: [{ name: `${account}.pending`, expected_version: "99", object: { size: "512" } }] } }, evidence_hash: String(++checks).repeat(64) } };
+    if (path === base + "copy-review" || path === base + "settlement-review") return { json: { review: { ...identity, preparation_id: preparation, ...(stage === "completed" ? { completion_id: completion } : {}), layout: { sources: [{ index: 0, object: { size: "512" } }], attempts: stage === "prepared" ? [] : [{ attempt_id: attempt, copies: [{ index: 0, object: { size: "512" } }] }] } }, evidence_hash: String(++checks).repeat(64), actions: stage === "prepared" ? ["copy"] : ["complete"] } };
+    if (path.startsWith(base)) {
+      const phase = path.slice(base.length);
+      submissions.push({ phase, body: req.postDataJSON() });
+      if (phase === "prepare") {
+        if (submissions.length === 1) return { status: 409, json: { error: { message: "confirmation changed" } } };
+        stage = "prepared";
+      } else if (phase === "copy") stage = "copied";
+      else if (phase === "complete") {
+        stage = "completed";
+        return { status: 409, json: { error: { message: "completion saved; settlement response lost" } } };
+      }
+      return { json: { receipt_hash: "a".repeat(64) } };
+    }
+    if (path === "/api/v1/recovery/admit") { admissions.push(req.postDataJSON()); return { status: 409 }; }
+  } });
+  await go(page, "overview");
+  await page.getByRole("button", { name: "核验恢复状态", exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "credential memory settlement is pending" }).waitFor();
+  const review = page.getByRole("button", { name: `核验凭据日志 ${account}`, exact: true });
+  await review.click();
+  const prepare = page.getByRole("button", { name: "登记归档准备", exact: true });
+  await prepare.click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  assert.equal(submissions.length, 0);
+  async function confirm(button) {
+    await button.click();
+    await dialog.getByRole("checkbox").check();
+    await dialog.getByRole("button", { name: "确认", exact: true }).click();
+  }
+  await confirm(prepare);
+  await page.getByRole("alert").filter({ hasText: "confirmation changed" }).waitFor();
+  assert.equal(await prepare.count(), 0);
+  await review.click(); await confirm(prepare);
+  const copyReview = page.getByRole("button", { name: `核验归档复制 ${preparation}`, exact: true });
+  await copyReview.click();
+  assert.equal(await page.getByRole("button", { name: "确认归档完成", exact: true }).count(), 0);
+  await confirm(page.getByRole("button", { name: "创建整套归档副本", exact: true }));
+  await page.getByText("创建整套归档副本已受理，请重新核验下一阶段及整体恢复状态", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "创建整套归档副本", exact: true }).count(), 0);
+  await copyReview.click();
+  assert.equal(await page.getByRole("button", { name: "创建整套归档副本", exact: true }).count(), 0);
+  await confirm(page.getByRole("button", { name: "确认归档完成", exact: true }));
+  await page.getByRole("alert").filter({ hasText: "completion saved; settlement response lost" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "确认归档完成", exact: true }).count(), 0);
+  await page.getByRole("button", { name: `核验终态结算 ${preparation}`, exact: true }).click();
+  await confirm(page.getByRole("button", { name: "接续终态结算", exact: true }));
+  await page.getByText("接续终态结算已受理，请重新核验下一阶段及整体恢复状态", { exact: true }).waitFor();
+  assert.equal(admissions.length, 0);
+  assert.equal(await page.getByRole("button", { name: "确认开放后台写入", exact: true }).count(), 0);
+  assert.deepEqual(submissions.map(x => x.phase), ["prepare", "prepare", "copy", "complete", "settle"]);
+  assert.deepEqual(submissions.map(x => x.body.evidence_hash), [1, 2, 3, 4, 5].map(x => String(x).repeat(64)));
+  for (const { phase, body } of submissions) assert.deepEqual(body, { epoch, evidence_hash: body.evidence_hash, action: "supersede_by_reauthorization", acknowledge_current_state: true, ...(phase === "settle" ? { preparation_id: preparation } : {}) });
+  await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
+  await page.screenshot({ path: new URL("../../target/web-console-review/credential-management.png", import.meta.url).pathname, fullPage: true, animations: "disabled" });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+});
+
+test("credential history paginates preparations and rejects stale epochs or mismatched completions", async (t) => {
+  const epoch = "018f1c72-0000-7000-8000-000000000001";
+  const account = "018f1c72-0000-7000-8000-000000000002";
+  const rows = Array.from({ length: 21 }, (_, i) => ({ account_id: account, pending: false, preparation_id: `018f1c72-0000-7000-8000-${String(i + 10).padStart(12, "0")}`, completion_id: `018f1c72-0000-7000-8000-${String(i + 100).padStart(12, "0")}`, source_count: 1, attempt_count: 1 }));
+  let wrongEpoch = true;
+  const page = await consolePage(t, { extra: { "/api/v1/overview": { recovery: { epoch, held: true } } }, handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/v1/recovery/credentials") return { json: { epoch, accounts: [], records: rows } };
+    if (path.endsWith("/settlement-review")) return { json: { review: { epoch: wrongEpoch ? account : epoch, account_id: account, preparation_id: rows[20].preparation_id, completion_id: rows[0].completion_id, authorization_evidence: { user_id: "12345", token_version: "2" }, layout: { sources: [{ index: 0, object: null }], attempts: [] } }, evidence_hash: "a".repeat(64) } };
+  } });
+  await go(page, "overview");
+  await page.getByRole("button", { name: `核验终态结算 ${rows[0].preparation_id}`, exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: /^核验终态结算 / }).count(), 20);
+  await page.getByRole("button", { name: "下一页凭据记录", exact: true }).click();
+  const check = page.getByRole("button", { name: `核验终态结算 ${rows[20].preparation_id}`, exact: true });
+  await check.click();
+  await page.getByRole("alert").filter({ hasText: "凭据日志核验结果不匹配" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "接续终态结算", exact: true }).count(), 0);
+  wrongEpoch = false; await check.click();
+  await page.getByRole("alert").filter({ hasText: "归档核验结果不匹配" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "接续终态结算", exact: true }).count(), 0);
+  await page.getByRole("button", { name: "上一页凭据记录", exact: true }).click();
+  assert.equal(await page.getByRole("button", { name: /^核验终态结算 / }).count(), 20);
 });

@@ -30,8 +30,14 @@ docker compose exec -T vane vane admin playback-stats
 | `recovery files list [--task UUID] [--after UUID]` | 查询 WRITING/MOVING 意向，沿用受管文件稳定分页；不读取文件内容 |
 | `recovery files review FILE_UUID` | 按文件 ID 只读核验原路径与待移动目标，返回代次、证据摘要和允许动作 |
 | `recovery files dispose FILE_UUID EPOCH_UUID EVIDENCE_HASH ACTION` | 明确处置当前核验，ACTION 为 `retain_source`、`retain_target` 或 `abandon_intent`；只改登记并保留文件 |
-| `recovery credentials list` | 列出当前 held 代次内仍有 pending 的账号 ID；列表不授予处置或开放资格 |
+| `recovery credentials list` | 返回当前 held 代次、pending 账号及活动/准备/历史完成回执的平铺列表；列表不授予处置或开放资格 |
 | `recovery credentials review ACCOUNT_UUID` | 按账号 ID 核验当前同身份授权证明、持久新凭据及加密日志，返回证据摘要；不重放或删除日志，建议 `--timeout-secs 120` |
+| `recovery credentials prepare ACCOUNT_UUID EPOCH_UUID EVIDENCE_HASH ACTION` | 显式登记归档准备；ACTION 固定为 `supersede_by_reauthorization` |
+| `recovery credentials copy-review ACCOUNT_UUID` | 重新核验未完成准备的来源与全部尝试，返回本次允许的 `copy` 或 `complete` 阶段 |
+| `recovery credentials copy ACCOUNT_UUID EPOCH_UUID EVIDENCE_HASH ACTION` | 明确登记新尝试后创建整套 EXCL 副本；所有原件及旧尝试保留 |
+| `recovery credentials complete ACCOUNT_UUID EPOCH_UUID EVIDENCE_HASH ACTION` | 核验整套完整副本、fsync 并保存完成回执，比较结算对应旧 pending |
+| `recovery credentials settlement-review ACCOUNT_UUID PREPARATION_UUID` | 使用当前代次与同身份授权独立核验历史完成回执和保留布局 |
+| `recovery credentials settle ACCOUNT_UUID PREPARATION_UUID EPOCH_UUID EVIDENCE_HASH ACTION` | 明确接续终态结算，返回原完成回执，不重放复制 |
 | `accounts list` / `accounts show UUID` | 查询账号及配额、事件摘要，输出不含网盘凭据 |
 | `servers list` / `servers show UUID` | 查询媒体实例与路由配置，输出不含 API Key |
 | `tasks list` / `tasks show UUID` | 查询任务、同步策略和运行摘要 |
@@ -57,6 +63,8 @@ docker compose exec -T vane vane admin playback-stats
 运行筛选的 STATUS/MODE 使用领域规范值，如 `RUNNING`、`PAUSED_COOLDOWN`、`COMPLETED`、`ABORTED_ERROR`、`DELETE_FROZEN`、`CANCELLED` 及 `FULL`、`INCREMENTAL`、`PATH_TRIGGER`、`EVENT`、`FILE_REPAIR`。重复参数、未知参数、非法 UUID 或越界数字直接拒绝。
 
 本地意向处置先取消该任务的旧运行和非终态入库请求，按 [恢复契约](recovery-admission.md#未决本地意向的逐条核验与处置)选择本次允许的动作。客户端不自动选择动作或重试；回执丢失时使用原代次、摘要和动作查询已保存处置，服务端仍复核当前绑定与文件。处置成功后重新执行整体 review/admit；凭据 pending 等其他阻断项继续保护。
+
+凭据各写入阶段必须显式给固定 ACTION，命令据此发送 `acknowledge_current_state=true`；账号、准备和代次均须为非 nil UUID。每个阶段重新核验后使用该阶段摘要，不复用准备核验作为复制/完成确认；建议单次请求超时 120 秒。超时或回执丢失不自动重试，先 `credentials list` 查看持久阶段，未完成准备用 `copy-review` 接续，已完成回执用 `settlement-review`/`settle` 接续。新的授权、恢复代次或文件对象身份变化必须重新核验。处置不接受文件路径、归档名字或凭据，完成后仍须整体 review/admit；精确资格见[管理处置契约](credential-journal-disposition.md#管理处置入口)。
 
 正常请求在 stdout 输出一个紧凑 JSON 值，可交给 `jq`，保留 API 的字符串 ID 和大整数计数。客户端另对凭据字段及响应中回显的 Admin Token 脱敏。stderr 只输出固定错误、HTTP 状态及已知错误码，不打印远端错误消息、响应原文、请求地址或 Location。
 

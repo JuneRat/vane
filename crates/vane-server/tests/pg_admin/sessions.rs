@@ -9,6 +9,58 @@ const ORIGIN: &str = "http://nas.test:19799";
 
 #[tokio::test]
 #[ignore]
+async fn credential_recovery_phases_require_browser_csrf_and_same_origin_before_access() {
+    event_cases::with_event_database(|pool| async move {
+        vane_db::repos::recovery::prepare(&pool).await.unwrap();
+        let fx = browser_fixture(&pool, None).await;
+        let (cookie, csrf) = login(&fx.app, TOKEN).await;
+        let id = uuid::Uuid::now_v7();
+        for phase in [
+            "review",
+            "prepare",
+            "copy-review",
+            "copy",
+            "complete",
+            "settlement-review",
+            "settle",
+        ] {
+            let path = format!("/api/v1/recovery/credentials/{id}/{phase}");
+            for (provided, origin) in [
+                (None, Some(ORIGIN)),
+                (Some("wrong"), Some(ORIGIN)),
+                (Some(csrf.as_str()), None),
+                (Some(csrf.as_str()), Some("http://other.test")),
+            ] {
+                assert_eq!(
+                    call(
+                        &fx.app,
+                        "POST",
+                        &path,
+                        Some(&cookie),
+                        provided,
+                        origin,
+                        None,
+                        None
+                    )
+                    .await
+                    .0,
+                    403
+                );
+            }
+        }
+        assert!(
+            vane_db::repos::credential_recovery_dispositions::catalogue(&pool)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        fx.app.shutdown(Duration::from_secs(2)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
 async fn recovery_review_and_admission_require_browser_csrf() {
     event_cases::with_event_database(|pool| async move {
         vane_db::repos::recovery::prepare(&pool).await.unwrap();

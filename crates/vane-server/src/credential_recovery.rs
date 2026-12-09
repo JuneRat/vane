@@ -241,6 +241,126 @@ pub enum Receipt {
     Completion(Completion),
     SettlementReview(SettlementReview),
 }
+
+#[derive(serde::Serialize)]
+pub struct Inventory {
+    pub epoch: uuid::Uuid,
+    pub accounts: Vec<uuid::Uuid>,
+    pub records: Vec<InventoryRecord>,
+}
+#[derive(serde::Serialize)]
+pub struct InventoryRecord {
+    pub account_id: uuid::Uuid,
+    pub pending: bool,
+    pub preparation_id: Option<uuid::Uuid>,
+    pub completion_id: Option<uuid::Uuid>,
+    pub source_count: usize,
+    pub attempt_count: usize,
+}
+/// Navigation includes immutable receipts even after restart or settlement.
+/// It grants no copy, completion or admission authority.
+pub async fn inventory(app: &App) -> Result<Inventory> {
+    let held = vane_db::repos::recovery::status(&app.pool)
+        .await
+        .map_err(|_| Error::Storage)?
+        .filter(|s| s.held)
+        .ok_or(Error::NotHeld)?;
+    let catalogue = Catalogue::new(
+        receipts::catalogue(&app.pool)
+            .await
+            .map_err(|_| Error::Invalid)?,
+    )?;
+    let pending: std::collections::BTreeSet<_> = app
+        .tokens
+        .pending_accounts()
+        .into_iter()
+        .map(|a| a.as_uuid())
+        .collect();
+    let mut open = std::collections::BTreeSet::new();
+    let mut records = Vec::new();
+    for protocol in catalogue.protocols() {
+        let prep = protocol.preparation().snapshot();
+        if protocol.completion().is_none() {
+            open.insert(prep.review.account_id);
+        }
+        records.push(InventoryRecord {
+            account_id: prep.review.account_id,
+            pending: protocol.completion().is_none() && pending.contains(&prep.review.account_id),
+            preparation_id: Some(prep.id),
+            completion_id: protocol.completion().map(|c| c.snapshot().id),
+            source_count: prep.review.observation.sources.len(),
+            attempt_count: protocol.attempts().len(),
+        });
+    }
+    for account in pending.difference(&open) {
+        records.push(InventoryRecord {
+            account_id: *account,
+            pending: true,
+            preparation_id: None,
+            completion_id: None,
+            source_count: 0,
+            attempt_count: 0,
+        });
+    }
+    if records.len() > 2 * vane_cloud::recovery_journal::MAX_DIRECTORY_ENTRIES {
+        return Err(Error::Invalid);
+    }
+    records.sort_by_key(|r| (r.account_id, r.preparation_id));
+    let accounts = pending.into_iter().collect();
+    let current = vane_db::repos::recovery::status(&app.pool)
+        .await
+        .map_err(|_| Error::Storage)?;
+    if current.filter(|s| s.held).map(|s| s.epoch) != Some(held.epoch) {
+        return Err(Error::Changed);
+    }
+    Ok(Inventory {
+        epoch: held.epoch,
+        accounts,
+        records,
+    })
+}
+
+/// Reuse checked domain constructors to offer the allowed next phase. A stale
+/// catalogue cannot produce actions for a review of a different attempt set.
+pub async fn copy_actions(app: &App, review: &CopyReview) -> Result<Vec<&'static str>> {
+    let catalogue = Catalogue::new(
+        receipts::catalogue(&app.pool)
+            .await
+            .map_err(|_| Error::Invalid)?,
+    )?;
+    let protocol = catalogue
+        .preparation(review.snapshot().preparation_id)
+        .ok_or(Error::Missing)?;
+    if protocol.completion().is_some() {
+        return Err(Error::Changed);
+    }
+    CopyReview::restore(
+        review.snapshot().clone(),
+        protocol.preparation(),
+        protocol.attempts(),
+    )?;
+    if Completion::new(
+        uuid::Uuid::now_v7(),
+        review,
+        protocol.preparation(),
+        protocol.attempts(),
+    )
+    .is_ok()
+    {
+        return Ok(vec!["complete"]);
+    }
+    if Attempt::new(
+        uuid::Uuid::now_v7(),
+        review,
+        protocol.preparation(),
+        protocol.attempts(),
+    )
+    .is_ok()
+    {
+        return Ok(vec!["copy"]);
+    }
+    Ok(vec![])
+}
 pub async fn perform(app: &Arc<App>, account: AccountId, command: Command) -> Result<Receipt> {
     let _slot = app.recovery_review.try_acquire().map_err(|_| Error::Busy)?;
     tokio::time::timeout(Duration::from_secs(90), async {

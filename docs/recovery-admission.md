@@ -82,11 +82,11 @@
 
 2026-12-10 授权证明子批已完成本地实现与验证，迁移 0036；结果见[授权证明验证](validation/recovery-credential-authorizations-2026-12-10.md)。当前 held 代次内，已有持久身份绑定的账号成功完成同身份显式重新授权时，将凭据和受检证明原子保存；[cloud 契约](cloud-access.md#恢复期的同身份重新授权证明)定义版本、会话和密文摘要的精确绑定。旧会话幂等分支不为本次代次补造证明，旧版本或未绑定身份也不能授权旧日志处置。
 
-整体恢复快照纳入授权审计数量与最新身份，最终开放锁包含该表。证明本身不消除 `credential_journal` 阻断，原 pending/tmp 保留。只读核验子批已完成本地验证，提供 `GET /api/v1/recovery/credentials` 与 `POST /api/v1/recovery/credentials/{id}/review`，也接入管理台和 `recovery credentials list/review` CLI；资格与读取边界见[逐账号核验](cloud-access.md#凭据日志的逐账号只读核验)。只读成功不消除阻断，当前仍没有日志处置管理动作。后续协议须先持久准备、保留原加密字节复制归档并 fsync、再原子完成审计；原 pending/tmp 原位保留，部分归档、取消和崩溃不能被当作日志已经处理。本批数据库/密钥清单只追加授权审计数量，不代替 `/data` 日志与归档的配套文件快照验收。
+整体恢复快照纳入授权审计数量与最新身份，最终开放锁包含该表。证明本身不消除 `credential_journal` 阻断，原 pending/tmp 保留。只读核验提供 `GET /api/v1/recovery/credentials` 与 `POST /api/v1/recovery/credentials/{id}/review`，资格与读取边界见[逐账号核验](cloud-access.md#凭据日志的逐账号只读核验)。管理 API、CLI 和控制台已接入[分阶段处置](credential-journal-disposition.md#管理处置入口)：先持久准备、保留原加密字节复制归档并 fsync，再原子完成审计和比较结算；原 pending/tmp 原位保留，部分归档、取消和崩溃不能被当作日志已经处理。数据库/密钥清单不代替 `/data` 日志与归档的配套文件快照验收。
 
 [复制归档领域协议与接续方案](credential-journal-disposition.md)已分开记录受检准备、尝试、完成和实际文件效果；领域子批尚不提供处置入口，不改变 pending 阻断或整体开放资格。
 
-0037 子批已接入三类不可改写回执、受检 catalogue、精确 proof/prepared 引用和整体快照/最终表锁，未完成 `credential_preparations` 独立阻断。实际 catalogue 文件核验、复制/fsync 与受检结算应用服务已接入；管理动作仍不可用。启动、整体开放与 `verify-restore` 必须逐份核对实际完整依据及保留副本，缺目录、坏前缀或终态引用变化继续保护。完成回执尚未结算内存时也不能开放，结算从该协议的完整依据还原旧 PendingPersist 并仅比较自身记录；回执丢失通过当前代次、当前授权和保留布局的独立核验接续，不创建新副本。备份清单追加三类数量，从实际还原迁移读取并比较，存在引用时拒绝 key-only drill。边界见[复制与结算契约](credential-journal-disposition.md#已接入的复制与结算应用服务)。
+0037 已接入三类不可改写回执、受检 catalogue、精确 proof/prepared 引用和整体快照/最终表锁，未完成 `credential_preparations` 独立阻断。实际 catalogue 文件核验、复制/fsync 与受检结算应用服务已接入；管理列表覆盖持久准备和历史完成回执，整体核验 409 时控制台仍保留独立凭据接续入口。启动、整体开放与 `verify-restore` 必须逐份核对实际完整依据及保留副本，缺目录、坏前缀或终态引用变化继续保护。完成回执尚未结算内存时也不能开放，结算从该协议的完整依据还原旧 PendingPersist 并仅比较自身记录；回执丢失通过当前代次、当前授权和保留布局的独立核验接续，不创建新副本。备份清单追加三类数量，从实际还原迁移读取并比较，存在引用时拒绝 key-only drill；成套备份仍待下一独立子批。边界见[复制与结算契约](credential-journal-disposition.md#已接入的复制与结算应用服务)。
 
 ## 存储与数据映射
 

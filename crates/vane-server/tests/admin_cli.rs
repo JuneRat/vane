@@ -12,6 +12,8 @@ use wiremock::{
     matchers::{body_json, header, method, path},
 };
 
+#[path = "admin_cli/credential_recovery.rs"]
+mod credential_recovery;
 #[path = "admin_cli/requests.rs"]
 mod requests;
 

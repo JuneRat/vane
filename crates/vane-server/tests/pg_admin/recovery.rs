@@ -12,6 +12,8 @@ mod credential_dispositions;
 mod credential_execution;
 #[path = "recovery/credential_journals.rs"]
 mod credential_journals;
+#[path = "recovery/credential_management.rs"]
+mod credential_management;
 #[path = "recovery/local_intents.rs"]
 mod local_intents;
 #[path = "recovery/restore_identity.rs"]
