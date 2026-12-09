@@ -128,6 +128,7 @@ export type LibraryRequest = {
   state: "waiting" | "running" | "needs_review" | "succeeded" | "failed" | "cancelled";
   issue: string | null;
   cancel_requested: boolean;
+  retry_supported?: boolean;
 };
 export type Pending = {
   id: string;

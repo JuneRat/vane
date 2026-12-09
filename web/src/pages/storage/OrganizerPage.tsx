@@ -6,6 +6,7 @@ import { Badge } from "../../components/ui/Badge";
 import { confirmAction } from "../../components/ui/ConfirmDialog";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { useConsole } from "../../lib/console";
+import { navigate, useRoute } from "../../lib/router";
 import { OrganizerEditor } from "./OrganizerEditor";
 import { OrganizerPlanView } from "./OrganizerPlanView";
 import { OrganizerExecutionView } from "./OrganizerExecutionView";
@@ -21,7 +22,9 @@ export function OrganizerPage() {
   const [plan, setPlan] = useState<OrganizerPlan | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const [executionId, setExecutionId] = useState<string | null>(null);
+  const route = useRoute();
+  const executionId = route.query.get("execution_id");
+  const setExecutionId = (id: string | null) => navigate("storage/organizer", { execution_id: id || "" });
   const [historyRule, setHistoryRule] = useState<string | null>(null);
   const history = usePollingQuery<{ executions: OrganizerExecution[] }>(call, historyRule ? `/api/v1/organizer/executions?rule_id=${historyRule}` : null);
   const pending = useRef<AbortController | null>(null);

@@ -14,7 +14,7 @@ spec.loader.exec_module(backup)
 
 class BackupIdentityInventory(unittest.TestCase):
     def test_snapshot_reads_identity_count_only_when_migration_exists(self):
-        for version in (14, 15, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32):
+        for version in (14, 15, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as root:
                 inventory = {"migrations": {str(v): "checksum" for v in range(1, version + 1)}}
                 lines = ["snapshot-id", json.dumps(inventory)]
@@ -42,6 +42,8 @@ class BackupIdentityInventory(unittest.TestCase):
                     lines.append("2")
                 if version >= 32:
                     lines.append('{"requests":2,"claims":4}')
+                if version >= 34:
+                    lines.append("3")
                 stdin = io.StringIO()
                 with patch.object(backup.sp, "Popen") as popen, patch.object(backup.sp, "run") as run:
                     session = popen.return_value.__enter__.return_value
@@ -66,6 +68,8 @@ class BackupIdentityInventory(unittest.TestCase):
                     self.assertEqual(backup.CRON_INVENTORY in observed[0], version >= 31)
                     self.assertEqual(result.get("event_requests"), {"requests":2,"claims":4} if version >= 32 else None)
                     self.assertEqual(backup.EVENT_REQUEST_INVENTORY in observed[0], version >= 32)
+                    self.assertEqual(result.get("library_retries"), 3 if version >= 34 else None)
+                    self.assertEqual(backup.RETRY_INVENTORY in observed[0], version >= 34)
                     for required, table in backup.ORGANIZER_TABLES:
                         self.assertEqual(f"FROM public.{table}" in observed[0], version >= required)
                     self.assertIn("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", observed[0])

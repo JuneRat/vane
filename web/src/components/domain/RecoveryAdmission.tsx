@@ -18,6 +18,11 @@ const labels: Record<string, string> = {
   pending_deletes: "旧删除审批", prewarm_runs: "待重置的预热进度",
   prewarm_targets: "待重置的自动预热", credential_journal: "待核对的凭据恢复记录",
 };
+const destinations: Record<string, [string, string]> = {
+  sync_runs: ["activity/runs", "查看并取消旧运行"], library_requests: ["tasks", "选择任务并取消旧请求"],
+  organizer_executions: ["storage/organizer", "核验整理并显式处置"], pending_deletes: ["activity/approvals", "查看并拒绝旧删除审批"],
+  prewarm_runs: ["tasks", "选择任务并重置预热"], prewarm_targets: ["tasks", "选择任务并重置自动预热"],
+};
 export function RecoveryAdmission() {
   const { call, refresh } = useConsole();
   const [review, setReview] = useState<Review>();
@@ -31,7 +36,7 @@ export function RecoveryAdmission() {
         setReview(await call<Review>("/api/v1/recovery/review", "POST"));
       }, "恢复核验已完成")}>核验恢复状态</Button>
       {review && <div role="status" className="space-y-2">
-        {Object.entries(review.blockers).filter(([, n]) => n > 0).map(([key, n]) => <p key={key}>{labels[key] ?? key}：{n}</p>)}
+        {Object.entries(review.blockers).filter(([, n]) => n > 0).map(([key, n]) => <div key={key}><p>{labels[key] ?? key}：{n}</p>{destinations[key] && <a className="text-brand underline" href={`#/${destinations[key][0]}`}>{destinations[key][1]}</a>}{["local_intents", "credential_journal"].includes(key) && <p>当前没有通用自动修复。保持恢复保护，按恢复文档逐条核对本地内容或凭据日志后重新核验。</p>}</div>)}
         {review.issues.map((item) => <p key={`${item.kind}:${item.id}`} className="wrap-anywhere">{item.kind === "account" ? "账号身份或凭据" : "目录或媒体绑定"}未通过：{item.id}</p>)}
         {review.ready && <>
           <p>当前绑定已通过核验，未发现阻止开放的旧任务。</p>

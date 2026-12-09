@@ -35,6 +35,7 @@ export function OrganizerSyncView({ id, call, completed }: { id: string; call: C
       <div className="flex flex-wrap items-center gap-2"><Badge tone={item.status === "NEEDS_REVIEW" ? "warn" : "neutral"}>{statuses[item.status]}</Badge><span>{item.directory.absolute_path}</span></div>
       <p className="text-muted">目录 ID：{item.directory.directory_id}{item.task && ` · 原任务：${item.task.task_id}`}</p>
       {item.issue_code && <p className="text-warn">{issues[item.issue_code] || "请查看请求记录并核对"}</p>}
+      {item.task && item.library_request && <p><a className="text-brand underline" href={`#/tasks/${item.task.task_id}/sync?request_id=${item.request_id}`}>查看入库请求 · {item.library_request.state === "needs_review" ? "需要核对" : item.library_request.state === "cancelled" ? "已取消" : item.library_request.state === "failed" ? "执行失败" : item.library_request.state === "succeeded" ? "已完成" : "等待或运行中"}</a></p>}
       {item.sync_run && <p><a className="text-brand underline" href={`#/activity/runs?run_id=${encodeURIComponent(item.sync_run.id)}`}>{runStatuses[item.sync_run.status] || item.sync_run.status} · 查看同步运行</a></p>}
     </div>)}
     <div className="flex flex-wrap gap-2"><Button size="sm" variant="ghost" onClick={() => void sync.reload()}>刷新同步状态</Button><Button size="sm" variant="ghost" disabled={after === -1} onClick={() => setAfter(-1)}>同步第一页</Button><Button size="sm" variant="ghost" disabled={sync.data?.next_step == null} onClick={() => { if (sync.data?.next_step != null) setAfter(sync.data.next_step); }}>下一页同步</Button></div>

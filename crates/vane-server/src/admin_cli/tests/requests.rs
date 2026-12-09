@@ -347,3 +347,60 @@ async fn polling_http_failure_does_not_report_a_stale_snapshot_or_retry() {
         .unwrap();
     assert_eq!(error.to_string(), "admin HTTP 401 (unauthorized)");
 }
+
+#[test]
+fn retry_requires_an_explicit_key_and_cannot_change_target_or_options() {
+    let invocation = parse(&[
+        "requests",
+        "retry",
+        ID,
+        "--task",
+        TASK,
+        "--idempotency-key",
+        "new-operation",
+    ]);
+    let req = request(&invocation);
+    assert_eq!(req.method, Method::POST);
+    assert_eq!(
+        req.path,
+        format!("api/v1/sync-tasks/{TASK}/library-requests/{ID}/retry")
+    );
+    assert_eq!(req.body, Some(json!({"key":"new-operation"})));
+    for args in [
+        vec!["requests", "retry", ID, "--task", TASK],
+        vec![
+            "requests",
+            "retry",
+            ID,
+            "--task",
+            TASK,
+            "--idempotency-key",
+            "bad key",
+        ],
+        vec![
+            "requests",
+            "retry",
+            ID,
+            "--task",
+            TASK,
+            "--idempotency-key",
+            "new",
+            "--directory",
+            "Other",
+        ],
+        vec![
+            "requests",
+            "retry",
+            ID,
+            "--task",
+            TASK,
+            "--idempotency-key",
+            "new",
+            "--force",
+        ],
+    ] {
+        assert!(
+            Invocation::parse(&args.into_iter().map(str::to_owned).collect::<Vec<_>>()).is_err()
+        );
+    }
+}

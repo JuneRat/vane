@@ -30,7 +30,8 @@ export function OrganizerExecutionView({ id, call, busy, work }: { id: string; c
       {e.disposition?.review && <ReviewEvidence review={e.disposition.review} />}
       {e.rule_active === false && !e.disposition && <p className="text-xs text-warn">规则已停用或退役，不能继续写入；原执行与占用仍保留。</p>}
       {e.failure && <p className="text-xs text-warn">{failures[e.failure] || e.failure}</p>}
-      {e.cancel_requested && !terminal && <p role="status" className="text-xs text-warn">取消请求已保存，当前安全步骤核对后停止。停止的执行可显式恢复。</p>}
+      {!terminal && <p className="text-xs text-muted">请求取消仅停止后续步骤，保留已完成效果和持久占用。未知写入须先核验，不能用取消当作回滚。</p>}
+      {e.cancel_requested && !terminal && <p role="status" className="text-xs text-warn">取消请求已保存，当前安全步骤核对后停止。已完成效果和持久占用保留；核对后可显式恢复，解除占用需终止剩余计划。</p>}
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="secondary" disabled={busy} onClick={() => void execution.reload()}>刷新执行状态</Button>
         {!terminal && <Button size="sm" variant="secondary" disabled={busy || e.cancel_requested} onClick={() => void work(id, async (signal) => { await call(`/api/v1/organizer/executions/${id}/cancel`, "POST", {}, signal); await execution.reload(); })}>请求取消整理</Button>}

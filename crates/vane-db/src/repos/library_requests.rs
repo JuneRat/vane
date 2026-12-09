@@ -6,6 +6,9 @@ use vane_library::{
     Binding, Error, Issue, ManualOptions, ManualStore, Origin, Request, State, Store, Target,
 };
 
+mod retry;
+pub use retry::retry_parent;
+
 #[derive(Clone)]
 pub struct PgStore(pub PgPool);
 #[derive(FromRow)]
@@ -492,6 +495,7 @@ pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
         return Ok(0);
     }
     super::library_cron::verify_restore(pool).await?;
+    retry::verify_restore(pool).await?;
     let has_cron: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='library_requests' AND column_name='cron_trigger')").fetch_one(pool).await?;
     let has_manual: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='library_requests' AND column_name='manual_options')").fetch_one(pool).await?;
     let has_events: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='library_requests' AND column_name='event_batch')").fetch_one(pool).await?;
@@ -587,4 +591,13 @@ pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
             count += 1;
         }
     }
+}
+
+/// Fixed organizer handoff provenance for management navigation.
+pub async fn organizer_execution(pool: &PgPool, request: Uuid) -> Result<Option<Uuid>, Error> {
+    sqlx::query_scalar("SELECT execution_id FROM organizer_sync_requests WHERE id=$1")
+        .bind(request)
+        .fetch_optional(pool)
+        .await
+        .map_err(unavailable)
 }

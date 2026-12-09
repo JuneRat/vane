@@ -3,7 +3,7 @@ import type { Call, LibraryRequest } from "./types";
 type Scan = { mode: "FULL" | "INCREMENTAL"; directory?: string; force?: boolean };
 const pending = new Map<string, string>();
 
-function requestKey() {
+export function requestKey() {
   // LAN HTTP consoles also need stable keys; randomUUID requires HTTPS.
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   bytes[6] = (bytes[6] & 0x0f) | 0x40;

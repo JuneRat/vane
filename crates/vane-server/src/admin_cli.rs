@@ -36,6 +36,7 @@ COMMANDS:
     tasks list | show <UUID> | enable <UUID> | disable <UUID>
     tasks run <UUID> --mode FULL|INCREMENTAL [--directory <DIR>] [--force]
               [--idempotency-key <KEY>]   reuse a saved key after a lost receipt
+    requests retry <UUID> --task <UUID> --idempotency-key <KEY>   retry the original target
     requests list --task <UUID> [--after <UUID>]   newest first, up to 100 per page
     requests show <UUID> --task <UUID> | cancel <UUID> --task <UUID>
     requests wait <UUID> --task <UUID> [--poll-secs <N>] [--wait-secs <N>]

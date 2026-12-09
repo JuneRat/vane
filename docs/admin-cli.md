@@ -33,6 +33,7 @@ docker compose exec -T vane vane admin playback-stats
 | `tasks run UUID --mode FULL --directory DIR [--idempotency-key KEY]` | 持久受理手动扫描；`/` 明确选择任务根，响应包含 request_id |
 | `requests list --task UUID [--after UUID]` | 最新在前，每页至多 100 条；原样输出 items、next_cursor，不自动抓取全部历史 |
 | `requests show UUID --task UUID` | 输出 `{request,run,observation}`；尚未分配运行时 run 为 null |
+| `requests retry UUID --task UUID --idempotency-key KEY` | 对已失败或取消并结算的原请求创建新键重试，固定原目标及选项；同键重放不创建第二条工作 |
 | `requests cancel UUID --task UUID` | 持久记录取消，输出请求视图；202 不表示取消已完成，终态保持原结果 |
 | `requests wait UUID --task UUID [--poll-secs N] [--wait-secs N]` | 等待请求结果；默认每 2 秒查询，最多 300 秒；待复核立即退出 |
 | `runs list [--task UUID] [--status STATUS] [--mode MODE] [--before UUID] [--limit N]` | 原有稳定游标分页，默认 20 条、1–200；不会自动抓取所有历史 |
@@ -122,3 +123,5 @@ docker compose exec -T vane vane admin requests wait "$REQUEST_ID" --task "$TASK
 ## 恢复准入
 
 恢复数据库并执行匹配迁移后、启动 core 前，使用 `vane prepare-recovery` 持久开启恢复保护。启动后可用 `vane admin recovery status` 查询，`vane admin --timeout-secs 120 recovery review` 核验，`vane admin --timeout-secs 120 recovery admit <epoch> <evidence_hash>` 明确接受当前观察并开放后台写入。后者会重新核验，不能通过重复提交旧摘要绕过状态变化。完整顺序、取消与处置边界见[恢复准入](recovery-admission.md)。
+
+`requests retry` 的键为必填，回执丢失后复用同一新键；不能追加目录、模式或 force。待复核先取消并等待结算，事件批次/整理交接使用各自处置入口。规则见[原目标重试](library-requests.md#管理闭环与原目标重试)。

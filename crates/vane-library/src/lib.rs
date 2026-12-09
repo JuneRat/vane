@@ -12,6 +12,7 @@ pub mod names;
 pub mod observation;
 pub mod progress;
 pub mod repair;
+pub mod retry;
 pub mod run_stats;
 pub mod schedule;
 pub mod sync_options;

@@ -75,6 +75,8 @@ pub(super) async fn gate(
                     | "/api/v1/organizer/executions/{id}/cancel"
                     | "/api/v1/sync-runs/{id}/cancel"
                     | "/api/v1/sync-tasks/{id}/library-requests/{request}/cancel"
+                    // The handler replays first, then guards new admission.
+                    | "/api/v1/sync-tasks/{id}/library-requests/{request}/retry"
                     | "/api/v1/pending-deletes/reject"
                     // Retirement only explains migration; it cannot cause effects.
                     | "/api/v1/sync/trigger-path"

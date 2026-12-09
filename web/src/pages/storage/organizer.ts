@@ -120,6 +120,7 @@ export type OrganizerSyncPage = {
     status: "PENDING" | "ACCEPTED" | "SKIPPED" | "NO_MATCH" | "NEEDS_REVIEW";
     issue_code: string | null;
     sync_run: { id: string; status: string } | null;
+    library_request?: { state: string; issue: string | null; cancel_requested: boolean } | null;
   }[];
 };
 export const organizerStatuses: Record<string, string> = {

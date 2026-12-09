@@ -102,7 +102,7 @@ fn view(request: &vane_library::Request) -> serde_json::Value {
     serde_json::json!({"request_id":request.id(),"run_id":request.id(),"task_id":request.target().binding.task_id,
         "path":request.target().relative_path,"directory_id":request.target().directory_id,
         "source":match request.origin() { vane_library::Origin::Webhook(_)=>"webhook",vane_library::Origin::Organizer=>"organizer",vane_library::Origin::Scheduled=>"scheduled",vane_library::Origin::Event=>"event",vane_library::Origin::Manual=>"manual",vane_library::Origin::Cron=>"cron",vane_library::Origin::EventBatch=>"event_batch" },"scope":request.scope(),"actions":request.actions(),"manual":request.manual(),"cron":request.cron(),"events":request.events(),
-        "state":request.state(),"issue":request.issue(),"cancel_requested":request.cancelled()})
+        "retry_supported":vane_library::retry::supported(request),"state":request.state(),"issue":request.issue(),"cancel_requested":request.cancelled()})
 }
 
 pub(super) async fn submit_manual(
@@ -235,7 +235,7 @@ pub(super) async fn admin_get(
         .await?
         .map(run_out);
     Ok(Json(
-        serde_json::json!({"request":view(&request),"run":run,"observation":vane_db::repos::library_observations::get(&state.app.pool,id).await?}),
+        serde_json::json!({"request":view(&request),"retry_of":repo::retry_parent(&state.app.pool,id).await.map_err(error)?,"organizer_execution_id":repo::organizer_execution(&state.app.pool,id).await.map_err(error)?,"run":run,"observation":vane_db::repos::library_observations::get(&state.app.pool,id).await?}),
     ))
 }
 pub(super) async fn admin_cancel(
@@ -345,4 +345,71 @@ pub(super) async fn cancel(
     }
     let request = owned(&state, &headers, id).await?;
     Ok((StatusCode::ACCEPTED, Json(view(&request))))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct RetryRequest {
+    key: String,
+}
+pub(super) async fn admin_retry(
+    State(state): State<Arc<AdminState>>,
+    Path((task, id)): Path<(Uuid, Uuid)>,
+    Json(body): Json<RetryRequest>,
+) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
+    use vane_library::retry::RetryStore;
+    let original = admin_owned(&state, task, id).await?;
+    vane_library::validate_key(&body.key).map_err(error)?;
+    let store = repo::PgStore(state.app.pool.clone());
+    // Replay is observable even if binding, credentials or recovery admission changed.
+    if let Some((parent, next)) = store.find_retry(task, &body.key).await.map_err(error)? {
+        if parent != id {
+            return Err(error(Error::Conflict));
+        }
+        return Ok((StatusCode::ACCEPTED, Json(view(&next))));
+    }
+    vane_db::repos::recovery::require(&state.app.pool).await?;
+    let (binding, _) = repo::binding(&state.app.pool, task, crate::library::revision(&state.app))
+        .await
+        .map_err(error)?;
+    vane_library::retry::plan(&original, &body.key, &binding).map_err(error)?;
+    let reader = crate::library::CloudReader::new(&state.app, binding.account_id)
+        .await
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "cloud_unavailable",
+                "cloud access unavailable",
+            )
+        })?;
+    let next = tokio::time::timeout(
+        Duration::from_secs(30),
+        vane_library::retry::accept(&store, &reader, &original, &body.key, &binding),
+    )
+    .await
+    .map_err(|_| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "observation_timeout",
+            "directory verification timed out",
+        )
+    })?
+    .map_err(|e| match e {
+        vane_library::AdmissionError::Request(e) => error(e),
+        vane_library::AdmissionError::Cloud(
+            vane_cloud::Error::Unavailable
+            | vane_cloud::Error::Incomplete
+            | vane_cloud::Error::Budget,
+        ) => ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "observation_unavailable",
+            "complete directory observation unavailable",
+        ),
+        vane_library::AdmissionError::Cloud(_) => ApiError::new(
+            StatusCode::CONFLICT,
+            "retry_target_changed",
+            "original directory identity or location changed",
+        ),
+    })?;
+    Ok((StatusCode::ACCEPTED, Json(view(&next))))
 }

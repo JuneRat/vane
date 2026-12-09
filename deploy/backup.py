@@ -38,6 +38,7 @@ PROXY_INVENTORY = "SELECT jsonb_build_object('proxy_grants',(SELECT count(*) FRO
 RECOVERY_INVENTORY = "SELECT jsonb_build_object('state',COALESCE((SELECT jsonb_agg(to_jsonb(r)) FROM recovery_admission r),'[]'::jsonb),'audit_count',(SELECT count(*) FROM recovery_admission_audit))"
 CRON_INVENTORY = "SELECT count(*) FROM library_cron_cursors"
 EVENT_REQUEST_INVENTORY = "SELECT jsonb_build_object('requests',(SELECT count(*) FROM library_requests WHERE source='event_batch'),'claims',(SELECT count(*) FROM task_event_jobs WHERE library_request_id IS NOT NULL))"
+RETRY_INVENTORY = "SELECT count(*) FROM library_request_retries"
 KEY_FILES = {"file": ("master.key", 32), "passphrase": ("master.salt", 16)}
 IDENTITIES_INVENTORY = "SELECT count(*) FROM public.account_115_identities"
 SETTINGS_INVENTORY = "SELECT COALESCE(jsonb_object_agg(key, value), '{}'::jsonb) FROM public.application_settings"
@@ -113,6 +114,10 @@ def dump_snapshot(archive):
                 session.stdin.write(EVENT_REQUEST_INVENTORY + ";\n")
                 session.stdin.flush()
                 inventory["event_requests"] = json.loads(session.stdout.readline())
+            if "34" in inventory["migrations"]:
+                session.stdin.write(RETRY_INVENTORY + ";\n")
+                session.stdin.flush()
+                inventory["library_retries"] = int(session.stdout.readline())
             with archive.open("xb") as out:
                 sp.run(PG + ["pg_dump", "-Fc", "--snapshot", snapshot], stdout=out, check=True)
         finally:
@@ -233,6 +238,9 @@ def drill(bundle, image):
         if "cron_cursors" in manifest["inventory"]:
             restored["cron_cursors"] = int(sp.check_output(
                 db + PSQL + ["-U", "postgres", "-c", CRON_INVENTORY]))
+        if "library_retries" in manifest["inventory"]:
+            restored["library_retries"] = int(sp.check_output(
+                db + PSQL + ["-U", "postgres", "-c", RETRY_INVENTORY]))
         if restored != manifest["inventory"]:
             raise ValueError("restored migrations or record counts differ from the backup snapshot")
         sp.run(["docker", "run", "--rm", "--no-healthcheck", "--network", f"container:{pg}",

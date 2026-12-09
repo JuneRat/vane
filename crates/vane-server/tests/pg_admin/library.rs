@@ -11,6 +11,8 @@ mod cli;
 mod cron;
 #[path = "library_events.rs"]
 mod events;
+#[path = "library_retry.rs"]
+mod retry;
 #[path = "library_webhook_script.rs"]
 mod webhook_script;
 

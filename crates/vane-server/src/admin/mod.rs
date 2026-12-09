@@ -453,6 +453,10 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             "/api/v1/sync-tasks/{id}/library-requests/{request}/cancel",
             post(library::admin_cancel),
         )
+        .route(
+            "/api/v1/sync-tasks/{id}/library-requests/{request}/retry",
+            post(library::admin_retry),
+        )
         .route("/api/v1/library/requests", post(library::submit))
         .route("/api/v1/library/requests/{id}", get(library::get))
         .route(

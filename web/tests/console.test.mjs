@@ -1578,3 +1578,89 @@ test("webhook requests reuse a saved key, omit admin credentials and open durabl
   assert.equal(await page.getByLabel("管理员令牌").count(),0);
   assert.equal(await page.evaluate(()=>[...Object.values(sessionStorage),...Object.values(localStorage)].some(x=>x.includes("scoped-test-token"))),false);
 });
+
+test("exact target retries retain their key after a lost acknowledgement and reload", async (t) => {
+  const old = {request_id:"retry-old",run_id:"retry-old",task_id:"a",path:"Movie",directory_id:"9007199254740993",source:"manual",scope:"subtree",actions:"upsert",manual:{mode:"FULL",force:false},state:"cancelled",issue:null,cancel_requested:true,retry_supported:true};
+  const next = {...old,request_id:"retry-new",run_id:"retry-new",state:"waiting",issue:"busy",cancel_requested:false};
+  const base="/api/v1/sync-tasks/a/library-requests";
+  const sent=[];
+  const page=await consolePage(t,{viewport:{width:390,height:844},handle(req){
+    const path=new URL(req.url()).pathname;
+    if(path===base)return {json:{items:[old],next_cursor:null}};
+    if(path===`${base}/retry-old`)return {json:{request:old,run:null,retry_of:null}};
+    if(path===`${base}/retry-new`)return {json:{request:next,run:null,retry_of:old.request_id}};
+    if(path===`${base}/retry-old/retry`){sent.push(req.postDataJSON());return sent.length===1?{status:503,json:{error:{message:"retry acknowledgement lost"}}}:{status:202,json:next};}
+  }});
+  await go(page,"tasks/a/sync?request_id=retry-old");
+  const dialog=page.getByRole("dialog");
+  await dialog.getByRole("button",{name:"按原目标重试",exact:true}).click();
+  await page.getByRole("alert").filter({hasText:"retry acknowledgement lost"}).waitFor();
+  await page.reload();
+  await dialog.getByText(/取消仅停止后续工作/).waitFor();
+  await dialog.getByRole("button",{name:"按原目标重试",exact:true}).click();
+  await dialog.getByText("等待执行",{exact:true}).waitFor();
+  assert.equal(sent.length,2);assert.deepEqual(sent[0],sent[1]);assert.deepEqual(Object.keys(sent[0]),["key"]);
+  await dialog.getByRole("link",{name:"retry-old",exact:true}).waitFor();
+  await page.reload();await dialog.getByText("9007199254740993",{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>location.hash),"#/tasks/a/sync?request_id=retry-new");
+  assert.deepEqual(await page.evaluate(()=>Object.keys(sessionStorage)),[]);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+  await mkdir(new URL("../../target/web-console-review/",import.meta.url),{recursive:true});
+  await page.screenshot({path:new URL("../../target/web-console-review/library-retry-mobile.png",import.meta.url).pathname,fullPage:true,animations:"disabled"});
+});
+
+test("request pagination returns to prior pages and resets when switching tasks",async(t)=>{
+  const calls=[];
+  const entry=(task,id)=>({request_id:id,run_id:id,task_id:task,path:id,directory_id:"10",source:"manual",scope:"subtree",actions:"upsert",manual:{mode:"FULL",force:false},state:"succeeded",issue:null,cancel_requested:false});
+  let release;
+  const late=new Promise(resolve=>{release=resolve;});
+  let delay=false;
+  const page=await consolePage(t,{viewport:{width:390,height:844},async handle(req){
+    const url=new URL(req.url());const match=url.pathname.match(/^\/api\/v1\/sync-tasks\/(a|b)\/library-requests$/);
+    if(!match)return;
+    const task=match[1],after=url.searchParams.get("after");calls.push({task,after});
+    if(delay&&task==="a"&&after)await late;
+    return {json:{items:[entry(task,task+(after?"-older":"-latest"))],next_cursor:after?null:"older-cursor"}};
+  }});
+  await go(page,"tasks/a/sync");
+  await page.getByText("手动 · 递归扫描 · a-latest",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"更早请求",exact:true}).click();
+  await page.getByText("手动 · 递归扫描 · a-older",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"上一页请求",exact:true}).click();
+  await page.getByText("手动 · 递归扫描 · a-latest",{exact:true}).waitFor();
+  delay=true;
+  const started=page.waitForRequest(req=>new URL(req.url()).searchParams.get("after")==="older-cursor");
+  await page.getByRole("button",{name:"更早请求",exact:true}).click();await started;
+  await go(page,"tasks/b/sync");
+  await page.getByText("手动 · 递归扫描 · b-latest",{exact:true}).waitFor();release();
+  await page.getByText("第 1 页",{exact:true}).waitFor();
+  assert.equal(await page.getByRole("button",{name:"上一页请求",exact:true}).isDisabled(),true);
+  assert.equal(await page.getByText("手动 · 递归扫描 · a-older",{exact:true}).count(),0);
+  assert.ok(calls.filter(c=>c.task==="b").every(c=>c.after===null));
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+});
+
+test("review actions keep effects and claims visible and never retry before cancellation settles",async(t)=>{
+  const request={request_id:"review",run_id:"review",task_id:"a",path:"Movie",directory_id:"10",source:"manual",scope:"subtree",actions:"upsert",manual:{mode:"FULL",force:false},state:"needs_review",issue:"incomplete",cancel_requested:false,retry_supported:true};
+  const endpoint="/api/v1/sync-tasks/a/library-requests/review";
+  const page=await consolePage(t,{viewport:{width:390,height:844},handle(req){const path=new URL(req.url()).pathname;
+    if(path===endpoint)return {json:{request,run:null}};
+    if(path===endpoint+"/cancel"){request.cancel_requested=true;return {status:202,json:request};}
+  }});
+  await go(page,"tasks/a/sync?request_id=review");const dialog=page.getByRole("dialog");
+  await dialog.getByText(/不会自动更换目标或重试/).waitFor();
+  assert.equal(await dialog.getByRole("button",{name:"按原目标重试",exact:true}).count(),0);
+  await dialog.getByRole("button",{name:"取消请求",exact:true}).click();
+  await dialog.getByText("等待执行器释放后结算，结算前不能创建重试。",{exact:true}).waitFor();
+  assert.equal(await dialog.getByRole("button",{name:"按原目标重试",exact:true}).count(),0);
+  request.state="cancelled";await page.evaluate(()=>dispatchEvent(new Event("vane:refresh")));
+  await dialog.getByRole("button",{name:"按原目标重试",exact:true}).waitFor();
+  request.source="event_batch";request.retry_supported=false;
+  await page.evaluate(()=>dispatchEvent(new Event("vane:refresh")));
+  await dialog.getByRole("link",{name:"事件队列",exact:true}).waitFor();
+  assert.equal(await dialog.getByRole("button",{name:"按原目标重试",exact:true}).count(),0);
+  request.source="organizer";await page.evaluate(()=>dispatchEvent(new Event("vane:refresh")));
+  await dialog.getByRole("link",{name:"收件箱整理",exact:true}).waitFor();
+  await dialog.getByText(/取消入库请求不会解除整理的持久占用/).waitFor();
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+});

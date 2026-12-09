@@ -8,7 +8,7 @@ use super::*;
 
 pub(super) fn command(mut args: Arguments<'_>) -> Result<AdminCommand, CliError> {
     let action = args.take()?;
-    if !matches!(action, "list" | "show" | "cancel" | "wait") {
+    if !matches!(action, "list" | "show" | "cancel" | "wait" | "retry") {
         return Err(invalid("unknown admin requests command"));
     }
     let request_id = if action == "list" {
@@ -17,11 +17,17 @@ pub(super) fn command(mut args: Arguments<'_>) -> Result<AdminCommand, CliError>
         Some(id(args.take()?)?)
     };
     let mut task = None;
+    let mut retry_key = None;
     let mut after = None;
     let mut poll = None;
     let mut wait = None;
     while !args.0.is_empty() {
         match args.take()? {
+            "--idempotency-key" if action == "retry" => {
+                let key = args.take()?;
+                vane_library::validate_key(key).map_err(|_| invalid("invalid idempotency key"))?;
+                unique(&mut retry_key, key.to_owned())?;
+            }
             "--task" => unique(&mut task, id(args.take()?)?)?,
             "--after" if action == "list" => unique(&mut after, id(args.take()?)?)?,
             "--poll-secs" if action == "wait" => unique(&mut poll, number(args.take()?, 1, 60)?)?,
@@ -43,6 +49,13 @@ pub(super) fn command(mut args: Arguments<'_>) -> Result<AdminCommand, CliError>
     };
     let path = format!("{base}/{request_id}");
     Ok(match action {
+        "retry" => AdminCommand::Request(Request::new(
+            Method::POST,
+            format!("{path}/retry"),
+            Some(
+                serde_json::json!({"key":retry_key.ok_or_else(||invalid("retry requires --idempotency-key"))?}),
+            ),
+        )),
         "wait" => AdminCommand::Wait {
             request: Box::new(Request::get(path)),
             target: WaitTarget::Library {

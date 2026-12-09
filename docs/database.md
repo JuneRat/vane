@@ -1,10 +1,10 @@
 # 现有数据库与恢复概览
 
-更新日期：2026-12-08。本页概括重设计前的数据职责和恢复边界。详细字段、索引与原状态转移见[数据库基线](reference/database-baseline.md)；本地 R1 已增加[持久入库请求](library-requests.md#持久化恢复与数据映射)，其余目标见[重设计方案](prototype-architecture-redesign.md)。
+更新日期：2026-12-09。本页概括重设计前的数据职责和恢复边界。详细字段、索引与原状态转移见[数据库基线](reference/database-baseline.md)；本地 R1 已增加[持久入库请求](library-requests.md#持久化恢复与数据映射)，其余目标见[重设计方案](prototype-architecture-redesign.md)。
 
 ## 现有存储范围
 
-现有后端使用 PostgreSQL 18。本地迁移范围已经到 `0001–0033`；“核心 10 表 + 预热表”仅描述早期阶段，不是当前全部持久化内容。
+现有后端使用 PostgreSQL 18。本地迁移范围已经到 `0001–0034`；“核心 10 表 + 预热表”仅描述早期阶段，不是当前全部持久化内容。
 
 | 数据分组 | 主要对象 | 保存的事实 |
 | --- | --- | --- |
@@ -16,6 +16,7 @@
 | 预热 | task_prewarm、prewarm_targets | 预热配置、进度与新入库意向 |
 | 整理 | organizer_rules、organizer_runs、organizer_executions | 规则、不可变预演与执行证据 |
 | R1 持久受理 | library_clients、library_requests、sync_tasks.library_generation | 单任务调用凭据摘要、固定目标、幂等身份、请求生命周期与绑定代次 |
+| 原目标重试 | library_request_retries | 新请求与原请求、任务和新幂等键的原子关系；旧请求不重写 |
 | R2 节点授权 | proxy_grants、proxy_grant_servers | 独立节点凭据摘要、当前媒体范围和授权代次 |
 | R2 整理占用 | organizer_task_claims、organizer_claim_scopes | 已预约任务、冻结的归档身份与范围；中断后持续保护 |
 | R3 目录证据 | library_observations、library_observation_objects、library_coverage、library_missing | 单层分页事实、独立耗尽标记、覆盖缺口与逐对象缺失宽限；见[核对契约](library-reconciliation.md) |
@@ -76,6 +77,7 @@ R3 media 域沿用 `media_servers`、`task_media_servers`、`task_prewarm` 和 `
 | 0031（本地原型） | cron 来源及触发元数据、任务调度代次、持久游标；一任务至多一个未终结 cron 请求，固定 INCREMENTAL 根更新 |
 | 0032（本地原型） | event_batch 来源、selection 范围及受检成员快照；提示与请求原子关联，固定 EVENT 运行与代次结算 |
 | 0033（本地原型） | accounts 配额独立版本与递增触发器；旧账号映射为 1，旧配额值和其他事实保留，拒绝旧快照覆盖新版本 |
+| 0034（本地原型） | 原目标重试关系和任务/新键唯一性；新旧请求原子关联，不重写原请求或运行 |
 
 既有部署维护使用匹配的迁移历史和校验和，由维护身份执行迁移并授予运行权限；常驻进程使用受限身份。操作步骤见[既有升级流程](upgrade-0.4.md)。
 
@@ -103,3 +105,6 @@ R3 media 域沿用 `media_servers`、`task_media_servers`、`task_prewarm` 和 `
 接续第 6 项 library 实体子批沿用 0001–0033，未新增 schema。`SyncTaskRow/MediaFileRow` 通过 library 的受检入口还原，预算与同步选项由同一域验证；文件类别/状态字符串不变。MOVING/WRITING、待移动路径、行版本、保护标志与运行身份继续保留，非法状态/路径返回类型化错误，不自动重置或标为成功。具体归属见[入库实体契约](library-requests.md#入库实体与规则归属)。
 
 接续第 6 项的[library 物化子批](library-materialization.md)沿用 0001–0033：受管状态转换、统计和恢复资格改由 library 定义，db 继续实施 SQL/CAS。已有行的新远端事实只有在内容对齐与意向结算确认后提交，延迟创建保留旧事实；不需要重建 media_files 或转换现有请求/运行。
+
+
+接续第 7 项迁移 `0034` 只新增 `library_request_retries` 及索引，原 0033 及更早记录保持逐列原值。新关系以 request_id 为主键、任务与新键唯一，指向原/新持久请求，不保存凭据。恢复校验复用 library 的原目标与选项规则；备份脚本按迁移存在性追加关系数量，旧备份继续按原 schema 只读核验。精确接口见[管理重试](library-requests.md#管理闭环与原目标重试)。
