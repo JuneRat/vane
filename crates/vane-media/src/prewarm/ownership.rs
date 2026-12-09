@@ -1,10 +1,13 @@
 //! Exact managed-video evidence retained while waiting for media admission.
 use async_trait::async_trait;
 use vane_core::{
-    entity::{MediaFile, SyncTask},
-    enums::{DriverKind, FileCategory, FileStatus},
+    enums::DriverKind,
     ids::{AccountId, FileId, MediaFileId, PlayKey, TaskId},
     strm::PlayRef,
+};
+use vane_library::{
+    entity::{MediaFile, SyncTask},
+    enums::{FileCategory, FileStatus},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

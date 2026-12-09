@@ -1,6 +1,6 @@
 //! `vane-core` — domain core for Vane.
 //!
-//! Holds the private-field domain entities, state enums (`as_str()` /
+//! Holds shared identifiers and primitive state enums (`as_str()` /
 //! `FromStr`), the static
 //! configuration model, AEAD helpers, `.strm` URL construction/parsing, path
 //! sanitisation. Account entities, quotas and credential ports belong to cloud. Zero HTTP / DB coupling
@@ -23,6 +23,5 @@ pub mod playback_policy;
 pub mod resources;
 pub mod secret;
 pub mod strm;
-pub mod sync_options;
 
 pub use error::CoreError;

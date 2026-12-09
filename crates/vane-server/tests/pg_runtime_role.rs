@@ -315,7 +315,7 @@ async fn check_database(
     // a real dump/restore must preserve the mode, root identity and override.
     use vane_db::repos::{library_requests, sync_runs, sync_tasks};
     use vane_library::{ManualMode, ManualOptions, ManualStore, Store, Target};
-    let task = vane_core::entity::SyncTask::create(
+    let task = vane_library::entity::SyncTask::create(
         "manual-restore",
         saved.id(),
         vane_core::ids::FileId::new("0").unwrap(),

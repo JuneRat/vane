@@ -2,9 +2,10 @@
 use crate::App;
 use std::fmt::Write;
 use time::OffsetDateTime;
-use vane_core::enums::{FileStatus, PendingDeleteResolution};
+use vane_core::enums::PendingDeleteResolution;
 use vane_core::ids::AccountId;
 use vane_db::repos::{accounts, media_files};
+use vane_library::enums::FileStatus;
 
 mod operations;
 

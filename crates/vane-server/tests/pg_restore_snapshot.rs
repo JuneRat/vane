@@ -116,7 +116,6 @@ async fn serve(
 async fn seed_observation(app: &Arc<App>, local: &std::path::Path) -> uuid::Uuid {
     use vane_cloud::account::Account;
     use vane_core::{
-        entity::SyncTask,
         enums::{DriverKind, SyncRunStatus},
         ids::FileId,
     };
@@ -124,6 +123,7 @@ async fn seed_observation(app: &Arc<App>, local: &std::path::Path) -> uuid::Uuid
         accounts, library_observations as observations, library_requests as requests, sync_runs,
         sync_tasks,
     };
+    use vane_library::entity::SyncTask;
     use vane_library::{Origin, State, Store, Target};
     vane_server::library::suspend_for_test(app).await;
     let account = Account::register(

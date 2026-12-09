@@ -29,11 +29,12 @@ use common::*;
 use time::OffsetDateTime;
 use vane_cloud::account::Account;
 use vane_core::crypto::MasterKey;
-use vane_core::{
-    entity::{BudgetThresholds, DeleteBudget, SyncTask},
-    enums::{FileCategory, FileStatus, PendingDeleteResolution, SyncRunStatus},
-};
+use vane_core::enums::{PendingDeleteResolution, SyncRunStatus};
 use vane_db::repos::{accounts, media_files, pending_deletes, sync_runs, sync_tasks};
+use vane_library::{
+    entity::{BudgetThresholds, DeleteBudget, SyncTask},
+    enums::{FileCategory, FileStatus},
+};
 use vane_sync::{ApprovalOptions, ApprovalSelection, RunOptions, RunOutcome, SyncEngine};
 
 /// Fresh account + task (local root = temp dir) + engine. The task row is
@@ -1567,7 +1568,7 @@ async fn disabled_tasks_refuse_to_run_unless_forced() {
         return;
     };
     driver.root(vec![]);
-    let disabled = SyncTask::rehydrate(vane_core::entity::SyncTaskParams {
+    let disabled = SyncTask::rehydrate(vane_library::entity::SyncTaskParams {
         id: t.id(),
         name: t.name().to_owned(),
         account_id: t.account_id(),

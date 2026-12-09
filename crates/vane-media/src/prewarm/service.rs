@@ -10,11 +10,8 @@ use crate::{
     refresh::{BoundLibrary, MediaRegistry, RegistryError},
 };
 use time::OffsetDateTime;
-use vane_core::{
-    entity::SyncTask,
-    enums::FileStatus,
-    ids::{PlayKey, TaskId},
-};
+use vane_core::ids::{PlayKey, TaskId};
+use vane_library::{entity::SyncTask, enums::FileStatus};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PrewarmError {

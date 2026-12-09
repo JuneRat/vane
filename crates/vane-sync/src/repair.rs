@@ -6,8 +6,6 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 use vane_core::{
-    entity::{MediaFile, SyncTask},
-    enums::{FileCategory, FileStatus},
     ids::{FileId, MediaFileId},
     path::validate_relative_path,
 };
@@ -16,6 +14,10 @@ use vane_db::{
     rows::StagedItem,
 };
 use vane_drivers::FileEntry;
+use vane_library::{
+    entity::{MediaFile, SyncTask},
+    enums::{FileCategory, FileStatus},
+};
 
 use crate::{
     Result, SyncError,

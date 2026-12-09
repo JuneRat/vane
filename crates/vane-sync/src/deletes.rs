@@ -16,11 +16,12 @@
 //! never delete, and the guard below refuses them even if a caller forgets.
 
 use crate::progress::{ActivityKind, IssueCode};
-use vane_core::{
-    entity::MediaFile,
-    enums::{FileCategory, FileStatus, SyncRunMode},
-};
+use vane_core::enums::SyncRunMode;
 use vane_db::repos::{media_files, pending_deletes, sync_runs};
+use vane_library::{
+    entity::MediaFile,
+    enums::{FileCategory, FileStatus},
+};
 
 use crate::{SyncError, error::Result, pipeline::RunCtx};
 

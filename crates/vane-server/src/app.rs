@@ -768,7 +768,7 @@ pub fn proxy_config(cfg: &StaticConfig) -> ProxyConfig {
 pub fn sync_policy(cfg: &StaticConfig) -> SyncPolicy {
     SyncPolicy {
         config: vane_sync::SyncConfig {
-            classifier: vane_sync::Classifier::new(
+            classifier: vane_library::names::Classifier::new(
                 cfg.video_extensions.clone(),
                 cfg.subtitle_extensions.clone(),
                 cfg.image_extensions.clone(),

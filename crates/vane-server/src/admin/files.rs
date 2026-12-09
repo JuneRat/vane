@@ -1,11 +1,11 @@
 //! Managed-file catalog and task-scoped repair admission. All routes use Admin Bearer.
 use super::*;
-use vane_core::{
+use vane_core::ids::MediaFileId;
+use vane_db::repos::media_files;
+use vane_library::{
     entity::MediaFile,
     enums::{FileCategory, FileStatus},
-    ids::MediaFileId,
 };
-use vane_db::repos::media_files;
 use vane_sync::{
     materialize::{LocalFileState, inspect_local},
     repair::{RepairAction, RepairFile, RepairRequest},

@@ -345,7 +345,7 @@ pub async fn live_directory(
     pool: &PgPool,
     task: TaskId,
     directory: &str,
-) -> Result<Vec<vane_core::entity::MediaFile>, DbError> {
+) -> Result<Vec<vane_library::entity::MediaFile>, DbError> {
     super::media_files::list_live_directory(pool, task, directory).await
 }
 

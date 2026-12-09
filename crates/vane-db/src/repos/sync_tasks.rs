@@ -2,10 +2,8 @@
 
 use sqlx::{PgConnection, PgPool};
 use time::OffsetDateTime;
-use vane_core::{
-    entity::SyncTask,
-    ids::{AccountId, TaskId},
-};
+use vane_core::ids::{AccountId, TaskId};
+use vane_library::entity::SyncTask;
 
 use crate::{
     error::{DbError, Result},

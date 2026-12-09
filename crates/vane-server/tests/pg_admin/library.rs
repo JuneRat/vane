@@ -207,7 +207,7 @@ async fn library_automatic_cleanup_freezes_the_whole_over_budget_scope() {
                 .await
                 .unwrap()
                 .iter()
-                .all(|r| r.status() == vane_core::enums::FileStatus::DeleteFrozen)
+                .all(|r| r.status() == vane_library::enums::FileStatus::DeleteFrozen)
         );
         for id in 101..107 {
             assert!(
@@ -266,7 +266,7 @@ async fn library_observation_page_failure_rolls_back_facts_staging_and_cursor() 
         sqlx::query("CREATE FUNCTION fail_observation_page() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test page rollback'; END $$").execute(&pool).await.unwrap();
         sqlx::query("CREATE TRIGGER fail_observation_page BEFORE UPDATE OF bfs_checkpoint ON sync_runs FOR EACH ROW EXECUTE FUNCTION fail_observation_page()").execute(&pool).await.unwrap();
         let next=vane_library::observation::Progress::fresh().page(Some(1),1,None).unwrap();
-        let item=vane_db::rows::StagedItem{file_id:"101".into(),play_key:Some("101".into()),file_category:vane_core::enums::FileCategory::Video,remote_rel_path:"Movie/Movie.mkv".into(),size_bytes:700*1024*1024,sha1:None,remote_mtime:None};
+        let item=vane_db::rows::StagedItem{file_id:"101".into(),play_key:Some("101".into()),file_category:vane_library::enums::FileCategory::Video,remote_rel_path:"Movie/Movie.mkv".into(),size_bytes:700*1024*1024,sha1:None,remote_mtime:None};
         assert!(observations::commit_page(&pool,&request,0,next,&[("101".into(),serde_json::json!({"name":"Movie.mkv"}))],&[item],&[],1).await.is_err());
         assert_eq!(observations::get(&pool,id).await.unwrap().unwrap().next_offset,0);
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM library_observation_objects WHERE request_id=$1").bind(id).fetch_one(&pool).await.unwrap(),0);
@@ -486,7 +486,7 @@ async fn library_automatic_cleanup_requires_distinct_evidence_and_time_grace() {
                 .unwrap()
                 .unwrap()
                 .status(),
-            vane_core::enums::FileStatus::Deleted
+            vane_library::enums::FileStatus::Deleted
         );
         assert!(!std::path::Path::new(&format!("{}/library/Movie/Movie.strm", fx.root())).exists());
         assert!(observations::verify_restore(&pool).await.unwrap() >= 2);
@@ -535,7 +535,7 @@ async fn library_automatic_cleanup_preserves_unknown_reappearing_and_foreign_fil
                     .unwrap()
                     .unwrap()
                     .status(),
-                vane_core::enums::FileStatus::Active
+                vane_library::enums::FileStatus::Active
             );
         }
         assert_eq!(*fx.storage.search_calls.lock().unwrap(), 0);
@@ -558,7 +558,7 @@ async fn library_automatic_cleanup_preserves_unknown_reappearing_and_foreign_fil
                 .unwrap()
                 .unwrap()
                 .status(),
-            vane_core::enums::FileStatus::Active
+            vane_library::enums::FileStatus::Active
         );
         fx.app.shutdown(Duration::from_secs(1)).await;
     })

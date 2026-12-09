@@ -149,7 +149,7 @@ async fn account(pool: &PgPool, key: &MasterKey) -> Account {
 /// Insert an `ACTIVE` video row for `(task, account, play_key)`.
 async fn active_file(pool: &PgPool, task: TaskId, account: AccountId, pk: &str) {
     let remote_root = numeric_id();
-    let t = vane_core::entity::SyncTask::rehydrate(vane_core::entity::SyncTaskParams {
+    let t = vane_library::entity::SyncTask::rehydrate(vane_library::entity::SyncTaskParams {
         id: task,
         name: format!("task-{}", tag()),
         account_id: account,
@@ -157,7 +157,7 @@ async fn active_file(pool: &PgPool, task: TaskId, account: AccountId, pk: &str) 
         remote_root_path: vane_core::path::RemotePath::new(&format!("/Library-{remote_root}"))
             .unwrap(),
         local_root: vane_core::path::normalize_local_root(&format!("/mnt/{}", tag())).unwrap(),
-        delete_budget: vane_core::entity::DeleteBudget::DEFAULT,
+        delete_budget: vane_library::entity::DeleteBudget::DEFAULT,
         soft_delete_scans: 2,
         path_policy: vane_core::path::PathPolicy::default(),
         fsync_files: false,
@@ -168,13 +168,13 @@ async fn active_file(pool: &PgPool, task: TaskId, account: AccountId, pk: &str) 
     })
     .unwrap();
     sync_tasks::insert(pool, &t).await.unwrap();
-    let f = vane_core::entity::MediaFile::begin_write(
+    let f = vane_library::entity::MediaFile::begin_write(
         task,
         account,
         DriverKind::Open115,
         vane_core::ids::FileId::new(&numeric_id()).unwrap(),
         Some(PlayKey::new(pk).unwrap()),
-        vane_core::enums::FileCategory::Video,
+        vane_library::enums::FileCategory::Video,
         "Movies/A.mkv",
         "Movies/A.strm",
         1,
@@ -184,13 +184,13 @@ async fn active_file(pool: &PgPool, task: TaskId, account: AccountId, pk: &str) 
     )
     .unwrap();
     let row: MediaFileRow = media_files::insert(pool, &f).await.unwrap();
-    let current = vane_core::entity::MediaFile::try_from(row).unwrap();
+    let current = vane_library::entity::MediaFile::try_from(row).unwrap();
     media_files::transition(
         pool,
         current.id(),
         current.row_version(),
         &media_files::Transition {
-            status: vane_core::enums::FileStatus::Active,
+            status: vane_library::enums::FileStatus::Active,
             local_rel_path: Some("Movies/A.strm".into()),
             pending_target_path: None,
         },

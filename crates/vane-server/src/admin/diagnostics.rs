@@ -1,12 +1,12 @@
 //! Explicit, bounded deployment probes. Never persist tokens, return signed
 //! links, follow redirects or fetch media bodies. All HTTP is outside a DB transaction.
 use super::*;
-use vane_core::{
+use vane_core::ids::MediaFileId;
+use vane_db::repos::media_files;
+use vane_library::{
     entity::MediaFile,
     enums::{FileCategory, FileStatus},
-    ids::MediaFileId,
 };
-use vane_db::repos::media_files;
 use vane_sync::{RootDir, fsops};
 
 #[derive(Serialize)]

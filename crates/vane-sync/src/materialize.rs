@@ -19,8 +19,6 @@ use std::collections::{HashMap, HashSet};
 use sha1::{Digest, Sha1};
 use time::OffsetDateTime;
 use vane_core::{
-    entity::MediaFile as DomainFile,
-    enums::{FileCategory, FileStatus},
     ids::{FileId, MediaFileId, PlayKey, Sha1Hex},
     strm::{self, InternalBase, StrmUrl},
 };
@@ -32,14 +30,18 @@ use vane_db::{
     rows::SyncRunItemRow,
 };
 use vane_drivers::{DriverError, ErrorKind};
+use vane_library::{
+    entity::MediaFile as DomainFile,
+    enums::{FileCategory, FileStatus},
+};
 
 use crate::{
     SyncError,
     error::Result,
     fsops::{self, ReadOutcome},
-    names,
     pipeline::{RunCtx, Taken, dir_key},
 };
+use vane_library::names;
 
 /// Phase result consumed by the pipeline's destructive and watermark gates.
 pub(crate) enum MaterializeOutcome {
@@ -176,7 +178,10 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<MaterializeOutcome> {
         let before = ctx.stats_snapshot();
         if let Err(e) = sync_item(ctx, item, &index, &mut taken).await {
             match e {
-                e @ (SyncError::Db(_) | SyncError::Core(_) | SyncError::AccountInvariant(_)) => {
+                e @ (SyncError::Db(_)
+                | SyncError::Core(_)
+                | SyncError::AccountInvariant(_)
+                | SyncError::LibraryInvariant(_)) => {
                     return Err(e);
                 }
                 e => {
@@ -960,7 +965,7 @@ async fn create_new(
                 item.remote_mtime,
                 OffsetDateTime::now_utc(),
             )
-            .map_err(|e| SyncError::Core(e.into()))?;
+            .map_err(SyncError::LibraryInvariant)?;
             let inserted = media_files::insert(pool, &f).await?;
             DomainFile::try_from(inserted)?
         }

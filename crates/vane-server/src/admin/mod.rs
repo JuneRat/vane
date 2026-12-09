@@ -27,7 +27,7 @@ use uuid::Uuid;
 use vane_cloud::account::{QuotaParams, RateLimits};
 use vane_core::{
     CoreError,
-    entity::{BudgetThresholds, DeleteBudget, SyncTask, SyncTaskParams, UpstreamUrl},
+    entity::UpstreamUrl,
     enums::{AccountStatus, DriverKind, IpScope, SyncRunMode, SyncRunStatus},
     ids::{AccountId, FileId, MediaServerId, TaskId},
     path::{LocalRoot, RemotePath, validate_relative_path},
@@ -39,6 +39,7 @@ use vane_db::{
     rows::{AccountRow, MediaServerRow, PendingDeleteRow, SyncRunRow, TaskMediaServerRow},
 };
 use vane_drivers::DriverError;
+use vane_library::entity::{BudgetThresholds, DeleteBudget, SyncTask, SyncTaskParams};
 use vane_sync::{ApprovalOptions, ApprovalSelection, SyncError};
 
 use crate::{

@@ -35,7 +35,9 @@ pub(super) fn default_meta_thresholds() -> ThresholdsJson {
     }
 }
 
-pub(super) fn budget_from(j: BudgetJson) -> Result<DeleteBudget, CoreError> {
+pub(super) fn budget_from(
+    j: BudgetJson,
+) -> Result<DeleteBudget, vane_library::entity::LibraryInvariantError> {
     Ok(DeleteBudget {
         video: BudgetThresholds::new(j.video.max_count, j.video.min_count, j.video.percent)?,
         meta: BudgetThresholds::new(j.meta.max_count, j.meta.min_count, j.meta.percent)?,
@@ -66,7 +68,7 @@ pub(super) struct SyncTaskOut {
     pub(super) soft_delete_scans: u32,
     pub(super) max_component_bytes: usize,
     pub(super) fsync_files: bool,
-    pub(super) sync_options: vane_core::sync_options::SyncOptionsParams,
+    pub(super) sync_options: vane_library::sync_options::SyncOptionsParams,
     pub(super) cron_expr: Option<String>,
     /// Incremental-run schedule (P2-1.3); normalised like `cron_expr`.
     pub(super) incremental_cron_expr: Option<String>,
@@ -133,7 +135,7 @@ pub(super) struct SyncTaskFields {
     pub(super) soft_delete_scans: Option<u32>,
     pub(super) max_component_bytes: Option<u32>,
     pub(super) fsync_files: Option<bool>,
-    pub(super) sync_options: Option<vane_core::sync_options::SyncOptionsParams>,
+    pub(super) sync_options: Option<vane_library::sync_options::SyncOptionsParams>,
     /// Absent = keep, `null` = clear, a string = validate and store
     /// normalised (5-field expressions get the seconds field prefixed).
     #[serde(default, deserialize_with = "double_option")]
@@ -211,7 +213,7 @@ pub(super) fn apply_fields(task: SyncTask, fields: &SyncTaskFields) -> ApiResult
         },
         fsync_files: fields.fsync_files.unwrap_or(task.fsync_files()),
         sync_options: match &fields.sync_options {
-            Some(params) => vane_core::sync_options::SyncOptions::new(params.clone())
+            Some(params) => vane_library::sync_options::SyncOptions::new(params.clone())
                 .map_err(|e| ApiError::bad_request(e.to_string()))?,
             None => task.sync_options().clone(),
         },

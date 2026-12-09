@@ -12,8 +12,8 @@
 
 use std::collections::HashSet;
 
+use crate::enums::FileCategory;
 use vane_core::{
-    enums::FileCategory,
     ids::{Ext, FileId},
     path::{Component, PathError, PathPolicy, validate_relative_path},
     strm::ext_from_remote_name,

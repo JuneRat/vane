@@ -3,9 +3,13 @@ use uuid::Uuid;
 use vane_core::{ids::FileId, path::validate_relative_path};
 pub use vane_jobs::State;
 pub mod dispatch;
+pub mod entity;
+pub mod enums;
 pub mod events;
+pub mod names;
 pub mod observation;
 pub mod schedule;
+pub mod sync_options;
 pub use observation::{Actions, Scope};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]

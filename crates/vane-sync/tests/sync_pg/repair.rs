@@ -1,5 +1,6 @@
 use super::*;
-use vane_core::{entity::MediaFile, enums::SyncRunMode};
+use vane_core::enums::SyncRunMode;
+use vane_library::entity::MediaFile;
 use vane_sync::{
     SyncError,
     repair::{RepairAction, RepairFile, RepairRequest},

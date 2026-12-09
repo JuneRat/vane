@@ -25,8 +25,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use vane_cloud::credentials::Credentials;
 use vane_core::{
-    entity::{MediaFile, SyncTask},
-    enums::{DriverKind, FileStatus, PendingDeleteResolution},
+    enums::{DriverKind, PendingDeleteResolution},
     ids::{MediaFileId, PendingDeleteId, SyncRunId, TaskId},
     path::validate_relative_path,
 };
@@ -36,11 +35,16 @@ use vane_db::{
     rows::PendingDeleteRow,
 };
 use vane_drivers::{DriverError, ErrorKind, StorageDriver};
+use vane_library::{
+    entity::{MediaFile, SyncTask},
+    enums::FileStatus,
+};
 
 use crate::{
     Channel, QuotaGovernor, RootDir, SyncEngine, SyncError, error::Result, fsops,
-    materialize::unlink_owned, names,
+    materialize::unlink_owned,
 };
+use vane_library::names;
 
 /// Which pending entries an approval/rejection applies to.
 #[derive(Debug, Clone, PartialEq, Eq)]

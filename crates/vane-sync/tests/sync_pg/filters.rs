@@ -1,7 +1,7 @@
 use super::*;
-use vane_core::{
+use vane_core::enums::SyncRunMode;
+use vane_library::{
     entity::SyncTaskParams,
-    enums::SyncRunMode,
     sync_options::{SyncOptions, SyncOptionsParams},
 };
 

@@ -11,7 +11,6 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use vane_cloud::account::Account;
 use vane_core::{
-    entity::SyncTask,
     enums::{DriverKind, SyncRunMode, SyncRunStatus},
     ids::{AccountId, FileId, TaskId},
     secret::SecretString,
@@ -20,6 +19,7 @@ use vane_db::{
     LockDomain, PgAdvisoryLockGuard, connect, migrate,
     repos::{sync_runs, sync_tasks},
 };
+use vane_library::entity::SyncTask;
 
 async fn pool() -> Option<PgPool> {
     let Some(url) = std::env::var("VANE_TEST_DATABASE_URL").ok() else {
@@ -193,7 +193,7 @@ async fn reconciliation_pauses_checkpointed_runs_and_cleans_their_staging() {
         &[vane_db::rows::StagedItem {
             file_id: "1".into(),
             play_key: None,
-            file_category: vane_core::enums::FileCategory::Video,
+            file_category: vane_library::enums::FileCategory::Video,
             remote_rel_path: "a.mkv".into(),
             size_bytes: 1,
             sha1: None,

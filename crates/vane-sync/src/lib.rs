@@ -21,7 +21,6 @@ pub mod events;
 pub mod fsops;
 pub mod incremental;
 pub mod materialize;
-pub mod names;
 pub mod notify;
 pub mod path_trigger;
 pub mod pipeline;
@@ -43,13 +42,13 @@ use vane_drivers::DriverRegistry;
 pub use approval::{ApprovalOptions, ApprovalReport, ApprovalSelection};
 pub use error::{Result, SyncError};
 pub use fsops::{BlockingFs, RootDir};
-pub use names::Classifier;
 pub use notify::{Debouncer, RefreshNotifier};
 pub use pipeline::{PathRequestAdmission, RunOptions, RunOutcome, RunReport, RunStats};
 pub use quota::{
     AcquireError, BreakerState, Channel, Clock, Domain, GovernorConfig, ManualClock, QuotaGovernor,
     SnapshotError, SnapshotSink, SystemClock, domain_of,
 };
+use vane_library::names::Classifier;
 
 /// Tunables of the engine (architecture.md §6.1/§6.6 defaults).
 #[derive(Debug, Clone, PartialEq, Eq)]

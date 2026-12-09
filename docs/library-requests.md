@@ -179,3 +179,9 @@ R3 本地增量允许管理员在没有 IN_FLIGHT 且 worker 已停止时[终止
 ## 资源容量等待
 
 R3 共享同步容量覆盖目录请求、事件、手动运行与修复，取得任务锁前检查。容量不足时持久请求保持 `waiting`，`issue=capacity`；后续轮询继续，取消与重启语义不变。配置和其他后台份额见[资源准入](resource-admission.md)。
+
+## 入库实体与规则归属
+
+接续第 6 项实体子批由 `vane-library` 拥有受检 `SyncTask`、`MediaFile`、双删除预算、`FileCategory/FileStatus`、`SyncOptions`、分类和本地命名规则。任务绑定、本地根隔离、退役资格、受管状态/路径及过滤不变量均通过领域构造与还原入口验证。`LibraryInvariantError` 由 db 和 sync 类型化包装；领域损坏终止本次物化，不降级为普通文件失败或默认实体。
+
+数据库适配器、media 预热与受管视频资格、同步观察/物化、管理预览和规则编辑直接使用这一份实现；core 不重导出 library 实体，media 只单向依赖 library，无数据库或同步实现依赖。既有状态字符串、配置 JSON、ID、修订、未决意向和保护标志沿用原值，本子批没有新增 schema 或改写真实记录。完整物化应用编排继续作为独立子批迁入，不能以实体归属完成代替第 6 项整体出口。验证见[实体与规则证据](validation/redesign-library-entities.md)。

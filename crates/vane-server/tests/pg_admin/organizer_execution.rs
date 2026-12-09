@@ -489,7 +489,7 @@ async fn organizer_sync_handoff_captures_ownership_and_rejects_tampering_after_r
     event_cases::with_event_database(|pool| async move {
         let (fx,_) = fixture_with(&pool,|w|Box::pin(mount_instant_flow(w))).await;
         let (account,rule,preview,hash,selected) = setup(&fx).await;
-        let task = vane_core::entity::SyncTask::create("archive",account,FileId::new("20").unwrap(),"/Archive",&format!("{}/archive-sync",fx.root()),&[],240).unwrap();
+        let task = vane_library::entity::SyncTask::create("archive",account,FileId::new("20").unwrap(),"/Archive",&format!("{}/archive-sync",fx.root()),&[],240).unwrap();
         sync_tasks::insert(&pool,&task).await.unwrap();
         // Disabled tasks are captured as pending; dispatch must wait, never force.
         sqlx::query("UPDATE sync_tasks SET enabled=false WHERE id=$1").bind(task.id().as_uuid()).execute(&pool).await.unwrap();
@@ -526,7 +526,7 @@ async fn organizer_sync_handoff_accepts_only_its_exact_run_and_retains_the_audit
     event_cases::with_event_database(|pool| async move {
         let (fx, _) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
         let (account, _, preview, hash, selected) = setup(&fx).await;
-        let task = vane_core::entity::SyncTask::create(
+        let task = vane_library::entity::SyncTask::create(
             "archive",
             account,
             FileId::new("20").unwrap(),

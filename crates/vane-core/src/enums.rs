@@ -127,41 +127,6 @@ str_enum! {
 }
 
 str_enum! {
-    /// `media_files.file_category`.
-    pub enum FileCategory {
-        /// Video (materialised as `.strm`).
-        Video => "VIDEO",
-        /// Subtitle sidecar.
-        Subtitle => "SUBTITLE",
-        /// NFO metadata.
-        Nfo => "NFO",
-        /// Poster / fanart / still.
-        Image => "IMAGE",
-    }
-}
-
-str_enum! {
-    /// `media_files.status` — write-ahead intent states included
-    /// (database.md §4.1 state table).
-    pub enum FileStatus {
-        /// Write-ahead intent: about to be created on disk at `local_rel_path`.
-        Writing => "WRITING",
-        /// On disk and tracked.
-        Active => "ACTIVE",
-        /// Write-ahead intent: a non-clobbering move is in flight.
-        Moving => "MOVING",
-        /// Delete frozen by the budget; awaiting manual approval.
-        DeleteFrozen => "DELETE_FROZEN",
-        /// Deleted from disk; kept as history.
-        Deleted => "DELETED",
-        /// Never written: target path is occupied by an unmanaged file.
-        ConflictCreate => "CONFLICT_CREATE",
-        /// Move blocked: target path occupied; still holds the old path.
-        ConflictMove => "CONFLICT_MOVE",
-    }
-}
-
-str_enum! {
     /// `sync_runs.mode`.
     pub enum SyncRunMode {
         /// Bounded BFS full scan (Phase 1).
@@ -306,8 +271,6 @@ mod tests {
         check!(OfflineTaskStatus);
         check!(OfflineClearScope);
         check!(IpScope);
-        check!(FileCategory);
-        check!(FileStatus);
         check!(SyncRunMode);
         check!(QuotaClass);
         check!(SyncRunStatus);
@@ -317,22 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn file_status_matches_database_state_table() {
-        assert_eq!(
-            FileStatus::ALL
-                .iter()
-                .map(|v| v.as_str())
-                .collect::<Vec<_>>(),
-            [
-                "WRITING",
-                "ACTIVE",
-                "MOVING",
-                "DELETE_FROZEN",
-                "DELETED",
-                "CONFLICT_CREATE",
-                "CONFLICT_MOVE"
-            ]
-        );
+    fn run_status_matches_database_state_table() {
         assert_eq!(
             SyncRunStatus::ALL
                 .iter()

@@ -14,11 +14,12 @@ use sqlx::ConnectOptions;
 use tokio::{net::TcpListener, process::Command, task::JoinHandle};
 use vane_core::{
     config::StaticConfig,
-    enums::{FileStatus, SyncRunMode, SyncRunStatus},
+    enums::{SyncRunMode, SyncRunStatus},
     ids::{SyncRunId, TaskId},
 };
 use vane_db::repos::{media_files, sync_runs};
 use vane_drivers::{Open115Driver, open115::Open115Bases};
+use vane_library::enums::FileStatus;
 use vane_server::{App, BootstrapDeps, ReloadSource, SessionState};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,

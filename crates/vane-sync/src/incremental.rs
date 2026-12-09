@@ -27,12 +27,13 @@ use std::{collections::HashMap, sync::Mutex};
 
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use vane_core::{enums::FileCategory, ids::FileId};
+use vane_core::ids::FileId;
 use vane_db::{
     repos::cloud_dirs,
     rows::{CloudDirRecord, StagedItem},
 };
 use vane_drivers::{ListPage, PathNode};
+use vane_library::enums::FileCategory;
 
 use crate::{
     error::Result,

@@ -19,10 +19,8 @@ use vane_cloud::{
 };
 use vane_core::{
     crypto::MasterKey,
-    entity::{MediaFile, SyncTask, SyncTaskParams, UpstreamUrl},
-    enums::{
-        DriverKind, FileCategory, FileStatus, PendingDeleteResolution, SyncRunMode, SyncRunStatus,
-    },
+    entity::UpstreamUrl,
+    enums::{DriverKind, PendingDeleteResolution, SyncRunMode, SyncRunStatus},
     ids::{AccountId, FileId, MediaFileId, PlayKey, TaskId},
     secret::SecretString,
 };
@@ -33,6 +31,10 @@ use vane_db::{
         accounts, cloud_dirs, media_files, media_servers, pending_deletes, sync_runs, sync_tasks,
     },
     rows::{CloudDirRecord, ResolveOutcome, StagedItem, fail_closed_select, seal_credentials},
+};
+use vane_library::{
+    entity::{MediaFile, SyncTask, SyncTaskParams},
+    enums::{FileCategory, FileStatus},
 };
 
 #[cfg(test)]

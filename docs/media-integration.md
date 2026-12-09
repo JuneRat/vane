@@ -71,6 +71,6 @@ jobs 每两秒轮询，至多保存 16 个待派发任务 ID，实际预热步�
 
 ## 过渡范围
 
-已替换 sync 内旧 HTTP 刷新实现、server 内旧媒体 HTTP/元数据解析与串行预热业务循环。预热策略、进度、命令、执行编排及受管证据归属 media；执行存储由 db 适配，轮询/去重/有界执行由 jobs 承担，server 只装配并桥接运行环境与会话锁。library 实体暂沿用现行 core 中的受检实体。[旧备份恢复保护](recovery-admission.md)已暂停保护期间的预热和延迟刷库。后台份额和整理准入已接入[资源策略](resource-admission.md)，目标容量仍待完成，见[项目状态](status.md#r3-当前剩余范围)。
+已替换 sync 内旧 HTTP 刷新实现、server 内旧媒体 HTTP/元数据解析与串行预热业务循环。预热策略、进度、命令、执行编排及受管证据归属 media；执行存储由 db 适配，轮询/去重/有界执行由 jobs 承担，server 只装配并桥接运行环境与会话锁。接续第 6 项实体子批已将 library 受检实体迁入 `vane-library`；media 的预热选择、执行和受管视频核验直接依赖同一实体，media → library 为单向业务依赖，没有引入 db/sync 依赖。[旧备份恢复保护](recovery-admission.md)已暂停保护期间的预热和延迟刷库。后台份额和整理准入已接入[资源策略](resource-admission.md)，目标容量仍待完成，见[项目状态](status.md#r3-当前剩余范围)。
 
 本批沿用现有媒体配置与预热表，通过新领域入口读取，没有新增迁移或转换真实数据。最终离线测试及隔离 PostgreSQL 结果记录在[项目状态](status.md)，旧实验不自动成为本批验证证据。

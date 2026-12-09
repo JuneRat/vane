@@ -19,12 +19,16 @@ use vane_cloud::{
 use vane_core::{
     CoreError,
     crypto::{MasterKey, RowAad},
-    entity::{InvariantError, MediaFile, MediaFileParams, SyncTask, SyncTaskParams, UpstreamUrl},
-    enums::{FileCategory, PendingDeleteResolution, SyncRunMode, SyncRunStatus},
+    entity::{InvariantError, UpstreamUrl},
+    enums::{PendingDeleteResolution, SyncRunMode, SyncRunStatus},
     error::EnumParseError,
     ids::{AccountId, FileId, MediaFileId, MediaServerId, PlayKey, Sha1Hex, TaskId},
     path::{self, PathPolicy, RemotePath},
     secret::SecretString,
+};
+use vane_library::{
+    entity::{MediaFile, MediaFileParams, SyncTask, SyncTaskParams},
+    enums::FileCategory,
 };
 
 use crate::{
@@ -248,9 +252,9 @@ impl TryFrom<SyncTaskRow> for SyncTask {
                     r.max_component_bytes,
                 )? as usize)?,
                 fsync_files: r.fsync_files,
-                sync_options: vane_core::sync_options::SyncOptions::new(serde_json::from_value(
-                    r.sync_options,
-                )?)?,
+                sync_options: vane_library::sync_options::SyncOptions::new(
+                    serde_json::from_value(r.sync_options)?,
+                )?,
                 cron_expr: r.cron_expr,
                 incremental_cron_expr: r.incremental_cron_expr,
                 enabled: r.enabled,
@@ -501,6 +505,98 @@ impl PendingDeleteRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn library_task_restoration_rejects_invalid_options_and_retired_enablement() {
+        let row = SyncTaskRow {
+            retired_at: None,
+            id: Uuid::now_v7(),
+            name: "fixture-library".into(),
+            account_id: Uuid::now_v7(),
+            remote_root_id: "0".into(),
+            remote_root_path: "/".into(),
+            local_root: "/fixture-library".into(),
+            last_run_seq: 8,
+            delete_budget_config: serde_json::json!({}),
+            soft_delete_scans: 2,
+            max_component_bytes: 240,
+            fsync_files: false,
+            sync_options: serde_json::json!({}),
+            cron_expr: None,
+            enabled: true,
+            incremental_watermark: Some(OffsetDateTime::UNIX_EPOCH),
+            incremental_cron_expr: None,
+        };
+        let restored = SyncTask::try_from(row.clone()).unwrap();
+        assert_eq!(restored.id().as_uuid(), row.id);
+        assert_eq!(restored.local_root().as_str(), row.local_root);
+        let mut invalid = row.clone();
+        invalid.sync_options = serde_json::json!({"min_video_bytes": 1_099_511_627_777_u64});
+        assert!(matches!(
+            SyncTask::try_from(invalid),
+            Err(DbError::LibraryInvariant(_))
+        ));
+        let mut invalid = row.clone();
+        invalid.retired_at = Some(OffsetDateTime::UNIX_EPOCH);
+        assert!(matches!(
+            SyncTask::try_from(invalid),
+            Err(DbError::LibraryInvariant(_))
+        ));
+        let mut invalid = row;
+        invalid.delete_budget_config =
+            serde_json::json!({"video": {"min_count": 51, "max_count": 50}});
+        assert!(matches!(
+            SyncTask::try_from(invalid),
+            Err(DbError::LibraryInvariant(_))
+        ));
+    }
+
+    #[test]
+    fn managed_file_restoration_preserves_intents_and_rejects_invalid_state_paths() {
+        let row = MediaFileRow {
+            id: Uuid::now_v7(),
+            task_id: Uuid::now_v7(),
+            account_id: Uuid::now_v7(),
+            driver_kind: "115".into(),
+            file_id: "2323423573680609857".into(),
+            play_key: Some("fixture-key".into()),
+            file_category: "VIDEO".into(),
+            remote_rel_path: "movie.mkv".into(),
+            local_rel_path: Some("movie.strm".into()),
+            pending_target_path: Some("renamed.strm".into()),
+            size_bytes: 100,
+            sha1: None,
+            remote_mtime: None,
+            status: "MOVING".into(),
+            row_version: 7,
+            missing_scans: 2,
+            delete_protected: true,
+            last_seen_run_seq: 5,
+            last_missing_run_seq: 6,
+            last_seen_at: OffsetDateTime::UNIX_EPOCH,
+        };
+        let restored = MediaFile::try_from(row.clone()).unwrap();
+        assert_eq!(restored.id().as_uuid(), row.id);
+        assert_eq!(restored.status(), vane_library::enums::FileStatus::Moving);
+        assert_eq!(restored.row_version(), 7);
+        assert_eq!(restored.pending_target_path(), Some("renamed.strm"));
+        assert!(restored.delete_protected());
+        let mut invalid = row.clone();
+        invalid.pending_target_path = None;
+        assert!(matches!(
+            MediaFile::try_from(invalid),
+            Err(DbError::LibraryInvariant(_))
+        ));
+        let mut invalid = row.clone();
+        invalid.status = "ACTIVE".into();
+        assert!(matches!(
+            MediaFile::try_from(invalid),
+            Err(DbError::LibraryInvariant(_))
+        ));
+        let mut invalid = row;
+        invalid.local_rel_path = Some("../foreign.strm".into());
+        assert!(MediaFile::try_from(invalid).is_err());
+    }
 
     #[test]
     fn account_restoration_checks_credential_and_quota_versions_through_cloud() {

@@ -20,8 +20,7 @@ use vane_cloud::{
 };
 use vane_core::{
     crypto::MasterKey,
-    entity::{BudgetThresholds, DeleteBudget, MediaFile, SyncTask, SyncTaskParams},
-    enums::{AccountStatus, DriverKind, FileCategory, FileStatus, SyncRunMode},
+    enums::{AccountStatus, DriverKind, SyncRunMode},
     ids::{AccountId, Ext, FileId, PlayKey, Sha1Hex, TaskId},
     path::{PathPolicy, RemotePath},
     secret::SecretString,
@@ -36,6 +35,10 @@ use vane_db::{
 use vane_drivers::{
     DownloadLink, DriverError, ErrorKind, FileEntry, ListPage, RefreshedTokens, SearchResult,
     StorageDriver, UserInfo,
+};
+use vane_library::{
+    entity::{BudgetThresholds, DeleteBudget, MediaFile, SyncTask, SyncTaskParams},
+    enums::{FileCategory, FileStatus},
 };
 use vane_sync::{
     CredentialSource, Fetcher, QuotaGovernor, StoreCredentialSource, SyncConfig, SyncEngine,
@@ -929,7 +932,7 @@ pub async fn insert_intent(
 pub async fn transition_row(
     pool: &PgPool,
     f: MediaFile,
-    status: vane_core::enums::FileStatus,
+    status: vane_library::enums::FileStatus,
     local: Option<&str>,
     target: Option<&str>,
 ) -> MediaFile {

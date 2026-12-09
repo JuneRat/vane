@@ -1,10 +1,13 @@
 use super::*;
 use vane_core::{
-    entity::{MediaFile, MediaFileParams},
-    enums::{DriverKind, FileCategory, FileStatus},
+    enums::DriverKind,
     ids::{FileId, MediaFileId, PlayKey},
 };
 use vane_db::{repos::cloud_dirs, rows::CloudDirRecord};
+use vane_library::{
+    entity::{MediaFile, MediaFileParams},
+    enums::{FileCategory, FileStatus},
+};
 
 /// Small deterministic description, never a second in-memory media catalog.
 pub struct Dataset {

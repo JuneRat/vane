@@ -4,9 +4,12 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use vane_core::{
-    entity::MediaFile,
-    enums::{DriverKind, FileCategory, FileStatus, PendingDeleteResolution},
+    enums::{DriverKind, PendingDeleteResolution},
     ids::{MediaFileId, MediaServerId, PlayKey, Sha1Hex, SyncRunId, TaskId},
+};
+use vane_library::{
+    entity::MediaFile,
+    enums::{FileCategory, FileStatus},
 };
 
 use crate::{
@@ -499,7 +502,7 @@ pub async fn baseline_counts_in_scope(
          AND ($4::text IS NULL OR $4 = '' OR starts_with(remote_rel_path, $4 || '/'))",
     )
     .bind(task_id.as_uuid())
-    .bind(vane_core::enums::FileCategory::Video.as_str())
+    .bind(vane_library::enums::FileCategory::Video.as_str())
     .bind(vec![
         FileStatus::Active.as_str(),
         FileStatus::ConflictMove.as_str(),

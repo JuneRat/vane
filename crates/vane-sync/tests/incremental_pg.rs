@@ -15,11 +15,14 @@ use time::OffsetDateTime;
 use vane_cloud::account::Account;
 use vane_core::{
     crypto::MasterKey,
-    entity::SyncTask,
-    enums::{FileCategory, FileStatus, SyncRunMode, SyncRunStatus},
+    enums::{SyncRunMode, SyncRunStatus},
     ids::{FileId, TaskId},
 };
 use vane_db::repos::{accounts, cloud_dirs, pending_deletes, sync_runs, sync_tasks};
+use vane_library::{
+    entity::SyncTask,
+    enums::{FileCategory, FileStatus},
+};
 use vane_sync::{PathRequestAdmission, RunOptions, RunOutcome, SyncEngine};
 
 const MB: u64 = 1024 * 1024;

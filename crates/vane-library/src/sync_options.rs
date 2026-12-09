@@ -1,7 +1,7 @@
 //! Per-task inclusion policy. Excluded managed files remain protected from deletion.
 use serde::{Deserialize, Serialize};
 
-use crate::{entity::InvariantError, enums::FileCategory};
+use crate::{entity::LibraryInvariantError, enums::FileCategory};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -56,21 +56,21 @@ impl SyncDecision<'_> {
 }
 
 impl SyncOptions {
-    pub fn new(mut params: SyncOptionsParams) -> Result<Self, InvariantError> {
+    pub fn new(mut params: SyncOptionsParams) -> Result<Self, LibraryInvariantError> {
         if params.min_video_bytes > 1024 * 1024 * 1024 * 1024 {
-            return Err(InvariantError(
+            return Err(LibraryInvariantError(
                 "min_video_bytes must be at most 1 TiB".into(),
             ));
         }
         for rules in [&mut params.exclude_dirs, &mut params.exclude_files] {
             if rules.len() > 64 {
-                return Err(InvariantError(
+                return Err(LibraryInvariantError(
                     "exclusion lists must contain at most 64 rules".into(),
                 ));
             }
             for rule in rules.iter_mut() {
                 if rule.chars().any(char::is_control) {
-                    return Err(InvariantError(
+                    return Err(LibraryInvariantError(
                         "exclusion rules must not contain control characters".into(),
                     ));
                 }
@@ -82,7 +82,7 @@ impl SyncOptions {
                         .any(|c| c.is_control() || matches!(c, '/' | '\\'))
                     || matches!(rule.as_str(), "." | "..")
                 {
-                    return Err(InvariantError("exclusion rules must be 1..=128 characters without paths or control characters".into()));
+                    return Err(LibraryInvariantError("exclusion rules must be 1..=128 characters without paths or control characters".into()));
                 }
             }
             rules.sort();

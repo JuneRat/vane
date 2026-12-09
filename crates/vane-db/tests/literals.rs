@@ -8,9 +8,10 @@ use std::collections::BTreeSet;
 use vane_media::ServerKind;
 
 use vane_core::{
-    enums::AccountStatus, enums::DriverKind, enums::FileCategory, enums::FileStatus,
-    enums::IpScope, enums::PendingDeleteResolution, enums::SyncRunMode, enums::SyncRunStatus,
+    enums::AccountStatus, enums::DriverKind, enums::IpScope, enums::PendingDeleteResolution,
+    enums::SyncRunMode, enums::SyncRunStatus,
 };
+use vane_library::{enums::FileCategory, enums::FileStatus};
 use vane_organizer::{enums::OrganizerRunMode, enums::OrganizerRunStatus};
 
 const MIGRATION: &str = include_str!("../migrations/0001_init.sql");

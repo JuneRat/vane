@@ -10,8 +10,9 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use vane_core::{entity::MediaFile, ids::FileId, path::validate_relative_path};
+use vane_core::{ids::FileId, path::validate_relative_path};
 use vane_db::repos::{library_observations as repo, sync_runs};
+use vane_library::entity::MediaFile;
 use vane_library::{Request, observation};
 
 struct IdentityReader<'a, 'b>(&'a RunCtx<'b>);

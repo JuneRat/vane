@@ -7,9 +7,8 @@ use async_trait::async_trait;
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
-use vane_core::{
-    crypto::MasterKey, entity::SyncTask, enums::AccountStatus, ids::TaskId, strm::PlayRef,
-};
+use vane_core::{crypto::MasterKey, enums::AccountStatus, ids::TaskId, strm::PlayRef};
+use vane_library::entity::SyncTask;
 use vane_media::{
     prewarm::{
         CommandError, ManagedVideo, ManagedVideoStore, ManualRequest, PrewarmCommandStore,
@@ -127,7 +126,7 @@ impl PrewarmWorkStore for PgPrewarmStore {
     async fn file(
         &self,
         id: vane_core::ids::MediaFileId,
-    ) -> Result<Option<vane_core::entity::MediaFile>, WorkStoreError> {
+    ) -> Result<Option<vane_library::entity::MediaFile>, WorkStoreError> {
         media_files::get(&self.pool, id)
             .await
             .map_err(|_| WorkStoreError)

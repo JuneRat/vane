@@ -5,10 +5,10 @@ use async_trait::async_trait;
 use std::time::Duration;
 use time::OffsetDateTime;
 use vane_core::{
-    entity::{MediaFile, SyncTask},
     ids::{AccountId, MediaFileId, MediaServerId, PlayKey, TaskId},
     strm::PlayRef,
 };
+use vane_library::entity::{MediaFile, SyncTask};
 
 #[derive(Debug, Clone)]
 pub struct RunSnapshot {

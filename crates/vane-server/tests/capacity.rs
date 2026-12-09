@@ -20,12 +20,12 @@ use tokio::net::TcpListener;
 use vane_cloud::account::Account;
 use vane_core::{
     config::StaticConfig,
-    entity::SyncTask,
     enums::DriverKind,
     ids::{FileId, TaskId},
 };
 use vane_db::repos::{accounts, sync_tasks};
 use vane_drivers::{Open115Driver, open115::Open115Bases};
+use vane_library::entity::SyncTask;
 use vane_server::{App, BootstrapDeps, ReloadSource};
 
 #[derive(Serialize, Deserialize, Clone)]

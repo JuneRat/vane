@@ -44,7 +44,7 @@ async fn interrupted_page(blocked: usize, fail_sql: bool) {
     let before_b = fs::read(dir.path().join("B/b.strm")).unwrap();
     let t = super::filter_cases::configured(
         &t,
-        vane_core::sync_options::SyncOptionsParams {
+        vane_library::sync_options::SyncOptionsParams {
             exclude_dirs: vec!["Extras".into()],
             ..Default::default()
         },

@@ -10,9 +10,9 @@ use serde_json::{Value, json};
 use vane_core::{
     path::validate_relative_path,
     playback_policy::{PlaybackDecision, PlaybackPolicy, PlaybackRule},
-    sync_options::{SyncOptions, SyncOptionsParams},
 };
-use vane_sync::Classifier;
+use vane_library::names::Classifier;
+use vane_library::sync_options::{SyncOptions, SyncOptionsParams};
 
 use super::{AdminState, ApiError, ApiResult};
 

@@ -18,6 +18,9 @@ pub enum DbError {
     /// Organizer-owned invariant and snapshot failures.
     #[error(transparent)]
     Organizer(#[from] vane_organizer::OrganizerError),
+    /// Library bindings, managed-file states and inclusion rules.
+    #[error(transparent)]
+    LibraryInvariant(#[from] vane_library::entity::LibraryInvariantError),
     /// A domain invariant failed while mapping a row back into `vane-core`.
     #[error(transparent)]
     Core(#[from] vane_core::CoreError),

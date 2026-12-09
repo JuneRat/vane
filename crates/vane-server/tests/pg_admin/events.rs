@@ -448,7 +448,7 @@ async fn event_worker_batches_sibling_files_and_exposes_scoped_metrics() {
             assert_eq!(m["quiet_seconds"], 15);
             assert_eq!(m["max_wait_seconds"], 120);
         }
-        let sibling = vane_core::entity::SyncTask::create(
+        let sibling = vane_library::entity::SyncTask::create(
             &format!("sibling-{}", fx.tag),
             account,
             vane_core::ids::FileId::new("1").unwrap(),

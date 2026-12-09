@@ -281,8 +281,8 @@ async fn catalog_attention_and_pending_cursors_keep_scope_and_exact_versions() {
         .await
         .unwrap();
     for (id, status) in [
-        ("1", vane_core::enums::FileStatus::ConflictMove),
-        ("2", vane_core::enums::FileStatus::Writing),
+        ("1", vane_library::enums::FileStatus::ConflictMove),
+        ("2", vane_library::enums::FileStatus::Writing),
     ] {
         let file = media_files::get_by_file_id(&pool, task, id)
             .await

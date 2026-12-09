@@ -58,7 +58,7 @@ Vane 将网盘文件映射为本地受管 STRM，并同步选定字幕、NFO 和
 
 ## 现有模块与重设计的关系
 
-R3 新增 `vane-media`，媒体实体、权限方言、受检元数据、轨道规则和刷新应用服务已有独立实现。db 实现 media 存储端口，proxy 使用权限协议，server 装配同一个后台媒体客户端并保持预热持久栅栏；sync 只保留刷新输出端口。当前精确依赖门禁由 `crates/vane-core/tests/workspace_dag.rs` 核验，media 不依赖 db、sync 或 proxy。预热排程、进度、命令、执行编排和受管证据已归属 media；db 适配执行存储，jobs 承担轮询/有界派发，server 桥接运行环境与锁。现行 library 实体及容量/恢复过渡范围见[media 说明](media-integration.md#过渡范围)。
+R3 新增 `vane-media`，媒体实体、权限方言、受检元数据、轨道规则和刷新应用服务已有独立实现。db 实现 media 存储端口，proxy 使用权限协议，server 装配同一个后台媒体客户端并保持预热持久栅栏；sync 只保留刷新输出端口。当前精确依赖门禁由 `crates/vane-core/tests/workspace_dag.rs` 核验，media 不依赖 db、sync 或 proxy。预热排程、进度、命令、执行编排和受管证据已归属 media；db 适配执行存储，jobs 承担轮询/有界派发，server 桥接运行环境与锁。现行 library 实体已迁入 `vane-library`，media 直接使用同一受检实体；容量/恢复过渡范围见[media 说明](media-integration.md#过渡范围)。
 
 重设计前实现由 core、drivers、db、sync、proxy、server 六个 Crate 组成；Rust/Tokio、Axum/Hyper、SQLx/PostgreSQL 和嵌入式 React 管理台是已有技术选型。精确历史结构及配置键按需查阅[详细基线](reference/architecture-baseline.md)。
 
@@ -83,3 +83,5 @@ R3 第九批增加[旧备份恢复后的写入准入](recovery-admission.md)。�
 ## R3 资源准入增量
 
 共享网盘发送限流由 drivers 的 `traffic` 适配器实现，受 core 中受检资源策略约束，由 server 统一装配到 Open115、事件和 CDN 元数据传输。通用有界 FIFO 容量归属 jobs，sync 新增对 jobs 的单向依赖以覆盖全部执行入口；业务继续决定等待、重试和恢复资格。后台份额、配置及整理未决记录语义见[资源准入](resource-admission.md)。
+
+接续第 6 项的 library 实体子批将任务/受管文件、文件状态、预算、过滤、分类和命名规则从旧 core/sync 归入 library，db、sync、media 和 server 直接调用同一实现。core 保留共享 ID、路径和 URL 原语；media 增加单向 library 依赖，精确图由 workspace DAG 门禁核对。物化执行编排继续按后续子批迁入，现阶段 sync 仍适配数据库、共享云端及受管本地文件操作。契约见[实体与规则归属](library-requests.md#入库实体与规则归属)。

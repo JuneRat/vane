@@ -3,7 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use vane_core::entity::{BudgetThresholds, DeleteBudget};
+
+use vane_library::entity::{BudgetThresholds, DeleteBudget};
 use vane_media::PathPrefixMapping;
 
 use crate::error::{DbError, Result};

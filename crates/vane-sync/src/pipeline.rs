@@ -44,8 +44,7 @@ use time::OffsetDateTime;
 use tokio::sync::Mutex as AsyncMutex;
 use vane_cloud::{account::RateLimits, credentials::Credentials};
 use vane_core::{
-    entity::SyncTask,
-    enums::{DriverKind, FileCategory, QuotaClass, SyncRunMode, SyncRunStatus},
+    enums::{DriverKind, QuotaClass, SyncRunMode, SyncRunStatus},
     ids::{AccountId, FileId, SyncRunId, TaskId},
     path::validate_relative_path,
 };
@@ -56,13 +55,15 @@ use vane_db::{
     rows::{CloudDirRecord, StagedItem, SyncRunRow},
 };
 use vane_drivers::{DriverError, ErrorKind, ListPage, PathNode, StorageDriver};
+use vane_library::{entity::SyncTask, enums::FileCategory};
 
 use crate::{
     AcquireError, Channel, Domain, RootDir, SyncEngine, SyncError,
     bfs::{BfsState, QueueEntry},
     error::Result,
-    incremental, names, path_trigger,
+    incremental, path_trigger,
 };
+use vane_library::names;
 
 /// Caller-controlled switches for a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -975,7 +976,7 @@ pub(crate) struct PageItems {
 /// Classify one listing page into staged files, sub-directories and counters.
 pub(crate) fn classify_page(
     classifier: &names::Classifier,
-    options: &vane_core::sync_options::SyncOptions,
+    options: &vane_library::sync_options::SyncOptions,
     entry: &QueueEntry,
     page: &ListPage,
     max_depth: u32,

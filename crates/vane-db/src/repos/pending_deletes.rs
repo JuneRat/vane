@@ -4,9 +4,12 @@ use sqlx::{PgPool, Postgres};
 use time::OffsetDateTime;
 use uuid::Uuid;
 use vane_core::{
-    entity::MediaFile,
-    enums::{FileCategory, FileStatus, PendingDeleteResolution},
+    enums::PendingDeleteResolution,
     ids::{MediaFileId, PendingDeleteId, TaskId},
+};
+use vane_library::{
+    entity::MediaFile,
+    enums::{FileCategory, FileStatus},
 };
 
 use crate::{
