@@ -1,6 +1,6 @@
 # 现有数据库与恢复概览
 
-更新日期：2026-12-09。本页概括重设计前的数据职责和恢复边界。详细字段、索引与原状态转移见[数据库基线](reference/database-baseline.md)；本地 R1 已增加[持久入库请求](library-requests.md#持久化恢复与数据映射)，其余目标见[重设计方案](prototype-architecture-redesign.md)。
+更新日期：2026-12-09。本页记录当前本地原型的数据职责和恢复边界。详细字段、索引与原状态转移见[数据库基线](reference/database-baseline.md)；本地 R1 已增加[持久入库请求](library-requests.md#持久化恢复与数据映射)，其余目标见[重设计方案](prototype-architecture-redesign.md)。
 
 ## 现有存储范围
 
@@ -108,3 +108,5 @@ R3 media 域沿用 `media_servers`、`task_media_servers`、`task_prewarm` 和 `
 
 
 接续第 7 项迁移 `0034` 只新增 `library_request_retries` 及索引，原 0033 及更早记录保持逐列原值。新关系以 request_id 为主键、任务与新键唯一，指向原/新持久请求，不保存凭据。恢复校验复用 library 的原目标与选项规则；备份脚本按迁移存在性追加关系数量，旧备份继续按原 schema 只读核验。精确接口见[管理重试](library-requests.md#管理闭环与原目标重试)。
+
+第 8 项入口清理不增加迁移，不删除历史运行、暂存、WRITING/MOVING 意向或整理占用。0033→0034 及旧 schema 的隔离演练、三种密钥备份还原见[交付验证](validation/redesign-delivery.md)，真实实例的数据映射和切换前置见[切换方案](prototype-delivery.md)。

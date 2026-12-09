@@ -146,7 +146,7 @@ async fn root_event_is_shallow_and_directory_move_updates_only_its_subtree() {
         recursive: true,
     };
     let out = engine
-        .try_reserve_event(t.id(), request)
+        .reserve_single_event(t.id(), request)
         .await
         .unwrap()
         .run()
@@ -160,7 +160,7 @@ async fn root_event_is_shallow_and_directory_move_updates_only_its_subtree() {
         recursive: true,
     };
     engine
-        .try_reserve_event(t.id(), request)
+        .reserve_single_event(t.id(), request)
         .await
         .unwrap()
         .run()
@@ -171,7 +171,7 @@ async fn root_event_is_shallow_and_directory_move_updates_only_its_subtree() {
     driver.set("1", DirSpec::default());
     for _ in 0..3 {
         engine
-            .try_reserve_event(
+            .reserve_single_event(
                 t.id(),
                 vane_sync::events::EventRequest {
                     directory_id: "1".into(),
@@ -309,7 +309,7 @@ async fn event_directory_pages_are_bounded_without_missing_or_delete_effects() {
     driver.clear_calls();
     let engine = Arc::new(engine);
     let out = engine
-        .try_reserve_event(
+        .reserve_single_event(
             t.id(),
             vane_sync::events::EventRequest {
                 directory_id: "0".into(),
@@ -360,7 +360,7 @@ async fn event_batch_merges_same_directory_and_counts_actual_retry_attempts() {
     );
     let engine = Arc::new(engine);
     let out = engine
-        .try_reserve_event_batch(t.id(), batch(&[("1", false); 64]))
+        .reserve_event_selection(t.id(), batch(&[("1", false); 64]))
         .await
         .unwrap()
         .run()
@@ -382,13 +382,13 @@ async fn event_batch_merges_same_directory_and_counts_actual_retry_attempts() {
     assert_eq!(stats.deleted, 0);
     assert!(
         engine
-            .try_reserve_event_batch(t.id(), batch(&[("1", false); 65]))
+            .reserve_event_selection(t.id(), batch(&[("1", false); 65]))
             .await
             .is_err()
     );
     assert!(
         engine
-            .try_reserve_event_batch(t.id(), batch(&[]))
+            .reserve_event_selection(t.id(), batch(&[]))
             .await
             .is_err()
     );
@@ -417,7 +417,7 @@ async fn event_batch_uses_live_ancestors_for_coverage_and_keeps_root_shallow() {
     ]);
     let engine = Arc::new(engine);
     let out = engine
-        .try_reserve_event_batch(
+        .reserve_event_selection(
             t.id(),
             batch(&[
                 ("0", false),
@@ -478,7 +478,7 @@ async fn event_batch_page_limit_is_shared_between_seed_directories() {
     ]);
     let engine = Arc::new(engine);
     let out = engine
-        .try_reserve_event_batch(t.id(), batch(&[("1", false), ("1", false), ("2", false)]))
+        .reserve_event_selection(t.id(), batch(&[("1", false), ("1", false), ("2", false)]))
         .await
         .unwrap()
         .run()
@@ -520,7 +520,7 @@ async fn event_batch_resume_reloads_paths_and_supports_legacy_singleton_checkpoi
         );
         let engine = Arc::new(engine);
         let out = engine
-            .try_reserve_event_batch(t.id(), batch(&[("1", false), ("1", false)]))
+            .reserve_legacy_event_fixture(t.id(), batch(&[("1", false), ("1", false)]))
             .await
             .unwrap()
             .run()
@@ -681,7 +681,7 @@ async fn event_batch_membership_survives_pause_and_fences_new_generations() {
     driver.behavior("0", Behavior::RateLimited);
     let engine = Arc::new(engine);
     let reserved = engine
-        .try_reserve_event_batch(t.id(), batch(&[("0", false)]))
+        .reserve_legacy_event_fixture(t.id(), batch(&[("0", false)]))
         .await
         .unwrap();
     let run_id = reserved.run_id().unwrap();

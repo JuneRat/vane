@@ -171,7 +171,7 @@ async fn organizer_claims_block_current_and_new_libraries_until_verified_complet
         assert!(matches!(
             fx.app
                 .engine
-                .try_reserve_path_request(task.id(), SyncRunId::generate(), "ABP-123", &directory)
+                .reserve_fixed_path(task.id(), SyncRunId::generate(), "ABP-123", &directory)
                 .await,
             Err(vane_sync::SyncError::TaskBusy(_))
         ));
@@ -185,7 +185,7 @@ async fn organizer_claims_block_current_and_new_libraries_until_verified_complet
         assert!(matches!(
             fx.app
                 .engine
-                .try_reserve_path_request(task.id(), SyncRunId::generate(), "ABP-123", &directory)
+                .reserve_fixed_path(task.id(), SyncRunId::generate(), "ABP-123", &directory)
                 .await,
             Err(vane_sync::SyncError::TaskBusy(_))
         ));
@@ -352,7 +352,7 @@ async fn both_admission_crash_windows_resume_the_same_run_without_rechecking_nor
             let reservation = fx
                 .app
                 .engine
-                .try_reserve_path_request(
+                .reserve_fixed_path(
                     task.id(),
                     SyncRunId::from_uuid(id),
                     &binding.relative_path,
@@ -508,7 +508,7 @@ async fn accepted_binding_change_retains_original_run_and_stops_automatic_recove
         let admission = fx
             .app
             .engine
-            .try_reserve_path_request(
+            .reserve_fixed_path(
                 task.id(),
                 SyncRunId::from_uuid(id),
                 &binding.relative_path,
@@ -593,7 +593,7 @@ async fn concurrent_dispatch_and_live_owner_defer_never_duplicate_a_run() {
         let admission = fx
             .app
             .engine
-            .try_reserve_path_request(
+            .reserve_fixed_path(
                 task.id(),
                 SyncRunId::from_uuid(id),
                 &binding.relative_path,
@@ -639,7 +639,7 @@ async fn app_restart_reconciles_and_recovers_both_fixed_request_crash_windows() 
             let (task,_,ids)=completed_model(&fx).await;
             let id=ids[0];let saved=handoffs::get(&pool,id).await.unwrap().unwrap();
             let binding=saved.handoff.snapshot().task.as_ref().unwrap();
-            let admission=fx.app.engine.try_reserve_path_request(task.id(),SyncRunId::from_uuid(id),&binding.relative_path,&FileId::new(&saved.handoff.directory().directory_id).unwrap()).await.unwrap();
+            let admission=fx.app.engine.reserve_fixed_path(task.id(),SyncRunId::from_uuid(id),&binding.relative_path,&FileId::new(&saved.handoff.directory().directory_id).unwrap()).await.unwrap();
             if associated { handoffs::accept(&pool,&saved.handoff).await.unwrap(); }
             drop(admission);
             sqlx::query("UPDATE organizer_sync_requests SET retry_after=CASE WHEN id=$1 THEN now() ELSE now()+interval '1 hour' END").bind(id).execute(&pool).await.unwrap();

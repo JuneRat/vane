@@ -975,3 +975,8 @@ pub fn init_tracing() {
             .try_init();
     });
 }
+
+#[path = "../../../vane-sync/tests/support/fixed_requests.rs"]
+mod fixed_requests;
+#[allow(unused_imports)]
+pub use fixed_requests::{FixedRequests, LegacyPathFixture};

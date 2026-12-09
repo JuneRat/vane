@@ -10,7 +10,7 @@
 | 接下来如何设计和实施 | [原型架构重设计](prototype-architecture-redesign.md) | 已确认产品目标与技术方案；明确标注尚未实现 |
 | 将当前工作交给新会话 | [2026-12-08 交接说明](handoff-2026-12-08.md) | 带日期的工作区快照、接续入口和注意事项；后续进度仍以项目状态为准 |
 | 开发规则 | [AGENTS.md](../AGENTS.md) | 当前依赖原则、编码、安全和验证要求 |
-| 现有系统如何工作 | [架构概览](architecture.md) | 重设计前行为、职责与信任边界 |
+| 现有系统如何工作 | [架构概览](architecture.md) | 当前本地原型行为、职责与信任边界；旧基线另链 |
 | 现有数据如何组织 | [数据库概览](database.md) | 现有数据分组、不变量、迁移与恢复入口 |
 | 精确旧契约 | [实现基线参考](reference/README.md) | 按需查阅字段、接口、历史阶段边界 |
 
@@ -36,6 +36,7 @@
 - 安装：[预构建镜像](deploy-images.md)、[飞牛 NAS](deploy-fnos.md)、[0.4 既有部署升级](upgrade-0.4.md)。
 - 运维：[事件告警与监控](operations-p0.md)、[同步策略与客户端边界](operations-p1.md)、[历史保留和节点观测](operations-p2.md)、[播放诊断](playback-diagnostics.md)。
 - 数据保护：[数据库与恢复入口](database.md#备份与恢复)、[旧备份恢复后的写入准入](recovery-admission.md)。
+- 原型交付：[切换对象、数据映射与恢复方案](prototype-delivery.md)、[本轮隔离验证](validation/redesign-delivery.md)。
 - 开发验证：[前端开发](../web/README.md)、[真实后端浏览器回归](browser-e2e.md)。
 - 容量验证：[离线容量与播放干扰基线](capacity-baseline.md)。
 

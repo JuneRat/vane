@@ -15,7 +15,7 @@ path = "src/main.rs"
 
 [features]
 # Deterministic suspension points for the singleflight race tests.
-test-hooks = ["vane-drivers/test-hooks"]
+test-hooks = ["vane-drivers/test-hooks", "vane-sync/test-hooks"]
 # Opt-in protocol diagnostics, never enables the organizer executor.
 organizer-probe = ["vane-drivers/organizer-probe"]
 # Explicit release-only capacity experiment; excluded from ordinary PG regressions.

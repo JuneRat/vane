@@ -970,3 +970,8 @@ pub async fn new_running_run(pool: &PgPool, task: TaskId) -> vane_db::repos::syn
         .await
         .unwrap()
 }
+
+#[path = "../support/fixed_requests.rs"]
+mod fixed_requests;
+#[allow(unused_imports)]
+pub use fixed_requests::{FixedRequests, LegacyPathFixture};

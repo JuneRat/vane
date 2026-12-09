@@ -7,6 +7,10 @@ rust-version.workspace = true
 # Shared cloud owns account quota and credential orchestration. Filesystem primitives are
 # rustix (safe `openat` / `renameat_with(NOREPLACE)` / `unlinkat`, no unsafe);
 # quota.rs re-exports the cloud governor; HTTP is reqwest with rustls and no redirects.
+[features]
+# Low-level execution fixtures; production producers use library requests.
+test-hooks = []
+
 [dependencies]
 vane-jobs = { path = "../vane-jobs" }
 vane-library = { path = "../vane-library" }
@@ -40,6 +44,7 @@ uuid = { version = "1", features = ["v7", "serde"] }
 tracing = "0.1"
 
 [dev-dependencies]
+vane-sync = { path = ".", features = ["test-hooks"] }
 sha1 = "0.10"
 wiremock = "0.6"
 tokio = { version = "1", features = [

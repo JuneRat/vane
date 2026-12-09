@@ -1,5 +1,7 @@
 # 0.4 开发线升级说明
 
+本地原型的统一替换尚未发布或切换到真实实例；使用原型候选须按[独立交付与切换方案](prototype-delivery.md)保全数据、迁移并准备恢复保护。本文历史版本安装/升级步骤不自动覆盖新原型。
+
 更新日期：2026-12-07。本文适用于既有部署升级至 `0.4.0-rc.8`；该批次未完成正式 `v0.4.0` 封板。相对 `v0.3.0`，已包含 `0006`–`0022`，另增加独立数据库运行身份及一次性迁移服务。发布范围与验证限制见 [RC8 发布记录](history/releases/release-0.4.0-rc.8.md)。本轮原型重设计的内部兼容要求已解除，见[项目状态](status.md)；本文继续约束既有部署的维护操作。
 
 ## 变更与兼容
@@ -74,6 +76,8 @@ cargo test -p vane-server --test backup_drill --locked --offline -- --ignored --
 - `three_key_modes_restore_real_records_without_running_jobs`：对候选镜像分别执行文件密钥、环境高熵密钥、口令三种模式的备份/隔离恢复，逐值比对 App ID、四组日常策略（含通知密文）、账号身份及路由版本，并拒绝错误密钥、损坏归档与清单计数不符。夹具按设置键定位 App ID，不依赖新增设置后变化的列表排序；恢复前后仍比较完整设置快照。
 - `organizer_recovery_reads_legacy_schema_without_migration_or_dispatch`：在 0018、0019、0020、0021 原结构直接运行只读恢复入口，验证旧 OFFLINE 未知 mkdir、迁移历史及日志保持原值，不迁移或自动派发。
 - `organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs`：真实 pg_dump/restore 逐值保留六种非空整理执行、取消控制/逐步审计、受理未关联的固定运行和保留原运行的 NEEDS_REVIEW。恢复校验连续执行两次仍保持全部状态；规则、预演、journal、审计、completion、request、原运行绑定损坏或目录请求缺失均被拒绝，七张整理表的清单计数逐项负向验证。
+
+接续第 8 项的当前原型测试另覆盖 RC8 的 0022 起点和 0033→0034，逐值保存原目标请求、重试关系、旧暂停运行/暂存及 WRITING/MOVING 意向。Compose 运行身份演练在还原后、启动服务前执行 `verify-restore` 和幂等 `prepare-recovery`，确认受限身份启动后保护仍在。结果只记入[本轮验证](validation/redesign-delivery.md)，不追加到历史 RC8 的验收结论。
 
 CI 将构建 SHA 同时传给镜像和测试，防止测试到来源不符的镜像。未设置镜像变量时测试会跳过，不能计作镜像验收通过。实际候选结果与真机边界见 [候选验收记录](history/acceptance/acceptance-0.4-candidate.md)。
 

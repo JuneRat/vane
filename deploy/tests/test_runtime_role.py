@@ -113,11 +113,19 @@ class RuntimeRoleDrill(unittest.TestCase):
                         "--single-transaction", "--no-owner", "--no-acl", "-U", "vane", "-d", "vane",
                         input=(bundle / "vane.dump").read_bytes())
                 compose("run", "--rm", "migrate")
+                compose("run", "--rm", "--no-deps", "vane", "verify-restore")
+                compose("run", "--rm", "--no-deps", "vane", "prepare-recovery")
+                self.assertEqual(sql("SELECT held FROM recovery_admission WHERE singleton"), "t")
+                epoch = sql("SELECT epoch FROM recovery_admission WHERE singleton")
+                compose("run", "--rm", "--no-deps", "vane", "prepare-recovery")
+                self.assertEqual(sql("SELECT epoch FROM recovery_admission WHERE singleton"), epoch)
                 compose("up", "-d", "--no-build", "--pull", "never", "vane")
                 healthy()
+                self.assertEqual(sql("SELECT held FROM recovery_admission WHERE singleton"), "t")
                 self.assertEqual(sql("SELECT value FROM preservation_probe"), "preserved")
+                compose("exec", "-T", "vane", "vane", "admin", "recovery", "status")
                 print("Actual Compose: new volume, one-shot migration, runtime login/health, backup.py, "
-                      "named-volume recreation preserving old password/data, pg_restore and runtime restart passed")
+                      "named-volume recreation preserving old password/data, pg_restore, offline recovery protection and restricted runtime restart passed")
             finally:
                 compose("down", "--volumes", "--remove-orphans")
 

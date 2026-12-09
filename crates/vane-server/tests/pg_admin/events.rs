@@ -525,12 +525,12 @@ async fn restarted_event_service_settles_an_explicitly_resumed_legacy_batch() {
         let reserved = fx
             .app
             .engine
-            .try_reserve_event(
+            .reserve_legacy_event_fixture(
                 task,
-                vane_sync::events::EventRequest {
+                vane_sync::events::EventBatch::single(vane_sync::events::EventRequest {
                     directory_id: "0".into(),
                     recursive: false,
-                },
+                }),
             )
             .await
             .unwrap();

@@ -93,7 +93,7 @@ async fn disposition_cancelled_preserves_claims_and_audit_releases_new_scopes_an
         assert!(!journal::blocks_task(&pool,task.id().as_uuid()).await.unwrap());
         let later=SyncTask::create("later",task.account_id(),FileId::new("0").unwrap(),"/",&format!("{}/later",fx.root()),&[],240).unwrap();
         sync_tasks::insert(&pool,&later).await.unwrap();assert!(!journal::blocks_task(&pool,later.id().as_uuid()).await.unwrap());
-        let reservation=fx.app.engine.try_reserve_path_request(task.id(),SyncRunId::generate(),"ABP-123",&FileId::new("901").unwrap()).await.unwrap();drop(reservation);
+        let reservation=fx.app.engine.reserve_fixed_path(task.id(),SyncRunId::generate(),"ABP-123",&FileId::new("901").unwrap()).await.unwrap();drop(reservation);
         assert!(sync_request_ids(&pool,id).await.is_empty());assert!(!handoffs::captured(&pool,id).await.unwrap());
         let audit=journal::audit(&pool,id,-1,100).await.unwrap();assert_eq!(audit["checkpoints"].as_array().unwrap().len(),(revision+2) as usize);
         assert_eq!(audit["checkpoints"].as_array().unwrap().last().unwrap()["detail"]["disposition"],value["disposition"]);
@@ -461,7 +461,7 @@ async fn disposition_releases_only_its_execution_when_another_claim_remains() {
         assert!(matches!(
             fx.app
                 .engine
-                .try_reserve_path_request(
+                .reserve_fixed_path(
                     task.id(),
                     SyncRunId::generate(),
                     "ABP-123",

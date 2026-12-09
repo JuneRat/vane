@@ -1,6 +1,6 @@
 # 现有架构概览
 
-更新日期：2026-12-08。本页概括重设计开始前已经记录的系统行为，用于定位现有能力；目标架构与实施顺序见[原型重设计](prototype-architecture-redesign.md)，当前进度见[项目状态](status.md)。R1–R2 的[持久入库请求](library-requests.md)、R3 的[目录观察和清理](library-reconciliation.md)及[media 域](media-integration.md)分别记录本地增量。
+更新日期：2026-12-09。本页概括当前本地原型的模块归属和运行边界；目标架构与实施顺序见[原型重设计](prototype-architecture-redesign.md)，当前进度见[项目状态](status.md)。R1–R2 的[持久入库请求](library-requests.md)、R3 的[目录观察和清理](library-reconciliation.md)及[media 域](media-integration.md)分别记录本地增量。
 
 接续路线第 5 项的现行账号职责见[共享 cloud](cloud-access.md)：账号/凭据实体与端口、刷新、配额和发送闸门已迁入 cloud；core 不再拥有账号或凭据实现，server 保留基础设施装配。本文其他部分仍按各专题标明的实现批次解释。
 
@@ -66,8 +66,8 @@ R3 新增 `vane-media`，媒体实体、权限方言、受检元数据、轨道�
 
 | 方面 | 现有行为 | 新设计目标 |
 | --- | --- | --- |
-| 同步组织 | 模式同时承载入口与执行语义 | 来源、范围、证据、动作策略独立 |
-| 工作受理 | Webhook、整理新完成请求和手动扫描共享持久入口 | 持久请求和可追踪的目标履行 |
+| 同步组织 | 请求已分离来源、范围、动作与固定身份；运行模式只保留适配与历史记录 | 观察与完整性持续由业务域解释 |
+| 工作受理 | 所有入库生产者使用同一持久入口 | 持久请求和可追踪的目标履行 |
 | 自动核对 | 完整扫描需手动选择范围 | 有预算的周期核对，补齐漏记 |
 | 内容隔离 | 实例绑定与用户权限，受信 Sidecar 调用 | R2 已显式约束每个 proxy 的获准实例范围 |
 | 模块边界 | R1 增加 cloud/library/jobs，R3 增加 media；旧适配器仍逐批替换 | 业务域拥有状态，共享网盘访问与作业机制 |
@@ -85,3 +85,11 @@ R3 第九批增加[旧备份恢复后的写入准入](recovery-admission.md)。�
 共享网盘发送限流由 drivers 的 `traffic` 适配器实现，受 core 中受检资源策略约束，由 server 统一装配到 Open115、事件和 CDN 元数据传输。通用有界 FIFO 容量归属 jobs，sync 新增对 jobs 的单向依赖以覆盖全部执行入口；业务继续决定等待、重试和恢复资格。后台份额、配置及整理未决记录语义见[资源准入](resource-admission.md)。
 
 接续第 6 项的 library 实体子批将任务/受管文件、文件状态、预算、过滤、分类和命名规则从旧 core/sync 归入 library，db、sync、media 和 server 直接调用同一实现。core 保留共享 ID、路径和 URL 原语；media 增加单向 library 依赖，精确图由 workspace DAG 门禁核对。[完整物化执行编排](library-materialization.md)已迁入 library，sync 仅实现数据库、共享 cloud/CDN 与受管文件效果；固定运行策略、预约后复核、完成判定与恢复资格也由 library 定义；sync/server 只适配运行记录、锁、容量与派发。契约见[实体与规则归属](library-requests.md#入库实体与规则归属)。
+
+## 统一替换后的生产入口
+
+手动、任务专用 Webhook、增量 cron、持久事件、目录轮转和整理完成全部先受理 library 请求，再经同一固定运行准入。已删除没有生产调用方的旧路径/事件独立准入及路径直跑包装；低层历史运行构造只在 `test-hooks` 编译，用来验证旧检查点和未决工作，不进入发行构建。文件修复与删除批准仍保留各自的受管选择、当前事实复核、恢复保护与共享任务锁。
+
+模块的业务状态与资格分别由 cloud、library、organizer、media 拥有，sync/db 提供基础设施适配，jobs 管理容量与执行生命周期，server 装配 HTTP 与进程服务。新键重试使用原请求身份快照、原目录 ID 和选项，来源专属处置见[管理契约](library-requests.md#管理闭环与原目标重试)。
+
+旧运行、暂存、未决文件意向和整理日志不会随入口清理被删除或自动转成新请求。精确映射、已观察真实实例对象和回退顺序见[原型交付方案](prototype-delivery.md)。旧六 Crate 图与旧模式入口说明仅作为历史基线；现行精确依赖仍由 workspace DAG 门禁核对。

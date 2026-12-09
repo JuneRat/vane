@@ -42,7 +42,7 @@ async fn fixed_path_request_reuses_its_durable_run_after_a_dispatch_crash() {
     let id = vane_core::ids::SyncRunId::from_uuid(uuid::Uuid::now_v7());
     let target = FileId::new("1").unwrap();
     let PathRequestAdmission::Reserved(reserved) = engine
-        .try_reserve_path_request(t.id(), id, "Movies", &target)
+        .reserve_fixed_path(t.id(), id, "Movies", &target)
         .await
         .unwrap()
     else {
@@ -51,7 +51,7 @@ async fn fixed_path_request_reuses_its_durable_run_after_a_dispatch_crash() {
     assert_eq!(reserved.run_id(), Some(id));
     assert!(matches!(
         engine
-            .try_reserve_path_request(t.id(), id, "Movies", &target)
+            .reserve_fixed_path(t.id(), id, "Movies", &target)
             .await,
         Err(vane_sync::SyncError::TaskBusy(_))
     ));
@@ -60,7 +60,7 @@ async fn fixed_path_request_reuses_its_durable_run_after_a_dispatch_crash() {
     let admission = tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {
             match engine
-                .try_reserve_path_request(t.id(), id, "Movies", &target)
+                .reserve_fixed_path(t.id(), id, "Movies", &target)
                 .await
             {
                 Err(vane_sync::SyncError::TaskBusy(_)) => {
@@ -83,7 +83,7 @@ async fn fixed_path_request_reuses_its_durable_run_after_a_dispatch_crash() {
     assert!(dir.path().join("Movies/Movie.strm").is_file());
     assert_eq!(driver.calls(), vec![("1", 0)]);
     assert!(
-        matches!(engine.try_reserve_path_request(t.id(),id,"Movies",&target).await.unwrap(),PathRequestAdmission::Settled(run) if run==id)
+        matches!(engine.reserve_fixed_path(t.id(),id,"Movies",&target).await.unwrap(),PathRequestAdmission::Settled(run) if run==id)
     );
     let runs = sync_runs::list_for_task(&engine.pool, t.id(), 10)
         .await
@@ -94,7 +94,7 @@ async fn fixed_path_request_reuses_its_durable_run_after_a_dispatch_crash() {
     assert!(runs[0].bfs_checkpoint.is_none());
     assert!(matches!(
         engine
-            .try_reserve_path_request(t.id(), id, "Other", &target)
+            .reserve_fixed_path(t.id(), id, "Other", &target)
             .await,
         Err(vane_sync::SyncError::Inconsistent(_))
     ));
@@ -112,7 +112,7 @@ async fn fixed_path_request_rejects_a_replacement_directory_without_listing_or_r
     let id = vane_core::ids::SyncRunId::from_uuid(uuid::Uuid::now_v7());
     let target = FileId::new("1").unwrap();
     let PathRequestAdmission::Reserved(reserved) = engine
-        .try_reserve_path_request(t.id(), id, "Movies", &target)
+        .reserve_fixed_path(t.id(), id, "Movies", &target)
         .await
         .unwrap()
     else {
@@ -128,7 +128,7 @@ async fn fixed_path_request_rejects_a_replacement_directory_without_listing_or_r
     assert!(driver.calls().is_empty());
     assert!(!dir.path().join("Movies/Replacement.strm").exists());
     assert!(
-        matches!(engine.try_reserve_path_request(t.id(),id,"Movies",&target).await.unwrap(),PathRequestAdmission::Settled(run) if run==id)
+        matches!(engine.reserve_fixed_path(t.id(),id,"Movies",&target).await.unwrap(),PathRequestAdmission::Settled(run) if run==id)
     );
     assert_eq!(
         sync_runs::list_for_task(&engine.pool, t.id(), 10)
@@ -161,7 +161,7 @@ async fn fixed_path_request_waits_for_other_paused_work_disabled_tasks_and_coold
     let target = FileId::new("1").unwrap();
     assert!(matches!(
         engine
-            .try_reserve_path_request(t.id(), id, "Movies", &target)
+            .reserve_fixed_path(t.id(), id, "Movies", &target)
             .await,
         Err(vane_sync::SyncError::TaskBusy(_))
     ));
@@ -190,7 +190,7 @@ async fn fixed_path_request_waits_for_other_paused_work_disabled_tasks_and_coold
         .unwrap();
     assert!(matches!(
         engine
-            .try_reserve_path_request(t.id(), id, "Movies", &target)
+            .reserve_fixed_path(t.id(), id, "Movies", &target)
             .await,
         Err(vane_sync::SyncError::TaskDisabled(_))
     ));
@@ -206,7 +206,7 @@ async fn fixed_path_request_waits_for_other_paused_work_disabled_tasks_and_coold
         .unwrap();
     assert!(matches!(
         engine
-            .try_reserve_path_request(t.id(), id, "Movies", &target)
+            .reserve_fixed_path(t.id(), id, "Movies", &target)
             .await,
         Err(vane_sync::SyncError::CoolingDown(_))
     ));
@@ -781,7 +781,7 @@ async fn partial_runs_never_advance_missing_scans_or_delete() {
 
     // A path trigger over the very directory where B vanished says the same.
     let pt = engine
-        .run_path_trigger(t.id(), "Movies", RunOptions::default())
+        .run_legacy_path_fixture(t.id(), "Movies", RunOptions::default())
         .await
         .unwrap();
     assert!(pt.is_terminal());
@@ -916,7 +916,7 @@ async fn partial_runs_neither_converge_intents_nor_adopt_vanished_identities() {
         )]),
     );
     let pt = engine
-        .run_path_trigger(t.id(), "Shows", RunOptions::default())
+        .run_legacy_path_fixture(t.id(), "Shows", RunOptions::default())
         .await
         .unwrap();
     assert_eq!(pt.report().stats.intents_converged, 0);
@@ -955,7 +955,7 @@ async fn path_trigger_walks_down_to_the_target_and_scans_only_that_subtree() {
     );
 
     let out = engine
-        .run_path_trigger(t.id(), "Movies/2024", RunOptions::default())
+        .run_legacy_path_fixture(t.id(), "Movies/2024", RunOptions::default())
         .await
         .unwrap();
     assert!(out.is_terminal(), "{out:?}");
@@ -1010,7 +1010,7 @@ async fn path_trigger_walks_down_to_the_target_and_scans_only_that_subtree() {
     )]);
     driver.clear_calls();
     let out = engine
-        .run_path_trigger(t.id(), "Movies/2024", RunOptions::default())
+        .run_legacy_path_fixture(t.id(), "Movies/2024", RunOptions::default())
         .await
         .unwrap();
     assert_eq!(driver.calls(), vec![("11", 0), ("111", 0)]);
@@ -1020,7 +1020,7 @@ async fn path_trigger_walks_down_to_the_target_and_scans_only_that_subtree() {
     // what the walk needed.
     driver.clear_calls();
     let out = engine
-        .run_path_trigger(t.id(), "Movies/Nope", RunOptions::default())
+        .run_legacy_path_fixture(t.id(), "Movies/Nope", RunOptions::default())
         .await
         .unwrap();
     let RunOutcome::Aborted(report) = out else {
@@ -1061,7 +1061,7 @@ async fn moved_path_trigger_target_discards_staging_and_resolves_replacement() {
     driver.behavior("4", Behavior::Permanent);
     driver.behavior("2", Behavior::RateLimited);
     let paused = engine
-        .run_path_trigger(t.id(), "Movies", RunOptions::default())
+        .run_legacy_path_fixture(t.id(), "Movies", RunOptions::default())
         .await
         .unwrap();
     assert_eq!(paused.report().status, SyncRunStatus::PausedCooldown);
@@ -1120,7 +1120,7 @@ async fn moved_path_trigger_target_discards_staging_and_resolves_replacement() {
     ]);
     driver.clear_calls();
     let gone = engine
-        .run_path_trigger(t.id(), "Movies", RunOptions::default())
+        .run_legacy_path_fixture(t.id(), "Movies", RunOptions::default())
         .await
         .unwrap();
     assert_eq!(gone.report().status, SyncRunStatus::AbortedError);
@@ -1200,7 +1200,7 @@ async fn cached_path_trigger_first_page_429_resumes_with_its_seed() {
     .unwrap();
     driver.behavior("1", Behavior::RateLimited);
     let out = engine
-        .run_path_trigger(t.id(), "Movies", RunOptions::default())
+        .run_legacy_path_fixture(t.id(), "Movies", RunOptions::default())
         .await
         .unwrap();
     assert!(!out.is_terminal(), "{out:?}");
@@ -1264,7 +1264,7 @@ async fn path_trigger_resumes_a_walk_interrupted_before_reaching_the_target() {
     );
     driver.behavior("1", Behavior::RateLimited);
     let paused = engine
-        .run_path_trigger(t.id(), "Movies/New", RunOptions::default())
+        .run_legacy_path_fixture(t.id(), "Movies/New", RunOptions::default())
         .await
         .unwrap();
     assert_eq!(paused.report().status, SyncRunStatus::PausedCooldown);
@@ -1388,7 +1388,7 @@ async fn path_trigger_is_bounded_and_refuses_bad_paths() {
     policy.config.path_trigger_max_dirs = 1;
     engine.set_policy(policy);
     let out = engine
-        .run_path_trigger(t.id(), "Movies", RunOptions::default())
+        .run_legacy_path_fixture(t.id(), "Movies", RunOptions::default())
         .await
         .unwrap();
     let report = out.report();
@@ -1405,7 +1405,7 @@ async fn path_trigger_is_bounded_and_refuses_bad_paths() {
     policy.config.path_trigger_max_dirs = 256;
     engine.set_policy(policy);
     let out = engine
-        .run_path_trigger(t.id(), "Movies", RunOptions::default())
+        .run_legacy_path_fixture(t.id(), "Movies", RunOptions::default())
         .await
         .unwrap();
     assert_eq!(out.report().stats.truncated_dirs, 0);
@@ -1421,7 +1421,7 @@ async fn path_trigger_is_bounded_and_refuses_bad_paths() {
         "Movies//2024",
     ] {
         let err = engine
-            .run_path_trigger(t.id(), bad, RunOptions::default())
+            .run_legacy_path_fixture(t.id(), bad, RunOptions::default())
             .await
             .unwrap_err();
         assert!(
@@ -1479,7 +1479,7 @@ async fn unsupported_drivers_refuse_incremental_and_path_trigger_runs() {
         .unwrap_err();
     assert!(matches!(err, vane_sync::SyncError::Unsupported(_)), "{err}");
     let err = engine
-        .run_path_trigger(t.id(), "Movies", RunOptions::default())
+        .run_legacy_path_fixture(t.id(), "Movies", RunOptions::default())
         .await
         .unwrap_err();
     assert!(matches!(err, vane_sync::SyncError::Unsupported(_)), "{err}");
@@ -1498,7 +1498,7 @@ async fn unsupported_drivers_refuse_incremental_and_path_trigger_runs() {
     driver.root(vec![subdir("1", "Movies")]);
     driver.set("1", DirSpec::new(vec![]));
     let path = engine
-        .run_path_trigger(t.id(), "Movies", RunOptions::default())
+        .run_legacy_path_fixture(t.id(), "Movies", RunOptions::default())
         .await
         .unwrap();
     assert_eq!(path.report().status, SyncRunStatus::Completed);

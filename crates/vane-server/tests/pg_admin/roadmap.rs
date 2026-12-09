@@ -208,7 +208,7 @@ async fn automatic_prewarm_only_probes_new_targets_after_refresh_and_obeys_pacin
         );
         fx.app
             .engine
-            .try_reserve_event(
+            .reserve_single_event(
                 task,
                 vane_sync::events::EventRequest {
                     directory_id: "0".into(),

@@ -102,6 +102,11 @@ impl Project<'_> {
         ]))
     }
 
+    fn library_snapshot(&self, database: &str) -> Vec<u8> {
+        success(self.compose().args(["exec","-T","postgres","psql","-XqAt","-v","ON_ERROR_STOP=1","-U","fixture","-d",database,"-c",
+            "SELECT jsonb_build_object('requests',(SELECT jsonb_agg(to_jsonb(q) ORDER BY id) FROM library_requests q),'retries',(SELECT jsonb_agg(to_jsonb(r) ORDER BY request_id) FROM library_request_retries r),'runs',(SELECT jsonb_agg(to_jsonb(x) ORDER BY id) FROM sync_runs x),'staging',(SELECT jsonb_agg(to_jsonb(i) ORDER BY sync_run_id,file_id) FROM sync_run_items i),'files',(SELECT jsonb_agg(to_jsonb(f) ORDER BY id) FROM media_files f))"]))
+    }
+
     fn resolver_snapshot(&self, database: &str) -> Vec<u8> {
         success(self.compose().args(["exec", "-T", "postgres", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "fixture", "-d", database,
             "-c", "SELECT jsonb_agg(jsonb_build_object('resolver_host',resolver_host,'resolver_allow_cidrs',resolver_allow_cidrs) ORDER BY id) FROM media_servers"]))
@@ -118,6 +123,7 @@ impl Project<'_> {
     }
 
     fn verify_prewarm_backup(&self, bundle: &Path) {
+        let library = self.library_snapshot("source");
         let resolver = self.resolver_snapshot("source");
         let fields: serde_json::Value = serde_json::from_slice(&resolver).unwrap();
         assert_eq!(fields[0]["resolver_host"], "resolver.fixture");
@@ -173,6 +179,11 @@ impl Project<'_> {
                 .stdin(Stdio::from(
                     std::fs::File::open(bundle.join("vane.dump")).unwrap(),
                 )),
+        );
+        assert_eq!(
+            self.library_snapshot("prewarm_restore"),
+            library,
+            "fixed targets and retry provenance survive restore"
         );
         assert_eq!(
             self.resolver_snapshot("prewarm_restore"),
@@ -325,6 +336,7 @@ fn three_key_modes_restore_real_records_without_running_jobs() {
         seed(&project, &key, true);
         seed_settings_and_identity(&project);
         seed_policies(&project, &key);
+        seed_library_requests(&project, true);
         let backup =
             String::from_utf8(success(project.command(script).args(["create", "backups"])))
                 .unwrap();
@@ -355,6 +367,7 @@ fn three_key_modes_restore_real_records_without_running_jobs() {
             cmd
         };
         assert_eq!(manifest["inventory"]["account_115_identities"], 1);
+        assert_eq!(manifest["inventory"]["library_retries"], 1);
         let report = String::from_utf8(success(&mut run())).unwrap();
         assert!(
             report.contains("1 accounts, 1 media servers")
@@ -463,7 +476,7 @@ fn candidate_upgrades_legacy_schemas_and_preserves_records_across_restart() {
             "unexpected candidate revision"
         );
     }
-    for through in [5, 13, 16, 18] {
+    for through in [5, 13, 16, 18, 22, 33] {
         let dir = tempdir().unwrap();
         let spec = format!("hex:{}", "42".repeat(32));
         let key = MasterKey::from_high_entropy([0x42; 32]);
@@ -514,6 +527,10 @@ fn candidate_upgrades_legacy_schemas_and_preserves_records_across_restart() {
         }
         if through >= 16 {
             tables.extend(["application_settings", "account_115_identities"]);
+        }
+        if through >= 33 {
+            seed_library_requests(&project, false);
+            tables.extend(["library_requests", "library_clients", "sync_run_items"]);
         }
         let before: Vec<_> = tables
             .iter()
@@ -630,4 +647,32 @@ fn candidate_upgrades_legacy_schemas_and_preserves_records_across_restart() {
         }
         println!("candidate migration {through:04} -> latest and restart: passed");
     }
+}
+
+fn seed_library_requests(project: &Project, with_retry: bool) {
+    seed_unsettled_local_facts(project);
+    let task = project.rows("sync_tasks")[0].clone();
+    let target = serde_json::json!({"binding":{"task_id":task["id"],"account_id":task["account_id"],"root_id":task["remote_root_id"],"root_path":task["remote_root_path"],"generation":task["library_generation"],"revision":"a".repeat(64)},"directory_id":"9223372036854775800","relative_path":"Movie"});
+    let original = Uuid::now_v7();
+    let next = Uuid::now_v7();
+    let task = task["id"].as_str().unwrap();
+    let target = target.to_string().replace('\'', "''");
+    project.sql(&format!("INSERT INTO library_requests(id,task_id,idempotency_key,target,source,manual_options,status,cancel_requested) VALUES('{original}','{task}','backup-original','{target}'::jsonb,'manual','{{\"mode\":\"FULL\",\"force\":false}}','cancelled',true)"));
+    if with_retry {
+        project.sql(&format!("BEGIN; INSERT INTO library_requests(id,task_id,idempotency_key,target,source,manual_options,status,cancel_requested) SELECT '{next}',task_id,'backup-retry',target,source,manual_options,'cancelled',true FROM library_requests WHERE id='{original}'; INSERT INTO library_request_retries(request_id,original_request_id,task_id,idempotency_key) VALUES('{next}','{original}','{task}','backup-retry'); COMMIT;"));
+    }
+}
+
+fn seed_unsettled_local_facts(project: &Project) {
+    project.sql(r#"
+        UPDATE sync_tasks SET last_run_seq=4;
+        INSERT INTO sync_runs(task_id,run_seq,mode,status,bfs_checkpoint)
+        SELECT id,4,'INCREMENTAL','PAUSED_COOLDOWN','{"next_offset":7}'::jsonb FROM sync_tasks;
+        INSERT INTO sync_run_items(sync_run_id,file_id,file_category,remote_rel_path,size_bytes,sha1)
+        SELECT id,'99','IMAGE','Movie/staged.jpg',1,repeat('a',40) FROM sync_runs WHERE run_seq=4;
+        INSERT INTO media_files(task_id,account_id,driver_kind,file_id,file_category,remote_rel_path,local_rel_path,pending_target_path,size_bytes,sha1,status,delete_protected)
+        SELECT id,account_id,'115','2','IMAGE','Movie/writing.jpg','Movie/writing.jpg',NULL,1,repeat('a',40),'WRITING',true FROM sync_tasks;
+        INSERT INTO media_files(task_id,account_id,driver_kind,file_id,file_category,remote_rel_path,local_rel_path,pending_target_path,size_bytes,sha1,status,delete_protected)
+        SELECT id,account_id,'115','3','IMAGE','Movie/moving.jpg','Movie/old.jpg','Movie/moving.jpg',1,repeat('b',40),'MOVING',true FROM sync_tasks;
+    "#);
 }

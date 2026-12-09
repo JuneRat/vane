@@ -76,6 +76,7 @@ pub struct RunOptions {
 }
 
 impl RunOptions {
+    #[cfg(any(test, feature = "test-hooks"))]
     fn validate_target(self, target: Option<&str>) -> Result<()> {
         if let Some(path) = target {
             if self.mode != SyncRunMode::Full || !path.is_empty() {
@@ -95,6 +96,9 @@ impl RunOptions {
         Ok(())
     }
 }
+
+#[cfg(any(test, feature = "test-hooks"))]
+mod test_fixtures;
 
 pub use vane_library::run_stats::RunStats;
 
@@ -1254,169 +1258,6 @@ impl SyncEngine {
         }
     }
 
-    /// Resume or admit this exact request once, retaining its object identity.
-    /// Holding the task lock proves that an existing RUNNING row has no owner.
-    pub async fn try_reserve_path_request(
-        self: &Arc<Self>,
-        task: TaskId,
-        run_id: SyncRunId,
-        relative_path: &str,
-        expected_directory_id: &FileId,
-    ) -> Result<PathRequestAdmission> {
-        validate_relative_path(relative_path)?;
-        if expected_directory_id.as_str() == "0" {
-            return Err(SyncError::Inconsistent(
-                "fixed request cannot target a root".into(),
-            ));
-        }
-        let capacity = self.capacity.try_acquire().map_err(SyncError::Capacity)?;
-        let guard = self.try_lock_task(task).await?;
-        let admission = async {
-            let existing = sync_runs::get(&self.pool, run_id).await?;
-            if let Some(row) = &existing {
-                if row.task_id != task.as_uuid()
-                    || row.mode()? != SyncRunMode::PathTrigger
-                    || row.scope_path.as_deref() != Some(relative_path)
-                    || row.requested_target_id.as_deref() != Some(expected_directory_id.as_str())
-                {
-                    return Err(SyncError::Inconsistent(
-                        "fixed request run binding mismatch".into(),
-                    ));
-                }
-                if !matches!(
-                    row.status()?,
-                    SyncRunStatus::Running | SyncRunStatus::PausedCooldown
-                ) {
-                    return Ok(None);
-                }
-            }
-            if sync_runs::has_other_unsettled(&self.pool, task, run_id).await? {
-                return Err(SyncError::TaskBusy(task));
-            }
-            let mut setup = self
-                .prepare_run_for(
-                    task,
-                    RunOptions {
-                        mode: SyncRunMode::PathTrigger,
-                        ..RunOptions::default()
-                    },
-                    Some(relative_path),
-                    Some(run_id),
-                )
-                .await?;
-            if let Some(quota) = accounts::quota_state(&self.pool, setup.task.account_id()).await?
-                && quota
-                    .sync_cooldown_until
-                    .is_some_and(|until| until > OffsetDateTime::now_utc())
-            {
-                return Err(SyncError::CoolingDown(task));
-            }
-            if let Some(existing) = existing {
-                setup.paused = Some(existing.clone());
-                setup.admitted = Some(existing);
-            } else {
-                let initial = serde_json::to_value(crate::bfs::Checkpoint::locating(
-                    QueueEntry {
-                        dir_id: setup.task.remote_root_id().as_str().into(),
-                        rel_path: String::new(),
-                        depth: 0,
-                    },
-                    usize::from(self.policy().config.max_concurrent_dir_fetches),
-                    relative_path,
-                ))?;
-                sync_runs::start_path_request(
-                    &self.pool,
-                    task,
-                    run_id,
-                    relative_path,
-                    expected_directory_id.as_str(),
-                    &initial,
-                )
-                .await?;
-                setup.admitted =
-                    Some(sync_runs::get(&self.pool, run_id).await?.ok_or_else(|| {
-                        SyncError::Inconsistent("fixed path run disappeared".into())
-                    })?);
-            }
-            Ok(Some(setup))
-        }
-        .await;
-        match admission {
-            Ok(Some(setup)) => Ok(PathRequestAdmission::Reserved(Box::new(ReservedRun {
-                _capacity: capacity,
-                engine: Arc::clone(self),
-                setup,
-                guard,
-            }))),
-            Ok(None) => {
-                guard.unlock().await?;
-                Ok(PathRequestAdmission::Settled(run_id))
-            }
-            Err(error) => {
-                guard.unlock().await?;
-                Err(error)
-            }
-        }
-    }
-
-    /// Admit one durable event hint; never resume a different request implicitly.
-    pub async fn try_reserve_event(
-        self: &Arc<Self>,
-        task: TaskId,
-        request: crate::events::EventRequest,
-    ) -> Result<ReservedRun> {
-        self.try_reserve_event_batch(task, crate::events::EventBatch::single(request))
-            .await
-    }
-
-    /// Admit a bounded batch; task locking keeps it separate from all other runs.
-    pub async fn try_reserve_event_batch(
-        self: &Arc<Self>,
-        task: TaskId,
-        request: crate::events::EventBatch,
-    ) -> Result<ReservedRun> {
-        request
-            .validate()
-            .map_err(|e| SyncError::RepairSelection(e.to_string()))?;
-        let capacity = self.capacity.try_acquire().map_err(SyncError::Capacity)?;
-        let guard = self.try_lock_task(task).await?;
-        let mut setup = self
-            .prepare_run(
-                task,
-                RunOptions {
-                    mode: SyncRunMode::Incremental,
-                    ..RunOptions::default()
-                },
-                None,
-            )
-            .await?;
-        if setup.paused.is_some() {
-            return Err(SyncError::TaskBusy(task));
-        }
-        if !setup.driver.capabilities().ancestor_chain {
-            return Err(SyncError::Unsupported(
-                "event sync requires ancestor chains".into(),
-            ));
-        }
-        let run = sync_runs::start_with_checkpoint(
-            &self.pool,
-            task,
-            SyncRunMode::Event,
-            0,
-            0,
-            Some(&serde_json::to_value(request)?),
-        )
-        .await?;
-        setup.mode = SyncRunMode::Event;
-        setup.admitted = sync_runs::get(&self.pool, run.id).await?;
-        Ok(ReservedRun {
-            _capacity: capacity,
-            engine: Arc::clone(self),
-            setup,
-            guard,
-        })
-    }
-
     /// Admit an explicit selection under the same lock as sync and approvals.
     /// A paused run must finish or be stopped before a new repair is admitted.
     pub async fn try_reserve_repair(
@@ -1464,134 +1305,11 @@ impl SyncEngine {
         })
     }
 
-    /// Run (or resume) one task end to end while holding the task-level
-    /// advisory lock (step 1 and step 8). A `PAUSED_COOLDOWN` run of the
-    /// task is resumed in its own mode, except FULL requires the explicit
-    /// directory entry point and cannot be resumed here.
-    pub async fn run_task(&self, task_id: TaskId, opts: RunOptions) -> Result<RunOutcome> {
-        self.run_locked_entry(task_id, opts, None).await
-    }
-
-    /// Targeted ingestion (architecture.md §6.1, `POST /api/v1/sync/trigger-path`):
-    /// locate the directory at `remote_rel_path` (relative to the task's
-    /// remote root) and run a bounded BFS over that subtree only. Never
-    /// advances `missing_scans`, never deletes. A `PAUSED_COOLDOWN` run of the
-    /// task is resumed first (priority rule) and the target left to the next
-    /// call, except a paused FULL is refused.
-    pub async fn run_path_trigger(
-        &self,
-        task_id: TaskId,
-        remote_rel_path: &str,
-        opts: RunOptions,
-    ) -> Result<RunOutcome> {
-        self.run_locked_entry(
-            task_id,
-            RunOptions {
-                mode: SyncRunMode::PathTrigger,
-                ..opts
-            },
-            Some(remote_rel_path),
-        )
-        .await
-    }
-
-    /// Manual reconciliation of an explicitly selected directory. Empty means the task root.
-    pub async fn run_scoped_full(
-        &self,
-        task: TaskId,
-        directory: &str,
-        opts: RunOptions,
-    ) -> Result<RunOutcome> {
-        self.run_locked_entry(
-            task,
-            RunOptions {
-                mode: SyncRunMode::Full,
-                ..opts
-            },
-            Some(directory),
-        )
-        .await
-    }
-
-    /// Admit a background run now or return TaskBusy to its caller.
-    pub async fn try_reserve(
-        self: &Arc<Self>,
-        task: TaskId,
-        opts: RunOptions,
-        target: Option<&str>,
-    ) -> Result<ReservedRun> {
-        opts.validate_target(target)?;
-        let capacity = self.capacity.try_acquire().map_err(SyncError::Capacity)?;
-        let guard = self.try_lock_task(task).await?;
-        let setup = async {
-            let mut setup = self.prepare_run(task, opts, target).await?;
-            if setup.paused.is_none() {
-                let initial = if setup.mode == SyncRunMode::Incremental {
-                    serde_json::json!({"next_offset":0})
-                } else {
-                    serde_json::to_value(crate::bfs::Checkpoint::locating(
-                        QueueEntry {
-                            dir_id: setup.task.remote_root_id().as_str().into(),
-                            rel_path: String::new(),
-                            depth: 0,
-                        },
-                        usize::from(self.policy().config.max_concurrent_dir_fetches),
-                        target
-                            .ok_or_else(|| SyncError::Inconsistent("directory required".into()))?,
-                    ))?
-                };
-                let (video, meta) =
-                    media_files::baseline_counts_in_scope(&self.pool, task, target).await?;
-                let run = sync_runs::start_with_checkpoint(
-                    &self.pool,
-                    task,
-                    setup.mode,
-                    u32::try_from(video).unwrap_or(u32::MAX),
-                    u32::try_from(meta).unwrap_or(u32::MAX),
-                    Some(&initial),
-                )
-                .await?;
-                setup.admitted = sync_runs::get(&self.pool, run.id).await?;
-            }
-            Ok::<_, SyncError>(setup)
-        }
-        .await;
-        match setup {
-            Ok(setup) => Ok(ReservedRun {
-                _capacity: capacity,
-                engine: Arc::clone(self),
-                setup,
-                guard,
-            }),
-            Err(error) => {
-                guard.unlock().await?;
-                Err(error)
-            }
-        }
-    }
-
     async fn try_lock_task(&self, task: TaskId) -> Result<PgAdvisoryLockGuard> {
         self.locks
             .try_acquire(LockDomain::SyncTask, task.as_uuid())
             .await?
             .ok_or(SyncError::TaskBusy(task))
-    }
-
-    async fn run_locked_entry(
-        &self,
-        task_id: TaskId,
-        opts: RunOptions,
-        target: Option<&str>,
-    ) -> Result<RunOutcome> {
-        opts.validate_target(target)?;
-        let _capacity = self.capacity.try_acquire().map_err(SyncError::Capacity)?;
-        let guard = if opts.nowait {
-            self.try_lock_task(task_id).await?
-        } else {
-            crate::lock_task(&self.locks, task_id).await?
-        };
-        let setup = self.prepare_run(task_id, opts, target).await?;
-        self.run_with_guard(setup, guard).await
     }
 
     async fn run_with_guard(

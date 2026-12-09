@@ -267,6 +267,20 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     const cancelled = await completedRequest(page,taskId,queued.data.request_id,"cancelled");
     assert.equal(cancelled.run,null);
     await dialog.getByText("已取消",{exact:true}).waitFor();
+    const retryUrl = `/api/v1/sync-tasks/${taskId}/library-requests/${queued.data.request_id}/retry`;
+    assert.equal((await browserMutation(page,retryUrl,"POST",{key:"no-csrf"},false)).status,403);
+    const retried = await submitted(page,"POST",retryUrl,dialog.getByRole("button",{name:"按原目标重试",exact:true}),202);
+    assert.notEqual(retried.data.request_id,queued.data.request_id);
+    assert.equal(retried.data.directory_id,queued.data.directory_id);
+    assert.equal(retried.data.path,queued.data.path);
+    assert.deepEqual(Object.keys(retried.request.postDataJSON()),["key"]);
+    const replay = await browserMutation(page,retryUrl,"POST",retried.request.postDataJSON());
+    assert.equal(replay.data.request_id,retried.data.request_id);
+    await dialog.getByText("任务已停用，启用后继续",{exact:true}).waitFor();
+    await page.reload();
+    await dialog.getByRole("link",{name:queued.data.request_id,exact:true}).waitFor();
+    await dialog.getByRole("button",{name:"取消请求",exact:true}).click();
+    assert.equal((await completedRequest(page,taskId,retried.data.request_id,"cancelled")).run,null);
     assert.equal((await browserMutation(page,`/api/v1/sync-tasks/${taskId}`,"PATCH",{enabled:true})).status,200);
 
     // Legacy hash route #/files?task_id=... transparently maps to Activity -> Managed Files

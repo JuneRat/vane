@@ -168,12 +168,12 @@ async fn all_sync_modes_apply_task_threshold_and_metadata_rules() {
             }
             SyncRunMode::PathTrigger => {
                 engine
-                    .run_path_trigger(t.id(), "Main", RunOptions::default())
+                    .run_legacy_path_fixture(t.id(), "Main", RunOptions::default())
                     .await
             }
             SyncRunMode::Event => {
                 engine
-                    .try_reserve_event(
+                    .reserve_single_event(
                         t.id(),
                         vane_sync::events::EventRequest {
                             directory_id: "1".into(),

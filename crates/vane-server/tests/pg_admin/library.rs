@@ -826,7 +826,7 @@ async fn library_restart_recovers_before_and_after_run_allocation() {
                 let reserved = fx
                     .app
                     .engine
-                    .try_reserve_path_request(
+                    .reserve_fixed_path(
                         task,
                         vane_core::ids::SyncRunId::from_uuid(id),
                         "Movie",
