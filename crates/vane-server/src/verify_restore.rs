@@ -78,6 +78,9 @@ pub(super) async fn run() -> Result<(), &'static str> {
     vane_db::repos::credential_recovery_authorizations::verify_restore(&pool)
         .await
         .map_err(|_| "recovery authorization audit is invalid")?;
+    let journal_count =
+        vane_server::token::verify_journal_readonly(&data_dir, std::sync::Arc::new(key))
+            .map_err(|_| "credential recovery files are invalid")?;
     vane_db::repos::library_intent_recovery::verify_restore(&pool)
         .await
         .map_err(|_| "local intent recovery audit is invalid")?;
@@ -107,6 +110,11 @@ pub(super) async fn run() -> Result<(), &'static str> {
         "Credentials verified: {} accounts, {} media servers, {} event sources, {} notification settings",
         counts.0, counts.1, counts.2, counts.3
     );
+    if journal_count > 0 {
+        println!(
+            "Credential recovery files verified: {journal_count} pending accounts (not replayed)"
+        );
+    }
     if !organizer.is_empty() {
         println!(
             "Organizer records verified: {} rules, {} previews, {} executions, {} checkpoints, {} controls, {} completions, {} sync requests",

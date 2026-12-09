@@ -57,6 +57,7 @@ pub struct TokenOrchestrator {
     inner: vane_cloud::token::TokenOrchestrator,
     locks: Option<PgLockManager>,
     directory: Arc<dyn AccountDirectory>,
+    journal: Option<Arc<Journal>>,
 }
 impl std::fmt::Debug for TokenOrchestrator {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -101,6 +102,7 @@ impl TokenOrchestrator {
             inner,
             locks,
             directory,
+            journal: None,
         }
     }
     pub(crate) fn with_admission(mut self, pool: sqlx::PgPool) -> Self {
@@ -115,14 +117,59 @@ impl TokenOrchestrator {
         data_dir: &std::path::Path,
         key: Arc<vane_core::crypto::MasterKey>,
     ) -> Result<Self, RecoveryError> {
-        self.inner = self
-            .inner
-            .with_journal(Arc::new(Journal::open(data_dir, key)?))?;
+        let journal = Arc::new(Journal::open(data_dir, key)?);
+        self.inner = self.inner.with_journal(journal.clone())?;
+        self.journal = Some(journal);
         Ok(self)
     }
     pub(crate) fn service(&self) -> Arc<vane_cloud::token::TokenOrchestrator> {
         Arc::new(self.inner.clone())
     }
+    pub(crate) async fn observe_journal(
+        &self,
+        account: AccountId,
+        lease: Arc<vane_cloud::token::RecoveryLease>,
+        worker: &vane_sync::fsops::BlockingFs,
+    ) -> vane_cloud::recovery_journal::Result<vane_cloud::recovery_journal::Observation> {
+        use vane_cloud::recovery_journal::Error;
+        let expected = self.pending_record(account).ok_or(Error::Missing)?;
+        let journal = self.journal.clone().ok_or(Error::Storage)?;
+        worker
+            .run(move || {
+                let _lease = lease;
+                Ok(journal.observe(account, &expected))
+            })
+            .await
+            .map_err(|_| Error::Storage)?
+    }
+    pub(crate) async fn verify_current_journal(
+        &self,
+        worker: &vane_sync::fsops::BlockingFs,
+    ) -> Result<vane_cloud::recovery_journal::DirectoryIdentity, RecoveryError> {
+        let service = self.inner.clone();
+        let journal = self.journal.clone().ok_or(RecoveryError::Storage)?;
+        worker
+            .run(move || {
+                Ok((|| {
+                    let before = journal.directory_identity()?;
+                    service.verify_journal()?;
+                    if journal.directory_identity()? != before {
+                        return Err(RecoveryError::Invalid);
+                    }
+                    Ok(before)
+                })())
+            })
+            .await
+            .map_err(|_| RecoveryError::Storage)?
+    }
+}
+
+/// Recovery-only filesystem inspection. Does not create or modify `/data`.
+pub fn verify_journal_readonly(
+    data_dir: &std::path::Path,
+    key: Arc<vane_core::crypto::MasterKey>,
+) -> Result<usize, RecoveryError> {
+    Journal::verify_readonly(data_dir, key)
 }
 
 #[async_trait]

@@ -30,6 +30,8 @@ docker compose exec -T vane vane admin playback-stats
 | `recovery files list [--task UUID] [--after UUID]` | 查询 WRITING/MOVING 意向，沿用受管文件稳定分页；不读取文件内容 |
 | `recovery files review FILE_UUID` | 按文件 ID 只读核验原路径与待移动目标，返回代次、证据摘要和允许动作 |
 | `recovery files dispose FILE_UUID EPOCH_UUID EVIDENCE_HASH ACTION` | 明确处置当前核验，ACTION 为 `retain_source`、`retain_target` 或 `abandon_intent`；只改登记并保留文件 |
+| `recovery credentials list` | 列出当前 held 代次内仍有 pending 的账号 ID；列表不授予处置或开放资格 |
+| `recovery credentials review ACCOUNT_UUID` | 按账号 ID 核验当前同身份授权证明、持久新凭据及加密日志，返回证据摘要；不重放或删除日志，建议 `--timeout-secs 120` |
 | `accounts list` / `accounts show UUID` | 查询账号及配额、事件摘要，输出不含网盘凭据 |
 | `servers list` / `servers show UUID` | 查询媒体实例与路由配置，输出不含 API Key |
 | `tasks list` / `tasks show UUID` | 查询任务、同步策略和运行摘要 |

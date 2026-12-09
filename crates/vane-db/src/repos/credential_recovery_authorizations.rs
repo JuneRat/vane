@@ -62,8 +62,16 @@ pub async fn latest(
     epoch: Uuid,
     account: AccountId,
 ) -> Result<Option<Authorization>> {
+    let mut conn = pool.acquire().await?;
+    latest_on(&mut conn, epoch, account).await
+}
+pub(super) async fn latest_on(
+    conn: &mut PgConnection,
+    epoch: Uuid,
+    account: AccountId,
+) -> Result<Option<Authorization>> {
     let row: Option<Row> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM credential_recovery_authorizations WHERE epoch=$1 AND account_id=$2 ORDER BY token_version DESC LIMIT 1"))
-        .bind(epoch).bind(account.as_uuid()).fetch_optional(pool).await?;
+        .bind(epoch).bind(account.as_uuid()).fetch_optional(conn).await?;
     row.map(Row::checked).transpose()
 }
 

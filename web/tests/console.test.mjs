@@ -1719,3 +1719,37 @@ test("local intent recovery shows allowed actions, cancels without submitting an
   assert.deepEqual(submissions.map(x => x.evidence_hash), ["1".repeat(64), "2".repeat(64)]);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
 });
+
+test("credential recovery reviews account logs without consuming or opening them", async (t) => {
+  const epoch = "018f1c72-0000-7000-8000-000000000001";
+  const account = "018f1c72-0000-7000-8000-000000000002";
+  let checks = 0;
+  const admissions = [];
+  const page = await consolePage(t, { viewport: { width: 390, height: 844 }, extra: { "/api/v1/overview": { recovery: { epoch, held: true } } }, handle(req) {
+    const url = new URL(req.url());
+    if (url.pathname === "/api/v1/recovery/review") return { json: { epoch, ready: false, evidence_hash: null, blockers: { credential_journal: 1 }, issues: [] } };
+    if (url.pathname === "/api/v1/recovery/credentials") return { json: { epoch, accounts: [account] } };
+    if (url.pathname === `/api/v1/recovery/credentials/${account}/review`) {
+      checks++;
+      if (checks === 1) return { status: 409, json: { error: { message: "current same-identity reauthorization is required" } } };
+      return { json: { review: { epoch, account_id: account, authorization_evidence: { user_id: "90071992547409931234", token_version: "2" }, observation: { sources: [{ name: `${account}.pending`, expected_version: "9007199254740993", object: { size: "512" } }] } }, evidence_hash: "a".repeat(64) } };
+    }
+    if (url.pathname === "/api/v1/recovery/admit") { admissions.push(req.postDataJSON()); return { status: 409 }; }
+  } });
+  await go(page, "overview");
+  await page.getByRole("button", { name: "核验恢复状态", exact: true }).click();
+  const check = page.getByRole("button", { name: `核验凭据日志 ${account}`, exact: true });
+  await check.click();
+  await page.getByRole("alert").filter({ hasText: "current same-identity reauthorization is required" }).waitFor();
+  assert.equal(await page.getByRole("link", { name: "查看账号并重新授权", exact: true }).getAttribute("href"), "#/storage/sources");
+  await check.click();
+  await page.getByText("当前身份：90071992547409931234；本次授权版本：2", { exact: true }).waitFor();
+  await page.getByText(new RegExp("原输入版本：9007199254740993")).waitFor();
+  await page.getByText("只读核验已完成。原日志仍保留并阻断开放，请保持恢复保护。", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "确认开放后台写入", exact: true }).count(), 0);
+  assert.equal(admissions.length, 0);
+  await page.getByRole("button", { name: "刷新凭据恢复记录", exact: true }).click();
+  await page.getByText("凭据恢复记录已刷新", { exact: true }).waitFor();
+  assert.equal(await page.getByText("当前身份：90071992547409931234；本次授权版本：2", { exact: true }).count(), 0);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+});

@@ -53,6 +53,38 @@ fn file_error(error: vane_library::intent_recovery::Error) -> ApiError {
     };
     ApiError::new(status, "local_intent_recovery", error.to_string())
 }
+fn credential_error(error: vane_cloud::recovery_journal::Error) -> ApiError {
+    use vane_cloud::recovery_journal::Error;
+    let status = match error {
+        Error::Missing => StatusCode::NOT_FOUND,
+        Error::Storage => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::CONFLICT,
+    };
+    ApiError::new(status, "credential_recovery_review", error.to_string())
+}
+pub(super) async fn credential_list(
+    State(state): State<Arc<AdminState>>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let recovery = vane_db::repos::recovery::status(&state.app.pool)
+        .await?
+        .filter(|r| r.held)
+        .ok_or_else(|| credential_error(vane_cloud::recovery_journal::Error::NotHeld))?;
+    Ok(Json(
+        serde_json::json!({"epoch":recovery.epoch,"accounts":state.app.tokens.pending_accounts().into_iter().map(|id| id.as_uuid()).collect::<Vec<_>>()}),
+    ))
+}
+pub(super) async fn credential_review(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let review =
+        crate::credential_recovery::review(&state.app, vane_core::ids::AccountId::from_uuid(id))
+            .await
+            .map_err(credential_error)?;
+    Ok(Json(
+        serde_json::json!({"review":review.snapshot(),"evidence_hash":review.hash().map_err(credential_error)?}),
+    ))
+}
 pub(super) async fn file_review(
     State(state): State<Arc<AdminState>>,
     Path(id): Path<Uuid>,
@@ -145,6 +177,7 @@ pub(super) async fn gate(
                     | "/api/v1/recovery/admit"
                     | "/api/v1/recovery/files/{id}/review"
                     | "/api/v1/recovery/files/{id}/disposition"
+                    | "/api/v1/recovery/credentials/{id}/review"
                     | "/api/v1/accounts/115/device-code"
                     | "/api/v1/accounts/115/poll"
                     | "/api/v1/accounts/115/combined-auth"

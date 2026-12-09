@@ -5,6 +5,7 @@ import { Card } from "../ui/Card";
 import { Button } from "../ui/Button";
 import { confirmAction } from "../ui/ConfirmDialog";
 import { LocalIntentRecovery } from "./LocalIntentRecovery";
+import { CredentialRecovery } from "./CredentialRecovery";
 
 type Review = {
   epoch: string;
@@ -37,7 +38,7 @@ export function RecoveryAdmission() {
         setReview(await call<Review>("/api/v1/recovery/review", "POST"));
       }, "恢复核验已完成")}>核验恢复状态</Button>
       {review && <div role="status" className="space-y-2">
-        {Object.entries(review.blockers).filter(([, n]) => n > 0).map(([key, n]) => <div key={key}><p>{labels[key] ?? key}：{n}</p>{destinations[key] && <a className="text-brand underline" href={`#/${destinations[key][0]}`}>{destinations[key][1]}</a>}{key === "local_intents" && <LocalIntentRecovery epoch={review.epoch} onSettled={() => setReview(undefined)} />}{key === "credential_journal" && <p>凭据恢复记录仍需单独核对。保持恢复保护，按恢复文档处理后重新核验。</p>}</div>)}
+        {Object.entries(review.blockers).filter(([, n]) => n > 0).map(([key, n]) => <div key={key}><p>{labels[key] ?? key}：{n}</p>{destinations[key] && <a className="text-brand underline" href={`#/${destinations[key][0]}`}>{destinations[key][1]}</a>}{key === "local_intents" && <LocalIntentRecovery epoch={review.epoch} onSettled={() => setReview(undefined)} />}{key === "credential_journal" && <CredentialRecovery key={review.epoch} epoch={review.epoch} />}</div>)}
         {review.issues.map((item) => <p key={`${item.kind}:${item.id}`} className="wrap-anywhere">{item.kind === "account" ? "账号身份或凭据" : "目录或媒体绑定"}未通过：{item.id}</p>)}
         {review.ready && <>
           <p>当前绑定已通过核验，未发现阻止开放的旧任务。</p>

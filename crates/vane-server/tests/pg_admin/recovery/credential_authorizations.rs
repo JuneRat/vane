@@ -3,7 +3,7 @@ use super::*;
 use vane_cloud::{credentials::Credentials, recovery_authorization::AuthorizationError};
 use vane_db::repos::{account_auth as auth, credential_recovery_authorizations as proofs};
 
-async fn save(
+pub(super) async fn save(
     pool: &PgPool,
     fx: &Fixture,
     account: AccountId,

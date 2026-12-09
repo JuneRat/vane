@@ -141,6 +141,21 @@ pub type OrchestratorResult<T> = std::result::Result<T, OrchestrationError>;
 
 type AccountLocks = Mutex<HashMap<AccountId, Arc<AsyncMutex<()>>>>;
 
+/// Holds the ordinary in-process and cross-process refresh serialization while
+/// recovery inspects a log. Filesystem workers may retain it across cancellation.
+pub struct RecoveryLease {
+    _serial: tokio::sync::OwnedMutexGuard<()>,
+    lease: Option<Box<dyn RefreshLease>>,
+}
+impl RecoveryLease {
+    pub async fn release(self) -> AccountResult<()> {
+        if let Some(lease) = self.lease {
+            lease.release().await?;
+        }
+        Ok(())
+    }
+}
+
 enum RefreshReason {
     Version(u64),
     Rejected(Credentials),
@@ -297,6 +312,50 @@ impl TokenOrchestrator {
     /// produced from — no store round-trip that a still-broken DB would fail.
     pub fn pending_count(&self) -> usize {
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+    pub fn pending_accounts(&self) -> Vec<AccountId> {
+        let mut ids: Vec<_> = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .copied()
+            .collect();
+        ids.sort_by_key(|id| id.as_uuid());
+        ids
+    }
+    pub fn pending_record(&self, account: AccountId) -> Option<PendingPersist> {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&account)
+            .cloned()
+    }
+    /// Disk and memory must describe the same logs before recovery can open.
+    pub fn verify_journal(&self) -> std::result::Result<(), RecoveryError> {
+        let Some(journal) = &self.journal else {
+            return if self.pending_count() == 0 {
+                Ok(())
+            } else {
+                Err(RecoveryError::Storage)
+            };
+        };
+        let current = journal.load()?;
+        if *self.pending.lock().unwrap_or_else(|e| e.into_inner()) != current {
+            return Err(RecoveryError::Invalid);
+        }
+        Ok(())
+    }
+    pub async fn recovery_lock(&self, account: AccountId) -> OrchestratorResult<RecoveryLease> {
+        let serial = self.account_lock(account).lock_owned().await;
+        let lease = match &self.control {
+            Some(control) => control.lock(account).await?,
+            None => None,
+        };
+        Ok(RecoveryLease {
+            _serial: serial,
+            lease,
+        })
     }
 
     pub async fn load_stored(

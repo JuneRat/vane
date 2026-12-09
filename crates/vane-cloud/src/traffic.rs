@@ -18,6 +18,16 @@ pub enum Lane {
     Content,
 }
 tokio::task_local! { static PLAYBACK: bool; }
+tokio::task_local! { static SEND_CHECK: Arc<dyn SendCheck>; }
+/// An optional caller-owned fact check immediately after wire quota waiting.
+/// The gate owns no account, credential or business facts itself.
+#[async_trait::async_trait]
+pub trait SendCheck: Send + Sync {
+    async fn check(&self) -> Result<(), AdmissionError>;
+}
+pub async fn with_send_check<T>(check: Arc<dyn SendCheck>, future: impl Future<Output = T>) -> T {
+    SEND_CHECK.scope(check, future).await
+}
 pub fn current_class() -> QuotaClass {
     if PLAYBACK.try_with(|p| *p).unwrap_or(false) {
         QuotaClass::Playback
@@ -200,10 +210,14 @@ impl Gate {
     }
     pub async fn acquire(&self, lane: Lane) -> Result<Option<Permit>, AdmissionError> {
         let traffic = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        match traffic {
+        let permit = match traffic {
             Some(t) => t.acquire(lane).await.map(Some),
             None => Ok(None),
+        }?;
+        if let Ok(check) = SEND_CHECK.try_with(Arc::clone) {
+            check.check().await?;
         }
+        Ok(permit)
     }
 }
 
@@ -262,5 +276,61 @@ mod tests {
         t.close();
         assert!(t.snapshot().closed);
         assert!(t.acquire(Lane::Auth).await.is_err());
+    }
+    #[tokio::test]
+    async fn scoped_send_check_runs_after_wire_waiting_and_refusal_releases_its_permit() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        struct Check {
+            allowed: AtomicBool,
+            calls: AtomicUsize,
+        }
+        #[async_trait::async_trait]
+        impl SendCheck for Check {
+            async fn check(&self) -> Result<(), AdmissionError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if self.allowed.load(Ordering::SeqCst) {
+                    Ok(())
+                } else {
+                    Err(AdmissionError)
+                }
+            }
+        }
+        let t = Traffic::new(
+            ResourcePolicy::try_from(ResourceParams {
+                cloud_background_in_flight: 1,
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let busy = t.acquire(Lane::Read).await.unwrap();
+        let gate = Arc::new(Gate::default());
+        gate.install(t.clone());
+        let check = Arc::new(Check {
+            allowed: AtomicBool::new(true),
+            calls: AtomicUsize::new(0),
+        });
+        let task = {
+            let gate = gate.clone();
+            let check = check.clone();
+            tokio::spawn(async move { with_send_check(check, gate.acquire(Lane::Read)).await })
+        };
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while t.snapshot().background_waiting == 0 {
+                tokio::task::yield_now().await
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(check.calls.load(Ordering::SeqCst), 0);
+        check.allowed.store(false, Ordering::SeqCst);
+        drop(busy);
+        assert!(task.await.unwrap().is_err());
+        assert_eq!(check.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(t.snapshot().background_active, 0);
+        assert_eq!(t.snapshot().background_waiting, 0);
+        assert!(
+            gate.acquire(Lane::Read).await.is_ok(),
+            "the check is scoped to its caller"
+        );
     }
 }

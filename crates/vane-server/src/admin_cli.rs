@@ -35,6 +35,7 @@ COMMANDS:
     recovery files review <FILE_UUID>
     recovery files dispose <FILE_UUID> <EPOCH_UUID> <EVIDENCE_HASH> <ACTION>
         ACTION: retain_source | retain_target | abandon_intent; uses the reviewed layout
+    recovery credentials list | review <ACCOUNT_UUID>
     accounts list | show <UUID>
     servers list | show <UUID>
     tasks list | show <UUID> | enable <UUID> | disable <UUID>
@@ -232,6 +233,25 @@ impl Invocation {
 fn recovery_command(mut args: Arguments<'_>) -> Result<Request, CliError> {
     let request = match args.take()? {
         "files" => return recovery_files(args),
+        "credentials" => {
+            let request = match args.take()? {
+                "list" => Request::get("api/v1/recovery/credentials"),
+                "review" => {
+                    let account = id(args.take()?)?;
+                    if account.is_nil() {
+                        return Err(invalid("invalid recovery account"));
+                    }
+                    Request::new(
+                        Method::POST,
+                        format!("api/v1/recovery/credentials/{account}/review"),
+                        None,
+                    )
+                }
+                _ => return Err(invalid("unknown credential recovery command")),
+            };
+            args.finish()?;
+            return Ok(request);
+        }
         "status" => Request::get("api/v1/recovery"),
         "review" => Request::new(Method::POST, "api/v1/recovery/review", None),
         "admit" => {
@@ -812,6 +832,41 @@ mod tests {
         for bad in ["", "wrong", &"A".repeat(64)] {
             assert!(
                 Invocation::parse(&["recovery".into(), "admit".into(), ID.into(), bad.into()])
+                    .is_err()
+            );
+        }
+    }
+    #[test]
+    fn credential_recovery_commands_use_only_the_account_id_and_reject_extra_input() {
+        let list = parse(&["recovery", "credentials", "list"]);
+        let AdminCommand::Request(request) = list.command else {
+            panic!("expected request")
+        };
+        assert_eq!(request.path, "api/v1/recovery/credentials");
+        let review = parse(&["recovery", "credentials", "review", ID]);
+        let AdminCommand::Request(request) = review.command else {
+            panic!("expected request")
+        };
+        assert_eq!(
+            request.path,
+            format!("api/v1/recovery/credentials/{ID}/review")
+        );
+        assert_eq!(request.method, Method::POST);
+        assert!(request.body.is_none());
+        for args in [
+            vec!["recovery", "credentials", "review", "/tmp/account.pending"],
+            vec!["recovery", "credentials", "list", ID],
+            vec!["recovery", "credentials", "review", ID, "force"],
+            vec!["recovery", "credentials", "dispose", ID],
+            vec![
+                "recovery",
+                "credentials",
+                "review",
+                "00000000-0000-0000-0000-000000000000",
+            ],
+        ] {
+            assert!(
+                Invocation::parse(&args.into_iter().map(str::to_owned).collect::<Vec<_>>())
                     .is_err()
             );
         }

@@ -236,3 +236,49 @@ async fn server_errors_redirects_and_timeouts_never_print_remote_secrets() {
         assert!(!error.contains(&server.uri()));
     }
 }
+
+#[tokio::test]
+async fn credential_journal_cli_uses_the_review_api_without_replaying_or_bootstrapping() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/recovery/credentials"))
+        .and(header("Authorization", format!("Bearer {TOKEN}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"epoch":ID,"accounts":[ID]})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST")).and(path(format!("/api/v1/recovery/credentials/{ID}/review")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"review":{"epoch":ID,"account_id":ID,"authorization_evidence":{"user_id":"90071992547409931234"},"observation":{"sources":[{"expected_version":"9007199254740993"}]}},"evidence_hash":"a".repeat(64)}))).expect(1).mount(&server).await;
+    let list = invoke(
+        &["admin", "recovery", "credentials", "list"],
+        Some(&server),
+        Some(TOKEN),
+    )
+    .await;
+    assert!(list.status.success());
+    let review = invoke(
+        &["admin", "recovery", "credentials", "review", ID],
+        Some(&server),
+        Some(TOKEN),
+    )
+    .await;
+    assert!(review.status.success());
+    let text = String::from_utf8(review.stdout).unwrap();
+    assert!(text.contains("90071992547409931234"));
+    assert!(text.contains("9007199254740993"));
+    assert!(!text.contains(TOKEN));
+    let invalid = invoke(
+        &[
+            "admin",
+            "recovery",
+            "credentials",
+            "review",
+            "/data/account.pending",
+        ],
+        Some(&server),
+        Some(TOKEN),
+    )
+    .await;
+    assert!(!invalid.status.success());
+    server.verify().await;
+}

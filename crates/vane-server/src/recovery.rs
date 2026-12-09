@@ -62,6 +62,11 @@ async fn inspect(app: &Arc<App>) -> Result<Review, Error> {
         .await?
         .filter(|s| s.held)
         .ok_or(Error::NotHeld)?;
+    let journal_identity = app
+        .tokens
+        .verify_current_journal(&app.engine.blocking_fs)
+        .await
+        .map_err(|_| Error::Changed)?;
     let before = snapshot(app).await?;
     let blockers: BTreeMap<String, u64> =
         serde_json::from_value(before["blockers"].clone()).map_err(|_| Error::Storage)?;
@@ -72,7 +77,7 @@ async fn inspect(app: &Arc<App>) -> Result<Review, Error> {
         issues: vec![],
         evidence_hash: None,
         snapshot: before,
-        observed: vec![],
+        observed: vec![json!({"credential_directory":journal_identity})],
     };
     if app.tokens.pending_count() > 0 {
         result.blockers.insert(
@@ -210,6 +215,15 @@ async fn inspect(app: &Arc<App>) -> Result<Review, Error> {
         }
     }
     if snapshot(app).await? != result.snapshot {
+        return Err(Error::Changed);
+    }
+    if app
+        .tokens
+        .verify_current_journal(&app.engine.blocking_fs)
+        .await
+        .map_err(|_| Error::Changed)?
+        != journal_identity
+    {
         return Err(Error::Changed);
     }
     result.ready = result.issues.is_empty();

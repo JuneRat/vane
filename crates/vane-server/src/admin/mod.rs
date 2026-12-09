@@ -589,6 +589,14 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route("/api/v1/recovery/review", post(recovery::review))
         .route("/api/v1/recovery/admit", post(recovery::admit))
         .route(
+            "/api/v1/recovery/credentials",
+            get(recovery::credential_list),
+        )
+        .route(
+            "/api/v1/recovery/credentials/{id}/review",
+            post(recovery::credential_review),
+        )
+        .route(
             "/api/v1/recovery/files/{id}/review",
             post(recovery::file_review),
         )
