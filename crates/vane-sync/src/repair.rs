@@ -2,9 +2,7 @@
 //! checkpoint; each resume discards staged facts and rechecks the remote tree.
 use std::collections::{BTreeMap, HashSet};
 
-use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
-use uuid::Uuid;
 use vane_core::{
     ids::{FileId, MediaFileId},
     path::validate_relative_path,
@@ -16,7 +14,7 @@ use vane_db::{
 use vane_drivers::FileEntry;
 use vane_library::{
     entity::{MediaFile, SyncTask},
-    enums::{FileCategory, FileStatus},
+    enums::FileCategory,
 };
 
 use crate::{
@@ -26,85 +24,17 @@ use crate::{
     progress::IssueCode,
 };
 
-/// The operation is preserved when a run pauses or the process restarts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RepairAction {
-    /// Retry selected files using live remote facts and normal materialisation.
-    Retry,
-    /// Only recreate missing ACTIVE video STRMs at their registered paths.
-    RebuildStrm,
-}
-
-/// Snapshot selected by the operator; versions are validated under the task lock.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RepairFile {
-    pub id: Uuid,
-    pub row_version: u64,
-}
-
-/// Validated bounded selection; no caller-supplied paths or remote identifiers.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RepairRequest {
-    action: RepairAction,
-    files: Vec<RepairFile>,
-}
-
-impl RepairRequest {
-    pub fn new(action: RepairAction, files: Vec<RepairFile>) -> Result<Self> {
-        let request = Self { action, files };
-        request.validate()?;
-        Ok(request)
-    }
-
-    pub fn action(&self) -> RepairAction {
-        self.action
-    }
-
-    pub(crate) fn validate(&self) -> Result<()> {
-        let mut ids = HashSet::new();
-        if self.files.is_empty()
-            || self.files.len() > 100
-            || self
-                .files
-                .iter()
-                .any(|f| !ids.insert(f.id) || f.row_version == 0 || f.row_version > i64::MAX as u64)
-        {
-            return Err(SyncError::RepairSelection(
-                "select 1..=100 distinct files with valid versions".into(),
-            ));
-        }
-        Ok(())
-    }
-
-    pub(crate) fn matches(&self, row: &MediaFile) -> bool {
-        self.files
-            .iter()
-            .any(|f| f.id == row.id().as_uuid() && f.row_version == row.row_version())
-            && eligible(row, self.action)
-    }
-}
-
-fn eligible(row: &MediaFile, action: RepairAction) -> bool {
-    match action {
-        RepairAction::Retry => {
-            !matches!(row.status(), FileStatus::Deleted | FileStatus::DeleteFrozen)
-        }
-        RepairAction::RebuildStrm => {
-            row.status() == FileStatus::Active && row.category() == FileCategory::Video
-        }
-    }
-}
+pub use vane_library::repair::{RepairAction, RepairFile, RepairRequest};
 
 pub(crate) async fn validate_selection(
     pool: &PgPool,
     task: &SyncTask,
     request: &RepairRequest,
 ) -> Result<()> {
-    request.validate()?;
-    for file in &request.files {
+    request
+        .validate()
+        .map_err(|e| SyncError::RepairSelection(e.to_string()))?;
+    for file in request.files() {
         let row = media_files::get(pool, MediaFileId::from_uuid(file.id))
             .await?
             .ok_or_else(|| {
@@ -135,11 +65,13 @@ pub(crate) fn skip(ctx: &RunCtx<'_>, row: &MediaFile, code: IssueCode) {
 /// No staged fact is trusted across a pause. Nothing mutates managed files
 /// until all remote calls finish, so listing can be safely cancelled/replayed.
 pub(crate) async fn list(ctx: &RunCtx<'_>, request: &RepairRequest) -> Result<ListingResult> {
-    request.validate()?;
+    request
+        .validate()
+        .map_err(|e| SyncError::RepairSelection(e.to_string()))?;
     let cp = serde_json::to_value(request)?;
     sync_runs::restart_listing(ctx.db(), ctx.run_id, &cp).await?;
     let mut groups: BTreeMap<String, Vec<MediaFile>> = BTreeMap::new();
-    for selected in &request.files {
+    for selected in request.files() {
         ctx.check_cancelled().await?;
         let Some(row) = media_files::get(ctx.db(), MediaFileId::from_uuid(selected.id)).await?
         else {
@@ -196,7 +128,7 @@ pub(crate) async fn list(ctx: &RunCtx<'_>, request: &RepairRequest) -> Result<Li
                 skip(ctx, &row, IssueCode::RepairRemoteChanged);
                 continue;
             }
-            if request.action == RepairAction::RebuildStrm
+            if request.action() == RepairAction::RebuildStrm
                 && (rel != row.remote_rel_path() || entry.play_key.as_ref() != row.play_key())
             {
                 skip(ctx, &row, IssueCode::RepairRemoteChanged);
@@ -329,29 +261,4 @@ async fn find_entries(
     Err(Stop::Aborted(
         "file repair directory exceeds 100 pages; run a full sync".into(),
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn rejects_empty_duplicate_and_invalid_version_selections() {
-        let file = RepairFile {
-            id: Uuid::now_v7(),
-            row_version: 1,
-        };
-        assert!(RepairRequest::new(RepairAction::Retry, vec![]).is_err());
-        assert!(RepairRequest::new(RepairAction::Retry, vec![file.clone(), file.clone()]).is_err());
-        assert!(
-            RepairRequest::new(
-                RepairAction::Retry,
-                vec![RepairFile {
-                    row_version: 0,
-                    ..file.clone()
-                }]
-            )
-            .is_err()
-        );
-        assert!(RepairRequest::new(RepairAction::Retry, vec![file]).is_ok());
-    }
 }

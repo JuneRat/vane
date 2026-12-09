@@ -2341,3 +2341,219 @@ async fn kicked_tokens_are_refreshed_per_request_and_reauth_marks_the_account() 
     );
     drop(dir);
 }
+
+#[tokio::test]
+#[ignore]
+async fn deferred_parent_creation_retains_original_remote_facts_until_content_lands() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    driver.root(tree_movies());
+    driver.set(
+        "1",
+        movies(vec![file("101", "Movie.mkv", 1_500 * MB, "oldkey", None)]),
+    );
+    fs::write(dir.path().join("Movies"), b"fixture foreign parent").unwrap();
+    let first = run(&engine, &t).await;
+    assert_eq!(first.stats.fs_errors, 1);
+    assert_eq!(first.stats.created, 0);
+    let old = media_files::get_by_file_id(&engine.pool, t.id(), "101")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(old.status(), FileStatus::Writing);
+    assert_eq!(old.play_key().unwrap().as_str(), "oldkey");
+    driver.set(
+        "1",
+        movies(vec![file(
+            "101",
+            "Movie.mkv",
+            1_600 * MB,
+            "newkey",
+            Some(&"a".repeat(40)),
+        )]),
+    );
+    let second = run(&engine, &t).await;
+    assert_eq!(second.stats.fs_errors, 1);
+    assert_eq!(second.stats.updated, 0);
+    let held = media_files::get(&engine.pool, old.id())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.play_key(), old.play_key());
+    assert_eq!(held.size_bytes(), old.size_bytes());
+    assert_eq!(held.sha1(), old.sha1());
+    assert_eq!(held.status(), FileStatus::Writing);
+    assert_eq!(read(&dir.path().join("Movies")), b"fixture foreign parent");
+    // The fixture owner removes its own obstruction; Vane never removes it.
+    fs::remove_file(dir.path().join("Movies")).unwrap();
+    let third = run(&engine, &t).await;
+    assert_eq!(third.stats.created, 1);
+    assert_eq!(third.stats.updated, 1);
+    let aligned = media_files::get(&engine.pool, old.id())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(aligned.id(), old.id());
+    assert_eq!(aligned.status(), FileStatus::Active);
+    assert_eq!(aligned.play_key().unwrap().as_str(), "newkey");
+    assert_eq!(aligned.size_bytes(), 1_600 * MB);
+    assert!(
+        String::from_utf8(read(&dir.path().join("Movies/Movie.strm")))
+            .unwrap()
+            .contains("newkey")
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn blocked_existing_create_keeps_old_identity_facts_and_foreign_target() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    driver.root(tree_movies());
+    driver.set(
+        "1",
+        movies(vec![file("101", "Movie.mkv", 1_500 * MB, "oldkey", None)]),
+    );
+    run(&engine, &t).await;
+    let old = media_files::get_by_file_id(&engine.pool, t.id(), "101")
+        .await
+        .unwrap()
+        .unwrap();
+    media_files::transition(
+        &engine.pool,
+        old.id(),
+        old.row_version(),
+        &media_files::Transition {
+            status: FileStatus::Writing,
+            local_rel_path: old.local_rel_path().map(str::to_owned),
+            pending_target_path: None,
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    fs::write(
+        dir.path().join("Movies/Movie.strm"),
+        b"fixture foreign target",
+    )
+    .unwrap();
+    driver.set(
+        "1",
+        movies(vec![file("101", "Movie.mkv", 1_600 * MB, "newkey", None)]),
+    );
+    let result = run(&engine, &t).await;
+    assert_eq!(result.stats.conflicts_create, 1);
+    assert_eq!(result.stats.updated, 0);
+    let held = media_files::get(&engine.pool, old.id())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.status(), FileStatus::ConflictCreate);
+    assert_eq!(held.play_key(), old.play_key());
+    assert_eq!(held.size_bytes(), old.size_bytes());
+    assert_eq!(
+        read(&dir.path().join("Movies/Movie.strm")),
+        b"fixture foreign target"
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn stale_create_intent_does_not_write_or_consume_changed_metadata() {
+    struct BumpOnFetch {
+        pool: sqlx::PgPool,
+        id: vane_core::ids::MediaFileId,
+        version: u64,
+        path: String,
+        bytes: Vec<u8>,
+    }
+    #[async_trait::async_trait]
+    impl vane_sync::Fetcher for BumpOnFetch {
+        async fn fetch(&self, _: &str, _: &str, _: u64) -> Result<Vec<u8>, vane_sync::SyncError> {
+            media_files::transition(
+                &self.pool,
+                self.id,
+                self.version,
+                &media_files::Transition {
+                    status: FileStatus::Active,
+                    local_rel_path: Some(self.path.clone()),
+                    pending_target_path: None,
+                },
+            )
+            .await?
+            .unwrap();
+            Ok(self.bytes.clone())
+        }
+    }
+    let Some((_, _, t, driver, fetcher, mut engine, dir)) = setup().await else {
+        return;
+    };
+    let old_bytes = b"<movie>old</movie>".to_vec();
+    let new_bytes = b"<movie>new facts</movie>".to_vec();
+    driver.root(tree_movies());
+    driver.set(
+        "1",
+        movies(vec![file(
+            "102",
+            "Movie.nfo",
+            old_bytes.len() as u64,
+            "oldkey",
+            Some(&sha1_hex(&old_bytes)),
+        )]),
+    );
+    fetcher.put("oldkey", old_bytes);
+    run(&engine, &t).await;
+    let old = media_files::get_by_file_id(&engine.pool, t.id(), "102")
+        .await
+        .unwrap()
+        .unwrap();
+    fs::remove_file(dir.path().join("Movies/Movie.nfo")).unwrap();
+    driver.set(
+        "1",
+        movies(vec![file(
+            "102",
+            "Movie.nfo",
+            new_bytes.len() as u64,
+            "newkey",
+            Some(&sha1_hex(&new_bytes)),
+        )]),
+    );
+    engine.fetcher = Arc::new(BumpOnFetch {
+        pool: engine.pool.clone(),
+        id: old.id(),
+        version: old.row_version(),
+        path: old.local_rel_path().unwrap().to_owned(),
+        bytes: new_bytes.clone(),
+    });
+    let result = run(&engine, &t).await;
+    assert_eq!(result.stats.created, 0);
+    assert_eq!(result.stats.updated, 0);
+    assert_eq!(result.stats.fs_errors, 1);
+    assert!(!dir.path().join("Movies/Movie.nfo").exists());
+    let held = media_files::get(&engine.pool, old.id())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.play_key(), old.play_key());
+    assert_eq!(held.size_bytes(), old.size_bytes());
+    assert_eq!(held.sha1(), old.sha1());
+    assert_eq!(held.delete_protected(), old.delete_protected());
+    assert_eq!(held.row_version(), old.row_version() + 2);
+    assert_eq!(held.last_seen_run_seq(), result.run_seq);
+    assert_eq!(held.status(), FileStatus::Active);
+    fetcher.put("newkey", new_bytes.clone());
+    engine.fetcher = fetcher;
+    let retry = run(&engine, &t).await;
+    assert_eq!(retry.stats.created, 1);
+    assert_eq!(retry.stats.updated, 1);
+    assert_eq!(read(&dir.path().join("Movies/Movie.nfo")), new_bytes);
+    let aligned = media_files::get(&engine.pool, old.id())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(aligned.id(), old.id());
+    assert_eq!(aligned.delete_protected(), old.delete_protected());
+    assert_eq!(aligned.play_key().unwrap().as_str(), "newkey");
+}

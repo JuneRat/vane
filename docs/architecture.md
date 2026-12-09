@@ -84,4 +84,4 @@ R3 第九批增加[旧备份恢复后的写入准入](recovery-admission.md)。�
 
 共享网盘发送限流由 drivers 的 `traffic` 适配器实现，受 core 中受检资源策略约束，由 server 统一装配到 Open115、事件和 CDN 元数据传输。通用有界 FIFO 容量归属 jobs，sync 新增对 jobs 的单向依赖以覆盖全部执行入口；业务继续决定等待、重试和恢复资格。后台份额、配置及整理未决记录语义见[资源准入](resource-admission.md)。
 
-接续第 6 项的 library 实体子批将任务/受管文件、文件状态、预算、过滤、分类和命名规则从旧 core/sync 归入 library，db、sync、media 和 server 直接调用同一实现。core 保留共享 ID、路径和 URL 原语；media 增加单向 library 依赖，精确图由 workspace DAG 门禁核对。物化执行编排继续按后续子批迁入，现阶段 sync 仍适配数据库、共享云端及受管本地文件操作。契约见[实体与规则归属](library-requests.md#入库实体与规则归属)。
+接续第 6 项的 library 实体子批将任务/受管文件、文件状态、预算、过滤、分类和命名规则从旧 core/sync 归入 library，db、sync、media 和 server 直接调用同一实现。core 保留共享 ID、路径和 URL 原语；media 增加单向 library 依赖，精确图由 workspace DAG 门禁核对。[完整物化执行编排](library-materialization.md)已迁入 library，sync 仅实现数据库、共享 cloud/CDN 与受管文件效果；固定运行准入及完成适配继续按后续子批迁入。契约见[实体与规则归属](library-requests.md#入库实体与规则归属)。

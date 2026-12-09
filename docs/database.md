@@ -101,3 +101,5 @@ R3 media 域沿用 `media_servers`、`task_media_servers`、`task_prewarm` 和 `
 整理处置快照 version=2 支持未知写入的受检观察，沿用迁移 0026 表；version=1 无在途终止仍可读取，原执行日志版本不变。核验、审计与还原约束见[未知写入处置](organizer-disposition.md#未知写入的只读核验与处置)。旧二进制不能把新处置当作无在途终止，应使用配套版本恢复。
 
 接续第 6 项 library 实体子批沿用 0001–0033，未新增 schema。`SyncTaskRow/MediaFileRow` 通过 library 的受检入口还原，预算与同步选项由同一域验证；文件类别/状态字符串不变。MOVING/WRITING、待移动路径、行版本、保护标志与运行身份继续保留，非法状态/路径返回类型化错误，不自动重置或标为成功。具体归属见[入库实体契约](library-requests.md#入库实体与规则归属)。
+
+接续第 6 项的[library 物化子批](library-materialization.md)沿用 0001–0033：受管状态转换、统计和恢复资格改由 library 定义，db 继续实施 SQL/CAS。已有行的新远端事实只有在内容对齐与意向结算确认后提交，延迟创建保留旧事实；不需要重建 media_files 或转换现有请求/运行。

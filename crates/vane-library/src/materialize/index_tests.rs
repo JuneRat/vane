@@ -22,21 +22,22 @@ fn row(id: usize, pk: &str, sha: u8, size: u64) -> DomainFile {
     .unwrap()
 }
 
-fn item(pk: &str, sha: u8, size: i64) -> SyncRunItemRow {
-    SyncRunItemRow {
-        file_id: "new".into(),
-        play_key: Some(pk.into()),
-        file_category: "VIDEO".into(),
-        remote_rel_path: "new.mkv".into(),
-        size_bytes: size,
-        sha1: Some(format!("{sha:040x}")),
-        remote_mtime: None,
-    }
+fn item(pk: &str, sha: u8, size: i64) -> StagedFile {
+    StagedFile::new(
+        "999",
+        Some(pk),
+        FileCategory::Video,
+        "new.mkv",
+        size.try_into().unwrap(),
+        Some(&format!("{sha:040x}")),
+        None,
+    )
+    .unwrap()
 }
 
 fn reference<'a>(
     rows: &'a [DomainFile],
-    item: &SyncRunItemRow,
+    item: &StagedFile,
     staged: &HashSet<&str>,
 ) -> Option<&'a DomainFile> {
     let unique = |hits: Vec<&'a DomainFile>| if hits.len() == 1 { Some(hits[0]) } else { None };
@@ -44,7 +45,7 @@ fn reference<'a>(
         rows.iter()
             .filter(|r| !staged.contains(r.file_id().as_str()))
     };
-    if let Some(pk) = &item.play_key
+    if let Some(pk) = item.play_key.as_ref().map(PlayKey::as_str)
         && let Some(row) = unique(
             vanished()
                 .filter(|r| r.play_key().is_some_and(|v| v.as_str() == pk))
@@ -53,7 +54,7 @@ fn reference<'a>(
     {
         return Some(row);
     }
-    item.sha1.as_deref().and_then(|sha| {
+    item.sha1.as_ref().map(Sha1Hex::as_str).and_then(|sha| {
         unique(
             vanished()
                 .filter(|r| {

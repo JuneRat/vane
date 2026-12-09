@@ -28,17 +28,13 @@
 //! tree is partial, so "not listed" is not "gone".
 
 use std::{
-    collections::{HashMap, HashSet},
     future::Future,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 
 use crate::progress::{ActivityKind, IssueCode, Stage, Tracker};
 use futures_util::future::try_join_all;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use tokio::sync::Mutex as AsyncMutex;
@@ -100,84 +96,7 @@ impl RunOptions {
     }
 }
 
-/// Counters written to `sync_runs.stats`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct RunStats {
-    /// Remote directories listed successfully.
-    pub dirs: u64,
-    /// Pages fetched.
-    pub pages: u64,
-    /// Actual directory-list attempts, including retries (not ancestor/flat calls).
-    pub directory_requests: u64,
-    /// Hints represented by an EVENT batch; overwritten when replaying its checkpoint.
-    pub event_hints: u64,
-    /// Redundant directory reconciliations eliminated by a fully listed batch.
-    pub event_merged: u64,
-    /// Live targets outside this task, for per-hint result reconciliation.
-    pub event_outside_directories: Vec<String>,
-    /// Remote files staged (after whitelist filtering).
-    pub remote_files: u64,
-    /// Directories whose listing failed after retries.
-    pub failed_dirs: u64,
-    /// New `.strm` / metadata files written.
-    pub created: u64,
-    /// Existing on-disk files adopted by strong fingerprint (zero overwrite).
-    pub adopted: u64,
-    /// Creates blocked by a foreign file at the target.
-    pub conflicts_create: u64,
-    /// Completed non-clobbering moves/renames.
-    pub moved: u64,
-    /// Moves blocked by an occupied target (old path kept).
-    pub conflicts_move: u64,
-    /// Moves refused because the filesystem lacks `RENAME_NOREPLACE`.
-    pub unsupported_renames: u64,
-    /// Rows whose remote metadata changed in place.
-    pub updated: u64,
-    /// Owned files rewritten in place (content changed).
-    pub rewritten: u64,
-    /// `WRITING` / `MOVING` leftovers converged after a crash.
-    pub intents_converged: u64,
-    /// Files reappearing after a freeze (`AUTO_CANCELLED_REAPPEARED`).
-    pub unfrozen: u64,
-    /// Videos below the sample threshold.
-    pub samples_skipped: u64,
-    /// Videos without a play key (cannot be materialised).
-    pub skipped_no_play_key: u64,
-    /// Metadata downloads that failed or exceeded the size cap.
-    pub download_failures: u64,
-    /// `CONFLICT_CREATE` rows whose file vanished remotely.
-    pub conflict_create_expired: u64,
-    /// Rows whose `missing_scans` advanced this run (below threshold).
-    pub missing_advanced: u64,
-    /// Files unlinked.
-    pub deleted: u64,
-    /// Missing objects retained because a current absence proof was unavailable.
-    #[serde(default)]
-    pub cleanup_deferred: u64,
-    /// Files frozen into `pending_deletes`.
-    pub frozen: u64,
-    /// Empty directories removed after deletions.
-    pub empty_dirs_removed: u64,
-    /// Stale `.vane.tmp.*` leftovers swept.
-    pub temp_files_swept: u64,
-    /// Per-file filesystem failures (logged, run continues).
-    pub fs_errors: u64,
-    /// Legacy audit counter. New runs never fall back to FULL.
-    pub degraded_to_full: u64,
-    /// Incremental arrivals skipped: their parent directory could not be
-    /// resolved.
-    pub unknown_parent_skipped: u64,
-    /// Incremental arrivals refused: their parent is not under the task root
-    /// (fail-closed, never materialised).
-    pub cross_root_skipped: u64,
-    /// Directories backfilled into `cloud_dirs` from `path[]` chains.
-    pub backfilled_dirs: u64,
-    /// `PATH_TRIGGER` directories not listed because the run hit its bound.
-    pub truncated_dirs: u64,
-    /// Selected files that could not be safely repaired (see typed issues).
-    pub repair_skipped: u64,
-}
+pub use vane_library::run_stats::RunStats;
 
 /// Summary of a finished (or paused/aborted) run.
 #[derive(Debug, Clone, PartialEq)]
@@ -394,7 +313,6 @@ pub(crate) struct RunCtx<'a> {
     pub stats: Mutex<RunStats>,
     pub progress: Tracker,
     /// Set when materialization must pause or abort: skip further downloads.
-    downloads_halted: AtomicBool,
     /// Semantic materialization result, kept separately from observation counters.
     materialize_state: Mutex<MaterializeState>,
     /// Incremental-run state (parent cache, watermark threshold); idle in
@@ -409,26 +327,7 @@ pub(crate) struct RunCtx<'a> {
     pub directory_request: Option<vane_library::Request>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum MaterializeInterrupt {
-    Paused,
-    Aborted(String),
-}
-
-#[derive(Debug)]
-struct MaterializeState {
-    interrupt: Option<MaterializeInterrupt>,
-    watermark_eligible: bool,
-}
-
-impl Default for MaterializeState {
-    fn default() -> Self {
-        Self {
-            interrupt: None,
-            watermark_eligible: true,
-        }
-    }
-}
+use vane_library::materialize::MaterializationState as MaterializeState;
 
 impl RunCtx<'_> {
     pub(crate) fn covers(&self, path: &str) -> bool {
@@ -509,59 +408,43 @@ impl RunCtx<'_> {
     }
 
     /// Whether metadata downloads were halted by a run-level condition.
-    pub(crate) fn downloads_halted(&self) -> bool {
-        self.downloads_halted.load(Ordering::SeqCst)
-    }
-
     pub(crate) fn pause_materialization(&self) {
-        self.downloads_halted.store(true, Ordering::SeqCst);
-        let mut state = self
-            .materialize_state
+        self.materialize_state
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if state.interrupt.is_none() {
-            state.interrupt = Some(MaterializeInterrupt::Paused);
-        }
+            .unwrap_or_else(|e| e.into_inner())
+            .pause();
     }
-
     pub(crate) fn abort_materialization(&self, reason: impl Into<String>) {
-        self.downloads_halted.store(true, Ordering::SeqCst);
-        let mut state = self
-            .materialize_state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        state.interrupt = Some(MaterializeInterrupt::Aborted(reason.into()));
-    }
-
-    pub(crate) fn materialize_interrupt(&self) -> Option<MaterializeInterrupt> {
         self.materialize_state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .interrupt
-            .clone()
+            .abort(reason);
     }
-
-    pub(crate) fn watermark_eligible(&self) -> bool {
-        self.materialize_state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .watermark_eligible
-    }
-
     pub(crate) fn record_download_failure(&self) {
         self.stat(|s| s.download_failures += 1);
         self.materialize_state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .watermark_eligible = false;
+            .mark_incomplete();
     }
-
     pub(crate) fn record_fs_error(&self) {
         self.stat(|s| s.fs_errors += 1);
         self.materialize_state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .watermark_eligible = false;
+            .mark_incomplete();
+    }
+    pub(crate) fn mark_materialize_incomplete(&self) {
+        self.materialize_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mark_incomplete();
+    }
+    pub(crate) fn materialize_state_snapshot(&self) -> MaterializeState {
+        self.materialize_state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Acquire a listing slot through the governor (P2 for a full scan, P1
@@ -1142,20 +1025,6 @@ async fn cloud_dirs_upsert(
     Ok(())
 }
 
-/// Names managed rows hold per local directory (`"a/b/"`), used to plan
-/// collision-free names for new arrivals.
-pub(crate) type Taken = HashMap<String, HashSet<String>>;
-
-/// Registry key of a local directory.
-pub(crate) fn dir_key(dir: &[vane_core::path::Component]) -> String {
-    let mut s = String::new();
-    for c in dir {
-        s.push_str(c.as_str());
-        s.push('/');
-    }
-    s
-}
-
 /// Where a fresh run starts its listing, decoded from a resumed run's
 /// checkpoint (each mode has its own cursor shape).
 enum Resume {
@@ -1660,7 +1529,9 @@ impl SyncEngine {
         task: TaskId,
         request: crate::events::EventBatch,
     ) -> Result<ReservedRun> {
-        request.validate()?;
+        request
+            .validate()
+            .map_err(|e| SyncError::RepairSelection(e.to_string()))?;
         let capacity = self.capacity.try_acquire().map_err(SyncError::Capacity)?;
         let guard = self.try_lock_task(task).await?;
         let mut setup = self
@@ -2146,7 +2017,6 @@ impl SyncEngine {
             root,
             stats: Mutex::new(saved_stats),
             progress: Tracker::restore(saved_progress),
-            downloads_halted: AtomicBool::new(false),
             materialize_state: Mutex::new(MaterializeState::default()),
             inc,
             path_target: if path_requested_id.is_some() {

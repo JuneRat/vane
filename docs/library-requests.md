@@ -1,6 +1,6 @@
 # 持久入库请求（R1–R4 本地增量）
 
-日期：2026-12-08。适用范围：本地原型重设计增量、迁移 `0023–0025` 与 `0030–0032`，尚未发布部署。批次进度和验证结果只在[项目状态](status.md)记录；整体目标见[重设计方案](prototype-architecture-redesign.md)。
+日期：2026-12-09。适用范围：本地原型重设计增量、迁移 `0023–0025` 与 `0030–0032`，尚未发布部署。批次进度和验证结果只在[项目状态](status.md)记录；整体目标见[重设计方案](prototype-architecture-redesign.md)。
 
 本轮贯通受限 Webhook → 固定目录身份 → 持久等待 → 范围入库 → 结果查询。仅执行指定子目录的新增、更新和安全物化，不推进缺失计数或自动清理。R2 已将整理完成交接接入同一调度入口，逐 proxy 授权见[节点契约](proxy-grants.md)。R3 首批的来源/范围/策略扩展与周期核对见[目录观察契约](library-reconciliation.md)。R4 首批将管理手动扫描接入同一请求模型；Webhook、整理交接和手动请求均为非清理请求，手动来源可显式选择任务根。R4 第三、四批将增量 cron 和事件批次以独立来源迁入，同样只新增、更新，不授予清理资格。R4 第五批退役旧共享密钥 Webhook，NAS 发送脚本使用本文受限契约。
 
@@ -8,15 +8,15 @@
 
 | 模块 | 本轮职责 |
 | --- | --- |
-| vane-library | 请求不变量、路径范围、幂等重放、执行资格、等待/复核/取消/完成规则；定义 Store 和 Materializer 端口 |
+| vane-library | 请求不变量与执行规则、受检实体、过滤/命名和[本地物化应用服务](library-materialization.md)；定义业务窄端口 |
 | vane-cloud | [共享账号访问](cloud-access.md)、凭据生命周期、配额与冷却，受控目录观察、完整分页与祖先身份核验 |
 | vane-jobs | 通用请求状态、有界轮询、停止和等待退出；不判断入库完成或业务重试资格 |
 | vane-db | 请求、受限凭据摘要、绑定代次和恢复核验；实现 Store |
-| vane-server | HTTP 与共享上游调用适配，装配 worker；Materializer 适配现有 vane-sync 的安全落盘、固定运行和刷新逻辑 |
+| vane-sync / vane-server | sync 实现数据库、共享 cloud/CDN 和受管文件效果适配；server 装配 worker、HTTP 入口与固定运行适配 |
 
 依赖门禁已纳入三个新 Crate。library 不接收 SQL、数据库连接、advisory lock 或 HTTP 类型；server 的适配器持有请求和任务执行锁，事务中不调用上游。播放继续使用独立的 proxy/resolver 路径，与新目录观察共用 `app.upstream` 的账号凭据、配额和冷却。
 
-R1 保留原 sync_tasks、sync_runs、文件登记与物化器作为适配基础。业务请求已独立，R3 首批已有单层 Observation/Coverage 和受门控缺失处置；cloud 账号职责已迁入共享域；剩余整理/入库规则和物化编排及 media/playback 边界仍按后续批次推进，不能据新 Crate 数量声称整体架构替换完成。
+R1 保留原 sync_tasks、sync_runs、文件登记与物化器作为适配基础。业务请求已独立，R3 首批已有单层 Observation/Coverage 和受门控缺失处置；cloud 账号职责已迁入共享域；整理执行、入库实体与物化编排已归对应业务域；剩余运行准入/完成适配及 media/playback 边界仍按后续批次推进，不能据新 Crate 数量声称整体架构替换完成。
 
 ## 身份与接口
 
@@ -185,3 +185,5 @@ R3 共享同步容量覆盖目录请求、事件、手动运行与修复，取�
 接续第 6 项实体子批由 `vane-library` 拥有受检 `SyncTask`、`MediaFile`、双删除预算、`FileCategory/FileStatus`、`SyncOptions`、分类和本地命名规则。任务绑定、本地根隔离、退役资格、受管状态/路径及过滤不变量均通过领域构造与还原入口验证。`LibraryInvariantError` 由 db 和 sync 类型化包装；领域损坏终止本次物化，不降级为普通文件失败或默认实体。
 
 数据库适配器、media 预热与受管视频资格、同步观察/物化、管理预览和规则编辑直接使用这一份实现；core 不重导出 library 实体，media 只单向依赖 library，无数据库或同步实现依赖。既有状态字符串、配置 JSON、ID、修订、未决意向和保护标志沿用原值，本子批没有新增 schema 或改写真实记录。完整物化应用编排继续作为独立子批迁入，不能以实体归属完成代替第 6 项整体出口。验证见[实体与规则证据](validation/redesign-library-entities.md)。
+
+物化顺序、明确内容回执、完整观察下的孤儿意向资格和修复选择以[library 物化契约](library-materialization.md)为准；更新已有行不能以延迟/阻止回执提交新远端事实。

@@ -234,16 +234,7 @@ pub async fn backlog(pool: &PgPool) -> Result<Backlog> {
     .await?)
 }
 
-/// Desired state for a lifecycle transition. `None` writes `NULL`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Transition {
-    /// Target status.
-    pub status: FileStatus,
-    /// Held path after the transition.
-    pub local_rel_path: Option<String>,
-    /// Pending move target after the transition.
-    pub pending_target_path: Option<String>,
-}
+pub use vane_library::materialize::FileTransition as Transition;
 
 /// Apply a state-table transition guarded by `row_version` (database.md §4.1).
 /// Returns the new `row_version`, or `None` when the row changed underneath

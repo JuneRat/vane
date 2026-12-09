@@ -7,6 +7,8 @@ use vane_drivers::DriverError;
 /// Everything the sync engine can fail with.
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
+    #[error("managed file changed during effect: {0}")]
+    FileChanged(vane_core::ids::MediaFileId),
     #[error("library domain: {0}")]
     LibraryInvariant(#[from] vane_library::entity::LibraryInvariantError),
     #[error("account domain: {0}")]
