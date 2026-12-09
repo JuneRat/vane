@@ -6,7 +6,12 @@ mod engine;
 pub mod enums;
 mod execution;
 mod model;
+mod observation;
 mod pipeline;
+pub use observation::{
+    CompleteScan, DirectoryReader, OBSERVATION_PAGE_SIZE, ObservationError, ObservationWorldError,
+    observed_execution_fact,
+};
 mod review;
 pub use review::{
     DirectoryIdentitySource, ExecutionReview, ObservedWorld, ReviewError, ReviewPosition,

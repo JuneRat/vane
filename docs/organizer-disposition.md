@@ -61,7 +61,7 @@ claims 和冻结范围行继续保存。任务准入通过领域恢复验证处�
 
 ## 未知写入的只读核验与处置
 
-R3 第八批本地增量把整理实体、状态、预演、执行日志、完成证据、处置和核验应用服务迁入 `vane-organizer`。业务域只依赖共享 core，不依赖数据库、HTTP 或驱动；db 实现 `ReviewStore`，server 桥接共享网盘读取与会话锁。旧执行器的网盘写入装配仍在 server；本批不代表其余域或所有整理用例均已完成迁移。依赖门禁同步维护。
+R3 第八批本地增量把整理实体、状态、预演、执行日志、完成证据、处置和核验应用服务迁入 `vane-organizer`。接续第 6 项观察子批进一步迁入完整扫描和执行布局构造，业务域依赖共享 core 与 cloud 业务端口，不依赖数据库或 HTTP；db 实现 `ReviewStore`，server 桥接共享网盘读取与会话锁。旧执行器的网盘写入装配仍在 server；本批不代表其余域或所有整理用例均已完成迁移。依赖门禁同步维护，观察行为见[整理契约](inbox-organizer.md#目录与快照安全)。
 
 新增 `POST /api/v1/organizer/executions/{id}/review` 只读核验。要求 OPEN115 环境、RUNNING/NEEDS_REVIEW 状态且恰好一个 IN_FLIGHT 步骤，原规则、账号和根身份仍匹配。规则停用或退役不阻止核验；账号仍须 ACTIVE。沿用 Organizer → SyncRoots → 原 claims 的 SyncTask 会话锁，锁忙时拒绝；不要求打开网盘写开关。通过共享账号凭据与 P1 配额读取，沿用每次扫描至多 512 页、10,000 项及分页完整性检查。
 

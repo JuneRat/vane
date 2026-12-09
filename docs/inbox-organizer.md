@@ -63,6 +63,8 @@ DELETE/MOVE_TO_TRASH_DIR 只显示拟清理文件、子目录和原下载目录�
 
 扫描复用共享 `UpstreamCalls`、`TokenOrchestrator` 和 `Channel::List / QuotaClass::Incremental`（P1），没有独立凭据或轮询。最多 8 层目录，目标重名检查和收件箱扫描合计最多 10000 个条目、512 页，每页 200。整理预演要求每页 count 稳定且终页完整计数吻合；分页游标与返回条目数吻合、无重复 ID/错误父目录。无 count、过滤缺项、计数变化、超限或 HTTP 失败均拒绝保存部分计划；扫描前后复核根位置。
 
+接续第 6 项观察子批已将完整扫描和执行布局构造服务归入 `vane-organizer`。`DirectoryReader` 仅提供共享 cloud 的 `ListPage/FileEntry` 与类型化读取错误；server 适配共享准入、驱动和操作期限。`CompleteScan` 私有持有全轮预算，预演的目标重名读取和 BFS、执行/恢复/只读核验的已知目录遍历共用同一完整性规则。现有归档子树不递归，原收件箱目录或执行创建目录须先在预期父目录观察到精确身份；未知 mkdir 不能凭同名认领。分页失败不会返回部分布局。依赖为 organizer → cloud/core，没有 HTTP、数据库或凭据类型进入域服务。验证见[观察服务证据](validation/redesign-organizer-observation.md)。写入执行与入库物化仍待后续独立子批迁入。
+
 BLAKE3 摘要绑定版本标记、实际求值动作、管道配置（含步骤顺序与停用状态）、运行视频扩展名、规则/账号/源/目标/回收目录，以及源 ID/父 ID/名称/相对路径/类型/体积/SHA1/mtime、目标已占用名称。输入顺序不影响摘要；元数据或求值变化导致旧摘要还原失败。源 ID 与体积在 JSON 中均为十进制字符串。上游没有原子目录快照，**执行必须重新核验完整源事实和目标，不能凭 hash 直接写入**。
 
 ## Admin API

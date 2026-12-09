@@ -5,7 +5,6 @@ use crate::{
     organizer::CompleteScan,
 };
 use std::{
-    collections::{BTreeSet, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -138,24 +137,9 @@ async fn checked_binding(
     Ok(info)
 }
 pub(crate) fn fact(e: FileEntry) -> Result<(String, ExecutionFact)> {
-    Ok((
-        e.file_id.to_string(),
-        ExecutionFact {
-            parent_id: e.parent_id.to_string(),
-            name: e.name,
-            is_dir: e.is_dir,
-            size_bytes: e.size_bytes.to_string(),
-            sha1: e.sha1.map(|s| s.to_string()),
-            mtime: e
-                .mtime
-                .map(|t| t.format(&time::format_description::well_known::Rfc3339))
-                .transpose()
-                .map_err(|_| ExecutionError::Scan)?,
-        },
-    ))
+    vane_organizer::observed_execution_fact(e).map_err(|_| ExecutionError::Scan)
 }
-/// Follow known directories only after observing their exact identity at their
-/// expected parent. Existing archive subtrees are intentionally not traversed.
+
 async fn world(
     app: &App,
     info: &AccountInfo,
@@ -163,66 +147,14 @@ async fn world(
     journal: Option<&ExecutionJournal>,
     after: bool,
 ) -> Result<ExecutionWorld> {
-    let b = plan
-        .snapshot()
-        .binding
-        .as_ref()
-        .ok_or(ExecutionError::BindingChanged)?;
-    let expected = match journal {
-        Some(j) => j.expected(after)?,
-        None => plan
-            .snapshot()
-            .entries
-            .iter()
-            .map(|e| (e.file_id.clone(), ExecutionFact::from_input(e)))
-            .collect(),
-    };
-    let inbox_dirs: BTreeSet<_> = plan
-        .snapshot()
-        .entries
-        .iter()
-        .filter(|e| e.is_dir)
-        .map(|e| e.file_id.as_str())
-        .collect();
-    let owned_dirs: BTreeSet<_> = journal
-        .into_iter()
-        .flat_map(|j| {
-            j.snapshot()
-                .steps
-                .iter()
-                .filter_map(|s| s.created_id.as_deref())
-        })
-        .collect();
     let mut scan = CompleteScan::new(app, info).map_err(|_| ExecutionError::Scan)?;
-    let mut queue = VecDeque::from([b.source_dir_id.clone(), b.target_dir_id.clone()]);
-    let mut actual = ExecutionWorld::new();
-    while let Some(parent) = queue.pop_front() {
-        let id = FileId::new(&parent).map_err(|_| ExecutionError::BindingChanged)?;
-        let rows = scan.list(&id).await.map_err(|_| ExecutionError::Scan)?;
-        for entry in rows {
-            let (id, f) = fact(entry)?;
-            if id == b.source_dir_id || id == b.target_dir_id {
-                return Err(ExecutionError::Scan);
-            }
-            if f.is_dir
-                && (parent != b.target_dir_id
-                    || inbox_dirs.contains(id.as_str())
-                    || owned_dirs.contains(id.as_str()))
-            {
-                let known = expected
-                    .get(&id)
-                    .ok_or(OrganizerError::ExecutionFactsChanged)?;
-                if !known.is_dir || known.name != f.name || known.parent_id != f.parent_id {
-                    return Err(OrganizerError::ExecutionFactsChanged.into());
-                }
-                queue.push_back(id.clone());
-            }
-            if actual.insert(id, f).is_some() {
-                return Err(ExecutionError::Scan);
-            }
-        }
-    }
-    Ok(actual)
+    scan.world(plan, journal, after)
+        .await
+        .map_err(|error| match error {
+            vane_organizer::ObservationWorldError::BindingChanged => ExecutionError::BindingChanged,
+            vane_organizer::ObservationWorldError::Scan(_) => ExecutionError::Scan,
+            vane_organizer::ObservationWorldError::Domain(error) => ExecutionError::Domain(error),
+        })
 }
 
 /// Consume one saved preview after validating its entire current world.

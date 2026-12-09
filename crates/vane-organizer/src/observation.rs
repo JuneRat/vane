@@ -1,0 +1,697 @@
+//! Complete organizer observations and recovery-world construction.
+//! Infrastructure supplies pages; this domain owns completeness and traversal.
+use crate::{
+    ExecutionFact, ExecutionJournal, ExecutionWorld, InputEntry, MAX_DEPTH, MAX_ENTRIES,
+    OrganizerError, OrganizerPlan,
+};
+use std::{
+    collections::{BTreeSet, HashSet, VecDeque},
+    error::Error,
+};
+use vane_cloud::driver::{FileEntry, ListPage};
+use vane_core::ids::FileId;
+
+pub const OBSERVATION_PAGE_SIZE: u64 = 200;
+const MAX_OBSERVATION_PAGES: usize = 512;
+
+/// Account-scoped reading through shared cloud resources. No database, HTTP
+/// client, credentials or quota state are passed into the organizer domain.
+#[async_trait::async_trait]
+pub trait DirectoryReader: Send + Sync {
+    type Error: Error + Send + Sync + 'static;
+    async fn list(&self, id: &FileId, offset: u64, limit: u64) -> Result<ListPage, Self::Error>;
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ObservationError<E: Error + 'static> {
+    #[error(transparent)]
+    Upstream(E),
+    #[error("organizer scan is incomplete or changed during pagination")]
+    Incomplete,
+    #[error("organizer scan exceeds its work limit")]
+    WorkLimit,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ObservationWorldError<E: Error + 'static> {
+    #[error("organizer observation binding changed")]
+    BindingChanged,
+    #[error(transparent)]
+    Scan(#[from] ObservationError<E>),
+    #[error(transparent)]
+    Domain(#[from] OrganizerError),
+}
+
+/// One pagination, identity and entry budget for an entire observation.
+/// Fields cannot be restored or reset by an infrastructure adapter.
+pub struct CompleteScan<R> {
+    reader: R,
+    pages: usize,
+    entries: usize,
+    ids: HashSet<String>,
+}
+
+impl<R: DirectoryReader> CompleteScan<R> {
+    pub fn new(reader: R) -> Self {
+        Self {
+            reader,
+            pages: 0,
+            entries: 0,
+            ids: HashSet::new(),
+        }
+    }
+    pub async fn list(
+        &mut self,
+        id: &FileId,
+    ) -> Result<Vec<FileEntry>, ObservationError<R::Error>> {
+        let mut offset = 0;
+        let mut total = None;
+        let mut result = Vec::new();
+        loop {
+            self.pages += 1;
+            if self.pages > MAX_OBSERVATION_PAGES {
+                return Err(ObservationError::WorkLimit);
+            }
+            let page = self
+                .reader
+                .list(id, offset, OBSERVATION_PAGE_SIZE)
+                .await
+                .map_err(ObservationError::Upstream)?;
+            // A preview can reserve destructive actions later, so unlike a display
+            // browser it refuses filtered/missing rows and unstable pagination.
+            let count = page.total_count.ok_or(ObservationError::Incomplete)?;
+            if total.is_some_and(|old| old != count)
+                || page.entries.len() > OBSERVATION_PAGE_SIZE as usize
+            {
+                return Err(ObservationError::Incomplete);
+            }
+            total = Some(count);
+            self.entries += page.entries.len();
+            if self.entries > MAX_ENTRIES || count > MAX_ENTRIES as u64 {
+                return Err(ObservationError::WorkLimit);
+            }
+            for entry in &page.entries {
+                if entry.parent_id != *id || !self.ids.insert(entry.file_id.to_string()) {
+                    return Err(ObservationError::Incomplete);
+                }
+            }
+            let next = offset + page.entries.len() as u64;
+            result.extend(page.entries);
+            match page.next_offset {
+                Some(n) if n == next && n > offset => {
+                    offset = n;
+                }
+                Some(_) => return Err(ObservationError::Incomplete),
+                None if result.len() as u64 == count => return Ok(result),
+                None => return Err(ObservationError::Incomplete),
+            }
+        }
+    }
+    /// Observe the destination and inbox as one complete, bounded preview.
+    pub async fn preview(
+        &mut self,
+        source: &FileId,
+        target: &FileId,
+    ) -> Result<(Vec<InputEntry>, Vec<String>), ObservationError<R::Error>> {
+        // The same work budget covers destination collision detection and inbox traversal.
+        let target_names = self
+            .list(target)
+            .await?
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        let mut queue = VecDeque::from([(source.clone(), String::new(), 0usize)]);
+        let mut inputs = Vec::new();
+        while let Some((id, path, depth)) = queue.pop_front() {
+            for entry in self.list(&id).await? {
+                if entry.file_id == *source || entry.file_id == *target {
+                    return Err(ObservationError::Incomplete);
+                }
+                let relative = if path.is_empty() {
+                    entry.name.clone()
+                } else {
+                    format!("{path}/{}", entry.name)
+                };
+                if entry.is_dir {
+                    if depth >= MAX_DEPTH {
+                        return Err(ObservationError::WorkLimit);
+                    }
+                    queue.push_back((entry.file_id.clone(), relative.clone(), depth + 1));
+                }
+                inputs.push(InputEntry {
+                    file_id: entry.file_id.to_string(),
+                    parent_id: entry.parent_id.to_string(),
+                    name: entry.name,
+                    relative_path: relative,
+                    is_dir: entry.is_dir,
+                    size_bytes: entry.size_bytes.to_string(),
+                    sha1: entry.sha1.map(|s| s.to_string()),
+                    mtime: entry
+                        .mtime
+                        .map(|t| t.format(&time::format_description::well_known::Rfc3339))
+                        .transpose()
+                        .map_err(|_| ObservationError::Incomplete)?,
+                });
+            }
+        }
+        Ok((inputs, target_names))
+    }
+
+    /// Follow known directories only after observing their exact identity at
+    /// the expected parent. Existing archive subtrees are not traversed.
+    pub async fn world(
+        &mut self,
+        plan: &OrganizerPlan,
+        journal: Option<&ExecutionJournal>,
+        after: bool,
+    ) -> Result<ExecutionWorld, ObservationWorldError<R::Error>> {
+        let b = plan
+            .snapshot()
+            .binding
+            .as_ref()
+            .ok_or(ObservationWorldError::BindingChanged)?;
+        if journal.is_some_and(|j| {
+            j.snapshot().plan_hash != plan.hash() || j.snapshot().rule_id != b.rule_id
+        }) {
+            return Err(ObservationWorldError::BindingChanged);
+        }
+        let expected = match journal {
+            Some(j) => j.expected(after)?,
+            None => plan
+                .snapshot()
+                .entries
+                .iter()
+                .map(|e| (e.file_id.clone(), ExecutionFact::from_input(e)))
+                .collect(),
+        };
+        let inbox_dirs: BTreeSet<_> = plan
+            .snapshot()
+            .entries
+            .iter()
+            .filter(|e| e.is_dir)
+            .map(|e| e.file_id.as_str())
+            .collect();
+        let owned_dirs: BTreeSet<_> = journal
+            .into_iter()
+            .flat_map(|j| {
+                j.snapshot()
+                    .steps
+                    .iter()
+                    .filter_map(|s| s.created_id.as_deref())
+            })
+            .collect();
+        let mut queue = VecDeque::from([b.source_dir_id.clone(), b.target_dir_id.clone()]);
+        let mut actual = ExecutionWorld::new();
+        while let Some(parent) = queue.pop_front() {
+            let id = FileId::new(&parent).map_err(|_| ObservationWorldError::BindingChanged)?;
+            let rows = self.list(&id).await?;
+            for entry in rows {
+                let (id, f) = observed_execution_fact(entry)?;
+                if id == b.source_dir_id || id == b.target_dir_id {
+                    return Err(ObservationError::Incomplete.into());
+                }
+                if f.is_dir
+                    && (parent != b.target_dir_id
+                        || inbox_dirs.contains(id.as_str())
+                        || owned_dirs.contains(id.as_str()))
+                {
+                    let known = expected
+                        .get(&id)
+                        .ok_or(OrganizerError::ExecutionFactsChanged)?;
+                    if !known.is_dir || known.name != f.name || known.parent_id != f.parent_id {
+                        return Err(OrganizerError::ExecutionFactsChanged.into());
+                    }
+                    queue.push_back(id.clone());
+                }
+                if actual.insert(id, f).is_some() {
+                    return Err(ObservationError::Incomplete.into());
+                }
+            }
+        }
+        Ok(actual)
+    }
+}
+
+pub fn observed_execution_fact(e: FileEntry) -> Result<(String, ExecutionFact), OrganizerError> {
+    Ok((
+        e.file_id.to_string(),
+        ExecutionFact {
+            parent_id: e.parent_id.to_string(),
+            name: e.name,
+            is_dir: e.is_dir,
+            size_bytes: e.size_bytes.to_string(),
+            sha1: e.sha1.map(|s| s.to_string()),
+            mtime: e
+                .mtime
+                .map(|t| t.format(&time::format_description::well_known::Rfc3339))
+                .transpose()
+                .map_err(|_| OrganizerError::Encoding)?,
+        },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{collections::BTreeMap, sync::Mutex};
+
+    #[derive(Debug, thiserror::Error)]
+    #[error("offline directory unavailable")]
+    struct ReadError;
+    type ScanError = ObservationError<ReadError>;
+    async fn scan_with(
+        reader: impl DirectoryReader<Error = ReadError>,
+        source: &FileId,
+        target: &FileId,
+    ) -> Result<(Vec<InputEntry>, Vec<String>), ScanError> {
+        CompleteScan::new(reader).preview(source, target).await
+    }
+    struct Reader(Mutex<BTreeMap<(String, u64), ListPage>>);
+    #[async_trait::async_trait]
+    impl DirectoryReader for Reader {
+        type Error = ReadError;
+        async fn list(&self, id: &FileId, offset: u64, _limit: u64) -> Result<ListPage, ReadError> {
+            self.0
+                .lock()
+                .unwrap()
+                .remove(&(id.to_string(), offset))
+                .ok_or(ReadError)
+        }
+    }
+    fn entry(id: &str, parent: &str, name: &str, dir: bool) -> FileEntry {
+        FileEntry {
+            file_id: FileId::new(id).unwrap(),
+            parent_id: FileId::new(parent).unwrap(),
+            name: name.into(),
+            is_dir: dir,
+            size_bytes: if dir { 0 } else { 9007199254740993 },
+            sha1: None,
+            play_key: None,
+            mtime: None,
+            ext: None,
+        }
+    }
+    fn page(entries: Vec<FileEntry>, count: u64, next: Option<u64>) -> ListPage {
+        ListPage {
+            entries,
+            total_count: Some(count),
+            next_offset: next,
+        }
+    }
+    fn reader(pages: Vec<(&str, u64, ListPage)>) -> Reader {
+        Reader(Mutex::new(
+            pages
+                .into_iter()
+                .map(|(id, offset, p)| ((id.into(), offset), p))
+                .collect(),
+        ))
+    }
+
+    fn world_plan(nested: bool) -> OrganizerPlan {
+        let parent = if nested { "30" } else { "10" };
+        let mut inputs = Vec::new();
+        if nested {
+            inputs.push(InputEntry {
+                file_id: "30".into(),
+                parent_id: "10".into(),
+                name: "ABP-123".into(),
+                relative_path: "ABP-123".into(),
+                is_dir: true,
+                size_bytes: "0".into(),
+                sha1: None,
+                mtime: None,
+            });
+        }
+        inputs.push(InputEntry {
+            file_id: "40".into(),
+            parent_id: parent.into(),
+            name: "ABP-123.mp4".into(),
+            relative_path: if nested {
+                "ABP-123/ABP-123.mp4".into()
+            } else {
+                "ABP-123.mp4".into()
+            },
+            is_dir: false,
+            size_bytes: "9007199254740993".into(),
+            sha1: Some("a".repeat(40)),
+            mtime: None,
+        });
+        crate::OrganizerEngine::new(Default::default())
+            .unwrap()
+            .plan(
+                inputs,
+                vec!["Existing".into()],
+                Some(crate::PlanBinding {
+                    rule_id: uuid::Uuid::now_v7().to_string(),
+                    rule_hash: "a".repeat(64),
+                    account_id: uuid::Uuid::now_v7().to_string(),
+                    source_dir_id: "10".into(),
+                    target_dir_id: "20".into(),
+                    trash_dir_id: None,
+                }),
+            )
+            .unwrap()
+    }
+
+    fn video(parent: &str) -> FileEntry {
+        let mut file = entry("40", parent, "ABP-123.mp4", false);
+        file.sha1 = Some(vane_core::ids::Sha1Hex::new(&"a".repeat(40)).unwrap());
+        file
+    }
+
+    #[tokio::test]
+    async fn page_budget_covers_the_whole_world_even_with_empty_directories() {
+        let pages = (1000..=1512)
+            .map(|i| ((i.to_string(), 0), page(vec![], 0, None)))
+            .collect();
+        let mut scan = CompleteScan::new(Reader(Mutex::new(pages)));
+        for i in 1000..1512 {
+            assert!(
+                scan.list(&FileId::new(&i.to_string()).unwrap())
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert!(matches!(
+            scan.list(&FileId::new("1512").unwrap()).await,
+            Err(ObservationError::WorkLimit)
+        ));
+        assert!(
+            scan.reader
+                .0
+                .lock()
+                .unwrap()
+                .contains_key(&("1512".into(), 0)),
+            "work limit must precede the next read"
+        );
+    }
+
+    #[tokio::test]
+    async fn unavailable_pages_retain_the_readers_typed_error() {
+        let result = CompleteScan::new(reader(vec![]))
+            .list(&FileId::new("10").unwrap())
+            .await;
+        assert!(matches!(result, Err(ObservationError::Upstream(ReadError))));
+    }
+
+    #[tokio::test]
+    async fn world_reads_known_nested_directories_and_never_follows_existing_archives() {
+        let plan = world_plan(true);
+        let mut scan = CompleteScan::new(reader(vec![
+            (
+                "10",
+                0,
+                page(vec![entry("30", "10", "ABP-123", true)], 1, None),
+            ),
+            (
+                "20",
+                0,
+                page(vec![entry("90", "20", "Existing", true)], 1, None),
+            ),
+            ("30", 0, page(vec![video("30")], 1, None)),
+            (
+                "90",
+                0,
+                page(vec![entry("99", "90", "unrelated.mp4", false)], 1, None),
+            ),
+        ]));
+        let world = scan.world(&plan, None, false).await.unwrap();
+        assert_eq!(world.len(), 3);
+        assert_eq!(world["40"].size_bytes, "9007199254740993");
+        assert!(
+            scan.reader
+                .0
+                .lock()
+                .unwrap()
+                .contains_key(&("90".into(), 0))
+        );
+
+        let mut changed = CompleteScan::new(reader(vec![
+            (
+                "10",
+                0,
+                page(vec![entry("30", "10", "replaced", true)], 1, None),
+            ),
+            ("30", 0, page(vec![video("30")], 1, None)),
+        ]));
+        assert!(matches!(
+            changed.world(&plan, None, false).await,
+            Err(ObservationWorldError::Domain(
+                OrganizerError::ExecutionFactsChanged
+            ))
+        ));
+        assert!(
+            changed
+                .reader
+                .0
+                .lock()
+                .unwrap()
+                .contains_key(&("30".into(), 0)),
+            "changed identity cannot authorize child reading"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_journal_from_another_plan_cannot_authorize_any_observation() {
+        let plan = world_plan(false);
+        let baseline = CompleteScan::new(reader(vec![
+            ("10", 0, page(vec![video("10")], 1, None)),
+            (
+                "20",
+                0,
+                page(vec![entry("90", "20", "Existing", true)], 1, None),
+            ),
+        ]))
+        .world(&plan, None, false)
+        .await
+        .unwrap();
+        let selected = plan
+            .items()
+            .iter()
+            .filter(|i| i.status() == crate::ItemStatus::Ready)
+            .map(|i| i.item_id().to_owned())
+            .collect();
+        let journal = ExecutionJournal::new(
+            uuid::Uuid::now_v7().to_string(),
+            uuid::Uuid::now_v7().to_string(),
+            &plan,
+            selected,
+            baseline,
+        )
+        .unwrap();
+        let foreign = world_plan(false);
+        let mut scan = CompleteScan::new(reader(vec![]));
+        assert!(matches!(
+            scan.world(&foreign, Some(&journal), false).await,
+            Err(ObservationWorldError::BindingChanged)
+        ));
+        assert_eq!(scan.pages, 0, "a foreign journal must fail before reading");
+    }
+
+    #[tokio::test]
+    async fn persisted_directory_receipt_authorizes_only_its_exact_after_identity() {
+        let plan = world_plan(false);
+        let baseline = CompleteScan::new(reader(vec![
+            ("10", 0, page(vec![video("10")], 1, None)),
+            (
+                "20",
+                0,
+                page(vec![entry("90", "20", "Existing", true)], 1, None),
+            ),
+        ]))
+        .world(&plan, None, false)
+        .await
+        .unwrap();
+        let selected = plan
+            .items()
+            .iter()
+            .filter(|item| item.status() == crate::ItemStatus::Ready)
+            .map(|item| item.item_id().to_owned())
+            .collect();
+        let mut journal = ExecutionJournal::new(
+            uuid::Uuid::now_v7().to_string(),
+            uuid::Uuid::now_v7().to_string(),
+            &plan,
+            selected,
+            baseline.clone(),
+        )
+        .unwrap();
+        journal.start(&baseline).unwrap();
+        let name = match journal.current().unwrap() {
+            crate::ExecutionCommand::CreateDirectory { name, .. } => name.clone(),
+            _ => panic!("fixture must begin with mkdir"),
+        };
+        journal.dispatch().unwrap();
+        journal.receipt(Some("80".into())).unwrap();
+        for changed in [false, true] {
+            let mut scan = CompleteScan::new(reader(vec![
+                ("10", 0, page(vec![video("10")], 1, None)),
+                (
+                    "20",
+                    0,
+                    page(
+                        vec![
+                            entry("90", "20", "Existing", true),
+                            entry("80", "20", if changed { "wrong" } else { &name }, true),
+                        ],
+                        2,
+                        None,
+                    ),
+                ),
+                ("80", 0, page(vec![], 0, None)),
+            ]));
+            let result = scan.world(&plan, Some(&journal), true).await;
+            if changed {
+                assert!(matches!(
+                    result,
+                    Err(ObservationWorldError::Domain(
+                        OrganizerError::ExecutionFactsChanged
+                    ))
+                ));
+                assert!(
+                    scan.reader
+                        .0
+                        .lock()
+                        .unwrap()
+                        .contains_key(&("80".into(), 0))
+                );
+            } else {
+                assert_eq!(result.unwrap(), journal.expected(true).unwrap());
+                assert!(
+                    !scan
+                        .reader
+                        .0
+                        .lock()
+                        .unwrap()
+                        .contains_key(&("80".into(), 0))
+                );
+            }
+        }
+    }
+    #[tokio::test]
+    async fn complete_scan_binds_nested_topology_and_exact_large_byte_counts() {
+        let input = reader(vec![
+            ("20", 0, page(vec![], 0, None)),
+            (
+                "10",
+                0,
+                page(vec![entry("30", "10", "ABP-123", true)], 1, None),
+            ),
+            (
+                "30",
+                0,
+                page(vec![entry("40", "30", "video.mp4", false)], 1, None),
+            ),
+        ]);
+        let (entries, names) = scan_with(
+            input,
+            &FileId::new("10").unwrap(),
+            &FileId::new("20").unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(names.is_empty());
+        assert_eq!(entries[1].relative_path, "ABP-123/video.mp4");
+        assert_eq!(entries[1].size_bytes, "9007199254740993");
+    }
+    #[tokio::test]
+    async fn incomplete_duplicate_outside_and_unstable_pages_never_return_a_prefix() {
+        for pages in [
+            vec![(
+                "10",
+                0,
+                page(vec![entry("30", "10", "video.mp4", false)], 2, None),
+            )],
+            vec![(
+                "10",
+                0,
+                page(vec![entry("30", "999", "video.mp4", false)], 1, None),
+            )],
+            vec![(
+                "10",
+                0,
+                page(vec![entry("30", "10", "video.mp4", false)], 2, Some(0)),
+            )],
+            vec![
+                (
+                    "10",
+                    0,
+                    page(vec![entry("30", "10", "video.mp4", false)], 2, Some(1)),
+                ),
+                (
+                    "10",
+                    1,
+                    page(vec![entry("30", "10", "video.mp4", false)], 2, None),
+                ),
+            ],
+            vec![
+                (
+                    "10",
+                    0,
+                    page(vec![entry("30", "10", "video.mp4", false)], 2, Some(1)),
+                ),
+                (
+                    "10",
+                    1,
+                    page(vec![entry("31", "10", "video2.mp4", false)], 3, None),
+                ),
+            ],
+        ] {
+            let mut all = vec![("20", 0, page(vec![], 0, None))];
+            all.extend(pages);
+            assert!(matches!(
+                scan_with(
+                    reader(all),
+                    &FileId::new("10").unwrap(),
+                    &FileId::new("20").unwrap()
+                )
+                .await,
+                Err(ScanError::Incomplete)
+            ));
+        }
+    }
+    #[tokio::test]
+    async fn missing_counts_excessive_counts_and_depth_fail_closed() {
+        let mut no_count = page(vec![], 0, None);
+        no_count.total_count = None;
+        assert!(matches!(
+            scan_with(
+                reader(vec![("20", 0, no_count)]),
+                &FileId::new("10").unwrap(),
+                &FileId::new("20").unwrap()
+            )
+            .await,
+            Err(ScanError::Incomplete)
+        ));
+        assert!(matches!(
+            scan_with(
+                reader(vec![("20", 0, page(vec![], 10001, None))]),
+                &FileId::new("10").unwrap(),
+                &FileId::new("20").unwrap()
+            )
+            .await,
+            Err(ScanError::WorkLimit)
+        ));
+        let mut pages = BTreeMap::from([(("20".into(), 0), page(vec![], 0, None))]);
+        for i in 10..19 {
+            pages.insert(
+                (i.to_string(), 0),
+                page(
+                    vec![entry(&(i + 1).to_string(), &i.to_string(), "nested", true)],
+                    1,
+                    None,
+                ),
+            );
+        }
+        assert!(matches!(
+            scan_with(
+                Reader(Mutex::new(pages)),
+                &FileId::new("10").unwrap(),
+                &FileId::new("20").unwrap()
+            )
+            .await,
+            Err(ScanError::WorkLimit)
+        ));
+    }
+}

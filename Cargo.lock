@@ -3042,6 +3042,7 @@ dependencies = [
  "tokio",
  "unicode-normalization",
  "uuid",
+ "vane-cloud",
  "vane-core",
 ]
 
