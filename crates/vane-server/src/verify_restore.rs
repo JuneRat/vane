@@ -75,6 +75,9 @@ pub(super) async fn run() -> Result<(), &'static str> {
     vane_db::repos::recovery::verify_restore(&pool)
         .await
         .map_err(|_| "recovery admission record is invalid")?;
+    vane_db::repos::credential_recovery_authorizations::verify_restore(&pool)
+        .await
+        .map_err(|_| "recovery authorization audit is invalid")?;
     vane_db::repos::library_intent_recovery::verify_restore(&pool)
         .await
         .map_err(|_| "local intent recovery audit is invalid")?;

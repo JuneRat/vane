@@ -6,6 +6,7 @@ pub mod account_auth;
 pub mod accounts;
 pub mod alerts;
 pub mod cloud_dirs;
+pub mod credential_recovery_authorizations;
 pub mod media_files;
 pub mod media_servers;
 pub mod pending_deletes;

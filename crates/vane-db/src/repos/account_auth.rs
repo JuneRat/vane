@@ -83,6 +83,10 @@ pub async fn save(
     session: Uuid,
 ) -> Result<Saved> {
     valid_identity(user)?;
+    if session.is_nil() {
+        return Err(DbError::invariant("invalid authorization session"));
+    }
+    let existing = matches!(&write, Write::Existing { .. });
     let id = match &write {
         Write::New(a) => a.id(),
         Write::Existing { id, .. } => *id,
@@ -94,6 +98,25 @@ pub async fn save(
     sqlx::query("SET LOCAL statement_timeout = '15s'")
         .execute(&mut *tx)
         .await?;
+    // Match final admission's lock order. An old idempotent session below may
+    // acknowledge its prior write, but cannot mint evidence for this epoch.
+    let recovery: Option<(Uuid, bool)> =
+        sqlx::query_as("SELECT epoch,held FROM recovery_admission WHERE singleton FOR SHARE")
+            .fetch_optional(&mut *tx)
+            .await?;
+    if let Some((epoch, true)) = recovery {
+        let prepared: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM recovery_admission_audit WHERE epoch=$1 AND action='prepared')",
+        )
+        .bind(epoch)
+        .fetch_one(&mut *tx)
+        .await?;
+        if !prepared {
+            return Err(DbError::invariant(
+                "recovery authorization lacks a prepared epoch",
+            ));
+        }
+    }
     let version: Option<i64> =
         sqlx::query_scalar("SELECT token_version FROM accounts WHERE id=$1 FOR UPDATE")
             .bind(id.as_uuid())
@@ -159,6 +182,26 @@ pub async fn save(
     }
     sqlx::query("UPDATE account_115_identities SET last_auth_session_id=$2,updated_at=NOW() WHERE account_id=$1")
         .bind(id.as_uuid()).bind(session).execute(&mut *tx).await?;
+    if let Some((epoch, true)) = recovery.filter(|_| existing) {
+        use vane_cloud::recovery_authorization::{Authorization, AuthorizationSnapshot};
+        let (version, encrypted): (i64, Vec<u8>) =
+            sqlx::query_as("SELECT token_version,credentials_enc FROM accounts WHERE id=$1")
+                .bind(id.as_uuid())
+                .fetch_one(&mut *tx)
+                .await?;
+        let proof = Authorization::restore(AuthorizationSnapshot {
+            version: 1,
+            epoch,
+            account_id: id.as_uuid(),
+            auth_session_id: session,
+            token_version: version.to_string(),
+            user_id: user.into(),
+            credential_digest: super::credential_recovery_authorizations::credential_digest(
+                &encrypted,
+            ),
+        })?;
+        super::credential_recovery_authorizations::record(&mut tx, &proof).await?;
+    }
     tx.commit().await?;
     Ok(Saved::Applied)
 }

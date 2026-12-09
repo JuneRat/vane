@@ -289,6 +289,7 @@ impl App {
         tracing::info!(major, minor, "PostgreSQL ready, migrations applied");
 
         vane_db::repos::recovery::verify_restore(&pool).await?;
+        vane_db::repos::credential_recovery_authorizations::verify_restore(&pool).await?;
         vane_db::repos::library_intent_recovery::verify_restore(&pool)
             .await
             .map_err(|_| vane_db::DbError::invariant("invalid local intent recovery audit"))?;

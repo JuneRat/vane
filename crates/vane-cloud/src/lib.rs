@@ -5,6 +5,7 @@ pub mod driver;
 pub mod model;
 pub mod quota;
 pub mod quota_config;
+pub mod recovery_authorization;
 pub mod token;
 pub mod traffic;
 pub mod upstream;
