@@ -83,6 +83,7 @@ impl TokenOrchestrator {
         drivers: DriverRegistry,
         directory: Arc<dyn AccountDirectory>,
         locks: Option<PgLockManager>,
+        governor: Arc<vane_cloud::quota::QuotaGovernor>,
         cfg: OrchestratorConfig,
     ) -> Self {
         let inner = vane_cloud::token::TokenOrchestrator::new(
@@ -93,6 +94,7 @@ impl TokenOrchestrator {
                 locks: locks.clone(),
                 pool: None,
             })),
+            governor,
             cfg,
         );
         Self {

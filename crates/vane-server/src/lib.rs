@@ -134,14 +134,17 @@ impl AccountDirectory for PgAccountDirectory {
             .and_then(|q| q.refresh_cooldown_until))
     }
 
-    async fn set_refresh_cooldown(
+    async fn extend_refresh_refusal(
         &self,
         id: AccountId,
-        until: Option<OffsetDateTime>,
+        refresh_until: OffsetDateTime,
+        sync_until: OffsetDateTime,
     ) -> vane_cloud::account::AccountResult<()> {
-        Ok(accounts::set_refresh_cooldown(&self.pool, id, until)
-            .await
-            .map_err(|_| vane_cloud::account::AccountError::Backend)?)
+        Ok(
+            accounts::extend_refresh_refusal(&self.pool, id, refresh_until, sync_until)
+                .await
+                .map_err(|_| vane_cloud::account::AccountError::Backend)?,
+        )
     }
 
     async fn extend_sync_cooldown(

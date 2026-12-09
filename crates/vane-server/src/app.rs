@@ -343,6 +343,7 @@ impl App {
                 drivers.clone(),
                 Arc::clone(&account_directory),
                 Some(locks.clone()),
+                Arc::clone(&governor),
                 OrchestratorConfig::default(),
             )
             .with_admission(pool.clone())
@@ -355,7 +356,6 @@ impl App {
         let upstream = crate::upstream::UpstreamCalls::new(
             Arc::clone(&account_directory),
             orchestrator.service(),
-            Arc::clone(&governor),
         );
         let engine = Arc::new(SyncEngine {
             creds: orchestrator.clone() as Arc<dyn CredentialSource>,
@@ -376,7 +376,6 @@ impl App {
             Arc::new(PgAccountDirectory::new(pool.clone())),
             orchestrator.clone(),
             drivers.clone(),
-            Arc::clone(&governor),
             ResolverConfig::default(),
         )?);
         let proxy = Arc::new(ProxyState::new_versioned(
@@ -453,6 +452,7 @@ impl App {
     fn start_quota_flush(&self, pool: sqlx::PgPool) {
         let (stop, mut stopped) = tokio::sync::watch::channel(false);
         let governor = Arc::clone(&self.governor);
+        let tokens = Arc::clone(&self.tokens);
         let sink = PgAccountDirectory::new(pool);
         let handle = tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(2));
@@ -460,6 +460,7 @@ impl App {
             loop {
                 tokio::select! {
                     _ = tick.tick() => {
+                        tokens.persist_refresh_refusals().await;
                         let _ = governor.flush_cooldowns(&sink).await;
                         let n = governor.flush(&sink).await;
                         if n > 0 {
@@ -470,6 +471,7 @@ impl App {
                 }
             }
             // Final pass so the last state is not lost on shutdown.
+            tokens.persist_refresh_refusals().await;
             let _ = governor.flush_cooldowns(&sink).await;
             let _ = governor.flush(&sink).await;
         });

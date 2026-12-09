@@ -47,11 +47,13 @@ pub trait AccountDirectory: Send + Sync {
     async fn set_status(&self, id: AccountId, status: AccountStatus) -> AccountResult<()>;
     /// Current refresh-channel cooldown, if any.
     async fn refresh_cooldown_until(&self, id: AccountId) -> AccountResult<Option<OffsetDateTime>>;
-    /// Set or clear the refresh-channel cooldown.
-    async fn set_refresh_cooldown(
+    /// Atomically extend both deadlines of one confirmed refresh refusal.
+    /// Neither column may be committed alone or shorten a newer incident.
+    async fn extend_refresh_refusal(
         &self,
         id: AccountId,
-        until: Option<OffsetDateTime>,
+        refresh_until: OffsetDateTime,
+        sync_until: OffsetDateTime,
     ) -> AccountResult<()>;
     /// Extend the sync deadline; a delayed incident must never shorten it.
     async fn extend_sync_cooldown(&self, id: AccountId, until: OffsetDateTime)

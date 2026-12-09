@@ -87,6 +87,7 @@ async fn exercise(pool: PgPool) {
         drivers.clone(),
         directory.clone(),
         Some(vane_db::PgLockManager::new(&pool)),
+        Arc::new(QuotaGovernor::new(SystemClock::shared())),
         OrchestratorConfig::default(),
     ));
     let resolver = Arc::new(
@@ -95,7 +96,6 @@ async fn exercise(pool: PgPool) {
             directory,
             tokens,
             drivers,
-            Arc::new(QuotaGovernor::new(SystemClock::shared())),
             ResolverConfig::default(),
         )
         .unwrap(),

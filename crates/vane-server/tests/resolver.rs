@@ -47,6 +47,7 @@ fn fast_orchestrator(
     store: Arc<MemoryStore>,
     driver: Arc<MockDriver>,
     dir: Arc<MockDirectory>,
+    governor: Arc<QuotaGovernor>,
 ) -> Arc<TokenOrchestrator> {
     let mut reg = DriverRegistry::empty();
     reg.register(driver as Arc<dyn StorageDriver>);
@@ -55,6 +56,7 @@ fn fast_orchestrator(
         reg,
         dir,
         None,
+        governor,
         OrchestratorConfig {
             retry_backoff: Duration::from_millis(5),
             persist_backoff: Duration::from_millis(5),
@@ -93,7 +95,12 @@ fn fixture_with_resolver_config(
     lookup.add(key.as_str(), account, task);
     let clock = ManualClock::shared();
     let governor = Arc::new(QuotaGovernor::new(clock.clone()));
-    let orchestrator = fast_orchestrator(Arc::clone(&store), Arc::clone(&driver), Arc::clone(&dir));
+    let orchestrator = fast_orchestrator(
+        Arc::clone(&store),
+        Arc::clone(&driver),
+        Arc::clone(&dir),
+        governor.clone(),
+    );
     let resolver = DirectLinkResolver::new(
         lookup,
         Arc::clone(&dir) as Arc<dyn vane_server::AccountDirectory>,
@@ -103,7 +110,6 @@ fn fixture_with_resolver_config(
             reg.register(Arc::clone(&driver) as Arc<dyn StorageDriver>);
             reg
         },
-        Arc::clone(&governor),
         resolver_config,
     )
     .unwrap();
@@ -343,13 +349,13 @@ async fn cross_account_play_key_collision_fails_closed_without_guessing() {
             MemoryStore::arc(creds("T", "R", 3600)),
             Arc::clone(&driver),
             dir,
+            Arc::new(QuotaGovernor::new(ManualClock::shared())),
         ),
         {
             let mut reg = DriverRegistry::empty();
             reg.register(Arc::clone(&driver) as Arc<dyn StorageDriver>);
             reg
         },
-        Arc::new(QuotaGovernor::new(ManualClock::shared())),
         ResolverConfig::default(),
     )
     .unwrap();

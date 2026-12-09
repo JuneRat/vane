@@ -19,6 +19,9 @@ fn durable(
         drivers,
         MockDirectory::arc(vec![MockDirectory::active(id)]),
         None,
+        Arc::new(vane_cloud::quota::QuotaGovernor::new(
+            vane_cloud::quota::SystemClock::shared(),
+        )),
         cfg,
     )
     .with_recovery(dir, Arc::new(MasterKey::from_high_entropy([31; 32])))

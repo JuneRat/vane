@@ -33,14 +33,15 @@ async fn cloud_delayed_success_cannot_clear_a_new_cooldown() {
     let id = AccountId::generate();
     let directory = MockDirectory::arc(vec![MockDirectory::active(id)]);
     let info = directory.accounts.lock().unwrap()[0].clone();
-    let tokens = orchestrator(
+    let governor = Arc::new(QuotaGovernor::new(ManualClock::shared()));
+    let tokens = orchestrator_with_governor(
         MemoryStore::arc(creds("OLD", "R1", 3600)),
         MockDriver::shared(),
         directory.clone(),
         fast_cfg(),
+        governor.clone(),
     );
-    let governor = Arc::new(QuotaGovernor::new(ManualClock::shared()));
-    let cloud = UpstreamCalls::new(directory, Arc::new((**tokens).clone()), governor.clone());
+    let cloud = UpstreamCalls::new(directory, Arc::new((**tokens).clone()));
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     let request = tokio::spawn({
@@ -85,16 +86,17 @@ async fn cloud_call_with_old_account_snapshot_keeps_the_committed_policy() {
     let id = AccountId::generate();
     let directory = MockDirectory::arc(vec![MockDirectory::active(id)]);
     let old_info = directory.accounts.lock().unwrap()[0].clone();
-    let tokens = orchestrator(
+    let governor = Arc::new(QuotaGovernor::new(ManualClock::shared()));
+    let tokens = orchestrator_with_governor(
         MemoryStore::arc(creds("OLD", "R1", 3600)),
         MockDriver::shared(),
         directory.clone(),
         fast_cfg(),
+        governor.clone(),
     );
-    let governor = Arc::new(QuotaGovernor::new(ManualClock::shared()));
     let committed = RateLimits::new(0.25, 0.5).unwrap();
     governor.configure_versioned(id, PolicyRevision::new(2).unwrap(), committed);
-    let cloud = UpstreamCalls::new(directory, Arc::new((**tokens).clone()), governor.clone());
+    let cloud = UpstreamCalls::new(directory, Arc::new((**tokens).clone()));
     cloud
         .call(
             &old_info,
@@ -119,18 +121,19 @@ async fn cloud_cancelled_probe_releases_its_admission() {
     let id = AccountId::generate();
     let directory = MockDirectory::arc(vec![MockDirectory::active(id)]);
     let info = directory.accounts.lock().unwrap()[0].clone();
-    let tokens = orchestrator(
+    let clock = ManualClock::shared();
+    let governor = Arc::new(QuotaGovernor::new(clock.clone()));
+    let tokens = orchestrator_with_governor(
         MemoryStore::arc(creds("OLD", "R1", 3600)),
         MockDriver::shared(),
         directory.clone(),
         fast_cfg(),
+        governor.clone(),
     );
-    let clock = ManualClock::shared();
-    let governor = Arc::new(QuotaGovernor::new(clock.clone()));
     governor.configure(id, info.limits());
     governor.on_rate_limited(id, Domain::Sync);
     clock.advance(Duration::from_secs(info.limits().sync_cooldown_secs()));
-    let cloud = UpstreamCalls::new(directory, Arc::new((**tokens).clone()), governor.clone());
+    let cloud = UpstreamCalls::new(directory, Arc::new((**tokens).clone()));
     let entered = Arc::new(tokio::sync::Notify::new());
     let request = tokio::spawn({
         let cloud = cloud.clone();
@@ -177,9 +180,29 @@ fn orchestrator(
     directory: Arc<MockDirectory>,
     cfg: OrchestratorConfig,
 ) -> Arc<TokenOrchestrator> {
+    orchestrator_with_governor(
+        store,
+        driver,
+        directory,
+        cfg,
+        Arc::new(vane_cloud::quota::QuotaGovernor::new(
+            vane_cloud::quota::SystemClock::shared(),
+        )),
+    )
+}
+
+fn orchestrator_with_governor(
+    store: Arc<MemoryStore>,
+    driver: Arc<MockDriver>,
+    directory: Arc<MockDirectory>,
+    cfg: OrchestratorConfig,
+    governor: Arc<vane_cloud::quota::QuotaGovernor>,
+) -> Arc<TokenOrchestrator> {
     let mut reg = DriverRegistry::empty();
     reg.register(driver as Arc<dyn StorageDriver>);
-    Arc::new(TokenOrchestrator::new(store, reg, directory, None, cfg))
+    Arc::new(TokenOrchestrator::new(
+        store, reg, directory, None, governor, cfg,
+    ))
 }
 
 fn count_op(
@@ -526,6 +549,7 @@ async fn refresh_call_itself_throttled_adopts_the_winner_or_cools_down() {
         "adopted the winner's pair, no cooldown"
     );
     assert!(dir.refresh_cooldown.lock().unwrap().is_none());
+    assert!(dir.sync_cooldown.lock().unwrap().is_none());
     assert_eq!(driver.refresh_calls(), 1);
 
     // (b) Nobody else refreshed: real throttling → 10-minute cooldown, no tokens.
@@ -538,6 +562,12 @@ async fn refresh_call_itself_throttled_adopts_the_winner_or_cools_down() {
     let r = orch.load(acct).await.unwrap_err();
     assert!(matches!(r, OrchestrationError::InCooldown { .. }), "{r:?}");
     assert!(dir.refresh_cooldown.lock().unwrap().is_some());
+    assert!(dir.sync_cooldown.lock().unwrap().is_some());
+    assert_eq!(
+        orch.governor()
+            .factor(acct, vane_cloud::quota::Domain::Sync),
+        1.0
+    );
 }
 
 #[tokio::test]
@@ -1133,16 +1163,17 @@ async fn cloud_services_share_cooldown_without_consuming_playback_or_replaying_w
     let id = AccountId::generate();
     let directory = MockDirectory::arc(vec![MockDirectory::active(id)]);
     let info = directory.accounts.lock().unwrap()[0].clone();
-    let o = orchestrator(
+    let governor = Arc::new(QuotaGovernor::new(Arc::new(ManualClock::new())));
+    let o = orchestrator_with_governor(
         MemoryStore::arc(creds("OLD", "R1", 3600)),
         MockDriver::shared(),
         directory.clone(),
         fast_cfg(),
+        governor.clone(),
     );
-    let governor = Arc::new(QuotaGovernor::new(Arc::new(ManualClock::new())));
     let shared = Arc::new((**o).clone());
-    let background = UpstreamCalls::new(directory.clone(), shared.clone(), governor.clone());
-    let playback = UpstreamCalls::new(directory.clone(), shared, governor.clone());
+    let background = UpstreamCalls::new(directory.clone(), shared.clone());
+    let playback = UpstreamCalls::new(directory.clone(), shared);
     let result: Result<(), OrchestrationError> = background
         .call(
             &info,

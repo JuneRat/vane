@@ -29,6 +29,7 @@ use std::{
 
 use crate::credentials::{CredentialStore, CredentialStoreError, Credentials, StoredCredentials};
 use crate::driver::{DriverError, DriverRegistry, ErrorKind};
+use crate::quota::{CooldownWrite, QuotaGovernor};
 use async_trait::async_trait;
 use time::OffsetDateTime;
 use tokio::sync::Mutex as AsyncMutex;
@@ -76,8 +77,6 @@ pub struct OrchestratorConfig {
     pub persist_attempts: u32,
     /// Backoff between persistence retries.
     pub persist_backoff: Duration,
-    /// Cooldown written on a playback `429` (pauses background sync).
-    pub sync_cooldown: Duration,
 }
 
 impl Default for OrchestratorConfig {
@@ -88,7 +87,6 @@ impl Default for OrchestratorConfig {
             retry_backoff: Duration::from_millis(500),
             persist_attempts: 5,
             persist_backoff: Duration::from_millis(200),
-            sync_cooldown: Duration::from_secs(30 * 60),
         }
     }
 }
@@ -148,6 +146,14 @@ enum RefreshReason {
     Rejected(Credentials),
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct RefreshRefusal {
+    incident: uuid::Uuid,
+    refresh_until: OffsetDateTime,
+    sync_until: OffsetDateTime,
+    sync_write: Option<CooldownWrite>,
+}
+
 /// Received tokens pending database persistence, keyed by account and their
 /// input version. The journal protects this state across process restarts.
 #[derive(Clone, PartialEq, Eq)]
@@ -186,6 +192,8 @@ pub struct TokenOrchestrator {
     pending: Arc<Mutex<HashMap<AccountId, PendingPersist>>>,
     refreshes: Arc<vane_jobs::RunRegistry>,
     journal: Option<Arc<dyn RotationJournal>>,
+    governor: Arc<QuotaGovernor>,
+    refusals: Arc<Mutex<HashMap<AccountId, RefreshRefusal>>>,
 }
 
 impl std::fmt::Debug for TokenOrchestrator {
@@ -204,6 +212,7 @@ impl TokenOrchestrator {
         drivers: DriverRegistry,
         directory: Arc<dyn AccountDirectory>,
         control: Option<Arc<dyn RefreshControl>>,
+        governor: Arc<QuotaGovernor>,
         cfg: OrchestratorConfig,
     ) -> Self {
         Self {
@@ -216,12 +225,19 @@ impl TokenOrchestrator {
             refreshes: Arc::new(vane_jobs::RunRegistry::default()),
             journal: None,
             control,
+            governor,
+            refusals: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
     pub fn with_control(mut self, control: Arc<dyn RefreshControl>) -> Self {
         self.control = Some(control);
         self
+    }
+
+    /// All callers share this service's account resource governor.
+    pub fn governor(&self) -> Arc<QuotaGovernor> {
+        Arc::clone(&self.governor)
     }
     /// Load only the encrypted adapter's checked records, before any refresh.
     pub fn with_journal(
@@ -290,6 +306,7 @@ impl TokenOrchestrator {
         let lock = self.account_lock(account_id);
         let serialised = lock.lock().await;
         self.ensure_usable(account_id).await?;
+        self.persist_refresh_refusal(account_id).await?;
         if let Some(buffered) = self.try_persist_pending(account_id).await? {
             return Ok(buffered);
         }
@@ -423,10 +440,8 @@ impl TokenOrchestrator {
                         }
                         continue;
                     }
-                    let until = OffsetDateTime::now_utc() + duration(self.cfg.refresh_cooldown);
-                    self.directory
-                        .set_refresh_cooldown(account_id, Some(until))
-                        .await?;
+                    let until = self.record_refresh_refusal(account_id, OffsetDateTime::now_utc());
+                    self.persist_refresh_refusal(account_id).await?;
                     tracing::warn!(account = %account_id, %until, "40140117 with unchanged token_version: real throttling, refresh channel cooled down");
                     return Err(OrchestrationError::InCooldown {
                         until,
@@ -491,14 +506,78 @@ impl TokenOrchestrator {
         }
     }
 
-    /// Write the sync-channel cooldown (playback `429` pauses background sync).
-    pub async fn pause_sync(&self, account_id: AccountId) -> AccountResult<()> {
-        let until = OffsetDateTime::now_utc() + duration(self.cfg.sync_cooldown);
-        self.directory.extend_sync_cooldown(account_id, until).await
+    fn record_refresh_refusal(
+        &self,
+        account: AccountId,
+        observed: OffsetDateTime,
+    ) -> OffsetDateTime {
+        let mut refresh_until = observed + duration(self.cfg.refresh_cooldown);
+        let limits = self.governor.limits(account).unwrap_or_default();
+        let mut sync_until = observed + time::Duration::seconds(limits.sync_cooldown_secs() as i64);
+        let mut refusals = self.refusals.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = refusals.get(&account);
+        if let Some(previous) = previous {
+            refresh_until = refresh_until.max(previous.refresh_until);
+            sync_until = sync_until.max(previous.sync_until);
+        }
+        let sync_write = self
+            .governor
+            .hold_refresh_sync_until(account, sync_until)
+            .or_else(|| previous.and_then(|p| p.sync_write.clone()));
+        refusals.insert(
+            account,
+            RefreshRefusal {
+                incident: uuid::Uuid::now_v7(),
+                refresh_until,
+                sync_until,
+                sync_write,
+            },
+        );
+        refresh_until
     }
 
-    pub(crate) fn refresh_cooldown_duration(&self) -> Duration {
-        self.cfg.refresh_cooldown
+    /// Retry the original incident, including after caller cancellation or a
+    /// storage error. Acknowledgement is conditional on the exact saved event.
+    pub async fn persist_refresh_refusal(&self, account: AccountId) -> AccountResult<()> {
+        let pending = self
+            .refusals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&account)
+            .cloned();
+        let Some(pending) = pending else {
+            return Ok(());
+        };
+        self.directory
+            .extend_refresh_refusal(account, pending.refresh_until, pending.sync_until)
+            .await?;
+        let mut refusals = self.refusals.lock().unwrap_or_else(|e| e.into_inner());
+        if refusals
+            .get(&account)
+            .is_some_and(|current| current.incident == pending.incident)
+        {
+            if let Some(write) = &pending.sync_write {
+                self.governor.acknowledge_cooldown(write);
+            }
+            refusals.remove(&account);
+        }
+        Ok(())
+    }
+
+    /// Background and shutdown retry path for paired incident writes.
+    pub async fn persist_refresh_refusals(&self) {
+        let accounts: Vec<_> = self
+            .refusals
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .copied()
+            .collect();
+        for account in accounts {
+            if let Err(error) = self.persist_refresh_refusal(account).await {
+                tracing::warn!(%account, %error, "persisting refresh refusal failed");
+            }
+        }
     }
 
     /// The pair last handed out was refused with `AuthExpired` although it
@@ -529,6 +608,13 @@ impl TokenOrchestrator {
         if self.drivers.get(info.driver_kind()).is_none() {
             return Err(OrchestrationError::NoDriver(info.driver_kind()));
         }
+        self.governor
+            .configure_versioned(account_id, info.quota_revision(), info.limits());
+        self.governor.seed_cooldowns(
+            account_id,
+            info.sync_cooldown_until(),
+            info.playback_cooldown_until(),
+        );
         Ok(())
     }
 
@@ -609,6 +695,7 @@ impl TokenOrchestrator {
             return Err(OrchestrationError::AdmissionDenied);
         }
         self.ensure_usable(account_id).await?;
+        self.persist_refresh_refusal(account_id).await?;
         let buffered = self.try_persist_pending(account_id).await?;
         let latest = if let Some((credentials, token_version)) = buffered {
             match &reason {
@@ -681,15 +768,14 @@ impl TokenOrchestrator {
                 kind: ErrorKind::RefreshThrottled,
                 ..
             }) => {
+                let observed = OffsetDateTime::now_utc();
                 // Re-read: if someone else advanced the version, adopt theirs.
                 let after = self.store.load(account_id).await?;
                 if after.token_version() != latest.token_version() {
                     return Ok(after.into_parts());
                 }
-                let until = OffsetDateTime::now_utc() + duration(self.cfg.refresh_cooldown);
-                self.directory
-                    .set_refresh_cooldown(account_id, Some(until))
-                    .await?;
+                let until = self.record_refresh_refusal(account_id, observed);
+                self.persist_refresh_refusal(account_id).await?;
                 tracing::warn!(account = %account_id, %until, "refresh throttled with unchanged token_version: cooled down");
                 return Err(OrchestrationError::InCooldown {
                     until,

@@ -207,12 +207,16 @@ impl AccountDirectory for MockDirectory {
     ) -> vane_cloud::account::AccountResult<Option<OffsetDateTime>> {
         Ok(*self.refresh_cooldown.lock().unwrap())
     }
-    async fn set_refresh_cooldown(
+    async fn extend_refresh_refusal(
         &self,
         _id: AccountId,
-        until: Option<OffsetDateTime>,
+        refresh_until: OffsetDateTime,
+        sync_until: OffsetDateTime,
     ) -> vane_cloud::account::AccountResult<()> {
-        *self.refresh_cooldown.lock().unwrap() = until;
+        let mut refresh = self.refresh_cooldown.lock().unwrap();
+        let mut sync = self.sync_cooldown.lock().unwrap();
+        *refresh = Some(refresh.map_or(refresh_until, |u| u.max(refresh_until)));
+        *sync = Some(sync.map_or(sync_until, |u| u.max(sync_until)));
         Ok(())
     }
     async fn extend_sync_cooldown(
@@ -296,6 +300,7 @@ pub struct MockDriver {
     pub download_calls: Mutex<Vec<String>>,
     pub refresh_calls: Mutex<Vec<String>>,
     pub refresh_delay: Mutex<Duration>,
+    pub refresh_release: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
     /// Runs inside `refresh` before the scripted answer is produced.
     pub on_refresh: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// Optional listing behaviour (root-only tree); `None` lists empty.
@@ -489,6 +494,10 @@ impl StorageDriver for MockDriver {
         };
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
+        }
+        let release = self.refresh_release.lock().unwrap().clone();
+        if let Some(release) = release {
+            release.acquire().await.unwrap().forget();
         }
         let entries = if d.as_str() == "0" {
             entries

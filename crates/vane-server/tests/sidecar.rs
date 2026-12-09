@@ -342,18 +342,11 @@ fn fixture(upstream: &str, kind: ServerKind) -> Fixture {
         drivers.clone(),
         dir.clone(),
         None,
+        Arc::new(QuotaGovernor::new(ManualClock::shared())),
         OrchestratorConfig::default(),
     ));
     let resolver = Arc::new(
-        DirectLinkResolver::new(
-            lookup,
-            dir,
-            tokens,
-            drivers,
-            Arc::new(QuotaGovernor::new(ManualClock::shared())),
-            ResolverConfig::default(),
-        )
-        .unwrap(),
+        DirectLinkResolver::new(lookup, dir, tokens, drivers, ResolverConfig::default()).unwrap(),
     );
     let route = MediaServerRoute {
         id: MediaServerId::generate(),

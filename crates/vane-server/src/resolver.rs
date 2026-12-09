@@ -33,7 +33,7 @@ use vane_core::{
 use vane_db::rows::fail_closed_select;
 use vane_drivers::DriverRegistry;
 use vane_proxy::{LinkResolver, ResolveError, ResolveRequest, ResolvedLink};
-use vane_sync::{Channel, QuotaGovernor, domain_of};
+use vane_sync::{Channel, domain_of};
 
 use crate::{
     AccountDirectory, AccountInfo, ManagedLookup, Result, TokenOrchestrator,
@@ -240,7 +240,6 @@ impl DirectLinkResolver {
         directory: Arc<dyn AccountDirectory>,
         orchestrator: Arc<TokenOrchestrator>,
         drivers: DriverRegistry,
-        governor: Arc<QuotaGovernor>,
         cfg: ResolverConfig,
     ) -> Result<Self> {
         let cache = Cache::builder()
@@ -251,11 +250,7 @@ impl DirectLinkResolver {
             lookup,
             deps: Arc::new(FetchDeps {
                 directory: Arc::clone(&directory),
-                upstream: UpstreamCalls::new(
-                    directory,
-                    orchestrator.service(),
-                    Arc::clone(&governor),
-                ),
+                upstream: UpstreamCalls::new(directory, orchestrator.service()),
                 drivers,
                 cache,
                 inflight: Arc::new(Mutex::new(HashMap::new())),

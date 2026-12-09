@@ -42,6 +42,9 @@ async fn encrypted_recovery_replays_real_postgres_cas_after_write_timeout() {
         drivers.clone(),
         directory.clone(),
         Some(locks.clone()),
+        Arc::new(vane_cloud::quota::QuotaGovernor::new(
+            vane_cloud::quota::SystemClock::shared(),
+        )),
         OrchestratorConfig {
             persist_attempts: 1,
             ..Default::default()
@@ -72,6 +75,9 @@ async fn encrypted_recovery_replays_real_postgres_cas_after_write_timeout() {
         drivers,
         directory,
         Some(locks.clone()),
+        Arc::new(vane_cloud::quota::QuotaGovernor::new(
+            vane_cloud::quota::SystemClock::shared(),
+        )),
         OrchestratorConfig::default(),
     )
     .with_recovery(root.path(), key)

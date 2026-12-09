@@ -306,6 +306,7 @@ pub struct CooldownObservation {
 struct PendingCooldown {
     incident: Uuid,
     until: OffsetDateTime,
+    paired_refresh: bool,
 }
 
 /// GCRA with burst 1: `tat` is when the next slot opens.
@@ -488,6 +489,7 @@ impl Breaker {
         self.pending_cooldown = Some(PendingCooldown {
             incident: self.generation,
             until,
+            paired_refresh: false,
         });
     }
 
@@ -611,12 +613,15 @@ fn pending_cooldowns(account: AccountId, a: &Acct) -> Vec<CooldownWrite> {
     [(Domain::Sync, &a.sync), (Domain::Playback, &a.playback)]
         .into_iter()
         .filter_map(|(domain, b)| {
-            b.pending_cooldown.as_ref().map(|p| CooldownWrite {
-                account,
-                domain,
-                incident: p.incident,
-                until: p.until,
-            })
+            b.pending_cooldown
+                .as_ref()
+                .filter(|p| !p.paired_refresh)
+                .map(|p| CooldownWrite {
+                    account,
+                    domain,
+                    incident: p.incident,
+                    until: p.until,
+                })
         })
         .collect()
 }
@@ -1196,12 +1201,31 @@ impl QuotaGovernor {
     /// observations, including after restart, neither renew it nor replace an
     /// unconfirmed incident. A real 429 still creates its own generation.
     pub fn pause_sync_until(&self, account: AccountId, until: OffsetDateTime) {
+        let _ = self.pause_sync_until_inner(account, until, false);
+    }
+
+    /// Keep observation protection while the Token service owns the paired
+    /// refresh/sync write. Generic sync-only sinks must never commit half of it.
+    pub(crate) fn hold_refresh_sync_until(
+        &self,
+        account: AccountId,
+        until: OffsetDateTime,
+    ) -> Option<CooldownWrite> {
+        self.pause_sync_until_inner(account, until, true)
+    }
+
+    fn pause_sync_until_inner(
+        &self,
+        account: AccountId,
+        until: OffsetDateTime,
+        paired_refresh: bool,
+    ) -> Option<CooldownWrite> {
         let now_wall = OffsetDateTime::now_utc();
         let Ok(remaining) = Duration::try_from(until - now_wall) else {
-            return;
+            return None;
         };
         if remaining.is_zero() {
-            return;
+            return None;
         }
         let mut accts = self.lock();
         let now = self.clock.now();
@@ -1209,7 +1233,7 @@ impl QuotaGovernor {
             .entry(account)
             .or_insert_with(|| Acct::new(RateLimits::default()));
         if a.sync.wall_until.is_some_and(|current| current >= until) {
-            return;
+            return None;
         }
         let b = &mut a.sync;
         b.generation = Uuid::now_v7();
@@ -1222,8 +1246,16 @@ impl QuotaGovernor {
         b.pending_cooldown = Some(PendingCooldown {
             incident: b.generation,
             until,
+            paired_refresh,
         });
+        let write = CooldownWrite {
+            account,
+            domain: Domain::Sync,
+            incident: b.generation,
+            until,
+        };
         a.dirty = true;
+        Some(write)
     }
 
     /// Breaker state of one domain.
@@ -2286,6 +2318,36 @@ mod tests {
             0.5,
             "explicit clearing does not undo AIMD"
         );
+    }
+
+    #[tokio::test]
+    async fn paired_refresh_deadline_is_protected_from_sync_only_sinks_and_stale_reads() {
+        let g = gov(&ManualClock::shared());
+        let a = acct();
+        let until = OffsetDateTime::now_utc() + time::Duration::seconds(317);
+        let owner = g.hold_refresh_sync_until(a, until).unwrap();
+        let sink = CooldownRecorder::default();
+        assert_eq!(g.flush_cooldowns(&sink).await, 0);
+        assert!(sink.writes.lock().unwrap().is_empty());
+        assert!(g.pending_cooldowns(a).is_empty());
+        let stale = g.observe_cooldowns(a);
+        g.align_cooldowns(g.observe_cooldowns(a), None, None);
+        assert_eq!(g.breaker_state(a, Domain::Sync), BreakerState::Open);
+        g.acknowledge_cooldown(&owner);
+        g.align_cooldowns(stale, None, None);
+        assert_eq!(g.breaker_state(a, Domain::Sync), BreakerState::Open);
+        g.align_cooldowns(g.observe_cooldowns(a), None, None);
+        assert_eq!(g.breaker_state(a, Domain::Sync), BreakerState::HalfOpen);
+        assert_eq!(g.factor(a, Domain::Sync), 1.0);
+
+        let newer = g
+            .hold_refresh_sync_until(a, until + time::Duration::seconds(10))
+            .unwrap();
+        g.on_rate_limited(a, Domain::Sync);
+        let quota = g.pending_cooldowns(a);
+        g.acknowledge_cooldown(&newer);
+        assert_eq!(g.pending_cooldowns(a), quota);
+        assert_eq!(g.factor(a, Domain::Sync), 0.5);
     }
 
     #[derive(Default)]

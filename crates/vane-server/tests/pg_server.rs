@@ -224,6 +224,7 @@ async fn pg_lookup_fails_closed_across_accounts_and_directory_writes_land() {
         },
         Arc::clone(&directory) as Arc<dyn AccountDirectory>,
         Some(vane_db::PgLockManager::new(&pool)),
+        Arc::new(QuotaGovernor::new(SystemClock::shared())),
         OrchestratorConfig {
             retry_backoff: Duration::from_millis(5),
             persist_backoff: Duration::from_millis(5),
@@ -239,7 +240,6 @@ async fn pg_lookup_fails_closed_across_accounts_and_directory_writes_land() {
             reg.register(Arc::clone(&driver) as Arc<dyn StorageDriver>);
             reg
         },
-        Arc::new(QuotaGovernor::new(SystemClock::shared())),
         ResolverConfig::default(),
     )
     .unwrap();
@@ -297,18 +297,10 @@ async fn pg_lookup_fails_closed_across_accounts_and_directory_writes_land() {
     assert_eq!(driver.download_calls().len(), 1);
 
     // Directory writes land in account_quota_states / accounts.
-    let orchestrator = TokenOrchestrator::new(
-        Arc::new(PgCredentialStore::new(pool.clone(), Arc::clone(&key))),
-        {
-            let mut reg = DriverRegistry::empty();
-            reg.register(Arc::clone(&driver) as Arc<dyn StorageDriver>);
-            reg
-        },
-        Arc::clone(&directory) as Arc<dyn AccountDirectory>,
-        Some(vane_db::PgLockManager::new(&pool)),
-        OrchestratorConfig::default(),
-    );
-    orchestrator.pause_sync(a1.id()).await.unwrap();
+    directory
+        .extend_sync_cooldown(a1.id(), now() + time::Duration::minutes(30))
+        .await
+        .unwrap();
     let q = accounts::quota_state(&pool, a1.id())
         .await
         .unwrap()
@@ -326,8 +318,7 @@ async fn pg_lookup_fails_closed_across_accounts_and_directory_writes_land() {
         directory.info(a1.id()).await.unwrap().limits().list_qps(),
         100.0
     );
-    directory
-        .set_refresh_cooldown(a1.id(), Some(now()))
+    accounts::set_refresh_cooldown(&pool, a1.id(), Some(now()))
         .await
         .unwrap();
     assert!(
@@ -368,6 +359,7 @@ async fn pg_token_orchestrator_refreshes_once_under_the_advisory_lock() {
         },
         directory,
         Some(locks.clone()),
+        Arc::new(QuotaGovernor::new(SystemClock::shared())),
         OrchestratorConfig {
             retry_backoff: Duration::from_millis(5),
             persist_backoff: Duration::from_millis(5),
@@ -439,6 +431,7 @@ async fn token_refresh_returns_the_advisory_session_to_the_pool() {
         },
         MockDirectory::arc(vec![MockDirectory::active(a.id())]),
         Some(locks.clone()),
+        Arc::new(QuotaGovernor::new(SystemClock::shared())),
         OrchestratorConfig {
             retry_backoff: Duration::from_millis(5),
             persist_backoff: Duration::from_millis(5),

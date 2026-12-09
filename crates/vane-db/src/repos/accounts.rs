@@ -371,8 +371,32 @@ pub async fn set_sync_cooldown(
     Ok(())
 }
 
-/// Set or clear the refresh-channel cooldown (`40140117`); see
-/// [`set_sync_cooldown`].
+/// Atomically extend both deadlines of a confirmed refresh refusal without
+/// shortening newer values or touching playback, windows or credentials.
+pub async fn extend_refresh_refusal(
+    pool: &PgPool,
+    id: AccountId,
+    refresh_until: OffsetDateTime,
+    sync_until: OffsetDateTime,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO account_quota_states (account_id, refresh_cooldown_until, sync_cooldown_until)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (account_id) DO UPDATE SET
+           refresh_cooldown_until = GREATEST(account_quota_states.refresh_cooldown_until, EXCLUDED.refresh_cooldown_until),
+           sync_cooldown_until = GREATEST(account_quota_states.sync_cooldown_until, EXCLUDED.sync_cooldown_until),
+           updated_at = NOW()",
+    )
+    .bind(id.as_uuid())
+    .bind(refresh_until)
+    .bind(sync_until)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Explicit replacement/clearing; provider incident recording uses
+/// [`extend_refresh_refusal`] instead.
 pub async fn set_refresh_cooldown(
     pool: &PgPool,
     id: AccountId,
