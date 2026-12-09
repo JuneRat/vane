@@ -110,7 +110,7 @@ def bundle(output, image, version, revision):
             dest = root / spec
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(json.dumps(render_compose(spec, image), indent=2) + "\n")
-        files = [".env.example", "AGENTS.md", "deploy/backup.py", "deploy/trigger_path.py",
+        files = [".env.example", "AGENTS.md", "deploy/backup.py", "deploy/backup_data.py", "deploy/trigger_path.py",
                  "deploy/fnos/init.sh", "deploy/fnos/.env.example"]
         files.extend(str(path.relative_to(ROOT)) for path in sorted((ROOT / "docs").glob("*.md")))
         files.extend(str(path.relative_to(ROOT)) for path in sorted((ROOT / "docs/examples").glob("*"))

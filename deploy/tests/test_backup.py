@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -10,7 +11,8 @@ from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("vane_backup", Path(__file__).parents[1] / "backup.py")
 backup = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(backup)
+with patch.object(sys, "path", [str(Path(__file__).parents[1]), *sys.path]):
+    spec.loader.exec_module(backup)
 
 
 class BackupIdentityInventory(unittest.TestCase):

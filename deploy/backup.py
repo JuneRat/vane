@@ -7,12 +7,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import signal
 import subprocess as sp
 import sys
 import tempfile
 import time
+from contextlib import ExitStack
+
+from backup_data import Snapshot, same_json
 
 # Use the live container's POSTGRES_* settings, including custom user/database.
 PG = ["docker", "compose", "exec", "-T", "postgres", "sh", "-ec",
@@ -42,7 +44,14 @@ RETRY_INVENTORY = "SELECT count(*) FROM library_request_retries"
 LOCAL_INTENT_INVENTORY = "SELECT count(*) FROM library_intent_dispositions"
 CREDENTIAL_AUTH_INVENTORY = "SELECT count(*) FROM credential_recovery_authorizations"
 CREDENTIAL_DISPOSITION_INVENTORY = "SELECT jsonb_build_object('preparations',(SELECT count(*) FROM credential_recovery_preparations),'archive_attempts',(SELECT count(*) FROM credential_recovery_archive_attempts),'completions',(SELECT count(*) FROM credential_recovery_completions))"
+CREDENTIAL_REFERENCE_INVENTORY = """
+SELECT jsonb_build_object(
+ 'preparations', (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',id,'account_id',account_id,'epoch',epoch,'review_hash',review_hash,'snapshot_hash',snapshot_hash) ORDER BY id),'[]'::jsonb) FROM credential_recovery_preparations),
+ 'archive_attempts', (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',id,'account_id',account_id,'epoch',epoch,'preparation_id',preparation_id,'ordinal',ordinal,'review_hash',review_hash,'snapshot_hash',snapshot_hash) ORDER BY preparation_id,ordinal),'[]'::jsonb) FROM credential_recovery_archive_attempts),
+ 'completions', (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',id,'account_id',account_id,'epoch',epoch,'preparation_id',preparation_id,'final_attempt_id',final_attempt_id,'review_hash',review_hash,'snapshot_hash',snapshot_hash) ORDER BY id),'[]'::jsonb) FROM credential_recovery_completions))
+"""
 KEY_FILES = {"file": ("master.key", 32), "passphrase": ("master.salt", 16)}
+MAX_MANIFEST_BYTES = 64 * 1024 * 1024
 IDENTITIES_INVENTORY = "SELECT count(*) FROM public.account_115_identities"
 SETTINGS_INVENTORY = "SELECT COALESCE(jsonb_object_agg(key, value), '{}'::jsonb) FROM public.application_settings"
 ORGANIZER_TABLES = (
@@ -70,7 +79,7 @@ def checksum(path):
     return digest.hexdigest()
 
 
-def dump_snapshot(archive):
+def dump_snapshot(archive, paired=False):
     # Keep the exporting session open until pg_dump has finished using its snapshot.
     with sp.Popen(PG + PSQL, stdin=sp.PIPE, stdout=sp.PIPE, text=True) as session:
         try:
@@ -133,6 +142,10 @@ def dump_snapshot(archive):
                 session.stdin.write(CREDENTIAL_DISPOSITION_INVENTORY + ";\n")
                 session.stdin.flush()
                 inventory["credential_dispositions"] = json.loads(session.stdout.readline())
+                if paired:
+                    session.stdin.write(CREDENTIAL_REFERENCE_INVENTORY + ";\n")
+                    session.stdin.flush()
+                    inventory["credential_references"] = json.loads(session.stdout.readline())
             with archive.open("xb") as out:
                 sp.run(PG + ["pg_dump", "-Fc", "--snapshot", snapshot], stdout=out, check=True)
         finally:
@@ -143,18 +156,40 @@ def dump_snapshot(archive):
     return inventory
 
 
-def create(parent):
+def create(parent, data_snapshot=None, key_mode=None):
+    if data_snapshot is None:
+        if key_mode is not None:
+            raise ValueError("key mode is only accepted with an explicit data snapshot")
+        return create_bundle(parent)
+    if key_mode not in ("file", "env", "passphrase"):
+        raise ValueError("an explicit key mode is required with a data snapshot")
+    with Snapshot(data_snapshot) as snapshot:
+        if os.path.commonpath([snapshot.path.resolve(), parent.resolve()]) == str(snapshot.path.resolve()):
+            raise ValueError("backup parent must be outside the data snapshot")
+        return create_bundle(parent, snapshot, key_mode)
+
+
+def create_bundle(parent, snapshot=None, key_mode=None):
     parent.mkdir(parents=True, exist_ok=True)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     bundle = Path(tempfile.mkdtemp(prefix=f"vane-backup-{stamp}-", dir=parent))
     try:
-        keys = bundle / "keys"
-        keys.mkdir()
-        mode = sp.check_output(VANE + ["sh", "-ec", """
+        if snapshot is not None:
+            keys = bundle / "data"
+            entries = snapshot.copy(keys)
+            mode = key_mode
+            if mode in KEY_FILES:
+                name, length = KEY_FILES[mode]
+                if not any(e["path"] == name and e["kind"] == "file" and e["size"] == str(length) for e in entries):
+                    raise ValueError("data snapshot lacks the required key or salt file")
+        else:
+            keys = bundle / "keys"
+            keys.mkdir()
+            mode = sp.check_output(VANE + ["sh", "-ec", """
             case "${VANE_MASTER_KEY:-}" in
                 '') echo file ;; hex:*|base64:*) echo env ;; *) echo passphrase ;;
             esac"""], text=True).strip()
-        if mode != "env":
+        if snapshot is None and mode != "env":
             name, length = KEY_FILES[mode]
             with (keys / name).open("xb") as out:
                 sp.run(VANE + ["sh", "-ec", 'cat "$VANE_DATA_DIR/$1"', "sh", name],
@@ -162,16 +197,36 @@ def create(parent):
             if (keys / name).stat().st_size != length:
                 raise ValueError(f"invalid {name} length")
         archive = bundle / "vane.dump"
-        inventory = dump_snapshot(archive)
-        manifest = {"format": 1, "key_mode": mode, "inventory": inventory,
+        inventory = dump_snapshot(archive, paired=True) if snapshot is not None else dump_snapshot(archive)
+        manifest = {"format": 2 if snapshot is not None else 1, "key_mode": mode, "inventory": inventory,
                     "recovery_preparation_required": True,
                     "dump_sha256": checksum(archive)}
+        if snapshot is not None:
+            snapshot.inspect()
+            with Snapshot(keys) as copied:
+                copied.verify(entries)
+            manifest["data_snapshot"] = {"entries": entries}
+        with archive.open("rb") as completed:
+            os.fsync(completed.fileno())
         # A manifest is the completion marker; readers cannot consume a partial backup.
         pending = bundle / "manifest.tmp"
-        pending.write_text(json.dumps(manifest, indent=2) + "\n")
+        encoded = json.dumps(manifest, indent=2) + "\n"
+        if len(encoded.encode()) > MAX_MANIFEST_BYTES:
+            raise ValueError("backup manifest exceeds byte budget")
+        with pending.open("x") as out:
+            out.write(encoded)
+            out.flush()
+            os.fsync(out.fileno())
         pending.rename(bundle / "manifest.json")
+        fd = os.open(bundle, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
     except BaseException:
-        shutil.rmtree(bundle)
+        # Keep partial output for inspection. A directory inode alone cannot
+        # prove that every child still belongs to us after a concurrent change.
+        print(f"Incomplete backup retained at {bundle}", file=sys.stderr)
         raise
     if mode != "file":
         print("Keep the original VANE_MASTER_KEY separately for recovery.", file=sys.stderr)
@@ -199,11 +254,42 @@ def recovery_env(mode, keys):
 
 
 def drill(bundle, image):
-    manifest = json.loads((bundle / "manifest.json").read_text())
+    with ExitStack() as stack:
+        return drill_bundle(bundle, image, stack)
+
+
+def drill_bundle(bundle, image, stack):
+    with (bundle / "manifest.json").open("rb") as src:
+        raw = src.read(MAX_MANIFEST_BYTES + 1)
+    if len(raw) > MAX_MANIFEST_BYTES:
+        raise ValueError("backup manifest exceeds byte budget")
+    def unique_fields(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate backup manifest field")
+            result[key] = value
+        return result
+
+    manifest = json.loads(raw, object_pairs_hook=unique_fields)
     archive = bundle / "vane.dump"
-    if manifest["format"] != 1 or checksum(archive) != manifest["dump_sha256"]:
+    if not isinstance(manifest, dict) or type(manifest.get("format")) is not int or manifest["format"] not in (1, 2) or checksum(archive) != manifest.get("dump_sha256"):
         raise ValueError("backup format or archive checksum mismatch")
-    keys = (bundle / "keys").resolve(strict=True)
+    if manifest.get("key_mode") not in ("file", "env", "passphrase") or not isinstance(manifest.get("inventory"), dict) or not isinstance(manifest["inventory"].get("migrations"), dict):
+        raise ValueError("invalid backup key mode or inventory")
+    paired = manifest["format"] == 2
+    if paired:
+        if set(manifest) != {"format", "key_mode", "inventory", "recovery_preparation_required", "dump_sha256", "data_snapshot"} or manifest["recovery_preparation_required"] is not True:
+            raise ValueError("invalid paired backup manifest")
+        if not isinstance(manifest["data_snapshot"], dict) or set(manifest["data_snapshot"]) != {"entries"}:
+            raise ValueError("invalid paired data snapshot manifest")
+        keys = (bundle / "data").absolute()
+        snapshot = stack.enter_context(Snapshot(keys))
+        snapshot.verify(manifest["data_snapshot"]["entries"])
+    else:
+        if "data_snapshot" in manifest:
+            raise ValueError("legacy backup cannot declare a paired data snapshot")
+        keys = (bundle / "keys").resolve(strict=True)
     env = recovery_env(manifest["key_mode"], keys)
     # Fresh anonymous volume, no published ports, no external route or production mounts.
     pg = sp.check_output(["docker", "create", "--network", "none", "--log-driver", "none",
@@ -266,15 +352,20 @@ def drill(bundle, image):
         if "37" in restored["migrations"]:
             restored["credential_dispositions"] = json.loads(sp.check_output(
                 db + PSQL + ["-U", "postgres", "-c", CREDENTIAL_DISPOSITION_INVENTORY]))
-        if restored != manifest["inventory"]:
+            if paired:
+                restored["credential_references"] = json.loads(sp.check_output(
+                    db + PSQL + ["-U", "postgres", "-c", CREDENTIAL_REFERENCE_INVENTORY]))
+        if not same_json(restored, manifest["inventory"]):
             raise ValueError("restored migrations or record counts differ from the backup snapshot")
-        if any(restored.get("credential_dispositions", {}).values()):
+        if not paired and any(restored.get("credential_dispositions", {}).values()):
             raise ValueError("credential recovery references require a paired data snapshot and file verification")
         sp.run(["docker", "run", "--rm", "--no-healthcheck", "--network", f"container:{pg}",
                 "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{keys}:/data:ro",
                 "-e", "VANE_DATABASE_URL=postgres://postgres@127.0.0.1/postgres",
                 "-e", "VANE_DATA_DIR=/data", "-e", "VANE_MASTER_KEY",
                 image, "verify-restore"], env=env, check=True)
+        if paired:
+            snapshot.verify(manifest["data_snapshot"]["entries"])
         print(f"Restore verified: migrations {', '.join(sorted(restored['migrations'], key=int))}, "
               f"{restored['sync_tasks']} tasks, {restored['account_event_sources']} event sources, "
               f"{restored['task_event_jobs']} event jobs, {restored['task_prewarm']} prewarm records, "
@@ -286,14 +377,17 @@ def drill(bundle, image):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("create", help="create a private backup directory").add_argument("parent", type=Path)
+    creation = commands.add_parser("create", help="create a private backup directory")
+    creation.add_argument("parent", type=Path)
+    creation.add_argument("--data-snapshot", type=Path, help="quiescent, independent /data snapshot; never stop or modify the source")
+    creation.add_argument("--key-mode", choices=("file", "env", "passphrase"), help="required with --data-snapshot; no live core inspection")
     restore = commands.add_parser("drill", help="verify a backup in a disposable PostgreSQL 18 instance")
     restore.add_argument("bundle", type=Path)
     restore.add_argument("--image", default="vane:local", help="Vane image containing verify-restore")
     args = parser.parse_args()
     os.umask(0o077)
     if args.command == "create":
-        create(args.parent)
+        create(args.parent, args.data_snapshot, args.key_mode)
     else:
         drill(args.bundle, args.image)
 

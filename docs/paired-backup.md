@@ -1,0 +1,45 @@
+# 数据库与凭据数据盘成套备份
+
+2026-12-10，本地原型工具增量。用于包含 0037 凭据准备、复制尝试或完成回执的部署；完整恢复和候选镜像演练的状态见[项目状态](status.md)。原媒体目录仍需独立快照。
+
+## 输入与停写范围
+
+`deploy/backup.py create` 增加 `--data-snapshot PATH --key-mode file|env|passphrase`。输入必须是由操作者明确提供的、已停写且与当前待 dump 数据库配套的独立 `/data` 快照。该工具不停止 core，不检查在线 core 的密钥配置，也不把拷贝一个正在变化的目录当成一致快照。
+
+先停止所有使用该数据库和 `/data` 的 core/all 进程及其他写入者，完成配套数据盘快照；保持数据库业务停写至备份结束。备份目录必须位于快照之外。Compose 的 PostgreSQL 服务可以继续运行；工具仍从当前 Compose `postgres` 的 `POSTGRES_USER` / `POSTGRES_DB` 取得连接，不选择其他数据库。
+
+```bash
+python3 deploy/backup.py create /private/backups \
+  --data-snapshot /private/snapshots/vane-data \
+  --key-mode file
+python3 deploy/backup.py drill /private/backups/vane-backup-... \
+  --image <已固定且包含对应恢复功能的镜像>
+```
+
+`file` 保存快照中的 32 字节 `master.key`；`passphrase` 保存 16 字节 `master.salt`，原口令单独保管；`env` 的原 `hex:` / `base64:` 主密钥也单独保管。drill 使用原 `VANE_MASTER_KEY` 环境值或终端隐式输入口令，清单不保存环境密钥或口令。密钥模式由操作者明确指定，不能从停写快照推断在线配置。
+
+## format 2 清单与文件边界
+
+新 bundle 包含 `vane.dump`、完整 `data/` 和作为完成标记的 `manifest.json`。清单保存：
+
+- `format: 2`、密钥模式、dump SHA-256 和 `recovery_preparation_required: true`。
+- 同一 PostgreSQL export snapshot 中的迁移校验和、业务数量，以及 0037 三类回执的 ID、账号、epoch、准备/最终尝试引用、ordinal、review_hash 和 snapshot_hash。dump 使用该 export snapshot，不分别查询不同时点的引用。
+- 每个 `/data` 子项的相对路径、普通文件/目录类型和原权限模式；普通文件额外记录字符串字节数及完整 SHA-256。原 pending/tmp、空/部分/完整尝试、其他普通文件及空目录全部复制，不按文件名或完成状态筛掉恢复证据。
+
+复制固定源与目标目录 fd，子项使用 NOFOLLOW；文件使用 NONBLOCK 和 EXCL，避免链接或特殊文件替代与覆盖。最终根不跟随软链接，但根路径的祖先可以使用系统目录别名。拒绝软链接、硬链接、FIFO 等特殊项，以及超过 16384 项或 64 层的树。文件按 1 MiB 分块读取；清单最大 64 MiB。`/data` 应保持凭据/配置范围，媒体树使用独立快照。
+
+备份前后核对名字集合、字节、对象、owner、权限、长度和修改时间；同字节的新 inode 替代仍拒绝。子项原模式保留；凭据文件 owner 必须与其 `token-recovery` 目录一致，不能利用复制后的统一 owner 掩盖源端异常。目标 owner 是执行备份的身份，恢复部署须按运行身份授权目标盘，不能声称原 inode、owner 或时间在跨盘复制后相同。目录根采用私有权限，源字节及原对象保持。
+
+副本、目录、dump 和清单执行 fsync。源或副本变化、取消或任一步失败均返回失败并保留不完整 bundle，方便检查；工具不递归删除可能混入的外来文件。没有完成标记的目录不能作为备份成功。清单及 dump 需存放在受保护的私有位置；摘要用于配套核对，不能替代备份来源的可信保管。
+
+## 隔离 drill 与实际恢复
+
+format 2 drill 在创建 Docker 对象前核对完整数据盘清单。清单路径只参与比对，不作为读取/写入路径；重复字段、错误 JSON 类型、遗漏、增加或摘要不符均拒绝。随后在无发布端口、无外部路由的新 PostgreSQL 匿名卷实际 `pg_restore`，从还原后的迁移读取三类审计及引用，精确比较后才运行候选镜像的只读 `verify-restore`。
+
+候选使用当前 uid:gid，将 bundle 的 `data` 只读挂载到 `/data`，仅共享隔离 PostgreSQL 的网络；不挂载生产数据或媒体目录。结束后再核对全部配套文件。只读校验还会经过实际凭据密文/AAD、catalogue、前缀及终态依据检查；部分副本保留，不自动续写或结算。
+
+原 format 1 的数据库加 key-only 备份仍可读取；当实际还原库存在任何 0037 准备/尝试/完成引用时拒绝 key-only drill，即使清单遗漏了数量也不能绕过。format 1 不能通过附加 `data_snapshot` 伪装为成套备份。
+
+drill 不准备新 epoch、不重新授权、不执行归档/结算，也不开放后台。实际恢复必须按[恢复顺序](recovery-admission.md#恢复顺序)生成并保存新的 restore-id，在启动前持久准备；备份里的旧 held/proof 继续作为历史。新代次需 fresh 同身份授权和当前文件核验，接续原准备或历史终态，再单独核验并明确开放。已有部分尝试保留，旧确认不能重放。媒体目录绑定和播放仍需配套验证。
+
+工具回归见[成套备份验证](validation/recovery-paired-backup-2026-12-10.md)。它不代表真实网盘、NAS 或真实实例切换通过。
