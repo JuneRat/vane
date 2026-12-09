@@ -1,6 +1,6 @@
 # NAS 管理 CLI
 
-更新日期：2026-12-08。手动触发使用持久请求；本批补齐稳定幂等键和请求查询、等待、取消，验证进度见[项目状态](status.md)。
+更新日期：2026-12-10。手动触发使用持久请求；本批补齐稳定幂等键和请求查询、等待、取消，验证进度见[项目状态](status.md)。
 
 `vane admin` 使用现有 all/core 的 Admin REST API，适合 NAS 定时任务和 SSH 运维。客户端只读取管理地址和 Admin Token，不启动监听器、不连接数据库、不读取主密钥或服务端 TOML，也不需要 115 App ID。源码构建或容器镜像须包含本批改动；完整命令帮助为 `vane admin help`。
 
@@ -25,6 +25,11 @@ docker compose exec -T vane vane admin playback-stats
 | 命令 | 现有 API / 行为 |
 | --- | --- |
 | `overview` / `nodes` / `playback-stats` | 查询总览、活跃代理节点、进程生命周期播放统计 |
+| `recovery status` / `recovery review` | 查询保护状态 / 核验整体恢复绑定和阻断项；核验建议 `--timeout-secs 120` |
+| `recovery admit EPOCH_UUID EVIDENCE_HASH` | 显式接受整体核验并开放后台写入；服务端重新核验与原子保存审计 |
+| `recovery files list [--task UUID] [--after UUID]` | 查询 WRITING/MOVING 意向，沿用受管文件稳定分页；不读取文件内容 |
+| `recovery files review FILE_UUID` | 按文件 ID 只读核验原路径与待移动目标，返回代次、证据摘要和允许动作 |
+| `recovery files dispose FILE_UUID EPOCH_UUID EVIDENCE_HASH ACTION` | 明确处置当前核验，ACTION 为 `retain_source`、`retain_target` 或 `abandon_intent`；只改登记并保留文件 |
 | `accounts list` / `accounts show UUID` | 查询账号及配额、事件摘要，输出不含网盘凭据 |
 | `servers list` / `servers show UUID` | 查询媒体实例与路由配置，输出不含 API Key |
 | `tasks list` / `tasks show UUID` | 查询任务、同步策略和运行摘要 |
@@ -48,6 +53,8 @@ docker compose exec -T vane vane admin playback-stats
 请求命令必须给 `--task`；列表可将上页的非空 `next_cursor` 作为下一页 `--after`。分页始终最新在前；列表包含该任务的各来源请求，不只包含手动来源。等待时核对任务、请求及已分配运行身份；状态取请求的 `state`，不会把 run=null 当作 404，也不会因运行已 COMPLETED 而抢先把未结算请求当作成功。
 
 运行筛选的 STATUS/MODE 使用领域规范值，如 `RUNNING`、`PAUSED_COOLDOWN`、`COMPLETED`、`ABORTED_ERROR`、`DELETE_FROZEN`、`CANCELLED` 及 `FULL`、`INCREMENTAL`、`PATH_TRIGGER`、`EVENT`、`FILE_REPAIR`。重复参数、未知参数、非法 UUID 或越界数字直接拒绝。
+
+本地意向处置先取消该任务的旧运行和非终态入库请求，按 [恢复契约](recovery-admission.md#未决本地意向的逐条核验与处置)选择本次允许的动作。客户端不自动选择动作或重试；回执丢失时使用原代次、摘要和动作查询已保存处置，服务端仍复核当前绑定与文件。处置成功后重新执行整体 review/admit；凭据 pending 等其他阻断项继续保护。
 
 正常请求在 stdout 输出一个紧凑 JSON 值，可交给 `jq`，保留 API 的字符串 ID 和大整数计数。客户端另对凭据字段及响应中回显的 Admin Token 脱敏。stderr 只输出固定错误、HTTP 状态及已知错误码，不打印远端错误消息、响应原文、请求地址或 Location。
 

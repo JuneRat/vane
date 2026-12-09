@@ -4,6 +4,8 @@ use serde_json::json;
 use uuid::Uuid;
 use vane_db::repos::{library_requests as requests, recovery};
 use vane_library::{State, Store};
+#[path = "recovery/local_intents.rs"]
+mod local_intents;
 
 async fn held_restart(pool: &PgPool, fx: Fixture) -> Fixture {
     assert!(
@@ -20,7 +22,23 @@ async fn held_restart(pool: &PgPool, fx: Fixture) -> Fixture {
     let driver = app.open115.clone();
     app.shutdown(Duration::from_secs(3)).await;
     drop(app);
-    let first = recovery::prepare(pool).await.unwrap();
+    // Closing a connection sends Terminate; PostgreSQL may release its session
+    // lease just after the client returns. Only retry that specific refusal.
+    let first = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match recovery::prepare(pool).await {
+                Ok(status) => break status,
+                Err(vane_db::DbError::Core(vane_core::CoreError::Invariant(error)))
+                    if error.0 == "stop all core/all processes before recovery preparation" =>
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(error) => panic!("recovery preparation failed: {error}"),
+            }
+        }
+    })
+    .await
+    .expect("stopped core must release its PostgreSQL maintenance lease");
     assert_eq!(recovery::prepare(pool).await.unwrap().epoch, first.epoch);
     let app = bootstrap_app(env.clone(), driver, storage.clone()).await;
     vane_server::library::suspend_for_test(&app).await;

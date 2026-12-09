@@ -47,4 +47,4 @@ STRM 指纹读取上限 4096 字节；字幕/NFO 下载上限 50 MiB，图片上
 
 修复选择由 library 受检构造并在 JSON 还原时再次校验：1–100 个不同非空 UUID、有效行版本，不接受调用方路径或远端 ID。Retry 排除 DELETED/DELETE_FROZEN；RebuildStrm 只允许 ACTIVE 视频且仅创建缺失 STRM。当前行、账号、任务、远端和本地占用在任务锁下复核，未知或陈旧选择不能继续。
 
-[旧备份恢复保护](recovery-admission.md)仍先于物化准入。恢复后的未决本地意向、未知整理写入和 pending 凭据日志继续阻断；本服务不能绕过保护自动重放或标成功。430004 与成功空 data 继续 Unknown；实际自动 unlink、消失目录处置及容量/NAS/长稳仍按独立后置范围处理。
+[旧备份恢复保护](recovery-admission.md)仍先于物化准入。恢复后的未决本地意向通过[逐条核验与明确处置](recovery-admission.md#未决本地意向的逐条核验与处置)处理；仅接受当前已证明的内容归属，原字节与远端事实保留。未知整理写入和 pending 凭据日志继续独立阻断；普通物化服务不能绕过保护自动重放或标成功。430004 与成功空 data 继续 Unknown；实际自动 unlink、消失目录处置及容量/NAS/长稳仍按独立后置范围处理。

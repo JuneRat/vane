@@ -84,6 +84,9 @@ async fn inspect(app: &Arc<App>) -> Result<Review, Error> {
         return Ok(result);
     }
     repos::organizer_recovery::verify(&app.pool).await?;
+    repos::library_intent_recovery::verify_restore(&app.pool)
+        .await
+        .map_err(|_| Error::Changed)?;
     repos::library_requests::verify_restore(&app.pool)
         .await
         .map_err(|_| Error::Changed)?;

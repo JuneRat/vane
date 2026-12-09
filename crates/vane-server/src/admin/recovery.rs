@@ -44,6 +44,83 @@ pub(super) async fn admit(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn file_error(error: vane_library::intent_recovery::Error) -> ApiError {
+    use vane_library::intent_recovery::Error;
+    let status = match error {
+        Error::Missing => StatusCode::NOT_FOUND,
+        Error::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        _ => StatusCode::CONFLICT,
+    };
+    ApiError::new(status, "local_intent_recovery", error.to_string())
+}
+pub(super) async fn file_review(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<serde_json::Value>> {
+    use vane_library::intent_recovery::Error;
+    let _slot = state
+        .app
+        .recovery_review
+        .try_acquire()
+        .map_err(|_| file_error(Error::Busy))?;
+    let review = tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        state
+            .app
+            .engine
+            .review_local_intent(vane_core::ids::MediaFileId::from_uuid(id)),
+    )
+    .await
+    .map_err(|_| file_error(Error::Changed))?
+    .map_err(file_error)?;
+    Ok(Json(
+        serde_json::json!({"review":review.snapshot(),"evidence_hash":review.hash().map_err(file_error)?,"actions":review.actions()}),
+    ))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FileConfirmation {
+    epoch: Uuid,
+    evidence_hash: String,
+    action: vane_library::intent_recovery::Action,
+    acknowledge_current_state: bool,
+}
+pub(super) async fn file_disposition(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<FileConfirmation>,
+) -> ApiResult<Json<serde_json::Value>> {
+    use vane_library::intent_recovery::Error;
+    if !body.acknowledge_current_state
+        || body.epoch.is_nil()
+        || !vane_library::intent_recovery::valid_hash(&body.evidence_hash)
+    {
+        return Err(ApiError::bad_request(
+            "a valid recovery epoch, evidence and explicit acknowledgement are required",
+        ));
+    }
+    let _slot = state
+        .app
+        .recovery_review
+        .try_acquire()
+        .map_err(|_| file_error(Error::Busy))?;
+    let disposition = tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        state.app.engine.dispose_local_intent(
+            vane_core::ids::MediaFileId::from_uuid(id),
+            body.epoch,
+            &body.evidence_hash,
+            body.action,
+        ),
+    )
+    .await
+    .map_err(|_| file_error(Error::Changed))?
+    .map_err(file_error)?;
+    Ok(Json(
+        serde_json::json!({"disposition":disposition.snapshot()}),
+    ))
+}
+
 /// Management remains available for inspection, reauthorization and safe
 /// cancellation. Actual effects have independent guards below HTTP routing.
 pub(super) async fn gate(
@@ -66,6 +143,8 @@ pub(super) async fn gate(
                 path,
                 "/api/v1/recovery/review"
                     | "/api/v1/recovery/admit"
+                    | "/api/v1/recovery/files/{id}/review"
+                    | "/api/v1/recovery/files/{id}/disposition"
                     | "/api/v1/accounts/115/device-code"
                     | "/api/v1/accounts/115/poll"
                     | "/api/v1/accounts/115/combined-auth"

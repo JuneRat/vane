@@ -2,6 +2,7 @@
 import importlib.util
 import io
 import json
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -13,8 +14,50 @@ spec.loader.exec_module(backup)
 
 
 class BackupIdentityInventory(unittest.TestCase):
+    def test_drill_requires_the_same_local_intent_audit_count_before_key_verification(self):
+        for count in (5, 4):
+            with self.subTest(restored_count=count), tempfile.TemporaryDirectory() as root:
+                bundle = Path(root)
+                (bundle / "keys").mkdir()
+                archive = bundle / "vane.dump"
+                archive.write_bytes(b"isolated fixture archive")
+                inventory = {"migrations": {"35": "fixture"}, "sync_tasks": 0,
+                             "account_event_sources": 0, "task_event_jobs": 0,
+                             "task_prewarm": 0, "deletions_by_resolution": {},
+                             "local_intent_dispositions": 5}
+                (bundle / "manifest.json").write_text(json.dumps({
+                    "format": 1, "key_mode": "env", "dump_sha256": backup.checksum(archive),
+                    "inventory": inventory}))
+                queries, commands = [], []
+
+                def output(command, **kwargs):
+                    if command[:2] == ["docker", "create"]:
+                        return "isolated-fixture"
+                    queries.append(command[-1])
+                    if command[-1] == backup.INVENTORY:
+                        return json.dumps({k: v for k, v in inventory.items()
+                                           if k != "local_intent_dispositions"})
+                    self.assertEqual(command[-1], backup.LOCAL_INTENT_INVENTORY)
+                    return str(count)
+
+                def run(command, **kwargs):
+                    commands.append(command)
+                    return subprocess.CompletedProcess(command, 0)
+
+                with patch.object(backup, "recovery_env", return_value={}), \
+                        patch.object(backup.sp, "check_output", side_effect=output), \
+                        patch.object(backup.sp, "run", side_effect=run):
+                    if count == 5:
+                        backup.drill(bundle, "fixture-image")
+                    else:
+                        with self.assertRaisesRegex(ValueError, "record counts differ"):
+                            backup.drill(bundle, "fixture-image")
+                self.assertIn(backup.LOCAL_INTENT_INVENTORY, queries)
+                self.assertEqual(sum("verify-restore" in c for c in commands), int(count == 5))
+                self.assertEqual(commands[-1], ["docker", "rm", "-fv", "isolated-fixture"])
+
     def test_snapshot_reads_identity_count_only_when_migration_exists(self):
-        for version in (14, 15, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34):
+        for version in (14, 15, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as root:
                 inventory = {"migrations": {str(v): "checksum" for v in range(1, version + 1)}}
                 lines = ["snapshot-id", json.dumps(inventory)]
@@ -44,6 +87,8 @@ class BackupIdentityInventory(unittest.TestCase):
                     lines.append('{"requests":2,"claims":4}')
                 if version >= 34:
                     lines.append("3")
+                if version >= 35:
+                    lines.append("5")
                 stdin = io.StringIO()
                 with patch.object(backup.sp, "Popen") as popen, patch.object(backup.sp, "run") as run:
                     session = popen.return_value.__enter__.return_value
@@ -70,6 +115,8 @@ class BackupIdentityInventory(unittest.TestCase):
                     self.assertEqual(backup.EVENT_REQUEST_INVENTORY in observed[0], version >= 32)
                     self.assertEqual(result.get("library_retries"), 3 if version >= 34 else None)
                     self.assertEqual(backup.RETRY_INVENTORY in observed[0], version >= 34)
+                    self.assertEqual(result.get("local_intent_dispositions"), 5 if version >= 35 else None)
+                    self.assertEqual(backup.LOCAL_INTENT_INVENTORY in observed[0], version >= 35)
                     for required, table in backup.ORGANIZER_TABLES:
                         self.assertEqual(f"FROM public.{table}" in observed[0], version >= required)
                     self.assertIn("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY", observed[0])

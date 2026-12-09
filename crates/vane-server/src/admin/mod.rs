@@ -588,6 +588,14 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route("/api/v1/recovery", get(recovery::status))
         .route("/api/v1/recovery/review", post(recovery::review))
         .route("/api/v1/recovery/admit", post(recovery::admit))
+        .route(
+            "/api/v1/recovery/files/{id}/review",
+            post(recovery::file_review),
+        )
+        .route(
+            "/api/v1/recovery/files/{id}/disposition",
+            post(recovery::file_disposition),
+        )
         .route("/api/v1/pending-deletes", get(pending_list))
         .route("/api/v1/pending-deletes/approve", post(pending_approve))
         .route("/api/v1/pending-deletes/reject", post(pending_reject))

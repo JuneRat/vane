@@ -31,6 +31,10 @@ COMMANDS:
     overview | nodes | playback-stats
     recovery status | review | admit <EPOCH_UUID> <EVIDENCE_HASH>
         admit acknowledges current observations and rechecks before enabling writes
+    recovery files list [--task <UUID>] [--after <UUID>]
+    recovery files review <FILE_UUID>
+    recovery files dispose <FILE_UUID> <EPOCH_UUID> <EVIDENCE_HASH> <ACTION>
+        ACTION: retain_source | retain_target | abandon_intent; uses the reviewed layout
     accounts list | show <UUID>
     servers list | show <UUID>
     tasks list | show <UUID> | enable <UUID> | disable <UUID>
@@ -202,32 +206,7 @@ impl Invocation {
                 }
                 "runs" => runs_command(args)?,
                 "requests" => requests::command(args)?,
-                "recovery" => {
-                    let request = match args.take()? {
-                        "status" => Request::get("api/v1/recovery"),
-                        "review" => Request::new(Method::POST, "api/v1/recovery/review", None),
-                        "admit" => {
-                            let epoch = id(args.take()?)?;
-                            let hash = args.take()?;
-                            if hash.len() != 64
-                                || !hash
-                                    .bytes()
-                                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-                            {
-                                return Err(invalid("invalid recovery evidence hash"));
-                            }
-                            Request::new(
-                                Method::POST,
-                                "api/v1/recovery/admit",
-                                Some(
-                                    json!({"epoch":epoch,"evidence_hash":hash,"acknowledge_current_state":true}),
-                                ),
-                            )
-                        }
-                        _ => return Err(invalid("unknown recovery command")),
-                    };
-                    AdminCommand::Request(request)
-                }
+                "recovery" => AdminCommand::Request(recovery_command(args)?),
                 "prewarm" => {
                     let action = args.take()?;
                     let task = id(args.take()?)?;
@@ -250,6 +229,79 @@ impl Invocation {
     }
 }
 
+fn recovery_command(mut args: Arguments<'_>) -> Result<Request, CliError> {
+    let request = match args.take()? {
+        "files" => return recovery_files(args),
+        "status" => Request::get("api/v1/recovery"),
+        "review" => Request::new(Method::POST, "api/v1/recovery/review", None),
+        "admit" => {
+            let epoch = id(args.take()?)?;
+            let hash = args.take()?;
+            if epoch.is_nil() || !vane_library::intent_recovery::valid_hash(hash) {
+                return Err(invalid("invalid recovery evidence"));
+            }
+            Request::new(
+                Method::POST,
+                "api/v1/recovery/admit",
+                Some(json!({"epoch":epoch,"evidence_hash":hash,"acknowledge_current_state":true})),
+            )
+        }
+        _ => return Err(invalid("unknown recovery command")),
+    };
+    args.finish()?;
+    Ok(request)
+}
+fn recovery_files(mut args: Arguments<'_>) -> Result<Request, CliError> {
+    let action = args.take()?;
+    if action == "list" {
+        let mut task = None;
+        let mut after = None;
+        while !args.0.is_empty() {
+            match args.take()? {
+                "--task" => unique(&mut task, id(args.take()?)?)?,
+                "--after" => unique(&mut after, id(args.take()?)?)?,
+                _ => return Err(invalid("unknown recovery files option")),
+            }
+        }
+        let mut request = Request::get("api/v1/media-files");
+        request.query.push(("status", "WRITING,MOVING".into()));
+        if let Some(task) = task {
+            request.query.push(("task_id", task.to_string()));
+        }
+        if let Some(after) = after {
+            request.query.push(("after", after.to_string()));
+        }
+        return Ok(request);
+    }
+    let file = id(args.take()?)?;
+    if file.is_nil() {
+        return Err(invalid("invalid recovery file"));
+    }
+    let base = format!("api/v1/recovery/files/{file}");
+    let request = match action {
+        "review" => Request::new(Method::POST, format!("{base}/review"), None),
+        "dispose" => {
+            let epoch = id(args.take()?)?;
+            let hash = args.take()?;
+            if epoch.is_nil() || !vane_library::intent_recovery::valid_hash(hash) {
+                return Err(invalid("invalid recovery evidence"));
+            }
+            let action: vane_library::intent_recovery::Action =
+                serde_json::from_value(json!(args.take()?))
+                    .map_err(|_| invalid("invalid recovery disposition action"))?;
+            Request::new(
+                Method::POST,
+                format!("{base}/disposition"),
+                Some(
+                    json!({"epoch":epoch,"evidence_hash":hash,"action":action,"acknowledge_current_state":true}),
+                ),
+            )
+        }
+        _ => return Err(invalid("unknown recovery files command")),
+    };
+    args.finish()?;
+    Ok(request)
+}
 fn resource_request(resource: &str, mut args: Arguments<'_>) -> Result<Request, CliError> {
     let base = match resource {
         "accounts" => "api/v1/accounts",
@@ -760,6 +812,59 @@ mod tests {
         for bad in ["", "wrong", &"A".repeat(64)] {
             assert!(
                 Invocation::parse(&["recovery".into(), "admit".into(), ID.into(), bad.into()])
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn local_recovery_commands_bind_the_file_epoch_evidence_and_explicit_action() {
+        let hash = "a".repeat(64);
+        let list = parse(&["recovery", "files", "list", "--task", ID, "--after", ID]);
+        let list = request(&list);
+        assert_eq!(list.method, Method::GET);
+        assert_eq!(
+            list.query,
+            vec![
+                ("status", "WRITING,MOVING".into()),
+                ("task_id", ID.into()),
+                ("after", ID.into())
+            ]
+        );
+        let review = parse(&["recovery", "files", "review", ID]);
+        assert_eq!(
+            request(&review).path,
+            format!("api/v1/recovery/files/{ID}/review")
+        );
+        for action in ["retain_source", "retain_target", "abandon_intent"] {
+            let dispose = parse(&["recovery", "files", "dispose", ID, ID, &hash, action]);
+            let req = request(&dispose);
+            assert_eq!(req.method, Method::POST);
+            assert_eq!(req.path, format!("api/v1/recovery/files/{ID}/disposition"));
+            assert_eq!(
+                req.body,
+                Some(
+                    json!({"epoch":ID,"evidence_hash":hash,"action":action,"acknowledge_current_state":true})
+                )
+            );
+        }
+        for args in [
+            vec!["recovery", "admit", ID, &hash, "extra"],
+            vec!["recovery", "files", "review", ID, "extra"],
+            vec!["recovery", "files", "dispose", ID, ID, &hash, "force"],
+            vec![
+                "recovery",
+                "files",
+                "dispose",
+                ID,
+                ID,
+                "bad",
+                "retain_source",
+            ],
+            vec!["recovery", "files", "list", "--task", ID, "--task", ID],
+        ] {
+            assert!(
+                Invocation::parse(&args.into_iter().map(str::to_owned).collect::<Vec<_>>())
                     .is_err()
             );
         }

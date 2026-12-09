@@ -289,6 +289,9 @@ impl App {
         tracing::info!(major, minor, "PostgreSQL ready, migrations applied");
 
         vane_db::repos::recovery::verify_restore(&pool).await?;
+        vane_db::repos::library_intent_recovery::verify_restore(&pool)
+            .await
+            .map_err(|_| vane_db::DbError::invariant("invalid local intent recovery audit"))?;
         let locks = vane_db::PgLockManager::new(&pool);
         let reconcile = if vane_db::repos::recovery::allowed(&pool).await? {
             vane_sync::reconcile_startup(&pool, &locks, "process restart").await?

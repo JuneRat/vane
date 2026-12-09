@@ -1664,3 +1664,58 @@ test("review actions keep effects and claims visible and never retry before canc
   await dialog.getByText(/取消入库请求不会解除整理的持久占用/).waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
 });
+
+test("local intent recovery shows allowed actions, cancels without submitting and requires a new review after conflict", async (t) => {
+  const epoch = "018f1c72-0000-7000-8000-000000000001";
+  const id = "018f1c72-0000-7000-8000-000000000002";
+  const file = { id, task_id: "a", remote_rel_path: "Movie.mkv", status: "MOVING" };
+  let settled = false, checks = 0;
+  const submissions = [], admissions = [];
+  const page = await consolePage(t, { viewport: { width: 390, height: 844 }, extra: { "/api/v1/overview": { recovery: { epoch, held: true } } }, handle(req) {
+    const url = new URL(req.url());
+    if (url.pathname === "/api/v1/recovery/review") return { json: { epoch, ready: false, evidence_hash: null, blockers: { local_intents: settled ? 0 : 1, credential_journal: 1 }, issues: [] } };
+    if (url.pathname === "/api/v1/media-files") {
+      assert.equal(url.searchParams.get("status"), "WRITING,MOVING");
+      return { json: { items: settled ? [] : [file], next: null } };
+    }
+    if (url.pathname === `/api/v1/recovery/files/${id}/review`) {
+      checks++;
+      return { json: { review: { epoch, file_id: id, source_path: "Movie.strm", target_path: "Target.strm", source: { state: "foreign" }, target: { state: "owned" } }, evidence_hash: String(checks).repeat(64), actions: ["retain_target"] } };
+    }
+    if (url.pathname === `/api/v1/recovery/files/${id}/disposition`) {
+      submissions.push(req.postDataJSON());
+      if (submissions.length === 1) return { status: 409, json: { error: { message: "本地意向已变化，请重新核验" } } };
+      settled = true;
+      return { json: { disposition: {} } };
+    }
+    if (url.pathname === "/api/v1/recovery/admit") { admissions.push(req.postDataJSON()); return { status: 409 }; }
+  } });
+  await go(page, "overview");
+  await page.getByRole("button", { name: "核验恢复状态", exact: true }).click();
+  const check = page.getByRole("button", { name: "核验本地意向 Movie.mkv", exact: true });
+  await check.click();
+  const action = page.getByRole("button", { name: "保留目标路径登记", exact: true });
+  await action.waitFor();
+  assert.equal(await page.getByRole("button", { name: "保留原路径登记", exact: true }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "放弃未决登记并保留现存文件", exact: true }).count(), 0);
+  await action.click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  assert.equal(submissions.length, 0);
+  await action.click();
+  await dialog.getByRole("button", { name: "确认", exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "本地意向已变化，请重新核验" }).waitFor();
+  assert.equal(await action.count(), 0, "old evidence cannot be reused from the UI");
+  await check.click();
+  await action.click();
+  await dialog.getByRole("button", { name: "确认", exact: true }).click();
+  await page.getByText("本地意向已处置，请重新核验整体恢复状态", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "确认开放后台写入", exact: true }).count(), 0);
+  await page.getByRole("button", { name: "核验恢复状态", exact: true }).click();
+  await page.getByText("待核对的凭据恢复记录：1", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "确认开放后台写入", exact: true }).count(), 0);
+  assert.equal(admissions.length, 0);
+  assert.deepEqual(submissions.map(x => ({ ...x, evidence_hash: undefined })), [1, 2].map(() => ({ epoch, evidence_hash: undefined, action: "retain_target", acknowledge_current_state: true })));
+  assert.deepEqual(submissions.map(x => x.evidence_hash), ["1".repeat(64), "2".repeat(64)]);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+});
