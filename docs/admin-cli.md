@@ -131,6 +131,8 @@ docker compose exec -T vane vane admin requests wait "$REQUEST_ID" --task "$TASK
 
 ## 恢复准入
 
-恢复数据库并执行匹配迁移后、启动 core 前，使用 `vane prepare-recovery` 持久开启恢复保护。启动后可用 `vane admin recovery status` 查询，`vane admin --timeout-secs 120 recovery review` 核验，`vane admin --timeout-secs 120 recovery admit <epoch> <evidence_hash>` 明确接受当前观察并开放后台写入。后者会重新核验，不能通过重复提交旧摘要绕过状态变化。完整顺序、取消与处置边界见[恢复准入](recovery-admission.md)。
+恢复数据库并执行匹配迁移后、启动 core 前，为本次实际还原生成并保存一个新的非 nil UUID，使用 `vane prepare-recovery --restore-id <UUID>` 持久开启新代次的恢复保护。它是离线命令，只读数据库连接环境；参数错误在连接前以 2 退出，错误不回显参数。回执丢失复用原 ID，当前由同一 ID 建立的 held 状态幂等；历史、已开放或旧式无参代次的 ID 拒绝。无参命令保持旧行为，只用于接续已确认的同一次恢复，不能代表新的实际还原。
+
+启动后可用 `vane admin recovery status` 查询，`vane admin --timeout-secs 120 recovery review` 核验，`vane admin --timeout-secs 120 recovery admit <epoch> <evidence_hash>` 明确接受当前观察并开放后台写入。后者会重新核验，不能通过重复提交旧摘要绕过状态变化。完整顺序、取消与处置边界见[恢复准入](recovery-admission.md)。
 
 `requests retry` 的键为必填，回执丢失后复用同一新键；不能追加目录、模式或 force。待复核先取消并等待结算，事件批次/整理交接使用各自处置入口。规则见[原目标重试](library-requests.md#管理闭环与原目标重试)。

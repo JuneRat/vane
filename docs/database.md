@@ -98,7 +98,7 @@ R3 media 域沿用 `media_servers`、`task_media_servers`、`task_prewarm` 和 `
 - [core 恢复后的 proxy 收敛](operations-p2.md#core-独立恢复后的-proxy-收敛)。
 - [整理部署与恢复](inbox-organizer-deployment.md)。
 
-恢复旧时间点不会撤销此后已经发生的文件操作、网盘变更或凭据轮换。本地 R3 已实现[显式恢复保护与写入准入](recovery-admission.md)：恢复/migrate 后、启动 core 前执行 `prepare-recovery`，再核验和确认开放；不会自动识别任意手工还原。节点重新就绪仍按独立契约判断，见[恢复目标](prototype-architecture-redesign.md#9-生命周期与恢复)。
+恢复旧时间点不会撤销此后已经发生的文件操作、网盘变更或凭据轮换。本地 R3 已实现[显式恢复保护与写入准入](recovery-admission.md)：恢复/migrate 后、启动 core 前执行 `prepare-recovery --restore-id <本次保存的新 UUID>`，再核验和确认开放；旧 held/proof 不能代表新的还原期，不会自动识别任意手工还原。节点重新就绪仍按独立契约判断，见[恢复目标](prototype-architecture-redesign.md#9-生命周期与恢复)。
 
 ## R3 资源退役与历史归档
 

@@ -24,11 +24,9 @@ pub async fn load(pool: &PgPool, key: &MasterKey, id: AccountId) -> Result<Conte
             .await
             .map_err(|_| Error::Storage)?;
     let epoch = epoch.ok_or(Error::NotHeld)?;
-    let prepared: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM recovery_admission_audit WHERE epoch=$1 AND action='prepared')")
-        .bind(epoch).fetch_one(&mut *tx).await.map_err(|_| Error::Storage)?;
-    if !prepared {
-        return Err(Error::Invalid);
-    }
+    super::recovery::checked_prepared_on(&mut tx, epoch)
+        .await
+        .map_err(|_| Error::Invalid)?;
     let row: AccountRow = sqlx::query_as("SELECT * FROM accounts WHERE id=$1")
         .bind(id.as_uuid())
         .fetch_optional(&mut *tx)

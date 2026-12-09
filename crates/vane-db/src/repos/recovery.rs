@@ -4,6 +4,10 @@ use serde::Serialize;
 use sqlx::{Connection, PgConnection, PgPool};
 use uuid::Uuid;
 
+mod preparation;
+pub(crate) use preparation::checked_prepared_on;
+pub use preparation::{prepare, prepare_for_restore, verify_restore};
+
 // Separate from the bounded business-lock lanes. Every core holds a shared
 // session lease; offline preparation takes the exclusive form of this key.
 const LEASE_KEY: i64 = 0x0b56_414e_4552_4543;
@@ -49,37 +53,6 @@ pub async fn require(pool: &PgPool) -> Result<()> {
     } else {
         Err(DbError::RecoveryHeld)
     }
-}
-
-/// Idempotent while held. Must run after pg_restore/migrate, before any core.
-pub async fn prepare(pool: &PgPool) -> Result<Status> {
-    let mut conn = pool.acquire().await?.detach();
-    let exclusive: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-        .bind(LEASE_KEY)
-        .fetch_one(&mut conn)
-        .await?;
-    if !exclusive {
-        return Err(DbError::invariant(
-            "stop all core/all processes before recovery preparation",
-        ));
-    }
-    let mut tx = conn.begin().await?;
-    let epoch = Uuid::now_v7();
-    let changed = sqlx::query("INSERT INTO recovery_admission(singleton,epoch,held) VALUES(true,$1,true) ON CONFLICT(singleton) DO UPDATE SET epoch=$1,held=true,prepared_at=now(),admitted_at=NULL,evidence_hash=NULL WHERE NOT recovery_admission.held")
-        .bind(epoch).execute(&mut *tx).await?.rows_affected();
-    if changed > 0 {
-        sqlx::query("INSERT INTO recovery_admission_audit(epoch,action) VALUES($1,'prepared')")
-            .bind(epoch)
-            .execute(&mut *tx)
-            .await?;
-    }
-    let status =
-        sqlx::query_as("SELECT epoch,held,evidence_hash FROM recovery_admission WHERE singleton")
-            .fetch_one(&mut *tx)
-            .await?;
-    tx.commit().await?;
-    conn.close().await?;
-    Ok(status)
 }
 
 /// One bounded configuration snapshot; large file/run tables contribute only
@@ -133,6 +106,10 @@ pub async fn admit(
     let Some(current) = current.filter(|s| s.epoch == epoch && s.held) else {
         return Err(DbError::invariant("recovery epoch changed"));
     };
+    sqlx::query("LOCK TABLE recovery_admission_audit IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await?;
+    checked_prepared_on(&mut tx, epoch).await?;
     // Block concurrent management changes only during the final DB comparison.
     sqlx::query("LOCK TABLE sync_tasks,organizer_rules,media_servers,accounts,account_115_identities,task_media_servers,sync_runs,library_requests,organizer_executions,organizer_execution_dispositions,media_files,pending_deletes,task_prewarm,prewarm_targets,library_missing,library_intent_dispositions,credential_recovery_authorizations IN SHARE MODE")
         .execute(&mut *tx).await?;
@@ -160,22 +137,5 @@ pub async fn admit(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(())
-}
-
-/// Backups without this migration remain read-only verifiable.
-pub async fn verify_restore(pool: &PgPool) -> Result<()> {
-    let exists: bool =
-        sqlx::query_scalar("SELECT to_regclass('public.recovery_admission') IS NOT NULL")
-            .fetch_one(pool)
-            .await?;
-    if !exists {
-        return Ok(());
-    }
-    let valid: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM recovery_admission r WHERE NOT EXISTS(SELECT 1 FROM recovery_admission_audit a WHERE a.epoch=r.epoch AND a.action='prepared') OR (NOT r.held AND NOT EXISTS(SELECT 1 FROM recovery_admission_audit a WHERE a.epoch=r.epoch AND a.action='admitted' AND a.evidence->>'hash'=r.evidence_hash AND a.evidence->>'version'='1'))) AND (EXISTS(SELECT 1 FROM recovery_admission) OR NOT EXISTS(SELECT 1 FROM recovery_admission_audit))")
-        .fetch_one(pool).await?;
-    if !valid {
-        return Err(DbError::invariant("invalid recovery admission audit"));
-    }
     Ok(())
 }

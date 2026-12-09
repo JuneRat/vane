@@ -93,4 +93,4 @@ docker compose -f docker-compose.yml -f docker-compose.override.yml -f docs/exam
 
 ## R3 旧备份接管增量
 
-本地迁移 0028 将实际后台准入与 `verify-restore` 的只读格式检查分开。正式恢复配套原型时，必须在启动 core 前执行 `vane prepare-recovery`；整理执行/续跑在保护期内拒绝，未知写入核验和显式终止仍可使用。取消/处置与当前账号、根、媒体绑定核验后才能确认开放，详见[恢复准入](recovery-admission.md)。此增量尚不代表已有部署已升级。
+本地迁移 0028 将实际后台准入与 `verify-restore` 的只读格式检查分开。正式恢复配套当前原型时，必须保存本次新的非 nil UUID，在启动 core 前执行 `vane prepare-recovery --restore-id <UUID>`，回执丢失复用原 ID；整理执行/续跑在保护期内拒绝，未知写入核验和显式终止仍可使用。取消/处置与当前账号、根、媒体绑定核验后才能确认开放，详见[恢复准入](recovery-admission.md)。此增量尚不代表已有部署已升级。

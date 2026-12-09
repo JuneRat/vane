@@ -105,17 +105,7 @@ pub async fn save(
             .fetch_optional(&mut *tx)
             .await?;
     if let Some((epoch, true)) = recovery {
-        let prepared: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM recovery_admission_audit WHERE epoch=$1 AND action='prepared')",
-        )
-        .bind(epoch)
-        .fetch_one(&mut *tx)
-        .await?;
-        if !prepared {
-            return Err(DbError::invariant(
-                "recovery authorization lacks a prepared epoch",
-            ));
-        }
+        super::recovery::checked_prepared_on(&mut tx, epoch).await?;
     }
     let version: Option<i64> =
         sqlx::query_scalar("SELECT token_version FROM accounts WHERE id=$1 FOR UPDATE")

@@ -7,7 +7,7 @@ use std::{
 use vane_core::crypto::RowAad;
 use vane_db::repos::credential_recovery_journal as journal;
 
-async fn held_pending(pool: &PgPool) -> (Fixture, AccountId, Vec<u8>) {
+pub(super) async fn held_pending(pool: &PgPool) -> (Fixture, AccountId, Vec<u8>) {
     let (fx, account, _) = checked_task(pool).await;
     sqlx::raw_sql("CREATE FUNCTION refuse_journal_refresh() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.token_version<>OLD.token_version THEN RAISE EXCEPTION 'fixture'; END IF; RETURN NEW; END $$; CREATE TRIGGER refuse_journal_refresh BEFORE UPDATE ON accounts FOR EACH ROW EXECUTE FUNCTION refuse_journal_refresh()")
         .execute(pool).await.unwrap();
@@ -59,7 +59,7 @@ async fn held_pending(pool: &PgPool) -> (Fixture, AccountId, Vec<u8>) {
     let fx = held_restart(pool, fx).await;
     (fx, account, bytes)
 }
-async fn fresh(pool: &PgPool, fx: &Fixture, account: AccountId) {
+pub(super) async fn fresh(pool: &PgPool, fx: &Fixture, account: AccountId) {
     let version = accounts::get(pool, account)
         .await
         .unwrap()
@@ -72,7 +72,7 @@ async fn fresh(pool: &PgPool, fx: &Fixture, account: AccountId) {
         vane_db::repos::account_auth::Saved::Applied
     );
 }
-async fn check(fx: &Fixture, account: AccountId) -> (u16, serde_json::Value) {
+pub(super) async fn check(fx: &Fixture, account: AccountId) -> (u16, serde_json::Value) {
     admin_call(
         fx.app.clone(),
         "POST",

@@ -10,11 +10,21 @@ mod credential_authorizations;
 mod credential_journals;
 #[path = "recovery/local_intents.rs"]
 mod local_intents;
+#[path = "recovery/restore_identity.rs"]
+mod restore_identity;
 
 async fn held_restart(pool: &PgPool, fx: Fixture) -> Fixture {
+    held_restart_with(pool, fx, None).await
+}
+async fn held_restart_with(pool: &PgPool, fx: Fixture, restore_id: Option<Uuid>) -> Fixture {
     assert!(
         recovery::prepare(pool).await.is_err(),
         "running core owns its maintenance lease"
+    );
+    assert!(
+        recovery::prepare_for_restore(pool, Uuid::now_v7())
+            .await
+            .is_err()
     );
     let Fixture {
         app,
@@ -26,11 +36,34 @@ async fn held_restart(pool: &PgPool, fx: Fixture) -> Fixture {
     let driver = app.open115.clone();
     app.shutdown(Duration::from_secs(3)).await;
     drop(app);
+    let first = prepare_after_stop(pool, restore_id).await;
+    assert_eq!(recovery::prepare(pool).await.unwrap().epoch, first.epoch);
+    if let Some(id) = restore_id {
+        assert_eq!(
+            recovery::prepare_for_restore(pool, id).await.unwrap().epoch,
+            id
+        );
+    }
+    let app = bootstrap_app(env.clone(), driver, storage.clone()).await;
+    vane_server::library::suspend_for_test(&app).await;
+    Fixture {
+        app,
+        env,
+        storage,
+        tag,
+        _dir,
+    }
+}
+async fn prepare_after_stop(pool: &PgPool, restore_id: Option<Uuid>) -> recovery::Status {
     // Closing a connection sends Terminate; PostgreSQL may release its session
     // lease just after the client returns. Only retry that specific refusal.
-    let first = tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(3), async {
         loop {
-            match recovery::prepare(pool).await {
+            let result = match restore_id {
+                Some(id) => recovery::prepare_for_restore(pool, id).await,
+                None => recovery::prepare(pool).await,
+            };
+            match result {
                 Ok(status) => break status,
                 Err(vane_db::DbError::Core(vane_core::CoreError::Invariant(error)))
                     if error.0 == "stop all core/all processes before recovery preparation" =>
@@ -42,17 +75,7 @@ async fn held_restart(pool: &PgPool, fx: Fixture) -> Fixture {
         }
     })
     .await
-    .expect("stopped core must release its PostgreSQL maintenance lease");
-    assert_eq!(recovery::prepare(pool).await.unwrap().epoch, first.epoch);
-    let app = bootstrap_app(env.clone(), driver, storage.clone()).await;
-    vane_server::library::suspend_for_test(&app).await;
-    Fixture {
-        app,
-        env,
-        storage,
-        tag,
-        _dir,
-    }
+    .expect("stopped core must release its PostgreSQL maintenance lease")
 }
 async fn checked_task(pool: &PgPool) -> (Fixture, AccountId, TaskId) {
     let fx = fixture(pool).await;

@@ -105,12 +105,9 @@ pub async fn verify_restore(pool: &PgPool) -> Result<()> {
             after = Some(row.id);
             let proof = row.checked()?;
             let s = proof.snapshot();
-            let prepared: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM recovery_admission_audit WHERE epoch=$1 AND action='prepared')")
-                .bind(s.epoch).fetch_one(pool).await?;
-            if !prepared {
-                return Err(DbError::invariant(
-                    "recovery authorization lacks its prepared epoch",
-                ));
+            {
+                let mut conn = pool.acquire().await?;
+                super::recovery::checked_prepared_on(&mut conn, s.epoch).await?;
             }
             let current: Option<Current> = sqlx::query_as(
                 "SELECT a.token_version,a.credentials_enc,i.last_auth_session_id,i.user_id FROM accounts a LEFT JOIN account_115_identities i ON i.account_id=a.id WHERE a.id=$1")
