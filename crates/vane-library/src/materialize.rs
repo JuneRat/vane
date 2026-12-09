@@ -485,6 +485,42 @@ impl<'a, P: Ports> MaterializationService<'a, P> {
         }
         outcome
     }
+    fn category_matches(&self, row: &DomainFile, item: &StagedFile) -> bool {
+        if row.category() == item.category {
+            return true;
+        }
+        // An identity's representation cannot be changed by renaming its old
+        // bytes and then retaining its old category in the registry.
+        self.ports.record_fs_error();
+        self.ports.issue(
+            IssueCode::FileCategoryChanged,
+            Some(item.remote_rel_path()),
+            Some(item.file_id().as_str()),
+        );
+        false
+    }
+    async fn download_meta(&self, item: &StagedFile) -> Result<Option<Vec<u8>>, P::Error> {
+        let bytes = self
+            .ports
+            .download_meta(item)
+            .await
+            .map_err(MaterializationError::Port)?;
+        let Some(bytes) = bytes else {
+            self.ports.mark_incomplete();
+            return Ok(None);
+        };
+        if bytes.len() as u64 != item.size_bytes
+            || item
+                .sha1
+                .as_ref()
+                .is_some_and(|hash| hex_sha1(&bytes) != hash.as_str())
+        {
+            self.ports.stat(|s| s.download_failures += 1);
+            self.ports.mark_incomplete();
+            return Ok(None);
+        }
+        Ok(Some(bytes))
+    }
     async fn create_at(
         &self,
         row: &DomainFile,
@@ -1052,6 +1088,31 @@ async fn sync_item<P: Ports>(
         // Re-identified by an earlier arrival of this run: a fresh row after all.
         return create_new(ctx, item, category, taken).await;
     }
+    if !ctx.category_matches(&row, item) {
+        return Ok(());
+    }
+    // A crash may leave the old registered bytes under WRITING. Settle that
+    // proven old effect before applying today's facts; otherwise create_at
+    // would misclassify our own old content as a foreign occupant.
+    if row.status() == FileStatus::Writing
+        && let Some(path) = row.local_rel_path().map(str::to_owned)
+        && holds_own_bytes(ctx, &row, &path).await?
+    {
+        if !ctx
+            .settle(row.id(), row.row_version(), FileStatus::Active, Some(&path))
+            .await?
+        {
+            ctx.ports.record_fs_error();
+            return Ok(());
+        }
+        ctx.ports.stat(|s| s.intents_converged += 1);
+        row = pool
+            .get(row.id())
+            .await
+            .map_err(MaterializationError::Port)?
+            .ok_or_else(|| MaterializationError::Inconsistent("row vanished".into()))?;
+        ctx.validate_row(&row)?;
+    }
     if row.status() == FileStatus::DeleteFrozen {
         row = ctx.unfreeze(&row).await?;
         ctx.validate_row(&row)?;
@@ -1197,12 +1258,7 @@ async fn sync_item<P: Ports>(
                 if ctx.ports.materialize_state().interrupt().is_some() {
                     return Ok(());
                 }
-                let Some(bytes) = ctx
-                    .ports
-                    .download_meta(item)
-                    .await
-                    .map_err(MaterializationError::Port)?
-                else {
+                let Some(bytes) = ctx.download_meta(item).await? else {
                     return Ok(());
                 };
                 let fp = Fingerprint::Meta {
@@ -1221,7 +1277,7 @@ async fn sync_item<P: Ports>(
             }
         }
     };
-    if facts_changed && !aligned {
+    if !aligned {
         ctx.ports.mark_incomplete();
     }
     if facts_changed && aligned {
@@ -1260,6 +1316,10 @@ async fn commit_remote_meta<P: Ports>(
     };
     if done.is_some() {
         ctx.ports.stat(|s| s.updated += 1);
+    } else {
+        // Aligned bytes alone cannot complete the request or advance its
+        // watermark while the matching persistent facts remain uncommitted.
+        ctx.ports.record_fs_error();
     }
     Ok(())
 }
@@ -1286,12 +1346,7 @@ async fn refresh_held_content<P: Ports>(
             if ctx.ports.materialize_state().interrupt().is_some() {
                 return Ok(false);
             }
-            let Some(bytes) = ctx
-                .ports
-                .download_meta(item)
-                .await
-                .map_err(MaterializationError::Port)?
-            else {
+            let Some(bytes) = ctx.download_meta(item).await? else {
                 return Ok(false);
             };
             let fp = Fingerprint::Meta {
@@ -1392,6 +1447,9 @@ async fn create_new<P: Ports>(
         // (`UNIQUE (task_id, file_id)` forbids a second row).
         Some(dead) => {
             ctx.validate_row(&dead)?;
+            if !ctx.category_matches(&dead, item) {
+                return Ok(());
+            }
             if dead.status() != FileStatus::Deleted {
                 ctx.ports.record_fs_error();
                 return Ok(());
@@ -1445,12 +1503,7 @@ async fn create_new<P: Ports>(
             if ctx.ports.materialize_state().interrupt().is_some() {
                 return Ok(());
             }
-            let Some(bytes) = ctx
-                .ports
-                .download_meta(item)
-                .await
-                .map_err(MaterializationError::Port)?
-            else {
+            let Some(bytes) = ctx.download_meta(item).await? else {
                 return Ok(());
             };
             (

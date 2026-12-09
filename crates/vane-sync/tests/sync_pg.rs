@@ -14,6 +14,8 @@ mod common;
 mod event_cases;
 #[path = "sync_pg/filters.rs"]
 mod filter_cases;
+#[path = "sync_pg/materialization.rs"]
+mod materialization_cases;
 #[path = "sync_pg/ownership.rs"]
 mod ownership_cases;
 #[path = "sync_pg/repair.rs"]
@@ -116,7 +118,13 @@ async fn first_scan_materialises_strm_and_metadata_then_is_a_noop() {
             file("102", "Movie.mp4", 2_000 * MB, "pkmovie2", None),
             file("103", "Movie.nfo", nfo_len, "pcnfo", Some(&nfo_sha1)),
             file("104", "sample.mkv", 5 * MB, "pksample", None),
-            file("105", "Poster.jpg", 1000, "pcposter", Some(&"c".repeat(40))),
+            file(
+                "105",
+                "Poster.jpg",
+                1000,
+                "pcposter",
+                Some(&sha1_hex(&vec![0xFF; 1000])),
+            ),
         ]),
     );
     fetcher.put("pcnfo", nfo_bytes.clone());

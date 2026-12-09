@@ -29,6 +29,7 @@ pub enum ActivityKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum IssueCode {
+    FileCategoryChanged,
     ListingFailed,
     DepthLimit,
     FileOperationFailed,

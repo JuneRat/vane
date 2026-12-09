@@ -465,6 +465,7 @@ const issues: Record<string, [string, string]> = {
   LISTING_FAILED: ["目录列举失败", "检查账号、网络和限流状态；该轮不会进入删除阶段。"],
   DEPTH_LIMIT: ["超过目录深度限制", "检查远端目录层级和 max_depth；该轮不会进入删除阶段。"],
   FILE_OPERATION_FAILED: ["文件操作失败", "检查挂载、权限和空间后重新同步。"],
+  FILE_CATEGORY_CHANGED: ["同一远端文件的分类已改变", "已保留原登记和本地内容；核对远端身份及分类，不会自动转换或覆盖原文件。"],
   DOWNLOAD_FAILED: ["元数据下载未完成", "检查网络、账号配额和文件大小限制，在事件队列重试或手动扫描。"],
   CREATE_CONFLICT: ["创建冲突", "查看任务冲突列表，确认目标是否被其他文件占用。"],
   MOVE_CONFLICT: ["移动冲突", "旧文件已保留，检查目标占位文件。"],

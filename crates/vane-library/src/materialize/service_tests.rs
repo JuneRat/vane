@@ -26,6 +26,9 @@ struct Fake {
     staged: Vec<StagedFile>,
     receipt: ContentOutcome,
     fail_commit: bool,
+    stale_commit: bool,
+    stale_transition: bool,
+    metadata: Option<Vec<u8>>,
     cancel_after: Option<usize>,
     replace_candidate: bool,
 }
@@ -39,6 +42,9 @@ impl Fake {
             staged,
             receipt,
             fail_commit: false,
+            stale_commit: false,
+            stale_transition: false,
+            metadata: None,
             cancel_after: None,
             replace_candidate: false,
         }
@@ -228,7 +234,7 @@ impl MaterializationStore for Fake {
     ) -> std::result::Result<Option<u64>, Fault> {
         let mut state = self.state.lock().unwrap();
         let row = state.rows.iter_mut().find(|r| r.id() == id).unwrap();
-        if row.row_version() != version {
+        if self.stale_transition || row.row_version() != version {
             return Ok(None);
         }
         let mut p = params(row);
@@ -261,6 +267,9 @@ impl MaterializationStore for Fake {
     ) -> std::result::Result<Option<u64>, Fault> {
         if self.fail_commit {
             return Err(Fault::Persistence);
+        }
+        if self.stale_commit {
+            return Ok(None);
         }
         let mut state = self.state.lock().unwrap();
         let row = state.rows.iter_mut().find(|r| r.id() == id).unwrap();
@@ -357,7 +366,7 @@ impl ManagedFiles for Fake {
 #[async_trait::async_trait]
 impl Metadata for Fake {
     async fn download_meta(&self, _: &StagedFile) -> std::result::Result<Option<Vec<u8>>, Fault> {
-        unreachable!()
+        Ok(self.metadata.clone())
     }
 }
 #[async_trait::async_trait]
@@ -634,4 +643,159 @@ async fn full_orphan_recovery_requires_registered_content_and_never_writes_bytes
         LocalContent::Content(b"foreign".to_vec())
     );
     assert_eq!(state.stats.intents_converged, 1);
+}
+
+#[tokio::test]
+async fn failed_fact_cas_prevents_completion_even_after_content_lands() {
+    for adopted in [false, true] {
+        let task = task();
+        let old = row(&task, "1", "old", FileStatus::Active);
+        let mut next = item(if adopted { "2" } else { "1" }, "old");
+        next.size_bytes += 1;
+        let mut fake = Fake::new(
+            vec![old.clone()],
+            vec![next.clone()],
+            ContentOutcome::Aligned,
+        );
+        fake.stale_commit = true;
+        assert_eq!(
+            MaterializationService::new(&run(&task, !adopted), &fake)
+                .run()
+                .await
+                .unwrap(),
+            MaterializationOutcome::Completed {
+                watermark_eligible: false
+            }
+        );
+        let state = fake.state.lock().unwrap();
+        assert_eq!(state.stats.fs_errors, 1);
+        assert_eq!(state.commits, 0);
+        assert_eq!(state.rows[0].size_bytes(), old.size_bytes());
+        assert_eq!(state.rows[0].file_id(), old.file_id());
+        assert_eq!(state.effects, 1);
+        assert_eq!(state.seen, vec![next.file_id]);
+    }
+}
+
+#[tokio::test]
+async fn category_change_cannot_move_write_or_reclassify_registered_content() {
+    for status in [FileStatus::Active, FileStatus::Writing, FileStatus::Deleted] {
+        let task = task();
+        let old = row(&task, "1", "old", status);
+        let mut next = item("1", "new");
+        next.category = FileCategory::Nfo;
+        next.remote_rel_path = "Movie.nfo".into();
+        next.size_bytes = 10;
+        let fake = Fake::new(vec![old.clone()], vec![next], ContentOutcome::Aligned);
+        assert_eq!(
+            MaterializationService::new(&run(&task, true), &fake)
+                .run()
+                .await
+                .unwrap(),
+            MaterializationOutcome::Completed {
+                watermark_eligible: false
+            }
+        );
+        let state = fake.state.lock().unwrap();
+        assert_eq!(state.rows, vec![old]);
+        assert_eq!(state.effects, 0);
+        assert_eq!(state.commits, 0);
+        assert_eq!(state.stats.fs_errors, 1);
+        assert_eq!(state.seen, vec![FileId::new("1").unwrap()]);
+    }
+}
+
+#[tokio::test]
+async fn metadata_content_is_checked_before_every_local_effect() {
+    for supplied in [b"bad".to_vec(), b"long".to_vec(), b"new".to_vec()] {
+        for existing in [false, true] {
+            let task = task();
+            let mut p = params(&row(&task, "1", "old", FileStatus::Writing));
+            p.category = FileCategory::Nfo;
+            p.remote_rel_path = "Movie.nfo".into();
+            p.local_rel_path = Some("Movie.nfo".into());
+            p.size_bytes = 3;
+            p.sha1 = Some(Sha1Hex::new(&hex_sha1(b"old")).unwrap());
+            let old = DomainFile::rehydrate(p).unwrap();
+            let item = StagedFile::new(
+                "1",
+                Some("new"),
+                FileCategory::Nfo,
+                "Movie.nfo",
+                3,
+                Some(&hex_sha1(b"new")),
+                None,
+            )
+            .unwrap();
+            let mut fake = Fake::new(
+                if existing { vec![old.clone()] } else { vec![] },
+                vec![item],
+                ContentOutcome::Aligned,
+            );
+            fake.metadata = Some(supplied.clone());
+            let valid = supplied == b"new";
+            assert_eq!(
+                MaterializationService::new(&run(&task, true), &fake)
+                    .run()
+                    .await
+                    .unwrap(),
+                MaterializationOutcome::Completed {
+                    watermark_eligible: valid
+                }
+            );
+            let state = fake.state.lock().unwrap();
+            assert_eq!(state.effects, usize::from(valid));
+            assert_eq!(state.stats.download_failures, u64::from(!valid));
+            if existing && !valid {
+                assert_eq!(state.rows[0], old);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn writing_old_bytes_settle_before_new_content_and_cas_loss_stops_effects() {
+    for stale in [false, true] {
+        let task = task();
+        let old = row(&task, "1", "old", FileStatus::Writing);
+        let run = run(&task, true);
+        let mut fake = Fake::new(
+            vec![old.clone()],
+            vec![item("1", "new")],
+            ContentOutcome::Aligned,
+        );
+        fake.stale_transition = stale;
+        let Fingerprint::Strm(url) = fingerprint_for_row::<Fault>(&run.policy, &old).unwrap()
+        else {
+            unreachable!()
+        };
+        fake.state.lock().unwrap().local.insert(
+            "Movie.strm".into(),
+            LocalContent::Content(url.as_bytes().to_vec()),
+        );
+        assert_eq!(
+            MaterializationService::new(&run, &fake)
+                .run()
+                .await
+                .unwrap(),
+            MaterializationOutcome::Completed {
+                watermark_eligible: !stale
+            }
+        );
+        let state = fake.state.lock().unwrap();
+        assert_eq!(state.effects, usize::from(!stale));
+        assert_eq!(state.stats.intents_converged, u64::from(!stale));
+        assert_eq!(
+            state.rows[0].status(),
+            if stale {
+                FileStatus::Writing
+            } else {
+                FileStatus::Active
+            }
+        );
+        assert_eq!(
+            state.rows[0].play_key().unwrap().as_str(),
+            if stale { "old" } else { "new" }
+        );
+    }
 }
