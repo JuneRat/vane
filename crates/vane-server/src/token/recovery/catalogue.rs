@@ -5,18 +5,22 @@ use domain::disposition::{AttemptObservation, CopyObservation, Layout, Protocol}
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(PartialEq, Eq)]
-struct Fact {
-    object: FileIdentity,
-    digest: String,
+pub(super) struct Fact {
+    pub(super) object: FileIdentity,
+    pub(super) digest: String,
 }
-struct ReadFile {
-    file: File,
-    fact: Fact,
-    bytes: Vec<u8>,
+pub(super) struct ReadFile {
+    pub(super) file: File,
+    pub(super) fact: Fact,
+    pub(super) bytes: Vec<u8>,
 }
 pub(super) struct Inspection {
     pub(super) pending: HashMap<AccountId, PendingPersist>,
-    pub(super) retired: HashMap<AccountId, Vec<PendingPersist>>,
+    pub(super) protocols: BTreeMap<uuid::Uuid, ProtocolFiles>,
+}
+pub(super) struct ProtocolFiles {
+    pub(super) record: PendingPersist,
+    pub(super) layout: Layout,
 }
 
 impl Journal {
@@ -55,7 +59,7 @@ impl Journal {
         Ok(())
     }
 
-    fn read_file(
+    pub(super) fn read_file(
         &self,
         name: &str,
         archive: bool,
@@ -115,7 +119,7 @@ impl Journal {
         let mut facts = BTreeMap::new();
         let mut inspected = Inspection {
             pending: HashMap::new(),
-            retired: HashMap::new(),
+            protocols: BTreeMap::new(),
         };
         let mut active_counts = HashMap::<AccountId, usize>::new();
         for (account, name) in &names {
@@ -138,19 +142,20 @@ impl Journal {
             facts.insert(name.clone(), read.fact);
         }
         for protocol in catalogue.protocols() {
-            let (record, _layout) = self.inspect_protocol(protocol, &directory, &mut facts)?;
+            let (record, layout) = self.inspect_protocol(protocol, &directory, &mut facts)?;
             let prep = protocol.preparation().snapshot();
             let account = AccountId::from_uuid(prep.review.account_id);
-            if protocol.completion().is_some() {
-                inspected.retired.entry(account).or_default().push(record);
-            } else {
+            if protocol.completion().is_none() {
                 let count = active_counts.entry(account).or_default();
                 *count += prep.review.observation.sources.len();
                 if *count > domain::MAX_ACCOUNT_RECORDS {
                     return Err(RecoveryError::Invalid);
                 }
-                insert_pending(&mut inspected.pending, account, record)?;
+                insert_pending(&mut inspected.pending, account, record.clone())?;
             }
+            inspected
+                .protocols
+                .insert(prep.id, ProtocolFiles { record, layout });
         }
         if facts.len() != names.len() || facts.keys().any(|n| !named.contains(n.as_str())) {
             return Err(RecoveryError::Invalid);
@@ -177,7 +182,7 @@ impl Journal {
         Ok(inspected)
     }
 
-    fn inspect_protocol(
+    pub(super) fn inspect_protocol(
         &self,
         protocol: &Protocol,
         directory: &DirectoryIdentity,

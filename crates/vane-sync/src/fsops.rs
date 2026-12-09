@@ -70,19 +70,40 @@ impl BlockingFs {
         }
     }
 
+    /// Reserve capacity before an async caller rechecks its authority. The
+    /// reservation is consumed by dispatch and retained in the blocking worker.
+    pub async fn reserve(&self) -> io::Result<BlockingFsPermit> {
+        let permit = Arc::clone(&self.permits)
+            .acquire_owned()
+            .await
+            .map_err(|_| io::Error::other("filesystem worker is shutting down"))?;
+        Ok(BlockingFsPermit { permit })
+    }
+
     /// Run one complete filesystem operation away from Tokio executor threads.
     pub async fn run<T, F>(&self, operation: F) -> io::Result<T>
     where
         T: Send + 'static,
         F: FnOnce() -> io::Result<T> + Send + 'static,
     {
-        let permit = Arc::clone(&self.permits)
-            .acquire_owned()
-            .await
-            .map_err(|_| io::Error::other("filesystem worker is shutting down"))?;
+        self.reserve().await?.run(operation).await
+    }
+}
+
+/// An unused reservation releases capacity on cancellation; a dispatched one
+/// stays with its worker until the actual filesystem operation has stopped.
+pub struct BlockingFsPermit {
+    permit: tokio::sync::OwnedSemaphorePermit,
+}
+impl BlockingFsPermit {
+    pub async fn run<T, F>(self, operation: F) -> io::Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> io::Result<T> + Send + 'static,
+    {
         let task_lock = TASK_FS_LOCK.try_with(Arc::clone).ok();
         tokio::task::spawn_blocking(move || {
-            let _permit = permit;
+            let _permit = self.permit;
             let _task_lock = task_lock;
             operation()
         })
@@ -428,6 +449,38 @@ mod blocking_tests {
         thread,
         time::Duration,
     };
+
+    #[tokio::test]
+    async fn reserved_capacity_is_released_only_when_unused_or_worker_finishes() {
+        let worker = BlockingFs::new(1);
+        let reserved = worker.reserve().await.unwrap();
+        assert_eq!(worker.permits.available_permits(), 0);
+        drop(reserved);
+        assert_eq!(worker.permits.available_permits(), 1);
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let reserved = worker.reserve().await.unwrap();
+        let task = tokio::spawn(async move {
+            reserved
+                .run(move || {
+                    let _ = started_tx.send(());
+                    release_rx.recv().map_err(io::Error::other)?;
+                    Ok(())
+                })
+                .await
+        });
+        started_rx.await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(worker.permits.available_permits(), 0);
+        release_tx.send(()).unwrap();
+        let reserved = tokio::time::timeout(Duration::from_secs(2), worker.reserve())
+            .await
+            .unwrap()
+            .unwrap();
+        drop(reserved);
+        assert_eq!(worker.permits.available_permits(), 1);
+    }
 
     #[tokio::test]
     async fn filesystem_jobs_are_offloaded_and_limited() {

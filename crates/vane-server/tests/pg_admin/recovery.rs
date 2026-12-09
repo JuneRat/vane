@@ -8,6 +8,8 @@ use vane_library::{State, Store};
 mod credential_authorizations;
 #[path = "recovery/credential_dispositions.rs"]
 mod credential_dispositions;
+#[path = "recovery/credential_execution.rs"]
+mod credential_execution;
 #[path = "recovery/credential_journals.rs"]
 mod credential_journals;
 #[path = "recovery/local_intents.rs"]

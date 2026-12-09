@@ -219,3 +219,36 @@ pub async fn complete(
     tx.commit().await?;
     Ok(completion.clone())
 }
+
+/// Reauthorize only memory settlement; immutable historical receipts survive
+/// current-version/epoch changes. There is no filesystem or network I/O here.
+pub async fn settlement_fence(
+    pool: &PgPool,
+    key: &MasterKey,
+    review: &vane_cloud::recovery_journal::service::SettlementReview,
+) -> Result<()> {
+    let s = review.snapshot();
+    let mut tx = fence(
+        pool,
+        key,
+        s.account_id,
+        s.epoch,
+        &s.authorization,
+        &s.binding_digest,
+    )
+    .await?;
+    let protocols = read::load_account_on(&mut tx, s.account_id).await?;
+    let protocol = protocols
+        .iter()
+        .find(|p| p.preparation().snapshot().id == s.preparation_id)
+        .ok_or(Error::Missing)?;
+    let completion = protocol.completion().ok_or(Error::Changed)?;
+    if protocol.preparation().hash()? != s.preparation_hash
+        || completion.snapshot().id != s.completion_id
+        || completion.hash()? != s.completion_hash
+    {
+        return Err(Error::Changed.into());
+    }
+    tx.commit().await?;
+    Ok(())
+}

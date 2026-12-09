@@ -148,6 +148,104 @@ fn first(prep: &Preparation) -> Attempt {
 }
 
 #[test]
+fn settlement_review_binds_current_epoch_and_layout_without_replacing_terminal_receipt() {
+    use crate::recovery_journal::service::SettlementReview;
+    let prep = prepared();
+    let attempt = first(&prep);
+    let mut layout = original_layout(&prep);
+    layout
+        .attempts
+        .push(observed(&attempt, &prep, &[Some(10), Some(10)]));
+    let review = CopyReview::new(
+        &input(&prep, false),
+        &prep,
+        std::slice::from_ref(&attempt),
+        layout.clone(),
+    )
+    .unwrap();
+    let completion = Completion::new(
+        Uuid::now_v7(),
+        &review,
+        &prep,
+        std::slice::from_ref(&attempt),
+    )
+    .unwrap();
+    let protocol = Protocol::restore(ProtocolSnapshot {
+        preparation: prep.snapshot().clone(),
+        attempts: vec![attempt.snapshot().clone()],
+        completion: Some(completion.snapshot().clone()),
+    })
+    .unwrap();
+    let old = SettlementReview::new(&input(&prep, false), &protocol, layout.clone()).unwrap();
+    let current = input(&prep, true);
+    layout.directory.device = "2".into();
+    layout.directory.inode = "9999".into();
+    for s in &mut layout.sources {
+        s.object = None;
+        s.ciphertext_digest = None;
+    }
+    for c in &mut layout.attempts[0].copies {
+        c.object.as_mut().unwrap().device = "2".into();
+    }
+    let restored = SettlementReview::new(&current, &protocol, layout).unwrap();
+    assert_eq!(
+        restored.snapshot().epoch,
+        current.authorization().snapshot().epoch
+    );
+    assert_ne!(restored.hash().unwrap(), old.hash().unwrap());
+    assert_eq!(
+        restored.snapshot().completion_hash,
+        completion.hash().unwrap()
+    );
+    assert_eq!(protocol.completion(), Some(&completion));
+}
+
+#[test]
+fn settlement_review_rejects_changed_retained_copies_even_with_complete_original_coverage() {
+    use crate::recovery_journal::service::SettlementReview;
+    let prep = prepared();
+    let attempt = first(&prep);
+    let mut layout = original_layout(&prep);
+    layout
+        .attempts
+        .push(observed(&attempt, &prep, &[Some(10), Some(10)]));
+    let review = CopyReview::new(
+        &input(&prep, false),
+        &prep,
+        std::slice::from_ref(&attempt),
+        layout.clone(),
+    )
+    .unwrap();
+    let completion = Completion::new(
+        Uuid::now_v7(),
+        &review,
+        &prep,
+        std::slice::from_ref(&attempt),
+    )
+    .unwrap();
+    let protocol = Protocol::restore(ProtocolSnapshot {
+        preparation: prep.snapshot().clone(),
+        attempts: vec![attempt.snapshot().clone()],
+        completion: Some(completion.snapshot().clone()),
+    })
+    .unwrap();
+    layout.attempts[0] = observed(&attempt, &prep, &[Some(5), Some(10)]);
+    assert!(
+        CopyReview::new(
+            &input(&prep, false),
+            &prep,
+            std::slice::from_ref(&attempt),
+            layout.clone()
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        SettlementReview::new(&input(&prep, false), &protocol, layout).unwrap_err(),
+        Error::Changed
+    );
+}
+
+#[test]
 fn preparation_binds_confirmation_original_identity_and_exact_retained_sources() {
     let prep = prepared();
     assert_eq!(Preparation::restore(prep.snapshot.clone()).unwrap(), prep);

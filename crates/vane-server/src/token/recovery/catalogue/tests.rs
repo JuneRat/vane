@@ -14,13 +14,322 @@ struct Fixture {
     record: PendingPersist,
     protocol: Protocol,
 }
+
+#[test]
+fn actual_archive_copy_preserves_original_objects_and_never_rewrites_existing_targets() {
+    let mut f = Fixture::new(true);
+    let originals: Vec<_> = f
+        .protocol
+        .preparation()
+        .snapshot()
+        .review
+        .observation
+        .sources
+        .iter()
+        .map(|s| {
+            (
+                s.name.clone(),
+                std::fs::metadata(f.path(&s.name)).unwrap(),
+                f.bytes(0),
+            )
+        })
+        .collect();
+    let attempt = f.attempt();
+    f.journal.copy_attempt(&attempt, || false).unwrap();
+    for (i, (name, before, bytes)) in originals.iter().enumerate() {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(std::fs::read(f.path(name)).unwrap(), *bytes);
+        let after = std::fs::metadata(f.path(name)).unwrap();
+        assert_eq!(
+            (before.ino(), before.mtime_nsec(), before.ctime_nsec()),
+            (after.ino(), after.mtime_nsec(), after.ctime_nsec())
+        );
+        let target = f.path(&attempt.target_name(i as u32).unwrap());
+        assert_eq!(std::fs::read(&target).unwrap(), *bytes);
+        assert_eq!(std::fs::metadata(target).unwrap().mode() & 0o777, 0o600);
+    }
+    assert!(f.journal.copy_attempt(&attempt, || false).is_err());
+    assert_eq!(
+        f.journal.sync_complete(f.protocol.preparation()).unwrap(),
+        f.layout()
+    );
+    assert!(f.journal.load().unwrap().get(&f.account) == Some(&f.record));
+    f.complete();
+    assert!(f.journal.retired_record(&f.protocol).unwrap() == f.record);
+    assert!(f.journal.load().unwrap().is_empty());
+    assert!(f.journal.copy_attempt(&attempt, || false).is_err());
+}
+
+#[test]
+fn failed_actual_copy_preserves_zero_and_complete_partial_sets_before_fresh_attempt() {
+    for after_first in [false, true] {
+        let mut f = Fixture::new(true);
+        let attempt = f.attempt();
+        let mut calls = 0;
+        let outcome = f.journal.copy_attempt_with(&attempt, |index, written| {
+            calls += 1;
+            if (!after_first && calls == 2) || (after_first && index == 1 && written == 0) {
+                Err(RecoveryError::Storage)
+            } else {
+                Ok(())
+            }
+        });
+        assert!(outcome.is_err());
+        let old = std::fs::read(f.path(&attempt.target_name(0).unwrap())).unwrap();
+        assert_eq!(old.len(), if after_first { f.bytes(0).len() } else { 0 });
+        assert!(!f.path(&attempt.target_name(1).unwrap()).exists());
+        assert!(f.journal.sync_complete(f.protocol.preparation()).is_err());
+        let next = f.attempt();
+        f.journal.copy_attempt(&next, || false).unwrap();
+        assert_eq!(
+            std::fs::read(f.path(&attempt.target_name(0).unwrap())).unwrap(),
+            old
+        );
+        for index in 0..2 {
+            assert_eq!(
+                std::fs::read(f.path(&next.target_name(index).unwrap())).unwrap(),
+                f.bytes(index as usize)
+            );
+        }
+        f.complete();
+    }
+}
+
+#[test]
+fn uncommitted_stale_and_foreign_archive_targets_produce_no_copy_effects() {
+    for failure in ["uncommitted", "stale-source", "foreign-target"] {
+        let mut f = Fixture::new(true);
+        let attempt = if failure == "uncommitted" {
+            Attempt::new(
+                uuid::Uuid::now_v7(),
+                &f.review(),
+                f.protocol.preparation(),
+                f.protocol.attempts(),
+            )
+            .unwrap()
+        } else {
+            f.attempt()
+        };
+        let name = attempt.target_name(1).unwrap();
+        match failure {
+            "stale-source" => {
+                let source = &f
+                    .protocol
+                    .preparation()
+                    .snapshot()
+                    .review
+                    .observation
+                    .sources[0]
+                    .name;
+                let renamed = f.path(&format!("{}.other.tmp", f.account));
+                std::fs::rename(f.path(source), &renamed).unwrap();
+                std::fs::copy(&renamed, f.path(source)).unwrap();
+            }
+            "foreign-target" => {
+                std::fs::write(f.path(&name), b"foreign").unwrap();
+            }
+            _ => {}
+        }
+        assert!(
+            f.journal.copy_attempt(&attempt, || false).is_err(),
+            "{failure}"
+        );
+        assert!(
+            !f.path(&attempt.target_name(0).unwrap()).exists(),
+            "{failure}"
+        );
+        if failure == "foreign-target" {
+            assert_eq!(std::fs::read(f.path(&name)).unwrap(), b"foreign");
+        }
+    }
+}
+
+#[test]
+fn named_target_swap_during_copy_never_writes_foreign_file() {
+    let mut f = Fixture::new(false);
+    let attempt = f.attempt();
+    let foreign = f.root.path().join("unmanaged");
+    std::fs::write(&foreign, b"preserve foreign bytes").unwrap();
+    let target = f.path(&attempt.target_name(0).unwrap());
+    let preserved = f.root.path().join("created-but-unlinked");
+    let mut calls = 0;
+    assert!(
+        f.journal
+            .copy_attempt_with(&attempt, |_, _| {
+                calls += 1;
+                if calls == 2 {
+                    std::fs::rename(&target, &preserved).unwrap();
+                    symlink(&foreign, &target).unwrap();
+                }
+                Ok(())
+            })
+            .is_err()
+    );
+    assert_eq!(std::fs::read(foreign).unwrap(), b"preserve foreign bytes");
+    assert!(std::fs::read(preserved).unwrap().is_empty());
+}
+
+#[test]
+fn source_and_root_changes_between_actual_copy_steps_are_preserved_and_refused() {
+    for root_change in [false, true] {
+        let mut f = Fixture::new(true);
+        let attempt = f.attempt();
+        let source = f.path(
+            &f.protocol
+                .preparation()
+                .snapshot()
+                .review
+                .observation
+                .sources[0]
+                .name,
+        );
+        let target = f.path(&attempt.target_name(0).unwrap());
+        let moved = f.root.path().join("saved-journal");
+        let mut injected = false;
+        assert!(
+            f.journal
+                .copy_attempt_with(&attempt, |index, written| {
+                    if index == 0 && written > 0 && !injected {
+                        injected = true;
+                        if root_change {
+                            std::fs::rename(f.root.path().join("token-recovery"), &moved).unwrap();
+                            std::fs::create_dir(f.root.path().join("token-recovery")).unwrap();
+                            std::fs::set_permissions(
+                                f.root.path().join("token-recovery"),
+                                std::fs::Permissions::from_mode(0o700),
+                            )
+                            .unwrap();
+                        } else {
+                            std::fs::write(&source, b"changed-source").unwrap();
+                        }
+                    }
+                    Ok(())
+                })
+                .is_err()
+        );
+        if root_change {
+            assert!(
+                std::fs::read_dir(f.root.path().join("token-recovery"))
+                    .unwrap()
+                    .next()
+                    .is_none()
+            );
+            assert!(moved.join(attempt.target_name(0).unwrap()).exists());
+        } else {
+            assert_eq!(std::fs::read(&source).unwrap(), b"changed-source");
+            assert!(target.exists());
+        }
+    }
+}
+
+#[test]
+fn actual_copy_can_use_retained_complete_basis_after_original_loss() {
+    let mut f = Fixture::new(true);
+    let first = f.attempt();
+    // One whole set is not complete, so the domain permits another attempt.
+    f.write(&first, 0, None);
+    let original = f
+        .protocol
+        .preparation()
+        .snapshot()
+        .review
+        .observation
+        .sources[0]
+        .name
+        .clone();
+    let expected = f.bytes(0);
+    std::fs::remove_file(f.path(&original)).unwrap();
+    let next = f.attempt();
+    f.journal.copy_attempt(&next, || false).unwrap();
+    assert_eq!(
+        std::fs::read(f.path(&next.target_name(0).unwrap())).unwrap(),
+        expected
+    );
+    assert!(!f.path(&original).exists());
+    f.complete();
+}
+
+#[test]
+fn actual_prefix_copy_survives_failure_and_fresh_attempt_preserves_its_exact_bytes() {
+    use vane_core::secret::SecretString;
+    let record = PendingPersist::new(
+        99,
+        Credentials::new(
+            SecretString::new("a".repeat(48 * 1024)),
+            SecretString::new("b".repeat(48 * 1024)),
+            time::OffsetDateTime::now_utc() + time::Duration::hours(1),
+            time::OffsetDateTime::now_utc() + time::Duration::days(1),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut f = Fixture::with_record(false, record);
+    let source = f.bytes(0);
+    let attempt = f.attempt();
+    assert!(
+        f.journal
+            .copy_attempt_with(&attempt, |_, written| if written == 64 * 1024 {
+                Err(RecoveryError::Storage)
+            } else {
+                Ok(())
+            })
+            .is_err()
+    );
+    let partial = f.path(&attempt.target_name(0).unwrap());
+    let prefix = std::fs::read(&partial).unwrap();
+    assert_eq!(prefix, source[..64 * 1024]);
+    assert!(f.journal.load().unwrap().get(&f.account) == Some(&f.record));
+    assert!(f.journal.copy_attempt(&attempt, || false).is_err());
+    let next = f.attempt();
+    f.journal.copy_attempt(&next, || false).unwrap();
+    assert_eq!(std::fs::read(partial).unwrap(), prefix);
+    assert_eq!(
+        std::fs::read(f.path(&next.target_name(0).unwrap())).unwrap(),
+        source
+    );
+    f.complete();
+}
+
+#[test]
+fn complete_copy_set_left_by_failure_is_synchronized_before_terminal_decision() {
+    let mut f = Fixture::new(true);
+    let attempt = f.attempt();
+    assert!(
+        f.journal
+            .copy_attempt_with(&attempt, |index, written| if index == 1 && written > 0 {
+                Err(RecoveryError::Storage)
+            } else {
+                Ok(())
+            })
+            .is_err()
+    );
+    assert!(
+        Attempt::new(
+            uuid::Uuid::now_v7(),
+            &f.review(),
+            f.protocol.preparation(),
+            f.protocol.attempts()
+        )
+        .is_err()
+    );
+    let before = f.layout();
+    assert_eq!(
+        f.journal.sync_complete(f.protocol.preparation()).unwrap(),
+        before
+    );
+    assert!(f.journal.load().unwrap().get(&f.account) == Some(&f.record));
+    f.complete();
+    assert!(f.journal.load().unwrap().is_empty());
+}
 impl Fixture {
     fn new(two: bool) -> Self {
+        Self::with_record(two, super::super::tests::record())
+    }
+    fn with_record(two: bool, record: PendingPersist) -> Self {
         let root = tempfile::tempdir().unwrap();
         let key = Arc::new(MasterKey::from_high_entropy([42; 32]));
         let journal = Arc::new(Journal::open(root.path(), key.clone()).unwrap());
         let account = AccountId::generate();
-        let record = super::super::tests::record();
         journal.save(account, &record).unwrap();
         if two {
             std::fs::copy(

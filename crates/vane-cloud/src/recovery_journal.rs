@@ -12,6 +12,7 @@ use vane_core::{
 
 pub mod catalogue;
 pub mod disposition;
+pub mod service;
 pub use catalogue::Catalogue;
 
 pub const MAX_RECORD_BYTES: u64 = 1024 * 1024;

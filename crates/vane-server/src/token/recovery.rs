@@ -25,6 +25,7 @@ use vane_cloud::token::{PendingPersist, RecoveryError, RotationJournal};
 const MAX_RECORD: u64 = domain::MAX_RECORD_BYTES;
 const HEADER: &[u8] = b"vane-token-recovery-v1\0";
 mod catalogue;
+mod copy;
 
 pub(super) struct Journal {
     parent: File,
@@ -33,6 +34,8 @@ pub(super) struct Journal {
     owns_lock: bool,
     key: Arc<MasterKey>,
     catalogue: RwLock<Arc<Catalogue>>,
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(super) checkpoint: RwLock<Option<super::ArchiveCheckpoint>>,
 }
 
 impl Drop for Journal {
@@ -83,6 +86,8 @@ impl Journal {
             owns_lock: true,
             key,
             catalogue: RwLock::new(Arc::new(catalogue)),
+            #[cfg(any(test, feature = "test-hooks"))]
+            checkpoint: RwLock::new(None),
         };
         journal.directory_identity()?;
         Ok(journal)
@@ -114,6 +119,8 @@ impl Journal {
             owns_lock: false,
             key,
             catalogue: RwLock::new(Arc::new(catalogue)),
+            #[cfg(any(test, feature = "test-hooks"))]
+            checkpoint: RwLock::new(None),
         };
         Ok(journal.load()?.len())
     }
@@ -373,7 +380,12 @@ impl RotationJournal for Journal {
 
     /// Check directory durability support before asking upstream to rotate.
     fn preflight(&self) -> Result<(), RecoveryError> {
-        self.dir.sync_all().map_err(|_| RecoveryError::Storage)
+        let before = self.directory_identity()?;
+        self.dir.sync_all().map_err(|_| RecoveryError::Storage)?;
+        if self.directory_identity()? != before {
+            return Err(RecoveryError::Invalid);
+        }
+        Ok(())
     }
 
     fn save(&self, id: AccountId, record: &PendingPersist) -> Result<(), RecoveryError> {
@@ -483,10 +495,14 @@ impl RotationJournal for Journal {
         let catalogue = self.catalogue_snapshot()?;
         let inspected = self.inspect_with(&catalogue)?;
         if !self.catalogue_unchanged(&catalogue)?
-            || !inspected
-                .retired
-                .get(&id)
-                .is_some_and(|records| records.contains(expected))
+            || !catalogue.protocols().iter().any(|p| {
+                p.completion().is_some()
+                    && p.preparation().snapshot().review.account_id == id.as_uuid()
+                    && inspected
+                        .protocols
+                        .get(&p.preparation().snapshot().id)
+                        .is_some_and(|f| f.record == *expected)
+            })
         {
             return Err(RecoveryError::Invalid);
         }
@@ -779,6 +795,7 @@ mod tests {
             let bytes = std::fs::read(&source).unwrap();
             assert!(journal.observe(id, &record).is_err());
             assert!(journal.load().is_err());
+            assert!(journal.preflight().is_err());
             assert_eq!(std::fs::read(&source).unwrap(), bytes);
             assert_eq!(std::fs::read_dir(&foreign).unwrap().count(), 0);
             if swap == "directory" {

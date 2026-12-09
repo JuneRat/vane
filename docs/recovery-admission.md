@@ -86,7 +86,7 @@
 
 [复制归档领域协议与接续方案](credential-journal-disposition.md)已分开记录受检准备、尝试、完成和实际文件效果；领域子批尚不提供处置入口，不改变 pending 阻断或整体开放资格。
 
-0037 子批已接入三类不可改写回执、受检 catalogue、精确 proof/prepared 引用和整体快照/最终表锁，未完成 `credential_preparations` 独立阻断。实际 catalogue 文件核验与受检结算端口已接入，复制/fsync 与管理动作仍不可用；启动、整体开放与 `verify-restore` 必须逐份核对实际完整依据及保留副本，缺目录、坏前缀或终态引用变化继续保护。完成回执尚未结算内存时也不能开放，结算只比较自身旧 PendingPersist。备份清单追加三类数量，从实际还原迁移读取并比较，存在引用时拒绝 key-only drill。边界见[持久审计契约](credential-journal-disposition.md#已接入的持久审计)。
+0037 子批已接入三类不可改写回执、受检 catalogue、精确 proof/prepared 引用和整体快照/最终表锁，未完成 `credential_preparations` 独立阻断。实际 catalogue 文件核验、复制/fsync 与受检结算应用服务已接入；管理动作仍不可用。启动、整体开放与 `verify-restore` 必须逐份核对实际完整依据及保留副本，缺目录、坏前缀或终态引用变化继续保护。完成回执尚未结算内存时也不能开放，结算从该协议的完整依据还原旧 PendingPersist 并仅比较自身记录；回执丢失通过当前代次、当前授权和保留布局的独立核验接续，不创建新副本。备份清单追加三类数量，从实际还原迁移读取并比较，存在引用时拒绝 key-only drill。边界见[复制与结算契约](credential-journal-disposition.md#已接入的复制与结算应用服务)。
 
 ## 存储与数据映射
 
