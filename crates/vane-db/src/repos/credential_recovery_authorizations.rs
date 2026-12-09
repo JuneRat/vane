@@ -75,6 +75,25 @@ pub(super) async fn latest_on(
     row.map(Row::checked).transpose()
 }
 
+/// Historical reviews must name the precise durable proof, never just a latest
+/// account version. Later normal credential changes do not revoke old receipts.
+pub(super) async fn checked_reference_on(
+    conn: &mut PgConnection,
+    expected: &AuthorizationSnapshot,
+) -> Result<()> {
+    super::recovery::checked_prepared_on(conn, expected.epoch).await?;
+    let row: Row = sqlx::query_as(&format!("SELECT {COLUMNS} FROM credential_recovery_authorizations WHERE epoch=$1 AND account_id=$2 AND auth_session_id=$3"))
+        .bind(expected.epoch).bind(expected.account_id).bind(expected.auth_session_id)
+        .fetch_optional(&mut *conn).await?
+        .ok_or_else(|| DbError::invariant("credential recovery proof reference is missing"))?;
+    if row.checked()?.snapshot() != expected {
+        return Err(DbError::invariant(
+            "credential recovery proof reference changed",
+        ));
+    }
+    Ok(())
+}
+
 /// Old schemas remain read-only verifiable. Recorded modern schemas fail closed.
 pub async fn verify_restore(pool: &PgPool) -> Result<()> {
     let migration: Option<bool> =

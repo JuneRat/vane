@@ -6,6 +6,8 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum DbError {
     #[error(transparent)]
+    CredentialJournal(#[from] vane_cloud::recovery_journal::Error),
+    #[error(transparent)]
     CredentialRecovery(#[from] vane_cloud::recovery_authorization::AuthorizationError),
     #[error(transparent)]
     Credential(#[from] vane_cloud::credentials::CredentialError),

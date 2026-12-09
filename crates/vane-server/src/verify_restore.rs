@@ -78,6 +78,9 @@ pub(super) async fn run() -> Result<(), &'static str> {
     vane_db::repos::credential_recovery_authorizations::verify_restore(&pool)
         .await
         .map_err(|_| "recovery authorization audit is invalid")?;
+    vane_db::repos::credential_recovery_dispositions::require_no_file_references(&pool)
+        .await
+        .map_err(|_| "credential recovery audit or paired files require verification")?;
     let journal_count =
         vane_server::token::verify_journal_readonly(&data_dir, std::sync::Arc::new(key))
             .map_err(|_| "credential recovery files are invalid")?;

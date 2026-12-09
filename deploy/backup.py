@@ -41,6 +41,7 @@ EVENT_REQUEST_INVENTORY = "SELECT jsonb_build_object('requests',(SELECT count(*)
 RETRY_INVENTORY = "SELECT count(*) FROM library_request_retries"
 LOCAL_INTENT_INVENTORY = "SELECT count(*) FROM library_intent_dispositions"
 CREDENTIAL_AUTH_INVENTORY = "SELECT count(*) FROM credential_recovery_authorizations"
+CREDENTIAL_DISPOSITION_INVENTORY = "SELECT jsonb_build_object('preparations',(SELECT count(*) FROM credential_recovery_preparations),'archive_attempts',(SELECT count(*) FROM credential_recovery_archive_attempts),'completions',(SELECT count(*) FROM credential_recovery_completions))"
 KEY_FILES = {"file": ("master.key", 32), "passphrase": ("master.salt", 16)}
 IDENTITIES_INVENTORY = "SELECT count(*) FROM public.account_115_identities"
 SETTINGS_INVENTORY = "SELECT COALESCE(jsonb_object_agg(key, value), '{}'::jsonb) FROM public.application_settings"
@@ -128,6 +129,10 @@ def dump_snapshot(archive):
                 session.stdin.write(CREDENTIAL_AUTH_INVENTORY + ";\n")
                 session.stdin.flush()
                 inventory["credential_authorizations"] = int(session.stdout.readline())
+            if "37" in inventory["migrations"]:
+                session.stdin.write(CREDENTIAL_DISPOSITION_INVENTORY + ";\n")
+                session.stdin.flush()
+                inventory["credential_dispositions"] = json.loads(session.stdout.readline())
             with archive.open("xb") as out:
                 sp.run(PG + ["pg_dump", "-Fc", "--snapshot", snapshot], stdout=out, check=True)
         finally:
@@ -257,8 +262,14 @@ def drill(bundle, image):
         if "credential_authorizations" in manifest["inventory"]:
             restored["credential_authorizations"] = int(sp.check_output(
                 db + PSQL + ["-U", "postgres", "-c", CREDENTIAL_AUTH_INVENTORY]))
+        # Inspect the restored migration, even if a manifest omitted these counts.
+        if "37" in restored["migrations"]:
+            restored["credential_dispositions"] = json.loads(sp.check_output(
+                db + PSQL + ["-U", "postgres", "-c", CREDENTIAL_DISPOSITION_INVENTORY]))
         if restored != manifest["inventory"]:
             raise ValueError("restored migrations or record counts differ from the backup snapshot")
+        if any(restored.get("credential_dispositions", {}).values()):
+            raise ValueError("credential recovery references require a paired data snapshot and file verification")
         sp.run(["docker", "run", "--rm", "--no-healthcheck", "--network", f"container:{pg}",
                 "--user", f"{os.getuid()}:{os.getgid()}", "-v", f"{keys}:/data:ro",
                 "-e", "VANE_DATABASE_URL=postgres://postgres@127.0.0.1/postgres",

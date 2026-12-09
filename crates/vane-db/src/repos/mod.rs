@@ -7,6 +7,7 @@ pub mod accounts;
 pub mod alerts;
 pub mod cloud_dirs;
 pub mod credential_recovery_authorizations;
+pub mod credential_recovery_dispositions;
 pub mod credential_recovery_journal;
 pub mod media_files;
 pub mod media_servers;

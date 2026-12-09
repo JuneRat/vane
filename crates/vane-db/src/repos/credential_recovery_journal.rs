@@ -1,6 +1,6 @@
 //! Consistent, read-only input for current-epoch rotation-log review.
 use crate::rows::{AccountQuotaStateRow, AccountRow};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use vane_cloud::{
     account::{AccountFacts, AccountInfo},
     credentials::Credentials,
@@ -18,18 +18,29 @@ pub async fn load(pool: &PgPool, key: &MasterKey, id: AccountId) -> Result<Conte
         .execute(&mut *tx)
         .await
         .map_err(|_| Error::Storage)?;
+    let context = load_on(&mut tx, key, id).await?;
+    tx.commit().await.map_err(|_| Error::Storage)?;
+    Ok(context)
+}
+
+/// Reuse the exact checked input inside a caller's short commit fence.
+pub(super) async fn load_on(
+    conn: &mut PgConnection,
+    key: &MasterKey,
+    id: AccountId,
+) -> Result<Context> {
     let epoch: Option<uuid::Uuid> =
         sqlx::query_scalar("SELECT epoch FROM recovery_admission WHERE singleton AND held")
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut *conn)
             .await
             .map_err(|_| Error::Storage)?;
     let epoch = epoch.ok_or(Error::NotHeld)?;
-    super::recovery::checked_prepared_on(&mut tx, epoch)
+    super::recovery::checked_prepared_on(conn, epoch)
         .await
         .map_err(|_| Error::Invalid)?;
     let row: AccountRow = sqlx::query_as("SELECT * FROM accounts WHERE id=$1")
         .bind(id.as_uuid())
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *conn)
         .await
         .map_err(|_| Error::Storage)?
         .ok_or(Error::Missing)?;
@@ -41,18 +52,18 @@ pub async fn load(pool: &PgPool, key: &MasterKey, id: AccountId) -> Result<Conte
         "SELECT user_id,last_auth_session_id FROM account_115_identities WHERE account_id=$1",
     )
     .bind(id.as_uuid())
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(|_| Error::Storage)?
     .ok_or(Error::AuthorizationRequired)?;
-    let proof = super::credential_recovery_authorizations::latest_on(&mut tx, epoch, id)
+    let proof = super::credential_recovery_authorizations::latest_on(conn, epoch, id)
         .await
         .map_err(|_| Error::Invalid)?
         .ok_or(Error::AuthorizationRequired)?;
     let quota: Option<AccountQuotaStateRow> =
         sqlx::query_as("SELECT * FROM account_quota_states WHERE account_id=$1")
             .bind(id.as_uuid())
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut *conn)
             .await
             .map_err(|_| Error::Storage)?;
     let binding = serde_json::json!({"epoch":epoch,"account":id.as_uuid(),"status":domain.status().as_str(),
@@ -81,6 +92,5 @@ pub async fn load(pool: &PgPool, key: &MasterKey, id: AccountId) -> Result<Conte
         proof,
     )?;
     let credentials = domain.credentials().clone();
-    tx.commit().await.map_err(|_| Error::Storage)?;
     Ok(Context { input, credentials })
 }

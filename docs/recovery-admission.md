@@ -35,7 +35,7 @@
 
 ## 核验与确认
 
-先统计阻断项：未结束同步运行、非终态入库请求、未处置的未完成整理、`WRITING/MOVING` 本地意向、旧 `PENDING` 删除审批、运行/等待中的预热、自动预热目标及 pending 凭据日志。存在任何一项时返回 `ready=false`，不给开放摘要。
+先统计阻断项：未结束同步运行、非终态入库请求、未处置的未完成整理、`WRITING/MOVING` 本地意向、旧 `PENDING` 删除审批、运行/等待中的预热、自动预热目标、pending 凭据日志及未完成凭据恢复准备。存在任何一项时返回 `ready=false`，不给开放摘要。
 
 旧同步和入库可以显式取消；旧预热可保存配置以原子替换进度、取消定向意向；删除审批须显式拒绝。整理依据[处置契约](organizer-disposition.md)处理。本地意向按下述逐条核验与明确处置处理；无法核验的目录和凭据日志继续保护，不能因为操作者点击确认就强制开放。
 
@@ -85,6 +85,8 @@
 整体恢复快照纳入授权审计数量与最新身份，最终开放锁包含该表。证明本身不消除 `credential_journal` 阻断，原 pending/tmp 保留。只读核验子批已完成本地验证，提供 `GET /api/v1/recovery/credentials` 与 `POST /api/v1/recovery/credentials/{id}/review`，也接入管理台和 `recovery credentials list/review` CLI；资格与读取边界见[逐账号核验](cloud-access.md#凭据日志的逐账号只读核验)。只读成功不消除阻断，当前仍没有日志处置管理动作。后续协议须先持久准备、保留原加密字节复制归档并 fsync、再原子完成审计；原 pending/tmp 原位保留，部分归档、取消和崩溃不能被当作日志已经处理。本批数据库/密钥清单只追加授权审计数量，不代替 `/data` 日志与归档的配套文件快照验收。
 
 [复制归档领域协议与接续方案](credential-journal-disposition.md)已分开记录受检准备、尝试、完成和实际文件效果；领域子批尚不提供处置入口，不改变 pending 阻断或整体开放资格。
+
+0037 子批已接入三类不可改写回执、受检 catalogue、精确 proof/prepared 引用和整体快照/最终表锁，未完成 `credential_preparations` 独立阻断。实际文件适配器尚未接入，管理动作仍不可用；当前启动、整体开放与 `verify-restore` 在持久文件引用非空时要求配套核验，不能只靠数据库完成回执开放。备份清单追加三类数量，从实际还原迁移读取并比较，存在引用时拒绝 key-only drill。边界见[持久审计契约](credential-journal-disposition.md#已接入的持久审计)。
 
 ## 存储与数据映射
 

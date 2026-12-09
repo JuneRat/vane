@@ -6,6 +6,8 @@ use vane_db::repos::{library_requests as requests, recovery};
 use vane_library::{State, Store};
 #[path = "recovery/credential_authorizations.rs"]
 mod credential_authorizations;
+#[path = "recovery/credential_dispositions.rs"]
+mod credential_dispositions;
 #[path = "recovery/credential_journals.rs"]
 mod credential_journals;
 #[path = "recovery/local_intents.rs"]

@@ -92,6 +92,9 @@ async fn inspect(app: &Arc<App>) -> Result<Review, Error> {
     repos::credential_recovery_authorizations::verify_restore(&app.pool)
         .await
         .map_err(|_| Error::Changed)?;
+    repos::credential_recovery_dispositions::require_no_file_references(&app.pool)
+        .await
+        .map_err(|_| Error::Changed)?;
     repos::library_intent_recovery::verify_restore(&app.pool)
         .await
         .map_err(|_| Error::Changed)?;

@@ -6,7 +6,11 @@ SELECT jsonb_build_object(
  'bindings', COALESCE((SELECT jsonb_agg(to_jsonb(b) ORDER BY task_id,media_server_id) FROM task_media_servers b),'[]'::jsonb),
  'local_dispositions',jsonb_build_object('count',(SELECT count(*) FROM library_intent_dispositions),'latest',(SELECT id FROM library_intent_dispositions ORDER BY id DESC LIMIT 1)),
  'credential_authorizations',jsonb_build_object('count',(SELECT count(*) FROM credential_recovery_authorizations),'latest',(SELECT id FROM credential_recovery_authorizations ORDER BY id DESC LIMIT 1)),
+ 'credential_preparations',jsonb_build_object('count',(SELECT count(*) FROM credential_recovery_preparations),'latest',(SELECT id FROM credential_recovery_preparations ORDER BY id DESC LIMIT 1)),
+ 'credential_archive_attempts',jsonb_build_object('count',(SELECT count(*) FROM credential_recovery_archive_attempts),'latest',(SELECT id FROM credential_recovery_archive_attempts ORDER BY id DESC LIMIT 1)),
+ 'credential_completions',jsonb_build_object('count',(SELECT count(*) FROM credential_recovery_completions),'latest',(SELECT id FROM credential_recovery_completions ORDER BY id DESC LIMIT 1)),
  'blockers',jsonb_build_object(
+   'credential_preparations',(SELECT count(*) FROM credential_recovery_preparations p WHERE NOT EXISTS(SELECT 1 FROM credential_recovery_completions c WHERE c.preparation_id=p.id)),
    'sync_runs',(SELECT count(*) FROM sync_runs WHERE status IN ('RUNNING','PAUSED_COOLDOWN')),
    'library_requests',(SELECT count(*) FROM library_requests WHERE status NOT IN ('succeeded','failed','cancelled')),
    'organizer_executions',(SELECT count(*) FROM organizer_executions e WHERE status NOT IN ('COMPLETED','FAILED') AND NOT EXISTS(SELECT 1 FROM organizer_execution_dispositions d WHERE d.execution_id=e.id)),
