@@ -80,6 +80,8 @@
 
 整体恢复快照纳入授权审计数量与最新身份，最终开放锁包含该表。证明本身不消除 `credential_journal` 阻断，原 pending/tmp 保留。只读核验子批已完成本地验证，提供 `GET /api/v1/recovery/credentials` 与 `POST /api/v1/recovery/credentials/{id}/review`，也接入管理台和 `recovery credentials list/review` CLI；资格与读取边界见[逐账号核验](cloud-access.md#凭据日志的逐账号只读核验)。只读成功不消除阻断，当前仍没有日志处置管理动作。后续协议须先持久准备、保留原加密字节复制归档并 fsync、再原子完成审计；原 pending/tmp 原位保留，部分归档、取消和崩溃不能被当作日志已经处理。本批数据库/密钥清单只追加授权审计数量，不代替 `/data` 日志与归档的配套文件快照验收。
 
+[复制归档领域协议与接续方案](credential-journal-disposition.md)已分开记录受检准备、尝试、完成和实际文件效果；领域子批尚不提供处置入口，不改变 pending 阻断或整体开放资格。
+
 ## 存储与数据映射
 
 迁移 0028 增加 `recovery_admission` 单例与 `recovery_admission_audit`：前者保存代次、保护开关、准备/开放时间和摘要；后者保存 prepared/admitted 审计及 version=1 证据。迁移本身不创建保护记录、不改已有业务行，只有显式恢复操作会进入保护。

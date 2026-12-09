@@ -10,6 +10,8 @@ use vane_core::{
     ids::AccountId,
 };
 
+pub mod disposition;
+
 pub const MAX_RECORD_BYTES: u64 = 1024 * 1024;
 pub const MAX_ACCOUNT_RECORDS: usize = 64;
 pub const MAX_DIRECTORY_ENTRIES: usize = 4096;
@@ -109,6 +111,9 @@ pub struct FileIdentity {
 }
 impl FileIdentity {
     pub fn validate(&self) -> Result<()> {
+        self.validate_size(false)
+    }
+    pub(super) fn validate_size(&self, allow_empty: bool) -> Result<()> {
         number(&self.device)?;
         number(&self.owner)?;
         for time in [&self.modified_seconds, &self.changed_seconds] {
@@ -117,9 +122,10 @@ impl FileIdentity {
                 return Err(Error::Invalid);
             }
         }
+        let size = number(&self.size)?;
         if number(&self.inode)? == 0
-            || number(&self.size)? == 0
-            || number(&self.size)? > MAX_RECORD_BYTES
+            || (size == 0 && !allow_empty)
+            || size > MAX_RECORD_BYTES
             || self.mode > 0o777
             || self.mode & 0o077 != 0
             || self.mode & 0o400 == 0
