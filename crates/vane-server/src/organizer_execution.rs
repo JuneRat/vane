@@ -1,20 +1,9 @@
 //! KEEP executor with durable admission, cancellation and explicit recovery.
 //! Every checkpoint commits before any network operation. Never replay an in-flight write.
-use crate::{
-    AccountDirectory, AccountInfo, App, OrchestrationError, PgAccountDirectory,
-    organizer::CompleteScan,
-};
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use crate::{AccountDirectory, AccountInfo, App, PgAccountDirectory, organizer::CompleteScan};
+use std::sync::{Arc, atomic::AtomicBool};
 use uuid::Uuid;
-use vane_core::{
-    enums::AccountStatus, enums::DriverKind, enums::QuotaClass, ids::AccountId, ids::FileId,
-};
+use vane_core::{enums::AccountStatus, enums::DriverKind, ids::AccountId};
 use vane_db::{
     DbError, LockDomain, PgAdvisoryLockGuard,
     repos::{
@@ -22,13 +11,11 @@ use vane_db::{
         organizer_executions::{self as repo, StoredExecution},
     },
 };
-use vane_drivers::{DriverError, ErrorKind, FileEntry, open115::organizer_write::OrganizerWrite};
+use vane_drivers::FileEntry;
 use vane_organizer::{
     ExecutionCommand, ExecutionFact, ExecutionJournal, ExecutionWorld, OrganizerError,
     OrganizerPlan, enums::OrganizerExecutionEnvironment as Environment,
-    enums::OrganizerExecutionStatus as Status, enums::OrganizerStepStatus,
 };
-use vane_sync::Channel;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExecutionError {
@@ -63,7 +50,12 @@ pub enum ExecutionError {
 }
 type Result<T> = std::result::Result<T, ExecutionError>;
 
+#[cfg(feature = "test-hooks")]
+use vane_organizer::enums::OrganizerExecutionStatus as Status;
+
+mod admission;
 mod operator_review;
+mod runtime;
 pub use operator_review::{abandon_reviewed, inspect_unknown};
 
 #[cfg(feature = "test-hooks")]
@@ -234,10 +226,26 @@ pub async fn prepare_live(
     plan_hash: &str,
     selected: Vec<String>,
 ) -> Result<ExecutionReservation> {
-    live(app).await?;
     prepare(app, preview, plan_hash, selected, Environment::Open115).await
 }
 
+fn prepared(value: vane_organizer::PreparedExecution<admission::Lease>) -> ExecutionReservation {
+    let (execution, lease, cancel_requested) = value.into_parts();
+    ExecutionReservation {
+        stored: StoredExecution {
+            journal: execution.journal().clone(),
+            revision: execution.revision(),
+            plan: execution.plan().clone(),
+            environment: execution.environment(),
+            cancel_requested,
+        },
+        rule_guard: lease.rule_guard,
+        roots_guard: lease.roots_guard,
+        task_guards: lease.task_guards,
+        #[cfg(feature = "test-hooks")]
+        admission_gate: None,
+    }
+}
 async fn prepare(
     app: &App,
     preview: Uuid,
@@ -245,82 +253,16 @@ async fn prepare(
     selected: Vec<String>,
     environment: Environment,
 ) -> Result<ExecutionReservation> {
-    let (rule, plan) = rules::get_plan(&app.pool, preview)
-        .await?
-        .ok_or(ExecutionError::NotFound)?;
-    if plan.hash() != plan_hash {
-        return Err(OrganizerError::HashMismatch.into());
-    }
-    ExecutionJournal::validate_selection(&plan, &selected)?;
-    let (rule_guard, roots_guard) = locks(app, rule).await?;
-    let outcome = async {
-        if repo::for_preview(&app.pool, preview).await?.is_some() {
-            return Err(ExecutionError::AlreadyStarted);
-        }
-        let claims = if environment == Environment::Open115 {
-            repo::affected_tasks(&app.pool, rule).await?
-        } else {
-            Vec::new()
-        };
-        let task_guards = claim_locks(app, &claims).await?;
-        let info = binding(app, &plan).await?;
-        let actual = world(app, &info, &plan, None, false).await?;
-        binding(app, &plan).await?;
-        if environment == Environment::Open115 {
-            live(app).await?;
-        }
-        let journal = ExecutionJournal::new(
-            Uuid::now_v7().to_string(),
-            preview.to_string(),
-            &plan,
-            selected,
-            actual,
-        )?;
-        repo::insert_bounded(
-            &app.pool,
-            &plan,
-            &journal,
-            environment,
-            &claims,
-            app.operator
-                .startup()
-                .resources
-                .params()
-                .organizer_unfinished,
-        )
-        .await?;
-        Ok((
-            StoredExecution {
-                journal,
-                revision: 0,
-                plan,
-                environment,
-                cancel_requested: false,
-            },
-            task_guards,
-        ))
-    }
-    .await;
-    match outcome {
-        Ok((stored, task_guards)) => Ok(ExecutionReservation {
-            stored,
-            task_guards,
-            rule_guard,
-            roots_guard,
-            #[cfg(feature = "test-hooks")]
-            admission_gate: None,
-        }),
-        Err(error) => {
-            roots_guard.unlock().await?;
-            rule_guard.unlock().await?;
-            Err(error)
-        }
-    }
+    let adapter = admission::Store(app);
+    vane_organizer::ExecutionAdmissionService::new(&adapter, &adapter)
+        .prepare(preview, plan_hash, selected, environment)
+        .await
+        .map(prepared)
+        .map_err(admission::error)
 }
 
 /// Explicit operator action. Never automatically restart cloud writes at boot.
 pub async fn reserve_resume_live(app: &App, id: Uuid) -> Result<ExecutionReservation> {
-    live(app).await?;
     reserve_resume(app, id, Environment::Open115, true).await
 }
 async fn reserve_resume(
@@ -329,62 +271,12 @@ async fn reserve_resume(
     environment: Environment,
     explicit: bool,
 ) -> Result<ExecutionReservation> {
-    let stored = repo::get(&app.pool, id)
-        .await?
-        .ok_or(ExecutionError::NotFound)?;
-    let rule = Uuid::parse_str(&stored.journal.snapshot().rule_id)
-        .map_err(|_| ExecutionError::BindingChanged)?;
-    let (rule_guard, roots_guard) = locks(app, rule).await?;
-    let outcome = async {
-        let mut stored = repo::get(&app.pool, id)
-            .await?
-            .ok_or(ExecutionError::NotFound)?;
-        if vane_db::repos::organizer_dispositions::get(&app.pool, id)
-            .await?
-            .is_some()
-        {
-            return Err(ExecutionError::Disposed);
-        }
-        if stored.environment != environment {
-            return Err(ExecutionError::EnvironmentChanged);
-        }
-        if matches!(
-            stored.journal.snapshot().status,
-            Status::Completed | Status::Failed
-        ) {
-            return Err(ExecutionError::AlreadyStarted);
-        }
-        let current = rules::get(&app.pool, rule)
-            .await?
-            .ok_or(ExecutionError::BindingChanged)?
-            .rule()?;
-        if !current.runnable() {
-            return Err(ExecutionError::BindingChanged);
-        }
-        let claims = repo::claims(&app.pool, id).await?;
-        let task_guards = claim_locks(app, &claims).await?;
-        if explicit {
-            repo::request_resume(&app.pool, id).await?;
-            stored.cancel_requested = false;
-        }
-        Ok((stored, task_guards))
-    }
-    .await;
-    match outcome {
-        Ok((stored, task_guards)) => Ok(ExecutionReservation {
-            stored,
-            task_guards,
-            rule_guard,
-            roots_guard,
-            #[cfg(feature = "test-hooks")]
-            admission_gate: None,
-        }),
-        Err(error) => {
-            roots_guard.unlock().await?;
-            rule_guard.unlock().await?;
-            Err(error)
-        }
-    }
+    let adapter = admission::Store(app);
+    vane_organizer::ExecutionAdmissionService::new(&adapter, &adapter)
+        .resume(id, environment, explicit)
+        .await
+        .map(prepared)
+        .map_err(admission::error)
 }
 /// Local operator disposition; it never enables or sends cloud writes.
 pub async fn abandon_remaining(
@@ -428,71 +320,6 @@ pub async fn abandon_remaining(
     rule_guard.unlock().await?;
     outcome
 }
-async fn checkpoint(app: &App, stored: &mut StoredExecution) -> Result<()> {
-    stored.revision = repo::checkpoint(
-        &app.pool,
-        &stored.plan,
-        &stored.journal,
-        stored.revision,
-        &crate::library::revision(app),
-    )
-    .await?;
-    Ok(())
-}
-async fn review(app: &App, stored: &mut StoredExecution, code: &'static str) -> Result<()> {
-    stored.journal.stop(Status::NeedsReview, code)?;
-    checkpoint(app, stored).await
-}
-fn request(j: &ExecutionJournal) -> Result<OrganizerWrite> {
-    let file = |id: &str| FileId::new(id).map_err(|_| ExecutionError::BindingChanged);
-    Ok(match j.current().ok_or(ExecutionError::NotFound)? {
-        ExecutionCommand::CreateDirectory { parent_id, name } => OrganizerWrite::CreateDirectory {
-            parent: file(parent_id)?,
-            name: name.clone(),
-        },
-        ExecutionCommand::MoveFile {
-            file_id,
-            directory_step,
-        } => OrganizerWrite::MoveFile {
-            id: file(file_id)?,
-            parent: file(j.directory_id(*directory_step)?)?,
-        },
-        ExecutionCommand::RenameFile { file_id, name, .. } => OrganizerWrite::RenameFile {
-            id: file(file_id)?,
-            name: name.clone(),
-        },
-    })
-}
-async fn checked_world(
-    app: &App,
-    stored: &mut StoredExecution,
-    after: bool,
-) -> Result<Option<(AccountInfo, ExecutionWorld)>> {
-    let info = match binding(app, &stored.plan).await {
-        Ok(info) => info,
-        Err(_) => {
-            review(app, stored, "root_changed").await?;
-            return Ok(None);
-        }
-    };
-    let actual = match world(app, &info, &stored.plan, Some(&stored.journal), after).await {
-        Ok(actual) => actual,
-        Err(ExecutionError::Domain(OrganizerError::ExecutionFactsChanged)) => {
-            review(app, stored, "facts_changed").await?;
-            return Ok(None);
-        }
-        Err(_) => {
-            review(app, stored, "read_failed").await?;
-            return Ok(None);
-        }
-    };
-    if binding(app, &stored.plan).await.is_err() {
-        review(app, stored, "root_changed").await?;
-        return Ok(None);
-    }
-    Ok(Some((info, actual)))
-}
-
 /// Explicit resume. Cancellation is observed between writes; a running request
 /// always finishes its verification/checkpoint before cancellation takes effect.
 /// Dropping this future simulates a crash and leaves any dispatch in-flight.
@@ -520,11 +347,6 @@ pub async fn resume_offline(
         .execute(app, cancel)
         .await
 }
-async fn stop_requested(app: &App, stored: &StoredExecution, cancel: &AtomicBool) -> Result<bool> {
-    let id = Uuid::parse_str(&stored.journal.snapshot().execution_id)
-        .map_err(|_| ExecutionError::BindingChanged)?;
-    Ok(cancel.load(Ordering::Acquire) || repo::cancel_requested(&app.pool, id).await?)
-}
 async fn run(
     app: &App,
     stored: &mut StoredExecution,
@@ -534,206 +356,24 @@ async fn run(
         Arc<tokio::sync::Notify>,
     )>,
 ) -> Result<()> {
-    if matches!(
-        stored.journal.snapshot().status,
-        Status::Completed | Status::Failed
-    ) {
-        return Ok(());
-    }
-    if let Some(i) = stored.journal.current_index()
-        && stored.journal.snapshot().steps[i].status == OrganizerStepStatus::InFlight
-    {
-        if matches!(
-            stored.journal.current(),
-            Some(ExecutionCommand::CreateDirectory { .. })
-        ) && stored.journal.snapshot().steps[i].created_id.is_none()
-        {
-            review(app, stored, "uncertain_write").await?;
-            return Ok(());
-        }
-        let Some((_, actual)) = checked_world(app, stored, true).await? else {
-            return Ok(());
-        };
-        if stored.journal.observe_after(&actual).is_err() {
-            review(app, stored, "uncertain_write").await?;
-            return Ok(());
-        }
-        checkpoint(app, stored).await?;
-        if stored.journal.snapshot().status == Status::Completed {
-            return Ok(());
-        }
-    }
-    let Some((_, actual)) = checked_world(app, stored, false).await? else {
-        return Ok(());
+    let runtime = runtime::Runtime {
+        app,
+        #[cfg(feature = "test-hooks")]
+        admission_gate,
     };
-    if stored.journal.start(&actual).is_err() {
-        review(app, stored, "facts_changed").await?;
-        return Ok(());
-    }
-    checkpoint(app, stored).await?;
-    loop {
-        if stop_requested(app, stored, cancel).await? {
-            stored.journal.stop(Status::Cancelled, "admission_denied")?;
-            checkpoint(app, stored).await?;
-            return Ok(());
-        }
-        let Some((info, before)) = checked_world(app, stored, false).await? else {
-            return Ok(());
-        };
-        if stored.journal.check_before(&before).is_err() {
-            review(app, stored, "facts_changed").await?;
-            return Ok(());
-        }
-        // Recheck cancellation after any quota/read wait.
-        if stop_requested(app, stored, cancel).await? {
-            continue;
-        }
-        if stored.environment == Environment::Open115 && live(app).await.is_err() {
-            review(app, stored, "admission_denied").await?;
-            return Ok(());
-        }
-        let request = request(&stored.journal)?;
-        stored.journal.dispatch()?;
-        checkpoint(app, stored).await?;
-        let driver = Arc::clone(&app.open115);
-        let id = Uuid::parse_str(&stored.journal.snapshot().execution_id)
-            .map_err(|_| ExecutionError::BindingChanged)?;
-        let environment = stored.environment;
-        let locally_declined = AtomicBool::new(false);
-        let declined = &locally_declined;
-        let result = app
-            .upstream
-            .mutate(
-                &info,
-                Channel::List,
-                QuotaClass::Incremental,
-                Duration::from_secs(30),
-                Duration::from_secs(30),
-                move |creds| {
-                    let driver = Arc::clone(&driver);
-                    let request = request.clone();
-                    async move {
-                        driver
-                            .organizer_write_checked(&creds, &request, || async {
-                                #[cfg(feature = "test-hooks")]
-                                if let Some((entered, resume)) = admission_gate {
-                                    entered.notify_one();
-                                    resume.notified().await;
-                                }
-                                // Admission may have waited for quota or refreshed credentials.
-                                // A locally declined attempt is provably not an upstream write.
-                                let cancelled =
-                                    repo::cancel_requested(&app.pool, id).await.map_err(|_| {
-                                        DriverError::Transport(
-                                            "organizer admission check failed".into(),
-                                        )
-                                    })?;
-                                if cancelled
-                                    || cancel.load(Ordering::Acquire)
-                                    || (environment == Environment::Open115
-                                        && !app.cfg().organizer_write_enabled)
-                                {
-                                    declined.store(true, Ordering::Release);
-                                    // Do not report a successful upstream response to the governor.
-                                    return Err(DriverError::Transport(
-                                        "organizer dispatch declined locally".into(),
-                                    ));
-                                }
-                                Ok(())
-                            })
-                            .await
-                    }
-                },
-            )
-            .await;
-        match result {
-            Err(OrchestrationError::AdmissionDenied) => {
-                let Some((_, actual)) = checked_world(app, stored, false).await? else {
-                    return Ok(());
-                };
-                let cancelled = stop_requested(app, stored, cancel).await?;
-                if stored.journal.not_sent(&actual, cancelled).is_err() {
-                    review(app, stored, "facts_changed").await?;
-                } else {
-                    checkpoint(app, stored).await?;
-                }
-                return Ok(());
-            }
-            Err(_) if locally_declined.load(Ordering::Acquire) => {
-                let Some((_, actual)) = checked_world(app, stored, false).await? else {
-                    return Ok(());
-                };
-                let cancelled = stop_requested(app, stored, cancel).await?;
-                if stored.journal.not_sent(&actual, cancelled).is_err() {
-                    review(app, stored, "facts_changed").await?;
-                } else {
-                    checkpoint(app, stored).await?;
-                }
-                return Ok(());
-            }
-            Ok(receipt) => {
-                if stored
-                    .journal
-                    .receipt(receipt.created_id.map(|id| id.to_string()))
-                    .is_err()
-                {
-                    review(app, stored, "uncertain_write").await?;
-                    return Ok(());
-                }
-                checkpoint(app, stored).await?;
-                let Some((_, actual)) = checked_world(app, stored, true).await? else {
-                    return Ok(());
-                };
-                if stored.journal.observe_after(&actual).is_err() {
-                    review(app, stored, "facts_changed").await?;
-                    return Ok(());
-                }
-                checkpoint(app, stored).await?;
-            }
-            Err(error) => {
-                if matches!(
-                    error,
-                    OrchestrationError::Driver(DriverError::Upstream {
-                        kind: ErrorKind::RateLimited,
-                        ..
-                    })
-                ) {
-                    stored.journal.rate_limited()?;
-                    checkpoint(app, stored).await?;
-                    return Ok(());
-                }
-                let definitive = matches!(
-                    error,
-                    OrchestrationError::Driver(DriverError::Upstream {
-                        kind: ErrorKind::Permanent
-                            | ErrorKind::RateLimited
-                            | ErrorKind::AuthExpired
-                            | ErrorKind::AppMisconfigured,
-                        ..
-                    })
-                );
-                if definitive {
-                    let limited = matches!(
-                        error,
-                        OrchestrationError::Driver(DriverError::Upstream {
-                            kind: ErrorKind::RateLimited,
-                            ..
-                        })
-                    );
-                    let Some((_, actual)) = checked_world(app, stored, false).await? else {
-                        return Ok(());
-                    };
-                    if stored.journal.refused(&actual, limited).is_ok() {
-                        checkpoint(app, stored).await?;
-                        return Ok(());
-                    }
-                }
-                review(app, stored, "uncertain_write").await?;
-                return Ok(());
-            }
-        }
-        if stored.journal.snapshot().status == Status::Completed {
-            return Ok(());
-        }
-    }
+    let mut execution = vane_organizer::ExecutionRun::new(
+        stored.plan.clone(),
+        stored.journal.clone(),
+        stored.environment,
+        stored.revision,
+    )?;
+    let outcome = vane_organizer::ExecutionService::new(&runtime, &runtime, &runtime)
+        .run(&mut execution, cancel)
+        .await;
+    stored.journal = execution.journal().clone();
+    stored.revision = execution.revision();
+    outcome.map_err(|error| match error {
+        vane_organizer::ExecutionServiceError::Storage(error) => ExecutionError::Database(error),
+        vane_organizer::ExecutionServiceError::Domain(error) => ExecutionError::Domain(error),
+    })
 }

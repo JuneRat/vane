@@ -1,6 +1,6 @@
 # 项目状态
 
-更新日期：2026-12-08。当前阶段：**原型架构重设计**。
+更新日期：2026-12-09。当前阶段：**原型架构重设计**。
 
 ## 当前工作
 
@@ -55,7 +55,9 @@ fmt、完整 Clippy、可选 organizer-probe Clippy 均通过；最终工作区 
 
 ## 接续第 6 项：organizer 与 library 职责
 
-观察子批已完成本地实现与验证。organizer 通过 cloud 分页业务端口拥有全轮预算、预演 BFS、已知目录身份、持久回执和计划/journal 绑定核对；server 提供共享账号访问适配，依赖门禁同步增加 organizer → cloud。fmt、完整及可选 Clippy 通过；完整工作区 552 项通过、362 项默认忽略，11 组 doc-tests 完成；专用 PostgreSQL 整理回归 60 项、探针 11 项通过。失败夹具、故障断言和最终命令见[观察服务证据](validation/redesign-organizer-observation.md)。下一子批迁入写执行应用服务，library 规则及物化编排随后推进；单个观察子批不计为第 6 项整体完成，第 7–8 项尚未实施。
+观察子批已完成本地实现与验证。organizer 通过 cloud 分页业务端口拥有全轮预算、预演 BFS、已知目录身份、持久回执和计划/journal 绑定核对；server 提供共享账号访问适配，依赖门禁同步增加 organizer → cloud。fmt、完整及可选 Clippy 通过；完整工作区 552 项通过、362 项默认忽略，11 组 doc-tests 完成；专用 PostgreSQL 整理回归 60 项、探针 11 项通过。失败夹具、故障断言和最终命令见[观察服务证据](validation/redesign-organizer-observation.md)。写执行应用服务已在下述独立子批完成，library 规则及物化编排随后推进；单个观察子批不计为第 6 项整体完成，第 7–8 项尚未实施。
+
+观察子批已提交为 `ad10ebc`。执行子批已接入 organizer 的新建受理、显式恢复资格与写执行应用服务，已完成门禁与隔离回归。server 的执行入口已改为存储、共享网盘、会话锁和生命周期适配；取消、回执、未知效果、处置和固定占用均沿用原证据。fmt、完整及可选 Clippy 通过；完整工作区 566 项通过、362 项默认忽略，11 组 doc-tests 完成；专用 PostgreSQL 整理回归 60 项通过。新增 14 项执行及受理故障窗口单测，原固定身份、未知副作用和持久占用断言继续通过。验证记录见[执行服务证据](validation/redesign-organizer-execution.md)。library 规则与物化仍是下一独立子批；第 6–8 项及整个 goal 均未完成。
 
 ## R4 第五批：旧 Webhook 退役与脚本迁入（2026-12-08）
 

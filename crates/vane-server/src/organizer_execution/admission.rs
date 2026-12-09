@@ -1,0 +1,145 @@
+//! Session, registry and storage adapters for organizer admission.
+use super::{App, ExecutionError, Result, binding, claim_locks, live, locks, world};
+use uuid::Uuid;
+use vane_db::{
+    PgAdvisoryLockGuard,
+    repos::{organizer as rules, organizer_executions as repo},
+};
+use vane_organizer::{
+    AdmissionExecution, ExecutionAdmissionError, ExecutionAdmissionObserver,
+    ExecutionAdmissionStore, ExecutionClaimScope, ExecutionRun, ExecutionWorld, OrganizerPlan,
+    enums::OrganizerExecutionEnvironment as Environment,
+};
+
+pub(super) struct Lease {
+    pub(super) rule_guard: PgAdvisoryLockGuard,
+    pub(super) roots_guard: PgAdvisoryLockGuard,
+    pub(super) task_guards: Vec<PgAdvisoryLockGuard>,
+    claims: Vec<Uuid>,
+}
+pub(super) struct Store<'a>(pub(super) &'a App);
+
+#[async_trait::async_trait]
+impl ExecutionAdmissionStore for Store<'_> {
+    type Error = ExecutionError;
+    type Lease = Lease;
+    async fn require(&self, environment: Environment) -> Result<()> {
+        if environment == Environment::Open115 {
+            live(self.0).await?;
+        }
+        Ok(())
+    }
+    async fn preview(&self, id: Uuid) -> Result<Option<OrganizerPlan>> {
+        Ok(rules::get_plan(&self.0.pool, id)
+            .await?
+            .map(|(_, plan)| plan))
+    }
+    async fn load(&self, id: Uuid) -> Result<Option<AdmissionExecution>> {
+        repo::get(&self.0.pool, id)
+            .await?
+            .map(|stored| {
+                Ok(AdmissionExecution::new(
+                    ExecutionRun::new(
+                        stored.plan,
+                        stored.journal,
+                        stored.environment,
+                        stored.revision,
+                    )?,
+                    stored.cancel_requested,
+                ))
+            })
+            .transpose()
+    }
+    async fn reserve(&self, rule: Uuid) -> Result<Lease> {
+        let (rule_guard, roots_guard) = locks(self.0, rule).await?;
+        Ok(Lease {
+            rule_guard,
+            roots_guard,
+            task_guards: vec![],
+            claims: vec![],
+        })
+    }
+    async fn consumed(&self, preview: Uuid) -> Result<bool> {
+        Ok(repo::for_preview(&self.0.pool, preview).await?.is_some())
+    }
+    async fn closed(&self, id: Uuid) -> Result<bool> {
+        Ok(
+            vane_db::repos::organizer_dispositions::get(&self.0.pool, id)
+                .await?
+                .is_some(),
+        )
+    }
+    async fn runnable(&self, rule: Uuid) -> Result<bool> {
+        let Some(current) = rules::get(&self.0.pool, rule).await? else {
+            return Ok(false);
+        };
+        Ok(current.rule()?.runnable())
+    }
+    async fn claim(&self, lease: &mut Lease, scope: ExecutionClaimScope) -> Result<()> {
+        let claims = match scope {
+            ExecutionClaimScope::New {
+                rule_id,
+                environment: Environment::Open115,
+            } => repo::affected_tasks(&self.0.pool, rule_id).await?,
+            ExecutionClaimScope::New { .. } => vec![],
+            ExecutionClaimScope::Existing { execution_id } => {
+                repo::claims(&self.0.pool, execution_id).await?
+            }
+        };
+        lease.task_guards = claim_locks(self.0, &claims).await?;
+        lease.claims = claims;
+        Ok(())
+    }
+    async fn insert(&self, lease: &Lease, execution: &ExecutionRun) -> Result<()> {
+        repo::insert_bounded(
+            &self.0.pool,
+            execution.plan(),
+            execution.journal(),
+            execution.environment(),
+            &lease.claims,
+            self.0
+                .operator
+                .startup()
+                .resources
+                .params()
+                .organizer_unfinished,
+        )
+        .await?;
+        Ok(())
+    }
+    async fn request_resume(&self, id: Uuid) -> Result<()> {
+        repo::request_resume(&self.0.pool, id).await?;
+        Ok(())
+    }
+    async fn release(&self, lease: Lease) -> Result<()> {
+        for guard in lease.task_guards {
+            guard.unlock().await?;
+        }
+        lease.roots_guard.unlock().await?;
+        lease.rule_guard.unlock().await?;
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl ExecutionAdmissionObserver for Store<'_> {
+    type Error = ExecutionError;
+    async fn baseline(&self, plan: &OrganizerPlan) -> Result<ExecutionWorld> {
+        let info = binding(self.0, plan).await?;
+        let actual = world(self.0, &info, plan, None, false).await?;
+        binding(self.0, plan).await?;
+        Ok(actual)
+    }
+}
+
+pub(super) fn error(error: ExecutionAdmissionError<ExecutionError>) -> ExecutionError {
+    match error {
+        ExecutionAdmissionError::Infrastructure(error) => error,
+        ExecutionAdmissionError::Domain(error) => ExecutionError::Domain(error),
+        ExecutionAdmissionError::Missing => ExecutionError::NotFound,
+        ExecutionAdmissionError::AlreadyStarted => ExecutionError::AlreadyStarted,
+        ExecutionAdmissionError::Disposed => ExecutionError::Disposed,
+        ExecutionAdmissionError::EnvironmentChanged => ExecutionError::EnvironmentChanged,
+        ExecutionAdmissionError::BindingChanged => ExecutionError::BindingChanged,
+    }
+}

@@ -1,10 +1,20 @@
-//! Deterministic inbox naming and immutable previews. No HTTP or database access.
+//! Inbox rules, immutable previews and durable execution use cases. No HTTP or database access.
 mod completion;
 mod config;
 mod disposition;
 mod engine;
 pub mod enums;
 mod execution;
+mod execution_admission;
+pub use execution_admission::{
+    AdmissionExecution, ExecutionAdmissionError, ExecutionAdmissionObserver,
+    ExecutionAdmissionService, ExecutionAdmissionStore, ExecutionClaimScope, PreparedExecution,
+};
+mod execution_service;
+pub use execution_service::{
+    ExecutionObservationError, ExecutionObserver, ExecutionRun, ExecutionService,
+    ExecutionServiceError, ExecutionStore, ExecutionWriteOutcome, ExecutionWriter,
+};
 mod model;
 mod observation;
 mod pipeline;

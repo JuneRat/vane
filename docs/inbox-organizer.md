@@ -63,7 +63,7 @@ DELETE/MOVE_TO_TRASH_DIR 只显示拟清理文件、子目录和原下载目录�
 
 扫描复用共享 `UpstreamCalls`、`TokenOrchestrator` 和 `Channel::List / QuotaClass::Incremental`（P1），没有独立凭据或轮询。最多 8 层目录，目标重名检查和收件箱扫描合计最多 10000 个条目、512 页，每页 200。整理预演要求每页 count 稳定且终页完整计数吻合；分页游标与返回条目数吻合、无重复 ID/错误父目录。无 count、过滤缺项、计数变化、超限或 HTTP 失败均拒绝保存部分计划；扫描前后复核根位置。
 
-接续第 6 项观察子批已将完整扫描和执行布局构造服务归入 `vane-organizer`。`DirectoryReader` 仅提供共享 cloud 的 `ListPage/FileEntry` 与类型化读取错误；server 适配共享准入、驱动和操作期限。`CompleteScan` 私有持有全轮预算，预演的目标重名读取和 BFS、执行/恢复/只读核验的已知目录遍历共用同一完整性规则。现有归档子树不递归，原收件箱目录或执行创建目录须先在预期父目录观察到精确身份；未知 mkdir 不能凭同名认领。分页失败不会返回部分布局。依赖为 organizer → cloud/core，没有 HTTP、数据库或凭据类型进入域服务。验证见[观察服务证据](validation/redesign-organizer-observation.md)。写入执行与入库物化仍待后续独立子批迁入。
+接续第 6 项观察子批已将完整扫描和执行布局构造服务归入 `vane-organizer`。`DirectoryReader` 仅提供共享 cloud 的 `ListPage/FileEntry` 与类型化读取错误；server 适配共享准入、驱动和操作期限。`CompleteScan` 私有持有全轮预算，预演的目标重名读取和 BFS、执行/恢复/只读核验的已知目录遍历共用同一完整性规则。现有归档子树不递归，原收件箱目录或执行创建目录须先在预期父目录观察到精确身份；未知 mkdir 不能凭同名认领。分页失败不会返回部分布局。依赖为 organizer → cloud/core，没有 HTTP、数据库或凭据类型进入域服务。验证见[观察服务证据](validation/redesign-organizer-observation.md)。执行编排归属见下节；入库物化继续按独立子批迁入。
 
 BLAKE3 摘要绑定版本标记、实际求值动作、管道配置（含步骤顺序与停用状态）、运行视频扩展名、规则/账号/源/目标/回收目录，以及源 ID/父 ID/名称/相对路径/类型/体积/SHA1/mtime、目标已占用名称。输入顺序不影响摘要；元数据或求值变化导致旧摘要还原失败。源 ID 与体积在 JSON 中均为十进制字符串。上游没有原子目录快照，**执行必须重新核验完整源事实和目标，不能凭 hash 直接写入**。
 
@@ -110,6 +110,8 @@ READY 仅表示预演就绪；执行支持列表独立判断，不依赖写开�
 真实写接口已观察 mkdir、单文件移动、小写 `.mp4` 政名和同名冲突行为；两份指定样本的完整 KEEP 和完成后 PATH_TRIGGER 受控验收通过。字幕、其他扩展名、批量及删除仍未验证，详见[协议记录](open115-organizer.md)。专用验收授权不等于正式云端写入授权。
 
 ## KEEP 执行器
+
+接续第 6 项执行子批已接入 `vane-organizer::ExecutionAdmissionService/ExecutionService`。域服务拥有新建受理、精确预演与运行身份、显式恢复资格、checkpoint 顺序、取消检查和写结果后的恢复推进。`ExecutionRun` 私有封装计划、journal、环境、修订与执行 ID，还原核对计划绑定和非负修订；新受理保存后才返回接受，恢复复读必须仍属于已锁定的原规则，已处置执行不能清除取消标志。端口分别提供存储、完整观察、受控写入与不透明会话占用；server 适配 PostgreSQL 会话锁、原子完成交接、共享 cloud、HTTP 和进程生命周期。实际写结果仅为确定未发送、回执、限流、明确拒绝或未知；未知副作用继续由原 journal 保存，不自动重放。故障证据见[执行服务验证](validation/redesign-organizer-execution.md)。
 
 新建执行日志 `version=2` 接受绑定完整预演的 READY 选择，包含快照 `video_extensions` 识别的视频及已绑定的 SRT/ASS/SSA/VTT/SUB/SUP/IDX 字幕。类型识别忽略扩展名大小写，目标必须精确保留原扩展名和大小写；每个视频、字幕都须非零大小并具有 SHA1。严格 KEEP，全部清理动作仍被拒绝。预演与执行共用同一视频格式配置，不再额外限定 MP4/MKV；默认包括 MKV、MP4、ISO、M2TS、TS、AVI、MOV、WMV、FLV、WEBM、MPG、MPEG、M4V、RMVB、VOB、3GP、TP、TRP，用户配置的其他视频扩展名同样适用。未被预演识别为视频或绑定字幕的文件仍按杂项保留。
 
