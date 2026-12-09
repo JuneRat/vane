@@ -15,6 +15,9 @@ use vane_db::repos::{
 #[path = "credential_disposition_fences.rs"]
 mod fences;
 
+#[path = "credential_catalogue.rs"]
+mod paired_files;
+
 async fn fixture_prepared(pool: &PgPool) -> (Fixture, AccountId, Vec<u8>, Preparation) {
     let (fx, account, bytes) = credential_journals::held_pending(pool).await;
     credential_journals::fresh(pool, &fx, account).await;

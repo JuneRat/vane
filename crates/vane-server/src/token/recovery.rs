@@ -6,13 +6,13 @@ use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, RwLock},
 };
 
 use rustix::fs::{self, AtFlags, Dir, FileType, FlockOperation, Mode, OFlags};
 use vane_cloud::credentials::Credentials;
 use vane_cloud::recovery_journal::{
-    self as domain, DirectoryIdentity, FileIdentity, Observation, SourceSnapshot,
+    self as domain, Catalogue, DirectoryIdentity, FileIdentity, Observation, SourceSnapshot,
 };
 use vane_core::{
     crypto::{MasterKey, RowAad},
@@ -24,6 +24,7 @@ use vane_cloud::token::{PendingPersist, RecoveryError, RotationJournal};
 
 const MAX_RECORD: u64 = domain::MAX_RECORD_BYTES;
 const HEADER: &[u8] = b"vane-token-recovery-v1\0";
+mod catalogue;
 
 pub(super) struct Journal {
     parent: File,
@@ -31,6 +32,7 @@ pub(super) struct Journal {
     data_dir: PathBuf,
     owns_lock: bool,
     key: Arc<MasterKey>,
+    catalogue: RwLock<Arc<Catalogue>>,
 }
 
 impl Drop for Journal {
@@ -45,13 +47,28 @@ impl Drop for Journal {
 }
 
 impl Journal {
+    #[cfg(test)]
     pub(super) fn open(data_dir: &Path, key: Arc<MasterKey>) -> Result<Self, RecoveryError> {
+        Self::open_with_catalogue(data_dir, key, Catalogue::default())
+    }
+    pub(super) fn open_with_catalogue(
+        data_dir: &Path,
+        key: Arc<MasterKey>,
+        catalogue: Catalogue,
+    ) -> Result<Self, RecoveryError> {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let parent = open_data_dir(data_dir)?;
-        match fs::mkdirat(&parent, "token-recovery", Mode::from_bits_retain(0o700)) {
-            Ok(()) => parent.sync_all().map_err(|_| RecoveryError::Storage)?,
-            Err(rustix::io::Errno::EXIST) => {}
-            Err(_) => return Err(RecoveryError::Storage),
+        if !catalogue.is_empty()
+            && fs::statat(&parent, "token-recovery", AtFlags::SYMLINK_NOFOLLOW).is_err()
+        {
+            return Err(RecoveryError::Invalid);
+        }
+        if catalogue.is_empty() {
+            match fs::mkdirat(&parent, "token-recovery", Mode::from_bits_retain(0o700)) {
+                Ok(()) => parent.sync_all().map_err(|_| RecoveryError::Storage)?,
+                Err(rustix::io::Errno::EXIST) => {}
+                Err(_) => return Err(RecoveryError::Storage),
+            }
         }
         let dir = File::from(
             fs::openat(&parent, "token-recovery", flags, Mode::empty())
@@ -65,6 +82,7 @@ impl Journal {
             data_dir: data_dir.into(),
             owns_lock: true,
             key,
+            catalogue: RwLock::new(Arc::new(catalogue)),
         };
         journal.directory_identity()?;
         Ok(journal)
@@ -75,11 +93,18 @@ impl Journal {
         data_dir: &Path,
         key: Arc<MasterKey>,
     ) -> Result<usize, RecoveryError> {
+        Self::verify_readonly_with_catalogue(data_dir, key, Catalogue::default())
+    }
+    pub(super) fn verify_readonly_with_catalogue(
+        data_dir: &Path,
+        key: Arc<MasterKey>,
+        catalogue: Catalogue,
+    ) -> Result<usize, RecoveryError> {
         let parent = open_data_dir(data_dir)?;
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let dir = match fs::openat(&parent, "token-recovery", flags, Mode::empty()) {
             Ok(dir) => File::from(dir),
-            Err(rustix::io::Errno::NOENT) => return Ok(0),
+            Err(rustix::io::Errno::NOENT) if catalogue.is_empty() => return Ok(0),
             Err(_) => return Err(RecoveryError::Storage),
         };
         let journal = Self {
@@ -88,6 +113,7 @@ impl Journal {
             data_dir: data_dir.into(),
             owns_lock: false,
             key,
+            catalogue: RwLock::new(Arc::new(catalogue)),
         };
         Ok(journal.load()?.len())
     }
@@ -118,6 +144,13 @@ impl Journal {
     }
 
     fn records(&self) -> Result<Vec<(AccountId, String)>, RecoveryError> {
+        let catalogue = self.catalogue_snapshot()?;
+        self.records_with(&catalogue)
+    }
+    fn records_with(
+        &self,
+        catalogue: &Catalogue,
+    ) -> Result<Vec<(AccountId, String)>, RecoveryError> {
         self.directory_identity()?;
         let mut records = Vec::new();
         for entry in Dir::read_from(&self.dir).map_err(|_| RecoveryError::Storage)? {
@@ -136,7 +169,7 @@ impl Journal {
                 .get(..36)
                 .and_then(|s| s.parse::<uuid::Uuid>().ok())
                 .ok_or(RecoveryError::Invalid)?;
-            if !domain::source_name(id, &name) {
+            if !domain::source_name(id, &name) && catalogue.reference(&name).is_none() {
                 return Err(RecoveryError::Invalid);
             }
             records.push((AccountId::from_uuid(id), name));
@@ -186,9 +219,19 @@ impl Journal {
         {
             return Err(RecoveryError::Invalid);
         }
+        let record = self.decode(id, &bytes)?;
+        let source = SourceSnapshot {
+            name: name.into(),
+            expected_version: record.expected_version().to_string(),
+            ciphertext_digest: blake3::hash(&bytes).to_hex().to_string(),
+            object,
+        };
+        Ok((record, source))
+    }
+    fn decode(&self, id: AccountId, bytes: &[u8]) -> Result<PendingPersist, RecoveryError> {
         let plain = self
             .key
-            .open(&bytes, &RowAad::TokenRecovery(id))
+            .open(bytes, &RowAad::TokenRecovery(id))
             .map_err(|_| RecoveryError::Invalid)?;
         let body = plain.strip_prefix(HEADER).ok_or(RecoveryError::Invalid)?;
         let version: [u8; 8] = body
@@ -202,14 +245,7 @@ impl Journal {
         }
         let credentials =
             Credentials::from_envelope_plaintext(&body[8..]).map_err(|_| RecoveryError::Invalid)?;
-        let record = PendingPersist::new(expected_version, credentials)?;
-        let source = SourceSnapshot {
-            name: name.into(),
-            expected_version: expected_version.to_string(),
-            ciphertext_digest: blake3::hash(&bytes).to_hex().to_string(),
-            object,
-        };
-        Ok((record, source))
+        PendingPersist::new(expected_version, credentials)
     }
 
     pub(super) fn observe(
@@ -217,15 +253,37 @@ impl Journal {
         account: AccountId,
         expected: &PendingPersist,
     ) -> domain::Result<Observation> {
+        let catalogue = self
+            .catalogue_snapshot()
+            .map_err(|_| domain::Error::Invalid)?;
+        let inspected = self
+            .inspect_with(&catalogue)
+            .map_err(|_| domain::Error::Invalid)?;
+        if inspected.pending.get(&account) != Some(expected) {
+            return Err(domain::Error::Changed);
+        }
         let directory = self
             .directory_identity()
             .map_err(|_| domain::Error::Invalid)?;
         let mut sources = Vec::new();
         let mut previous = None;
-        let names = self.records().map_err(|_| domain::Error::Invalid)?;
+        let names = self
+            .records_with(&catalogue)
+            .map_err(|_| domain::Error::Invalid)?;
         for (id, name) in &names {
             if *id != account {
                 continue;
+            }
+            if let Some(reference) = catalogue.reference(name) {
+                use domain::catalogue::Reference;
+                if matches!(reference, Reference::Archive { .. })
+                    || catalogue
+                        .protocols()
+                        .get(reference.protocol())
+                        .is_none_or(|p| p.completion().is_some())
+                {
+                    continue;
+                }
             }
             if sources.len() >= domain::MAX_ACCOUNT_RECORDS {
                 return Err(domain::Error::Invalid);
@@ -247,6 +305,9 @@ impl Journal {
             .map_err(|_| domain::Error::Invalid)?
             != directory
             || self.records().map_err(|_| domain::Error::Invalid)? != names
+            || !self
+                .catalogue_unchanged(&catalogue)
+                .map_err(|_| domain::Error::Changed)?
         {
             return Err(domain::Error::Changed);
         }
@@ -273,6 +334,9 @@ fn file_identity(file: &File) -> Result<FileIdentity, RecoveryError> {
     stat_identity(&fs::fstat(file).map_err(|_| RecoveryError::Storage)?)
 }
 fn stat_identity(stat: &fs::Stat) -> Result<FileIdentity, RecoveryError> {
+    stat_identity_kind(stat, false)
+}
+fn stat_identity_kind(stat: &fs::Stat, archive: bool) -> Result<FileIdentity, RecoveryError> {
     if !FileType::from_raw_mode(stat.st_mode).is_file() || stat.st_nlink != 1 {
         return Err(RecoveryError::Invalid);
     }
@@ -288,34 +352,23 @@ fn stat_identity(stat: &fs::Stat) -> Result<FileIdentity, RecoveryError> {
         changed_seconds: stat.st_ctime.to_string(),
         changed_nanos: u32::try_from(stat.st_ctime_nsec).map_err(|_| RecoveryError::Invalid)?,
     };
-    identity.validate().map_err(|_| RecoveryError::Invalid)?;
+    if archive {
+        identity.validate_archive()
+    } else {
+        identity.validate()
+    }
+    .map_err(|_| RecoveryError::Invalid)?;
     Ok(identity)
 }
 
 impl RotationJournal for Journal {
     fn load(&self) -> Result<HashMap<AccountId, PendingPersist>, RecoveryError> {
-        let directory = self.directory_identity()?;
-        let mut pending = HashMap::new();
-        let mut counts = HashMap::new();
-        let names = self.records()?;
-        for (id, name) in &names {
-            let id = *id;
-            let count = counts.entry(id).or_insert(0usize);
-            if *count >= domain::MAX_ACCOUNT_RECORDS {
-                return Err(RecoveryError::Invalid);
-            }
-            *count += 1;
-            let record = self.read(id, name)?;
-            if let Some(previous) = pending.insert(id, record.clone())
-                && previous != record
-            {
-                return Err(RecoveryError::Invalid);
-            }
-        }
-        if self.directory_identity()? != directory || self.records()? != names {
+        let catalogue = self.catalogue_snapshot()?;
+        let inspected = self.inspect_with(&catalogue)?;
+        if !self.catalogue_unchanged(&catalogue)? {
             return Err(RecoveryError::Invalid);
         }
-        Ok(pending)
+        Ok(inspected.pending)
     }
 
     /// Check directory durability support before asking upstream to rotate.
@@ -324,7 +377,28 @@ impl RotationJournal for Journal {
     }
 
     fn save(&self, id: AccountId, record: &PendingPersist) -> Result<(), RecoveryError> {
-        let name = format!("{id}.pending");
+        let catalogue = self.catalogue_snapshot()?;
+        if catalogue.protocols().iter().any(|p| {
+            p.preparation().snapshot().review.account_id == id.as_uuid() && p.completion().is_none()
+        }) {
+            return Err(RecoveryError::Invalid);
+        }
+        let legacy = format!("{id}.pending");
+        let name = if catalogue.reference(&legacy).is_some() {
+            let inspected = self.inspect_with(&catalogue)?;
+            if let Some(active) = inspected.pending.get(&id) {
+                if active != record {
+                    return Err(RecoveryError::Invalid);
+                }
+                return self.preflight();
+            }
+            format!("{id}.{}.pending", uuid::Uuid::now_v7())
+        } else {
+            legacy
+        };
+        if !self.catalogue_unchanged(&catalogue)? {
+            return Err(RecoveryError::Invalid);
+        }
         if fsops::entry_kind(&self.dir, &name)
             .map_err(|_| RecoveryError::Storage)?
             .is_some()
@@ -367,18 +441,56 @@ impl RotationJournal for Journal {
     }
 
     fn remove(&self, id: AccountId, expected: &PendingPersist) -> Result<(), RecoveryError> {
-        let records = self.records()?;
+        let catalogue = self.catalogue_snapshot()?;
+        if catalogue.protocols().iter().any(|p| {
+            p.preparation().snapshot().review.account_id == id.as_uuid() && p.completion().is_none()
+        }) {
+            return Err(RecoveryError::Invalid);
+        }
+        self.inspect_with(&catalogue)?;
+        let directory = self.directory_identity()?;
+        let records = self.records_with(&catalogue)?;
+        let mut removable = Vec::new();
         for (record_id, name) in &records {
-            if *record_id == id && self.read(id, name)? != *expected {
+            if *record_id == id && catalogue.reference(name).is_none() {
+                let (record, source) = self.read_snapshot(id, name)?;
+                if record != *expected {
+                    return Err(RecoveryError::Invalid);
+                }
+                removable.push(source);
+            }
+        }
+        if self.directory_identity()? != directory
+            || self.records_with(&catalogue)? != records
+            || !self.catalogue_unchanged(&catalogue)?
+        {
+            return Err(RecoveryError::Invalid);
+        }
+        for source in removable {
+            if self.read_snapshot(id, &source.name)?.1 != source {
                 return Err(RecoveryError::Invalid);
             }
-        }
-        for (record_id, name) in records {
-            if record_id == id {
-                fsops::unlink_file(&self.dir, &name).map_err(|_| RecoveryError::Storage)?;
-            }
+            fsops::unlink_file(&self.dir, &source.name).map_err(|_| RecoveryError::Storage)?;
         }
         self.preflight()
+    }
+
+    fn verify_retired(
+        &self,
+        id: AccountId,
+        expected: &PendingPersist,
+    ) -> Result<(), RecoveryError> {
+        let catalogue = self.catalogue_snapshot()?;
+        let inspected = self.inspect_with(&catalogue)?;
+        if !self.catalogue_unchanged(&catalogue)?
+            || !inspected
+                .retired
+                .get(&id)
+                .is_some_and(|records| records.contains(expected))
+        {
+            return Err(RecoveryError::Invalid);
+        }
+        Ok(())
     }
 }
 
@@ -388,7 +500,7 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
     use vane_core::secret::SecretString;
 
-    fn record() -> PendingPersist {
+    pub(super) fn record() -> PendingPersist {
         PendingPersist::new(
             7,
             Credentials::new(

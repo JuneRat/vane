@@ -10,7 +10,9 @@ use vane_core::{
     ids::AccountId,
 };
 
+pub mod catalogue;
 pub mod disposition;
+pub use catalogue::Catalogue;
 
 pub const MAX_RECORD_BYTES: u64 = 1024 * 1024;
 pub const MAX_ACCOUNT_RECORDS: usize = 64;
@@ -112,6 +114,10 @@ pub struct FileIdentity {
 impl FileIdentity {
     pub fn validate(&self) -> Result<()> {
         self.validate_size(false)
+    }
+    /// Empty files are admissible only as registered archive observations.
+    pub fn validate_archive(&self) -> Result<()> {
+        self.validate_size(true)
     }
     pub(super) fn validate_size(&self, allow_empty: bool) -> Result<()> {
         number(&self.device)?;

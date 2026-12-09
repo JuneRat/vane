@@ -290,7 +290,10 @@ impl App {
 
         vane_db::repos::recovery::verify_restore(&pool).await?;
         vane_db::repos::credential_recovery_authorizations::verify_restore(&pool).await?;
-        vane_db::repos::credential_recovery_dispositions::require_no_file_references(&pool).await?;
+        let credential_catalogue = vane_cloud::recovery_journal::Catalogue::new(
+            vane_db::repos::credential_recovery_dispositions::catalogue(&pool).await?,
+        )
+        .map_err(|_| vane_db::DbError::invariant("invalid credential recovery catalogue"))?;
         vane_db::repos::library_intent_recovery::verify_restore(&pool)
             .await
             .map_err(|_| vane_db::DbError::invariant("invalid local intent recovery audit"))?;
@@ -352,7 +355,7 @@ impl App {
                 OrchestratorConfig::default(),
             )
             .with_admission(pool.clone())
-            .with_recovery(&cfg.data_dir, key.clone())
+            .with_recovery_catalogue(&cfg.data_dir, key.clone(), credential_catalogue)
             .map_err(crate::token::OrchestrationError::from)?,
         );
         if vane_db::repos::recovery::allowed(&pool).await? {

@@ -50,6 +50,19 @@ async fn snapshot(app: &App) -> Result<Value, Error> {
     Ok(store::snapshot(&mut connection).await?)
 }
 
+async fn verify_journal(
+    app: &App,
+) -> Result<vane_cloud::recovery_journal::DirectoryIdentity, Error> {
+    let catalogue = vane_cloud::recovery_journal::Catalogue::new(
+        repos::credential_recovery_dispositions::catalogue(&app.pool).await?,
+    )
+    .map_err(|_| Error::Changed)?;
+    app.tokens
+        .verify_current_journal(&app.engine.blocking_fs, catalogue)
+        .await
+        .map_err(|_| Error::Changed)
+}
+
 pub async fn review(app: &Arc<App>) -> Result<Review, Error> {
     let _slot = app.recovery_review.try_acquire().map_err(|_| Error::Busy)?;
     tokio::time::timeout(Duration::from_secs(90), inspect(app))
@@ -62,11 +75,7 @@ async fn inspect(app: &Arc<App>) -> Result<Review, Error> {
         .await?
         .filter(|s| s.held)
         .ok_or(Error::NotHeld)?;
-    let journal_identity = app
-        .tokens
-        .verify_current_journal(&app.engine.blocking_fs)
-        .await
-        .map_err(|_| Error::Changed)?;
+    let journal_identity = verify_journal(app).await?;
     let before = snapshot(app).await?;
     let blockers: BTreeMap<String, u64> =
         serde_json::from_value(before["blockers"].clone()).map_err(|_| Error::Storage)?;
@@ -92,7 +101,7 @@ async fn inspect(app: &Arc<App>) -> Result<Review, Error> {
     repos::credential_recovery_authorizations::verify_restore(&app.pool)
         .await
         .map_err(|_| Error::Changed)?;
-    repos::credential_recovery_dispositions::require_no_file_references(&app.pool)
+    repos::credential_recovery_dispositions::verify_restore(&app.pool)
         .await
         .map_err(|_| Error::Changed)?;
     repos::library_intent_recovery::verify_restore(&app.pool)
@@ -220,13 +229,7 @@ async fn inspect(app: &Arc<App>) -> Result<Review, Error> {
     if snapshot(app).await? != result.snapshot {
         return Err(Error::Changed);
     }
-    if app
-        .tokens
-        .verify_current_journal(&app.engine.blocking_fs)
-        .await
-        .map_err(|_| Error::Changed)?
-        != journal_identity
-    {
+    if verify_journal(app).await? != journal_identity {
         return Err(Error::Changed);
     }
     result.ready = result.issues.is_empty();

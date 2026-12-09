@@ -113,11 +113,23 @@ impl TokenOrchestrator {
         self
     }
     pub fn with_recovery(
-        mut self,
+        self,
         data_dir: &std::path::Path,
         key: Arc<vane_core::crypto::MasterKey>,
     ) -> Result<Self, RecoveryError> {
-        let journal = Arc::new(Journal::open(data_dir, key)?);
+        self.with_recovery_catalogue(
+            data_dir,
+            key,
+            vane_cloud::recovery_journal::Catalogue::default(),
+        )
+    }
+    pub fn with_recovery_catalogue(
+        mut self,
+        data_dir: &std::path::Path,
+        key: Arc<vane_core::crypto::MasterKey>,
+        catalogue: vane_cloud::recovery_journal::Catalogue,
+    ) -> Result<Self, RecoveryError> {
+        let journal = Arc::new(Journal::open_with_catalogue(data_dir, key, catalogue)?);
         self.inner = self.inner.with_journal(journal.clone())?;
         self.journal = Some(journal);
         Ok(self)
@@ -145,6 +157,7 @@ impl TokenOrchestrator {
     pub(crate) async fn verify_current_journal(
         &self,
         worker: &vane_sync::fsops::BlockingFs,
+        catalogue: vane_cloud::recovery_journal::Catalogue,
     ) -> Result<vane_cloud::recovery_journal::DirectoryIdentity, RecoveryError> {
         let service = self.inner.clone();
         let journal = self.journal.clone().ok_or(RecoveryError::Storage)?;
@@ -152,6 +165,8 @@ impl TokenOrchestrator {
             .run(move || {
                 Ok((|| {
                     let before = journal.directory_identity()?;
+                    let previous = journal.catalogue_snapshot()?;
+                    journal.publish_catalogue(&previous, catalogue)?;
                     service.verify_journal()?;
                     if journal.directory_identity()? != before {
                         return Err(RecoveryError::Invalid);
@@ -170,6 +185,15 @@ pub fn verify_journal_readonly(
     key: Arc<vane_core::crypto::MasterKey>,
 ) -> Result<usize, RecoveryError> {
     Journal::verify_readonly(data_dir, key)
+}
+
+/// Verify paired durable references as well as active rotation records.
+pub fn verify_journal_readonly_with_catalogue(
+    data_dir: &std::path::Path,
+    key: Arc<vane_core::crypto::MasterKey>,
+    catalogue: vane_cloud::recovery_journal::Catalogue,
+) -> Result<usize, RecoveryError> {
+    Journal::verify_readonly_with_catalogue(data_dir, key, catalogue)
 }
 
 #[async_trait]

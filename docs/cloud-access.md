@@ -89,4 +89,4 @@ Cookie 事件固定原来源 generation。账号配额等待完成后，复核�
 
 只读核验提交 `e64ce59` 后接入 cloud 的 `Preparation`、`Attempt`、`CopyReview`、`Completion` 与顺序受检 `Protocol` 还原。准备固定原确认，尝试固定新目标引用，完成必须采用一套完整副本并保留其他部分尝试的观察；领域与完整门禁已通过，见[验证记录](validation/recovery-credential-copy-protocol-2026-12-10.md)。规则和后续持久/文件步骤见[复制归档专题](credential-journal-disposition.md)。本子批没有新增迁移、实际复制、Journal catalogue 或管理处置动作，pending 继续阻断；前缀的实际字节比对、AAD、fsync 与最终数据库 CAS 仍须在接续适配器中实现和验证。
 
-接续新还原身份 `4f79d33` 后，db 已实现 0037 的不可改写准备/尝试/完成回执及受检 catalogue；短事务复用与只读核验完全相同的 held 输入，精确授权、绑定与全套协议引用在恢复单例和账号锁下 CAS。历史每个 review 必须引用仍可受检的 prepared 和精确授权记录。实际 catalogue 文件读取、复制/fsync、内存结算和管理动作仍待接入；此时有持久文件引用的启动、只读还原和 key-only drill 明确拒绝。已实现与接续边界见[持久审计契约](credential-journal-disposition.md#已接入的持久审计)。
+接续新还原身份 `4f79d33` 后，db 已实现 0037 的不可改写准备/尝试/完成回执及受检 catalogue；短事务复用与只读核验完全相同的 held 输入，精确授权、绑定与全套协议引用在恢复单例和账号锁下 CAS。历史每个 review 必须引用仍可受检的 prepared 和精确授权记录。Journal 已接入实际 catalogue 文件读取、完整依据/AAD/精确前缀核验、终态文件保留和受检内存结算端口；启动与只读还原要求持久引用和实际文件配套，完成后内存尚未结算继续保护。复制/fsync、管理编排和成套备份仍待接入，key-only drill 仍拒绝任何文件引用。已实现与接续边界见[持久审计契约](credential-journal-disposition.md#已接入的持久审计)。

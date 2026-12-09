@@ -62,6 +62,15 @@ pub trait RotationJournal: Send + Sync {
     fn preflight(&self) -> Result<(), RecoveryError>;
     fn save(&self, id: AccountId, record: &PendingPersist) -> Result<(), RecoveryError>;
     fn remove(&self, id: AccountId, record: &PendingPersist) -> Result<(), RecoveryError>;
+    /// A completed receipt and all retained files must prove this exact record
+    /// retired. Ordinary removal cannot substitute for that evidence.
+    fn verify_retired(
+        &self,
+        _id: AccountId,
+        _record: &PendingPersist,
+    ) -> Result<(), RecoveryError> {
+        Err(RecoveryError::Invalid)
+    }
 }
 
 /// Knobs of the state machine (documented defaults).
@@ -346,6 +355,26 @@ impl TokenOrchestrator {
         }
         Ok(())
     }
+    /// Settle a durable terminal receipt without removing any files. A late
+    /// receipt cannot clear a newer rotation retained by this process.
+    pub fn settle_retired_pending(
+        &self,
+        account: AccountId,
+        expected: &PendingPersist,
+    ) -> std::result::Result<bool, RecoveryError> {
+        self.journal
+            .as_ref()
+            .ok_or(RecoveryError::Storage)?
+            .verify_retired(account, expected)?;
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.get(&account) == Some(expected) {
+            pending.remove(&account);
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
     pub async fn recovery_lock(&self, account: AccountId) -> OrchestratorResult<RecoveryLease> {
         let serial = self.account_lock(account).lock_owned().await;
         let lease = match &self.control {
@@ -960,10 +989,10 @@ impl TokenOrchestrator {
         if let Some(journal) = &self.journal {
             journal.remove(id, pending)?;
         }
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&id);
+        let mut current = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if current.get(&id) == Some(pending) {
+            current.remove(&id);
+        }
         Ok(())
     }
 

@@ -453,3 +453,108 @@ fn attempt_names_are_derived_from_durable_ids_and_snapshot_deserialization_rejec
     s.ordinal = 1;
     assert!(Attempt::restore(s, &prep, &[]).is_err());
 }
+
+#[test]
+fn catalogue_checks_global_names_ids_open_accounts_and_untrusted_indexes() {
+    use crate::recovery_journal::{Catalogue, catalogue::Reference};
+    let prep = prepared();
+    let a = first(&prep);
+    let p = Protocol::restore(ProtocolSnapshot {
+        preparation: prep.snapshot.clone(),
+        attempts: vec![a.snapshot.clone()],
+        completion: None,
+    })
+    .unwrap();
+    let catalogue = Catalogue::new(vec![p.clone()]).unwrap();
+    assert_eq!(
+        catalogue.reference(&a.target_name(1).unwrap()),
+        Some(&Reference::Archive {
+            protocol: 0,
+            attempt: 0,
+            index: 1
+        })
+    );
+    assert_eq!(
+        catalogue.account(&Reference::Source {
+            protocol: usize::MAX,
+            index: 0
+        }),
+        None
+    );
+    assert!(Catalogue::new(vec![p.clone(), p.clone()]).is_err());
+    assert!(Catalogue::new(vec![p.clone(); 4097]).is_err());
+    let mut different = prep.snapshot.clone();
+    different.id = Uuid::now_v7();
+    let mut same_account = different.clone();
+    for (i, s) in same_account
+        .review
+        .observation
+        .sources
+        .iter_mut()
+        .enumerate()
+    {
+        s.name = format!("{}.other{i}.tmp", same_account.review.account_id);
+    }
+    same_account.review_hash = Review::restore(same_account.review.clone())
+        .unwrap()
+        .hash()
+        .unwrap();
+    for s in [different, same_account] {
+        let other = Protocol::restore(ProtocolSnapshot {
+            preparation: s,
+            attempts: vec![],
+            completion: None,
+        })
+        .unwrap();
+        assert!(Catalogue::new(vec![p.clone(), other]).is_err());
+    }
+}
+
+#[test]
+fn catalogue_extension_preserves_other_accounts_attempts_and_terminal_receipts() {
+    use crate::recovery_journal::Catalogue;
+    let prep = prepared();
+    let a = first(&prep);
+    let start = Protocol::restore(ProtocolSnapshot {
+        preparation: prep.snapshot.clone(),
+        attempts: vec![],
+        completion: None,
+    })
+    .unwrap();
+    let mut s = start.snapshot();
+    s.attempts.push(a.snapshot.clone());
+    let partial = Protocol::restore(s.clone()).unwrap();
+    let mut layout = original_layout(&prep);
+    layout
+        .attempts
+        .push(observed(&a, &prep, &[Some(10), Some(10)]));
+    let review = CopyReview::new(
+        &input(&prep, false),
+        &prep,
+        std::slice::from_ref(&a),
+        layout,
+    )
+    .unwrap();
+    let c = Completion::new(Uuid::now_v7(), &review, &prep, std::slice::from_ref(&a)).unwrap();
+    s.completion = Some(c.snapshot.clone());
+    let complete = Protocol::restore(s.clone()).unwrap();
+    let old = Catalogue::new(vec![start]).unwrap();
+    let mid = Catalogue::new(vec![partial]).unwrap();
+    let final_catalogue = Catalogue::new(vec![complete.clone()]).unwrap();
+    assert!(mid.extends(&old));
+    assert!(final_catalogue.extends(&mid));
+    assert!(!mid.extends(&final_catalogue));
+    let other = prepared();
+    let other = Protocol::restore(ProtocolSnapshot {
+        preparation: other.snapshot,
+        attempts: vec![],
+        completion: None,
+    })
+    .unwrap();
+    let both = Catalogue::new(vec![complete, other]).unwrap();
+    assert!(both.extends(&final_catalogue));
+    assert!(!final_catalogue.extends(&both));
+    s.completion.as_mut().unwrap().id = Uuid::now_v7();
+    let changed = Catalogue::new(vec![Protocol::restore(s).unwrap()]).unwrap();
+    assert!(!changed.extends(&final_catalogue));
+}
