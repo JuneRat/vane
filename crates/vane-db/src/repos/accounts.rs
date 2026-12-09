@@ -95,6 +95,33 @@ pub async fn list(pool: &PgPool) -> Result<Vec<AccountRow>> {
         .map_err(Into::into)
 }
 
+/// Read-only recovery of accounts before migration 0033 assigns revision 1.
+/// Never supplies a default for a missing or invalid current-schema field.
+pub async fn list_for_restore(pool: &PgPool) -> Result<Vec<AccountRow>> {
+    let (has_revision, applied_revision, newer_migration): (bool, bool, bool) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM pg_attribute
+            WHERE attrelid='public.accounts'::regclass AND attname='quota_revision' AND NOT attisdropped),
+            EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version=33 AND success),
+            EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version>=33)",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_revision != applied_revision || (newer_migration && !applied_revision) {
+        return Err(DbError::invariant(
+            "restored account quota revision mismatch",
+        ));
+    }
+    if has_revision {
+        return list(pool).await;
+    }
+    sqlx::query_as::<_, AccountRow>(
+        "SELECT accounts.*, 1::BIGINT AS quota_revision FROM accounts ORDER BY name",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(Into::into)
+}
+
 /// Rename an account (unique; a duplicate surfaces as `UniqueViolation`).
 pub async fn set_name(pool: &PgPool, id: AccountId, name: &str) -> Result<bool> {
     let n = sqlx::query("UPDATE accounts SET name = $2, updated_at = NOW() WHERE id = $1")

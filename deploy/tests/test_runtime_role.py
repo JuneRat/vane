@@ -83,6 +83,17 @@ class RuntimeRoleDrill(unittest.TestCase):
                 # Check the actual runtime container has only its own DB password.
                 compose("exec", "-T", "vane", "sh", "-ec",
                         'test "$PGPASSWORD" = runtime-role-fixture && test -z "${VANE_PG_PASSWORD:-}"')
+                # A disabled fixture server gives verify-restore a real sealed
+                # credential to check. An empty DB cannot prove the key matches.
+                server = compose("exec", "-T", "postgres", "wget", "-qO-",
+                                 "--header", "Authorization: Bearer admin-token-fixture",
+                                 "--header", "Content-Type: application/json",
+                                 "--post-data", json.dumps({"name": "restore-fixture",
+                                 "server_kind": "JELLYFIN", "upstream_url": "http://fixture:8096",
+                                 "api_key": "restore-api-key-fixture", "route_host": "fixture",
+                                 "enabled": False}),
+                                 "http://vane:19799/api/v1/media-servers", text=True)
+                self.assertFalse(json.loads(server.stdout)["enabled"])
                 sql("CREATE TABLE preservation_probe(value text); INSERT INTO preservation_probe VALUES('preserved')")
                 compose("run", "--rm", "migrate")
                 authenticate("vane_runtime", "runtime-role-fixture", True)

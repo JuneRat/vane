@@ -272,6 +272,8 @@ fn organizer_recovery_reads_legacy_schema_without_migration_or_dispatch() {
             }
         }
         let before = project.rows("_sqlx_migrations");
+        let accounts = project.rows("accounts");
+        let quotas = project.rows("account_quota_states");
         let journals = (schema >= 20).then(|| project.rows("organizer_executions"));
         let report = String::from_utf8(success(project.compose().args([
             "run",
@@ -287,6 +289,8 @@ fn organizer_recovery_reads_legacy_schema_without_migration_or_dispatch() {
             before,
             "recovery must not migrate an old backup"
         );
+        assert_eq!(project.rows("accounts"), accounts);
+        assert_eq!(project.rows("account_quota_states"), quotas);
         if let Some(journals) = journals {
             assert_eq!(
                 project.rows("organizer_executions"),

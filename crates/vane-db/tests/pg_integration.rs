@@ -947,6 +947,67 @@ fn phase1_migrator() -> sqlx::migrate::Migrator {
     }
 }
 
+#[tokio::test]
+#[ignore]
+async fn account_restore_reads_legacy_revisions_without_masking_current_schema_damage() {
+    if database_url().is_none() {
+        return;
+    }
+    with_scratch_database(|pool| async move {
+        phase1_migrator().run(&pool).await.unwrap();
+        let key = key();
+        let account = legacy_account(&pool, &key).await;
+        let snapshot = || async {
+            sqlx::query_scalar::<_, serde_json::Value>(
+                "SELECT jsonb_build_object(
+                    'accounts',(SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM accounts a),
+                    'quotas',(SELECT jsonb_agg(to_jsonb(q) ORDER BY account_id) FROM account_quota_states q),
+                    'migrations',(SELECT jsonb_agg(to_jsonb(m) ORDER BY version) FROM _sqlx_migrations m))",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let before = snapshot().await;
+        assert!(accounts::list(&pool).await.is_err());
+        let rows = accounts::list_for_restore(&pool).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].quota_revision, 1);
+        let restored = rows[0].clone().into_domain(&key).unwrap();
+        assert_eq!(restored.id(), account.id());
+        assert_eq!(restored.limits(), account.limits());
+        assert_eq!(snapshot().await, before, "legacy recovery is read-only");
+
+        migrate(&pool).await.unwrap();
+        let limits = RateLimits::from_params(QuotaParams {
+            list_qps: 1.5,
+            ..QuotaParams::default()
+        })
+        .unwrap();
+        accounts::set_limits(&pool, account.id(), limits).await.unwrap();
+        let rows = accounts::list_for_restore(&pool).await.unwrap();
+        assert_eq!(rows, accounts::list(&pool).await.unwrap());
+        assert_eq!(rows[0].quota_revision, 2);
+        assert_eq!(rows[0].clone().into_domain(&key).unwrap().limits(), limits);
+
+        sqlx::query("UPDATE _sqlx_migrations SET success=FALSE WHERE version=33")
+            .execute(&pool).await.unwrap();
+        assert!(accounts::list_for_restore(&pool).await.is_err());
+        sqlx::query("UPDATE _sqlx_migrations SET success=TRUE WHERE version=33")
+            .execute(&pool).await.unwrap();
+        sqlx::raw_sql("ALTER TABLE accounts DROP CONSTRAINT accounts_quota_revision_check;
+            ALTER TABLE accounts DISABLE TRIGGER account_quota_revision;
+            UPDATE accounts SET quota_revision=0")
+            .execute(&pool).await.unwrap();
+        let rows = accounts::list_for_restore(&pool).await.unwrap();
+        assert_eq!(rows[0].quota_revision, 0);
+        assert!(rows[0].clone().into_domain(&key).is_err());
+        sqlx::query("ALTER TABLE accounts DROP COLUMN quota_revision CASCADE")
+            .execute(&pool).await.unwrap();
+        assert!(accounts::list_for_restore(&pool).await.is_err());
+    }).await;
+}
+
 /// Run `body` against a freshly created database on the test server and drop
 /// it afterwards — **even when `body` panics**, so a failed run never leaves
 /// `vane_mig_*` garbage behind on a shared CI server. The original panic is

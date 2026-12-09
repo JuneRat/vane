@@ -1,6 +1,6 @@
 # 现有架构概览
 
-更新日期：2026-12-09。本页概括当前本地原型的模块归属和运行边界；目标架构与实施顺序见[原型重设计](prototype-architecture-redesign.md)，当前进度见[项目状态](status.md)。R1–R2 的[持久入库请求](library-requests.md)、R3 的[目录观察和清理](library-reconciliation.md)及[media 域](media-integration.md)分别记录本地增量。
+更新日期：2026-12-10。本页概括当前本地原型的模块归属和运行边界；目标架构与实施顺序见[原型重设计](prototype-architecture-redesign.md)，当前进度见[项目状态](status.md)。R1–R2 的[持久入库请求](library-requests.md)、R3 的[目录观察和清理](library-reconciliation.md)及[media 域](media-integration.md)分别记录本地增量。
 
 接续路线第 5 项的现行账号职责见[共享 cloud](cloud-access.md)：账号/凭据实体与端口、刷新、配额和发送闸门已迁入 cloud；core 不再拥有账号或凭据实现，server 保留基础设施装配。本文其他部分仍按各专题标明的实现批次解释。
 
@@ -30,7 +30,7 @@ Vane 将网盘文件映射为本地受管 STRM，并同步选定字幕、NFO 和
 | 能力 | 现有边界 | 详细文档 |
 | --- | --- | --- |
 | 网盘接入 | OAuth、独立事件凭据、账号身份、共享配额与冷却 | [账号设置](open115-account-settings.md)、[双凭据](open115-single-scan-auth.md)、[云下载](open115-offline-tasks.md) |
-| 同步入库 | 范围核对、事件/时间增量、Webhook、非覆盖物化、缺失门控 | [同步详细契约](reference/architecture-baseline.md#6-同步引擎四重删除门控与文件安全落盘)、[事件协议](open115-events.md)、[外部触发](ecosystem-triggers.md) |
+| 同步入库 | 固定请求、范围核对、事件/时间增量、Webhook、受管物化、缺失门控 | [持久请求](library-requests.md)、[物化契约](library-materialization.md)、[目录核对](library-reconciliation.md)、[事件协议](open115-events.md)、[外部触发](ecosystem-triggers.md) |
 | 远端整理 | 显式收件箱规则、预演、KEEP 写入与恢复、可靠入库交接 | [整理契约](inbox-organizer.md)、[写协议](open115-organizer.md)、[未发布格式扩展](inbox-organizer-formats.md) |
 | 媒体集成 | 绑定实例刷库、低速预热、新入库定向意向 | [预热与保存器边界](mediainfo-prewarm.md)、[新入库预热](operations-p1.md#新入库自动预热) |
 | 播放 | 媒体方言、两层授权、直链缓存、分流及转码回源 | [播放策略](operations-p1.md#播放分流与网络适配)、[网页播放](jellyfin-web-playback.md)、[诊断](playback-diagnostics.md) |
@@ -38,13 +38,13 @@ Vane 将网盘文件映射为本地受管 STRM，并同步选定字幕、NFO 和
 
 ## 同步与文件安全
 
-现有同步仍按 FULL、INCREMENTAL、EVENT、PATH_TRIGGER 和显式文件修复区分运行。完整扫描由管理员指定目录；事件与时间增量补充变化，不能证明全库已经一致。仅满足完整核对条件的 FULL 对所选范围推进缺失和删除门控。
+运行记录保留 FULL、INCREMENTAL、EVENT、PATH_TRIGGER 和显式文件修复，用于执行适配与历史证据；现行入库入口按请求的来源、范围、动作和固定身份取得运行资格。完整扫描由管理员指定目录；事件与时间增量补充变化，不能证明全库已经一致。仅满足完整核对条件的 FULL 对所选范围推进缺失和删除门控。
 
 受管关系不等于对同路径文件的永久修改许可。写入、移动、删除和恢复都须检查当前对象的归属；非托管文件保持保护。数据库意向与外部副作用分开提交，崩溃恢复依据持久证据核验，外部网络不在开放数据库事务内执行。
 
 整理的远端写入使用独立计划、逐步证据和恢复判断；未知写入结果不能直接重放。整理完成与入库结果分别记录，详见[完成交接](inbox-organizer.md#完成后的同步交接)。
 
-新设计将来源、范围、观察证据和动作策略分开，并增加受限周期核对及默认自动清理策略；这些属于待实施目标。
+入库请求已分离来源、范围和动作策略；持久单层观察、目录轮转与缺失门控已有本地实现。Open115 确定 Missing、消失目录的子树处置和完整自动清理仍待验证与实施，实际自动 unlink 保持关闭；当前边界见[目录核对](library-reconciliation.md)。
 
 ## 配置与持久化
 
@@ -68,9 +68,9 @@ R3 新增 `vane-media`，媒体实体、权限方言、受检元数据、轨道�
 | --- | --- | --- |
 | 同步组织 | 请求已分离来源、范围、动作与固定身份；运行模式只保留适配与历史记录 | 观察与完整性持续由业务域解释 |
 | 工作受理 | 所有入库生产者使用同一持久入口 | 持久请求和可追踪的目标履行 |
-| 自动核对 | 完整扫描需手动选择范围 | 有预算的周期核对，补齐漏记 |
+| 自动核对 | 单层观察、目录轮转和缺失门控已有实现；确定 Missing 与消失子树处置仍缺 | 完整周期修复与受门控自动清理 |
 | 内容隔离 | 实例绑定与用户权限，受信 Sidecar 调用 | R2 已显式约束每个 proxy 的获准实例范围 |
-| 模块边界 | R1 增加 cloud/library/jobs，R3 增加 media；旧适配器仍逐批替换 | 业务域拥有状态，共享网盘访问与作业机制 |
+| 模块边界 | cloud/library/organizer/media 拥有业务状态和资格，sync/db 提供端口适配，jobs 管理执行机制 | 保持窄接口与共享账号资源，按已知需求扩展 |
 
 部署操作继续参考[镜像安装](deploy-images.md)、[飞牛部署](deploy-fnos.md)和[既有版本升级](upgrade-0.4.md)。旧版本验收与阶段排期已移入[历史目录](history/README.md)。
 
@@ -82,7 +82,7 @@ R3 第九批增加[旧备份恢复后的写入准入](recovery-admission.md)。�
 
 ## R3 资源准入增量
 
-共享网盘发送限流由 drivers 的 `traffic` 适配器实现，受 core 中受检资源策略约束，由 server 统一装配到 Open115、事件和 CDN 元数据传输。通用有界 FIFO 容量归属 jobs，sync 新增对 jobs 的单向依赖以覆盖全部执行入口；业务继续决定等待、重试和恢复资格。后台份额、配置及整理未决记录语义见[资源准入](resource-admission.md)。
+共享网盘发送限流归属 cloud 的 `traffic`，drivers 仅重导出同一实现；受 core 中受检资源策略约束，由 server 统一装配到 Open115、事件和 CDN 元数据传输。通用有界 FIFO 容量归属 jobs，sync 对 jobs 的单向依赖覆盖全部执行入口；业务决定等待、重试和恢复资格。后台份额、配置及整理未决记录语义见[资源准入](resource-admission.md)。
 
 接续第 6 项的 library 实体子批将任务/受管文件、文件状态、预算、过滤、分类和命名规则从旧 core/sync 归入 library，db、sync、media 和 server 直接调用同一实现。core 保留共享 ID、路径和 URL 原语；media 增加单向 library 依赖，精确图由 workspace DAG 门禁核对。[完整物化执行编排](library-materialization.md)已迁入 library，sync 仅实现数据库、共享 cloud/CDN 与受管文件效果；固定运行策略、预约后复核、完成判定与恢复资格也由 library 定义；sync/server 只适配运行记录、锁、容量与派发。契约见[实体与规则归属](library-requests.md#入库实体与规则归属)。
 

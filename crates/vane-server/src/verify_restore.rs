@@ -19,7 +19,7 @@ pub(super) async fn run() -> Result<(), &'static str> {
     let pool = vane_db::connect(&database)
         .await
         .map_err(|_| "cannot connect to the restored database")?;
-    let accounts = accounts::list(&pool)
+    let accounts = accounts::list_for_restore(&pool)
         .await
         .map_err(|_| "cannot read accounts")?;
     let servers = media_servers::list(&pool)

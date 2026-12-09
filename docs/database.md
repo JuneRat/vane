@@ -1,6 +1,6 @@
 # 现有数据库与恢复概览
 
-更新日期：2026-12-09。本页记录当前本地原型的数据职责和恢复边界。详细字段、索引与原状态转移见[数据库基线](reference/database-baseline.md)；本地 R1 已增加[持久入库请求](library-requests.md#持久化恢复与数据映射)，其余目标见[重设计方案](prototype-architecture-redesign.md)。
+更新日期：2026-12-10。本页记录当前本地原型的数据职责和恢复边界。详细字段、索引与原状态转移见[数据库基线](reference/database-baseline.md)；本地 R1 已增加[持久入库请求](library-requests.md#持久化恢复与数据映射)，其余目标见[重设计方案](prototype-architecture-redesign.md)。
 
 ## 现有存储范围
 
@@ -88,6 +88,8 @@ R3 media 域沿用 `media_servers`、`task_media_servers`、`task_prewarm` 和 `
 ## 备份与恢复
 
 备份范围包括数据库、匹配的凭据加密材料和服务配置；媒体目录须另行保存，数据库归档不包含本地文件。恢复检查能够核验归档、密文、执行日志和交接依据，但不等于已经验证实际部署接管。
+
+`verify-restore` 对 0033 之前的账号使用专用只读还原查询，在内存中按迁移约定补入配额版本 1，再经过 cloud 的受检构造；账号、配额和迁移记录原值保留。0033 及以后的库必须具备匹配的成功迁移与版本列，失败或缺失迁移、缺列及非法版本均拒绝校验。常规运行查询继续要求当前 schema，不使用恢复默认值。
 
 - [详细备份与隔离恢复流程](reference/database-baseline.md#61-compose-在线备份与隔离恢复演练)。
 - [既有版本升级与回退](upgrade-0.4.md#执行顺序)。
