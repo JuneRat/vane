@@ -69,7 +69,7 @@ R3 第八批本地增量把整理实体、状态、预演、执行日志、完�
 {"expected_revision":5,"expected_journal_hash":"<journal 摘要>","directory_id":"<可选的明确目录 ID>"}
 ```
 
-可选 `mode` 为 `planned_layout`（默认）、`current_location`、`current_directory` 或 `current_directory_location`；默认模式按下述完整动作前后布局核验。revision 为非负整数，摘要为 64 位小写十六进制；目录 ID 是不以 0 开头的 1–19 位数字字符串。身份、内容、大小、SHA1、名字、父目录及原计划内其他对象均须匹配完整布局，遗漏、额外对象、扫描失败或截断均保留占用。目录 mtime 不参与效果匹配，当前 move/rename 文件可具有新的合法 mtime，并进入核验摘要。
+可选 `mode` 为 `planned_layout`（默认）、`current_location`、`current_directory` 或 `current_directory_location`；默认模式按下述完整动作前后布局核验。revision 为非负整数，摘要为 64 位小写十六进制；目录 ID 是不以 0 开头的 1–19 位数字字符串。默认模式中，身份、内容、大小、SHA1、名字、父目录及原计划内其他对象均须匹配完整布局，遗漏、额外对象、扫描失败或截断均保留占用。目录 mtime 不参与效果匹配，当前 move/rename 文件可具有新的合法 mtime，并进入核验摘要。
 
 - `before`：本次观察与动作前布局一致。即使已有成功回执，也只表达当前布局，不能证明原请求没有发送、被拒绝或以后不会生效。
 - `after`：本次观察与该动作的完整效果一致。move/rename 按原文件 ID 核验；mkdir 使用原回执 ID，原回执不可替换。无回执时必须由管理员明确填写已核对的目录 ID，再核验其父目录、名字及完整内容；不根据同名目录自动认领，也不证明该目录由原请求创建。
@@ -141,13 +141,13 @@ R3 第八批本地增量把整理实体、状态、预演、执行日志、完�
 
 ## 原创建目录的受检当前位置
 
-2026-12-10 本地实现、验证中；增加独立 `current_directory_location` 模式和 review v4，仅用于恰好一个 IN_FLIGHT mkdir 的明确目录身份。允许空目录的 parent/name 在原受检计划完整扫描的父范围或 journal 中已 VERIFIED 创建目录内变化；权限从原 journal 派生，不能由请求、归档 baseline 或新观察扩大。现有 `current_directory` v3 继续限定原父目录，文件 `current_location` v2 不接纳目录，原 v1–v3 JSON/hash 保持。
+2026-12-10 本地实现与隔离验证已完成；增加独立 `current_directory_location` 模式和 review v4，仅用于恰好一个 IN_FLIGHT mkdir 的明确目录身份。允许空目录的 parent/name 在原受检计划完整扫描的父范围或 journal 中已 VERIFIED 创建目录内变化；权限从原 journal 派生，不能由请求、归档 baseline 或新观察扩大。现有 `current_directory` v3 继续限定原父目录，文件 `current_location` v2 不接纳目录，原 v1–v3 JSON/hash 保持。
 
 扫描必须先在已许可父目录的完整列表核对候选 ID、目录类型、字符串大小和 SHA1，再读取候选的空内容；原范围内其余对象、父目录身份和 VERIFIED 前缀仍须匹配。无回执时必须由管理员明确提供 ID，不能替换原回执或重用原根、baseline、VERIFIED ID。未遍历归档子树、任意新增父目录、跨根、非空目录、内容或其他对象变化、无法确认身份以及分页/预算不完整均拒绝。
 
 v4 绑定独立模式、目录身份来源、`location:{parent_id,name}` 和完整世界，`observed_mtime` 为空；还原时从原 journal 重建世界并重新核验权限、身份和全部对象，重算摘要不能使跨范围伪造有效。确认仍只保存独立终止、revision+1 和审计，保留原未知 journal、回执、取消、claims 和冻结范围，不产生网盘写、完成或交接。同模式/身份/确认的终态重放须零上游读取。
 
-本批完整源码门禁、受检扫描和 HTTP/浏览器已通过[功能验证](validation/organizer-current-directory-location-2026-12-10.md)，新镜像矩阵尚未完成；`4fc0bfd` 固定镜像仍只包含已交付的目录当前名称模式。验证覆盖领域/受检扫描/服务、HTTP 锁和绑定窗口、事务回滚/取消/重启、控制台 CSRF/确认与窄屏，以及实际备份还原。
+本批完整源码门禁、受检扫描和 HTTP/浏览器已通过[功能验证](validation/organizer-current-directory-location-2026-12-10.md)，已纳入 `806a241` 新固定候选并完成[实际恢复矩阵](validation/recovery-current-directory-location-candidate-2026-12-10.md)；前代 `4fc0bfd` 保持目录当前名称范围。验证覆盖领域/受检扫描/服务、HTTP 锁和绑定窗口、事务回滚/取消/重启、控制台 CSRF/确认与窄屏，以及实际备份还原。
 
 ```json
 {"mode":"current_directory_location","expected_revision":5,"expected_journal_hash":"<journal 摘要>","directory_id":"<无回执时明确核对的目录 ID>"}
