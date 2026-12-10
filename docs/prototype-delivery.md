@@ -1,6 +1,6 @@
 # 原型替换与真实实例切换方案
 
-2026-12-10。接续路线第 8 项的本地隔离交付已完成；真实实例尚未切换。当前候选源码为 `fbe43dc`，包含本地意向、凭据管理与成套备份恢复增量；镜像 ID、架构、版本及结果在[当前候选验证](validation/recovery-paired-restore-2026-12-10.md)固定。早期 `fbf2924` 的第 8 项结果保留为[原隔离验证](validation/redesign-delivery.md)。源码完成不代表 NAS、真实网盘/CDN、播放器解码、容量或完整 R3 已验收。
+2026-12-10。接续路线第 8 项的本地隔离交付已完成；真实实例尚未切换。当前候选源码为 `0dd482f`，包含本地意向、凭据管理、成套备份及整体根身份恢复增量；镜像 ID、架构、版本及结果在[当前候选验证](validation/recovery-root-identity-2026-12-10.md)固定。早期 `fbf2924` 的第 8 项结果保留为[原隔离验证](validation/redesign-delivery.md)。源码完成不代表 NAS、真实网盘/CDN、播放器解码、容量或完整 R3 已验收。
 
 ## 对象与不变范围
 
@@ -71,7 +71,7 @@
 
 ## 恢复增量与当前候选
 
-早期 `fbf2924` 候选只覆盖迁移至 0034 的第 8 项隔离交付；其验收仍见[原交付记录](validation/redesign-delivery.md)。当前候选源码 `fbe43dccd69542382a2a19406766c9998d4ca5fb`，arm64 镜像 ID `sha256:4c07684ae5d5e4f8e693e000b56072f9dfd97787f11b159761a8ff722cd9d2f6`，包含 0035–0037、显式新 restore-id、本地意向处置、凭据核验/复制/结算管理和成套备份工具。版本、构建输入、12 场景及所有门禁见[当前候选验证](validation/recovery-paired-restore-2026-12-10.md)。这仍是本地未发布候选，不替换真实实例或公开 RC8。
+早期 `fbf2924` 候选只覆盖迁移至 0034 的第 8 项隔离交付；其验收仍见[原交付记录](validation/redesign-delivery.md)。当前候选源码 `0dd482f892d4e1042ce377a5e2da1f6040539a75`，arm64 镜像 ID `sha256:e2e5c018a4e113c91511ba8004f63e9fd793e6a2498bc7935ee5d6d7a1f413f7`，包含 0035–0037、显式新 restore-id、本地意向处置、凭据核验/复制/结算管理、成套备份工具及整体本地根固定 fd 身份核验。版本、构建输入、完整源码门禁、12 个凭据与 3 个媒体联合场景及实际 Compose 身份/卷恢复见[当前候选验证](validation/recovery-root-identity-2026-12-10.md)。前代 `fbe43dc` 的成套还原证据保留在[原恢复候选验证](validation/recovery-paired-restore-2026-12-10.md)。这仍是本地未发布候选，不替换真实实例或公开 RC8。
 
 | 恢复增量 | 契约与证据 |
 | --- | --- |
@@ -81,6 +81,7 @@
 | 0037 凭据准备/尝试/完成 | [持久审计及实际复制/结算](credential-journal-disposition.md)，保留原件及全部尝试，完整回执后比较自身旧记录 |
 | API/CLI/控制台管理 | [分阶段确认及终态接续](credential-journal-disposition.md#管理处置入口)，整体核验 409 时仍能接续 |
 | format 2 成套备份 | [完整停写数据盘和同一 PG 快照引用](paired-backup.md)，key-only 遇非空引用拒绝；drill 只读，不开放 |
+| 整体本地根身份 | [固定 fd/当前配置名字 NOFOLLOW 比较](recovery-admission.md)，旧摘要或软链拒绝，合法新根须重新确认 |
 
 实际矩阵覆盖 file/env/passphrase 的准备、短前缀、完整尝试及历史完成；还原新 DB/文件对象后保存新 ID，重新同身份授权、原准备接续、整体开放和单跳 302 均通过。原账号/配额/任务/请求/文件/迁移/审计在 backup、restore 和离线准备前后逐值保留；原日志、旧尝试、STRM 及非受管媒体保持。外部 HTTP 为 Mock，不能据此宣布真实网盘、CDN、解码或 NAS 验收。
 

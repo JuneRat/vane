@@ -1,6 +1,6 @@
 # 整体恢复的本地根对象身份验证
 
-2026-12-10，接续媒体联合恢复提交 `6301f6b`。本子批修复整体恢复观察的固定目录对象与当前配置名字不一致窗口；完整源码门禁与受影响隔离恢复回归全部通过；新候选构建与交付回归仍待完成。
+2026-12-10，接续媒体联合恢复提交 `6301f6b`。本子批修复整体恢复观察的固定目录对象与当前配置名字不一致窗口；完整源码门禁、受影响隔离恢复回归和新候选交付回归全部通过；真实实例仍未切换。
 
 ## 问题与修复
 
@@ -34,9 +34,19 @@
 
 所有 Cargo 设置 `CARGO_BUILD_JOBS=2` 串行运行，缓存 `--offline`。结果 `/tmp/vane-root-identity-final-results.json`，日志前缀 `/tmp/vane-root-identity-final-`；初始 API 日志 `/tmp/vane-root-identity-api-initial.log`。单元根身份用例属于完整工作区，不重复累计。隔离 PostgreSQL 入口为 `postgres://vane_fixture@127.0.0.1:32769/vane_credential_auth_storage_01a25b78`，每个测试独立建立并清理 UUID 数据库。
 
-## 待固定新候选
+## 固定新候选与交付回归
 
-本子批修改生产源码，需要从干净新提交的 `git archive` 构建并核实 arm64、完整版本和镜像 ID；随后执行备份还原 4 项、实际 Compose 身份/卷还原 1 项，以及成套凭据 12 场景和媒体 3 场景。候选结果仍待回填。旧 `fbe43dc` 的已通过范围仍见[成套凭据还原](recovery-paired-restore-2026-12-10.md)和[媒体联合恢复](recovery-paired-media-2026-12-10.md)，不替代本批候选验证。
+修复原子提交为 `0dd482f892d4e1042ce377a5e2da1f6040539a75`。从其干净 `git archive` 构建，独立目录 `/var/folders/ht/34hzc79x6t5gyrycz06dt2lh0000gn/T/vane-root-identity-candidate-_72nqc8z/checkout`，源码归档 SHA256 `a82473fd8e06fc0ff261f237323b5ef8e8fedbe72e9eaf803bbc30ca2c1eb3f5`。新 arm64 镜像 ID `sha256:e2e5c018a4e113c91511ba8004f63e9fd793e6a2498bc7935ee5d6d7a1f413f7`，标签 `vane:recovery-root-identity-0dd482f892d4`，版本输出 `vane 0.4.0-rc.8 (0dd482f892d4e1042ce377a5e2da1f6040539a75)`；OCI revision 与完整提交一致。构建耗时 108.42 秒，日志 `/tmp/vane-root-identity-candidate-build.log`，结果 `/tmp/vane-root-identity-candidate-image.json`。生产镜像不启用 `test-hooks`，后续调用使用镜像 ID。
 
+| 候选检查 | 结果 |
+| --- | --- |
+| `backup_drill --locked --offline -- --ignored --test-threads=1 --nocapture` | 4 项通过，六种旧 schema 0005/0013/0016/0018/0022/0033 升级至 0037/重启、三密钥、旧格式只读及未知整理/原业务保留 |
+| 实际 Compose 运行身份/卷恢复 | 1 项通过，未跳过，受限 runtime 与维护账号、数据盘和恢复保护验证通过 |
+| `paired_backup_three_key_modes --locked --offline -- --ignored --test-threads=1 --nocapture` | 1 项通过、12 个 file/env/passphrase × 准备/短前缀/完整尝试/历史终态场景全部通过 |
+| `paired_media_three_key_modes --locked --offline -- --ignored --test-threads=1 --nocapture` | 1 项通过、3 个新媒体根/逐文件新 inode/本地意向与凭据联合恢复场景全部通过 |
+
+候选检查使用同一源码指纹 `84788a6db6659eb8f173d58cfd96177fa4fde0e096d272f1f6f439ddbe958b0d`；执行期间无 Rust、前端或部署 Python 变化。结果 `/tmp/vane-root-identity-candidate-results.json`，日志前缀 `/tmp/vane-root-identity-candidate-`。所有本地 Cargo 设置 `CARGO_BUILD_JOBS=2` 串行执行；场景标记要求精确 6 次旧 schema 升级、12 次凭据及 3 次媒体联合完成，环境跳过或零用例不能计通过。
+
+三密钥场景继续逐值比较原业务/迁移/审计，保留原日志与全部旧尝试、原媒体树/STRM/外来文件，重新建立 restore-id、fresh 同身份授权及新的当前确认后再结算、重启、明确整体开放和单跳 302。具体原夹具语义及注入边界仍见[成套凭据还原](recovery-paired-restore-2026-12-10.md)和[媒体联合恢复](recovery-paired-media-2026-12-10.md)；本节记录新源码/镜像的实际复验，不改写旧候选的验证日期或结果。外部 HTTP 为离线 Mock，302 不计实际客户端解码验收。
 
 全部目录、数据库和 Docker 对象使用独立测试范围；外部 HTTP 为离线 Mock。真实实例切换、Missing 协议、真实网盘写入及性能/NAS 保持原未完成边界。
