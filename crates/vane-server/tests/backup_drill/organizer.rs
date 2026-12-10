@@ -1,10 +1,12 @@
 //! Nonempty KEEP journals and durable sync handoffs in an isolated restore.
 use super::*;
 use serde_json::json;
+use time::OffsetDateTime;
 use vane_organizer::{
-    ExecutionCommand, ExecutionCompletion, ExecutionFact, ExecutionJournal, InputEntry, ItemStatus,
-    OrganizerEngine, OrganizerPlan, OrganizerRule, OrganizerRuleParams, RenameOperation,
-    RenameStep, SyncHandoff, SyncTaskBinding, enums::OrganizerExecutionStatus as Status,
+    ExecutionCommand, ExecutionCompletion, ExecutionDisposition, ExecutionFact, ExecutionJournal,
+    ExecutionReview, InputEntry, ItemStatus, ObservedWorld, OrganizerEngine, OrganizerPlan,
+    OrganizerRule, OrganizerRuleParams, RenameOperation, RenameStep, SyncHandoff, SyncTaskBinding,
+    enums::OrganizerExecutionEnvironment as Environment, enums::OrganizerExecutionStatus as Status,
     enums::OrganizerStepStatus as StepStatus,
 };
 
@@ -16,8 +18,14 @@ const TABLES: &[&str] = &[
     "organizer_execution_controls",
     "organizer_sync_completions",
     "organizer_sync_requests",
+    "organizer_execution_dispositions",
+    "organizer_claim_scopes",
+    "organizer_task_claims",
     "sync_runs",
     "sync_tasks",
+    "accounts",
+    "account_quota_states",
+    "_sqlx_migrations",
 ];
 
 fn literal(value: impl std::fmt::Display) -> String {
@@ -87,6 +95,63 @@ impl JournalFixture<'_> {
         let id = literal(&self.journal.snapshot().execution_id);
         self.project.sql(&format!("UPDATE organizer_executions SET cancel_requested=true WHERE id={id};
             INSERT INTO organizer_execution_controls(execution_id,kind) VALUES({id},'CANCEL_REQUESTED')"));
+    }
+
+    fn retain_claims(&self) {
+        let id = literal(&self.journal.snapshot().execution_id);
+        self.project.sql(&format!(
+            "BEGIN;
+            INSERT INTO organizer_claim_scopes(execution_id,account_id,root_id,root_path)
+            VALUES({id},{},'20','/Archive');
+            INSERT INTO organizer_task_claims(execution_id,task_id) SELECT {id},id FROM sync_tasks;
+            COMMIT;",
+            literal(&self.rule.params().account_id)
+        ));
+    }
+
+    fn close(&mut self, review: Option<&ExecutionReview>) -> ExecutionDisposition {
+        let original = self.journal.snapshot().clone();
+        let hash = self.journal.hash().unwrap();
+        let disposition = if let Some(review) = review {
+            ExecutionDisposition::abandon_reviewed(
+                &self.journal,
+                Environment::Open115,
+                self.revision,
+                &hash,
+                review,
+            )
+            .unwrap()
+        } else {
+            ExecutionDisposition::abandon_remaining(
+                &self.journal,
+                Environment::Open115,
+                self.revision,
+                &hash,
+            )
+            .unwrap()
+        };
+        let snapshot = disposition.snapshot();
+        self.project.sql(&format!("BEGIN;
+            INSERT INTO organizer_execution_dispositions(execution_id,expected_revision,closed_revision,journal_hash,disposition)
+            VALUES({},{},{},{},{}::jsonb);
+            UPDATE organizer_executions SET revision={} WHERE id={};
+            INSERT INTO organizer_execution_checkpoints(execution_id,revision,status,state_hash,detail_json)
+            VALUES({},{},{},{},{}::jsonb); COMMIT;",
+            literal(&original.execution_id), self.revision, snapshot.closed_revision, literal(&hash),
+            literal(json!(snapshot)), snapshot.closed_revision, literal(&original.execution_id),
+            literal(&original.execution_id), snapshot.closed_revision, literal(original.status),
+            literal(&hash), literal(json!({"disposition":snapshot}))));
+        self.revision = snapshot.closed_revision;
+        assert_eq!(self.journal.snapshot(), &original);
+        assert_eq!(self.journal.hash().unwrap(), hash);
+        ExecutionDisposition::restore(
+            &ExecutionJournal::restore(&self.plan, original).unwrap(),
+            Environment::Open115,
+            self.revision,
+            snapshot.clone(),
+        )
+        .unwrap();
+        disposition
     }
 
     fn capture(&self, status: &str, run: bool) {
@@ -378,11 +443,13 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
     mkdir.start();
     mkdir.transition(|journal| journal.dispatch().unwrap());
     mkdir.cancel();
+    mkdir.retain_claims();
     let mut movement = fixture(&project, "unknown-move");
     movement.start();
     movement.complete_current();
     movement.transition(|journal| journal.dispatch().unwrap());
     movement.cancel();
+    movement.retain_claims();
     let mut cancelled = fixture(&project, "cancelled");
     cancelled.start();
     cancelled.cancel();
@@ -398,6 +465,71 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
         }
         complete.capture(status, run);
     }
+    let mut abandoned = fixture(&project, "abandoned-v1");
+    abandoned.start();
+    abandoned.cancel();
+    abandoned.retain_claims();
+    let v1 = abandoned.close(None);
+    assert_eq!(v1.snapshot().version, 1);
+    assert!(v1.review().is_none());
+
+    let mut planned = fixture(&project, "reviewed-planned-v1");
+    planned.start();
+    planned.complete_current();
+    planned.transition(|journal| journal.dispatch().unwrap());
+    planned.cancel();
+    planned.retain_claims();
+    let now = OffsetDateTime::now_utc();
+    let review = ExecutionReview::observe(
+        &planned.journal,
+        Environment::Open115,
+        planned.revision,
+        ObservedWorld::new(planned.journal.expected(false).unwrap(), now, now).unwrap(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(review.snapshot().version, 1);
+    assert!(review.snapshot().location.is_none());
+    planned.close(Some(&review));
+
+    let mut current_cases = Vec::new();
+    for rename in [false, true] {
+        for receipt in [false, true] {
+            let mut current = fixture(&project, &format!("current-{rename}-{receipt}"));
+            current.start();
+            current.complete_current();
+            if rename {
+                current.complete_current();
+            }
+            current.transition(|journal| journal.dispatch().unwrap());
+            let file_id = match current.journal.current().unwrap() {
+                ExecutionCommand::MoveFile { file_id, .. } if !rename => file_id.clone(),
+                ExecutionCommand::RenameFile { file_id, .. } if rename => file_id.clone(),
+                _ => panic!("fixture requires the selected unresolved file operation"),
+            };
+            if receipt {
+                current.transition(|journal| journal.receipt(None).unwrap());
+            }
+            current.cancel();
+            current.retain_claims();
+            let mut world = current.journal.expected(false).unwrap();
+            let file = world.get_mut(&file_id).unwrap();
+            file.parent_id = "10".into();
+            file.name = "reviewed-current.mp4".into();
+            file.mtime = Some("2026-12-10T00:00:00Z".into());
+            let now = OffsetDateTime::now_utc();
+            let review = ExecutionReview::observe_current_location(
+                &current.journal,
+                Environment::Open115,
+                current.revision,
+                ObservedWorld::new(world, now, now).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(review.snapshot().version, 2);
+            current.close(Some(&review));
+            current_cases.push((current, file_id, review));
+        }
+    }
     let expected = snapshot(&project, false);
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/backup.py");
     let backup =
@@ -406,7 +538,10 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
     let manifest_path = bundle.join("manifest.json");
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
-    for table in TABLES.iter().take(7) {
+    for table in TABLES
+        .iter()
+        .filter(|table| table.starts_with("organizer_"))
+    {
         assert_eq!(
             manifest["inventory"]["organizer"][table],
             expected[table].as_array().unwrap().len(),
@@ -418,7 +553,7 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
     assert!(
         String::from_utf8(success(&mut drill))
             .unwrap()
-            .contains("6 executions")
+            .contains("12 executions")
     );
     success(project.compose().args([
         "exec",
@@ -456,7 +591,7 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
             "all durable facts and original run IDs survive restore"
         );
         let report = String::from_utf8(success(&mut verify(&project))).unwrap();
-        assert!(report.contains("6 rules, 6 previews, 6 executions"));
+        assert!(report.contains("12 rules, 12 previews, 12 executions"));
         assert!(report.contains("2 completions, 2 sync requests"));
         assert_eq!(
             snapshot(&project, true),
@@ -478,6 +613,37 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
         unknown["state_json"]["steps"][0]["created_id"],
         serde_json::Value::Null
     );
+    let dispositions = expected["organizer_execution_dispositions"]
+        .as_array()
+        .unwrap();
+    assert_eq!(dispositions.len(), 6);
+    for (current, _, review) in &current_cases {
+        let state = current.journal.snapshot();
+        let row = journals
+            .iter()
+            .find(|row| row["id"] == state.execution_id)
+            .unwrap();
+        assert_eq!(row["state_json"], json!(state));
+        assert_eq!(row["state_hash"], current.journal.hash().unwrap());
+        assert_eq!(row["revision"], current.revision);
+        assert_eq!(row["cancel_requested"], true);
+        let closed = dispositions
+            .iter()
+            .find(|row| row["execution_id"] == state.execution_id)
+            .unwrap();
+        assert_eq!(closed["disposition"]["review"], json!(review.snapshot()));
+        assert_eq!(
+            closed["closed_revision"],
+            closed["expected_revision"].as_i64().unwrap() + 1
+        );
+        assert!(
+            !expected["organizer_sync_completions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["execution_id"] == state.execution_id)
+        );
+    }
     // Each corruption is committed on this disposable restored database. A
     // table copy restores the exact original rows before the next negative case.
     let cases = [
@@ -542,7 +708,64 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
         );
         assert_eq!(snapshot(&project, true), expected);
     }
-    for table in TABLES.iter().take(7) {
+    // Match the changed disposition in its audit too: rejection must come from
+    // the restored domain evidence, rather than a stale SQL audit comparison.
+    let (current, file_id, review) = &current_cases[0];
+    let id = literal(&current.journal.snapshot().execution_id);
+    let mut forbidden = review.snapshot().clone();
+    forbidden.location.as_mut().unwrap().parent_id = "777".into();
+    let mut forbidden_world = current.journal.expected(false).unwrap();
+    let file = forbidden_world.get_mut(file_id).unwrap();
+    file.parent_id = "777".into();
+    file.name = forbidden.location.as_ref().unwrap().name.clone();
+    file.mtime = forbidden.observed_mtime.clone();
+    forbidden.world_hash = blake3::hash(&serde_json::to_vec(&forbidden_world).unwrap())
+        .to_hex()
+        .to_string();
+    let changes = [
+        "jsonb_set(disposition,'{version}','9')".to_owned(),
+        "jsonb_set(disposition,'{review,version}','1')".into(),
+        "jsonb_set(disposition,'{review,position}','\"after\"')".into(),
+        "disposition #- '{review,location}'".into(),
+        "jsonb_set(disposition,'{review,location,name}','\"../outside.mp4\"')".into(),
+        "jsonb_set(disposition,'{review,world_hash}',to_jsonb(repeat('0',64)))".into(),
+        format!(
+            "jsonb_set(disposition,'{{review}}',{}::jsonb)",
+            literal(json!(forbidden))
+        ),
+    ];
+    for change in changes {
+        sql_in(&project, &format!("BEGIN;
+            CREATE TABLE saved_dispositions AS TABLE organizer_execution_dispositions;
+            CREATE TABLE saved_checkpoints AS TABLE organizer_execution_checkpoints;
+            UPDATE organizer_execution_dispositions SET disposition={change} WHERE execution_id={id};
+            UPDATE organizer_execution_checkpoints c SET detail_json=jsonb_build_object('disposition',d.disposition)
+            FROM organizer_execution_dispositions d WHERE c.execution_id=d.execution_id AND c.revision=d.closed_revision AND d.execution_id={id}; COMMIT;"));
+        let corrupted = snapshot(&project, true);
+        let result = verify(&project).output().unwrap();
+        assert!(
+            !result.status.success(),
+            "corrupt disposition evidence must be rejected: {change}"
+        );
+        assert!(
+            String::from_utf8_lossy(&result.stderr)
+                .contains("organizer recovery record or binding is invalid")
+        );
+        assert_eq!(
+            snapshot(&project, true),
+            corrupted,
+            "negative verification must remain read-only"
+        );
+        sql_in(&project, "BEGIN; SET LOCAL session_replication_role=replica;
+            DELETE FROM organizer_execution_dispositions; INSERT INTO organizer_execution_dispositions SELECT * FROM saved_dispositions;
+            DELETE FROM organizer_execution_checkpoints; INSERT INTO organizer_execution_checkpoints SELECT * FROM saved_checkpoints;
+            DROP TABLE saved_dispositions; DROP TABLE saved_checkpoints; COMMIT;");
+        assert_eq!(snapshot(&project, true), expected);
+    }
+    for table in TABLES
+        .iter()
+        .filter(|table| table.starts_with("organizer_"))
+    {
         let mut altered = manifest.clone();
         altered["inventory"]["organizer"][table] = json!(0);
         std::fs::write(&manifest_path, serde_json::to_vec(&altered).unwrap()).unwrap();
@@ -566,6 +789,6 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
         "the source backup state must remain untouched"
     );
     println!(
-        "organizer restore: unknown mkdir/move, cancellation, audit, fixed-run reservations and review bindings preserved"
+        "organizer restore: 12 executions, 6 dispositions, v1/v2 reviews, unknown mkdir/move, cancellation, claims, audit and original sync runs preserved"
     );
 }

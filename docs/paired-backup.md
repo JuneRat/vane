@@ -36,6 +36,8 @@ python3 deploy/backup.py drill /private/backups/vane-backup-... \
 
 format 2 drill 在创建 Docker 对象前核对完整数据盘清单。清单路径只参与比对，不作为读取/写入路径；重复字段、错误 JSON 类型、遗漏、增加或摘要不符均拒绝。随后在无发布端口、无外部路由的新 PostgreSQL 匿名卷实际 `pg_restore`，从还原后的迁移读取三类审计及引用，精确比较后才运行候选镜像的只读 `verify-restore`。
 
+整理处置的 v1 终止、内嵌 v1 默认布局核验和 v2 当前位置核验与原 journal、关闭修订审计、claims 一并保留。只读校验重新经过领域受检还原；版本/位置不合法、越界父目录（即使摘要重新计算）、损坏世界摘要或引用均拒绝，不以 SQL 行存在或数量相等替代核验。[实际备份还原回归](validation/organizer-current-location-backup-2026-12-10.md)覆盖 12 个执行、6 份处置及逐值不改写。
+
 候选使用当前 uid:gid，将 bundle 的 `data` 只读挂载到 `/data`，仅共享隔离 PostgreSQL 的网络；不挂载生产数据或媒体目录。结束后再核对全部配套文件。只读校验还会经过实际凭据密文/AAD、catalogue、前缀及终态依据检查；部分副本保留，不自动续写或结算。
 
 原 format 1 的数据库加 key-only 备份仍可读取；当实际还原库存在任何 0037 准备/尝试/完成引用时拒绝 key-only drill，即使清单遗漏了数量也不能绕过。format 1 不能通过附加 `data_snapshot` 伪装为成套备份。

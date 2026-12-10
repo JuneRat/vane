@@ -116,3 +116,5 @@ R3 第八批本地增量把整理实体、状态、预演、执行日志、完�
 控制台仅为 move/rename 提供范围选择，显示当前位置父 ID/名字；切换模式清除旧核验，取消确认不提交，冲突后重新核验。现有管理授权、浏览器 CSRF/同源和会话锁顺序保持。测试仅使用离线网盘 Mock 和隔离 PostgreSQL；当前源码增量尚未纳入 `78518eb` 固定候选，实际切换仍按[交付方案](prototype-delivery.md)执行。
 
 本增量的源码指纹、完整 Rust/隔离 PostgreSQL、真实后端浏览器及失败夹具修正见[2026-12-10 验证记录](validation/organizer-current-location-2026-12-10.md)。
+
+备份还原的 v1/v2 持久种子、审计同步损坏拒绝、claims 及原账号/配额/迁移逐值保留，已通过[实际镜像预验](validation/organizer-current-location-backup-2026-12-10.md)。预验不替代后续完整提交的固定候选。
