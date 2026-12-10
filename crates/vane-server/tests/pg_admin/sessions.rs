@@ -802,6 +802,14 @@ async fn organizer_disposition_requires_admin_session_csrf_and_same_origin_befor
             assert_eq!(call(&fx.app,"POST",&path,Some(&cookie),token,origin,None,Some(body.clone())).await.0,403);
         }
         assert_eq!(call(&fx.app,"POST",&path,Some(&cookie),Some(&csrf),Some(ORIGIN),None,Some(body)).await.0,404);
+        let mut current = serde_json::json!({"mode":"current_location","expected_revision":0,"expected_journal_hash":"a".repeat(64)});
+        if endpoint == "disposition" {
+            current["kind"] = serde_json::json!("abandon_reviewed");
+            current["expected_review_hash"] = serde_json::json!("b".repeat(64));
+        }
+        assert_eq!(call(&fx.app,"POST",&path,Some(&cookie),None,Some(ORIGIN),None,Some(current.clone())).await.0,403);
+        assert_eq!(call(&fx.app,"POST",&path,Some(&cookie),Some(&csrf),Some("http://other.test"),None,Some(current.clone())).await.0,403);
+        assert_eq!(call(&fx.app,"POST",&path,Some(&cookie),Some(&csrf),Some(ORIGIN),None,Some(current)).await.0,404);
         }
         let writes:i64=sqlx::query_scalar("SELECT count(*) FROM organizer_execution_dispositions").fetch_one(&pool).await.unwrap();assert_eq!(writes,0);
         fx.app.shutdown(Duration::from_secs(1)).await;

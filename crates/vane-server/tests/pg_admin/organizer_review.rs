@@ -3,6 +3,9 @@ use super::*;
 use vane_organizer::{ExecutionReview, ExecutionWorld, ReviewStore};
 use vane_server::organizer_execution::{abandon_reviewed, inspect_unknown};
 
+#[path = "organizer_review_location.rs"]
+mod current_location_cases;
+
 fn mirror(fx: &Fixture, world: &ExecutionWorld) {
     let parents: std::collections::BTreeSet<_> = world
         .values()
@@ -72,7 +75,7 @@ async fn inspect(
         execution_id(stored),
         stored.revision,
         &stored.journal.hash().unwrap(),
-        directory,
+        directory.into(),
     )
     .await
     .unwrap()
@@ -136,7 +139,7 @@ async fn review_mkdir_move_rename_before_after_closure_preserves_journal_and_nev
                         stored.revision,
                         &hash,
                         &confirmed,
-                        directory,
+                        directory.into(),
                     )
                     .await
                     .unwrap();
@@ -182,7 +185,7 @@ async fn review_mkdir_move_rename_before_after_closure_preserves_journal_and_nev
                             stored.revision,
                             &hash,
                             &confirmed,
-                            directory
+                            directory.into()
                         )
                         .await
                         .unwrap(),
@@ -219,7 +222,7 @@ async fn review_requires_directory_identity_and_rejects_incomplete_changed_or_ex
         let world = subject.expected(true).unwrap();
         mirror(&fx, &world);
         assert!(matches!(
-            inspect_unknown(&fx.app, id, stored.revision, &hash, None).await,
+            inspect_unknown(&fx.app, id, stored.revision, &hash, None.into()).await,
             Err(ExecutionError::Review(
                 vane_organizer::ReviewServiceError::Review(
                     vane_organizer::ReviewError::NeedsDirectoryIdentity
@@ -227,7 +230,7 @@ async fn review_requires_directory_identity_and_rejects_incomplete_changed_or_ex
             ))
         ));
         assert!(
-            inspect_unknown(&fx.app, id, stored.revision, &hash, Some("998"))
+            inspect_unknown(&fx.app, id, stored.revision, &hash, Some("998").into())
                 .await
                 .is_err()
         );
@@ -255,7 +258,7 @@ async fn review_requires_directory_identity_and_rejects_incomplete_changed_or_ex
                     stored.revision,
                     &hash,
                     &review.hash().unwrap(),
-                    Some("999")
+                    Some("999").into()
                 )
                 .await
                 .is_err()
@@ -290,7 +293,7 @@ async fn review_confirmation_rechecks_effects_and_current_account_and_root() {
                 stored.revision,
                 &hash,
                 &review.hash().unwrap(),
-                None
+                None.into()
             )
             .await,
             Err(ExecutionError::Review(
@@ -312,7 +315,7 @@ async fn review_confirmation_rechecks_effects_and_current_account_and_root() {
                 stored.revision,
                 &hash,
                 &review.hash().unwrap(),
-                None
+                None.into()
             )
             .await
             .is_err()
@@ -330,7 +333,7 @@ async fn review_confirmation_rechecks_effects_and_current_account_and_root() {
                 stored.revision,
                 &hash,
                 &review.hash().unwrap(),
-                None
+                None.into()
             )
             .await
             .is_err()
@@ -350,13 +353,13 @@ async fn review_closure_rolls_back_each_write_and_rejects_corrupt_review_on_reco
         let audit=journal::audit(&pool,id,-1,100).await.unwrap();
         for table in ["organizer_execution_dispositions","organizer_execution_checkpoints"] {
             sqlx::query(&format!("ALTER TABLE {table} ADD CONSTRAINT reject_review CHECK(false) NOT VALID")).execute(&pool).await.unwrap();
-            assert!(abandon_reviewed(&fx.app,id,stored.revision,&hash,&review.hash().unwrap(),None).await.is_err());
+            assert!(abandon_reviewed(&fx.app,id,stored.revision,&hash,&review.hash().unwrap(),None.into()).await.is_err());
             assert!(dispositions::get(&pool,id).await.unwrap().is_none()); assert_eq!(journal::audit(&pool,id,-1,100).await.unwrap(),audit);
             assert_eq!(journal::get(&pool,id).await.unwrap().unwrap().revision,stored.revision);
             assert!(journal::blocks_task(&pool,task.id().as_uuid()).await.unwrap());
             sqlx::query(&format!("ALTER TABLE {table} DROP CONSTRAINT reject_review")).execute(&pool).await.unwrap();
         }
-        abandon_reviewed(&fx.app,id,stored.revision,&hash,&review.hash().unwrap(),None).await.unwrap();
+        abandon_reviewed(&fx.app,id,stored.revision,&hash,&review.hash().unwrap(),None.into()).await.unwrap();
         sqlx::query("UPDATE organizer_execution_dispositions SET disposition=jsonb_set(disposition,'{review,world_hash}','\"invalid\"') WHERE execution_id=$1").bind(id).execute(&pool).await.unwrap();
         assert!(journal::blocks_task(&pool,task.id().as_uuid()).await.is_err());
         assert!(vane_db::repos::organizer_recovery::verify(&pool).await.is_err());
@@ -367,29 +370,47 @@ async fn review_closure_rolls_back_each_write_and_rejects_corrupt_review_on_reco
 #[tokio::test]
 #[ignore]
 async fn review_store_rechecks_account_after_waiting_for_row_lock() {
-    event_cases::with_event_database(|pool| async move {
-        let fx = fixture(&pool).await;
-        let (_, stored) = unknown(&fx, 0, false).await;
-        let id = execution_id(&stored);
-        let review = inspect(&fx, &stored, None).await;
-        let store = dispositions::PgReviewStore(pool.clone());
-        let execution = store.load(id).await.unwrap().unwrap();
-        let account =
-            Uuid::parse_str(&stored.plan.snapshot().binding.as_ref().unwrap().account_id).unwrap();
-        let mut tx = pool.begin().await.unwrap();
-        sqlx::query("UPDATE accounts SET status='DISABLED' WHERE id=$1")
-            .bind(account)
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-        let close = tokio::spawn(async move { store.close(id, &execution, &review).await });
-        waiting(&pool, "SELECT status,driver_kind FROM accounts%FOR SHARE").await;
-        tx.commit().await.unwrap();
-        assert!(close.await.unwrap().is_err());
-        assert!(dispositions::get(&pool, id).await.unwrap().is_none());
-        fx.app.shutdown(Duration::from_secs(1)).await;
-    })
-    .await;
+    for current_location in [false, true] {
+        event_cases::with_event_database(move |pool| async move {
+            let fx = fixture(&pool).await;
+            let (_, stored) = unknown(&fx, usize::from(current_location), false).await;
+            let id = execution_id(&stored);
+            let review = if current_location {
+                inspect_unknown(
+                    &fx.app,
+                    id,
+                    stored.revision,
+                    &stored.journal.hash().unwrap(),
+                    vane_organizer::ReviewOptions {
+                        mode: vane_organizer::ReviewMode::CurrentLocation,
+                        directory: None,
+                    },
+                )
+                .await
+                .unwrap()
+            } else {
+                inspect(&fx, &stored, None).await
+            };
+            let store = dispositions::PgReviewStore(pool.clone());
+            let execution = store.load(id).await.unwrap().unwrap();
+            let account =
+                Uuid::parse_str(&stored.plan.snapshot().binding.as_ref().unwrap().account_id)
+                    .unwrap();
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("UPDATE accounts SET status='DISABLED' WHERE id=$1")
+                .bind(account)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let close = tokio::spawn(async move { store.close(id, &execution, &review).await });
+            waiting(&pool, "SELECT status,driver_kind FROM accounts%FOR SHARE").await;
+            tx.commit().await.unwrap();
+            assert!(close.await.unwrap().is_err());
+            assert!(dispositions::get(&pool, id).await.unwrap().is_none());
+            fx.app.shutdown(Duration::from_secs(1)).await;
+        })
+        .await;
+    }
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
 # 未完成整理的显式处置（R3）
 
-日期：2026-12-08。适用范围：本地原型增量、迁移 `0026`，尚未发布部署。验证结果见[项目状态](status.md)。本接口可读取远端事实并保存本地处置，不发送网盘写请求；对真实执行的处置仍由管理员主动提交。关联契约见[整理统一交接](library-requests.md#整理完成交接r2)、[整理业务契约](inbox-organizer.md)和[原型重设计](prototype-architecture-redesign.md)。
+日期：2026-12-10。适用范围：本地原型增量、迁移 `0026`，尚未发布部署。验证结果见[项目状态](status.md)。本接口可读取远端事实并保存本地处置，不发送网盘写请求；对真实执行的处置仍由管理员主动提交。关联契约见[整理统一交接](library-requests.md#整理完成交接r2)、[整理业务契约](inbox-organizer.md)和[原型重设计](prototype-architecture-redesign.md)。
 
 ## 语义与资格
 
@@ -34,7 +34,7 @@ claims 和冻结范围行继续保存。任务准入通过领域恢复验证处�
 {"kind":"abandon_remaining","expected_revision":5,"expected_journal_hash":"<当前 journal 的 64 位小写十六进制摘要>"}
 ```
 
-`abandon_remaining` 请求只接受上述三个字段（可选核验字段必须为空）。`expected_revision` 为非负整数；摘要必须匹配当前记录。GET execution、执行历史和预演中的 execution 均返回 `journal_hash` 与独立 `disposition`（未处置为 null），原 `revision` 仍以十进制字符串显示。200 返回 execution_id 和处置快照；快照 version=1，包含处置类型、执行/预演/规则身份、环境、expected_revision、closed_revision 和 journal_hash。记录时间由数据库与审计保存。
+`abandon_remaining` 请求只接受上述三个字段（可选核验字段必须为空，mode 只可省略或为 `planned_layout`）。`expected_revision` 为非负整数；摘要必须匹配当前记录。GET execution、执行历史和预演中的 execution 均返回 `journal_hash` 与独立 `disposition`（未处置为 null），原 `revision` 仍以十进制字符串显示。200 返回 execution_id 和处置快照；快照 version=1，包含处置类型、执行/预演/规则身份、环境、expected_revision、closed_revision 和 journal_hash。记录时间由数据库与审计保存。
 
 | 情况 | 响应 |
 | --- | --- |
@@ -69,14 +69,14 @@ R3 第八批本地增量把整理实体、状态、预演、执行日志、完�
 {"expected_revision":5,"expected_journal_hash":"<journal 摘要>","directory_id":"<可选的明确目录 ID>"}
 ```
 
-只接受上述字段，revision 为非负整数，摘要为 64 位小写十六进制；目录 ID 是不以 0 开头的 1–19 位数字字符串。身份、内容、大小、SHA1、名字、父目录及原计划内其他对象均须匹配完整布局，遗漏、额外对象、扫描失败或截断均保留占用。目录 mtime 不参与效果匹配，当前 move/rename 文件可具有新的合法 mtime，并进入核验摘要。
+可选 `mode` 为 `planned_layout`（默认）或 `current_location`；默认模式按下述完整动作前后布局核验。revision 为非负整数，摘要为 64 位小写十六进制；目录 ID 是不以 0 开头的 1–19 位数字字符串。身份、内容、大小、SHA1、名字、父目录及原计划内其他对象均须匹配完整布局，遗漏、额外对象、扫描失败或截断均保留占用。目录 mtime 不参与效果匹配，当前 move/rename 文件可具有新的合法 mtime，并进入核验摘要。
 
 - `before`：本次观察与动作前布局一致。即使已有成功回执，也只表达当前布局，不能证明原请求没有发送、被拒绝或以后不会生效。
 - `after`：本次观察与该动作的完整效果一致。move/rename 按原文件 ID 核验；mkdir 使用原回执 ID，原回执不可替换。无回执时必须由管理员明确填写已核对的目录 ID，再核验其父目录、名字及完整内容；不根据同名目录自动认领，也不证明该目录由原请求创建。
 
 仅观察到已有目录而没有回执/管理员 ID 时返回 `409 organizer_review_directory_required`。提供不适用或冲突 ID 返回 `organizer_review_identity_invalid`；不完整或偏离原布局返回 `organizer_scan_changed`。未发送的步骤、已完成执行、确定拒绝等不符合该入口，继续使用原处置或恢复规则。
 
-200 返回 `review` 和 `review_hash`。review version=1，绑定执行、预演、规则、环境、revision、journal_hash、当前步骤、布局位置、目录 ID 与来源、文件 mtime、world_hash 和观察起止时间。预览不新增数据库记录，不更改 journal 或解除占用。摘要绑定全部内容身份，但不包含观察时间，使提交时的新观察可以与用户确认的内容比较。
+200 返回 `review` 和 `review_hash`。默认模式 review version=1，绑定执行、预演、规则、环境、revision、journal_hash、当前步骤、布局位置、目录 ID 与来源、文件 mtime、world_hash 和观察起止时间。预览不新增数据库记录，不更改 journal 或解除占用。摘要绑定全部内容身份，但不包含观察时间，使提交时的新观察可以与用户确认的内容比较。
 
 管理员接受观察结果后可调用原 disposition 地址：
 
@@ -88,6 +88,31 @@ R3 第八批本地增量把整理实体、状态、预演、执行日志、完�
 
 新增处置快照 version=2、kind=`abandon_reviewed`，内嵌本次受检 review；沿用 0026 表，无新增 SQL 迁移。读库和恢复时从原日志重建允许布局，校验 review 绑定及布局摘要，再核对原/关闭修订的审计证据。原 journal/status/hash、IN_FLIGHT、回执、已验证前缀、claims 和冻结范围全部保留，永远不补写 VERIFIED/REFUSED/COMPLETED，也不产生完整整理交接。仅解除本执行占用并永久关闭恢复；其他未处置执行仍保护对应范围。
 
-同一 expected_revision/journal_hash/review_hash/管理员目录 ID 重试返回原处置，不重新访问上游。不同处置或确认内容不能覆盖已保存事实。控制台展示观察位置、时间和目录身份来源，确认前说明未知记录保留；提交失败后需重新核验。
+同一 mode/expected_revision/journal_hash/review_hash/管理员目录 ID 重试返回原处置，不重新访问上游。不同处置或确认内容不能覆盖已保存事实。控制台展示观察位置、时间和目录身份来源，确认前说明未知记录保留；提交失败后需重新核验。
 
-远端读取不构成原子快照；本地锁不能阻止网盘外部修改或延迟请求在观察后生效。本处置记录的是管理员接受当前观察后终止剩余计划的决定，不是上游历史因果证明。偏离原动作前后布局、目录身份无法确认或原绑定失效时仍保持保护。后续独立入库以新的实际观察为准。真实上游组合未在本批验收，验证仅使用离线效果模型和 Mock。
+远端读取不构成原子快照；本地锁不能阻止网盘外部修改或延迟请求在观察后生效。本处置记录的是管理员接受当前观察后终止剩余计划的决定，不是上游历史因果证明。超出原动作前后布局或下节当前位置范围、目录身份无法确认或原绑定失效时仍保持保护。后续独立入库以新的实际观察为准。真实上游组合未在本批验收，验证仅使用离线效果模型和 Mock。
+
+
+## 原文件的当前位置核验
+
+2026-12-10 本地增量增加显式 `current_location` 模式，仅接受 RUNNING/NEEDS_REVIEW 中恰好一个 IN_FLIGHT 的 move/rename；mkdir 不适用，不接受 `directory_id`。默认 `planned_layout` 仍使用完整 before/after 核验。
+
+```json
+{"mode":"current_location","expected_revision":5,"expected_journal_hash":"<journal 摘要>"}
+```
+
+完整扫描仍只遍历原绑定收件箱、归档根、原计划已扫描的收件箱目录，以及 journal 中已 VERIFIED 创建的目录。只允许当前未决文件的父目录、名字和合法 mtime 改变；文件 ID、文件类型、字符串大小和 SHA1 保持，其他对象逐项与原布局及已验证前缀匹配。允许的父目录从受检计划派生，并加上 VERIFIED created_id，不从包含既有归档目录的 baseline 推断。
+
+不遍历既有归档子树或任意新增目录。进入未遍历归档、跨根、文件缺失/替换/内容改变、额外对象、其他对象或目录身份变化、扫描失败/截断均拒绝。只凭“该父 ID 是一个目录”不能扩大核验范围。此模式不提供任意偏离布局修复、目录认领或网盘写入。
+
+200 中的 review **总是 version=2、position=`current_location`**，即使当前位置恰好符合 before/after；新增 `location:{parent_id,name}`，mtime 沿用 `observed_mtime`。核验摘要绑定模式和位置；与默认模式的确认摘要不能互换。v1 默认布局不序列化 location，原 JSON 和摘要保持。还原 v2 时从原 journal 重建完整布局，仅替换受检文件的位置/mtime，再重新核对身份、范围、其余对象和整个 snapshot，不仅比较 world_hash。
+
+```json
+{"kind":"abandon_reviewed","mode":"current_location","expected_revision":5,"expected_journal_hash":"<journal 摘要>","expected_review_hash":"<确认的 review_hash>"}
+```
+
+提交重新扫描并比较摘要。位置或 mtime 改变需重新核验；确认后仍只终止剩余计划，原未知步骤、成功回执、已验证前缀、取消请求、原 journal/hash、claims、审计和冻结范围保留。无新迁移，0026 处置 version=2 内嵌受检 review；恢复与准入继续验证原/关闭修订的审计。终态重放必须匹配同 mode/hash/revision，返回原处置且不访问上游；错模式不能覆盖原事实。
+
+控制台仅为 move/rename 提供范围选择，显示当前位置父 ID/名字；切换模式清除旧核验，取消确认不提交，冲突后重新核验。现有管理授权、浏览器 CSRF/同源和会话锁顺序保持。测试仅使用离线网盘 Mock 和隔离 PostgreSQL；当前源码增量尚未纳入 `78518eb` 固定候选，实际切换仍按[交付方案](prototype-delivery.md)执行。
+
+本增量的源码指纹、完整 Rust/隔离 PostgreSQL、真实后端浏览器及失败夹具修正见[2026-12-10 验证记录](validation/organizer-current-location-2026-12-10.md)。

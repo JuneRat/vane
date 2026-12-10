@@ -2,7 +2,7 @@
 use crate::enums::OrganizerExecutionEnvironment as Environment;
 use crate::{
     ExecutionDisposition, ExecutionJournal, ExecutionReview, ObservedWorld, OrganizerPlan,
-    ReviewError,
+    ReviewError, ReviewMode, ReviewOptions,
 };
 use async_trait::async_trait;
 use uuid::Uuid;
@@ -150,9 +150,9 @@ impl<'a> ReviewService<'a> {
     async fn inspect(
         &self,
         execution: &ReviewExecution,
-        directory: Option<&str>,
+        options: ReviewOptions<'_>,
     ) -> Result<ExecutionReview, ReviewServiceError> {
-        let subject = ExecutionReview::scan_subject(execution.journal(), directory)?;
+        let subject = ExecutionReview::qualify_options(execution.journal(), options)?;
         if !self.observer.current(execution).await? {
             return Err(ReviewServiceError::Changed);
         }
@@ -160,26 +160,34 @@ impl<'a> ReviewService<'a> {
         if !self.observer.current(execution).await? {
             return Err(ReviewServiceError::Changed);
         }
-        Ok(ExecutionReview::observe(
-            execution.journal(),
-            execution.environment(),
-            execution.revision(),
-            observed,
-            directory,
-        )?)
+        Ok(match options.mode {
+            ReviewMode::PlannedLayout => ExecutionReview::observe(
+                execution.journal(),
+                execution.environment(),
+                execution.revision(),
+                observed,
+                options.directory,
+            )?,
+            ReviewMode::CurrentLocation => ExecutionReview::observe_current_location(
+                execution.journal(),
+                execution.environment(),
+                execution.revision(),
+                observed,
+            )?,
+        })
     }
     pub async fn preview(
         &self,
         id: Uuid,
         revision: i64,
         hash: &str,
-        directory: Option<&str>,
+        options: ReviewOptions<'_>,
     ) -> Result<ExecutionReview, ReviewServiceError> {
         if self.store.closed(id).await?.is_some() {
             return Err(ReviewServiceError::Disposed);
         }
         let execution = self.qualify(id, revision, hash).await?;
-        self.inspect(&execution, directory).await
+        self.inspect(&execution, options).await
     }
     pub async fn close(
         &self,
@@ -187,7 +195,7 @@ impl<'a> ReviewService<'a> {
         revision: i64,
         hash: &str,
         confirmed_review: &str,
-        directory: Option<&str>,
+        options: ReviewOptions<'_>,
     ) -> Result<ExecutionDisposition, ReviewServiceError> {
         if let Some(closed) = self.store.closed(id).await? {
             let same = closed.snapshot().expected_revision == revision
@@ -196,7 +204,10 @@ impl<'a> ReviewService<'a> {
                 && closed
                     .review()
                     .and_then(ExecutionReview::operator_directory)
-                    == directory;
+                    == options.directory
+                && closed
+                    .review()
+                    .is_some_and(|review| review.mode() == options.mode);
             return if same {
                 Ok(closed)
             } else {
@@ -204,7 +215,7 @@ impl<'a> ReviewService<'a> {
             };
         }
         let execution = self.qualify(id, revision, hash).await?;
-        let review = self.inspect(&execution, directory).await?;
+        let review = self.inspect(&execution, options).await?;
         if review.hash()? != confirmed_review {
             return Err(ReviewServiceError::ObservationChanged);
         }

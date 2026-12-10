@@ -58,7 +58,7 @@ impl ExecutionFact {
             mtime: entry.mtime.clone(),
         }
     }
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         canonical_id(&self.parent_id)
             && valid_name(&self.name)
             && self.size_bytes.parse::<u64>().is_ok()
@@ -71,7 +71,7 @@ impl ExecutionFact {
                     .is_ok()
             })
     }
-    fn matches(&self, other: &Self, ignore_mtime: bool) -> bool {
+    pub(crate) fn matches(&self, other: &Self, ignore_mtime: bool) -> bool {
         self.parent_id == other.parent_id
             && self.name == other.name
             && self.is_dir == other.is_dir
@@ -163,6 +163,8 @@ fn deserialize_enum<'de, T: std::str::FromStr, D: serde::Deserializer<'de>>(
 pub struct ExecutionJournal {
     snapshot: ExecutionSnapshot,
     commands: Vec<ExecutionCommand>,
+    // Derived only from the checked plan, never from archive baseline directories.
+    scan_parents: BTreeSet<String>,
 }
 
 fn invalid(reason: &'static str) -> Error {
@@ -518,7 +520,21 @@ impl ExecutionJournal {
         if snapshot.status == Status::Failed && active == 0 {
             return Err(invalid("failure lacks definitive refusal"));
         }
-        Ok(Self { snapshot, commands })
+        let scan_parents = [binding.source_dir_id.clone(), binding.target_dir_id.clone()]
+            .into_iter()
+            .chain(
+                plan.snapshot()
+                    .entries
+                    .iter()
+                    .filter(|e| e.is_dir)
+                    .map(|e| e.file_id.clone()),
+            )
+            .collect();
+        Ok(Self {
+            snapshot,
+            commands,
+            scan_parents,
+        })
     }
 
     /// A checkpoint represents exactly one public state transition. Regenerate
@@ -622,6 +638,13 @@ impl ExecutionJournal {
             .filter(|s| s.status == StepStatus::Verified)
             .and_then(|s| s.created_id.as_deref())
             .ok_or_else(|| invalid("unverified directory reference"))
+    }
+
+    pub(crate) fn permits_review_parent(&self, id: &str) -> bool {
+        self.scan_parents.contains(id)
+            || self.snapshot.steps.iter().any(|step| {
+                step.status == StepStatus::Verified && step.created_id.as_deref() == Some(id)
+            })
     }
 
     pub fn expected(&self, include_current: bool) -> Result<ExecutionWorld, Error> {

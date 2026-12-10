@@ -901,6 +901,8 @@ pub(super) struct DispositionRequest {
     expected_review_hash: Option<String>,
     #[serde(default)]
     directory_id: Option<String>,
+    #[serde(default)]
+    mode: vane_organizer::ReviewMode,
 }
 pub(super) async fn disposition(
     State(state): State<Arc<AdminState>>,
@@ -923,7 +925,9 @@ pub(super) async fn disposition(
     }
     let closed = match body.kind.as_str() {
         "abandon_remaining"
-            if body.expected_review_hash.is_none() && body.directory_id.is_none() =>
+            if body.expected_review_hash.is_none()
+                && body.directory_id.is_none()
+                && body.mode == vane_organizer::ReviewMode::PlannedLayout =>
         {
             crate::organizer_execution::abandon_remaining(
                 &state.app,
@@ -935,7 +939,9 @@ pub(super) async fn disposition(
         }
         "abandon_reviewed"
             if body.expected_review_hash.as_deref().is_some_and(valid_hash)
-                && valid_directory(body.directory_id.as_deref()) =>
+                && valid_directory(body.directory_id.as_deref())
+                && (body.mode == vane_organizer::ReviewMode::PlannedLayout
+                    || body.directory_id.is_none()) =>
         {
             crate::organizer_execution::abandon_reviewed(
                 &state.app,
@@ -945,7 +951,10 @@ pub(super) async fn disposition(
                 body.expected_review_hash
                     .as_deref()
                     .ok_or_else(|| ApiError::bad_request("缺少核验摘要"))?,
-                body.directory_id.as_deref(),
+                vane_organizer::ReviewOptions {
+                    mode: body.mode,
+                    directory: body.directory_id.as_deref(),
+                },
             )
             .await
         }
@@ -1005,6 +1014,8 @@ pub(super) struct ReviewRequest {
     expected_journal_hash: String,
     #[serde(default)]
     directory_id: Option<String>,
+    #[serde(default)]
+    mode: vane_organizer::ReviewMode,
 }
 pub(super) async fn review_execution(
     State(state): State<Arc<AdminState>>,
@@ -1015,6 +1026,7 @@ pub(super) async fn review_execution(
     if body.expected_revision < 0
         || !valid_hash(&body.expected_journal_hash)
         || !valid_directory(body.directory_id.as_deref())
+        || (body.mode == vane_organizer::ReviewMode::CurrentLocation && body.directory_id.is_some())
     {
         return Err(ApiError::bad_request("invalid organizer review"));
     }
@@ -1023,7 +1035,10 @@ pub(super) async fn review_execution(
         id,
         body.expected_revision,
         &body.expected_journal_hash,
-        body.directory_id.as_deref(),
+        vane_organizer::ReviewOptions {
+            mode: body.mode,
+            directory: body.directory_id.as_deref(),
+        },
     )
     .await
     .map_err(execution_error)?;

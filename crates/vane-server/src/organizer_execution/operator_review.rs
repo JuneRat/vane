@@ -2,7 +2,7 @@
 use super::*;
 use vane_organizer::{
     ExecutionDisposition, ExecutionReview, ObservedWorld, ReviewExecution, ReviewObserver,
-    ReviewObserverError, ReviewService,
+    ReviewObserverError, ReviewOptions, ReviewService,
 };
 
 struct Observer<'a>(&'a App);
@@ -55,7 +55,7 @@ async fn run(
     id: Uuid,
     revision: i64,
     hash: &str,
-    directory: Option<&str>,
+    options: ReviewOptions<'_>,
     confirmation: Option<&str>,
 ) -> Result<Outcome> {
     let stored = repo::get(&app.pool, id)
@@ -75,11 +75,11 @@ async fn run(
         let service = ReviewService::new(&store, &observer);
         let result = match confirmation {
             Some(review) => service
-                .close(id, revision, hash, review, directory)
+                .close(id, revision, hash, review, options)
                 .await
                 .map(|closed| Outcome::Closed(Box::new(closed))),
             None => service
-                .preview(id, revision, hash, directory)
+                .preview(id, revision, hash, options)
                 .await
                 .map(|review| Outcome::Preview(Box::new(review))),
         };
@@ -100,9 +100,9 @@ pub async fn inspect_unknown(
     id: Uuid,
     revision: i64,
     hash: &str,
-    directory: Option<&str>,
+    options: ReviewOptions<'_>,
 ) -> Result<ExecutionReview> {
-    match run(app, id, revision, hash, directory, None).await? {
+    match run(app, id, revision, hash, options, None).await? {
         Outcome::Preview(review) => Ok(*review),
         Outcome::Closed(_) => Err(ExecutionError::DispositionIneligible),
     }
@@ -115,9 +115,9 @@ pub async fn abandon_reviewed(
     revision: i64,
     hash: &str,
     confirmed_review: &str,
-    directory: Option<&str>,
+    options: ReviewOptions<'_>,
 ) -> Result<ExecutionDisposition> {
-    match run(app, id, revision, hash, directory, Some(confirmed_review)).await? {
+    match run(app, id, revision, hash, options, Some(confirmed_review)).await? {
         Outcome::Closed(disposition) => Ok(*disposition),
         Outcome::Preview(_) => Err(ExecutionError::DispositionIneligible),
     }

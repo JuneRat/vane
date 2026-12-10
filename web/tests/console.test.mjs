@@ -1369,6 +1369,59 @@ test("unknown organizer review keeps explicit identity and confirms the observed
 });
 
 
+test("unknown file location review clears old modes, preserves cancellation and requires fresh confirmation after failure", async (t) => {
+  for (const kind of ["MOVE_FILE", "RENAME_FILE"]) {
+    const e = {execution_id:"review-location",preview_run_id:"p1",rule_id:"org1",plan_hash:organizerPlan.plan_hash,environment:"OPEN115",revision:"7",journal_hash:"a".repeat(64),status:"NEEDS_REVIEW",cancel_requested:true,selected_item_ids:["i1"],failure:"uncertain_write",write_enabled:false,rule_active:false,steps:[{status:"VERIFIED",created_id:"900"},{status:"IN_FLIGHT",created_id:null},{status:"PENDING",created_id:null}],commands:[{kind:"CREATE_DIRECTORY",parent_id:"20",name:"ABP-123"},{kind,file_id:"100",directory_step:0,name:"ABP-123.mp4"}]};
+    const calls=[]; let fail=true;
+    const current={version:2,execution_id:e.execution_id,revision:7,journal_hash:e.journal_hash,step:1,position:"current_location",directory:null,location:{parent_id:"1234567890123456789",name:"管理员保留的原文件.mp4"},observed_started_at:"2026-12-10T01:00:00Z",observed_finished_at:"2026-12-10T01:00:01Z"};
+    const page=await consolePage(t,{viewport:{width:390,height:844},extra:{"/api/v1/organizer/rules":{rules:[{...organizerRule,config:organizerConfig}],write_enabled:false}},handle:req=>{
+      const path=new URL(req.url()).pathname;
+      if(path === "/api/v1/organizer/executions/review-location")return {json:e};
+      if(path.endsWith("/sync"))return {json:{captured:false,items:[],next_step:null}};
+      if(req.method() === "POST" && path.startsWith("/api/v1/organizer/executions/review-location/")) {
+        const body=req.postDataJSON(); calls.push({path,body});
+        if(path.endsWith("/review"))return {json:{review:body.mode === "current_location"?current:{...current,version:1,position:"before",location:null},review_hash:(body.mode === "current_location"?"c":"b").repeat(64)}};
+        if(path.endsWith("/disposition")) {
+          if(fail){fail=false;return {status:409,json:{error:{code:"organizer_review_changed",message:"布局已变化，请重新核验"}}};}
+          e.disposition={kind:"abandon_reviewed",closed_revision:8,review:current};e.revision="8";return {json:e};
+        }
+      }
+    }});
+    await go(page,"storage/organizer?execution_id=review-location");
+    const select=page.getByLabel("未知写入核验范围",{exact:true});
+    await page.getByRole("button",{name:"只读核验未知写入",exact:true}).click();
+    await page.getByText("第 2 步：当前布局与动作前一致",{exact:true}).waitFor();
+    await select.selectOption("current_location");
+    assert.equal(await page.getByRole("button",{name:"确认核验并终止剩余计划",exact:true}).count(),0);
+    await select.selectOption("planned_layout");
+    assert.equal(await page.getByRole("button",{name:"确认核验并终止剩余计划",exact:true}).count(),0);
+    await select.selectOption("current_location");
+    await page.getByRole("button",{name:"只读核验未知写入",exact:true}).click();
+    await page.getByText("第 2 步：原文件身份和内容一致，接受当前位置",{exact:true}).waitFor();
+    await page.getByText("当前父目录 ID：1234567890123456789 · 文件名：管理员保留的原文件.mp4",{exact:true}).waitFor();
+    assert.equal(await page.getByText("第 2 步：当前布局与动作后效果一致",{exact:true}).count(),0);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth > innerWidth),false);
+    await mkdir(new URL("../../target/web-console-review/",import.meta.url),{recursive:true});
+    await page.screenshot({path:new URL(`../../target/web-console-review/organizer-current-${kind}.png`,import.meta.url).pathname,fullPage:true,animations:"disabled"});
+    await page.getByRole("button",{name:"确认核验并终止剩余计划",exact:true}).click();
+    await page.getByRole("dialog").getByRole("button",{name:"取消",exact:true}).click();
+    assert.equal(calls.length,2);
+    await page.getByRole("button",{name:"确认核验并终止剩余计划",exact:true}).click();
+    await page.getByRole("dialog").getByRole("button",{name:"确认",exact:true}).click();
+    await page.getByRole("alert").filter({hasText:"布局已变化，请重新核验"}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"确认核验并终止剩余计划",exact:true}).count(),0);
+    await page.getByRole("button",{name:"只读核验未知写入",exact:true}).click();
+    await page.getByRole("button",{name:"确认核验并终止剩余计划",exact:true}).click();
+    await page.getByRole("dialog").getByRole("button",{name:"确认",exact:true}).click();
+    await page.getByText("剩余计划已显式终止，占用已解除。已核验的云端效果保留，此执行不能恢复。",{exact:true}).waitFor();
+    assert.equal(await page.getByRole("button",{name:"只读核验未知写入",exact:true}).count(),0);
+    assert.deepEqual(calls.map(c=>c.body.mode),[undefined,"current_location","current_location","current_location","current_location"]);
+    assert.equal(calls[2].body.expected_review_hash,"c".repeat(64));
+    assert.equal(calls[4].body.expected_review_hash,"c".repeat(64));
+    assert.equal(calls.filter(c=>!c.path.endsWith("/review")&&!c.path.endsWith("/disposition")).length,0);
+  }
+});
+
 test("resource limits preserve decimals and drafts, publish versions and show bounded capacity on mobile", async (t) => {
   let policy = policySettings();
   const writes = [];

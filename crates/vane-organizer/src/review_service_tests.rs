@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    ReviewExecution, ReviewObserver, ReviewObserverError, ReviewService, ReviewServiceError,
-    ReviewStore, ReviewStoreError,
+    ReviewExecution, ReviewObserver, ReviewObserverError, ReviewOptions, ReviewService,
+    ReviewServiceError, ReviewStore, ReviewStoreError,
 };
 use std::sync::{
     Mutex,
@@ -99,23 +99,31 @@ async fn review_service_reobserves_before_close_and_retries_closed_receipt_witho
     let service = ReviewService::new(&store, &observer);
     let id = uuid::Uuid::parse_str(&store.execution.journal().snapshot().execution_id).unwrap();
     let hash = store.execution.journal().hash().unwrap();
-    let preview = service.preview(id, 4, &hash, None).await.unwrap();
+    let preview = service.preview(id, 4, &hash, None.into()).await.unwrap();
     assert_eq!(store.writes.load(SeqCst), 0);
     let confirmed = preview.hash().unwrap();
-    let closed = service.close(id, 4, &hash, &confirmed, None).await.unwrap();
+    let closed = service
+        .close(id, 4, &hash, &confirmed, None.into())
+        .await
+        .unwrap();
     observer.fail.store(true, SeqCst);
     assert_eq!(
-        service.close(id, 4, &hash, &confirmed, None).await.unwrap(),
+        service
+            .close(id, 4, &hash, &confirmed, None.into())
+            .await
+            .unwrap(),
         closed
     );
     assert_eq!(observer.calls.load(SeqCst), 2);
     assert_eq!(store.writes.load(SeqCst), 1);
     assert!(matches!(
-        service.close(id, 4, &hash, &"0".repeat(64), None).await,
+        service
+            .close(id, 4, &hash, &"0".repeat(64), None.into())
+            .await,
         Err(ReviewServiceError::Disposed)
     ));
     assert!(matches!(
-        service.preview(id, 4, &hash, None).await,
+        service.preview(id, 4, &hash, None.into()).await,
         Err(ReviewServiceError::Disposed)
     ));
 }
@@ -127,7 +135,7 @@ async fn review_service_rejects_stale_revision_incomplete_observation_and_bindin
         let service = ReviewService::new(&store, &observer);
         let id = uuid::Uuid::parse_str(&store.execution.journal().snapshot().execution_id).unwrap();
         let hash = store.execution.journal().hash().unwrap();
-        let preview = service.preview(id, 4, &hash, None).await.unwrap();
+        let preview = service.preview(id, 4, &hash, None.into()).await.unwrap();
         match mode {
             0 => observer.fail.store(true, SeqCst),
             1 => observer
@@ -143,11 +151,11 @@ async fn review_service_rejects_stale_revision_incomplete_observation_and_bindin
         }
         assert!(
             service
-                .close(id, 4, &hash, &preview.hash().unwrap(), None)
+                .close(id, 4, &hash, &preview.hash().unwrap(), None.into())
                 .await
                 .is_err()
         );
-        assert!(service.preview(id, 5, &hash, None).await.is_err());
+        assert!(service.preview(id, 5, &hash, None.into()).await.is_err());
         assert_eq!(store.writes.load(SeqCst), 0);
     }
 }
@@ -165,13 +173,96 @@ async fn review_service_rejects_a_different_valid_layout_after_confirmation() {
     let service = ReviewService::new(&store, &observer);
     let id = uuid::Uuid::parse_str(&store.execution.journal().snapshot().execution_id).unwrap();
     let hash = store.execution.journal().hash().unwrap();
-    let before = service.preview(id, 4, &hash, None).await.unwrap();
+    let before = service.preview(id, 4, &hash, None.into()).await.unwrap();
     *observer.world.lock().unwrap() = after;
     assert!(matches!(
         service
-            .close(id, 4, &hash, &before.hash().unwrap(), None)
+            .close(id, 4, &hash, &before.hash().unwrap(), None.into())
             .await,
         Err(ReviewServiceError::ObservationChanged)
     ));
     assert_eq!(store.writes.load(SeqCst), 0);
+}
+
+#[tokio::test]
+async fn current_location_service_binds_mode_rechecks_changes_and_replays_without_reads() {
+    let (plan, mut j, mut world) = fixture(&["旅行-old.mp4"]);
+    j.start(&world).unwrap();
+    step(&mut j, &mut world, "900");
+    j.dispatch().unwrap();
+    let (mut store, observer) = fixture_service();
+    store.execution = ReviewExecution::new(plan, j, Environment::Open115, 4).unwrap();
+    *observer.world.lock().unwrap() = world;
+    let service = ReviewService::new(&store, &observer);
+    let id = uuid::Uuid::parse_str(&store.execution.journal().snapshot().execution_id).unwrap();
+    let hash = store.execution.journal().hash().unwrap();
+    let options = ReviewOptions {
+        mode: ReviewMode::CurrentLocation,
+        directory: None,
+    };
+    let planned = service.preview(id, 4, &hash, None.into()).await.unwrap();
+    assert!(matches!(
+        service
+            .close(id, 4, &hash, &planned.hash().unwrap(), options)
+            .await,
+        Err(ReviewServiceError::ObservationChanged)
+    ));
+    let current = service.preview(id, 4, &hash, options).await.unwrap();
+    assert!(matches!(
+        service
+            .close(id, 4, &hash, &current.hash().unwrap(), None.into())
+            .await,
+        Err(ReviewServiceError::ObservationChanged)
+    ));
+    observer.world.lock().unwrap().get_mut("100").unwrap().name = "当前位置.mp4".into();
+    assert!(matches!(
+        service
+            .close(id, 4, &hash, &current.hash().unwrap(), options)
+            .await,
+        Err(ReviewServiceError::ObservationChanged)
+    ));
+    let current = service.preview(id, 4, &hash, options).await.unwrap();
+    for fence in 0..4 {
+        match fence {
+            0 => observer.fail.store(true, SeqCst),
+            1 => observer
+                .change_at
+                .store(observer.current.load(SeqCst), SeqCst),
+            2 => observer
+                .change_at
+                .store(observer.current.load(SeqCst) + 1, SeqCst),
+            _ => store.changed.store(true, SeqCst),
+        }
+        assert!(
+            service
+                .close(id, 4, &hash, &current.hash().unwrap(), options)
+                .await
+                .is_err()
+        );
+        observer.fail.store(false, SeqCst);
+        observer.change_at.store(usize::MAX, SeqCst);
+        store.changed.store(false, SeqCst);
+        assert_eq!(store.writes.load(SeqCst), 0);
+    }
+    let closed = service
+        .close(id, 4, &hash, &current.hash().unwrap(), options)
+        .await
+        .unwrap();
+    observer.fail.store(true, SeqCst);
+    let calls = observer.calls.load(SeqCst);
+    assert_eq!(
+        service
+            .close(id, 4, &hash, &current.hash().unwrap(), options)
+            .await
+            .unwrap(),
+        closed
+    );
+    assert!(matches!(
+        service
+            .close(id, 4, &hash, &current.hash().unwrap(), None.into())
+            .await,
+        Err(ReviewServiceError::Disposed)
+    ));
+    assert_eq!(observer.calls.load(SeqCst), calls);
+    assert_eq!(store.writes.load(SeqCst), 1);
 }

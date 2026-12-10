@@ -12,6 +12,36 @@ use time::OffsetDateTime;
 pub enum ReviewPosition {
     Before,
     After,
+    CurrentLocation,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewMode {
+    #[default]
+    PlannedLayout,
+    CurrentLocation,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ReviewOptions<'a> {
+    pub mode: ReviewMode,
+    pub directory: Option<&'a str>,
+}
+impl<'a> From<Option<&'a str>> for ReviewOptions<'a> {
+    fn from(directory: Option<&'a str>) -> Self {
+        Self {
+            mode: ReviewMode::PlannedLayout,
+            directory,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewedLocation {
+    pub parent_id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +72,8 @@ pub struct ReviewSnapshot {
     pub position: ReviewPosition,
     pub directory: Option<ReviewedDirectory>,
     pub observed_mtime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<ReviewedLocation>,
     pub world_hash: String,
     #[serde(with = "time::serde::rfc3339")]
     pub observed_started_at: OffsetDateTime,
@@ -192,6 +224,95 @@ impl ExecutionReview {
             position,
             directory: identity,
             observed_mtime,
+            location: None,
+            world_hash: world_hash(&observation.world)?,
+            observed_started_at: observation.started,
+            observed_finished_at: observation.finished,
+        }))
+    }
+
+    fn file_id(journal: &ExecutionJournal) -> Result<&str, ReviewError> {
+        Self::index(journal)?;
+        match journal.current() {
+            Some(
+                ExecutionCommand::MoveFile { file_id, .. }
+                | ExecutionCommand::RenameFile { file_id, .. },
+            ) => Ok(file_id),
+            _ => Err(ReviewError::Ineligible),
+        }
+    }
+
+    pub(crate) fn qualify_options(
+        journal: &ExecutionJournal,
+        options: ReviewOptions<'_>,
+    ) -> Result<ExecutionJournal, ReviewError> {
+        if options.mode == ReviewMode::CurrentLocation {
+            Self::file_id(journal)?;
+            if options.directory.is_some() {
+                return Err(ReviewError::InvalidIdentity);
+            }
+        }
+        Self::scan_subject(journal, options.directory)
+    }
+
+    /// Only the unresolved file's location and valid mtime may differ. The
+    /// entire original scanned world and verified prefix still have to match.
+    pub fn observe_current_location(
+        journal: &ExecutionJournal,
+        environment: Environment,
+        revision: i64,
+        observation: ObservedWorld,
+    ) -> Result<Self, ReviewError> {
+        if revision < 0 {
+            return Err(ReviewError::InvalidSnapshot);
+        }
+        let file_id = Self::file_id(journal)?;
+        let mut expected = journal
+            .expected(false)
+            .map_err(|_| ReviewError::InvalidSnapshot)?;
+        let original = expected.get(file_id).ok_or(ReviewError::InvalidSnapshot)?;
+        let observed = observation
+            .world
+            .get(file_id)
+            .ok_or(ReviewError::WorldChanged)?;
+        if !observed.valid()
+            || observed.is_dir
+            || original.is_dir
+            || observed.size_bytes != original.size_bytes
+            || observed.sha1 != original.sha1
+            || !journal.permits_review_parent(&observed.parent_id)
+        {
+            return Err(ReviewError::WorldChanged);
+        }
+        let location = ReviewedLocation {
+            parent_id: observed.parent_id.clone(),
+            name: observed.name.clone(),
+        };
+        let observed_mtime = observed.mtime.clone();
+        expected.insert(file_id.into(), observed.clone());
+        if expected.len() != observation.world.len()
+            || expected.iter().any(|(id, fact)| {
+                observation
+                    .world
+                    .get(id)
+                    .is_none_or(|other| !other.valid() || !fact.matches(other, false))
+            })
+        {
+            return Err(ReviewError::WorldChanged);
+        }
+        Ok(Self(ReviewSnapshot {
+            version: 2,
+            execution_id: journal.snapshot().execution_id.clone(),
+            preview_run_id: journal.snapshot().preview_run_id.clone(),
+            rule_id: journal.snapshot().rule_id.clone(),
+            environment: environment.as_str().into(),
+            revision,
+            journal_hash: journal.hash().map_err(|_| ReviewError::InvalidSnapshot)?,
+            step: u32::try_from(Self::index(journal)?).map_err(|_| ReviewError::InvalidSnapshot)?,
+            position: ReviewPosition::CurrentLocation,
+            directory: None,
+            observed_mtime,
+            location: Some(location),
             world_hash: world_hash(&observation.world)?,
             observed_started_at: observation.started,
             observed_finished_at: observation.finished,
@@ -205,8 +326,16 @@ impl ExecutionReview {
         revision: i64,
         snapshot: ReviewSnapshot,
     ) -> Result<Self, ReviewError> {
-        if snapshot.version != 1
-            || snapshot.execution_id != journal.snapshot().execution_id
+        if !matches!(
+            (
+                snapshot.version,
+                snapshot.position,
+                &snapshot.location,
+                &snapshot.directory
+            ),
+            (1, ReviewPosition::Before | ReviewPosition::After, None, _)
+                | (2, ReviewPosition::CurrentLocation, Some(_), None)
+        ) || snapshot.execution_id != journal.snapshot().execution_id
             || snapshot.preview_run_id != journal.snapshot().preview_run_id
             || snapshot.rule_id != journal.snapshot().rule_id
             || snapshot.environment != environment.as_str()
@@ -225,9 +354,21 @@ impl ExecutionReview {
         let mut world = match snapshot.position {
             ReviewPosition::Before => journal.expected(false),
             ReviewPosition::After => subject.expected(true),
+            ReviewPosition::CurrentLocation => journal.expected(false),
         }
         .map_err(|_| ReviewError::InvalidSnapshot)?;
-        if snapshot.position == ReviewPosition::After {
+        if snapshot.position == ReviewPosition::CurrentLocation {
+            let file = world
+                .get_mut(Self::file_id(journal)?)
+                .ok_or(ReviewError::InvalidSnapshot)?;
+            let location = snapshot
+                .location
+                .as_ref()
+                .ok_or(ReviewError::InvalidSnapshot)?;
+            file.parent_id = location.parent_id.clone();
+            file.name = location.name.clone();
+            file.mtime = snapshot.observed_mtime.clone();
+        } else if snapshot.position == ReviewPosition::After {
             match journal.current() {
                 Some(
                     ExecutionCommand::MoveFile { file_id, .. }
@@ -249,7 +390,11 @@ impl ExecutionReview {
             snapshot.observed_started_at,
             snapshot.observed_finished_at,
         )?;
-        let restored = Self::observe(journal, environment, revision, observed, directory)?;
+        let restored = if snapshot.position == ReviewPosition::CurrentLocation {
+            Self::observe_current_location(journal, environment, revision, observed)?
+        } else {
+            Self::observe(journal, environment, revision, observed, directory)?
+        };
         if restored.0 != snapshot {
             return Err(ReviewError::InvalidSnapshot);
         }
@@ -258,6 +403,12 @@ impl ExecutionReview {
 
     pub fn snapshot(&self) -> &ReviewSnapshot {
         &self.0
+    }
+    pub fn mode(&self) -> ReviewMode {
+        match self.0.position {
+            ReviewPosition::Before | ReviewPosition::After => ReviewMode::PlannedLayout,
+            ReviewPosition::CurrentLocation => ReviewMode::CurrentLocation,
+        }
     }
     pub fn operator_directory(&self) -> Option<&str> {
         self.0
@@ -282,6 +433,8 @@ impl ExecutionReview {
             directory: &'a Option<ReviewedDirectory>,
             mtime: &'a Option<String>,
             world: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            location: &'a Option<ReviewedLocation>,
         }
         let s = &self.0;
         digest(&Identity {
@@ -297,6 +450,7 @@ impl ExecutionReview {
             directory: &s.directory,
             mtime: &s.observed_mtime,
             world: &s.world_hash,
+            location: &s.location,
         })
         .map_err(|_| ReviewError::InvalidSnapshot)
     }
