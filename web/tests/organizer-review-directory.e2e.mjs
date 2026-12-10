@@ -51,7 +51,8 @@ test("current directory confirmation with real Vane HTTP and PostgreSQL", {timeo
   assert.equal(preview.status(), 200, await preview.text());
   assert.deepEqual(preview.request().postDataJSON(), body);
   const evidence = await preview.json();
-  assert.equal(evidence.review.version, fixture.mode === "current_directory" ? 3 : 4);
+  const contents = fixture.mode === "current_directory_contents";
+  assert.equal(evidence.review.version, contents ? 5 : fixture.mode === "current_directory" ? 3 : 4);
   assert.equal(evidence.review.position, fixture.mode);
   assert.deepEqual(evidence.review.directory,{id:"999",source:fixture.receipt?"receipt":"operator"});
   if (!fixture.receipt) {
@@ -59,7 +60,13 @@ test("current directory confirmation with real Vane HTTP and PostgreSQL", {timeo
     assert.equal(await page.getByRole("button",{name:"确认核验并终止剩余计划",exact:true}).count(),0);
     await identity.fill("999");
   }
-  await page.getByText(`当前父目录 ID：${fixture.mode === "current_directory" ? "20" : "10"} · 目录名：浏览器接受目录名称`,{exact:true}).waitFor();
+  const locationText = `当前父目录 ID：${contents || fixture.mode === "current_directory" ? "20" : "10"} · 目录名：${contents ? fixture.directory_name : "浏览器接受目录名称"}`;
+  await page.getByText(locationText,{exact:true}).waitFor();
+  if (contents) {
+    assert.equal(evidence.review.files.length, 1);
+    assert.equal(evidence.review.files[0].name, fixture.file_name);
+    await page.getByLabel("核验的目录文件",{exact:true}).getByText(fixture.file_name,{exact:false}).waitFor();
+  }
   await select.selectOption("planned_layout");
   assert.equal(await page.getByRole("button",{name:"确认核验并终止剩余计划",exact:true}).count(),0);
   await select.selectOption(fixture.mode);
@@ -85,7 +92,7 @@ test("current directory confirmation with real Vane HTTP and PostgreSQL", {timeo
   const wrong = {...confirmation}; delete wrong.mode;
   assert.equal((await mutate(`${path}/disposition`,wrong)).status,409);
   await page.reload();
-  await page.getByText(`当前父目录 ID：${fixture.mode === "current_directory" ? "20" : "10"} · 目录名：浏览器接受目录名称`,{exact:true}).waitFor();
+  await page.getByText(locationText,{exact:true}).waitFor();
   assert.equal(await page.getByRole("button",{name:"只读核验未知写入",exact:true}).count(),0);
   assert.deepEqual(errors,[]);
   assert.deepEqual(await page.evaluate(()=>window.cspViolations),[]);

@@ -190,6 +190,15 @@ impl<'a> ReviewService<'a> {
                     options.directory,
                 )?
             }
+            ReviewMode::CurrentDirectoryContents => {
+                ExecutionReview::observe_current_directory_contents(
+                    execution.journal(),
+                    execution.environment(),
+                    execution.revision(),
+                    observed,
+                    options.directory,
+                )?
+            }
         })
     }
     pub async fn preview(

@@ -90,12 +90,13 @@ export type OrganizerPlan = {
   execution?: OrganizerExecution | null;
   traces?: NamingTrace[];
 };
-export type OrganizerReviewMode = "planned_layout" | "current_location" | "current_directory" | "current_directory_location";
+export type OrganizerReviewMode = "planned_layout" | "current_location" | "current_directory" | "current_directory_location" | "current_directory_contents";
 export type OrganizerReview = {
   version: number; execution_id: string; revision: number; journal_hash: string;
-  step: number; position: "before" | "after" | "current_location" | "current_directory" | "current_directory_location";
+  step: number; position: "before" | "after" | "current_location" | "current_directory" | "current_directory_location" | "current_directory_contents";
   directory: {id: string; source: "receipt" | "operator"} | null;
   location?: {parent_id: string; name: string};
+  files?: {id: string; name: string; size_bytes: string; sha1: string; mtime: string | null}[];
   observed_started_at: string; observed_finished_at: string;
 };
 export type OrganizerExecution = {

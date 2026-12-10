@@ -9,6 +9,9 @@ mod current_location_cases;
 #[path = "organizer_review_directory.rs"]
 mod current_directory_cases;
 
+#[path = "organizer_review_contents.rs"]
+mod contents_cases;
+
 fn mirror(fx: &Fixture, world: &ExecutionWorld) {
     let parents: std::collections::BTreeSet<_> = world
         .values()

@@ -94,6 +94,92 @@ fn fixture_service() -> (Store, Observer) {
 }
 
 #[tokio::test]
+async fn contents_service_rechecks_members_and_binding_before_close_and_replays_without_reads() {
+    for receipt in [false, true] {
+        let (mut store, observer) = fixture_service();
+        let plan = store.execution.plan().clone();
+        let mut j = store.execution.journal().clone();
+        if receipt {
+            j.receipt(Some("900".into())).unwrap();
+        }
+        let directory = (!receipt).then_some("900");
+        let hash = j.hash().unwrap();
+        let id = uuid::Uuid::parse_str(&j.snapshot().execution_id).unwrap();
+        let mut world = ExecutionReview::scan_subject(&j, directory)
+            .unwrap()
+            .expected(true)
+            .unwrap();
+        world.get_mut("100").unwrap().parent_id = "900".into();
+        store.execution = ReviewExecution::new(plan, j, Environment::Open115, 4).unwrap();
+        *observer.world.lock().unwrap() = world.clone();
+        let service = ReviewService::new(&store, &observer);
+        let options = ReviewOptions {
+            mode: ReviewMode::CurrentDirectoryContents,
+            directory,
+        };
+        let review = service.preview(id, 4, &hash, options).await.unwrap();
+        world.get_mut("100").unwrap().mtime = Some("2026-12-10T00:00:00Z".into());
+        *observer.world.lock().unwrap() = world;
+        assert!(matches!(
+            service
+                .close(id, 4, &hash, &review.hash().unwrap(), options)
+                .await,
+            Err(ReviewServiceError::ObservationChanged)
+        ));
+        let current = service.preview(id, 4, &hash, options).await.unwrap();
+        observer
+            .change_at
+            .store(observer.current.load(SeqCst) + 1, SeqCst);
+        assert!(
+            service
+                .close(id, 4, &hash, &current.hash().unwrap(), options)
+                .await
+                .is_err()
+        );
+        observer.change_at.store(usize::MAX, SeqCst);
+        store.changed.store(true, SeqCst);
+        assert!(
+            service
+                .close(id, 4, &hash, &current.hash().unwrap(), options)
+                .await
+                .is_err()
+        );
+        assert_eq!(store.writes.load(SeqCst), 0);
+        store.changed.store(false, SeqCst);
+        let closed = service
+            .close(id, 4, &hash, &current.hash().unwrap(), options)
+            .await
+            .unwrap();
+        let calls = observer.calls.load(SeqCst);
+        observer.fail.store(true, SeqCst);
+        assert_eq!(
+            service
+                .close(id, 4, &hash, &current.hash().unwrap(), options)
+                .await
+                .unwrap(),
+            closed
+        );
+        assert!(matches!(
+            service
+                .close(
+                    id,
+                    4,
+                    &hash,
+                    &current.hash().unwrap(),
+                    ReviewOptions {
+                        mode: ReviewMode::CurrentDirectory,
+                        directory
+                    }
+                )
+                .await,
+            Err(ReviewServiceError::Disposed)
+        ));
+        assert_eq!(observer.calls.load(SeqCst), calls);
+        assert_eq!(store.writes.load(SeqCst), 1);
+    }
+}
+
+#[tokio::test]
 async fn review_service_reobserves_before_close_and_retries_closed_receipt_without_reads() {
     let (store, observer) = fixture_service();
     let service = ReviewService::new(&store, &observer);

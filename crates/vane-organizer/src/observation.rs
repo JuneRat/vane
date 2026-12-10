@@ -639,6 +639,155 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn contents_scan_reads_identified_candidate_and_original_files_without_expanding_scope() {
+        for receipt in [false, true] {
+            let plan = world_plan(true);
+            let journal = unknown_directory(&plan, receipt);
+            let directory = (!receipt).then_some("80");
+            let subject = crate::ExecutionReview::qualify_options(
+                &journal,
+                crate::ReviewOptions {
+                    mode: crate::ReviewMode::CurrentDirectoryContents,
+                    directory,
+                },
+            )
+            .unwrap();
+            let expected = subject.journal().expected(true).unwrap();
+            let candidate = entry("80", "20", &expected["80"].name, true);
+            let mut child = video("80");
+            child.mtime = Some(time::OffsetDateTime::UNIX_EPOCH);
+            let mut scan = CompleteScan::new(reader(vec![
+                (
+                    "10",
+                    0,
+                    page(vec![entry("30", "10", "ABP-123", true)], 1, None),
+                ),
+                ("30", 0, page(vec![], 0, None)),
+                (
+                    "20",
+                    0,
+                    page(
+                        vec![entry("90", "20", "Existing", true), candidate],
+                        2,
+                        None,
+                    ),
+                ),
+                ("80", 0, page(vec![child], 1, None)),
+                (
+                    "90",
+                    0,
+                    page(vec![entry("99", "90", "foreign.mp4", false)], 1, None),
+                ),
+            ]));
+            let world = scan.review_world(&plan, &subject).await.unwrap();
+            let at = time::OffsetDateTime::UNIX_EPOCH;
+            let review = crate::ExecutionReview::observe_current_directory_contents(
+                &journal,
+                crate::enums::OrganizerExecutionEnvironment::Open115,
+                4,
+                crate::ObservedWorld::new(world, at, at).unwrap(),
+                directory,
+            )
+            .unwrap();
+            assert_eq!(review.snapshot().files.as_ref().unwrap()[0].id, "40");
+            let unread = scan.reader.0.lock().unwrap();
+            assert!(unread.contains_key(&("90".into(), 0)));
+            assert!(!unread.contains_key(&("80".into(), 0)));
+        }
+    }
+
+    #[tokio::test]
+    async fn contents_scan_rejects_wrong_candidate_nested_children_and_incomplete_pages() {
+        let plan = world_plan(false);
+        let journal = unknown_directory(&plan, false);
+        let subject = crate::ExecutionReview::qualify_options(
+            &journal,
+            crate::ReviewOptions {
+                mode: crate::ReviewMode::CurrentDirectoryContents,
+                directory: Some("80"),
+            },
+        )
+        .unwrap();
+        let name = subject.journal().expected(true).unwrap()["80"].name.clone();
+        for change in 0..4 {
+            let candidate = entry(
+                "80",
+                "20",
+                if change == 0 { "Changed" } else { &name },
+                true,
+            );
+            let children = if change == 1 {
+                vec![entry("99", "80", "nested", true)]
+            } else {
+                vec![video("80")]
+            };
+            let mut scan = CompleteScan::new(reader(vec![
+                ("10", 0, page(vec![], 0, None)),
+                (
+                    "20",
+                    0,
+                    page(
+                        vec![entry("90", "20", "Existing", true), candidate],
+                        2,
+                        None,
+                    ),
+                ),
+                (
+                    "80",
+                    0,
+                    page(
+                        children,
+                        if change == 2 { 2 } else { 1 },
+                        if change == 2 { Some(1) } else { None },
+                    ),
+                ),
+                (
+                    "99",
+                    0,
+                    page(vec![entry("98", "99", "foreign.mp4", false)], 1, None),
+                ),
+            ]));
+            if change == 3 {
+                let rows = scan
+                    .reader
+                    .0
+                    .lock()
+                    .unwrap()
+                    .get_mut(&("80".into(), 0))
+                    .unwrap()
+                    .entries
+                    .clone();
+                let mut foreign = rows[0].clone();
+                foreign.file_id = FileId::new("99").unwrap();
+                scan.reader
+                    .0
+                    .lock()
+                    .unwrap()
+                    .insert(("80".into(), 0), page(vec![foreign], 1, None));
+                let world = scan.review_world(&plan, &subject).await.unwrap();
+                let at = time::OffsetDateTime::UNIX_EPOCH;
+                assert!(
+                    crate::ExecutionReview::observe_current_directory_contents(
+                        &journal,
+                        crate::enums::OrganizerExecutionEnvironment::Open115,
+                        4,
+                        crate::ObservedWorld::new(world, at, at).unwrap(),
+                        Some("80")
+                    )
+                    .is_err()
+                );
+            } else {
+                assert!(scan.review_world(&plan, &subject).await.is_err());
+            }
+            let unread = scan.reader.0.lock().unwrap();
+            assert!(unread.contains_key(&("99".into(), 0)));
+            if change == 0 {
+                assert!(unread.contains_key(&("80".into(), 0)));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn current_directory_scan_checks_parent_before_reading_candidate_and_skips_existing_archives()
      {
         for receipt in [false, true] {

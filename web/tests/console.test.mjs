@@ -1422,19 +1422,20 @@ test("unknown file location review clears old modes, preserves cancellation and 
   }
 });
 
-test("unknown directory name review clears old modes, preserves cancellation and requires fresh confirmation after failure", async (t) => {
-  for (const mode of ["current_directory","current_directory_location"]) {
+test("unknown directory reviews clear old modes, preserve cancellation and require fresh confirmation after failure", async (t) => {
+  for (const mode of ["current_directory","current_directory_location","current_directory_contents"]) {
   for (const receipt of [false,true]) {
     const e = {execution_id:"review-directory",preview_run_id:"p1",rule_id:"org1",plan_hash:organizerPlan.plan_hash,environment:"OPEN115",revision:"7",journal_hash:"a".repeat(64),status:"NEEDS_REVIEW",cancel_requested:true,selected_item_ids:["i1"],failure:"uncertain_write",write_enabled:false,rule_active:false,steps:[{status:"IN_FLIGHT",created_id:receipt?"1234567890123456789":null},{status:"PENDING",created_id:null}],commands:[{kind:"CREATE_DIRECTORY",parent_id:"20",name:"ABP-123"},{kind:"MOVE_FILE",file_id:"100",directory_step:0}]};
     const calls=[]; let fail=true;
-    const current={version:mode === "current_directory"?3:4,execution_id:e.execution_id,revision:7,journal_hash:e.journal_hash,step:0,position:mode,directory:{id:"1234567890123456789",source:receipt?"receipt":"operator"},location:{parent_id:"1234567890123456789",name:"管理员保留的目录"},observed_started_at:"2026-12-10T01:00:00Z",observed_finished_at:"2026-12-10T01:00:01Z"};
+    const contents=mode === "current_directory_contents";
+    const current={version:contents?5:mode === "current_directory"?3:4,execution_id:e.execution_id,revision:7,journal_hash:e.journal_hash,step:0,position:mode,directory:{id:"1234567890123456789",source:receipt?"receipt":"operator"},location:{parent_id:contents?"20":"1234567890123456789",name:contents?"ABP-123":"管理员保留的目录"},...(contents?{files:[{id:"100",name:"ABP-123.mp4",size_bytes:"9007199254740993",sha1:"a".repeat(40),mtime:"2026-12-10T01:00:00Z"}]}:{}),observed_started_at:"2026-12-10T01:00:00Z",observed_finished_at:"2026-12-10T01:00:01Z"};
     const page=await consolePage(t,{viewport:{width:390,height:844},extra:{"/api/v1/organizer/rules":{rules:[{...organizerRule,config:organizerConfig}],write_enabled:false}},handle:req=>{
       const path=new URL(req.url()).pathname;
       if(path === "/api/v1/organizer/executions/review-directory")return {json:e};
       if(path.endsWith("/sync"))return {json:{captured:false,items:[],next_step:null}};
       if(req.method() === "POST" && path.startsWith("/api/v1/organizer/executions/review-directory/")) {
         const body=req.postDataJSON(); calls.push({path,body});
-        if(path.endsWith("/review"))return {json:{review:body.mode === mode?current:{...current,version:1,position:"before",location:null},review_hash:(body.mode === mode?"c":"b").repeat(64)}};
+        if(path.endsWith("/review"))return {json:{review:body.mode === mode?current:{...current,version:1,position:"before",location:null,files:undefined},review_hash:(body.mode === mode?"c":"b").repeat(64)}};
         if(path.endsWith("/disposition")) {
           if(fail){fail=false;return {status:409,json:{error:{code:"organizer_review_changed",message:"布局已变化，请重新核验"}}};}
           e.disposition={kind:"abandon_reviewed",closed_revision:8,review:current};e.revision="8";return {json:e};
@@ -1458,8 +1459,13 @@ test("unknown directory name review clears old modes, preserves cancellation and
       await identity.fill("1234567890123456789");
     } else assert.equal(await identity.count(),0);
     await page.getByRole("button",{name:"只读核验未知写入",exact:true}).click();
-    await page.getByText(mode === "current_directory" ? "第 1 步：目录身份与原父目录一致，接受当前名称" : "第 1 步：空目录身份与其余对象一致，接受受检范围内的当前位置",{exact:true}).waitFor();
-    await page.getByText("当前父目录 ID：1234567890123456789 · 目录名：管理员保留的目录",{exact:true}).waitFor();
+    await page.getByText(contents ? "第 1 步：目录位置与原命令一致，接受原计划文件的有限非空内容" : mode === "current_directory" ? "第 1 步：目录身份与原父目录一致，接受当前名称" : "第 1 步：空目录身份与其余对象一致，接受受检范围内的当前位置",{exact:true}).waitFor();
+    const locationText=`当前父目录 ID：${current.location.parent_id} · 目录名：${current.location.name}`;
+    await page.getByText(locationText,{exact:true}).waitFor();
+    if (contents) {
+      await page.getByText("已核验目录内 1 个原计划文件：",{exact:true}).waitFor();
+      await page.getByLabel("核验的目录文件",{exact:true}).getByText(/ABP-123\.mp4 · ID：100 · 9007199254740993 字节/).waitFor();
+    }
     assert.equal(await page.getByText("第 1 步：当前布局与动作后效果一致",{exact:true}).count(),0);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth > innerWidth),false);
     await mkdir(new URL("../../target/web-console-review/",import.meta.url),{recursive:true});
@@ -1481,7 +1487,7 @@ test("unknown directory name review clears old modes, preserves cancellation and
     assert.equal(calls[4].body.expected_review_hash,"c".repeat(64));
     for (const call of calls.slice(1)) assert.equal(call.body.directory_id,receipt?undefined:"1234567890123456789");
     await page.reload();
-    await page.getByText("当前父目录 ID：1234567890123456789 · 目录名：管理员保留的目录",{exact:true}).waitFor();
+    await page.getByText(locationText,{exact:true}).waitFor();
     assert.equal(await page.getByRole("button",{name:"只读核验未知写入",exact:true}).count(),0);
     assert.equal(calls.filter(c=>!c.path.endsWith("/review")&&!c.path.endsWith("/disposition")).length,0);
   }
