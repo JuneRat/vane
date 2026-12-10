@@ -1,6 +1,6 @@
 # 本地意向恢复的独立管理入口
 
-2026-12-10，接续根身份修复 `0dd482f` 与候选证据 `e9dbb1b`。本子批修复整体恢复核验失败时本地意向面板被隐藏的问题；前端、真实 HTTP/隔离 PostgreSQL 浏览器及新候选实际 Compose/前端资产验证全部通过；真实实例仍未切换。
+2026-12-10，接续根身份修复 `0dd482f` 与候选证据 `e9dbb1b`。本子批修复整体恢复核验失败时本地意向面板被隐藏的问题；前端、真实 HTTP/隔离 PostgreSQL 浏览器、新候选实际 Compose/前端资产及完整恢复矩阵验证全部通过；真实实例仍未切换。
 
 ## 问题与行为
 
@@ -36,6 +36,20 @@
 
 新固定 ID 的实际 Compose 运行身份/卷恢复 1 项通过、未跳过，额外通过内部 PostgreSQL 容器的 HTTP 客户端读取候选实际服务的 `/assets/app.js`。返回 597263 字节，SHA256 `3a9f8c1b106c77de8f0903ce277fc740fa90859bb568f8bc431335e6cc42bfe1` 与已通过 37 项回归的提交资产完全一致；资产核对使用实际服务返回的完整字节。运行验证 20.88 秒，日志 `/tmp/vane-local-management-candidate-runtime.log`，结果 `/tmp/vane-local-management-candidate-runtime-results.json`。测试网络无 egress、未发布端口，账户/媒体均为独立 fixture。
 
-已逐路径核对相对 `0dd482f892d4e1042ce377a5e2da1f6040539a75` 的 crates/Cargo/部署脚本零差异；本增量只改变前端及编译资产。旧 schema/备份还原 4 项、三密钥凭据 12 场景、媒体 3 场景和 657 项完整 Rust 门禁继续保留其[根身份基线证据](recovery-root-identity-2026-12-10.md)，没有将它们改写为本新镜像的实际复验。新镜像已实际覆盖受限 runtime、备份、保留卷重建、pg_restore、恢复保护及前端服务；当前候选与[真实切换方案](../prototype-delivery.md)同步。
+已逐路径核对相对 `0dd482f892d4e1042ce377a5e2da1f6040539a75` 的 crates/Cargo/部署脚本零差异；本增量只改变前端及编译资产。657 项完整 Rust 门禁保留其[根身份基线证据](recovery-root-identity-2026-12-10.md)。下面另对当前固定镜像 ID 执行完整恢复矩阵，历史镜像结果仍保留原批次。
+
+## 当前镜像的完整恢复复验
+
+全部命令固定使用上述 `sha256:5a321bc0…` 镜像及完整源码 revision；`CARGO_BUILD_JOBS=2`、`--locked --offline` 串行执行。备份组使用隔离 Compose 项目；凭据/媒体组通过 `vane-redesign58-01a25647` 在每个场景创建独立 UUID 数据库和文件目录。生产源码指纹在三组前后均为 `f61533dce16cc8b7690c4e0a7703f6365c5743536ec9f7bcb643f98f77ff186e`；候选提交之后只存在文档差异。
+
+| 检查 | 当前镜像的实际结果 | 耗时 |
+| --- | --- | --- |
+| `backup_drill -- --ignored --test-threads=1 --nocapture` | 4 项通过、0 失败/忽略；0005、0013、0016、0018、0022、0033 → 最新 schema 和重启的六个标记全部通过 | 391.02 秒 |
+| `pg_admin paired_backup_three_key_modes -- --ignored --test-threads=1 --nocapture` | 1 项集成包装、file/env/passphrase × Prepared/Partial/Full/Completed 共 12 场景通过 | 376.08 秒 |
+| `pg_admin paired_media_three_key_modes -- --ignored --test-threads=1 --nocapture` | 1 项集成包装、file/env/passphrase 共 3 个联合恢复场景通过 | 87.17 秒 |
+
+三组真实进程退出码均为 0；结果另外校验准确通过数量和场景标记，不把零用例或汇总脚本结果当作执行成功。日志 `/tmp/vane-current-candidate-final-{backup,credentials,media}.log`，结果 `/tmp/vane-current-candidate-final-results.json`，执行脚本 `/tmp/vane-current-candidate-final-restore.py`。
+
+当前镜像实际覆盖旧 schema 只读核验与升级、未知整理/journal/审计/原同步运行保留、真实 pg_dump/pg_restore、三密钥配套数据盘、原准备与短前缀/完整尝试及历史终态接续、新 restore-id 与 fresh 同身份授权。媒体组实际重建原配置路径下的根与文件对象，拒绝旧摘要，处置本地意向后重启核验；凭据与本地意向各自阻断，明确整体开放后单跳 302 通过。原业务逐值和原文件字节保持；受限 Compose/卷恢复与完整前端资产证据见上一节。当前候选与[真实切换方案](../prototype-delivery.md)同步。
 
 所有浏览器、数据库、文件和 Docker 对象均为独立测试范围，外部网盘响应为 Mock。真实实例、网盘写入、Missing 协议和性能/NAS 保持原边界。
