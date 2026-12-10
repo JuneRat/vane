@@ -1853,3 +1853,63 @@ test("credential history paginates preparations and rejects stale epochs or mism
   await page.getByRole("button", { name: "上一页凭据记录", exact: true }).click();
   assert.equal(await page.getByRole("button", { name: /^核验终态结算 / }).count(), 20);
 });
+
+test("local intent management remains available when whole recovery conflicts and drops prior epoch evidence", async (t) => {
+  const oldEpoch = "018f1c72-0000-7000-8000-000000000001";
+  const newEpoch = "018f1c72-0000-7000-8000-000000000002";
+  const id = "018f1c72-0000-7000-8000-000000000003";
+  const account = "018f1c72-0000-7000-8000-000000000004";
+  const recovery = { epoch: oldEpoch, held: true };
+  const file = { id, task_id: "a", remote_rel_path: "Retained.mkv", status: "WRITING" };
+  const submissions = [], admissions = [];
+  let returnOldEpoch = false, settled = false;
+  const page = await consolePage(t, { viewport: { width: 390, height: 844 }, extra: { "/api/v1/overview": { recovery } }, handle(req) {
+    const url = new URL(req.url());
+    if (url.pathname === "/api/v1/recovery/review") return { status: 409, json: { error: { message: "credential memory settlement is pending" } } };
+    if (url.pathname === "/api/v1/media-files") {
+      assert.equal(url.searchParams.get("status"), "WRITING,MOVING");
+      assert.equal(url.searchParams.get("limit"), "20");
+      return { json: { items: settled ? [] : [file], next: null } };
+    }
+    if (url.pathname === "/api/v1/recovery/credentials") return { json: { epoch: recovery.epoch, accounts: [account], records: [{ account_id: account, pending: true, preparation_id: null, completion_id: null, source_count: 0, attempt_count: 0 }] } };
+    if (url.pathname === `/api/v1/recovery/files/${id}/review`) return { json: { review: { epoch: returnOldEpoch ? oldEpoch : recovery.epoch, file_id: id, source_path: "Retained.strm", target_path: null, source: { state: "owned" }, target: null }, evidence_hash: recovery.epoch === oldEpoch ? "a".repeat(64) : "b".repeat(64), actions: ["retain_source"] } };
+    if (url.pathname === `/api/v1/recovery/files/${id}/disposition`) {
+      submissions.push(req.postDataJSON()); settled = true;
+      return { json: { disposition: {} } };
+    }
+    if (url.pathname === "/api/v1/recovery/admit") { admissions.push(req.postDataJSON()); return { status: 409 }; }
+  } });
+  await go(page, "overview");
+  await page.getByRole("button", { name: "核验恢复状态", exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "credential memory settlement is pending" }).waitFor();
+  const check = page.getByRole("button", { name: "核验本地意向 Retained.mkv", exact: true });
+  const action = page.getByRole("button", { name: "保留原路径登记", exact: true });
+  await check.click(); await action.waitFor();
+  assert.equal(await page.getByRole("button", { name: `核验凭据日志 ${account}`, exact: true }).count(), 1);
+  assert.equal(await page.getByRole("button", { name: "确认开放后台写入", exact: true }).count(), 0);
+  recovery.epoch = newEpoch;
+  await page.evaluate(() => dispatchEvent(new Event("vane:refresh")));
+  await action.waitFor({ state: "detached" });
+  await check.waitFor();
+  returnOldEpoch = true;
+  await check.click();
+  await page.getByRole("alert").filter({ hasText: "本地意向核验结果不匹配，请刷新后重新核验" }).waitFor();
+  assert.equal(await action.count(), 0);
+  assert.equal(submissions.length, 0);
+  returnOldEpoch = false;
+  await check.click(); await action.click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  assert.equal(submissions.length, 0);
+  await action.click();
+  await dialog.getByRole("button", { name: "确认", exact: true }).click();
+  await page.getByText("本地意向已处置，请重新核验整体恢复状态", { exact: true }).waitFor();
+  await page.getByText("此页没有未决本地意向，请重新核验整体恢复状态。", { exact: true }).waitFor();
+  assert.deepEqual(submissions, [{ epoch: newEpoch, evidence_hash: "b".repeat(64), action: "retain_source", acknowledge_current_state: true }]);
+  assert.equal(admissions.length, 0);
+  assert.equal(await page.getByRole("button", { name: "确认开放后台写入", exact: true }).count(), 0);
+  await page.getByRole("button", { name: `核验凭据日志 ${account}`, exact: true }).waitFor();
+  await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
+  await page.screenshot({ path: new URL("../../target/web-console-review/local-intent-independent.png", import.meta.url).pathname, fullPage: true, animations: "disabled" });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+});

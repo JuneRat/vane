@@ -32,6 +32,7 @@ export function LocalIntentRecovery({ epoch, onSettled }: { epoch: string; onSet
   const query = usePollingQuery<ManagedFilePage>(call, `/api/v1/media-files?${params}`, 0);
   function page(next: (string | null)[]) { setReview(undefined); setCursors(next); }
   return <div className="space-y-3 rounded border border-line p-3">
+    <h3 className="font-medium text-primary">未决本地文件意向</h3>
     <p>先取消文件所属任务的旧运行和入库请求，再逐条核验本地意向。处置会保留文件内容，完成后仍需重新核验整体恢复状态。</p>
     <Button disabled={busy || query.loading} onClick={() => {
       setReview(undefined); void act(query.reload, "未决文件已刷新");

@@ -39,7 +39,7 @@ export function RecoveryAdmission() {
         setReview(await call<Review>("/api/v1/recovery/review", "POST"));
       }, "恢复核验已完成")}>核验恢复状态</Button>
       {review && <div role="status" className="space-y-2">
-        {Object.entries(review.blockers).filter(([, n]) => n > 0).map(([key, n]) => <div key={key}><p>{labels[key] ?? key}：{n}</p>{destinations[key] && <a className="text-brand underline" href={`#/${destinations[key][0]}`}>{destinations[key][1]}</a>}{key === "local_intents" && <LocalIntentRecovery epoch={review.epoch} onSettled={() => setReview(undefined)} />}</div>)}
+        {Object.entries(review.blockers).filter(([, n]) => n > 0).map(([key, n]) => <div key={key}><p>{labels[key] ?? key}：{n}</p>{destinations[key] && <a className="text-brand underline" href={`#/${destinations[key][0]}`}>{destinations[key][1]}</a>}</div>)}
         {review.issues.map((item) => <p key={`${item.kind}:${item.id}`} className="wrap-anywhere">{item.kind === "account" ? "账号身份或凭据" : "目录或媒体绑定"}未通过：{item.id}</p>)}
         {review.ready && <>
           <p>当前绑定已通过核验，未发现阻止开放的旧任务。</p>
@@ -52,6 +52,7 @@ export function RecoveryAdmission() {
           }}>确认开放后台写入</Button>
         </>}
       </div>}
+      {overview?.recovery?.held && <LocalIntentRecovery key={`local:${overview.recovery.epoch}`} epoch={overview.recovery.epoch} onSettled={() => setReview(undefined)} />}
       {overview?.recovery?.held && <CredentialRecovery key={overview.recovery.epoch} epoch={overview.recovery.epoch} onChanged={() => setReview(undefined)} />}
     </div>
   </Card>;
