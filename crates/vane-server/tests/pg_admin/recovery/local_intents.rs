@@ -412,18 +412,9 @@ async fn local_intent_checks_sha1_terminal_symlinks_and_missing_parent_identitie
         )
         .unwrap();
         symlink(format!("{root}/saved-parent"), format!("{root}/parent")).unwrap();
-        assert_eq!(
-            admin_call(
-                fx.app.clone(),
-                "POST",
-                &format!("/api/v1/recovery/files/{}/review", absent.id()),
-                Some(TOKEN),
-                None
-            )
-            .await
-            .0,
-            409
-        );
+        let blocked = file_review(&fx, absent.id()).await;
+        assert_eq!(blocked["review"]["source"]["state"], "foreign");
+        assert_eq!(blocked["actions"], json!(["abandon_intent"]));
         assert_eq!(
             media_files::get(&pool, absent.id()).await.unwrap().unwrap(),
             absent
@@ -701,4 +692,200 @@ async fn local_intent_settlement_keeps_pending_credentials_as_an_independent_blo
         assert_eq!(fx.storage.identity_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         fx.app.shutdown(Duration::from_secs(2)).await;
     }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn local_intent_parent_obstacles_settle_registration_without_following_or_changing_files() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    event_cases::with_event_database(|pool| async move {
+        let (fx, account, task) = checked_task(&pool).await;
+        let root = std::path::PathBuf::from(format!("{}/library", fx.root()));
+        let outside = std::path::PathBuf::from(format!("{}/outside", fx.root()));
+        std::fs::create_dir(&outside).unwrap();
+        symlink(&outside, root.join("blocked")).unwrap();
+        std::fs::write(root.join("plain"), b"foreign parent object").unwrap();
+        std::fs::hard_link(root.join("plain"), outside.join("parent-note")).unwrap();
+        let plain_before = std::fs::symlink_metadata(root.join("plain")).unwrap();
+        let mut pending = Vec::new();
+        for (id, source, target, action, status) in [
+            (
+                "101",
+                "blocked/Movie.strm",
+                None,
+                "abandon_intent",
+                FileStatus::ConflictCreate,
+            ),
+            (
+                "102",
+                "plain/Movie.strm",
+                None,
+                "abandon_intent",
+                FileStatus::ConflictCreate,
+            ),
+            (
+                "103",
+                "blocked/Source.strm",
+                Some("Retained.strm"),
+                "retain_target",
+                FileStatus::Active,
+            ),
+            (
+                "104",
+                "Source.strm",
+                Some("plain/Target.strm"),
+                "retain_source",
+                FileStatus::Active,
+            ),
+            (
+                "105",
+                "missing/deep/Movie.strm",
+                None,
+                "abandon_intent",
+                FileStatus::Deleted,
+            ),
+        ] {
+            let file = intent(
+                &pool,
+                (task, account),
+                id,
+                source,
+                target,
+                FileCategory::Video,
+                None,
+            )
+            .await;
+            let bytes = owned(&fx, &file);
+            match id {
+                "101" => std::fs::write(outside.join("Movie.strm"), &bytes).unwrap(),
+                "103" => {
+                    std::fs::write(outside.join("Source.strm"), &bytes).unwrap();
+                    std::fs::write(root.join("Retained.strm"), &bytes).unwrap();
+                }
+                "104" => std::fs::write(root.join(source), &bytes).unwrap(),
+                _ => {}
+            }
+            pending.push((
+                file.clone(),
+                action,
+                status,
+                facts(&pool, file.id()).await,
+                bytes,
+            ));
+        }
+        let fx = held_restart(&pool, fx).await;
+        let old = file_review(&fx, pending[0].0.id()).await;
+        assert_eq!(old["review"]["source"]["state"], "foreign");
+        assert_eq!(old["actions"], json!(["abandon_intent"]));
+        assert_eq!(
+            settle(&fx, pending[0].0.id(), &old, "retain_source")
+                .await
+                .0,
+            409
+        );
+        std::fs::rename(root.join("blocked"), root.join("retained-blocker")).unwrap();
+        symlink(&outside, root.join("blocked")).unwrap();
+        assert_eq!(
+            settle(&fx, pending[0].0.id(), &old, "abandon_intent")
+                .await
+                .0,
+            409,
+            "same target through a replacement symlink requires new evidence"
+        );
+        assert_eq!(
+            media_files::get(&pool, pending[0].0.id())
+                .await
+                .unwrap()
+                .unwrap(),
+            pending[0].0
+        );
+        let mut replies = Vec::new();
+        for (file, action, status, before, _) in &pending {
+            let checked = file_review(&fx, file.id()).await;
+            assert_eq!(checked["actions"], json!([action]));
+            let (code, result) = settle(&fx, file.id(), &checked, action).await;
+            assert_eq!(code, 200, "{result}");
+            let saved = media_files::get(&pool, file.id()).await.unwrap().unwrap();
+            assert_eq!(saved.status(), *status);
+            assert_eq!(saved.pending_target_path(), None);
+            assert_eq!(facts(&pool, file.id()).await, *before);
+            replies.push((file.id(), checked, *action, result));
+        }
+        assert_eq!(
+            std::fs::read(outside.join("Movie.strm")).unwrap(),
+            pending[0].4
+        );
+        assert_eq!(
+            std::fs::read(outside.join("Source.strm")).unwrap(),
+            pending[2].4
+        );
+        assert_eq!(
+            std::fs::read(root.join("Retained.strm")).unwrap(),
+            pending[2].4
+        );
+        assert_eq!(
+            std::fs::read(root.join("Source.strm")).unwrap(),
+            pending[3].4
+        );
+        assert_eq!(std::fs::read_link(root.join("blocked")).unwrap(), outside);
+        assert_eq!(
+            std::fs::read_link(root.join("retained-blocker")).unwrap(),
+            outside
+        );
+        assert_eq!(
+            std::fs::read(outside.join("parent-note")).unwrap(),
+            b"foreign parent object"
+        );
+        let plain_after = std::fs::symlink_metadata(root.join("plain")).unwrap();
+        assert_eq!(
+            (
+                plain_after.ino(),
+                plain_after.nlink(),
+                plain_after.mtime(),
+                plain_after.ctime()
+            ),
+            (
+                plain_before.ino(),
+                plain_before.nlink(),
+                plain_before.mtime(),
+                plain_before.ctime()
+            )
+        );
+        assert!(!root.join("missing").exists());
+        assert!(fx.storage.listing_calls.lock().unwrap().is_empty());
+        assert_eq!(fx.storage.refresh_calls(), 0);
+        intents::verify_restore(&pool).await.unwrap();
+        let fx = held_restart(&pool, fx).await;
+        for (id, checked, action, result) in &replies {
+            assert_eq!(
+                settle(&fx, *id, checked, action).await,
+                (200, result.clone())
+            );
+        }
+        let all = review(&fx.app).await;
+        assert_eq!(all["ready"], true, "{all}");
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "POST",
+                "/api/v1/recovery/admit",
+                Some(TOKEN),
+                Some(confirmation(&all))
+            )
+            .await
+            .0,
+            204
+        );
+        assert!(recovery::allowed(&pool).await.unwrap());
+        assert_eq!(
+            std::fs::read(outside.join("Movie.strm")).unwrap(),
+            pending[0].4
+        );
+        assert_eq!(
+            std::fs::read(outside.join("parent-note")).unwrap(),
+            b"foreign parent object"
+        );
+        fx.app.shutdown(Duration::from_secs(2)).await;
+    })
+    .await;
 }

@@ -25,7 +25,7 @@ R1 的接口、模块和数据映射见[持久入库请求](library-requests.md)
 - Open115 已完成官方正文与真实只读正向/不确定响应核验，详见[当前 ID 协议记录](library-reconciliation.md#当前-id-查询协议记录)；仍需专用样本删除/回收/还原及权限对照，才能确认 Missing。430004 与成功空 data 均继续 Unknown，实际自动 unlink 继续关闭。
 - 对消失目录核对子树、执行宽限与处置，不以父目录缺失直接推断全部后代可删除。
 - 未知 mkdir/move/rename 已支持完整动作前后布局的只读核验及明确终止；偏离布局、目录身份无法确认或原绑定失效时继续保护，任意偏离布局的修复处置仍待扩展。
-- 旧备份恢复已支持显式离线准备、持久保护、当前绑定核验与确认开放；本地意向已支持[逐条强指纹核验与明确登记处置](recovery-admission.md#未决本地意向的逐条核验与处置)，无法确认目录身份的意向继续保护。凭据已有本代次授权、逐账号只读核验及[0037 持久复制审计](credential-journal-disposition.md#已接入的持久审计)；Journal catalogue 文件核验、历史文件保护及受检内存结算端口已接入；复制与结算应用服务已贯通持久登记、EXCL 复制/fsync、完成 CAS 和终态接续，本批验证见[复制执行记录](validation/recovery-credential-execution-2026-12-10.md)。[API/CLI/控制台阶段管理](credential-journal-disposition.md#管理处置入口)已完成本地实现与验证；[三种密钥成套还原](validation/recovery-paired-restore-2026-12-10.md)和[根身份与独立管理入口的当前候选](validation/recovery-local-management-2026-12-10.md)已完成本地隔离验证，配套媒体根实际重建与本地意向/凭据联合接续也已完成[三密钥隔离验证](validation/recovery-paired-media-2026-12-10.md)；原 pending/tmp 与未完成准备在结算前继续阻断。当前不自动识别任意手工数据库回拨，实际恢复必须按[恢复顺序](recovery-admission.md#恢复顺序)操作。
+- 旧备份恢复已支持显式离线准备、持久保护、当前绑定核验与确认开放；本地意向已支持[逐条强指纹核验与明确登记处置](recovery-admission.md#未决本地意向的逐条核验与处置)，可确认的父路径阻挡已接入[受检登记结算](validation/recovery-parent-obstacles-2026-12-10.md)，不可读目录和无法确认身份的意向继续保护。凭据已有本代次授权、逐账号只读核验及[0037 持久复制审计](credential-journal-disposition.md#已接入的持久审计)；Journal catalogue 文件核验、历史文件保护及受检内存结算端口已接入；复制与结算应用服务已贯通持久登记、EXCL 复制/fsync、完成 CAS 和终态接续，本批验证见[复制执行记录](validation/recovery-credential-execution-2026-12-10.md)。[API/CLI/控制台阶段管理](credential-journal-disposition.md#管理处置入口)已完成本地实现与验证；[三种密钥成套还原](validation/recovery-paired-restore-2026-12-10.md)和[根身份与独立管理入口的当前候选](validation/recovery-local-management-2026-12-10.md)已完成本地隔离验证，配套媒体根实际重建与本地意向/凭据联合接续也已完成[三密钥隔离验证](validation/recovery-paired-media-2026-12-10.md)；原 pending/tmp 与未完成准备在结算前继续阻断。当前不自动识别任意手工数据库回拨，实际恢复必须按[恢复顺序](recovery-admission.md#恢复顺序)操作。
 - [可配置后台份额、网盘总量/分类限流及整理等待/未决上限](resource-admission.md)已接入；[目标规模离线基线](capacity-baseline.md)已记录大目录、全量物化和刷库键增长，线性内存边界仍保留。
 - 容量基线功能场景通过，全量物化的播放 p95 增量未达约定目标；NAS、统一容器预算、多任务并发和长稳尚未验证。按用户要求，开发阶段优先架构与功能完整性，暂缓进一步性能调优。
 
@@ -599,3 +599,10 @@ fmt、完整 Clippy、无 test-hooks 生产目标通过；完整工作区 657 �
 2026-12-10：根身份修复 `0dd482f` 和候选记录 `e9dbb1b` 后，控制台在 held 代次中独立显示本地意向面板，整体核验 409 或尚未核验时仍可进入已允许的文件读取与处置；代次切换清除旧确认，错代次返回拒绝。处置只刷新列表和清除整体旧摘要，凭据等阻断继续保护。服务端/API/迁移未变，原文件效果与业务资格不扩大。
 
 前端类型/lint/build、37 项离线浏览器和真实 HTTP/隔离 PostgreSQL 1 项集成包装/5 个浏览器场景全部通过；移动截图、CSP、本地链接和差异检查通过。源码指纹、旧界面复现及汇总脚本假失败修正见[管理入口验证](validation/recovery-local-management-2026-12-10.md)。配套编译资产已同步；管理入口已提交为 `78518eb`，从干净 `git archive` 固定新 arm64 镜像 `sha256:5a321bc0635bbdc03ed079506c3fd0f79765c810b1eb386a184e9b512228e9b6`，完整源码 SHA `78518ebeeac444e5a4994a16e984fbd919f3c719`。新镜像的实际 Compose 身份/卷恢复 1 项通过、未跳过，实际 HTTP 前端资产 SHA256 与已验证提交完全一致；随后对同一固定 ID 完成备份还原 4 项、六种旧 schema 升级/重启、三密钥凭据 12 场景及媒体 3 场景复验，真实退出码均为 0、源码指纹保持一致。后台相对 `0dd482f` 零差异，完整 Rust 门禁保留根身份基线范围；历史镜像证据仍保留原批次。当前候选与切换方案已同步，继续按剩余范围推进。真实切换、Missing、网盘写入和性能/NAS 保持原范围。
+
+
+## 后续恢复闭环：父路径阻挡
+
+2026-12-10：当前镜像完整恢复记录 `e0a6447` 后，本地意向适配器新增 NOFOLLOW 阻挡对象与全部祖先链的二次核验。普通文件、软链和其他明确非目录对象按 foreign 观察；无受管端时明确放弃未决登记，另一端有完整受管依据时可保留该端。阻挡与软链外文件原样保留，替换对象/祖先的旧摘要拒绝；不可读目录、读取错误和无效根继续保护。沿用原领域动作、API/CLI/控制台及 0035 审计，无新增迁移或文件写入。
+
+fmt、完整 Clippy、无 test-hooks 生产目标通过；工作区 660 项通过、420 项默认忽略，11 组 doc-tests 完成。完整隔离恢复 47 项通过，含新增五布局实际 HTTP/PG 链路、重启接续与整体开放；文件系统新增 3 项回归通过。源码指纹、环境失败与产品复现、原事实/文件保留断言及最终门禁见[父路径阻挡验证](validation/recovery-parent-obstacles-2026-12-10.md)。本源码增量尚未纳入 `78518eb` 固定候选，旧镜像完整矩阵保留原范围。继续按当前剩余范围推进未知整理的有限位置偏离核验，再收拢后续候选；真实实例、Missing、网盘写入及性能/NAS 保持原边界。

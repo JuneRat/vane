@@ -1,6 +1,6 @@
 //! PostgreSQL and no-follow read adapters for library recovery decisions.
 use crate::{SyncEngine, SyncError, fsops};
-use rustix::fs::{self, AtFlags};
+use rustix::fs::{self, AtFlags, FileType};
 use std::{fs::File, io::Read};
 use vane_core::ids::MediaFileId;
 use vane_db::{
@@ -66,25 +66,40 @@ struct Entry {
 enum Resolved {
     Present(Entry),
     Absent(String),
+    Blocked(String),
 }
 fn entry(root: &fsops::RootDir, rel: &str) -> Result<Resolved> {
     let (dirs, name) = vane_library::names::split_remote(rel).map_err(|_| Error::Changed)?;
     let mut dir = root.file().try_clone().map_err(|_| Error::Changed)?;
     let mut parents = Vec::new();
     for component in dirs {
-        match fsops::open_dir_at(&dir, component, false) {
-            Ok(next) => {
-                let s = fs::fstat(&next).map_err(|_| Error::Changed)?;
-                parents.push((s.st_dev.to_string(), s.st_ino.to_string()));
-                dir = next;
-            }
-            Err(error) if fsops::is_not_found(&error) => {
+        let named = match fs::statat(&dir, component, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(rustix::io::Errno::NOENT) => {
                 return Ok(Resolved::Absent(domain::digest_bytes(
                     format!("missing parent:{parents:?}:{component}").as_bytes(),
                 )));
             }
             Err(_) => return Err(Error::Changed),
+        };
+        // A concrete non-directory obstructs the registered leaf. Observe its
+        // no-follow identity only; never open it or traverse a symlink target.
+        if !FileType::from_raw_mode(named.st_mode).is_dir() {
+            return Ok(Resolved::Blocked(domain::digest_bytes(
+                format!(
+                    "blocked parent:{parents:?}:{component}:{}",
+                    identity(&named)
+                )
+                .as_bytes(),
+            )));
         }
+        let next = fsops::open_dir_at(&dir, component, false).map_err(|_| Error::Changed)?;
+        let opened = fs::fstat(&next).map_err(|_| Error::Changed)?;
+        if (opened.st_dev, opened.st_ino) != (named.st_dev, named.st_ino) {
+            return Err(Error::Changed);
+        }
+        parents.push((opened.st_dev.to_string(), opened.st_ino.to_string()));
+        dir = next;
     }
     Ok(Resolved::Present(Entry {
         parent: dir,
@@ -99,6 +114,12 @@ fn path(root: &fsops::RootDir, rel: &str, max: u64) -> Result<LocalFact> {
             return Err(Error::Changed);
         }
         return Ok(LocalFact::Absent { identity });
+    }
+    if let Resolved::Blocked(identity) = resolved {
+        if !matches!(entry(root, rel)?, Resolved::Blocked(ref current) if current == &identity) {
+            return Err(Error::Changed);
+        }
+        return Ok(LocalFact::Occupied { identity });
     }
     let Resolved::Present(Entry {
         parent,
@@ -357,5 +378,121 @@ impl SyncEngine {
             Outcome::Disposition(value) => Ok(value),
             _ => Err(Error::Changed),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::{
+        fs::{MetadataExt, PermissionsExt, symlink},
+        net::UnixListener,
+    };
+
+    fn occupied(root: &fsops::RootDir, rel: &str) -> String {
+        match path(root, rel, 64).unwrap() {
+            LocalFact::Occupied { identity } => identity,
+            _ => panic!("blocked parent must never produce readable or absent leaf facts"),
+        }
+    }
+
+    #[test]
+    fn parent_obstacles_are_observed_without_following_links_or_opening_special_files() {
+        let work = tempfile::tempdir().unwrap();
+        let media = work.path().join("media");
+        let outside = work.path().join("outside");
+        std::fs::create_dir(&media).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(
+            outside.join("leaf.strm"),
+            b"matching content outside the root",
+        )
+        .unwrap();
+        std::fs::write(media.join("file"), b"foreign parent object").unwrap();
+        std::fs::hard_link(media.join("file"), work.path().join("retained-file")).unwrap();
+        symlink(&outside, media.join("link")).unwrap();
+        symlink(work.path().join("missing-outside"), media.join("dangling")).unwrap();
+        let _listener = UnixListener::bind(media.join("socket")).unwrap();
+        let root = fsops::RootDir::open(media.to_str().unwrap()).unwrap();
+        let before = std::fs::symlink_metadata(media.join("file")).unwrap();
+        for rel in [
+            "file/leaf.strm",
+            "link/leaf.strm",
+            "dangling/deep/leaf.strm",
+            "socket/leaf.strm",
+        ] {
+            assert!(domain::valid_hash(&occupied(&root, rel)));
+        }
+        assert_eq!(
+            std::fs::read(outside.join("leaf.strm")).unwrap(),
+            b"matching content outside the root"
+        );
+        assert_eq!(std::fs::read_link(media.join("link")).unwrap(), outside);
+        let after = std::fs::symlink_metadata(media.join("file")).unwrap();
+        assert_eq!(
+            (after.ino(), after.nlink(), after.mtime(), after.ctime()),
+            (before.ino(), before.nlink(), before.mtime(), before.ctime())
+        );
+        assert_eq!(
+            std::fs::read(work.path().join("retained-file")).unwrap(),
+            b"foreign parent object"
+        );
+    }
+
+    #[test]
+    fn parent_obstacle_evidence_binds_the_object_and_every_existing_ancestor() {
+        let work = tempfile::tempdir().unwrap();
+        let media = work.path().join("media");
+        std::fs::create_dir_all(media.join("parent")).unwrap();
+        let obstacle = media.join("parent/blocker");
+        std::fs::write(&obstacle, b"same bytes").unwrap();
+        let root = fsops::RootDir::open(media.to_str().unwrap()).unwrap();
+        let original = occupied(&root, "parent/blocker/leaf.strm");
+        assert_eq!(occupied(&root, "parent/blocker/leaf.strm"), original);
+        std::fs::rename(&obstacle, work.path().join("original-blocker")).unwrap();
+        std::fs::write(&obstacle, b"same bytes").unwrap();
+        assert_ne!(occupied(&root, "parent/blocker/leaf.strm"), original);
+        std::fs::create_dir(media.join("replacement-parent")).unwrap();
+        std::fs::hard_link(&obstacle, media.join("replacement-parent/blocker")).unwrap();
+        let replacement = occupied(&root, "parent/blocker/leaf.strm");
+        let object_before = std::fs::symlink_metadata(&obstacle).unwrap();
+        std::fs::rename(media.join("parent"), work.path().join("retained-parent")).unwrap();
+        std::fs::rename(media.join("replacement-parent"), media.join("parent")).unwrap();
+        let object_after = std::fs::symlink_metadata(&obstacle).unwrap();
+        assert_eq!(
+            (
+                object_after.ino(),
+                object_after.nlink(),
+                object_after.ctime(),
+                object_after.ctime_nsec()
+            ),
+            (
+                object_before.ino(),
+                object_before.nlink(),
+                object_before.ctime(),
+                object_before.ctime_nsec()
+            )
+        );
+        assert_ne!(occupied(&root, "parent/blocker/leaf.strm"), replacement);
+        assert!(matches!(
+            path(&root, "missing/deep/leaf.strm", 64).unwrap(),
+            LocalFact::Absent { .. }
+        ));
+    }
+
+    #[test]
+    fn unreadable_directories_never_become_foreign_or_absent_facts() {
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let work = tempfile::tempdir().unwrap();
+        let media = work.path().join("media");
+        let protected = media.join("protected");
+        std::fs::create_dir_all(&protected).unwrap();
+        let root = fsops::RootDir::open(media.to_str().unwrap()).unwrap();
+        std::fs::set_permissions(&protected, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = path(&root, "protected/leaf.strm", 64);
+        std::fs::set_permissions(&protected, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(result, Err(Error::Changed)));
     }
 }
