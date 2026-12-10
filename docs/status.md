@@ -21,7 +21,7 @@ R1 的接口、模块和数据映射见[持久入库请求](library-requests.md)
 
 ## R3 当前剩余范围
 
-[非空创建目录的有限受检处置](organizer-disposition.md#原创建目录的有限非空内容)已完成本地实现与验证，范围限原计划文件子集；v5 的新固定镜像恢复验证尚未执行。源码、门禁与隔离回归见[本批记录](validation/organizer-current-directory-contents-2026-12-10.md)。
+[非空创建目录的有限受检处置](organizer-disposition.md#原创建目录的有限非空内容)已完成本地实现与验证，范围限原计划文件子集；v5 的[新固定镜像恢复矩阵](validation/recovery-current-directory-contents-candidate-2026-12-10.md)已完成，18 执行/12 处置及三密钥恢复通过。源码、门禁与隔离回归见[本批记录](validation/organizer-current-directory-contents-2026-12-10.md)。
 
 任务/规则退役、历史明细保留、无在途终止以及未知写入的完整动作前后布局核验与人工处置已接入本地实现。完整 R3 还需完成：
 
@@ -658,4 +658,8 @@ fmt、完整 Clippy、无 test-hooks 生产目标通过；工作区 678 项通�
 
 完整 fmt、workspace/all-targets Clippy 和无 test-hooks 生产目标通过；工作区 684 项成功、429 项默认忽略，11 组 doc-tests 完成。隔离整理 24 项、会话 8 项和恢复 47 项全部通过，含新增有无回执 v5 HTTP/真实浏览器、根身份变化、持行锁取消、三处回滚和损坏恢复拒绝。领域 92 项、前端 typecheck/lint/build 和离线浏览器 39 项通过，移动截图、文档链接/锚点与差异已检查；源码指纹及首次沙箱监听失败见[本批功能记录](validation/organizer-current-directory-contents-2026-12-10.md)。
 
-本批完成源码与本地验证，尚无 v5 固定镜像恢复证据，`806a241` 保持 v1–v4 的已验证候选范围。任意额外内容、子目录、整体布局偏离、身份无法确认、Missing、消失目录子树、真实实例切换及性能/NAS 继续保护或后置。
+本批已纳入 `9e07466` 固定候选并完成[实际镜像恢复矩阵](validation/recovery-current-directory-contents-candidate-2026-12-10.md)，包含 v1–v5；`806a241` 保留原 v1–v4 范围。任意额外内容、子目录、整体布局偏离、身份无法确认、Missing、消失目录子树、真实实例切换及性能/NAS 继续保护或后置。
+
+## 后续交付：有限非空目录的新固定候选
+
+2026-12-10：干净源码 `9e0746678f9d9b754c8d62c9abc32f081bd078ca` 固定 arm64 镜像 `sha256:5b53a3b8406e9619877aaca13d9434f6c6065ccfc678f4f96ee0ecc2d6817d18`。实际 Compose/HTTP 资产 1 项无跳过；备份还原 4 项、六 schema 升级/重启、18 执行/12 处置 v1–v5、三密钥凭据 12 场景与媒体 3 场景全部退出 0。完整门禁 684 成功/429 默认忽略、11 组 doc-tests；逐成员及越界摘要伪造拒绝，原业务/文件字节保持。首轮夹具身份来源错误、修正和新旧证据分别见[候选验证](validation/recovery-current-directory-contents-candidate-2026-12-10.md)。当前恢复候选已更新，真实实例仍未切换；Missing 专用样本实验继续推进，性能/NAS 后置。

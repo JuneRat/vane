@@ -42,4 +42,4 @@
 
 首次完整工作区测试有 3 个 wiremock 用例因沙箱无法绑定本地端口而失败，日志为 `Operation not permitted`，记录在 `/tmp/vane-directory-contents-gates-workspace-sandbox.log`。使用已授权的本地监听权限重跑后，完整工作区 684 项通过；源码指纹未改变，前面的 fmt/Clippy 通过记录保留。最终本地链接/章节锚点和差异检查通过。
 
-本批没有新增迁移，也未执行 v5 的实际镜像备份种子和 Docker 恢复矩阵；通用恢复 verifier 在新增 PostgreSQL 包装中实际还原 v5，并拒绝原处置和同步审计一并损坏的证据。原固定镜像证据保持原版本范围。任意整体布局偏离、身份无法确认、Missing、消失目录子树、真实实例切换和性能/NAS 继续保留原未完成范围，本批完成不代表完整 R3 或整体产品验收。
+本功能批没有新增迁移，当时未执行 v5 的实际镜像备份种子和 Docker 恢复矩阵；后续已由[新固定候选](recovery-current-directory-contents-candidate-2026-12-10.md)补齐。通用恢复 verifier 在新增 PostgreSQL 包装中实际还原 v5，并拒绝原处置和同步审计一并损坏的证据。原固定镜像证据保持原版本范围。任意整体布局偏离、身份无法确认、Missing、消失目录子树、真实实例切换和性能/NAS 继续保留原未完成范围，本批完成不代表完整 R3 或整体产品验收。
