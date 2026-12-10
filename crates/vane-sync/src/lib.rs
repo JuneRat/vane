@@ -321,6 +321,17 @@ impl SyncEngine {
             .map_err(|error| SyncError::LocalRootUnavailable(diagnostic_path, error))
     }
 
+    /// Read a no-follow root identity and recheck its configured name on one
+    /// bounded filesystem worker; a replaced or inaccessible root is refused.
+    pub async fn observe_root_identity(&self, path: &str) -> Result<(u64, u64)> {
+        let path = path.to_owned();
+        let diagnostic_path = path.clone();
+        self.blocking_fs
+            .run(move || RootDir::open(&path)?.observed_identity())
+            .await
+            .map_err(|error| SyncError::LocalRootUnavailable(diagnostic_path, error))
+    }
+
     /// Current policy snapshot.
     #[must_use]
     pub fn policy(&self) -> Arc<SyncPolicy> {

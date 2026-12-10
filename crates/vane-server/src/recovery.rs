@@ -146,22 +146,11 @@ async fn inspect(app: &Arc<App>) -> Result<Review, Error> {
                 task.remote_root_path().as_str(),
             )
             .await?;
-            // RootDir uses no-follow directory opens. Metadata identifies the
-            // current mount object; materialization still checks each owned file.
-            let _root = app
-                .engine
-                .open_root(task.local_root().as_str())
-                .await
-                .map_err(|_| Error::Changed)?;
-            let path = task.local_root().as_str().to_owned();
+            // Bind the evidence to the same no-follow directory object, even
+            // if the configured path is replaced while acquiring the worker.
             let identity = app
                 .engine
-                .blocking_fs
-                .run(move || {
-                    use std::os::unix::fs::MetadataExt;
-                    let m = std::fs::symlink_metadata(path)?;
-                    Ok::<_, std::io::Error>((m.dev(), m.ino()))
-                })
+                .observe_root_identity(task.local_root().as_str())
                 .await
                 .map_err(|_| Error::Changed)?;
             result.observed.push(json!({

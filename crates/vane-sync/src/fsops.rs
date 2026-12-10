@@ -149,6 +149,20 @@ impl RootDir {
         })
     }
 
+    /// Observe the opened directory only while its configured name still
+    /// resolves to that object through a no-follow directory open.
+    pub fn observed_identity(&self) -> io::Result<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        let opened = self.file.metadata()?;
+        let current = Self::open(&self.path)?;
+        let named = current.file.metadata()?;
+        let identity = (opened.dev(), opened.ino());
+        if identity != (named.dev(), named.ino()) {
+            return Err(io::Error::other("local root changed during observation"));
+        }
+        Ok(identity)
+    }
+
     /// The directory handle.
     #[must_use]
     pub fn file(&self) -> &File {
@@ -604,5 +618,37 @@ mod blocking_tests {
         assert_eq!(worker.permits.available_permits(), 1);
         guard.unlock().await.unwrap();
         pool.close().await;
+    }
+}
+
+#[cfg(test)]
+mod root_identity_tests {
+    use super::*;
+    use std::os::unix::fs::{MetadataExt, symlink};
+
+    #[test]
+    fn root_identity_binds_the_opened_directory_and_current_name() {
+        let work = tempfile::tempdir().unwrap();
+        let root = work.path().join("media");
+        std::fs::create_dir(&root).unwrap();
+        let opened = RootDir::open(root.to_str().unwrap()).unwrap();
+        let original = opened.file().metadata().unwrap();
+        assert_eq!(
+            opened.observed_identity().unwrap(),
+            (original.dev(), original.ino())
+        );
+        std::fs::rename(&root, work.path().join("retained")).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        assert!(opened.observed_identity().is_err());
+        let fresh = RootDir::open(root.to_str().unwrap()).unwrap();
+        assert_ne!(
+            fresh.observed_identity().unwrap(),
+            (original.dev(), original.ino())
+        );
+        std::fs::rename(&root, work.path().join("replacement")).unwrap();
+        symlink(work.path().join("retained"), &root).unwrap();
+        assert!(opened.observed_identity().is_err());
+        assert!(fresh.observed_identity().is_err());
+        assert!(RootDir::open(root.to_str().unwrap()).is_err());
     }
 }

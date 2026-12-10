@@ -619,3 +619,81 @@ async fn recovery_resets_absence_grace_atomically_but_preserves_observation_hist
         fx.app.shutdown(Duration::from_secs(2)).await;
     }).await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn recovery_root_replacement_requires_new_evidence_and_keeps_all_files() {
+    use std::os::unix::fs::{MetadataExt, symlink};
+    event_cases::with_event_database(|pool| async move {
+        let (fx, _, _) = checked_task(&pool).await;
+        let root = std::path::PathBuf::from(format!("{}/library", fx.root()));
+        std::fs::write(root.join("original-note.txt"), b"retain original note").unwrap();
+        let fx = held_restart(&pool, fx).await;
+        let before = review(&fx.app).await;
+        assert_eq!(before["ready"], true, "{before}");
+        let original_inode = std::fs::metadata(&root).unwrap().ino();
+        let retained = std::path::PathBuf::from(format!("{}/retained-root", fx.root()));
+        std::fs::rename(&root, &retained).unwrap();
+        symlink(&retained, &root).unwrap();
+        let denied = review(&fx.app).await;
+        assert_eq!(denied["ready"], false);
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "POST",
+                "/api/v1/recovery/admit",
+                Some(TOKEN),
+                Some(confirmation(&before))
+            )
+            .await
+            .0,
+            409
+        );
+        assert!(!recovery::allowed(&pool).await.unwrap());
+        std::fs::rename(&root, format!("{}/retained-link", fx.root())).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("foreign-note.txt"), b"retain replacement note").unwrap();
+        assert_ne!(std::fs::metadata(&root).unwrap().ino(), original_inode);
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "POST",
+                "/api/v1/recovery/admit",
+                Some(TOKEN),
+                Some(confirmation(&before))
+            )
+            .await
+            .0,
+            409
+        );
+        assert!(!recovery::allowed(&pool).await.unwrap());
+        let fresh = review(&fx.app).await;
+        assert_eq!(fresh["ready"], true, "{fresh}");
+        assert_ne!(fresh["evidence_hash"], before["evidence_hash"]);
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "POST",
+                "/api/v1/recovery/admit",
+                Some(TOKEN),
+                Some(confirmation(&fresh))
+            )
+            .await
+            .0,
+            204
+        );
+        assert!(recovery::allowed(&pool).await.unwrap());
+        assert_eq!(
+            std::fs::read(retained.join("original-note.txt")).unwrap(),
+            b"retain original note"
+        );
+        assert_eq!(
+            std::fs::read(root.join("foreign-note.txt")).unwrap(),
+            b"retain replacement note"
+        );
+        assert_eq!(std::fs::metadata(&retained).unwrap().ino(), original_inode);
+        println!("root identity API: symlink, old evidence, fresh root, explicit admission and retained files passed");
+        fx.app.shutdown(Duration::from_secs(2)).await;
+    })
+    .await;
+}
