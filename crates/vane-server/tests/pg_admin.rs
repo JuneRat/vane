@@ -157,6 +157,24 @@ async fn fixture_with_sessions<F>(
 where
     F: FnOnce(&MockServer) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>,
 {
+    fixture_with_sessions_and_key(pool, setup, sessions, "").await
+}
+
+async fn fixture_with_key(pool: &PgPool, key: &str) -> Fixture {
+    fixture_with_sessions_and_key(pool, |wire| Box::pin(mount_instant_flow(wire)), None, key)
+        .await
+        .0
+}
+
+async fn fixture_with_sessions_and_key<F>(
+    pool: &PgPool,
+    setup: F,
+    sessions: Option<vane_server::combined_auth::Sessions>,
+    key: &str,
+) -> (Fixture, MockServer)
+where
+    F: FnOnce(&MockServer) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>,
+{
     init_tracing();
     let wire = MockServer::start().await;
     setup(&wire).await;
@@ -167,6 +185,7 @@ where
     let dir = tempfile::tempdir().unwrap();
     let url = pool.connect_options().to_url_lossy();
     let env = test_env(dir.path(), url.as_str());
+    env.set("VANE_MASTER_KEY", key);
     let events = Arc::new(vane_server::events::EventService::with_client(
         vane_drivers::open115::events::EventClient::with_bases(
             &wire.uri(),

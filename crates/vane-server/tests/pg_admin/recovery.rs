@@ -16,6 +16,8 @@ mod credential_journals;
 mod credential_management;
 #[path = "recovery/local_intents.rs"]
 mod local_intents;
+#[path = "recovery/paired_backup.rs"]
+mod paired_backup;
 #[path = "recovery/restore_identity.rs"]
 mod restore_identity;
 
