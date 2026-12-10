@@ -219,6 +219,16 @@ fn fixture_with_scope<'a>(
     schema: i64,
     scoped: bool,
 ) -> JournalFixture<'a> {
+    fixture_with_contents(project, label, schema, scoped, false)
+}
+
+fn fixture_with_contents<'a>(
+    project: &'a Project<'a>,
+    label: &str,
+    schema: i64,
+    scoped: bool,
+    contents: bool,
+) -> JournalFixture<'a> {
     let account = project.rows("accounts")[0]["id"]
         .as_str()
         .unwrap()
@@ -259,6 +269,14 @@ fn fixture_with_scope<'a>(
         mtime: None,
     };
     let mut entries = vec![entry];
+    if contents {
+        entries[0].size_bytes = "9007199254740993".into();
+        let mut subtitle = entries[0].clone();
+        subtitle.file_id = "102".into();
+        subtitle.name = "ABP-123-ch.srt".into();
+        subtitle.relative_path = subtitle.name.clone();
+        entries.push(subtitle);
+    }
     let mut target_names = Vec::new();
     if scoped {
         let mut extra = entries[0].clone();
@@ -629,6 +647,59 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
             directory_cases.push((current, "901".to_owned(), review));
         }
     }
+    let mut contents_cases = Vec::new();
+    for receipt in [false, true] {
+        let mut current = fixture_with_contents(
+            &project,
+            &format!("directory-contents-{receipt}"),
+            22,
+            true,
+            true,
+        );
+        current.start();
+        current.transition(|journal| journal.dispatch().unwrap());
+        if receipt {
+            current.transition(|journal| journal.receipt(Some("901".into())).unwrap());
+        }
+        current.cancel();
+        current.retain_claims();
+        let mut world =
+            ExecutionReview::scan_subject(&current.journal, (!receipt).then_some("901"))
+                .unwrap()
+                .expected(true)
+                .unwrap();
+        // The unknown mkdir stays at its planned name and parent. One case
+        // contains a proper subset; the other contains both planned files.
+        let member_ids = if receipt {
+            &["100", "102"][..]
+        } else {
+            &["100"][..]
+        };
+        for id in member_ids {
+            let file = world.get_mut(*id).unwrap();
+            file.parent_id = "901".into();
+            file.mtime = Some("2026-12-10T00:00:00Z".into());
+        }
+        let now = OffsetDateTime::now_utc();
+        let review = ExecutionReview::observe_current_directory_contents(
+            &current.journal,
+            Environment::Open115,
+            current.revision,
+            ObservedWorld::new(world, now, now).unwrap(),
+            (!receipt).then_some("901"),
+        )
+        .unwrap();
+        assert_eq!(review.snapshot().version, 5);
+        let files = review.snapshot().files.as_ref().unwrap();
+        assert_eq!(files.len(), member_ids.len());
+        assert!(
+            files
+                .iter()
+                .all(|file| file.size_bytes == "9007199254740993")
+        );
+        current.close(Some(&review));
+        contents_cases.push((current, "901".to_owned(), review));
+    }
     let expected = snapshot(&project, false);
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/backup.py");
     let backup =
@@ -652,7 +723,7 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
     assert!(
         String::from_utf8(success(&mut drill))
             .unwrap()
-            .contains("16 executions")
+            .contains("18 executions")
     );
     success(project.compose().args([
         "exec",
@@ -690,7 +761,7 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
             "all durable facts and original run IDs survive restore"
         );
         let report = String::from_utf8(success(&mut verify(&project))).unwrap();
-        assert!(report.contains("16 rules, 16 previews, 16 executions"));
+        assert!(report.contains("18 rules, 18 previews, 18 executions"));
         assert!(report.contains("2 completions, 2 sync requests"));
         assert_eq!(
             snapshot(&project, true),
@@ -715,8 +786,12 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
     let dispositions = expected["organizer_execution_dispositions"]
         .as_array()
         .unwrap();
-    assert_eq!(dispositions.len(), 10);
-    for (current, _, review) in current_cases.iter().chain(&directory_cases) {
+    assert_eq!(dispositions.len(), 12);
+    for (current, _, review) in current_cases
+        .iter()
+        .chain(&directory_cases)
+        .chain(&contents_cases)
+    {
         let state = current.journal.snapshot();
         let row = journals
             .iter()
@@ -873,6 +948,64 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
             reject_review_evidence(&project, &id, &change, &expected);
         }
     }
+    for (current, directory_id, review) in &contents_cases {
+        let id = literal(&current.journal.snapshot().execution_id);
+        let mut forbidden = review.snapshot().clone();
+        let mut forbidden_world =
+            ExecutionReview::scan_subject(&current.journal, Some(directory_id))
+                .unwrap()
+                .expected(true)
+                .unwrap();
+        for member in forbidden.files.as_ref().unwrap() {
+            let file = forbidden_world.get_mut(&member.id).unwrap();
+            file.parent_id = directory_id.clone();
+            file.mtime = member.mtime.clone();
+        }
+        // 101 is a valid baseline file, but the original command graph moves
+        // it into another mkdir. A recomputed digest cannot grant membership.
+        let foreign = forbidden_world.get_mut("101").unwrap();
+        foreign.parent_id = directory_id.clone();
+        forbidden
+            .files
+            .as_mut()
+            .unwrap()
+            .push(vane_organizer::ReviewedDirectoryFile {
+                id: "101".into(),
+                name: foreign.name.clone(),
+                size_bytes: foreign.size_bytes.clone(),
+                sha1: foreign.sha1.clone().unwrap(),
+                mtime: foreign.mtime.clone(),
+            });
+        forbidden.world_hash = blake3::hash(&serde_json::to_vec(&forbidden_world).unwrap())
+            .to_hex()
+            .to_string();
+        let mut changes = vec![
+            "jsonb_set(disposition,'{review,version}','4')".to_owned(),
+            "jsonb_set(disposition,'{review,position}','\"current_directory_location\"')".into(),
+            "disposition #- '{review,files}'".into(),
+            "jsonb_set(disposition,'{review,files}','[]')".into(),
+            "jsonb_set(disposition,'{review,files,0,id}','\"777\"')".into(),
+            "jsonb_set(disposition,'{review,files,0,name}','\"changed.mp4\"')".into(),
+            "jsonb_set(disposition,'{review,files,0,size_bytes}','\"0\"')".into(),
+            "jsonb_set(disposition,'{review,files,0,sha1}',to_jsonb(repeat('b',40)))".into(),
+            "jsonb_set(disposition,'{review,files,0,mtime}','\"invalid\"')".into(),
+            "jsonb_set(disposition,'{review,world_hash}',to_jsonb(repeat('0',64)))".into(),
+            "jsonb_set(disposition,'{review,location,parent_id}','\"30\"')".into(),
+            "jsonb_set(disposition,'{review,location,name}','\"Changed\"')".into(),
+            format!(
+                "jsonb_set(disposition,'{{review}}',{}::jsonb)",
+                literal(json!(forbidden))
+            ),
+        ];
+        if review.snapshot().directory.as_ref().unwrap().source
+            == vane_organizer::DirectoryIdentitySource::Operator
+        {
+            changes.push("jsonb_set(disposition,'{review,directory,source}','\"receipt\"')".into());
+        }
+        for change in changes {
+            reject_review_evidence(&project, &id, &change, &expected);
+        }
+    }
     for table in TABLES
         .iter()
         .filter(|table| table.starts_with("organizer_"))
@@ -900,7 +1033,7 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
         "the source backup state must remain untouched"
     );
     println!(
-        "organizer restore: 16 executions, 10 dispositions, v1/v2/v3/v4 reviews, unknown mkdir/move, cancellation, claims, audit and original sync runs preserved"
+        "organizer restore: 18 executions, 12 dispositions, v1/v2/v3/v4/v5 reviews, unknown mkdir/move, cancellation, claims, audit and original sync runs preserved"
     );
 }
 
