@@ -113,8 +113,8 @@ R3 第八批本地增量把整理实体、状态、预演、执行日志、完�
 
 提交重新扫描并比较摘要。位置或 mtime 改变需重新核验；确认后仍只终止剩余计划，原未知步骤、成功回执、已验证前缀、取消请求、原 journal/hash、claims、审计和冻结范围保留。无新迁移，0026 处置 version=2 内嵌受检 review；恢复与准入继续验证原/关闭修订的审计。终态重放必须匹配同 mode/hash/revision，返回原处置且不访问上游；错模式不能覆盖原事实。
 
-控制台仅为 move/rename 提供范围选择，显示当前位置父 ID/名字；切换模式清除旧核验，取消确认不提交，冲突后重新核验。现有管理授权、浏览器 CSRF/同源和会话锁顺序保持。测试仅使用离线网盘 Mock 和隔离 PostgreSQL；当前源码增量尚未纳入 `78518eb` 固定候选，实际切换仍按[交付方案](prototype-delivery.md)执行。
+控制台仅为 move/rename 提供范围选择，显示当前位置父 ID/名字；切换模式清除旧核验，取消确认不提交，冲突后重新核验。现有管理授权、浏览器 CSRF/同源和会话锁顺序保持。测试仅使用离线网盘 Mock 和隔离 PostgreSQL；本增量已纳入 `cca779d` 新固定候选，实际切换仍按[交付方案](prototype-delivery.md)执行。
 
 本增量的源码指纹、完整 Rust/隔离 PostgreSQL、真实后端浏览器及失败夹具修正见[2026-12-10 验证记录](validation/organizer-current-location-2026-12-10.md)。
 
-备份还原的 v1/v2 持久种子、审计同步损坏拒绝、claims 及原账号/配额/迁移逐值保留，已通过[实际镜像预验](validation/organizer-current-location-backup-2026-12-10.md)。预验不替代后续完整提交的固定候选。
+备份还原的 v1/v2 持久种子、审计同步损坏拒绝、claims 及原账号/配额/迁移逐值保留，已通过[实际镜像预验](validation/organizer-current-location-backup-2026-12-10.md)。预验之后已从完整提交固定新候选并完成[完整恢复矩阵](validation/recovery-current-location-candidate-2026-12-10.md)。

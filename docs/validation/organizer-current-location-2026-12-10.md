@@ -39,3 +39,5 @@
 结果 `/tmp/vane-current-location-final-results.json`，日志 `/tmp/vane-current-location-final-{fmt,clippy,workspace,production,organizer,sessions,recovery}.log`。脚本另核对准确测试数、11 组 doc-tests 和三项新增 PostgreSQL 场景，源码指纹在全部门禁前后保持。`CARGO_BUILD_JOBS=2` 串行，不绕过 hooks；定向 3 项已包含在 18 项中，不重复累计。文档本地链接/锚点和差异检查通过。
 
 源码 SHA256 `71ba42a192c3eb06ca4ae159ae1a399d239308e1333c7669346f23dd3238c3d0` 包含 Rust/Cargo/SQL、前端源码、测试和编译资产。无新增 SQL、Cargo 或部署 Python 变更。本批不构成任意布局修复或完整 R3/Goal 验收；Missing 实验、消失目录子树、真实性写操作与切换、性能/NAS 保持各自范围。
+
+本子批之后已收拢 `cca779d` 新固定候选并完成[完整隔离恢复矩阵](recovery-current-location-candidate-2026-12-10.md)；本页原源码与检查结果保持原范围。

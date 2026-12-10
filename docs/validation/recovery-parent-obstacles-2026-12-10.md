@@ -33,3 +33,5 @@
 结果 `/tmp/vane-parent-obstacle-final-results.json`，脚本 `/tmp/vane-parent-obstacle-final-gates.py`，日志 `/tmp/vane-parent-obstacle-final-{fmt,clippy,workspace,production,recovery}.log`。最终文档链接/锚点及差异检查随本批提交执行；纯文档回填不重建旧生产候选。
 
 完整 goal 和 R3 继续推进；未知整理偏离布局、不可核验目录、Missing 真实协议、消失目录子树、性能/NAS 与真实切换保持各自边界。隔离结果不替代真实对象验收。
+
+本子批之后已收拢 `cca779d` 新固定候选并完成[完整隔离恢复矩阵](recovery-current-location-candidate-2026-12-10.md)；本页原源码与检查结果保持原范围。
