@@ -58,7 +58,7 @@
 
 ## 未决本地意向的逐条核验与处置
 
-2026-12-10 后续子批已完成本地实现与验证，迁移 0035；结果见[本地意向验证](validation/recovery-local-intents-2026-12-10.md)。该功能已纳入恢复候选，固定输入见[当前候选验证](validation/recovery-current-location-candidate-2026-12-10.md)；早期 `fbf2924` 不包含该增量。
+2026-12-10 后续子批已完成本地实现与验证，迁移 0035；结果见[本地意向验证](validation/recovery-local-intents-2026-12-10.md)。该功能已纳入恢复候选，固定输入见[当前候选验证](validation/recovery-current-directory-candidate-2026-12-10.md)；早期 `fbf2924` 不包含该增量。
 
 仅处理当前恢复代次内的 `WRITING/MOVING`。先取消对应任务的非终态运行和入库请求，再按数据库文件 ID 核验；请求不接受调用方路径或远端 ID。library 拥有资格、动作和受检审计，sync 实现任务会话锁、有界文件读取和 no-follow 目录入口，db 保存短事务，server 提供管理契约。
 

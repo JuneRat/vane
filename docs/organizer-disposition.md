@@ -121,7 +121,7 @@ R3 第八批本地增量把整理实体、状态、预演、执行日志、完�
 
 ## 原创建目录的当前名称核验
 
-2026-12-10 本地功能增量；完整 Rust、隔离 PG 与浏览器验证通过，尚未纳入 `cca779d` 固定候选。新增独立 `current_directory` 模式，仅接受 RUNNING/NEEDS_REVIEW 中恰好一个 IN_FLIGHT mkdir。目录 ID 来自原持久回执，或在无回执时由管理员提供 `directory_id`；不能替换已保存回执，不能重用 baseline、原根或已 VERIFIED 创建对象。
+2026-12-10 本地功能增量；完整 Rust、隔离 PG 与浏览器验证通过，已纳入 `4fc0bfd` 新固定候选并完成[完整恢复矩阵](validation/recovery-current-directory-candidate-2026-12-10.md)。新增独立 `current_directory` 模式，仅接受 RUNNING/NEEDS_REVIEW 中恰好一个 IN_FLIGHT mkdir。目录 ID 来自原持久回执，或在无回执时由管理员提供 `directory_id`；不能替换已保存回执，不能重用 baseline、原根或已 VERIFIED 创建对象。
 
 先在原命令父目录的完整列表确认候选 ID/目录类型/父 ID，再允许读取其内容；不会因输入 ID 就直接读取跨根目录或任意归档子树。仅允许目录名称变化，父目录、目录类型、字符串大小、SHA1 及原布局/VERIFIED 前缀的其他对象必须匹配，候选必须为空。缺失、未知额外对象、其他目录身份变化、跨父目录、目录不空或观察不完整继续拒绝。
 
@@ -136,3 +136,5 @@ R3 第八批本地增量把整理实体、状态、预演、执行日志、完�
 有原回执时省略 `directory_id`；无回执时必须明确提供，不能根据同名目录推断身份。确认请求另加 `kind:"abandon_reviewed"` 和本次 `expected_review_hash`，沿用同一 mode 和目录 ID。控制台只对 mkdir 显示当前名称选项，缺少候选 ID 时禁止核验；切换模式清除旧确认，409 后重新核验。现有管理授权、浏览器 CSRF/同源和三类会话锁顺序保持。
 
 本子批验证入口见[目录名称核验记录](validation/organizer-current-directory-2026-12-10.md)。新 v3 处置已加入实际备份夹具，完整镜像结果以具名候选记录为准；真实实例及任意整体偏离布局仍按各自范围处理。
+
+本目录名称子批的有/无回执 v3、原记录逐值保留和同步审计/重算摘要损坏拒绝已通过[新固定镜像实际还原](validation/recovery-current-directory-candidate-2026-12-10.md)；旧 v1/v2 候选结果保持原范围。

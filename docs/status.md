@@ -25,7 +25,7 @@ R1 的接口、模块和数据映射见[持久入库请求](library-requests.md)
 - Open115 已完成官方正文与真实只读正向/不确定响应核验，详见[当前 ID 协议记录](library-reconciliation.md#当前-id-查询协议记录)；仍需专用样本删除/回收/还原及权限对照，才能确认 Missing。430004 与成功空 data 均继续 Unknown，实际自动 unlink 继续关闭。
 - 对消失目录核对子树、执行宽限与处置，不以父目录缺失直接推断全部后代可删除。
 - 未知 mkdir/move/rename 已支持完整动作前后布局的只读核验及明确终止；move/rename 增加[原文件当前位置](organizer-disposition.md#原文件的当前位置核验)的有限范围受检模式；mkdir 增加[原创建目录的当前名称](organizer-disposition.md#原创建目录的当前名称核验)，只接受明确身份、原父目录内且为空的目录。未遍历归档子树、任意新增目录、内容/其他对象变化、目录身份无法确认或原绑定失效时继续保护，任意偏离布局的修复处置仍待扩展。
-- 旧备份恢复已支持显式离线准备、持久保护、当前绑定核验与确认开放；本地意向已支持[逐条强指纹核验与明确登记处置](recovery-admission.md#未决本地意向的逐条核验与处置)，可确认的父路径阻挡已接入[受检登记结算](validation/recovery-parent-obstacles-2026-12-10.md)，不可读目录和无法确认身份的意向继续保护。凭据已有本代次授权、逐账号只读核验及[0037 持久复制审计](credential-journal-disposition.md#已接入的持久审计)；Journal catalogue 文件核验、历史文件保护及受检内存结算端口已接入；复制与结算应用服务已贯通持久登记、EXCL 复制/fsync、完成 CAS 和终态接续，本批验证见[复制执行记录](validation/recovery-credential-execution-2026-12-10.md)。[API/CLI/控制台阶段管理](credential-journal-disposition.md#管理处置入口)已完成本地实现与验证；[三种密钥成套还原](validation/recovery-paired-restore-2026-12-10.md)和[父路径阻挡与当前位置的当前候选](validation/recovery-current-location-candidate-2026-12-10.md)已完成本地隔离验证，配套媒体根实际重建与本地意向/凭据联合接续也已完成[三密钥隔离验证](validation/recovery-paired-media-2026-12-10.md)；原 pending/tmp 与未完成准备在结算前继续阻断。当前不自动识别任意手工数据库回拨，实际恢复必须按[恢复顺序](recovery-admission.md#恢复顺序)操作。
+- 旧备份恢复已支持显式离线准备、持久保护、当前绑定核验与确认开放；本地意向已支持[逐条强指纹核验与明确登记处置](recovery-admission.md#未决本地意向的逐条核验与处置)，可确认的父路径阻挡已接入[受检登记结算](validation/recovery-parent-obstacles-2026-12-10.md)，不可读目录和无法确认身份的意向继续保护。凭据已有本代次授权、逐账号只读核验及[0037 持久复制审计](credential-journal-disposition.md#已接入的持久审计)；Journal catalogue 文件核验、历史文件保护及受检内存结算端口已接入；复制与结算应用服务已贯通持久登记、EXCL 复制/fsync、完成 CAS 和终态接续，本批验证见[复制执行记录](validation/recovery-credential-execution-2026-12-10.md)。[API/CLI/控制台阶段管理](credential-journal-disposition.md#管理处置入口)已完成本地实现与验证；[三种密钥成套还原](validation/recovery-paired-restore-2026-12-10.md)和[有限布局处置的当前候选](validation/recovery-current-directory-candidate-2026-12-10.md)已完成本地隔离验证，配套媒体根实际重建与本地意向/凭据联合接续也已完成[三密钥隔离验证](validation/recovery-paired-media-2026-12-10.md)；原 pending/tmp 与未完成准备在结算前继续阻断。当前不自动识别任意手工数据库回拨，实际恢复必须按[恢复顺序](recovery-admission.md#恢复顺序)操作。
 - [可配置后台份额、网盘总量/分类限流及整理等待/未决上限](resource-admission.md)已接入；[目标规模离线基线](capacity-baseline.md)已记录大目录、全量物化和刷库键增长，线性内存边界仍保留。
 - 容量基线功能场景通过，全量物化的播放 p95 增量未达约定目标；NAS、统一容器预算、多任务并发和长稳尚未验证。按用户要求，开发阶段优先架构与功能完整性，暂缓进一步性能调优。
 
@@ -630,4 +630,11 @@ fmt、完整 Clippy、无 test-hooks 生产目标通过；工作区 660 项通�
 
 完整 fmt、workspace/all-targets Clippy、无 test-hooks 生产目标通过；工作区 672 项通过、426 项默认忽略，11 组 doc-tests。完整隔离整理 21 项、会话 8 项、恢复 47 项通过；前端 typecheck/lint/build、39 项离线浏览器及有/无回执真实后端浏览器通过。部署 Python 72 项成功、1 项镜像环境用例按条件跳过，源码指纹、取消/三处失败回滚、账号/根变化、恢复损坏与原事实保留见[目录名称验证](validation/organizer-current-directory-2026-12-10.md)。
 
-本增量尚未纳入 `cca779d` 固定候选。持续 Goal 接着从完整提交固定新镜像，执行六种旧 schema、14 执行/8 处置 v1/v2/v3 的实际备份还原、三密钥凭据/媒体与 Compose/HTTP 资产矩阵，再回填真实切换方案。任意目录移动、非空候选/整体偏离、无法确认身份、Missing、消失目录子树及性能/NAS 与真实实例切换仍按原范围。
+本增量已原子提交为 `4fc0bfd` 并纳入新固定候选，六种旧 schema、14 执行/8 份处置及 v1/v2/v3 核验证据 的实际备份还原、三密钥凭据/媒体与 Compose/HTTP 资产矩阵全部通过，见[新候选记录](validation/recovery-current-directory-candidate-2026-12-10.md)。任意目录移动、非空候选/整体偏离、无法确认身份、Missing、消失目录子树及性能/NAS 与真实实例切换仍按原范围。
+
+
+## 后续交付：目录当前名称的新固定候选
+
+2026-12-10：从 `4fc0bfd9ded6cc2c026d6c714894be20ef98be4c` 干净完整提交固定 arm64 镜像 `sha256:7a8494c9e6e802ccaa0f397bc70e360cb12fae3872ebbf959e729108969e58ab`，包含全部已完成恢复增量及 `current_directory`。同一镜像的实际 Compose 身份/卷恢复与 HTTP 资产 1 项无跳过；备份还原 4 项、六 schema 升级/重启、14 执行/8 份处置及 v1/v2/v3 核验证据、三密钥凭据 12 场景及媒体 3 场景全部通过，真实退出码为 0，源码指纹一致。24 类持久损坏和 10 表清单计数伪造拒绝，原业务/审计和文件字节保持，详见[固定候选验证](validation/recovery-current-directory-candidate-2026-12-10.md)。原 `cca779d` 与更早镜像证据保留原范围，真实切换方案已同步。
+
+本有限子批完成后持续 Goal 仍为 active，继续按上方剩余范围推进可离线功能。任意整体偏离/不可确认身份、Missing 与消失目录子树、真实网盘写入/实例切换及性能/NAS 继续分别处理，不能用隔离结果替代验收。
