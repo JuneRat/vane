@@ -951,8 +951,11 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
     for (current, directory_id, review) in &contents_cases {
         let id = literal(&current.journal.snapshot().execution_id);
         let mut forbidden = review.snapshot().clone();
+        let operator_directory = (review.snapshot().directory.as_ref().unwrap().source
+            == vane_organizer::DirectoryIdentitySource::Operator)
+            .then_some(directory_id.as_str());
         let mut forbidden_world =
-            ExecutionReview::scan_subject(&current.journal, Some(directory_id))
+            ExecutionReview::scan_subject(&current.journal, operator_directory)
                 .unwrap()
                 .expected(true)
                 .unwrap();
@@ -976,6 +979,11 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
                 sha1: foreign.sha1.clone().unwrap(),
                 mtime: foreign.mtime.clone(),
             });
+        forbidden
+            .files
+            .as_mut()
+            .unwrap()
+            .sort_by(|a, b| a.id.cmp(&b.id));
         forbidden.world_hash = blake3::hash(&serde_json::to_vec(&forbidden_world).unwrap())
             .to_hex()
             .to_string();
