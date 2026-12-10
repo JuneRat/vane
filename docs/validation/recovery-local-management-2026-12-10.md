@@ -1,6 +1,6 @@
 # 本地意向恢复的独立管理入口
 
-2026-12-10，接续根身份修复 `0dd482f` 与候选证据 `e9dbb1b`。本子批修复整体恢复核验失败时本地意向面板被隐藏的问题；前端与真实 HTTP/隔离 PostgreSQL 浏览器回归全部通过；新候选打包尚待完成。
+2026-12-10，接续根身份修复 `0dd482f` 与候选证据 `e9dbb1b`。本子批修复整体恢复核验失败时本地意向面板被隐藏的问题；前端、真实 HTTP/隔离 PostgreSQL 浏览器及新候选实际 Compose/前端资产验证全部通过；真实实例仍未切换。
 
 ## 问题与行为
 
@@ -8,7 +8,7 @@
 
 面板现在与凭据面板一样由 held 代次装配，不依赖整体核验结果；查询仍限定 WRITING/MOVING、20 项分页，逐条动作继续使用后端返回的允许集合、代次和摘要。代次变化重建面板，旧返回代次不能显示动作。取消确认零提交，处置后刷新列表、清除整体旧摘要，其他阻断仍独立保护。
 
-本批只修改两个前端组件、配套编译资产、浏览器回归和文档；无 Rust、Cargo、SQL、迁移、API 或文件效果变化。当前 0dd482f 固定候选保留其已完成范围，本前端增量尚未纳入该镜像；打包时另从干净提交固定版本，不替换旧证据。
+本批只修改两个前端组件、配套编译资产、浏览器回归和文档；无 Rust、Cargo、SQL、迁移、API 或文件效果变化。前代 0dd482f 固定候选保留其已完成范围；本增量已从下面的干净提交另行固定新镜像，旧证据保持原批次。
 
 ## 已复现的旧行为
 
@@ -28,11 +28,14 @@
 
 源输入（排除生成资产）指纹 `0e7e8e3a72d9df1c945f1945d8f163cc5eac058fa4c638cc91b67249986ddcbc` 在检查前后相同。build 重新生成已跟踪资产后，完整源码指纹为 `f61533dce16cc8b7690c4e0a7703f6365c5743536ec9f7bcb643f98f77ff186e`，定向、完整离线浏览器和真实后端前后均保持；没有在验证后修改前端、Rust、Cargo、SQL 或部署 Python。相对根修复 `0dd482f` 的 crates/Cargo/部署脚本零差异，未重复完整 Rust 门禁；真实后端使用 `CARGO_BUILD_JOBS=2` 串行、`CARGO_NET_OFFLINE=true` 编译与执行。
 
-结果 `/tmp/vane-local-intent-management-results.json`，日志前缀 `/tmp/vane-local-intent-management-`。初次完整真实后端测试已通过，但汇总脚本误要求 `# pass 1` 输出；单独复验真实进程退出 0、Rust 1 项与浏览器 5 项再次通过，检查器又将 tuple 与 list 直接比较，造成汇总假失败。已按真实退出码、标准化结果和源码指纹纠正，原汇总 97 分别保留于 `e2e_harness_initial/e2e_harness_recheck`，两轮日志均保留；未通过的汇总不冒充验收结果。最终成功日志 `/tmp/vane-local-intent-management-e2e-recheck.log`。
+结果 `/tmp/vane-local-intent-management-results.json`，日志前缀 `/tmp/vane-local-intent-management-`。初次完整真实后端测试已通过，但汇总脚本误要求 `# pass 1` 输出；单独复验真实进程退出 0、Rust 1 项与浏览器 5 项再次通过，检查器又将 tuple 与 list 直接比较，造成汇总假失败。已按真实退出码、标准化结果和源码指纹纠正，原汇总 97 分别保留于 `e2e_harness_initial/e2e_harness_recheck`，两轮日志均保留；最终判定依据复验真实退出码与标准化结果。最终成功日志 `/tmp/vane-local-intent-management-e2e-recheck.log`。
 
-## 待固定管理增量候选
+## 已固定管理增量候选
 
-本批前端行为须纳入后续干净提交的 `git archive` 镜像。当前 `0dd482f` 候选继续保留[根身份与完整恢复复验范围](recovery-root-identity-2026-12-10.md)；固定新版本、镜像 ID 和打包验证后再同步当前候选。
+原子提交 `78518ebeeac444e5a4994a16e984fbd919f3c719`，干净 `git archive` 目录 `/tmp/vane-local-management-candidate-1fu7g9hb/checkout`，归档 SHA256 `23176caf8094bc0227d85d18224ebd9a297ba49e7a8b96921f054b6b797b4f2b`。arm64 镜像 ID `sha256:5a321bc0635bbdc03ed079506c3fd0f79765c810b1eb386a184e9b512228e9b6`，标签 `vane:recovery-local-management-78518ebeeac4`，版本 `vane 0.4.0-rc.8 (78518ebeeac444e5a4994a16e984fbd919f3c719)`，OCI revision 与完整 SHA 一致；生产构建不启用 test-hooks。构建 213.39 秒，日志 `/tmp/vane-local-management-candidate-build.log`，结果 `/tmp/vane-local-management-candidate-image.json`。
 
+新固定 ID 的实际 Compose 运行身份/卷恢复 1 项通过、未跳过，额外通过内部 PostgreSQL 容器的 HTTP 客户端读取候选实际服务的 `/assets/app.js`。返回 597263 字节，SHA256 `3a9f8c1b106c77de8f0903ce277fc740fa90859bb568f8bc431335e6cc42bfe1` 与已通过 37 项回归的提交资产完全一致；资产核对使用实际服务返回的完整字节。运行验证 20.88 秒，日志 `/tmp/vane-local-management-candidate-runtime.log`，结果 `/tmp/vane-local-management-candidate-runtime-results.json`。测试网络无 egress、未发布端口，账户/媒体均为独立 fixture。
+
+已逐路径核对相对 `0dd482f892d4e1042ce377a5e2da1f6040539a75` 的 crates/Cargo/部署脚本零差异；本增量只改变前端及编译资产。旧 schema/备份还原 4 项、三密钥凭据 12 场景、媒体 3 场景和 657 项完整 Rust 门禁继续保留其[根身份基线证据](recovery-root-identity-2026-12-10.md)，没有将它们改写为本新镜像的实际复验。新镜像已实际覆盖受限 runtime、备份、保留卷重建、pg_restore、恢复保护及前端服务；当前候选与[真实切换方案](../prototype-delivery.md)同步。
 
 所有浏览器、数据库、文件和 Docker 对象均为独立测试范围，外部网盘响应为 Mock。真实实例、网盘写入、Missing 协议和性能/NAS 保持原边界。

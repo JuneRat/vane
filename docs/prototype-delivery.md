@@ -1,6 +1,6 @@
 # 原型替换与真实实例切换方案
 
-2026-12-10。接续路线第 8 项的本地隔离交付已完成；真实实例尚未切换。当前候选源码为 `0dd482f`，包含本地意向、凭据管理、成套备份及整体根身份恢复增量；镜像 ID、架构、版本及结果在[当前候选验证](validation/recovery-root-identity-2026-12-10.md)固定。早期 `fbf2924` 的第 8 项结果保留为[原隔离验证](validation/redesign-delivery.md)。源码完成不代表 NAS、真实网盘/CDN、播放器解码、容量或完整 R3 已验收。
+2026-12-10。接续路线第 8 项的本地隔离交付已完成；真实实例尚未切换。当前候选源码为 `78518eb`，包含本地意向、凭据管理、成套备份、整体根身份与独立恢复管理入口增量；镜像 ID、架构、版本及结果在[当前候选验证](validation/recovery-local-management-2026-12-10.md)固定。早期 `fbf2924` 的第 8 项结果保留为[原隔离验证](validation/redesign-delivery.md)。源码完成不代表 NAS、真实网盘/CDN、播放器解码、容量或完整 R3 已验收。
 
 ## 对象与不变范围
 
@@ -71,7 +71,7 @@
 
 ## 恢复增量与当前候选
 
-早期 `fbf2924` 候选只覆盖迁移至 0034 的第 8 项隔离交付；其验收仍见[原交付记录](validation/redesign-delivery.md)。当前候选源码 `0dd482f892d4e1042ce377a5e2da1f6040539a75`，arm64 镜像 ID `sha256:e2e5c018a4e113c91511ba8004f63e9fd793e6a2498bc7935ee5d6d7a1f413f7`，包含 0035–0037、显式新 restore-id、本地意向处置、凭据核验/复制/结算管理、成套备份工具及整体本地根固定 fd 身份核验。版本、构建输入、完整源码门禁、12 个凭据与 3 个媒体联合场景及实际 Compose 身份/卷恢复见[当前候选验证](validation/recovery-root-identity-2026-12-10.md)。前代 `fbe43dc` 的成套还原证据保留在[原恢复候选验证](validation/recovery-paired-restore-2026-12-10.md)。这仍是本地未发布候选，不替换真实实例或公开 RC8。
+早期 `fbf2924` 候选只覆盖迁移至 0034 的第 8 项隔离交付；其验收仍见[原交付记录](validation/redesign-delivery.md)。当前候选源码 `78518ebeeac444e5a4994a16e984fbd919f3c719`，arm64 镜像 ID `sha256:5a321bc0635bbdc03ed079506c3fd0f79765c810b1eb386a184e9b512228e9b6`，包含 0035–0037、显式新 restore-id、本地意向处置、凭据核验/复制/结算管理、成套备份工具、整体本地根固定 fd 身份核验及整体核验失败时的独立本地管理入口。版本、干净构建输入、37 项浏览器、真实 HTTP/PG 及新候选实际 Compose/前端资产验证见[当前候选验证](validation/recovery-local-management-2026-12-10.md)。相对 `0dd482f` 的后台源码和部署脚本零差异，完整 Rust、旧 schema、12 个凭据与 3 个媒体联合场景保留[根身份基线证据](validation/recovery-root-identity-2026-12-10.md)；这些旧结果不重记为本镜像复验。前代 `fbe43dc` 的成套还原证据保留在[原恢复候选验证](validation/recovery-paired-restore-2026-12-10.md)。这仍是本地未发布候选，不替换真实实例或公开 RC8。
 
 | 恢复增量 | 契约与证据 |
 | --- | --- |
