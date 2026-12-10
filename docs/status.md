@@ -13,7 +13,7 @@
 | 文档重组 | 已建立导航、精简主文档、归档旧计划和发布证据；开发规范已解除旧模块限制 |
 | R1 首条完整链路 | 本地链路完成并通过门禁与隔离 PostgreSQL 验证；包含固定目标、持久等待、物化、查询、取消和重启恢复 |
 | R2 跨域交接与节点隔离 | 本地实现与验证完成；整理统一交接、持久占用、独立 proxy 授权及隔离备份还原回归通过 |
-| R3 | 持久单层观察、轮转和缺失门控已完成本地验证；第二批接入[无在途整理显式终止](organizer-disposition.md)，第三批[任务/规则退役与有界历史明细保留](resource-lifecycle.md)已完成本地实现与验证；第四批[media 域与后台准入](media-integration.md)已完成本地实现与验证。第五批[预热排程/受检状态与配置事务](media-integration.md#预热状态与配置事务)及第六批[单次命令、原子资格受理与受管视频复核](media-integration.md#单次受理与受管视频复核)均已完成本地实现与验证；第七批[预热执行服务与有界派发](media-integration.md#执行服务与有界派发)已完成本地实现与验证；第八批[未知整理写入核验与显式处置](organizer-disposition.md#未知写入的只读核验与处置)已完成独立 organizer 域、本地实现与验证；第九批[旧备份恢复后的写入准入](recovery-admission.md)已完成本地实现与验证。第十批已取得 Open115 官方详情正文与真实只读响应，增加脱敏采样和防误判回归；确定缺失仍缺受控删除/权限对照，实际自动清理保持关闭。第十一批已接入[全局网盘限流、后台份额和整理准入](resource-admission.md)，已完成本地实现与验证；第十二批已有[离线容量基线](capacity-baseline.md)，功能场景通过，全量物化抗干扰仍未通过；按用户当前优先级暂缓性能调优，完整自动收敛和目标容量验收仍待完成 |
+| R3 | 持久单层观察、轮转和缺失门控已完成本地验证；第二批接入[无在途整理显式终止](organizer-disposition.md)，第三批[任务/规则退役与有界历史明细保留](resource-lifecycle.md)已完成本地实现与验证；第四批[media 域与后台准入](media-integration.md)已完成本地实现与验证。第五批[预热排程/受检状态与配置事务](media-integration.md#预热状态与配置事务)及第六批[单次命令、原子资格受理与受管视频复核](media-integration.md#单次受理与受管视频复核)均已完成本地实现与验证；第七批[预热执行服务与有界派发](media-integration.md#执行服务与有界派发)已完成本地实现与验证；第八批[未知整理写入核验与显式处置](organizer-disposition.md#未知写入的只读核验与处置)已完成独立 organizer 域、本地实现与验证；第九批[旧备份恢复后的写入准入](recovery-admission.md)已完成本地实现与验证。第十批已取得 Open115 官方详情正文与真实只读响应，增加脱敏采样和防误判回归；单组受控删除/回收/还原样本已完成，确定缺失仍缺权限对照，实际自动清理保持关闭。第十一批已接入[全局网盘限流、后台份额和整理准入](resource-admission.md)，已完成本地实现与验证；第十二批已有[离线容量基线](capacity-baseline.md)，功能场景通过，全量物化抗干扰仍未通过；按用户当前优先级暂缓性能调优，完整自动收敛和目标容量验收仍待完成 |
 | R4 | 管理手动扫描、控制台、CLI 持久请求操作及 NAS 管理脚本已完成本地实现与验证；旧增量 cron 与旧事件批次持久受理均已完成本地实现与验证；旧 Webhook 退役、发送脚本和控制台迁入、职责收拢与管理闭环已完成本地实现与验证；统一替换和隔离交付验证已完成，真实数据尚未切换 |
 | 剩余适配职责核查 | sync pipeline/materialize、server library/organizer 与共享 core 的[具名边界核查](validation/module-boundaries-2026-12-10.md)已完成；这些链路调用领域规则，保留有效适配与历史恢复依据；修正旧归属注释，依赖门禁未放宽，完整 Rust 门禁通过 |
 
@@ -25,7 +25,7 @@ R1 的接口、模块和数据映射见[持久入库请求](library-requests.md)
 
 任务/规则退役、历史明细保留、无在途终止以及未知写入的完整动作前后布局核验与人工处置已接入本地实现。完整 R3 还需完成：
 
-- Open115 已完成官方正文与真实只读正向/不确定响应核验，详见[当前 ID 协议记录](library-reconciliation.md#当前-id-查询协议记录)；仍需专用样本删除/回收/还原及权限对照，才能确认 Missing。430004 与成功空 data 均继续 Unknown，实际自动 unlink 继续关闭。
+- Open115 已完成官方正文与真实只读正向/不确定响应核验，详见[当前 ID 协议记录](library-reconciliation.md#当前-id-查询协议记录)；已完成[专用新样本的全状态对照](library-reconciliation.md#专用样本受控对照2026-12-10)；仍缺有效第二账号/不可访问范围与完整延迟对照，尚不能确认 Missing。430004 与成功空 data 均继续 Unknown，实际自动 unlink 继续关闭。
 - 对消失目录核对子树、执行宽限与处置，不以父目录缺失直接推断全部后代可删除。
 - 未知 mkdir/move/rename 已支持完整动作前后布局的只读核验及明确终止；move/rename 增加[原文件当前位置](organizer-disposition.md#原文件的当前位置核验)的有限范围受检模式；mkdir 增加[原创建目录的当前名称](organizer-disposition.md#原创建目录的当前名称核验)，只接受明确身份、原父目录内且为空的目录；新增[受检目录当前位置](organizer-disposition.md#原创建目录的受检当前位置)，只接受原完整扫描父范围或 VERIFIED 创建目录内的明确空目录；[有限非空内容](organizer-disposition.md#原创建目录的有限非空内容)只接受原位置及原计划明确移入的文件子集。未遍历归档子树、任意额外内容或新增目录、内容/其他对象变化、目录身份无法确认或原绑定失效时继续保护，任意偏离布局的修复处置仍待扩展。
 - 旧备份恢复已支持显式离线准备、持久保护、当前绑定核验与确认开放；本地意向已支持[逐条强指纹核验与明确登记处置](recovery-admission.md#未决本地意向的逐条核验与处置)，可确认的父路径阻挡已接入[受检登记结算](validation/recovery-parent-obstacles-2026-12-10.md)，不可读目录和无法确认身份的意向继续保护。凭据已有本代次授权、逐账号只读核验及[0037 持久复制审计](credential-journal-disposition.md#已接入的持久审计)；Journal catalogue 文件核验、历史文件保护及受检内存结算端口已接入；复制与结算应用服务已贯通持久登记、EXCL 复制/fsync、完成 CAS 和终态接续，本批验证见[复制执行记录](validation/recovery-credential-execution-2026-12-10.md)。[API/CLI/控制台阶段管理](credential-journal-disposition.md#管理处置入口)已完成本地实现与验证；[三种密钥成套还原](validation/recovery-paired-restore-2026-12-10.md)和[有限布局处置的当前候选](validation/recovery-current-directory-location-candidate-2026-12-10.md)已完成本地隔离验证，配套媒体根实际重建与本地意向/凭据联合接续也已完成[三密钥隔离验证](validation/recovery-paired-media-2026-12-10.md)；原 pending/tmp 与未完成准备在结算前继续阻断。当前不自动识别任意手工数据库回拨，实际恢复必须按[恢复顺序](recovery-admission.md#恢复顺序)操作。
@@ -662,4 +662,8 @@ fmt、完整 Clippy、无 test-hooks 生产目标通过；工作区 678 项通�
 
 ## 后续交付：有限非空目录的新固定候选
 
-2026-12-10：干净源码 `9e0746678f9d9b754c8d62c9abc32f081bd078ca` 固定 arm64 镜像 `sha256:5b53a3b8406e9619877aaca13d9434f6c6065ccfc678f4f96ee0ecc2d6817d18`。实际 Compose/HTTP 资产 1 项无跳过；备份还原 4 项、六 schema 升级/重启、18 执行/12 处置 v1–v5、三密钥凭据 12 场景与媒体 3 场景全部退出 0。完整门禁 684 成功/429 默认忽略、11 组 doc-tests；逐成员及越界摘要伪造拒绝，原业务/文件字节保持。首轮夹具身份来源错误、修正和新旧证据分别见[候选验证](validation/recovery-current-directory-contents-candidate-2026-12-10.md)。当前恢复候选已更新，真实实例仍未切换；Missing 专用样本实验继续推进，性能/NAS 后置。
+2026-12-10：干净源码 `9e0746678f9d9b754c8d62c9abc32f081bd078ca` 固定 arm64 镜像 `sha256:5b53a3b8406e9619877aaca13d9434f6c6065ccfc678f4f96ee0ecc2d6817d18`。实际 Compose/HTTP 资产 1 项无跳过；备份还原 4 项、六 schema 升级/重启、18 执行/12 处置 v1–v5、三密钥凭据 12 场景与媒体 3 场景全部退出 0。完整门禁 684 成功/429 默认忽略、11 组 doc-tests；逐成员及越界摘要伪造拒绝，原业务/文件字节保持。首轮夹具身份来源错误、修正和新旧证据分别见[候选验证](validation/recovery-current-directory-contents-candidate-2026-12-10.md)。当前恢复候选已更新，真实实例仍未切换；Missing 专用样本结果见下节，性能/NAS 后置。
+
+## 后续协议：Missing 专用样本
+
+2026-12-10：在本地 `vane-e2e` 中只新建本轮样本，文件副本与空目录完成存在、改名、移动、回收、还原、再次回收、单记录永久删除及延迟详情对照；17 个写回执、16 次详情观察，原根 10 个成员的受检字段保持，账号一致。回收记录按新记录、类型、父目录、随机名与文件大小关联，原对象 ID 与 tid 分开使用。混合回收站元数据解码在任何写入前修正，文件改名后缀差异已只读确认并接续，未重发改名；归档工具 16 项离线 Mock 通过，相关三工具共 38 项通过。结论与限制见[协议记录](library-reconciliation.md#专用样本受控对照2026-12-10)。用户暂不提供第二账号，权限及完整延迟对照未覆盖；430004/成功空 data 继续 Unknown，自动 unlink 未开放，消失目录子树与性能/NAS 仍待后续。真实实例未切换。

@@ -1,0 +1,590 @@
+{
+  "format_version": 1,
+  "root_id": "3573873981821813891",
+  "sample_prefix": "vane-missing-20261210-08a7608e4db8a8d0",
+  "started_at_unix": 1796911292,
+  "receipts": [
+    {
+      "operation": "/open/folder/add",
+      "fields": {
+        "pid": "3573873981821813891",
+        "file_name": "vane-missing-20261210-08a7608e4db8a8d0"
+      },
+      "observed_at_unix": 1796911318,
+      "response": {
+        "http_status": 200,
+        "state": true,
+        "code": 0,
+        "errno": null,
+        "data_shape": "object",
+        "data_count": null,
+        "file_id": "3581057480861418885",
+        "file_id_encoding": "string"
+      },
+      "created_id": "3581057480861418885"
+    },
+    {
+      "operation": "/open/folder/add",
+      "fields": {
+        "pid": "3581057480861418885",
+        "file_name": "a"
+      },
+      "observed_at_unix": 1796911348,
+      "response": {
+        "http_status": 200,
+        "state": true,
+        "code": 0,
+        "errno": null,
+        "data_shape": "object",
+        "data_count": null,
+        "file_id": "3581057737368274858",
+        "file_id_encoding": "string"
+      },
+      "created_id": "3581057737368274858"
+    },
+    {
+      "operation": "/open/folder/add",
+      "fields": {
+        "pid": "3581057480861418885",
+        "file_name": "b"
+      },
+      "observed_at_unix": 1796911386,
+      "response": {
+        "http_status": 200,
+        "state": true,
+        "code": 0,
+        "errno": null,
+        "data_shape": "object",
+        "data_count": null,
+        "file_id": "3581058048954729512",
+        "file_id_encoding": "string"
+      },
+      "created_id": "3581058048954729512"
+    },
+    {
+      "operation": "/open/folder/add",
+      "fields": {
+        "pid": "3581057737368274858",
+        "file_name": "vane-missing-20261210-08a7608e4db8a8d0-directory"
+      },
+      "observed_at_unix": 1796911425,
+      "response": {
+        "http_status": 200,
+        "state": true,
+        "code": 0,
+        "errno": null,
+        "data_shape": "object",
+        "data_count": null,
+        "file_id": "3581058383895069815",
+        "file_id_encoding": "string"
+      },
+      "created_id": "3581058383895069815"
+    },
+    {
+      "operation": "/open/ufile/copy",
+      "fields": {
+        "pid": "3581057737368274858",
+        "source_id_sha256": "1bdfd0041c801db3b08aa404fa3045652305cb70c4c4d412b5b9f07e760b90ca",
+        "nodupli": "1"
+      },
+      "observed_at_unix": 1796911471,
+      "response": {
+        "http_status": 200,
+        "state": true,
+        "code": 0,
+        "errno": null,
+        "data_shape": "array",
+        "data_count": 0,
+        "file_id": null,
+        "file_id_encoding": null
+      },
+      "created_id": "3581058766549812228"
+    },
+    {
+      "operation": "/open/ufile/update",
+      "fields": {
+        "file_id": "3581058383895069815",
+        "file_name": "vane-missing-20261210-08a7608e4db8a8d0-directory-renamed"
+      },
+      "observed_at_unix": 1796911517,
+      "response": {
+        "http_status": 200,
+        "state": true,
+        "code": 0,
+        "errno": null,
+        "data_shape": "object",
+        "data_count": null,
+        "file_id": null,
+        "file_id_encoding": null
+      }
+    },
+    {
+      "operation": "/open/ufile/move",
+      "fields": {
+        "file_ids": "3581058383895069815",
+        "to_cid": "3581058048954729512"
+      },
+      "observed_at_unix": 1796911564,
+      "response": {
+        "http_status": 200,
+        "state": true,
+        "code": 0,
+        "errno": null,
+        "data_shape": "array",
+        "data_count": 0,
+        "file_id": null,
+        "file_id_encoding": null
+      }
+    },
+    {
+      "operation": "/open/ufile/delete",
+      "fields": {
+        "file_ids": "3581058383895069815",
+        "parent_id": "3581058048954729512"
+      },
+      "observed_at_unix": 1796911619,
+      "response": {
+        "http_status": 200,
+        "state": true,
+        "code": 0,
+        "errno": null,
+        "data_shape": "array",
+        "data_count": 0,
+        "file_id": null,
+        "file_id_encoding": null
+      },
+      "recycle_record_id": "3581060009674409511"
+    },
+    {
+      "operation": "/open/rb/revert",
+      "fields": {
+        "tid": "3581060009674409511"
+      },
+      "observed_at_unix": 1796911670,
+      "response": {
+        "http_status": 200,
+        "state": true,
+        "code": 0,
+        "errno": null,
+        "data_shape": "array",
+        "data_count": 0,
+        "file_id": null,
+        "file_id_encoding": null
+      }
+    },
+    {
+      "operation": "/open/ufile/delete",
+      "fields": {
+        "file_ids": "3581058383895069815",
+        "parent_id": "3581058048954729512"
+      },
+      "observed_at_unix": 1796911731,
+      "response": {
+        "http_status": 200,
+        "state": true,
+        "code": 0,
+        "errno": null,
+        "data_shape": "array",
+        "data_count": 0,
+        "file_id": null,
+        "file_id_encoding": null
+      },
+      "recycle_record_id": "3581060960422463131"
+    },
+    {
+      "operation": "/open/rb/del",
+      "fields": {
+        "tid": "3581060960422463131"
+      },
+      "observed_at_unix": 1796911782,
+      "response": {
+        "http_status": 200,
+        "state": true,
+        "code": 0,
+        "errno": null,
+        "data_shape": "array",
+        "data_count": 0,
+        "file_id": null,
+        "file_id_encoding": null
+      }
+    },
+    {
+      "operation": "/open/ufile/update",
+      "fields": {
+        "file_id": "3581058766549812228",
+        "file_name": "vane-missing-20261210-08a7608e4db8a8d0-file-renamed"
+      },
+      "observed_at_unix": 1796911854,
+      "response": {
+        "http_status": 200,
+        "state": true,
+        "code": 0,
+        "errno": null,
+        "data_shape": "object",
+        "data_count": null,
+        "file_id": null,
+        "file_id_encoding": null
+      }
+    },
+    {
+      "operation": "/open/ufile/move",
+      "fields": {
+        "file_ids": "3581058766549812228",
+        "to_cid": "3581058048954729512"
+      },
+      "observed_at_unix": 1796912333,
+      "response": {
+        "http_status": 200,
+        "state": true,
+        "code": 0,
+        "errno": null,
+        "data_shape": "array",
+        "data_count": 0,
+        "file_id": null,
+        "file_id_encoding": null
+      }
+    },
+    {
+      "operation": "/open/ufile/delete",
+      "fields": {
+        "file_ids": "3581058766549812228",
+        "parent_id": "3581058048954729512"
+      },
+      "observed_at_unix": 1796912384,
+      "response": {
+        "http_status": 200,
+        "state": true,
+        "code": 0,
+        "errno": null,
+        "data_shape": "array",
+        "data_count": 0,
+        "file_id": null,
+        "file_id_encoding": null
+      },
+      "recycle_record_id": "3581066427454457214"
+    },
+    {
+      "operation": "/open/rb/revert",
+      "fields": {
+        "tid": "3581066427454457214"
+      },
+      "observed_at_unix": 1796912435,
+      "response": {
+        "http_status": 200,
+        "state": true,
+        "code": 0,
+        "errno": null,
+        "data_shape": "array",
+        "data_count": 0,
+        "file_id": null,
+        "file_id_encoding": null
+      }
+    },
+    {
+      "operation": "/open/ufile/delete",
+      "fields": {
+        "file_ids": "3581058766549812228",
+        "parent_id": "3581058048954729512"
+      },
+      "observed_at_unix": 1796912486,
+      "response": {
+        "http_status": 200,
+        "state": true,
+        "code": 0,
+        "errno": null,
+        "data_shape": "array",
+        "data_count": 0,
+        "file_id": null,
+        "file_id_encoding": null
+      },
+      "recycle_record_id": "3581067284929578497"
+    },
+    {
+      "operation": "/open/rb/del",
+      "fields": {
+        "tid": "3581067284929578497"
+      },
+      "observed_at_unix": 1796912537,
+      "response": {
+        "http_status": 200,
+        "state": true,
+        "code": 0,
+        "errno": null,
+        "data_shape": "array",
+        "data_count": 0,
+        "file_id": null,
+        "file_id_encoding": null
+      }
+    }
+  ],
+  "observations": [
+    {
+      "http_status": 200,
+      "state": true,
+      "code": 0,
+      "errno": null,
+      "data_shape": "object",
+      "data_count": null,
+      "file_id": "3581058383895069815",
+      "file_id_encoding": "string",
+      "label": "directory/present",
+      "query_id": "3581058383895069815",
+      "observed_at_unix": 1796911481,
+      "matching_present_id": true
+    },
+    {
+      "http_status": 200,
+      "state": true,
+      "code": 0,
+      "errno": null,
+      "data_shape": "object",
+      "data_count": null,
+      "file_id": "3581058383895069815",
+      "file_id_encoding": "string",
+      "label": "directory/renamed",
+      "query_id": "3581058383895069815",
+      "observed_at_unix": 1796911527,
+      "matching_present_id": true
+    },
+    {
+      "http_status": 200,
+      "state": true,
+      "code": 0,
+      "errno": null,
+      "data_shape": "object",
+      "data_count": null,
+      "file_id": "3581058383895069815",
+      "file_id_encoding": "string",
+      "label": "directory/moved",
+      "query_id": "3581058383895069815",
+      "observed_at_unix": 1796911578,
+      "matching_present_id": true
+    },
+    {
+      "http_status": 200,
+      "state": false,
+      "code": 430004,
+      "errno": null,
+      "data_shape": "array",
+      "data_count": 0,
+      "file_id": null,
+      "file_id_encoding": null,
+      "label": "directory/trashed",
+      "query_id": "3581058383895069815",
+      "observed_at_unix": 1796911634,
+      "matching_present_id": false,
+      "recycle_record_id": "3581060009674409511"
+    },
+    {
+      "http_status": 200,
+      "state": true,
+      "code": 0,
+      "errno": null,
+      "data_shape": "object",
+      "data_count": null,
+      "file_id": "3581058383895069815",
+      "file_id_encoding": "string",
+      "label": "directory/restored",
+      "query_id": "3581058383895069815",
+      "observed_at_unix": 1796911691,
+      "matching_present_id": true
+    },
+    {
+      "http_status": 200,
+      "state": false,
+      "code": 430004,
+      "errno": null,
+      "data_shape": "array",
+      "data_count": 0,
+      "file_id": null,
+      "file_id_encoding": null,
+      "label": "directory/trashed_again",
+      "query_id": "3581058383895069815",
+      "observed_at_unix": 1796911747,
+      "matching_present_id": false,
+      "recycle_record_id": "3581060960422463131"
+    },
+    {
+      "http_status": 200,
+      "state": false,
+      "code": 430004,
+      "errno": null,
+      "data_shape": "array",
+      "data_count": 0,
+      "file_id": null,
+      "file_id_encoding": null,
+      "label": "directory/purged",
+      "query_id": "3581058383895069815",
+      "observed_at_unix": 1796911798,
+      "matching_present_id": false,
+      "recycle_record_id": "3581060960422463131"
+    },
+    {
+      "http_status": 200,
+      "state": false,
+      "code": 430004,
+      "errno": null,
+      "data_shape": "array",
+      "data_count": 0,
+      "file_id": null,
+      "file_id_encoding": null,
+      "label": "directory/purged_delayed",
+      "query_id": "3581058383895069815",
+      "observed_at_unix": 1796911819,
+      "matching_present_id": false,
+      "recycle_record_id": "3581060960422463131"
+    },
+    {
+      "http_status": 200,
+      "state": true,
+      "code": 0,
+      "errno": null,
+      "data_shape": "object",
+      "data_count": null,
+      "file_id": "3581058766549812228",
+      "file_id_encoding": "string",
+      "label": "file/present",
+      "query_id": "3581058766549812228",
+      "observed_at_unix": 1796911824,
+      "matching_present_id": true
+    },
+    {
+      "http_status": 200,
+      "state": true,
+      "code": 0,
+      "errno": null,
+      "data_shape": "object",
+      "data_count": null,
+      "file_id": "3581058766549812228",
+      "file_id_encoding": "string",
+      "label": "file/renamed",
+      "query_id": "3581058766549812228",
+      "observed_at_unix": 1796912302,
+      "matching_present_id": true
+    },
+    {
+      "http_status": 200,
+      "state": true,
+      "code": 0,
+      "errno": null,
+      "data_shape": "object",
+      "data_count": null,
+      "file_id": "3581058766549812228",
+      "file_id_encoding": "string",
+      "label": "file/moved",
+      "query_id": "3581058766549812228",
+      "observed_at_unix": 1796912348,
+      "matching_present_id": true
+    },
+    {
+      "http_status": 200,
+      "state": false,
+      "code": 430004,
+      "errno": null,
+      "data_shape": "array",
+      "data_count": 0,
+      "file_id": null,
+      "file_id_encoding": null,
+      "label": "file/trashed",
+      "query_id": "3581058766549812228",
+      "observed_at_unix": 1796912399,
+      "matching_present_id": false,
+      "recycle_record_id": "3581066427454457214"
+    },
+    {
+      "http_status": 200,
+      "state": true,
+      "code": 0,
+      "errno": null,
+      "data_shape": "object",
+      "data_count": null,
+      "file_id": "3581058766549812228",
+      "file_id_encoding": "string",
+      "label": "file/restored",
+      "query_id": "3581058766549812228",
+      "observed_at_unix": 1796912451,
+      "matching_present_id": true
+    },
+    {
+      "http_status": 200,
+      "state": false,
+      "code": 430004,
+      "errno": null,
+      "data_shape": "array",
+      "data_count": 0,
+      "file_id": null,
+      "file_id_encoding": null,
+      "label": "file/trashed_again",
+      "query_id": "3581058766549812228",
+      "observed_at_unix": 1796912502,
+      "matching_present_id": false,
+      "recycle_record_id": "3581067284929578497"
+    },
+    {
+      "http_status": 200,
+      "state": false,
+      "code": 430004,
+      "errno": null,
+      "data_shape": "array",
+      "data_count": 0,
+      "file_id": null,
+      "file_id_encoding": null,
+      "label": "file/purged",
+      "query_id": "3581058766549812228",
+      "observed_at_unix": 1796912553,
+      "matching_present_id": false,
+      "recycle_record_id": "3581067284929578497"
+    },
+    {
+      "http_status": 200,
+      "state": false,
+      "code": 430004,
+      "errno": null,
+      "data_shape": "array",
+      "data_count": 0,
+      "file_id": null,
+      "file_id_encoding": null,
+      "label": "file/purged_delayed",
+      "query_id": "3581058766549812228",
+      "observed_at_unix": 1796912573,
+      "matching_present_id": false,
+      "recycle_record_id": "3581067284929578497"
+    }
+  ],
+  "missing_semantics_verified": false,
+  "other_account_control_covered": false,
+  "completed": true,
+  "account_sha256": "f5f981c56556d1df477d31929734065a28df07f3b5547b6998bfb66e57e087cc",
+  "original_root_count": 10,
+  "original_root_sha256": "ef63926b17314a7b2dfb6e0e2cf459b6f0b167808d4008f6abab57e84341a7d7",
+  "samples": {
+    "directory": "3581058383895069815",
+    "file": "3581058766549812228",
+    "container": "3581057480861418885",
+    "parent_a": "3581057737368274858",
+    "parent_b": "3581058048954729512"
+  },
+  "resume": {
+    "previous_stop": "changed sample identity/content mismatch",
+    "verified_at_unix": 1796912297,
+    "retained_source_suffix": ".mkv",
+    "content_fields_match": true,
+    "original_root_preserved": true,
+    "rename_replayed": false,
+    "source_directories_visited": 1
+  },
+  "invalid_token_control": {
+    "http_status": 200,
+    "state": false,
+    "code": 40140123,
+    "errno": null,
+    "data_shape": "array",
+    "data_count": 0,
+    "file_id": null,
+    "file_id_encoding": null
+  },
+  "account_stable": true,
+  "original_root_preserved": true,
+  "finished_at_unix": 1796912603,
+  "retained_empty_container": true
+}

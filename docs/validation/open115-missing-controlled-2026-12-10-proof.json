@@ -1,0 +1,43 @@
+{
+  "report_sha256": "f17ab4ea38c8e237cb130683d629093b0b2dd7d1a8b9c9522fe42586f8428919",
+  "first_report_sha256": "246e3ec0f4c6b33b692303223a51d3cfc851f609ad284ef94b0da6ba7519c8c8",
+  "resume_readback": {
+    "account_stable": true,
+    "original_root_preserved": true,
+    "container_member_ids": [
+      "3581057737368274858",
+      "3581058048954729512"
+    ],
+    "parent_a_member_ids": [
+      "3581058766549812228"
+    ],
+    "parent_b_empty": true,
+    "source_found": true,
+    "source_directories_visited": 1,
+    "file_id": "3581058766549812228",
+    "file_name_matches_request": false,
+    "file_name_has_request_prefix": true,
+    "name_suffix_after_request": ".mkv",
+    "source_field_matches": {
+      "kind": true,
+      "size": true,
+      "sha1": true,
+      "available": true,
+      "complete": true
+    },
+    "file_complete": "1",
+    "source_complete": "1",
+    "source_extension": ".mkv",
+    "file_name_sha256": "08a3c75fbe532588f90ef5c063c666cf8f9489be2fe6f0645d35c35eca44c71f"
+  },
+  "private_credential_cleanup": {
+    "token_removed": true,
+    "private_directory_removed": true,
+    "metadata_removed": true
+  },
+  "resumed_tool_sha256": "aa5a416a4732e3aa5af28ac0383da8cbe9bcb0042b2e42ab2384d9a8db8daa08",
+  "partial_receipts_preserved": true,
+  "partial_observations_preserved": true,
+  "controlled_mock_tests": 16,
+  "related_offline_tests": 38
+}
