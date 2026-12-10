@@ -1,10 +1,12 @@
-//! `vane-core` — domain core for Vane.
+//! `vane-core` — shared primitives and process configuration for Vane.
 //!
 //! Holds shared identifiers and primitive state enums (`as_str()` /
 //! `FromStr`), the static
 //! configuration model, AEAD helpers, `.strm` URL construction/parsing, path
-//! sanitisation. Account entities, quotas and credential ports belong to cloud. Zero HTTP / DB coupling
-//! (AGENTS.md §2, docs/architecture.md §1.3).
+//! sanitisation, node/session primitives and checked resource policies.
+//! Account and credential entities belong to cloud; task/file entities and
+//! materialization rules belong to library. No HTTP / DB coupling
+//! (AGENTS.md §2, docs/architecture.md).
 
 pub mod admin_session;
 pub mod alert;

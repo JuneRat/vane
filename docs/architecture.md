@@ -93,3 +93,5 @@ R3 第九批增加[旧备份恢复后的写入准入](recovery-admission.md)。�
 模块的业务状态与资格分别由 cloud、library、organizer、media 拥有，sync/db 提供基础设施适配，jobs 管理容量与执行生命周期，server 装配 HTTP 与进程服务。新键重试使用原请求身份快照、原目录 ID 和选项，来源专属处置见[管理契约](library-requests.md#管理闭环与原目标重试)。
 
 旧运行、暂存、未决文件意向和整理日志不会随入口清理被删除或自动转成新请求。精确映射、已观察真实实例对象和回退顺序见[原型交付方案](prototype-delivery.md)。旧六 Crate 图与旧模式入口说明仅作为历史基线；现行精确依赖仍由 workspace DAG 门禁核对。
+
+2026-12-10 对 sync pipeline/materialize、server library/organizer 装配与共享 core 的[具名边界核查](validation/module-boundaries-2026-12-10.md)确认这些链路调用现行领域规则，保留有效适配与恢复依据；本批修正旧章节及引擎归属注释，未改变依赖边或业务资格。

@@ -1,13 +1,15 @@
-//! `vane-sync` — netdisk-to-local synchronisation engine for Vane.
+//! `vane-sync` — listing, storage and managed-file adapters for Vane library work.
 //!
-//! Implements the bounded BFS full scan with page-level checkpoints, the
-//! eight-step pipeline, write-ahead intents, non-clobbering moves, the
-//! four-gate delete budget, POSIX atomic writes under `dirfd`, the delete
-//! approval executor and the debounced media-server refresh notifications
-//! (docs/architecture.md §6, docs/database.md §4).
+//! Library owns fixed-request admission, completion/recovery qualification,
+//! task/file entities and materialization orchestration. This crate supplies
+//! bounded listings with page checkpoints, PostgreSQL observations, task locks,
+//! write-ahead file effects and POSIX atomic operations under `dirfd`. Explicit
+//! repair and delete approval retain their current-ownership checks; historical
+//! run constructors are restricted to test hooks. See docs/library-requests.md
+//! and docs/library-materialization.md for the current contracts.
 //!
-//! Boundaries (AGENTS.md §2): depends on `vane-core`, `vane-db` and
-//! `vane-drivers` and shared business ports. Token refresh belongs to `vane-cloud`:
+//! Boundaries (AGENTS.md §2): adapts library ports using shared core primitives,
+//! db/drivers, cloud access and jobs capacity. Token refresh belongs to cloud:
 //! the engine obtains credentials through [`CredentialSource`] and asks it
 //! again on `AuthExpired`. No HTTP call is ever issued inside an open
 //! database transaction.

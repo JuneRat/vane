@@ -1,4 +1,4 @@
-# Vane virtual workspace (docs/architecture.md §1.3).
+# Vane virtual workspace (docs/architecture.md, current module boundaries).
 #
 # - `resolver = "3"` is the Edition 2024 resolver; declared explicitly so the
 #   member crates inherit feature unification and target-specific behaviour.

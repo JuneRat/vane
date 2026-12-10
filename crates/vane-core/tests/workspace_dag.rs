@@ -1,4 +1,4 @@
-//! Workspace DAG guard (AGENTS.md §2, docs/architecture.md §1.3).
+//! Current workspace DAG guard (AGENTS.md §2, docs/architecture.md).
 //!
 //! Runs `cargo metadata --no-deps` and asserts that every member crate depends
 //! only on the internal crates the architecture allows, so a reverse or
