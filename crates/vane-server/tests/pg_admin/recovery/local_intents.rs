@@ -7,7 +7,7 @@ use vane_library::{
     materialize::{FileTransition, MaterializationPolicy},
 };
 
-async fn intent(
+pub(super) async fn intent(
     pool: &PgPool,
     binding: (TaskId, AccountId),
     id: &str,
@@ -59,7 +59,7 @@ async fn intent(
     }
     media_files::get(pool, file.id()).await.unwrap().unwrap()
 }
-fn owned(fx: &Fixture, file: &MediaFile) -> Vec<u8> {
+pub(super) fn owned(fx: &Fixture, file: &MediaFile) -> Vec<u8> {
     let p = fx.app.engine.policy();
     match vane_library::materialize::fingerprint_for_row::<vane_sync::SyncError>(
         &MaterializationPolicy {
@@ -74,7 +74,7 @@ fn owned(fx: &Fixture, file: &MediaFile) -> Vec<u8> {
         _ => b"hello".to_vec(),
     }
 }
-async fn file_review(fx: &Fixture, id: MediaFileId) -> serde_json::Value {
+pub(super) async fn file_review(fx: &Fixture, id: MediaFileId) -> serde_json::Value {
     let (status, value) = admin_call(
         fx.app.clone(),
         "POST",
@@ -89,7 +89,7 @@ async fn file_review(fx: &Fixture, id: MediaFileId) -> serde_json::Value {
 fn disposition(review: &serde_json::Value, action: &str) -> serde_json::Value {
     json!({"epoch":review["review"]["epoch"],"evidence_hash":review["evidence_hash"],"action":action,"acknowledge_current_state":true})
 }
-async fn settle(
+pub(super) async fn settle(
     fx: &Fixture,
     id: MediaFileId,
     review: &serde_json::Value,
@@ -105,7 +105,7 @@ async fn settle(
     .await;
     (status, value)
 }
-async fn facts(pool: &PgPool, id: MediaFileId) -> serde_json::Value {
+pub(super) async fn facts(pool: &PgPool, id: MediaFileId) -> serde_json::Value {
     sqlx::query_scalar("SELECT to_jsonb(f)-'status'-'local_rel_path'-'pending_target_path'-'row_version'-'updated_at' FROM media_files f WHERE id=$1")
         .bind(id.as_uuid()).fetch_one(pool).await.unwrap()
 }

@@ -43,3 +43,5 @@ format 2 drill 在创建 Docker 对象前核对完整数据盘清单。清单路
 drill 不准备新 epoch、不重新授权、不执行归档/结算，也不开放后台。实际恢复必须按[恢复顺序](recovery-admission.md#恢复顺序)生成并保存新的 restore-id，在启动前持久准备；备份里的旧 held/proof 继续作为历史。新代次需 fresh 同身份授权和当前文件核验，接续原准备或历史终态，再单独核验并明确开放。已有部分尝试保留，旧确认不能重放。媒体目录绑定和播放仍需配套验证。
 
 工具回归见[成套备份验证](validation/recovery-paired-backup-2026-12-10.md)，实际 12 场景、新 ID/授权/接续/开放与固定候选见[成套恢复验证](validation/recovery-paired-restore-2026-12-10.md)。它不代表真实网盘、NAS 或真实实例切换通过。
+
+配套媒体树的复制、新根/文件对象、未决本地登记、凭据接续及重新开放另见[媒体联合恢复验证](validation/recovery-paired-media-2026-12-10.md)。这是小样本隔离验证；媒体盘仍独立快照，不纳入公共 `/data` 备份入口。

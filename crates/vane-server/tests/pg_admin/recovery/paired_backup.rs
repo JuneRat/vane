@@ -22,7 +22,13 @@ enum Stage {
     Completed,
 }
 
-fn command(operation: &str, pool: &PgPool, work: &Path, image: &str, spec: &str) -> Command {
+pub(super) fn command(
+    operation: &str,
+    pool: &PgPool,
+    work: &Path,
+    image: &str,
+    spec: &str,
+) -> Command {
     let mut command = Command::new("python3");
     command
         .arg(concat!(
@@ -48,7 +54,7 @@ fn command(operation: &str, pool: &PgPool, work: &Path, image: &str, spec: &str)
     }
     command
 }
-fn success(output: Output) {
+pub(super) fn success(output: Output) {
     assert!(
         output.status.success(),
         "{}",
@@ -85,7 +91,7 @@ fn confirm(result: &serde_json::Value) -> serde_json::Value {
     json!({"epoch":result["review"]["epoch"],"evidence_hash":result["evidence_hash"],"action":"supersede_by_reauthorization","acknowledge_current_state":true})
 }
 #[derive(Debug, PartialEq)]
-struct SavedFile {
+pub(super) struct SavedFile {
     bytes: Vec<u8>,
     device: u64,
     inode: u64,
@@ -94,7 +100,7 @@ struct SavedFile {
     mtime: (i64, i64),
     ctime: (i64, i64),
 }
-fn files(path: &Path) -> BTreeMap<String, SavedFile> {
+pub(super) fn files(path: &Path) -> BTreeMap<String, SavedFile> {
     std::fs::read_dir(path)
         .unwrap()
         .map(|entry| {
@@ -115,7 +121,7 @@ fn files(path: &Path) -> BTreeMap<String, SavedFile> {
         })
         .collect()
 }
-async fn business(pool: &PgPool) -> serde_json::Value {
+pub(super) async fn business(pool: &PgPool) -> serde_json::Value {
     sqlx::query_scalar("SELECT jsonb_build_object('accounts',(SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM accounts a),'identities',(SELECT jsonb_agg(to_jsonb(i) ORDER BY account_id) FROM account_115_identities i),'quotas',(SELECT jsonb_agg(to_jsonb(q) ORDER BY account_id) FROM account_quota_states q),'tasks',(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM sync_tasks t),'runs',(SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM sync_runs r),'requests',(SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM library_requests r),'files',(SELECT jsonb_agg(to_jsonb(f) ORDER BY id) FROM media_files f),'proofs',(SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM credential_recovery_authorizations p),'preparations',(SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM credential_recovery_preparations p),'attempts',(SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM credential_recovery_archive_attempts a),'completions',(SELECT jsonb_agg(to_jsonb(c) ORDER BY id) FROM credential_recovery_completions c),'migrations',(SELECT jsonb_agg(to_jsonb(m) ORDER BY version) FROM _sqlx_migrations m))")
         .fetch_one(pool).await.unwrap()
 }

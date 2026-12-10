@@ -18,6 +18,8 @@ mod credential_management;
 mod local_intents;
 #[path = "recovery/paired_backup.rs"]
 mod paired_backup;
+#[path = "recovery/paired_media.rs"]
+mod paired_media;
 #[path = "recovery/restore_identity.rs"]
 mod restore_identity;
 

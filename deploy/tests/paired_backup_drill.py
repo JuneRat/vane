@@ -18,7 +18,7 @@ import backup
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("create", "restore", "prepare", "verify"))
+    parser.add_argument("operation", choices=("create", "restore", "prepare", "verify", "snapshot-media", "restore-media"))
     parser.add_argument("--container", required=True)
     parser.add_argument("--database", required=True)
     parser.add_argument("--image", required=True)
@@ -33,7 +33,17 @@ def main():
     os.umask(0o077)
     backup.PG = ["docker", "exec", "-i", "-e", "PGUSER=vane_fixture", "-e",
                  "PGDATABASE=" + args.database, args.container]
-    if args.operation == "create":
+    if args.operation == "snapshot-media":
+        if args.source is None or args.source.resolve() != (args.work / "media").resolve():
+            raise ValueError("only the fixed test media root can be snapshotted")
+        with backup.Snapshot(args.source) as source:
+            source.copy(args.work / "media-snapshot")
+            source.inspect()
+    elif args.operation == "restore-media":
+        with backup.Snapshot(args.work / "media-snapshot") as source:
+            source.copy(args.work / "media")
+            source.inspect()
+    elif args.operation == "create":
         frozen = args.work / "snapshot"
         with backup.Snapshot(args.source) as source:
             source.copy(frozen)
