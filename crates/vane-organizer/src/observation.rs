@@ -177,7 +177,7 @@ impl<R: DirectoryReader> CompleteScan<R> {
             plan,
             Some(subject.journal()),
             subject.after(),
-            subject.current_directory(),
+            Some(subject),
         )
         .await
     }
@@ -187,7 +187,7 @@ impl<R: DirectoryReader> CompleteScan<R> {
         plan: &OrganizerPlan,
         journal: Option<&ExecutionJournal>,
         after: bool,
-        current_directory: Option<&str>,
+        review_subject: Option<&crate::ReviewSubject>,
     ) -> Result<ExecutionWorld, ObservationWorldError<R::Error>> {
         let b = plan
             .snapshot()
@@ -242,11 +242,11 @@ impl<R: DirectoryReader> CompleteScan<R> {
                     let known = expected
                         .get(&id)
                         .ok_or(OrganizerError::ExecutionFactsChanged)?;
-                    let mut identity = known.clone();
-                    if current_directory == Some(id.as_str()) {
-                        identity.name = f.name.clone();
-                    }
-                    if !known.is_dir || !f.valid() || !identity.matches(&f, false) {
+                    let matches = match review_subject {
+                        Some(subject) => subject.directory_matches(&id, known, &f),
+                        None => known.is_dir && f.valid() && known.matches(&f, false),
+                    };
+                    if !matches {
                         return Err(OrganizerError::ExecutionFactsChanged.into());
                     }
                     queue.push_back(id.clone());
@@ -758,6 +758,193 @@ mod tests {
             );
         }
     }
+    fn world_reader(world: &ExecutionWorld) -> Reader {
+        let mut rows: BTreeMap<String, Vec<FileEntry>> = BTreeMap::from([
+            ("10".into(), vec![]),
+            ("20".into(), vec![]),
+            ("90".into(), vec![]),
+        ]);
+        for (id, f) in world {
+            if f.is_dir {
+                rows.entry(id.clone()).or_default();
+            }
+            let mut e = entry(id, &f.parent_id, &f.name, f.is_dir);
+            e.size_bytes = f.size_bytes.parse().unwrap();
+            e.sha1 = f
+                .sha1
+                .as_ref()
+                .map(|s| vane_core::ids::Sha1Hex::new(s).unwrap());
+            rows.entry(f.parent_id.clone()).or_default().push(e);
+        }
+        Reader(Mutex::new(
+            rows.into_iter()
+                .map(|(id, rows)| ((id, 0), page(rows.clone(), rows.len() as u64, None)))
+                .collect(),
+        ))
+    }
+
+    #[tokio::test]
+    async fn directory_location_scan_uses_original_parents_and_verified_identity_before_candidate_reads()
+     {
+        let original = world_plan(true);
+        let mut entries = original.snapshot().entries.clone();
+        let mut extra = entries.iter().find(|e| !e.is_dir).unwrap().clone();
+        extra.file_id = "41".into();
+        extra.parent_id = "10".into();
+        extra.name = "XYZ-456.mp4".into();
+        extra.relative_path = extra.name.clone();
+        entries.push(extra);
+        let plan = crate::OrganizerEngine::new(original.snapshot().config.clone())
+            .unwrap()
+            .plan(
+                entries,
+                vec!["Existing".into()],
+                original.snapshot().binding.clone(),
+            )
+            .unwrap();
+        for prefix in [false, true] {
+            for receipt in [false, true] {
+                let mut journal = unknown_directory(&plan, if prefix { true } else { receipt });
+                let candidate = if prefix {
+                    journal
+                        .observe_after(&journal.expected(true).unwrap())
+                        .unwrap();
+                    while !matches!(
+                        journal.current(),
+                        Some(crate::ExecutionCommand::CreateDirectory { .. })
+                    ) {
+                        journal.dispatch().unwrap();
+                        journal.receipt(None).unwrap();
+                        journal
+                            .observe_after(&journal.expected(true).unwrap())
+                            .unwrap();
+                    }
+                    journal.dispatch().unwrap();
+                    if receipt {
+                        journal.receipt(Some("81".into())).unwrap();
+                    }
+                    "81"
+                } else {
+                    "80"
+                };
+                let options = crate::ReviewOptions {
+                    mode: crate::ReviewMode::CurrentDirectoryLocation,
+                    directory: (!receipt).then_some(candidate),
+                };
+                let subject = crate::ExecutionReview::qualify_options(&journal, options).unwrap();
+                for parent in ["10", "20", "30", "80", "90", "999"] {
+                    let mut world = subject.journal().expected(true).unwrap();
+                    let f = world.get_mut(candidate).unwrap();
+                    f.parent_id = parent.into();
+                    f.name = "Current empty directory".into();
+                    let mut scan = CompleteScan::new(world_reader(&world));
+                    let observed = scan.review_world(&plan, &subject).await;
+                    let allowed =
+                        matches!(parent, "10" | "20" | "30") || (prefix && parent == "80");
+                    let checked = observed.ok().and_then(|w| {
+                        let at = time::OffsetDateTime::UNIX_EPOCH;
+                        crate::ExecutionReview::observe_current_directory_location(
+                            &journal,
+                            crate::enums::OrganizerExecutionEnvironment::Open115,
+                            4,
+                            crate::ObservedWorld::new(w, at, at).unwrap(),
+                            options.directory,
+                        )
+                        .ok()
+                    });
+                    assert_eq!(checked.is_some(), allowed, "{prefix}/{receipt}/{parent}");
+                    let unread = scan.reader.0.lock().unwrap();
+                    assert!(
+                        unread.contains_key(&("90".into(), 0)),
+                        "existing archive remains unread"
+                    );
+                    assert_eq!(
+                        !unread.contains_key(&(candidate.into(), 0)),
+                        allowed,
+                        "candidate must first be found within the authorized parent scope"
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn directory_location_scan_rejects_changed_parent_identity_and_incomplete_empty_candidates()
+     {
+        let plan = world_plan(true);
+        let journal = unknown_directory(&plan, false);
+        let options = crate::ReviewOptions {
+            mode: crate::ReviewMode::CurrentDirectoryLocation,
+            directory: Some("80"),
+        };
+        let subject = crate::ExecutionReview::qualify_options(&journal, options).unwrap();
+        let mut world = subject.journal().expected(true).unwrap();
+        world.get_mut("80").unwrap().parent_id = "30".into();
+        for change in 0..7 {
+            let mut bad = world.clone();
+            match change {
+                0 => bad.get_mut("30").unwrap().name = "replacement".into(),
+                1 => bad.get_mut("80").unwrap().is_dir = false,
+                2 => bad.get_mut("80").unwrap().size_bytes = "1".into(),
+                3 => bad.get_mut("80").unwrap().sha1 = Some("b".repeat(40)),
+                4 => {
+                    let mut extra = bad["40"].clone();
+                    extra.parent_id = "80".into();
+                    bad.insert("99".into(), extra);
+                }
+                _ => {}
+            }
+            let mut scan = CompleteScan::new(world_reader(&bad));
+            scan.reader
+                .0
+                .lock()
+                .unwrap()
+                .entry(("80".into(), 0))
+                .or_insert_with(|| page(vec![], 0, None));
+            if change == 5 {
+                scan.reader
+                    .0
+                    .lock()
+                    .unwrap()
+                    .insert(("80".into(), 0), page(vec![], 1, None));
+            }
+            if change == 6 {
+                scan.pages = MAX_OBSERVATION_PAGES - 3;
+            }
+            let observed = scan.review_world(&plan, &subject).await;
+            if let Ok(world) = observed {
+                let at = time::OffsetDateTime::UNIX_EPOCH;
+                assert!(
+                    crate::ExecutionReview::observe_current_directory_location(
+                        &journal,
+                        crate::enums::OrganizerExecutionEnvironment::Open115,
+                        4,
+                        crate::ObservedWorld::new(world, at, at).unwrap(),
+                        options.directory
+                    )
+                    .is_err()
+                );
+            }
+            assert!(
+                scan.reader
+                    .0
+                    .lock()
+                    .unwrap()
+                    .contains_key(&("90".into(), 0))
+            );
+            if [0, 1, 2, 3, 6].contains(&change) {
+                assert!(
+                    scan.reader
+                        .0
+                        .lock()
+                        .unwrap()
+                        .contains_key(&("80".into(), 0)),
+                    "{change}"
+                );
+            }
+        }
+    }
+
     #[tokio::test]
     async fn complete_scan_binds_nested_topology_and_exact_large_byte_counts() {
         let input = reader(vec![

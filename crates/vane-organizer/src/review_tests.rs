@@ -433,5 +433,7 @@ fn review_restore_rejects_forged_bindings_layout_and_times() {
 
 #[path = "review_directory_tests.rs"]
 mod directory;
+#[path = "review_directory_location_tests.rs"]
+mod directory_location;
 #[path = "review_service_tests.rs"]
 mod service;

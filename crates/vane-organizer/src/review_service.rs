@@ -181,6 +181,15 @@ impl<'a> ReviewService<'a> {
                 observed,
                 options.directory,
             )?,
+            ReviewMode::CurrentDirectoryLocation => {
+                ExecutionReview::observe_current_directory_location(
+                    execution.journal(),
+                    execution.environment(),
+                    execution.revision(),
+                    observed,
+                    options.directory,
+                )?
+            }
         })
     }
     pub async fn preview(

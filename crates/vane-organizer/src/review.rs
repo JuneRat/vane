@@ -3,7 +3,7 @@ use crate::enums::{
     OrganizerExecutionEnvironment as Environment, OrganizerExecutionStatus as Status,
     OrganizerStepStatus as StepStatus,
 };
-use crate::{ExecutionCommand, ExecutionJournal, ExecutionWorld, model::digest};
+use crate::{ExecutionCommand, ExecutionFact, ExecutionJournal, ExecutionWorld, model::digest};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -14,6 +14,7 @@ pub enum ReviewPosition {
     After,
     CurrentLocation,
     CurrentDirectory,
+    CurrentDirectoryLocation,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +24,7 @@ pub enum ReviewMode {
     PlannedLayout,
     CurrentLocation,
     CurrentDirectory,
+    CurrentDirectoryLocation,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -107,6 +109,12 @@ pub struct ObservedWorld {
 pub struct ReviewSubject {
     journal: ExecutionJournal,
     current_directory: Option<String>,
+    directory_scope: DirectoryReviewScope,
+}
+enum DirectoryReviewScope {
+    Planned,
+    OriginalParent,
+    ScannedParents,
 }
 impl ReviewSubject {
     pub fn journal(&self) -> &ExecutionJournal {
@@ -114,6 +122,29 @@ impl ReviewSubject {
     }
     pub(crate) fn current_directory(&self) -> Option<&str> {
         self.current_directory.as_deref()
+    }
+    /// Candidate traversal is authorized only by the original checked journal.
+    pub(crate) fn directory_matches(
+        &self,
+        id: &str,
+        known: &ExecutionFact,
+        observed: &ExecutionFact,
+    ) -> bool {
+        let mut identity = known.clone();
+        if self.current_directory() == Some(id) {
+            match self.directory_scope {
+                DirectoryReviewScope::Planned => return false,
+                DirectoryReviewScope::OriginalParent => {}
+                DirectoryReviewScope::ScannedParents => {
+                    if !self.journal.permits_review_parent(&observed.parent_id) {
+                        return false;
+                    }
+                    identity.parent_id = observed.parent_id.clone();
+                }
+            }
+            identity.name = observed.name.clone();
+        }
+        known.is_dir && observed.is_dir && observed.valid() && identity.matches(observed, false)
     }
     pub(crate) fn after(&self) -> bool {
         !matches!(
@@ -277,16 +308,20 @@ impl ExecutionReview {
                 return Err(ReviewError::InvalidIdentity);
             }
         }
-        if options.mode == ReviewMode::CurrentDirectory
-            && !matches!(
-                journal.current(),
-                Some(ExecutionCommand::CreateDirectory { .. })
-            )
-        {
+        if matches!(
+            options.mode,
+            ReviewMode::CurrentDirectory | ReviewMode::CurrentDirectoryLocation
+        ) && !matches!(
+            journal.current(),
+            Some(ExecutionCommand::CreateDirectory { .. })
+        ) {
             return Err(ReviewError::Ineligible);
         }
         let subject = Self::scan_subject(journal, options.directory)?;
-        let current_directory = if options.mode == ReviewMode::CurrentDirectory {
+        let current_directory = if matches!(
+            options.mode,
+            ReviewMode::CurrentDirectory | ReviewMode::CurrentDirectoryLocation
+        ) {
             Some(
                 subject.snapshot().steps[Self::index(journal)?]
                     .created_id
@@ -299,6 +334,11 @@ impl ExecutionReview {
         Ok(ReviewSubject {
             journal: subject,
             current_directory,
+            directory_scope: match options.mode {
+                ReviewMode::CurrentDirectory => DirectoryReviewScope::OriginalParent,
+                ReviewMode::CurrentDirectoryLocation => DirectoryReviewScope::ScannedParents,
+                _ => DirectoryReviewScope::Planned,
+            },
         })
     }
 
@@ -310,16 +350,49 @@ impl ExecutionReview {
         observation: ObservedWorld,
         directory: Option<&str>,
     ) -> Result<Self, ReviewError> {
-        if revision < 0 {
-            return Err(ReviewError::InvalidSnapshot);
-        }
-        let subject = Self::qualify_options(
+        Self::observe_directory(
             journal,
+            environment,
+            revision,
+            observation,
             ReviewOptions {
                 mode: ReviewMode::CurrentDirectory,
                 directory,
             },
-        )?;
+        )
+    }
+
+    /// Accept the empty candidate only within the original checked parent scope.
+    pub fn observe_current_directory_location(
+        journal: &ExecutionJournal,
+        environment: Environment,
+        revision: i64,
+        observation: ObservedWorld,
+        directory: Option<&str>,
+    ) -> Result<Self, ReviewError> {
+        Self::observe_directory(
+            journal,
+            environment,
+            revision,
+            observation,
+            ReviewOptions {
+                mode: ReviewMode::CurrentDirectoryLocation,
+                directory,
+            },
+        )
+    }
+
+    fn observe_directory(
+        journal: &ExecutionJournal,
+        environment: Environment,
+        revision: i64,
+        observation: ObservedWorld,
+        options: ReviewOptions<'_>,
+    ) -> Result<Self, ReviewError> {
+        if revision < 0 {
+            return Err(ReviewError::InvalidSnapshot);
+        }
+        let subject = Self::qualify_options(journal, options)?;
         let id = subject
             .current_directory()
             .ok_or(ReviewError::NeedsDirectoryIdentity)?;
@@ -329,9 +402,10 @@ impl ExecutionReview {
             .map_err(|_| ReviewError::InvalidSnapshot)?;
         let original = expected.get_mut(id).ok_or(ReviewError::InvalidSnapshot)?;
         let observed = observation.world.get(id).ok_or(ReviewError::WorldChanged)?;
-        if !observed.is_dir || !observed.valid() {
+        if !subject.directory_matches(id, original, observed) {
             return Err(ReviewError::WorldChanged);
         }
+        original.parent_id = observed.parent_id.clone();
         original.name = observed.name.clone();
         if expected.len() != observation.world.len()
             || expected.iter().any(|(id, fact)| {
@@ -345,7 +419,11 @@ impl ExecutionReview {
             return Err(ReviewError::WorldChanged);
         }
         Ok(Self(ReviewSnapshot {
-            version: 3,
+            version: if options.mode == ReviewMode::CurrentDirectoryLocation {
+                4
+            } else {
+                3
+            },
             execution_id: journal.snapshot().execution_id.clone(),
             preview_run_id: journal.snapshot().preview_run_id.clone(),
             rule_id: journal.snapshot().rule_id.clone(),
@@ -353,10 +431,14 @@ impl ExecutionReview {
             revision,
             journal_hash: journal.hash().map_err(|_| ReviewError::InvalidSnapshot)?,
             step: u32::try_from(Self::index(journal)?).map_err(|_| ReviewError::InvalidSnapshot)?,
-            position: ReviewPosition::CurrentDirectory,
+            position: if options.mode == ReviewMode::CurrentDirectoryLocation {
+                ReviewPosition::CurrentDirectoryLocation
+            } else {
+                ReviewPosition::CurrentDirectory
+            },
             directory: Some(ReviewedDirectory {
                 id: id.into(),
-                source: if directory.is_some() {
+                source: if options.directory.is_some() {
                     DirectoryIdentitySource::Operator
                 } else {
                     DirectoryIdentitySource::Receipt
@@ -454,6 +536,12 @@ impl ExecutionReview {
             (1, ReviewPosition::Before | ReviewPosition::After, None, _)
                 | (2, ReviewPosition::CurrentLocation, Some(_), None)
                 | (3, ReviewPosition::CurrentDirectory, Some(_), Some(_))
+                | (
+                    4,
+                    ReviewPosition::CurrentDirectoryLocation,
+                    Some(_),
+                    Some(_)
+                )
         ) || snapshot.execution_id != journal.snapshot().execution_id
             || snapshot.preview_run_id != journal.snapshot().preview_run_id
             || snapshot.rule_id != journal.snapshot().rule_id
@@ -474,10 +562,15 @@ impl ExecutionReview {
             ReviewPosition::Before => journal.expected(false),
             ReviewPosition::After => subject.expected(true),
             ReviewPosition::CurrentLocation => journal.expected(false),
-            ReviewPosition::CurrentDirectory => subject.expected(true),
+            ReviewPosition::CurrentDirectory | ReviewPosition::CurrentDirectoryLocation => {
+                subject.expected(true)
+            }
         }
         .map_err(|_| ReviewError::InvalidSnapshot)?;
-        if snapshot.position == ReviewPosition::CurrentDirectory {
+        if matches!(
+            snapshot.position,
+            ReviewPosition::CurrentDirectory | ReviewPosition::CurrentDirectoryLocation
+        ) {
             if snapshot.observed_mtime.is_some() {
                 return Err(ReviewError::InvalidSnapshot);
             }
@@ -527,7 +620,15 @@ impl ExecutionReview {
             snapshot.observed_started_at,
             snapshot.observed_finished_at,
         )?;
-        let restored = if snapshot.position == ReviewPosition::CurrentDirectory {
+        let restored = if snapshot.position == ReviewPosition::CurrentDirectoryLocation {
+            Self::observe_current_directory_location(
+                journal,
+                environment,
+                revision,
+                observed,
+                directory,
+            )?
+        } else if snapshot.position == ReviewPosition::CurrentDirectory {
             Self::observe_current_directory(journal, environment, revision, observed, directory)?
         } else if snapshot.position == ReviewPosition::CurrentLocation {
             Self::observe_current_location(journal, environment, revision, observed)?
@@ -548,6 +649,7 @@ impl ExecutionReview {
             ReviewPosition::Before | ReviewPosition::After => ReviewMode::PlannedLayout,
             ReviewPosition::CurrentLocation => ReviewMode::CurrentLocation,
             ReviewPosition::CurrentDirectory => ReviewMode::CurrentDirectory,
+            ReviewPosition::CurrentDirectoryLocation => ReviewMode::CurrentDirectoryLocation,
         }
     }
     pub fn operator_directory(&self) -> Option<&str> {

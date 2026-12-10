@@ -210,6 +210,15 @@ fn fixture<'a>(project: &'a Project<'a>, label: &str) -> JournalFixture<'a> {
 }
 
 fn fixture_in<'a>(project: &'a Project<'a>, label: &str, schema: i64) -> JournalFixture<'a> {
+    fixture_with_scope(project, label, schema, false)
+}
+
+fn fixture_with_scope<'a>(
+    project: &'a Project<'a>,
+    label: &str,
+    schema: i64,
+    scoped: bool,
+) -> JournalFixture<'a> {
     let account = project.rows("accounts")[0]["id"]
         .as_str()
         .unwrap()
@@ -249,9 +258,46 @@ fn fixture_in<'a>(project: &'a Project<'a>, label: &str, schema: i64) -> Journal
         sha1: Some("a".repeat(40)),
         mtime: None,
     };
+    let mut entries = vec![entry];
+    let mut target_names = Vec::new();
+    if scoped {
+        let mut extra = entries[0].clone();
+        extra.file_id = "101".into();
+        extra.name = "XYZ-456.mp4".into();
+        extra.relative_path = extra.name.clone();
+        entries.push(extra);
+        entries.push(InputEntry {
+            file_id: "30".into(),
+            parent_id: "10".into(),
+            name: "Scanned".into(),
+            relative_path: "Scanned".into(),
+            is_dir: true,
+            size_bytes: "0".into(),
+            sha1: None,
+            mtime: None,
+        });
+        target_names.push("Existing".into());
+    }
+    let mut baseline = entries
+        .iter()
+        .map(|e| (e.file_id.clone(), ExecutionFact::from_input(e)))
+        .collect::<vane_organizer::ExecutionWorld>();
+    if scoped {
+        baseline.insert(
+            "80".into(),
+            ExecutionFact {
+                parent_id: "20".into(),
+                name: "Existing".into(),
+                is_dir: true,
+                size_bytes: "0".into(),
+                sha1: None,
+                mtime: None,
+            },
+        );
+    }
     let plan = OrganizerEngine::new(rule.params().config.clone())
         .unwrap()
-        .plan(vec![entry.clone()], vec![], Some(rule.binding().unwrap()))
+        .plan(entries, target_names, Some(rule.binding().unwrap()))
         .unwrap();
     let preview = Uuid::now_v7();
     let journal = ExecutionJournal::new(
@@ -263,7 +309,7 @@ fn fixture_in<'a>(project: &'a Project<'a>, label: &str, schema: i64) -> Journal
             .filter(|item| item.status() == ItemStatus::Ready)
             .map(|item| item.item_id().to_owned())
             .collect(),
-        [(entry.file_id.clone(), ExecutionFact::from_input(&entry))].into(),
+        baseline,
     )
     .unwrap();
     let params = rule.params();
@@ -531,33 +577,57 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
         }
     }
     let mut directory_cases = Vec::new();
-    for receipt in [false, true] {
-        let mut current = fixture(&project, &format!("directory-{receipt}"));
-        current.start();
-        current.transition(|journal| journal.dispatch().unwrap());
-        if receipt {
-            current.transition(|journal| journal.receipt(Some("901".into())).unwrap());
+    for location in [false, true] {
+        for receipt in [false, true] {
+            let mut current = fixture_with_scope(
+                &project,
+                &format!("directory-{location}-{receipt}"),
+                22,
+                location,
+            );
+            current.start();
+            if location {
+                current.complete_current();
+                while !matches!(
+                    current.journal.current(),
+                    Some(ExecutionCommand::CreateDirectory { .. })
+                ) {
+                    current.complete_current();
+                }
+            }
+            current.transition(|journal| journal.dispatch().unwrap());
+            if receipt {
+                current.transition(|journal| journal.receipt(Some("901".into())).unwrap());
+            }
+            current.cancel();
+            current.retain_claims();
+            let mut world =
+                ExecutionReview::scan_subject(&current.journal, (!receipt).then_some("901"))
+                    .unwrap()
+                    .expected(true)
+                    .unwrap();
+            world.get_mut("901").unwrap().name = "reviewed-directory".into();
+            let now = OffsetDateTime::now_utc();
+            if location {
+                world.get_mut("901").unwrap().parent_id = if receipt { "900" } else { "30" }.into();
+            }
+            let observe = if location {
+                ExecutionReview::observe_current_directory_location
+            } else {
+                ExecutionReview::observe_current_directory
+            };
+            let review = observe(
+                &current.journal,
+                Environment::Open115,
+                current.revision,
+                ObservedWorld::new(world, now, now).unwrap(),
+                (!receipt).then_some("901"),
+            )
+            .unwrap();
+            assert_eq!(review.snapshot().version, if location { 4 } else { 3 });
+            current.close(Some(&review));
+            directory_cases.push((current, "901".to_owned(), review));
         }
-        current.cancel();
-        current.retain_claims();
-        let mut world =
-            ExecutionReview::scan_subject(&current.journal, (!receipt).then_some("901"))
-                .unwrap()
-                .expected(true)
-                .unwrap();
-        world.get_mut("901").unwrap().name = "reviewed-directory".into();
-        let now = OffsetDateTime::now_utc();
-        let review = ExecutionReview::observe_current_directory(
-            &current.journal,
-            Environment::Open115,
-            current.revision,
-            ObservedWorld::new(world, now, now).unwrap(),
-            (!receipt).then_some("901"),
-        )
-        .unwrap();
-        assert_eq!(review.snapshot().version, 3);
-        current.close(Some(&review));
-        directory_cases.push((current, "901".to_owned(), review));
     }
     let expected = snapshot(&project, false);
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/backup.py");
@@ -582,7 +652,7 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
     assert!(
         String::from_utf8(success(&mut drill))
             .unwrap()
-            .contains("14 executions")
+            .contains("16 executions")
     );
     success(project.compose().args([
         "exec",
@@ -620,7 +690,7 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
             "all durable facts and original run IDs survive restore"
         );
         let report = String::from_utf8(success(&mut verify(&project))).unwrap();
-        assert!(report.contains("14 rules, 14 previews, 14 executions"));
+        assert!(report.contains("16 rules, 16 previews, 16 executions"));
         assert!(report.contains("2 completions, 2 sync requests"));
         assert_eq!(
             snapshot(&project, true),
@@ -645,7 +715,7 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
     let dispositions = expected["organizer_execution_dispositions"]
         .as_array()
         .unwrap();
-    assert_eq!(dispositions.len(), 8);
+    assert_eq!(dispositions.len(), 10);
     for (current, _, review) in current_cases.iter().chain(&directory_cases) {
         let state = current.journal.snapshot();
         let row = journals
@@ -766,34 +836,42 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
     for change in changes {
         reject_review_evidence(&project, &id, &change, &expected);
     }
-    let (current, directory_id, review) = &directory_cases[0];
-    let id = literal(&current.journal.snapshot().execution_id);
-    let mut forbidden = review.snapshot().clone();
-    forbidden.location.as_mut().unwrap().parent_id = "10".into();
-    let mut forbidden_world = ExecutionReview::scan_subject(&current.journal, Some(directory_id))
-        .unwrap()
-        .expected(true)
-        .unwrap();
-    let directory = forbidden_world.get_mut(directory_id).unwrap();
-    directory.parent_id = "10".into();
-    directory.name = forbidden.location.as_ref().unwrap().name.clone();
-    forbidden.world_hash = blake3::hash(&serde_json::to_vec(&forbidden_world).unwrap())
-        .to_hex()
-        .to_string();
-    for change in [
-        "jsonb_set(disposition,'{review,version}','2')".to_owned(),
-        "jsonb_set(disposition,'{review,position}','\"current_location\"')".into(),
-        "disposition #- '{review,directory}'".into(),
-        "jsonb_set(disposition,'{review,directory,source}','\"receipt\"')".into(),
-        "jsonb_set(disposition,'{review,directory,id}','\"100\"')".into(),
-        "jsonb_set(disposition,'{review,observed_mtime}','\"2026-12-10T00:00:00Z\"')".into(),
-        "jsonb_set(disposition,'{review,location,name}','\"../outside\"')".into(),
-        format!(
-            "jsonb_set(disposition,'{{review}}',{}::jsonb)",
-            literal(json!(forbidden))
-        ),
-    ] {
-        reject_review_evidence(&project, &id, &change, &expected);
+    for index in [0, 2] {
+        let (current, directory_id, review) = &directory_cases[index];
+        let forbidden_parent = if index == 0 { "10" } else { "80" };
+        let id = literal(&current.journal.snapshot().execution_id);
+        let mut forbidden = review.snapshot().clone();
+        forbidden.location.as_mut().unwrap().parent_id = forbidden_parent.into();
+        let mut forbidden_world =
+            ExecutionReview::scan_subject(&current.journal, Some(directory_id))
+                .unwrap()
+                .expected(true)
+                .unwrap();
+        let directory = forbidden_world.get_mut(directory_id).unwrap();
+        directory.parent_id = forbidden_parent.into();
+        directory.name = forbidden.location.as_ref().unwrap().name.clone();
+        forbidden.world_hash = blake3::hash(&serde_json::to_vec(&forbidden_world).unwrap())
+            .to_hex()
+            .to_string();
+        let mut changes = vec![
+            "jsonb_set(disposition,'{review,version}','2')".to_owned(),
+            "jsonb_set(disposition,'{review,position}','\"current_location\"')".into(),
+            "disposition #- '{review,directory}'".into(),
+            "jsonb_set(disposition,'{review,directory,source}','\"receipt\"')".into(),
+            "jsonb_set(disposition,'{review,directory,id}','\"100\"')".into(),
+            "jsonb_set(disposition,'{review,observed_mtime}','\"2026-12-10T00:00:00Z\"')".into(),
+            "jsonb_set(disposition,'{review,location,name}','\"../outside\"')".into(),
+            format!(
+                "jsonb_set(disposition,'{{review}}',{}::jsonb)",
+                literal(json!(forbidden))
+            ),
+        ];
+        if index == 2 {
+            changes.push("jsonb_set(jsonb_set(disposition,'{review,version}','3'),'{review,position}','\"current_directory\"')".into());
+        }
+        for change in changes {
+            reject_review_evidence(&project, &id, &change, &expected);
+        }
     }
     for table in TABLES
         .iter()
@@ -822,7 +900,7 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
         "the source backup state must remain untouched"
     );
     println!(
-        "organizer restore: 14 executions, 8 dispositions, v1/v2/v3 reviews, unknown mkdir/move, cancellation, claims, audit and original sync runs preserved"
+        "organizer restore: 16 executions, 10 dispositions, v1/v2/v3/v4 reviews, unknown mkdir/move, cancellation, claims, audit and original sync runs preserved"
     );
 }
 

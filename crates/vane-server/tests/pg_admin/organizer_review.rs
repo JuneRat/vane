@@ -377,6 +377,7 @@ async fn review_store_rechecks_account_after_waiting_for_row_lock() {
         vane_organizer::ReviewMode::PlannedLayout,
         vane_organizer::ReviewMode::CurrentLocation,
         vane_organizer::ReviewMode::CurrentDirectory,
+        vane_organizer::ReviewMode::CurrentDirectoryLocation,
     ] {
         event_cases::with_event_database(move |pool| async move {
             let fx = fixture(&pool).await;
@@ -387,7 +388,12 @@ async fn review_store_rechecks_account_after_waiting_for_row_lock() {
             )
             .await;
             let id = execution_id(&stored);
-            let directory = (mode == vane_organizer::ReviewMode::CurrentDirectory).then_some("999");
+            let directory = matches!(
+                mode,
+                vane_organizer::ReviewMode::CurrentDirectory
+                    | vane_organizer::ReviewMode::CurrentDirectoryLocation
+            )
+            .then_some("999");
             if directory.is_some() {
                 let subject = ExecutionReview::scan_subject(&stored.journal, directory).unwrap();
                 mirror(&fx, &subject.expected(true).unwrap());

@@ -637,4 +637,10 @@ fmt、完整 Clippy、无 test-hooks 生产目标通过；工作区 660 项通�
 
 2026-12-10：从 `4fc0bfd9ded6cc2c026d6c714894be20ef98be4c` 干净完整提交固定 arm64 镜像 `sha256:7a8494c9e6e802ccaa0f397bc70e360cb12fae3872ebbf959e729108969e58ab`，包含全部已完成恢复增量及 `current_directory`。同一镜像的实际 Compose 身份/卷恢复与 HTTP 资产 1 项无跳过；备份还原 4 项、六 schema 升级/重启、14 执行/8 份处置及 v1/v2/v3 核验证据、三密钥凭据 12 场景及媒体 3 场景全部通过，真实退出码为 0，源码指纹一致。24 类持久损坏和 10 表清单计数伪造拒绝，原业务/审计和文件字节保持，详见[固定候选验证](validation/recovery-current-directory-candidate-2026-12-10.md)。原 `cca779d` 与更早镜像证据保留原范围，真实切换方案已同步。
 
-本有限子批完成后持续 Goal 仍为 active，继续按上方剩余范围推进可离线功能。任意整体偏离/不可确认身份、Missing 与消失目录子树、真实网盘写入/实例切换及性能/NAS 继续分别处理，不能用隔离结果替代验收。
+## 后续恢复闭环：未知 mkdir 受检当前位置
+
+2026-12-10：已实现独立 `current_directory_location`/v4，只接受原完整扫描父范围或 VERIFIED 创建目录内的明确空目录位置变化。私有受检权限从原 journal 派生，先核对父列表再读候选，原 v1–v3、未知步骤/回执/取消/claims 与冻结范围保持。终止不补完成或交接，终态同确认零上游读取。
+
+fmt、完整 Clippy、无 test-hooks 生产目标通过；工作区 678 项通过、426 项默认忽略和 11 组 doc-tests，隔离整理 21、会话 8、恢复 47 项通过；前端 typecheck/lint/build 和离线浏览器 39 项通过。完整领域 86 项和 v3/v4、有无回执真实 HTTP/PG 浏览器、取消/回滚/账号行锁/根变化/重启保护见[功能验证](validation/organizer-current-directory-location-2026-12-10.md)。源码指纹 `97d3f2e25842529f3a4dee75557fc1ba04a82dc9982dd71d039eee3cb4b88e88`。
+
+本批尚未纳入 `4fc0bfd` 固定镜像；接着从干净提交固定新候选，执行 16 执行/10 处置 v1–v4 实际备份还原、33 类损坏拒绝、六 schema 升级、三密钥凭据/媒体和实际 Compose/HTTP 资产矩阵。未知身份、非空候选、任意整体偏离、真实实例/Missing/消失目录子树及性能/NAS 保持原范围。

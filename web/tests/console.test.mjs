@@ -1423,17 +1423,18 @@ test("unknown file location review clears old modes, preserves cancellation and 
 });
 
 test("unknown directory name review clears old modes, preserves cancellation and requires fresh confirmation after failure", async (t) => {
+  for (const mode of ["current_directory","current_directory_location"]) {
   for (const receipt of [false,true]) {
     const e = {execution_id:"review-directory",preview_run_id:"p1",rule_id:"org1",plan_hash:organizerPlan.plan_hash,environment:"OPEN115",revision:"7",journal_hash:"a".repeat(64),status:"NEEDS_REVIEW",cancel_requested:true,selected_item_ids:["i1"],failure:"uncertain_write",write_enabled:false,rule_active:false,steps:[{status:"IN_FLIGHT",created_id:receipt?"1234567890123456789":null},{status:"PENDING",created_id:null}],commands:[{kind:"CREATE_DIRECTORY",parent_id:"20",name:"ABP-123"},{kind:"MOVE_FILE",file_id:"100",directory_step:0}]};
     const calls=[]; let fail=true;
-    const current={version:3,execution_id:e.execution_id,revision:7,journal_hash:e.journal_hash,step:0,position:"current_directory",directory:{id:"1234567890123456789",source:receipt?"receipt":"operator"},location:{parent_id:"1234567890123456789",name:"管理员保留的目录"},observed_started_at:"2026-12-10T01:00:00Z",observed_finished_at:"2026-12-10T01:00:01Z"};
+    const current={version:mode === "current_directory"?3:4,execution_id:e.execution_id,revision:7,journal_hash:e.journal_hash,step:0,position:mode,directory:{id:"1234567890123456789",source:receipt?"receipt":"operator"},location:{parent_id:"1234567890123456789",name:"管理员保留的目录"},observed_started_at:"2026-12-10T01:00:00Z",observed_finished_at:"2026-12-10T01:00:01Z"};
     const page=await consolePage(t,{viewport:{width:390,height:844},extra:{"/api/v1/organizer/rules":{rules:[{...organizerRule,config:organizerConfig}],write_enabled:false}},handle:req=>{
       const path=new URL(req.url()).pathname;
       if(path === "/api/v1/organizer/executions/review-directory")return {json:e};
       if(path.endsWith("/sync"))return {json:{captured:false,items:[],next_step:null}};
       if(req.method() === "POST" && path.startsWith("/api/v1/organizer/executions/review-directory/")) {
         const body=req.postDataJSON(); calls.push({path,body});
-        if(path.endsWith("/review"))return {json:{review:body.mode === "current_directory"?current:{...current,version:1,position:"before",location:null},review_hash:(body.mode === "current_directory"?"c":"b").repeat(64)}};
+        if(path.endsWith("/review"))return {json:{review:body.mode === mode?current:{...current,version:1,position:"before",location:null},review_hash:(body.mode === mode?"c":"b").repeat(64)}};
         if(path.endsWith("/disposition")) {
           if(fail){fail=false;return {status:409,json:{error:{code:"organizer_review_changed",message:"布局已变化，请重新核验"}}};}
           e.disposition={kind:"abandon_reviewed",closed_revision:8,review:current};e.revision="8";return {json:e};
@@ -1444,11 +1445,11 @@ test("unknown directory name review clears old modes, preserves cancellation and
     const select=page.getByLabel("未知写入核验范围",{exact:true});
     await page.getByRole("button",{name:"只读核验未知写入",exact:true}).click();
     await page.getByText("第 1 步：当前布局与动作前一致",{exact:true}).waitFor();
-    await select.selectOption("current_directory");
+    await select.selectOption(mode);
     assert.equal(await page.getByRole("button",{name:"确认核验并终止剩余计划",exact:true}).count(),0);
     await select.selectOption("planned_layout");
     assert.equal(await page.getByRole("button",{name:"确认核验并终止剩余计划",exact:true}).count(),0);
-    await select.selectOption("current_directory");
+    await select.selectOption(mode);
     const identity=page.getByLabel("核对的目录 ID",{exact:true});
     if (!receipt) {
       assert.equal(await page.getByRole("button",{name:"只读核验未知写入",exact:true}).isEnabled(),false);
@@ -1457,12 +1458,12 @@ test("unknown directory name review clears old modes, preserves cancellation and
       await identity.fill("1234567890123456789");
     } else assert.equal(await identity.count(),0);
     await page.getByRole("button",{name:"只读核验未知写入",exact:true}).click();
-    await page.getByText("第 1 步：目录身份与原父目录一致，接受当前名称",{exact:true}).waitFor();
+    await page.getByText(mode === "current_directory" ? "第 1 步：目录身份与原父目录一致，接受当前名称" : "第 1 步：空目录身份与其余对象一致，接受受检范围内的当前位置",{exact:true}).waitFor();
     await page.getByText("当前父目录 ID：1234567890123456789 · 目录名：管理员保留的目录",{exact:true}).waitFor();
     assert.equal(await page.getByText("第 1 步：当前布局与动作后效果一致",{exact:true}).count(),0);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth > innerWidth),false);
     await mkdir(new URL("../../target/web-console-review/",import.meta.url),{recursive:true});
-    await page.screenshot({path:new URL(`../../target/web-console-review/organizer-directory-${receipt}.png`,import.meta.url).pathname,fullPage:true,animations:"disabled"});
+    await page.screenshot({path:new URL(`../../target/web-console-review/organizer-directory-${mode}-${receipt}.png`,import.meta.url).pathname,fullPage:true,animations:"disabled"});
     await page.getByRole("button",{name:"确认核验并终止剩余计划",exact:true}).click();
     await page.getByRole("dialog").getByRole("button",{name:"取消",exact:true}).click();
     assert.equal(calls.length,2);
@@ -1475,7 +1476,7 @@ test("unknown directory name review clears old modes, preserves cancellation and
     await page.getByRole("dialog").getByRole("button",{name:"确认",exact:true}).click();
     await page.getByText("剩余计划已显式终止，占用已解除。已核验的云端效果保留，此执行不能恢复。",{exact:true}).waitFor();
     assert.equal(await page.getByRole("button",{name:"只读核验未知写入",exact:true}).count(),0);
-    assert.deepEqual(calls.map(c=>c.body.mode),[undefined,"current_directory","current_directory","current_directory","current_directory"]);
+    assert.deepEqual(calls.map(c=>c.body.mode),[undefined,mode,mode,mode,mode]);
     assert.equal(calls[2].body.expected_review_hash,"c".repeat(64));
     assert.equal(calls[4].body.expected_review_hash,"c".repeat(64));
     for (const call of calls.slice(1)) assert.equal(call.body.directory_id,receipt?undefined:"1234567890123456789");
@@ -1483,6 +1484,7 @@ test("unknown directory name review clears old modes, preserves cancellation and
     await page.getByText("当前父目录 ID：1234567890123456789 · 目录名：管理员保留的目录",{exact:true}).waitFor();
     assert.equal(await page.getByRole("button",{name:"只读核验未知写入",exact:true}).count(),0);
     assert.equal(calls.filter(c=>!c.path.endsWith("/review")&&!c.path.endsWith("/disposition")).length,0);
+  }
   }
 });
 

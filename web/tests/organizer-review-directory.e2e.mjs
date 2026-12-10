@@ -27,9 +27,9 @@ test("current directory confirmation with real Vane HTTP and PostgreSQL", {timeo
   await page.getByRole("heading",{name:"近期同步运行",exact:true}).waitFor();
   await page.evaluate(id => { window.location.hash = `#/storage/organizer?execution_id=${id}`; }, fixture.execution_id);
   const select = page.getByLabel("未知写入核验范围",{exact:true});
-  await select.selectOption("current_directory");
+  await select.selectOption(fixture.mode);
   const path = `/api/v1/organizer/executions/${fixture.execution_id}`;
-  const body = {mode:"current_directory",expected_revision:fixture.revision,expected_journal_hash:fixture.journal_hash,...(!fixture.receipt?{directory_id:"999"}:{})};
+  const body = {mode:fixture.mode,expected_revision:fixture.revision,expected_journal_hash:fixture.journal_hash,...(!fixture.receipt?{directory_id:"999"}:{})};
   const identity = page.getByLabel("核对的目录 ID",{exact:true});
   if (!fixture.receipt) {
     assert.equal(await page.getByRole("button",{name:"只读核验未知写入",exact:true}).isEnabled(),false);
@@ -51,18 +51,18 @@ test("current directory confirmation with real Vane HTTP and PostgreSQL", {timeo
   assert.equal(preview.status(), 200, await preview.text());
   assert.deepEqual(preview.request().postDataJSON(), body);
   const evidence = await preview.json();
-  assert.equal(evidence.review.version, 3);
-  assert.equal(evidence.review.position, "current_directory");
+  assert.equal(evidence.review.version, fixture.mode === "current_directory" ? 3 : 4);
+  assert.equal(evidence.review.position, fixture.mode);
   assert.deepEqual(evidence.review.directory,{id:"999",source:fixture.receipt?"receipt":"operator"});
   if (!fixture.receipt) {
     await identity.fill("998");
     assert.equal(await page.getByRole("button",{name:"确认核验并终止剩余计划",exact:true}).count(),0);
     await identity.fill("999");
   }
-  await page.getByText("当前父目录 ID：20 · 目录名：浏览器接受目录名称",{exact:true}).waitFor();
+  await page.getByText(`当前父目录 ID：${fixture.mode === "current_directory" ? "20" : "10"} · 目录名：浏览器接受目录名称`,{exact:true}).waitFor();
   await select.selectOption("planned_layout");
   assert.equal(await page.getByRole("button",{name:"确认核验并终止剩余计划",exact:true}).count(),0);
-  await select.selectOption("current_directory");
+  await select.selectOption(fixture.mode);
   assert.equal(await page.getByRole("button",{name:"确认核验并终止剩余计划",exact:true}).count(),0);
   await page.getByRole("button",{name:"只读核验未知写入",exact:true}).click();
   await page.getByRole("button",{name:"确认核验并终止剩余计划",exact:true}).click();
@@ -73,7 +73,7 @@ test("current directory confirmation with real Vane HTTP and PostgreSQL", {timeo
   assert.equal((await mutate(`${path}/disposition`, confirmation, false)).status,403);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth > innerWidth),false);
   await mkdir(new URL("../../target/web-console-review/",import.meta.url),{recursive:true});
-  await page.screenshot({path:new URL(`../../target/web-console-review/organizer-directory-real-${fixture.receipt}.png`,import.meta.url).pathname,fullPage:true,animations:"disabled"});
+  await page.screenshot({path:new URL(`../../target/web-console-review/organizer-directory-real-${fixture.mode}-${fixture.receipt}.png`,import.meta.url).pathname,fullPage:true,animations:"disabled"});
   const closeResponse = page.waitForResponse(r => new URL(r.url()).pathname === `${path}/disposition` && r.request().method() === "POST");
   await page.getByRole("button",{name:"确认核验并终止剩余计划",exact:true}).click();
   await page.getByRole("dialog").getByRole("button",{name:"确认",exact:true}).click();
@@ -85,7 +85,7 @@ test("current directory confirmation with real Vane HTTP and PostgreSQL", {timeo
   const wrong = {...confirmation}; delete wrong.mode;
   assert.equal((await mutate(`${path}/disposition`,wrong)).status,409);
   await page.reload();
-  await page.getByText("当前父目录 ID：20 · 目录名：浏览器接受目录名称",{exact:true}).waitFor();
+  await page.getByText(`当前父目录 ID：${fixture.mode === "current_directory" ? "20" : "10"} · 目录名：浏览器接受目录名称`,{exact:true}).waitFor();
   assert.equal(await page.getByRole("button",{name:"只读核验未知写入",exact:true}).count(),0);
   assert.deepEqual(errors,[]);
   assert.deepEqual(await page.evaluate(()=>window.cspViolations),[]);
