@@ -6,6 +6,9 @@ use vane_server::organizer_execution::{abandon_reviewed, inspect_unknown};
 #[path = "organizer_review_location.rs"]
 mod current_location_cases;
 
+#[path = "organizer_review_directory.rs"]
+mod current_directory_cases;
+
 fn mirror(fx: &Fixture, world: &ExecutionWorld) {
     let parents: std::collections::BTreeSet<_> = world
         .values()
@@ -370,27 +373,34 @@ async fn review_closure_rolls_back_each_write_and_rejects_corrupt_review_on_reco
 #[tokio::test]
 #[ignore]
 async fn review_store_rechecks_account_after_waiting_for_row_lock() {
-    for current_location in [false, true] {
+    for mode in [
+        vane_organizer::ReviewMode::PlannedLayout,
+        vane_organizer::ReviewMode::CurrentLocation,
+        vane_organizer::ReviewMode::CurrentDirectory,
+    ] {
         event_cases::with_event_database(move |pool| async move {
             let fx = fixture(&pool).await;
-            let (_, stored) = unknown(&fx, usize::from(current_location), false).await;
+            let (_, stored) = unknown(
+                &fx,
+                usize::from(mode == vane_organizer::ReviewMode::CurrentLocation),
+                false,
+            )
+            .await;
             let id = execution_id(&stored);
-            let review = if current_location {
-                inspect_unknown(
-                    &fx.app,
-                    id,
-                    stored.revision,
-                    &stored.journal.hash().unwrap(),
-                    vane_organizer::ReviewOptions {
-                        mode: vane_organizer::ReviewMode::CurrentLocation,
-                        directory: None,
-                    },
-                )
-                .await
-                .unwrap()
-            } else {
-                inspect(&fx, &stored, None).await
-            };
+            let directory = (mode == vane_organizer::ReviewMode::CurrentDirectory).then_some("999");
+            if directory.is_some() {
+                let subject = ExecutionReview::scan_subject(&stored.journal, directory).unwrap();
+                mirror(&fx, &subject.expected(true).unwrap());
+            }
+            let review = inspect_unknown(
+                &fx.app,
+                id,
+                stored.revision,
+                &stored.journal.hash().unwrap(),
+                vane_organizer::ReviewOptions { mode, directory },
+            )
+            .await
+            .unwrap();
             let store = dispositions::PgReviewStore(pool.clone());
             let execution = store.load(id).await.unwrap().unwrap();
             let account =

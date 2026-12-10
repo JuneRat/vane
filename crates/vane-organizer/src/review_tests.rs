@@ -431,5 +431,7 @@ fn review_restore_rejects_forged_bindings_layout_and_times() {
     assert_eq!(review.hash().unwrap(), rechecked.hash().unwrap());
 }
 
+#[path = "review_directory_tests.rs"]
+mod directory;
 #[path = "review_service_tests.rs"]
 mod service;

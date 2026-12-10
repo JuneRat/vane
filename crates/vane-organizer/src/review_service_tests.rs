@@ -62,7 +62,7 @@ impl ReviewObserver for Observer {
     async fn observe(
         &self,
         _: &ReviewExecution,
-        _: &ExecutionJournal,
+        _: &crate::ReviewSubject,
     ) -> Result<ObservedWorld, ReviewObserverError> {
         self.calls.fetch_add(1, SeqCst);
         if self.fail.load(SeqCst) {
@@ -265,4 +265,110 @@ async fn current_location_service_binds_mode_rechecks_changes_and_replays_withou
     ));
     assert_eq!(observer.calls.load(SeqCst), calls);
     assert_eq!(store.writes.load(SeqCst), 1);
+}
+
+#[tokio::test]
+async fn current_directory_service_rechecks_name_binding_and_replays_only_the_same_identity() {
+    for receipt in [false, true] {
+        let (mut store, observer) = fixture_service();
+        let plan = store.execution.plan().clone();
+        let mut j = store.execution.journal().clone();
+        if receipt {
+            j.receipt(Some("900".into())).unwrap();
+        }
+        let directory = (!receipt).then_some("900");
+        let original = j.snapshot().clone();
+        let hash = j.hash().unwrap();
+        let id = uuid::Uuid::parse_str(&original.execution_id).unwrap();
+        let mut world = ExecutionReview::scan_subject(&j, directory)
+            .unwrap()
+            .expected(true)
+            .unwrap();
+        store.execution = ReviewExecution::new(plan, j, Environment::Open115, 4).unwrap();
+        *observer.world.lock().unwrap() = world.clone();
+        let service = ReviewService::new(&store, &observer);
+        let options = ReviewOptions {
+            mode: ReviewMode::CurrentDirectory,
+            directory,
+        };
+        let planned = service
+            .preview(id, 4, &hash, directory.into())
+            .await
+            .unwrap();
+        assert!(
+            service
+                .close(id, 4, &hash, &planned.hash().unwrap(), options)
+                .await
+                .is_err()
+        );
+        let reviewed = service.preview(id, 4, &hash, options).await.unwrap();
+        world.get_mut("900").unwrap().name = "新核验的目录名".into();
+        *observer.world.lock().unwrap() = world;
+        assert!(matches!(
+            service
+                .close(id, 4, &hash, &reviewed.hash().unwrap(), options)
+                .await,
+            Err(ReviewServiceError::ObservationChanged)
+        ));
+        let fresh = service.preview(id, 4, &hash, options).await.unwrap();
+        for fence in 0..4 {
+            match fence {
+                0 => observer.fail.store(true, SeqCst),
+                1 => observer
+                    .change_at
+                    .store(observer.current.load(SeqCst), SeqCst),
+                2 => observer
+                    .change_at
+                    .store(observer.current.load(SeqCst) + 1, SeqCst),
+                _ => store.changed.store(true, SeqCst),
+            }
+            assert!(
+                service
+                    .close(id, 4, &hash, &fresh.hash().unwrap(), options)
+                    .await
+                    .is_err()
+            );
+            observer.fail.store(false, SeqCst);
+            observer.change_at.store(usize::MAX, SeqCst);
+            store.changed.store(false, SeqCst);
+            assert_eq!(store.writes.load(SeqCst), 0);
+        }
+        let closed = service
+            .close(id, 4, &hash, &fresh.hash().unwrap(), options)
+            .await
+            .unwrap();
+        let calls = observer.calls.load(SeqCst);
+        observer.fail.store(true, SeqCst);
+        assert_eq!(
+            service
+                .close(id, 4, &hash, &fresh.hash().unwrap(), options)
+                .await
+                .unwrap(),
+            closed
+        );
+        assert!(matches!(
+            service
+                .close(id, 4, &hash, &fresh.hash().unwrap(), directory.into())
+                .await,
+            Err(ReviewServiceError::Disposed)
+        ));
+        assert!(matches!(
+            service
+                .close(
+                    id,
+                    4,
+                    &hash,
+                    &fresh.hash().unwrap(),
+                    ReviewOptions {
+                        mode: ReviewMode::CurrentDirectory,
+                        directory: Some("901")
+                    }
+                )
+                .await,
+            Err(ReviewServiceError::Disposed)
+        ));
+        assert_eq!(observer.calls.load(SeqCst), calls);
+        assert_eq!(store.writes.load(SeqCst), 1);
+        assert_eq!(store.execution.journal().snapshot(), &original);
+    }
 }

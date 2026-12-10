@@ -2,7 +2,7 @@
 use super::*;
 use vane_organizer::{
     ExecutionDisposition, ExecutionReview, ObservedWorld, ReviewExecution, ReviewObserver,
-    ReviewObserverError, ReviewOptions, ReviewService,
+    ReviewObserverError, ReviewOptions, ReviewService, ReviewSubject,
 };
 
 struct Observer<'a>(&'a App);
@@ -23,21 +23,15 @@ impl ReviewObserver for Observer<'_> {
     async fn observe(
         &self,
         execution: &ReviewExecution,
-        subject: &ExecutionJournal,
+        subject: &ReviewSubject,
     ) -> std::result::Result<ObservedWorld, ReviewObserverError> {
         let info = checked_binding(self.0, execution.plan(), false)
             .await
             .map_err(|_| ReviewObserverError)?;
         let started = time::OffsetDateTime::now_utc();
-        // An unknown mkdir has no ID to traverse. Its parent is still fully read;
-        // a new directory requires a separately supplied identity before closure.
-        let after = !matches!(
-            subject.current(),
-            Some(ExecutionCommand::CreateDirectory { .. })
-        ) || subject
-            .current_index()
-            .is_some_and(|i| subject.snapshot().steps[i].created_id.is_some());
-        let actual = world(self.0, &info, execution.plan(), Some(subject), after)
+        let mut scan = CompleteScan::new(self.0, &info).map_err(|_| ReviewObserverError)?;
+        let actual = scan
+            .review_world(execution.plan(), subject)
             .await
             .map_err(|_| ReviewObserverError)?;
         ObservedWorld::new(actual, started, time::OffsetDateTime::now_utc())

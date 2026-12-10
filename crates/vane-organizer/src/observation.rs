@@ -165,6 +165,30 @@ impl<R: DirectoryReader> CompleteScan<R> {
         journal: Option<&ExecutionJournal>,
         after: bool,
     ) -> Result<ExecutionWorld, ObservationWorldError<R::Error>> {
+        self.world_with(plan, journal, after, None).await
+    }
+
+    pub async fn review_world(
+        &mut self,
+        plan: &OrganizerPlan,
+        subject: &crate::ReviewSubject,
+    ) -> Result<ExecutionWorld, ObservationWorldError<R::Error>> {
+        self.world_with(
+            plan,
+            Some(subject.journal()),
+            subject.after(),
+            subject.current_directory(),
+        )
+        .await
+    }
+
+    async fn world_with(
+        &mut self,
+        plan: &OrganizerPlan,
+        journal: Option<&ExecutionJournal>,
+        after: bool,
+        current_directory: Option<&str>,
+    ) -> Result<ExecutionWorld, ObservationWorldError<R::Error>> {
         let b = plan
             .snapshot()
             .binding
@@ -218,7 +242,11 @@ impl<R: DirectoryReader> CompleteScan<R> {
                     let known = expected
                         .get(&id)
                         .ok_or(OrganizerError::ExecutionFactsChanged)?;
-                    if !known.is_dir || known.name != f.name || known.parent_id != f.parent_id {
+                    let mut identity = known.clone();
+                    if current_directory == Some(id.as_str()) {
+                        identity.name = f.name.clone();
+                    }
+                    if !known.is_dir || !f.valid() || !identity.matches(&f, false) {
                         return Err(OrganizerError::ExecutionFactsChanged.into());
                     }
                     queue.push_back(id.clone());
@@ -567,6 +595,167 @@ mod tests {
                         .contains_key(&("80".into(), 0))
                 );
             }
+        }
+    }
+
+    fn unknown_directory(plan: &OrganizerPlan, receipt: bool) -> ExecutionJournal {
+        let baseline = plan
+            .snapshot()
+            .entries
+            .iter()
+            .map(|entry| (entry.file_id.clone(), ExecutionFact::from_input(entry)))
+            .chain([(
+                String::from("90"),
+                ExecutionFact {
+                    parent_id: "20".into(),
+                    name: "Existing".into(),
+                    is_dir: true,
+                    size_bytes: "0".into(),
+                    sha1: None,
+                    mtime: None,
+                },
+            )])
+            .collect();
+        let selected = plan
+            .items()
+            .iter()
+            .filter(|i| i.status() == crate::ItemStatus::Ready)
+            .map(|i| i.item_id().into())
+            .collect();
+        let mut journal = ExecutionJournal::new(
+            uuid::Uuid::now_v7().to_string(),
+            uuid::Uuid::now_v7().to_string(),
+            plan,
+            selected,
+            baseline,
+        )
+        .unwrap();
+        journal.start(&journal.expected(false).unwrap()).unwrap();
+        journal.dispatch().unwrap();
+        if receipt {
+            journal.receipt(Some("80".into())).unwrap();
+        }
+        journal
+    }
+
+    #[tokio::test]
+    async fn current_directory_scan_checks_parent_before_reading_candidate_and_skips_existing_archives()
+     {
+        for receipt in [false, true] {
+            let plan = world_plan(false);
+            let journal = unknown_directory(&plan, receipt);
+            let options = crate::ReviewOptions {
+                mode: crate::ReviewMode::CurrentDirectory,
+                directory: (!receipt).then_some("80"),
+            };
+            let subject = crate::ExecutionReview::qualify_options(&journal, options).unwrap();
+            let mut scan = CompleteScan::new(reader(vec![
+                ("10", 0, page(vec![video("10")], 1, None)),
+                (
+                    "20",
+                    0,
+                    page(
+                        vec![
+                            entry("90", "20", "Existing", true),
+                            entry("80", "20", "Reviewed name", true),
+                        ],
+                        2,
+                        None,
+                    ),
+                ),
+                ("80", 0, page(vec![], 0, None)),
+                (
+                    "90",
+                    0,
+                    page(vec![entry("99", "90", "foreign.mp4", false)], 1, None),
+                ),
+            ]));
+            let world = scan.review_world(&plan, &subject).await.unwrap();
+            let at = time::OffsetDateTime::UNIX_EPOCH;
+            assert!(
+                crate::ExecutionReview::observe_current_directory(
+                    &journal,
+                    crate::enums::OrganizerExecutionEnvironment::Open115,
+                    4,
+                    crate::ObservedWorld::new(world, at, at).unwrap(),
+                    options.directory
+                )
+                .is_ok()
+            );
+            let unread = scan.reader.0.lock().unwrap();
+            assert!(unread.contains_key(&("90".into(), 0)));
+            assert!(!unread.contains_key(&("80".into(), 0)));
+        }
+    }
+
+    #[tokio::test]
+    async fn current_directory_scan_never_follows_wrong_identity_or_cross_root_candidates() {
+        let plan = world_plan(false);
+        let journal = unknown_directory(&plan, false);
+        let options = crate::ReviewOptions {
+            mode: crate::ReviewMode::CurrentDirectory,
+            directory: Some("80"),
+        };
+        assert!(
+            crate::ExecutionReview::qualify_options(
+                &journal,
+                crate::ReviewOptions {
+                    directory: Some("90"),
+                    ..options
+                }
+            )
+            .is_err()
+        );
+        let subject = crate::ExecutionReview::qualify_options(&journal, options).unwrap();
+        for change in 0..7 {
+            let mut candidate = entry("80", "20", "Reviewed name", true);
+            match change {
+                0 => candidate.parent_id = FileId::new("10").unwrap(),
+                1 => candidate.name = "../invalid".into(),
+                2 => candidate.size_bytes = 1,
+                3 => candidate.sha1 = Some(vane_core::ids::Sha1Hex::new(&"b".repeat(40)).unwrap()),
+                4 => candidate.is_dir = false,
+                _ => {}
+            }
+            let mut inbox = vec![video("10")];
+            let mut target = vec![entry("90", "20", "Existing", true)];
+            if change == 0 {
+                inbox.push(candidate);
+            } else if change != 5 {
+                target.push(candidate);
+            }
+            let children = if change == 6 {
+                vec![entry("99", "80", "foreign.mp4", false)]
+            } else {
+                vec![]
+            };
+            let mut scan = CompleteScan::new(reader(vec![
+                ("10", 0, page(inbox.clone(), inbox.len() as u64, None)),
+                ("20", 0, page(target.clone(), target.len() as u64, None)),
+                ("80", 0, page(children.clone(), children.len() as u64, None)),
+                ("90", 0, page(vec![], 0, None)),
+            ]));
+            let result = scan.review_world(&plan, &subject).await;
+            if let Ok(world) = result {
+                let at = time::OffsetDateTime::UNIX_EPOCH;
+                assert!(
+                    crate::ExecutionReview::observe_current_directory(
+                        &journal,
+                        crate::enums::OrganizerExecutionEnvironment::Open115,
+                        4,
+                        crate::ObservedWorld::new(world, at, at).unwrap(),
+                        Some("80")
+                    )
+                    .is_err()
+                );
+            }
+            let unread = scan.reader.0.lock().unwrap();
+            assert!(unread.contains_key(&("90".into(), 0)));
+            assert_eq!(
+                unread.contains_key(&("80".into(), 0)),
+                change != 6,
+                "{change}"
+            );
         }
     }
     #[tokio::test]

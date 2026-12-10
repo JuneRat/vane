@@ -940,7 +940,7 @@ pub(super) async fn disposition(
         "abandon_reviewed"
             if body.expected_review_hash.as_deref().is_some_and(valid_hash)
                 && valid_directory(body.directory_id.as_deref())
-                && (body.mode == vane_organizer::ReviewMode::PlannedLayout
+                && (body.mode != vane_organizer::ReviewMode::CurrentLocation
                     || body.directory_id.is_none()) =>
         {
             crate::organizer_execution::abandon_reviewed(

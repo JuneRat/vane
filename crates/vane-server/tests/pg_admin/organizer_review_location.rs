@@ -18,13 +18,13 @@ fn current_file(stored: &journal::StoredExecution) -> &str {
         _ => panic!("fixture requires an unresolved file operation"),
     }
 }
-struct Listener(tokio::task::JoinHandle<()>);
+pub(super) struct Listener(tokio::task::JoinHandle<()>);
 impl Drop for Listener {
     fn drop(&mut self) {
         self.0.abort();
     }
 }
-async fn listen(fx: &Fixture) -> (Listener, String) {
+pub(super) async fn listen(fx: &Fixture) -> (Listener, String) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let router = vane_server::admin::router(fx.app.clone());
@@ -38,7 +38,11 @@ async fn listen(fx: &Fixture) -> (Listener, String) {
     });
     (Listener(task), url)
 }
-async fn post(base: &str, path: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
+pub(super) async fn post(
+    base: &str,
+    path: &str,
+    body: serde_json::Value,
+) -> (u16, serde_json::Value) {
     let response = reqwest::Client::new()
         .post(format!("{base}{path}"))
         .bearer_auth(TOKEN)

@@ -90,10 +90,10 @@ export type OrganizerPlan = {
   execution?: OrganizerExecution | null;
   traces?: NamingTrace[];
 };
-export type OrganizerReviewMode = "planned_layout" | "current_location";
+export type OrganizerReviewMode = "planned_layout" | "current_location" | "current_directory";
 export type OrganizerReview = {
   version: number; execution_id: string; revision: number; journal_hash: string;
-  step: number; position: "before" | "after" | "current_location";
+  step: number; position: "before" | "after" | "current_location" | "current_directory";
   directory: {id: string; source: "receipt" | "operator"} | null;
   location?: {parent_id: string; name: string};
   observed_started_at: string; observed_finished_at: string;

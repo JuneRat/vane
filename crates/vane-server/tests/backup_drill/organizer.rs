@@ -530,6 +530,35 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
             current_cases.push((current, file_id, review));
         }
     }
+    let mut directory_cases = Vec::new();
+    for receipt in [false, true] {
+        let mut current = fixture(&project, &format!("directory-{receipt}"));
+        current.start();
+        current.transition(|journal| journal.dispatch().unwrap());
+        if receipt {
+            current.transition(|journal| journal.receipt(Some("901".into())).unwrap());
+        }
+        current.cancel();
+        current.retain_claims();
+        let mut world =
+            ExecutionReview::scan_subject(&current.journal, (!receipt).then_some("901"))
+                .unwrap()
+                .expected(true)
+                .unwrap();
+        world.get_mut("901").unwrap().name = "reviewed-directory".into();
+        let now = OffsetDateTime::now_utc();
+        let review = ExecutionReview::observe_current_directory(
+            &current.journal,
+            Environment::Open115,
+            current.revision,
+            ObservedWorld::new(world, now, now).unwrap(),
+            (!receipt).then_some("901"),
+        )
+        .unwrap();
+        assert_eq!(review.snapshot().version, 3);
+        current.close(Some(&review));
+        directory_cases.push((current, "901".to_owned(), review));
+    }
     let expected = snapshot(&project, false);
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/backup.py");
     let backup =
@@ -553,7 +582,7 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
     assert!(
         String::from_utf8(success(&mut drill))
             .unwrap()
-            .contains("12 executions")
+            .contains("14 executions")
     );
     success(project.compose().args([
         "exec",
@@ -591,7 +620,7 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
             "all durable facts and original run IDs survive restore"
         );
         let report = String::from_utf8(success(&mut verify(&project))).unwrap();
-        assert!(report.contains("12 rules, 12 previews, 12 executions"));
+        assert!(report.contains("14 rules, 14 previews, 14 executions"));
         assert!(report.contains("2 completions, 2 sync requests"));
         assert_eq!(
             snapshot(&project, true),
@@ -616,8 +645,8 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
     let dispositions = expected["organizer_execution_dispositions"]
         .as_array()
         .unwrap();
-    assert_eq!(dispositions.len(), 6);
-    for (current, _, review) in &current_cases {
+    assert_eq!(dispositions.len(), 8);
+    for (current, _, review) in current_cases.iter().chain(&directory_cases) {
         let state = current.journal.snapshot();
         let row = journals
             .iter()
@@ -735,32 +764,36 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
         ),
     ];
     for change in changes {
-        sql_in(&project, &format!("BEGIN;
-            CREATE TABLE saved_dispositions AS TABLE organizer_execution_dispositions;
-            CREATE TABLE saved_checkpoints AS TABLE organizer_execution_checkpoints;
-            UPDATE organizer_execution_dispositions SET disposition={change} WHERE execution_id={id};
-            UPDATE organizer_execution_checkpoints c SET detail_json=jsonb_build_object('disposition',d.disposition)
-            FROM organizer_execution_dispositions d WHERE c.execution_id=d.execution_id AND c.revision=d.closed_revision AND d.execution_id={id}; COMMIT;"));
-        let corrupted = snapshot(&project, true);
-        let result = verify(&project).output().unwrap();
-        assert!(
-            !result.status.success(),
-            "corrupt disposition evidence must be rejected: {change}"
-        );
-        assert!(
-            String::from_utf8_lossy(&result.stderr)
-                .contains("organizer recovery record or binding is invalid")
-        );
-        assert_eq!(
-            snapshot(&project, true),
-            corrupted,
-            "negative verification must remain read-only"
-        );
-        sql_in(&project, "BEGIN; SET LOCAL session_replication_role=replica;
-            DELETE FROM organizer_execution_dispositions; INSERT INTO organizer_execution_dispositions SELECT * FROM saved_dispositions;
-            DELETE FROM organizer_execution_checkpoints; INSERT INTO organizer_execution_checkpoints SELECT * FROM saved_checkpoints;
-            DROP TABLE saved_dispositions; DROP TABLE saved_checkpoints; COMMIT;");
-        assert_eq!(snapshot(&project, true), expected);
+        reject_review_evidence(&project, &id, &change, &expected);
+    }
+    let (current, directory_id, review) = &directory_cases[0];
+    let id = literal(&current.journal.snapshot().execution_id);
+    let mut forbidden = review.snapshot().clone();
+    forbidden.location.as_mut().unwrap().parent_id = "10".into();
+    let mut forbidden_world = ExecutionReview::scan_subject(&current.journal, Some(directory_id))
+        .unwrap()
+        .expected(true)
+        .unwrap();
+    let directory = forbidden_world.get_mut(directory_id).unwrap();
+    directory.parent_id = "10".into();
+    directory.name = forbidden.location.as_ref().unwrap().name.clone();
+    forbidden.world_hash = blake3::hash(&serde_json::to_vec(&forbidden_world).unwrap())
+        .to_hex()
+        .to_string();
+    for change in [
+        "jsonb_set(disposition,'{review,version}','2')".to_owned(),
+        "jsonb_set(disposition,'{review,position}','\"current_location\"')".into(),
+        "disposition #- '{review,directory}'".into(),
+        "jsonb_set(disposition,'{review,directory,source}','\"receipt\"')".into(),
+        "jsonb_set(disposition,'{review,directory,id}','\"100\"')".into(),
+        "jsonb_set(disposition,'{review,observed_mtime}','\"2026-12-10T00:00:00Z\"')".into(),
+        "jsonb_set(disposition,'{review,location,name}','\"../outside\"')".into(),
+        format!(
+            "jsonb_set(disposition,'{{review}}',{}::jsonb)",
+            literal(json!(forbidden))
+        ),
+    ] {
+        reject_review_evidence(&project, &id, &change, &expected);
     }
     for table in TABLES
         .iter()
@@ -789,6 +822,35 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
         "the source backup state must remain untouched"
     );
     println!(
-        "organizer restore: 12 executions, 6 dispositions, v1/v2 reviews, unknown mkdir/move, cancellation, claims, audit and original sync runs preserved"
+        "organizer restore: 14 executions, 8 dispositions, v1/v2/v3 reviews, unknown mkdir/move, cancellation, claims, audit and original sync runs preserved"
     );
+}
+
+fn reject_review_evidence(project: &Project, id: &str, change: &str, expected: &serde_json::Value) {
+    sql_in(project, &format!("BEGIN;
+            CREATE TABLE saved_dispositions AS TABLE organizer_execution_dispositions;
+            CREATE TABLE saved_checkpoints AS TABLE organizer_execution_checkpoints;
+            UPDATE organizer_execution_dispositions SET disposition={change} WHERE execution_id={id};
+            UPDATE organizer_execution_checkpoints c SET detail_json=jsonb_build_object('disposition',d.disposition)
+            FROM organizer_execution_dispositions d WHERE c.execution_id=d.execution_id AND c.revision=d.closed_revision AND d.execution_id={id}; COMMIT;"));
+    let corrupted = snapshot(project, true);
+    let result = verify(project).output().unwrap();
+    assert!(
+        !result.status.success(),
+        "corrupt disposition evidence must be rejected: {change}"
+    );
+    assert!(
+        String::from_utf8_lossy(&result.stderr)
+            .contains("organizer recovery record or binding is invalid")
+    );
+    assert_eq!(
+        snapshot(project, true),
+        corrupted,
+        "negative verification must remain read-only"
+    );
+    sql_in(project, "BEGIN; SET LOCAL session_replication_role=replica;
+            DELETE FROM organizer_execution_dispositions; INSERT INTO organizer_execution_dispositions SELECT * FROM saved_dispositions;
+            DELETE FROM organizer_execution_checkpoints; INSERT INTO organizer_execution_checkpoints SELECT * FROM saved_checkpoints;
+            DROP TABLE saved_dispositions; DROP TABLE saved_checkpoints; COMMIT;");
+    assert_eq!(snapshot(project, true), *expected);
 }

@@ -13,8 +13,8 @@ use vane_db::{
 };
 use vane_drivers::FileEntry;
 use vane_organizer::{
-    ExecutionCommand, ExecutionFact, ExecutionJournal, ExecutionWorld, OrganizerError,
-    OrganizerPlan, enums::OrganizerExecutionEnvironment as Environment,
+    ExecutionFact, ExecutionJournal, ExecutionWorld, OrganizerError, OrganizerPlan,
+    enums::OrganizerExecutionEnvironment as Environment,
 };
 
 #[derive(Debug, thiserror::Error)]

@@ -13,6 +13,7 @@ pub enum ReviewPosition {
     Before,
     After,
     CurrentLocation,
+    CurrentDirectory,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,6 +22,7 @@ pub enum ReviewMode {
     #[default]
     PlannedLayout,
     CurrentLocation,
+    CurrentDirectory,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -99,6 +101,29 @@ pub struct ObservedWorld {
     world: ExecutionWorld,
     started: OffsetDateTime,
     finished: OffsetDateTime,
+}
+
+/// Checked traversal authority, derived only from the original unresolved step.
+pub struct ReviewSubject {
+    journal: ExecutionJournal,
+    current_directory: Option<String>,
+}
+impl ReviewSubject {
+    pub fn journal(&self) -> &ExecutionJournal {
+        &self.journal
+    }
+    pub(crate) fn current_directory(&self) -> Option<&str> {
+        self.current_directory.as_deref()
+    }
+    pub(crate) fn after(&self) -> bool {
+        !matches!(
+            self.journal.current(),
+            Some(ExecutionCommand::CreateDirectory { .. })
+        ) || self
+            .journal
+            .current_index()
+            .is_some_and(|i| self.journal.snapshot().steps[i].created_id.is_some())
+    }
 }
 impl ObservedWorld {
     /// Adapters must finish the bounded scan; a prefix must never reach this port.
@@ -245,14 +270,107 @@ impl ExecutionReview {
     pub(crate) fn qualify_options(
         journal: &ExecutionJournal,
         options: ReviewOptions<'_>,
-    ) -> Result<ExecutionJournal, ReviewError> {
+    ) -> Result<ReviewSubject, ReviewError> {
         if options.mode == ReviewMode::CurrentLocation {
             Self::file_id(journal)?;
             if options.directory.is_some() {
                 return Err(ReviewError::InvalidIdentity);
             }
         }
-        Self::scan_subject(journal, options.directory)
+        if options.mode == ReviewMode::CurrentDirectory
+            && !matches!(
+                journal.current(),
+                Some(ExecutionCommand::CreateDirectory { .. })
+            )
+        {
+            return Err(ReviewError::Ineligible);
+        }
+        let subject = Self::scan_subject(journal, options.directory)?;
+        let current_directory = if options.mode == ReviewMode::CurrentDirectory {
+            Some(
+                subject.snapshot().steps[Self::index(journal)?]
+                    .created_id
+                    .clone()
+                    .ok_or(ReviewError::NeedsDirectoryIdentity)?,
+            )
+        } else {
+            None
+        };
+        Ok(ReviewSubject {
+            journal: subject,
+            current_directory,
+        })
+    }
+
+    /// Accept only the empty created directory's current name at its original parent.
+    pub fn observe_current_directory(
+        journal: &ExecutionJournal,
+        environment: Environment,
+        revision: i64,
+        observation: ObservedWorld,
+        directory: Option<&str>,
+    ) -> Result<Self, ReviewError> {
+        if revision < 0 {
+            return Err(ReviewError::InvalidSnapshot);
+        }
+        let subject = Self::qualify_options(
+            journal,
+            ReviewOptions {
+                mode: ReviewMode::CurrentDirectory,
+                directory,
+            },
+        )?;
+        let id = subject
+            .current_directory()
+            .ok_or(ReviewError::NeedsDirectoryIdentity)?;
+        let mut expected = subject
+            .journal()
+            .expected(true)
+            .map_err(|_| ReviewError::InvalidSnapshot)?;
+        let original = expected.get_mut(id).ok_or(ReviewError::InvalidSnapshot)?;
+        let observed = observation.world.get(id).ok_or(ReviewError::WorldChanged)?;
+        if !observed.is_dir || !observed.valid() {
+            return Err(ReviewError::WorldChanged);
+        }
+        original.name = observed.name.clone();
+        if expected.len() != observation.world.len()
+            || expected.iter().any(|(id, fact)| {
+                observation
+                    .world
+                    .get(id)
+                    .is_none_or(|other| !other.valid() || !fact.matches(other, false))
+            })
+            || observation.world.values().any(|fact| fact.parent_id == id)
+        {
+            return Err(ReviewError::WorldChanged);
+        }
+        Ok(Self(ReviewSnapshot {
+            version: 3,
+            execution_id: journal.snapshot().execution_id.clone(),
+            preview_run_id: journal.snapshot().preview_run_id.clone(),
+            rule_id: journal.snapshot().rule_id.clone(),
+            environment: environment.as_str().into(),
+            revision,
+            journal_hash: journal.hash().map_err(|_| ReviewError::InvalidSnapshot)?,
+            step: u32::try_from(Self::index(journal)?).map_err(|_| ReviewError::InvalidSnapshot)?,
+            position: ReviewPosition::CurrentDirectory,
+            directory: Some(ReviewedDirectory {
+                id: id.into(),
+                source: if directory.is_some() {
+                    DirectoryIdentitySource::Operator
+                } else {
+                    DirectoryIdentitySource::Receipt
+                },
+            }),
+            observed_mtime: None,
+            location: Some(ReviewedLocation {
+                parent_id: observed.parent_id.clone(),
+                name: observed.name.clone(),
+            }),
+            world_hash: world_hash(&observation.world)?,
+            observed_started_at: observation.started,
+            observed_finished_at: observation.finished,
+        }))
     }
 
     /// Only the unresolved file's location and valid mtime may differ. The
@@ -335,6 +453,7 @@ impl ExecutionReview {
             ),
             (1, ReviewPosition::Before | ReviewPosition::After, None, _)
                 | (2, ReviewPosition::CurrentLocation, Some(_), None)
+                | (3, ReviewPosition::CurrentDirectory, Some(_), Some(_))
         ) || snapshot.execution_id != journal.snapshot().execution_id
             || snapshot.preview_run_id != journal.snapshot().preview_run_id
             || snapshot.rule_id != journal.snapshot().rule_id
@@ -355,9 +474,27 @@ impl ExecutionReview {
             ReviewPosition::Before => journal.expected(false),
             ReviewPosition::After => subject.expected(true),
             ReviewPosition::CurrentLocation => journal.expected(false),
+            ReviewPosition::CurrentDirectory => subject.expected(true),
         }
         .map_err(|_| ReviewError::InvalidSnapshot)?;
-        if snapshot.position == ReviewPosition::CurrentLocation {
+        if snapshot.position == ReviewPosition::CurrentDirectory {
+            if snapshot.observed_mtime.is_some() {
+                return Err(ReviewError::InvalidSnapshot);
+            }
+            let id = snapshot
+                .directory
+                .as_ref()
+                .ok_or(ReviewError::InvalidSnapshot)?
+                .id
+                .as_str();
+            let fact = world.get_mut(id).ok_or(ReviewError::InvalidSnapshot)?;
+            let location = snapshot
+                .location
+                .as_ref()
+                .ok_or(ReviewError::InvalidSnapshot)?;
+            fact.parent_id = location.parent_id.clone();
+            fact.name = location.name.clone();
+        } else if snapshot.position == ReviewPosition::CurrentLocation {
             let file = world
                 .get_mut(Self::file_id(journal)?)
                 .ok_or(ReviewError::InvalidSnapshot)?;
@@ -390,7 +527,9 @@ impl ExecutionReview {
             snapshot.observed_started_at,
             snapshot.observed_finished_at,
         )?;
-        let restored = if snapshot.position == ReviewPosition::CurrentLocation {
+        let restored = if snapshot.position == ReviewPosition::CurrentDirectory {
+            Self::observe_current_directory(journal, environment, revision, observed, directory)?
+        } else if snapshot.position == ReviewPosition::CurrentLocation {
             Self::observe_current_location(journal, environment, revision, observed)?
         } else {
             Self::observe(journal, environment, revision, observed, directory)?
@@ -408,6 +547,7 @@ impl ExecutionReview {
         match self.0.position {
             ReviewPosition::Before | ReviewPosition::After => ReviewMode::PlannedLayout,
             ReviewPosition::CurrentLocation => ReviewMode::CurrentLocation,
+            ReviewPosition::CurrentDirectory => ReviewMode::CurrentDirectory,
         }
     }
     pub fn operator_directory(&self) -> Option<&str> {

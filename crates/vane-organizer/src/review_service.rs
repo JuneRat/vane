@@ -2,7 +2,7 @@
 use crate::enums::OrganizerExecutionEnvironment as Environment;
 use crate::{
     ExecutionDisposition, ExecutionJournal, ExecutionReview, ObservedWorld, OrganizerPlan,
-    ReviewError, ReviewMode, ReviewOptions,
+    ReviewError, ReviewMode, ReviewOptions, ReviewSubject,
 };
 use async_trait::async_trait;
 use uuid::Uuid;
@@ -80,7 +80,7 @@ pub trait ReviewObserver: Send + Sync {
     async fn observe(
         &self,
         execution: &ReviewExecution,
-        subject: &ExecutionJournal,
+        subject: &ReviewSubject,
     ) -> Result<ObservedWorld, ReviewObserverError>;
 }
 
@@ -173,6 +173,13 @@ impl<'a> ReviewService<'a> {
                 execution.environment(),
                 execution.revision(),
                 observed,
+            )?,
+            ReviewMode::CurrentDirectory => ExecutionReview::observe_current_directory(
+                execution.journal(),
+                execution.environment(),
+                execution.revision(),
+                observed,
+                options.directory,
             )?,
         })
     }

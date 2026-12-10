@@ -25,7 +25,8 @@ pub use observation::{
 mod review;
 pub use review::{
     DirectoryIdentitySource, ExecutionReview, ObservedWorld, ReviewError, ReviewMode,
-    ReviewOptions, ReviewPosition, ReviewSnapshot, ReviewedDirectory, ReviewedLocation,
+    ReviewOptions, ReviewPosition, ReviewSnapshot, ReviewSubject, ReviewedDirectory,
+    ReviewedLocation,
 };
 mod review_service;
 pub use review_service::{

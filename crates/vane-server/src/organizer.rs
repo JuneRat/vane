@@ -96,4 +96,11 @@ impl<'a> CompleteScan<'a> {
     ) -> Result<ExecutionWorld, ObservationWorldError<OrchestrationError>> {
         self.0.world(plan, journal, after).await
     }
+    pub(crate) async fn review_world(
+        &mut self,
+        plan: &OrganizerPlan,
+        subject: &vane_organizer::ReviewSubject,
+    ) -> Result<ExecutionWorld, ObservationWorldError<OrchestrationError>> {
+        self.0.review_world(plan, subject).await
+    }
 }
