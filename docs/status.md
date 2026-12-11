@@ -43,6 +43,8 @@ R1 的接口、模块和数据映射见[持久入库请求](library-requests.md)
 
 随后用户指定并批准 `/vane-test` 三个文件，已完成[三文件真实 KEEP 归档与入库刷新](validation/organizer-live-handoff-2026-12-12.md)：3 次建目录、3 次移动、0 改名/删除，唯一执行 COMPLETED、六步全部 VERIFIED；三条 organizer 请求 succeeded、同 ID 运行 COMPLETED，生成三份 STRM，总登记由 14 条增至 17 条。两台原媒体实例的最新刷新 accepted 并结算，覆盖时间晚于本批全部入库完成；后续 scheduled 轮转代次单独核实，不要求最新代次仍属于 organizer 请求。写前完成 format 2 成套备份，同一 `f5b047a` 镜像仅因开关窗口重建 Vane，原 PostgreSQL/Jellyfin 容器、配置/绑定、14 条原记录事实及全部原媒体 SHA256 保持。最终健康、`held=false`、整理写开关关闭，专用规则保留；NAS Emby 保留，自动 unlink 仍关闭。真实归档与入库刷新这组三样本已收尾，accepted 不扩大为新条目的媒体发现或客户端播放验收；本批仅更新文档，不重复镜像构建、播放或 Cargo 门禁。
 
+2026-12-12 已完成[三文件媒体发现与预热核查](validation/media-discovery-prewarm-2026-12-12.md)：Jellyfin 原绑定库的三个新条目各有唯一精确路径和媒体源，与对应 STRM 一致；NAS Emby 原绑定库只有两个旧视频，实际目录中没有三个新 STRM 子目录。另库同名 START-257 的路径和媒体源均不对应本批，不算发现。NAS 需先取得同一受管产物或具名传送范围，重复刷新不能补齐文件；保留原实例和绑定。现有预热定时/自动均关闭、IDLE、无单次请求和定向意向，三条 Jellyfin 媒体源轨道为空，不计作已预热或可播放；本批未重复归档、探测或播放。
+
 ## R3 当前剩余范围
 
 [非空创建目录的有限受检处置](organizer-disposition.md#原创建目录的有限非空内容)已完成本地实现与验证，范围限原计划文件子集；v5 的[新固定镜像恢复矩阵](validation/recovery-current-directory-contents-candidate-2026-12-10.md)已完成，18 执行/12 处置及三密钥恢复通过。源码、门禁与隔离回归见[本批记录](validation/organizer-current-directory-contents-2026-12-10.md)。
