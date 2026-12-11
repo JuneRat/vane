@@ -27,6 +27,8 @@ R1 的接口、模块和数据映射见[持久入库请求](library-requests.md)
 
 随后用户反馈 Jellyfin 播放的内部 `resolver_scope` 404，已[复现并修复本地来源配置](validation/local-image-switch-2026-12-11.md#后续-jellyfin-内部解析来源修复)：默认 strict 下原实例未配置内部来源，仅为原 Jellyfin 添加当前容器的精确 `/32`，原失败地址恢复 302，真实 ffprobe 成功读取视频/音频轨道，未授权来源仍拒绝。固定镜像、NAS Emby 和原绑定保留；播放器起播/拖动仍待用户重试确认，该结果不替代完整真实播放验收。
 
+用户确认配额快照降频后，`d3b4ac8` 已实现[普通快照每 30 秒合并保存](cloud-access.md#配额快照保存)，保护状态及时保存、独立两秒重试，失败告警和退出最终保存保持；正常成功日志已移除。新增四项离线测试与完整 Rust 门禁通过，固定 arm64 镜像已[替换本地 Vane](validation/local-image-switch-2026-12-11.md#后续配额快照降频)并健康运行。原账号、任务、媒体配置及绑定、14 条媒体记录 ID、schema 0040、代理及 PostgreSQL/Jellyfin 容器保持；`held=false`，原内部播放地址仍 302。40 秒只读采样中快照时间变化一次，相邻保存间隔约 30 秒，成功日志和快照失败告警均为 0；NAS Emby、原播放来源配置及关闭的自动 unlink / 整理写开关保持。
+
 ## R3 当前剩余范围
 
 [非空创建目录的有限受检处置](organizer-disposition.md#原创建目录的有限非空内容)已完成本地实现与验证，范围限原计划文件子集；v5 的[新固定镜像恢复矩阵](validation/recovery-current-directory-contents-candidate-2026-12-10.md)已完成，18 执行/12 处置及三密钥恢复通过。源码、门禁与隔离回归见[本批记录](validation/organizer-current-directory-contents-2026-12-10.md)。

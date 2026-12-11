@@ -1,6 +1,6 @@
 # 本地镜像替换、账号刷新与后台开放
 
-日期：2026-12-11，时区 Asia/Shanghai。用户明确要求替换本地运行镜像，并要求使用 Refresh Token；NAS Emby 按用户选择保留，连接恢复后再开放。当前本地 Vane 已替换为[主链路固定候选](mainline-candidate-2026-12-11.md)，镜像健康，原账号同身份刷新成功，整体恢复准入已生效，后台开放。
+日期：2026-12-11，时区 Asia/Shanghai。用户明确要求替换本地运行镜像，并要求使用 Refresh Token；NAS Emby 按用户选择保留，连接恢复后再开放。首次切换使用[主链路固定候选](mainline-candidate-2026-12-11.md)，原账号同身份刷新成功，整体恢复准入已生效，后台开放。随后完成内部解析来源修复及配额快照降频；当前运行引用见[后续降频交付](#后续配额快照降频)。
 
 ## 实际替换对象
 
@@ -78,3 +78,23 @@
 | 运行与保留 | 同一固定 image ID，Docker healthy；NAS Emby、原路径与任务绑定保持 |
 
 精确失败样本、PATCH 前后快照和探测结果保存在原私密操作目录，凭据及直链不提交。本轮只改本地实例配置和说明，生产源码未变；纯文档检查不运行 Cargo。该实测证明原 scope 拒绝及媒体探测已恢复，播放器的起播、CDN 响应和拖动仍待用户重试确认，不扩展为 NAS Emby 播放或完整客户端验收。
+
+## 后续配额快照降频
+
+用户确认降低普通快照的保存和日志频率后，源码提交 `d3b4ac8d26f8791cecd2374ea4e8a0ee9a5ba710` 将普通 dirty 账号快照改为每 30 秒合并保存最新状态。保护状态仍由调用方及时落库，未确认冷却和刷新拒绝独立每两秒重试；退出时最终保存，写入失败保留 dirty 并告警。正常保存不再逐批输出 `quota snapshots persisted`，具体恢复边界见[共享 cloud 契约](../cloud-access.md#配额快照保存)。
+
+固定提交在隔离源码目录使用标准多阶段配方构建，沿用此前本地两路 Rust 编译限制。新增四项离线测试及完整 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace` 均通过；默认测试保持原数据库用例的 ignore 标记，本批未执行额外恢复矩阵。镜像内前端类型检查、Lint 和生产构建、锁定依赖的 release 构建通过。
+
+北京时间 2026-12-11 **20:21** 开始更新本地服务。gitignored override 的 `vane` / `migrate` 固定到同一新 image ID，合并配置比较确认只改变这两个镜像引用；只重建 Vane，未运行迁移或重建依赖服务。
+
+| 核验 | 结果 |
+| --- | --- |
+| 固定运行版本 | `vane 0.4.0-rc.8 (d3b4ac8d26f8791cecd2374ea4e8a0ee9a5ba710)`，arm64，Docker healthy 和二进制 healthcheck 通过 |
+| 镜像 | `vane:quota-batch-d3b4ac8d26f8`；image ID `sha256:e5a5400fefd117c603faacba50d3dcfbd341c61d817bd30846f95955bccd0473`；原 `7bf28d9` 镜像保留 |
+| 配置与基础设施 | 原环境、代理、挂载、网络、发布端口、运行身份及重启策略一致；原 PostgreSQL / Jellyfin 容器身份保持且运行 |
+| 数据与绑定 | 原账号和任务配置、两台媒体服务器及任务绑定、14 条媒体记录 ID 和全部迁移校验和保持；schema 0040，`held=false` |
+| 原播放样本 | 保留的 Jellyfin 容器访问精确原失败内部地址仍返回 302，不输出签名 Location |
+| 普通快照 | 原运行数据库每两秒只读采样、覆盖 40 秒；快照时间只变化一次，相邻持久时间间隔 **30.00184 秒** |
+| 日志 | 新容器启动后的 `quota snapshots persisted` 为 0，`quota snapshot not persisted` 为 0 |
+
+采样没有额外制造网盘请求；播放仅复用一个原内部样本。操作证据与原配置保存在 gitignored、0700 的 `target/quota-snapshot-batch-20261211/`，不提交私密配置。此次只验证快照降频、运行保留和原 302 样本，未替代前述完整客户端验收；NAS Emby 继续保留，自动 unlink 和整理写开关保持关闭。
