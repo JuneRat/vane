@@ -29,11 +29,13 @@ R1 的接口、模块和数据映射见[持久入库请求](library-requests.md)
 
 用户确认配额快照降频后，`d3b4ac8` 已实现[普通快照每 30 秒合并保存](cloud-access.md#配额快照保存)，保护状态及时保存、独立两秒重试，失败告警和退出最终保存保持；正常成功日志已移除。新增四项离线测试与完整 Rust 门禁通过，固定 arm64 镜像已[替换本地 Vane](validation/local-image-switch-2026-12-11.md#后续配额快照降频)并健康运行。原账号、任务、媒体配置及绑定、14 条媒体记录 ID、schema 0040、代理及 PostgreSQL/Jellyfin 容器保持；`held=false`，原内部播放地址仍 302。40 秒只读采样中快照时间变化一次，相邻保存间隔约 30 秒，成功日志和快照失败告警均为 0；NAS Emby、原播放来源配置及关闭的自动 unlink / 整理写开关保持。
 
-2026-12-11，管理 CLI 已修复 `recovery admit` 对成功 HTTP 204 空响应的误报：只为该命令接受约定的空回执，输出 JSON `null` 并退出 0，其他命令的空响应和 HTTP 错误继续失败，写入不重试。新增三项真实 CLI 子进程回归与完整 fmt、Clippy、工作区测试通过，契约见[管理 CLI](admin-cli.md#恢复准入)。本地运行镜像仍为上文 `d3b4ac8`，该修复尚未替换运行二进制；已开放实例不重复执行 admit。
+2026-12-11，管理 CLI 已修复 `recovery admit` 对成功 HTTP 204 空响应的误报：只为该命令接受约定的空回执，输出 JSON `null` 并退出 0，其他命令的空响应和 HTTP 错误继续失败，写入不重试。新增三项真实 CLI 子进程回归与完整 fmt、Clippy、工作区测试通过，契约见[管理 CLI](admin-cli.md#恢复准入)。该源码验证批次当时运行镜像仍为 `d3b4ac8`；后续已替换，见下文，已开放实例不重复执行 admit。
 
 2026-12-11，进一步完成[旧架构遗留说明收尾](validation/architecture-closeout-2026-12-11.md)：修正 pipeline、path_trigger 和 SyncEngine 的旧八步流程、旧 Webhook 及失效章节说明，明确生产固定请求与历史检查点的适配范围。具名链路未发现新增重复生产准入，保留有效文件/数据库适配和真实历史数据；同时将概要中的“未切换”限定到原隔离候选批次。最终源码指纹核对、完整 fmt/Clippy/工作区测试和文档检查通过。
 
 随后完成[专用样本真实主链路验证](validation/mainline-e2e-2026-12-11.md)：在正在运行的 `d3b4ac8` 版本上，`vane-e2e` 两条 FULL/upsert 请求均 succeeded、运行 COMPLETED，原键重放返回同一请求和运行。保留原字节后实际重建一份受管 STRM（created=1），前后全部媒体 SHA256 和 14 条登记保留；13 份 STRM 均被 Jellyfin 发现，两台原实例的最新持久刷新代次 accepted 并结算。原 Web 用户鉴权下，Vane 播放入口 302、CDN Range 206；FFmpeg 起播和定位到 30 秒后的 30 帧解码均完成。容器健康、`held=false`，原配置绑定和关闭的写开关保持；本批临时文件已清理。该结果覆盖有界客户端解码，网页/iPad/VidHub 体验、NAS Emby 播放、完整 Missing/自动清理和目标容量仍按原范围待验证；本批没有替换运行镜像。
+
+随后已[交付固定源码 f37852f 的本地镜像](validation/local-image-switch-2026-12-11.md#后续-cli-修复镜像与播放验收)：arm64 镜像、运行版本和健康通过，原数据库、全部媒体 SHA256、账号任务、两台媒体实例及绑定保持，schema 0040、`held=false`。镜像内 CLI 的五项离线 Mock 通过，204 修复已进入运行二进制；原内部播放样本仍为 302。真实 Edge 网页实际起播并推进时间，用户确认本轮播放实测通过并要求进入下一项；窗口新增两份视频转码日志，未独立补齐浏览器 CDN 与滑条定位证据，具体边界见[网页记录](jellyfin-web-playback.md#2026-12-11固定镜像后的网页与用户验收)。接续自动目录轮转、入库与持久刷新；已发现旧专用目录请求持续 waiting/cloud_unavailable，正在核查其对其他到期目录的阻挡。NAS Emby 和关闭的自动 unlink / 整理写开关保持。
 
 ## R3 当前剩余范围
 

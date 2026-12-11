@@ -98,3 +98,22 @@
 | 日志 | 新容器启动后的 `quota snapshots persisted` 为 0，`quota snapshot not persisted` 为 0 |
 
 采样没有额外制造网盘请求；播放仅复用一个原内部样本。操作证据与原配置保存在 gitignored、0700 的 `target/quota-snapshot-batch-20261211/`，不提交私密配置。此次只验证快照降频、运行保留和原 302 样本，未替代前述完整客户端验收；NAS Emby 继续保留，自动 unlink 和整理写开关保持关闭。
+
+## 后续 CLI 修复镜像与播放验收
+
+北京时间 2026-12-11 **22:27**，按用户授权将本地 Vane 替换为固定源码 `f37852fd1ff0f5a495a3553a1a9d550203669818` 的 arm64 镜像，纳入 CLI 204 修复及旧执行适配说明收尾。固定归档源码使用标准多阶段配方构建，沿用本地两路 Rust 编译限制；前端未变并命中原构建缓存，locked release 构建完成。此前的完整源码门禁见[旧架构收尾](architecture-closeout-2026-12-11.md#验证)。
+
+| 核验 | 结果 |
+| --- | --- |
+| 固定镜像 | `vane:mainline-fixes-f37852fd1ff0`；image ID `sha256:e9e25a1ffab115a4343263ac3a7e6c0132fd852ce4a3b993b52e7148f8857527`；镜像标签与二进制 revision 均为上述完整提交 |
+| 替换范围 | 合并 Compose 配置仅改变 vane / migrate 两处 image 引用；只重建 Vane，未运行迁移，原镜像保留 |
+| 健康与保留 | Docker healthy、二进制 healthcheck 通过；原环境、挂载、网络、身份、端口、重启策略及 PostgreSQL/Jellyfin 容器身份保持 |
+| 数据 | 原账号、任务、两台媒体实例和绑定、14 条媒体 ID、schema 0040 与迁移校验和保持；全部 `/media` 文件 SHA256 相同，`held=false` |
+| 镜像内 CLI | 本机离线 HTTP Mock 的五项检查通过；admit 的 204 输出 `null`、退出 0，其他命令的 204、admit 的空 200 和 409 仍退出 1；每项单次请求，远端敏感正文不回显 |
+| 原内部播放样本 | 保留的 Jellyfin 容器访问原精确失败内部地址仍为 302 |
+
+离线 Mock 首轮夹具误把 review 方法写为 GET，按既有 POST 契约修正后完整重跑通过；没有对真实已开放实例重复 admit，也没有重复刷新凭据。
+
+真实 Edge 会话通过 `localhost:8097` 打开原 Jellyfin 媒体库并实际起播 H.264/AAC 样本，播放器时间推进到 `5:29`；用户随后明确确认播放实测通过并要求进入下一项。自动操作未独立取得滑条定位成功或浏览器 CDN 200/206 的证据；试播窗口新增两份 `libx264` 视频编码、音频 copy 日志，窗口结束时 FFmpeg 进程为 0。因此记录用户播放体验通过，保留视频转码与纯 Direct Play 的独立核验缺口，不由体验通过推断该窗口全部为单跳直播放。详见[网页播放结果](../jellyfin-web-playback.md#2026-12-11固定镜像后的网页与用户验收)。
+
+试播后的只读核对确认服务健康、原数据和绑定保持。NAS Emby 继续保留，自动 unlink 与整理写开关保持关闭。私密快照、构建、CLI Mock 和服务端日志位于 gitignored、0700 的 `target/local-fix-rollout-20261211/`，凭据、签名地址和本地配置不提交。下一项转到正常自动目录轮转；本批不扩大 Missing、目标容量或全部实机组合的结论。
