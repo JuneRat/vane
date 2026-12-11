@@ -37,6 +37,8 @@ R1 的接口、模块和数据映射见[持久入库请求](library-requests.md)
 
 随后已[交付固定源码 f37852f 的本地镜像](validation/local-image-switch-2026-12-11.md#后续-cli-修复镜像与播放验收)：arm64 镜像、运行版本和健康通过，原数据库、全部媒体 SHA256、账号任务、两台媒体实例及绑定保持，schema 0040、`held=false`。镜像内 CLI 的五项离线 Mock 通过，204 修复已进入运行二进制；原内部播放样本仍为 302。真实 Edge 网页实际起播并推进时间，用户确认本轮播放实测通过并要求进入下一项；窗口新增两份视频转码日志，未独立补齐浏览器 CDN 与滑条定位证据，具体边界见[网页记录](jellyfin-web-playback.md#2026-12-11固定镜像后的网页与用户验收)。接续自动目录轮转、入库与持久刷新；已发现旧专用目录请求持续 waiting/cloud_unavailable，正在核查其对其他到期目录的阻挡。NAS Emby 和关闭的自动 unlink / 整理写开关保持。
 
+随后完成[目录核验错误分类修复](validation/library-rotation-verification-2026-12-11.md)：固定目标的永久祖先拒绝或不完整协议响应进入待复核，保留原完整覆盖和 Missing 未知结论，其他到期目录可继续轮转；传输、准入、凭据和限流故障继续等待。完整 fmt/Clippy/工作区测试及 6 项隔离数据库轮转回归通过。该源码验证批次尚未切换镜像；真实旧请求能否解除阻挡仍待固定镜像接续确认，不能以离线回归替代。
+
 ## R3 当前剩余范围
 
 [非空创建目录的有限受检处置](organizer-disposition.md#原创建目录的有限非空内容)已完成本地实现与验证，范围限原计划文件子集；v5 的[新固定镜像恢复矩阵](validation/recovery-current-directory-contents-candidate-2026-12-10.md)已完成，18 执行/12 处置及三密钥恢复通过。源码、门禁与隔离回归见[本批记录](validation/organizer-current-directory-contents-2026-12-10.md)。

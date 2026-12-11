@@ -36,6 +36,24 @@ impl<'a> CloudReader<'a> {
         Ok(Self { app, info })
     }
 }
+
+/// A refused or undecodable ancestor response cannot verify this fixed target.
+/// Review preserves the request and coverage gap without certifying Missing.
+fn directory_verification_error(error: vane_cloud::token::OrchestrationError) -> vane_cloud::Error {
+    use vane_cloud::driver::{DriverError, ErrorKind};
+    use vane_cloud::token::OrchestrationError;
+
+    match error {
+        OrchestrationError::Driver(
+            DriverError::Upstream {
+                kind: ErrorKind::Permanent,
+                ..
+            }
+            | DriverError::Protocol(_),
+        ) => vane_cloud::Error::Incomplete,
+        _ => vane_cloud::Error::Unavailable,
+    }
+}
 #[async_trait::async_trait]
 impl vane_cloud::DirectoryReader for CloudReader<'_> {
     async fn ancestors(&self, id: &str) -> Result<Vec<vane_cloud::Node>, vane_cloud::Error> {
@@ -68,7 +86,7 @@ impl vane_cloud::DirectoryReader for CloudReader<'_> {
                 },
             )
             .await
-            .map_err(|_| vane_cloud::Error::Unavailable)?;
+            .map_err(directory_verification_error)?;
         Ok(nodes
             .into_iter()
             .map(|n| vane_cloud::Node {
@@ -399,4 +417,59 @@ pub async fn suspend_for_test(app: &App) {
 #[cfg(feature = "test-hooks")]
 pub fn revision_for_test(app: &App) -> String {
     revision(app)
+}
+
+#[cfg(test)]
+mod verification_tests {
+    use super::directory_verification_error;
+    use vane_cloud::{
+        Error,
+        driver::{DriverError, ErrorKind},
+        token::OrchestrationError,
+    };
+
+    #[test]
+    fn permanent_and_protocol_ancestor_failures_require_review_without_proving_missing() {
+        for failure in [
+            DriverError::Upstream {
+                code: 430004,
+                message: "private-provider-text".into(),
+                kind: ErrorKind::Permanent,
+            },
+            DriverError::Protocol("private-response-text".into()),
+        ] {
+            let error = directory_verification_error(OrchestrationError::Driver(failure));
+            assert_eq!(error, Error::Incomplete);
+            assert!(!error.to_string().contains("private"));
+        }
+    }
+
+    #[test]
+    fn transient_ancestor_failures_preserve_waiting() {
+        for kind in [
+            ErrorKind::AuthExpired,
+            ErrorKind::ReauthRequired,
+            ErrorKind::RefreshThrottled,
+            ErrorKind::RefreshFailed,
+            ErrorKind::AppMisconfigured,
+            ErrorKind::RateLimited,
+            ErrorKind::Retryable,
+        ] {
+            assert_eq!(
+                directory_verification_error(OrchestrationError::Driver(DriverError::Upstream {
+                    code: 503,
+                    message: "private-provider-text".into(),
+                    kind,
+                })),
+                Error::Unavailable
+            );
+        }
+        for failure in [
+            OrchestrationError::AdmissionDenied,
+            OrchestrationError::Driver(DriverError::AdmissionDenied),
+            OrchestrationError::Driver(DriverError::Transport("private-transport-text".into())),
+        ] {
+            assert_eq!(directory_verification_error(failure), Error::Unavailable);
+        }
+    }
 }

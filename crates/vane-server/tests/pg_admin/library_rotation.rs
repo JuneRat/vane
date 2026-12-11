@@ -24,6 +24,69 @@ async fn set_exclusions(fx: &Fixture, task: TaskId, excluded: &[&str]) -> vane_l
 
 #[tokio::test]
 #[ignore]
+async fn library_rotation_reviews_unverifiable_targets_and_continues_other_directories() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, task, _, _) = setup(&pool).await;
+        for directory in ["0", "10"] {
+            vane_server::library::rotate_for_test(&fx.app, 32)
+                .await
+                .unwrap();
+            let request = repo::page(&pool, task.as_uuid(), None)
+                .await
+                .unwrap()
+                .pop()
+                .unwrap();
+            assert_eq!(request.target().directory_id, directory);
+            wait_state(&fx.app, request.id(), State::Succeeded).await;
+        }
+        let original_path = format!("{}/library/Movie/Movie.strm", fx.root());
+        let original_bytes = std::fs::read(&original_path).unwrap();
+        let before = observations::coverage_page(&pool, task.as_uuid(), None)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|c| c.directory_id == "10")
+            .unwrap();
+        fx.storage.ancestors.lock().unwrap().as_mut().unwrap()
+            .retain(|(id, _)| id != "10");
+        fx.storage.dirs.lock().unwrap().insert(
+            "20".into(),
+            vec![sfile("201", "Other.mkv", 700 * 1024 * 1024, "pcother")],
+        );
+        sqlx::query("UPDATE library_coverage SET next_due=CASE directory_id WHEN '10' THEN now()-interval '2 days' WHEN '20' THEN now()-interval '1 day' ELSE now()+interval '1 hour' END WHERE task_id=$1")
+            .bind(task.as_uuid()).execute(&pool).await.unwrap();
+        vane_server::library::rotate_for_test(&fx.app, 32).await.unwrap();
+        let blocked = repo::page(&pool, task.as_uuid(), None).await.unwrap().pop().unwrap();
+        assert_eq!(blocked.target().directory_id, "10");
+        wait_state(&fx.app, blocked.id(), State::NeedsReview).await;
+        let retained = PgStore(pool.clone()).get(blocked.id()).await.unwrap().unwrap();
+        assert_eq!(retained.issue(), Some(vane_library::Issue::TargetChanged));
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM sync_runs WHERE id=$1")
+            .bind(blocked.id()).fetch_one(&pool).await.unwrap(), 0);
+        let after = observations::coverage_page(&pool, task.as_uuid(), None)
+            .await.unwrap().into_iter().find(|c| c.directory_id == "10").unwrap();
+        assert_eq!(after.last_complete_at, before.last_complete_at);
+        assert!(after.next_due > time::OffsetDateTime::now_utc());
+        assert_eq!(after.issue.as_deref(), Some("target_changed"));
+        dispatch_for_test(&fx.app, blocked.id()).await.unwrap();
+        assert_eq!(PgStore(pool.clone()).get(blocked.id()).await.unwrap().unwrap().state(), State::NeedsReview);
+
+        vane_server::library::rotate_for_test(&fx.app, 32).await.unwrap();
+        let next = repo::page(&pool, task.as_uuid(), None).await.unwrap().pop().unwrap();
+        assert_eq!(next.target().directory_id, "20");
+        wait_state(&fx.app, next.id(), State::Succeeded).await;
+        assert!(std::path::Path::new(&format!("{}/library/Other/Other.strm", fx.root())).exists());
+        assert_eq!(std::fs::read(&original_path).unwrap(), original_bytes);
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM library_missing")
+            .fetch_one(&pool).await.unwrap(), 0);
+        assert_eq!(sqlx::query_scalar::<_, i32>("SELECT missing_scans FROM media_files WHERE task_id=$1 AND file_id='101'")
+            .bind(task.as_uuid()).fetch_one(&pool).await.unwrap(), 0);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
 async fn library_rotation_passes_excluded_directories_and_resumes_after_reinclusion() {
     event_cases::with_event_database(|pool| async move {
         let (fx, task, _, _) = setup(&pool).await;
