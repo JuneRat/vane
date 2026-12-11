@@ -24,6 +24,8 @@ pub const SLICE_PAGES: u32 = 4;
 pub const SLICE_SECONDS: u64 = 30;
 pub const MAX_AGE_SECONDS: i64 = 86_400;
 pub const REVISIT_SECONDS: i64 = 21_600;
+/// Bound the scheduler's directory selection, including excluded scopes.
+pub const ROTATION_CANDIDATES: usize = 32;
 
 /// Restored only through checked construction. Page replay must use the saved
 /// offset; cross-page duplicate identities are checked by the durable adapter.

@@ -229,14 +229,41 @@ pub async fn seed(pool: &PgPool, binding: &Binding) -> Result<(), DbError> {
         .bind(binding.task_id).bind(binding.generation).bind(&binding.root_id).execute(pool).await?;
     Ok(())
 }
-pub async fn candidate(
+pub async fn candidates(
     pool: &PgPool,
     task: Uuid,
-) -> Result<Option<(String, String, bool)>, DbError> {
+    limit: usize,
+) -> Result<Vec<(String, String, bool)>, DbError> {
+    if !(1..=observation::ROTATION_CANDIDATES).contains(&limit) {
+        return Err(DbError::invariant("invalid directory candidate limit"));
+    }
     sqlx::query_as("SELECT directory_id,relative_path,event_hint FROM library_coverage c WHERE task_id=$1 AND next_due<=now()
         AND NOT EXISTS(SELECT 1 FROM library_requests q WHERE q.task_id=c.task_id AND q.target->>'directory_id'=c.directory_id AND q.source IN ('scheduled','event') AND q.status IN ('waiting','running'))
-        ORDER BY next_due,directory_id LIMIT 1")
-        .bind(task).fetch_optional(pool).await.map_err(Into::into)
+        ORDER BY next_due,directory_id LIMIT $2")
+        .bind(task).bind(limit as i64).fetch_all(pool).await.map_err(Into::into)
+}
+/// An excluded scope consumes only a scheduling attempt, never an observation.
+/// Lock the task generation and compare the directory location so an old filter
+/// decision cannot postpone a newly configured or moved scope.
+pub async fn defer_excluded(pool: &PgPool, target: &Target) -> Result<bool, Error> {
+    target.validate_scope(Scope::Directory)?;
+    let mut tx = pool.begin().await.map_err(|_| Error::Unavailable)?;
+    let current: Option<(i64, bool)> =
+        sqlx::query_as("SELECT library_generation,enabled FROM sync_tasks WHERE id=$1 FOR SHARE")
+            .bind(target.binding.task_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|_| Error::Unavailable)?;
+    if current != Some((target.binding.generation, true)) {
+        return Err(Error::Changed);
+    }
+    let updated = sqlx::query("UPDATE library_coverage c SET last_attempt_at=now(),next_due=now()+interval '1 hour',event_hint=false,issue='directory excluded by current sync options'
+        WHERE task_id=$1 AND directory_id=$2 AND binding_generation=$3 AND relative_path=$4 AND next_due<=now()
+        AND NOT EXISTS(SELECT 1 FROM library_requests q WHERE q.task_id=c.task_id AND q.target->>'directory_id'=c.directory_id AND q.source IN ('scheduled','event') AND q.status IN ('waiting','running'))")
+        .bind(target.binding.task_id).bind(&target.directory_id).bind(target.binding.generation).bind(&target.relative_path)
+        .execute(&mut *tx).await.map_err(|_| Error::Unavailable)?.rows_affected();
+    tx.commit().await.map_err(|_| Error::Unavailable)?;
+    Ok(updated == 1)
 }
 pub async fn rotation_tasks(pool: &PgPool, limit: usize) -> Result<Vec<Uuid>, DbError> {
     if !(1..=32).contains(&limit) {
@@ -247,7 +274,7 @@ pub async fn rotation_tasks(pool: &PgPool, limit: usize) -> Result<Vec<Uuid>, Db
         AND NOT EXISTS(SELECT 1 FROM library_requests q WHERE q.task_id=t.id AND q.status IN ('waiting','running'))
         AND NOT EXISTS(SELECT 1 FROM account_quota_states q WHERE q.account_id=t.account_id AND q.sync_cooldown_until>now())
         AND (NOT EXISTS(SELECT 1 FROM library_coverage c WHERE c.task_id=t.id) OR EXISTS(SELECT 1 FROM library_coverage c WHERE c.task_id=t.id AND c.next_due<=now()))
-        ORDER BY COALESCE((SELECT min(last_attempt_at) FROM library_coverage c WHERE c.task_id=t.id),'epoch'::timestamptz),t.id LIMIT $1")
+        ORDER BY COALESCE((SELECT max(last_attempt_at) FROM library_coverage c WHERE c.task_id=t.id),'epoch'::timestamptz),t.id LIMIT $1")
         .bind(limit as i64).fetch_all(pool).await.map_err(Into::into)
 }
 /// Events only prioritize a known directory. They do not certify coverage.

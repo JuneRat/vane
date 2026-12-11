@@ -16,6 +16,8 @@ mod cron;
 mod events;
 #[path = "library_retry.rs"]
 mod retry;
+#[path = "library_rotation.rs"]
+mod rotation;
 #[path = "library_webhook_script.rs"]
 mod webhook_script;
 

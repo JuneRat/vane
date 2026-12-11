@@ -139,14 +139,6 @@ pub(crate) async fn rotate(app: &Arc<App>, limit: usize) -> Result<(), Error> {
         vane_db::repos::library_observations::seed(&app.pool, &binding)
             .await
             .map_err(db)?;
-        let Some((directory_id, relative_path, event_hint)) =
-            vane_db::repos::library_observations::candidate(&app.pool, task)
-                .await
-                .map_err(db)?
-        else {
-            continue;
-        };
-        // Disabled/excluded scopes never become absence evidence.
         let Some(config) =
             vane_db::repos::sync_tasks::get(&app.pool, vane_core::ids::TaskId::from_uuid(task))
                 .await
@@ -154,23 +146,39 @@ pub(crate) async fn rotate(app: &Arc<App>, limit: usize) -> Result<(), Error> {
         else {
             continue;
         };
-        if !config.sync_options().includes_directory(&relative_path) {
-            continue;
-        }
-        vane_db::repos::library_observations::enqueue(
+        let candidates = vane_db::repos::library_observations::candidates(
             &app.pool,
-            Target {
-                binding,
+            task,
+            vane_library::observation::ROTATION_CANDIDATES,
+        )
+        .await
+        .map_err(db)?;
+        for (directory_id, relative_path, event_hint) in candidates {
+            let target = Target {
+                binding: binding.clone(),
                 relative_path,
                 directory_id,
-            },
-            if event_hint {
-                Origin::Event
-            } else {
-                Origin::Scheduled
-            },
-        )
-        .await?;
+            };
+            // Move excluded scopes past the queue head without inventing coverage.
+            if !config
+                .sync_options()
+                .includes_directory(&target.relative_path)
+            {
+                vane_db::repos::library_observations::defer_excluded(&app.pool, &target).await?;
+                continue;
+            }
+            vane_db::repos::library_observations::enqueue(
+                &app.pool,
+                target,
+                if event_hint {
+                    Origin::Event
+                } else {
+                    Origin::Scheduled
+                },
+            )
+            .await?;
+            break;
+        }
     }
     Ok(())
 }
