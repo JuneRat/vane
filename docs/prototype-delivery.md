@@ -1,6 +1,6 @@
 # 原型替换与真实实例切换方案
 
-2026-12-10 批次。接续路线第 8 项的本地隔离交付已完成；真实实例尚未切换。当前候选源码为 `62c9c88`，包含本地意向、凭据管理、成套备份、整体根身份、恢复管理、有限布局处置与迁移 0038 已知子树核对；镜像身份及本批实际恢复范围在[当前候选验证](validation/recovery-library-subtree-candidate-2026-12-10.md)固定。早期第 8 项与 `9e07466` 的完整 v5 矩阵保留原范围。源码完成不代表 NAS、真实网盘/CDN、播放器解码、容量或完整 R3 已验收。
+2026-12-11 候选增量。第 8 项本地隔离交付已完成，真实实例尚未切换，下表保留 2026-12-10 的真实对象只读快照。当前候选源码 `58be324` 包含迁移 0039；镜像身份、修正夹具和有限恢复范围见[当前候选验证](validation/recovery-library-cleanup-candidate-2026-12-11.md)。前代完整矩阵保留原版本范围，源码与小样本交付不代表 NAS、真实网盘/CDN、解码、容量或完整 R3 验收。
 
 ## 对象与不变范围
 
@@ -71,7 +71,7 @@
 
 ## 恢复增量与当前候选
 
-早期 `fbf2924` 的第 8 项验收保留在[原交付记录](validation/redesign-delivery.md)。当前源码 `62c9c880df7a52d7652f11069ebbeb221c3094a9`，arm64 镜像 ID `sha256:37138bd410b2b26fbd8ca411c4ed5e968aa1f284ae222a93f5b2e43e9ee3264f`，包含 0035–0038、显式 restore-id、本地意向/凭据恢复管理、原根身份、父路径阻挡及 v1–v5 有限布局处置和已知子树核对。干净归档、两任务构建配方、完整 Rust 门禁、本批实际 Compose/HTTP 资产与三密钥四态子树还原全部通过，见[当前候选验证](validation/recovery-library-subtree-candidate-2026-12-10.md)。本批实际镜像范围为上述受影响链路；六旧 schema、18 整理执行/12 处置、三密钥凭据 12 场景和媒体 3 场景的完整旧矩阵仍属于 `9e07466`，见[原 v5 候选](validation/recovery-current-directory-contents-candidate-2026-12-10.md)，不改记为本镜像结果。更早候选证据仍保留原范围。这仍是本地未发布候选，真实实例尚未替换。
+早期 `fbf2924` 的第 8 项验收保留在[原记录](validation/redesign-delivery.md)。当前固定源码 `58be3245e9b75adffcc7061dbfbb37db1ab43dd7`、arm64 镜像 `sha256:e11b369471bfdfffd64c5e7692646d184f6ed04d791780d3ace1a475761c6402` 包含 0035–0039 和既有恢复增量；同一 image ID 的 Compose/HTTP 与三密钥观察、宽限和四态子树还原通过，见[有限候选验证](validation/recovery-library-cleanup-candidate-2026-12-11.md)。修正后的夹具源码为 `92573e277f5e2b6559551eee06e959ebfabeabca`，只改变测试文件和说明，生产业务代码与迁移未变，因此分别记录版本并复用固定镜像。六旧 schema、18 整理执行/12 处置、三密钥凭据 12 场景和媒体 3 场景的完整矩阵仍属于[原 v5 候选](validation/recovery-current-directory-contents-candidate-2026-12-10.md)；上一子树候选保留[原范围](validation/recovery-library-subtree-candidate-2026-12-10.md)。本批没有追加那些矩阵，也没有切换真实实例。
 
 | 恢复增量 | 契约与证据 |
 | --- | --- |
@@ -84,7 +84,7 @@
 | 父路径阻挡与有限布局处置 | 本地明确非目录阻挡按原规则结算登记，外来字节保持；未知 move/rename 仅接受原扫描范围内的位置与内容身份，原事实保留；未知 mkdir 的 v3 仅接受明确身份、原父目录内的空目录当前名称；v4 仅接受原完整扫描父范围或 VERIFIED 创建目录内的明确空目录位置变化；v5 仅接受原位置的原计划文件子集 |
 | 整体本地根身份 | [固定 fd/当前配置名字 NOFOLLOW 比较](recovery-admission.md)，旧摘要或软链拒绝，合法新根须重新确认 |
 
-实际矩阵覆盖 file/env/passphrase 的准备、短前缀、完整尝试及历史完成；还原新 DB/文件对象后保存新 ID，重新同身份授权、原准备接续、整体开放和单跳 302 均通过。原账号/配额/任务/请求/文件/迁移/审计在 backup、restore 和离线准备前后逐值保留；原日志、旧尝试、STRM 及非受管媒体保持。外部 HTTP 为 Mock，不能据此宣布真实网盘、CDN、解码或 NAS 验收。
+前代[凭据联合恢复矩阵](validation/recovery-paired-restore-2026-12-10.md)覆盖 file/env/passphrase 的准备、短前缀、完整尝试及历史完成；还原新 DB/文件对象后保存新 ID，重新同身份授权、原准备接续、整体开放和单跳 302 均通过。原账号/配额/任务/请求/文件/迁移/审计在 backup、restore 和离线准备前后逐值保留；原日志、旧尝试、STRM 及非受管媒体保持。外部 HTTP 为 Mock，不能据此宣布真实网盘、CDN、解码或 NAS 验收。
 
 无法核验的目录身份、任意偏离未知整理布局、Missing 真实协议、性能/NAS 和真实切换继续按[当前剩余范围](status.md#r3-当前剩余范围)保留。存在非空引用时，切换必须采用本页成套备份与新 ID 流程；不能回退到 key-only 或借旧 proof 开放。
 

@@ -1,0 +1,625 @@
+{
+  "date": "2026-12-11",
+  "fixed_image": {
+    "verification_fixture_sha256": "3b0905bb64fae24e27f66a76110fe55b2a8c49a268d0c4562ac761447f19d99d",
+    "mode": "candidate",
+    "revision": "58be3245e9b75adffcc7061dbfbb37db1ab43dd7",
+    "checkout": "/tmp/vane-cleanup-candidate-j79daoyr/checkout",
+    "archive": "/tmp/vane-cleanup-candidate-j79daoyr/source.tar",
+    "archive_sha256": "ddc5f0a18e67d9dbfd6d02c744a7589fa0dd4bbc0ff7be20088a766b37ff0377",
+    "dockerfile_sha256": "5638232c6863052609c6d1ad29c216eae44a1e6b2c3ccb0514121e23ac5da8bc",
+    "actual_recipe": "/tmp/vane-cleanup-candidate-j79daoyr/Dockerfile.two-jobs",
+    "actual_recipe_sha256": "221e8861b3e2087d2ad8203e895f43a0bedb290c9ab76adaf0a41213edd4b7f8",
+    "recipe_change": "only CARGO_BUILD_JOBS=2 in build environment",
+    "image": "vane:recovery-cleanup-candidate-58be3245e9b7",
+    "exit_code": 0,
+    "log": "/tmp/vane-cleanup-candidate-build.log",
+    "duration_seconds": 301.76,
+    "asset_sha256": "5a3fa5e74f55002a6352fdde6335104b2b103aebc33a0b55b7b8a484554a6de8",
+    "source_sha256": "3b0905bb64fae24e27f66a76110fe55b2a8c49a268d0c4562ac761447f19d99d",
+    "image_id": "sha256:e11b369471bfdfffd64c5e7692646d184f6ed04d791780d3ace1a475761c6402",
+    "architecture": "arm64",
+    "revision_label": "58be3245e9b75adffcc7061dbfbb37db1ab43dd7",
+    "version": "vane 0.4.0-rc.8 (58be3245e9b75adffcc7061dbfbb37db1ab43dd7)"
+  },
+  "fixture_revision": "92573e277f5e2b6559551eee06e959ebfabeabca",
+  "fixture_source_sha256": "a85fbc9a1e12ae9a5677c552a77d8e293feab6945cf291c33e534337e7375200",
+  "image_to_fixture_changes": [
+    "crates/vane-server/tests/backup_drill/cleanup.rs",
+    "docs/paired-backup.md"
+  ],
+  "rust_gates": {
+    "source_base": "58be3245e9b75adffcc7061dbfbb37db1ab43dd7",
+    "source_sha256": "a85fbc9a1e12ae9a5677c552a77d8e293feab6945cf291c33e534337e7375200",
+    "checks": {
+      "fmt": {
+        "exit_code": 0,
+        "command": [
+          "cargo",
+          "fmt",
+          "--all",
+          "--",
+          "--check"
+        ],
+        "duration_seconds": 1.87,
+        "test_groups": [],
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0,
+        "doc_test_groups": 0,
+        "log": "/tmp/vane-cleanup-candidate-fmt.log",
+        "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "clippy": {
+        "exit_code": 0,
+        "command": [
+          "cargo",
+          "clippy",
+          "--workspace",
+          "--all-targets",
+          "--locked",
+          "--offline",
+          "--",
+          "-D",
+          "warnings"
+        ],
+        "duration_seconds": 67.62,
+        "test_groups": [],
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0,
+        "doc_test_groups": 0,
+        "log": "/tmp/vane-cleanup-candidate-clippy.log",
+        "log_sha256": "be3b350b88574f33ab94ff0385d1a00b1637030cae5acdcad6d1a51f474ef0bf"
+      },
+      "workspace": {
+        "exit_code": 0,
+        "command": [
+          "cargo",
+          "test",
+          "--workspace",
+          "--locked",
+          "--offline"
+        ],
+        "duration_seconds": 565.3,
+        "test_groups": [
+          [
+            "ok",
+            "62",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "75",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "1",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "14",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "8",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "33"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "2"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "2"
+          ],
+          [
+            "ok",
+            "16",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "42",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "5",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "65",
+            "0",
+            "1"
+          ],
+          [
+            "ok",
+            "31",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "92",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "18",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "7",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "3",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "9",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "24",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "81",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "32",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "14",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "4"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "1"
+          ],
+          [
+            "ok",
+            "2",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "303"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "1"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "1"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "7"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "3"
+          ],
+          [
+            "ok",
+            "2",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "13",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "17",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "36",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "17",
+            "0",
+            "1"
+          ],
+          [
+            "ok",
+            "9",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "19"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "72"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "0"
+          ],
+          [
+            "ok",
+            "0",
+            "0",
+            "0"
+          ]
+        ],
+        "passed": 695,
+        "failed": 0,
+        "ignored": 450,
+        "doc_test_groups": 11,
+        "log": "/tmp/vane-cleanup-candidate-workspace.log",
+        "log_sha256": "37c758e8b12befd6404c658453367da2ed258a2d91d67d7132274a2ff0563d7f"
+      },
+      "production": {
+        "exit_code": 0,
+        "command": [
+          "cargo",
+          "check",
+          "--workspace",
+          "--lib",
+          "--bins",
+          "--locked",
+          "--offline"
+        ],
+        "duration_seconds": 15.78,
+        "test_groups": [],
+        "passed": 0,
+        "failed": 0,
+        "ignored": 0,
+        "doc_test_groups": 0,
+        "log": "/tmp/vane-cleanup-candidate-production.log",
+        "log_sha256": "a052c7fa64f4b48520c88758c57d43c96c4bba3fc38e7fc17f4992591feca9bd"
+      }
+    }
+  },
+  "runtime": {
+    "exit_code": 0,
+    "candidate": {
+      "verification_fixture_sha256": "3b0905bb64fae24e27f66a76110fe55b2a8c49a268d0c4562ac761447f19d99d",
+      "mode": "candidate",
+      "revision": "58be3245e9b75adffcc7061dbfbb37db1ab43dd7",
+      "checkout": "/tmp/vane-cleanup-candidate-j79daoyr/checkout",
+      "archive": "/tmp/vane-cleanup-candidate-j79daoyr/source.tar",
+      "archive_sha256": "ddc5f0a18e67d9dbfd6d02c744a7589fa0dd4bbc0ff7be20088a766b37ff0377",
+      "dockerfile_sha256": "5638232c6863052609c6d1ad29c216eae44a1e6b2c3ccb0514121e23ac5da8bc",
+      "actual_recipe": "/tmp/vane-cleanup-candidate-j79daoyr/Dockerfile.two-jobs",
+      "actual_recipe_sha256": "221e8861b3e2087d2ad8203e895f43a0bedb290c9ab76adaf0a41213edd4b7f8",
+      "recipe_change": "only CARGO_BUILD_JOBS=2 in build environment",
+      "image": "vane:recovery-cleanup-candidate-58be3245e9b7",
+      "exit_code": 0,
+      "log": "/tmp/vane-cleanup-candidate-build.log",
+      "duration_seconds": 301.76,
+      "asset_sha256": "5a3fa5e74f55002a6352fdde6335104b2b103aebc33a0b55b7b8a484554a6de8",
+      "source_sha256": "3b0905bb64fae24e27f66a76110fe55b2a8c49a268d0c4562ac761447f19d99d",
+      "image_id": "sha256:e11b369471bfdfffd64c5e7692646d184f6ed04d791780d3ace1a475761c6402",
+      "architecture": "arm64",
+      "revision_label": "58be3245e9b75adffcc7061dbfbb37db1ab43dd7",
+      "version": "vane 0.4.0-rc.8 (58be3245e9b75adffcc7061dbfbb37db1ab43dd7)"
+    },
+    "tests_run": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "served_assets": [
+      {
+        "project": "vane-role-drill-249a1ebe80ee",
+        "url": "http://vane:19799/assets/app.js",
+        "sha256": "5a3fa5e74f55002a6352fdde6335104b2b103aebc33a0b55b7b8a484554a6de8",
+        "size": 600114
+      }
+    ],
+    "duration_seconds": 25.33,
+    "source_sha256": "3b0905bb64fae24e27f66a76110fe55b2a8c49a268d0c4562ac761447f19d99d"
+  },
+  "backup": {
+    "exit_code": 0,
+    "provisional_fixture_only": true,
+    "image_id": "sha256:e11b369471bfdfffd64c5e7692646d184f6ed04d791780d3ace1a475761c6402",
+    "source_sha256": "a85fbc9a1e12ae9a5677c552a77d8e293feab6945cf291c33e534337e7375200",
+    "markers": 3,
+    "duration_seconds": 120.41,
+    "log": "/tmp/vane-cleanup-candidate-fixture-rehearsal.log",
+    "test_groups": [
+      [
+        "ok",
+        "1",
+        "0",
+        "0"
+      ]
+    ],
+    "key_modes": [
+      "file",
+      "env",
+      "passphrase"
+    ],
+    "subtree_markers": 3,
+    "fixture_revision": "92573e277f5e2b6559551eee06e959ebfabeabca",
+    "role": "corrected fixture validation against the same fixed candidate image",
+    "command": [
+      "cargo",
+      "test",
+      "-p",
+      "vane-server",
+      "--test",
+      "backup_drill",
+      "--locked",
+      "--offline",
+      "three_key_modes_restore_real_records_without_running_jobs",
+      "--",
+      "--ignored",
+      "--test-threads=1",
+      "--nocapture"
+    ]
+  },
+  "initial_failed_backup": {
+    "exit_code": 101,
+    "candidate": {
+      "verification_fixture_sha256": "3b0905bb64fae24e27f66a76110fe55b2a8c49a268d0c4562ac761447f19d99d",
+      "mode": "candidate",
+      "revision": "58be3245e9b75adffcc7061dbfbb37db1ab43dd7",
+      "checkout": "/tmp/vane-cleanup-candidate-j79daoyr/checkout",
+      "archive": "/tmp/vane-cleanup-candidate-j79daoyr/source.tar",
+      "archive_sha256": "ddc5f0a18e67d9dbfd6d02c744a7589fa0dd4bbc0ff7be20088a766b37ff0377",
+      "dockerfile_sha256": "5638232c6863052609c6d1ad29c216eae44a1e6b2c3ccb0514121e23ac5da8bc",
+      "actual_recipe": "/tmp/vane-cleanup-candidate-j79daoyr/Dockerfile.two-jobs",
+      "actual_recipe_sha256": "221e8861b3e2087d2ad8203e895f43a0bedb290c9ab76adaf0a41213edd4b7f8",
+      "recipe_change": "only CARGO_BUILD_JOBS=2 in build environment",
+      "image": "vane:recovery-cleanup-candidate-58be3245e9b7",
+      "exit_code": 0,
+      "log": "/tmp/vane-cleanup-candidate-build.log",
+      "duration_seconds": 301.76,
+      "asset_sha256": "5a3fa5e74f55002a6352fdde6335104b2b103aebc33a0b55b7b8a484554a6de8",
+      "source_sha256": "3b0905bb64fae24e27f66a76110fe55b2a8c49a268d0c4562ac761447f19d99d",
+      "image_id": "sha256:e11b369471bfdfffd64c5e7692646d184f6ed04d791780d3ace1a475761c6402",
+      "architecture": "arm64",
+      "revision_label": "58be3245e9b75adffcc7061dbfbb37db1ab43dd7",
+      "version": "vane 0.4.0-rc.8 (58be3245e9b75adffcc7061dbfbb37db1ab43dd7)"
+    },
+    "test_groups": [
+      [
+        "FAILED",
+        "0",
+        "1",
+        "0"
+      ]
+    ],
+    "subtree_state_preservation_markers": 0,
+    "cleanup_evidence_preservation_markers": 0,
+    "key_modes": [
+      "file",
+      "env",
+      "passphrase"
+    ],
+    "command": [
+      "cargo",
+      "test",
+      "-p",
+      "vane-server",
+      "--test",
+      "backup_drill",
+      "--locked",
+      "--offline",
+      "three_key_modes_restore_real_records_without_running_jobs",
+      "--",
+      "--ignored",
+      "--test-threads=1",
+      "--nocapture"
+    ],
+    "log": "/tmp/vane-cleanup-candidate-backup.log",
+    "source_sha256": "3b0905bb64fae24e27f66a76110fe55b2a8c49a268d0c4562ac761447f19d99d",
+    "duration_seconds": 47.92
+  },
+  "cleanup": {
+    "exit_code": 0,
+    "successful_projects_absent": [
+      "vane-role-drill-249a1ebe80ee",
+      "vane-test-01a2634cdd9e7639912b7b2aa9667451",
+      "vane-test-01a2634d3c7c7697ade017d35146b437",
+      "vane-test-01a2634d920e74ac968fc963fdd7a91e"
+    ],
+    "initial_failed_projects_absent": [
+      "vane-test-01a2634a49ae73628d387082a6c252c8"
+    ],
+    "remaining_projects": {},
+    "new_docker_resources": {
+      "containers": [],
+      "networks": [],
+      "volumes": []
+    },
+    "removed_baseline_resources": {
+      "containers": [],
+      "networks": [],
+      "volumes": []
+    },
+    "shared_fixture_container": "vane-redesign58-01a25647",
+    "shared_fixture_status": "running",
+    "baseline_counts": {
+      "containers": 21,
+      "networks": 11,
+      "volumes": 62
+    }
+  },
+  "raw_logs": {
+    "build": {
+      "path": "/tmp/vane-cleanup-candidate-build.log",
+      "sha256": "33ec114af0fc5b9da877f83be00f4a3a6cb914521068c0e6acc7cecb91fde798"
+    },
+    "runtime": {
+      "path": "/tmp/vane-cleanup-candidate-runtime.log",
+      "sha256": "b1fd64e19a1f0089d88a93cf49a2634148bbd3298096e8df59d528a185f4533f"
+    },
+    "backup": {
+      "path": "/tmp/vane-cleanup-candidate-fixture-rehearsal.log",
+      "sha256": "8c0638a6d3d7507218e534a7436e68263a99a2b558a1e6c649cb6973388ec196"
+    },
+    "initial_failed_backup": {
+      "path": "/tmp/vane-cleanup-candidate-backup.log",
+      "sha256": "3af097de749e5b73354f303330088af66c8398525986ad56a0e6372d3830e3df"
+    },
+    "fmt": {
+      "path": "/tmp/vane-cleanup-candidate-fmt.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "clippy": {
+      "path": "/tmp/vane-cleanup-candidate-clippy.log",
+      "sha256": "be3b350b88574f33ab94ff0385d1a00b1637030cae5acdcad6d1a51f474ef0bf"
+    },
+    "workspace": {
+      "path": "/tmp/vane-cleanup-candidate-workspace.log",
+      "sha256": "37c758e8b12befd6404c658453367da2ed258a2d91d67d7132274a2ff0563d7f"
+    },
+    "production": {
+      "path": "/tmp/vane-cleanup-candidate-production.log",
+      "sha256": "a052c7fa64f4b48520c88758c57d43c96c4bba3fc38e7fc17f4992591feca9bd"
+    }
+  },
+  "scope": {
+    "new_image_built_after_test_only_fix": false,
+    "extra_legacy_schema_matrix_run": false,
+    "full_organizer_credential_media_matrices_run": false,
+    "production_switched": false,
+    "automatic_open115_unlink_enabled": false
+  },
+  "closeout_document_links": {
+    "files": 125,
+    "local_links_checked": 1361,
+    "anchor_links_checked": 262,
+    "errors": []
+  },
+  "closeout_diff_check_exit_code": 0
+}

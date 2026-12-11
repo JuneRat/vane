@@ -36,7 +36,7 @@
 - 安装：[预构建镜像](deploy-images.md)、[飞牛 NAS](deploy-fnos.md)、[0.4 既有部署升级](upgrade-0.4.md)。
 - 运维：[事件告警与监控](operations-p0.md)、[同步策略与客户端边界](operations-p1.md)、[历史保留和节点观测](operations-p2.md)、[播放诊断](playback-diagnostics.md)。
 - 数据保护：[数据库与恢复入口](database.md#备份与恢复)、[数据库与凭据数据盘成套备份](paired-backup.md)、[旧备份恢复后的写入准入](recovery-admission.md)。
-- 原型交付：[切换对象、数据映射与恢复方案](prototype-delivery.md)、[第 8 项隔离基线](validation/redesign-delivery.md)、[恢复增量与当前候选](validation/recovery-library-subtree-candidate-2026-12-10.md)、[有限非空目录的本地验证](validation/organizer-current-directory-contents-2026-12-10.md)。
+- 原型交付：[切换对象、数据映射与恢复方案](prototype-delivery.md)、[第 8 项隔离基线](validation/redesign-delivery.md)、[恢复增量与当前候选](validation/recovery-library-cleanup-candidate-2026-12-11.md)、[有限非空目录的本地验证](validation/organizer-current-directory-contents-2026-12-10.md)。
 - 清理门控验证：[FULL 与审批规则收拢、迁移 0039 和原生恢复](validation/library-cleanup-unification-2026-12-11.md)。
 - 开发验证：[前端开发](../web/README.md)、[真实后端浏览器回归](browser-e2e.md)。
 - 容量验证：[离线容量与播放干扰基线](capacity-baseline.md)。
