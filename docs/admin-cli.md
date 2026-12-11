@@ -1,6 +1,6 @@
 # NAS 管理 CLI
 
-更新日期：2026-12-10。手动触发使用持久请求；本批补齐稳定幂等键和请求查询、等待、取消，验证进度见[项目状态](status.md)。
+更新日期：2026-12-11。手动触发使用持久请求；已补齐稳定幂等键和请求查询、等待、取消，恢复开放的 HTTP 204 回执按下述契约处理，验证进度见[项目状态](status.md)。
 
 `vane admin` 使用现有 all/core 的 Admin REST API，适合 NAS 定时任务和 SSH 运维。客户端只读取管理地址和 Admin Token，不启动监听器、不连接数据库、不读取主密钥或服务端 TOML，也不需要 115 App ID。源码构建或容器镜像须包含本批改动；完整命令帮助为 `vane admin help`。
 
@@ -26,7 +26,7 @@ docker compose exec -T vane vane admin playback-stats
 | --- | --- |
 | `overview` / `nodes` / `playback-stats` | 查询总览、活跃代理节点、进程生命周期播放统计 |
 | `recovery status` / `recovery review` | 查询保护状态 / 核验整体恢复绑定和阻断项；核验建议 `--timeout-secs 120` |
-| `recovery admit EPOCH_UUID EVIDENCE_HASH` | 显式接受整体核验并开放后台写入；服务端重新核验与原子保存审计 |
+| `recovery admit EPOCH_UUID EVIDENCE_HASH` | 显式接受整体核验并开放后台写入；服务端重新核验与原子保存审计，成功 HTTP 204 输出 JSON `null` 并退出 0 |
 | `recovery files list [--task UUID] [--after UUID]` | 查询 WRITING/MOVING 意向，沿用受管文件稳定分页；不读取文件内容 |
 | `recovery files review FILE_UUID` | 按文件 ID 只读核验原路径与待移动目标，返回代次、证据摘要和允许动作 |
 | `recovery files dispose FILE_UUID EPOCH_UUID EVIDENCE_HASH ACTION` | 明确处置当前核验，ACTION 为 `retain_source`、`retain_target` 或 `abandon_intent`；只改登记并保留文件 |
@@ -83,6 +83,8 @@ HTTP 202 仅表示已受理，运行可能尚未分配。保存 request_id，使
 两类等待的轮询间隔均为 1–60 秒，期限为 1–86400 秒，期限覆盖睡眠和在途 HTTP 请求。HTTP/协议错误立即以 1 退出、stdout 为空，不自动重试；单次 HTTP 超时也属于 1，`requests wait` 只有总体等待期限耗尽才返回 6。未知请求状态或身份错配按协议错误处理。CLI 超时或退出不会取消服务端请求/运行；可用原 request_id 再次等待，或显式 cancel 后继续等待取消结算。
 
 `runs show/wait` 保留既有语义，只适用于已经存在的运行，预分配 ID 尚无记录时仍会返回 404。`runs wait` 等待 RUNNING、PAUSED_COOLDOWN，COMPLETED 退出 0，其他终态/期限到达退出 1，超时输出最后一份运行快照；不会主动恢复旧暂停 FULL。COMPLETED 仅表示运行结束，仍需查看逐文件结果；持久请求的最终结果应使用 `requests wait`。
+
+`recovery admit` 的空响应只在服务端返回约定的 HTTP 204 时视为成功，输出 `null` 不合成核验状态；可再用 `recovery status` 查询。其他命令仍要求 JSON，HTTP 200 空正文、意外的 HTTP 204 和 HTTP 错误继续以 1 退出；不会重试写入。
 
 ## NAS 脚本示例
 

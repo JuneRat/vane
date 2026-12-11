@@ -115,6 +115,91 @@ async fn json_output_and_prefix_override_work_without_database_or_key() {
 }
 
 #[tokio::test]
+async fn recovery_admit_accepts_no_content_without_retrying_or_bootstrapping() {
+    let server = MockServer::start().await;
+    let hash = "a".repeat(64);
+    Mock::given(method("POST"))
+        .and(path("/api/v1/recovery/admit"))
+        .and(header("Authorization", format!("Bearer {TOKEN}")))
+        .and(body_json(json!({
+            "epoch":ID,"evidence_hash":hash,"acknowledge_current_state":true
+        })))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let output = invoke(
+        &["admin", "recovery", "admit", ID, &hash],
+        Some(&server),
+        Some(TOKEN),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        Value::Null
+    );
+    assert!(output.stderr.is_empty());
+}
+
+#[tokio::test]
+async fn unexpected_empty_success_responses_still_fail_without_retrying() {
+    let hash = "a".repeat(64);
+    for (status, route, args) in [
+        (204, "/api/v1/recovery", vec!["admin", "recovery", "status"]),
+        (
+            204,
+            "/api/v1/recovery/review",
+            vec!["admin", "recovery", "review"],
+        ),
+        (
+            200,
+            "/api/v1/recovery/admit",
+            vec!["admin", "recovery", "admit", ID, &hash],
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(path(route))
+            .respond_with(ResponseTemplate::new(status))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let output = invoke(&args, Some(&server), Some(TOKEN)).await;
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert_eq!(
+            String::from_utf8(output.stderr).unwrap().trim(),
+            "invalid admin JSON response"
+        );
+    }
+}
+
+#[tokio::test]
+async fn recovery_admit_rejections_remain_errors_and_redact_remote_content() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v1/recovery/admit"))
+        .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+            "error":{"code":"recovery_review_required","message":TOKEN}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let hash = "a".repeat(64);
+    let output = invoke(
+        &["admin", "recovery", "admit", ID, &hash],
+        Some(&server),
+        Some(TOKEN),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.starts_with("admin HTTP 409"));
+    assert!(!error.contains(TOKEN));
+}
+
+#[tokio::test]
 async fn full_scan_returns_acceptance_and_keeps_explicit_unicode_directory() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))

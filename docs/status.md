@@ -29,6 +29,8 @@ R1 的接口、模块和数据映射见[持久入库请求](library-requests.md)
 
 用户确认配额快照降频后，`d3b4ac8` 已实现[普通快照每 30 秒合并保存](cloud-access.md#配额快照保存)，保护状态及时保存、独立两秒重试，失败告警和退出最终保存保持；正常成功日志已移除。新增四项离线测试与完整 Rust 门禁通过，固定 arm64 镜像已[替换本地 Vane](validation/local-image-switch-2026-12-11.md#后续配额快照降频)并健康运行。原账号、任务、媒体配置及绑定、14 条媒体记录 ID、schema 0040、代理及 PostgreSQL/Jellyfin 容器保持；`held=false`，原内部播放地址仍 302。40 秒只读采样中快照时间变化一次，相邻保存间隔约 30 秒，成功日志和快照失败告警均为 0；NAS Emby、原播放来源配置及关闭的自动 unlink / 整理写开关保持。
 
+2026-12-11，管理 CLI 已修复 `recovery admit` 对成功 HTTP 204 空响应的误报：只为该命令接受约定的空回执，输出 JSON `null` 并退出 0，其他命令的空响应和 HTTP 错误继续失败，写入不重试。新增三项真实 CLI 子进程回归与完整 fmt、Clippy、工作区测试通过，契约见[管理 CLI](admin-cli.md#恢复准入)。本地运行镜像仍为上文 `d3b4ac8`，该修复尚未替换运行二进制；已开放实例不重复执行 admit。
+
 ## R3 当前剩余范围
 
 [非空创建目录的有限受检处置](organizer-disposition.md#原创建目录的有限非空内容)已完成本地实现与验证，范围限原计划文件子集；v5 的[新固定镜像恢复矩阵](validation/recovery-current-directory-contents-candidate-2026-12-10.md)已完成，18 执行/12 处置及三密钥恢复通过。源码、门禁与隔离回归见[本批记录](validation/organizer-current-directory-contents-2026-12-10.md)。

@@ -66,6 +66,7 @@ AUTH:
 
 OUTPUT:
     One JSON value on stdout. HTTP 202 means accepted, not finished.
+    recovery admit prints null and exits 0 on its HTTP 204 success response.
     requests wait follows request state even before a run is allocated.
     Its exit codes: 0 succeeded; 3 failed; 4 cancelled; 5 needs_review; 6 deadline.
     A wait deadline never cancels server work; use requests cancel explicitly.
@@ -111,6 +112,7 @@ struct Request {
     path: String,
     query: Vec<(&'static str, String)>,
     body: Option<Value>,
+    accepts_no_content: bool,
 }
 
 impl Request {
@@ -120,11 +122,17 @@ impl Request {
             path: path.into(),
             query: Vec::new(),
             body,
+            accepts_no_content: false,
         }
     }
 
     fn get(path: impl Into<String>) -> Self {
         Self::new(Method::GET, path, None)
+    }
+
+    fn accepting_no_content(mut self) -> Self {
+        self.accepts_no_content = true;
+        self
     }
 }
 
@@ -252,6 +260,7 @@ fn recovery_command(mut args: Arguments<'_>) -> Result<Request, CliError> {
                 "api/v1/recovery/admit",
                 Some(json!({"epoch":epoch,"evidence_hash":hash,"acknowledge_current_state":true})),
             )
+            .accepting_no_content()
         }
         _ => return Err(invalid("unknown recovery command")),
     };
@@ -615,6 +624,9 @@ impl AdminClient {
                 status: status.as_u16(),
                 code,
             });
+        }
+        if status == reqwest::StatusCode::NO_CONTENT && request.accepts_no_content {
+            return Ok(Value::Null);
         }
         serde_json::from_slice(&bytes).map_err(|_| AdminError::Json)
     }
