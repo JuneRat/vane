@@ -45,6 +45,8 @@ R1 的接口、模块和数据映射见[持久入库请求](library-requests.md)
 
 2026-12-12 已完成[三文件媒体发现与预热核查](validation/media-discovery-prewarm-2026-12-12.md)：Jellyfin 原绑定库的三个新条目各有唯一精确路径和媒体源，与对应 STRM 一致；NAS Emby 原绑定库只有两个旧视频，实际目录中没有三个新 STRM 子目录。另库同名 START-257 的路径和媒体源均不对应本批，不算发现。NAS 需先取得同一受管产物或具名传送范围，重复刷新不能补齐文件；保留原实例和绑定。现有预热定时/自动均关闭、IDLE、无单次请求和定向意向，三条 Jellyfin 媒体源轨道为空，不计作已预热或可播放；本批未重复归档、探测或播放。
 
+2026-12-12 补齐[同目录多视频/字幕的整理入库交接](validation/organizer-multi-video-handoff-2026-12-12.md)：原规则和执行器完成 9 次离线 Mock 写请求，一个归档目录交接一个原 ID 请求/运行，物化两份不同播放身份 STRM 和两份经大小/SHA1 核验的字幕，杂项及非受管文件保持，两媒体实例分别产生 pending 刷新意向，重复 dispatch 不新增工作。仅增加测试与现行说明，完整 fmt/Clippy/工作区 711 项和整理专项 8 项通过；真实多视频/字幕写入未扩大授权，实际媒体发现另见前段。
+
 ## R3 当前剩余范围
 
 [非空创建目录的有限受检处置](organizer-disposition.md#原创建目录的有限非空内容)已完成本地实现与验证，范围限原计划文件子集；v5 的[新固定镜像恢复矩阵](validation/recovery-current-directory-contents-candidate-2026-12-10.md)已完成，18 执行/12 处置及三密钥恢复通过。源码、门禁与隔离回归见[本批记录](validation/organizer-current-directory-contents-2026-12-10.md)。

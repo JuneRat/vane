@@ -2,7 +2,7 @@
 use super::*;
 use vane_organizer::{NamingInput, RenamePipeline};
 
-async fn setup_formats(fx: &Fixture) -> (Uuid, Uuid, String, Vec<String>) {
+pub(super) async fn setup_formats(fx: &Fixture) -> (Uuid, Uuid, String, Vec<String>) {
     let (_, rule, _, _, _) = setup(fx).await;
     let config = OrganizerRuleConfig {
         folder_pipeline: RenamePipeline {

@@ -6,6 +6,115 @@ use vane_media::{MediaServer, ServerKind};
 
 #[tokio::test]
 #[ignore]
+async fn multi_video_subtitles_materialize_from_one_handoff_and_preserve_residue() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        suspend_periodic_for_test(&fx.app).await;
+        vane_server::media::suspend_for_test(&fx.app).await;
+        let (rule, _, _, _) = super::super::formats::setup_formats(&fx).await;
+        let account: Uuid = sqlx::query_scalar("SELECT account_id FROM organizer_rules WHERE id=$1")
+            .bind(rule).fetch_one(&pool).await.unwrap();
+        let task = archive_task(&fx, AccountId::from_uuid(account)).await;
+        let root = format!("{}/archive-sync", fx.root());
+        let note = format!("{root}/manual-note.txt");
+        std::fs::write(&note, b"operator-owned note").unwrap();
+        // The organizer and materializer both verify the same subtitle facts.
+        {
+            let mut dirs = fx.storage.dirs.lock().unwrap();
+            for entry in dirs.get_mut("50").unwrap() {
+                match entry.id {
+                    "100" => entry.pc = Some("multi-video-a"),
+                    "102" => entry.pc = Some("multi-video-b"),
+                    "101" | "103" => {
+                        entry.size = 3;
+                        entry.sha1 = Some("a9993e364706816aba3e25717850c26c9cd0d89d".into());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let download = MockServer::start().await;
+        Mock::given(method("GET")).and(path("/subtitle"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"abc"))
+            .expect(2).mount(&download).await;
+        fx.storage.default_download(Box::leak(format!("{}/subtitle", download.uri()).into_boxed_str()), Some(7200));
+        let mut instances = Vec::new();
+        for kind in [ServerKind::Emby, ServerKind::Jellyfin] {
+            let endpoint = MockServer::start().await;
+            let server = MediaServer::register(&format!("multi-video-{}", kind.as_str()), kind,
+                UpstreamUrl::new(&endpoint.uri()).unwrap(), SecretString::new("fixture-key"),
+                Some(&format!("{}.multi-video.test", kind.as_str().to_lowercase())), None, vec![]).unwrap();
+            media_servers::insert(&pool, &server, &fx.app.key).await.unwrap();
+            instances.push((server.id(), endpoint));
+        }
+        media_servers::set_task_bindings(&pool, task.id(),
+            &instances.iter().map(|(id, _)| (*id, Some("42"))).collect::<Vec<_>>()).await.unwrap();
+        let (code, preview) = admin_call(fx.app.clone(), "POST",
+            &format!("/api/v1/organizer/rules/{rule}/plan"), Some(TOKEN), None).await;
+        assert_eq!(code, 200);
+        assert_eq!(preview["items"][0]["files"].as_array().unwrap().len(), 4);
+        let selected = preview["execution_supported_item_ids"].as_array().unwrap()
+            .iter().map(|id| id.as_str().unwrap().to_owned()).collect();
+        let provider = provider(&fx, &wire, Fault::None, 0, Arc::new(AtomicBool::new(false)), 0).await;
+        enable_live(&fx, true);
+        let execution = start_live(&fx, Uuid::parse_str(preview["run_id"].as_str().unwrap()).unwrap(),
+            preview["plan_hash"].as_str().unwrap(), selected).await;
+        let completed = wait_execution(&fx, execution).await;
+        assert_eq!(completed.journal.snapshot().status, Status::Completed);
+        assert_eq!(provider.calls.load(SeqCst), 9);
+        enable_live(&fx, false);
+        archive_chains(&fx, &completed);
+        let requests = sync_request_ids(&pool, execution).await;
+        assert_eq!(requests.len(), 1, "one archive directory yields one request, not one per video");
+        dispatch_for_test(&fx.app, requests[0]).await.unwrap();
+        wait_runs(&pool, task.id(), 1).await;
+        assert!(until(|| async {
+            vane_db::repos::library_requests::PgStore(pool.clone())
+                .get(requests[0]).await.unwrap().unwrap().state() == vane_library::State::Succeeded
+        }, Duration::from_secs(10)).await, "the request settles after the run and task lock");
+        let request = vane_db::repos::library_requests::PgStore(pool.clone())
+            .get(requests[0]).await.unwrap().unwrap();
+        assert_eq!(request.state(), vane_library::State::Succeeded);
+        let run = sync_runs::get(&pool, vane_core::ids::SyncRunId::from_uuid(requests[0])).await.unwrap().unwrap();
+        assert_eq!(run.status, "COMPLETED");
+        assert_eq!(run.stats["download_failures"], 0);
+        assert_eq!(run.stats["materialization_incomplete"], false);
+        let files: Vec<String> = sqlx::query_scalar("SELECT local_rel_path FROM media_files WHERE task_id=$1 AND status='ACTIVE' ORDER BY local_rel_path")
+            .bind(task.id().as_uuid()).fetch_all(&pool).await.unwrap();
+        assert_eq!(files, ["collection/clip-a.chs.srt", "collection/clip-a.strm",
+            "collection/clip-b.en.ass", "collection/clip-b.strm"]);
+        let bytes: Vec<_> = files.iter().map(|path| std::fs::read(format!("{root}/{path}")).unwrap()).collect();
+        assert_eq!(bytes[0], b"abc");
+        assert_eq!(bytes[2], b"abc");
+        assert_ne!(bytes[1], bytes[3], "each video retains its own playback identity");
+        {
+            let dirs = fx.storage.dirs.lock().unwrap();
+            assert_eq!(dirs["50"].iter().map(|entry| entry.id).collect::<Vec<_>>(), ["104", "105"]);
+            assert_eq!(dirs["10"][0].id, "50");
+        }
+        let refresh: Vec<(Uuid, Uuid, String)> = sqlx::query_as("SELECT media_server_id,generation,last_result FROM media_refresh_intents WHERE task_id=$1 ORDER BY media_server_id")
+            .bind(task.id().as_uuid()).fetch_all(&pool).await.unwrap();
+        assert_eq!(refresh.len(), 2);
+        assert!(refresh.iter().all(|(_, generation, result)| *generation == requests[0] && result == "pending"));
+        for (_, endpoint) in &instances {
+            assert!(endpoint.received_requests().await.unwrap().is_empty());
+        }
+        dispatch_for_test(&fx.app, requests[0]).await.unwrap();
+        assert_eq!(sync_request_ids(&pool, execution).await, requests);
+        assert_eq!(run_count(&fx, task.id()).await, 1);
+        assert_eq!(provider.calls.load(SeqCst), 9);
+        for (path, expected) in files.iter().zip(bytes) {
+            assert_eq!(std::fs::read(format!("{root}/{path}")).unwrap(), expected);
+        }
+        assert_eq!(std::fs::read(&note).unwrap(), b"operator-owned note");
+        assert!(!std::path::Path::new(&format!("{root}/collection/orphan.srt")).exists());
+        assert!(!std::path::Path::new(&format!("{root}/collection/readme.txt")).exists());
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
 async fn verified_organizer_handoff_survives_two_restarts_and_refreshes_both_instances_once() {
     event_cases::with_event_database(|pool| async move {
         let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
