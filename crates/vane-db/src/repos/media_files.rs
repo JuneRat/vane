@@ -280,32 +280,6 @@ where
         .transpose()
 }
 
-/// Advance the missing counter once per run: idempotent through
-/// `last_missing_run_seq < run_seq` and skipped for `delete_protected` rows.
-/// Returns the new `row_version` when a row was updated.
-pub async fn advance_missing(
-    pool: &PgPool,
-    id: MediaFileId,
-    run_seq: u64,
-    expected_row_version: u64,
-) -> Result<Option<u64>> {
-    let new_version: Option<i64> = sqlx::query_scalar(
-        "UPDATE media_files
-         SET missing_scans = missing_scans + 1, last_missing_run_seq = $2,
-             row_version = row_version + 1, updated_at = NOW()
-         WHERE id = $1 AND row_version = $3 AND last_missing_run_seq < $2 AND delete_protected = FALSE
-         RETURNING row_version",
-    )
-    .bind(id.as_uuid())
-    .bind(i64_from_u64("run_seq", run_seq)?)
-    .bind(i64_from_u64("row_version", expected_row_version)?)
-    .fetch_optional(pool)
-    .await?;
-    new_version
-        .map(|v| u64::try_from(v).map_err(|_| DbError::invariant("row_version is negative")))
-        .transpose()
-}
-
 /// Refresh every file of `task_id` seen in this run: `last_seen_run_seq`,
 /// `last_seen_at`, `missing_scans = 0`, `delete_protected = FALSE`. One
 /// statement regardless of batch size. `row_version` is bumped because the

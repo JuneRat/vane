@@ -1,0 +1,312 @@
+{
+  "source_sha256": "9d85dd9e1eb87bae757cba9927b8b1d9ff4c6b296f21844b0ceec06ec2ac1f6d",
+  "source_base": "45fab7d6a6391f3ce59b36a5a1753d385bea9dd0",
+  "checks": {
+    "library": {
+      "command": [
+        "cargo",
+        "test",
+        "-p",
+        "vane-server",
+        "--test",
+        "pg_admin",
+        "--locked",
+        "--offline",
+        "library_cases::",
+        "--",
+        "--ignored",
+        "--test-threads=4",
+        "--nocapture"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 284.34,
+      "source_sha256": "9d85dd9e1eb87bae757cba9927b8b1d9ff4c6b296f21844b0ceec06ec2ac1f6d",
+      "source_unchanged": true,
+      "passed": 65,
+      "failed": 0,
+      "ignored": 0,
+      "log": "/tmp/vane-cleanup-final-library.log",
+      "log_sha256": "309c65f744d94de6c93fd512a6478169e4f59c91a14e7443446abc7cf99e0c00"
+    },
+    "cloud_wait": {
+      "command": [
+        "cargo",
+        "test",
+        "-p",
+        "vane-server",
+        "--test",
+        "pg_admin",
+        "--locked",
+        "--offline",
+        "cloud_wait_cases::",
+        "--",
+        "--ignored",
+        "--test-threads=1",
+        "--nocapture"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 49.99,
+      "source_sha256": "9d85dd9e1eb87bae757cba9927b8b1d9ff4c6b296f21844b0ceec06ec2ac1f6d",
+      "source_unchanged": true,
+      "passed": 5,
+      "failed": 0,
+      "ignored": 0,
+      "log": "/tmp/vane-cleanup-final-cloud_wait.log",
+      "log_sha256": "1add1434043d44184564ff53eb2e5fe3bf63c311f720c9f651a399e4eb59f9e3"
+    },
+    "approval_api": {
+      "command": [
+        "cargo",
+        "test",
+        "-p",
+        "vane-server",
+        "--test",
+        "pg_admin",
+        "--locked",
+        "--offline",
+        "pending_deletes_approve_and_reject_through_the_api",
+        "--",
+        "--ignored",
+        "--test-threads=1",
+        "--nocapture"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 13.0,
+      "source_sha256": "9d85dd9e1eb87bae757cba9927b8b1d9ff4c6b296f21844b0ceec06ec2ac1f6d",
+      "source_unchanged": true,
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "log": "/tmp/vane-cleanup-final-approval_api.log",
+      "log_sha256": "82e4a9f084fe1f2456bce948a687adaa1ff62b94592453efb86bc0befe357fff"
+    },
+    "recovery": {
+      "command": [
+        "cargo",
+        "test",
+        "-p",
+        "vane-server",
+        "--test",
+        "pg_admin",
+        "--locked",
+        "--offline",
+        "recovery_cases::",
+        "--",
+        "--ignored",
+        "--test-threads=4",
+        "--nocapture",
+        "--skip",
+        "paired_backup_three_key_modes",
+        "--skip",
+        "paired_media_three_key_modes"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 94.31,
+      "source_sha256": "9d85dd9e1eb87bae757cba9927b8b1d9ff4c6b296f21844b0ceec06ec2ac1f6d",
+      "source_unchanged": true,
+      "passed": 47,
+      "failed": 0,
+      "ignored": 0,
+      "log": "/tmp/vane-cleanup-final-recovery.log",
+      "log_sha256": "c1ce151b4843abd917bd21ed9e8292e8c807449ccf323dfaf6bfe526ca3faa1a"
+    },
+    "db": {
+      "command": [
+        "cargo",
+        "test",
+        "-p",
+        "vane-db",
+        "--test",
+        "pg_integration",
+        "--locked",
+        "--offline",
+        "--",
+        "--ignored",
+        "--test-threads=1",
+        "--nocapture"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 163.69,
+      "source_sha256": "9d85dd9e1eb87bae757cba9927b8b1d9ff4c6b296f21844b0ceec06ec2ac1f6d",
+      "source_unchanged": true,
+      "passed": 33,
+      "failed": 0,
+      "ignored": 0,
+      "log": "/tmp/vane-cleanup-final-db.log",
+      "log_sha256": "84424e7bf369617aa6cfaf2529a0d225d9675d8c078cc94fac8e642b6bc3e78f"
+    },
+    "snapshot": {
+      "command": [
+        "cargo",
+        "test",
+        "-p",
+        "vane-server",
+        "--test",
+        "pg_restore_snapshot",
+        "--locked",
+        "--offline",
+        "--",
+        "--ignored",
+        "--test-threads=1",
+        "--nocapture"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 144.61,
+      "source_sha256": "9d85dd9e1eb87bae757cba9927b8b1d9ff4c6b296f21844b0ceec06ec2ac1f6d",
+      "source_unchanged": true,
+      "passed": 1,
+      "failed": 0,
+      "ignored": 0,
+      "log": "/tmp/vane-cleanup-final-snapshot.log",
+      "log_sha256": "f5b19f0098cdbf8f3c8dae837a41be569deb48deeb1734e91e70070ccb7bd619"
+    },
+    "sync": {
+      "command": [
+        "cargo",
+        "test",
+        "-p",
+        "vane-sync",
+        "--test",
+        "sync_pg",
+        "--locked",
+        "--offline",
+        "--",
+        "--ignored",
+        "--test-threads=4",
+        "--nocapture"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 68.8,
+      "source_sha256": "9d85dd9e1eb87bae757cba9927b8b1d9ff4c6b296f21844b0ceec06ec2ac1f6d",
+      "source_unchanged": true,
+      "passed": 72,
+      "failed": 0,
+      "ignored": 0,
+      "log": "/tmp/vane-cleanup-final-sync.log",
+      "log_sha256": "f0f0cfe3d64662512315719b3194cb2c7ce2244a4aed16db5c82e607c12cf436"
+    },
+    "fmt": {
+      "command": [
+        "cargo",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 1.82,
+      "source_sha256": "9d85dd9e1eb87bae757cba9927b8b1d9ff4c6b296f21844b0ceec06ec2ac1f6d",
+      "source_unchanged": true,
+      "passed": 0,
+      "failed": 0,
+      "ignored": 0,
+      "log": "/tmp/vane-cleanup-final-fmt.log",
+      "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "clippy": {
+      "command": [
+        "cargo",
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--locked",
+        "--offline",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 318.5,
+      "source_sha256": "9d85dd9e1eb87bae757cba9927b8b1d9ff4c6b296f21844b0ceec06ec2ac1f6d",
+      "source_unchanged": true,
+      "passed": 0,
+      "failed": 0,
+      "ignored": 0,
+      "log": "/tmp/vane-cleanup-final-clippy.log",
+      "log_sha256": "d4b285b6f49732d1a8ee5ed7a835ea16d7957aba69ea356df4d9c3b8009c627f"
+    },
+    "workspace": {
+      "command": [
+        "cargo",
+        "test",
+        "--workspace",
+        "--locked",
+        "--offline"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 1547.75,
+      "source_sha256": "9d85dd9e1eb87bae757cba9927b8b1d9ff4c6b296f21844b0ceec06ec2ac1f6d",
+      "source_unchanged": true,
+      "passed": 695,
+      "failed": 0,
+      "ignored": 450,
+      "log": "/tmp/vane-cleanup-final-workspace.log",
+      "log_sha256": "a5dd194c42973ec4809491e47aa58ac93360b0b8c0d384fb4783f3ab513103c8"
+    },
+    "production": {
+      "command": [
+        "cargo",
+        "check",
+        "--workspace",
+        "--lib",
+        "--bins",
+        "--locked",
+        "--offline"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 84.96,
+      "source_sha256": "9d85dd9e1eb87bae757cba9927b8b1d9ff4c6b296f21844b0ceec06ec2ac1f6d",
+      "source_unchanged": true,
+      "passed": 0,
+      "failed": 0,
+      "ignored": 0,
+      "log": "/tmp/vane-cleanup-final-production.log",
+      "log_sha256": "ca5a5b73946a3a18460d3517618f721fca76295514d75dbfd3f7064a7c264573"
+    }
+  },
+  "date": "2026-12-11",
+  "workspace_doc_test_groups": 11,
+  "preliminary_library": {
+    "passed": 66,
+    "failed": 1,
+    "ignored": 0,
+    "log": "/tmp/vane-cleanup-server-library.log",
+    "log_sha256": "c2e71e8b2c73b0ec2f7b602b362d361f1d63d3c409a3c5cf86d944fcd0d0f8f5",
+    "source_sha256": null,
+    "reason": "six-object fixture exceeded its 15-second quota wait deadline; its mock quota was raised; final source was rechecked"
+  },
+  "carried_forward_checks": {
+    "frontend": {
+      "typecheck": "passed",
+      "lint": "passed",
+      "build": "passed",
+      "browser_mock_passed": 39,
+      "skipped": 0
+    },
+    "deploy_python": {
+      "discovered": 91,
+      "passed": 90,
+      "skipped": 1
+    },
+    "scope": "completed earlier in this batch; frontend and deploy sources unchanged during Rust closeout"
+  },
+  "excluded": [
+    "real instance cutover",
+    "new fixed candidate image",
+    "second 115 account and permission comparison",
+    "performance, NAS and long-running acceptance",
+    "paired three-key image matrices (retained at their prior source scope)"
+  ],
+  "docs_check": {
+    "documents": 123,
+    "local_links": 1345,
+    "anchors": 261,
+    "errors": 0
+  },
+  "temporary_cleanup": {
+    "base_database_removed": true,
+    "test_role_removed": true,
+    "private_context_removed": true,
+    "shared_container_preserved": true
+  }
+}

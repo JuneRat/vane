@@ -308,6 +308,8 @@ pub(crate) struct RunCtx<'a> {
     /// tree, so no intent convergence, no move-candidate adoption, no
     /// `missing_scans` and no delete phase.
     pub partial: bool,
+    /// A retained pre-migration FULL may finish upserts without inventing new cleanup evidence.
+    pub full_cleanup: bool,
     pub run_id: SyncRunId,
     pub run_seq: u64,
     pub resumed: bool,
@@ -334,23 +336,6 @@ pub(crate) struct RunCtx<'a> {
 use vane_library::materialize::MaterializationState as MaterializeState;
 
 impl RunCtx<'_> {
-    pub(crate) fn covers(&self, path: &str) -> bool {
-        if let Some(request) = &self.directory_request {
-            return vane_library::observation::contains(
-                request.scope(),
-                &request.target().relative_path,
-                path,
-            );
-        }
-        self.mode == SyncRunMode::Full
-            && self.path_target.as_deref().is_some_and(|scope| {
-                scope.is_empty()
-                    || path
-                        .strip_prefix(scope)
-                        .is_some_and(|tail| tail.starts_with('/'))
-            })
-    }
-
     pub(crate) fn db(&self) -> &PgPool {
         &self.pool
     }
@@ -1557,6 +1542,13 @@ impl SyncEngine {
             watermark.or(Some(started_at)),
             policy.config.incremental_safety_margin,
         ));
+        let full_cleanup = run_mode == SyncRunMode::Full
+            && path_requested_id.is_none()
+            && task.enabled()
+            && (!resumed
+                || vane_db::repos::library_cleanup::get(&self.pool, run_id.as_uuid())
+                    .await?
+                    .is_some());
         let ctx = RunCtx {
             engine: self,
             policy,
@@ -1574,6 +1566,7 @@ impl SyncEngine {
             // Durable manual requests are upsert-only, even with a recursive
             // FULL listing strategy. Missing reconciliation remains separate.
             partial: run_mode != SyncRunMode::Full || path_requested_id.is_some(),
+            full_cleanup,
             run_id,
             run_seq,
             resumed,
@@ -1598,6 +1591,7 @@ impl SyncEngine {
                 _ => None,
             },
         };
+        crate::deletes::begin_full(&ctx).await?;
         let started = std::time::Instant::now();
         // The observer lives inside the run future: dropping/aborting the run
         // cannot leave a detached writer racing its resumed replacement.
@@ -1921,11 +1915,12 @@ impl RunCtx<'_> {
         self.stat(|s| s.materialization_incomplete = !watermark_eligible);
         // Steps 6–7: missing counters, delete budget, unlink or freeze —
         // FULL only. The delete module refuses partial runs on its own.
-        let frozen = if (self.mode == SyncRunMode::Full && !self.partial)
-            || self
-                .directory_request
-                .as_ref()
-                .is_some_and(|r| r.actions() == vane_library::Actions::Reconcile)
+        let frozen = if watermark_eligible
+            && ((self.mode == SyncRunMode::Full && !self.partial && self.full_cleanup)
+                || self
+                    .directory_request
+                    .as_ref()
+                    .is_some_and(|r| r.actions() == vane_library::Actions::Reconcile))
         {
             self.progress.stage(Stage::Deleting);
             crate::deletes::run(self).await?

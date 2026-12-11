@@ -299,6 +299,54 @@ pub async fn defer(pool: &PgPool, id: Uuid) -> Result<(), DbError> {
     sqlx::query("UPDATE library_subtree_reviews SET state='deferred',issue='current_root_not_missing' WHERE id=$1").bind(id).execute(pool).await?;
     Ok(())
 }
+/// A budget approval may use only an originally reviewed member. Freezing
+/// increments its row version once; it does not change the saved identity.
+pub async fn approval_root(
+    pool: &PgPool,
+    request: Uuid,
+    file: &vane_library::entity::MediaFile,
+) -> Result<Option<String>, DbError> {
+    reviewed_root(pool, request, file, 1).await
+}
+pub async fn observed_root(
+    pool: &PgPool,
+    request: Uuid,
+    file: &vane_library::entity::MediaFile,
+) -> Result<Option<String>, DbError> {
+    reviewed_root(pool, request, file, 0).await
+}
+async fn reviewed_root(
+    pool: &PgPool,
+    request: Uuid,
+    file: &vane_library::entity::MediaFile,
+    increment: u64,
+) -> Result<Option<String>, DbError> {
+    let reviews: Vec<Review> = sqlx::query_as("SELECT r.* FROM library_subtree_reviews r JOIN library_subtree_members m ON m.review_id=r.id WHERE r.request_id=$1 AND r.state='complete' AND m.object_id=$2 AND m.member->>'media_id'=$3 LIMIT 2")
+        .bind(request).bind(file.file_id().as_str()).bind(file.id().as_uuid().to_string()).fetch_all(pool).await?;
+    if reviews.len() != 1 {
+        return Ok(None);
+    }
+    let review = &reviews[0];
+    let rows = members(pool, review.id).await?;
+    let plan = restore(review, &rows)?;
+    let facts = rows
+        .iter()
+        .map(|m| m.fact.as_deref().ok_or_else(invalid).and_then(fact))
+        .collect::<Result<Vec<_>, _>>()?;
+    if !subtree::confirmed_missing(&plan, &facts) {
+        return Ok(None);
+    }
+    Ok(plan
+        .members()
+        .iter()
+        .find(|m| {
+            m.media_id() == Some(file.id().as_uuid())
+                && m.id() == file.file_id().as_str()
+                && m.path() == file.remote_rel_path()
+                && m.version().and_then(|v| v.checked_add(increment)) == Some(file.row_version())
+        })
+        .map(|_| review.directory_id.clone()))
+}
 pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
     let exists: bool =
         sqlx::query_scalar("SELECT to_regclass('public.library_subtree_reviews') IS NOT NULL")

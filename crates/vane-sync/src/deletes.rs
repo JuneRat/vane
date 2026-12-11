@@ -1,38 +1,134 @@
-//! Local cleanup after qualified observations. Directory requests use fixed
-//! parent/known-member evidence, independent grace, dual budgets and fresh
-//! original-ID probes. The older subtree path retains FULL-only scan gates.
+//! Local cleanup after qualified observations. FULL and directory adapters use
+//! the same independent grace, dual budgets and fresh original-ID probes.
 //! Every effect still requires current row versions and managed content.
 
-use crate::progress::{ActivityKind, IssueCode};
 use vane_core::enums::SyncRunMode;
-use vane_db::repos::{media_files, pending_deletes, sync_runs};
-use vane_library::{
-    entity::MediaFile,
-    enums::{FileCategory, FileStatus},
-};
+use vane_db::repos::{media_files, pending_deletes};
+use vane_library::{entity::MediaFile, enums::FileStatus};
 
 use crate::{SyncError, error::Result, pipeline::RunCtx};
 
-/// Returns `true` when the delete phase was frozen for approval.
+/// Returns true when the qualified batch awaits budget approval.
 pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<bool> {
     ctx.check_cancelled().await?;
     if let Some(request) = &ctx.directory_request {
-        return directory_run(ctx, request).await;
+        directory_run(ctx, request).await
+    } else {
+        full_run(ctx).await
     }
-    if ctx.mode != SyncRunMode::Full {
-        return Err(SyncError::Inconsistent(format!(
-            "the delete phase only follows a FULL scan; a {} run must never advance missing_scans or delete",
-            ctx.mode
-        )));
+}
+
+/// Freeze the run's original binding before the first FULL listing. A resumed
+/// pre-migration run finishes upserts without manufacturing cleanup evidence.
+pub(crate) async fn begin_full(ctx: &RunCtx<'_>) -> Result<()> {
+    if !ctx.full_cleanup {
+        return Ok(());
     }
-    let pool = ctx.db();
-    let task = ctx.task.id();
-    let run_seq = ctx.run_seq;
-    let live: Vec<_> = media_files::list_live(pool, task)
+    use vane_db::repos::{library_cleanup as repo, library_requests};
+    let (binding, _) = library_requests::binding(
+        ctx.db(),
+        ctx.task.id().as_uuid(),
+        ctx.engine.library_revision(),
+    )
+    .await
+    .map_err(|_| SyncError::Inconsistent("cleanup binding unavailable".into()))?;
+    let snapshot = vane_library::cleanup::Snapshot::new(
+        binding,
+        vane_library::Scope::Subtree,
+        ctx.path_target
+            .clone()
+            .ok_or_else(|| SyncError::Inconsistent("FULL scope missing".into()))?,
+    )
+    .map_err(|_| SyncError::Inconsistent("invalid cleanup snapshot".into()))?;
+    repo::begin(ctx.db(), ctx.run_id.as_uuid(), &snapshot).await?;
+    verify(ctx).await
+}
+
+pub(crate) async fn verify(ctx: &RunCtx<'_>) -> Result<()> {
+    if let Some(request) = &ctx.directory_request {
+        return crate::directory::verify(ctx, request).await;
+    }
+    use vane_db::repos::{library_cleanup as repo, library_requests, sync_tasks};
+    ctx.check_cancelled().await?;
+    let saved = repo::get(ctx.db(), ctx.run_id.as_uuid())
+        .await?
+        .ok_or_else(|| SyncError::Inconsistent("cleanup snapshot missing".into()))?;
+    let snapshot = saved.snapshot()?;
+    let binding = snapshot.binding();
+    crate::directory::verify_identity(
+        ctx,
+        binding,
+        saved.directory_id.as_deref().unwrap_or(&binding.root_id),
+        if saved.directory_id.is_some() {
+            snapshot.path()
+        } else {
+            ""
+        },
+    )
+    .await?;
+    let (current, enabled) =
+        library_requests::binding(ctx.db(), binding.task_id, ctx.engine.library_revision())
+            .await
+            .map_err(|_| SyncError::Inconsistent("cleanup binding unavailable".into()))?;
+    let task = sync_tasks::get(ctx.db(), ctx.task.id()).await?;
+    if !enabled
+        || current != *binding
+        || task.as_ref() != Some(&ctx.task)
+        || !std::sync::Arc::ptr_eq(&ctx.policy, &ctx.engine.policy())
+        || vane_db::repos::accounts::get(ctx.db(), ctx.account_id)
+            .await?
+            .is_none_or(|a| a.status != "ACTIVE")
+        || !vane_db::repos::recovery::allowed(ctx.db()).await?
+        || vane_db::repos::organizer_executions::blocks_task(ctx.db(), binding.task_id).await?
+    {
+        return Err(SyncError::Inconsistent(
+            "cleanup binding or write admission changed".into(),
+        ));
+    }
+    ctx.check_cancelled().await
+}
+
+async fn full_run(ctx: &RunCtx<'_>) -> Result<bool> {
+    if ctx.mode != SyncRunMode::Full || ctx.partial || !ctx.full_cleanup {
+        return Err(SyncError::Inconsistent(
+            "cleanup requires a complete observation".into(),
+        ));
+    }
+    use vane_db::repos::library_cleanup as repo;
+    verify(ctx).await?;
+    let saved = repo::get(ctx.db(), ctx.run_id.as_uuid())
+        .await?
+        .ok_or_else(|| SyncError::Inconsistent("cleanup snapshot missing".into()))?;
+    let snapshot = saved.snapshot()?;
+    let directory = if snapshot.path().is_empty() {
+        snapshot.binding().root_id.clone()
+    } else {
+        vane_db::repos::cloud_dirs::by_rel_path(ctx.db(), ctx.task.id(), snapshot.path())
+            .await?
+            .filter(|d| u64::try_from(d.last_seen_run_seq).ok() == Some(ctx.run_seq))
+            .ok_or_else(|| SyncError::Inconsistent("FULL target observation missing".into()))?
+            .dir_id
+    };
+    if (time::OffsetDateTime::now_utc() - ctx.started_at).whole_seconds()
+        > vane_library::observation::MAX_AGE_SECONDS
+    {
+        return Err(SyncError::Inconsistent(
+            "FULL cleanup observation expired".into(),
+        ));
+    }
+    repo::complete(
+        ctx.db(),
+        ctx.run_id.as_uuid(),
+        &directory,
+        time::OffsetDateTime::now_utc(),
+    )
+    .await?;
+    verify(ctx).await?;
+    let live: Vec<_> = media_files::list_live(ctx.db(), ctx.task.id())
         .await?
         .into_iter()
         .filter(|r| {
-            ctx.covers(r.remote_rel_path())
+            snapshot.contains(r.remote_rel_path())
                 && ctx.task.sync_options().includes_file(
                     r.remote_rel_path(),
                     r.category(),
@@ -40,117 +136,7 @@ pub(crate) async fn run(ctx: &RunCtx<'_>) -> Result<bool> {
                 )
         })
         .collect();
-    let soft = ctx.task.soft_delete_scans();
-
-    // Remote vanished, never materialised: no disk effect, straight to DELETED.
-    for row in live
-        .iter()
-        .filter(|r| r.status() == FileStatus::ConflictCreate && r.last_seen_run_seq() < run_seq)
-    {
-        ctx.check_cancelled().await?;
-        let t = media_files::Transition {
-            status: FileStatus::Deleted,
-            local_rel_path: None,
-            pending_target_path: None,
-        };
-        media_files::transition(pool, row.id(), row.row_version(), &t).await?;
-        ctx.stat(|s| s.conflict_create_expired += 1);
-    }
-
-    // Advance missing counters (idempotent per run_seq) and collect candidates.
-    let mut candidates: Vec<(MediaFile, u64)> = Vec::new();
-    for row in live.iter().filter(|r| {
-        r.local_rel_path().is_some()
-            && matches!(r.status(), FileStatus::Active | FileStatus::ConflictMove)
-            && r.last_seen_run_seq() < run_seq
-            && !r.delete_protected()
-    }) {
-        ctx.check_cancelled().await?;
-        match media_files::advance_missing(pool, row.id(), run_seq, row.row_version()).await? {
-            Some(v) => {
-                if row.missing_scans() + 1 >= soft {
-                    candidates.push((row.clone(), v));
-                } else {
-                    ctx.stat(|s| s.missing_advanced += 1);
-                }
-            }
-            None if row.missing_scans() >= soft => {
-                candidates.push((row.clone(), row.row_version()))
-            }
-            None => {}
-        }
-    }
-
-    // Dual budget (database.md §4.2).
-    let (d_video, d_meta) = candidates.iter().fold((0u64, 0u64), |(v, m), (r, _)| {
-        if r.category() == FileCategory::Video {
-            (v + 1, m)
-        } else {
-            (v, m + 1)
-        }
-    });
-    let run = sync_runs::get(pool, ctx.run_id)
-        .await?
-        .ok_or_else(|| SyncError::Inconsistent("sync run vanished".into()))?;
-    let (n_video, n_meta) = (
-        u64::try_from(run.baseline_video_count).unwrap_or(0),
-        u64::try_from(run.baseline_meta_count).unwrap_or(0),
-    );
-    let budget = ctx.task.delete_budget();
-    let frozen =
-        budget.video.is_exceeded(d_video, n_video) || budget.meta.is_exceeded(d_meta, n_meta);
-
-    ctx.check_cancelled().await?;
-    if frozen {
-        // One transaction: every candidate flips to DELETE_FROZEN under its
-        // version guard and the survivors get their PENDING entry carrying
-        // the frozen version — no frozen row can be left without an entry.
-        let n = pending_deletes::freeze_together(
-            pool,
-            task,
-            ctx.run_id.as_uuid(),
-            run_seq,
-            ctx.task.local_root().as_str(),
-            &candidates,
-        )
-        .await?;
-        ctx.stat(|s| s.frozen = n);
-        tracing::error!(
-            d_video,
-            d_meta,
-            n_video,
-            n_meta,
-            frozen = n,
-            "delete budget exceeded; deletions frozen for approval"
-        );
-        return Ok(true);
-    }
-
-    for (row, version) in candidates {
-        ctx.check_cancelled().await?;
-        let _activity = ctx.progress.activity(
-            ActivityKind::Delete,
-            row.local_rel_path(),
-            Some(row.file_id().as_str()),
-        );
-        if let Err(error) = unlink_registered(ctx, &row).await {
-            ctx.progress.issue(
-                IssueCode::FileOperationFailed,
-                row.local_rel_path(),
-                Some(row.file_id().as_str()),
-            );
-            return Err(error);
-        }
-        let held = row.local_rel_path().map(str::to_owned);
-        let t = media_files::Transition {
-            status: FileStatus::Deleted,
-            local_rel_path: held,
-            pending_target_path: None,
-        };
-        media_files::transition(pool, row.id(), version, &t).await?;
-        ctx.stat(|s| s.deleted += 1);
-    }
-    Ok(false)
+    cleanup(ctx, None, live, std::collections::HashMap::new()).await
 }
 
 /// Automatic cleanup uses a complete, current observation, time grace and a
@@ -176,7 +162,23 @@ async fn directory_run(ctx: &RunCtx<'_>, request: &vane_library::Request) -> Res
             "automatic cleanup evidence incomplete or expired".into(),
         ));
     }
-    crate::directory::verify(ctx, request).await?;
+    verify(ctx).await?;
+    let snapshot = vane_library::cleanup::Snapshot::new(
+        request.target().binding.clone(),
+        request.scope(),
+        request.target().relative_path.clone(),
+    )
+    .map_err(|_| SyncError::Inconsistent("invalid cleanup snapshot".into()))?;
+    vane_db::repos::library_cleanup::begin(ctx.db(), request.id(), &snapshot).await?;
+    vane_db::repos::library_cleanup::complete(
+        ctx.db(),
+        request.id(),
+        &request.target().directory_id,
+        evidence
+            .completed_at
+            .ok_or_else(|| SyncError::Inconsistent("directory completion missing".into()))?,
+    )
+    .await?;
     let mut live =
         observations::live_directory(ctx.db(), ctx.task.id(), &request.target().relative_path)
             .await?;
@@ -192,7 +194,17 @@ async fn directory_run(ctx: &RunCtx<'_>, request: &vane_library::Request) -> Res
             }
         }
     }
-    if live.len() > 50_000 {
+    cleanup(ctx, Some(request), live, reviewed).await
+}
+
+async fn cleanup(
+    ctx: &RunCtx<'_>,
+    request: Option<&vane_library::Request>,
+    live: Vec<MediaFile>,
+    reviewed: std::collections::HashMap<vane_core::ids::MediaFileId, (uuid::Uuid, String)>,
+) -> Result<bool> {
+    use vane_db::repos::library_observations as observations;
+    if live.len() > vane_library::cleanup::MAX_MANAGED {
         return Err(SyncError::Inconsistent(
             "automatic cleanup managed window exceeded".into(),
         ));
@@ -208,20 +220,32 @@ async fn directory_run(ctx: &RunCtx<'_>, request: &vane_library::Request) -> Res
     let mut candidates = Vec::new();
     for row in &live {
         ctx.check_cancelled().await?;
-        if row.last_seen_run_seq() >= ctx.run_seq
-            || row.delete_protected()
-            || row.local_rel_path().is_none()
-            || !matches!(row.status(), FileStatus::Active | FileStatus::ConflictMove)
-        {
+        if !vane_library::cleanup::eligible(row, ctx.run_seq) {
             continue;
         }
-        let Some((count, first)) =
+        // Every counted observation needs the original ID; Unknown is never a
+        // clock tick and Present resets this object's previous grace.
+        if !reviewed.contains_key(&row.id()) && !crate::directory::missing(ctx, row).await? {
+            ctx.stat(|s| s.cleanup_deferred += 1);
+            continue;
+        }
+        let progress = if let Some(request) = request {
             observations::missing(ctx.db(), request, row.id(), ctx.run_seq, row.row_version())
                 .await?
-        else {
+        } else {
+            vane_db::repos::library_cleanup::missing(
+                ctx.db(),
+                ctx.run_id.as_uuid(),
+                row.id(),
+                ctx.run_seq,
+                row.row_version(),
+            )
+            .await?
+        };
+        let Some((count, first)) = progress else {
             continue;
         };
-        if vane_library::subtree::grace_ready(
+        if vane_library::cleanup::grace_ready(
             count as u32,
             first.unix_timestamp(),
             time::OffsetDateTime::now_utc().unix_timestamp(),
@@ -232,32 +256,11 @@ async fn directory_run(ctx: &RunCtx<'_>, request: &vane_library::Request) -> Res
             ctx.stat(|s| s.missing_advanced += 1);
         }
     }
-    let counts = |rows: &[MediaFile]| {
-        rows.iter().fold((0u64, 0u64), |(v, m), r| {
-            if r.category() == FileCategory::Video {
-                (v + 1, m)
-            } else {
-                (v, m + 1)
-            }
-        })
-    };
-    let (baseline_video, baseline_meta) = counts(&live);
-    let (videos, meta) = candidates.iter().fold((0u64, 0u64), |(v, m), (r, _)| {
-        if r.category() == FileCategory::Video {
-            (v + 1, m)
-        } else {
-            (v, m + 1)
-        }
-    });
-    let budget = ctx.task.delete_budget();
-    // A separate bounded recheck window prevents one directory consuming
-    // thousands of foreground slots. Larger batches await explicit handling.
-    if budget.video.is_exceeded(videos, baseline_video)
-        || budget.meta.is_exceeded(meta, baseline_meta)
-        || candidates.len() > 100
-    {
+    let baseline = vane_library::cleanup::counts(&live);
+    let counts = vane_library::cleanup::counts(candidates.iter().map(|(row, _)| row));
+    if vane_library::cleanup::frozen(&ctx.task.delete_budget(), counts, baseline) {
         ctx.check_cancelled().await?;
-        crate::directory::verify(ctx, request).await?;
+        verify(ctx).await?;
         let n = pending_deletes::freeze_together(
             ctx.db(),
             ctx.task.id(),
@@ -275,14 +278,14 @@ async fn directory_run(ctx: &RunCtx<'_>, request: &vane_library::Request) -> Res
     let mut deferred_reviews = std::collections::HashSet::new();
     for (row, version) in candidates {
         ctx.check_cancelled().await?;
-        crate::directory::verify(ctx, request).await?;
+        verify(ctx).await?;
         if let Some((review, root)) = reviewed.get(&row.id()) {
             if deferred_reviews.contains(review) {
                 ctx.stat(|s| s.cleanup_deferred += 1);
                 continue;
             }
             let current = crate::directory::presence(ctx, root).await?;
-            crate::directory::verify(ctx, request).await?;
+            verify(ctx).await?;
             if !matches!(current, vane_cloud::driver::ObjectPresence::Missing) {
                 vane_db::repos::library_subtrees::defer(ctx.db(), *review).await?;
                 deferred_reviews.insert(*review);

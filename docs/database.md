@@ -1,10 +1,10 @@
 # 现有数据库与恢复概览
 
-更新日期：2026-12-10。本页记录当前本地原型的数据职责和恢复边界。详细字段、索引与原状态转移见[数据库基线](reference/database-baseline.md)；本地 R1 已增加[持久入库请求](library-requests.md#持久化恢复与数据映射)，其余目标见[重设计方案](prototype-architecture-redesign.md)。
+更新日期：2026-12-11。本页记录当前本地原型的数据职责和恢复边界。详细字段、索引与原状态转移见[数据库基线](reference/database-baseline.md)；本地 R1 已增加[持久入库请求](library-requests.md#持久化恢复与数据映射)，其余目标见[重设计方案](prototype-architecture-redesign.md)。
 
 ## 现有存储范围
 
-现有后端使用 PostgreSQL 18。本地迁移范围已经到 `0001–0038`；“核心 10 表 + 预热表”仅描述早期阶段，不是当前全部持久化内容。
+现有后端使用 PostgreSQL 18。本地迁移范围已经到 `0001–0039`；“核心 10 表 + 预热表”仅描述早期阶段，不是当前全部持久化内容。
 
 | 数据分组 | 主要对象 | 保存的事实 |
 | --- | --- | --- |
@@ -20,6 +20,7 @@
 | R2 节点授权 | proxy_grants、proxy_grant_servers | 独立节点凭据摘要、当前媒体范围和授权代次 |
 | R2 整理占用 | organizer_task_claims、organizer_claim_scopes | 已预约任务、冻结的归档身份与范围；中断后持续保护 |
 | R3 目录证据 | library_observations、library_observation_objects、library_coverage、library_missing | 单层分页事实、独立耗尽标记、覆盖缺口与逐对象缺失宽限；见[核对契约](library-reconciliation.md) |
+| R3 共用清理证据 | library_cleanup_observations | FULL 与目录的原运行绑定、范围、目录 ID、完成时间；library_missing 指向同一运行 UUID |
 | R3 已知子树 | library_subtree_reviews、library_subtree_members | 原父请求提名的固定范围、逐 ID 事实/时间和文件版本；归档或恢复 reset 不产生 Missing 资格，见[子树契约](library-reconciliation.md#消失目录的已知子树核对) |
 | R3 整理处置 | organizer_execution_dispositions | 无在途终止或未知写入核验后的独立处置、关闭修订、journal 摘要与核验事实；保留原日志与 claims，见[处置契约](organizer-disposition.md) |
 | R3 恢复准入 | recovery_admission、recovery_admission_audit | 显式恢复代次、持久保护与开放审计；见[恢复准入](recovery-admission.md) |
@@ -123,3 +124,7 @@ R3 media 域沿用 `media_servers`、`task_media_servers`、`task_prewarm` 和 `
 迁移 `0036` 只增加 `credential_recovery_authorizations` 及不可改写审计触发器，按 epoch/账号/会话及账号/版本唯一保留授权证明，没有旧数据回填或级联删除。字段包括格式版本、prepared 代次、账号、授权会话、精确凭据版本、115 用户字符串身份、密文摘要和记录时间。启动与只读恢复核对受检格式、代次引用，以及同版本当前账号的身份/会话/密文；旧 schema 无表可只读校验，已记录 0036 却丢表拒绝。备份脚本按迁移存在性追加证明数量，数量不符时不继续密钥校验。精确资格见[重新授权证明](cloud-access.md#恢复期的同身份重新授权证明)。
 
 迁移 `0037` 新增三类独立审计，不回填旧数据：`credential_recovery_preparations` 保存原确认与固定来源；`credential_recovery_archive_attempts` 按准备/连续序号唯一保存复制引用；`credential_recovery_completions` 对准备唯一，引用最终整套完整尝试。固定列与快照/摘要逐项受检，精确 proof 和 prepared 代次仍须可还原；UPDATE/DELETE 被触发器拒绝，审计引用仅 RESTRICT，没有账号删除级联。JSONB 单行 2 MiB、读取准备 4096 个、累计快照 64 MiB，追加前同事务检查预算。原账号、配额、任务、迁移及文件保持；恢复快照和最终表锁纳入三表，未完成准备单独阻断。具体协议、旧 schema 只读边界、暂时要求配套文件核验的启动/还原保护见[持久审计契约](credential-journal-disposition.md#已接入的持久审计)。
+
+迁移 `0039` 将完整目录观察映射为同 UUID 的 `library_cleanup_observations`，原 `library_missing` 的对象、代次、首次时间、计数和最后观察 UUID 逐列保留，外键改指共用证据；媒体、任务、凭据及历史运行不回写。新的低层 FULL 从运行开始冻结绑定，完整且物化对齐后发布完成时间。缺失资格仍需至少两个独立观察、24 小时、原 ID 查询及双预算；旧 missing_scans 只保留历史还原值，旧推进函数已移除。
+
+备份在同一 export snapshot 记录 0039 库存，drill 从还原后的迁移判断，遗漏或不匹配拒绝；只读恢复同时核对原运行/请求范围、目录 ID、完成时间及宽限引用。恢复开放保留证据历史并清空派生宽限，因此旧冻结记录不能越过恢复 reset。运行保留保护仍有宽限或审批引用的原运行；无引用的证据可随原运行审计一并退出。契约见[共用清理门控](library-reconciliation.md#full-与审批的共用清理门控)。

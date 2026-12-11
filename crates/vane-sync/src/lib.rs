@@ -42,7 +42,7 @@ use vane_core::ids::{AccountId, TaskId};
 use vane_db::{LockDomain, PgAdvisoryLockGuard, PgLockManager};
 use vane_drivers::DriverRegistry;
 
-pub use approval::{ApprovalOptions, ApprovalReport, ApprovalSelection};
+pub use approval::{ApprovalReport, ApprovalSelection};
 pub use error::{Result, SyncError};
 pub use fsops::{BlockingFs, RootDir};
 pub use notify::{Debouncer, RefreshNotifier};
@@ -338,6 +338,11 @@ impl SyncEngine {
     #[must_use]
     pub fn policy(&self) -> Arc<SyncPolicy> {
         self.policy.load_full()
+    }
+
+    /// Configuration fingerprint shared by request admission and cleanup.
+    pub fn library_revision(&self) -> String {
+        vane_library::cleanup::policy_revision(&self.policy())
     }
 
     /// Swap the policy (`SIGHUP`): classifier whitelist, bases and tunables

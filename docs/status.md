@@ -19,6 +19,8 @@
 
 R1 的接口、模块和数据映射见[持久入库请求](library-requests.md)。R1–R2 已完成本地验证；R2 当前契约见[整理统一交接](library-requests.md#整理完成交接r2)和[节点授权](proxy-grants.md)。原 0.4 封板清单保留为历史工作记录，不再决定本轮设计顺序。
 
+2026-12-11，[FULL 与冻结审批清理门控](library-reconciliation.md#full-与审批的共用清理门控)已完成本地实现、完整 Rust 门禁、故障回归及实际隔离 dump/restore；共用领域规则与迁移 0039、旧路径移除和原值保留见[本批记录](validation/library-cleanup-unification-2026-12-11.md)。下一步为新提交构建固定候选并验证隔离交付，再推进新的整理处置范围。真实实例未切换，Open115 自动 unlink 保持关闭，性能/NAS 后置。
+
 ## R3 当前剩余范围
 
 [非空创建目录的有限受检处置](organizer-disposition.md#原创建目录的有限非空内容)已完成本地实现与验证，范围限原计划文件子集；v5 的[新固定镜像恢复矩阵](validation/recovery-current-directory-contents-candidate-2026-12-10.md)已完成，18 执行/12 处置及三密钥恢复通过。源码、门禁与隔离回归见[本批记录](validation/organizer-current-directory-contents-2026-12-10.md)。

@@ -32,7 +32,6 @@ function TaskApprovals({
 }) {
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [skip, setSkip] = useState(false);
   const picked = entries.filter((p) => selected.has(p.id));
   const all = picked.length === entries.length;
 
@@ -48,14 +47,12 @@ function TaskApprovals({
           name +
           "」中的 " +
           target +
-          "？" +
-          (skip ? "此次将跳过远端复核。" : ""),
-        { danger: skip },
+          "？批准后仍会核验当前远端 ID。",
+        { danger: true },
       ))
     )
       return;
     void act(async () => {
-      setSkip(false);
       let report: ApprovalReport;
       try {
         report = await call<ApprovalReport>(
@@ -64,7 +61,6 @@ function TaskApprovals({
           {
             task_id: taskId,
             ids,
-            ...(approve ? { skip_remote_recheck: skip } : {}),
           },
         );
       } catch (e) {
@@ -109,14 +105,6 @@ function TaskApprovals({
       }
       actions={
         <div className="flex flex-wrap items-center gap-2">
-          <Field inline>
-            <Input
-              type="checkbox"
-              checked={skip}
-              onChange={(e) => setSkip(e.target.checked)}
-            />
-            <span className="text-xs text-secondary">跳过远端复核</span>
-          </Field>
           <Button
             variant="secondary"
             size="sm"

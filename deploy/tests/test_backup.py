@@ -60,7 +60,7 @@ class BackupIdentityInventory(unittest.TestCase):
                     self.assertEqual(sum("verify-restore" in c for c in commands), int(count == 5))
                     self.assertEqual(commands[-1], ["docker", "rm", "-fv", "isolated-fixture"])
     def test_snapshot_reads_identity_count_only_when_migration_exists(self):
-        for version in (14, 15, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38):
+        for version in (14, 15, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as root:
                 inventory = {"migrations": {str(v): "checksum" for v in range(1, version + 1)}}
                 lines = ["snapshot-id", json.dumps(inventory)]
@@ -82,6 +82,8 @@ class BackupIdentityInventory(unittest.TestCase):
                 if version >= 25:
                     lines.append(json.dumps(observations))
                 subtrees = {"reviews": 3, "members": 9}
+                if version >= 39:
+                    lines.append("5")
                 if version >= 38:
                     lines.append(json.dumps(subtrees))
                 recovery = {"state": [{"held": True, "epoch": "fixture"}], "audit_count": 3}
@@ -118,6 +120,8 @@ class BackupIdentityInventory(unittest.TestCase):
                     self.assertEqual(backup.PROXY_INVENTORY in observed[0], version >= 24)
                     self.assertEqual(result.get("observations"), observations if version >= 25 else None)
                     self.assertEqual(backup.OBSERVATION_INVENTORY in observed[0], version >= 25)
+                    self.assertEqual(result.get("cleanup_observations"), 5 if version >= 39 else None)
+                    self.assertEqual(backup.CLEANUP_INVENTORY in observed[0], version >= 39)
                     self.assertEqual(result.get("subtrees"), subtrees if version >= 38 else None)
                     self.assertEqual(backup.SUBTREE_INVENTORY in observed[0], version >= 38)
                     self.assertEqual(result.get("recovery"), recovery if version >= 28 else None)
@@ -178,6 +182,46 @@ class BackupIdentityInventory(unittest.TestCase):
                             backup.drill(bundle, "fixture-image")
                 self.assertIn(backup.SUBTREE_INVENTORY, queries)
                 self.assertEqual(sum("verify-restore" in c for c in commands), int(saved == {"reviews": 2, "members": 9}))
+                self.assertEqual(commands[-1], ["docker", "rm", "-fv", "isolated-fixture"])
+
+    def test_restored_cleanup_inventory_cannot_be_omitted_or_mismatched(self):
+        for saved in (None, 4, 5):
+            with self.subTest(saved=saved), tempfile.TemporaryDirectory() as root:
+                bundle = Path(root)
+                (bundle / "keys").mkdir()
+                archive = bundle / "vane.dump"
+                archive.write_bytes(b"isolated fixture archive")
+                base = {"migrations": {"39": "fixture"}, "sync_tasks": 0,
+                        "account_event_sources": 0, "task_event_jobs": 0,
+                        "task_prewarm": 0, "deletions_by_resolution": {}}
+                inventory = dict(base)
+                if saved is not None:
+                    inventory["cleanup_observations"] = saved
+                (bundle / "manifest.json").write_text(json.dumps({
+                    "format": 1, "key_mode": "env", "dump_sha256": backup.checksum(archive),
+                    "inventory": inventory}))
+                commands, queries = [], []
+                def output(command, **kwargs):
+                    if command[:2] == ["docker", "create"]:
+                        return "isolated-fixture"
+                    queries.append(command[-1])
+                    if command[-1] == backup.INVENTORY:
+                        return json.dumps(base)
+                    self.assertEqual(command[-1], backup.CLEANUP_INVENTORY)
+                    return "5"
+                def run(command, **kwargs):
+                    commands.append(command)
+                    return subprocess.CompletedProcess(command, 0)
+                with patch.object(backup, "recovery_env", return_value={}), \
+                        patch.object(backup.sp, "check_output", side_effect=output), \
+                        patch.object(backup.sp, "run", side_effect=run):
+                    if saved == 5:
+                        backup.drill(bundle, "fixture-image")
+                    else:
+                        with self.assertRaisesRegex(ValueError, "record counts differ"):
+                            backup.drill(bundle, "fixture-image")
+                self.assertIn(backup.CLEANUP_INVENTORY, queries)
+                self.assertEqual(sum("verify-restore" in c for c in commands), int(saved == 5))
                 self.assertEqual(commands[-1], ["docker", "rm", "-fv", "isolated-fixture"])
 
     def test_copy_references_cannot_pass_key_only_drill_or_omitted_inventory(self):

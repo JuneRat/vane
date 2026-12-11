@@ -595,6 +595,11 @@ async fn recovery_resets_absence_grace_atomically_but_preserves_observation_hist
         let progress=vane_library::observation::Progress::fresh().page(Some(0),0,None).unwrap();
         assert!(observations::commit_page(&pool,&request,0,progress,&[],&[],&[],run.run_seq).await.unwrap());
         observations::complete(&pool,id).await.unwrap();
+        let original_observation=observations::get(&pool,id).await.unwrap().unwrap();
+        let original_completed=original_observation.completed_at.unwrap();
+        let cleanup=vane_library::cleanup::Snapshot::new(request.target().binding.clone(),request.scope(),request.target().relative_path.clone()).unwrap();
+        vane_db::repos::library_cleanup::begin(&pool,id,&cleanup).await.unwrap();
+        vane_db::repos::library_cleanup::complete(&pool,id,&request.target().directory_id,original_completed).await.unwrap();
         requests::bind_run(&pool,&request).await.unwrap();
         sync_runs::finish(&pool,run.id,SyncRunStatus::Completed,None,&json!({}),None).await.unwrap();
         requests::update(&pool,id,State::Succeeded,None).await.unwrap();
@@ -604,6 +609,9 @@ async fn recovery_resets_absence_grace_atomically_but_preserves_observation_hist
             .bind(file).bind(generation).bind(id).execute(&pool).await.unwrap();
         let fx=held_restart(&pool,fx).await;
         let good=review(&fx.app).await;assert_eq!(good["ready"],true,"{good}");
+        sqlx::query("UPDATE library_cleanup_observations SET completed_at=completed_at+interval '1 second' WHERE run_id=$1").bind(id).execute(&pool).await.unwrap();
+        assert_eq!(admin_call(fx.app.clone(),"POST","/api/v1/recovery/admit",Some(TOKEN),Some(confirmation(&good))).await.0,409,"changed cleanup evidence invalidates the original review");
+        sqlx::query("UPDATE library_cleanup_observations SET completed_at=$2 WHERE run_id=$1").bind(id).bind(original_completed).execute(&pool).await.unwrap();
         sqlx::raw_sql("CREATE FUNCTION reject_recovery_release() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NOT NEW.held THEN RAISE EXCEPTION 'fixture'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_recovery_release BEFORE UPDATE ON recovery_admission FOR EACH ROW EXECUTE FUNCTION reject_recovery_release()").execute(&pool).await.unwrap();
         assert_eq!(admin_call(fx.app.clone(),"POST","/api/v1/recovery/admit",Some(TOKEN),Some(confirmation(&good))).await.0,409);
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM library_missing").fetch_one(&pool).await.unwrap(),1);

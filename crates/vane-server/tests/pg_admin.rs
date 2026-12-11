@@ -1339,12 +1339,28 @@ async fn pending_deletes_approve_and_reject_through_the_api() {
     wait_runs(&pool, t, 1).await;
     assert!(std::path::Path::new(&file_path).exists());
     set_listing(&fx.storage, vec![]);
+    fx.storage
+        .presence_results
+        .lock()
+        .unwrap()
+        .extend(std::iter::repeat_n(
+            vane_drivers::ObjectPresence::Missing,
+            32,
+        ));
     for n in [2, 3] {
         app.engine
             .run_scoped_full(t, "", vane_sync::RunOptions::default())
             .await
             .unwrap();
         wait_runs(&pool, t, n).await;
+        sqlx::query(
+            "UPDATE media_files SET last_seen_at=now()-interval '26 hours' WHERE task_id=$1",
+        )
+        .bind(t.as_uuid())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE library_missing m SET first_missing_at=now()-interval '25 hours' FROM media_files f WHERE f.id=m.media_file_id AND f.task_id=$1").bind(t.as_uuid()).execute(&pool).await.unwrap();
     }
     let pending_uri = format!("/api/v1/pending-deletes?task_id={id}");
     let (status, pending) =
@@ -1368,18 +1384,27 @@ async fn pending_deletes_approve_and_reject_through_the_api() {
     let (_, pending) = admin_call(Arc::clone(app), "GET", &pending_uri, Some(TOKEN), None).await;
     assert_eq!(pending.as_array().unwrap().len(), 0);
 
-    // Unprotect, freeze again, then approve with skip_remote_recheck → unlinked.
+    // Unprotect, establish new independent grace, then approve via current ID.
     sqlx::query("UPDATE media_files SET delete_protected = FALSE WHERE task_id = $1")
         .bind(t.as_uuid())
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::query("DELETE FROM library_missing WHERE media_file_id IN (SELECT id FROM media_files WHERE task_id=$1)").bind(t.as_uuid()).execute(&pool).await.unwrap();
     for n in [4, 5] {
         app.engine
             .run_scoped_full(t, "", vane_sync::RunOptions::default())
             .await
             .unwrap();
         wait_runs(&pool, t, n).await;
+        sqlx::query(
+            "UPDATE media_files SET last_seen_at=now()-interval '26 hours' WHERE task_id=$1",
+        )
+        .bind(t.as_uuid())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE library_missing m SET first_missing_at=now()-interval '25 hours' FROM media_files f WHERE f.id=m.media_file_id AND f.task_id=$1").bind(t.as_uuid()).execute(&pool).await.unwrap();
     }
     let (status, pending) =
         admin_call(Arc::clone(app), "GET", &pending_uri, Some(TOKEN), None).await;
@@ -1388,10 +1413,7 @@ async fn pending_deletes_approve_and_reject_through_the_api() {
     // An explicit empty id list selects nothing (400) — never "all": a client
     // whose filter matched no entry must not approve every frozen deletion.
     for (route, extra) in [
-        (
-            "approve",
-            serde_json::json!({ "skip_remote_recheck": true }),
-        ),
+        ("approve", serde_json::json!({})),
         ("reject", serde_json::json!({})),
     ] {
         let mut body = serde_json::json!({ "task_id": id, "ids": [] });
@@ -1417,7 +1439,7 @@ async fn pending_deletes_approve_and_reject_through_the_api() {
         "POST",
         "/api/v1/pending-deletes/approve",
         Some(TOKEN),
-        Some(serde_json::json!({ "task_id": id, "skip_remote_recheck": true })),
+        Some(serde_json::json!({ "task_id": id })),
     )
     .await;
     assert_eq!(status, 200, "{report}");

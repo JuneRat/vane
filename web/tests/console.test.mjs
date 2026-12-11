@@ -832,14 +832,14 @@ test("managed file drawer checks local disk state and deletion approval requires
 
   await go(page, "activity/approvals");
   await page.getByText("Old/Movie.strm").click();
-  await page.getByLabel("跳过远端复核").check();
+  assert.equal(await page.getByLabel("跳过远端复核").count(), 0);
   await page.getByRole("button", { name: "批准删除 (1)" }).click();
   const dialog = page.getByRole("dialog");
   assert.equal(await dialog.getByRole("button", { name: "确认" }).isDisabled(), true);
   await dialog.getByRole("checkbox").check();
   await dialog.getByRole("button", { name: "确认" }).click();
   await page.getByRole("status").filter({ hasText: "已批准删除 1" }).waitFor();
-  assert.deepEqual(approved, [{ task_id: "a", ids: ["p1"], skip_remote_recheck: true }]);
+  assert.deepEqual(approved, [{ task_id: "a", ids: ["p1"] }]);
 });
 
 test("playback failure drawer, playback rule preview and webhook 401 keep admin session alive", async (t) => {

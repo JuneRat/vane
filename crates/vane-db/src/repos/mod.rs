@@ -33,6 +33,7 @@ pub mod library_intent_recovery;
 pub mod library_requests;
 pub mod proxy_grants;
 
+pub mod library_cleanup;
 pub mod library_observations;
 pub mod library_subtrees;
 

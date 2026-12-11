@@ -180,6 +180,24 @@ async fn seed_observation(app: &Arc<App>, local: &std::path::Path) -> uuid::Uuid
         .unwrap();
     assert!(observations::commit_page(&app.pool,&request,0,progress,&[("10".into(),serde_json::json!({"parent_id":"0","name":"proof.txt","directory":false,"size_bytes":1,"sha1":null,"mtime":null}))],&[],&[],run.run_seq).await.unwrap());
     observations::complete(&app.pool, id).await.unwrap();
+    let evidence = observations::get(&app.pool, id).await.unwrap().unwrap();
+    let snapshot = vane_library::cleanup::Snapshot::new(
+        request.target().binding.clone(),
+        request.scope(),
+        request.target().relative_path.clone(),
+    )
+    .unwrap();
+    vane_db::repos::library_cleanup::begin(&app.pool, id, &snapshot)
+        .await
+        .unwrap();
+    vane_db::repos::library_cleanup::complete(
+        &app.pool,
+        id,
+        &request.target().directory_id,
+        evidence.completed_at.unwrap(),
+    )
+    .await
+    .unwrap();
     requests::bind_run(&app.pool, &request).await.unwrap();
     sync_runs::finish(
         &app.pool,
@@ -446,6 +464,9 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         let archived_observation=seed_observation(&app,&root.path().join("archived-library")).await;
         sqlx::query("UPDATE library_coverage SET request_id=NULL WHERE request_id=$1").bind(archived_observation).execute(&pool).await.unwrap();
         sqlx::query("UPDATE library_observations SET completed_at=now()-interval '40 days' WHERE request_id=$1").bind(archived_observation).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE library_observations SET started_at=completed_at-interval '1 minute' WHERE request_id=$1").bind(archived_observation).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE sync_runs SET started_at=now()-interval '41 days' WHERE id=$1").bind(archived_observation).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE library_cleanup_observations SET completed_at=(SELECT completed_at FROM library_observations WHERE request_id=$1) WHERE run_id=$1").bind(archived_observation).execute(&pool).await.unwrap();
         assert_eq!(vane_db::repos::library_observations::prune_details(&pool,1,0).await.unwrap(),1);
         let retired_task:uuid::Uuid=sqlx::query_scalar("SELECT task_id FROM library_requests WHERE id=$1").bind(archived_observation).fetch_one(&pool).await.unwrap();
         vane_db::repos::sync_tasks::retire(&pool,vane_core::ids::TaskId::from_uuid(retired_task)).await.unwrap();
@@ -457,6 +478,8 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         let node=NodeId::new("restore-edge").unwrap();
         proxy_grants::create(&pool,&node,&blake3::hash(b"restore-fixture").to_hex(),&[server.id().as_uuid()]).await.unwrap();
         let old_revision=app.proxy.snapshot().config_revision;
+        let cleanup_evidence:Vec<serde_json::Value>=sqlx::query_scalar("SELECT to_jsonb(c) FROM library_cleanup_observations c ORDER BY run_id").fetch_all(&pool).await.unwrap();
+        assert_eq!(cleanup_evidence.len(),2);
         let dump=Command::new("docker").args(["exec",&container,"pg_dump","-U",&database_user,"-Fc","-d",&name]).stderr(Stdio::null()).output().unwrap();
         assert!(dump.status.success(),"isolated pg_dump failed");
         sqlx::query("UPDATE library_subtree_members SET fact='unknown',observed_at=now()").execute(&pool).await.unwrap();
@@ -473,6 +496,7 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         let mut restore=Command::new("docker").args(["exec","-i",&container,"pg_restore","--clean","--if-exists","--single-transaction","--no-owner","--no-acl","-U",&database_user,"-d",&name]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         restore.stdin.take().unwrap().write_all(&dump.stdout).unwrap();assert!(restore.wait().unwrap().success(),"isolated pg_restore failed");
         assert_eq!(subtree_snapshot(&pool).await,subtrees,"original scopes, versions, timestamps and pending members survive pg_restore");
+        assert_eq!(sqlx::query_scalar::<_,serde_json::Value>("SELECT to_jsonb(c) FROM library_cleanup_observations c ORDER BY run_id").fetch_all(&pool).await.unwrap(),cleanup_evidence,"cleanup bindings and complete timestamps survive pg_restore");
         assert_eq!(vane_db::repos::library_subtrees::verify_restore(&pool).await.unwrap(),4);
         println!("subtree pg_dump/pg_restore: four states and pending facts preserved");
         assert_eq!(vane_db::repos::organizer_recovery::verify(&pool).await.unwrap()["organizer_execution_dispositions"],2);

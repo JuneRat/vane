@@ -40,7 +40,7 @@ use vane_db::{
 };
 use vane_drivers::DriverError;
 use vane_library::entity::{BudgetThresholds, DeleteBudget, SyncTask, SyncTaskParams};
-use vane_sync::{ApprovalOptions, ApprovalSelection, SyncError};
+use vane_sync::{ApprovalSelection, SyncError};
 
 use crate::{
     App, OrchestrationError, ServerError,
@@ -1000,8 +1000,12 @@ mod tests {
             serde_json::json!({"name":"changed","enabled":false,"incremental_cron_expr":"0 0 * * * *","max_component_bytes":240}),
         );
         strict::<RunRequest>(serde_json::json!({"mode":"FULL","directory":"/","force":true}));
-        strict::<ApprovalRequest>(
-            serde_json::json!({"task_id":id,"ids":[id],"skip_remote_recheck":false}),
+        strict::<ApprovalRequest>(serde_json::json!({"task_id":id,"ids":[id]}));
+        assert!(
+            serde_json::from_value::<ApprovalRequest>(
+                serde_json::json!({"task_id":id,"skip_remote_recheck":true})
+            )
+            .is_err()
         );
         strict::<RejectRequest>(serde_json::json!({"task_id":id,"ids":[id]}));
         strict::<BindingIn>(

@@ -2,6 +2,7 @@
 use uuid::Uuid;
 use vane_core::{ids::FileId, path::validate_relative_path};
 pub use vane_jobs::State;
+pub mod cleanup;
 pub mod dispatch;
 pub mod entity;
 pub mod enums;

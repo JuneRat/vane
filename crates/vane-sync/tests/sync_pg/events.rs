@@ -24,11 +24,15 @@ async fn manual_full_scope_is_literal_and_preserves_siblings_and_watermark() {
     driver.set("1", DirSpec::default());
     driver.set("2", DirSpec::default());
     driver.set_ancestors(vec![("1", vec![("0", ""), ("1", "A_%")])]);
-    for _ in 0..2 {
+    for index in 0..2 {
         engine
             .run_scoped_full(t.id(), "A_%", RunOptions::default())
             .await
             .unwrap();
+        if index == 0 {
+            assert!(dir.path().join("A_%/A.strm").exists());
+            elapse_cleanup_grace(&engine, &t).await;
+        }
     }
     assert!(!dir.path().join("A_%/A.strm").exists());
     assert!(dir.path().join("AB/B.strm").exists());

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 /// The table lock used to inject a SELECT timeout must not block other tests.
 /// Each body gets its own migrated database; cleanup also runs after a panic.
-async fn with_approval_database<F, Fut>(body: F)
+pub(super) async fn with_approval_database<F, Fut>(body: F)
 where
     F: FnOnce(sqlx::PgPool) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = ()> + Send + 'static,
@@ -46,6 +46,7 @@ async fn approval_database_read_failures_preserve_pending_and_allow_retry() {
         run(&engine, &t).await;
         driver.root(vec![]);
         run(&engine, &t).await;
+        elapse_cleanup_grace(&engine, &t).await;
         assert_eq!(run(&engine, &t).await.status, SyncRunStatus::DeleteFrozen);
         let pending = pending_deletes::list_pending(&engine.pool, t.id()).await.unwrap();
         assert_eq!(pending.len(), 1);
@@ -67,7 +68,7 @@ async fn approval_database_read_failures_preserve_pending_and_allow_retry() {
             .execute(&mut *blocker).await.unwrap();
         engine.pool = fault_pool.clone();
         let error = tokio::time::timeout(Duration::from_secs(5), engine.approve_pending(
-            t.id(), ApprovalSelection::All, ApprovalOptions::default(),
+            t.id(), ApprovalSelection::All
         )).await.unwrap().unwrap_err();
         assert!(matches!(error, vane_sync::SyncError::Db(vane_db::DbError::Sqlx(_))), "{error:?}");
         let count = sqlx::query("UPDATE pending_deletes SET resolution=resolution WHERE id=$1")
@@ -91,7 +92,7 @@ async fn approval_database_read_failures_preserve_pending_and_allow_retry() {
         ).bind(file_id).fetch_one(&engine.pool).await.unwrap();
         assert!(media_files::get(&engine.pool, before.id()).await.unwrap().is_some());
         assert!(media_files::find_by_local_path(&engine.pool, t.id(), "Keep.strm").await.is_err());
-        let error = engine.approve_pending(t.id(), ApprovalSelection::All, ApprovalOptions::default())
+        let error = engine.approve_pending(t.id(), ApprovalSelection::All)
             .await.unwrap_err();
         assert!(matches!(error, vane_sync::SyncError::Db(_)), "{error:?}");
         assert_eq!(pending_deletes::list_pending(&engine.pool, t.id()).await.unwrap()[0].id, id);
@@ -100,7 +101,7 @@ async fn approval_database_read_failures_preserve_pending_and_allow_retry() {
         sqlx::query("DELETE FROM media_files WHERE id=$1").bind(shadow).execute(&engine.pool).await.unwrap();
 
         // After both faults clear, the same approval remains executable.
-        let report = engine.approve_pending(t.id(), ApprovalSelection::All, ApprovalOptions::default())
+        let report = engine.approve_pending(t.id(), ApprovalSelection::All)
             .await.unwrap();
         assert_eq!(report.resolved, vec![id]);
         assert!(report.skipped_stale.is_empty() && report.aborted.is_none());
@@ -111,7 +112,7 @@ async fn approval_database_read_failures_preserve_pending_and_allow_retry() {
 
 #[tokio::test]
 #[ignore]
-async fn approval_quota_feedback_follows_real_search_and_listing_results() {
+async fn approval_quota_feedback_follows_current_id_results_with_and_without_hashes() {
     use std::sync::atomic::Ordering::SeqCst;
     use vane_core::enums::QuotaClass;
     use vane_sync::quota::Refusal;
@@ -136,6 +137,7 @@ async fn approval_quota_feedback_follows_real_search_and_listing_results() {
         run(&engine, &t).await;
         driver.root(vec![]);
         run(&engine, &t).await;
+        elapse_cleanup_grace(&engine, &t).await;
         run(&engine, &t).await;
         let pending_id = pending_deletes::list_pending(&engine.pool, t.id())
             .await
@@ -151,36 +153,23 @@ async fn approval_quota_feedback_follows_real_search_and_listing_results() {
         });
         engine.creds = source.clone();
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
-        if has_sha {
-            *driver.search.lock().unwrap() = if replay {
-                Search::AuthThenRateLimited
-            } else {
-                Search::RateLimited
-            };
-            *driver.search_gate.lock().unwrap() = Some(gate.clone());
+        *driver.presence.lock().unwrap() = if replay {
+            Presence::AuthThenRateLimited
         } else {
-            driver.behavior("0", Behavior::RateLimited);
-            driver.list_gates.lock().unwrap().insert("0", gate.clone());
-            driver.clear_calls();
-        }
+            Presence::RateLimited
+        };
+        driver.presence_calls.store(0, SeqCst);
+        *driver.presence_gate.lock().unwrap() = Some(gate.clone());
         engine.governor.on_rate_limited(a.id(), Domain::Sync);
         clock.advance(Duration::from_secs(1801));
         let engine = Arc::new(engine);
         let running = {
             let engine = engine.clone();
             let id = t.id();
-            tokio::spawn(async move {
-                engine
-                    .approve_pending(id, ApprovalSelection::All, ApprovalOptions::default())
-                    .await
-            })
+            tokio::spawn(async move { engine.approve_pending(id, ApprovalSelection::All).await })
         };
         tokio::time::timeout(Duration::from_secs(5), async {
-            while if has_sha {
-                driver.search_calls.load(SeqCst) == 0
-            } else {
-                driver.calls().is_empty()
-            } {
+            while driver.presence_calls.load(SeqCst) == 0 {
                 tokio::task::yield_now().await;
             }
         })
@@ -225,14 +214,14 @@ async fn approval_quota_feedback_follows_real_search_and_listing_results() {
             .sync_cooldown_until
             .unwrap();
         assert!(cooldown > OffsetDateTime::now_utc());
-        let calls = (driver.search_calls.load(SeqCst), driver.calls().len());
+        let calls = (driver.presence_calls.load(SeqCst), driver.calls().len());
         let report = engine
-            .approve_pending(t.id(), ApprovalSelection::All, ApprovalOptions::default())
+            .approve_pending(t.id(), ApprovalSelection::All)
             .await
             .unwrap();
         assert!(report.aborted.is_some());
         assert_eq!(
-            (driver.search_calls.load(SeqCst), driver.calls().len()),
+            (driver.presence_calls.load(SeqCst), driver.calls().len()),
             calls,
             "local refusal sends no HTTP"
         );
@@ -270,12 +259,12 @@ async fn approval_quota_feedback_follows_real_search_and_listing_results() {
             .await
             .unwrap();
         clock.advance(Duration::from_secs(1801));
-        *driver.search.lock().unwrap() = Search::Missing;
-        *driver.search_gate.lock().unwrap() = None;
+        *driver.presence.lock().unwrap() = Presence::Missing;
+        *driver.presence_gate.lock().unwrap() = None;
         driver.list_gates.lock().unwrap().clear();
         driver.behavior("0", Behavior::Ok);
         let report = engine
-            .approve_pending(t.id(), ApprovalSelection::All, ApprovalOptions::default())
+            .approve_pending(t.id(), ApprovalSelection::All)
             .await
             .unwrap();
         assert_eq!(report.resolved, vec![pending_id]);

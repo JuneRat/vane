@@ -1,22 +1,6 @@
-//! Delete approval executor (database.md §4.4) — the engine behind the Admin
-//! API's `approve` / `reject` endpoints (T3.2 wires it).
-//!
-//! Approval order, all under the task-level advisory lock:
-//! 1. **DB revalidation** per entry: still `PENDING`, `local_root` unchanged,
-//!    file `DELETE_FROZEN` with the exact `row_version`, unseen since the
-//!    freeze, holding the recorded path with nobody else on it — otherwise
-//!    `SKIPPED_STALE`, nothing deleted. Database failures abort approval and
-//!    leave otherwise valid entries pending for retry;
-//! 2. **remote recheck outside any transaction** (rate-limited on `list_qps`):
-//!    `search_by_sha1` filtered by `file_id` (files without `sha1`: list the
-//!    parent directory). A reappearing file cancels **only its own** entry
-//!    (`AUTO_CANCELLED_REAPPEARED`); a driver protocol failure (e.g. two empty
-//!    search bodies), incomplete negative search or auth/rate-limit error
-//!    **aborts the whole recheck** —
-//!    nothing unverified is deleted. `skip_remote_recheck` bypasses this;
-//! 3. verified-missing files are unlinked relative to the verified root
-//!    (`ENOENT` is success), empty directories pruned, then `DELETED` +
-//!    `APPROVED_EXECUTED` in a short transaction.
+//! Budget approval preserves original observation qualification. Each entry
+//! receives database revalidation, current-ID queries outside transactions,
+//! then another current-ID and admission check immediately before its effect.
 
 use std::sync::Arc;
 
@@ -26,12 +10,12 @@ use uuid::Uuid;
 use vane_cloud::credentials::Credentials;
 use vane_core::{
     enums::{DriverKind, PendingDeleteResolution},
-    ids::{MediaFileId, PendingDeleteId, SyncRunId, TaskId},
+    ids::{MediaFileId, PendingDeleteId, TaskId},
     path::validate_relative_path,
 };
 use vane_db::{
     json::QuotaConfigJson,
-    repos::{accounts, cloud_dirs, media_files, pending_deletes, sync_tasks},
+    repos::{accounts, media_files, pending_deletes, sync_tasks},
     rows::PendingDeleteRow,
 };
 use vane_drivers::{DriverError, ErrorKind, StorageDriver};
@@ -44,6 +28,7 @@ use crate::{
     Channel, QuotaGovernor, RootDir, SyncEngine, SyncError, error::Result, fsops,
     materialize::unlink_owned,
 };
+use vane_library::cleanup::Snapshot;
 use vane_library::names;
 
 /// Which pending entries an approval/rejection applies to.
@@ -62,13 +47,6 @@ impl ApprovalSelection {
             Self::Only(ids) => ids.iter().any(|p| p.as_uuid() == *id),
         }
     }
-}
-
-/// Approval switches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ApprovalOptions {
-    /// Skip the remote recheck (administrator explicitly accepts the risk).
-    pub skip_remote_recheck: bool,
 }
 
 /// One entry that was not acted upon.
@@ -102,21 +80,59 @@ enum Remote {
     Missing,
     /// The same `file_id` exists again.
     Present,
-    /// Could not be verified without a batch abort (e.g. parent directory
-    /// unknown) — the entry is skipped, nothing deleted.
-    Unknown(String),
 }
 
-struct RecheckCtx {
+struct RecheckCtx<'a> {
+    engine: &'a SyncEngine,
+    task: &'a SyncTask,
+    policy: Arc<crate::SyncPolicy>,
+    snapshot: Option<Snapshot>,
+    directory: Option<String>,
+    subtree_root: Option<String>,
     driver: Arc<dyn StorageDriver>,
     creds: Credentials,
     source: Arc<dyn crate::CredentialSource>,
     governor: Arc<QuotaGovernor>,
     account_id: vane_core::ids::AccountId,
-    page_size: u64,
 }
 
-impl RecheckCtx {
+impl RecheckCtx<'_> {
+    async fn check(&self) -> Result<()> {
+        let snapshot = self
+            .snapshot
+            .as_ref()
+            .ok_or_else(|| SyncError::RecheckAborted("original cleanup evidence missing".into()))?;
+        let (binding, enabled) = vane_db::repos::library_requests::binding(
+            &self.engine.pool,
+            self.task.id().as_uuid(),
+            self.engine.library_revision(),
+        )
+        .await
+        .map_err(|_| SyncError::RecheckAborted("cleanup binding unavailable".into()))?;
+        if !enabled
+            || binding != *snapshot.binding()
+            || !Arc::ptr_eq(&self.policy, &self.engine.policy())
+            || sync_tasks::get(&self.engine.pool, self.task.id())
+                .await?
+                .as_ref()
+                != Some(self.task)
+            || accounts::get(&self.engine.pool, self.account_id)
+                .await?
+                .is_none_or(|a| a.status != "ACTIVE")
+            || !vane_db::repos::recovery::allowed(&self.engine.pool).await?
+            || vane_db::repos::organizer_executions::blocks_task(
+                &self.engine.pool,
+                self.task.id().as_uuid(),
+            )
+            .await?
+        {
+            return Err(SyncError::RecheckAborted(
+                "cleanup binding or write admission changed".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// One listing slot for a remote recheck — a background probe, P2. An
     /// open SyncBreaker aborts the whole recheck round (entries stay pending)
     /// instead of hammering a throttled account.
@@ -139,7 +155,9 @@ impl RecheckCtx {
     where
         Fut: std::future::Future<Output = std::result::Result<T, DriverError>>,
     {
+        self.check().await?;
         let permit = self.acquire().await?;
+        self.check().await?;
         self.creds = self.source.load(self.account_id).await?;
         let result = call(self.creds.clone()).await;
         let rate_limited = matches!(
@@ -168,6 +186,7 @@ impl RecheckCtx {
                 self.governor.acknowledge_cooldown(&write);
             }
         }
+        self.check().await?;
         result.map_err(Into::into)
     }
 }
@@ -178,11 +197,10 @@ impl SyncEngine {
         &self,
         task_id: TaskId,
         selection: ApprovalSelection,
-        opts: ApprovalOptions,
     ) -> Result<ApprovalReport> {
         let _capacity = self.capacity.try_acquire().map_err(SyncError::Capacity)?;
         let guard = crate::lock_task(&self.locks, task_id).await?;
-        fsops::with_task_lock(guard, self.approve_locked(task_id, selection, opts)).await
+        fsops::with_task_lock(guard, self.approve_locked(task_id, selection)).await
     }
 
     /// Reject pending deletes: files stay, `delete_protected = TRUE` until the
@@ -204,7 +222,6 @@ impl SyncEngine {
         &self,
         task_id: TaskId,
         selection: ApprovalSelection,
-        opts: ApprovalOptions,
     ) -> Result<ApprovalReport> {
         vane_db::repos::recovery::require(&self.pool).await?;
         let pool = &self.pool;
@@ -241,126 +258,169 @@ impl SyncEngine {
             }
         }
 
-        // Phase 2: remote recheck, outside any transaction.
-        let mut executable: Vec<(PendingDeleteRow, MediaFile)> = Vec::new();
-        if opts.skip_remote_recheck {
-            executable = verified;
-        } else {
-            let account = accounts::get(pool, task.account_id())
-                .await?
-                .ok_or_else(|| {
-                    SyncError::Credentials(format!("account {} missing", task.account_id()))
-                })?;
-            let driver_kind: DriverKind = account
-                .driver_kind
-                .parse()
-                .map_err(|e| SyncError::Inconsistent(format!("accounts.driver_kind: {e}")))?;
-            let driver = self
-                .drivers
-                .get(driver_kind)
-                .ok_or_else(|| SyncError::NoDriver(driver_kind.to_string()))?;
-            let limits: vane_cloud::account::RateLimits =
-                serde_json::from_value::<QuotaConfigJson>(account.quota_config.clone())
-                    .map_err(|e| SyncError::Inconsistent(format!("accounts.quota_config: {e}")))?
-                    .to_limits()?;
-            self.governor
-                .configure_versioned(task.account_id(), account.quota_revision()?, limits);
-            if let Some(q) = accounts::quota_state(pool, task.account_id()).await? {
-                self.governor.seed_cooldowns(
-                    task.account_id(),
-                    q.sync_cooldown_until,
-                    q.playback_cooldown_until,
-                );
+        // Bound each approval round, including remote rechecks and effects.
+        if verified.len() > vane_library::cleanup::MAX_EFFECTS {
+            report.left_pending += verified.len() - vane_library::cleanup::MAX_EFFECTS;
+            verified.truncate(vane_library::cleanup::MAX_EFFECTS);
+        }
+        if verified.is_empty() {
+            return Ok(report);
+        }
+        let account = accounts::get(pool, task.account_id())
+            .await?
+            .ok_or_else(|| SyncError::Credentials("approval account missing".into()))?;
+        let driver_kind: DriverKind = account
+            .driver_kind
+            .parse()
+            .map_err(|e| SyncError::Inconsistent(format!("accounts.driver_kind: {e}")))?;
+        let driver = self
+            .drivers
+            .get(driver_kind)
+            .ok_or_else(|| SyncError::NoDriver(driver_kind.to_string()))?;
+        let limits = serde_json::from_value::<QuotaConfigJson>(account.quota_config.clone())
+            .map_err(|e| SyncError::Inconsistent(format!("accounts.quota_config: {e}")))?
+            .to_limits()?;
+        self.governor
+            .configure_versioned(task.account_id(), account.quota_revision()?, limits);
+        if let Some(q) = accounts::quota_state(pool, task.account_id()).await? {
+            self.governor.seed_cooldowns(
+                task.account_id(),
+                q.sync_cooldown_until,
+                q.playback_cooldown_until,
+            );
+        }
+        let mut recheck = RecheckCtx {
+            engine: self,
+            task: &task,
+            policy: self.policy(),
+            snapshot: None,
+            directory: None,
+            subtree_root: None,
+            driver,
+            creds: self.creds.load(task.account_id()).await?,
+            source: Arc::clone(&self.creds),
+            governor: Arc::clone(&self.governor),
+            account_id: task.account_id(),
+        };
+        let root = self.open_root(task.local_root().as_str()).await?;
+        let mut executable = Vec::new();
+        for (p, file) in verified {
+            if report.aborted.is_some() {
+                report.left_pending += 1;
+                continue;
             }
-            let mut recheck = RecheckCtx {
-                driver,
-                creds: self.creds.load(task.account_id()).await?,
-                source: Arc::clone(&self.creds),
-                governor: Arc::clone(&self.governor),
-                account_id: task.account_id(),
-                page_size: self.policy().config.page_size,
+            let evidence = vane_db::repos::library_cleanup::get(pool, p.sync_run_id).await?;
+            let Some(evidence) = evidence.filter(|o| o.completed_at.is_some()) else {
+                report.aborted = Some(
+                    "original complete cleanup evidence missing; start a new reconciliation".into(),
+                );
+                report.left_pending += 1;
+                continue;
             };
-            let root = self.open_root(task.local_root().as_str()).await?;
-            let mut aborted: Option<String> = None;
-            for (p, file) in verified {
-                if aborted.is_some() {
+            let snapshot = evidence.snapshot()?;
+            let subtree_root = if !snapshot.contains(file.remote_rel_path())
+                && snapshot.scope() == vane_library::Scope::Directory
+            {
+                vane_db::repos::library_subtrees::approval_root(pool, p.sync_run_id, &file).await?
+            } else {
+                None
+            };
+            if !snapshot.contains(file.remote_rel_path()) && subtree_root.is_none() {
+                report.aborted = Some("file is outside the original reviewed scope".into());
+                report.left_pending += 1;
+                continue;
+            }
+            if !vane_db::repos::library_cleanup::qualified(
+                pool,
+                p.sync_run_id,
+                file.id(),
+                task.soft_delete_scans(),
+            )
+            .await?
+            {
+                report.aborted = Some("original cleanup grace is no longer qualified".into());
+                report.left_pending += 1;
+                continue;
+            }
+            recheck.subtree_root = subtree_root.clone();
+            recheck.directory = evidence.directory_id.clone();
+            recheck.snapshot = Some(snapshot.clone());
+            let result = async {
+                recheck.check().await?;
+                verify_directory(pool, &mut recheck).await?;
+                remote_state(pool, &mut recheck, &self.creds, &file).await
+            }
+            .await;
+            match result {
+                Ok(Remote::Missing) => {
+                    executable.push((p, file, snapshot, evidence.directory_id, subtree_root))
+                }
+                Ok(Remote::Present) => cancel_present(self, &root, &p, &file, &mut report).await?,
+                Err(e) => {
+                    report.aborted = Some(e.to_string());
                     report.left_pending += 1;
+                }
+            }
+        }
+        // A failed round cannot use an earlier probe as deletion authority.
+        if report.aborted.is_some() {
+            report.left_pending += executable.len();
+            return Ok(report);
+        }
+        let mut remaining = executable.into_iter();
+        while let Some((p, file, snapshot, directory, subtree_root)) = remaining.next() {
+            recheck.subtree_root = subtree_root;
+            recheck.directory = directory;
+            recheck.snapshot = Some(snapshot);
+            let final_result = async {
+                if !vane_db::repos::library_cleanup::qualified(
+                    pool,
+                    p.sync_run_id,
+                    file.id(),
+                    task.soft_delete_scans(),
+                )
+                .await?
+                {
+                    return Err(SyncError::RecheckAborted("cleanup grace changed".into()));
+                }
+                recheck.check().await?;
+                verify_directory(pool, &mut recheck).await?;
+                remote_state(pool, &mut recheck, &self.creds, &file).await
+            }
+            .await;
+            match final_result {
+                Ok(Remote::Present) => {
+                    cancel_present(self, &root, &p, &file, &mut report).await?;
                     continue;
                 }
-                let run = vane_db::repos::sync_runs::get(pool, SyncRunId::from_uuid(p.sync_run_id))
-                    .await?
-                    .ok_or_else(|| SyncError::Inconsistent("frozen run missing".into()))?;
-                let identity_only = run.library_scope()? == vane_library::Scope::Directory;
-                match remote_state(pool, &task, &mut recheck, &self.creds, &file, identity_only)
-                    .await
-                {
-                    Ok(Remote::Missing) => executable.push((p, file)),
-                    Ok(Remote::Present) => {
-                        // §4.3: the row and its entry settle in one transaction.
-                        let status = reappeared_status(&self.blocking_fs, &root, &file).await?;
-                        match pending_deletes::cancel_reappeared_together(
-                            pool,
-                            file.id(),
-                            file.row_version(),
-                            status,
-                            file.local_rel_path(),
-                            now,
-                        )
-                        .await?
-                        {
-                            Some(_) => report.cancelled_reappeared.push(p.id),
-                            None => {
-                                tracing::warn!(file = %file.id(), "row changed while cancelling its reappeared delete")
-                            }
-                        }
-                    }
-                    Ok(Remote::Unknown(reason)) => {
-                        pending_deletes::resolve(
-                            pool,
-                            PendingDeleteId::from_uuid(p.id),
-                            PendingDeleteResolution::SkippedStale,
-                            now,
-                        )
-                        .await?;
-                        report.skipped_stale.push(StaleEntry { id: p.id, reason });
-                    }
-                    Err(e) => {
-                        tracing::error!(error = %e, "remote recheck aborted; remaining entries stay pending");
-                        aborted = Some(e.to_string());
-                        report.left_pending += 1;
-                    }
+                Err(e) => {
+                    report.aborted = Some(e.to_string());
+                    report.left_pending += 1 + remaining.count();
+                    break;
                 }
+                Ok(Remote::Missing) => {}
             }
-            report.aborted = aborted;
-        }
-
-        // Phase 3: unlink + short transaction per entry.
-        let root = self.open_root(task.local_root().as_str()).await?;
-        for (p, file) in executable {
-            let Some(fresh) = media_files::get(pool, file.id()).await? else {
-                continue;
+            let fresh = match revalidate(pool, &task, &p).await {
+                Ok(fresh) => fresh,
+                Err(RevalidationError::Database(e)) => return Err(e.into()),
+                Err(RevalidationError::Stale(reason)) => {
+                    pending_deletes::resolve(
+                        pool,
+                        PendingDeleteId::from_uuid(p.id),
+                        PendingDeleteResolution::SkippedStale,
+                        now,
+                    )
+                    .await?;
+                    report.skipped_stale.push(StaleEntry { id: p.id, reason });
+                    continue;
+                }
             };
-            // Re-check the version right before touching the disk: the remote
-            // recheck took time and the row must be exactly the frozen one.
-            if fresh.row_version() != u64::try_from(p.expected_row_version).unwrap_or(u64::MAX)
-                || fresh.status() != FileStatus::DeleteFrozen
-            {
-                pending_deletes::resolve(
-                    pool,
-                    PendingDeleteId::from_uuid(p.id),
-                    PendingDeleteResolution::SkippedStale,
-                    now,
-                )
-                .await?;
-                report.skipped_stale.push(StaleEntry {
-                    id: p.id,
-                    reason: "row changed during the remote recheck".into(),
-                });
-                continue;
+            if let Err(e) = recheck.check().await {
+                report.aborted = Some(e.to_string());
+                report.left_pending += 1 + remaining.count();
+                break;
             }
-            unlink_owned(&self.blocking_fs, &root, &self.policy(), &fresh).await?;
-            // One short transaction: DELETED (path kept for the audit) and
-            // APPROVED_EXECUTED land together (database.md §4.4 #4).
+            unlink_owned(&self.blocking_fs, &root, &recheck.policy, &fresh).await?;
             match pending_deletes::approve_together(
                 pool,
                 PendingDeleteId::from_uuid(p.id),
@@ -373,8 +433,6 @@ impl SyncEngine {
             {
                 Some(_) => report.resolved.push(p.id),
                 None => {
-                    // The row moved on between the re-check and the write; the
-                    // entry is closed as stale so it is never re-executed.
                     pending_deletes::resolve(
                         pool,
                         PendingDeleteId::from_uuid(p.id),
@@ -384,7 +442,7 @@ impl SyncEngine {
                     .await?;
                     report.skipped_stale.push(StaleEntry {
                         id: p.id,
-                        reason: "row changed before the approval could be recorded".into(),
+                        reason: "row changed before approval was recorded".into(),
                     });
                 }
             }
@@ -459,6 +517,18 @@ async fn revalidate(
     task: &SyncTask,
     p: &PendingDeleteRow,
 ) -> std::result::Result<MediaFile, RevalidationError> {
+    let current = pending_deletes::get(pool, PendingDeleteId::from_uuid(p.id))
+        .await?
+        .ok_or_else(|| RevalidationError::Stale("pending entry missing".into()))?;
+    if current.resolution != "PENDING"
+        || current.expected_row_version != p.expected_row_version
+        || current.local_rel_path != p.local_rel_path
+        || current.file_id != p.file_id
+    {
+        return Err(RevalidationError::Stale(
+            "pending entry changed during approval".into(),
+        ));
+    }
     if task.local_root().as_str() != p.local_root_snapshot {
         return Err(RevalidationError::Stale(
             "local_root changed since the freeze".into(),
@@ -467,11 +537,22 @@ async fn revalidate(
     let file = media_files::get(pool, MediaFileId::from_uuid(p.media_file_id))
         .await?
         .ok_or_else(|| RevalidationError::Stale("media file missing".to_owned()))?;
+    if file.delete_protected() {
+        return Err(RevalidationError::Stale("file is protected".into()));
+    }
     if file.status() != FileStatus::DeleteFrozen {
         return Err(RevalidationError::Stale(format!(
             "file status is {}",
             file.status()
         )));
+    }
+    if file.file_id().as_str() != p.file_id
+        || file.task_id() != task.id()
+        || file.account_id() != task.account_id()
+    {
+        return Err(RevalidationError::Stale(
+            "file identity changed since freeze".into(),
+        ));
     }
     let expected = u64::try_from(p.expected_row_version).unwrap_or(u64::MAX);
     if file.row_version() != expected {
@@ -506,18 +587,32 @@ async fn revalidate(
     Ok(file)
 }
 
-/// Directory reconciliation uses authoritative current-ID evidence even after
-/// budget freezing. Older full-run approvals retain their legacy adapter.
+/// Every approval uses current-ID evidence after budget freezing.
 /// Any driver failure aborts the round with unverified entries still pending.
 async fn remote_state(
     pool: &sqlx::PgPool,
-    task: &SyncTask,
-    ctx: &mut RecheckCtx,
+    ctx: &mut RecheckCtx<'_>,
     creds: &Arc<dyn crate::CredentialSource>,
     file: &MediaFile,
-    identity_only: bool,
 ) -> Result<Remote> {
-    let first = recheck_once(pool, task, ctx, file, identity_only).await;
+    if let Some(root) = ctx.subtree_root.clone() {
+        let id = vane_core::ids::FileId::new(&root)?;
+        if !matches!(remote_id(pool, ctx, creds, &id).await?, Remote::Missing) {
+            return Err(SyncError::RecheckAborted(
+                "known subtree root is no longer missing".into(),
+            ));
+        }
+    }
+    remote_id(pool, ctx, creds, file.file_id()).await
+}
+
+async fn remote_id(
+    pool: &sqlx::PgPool,
+    ctx: &mut RecheckCtx<'_>,
+    creds: &Arc<dyn crate::CredentialSource>,
+    id: &vane_core::ids::FileId,
+) -> Result<Remote> {
+    let first = recheck_once(pool, ctx, id).await;
     if !matches!(
         &first,
         Err(SyncError::Driver(DriverError::Upstream {
@@ -530,7 +625,7 @@ async fn remote_state(
     }
     // Exactly one refresh and one replay per entry.
     ctx.creds = creds.refresh_rejected(ctx.account_id, &ctx.creds).await?;
-    let second = recheck_once(pool, task, ctx, file, identity_only).await;
+    let second = recheck_once(pool, ctx, id).await;
     mark_if_reauth(creds, ctx.account_id, &second).await;
     match second {
         Err(SyncError::Driver(e)) => Err(SyncError::RecheckAborted(e.to_string())),
@@ -558,76 +653,121 @@ async fn mark_if_reauth(
 
 async fn recheck_once(
     pool: &sqlx::PgPool,
-    task: &SyncTask,
-    ctx: &mut RecheckCtx,
-    file: &MediaFile,
-    identity_only: bool,
+    ctx: &mut RecheckCtx<'_>,
+    original: &vane_core::ids::FileId,
 ) -> Result<Remote> {
-    if identity_only {
-        use vane_drivers::ObjectPresence;
+    use vane_drivers::ObjectPresence;
+    let driver = Arc::clone(&ctx.driver);
+    let id = original.clone();
+    match ctx
+        .request(pool, move |creds| async move {
+            driver.object_presence(&creds, &id).await
+        })
+        .await?
+    {
+        ObjectPresence::Present(id) if id == *original => Ok(Remote::Present),
+        ObjectPresence::Missing => Ok(Remote::Missing),
+        ObjectPresence::Unknown | ObjectPresence::Present(_) => Err(SyncError::RecheckAborted(
+            "current object identity is uncertain; frozen entries remain pending".into(),
+        )),
+    }
+}
+
+struct ObservedAncestry(Vec<vane_cloud::Node>);
+#[async_trait::async_trait]
+impl vane_cloud::DirectoryReader for ObservedAncestry {
+    async fn ancestors(
+        &self,
+        _: &str,
+    ) -> std::result::Result<Vec<vane_cloud::Node>, vane_cloud::Error> {
+        Ok(self.0.clone())
+    }
+    async fn list(
+        &self,
+        _: &str,
+        _: u64,
+    ) -> std::result::Result<vane_cloud::Page, vane_cloud::Error> {
+        Err(vane_cloud::Error::Incomplete)
+    }
+}
+async fn verify_directory(pool: &sqlx::PgPool, ctx: &mut RecheckCtx<'_>) -> Result<()> {
+    let snapshot = ctx
+        .snapshot
+        .clone()
+        .ok_or_else(|| SyncError::RecheckAborted("cleanup scope missing".into()))?;
+    let directory = ctx
+        .directory
+        .clone()
+        .ok_or_else(|| SyncError::RecheckAborted("cleanup directory missing".into()))?;
+    let nodes = if directory == "0" {
+        vec![vane_cloud::Node {
+            id: "0".into(),
+            name: String::new(),
+        }]
+    } else {
+        let id = vane_core::ids::FileId::new(&directory)?;
         let driver = Arc::clone(&ctx.driver);
-        let id = file.file_id().clone();
-        return match ctx
-            .request(pool, move |creds| async move {
-                driver.object_presence(&creds, &id).await
-            })
-            .await?
-        {
-            ObjectPresence::Present(id) if id == *file.file_id() => Ok(Remote::Present),
-            ObjectPresence::Missing => Ok(Remote::Missing),
-            ObjectPresence::Unknown | ObjectPresence::Present(_) => Err(SyncError::RecheckAborted(
-                "current object identity is uncertain; frozen entries remain pending".into(),
-            )),
-        };
+        ctx.request(pool, move |creds| async move {
+            driver.dir_ancestors(&creds, &id).await
+        })
+        .await?
+        .into_iter()
+        .map(|node| vane_cloud::Node {
+            id: node.cid,
+            name: node.name,
+        })
+        .collect()
+    };
+    vane_cloud::verify(
+        &ObservedAncestry(nodes),
+        &snapshot.binding().root_id,
+        &snapshot.binding().root_path,
+        &directory,
+        snapshot.path(),
+    )
+    .await
+    .map_err(|_| SyncError::RecheckAborted("original cleanup directory identity changed".into()))?;
+    ctx.check().await
+}
+
+async fn cancel_present(
+    engine: &SyncEngine,
+    root: &RootDir,
+    p: &PendingDeleteRow,
+    file: &MediaFile,
+    report: &mut ApprovalReport,
+) -> Result<()> {
+    let status = reappeared_status(&engine.blocking_fs, root, file).await?;
+    vane_db::repos::library_observations::record_presence(
+        &engine.pool,
+        file.id(),
+        file.row_version(),
+        u64::try_from(p.sync_run_seq).unwrap_or(0),
+    )
+    .await?;
+    // record_presence changes the row version; restore the current frozen row
+    // only when its original identity and path still match.
+    if let Some(fresh) = media_files::get(&engine.pool, file.id()).await?
+        && Some(fresh.row_version()) == file.row_version().checked_add(1)
+        && fresh.file_id() == file.file_id()
+        && fresh.local_rel_path() == file.local_rel_path()
+        && fresh.status() == FileStatus::DeleteFrozen
+        && pending_deletes::cancel_reappeared_together(
+            &engine.pool,
+            fresh.id(),
+            fresh.row_version(),
+            status,
+            fresh.local_rel_path(),
+            OffsetDateTime::now_utc(),
+        )
+        .await?
+        .is_some()
+    {
+        report.cancelled_reappeared.push(p.id);
+    } else {
+        report.left_pending += 1;
     }
-    match file.sha1() {
-        Some(sha1) => {
-            let driver = Arc::clone(&ctx.driver);
-            let sha1 = sha1.clone();
-            let root = task.remote_root_id().clone();
-            let hits = ctx
-                .request(pool, move |creds| async move {
-                    driver.search_by_sha1(&creds, &sha1, &root, 1000).await
-                })
-                .await?;
-            if hits.entries.iter().any(|h| h.file_id == *file.file_id()) {
-                Ok(Remote::Present)
-            } else if hits.complete {
-                Ok(Remote::Missing)
-            } else {
-                Err(SyncError::RecheckAborted(
-                    "SHA1 search is incomplete; file absence could not be verified".into(),
-                ))
-            }
-        }
-        None => {
-            let parent = names::parent_of(file.remote_rel_path());
-            let Some(dir) = cloud_dirs::by_rel_path(pool, task.id(), parent).await? else {
-                // Cannot verify this one entry; it is skipped, the batch continues.
-                return Ok(Remote::Unknown(format!(
-                    "parent directory {parent:?} is unknown; cannot recheck without sha1"
-                )));
-            };
-            let mut offset = 0u64;
-            loop {
-                let dir_id = vane_core::ids::FileId::new(&dir.dir_id)?;
-                let driver = Arc::clone(&ctx.driver);
-                let page_size = ctx.page_size;
-                let page = ctx
-                    .request(pool, move |creds| async move {
-                        driver.list_dir(&creds, &dir_id, offset, page_size).await
-                    })
-                    .await?;
-                if page.entries.iter().any(|e| e.file_id == *file.file_id()) {
-                    return Ok(Remote::Present);
-                }
-                match page.next_offset {
-                    Some(next) => offset = next,
-                    None => return Ok(Remote::Missing),
-                }
-            }
-        }
-    }
+    Ok(())
 }
 
 /// A frozen file reappeared (§4.3): the status its row takes — `ACTIVE` when

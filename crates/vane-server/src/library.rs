@@ -18,10 +18,7 @@ use vane_library::{Error, Issue, Origin, Request, Store, Target};
 use vane_sync::{Channel, PathRequestAdmission, SyncError};
 
 pub(crate) fn revision(app: &App) -> String {
-    // SyncPolicy has no credentials; a change pauses old requests conservatively.
-    blake3::hash(format!("library-policy-v1:{:?}", app.engine.policy()).as_bytes())
-        .to_hex()
-        .to_string()
+    app.engine.library_revision()
 }
 pub(crate) struct CloudReader<'a> {
     app: &'a App,

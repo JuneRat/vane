@@ -9,6 +9,8 @@
 mod approval_cases;
 #[path = "sync_pg/checkpoint.rs"]
 mod checkpoint_cases;
+#[path = "sync_pg/cleanup.rs"]
+mod cleanup_cases;
 mod common;
 #[path = "sync_pg/events.rs"]
 mod event_cases;
@@ -37,7 +39,7 @@ use vane_library::{
     entity::{BudgetThresholds, DeleteBudget, SyncTask},
     enums::{FileCategory, FileStatus},
 };
-use vane_sync::{ApprovalOptions, ApprovalSelection, RunOptions, RunOutcome, SyncEngine};
+use vane_sync::{ApprovalSelection, RunOptions, RunOutcome, SyncEngine};
 
 /// Fresh account + task (local root = temp dir) + engine. The task row is
 /// inserted; the remote tree is empty.
@@ -79,6 +81,15 @@ async fn run(engine: &SyncEngine, t: &SyncTask) -> vane_sync::RunReport {
         .unwrap();
     assert!(out.is_terminal(), "expected a terminal run, got {out:?}");
     out.report().clone()
+}
+
+/// Simulate elapsed wall-clock grace without waiting a day. This never adds
+/// observations; every test must run a second independent complete listing.
+async fn elapse_cleanup_grace(engine: &SyncEngine, task: &SyncTask) {
+    sqlx::query("UPDATE media_files f SET last_seen_at=now()-interval '26 hours' WHERE f.task_id=$1 AND EXISTS(SELECT 1 FROM library_missing m WHERE m.media_file_id=f.id)")
+        .bind(task.id().as_uuid()).execute(&engine.pool).await.unwrap();
+    sqlx::query("UPDATE library_missing m SET first_missing_at=now()-interval '25 hours' FROM media_files f WHERE f.id=m.media_file_id AND f.task_id=$1")
+        .bind(task.id().as_uuid()).execute(&engine.pool).await.unwrap();
 }
 
 const MB: u64 = 1024 * 1024;
@@ -572,10 +583,14 @@ async fn missing_files_follow_the_grace_period_then_are_deleted() {
         (1, 0)
     );
     let b = row_by_file_id(&engine.pool, t.id(), "602").await.unwrap();
-    assert_eq!((b.status(), b.missing_scans()), (FileStatus::Active, 1));
+    assert_eq!((b.status(), b.missing_scans()), (FileStatus::Active, 0));
     assert!(dir.path().join("Movies/B.strm").exists());
 
-    // Second clean miss reaches soft_delete_scans = 2: deleted.
+    // A second immediate observation cannot replace elapsed time.
+    assert_eq!(run(&engine, &t).await.stats.deleted, 0);
+    assert!(dir.path().join("Movies/B.strm").exists());
+    elapse_cleanup_grace(&engine, &t).await;
+    // Only a later independent observation after grace may delete.
     let report = run(&engine, &t).await;
     assert_eq!(report.stats.deleted, 1);
     assert!(!dir.path().join("Movies/B.strm").exists());
@@ -711,7 +726,7 @@ async fn rate_limit_pauses_with_checkpoint_and_resumes_without_replaying() {
     }
     // Now the complete scan counts the missing old file (first miss).
     let old = row_by_file_id(&engine.pool, t.id(), "701").await.unwrap();
-    assert_eq!(old.missing_scans(), 1);
+    assert_eq!(old.missing_scans(), 0);
     assert!(dir.path().join("Movies/Old.strm").exists());
     // Only one resumable run ever exists for the task.
     let paused = sync_runs::list_for_task(&engine.pool, t.id(), 10)
@@ -850,6 +865,15 @@ async fn metadata_link_429_pauses_full_delete_and_resumes_materialization() {
     assert_eq!(resumed.report().run_id, report.run_id);
     assert_eq!(resumed.report().status, SyncRunStatus::Completed);
     let old = row_by_file_id(&engine.pool, t.id(), "801").await.unwrap();
+    assert_eq!(
+        old.status(),
+        FileStatus::Active,
+        "completed resume supplies only one distinct observation"
+    );
+    assert!(dir.path().join("Movies/Old.strm").exists());
+    elapse_cleanup_grace(&engine, &t).await;
+    assert_eq!(run(&engine, &t).await.stats.deleted, 1);
+    let old = row_by_file_id(&engine.pool, t.id(), "801").await.unwrap();
     assert_eq!(old.status(), FileStatus::Deleted);
     assert!(!dir.path().join("Movies/Old.strm").exists());
     assert_eq!(read(&dir.path().join("Movies/New.nfo")), b"<movie/>");
@@ -968,6 +992,7 @@ async fn delete_budget_freezes_then_approval_rechecks_and_executes() {
     // Everything vanishes remotely: grace scan first (soft_delete_scans = 2).
     driver.root(vec![]);
     run(&engine, &t).await;
+    elapse_cleanup_grace(&engine, &t).await;
     let report = run(&engine, &t).await;
     assert_eq!(report.status, SyncRunStatus::DeleteFrozen);
     assert_eq!(report.stats.frozen, 3);
@@ -1011,9 +1036,9 @@ async fn delete_budget_freezes_then_approval_rechecks_and_executes() {
     driver.root(vec![]);
 
     // Approval: A missing (sha1 search empty), B reappeared (sha1 hit).
-    *driver.search.lock().unwrap() = Search::BySha1(vec![("2".repeat(40), vec!["902"])]);
+    *driver.presence.lock().unwrap() = Presence::Present(vec!["902"]);
     let report = engine
-        .approve_pending(t.id(), ApprovalSelection::All, ApprovalOptions::default())
+        .approve_pending(t.id(), ApprovalSelection::All)
         .await
         .unwrap();
     assert_eq!(report.resolved.len(), 1, "{report:?}");
@@ -1036,7 +1061,7 @@ async fn delete_budget_freezes_then_approval_rechecks_and_executes() {
 
 #[tokio::test]
 #[ignore]
-async fn approval_incomplete_search_keeps_pending_until_presence_or_absence_is_proven() {
+async fn approval_uncertain_identity_keeps_pending_until_presence_or_absence_is_proven() {
     let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
         return;
     };
@@ -1053,6 +1078,7 @@ async fn approval_incomplete_search_keeps_pending_until_presence_or_absence_is_p
     run(&engine, &t).await;
     driver.root(vec![]);
     run(&engine, &t).await;
+    elapse_cleanup_grace(&engine, &t).await;
     assert_eq!(run(&engine, &t).await.status, SyncRunStatus::DeleteFrozen);
     let before = pending_deletes::list_pending(&engine.pool, t.id())
         .await
@@ -1060,17 +1086,17 @@ async fn approval_incomplete_search_keeps_pending_until_presence_or_absence_is_p
     assert_eq!(before.len(), 2);
 
     // Full pages and pages whose rows were all discarded must both be retryable.
-    for hits in [vec!["949"], vec![]] {
-        *driver.search.lock().unwrap() = Search::Incomplete(hits);
+    for result in [Presence::ForeignId, Presence::Unknown] {
+        *driver.presence.lock().unwrap() = result;
         let report = engine
-            .approve_pending(t.id(), ApprovalSelection::All, ApprovalOptions::default())
+            .approve_pending(t.id(), ApprovalSelection::All)
             .await
             .unwrap();
         assert!(
             report
                 .aborted
                 .as_deref()
-                .is_some_and(|s| s.contains("incomplete"))
+                .is_some_and(|s| s.contains("uncertain"))
         );
         assert_eq!(report.left_pending, 2);
         assert!(report.resolved.is_empty() && report.skipped_stale.is_empty());
@@ -1095,12 +1121,11 @@ async fn approval_incomplete_search_keeps_pending_until_presence_or_absence_is_p
 
     // A positive match proves presence even in an otherwise incomplete page.
     let a = before.iter().find(|p| p.file_id == "941").unwrap();
-    *driver.search.lock().unwrap() = Search::Incomplete(vec!["941"]);
+    *driver.presence.lock().unwrap() = Presence::Present(vec!["941"]);
     let report = engine
         .approve_pending(
             t.id(),
             ApprovalSelection::Only(vec![vane_core::ids::PendingDeleteId::from_uuid(a.id)]),
-            ApprovalOptions::default(),
         )
         .await
         .unwrap();
@@ -1115,9 +1140,9 @@ async fn approval_incomplete_search_keeps_pending_until_presence_or_absence_is_p
     );
 
     // The remaining original approval can be retried after an exhaustive search.
-    *driver.search.lock().unwrap() = Search::Missing;
+    *driver.presence.lock().unwrap() = Presence::Missing;
     let report = engine
-        .approve_pending(t.id(), ApprovalSelection::All, ApprovalOptions::default())
+        .approve_pending(t.id(), ApprovalSelection::All)
         .await
         .unwrap();
     assert_eq!(report.resolved.len(), 1);
@@ -1157,6 +1182,7 @@ async fn approval_protocol_failure_aborts_and_stale_entries_are_skipped() {
     run(&engine, &t).await;
     driver.root(vec![]);
     run(&engine, &t).await;
+    elapse_cleanup_grace(&engine, &t).await;
     assert_eq!(run(&engine, &t).await.status, SyncRunStatus::DeleteFrozen);
     assert_eq!(
         pending_deletes::list_pending(&engine.pool, t.id())
@@ -1167,9 +1193,9 @@ async fn approval_protocol_failure_aborts_and_stale_entries_are_skipped() {
     );
 
     // Two empty search bodies → Protocol → the whole recheck aborts, nothing deleted.
-    *driver.search.lock().unwrap() = Search::Protocol;
+    *driver.presence.lock().unwrap() = Presence::Protocol;
     let report = engine
-        .approve_pending(t.id(), ApprovalSelection::All, ApprovalOptions::default())
+        .approve_pending(t.id(), ApprovalSelection::All)
         .await
         .unwrap();
     assert!(
@@ -1190,9 +1216,9 @@ async fn approval_protocol_failure_aborts_and_stale_entries_are_skipped() {
     );
 
     // Rate-limited recheck aborts as well (fail closed).
-    *driver.search.lock().unwrap() = Search::RateLimited;
+    *driver.presence.lock().unwrap() = Presence::RateLimited;
     let report = engine
-        .approve_pending(t.id(), ApprovalSelection::All, ApprovalOptions::default())
+        .approve_pending(t.id(), ApprovalSelection::All)
         .await
         .unwrap();
     assert!(report.aborted.is_some() && report.resolved.is_empty());
@@ -1211,9 +1237,9 @@ async fn approval_protocol_failure_aborts_and_stale_entries_are_skipped() {
         .execute(&engine.pool)
         .await
         .unwrap();
-    *driver.search.lock().unwrap() = Search::Missing;
+    *driver.presence.lock().unwrap() = Presence::Missing;
     let report = engine
-        .approve_pending(t.id(), ApprovalSelection::All, ApprovalOptions::default())
+        .approve_pending(t.id(), ApprovalSelection::All)
         .await
         .unwrap();
     assert_eq!(report.skipped_stale.len(), 1, "{report:?}");
@@ -1258,6 +1284,7 @@ async fn reject_keeps_the_file_and_protects_it() {
     run(&engine, &t).await;
     driver.root(vec![]);
     run(&engine, &t).await;
+    elapse_cleanup_grace(&engine, &t).await;
     assert_eq!(run(&engine, &t).await.status, SyncRunStatus::DeleteFrozen);
 
     let report = engine
@@ -1289,10 +1316,11 @@ async fn reject_keeps_the_file_and_protects_it() {
         .await
         .unwrap();
     run(&engine, &t).await;
+    elapse_cleanup_grace(&engine, &t).await;
     let report = run(&engine, &t).await;
     assert_eq!(
         report.stats.deleted, 1,
-        "soft_delete_scans = 2 → deleted on the second clean miss"
+        "independent observations and elapsed grace permit deletion"
     );
     assert!(!dir.path().join("A.strm").exists());
 }
@@ -1371,15 +1399,14 @@ async fn crash_leftover_intents_converge_by_fingerprint() {
             .status(),
         FileStatus::Active
     );
-    // Foreign bytes at the intent target: CONFLICT_CREATE, and since the file is
-    // also gone remotely the same run's delete phase expires it — the foreign
-    // file itself is never touched.
+    // Foreign bytes remain CONFLICT_CREATE; listing absence cannot expire
+    // this registration or alter the foreign file.
     let bb = row_by_file_id(&engine.pool, t.id(), "972").await.unwrap();
     assert_eq!(
         (bb.status(), bb.local_rel_path()),
-        (FileStatus::Deleted, None)
+        (FileStatus::ConflictCreate, None)
     );
-    assert_eq!(report.stats.conflict_create_expired, 1);
+    assert_eq!(report.stats.conflict_create_expired, 0);
     assert_eq!(read(&movies_dir.join("B.nfo")), b"emby");
     let cc = row_by_file_id(&engine.pool, t.id(), "973").await.unwrap();
     assert_eq!(
@@ -2091,12 +2118,14 @@ async fn copy_then_delete_on_the_netdisk_is_matched_as_a_move() {
     );
     assert!(movies_dir.join("E.strm").exists());
     for old in ["803", "804"] {
+        let count:i32 = sqlx::query_scalar("SELECT observations FROM library_missing m JOIN media_files f ON f.id=m.media_file_id WHERE f.task_id=$1 AND f.file_id=$2").bind(t.id().as_uuid()).bind(old).fetch_one(&engine.pool).await.unwrap();
+        assert_eq!(count, 1);
         assert_eq!(
             row_by_file_id(&engine.pool, t.id(), old)
                 .await
                 .unwrap()
                 .missing_scans(),
-            1
+            0
         );
     }
 

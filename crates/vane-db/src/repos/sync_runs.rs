@@ -42,6 +42,7 @@ pub async fn prune_history(pool: &PgPool, days: u32, count: u32) -> Result<u64> 
         SELECT r.id FROM sync_runs r JOIN ranked k ON k.id=r.id
         WHERE (($1>0 AND r.finished_at<NOW()-make_interval(days=>$1)) OR ($2>0 AND k.rank>$2))
         AND NOT EXISTS(SELECT 1 FROM pending_deletes p WHERE p.sync_run_id=r.id)
+        AND NOT EXISTS(SELECT 1 FROM library_missing m WHERE m.last_observation_id=r.id)
         AND NOT EXISTS(SELECT 1 FROM task_event_jobs j WHERE j.last_run_id=r.id AND (j.pending OR j.needs_review OR j.run_generation IS NOT NULL))
         AND NOT EXISTS(SELECT 1 FROM organizer_sync_requests q WHERE q.id=r.id)
         AND NOT EXISTS(SELECT 1 FROM library_requests q WHERE q.id=r.id)

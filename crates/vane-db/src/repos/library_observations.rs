@@ -335,16 +335,29 @@ pub async fn missing(
     seq: u64,
     version: u64,
 ) -> Result<Option<(i32, OffsetDateTime)>, DbError> {
-    sqlx::query_as("INSERT INTO library_missing(media_file_id,binding_generation,first_missing_at,last_observation_id,observations)
-        SELECT f.id,$2,o.completed_at,$3,1 FROM media_files f JOIN library_observations o ON o.request_id=$3
-        WHERE f.id=$1 AND f.task_id=$6 AND f.row_version=$4 AND f.last_seen_run_seq<$5 AND NOT f.delete_protected AND o.state='complete'
-        ON CONFLICT(media_file_id) DO UPDATE SET
-        binding_generation=EXCLUDED.binding_generation,
-        first_missing_at=CASE WHEN library_missing.binding_generation<>EXCLUDED.binding_generation OR (SELECT last_seen_at FROM media_files WHERE id=$1)>=library_missing.first_missing_at THEN EXCLUDED.first_missing_at ELSE library_missing.first_missing_at END,
-        observations=CASE WHEN library_missing.binding_generation<>EXCLUDED.binding_generation OR (SELECT last_seen_at FROM media_files WHERE id=$1)>=library_missing.first_missing_at THEN 1 WHEN library_missing.last_observation_id=EXCLUDED.last_observation_id THEN library_missing.observations ELSE library_missing.observations+1 END,
-        last_observation_id=EXCLUDED.last_observation_id RETURNING observations,first_missing_at")
-        .bind(file.as_uuid()).bind(request.target().binding.generation).bind(request.id()).bind(i64::try_from(version).map_err(|_|DbError::invariant("row version overflow"))?).bind(i64::try_from(seq).map_err(|_|DbError::invariant("run sequence overflow"))?).bind(request.target().binding.task_id)
-        .fetch_optional(pool).await.map_err(Into::into)
+    let evidence = get(pool, request.id())
+        .await?
+        .ok_or_else(|| DbError::invariant("directory evidence missing"))?;
+    if evidence.state != "complete" {
+        return Ok(None);
+    }
+    let snapshot = vane_library::cleanup::Snapshot::new(
+        request.target().binding.clone(),
+        request.scope(),
+        request.target().relative_path.clone(),
+    )
+    .map_err(|_| DbError::invariant("invalid cleanup snapshot"))?;
+    super::library_cleanup::begin(pool, request.id(), &snapshot).await?;
+    super::library_cleanup::complete(
+        pool,
+        request.id(),
+        &request.target().directory_id,
+        evidence
+            .completed_at
+            .ok_or_else(|| DbError::invariant("directory completion missing"))?,
+    )
+    .await?;
+    super::library_cleanup::missing(pool, request.id(), file, seq, version).await
 }
 pub async fn live_directory(
     pool: &PgPool,
@@ -408,6 +421,7 @@ pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
         return Ok(0);
     }
     super::library_subtrees::verify_restore(pool).await?;
+    super::library_cleanup::verify_restore(pool).await?;
     let has_archive: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='library_observations' AND column_name='details_archived_at')").fetch_one(pool).await?;
     let archive_validation = if has_archive {
         "(o.details_archived_at IS NULL AND o.next_offset<>(SELECT count(*) FROM library_observation_objects p WHERE p.request_id=o.request_id)) OR (o.details_archived_at IS NOT NULL AND (o.state<>'complete' OR q.status<>'succeeded' OR r.status<>'COMPLETED' OR r.finished_at IS NULL OR o.next_offset<(SELECT count(*) FROM library_observation_objects p WHERE p.request_id=o.request_id) OR EXISTS(SELECT 1 FROM library_coverage c WHERE c.request_id=o.request_id) OR EXISTS(SELECT 1 FROM library_missing m WHERE m.last_observation_id=o.request_id)))"

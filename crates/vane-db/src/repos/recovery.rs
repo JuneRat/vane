@@ -111,7 +111,7 @@ pub async fn admit(
         .await?;
     checked_prepared_on(&mut tx, epoch).await?;
     // Block concurrent management changes only during the final DB comparison.
-    sqlx::query("LOCK TABLE sync_tasks,organizer_rules,media_servers,accounts,account_115_identities,task_media_servers,sync_runs,library_requests,organizer_executions,organizer_execution_dispositions,media_files,pending_deletes,task_prewarm,prewarm_targets,library_missing,library_subtree_reviews,library_subtree_members,library_intent_dispositions,credential_recovery_authorizations,credential_recovery_preparations,credential_recovery_archive_attempts,credential_recovery_completions IN SHARE MODE")
+    sqlx::query("LOCK TABLE sync_tasks,organizer_rules,media_servers,accounts,account_115_identities,task_media_servers,sync_runs,library_requests,organizer_executions,organizer_execution_dispositions,media_files,pending_deletes,task_prewarm,prewarm_targets,library_missing,library_cleanup_observations,library_subtree_reviews,library_subtree_members,library_intent_dispositions,credential_recovery_authorizations,credential_recovery_preparations,credential_recovery_archive_attempts,credential_recovery_completions IN SHARE MODE")
         .execute(&mut *tx).await?;
     super::credential_recovery_dispositions::verify_on(&mut tx).await?;
     if snapshot(&mut tx).await? != *expected {

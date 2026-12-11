@@ -228,9 +228,7 @@ impl Fact {
 pub fn confirmed_missing(plan: &Plan, facts: &[Fact]) -> bool {
     facts.len() == plan.members.len() && facts.iter().all(|f| *f == Fact::Missing)
 }
-pub fn grace_ready(observations: u32, first: i64, now: i64, minimum: u32) -> bool {
-    observations >= minimum.max(2) && now.checked_sub(first).is_some_and(|age| age >= 86_400)
-}
+pub use crate::cleanup::grace_ready;
 #[derive(Debug, Clone)]
 pub struct Probe {
     pub review_id: Uuid,

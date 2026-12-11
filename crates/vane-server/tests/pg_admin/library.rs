@@ -163,7 +163,7 @@ async fn reconcile(fx: &Fixture, task: TaskId, directory: &str, path: &str) -> U
     .unwrap()
     .unwrap()
 }
-async fn age_missing(pool: &PgPool, task: TaskId) {
+pub(super) async fn age_missing(pool: &PgPool, task: TaskId) {
     sqlx::query("UPDATE media_files SET last_seen_at=now()-interval '2 days' WHERE task_id=$1")
         .bind(task.as_uuid())
         .execute(pool)
@@ -183,6 +183,22 @@ async fn library_automatic_cleanup_freezes_the_whole_over_budget_scope() {
     event_cases::with_event_database(|pool| async move {
         use vane_db::repos::{media_files, pending_deletes};
         let (fx, task, token, _) = setup(&pool).await;
+        let account = vane_db::repos::sync_tasks::get(&pool, task)
+            .await
+            .unwrap()
+            .unwrap()
+            .account_id();
+        // This case tests six-object budget atomicity. Quota-wait races have
+        // their own HeldClock cases; allow all required identity probes here.
+        let limits =
+            vane_cloud::account::RateLimits::from_params(vane_cloud::account::QuotaParams {
+                list_qps: 100.0,
+                ..vane_cloud::account::QuotaParams::DEFAULT
+            })
+            .unwrap();
+        vane_db::repos::accounts::set_limits(&pool, account, limits)
+            .await
+            .unwrap();
         let files: Vec<_> = (101..107)
             .map(|id| {
                 hashed(
@@ -195,9 +211,19 @@ async fn library_automatic_cleanup_freezes_the_whole_over_budget_scope() {
         let initial = submit(&fx, &token, "initial", "Movie").await;
         wait_state(&fx.app, initial, State::Succeeded).await;
         fx.storage.dirs.lock().unwrap().insert("10".into(), vec![]);
+        fx.storage
+            .presence_results
+            .lock()
+            .unwrap()
+            .extend((0..6).map(|_| vane_drivers::ObjectPresence::Missing));
         let first = reconcile(&fx, task, "10", "Movie").await;
         wait_state(&fx.app, first, State::Succeeded).await;
         age_missing(&pool, task).await;
+        fx.storage
+            .presence_results
+            .lock()
+            .unwrap()
+            .extend((0..6).map(|_| vane_drivers::ObjectPresence::Missing));
         let second = reconcile(&fx, task, "10", "Movie").await;
         wait_state(&fx.app, second, State::NeedsReview).await;
         assert_eq!(*fx.storage.search_calls.lock().unwrap(), 0);
@@ -224,11 +250,7 @@ async fn library_automatic_cleanup_freezes_the_whole_over_budget_scope() {
         let report = fx
             .app
             .engine
-            .approve_pending(
-                task,
-                vane_sync::ApprovalSelection::All,
-                vane_sync::ApprovalOptions::default(),
-            )
+            .approve_pending(task, vane_sync::ApprovalSelection::All)
             .await
             .unwrap();
         assert_eq!(report.left_pending, 6);
@@ -459,6 +481,11 @@ async fn library_automatic_cleanup_requires_distinct_evidence_and_time_grace() {
         let initial = submit(&fx, &token, "initial", "Movie").await;
         wait_state(&fx.app, initial, State::Succeeded).await;
         fx.storage.dirs.lock().unwrap().insert("10".into(), vec![]);
+        fx.storage
+            .presence_results
+            .lock()
+            .unwrap()
+            .push_back(vane_drivers::ObjectPresence::Missing);
         let first = reconcile(&fx, task, "10", "Movie").await;
         wait_state(&fx.app, first, State::Succeeded).await;
         let row = media_files::get_by_file_id(&pool, task, "101")
@@ -481,16 +508,18 @@ async fn library_automatic_cleanup_requires_distinct_evidence_and_time_grace() {
                 1
             );
         }
-        assert!(fx.storage.presence_calls.lock().unwrap().is_empty());
+        assert_eq!(*fx.storage.presence_calls.lock().unwrap(), vec!["101"]);
         age_missing(&pool, task).await;
-        fx.storage
-            .presence_results
-            .lock()
-            .unwrap()
-            .push_back(vane_drivers::ObjectPresence::Missing);
+        fx.storage.presence_results.lock().unwrap().extend([
+            vane_drivers::ObjectPresence::Missing,
+            vane_drivers::ObjectPresence::Missing,
+        ]);
         let second = reconcile(&fx, task, "10", "Movie").await;
         wait_state(&fx.app, second, State::Succeeded).await;
-        assert_eq!(*fx.storage.presence_calls.lock().unwrap(), vec!["101"]);
+        assert_eq!(
+            *fx.storage.presence_calls.lock().unwrap(),
+            vec!["101", "101", "101"]
+        );
         assert_eq!(*fx.storage.search_calls.lock().unwrap(), 0);
         assert_eq!(
             media_files::get_by_file_id(&pool, task, "101")
@@ -509,6 +538,43 @@ async fn library_automatic_cleanup_requires_distinct_evidence_and_time_grace() {
 
 #[tokio::test]
 #[ignore]
+async fn library_cleanup_migration_preserves_directory_grace_and_media_rows() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, task, token, _) = setup(&pool).await;
+        let initial = submit(&fx, &token, "initial", "Movie").await;
+        wait_state(&fx.app, initial, State::Succeeded).await;
+        fx.storage.dirs.lock().unwrap().insert("10".into(), vec![]);
+        fx.storage.presence_results.lock().unwrap().push_back(vane_drivers::ObjectPresence::Missing);
+        let first = reconcile(&fx, task, "10", "Movie").await;
+        wait_state(&fx.app, first, State::Succeeded).await;
+        fx.app.shutdown(Duration::from_secs(1)).await;
+        let grace: Vec<serde_json::Value> = sqlx::query_scalar("SELECT to_jsonb(m) FROM library_missing m ORDER BY media_file_id").fetch_all(&pool).await.unwrap();
+        assert_eq!(grace.len(), 1);
+        let files: Vec<serde_json::Value> = sqlx::query_scalar("SELECT to_jsonb(f) FROM media_files f ORDER BY id").fetch_all(&pool).await.unwrap();
+        // Reconstruct precisely the previous derived schema in this disposable
+        // child database, then run the actual embedded migration again.
+        sqlx::raw_sql("ALTER TABLE library_missing DROP CONSTRAINT library_missing_last_observation_id_fkey; ALTER TABLE library_missing ADD CONSTRAINT library_missing_last_observation_id_fkey FOREIGN KEY(last_observation_id) REFERENCES library_observations(request_id) ON DELETE RESTRICT; DROP TABLE library_cleanup_observations; DELETE FROM _sqlx_migrations WHERE version=39;")
+            .execute(&pool).await.unwrap();
+        vane_db::pool::migrate(&pool).await.unwrap();
+        assert_eq!(sqlx::query_scalar::<_,serde_json::Value>("SELECT to_jsonb(m) FROM library_missing m ORDER BY media_file_id").fetch_all(&pool).await.unwrap(), grace);
+        assert_eq!(sqlx::query_scalar::<_,serde_json::Value>("SELECT to_jsonb(f) FROM media_files f ORDER BY id").fetch_all(&pool).await.unwrap(), files);
+        assert_eq!(vane_db::repos::library_cleanup::verify_restore(&pool).await.unwrap(), 1);
+        assert!(vane_db::repos::library_observations::verify_restore(&pool).await.unwrap() > 0);
+        sqlx::query("UPDATE _sqlx_migrations SET success=false WHERE version=39").execute(&pool).await.unwrap();
+        assert!(vane_db::repos::library_cleanup::verify_restore(&pool).await.is_err());
+        sqlx::query("UPDATE _sqlx_migrations SET success=true WHERE version=39").execute(&pool).await.unwrap();
+        sqlx::query("UPDATE _sqlx_migrations SET version=40 WHERE version=39").execute(&pool).await.unwrap();
+        assert!(vane_db::repos::library_cleanup::verify_restore(&pool).await.is_err());
+        // A newer migration marker must also prevent fallback to an absent
+        // pre-0039 schema. Only this disposable child's derived table changes.
+        sqlx::raw_sql("ALTER TABLE library_missing DROP CONSTRAINT library_missing_last_observation_id_fkey; DROP TABLE library_cleanup_observations;")
+            .execute(&pool).await.unwrap();
+        assert!(vane_db::repos::library_cleanup::verify_restore(&pool).await.is_err());
+    }).await;
+}
+
+#[tokio::test]
+#[ignore]
 async fn library_automatic_cleanup_preserves_unknown_reappearing_and_foreign_files() {
     event_cases::with_event_database(|pool| async move {
         use vane_db::repos::media_files;
@@ -523,6 +589,7 @@ async fn library_automatic_cleanup_preserves_unknown_reappearing_and_foreign_fil
         let initial = submit(&fx, &token, "initial", "Movie").await;
         wait_state(&fx.app, initial, State::Succeeded).await;
         fx.storage.dirs.lock().unwrap().insert("10".into(), vec![]);
+        fx.storage.presence_results.lock().unwrap().extend([vane_drivers::ObjectPresence::Missing, vane_drivers::ObjectPresence::Missing]);
         let first = reconcile(&fx, task, "10", "Movie").await;
         wait_state(&fx.app, first, State::Succeeded).await;
         age_missing(&pool, task).await;
@@ -552,12 +619,13 @@ async fn library_automatic_cleanup_preserves_unknown_reappearing_and_foreign_fil
         }
         assert_eq!(*fx.storage.search_calls.lock().unwrap(), 0);
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM library_missing WHERE media_file_id IN(SELECT id FROM media_files WHERE file_id='101')").fetch_one(&pool).await.unwrap(),0);
+        fx.storage.presence_results.lock().unwrap().extend([vane_drivers::ObjectPresence::Missing, vane_drivers::ObjectPresence::Unknown]);
         let third = reconcile(&fx, task, "10", "Movie").await;
         wait_state(&fx.app, third, State::Succeeded).await;
         age_missing(&pool, task).await;
         let path = format!("{}/library/Movie/Movie.strm", fx.root());
         std::fs::write(&path, "user-owned replacement").unwrap();
-        fx.storage.presence_results.lock().unwrap().push_back(vane_drivers::ObjectPresence::Missing);
+        fx.storage.presence_results.lock().unwrap().extend([vane_drivers::ObjectPresence::Missing, vane_drivers::ObjectPresence::Unknown, vane_drivers::ObjectPresence::Missing]);
         let fourth = reconcile(&fx, task, "10", "Movie").await;
         wait_state(&fx.app, fourth, State::Failed).await;
         assert_eq!(
@@ -1167,6 +1235,11 @@ async fn library_current_presence_resets_grace_with_version_guard_and_keeps_prot
         let initial = submit(&fx, &token, "initial", "Movie").await;
         wait_state(&fx.app, initial, State::Succeeded).await;
         fx.storage.dirs.lock().unwrap().insert("10".into(), vec![]);
+        fx.storage
+            .presence_results
+            .lock()
+            .unwrap()
+            .push_back(vane_drivers::ObjectPresence::Missing);
         let missing = reconcile(&fx, task, "10", "Movie").await;
         wait_state(&fx.app, missing, State::Succeeded).await;
         let row = media_files::get_by_file_id(&pool, task, "101")

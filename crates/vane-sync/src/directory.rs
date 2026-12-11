@@ -53,18 +53,35 @@ impl vane_cloud::DirectoryReader for IdentityReader<'_, '_> {
         Err(vane_cloud::Error::Incomplete)
     }
 }
+pub(crate) async fn verify_identity(
+    ctx: &RunCtx<'_>,
+    binding: &vane_library::Binding,
+    directory: &str,
+    path: &str,
+) -> Result<()> {
+    vane_cloud::verify(
+        &IdentityReader(ctx),
+        &binding.root_id,
+        &binding.root_path,
+        directory,
+        path,
+    )
+    .await
+    .map_err(|_| {
+        SyncError::Inconsistent("cleanup directory identity could not be verified".into())
+    })?;
+    ctx.check_cancelled().await
+}
 pub(crate) async fn verify(ctx: &RunCtx<'_>, request: &Request) -> Result<()> {
     ctx.check_cancelled().await?;
     let target = request.target();
-    vane_cloud::verify(
-        &IdentityReader(ctx),
-        &target.binding.root_id,
-        &target.binding.root_path,
+    verify_identity(
+        ctx,
+        &target.binding,
         &target.directory_id,
         &target.relative_path,
     )
-    .await
-    .map_err(|_| SyncError::Inconsistent("directory identity could not be verified".into()))?;
+    .await?;
     ctx.check_cancelled().await?;
     // Configuration and organizer claims can change while an HTTP call is in flight.
     let (current, enabled) = vane_db::repos::library_requests::binding(
@@ -76,6 +93,9 @@ pub(crate) async fn verify(ctx: &RunCtx<'_>, request: &Request) -> Result<()> {
     .map_err(|_| SyncError::Inconsistent("directory binding unavailable".into()))?;
     if !vane_db::repos::recovery::allowed(ctx.db()).await?
         || !enabled
+        || vane_db::repos::accounts::get(ctx.db(), ctx.account_id)
+            .await?
+            .is_none_or(|a| a.status != "ACTIVE")
         || current != target.binding
         || !Arc::ptr_eq(&ctx.policy, &ctx.engine.policy())
         || vane_db::repos::organizer_executions::blocks_task(ctx.db(), target.binding.task_id)
@@ -293,11 +313,7 @@ pub(crate) async fn missing(ctx: &RunCtx<'_>, file: &MediaFile) -> Result<bool> 
         })
         .await;
     // Admission may change while the object lookup is in flight.
-    let request = ctx
-        .directory_request
-        .as_ref()
-        .ok_or_else(|| SyncError::Inconsistent("directory request missing".into()))?;
-    verify(ctx, request).await?;
+    crate::deletes::verify(ctx).await?;
     match result {
         DriverOutcome::Ok(ObjectPresence::Present(found)) if found == id => {
             repo::record_presence(ctx.db(), file.id(), file.row_version(), ctx.run_seq).await?;

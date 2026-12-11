@@ -15,10 +15,10 @@ use vane_core::{
 };
 use vane_db::{
     credential_store::PgCredentialStore,
-    repos::{events, media_files, pending_deletes},
+    repos::{events, pending_deletes},
 };
 use vane_server::{App, BootstrapDeps, PgAccountDirectory, ReloadSource};
-use vane_sync::{ApprovalOptions, ApprovalSelection, RunOptions, RunOutcome};
+use vane_sync::{ApprovalSelection, RunOptions, RunOutcome};
 
 /// Hold one actual quota sleep, signal its entry, then advance deterministically.
 #[derive(Debug)]
@@ -315,6 +315,12 @@ async fn delete_recheck_wait_reloads_credentials_or_keeps_unverified_entries_pen
     for disabled in [false, true] {
         event_cases::with_event_database(move |pool| async move {
             let (fx, clock, _wire, account, task) = setup(&pool).await;
+            sqlx::query("UPDATE sync_tasks SET delete_budget_config=$2 WHERE id=$1")
+                .bind(task.as_uuid())
+                .bind(serde_json::json!({"video":{"max_count":0,"min_count":0,"percent":0}}))
+                .execute(&pool)
+                .await
+                .unwrap();
             set_listing(
                 &fx.storage,
                 vec![sfile("101", "Movie.mkv", 700 * 1024 * 1024, "pc-video")],
@@ -326,9 +332,27 @@ async fn delete_recheck_wait_reloads_credentials_or_keeps_unverified_entries_pen
                 .await
                 .unwrap();
             assert!(matches!(initial, RunOutcome::Completed(_)));
-            // Freeze belongs to a later observation, so last_seen_run_seq
-            // must precede its sequence; same-run evidence is correctly stale.
+            // Two distinct complete Missing observations and independent time
+            // grace qualify the real freeze path before the held quota wait.
             set_listing(&fx.storage, vec![]);
+            fx.storage
+                .presence_results
+                .lock()
+                .unwrap()
+                .push_back(vane_drivers::ObjectPresence::Missing);
+            let first = fx
+                .app
+                .engine
+                .run_scoped_full(task, "", RunOptions::default())
+                .await
+                .unwrap();
+            assert!(matches!(first, RunOutcome::Completed(_)), "{first:?}");
+            super::library_cases::age_missing(&pool, task).await;
+            fx.storage
+                .presence_results
+                .lock()
+                .unwrap()
+                .push_back(vane_drivers::ObjectPresence::Missing);
             let freeze_run = fx
                 .app
                 .engine
@@ -336,41 +360,27 @@ async fn delete_recheck_wait_reloads_credentials_or_keeps_unverified_entries_pen
                 .await
                 .unwrap();
             assert!(
-                matches!(freeze_run, RunOutcome::Completed(_)),
+                matches!(freeze_run, RunOutcome::DeleteFrozen(_)),
                 "{freeze_run:?}"
             );
-            set_listing(
-                &fx.storage,
-                vec![sfile("101", "Movie.mkv", 700 * 1024 * 1024, "pc-video")],
-            );
-            let files = media_files::list_live(&pool, task).await.unwrap();
-            let candidates: Vec<_> = files
-                .into_iter()
-                .map(|f| {
-                    let version = f.row_version();
-                    (f, version)
-                })
-                .collect();
             assert_eq!(
-                pending_deletes::freeze_together(
-                    &pool,
-                    task,
-                    freeze_run.report().run_id.as_uuid(),
-                    freeze_run.report().run_seq,
-                    &format!("{}/library", fx.root()),
-                    &candidates
-                )
-                .await
-                .unwrap(),
+                pending_deletes::list_pending(&pool, task)
+                    .await
+                    .unwrap()
+                    .len(),
                 1
             );
+            fx.storage.presence_results.lock().unwrap().push_back(
+                vane_drivers::ObjectPresence::Present(vane_core::ids::FileId::new("101").unwrap()),
+            );
             fx.storage.recheck_tokens.lock().unwrap().clear();
+            fx.storage.presence_calls.lock().unwrap().clear();
             let listings_before = fx.storage.listing_calls.lock().unwrap().len();
             prime(&fx.app, account, Channel::List, &clock).await;
             let engine = fx.app.engine.clone();
             let run = tokio::spawn(async move {
                 engine
-                    .approve_pending(task, ApprovalSelection::All, ApprovalOptions::default())
+                    .approve_pending(task, ApprovalSelection::All)
                     .await
                     .unwrap()
             });
@@ -387,6 +397,8 @@ async fn delete_recheck_wait_reloads_credentials_or_keeps_unverified_entries_pen
             let report = run.await.unwrap();
             if disabled {
                 assert_eq!(report.left_pending, 1);
+                assert!(fx.storage.presence_calls.lock().unwrap().is_empty());
+                assert!(fx.storage.recheck_tokens.lock().unwrap().is_empty());
                 assert_eq!(
                     fx.storage.listing_calls.lock().unwrap().len(),
                     listings_before
@@ -415,9 +427,10 @@ async fn delete_recheck_wait_reloads_credentials_or_keeps_unverified_entries_pen
                         .is_empty()
                 );
                 assert_eq!(
-                    fx.storage.listing_tokens.lock().unwrap().last().unwrap(),
-                    "AT-WAIT-WINNER"
+                    *fx.storage.recheck_tokens.lock().unwrap(),
+                    vec!["AT-WAIT-WINNER"]
                 );
+                assert_eq!(*fx.storage.presence_calls.lock().unwrap(), vec!["101"]);
             }
             assert!(std::path::Path::new(&format!("{}/library/Movie.strm", fx.root())).exists());
             released(&fx.app, task).await;

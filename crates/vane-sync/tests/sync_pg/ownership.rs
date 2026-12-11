@@ -119,6 +119,7 @@ async fn current_ownership_guards_automatic_and_approved_deletes() {
             let path = dir.path().join("A.strm");
             driver.root(vec![]);
             run(&engine, &t).await;
+            elapse_cleanup_grace(&engine, &t).await;
             if approval {
                 assert_eq!(run(&engine, &t).await.status, SyncRunStatus::DeleteFrozen);
             }
@@ -126,15 +127,7 @@ async fn current_ownership_guards_automatic_and_approved_deletes() {
             replace(&path, kind);
             let conflict = !matches!(kind, "original" | "missing");
             if approval {
-                let result = engine
-                    .approve_pending(
-                        t.id(),
-                        ApprovalSelection::All,
-                        ApprovalOptions {
-                            skip_remote_recheck: true,
-                        },
-                    )
-                    .await;
+                let result = engine.approve_pending(t.id(), ApprovalSelection::All).await;
                 if conflict {
                     assert!(
                         matches!(result, Err(vane_sync::SyncError::LocalOwnershipConflict(_))),
@@ -221,18 +214,11 @@ async fn current_ownership_metadata_uses_previous_hash_and_refuses_unknown_hash(
                 _ => {
                     driver.root(vec![]);
                     run(&engine, &t).await;
+                    elapse_cleanup_grace(&engine, &t).await;
                     if operation == "approve" {
                         assert_eq!(run(&engine, &t).await.stats.deleted, 0);
                         assert!(matches!(
-                            engine
-                                .approve_pending(
-                                    t.id(),
-                                    ApprovalSelection::All,
-                                    ApprovalOptions {
-                                        skip_remote_recheck: true
-                                    }
-                                )
-                                .await,
+                            engine.approve_pending(t.id(), ApprovalSelection::All).await,
                             Err(vane_sync::SyncError::LocalOwnershipConflict(_))
                         ));
                         assert_eq!(

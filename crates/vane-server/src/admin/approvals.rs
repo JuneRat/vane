@@ -60,8 +60,6 @@ pub(super) struct ApprovalRequest {
     pub(super) task_id: Uuid,
     #[serde(default)]
     pub(super) ids: Option<Vec<Uuid>>,
-    #[serde(default)]
-    pub(super) skip_remote_recheck: bool,
 }
 
 pub(super) fn selection(ids: Option<Vec<Uuid>>) -> ApiResult<ApprovalSelection> {
@@ -90,13 +88,7 @@ pub(super) async fn pending_approve(
     let report = state
         .app
         .engine
-        .approve_pending(
-            task_id,
-            selection(body.ids)?,
-            ApprovalOptions {
-                skip_remote_recheck: body.skip_remote_recheck,
-            },
-        )
+        .approve_pending(task_id, selection(body.ids)?)
         .await?;
     if !report.resolved.is_empty() {
         state.app.notifier.schedule(task_id);

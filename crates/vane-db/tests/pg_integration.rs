@@ -1831,31 +1831,12 @@ async fn media_file_transitions_missing_idempotence_and_path_uniqueness() {
     .unwrap();
     assert_eq!(v4, 4);
 
-    // Missing counter advances once per run_seq only.
-    let r1 = media_files::advance_missing(&pool, f.id(), 10, v4)
+    // Legacy counters remain restorable but never confer cleanup authority.
+    sqlx::query("UPDATE media_files SET missing_scans=2,last_missing_run_seq=11 WHERE id=$1")
+        .bind(f.id().as_uuid())
+        .execute(&pool)
         .await
-        .unwrap()
         .unwrap();
-    assert!(
-        media_files::advance_missing(&pool, f.id(), 10, r1)
-            .await
-            .unwrap()
-            .is_none(),
-        "same run_seq must not double count"
-    );
-    let r2 = media_files::advance_missing(&pool, f.id(), 11, r1)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(r2 > r1);
-    assert_eq!(
-        media_files::get(&pool, f.id())
-            .await
-            .unwrap()
-            .unwrap()
-            .missing_scans(),
-        2
-    );
     // touch_seen resets the counter.
     media_files::touch_seen(
         &pool,
@@ -1870,7 +1851,7 @@ async fn media_file_transitions_missing_idempotence_and_path_uniqueness() {
     assert_eq!((seen.missing_scans(), seen.last_seen_run_seq()), (0, 12));
     assert_eq!(
         seen.row_version(),
-        r2 + 1,
+        v4 + 1,
         "touch_seen bumps row_version so pre-reappearance approval snapshots go stale"
     );
 

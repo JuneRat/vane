@@ -188,17 +188,14 @@ impl DirSpec {
     }
 }
 
-/// Scripted `search_by_sha1` answers.
+/// Explicit per-original-ID answers, independent of listing and hash search.
 #[derive(Debug, Clone, Default)]
-pub enum Search {
+pub enum Presence {
     #[default]
     Missing,
-    /// Hits for every query.
     Present(Vec<&'static str>),
-    /// Partial matches: non-matches cannot establish absence.
-    Incomplete(Vec<&'static str>),
-    /// Hits per queried sha1; unknown hashes answer "missing".
-    BySha1(Vec<(String, Vec<&'static str>)>),
+    Unknown,
+    ForeignId,
     Protocol,
     RateLimited,
     AuthThenRateLimited,
@@ -263,9 +260,11 @@ pub struct MockDriver {
     pub list_gates: Mutex<BTreeMap<&'static str, Arc<tokio::sync::Semaphore>>>,
     /// `(dir_id, offset)` of every `list_dir` call.
     pub calls: Mutex<Vec<(&'static str, u64)>>,
-    pub search: Mutex<Search>,
-    pub search_calls: std::sync::atomic::AtomicU32,
-    pub search_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    pub presence: Mutex<Presence>,
+    pub presence_calls: std::sync::atomic::AtomicU32,
+    pub presence_gate: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    pub presence_gate_after: std::sync::atomic::AtomicU32,
+    pub presence_results: Mutex<std::collections::VecDeque<vane_drivers::ObjectPresence>>,
     pub download_calls: Mutex<Vec<String>>,
     /// Script the next metadata-link response for every play key.
     pub downurl_behavior: Mutex<Behavior>,
@@ -609,58 +608,58 @@ impl StorageDriver for MockDriver {
             size_bytes: 0,
         })
     }
-    async fn search_by_sha1(
+    async fn object_presence(
         &self,
-        _creds: &Credentials,
-        _sha1: &Sha1Hex,
-        _root: &FileId,
-        _limit: u64,
-    ) -> Result<SearchResult, DriverError> {
-        self.search_calls
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let gate = self.search_gate.lock().unwrap().clone();
-        if let Some(gate) = gate {
+        creds: &Credentials,
+        id: &FileId,
+    ) -> Result<vane_drivers::ObjectPresence, DriverError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        use vane_drivers::ObjectPresence;
+        let call = self.presence_calls.fetch_add(1, SeqCst);
+        let gate = self.presence_gate.lock().unwrap().clone();
+        if call >= self.presence_gate_after.load(SeqCst)
+            && let Some(gate) = gate
+        {
             gate.acquire().await.unwrap().forget();
         }
-        let hits = self.search.lock().unwrap().clone();
-        let complete = !matches!(&hits, Search::Incomplete(_));
-        let entries = match hits {
-            Search::Missing => Ok(vec![]),
-            Search::BySha1(map) => Ok(match map.iter().find(|(h, _)| h == _sha1.as_str()) {
-                Some((_, ids)) => ids.iter().map(hit).collect(),
-                None => vec![],
-            }),
-            Search::Present(ids) | Search::Incomplete(ids) => Ok(ids
-                .iter()
-                .map(|id| FileEntry {
-                    file_id: FileId::new(id).unwrap(),
-                    parent_id: FileId::new("0").unwrap(),
-                    name: format!("{id}.mkv"),
-                    is_dir: false,
-                    size_bytes: 1,
-                    sha1: None,
-                    play_key: None,
-                    mtime: None,
-                    ext: Some(Ext::new("mkv").unwrap()),
-                })
-                .collect()),
-            Search::Protocol => Err(DriverError::Protocol(
-                "search returned an empty body twice".into(),
+        if let Some(result) = self.presence_results.lock().unwrap().pop_front() {
+            return Ok(result);
+        }
+        match self.presence.lock().unwrap().clone() {
+            Presence::Missing => Ok(ObjectPresence::Missing),
+            Presence::Present(ids) if ids.iter().any(|found| *found == id.as_str()) => {
+                Ok(ObjectPresence::Present(id.clone()))
+            }
+            Presence::Present(_) => Ok(ObjectPresence::Missing),
+            Presence::Unknown => Ok(ObjectPresence::Unknown),
+            Presence::ForeignId => Ok(ObjectPresence::Present(FileId::new("999999").unwrap())),
+            Presence::Protocol => Err(DriverError::Protocol(
+                "current ID returned an empty body".into(),
             )),
-            Search::AuthThenRateLimited if _creds.access_token().expose() == "ACCESS" => {
+            Presence::AuthThenRateLimited if creds.access_token().expose() == "ACCESS" => {
                 Err(DriverError::Upstream {
                     code: 40140126,
                     message: "access token rejected".into(),
                     kind: ErrorKind::AuthExpired,
                 })
             }
-            Search::RateLimited | Search::AuthThenRateLimited => Err(DriverError::Upstream {
+            Presence::RateLimited | Presence::AuthThenRateLimited => Err(DriverError::Upstream {
                 code: 429,
                 message: "too many requests".into(),
                 kind: ErrorKind::RateLimited,
             }),
-        }?;
-        Ok(SearchResult { entries, complete })
+        }
+    }
+    async fn search_by_sha1(
+        &self,
+        _: &Credentials,
+        _: &Sha1Hex,
+        _: &FileId,
+        _: u64,
+    ) -> Result<SearchResult, DriverError> {
+        Err(DriverError::Protocol(
+            "hash search is not cleanup evidence".into(),
+        ))
     }
     async fn refresh(&self, _refresh_token: &SecretString) -> Result<RefreshedTokens, DriverError> {
         Err(DriverError::Upstream {
@@ -671,20 +670,6 @@ impl StorageDriver for MockDriver {
     }
     async fn probe(&self, _creds: &Credentials) -> Result<UserInfo, DriverError> {
         Err(DriverError::Protocol("not used".into()))
-    }
-}
-
-fn hit(id: &&'static str) -> FileEntry {
-    FileEntry {
-        file_id: FileId::new(id).unwrap(),
-        parent_id: FileId::new("0").unwrap(),
-        name: format!("{id}.mkv"),
-        is_dir: false,
-        size_bytes: 1,
-        sha1: None,
-        play_key: None,
-        mtime: None,
-        ext: Some(Ext::new("mkv").unwrap()),
     }
 }
 
