@@ -1,0 +1,314 @@
+{
+  "date": "2026-12-11",
+  "fixed_image": {
+    "revision": "7bf28d93f20f154678611cebe10b42f830c4427e",
+    "checkout": "/tmp/vane-mainline-candidate-cke5hl9r/checkout",
+    "archive": "/tmp/vane-mainline-candidate-cke5hl9r/source.tar",
+    "archive_sha256": "a818c030d257795381034bd320eb0cbc42e002a0a383dd2197d7d1e897eaa246",
+    "dockerfile_sha256": "5638232c6863052609c6d1ad29c216eae44a1e6b2c3ccb0514121e23ac5da8bc",
+    "actual_recipe": "/tmp/vane-mainline-candidate-cke5hl9r/Dockerfile.two-jobs",
+    "actual_recipe_sha256": "221e8861b3e2087d2ad8203e895f43a0bedb290c9ab76adaf0a41213edd4b7f8",
+    "recipe_change": "only CARGO_BUILD_JOBS=2 in build environment",
+    "image": "vane:mainline-candidate-7bf28d93f20f",
+    "log": "/tmp/vane-mainline-candidate-build.log",
+    "committed_asset_sha256": "9e1f56a7eb62183097f14f5b84041a7b6d6ea021f6bb03e0fe9e019821b188d1",
+    "exit_code": 0,
+    "duration_seconds": 280.11,
+    "build_log_sha256": "144efffaea71d4bd484de520f116bee146ca88d68ccc35e20d2d9b472faf3372",
+    "image_id": "sha256:69788751569078ff62689f78aeae9c895ba372083f6c654bc638634bdbf765ca",
+    "architecture": "arm64",
+    "revision_label": "7bf28d93f20f154678611cebe10b42f830c4427e",
+    "version": "vane 0.4.0-rc.8 (7bf28d93f20f154678611cebe10b42f830c4427e)"
+  },
+  "actual_image_runtime": {
+    "revision": "7bf28d93f20f154678611cebe10b42f830c4427e",
+    "image_id": "sha256:69788751569078ff62689f78aeae9c895ba372083f6c654bc638634bdbf765ca",
+    "previous_0039_image_id": "sha256:e11b369471bfdfffd64c5e7692646d184f6ed04d791780d3ace1a475761c6402",
+    "checks": [
+      {
+        "name": "isolated_compose",
+        "passed": true,
+        "published_ports": 0,
+        "external_egress": false
+      },
+      {
+        "name": "previous_0039_schema",
+        "passed": true
+      },
+      {
+        "name": "migration_0040_preserves_0039",
+        "passed": true,
+        "migration_count": 40,
+        "migration_0040_checksum": "e180e49eb7b94dd44f7a4c3a17b4d6a5a0481334f635d4a278b4dd64de5c1c8b310db6cf845a9190208d4e937e60e7e4",
+        "previous_39_checksums_unchanged": true
+      },
+      {
+        "name": "refresh_table_and_restricted_grants",
+        "passed": true
+      },
+      {
+        "name": "fixed_runtime_identity",
+        "passed": true,
+        "container_image_id": "sha256:69788751569078ff62689f78aeae9c895ba372083f6c654bc638634bdbf765ca",
+        "configured_image_id": "sha256:69788751569078ff62689f78aeae9c895ba372083f6c654bc638634bdbf765ca",
+        "version": "vane 0.4.0-rc.8 (7bf28d93f20f154678611cebe10b42f830c4427e)"
+      },
+      {
+        "name": "restricted_runtime_role",
+        "passed": true
+      },
+      {
+        "name": "runtime_has_only_runtime_database_password",
+        "passed": true
+      },
+      {
+        "name": "actual_http_console",
+        "passed": true
+      },
+      {
+        "name": "actual_http_committed_app_js",
+        "passed": true,
+        "sha256": "9e1f56a7eb62183097f14f5b84041a7b6d6ea021f6bb03e0fe9e019821b188d1",
+        "bytes": 605493
+      },
+      {
+        "name": "actual_media_configuration_api",
+        "passed": true,
+        "server_id": "01a26460-b59d-7785-86ba-81d17c953215"
+      },
+      {
+        "name": "actual_media_configuration_read_redacts_secret",
+        "passed": true
+      },
+      {
+        "name": "actual_refresh_api_authorization_and_missing_task",
+        "passed": true,
+        "unauthorized_http_status": 401,
+        "missing_task_http_status": 404
+      },
+      {
+        "name": "migration_reapplication_is_idempotent",
+        "passed": true
+      },
+      {
+        "name": "restricted_runtime_restart_preserves_configuration",
+        "passed": true
+      }
+    ],
+    "project": "vane-mainline-b2f1096ae640",
+    "cleanup_exit_code": 0,
+    "duration_seconds": 11.31,
+    "exit_code": 0,
+    "script_sha256": "019dce4159db3c27cf9ade05076d58cbcb47c05735ccf088e15e02eb8faa98d0"
+  },
+  "same_revision_source_integration": {
+    "revision": "7bf28d93f20f154678611cebe10b42f830c4427e",
+    "fixture_container": "vane-redesign58-01a25647",
+    "dedicated_database": "vane_mainline_20261211",
+    "dedicated_role": "vane_mainline_20261211",
+    "checks": [
+      {
+        "name": "rotation",
+        "command": [
+          "cargo",
+          "test",
+          "-p",
+          "vane-server",
+          "--test",
+          "pg_admin",
+          "--locked",
+          "--offline",
+          "library_rotation",
+          "--",
+          "--ignored",
+          "--test-threads=1",
+          "--nocapture"
+        ],
+        "exit_code": 0,
+        "duration_seconds": 73.23,
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0,
+        "expected": 5,
+        "log": "/tmp/vane-mainline-candidate-rotation.log",
+        "log_sha256": "618ffa1d988b9f9f20912a98a8d9048ecd91c77d0ec3eb21b3db905de8f19ab9",
+        "test_names": [
+          "library_cases::library_rotation_discovers_children_and_repairs_a_missed_event",
+          "library_cases::rotation::library_rotation_advances_a_bounded_batch_of_excluded_directories",
+          "library_cases::rotation::library_rotation_interleaves_tasks_using_their_latest_attempt",
+          "library_cases::rotation::library_rotation_passes_excluded_directories_and_resumes_after_reinclusion",
+          "library_cases::rotation::library_rotation_rejects_stale_exclusion_decisions_and_preserves_queued_scopes"
+        ]
+      },
+      {
+        "name": "refresh",
+        "command": [
+          "cargo",
+          "test",
+          "-p",
+          "vane-server",
+          "--test",
+          "pg_admin",
+          "--locked",
+          "--offline",
+          "media_cases::refresh_cases",
+          "--",
+          "--ignored",
+          "--test-threads=1",
+          "--nocapture"
+        ],
+        "exit_code": 0,
+        "duration_seconds": 19.82,
+        "passed": 11,
+        "failed": 0,
+        "ignored": 0,
+        "expected": 11,
+        "log": "/tmp/vane-mainline-candidate-refresh.log",
+        "log_sha256": "9e1420f6fc4c8ac787053c5abb9d9daef41860fd1efe2436dbc09e49b8fd0836",
+        "test_names": [
+          "media_cases::refresh_cases::refresh_coalesces_bursts_and_keeps_retry_and_accepted_source",
+          "media_cases::refresh_cases::refresh_generation_fences_dispatch_and_keeps_new_work_during_post",
+          "media_cases::refresh_cases::refresh_handoff_and_run_completion_roll_back_together",
+          "media_cases::refresh_cases::refresh_handoff_survives_restart_without_prewarm_and_reaches_jellyfin_302",
+          "media_cases::refresh_cases::refresh_rechecks_binding_disable_retirement_and_recovery_before_post",
+          "media_cases::refresh_cases::refresh_retries_only_the_failed_instance_and_preserves_backoff",
+          "media_cases::refresh_cases::refresh_saved_acceptance_and_abandoned_send_do_not_replay_waiting_prewarm",
+          "media_cases::refresh_cases::refresh_shutdown_cancels_http_and_keeps_unsent_followup",
+          "media_cases::refresh_cases::status_cases::refresh_status_pages_inactive_bindings_and_never_replays_terminal_results",
+          "media_cases::refresh_cases::status_cases::refresh_status_preserves_partial_results_new_work_and_restart_deadlines",
+          "media_cases::refresh_cases::status_cases::refresh_status_reports_current_configuration_and_recovery_blockers_without_writes"
+        ]
+      }
+    ],
+    "cleanup": {
+      "removed_databases": [
+        "vane_mainline_20261211"
+      ],
+      "dedicated_database_absent": true,
+      "dedicated_role_absent": true
+    },
+    "exit_code": 0
+  },
+  "cleanup": {
+    "exit_code": 0,
+    "baseline_counts": {
+      "containers": 21,
+      "networks": 11,
+      "volumes": 62
+    },
+    "current_counts": {
+      "containers": 21,
+      "networks": 11,
+      "volumes": 62
+    },
+    "new_docker_resources": {
+      "containers": [],
+      "networks": [],
+      "volumes": []
+    },
+    "removed_baseline_resources": {
+      "containers": [],
+      "networks": [],
+      "volumes": []
+    },
+    "isolated_project": "vane-mainline-b2f1096ae640",
+    "remaining_project_resources": {
+      "containers": [],
+      "networks": [],
+      "volumes": []
+    },
+    "shared_fixture_container": "vane-redesign58-01a25647",
+    "shared_fixture_status": "running",
+    "fixed_image_retained": true
+  },
+  "previous_feature_batch_gates": {
+    "revision": "7bf28d93f20f154678611cebe10b42f830c4427e",
+    "rerun_in_this_document_delivery": false,
+    "fmt": "passed; recorded in docs/status.md feature batch",
+    "clippy": {
+      "passed": true,
+      "path": "/tmp/vane-media-status-clippy.log",
+      "sha256": "7c0406ea6dbc267f15e0afcc816993d8ef3bda7971a103784f8f746f7502671a"
+    },
+    "workspace": {
+      "passed": 702,
+      "failed": 0,
+      "default_ignored": 465,
+      "doc_test_groups": 11,
+      "path": "/tmp/vane-media-status-workspace.log",
+      "sha256": "62fca00db702566198dd07dbc3a74f7b3110a00948c3ccfa8a8bc4f0f5e9bb1a"
+    },
+    "web": {
+      "typecheck": "passed",
+      "lint": "passed",
+      "build": "passed",
+      "browser_tests_passed": 42,
+      "failed": 0,
+      "skipped": 0,
+      "path": "/tmp/vane-media-status-web.log",
+      "sha256": "6cc6aed8b6b8dfe610a0139664ba37613c4fd524dabdbf5b1c1cb1a886376312"
+    }
+  },
+  "raw_logs": {
+    "build": {
+      "path": "/tmp/vane-mainline-candidate-build.log",
+      "sha256": "144efffaea71d4bd484de520f116bee146ca88d68ccc35e20d2d9b472faf3372"
+    },
+    "runtime": {
+      "path": "/tmp/vane-mainline-candidate-runtime.log",
+      "sha256": "88f68f83ccb95c62a53c7976c3c58253c639e6420d856f31aa84b00515abb8f1"
+    },
+    "rotation": {
+      "path": "/tmp/vane-mainline-candidate-rotation.log",
+      "sha256": "618ffa1d988b9f9f20912a98a8d9048ecd91c77d0ec3eb21b3db905de8f19ab9"
+    },
+    "refresh": {
+      "path": "/tmp/vane-mainline-candidate-refresh.log",
+      "sha256": "9e1420f6fc4c8ac787053c5abb9d9daef41860fd1efe2436dbc09e49b8fd0836"
+    }
+  },
+  "verification_scripts": {
+    "build": {
+      "path": "/tmp/vane-mainline-candidate-build.py",
+      "sha256": "7dce3e6fc969cad7b929086b52e40ff76c0fbd4c0258832255c7dd9471a5278d"
+    },
+    "runtime": {
+      "path": "/tmp/vane-mainline-candidate-runtime.py",
+      "sha256": "019dce4159db3c27cf9ade05076d58cbcb47c05735ccf088e15e02eb8faa98d0"
+    },
+    "pg": {
+      "path": "/tmp/vane-mainline-candidate-pg.py",
+      "sha256": "fd25e204f87c3088cc730261e451d0ceb7692e5fd4b64a5a6418b8922792cbf1"
+    },
+    "cleanup": {
+      "path": "/tmp/vane-mainline-candidate-cleanup.py",
+      "sha256": "e5224d5b9c74b995283031d7534e96d73e035aece2fcd4cba84d1d1fbc62ee3d"
+    }
+  },
+  "migration_0040": {
+    "path": "crates/vane-db/migrations/0040_media_refresh_intents.sql",
+    "sha256": "002f49964a08653dcb9df58f64f7ec09441419a597205e161ba3fcf028e1e43c",
+    "historical_completed_runs_backfilled": false
+  },
+  "scope": {
+    "actual_image_full_external_playback_chain": false,
+    "same_revision_source_mock_playback_302": true,
+    "real_open115_jellyfin_cdn_or_client_decode_verified": false,
+    "production_switched": false,
+    "automatic_open115_unlink_enabled": false,
+    "new_restore_matrix_run": false,
+    "nas_capacity_or_long_run_verified": false,
+    "registry_published": false,
+    "architectures_verified": [
+      "arm64"
+    ]
+  },
+  "closeout_document_links": {
+    "files": 126,
+    "local_links_checked": 1381,
+    "anchor_links_checked": 277,
+    "errors": []
+  },
+  "closeout_json_identity_and_log_checks": "passed",
+  "closeout_diff_check_exit_code": 0
+}
