@@ -1,4 +1,5 @@
 //! Library refresh policy; storage and transport are supplied through narrow ports.
+pub mod status;
 pub mod work;
 use crate::{
     MediaServer, ServerKind,

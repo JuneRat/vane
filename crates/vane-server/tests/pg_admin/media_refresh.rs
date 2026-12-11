@@ -3,6 +3,9 @@ use vane_core::ids::MediaServerId;
 use vane_db::{PgRefreshStore, repos::media_refresh};
 use vane_media::refresh::work::{RefreshId, RefreshOutcome, RefreshWorkStore};
 
+#[path = "media_refresh_status.rs"]
+mod status_cases;
+
 async fn setup(pool: &PgPool, kind: ServerKind) -> (Fixture, TaskId, MockServer, MediaServerId) {
     let fx = fixture(pool).await;
     vane_server::media::suspend_for_test(&fx.app).await;

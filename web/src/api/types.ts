@@ -137,6 +137,22 @@ export type Pending = {
   file_id: string;
 };
 export type Binding = { media_server_id: string; library_id: string | null };
+export type MediaRefreshState = "idle" | "pending" | "sending" | "accepted" | "retry" | "rejected" | "unknown";
+export type MediaRefreshBlocker = "recovery_held" | "task_retired" | "task_disabled" | "server_disabled" | "invalid_configuration";
+export type MediaRefreshStatus = {
+  media_server_id: string;
+  server_name: string;
+  server_kind: string;
+  library_id: string | null;
+  state: MediaRefreshState;
+  last_result: MediaRefreshState | null;
+  blocked_by: MediaRefreshBlocker[];
+  waiting_since: string | null;
+  sending_at: string | null;
+  next_attempt_at: string | null;
+  newer_pending: boolean;
+};
+export type MediaRefreshPage = { items: MediaRefreshStatus[]; next: string | null };
 export type Library = { id: string; name: string };
 export type Data = {
   accounts: Account[];

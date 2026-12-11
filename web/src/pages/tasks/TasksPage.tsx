@@ -7,6 +7,7 @@ import { useRoute, navigate, href } from "../../lib/router";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { TaskEditor } from "./TaskEditor";
 import { MediaBindings } from "./MediaBindings";
+import { MediaRefreshStatus } from "./MediaRefreshStatus";
 import { ScopedScan, TaskEventScan } from "../../components/domain/EventSync";
 import { submitManual } from "../../api/manual";
 import { LibraryRequests } from "../../components/domain/LibraryRequests";
@@ -252,7 +253,7 @@ export function TasksPage() {
               onChange={(s) => navigate(`tasks/${task.id}/${s}`)}
             />
 
-            {task.retired_at ? (<Card title="任务已退役" description="保留文件登记、根绑定和播放映射。未完成工作与待核对证据仍保留，此任务不能重新启用。"><p className="text-xs text-muted">退役时间：{date(task.retired_at)}</p><ButtonLink variant="ghost" href={href("activity/runs", {task_id: task.id})}>查看运行历史</ButtonLink><ButtonLink variant="ghost" href={href("activity/files", {task_id: task.id})}>查看受管文件</ButtonLink></Card>) : section === "settings" ? (
+            {task.retired_at ? (<div className="space-y-5"><Card title="任务已退役" description="保留文件登记、根绑定和播放映射。未完成工作与待核对证据仍保留，此任务不能重新启用。"><p className="text-xs text-muted">退役时间：{date(task.retired_at)}</p><ButtonLink variant="ghost" href={href("activity/runs", {task_id: task.id})}>查看运行历史</ButtonLink><ButtonLink variant="ghost" href={href("activity/files", {task_id: task.id})}>查看受管文件</ButtonLink></Card>{section === "media" && <MediaRefreshStatus key={task.id} taskId={task.id} call={call} seconds={seconds} />}</div>) : section === "settings" ? (
               <TaskEditor
                 key={task.id}
                 task={task}
@@ -276,6 +277,7 @@ export function TasksPage() {
                     revision={revision}
                   />
                 </div>
+                <MediaRefreshStatus key={task.id} taskId={task.id} call={call} seconds={seconds} revision={revision} />
                 <PlaybackStats
                   call={call}
                   seconds={seconds}

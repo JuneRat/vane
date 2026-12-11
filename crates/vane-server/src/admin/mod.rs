@@ -54,6 +54,7 @@ mod directories;
 mod events;
 mod files;
 mod library;
+mod media_refresh;
 pub(crate) mod offline_quota;
 pub(crate) mod offline_tasks;
 mod organizer;
@@ -567,6 +568,10 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             get(task_bindings).put(task_bindings_put),
         )
         .route("/api/v1/sync-tasks/{id}/conflicts", get(task_conflicts))
+        .route(
+            "/api/v1/sync-tasks/{id}/media-refresh",
+            get(media_refresh::get),
+        )
         .route(
             "/api/v1/sync-tasks/{id}/diagnostics",
             post(diagnostics::run),

@@ -291,10 +291,11 @@ pub enum RefreshOutcome {
 impl RefreshOutcome {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Accepted(_) => "accepted",
-            Self::Retry => "retry",
-            Self::Rejected => "rejected",
+            Self::Accepted(_) => super::status::RefreshState::Accepted,
+            Self::Retry => super::status::RefreshState::Retry,
+            Self::Rejected => super::status::RefreshState::Rejected,
         }
+        .as_str()
     }
     pub fn from_error(error: &ControlError) -> Self {
         match error {

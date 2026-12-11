@@ -1,12 +1,17 @@
 //! PostgreSQL durable media refresh adapter. Every transaction ends before HTTP.
 use crate::rows::MediaServerRow;
 use async_trait::async_trait;
+use serde::Serialize;
 use sqlx::PgPool;
 use std::sync::Arc;
+use time::OffsetDateTime;
 use uuid::Uuid;
 use vane_core::{crypto::MasterKey, ids::TaskId};
 use vane_media::refresh::{
     BoundLibrary, RegistryError,
+    status::{
+        RefreshBlocker, RefreshProgress, RefreshSnapshot, RefreshSnapshotParams, RefreshState,
+    },
     work::{RefreshId, RefreshOutcome, RefreshWork, RefreshWorkStore},
 };
 
@@ -17,6 +22,127 @@ pub struct PgRefreshStore {
 impl PgRefreshStore {
     pub fn new(pool: PgPool, key: Arc<MasterKey>) -> Self {
         Self { pool, key }
+    }
+
+    /// Include inactive bindings and bindings without a post-0040 handoff.
+    /// This snapshot is read-only, including when a sending marker is stale.
+    pub async fn status_page(
+        &self,
+        task: TaskId,
+        after: Option<Uuid>,
+    ) -> Result<RefreshStatusPage, RegistryError> {
+        let mut rows: Vec<StatusRow> = sqlx::query_as(&format!("SELECT s.*,b.library_id,
+            t.enabled AS task_enabled,t.retired_at IS NOT NULL AS task_retired,{ADMITTED} AS recovery_allowed,
+            q.generation,q.settled_generation,q.sending_generation,q.sending_at,
+            q.first_pending_at,q.due_at,q.retry_at,q.last_result,NOW() AS observed_at
+            FROM task_media_servers b JOIN sync_tasks t ON t.id=b.task_id
+            JOIN media_servers s ON s.id=b.media_server_id
+            LEFT JOIN media_refresh_intents q ON q.task_id=b.task_id AND q.media_server_id=b.media_server_id
+            WHERE b.task_id=$1 AND ($2::uuid IS NULL OR s.id>$2) ORDER BY s.id LIMIT 101"))
+            .bind(task.as_uuid()).bind(after).fetch_all(&self.pool).await.map_err(|_| RegistryError)?;
+        let next = if rows.len() > 100 {
+            rows.pop();
+            rows.last().map(|row| row.server.id)
+        } else {
+            None
+        };
+        let items = rows
+            .into_iter()
+            .map(|row| row.checked(&self.key))
+            .collect::<Result<_, _>>()?;
+        Ok(RefreshStatusPage { items, next })
+    }
+}
+
+#[derive(Serialize)]
+pub struct RefreshStatusPage {
+    pub items: Vec<RefreshBindingStatus>,
+    pub next: Option<Uuid>,
+}
+#[derive(Serialize)]
+pub struct RefreshBindingStatus {
+    pub media_server_id: Uuid,
+    pub server_name: String,
+    pub server_kind: String,
+    pub library_id: Option<String>,
+    pub blocked_by: Vec<RefreshBlocker>,
+    #[serde(flatten)]
+    pub progress: RefreshProgress,
+}
+#[derive(sqlx::FromRow)]
+struct StatusRow {
+    #[sqlx(flatten)]
+    server: MediaServerRow,
+    library_id: Option<String>,
+    task_enabled: bool,
+    task_retired: bool,
+    recovery_allowed: bool,
+    generation: Option<Uuid>,
+    settled_generation: Option<Uuid>,
+    sending_generation: Option<Uuid>,
+    sending_at: Option<OffsetDateTime>,
+    first_pending_at: Option<OffsetDateTime>,
+    due_at: Option<OffsetDateTime>,
+    retry_at: Option<OffsetDateTime>,
+    last_result: Option<String>,
+    observed_at: OffsetDateTime,
+}
+impl StatusRow {
+    fn checked(self, key: &MasterKey) -> Result<RefreshBindingStatus, RegistryError> {
+        let mut blocked_by = Vec::new();
+        for (blocked, reason) in [
+            (!self.recovery_allowed, RefreshBlocker::RecoveryHeld),
+            (self.task_retired, RefreshBlocker::TaskRetired),
+            (
+                !self.task_enabled && !self.task_retired,
+                RefreshBlocker::TaskDisabled,
+            ),
+            (!self.server.enabled, RefreshBlocker::ServerDisabled),
+        ] {
+            if blocked {
+                blocked_by.push(reason);
+            }
+        }
+        let media_server_id = self.server.id;
+        let server_name = self.server.name.clone();
+        let server_kind = self.server.server_kind.clone();
+        let library_valid = self
+            .library_id
+            .as_deref()
+            .is_none_or(vane_media::control::valid_library_id);
+        let library_id = self.library_id.filter(|_| library_valid);
+        let configuration_valid = self.server.into_domain(key).is_ok() && library_valid;
+        if !configuration_valid {
+            blocked_by.push(RefreshBlocker::InvalidConfiguration);
+        }
+        let mut progress = if let Some(generation) = self.generation {
+            RefreshSnapshot::restore(RefreshSnapshotParams {
+                generation,
+                settled_generation: self.settled_generation,
+                sending_generation: self.sending_generation,
+                sending_at: self.sending_at,
+                first_pending_at: self.first_pending_at.ok_or(RegistryError)?,
+                due_at: self.due_at.ok_or(RegistryError)?,
+                retry_at: self.retry_at,
+                last_result: RefreshState::stored_result(
+                    self.last_result.as_deref().ok_or(RegistryError)?,
+                )?,
+            })?
+            .progress(self.observed_at)
+        } else {
+            RefreshProgress::idle()
+        };
+        if !blocked_by.is_empty() {
+            progress.next_attempt_at = None;
+        }
+        Ok(RefreshBindingStatus {
+            media_server_id,
+            server_name,
+            server_kind,
+            library_id,
+            blocked_by,
+            progress,
+        })
     }
 }
 #[derive(sqlx::FromRow)]

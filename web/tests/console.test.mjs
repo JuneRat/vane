@@ -313,6 +313,7 @@ async function consolePage(
     "/api/v1/media-files": { items: [], next: null },
     "/api/v1/recovery/credentials": { epoch: extra["/api/v1/overview"]?.recovery?.epoch, accounts: [], records: [] },
     "/api/v1/sync-tasks/a/servers": [{ media_server_id: "srv-1", library_id: null }],
+    "/api/v1/sync-tasks/a/media-refresh": { items: [], next: null },
     "/api/v1/sync-tasks/a/prewarm": prewarm(),
     "/api/v1/sync-tasks/a/events": { items: [] },
     "/api/v1/sync-tasks/a/library-requests": { items: [], next_cursor: null },
@@ -2037,4 +2038,108 @@ test("local intent management remains available when whole recovery conflicts an
   await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
   await page.screenshot({ path: new URL("../../target/web-console-review/local-intent-independent.png", import.meta.url).pathname, fullPage: true, animations: "disabled" });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+});
+
+const refreshStatus = (id, name, state, fields = {}) => ({
+  media_server_id: id, server_name: name, server_kind: "JELLYFIN", library_id: "9007199254740993",
+  state, last_result: state === "pending" || state === "sending" ? null : state,
+  blocked_by: [], waiting_since: null, sending_at: null, next_attempt_at: null, newer_pending: false,
+  ...fields,
+});
+
+test("media refresh shows per-instance results, durable deadlines and guidance at mobile and desktop sizes", async (t) => {
+  const writes = [];
+  const snapshot = { items: [
+    refreshStatus("srv-1", "已受理的媒体库", "accepted"),
+    refreshStatus("retry", "暂时失败的媒体库", "retry", { waiting_since: "2026-12-11T03:00:00Z", next_attempt_at: "2026-12-11T03:05:00Z" }),
+    refreshStatus("unknown", "未知结果的媒体库", "unknown"),
+    refreshStatus("rejected", "拒绝刷新的媒体库", "rejected"),
+    refreshStatus("pending", "新批次的媒体库", "pending", { last_result: "accepted", next_attempt_at: "2026-12-11T03:00:45Z" }),
+    refreshStatus("sending", "在途的媒体库", "sending", { newer_pending: true, sending_at: "2026-12-11T03:00:00Z" }),
+  ], next: null };
+  const page = await consolePage(t, {
+    extra: { "/api/v1/sync-tasks/a/media-refresh": snapshot },
+    handle(req) { if (req.method() !== "GET" && !req.url().endsWith("/session")) writes.push(req.url()); },
+  });
+  await go(page, "tasks/a/media");
+  const accepted = page.getByRole("article", { name: "媒体刷新 已受理的媒体库", exact: true });
+  await accepted.getByText("已受理", { exact: true }).waitFor();
+  const retry = page.getByRole("article", { name: "媒体刷新 暂时失败的媒体库", exact: true });
+  await retry.getByText("等待重试", { exact: true }).waitFor();
+  const deadline = await retry.locator("dd").filter({ hasText: /2026/ }).allTextContents();
+  assert.equal(deadline.length, 2);
+  const unknown = page.getByRole("article", { name: "媒体刷新 未知结果的媒体库", exact: true });
+  await unknown.getByText(/此批次不会自动重发/).waitFor();
+  assert.equal(await unknown.getByText("最早尝试时间", { exact: true }).count(), 0);
+  assert.equal(await unknown.getByRole("button").count(), 0);
+  assert.equal(await unknown.getByRole("link", { name: "查看媒体服务器", exact: true }).getAttribute("href"), "#/media/servers/unknown");
+  assert.match(await unknown.getByRole("link", { name: "查看播放诊断", exact: true }).getAttribute("href"), /task_id=a/);
+  await page.getByRole("article", { name: "媒体刷新 新批次的媒体库", exact: true }).getByText("最近一次结果", { exact: true }).waitFor();
+  await page.getByText(/另有新的入库更新等待处理/).waitFor();
+  await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate((next) => { document.documentElement.dataset.theme = next; }, theme);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+      await page.locator("section").filter({ has: page.getByRole("heading", { name: "入库后的媒体刷新", exact: true }) }).screenshot({
+        path: new URL(`../../target/web-console-review/media-refresh-${width}-${theme}.png`, import.meta.url).pathname,
+        animations: "disabled",
+      });
+    }
+  }
+  await page.reload();
+  await retry.getByText("等待重试", { exact: true }).waitFor();
+  assert.deepEqual(await retry.locator("dd").filter({ hasText: /2026/ }).allTextContents(), deadline);
+  assert.deepEqual(writes, [], "reading, reloading and guidance cannot replay refresh POSTs");
+});
+
+test("media refresh pagination isolates old snapshots, preserves errors and links to current blockers", async (t) => {
+  let fail = false;
+  const first = { items: [refreshStatus("srv-1", "第一页媒体库", "accepted")], next: "cursor-1" };
+  const last = { items: [refreshStatus("srv-2", "受保护的媒体库", "pending", { blocked_by: ["recovery_held", "task_disabled", "server_disabled", "invalid_configuration"] })], next: null };
+  const page = await consolePage(t, { handle(req) {
+    const url = new URL(req.url());
+    if (url.pathname === "/api/v1/sync-tasks/a/media-refresh") {
+      if (fail) return { status: 503, json: { error: { message: "temporary status failure" } } };
+      return { json: url.searchParams.has("after") ? last : first };
+    }
+    if (url.pathname === "/api/v1/sync-tasks/b/media-refresh") return { json: { items: [refreshStatus("idle", "剧集媒体库", "idle")], next: null } };
+  } });
+  await go(page, "tasks/a/media");
+  await page.getByRole("button", { name: "下一页刷新记录", exact: true }).click();
+  const row = page.getByRole("article", { name: "媒体刷新 受保护的媒体库", exact: true });
+  await row.getByText(/恢复保护尚未解除/).waitFor();
+  assert.equal(await page.getByText("第一页媒体库", { exact: true }).count(), 0);
+  await page.getByText("翻页期间暂停自动刷新", { exact: true }).waitFor();
+  assert.equal(await row.getByRole("link", { name: "查看恢复保护", exact: true }).getAttribute("href"), "#/overview");
+  assert.equal(await row.getByRole("link", { name: "前往任务设置", exact: true }).getAttribute("href"), "#/tasks/a/settings");
+  assert.equal(await row.getByText("最早尝试时间", { exact: true }).count(), 0);
+  fail = true;
+  await page.getByRole("button", { name: "更新媒体刷新状态", exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "显示上次数据" }).waitFor();
+  assert.equal(await row.count(), 1);
+  await go(page, "tasks/b/media");
+  await page.getByRole("article", { name: "媒体刷新 剧集媒体库", exact: true }).getByText("暂无记录", { exact: true }).waitFor();
+  assert.equal(await row.count(), 0);
+  assert.equal(await page.getByRole("alert").filter({ hasText: "显示上次数据" }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "上一页刷新记录", exact: true }).count(), 0);
+});
+
+test("saving media bindings reloads refresh status without discarding an unfinished binding draft", async (t) => {
+  let configured = false;
+  const page = await consolePage(t, { handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/v1/sync-tasks/a/media-refresh") return { json: { items: [refreshStatus("srv-1", "配置中的媒体库", "pending", { library_id: configured ? null : "42" })], next: null } };
+    if (path === "/api/v1/sync-tasks/a/servers" && req.method() === "PUT") { configured = true; return { json: req.postDataJSON() }; }
+  }, extra: { "/api/v1/sync-tasks/a/servers": [{ media_server_id: "srv-1", library_id: "42" }] } });
+  await go(page, "tasks/a/media");
+  const select = page.getByLabel("绑定媒体库 nas-emby", { exact: true });
+  await select.selectOption("");
+  await page.getByText("有未保存的绑定更改", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "更新媒体刷新状态", exact: true }).click();
+  assert.equal(await select.inputValue(), "");
+  await page.getByText("有未保存的绑定更改", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "保存绑定", exact: true }).click();
+  await page.getByRole("article", { name: "媒体刷新 配置中的媒体库", exact: true }).getByText("整个服务器", { exact: true }).waitFor();
 });
