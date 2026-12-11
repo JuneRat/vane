@@ -1,16 +1,22 @@
-//! `PATH_TRIGGER` runs (architecture.md §6.1, P2-1.3): targeted ingestion of
-//! one remote subtree named by the caller (`POST /api/v1/sync/trigger-path`).
+//! Checkpointed subtree listing for fixed library requests and historical runs.
 //!
-//! The target is a path relative to the task's remote root. It is resolved
-//! to a directory id through the `cloud_dirs` snapshot where possible and
-//! otherwise by walking down from the root one component at a time, each
-//! step a bounded listing of the parent; every directory found on the way is
+//! The execution adapter uses this helper for scoped FULL and PATH_TRIGGER
+//! modes. Production requests carry the fixed directory ID and relative path;
+//! current ancestor evidence must still match before scanning or resuming.
+//! The old `POST /api/v1/sync/trigger-path` endpoint is retired (HTTP 410),
+//! and this module does not provide a separate admission path. See
+//! `docs/library-requests.md` for the current request contract.
+//!
+//! Historical runs without a fixed ID resolve their task-relative target
+//! through the `cloud_dirs` snapshot where possible, or walk down from the
+//! root one component at a time. Each step performs a bounded parent listing;
+//! every directory found on the way is
 //! written to the snapshot and the walk is checkpointed after each step, so a
-//! `429` resumes exactly where it stopped. The scan itself is the ordinary
-//! bounded BFS seeded at the target (depth 0), capped at
+//! `429` resumes exactly where it stopped. The scan is checkpointed BFS
+//! seeded at the target (depth 0). PATH_TRIGGER also applies
 //! `path_trigger_max_dirs`; whatever it stages goes through the shared
-//! materialisation phase. Like every partial run it never advances
-//! `missing_scans` and never deletes.
+//! library materialization service. Listing this subtree alone does not grant
+//! missing counters or deletion eligibility.
 
 use vane_core::ids::FileId;
 use vane_db::{
@@ -27,9 +33,9 @@ use crate::{
     pipeline::{DriverOutcome, ListingResult, PageResult, RunCtx, Stop},
 };
 
-/// The listing phase of a `PATH_TRIGGER` run. `checkpoint` is the resumed
-/// cursor (`locating` walk or scan in progress); a fresh run has none and
-/// starts walking from the root towards `ctx.path_target`.
+/// List a scoped FULL or `PATH_TRIGGER` run. `checkpoint` captures a historical
+/// target-locating walk or the subtree scan. Fresh fixed-ID requests verify
+/// the target and seed BFS there.
 pub(crate) async fn run(ctx: &RunCtx<'_>, checkpoint: Option<Checkpoint>) -> Result<ListingResult> {
     let target = ctx
         .path_target

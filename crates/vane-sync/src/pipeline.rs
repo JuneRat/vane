@@ -1,31 +1,21 @@
-//! One synchronisation run: the eight-step pipeline (architecture.md §6.2)
-//! around a bounded, checkpointed BFS — plus the two partial-run modes of
-//! Phase 2 (P2-1.3).
+//! Execution adapter for library requests and explicit managed-file repair.
 //!
-//! ```text
-//! 1 lock + start/resume run   2 listing (BFS | flat recent | target subtree)
-//! 3 converge intents + diff   4 moves   5 creates / content updates
-//! 6 missing counters          7 delete budget → unlink or freeze   (FULL only)
-//! 8 finalize + watermark + notify                                     (lock released by the caller)
-//! ```
-//! Hard rules: no HTTP inside an open transaction; rate limits pause with the
-//! checkpoint and staged items kept; listing interruptions skip diff/delete,
-//! while materialization interruptions skip deletion and watermarks.
+//! Library selects each request's scope, action strategy and recovery
+//! eligibility. This module acquires jobs capacity and task ownership,
+//! adapts checkpointed listings and persistent run records, and delegates
+//! materialization to the library application service. See
+//! `docs/library-requests.md` and `docs/library-materialization.md`.
 //!
-//! Modes (architecture.md §6.1, database.md §2.8):
-//! - `FULL` — manual BFS over an explicitly selected subtree; the only mode that
-//!   converges crash-leftover intents, adopts moved identities, prunes
-//!   `cloud_dirs`, advances `missing_scans` and may delete;
-//! - `INCREMENTAL` — the flat reverse-chronological listing with early stop at
-//!   the watermark; new arrivals only;
-//! - `PATH_TRIGGER` — a bounded BFS seeded at one caller-named directory.
-//! - `EVENT` — bounded current-state reconciliation of a changed directory.
-//! - `FILE_REPAIR` — revalidate and repair explicitly selected files.
+//! Persisted FULL, INCREMENTAL, PATH_TRIGGER, EVENT and FILE_REPAIR modes
+//! describe execution and historical evidence, not independent production
+//! admission paths. Manual FULL requests only upsert; partial listings cannot
+//! prove absence. Low-level FULL recovery and explicit deletion approval use
+//! library's shared cleanup gates; scheduled reconciliation has its own
+//! durable observation contract in `docs/library-reconciliation.md`.
 //!
-//! The partial modes share steps 3–5 (write-ahead intents, sticky naming,
-//! strong-fingerprint adoption, metadata download) but **never** advance
-//! `missing_scans` and **never** enter the delete phase: their view of the
-//! tree is partial, so "not listed" is not "gone".
+//! No HTTP runs inside an open transaction. Rate limits preserve checkpoints
+//! and staged items; interrupted listing or materialization cannot grant
+//! cleanup eligibility or advance watermarks.
 
 use std::{
     future::Future,
@@ -481,7 +471,7 @@ impl RunCtx<'_> {
         }
     }
 
-    /// One driver call with the full state machine (architecture.md §6.7):
+    /// One driver call through the shared cloud credentials and quota ports:
     /// governor slot → page timeout → one credential refresh + replay on
     /// `AuthExpired` → `ReauthRequired` flags the account → bounded backoff
     /// retries for transient failures. `label` names the call in error
@@ -1963,7 +1953,7 @@ impl RunCtx<'_> {
     }
 }
 
-/// Quota class of a run's listings by its mode (architecture.md §5.3).
+/// Map persisted execution modes to the shared cloud quota class.
 fn run_class(mode: SyncRunMode) -> QuotaClass {
     match mode {
         SyncRunMode::Full => QuotaClass::Background,

@@ -38,6 +38,7 @@
 - 数据保护：[数据库与恢复入口](database.md#备份与恢复)、[数据库与凭据数据盘成套备份](paired-backup.md)、[旧备份恢复后的写入准入](recovery-admission.md)。
 - 原型交付：[切换对象、数据映射与恢复方案](prototype-delivery.md)、[本地镜像替换、账号刷新与后台开放](validation/local-image-switch-2026-12-11.md)、[当前主链路固定候选](validation/mainline-candidate-2026-12-11.md)、[第 8 项隔离基线](validation/redesign-delivery.md)、[前代恢复增量候选](validation/recovery-library-cleanup-candidate-2026-12-11.md)、[有限非空目录的本地验证](validation/organizer-current-directory-contents-2026-12-10.md)。
 - 清理门控验证：[FULL 与审批规则收拢、迁移 0039 和原生恢复](validation/library-cleanup-unification-2026-12-11.md)。
+- 架构收尾：[旧架构遗留说明](validation/architecture-closeout-2026-12-11.md)。
 - 开发验证：[前端开发](../web/README.md)、[真实后端浏览器回归](browser-e2e.md)。
 - 容量验证：[离线容量与播放干扰基线](capacity-baseline.md)。
 

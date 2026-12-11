@@ -53,7 +53,7 @@ pub use quota::{
 };
 use vane_library::names::Classifier;
 
-/// Tunables of the engine (architecture.md §6.1/§6.6 defaults).
+/// Execution-adapter tunables; request and materialization rules belong to library.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncConfig {
     /// Concurrent directory fetches per run (`1..=2`).
@@ -79,7 +79,7 @@ pub struct SyncConfig {
     /// Delay before media servers are asked to refresh their libraries.
     pub notify_delay: Duration,
     /// How far below the incremental watermark an `INCREMENTAL` run keeps
-    /// listing (architecture.md §6.1): absorbs late-indexed uploads and clock
+    /// listing: absorbs late-indexed uploads and clock
     /// skew between Vane and the netdisk (`1 s..=1 h`).
     pub incremental_safety_margin: Duration,
     /// Upper bound on directories a `PATH_TRIGGER` run lists (`1..=10 000`);
@@ -279,7 +279,8 @@ pub struct SyncPolicy {
     pub internal_base_aliases: Vec<vane_core::strm::InternalBase>,
 }
 
-/// The engine. Cheap to clone behind an `Arc`; one instance serves every task.
+/// Shared execution adapter for library requests and managed-file operations.
+/// Cheap to clone behind an `Arc`; one instance serves every task.
 pub struct SyncEngine {
     /// Shared bounded sync execution capacity, acquired before any session lock.
     pub capacity: Arc<vane_jobs::capacity::Capacity>,
@@ -292,7 +293,7 @@ pub struct SyncEngine {
     /// Credential source (refresh orchestration lives behind it).
     pub creds: Arc<dyn CredentialSource>,
     /// Three-channel quota governor and dual-domain breakers, shared with
-    /// the playback resolver (architecture.md §5.3).
+    /// the playback resolver through the shared cloud capability.
     pub governor: Arc<QuotaGovernor>,
     /// Bounded blocking worker for disk operations performed by sync runs.
     pub blocking_fs: BlockingFs,
@@ -365,7 +366,7 @@ pub struct ReconcileReport {
     pub orphan_staging: u64,
 }
 
-/// Startup duty (architecture.md §6.1): archive stale `RUNNING` runs, keep at
+/// Startup storage reconciliation: archive stale `RUNNING` runs, keep at
 /// most one resumable run per task and drop staging rows of terminal runs.
 /// Must run before the scheduler starts.
 pub async fn reconcile_startup(
