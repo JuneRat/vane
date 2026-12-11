@@ -33,6 +33,8 @@ R1 的接口、模块和数据映射见[持久入库请求](library-requests.md)
 
 2026-12-11，进一步完成[旧架构遗留说明收尾](validation/architecture-closeout-2026-12-11.md)：修正 pipeline、path_trigger 和 SyncEngine 的旧八步流程、旧 Webhook 及失效章节说明，明确生产固定请求与历史检查点的适配范围。具名链路未发现新增重复生产准入，保留有效文件/数据库适配和真实历史数据；同时将概要中的“未切换”限定到原隔离候选批次。最终源码指纹核对、完整 fmt/Clippy/工作区测试和文档检查通过。
 
+随后完成[专用样本真实主链路验证](validation/mainline-e2e-2026-12-11.md)：在正在运行的 `d3b4ac8` 版本上，`vane-e2e` 两条 FULL/upsert 请求均 succeeded、运行 COMPLETED，原键重放返回同一请求和运行。保留原字节后实际重建一份受管 STRM（created=1），前后全部媒体 SHA256 和 14 条登记保留；13 份 STRM 均被 Jellyfin 发现，两台原实例的最新持久刷新代次 accepted 并结算。原 Web 用户鉴权下，Vane 播放入口 302、CDN Range 206；FFmpeg 起播和定位到 30 秒后的 30 帧解码均完成。容器健康、`held=false`，原配置绑定和关闭的写开关保持；本批临时文件已清理。该结果覆盖有界客户端解码，网页/iPad/VidHub 体验、NAS Emby 播放、完整 Missing/自动清理和目标容量仍按原范围待验证；本批没有替换运行镜像。
+
 ## R3 当前剩余范围
 
 [非空创建目录的有限受检处置](organizer-disposition.md#原创建目录的有限非空内容)已完成本地实现与验证，范围限原计划文件子集；v5 的[新固定镜像恢复矩阵](validation/recovery-current-directory-contents-candidate-2026-12-10.md)已完成，18 执行/12 处置及三密钥恢复通过。源码、门禁与隔离回归见[本批记录](validation/organizer-current-directory-contents-2026-12-10.md)。
