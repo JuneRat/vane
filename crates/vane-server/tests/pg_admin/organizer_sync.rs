@@ -10,6 +10,9 @@ use vane_server::organizer_sync::{
 #[path = "organizer_disposition.rs"]
 mod disposition_cases;
 
+#[path = "organizer_handoff_refresh.rs"]
+mod refresh_handoff;
+
 async fn archive_task(fx: &Fixture, account: AccountId) -> SyncTask {
     let root = format!("{}/archive-sync", fx.root());
     std::fs::create_dir_all(&root).unwrap();
