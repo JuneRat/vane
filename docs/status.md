@@ -25,6 +25,8 @@ R1 的接口、模块和数据映射见[持久入库请求](library-requests.md)
 
 后续按用户指令已[替换本地运行镜像](validation/local-image-switch-2026-12-11.md)：`vane-vane-1` 使用上述候选并健康运行，数据库从 0022 升至 0040，原数据、媒体字节、密钥及卷保持。原账号通过一次性受限维护工具使用有效 Refresh Token 完成同身份刷新，版本 20 → 21；刷新后的停写成套备份与候选隔离恢复验证通过。按用户选择保留 NAS Emby，补齐本地 HTTP 出口后全部绑定核验通过，正常 admit 已生效，状态确认 `held=false`，后台已开放。固定候选 CLI 对 admit 的 HTTP 204 空响应误报 JSON 错误，已记录并用状态核实，尚未修复发行二进制；恢复保护中的显式刷新也未加入生产 API/CLI。Open115 自动 unlink 仍关闭，真实播放与 NAS 容量未在本次验证；其他实际环境未切换，候选验收批的“未切换”结论保留其原范围。
 
+随后用户反馈 Jellyfin 播放的内部 `resolver_scope` 404，已[复现并修复本地来源配置](validation/local-image-switch-2026-12-11.md#后续-jellyfin-内部解析来源修复)：默认 strict 下原实例未配置内部来源，仅为原 Jellyfin 添加当前容器的精确 `/32`，原失败地址恢复 302，真实 ffprobe 成功读取视频/音频轨道，未授权来源仍拒绝。固定镜像、NAS Emby 和原绑定保留；播放器起播/拖动仍待用户重试确认，该结果不替代完整真实播放验收。
+
 ## R3 当前剩余范围
 
 [非空创建目录的有限受检处置](organizer-disposition.md#原创建目录的有限非空内容)已完成本地实现与验证，范围限原计划文件子集；v5 的[新固定镜像恢复矩阵](validation/recovery-current-directory-contents-candidate-2026-12-10.md)已完成，18 执行/12 处置及三密钥恢复通过。源码、门禁与隔离回归见[本批记录](validation/organizer-current-directory-contents-2026-12-10.md)。

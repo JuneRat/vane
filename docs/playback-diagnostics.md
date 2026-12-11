@@ -28,6 +28,8 @@
 | `response` | 直链响应 | `invalid_redirect`、`invalid_rewrite` |
 | `unknown` | 未分类 | 无原因，或未分类的已审核原因 |
 
+`resolver_scope` 且实例/任务为 unknown，表示内部 `/p/` 请求未能匹配媒体实例的来源范围，通常还未调用网盘 resolver。当前原型默认 `strict`：只配置任务绑定不足以开放内部取链，还须配置 `resolver_host` 或 `resolver_allow_cidrs`。Host 匹配时若另配置 CIDR，来源必须同时匹配；没有 Host 匹配时，只接受恰好一个实例的来源 CIDR 匹配，重叠范围拒绝。应从实际媒体服务器容器核对来源，使用明确的单机范围；Docker 容器地址变化后须重新核对配置。2026-12-11 本地 Jellyfin 的实测修复见[来源配置记录](validation/local-image-switch-2026-12-11.md#后续-jellyfin-内部解析来源修复)。
+
 每条请求提供固定中文原因说明和阶段建议，并关联以下入口：
 
 - **查看相关日志**：预选 `kind=playback` 与节点，以任务 ID、实例 ID、原因或状态作为关键词，展示同一范围的日志，而非保证定位到唯一请求。
