@@ -13,6 +13,8 @@ use vane_core::{
     ids::{AccountId, MediaServerId},
 };
 
+#[path = "backup_drill/cleanup.rs"]
+mod cleanup;
 #[path = "backup_drill/organizer.rs"]
 mod organizer;
 
@@ -130,6 +132,8 @@ impl Project<'_> {
     fn verify_prewarm_backup(&self, bundle: &Path) {
         let library = self.library_snapshot("source");
         let subtrees = self.subtrees_snapshot("source");
+        let cleanup = self.cleanup_snapshot("source");
+        cleanup::verify_fixture(&cleanup);
         let resolver = self.resolver_snapshot("source");
         let fields: serde_json::Value = serde_json::from_slice(&resolver).unwrap();
         assert_eq!(fields[0]["resolver_host"], "resolver.fixture");
@@ -198,6 +202,14 @@ impl Project<'_> {
         );
         println!(
             "subtree restore: open/complete/deferred/archived scopes and original member facts preserved"
+        );
+        assert_eq!(
+            self.cleanup_snapshot("prewarm_restore"),
+            cleanup,
+            "cleanup bindings, directory identities, timestamps and grace references survive restore"
+        );
+        println!(
+            "cleanup restore: complete directory/FULL and paused FULL evidence with original grace references preserved"
         );
         assert_eq!(
             self.resolver_snapshot("prewarm_restore"),
@@ -352,6 +364,7 @@ fn three_key_modes_restore_real_records_without_running_jobs() {
         seed_policies(&project, &key);
         seed_library_requests(&project, true);
         seed_subtree_reviews(&project);
+        cleanup::seed(&project);
         let backup =
             String::from_utf8(success(project.command(script).args(["create", "backups"])))
                 .unwrap();
@@ -383,6 +396,8 @@ fn three_key_modes_restore_real_records_without_running_jobs() {
         };
         assert_eq!(manifest["inventory"]["account_115_identities"], 1);
         assert_eq!(manifest["inventory"]["library_retries"], 1);
+        assert_eq!(manifest["inventory"]["cleanup_observations"], 6);
+        assert_eq!(manifest["inventory"]["observations"]["library_missing"], 2);
         let report = String::from_utf8(success(&mut run())).unwrap();
         assert!(
             report.contains("1 accounts, 1 media servers")
@@ -396,7 +411,12 @@ fn three_key_modes_restore_real_records_without_running_jobs() {
         );
         project.verify_prewarm_backup(&bundle);
         if spec == "drill passphrase" {
-            for table in ["account_event_sources", "task_event_jobs", "task_prewarm"] {
+            for table in [
+                "account_event_sources",
+                "task_event_jobs",
+                "task_prewarm",
+                "cleanup_observations",
+            ] {
                 let mut altered = manifest.clone();
                 altered["inventory"][table] = serde_json::json!(0);
                 std::fs::write(&manifest_path, serde_json::to_vec(&altered).unwrap()).unwrap();
