@@ -43,8 +43,10 @@ Jellyfin 的路径分别为 `/media/strm/vane-e2e/<名称>/<名称>.strm`，各�
 
 ## 保护与证据范围
 
-02:11 的保护复核通过：原 14 条媒体的身份、路径、类别、大小、SHA1 和 missing_scans 保持，全部原文件 SHA256 及三份新 STRM 字节保持，两台媒体实例完整配置与绑定保持。运行仍为 `f5b047a` 固定镜像 `sha256:a24a852cd103263b4c949438da1d26e68ef8b418a28fda137954a99a7a5b0a55`，健康且 `held=false`，整理写开关关闭，自动 unlink 保持原关闭配置，总登记 17 条。
+02:11 的保护复核通过：原 14 条媒体的身份、路径、类别、大小、SHA1 和 missing_scans 保持，全部原文件 SHA256 及三份新 STRM 字节保持，两台媒体实例完整配置与绑定保持。运行仍为 `f5b047a` 固定镜像 `sha256:a24a852cd103263b4c949438da1d26e68ef8b418a28fda137954a99a7a5b0a55`，健康且 `held=false`，整理写开关关闭，实际 Open115 自动 unlink 继续关闭，总登记 17 条。
 
 本批纯文档的 211 个本地链接、43 个章节锚点及 `git diff --check` 通过；不为这次只读核查运行 Cargo 门禁。后续隔离测试增量另行验证和提交。
+
+本轮隔离测试及提交后，02:21 再次只读复核上述原 14 条事实/字节、三份 STRM、两实例配置/绑定与固定镜像全部保持，原 PostgreSQL 和 Jellyfin 容器 ID 保持，Vane 健康且 `held=false`、整理写开关关闭；本批临时 PostgreSQL 容器已清理。该收尾保护核验不新增媒体发现、预热或播放结论。
 
 脚本强制 PostgreSQL `default_transaction_read_only=on`；媒体 API 仅 GET，凭据在内存与管道内使用。私密原响应、目录列表、配置、状态和脱敏报告在 gitignored `target/media-discovery-20261212/`，不提交凭据、签名地址或原始上游错误。本批不代表完整 R3、真实多 proxy 客户端、自动清理或容量验收。
