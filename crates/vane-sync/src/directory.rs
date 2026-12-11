@@ -54,6 +54,7 @@ impl vane_cloud::DirectoryReader for IdentityReader<'_, '_> {
     }
 }
 pub(crate) async fn verify(ctx: &RunCtx<'_>, request: &Request) -> Result<()> {
+    ctx.check_cancelled().await?;
     let target = request.target();
     vane_cloud::verify(
         &IdentityReader(ctx),
@@ -64,6 +65,7 @@ pub(crate) async fn verify(ctx: &RunCtx<'_>, request: &Request) -> Result<()> {
     )
     .await
     .map_err(|_| SyncError::Inconsistent("directory identity could not be verified".into()))?;
+    ctx.check_cancelled().await?;
     // Configuration and organizer claims can change while an HTTP call is in flight.
     let (current, enabled) = vane_db::repos::library_requests::binding(
         ctx.db(),
@@ -72,7 +74,8 @@ pub(crate) async fn verify(ctx: &RunCtx<'_>, request: &Request) -> Result<()> {
     )
     .await
     .map_err(|_| SyncError::Inconsistent("directory binding unavailable".into()))?;
-    if !enabled
+    if !vane_db::repos::recovery::allowed(ctx.db()).await?
+        || !enabled
         || current != target.binding
         || !Arc::ptr_eq(&ctx.policy, &ctx.engine.policy())
         || vane_db::repos::organizer_executions::blocks_task(ctx.db(), target.binding.task_id)
@@ -85,7 +88,14 @@ pub(crate) async fn verify(ctx: &RunCtx<'_>, request: &Request) -> Result<()> {
     Ok(())
 }
 async fn stop(ctx: &RunCtx<'_>, request: &Request, reason: &str) -> Result<ListingResult> {
-    repo::gap(ctx.db(), request.id(), reason).await?;
+    // A finished parent remains historical evidence when its later review
+    // expires or is interrupted. It cannot authorize effects on a failed run.
+    if repo::get(ctx.db(), request.id())
+        .await?
+        .is_none_or(|o| o.state != "complete")
+    {
+        repo::gap(ctx.db(), request.id(), reason).await?;
+    }
     Ok(ListingResult::aborted(reason))
 }
 pub(crate) async fn list(ctx: &RunCtx<'_>) -> Result<ListingResult> {
@@ -220,7 +230,52 @@ pub(crate) async fn list(ctx: &RunCtx<'_>) -> Result<ListingResult> {
         return stop(ctx, request, "directory changed after listing").await;
     }
     repo::complete(ctx.db(), request.id()).await?;
-    Ok(ListingResult::default())
+    if request.actions() != vane_library::Actions::Reconcile {
+        return Ok(ListingResult::default());
+    }
+    vane_db::repos::library_subtrees::register(
+        ctx.db(),
+        request,
+        ctx.run_seq,
+        ctx.task.sync_options(),
+    )
+    .await?;
+    let store = vane_db::repos::library_subtrees::Store {
+        pool: ctx.db().clone(),
+        request: request.id(),
+        seq: ctx.run_seq,
+    };
+    vane_library::subtree::Store::finish(&store)
+        .await
+        .map_err(|_| SyncError::Inconsistent("subtree review unavailable".into()))?;
+    if vane_library::subtree::Store::next(&store)
+        .await
+        .map_err(|_| SyncError::Inconsistent("subtree review unavailable".into()))?
+        .is_none()
+    {
+        return Ok(ListingResult::default());
+    }
+    let reader = SubtreeReader {
+        ctx,
+        request,
+        deadline: Instant::now() + Duration::from_secs(observation::SLICE_SECONDS),
+    };
+    let result = vane_library::subtree::inspect(&store, &reader).await;
+    ctx.check_cancelled().await?;
+    match result {
+        Ok(vane_library::subtree::Slice::Complete) => Ok(ListingResult::default()),
+        Ok(vane_library::subtree::Slice::Paused) | Err(vane_library::Error::Capacity) => {
+            sync_runs::set_status(
+                ctx.db(),
+                ctx.run_id,
+                vane_core::enums::SyncRunStatus::PausedCooldown,
+                Some("known subtree review slice"),
+            )
+            .await?;
+            Ok(ListingResult::paused())
+        }
+        Err(_) => Ok(ListingResult::aborted("known subtree review interrupted")),
+    }
 }
 
 /// Only an authoritative current-ID negative may authorize cleanup. Content
@@ -252,6 +307,55 @@ pub(crate) async fn missing(ctx: &RunCtx<'_>, file: &MediaFile) -> Result<bool> 
         DriverOutcome::Ok(ObjectPresence::Unknown | ObjectPresence::Present(_)) => Ok(false),
         _ => Err(SyncError::RecheckAborted(
             "automatic cleanup object identity unavailable".into(),
+        )),
+    }
+}
+
+struct SubtreeReader<'a, 'b> {
+    ctx: &'a RunCtx<'b>,
+    request: &'a Request,
+    deadline: Instant,
+}
+#[async_trait::async_trait]
+impl vane_library::subtree::Reader for SubtreeReader<'_, '_> {
+    async fn check(&self) -> std::result::Result<(), vane_library::Error> {
+        if Instant::now() >= self.deadline {
+            return Err(vane_library::Error::Capacity);
+        }
+        self.ctx
+            .check_cancelled()
+            .await
+            .map_err(|_| vane_library::Error::Changed)?;
+        verify(self.ctx, self.request)
+            .await
+            .map_err(|_| vane_library::Error::Changed)
+    }
+    async fn presence(
+        &self,
+        id: &str,
+    ) -> std::result::Result<vane_cloud::driver::ObjectPresence, vane_library::Error> {
+        presence(self.ctx, id)
+            .await
+            .map_err(|_| vane_library::Error::Unavailable)
+    }
+}
+pub(crate) async fn presence(
+    ctx: &RunCtx<'_>,
+    id: &str,
+) -> Result<vane_cloud::driver::ObjectPresence> {
+    let driver = Arc::clone(&ctx.driver);
+    let id = FileId::new(id)?;
+    match ctx
+        .call_driver("known subtree current identity", move |creds| {
+            let driver = Arc::clone(&driver);
+            let id = id.clone();
+            async move { driver.object_presence(&creds, &id).await }
+        })
+        .await
+    {
+        DriverOutcome::Ok(result) => Ok(result),
+        _ => Err(SyncError::RecheckAborted(
+            "known subtree identity unavailable".into(),
         )),
     }
 }

@@ -4,7 +4,7 @@
 
 ## 现有存储范围
 
-现有后端使用 PostgreSQL 18。本地迁移范围已经到 `0001–0037`；“核心 10 表 + 预热表”仅描述早期阶段，不是当前全部持久化内容。
+现有后端使用 PostgreSQL 18。本地迁移范围已经到 `0001–0038`；“核心 10 表 + 预热表”仅描述早期阶段，不是当前全部持久化内容。
 
 | 数据分组 | 主要对象 | 保存的事实 |
 | --- | --- | --- |
@@ -20,6 +20,7 @@
 | R2 节点授权 | proxy_grants、proxy_grant_servers | 独立节点凭据摘要、当前媒体范围和授权代次 |
 | R2 整理占用 | organizer_task_claims、organizer_claim_scopes | 已预约任务、冻结的归档身份与范围；中断后持续保护 |
 | R3 目录证据 | library_observations、library_observation_objects、library_coverage、library_missing | 单层分页事实、独立耗尽标记、覆盖缺口与逐对象缺失宽限；见[核对契约](library-reconciliation.md) |
+| R3 已知子树 | library_subtree_reviews、library_subtree_members | 原父请求提名的固定范围、逐 ID 事实/时间和文件版本；归档或恢复 reset 不产生 Missing 资格，见[子树契约](library-reconciliation.md#消失目录的已知子树核对) |
 | R3 整理处置 | organizer_execution_dispositions | 无在途终止或未知写入核验后的独立处置、关闭修订、journal 摘要与核验事实；保留原日志与 claims，见[处置契约](organizer-disposition.md) |
 | R3 恢复准入 | recovery_admission、recovery_admission_audit | 显式恢复代次、持久保护与开放审计；见[恢复准入](recovery-admission.md) |
 | 整理审计与交接 | organizer_execution_checkpoints、organizer_execution_controls、organizer_sync_completions、organizer_sync_requests | 控制记录、逐步审计、已完成归档及固定入库请求 |
@@ -81,6 +82,7 @@ R3 media 域沿用 `media_servers`、`task_media_servers`、`task_prewarm` 和 `
 | 0035（本地原型） | 未决本地意向核验/处置审计；新增不可改写历史表，原文件行由明确动作和版本 CAS 结算，迁移不回填旧行 |
 | 0036（本地原型） | held 代次内的同身份重新授权证明；与新凭据原子保存，不回填旧会话，不消费 pending |
 | 0037（本地原型） | 凭据恢复的准备、复制尝试和完成审计；固定列/受检快照/摘要及不可改写引用，不产生文件效果 |
+| 0038（本地原型） | 观察登记标记、固定已知子树与逐 ID 事实；不回填旧观察、不改写或删除真实媒体；恢复校验、归档与宽限重建见[子树契约](library-reconciliation.md#消失目录的已知子树核对) |
 
 既有部署维护使用匹配的迁移历史和校验和，由维护身份执行迁移并授予运行权限；常驻进程使用受限身份。操作步骤见[既有升级流程](upgrade-0.4.md)。
 
@@ -90,7 +92,7 @@ R3 media 域沿用 `media_servers`、`task_media_servers`、`task_prewarm` 和 `
 
 ## 备份与恢复
 
-备份范围包括数据库、匹配的凭据加密材料和服务配置；媒体目录须另行保存，数据库归档不包含本地文件。后续原型已提供[数据库与凭据 `/data` 成套备份](paired-backup.md)，保留 0037 全部引用及原 pending/tmp、部分/完整尝试；仅数据库加密钥的旧清单不能验证非空凭据文件引用。恢复检查能够核验归档、密文、执行日志和交接依据，但不等于已经验证实际部署接管。
+备份范围包括数据库、匹配的凭据加密材料和服务配置；媒体目录须另行保存，数据库归档不包含本地文件。后续原型已提供[数据库与凭据 `/data` 成套备份](paired-backup.md)，保留 0037 全部引用、0038 原范围/逐成员进度及原 pending/tmp、部分/完整尝试；仅数据库加密钥的旧清单不能验证非空凭据文件引用。恢复检查能够核验归档、密文、执行日志和交接依据，但不等于已经验证实际部署接管。
 
 `verify-restore` 对 0033 之前的账号使用专用只读还原查询，在内存中按迁移约定补入配额版本 1，再经过 cloud 的受检构造；账号、配额和迁移记录原值保留。0033 及以后的库必须具备匹配的成功迁移与版本列，失败或缺失迁移、缺列及非法版本均拒绝校验。常规运行查询继续要求当前 schema，不使用恢复默认值。
 

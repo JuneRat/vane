@@ -5,6 +5,9 @@ use vane_db::repos::library_requests::{self as repo, PgStore};
 use vane_library::{State, Store};
 use vane_server::library::{dispatch_for_test, suspend_for_test};
 
+#[path = "library_subtrees.rs"]
+mod subtrees;
+
 #[path = "library_cli.rs"]
 mod cli;
 #[path = "library_cron.rs"]
@@ -368,6 +371,12 @@ async fn library_observation_resumes_exact_pages_and_rejects_cross_page_duplicat
         let vane_sync::PathRequestAdmission::Reserved(run) = admitted else {
             panic!("expected reservation");
         };
+        // Direct engine execution uses the same durable admission as dispatch.
+        repo::bind_run(&pool, &request).await.unwrap();
+        PgStore(pool.clone())
+            .update(id, State::Running, None)
+            .await
+            .unwrap();
         assert_eq!(
             run.run().await.unwrap().report().status,
             SyncRunStatus::PausedCooldown
@@ -1174,6 +1183,21 @@ async fn library_current_presence_resets_grace_with_version_guard_and_keeps_prot
             .unwrap()
             .unwrap()
             .seq();
+        let protected = media_files::get(&pool, row.id()).await.unwrap().unwrap();
+        assert_eq!(protected.row_version(), protected_version);
+        assert!(protected.delete_protected());
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM library_missing WHERE media_file_id=$1"
+            )
+            .bind(row.id().as_uuid())
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            1
+        );
+        // A stale registration version still invalidates derived Missing
+        // grace; it must preserve the concurrently protected registration.
         observations::record_presence(&pool, row.id(), row.row_version(), seq)
             .await
             .unwrap();
@@ -1185,8 +1209,14 @@ async fn library_current_presence_resets_grace_with_version_guard_and_keeps_prot
             .fetch_one(&pool)
             .await
             .unwrap(),
-            1
+            0
         );
+        let stale = media_files::get(&pool, row.id()).await.unwrap().unwrap();
+        assert_eq!(stale.row_version(), protected.row_version());
+        assert_eq!(stale.last_seen_run_seq(), protected.last_seen_run_seq());
+        assert_eq!(stale.last_seen_at(), protected.last_seen_at());
+        assert_eq!(stale.missing_scans(), protected.missing_scans());
+        assert!(stale.delete_protected());
         observations::record_presence(&pool, row.id(), protected_version, seq)
             .await
             .unwrap();
@@ -1200,12 +1230,13 @@ async fn library_current_presence_resets_grace_with_version_guard_and_keeps_prot
             .unwrap(),
             0
         );
-        assert!(
-            media_files::get(&pool, row.id())
-                .await
-                .unwrap()
-                .unwrap()
-                .delete_protected()
+        let current = media_files::get(&pool, row.id()).await.unwrap().unwrap();
+        assert_eq!(current.row_version(), protected_version + 1);
+        assert_eq!(current.last_seen_run_seq(), seq);
+        assert_eq!(current.missing_scans(), 0);
+        assert!(current.delete_protected());
+        println!(
+            "current presence: stale version clears grace and preserves registration protection"
         );
         fx.app.shutdown(Duration::from_secs(1)).await;
     })

@@ -107,6 +107,11 @@ impl Project<'_> {
             "SELECT jsonb_build_object('requests',(SELECT jsonb_agg(to_jsonb(q) ORDER BY id) FROM library_requests q),'retries',(SELECT jsonb_agg(to_jsonb(r) ORDER BY request_id) FROM library_request_retries r),'runs',(SELECT jsonb_agg(to_jsonb(x) ORDER BY id) FROM sync_runs x),'staging',(SELECT jsonb_agg(to_jsonb(i) ORDER BY sync_run_id,file_id) FROM sync_run_items i),'files',(SELECT jsonb_agg(to_jsonb(f) ORDER BY id) FROM media_files f))"]))
     }
 
+    fn subtrees_snapshot(&self, database: &str) -> Vec<u8> {
+        success(self.compose().args(["exec","-T","postgres","psql","-XqAt","-v","ON_ERROR_STOP=1","-U","fixture","-d",database,"-c",
+            "SELECT jsonb_build_object('reviews',(SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM library_subtree_reviews r),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY review_id,object_id) FROM library_subtree_members m),'observations',(SELECT jsonb_agg(to_jsonb(o) ORDER BY request_id) FROM library_observations o))"]))
+    }
+
     fn resolver_snapshot(&self, database: &str) -> Vec<u8> {
         success(self.compose().args(["exec", "-T", "postgres", "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "fixture", "-d", database,
             "-c", "SELECT jsonb_agg(jsonb_build_object('resolver_host',resolver_host,'resolver_allow_cidrs',resolver_allow_cidrs) ORDER BY id) FROM media_servers"]))
@@ -124,6 +129,7 @@ impl Project<'_> {
 
     fn verify_prewarm_backup(&self, bundle: &Path) {
         let library = self.library_snapshot("source");
+        let subtrees = self.subtrees_snapshot("source");
         let resolver = self.resolver_snapshot("source");
         let fields: serde_json::Value = serde_json::from_slice(&resolver).unwrap();
         assert_eq!(fields[0]["resolver_host"], "resolver.fixture");
@@ -184,6 +190,14 @@ impl Project<'_> {
             self.library_snapshot("prewarm_restore"),
             library,
             "fixed targets and retry provenance survive restore"
+        );
+        assert_eq!(
+            self.subtrees_snapshot("prewarm_restore"),
+            subtrees,
+            "original known-member scopes and pending facts survive restore"
+        );
+        println!(
+            "subtree restore: open/complete/deferred/archived scopes and original member facts preserved"
         );
         assert_eq!(
             self.resolver_snapshot("prewarm_restore"),
@@ -337,6 +351,7 @@ fn three_key_modes_restore_real_records_without_running_jobs() {
         seed_settings_and_identity(&project);
         seed_policies(&project, &key);
         seed_library_requests(&project, true);
+        seed_subtree_reviews(&project);
         let backup =
             String::from_utf8(success(project.command(script).args(["create", "backups"])))
                 .unwrap();
@@ -661,6 +676,70 @@ fn seed_library_requests(project: &Project, with_retry: bool) {
     if with_retry {
         project.sql(&format!("BEGIN; INSERT INTO library_requests(id,task_id,idempotency_key,target,source,manual_options,status,cancel_requested) SELECT '{next}',task_id,'backup-retry',target,source,manual_options,'cancelled',true FROM library_requests WHERE id='{original}'; INSERT INTO library_request_retries(request_id,original_request_id,task_id,idempotency_key) VALUES('{next}','{original}','{task}','backup-retry'); COMMIT;"));
     }
+}
+
+fn seed_subtree_reviews(project: &Project) {
+    use vane_library::subtree::{Kind, Member, Plan};
+    let task = project.rows("sync_tasks")[0].clone();
+    let target:vane_library::Target=serde_json::from_value(serde_json::json!({"binding":{"task_id":task["id"],"account_id":task["account_id"],"root_id":"0","root_path":"/","generation":task["library_generation"],"revision":"a".repeat(64)},"directory_id":"0","relative_path":""})).unwrap();
+    for (index, state) in ["open", "complete", "deferred", "archived"]
+        .iter()
+        .enumerate()
+    {
+        let request = Uuid::now_v7();
+        let review = Uuid::now_v7();
+        let task = target.binding.task_id;
+        let root = (10 + index * 10).to_string();
+        let file = (101 + index).to_string();
+        let path = format!("Movie{index}");
+        let plan = Plan::new(
+            target.clone(),
+            root.clone(),
+            path.clone(),
+            vec![
+                Member::new(
+                    root.clone(),
+                    "0".into(),
+                    path.clone(),
+                    Kind::Directory,
+                    None,
+                    None,
+                )
+                .unwrap(),
+                Member::new(
+                    file,
+                    root.clone(),
+                    format!("{path}/Movie.mkv"),
+                    Kind::File,
+                    Some(Uuid::now_v7()),
+                    Some(1),
+                )
+                .unwrap(),
+            ],
+        )
+        .unwrap();
+        let wire = serde_json::to_string(&target).unwrap();
+        let (run_state, request_state, finished) = if *state == "open" {
+            ("PAUSED_COOLDOWN", "running", "NULL")
+        } else {
+            ("COMPLETED", "succeeded", "now()")
+        };
+        project.sql(&format!("BEGIN; INSERT INTO sync_runs(id,task_id,run_seq,mode,status,scope_kind,scope_path,requested_target_id,bfs_checkpoint,finished_at) VALUES('{request}','{task}',{},'PATH_TRIGGER','{run_state}','directory','','0','{{\"target\":\"\",\"directory_observation\":true}}'::jsonb,{finished}); INSERT INTO library_requests(id,task_id,idempotency_key,target,source,scope_kind,actions,status,run_id,retry_after) VALUES('{request}','{task}','subtree-{index}','{wire}'::jsonb,'scheduled','directory','reconcile','{request_state}','{request}','2099-01-01'); INSERT INTO library_observations(request_id,pages,next_offset,total,exhausted,state,completed_at,subtrees_registered) VALUES('{request}',1,0,0,true,'complete',now(),true); INSERT INTO library_subtree_reviews(id,request_id,target,directory_id,relative_path,member_count,state,completed_at) VALUES('{review}','{request}','{wire}'::jsonb,'{root}','{path}',2,'{state}',{}); COMMIT;",index+5,if *state=="open"{"NULL"}else{"now()"}));
+        if *state != "archived" {
+            for (i, member) in plan.members().iter().enumerate() {
+                let fact = if *state == "open" && i == 1 {
+                    "NULL"
+                } else if *state == "deferred" && i == 1 {
+                    "'unknown'"
+                } else {
+                    "'missing'"
+                };
+                let observed = if fact == "NULL" { "NULL" } else { "now()" };
+                project.sql(&format!("INSERT INTO library_subtree_members(review_id,object_id,member,fact,observed_at) VALUES('{review}','{}','{}'::jsonb,{fact},{observed})",member.id(),serde_json::to_string(member).unwrap()));
+            }
+        }
+    }
+    project.sql("UPDATE sync_tasks SET last_run_seq=8");
 }
 
 fn seed_unsettled_local_facts(project: &Project) {

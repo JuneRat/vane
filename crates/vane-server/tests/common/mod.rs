@@ -327,6 +327,7 @@ pub struct MockDriver {
     pub search_calls: Mutex<usize>,
     pub presence_results: Mutex<VecDeque<vane_drivers::ObjectPresence>>,
     pub presence_calls: Mutex<Vec<String>>,
+    pub presence_delay: Mutex<Duration>,
 }
 
 pub fn tokens(access: &str, refresh: &str) -> RefreshedTokens {
@@ -563,6 +564,8 @@ impl StorageDriver for MockDriver {
             .unwrap()
             .push(c.access_token().expose().into());
         self.presence_calls.lock().unwrap().push(id.to_string());
+        let delay = *self.presence_delay.lock().unwrap();
+        tokio::time::sleep(delay).await;
         Ok(self
             .presence_results
             .lock()

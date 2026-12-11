@@ -16,6 +16,7 @@ pub mod repair;
 pub mod retry;
 pub mod run_stats;
 pub mod schedule;
+pub mod subtree;
 pub mod sync_options;
 pub use observation::{Actions, Scope};
 

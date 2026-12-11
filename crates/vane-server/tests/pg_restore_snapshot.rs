@@ -206,6 +206,80 @@ async fn seed_observation(app: &Arc<App>, local: &std::path::Path) -> uuid::Uuid
     id
 }
 
+async fn seed_subtrees(pool: &sqlx::PgPool, request: uuid::Uuid) -> serde_json::Value {
+    use vane_library::subtree::{Kind, Member, Plan};
+    let target: vane_library::Target = serde_json::from_value(
+        sqlx::query_scalar("SELECT target FROM library_requests WHERE id=$1")
+            .bind(request)
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    sqlx::query("UPDATE library_observations SET subtrees_registered=true WHERE request_id=$1")
+        .bind(request)
+        .execute(pool)
+        .await
+        .unwrap();
+    for (i, state) in ["open", "complete", "deferred", "archived"]
+        .iter()
+        .enumerate()
+    {
+        let root = (20 + i * 10).to_string();
+        let path = format!("Movie{i}");
+        let review = uuid::Uuid::now_v7();
+        let plan = Plan::new(
+            target.clone(),
+            root.clone(),
+            path.clone(),
+            vec![
+                Member::new(
+                    root.clone(),
+                    "0".into(),
+                    path.clone(),
+                    Kind::Directory,
+                    None,
+                    None,
+                )
+                .unwrap(),
+                Member::new(
+                    (200 + i).to_string(),
+                    root.clone(),
+                    format!("{path}/Movie.mkv"),
+                    Kind::File,
+                    Some(uuid::Uuid::now_v7()),
+                    Some(1),
+                )
+                .unwrap(),
+            ],
+        )
+        .unwrap();
+        sqlx::query("INSERT INTO library_subtree_reviews(id,request_id,target,directory_id,relative_path,member_count,state,completed_at) VALUES($1,$2,$3,$4,$5,2,$6,CASE WHEN $6='open' THEN NULL ELSE now() END)").bind(review).bind(request).bind(serde_json::to_value(&target).unwrap()).bind(root).bind(path).bind(state).execute(pool).await.unwrap();
+        if *state != "archived" {
+            for (index, member) in plan.members().iter().enumerate() {
+                let fact = if *state == "open" && index == 1 {
+                    None
+                } else if *state == "deferred" && index == 1 {
+                    Some("unknown")
+                } else {
+                    Some("missing")
+                };
+                sqlx::query("INSERT INTO library_subtree_members(review_id,object_id,member,fact,observed_at) VALUES($1,$2,$3,$4,CASE WHEN $4::text IS NULL THEN NULL ELSE now() END)").bind(review).bind(member.id()).bind(serde_json::to_value(member).unwrap()).bind(fact).execute(pool).await.unwrap();
+            }
+        }
+    }
+    assert_eq!(
+        vane_db::repos::library_subtrees::verify_restore(pool)
+            .await
+            .unwrap(),
+        4
+    );
+    subtree_snapshot(pool).await
+}
+async fn subtree_snapshot(pool: &sqlx::PgPool) -> serde_json::Value {
+    sqlx::query_scalar("SELECT jsonb_build_object('reviews',(SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM library_subtree_reviews r),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY review_id,object_id) FROM library_subtree_members m))").fetch_one(pool).await.unwrap()
+}
+
 async fn seed_disposition(app: &Arc<App>, reviewed: bool) -> (uuid::Uuid, serde_json::Value) {
     use vane_db::repos::{organizer, organizer_executions as executions};
     use vane_organizer::{
@@ -349,6 +423,7 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         return;
     };
     let admin = connect(&url).await.unwrap();
+    let database_user = admin.connect_options().get_username().to_owned();
     let name = format!("vane_restore_{}", uuid::Uuid::now_v7().simple());
     let cleanup_name = name.clone();
     sqlx::query(&format!("CREATE DATABASE {name}"))
@@ -365,6 +440,7 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         let driver=Arc::new(Open115Driver::with_bases(Open115Bases::all(&media.uri()),1000).unwrap());
         let app=bootstrap_app(env.clone(),driver.clone(),MockDriver::shared()).await;
         let observation=seed_observation(&app,&root.path().join("library")).await;
+        let subtrees=seed_subtrees(&pool,observation).await;
         let (disposition,audit)=seed_disposition(&app,false).await;
         let (reviewed,reviewed_audit)=seed_disposition(&app,true).await;
         let archived_observation=seed_observation(&app,&root.path().join("archived-library")).await;
@@ -381,8 +457,9 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         let node=NodeId::new("restore-edge").unwrap();
         proxy_grants::create(&pool,&node,&blake3::hash(b"restore-fixture").to_hex(),&[server.id().as_uuid()]).await.unwrap();
         let old_revision=app.proxy.snapshot().config_revision;
-        let dump=Command::new("docker").args(["exec",&container,"pg_dump","-U","postgres","-Fc","-d",&name]).stderr(Stdio::null()).output().unwrap();
+        let dump=Command::new("docker").args(["exec",&container,"pg_dump","-U",&database_user,"-Fc","-d",&name]).stderr(Stdio::null()).output().unwrap();
         assert!(dump.status.success(),"isolated pg_dump failed");
+        sqlx::query("UPDATE library_subtree_members SET fact='unknown',observed_at=now()").execute(&pool).await.unwrap();
         sqlx::query("UPDATE media_servers SET route_host='newer.fixture' WHERE id=$1").bind(server.id().as_uuid()).execute(&pool).await.unwrap();
         app.reload_servers().await.unwrap();let newer=app.proxy.snapshot().config_revision;assert!(newer>old_revision);
         let (core_addr,play_addr,health_addr)=(free_address(),free_address(),free_address());
@@ -393,8 +470,11 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         let applied=etags.lock().unwrap().iter().flatten().last().unwrap().clone();
         assert_eq!(client.get(format!("http://{play_addr}/System/Info/Public")).header("host","newer.fixture").send().await.unwrap().text().await.unwrap(),"restored-media");
         core.abort();let _=core.await;app.shutdown(Duration::from_secs(1)).await;drop(app);
-        let mut restore=Command::new("docker").args(["exec","-i",&container,"pg_restore","--clean","--if-exists","--single-transaction","--no-owner","--no-acl","-U","postgres","-d",&name]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let mut restore=Command::new("docker").args(["exec","-i",&container,"pg_restore","--clean","--if-exists","--single-transaction","--no-owner","--no-acl","-U",&database_user,"-d",&name]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         restore.stdin.take().unwrap().write_all(&dump.stdout).unwrap();assert!(restore.wait().unwrap().success(),"isolated pg_restore failed");
+        assert_eq!(subtree_snapshot(&pool).await,subtrees,"original scopes, versions, timestamps and pending members survive pg_restore");
+        assert_eq!(vane_db::repos::library_subtrees::verify_restore(&pool).await.unwrap(),4);
+        println!("subtree pg_dump/pg_restore: four states and pending facts preserved");
         assert_eq!(vane_db::repos::organizer_recovery::verify(&pool).await.unwrap()["organizer_execution_dispositions"],2);
         assert_eq!(vane_db::repos::organizer_executions::audit(&pool,reviewed,-1,100).await.unwrap(),reviewed_audit);
         let reviewed_closure=vane_db::repos::organizer_dispositions::get(&pool,reviewed).await.unwrap().unwrap();
@@ -419,9 +499,9 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         assert!(vane_db::repos::sync_runs::start(&pool,vane_core::ids::TaskId::from_uuid(retired_task),vane_core::enums::SyncRunMode::Full,0,0).await.is_err());
         let recovery=vane_db::repos::recovery::prepare(&pool).await.unwrap();
         vane_db::repos::recovery::verify_restore(&pool).await.unwrap();
-        let held_dump=Command::new("docker").args(["exec",&container,"pg_dump","-U","postgres","-Fc","-d",&name]).stderr(Stdio::null()).output().unwrap();
+        let held_dump=Command::new("docker").args(["exec",&container,"pg_dump","-U",&database_user,"-Fc","-d",&name]).stderr(Stdio::null()).output().unwrap();
         assert!(held_dump.status.success());
-        let mut held_restore=Command::new("docker").args(["exec","-i",&container,"pg_restore","--clean","--if-exists","--single-transaction","--no-owner","--no-acl","-U","postgres","-d",&name]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let mut held_restore=Command::new("docker").args(["exec","-i",&container,"pg_restore","--clean","--if-exists","--single-transaction","--no-owner","--no-acl","-U",&database_user,"-d",&name]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         held_restore.stdin.take().unwrap().write_all(&held_dump.stdout).unwrap();assert!(held_restore.wait().unwrap().success());
         vane_db::repos::recovery::verify_restore(&pool).await.unwrap();
         let restored=bootstrap_app(env,driver,MockDriver::shared()).await;

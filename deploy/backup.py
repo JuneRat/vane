@@ -36,6 +36,7 @@ SELECT jsonb_build_object(
 """
 LIBRARY_INVENTORY = "SELECT jsonb_build_object('library_clients',(SELECT count(*) FROM library_clients),'library_requests',(SELECT count(*) FROM library_requests))"
 OBSERVATION_INVENTORY = "SELECT jsonb_build_object('library_observations',(SELECT count(*) FROM library_observations),'library_observation_objects',(SELECT count(*) FROM library_observation_objects),'library_coverage',(SELECT count(*) FROM library_coverage),'library_missing',(SELECT count(*) FROM library_missing))"
+SUBTREE_INVENTORY = "SELECT jsonb_build_object('reviews',(SELECT count(*) FROM library_subtree_reviews),'members',(SELECT count(*) FROM library_subtree_members))"
 PROXY_INVENTORY = "SELECT jsonb_build_object('proxy_grants',(SELECT count(*) FROM proxy_grants),'proxy_grant_servers',(SELECT count(*) FROM proxy_grant_servers))"
 RECOVERY_INVENTORY = "SELECT jsonb_build_object('state',COALESCE((SELECT jsonb_agg(to_jsonb(r)) FROM recovery_admission r),'[]'::jsonb),'audit_count',(SELECT count(*) FROM recovery_admission_audit))"
 CRON_INVENTORY = "SELECT count(*) FROM library_cron_cursors"
@@ -114,6 +115,10 @@ def dump_snapshot(archive, paired=False):
                 session.stdin.write(OBSERVATION_INVENTORY + ";\n")
                 session.stdin.flush()
                 inventory["observations"] = json.loads(session.stdout.readline())
+            if "38" in inventory["migrations"]:
+                session.stdin.write(SUBTREE_INVENTORY + ";\n")
+                session.stdin.flush()
+                inventory["subtrees"] = json.loads(session.stdout.readline())
             if "28" in inventory["migrations"]:
                 session.stdin.write(RECOVERY_INVENTORY + ";\n")
                 session.stdin.flush()
@@ -327,6 +332,8 @@ def drill_bundle(bundle, image, stack):
         if "proxy" in manifest["inventory"]:
             restored["proxy"] = json.loads(sp.check_output(
                 db + PSQL + ["-U", "postgres", "-c", PROXY_INVENTORY]))
+        if "38" in restored["migrations"]:
+            restored["subtrees"] = json.loads(sp.check_output(db + PSQL + ["-U", "postgres", "-c", SUBTREE_INVENTORY]))
         if "observations" in manifest["inventory"]:
             restored["observations"] = json.loads(sp.check_output(
                 db + PSQL + ["-U", "postgres", "-c", OBSERVATION_INVENTORY]))

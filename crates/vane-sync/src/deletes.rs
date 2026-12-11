@@ -1,19 +1,7 @@
-//! Steps 6–7 of the pipeline (architecture.md §6.4, database.md §4.2): the
-//! four-gate delete safety. Only reached after a complete, zero-error scan.
-//!
-//! Gate 1 — zero-error assertion: enforced by the caller (`failed_dirs == 0`,
-//! no auth/rate-limit abort).
-//! Gate 2 — moves never count: files matched to a new remote path were moved
-//! in step 4 and are "seen".
-//! Gate 3 — grace period: `missing_scans` advances at most once per `run_seq`
-//! (`last_missing_run_seq < run_seq`); only rows at `soft_delete_scans` become
-//! candidates. `CONFLICT_CREATE` rows never touched disk and simply expire.
-//! Gate 4 — dual budget: too many video *or* metadata deletions freeze the
-//! whole batch into `pending_deletes` (`DELETE_FROZEN`) for approval.
-//!
-//! Only a `FULL` run may enter this phase (architecture.md §6.1 red line):
-//! `INCREMENTAL` and `PATH_TRIGGER` runs never advance `missing_scans` and
-//! never delete, and the guard below refuses them even if a caller forgets.
+//! Local cleanup after qualified observations. Directory requests use fixed
+//! parent/known-member evidence, independent grace, dual budgets and fresh
+//! original-ID probes. The older subtree path retains FULL-only scan gates.
+//! Every effect still requires current row versions and managed content.
 
 use crate::progress::{ActivityKind, IssueCode};
 use vane_core::enums::SyncRunMode;
@@ -189,9 +177,21 @@ async fn directory_run(ctx: &RunCtx<'_>, request: &vane_library::Request) -> Res
         ));
     }
     crate::directory::verify(ctx, request).await?;
-    let live =
+    let mut live =
         observations::live_directory(ctx.db(), ctx.task.id(), &request.target().relative_path)
             .await?;
+    let reviews = vane_db::repos::library_subtrees::ready(ctx.db(), request, ctx.run_seq).await?;
+    let mut reviewed = std::collections::HashMap::new();
+    for review in reviews {
+        for (id, version) in review.files {
+            if let Some(row) = media_files::get(ctx.db(), id).await?
+                && row.row_version() == version
+            {
+                reviewed.insert(id, (review.review_id, review.root_id.clone()));
+                live.push(row);
+            }
+        }
+    }
     if live.len() > 50_000 {
         return Err(SyncError::Inconsistent(
             "automatic cleanup managed window exceeded".into(),
@@ -221,9 +221,12 @@ async fn directory_run(ctx: &RunCtx<'_>, request: &vane_library::Request) -> Res
         else {
             continue;
         };
-        if count as u32 >= ctx.task.soft_delete_scans().max(2)
-            && (time::OffsetDateTime::now_utc() - first).whole_seconds() >= 86_400
-        {
+        if vane_library::subtree::grace_ready(
+            count as u32,
+            first.unix_timestamp(),
+            time::OffsetDateTime::now_utc().unix_timestamp(),
+            ctx.task.soft_delete_scans(),
+        ) {
             candidates.push((row.clone(), row.row_version()));
         } else {
             ctx.stat(|s| s.missing_advanced += 1);
@@ -253,6 +256,8 @@ async fn directory_run(ctx: &RunCtx<'_>, request: &vane_library::Request) -> Res
         || budget.meta.is_exceeded(meta, baseline_meta)
         || candidates.len() > 100
     {
+        ctx.check_cancelled().await?;
+        crate::directory::verify(ctx, request).await?;
         let n = pending_deletes::freeze_together(
             ctx.db(),
             ctx.task.id(),
@@ -267,10 +272,29 @@ async fn directory_run(ctx: &RunCtx<'_>, request: &vane_library::Request) -> Res
     }
     // Each effect uses an object probe immediately before its version and
     // ownership checks; uncertain probes leave all remaining files untouched.
+    let mut deferred_reviews = std::collections::HashSet::new();
     for (row, version) in candidates {
         ctx.check_cancelled().await?;
         crate::directory::verify(ctx, request).await?;
+        if let Some((review, root)) = reviewed.get(&row.id()) {
+            if deferred_reviews.contains(review) {
+                ctx.stat(|s| s.cleanup_deferred += 1);
+                continue;
+            }
+            let current = crate::directory::presence(ctx, root).await?;
+            crate::directory::verify(ctx, request).await?;
+            if !matches!(current, vane_cloud::driver::ObjectPresence::Missing) {
+                vane_db::repos::library_subtrees::defer(ctx.db(), *review).await?;
+                deferred_reviews.insert(*review);
+                ctx.stat(|s| s.cleanup_deferred += 1);
+                continue;
+            }
+        }
         if !crate::directory::missing(ctx, &row).await? {
+            if let Some((review, _)) = reviewed.get(&row.id()) {
+                vane_db::repos::library_subtrees::defer(ctx.db(), *review).await?;
+                deferred_reviews.insert(*review);
+            }
             ctx.stat(|s| s.cleanup_deferred += 1);
             continue;
         }
@@ -284,6 +308,7 @@ async fn directory_run(ctx: &RunCtx<'_>, request: &vane_library::Request) -> Res
         {
             continue;
         }
+        ctx.check_cancelled().await?;
         unlink_registered(ctx, &fresh).await?;
         let t = media_files::Transition {
             status: FileStatus::Deleted,

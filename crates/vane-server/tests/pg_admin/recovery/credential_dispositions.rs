@@ -356,21 +356,26 @@ async fn recovery_copy_schema_absence_is_readonly_only_for_real_earlier_migratio
         sqlx::query("ALTER TABLE credential_recovery_archive_attempts RENAME TO copy_attempt_saved").execute(&pool).await.unwrap();
         sqlx::query("ALTER TABLE credential_recovery_preparations RENAME TO copy_preparation_saved").execute(&pool).await.unwrap();
         assert!(store::verify_restore(&pool).await.is_err());
-        sqlx::query("UPDATE _sqlx_migrations SET version=38 WHERE version=37").execute(&pool).await.unwrap();
+        let later_version: i64 = sqlx::query_scalar("SELECT max(version)+1 FROM _sqlx_migrations")
+            .fetch_one(&pool).await.unwrap();
+        sqlx::query("UPDATE _sqlx_migrations SET version=$1 WHERE version=37").bind(later_version).execute(&pool).await.unwrap();
         assert!(store::verify_restore(&pool).await.is_err(),"later migration without 0037 is damaged modern schema");
-        sqlx::query("UPDATE _sqlx_migrations SET version=37,success=false WHERE version=38").execute(&pool).await.unwrap();
+        sqlx::query("UPDATE _sqlx_migrations SET version=37,success=false WHERE version=$1").bind(later_version).execute(&pool).await.unwrap();
         assert!(store::verify_restore(&pool).await.is_err());
         sqlx::query("UPDATE _sqlx_migrations SET success=true WHERE version=37").execute(&pool).await.unwrap();
-        let migration: serde_json::Value = sqlx::query_scalar("SELECT to_jsonb(m) FROM _sqlx_migrations m WHERE version=37").fetch_one(&pool).await.unwrap();
+        let migrations: serde_json::Value = sqlx::query_scalar("SELECT jsonb_agg(to_jsonb(m) ORDER BY version) FROM _sqlx_migrations m WHERE version>=37").fetch_one(&pool).await.unwrap();
         sqlx::query("DELETE FROM _sqlx_migrations WHERE version=37").execute(&pool).await.unwrap();
+        assert!(store::verify_restore(&pool).await.is_err(),"later recorded migrations do not make a missing 0037 an earlier schema");
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version>=37").execute(&pool).await.unwrap();
         store::require_no_file_references(&pool).await.unwrap();
         sqlx::query("ALTER TABLE copy_preparation_saved RENAME TO credential_recovery_preparations").execute(&pool).await.unwrap();
         assert!(store::verify_restore(&pool).await.is_err(),"modern table without migration is not an old schema");
         sqlx::query("ALTER TABLE copy_attempt_saved RENAME TO credential_recovery_archive_attempts").execute(&pool).await.unwrap();
         sqlx::query("ALTER TABLE copy_completion_saved RENAME TO credential_recovery_completions").execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO _sqlx_migrations SELECT * FROM jsonb_populate_record(NULL::_sqlx_migrations,$1)").bind(migration).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO _sqlx_migrations SELECT * FROM jsonb_populate_recordset(NULL::_sqlx_migrations,$1)").bind(migrations).execute(&pool).await.unwrap();
         store::verify_restore(&pool).await.unwrap();
         assert_eq!(business(&pool).await,before,"readonly inspection never rewrites originals");
+        println!("credential schema: earlier migration readonly and current catalogue preserved");
         fx.app.shutdown(Duration::from_secs(2)).await;
     }).await;
 }

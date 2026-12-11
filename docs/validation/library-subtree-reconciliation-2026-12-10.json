@@ -1,0 +1,1953 @@
+{
+  "source_sha256": "b3ecd8583640ba15042e1dadef992b2466b979a11ed53e7b7e6909d4420cc4df",
+  "source_base": "fdeb18c60bd09d0411a7b0790b8589e7e8ea04b0",
+  "batch_started": "2026-12-10",
+  "checks": {
+    "regression": {
+      "exit_code": 0,
+      "passed": 1,
+      "ignored": 0,
+      "command": [
+        "cargo",
+        "test",
+        "-p",
+        "vane-server",
+        "--test",
+        "pg_admin",
+        "--locked",
+        "--offline",
+        "library_observation_resumes_exact_pages_and_rejects_cross_page_duplicates",
+        "--",
+        "--ignored",
+        "--test-threads=1",
+        "--nocapture"
+      ],
+      "duration_seconds": 15.06,
+      "source_sha256": "b3ecd8583640ba15042e1dadef992b2466b979a11ed53e7b7e6909d4420cc4df",
+      "log": "/tmp/vane-subtree-gates-regression.log",
+      "log_sha256": "35deb47b3026957bfcf62f25d55e1f9517a2f2087ed389e7423260b4e86fc0bc"
+    },
+    "fmt": {
+      "exit_code": 0,
+      "passed": 0,
+      "ignored": 0,
+      "command": [
+        "cargo",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "duration_seconds": 2.34,
+      "source_sha256": "b3ecd8583640ba15042e1dadef992b2466b979a11ed53e7b7e6909d4420cc4df",
+      "log": "/tmp/vane-subtree-gates-fmt.log",
+      "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "clippy": {
+      "exit_code": 0,
+      "passed": 0,
+      "ignored": 0,
+      "command": [
+        "cargo",
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--locked",
+        "--offline",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "duration_seconds": 310.38,
+      "source_sha256": "b3ecd8583640ba15042e1dadef992b2466b979a11ed53e7b7e6909d4420cc4df",
+      "log": "/tmp/vane-subtree-gates-clippy.log",
+      "log_sha256": "5af0a09f8c3c663565ee4ea51322287074ddcff150957fea4b9576b6cb7e0dbd"
+    },
+    "workspace": {
+      "exit_code": 0,
+      "passed": 692,
+      "ignored": 443,
+      "command": [
+        "cargo",
+        "test",
+        "--workspace",
+        "--locked",
+        "--offline"
+      ],
+      "duration_seconds": 2103.41,
+      "source_sha256": "b3ecd8583640ba15042e1dadef992b2466b979a11ed53e7b7e6909d4420cc4df",
+      "log": "/tmp/vane-subtree-gates-workspace.log",
+      "log_sha256": "02d0ff5c56778996bb951dc722c40851ad200f92145bf33023731875badf7f80"
+    },
+    "production": {
+      "exit_code": 0,
+      "passed": 0,
+      "ignored": 0,
+      "command": [
+        "cargo",
+        "check",
+        "--workspace",
+        "--lib",
+        "--bins",
+        "--locked",
+        "--offline"
+      ],
+      "duration_seconds": 14.82,
+      "source_sha256": "b3ecd8583640ba15042e1dadef992b2466b979a11ed53e7b7e6909d4420cc4df",
+      "log": "/tmp/vane-subtree-gates-production.log",
+      "log_sha256": "461cb34cb6b240e2f952405f14f761def481cf847abdcb2c05f17eef1d4858fe"
+    },
+    "library": {
+      "exit_code": 0,
+      "passed": 64,
+      "ignored": 0,
+      "command": [
+        "cargo",
+        "test",
+        "-p",
+        "vane-server",
+        "--test",
+        "pg_admin",
+        "--locked",
+        "--offline",
+        "library_cases::",
+        "--",
+        "--ignored",
+        "--test-threads=1",
+        "--nocapture"
+      ],
+      "duration_seconds": 749.3,
+      "source_sha256": "b3ecd8583640ba15042e1dadef992b2466b979a11ed53e7b7e6909d4420cc4df",
+      "log": "/tmp/vane-subtree-gates-library.log",
+      "log_sha256": "39014944c313703a5c70ba489ee5375220dd3d6eb80e5272ba7634fbe8190d12"
+    },
+    "recovery": {
+      "exit_code": 0,
+      "passed": 47,
+      "ignored": 0,
+      "command": [
+        "cargo",
+        "test",
+        "-p",
+        "vane-server",
+        "--test",
+        "pg_admin",
+        "--locked",
+        "--offline",
+        "recovery_cases",
+        "--",
+        "--ignored",
+        "--test-threads=1",
+        "--nocapture",
+        "--skip",
+        "paired_backup_three_key_modes",
+        "--skip",
+        "paired_media_three_key_modes"
+      ],
+      "duration_seconds": 364.15,
+      "source_sha256": "b3ecd8583640ba15042e1dadef992b2466b979a11ed53e7b7e6909d4420cc4df",
+      "log": "/tmp/vane-subtree-gates-recovery.log",
+      "log_sha256": "578250d2e051f878fd642cdc79be4680ae8fde8341b73586adcf8ea33ad0bf2e"
+    },
+    "snapshot": {
+      "exit_code": 0,
+      "passed": 1,
+      "ignored": 0,
+      "command": [
+        "cargo",
+        "test",
+        "-p",
+        "vane-server",
+        "--test",
+        "pg_restore_snapshot",
+        "--locked",
+        "--offline",
+        "--",
+        "--ignored",
+        "--test-threads=1",
+        "--nocapture"
+      ],
+      "duration_seconds": 117.1,
+      "source_sha256": "b3ecd8583640ba15042e1dadef992b2466b979a11ed53e7b7e6909d4420cc4df",
+      "log": "/tmp/vane-subtree-gates-snapshot.log",
+      "log_sha256": "2bcec5f6443a3ad574bcc15631b3333b7051c15e3843788f4d2eda5d8475143e"
+    },
+    "python": {
+      "exit_code": 0,
+      "passed": 0,
+      "ignored": 0,
+      "command": [
+        "python3",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "deploy/tests",
+        "-p",
+        "test_*.py",
+        "-v"
+      ],
+      "duration_seconds": 2.53,
+      "source_sha256": "b3ecd8583640ba15042e1dadef992b2466b979a11ed53e7b7e6909d4420cc4df",
+      "log": "/tmp/vane-subtree-gates-python.log",
+      "log_sha256": "e87b2233f7eb578dd0092eed7d233185f5db5a02416b113a44404fa088a88e24"
+    },
+    "docs": {
+      "exit_code": 0,
+      "passed": 0,
+      "ignored": 0,
+      "command": [
+        "python3",
+        "/tmp/vane-docs-check.py"
+      ],
+      "duration_seconds": 0.2,
+      "source_sha256": "b3ecd8583640ba15042e1dadef992b2466b979a11ed53e7b7e6909d4420cc4df",
+      "log": "/tmp/vane-subtree-gates-docs.log",
+      "log_sha256": "87fd05f900cb511ec45f53e6978b7eb0c696fbf17dbf5282b3aa29c8f66adcac"
+    },
+    "diff": {
+      "exit_code": 0,
+      "passed": 0,
+      "ignored": 0,
+      "command": [
+        "git",
+        "diff",
+        "--check"
+      ],
+      "duration_seconds": 0.07,
+      "source_sha256": "b3ecd8583640ba15042e1dadef992b2466b979a11ed53e7b7e6909d4420cc4df",
+      "log": "/tmp/vane-subtree-gates-diff.log",
+      "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  },
+  "serial_validation_order": [
+    "regression",
+    "library",
+    "recovery",
+    "snapshot",
+    "fmt",
+    "clippy",
+    "workspace",
+    "production",
+    "python",
+    "docs",
+    "diff"
+  ],
+  "python_tests_run": 90,
+  "python_skipped": 1,
+  "workspace_doc_test_groups": 11,
+  "workspace_dag_case": "workspace_members_follow_the_declared_dag",
+  "new_subtree_pg_cases": 14,
+  "new_subtree_unit_cases": [
+    "archived_subsets_keep_checked_headers_and_member_identity",
+    "changed_binding_or_cancel_after_probe_does_not_publish_fact",
+    "every_original_id_requires_its_own_missing_fact",
+    "failed_lookup_leaves_the_original_probe_pending",
+    "grace_needs_two_distinct_observations_and_a_day",
+    "media_identity_and_review_budget_cannot_be_aliased",
+    "restored_members_cannot_escape_or_alias_the_known_tree",
+    "slices_resume_without_replaying_recorded_identity_probes"
+  ],
+  "positive_grace_concurrency": {
+    "red": {
+      "exit_code": 101,
+      "command": [
+        "cargo",
+        "test",
+        "-p",
+        "vane-server",
+        "--test",
+        "pg_admin",
+        "--locked",
+        "--offline",
+        "library_cases::subtrees::vanished_subtree_current_positive_resets_grace_and_never_deletes_siblings",
+        "--",
+        "--ignored",
+        "--exact",
+        "--test-threads=1",
+        "--nocapture"
+      ],
+      "source_sha256": "f3b7eb59c8fa9e4d9ef3c204474872cdb8a91be7a9d8cf8c6fd71875dcfed330",
+      "expected_failure_proven": true
+    },
+    "green": {
+      "exit_code": 0,
+      "source_sha256": "37e6872d8dbbdcb4f459e8c03b62215288c0a21b1a28402397a71af6c91032d2",
+      "command": [
+        "cargo",
+        "test",
+        "-p",
+        "vane-server",
+        "--test",
+        "pg_admin",
+        "--locked",
+        "--offline",
+        "library_cases::subtrees::vanished_subtree_current_positive_resets_grace_and_never_deletes_siblings",
+        "--",
+        "--ignored",
+        "--exact",
+        "--test-threads=1",
+        "--nocapture"
+      ],
+      "test_groups": [
+        [
+          "ok",
+          "1",
+          "0",
+          "0"
+        ]
+      ],
+      "two_positive_paths_preservation_markers": 1,
+      "duration_seconds": 1144.26
+    }
+  },
+  "previous_runs": {
+    "first_library_regression": {
+      "source_sha256": "a8c79fc6fcfcfb7c93e5b447e0109126fc317d8911214c205cfbd70799052cc6",
+      "source_base": "fdeb18c60bd09d0411a7b0790b8589e7e8ea04b0",
+      "checks": {
+        "fmt": {
+          "exit_code": 0,
+          "passed": 0,
+          "ignored": 0,
+          "test_groups": [],
+          "command": [
+            "cargo",
+            "fmt",
+            "--all",
+            "--",
+            "--check"
+          ],
+          "duration_seconds": 1.86,
+          "source_sha256": "a8c79fc6fcfcfb7c93e5b447e0109126fc317d8911214c205cfbd70799052cc6"
+        },
+        "clippy": {
+          "exit_code": 0,
+          "passed": 0,
+          "ignored": 0,
+          "test_groups": [],
+          "command": [
+            "cargo",
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--locked",
+            "--offline",
+            "--",
+            "-D",
+            "warnings"
+          ],
+          "duration_seconds": 190.25,
+          "source_sha256": "a8c79fc6fcfcfb7c93e5b447e0109126fc317d8911214c205cfbd70799052cc6"
+        },
+        "workspace": {
+          "exit_code": 0,
+          "passed": 692,
+          "ignored": 443,
+          "test_groups": [
+            [
+              "ok",
+              "62",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "75",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "1",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "14",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "8",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "33"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "2"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "2"
+            ],
+            [
+              "ok",
+              "16",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "42",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "5",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "62",
+              "0",
+              "1"
+            ],
+            [
+              "ok",
+              "31",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "92",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "18",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "7",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "3",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "9",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "24",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "81",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "32",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "14",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "4"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "1"
+            ],
+            [
+              "ok",
+              "2",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "302"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "1"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "1"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "7"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "3"
+            ],
+            [
+              "ok",
+              "2",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "13",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "17",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "36",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "17",
+              "0",
+              "1"
+            ],
+            [
+              "ok",
+              "9",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "19"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "66"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ]
+          ],
+          "command": [
+            "cargo",
+            "test",
+            "--workspace",
+            "--locked",
+            "--offline"
+          ],
+          "duration_seconds": 1788.7,
+          "source_sha256": "a8c79fc6fcfcfb7c93e5b447e0109126fc317d8911214c205cfbd70799052cc6"
+        },
+        "production": {
+          "exit_code": 0,
+          "passed": 0,
+          "ignored": 0,
+          "test_groups": [],
+          "command": [
+            "cargo",
+            "check",
+            "--workspace",
+            "--lib",
+            "--bins",
+            "--locked",
+            "--offline"
+          ],
+          "duration_seconds": 139.95,
+          "source_sha256": "a8c79fc6fcfcfb7c93e5b447e0109126fc317d8911214c205cfbd70799052cc6"
+        },
+        "library": {
+          "exit_code": 101,
+          "passed": 63,
+          "ignored": 0,
+          "test_groups": [
+            [
+              "FAILED",
+              "63",
+              "1",
+              "0"
+            ]
+          ],
+          "command": [
+            "cargo",
+            "test",
+            "-p",
+            "vane-server",
+            "--test",
+            "pg_admin",
+            "--locked",
+            "--offline",
+            "library_cases::",
+            "--",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture"
+          ],
+          "duration_seconds": 914.75,
+          "source_sha256": "a8c79fc6fcfcfb7c93e5b447e0109126fc317d8911214c205cfbd70799052cc6"
+        }
+      },
+      "failed_cases": [
+        "library_cases::library_observation_resumes_exact_pages_and_rejects_cross_page_duplicates"
+      ],
+      "subtree_cases_executed": 14,
+      "log_sha256": "7e1b5a7ed213870e255c67b775f80f244977bcfba79f144bf6bfe3200df3c1c7"
+    },
+    "before_positive_grace_fix": {
+      "source_sha256": "129e6ece37ad09d198fb232c53d80f18935756a5413d76e5976911aa1fd1be4c",
+      "source_base": "fdeb18c60bd09d0411a7b0790b8589e7e8ea04b0",
+      "checks": {
+        "regression": {
+          "exit_code": 0,
+          "passed": 1,
+          "ignored": 0,
+          "test_groups": [
+            [
+              "ok",
+              "1",
+              "0",
+              "0"
+            ]
+          ],
+          "command": [
+            "cargo",
+            "test",
+            "-p",
+            "vane-server",
+            "--test",
+            "pg_admin",
+            "--locked",
+            "--offline",
+            "library_observation_resumes_exact_pages_and_rejects_cross_page_duplicates",
+            "--",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture"
+          ],
+          "duration_seconds": 564.4,
+          "source_sha256": "129e6ece37ad09d198fb232c53d80f18935756a5413d76e5976911aa1fd1be4c"
+        },
+        "fmt": {
+          "exit_code": 0,
+          "passed": 0,
+          "ignored": 0,
+          "test_groups": [],
+          "command": [
+            "cargo",
+            "fmt",
+            "--all",
+            "--",
+            "--check"
+          ],
+          "duration_seconds": 2.03,
+          "source_sha256": "129e6ece37ad09d198fb232c53d80f18935756a5413d76e5976911aa1fd1be4c"
+        },
+        "clippy": {
+          "exit_code": 0,
+          "passed": 0,
+          "ignored": 0,
+          "test_groups": [],
+          "command": [
+            "cargo",
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--locked",
+            "--offline",
+            "--",
+            "-D",
+            "warnings"
+          ],
+          "duration_seconds": 263.62,
+          "source_sha256": "129e6ece37ad09d198fb232c53d80f18935756a5413d76e5976911aa1fd1be4c"
+        },
+        "workspace": {
+          "exit_code": 0,
+          "passed": 692,
+          "ignored": 443,
+          "test_groups": [
+            [
+              "ok",
+              "62",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "75",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "1",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "14",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "8",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "33"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "2"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "2"
+            ],
+            [
+              "ok",
+              "16",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "42",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "5",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "62",
+              "0",
+              "1"
+            ],
+            [
+              "ok",
+              "31",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "92",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "18",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "7",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "3",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "9",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "24",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "81",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "32",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "14",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "4"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "1"
+            ],
+            [
+              "ok",
+              "2",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "302"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "1"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "1"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "7"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "3"
+            ],
+            [
+              "ok",
+              "2",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "13",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "17",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "36",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "17",
+              "0",
+              "1"
+            ],
+            [
+              "ok",
+              "9",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "19"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "66"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ]
+          ],
+          "command": [
+            "cargo",
+            "test",
+            "--workspace",
+            "--locked",
+            "--offline"
+          ],
+          "duration_seconds": 4375.14,
+          "source_sha256": "129e6ece37ad09d198fb232c53d80f18935756a5413d76e5976911aa1fd1be4c"
+        },
+        "production": {
+          "exit_code": 0,
+          "passed": 0,
+          "ignored": 0,
+          "test_groups": [],
+          "command": [
+            "cargo",
+            "check",
+            "--workspace",
+            "--lib",
+            "--bins",
+            "--locked",
+            "--offline"
+          ],
+          "duration_seconds": 358.38,
+          "source_sha256": "129e6ece37ad09d198fb232c53d80f18935756a5413d76e5976911aa1fd1be4c"
+        }
+      }
+    },
+    "stale_presence_fixture": {
+      "source_sha256": "37e6872d8dbbdcb4f459e8c03b62215288c0a21b1a28402397a71af6c91032d2",
+      "source_base": "fdeb18c60bd09d0411a7b0790b8589e7e8ea04b0",
+      "checks": {
+        "regression": {
+          "exit_code": 0,
+          "passed": 1,
+          "ignored": 0,
+          "test_groups": [
+            [
+              "ok",
+              "1",
+              "0",
+              "0"
+            ]
+          ],
+          "command": [
+            "cargo",
+            "test",
+            "-p",
+            "vane-server",
+            "--test",
+            "pg_admin",
+            "--locked",
+            "--offline",
+            "library_observation_resumes_exact_pages_and_rejects_cross_page_duplicates",
+            "--",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture"
+          ],
+          "duration_seconds": 1132.53,
+          "source_sha256": "37e6872d8dbbdcb4f459e8c03b62215288c0a21b1a28402397a71af6c91032d2"
+        },
+        "fmt": {
+          "exit_code": 0,
+          "passed": 0,
+          "ignored": 0,
+          "test_groups": [],
+          "command": [
+            "cargo",
+            "fmt",
+            "--all",
+            "--",
+            "--check"
+          ],
+          "duration_seconds": 1.83,
+          "source_sha256": "37e6872d8dbbdcb4f459e8c03b62215288c0a21b1a28402397a71af6c91032d2"
+        },
+        "clippy": {
+          "exit_code": 0,
+          "passed": 0,
+          "ignored": 0,
+          "test_groups": [],
+          "command": [
+            "cargo",
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--locked",
+            "--offline",
+            "--",
+            "-D",
+            "warnings"
+          ],
+          "duration_seconds": 1440.85,
+          "source_sha256": "37e6872d8dbbdcb4f459e8c03b62215288c0a21b1a28402397a71af6c91032d2"
+        },
+        "workspace": {
+          "exit_code": 0,
+          "passed": 692,
+          "ignored": 443,
+          "test_groups": [
+            [
+              "ok",
+              "62",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "75",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "1",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "14",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "8",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "33"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "2"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "2"
+            ],
+            [
+              "ok",
+              "16",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "42",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "5",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "62",
+              "0",
+              "1"
+            ],
+            [
+              "ok",
+              "31",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "92",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "18",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "7",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "3",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "9",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "24",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "81",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "32",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "14",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "4"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "1"
+            ],
+            [
+              "ok",
+              "2",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "302"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "1"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "1"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "7"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "3"
+            ],
+            [
+              "ok",
+              "2",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "13",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "17",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "36",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "17",
+              "0",
+              "1"
+            ],
+            [
+              "ok",
+              "9",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "19"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "66"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ],
+            [
+              "ok",
+              "0",
+              "0",
+              "0"
+            ]
+          ],
+          "command": [
+            "cargo",
+            "test",
+            "--workspace",
+            "--locked",
+            "--offline"
+          ],
+          "duration_seconds": 6070.77,
+          "source_sha256": "37e6872d8dbbdcb4f459e8c03b62215288c0a21b1a28402397a71af6c91032d2"
+        },
+        "production": {
+          "exit_code": 0,
+          "passed": 0,
+          "ignored": 0,
+          "test_groups": [],
+          "command": [
+            "cargo",
+            "check",
+            "--workspace",
+            "--lib",
+            "--bins",
+            "--locked",
+            "--offline"
+          ],
+          "duration_seconds": 414.69,
+          "source_sha256": "37e6872d8dbbdcb4f459e8c03b62215288c0a21b1a28402397a71af6c91032d2"
+        },
+        "library": {
+          "exit_code": 101,
+          "passed": 63,
+          "ignored": 0,
+          "test_groups": [
+            [
+              "FAILED",
+              "63",
+              "1",
+              "0"
+            ]
+          ],
+          "command": [
+            "cargo",
+            "test",
+            "-p",
+            "vane-server",
+            "--test",
+            "pg_admin",
+            "--locked",
+            "--offline",
+            "library_cases::",
+            "--",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture"
+          ],
+          "duration_seconds": 1225.08,
+          "source_sha256": "37e6872d8dbbdcb4f459e8c03b62215288c0a21b1a28402397a71af6c91032d2"
+        }
+      },
+      "failure": {
+        "case": "library_cases::library_current_presence_resets_grace_with_version_guard_and_keeps_protection",
+        "failed_cases": [
+          "library_cases::library_current_presence_resets_grace_with_version_guard_and_keeps_protection"
+        ],
+        "library_log_sha256": "8bf81616d37fb73fc81c43f086ee09c01fb6b45b6e197fdcaa8feb2a8f9e4f5b",
+        "subtree_cases_executed": 14,
+        "positive_grace_markers": 1
+      }
+    },
+    "recovery_schema_fixture": {
+      "source_sha256": "f34d5d322d0057e79288f557610e62b95788c8d297122f04db073cbd02210304",
+      "source_base": "fdeb18c60bd09d0411a7b0790b8589e7e8ea04b0",
+      "checks": {
+        "regression": {
+          "exit_code": 0,
+          "passed": 1,
+          "ignored": 0,
+          "test_groups": [
+            [
+              "ok",
+              "1",
+              "0",
+              "0"
+            ]
+          ],
+          "command": [
+            "cargo",
+            "test",
+            "-p",
+            "vane-server",
+            "--test",
+            "pg_admin",
+            "--locked",
+            "--offline",
+            "library_observation_resumes_exact_pages_and_rejects_cross_page_duplicates",
+            "--",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture"
+          ],
+          "duration_seconds": 1123.94,
+          "source_sha256": "f34d5d322d0057e79288f557610e62b95788c8d297122f04db073cbd02210304"
+        },
+        "library": {
+          "exit_code": 0,
+          "passed": 64,
+          "ignored": 0,
+          "test_groups": [
+            [
+              "ok",
+              "64",
+              "0",
+              "0"
+            ]
+          ],
+          "command": [
+            "cargo",
+            "test",
+            "-p",
+            "vane-server",
+            "--test",
+            "pg_admin",
+            "--locked",
+            "--offline",
+            "library_cases::",
+            "--",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture"
+          ],
+          "duration_seconds": 939.88,
+          "source_sha256": "f34d5d322d0057e79288f557610e62b95788c8d297122f04db073cbd02210304"
+        },
+        "recovery": {
+          "exit_code": 101,
+          "passed": 46,
+          "ignored": 0,
+          "test_groups": [
+            [
+              "FAILED",
+              "46",
+              "1",
+              "0"
+            ]
+          ],
+          "command": [
+            "cargo",
+            "test",
+            "-p",
+            "vane-server",
+            "--test",
+            "pg_admin",
+            "--locked",
+            "--offline",
+            "recovery_cases",
+            "--",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture",
+            "--skip",
+            "paired_backup_three_key_modes",
+            "--skip",
+            "paired_media_three_key_modes"
+          ],
+          "duration_seconds": 1313.33,
+          "source_sha256": "f34d5d322d0057e79288f557610e62b95788c8d297122f04db073cbd02210304"
+        }
+      },
+      "failure": {
+        "failed_cases": [
+          "recovery_cases::credential_dispositions::recovery_copy_schema_absence_is_readonly_only_for_real_earlier_migrations"
+        ],
+        "recovery_log_sha256": "23f50ee2b262f6dcd5a447ca83c70d82cb9228e67a1c34ff9ae2ed3256cc988e",
+        "reason": "legacy fixture renames migration 0037 to already present 0038"
+      }
+    },
+    "before_snapshot_user_fix": {
+      "source_sha256": "10ef242b30117706b8bb8a1889a5fb1b4d3394d0def8cd5d168dfc40418872cf",
+      "source_base": "fdeb18c60bd09d0411a7b0790b8589e7e8ea04b0",
+      "checks": {
+        "regression": {
+          "exit_code": 0,
+          "passed": 1,
+          "ignored": 0,
+          "test_groups": [
+            [
+              "ok",
+              "1",
+              "0",
+              "0"
+            ]
+          ],
+          "command": [
+            "cargo",
+            "test",
+            "-p",
+            "vane-server",
+            "--test",
+            "pg_admin",
+            "--locked",
+            "--offline",
+            "library_observation_resumes_exact_pages_and_rejects_cross_page_duplicates",
+            "--",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture"
+          ],
+          "duration_seconds": 209.98,
+          "source_sha256": "10ef242b30117706b8bb8a1889a5fb1b4d3394d0def8cd5d168dfc40418872cf"
+        },
+        "library": {
+          "exit_code": 0,
+          "passed": 64,
+          "ignored": 0,
+          "test_groups": [
+            [
+              "ok",
+              "64",
+              "0",
+              "0"
+            ]
+          ],
+          "command": [
+            "cargo",
+            "test",
+            "-p",
+            "vane-server",
+            "--test",
+            "pg_admin",
+            "--locked",
+            "--offline",
+            "library_cases::",
+            "--",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture"
+          ],
+          "duration_seconds": 1469.15,
+          "source_sha256": "10ef242b30117706b8bb8a1889a5fb1b4d3394d0def8cd5d168dfc40418872cf"
+        },
+        "recovery": {
+          "exit_code": 0,
+          "passed": 47,
+          "ignored": 0,
+          "test_groups": [
+            [
+              "ok",
+              "47",
+              "0",
+              "0"
+            ]
+          ],
+          "command": [
+            "cargo",
+            "test",
+            "-p",
+            "vane-server",
+            "--test",
+            "pg_admin",
+            "--locked",
+            "--offline",
+            "recovery_cases",
+            "--",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture",
+            "--skip",
+            "paired_backup_three_key_modes",
+            "--skip",
+            "paired_media_three_key_modes"
+          ],
+          "duration_seconds": 921.88,
+          "source_sha256": "10ef242b30117706b8bb8a1889a5fb1b4d3394d0def8cd5d168dfc40418872cf"
+        },
+        "snapshot": {
+          "exit_code": 101,
+          "passed": 0,
+          "ignored": 0,
+          "test_groups": [
+            [
+              "FAILED",
+              "0",
+              "1",
+              "0"
+            ]
+          ],
+          "command": [
+            "cargo",
+            "test",
+            "-p",
+            "vane-server",
+            "--test",
+            "pg_restore_snapshot",
+            "--locked",
+            "--offline",
+            "--",
+            "--ignored",
+            "--test-threads=1",
+            "--nocapture"
+          ],
+          "duration_seconds": 219.98,
+          "source_sha256": "10ef242b30117706b8bb8a1889a5fb1b4d3394d0def8cd5d168dfc40418872cf"
+        }
+      },
+      "failure": {
+        "failed_cases": [
+          "database_restore_expires_old_proxy_health_and_restart_reloads_restored_routes"
+        ],
+        "snapshot_log_sha256": "07a67e0ee520e4c51384fa9f62cd415c135c6ec4318e39da37734f17becd56a9",
+        "reason": "configured fixture role exists; hardcoded postgres role does not exist",
+        "diagnostic": {
+          "database": "vane_subtree_451583e3bb624b11bfa973f6614e0486",
+          "container": "vane-redesign58-01a25647",
+          "roles": {
+            "current_user": "vane_fixture",
+            "fixture_role_exists": true,
+            "postgres_role_exists": false
+          },
+          "schema_only_dump_probes": {
+            "postgres": {
+              "exit_code": 1,
+              "stderr": "pg_dump: error: connection to server on socket \"/var/run/postgresql/.s.PGSQL.5432\" failed: FATAL:  role \"postgres\" does not exist"
+            },
+            "vane_fixture": {
+              "exit_code": 0,
+              "stderr": ""
+            }
+          },
+          "source_sha256": "10ef242b30117706b8bb8a1889a5fb1b4d3394d0def8cd5d168dfc40418872cf"
+        },
+        "diagnostic_log_sha256": "41d6b996cee4d424d0f9eb4f4b54a654b2e5c0ca92cb04b35651afe85079e86c"
+      },
+      "focused_regression": {
+        "exit_code": 0,
+        "source_sha256": "10ef242b30117706b8bb8a1889a5fb1b4d3394d0def8cd5d168dfc40418872cf",
+        "command": [
+          "cargo",
+          "test",
+          "-p",
+          "vane-server",
+          "--test",
+          "pg_admin",
+          "--locked",
+          "--offline",
+          "--",
+          "--ignored",
+          "--exact",
+          "--test-threads=1",
+          "--nocapture",
+          "library_cases::library_current_presence_resets_grace_with_version_guard_and_keeps_protection",
+          "recovery_cases::credential_dispositions::recovery_copy_schema_absence_is_readonly_only_for_real_earlier_migrations"
+        ],
+        "test_groups": [
+          [
+            "ok",
+            "2",
+            "0",
+            "0"
+          ]
+        ],
+        "named_cases": [
+          "library_cases::library_current_presence_resets_grace_with_version_guard_and_keeps_protection",
+          "recovery_cases::credential_dispositions::recovery_copy_schema_absence_is_readonly_only_for_real_earlier_migrations"
+        ],
+        "positive_protection_marker": 1,
+        "schema_preservation_marker": 1,
+        "duration_seconds": 1072.31,
+        "log": "/tmp/vane-subtree-snapshot-user-before-focused.log",
+        "log_sha256": "5c2be46c26370bf870bceffc08809bb0127b2084516de6d226de18476f732d88"
+      }
+    }
+  },
+  "stale_presence_regression": {
+    "exit_code": 0,
+    "source_sha256": "f34d5d322d0057e79288f557610e62b95788c8d297122f04db073cbd02210304",
+    "command": [
+      "cargo",
+      "test",
+      "-p",
+      "vane-server",
+      "--test",
+      "pg_admin",
+      "--locked",
+      "--offline",
+      "library_cases::library_current_presence_resets_grace_with_version_guard_and_keeps_protection",
+      "--",
+      "--ignored",
+      "--exact",
+      "--test-threads=1",
+      "--nocapture"
+    ],
+    "test_groups": [
+      [
+        "ok",
+        "1",
+        "0",
+        "0"
+      ]
+    ],
+    "protection_marker": 1,
+    "duration_seconds": 1024.86,
+    "log": "/tmp/vane-subtree-stale-presence-green.log",
+    "log_sha256": "a008c0b1270048dd62c9da5d1c126f668e2f11db0248cf53da82af8055bfefac"
+  },
+  "focused_recovery_schema_regression": {
+    "exit_code": 0,
+    "source_sha256": "b3ecd8583640ba15042e1dadef992b2466b979a11ed53e7b7e6909d4420cc4df",
+    "command": [
+      "cargo",
+      "test",
+      "-p",
+      "vane-server",
+      "--test",
+      "pg_admin",
+      "--locked",
+      "--offline",
+      "--",
+      "--ignored",
+      "--exact",
+      "--test-threads=1",
+      "--nocapture",
+      "library_cases::library_current_presence_resets_grace_with_version_guard_and_keeps_protection",
+      "recovery_cases::credential_dispositions::recovery_copy_schema_absence_is_readonly_only_for_real_earlier_migrations"
+    ],
+    "test_groups": [
+      [
+        "ok",
+        "2",
+        "0",
+        "0"
+      ]
+    ],
+    "named_cases": [
+      "library_cases::library_current_presence_resets_grace_with_version_guard_and_keeps_protection",
+      "recovery_cases::credential_dispositions::recovery_copy_schema_absence_is_readonly_only_for_real_earlier_migrations"
+    ],
+    "duration_seconds": 38.4,
+    "log": "/tmp/vane-subtree-recovery-schema-green.log",
+    "log_sha256": "b1d2957342b8c2bb090d332fd08eb7d29d77f0b31eb6bd5a4b6251bfa1378e55",
+    "positive_protection_marker": 1,
+    "schema_preservation_marker": 1
+  },
+  "native_snapshot_user_regression": {
+    "exit_code": 0,
+    "source_sha256": "b3ecd8583640ba15042e1dadef992b2466b979a11ed53e7b7e6909d4420cc4df",
+    "command": [
+      "cargo",
+      "test",
+      "-p",
+      "vane-server",
+      "--test",
+      "pg_restore_snapshot",
+      "--locked",
+      "--offline",
+      "--",
+      "--ignored",
+      "--test-threads=1",
+      "--nocapture"
+    ],
+    "test_groups": [
+      [
+        "ok",
+        "1",
+        "0",
+        "0"
+      ]
+    ],
+    "named_cases": [
+      "database_restore_expires_old_proxy_health_and_restart_reloads_restored_routes"
+    ],
+    "duration_seconds": 354.24,
+    "log": "/tmp/vane-subtree-snapshot-user-green.log",
+    "log_sha256": "e2124ca484d30d0c557e20222d474c36891fe1beec8965275989158a988b2393",
+    "preservation_marker": 1
+  },
+  "native_restore_state_preservation_markers": 1,
+  "document_links": {
+    "files": 122,
+    "local_links_checked": 1330,
+    "anchor_links_checked": 256,
+    "errors": []
+  }
+}

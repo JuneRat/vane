@@ -26,7 +26,7 @@ R1 的接口、模块和数据映射见[持久入库请求](library-requests.md)
 任务/规则退役、历史明细保留、无在途终止以及未知写入的完整动作前后布局核验与人工处置已接入本地实现。完整 R3 还需完成：
 
 - Open115 已完成官方正文与真实只读正向/不确定响应核验，详见[当前 ID 协议记录](library-reconciliation.md#当前-id-查询协议记录)；已完成[专用新样本的全状态对照](library-reconciliation.md#专用样本受控对照2026-12-10)；仍缺有效第二账号/不可访问范围与完整延迟对照，尚不能确认 Missing。430004 与成功空 data 均继续 Unknown，实际自动 unlink 继续关闭。
-- 对消失目录核对子树、执行宽限与处置，不以父目录缺失直接推断全部后代可删除。
+- [消失目录已知子树核对](library-reconciliation.md#消失目录的已知子树核对)已完成本地实现、完整门禁与隔离数据库恢复验证，新固定候选正在制作；不以父目录缺失推断后代 Missing。
 - 未知 mkdir/move/rename 已支持完整动作前后布局的只读核验及明确终止；move/rename 增加[原文件当前位置](organizer-disposition.md#原文件的当前位置核验)的有限范围受检模式；mkdir 增加[原创建目录的当前名称](organizer-disposition.md#原创建目录的当前名称核验)，只接受明确身份、原父目录内且为空的目录；新增[受检目录当前位置](organizer-disposition.md#原创建目录的受检当前位置)，只接受原完整扫描父范围或 VERIFIED 创建目录内的明确空目录；[有限非空内容](organizer-disposition.md#原创建目录的有限非空内容)只接受原位置及原计划明确移入的文件子集。未遍历归档子树、任意额外内容或新增目录、内容/其他对象变化、目录身份无法确认或原绑定失效时继续保护，任意偏离布局的修复处置仍待扩展。
 - 旧备份恢复已支持显式离线准备、持久保护、当前绑定核验与确认开放；本地意向已支持[逐条强指纹核验与明确登记处置](recovery-admission.md#未决本地意向的逐条核验与处置)，可确认的父路径阻挡已接入[受检登记结算](validation/recovery-parent-obstacles-2026-12-10.md)，不可读目录和无法确认身份的意向继续保护。凭据已有本代次授权、逐账号只读核验及[0037 持久复制审计](credential-journal-disposition.md#已接入的持久审计)；Journal catalogue 文件核验、历史文件保护及受检内存结算端口已接入；复制与结算应用服务已贯通持久登记、EXCL 复制/fsync、完成 CAS 和终态接续，本批验证见[复制执行记录](validation/recovery-credential-execution-2026-12-10.md)。[API/CLI/控制台阶段管理](credential-journal-disposition.md#管理处置入口)已完成本地实现与验证；[三种密钥成套还原](validation/recovery-paired-restore-2026-12-10.md)和[有限布局处置的当前候选](validation/recovery-current-directory-location-candidate-2026-12-10.md)已完成本地隔离验证，配套媒体根实际重建与本地意向/凭据联合接续也已完成[三密钥隔离验证](validation/recovery-paired-media-2026-12-10.md)；原 pending/tmp 与未完成准备在结算前继续阻断。当前不自动识别任意手工数据库回拨，实际恢复必须按[恢复顺序](recovery-admission.md#恢复顺序)操作。
 - [可配置后台份额、网盘总量/分类限流及整理等待/未决上限](resource-admission.md)已接入；[目标规模离线基线](capacity-baseline.md)已记录大目录、全量物化和刷库键增长，线性内存边界仍保留。
@@ -667,3 +667,8 @@ fmt、完整 Clippy、无 test-hooks 生产目标通过；工作区 678 项通�
 ## 后续协议：Missing 专用样本
 
 2026-12-10：在本地 `vane-e2e` 中只新建本轮样本，文件副本与空目录完成存在、改名、移动、回收、还原、再次回收、单记录永久删除及延迟详情对照；17 个写回执、16 次详情观察，原根 10 个成员的受检字段保持，账号一致。回收记录按新记录、类型、父目录、随机名与文件大小关联，原对象 ID 与 tid 分开使用。混合回收站元数据解码在任何写入前修正，文件改名后缀差异已只读确认并接续，未重发改名；归档工具 16 项离线 Mock 通过，相关三工具共 38 项通过。结论与限制见[协议记录](library-reconciliation.md#专用样本受控对照2026-12-10)。用户暂不提供第二账号，权限及完整延迟对照未覆盖；430004/成功空 data 继续 Unknown，自动 unlink 未开放，消失目录子树与性能/NAS 仍待后续。真实实例未切换。
+
+
+## 后续自动收敛：消失目录已知子树
+
+2026-12-10：专用样本批次 `fdeb18c` 后，迁移 0038 已接入固定已知子树、逐 ID 事实及每片 4 次查询的原请求接续。全成员明确 Missing 后才扩展本地清理范围，仍遵守独立观察/24 小时、双预算、100 项窗口、原根/文件最新查询和受管指纹。完整 Rust 门禁通过，工作区 692 成功/443 默认忽略、11 组 doc-tests；完整 library 64 项（含新增子树 14 项）、恢复 47 项和实际 pg_dump/pg_restore 1 项全部通过。取消、重启、版本变化、外来内容、归档和原事实恢复均已验证，正在制作新的固定候选；源码指纹、实际结果与失败轮次见[本批记录](validation/library-subtree-reconciliation-2026-12-10.md)。真实实例未切换，Open115 430004/空 data 继续 Unknown，自动 unlink 仍未开放。性能/NAS 继续后置。

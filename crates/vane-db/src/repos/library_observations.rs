@@ -163,6 +163,10 @@ pub async fn prune_details(pool: &PgPool, days: u32, count: u32) -> Result<u64, 
     if days == 0 && count == 0 {
         return Ok(0);
     }
+    let trimmed = super::library_subtrees::prune(pool, days, count).await?;
+    if trimmed > 0 {
+        return Ok(trimmed);
+    }
     let mut tx = pool.begin().await?;
     let saved: Option<Observation> = sqlx::query_as("WITH ranked AS (
         SELECT q.id,row_number() OVER(PARTITION BY q.task_id ORDER BY o.completed_at DESC,q.id DESC) AS rank
@@ -173,6 +177,7 @@ pub async fn prune_details(pool: &PgPool, days: u32, count: u32) -> Result<u64, 
         AND (($1>0 AND o.completed_at<NOW()-make_interval(days=>$1)) OR ($2>0 AND k.rank>$2))
         AND NOT EXISTS(SELECT 1 FROM library_coverage c WHERE c.request_id=q.id)
         AND NOT EXISTS(SELECT 1 FROM library_missing m WHERE m.last_observation_id=q.id)
+        AND NOT EXISTS(SELECT 1 FROM library_subtree_reviews t WHERE t.request_id=q.id AND t.state<>'archived')
         AND NOT EXISTS(SELECT 1 FROM pending_deletes p WHERE p.sync_run_id=q.id)
         AND (o.details_archived_at IS NULL OR EXISTS(SELECT 1 FROM library_observation_objects p WHERE p.request_id=q.id))
         ORDER BY o.completed_at,o.request_id LIMIT 1 FOR UPDATE OF o,q,r SKIP LOCKED")
@@ -360,14 +365,14 @@ pub async fn record_presence(
     let version = i64::try_from(version).map_err(|_| DbError::invariant("version overflow"))?;
     let seq = i64::try_from(seq).map_err(|_| DbError::invariant("sequence overflow"))?;
     let mut tx = pool.begin().await?;
-    let changed = sqlx::query("UPDATE media_files SET last_seen_run_seq=$2,last_seen_at=now(),missing_scans=0,row_version=row_version+1,updated_at=now() WHERE id=$1 AND row_version=$3 AND last_seen_run_seq<=$2")
-        .bind(id.as_uuid()).bind(seq).bind(version).execute(&mut *tx).await?.rows_affected();
-    if changed > 0 {
-        sqlx::query("DELETE FROM library_missing WHERE media_file_id=$1")
-            .bind(id.as_uuid())
-            .execute(&mut *tx)
-            .await?;
-    }
+    sqlx::query("UPDATE media_files SET last_seen_run_seq=$2,last_seen_at=now(),missing_scans=0,row_version=row_version+1,updated_at=now() WHERE id=$1 AND row_version=$3 AND last_seen_run_seq<=$2")
+        .bind(id.as_uuid()).bind(seq).bind(version).execute(&mut *tx).await?;
+    // A positive original-ID fact invalidates derived grace even when a
+    // concurrent registration edit prevents its row CAS from matching.
+    sqlx::query("DELETE FROM library_missing WHERE media_file_id=$1")
+        .bind(id.as_uuid())
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -402,6 +407,7 @@ pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
     if !exists {
         return Ok(0);
     }
+    super::library_subtrees::verify_restore(pool).await?;
     let has_archive: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='library_observations' AND column_name='details_archived_at')").fetch_one(pool).await?;
     let archive_validation = if has_archive {
         "(o.details_archived_at IS NULL AND o.next_offset<>(SELECT count(*) FROM library_observation_objects p WHERE p.request_id=o.request_id)) OR (o.details_archived_at IS NOT NULL AND (o.state<>'complete' OR q.status<>'succeeded' OR r.status<>'COMPLETED' OR r.finished_at IS NULL OR o.next_offset<(SELECT count(*) FROM library_observation_objects p WHERE p.request_id=o.request_id) OR EXISTS(SELECT 1 FROM library_coverage c WHERE c.request_id=o.request_id) OR EXISTS(SELECT 1 FROM library_missing m WHERE m.last_observation_id=o.request_id)))"

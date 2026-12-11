@@ -1,6 +1,6 @@
 # 数据库与凭据数据盘成套备份
 
-2026-12-10，本地原型工具增量。用于包含 0037 凭据准备、复制尝试或完成回执的部署；完整恢复和候选镜像演练的状态见[项目状态](status.md)。原媒体目录仍需独立快照。
+2026-12-10，本地原型工具增量。支持包含 0037 凭据回执与 0038 已知子树核对的部署；完整恢复和候选镜像演练的状态见[项目状态](status.md)。原媒体目录仍需独立快照。
 
 ## 输入与停写范围
 
@@ -24,6 +24,7 @@ python3 deploy/backup.py drill /private/backups/vane-backup-... \
 
 - `format: 2`、密钥模式、dump SHA-256 和 `recovery_preparation_required: true`。
 - 同一 PostgreSQL export snapshot 中的迁移校验和、业务数量，以及 0037 三类回执的 ID、账号、epoch、准备/最终尝试引用、ordinal、review_hash 和 snapshot_hash。dump 使用该 export snapshot，不分别查询不同时点的引用。
+- 0038 的子树 review/member 库存；实际 dump 保留固定范围、原请求、版本、逐 ID 事实/时间及未完成进度。drill 按还原库的迁移检查库存，清单遗漏或数量不符拒绝；只读 verifier 独立校验身份和范围。
 - 每个 `/data` 子项的相对路径、普通文件/目录类型和原权限模式；普通文件额外记录字符串字节数及完整 SHA-256。原 pending/tmp、空/部分/完整尝试、其他普通文件及空目录全部复制，不按文件名或完成状态筛掉恢复证据。
 
 复制固定源与目标目录 fd，子项使用 NOFOLLOW；文件使用 NONBLOCK 和 EXCL，避免链接或特殊文件替代与覆盖。最终根不跟随软链接，但根路径的祖先可以使用系统目录别名。拒绝软链接、硬链接、FIFO 等特殊项，以及超过 16384 项或 64 层的树。文件按 1 MiB 分块读取；清单最大 64 MiB。`/data` 应保持凭据/配置范围，媒体树使用独立快照。
