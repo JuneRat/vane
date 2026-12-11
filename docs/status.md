@@ -47,6 +47,8 @@ R1 的接口、模块和数据映射见[持久入库请求](library-requests.md)
 
 2026-12-12 补齐[同目录多视频/字幕的整理入库交接](validation/organizer-multi-video-handoff-2026-12-12.md)：原规则和执行器完成 9 次离线 Mock 写请求，一个归档目录交接一个原 ID 请求/运行，物化两份不同播放身份 STRM 和两份经大小/SHA1 核验的字幕，杂项及非受管文件保持，两媒体实例分别产生 pending 刷新意向，重复 dispatch 不新增工作。仅增加测试与现行说明，完整 fmt/Clippy/工作区 711 项和整理专项 8 项通过；真实多视频/字幕写入未扩大授权，实际媒体发现另见前段。
 
+2026-12-12 完成[当前多 proxy 覆盖与双进程重启](validation/proxy-node-restart-2026-12-12.md)：复用 R2 scope/generation、缓存、撤销和原恢复证据，在当前 HTTP 用例补充两个独立 proxy 二进制的启动、关闭和重启；core HTTP 状态重建后，各节点重新获取当前范围，各自 302、跨节点 404，原授权代次保持，已热 CDN 缓存不扩大授权。完整 Rust 门禁及节点专项 2 项通过，真实节点授权和媒体绑定未改；不写成整个 core 操作系统进程或 NAS 实际多节点恢复验收。
+
 ## R3 当前剩余范围
 
 [非空创建目录的有限受检处置](organizer-disposition.md#原创建目录的有限非空内容)已完成本地实现与验证，范围限原计划文件子集；v5 的[新固定镜像恢复矩阵](validation/recovery-current-directory-contents-candidate-2026-12-10.md)已完成，18 执行/12 处置及三密钥恢复通过。源码、门禁与隔离回归见[本批记录](validation/organizer-current-directory-contents-2026-12-10.md)。

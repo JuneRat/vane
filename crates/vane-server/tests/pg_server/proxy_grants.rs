@@ -1,4 +1,5 @@
 use super::*;
+use std::process::{Command, Stdio};
 use vane_core::{
     config::{ConfigLayer, ProxyBootstrapConfig},
     entity::UpstreamUrl,
@@ -50,6 +51,109 @@ async fn mounted_media(key: &str) -> MockServer {
             .await;
     }
     media
+}
+
+struct ProxyProcess {
+    child: std::process::Child,
+    play: String,
+    health: String,
+}
+impl Drop for ProxyProcess {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl ProxyProcess {
+    fn start(core: &str, node: &str, token: &str, config: &std::path::Path) -> Self {
+        let address = || {
+            std::net::TcpListener::bind("127.0.0.1:0")
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .to_string()
+        };
+        let play = address();
+        let health = address();
+        let child = Command::new(env!("CARGO_BIN_EXE_vane"))
+            .args([
+                "proxy",
+                "--config",
+                config.to_str().unwrap(),
+                "--core-url",
+                core,
+                "--sidecar-token",
+                token,
+                "--node-id",
+                node,
+                "--proxy-listen",
+                &play,
+                "--metrics-listen",
+                &health,
+                "--sidecar-poll-secs",
+                "1",
+            ])
+            .env_clear()
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        Self {
+            child,
+            play,
+            health,
+        }
+    }
+    async fn ready(&mut self, client: &reqwest::Client) {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                assert!(
+                    self.child.try_wait().unwrap().is_none(),
+                    "isolated proxy exited"
+                );
+                if client
+                    .get(format!("http://{}/healthz", self.health))
+                    .send()
+                    .await
+                    .is_ok_and(|response| response.status() == 200)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+}
+
+async fn process_routes(client: &reqwest::Client, proxies: &mut [ProxyProcess]) {
+    for (index, proxy) in proxies.iter_mut().enumerate() {
+        proxy.ready(client).await;
+        for (host, status) in [(index, 302), (1 - index, 404)] {
+            let response = client
+                .get(format!(
+                    "http://{}/emby/Videos/42/stream?Static=true&MediaSourceId=ms",
+                    proxy.play
+                ))
+                .header("host", format!("media-{host}.fixture"))
+                .header("x-emby-token", "allowed")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                status,
+                "each process must reload only its persisted scope"
+            );
+            if status == 302 {
+                assert_eq!(
+                    response.headers()["location"],
+                    "https://cdn.example/granted"
+                );
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -151,7 +255,7 @@ async fn exercise(pool: &PgPool) {
             vane_server::app::load_server_table(pool, &key)
                 .await
                 .unwrap(),
-            resolver,
+            resolver.clone(),
         )
         .unwrap(),
     );
@@ -352,11 +456,73 @@ async fn exercise(pool: &PgPool) {
     fresh.resolve(request(0)).await.unwrap();
     for worker in edge_workers {
         worker.abort();
+        let _ = worker.await;
     }
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("proxy.toml");
+    std::fs::write(&config, "").unwrap();
+    let process_tokens = ["rotated-fixture", secrets[1]];
+    let grant_state: Vec<(String, bool, i64)> =
+        sqlx::query_as("SELECT node_id,enabled,generation FROM proxy_grants ORDER BY node_id")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    let mut processes: Vec<_> = (0..2)
+        .map(|i| ProxyProcess::start(&url, nodes[i].as_str(), process_tokens[i], &config))
+        .collect();
+    process_routes(&client, &mut processes).await;
+    let cached_calls = driver.download_calls().len();
+    drop(processes);
     serving.abort();
     let _ = serving.await;
     assert!(
         fresh.resolve(request(0)).await.is_err(),
         "core outage is controlled failure"
     );
+    // Rebuild the core HTTP state from committed bindings and restart both
+    // independent proxy binaries. The existing restore drill covers dump/restore.
+    let restarted = Arc::new(
+        ProxyState::new(
+            ProxyConfig {
+                internal_bases: vec![InternalBase::new("http://core.fixture:19798").unwrap()],
+                ..Default::default()
+            },
+            vane_server::app::load_server_table(pool, &key)
+                .await
+                .unwrap(),
+            resolver,
+        )
+        .unwrap(),
+    );
+    let api = CoreSidecar::with_grants(
+        restarted,
+        pool.clone(),
+        Arc::new(vane_server::nodes::NodeRegistry::default()),
+        vane_server::logs::LogStore::new(NodeId::new("core").unwrap()),
+    );
+    let listener = tokio::net::TcpListener::bind(url.trim_start_matches("http://"))
+        .await
+        .unwrap();
+    let serving = tokio::spawn(async move { axum::serve(listener, api.router()).await.unwrap() });
+    let mut processes: Vec<_> = (0..2)
+        .map(|i| ProxyProcess::start(&url, nodes[i].as_str(), process_tokens[i], &config))
+        .collect();
+    process_routes(&client, &mut processes).await;
+    let after: Vec<(String, bool, i64)> =
+        sqlx::query_as("SELECT node_id,enabled,generation FROM proxy_grants ORDER BY node_id")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        after, grant_state,
+        "restart must not regenerate or widen grants"
+    );
+    assert_eq!(
+        driver.download_calls().len(),
+        cached_calls,
+        "restarted proxies still use the core CDN cache"
+    );
+    drop(processes);
+    serving.abort();
+    let _ = serving.await;
 }

@@ -1,6 +1,6 @@
 # Proxy 独立授权（R2）
 
-日期：2026-12-07。适用范围：本地原型增量与迁移 `0024`，尚未发布部署。验证结果见[项目状态](status.md)，产品隔离目标见[重设计方案](prototype-architecture-redesign.md#7-多-proxy-与内容隔离)。
+更新日期：2026-12-12。适用范围：本地原型与迁移 `0024`；本地实例已按明确方案切换，其他实际环境仍按具名部署范围执行。验证结果见[项目状态](status.md)，当前覆盖与双 proxy 进程重启见[本轮核查](validation/proxy-node-restart-2026-12-12.md)，产品隔离目标见[重设计方案](prototype-architecture-redesign.md#7-多-proxy-与内容隔离)。
 
 ## 节点身份与管理接口
 
