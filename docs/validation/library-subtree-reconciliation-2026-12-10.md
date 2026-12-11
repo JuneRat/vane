@@ -1,6 +1,6 @@
 # 消失目录已知子树核对验证
 
-日期：2026-12-10。本批基于专用 Missing 实验 `fdeb18c`，新增迁移 0038；行为见[子树契约](../library-reconciliation.md#消失目录的已知子树核对)。本地实现、完整门禁与隔离数据库恢复验证已完成；新固定候选另行记录，不计真实实例切换。
+批次起始日期：2026-12-10；收尾日期：2026-12-11。本批基于专用 Missing 实验 `fdeb18c`，新增迁移 0038；行为见[子树契约](../library-reconciliation.md#消失目录的已知子树核对)。本地实现、完整门禁与隔离数据库恢复验证已完成；新固定候选已完成[本批实际恢复验证](recovery-library-subtree-candidate-2026-12-10.md)，不计真实实例切换。
 
 ## 固定范围与实现
 
@@ -72,7 +72,7 @@ cargo test -p vane-server --test pg_admin --locked --offline recovery_cases -- -
 cargo test -p vane-server --test pg_restore_snapshot --locked --offline -- --ignored --test-threads=1 --nocapture
 ```
 
-完整日志为 `/tmp/vane-subtree-gates-{regression,fmt,clippy,workspace,production,library,recovery,snapshot,python,docs,diff}.log`，结果为 `/tmp/vane-subtree-final-gates-results.json`。固定镜像尚在制作，不能将旧 `9e07466` 的恢复矩阵改记为本批镜像结果。
+完整日志为 `/tmp/vane-subtree-gates-{regression,fmt,clippy,workspace,production,library,recovery,snapshot,python,docs,diff}.log`，结果为 `/tmp/vane-subtree-final-gates-results.json`。固定候选已完成[实际镜像验证](recovery-library-subtree-candidate-2026-12-10.md)，旧 `9e07466` 的完整恢复矩阵继续保留原范围。
 
 ## 保留边界
 

@@ -1949,5 +1949,12 @@
     "local_links_checked": 1330,
     "anchor_links_checked": 256,
     "errors": []
+  },
+  "batch_completed": "2026-12-11",
+  "closeout_document_links": {
+    "files": 123,
+    "local_links_checked": 1339,
+    "anchor_links_checked": 258,
+    "errors": []
   }
 }

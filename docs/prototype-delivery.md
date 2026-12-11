@@ -1,6 +1,6 @@
 # 原型替换与真实实例切换方案
 
-2026-12-10。接续路线第 8 项的本地隔离交付已完成；真实实例尚未切换。当前候选源码为 `9e07466`，包含本地意向、凭据管理、成套备份、整体根身份、独立恢复管理入口、父路径阻挡、文件当前位置、目录当前名称、受检目录当前位置与有限非空内容处置增量；镜像 ID、架构、版本及结果在[当前候选验证](validation/recovery-current-directory-contents-candidate-2026-12-10.md)固定。早期 `fbf2924` 的第 8 项结果保留为[原隔离验证](validation/redesign-delivery.md)。源码完成不代表 NAS、真实网盘/CDN、播放器解码、容量或完整 R3 已验收。
+2026-12-10 批次。接续路线第 8 项的本地隔离交付已完成；真实实例尚未切换。当前候选源码为 `62c9c88`，包含本地意向、凭据管理、成套备份、整体根身份、恢复管理、有限布局处置与迁移 0038 已知子树核对；镜像身份及本批实际恢复范围在[当前候选验证](validation/recovery-library-subtree-candidate-2026-12-10.md)固定。早期第 8 项与 `9e07466` 的完整 v5 矩阵保留原范围。源码完成不代表 NAS、真实网盘/CDN、播放器解码、容量或完整 R3 已验收。
 
 ## 对象与不变范围
 
@@ -71,7 +71,7 @@
 
 ## 恢复增量与当前候选
 
-早期 `fbf2924` 候选只覆盖迁移至 0034 的第 8 项隔离交付；其验收仍见[原交付记录](validation/redesign-delivery.md)。当前候选源码 `9e0746678f9d9b754c8d62c9abc32f081bd078ca`，arm64 镜像 ID `sha256:5b53a3b8406e9619877aaca13d9434f6c6065ccfc678f4f96ee0ecc2d6817d18`，包含 0035–0037、显式新 restore-id、本地意向处置、凭据核验/复制/结算管理、成套备份、整体根身份、独立管理入口、父路径阻挡、原文件当前位置、原创建目录当前名称、受检当前位置与有限非空内容核验。干净归档、两任务构建配方、完整 Rust 门禁、实际 Compose/HTTP 资产与同一固定 ID 的完整矩阵见[当前候选验证](validation/recovery-current-directory-contents-candidate-2026-12-10.md)：备份还原 4 项、六 schema 升级/重启、三密钥凭据 12 场景和媒体 3 场景通过，真实退出码均为 0；18 个整理执行、12 份无在途/受检处置、v1/v2/v3/v4/v5 核验证据和损坏拒绝经过实际还原。前代 `806a241` 的 v1–v4 证据保留在[目录位置候选](validation/recovery-current-directory-location-candidate-2026-12-10.md)；`cca779d` 证据保留在[前代候选验证](validation/recovery-current-location-candidate-2026-12-10.md)，不改记为新候选结果；更早结果仍保留原范围。这仍是本地未发布候选，不替换真实实例或公开 RC8。
+早期 `fbf2924` 的第 8 项验收保留在[原交付记录](validation/redesign-delivery.md)。当前源码 `62c9c880df7a52d7652f11069ebbeb221c3094a9`，arm64 镜像 ID `sha256:37138bd410b2b26fbd8ca411c4ed5e968aa1f284ae222a93f5b2e43e9ee3264f`，包含 0035–0038、显式 restore-id、本地意向/凭据恢复管理、原根身份、父路径阻挡及 v1–v5 有限布局处置和已知子树核对。干净归档、两任务构建配方、完整 Rust 门禁、本批实际 Compose/HTTP 资产与三密钥四态子树还原全部通过，见[当前候选验证](validation/recovery-library-subtree-candidate-2026-12-10.md)。本批实际镜像范围为上述受影响链路；六旧 schema、18 整理执行/12 处置、三密钥凭据 12 场景和媒体 3 场景的完整旧矩阵仍属于 `9e07466`，见[原 v5 候选](validation/recovery-current-directory-contents-candidate-2026-12-10.md)，不改记为本镜像结果。更早候选证据仍保留原范围。这仍是本地未发布候选，真实实例尚未替换。
 
 | 恢复增量 | 契约与证据 |
 | --- | --- |

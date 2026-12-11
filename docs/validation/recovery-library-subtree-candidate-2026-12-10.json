@@ -1,0 +1,100 @@
+{
+  "batch_started": "2026-12-10",
+  "fixed_input": {
+    "revision": "62c9c880df7a52d7652f11069ebbeb221c3094a9",
+    "image": "vane:recovery-subtree-final-62c9c880df7a",
+    "image_id": "sha256:37138bd410b2b26fbd8ca411c4ed5e968aa1f284ae222a93f5b2e43e9ee3264f",
+    "architecture": "arm64",
+    "version": "vane 0.4.0-rc.8 (62c9c880df7a52d7652f11069ebbeb221c3094a9)",
+    "revision_label": "62c9c880df7a52d7652f11069ebbeb221c3094a9",
+    "source_sha256": "b3ecd8583640ba15042e1dadef992b2466b979a11ed53e7b7e6909d4420cc4df",
+    "archive_sha256": "ecbb30814c4116b24895bd2128c3ddcb03f792923daf75a5c66701626e742775",
+    "dockerfile_sha256": "5638232c6863052609c6d1ad29c216eae44a1e6b2c3ccb0514121e23ac5da8bc",
+    "actual_recipe_sha256": "221e8861b3e2087d2ad8203e895f43a0bedb290c9ab76adaf0a41213edd4b7f8",
+    "asset_sha256": "12e2976c937bfdfccb91f6b509ec3a04ec080657c8150169c8f1971e9c6f61eb",
+    "exit_code": 0,
+    "duration_seconds": 328.16
+  },
+  "runtime": {
+    "exit_code": 0,
+    "tests_run": 1,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0,
+    "served_assets": [
+      {
+        "project": "vane-role-drill-2da2f52997d3",
+        "url": "http://vane:19799/assets/app.js",
+        "sha256": "12e2976c937bfdfccb91f6b509ec3a04ec080657c8150169c8f1971e9c6f61eb",
+        "size": 600358
+      }
+    ],
+    "duration_seconds": 18.57,
+    "source_sha256": "b3ecd8583640ba15042e1dadef992b2466b979a11ed53e7b7e6909d4420cc4df"
+  },
+  "backup": {
+    "exit_code": 0,
+    "test_groups": [
+      [
+        "ok",
+        "1",
+        "0",
+        "0"
+      ]
+    ],
+    "subtree_state_preservation_markers": 3,
+    "key_modes": [
+      "file",
+      "env",
+      "passphrase"
+    ],
+    "command": [
+      "cargo",
+      "test",
+      "-p",
+      "vane-server",
+      "--test",
+      "backup_drill",
+      "--locked",
+      "--offline",
+      "three_key_modes_restore_real_records_without_running_jobs",
+      "--",
+      "--ignored",
+      "--test-threads=1",
+      "--nocapture"
+    ],
+    "duration_seconds": 116.69,
+    "source_sha256": "b3ecd8583640ba15042e1dadef992b2466b979a11ed53e7b7e6909d4420cc4df"
+  },
+  "raw_logs": {
+    "build": {
+      "path": "/tmp/vane-subtree-final-build.log",
+      "sha256": "133e5b13acccb0a4d031c16e925ecce79f71ce50a9edafbe509c49f711631e34"
+    },
+    "backup": {
+      "path": "/tmp/vane-subtree-final-backup.log",
+      "sha256": "4d0c0e2b97933733ef37a0f5a6bef03572e5993448f6d678cc9f0b4fe0a6177d"
+    }
+  },
+  "batch_completed": "2026-12-11",
+  "closeout_document_links": {
+    "files": 123,
+    "local_links_checked": 1339,
+    "anchor_links_checked": 258,
+    "errors": []
+  },
+  "cleanup": {
+    "exit_code": 0,
+    "database": "vane_subtree_451583e3bb624b11bfa973f6614e0486",
+    "database_absent": true,
+    "removed": true,
+    "shared_fixture_container": "vane-redesign58-01a25647",
+    "shared_fixture_container_running": true
+  },
+  "isolated_compose_projects_absent": [
+    "vane-test-01a262a389fc7681987144ab3d143d00",
+    "vane-test-01a262a3d8897656b4e09e28d0453309",
+    "vane-test-01a262a4205d7780974a9bf6f1344876",
+    "vane-role-drill-2da2f52997d3"
+  ]
+}
