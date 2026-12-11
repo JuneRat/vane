@@ -96,8 +96,8 @@ pub struct App {
     pub drivers: DriverRegistry,
     /// Three-channel quota governor + dual-domain breakers, shared by the
     /// sync engine and the link resolver (§5.3). Admin API quota changes go
-    /// straight in; snapshots flush to `account_quota_states` every few
-    /// seconds and on state changes.
+    /// straight in; ordinary snapshots flush to `account_quota_states` every
+    /// 30 seconds, independently of cooldown persistence.
     pub governor: Arc<QuotaGovernor>,
     pub(crate) tokens: Arc<TokenOrchestrator>,
     /// Shared upstream quota, retry, auth recovery and cooldown service.
@@ -451,38 +451,26 @@ impl App {
         Ok(app)
     }
 
-    /// Snapshot flush loop (§5.3 "异步周期/状态跳变落库"): every few seconds
-    /// the governor's dirty accounts are written to
-    /// `account_quota_states.window_snapshot` through `PgAccountDirectory` —
-    /// standalone statements, never inside a transaction that does network
-    /// I/O. Breaker transitions set the dirty flag, so a state change lands on
-    /// the next tick. Incident deadlines are written eagerly; unconfirmed
-    /// writes are retried here without renewing or shortening the deadline.
+    /// Persist dirty snapshots every 30 seconds and retry unconfirmed protection
+    /// writes independently every two seconds. Incident deadlines are still
+    /// written eagerly by their owners, without renewing or shortening them.
     fn start_quota_flush(&self, pool: sqlx::PgPool) {
-        let (stop, mut stopped) = tokio::sync::watch::channel(false);
+        let (stop, stopped) = tokio::sync::watch::channel(false);
         let governor = Arc::clone(&self.governor);
         let tokens = Arc::clone(&self.tokens);
         let sink = PgAccountDirectory::new(pool);
         let handle = tokio::spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_secs(2));
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tokio::select! {
-                    _ = tick.tick() => {
-                        tokens.persist_refresh_refusals().await;
-                        let _ = governor.flush_cooldowns(&sink).await;
-                        let n = governor.flush(&sink).await;
-                        if n > 0 {
-                            tracing::debug!(accounts = n, "quota snapshots persisted");
-                        }
-                    }
-                    _ = stopped.changed() => break,
-                }
-            }
-            // Final pass so the last state is not lost on shutdown.
-            tokens.persist_refresh_refusals().await;
-            let _ = governor.flush_cooldowns(&sink).await;
-            let _ = governor.flush(&sink).await;
+            crate::quota_flush::run(
+                stopped,
+                || async {
+                    tokens.persist_refresh_refusals().await;
+                    let _ = governor.flush_cooldowns(&sink).await;
+                },
+                || async {
+                    let _ = governor.flush(&sink).await;
+                },
+            )
+            .await;
         });
         if let Ok(mut slot) = self.quota_flush.lock() {
             *slot = Some((stop, handle));

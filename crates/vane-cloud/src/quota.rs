@@ -1337,7 +1337,7 @@ impl QuotaGovernor {
             match sink.persist(id, snap).await {
                 Ok(()) => written += 1,
                 Err(e) => {
-                    tracing::debug!(account = %id, error = %e, "quota snapshot not persisted; retried next pass");
+                    tracing::warn!(account = %id, error = %e, "quota snapshot not persisted; retried next pass");
                     if let Some(a) = self.lock().get_mut(&id) {
                         a.dirty = true;
                     }
