@@ -157,7 +157,6 @@ async fn task_options_api_retains_omitted_policy_and_rejects_invalid_input() {
 #[tokio::test]
 #[ignore]
 async fn automatic_prewarm_only_probes_new_targets_after_refresh_and_obeys_pacing() {
-    use vane_sync::RefreshNotifier;
     for (kind, prefix) in [("EMBY", "/emby"), ("JELLYFIN", "")] {
         event_cases::with_event_database(move |pool| async move {
             let fx = fixture(&pool).await;
@@ -247,9 +246,7 @@ async fn automatic_prewarm_only_probes_new_targets_after_refresh_and_obeys_pacin
             .await;
         worker::targeted_step(&fx.app, task).await.unwrap();
         assert!(up.received_requests().await.unwrap().is_empty());
-        vane_server::media::MediaLibraryNotifier::new(pool.clone(), fx.app.key.clone(), fx.app.media_control.clone(), vane_jobs::capacity::Capacity::new(1, 4))
-            .refresh(task)
-            .await;
+        media_cases::dispatch_refresh(&fx.app, task).await;
         assert!(!ready.load(std::sync::atomic::Ordering::SeqCst));
         sqlx::query(
             "UPDATE prewarm_targets SET ready_at=NOW()-INTERVAL '1 second' WHERE task_id=$1",

@@ -746,6 +746,12 @@ pub async fn finish(
         sqlx::query("UPDATE sync_tasks SET incremental_watermark=$2,updated_at=NOW() WHERE id=$1 AND (incremental_watermark IS NULL OR incremental_watermark<$2)")
             .bind(task).bind(until).execute(&mut *tx).await?;
     }
+    if matches!(
+        status,
+        SyncRunStatus::Completed | SyncRunStatus::DeleteFrozen
+    ) {
+        super::media_refresh::enqueue_on(&mut tx, TaskId::from_uuid(task), run.as_uuid()).await?;
+    }
     tx.commit().await?;
     Ok(status)
 }

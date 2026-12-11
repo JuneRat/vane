@@ -2121,7 +2121,6 @@ async fn graceful_shutdown_aborts_long_runs_and_leaves_no_advisory_lock() {
 #[tokio::test]
 #[ignore]
 async fn library_discovery_and_refresh_use_the_bound_dialect_and_key() {
-    use vane_sync::RefreshNotifier;
     let Some(pool) = pg().await else { return };
     let fx = fixture(&pool).await;
     let app = &fx.app;
@@ -2225,14 +2224,7 @@ async fn library_discovery_and_refresh_use_the_bound_dialect_and_key() {
             .0,
             200
         );
-        vane_server::media::MediaLibraryNotifier::new(
-            pool.clone(),
-            app.key.clone(),
-            app.media_control.clone(),
-            vane_jobs::capacity::Capacity::new(1, 4),
-        )
-        .refresh(task)
-        .await;
+        media_cases::dispatch_refresh(app, task).await;
     }
 }
 

@@ -2,6 +2,39 @@ use super::*;
 use vane_core::{entity::UpstreamUrl, secret::SecretString};
 use vane_media::{MediaServer, ServerKind, refresh::MediaRegistry};
 
+#[path = "media_refresh.rs"]
+mod refresh_cases;
+
+pub(super) async fn dispatch_refresh(app: &Arc<vane_server::App>, task: TaskId) {
+    let mut tx = app.pool.begin().await.unwrap();
+    vane_db::repos::media_refresh::enqueue_on(&mut tx, task, uuid::Uuid::now_v7())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    sqlx::query(
+        "UPDATE media_refresh_intents SET due_at=NOW()-interval '1 second' WHERE task_id=$1",
+    )
+    .bind(task.as_uuid())
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    let ids: Vec<uuid::Uuid> =
+        sqlx::query_scalar("SELECT id FROM media_refresh_intents WHERE task_id=$1")
+            .bind(task.as_uuid())
+            .fetch_all(&app.pool)
+            .await
+            .unwrap();
+    for id in ids {
+        vane_server::media::step(app, vane_media::refresh::work::RefreshId::new(id).unwrap())
+            .await
+            .unwrap();
+    }
+    assert!(until(|| async {
+        sqlx::query_scalar::<_,bool>("SELECT NOT EXISTS(SELECT 1 FROM media_refresh_intents WHERE task_id=$1 AND generation IS DISTINCT FROM settled_generation)")
+            .bind(task.as_uuid()).fetch_one(&app.pool).await.unwrap()
+    },Duration::from_secs(5)).await);
+}
+
 #[tokio::test]
 #[ignore]
 async fn media_registry_pages_past_disabled_bindings_and_rechecks_current_configuration() {

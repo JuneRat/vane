@@ -62,6 +62,7 @@ pub(super) async fn get(State(state): State<Arc<AdminState>>) -> ApiResult<Respo
     let stored = stored(&state.app).await?;
     let unfinished =
         vane_db::repos::organizer_executions::unfinished_count(&state.app.pool).await?;
+    let refresh_pending = vane_db::repos::media_refresh::pending_count(&state.app.pool).await?;
     let _gate = state
         .app
         .operator
@@ -97,7 +98,7 @@ pub(super) async fn get(State(state): State<Arc<AdminState>>) -> ApiResult<Respo
         "resources":setting(&stored, PolicyKind::Resources, effective.resources),
         "resource_usage":state.app.background.snapshot(),
         "cloud_usage":state.app.traffic.snapshot(),
-        "refresh_pending":state.app.notifier.pending_count(),
+        "refresh_pending":refresh_pending,
         "organizer_backlog":{"used":unfinished,"limit":effective.resources.params().organizer_unfinished},
         "effect":{"core_applied":core_applied,"core_revision":core_revision.to_string(),"proxies":proxies},
     }))).into_response())

@@ -90,9 +90,6 @@ pub(super) async fn pending_approve(
         .engine
         .approve_pending(task_id, selection(body.ids)?)
         .await?;
-    if !report.resolved.is_empty() {
-        state.app.notifier.schedule(task_id);
-    }
     Ok(Json(report))
 }
 

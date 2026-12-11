@@ -1303,7 +1303,6 @@ impl SyncEngine {
         guard: PgAdvisoryLockGuard,
     ) -> Result<RunOutcome> {
         vane_db::repos::recovery::require(&self.pool).await?;
-        let task_id = setup.task.id();
         let admitted = setup.admitted.as_ref().map(|r| SyncRunId::from_uuid(r.id));
         let outcome = crate::fsops::with_task_lock(guard, async {
             let outcome = self.run_locked(setup).await;
@@ -1328,11 +1327,6 @@ impl SyncEngine {
             outcome
         })
         .await?;
-        if outcome.is_terminal()
-            && let Some(n) = &self.notifier
-        {
-            n.schedule(task_id);
-        }
         Ok(outcome)
     }
 

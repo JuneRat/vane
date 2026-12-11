@@ -1,59 +1,115 @@
-//! Connect library refresh output to the media application service.
+//! Composition of durable media refresh, shared admission and key-only jobs.
+use crate::App;
 use async_trait::async_trait;
-use std::sync::Arc;
-use vane_core::{crypto::MasterKey, ids::TaskId};
-use vane_media::{http::MediaClient, refresh::LibraryRefresh};
+use std::sync::{Arc, Weak};
+use vane_core::ids::TaskId;
+use vane_media::refresh::work::{DurableRefresh, RefreshId, RefreshWorkStore};
+
+/// Automatic prewarm retains its quiet-period signal. The signal only records
+/// waiting work; every HTTP refresh is dispatched from the durable store.
 pub struct MediaLibraryNotifier {
     pool: sqlx::PgPool,
-    refresh: LibraryRefresh,
-    capacity: Arc<vane_jobs::capacity::Capacity>,
 }
 impl MediaLibraryNotifier {
-    pub fn new(
-        pool: sqlx::PgPool,
-        key: Arc<MasterKey>,
-        client: Arc<MediaClient>,
-        capacity: Arc<vane_jobs::capacity::Capacity>,
-    ) -> Self {
-        Self {
-            capacity,
-            pool: pool.clone(),
-            refresh: LibraryRefresh::new(
-                Arc::new(vane_db::PgMediaRegistry::new(pool, key)),
-                client,
-            ),
-        }
+    pub fn new(pool: sqlx::PgPool) -> Self {
+        Self { pool }
     }
 }
 #[async_trait]
 impl vane_sync::RefreshNotifier for MediaLibraryNotifier {
-    fn concurrency(&self) -> usize {
-        self.capacity.snapshot().limit
-    }
     async fn refresh(&self, task: TaskId) {
-        // Debouncer has at most sixteen active key-only calls. Load bindings only after admission.
-        let _capacity = loop {
-            match self
-                .capacity
-                .acquire(std::time::Duration::from_secs(30))
-                .await
-            {
-                Ok(permit) => break permit,
-                Err(vane_jobs::capacity::AdmissionError::Timeout) => continue,
-                Err(_) => return,
-            }
-        };
-        if !vane_db::repos::recovery::allowed(&self.pool)
+        if vane_db::repos::media_refresh::enqueue_waiting(&self.pool, task)
             .await
-            .unwrap_or(false)
+            .is_err()
         {
-            return;
+            tracing::warn!(%task,"recording media refresh intent failed");
         }
-        match self.refresh.refresh(task).await {
-            Ok(report) => {
-                tracing::debug!(task=%task,requested=report.requested,failed=report.failed,receipt_failed=report.receipt_failed,"media refresh batch finished")
-            }
-            Err(_) => tracing::warn!(task=%task,"loading media refresh bindings failed"),
-        }
+    }
+}
+
+pub async fn step(app: &App, id: RefreshId) -> Result<(), vane_media::refresh::RegistryError> {
+    if !vane_db::repos::recovery::allowed(&app.pool)
+        .await
+        .map_err(|_| vane_media::refresh::RegistryError)?
+    {
+        return Ok(());
+    }
+    let Ok(_capacity) = app.background.refresh.try_acquire() else {
+        return Ok(());
+    };
+    let store = vane_db::PgRefreshStore::new(app.pool.clone(), app.key.clone());
+    let registry = vane_db::PgMediaRegistry::new(app.pool.clone(), app.key.clone());
+    DurableRefresh::new(&store, &registry, app.media_control.as_ref())
+        .step(id)
+        .await
+}
+pub struct Source(Weak<App>);
+#[async_trait]
+impl vane_jobs::Handler for Source {
+    type Key = RefreshId;
+    fn running_limit(&self) -> Option<usize> {
+        Some(
+            self.0
+                .upgrade()
+                .map_or(0, |app| app.background.refresh.snapshot().limit),
+        )
+    }
+    async fn select(
+        &self,
+        limit: usize,
+        excluded: &[RefreshId],
+    ) -> Result<Vec<RefreshId>, vane_jobs::DispatchError> {
+        let Some(app) = self.0.upgrade() else {
+            return Ok(Vec::new());
+        };
+        vane_db::PgRefreshStore::new(app.pool.clone(), app.key.clone())
+            .candidates(limit, excluded)
+            .await
+            .map_err(|_| vane_jobs::DispatchError)
+    }
+    async fn run(&self, id: RefreshId) -> Result<(), vane_jobs::DispatchError> {
+        let Some(app) = self.0.upgrade() else {
+            return Ok(());
+        };
+        step(&app, id).await.map_err(|_| {
+            tracing::warn!(refresh=%id.as_uuid(),"media refresh attempt deferred");
+            vane_jobs::DispatchError
+        })
+    }
+}
+pub struct RefreshWorker {
+    worker: vane_jobs::Worker,
+    dispatcher: Arc<vane_jobs::BoundedDispatcher<Source>>,
+}
+#[cfg(feature = "test-hooks")]
+pub async fn suspend_for_test(app: &App) {
+    let worker = app
+        .refresh_worker
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some(worker) = worker {
+        worker
+            .join(tokio::time::Instant::now() + std::time::Duration::from_secs(1))
+            .await;
+    }
+}
+impl RefreshWorker {
+    pub fn spawn(app: &Arc<App>) -> Result<Self, vane_jobs::DispatchError> {
+        let dispatcher = Arc::new(vane_jobs::BoundedDispatcher::new(
+            Arc::new(Source(Arc::downgrade(app))),
+            16,
+            16,
+        )?);
+        let worker = vane_jobs::Worker::spawn(dispatcher.clone());
+        Ok(Self { worker, dispatcher })
+    }
+    pub fn stop(&self) {
+        self.worker.stop();
+        self.dispatcher.stop();
+    }
+    pub async fn join(self, deadline: tokio::time::Instant) {
+        self.worker.join(deadline).await;
+        self.dispatcher.shutdown().await;
     }
 }

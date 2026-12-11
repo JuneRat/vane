@@ -1,6 +1,6 @@
 # 现有架构概览
 
-更新日期：2026-12-10。本页概括当前本地原型的模块归属和运行边界；目标架构与实施顺序见[原型重设计](prototype-architecture-redesign.md)，当前进度见[项目状态](status.md)。R1–R2 的[持久入库请求](library-requests.md)、R3 的[目录观察和清理](library-reconciliation.md)及[media 域](media-integration.md)分别记录本地增量。
+更新日期：2026-12-11。本页概括当前本地原型的模块归属和运行边界；目标架构与实施顺序见[原型重设计](prototype-architecture-redesign.md)，当前进度见[项目状态](status.md)。R1–R2 的[持久入库请求](library-requests.md)、R3 的[目录观察和清理](library-reconciliation.md)及[media 域](media-integration.md)分别记录本地增量。
 
 接续路线第 5 项的现行账号职责见[共享 cloud](cloud-access.md)：账号/凭据实体与端口、刷新、配额和发送闸门已迁入 cloud；core 不再拥有账号或凭据实现，server 保留基础设施装配。本文其他部分仍按各专题标明的实现批次解释。
 
@@ -58,7 +58,7 @@ Vane 将网盘文件映射为本地受管 STRM，并同步选定字幕、NFO 和
 
 ## 现有模块与重设计的关系
 
-R3 新增 `vane-media`，媒体实体、权限方言、受检元数据、轨道规则和刷新应用服务已有独立实现。db 实现 media 存储端口，proxy 使用权限协议，server 装配同一个后台媒体客户端并保持预热持久栅栏；sync 只保留刷新输出端口。当前精确依赖门禁由 `crates/vane-core/tests/workspace_dag.rs` 核验，media 不依赖 db、sync 或 proxy。预热排程、进度、命令、执行编排和受管证据已归属 media；db 适配执行存储，jobs 承担轮询/有界派发，server 桥接运行环境与锁。现行 library 实体已迁入 `vane-library`，media 直接使用同一受检实体；容量/恢复过渡范围见[media 说明](media-integration.md#过渡范围)。
+R3 新增 `vane-media`，媒体实体、权限方言、受检元数据、轨道规则和刷新应用服务已有独立实现。db 实现 media 存储端口，proxy 使用权限协议，server 装配同一个后台媒体客户端并保持预热持久栅栏；正常入库完成通过数据库事务交接持久刷新意向；sync 保留预热使用的去抖输出端口。当前精确依赖门禁由 `crates/vane-core/tests/workspace_dag.rs` 核验，media 不依赖 db、sync 或 proxy。预热排程、进度、命令、执行编排和受管证据已归属 media；db 适配执行存储，jobs 承担轮询/有界派发，server 桥接运行环境与锁。现行 library 实体已迁入 `vane-library`，media 直接使用同一受检实体；容量/恢复过渡范围见[media 说明](media-integration.md#过渡范围)。
 
 重设计前实现由 core、drivers、db、sync、proxy、server 六个 Crate 组成；Rust/Tokio、Axum/Hyper、SQLx/PostgreSQL 和嵌入式 React 管理台是已有技术选型。精确历史结构及配置键按需查阅[详细基线](reference/architecture-baseline.md)。
 

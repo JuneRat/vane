@@ -116,6 +116,7 @@ pub struct App {
         )>,
     >,
     pub(crate) library_worker: Mutex<Option<vane_jobs::Worker>>,
+    pub(crate) refresh_worker: Mutex<Option<crate::media::RefreshWorker>>,
     /// Sync engine.
     pub engine: Arc<SyncEngine>,
     /// Link resolver.
@@ -150,6 +151,8 @@ pub struct App {
 /// Bootstrap failures.
 #[derive(Debug, thiserror::Error)]
 pub enum BootError {
+    #[error("media refresh dispatcher unavailable")]
+    MediaDispatch,
     #[error(transparent)]
     MediaControl(#[from] vane_media::control::ControlError),
     #[error(transparent)]
@@ -335,12 +338,7 @@ impl App {
         let media_control = Arc::new(vane_media::http::MediaClient::new()?);
         let notifier = Debouncer::new(
             Duration::from_secs(45),
-            Arc::new(crate::media::MediaLibraryNotifier::new(
-                pool.clone(),
-                Arc::clone(&key),
-                media_control.clone(),
-                background.refresh.clone(),
-            )),
+            Arc::new(crate::media::MediaLibraryNotifier::new(pool.clone())),
         );
         // One refresh orchestrator serves both the sync engine and the resolver.
         let account_directory: Arc<dyn crate::AccountDirectory> =
@@ -426,6 +424,7 @@ impl App {
             quota_flush: Mutex::new(None),
             operator_reload: Mutex::new(None),
             library_worker: Mutex::new(None),
+            refresh_worker: Mutex::new(None),
             engine,
             resolver,
             proxy,
@@ -447,6 +446,8 @@ impl App {
         *app.library_worker.lock().unwrap_or_else(|e| e.into_inner()) = Some(
             vane_jobs::Worker::spawn(Arc::new(crate::library::Source(Arc::downgrade(&app)))),
         );
+        *app.refresh_worker.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(crate::media::RefreshWorker::spawn(&app).map_err(|_| BootError::MediaDispatch)?);
         Ok(app)
     }
 
@@ -683,6 +684,14 @@ impl App {
             let _ = stop.send(true);
         }
         self.notifier.shutdown();
+        if let Some(worker) = self
+            .refresh_worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            worker.stop();
+        }
     }
 
     pub async fn shutdown(&self, grace: Duration) -> usize {
@@ -699,6 +708,14 @@ impl App {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         if let Some(worker) = library_worker {
+            worker.join(deadline).await;
+        }
+        let refresh_worker = self
+            .refresh_worker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(worker) = refresh_worker {
             worker.join(deadline).await;
         }
         let operator = self

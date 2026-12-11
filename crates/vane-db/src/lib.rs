@@ -18,5 +18,7 @@ pub use lock::{LockDomain, PgAdvisoryLockGuard, PgLockManager, lock_key};
 pub use pool::{MIGRATOR, connect, migrate};
 pub mod media_registry;
 pub use media_registry::PgMediaRegistry;
+pub mod media_refresh_store;
 pub mod prewarm_store;
+pub use media_refresh_store::PgRefreshStore;
 pub use prewarm_store::PgPrewarmStore;

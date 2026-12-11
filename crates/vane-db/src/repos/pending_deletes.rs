@@ -244,6 +244,11 @@ pub async fn approve_together(
         tx.rollback().await?;
         return Ok(None);
     }
+    let task: Uuid = sqlx::query_scalar("SELECT task_id FROM media_files WHERE id=$1")
+        .bind(media_file_id.as_uuid())
+        .fetch_one(&mut *tx)
+        .await?;
+    super::media_refresh::enqueue_on(&mut tx, TaskId::from_uuid(task), Uuid::now_v7()).await?;
     tx.commit().await?;
     Ok(Some(version))
 }

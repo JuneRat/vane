@@ -36,6 +36,7 @@ SELECT jsonb_build_object(
 """
 LIBRARY_INVENTORY = "SELECT jsonb_build_object('library_clients',(SELECT count(*) FROM library_clients),'library_requests',(SELECT count(*) FROM library_requests))"
 CLEANUP_INVENTORY = "SELECT count(*) FROM library_cleanup_observations"
+MEDIA_REFRESH_INVENTORY = "SELECT count(*) FROM media_refresh_intents"
 OBSERVATION_INVENTORY = "SELECT jsonb_build_object('library_observations',(SELECT count(*) FROM library_observations),'library_observation_objects',(SELECT count(*) FROM library_observation_objects),'library_coverage',(SELECT count(*) FROM library_coverage),'library_missing',(SELECT count(*) FROM library_missing))"
 SUBTREE_INVENTORY = "SELECT jsonb_build_object('reviews',(SELECT count(*) FROM library_subtree_reviews),'members',(SELECT count(*) FROM library_subtree_members))"
 PROXY_INVENTORY = "SELECT jsonb_build_object('proxy_grants',(SELECT count(*) FROM proxy_grants),'proxy_grant_servers',(SELECT count(*) FROM proxy_grant_servers))"
@@ -120,6 +121,10 @@ def dump_snapshot(archive, paired=False):
                 session.stdin.write(CLEANUP_INVENTORY + ";\n")
                 session.stdin.flush()
                 inventory["cleanup_observations"] = int(session.stdout.readline())
+            if "40" in inventory["migrations"]:
+                session.stdin.write(MEDIA_REFRESH_INVENTORY + ";\n")
+                session.stdin.flush()
+                inventory["media_refresh_intents"] = int(session.stdout.readline())
             if "38" in inventory["migrations"]:
                 session.stdin.write(SUBTREE_INVENTORY + ";\n")
                 session.stdin.flush()
@@ -339,6 +344,8 @@ def drill_bundle(bundle, image, stack):
                 db + PSQL + ["-U", "postgres", "-c", PROXY_INVENTORY]))
         if "39" in restored["migrations"]:
             restored["cleanup_observations"] = int(sp.check_output(db + PSQL + ["-U", "postgres", "-c", CLEANUP_INVENTORY]))
+        if "40" in restored["migrations"]:
+            restored["media_refresh_intents"] = int(sp.check_output(db + PSQL + ["-U", "postgres", "-c", MEDIA_REFRESH_INVENTORY]))
         if "38" in restored["migrations"]:
             restored["subtrees"] = json.loads(sp.check_output(db + PSQL + ["-U", "postgres", "-c", SUBTREE_INVENTORY]))
         if "observations" in manifest["inventory"]:

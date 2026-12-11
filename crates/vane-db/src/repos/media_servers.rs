@@ -139,13 +139,24 @@ pub async fn set_task_bindings(
     task_id: TaskId,
     bindings: &[(MediaServerId, Option<&str>)],
 ) -> Result<()> {
+    let selected: Vec<_> = bindings.iter().map(|(id, _)| id.as_uuid()).collect();
+    if selected
+        .iter()
+        .collect::<std::collections::HashSet<_>>()
+        .len()
+        != selected.len()
+    {
+        return Err(DbError::invariant("duplicate media server binding"));
+    }
     let mut tx = pool.begin().await?;
-    sqlx::query("DELETE FROM task_media_servers WHERE task_id = $1")
+    sqlx::query("DELETE FROM task_media_servers WHERE task_id = $1 AND NOT(media_server_id=ANY($2::uuid[]))")
         .bind(task_id.as_uuid())
+        .bind(selected)
         .execute(&mut *tx)
         .await?;
     for (server_id, library_id) in bindings {
-        sqlx::query("INSERT INTO task_media_servers (task_id, media_server_id, library_id) VALUES ($1, $2, $3)")
+        sqlx::query("INSERT INTO task_media_servers (task_id, media_server_id, library_id) VALUES ($1, $2, $3)
+            ON CONFLICT (task_id,media_server_id) DO UPDATE SET library_id=EXCLUDED.library_id")
             .bind(task_id.as_uuid())
             .bind(server_id.as_uuid())
             .bind(*library_id)

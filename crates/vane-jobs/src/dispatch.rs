@@ -81,6 +81,15 @@ impl<H: Handler> BoundedDispatcher<H> {
             let _ = handle.await;
         }
     }
+    /// Close synchronously and cancel active jobs; shutdown joins their handles.
+    pub fn stop(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.closed = true;
+        state.pending.clear();
+        for handle in state.active.values() {
+            handle.abort();
+        }
+    }
     fn close(&self) -> Vec<JoinHandle<()>> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.closed = true;

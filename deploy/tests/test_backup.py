@@ -60,7 +60,7 @@ class BackupIdentityInventory(unittest.TestCase):
                     self.assertEqual(sum("verify-restore" in c for c in commands), int(count == 5))
                     self.assertEqual(commands[-1], ["docker", "rm", "-fv", "isolated-fixture"])
     def test_snapshot_reads_identity_count_only_when_migration_exists(self):
-        for version in (14, 15, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39):
+        for version in (14, 15, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as root:
                 inventory = {"migrations": {str(v): "checksum" for v in range(1, version + 1)}}
                 lines = ["snapshot-id", json.dumps(inventory)]
@@ -84,6 +84,8 @@ class BackupIdentityInventory(unittest.TestCase):
                 subtrees = {"reviews": 3, "members": 9}
                 if version >= 39:
                     lines.append("5")
+                if version >= 40:
+                    lines.append("6")
                 if version >= 38:
                     lines.append(json.dumps(subtrees))
                 recovery = {"state": [{"held": True, "epoch": "fixture"}], "audit_count": 3}
@@ -122,6 +124,8 @@ class BackupIdentityInventory(unittest.TestCase):
                     self.assertEqual(backup.OBSERVATION_INVENTORY in observed[0], version >= 25)
                     self.assertEqual(result.get("cleanup_observations"), 5 if version >= 39 else None)
                     self.assertEqual(backup.CLEANUP_INVENTORY in observed[0], version >= 39)
+                    self.assertEqual(result.get("media_refresh_intents"), 6 if version >= 40 else None)
+                    self.assertEqual(backup.MEDIA_REFRESH_INVENTORY in observed[0], version >= 40)
                     self.assertEqual(result.get("subtrees"), subtrees if version >= 38 else None)
                     self.assertEqual(backup.SUBTREE_INVENTORY in observed[0], version >= 38)
                     self.assertEqual(result.get("recovery"), recovery if version >= 28 else None)
