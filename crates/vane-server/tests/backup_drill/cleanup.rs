@@ -42,7 +42,7 @@ pub(super) fn seed(project: &Project) {
               ('{paused}','{wire}'::jsonb,NULL,NULL);
         INSERT INTO library_missing(media_file_id,binding_generation,first_missing_at,last_observation_id,observations)
         SELECT f.id,{generation},'2026-01-01T00:00:00Z',r.id,1
-        FROM media_files f JOIN sync_runs r ON r.task_id=f.task_id WHERE r.run_seq=5;
+        FROM media_files f JOIN sync_runs r ON r.task_id=f.task_id WHERE r.run_seq=5 AND f.file_id='1';
         INSERT INTO media_files(task_id,account_id,driver_kind,file_id,file_category,remote_rel_path,local_rel_path,size_bytes,status)
         SELECT id,account_id,'115','9223372036854775801','VIDEO','Movie/grace.mkv','Movie/grace.strm',1,'ACTIVE' FROM sync_tasks;
         INSERT INTO library_missing(media_file_id,binding_generation,first_missing_at,last_observation_id,observations)
