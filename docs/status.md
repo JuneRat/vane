@@ -41,6 +41,8 @@ R1 的接口、模块和数据映射见[持久入库请求](library-requests.md)
 
 用户随后确认自动新增/更新已实测通过，并要求进入下一项；该反馈按用户实测范围记录，不扩展为其他设备、全部目录或重启矩阵的独立验收证据。2026-12-12 已完成[整理、入库与双媒体刷新交接验证](validation/organizer-library-media-handoff-2026-12-12.md)：真实组合根、隔离 PostgreSQL 与协议 Mock 下，6 次整理写请求完成后原子产生 2 条入库请求；两次 App 重启后完成 2 个原 ID 运行、2 份 STRM，两媒体实例各刷新一次并结算。交接、完成事务与持久刷新专项共 26 项通过，完整 fmt/Clippy/工作区测试通过，未发现本批生产缺陷。仅新增测试与验证记录，不替换运行中的 `f5b047a` 镜像；原配置、容器和媒体 SHA256 保持。本地整理规则为 0，远端写开关仍关闭，真实 115 整理尚无本批实测；NAS Emby 保留，自动 unlink 继续关闭。
 
+随后用户指定并批准 `/vane-test` 三个文件，已完成[三文件真实 KEEP 归档与入库刷新](validation/organizer-live-handoff-2026-12-12.md)：3 次建目录、3 次移动、0 改名/删除，唯一执行 COMPLETED、六步全部 VERIFIED；三条 organizer 请求 succeeded、同 ID 运行 COMPLETED，生成三份 STRM，总登记由 14 条增至 17 条。两台原媒体实例的最新刷新 accepted 并结算，覆盖时间晚于本批全部入库完成；后续 scheduled 轮转代次单独核实，不要求最新代次仍属于 organizer 请求。写前完成 format 2 成套备份，同一 `f5b047a` 镜像仅因开关窗口重建 Vane，原 PostgreSQL/Jellyfin 容器、配置/绑定、14 条原记录事实及全部原媒体 SHA256 保持。最终健康、`held=false`、整理写开关关闭，专用规则保留；NAS Emby 保留，自动 unlink 仍关闭。真实归档与入库刷新这组三样本已收尾，accepted 不扩大为新条目的媒体发现或客户端播放验收；本批仅更新文档，不重复镜像构建、播放或 Cargo 门禁。
+
 ## R3 当前剩余范围
 
 [非空创建目录的有限受检处置](organizer-disposition.md#原创建目录的有限非空内容)已完成本地实现与验证，范围限原计划文件子集；v5 的[新固定镜像恢复矩阵](validation/recovery-current-directory-contents-candidate-2026-12-10.md)已完成，18 执行/12 处置及三密钥恢复通过。源码、门禁与隔离回归见[本批记录](validation/organizer-current-directory-contents-2026-12-10.md)。
