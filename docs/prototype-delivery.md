@@ -160,4 +160,6 @@ docker compose up -d --no-deps --no-build --pull never vane
 
 实际替换使用上文同 schema 顺序：先只读核对健康、完整版本、在途请求、原媒体登记与字节、配置/媒体绑定/节点授权；将私密 override 中 `vane` 和 `migrate` 的两个 image 字段固定为本轮同一已验证 image ID，再执行 `docker compose up -d --no-deps --no-build --pull never vane`。只重建 Vane，之后复核原事实、健康与完整版本。整理写开关和自动 unlink 保持关闭，NAS Emby、PostgreSQL、Jellyfin、源文件和非受管产物保持。若候选启动或健康失败，恢复原两个 image 引用并只重建 Vane；业务副作用不能随镜像回退撤销。
 
-本轮只完成准备，`applied=false`。只读确认运行实例仍为 `sha256:0cdcb09a023dbdeab7234393ec85735d3ecf13141c38841600967110bcf25f22`（`7cd84c9`）。真实接口外发须先明确配置及名称范围，保存 AI 配置不发送测试请求；选择单规则方案、生成预演与人工修改后仍须显式执行。模型兼容性/命名质量、真实授权样本归档、NAS Emby 纳入目录后的发现、Missing、自动清理和容量各自独立验收。
+首版准备批次只完成准备，`applied=false`，当时运行实例保持 `sha256:0cdcb09a023dbdeab7234393ec85735d3ecf13141c38841600967110bcf25f22`（`7cd84c9`）。用户随后指令执行本地替换，已按上述方案部署固定 `8d3686c` 镜像，`applied=true`；健康、完整版本、17 个原文件字节和 17 条媒体登记、配置/挂载及原媒体/节点授权核验通过，PostgreSQL/Jellyfin 容器保持，原镜像保留。精确结果见[本地部署记录](validation/organizer-ai-naming-2026-12-12.md#本地部署与接口验收准备2026-12-12)。
+
+用户选择暂不配置真实 AI，先完成部署收尾；设置仍为空、整理写开关关闭，未调用真实 AI 或执行网盘写入。真实接口外发须先明确配置及名称范围，保存 AI 配置不发送测试请求；选择单规则方案、生成预演与人工修改后仍须显式执行。模型兼容性/命名质量、真实授权样本归档、NAS Emby 纳入目录后的发现、Missing、自动清理和容量各自独立验收。
