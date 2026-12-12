@@ -1292,13 +1292,35 @@ async fn sync_item<P: Ports>(
             // Unchanged only when the row holds the planned path *and* the
             // file is really there with the recorded facts: a vanished local
             // copy is re-created even if the remote did not change.
-            let on_disk = owned
-                && row.local_rel_path() == Some(desired.as_str())
-                && ctx
+            let same_path = owned && row.local_rel_path() == Some(desired.as_str());
+            let needs_download = content_changed || (facts_changed && row.sha1().is_none());
+            // One bounded read proves both presence and the registered bytes
+            // for unchanged metadata. Unverified entries remain occupied.
+            let (on_disk, unchanged_aligned) = if same_path && !needs_download {
+                let fp = row_fingerprint(ctx, &row)?;
+                match ctx
                     .ports
-                    .exists_entry(&desired)
+                    .read_target(&desired, fp.max_bytes())
                     .await
-                    .map_err(MaterializationError::Port)?;
+                    .map_err(MaterializationError::Port)?
+                {
+                    LocalContent::Absent => (false, false),
+                    LocalContent::Content(bytes) => {
+                        (true, fp.matches(&ctx.policy.internal_base_aliases, &bytes))
+                    }
+                    LocalContent::Unverified => (true, false),
+                }
+            } else {
+                (
+                    same_path
+                        && ctx
+                            .ports
+                            .exists_entry(&desired)
+                            .await
+                            .map_err(MaterializationError::Port)?,
+                    false,
+                )
+            };
             if !on_disk || content_changed || (facts_changed && row.sha1().is_none()) {
                 if ctx.ports.materialize_state().interrupt().is_some() {
                     return Ok(());
@@ -1318,7 +1340,7 @@ async fn sync_item<P: Ports>(
                 outcome == ContentOutcome::Aligned
             } else {
                 // Existence alone is not a proof that the registered bytes survived.
-                holds_own_bytes(ctx, &row, &desired).await?
+                unchanged_aligned
             }
         }
     };

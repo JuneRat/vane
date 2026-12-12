@@ -20,6 +20,9 @@ struct State {
     effects: usize,
     commits: usize,
     checks: usize,
+    reads: usize,
+    existence_checks: usize,
+    downloads: usize,
 }
 struct Fake {
     state: Mutex<State>,
@@ -304,16 +307,16 @@ impl MaterializationStore for Fake {
 #[async_trait::async_trait]
 impl ManagedFiles for Fake {
     async fn exists_entry(&self, rel: &str) -> std::result::Result<bool, Fault> {
+        self.state.lock().unwrap().existence_checks += 1;
         Ok(!matches!(
             self.read_target(rel, 0).await?,
             LocalContent::Absent
         ))
     }
     async fn read_target(&self, rel: &str, _: u64) -> std::result::Result<LocalContent, Fault> {
-        Ok(self
-            .state
-            .lock()
-            .unwrap()
+        let mut state = self.state.lock().unwrap();
+        state.reads += 1;
+        Ok(state
             .local
             .get(rel)
             .cloned()
@@ -364,6 +367,7 @@ impl ManagedFiles for Fake {
 #[async_trait::async_trait]
 impl Metadata for Fake {
     async fn download_meta(&self, _: &StagedFile) -> std::result::Result<Option<Vec<u8>>, Fault> {
+        self.state.lock().unwrap().downloads += 1;
         Ok(self.metadata.clone())
     }
 }
@@ -756,6 +760,66 @@ async fn category_change_cannot_move_write_or_reclassify_registered_content() {
         assert_eq!(state.commits, 0);
         assert_eq!(state.stats.fs_errors, 1);
         assert_eq!(state.seen, vec![FileId::new("1").unwrap()]);
+    }
+}
+
+#[tokio::test]
+async fn unchanged_metadata_verifies_once_and_preserves_unconfirmed_entries() {
+    for sha1 in [Some(hex_sha1(b"old")), None] {
+        for local in [
+            LocalContent::Content(b"old".to_vec()),
+            LocalContent::Content(b"bad".to_vec()),
+            LocalContent::Absent,
+            LocalContent::Unverified,
+        ] {
+            let task = task();
+            let mut p = params(&row(&task, "1", "old", FileStatus::Active));
+            p.category = FileCategory::Nfo;
+            p.remote_rel_path = "Movie.nfo".into();
+            p.local_rel_path = Some("Movie.nfo".into());
+            p.size_bytes = 3;
+            p.sha1 = sha1.as_deref().map(|s| Sha1Hex::new(s).unwrap());
+            let old = DomainFile::rehydrate(p).unwrap();
+            let item = StagedFile::new(
+                "1",
+                Some("old"),
+                FileCategory::Nfo,
+                "Movie.nfo",
+                3,
+                sha1.as_deref(),
+                None,
+            )
+            .unwrap();
+            let mut fake = Fake::new(vec![old.clone()], vec![item], ContentOutcome::Aligned);
+            fake.metadata = Some(b"old".to_vec());
+            fake.state
+                .lock()
+                .unwrap()
+                .local
+                .insert("Movie.nfo".into(), local.clone());
+            let missing = matches!(local, LocalContent::Absent);
+            let aligned = missing
+                || (sha1.is_some() && matches!(&local, LocalContent::Content(b) if b == b"old"));
+            assert_eq!(
+                MaterializationService::new(&run(&task, true), &fake)
+                    .run()
+                    .await
+                    .unwrap(),
+                MaterializationOutcome::Completed {
+                    watermark_eligible: aligned
+                }
+            );
+            let state = fake.state.lock().unwrap();
+            assert_eq!(state.reads, 1);
+            assert_eq!(state.existence_checks, 0);
+            assert_eq!(state.downloads, usize::from(missing));
+            assert_eq!(state.effects, usize::from(missing));
+            assert_eq!(state.commits, 0);
+            if !missing {
+                assert_eq!(state.rows, vec![old]);
+                assert_eq!(state.local["Movie.nfo"], local);
+            }
+        }
     }
 }
 

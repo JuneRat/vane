@@ -2,6 +2,64 @@ use super::*;
 
 #[tokio::test]
 #[ignore]
+async fn unchanged_metadata_rebuilds_missing_and_preserves_foreign_targets() {
+    for target in ["missing", "foreign", "directory", "owned"] {
+        let Some((_, _, task, driver, fetcher, engine, dir)) = setup().await else {
+            return;
+        };
+        driver.root(tree_movies());
+        driver.set(
+            "1",
+            movies(vec![file(
+                "101",
+                "Movie.nfo",
+                3,
+                "metakey",
+                Some(&sha1_hex(b"old")),
+            )]),
+        );
+        fetcher.put("metakey", b"old".to_vec());
+        run(&engine, &task).await;
+        let old = row_by_file_id(&engine.pool, task.id(), "101")
+            .await
+            .unwrap();
+        let local = dir.path().join(old.local_rel_path().unwrap());
+        match target {
+            "missing" => fs::remove_file(&local).unwrap(),
+            "foreign" => fs::write(&local, b"bad").unwrap(),
+            "directory" => {
+                fs::remove_file(&local).unwrap();
+                fs::create_dir(&local).unwrap();
+            }
+            _ => {}
+        }
+        let downloads = driver.download_calls.lock().unwrap().len();
+        let result = run(&engine, &task).await;
+        let held = row_by_file_id(&engine.pool, task.id(), "101")
+            .await
+            .unwrap();
+        assert_eq!(held.id(), old.id());
+        assert_eq!(held.local_rel_path(), old.local_rel_path());
+        assert_eq!(held.sha1(), old.sha1());
+        assert_eq!(result.stats.rewritten + result.stats.updated, 0);
+        assert_eq!(
+            driver.download_calls.lock().unwrap().len() - downloads,
+            usize::from(target == "missing")
+        );
+        if target == "directory" {
+            assert!(local.is_dir());
+            assert_eq!(fs::read_dir(&local).unwrap().count(), 0);
+        } else {
+            assert_eq!(
+                read(&local),
+                if target == "foreign" { b"bad" } else { b"old" }
+            );
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore]
 async fn changed_classification_retains_identity_path_and_bytes() {
     for (old_name, new_name, old_bytes, old_size, new_size) in [
         ("Movie.mkv", "Movie.nfo", None, 1_500 * MB, 3),
