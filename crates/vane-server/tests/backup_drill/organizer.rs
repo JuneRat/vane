@@ -621,7 +621,7 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
         "--data-snapshot",
         "snapshot",
         "--key-mode",
-        "file",
+        "env",
     ])))
     .unwrap();
     let bundle = dir.path().join(backup.trim());

@@ -22,13 +22,13 @@ python3 deploy/backup.py drill /private/backups/vane-backup-... \
 
 新 bundle 包含 `vane.dump`、完整 `data/` 和作为完成标记的 `manifest.json`。清单保存：
 
-- `format: 2`、密钥模式、dump SHA-256 和 `recovery_preparation_required: true`。
-- 同一 PostgreSQL export snapshot 中的迁移校验和、业务数量，以及 0037 三类回执的 ID、账号、epoch、准备/最终尝试引用、ordinal、review_hash 和 snapshot_hash。dump 使用该 export snapshot，不分别查询不同时点的引用。
-- 0038 的子树 review/member 库存；实际 dump 保留固定范围、原请求、版本、逐 ID 事实/时间及未完成进度。drill 按还原库的迁移检查库存，清单遗漏或数量不符拒绝；只读 verifier 独立校验身份和范围。
-- 0039 的共用清理观察库存；缺失宽限沿用原 UUID 与时间，drill 从还原后的迁移判断必须存在的库存，只读 verifier 核对运行/请求、绑定、范围、目录 ID、完成时间及宽限引用。
+- `format: 3`、密钥模式、dump SHA-256 和 `recovery_preparation_required: true`。
+- 同一 PostgreSQL export snapshot 中的迁移校验和、业务数量，以及凭据恢复三类回执的 ID、账号、epoch、准备/最终尝试引用、ordinal、review_hash 和 snapshot_hash。dump 使用该 export snapshot，不分别查询不同时点的引用。
+- 子树 review/member 库存；实际 dump 保留固定范围、原请求、版本、逐 ID 事实/时间及未完成进度。drill 按精确当前基线检查库存，清单遗漏或数量不符拒绝；只读 verifier 独立校验身份和范围。
+- 共用清理观察库存；缺失宽限沿用原 UUID 与时间，drill 检查当前基线必须存在的库存，只读 verifier 核对运行/请求、绑定、范围、目录 ID、完成时间及宽限引用。
 - 每个 `/data` 子项的相对路径、普通文件/目录类型和原权限模式；普通文件额外记录字符串字节数及完整 SHA-256。原 pending/tmp、空/部分/完整尝试、其他普通文件及空目录全部复制，不按文件名或完成状态筛掉恢复证据。
 
-固定候选的 `backup_drill` 三密钥用例还逐值比较完整目录/FULL 和暂停 FULL 的原观察、绑定、范围、目录身份、完成时间与 Missing 宽限引用，检查暂停 FULL 仍缺完成时间与目录身份；原 WRITING/MOVING 意向独立保留，不人为纳入 Missing 样本。清单篡改后的观察数量也必须被拒绝。当前有限实测见[候选记录](validation/recovery-library-cleanup-candidate-2026-12-11.md)，镜像和修正夹具分别记录源码，不以夹具代码存在替代镜像验收。
+固定候选的 `backup_drill` 三密钥用例还逐值比较完整目录/FULL 和暂停 FULL 的原观察、绑定、范围、目录身份、完成时间与 Missing 宽限引用，检查暂停 FULL 仍缺完成时间与目录身份；原 WRITING/MOVING 意向独立保留，不人为纳入 Missing 样本。清单篡改后的观察数量也必须被拒绝。原有限实测见[历史候选记录](validation/recovery-library-cleanup-candidate-2026-12-11.md)，镜像和修正夹具分别记录源码，不以夹具代码存在替代镜像验收。
 
 复制固定源与目标目录 fd，子项使用 NOFOLLOW；文件使用 NONBLOCK 和 EXCL，避免链接或特殊文件替代与覆盖。最终根不跟随软链接，但根路径的祖先可以使用系统目录别名。拒绝软链接、硬链接、FIFO 等特殊项，以及超过 16384 项或 64 层的树。文件按 1 MiB 分块读取；清单最大 64 MiB。`/data` 应保持凭据/配置范围，媒体树使用独立快照。
 
@@ -50,8 +50,10 @@ drill 不准备新 epoch、不重新授权、不执行归档/结算，也不开�
 
 工具回归见[成套备份验证](validation/recovery-paired-backup-2026-12-10.md)，实际 12 场景、新 ID/授权/接续/开放与固定候选见[成套恢复验证](validation/recovery-paired-restore-2026-12-10.md)。它不代表真实网盘、NAS 或真实实例切换通过。
 
-整理的 Docker 还原夹具已扩展至 v5：18 个执行、12 份独立处置，包含有/无回执 mkdir 的原计划文件子集和完整成员。备份、实际还原和重复只读核验比较原 journal/hash、未知回执、取消、claims、审计及原同步运行；同步修改处置审计的逐成员损坏和重算摘要越界成员也必须拒绝。同一新固定镜像的完整结果见[当前候选](validation/recovery-current-directory-contents-candidate-2026-12-10.md)，先前 v1–v4 候选保留原范围。
+整理的 Docker 还原夹具已扩展至 v5：18 个执行、12 份独立处置，包含有/无回执 mkdir 的原计划文件子集和完整成员。备份、实际还原和重复只读核验比较原 journal/hash、未知回执、取消、claims、审计及原同步运行；同步修改处置审计的逐成员损坏和重算摘要越界成员也必须拒绝。原批次同一固定镜像的完整结果见[历史候选](validation/recovery-current-directory-contents-candidate-2026-12-10.md)，先前 v1–v4 候选保留原范围。
 
 损坏证据的构造同样保留原目录身份来源：有回执时使用原回执，无回执时才传明确人工 ID。越界成员按正常顺序保存并重算世界摘要，确保实际验证领域成员资格。
 
 配套媒体树的复制、新根/文件对象、未决本地登记、凭据接续及重新开放另见[媒体联合恢复验证](validation/recovery-paired-media-2026-12-10.md)。这是小样本隔离验证；媒体盘仍独立快照，不纳入公共 `/data` 备份入口。
+
+2026-12-12 当前 format 3、精确基线与固定镜像结果见[当前迁移交付](validation/current-architecture-migration-2026-12-12.md)。整理还原夹具使用环境密钥时明确声明 `--key-mode env`，不得借文件模式省略实际密钥条件。
