@@ -154,13 +154,15 @@ async fn capacity_core_worker() {
     }));
     let control_job = serve(control, router).await;
     let (shutdown, rx) = tokio::sync::watch::channel(false);
-    let prewarm = vane_server::prewarm::spawn(app.clone(), rx);
+    let prewarm = (!c.full_window).then(|| vane_server::prewarm::spawn(app.clone(), rx));
     // The parent uses an owned sentinel instead of signals to preserve shutdown checks.
     while !c.root.join("stop").exists() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    shutdown.send(true).unwrap();
-    let _ = prewarm.await;
+    if let Some(prewarm) = prewarm {
+        shutdown.send(true).unwrap();
+        let _ = prewarm.await;
+    }
     admin_job.abort();
     control_job.abort();
     let _ = admin_job.await;

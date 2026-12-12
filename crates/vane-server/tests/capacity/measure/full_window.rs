@@ -108,6 +108,7 @@ pub(super) async fn run(
     stop(c, children).await;
 
     let main_task = sync_tasks::get(pool, c.task).await.unwrap().unwrap();
+    std::fs::create_dir_all(c.root.join("second-library")).unwrap();
     let secondary = SyncTask::create(
         "capacity second library",
         main_task.account_id(),
@@ -121,16 +122,6 @@ pub(super) async fn run(
     sync_tasks::insert(pool, &secondary).await.unwrap();
 
     let (children, ports) = start(c, path, tokens, 4).await;
-    let (tx, rx) = tokio::sync::watch::channel(false);
-    let monitoring = tokio::spawn(monitor(
-        client.clone(),
-        c.clone(),
-        children.ids(),
-        rx.clone(),
-    ));
-    let players_job = tokio::spawn(players(client.clone(), ports, rx, None));
-    // Establish all five sessions before dispatching either application service.
-    tokio::time::sleep(Duration::from_secs(2)).await;
     let (status, accepted) = http(
         &client,
         c,
@@ -164,6 +155,16 @@ pub(super) async fn run(
         .unwrap()
         .parse()
         .unwrap();
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let monitoring = tokio::spawn(monitor(
+        client.clone(),
+        c.clone(),
+        children.ids(),
+        rx.clone(),
+    ));
+    let players_job = tokio::spawn(players(client.clone(), ports, rx, None));
+    // Establish all five sessions before dispatching either application service.
+    tokio::time::sleep(Duration::from_secs(2)).await;
     let began = Instant::now();
     dispatch(&client, c, id).await;
     dispatch(&client, c, second_id).await;
@@ -238,12 +239,25 @@ pub(super) async fn run(
         keys.sort_unstable();
         keys
     };
+    let bound_runs: Vec<(uuid::Uuid, Option<uuid::Uuid>)> =
+        sqlx::query_as("SELECT id,run_id FROM library_requests WHERE id IN ($1,$2) ORDER BY id")
+            .bind(id)
+            .bind(second_id)
+            .fetch_all(pool)
+            .await
+            .unwrap();
     let functional = main.status == "COMPLETED"
         && second.status == "COMPLETED"
         && main_request.state() == State::Succeeded
         && second_request.state() == State::Succeeded
         && main.id == id
         && second.id == second_id
+        && main_request.id() == id
+        && second_request.id() == second_id
+        && bound_runs.len() == 2
+        && bound_runs
+            .iter()
+            .all(|(request, run)| Some(*request) == *run)
         && main.progress["processed_files"] == videos * 3
         && second.progress["processed_files"] == 1000
         && paths_valid
@@ -257,6 +271,7 @@ pub(super) async fn run(
             ]
             .iter()
             .all(|k| r.stats[*k] == 0)
+                && r.stats["materialization_incomplete"] == false
         })
         && actual
             .iter()
@@ -276,7 +291,7 @@ pub(super) async fn run(
     json!({"schema":2,"complete":true,"full_window":true,"revision":vane_server::BUILD_REVISION,"videos":videos,"companion_files":videos*2,"directories":videos/10,
         "seed_secs":seed_secs,"database_bytes_after_seed":db_bytes,"resource_policy":vane_core::resources::ResourceParams::default(),"account_quota":"production defaults",
         "checks":{"functional":functional,"short_window_interference":check(&short_base,&short_actual),"full_window_interference":check(&full_base,&full_actual)},
-        "materialization":{"seconds":seconds,"main":{"id":main.id,"status":main.status,"stats":main.stats,"progress":main.progress},"second":{"id":second.id,"status":second.status,"stats":second.stats,"progress":second.progress},"main_request":main_request,"second_request":second_request,"overlap":overlap,"roots":roots,"second_paths_valid":paths_valid,
+        "materialization":{"seconds":seconds,"main":{"id":main.id,"status":main.status,"stats":main.stats,"progress":main.progress},"second":{"id":second.id,"status":second.status,"stats":second.stats,"progress":second.progress},"main_request":main_request,"second_request":second_request,"bound_runs":bound_runs,"overlap":overlap,"roots":roots,"second_paths_valid":paths_valid,
             "observations":observations,"monitor":monitoring,"preparation":preparation,"rounds_per_session":counts},
         "baseline_requests":baseline,"playback_requests":actual,"short_baseline_requests":short_baseline,"baseline_latency":full_base,"playback_latency":full_actual,
         "limits":["offline mock; no real cloud or media server","main listing is seeded; second request traverses the mock through production services",
