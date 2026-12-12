@@ -163,3 +163,11 @@ docker compose up -d --no-deps --no-build --pull never vane
 首版准备批次只完成准备，`applied=false`，当时运行实例保持 `sha256:0cdcb09a023dbdeab7234393ec85735d3ecf13141c38841600967110bcf25f22`（`7cd84c9`）。用户随后指令执行本地替换，已按上述方案部署固定 `8d3686c` 镜像，`applied=true`；健康、完整版本、17 个原文件字节和 17 条媒体登记、配置/挂载及原媒体/节点授权核验通过，PostgreSQL/Jellyfin 容器保持，原镜像保留。精确结果见[本地部署记录](validation/organizer-ai-naming-2026-12-12.md#本地部署与接口验收准备2026-12-12)。
 
 用户选择暂不配置真实 AI，先完成部署收尾；设置仍为空、整理写开关关闭，未调用真实 AI 或执行网盘写入。真实接口外发须先明确配置及名称范围，保存 AI 配置不发送测试请求；选择单规则方案、生成预演与人工修改后仍须显式执行。模型兼容性/命名质量、真实授权样本归档、NAS Emby 纳入目录后的发现、Missing、自动清理和容量各自独立验收。
+
+## 整理 AI 接口兼容修复的交付（2026-12-12）
+
+本轮修复空字符串拒答误判，增加显式 JSON Object 输出模式、安全 HTTP 诊断及单次合成接口测试。生产源码提交后使用 git archive 构建固定 Linux arm64 镜像，不启用 test-hooks；先核验完整版本、UID 10001、隔离启动及接口最小回归。源码、检查及实际镜像结果见[本轮记录](validation/organizer-ai-compatibility-2026-12-12.md)。
+
+与当前运行首版 `8d3686c` 同为 schema 2026121201，无迁移或清库。`naming_issues` 已改为安全对象；替换前须只读查询现有预演和执行快照，确认无旧非空字符串诊断，不能改写快照或 hash 制造兼容。核对原镜像、无在途工作、17 个媒体文件字节与媒体登记、配置/挂载/媒体绑定/节点授权后，仅将私密 override 的 `vane/migrate` 两个 image 字段固定为同一候选 image ID，并执行 `docker compose up -d --no-deps --no-build --pull never vane`。本会话已有同 schema 本地替换授权，满足检查后执行；其他实际环境仍须具名范围。
+
+只重建 Vane，保留 PostgreSQL、Jellyfin、NAS Emby 和原镜像；健康或完整版本失败时恢复原两个 image 引用并只重建 Vane。之后复核原媒体登记/字节、身份、配置、绑定和授权，不改数据库状态或期限。AI 配置为空，真实 AI 不调用、真实网盘不写入，整理写开关和自动 unlink 继续关闭。交付成功不代表真实服务、真实改名归档、自动清理、目标容量或 NAS/长稳验收。

@@ -408,11 +408,36 @@ impl OrganizerPlan {
     }
 }
 
+/// Safe provider diagnostics frozen with a preview, without upstream text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamingIssue {
+    pub code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
+}
+
+impl From<&str> for NamingIssue {
+    fn from(code: &str) -> Self {
+        Self {
+            code: code.to_owned(),
+            http_status: None,
+        }
+    }
+}
+
+impl NamingIssue {
+    pub fn with_http_status(mut self, status: u16) -> Self {
+        self.http_status = Some(status);
+        self
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NamingBatchResult {
     pub candidates: Vec<NamingCandidate>,
-    pub issues: BTreeMap<String, String>,
+    pub issues: BTreeMap<String, NamingIssue>,
 }
 #[async_trait::async_trait]
 pub trait NamingProvider: Send + Sync {

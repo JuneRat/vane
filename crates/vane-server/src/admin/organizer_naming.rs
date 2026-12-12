@@ -1,6 +1,6 @@
 //! Naming suggestions and edits create immutable successor previews.
 use super::*;
-use crate::ai_naming::{ChatNamingProvider, ProviderConfig};
+use crate::ai_naming::{ChatNamingProvider, ProviderConfig, ResponseMode};
 use serde_json::{Value, json};
 use vane_db::repos::{organizer as repo, settings};
 use vane_organizer::{
@@ -13,9 +13,11 @@ pub(super) async fn get_settings(State(state): State<Arc<AdminState>>) -> ApiRes
         Some((id, value)) => {
             let cfg =
                 ProviderConfig::open(id, &value, &state.app.key).map_err(ApiError::internal)?;
-            json!({"version":id,"endpoint":cfg.endpoint,"model":cfg.model,"api_key_configured":true})
+            json!({"version":id,"endpoint":cfg.endpoint,"model":cfg.model,"response_mode":cfg.response_mode,"api_key_configured":true})
         }
-        None => json!({"version":null,"endpoint":"","model":"","api_key_configured":false}),
+        None => {
+            json!({"version":null,"endpoint":"","model":"","response_mode":ResponseMode::default(),"api_key_configured":false})
+        }
     };
     Ok(Json(value))
 }
@@ -26,20 +28,18 @@ pub(super) struct ProviderUpdate {
     endpoint: String,
     model: String,
     api_key: Option<String>,
+    #[serde(default)]
+    response_mode: ResponseMode,
 }
-pub(super) async fn put_settings(
-    State(state): State<Arc<AdminState>>,
-    body: Result<Json<ProviderUpdate>, axum::extract::rejection::JsonRejection>,
-) -> ApiResult<Json<Value>> {
-    let Json(body) = body.map_err(|_| ApiError::bad_request("AI 接口设置格式错误"))?;
-    let stored = settings::organizer_ai(&state.app.pool).await?;
+async fn prepare_settings(app: &App, body: ProviderUpdate) -> ApiResult<ProviderConfig> {
+    let stored = settings::organizer_ai(&app.pool).await?;
     if stored.as_ref().map(|s| s.0) != body.expected_version {
         return Err(ApiError::conflict("AI 接口设置已变化，请重新读取"));
     }
     let key = match body.api_key {
         Some(v) => v,
         None => match stored {
-            Some((id, value)) => ProviderConfig::open(id, &value, &state.app.key)
+            Some((id, value)) => ProviderConfig::open(id, &value, &app.key)
                 .map_err(ApiError::internal)?
                 .api_key
                 .expose()
@@ -47,15 +47,72 @@ pub(super) async fn put_settings(
             None => return Err(ApiError::bad_request("首次配置需要 API Key")),
         },
     };
-    let cfg = ProviderConfig::new(body.endpoint, body.model, key).map_err(ApiError::bad_request)?;
+    ProviderConfig::new(body.endpoint, body.model, key)
+        .map(|cfg| cfg.with_response_mode(body.response_mode))
+        .map_err(ApiError::bad_request)
+}
+
+pub(super) async fn put_settings(
+    State(state): State<Arc<AdminState>>,
+    body: Result<Json<ProviderUpdate>, axum::extract::rejection::JsonRejection>,
+) -> ApiResult<Json<Value>> {
+    let Json(body) = body.map_err(|_| ApiError::bad_request("AI 接口设置格式错误"))?;
+    let expected_version = body.expected_version;
+    let cfg = prepare_settings(&state.app, body).await?;
     let id = Uuid::now_v7();
     let sealed = cfg.seal(id, &state.app.key).map_err(ApiError::internal)?;
-    if !settings::set_organizer_ai(&state.app.pool, body.expected_version, Some((id, sealed)))
-        .await?
-    {
+    if !settings::set_organizer_ai(&state.app.pool, expected_version, Some((id, sealed))).await? {
         return Err(ApiError::conflict("AI 接口设置已变化，请重新读取"));
     }
     get_settings(State(state)).await
+}
+
+/// Explicit, bounded synthetic request. Never saves a setting or a naming preview.
+pub(super) async fn test_settings(
+    State(state): State<Arc<AdminState>>,
+    body: Result<Json<ProviderUpdate>, axum::extract::rejection::JsonRejection>,
+) -> ApiResult<Json<Value>> {
+    let Json(body) = body.map_err(|_| ApiError::bad_request("AI 接口测试格式错误"))?;
+    let expected_version = body.expected_version;
+    let cfg = prepare_settings(&state.app, body).await?;
+    let provider = ChatNamingProvider::new(cfg).map_err(ApiError::internal)?;
+    let _permit = state.app.operator.ai_test.try_acquire().map_err(|_| {
+        ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "ai_test_busy",
+            "已有 AI 接口测试正在发送",
+        )
+    })?;
+    {
+        let now = tokio::time::Instant::now();
+        let mut next = state
+            .app
+            .operator
+            .next_ai_test
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if next.is_some_and(|next| next > now) {
+            return Err(ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "ai_test_limited",
+                "AI 接口测试至少间隔 5 秒",
+            ));
+        }
+        *next = Some(now + Duration::from_secs(5));
+    }
+    let result = provider.test().await;
+    if settings::organizer_ai(&state.app.pool)
+        .await?
+        .as_ref()
+        .map(|s| s.0)
+        != expected_version
+    {
+        return Err(ApiError::conflict("AI 接口设置已变化，请重新读取"));
+    }
+    let mut result =
+        serde_json::to_value(result).map_err(|_| ApiError::internal("AI 测试回执无法编码"))?;
+    result["settings_version"] = json!(expected_version);
+    Ok(Json(result))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

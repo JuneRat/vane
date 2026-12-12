@@ -8,6 +8,22 @@ export type RenameStep = { name: string; enabled: boolean; operation: RenameOper
 export type RenamePipeline = { input: NamingInput; steps: RenameStep[] };
 export type NamingProfile = { name: string; instructions: string; fields: string[]; required_fields?: string[]; folder_template: string; filename_template: string; folder_pattern: string | null; filename_pattern: string | null };
 export type NamingEdit = {file_id: string; folder_name: string; file_stem: string};
+export type AiResponseMode = "json_schema" | "json_object";
+export type NamingIssue = {code: string; http_status?: number | null};
+const namingIssues: Record<string, string> = {
+  unknown: "原名称信息不足，请手工命名", provider_unconfigured: "尚未配置 AI 接口", provider_auth: "AI 接口鉴权失败，请检查密钥",
+  provider_rate_limit: "AI 接口限流，请稍后重试", provider_rejected: "AI 接口拒绝请求，请检查模型及结构化输出支持", provider_refused: "模型拒绝处理，请手工命名",
+  provider_bad_request: "AI 接口不接受请求，请检查地址、模型和输出模式", provider_not_found: "AI 接口或模型不存在，请检查配置", provider_unavailable: "AI 服务暂时不可用，请稍后重试",
+  transport_error: "AI 接口连接失败", incomplete_response: "AI 响应不完整", invalid_response: "AI 响应格式无效", invalid_result: "候选缺少原文依据或不满足命名方案",
+  invalid_fields: "候选字段不满足模板要求", invalid_evidence: "候选引用了未知输入", missing_result: "AI 未返回完整目录组", group_limit: "目录组超过 15 个视频",
+  batch_limit: "已达到本次三批上限，可重试剩余项", input_limit: "名称上下文超过本批限制", response_limit: "AI 响应超过大小限制",
+  duplicate_id: "AI 返回了重复关联标识", unexpected_id: "AI 返回了未知关联标识",
+};
+export function namingIssueMessage(issue: NamingIssue): string {
+  const message = namingIssues[issue.code] || "AI 未完成，请重试或手工修改";
+  const status = issue.http_status;
+  return Number.isInteger(status) && typeof status === "number" && status >= 100 && status <= 599 ? `${message}（HTTP ${status}）` : message;
+}
 export type NamingCandidate = NamingEdit & {origin: "ai" | "manual"; fields: Record<string, {value: string; evidence: {source_id: string; quote: string} | null}>};
 export type OrganizerConfig = {
   naming_profile?: NamingProfile | null;
@@ -87,7 +103,7 @@ export type OrganizerPlan = {
   superseded_by?: string | null;
   naming_groups?: {source_id: string; source_name: string; status: string; videos: OrganizerEntry[]}[];
   naming_candidates?: NamingCandidate[];
-  naming_issues?: Record<string, string>;
+  naming_issues?: Record<string, NamingIssue>;
   ai_fallback_enabled?: boolean;
   run_id?: string;
   rule_id?: string;

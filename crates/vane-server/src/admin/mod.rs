@@ -398,6 +398,11 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
                 .layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
         )
         .route(
+            "/api/v1/settings/organizer-ai/test",
+            post(organizer_naming::test_settings)
+                .layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
             "/api/v1/organizer/runs/{id}/execute",
             post(organizer::execute),
         )

@@ -118,7 +118,7 @@ impl OrganizerEngine {
         existing_target_names: Vec<String>,
         binding: Option<PlanBinding>,
         candidates: Vec<super::NamingCandidate>,
-        issues: BTreeMap<String, String>,
+        issues: BTreeMap<String, super::NamingIssue>,
     ) -> Result<OrganizerPlan, OrganizerError> {
         self.build_plan(
             entries,
@@ -157,7 +157,7 @@ impl OrganizerEngine {
         binding: Option<PlanBinding>,
         with_trace: bool,
         naming_candidates: Vec<super::NamingCandidate>,
-        naming_issues: BTreeMap<String, String>,
+        naming_issues: BTreeMap<String, super::NamingIssue>,
     ) -> Result<OrganizerPreview, OrganizerError> {
         let mut traces = TraceCollector::new(with_trace);
         let mut snapshot = PlanSnapshot {
@@ -204,14 +204,20 @@ impl OrganizerEngine {
             candidate.validate(&allowed, self.config.naming_profile.as_ref())?;
         }
         if snapshot.naming_issues.len() > super::MAX_ENTRIES
-            || snapshot.naming_issues.iter().any(|(id, code)| {
+            || snapshot.naming_issues.iter().any(|(id, issue)| {
                 !snapshot
                     .entries
                     .iter()
                     .any(|e| e.file_id == *id && !e.relative_path.contains('/'))
-                    || code.len() > 64
-                    || code.is_empty()
-                    || !code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+                    || issue.code.len() > 64
+                    || issue.code.is_empty()
+                    || !issue
+                        .code
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b == b'_')
+                    || issue
+                        .http_status
+                        .is_some_and(|status| !(100..600).contains(&status))
             })
         {
             return Err(OrganizerError::InvalidSnapshot("invalid naming issues"));

@@ -18,8 +18,8 @@ pub use execution_service::{
 mod model;
 mod naming;
 pub use naming::{
-    NamingBatchResult, NamingCandidate, NamingEvidence, NamingField, NamingGroup, NamingOrigin,
-    NamingProfile, NamingProvider,
+    NamingBatchResult, NamingCandidate, NamingEvidence, NamingField, NamingGroup, NamingIssue,
+    NamingOrigin, NamingProfile, NamingProvider,
 };
 mod observation;
 mod pipeline;

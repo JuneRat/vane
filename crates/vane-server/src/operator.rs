@@ -118,6 +118,8 @@ pub struct Runtime {
     pub overrides: ArcSwap<Overrides>,
     pub notification_test: tokio::sync::Semaphore,
     pub next_notification_test: Mutex<Option<tokio::time::Instant>>,
+    pub ai_test: tokio::sync::Semaphore,
+    pub next_ai_test: Mutex<Option<tokio::time::Instant>>,
 }
 
 impl Runtime {
@@ -128,6 +130,8 @@ impl Runtime {
             overrides: ArcSwap::from_pointee(Overrides::default()),
             notification_test: tokio::sync::Semaphore::new(1),
             next_notification_test: Mutex::new(None),
+            ai_test: tokio::sync::Semaphore::new(1),
+            next_ai_test: Mutex::new(None),
         }
     }
 

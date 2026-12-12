@@ -2144,11 +2144,11 @@ test("saving media bindings reloads refresh status without discarding an unfinis
 });
 
 test("organizer AI provider settings never echo keys and preserve blank replacement", async (t) => {
-  let settings = {version:null,endpoint:"",model:"",api_key_configured:false};
+  let settings = {version:null,endpoint:"",model:"",response_mode:"json_schema",api_key_configured:false};
   const writes=[];
   const page=await consolePage(t,{viewport:{width:390,height:844},handle:(req)=>{
     if(new URL(req.url()).pathname==="/api/v1/settings/organizer-ai") {
-      if(req.method()==="PUT") {writes.push(req.postDataJSON());settings={version:"version1",endpoint:writes.at(-1).endpoint,model:writes.at(-1).model,api_key_configured:true};}
+      if(req.method()==="PUT") {writes.push(req.postDataJSON());settings={version:"version1",endpoint:writes.at(-1).endpoint,model:writes.at(-1).model,response_mode:writes.at(-1).response_mode,api_key_configured:true};}
       return {json:settings};
     }
   }});
@@ -2164,9 +2164,60 @@ test("organizer AI provider settings never echo keys and preserve blank replacem
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
 });
 
+test("organizer provider probe tests the draft explicitly without saving or automatic fallback", async (t) => {
+  const settings = { version: null, endpoint: "", model: "", response_mode: "json_schema", api_key_configured: false };
+  const probes = []; const writes = [];
+  let release; const pending = new Promise((resolve) => { release = resolve; });
+  const page = await consolePage(t, { viewport: {width:390,height:844}, handle: async (req) => {
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/v1/settings/organizer-ai/test") {
+      probes.push(req.postDataJSON());
+      if (probes.length === 1) { await pending; return {json:{ok:true,response_mode:"json_object",http_status:200,issue:null}}; }
+      return {json:{ok:false,response_mode:"json_schema",http_status:400,issue:{code:"provider_bad_request",http_status:400}}};
+    }
+    if (path === "/api/v1/settings/organizer-ai") {
+      if (req.method() === "PUT") writes.push(req.postDataJSON());
+      return {json:settings};
+    }
+  }});
+  await go(page, "storage/organizer"); await page.getByRole("button",{name:"AI 接口设置",exact:true}).click();
+  const dialog = page.getByRole("dialog",{name:"AI 命名接口",exact:true});
+  const testButton = dialog.getByRole("button",{name:"测试 AI 接口",exact:true});
+  assert.equal(await testButton.isDisabled(),true);
+  await dialog.getByRole("textbox").nth(0).fill("https://example.test/v1/chat/completions");
+  await dialog.getByRole("textbox").nth(1).fill("fixture-model");
+  await dialog.locator('input[type="password"]').fill("PRIVATE-AI-KEY");
+  await dialog.getByRole("combobox",{name:"输出模式",exact:true}).selectOption("json_object");
+  assert.equal(probes.length,0); assert.equal(writes.length,0);
+  await testButton.click(); assert.equal(await testButton.isDisabled(),true);
+  assert.equal(await dialog.getByRole("combobox").isDisabled(),true);
+  release(); await dialog.getByRole("status").getByText("接口测试通过",{exact:false}).waitFor();
+  assert.equal(probes.length,1);assert.equal(writes.length,0);assert.equal(probes[0].response_mode,"json_object");assert.equal(probes[0].api_key,"PRIVATE-AI-KEY");
+  assert.equal(await dialog.locator('input[type="password"]').inputValue(),"PRIVATE-AI-KEY");
+  await dialog.getByRole("combobox").selectOption("json_schema");assert.equal(await dialog.getByRole("status").count(),0);
+  await testButton.click();await dialog.getByRole("status").getByText("HTTP 400",{exact:false}).waitFor();
+  assert.equal(probes.length,2);assert.equal(await dialog.getByRole("combobox").inputValue(),"json_schema");assert.equal(writes.length,0);
+  await dialog.getByRole("textbox").nth(1).fill("changed-model");assert.equal(await dialog.getByRole("status").count(),0);
+  await dialog.getByRole("button",{name:"保存接口",exact:true}).click();await dialog.waitFor({state:"detached"});
+  assert.equal(probes.length,2);assert.deepEqual(writes,[{expected_version:null,endpoint:"https://example.test/v1/chat/completions",model:"changed-model",response_mode:"json_schema",api_key:"PRIVATE-AI-KEY"}]);
+  assert.equal(await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage]).includes("PRIVATE-AI-KEY")),false);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+});
+
+test("organizer naming failures display safe HTTP diagnostics", async (t) => {
+  const video={file_id:"100",parent_id:"90",name:"unknown.mp4",relative_path:"download/unknown.mp4",size_bytes:"200000000",is_dir:false,sha1:null,mtime:null};
+  const plan={...organizerPlan,items:[{...organizerPlan.items[0],source:{source_id:"90",source_name:"download",is_dir:true},status:"SKIP_UNMATCHED",folder_name:null,files:[]}],naming_groups:[{source_id:"90",source_name:"download",status:"SKIP_UNMATCHED",videos:[video]}],naming_candidates:[],naming_issues:{"90":{code:"provider_bad_request",http_status:400}},ai_fallback_enabled:true};
+  const page=await consolePage(t,{extra:{"/api/v1/organizer/rules":{rules:[organizerRule],write_enabled:false}},handle:(req)=>{
+    if(new URL(req.url()).pathname==="/api/v1/organizer/rules/org1/plan")return {json:plan};
+  }});
+  await go(page,"storage/organizer");await page.getByRole("button",{name:"预演整理计划",exact:true}).click();
+  await page.getByText("AI 接口不接受请求，请检查地址、模型和输出模式（HTTP 400）",{exact:false}).waitFor();
+  assert.equal(await page.getByRole("textbox",{name:"目标文件夹 unknown.mp4",exact:true}).isEnabled(),true);
+});
+
 test("organizer manual naming creates a new preview and sends its original hash", async (t) => {
   const video={file_id:"100",parent_id:"90",name:"unknown.mp4",relative_path:"download/unknown.mp4",size_bytes:"200000000",is_dir:false,sha1:null,mtime:null};
-  const initial={...organizerPlan,items:[{...organizerPlan.items[0],source:{source_id:"90",source_name:"download",is_dir:true},status:"SKIP_UNMATCHED",folder_name:null,files:[]}],naming_groups:[{source_id:"90",source_name:"download",status:"SKIP_UNMATCHED",videos:[video]}],naming_candidates:[],naming_issues:{"90":"unknown"},ai_fallback_enabled:true};
+  const initial={...organizerPlan,items:[{...organizerPlan.items[0],source:{source_id:"90",source_name:"download",is_dir:true},status:"SKIP_UNMATCHED",folder_name:null,files:[]}],naming_groups:[{source_id:"90",source_name:"download",status:"SKIP_UNMATCHED",videos:[video]}],naming_candidates:[],naming_issues:{"90":{code:"unknown"}},ai_fallback_enabled:true};
   const edits=[];
   const page=await consolePage(t,{extra:{"/api/v1/organizer/rules":{rules:[organizerRule],write_enabled:false}},handle:(req)=>{
     const path=new URL(req.url()).pathname;

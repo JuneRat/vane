@@ -179,7 +179,7 @@ pub struct PlanSnapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub naming_candidates: Vec<super::NamingCandidate>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub naming_issues: std::collections::BTreeMap<String, String>,
+    pub naming_issues: std::collections::BTreeMap<String, super::NamingIssue>,
 }
 
 impl PlanSnapshot {

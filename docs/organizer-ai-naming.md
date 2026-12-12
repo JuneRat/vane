@@ -45,15 +45,27 @@ AI 只提取输入名称中的字段，不具备网盘写能力。Vane 本地渲
 
 ## 接口配置与外部请求
 
-管理接口 `GET/PUT/DELETE /api/v1/settings/organizer-ai` 使用现有管理员认证、浏览器同源/CSRF 和 no-store。PUT 为 `{expected_version,endpoint,model,api_key}`；DELETE 为 `{expected_version}`。配置 UUID 做 CAS；首次需要密钥，PUT 的 `api_key:null` 保留原密钥。GET 仅返回版本、地址、模型与 `api_key_configured`，不返回密钥。保存配置不发送测试请求。
+管理接口 `GET/PUT/DELETE /api/v1/settings/organizer-ai` 使用现有管理员认证、浏览器同源/CSRF 和 no-store。PUT 为 `{expected_version,endpoint,model,api_key,response_mode}`；DELETE 为 `{expected_version}`。配置 UUID 做 CAS；首次需要密钥，PUT 的 `api_key:null` 保留原密钥。GET 返回版本、地址、模型、`response_mode` 与 `api_key_configured`，不返回密钥。保存配置不发送测试请求。
 
-`endpoint` 是完整 Chat Completions 地址；仅支持 HTTP/HTTPS，不接受 URL 用户名、密码、查询串或片段。配置整体以现有主密钥加密，AAD 使用设置 UUID 与独立 `organizer_ai` 域，存于 `application_settings`；备份必须保留配套密钥。`verify-restore` 只读解密并验证该配置，错误密钥或设置 UUID 不接受，不创建 HTTP 客户端或发送测试请求。接口须支持 `response_format:json_schema`，首版不静默降级为自由文本。
+`endpoint` 是完整 Chat Completions 地址；仅支持 HTTP/HTTPS，不接受 URL 用户名、密码、查询串或片段。配置整体以现有主密钥加密，AAD 使用设置 UUID 与独立 `organizer_ai` 域，存于 `application_settings`；备份必须保留配套密钥。`verify-restore` 只读解密并验证该配置，错误密钥或设置 UUID 不接受，不创建 HTTP 客户端或发送测试请求。
+
+`response_mode` 默认 `json_schema`，发送 `json_schema + strict:true`，保留嵌套 `anyOf`。管理员可以显式选择 `json_object`，仅发送 `response_format:{"type":"json_object"}`，并在系统提示中给出 JSON 要求、完整结构和示例。两种模式共用本地严格反序列化、字段/原文依据/模板/整组校验；不接受自由文本或 Markdown 包裹，不自动切换模式或重试。输出模式加密保存并纳入提示摘要。OpenAI 官方结构化输出支持嵌套 `anyOf`；兼容服务支持范围不能据此推断。DeepSeek 官方 JSON 模式要求明确 JSON 提示和示例，也说明可能出现空内容，Vane 将其结算为格式失败。官方依据见 [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs)、[DeepSeek JSON Output](https://api-docs.deepseek.com/guides/json_mode)。
 
 请求仅包含必要的下载目录名、视频词干和只读扩展名。目录/视频用批次内短 ID 关联，本地保持与真实对象 ID 的映射；不发送账号凭据、文件内容、网盘对象 ID、pickcode 或播放地址。已冻结的 AI/人工候选作为组内只读约束，重试不覆盖它们。
 
-每批最多 15 个主视频，目录组不可拆开；单组超过上限转待处理。单批命名输入最多 16 KiB、响应最多 256 KiB；一次最多三批，余项以 `batch_limit` 保留供显式重试。连接上限 5 秒、完整请求上限 20 秒，禁止重定向。网络、限流、鉴权、拒绝、截断、格式错误分别保存安全原因；不记录原始错误正文或签名地址。首版不自动重复收费请求，失败由管理员显式重试。
+每批最多 15 个主视频，目录组不可拆开；单组超过上限转待处理。单批命名输入最多 16 KiB、响应最多 256 KiB；一次最多三批，余项以 `batch_limit` 保留供显式重试。连接上限 5 秒、完整请求上限 20 秒，禁止重定向。网络、限流、鉴权、拒绝、截断、格式错误分别保存安全原因；非成功 HTTP 响应不读取错误正文，不记录原始上游错误或签名地址。首版不自动重复收费请求，失败由管理员显式重试。
 
-模型返回每视频的 `id/status/fields`，`status=unknown` 时字段为空；字段为 `{value,evidence}`，非空值的 evidence 为 `{source_id,quote}`。拒绝未知或重复关联 ID，缺项与 unknown 保留待处理；其他有效目录组可保存候选。
+模型返回每视频的 `id/status/fields`，三个键必须存在，`status` 仅接受 `ok/unknown`，`status=unknown` 时字段为空；字段为 `{value,evidence}`，非空值的 evidence 为 `{source_id,quote}`。拒绝未知字段、未知或重复关联 ID，缺项与 unknown 保留待处理；其他有效目录组可保存候选。`message.refusal` 缺省、null 或空字符串不构成拒答；非空字符串才结算为 `provider_refused`，拒答正文不回显。
+
+## 显式接口测试
+
+`POST /api/v1/settings/organizer-ai/test` 接受与 PUT 相同的草稿及 `expected_version`，请求体上限 16 KiB，沿用管理认证、同源/CSRF 和 no-store。首次测试需要草稿密钥；已有配置时 `api_key:null` 只复用对应版本密钥。接口对当前草稿发送一次固定合成样例 `VANE-123.mp4`，使用选定输出模式及实际本地命名校验。它不保存配置、候选或计划，不读取真实文件名、不访问网盘，可能产生模型费用。控制台提供“测试 AI 接口”按钮，测试期间禁止重复提交；修改草稿后清除旧回执，测试不消费未保存草稿。
+
+回执为 `{ok,response_mode,http_status,issue,settings_version}`；`issue` 是安全诊断或 null，不返回模型正文、候选、密钥或上游错误。收到上游响应时保留数字 HTTP 状态；发送失败时状态为空。上游失败以管理 HTTP 200、`ok:false` 表达。输入/认证/配置版本错误使用管理错误状态；测试前后核对持久配置版本，换代后拒绝结果（409）。每进程最多一个在途测试，发起至少间隔 5 秒，冲突分别返回 429 `ai_test_busy/ai_test_limited`。没有自动探活、后台探活或收费重试。
+
+## 安全诊断
+
+命名失败与测试失败共用 `{code,http_status?}`。400/422 为 `provider_bad_request`，401/403 为 `provider_auth`，404 为 `provider_not_found`，429 为 `provider_rate_limit`，5xx 为 `provider_unavailable`，其他非成功状态为 `provider_rejected`。400 不从不可信正文猜测 Schema 不支持；管理员依据选定模式、HTTP 状态和服务能力排查。成功 HTTP 后的拒答、截断、空内容和无效结构仍保留该 HTTP 状态，不能将 HTTP 200 推断为命名成功。控制台仅显示本地安全说明和合法数字状态。
 
 ## 本地依据与整组校验
 
@@ -65,7 +77,7 @@ AI 只提取输入名称中的字段，不具备网盘写能力。Vane 本地渲
 
 ## 冻结、编辑与恢复
 
-预演快照新增 `naming_candidates` 与 `naming_issues`。候选绑定源视频 ID、最终名称、来源、结构化字段、原文依据、模型及提示摘要；人工候选无 AI 字段/模型/摘要。恢复通过领域入口重新校验并计算同一计划摘要，零 AI 请求。执行器仍从受检计划重建命令，执行前复核完整源/目标事实，不只检查路径或 revision。
+预演快照新增 `naming_candidates` 与 `naming_issues`。`naming_issues` 按目录源 ID 保存安全诊断对象，替代首版字符串值；code 仅接受 1–64 位小写字母/下划线，HTTP 状态须在 100–599 内，诊断参与不可变计划摘要。当前开发格式不维护旧非空字符串诊断兼容；同 schema 替换前只读检查现存快照，不改写旧 hash 或数据制造兼容。候选绑定源视频 ID、最终名称、来源、结构化字段、原文依据、模型及提示摘要；人工候选无 AI 字段/模型/摘要。恢复通过领域入口重新校验并计算同一计划摘要，零 AI 请求。执行器仍从受检计划重建命令，执行前复核完整源/目标事实，不只检查路径或 revision。
 
 `POST /api/v1/organizer/runs/{id}/naming` 接受：
 

@@ -282,3 +282,44 @@ fn corrected_group_clears_old_ai_issue_and_keeps_restore_deterministic() {
         next.hash()
     );
 }
+
+#[test]
+fn naming_issue_http_status_is_validated_and_bound_to_the_plan_hash() {
+    let s = plan().snapshot().clone();
+    let engine = OrganizerEngine::new(s.config).unwrap();
+    let issue = NamingIssue::from("provider_bad_request").with_http_status(400);
+    let p = engine
+        .plan_with_candidates(
+            s.entries.clone(),
+            vec![],
+            None,
+            vec![],
+            BTreeMap::from([("101".into(), issue)]),
+        )
+        .unwrap();
+    assert_eq!(
+        OrganizerPlan::restore(p.snapshot().clone(), p.hash())
+            .unwrap()
+            .hash(),
+        p.hash()
+    );
+    let mut altered = p.snapshot().clone();
+    altered.naming_issues.get_mut("101").unwrap().http_status = Some(401);
+    assert!(OrganizerPlan::restore(altered, p.hash()).is_err());
+    for issue in [
+        NamingIssue::from("provider_bad_request").with_http_status(600),
+        NamingIssue::from("PRIVATE raw upstream error"),
+    ] {
+        assert!(
+            engine
+                .plan_with_candidates(
+                    s.entries.clone(),
+                    vec![],
+                    None,
+                    vec![],
+                    BTreeMap::from([("101".into(), issue)])
+                )
+                .is_err()
+        );
+    }
+}
