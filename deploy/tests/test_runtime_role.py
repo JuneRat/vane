@@ -98,15 +98,19 @@ class RuntimeRoleDrill(unittest.TestCase):
                 compose("run", "--rm", "migrate")
                 authenticate("vane_runtime", "runtime-role-fixture", True)
                 authenticate("vane", "runtime-role-fixture", False)
+                compose("stop", "vane")
+                snapshot = root / "data-snapshot"
+                snapshot.mkdir(mode=0o700)
+                compose("cp", "vane:/data/.", str(snapshot))
                 backup_env = dict(env, COMPOSE_FILE=str(spec), COMPOSE_PROJECT_NAME=project,
                                   COMPOSE_ENV_FILES=str(empty_env), COMPOSE_DISABLE_ENV_FILE="1")
-                backup = subprocess.run(["python3", str(ROOT / "deploy/backup.py"), "create", str(root / "backups")],
+                backup = subprocess.run(["python3", str(ROOT / "deploy/backup.py"), "create", str(root / "backups"),
+                                        "--data-snapshot", str(snapshot), "--key-mode", "file"],
                                         env=backup_env, cwd=root, capture_output=True, text=True,
                                         check=True, timeout=60)
                 bundle = Path(backup.stdout.strip())
                 self.assertTrue((bundle / "vane.dump").is_file())
-                self.assertEqual(len((bundle / "keys/master.key").read_bytes()), 32)
-                compose("stop", "vane")
+                self.assertEqual(len((bundle / "data/master.key").read_bytes()), 32)
                 # Recreate only this project's DB container, retaining its named volume.
                 compose("rm", "--stop", "--force", "postgres")
                 config["services"]["postgres"]["environment"]["POSTGRES_PASSWORD"] = "changed-init-fixture"

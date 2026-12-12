@@ -57,3 +57,5 @@ drill 不准备新 epoch、不重新授权、不执行归档/结算，也不开�
 配套媒体树的复制、新根/文件对象、未决本地登记、凭据接续及重新开放另见[媒体联合恢复验证](validation/recovery-paired-media-2026-12-10.md)。这是小样本隔离验证；媒体盘仍独立快照，不纳入公共 `/data` 备份入口。
 
 2026-12-12 当前 format 3、精确基线与固定镜像结果见[当前迁移交付](validation/current-architecture-migration-2026-12-12.md)。整理还原夹具使用环境密钥时明确声明 `--key-mode env`，不得借文件模式省略实际密钥条件。
+
+2026-12-12 当前受限运行身份 Compose 演练已同步 format 3：先停止本轮隔离 core，复制独立 `/data` 快照，显式传入 `--data-snapshot` 与 `--key-mode file`，核对 `data/master.key`。固定候选 `7cd84c9` 的镜像复核通过初始化、受限身份、成套备份、实际还原及重启；旧夹具省略参数及读取 `keys` 的两次失败日志保留，生产备份协议没有恢复旧兼容。备份工具 21 项单元回归通过。
