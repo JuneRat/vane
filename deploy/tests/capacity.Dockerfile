@@ -1,9 +1,16 @@
 # Offline capacity fixture only. Build from a verified source snapshot.
+FROM node:24-bookworm-slim AS web
+WORKDIR /src/web
+COPY web/package*.json ./
+RUN npm ci --ignore-scripts
+COPY web ./
+RUN npm run typecheck && npm run lint && npm run build
+
 FROM rust:1-bookworm AS build
 WORKDIR /src
 COPY rust-toolchain.toml Cargo.toml Cargo.lock clippy.toml ./
 COPY crates ./crates
-COPY web/dist ./web/dist
+COPY --from=web /src/web/dist ./web/dist
 ARG VANE_BUILD_REVISION
 ENV VANE_BUILD_REVISION=${VANE_BUILD_REVISION}
 ARG TARGETARCH
