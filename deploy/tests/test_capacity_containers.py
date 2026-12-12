@@ -63,7 +63,7 @@ class ContainerCapacityTests(unittest.TestCase):
             evidence = json.loads(report.with_suffix(".containers.json").read_text())
             self.assertEqual(evidence["exit_code"], 101)
             self.assertEqual(evidence["peak_combined_working_set_bytes"], 600*1024**2)
-            self.assertTrue(evidence["budget_passed"])
+            self.assertFalse(evidence["budget_passed"])
             self.assertFalse(report.exists())
 
 

@@ -8,6 +8,39 @@ use std::{
 #[path = "measure/full_window.rs"]
 mod full_window;
 
+/// Prepare the owned main listing in the worker that already owns its data directory.
+pub(super) async fn prepare_listing(app: &Arc<App>, id: uuid::Uuid, task: TaskId) {
+    use vane_core::ids::SyncRunId;
+    use vane_db::repos::{library_requests::PgStore, sync_runs};
+    use vane_library::{Store, traversal::Checkpoint};
+    let request = PgStore(app.pool.clone()).get(id).await.unwrap().unwrap();
+    assert_eq!(request.target().binding.task_id, task.as_uuid());
+    let vane_library_adapter::PathRequestAdmission::Reserved(reserved) = app
+        .engine
+        .try_reserve_library_request(&request)
+        .await
+        .unwrap()
+    else {
+        panic!("original request was not reserved");
+    };
+    let run = SyncRunId::from_uuid(id);
+    let row = sync_runs::get(&app.pool, run).await.unwrap().unwrap();
+    let mut checkpoint: Checkpoint = serde_json::from_value(row.bfs_checkpoint.unwrap()).unwrap();
+    checkpoint.queue.clear();
+    checkpoint.validate().unwrap();
+    sqlx::query("INSERT INTO sync_run_items(sync_run_id,file_id,play_key,file_category,remote_rel_path,size_bytes,sha1,remote_mtime) SELECT $1,file_id,play_key,file_category,remote_rel_path,size_bytes,sha1,remote_mtime FROM media_files WHERE task_id=$2")
+        .bind(id).bind(task.as_uuid()).execute(&app.pool).await.unwrap();
+    sync_runs::commit_page(
+        &app.pool,
+        run,
+        &[],
+        &serde_json::to_value(checkpoint).unwrap(),
+    )
+    .await
+    .unwrap();
+    drop(reserved);
+}
+
 pub fn unused_addr() -> String {
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     socket.local_addr().unwrap().to_string()

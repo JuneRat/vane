@@ -121,6 +121,7 @@ async fn capacity_core_worker() {
     let paths_app = app.clone();
     let task = c.task;
     let dispatch_app = app.clone();
+    let stage_app = app.clone();
     let router = axum::Router::new().route("/queue/{count}", axum::routing::post(move |axum::extract::Path(count): axum::extract::Path<usize>| {
         let queue = sample_queue.clone();
         async move {
@@ -142,6 +143,12 @@ async fn capacity_core_worker() {
         let app = dispatch_app.clone();
         async move {
             tokio::spawn(async move { vane_server::library::dispatch_for_test(&app, id).await.unwrap(); });
+            axum::http::StatusCode::ACCEPTED
+        }
+    })).route("/stage/{id}", axum::routing::post(move |axum::extract::Path(id): axum::extract::Path<uuid::Uuid>| {
+        let app = stage_app.clone();
+        async move {
+            measure::prepare_listing(&app, id, task).await;
             axum::http::StatusCode::ACCEPTED
         }
     }));

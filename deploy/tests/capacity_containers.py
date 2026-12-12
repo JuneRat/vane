@@ -15,7 +15,7 @@ import uuid
 
 
 def docker(*args):
-    return subprocess.check_output(["docker", *args], text=True).strip()
+    return subprocess.check_output(["docker", *args], text=True, stderr=subprocess.STDOUT).strip()
 
 
 def memory_bytes(value):
@@ -88,7 +88,7 @@ def main():
                         "budget_bytes": 4*1024**3, "container_limits_bytes": {pg: 1024**3, workload: 3*1024**3},
                         "image": args.image, "network_internal": True, "exit_code": code, "oom_killed": oom,
                         "samples": samples, "peak_combined_working_set_bytes": max((s["combined_working_set_bytes"] for s in samples), default=0),
-                        "budget_passed": bool(samples) and not any(oom.values()) and all(s["combined_working_set_bytes"] <= 4*1024**3 for s in samples),
+                        "budget_passed": code == 0 and bool(samples) and not any(oom.values()) and all(s["combined_working_set_bytes"] <= 4*1024**3 for s in samples),
                         "sampling": "Docker CLI rounded working set in a single stats batch; sampling peak, not kernel high-water mark"}
             report.with_suffix(".containers.json").write_text(json.dumps(evidence, indent=2) + "\n")
             print(f"Full-window exit={code}; report={report}")

@@ -2,7 +2,7 @@
 use super::*;
 use vane_core::ids::SyncRunId;
 use vane_db::repos::{library_requests::PgStore, sync_runs};
-use vane_library::{State, Store, traversal::Checkpoint};
+use vane_library::{State, Store};
 
 async fn players(
     client: Client,
@@ -131,58 +131,39 @@ pub(super) async fn run(
     let players_job = tokio::spawn(players(client.clone(), ports, rx, None));
     // Establish all five sessions before dispatching either application service.
     tokio::time::sleep(Duration::from_secs(2)).await;
-    let app = boot(c).await;
-    // Both are real accepted requests. Only the main's completed listing is seeded,
-    // through the same reservation/checkpoint API as the established experiment.
-    let accepted = api(
-        &app,
-        "POST",
+    let (status, accepted) = http(
+        &client,
+        c,
+        Method::POST,
         &format!("/api/v1/sync-tasks/{}/run", c.task),
         Some(json!({"mode":"FULL","directory":"/","idempotency_key":"capacity-full-window"})),
     )
     .await;
+    assert_eq!(status, 202);
     let id: uuid::Uuid = accepted["request_id"].as_str().unwrap().parse().unwrap();
-    let request = PgStore(pool.clone()).get(id).await.unwrap().unwrap();
-    let vane_library_adapter::PathRequestAdmission::Reserved(reserved) = app
-        .engine
-        .try_reserve_library_request(&request)
-        .await
-        .unwrap()
-    else {
-        panic!("original request was not reserved");
-    };
-    let row = sync_runs::get(pool, SyncRunId::from_uuid(id))
-        .await
-        .unwrap()
-        .unwrap();
-    let mut checkpoint: Checkpoint = serde_json::from_value(row.bfs_checkpoint.unwrap()).unwrap();
-    checkpoint.queue.clear();
-    checkpoint.validate().unwrap();
-    sqlx::query("INSERT INTO sync_run_items(sync_run_id,file_id,play_key,file_category,remote_rel_path,size_bytes,sha1,remote_mtime) SELECT $1,file_id,play_key,file_category,remote_rel_path,size_bytes,sha1,remote_mtime FROM media_files WHERE task_id=$2")
-        .bind(id).bind(c.task.as_uuid()).execute(pool).await.unwrap();
-    sync_runs::commit_page(
-        pool,
-        SyncRunId::from_uuid(id),
-        &[],
-        &serde_json::to_value(checkpoint).unwrap(),
-    )
-    .await
-    .unwrap();
-    drop(reserved);
-    let accepted_second = api(
-        &app,
-        "POST",
+    assert_eq!(
+        client
+            .post(format!("http://{}/stage/{id}", c.control))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        202
+    );
+    let (status, accepted_second) = http(
+        &client,
+        c,
+        Method::POST,
         &format!("/api/v1/sync-tasks/{}/run", secondary.id()),
         Some(json!({"mode":"FULL","directory":"/","idempotency_key":"capacity-second-library"})),
     )
     .await;
+    assert_eq!(status, 202);
     let second_id: uuid::Uuid = accepted_second["request_id"]
         .as_str()
         .unwrap()
         .parse()
         .unwrap();
-    app.shutdown(Duration::from_secs(5)).await;
-    drop(app);
     let began = Instant::now();
     dispatch(&client, c, id).await;
     dispatch(&client, c, second_id).await;
