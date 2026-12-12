@@ -520,7 +520,7 @@ pub async fn list_live(pool: &PgPool, task_id: TaskId) -> Result<Vec<MediaFile>>
     .bind(FileStatus::Deleted.as_str())
     .fetch_all(pool)
     .await?;
-    rows.into_iter().map(MediaFile::try_from).collect()
+    restore_live_rows(rows).await
 }
 
 /// Only existing identities observed by a partial run. Partial materialization
@@ -540,7 +540,25 @@ pub async fn list_staged_live(
     .bind(run_id.as_uuid())
     .fetch_all(pool)
     .await?;
-    rows.into_iter().map(MediaFile::try_from).collect()
+    restore_live_rows(rows).await
+}
+
+async fn restore_live_rows(rows: Vec<MediaFileRow>) -> Result<Vec<MediaFile>> {
+    let started = std::time::Instant::now();
+    let mut restored = Vec::with_capacity(rows.len());
+    for (processed, row) in rows.into_iter().enumerate() {
+        if processed != 0 && processed.is_multiple_of(512) {
+            tokio::task::yield_now().await;
+        }
+        restored.push(MediaFile::try_from(row)?);
+    }
+    tracing::debug!(
+        phase = "live_decode",
+        elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+        items = restored.len(),
+        "materialization preparation"
+    );
+    Ok(restored)
 }
 
 /// Preserve collision protection across the entire task without loading full
@@ -655,4 +673,71 @@ pub async fn diagnostic_samples(pool: &PgPool, task: TaskId) -> Result<Vec<Media
         "SELECT {COLUMNS} FROM media_files WHERE task_id=$1 AND status='ACTIVE' AND file_category='VIDEO' AND local_rel_path IS NOT NULL ORDER BY id DESC LIMIT 30"
     )).bind(task.as_uuid()).fetch_all(pool).await?;
     rows.into_iter().map(MediaFile::try_from).collect()
+}
+
+#[cfg(test)]
+mod restoration_tests {
+    use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    fn rows() -> Vec<MediaFileRow> {
+        let task = uuid::Uuid::now_v7();
+        let account = uuid::Uuid::now_v7();
+        (1..=1024)
+            .map(|id| MediaFileRow {
+                id: uuid::Uuid::now_v7(),
+                task_id: task,
+                account_id: account,
+                driver_kind: "115".into(),
+                file_id: id.to_string(),
+                play_key: Some("fixture".into()),
+                file_category: "VIDEO".into(),
+                remote_rel_path: format!("{id}.mkv"),
+                local_rel_path: Some(format!("{id}.strm")),
+                pending_target_path: None,
+                size_bytes: 1,
+                sha1: None,
+                remote_mtime: None,
+                status: "ACTIVE".into(),
+                row_version: 1,
+                delete_protected: false,
+                last_seen_run_seq: 1,
+                last_seen_at: OffsetDateTime::UNIX_EPOCH,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn large_restoration_allows_other_work_and_preserves_order_and_identity() {
+        let input = rows();
+        let ids: Vec<_> = input.iter().map(|row| row.id).collect();
+        let advanced = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&advanced);
+        let other = tokio::spawn(async move {
+            flag.store(true, Ordering::SeqCst);
+        });
+        let restored = restore_live_rows(input).await.unwrap();
+        assert!(advanced.load(Ordering::SeqCst));
+        assert_eq!(
+            restored
+                .iter()
+                .map(|row| row.id().as_uuid())
+                .collect::<Vec<_>>(),
+            ids
+        );
+        other.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn large_restoration_rejects_late_invalid_domain_state() {
+        let mut input = rows();
+        input[900].size_bytes = -1;
+        assert!(matches!(
+            restore_live_rows(input).await,
+            Err(DbError::Core(_))
+        ));
+    }
 }

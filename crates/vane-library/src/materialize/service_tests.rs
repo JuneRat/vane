@@ -369,6 +369,10 @@ impl Metadata for Fake {
 }
 #[async_trait::async_trait]
 impl MaterializationObserver for Fake {
+    async fn preparation_checkpoint(&self) -> std::result::Result<(), Fault> {
+        tokio::task::yield_now().await;
+        self.check_cancelled().await
+    }
     async fn check_cancelled(&self) -> std::result::Result<(), Fault> {
         let mut state = self.state.lock().unwrap();
         state.checks += 1;
@@ -641,6 +645,58 @@ async fn full_orphan_recovery_requires_registered_content_and_never_writes_bytes
         LocalContent::Content(b"foreign".to_vec())
     );
     assert_eq!(state.stats.intents_converged, 1);
+}
+
+#[tokio::test]
+async fn large_staging_can_stop_before_late_invalid_fact_and_any_file_effect() {
+    let task = task();
+    let mut staged: Vec<_> = (1..=1024)
+        .map(|id| item(&id.to_string(), "fixture"))
+        .collect();
+    staged[900] = staged[0].clone();
+    let mut cancelled = Fake::new(vec![], staged.clone(), ContentOutcome::Aligned);
+    cancelled.cancel_after = Some(0);
+    assert!(matches!(
+        MaterializationService::new(&run(&task, true), &cancelled)
+            .run()
+            .await,
+        Err(MaterializationError::Port(Fault::Cancelled))
+    ));
+    assert_eq!(cancelled.state.lock().unwrap().effects, 0);
+    let invalid = Fake::new(vec![], staged, ContentOutcome::Aligned);
+    assert!(matches!(
+        MaterializationService::new(&run(&task, true), &invalid)
+            .run()
+            .await,
+        Err(MaterializationError::LibraryInvariant(_))
+    ));
+    assert_eq!(invalid.state.lock().unwrap().effects, 0);
+}
+
+#[tokio::test]
+async fn large_live_preparation_can_stop_and_still_rejects_foreign_binding() {
+    let task = task();
+    let mut live: Vec<_> = (1..=1024)
+        .map(|id| row(&task, &id.to_string(), "fixture", FileStatus::Active))
+        .collect();
+    live[900] = row(&self::task(), "9999", "fixture", FileStatus::Active);
+    let mut cancelled = Fake::new(live.clone(), vec![], ContentOutcome::Aligned);
+    cancelled.cancel_after = Some(0);
+    assert!(matches!(
+        MaterializationService::new(&run(&task, false), &cancelled)
+            .run()
+            .await,
+        Err(MaterializationError::Port(Fault::Cancelled))
+    ));
+    assert_eq!(cancelled.state.lock().unwrap().effects, 0);
+    let invalid = Fake::new(live, vec![], ContentOutcome::Aligned);
+    assert!(matches!(
+        MaterializationService::new(&run(&task, false), &invalid)
+            .run()
+            .await,
+        Err(MaterializationError::LibraryInvariant(_))
+    ));
+    assert_eq!(invalid.state.lock().unwrap().effects, 0);
 }
 
 #[tokio::test]

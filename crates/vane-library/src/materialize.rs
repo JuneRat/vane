@@ -361,6 +361,8 @@ pub trait Metadata: Port {
 #[async_trait::async_trait]
 pub trait MaterializationObserver: Port {
     async fn check_cancelled(&self) -> std::result::Result<(), Self::Error>;
+    /// Let other work run and check cancellation between bounded preparation batches.
+    async fn preparation_checkpoint(&self) -> std::result::Result<(), Self::Error>;
     fn stage(&self, stage: Stage);
     fn total(&self, total: usize);
     fn processed(&self);
@@ -397,6 +399,15 @@ impl<'a, P: Ports> MaterializationService<'a, P> {
             .check_cancelled()
             .await
             .map_err(MaterializationError::Port)
+    }
+    async fn preparation_checkpoint(&self, processed: usize) -> Result<(), P::Error> {
+        if processed != 0 && processed.is_multiple_of(512) {
+            self.ports
+                .preparation_checkpoint()
+                .await
+                .map_err(MaterializationError::Port)?;
+        }
+        Ok(())
     }
     fn validate_row(&self, row: &DomainFile) -> Result<(), P::Error> {
         if row.task_id() != self.task.id()
@@ -616,13 +627,17 @@ async fn run<P: Ports>(
     ctx: &MaterializationService<'_, P>,
 ) -> Result<MaterializationOutcome, P::Error> {
     let pool = ctx.ports;
+    let started = std::time::Instant::now();
     let staged = pool
         .staged_items(ctx.run_id)
         .await
         .map_err(MaterializationError::Port)?;
-    let mut distinct = HashSet::new();
-    for item in &staged {
-        if !distinct.insert(item.file_id.as_str())
+    preparation("staged_load", started, staged.len());
+    let started = std::time::Instant::now();
+    let mut staged_ids = HashSet::with_capacity(staged.len());
+    for (processed, item) in staged.iter().enumerate() {
+        ctx.preparation_checkpoint(processed).await?;
+        if !staged_ids.insert(item.file_id.as_str())
             || (ctx.coverage.as_ref().is_some_and(|(scope, rel)| {
                 !crate::observation::contains(
                     if *scope == Scope::Selection {
@@ -641,7 +656,7 @@ async fn run<P: Ports>(
             .into());
         }
     }
-    let staged_ids: HashSet<&str> = staged.iter().map(|i| i.file_id.as_str()).collect();
+    preparation("staged_validation", started, staged.len());
 
     // Step 3: crash-leftover WRITING/MOVING intents whose file is gone
     // remotely — a judgement only a full scan can make.
@@ -677,6 +692,7 @@ async fn run<P: Ports>(
         }
     }
 
+    let started = std::time::Instant::now();
     let live = if ctx.partial {
         pool.list_staged_live(ctx.task.id(), ctx.run_id)
             .await
@@ -686,10 +702,16 @@ async fn run<P: Ports>(
             .await
             .map_err(MaterializationError::Port)?
     };
-    for row in &live {
+    preparation("live_load", started, live.len());
+    let started = std::time::Instant::now();
+    let mut index = LiveIndex::with_capacity(live.len());
+    for (processed, row) in live.iter().enumerate() {
+        ctx.preparation_checkpoint(processed).await?;
         ctx.validate_row(row)?;
+        index.insert(row, &staged_ids, !ctx.partial);
     }
-    let index = LiveIndex::new(&live, &staged_ids, !ctx.partial);
+    preparation("live_index", started, live.len());
+    let started = std::time::Instant::now();
     let mut taken: Taken = HashMap::new();
     // Names outside a partial scan still reserve their local paths. Fetch only
     // paths for that case, instead of every complete domain entity in the task.
@@ -697,19 +719,33 @@ async fn run<P: Ports>(
         let (dir, name) = split_local(rel);
         taken.entry(dir).or_default().insert(name.to_owned());
     };
-    if ctx.partial {
-        for rel in pool
+    let started = if ctx.partial {
+        let paths = pool
             .live_local_paths(ctx.task.id())
             .await
-            .map_err(MaterializationError::Port)?
-        {
-            reserve(&rel);
-        }
-    } else {
-        for rel in live.iter().filter_map(|row| row.local_rel_path()) {
+            .map_err(MaterializationError::Port)?;
+        preparation("path_load", started, paths.len());
+        let started = std::time::Instant::now();
+        for (processed, rel) in paths.iter().enumerate() {
+            ctx.preparation_checkpoint(processed).await?;
             reserve(rel);
         }
-    }
+        started
+    } else {
+        let started = std::time::Instant::now();
+        for (processed, row) in live.iter().enumerate() {
+            ctx.preparation_checkpoint(processed).await?;
+            if let Some(rel) = row.local_rel_path() {
+                reserve(rel);
+            }
+        }
+        started
+    };
+    preparation(
+        "path_reservations",
+        started,
+        taken.values().map(HashSet::len).sum(),
+    );
 
     // Every staged file is a remote fact: its row counts as seen whatever the
     // local filesystem does below, so a transient FS error on one file never
@@ -786,6 +822,15 @@ async fn run<P: Ports>(
             watermark_eligible: ctx.ports.materialize_state().watermark_eligible(),
         },
     })
+}
+
+fn preparation(phase: &'static str, started: std::time::Instant, items: usize) {
+    tracing::debug!(
+        phase,
+        elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+        items,
+        "materialization preparation"
+    );
 }
 
 /// `("a/b/", "name")` for a local relative path; `("", "name")` at the root,
@@ -1369,31 +1414,36 @@ struct LiveIndex<'a> {
 }
 
 impl<'a> LiveIndex<'a> {
-    fn new(live: &'a [DomainFile], staged_ids: &HashSet<&str>, full: bool) -> Self {
-        let mut index = Self {
-            by_id: HashMap::with_capacity(live.len()),
+    fn with_capacity(capacity: usize) -> Self {
+        Self {
+            by_id: HashMap::with_capacity(capacity),
             by_play_key: HashMap::new(),
             by_fingerprint: HashMap::new(),
-        };
+        }
+    }
+    fn insert(&mut self, row: &'a DomainFile, staged_ids: &HashSet<&str>, full: bool) {
+        self.by_id.insert(row.file_id().as_str(), row);
+        if !full || staged_ids.contains(row.file_id().as_str()) {
+            return;
+        }
+        if let Some(pk) = row.play_key() {
+            self.by_play_key
+                .entry(pk.as_str())
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(row));
+        }
+        if let Some(sha1) = row.sha1() {
+            self.by_fingerprint
+                .entry((sha1.as_str(), row.size_bytes()))
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(row));
+        }
+    }
+    #[cfg(test)]
+    fn new(live: &'a [DomainFile], staged_ids: &HashSet<&str>, full: bool) -> Self {
+        let mut index = Self::with_capacity(live.len());
         for row in live {
-            index.by_id.insert(row.file_id().as_str(), row);
-            if !full || staged_ids.contains(row.file_id().as_str()) {
-                continue;
-            }
-            if let Some(pk) = row.play_key() {
-                index
-                    .by_play_key
-                    .entry(pk.as_str())
-                    .and_modify(|entry| *entry = None)
-                    .or_insert(Some(row));
-            }
-            if let Some(sha1) = row.sha1() {
-                index
-                    .by_fingerprint
-                    .entry((sha1.as_str(), row.size_bytes()))
-                    .and_modify(|entry| *entry = None)
-                    .or_insert(Some(row));
-            }
+            index.insert(row, staged_ids, full);
         }
         index
     }

@@ -22,6 +22,8 @@ CARGO_BUILD_JOBS=2 cargo test --release -p vane-server --features capacity-tests
 
 缺少前提直接失败，不把跳过当成成功。`capacity_core_worker` 是测试内部启动的子进程，不单独手动运行。容量测试文件要求显式 `capacity-tests` feature，两个环境用例还标记 `#[ignore]`，避免常规 CI 的数据库回归误启动压测。开启 feature 后默认只运行数据分布与报告分位数的确定性回归。
 
+定位准备阶段可在同一启动器显式增加 `--profile-preparation`。诊断复用正式受理、原请求/运行及当前已完成列举检查点；加载当前规模的 staged、受管行和路径占用后，通过正常取消 API 停止原请求，要求运行和请求均 cancelled。报告标记 `complete=false`、`profile_preparation=true`，不运行播放矩阵，不计为容量通过。普通调用会清除继承的诊断开关，仍执行完整实验。准备计时只记录阶段、数量和耗时，不含路径、账号凭据或上游错误。
+
 ## 场景与口径
 
 - 目录分布包括两个各容纳 20% 视频的大目录、32 层深目录和剩余浅宽目录；一个视频配字幕和 NFO 各一份。视频物化为真实 STRM，元数据以小文件占位，测的是目录项、路径与调度开销，不是大图片传输吞吐。

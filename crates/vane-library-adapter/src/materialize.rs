@@ -124,11 +124,23 @@ impl Port for Adapter<'_, '_> {
 #[async_trait::async_trait]
 impl MaterializationStore for Adapter<'_, '_> {
     async fn staged_items(&self, run: SyncRunId) -> Result<Vec<StagedFile>> {
-        sync_runs::staged_items(self.0.db(), run)
-            .await?
-            .into_iter()
-            .map(staged)
-            .collect()
+        let rows = sync_runs::staged_items(self.0.db(), run).await?;
+        let started = std::time::Instant::now();
+        let items = rows.len();
+        let mut result = Vec::with_capacity(items);
+        for (processed, row) in rows.into_iter().enumerate() {
+            if processed != 0 && processed.is_multiple_of(512) {
+                tokio::task::yield_now().await;
+            }
+            result.push(staged(row)?);
+        }
+        tracing::debug!(
+            phase = "staged_decode",
+            elapsed_ms = started.elapsed().as_secs_f64() * 1000.0,
+            items,
+            "materialization preparation"
+        );
+        Ok(result)
     }
     async fn list_pending_intents(&self, task: TaskId) -> Result<Vec<DomainFile>> {
         Ok(media_files::list_pending_intents(self.0.db(), task).await?)
@@ -253,6 +265,10 @@ impl Metadata for Adapter<'_, '_> {
 #[async_trait::async_trait]
 impl MaterializationObserver for Adapter<'_, '_> {
     async fn check_cancelled(&self) -> Result<()> {
+        self.0.check_cancelled().await
+    }
+    async fn preparation_checkpoint(&self) -> Result<()> {
+        tokio::task::yield_now().await;
         self.0.check_cancelled().await
     }
     fn stage(&self, stage: Stage) {

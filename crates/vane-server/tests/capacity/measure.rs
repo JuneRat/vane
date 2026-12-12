@@ -399,6 +399,11 @@ pub async fn run(
     let mut phases = Vec::new();
     let mut checks = BTreeMap::new();
     let pool = vane_db::connect(&c.database).await.unwrap();
+    if std::env::var("VANE_CAPACITY_PROFILE_PREPARATION").as_deref() == Ok("1") {
+        let profile = materialization(c, path, tokens, &pool, &client, videos).await;
+        pool.close().await;
+        return json!({"schema":1,"complete":false,"profile_preparation":true,"videos":videos,"companion_files":videos*2,"seed_secs":seed_secs,"checks":{"functional":profile["functional"]},"materialization":profile});
+    }
     for n in [2, 4] {
         for background in [false, true] {
             let (children, ports) = start(c, path, tokens, n).await;
@@ -633,10 +638,16 @@ async fn materialization(
     use vane_core::ids::SyncRunId;
     use vane_db::repos::{library_requests::PgStore, sync_runs};
     use vane_library::{State, Store, traversal::Checkpoint};
-    let (baseline_children, baseline_ports) = start(c, path, tokens, 4).await;
-    eprintln!("capacity: matched four-proxy materialization baseline");
-    let baseline_samples = playback(client.clone(), baseline_ports, 30, 500).await;
-    stop(c, baseline_children).await;
+    let profile = std::env::var("VANE_CAPACITY_PROFILE_PREPARATION").as_deref() == Ok("1");
+    let baseline_samples = if profile {
+        Vec::new()
+    } else {
+        let (baseline_children, baseline_ports) = start(c, path, tokens, 4).await;
+        eprintln!("capacity: matched four-proxy materialization baseline");
+        let samples = playback(client.clone(), baseline_ports, 30, 500).await;
+        stop(c, baseline_children).await;
+        samples
+    };
     // Seed a current, caller-owned completed listing before restarting core.
     // Admission and allocation use production code; no foreign paused run is
     // adopted, and no status or retry deadline is changed by the fixture.
@@ -680,12 +691,32 @@ async fn materialization(
         "capacity: full materialization of {} rows with four proxies",
         videos * 3
     );
-    let players = tokio::spawn(playback(client.clone(), ports, 30, 500));
+    let playback_client = client.clone();
+    let players = tokio::spawn(async move {
+        if profile {
+            Vec::new()
+        } else {
+            playback(playback_client, ports, 30, 500).await
+        }
+    });
+    let mut cancellation_sent = false;
     let row = tokio::time::timeout(Duration::from_secs(1800), async {
         loop {
             let r = sync_runs::get(pool, run).await.unwrap().unwrap();
             if r.status != "RUNNING" && r.status != "PAUSED_COOLDOWN" {
                 break r;
+            }
+            if profile && !cancellation_sent && r.progress["stage"] == "MATERIALIZING" {
+                let (status, _) = http(
+                    client,
+                    c,
+                    Method::POST,
+                    &format!("/api/v1/sync-tasks/{}/library-requests/{id}/cancel", c.task),
+                    None,
+                )
+                .await;
+                assert!((200..300).contains(&status));
+                cancellation_sent = true;
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
@@ -713,17 +744,31 @@ async fn materialization(
             .fetch_one(pool)
             .await
             .unwrap();
-    let functional = row.status == "COMPLETED"
-        && row.progress["processed_files"] == videos * 3
-        && row.stats["fs_errors"] == 0
-        && row.stats["download_failures"] == 0
-        && row.stats["conflicts_create"] == 0
-        && row.stats["conflicts_move"] == 0
-        && settled.state() == State::Succeeded
-        && row.id == id
-        && bound_run == Some(id);
+    let functional = if profile {
+        cancellation_sent
+            && row.status == "CANCELLED"
+            && settled.state() == State::Cancelled
+            && row.id == id
+            && bound_run == Some(id)
+    } else {
+        row.status == "COMPLETED"
+            && row.progress["processed_files"] == videos * 3
+            && row.stats["fs_errors"] == 0
+            && row.stats["download_failures"] == 0
+            && row.stats["conflicts_create"] == 0
+            && row.stats["conflicts_move"] == 0
+            && settled.state() == State::Succeeded
+            && row.id == id
+            && bound_run == Some(id)
+    };
+    let preparation: Vec<_> = std::fs::read_to_string(c.root.join("core.log"))
+        .unwrap()
+        .lines()
+        .filter(|line| line.contains("materialization preparation"))
+        .map(str::to_owned)
+        .collect();
     let result = json!({"seconds":seconds,"rows":videos*3,"functional":functional,"status":row.status,"stats":row.stats,"progress":row.progress,"request":settled,"bound_run_id":bound_run,
-        "monitor":monitor,"baseline_latency":quantiles(baseline_samples.iter().map(|s|s.elapsed_ms)),"baseline_requests":baseline_samples,
+        "monitor":monitor,"preparation":preparation,"baseline_latency":quantiles(baseline_samples.iter().map(|s|s.elapsed_ms)),"baseline_requests":baseline_samples,
         "playback_requests":samples,"playback_latency":quantiles(samples.iter().map(|s|s.elapsed_ms)),"playback_errors":samples.iter().chain(baseline_samples.iter()).filter(|s|s.status!=302||!s.valid_location).count()});
     stop(c, children).await;
     result

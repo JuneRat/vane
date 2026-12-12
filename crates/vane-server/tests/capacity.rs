@@ -96,6 +96,12 @@ async fn api(app: &Arc<App>, method: &str, path: &str, body: Option<Value>) -> V
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "capacity worker; launched only by offline_capacity"]
 async fn capacity_core_worker() {
+    tracing_subscriber::fmt()
+        .with_env_filter("vane_library::materialize=debug,vane_library_adapter::materialize=debug,vane_db::repos::media_files=debug")
+        .with_ansi(false)
+        .without_time()
+        .try_init()
+        .unwrap();
     let config = std::env::var("VANE_CAPACITY_CHILD")
         .expect("only the capacity harness launches this worker");
     let c: Config = serde_json::from_slice(&std::fs::read(config).unwrap()).unwrap();

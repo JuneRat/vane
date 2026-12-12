@@ -24,6 +24,8 @@ def main():
     parser.add_argument("--rounds", type=int, default=30,
                         help="requests per session, spaced 2 seconds apart (default: 30)")
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--profile-preparation", action="store_true",
+                        help="profile current materialization preparation, then cancel via the API; not capacity acceptance")
     args = parser.parse_args()
     if not 1_000 <= args.videos <= 100_000 or not 5 <= args.rounds <= 120:
         parser.error("videos must be 1000..100000 and rounds 5..120")
@@ -54,9 +56,12 @@ def main():
         else:
             raise RuntimeError("owned PostgreSQL did not become ready")
         environment = os.environ.copy()
+        environment.pop("VANE_CAPACITY_PROFILE_PREPARATION", None)
         environment.update(CARGO_BUILD_JOBS="2", VANE_TEST_DATABASE_URL=f"postgres://fixture@127.0.0.1:{port}/capacity",
                            VANE_CAPACITY_VIDEOS=str(args.videos), VANE_CAPACITY_ROUNDS=str(args.rounds),
                            VANE_CAPACITY_REPORT=str(report))
+        if args.profile_preparation:
+            environment["VANE_CAPACITY_PROFILE_PREPARATION"] = "1"
         command = ["cargo", "test", "--release", "-p", "vane-server", "--features", "capacity-tests", "--test", "capacity",
                    "offline_capacity", "--", "--ignored", "--exact", "--nocapture"]
         with report.with_suffix(".log").open("x") as log:
