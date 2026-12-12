@@ -103,22 +103,12 @@ async fn capacity_core_worker() {
     let admin = TcpListener::bind(&c.admin).await.unwrap();
     let admin_job = serve(admin, vane_server::admin::router(app.clone())).await;
     let control = TcpListener::bind(&c.control).await.unwrap();
-    let worker_app = app.clone();
-    let task = c.task;
     let queue =
         vane_library_adapter::Debouncer::new(Duration::from_secs(3600), Arc::new(QueueProbe));
     let sample_queue = queue.clone();
     let paths_app = app.clone();
-    let router = axum::Router::new().route(
-        "/refresh",
-        axum::routing::post(move || {
-            let app = worker_app.clone();
-            async move {
-                app.notifier.schedule(task);
-                axum::http::StatusCode::NO_CONTENT
-            }
-        }),
-    ).route("/queue/{count}", axum::routing::post(move |axum::extract::Path(count): axum::extract::Path<usize>| {
+    let task = c.task;
+    let router = axum::Router::new().route("/queue/{count}", axum::routing::post(move |axum::extract::Path(count): axum::extract::Path<usize>| {
         let queue = sample_queue.clone();
         async move {
             assert!([1000, 10_000, 100_000].contains(&count));

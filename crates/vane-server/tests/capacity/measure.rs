@@ -53,6 +53,79 @@ async fn http(
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     )
 }
+
+async fn completed_refresh_request(client: &Client, c: &Config, proxies: usize) -> Value {
+    let began = Instant::now();
+    let (status, accepted) = http(
+        client,
+        c,
+        Method::POST,
+        &format!("/api/v1/sync-tasks/{}/run", c.task),
+        Some(json!({"mode":"FULL","directory":"wide-00034","idempotency_key":format!("capacity-refresh-{proxies}")})),
+    )
+    .await;
+    assert_eq!(status, 202, "refresh setup admission failed");
+    let id = accepted["request_id"].as_str().unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let (status, view) = http(
+                client,
+                c,
+                Method::GET,
+                &format!("/api/v1/sync-tasks/{}/library-requests/{id}", c.task),
+                None,
+            )
+            .await;
+            assert_eq!(status, 200, "refresh setup query failed");
+            assert_eq!(view["request"]["request_id"], id);
+            match view["request"]["state"].as_str() {
+                Some("waiting" | "running") => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Some("succeeded") => {
+                    assert_eq!(view["run"]["id"], id);
+                    assert_eq!(view["run"]["status"], "COMPLETED");
+                    break view;
+                }
+                _ => panic!("refresh setup request did not succeed"),
+            }
+        }
+    })
+    .await
+    .expect("refresh setup request did not complete within 60 seconds");
+    json!({"directory":"wide-00034","request_state":result["request"]["state"],"run_status":result["run"]["status"],"original_request_bound":true,"seconds":began.elapsed().as_secs_f64()})
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CleanupError {
+    Response(u16),
+    Timeout,
+}
+async fn disable_prewarm(client: &Client, c: &Config) -> Result<usize, CleanupError> {
+    tokio::time::timeout(Duration::from_secs(35), async {
+        let mut busy_retries = 0;
+        loop {
+            let (status, body) = http(
+                client,
+                c,
+                Method::PUT,
+                &format!("/api/v1/sync-tasks/{}/prewarm", c.task),
+                Some(json!({"enabled":false})),
+            )
+            .await;
+            match status {
+                200 => return Ok(busy_retries),
+                409 if body["error"]["code"] == "task_busy" => {
+                    busy_retries += 1;
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                _ => return Err(CleanupError::Response(status)),
+            }
+        }
+    })
+    .await
+    .unwrap_or(Err(CleanupError::Timeout))
+}
 async fn ready(client: &Client, c: &Config, children: &mut Children) {
     tokio::time::timeout(Duration::from_secs(20), async {
         loop {
@@ -329,6 +402,13 @@ pub async fn run(
     for n in [2, 4] {
         for background in [false, true] {
             let (children, ports) = start(c, path, tokens, n).await;
+            // A completed request atomically creates the current durable refresh
+            // intent. A bare prewarm signal without waiting targets does not.
+            let refresh_setup = if background {
+                completed_refresh_request(&client, c, n).await
+            } else {
+                Value::Null
+            };
             let before = calls.snapshot();
             let plans_before: i64 = sqlx::query_scalar("SELECT count(*) FROM organizer_runs")
                 .fetch_one(&pool)
@@ -358,15 +438,6 @@ pub async fn run(
                 let (status, body) =
                     http(&client, c, Method::POST, &format!("{prewarm}/run"), None).await;
                 assert_eq!(status, 202, "{body}");
-                assert_eq!(
-                    client
-                        .post(format!("http://{}/refresh", c.control))
-                        .send()
-                        .await
-                        .unwrap()
-                        .status(),
-                    204
-                );
                 let plan_config = c.clone();
                 let plan_client = Client::builder()
                     .no_proxy()
@@ -449,7 +520,7 @@ pub async fn run(
             let phase = json!({"proxies":n,"background":background,"duration_secs":phase_secs,"errors":errors,"statuses":statuses,"latency":summary,
             "cold":quantiles(samples.iter().filter(|s|s.kind=="cold_or_reresolve").map(|s|s.elapsed_ms)),
             "seek":quantiles(samples.iter().filter(|s|s.kind=="seek").map(|s|s.elapsed_ms)),
-            "scheduled_latency":quantiles(samples.iter().map(|s|s.scheduled_ms)),"calls_before":before,"calls_after":after,"monitor":monitoring,"requests":samples,"prewarm":prewarm,"organizer_plans":plans_after-plans_before,"organizer_admission_refusals":organizer_refusals.load(std::sync::atomic::Ordering::Relaxed),"background_exercised":background_exercised});
+            "scheduled_latency":quantiles(samples.iter().map(|s|s.scheduled_ms)),"calls_before":before,"calls_after":after,"monitor":monitoring,"requests":samples,"prewarm":prewarm,"refresh_setup":refresh_setup,"organizer_plans":plans_after-plans_before,"organizer_admission_refusals":organizer_refusals.load(std::sync::atomic::Ordering::Relaxed),"background_exercised":background_exercised});
             phases.push(phase);
             let partial_path = std::env::var("VANE_CAPACITY_REPORT").unwrap();
             std::fs::write(
@@ -482,15 +553,10 @@ pub async fn run(
                     if active==0{break;}tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             }).await.unwrap();
-            let (status, body) = http(
-                &client,
-                c,
-                Method::PUT,
-                &format!("/api/v1/sync-tasks/{}/prewarm", c.task),
-                Some(json!({"enabled":false})),
-            )
-            .await;
-            assert_eq!(status, 200, "disable prewarm between phases: {body}");
+            let retries = disable_prewarm(&client, c)
+                .await
+                .expect("disable prewarm between phases failed");
+            phases.last_mut().unwrap()["cleanup_busy_retries"] = json!(retries);
             stop(c, children).await;
         }
     }
@@ -669,6 +735,90 @@ fn nearest_rank_quantiles_cover_tails_and_empty_input() {
     let q = quantiles((1..=100).map(f64::from));
     assert_eq!(q["p95_ms"], 95.0);
     assert_eq!(q["p99_ms"], 99.0);
+}
+
+fn mock_config(server: &wiremock::MockServer) -> Config {
+    Config {
+        database: String::new(),
+        root: PathBuf::new(),
+        wire: String::new(),
+        task: TaskId::generate(),
+        rule: String::new(),
+        admin: server.address().to_string(),
+        control: String::new(),
+    }
+}
+
+#[tokio::test]
+async fn refresh_setup_waits_for_the_original_completed_request() {
+    use wiremock::{Mock, ResponseTemplate, matchers};
+    let server = wiremock::MockServer::start().await;
+    let c = mock_config(&server);
+    let id = uuid::Uuid::now_v7().to_string();
+    Mock::given(matchers::method("POST"))
+        .and(matchers::path(format!("/api/v1/sync-tasks/{}/run", c.task)))
+        .and(matchers::body_partial_json(
+            json!({"mode":"FULL","directory":"wide-00034"}),
+        ))
+        .respond_with(ResponseTemplate::new(202).set_body_json(json!({"request_id":id})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let observed = calls.clone();
+    Mock::given(matchers::method("GET"))
+        .and(matchers::path(format!(
+            "/api/v1/sync-tasks/{}/library-requests/{id}",
+            c.task
+        )))
+        .respond_with(move |_: &wiremock::Request| {
+            let done = observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0;
+            ResponseTemplate::new(200).set_body_json(json!({
+                "request":{"request_id":id,"state":if done {"succeeded"} else {"running"}},
+                "run":{"id":id,"status":if done {"COMPLETED"} else {"RUNNING"}}
+            }))
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+    let result = completed_refresh_request(&client(), &c, 2).await;
+    assert_eq!(result["request_state"], "succeeded");
+    assert_eq!(result["original_request_bound"], true);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn cleanup_waits_only_for_explicit_task_busy() {
+    use wiremock::{Mock, ResponseTemplate, matchers};
+    for rejected in [None, Some(409), Some(503)] {
+        let server = wiremock::MockServer::start().await;
+        let c = mock_config(&server);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed = calls.clone();
+        Mock::given(matchers::method("PUT"))
+            .and(matchers::path(format!("/api/v1/sync-tasks/{}/prewarm", c.task)))
+            .and(matchers::body_json(json!({"enabled":false})))
+            .respond_with(move |_: &wiremock::Request| {
+                let call = observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if let Some(status) = rejected {
+                    ResponseTemplate::new(status).set_body_json(json!({"error":{"code":if status==409 {"invalid_state"} else {"task_busy"}}}))
+                } else if call < 2 {
+                    ResponseTemplate::new(409).set_body_json(json!({"error":{"code":"task_busy"}}))
+                } else {
+                    ResponseTemplate::new(200).set_body_json(json!({"config":{"enabled":false}}))
+                }
+            })
+            .mount(&server)
+            .await;
+        assert_eq!(
+            disable_prewarm(&client(), &c).await,
+            rejected.map_or(Ok(2), |status| Err(CleanupError::Response(status)))
+        );
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            if rejected.is_some() { 1 } else { 3 }
+        );
+    }
 }
 
 #[test]
