@@ -2203,3 +2203,18 @@ test("organizer unsaved naming edits block execution of the displayed original p
   assert.equal(await execute.isDisabled(), true);
   assert.equal(executions, 0);
 });
+
+test("organizer naming profile accepts multiple required fields typed with a comma", async (t) => {
+  const page = await consolePage(t, { extra: { "/api/v1/organizer/rules": { rules: [organizerRule], write_enabled: false } } });
+  await go(page, "storage/organizer");
+  await page.getByRole("button", { name: "编辑", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "编辑收件箱规则" });
+  await editor.getByRole("button", { name: "载入番号方案", exact: true }).click();
+  const fields = editor.getByRole("textbox", { name: "必填字段（逗号分隔）", exact: true });
+  await fields.focus();
+  await fields.press("End");
+  await fields.pressSequentially(",part");
+  assert.equal(await fields.inputValue(), "code,part");
+  await fields.fill("");
+  assert.equal(await fields.inputValue(), "");
+});
