@@ -1,17 +1,18 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Startup reconciliation of `sync_runs` against the task advisory lock
 //! (database.md §2.8 "无活跃锁的残留"): `#[ignore]`, PostgreSQL 18, skipped
 //! without `VANE_TEST_DATABASE_URL`. Lives in its own binary so it never
 //! shares a process with the suites whose live runs it would otherwise probe.
 //!
 //! Test-only crate: helpers may `unwrap()`.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+use vane_library::enums::{SyncRunMode, SyncRunStatus};
 
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use vane_cloud::account::Account;
 use vane_core::{
-    enums::{DriverKind, SyncRunMode, SyncRunStatus},
+    enums::DriverKind,
     ids::{AccountId, FileId, TaskId},
     secret::SecretString,
 };

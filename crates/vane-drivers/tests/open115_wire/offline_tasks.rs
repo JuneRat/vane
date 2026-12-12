@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::json;
-use vane_core::enums::{OfflineClearScope, OfflineTaskStatus};
+use vane_cloud::enums::{OfflineClearScope, OfflineTaskStatus};
+
 use vane_core::ids::OfflineTaskHash;
 use vane_drivers::open115::offline_tasks::OfflineLinks;
 

@@ -308,7 +308,7 @@ async fn cron_running_cancellation_settles_only_its_owned_run() {
         // Hold the real task reservation across cancellation: settlement must
         // wait for the owner to reach its checkpoint and release the lock.
         let run = match fx.app.engine.try_reserve_library_request(&q).await.unwrap() {
-            vane_sync::PathRequestAdmission::Reserved(run) => run,
+            vane_library_adapter::PathRequestAdmission::Reserved(run) => run,
             _ => panic!("fresh cron must reserve"),
         };
         repo::bind_run(&pool, &q).await.unwrap();

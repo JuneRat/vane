@@ -117,7 +117,7 @@ async fn final_quota_flush_and_pool_close_cannot_extend_shutdown_budget() {
         let app = &fx.app;
         let account = create_account(app, "flush").await;
         app.governor
-            .on_rate_limited(account, vane_sync::Domain::Playback);
+            .on_rate_limited(account, vane_library_adapter::Domain::Playback);
         let mut blocker = pool.begin().await.unwrap();
         sqlx::query("LOCK TABLE account_quota_states IN ACCESS EXCLUSIVE MODE")
             .execute(&mut *blocker)

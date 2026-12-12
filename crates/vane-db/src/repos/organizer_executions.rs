@@ -58,22 +58,6 @@ pub async fn get(pool: &PgPool, id: Uuid) -> Result<Option<StoredExecution>> {
     Ok(Some(validated(pool, row).await?))
 }
 
-/// Read-only recovery also supports schema 0020, before persistent controls.
-pub(super) async fn get_for_recovery(
-    pool: &PgPool,
-    id: Uuid,
-    has_controls: bool,
-) -> Result<Option<StoredExecution>> {
-    if has_controls {
-        return get(pool, id).await;
-    }
-    let Some(row) = sqlx::query_as::<_, Row>("SELECT id,preview_run_id,rule_id,status,environment,false AS cancel_requested,revision,state_hash,state_json FROM organizer_executions WHERE id=$1")
-        .bind(id).fetch_optional(pool).await? else { return Ok(None) };
-    if row.environment != OrganizerExecutionEnvironment::Offline.as_str() {
-        return Err(DbError::invariant("legacy execution environment mismatch"));
-    }
-    Ok(Some(validated(pool, row).await?))
-}
 pub async fn for_preview(pool: &PgPool, id: Uuid) -> Result<Option<StoredExecution>> {
     let Some(row)=sqlx::query_as::<_,Row>("SELECT id,preview_run_id,rule_id,status,environment,cancel_requested,revision,state_hash,state_json FROM organizer_executions WHERE preview_run_id=$1").bind(id).fetch_optional(pool).await? else {return Ok(None)};
     Ok(Some(validated(pool, row).await?))

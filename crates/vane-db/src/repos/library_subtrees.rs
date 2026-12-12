@@ -196,7 +196,7 @@ impl subtree::Store for Store {
         if value == "present"
             && let (Some(id), Some(version)) = (probe.member.media_id(), probe.member.version())
         {
-            sqlx::query("UPDATE media_files SET last_seen_run_seq=$2,last_seen_at=now(),missing_scans=0,row_version=row_version+1,updated_at=now() WHERE id=$1 AND row_version=$3 AND last_seen_run_seq<=$2")
+            sqlx::query("UPDATE media_files SET last_seen_run_seq=$2,last_seen_at=now(),row_version=row_version+1,updated_at=now() WHERE id=$1 AND row_version=$3 AND last_seen_run_seq<=$2")
                 .bind(id).bind(i64::try_from(self.seq).map_err(|_|Error::Invalid)?).bind(i64::try_from(version).map_err(|_|Error::Invalid)?).execute(&mut *tx).await.map_err(|_|Error::Unavailable)?;
             // Keep the fact and grace reset atomic; a stale registration
             // version cannot preserve earlier Missing eligibility.
@@ -348,13 +348,7 @@ async fn reviewed_root(
         .map(|_| review.directory_id.clone()))
 }
 pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
-    let exists: bool =
-        sqlx::query_scalar("SELECT to_regclass('public.library_subtree_reviews') IS NOT NULL")
-            .fetch_one(pool)
-            .await?;
-    if !exists {
-        return Ok(0);
-    }
+    crate::pool::verify_schema(pool).await?;
     let invalid_rows:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM library_subtree_reviews r JOIN library_requests q ON q.id=r.request_id JOIN library_observations o ON o.request_id=r.request_id WHERE r.target<>q.target OR NOT o.subtrees_registered OR q.scope_kind<>'directory' OR q.actions<>'reconcile' OR o.state<>'complete' OR (r.state='archived' AND q.status NOT IN ('succeeded','failed','cancelled')))")
         .fetch_one(pool).await?;
     if invalid_rows {

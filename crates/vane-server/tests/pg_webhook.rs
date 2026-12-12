@@ -1,9 +1,9 @@
-//! P2-1.3 Admin API surface against PostgreSQL 18: `POST
-//! /api/v1/sync-tasks/{id}/run` with a `mode`, the `POST
-//! /api/v1/sync/trigger-path` retirement and durable incremental cron
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+//! Current Admin API against PostgreSQL 18: manual requests, removed shared
+//! secret route refusal and durable incremental cron
 //! admission. In-process router via `tower::ServiceExt`. `#[ignore]`; CI
 //! runs them with `VANE_TEST_DATABASE_URL`.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+use vane_library::enums::{SyncRunMode, SyncRunStatus};
 
 mod common;
 
@@ -11,10 +11,7 @@ use std::{sync::Arc, time::Duration};
 
 use common::*;
 use sqlx::PgPool;
-use vane_core::{
-    enums::{SyncRunMode, SyncRunStatus},
-    ids::TaskId,
-};
+use vane_core::ids::TaskId;
 use vane_db::{
     pool::{connect, migrate},
     repos::{media_files, sync_runs, sync_tasks},
@@ -24,7 +21,6 @@ use vane_server::{Scheduler, SchedulerConfig, SessionState};
 use wiremock::MockServer;
 
 const TOKEN: &str = "test-token";
-const SECRET: &str = "wh-secret-7f3a";
 
 async fn pg() -> Option<PgPool> {
     let Ok(url) = std::env::var("VANE_TEST_DATABASE_URL") else {
@@ -68,12 +64,11 @@ async fn mount_instant_flow(wire: &MockServer) {
 struct Fixture {
     app: Arc<vane_server::App>,
     storage: Arc<MockDriver>,
-    env: MapEnv,
     tag: String,
     _dir: tempfile::TempDir,
 }
 
-async fn fixture(pool: &PgPool, with_secret: bool) -> Fixture {
+async fn fixture(pool: &PgPool) -> Fixture {
     init_tracing();
     let wire = MockServer::start().await;
     mount_instant_flow(&wire).await;
@@ -84,9 +79,6 @@ async fn fixture(pool: &PgPool, with_secret: bool) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let url = std::env::var("VANE_TEST_DATABASE_URL").unwrap();
     let env = test_env(dir.path(), &url);
-    if with_secret {
-        env.set("VANE_WEBHOOK_SECRET", SECRET);
-    }
     let app = bootstrap_app(env.clone(), open115, Arc::clone(&storage)).await;
     if vane_db::repos::settings::open115_app_id(pool)
         .await
@@ -100,7 +92,6 @@ async fn fixture(pool: &PgPool, with_secret: bool) -> Fixture {
     Fixture {
         app,
         storage,
-        env,
         tag: uuid::Uuid::now_v7().simple().to_string(),
         _dir: dir,
     }
@@ -283,7 +274,7 @@ async fn create_task(
 #[ignore]
 async fn run_endpoint_accepts_a_mode_and_refuses_what_it_cannot_run() {
     let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool, false).await;
+    let fx = fixture(&pool).await;
     let app = &fx.app;
     let account = create_account(app, &format!("acct-{}", fx.tag)).await;
     set_listing(&fx.storage, vec![]);
@@ -333,7 +324,6 @@ async fn run_endpoint_accepts_a_mode_and_refuses_what_it_cannot_run() {
     wait_idle(app).await;
     let runs = sync_runs::list_for_task(&pool, t, 10).await.unwrap();
     assert_eq!(runs[0].mode, "INCREMENTAL", "no implicit full scan");
-    assert_eq!(runs[0].stats["degraded_to_full"], 0);
     assert!(
         sync_tasks::get_row(&pool, t)
             .await
@@ -357,7 +347,6 @@ async fn run_endpoint_accepts_a_mode_and_refuses_what_it_cannot_run() {
     wait_idle(app).await;
     let runs = sync_runs::list_for_task(&pool, t, 10).await.unwrap();
     assert_eq!(runs[0].mode, "INCREMENTAL");
-    assert_eq!(runs[0].stats["degraded_to_full"], 0);
     assert_eq!(fx.storage.flat_calls.lock().unwrap().len(), 2);
 
     // Full reconciliation explicitly selects the task root.
@@ -380,9 +369,9 @@ async fn run_endpoint_accepts_a_mode_and_refuses_what_it_cannot_run() {
 
 #[tokio::test]
 #[ignore]
-async fn retired_webhook_never_starts_or_resumes_work() {
+async fn removed_shared_secret_route_never_starts_or_resumes_work() {
     let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool, false).await;
+    let fx = fixture(&pool).await;
     let app = &fx.app;
     let account = create_account(app, &format!("acct-{}", fx.tag)).await;
     let (task, id) = create_task(app, account, "/", &fx.root(), serde_json::json!({})).await;
@@ -392,28 +381,20 @@ async fn retired_webhook_never_starts_or_resumes_work() {
     sync_runs::set_status(&pool, old.id, SyncRunStatus::PausedCooldown, None)
         .await
         .unwrap();
-    for configured in [false, true] {
-        if configured {
-            fx.env.set("VANE_WEBHOOK_SECRET", SECRET);
-            app.reload_config().unwrap();
-        }
-        for auth in [None, bearer(TOKEN), bearer(SECRET), header_secret(SECRET)] {
-            let (status, value) = trigger(
-                app.clone(),
-                serde_json::json!({"task_id":id,"path":"Movies","force":true}),
-                auth,
-            )
-            .await;
-            assert_eq!(status, 410, "{value}");
-            assert_eq!(value["error"]["code"], "webhook_retired");
-            assert!(
-                value["error"]["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("/api/v1/library/requests")
-            );
-            assert!(!value.to_string().contains(SECRET));
-        }
+    for auth in [
+        None,
+        bearer(TOKEN),
+        bearer("removed-fixture"),
+        header_secret("removed-fixture"),
+    ] {
+        let (status, value) = trigger(
+            app.clone(),
+            serde_json::json!({"task_id":id,"path":"Movies","force":true}),
+            auth,
+        )
+        .await;
+        assert_eq!(status, 404);
+        assert!(value.is_null());
     }
     let rows = sync_runs::list_for_task(&pool, task, 10).await.unwrap();
     assert_eq!(rows.len(), 1);
@@ -426,9 +407,9 @@ async fn retired_webhook_never_starts_or_resumes_work() {
 
 #[tokio::test]
 #[ignore]
-async fn scheduler_admits_incremental_cron_hot_reloads_and_preserves_legacy_paused_runs() {
+async fn scheduler_admits_incremental_cron_hot_reloads_and_leaves_unrelated_paused_runs() {
     let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool, false).await;
+    let fx = fixture(&pool).await;
     let app = &fx.app;
     let account = create_account(app, &format!("acct-{}", fx.tag)).await;
     set_listing(&fx.storage, vec![]);

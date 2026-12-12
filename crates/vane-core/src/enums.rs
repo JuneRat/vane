@@ -77,98 +77,9 @@ str_enum! {
 }
 
 str_enum! {
-    /// `accounts.status` (database.md §2.1).
-    pub enum AccountStatus {
-        /// Credentials valid and usable.
-        Active => "ACTIVE",
-        /// User interaction is required to re-authorize the account.
-        ReauthRequired => "REAUTH_REQUIRED",
-        /// Administratively disabled; never contacted.
-        Disabled => "DISABLED",
-    }
-}
-
-str_enum! {
-    /// Cloud download task state; independent of Vane synchronization runs.
-    pub enum OfflineTaskStatus {
-        /// Waiting for upstream allocation.
-        Pending => "PENDING",
-        /// Download in progress at the netdisk.
-        Downloading => "DOWNLOADING",
-        /// The netdisk reports success.
-        Completed => "COMPLETED",
-        /// The netdisk reports failure.
-        Failed => "FAILED",
-        /// Missing or newly introduced upstream state.
-        Unknown => "UNKNOWN",
-    }
-}
-
-str_enum! {
-    /// Task records that can be cleared while retaining their source files.
-    pub enum OfflineClearScope {
-        /// Completed task records.
-        Completed => "COMPLETED",
-        /// Failed task records.
-        Failed => "FAILED",
-    }
-}
-
-str_enum! {
-    /// `accounts.ip_scope` — cache-key isolation granularity for CDN links.
-    pub enum IpScope {
-        /// One cache entry per `(account, play_key, ua)`.
-        Global => "GLOBAL",
-        /// Additionally isolated by IP family (IPv4 vs IPv6).
-        IpFamily => "IP_FAMILY",
-        /// Additionally isolated by exact client IP.
-        ClientIp => "CLIENT_IP",
-    }
-}
-
-str_enum! {
-    /// `sync_runs.mode`.
-    pub enum SyncRunMode {
-        /// Bounded BFS full scan (Phase 1).
-        Full => "FULL",
-        /// Flat reverse-chronological incremental scan (`[Phase 2]`, P2-1.3):
-        /// lists the account's recent uploads and reconciles new arrivals;
-        /// renames / moves / deletes are left to the low-frequency full scan.
-        Incremental => "INCREMENTAL",
-        /// Targeted ingestion triggered through `POST /api/v1/sync/trigger-path`
-        /// (`[Phase 2]`): syncs one remote subtree named by the caller.
-        PathTrigger => "PATH_TRIGGER",
-        /// Administrator-selected managed files; never performs deletion.
-        FileRepair => "FILE_REPAIR",
-        /// Bounded reconciliation of a directory named by an event hint.
-        Event => "EVENT",
-    }
-}
-
-str_enum! {
-    /// Operator-visible event coverage and processing issues.
-    pub enum EventIssue {
-        Auth => "AUTH_REQUIRED",
-        RateLimited => "RATE_LIMITED",
-        Unavailable => "UPSTREAM_UNAVAILABLE",
-        Coverage => "COVERAGE_LIMIT",
-        Review => "MANUAL_REVIEW",
-        Bound => "WORK_LIMIT",
-        Failed => "RECONCILE_FAILED",
-    }
-}
-
-impl Default for SyncRunMode {
-    /// A run without an explicit mode is a full scan.
-    fn default() -> Self {
-        Self::Full
-    }
-}
-
-str_enum! {
     /// Request class of the three-channel quota (architecture.md §5.3).
     /// `vane-proxy` picks the class for playback lookups and carries it as a
-    /// hint in `ResolveRequest`; `vane-sync`'s quota governor enforces it.
+    /// hint in `ResolveRequest`; `vane-library-adapter`'s quota governor enforces it.
     pub enum QuotaClass {
         /// P0 — playback and active transcodes: hard reserve, 3 s queue, then 503.
         Playback => "P0_PLAYBACK",
@@ -177,24 +88,6 @@ str_enum! {
         /// P2 — full BFS and inactive background probes: only while P0 is idle
         /// and the hour window is below the utilisation threshold.
         Background => "P2_BACKGROUND",
-    }
-}
-
-str_enum! {
-    /// `sync_runs.status`.
-    pub enum SyncRunStatus {
-        /// Currently executing.
-        Running => "RUNNING",
-        /// Paused by a rate-limit cooldown; resumable from `bfs_checkpoint`.
-        PausedCooldown => "PAUSED_COOLDOWN",
-        /// Finished cleanly.
-        Completed => "COMPLETED",
-        /// Aborted by an error (not resumable).
-        AbortedError => "ABORTED_ERROR",
-        /// Stopped by the operator at a safe boundary; never resumed.
-        Cancelled => "CANCELLED",
-        /// Finished with the delete phase frozen.
-        DeleteFrozen => "DELETE_FROZEN",
     }
 }
 
@@ -220,22 +113,6 @@ impl<'de> serde::Deserialize<'de> for LogLevel {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let s = String::deserialize(d)?;
         s.parse().map_err(serde::de::Error::custom)
-    }
-}
-
-str_enum! {
-    /// `pending_deletes.resolution`.
-    pub enum PendingDeleteResolution {
-        /// Awaiting administrator decision.
-        Pending => "PENDING",
-        /// Approved and the file was unlinked.
-        ApprovedExecuted => "APPROVED_EXECUTED",
-        /// Rejected; local file kept (`delete_protected = TRUE`).
-        RejectedDiscarded => "REJECTED_DISCARDED",
-        /// The file reappeared on the netdisk before approval.
-        AutoCancelledReappeared => "AUTO_CANCELLED_REAPPEARED",
-        /// Re-validation before unlink failed; nothing was deleted.
-        SkippedStale => "SKIPPED_STALE",
     }
 }
 
@@ -267,60 +144,8 @@ mod tests {
             };
         }
         check!(DriverKind);
-        check!(AccountStatus);
-        check!(OfflineTaskStatus);
-        check!(OfflineClearScope);
-        check!(IpScope);
-        check!(SyncRunMode);
         check!(QuotaClass);
-        check!(SyncRunStatus);
-        check!(PendingDeleteResolution);
         check!(LogLevel);
         assert_eq!(LogLevel::default(), LogLevel::Info);
-    }
-
-    #[test]
-    fn run_status_matches_database_state_table() {
-        assert_eq!(
-            SyncRunStatus::ALL
-                .iter()
-                .map(|v| v.as_str())
-                .collect::<Vec<_>>(),
-            [
-                "RUNNING",
-                "PAUSED_COOLDOWN",
-                "COMPLETED",
-                "ABORTED_ERROR",
-                "CANCELLED",
-                "DELETE_FROZEN"
-            ]
-        );
-        assert_eq!(
-            PendingDeleteResolution::ALL
-                .iter()
-                .map(|v| v.as_str())
-                .collect::<Vec<_>>(),
-            [
-                "PENDING",
-                "APPROVED_EXECUTED",
-                "REJECTED_DISCARDED",
-                "AUTO_CANCELLED_REAPPEARED",
-                "SKIPPED_STALE"
-            ]
-        );
-        // database.md §2.8: scan modes followed by explicit file repair.
-        assert_eq!(
-            SyncRunMode::ALL
-                .iter()
-                .map(|v| v.as_str())
-                .collect::<Vec<_>>(),
-            [
-                "FULL",
-                "INCREMENTAL",
-                "PATH_TRIGGER",
-                "FILE_REPAIR",
-                "EVENT"
-            ]
-        );
     }
 }

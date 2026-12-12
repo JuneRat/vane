@@ -10,7 +10,7 @@ use vane_drivers::{
     StorageDriver,
     open115::events::{EventCookie, EventError},
 };
-use vane_sync::Channel;
+use vane_library_adapter::Channel;
 
 fn upstream(error: EventError) -> ApiError {
     let (status, code, message) = match error {
@@ -263,8 +263,7 @@ pub(super) async fn qr_start(
                 let poll = app.events.client.qr_poll(&ticket).await;
                 let status = match poll {
                     Ok(2) => "confirmed", Ok(1) => "scanned", Ok(-1 | -2) => "expired",
-                    Err(EventError::Auth | EventError::Cookie) => "failed", _ => "pending",
-                };
+                    Err(EventError::Auth | EventError::Cookie) => "failed", _ => "pending"};
                 if !set_session(&app, session, status, (status == "failed").then_some("事件授权已失效，请重新扫码")) { return; }
                 if status == "confirmed" {
                     let result = async {
@@ -284,8 +283,7 @@ pub(super) async fn qr_start(
         tokio::select! {
             _ = cancelled.changed() => {},
             _ = tokio::time::sleep(Duration::from_secs(240)) => { set_session(&app, session, "expired", None); },
-            _ = work => {},
-        }
+            _ = work => {}}
     }) {
         state.app.events.sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(&session);
         return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "shutting_down", "server is shutting down"));

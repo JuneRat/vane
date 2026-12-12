@@ -1,6 +1,6 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Exercise the deployed SQLx PGPASSWORD path in child processes so tests do
 //! not mutate shared process environment. Only an isolated test database is used.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use sqlx::ConnectOptions;
 

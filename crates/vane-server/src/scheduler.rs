@@ -1,5 +1,5 @@
 //! Periodic maintenance and durable incremental cron admission. The library
-//! worker owns execution/recovery; legacy paused runs are never adopted here.
+//! worker owns execution and recovery of fixed requests.
 use crate::App;
 use chrono::{NaiveDate, Utc};
 use std::{
@@ -54,14 +54,13 @@ impl Scheduler {
             rotation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 tokio::select! {
-                    _ = rotation.tick() => {
-                        if crate::library::rotate(&scheduler.app, 32).await.is_err() {
-                            tracing::warn!("directory rotation admission deferred");
-                        }
+                _ = rotation.tick() => {
+                    if crate::library::rotate(&scheduler.app, 32).await.is_err() {
+                        tracing::warn!("directory rotation admission deferred");
                     }
-                    _ = maintenance.tick() => scheduler.tick().await,
-                    _ = shutdown.changed() => break,
                 }
+                _ = maintenance.tick() => scheduler.tick().await,
+                _ = shutdown.changed() => break}
             }
             tracing::info!("scheduler stopped");
         })

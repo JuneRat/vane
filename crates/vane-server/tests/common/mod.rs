@@ -1,6 +1,7 @@
-//! Shared mocks for the `vane-server` state-machine tests (test-only).
 #![cfg(test)]
 #![allow(dead_code)]
+//! Shared mocks for the `vane-server` state-machine tests (test-only).
+use vane_cloud::enums::{AccountStatus, IpScope};
 
 use std::{
     collections::VecDeque,
@@ -18,7 +19,7 @@ use vane_cloud::{
     credentials::{CredentialStore, CredentialStoreError, Credentials, StoredCredentials},
 };
 use vane_core::{
-    enums::{AccountStatus, DriverKind, IpScope},
+    enums::DriverKind,
     ids::{AccountId, PlayKey, TaskId},
     secret::SecretString,
 };
@@ -979,7 +980,7 @@ pub fn init_tracing() {
     });
 }
 
-#[path = "../../../vane-sync/tests/support/fixed_requests.rs"]
+#[path = "../../../vane-library-adapter/tests/support/fixed_requests.rs"]
 mod fixed_requests;
 #[allow(unused_imports)]
-pub use fixed_requests::{FixedRequests, LegacyPathFixture};
+pub use fixed_requests::{FixedPathFixture, FixedRequests};

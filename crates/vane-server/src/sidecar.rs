@@ -827,8 +827,7 @@ pub fn spawn_log_reporter(
                     tokio::select! {
                         biased;
                         _ = stop.changed() => break,
-                        _ = remote.report_logs(&logs) => {},
-                    }
+                        _ = remote.report_logs(&logs) => {}}
                 }
             }
         }
@@ -1037,8 +1036,7 @@ impl SnapshotSync {
                     _ = tokio::time::sleep(Duration::from_secs(state.remote.config().sidecar_poll_secs)) => {
                         tokio::select! {
                             _ = shutdown.changed() => break,
-                            result = state.poll() => if result.is_err() {tracing::warn!("proxy snapshot sync failed; retaining last validated snapshot");},
-                        }
+                            result = state.poll() => if result.is_err() {tracing::warn!("proxy snapshot sync failed; retaining last validated snapshot");}}
                     }
                 }
             }
@@ -1213,8 +1211,7 @@ impl PendingPlaybacks {
                     _ = interval.tick() => {
                         tokio::select! {
                             _ = shutdown.changed() => break,
-                            result = pending.report(&remote) => if result.is_err() {tracing::warn!("proxy playback activity report failed");},
-                        }
+                            result = pending.report(&remote) => if result.is_err() {tracing::warn!("proxy playback activity report failed");}}
                     }
                 }
             }

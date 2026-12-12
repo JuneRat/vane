@@ -79,8 +79,7 @@ async fn library_rotation_reviews_unverifiable_targets_and_continues_other_direc
         assert_eq!(std::fs::read(&original_path).unwrap(), original_bytes);
         assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM library_missing")
             .fetch_one(&pool).await.unwrap(), 0);
-        assert_eq!(sqlx::query_scalar::<_, i32>("SELECT missing_scans FROM media_files WHERE task_id=$1 AND file_id='101'")
-            .bind(task.as_uuid()).fetch_one(&pool).await.unwrap(), 0);
+
         fx.app.shutdown(Duration::from_secs(1)).await;
     }).await;
 }
@@ -143,7 +142,7 @@ async fn library_rotation_passes_excluded_directories_and_resumes_after_reinclus
         assert!(after.next_due > time::OffsetDateTime::now_utc());
         assert_eq!(after.issue.as_deref(), Some("directory excluded by current sync options"));
         assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM library_missing").fetch_one(&pool).await.unwrap(), 0);
-        assert_eq!(sqlx::query_scalar::<_, i32>("SELECT missing_scans FROM media_files WHERE task_id=$1 AND file_id='101'").bind(task.as_uuid()).fetch_one(&pool).await.unwrap(), 0);
+
 
         set_exclusions(&fx, task, &[]).await;
         fx.storage.dirs.lock().unwrap().get_mut("10").unwrap()

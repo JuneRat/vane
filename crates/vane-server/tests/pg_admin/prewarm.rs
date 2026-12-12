@@ -26,7 +26,7 @@ async fn setup(fx: &Fixture) -> (TaskId, String) {
     let (task, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
     // Prewarm tests seed media through the engine; manual-request retention has separate coverage.
     app.engine
-        .run_scoped_full(task, "", vane_sync::RunOptions::default())
+        .run_scoped_full(task, "", vane_library_adapter::RunOptions::default())
         .await
         .unwrap();
     wait_runs(&app.pool, task, 1).await;
@@ -394,7 +394,11 @@ async fn prewarm_waits_for_p0_and_bounds_remote_failures_without_secret_output()
             .unwrap()
             .account_id();
         app.governor
-            .try_acquire(account, vane_sync::Channel::Downurl, QuotaClass::Playback)
+            .try_acquire(
+                account,
+                vane_library_adapter::Channel::Downurl,
+                QuotaClass::Playback,
+            )
             .unwrap();
         due(&pool, task).await;
         worker::step(app, task).await.unwrap();
@@ -433,7 +437,7 @@ async fn prewarm_cancellation_releases_lock_and_disabling_fences_inflight_result
         bind(app, task, &up, "JELLYFIN").await;
         settings(app, &uri, 100).await;
         let warmed = fake_server(&up, fx.root(), "", Duration::from_secs(10)).await;
-        sqlx::query("UPDATE task_prewarm SET state=$2,next_run_at=NOW() WHERE task_id=$1").bind(task.as_uuid()).bind(json!({"offset":2,"status":"RUNNING","server_id":media_servers::bindings_for_task(&pool,task).await.unwrap()[0].media_server_id})).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE task_prewarm SET state=$2,next_run_at=NOW() WHERE task_id=$1").bind(task.as_uuid()).bind(json!({"offset":2,"status":"RUNNING","server_id":media_servers::bindings_for_task(&pool,task).await.unwrap()[0].media_server_id,"started_at":time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap()})).execute(&pool).await.unwrap();
         let a = app.clone();
         let handle =
             tokio::spawn(async move { worker::step(&a, task).await });
@@ -457,8 +461,7 @@ async fn prewarm_cancellation_releases_lock_and_disabling_fences_inflight_result
                             g.unlock().await.unwrap();
                             true
                         }
-                        None => false,
-                    }
+                        None => false}
                 },
                 Duration::from_secs(3)
             )
@@ -528,7 +531,7 @@ async fn prewarm_stops_followup_requests_when_disabled_or_reconfigured_during_pr
                 media_servers::bindings_for_task(&pool, task).await.unwrap()[0].media_server_id;
             sqlx::query("UPDATE task_prewarm SET state=$2,next_run_at=NOW() WHERE task_id=$1")
                 .bind(task.as_uuid())
-                .bind(json!({"offset":2,"status":"RUNNING","server_id":server}))
+                .bind(json!({"offset":2,"status":"RUNNING","server_id":server,"started_at":time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap()}))
                 .execute(&pool)
                 .await
                 .unwrap();
@@ -683,6 +686,25 @@ async fn manual_prewarm_is_durable_serialized_and_preserves_disabled_schedule() 
         assert!(record.enabled);
         assert!(!record.manual_requested);
         assert!(record.next_run_at.is_some());
+        // A queued manual batch keeps the current partial cursor and remains
+        // decodable before the worker starts its next batch.
+        let offset = record.state["offset"].clone();
+        let server = record.state["server_id"].clone();
+        assert_eq!(
+            admin_call(app.clone(), "POST", &run_uri, Some(TOKEN), None)
+                .await
+                .0,
+            202
+        );
+        let queued = prewarm::get(&pool, task).await.unwrap().unwrap();
+        assert!(queued.manual_requested && queued.enabled);
+        assert_eq!(queued.state["status"], "IDLE");
+        assert_eq!(queued.state["offset"], offset);
+        assert_eq!(queued.state["server_id"], server);
+        serde_json::from_value::<worker::Progress>(queued.state).unwrap();
+        due(&pool, task).await;
+        worker::step(app, task).await.unwrap();
+        assert!(!prewarm::get(&pool, task).await.unwrap().unwrap().manual_requested);
         // An error cannot be hammered by repeatedly pressing Run now.
         sqlx::query("UPDATE task_prewarm SET state=jsonb_build_object('status','ERROR','started_at',NOW(),'finished_at',NOW()) WHERE task_id=$1")
             .bind(task.as_uuid()).execute(&pool).await.unwrap();
@@ -753,7 +775,7 @@ async fn prewarm_rechecks_configuration_after_waiting_for_read_or_probe_admissio
                 );
                 sqlx::query("UPDATE task_prewarm SET state=$2,next_run_at=NOW() WHERE task_id=$1")
                     .bind(task.as_uuid())
-                    .bind(json!({"offset":2,"status":"RUNNING","server_id":server.as_uuid()}))
+                    .bind(json!({"offset":2,"status":"RUNNING","server_id":server.as_uuid(),"started_at":time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap()}))
                     .execute(&pool)
                     .await
                     .unwrap();
@@ -936,8 +958,8 @@ async fn manual_prewarm_requalifies_current_resources_and_rejects_changed_snapsh
         assert_eq!(store.enqueue_manual(&request).await,Err(CommandError::Changed));
         let request = ManualRequest::new(task,store.snapshot(task).await.unwrap(),time::OffsetDateTime::now_utc()).unwrap();
         sqlx::query("UPDATE task_prewarm SET state=$2 WHERE task_id=$1").bind(task.as_uuid()).bind(json!({"status":"RUNNING","offset":2})).execute(&pool).await.unwrap();
-        assert_eq!(store.enqueue_manual(&request).await,Err(CommandError::Changed));
-        assert_eq!(admin_call(app.clone(),"POST",&format!("{uri}/run"),Some(TOKEN),None).await.0,409,"old running state without timestamps still cannot be replaced by a manual batch");
+        assert_eq!(store.enqueue_manual(&request).await,Err(CommandError::InvalidState));
+        assert_eq!(admin_call(app.clone(),"POST",&format!("{uri}/run"),Some(TOKEN),None).await.0,500,"invalid persisted progress remains a storage invariant error and cannot be replaced by a manual batch");
         sqlx::query("UPDATE task_prewarm SET state='{}' WHERE task_id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();
         let request = ManualRequest::new(task,store.snapshot(task).await.unwrap(),time::OffsetDateTime::now_utc()).unwrap();
         settings(app,&uri,20).await;

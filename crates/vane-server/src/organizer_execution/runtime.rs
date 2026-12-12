@@ -11,12 +11,12 @@ use std::{
 use vane_core::{enums::QuotaClass, ids::FileId};
 use vane_db::{DbError, repos::organizer_executions as repo};
 use vane_drivers::{DriverError, ErrorKind, open115::organizer_write::OrganizerWrite};
+use vane_library_adapter::Channel;
 use vane_organizer::{
     ExecutionCommand, ExecutionJournal, ExecutionObservationError, ExecutionObserver, ExecutionRun,
     ExecutionStore, ExecutionWriteOutcome, ExecutionWriter, OrganizerError,
     enums::OrganizerExecutionEnvironment as Environment,
 };
-use vane_sync::Channel;
 
 pub(super) struct Runtime<'a> {
     pub(super) app: &'a App,

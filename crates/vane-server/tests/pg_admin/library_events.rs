@@ -231,7 +231,7 @@ async fn event_capacity_cooldown_and_restart_retain_exact_selection_and_run() {
         let run=sync_runs::start_event_request(&pool,&q).await.unwrap();
         repo::verify_restore(&pool).await.unwrap();
         // Allocation exists, association/launch did not happen. Startup pauses the owned run.
-        vane_sync::reconcile_startup(&pool,&vane_db::PgLockManager::new(&pool),"event restart").await.unwrap();
+        vane_library_adapter::reconcile_startup(&pool,&vane_db::PgLockManager::new(&pool),"event restart").await.unwrap();
         wait_state(&fx.app,q.id(),State::Succeeded).await;
         let runs=sync_runs::list_for_task(&pool,task,10).await.unwrap();
         assert_eq!(runs.len(),1);
@@ -254,7 +254,7 @@ async fn event_settlement_crash_keeps_newer_hints_and_coverage_gaps() {
         hints(&pool,&binding,&["101".into()]).await;
         let batch=selection(&pool,&binding,"10").await;
         let q=PgStore(pool.clone()).accept_events(&binding,&batch).await.unwrap();
-        let vane_sync::PathRequestAdmission::Reserved(run)=fx.app.engine.try_reserve_library_request(&q).await.unwrap() else { panic!() };
+        let vane_library_adapter::PathRequestAdmission::Reserved(run)=fx.app.engine.try_reserve_library_request(&q).await.unwrap() else { panic!() };
         repo::bind_run(&pool,&q).await.unwrap();
         run.run().await.unwrap();
         hints(&pool,&binding,&["101".into()]).await;
@@ -490,7 +490,7 @@ async fn event_cancellation_waits_for_owned_run_and_preserves_later_hint() {
             .accept_events(&binding, &batch)
             .await
             .unwrap();
-        let vane_sync::PathRequestAdmission::Reserved(run) =
+        let vane_library_adapter::PathRequestAdmission::Reserved(run) =
             fx.app.engine.try_reserve_library_request(&q).await.unwrap()
         else {
             panic!()
@@ -580,7 +580,7 @@ async fn event_directory_selection_keeps_subtrees_but_never_expands_root_recursi
                 .iter()
                 .all(|j| j.needs_review
                     && j.issue_code.as_deref()
-                        == Some(vane_core::enums::EventIssue::Bound.as_str()))
+                        == Some(vane_library::enums::EventIssue::Bound.as_str()))
         );
         fx.app.shutdown(Duration::from_secs(1)).await;
     })

@@ -1,9 +1,7 @@
 //! Account entities and quota invariants owned by the shared cloud capability.
+use crate::enums::{AccountStatus, IpScope};
 use crate::{credentials::Credentials, quota::PolicyRevision};
-use vane_core::{
-    enums::{AccountStatus, DriverKind, IpScope},
-    ids::AccountId,
-};
+use vane_core::{enums::DriverKind, ids::AccountId};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]

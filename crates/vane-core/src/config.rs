@@ -38,9 +38,6 @@ pub const ENV_VIDEO_EXTENSIONS: &str = "VANE_VIDEO_EXTENSIONS";
 pub const ENV_SUBTITLE_EXTENSIONS: &str = "VANE_SUBTITLE_EXTENSIONS";
 pub const ENV_IMAGE_EXTENSIONS: &str = "VANE_IMAGE_EXTENSIONS";
 pub const ENV_NFO_EXTENSION: &str = "VANE_NFO_EXTENSION";
-/// Legacy shared secret, parsed for old configurations. The trigger endpoint
-/// is retired; task-scoped library credentials are stored in PostgreSQL.
-pub const ENV_WEBHOOK_SECRET: &str = "VANE_WEBHOOK_SECRET";
 /// `VANE_METRICS_UNAUTHENTICATED` — serve `GET /metrics` without the bearer
 /// token (`true` / `false`, default `false`). Only ever enable behind a
 /// trusted reverse proxy that enforces access itself.
@@ -206,9 +203,6 @@ pub struct ConfigLayer {
     pub image_extensions: Option<Vec<String>>,
     /// NFO extension (single).
     pub nfo_extension: Option<String>,
-    /// Legacy webhook value; parsed but no longer grants HTTP access.
-    #[serde(rename = "webhook_secret", deserialize_with = "de_secret")]
-    pub webhook_secret: Option<SecretString>,
     /// Outbound operator alerts. URLs may contain a secret in their path or query.
     #[serde(deserialize_with = "de_secret")]
     pub alert_webhook_url: Option<SecretString>,
@@ -381,7 +375,6 @@ impl ConfigLayer {
                     })
                 })
                 .transpose()?,
-            webhook_secret: opt(ENV_WEBHOOK_SECRET).map(SecretString::new),
             metrics_unauthenticated: boolean(ENV_METRICS_UNAUTHENTICATED)?,
             organizer_write_enabled: boolean(ENV_ORGANIZER_WRITE_ENABLED)?,
         })
@@ -419,7 +412,6 @@ impl ConfigLayer {
             subtitle_extensions,
             image_extensions,
             nfo_extension,
-            webhook_secret,
             alert_webhook_url,
             alert_format,
             alert_recipient,
@@ -535,7 +527,6 @@ pub struct StaticConfig {
     pub nfo_extension: Ext,
     /// Shared secret for the `[Phase 2]` path-trigger webhook; `None` keeps
     /// the endpoint disabled. Redacted in `Debug` / `Display`.
-    pub webhook_secret: Option<SecretString>,
     /// Outbound alert receiver, redacted in diagnostics.
     pub alert_webhook_url: Option<SecretString>,
     pub alert_format: crate::alert::AlertFormat,
@@ -566,7 +557,6 @@ impl fmt::Display for StaticConfig {
             .field("resolver_isolation_mode", &self.resolver_isolation_mode)
             .field("internal_base", &self.internal_base)
             .field("alert_webhook_url", &self.alert_webhook_url)
-            .field("webhook_secret", &self.webhook_secret)
             .field("metrics_unauthenticated", &self.metrics_unauthenticated)
             .field("organizer_write_enabled", &self.organizer_write_enabled)
             .finish_non_exhaustive()
@@ -750,10 +740,6 @@ impl StaticConfig {
                 DEFAULT_IMAGE_EXTS,
             )?,
             nfo_extension,
-            // A blank secret is the same as no secret: the endpoint stays off.
-            webhook_secret: layer
-                .webhook_secret
-                .filter(|s| !s.expose().trim().is_empty()),
             alert_webhook_url: resolve_alert_url(layer.alert_webhook_url)?,
             alert_format,
             sync_runs_retention_days,
@@ -1414,7 +1400,6 @@ trusted_proxy_hops = 2
         let env = map(&[
             (ENV_ADMIN_TOKEN, "s3cret-admin"),
             (ENV_MASTER_KEY, "hex:abcd"),
-            (ENV_WEBHOOK_SECRET, "wh-s3cret"),
             (ENV_DATA_DIR, "/data"),
             (ENV_INTERNAL_BASE, "http://vane:19798"),
             (ENV_DATABASE_URL, "postgres://u:p@h/db"),
@@ -1430,11 +1415,6 @@ trusted_proxy_hops = 2
         assert_eq!(
             cfg.master_key.as_ref().map(SecretString::expose),
             Some("hex:abcd")
-        );
-        assert_eq!(
-            cfg.webhook_secret.as_ref().map(SecretString::expose),
-            Some("wh-s3cret"),
-            "the clear value is reachable only through `expose`"
         );
     }
 
@@ -1473,7 +1453,6 @@ trusted_proxy_hops = 2
         // Defaults: no webhook secret, metrics behind the bearer token.
         let cfg =
             StaticConfig::load_with(&ConfigLayer::default(), &map(&required_env()), &[]).unwrap();
-        assert_eq!(cfg.webhook_secret, None);
         assert!(!cfg.metrics_unauthenticated);
         assert_eq!(
             ConfigLayer::from_env(&map(&[])).unwrap(),
@@ -1486,13 +1465,11 @@ trusted_proxy_hops = 2
         fs::write(
             &toml_path,
             r#"
-webhook_secret = "from-toml"
 metrics_unauthenticated = true
 "#,
         )
         .unwrap();
-        let mut env = required_env();
-        env.push((ENV_WEBHOOK_SECRET, "from-env"));
+        let env = required_env();
         let env = map(&env);
         let cli = ConfigLayer {
             config_path: Some(toml_path),
@@ -1500,19 +1477,13 @@ metrics_unauthenticated = true
             ..Default::default()
         };
         let cfg = StaticConfig::load_with(&cli, &env, &[]).unwrap();
-        assert_eq!(
-            cfg.webhook_secret.as_ref().map(SecretString::expose),
-            Some("from-env")
-        );
         assert!(!cfg.metrics_unauthenticated, "CLI beats TOML");
 
         // Env flag alone (case-insensitive), and a blank secret is no secret.
         let mut env = required_env();
         env.push((ENV_METRICS_UNAUTHENTICATED, "TRUE"));
-        env.push((ENV_WEBHOOK_SECRET, "   "));
         let cfg = StaticConfig::load_with(&ConfigLayer::default(), &map(&env), &[]).unwrap();
         assert!(cfg.metrics_unauthenticated);
-        assert_eq!(cfg.webhook_secret, None, "blank secret counts as unset");
     }
 
     #[test]

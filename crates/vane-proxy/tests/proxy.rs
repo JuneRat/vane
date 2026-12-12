@@ -1,7 +1,7 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! `:8097` — multi-instance 302 reverse proxy against wiremock upstreams.
 //!
 //! Test-only crate: fixtures and helpers outside `#[test]` may `unwrap()`.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
 //!
 //! The Layer-2 oracle is dialect-specific with the *client's* token: Emby's
 //! `GET /emby/Items?Ids={id}&Fields=Path,MediaSources` (`TotalRecordCount == 1`

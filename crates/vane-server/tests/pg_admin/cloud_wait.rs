@@ -5,20 +5,18 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use tokio::sync::Semaphore;
+use vane_cloud::enums::AccountStatus;
 use vane_cloud::{
     account::AccountDirectory,
     quota::{Channel, Clock},
 };
-use vane_core::{
-    enums::{AccountStatus, QuotaClass},
-    ids::SyncRunId,
-};
+use vane_core::{enums::QuotaClass, ids::SyncRunId};
 use vane_db::{
     credential_store::PgCredentialStore,
     repos::{events, pending_deletes},
 };
+use vane_library_adapter::{ApprovalSelection, RunOptions, RunOutcome};
 use vane_server::{App, BootstrapDeps, PgAccountDirectory, ReloadSource};
-use vane_sync::{ApprovalSelection, RunOptions, RunOutcome};
 
 /// Hold one actual quota sleep, signal its entry, then advance deterministically.
 #[derive(Debug)]
@@ -481,7 +479,7 @@ async fn cookie_event_wait_rechecks_generation_enabled_account_and_persisted_coo
                     accounts::extend_cooldown(
                         &pool,
                         account,
-                        vane_sync::Domain::Sync,
+                        vane_library_adapter::Domain::Sync,
                         time::OffsetDateTime::now_utc() + time::Duration::minutes(5),
                     )
                     .await

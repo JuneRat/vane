@@ -111,7 +111,7 @@ counter!(
 );
 duration!(
     sync_duration,
-    "vane_sync_run_duration_seconds",
+    "vane_library_adapter_run_duration_seconds",
     "Execution time and count of sync attempts including resumed attempts.",
     vec![0.1, 1., 10., 60., 300., 1800., 7200.],
     mode,

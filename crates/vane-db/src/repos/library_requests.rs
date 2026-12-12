@@ -487,27 +487,10 @@ pub async fn cancel(pool: &PgPool, id: Uuid) -> Result<(), Error> {
     tx.commit().await.map_err(unavailable)
 }
 pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
-    let exists: bool =
-        sqlx::query_scalar("SELECT to_regclass('public.library_requests') IS NOT NULL")
-            .fetch_one(pool)
-            .await?;
-    if !exists {
-        return Ok(0);
-    }
+    crate::pool::verify_schema(pool).await?;
     super::library_cron::verify_restore(pool).await?;
     retry::verify_restore(pool).await?;
-    let has_cron: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='library_requests' AND column_name='cron_trigger')").fetch_one(pool).await?;
-    let has_manual: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='library_requests' AND column_name='manual_options')").fetch_one(pool).await?;
-    let has_events: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='library_requests' AND column_name='event_batch')").fetch_one(pool).await?;
-    let mode = if has_events {
-        "CASE WHEN q.source='event_batch' THEN 'EVENT' WHEN q.source='cron' THEN 'INCREMENTAL' WHEN q.source='manual' THEN q.manual_options->>'mode' ELSE 'PATH_TRIGGER' END"
-    } else if has_cron {
-        "CASE WHEN q.source='cron' THEN 'INCREMENTAL' WHEN q.source='manual' THEN q.manual_options->>'mode' ELSE 'PATH_TRIGGER' END"
-    } else if has_manual {
-        "CASE WHEN q.source='manual' THEN q.manual_options->>'mode' ELSE 'PATH_TRIGGER' END"
-    } else {
-        "'PATH_TRIGGER'"
-    };
+    let mode = "CASE WHEN q.source='event_batch' THEN 'EVENT' WHEN q.source='cron' THEN 'INCREMENTAL' WHEN q.source='manual' THEN q.manual_options->>'mode' ELSE 'PATH_TRIGGER' END";
     let mismatched: bool = sqlx::query_scalar(&format!(
         "SELECT EXISTS(
         SELECT 1 FROM library_requests q
@@ -525,36 +508,13 @@ pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
             "library request recovery binding mismatch",
         ));
     }
-    let has_origin: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='library_requests' AND column_name='organizer_request_id')")
-        .fetch_one(pool).await?;
-    let has_scope: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='library_requests' AND column_name='scope_kind')").fetch_one(pool).await?;
-    if has_scope {
-        let invalid: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM library_requests q JOIN sync_runs r ON r.id=q.id WHERE q.scope_kind<>r.scope_kind)").fetch_one(pool).await?;
-        if invalid {
-            return Err(DbError::invariant(
-                "library request recovery scope mismatch",
-            ));
-        }
+    let invalid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM library_requests q JOIN sync_runs r ON r.id=q.id WHERE q.scope_kind<>r.scope_kind)").fetch_one(pool).await?;
+    if invalid {
+        return Err(DbError::invariant(
+            "library request recovery scope mismatch",
+        ));
     }
-    let projection = if has_manual {
-        "*"
-    } else if has_scope {
-        "*, NULL::jsonb AS manual_options"
-    } else if has_origin {
-        "*, CASE WHEN caller_id IS NULL THEN 'organizer' ELSE 'webhook' END AS source, 'subtree'::text AS scope_kind, 'upsert'::text AS actions, NULL::jsonb AS manual_options"
-    } else {
-        "*, NULL::uuid AS organizer_request_id, 'webhook'::text AS source, 'subtree'::text AS scope_kind, 'upsert'::text AS actions, NULL::jsonb AS manual_options"
-    };
-    let projection = if has_cron {
-        projection.to_owned()
-    } else {
-        format!("{projection}, NULL::jsonb AS cron_trigger")
-    };
-    let projection = if has_events {
-        projection
-    } else {
-        format!("{projection}, NULL::jsonb AS event_batch")
-    };
+    let projection = "*";
     let mut after: Option<Uuid> = None;
     let mut count = 0;
     loop {
@@ -579,10 +539,9 @@ pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
                 return Err(DbError::invariant("invalid organizer library binding"));
             }
             super::library_events::verify_request(pool, &request).await?;
-            if has_events
-                && let Some(run) =
-                    super::sync_runs::get(pool, vane_core::ids::SyncRunId::from_uuid(request.id()))
-                        .await?
+            if let Some(run) =
+                super::sync_runs::get(pool, vane_core::ids::SyncRunId::from_uuid(request.id()))
+                    .await?
             {
                 vane_library::execution::recovery(&request, &run.library_evidence()?).map_err(
                     |_| DbError::invariant("library fixed run recovery evidence mismatch"),

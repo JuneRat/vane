@@ -1,8 +1,9 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! T3.2 composition root, Admin API, scheduler and graceful shutdown against
 //! PostgreSQL 18 (in-process router via `tower::ServiceExt`, wiremock for the
 //! 115 device flow, mock `StorageDriver` for listings). `#[ignore]`; CI runs
 //! them with `VANE_TEST_DATABASE_URL`.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+use vane_library::enums::{SyncRunMode, SyncRunStatus};
 
 #[path = "pg_admin/cloud_refresh.rs"]
 mod cloud_refresh_cases;
@@ -68,10 +69,7 @@ use common::*;
 use sqlx::{ConnectOptions, PgPool};
 use time::format_description::well_known::Rfc3339;
 use vane_cloud::credentials::CredentialStore;
-use vane_core::{
-    enums::{SyncRunMode, SyncRunStatus},
-    ids::{AccountId, TaskId},
-};
+use vane_core::ids::{AccountId, TaskId};
 use vane_db::{
     LockDomain, PgAdvisoryLockGuard,
     pool::{connect, migrate},
@@ -587,7 +585,7 @@ async fn device_flow_creates_or_reauthorizes_only_after_confirmation() {
     accounts::set_status(
         &pool,
         AccountId::from_uuid(id.parse().unwrap()),
-        vane_core::enums::AccountStatus::ReauthRequired,
+        vane_cloud::enums::AccountStatus::ReauthRequired,
     )
     .await
     .unwrap();
@@ -1349,7 +1347,7 @@ async fn pending_deletes_approve_and_reject_through_the_api() {
         ));
     for n in [2, 3] {
         app.engine
-            .run_scoped_full(t, "", vane_sync::RunOptions::default())
+            .run_scoped_full(t, "", vane_library_adapter::RunOptions::default())
             .await
             .unwrap();
         wait_runs(&pool, t, n).await;
@@ -1393,7 +1391,7 @@ async fn pending_deletes_approve_and_reject_through_the_api() {
     sqlx::query("DELETE FROM library_missing WHERE media_file_id IN (SELECT id FROM media_files WHERE task_id=$1)").bind(t.as_uuid()).execute(&pool).await.unwrap();
     for n in [4, 5] {
         app.engine
-            .run_scoped_full(t, "", vane_sync::RunOptions::default())
+            .run_scoped_full(t, "", vane_library_adapter::RunOptions::default())
             .await
             .unwrap();
         wait_runs(&pool, t, n).await;
@@ -1704,7 +1702,7 @@ async fn scheduler_preserves_legacy_paused_runs_and_flags_expired_refresh_tokens
     let row = accounts::get(&pool, account).await.unwrap().unwrap();
     assert_eq!(
         row.status,
-        vane_core::enums::AccountStatus::ReauthRequired.as_str()
+        vane_cloud::enums::AccountStatus::ReauthRequired.as_str()
     );
 
     // An inactive account and its legacy paused runs remain untouched.
@@ -2046,7 +2044,7 @@ async fn graceful_shutdown_flushes_quota_changed_by_a_draining_run() {
     let (release, ready) = tokio::sync::oneshot::channel();
     app.runs.spawn(async move {
         ready.await.unwrap();
-        governor.on_rate_limited(account, vane_sync::Domain::Playback);
+        governor.on_rate_limited(account, vane_library_adapter::Domain::Playback);
     });
     // Poll shutdown into its drain before allowing the run to trip the breaker.
     let shutdown = app.shutdown(Duration::from_secs(3));

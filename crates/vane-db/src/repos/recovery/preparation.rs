@@ -13,27 +13,21 @@ struct PreparedEvidence {
     restore_id: Uuid,
 }
 
-/// Only the exact historical empty object is the legacy, unkeyed preparation.
-fn checked_restore_id(epoch: Uuid, evidence: Value) -> Result<Option<Uuid>> {
+/// Current preparation evidence binds one actual restore identity.
+fn checked_restore_id(epoch: Uuid, evidence: Value) -> Result<Uuid> {
     if epoch.is_nil() {
         return Err(DbError::invariant("invalid recovery preparation identity"));
-    }
-    if evidence.as_object().is_some_and(|e| e.is_empty()) {
-        return Ok(None);
     }
     let evidence: PreparedEvidence = serde_json::from_value(evidence)
         .map_err(|_| DbError::invariant("invalid recovery preparation evidence"))?;
     if evidence.version != 1 || evidence.restore_id != epoch {
         return Err(DbError::invariant("invalid recovery preparation evidence"));
     }
-    Ok(Some(evidence.restore_id))
+    Ok(evidence.restore_id)
 }
 
-/// Used within the caller's snapshot; even a historical prepared reference is checked.
-pub(crate) async fn checked_prepared_on(
-    conn: &mut PgConnection,
-    epoch: Uuid,
-) -> Result<Option<Uuid>> {
+/// Check the prepared reference within the caller's snapshot.
+pub(crate) async fn checked_prepared_on(conn: &mut PgConnection, epoch: Uuid) -> Result<Uuid> {
     let (id, evidence): (Uuid, Value) = sqlx::query_as(
         "SELECT id,evidence FROM recovery_admission_audit WHERE epoch=$1 AND action='prepared'",
     )
@@ -90,7 +84,7 @@ async fn run(pool: &PgPool, restore_id: Option<Uuid>) -> Result<Status> {
     if let Some(current) = current.as_ref().filter(|s| s.held) {
         let resume = match restore_id {
             None => true,
-            Some(id) if id == current.epoch => checked_prepared_on(&mut tx, id).await? == Some(id),
+            Some(id) if id == current.epoch => checked_prepared_on(&mut tx, id).await? == id,
             Some(_) => false,
         };
         if resume {
@@ -111,13 +105,10 @@ async fn run(pool: &PgPool, restore_id: Option<Uuid>) -> Result<Status> {
             "recovery restore identity was already used",
         ));
     }
-    let evidence = match restore_id {
-        Some(restore_id) => serde_json::to_value(PreparedEvidence {
-            version: 1,
-            restore_id,
-        })?,
-        None => serde_json::json!({}),
-    };
+    let evidence = serde_json::to_value(PreparedEvidence {
+        version: 1,
+        restore_id: epoch,
+    })?;
     sqlx::query("INSERT INTO recovery_admission(singleton,epoch,held) VALUES(true,$1,true) ON CONFLICT(singleton) DO UPDATE SET epoch=$1,held=true,prepared_at=now(),admitted_at=NULL,evidence_hash=NULL")
         .bind(epoch).execute(&mut *tx).await?;
     sqlx::query(
@@ -136,8 +127,9 @@ async fn run(pool: &PgPool, restore_id: Option<Uuid>) -> Result<Status> {
     })
 }
 
-/// Old schemas remain read-only verifiable; missing modern tables never default.
+/// Verify current recovery evidence without changing business data.
 pub async fn verify_restore(pool: &PgPool) -> Result<()> {
+    crate::pool::verify_schema(pool).await?;
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
@@ -148,28 +140,6 @@ pub async fn verify_restore(pool: &PgPool) -> Result<()> {
 }
 
 async fn verify_on(conn: &mut PgConnection) -> Result<()> {
-    let migration: Option<bool> =
-        sqlx::query_scalar("SELECT success FROM _sqlx_migrations WHERE version=28")
-            .fetch_optional(&mut *conn)
-            .await?;
-    let latest: Option<i64> = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
-        .fetch_one(&mut *conn)
-        .await?;
-    let (state, audit): (bool, bool) = sqlx::query_as("SELECT to_regclass('public.recovery_admission') IS NOT NULL,to_regclass('public.recovery_admission_audit') IS NOT NULL")
-        .fetch_one(&mut *conn).await?;
-    if migration == Some(false)
-        || (migration.is_none() && latest.is_some_and(|version| version >= 28))
-        || (state && migration.is_none())
-        || state != audit
-        || (!state && migration.is_some())
-    {
-        return Err(DbError::invariant(
-            "recovery admission schema is incomplete",
-        ));
-    }
-    if !state {
-        return Ok(());
-    }
     let valid: bool = sqlx::query_scalar(include_str!("verify_preparation.sql"))
         .fetch_one(&mut *conn)
         .await?;
@@ -202,12 +172,12 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn preparation_evidence_accepts_only_exact_legacy_or_matching_versioned_identity() {
+    fn preparation_evidence_requires_matching_versioned_identity() {
         let epoch = Uuid::now_v7();
-        assert_eq!(checked_restore_id(epoch, json!({})).unwrap(), None);
+        assert!(checked_restore_id(epoch, json!({})).is_err());
         assert_eq!(
             checked_restore_id(epoch, json!({"version":1,"restore_id":epoch})).unwrap(),
-            Some(epoch)
+            epoch
         );
         for invalid in [
             Value::Null,

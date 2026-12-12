@@ -256,7 +256,6 @@ export type ManagedFile = {
   remote_mtime: string | null;
   last_seen_at: string;
   row_version: string;
-  missing_scans: number;
   delete_protected: boolean;
   can_retry: boolean;
   can_rebuild_strm: boolean;

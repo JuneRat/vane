@@ -414,7 +414,7 @@ fn valid_target(target: &str) -> bool {
                     | "vane_db"
                     | "vane_drivers"
                     | "vane_proxy"
-                    | "vane_sync"
+                    | "vane_library_adapter"
                     | "vane_server"
             )
         )

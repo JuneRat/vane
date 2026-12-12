@@ -7,7 +7,8 @@ use async_trait::async_trait;
 use sqlx::PgPool;
 use std::sync::Arc;
 use uuid::Uuid;
-use vane_core::{crypto::MasterKey, enums::AccountStatus, ids::TaskId, strm::PlayRef};
+use vane_cloud::enums::AccountStatus;
+use vane_core::{crypto::MasterKey, ids::TaskId, strm::PlayRef};
 use vane_library::entity::SyncTask;
 use vane_media::{
     prewarm::{

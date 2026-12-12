@@ -5,6 +5,7 @@ use std::{
     process::{Child, Command, Stdio},
     time::Instant,
 };
+use vane_library::enums::{SyncRunMode, SyncRunStatus};
 
 pub fn unused_addr() -> String {
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -553,10 +554,7 @@ async fn materialization(
     client: &Client,
     videos: usize,
 ) -> Value {
-    use vane_core::{
-        enums::{SyncRunMode, SyncRunStatus},
-        ids::SyncRunId,
-    };
+    use vane_core::ids::SyncRunId;
     use vane_db::repos::sync_runs;
     let (baseline_children, baseline_ports) = start(c, path, tokens, 4).await;
     eprintln!("capacity: matched four-proxy materialization baseline");

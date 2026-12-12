@@ -41,7 +41,7 @@ async fn prewarm_jobs_preserve_disabled_targets_and_defer_cooling_accounts() {
         assert_ne!(target.server().as_uuid(),disabled,"an older disabled target cannot hide another instance of the same task");
         assert_eq!(prewarm::target_count(&pool,task).await.unwrap(),2);
         let account=sync_tasks::get(&pool,task).await.unwrap().unwrap().account_id();
-        fx.app.governor.try_acquire(account,vane_sync::Channel::Downurl,QuotaClass::Playback).unwrap();
+        fx.app.governor.try_acquire(account,vane_library_adapter::Channel::Downurl,QuotaClass::Playback).unwrap();
         worker::targeted_step(&fx.app,task).await.unwrap();
         let run=store.load(task).await.unwrap().unwrap();
         assert!(store.mode(&run).await.unwrap().is_none(),"resource waiting establishes durable pacing before selection");
@@ -91,7 +91,7 @@ async fn prewarm_jobs_progress_other_tasks_recheck_pending_and_restore_cancelled
             ResponseTemplate::new(200).set_body_json(json!({})).set_delay(Duration::from_secs(10))
         }).expect(1).mount(&up).await;
         sqlx::query("UPDATE task_prewarm SET next_run_at=NOW()-interval '1 hour',state=$2 WHERE task_id=$1")
-            .bind(base.as_uuid()).bind(json!({"status":"RUNNING","server_id":server,"offset":2})).execute(&pool).await.unwrap();
+            .bind(base.as_uuid()).bind(json!({"status":"RUNNING","server_id":server,"offset":2,"started_at":time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap()})).execute(&pool).await.unwrap();
         let mut tasks=Vec::new(); let mut mocks=Vec::new();
         for i in 0..3 {
             let task=TaskId::generate();

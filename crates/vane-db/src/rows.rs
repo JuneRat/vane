@@ -5,6 +5,7 @@
 //! `TryFrom`. Every mapping passes through its owning domain's checked
 //! constructor, including media instance restoration. SQL constraints provide
 //! an additional guard and do not replace domain validation.
+use vane_library::enums::{PendingDeleteResolution, SyncRunMode, SyncRunStatus};
 use vane_media::{MediaServer, MediaServerParams};
 
 use std::{convert::TryFrom, str::FromStr};
@@ -20,7 +21,6 @@ use vane_core::{
     CoreError,
     crypto::{MasterKey, RowAad},
     entity::{InvariantError, UpstreamUrl},
-    enums::{PendingDeleteResolution, SyncRunMode, SyncRunStatus},
     error::EnumParseError,
     ids::{AccountId, FileId, MediaFileId, MediaServerId, PlayKey, Sha1Hex, TaskId},
     path::{self, PathPolicy, RemotePath},
@@ -319,10 +319,8 @@ pub struct MediaFileRow {
     pub remote_mtime: Option<OffsetDateTime>,
     pub status: String,
     pub row_version: i64,
-    pub missing_scans: i32,
     pub delete_protected: bool,
     pub last_seen_run_seq: i64,
-    pub last_missing_run_seq: i64,
     pub last_seen_at: OffsetDateTime,
 }
 
@@ -345,13 +343,8 @@ impl TryFrom<MediaFileRow> for MediaFile {
             remote_mtime: r.remote_mtime,
             status: parse_enum(&r.status)?,
             row_version: non_neg_u64("media_files.row_version", r.row_version)?,
-            missing_scans: non_neg_u32("media_files.missing_scans", r.missing_scans)?,
             delete_protected: r.delete_protected,
             last_seen_run_seq: non_neg_u64("media_files.last_seen_run_seq", r.last_seen_run_seq)?,
-            last_missing_run_seq: non_neg_u64(
-                "media_files.last_missing_run_seq",
-                r.last_missing_run_seq,
-            )?,
             last_seen_at: r.last_seen_at,
         })?)
     }
@@ -468,7 +461,7 @@ impl SyncRunRow {
         })
     }
 
-    /// Explicit library scope, independent of cursor and legacy run mode.
+    /// Explicit library scope, independent of cursor and execution mode.
     pub fn library_scope(&self) -> Result<vane_library::Scope> {
         serde_json::from_value(serde_json::Value::String(self.scope_kind.clone()))
             .map_err(Into::into)
@@ -513,6 +506,17 @@ impl PendingDeleteRow {
     /// Parsed resolution.
     pub fn resolution(&self) -> Result<PendingDeleteResolution> {
         parse_enum(&self.resolution)
+    }
+}
+
+impl From<vane_library::traversal_rules::DirectoryRecord> for CloudDirRecord {
+    fn from(row: vane_library::traversal_rules::DirectoryRecord) -> Self {
+        Self {
+            dir_id: row.dir_id,
+            parent_dir_id: row.parent_dir_id,
+            remote_rel_path: row.remote_rel_path,
+            remote_mtime: row.remote_mtime,
+        }
     }
 }
 
@@ -583,10 +587,8 @@ mod tests {
             remote_mtime: None,
             status: "MOVING".into(),
             row_version: 7,
-            missing_scans: 2,
             delete_protected: true,
             last_seen_run_seq: 5,
-            last_missing_run_seq: 6,
             last_seen_at: OffsetDateTime::UNIX_EPOCH,
         };
         let restored = MediaFile::try_from(row.clone()).unwrap();

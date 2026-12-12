@@ -249,12 +249,8 @@ pub async fn retired_page(pool: &PgPool, after: Option<uuid::Uuid>) -> Result<Ve
         .bind(after).fetch_all(pool).await?)
 }
 
-/// Validate new lifecycle facts read-only, retaining support for older backups.
+/// Validate current lifecycle facts without changing the restored database.
 pub async fn verify_lifecycle(pool: &PgPool) -> Result<()> {
-    let present: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='sync_tasks' AND column_name='retired_at')").fetch_one(pool).await?;
-    if !present {
-        return Ok(());
-    }
     let mut after: Option<uuid::Uuid> = None;
     loop {
         let rows: Vec<SyncTaskRow> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM sync_tasks WHERE ($1::uuid IS NULL OR id>$1) ORDER BY id LIMIT 128"))

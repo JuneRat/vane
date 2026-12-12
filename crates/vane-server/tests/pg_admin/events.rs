@@ -1,7 +1,8 @@
 use super::*;
-use vane_core::{crypto::RowAad, enums::EventIssue};
+use vane_core::crypto::RowAad;
 use vane_db::repos::events;
 use vane_drivers::open115::events::{EventClient, EventCookie};
+use vane_library::enums::EventIssue;
 use vane_server::{App, events::EventService};
 
 /// Workers visit every enabled source, so separate fixture keys and HTTP mocks
@@ -525,12 +526,11 @@ async fn restarted_event_service_settles_an_explicitly_resumed_legacy_batch() {
         let reserved = fx
             .app
             .engine
-            .reserve_legacy_event_fixture(
+            .reserve_event_fixture(
                 task,
-                vane_sync::events::EventBatch::single(vane_sync::events::EventRequest {
+                vane_library::events::EventBatch::single(vane_library::events::EventRequest {
                     directory_id: "0".into(),
-                    recursive: false,
-                }),
+                    recursive: false}),
             )
             .await
             .unwrap();
@@ -543,13 +543,12 @@ async fn restarted_event_service_settles_an_explicitly_resumed_legacy_batch() {
                 generation: job.generation,
                 directory_id: "0".into(),
                 requires_review: false,
-                known: false,
-            }],
+                known: false}],
         )
         .await
         .unwrap();
         drop(reserved); // Simulate process loss after durable admission.
-        vane_sync::reconcile_startup(&pool, &vane_db::PgLockManager::new(&pool), "test restart")
+        vane_library_adapter::reconcile_startup(&pool, &vane_db::PgLockManager::new(&pool), "test restart")
             .await
             .unwrap();
         let out = fx
@@ -557,9 +556,9 @@ async fn restarted_event_service_settles_an_explicitly_resumed_legacy_batch() {
             .engine
             .run_task(
                 task,
-                vane_sync::RunOptions {
+                vane_library_adapter::RunOptions {
                     mode: SyncRunMode::Incremental,
-                    ..vane_sync::RunOptions::default()
+                    ..vane_library_adapter::RunOptions::default()
                 },
             )
             .await

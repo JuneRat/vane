@@ -18,7 +18,7 @@ use vane_core::{
     crypto::{MasterKey, RowAad},
     ids::AccountId,
 };
-use vane_sync::fsops;
+use vane_library_adapter::fsops;
 
 use vane_cloud::token::{PendingPersist, RecoveryError, RotationJournal};
 
@@ -395,8 +395,8 @@ impl RotationJournal for Journal {
         }) {
             return Err(RecoveryError::Invalid);
         }
-        let legacy = format!("{id}.pending");
-        let name = if catalogue.reference(&legacy).is_some() {
+        let base_name = format!("{id}.pending");
+        let name = if catalogue.reference(&base_name).is_some() {
             let inspected = self.inspect_with(&catalogue)?;
             if let Some(active) = inspected.pending.get(&id) {
                 if active != record {
@@ -406,7 +406,7 @@ impl RotationJournal for Journal {
             }
             format!("{id}.{}.pending", uuid::Uuid::now_v7())
         } else {
-            legacy
+            base_name
         };
         if !self.catalogue_unchanged(&catalogue)? {
             return Err(RecoveryError::Invalid);

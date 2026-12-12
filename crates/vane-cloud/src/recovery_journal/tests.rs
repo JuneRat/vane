@@ -1,10 +1,10 @@
 use super::*;
+use crate::enums::IpScope;
 use crate::{
     account::{AccountFacts, RateLimits},
     quota::PolicyRevision,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
-use vane_core::enums::IpScope;
 
 fn snapshot() -> ReviewSnapshot {
     let account = Uuid::now_v7();

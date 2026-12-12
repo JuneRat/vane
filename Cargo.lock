@@ -3015,6 +3015,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "vane-library-adapter"
+version = "0.4.0-rc.8"
+dependencies = [
+ "arc-swap",
+ "async-trait",
+ "futures-util",
+ "rand 0.9.5",
+ "reqwest",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sqlx",
+ "tempfile",
+ "thiserror",
+ "time",
+ "tokio",
+ "tracing",
+ "uuid",
+ "vane-cloud",
+ "vane-core",
+ "vane-db",
+ "vane-drivers",
+ "vane-jobs",
+ "vane-library",
+ "vane-library-adapter",
+ "wiremock",
+]
+
+[[package]]
 name = "vane-media"
 version = "0.4.0-rc.8"
 dependencies = [
@@ -3121,41 +3151,11 @@ dependencies = [
  "vane-drivers",
  "vane-jobs",
  "vane-library",
+ "vane-library-adapter",
  "vane-media",
  "vane-organizer",
  "vane-proxy",
  "vane-server",
- "vane-sync",
- "wiremock",
-]
-
-[[package]]
-name = "vane-sync"
-version = "0.4.0-rc.8"
-dependencies = [
- "arc-swap",
- "async-trait",
- "futures-util",
- "rand 0.9.5",
- "reqwest",
- "rustix",
- "serde",
- "serde_json",
- "sha1",
- "sqlx",
- "tempfile",
- "thiserror",
- "time",
- "tokio",
- "tracing",
- "uuid",
- "vane-cloud",
- "vane-core",
- "vane-db",
- "vane-drivers",
- "vane-jobs",
- "vane-library",
- "vane-sync",
  "wiremock",
 ]
 

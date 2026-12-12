@@ -4,6 +4,7 @@ use uuid::Uuid;
 use vane_core::crypto::RowAad;
 use vane_db::repos::{account_auth, events};
 use vane_drivers::open115::Pkce;
+use vane_library::enums::EventIssue;
 use wiremock::matchers::query_param;
 const START: &str = "/api/v1/accounts/115/combined-auth";
 
@@ -694,10 +695,7 @@ async fn single_scan_cancellation_expiry_duplicate_capacity_and_retry_bounds() {
 #[tokio::test]
 #[ignore]
 async fn single_scan_cookie_expiry_keeps_openapi_credentials_and_calls_independent() {
-    use vane_core::{
-        enums::EventIssue,
-        ids::{FileId, PlayKey},
-    };
+    use vane_core::ids::{FileId, PlayKey};
     use vane_drivers::StorageDriver;
     event_cases::with_event_database(|pool| async move {
         let (fx,wire)=setup(&pool,Duration::from_secs(30)).await;flow(&wire,"42","42",false).await;

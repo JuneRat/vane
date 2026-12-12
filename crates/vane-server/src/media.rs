@@ -16,7 +16,7 @@ impl MediaLibraryNotifier {
     }
 }
 #[async_trait]
-impl vane_sync::RefreshNotifier for MediaLibraryNotifier {
+impl vane_library_adapter::RefreshNotifier for MediaLibraryNotifier {
     async fn refresh(&self, task: TaskId) {
         if vane_db::repos::media_refresh::enqueue_waiting(&self.pool, task)
             .await

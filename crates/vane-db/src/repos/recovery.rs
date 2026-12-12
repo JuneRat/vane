@@ -125,12 +125,10 @@ pub async fn admit(
         .rows_affected();
     let subtrees=sqlx::query("UPDATE library_subtree_reviews SET state='gap',issue='recovery_reset' WHERE state<>'archived'")
         .execute(&mut *tx).await?.rows_affected();
-    let legacy = sqlx::query("UPDATE media_files SET missing_scans=0,last_missing_run_seq=0,row_version=row_version+1 WHERE missing_scans<>0 OR last_missing_run_seq<>0")
-        .execute(&mut *tx).await?.rows_affected();
+
     let mut evidence = evidence.clone();
     evidence["reset_subtree_reviews"] = serde_json::json!(subtrees);
     evidence["reset_library_missing"] = serde_json::json!(missing);
-    evidence["reset_legacy_missing"] = serde_json::json!(legacy);
     sqlx::query("UPDATE recovery_admission SET held=false,admitted_at=now(),evidence_hash=$2 WHERE epoch=$1")
         .bind(current.epoch).bind(hash).execute(&mut *tx).await?;
     sqlx::query(

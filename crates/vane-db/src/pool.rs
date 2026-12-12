@@ -130,3 +130,13 @@ pub async fn assert_server_capabilities(pool: &PgPool) -> Result<(i32, i32)> {
         .await?;
     Ok((major, minor))
 }
+
+/// Verify the exact embedded schema without applying any migrations.
+pub async fn verify_schema(pool: &PgPool) -> Result<()> {
+    if !migrations_current(pool).await? {
+        return Err(crate::DbError::invariant(
+            "unsupported database schema; initialize the current development baseline",
+        ));
+    }
+    Ok(())
+}

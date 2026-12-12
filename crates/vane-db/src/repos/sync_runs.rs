@@ -5,10 +5,8 @@ use serde_json::Value;
 use sqlx::{PgPool, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use vane_core::{
-    enums::{SyncRunMode, SyncRunStatus},
-    ids::{SyncRunId, TaskId},
-};
+use vane_core::ids::{SyncRunId, TaskId};
+use vane_library::enums::{SyncRunMode, SyncRunStatus};
 
 use crate::{
     error::{DbError, Result},
@@ -252,9 +250,13 @@ async fn allocate_run(
 
 /// Used under the task lock by fixed requests: no other paused or orphaned
 /// running request may be implicitly consumed or superseded.
-pub async fn has_other_unsettled(pool: &PgPool, task_id: TaskId, id: SyncRunId) -> Result<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sync_runs WHERE task_id=$1 AND id<>$2 AND status=ANY($3::text[]))")
-        .bind(task_id.as_uuid()).bind(id.as_uuid()).bind(vec![SyncRunStatus::Running.as_str(),SyncRunStatus::PausedCooldown.as_str()])
+pub async fn has_other_unsettled(
+    pool: &PgPool,
+    task_id: TaskId,
+    owner: Option<SyncRunId>,
+) -> Result<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sync_runs WHERE task_id=$1 AND ($2::uuid IS NULL OR id<>$2) AND status=ANY($3::text[]))")
+        .bind(task_id.as_uuid()).bind(owner.map(|id| id.as_uuid())).bind(vec![SyncRunStatus::Running.as_str(),SyncRunStatus::PausedCooldown.as_str()])
         .fetch_one(pool).await?)
 }
 
@@ -267,18 +269,6 @@ pub async fn get(pool: &PgPool, id: SyncRunId) -> Result<Option<SyncRunRow>> {
         .map_err(Into::into)
 }
 
-/// Ordinary work cannot implicitly resume a caller-owned fixed path request.
-pub async fn has_caller_owned_unsettled(
-    pool: &PgPool,
-    task_id: TaskId,
-    owner: Option<SyncRunId>,
-) -> Result<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sync_runs WHERE task_id=$1 AND requested_target_id IS NOT NULL AND ($2::uuid IS NULL OR id<>$2) AND status=ANY($3::varchar[]))")
-        .bind(task_id.as_uuid()).bind(owner.map(|id|id.as_uuid()))
-        .bind(vec![SyncRunStatus::Running.as_str(),SyncRunStatus::PausedCooldown.as_str()])
-        .fetch_one(pool).await?)
-}
-
 /// The resumable (`PAUSED_COOLDOWN`) run of a task, if any.
 pub async fn paused_run(pool: &PgPool, task_id: TaskId) -> Result<Option<SyncRunRow>> {
     sqlx::query_as(&format!("SELECT {COLUMNS} FROM sync_runs WHERE task_id = $1 AND status = $2 ORDER BY run_seq DESC LIMIT 1"))
@@ -287,42 +277,6 @@ pub async fn paused_run(pool: &PgPool, task_id: TaskId) -> Result<Option<SyncRun
         .fetch_optional(pool)
         .await
         .map_err(Into::into)
-}
-
-/// Enforce "at most one ordinary resumable run per task": every ordinary
-/// `PAUSED_COOLDOWN` run except the newest is aborted (reason `superseded`) and its staging rows are
-/// deleted, in one transaction, so `sync_run_items` can never be orphaned by a
-/// newer run that was started while an older one was paused. Returns the number
-/// of runs superseded. Fixed path requests retain their producer's recovery.
-pub async fn supersede_extra_paused(pool: &PgPool, task_id: TaskId) -> Result<u64> {
-    let mut tx = pool.begin().await?;
-    let stale: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM sync_runs WHERE task_id = $1 AND status = $2 AND requested_target_id IS NULL ORDER BY run_seq DESC OFFSET 1",
-    )
-    .bind(task_id.as_uuid())
-    .bind(SyncRunStatus::PausedCooldown.as_str())
-    .fetch_all(&mut *tx)
-    .await?;
-    if stale.is_empty() {
-        tx.commit().await?;
-        return Ok(0);
-    }
-    let n = sqlx::query(
-        "UPDATE sync_runs SET status = $2, error_summary = $3, finished_at = NOW()
-         WHERE id = ANY($1::uuid[])",
-    )
-    .bind(&stale)
-    .bind(SyncRunStatus::AbortedError.as_str())
-    .bind("superseded by a newer PAUSED_COOLDOWN run of the same task")
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    sqlx::query("DELETE FROM sync_run_items WHERE sync_run_id = ANY($1::uuid[])")
-        .bind(&stale)
-        .execute(&mut *tx)
-        .await?;
-    tx.commit().await?;
-    Ok(n)
 }
 
 /// Staging rows of runs that already reached a terminal state are orphans;

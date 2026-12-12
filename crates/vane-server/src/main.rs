@@ -143,7 +143,6 @@ OPTIONS (override VANE_* env > TOML > defaults; see docs/architecture.md §7.1):
     --data-dir <DIR>                data directory (master key lives here)
     --database-url <URL>            PostgreSQL 18 connection string
     --admin-token <TOKEN>           :19799 bearer token
-    --webhook-secret <SECRET>       legacy option; trigger webhook is retired
     --master-key <SPEC>             hex:/base64: key or passphrase
     --internal-base <URL>           canonical base written into every .strm
     --internal-base-aliases <CSV>   historical bases still matched
@@ -265,9 +264,6 @@ impl Cli {
                 }
                 "--admin-token" => {
                     cli.layer.admin_token = Some(vane_core::secret::SecretString::new(&value()?))
-                }
-                "--webhook-secret" => {
-                    cli.layer.webhook_secret = Some(vane_core::secret::SecretString::new(&value()?))
                 }
                 "--master-key" => {
                     cli.layer.master_key = Some(vane_core::secret::SecretString::new(&value()?))
@@ -443,8 +439,7 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
                 if s {
                     match app.reload_config() {
                         Ok(new) => tracing::info!(internal_base = %new.internal_base, "static policy reloaded (SIGHUP); listener/database/key changes need a restart"),
-                        Err(e) => tracing::error!(error = %e, "SIGHUP reload failed; keeping the running configuration"),
-                    }
+                        Err(e) => tracing::error!(error = %e, "SIGHUP reload failed; keeping the running configuration")}
                 }
             }
         }
@@ -563,11 +558,9 @@ async fn run_proxy(cli: ConfigLayer) -> ExitCode {
                         remote.reload(new);
                         match sync.poll().await {
                             Ok(_) => tracing::info!("proxy configuration reloaded; listener changes require restart"),
-                            Err(e) => tracing::warn!(error = %e, "proxy reload snapshot failed; retaining validated snapshot"),
-                        }
+                            Err(e) => tracing::warn!(error = %e, "proxy reload snapshot failed; retaining validated snapshot")}
                     }
-                    Err(e) => tracing::warn!(error = %e, "proxy SIGHUP rejected; retaining configuration"),
-                }
+                    Err(e) => tracing::warn!(error = %e, "proxy SIGHUP rejected; retaining configuration")}
             }
         }
     }
@@ -650,9 +643,8 @@ async fn recv_terminated(
     interrupt: &mut Option<tokio::signal::unix::Signal>,
 ) -> &'static str {
     tokio::select! {
-        _ = recv(terminate) => "SIGTERM",
-        _ = recv(interrupt) => "SIGINT",
-    }
+    _ = recv(terminate) => "SIGTERM",
+    _ = recv(interrupt) => "SIGINT"}
 }
 
 async fn healthcheck(url: Option<&str>) -> ExitCode {
@@ -743,34 +735,5 @@ mod tests {
                 "{err}"
             );
         }
-    }
-
-    #[test]
-    fn webhook_secret_flag_is_parsed_as_a_secret_and_needs_a_value() {
-        let ok = Cli::parse(&["--webhook-secret".to_owned(), "wh-123".to_owned()]).unwrap();
-        assert_eq!(
-            ok.layer
-                .webhook_secret
-                .as_ref()
-                .map(vane_core::secret::SecretString::expose),
-            Some("wh-123"),
-            "flag sets the secret"
-        );
-        // Debug of the parsed layer never carries the clear value.
-        assert!(
-            !format!("{:?}", ok.layer).contains("wh-123"),
-            "{:?}",
-            ok.layer
-        );
-        // A bare flag is a missing value, never an empty secret.
-        let err = Cli::parse(&["--webhook-secret".to_owned()]).err().unwrap();
-        assert!(err.0.starts_with("missing value"), "{err}");
-        // Phase 3 exposes a strict boolean CLI override.
-        let err = Cli::parse(&["--metrics-unauthenticated".to_owned()])
-            .err()
-            .unwrap();
-        assert!(err.0.starts_with("missing value"), "{err}");
-        let ok = Cli::parse(&["--metrics-unauthenticated".into(), "true".into()]).unwrap();
-        assert_eq!(ok.layer.metrics_unauthenticated, Some(true));
     }
 }

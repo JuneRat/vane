@@ -1,8 +1,8 @@
-//! Restricted runtime login, one-shot migration command, and old-schema upgrade.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+//! Restricted runtime login and idempotent current-schema initialization.
 mod common;
 use common::*;
-use sqlx::{ConnectOptions, migrate::Migrate};
+use sqlx::ConnectOptions;
 use std::{
     io::Write,
     process::{Command, Stdio},
@@ -31,7 +31,7 @@ fn migrate_cli(url: &str, admin_password: &str) -> std::process::Output {
 
 #[tokio::test]
 #[ignore = "requires an isolated PostgreSQL container with password authentication"]
-async fn runtime_identity_migrates_new_and_old_databases_without_superuser_access() {
+async fn runtime_identity_initializes_new_and_current_databases_without_superuser_access() {
     let (Ok(url), Ok(container), Ok(password)) = (
         std::env::var("VANE_TEST_DATABASE_URL"),
         std::env::var("VANE_TEST_ROLE_CONTAINER"),
@@ -52,19 +52,19 @@ async fn runtime_identity_migrates_new_and_old_databases_without_superuser_acces
     );
     let mut cleanup = Vec::new();
     let mut cases = Vec::new();
-    for old in [false, true] {
+    for initialized in [false, true] {
         let name = format!("vane_roles_{}", uuid::Uuid::now_v7().simple());
         sqlx::query(&format!("CREATE DATABASE {name}"))
             .execute(&admin)
             .await
             .unwrap();
         cleanup.push(name.clone());
-        cases.push((name, old));
+        cases.push((name, initialized));
     }
     let options = admin.connect_options().as_ref().clone();
     let result = tokio::spawn(async move {
-        for (name, old) in cases {
-            check_database(name, old, &options, &password, &container).await;
+        for (name, initialized) in cases {
+            check_database(name, initialized, &options, &password, &container).await;
         }
     })
     .await;
@@ -86,7 +86,7 @@ async fn runtime_identity_migrates_new_and_old_databases_without_superuser_acces
 
 async fn check_database(
     name: String,
-    old: bool,
+    initialized: bool,
     options: &sqlx::postgres::PgConnectOptions,
     password: &str,
     container: &str,
@@ -104,16 +104,8 @@ async fn check_database(
     )
     .unwrap();
 
-    if old {
-        let mut connection = pool.acquire().await.unwrap();
-        connection.ensure_migrations_table().await.unwrap();
-
-        let migrations: Vec<_> = MIGRATOR.iter().collect();
-
-        for migration in &migrations[..migrations.len() - 1] {
-            connection.apply(migration).await.unwrap();
-        }
-        drop(connection);
+    if initialized {
+        migrate(&pool).await.unwrap();
         accounts::insert(&pool, &saved, &key).await.unwrap();
     }
     let admin_url = format!(
@@ -121,7 +113,7 @@ async fn check_database(
         options.get_port()
     );
 
-    if !old {
+    if !initialized {
         sqlx::query("CREATE ROLE vane_runtime LOGIN SUPERUSER")
             .execute(&pool)
             .await
@@ -225,7 +217,7 @@ async fn check_database(
     migrate(&runtime).await.unwrap();
     check_history(&runtime, &pool).await;
 
-    if !old {
+    if !initialized {
         accounts::insert(&runtime, &saved, &key).await.unwrap();
     }
     assert_eq!(
@@ -306,7 +298,7 @@ async fn check_database(
     assert_eq!(app.cfg().resources.params().organizer_unfinished, 7);
 
     app.governor
-        .on_rate_limited(saved.id(), vane_sync::Domain::Playback);
+        .on_rate_limited(saved.id(), vane_library_adapter::Domain::Playback);
 
     app.shutdown(Duration::from_secs(2)).await;
     drop(app);
@@ -708,7 +700,7 @@ async fn check_database(
 
     println!(
         "{} database: migration CLI, separate password, denied DDL/file access, runtime bootstrap/DML/locks/quota flush, dump/restore, re-provision and recovery admission passed",
-        if old { "existing schema" } else { "new" }
+        if initialized { "current schema" } else { "new" }
     );
 }
 

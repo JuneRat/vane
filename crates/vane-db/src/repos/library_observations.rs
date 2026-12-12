@@ -405,7 +405,7 @@ pub async fn record_presence(
     let version = i64::try_from(version).map_err(|_| DbError::invariant("version overflow"))?;
     let seq = i64::try_from(seq).map_err(|_| DbError::invariant("sequence overflow"))?;
     let mut tx = pool.begin().await?;
-    sqlx::query("UPDATE media_files SET last_seen_run_seq=$2,last_seen_at=now(),missing_scans=0,row_version=row_version+1,updated_at=now() WHERE id=$1 AND row_version=$3 AND last_seen_run_seq<=$2")
+    sqlx::query("UPDATE media_files SET last_seen_run_seq=$2,last_seen_at=now(),row_version=row_version+1,updated_at=now() WHERE id=$1 AND row_version=$3 AND last_seen_run_seq<=$2")
         .bind(id.as_uuid()).bind(seq).bind(version).execute(&mut *tx).await?;
     // A positive original-ID fact invalidates derived grace even when a
     // concurrent registration edit prevents its row CAS from matching.
@@ -440,21 +440,10 @@ pub async fn coverage_page(
 /// Restore verifies evidence and fixed scope, not live cloud presence. An open
 /// observation remains open and must be revalidated by its original executor.
 pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
-    let exists: bool =
-        sqlx::query_scalar("SELECT to_regclass('public.library_observations') IS NOT NULL")
-            .fetch_one(pool)
-            .await?;
-    if !exists {
-        return Ok(0);
-    }
+    crate::pool::verify_schema(pool).await?;
     super::library_subtrees::verify_restore(pool).await?;
     super::library_cleanup::verify_restore(pool).await?;
-    let has_archive: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='library_observations' AND column_name='details_archived_at')").fetch_one(pool).await?;
-    let archive_validation = if has_archive {
-        "(o.details_archived_at IS NULL AND o.next_offset<>(SELECT count(*) FROM library_observation_objects p WHERE p.request_id=o.request_id)) OR (o.details_archived_at IS NOT NULL AND (o.state<>'complete' OR q.status<>'succeeded' OR r.status<>'COMPLETED' OR r.finished_at IS NULL OR o.next_offset<(SELECT count(*) FROM library_observation_objects p WHERE p.request_id=o.request_id) OR EXISTS(SELECT 1 FROM library_coverage c WHERE c.request_id=o.request_id) OR EXISTS(SELECT 1 FROM library_missing m WHERE m.last_observation_id=o.request_id)))"
-    } else {
-        "o.next_offset<>(SELECT count(*) FROM library_observation_objects p WHERE p.request_id=o.request_id)"
-    };
+    let archive_validation = "(o.details_archived_at IS NULL AND o.next_offset<>(SELECT count(*) FROM library_observation_objects p WHERE p.request_id=o.request_id)) OR (o.details_archived_at IS NOT NULL AND (o.state<>'complete' OR q.status<>'succeeded' OR r.status<>'COMPLETED' OR r.finished_at IS NULL OR o.next_offset<(SELECT count(*) FROM library_observation_objects p WHERE p.request_id=o.request_id) OR EXISTS(SELECT 1 FROM library_coverage c WHERE c.request_id=o.request_id) OR EXISTS(SELECT 1 FROM library_missing m WHERE m.last_observation_id=o.request_id)))";
     let invalid:bool=sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM library_observations o JOIN library_requests q ON q.id=o.request_id
         LEFT JOIN sync_runs r ON r.id=q.id WHERE q.scope_kind<>'directory' OR r.scope_kind<>'directory' OR r.id IS NULL
         OR r.task_id<>q.task_id OR r.scope_path IS DISTINCT FROM q.target->>'relative_path'
@@ -467,11 +456,7 @@ pub async fn verify_restore(pool: &PgPool) -> Result<usize, DbError> {
             "invalid library observation recovery binding",
         ));
     }
-    let projection = if has_archive {
-        "*"
-    } else {
-        "*, NULL::timestamptz AS details_archived_at"
-    };
+    let projection = "*";
     let mut after = None;
     let mut count = 0;
     loop {

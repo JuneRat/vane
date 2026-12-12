@@ -1,7 +1,7 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! `:19798` — `/p/{driver}/{segment}` resolver entry point.
 //!
 //! Test-only crate: fixtures and helpers outside `#[test]` may `unwrap()`.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
 

@@ -94,25 +94,9 @@ pub(super) async fn checked_reference_on(
     Ok(())
 }
 
-/// Old schemas remain read-only verifiable. Recorded modern schemas fail closed.
+/// Verify current credential recovery proofs without replay or modification.
 pub async fn verify_restore(pool: &PgPool) -> Result<()> {
-    let migration: Option<bool> =
-        sqlx::query_scalar("SELECT success FROM _sqlx_migrations WHERE version=36")
-            .fetch_optional(pool)
-            .await?;
-    let exists: bool = sqlx::query_scalar(
-        "SELECT to_regclass('public.credential_recovery_authorizations') IS NOT NULL",
-    )
-    .fetch_one(pool)
-    .await?;
-    if migration == Some(false) || (!exists && migration.is_some()) {
-        return Err(DbError::invariant(
-            "recovery authorization schema is incomplete",
-        ));
-    }
-    if !exists {
-        return Ok(());
-    }
+    crate::pool::verify_schema(pool).await?;
     let mut after = None;
     loop {
         let rows: Vec<Row> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM credential_recovery_authorizations WHERE ($1::UUID IS NULL OR id>$1) ORDER BY id LIMIT 200"))

@@ -252,7 +252,7 @@ async fn library_automatic_cleanup_freezes_the_whole_over_budget_scope() {
         let report = fx
             .app
             .engine
-            .approve_pending(task, vane_sync::ApprovalSelection::All)
+            .approve_pending(task, vane_library_adapter::ApprovalSelection::All)
             .await
             .unwrap();
         assert_eq!(report.left_pending, 6);
@@ -290,7 +290,7 @@ async fn library_observation_page_failure_rolls_back_facts_staging_and_cursor() 
         let id=reconcile(&fx,task,"10","Movie").await;
         let request=PgStore(pool.clone()).get(id).await.unwrap().unwrap();
         let admitted=fx.app.engine.try_reserve_library_request(&request).await.unwrap();
-        let vane_sync::PathRequestAdmission::Reserved(run)=admitted else {panic!("expected reservation");};
+        let vane_library_adapter::PathRequestAdmission::Reserved(run)=admitted else {panic!("expected reservation");};
         observations::begin(&pool,id).await.unwrap();
         // Fail the last SQL write, after facts and staging have been attempted.
         sqlx::query("CREATE FUNCTION fail_observation_page() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'test page rollback'; END $$").execute(&pool).await.unwrap();
@@ -317,7 +317,7 @@ async fn library_observation_expiry_and_binding_changes_never_authorize_missing(
         let id=reconcile(&fx,task,"10","Movie").await;
         let request=PgStore(pool.clone()).get(id).await.unwrap().unwrap();
         let admitted=fx.app.engine.try_reserve_library_request(&request).await.unwrap();
-        let vane_sync::PathRequestAdmission::Reserved(run)=admitted else {panic!("expected reservation");};
+        let vane_library_adapter::PathRequestAdmission::Reserved(run)=admitted else {panic!("expected reservation");};
         observations::begin(&pool,id).await.unwrap();
         sqlx::query("UPDATE library_observations SET started_at=now()-interval '2 days' WHERE request_id=$1").bind(id).execute(&pool).await.unwrap();
         drop(run);wait_state(&fx.app,id,State::Failed).await;
@@ -392,7 +392,7 @@ async fn library_observation_resumes_exact_pages_and_rejects_cross_page_duplicat
             .try_reserve_library_request(&request)
             .await
             .unwrap();
-        let vane_sync::PathRequestAdmission::Reserved(run) = admitted else {
+        let vane_library_adapter::PathRequestAdmission::Reserved(run) = admitted else {
             panic!("expected reservation");
         };
         // Direct engine execution uses the same durable admission as dispatch.
@@ -419,7 +419,7 @@ async fn library_observation_resumes_exact_pages_and_rejects_cross_page_duplicat
             .try_reserve_library_request(&request)
             .await
             .unwrap();
-        let vane_sync::PathRequestAdmission::Reserved(run) = admitted else {
+        let vane_library_adapter::PathRequestAdmission::Reserved(run) = admitted else {
             panic!("expected resume");
         };
         assert!(run.is_resume());
@@ -540,43 +540,6 @@ async fn library_automatic_cleanup_requires_distinct_evidence_and_time_grace() {
 
 #[tokio::test]
 #[ignore]
-async fn library_cleanup_migration_preserves_directory_grace_and_media_rows() {
-    event_cases::with_event_database(|pool| async move {
-        let (fx, task, token, _) = setup(&pool).await;
-        let initial = submit(&fx, &token, "initial", "Movie").await;
-        wait_state(&fx.app, initial, State::Succeeded).await;
-        fx.storage.dirs.lock().unwrap().insert("10".into(), vec![]);
-        fx.storage.presence_results.lock().unwrap().push_back(vane_drivers::ObjectPresence::Missing);
-        let first = reconcile(&fx, task, "10", "Movie").await;
-        wait_state(&fx.app, first, State::Succeeded).await;
-        fx.app.shutdown(Duration::from_secs(1)).await;
-        let grace: Vec<serde_json::Value> = sqlx::query_scalar("SELECT to_jsonb(m) FROM library_missing m ORDER BY media_file_id").fetch_all(&pool).await.unwrap();
-        assert_eq!(grace.len(), 1);
-        let files: Vec<serde_json::Value> = sqlx::query_scalar("SELECT to_jsonb(f) FROM media_files f ORDER BY id").fetch_all(&pool).await.unwrap();
-        // Reconstruct precisely the previous derived schema in this disposable
-        // child database, then run the actual embedded migration again.
-        sqlx::raw_sql("ALTER TABLE library_missing DROP CONSTRAINT library_missing_last_observation_id_fkey; ALTER TABLE library_missing ADD CONSTRAINT library_missing_last_observation_id_fkey FOREIGN KEY(last_observation_id) REFERENCES library_observations(request_id) ON DELETE RESTRICT; DROP TABLE library_cleanup_observations; DELETE FROM _sqlx_migrations WHERE version=39;")
-            .execute(&pool).await.unwrap();
-        vane_db::pool::migrate(&pool).await.unwrap();
-        assert_eq!(sqlx::query_scalar::<_,serde_json::Value>("SELECT to_jsonb(m) FROM library_missing m ORDER BY media_file_id").fetch_all(&pool).await.unwrap(), grace);
-        assert_eq!(sqlx::query_scalar::<_,serde_json::Value>("SELECT to_jsonb(f) FROM media_files f ORDER BY id").fetch_all(&pool).await.unwrap(), files);
-        assert_eq!(vane_db::repos::library_cleanup::verify_restore(&pool).await.unwrap(), 1);
-        assert!(vane_db::repos::library_observations::verify_restore(&pool).await.unwrap() > 0);
-        sqlx::query("UPDATE _sqlx_migrations SET success=false WHERE version=39").execute(&pool).await.unwrap();
-        assert!(vane_db::repos::library_cleanup::verify_restore(&pool).await.is_err());
-        sqlx::query("UPDATE _sqlx_migrations SET success=true WHERE version=39").execute(&pool).await.unwrap();
-        sqlx::query("UPDATE _sqlx_migrations SET version=40 WHERE version=39").execute(&pool).await.unwrap();
-        assert!(vane_db::repos::library_cleanup::verify_restore(&pool).await.is_err());
-        // A newer migration marker must also prevent fallback to an absent
-        // pre-0039 schema. Only this disposable child's derived table changes.
-        sqlx::raw_sql("ALTER TABLE library_missing DROP CONSTRAINT library_missing_last_observation_id_fkey; DROP TABLE library_cleanup_observations;")
-            .execute(&pool).await.unwrap();
-        assert!(vane_db::repos::library_cleanup::verify_restore(&pool).await.is_err());
-    }).await;
-}
-
-#[tokio::test]
-#[ignore]
 async fn library_automatic_cleanup_preserves_unknown_reappearing_and_foreign_files() {
     event_cases::with_event_database(|pool| async move {
         use vane_db::repos::media_files;
@@ -598,8 +561,7 @@ async fn library_automatic_cleanup_preserves_unknown_reappearing_and_foreign_fil
         // A stale old-hash search reports no results, but the same ID survives
         // with different contents and location. Current identity protects it.
         fx.storage.search_results.lock().unwrap().push_back(vane_drivers::SearchResult {
-            entries: vec![], complete: true,
-        });
+            entries: vec![], complete: true});
         fx.storage.dirs.lock().unwrap().insert("20".into(), vec![SimpleEntry {
             sha1: Some("b".repeat(40)), ..hashed("101", "Changed.mkv")
         }]);
@@ -1039,7 +1001,7 @@ async fn library_incomplete_or_foreign_files_never_claim_success_or_delete() {
             .await
             .unwrap()
             .unwrap();
-        let stats: vane_sync::RunStats = serde_json::from_value(run.stats).unwrap();
+        let stats: vane_library_adapter::RunStats = serde_json::from_value(run.stats).unwrap();
         assert!(stats.truncated_dirs > 0);
         assert_eq!(
             (stats.missing_advanced, stats.deleted, stats.frozen),
@@ -1163,7 +1125,7 @@ async fn library_observation_restores_full_last_page_without_publishing_coverage
         fx.storage.dirs.lock().unwrap().insert("10".into(), entries);
         let id = reconcile(&fx, task, "10", "Movie").await;
         let request = PgStore(pool.clone()).get(id).await.unwrap().unwrap();
-        let vane_sync::PathRequestAdmission::Reserved(run) = fx
+        let vane_library_adapter::PathRequestAdmission::Reserved(run) = fx
             .app
             .engine
             .try_reserve_library_request(&request)
@@ -1290,7 +1252,7 @@ async fn library_current_presence_resets_grace_with_version_guard_and_keeps_prot
         assert_eq!(stale.row_version(), protected.row_version());
         assert_eq!(stale.last_seen_run_seq(), protected.last_seen_run_seq());
         assert_eq!(stale.last_seen_at(), protected.last_seen_at());
-        assert_eq!(stale.missing_scans(), protected.missing_scans());
+
         assert!(stale.delete_protected());
         observations::record_presence(&pool, row.id(), protected_version, seq)
             .await
@@ -1308,7 +1270,7 @@ async fn library_current_presence_resets_grace_with_version_guard_and_keeps_prot
         let current = media_files::get(&pool, row.id()).await.unwrap().unwrap();
         assert_eq!(current.row_version(), protected_version + 1);
         assert_eq!(current.last_seen_run_seq(), seq);
-        assert_eq!(current.missing_scans(), 0);
+
         assert!(current.delete_protected());
         println!(
             "current presence: stale version clears grace and preserves registration protection"
@@ -1475,7 +1437,8 @@ async fn manual_recursive_scan_is_upsert_only_and_target_changes_require_review(
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(file.missing_scans(), 0);
+        assert_eq!(file.status(), vane_library::enums::FileStatus::Active);
+
         assert!(std::path::Path::new(&format!("{}/library/Movie/Movie.strm", fx.root())).exists());
         let moved = manual(&fx, task, "moved", Some("Movie"), false).await;
         fx.storage.ancestors.lock().unwrap().as_mut().unwrap()[0].1[1].1 = "Moved".into();
@@ -1630,7 +1593,7 @@ async fn library_reservation_release_precedes_cancellation_and_capacity_reuse() 
         assert_eq!(status, 202, "{body}");
         let id: Uuid = body["request_id"].as_str().unwrap().parse().unwrap();
         let q = PgStore(pool.clone()).get(id).await.unwrap().unwrap();
-        let vane_sync::PathRequestAdmission::Reserved(run) =
+        let vane_library_adapter::PathRequestAdmission::Reserved(run) =
             fx.app.engine.try_reserve_library_request(&q).await.unwrap()
         else {
             panic!("reservation");
@@ -1691,7 +1654,7 @@ async fn library_corrupt_fixed_checkpoint_requires_review_without_a_replacement_
         assert_eq!(status, 202, "{body}");
         let id: Uuid = body["request_id"].as_str().unwrap().parse().unwrap();
         let q = PgStore(pool.clone()).get(id).await.unwrap().unwrap();
-        let vane_sync::PathRequestAdmission::Reserved(run) = fx.app.engine.try_reserve_library_request(&q).await.unwrap() else { panic!("reservation"); };
+        let vane_library_adapter::PathRequestAdmission::Reserved(run) = fx.app.engine.try_reserve_library_request(&q).await.unwrap() else { panic!("reservation"); };
         run.release().await.unwrap();
         sqlx::query("UPDATE sync_runs SET bfs_checkpoint=jsonb_set(bfs_checkpoint,'{target}','\"Other\"') WHERE id=$1").bind(id).execute(&pool).await.unwrap();
         assert!(fx.app.engine.try_reserve_library_request(&q).await.is_err());

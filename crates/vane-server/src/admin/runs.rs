@@ -79,7 +79,7 @@ pub(super) struct RunsQuery {
 pub(super) struct SyncRunOut {
     pub(super) request_owned: bool,
     pub(super) scope_path: Option<String>,
-    pub(super) progress: Option<vane_sync::progress::RunProgress>,
+    pub(super) progress: Option<vane_library_adapter::progress::RunProgress>,
     pub(super) cancel_requested: bool,
     pub(super) id: Uuid,
     pub(super) task_id: Uuid,

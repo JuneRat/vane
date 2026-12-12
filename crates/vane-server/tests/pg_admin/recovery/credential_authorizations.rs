@@ -177,8 +177,8 @@ async fn recovery_authorization_restore_rejects_corrupt_references_current_ciphe
         assert_eq!(count(&pool).await, 2, "new authorizations retain historical proofs");
         sqlx::query("ALTER TABLE credential_recovery_authorizations RENAME TO proof_fixture_saved").execute(&pool).await.unwrap();
         assert!(proofs::verify_restore(&pool).await.is_err());
-        sqlx::query("DELETE FROM _sqlx_migrations WHERE version=36").execute(&pool).await.unwrap();
-        proofs::verify_restore(&pool).await.unwrap();
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version=2026121201").execute(&pool).await.unwrap();
+        assert!(proofs::verify_restore(&pool).await.is_err());
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM proof_fixture_saved").fetch_one(&pool).await.unwrap(), 2);
         fx.app.shutdown(Duration::from_secs(2)).await;
     }).await;

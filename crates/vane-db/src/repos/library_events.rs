@@ -3,7 +3,8 @@ use super::library_requests::PgStore;
 use crate::{DbError, LockDomain, lock::lock_key};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
-use vane_core::enums::EventIssue;
+use vane_library::enums::EventIssue;
+
 use vane_library::{
     Actions, Binding, Error, Origin, Request, Scope, State, Target,
     events::{Batch, Store},

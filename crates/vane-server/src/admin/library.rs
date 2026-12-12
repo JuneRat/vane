@@ -134,7 +134,7 @@ pub(super) async fn submit_manual(
         .await?
         .ok_or_else(|| ApiError::not_found("sync task"))?;
     if task_row.retired_at().is_some() {
-        return Err(SyncError::TaskRetired(task_row.id()).into());
+        return Err(AdapterError::TaskRetired(task_row.id()).into());
     }
     let (binding, _) = repo::binding(&state.app.pool, task, crate::library::revision(&state.app))
         .await

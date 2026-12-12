@@ -151,13 +151,6 @@ pub async fn retry_parent(pool: &PgPool, id: Uuid) -> Result<Option<Uuid>, Error
 }
 
 pub(super) async fn verify_restore(pool: &PgPool) -> Result<(), DbError> {
-    let exists: bool =
-        sqlx::query_scalar("SELECT to_regclass('public.library_request_retries') IS NOT NULL")
-            .fetch_one(pool)
-            .await?;
-    if !exists {
-        return Ok(());
-    }
     let mut cursor: Option<Uuid> = None;
     loop {
         let rows:Vec<(Uuid,Uuid,Uuid,String)>=sqlx::query_as("SELECT request_id,original_request_id,task_id,idempotency_key FROM library_request_retries WHERE ($1::uuid IS NULL OR request_id>$1) ORDER BY request_id LIMIT 100")

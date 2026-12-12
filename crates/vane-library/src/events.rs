@@ -269,3 +269,70 @@ mod tests {
         ));
     }
 }
+
+/// Durable input consists only of an immutable remote directory ID and traversal policy.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EventRequest {
+    pub directory_id: String,
+    pub recursive: bool,
+}
+impl EventRequest {
+    pub fn validate(&self) -> std::result::Result<(), crate::Error> {
+        vane_core::ids::FileId::new(&self.directory_id).map_err(|_| crate::Error::Invalid)?;
+        Ok(())
+    }
+}
+
+/// A bounded batch in one task. Repeated directories are deliberate: they represent
+/// distinct hints and allow the run to report how many reconciliations were merged.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EventBatch {
+    pub requests: Vec<EventRequest>,
+}
+impl EventBatch {
+    pub fn single(request: EventRequest) -> Self {
+        Self {
+            requests: vec![request],
+        }
+    }
+    pub fn validate(&self) -> std::result::Result<(), crate::Error> {
+        if self.requests.is_empty() || self.requests.len() > 64 {
+            return Err(crate::Error::Invalid);
+        }
+        for request in &self.requests {
+            request.validate()?;
+        }
+        Ok(())
+    }
+    pub fn decode(value: serde_json::Value) -> serde_json::Result<Self> {
+        serde_json::from_value(value)
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_format_tests {
+    use super::*;
+    #[test]
+    fn checkpoint_accepts_only_current_bounded_batch() {
+        let request = EventRequest {
+            directory_id: "12".into(),
+            recursive: true,
+        };
+        assert!(EventBatch::decode(serde_json::to_value(&request).unwrap()).is_err());
+        let batch = EventBatch::single(request);
+        assert!(
+            EventBatch::decode(serde_json::to_value(&batch).unwrap())
+                .unwrap()
+                .validate()
+                .is_ok()
+        );
+        assert!(EventBatch { requests: vec![] }.validate().is_err());
+        assert!(
+            EventBatch {
+                requests: vec![batch.requests[0].clone(); 65]
+            }
+            .validate()
+            .is_err()
+        );
+    }
+}

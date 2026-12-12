@@ -468,7 +468,7 @@ async fn disposition_releases_only_its_execution_when_another_claim_remains() {
                     &FileId::new("901").unwrap()
                 )
                 .await,
-            Err(vane_sync::SyncError::TaskBusy(_))
+            Err(vane_library_adapter::AdapterError::TaskBusy(_))
         ));
         abandon_remaining(&fx.app, other_id, 0, &other.hash().unwrap())
             .await
@@ -488,39 +488,21 @@ async fn disposition_releases_only_its_execution_when_another_claim_remains() {
 
 #[tokio::test]
 #[ignore]
-async fn disposition_readonly_recovery_accepts_pre_0026_schema_without_creating_closure() {
+async fn disposition_readonly_recovery_rejects_missing_current_schema_without_writing() {
     event_cases::with_event_database(|pool| async move {
         let fx = fixture(&pool).await;
         let (_, stored) = pending(&fx).await;
         let id = execution_id(&stored);
         fx.app.shutdown(Duration::from_secs(1)).await;
-        // Recreate the actual pre-0026 schema, including removal of later
-        // lifecycle columns. A migration gap is not a valid older backup.
-        sqlx::raw_sql(
-            "DROP FUNCTION freeze_retired_resource() CASCADE;
-             DROP FUNCTION guard_retired_task_admission() CASCADE;
-             DROP FUNCTION guard_archived_observation_reference() CASCADE;
-             DROP INDEX library_observations_archive_idx;
-             ALTER TABLE sync_tasks DROP COLUMN retired_at;
-             ALTER TABLE organizer_rules DROP COLUMN enabled, DROP COLUMN retired_at;
-             ALTER TABLE library_observations DROP COLUMN details_archived_at;
-             ALTER TABLE organizer_execution_checkpoints DROP COLUMN details_archived_at;",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
         sqlx::query("DROP TABLE organizer_execution_dispositions")
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("DELETE FROM _sqlx_migrations WHERE version>=26")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let recovered = vane_db::repos::organizer_recovery::verify(&pool)
-            .await
-            .unwrap();
-        assert!(!recovered.contains_key("organizer_execution_dispositions"));
+        assert!(
+            vane_db::repos::organizer_recovery::verify(&pool)
+                .await
+                .is_err()
+        );
         assert_eq!(
             journal::get(&pool, id).await.unwrap().unwrap().revision,
             stored.revision

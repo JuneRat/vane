@@ -1,12 +1,10 @@
 //! Cloud download management. No source URLs, file deletion or durable queue.
 use super::*;
 use std::{collections::HashMap, time::Instant};
-use vane_core::{
-    enums::{OfflineClearScope, QuotaClass},
-    ids::OfflineTaskHash,
-};
+use vane_cloud::enums::OfflineClearScope;
+use vane_core::{enums::QuotaClass, ids::OfflineTaskHash};
 use vane_drivers::open115::offline_tasks::{OfflineLinks, OfflineTaskPage};
-use vane_sync::Channel;
+use vane_library_adapter::Channel;
 
 pub(crate) struct Tasks {
     entries: moka::future::Cache<(AccountId, i64), Arc<tokio::sync::Mutex<Cached>>>,

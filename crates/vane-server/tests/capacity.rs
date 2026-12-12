@@ -1,5 +1,5 @@
-//! Opt-in release capacity experiment. No real provider, media server or existing database is used.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+//! Opt-in release capacity experiment. No real provider, media server or existing database is used.
 mod common;
 #[path = "capacity/dataset.rs"]
 mod dataset;
@@ -105,7 +105,8 @@ async fn capacity_core_worker() {
     let control = TcpListener::bind(&c.control).await.unwrap();
     let worker_app = app.clone();
     let task = c.task;
-    let queue = vane_sync::Debouncer::new(Duration::from_secs(3600), Arc::new(QueueProbe));
+    let queue =
+        vane_library_adapter::Debouncer::new(Duration::from_secs(3600), Arc::new(QueueProbe));
     let sample_queue = queue.clone();
     let paths_app = app.clone();
     let router = axum::Router::new().route(
@@ -153,7 +154,7 @@ async fn capacity_core_worker() {
 
 struct QueueProbe;
 #[async_trait::async_trait]
-impl vane_sync::RefreshNotifier for QueueProbe {
+impl vane_library_adapter::RefreshNotifier for QueueProbe {
     async fn refresh(&self, _: TaskId) {
         panic!("queue probe is never due during capacity measurement");
     }

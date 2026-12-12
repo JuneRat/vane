@@ -53,9 +53,8 @@ async fn periodic<F, Fut>(
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         tokio::select! {
-            _ = stopped.changed() => break,
-            _ = tick.tick() => persist().await,
-        }
+        _ = stopped.changed() => break,
+        _ = tick.tick() => persist().await}
     }
 }
 

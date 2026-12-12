@@ -1,5 +1,5 @@
-//! Set VANE_TEST_BACKUP_IMAGE to a locally built image to run this offline Compose drill.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+//! Set VANE_TEST_BACKUP_IMAGE to a locally built image to run this offline Compose drill.
 
 use std::{
     path::Path,
@@ -277,7 +277,7 @@ fn seed(project: &Project, key: &MasterKey, with_events: bool) {
         INSERT INTO task_prewarm(task_id,enabled,cron_expr,interval_secs,max_items,next_run_at,state)
         SELECT id,true,'0 0 18 * * *',120,25,now()-interval '1 minute',
             jsonb_build_object('status','WAITING','server_id','{server}','offset',7,
-                'checked',9,'warmed',2,'skipped',7,'failed',0,'retries',1)
+                'checked',9,'warmed',2,'skipped',7,'failed',0,'retries',1,'started_at',now())
         FROM sync_tasks;
         INSERT INTO sync_runs(task_id,run_seq,mode,status) SELECT id,1,'FULL','COMPLETED' FROM sync_tasks;
         INSERT INTO media_files(task_id,account_id,driver_kind,file_id,file_category,remote_rel_path,size_bytes,status)
@@ -365,9 +365,23 @@ fn three_key_modes_restore_real_records_without_running_jobs() {
         seed_library_requests(&project, true);
         seed_subtree_reviews(&project);
         cleanup::seed(&project);
-        let backup =
-            String::from_utf8(success(project.command(script).args(["create", "backups"])))
-                .unwrap();
+        success(project.compose().args(["cp", "vane:/data", "snapshot"]));
+        let mode = if spec.is_empty() {
+            "file"
+        } else if spec.starts_with("hex:") {
+            "env"
+        } else {
+            "passphrase"
+        };
+        let backup = String::from_utf8(success(project.command(script).args([
+            "create",
+            "backups",
+            "--data-snapshot",
+            "snapshot",
+            "--key-mode",
+            mode,
+        ])))
+        .unwrap();
         let bundle = dir.path().join(backup.trim());
         let manifest_path = bundle.join("manifest.json");
         let manifest: serde_json::Value =
@@ -438,249 +452,6 @@ fn three_key_modes_restore_real_records_without_running_jobs() {
             assert!(!damaged.status.success());
             assert!(String::from_utf8_lossy(&damaged.stderr).contains("checksum mismatch"));
         }
-    }
-}
-
-fn apply_legacy_schema(project: &Project, through: i64) {
-    // SQLx's ledger format and SHA-384 checksums come from the embedded
-    // migrator. The candidate binary, not this helper, applies newer versions.
-    project.sql(
-        "CREATE TABLE _sqlx_migrations (
-        version BIGINT PRIMARY KEY, description TEXT NOT NULL,
-        installed_on TIMESTAMPTZ NOT NULL DEFAULT NOW(), success BOOLEAN NOT NULL,
-        checksum BYTEA NOT NULL, execution_time BIGINT NOT NULL)",
-    );
-    for migration in vane_db::MIGRATOR.iter().filter(|m| m.version <= through) {
-        let checksum: String = migration
-            .checksum
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        project.sql(&format!(
-            "BEGIN; {} INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time)
-             VALUES({},'{}',TRUE,decode('{}','hex'),0); COMMIT;",
-            migration.sql, migration.version, migration.description.replace('\'', "''"), checksum
-        ));
-    }
-}
-
-fn assert_old_columns_preserved(
-    before: &serde_json::Value,
-    after: &serde_json::Value,
-    table: &str,
-) {
-    let before = before.as_array().unwrap();
-    let after = after.as_array().unwrap();
-    assert_eq!(before.len(), after.len(), "{table} row count changed");
-    for (old, new) in before.iter().zip(after) {
-        for (column, value) in old.as_object().unwrap() {
-            if table == "account_event_sources"
-                && matches!(column.as_str(), "coverage_gap" | "updated_at")
-            {
-                continue; // Separately checked: the scheduler discovers the old gap.
-            }
-            assert!(
-                new.get(column) == Some(value),
-                "{table}.{column} changed during upgrade"
-            );
-        }
-    }
-}
-
-#[test]
-#[ignore = "requires Docker Compose and VANE_TEST_BACKUP_IMAGE"]
-fn candidate_upgrades_legacy_schemas_and_preserves_records_across_restart() {
-    let Ok(image) = std::env::var("VANE_TEST_BACKUP_IMAGE") else {
-        return;
-    };
-    let version = success(Command::new("docker").args([
-        "run",
-        "--rm",
-        "--network",
-        "none",
-        "--no-healthcheck",
-        &image,
-        "version",
-    ]));
-    let version = String::from_utf8(version).unwrap();
-    assert!(version.starts_with(concat!("vane ", env!("CARGO_PKG_VERSION"), " (")));
-    let revision = std::env::var("VANE_TEST_BUILD_REVISION").ok();
-    if let Some(revision) = &revision {
-        assert!(
-            version.trim_end().ends_with(&format!("({revision})")),
-            "unexpected candidate revision"
-        );
-    }
-    for through in [5, 13, 16, 18, 22, 33] {
-        let dir = tempdir().unwrap();
-        let spec = format!("hex:{}", "42".repeat(32));
-        let key = MasterKey::from_high_entropy([0x42; 32]);
-        let project = Project {
-            dir: dir.path(),
-            name: format!("vane-upgrade-{}", Uuid::now_v7().simple()),
-            spec: &spec,
-        };
-        success(
-            project
-                .compose()
-                .args(["up", "-d", "--wait", "--wait-timeout", "90", "postgres"]),
-        );
-        apply_legacy_schema(&project, through);
-        seed(&project, &key, through >= 9);
-        if through >= 16 {
-            seed_settings_and_identity(&project);
-        }
-        if through >= 9 {
-            project.sql("UPDATE account_event_sources SET created_at=NOW()-INTERVAL '48 hours',
-                last_success_at=NOW()-INTERVAL '25 hours';
-                INSERT INTO prewarm_targets(task_id,media_file_id,media_server_id)
-                SELECT f.task_id,f.id,s.id FROM media_files f CROSS JOIN media_servers s;
-                UPDATE task_prewarm SET auto_new=TRUE;
-                INSERT INTO sync_runs(task_id,run_seq,mode,status,stats)
-                SELECT id,2,'EVENT','COMPLETED','{\"directory_requests\":3,\"event_merged\":2}' FROM sync_tasks");
-        }
-        if through >= 14 {
-            project.sql("UPDATE account_event_sources SET coverage_checked_at=last_success_at");
-        }
-        project.sql("UPDATE sync_tasks SET last_run_seq=3");
-        let mut tables = vec![
-            "accounts",
-            "media_servers",
-            "sync_tasks",
-            "media_files",
-            "pending_deletes",
-            "task_prewarm",
-            "sync_runs",
-        ];
-        if through >= 9 {
-            tables.extend([
-                "account_event_sources",
-                "task_event_jobs",
-                "prewarm_targets",
-                "task_event_totals",
-            ]);
-        }
-        if through >= 16 {
-            tables.extend(["application_settings", "account_115_identities"]);
-        }
-        if through >= 33 {
-            seed_library_requests(&project, false);
-            tables.extend(["library_requests", "library_clients", "sync_run_items"]);
-        }
-        let before: Vec<_> = tables
-            .iter()
-            .map(|table| (*table, project.rows(table)))
-            .collect();
-        project.sql(
-            "INSERT INTO sync_runs(task_id,run_seq,mode,status)
-            SELECT id,3,'FULL','RUNNING' FROM sync_tasks",
-        );
-        success(
-            project
-                .compose()
-                .args(["up", "-d", "--wait", "--wait-timeout", "90"]),
-        );
-        if through >= 9 {
-            // Health precedes the first 30-second scheduler pass. Observe the
-            // real background worker; do not set the derived flag in SQL.
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(75);
-            while project.rows("account_event_sources")[0]["coverage_gap"] != true {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "event gap detection did not run"
-                );
-                std::thread::sleep(std::time::Duration::from_secs(1));
-            }
-        }
-        // A route update must advance the durable revision; restarting must
-        // preserve the resulting value instead of reinitializing it.
-        let initial_revision = project.rows("route_config_state")[0]["revision"]
-            .as_i64()
-            .unwrap();
-        project.sql("UPDATE media_servers SET enabled=enabled");
-        let route_revision = project.rows("route_config_state")[0]["revision"]
-            .as_i64()
-            .unwrap();
-        assert_eq!(route_revision, initial_revision + 1);
-        for pass in 0..2 {
-            if pass == 1 {
-                success(project.compose().args(["restart", "vane"]));
-                success(
-                    project
-                        .compose()
-                        .args(["up", "-d", "--wait", "--wait-timeout", "90"]),
-                );
-            }
-            let overview: serde_json::Value = serde_json::from_slice(&success(
-                project
-                    .compose()
-                    .args(["exec", "-T", "vane", "vane", "admin", "overview"]),
-            ))
-            .unwrap();
-            assert_eq!(overview["health"]["version"], env!("CARGO_PKG_VERSION"));
-            if let Some(revision) = &revision {
-                assert_eq!(
-                    overview["health"]["revision"].as_str(),
-                    Some(revision.as_str())
-                );
-            }
-            assert_eq!(
-                project.rows("route_config_state")[0]["revision"],
-                route_revision
-            );
-            let migrations = project.rows("_sqlx_migrations");
-            let migrations = migrations.as_array().unwrap();
-            assert_eq!(migrations.len(), vane_db::MIGRATOR.iter().count());
-            for migration in vane_db::MIGRATOR.iter() {
-                let row = migrations
-                    .iter()
-                    .find(|r| r["version"] == migration.version)
-                    .unwrap();
-                assert_eq!(row["success"], true);
-                let checksum: String = migration
-                    .checksum
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect();
-                assert_eq!(row["checksum"], format!("\\x{checksum}"));
-            }
-            for (table, expected) in &before {
-                let mut actual = project.rows(table);
-                if *table == "sync_runs" {
-                    let rows = actual.as_array_mut().unwrap();
-                    let crashed = rows.iter().find(|r| r["run_seq"] == 3).unwrap();
-                    assert_eq!(crashed["status"], "ABORTED_ERROR");
-                    assert!(crashed["finished_at"].is_string());
-                    rows.retain(|r| r["run_seq"] != 3);
-                }
-                assert_old_columns_preserved(expected, &actual, table);
-            }
-            if through >= 9 {
-                let sources = project.rows("account_event_sources");
-                assert_eq!(
-                    sources[0]["coverage_checked_at"],
-                    sources[0]["last_success_at"]
-                );
-                assert_eq!(sources[0]["coverage_gap"], true);
-                assert_eq!(sources[0]["enabled"], false);
-                assert!(sources[0]["auth_alert_after"].is_null());
-                assert!(sources[0]["coverage_alert_after"].is_null());
-            }
-            let report = String::from_utf8(success(project.compose().args([
-                "exec",
-                "-T",
-                "vane",
-                "vane",
-                "verify-restore",
-            ])))
-            .unwrap();
-            assert!(
-                report.contains("1 accounts, 1 media servers"),
-                "credential verification did not run"
-            );
-            assert!(report.contains(&format!("{} event sources", usize::from(through >= 9))));
-        }
-        println!("candidate migration {through:04} -> latest and restart: passed");
     }
 }
 

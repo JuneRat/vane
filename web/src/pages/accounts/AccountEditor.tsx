@@ -191,7 +191,7 @@ export function AccountEditor({
               void act(async () => {
                 await call(`${base}/accounts/${account.id}`, "DELETE");
                 draft.reset(draft.value);
-                navigate("accounts");
+                navigate("storage/sources");
               }, "账号已删除");
             }}
           >

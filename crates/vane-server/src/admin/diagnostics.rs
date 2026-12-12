@@ -7,7 +7,7 @@ use vane_library::{
     entity::MediaFile,
     enums::{FileCategory, FileStatus},
 };
-use vane_sync::{RootDir, fsops};
+use vane_library_adapter::{RootDir, fsops};
 
 #[derive(Serialize)]
 pub(super) struct Sample {
@@ -442,8 +442,7 @@ pub(super) async fn run(
             redirect_check(&mut report, "playback", "用户播放 302", request, "从 core 经指定代理地址发起用户鉴权播放", "检查代理地址、反代 Host、用户令牌及该用户的媒体库权限；200/206 表示回源而未命中直链。", false).await;
         }
         (None, _) => report.add("playback", "用户播放 302", Status::Skip, "尚未提供实际代理地址和媒体用户令牌", "填写下方可选播放验证信息。令牌仅用于本次请求；还需在实际播放设备验证 DNS、网络与 CDN 可达性。"),
-        (_, None) => report.add("playback", "用户播放 302", Status::Skip, "样本尚未匹配到媒体条目", "先完成媒体库扫描并修复路径映射，或填写准确的媒体条目 ID。"),
-    }
+        (_, None) => report.add("playback", "用户播放 302", Status::Skip, "样本尚未匹配到媒体条目", "先完成媒体库扫描并修复路径映射，或填写准确的媒体条目 ID。")}
     report.checked_at = OffsetDateTime::now_utc();
     Ok(Json(report))
 }

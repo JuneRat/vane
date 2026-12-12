@@ -1,5 +1,4 @@
-//! JSONB column codecs. Every column keeps a `{}`-compatible default so rows
-//! written by earlier phases decode without migration.
+//! Current JSONB configuration codecs and their documented defaults.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

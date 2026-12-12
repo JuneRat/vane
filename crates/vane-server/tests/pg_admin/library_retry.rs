@@ -114,7 +114,7 @@ async fn retry_refuses_same_name_replacement_and_unsettled_original() {
         let old = manual(&fx, task, "old", Some("Movie"), false).await;
         assert_eq!(retry(&fx, task, old, "still-waiting").await.0, 400);
         let q = PgStore(pool.clone()).get(old).await.unwrap().unwrap();
-        let vane_sync::PathRequestAdmission::Reserved(run) =
+        let vane_library_adapter::PathRequestAdmission::Reserved(run) =
             fx.app.engine.try_reserve_library_request(&q).await.unwrap()
         else {
             panic!("reservation")

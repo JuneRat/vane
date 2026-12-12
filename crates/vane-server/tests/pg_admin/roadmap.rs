@@ -168,7 +168,7 @@ async fn automatic_prewarm_only_probes_new_targets_after_refresh_and_obeys_pacin
         );
         fx.app
             .engine
-            .run_scoped_full(task, "", vane_sync::RunOptions::default())
+            .run_scoped_full(task, "", vane_library_adapter::RunOptions::default())
             .await
             .unwrap();
         let up = MockServer::start().await;
@@ -209,10 +209,9 @@ async fn automatic_prewarm_only_probes_new_targets_after_refresh_and_obeys_pacin
             .engine
             .reserve_single_event(
                 task,
-                vane_sync::events::EventRequest {
+                vane_library::events::EventRequest {
                     directory_id: "0".into(),
-                    recursive: true,
-                },
+                    recursive: true},
             )
             .await
             .unwrap()

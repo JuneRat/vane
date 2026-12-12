@@ -10,9 +10,10 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+use vane_cloud::enums::AccountStatus;
 use vane_core::{
     crypto::RowAad,
-    enums::{AccountStatus, DriverKind, EventIssue, QuotaClass, SyncRunStatus},
+    enums::{DriverKind, QuotaClass},
     ids::{AccountId, TaskId},
 };
 use vane_db::{
@@ -22,8 +23,9 @@ use vane_db::{
 use vane_drivers::open115::events::{
     EventClient, EventCookie, EventError, EventHint, changed_hints,
 };
+use vane_library::enums::{EventIssue, SyncRunStatus};
 use vane_library::events::{Batch, Member, Store};
-use vane_sync::{Channel, Domain, RunStats};
+use vane_library_adapter::{Channel, Domain, RunStats};
 
 pub(crate) struct Session {
     pub account: AccountId,

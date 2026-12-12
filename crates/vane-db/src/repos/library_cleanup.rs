@@ -138,16 +138,7 @@ struct Restored {
 
 /// Validate saved scope without querying the cloud or rewriting historical rows.
 pub async fn verify_restore(pool: &PgPool) -> Result<usize> {
-    let (exists, applied, invalid): (bool, bool, bool) = sqlx::query_as("SELECT to_regclass('public.library_cleanup_observations') IS NOT NULL,EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version=39 AND success),EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version=39 AND NOT success) OR (EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version>39) AND NOT EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version=39 AND success))")
-        .fetch_one(pool).await?;
-    if exists != applied || invalid {
-        return Err(DbError::invariant(
-            "cleanup observation schema is incomplete",
-        ));
-    }
-    if !exists {
-        return Ok(0);
-    }
+    crate::pool::verify_schema(pool).await?;
     let mut after = None;
     let mut count = 0;
     loop {

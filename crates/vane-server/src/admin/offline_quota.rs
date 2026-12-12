@@ -4,7 +4,7 @@ use crate::{AccountDirectory, PgAccountDirectory};
 use std::time::Instant;
 use vane_core::enums::QuotaClass;
 use vane_drivers::open115::offline::OfflineQuota;
-use vane_sync::Channel;
+use vane_library_adapter::Channel;
 
 pub(crate) struct Quotas {
     entries: moka::future::Cache<(AccountId, i64), Arc<tokio::sync::Mutex<Cached>>>,

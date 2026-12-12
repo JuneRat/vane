@@ -63,7 +63,7 @@ async fn refresh_handoff_survives_restart_without_prewarm_and_reaches_jellyfin_3
     event_cases::with_event_database(|pool| async move {
         let (fx,task,up,_) = setup(&pool,ServerKind::Jellyfin).await;
         set_listing(&fx.storage,vec![sfile("901","Movie.mkv",700*1024*1024,"pcrf")]);
-        let run = fx.app.engine.run_scoped_full(task,"",vane_sync::RunOptions::default()).await.unwrap();
+        let run = fx.app.engine.run_scoped_full(task,"",vane_library_adapter::RunOptions::default()).await.unwrap();
         assert!(run.is_terminal());
         let strm_path = format!("{}/lib/Movie.strm",fx.root());
         let bytes = std::fs::read(&strm_path).unwrap();
@@ -278,7 +278,7 @@ async fn refresh_saved_acceptance_and_abandoned_send_do_not_replay_waiting_prewa
     event_cases::with_event_database(|pool| async move {
         let (fx,task,up,server) = setup(&pool,ServerKind::Emby).await;
         set_listing(&fx.storage,vec![sfile("902","Movie.mkv",700*1024*1024,"pcrf")]);
-        fx.app.engine.run_scoped_full(task,"",vane_sync::RunOptions::default()).await.unwrap();
+        fx.app.engine.run_scoped_full(task,"",vane_library_adapter::RunOptions::default()).await.unwrap();
         let file:uuid::Uuid=sqlx::query_scalar("SELECT id FROM media_files WHERE task_id=$1").bind(task.as_uuid()).fetch_one(&pool).await.unwrap();
         vane_db::repos::prewarm::configure(&pool,task,&vane_media::prewarm::PrewarmPolicy::default(),true,None).await.unwrap();
         vane_db::repos::prewarm::enqueue_new(&pool,task,file).await.unwrap();

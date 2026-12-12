@@ -101,38 +101,6 @@ pub async fn set_enabled(pool: &PgPool, id: Uuid, enabled: bool) -> Result<bool>
         == 1)
 }
 
-/// Read old backups without migrating them or inventing retirement facts.
-pub(super) async fn get_for_recovery(
-    pool: &PgPool,
-    id: Uuid,
-    lifecycle: bool,
-) -> Result<Option<RuleRow>> {
-    if lifecycle {
-        return get(pool, id).await;
-    }
-    let columns = RULE_COLUMNS.replace(
-        "enabled, retired_at",
-        "true AS enabled, NULL::timestamptz AS retired_at",
-    );
-    Ok(sqlx::query_as(&format!(
-        "SELECT {columns} FROM organizer_rules WHERE id=$1"
-    ))
-    .bind(id)
-    .fetch_optional(pool)
-    .await?)
-}
-
-/// Capture preferences inside the final journal transaction, after acquiring
-/// the organizer and root-registry session locks. No external calls here.
-pub(super) async fn get_for_share(conn: &mut PgConnection, id: Uuid) -> Result<Option<RuleRow>> {
-    Ok(sqlx::query_as(&format!(
-        "SELECT {RULE_COLUMNS} FROM organizer_rules WHERE id=$1 FOR SHARE"
-    ))
-    .bind(id)
-    .fetch_optional(conn)
-    .await?)
-}
-
 pub async fn save(conn: &mut PgConnection, rule: &OrganizerRule, create: bool) -> Result<()> {
     if rule.retired_at().is_some() {
         return Err(DbError::invariant("retired rule cannot be saved as active"));
@@ -285,4 +253,15 @@ pub async fn get_plan(pool: &PgPool, id: Uuid) -> Result<Option<(Uuid, Organizer
         return Err(DbError::invariant("organizer plan binding mismatch"));
     }
     Ok(Some((row.rule_id, plan)))
+}
+
+/// Capture preferences inside the final journal transaction, after acquiring
+/// the organizer and root-registry session locks. No external calls here.
+pub(super) async fn get_for_share(conn: &mut PgConnection, id: Uuid) -> Result<Option<RuleRow>> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT {RULE_COLUMNS} FROM organizer_rules WHERE id=$1 FOR SHARE"
+    ))
+    .bind(id)
+    .fetch_optional(conn)
+    .await?)
 }

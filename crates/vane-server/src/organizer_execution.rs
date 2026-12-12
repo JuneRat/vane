@@ -3,7 +3,8 @@
 use crate::{AccountDirectory, AccountInfo, App, PgAccountDirectory, organizer::CompleteScan};
 use std::sync::{Arc, atomic::AtomicBool};
 use uuid::Uuid;
-use vane_core::{enums::AccountStatus, enums::DriverKind, ids::AccountId};
+use vane_cloud::enums::AccountStatus;
+use vane_core::{enums::DriverKind, ids::AccountId};
 use vane_db::{
     DbError, LockDomain, PgAdvisoryLockGuard,
     repos::{
@@ -162,7 +163,7 @@ pub async fn prepare_offline(
     reservation.release().await
 }
 
-/// Compatibility name for the test-only offline harness.
+/// Error type used by the test-only offline harness.
 #[cfg(feature = "test-hooks")]
 pub type OfflineExecutionError = ExecutionError;
 

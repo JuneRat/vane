@@ -134,7 +134,7 @@ async fn persist(
                 .await?;
         if account
             != Some((
-                vane_core::enums::AccountStatus::Active.as_str().into(),
+                vane_cloud::enums::AccountStatus::Active.as_str().into(),
                 vane_core::enums::DriverKind::Open115.as_str().into(),
             ))
         {

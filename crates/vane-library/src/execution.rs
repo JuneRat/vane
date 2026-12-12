@@ -1,9 +1,9 @@
 //! Fixed-request execution and recovery rules. Adapters supply observations;
 //! library decides whether they belong to this request and can finish it.
+use crate::enums::{SyncRunMode, SyncRunStatus};
 use crate::{Error, ManualMode, Request, Scope, dispatch::Completion, run_stats::RunStats};
 use serde_json::Value;
 use uuid::Uuid;
-use vane_core::enums::{SyncRunMode, SyncRunStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Strategy {

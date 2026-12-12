@@ -7,12 +7,13 @@ use std::{
 };
 use time::OffsetDateTime;
 use tokio::sync::watch;
+use vane_cloud::enums::AccountStatus;
 use vane_core::{
-    enums::AccountStatus,
     ids::{AccountId, PlayKey, TaskId},
     strm,
 };
 use vane_db::{LockDomain, repos::prewarm};
+use vane_library_adapter::quota::Refusal;
 pub use vane_media::prewarm::{PrewarmError, Progress, Status};
 use vane_media::{
     metadata::Source as MediaSource,
@@ -21,7 +22,6 @@ use vane_media::{
         ResourceState, WorkMode,
     },
 };
-use vane_sync::quota::Refusal;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

@@ -159,7 +159,7 @@ async fn offline_quota_replays_expired_openapi_tokens_and_respects_shared_sync_c
         let memory_remaining = fx
             .app
             .governor
-            .retry_after(id, vane_sync::Domain::Sync)
+            .retry_after(id, vane_library_adapter::Domain::Sync)
             .unwrap();
         assert!(memory_remaining > Duration::from_secs(315));
         assert!(memory_remaining <= Duration::from_secs(317));

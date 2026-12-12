@@ -2,7 +2,8 @@
 use crate::App;
 use std::fmt::Write;
 use time::OffsetDateTime;
-use vane_core::enums::PendingDeleteResolution;
+use vane_library::enums::PendingDeleteResolution;
+
 use vane_core::ids::AccountId;
 use vane_db::repos::{accounts, media_files};
 use vane_library::enums::FileStatus;
@@ -102,14 +103,17 @@ pub(crate) async fn scrape(app: &App) -> Result<String, Box<dyn std::error::Erro
     let backlog = media_files::backlog(&app.pool).await?;
     writeln!(
         out,
-        "# HELP vane_sync_backlog Outstanding conflicts and pending delete approvals.\n# TYPE vane_sync_backlog gauge"
+        "# HELP vane_library_adapter_backlog Outstanding conflicts and pending delete approvals.\n# TYPE vane_library_adapter_backlog gauge"
     )?;
     for (status, count) in [
         (FileStatus::ConflictCreate.as_str(), backlog.conflict_create),
         (FileStatus::ConflictMove.as_str(), backlog.conflict_move),
         (PendingDeleteResolution::Pending.as_str(), backlog.pending),
     ] {
-        writeln!(out, "vane_sync_backlog{{status=\"{status}\"}} {count}")?;
+        writeln!(
+            out,
+            "vane_library_adapter_backlog{{status=\"{status}\"}} {count}"
+        )?;
     }
     let now = OffsetDateTime::now_utc();
     let mut expiry = String::new();

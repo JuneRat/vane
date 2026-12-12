@@ -56,31 +56,6 @@ struct CompletionRow {
 /// Absence is accepted only for a genuinely earlier schema, never a partial or
 /// failed modern migration. A table with no migration record is also suspect.
 async fn schema_on(conn: &mut PgConnection) -> Result<bool> {
-    let migration: Option<bool> =
-        sqlx::query_scalar("SELECT success FROM _sqlx_migrations WHERE version=37")
-            .fetch_optional(&mut *conn)
-            .await?;
-    let latest: Option<i64> = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
-        .fetch_one(&mut *conn)
-        .await?;
-    let (p, a, c): (bool, bool, bool) = sqlx::query_as("SELECT to_regclass('public.credential_recovery_preparations') IS NOT NULL,to_regclass('public.credential_recovery_archive_attempts') IS NOT NULL,to_regclass('public.credential_recovery_completions') IS NOT NULL")
-        .fetch_one(&mut *conn).await?;
-    if migration == Some(false)
-        || (migration.is_none() && (p || a || c || latest.is_some_and(|v| v >= 37)))
-        || (migration == Some(true) && !(p && a && c))
-    {
-        return Err(DbError::invariant(
-            "credential recovery disposition schema is incomplete",
-        ));
-    }
-    if !p {
-        return Ok(false);
-    }
-    let proof_schema: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version=36 AND success) AND to_regclass('public.credential_recovery_authorizations') IS NOT NULL")
-        .fetch_one(&mut *conn).await?;
-    if !proof_schema {
-        return Err(Error::Invalid.into());
-    }
     let (count, bytes): (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM credential_recovery_preparations),COALESCE((SELECT sum(octet_length(snapshot::text)) FROM credential_recovery_preparations),0)::BIGINT+COALESCE((SELECT sum(octet_length(snapshot::text)) FROM credential_recovery_archive_attempts),0)::BIGINT+COALESCE((SELECT sum(octet_length(snapshot::text)) FROM credential_recovery_completions),0)::BIGINT")
         .fetch_one(&mut *conn).await?;
     let oversized: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM credential_recovery_preparations WHERE octet_length(snapshot::text)>2097152) OR EXISTS(SELECT 1 FROM credential_recovery_archive_attempts WHERE octet_length(snapshot::text)>2097152) OR EXISTS(SELECT 1 FROM credential_recovery_completions WHERE octet_length(snapshot::text)>2097152)")

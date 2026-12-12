@@ -151,10 +151,8 @@ pub async fn seed(app: &App, task: TaskId, account: vane_core::ids::AccountId, d
                         ),
                         status: FileStatus::Active,
                         row_version: 1,
-                        missing_scans: 0,
                         delete_protected: false,
                         last_seen_run_seq: 1,
-                        last_missing_run_seq: 0,
                         last_seen_at: time::OffsetDateTime::now_utc(),
                     })
                     .unwrap(),

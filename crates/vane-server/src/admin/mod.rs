@@ -9,6 +9,8 @@
 //!   lock; ownership fields are frozen once the task has records (409);
 //! - task roots are disjoint locally and per account remotely (409);
 //! - every entity write swaps the proxy routing table lock-free.
+use vane_cloud::enums::{AccountStatus, IpScope};
+use vane_library::enums::{SyncRunMode, SyncRunStatus};
 use vane_media::{MediaServer, MediaServerParams, PathPrefixMapping, ServerKind};
 
 use std::{sync::Arc, time::Duration};
@@ -28,7 +30,7 @@ use vane_cloud::account::{QuotaParams, RateLimits};
 use vane_core::{
     CoreError,
     entity::UpstreamUrl,
-    enums::{AccountStatus, DriverKind, IpScope, SyncRunMode, SyncRunStatus},
+    enums::DriverKind,
     ids::{AccountId, FileId, MediaServerId, TaskId},
     path::{LocalRoot, RemotePath, validate_relative_path},
     secret::SecretString,
@@ -40,7 +42,7 @@ use vane_db::{
 };
 use vane_drivers::DriverError;
 use vane_library::entity::{BudgetThresholds, DeleteBudget, SyncTask, SyncTaskParams};
-use vane_sync::{ApprovalSelection, SyncError};
+use vane_library_adapter::{AdapterError, ApprovalSelection};
 
 use crate::{
     App, OrchestrationError, ServerError,
@@ -180,42 +182,44 @@ impl From<DbError> for ApiError {
     }
 }
 
-impl From<SyncError> for ApiError {
-    fn from(e: SyncError) -> Self {
+impl From<AdapterError> for ApiError {
+    fn from(e: AdapterError) -> Self {
         match e {
-            SyncError::Db(DbError::RecoveryHeld) => DbError::RecoveryHeld.into(),
-            SyncError::TaskNotFound(_) => ApiError::not_found(e.to_string()),
-            SyncError::TaskRetired(_) => {
+            AdapterError::Db(DbError::RecoveryHeld) => DbError::RecoveryHeld.into(),
+            AdapterError::TaskNotFound(_) => ApiError::not_found(e.to_string()),
+            AdapterError::TaskRetired(_) => {
                 ApiError::new(StatusCode::CONFLICT, "task_retired", e.to_string())
             }
-            SyncError::TaskDisabled(_) => {
+            AdapterError::TaskDisabled(_) => {
                 ApiError::new(StatusCode::CONFLICT, "task_disabled", e.to_string())
             }
-            SyncError::Capacity(vane_jobs::capacity::AdmissionError::Closed) => ApiError::new(
+            AdapterError::Capacity(vane_jobs::capacity::AdmissionError::Closed) => ApiError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "shutting_down",
                 "服务正在停止，未受理同步请求",
             ),
-            SyncError::Capacity(_) => ApiError::new(
+            AdapterError::Capacity(_) => ApiError::new(
                 StatusCode::TOO_MANY_REQUESTS,
                 "background_capacity",
                 "同步容量已满，请稍后重试",
             ),
-            SyncError::TaskBusy(_) => {
+            AdapterError::TaskBusy(_) => {
                 ApiError::new(StatusCode::CONFLICT, "task_busy", e.to_string())
             }
-            SyncError::RepairSelection(_) => {
+            AdapterError::RepairSelection(_) => {
                 ApiError::new(StatusCode::CONFLICT, "stale_selection", e.to_string())
             }
-            SyncError::RecheckAborted(m) => ApiError::conflict(m),
-            SyncError::LocalOwnershipConflict(_) => ApiError::new(
+            AdapterError::RecheckAborted(m) => ApiError::conflict(m),
+            AdapterError::LocalOwnershipConflict(_) => ApiError::new(
                 StatusCode::CONFLICT,
                 "local_ownership_conflict",
                 "local file ownership cannot be verified; file preserved",
             ),
-            SyncError::PathNotFound(m) => ApiError::not_found(m),
-            SyncError::Unsupported(m) => ApiError::new(StatusCode::BAD_REQUEST, "unsupported", m),
-            SyncError::Path(e) => ApiError::bad_request(e.to_string()),
+            AdapterError::PathNotFound(m) => ApiError::not_found(m),
+            AdapterError::Unsupported(m) => {
+                ApiError::new(StatusCode::BAD_REQUEST, "unsupported", m)
+            }
+            AdapterError::Path(e) => ApiError::bad_request(e.to_string()),
             other => ApiError::internal(other.to_string()),
         }
     }
@@ -440,7 +444,6 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route("/api/v1/media-files", get(files::list))
         .route("/api/v1/media-files/{id}", get(files::detail))
         .route("/api/v1/sync-tasks/{id}/repair", post(files::repair))
-        .route("/api/v1/sync/trigger-path", post(trigger_path))
         .route("/api/v1/sync-tasks/{id}/coverage", get(library::coverage))
         .route(
             "/api/v1/sync-tasks/{id}/library-requests",
@@ -770,12 +773,10 @@ async fn require_admin(State(state): State<Arc<AdminState>>, req: Request, next:
     {
         return next.run(req).await;
     }
-    if req.uri().path() == "/api/v1/sync/trigger-path"
-        || req.uri().path() == "/api/v1/library/requests"
+    if req.uri().path() == "/api/v1/library/requests"
         || req.uri().path().starts_with("/api/v1/library/requests/")
     {
-        // The retired route only returns its migration notice. Library handlers
-        // authenticate task-scoped credentials and share the entry limiter.
+        // Library handlers authenticate task-scoped credentials and share the limiter.
         return next.run(req).await;
     }
     match state
@@ -822,8 +823,7 @@ async fn healthz(State(state): State<Arc<AdminState>>) -> Response {
         "database": if healthy { "up" } else { "down" },
         "version": env!("CARGO_PKG_VERSION"),
         "revision": crate::BUILD_REVISION,
-        "uptime_secs": (OffsetDateTime::now_utc() - state.app.started_at).whole_seconds(),
-    });
+        "uptime_secs": (OffsetDateTime::now_utc() - state.app.started_at).whole_seconds()});
     (
         if healthy {
             StatusCode::OK
@@ -846,9 +846,6 @@ use prewarm::*;
 
 mod runs;
 use runs::*;
-
-mod webhook;
-use webhook::*;
 
 mod overview;
 use overview::*;

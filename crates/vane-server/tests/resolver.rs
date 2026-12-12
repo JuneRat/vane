@@ -1,8 +1,9 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! `DirectLinkResolver` singleflight, fail-closed lookup, TTL policy and the
 //! playback-side token state machine (architecture.md §3.2, §4, §5.2).
 //! Built with the `test-hooks` feature for deterministic interleavings.
 //! Test-only crate: helpers may `unwrap()`.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+use vane_cloud::enums::AccountStatus;
 
 mod common;
 
@@ -16,15 +17,15 @@ use std::{
 
 use common::*;
 use vane_core::{
-    enums::{AccountStatus, QuotaClass},
+    enums::QuotaClass,
     ids::{AccountId, PlayKey, TaskId},
 };
 use vane_drivers::{DriverRegistry, StorageDriver};
+use vane_library_adapter::{BreakerState, Domain, ManualClock, QuotaGovernor};
 use vane_proxy::{LinkResolver, ResolveError, ResolveRequest, ResolvedLink};
 use vane_server::{
     AccountInfo, DirectLinkResolver, OrchestratorConfig, ResolverConfig, TokenOrchestrator,
 };
-use vane_sync::{BreakerState, Domain, ManualClock, QuotaGovernor};
 
 fn req<'a>(
     pk: &'a PlayKey,

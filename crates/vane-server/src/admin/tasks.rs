@@ -377,7 +377,7 @@ pub(super) async fn task_patch_locked(
         .await?
         .ok_or_else(|| ApiError::not_found("sync task"))?;
     if current.retired_at().is_some() {
-        return Err(SyncError::TaskRetired(task_id).into());
+        return Err(AdapterError::TaskRetired(task_id).into());
     }
     let has_records = sync_tasks::has_records(&app.pool, task_id).await?;
     let ownership_changed = body

@@ -79,7 +79,7 @@ async fn admitted_organizer_preview_waits_for_slow_account_slots() {
             .governor
             .acquire(
                 account,
-                vane_sync::Channel::List,
+                vane_library_adapter::Channel::List,
                 vane_core::enums::QuotaClass::Incremental,
             )
             .await

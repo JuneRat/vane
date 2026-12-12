@@ -4,9 +4,10 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use vane_core::{
-    enums::{DriverKind, PendingDeleteResolution},
+    enums::DriverKind,
     ids::{MediaFileId, MediaServerId, PlayKey, Sha1Hex, SyncRunId, TaskId},
 };
+use vane_library::enums::PendingDeleteResolution;
 use vane_library::{
     entity::MediaFile,
     enums::{FileCategory, FileStatus},
@@ -17,9 +18,10 @@ use crate::{
     rows::{MediaFileRow, ResolveHit},
 };
 
-const COLUMNS: &str = "id, task_id, account_id, driver_kind, file_id, play_key, file_category, remote_rel_path,
-    local_rel_path, pending_target_path, size_bytes, sha1, remote_mtime, status, row_version, missing_scans,
-    delete_protected, last_seen_run_seq, last_missing_run_seq, last_seen_at";
+const COLUMNS: &str =
+    "id, task_id, account_id, driver_kind, file_id, play_key, file_category, remote_rel_path,
+    local_rel_path, pending_target_path, size_bytes, sha1, remote_mtime, status, row_version,
+    delete_protected, last_seen_run_seq, last_seen_at";
 
 /// Literal, case-insensitive path / remote-ID search with UUID keyset pagination.
 /// No filesystem or provider calls are made by the catalog.
@@ -77,9 +79,9 @@ pub async fn insert(pool: &PgPool, file: &MediaFile) -> Result<MediaFileRow> {
     sqlx::query_as::<_, MediaFileRow>(&format!(
         "INSERT INTO media_files (id, task_id, account_id, driver_kind, file_id, play_key, file_category,
                                    remote_rel_path, local_rel_path, pending_target_path, size_bytes, sha1,
-                                   remote_mtime, status, row_version, missing_scans, delete_protected,
-                                   last_seen_run_seq, last_missing_run_seq, last_seen_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+                                   remote_mtime, status, row_version, delete_protected,
+                                   last_seen_run_seq, last_seen_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
          RETURNING {COLUMNS}"
     ))
     .bind(file.id().as_uuid())
@@ -97,10 +99,8 @@ pub async fn insert(pool: &PgPool, file: &MediaFile) -> Result<MediaFileRow> {
     .bind(file.remote_mtime())
     .bind(file.status().as_str())
     .bind(i64_from_u64("row_version", file.row_version())?)
-    .bind(i32::try_from(file.missing_scans()).map_err(|_| DbError::invariant("missing_scans exceeds i32"))?)
     .bind(file.delete_protected())
     .bind(i64_from_u64("last_seen_run_seq", file.last_seen_run_seq())?)
-    .bind(i64_from_u64("last_missing_run_seq", file.last_missing_run_seq())?)
     .bind(file.last_seen_at())
     .fetch_one(pool)
     .await
@@ -281,7 +281,7 @@ where
 }
 
 /// Refresh every file of `task_id` seen in this run: `last_seen_run_seq`,
-/// `last_seen_at`, `missing_scans = 0`, `delete_protected = FALSE`. One
+/// `last_seen_at`, `delete_protected = FALSE`. One
 /// statement regardless of batch size. `row_version` is bumped because the
 /// reset invalidates any approval snapshot taken before the file reappeared.
 /// Returns rows updated.
@@ -297,7 +297,7 @@ pub async fn touch_seen(
     }
     let n = sqlx::query(
         "UPDATE media_files
-         SET last_seen_run_seq = $2, last_seen_at = $3, missing_scans = 0, delete_protected = FALSE,
+         SET last_seen_run_seq = $2, last_seen_at = $3, delete_protected = FALSE,
              row_version = row_version + 1, updated_at = NOW()
          WHERE task_id = $1 AND file_id = ANY($4::varchar[])",
     )
@@ -333,7 +333,7 @@ pub async fn set_delete_protected(
 }
 
 /// Administrator rejected a frozen delete (database.md §4.1):
-/// `DELETE_FROZEN → ACTIVE`, `missing_scans = 0`, `delete_protected = TRUE`,
+/// `DELETE_FROZEN → ACTIVE`, `delete_protected = TRUE`,
 /// `row_version += 1` — guarded by `row_version` **and** the frozen status.
 pub async fn reject_delete(
     pool: &PgPool,
@@ -354,7 +354,7 @@ where
 {
     let new_version: Option<i64> = sqlx::query_scalar(
         "UPDATE media_files
-         SET status = $2, missing_scans = 0, delete_protected = TRUE,
+         SET status = $2, delete_protected = TRUE,
              row_version = row_version + 1, updated_at = NOW()
          WHERE id = $1 AND row_version = $3 AND status = $4
          RETURNING row_version",

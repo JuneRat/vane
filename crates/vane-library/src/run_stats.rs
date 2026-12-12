@@ -50,7 +50,7 @@ pub struct RunStats {
     pub download_failures: u64,
     /// `CONFLICT_CREATE` rows whose file vanished remotely.
     pub conflict_create_expired: u64,
-    /// Rows whose `missing_scans` advanced this run (below threshold).
+    /// Objects whose current absence observation advanced below the grace threshold.
     pub missing_advanced: u64,
     /// Files unlinked.
     pub deleted: u64,
@@ -65,8 +65,6 @@ pub struct RunStats {
     pub temp_files_swept: u64,
     /// Per-file filesystem failures (logged, run continues).
     pub fs_errors: u64,
-    /// Legacy audit counter. New runs never fall back to FULL.
-    pub degraded_to_full: u64,
     /// Incremental arrivals skipped: their parent directory could not be
     /// resolved.
     pub unknown_parent_skipped: u64,

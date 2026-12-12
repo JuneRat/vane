@@ -60,7 +60,6 @@ const counters = {
   missing_advanced: "缺失推进",
   empty_dirs_removed: "清理空目录",
   temp_files_swept: "清理临时文件",
-  degraded_to_full: "回退全量",
   backfilled_dirs: "补录目录",
   truncated_dirs: "达上限目录",
 };

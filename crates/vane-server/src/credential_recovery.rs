@@ -111,7 +111,7 @@ impl Adapter {
     async fn file_authority(
         &self,
         input: &Input,
-    ) -> Result<(vane_sync::fsops::BlockingFsPermit, Catalogue)> {
+    ) -> Result<(vane_library_adapter::fsops::BlockingFsPermit, Catalogue)> {
         let reservation = self
             .app
             .engine

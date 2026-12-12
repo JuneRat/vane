@@ -237,7 +237,7 @@ async fn offline_mutations_refresh_expired_tokens_and_apply_shared_rate_limit_co
         assert_eq!(limited.0,429);
         let quota=accounts::quota_state(&pool,id).await.unwrap().unwrap();
         assert!(quota.sync_cooldown_until.is_some()); assert!(quota.playback_cooldown_until.is_none());
-        assert!(app.governor.retry_after(id,vane_sync::Domain::Sync).is_some());
+        assert!(app.governor.retry_after(id,vane_library_adapter::Domain::Sync).is_some());
         // List and all writes share the breaker, even after invalidating a page.
         assert!(admin_call(app.clone(),"GET",&uri,Some(TOKEN),None).await.1["error"].is_string());
         assert_eq!(admin_call(app.clone(),"DELETE",&(uri.clone()+&format!("/{HASH}")),Some(TOKEN),None).await.0,429);

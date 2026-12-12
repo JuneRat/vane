@@ -8,14 +8,15 @@ use std::{
     time::Duration,
 };
 use uuid::Uuid;
+use vane_cloud::enums::AccountStatus;
 use vane_core::{
-    enums::{AccountStatus, DriverKind, QuotaClass},
+    enums::{DriverKind, QuotaClass},
     ids::{AccountId, FileId},
     path::validate_relative_path,
 };
 use vane_db::repos::organizer_sync as repo;
 use vane_drivers::{ErrorKind, PathNode};
-use vane_sync::Channel;
+use vane_library_adapter::Channel;
 struct Recheck {
     review: bool,
     issue: &'static str,

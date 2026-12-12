@@ -1,6 +1,7 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Browser -> real HTTP listeners -> composition root -> isolated PostgreSQL 18.
 //! Only the external 115/Emby/CDN services use local protocol fixtures.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+use vane_library::enums::{SyncRunMode, SyncRunStatus};
 
 mod common;
 
@@ -14,7 +15,6 @@ use sqlx::ConnectOptions;
 use tokio::{net::TcpListener, process::Command, task::JoinHandle};
 use vane_core::{
     config::StaticConfig,
-    enums::{SyncRunMode, SyncRunStatus},
     ids::{SyncRunId, TaskId},
 };
 use vane_db::repos::{media_files, sync_runs};

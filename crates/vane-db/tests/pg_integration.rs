@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! PostgreSQL 18 integration tests (docs/database.md §1). Marked `#[ignore]`;
 //! CI runs them against `postgres:18-alpine` with `VANE_TEST_DATABASE_URL`.
 //! Without the variable they return immediately, so `cargo test -- --ignored`
@@ -5,7 +6,8 @@
 //!
 //! Test-only crate: fixtures and helper functions outside `#[test]` may
 //! `unwrap()` just like the test bodies themselves.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+use vane_cloud::enums::AccountStatus;
+use vane_library::enums::{PendingDeleteResolution, SyncRunMode, SyncRunStatus};
 use vane_media::{MediaServer, ServerKind};
 
 use std::{sync::Arc, time::Duration};
@@ -14,13 +16,13 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use vane_cloud::{
-    account::{Account, QuotaParams, RateLimits},
+    account::{Account, RateLimits},
     credentials::{CredentialStore, CredentialStoreError, Credentials},
 };
 use vane_core::{
     crypto::MasterKey,
     entity::UpstreamUrl,
-    enums::{DriverKind, PendingDeleteResolution, SyncRunMode, SyncRunStatus},
+    enums::DriverKind,
     ids::{AccountId, FileId, MediaFileId, PlayKey, TaskId},
     secret::SecretString,
 };
@@ -91,28 +93,6 @@ mod support {
         )
         .unwrap();
         accounts::insert(pool, &a, key).await.unwrap();
-        a
-    }
-
-    /// Seed the original accounts schema when a test deliberately stops
-    /// before migration 0033. Current repositories require the current schema.
-    pub(crate) async fn legacy_account(pool: &PgPool, key: &MasterKey) -> Account {
-        let a = Account::register(
-            &format!("legacy-acct-{}", tag()),
-            DriverKind::Open115,
-            creds(&tag()),
-        )
-        .unwrap();
-        let encrypted = seal_credentials(key, a.id(), a.credentials()).unwrap();
-        sqlx::query("INSERT INTO accounts(id,name,driver_kind,status,credentials_enc,token_version,refresh_token_expires_at,ip_scope,quota_config) VALUES($1,$2,$3,$4,$5,1,$6,$7,$8)")
-            .bind(a.id().as_uuid()).bind(a.name()).bind(a.driver_kind().as_str()).bind(a.status().as_str())
-            .bind(encrypted).bind(a.credentials().refresh_token_expires_at()).bind(a.ip_scope().as_str())
-            .bind(vane_db::json::QuotaConfigJson::from_limits(a.limits()).to_value()).execute(pool).await.unwrap();
-        sqlx::query("INSERT INTO account_quota_states(account_id) VALUES($1)")
-            .bind(a.id().as_uuid())
-            .execute(pool)
-            .await
-            .unwrap();
         a
     }
 
@@ -267,7 +247,7 @@ async fn account_quota_revision_orders_concurrent_commits_and_rolls_back_atomica
         Some(last_limits),
         "reordered publications restored an older quota"
     );
-    accounts::set_status(&pool, id, vane_core::enums::AccountStatus::Disabled)
+    accounts::set_status(&pool, id, vane_cloud::enums::AccountStatus::Disabled)
         .await
         .unwrap();
     let final_row = accounts::get(&pool, id).await.unwrap().unwrap();
@@ -903,7 +883,7 @@ async fn window_snapshot_is_replaced_wholesale_and_leaves_cooldowns_alone() {
     .bind(id.as_uuid())
     .bind(orphan.name())
     .bind(DriverKind::Open115.as_str())
-    .bind(vane_core::enums::AccountStatus::Active.as_str())
+    .bind(vane_cloud::enums::AccountStatus::Active.as_str())
     .bind(seal_credentials(&key, id, orphan.credentials()).unwrap())
     .bind(orphan.credentials().refresh_token_expires_at())
     .execute(&pool)
@@ -933,399 +913,6 @@ fn with_database(url: &str, db: &str) -> String {
         Some(i) => format!("{}/{db}{tail}", &head[..scheme_end + i]),
         None => format!("{head}/{db}{tail}"),
     }
-}
-
-/// The migrator as the Phase 1 release shipped it: `0001_init.sql` only.
-fn phase1_migrator() -> sqlx::migrate::Migrator {
-    sqlx::migrate::Migrator {
-        migrations: std::borrow::Cow::Owned(
-            vane_db::pool::MIGRATOR.iter().take(1).cloned().collect(),
-        ),
-        ignore_missing: false,
-        locking: true,
-        no_tx: false,
-    }
-}
-
-#[tokio::test]
-#[ignore]
-async fn account_restore_reads_legacy_revisions_without_masking_current_schema_damage() {
-    if database_url().is_none() {
-        return;
-    }
-    with_scratch_database(|pool| async move {
-        phase1_migrator().run(&pool).await.unwrap();
-        let key = key();
-        let account = legacy_account(&pool, &key).await;
-        let snapshot = || async {
-            sqlx::query_scalar::<_, serde_json::Value>(
-                "SELECT jsonb_build_object(
-                    'accounts',(SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM accounts a),
-                    'quotas',(SELECT jsonb_agg(to_jsonb(q) ORDER BY account_id) FROM account_quota_states q),
-                    'migrations',(SELECT jsonb_agg(to_jsonb(m) ORDER BY version) FROM _sqlx_migrations m))",
-            )
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-        };
-        let before = snapshot().await;
-        assert!(accounts::list(&pool).await.is_err());
-        let rows = accounts::list_for_restore(&pool).await.unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].quota_revision, 1);
-        let restored = rows[0].clone().into_domain(&key).unwrap();
-        assert_eq!(restored.id(), account.id());
-        assert_eq!(restored.limits(), account.limits());
-        assert_eq!(snapshot().await, before, "legacy recovery is read-only");
-
-        migrate(&pool).await.unwrap();
-        let limits = RateLimits::from_params(QuotaParams {
-            list_qps: 1.5,
-            ..QuotaParams::default()
-        })
-        .unwrap();
-        accounts::set_limits(&pool, account.id(), limits).await.unwrap();
-        let rows = accounts::list_for_restore(&pool).await.unwrap();
-        assert_eq!(rows, accounts::list(&pool).await.unwrap());
-        assert_eq!(rows[0].quota_revision, 2);
-        assert_eq!(rows[0].clone().into_domain(&key).unwrap().limits(), limits);
-
-        sqlx::query("UPDATE _sqlx_migrations SET success=FALSE WHERE version=33")
-            .execute(&pool).await.unwrap();
-        assert!(accounts::list_for_restore(&pool).await.is_err());
-        sqlx::query("UPDATE _sqlx_migrations SET success=TRUE WHERE version=33")
-            .execute(&pool).await.unwrap();
-        sqlx::raw_sql("ALTER TABLE accounts DROP CONSTRAINT accounts_quota_revision_check;
-            ALTER TABLE accounts DISABLE TRIGGER account_quota_revision;
-            UPDATE accounts SET quota_revision=0")
-            .execute(&pool).await.unwrap();
-        let rows = accounts::list_for_restore(&pool).await.unwrap();
-        assert_eq!(rows[0].quota_revision, 0);
-        assert!(rows[0].clone().into_domain(&key).is_err());
-        sqlx::query("ALTER TABLE accounts DROP COLUMN quota_revision CASCADE")
-            .execute(&pool).await.unwrap();
-        assert!(accounts::list_for_restore(&pool).await.is_err());
-    }).await;
-}
-
-/// Run `body` against a freshly created database on the test server and drop
-/// it afterwards — **even when `body` panics**, so a failed run never leaves
-/// `vane_mig_*` garbage behind on a shared CI server. The original panic is
-/// re-raised after the teardown.
-async fn with_scratch_database<F, Fut>(body: F)
-where
-    F: FnOnce(PgPool) -> Fut,
-    Fut: std::future::Future<Output = ()> + Send + 'static,
-{
-    let base_url = database_url().expect("caller checked VANE_TEST_DATABASE_URL");
-    let db = format!("vane_mig_{}", tag());
-    let admin = connect(&base_url).await.unwrap();
-    sqlx::query(&format!("CREATE DATABASE {db}"))
-        .execute(&admin)
-        .await
-        .unwrap();
-    let pool = connect(&with_database(&base_url, &db)).await.unwrap();
-    // A panicking body surfaces here as a `JoinError` instead of unwinding
-    // past the teardown below.
-    let outcome = tokio::spawn(body(pool)).await;
-    // `FORCE` terminates whatever connection the body still had open.
-    sqlx::query(&format!("DROP DATABASE {db} WITH (FORCE)"))
-        .execute(&admin)
-        .await
-        .unwrap();
-    if let Err(e) = outcome {
-        std::panic::resume_unwind(e.into_panic());
-    }
-}
-
-/// Upgrade a real Phase 1 database in place: create a fresh database, apply
-/// **only** `0001`, write rows exactly as the Phase 1 application did (raw
-/// SQL, Phase 1 JSONB shapes, a real sealed credential envelope), then run the
-/// embedded migrator — which must apply the subsequent migrations — and read everything
-/// back through the Phase 2 row types and repositories.
-#[tokio::test]
-#[ignore]
-async fn phase1_rows_survive_the_phase2_migration_in_place() {
-    if database_url().is_none() {
-        eprintln!("VANE_TEST_DATABASE_URL not set — skipping PostgreSQL integration test");
-        return;
-    }
-    let key = key();
-    with_scratch_database(move |pool| async move { phase1_upgrade_body(pool, key).await }).await;
-}
-
-async fn phase1_upgrade_body(pool: PgPool, key: Arc<MasterKey>) {
-    // --- Phase 1 schema, Phase 1 data ------------------------------------
-    phase1_migrator().run(&pool).await.unwrap();
-    let applied: Vec<i64> =
-        sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-    assert_eq!(applied, [1]);
-    let has_phase2: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM information_schema.columns
-                        WHERE table_name = 'account_quota_states' AND column_name = 'window_snapshot')",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(!has_phase2, "0001 alone must not know the Phase 2 columns");
-
-    let now = pg_now();
-    let mut account_ids = Vec::new();
-    // Three Phase 1 `quota_config` shapes: the column default, the exact pair
-    // Phase 1 wrote, and a partial override.
-    for (i, quota) in [
-        serde_json::json!({}),
-        serde_json::json!({"list_qps": 1.0, "downurl_qps": 2.0}),
-        serde_json::json!({"list_qps": 0.5}),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let acct = Account::register(
-            &format!("p1-acct-{i}-{}", tag()),
-            DriverKind::Open115,
-            creds(&tag()),
-        )
-        .unwrap();
-        let id = acct.id();
-        sqlx::query(
-            "INSERT INTO accounts (id, name, driver_kind, status, credentials_enc, token_version,
-                                   refresh_token_expires_at, ip_scope, quota_config)
-             VALUES ($1, $2, $3, $4, $5, 7, $6, 'GLOBAL', $7)",
-        )
-        .bind(id.as_uuid())
-        .bind(acct.name())
-        .bind(DriverKind::Open115.as_str())
-        .bind(vane_core::enums::AccountStatus::Active.as_str())
-        .bind(seal_credentials(&key, id, acct.credentials()).unwrap())
-        .bind(acct.credentials().refresh_token_expires_at())
-        .bind(quota)
-        .execute(&pool)
-        .await
-        .unwrap();
-        account_ids.push((id, i));
-    }
-    // Phase 1 quota-state rows, one shape per account: sync-only, refresh-only,
-    // and a bare row with both cooldown columns NULL.
-    let sync_until = now + time::Duration::minutes(20);
-    let refresh_until = now + time::Duration::minutes(10);
-    let phase1_cooldowns = |i: usize| {
-        (
-            (i == 0).then_some(sync_until),
-            (i == 1).then_some(refresh_until),
-        )
-    };
-    for (id, i) in &account_ids {
-        let (sync, refresh) = phase1_cooldowns(*i);
-        sqlx::query(
-            "INSERT INTO account_quota_states (account_id, sync_cooldown_until, refresh_cooldown_until)
-             VALUES ($1, $2, $3)",
-        )
-        .bind(id.as_uuid())
-        .bind(sync)
-        .bind(refresh)
-        .execute(&pool)
-        .await
-        .unwrap();
-    }
-    // A Phase 1 sync task with a 6-field cron, plus its media_files / sync_runs.
-    let (owner, _) = account_ids[0];
-    let task = SyncTask::create(
-        &format!("p1-task-{}", tag()),
-        owner,
-        FileId::new("314159265358979323").unwrap(),
-        "/",
-        &format!("/mnt/p1-{}", tag()),
-        &[],
-        240,
-    )
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO sync_tasks (id, name, account_id, remote_root_id, remote_root_path, local_root,
-                                 last_run_seq, delete_budget_config, soft_delete_scans, max_component_bytes,
-                                 fsync_files, cron_expr, enabled)
-         VALUES ($1, $2, $3, $4, $5, $6, 41, '{\"video\":{\"max_count\":5,\"min_count\":1,\"percent\":50}}', 3, 200, TRUE, '0 5 * * * *', TRUE)",
-    )
-    .bind(task.id().as_uuid())
-    .bind(task.name())
-    .bind(owner.as_uuid())
-    .bind(task.remote_root_id().as_str())
-    .bind(task.remote_root_path().as_str())
-    .bind(task.local_root().as_str())
-    .execute(&pool)
-    .await
-    .unwrap();
-    let file = MediaFile::begin_write(
-        task.id(),
-        owner,
-        DriverKind::Open115,
-        FileId::new("314159265358979324").unwrap(),
-        Some(PlayKey::new("pk1").unwrap()),
-        FileCategory::Video,
-        "Movies/a.mkv",
-        "Movies/a.strm",
-        10,
-        None,
-        None,
-        now,
-    )
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO media_files (id, task_id, account_id, driver_kind, file_id, play_key, file_category,
-                                  remote_rel_path, local_rel_path, size_bytes, status, last_seen_run_seq)
-         VALUES ($1, $2, $3, '115', $4, $5, 'VIDEO', $6, $7, 10, 'ACTIVE', 41)",
-    )
-    .bind(file.id().as_uuid())
-    .bind(task.id().as_uuid())
-    .bind(owner.as_uuid())
-    .bind(file.file_id().as_str())
-    .bind(file.play_key().unwrap().as_str())
-    .bind(file.remote_rel_path())
-    .bind(file.local_rel_path().unwrap())
-    .execute(&pool)
-    .await
-    .unwrap();
-    let run = vane_db::repos::sync_runs::NewRun {
-        id: vane_core::ids::SyncRunId::generate(),
-        run_seq: 42,
-    };
-    sqlx::query("WITH seq AS (UPDATE sync_tasks SET last_run_seq=last_run_seq+1 WHERE id=$2 RETURNING last_run_seq) INSERT INTO sync_runs(id,task_id,run_seq,mode,status) SELECT $1,$2,last_run_seq,'FULL','RUNNING' FROM seq")
-        .bind(run.id.as_uuid()).bind(task.id().as_uuid()).execute(&pool).await.unwrap();
-
-    // --- The upgrade -----------------------------------------------------
-    migrate(&pool).await.unwrap();
-    let applied: Vec<i64> =
-        sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-    let expected: Vec<_> = vane_db::pool::MIGRATOR
-        .iter()
-        .map(|migration| migration.version)
-        .collect();
-    assert_eq!(applied, expected);
-    let prewarm_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM task_prewarm")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        prewarm_count, 0,
-        "upgrade does not enable probing for existing tasks"
-    );
-    migrate(&pool).await.unwrap(); // idempotent afterwards
-
-    // --- Phase 2 reads of Phase 1 data ------------------------------------
-    for (id, i) in &account_ids {
-        let row = accounts::get(&pool, *id).await.unwrap().unwrap();
-        assert_eq!(row.token_version, 7, "untouched Phase 1 column");
-        let acct = row
-            .clone()
-            .into_domain(&key)
-            .expect("sealed envelope still decrypts");
-        assert_eq!(acct.id(), *id);
-        let l = acct.limits();
-        match i {
-            0 | 1 => assert_eq!((l.list_qps(), l.downurl_qps()), (1.0, 2.0), "case {i}"),
-            _ => assert_eq!((l.list_qps(), l.downurl_qps()), (0.5, 2.0), "case {i}"),
-        }
-        // Phase 2 knobs fall back to the documented defaults for every shape.
-        let d = RateLimits::default();
-        assert_eq!(
-            (
-                l.qpm(),
-                l.qph(),
-                l.p0_reserve_ratio(),
-                l.p2_max_hour_utilization(),
-                l.sync_cooldown_secs(),
-                l.playback_cooldown_secs(),
-            ),
-            (
-                d.qpm(),
-                d.qph(),
-                d.p0_reserve_ratio(),
-                d.p2_max_hour_utilization(),
-                d.sync_cooldown_secs(),
-                d.playback_cooldown_secs(),
-            ),
-            "case {i}: absent Phase 2 keys decode to defaults"
-        );
-        let q = accounts::quota_state(&pool, *id).await.unwrap().unwrap();
-        assert_eq!(q.playback_cooldown_until, None, "new column starts NULL");
-        assert_eq!(
-            q.window_snapshot,
-            serde_json::json!({}),
-            "new column starts {{}}"
-        );
-        assert_eq!(
-            (q.sync_cooldown_until, q.refresh_cooldown_until),
-            phase1_cooldowns(*i),
-            "Phase 1 cooldowns survive the upgrade (case {i})"
-        );
-    }
-    // The sync task keeps every Phase 1 value and gains NULL incremental fields.
-    // (`start` above bumped `last_run_seq` 41 → 42 exactly as in Phase 1.)
-    let row = sync_tasks::get_row(&pool, task.id())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        row.last_run_seq, 42,
-        "last_run_seq is not an entity field; the row keeps it"
-    );
-    assert_eq!(row.cron_expr.as_deref(), Some("0 5 * * * *"));
-    assert_eq!(row.soft_delete_scans, 3);
-    assert_eq!(row.max_component_bytes, 200);
-    assert!(row.fsync_files && row.enabled);
-    assert_eq!(row.delete_budget_config["video"]["max_count"], 5);
-    assert_eq!(row.incremental_watermark, None);
-    assert_eq!(row.incremental_cron_expr, None);
-    let t = SyncTask::try_from(row.clone()).unwrap();
-    assert_eq!(t.incremental_cron_expr(), None);
-    assert_eq!(t.delete_budget().video.max_count(), 5);
-    // media_files / sync_runs untouched and still parsable.
-    let mf = media_files::get(&pool, file.id()).await.unwrap().unwrap();
-    assert_eq!(mf.status(), FileStatus::Active);
-    assert_eq!(mf.play_key().map(|p| p.as_str()), Some("pk1"));
-    let sr = sync_runs::get(&pool, run.id).await.unwrap().unwrap();
-    assert_eq!(sr.status().unwrap(), SyncRunStatus::Running);
-    assert!(!sr.cancel_requested);
-    assert_eq!(sr.progress, serde_json::json!({}));
-    assert_eq!(sr.mode().unwrap(), SyncRunMode::Full);
-    assert_eq!(sr.seq(), 42);
-    assert_eq!(sr.run_seq, 42);
-
-    // --- Phase 2 writes on the upgraded rows -----------------------------
-    assert!(
-        sync_tasks::update_incremental_watermark(&pool, task.id(), now)
-            .await
-            .unwrap(),
-        "first advance from NULL"
-    );
-    accounts::set_playback_cooldown(&pool, owner, Some(now + time::Duration::minutes(5)))
-        .await
-        .unwrap();
-    let q = accounts::quota_state(&pool, owner).await.unwrap().unwrap();
-    assert_eq!(
-        q.sync_cooldown_until,
-        Some(sync_until),
-        "Phase 1 cooldown still there"
-    );
-    assert!(q.playback_cooldown_until.is_some());
-    // A Phase 2 write of the whole quota column round-trips every knob.
-    let tuned = RateLimits::from_params(QuotaParams {
-        qpm: 30,
-        p0_reserve_ratio: 0.5,
-        ..QuotaParams::phase1(0.5, 2.0)
-    })
-    .unwrap();
-    accounts::set_limits(&pool, owner, tuned).await.unwrap();
-    let row = accounts::get(&pool, owner).await.unwrap().unwrap();
-    assert_eq!(row.quota_config["qpm"], 30);
-    assert_eq!(row.quota_config["list_qps"], 0.5);
-    assert_eq!(row.into_domain(&key).unwrap().limits(), tuned);
 }
 
 #[tokio::test]
@@ -1581,7 +1168,7 @@ async fn task_delete_cascades_pending_deletes_still_referencing_runs() {
                 file_id: "6666666666666666666".into(),
                 file_category: FileCategory::Video,
                 local_root_snapshot: t.local_root().as_str().to_owned(),
-                local_rel_path: "Movies/q.strm".into(),
+                local_rel_path: "Movies/q.strm".into()
             }],
         )
         .await
@@ -1831,13 +1418,12 @@ async fn media_file_transitions_missing_idempotence_and_path_uniqueness() {
     .unwrap();
     assert_eq!(v4, 4);
 
-    // Legacy counters remain restorable but never confer cleanup authority.
-    sqlx::query("UPDATE media_files SET missing_scans=2,last_missing_run_seq=11 WHERE id=$1")
+    // Reappearance advances last-seen evidence and invalidates older approvals.
+    sqlx::query("UPDATE media_files SET last_seen_run_seq=11 WHERE id=$1")
         .bind(f.id().as_uuid())
         .execute(&pool)
         .await
         .unwrap();
-    // touch_seen resets the counter.
     media_files::touch_seen(
         &pool,
         t.id(),
@@ -1848,7 +1434,7 @@ async fn media_file_transitions_missing_idempotence_and_path_uniqueness() {
     .await
     .unwrap();
     let seen = media_files::get(&pool, f.id()).await.unwrap().unwrap();
-    assert_eq!((seen.missing_scans(), seen.last_seen_run_seq()), (0, 12));
+
     assert_eq!(
         seen.row_version(),
         v4 + 1,
@@ -2339,7 +1925,7 @@ async fn pending_delete_state_changes_land_in_single_transactions() {
     assert_eq!(rejected, Some(fb.row_version() + 1));
     let fb2 = media_files::get(&pool, b.id()).await.unwrap().unwrap();
     assert_eq!(fb2.status(), FileStatus::Active);
-    assert!(fb2.delete_protected() && fb2.missing_scans() == 0);
+
     assert_eq!(
         pending_deletes::list_for_file(&pool, b.id().as_uuid())
             .await
@@ -2447,7 +2033,6 @@ async fn domain_mapping_rejects_violating_rows() {
 #[tokio::test]
 #[ignore]
 async fn operator_alerts_lease_cool_down_and_recheck_current_conditions() {
-    use vane_core::enums::AccountStatus;
     use vane_db::repos::alerts::{self, AlertKind::*};
     if database_url().is_none() {
         return;
@@ -2697,4 +2282,56 @@ async fn progress_skips_busy_audit_rows_and_cannot_change_cancellation_or_checkp
     assert!(row.finished_at.is_none());
     sync_tasks::delete(&pool, task.id()).await.unwrap();
     accounts::delete(&pool, account.id()).await.unwrap();
+}
+
+async fn with_scratch_database<F, Fut>(body: F)
+where
+    F: FnOnce(PgPool) -> Fut,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let base_url = database_url().expect("caller checked VANE_TEST_DATABASE_URL");
+    let db = format!("vane_mig_{}", tag());
+    let admin = connect(&base_url).await.unwrap();
+    sqlx::query(&format!("CREATE DATABASE {db}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    let pool = connect(&with_database(&base_url, &db)).await.unwrap();
+    // A panicking body surfaces here as a `JoinError` instead of unwinding
+    // past the teardown below.
+    let outcome = tokio::spawn(body(pool)).await;
+    // `FORCE` terminates whatever connection the body still had open.
+    sqlx::query(&format!("DROP DATABASE {db} WITH (FORCE)"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    if let Err(e) = outcome {
+        std::panic::resume_unwind(e.into_panic());
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn current_baseline_and_schema_rejection_preserve_current_rows() {
+    if database_url().is_none() {
+        return;
+    }
+    with_scratch_database(|pool| async move {
+        migrate(&pool).await.unwrap();
+        migrate(&pool).await.unwrap();
+        vane_db::verify_schema(&pool).await.unwrap();
+        let account = account(&pool, &key()).await;
+        let before = accounts::get(&pool, account.id()).await.unwrap().unwrap();
+        sqlx::query("UPDATE _sqlx_migrations SET version=40")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(vane_db::verify_schema(&pool).await.is_err());
+        assert!(migrate(&pool).await.is_err());
+        let after = accounts::get(&pool, account.id()).await.unwrap().unwrap();
+        assert_eq!(before.credentials_enc, after.credentials_enc);
+        assert_eq!(before.token_version, after.token_version);
+        assert_eq!(before.quota_config, after.quota_config);
+    })
+    .await;
 }

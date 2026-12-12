@@ -1,7 +1,7 @@
 //! Path governance (architecture.md §6.5).
 //!
 //! Pure string-level invariants for local paths. Filesystem-level defences
-//! (`dirfd` + `O_NOFOLLOW`, non-clobbering renames) live in `vane-sync`; this
+//! (`dirfd` + `O_NOFOLLOW`, non-clobbering renames) live in `vane-library-adapter`; this
 //! module makes sure nothing reaching that layer contains forbidden components,
 //! SMB-illegal characters, Windows device names, over-long components or
 //! overlapping task roots.
@@ -225,7 +225,7 @@ impl fmt::Display for LocalRoot {
 
 /// Normalise an absolute path lexically: drop empty segments and `.`, reject
 /// `..` and NUL, strip the trailing slash. Symlink resolution is deliberately
-/// left to `vane-sync` at runtime.
+/// left to `vane-library-adapter` at runtime.
 pub fn normalize_local_root(raw: &str) -> Result<LocalRoot, PathError> {
     let invalid = || PathError::InvalidLocalRoot(raw.to_owned());
     if !raw.starts_with('/') || raw.contains('\0') {

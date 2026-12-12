@@ -594,7 +594,6 @@ function FileDetail({
               ["SHA1", <code key="s" className="font-mono text-xs wrap-anywhere">{file.sha1 ?? "未提供"}</code>],
               ["远端修改时间", date(file.remote_mtime)],
               ["最近远端确认", date(file.last_seen_at)],
-              ["连续缺失扫描", String(file.missing_scans)],
               ["删除保护", file.delete_protected ? "已开启（曾驳回）" : "未设置"],
             ]}
           />

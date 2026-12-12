@@ -65,7 +65,7 @@ pub enum ProgressError {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(try_from = "StoredProgress")]
+#[serde(try_from = "StoredState")]
 pub struct Progress {
     status: Status,
     server_id: Option<Uuid>,
@@ -82,29 +82,68 @@ pub struct Progress {
     finished_at: Option<OffsetDateTime>,
 }
 
-// Empty state and the legacy cursor-only manual request are valid. Older
-// checkpoints can omit timestamps; begin() supplies a start before resuming.
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+// Only the exact empty database default omits status. Current queued cursors
+// include IDLE explicitly; every active checkpoint has current timestamps.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredState {
+    Current(StoredProgress),
+    Empty(EmptyProgress),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EmptyProgress {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct StoredProgress {
     status: Status,
     server_id: Option<Uuid>,
+    #[serde(default)]
     offset: u32,
+    #[serde(default)]
     checked: u32,
+    #[serde(default)]
     warmed: u32,
+    #[serde(default)]
     skipped: u32,
+    #[serde(default)]
     failed: u32,
+    #[serde(default)]
     retries: u32,
     message: Option<String>,
-    #[serde(with = "time::serde::rfc3339::option")]
+    #[serde(default, with = "time::serde::rfc3339::option")]
     started_at: Option<OffsetDateTime>,
-    #[serde(with = "time::serde::rfc3339::option")]
+    #[serde(default, with = "time::serde::rfc3339::option")]
     finished_at: Option<OffsetDateTime>,
 }
+
+impl TryFrom<StoredState> for Progress {
+    type Error = InvariantError;
+    fn try_from(s: StoredState) -> Result<Self, Self::Error> {
+        match s {
+            StoredState::Current(s) => Self::try_from(s),
+            StoredState::Empty(_) => Ok(Self::default()),
+        }
+    }
+}
+
 impl TryFrom<StoredProgress> for Progress {
     type Error = InvariantError;
     fn try_from(s: StoredProgress) -> Result<Self, Self::Error> {
-        if s.checked > 1000
+        if (s.status == Status::Idle
+            && (s.checked != 0
+                || s.warmed != 0
+                || s.skipped != 0
+                || s.failed != 0
+                || s.retries != 0
+                || s.message.is_some()
+                || s.started_at.is_some()
+                || s.finished_at.is_some()))
+            || (s.status != Status::Idle && s.started_at.is_none())
+            || (s.status.terminal() && s.finished_at.is_none())
+            || s.checked > 1000
             || s.warmed > s.checked
             || s.skipped > s.checked
             || u64::from(s.warmed) + u64::from(s.skipped) > u64::from(s.checked)
@@ -201,7 +240,7 @@ impl Progress {
         Ok(())
     }
     pub fn wait_for_resources(&mut self) -> Result<(), ProgressError> {
-        if self.status.terminal() {
+        if !matches!(self.status, Status::Running | Status::Waiting) || self.started_at.is_none() {
             return Err(ProgressError::InvalidTransition);
         }
         self.status = Status::Waiting;
@@ -209,7 +248,7 @@ impl Progress {
         Ok(())
     }
     pub fn probing(&mut self) -> Result<(), ProgressError> {
-        if self.status.terminal() {
+        if !matches!(self.status, Status::Running | Status::Waiting) || self.started_at.is_none() {
             return Err(ProgressError::InvalidTransition);
         }
         self.status = Status::Running;
@@ -369,22 +408,54 @@ mod tests {
         s
     }
     #[test]
-    fn legacy_empty_cursor_and_checkpoint_roundtrip_through_validation() {
+    fn empty_and_current_checkpoints_roundtrip_and_old_cursors_are_rejected() {
+        let mut state: Progress = serde_json::from_value(json!({})).unwrap();
+        state.begin(&policy(100), now()).unwrap();
+        state.select_server(Uuid::from_u128(1)).unwrap();
+        state.probing().unwrap();
+        let saved = serde_json::to_value(state).unwrap();
+        let restored: Progress = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(serde_json::to_value(restored).unwrap(), saved);
         for raw in [
-            json!({}),
+            json!({"offset":0}),
+            json!({"server_id":null}),
             json!({"server_id":null,"offset":4}),
             json!({"status":"RUNNING","offset":2}),
         ] {
-            let mut state: Progress = serde_json::from_value(raw).unwrap();
-            let offset = state.offset();
-            state.begin(&policy(100), now()).unwrap();
-            assert_eq!(state.offset(), offset);
-            state.probing().unwrap();
-            let saved = serde_json::to_value(&state).unwrap();
-            let restored: Progress = serde_json::from_value(saved.clone()).unwrap();
-            assert_eq!(serde_json::to_value(restored).unwrap(), saved);
-            assert_eq!(saved["started_at"], "2026-12-08T00:00:00Z");
+            assert!(serde_json::from_value::<Progress>(raw).is_err());
         }
+    }
+    #[test]
+    fn queued_manual_cursor_roundtrips_and_starts_a_fresh_batch() {
+        let mut state = running();
+        state
+            .advance(&policy(1), Attempt::Warmed { more: false }, now())
+            .unwrap();
+        assert_eq!(state.status(), Status::Partial);
+        let cursor = state.manual_cursor();
+        assert_eq!(cursor.status(), Status::Idle);
+        let mut restored: Progress =
+            serde_json::from_value(serde_json::to_value(&cursor).unwrap()).unwrap();
+        assert_eq!(restored, cursor);
+        restored.begin(&policy(1), now()).unwrap();
+        assert_eq!(
+            (restored.offset(), restored.server_id(), restored.checked()),
+            (1, Some(Uuid::from_u128(1)), 0)
+        );
+    }
+
+    #[test]
+    fn waiting_and_probing_require_a_started_batch() {
+        let mut state = Progress::default();
+        assert!(state.wait_for_resources().is_err());
+        assert!(state.probing().is_err());
+        state.begin(&policy(1), now()).unwrap();
+        state.wait_for_resources().unwrap();
+        state.probing().unwrap();
+        assert_eq!(
+            serde_json::from_value::<Progress>(serde_json::to_value(&state).unwrap()).unwrap(),
+            state
+        );
     }
     #[test]
     fn invalid_recovered_counts_status_time_and_unknown_fields_are_rejected() {
@@ -533,7 +604,7 @@ mod tests {
         );
         assert_eq!(serde_json::to_value(future).unwrap(), before);
         let terminal: Progress = serde_json::from_value(
-            json!({"status":"COMPLETED","finished_at":"9999-12-31T23:59:59Z"}),
+            json!({"status":"COMPLETED","started_at":"2026-12-08T00:00:00Z","finished_at":"9999-12-31T23:59:59Z"}),
         )
         .unwrap();
         assert!(terminal.manual_not_before(&policy(100), now()).is_err());

@@ -67,10 +67,8 @@ fn params(row: &DomainFile) -> MediaFileParams {
         remote_mtime: row.remote_mtime(),
         status: row.status(),
         row_version: row.row_version(),
-        missing_scans: row.missing_scans(),
         delete_protected: row.delete_protected(),
         last_seen_run_seq: row.last_seen_run_seq(),
-        last_missing_run_seq: row.last_missing_run_seq(),
         last_seen_at: row.last_seen_at(),
     }
 }

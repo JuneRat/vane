@@ -24,7 +24,7 @@ async fn managed_catalog_filters_literal_paths_paginates_and_reports_local_facts
             ],
         );
         app.engine
-            .run_scoped_full(task, "", vane_sync::RunOptions::default())
+            .run_scoped_full(task, "", vane_library_adapter::RunOptions::default())
             .await
             .unwrap();
         let uri = format!("/api/v1/media-files?task_id={task}&limit=1");
@@ -133,7 +133,7 @@ async fn managed_repair_api_checks_versions_auth_scope_and_returns_durable_run_r
             vec![sfile("1", "A.mkv", 100 * 1024 * 1024, "repairkey")],
         );
         app.engine
-            .run_scoped_full(task, "", vane_sync::RunOptions::default())
+            .run_scoped_full(task, "", vane_library_adapter::RunOptions::default())
             .await
             .unwrap();
         let row = media_files::get_by_file_id(&pool, task, "1")

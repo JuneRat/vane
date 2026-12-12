@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::json;
-use vane_core::{enums::AccountStatus, ids::SyncRunId};
+use vane_cloud::enums::AccountStatus;
+use vane_core::ids::SyncRunId;
 
 #[tokio::test]
 #[ignore]
@@ -410,7 +411,8 @@ async fn stop_during_materialization_finishes_current_file_then_skips_remaining_
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(old.missing_scans(), 0);
+    assert_eq!(old.status(), vane_library::enums::FileStatus::Active);
+
     assert_eq!(
         sync_tasks::get_row(&pool, task)
             .await

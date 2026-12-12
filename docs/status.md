@@ -6,7 +6,8 @@
 
 已确认解除旧内部设计兼容与固定六 Crate 的限制。产品需求与 R0–R4 实施顺序统一记录在[重设计方案](prototype-architecture-redesign.md)，本页只记录进度。
 
-2026-12-12，用户确认[正常业务人工验收通过](manual-acceptance.md#2026-12-12-人工验收反馈)，该批按用户反馈收尾，已有功能证据直接复用。下一项为[容量与性能接续](capacity-baseline.md#接续2026-12-12)：先核对当前版本的隔离容量夹具并复测已有全量物化播放干扰失败，定位后实施针对性修复，再推进统一容器预算、后台入库与约 5 人播放并发及 NAS 长稳。Missing 权限对照和实际自动清理仍待各自外部条件，自动 unlink 保持关闭；此次人工通过不代表完整 R3 或目标容量已验收。
+2026-12-12，用户确认[正常业务人工验收通过](manual-acceptance.md#2026-12-12-人工验收反馈)，随后明确要求完成新架构迁移，旧 Vane 开发数据可以不保留。本轮正在收尾[当前开发基线迁移](validation/current-architecture-migration-2026-12-12.md)：领域归属与适配边界、固定目标执行、旧 schema/格式/入口移除和当前空库验证。迁移收尾后进入[容量与性能接续](capacity-baseline.md#接续2026-12-12)。Missing 权限对照、实际自动清理和目标容量仍分别未验收，自动 unlink 保持关闭。
+
 
 | 工作 | 状态 |
 | --- | --- |
@@ -17,9 +18,9 @@
 | R2 跨域交接与节点隔离 | 本地实现与验证完成；整理统一交接、持久占用、独立 proxy 授权及隔离备份还原回归通过 |
 | R3 | 持久单层观察、轮转和缺失门控已完成本地验证；第二批接入[无在途整理显式终止](organizer-disposition.md)，第三批[任务/规则退役与有界历史明细保留](resource-lifecycle.md)已完成本地实现与验证；第四批[media 域与后台准入](media-integration.md)已完成本地实现与验证。第五批[预热排程/受检状态与配置事务](media-integration.md#预热状态与配置事务)及第六批[单次命令、原子资格受理与受管视频复核](media-integration.md#单次受理与受管视频复核)均已完成本地实现与验证；第七批[预热执行服务与有界派发](media-integration.md#执行服务与有界派发)已完成本地实现与验证；第八批[未知整理写入核验与显式处置](organizer-disposition.md#未知写入的只读核验与处置)已完成独立 organizer 域、本地实现与验证；第九批[旧备份恢复后的写入准入](recovery-admission.md)已完成本地实现与验证。第十批已取得 Open115 官方详情正文与真实只读响应，增加脱敏采样和防误判回归；单组受控删除/回收/还原样本已完成，确定缺失仍缺权限对照，实际自动清理保持关闭。第十一批已接入[全局网盘限流、后台份额和整理准入](resource-admission.md)，已完成本地实现与验证；第十二批已有[离线容量基线](capacity-baseline.md)，功能场景通过，全量物化抗干扰仍未通过；此前按功能优先级暂缓性能调优；正常业务人工验收通过后，下一批进入容量与性能接续，完整自动收敛和目标容量验收仍待完成 |
 | R4 | 管理手动扫描、控制台、CLI 持久请求操作及 NAS 管理脚本已完成本地实现与验证；旧增量 cron 与旧事件批次持久受理均已完成本地实现与验证；旧 Webhook 退役、发送脚本和控制台迁入、职责收拢与管理闭环已完成本地实现与验证；统一替换和隔离交付验证已完成，本地实例已切换并开放后台，其他实际环境未切换 |
-| 剩余适配职责核查 | sync pipeline/materialize、server library/organizer 与共享 core 的[具名边界核查](validation/module-boundaries-2026-12-10.md)已完成；这些链路调用领域规则，保留有效适配与历史恢复依据；修正旧归属注释，依赖门禁未放宽，完整 Rust 门禁通过 |
+| 当前开发架构迁移 | cloud/library 枚举与遍历规则迁入所属域，sync 适配器更名 vane-library-adapter；旧内部格式、schema 升级链、Webhook/控制台别名和 missing 计数已删除。完整 fmt、Clippy 与工作区测试通过，隔离数据库回归已完成，固定镜像与本地实例切换正在收尾；以[本轮记录](validation/current-architecture-migration-2026-12-12.md)为准 |
 
-R1 的接口、模块和数据映射见[持久入库请求](library-requests.md)。R1–R2 已完成本地验证；R2 当前契约见[整理统一交接](library-requests.md#整理完成交接r2)和[节点授权](proxy-grants.md)。原 0.4 封板清单保留为历史工作记录，不再决定本轮设计顺序。
+R1 的接口、模块和数据映射见[持久入库请求](library-requests.md)。R1–R2 已完成本地验证；R2 当前契约见[整理统一交接](library-requests.md#整理完成交接r2)和[节点授权](proxy-grants.md)。原 0.4 封板清单保留为历史工作记录，不再决定本轮设计顺序。下列带日期记录的旧 schema、保留数据及兼容行为仅适用于对应批次；当前开发迁移按本页首段和本轮记录执行。
 
 2026-12-11，[FULL 与冻结审批清理门控](library-reconciliation.md#full-与审批的共用清理门控)已完成本地实现、完整 Rust 门禁、故障回归及实际隔离 dump/restore；共用领域规则与迁移 0039、旧路径移除和原值保留见[本批记录](validation/library-cleanup-unification-2026-12-11.md)。[固定候选的有限交付验证](validation/recovery-library-cleanup-candidate-2026-12-11.md)已完成，覆盖 Compose/HTTP 和三密钥原观察/宽限恢复；测试夹具修正独立提交，沿用生产业务代码未变的固定镜像。后续回到正常业务主链路与具体功能缺口，不继续默认扩展恢复边缘模式。该隔离候选批次未切换真实实例；后续本地切换见下文。Open115 自动 unlink 保持关闭，性能/NAS 后置。
 

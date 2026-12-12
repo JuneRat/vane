@@ -1,6 +1,7 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Token orchestration state machine (architecture.md §5.1–§5.2, database.md
 //! §5.1) against in-memory doubles. Test-only crate: helpers may `unwrap()`.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+use vane_cloud::enums::AccountStatus;
 
 mod common;
 #[path = "token/recovery.rs"]
@@ -9,7 +10,7 @@ mod recovery;
 use std::{sync::Arc, time::Duration};
 
 use common::*;
-use vane_core::{enums::AccountStatus, ids::AccountId, secret::SecretString};
+use vane_core::{ids::AccountId, secret::SecretString};
 use vane_drivers::{DriverRegistry, ErrorKind, RefreshedTokens, StorageDriver};
 use vane_server::{OrchestratorConfig, TokenOrchestrator, token::OrchestrationError};
 

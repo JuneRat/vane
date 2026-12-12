@@ -309,7 +309,7 @@ pub async fn bound_run(
             .as_ref()
             .ok_or_else(|| DbError::invariant("accepted sync task missing"))?;
         if run.task_id.to_string() != task.task_id
-            || run.mode()? != vane_core::enums::SyncRunMode::PathTrigger
+            || run.mode()? != vane_library::enums::SyncRunMode::PathTrigger
             || run.scope_path.as_deref() != Some(task.relative_path.as_str())
             || run.requested_target_id.as_deref() != Some(handoff.directory().directory_id.as_str())
         {
@@ -366,7 +366,7 @@ pub async fn due(pool: &PgPool, limit: i64) -> Result<Vec<Uuid>> {
     }
     Ok(sqlx::query_scalar("SELECT q.id FROM organizer_sync_requests q WHERE q.retry_after<=now() AND (q.status=$1 OR (q.status=$2 AND EXISTS(SELECT 1 FROM sync_runs r WHERE r.id=q.sync_run_id AND r.status IN ($3,$4)))) ORDER BY q.retry_after,q.id LIMIT $5")
         .bind(Status::Pending.as_str()).bind(Status::Accepted.as_str())
-        .bind(vane_core::enums::SyncRunStatus::Running.as_str()).bind(vane_core::enums::SyncRunStatus::PausedCooldown.as_str())
+        .bind(vane_library::enums::SyncRunStatus::Running.as_str()).bind(vane_library::enums::SyncRunStatus::PausedCooldown.as_str())
         .bind(limit).fetch_all(pool).await?)
 }
 
@@ -381,7 +381,7 @@ pub async fn accept(pool: &PgPool, handoff: &SyncHandoff) -> Result<()> {
         .ok_or_else(|| DbError::invariant("sync task missing"))?;
     let changed = sqlx::query("UPDATE organizer_sync_requests q SET status=$2,sync_run_id=id,issue_code=NULL,retry_after=now()+interval '30 seconds',updated_at=now() WHERE id=$1 AND status IN ($2,$3) AND binding_hash=$4 AND EXISTS(SELECT 1 FROM sync_runs r WHERE r.id=q.id AND r.task_id=q.task_id AND r.mode=$5 AND r.scope_path=$6 AND r.requested_target_id=$7)")
         .bind(id).bind(Status::Accepted.as_str()).bind(Status::Pending.as_str()).bind(handoff.hash()?)
-        .bind(vane_core::enums::SyncRunMode::PathTrigger.as_str()).bind(&task.relative_path).bind(&handoff.directory().directory_id)
+        .bind(vane_library::enums::SyncRunMode::PathTrigger.as_str()).bind(&task.relative_path).bind(&handoff.directory().directory_id)
         .execute(pool).await?.rows_affected();
     if changed != 1 {
         return Err(DbError::invariant(

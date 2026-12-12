@@ -302,48 +302,6 @@ async fn organizer_formats_lost_subtitle_move_and_rename_replies_resume_without_
 
 #[tokio::test]
 #[ignore]
-async fn organizer_formats_legacy_journal_resumes_with_unchanged_version_and_audit() {
-    event_cases::with_event_database(|pool| async move {
-        let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
-        let (_, _, preview, hash, selected) = setup(&fx).await;
-        let cancel = Arc::new(AtomicBool::new(false));
-        let p = provider(&fx, &wire, Fault::LostReply, 2, cancel.clone(), 0).await;
-        let stored = prepare_offline(&fx.app, preview, &hash, selected).await.unwrap();
-        let id = execution_id(&stored);
-        // Seed an RC8 initial row and its matching initial audit, before any write.
-        let mut snapshot = stored.journal.snapshot().clone();
-        snapshot.version = 1;
-        let legacy = ExecutionJournal::restore(&stored.plan, snapshot).unwrap();
-        assert_eq!(legacy.commands(), stored.journal.commands());
-        let state = serde_json::to_value(legacy.snapshot()).unwrap();
-        let mut tx = pool.begin().await.unwrap();
-        sqlx::query("UPDATE organizer_executions SET state_hash=$2,state_json=$3 WHERE id=$1")
-            .bind(id).bind(legacy.hash().unwrap()).bind(&state).execute(&mut *tx).await.unwrap();
-        sqlx::query("UPDATE organizer_execution_checkpoints SET state_hash=$2,detail_json=$3 WHERE execution_id=$1 AND revision=0")
-            .bind(id).bind(legacy.hash().unwrap()).bind(&state).execute(&mut *tx).await.unwrap();
-        tx.commit().await.unwrap();
-        vane_db::repos::organizer_recovery::verify(&pool).await.unwrap();
-        let stopped = resume_offline(&fx.app, id, cancel.clone()).await.unwrap();
-        assert_eq!(stopped.journal.snapshot().status, Status::NeedsReview);
-        assert_eq!(stopped.journal.snapshot().version, 1);
-        assert_eq!(p.calls.load(SeqCst), 2);
-        vane_db::repos::organizer_recovery::verify(&pool).await.unwrap();
-        let finished = resume_offline(&fx.app, id, cancel).await.unwrap();
-        assert_eq!(finished.journal.snapshot().status, Status::Completed);
-        assert_eq!(finished.journal.snapshot().version, 1);
-        assert_eq!(finished.journal.commands(), legacy.commands());
-        assert_eq!(p.calls.load(SeqCst), 6);
-        let recovered = vane_db::repos::organizer_recovery::verify(&pool).await.unwrap();
-        assert_eq!(recovered["organizer_sync_completions"], 1);
-        let audit = journal::audit(&pool, id, -1, 100).await.unwrap();
-        assert_eq!(audit["checkpoints"].as_array().unwrap().len(), (finished.revision + 1) as usize);
-        assert_eq!(journal::get(&pool, id).await.unwrap().unwrap().journal.snapshot(), finished.journal.snapshot());
-        fx.app.shutdown(Duration::from_secs(1)).await;
-    }).await;
-}
-
-#[tokio::test]
-#[ignore]
 async fn organizer_formats_cancel_between_video_and_subtitle_preserves_original_execution() {
     event_cases::with_event_database(|pool| async move {
         let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;

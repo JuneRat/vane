@@ -1,49 +1,28 @@
 //! Read-only restoration checks. Never reserve, resume, migrate or dispatch work.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{DbError, error::Result};
 
-const TABLES: &[(i64, &str, &str)] = &[
-    (19, "organizer_rules", "id"),
-    (19, "organizer_runs", "id"),
-    (20, "organizer_executions", "id"),
-    (21, "organizer_execution_checkpoints", "execution_id"),
-    (21, "organizer_execution_controls", "id"),
-    (22, "organizer_sync_completions", "execution_id"),
-    (22, "organizer_sync_requests", "id"),
-    (26, "organizer_execution_dispositions", "execution_id"),
+const TABLES: &[(&str, &str)] = &[
+    ("organizer_rules", "id"),
+    ("organizer_runs", "id"),
+    ("organizer_executions", "id"),
+    ("organizer_execution_checkpoints", "execution_id"),
+    ("organizer_execution_controls", "id"),
+    ("organizer_sync_completions", "execution_id"),
+    ("organizer_sync_requests", "id"),
+    ("organizer_execution_dispositions", "execution_id"),
 ];
 
 /// Each table is selected only when its migration exists. Older backups stay
 /// readable without applying newer migrations. Domain records use bounded pages.
 pub async fn verify(pool: &PgPool) -> Result<BTreeMap<&'static str, i64>> {
-    let versions: BTreeSet<i64> = sqlx::query_scalar::<_, i64>(
-        "SELECT version FROM _sqlx_migrations WHERE success AND version BETWEEN 19 AND 27",
-    )
-    .fetch_all(pool)
-    .await?
-    .into_iter()
-    .collect();
-    for version in &versions {
-        if (19..*version).any(|prior| !versions.contains(&prior)) {
-            return Err(DbError::invariant("incomplete organizer migrations"));
-        }
-    }
+    crate::pool::verify_schema(pool).await?;
     let mut counts = BTreeMap::new();
-    for &(version, table, primary) in TABLES {
-        let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
-            .bind(format!("public.{table}"))
-            .fetch_one(pool)
-            .await?;
-        if present != versions.contains(&version) {
-            return Err(DbError::invariant("restored organizer table mismatch"));
-        }
-        if !present {
-            continue;
-        }
+    for &(table, primary) in TABLES {
         let count = sqlx::query_scalar::<_, i64>(&format!("SELECT count(*) FROM {table}"))
             .fetch_one(pool)
             .await?;
@@ -67,22 +46,13 @@ pub async fn verify(pool: &PgPool) -> Result<BTreeMap<&'static str, i64>> {
                 break;
             }
             for id in &ids {
-                verify_row(
-                    pool,
-                    table,
-                    *id,
-                    versions.contains(&21),
-                    versions.contains(&27),
-                )
-                .await?;
+                verify_row(pool, table, *id).await?;
             }
             after = ids.last().copied();
         }
     }
-    if versions.contains(&21) {
-        verify_audit(pool).await?;
-    }
-    if versions.contains(&27) {
+    verify_audit(pool).await?;
+    {
         let invalid: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM organizer_execution_checkpoints c JOIN organizer_executions e ON e.id=c.execution_id WHERE c.details_archived_at IS NOT NULL AND (
             e.status<>'COMPLETED' OR c.revision=e.revision OR c.revision=(SELECT min(revision) FROM organizer_execution_checkpoints WHERE execution_id=e.id) OR c.detail_json<>'{\"archived\":true}'::jsonb))")
             .fetch_one(pool).await?;
@@ -90,11 +60,7 @@ pub async fn verify(pool: &PgPool) -> Result<BTreeMap<&'static str, i64>> {
             return Err(DbError::invariant("invalid archived organizer audit"));
         }
     }
-    let has_scopes: bool =
-        sqlx::query_scalar("SELECT to_regclass('public.organizer_claim_scopes') IS NOT NULL")
-            .fetch_one(pool)
-            .await?;
-    if has_scopes {
+    {
         let mut after: Option<Uuid> = None;
         let mut count = 0;
         loop {
@@ -132,17 +98,11 @@ pub async fn verify(pool: &PgPool) -> Result<BTreeMap<&'static str, i64>> {
     Ok(counts)
 }
 
-async fn verify_row(
-    pool: &PgPool,
-    table: &str,
-    id: Uuid,
-    has_controls: bool,
-    lifecycle: bool,
-) -> Result<()> {
+async fn verify_row(pool: &PgPool, table: &str, id: Uuid) -> Result<()> {
     let missing = || DbError::invariant("restored organizer record disappeared");
     match table {
         "organizer_rules" => {
-            super::organizer::get_for_recovery(pool, id, lifecycle)
+            super::organizer::get(pool, id)
                 .await?
                 .ok_or_else(missing)?
                 .rule()?;
@@ -153,12 +113,10 @@ async fn verify_row(
                 .ok_or_else(missing)?;
         }
         "organizer_executions" => {
-            let execution = super::organizer_executions::get_for_recovery(pool, id, has_controls)
+            let execution = super::organizer_executions::get(pool, id)
                 .await?
                 .ok_or_else(missing)?;
-            if has_controls {
-                verify_initial_checkpoint(pool, id, &execution).await?;
-            }
+            verify_initial_checkpoint(pool, id, &execution).await?;
         }
         "organizer_sync_completions" => {
             let execution = super::organizer_executions::get(pool, id)

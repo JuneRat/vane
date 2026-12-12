@@ -4,9 +4,10 @@ use std::{
     collections::BTreeMap,
     fmt::{self, Write},
 };
+use vane_library::enums::EventIssue;
 
 use time::OffsetDateTime;
-use vane_core::enums::EventIssue;
+
 use vane_db::repos::{events, prewarm};
 
 use crate::prewarm::{Progress, Status};

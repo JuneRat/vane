@@ -24,7 +24,7 @@ pub async fn enqueue_on(conn: &mut PgConnection, task: TaskId, generation: Uuid)
     Ok(())
 }
 
-/// Legacy debounced output is used by automatic prewarm. Only waiting targets
+/// Automatic prewarm queues durable refresh intents. Only waiting targets
 /// newer than the last accepted/unknown dispatch need a new refresh; a failed
 /// receipt cannot cause the already sent POST to be replayed.
 pub async fn enqueue_waiting(pool: &PgPool, task: TaskId) -> Result<()> {

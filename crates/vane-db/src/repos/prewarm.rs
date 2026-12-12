@@ -82,7 +82,7 @@ pub async fn due(pool: &PgPool) -> Result<Vec<TaskId>> {
         AND (p.auto_next_at IS NULL OR p.auto_next_at<=NOW())
         ORDER BY p.next_run_at,p.task_id LIMIT 16",
     )
-    .bind(vane_core::enums::AccountStatus::Active.as_str())
+    .bind(vane_cloud::enums::AccountStatus::Active.as_str())
     .fetch_all(pool)
     .await?;
     Ok(ids.into_iter().map(TaskId::from_uuid).collect())
@@ -172,7 +172,7 @@ pub async fn target_tasks(pool: &PgPool) -> Result<Vec<TaskId>> {
         WHERE a.status=$1 AND t.retired_at IS NULL AND q.next_attempt_at<=NOW()
         AND (q.ready_at IS NULL OR q.ready_at<=NOW()) AND (p.auto_next_at IS NULL OR p.auto_next_at<=NOW())
         GROUP BY q.task_id ORDER BY MIN(q.next_attempt_at),q.task_id LIMIT 16")
-        .bind(vane_core::enums::AccountStatus::Active.as_str()).fetch_all(pool).await?;
+        .bind(vane_cloud::enums::AccountStatus::Active.as_str()).fetch_all(pool).await?;
     Ok(ids.into_iter().map(TaskId::from_uuid).collect())
 }
 pub async fn next_target(pool: &PgPool, task: TaskId) -> Result<Option<Target>> {

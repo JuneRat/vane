@@ -1,13 +1,11 @@
 use super::*;
+use crate::enums::{AccountStatus, IpScope};
 use crate::{
     account::{AccountFacts, AccountInfo, RateLimits},
     quota::PolicyRevision,
     recovery_journal::{Observation, SourceSnapshot},
 };
-use vane_core::{
-    enums::{AccountStatus, DriverKind, IpScope},
-    ids::AccountId,
-};
+use vane_core::{enums::DriverKind, ids::AccountId};
 
 fn prepared() -> Preparation {
     let account_id = Uuid::now_v7();

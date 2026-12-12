@@ -1,6 +1,7 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Explicitly opt-in: disposable database, real pg_dump/pg_restore, real proxy
 //! process, and 90 seconds of wall time. Never targets the default database.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+use vane_library::enums::SyncRunStatus;
 use vane_media::{MediaServer, ServerKind};
 mod common;
 use common::*;
@@ -115,10 +116,7 @@ async fn serve(
 
 async fn seed_observation(app: &Arc<App>, local: &std::path::Path) -> uuid::Uuid {
     use vane_cloud::account::Account;
-    use vane_core::{
-        enums::{DriverKind, SyncRunStatus},
-        ids::FileId,
-    };
+    use vane_core::{enums::DriverKind, ids::FileId};
     use vane_db::repos::{
         accounts, library_observations as observations, library_requests as requests, sync_runs,
         sync_tasks,
@@ -520,7 +518,7 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         assert!(vane_db::repos::organizer::get(&pool,retired_rule).await.unwrap().unwrap().retired_at.is_some());
         let archived=vane_db::repos::library_observations::get(&pool,archived_observation).await.unwrap().unwrap();assert!(archived.details_archived_at.is_some());
         let trimmed:i64=sqlx::query_scalar("SELECT count(*) FROM library_observation_objects WHERE request_id=$1").bind(archived_observation).fetch_one(&pool).await.unwrap();assert_eq!(trimmed,0);
-        assert!(vane_db::repos::sync_runs::start(&pool,vane_core::ids::TaskId::from_uuid(retired_task),vane_core::enums::SyncRunMode::Full,0,0).await.is_err());
+        assert!(vane_db::repos::sync_runs::start(&pool,vane_core::ids::TaskId::from_uuid(retired_task),vane_library::enums::SyncRunMode::Full,0,0).await.is_err());
         let recovery=vane_db::repos::recovery::prepare(&pool).await.unwrap();
         vane_db::repos::recovery::verify_restore(&pool).await.unwrap();
         let held_dump=Command::new("docker").args(["exec",&container,"pg_dump","-U",&database_user,"-Fc","-d",&name]).stderr(Stdio::null()).output().unwrap();

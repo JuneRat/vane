@@ -206,26 +206,20 @@ impl JournalFixture<'_> {
 }
 
 fn fixture<'a>(project: &'a Project<'a>, label: &str) -> JournalFixture<'a> {
-    fixture_in(project, label, 22)
-}
-
-fn fixture_in<'a>(project: &'a Project<'a>, label: &str, schema: i64) -> JournalFixture<'a> {
-    fixture_with_scope(project, label, schema, false)
+    fixture_with_scope(project, label, false)
 }
 
 fn fixture_with_scope<'a>(
     project: &'a Project<'a>,
     label: &str,
-    schema: i64,
     scoped: bool,
 ) -> JournalFixture<'a> {
-    fixture_with_contents(project, label, schema, scoped, false)
+    fixture_with_contents(project, label, scoped, false)
 }
 
 fn fixture_with_contents<'a>(
     project: &'a Project<'a>,
     label: &str,
-    schema: i64,
     scoped: bool,
     contents: bool,
 ) -> JournalFixture<'a> {
@@ -332,22 +326,13 @@ fn fixture_with_contents<'a>(
     .unwrap();
     let params = rule.params();
     let snapshot = journal.snapshot();
-    let execution_sql = if schema >= 20 {
-        let environment = if schema >= 21 { "OPEN115" } else { "OFFLINE" };
-        format!("INSERT INTO organizer_executions(id,preview_run_id,rule_id,environment,status,state_hash,state_json)
-            VALUES({},{},{},{},'PENDING',{},{}::jsonb);",
-            literal(&snapshot.execution_id),literal(preview),literal(&params.id),literal(environment),
-            literal(journal.hash().unwrap()),literal(serde_json::to_string(snapshot).unwrap()))
-    } else {
-        String::new()
-    };
-    let audit_sql = if schema >= 21 {
-        format!("INSERT INTO organizer_execution_checkpoints(execution_id,revision,status,state_hash,detail_json)
-            VALUES({},0,'PENDING',{},{}::jsonb);",literal(&snapshot.execution_id),
-            literal(journal.hash().unwrap()),literal(serde_json::to_string(snapshot).unwrap()))
-    } else {
-        String::new()
-    };
+    let execution_sql = format!("INSERT INTO organizer_executions(id,preview_run_id,rule_id,environment,status,state_hash,state_json)
+        VALUES({},{},{},'OPEN115','PENDING',{},{}::jsonb);",
+        literal(&snapshot.execution_id),literal(preview),literal(&params.id),
+        literal(journal.hash().unwrap()),literal(serde_json::to_string(snapshot).unwrap()));
+    let audit_sql = format!("INSERT INTO organizer_execution_checkpoints(execution_id,revision,status,state_hash,detail_json)
+        VALUES({},0,'PENDING',{},{}::jsonb);",literal(&snapshot.execution_id),
+        literal(journal.hash().unwrap()),literal(serde_json::to_string(snapshot).unwrap()));
     project.sql(&format!("BEGIN;
         INSERT INTO organizer_rules(id,name,account_id,source_dir_id,source_dir_path,target_dir_id,target_dir_path,config_json)
         VALUES({},{},{},'10','/Inbox','20','/Archive',{}::jsonb);
@@ -362,77 +347,6 @@ fn fixture_with_contents<'a>(
         plan,
         journal,
         revision: 0,
-    }
-}
-
-#[test]
-#[ignore = "requires Docker Compose and VANE_TEST_BACKUP_IMAGE"]
-fn organizer_recovery_reads_legacy_schema_without_migration_or_dispatch() {
-    if std::env::var("VANE_TEST_BACKUP_IMAGE").is_err() {
-        return;
-    }
-    for schema in [18, 19, 20, 21] {
-        let dir = tempdir().unwrap();
-        let spec = format!("hex:{}", "42".repeat(32));
-        let project = Project {
-            dir: dir.path(),
-            name: format!("vane-recovery-{}", Uuid::now_v7().simple()),
-            spec: &spec,
-        };
-        success(
-            project
-                .compose()
-                .args(["up", "-d", "--wait", "--wait-timeout", "90", "postgres"]),
-        );
-        apply_legacy_schema(&project, schema);
-        seed(&project, &MasterKey::from_high_entropy([0x42; 32]), true);
-        if schema >= 19 {
-            let mut saved = fixture_in(&project, "legacy", schema);
-            if schema == 20 {
-                // A genuine 0020 offline crash has no audit/control columns yet.
-                saved
-                    .journal
-                    .start(&saved.journal.expected(false).unwrap())
-                    .unwrap();
-                saved.journal.dispatch().unwrap();
-                project.sql(&format!("UPDATE organizer_executions SET revision=2,status='RUNNING',state_hash={},state_json={}::jsonb WHERE id={}",
-                    literal(saved.journal.hash().unwrap()),literal(serde_json::to_string(saved.journal.snapshot()).unwrap()),
-                    literal(&saved.journal.snapshot().execution_id)));
-            }
-        }
-        let before = project.rows("_sqlx_migrations");
-        let accounts = project.rows("accounts");
-        let quotas = project.rows("account_quota_states");
-        let journals = (schema >= 20).then(|| project.rows("organizer_executions"));
-        let report = String::from_utf8(success(project.compose().args([
-            "run",
-            "--rm",
-            "--no-deps",
-            "vane",
-            "verify-restore",
-        ])))
-        .unwrap();
-        assert!(report.contains("1 accounts, 1 media servers"));
-        assert_eq!(
-            project.rows("_sqlx_migrations"),
-            before,
-            "recovery must not migrate an old backup"
-        );
-        assert_eq!(project.rows("accounts"), accounts);
-        assert_eq!(project.rows("account_quota_states"), quotas);
-        if let Some(journals) = journals {
-            assert_eq!(
-                project.rows("organizer_executions"),
-                journals,
-                "legacy unknown writes must stay untouched"
-            );
-        }
-        if schema >= 19 {
-            assert!(report.contains("1 rules, 1 previews"));
-        } else {
-            assert!(!report.contains("Organizer records verified"));
-        }
-        println!("read-only organizer recovery on schema {schema:04}: passed");
     }
 }
 
@@ -600,7 +514,6 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
             let mut current = fixture_with_scope(
                 &project,
                 &format!("directory-{location}-{receipt}"),
-                22,
                 location,
             );
             current.start();
@@ -652,7 +565,6 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
         let mut current = fixture_with_contents(
             &project,
             &format!("directory-contents-{receipt}"),
-            22,
             true,
             true,
         );
@@ -702,8 +614,16 @@ fn organizer_restore_preserves_unknown_writes_audit_and_original_sync_runs() {
     }
     let expected = snapshot(&project, false);
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/backup.py");
-    let backup =
-        String::from_utf8(success(project.command(script).args(["create", "backups"]))).unwrap();
+    success(project.compose().args(["cp", "vane:/data", "snapshot"]));
+    let backup = String::from_utf8(success(project.command(script).args([
+        "create",
+        "backups",
+        "--data-snapshot",
+        "snapshot",
+        "--key-mode",
+        "file",
+    ])))
+    .unwrap();
     let bundle = dir.path().join(backup.trim());
     let manifest_path = bundle.join("manifest.json");
     let manifest: serde_json::Value =

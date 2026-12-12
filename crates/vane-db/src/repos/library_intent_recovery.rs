@@ -79,7 +79,7 @@ async fn checked_basis(conn: &mut PgConnection, basis: Value) -> Result<Context>
     basis["account"]["status"]
         .as_str()
         .ok_or(Error::Changed)?
-        .parse::<vane_core::enums::AccountStatus>()
+        .parse::<vane_cloud::enums::AccountStatus>()
         .map_err(|_| Error::Changed)?;
     for field in ["version", "quota_version"] {
         if basis["account"][field].as_i64().is_none_or(|n| n < 1) {
@@ -332,22 +332,6 @@ pub async fn settle(
     Ok(())
 }
 pub async fn verify_restore(pool: &PgPool) -> Result<()> {
-    let migration: Option<bool> =
-        sqlx::query_scalar("SELECT success FROM _sqlx_migrations WHERE version=35")
-            .fetch_optional(pool)
-            .await
-            .map_err(storage)?;
-    let exists: bool =
-        sqlx::query_scalar("SELECT to_regclass('public.library_intent_dispositions') IS NOT NULL")
-            .fetch_one(pool)
-            .await
-            .map_err(storage)?;
-    if migration == Some(false) || (!exists && migration.is_some()) {
-        return Err(Error::Changed);
-    }
-    if !exists {
-        return Ok(());
-    }
     let mut after = None;
     loop {
         let rows: Vec<AuditRow> = sqlx::query_as(

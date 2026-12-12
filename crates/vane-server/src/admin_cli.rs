@@ -1,13 +1,13 @@
 //! Thin NAS management client. It deliberately does not bootstrap the server.
 
 use std::{process::ExitCode, time::Duration};
+use vane_library::enums::{SyncRunMode, SyncRunStatus};
 
 use reqwest::{Method, Url, header};
 use serde_json::{Value, json};
 use tokio::time::{Instant, timeout_at};
 use vane_core::{
     config::{EnvSource, SystemEnv},
-    enums::{SyncRunMode, SyncRunStatus},
     secret::SecretString,
 };
 

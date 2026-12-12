@@ -2,6 +2,7 @@
 pub mod account;
 pub mod credentials;
 pub mod driver;
+pub mod enums;
 pub mod model;
 pub mod quota;
 pub mod quota_config;

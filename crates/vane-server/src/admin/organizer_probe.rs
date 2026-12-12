@@ -12,7 +12,7 @@ use vane_drivers::{
     ErrorKind,
     open115::organizer_probe::{ProbeReply, ProbeWrite},
 };
-use vane_sync::Channel;
+use vane_library_adapter::Channel;
 
 mod files;
 pub(super) use files::{file_probe, inventory};

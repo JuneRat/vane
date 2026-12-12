@@ -1,14 +1,12 @@
 //! Cloud downloads on the netdisk. Sources and upstream error text stay private.
 use std::collections::HashSet;
+use vane_cloud::enums::{OfflineClearScope, OfflineTaskStatus};
 
 use reqwest::multipart::Form;
 use serde::{Deserialize, Deserializer, de};
 use serde_json::Value;
 use vane_cloud::credentials::Credentials;
-use vane_core::{
-    enums::{OfflineClearScope, OfflineTaskStatus},
-    ids::{FileId, OfflineTaskHash},
-};
+use vane_core::ids::{FileId, OfflineTaskHash};
 
 use super::{error, http::HttpClient, model::opt_u64};
 use crate::DriverError;

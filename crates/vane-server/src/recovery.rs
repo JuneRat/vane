@@ -9,10 +9,8 @@ use std::{
     time::Duration,
 };
 use uuid::Uuid;
-use vane_core::{
-    enums::{AccountStatus, QuotaClass},
-    ids::AccountId,
-};
+use vane_cloud::enums::AccountStatus;
+use vane_core::{enums::QuotaClass, ids::AccountId};
 use vane_db::repos::{self, recovery as store};
 use vane_media::control::{MediaControl, VideoQuery};
 
@@ -249,7 +247,7 @@ async fn probe_account(app: &App, id: AccountId) -> Result<(), Error> {
         .upstream
         .call(
             &info,
-            vane_sync::Channel::List,
+            vane_library_adapter::Channel::List,
             QuotaClass::Incremental,
             Duration::from_secs(3),
             Duration::from_secs(15),

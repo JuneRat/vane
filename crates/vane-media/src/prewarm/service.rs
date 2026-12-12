@@ -298,12 +298,14 @@ impl<'a> PrewarmService<'a> {
                 })
             });
             if let Some(item) = matched {
+                let mut progress = Progress::default();
+                progress.begin(run.policy(), OffsetDateTime::now_utc())?;
                 return self
                     .inspect_loaded_item(
                         &task,
                         &binding,
                         &run,
-                        &mut Progress::default(),
+                        &mut progress,
                         item,
                         WorkMode::Automatic,
                         Some(&expected_video),

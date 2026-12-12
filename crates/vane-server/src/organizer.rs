@@ -2,15 +2,13 @@
 use crate::{AccountInfo, App, OrchestrationError};
 use std::{sync::Arc, time::Duration};
 use vane_cloud::driver::{FileEntry, ListPage, StorageDriver};
-use vane_core::{
-    enums::{AccountStatus, QuotaClass},
-    ids::FileId,
-};
+use vane_cloud::enums::AccountStatus;
+use vane_core::{enums::QuotaClass, ids::FileId};
+use vane_library_adapter::Channel;
 use vane_organizer::{
     DirectoryReader, ExecutionJournal, ExecutionWorld, InputEntry, ObservationWorldError,
     OrganizerPlan,
 };
-use vane_sync::Channel;
 
 pub(crate) const READ_ADMISSION_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) type ScanError = vane_organizer::ObservationError<OrchestrationError>;

@@ -60,7 +60,7 @@ async fn diagnostic_chain(kind: &'static str) {
         )],
     );
     app.engine
-        .run_scoped_full(task, "", vane_sync::RunOptions::default())
+        .run_scoped_full(task, "", vane_library_adapter::RunOptions::default())
         .await
         .unwrap();
     let sample = media_files::diagnostic_samples(&pool, task)
@@ -302,7 +302,7 @@ async fn run_detail_observes_waiting_work_and_persists_stop_and_file_issues() {
         std::fs::write(format!("{}/lib/A.strm", fx.root()), "foreign-content").unwrap();
         let result = app
             .engine
-            .run_scoped_full(task, "", vane_sync::RunOptions::default())
+            .run_scoped_full(task, "", vane_library_adapter::RunOptions::default())
             .await
             .unwrap();
         let run = sync_runs::get(&pool, result.report().run_id)

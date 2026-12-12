@@ -171,11 +171,7 @@ fn invalid(reason: &'static str) -> Error {
     Error::InvalidExecution(reason)
 }
 
-fn commands(
-    plan: &OrganizerPlan,
-    selected: &[String],
-    version: u8,
-) -> Result<Vec<ExecutionCommand>, Error> {
+fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCommand>, Error> {
     if plan.snapshot().config.cleanup_mode != CleanupMode::Keep {
         return Err(Error::UnsupportedExecution(
             ExecutionBlockReason::KeepRequired,
@@ -216,24 +212,16 @@ fn commands(
         });
         for file in item.files() {
             let source = file.source();
-            // v1 remains byte-for-byte compatible with RC8 journal reconstruction.
-            // v2 preserves the original extension, including its exact casing.
-            let supported = if version == 1 {
-                !file.is_subtitle()
-                    && source.name.ends_with(".mp4")
-                    && file.target_name().ends_with(".mp4")
-            } else {
-                let ext = extension(&source.name);
-                ext == extension(file.target_name())
-                    && if file.is_subtitle() {
-                        is_subtitle(&source.name)
-                    } else {
-                        plan.snapshot()
-                            .video_extensions
-                            .iter()
-                            .any(|e| ext.eq_ignore_ascii_case(e))
-                    }
-            };
+            let ext = extension(&source.name);
+            let supported = ext == extension(file.target_name())
+                && if file.is_subtitle() {
+                    is_subtitle(&source.name)
+                } else {
+                    plan.snapshot()
+                        .video_extensions
+                        .iter()
+                        .any(|e| ext.eq_ignore_ascii_case(e))
+                };
             if source.is_dir || !supported {
                 return Err(Error::UnsupportedExecution(
                     ExecutionBlockReason::UnsupportedFileType,
@@ -306,7 +294,7 @@ fn commands(
 
 impl ExecutionJournal {
     pub fn validate_selection(plan: &OrganizerPlan, selected: &[String]) -> Result<(), Error> {
-        commands(plan, selected, CURRENT_EXECUTION_VERSION).map(|_| ())
+        commands(plan, selected).map(|_| ())
     }
     pub fn new(
         execution_id: String,
@@ -315,7 +303,7 @@ impl ExecutionJournal {
         selected: Vec<String>,
         baseline: ExecutionWorld,
     ) -> Result<Self, Error> {
-        let action = commands(plan, &selected, CURRENT_EXECUTION_VERSION)?;
+        let action = commands(plan, &selected)?;
         let snapshot = ExecutionSnapshot {
             version: CURRENT_EXECUTION_VERSION,
             execution_id,
@@ -338,7 +326,7 @@ impl ExecutionJournal {
     }
 
     pub fn restore(plan: &OrganizerPlan, snapshot: ExecutionSnapshot) -> Result<Self, Error> {
-        if !matches!(snapshot.version, 1 | CURRENT_EXECUTION_VERSION)
+        if snapshot.version != CURRENT_EXECUTION_VERSION
             || uuid::Uuid::parse_str(&snapshot.execution_id).is_err()
             || uuid::Uuid::parse_str(&snapshot.preview_run_id).is_err()
             || snapshot.plan_hash != plan.hash()
@@ -350,7 +338,7 @@ impl ExecutionJournal {
         {
             return Err(invalid("journal binding mismatch"));
         }
-        let commands = commands(plan, &snapshot.selected_item_ids, snapshot.version)?;
+        let commands = commands(plan, &snapshot.selected_item_ids)?;
         if commands.len() != snapshot.steps.len() || snapshot.baseline.len() > MAX_ENTRIES {
             return Err(invalid("journal size mismatch"));
         }

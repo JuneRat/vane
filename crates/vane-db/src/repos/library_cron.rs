@@ -151,13 +151,7 @@ fn validate_cursor(c: &Cursor) -> Result<(), Error> {
 /// Old backups have no cursor table. Stale generations are valid audit cursors;
 /// polling resets them before creating work under the current configuration.
 pub async fn verify_restore(pool: &PgPool) -> Result<(), DbError> {
-    let exists: bool =
-        sqlx::query_scalar("SELECT to_regclass('public.library_cron_cursors') IS NOT NULL")
-            .fetch_one(pool)
-            .await?;
-    if !exists {
-        return Ok(());
-    }
+    crate::pool::verify_schema(pool).await?;
     let mut after: Option<Uuid> = None;
     loop {
         let rows = sqlx::query_as::<_, Cursor>(

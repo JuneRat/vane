@@ -2,13 +2,14 @@
 //! (architecture.md §1.1, §7): the composition root ([`App`]), the `:19799`
 //! Admin API, the periodic scheduler, the `DirectLinkResolver` behind
 //! `:8097`/`:19798`, the cancel-safe link singleflight and the token
-//! orchestration shared with `vane-sync` (architecture.md §4, §5.1–§5.2).
+//! orchestration shared with `vane-library-adapter` (architecture.md §4, §5.1–§5.2).
 //!
 //! Thin ports (`AccountDirectory`, `ManagedLookup`) isolate PostgreSQL so the
 //! state machines are unit-testable without a database; the `Pg*`
 //! implementations bind them to `vane-db`. This is the only crate allowed to
 //! depend on every other Vane crate (AGENTS.md §2).
 
+use vane_cloud::enums::{AccountStatus, IpScope};
 pub mod admin;
 mod alerts;
 pub mod app;
@@ -49,7 +50,7 @@ use sqlx::PgPool;
 use time::OffsetDateTime;
 use vane_cloud::credentials::CredentialStoreError;
 use vane_core::{
-    enums::{AccountStatus, DriverKind, IpScope},
+    enums::DriverKind,
     ids::{AccountId, MediaServerId, PlayKey, TaskId},
 };
 use vane_db::{DbError, json::QuotaConfigJson, repos::accounts, rows::ResolveHit};
@@ -175,7 +176,7 @@ impl AccountDirectory for PgAccountDirectory {
 }
 
 /// Governor snapshots (`account_quota_states.window_snapshot`) are written
-/// by `vane_sync::QuotaGovernor::flush` through this sink — never from
+/// by `vane_library_adapter::QuotaGovernor::flush` through this sink — never from
 /// inside an open transaction.
 #[async_trait]
 impl vane_cloud::quota::SnapshotSink for PgAccountDirectory {

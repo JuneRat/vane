@@ -371,10 +371,8 @@ pub struct MediaFile {
     remote_mtime: Option<OffsetDateTime>,
     status: FileStatus,
     row_version: u64,
-    missing_scans: u32,
     delete_protected: bool,
     last_seen_run_seq: u64,
-    last_missing_run_seq: u64,
     last_seen_at: OffsetDateTime,
 }
 
@@ -411,14 +409,10 @@ pub struct MediaFileParams {
     pub status: FileStatus,
     /// Optimistic row version (`>= 1`).
     pub row_version: u64,
-    /// Consecutive clean scans without the file.
-    pub missing_scans: u32,
     /// Administrator rejected a delete; keep until it reappears.
     pub delete_protected: bool,
     /// Last run seq that saw the file.
     pub last_seen_run_seq: u64,
-    /// Last run seq that advanced `missing_scans`.
-    pub last_missing_run_seq: u64,
     /// Wall-clock of the last sighting.
     pub last_seen_at: OffsetDateTime,
 }
@@ -457,10 +451,8 @@ impl MediaFile {
             remote_mtime,
             status: FileStatus::Writing,
             row_version: 1,
-            missing_scans: 0,
             delete_protected: false,
             last_seen_run_seq: 0,
-            last_missing_run_seq: 0,
             last_seen_at: now,
         })
     }
@@ -530,10 +522,8 @@ impl MediaFile {
             remote_mtime: p.remote_mtime,
             status: p.status,
             row_version: p.row_version,
-            missing_scans: p.missing_scans,
             delete_protected: p.delete_protected,
             last_seen_run_seq: p.last_seen_run_seq,
-            last_missing_run_seq: p.last_missing_run_seq,
             last_seen_at: p.last_seen_at,
         })
     }
@@ -613,11 +603,6 @@ impl MediaFile {
     pub fn row_version(&self) -> u64 {
         self.row_version
     }
-    /// Consecutive misses.
-    #[must_use]
-    pub fn missing_scans(&self) -> u32 {
-        self.missing_scans
-    }
     /// Delete protection flag.
     #[must_use]
     pub fn delete_protected(&self) -> bool {
@@ -627,11 +612,6 @@ impl MediaFile {
     #[must_use]
     pub fn last_seen_run_seq(&self) -> u64 {
         self.last_seen_run_seq
-    }
-    /// Last run seq that advanced `missing_scans`.
-    #[must_use]
-    pub fn last_missing_run_seq(&self) -> u64 {
-        self.last_missing_run_seq
     }
     /// Last sighting time.
     #[must_use]
@@ -818,10 +798,8 @@ mod tests {
             remote_mtime: None,
             status,
             row_version: 1,
-            missing_scans: 0,
             delete_protected: false,
             last_seen_run_seq: 0,
-            last_missing_run_seq: 0,
             last_seen_at: OffsetDateTime::UNIX_EPOCH,
         })
     }

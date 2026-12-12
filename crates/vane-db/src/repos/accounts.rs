@@ -3,15 +3,12 @@
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
+use vane_cloud::enums::{AccountStatus, IpScope};
 use vane_cloud::{
     account::{Account, RateLimits},
     credentials::Credentials,
 };
-use vane_core::{
-    crypto::MasterKey,
-    enums::{AccountStatus, IpScope},
-    ids::AccountId,
-};
+use vane_core::{crypto::MasterKey, ids::AccountId};
 
 use crate::{
     error::{DbError, Result},
@@ -93,33 +90,6 @@ pub async fn list(pool: &PgPool) -> Result<Vec<AccountRow>> {
         .fetch_all(pool)
         .await
         .map_err(Into::into)
-}
-
-/// Read-only recovery of accounts before migration 0033 assigns revision 1.
-/// Never supplies a default for a missing or invalid current-schema field.
-pub async fn list_for_restore(pool: &PgPool) -> Result<Vec<AccountRow>> {
-    let (has_revision, applied_revision, newer_migration): (bool, bool, bool) = sqlx::query_as(
-        "SELECT EXISTS(SELECT 1 FROM pg_attribute
-            WHERE attrelid='public.accounts'::regclass AND attname='quota_revision' AND NOT attisdropped),
-            EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version=33 AND success),
-            EXISTS(SELECT 1 FROM _sqlx_migrations WHERE version>=33)",
-    )
-    .fetch_one(pool)
-    .await?;
-    if has_revision != applied_revision || (newer_migration && !applied_revision) {
-        return Err(DbError::invariant(
-            "restored account quota revision mismatch",
-        ));
-    }
-    if has_revision {
-        return list(pool).await;
-    }
-    sqlx::query_as::<_, AccountRow>(
-        "SELECT accounts.*, 1::BIGINT AS quota_revision FROM accounts ORDER BY name",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(Into::into)
 }
 
 /// Rename an account (unique; a duplicate surfaces as `UniqueViolation`).
@@ -366,8 +336,7 @@ pub async fn extend_cooldown(
              VALUES ($1, $2)
              ON CONFLICT (account_id) DO UPDATE SET
                playback_cooldown_until = GREATEST(account_quota_states.playback_cooldown_until, EXCLUDED.playback_cooldown_until),
-               updated_at = NOW()",
-    };
+               updated_at = NOW()"};
     sqlx::query(query)
         .bind(id.as_uuid())
         .bind(until)

@@ -147,12 +147,14 @@ async fn new_restore_identity_preserves_old_data_and_requires_new_same_identity_
 #[ignore]
 async fn restore_identity_retries_only_current_keyed_held_receipt_and_rejects_used_ids() {
     event_cases::with_event_database(|pool| async move {
-        let legacy = recovery::prepare(&pool).await.unwrap();
+        let initial = recovery::prepare(&pool).await.unwrap();
         let original = latch(&pool).await;
-        assert!(
-            recovery::prepare_for_restore(&pool, legacy.epoch)
+        assert_eq!(
+            recovery::prepare_for_restore(&pool, initial.epoch)
                 .await
-                .is_err()
+                .unwrap()
+                .epoch,
+            initial.epoch
         );
         assert!(
             recovery::prepare_for_restore(&pool, Uuid::nil())
@@ -185,7 +187,7 @@ async fn restore_identity_retries_only_current_keyed_held_receipt_and_rejects_us
         let next = Uuid::now_v7();
         recovery::prepare_for_restore(&pool, next).await.unwrap();
         let original = latch(&pool).await;
-        for used in [legacy.epoch, id] {
+        for used in [initial.epoch, id] {
             assert!(recovery::prepare_for_restore(&pool, used).await.is_err());
         }
         assert_eq!(latch(&pool).await, original);
@@ -209,7 +211,7 @@ async fn restore_identity_retries_only_current_keyed_held_receipt_and_rejects_us
         let fresh = recovery::prepare(&pool).await.unwrap();
         assert_ne!(
             fresh.epoch, next,
-            "legacy preparation from admitted state starts another held epoch"
+            "one-call preparation from admitted state starts another held epoch"
         );
         recovery::verify_restore(&pool).await.unwrap();
     })
@@ -359,18 +361,18 @@ async fn restore_identity_corrupt_prepared_evidence_rejects_verification_prepara
 
 #[tokio::test]
 #[ignore]
-async fn restore_identity_missing_modern_schema_and_historical_bad_evidence_never_default() {
+async fn restore_identity_missing_current_schema_and_bad_evidence_never_default() {
     event_cases::with_event_database(|pool| async move {
         let old = recovery::prepare(&pool).await.unwrap().epoch;
         recovery::prepare_for_restore(&pool, Uuid::now_v7())
             .await
             .unwrap();
-        sqlx::query("UPDATE _sqlx_migrations SET success=false WHERE version=28")
+        sqlx::query("UPDATE _sqlx_migrations SET success=false WHERE version=2026121201")
             .execute(&pool)
             .await
             .unwrap();
         assert!(recovery::verify_restore(&pool).await.is_err());
-        sqlx::query("UPDATE _sqlx_migrations SET success=true WHERE version=28")
+        sqlx::query("UPDATE _sqlx_migrations SET success=true WHERE version=2026121201")
             .execute(&pool)
             .await
             .unwrap();
@@ -383,8 +385,9 @@ async fn restore_identity_missing_modern_schema_and_historical_bad_evidence_neve
             recovery::verify_restore(&pool).await.is_err(),
             "historical prepared evidence is checked too"
         );
-        sqlx::query("UPDATE recovery_admission_audit SET evidence='{}'::jsonb WHERE epoch=$1")
+        sqlx::query("UPDATE recovery_admission_audit SET evidence=$2 WHERE epoch=$1")
             .bind(old)
+            .bind(json!({"version":1,"restore_id":old}))
             .execute(&pool)
             .await
             .unwrap();
@@ -402,19 +405,19 @@ async fn restore_identity_missing_modern_schema_and_historical_bad_evidence_neve
             recovery::verify_restore(&pool).await.is_err(),
             "recorded modern migration with both tables missing is invalid"
         );
-        sqlx::query("DELETE FROM _sqlx_migrations WHERE version=28")
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version=2026121201")
             .execute(&pool)
             .await
             .unwrap();
         assert!(
             recovery::verify_restore(&pool).await.is_err(),
-            "later migrations prove this is not an old schema even when record 28 is missing"
+            "missing current baseline is invalid"
         );
-        sqlx::query("DELETE FROM _sqlx_migrations WHERE version>=28")
+        sqlx::query("DELETE FROM _sqlx_migrations WHERE version>=2026121201")
             .execute(&pool)
             .await
             .unwrap();
-        recovery::verify_restore(&pool).await.unwrap();
+        assert!(recovery::verify_restore(&pool).await.is_err());
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM restore_audit_fixture")
                 .fetch_one(&pool)

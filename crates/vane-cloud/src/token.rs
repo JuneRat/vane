@@ -1,6 +1,6 @@
 //! Token orchestration and the deterministic error-code state machine
 //! (architecture.md §5.1–§5.2, database.md §5.1). Shared by the
-//! `DirectLinkResolver` (playback) and `vane-sync` (listings) through the
+//! `DirectLinkResolver` (playback) and `vane-library-adapter` (listings) through the
 //! the credential adapter implemented at the composition root.
 //!
 //! Hard rules:
@@ -21,6 +21,7 @@
 //!   a `VersionConflict` adopter uses the winner's pair under the winner's
 //!   version, never its own unsaved pair.
 
+use crate::enums::AccountStatus;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -33,10 +34,7 @@ use crate::quota::{CooldownWrite, QuotaGovernor};
 use async_trait::async_trait;
 use time::OffsetDateTime;
 use tokio::sync::Mutex as AsyncMutex;
-use vane_core::{
-    enums::{AccountStatus, DriverKind},
-    ids::AccountId,
-};
+use vane_core::{enums::DriverKind, ids::AccountId};
 
 use crate::account::{AccountDirectory, AccountError, AccountResult};
 

@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+use vane_library::enums::{SyncRunMode, SyncRunStatus};
 
 #[tokio::test]
 #[ignore]
@@ -149,7 +150,7 @@ async fn account_patch_is_atomic_and_cannot_clear_reauthorization_requirement() 
     accounts::set_status(
         &pool,
         first,
-        vane_core::enums::AccountStatus::ReauthRequired,
+        vane_cloud::enums::AccountStatus::ReauthRequired,
     )
     .await
     .unwrap();
@@ -165,7 +166,7 @@ async fn account_patch_is_atomic_and_cannot_clear_reauthorization_requirement() 
         assert_eq!(code, 409);
         assert_eq!(error["error"]["code"], "reauth_required");
     }
-    accounts::set_status(&pool, first, vane_core::enums::AccountStatus::Disabled)
+    accounts::set_status(&pool, first, vane_cloud::enums::AccountStatus::Disabled)
         .await
         .unwrap();
     sqlx::query(
@@ -277,7 +278,7 @@ async fn catalog_attention_and_pending_cursors_keep_scope_and_exact_versions() {
         ],
     );
     app.engine
-        .run_scoped_full(task, "", vane_sync::RunOptions::default())
+        .run_scoped_full(task, "", vane_library_adapter::RunOptions::default())
         .await
         .unwrap();
     for (id, status) in [
@@ -385,7 +386,6 @@ async fn catalog_attention_and_pending_cursors_keep_scope_and_exact_versions() {
 #[tokio::test]
 #[ignore]
 async fn durable_admission_recovers_without_allocating_another_run() {
-    use vane_core::enums::{SyncRunMode, SyncRunStatus};
     event_cases::with_event_database(|pool| async move {
         let fx = fixture(&pool).await;
         let account = create_account(&fx.app, &format!("console-recover-{}", fx.tag)).await;
@@ -394,7 +394,7 @@ async fn durable_admission_recovers_without_allocating_another_run() {
             (SyncRunMode::Full, Some("")),
             (SyncRunMode::Incremental, None),
         ] {
-            let options = vane_sync::RunOptions {
+            let options = vane_library_adapter::RunOptions {
                 mode,
                 ..Default::default()
             };
@@ -417,7 +417,7 @@ async fn durable_admission_recovers_without_allocating_another_run() {
                 )
                 .await
             );
-            vane_sync::reconcile_startup(
+            vane_library_adapter::reconcile_startup(
                 &pool,
                 &vane_db::PgLockManager::new(&pool),
                 "admission restart test",

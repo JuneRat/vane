@@ -221,46 +221,11 @@ fn every_supported_subtitle_preserves_language_extension_and_case() {
 }
 
 #[test]
-fn legacy_journals_keep_their_original_commands_and_cannot_gain_new_types() {
-    let p = plan(&["a-old.mp4", "b-old.mp4"], vec![replace("-old$", "")]);
-    let modern = journal(&p).unwrap();
-    let mut old = modern.snapshot().clone();
-    old.version = 1;
-    let mut legacy = ExecutionJournal::restore(&p, old).unwrap();
-    assert_eq!(legacy.commands(), modern.commands());
-    assert!(matches!(
-        legacy.commands(),
-        [
-            ExecutionCommand::CreateDirectory { .. },
-            ExecutionCommand::MoveFile { .. },
-            ExecutionCommand::MoveFile { .. },
-            ExecutionCommand::RenameFile { .. },
-            ExecutionCommand::RenameFile { .. }
-        ]
-    ));
-    let world = legacy.snapshot().baseline.clone();
-    legacy.start(&world).unwrap();
-    legacy.dispatch().unwrap();
-    let restored = ExecutionJournal::restore(&p, legacy.snapshot().clone()).unwrap();
-    assert_eq!(restored.snapshot().version, 1);
-    let mut upgraded = legacy.snapshot().clone();
-    upgraded.version = 2;
-    assert!(
-        legacy
-            .validate_successor(&ExecutionJournal::restore(&p, upgraded).unwrap())
-            .is_err()
-    );
-    for names in [&["a.mkv"][..], &["a.mp4", "a.srt"][..], &["a.MP4"][..]] {
-        let p = plan(names, vec![]);
+fn unsupported_journal_versions_are_rejected() {
+    let p = plan(&["a.mp4"], vec![]);
+    for version in [0, 1, 3] {
         let mut snapshot = journal(&p).unwrap().snapshot().clone();
-        snapshot.version = 1;
-        assert!(matches!(
-            ExecutionJournal::restore(&p, snapshot.clone()),
-            Err(Error::UnsupportedExecution(
-                ExecutionBlockReason::UnsupportedFileType
-            ))
-        ));
-        snapshot.version = 3;
+        snapshot.version = version;
         assert!(ExecutionJournal::restore(&p, snapshot).is_err());
     }
 }

@@ -250,7 +250,7 @@ impl Open115Driver {
     pub async fn offline_clear(
         &self,
         creds: &Credentials,
-        scope: vane_core::enums::OfflineClearScope,
+        scope: vane_cloud::enums::OfflineClearScope,
     ) -> Result<(), DriverError> {
         measured(
             "offline_clear",

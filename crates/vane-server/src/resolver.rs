@@ -21,19 +21,20 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use vane_cloud::enums::{AccountStatus, IpScope};
 
 use async_trait::async_trait;
 use moka::{Expiry, future::Cache};
 use time::OffsetDateTime;
 use tokio::sync::watch;
 use vane_core::{
-    enums::{AccountStatus, IpScope, QuotaClass},
+    enums::QuotaClass,
     ids::{AccountId, PlayKey},
 };
 use vane_db::rows::fail_closed_select;
 use vane_drivers::DriverRegistry;
+use vane_library_adapter::{Channel, domain_of};
 use vane_proxy::{LinkResolver, ResolveError, ResolveRequest, ResolvedLink};
-use vane_sync::{Channel, domain_of};
 
 use crate::{
     AccountDirectory, AccountInfo, ManagedLookup, Result, TokenOrchestrator,

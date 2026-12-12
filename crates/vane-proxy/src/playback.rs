@@ -7,7 +7,7 @@
 //! `:19798/p/…` for the link, the proxy consults the window: an active key is
 //! a transcoding session somebody is watching → `P0`; anything else is a
 //! background probe → `P2`. The window is the proxy's own state — it only
-//! feeds the class hint in `ResolveRequest`; `vane-sync` enforces it.
+//! feeds the class hint in `ResolveRequest`; `vane-library-adapter` enforces it.
 
 use std::{
     collections::HashMap,

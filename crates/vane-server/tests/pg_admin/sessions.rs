@@ -89,7 +89,6 @@ async fn browser_fixture(pool: &PgPool, sessions: Option<Arc<BrowserSessions>>) 
     let dir = tempfile::tempdir().unwrap();
     let wire = MockServer::start().await;
     let env = test_env(dir.path(), pool.connect_options().to_url_lossy().as_str());
-    env.set("VANE_WEBHOOK_SECRET", "webhook-test-only");
     env.set("VANE_SIDECAR_TOKEN", "sidecar-test-only");
     let app = bootstrap(&env, &wire, sessions).await;
     BrowserFixture {
@@ -516,7 +515,7 @@ async fn browser_session_restores_admin_endpoints_and_keeps_other_credentials_se
             )
             .await
             .0,
-            410
+            404
         );
         assert_eq!(
             call(

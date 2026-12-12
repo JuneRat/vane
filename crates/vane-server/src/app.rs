@@ -3,7 +3,7 @@
 //!
 //! Bootstrap: static config → master key (warnings logged, never the key) →
 //! pool + migrations + `assert_server_capabilities` (PG 18 / `uuidv7()`) →
-//! `vane_sync::reconcile_startup` → drivers → rate limiters → engine,
+//! `vane_library_adapter::reconcile_startup` → drivers → rate limiters → engine,
 //! resolver and proxy state → routing table from the database.
 //!
 //! `SIGHUP` re-runs the config loader (CLI > env > TOML > defaults) and swaps
@@ -36,11 +36,11 @@ use vane_db::{
     rows::SyncRunRow,
 };
 use vane_drivers::{DriverError, DriverRegistry, Open115Driver};
-use vane_proxy::{MediaServerRoute, ProxyConfig, ProxyState, ServerTable};
-use vane_sync::{
-    CredentialSource, Debouncer, HttpFetcher, QuotaGovernor, SyncEngine, SyncError, SyncPolicy,
-    SystemClock,
+use vane_library_adapter::{
+    AdapterError, CredentialSource, Debouncer, HttpFetcher, LibraryRuntime, QuotaGovernor,
+    SyncPolicy, SystemClock,
 };
+use vane_proxy::{MediaServerRoute, ProxyConfig, ProxyState, ServerTable};
 
 use vane_db::PgCredentialStore;
 
@@ -118,7 +118,7 @@ pub struct App {
     pub(crate) library_worker: Mutex<Option<vane_jobs::Worker>>,
     pub(crate) refresh_worker: Mutex<Option<crate::media::RefreshWorker>>,
     /// Sync engine.
-    pub engine: Arc<SyncEngine>,
+    pub engine: Arc<LibraryRuntime>,
     /// Link resolver.
     pub resolver: Arc<DirectLinkResolver>,
     /// Reverse-proxy state.
@@ -175,7 +175,7 @@ pub enum BootError {
     Driver(#[from] DriverError),
     /// Sync engine (boxed: the error is large and the variant is rare).
     #[error(transparent)]
-    Sync(Box<SyncError>),
+    Sync(Box<AdapterError>),
     /// Server component.
     #[error(transparent)]
     Server(#[from] ServerError),
@@ -184,8 +184,8 @@ pub enum BootError {
     Proxy(#[from] vane_proxy::ProxyInitError),
 }
 
-impl From<SyncError> for BootError {
-    fn from(e: SyncError) -> Self {
+impl From<AdapterError> for BootError {
+    fn from(e: AdapterError) -> Self {
         Self::Sync(Box::new(e))
     }
 }
@@ -302,13 +302,11 @@ impl App {
             .map_err(|_| vane_db::DbError::invariant("invalid local intent recovery audit"))?;
         let locks = vane_db::PgLockManager::new(&pool);
         let reconcile = if vane_db::repos::recovery::allowed(&pool).await? {
-            vane_sync::reconcile_startup(&pool, &locks, "process restart").await?
+            vane_library_adapter::reconcile_startup(&pool, &locks, "process restart").await?
         } else {
-            vane_sync::ReconcileReport::default()
+            vane_library_adapter::ReconcileReport::default()
         };
-        if reconcile.paused + reconcile.aborted + reconcile.superseded + reconcile.orphan_staging
-            > 0
-        {
+        if reconcile.paused + reconcile.aborted + reconcile.orphan_staging > 0 {
             tracing::info!(?reconcile, "startup reconciliation of sync runs");
         }
 
@@ -363,14 +361,14 @@ impl App {
             Arc::clone(&account_directory),
             orchestrator.service(),
         );
-        let engine = Arc::new(SyncEngine {
+        let engine = Arc::new(LibraryRuntime {
             creds: orchestrator.clone() as Arc<dyn CredentialSource>,
             fetcher: Arc::new(
                 HttpFetcher::new(Duration::from_secs(60))?.with_traffic(traffic.clone()),
             ),
             capacity: background.sync.clone(),
             governor: Arc::clone(&governor),
-            blocking_fs: vane_sync::BlockingFs::default(),
+            blocking_fs: vane_library_adapter::BlockingFs::default(),
             policy: ArcSwap::from_pointee(sync_policy(&cfg)),
             notifier: Some(Arc::clone(&notifier)),
             pool: pool.clone(),
@@ -780,14 +778,14 @@ pub fn proxy_config(cfg: &StaticConfig) -> ProxyConfig {
 #[must_use]
 pub fn sync_policy(cfg: &StaticConfig) -> SyncPolicy {
     SyncPolicy {
-        config: vane_sync::SyncConfig {
+        config: vane_library_adapter::RuntimeConfig {
             classifier: vane_library::names::Classifier::new(
                 cfg.video_extensions.clone(),
                 cfg.subtitle_extensions.clone(),
                 cfg.image_extensions.clone(),
                 cfg.nfo_extension.clone(),
             ),
-            ..vane_sync::SyncConfig::default()
+            ..vane_library_adapter::RuntimeConfig::default()
         },
         internal_base: cfg.internal_base.clone(),
         internal_base_aliases: cfg.internal_base_aliases.clone(),

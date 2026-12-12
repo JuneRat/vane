@@ -5,8 +5,9 @@ use std::{
     time::Duration,
 };
 use uuid::Uuid;
+use vane_cloud::enums::AccountStatus;
 use vane_core::{
-    enums::{AccountStatus, QuotaClass},
+    enums::QuotaClass,
     ids::{AccountId, FileId, SyncRunId},
 };
 use vane_db::{
@@ -15,7 +16,7 @@ use vane_db::{
 };
 use vane_library::dispatch::{self as workflow, Completion, Materializer, VerificationError};
 use vane_library::{Error, Issue, Origin, Request, Store, Target};
-use vane_sync::{Channel, PathRequestAdmission, SyncError};
+use vane_library_adapter::{AdapterError, Channel, PathRequestAdmission};
 
 pub(crate) fn revision(app: &App) -> String {
     app.engine.library_revision()
@@ -330,7 +331,7 @@ impl Materializer for Executor<'_> {
 
 #[async_trait::async_trait]
 impl workflow::RunExecutor for Executor<'_> {
-    type Reservation = Box<vane_sync::pipeline::ReservedRun>;
+    type Reservation = Box<vane_library_adapter::pipeline::ReservedRun>;
     async fn reserve(
         &self,
         request: &Request,
@@ -339,11 +340,13 @@ impl workflow::RunExecutor for Executor<'_> {
             Ok(PathRequestAdmission::Reserved(run)) => Ok(workflow::Admission::Reserved(run)),
             Ok(PathRequestAdmission::Settled(_)) => Ok(workflow::Admission::Settled),
             Err(error) => Err(match error {
-                SyncError::Capacity(vane_jobs::capacity::AdmissionError::Closed) => Issue::Stopping,
-                SyncError::Capacity(_) => Issue::Capacity,
-                SyncError::TaskBusy(_) => Issue::Busy,
-                SyncError::CoolingDown(_) => Issue::RateLimited,
-                SyncError::TaskDisabled(_) | SyncError::TaskRetired(_) => Issue::Disabled,
+                AdapterError::Capacity(vane_jobs::capacity::AdmissionError::Closed) => {
+                    Issue::Stopping
+                }
+                AdapterError::Capacity(_) => Issue::Capacity,
+                AdapterError::TaskBusy(_) => Issue::Busy,
+                AdapterError::CoolingDown(_) => Issue::RateLimited,
+                AdapterError::TaskDisabled(_) | AdapterError::TaskRetired(_) => Issue::Disabled,
                 _ => Issue::CloudUnavailable,
             }),
         }
@@ -360,7 +363,7 @@ impl workflow::RunExecutor for Executor<'_> {
             let outcome = run.run().await;
             if outcome
                 .as_ref()
-                .is_ok_and(|out| matches!(out, vane_sync::RunOutcome::PausedCooldown(_)))
+                .is_ok_and(|out| matches!(out, vane_library_adapter::RunOutcome::PausedCooldown(_)))
             {
                 return;
             }
@@ -459,7 +462,7 @@ mod verification_tests {
                 directory_verification_error(OrchestrationError::Driver(DriverError::Upstream {
                     code: 503,
                     message: "private-provider-text".into(),
-                    kind,
+                    kind
                 })),
                 Error::Unavailable
             );

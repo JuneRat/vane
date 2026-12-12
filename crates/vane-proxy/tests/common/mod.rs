@@ -1,7 +1,7 @@
-//! Shared fixtures for the proxy integration tests (test-only: helpers may unwrap).
-
 #![cfg(test)]
 #![allow(dead_code)]
+//! Shared fixtures for the proxy integration tests (test-only: helpers may unwrap).
+
 use vane_media::{PathPrefixMapping, ServerKind};
 
 use std::{collections::HashSet, net::IpAddr, sync::Arc};

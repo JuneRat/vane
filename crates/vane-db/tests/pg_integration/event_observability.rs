@@ -1,5 +1,6 @@
 use super::*;
-use vane_core::enums::EventIssue;
+use vane_library::enums::EventIssue;
+
 use vane_db::repos::{
     alerts::{self, AlertKind},
     events,
@@ -107,34 +108,5 @@ async fn coverage_detection_survives_failed_disabled_and_first_time_sources_and_
         assert!(events::source(&pool, a.id()).await.unwrap().unwrap().coverage_gap, "recovered polling cannot erase an historical gap");
         events::acknowledge_gap(&pool, a.id()).await.unwrap();
         assert_eq!(events::mark_coverage_gaps(&pool).await.unwrap(), 0);
-    }).await;
-}
-
-#[tokio::test]
-#[ignore]
-async fn observability_upgrade_preserves_old_sources_and_initializes_coverage_clock() {
-    if database_url().is_none() {
-        return;
-    }
-    with_scratch_database(|pool| async move {
-        sqlx::migrate::Migrator {
-            migrations: std::borrow::Cow::Owned(vane_db::MIGRATOR.iter().filter(|m| m.version < 14).cloned().collect()),
-            ignore_missing: false, locking: true, no_tx: false,
-        }.run(&pool).await.unwrap();
-        let a = legacy_account(&pool, &key()).await;
-        let b = legacy_account(&pool, &key()).await;
-        for (id, complete) in [(a.id(), true), (b.id(), false)] {
-            sqlx::query("INSERT INTO account_event_sources(account_id,cookie_enc,created_at,last_success_at) VALUES($1,$2,NOW()-INTERVAL '48 hours',CASE WHEN $3 THEN NOW()-INTERVAL '25 hours' ELSE NULL END)")
-                .bind(id.as_uuid()).bind(b"preserved-envelope".as_slice()).bind(complete).execute(&pool).await.unwrap();
-        }
-        migrate(&pool).await.unwrap();
-        migrate(&pool).await.unwrap();
-        assert_eq!(events::mark_coverage_gaps(&pool).await.unwrap(), 2);
-        for id in [a.id(), b.id()] {
-            let s = events::source(&pool, id).await.unwrap().unwrap();
-            assert_eq!(s.cookie_enc, b"preserved-envelope");
-            assert_eq!(s.generation, 1);
-            assert!(s.enabled && s.coverage_gap);
-        }
     }).await;
 }

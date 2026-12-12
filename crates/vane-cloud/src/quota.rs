@@ -498,8 +498,7 @@ impl Breaker {
             "state": match self.state {
                 BreakerState::Closed => "closed",
                 BreakerState::Open => "open",
-                BreakerState::HalfOpen => "half_open",
-            },
+                BreakerState::HalfOpen => "half_open"},
             "open_for_secs": self
                 .open_until
                 .map(|u| u.saturating_sub(now).as_secs_f64()),
@@ -507,8 +506,7 @@ impl Breaker {
             "effective_factor": self.effective_factor(now),
             "recovery_secs": self
                 .recovery_started
-                .map(|s| now.saturating_sub(s).as_secs_f64()),
-        })
+                .map(|s| now.saturating_sub(s).as_secs_f64())})
     }
 }
 
@@ -1372,9 +1370,7 @@ fn snapshot_json(a: &Acct, now: Duration) -> Value {
         "last_p0_at_secs": a.last_p0.map(|t| t.as_secs_f64()),
         "breakers": {
             "sync": a.sync.json(now),
-            "playback": a.playback.json(now),
-        },
-    })
+            "playback": a.playback.json(now)}})
 }
 
 #[cfg(test)]

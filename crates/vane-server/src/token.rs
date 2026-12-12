@@ -4,11 +4,12 @@ use async_trait::async_trait;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use vane_cloud::credentials::{CredentialStore, Credentials};
+use vane_cloud::enums::AccountStatus;
 use vane_cloud::{
     account::{AccountError, AccountResult},
     token::{RefreshControl, RefreshLease},
 };
-use vane_core::{enums::AccountStatus, ids::AccountId};
+use vane_core::ids::AccountId;
 use vane_db::{LockDomain, PgAdvisoryLockGuard, PgLockManager};
 use vane_drivers::DriverRegistry;
 mod recovery;
@@ -158,7 +159,7 @@ impl TokenOrchestrator {
         &self,
         account: AccountId,
         lease: Arc<vane_cloud::token::RecoveryLease>,
-        worker: &vane_sync::fsops::BlockingFs,
+        worker: &vane_library_adapter::fsops::BlockingFs,
     ) -> vane_cloud::recovery_journal::Result<vane_cloud::recovery_journal::Observation> {
         use vane_cloud::recovery_journal::Error;
         let expected = self.pending_record(account).ok_or(Error::Missing)?;
@@ -173,7 +174,7 @@ impl TokenOrchestrator {
     }
     pub(crate) async fn verify_current_journal(
         &self,
-        worker: &vane_sync::fsops::BlockingFs,
+        worker: &vane_library_adapter::fsops::BlockingFs,
         catalogue: vane_cloud::recovery_journal::Catalogue,
     ) -> Result<vane_cloud::recovery_journal::DirectoryIdentity, RecoveryError> {
         let service = self.inner.clone();
@@ -200,7 +201,7 @@ impl TokenOrchestrator {
         catalogue: vane_cloud::recovery_journal::Catalogue,
         preparation: vane_cloud::recovery_journal::disposition::Preparation,
         lease: Arc<vane_cloud::token::RecoveryLease>,
-        worker: &vane_sync::fsops::BlockingFs,
+        worker: &vane_library_adapter::fsops::BlockingFs,
     ) -> vane_cloud::recovery_journal::Result<vane_cloud::recovery_journal::disposition::Layout>
     {
         let journal = self
@@ -226,7 +227,7 @@ impl TokenOrchestrator {
         catalogue: vane_cloud::recovery_journal::Catalogue,
         attempt: vane_cloud::recovery_journal::disposition::Attempt,
         lease: Arc<vane_cloud::token::RecoveryLease>,
-        reservation: vane_sync::fsops::BlockingFsPermit,
+        reservation: vane_library_adapter::fsops::BlockingFsPermit,
     ) -> vane_cloud::recovery_journal::Result<()> {
         let journal = self
             .journal
@@ -255,7 +256,7 @@ impl TokenOrchestrator {
         catalogue: vane_cloud::recovery_journal::Catalogue,
         preparation: vane_cloud::recovery_journal::disposition::Preparation,
         lease: Arc<vane_cloud::token::RecoveryLease>,
-        reservation: vane_sync::fsops::BlockingFsPermit,
+        reservation: vane_library_adapter::fsops::BlockingFsPermit,
     ) -> vane_cloud::recovery_journal::Result<()> {
         let journal = self
             .journal
@@ -280,7 +281,7 @@ impl TokenOrchestrator {
         catalogue: vane_cloud::recovery_journal::Catalogue,
         protocol: vane_cloud::recovery_journal::disposition::Protocol,
         lease: Arc<vane_cloud::token::RecoveryLease>,
-        worker: &vane_sync::fsops::BlockingFs,
+        worker: &vane_library_adapter::fsops::BlockingFs,
     ) -> vane_cloud::recovery_journal::Result<()> {
         let journal = self
             .journal
@@ -341,29 +342,32 @@ pub fn verify_journal_readonly_with_catalogue(
 }
 
 #[async_trait]
-impl vane_sync::CredentialSource for TokenOrchestrator {
-    async fn load(&self, account_id: AccountId) -> vane_sync::Result<Credentials> {
+impl vane_library_adapter::CredentialSource for TokenOrchestrator {
+    async fn load(&self, account_id: AccountId) -> vane_library_adapter::Result<Credentials> {
         self.inner
             .load(account_id)
             .await
-            .map_err(|e| vane_sync::SyncError::Credentials(e.to_string()))
+            .map_err(|e| vane_library_adapter::AdapterError::Credentials(e.to_string()))
     }
 
     async fn refresh_rejected(
         &self,
         account_id: AccountId,
         rejected: &Credentials,
-    ) -> vane_sync::Result<Credentials> {
+    ) -> vane_library_adapter::Result<Credentials> {
         self.inner
             .refresh_rejected(account_id, rejected)
             .await
-            .map_err(|e| vane_sync::SyncError::Credentials(e.to_string()))
+            .map_err(|e| vane_library_adapter::AdapterError::Credentials(e.to_string()))
     }
 
-    async fn mark_reauth_required(&self, account_id: AccountId) -> vane_sync::Result<()> {
+    async fn mark_reauth_required(
+        &self,
+        account_id: AccountId,
+    ) -> vane_library_adapter::Result<()> {
         self.directory
             .set_status(account_id, AccountStatus::ReauthRequired)
             .await
-            .map_err(|e| vane_sync::SyncError::Credentials(e.to_string()))
+            .map_err(|e| vane_library_adapter::AdapterError::Credentials(e.to_string()))
     }
 }

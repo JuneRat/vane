@@ -83,7 +83,7 @@ pub(super) fn selection(ids: Option<Vec<Uuid>>) -> ApiResult<ApprovalSelection> 
 pub(super) async fn pending_approve(
     State(state): State<Arc<AdminState>>,
     Json(body): Json<ApprovalRequest>,
-) -> ApiResult<Json<vane_sync::ApprovalReport>> {
+) -> ApiResult<Json<vane_library_adapter::ApprovalReport>> {
     let task_id = TaskId::from_uuid(body.task_id);
     let report = state
         .app
@@ -104,7 +104,7 @@ pub(super) struct RejectRequest {
 pub(super) async fn pending_reject(
     State(state): State<Arc<AdminState>>,
     Json(body): Json<RejectRequest>,
-) -> ApiResult<Json<vane_sync::ApprovalReport>> {
+) -> ApiResult<Json<vane_library_adapter::ApprovalReport>> {
     let report = state
         .app
         .engine

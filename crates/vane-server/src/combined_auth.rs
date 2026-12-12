@@ -364,11 +364,10 @@ async fn run(app: Arc<App>, session: Shared, initial: bool, interval: Duration) 
         authorize(&app, &session).await
     };
     let result = tokio::select! {
-        biased;
-        _=cancel.changed()=>return,
-        _=tokio::time::sleep_until(deadline.into())=>{lock(&session).stop(State::Expired);return;},
-        result=work=>result,
-    };
+    biased;
+    _=cancel.changed()=>return,
+    _=tokio::time::sleep_until(deadline.into())=>{lock(&session).stop(State::Expired);return;},
+    result=work=>result};
     if let Err(error) = result {
         fail(&session, error);
         return;
@@ -450,7 +449,7 @@ async fn prepare(app: &App, session: &Shared) -> Result<(), Failure> {
     {
         Some(user) => user,
         None => {
-            // Legacy accounts with no identity pin require a current, successful
+            // Unverified accounts require a current, successful
             // OpenAPI probe. An alias or a previously unverified Cookie is not evidence.
             let (credentials, token_version) = app
                 .tokens

@@ -3,7 +3,8 @@
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
-use vane_core::enums::{AccountStatus, EventIssue, PendingDeleteResolution};
+use vane_cloud::enums::AccountStatus;
+use vane_library::enums::{EventIssue, PendingDeleteResolution};
 
 use crate::error::Result;
 

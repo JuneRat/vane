@@ -4,10 +4,8 @@ use serde_json::Value;
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use uuid::Uuid;
-use vane_core::{
-    enums::{EventIssue, SyncRunMode, SyncRunStatus},
-    ids::{AccountId, TaskId},
-};
+use vane_core::ids::{AccountId, TaskId};
+use vane_library::enums::{EventIssue, SyncRunMode, SyncRunStatus};
 
 #[derive(sqlx::FromRow)]
 pub struct Source {

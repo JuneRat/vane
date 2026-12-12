@@ -1,8 +1,9 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! `vane-server` against PostgreSQL 18: the real `PgManagedLookup`
 //! fail-closed rule, `PgAccountDirectory` writes and the token orchestrator on
 //! `PgCredentialStore` with the cross-process advisory lock. `#[ignore]`;
 //! CI runs them with `VANE_TEST_DATABASE_URL`.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+use vane_cloud::enums::AccountStatus;
 
 #[path = "pg_server/authorization.rs"]
 mod authorization;
@@ -19,7 +20,7 @@ use sqlx::PgPool;
 use vane_cloud::account::Account;
 use vane_core::{
     crypto::MasterKey,
-    enums::{AccountStatus, DriverKind},
+    enums::DriverKind,
     ids::{AccountId, PlayKey, TaskId},
 };
 use vane_db::{
@@ -29,12 +30,12 @@ use vane_db::{
     rows::MediaFileRow,
 };
 use vane_drivers::{DriverRegistry, StorageDriver};
+use vane_library_adapter::{QuotaGovernor, SystemClock};
 use vane_proxy::{LinkResolver, ResolveError, ResolveRequest};
 use vane_server::{
     AccountDirectory, DirectLinkResolver, OrchestratorConfig, PgAccountDirectory, PgManagedLookup,
     ResolverConfig, TokenOrchestrator,
 };
-use vane_sync::{QuotaGovernor, SystemClock};
 
 async fn pool() -> Option<PgPool> {
     let Ok(url) = std::env::var("VANE_TEST_DATABASE_URL") else {

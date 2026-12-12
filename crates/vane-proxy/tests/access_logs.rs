@@ -1,6 +1,6 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 //! Exercise the real routers and capture formatted events, including rejection
 //! paths. The subscriber follows each future without changing global logging.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
 

@@ -61,7 +61,7 @@ pub(super) async fn intent(
 }
 pub(super) fn owned(fx: &Fixture, file: &MediaFile) -> Vec<u8> {
     let p = fx.app.engine.policy();
-    match vane_library::materialize::fingerprint_for_row::<vane_sync::SyncError>(
+    match vane_library::materialize::fingerprint_for_row::<vane_library_adapter::AdapterError>(
         &MaterializationPolicy {
             internal_base: p.internal_base.clone(),
             internal_base_aliases: p.internal_base_aliases.clone(),
@@ -439,7 +439,7 @@ async fn local_intent_checks_sha1_terminal_symlinks_and_missing_parent_identitie
         .unwrap();
         assert!(
             intents::verify_restore(&pool).await.is_err(),
-            "0035 cannot silently fall back to a legacy schema"
+            "missing current disposition table must be rejected"
         );
         fx.app.shutdown(Duration::from_secs(2)).await;
     })

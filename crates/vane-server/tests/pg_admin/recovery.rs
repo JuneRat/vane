@@ -155,14 +155,16 @@ async fn recovery_holds_survive_restart_and_gate_direct_workers_and_http() {
                 .engine
                 .run_task(
                     task,
-                    vane_sync::RunOptions {
+                    vane_library_adapter::RunOptions {
                         force: true,
                         mode: SyncRunMode::Incremental,
                         ..Default::default()
                     }
                 )
                 .await,
-            Err(vane_sync::SyncError::Db(vane_db::DbError::RecoveryHeld))
+            Err(vane_library_adapter::AdapterError::Db(
+                vane_db::DbError::RecoveryHeld
+            ))
         ));
         assert!(matches!(
             vane_server::organizer_execution::prepare_live(
@@ -200,12 +202,9 @@ async fn recovery_holds_survive_restart_and_gate_direct_workers_and_http() {
         assert!(fx.storage.listing_calls.lock().unwrap().is_empty());
         assert!(fx.storage.flat_calls.lock().unwrap().is_empty());
         assert_eq!(fx.storage.refresh_calls(), 0);
-        fx.env
-            .set("VANE_WEBHOOK_SECRET", "recovery-webhook-test-only");
-        fx.app.reload_config().unwrap();
         for (url, expected) in [
             ("/api/v1/library/requests", 401),
-            ("/api/v1/sync/trigger-path", 410),
+            ("/api/v1/sync/trigger-path", 404),
         ] {
             assert_eq!(
                 admin_call(
@@ -230,7 +229,7 @@ async fn recovery_holds_survive_restart_and_gate_direct_workers_and_http() {
             )
             .await
             .0,
-            410
+            404
         );
         assert_eq!(
             admin_call(
@@ -603,7 +602,7 @@ async fn recovery_resets_absence_grace_atomically_but_preserves_observation_hist
         requests::bind_run(&pool,&request).await.unwrap();
         sync_runs::finish(&pool,run.id,SyncRunStatus::Completed,None,&json!({}),None).await.unwrap();
         requests::update(&pool,id,State::Succeeded,None).await.unwrap();
-        let file:Uuid=sqlx::query_scalar("INSERT INTO media_files(task_id,account_id,driver_kind,file_id,file_category,remote_rel_path,size_bytes,status,missing_scans,last_missing_run_seq) VALUES($1,$2,'OPEN115','100','VIDEO','Movie.mkv',1,'ACTIVE',2,1) RETURNING id")
+        let file:Uuid=sqlx::query_scalar("INSERT INTO media_files(task_id,account_id,driver_kind,file_id,file_category,remote_rel_path,size_bytes,status) VALUES($1,$2,'OPEN115','100','VIDEO','Movie.mkv',1,'ACTIVE') RETURNING id")
             .bind(task.as_uuid()).bind(account.as_uuid()).fetch_one(&pool).await.unwrap();
         sqlx::query("INSERT INTO library_missing(media_file_id,binding_generation,first_missing_at,last_observation_id,observations) VALUES($1,$2,now()-interval '3 days',$3,2)")
             .bind(file).bind(generation).bind(id).execute(&pool).await.unwrap();
@@ -615,14 +614,14 @@ async fn recovery_resets_absence_grace_atomically_but_preserves_observation_hist
         sqlx::raw_sql("CREATE FUNCTION reject_recovery_release() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NOT NEW.held THEN RAISE EXCEPTION 'fixture'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_recovery_release BEFORE UPDATE ON recovery_admission FOR EACH ROW EXECUTE FUNCTION reject_recovery_release()").execute(&pool).await.unwrap();
         assert_eq!(admin_call(fx.app.clone(),"POST","/api/v1/recovery/admit",Some(TOKEN),Some(confirmation(&good))).await.0,409);
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM library_missing").fetch_one(&pool).await.unwrap(),1);
-        assert_eq!(sqlx::query_scalar::<_,i32>("SELECT missing_scans FROM media_files WHERE id=$1").bind(file).fetch_one(&pool).await.unwrap(),2);
+
         sqlx::query("DROP TRIGGER reject_recovery_release ON recovery_admission").execute(&pool).await.unwrap();
         assert_eq!(admin_call(fx.app.clone(),"POST","/api/v1/recovery/admit",Some(TOKEN),Some(confirmation(&good))).await.0,204);
         assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM library_missing").fetch_one(&pool).await.unwrap(),0);
-        assert_eq!(sqlx::query_as::<_,(i32,i64,i64)>("SELECT missing_scans,last_missing_run_seq,row_version FROM media_files WHERE id=$1").bind(file).fetch_one(&pool).await.unwrap(),(0,0,2));
+
         assert_eq!(observations::get(&pool,id).await.unwrap().unwrap().state,"complete");
         let evidence:serde_json::Value=sqlx::query_scalar("SELECT evidence FROM recovery_admission_audit WHERE action='admitted'").fetch_one(&pool).await.unwrap();
-        assert_eq!(evidence["reset_library_missing"],1);assert_eq!(evidence["reset_legacy_missing"],1);
+        assert_eq!(evidence["reset_library_missing"],1);assert!(evidence.get("reset_legacy_missing").is_none());
         recovery::verify_restore(&pool).await.unwrap();
         fx.app.shutdown(Duration::from_secs(2)).await;
     }).await;

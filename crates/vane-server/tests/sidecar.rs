@@ -17,6 +17,7 @@ use vane_core::{
     strm::InternalBase,
 };
 use vane_drivers::{DriverRegistry, StorageDriver};
+use vane_library_adapter::{ManualClock, QuotaGovernor};
 use vane_proxy::{
     LinkResolver, MediaServerRoute, ProxyConfig, ProxyState, ResolveError, ResolveRequest,
     ServerTable,
@@ -25,7 +26,6 @@ use vane_server::{
     DirectLinkResolver, OrchestratorConfig, ResolverConfig, TokenOrchestrator,
     sidecar::{CoreSidecar, PendingPlaybacks, RemoteLinkResolver, Snapshot, SnapshotSync},
 };
-use vane_sync::{ManualClock, QuotaGovernor};
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{header, method, path},
@@ -279,8 +279,7 @@ async fn resolve_version_mismatch_never_retries_with_legacy_scope() {
     Mock::given(method("POST"))
         .and(path("/internal/v1/proxy/resolve"))
         .and(wiremock::matchers::body_partial_json(serde_json::json!({
-            "version": 2, "media_server_id": server.as_uuid(),
-        })))
+            "version": 2, "media_server_id": server.as_uuid()})))
         .respond_with(ResponseTemplate::new(422))
         .expect(1)
         .mount(&core)

@@ -208,7 +208,6 @@ const managedFile = (id, fields = {}) => ({
   remote_mtime: null,
   last_seen_at: "2026-12-03T00:00:00Z",
   row_version: "9007199254740993",
-  missing_scans: 0,
   delete_protected: false,
   can_retry: true,
   can_rebuild_strm: true,
@@ -494,25 +493,25 @@ test("login exchanges session, restores on reload, logs out and never persists t
   await page.getByRole("heading", { name: "登录控制面", exact: true }).waitFor();
 });
 
-test("6-section navigation, Storage hub tabs, legacy routes and Cmd+K palette work cleanly", async (t) => {
+test("6-section navigation, Storage hub tabs, current routes and Cmd+K palette work cleanly", async (t) => {
   const page = await consolePage(t);
   const navButtons = await page.locator("nav[aria-label='主导航'] button").allTextContents();
   assert.equal(navButtons.length, 6);
 
-  // Legacy hash route compatibility including #/accounts, #/accounts/:id/offline, #/downloads, #/settings/drivers
-  for (const [legacy, expectedHeading] of [
-    ["accounts", "已接入的存储源"],
-    ["accounts/acct/offline", "目标存储源"],
-    ["downloads", "目标存储源"],
-    ["settings/drivers", "存储驱动配置"],
-    ["servers", "媒体服务器实例"],
-    ["playback", "近期播放失败诊断"],
-    ["files", "托管文件管理"],
-    ["runs", "运行历史"],
-    ["logs", "实时服务与播放日志"],
-    ["operations/diagnostics", "部署与播放自检"],
+  // Current workspace routes are the only navigation entrypoints.
+  for (const [route, expectedHeading] of [
+    ["storage/sources", "已接入的存储源"],
+    ["storage/downloads/acct", "目标存储源"],
+    ["storage/downloads", "目标存储源"],
+    ["storage/drivers", "存储驱动配置"],
+    ["media/servers", "媒体服务器实例"],
+    ["media/diagnostics", "近期播放失败诊断"],
+    ["activity/files", "托管文件管理"],
+    ["activity/runs", "运行历史"],
+    ["activity/logs", "实时服务与播放日志"],
+    ["settings/diagnostics", "部署与播放自检"],
   ]) {
-    await go(page, legacy);
+    await go(page, route);
     await page.getByRole("heading", { name: expectedHeading }).waitFor();
   }
 

@@ -1,14 +1,12 @@
 //! Checked observations of encrypted rotation logs. This review never replays them.
+use crate::enums::AccountStatus;
 use crate::{
     account::AccountInfo,
     recovery_authorization::{Authorization, AuthorizationSnapshot, valid_digest},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use vane_core::{
-    enums::{AccountStatus, DriverKind},
-    ids::AccountId,
-};
+use vane_core::{enums::DriverKind, ids::AccountId};
 
 pub mod catalogue;
 pub mod disposition;

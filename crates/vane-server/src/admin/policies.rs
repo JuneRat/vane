@@ -85,13 +85,11 @@ pub(super) async fn get(State(state): State<Arc<AdminState>>) -> ApiResult<Respo
     let proxies: Vec<_> = state.app.nodes.active().into_iter().map(|node| serde_json::json!({
         "node_id":node.node_id,
         "applied":core_applied && etag.is_some() && node.applied_snapshot_etag == etag,
-        "last_seen_at":node.last_seen_at.format(&time::format_description::well_known::Rfc3339).ok(),
-    })).collect();
+        "last_seen_at":node.last_seen_at.format(&time::format_description::well_known::Rfc3339).ok()})).collect();
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(serde_json::json!({
         "revision":stored.revision.to_string(),
         "notifications":setting(&stored, PolicyKind::Notifications, NotificationView {
-            enabled:notification.enabled(), format:notification.format(), url_configured:notification.url().is_some(), recipient_configured:notification.recipient().is_some(),
-        }),
+            enabled:notification.enabled(), format:notification.format(), url_configured:notification.url().is_some(), recipient_configured:notification.recipient().is_some()}),
         "playback_rules":setting(&stored, PolicyKind::PlaybackRules, effective.playback_rules.rules()),
         "direct_link_rewrites":setting(&stored, PolicyKind::DirectLinkRewrites, effective.direct_link_rewrites.rules()),
         "retention":setting(&stored, PolicyKind::Retention, RetentionInput { days:effective.sync_runs_retention_days,count:effective.sync_runs_retention_count }),
@@ -100,8 +98,7 @@ pub(super) async fn get(State(state): State<Arc<AdminState>>) -> ApiResult<Respo
         "cloud_usage":state.app.traffic.snapshot(),
         "refresh_pending":refresh_pending,
         "organizer_backlog":{"used":unfinished,"limit":effective.resources.params().organizer_unfinished},
-        "effect":{"core_applied":core_applied,"core_revision":core_revision.to_string(),"proxies":proxies},
-    }))).into_response())
+        "effect":{"core_applied":core_applied,"core_revision":core_revision.to_string(),"proxies":proxies}}))).into_response())
 }
 
 #[derive(Default)]

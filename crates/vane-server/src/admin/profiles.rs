@@ -4,7 +4,7 @@ use crate::{AccountDirectory, PgAccountDirectory};
 use std::time::Instant;
 use vane_core::enums::QuotaClass;
 use vane_drivers::UserInfo;
-use vane_sync::Channel;
+use vane_library_adapter::Channel;
 
 pub(crate) struct Profiles {
     entries: moka::future::Cache<(AccountId, i64), Arc<tokio::sync::Mutex<Cached>>>,
@@ -138,7 +138,7 @@ async fn read(app: &App, id: AccountId, refresh: bool) -> ApiResult<Response> {
         .await;
         match result {
             Ok(user) => {
-                // Best-effort identity pin for legacy accounts; a concurrent
+                // Pin the current verified identity; a concurrent
                 // Token rotation rejects this old version without overwriting identity.
                 if row.driver_kind == DriverKind::Open115.as_str() {
                     let _ = vane_db::repos::account_auth::bind_identity(

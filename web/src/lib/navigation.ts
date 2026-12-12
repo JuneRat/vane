@@ -51,10 +51,7 @@ export const navTitles: Record<NavSection, string> = {
   settings: "系统设置",
 };
 
-/**
- * Resolves both canonical routes and legacy hash routes so existing
- * bookmarks, alerts, and deep links keep working seamlessly.
- */
+/** Resolves the current workspace routes. */
 export function resolveRoute(route: {
   page: string;
   id?: string;
@@ -93,26 +90,6 @@ export function resolveRoute(route: {
         itemId: route.section,
       };
     }
-    case "accounts":
-      if (route.id && route.section === "offline") {
-        return {
-          nav: "storage",
-          sub: "downloads",
-          itemId: route.id,
-        };
-      }
-      return {
-        nav: "storage",
-        sub: "sources",
-        itemId: route.id,
-        accountSection: route.section || "overview",
-      };
-    case "downloads":
-      return {
-        nav: "storage",
-        sub: "downloads",
-        itemId: route.id,
-      };
     case "media": {
       const sub =
         route.id === "diagnostics" || route.id === "rules"
@@ -126,10 +103,6 @@ export function resolveRoute(route: {
             : undefined;
       return { nav: "media", sub, itemId };
     }
-    case "servers":
-      return { nav: "media", sub: "servers", itemId: route.id };
-    case "playback":
-      return { nav: "media", sub: "diagnostics" };
     case "activity": {
       const sub =
         route.id && ["runs", "files", "approvals", "logs"].includes(route.id)
@@ -137,18 +110,7 @@ export function resolveRoute(route: {
           : "runs";
       return { nav: "activity", sub };
     }
-    case "runs":
-      return { nav: "activity", sub: "runs" };
-    case "files":
-      return { nav: "activity", sub: "files" };
-    case "approvals":
-      return { nav: "activity", sub: "approvals" };
-    case "logs":
-      return { nav: "activity", sub: "logs" };
     case "settings": {
-      if (route.id === "drivers") {
-        return { nav: "storage", sub: "drivers" };
-      }
       const valid = [
         "notifications",
         "retention",
@@ -161,13 +123,6 @@ export function resolveRoute(route: {
       return {
         nav: "settings",
         sub: route.id && valid.includes(route.id) ? route.id : "notifications",
-      };
-    }
-    case "operations": {
-      const valid = ["diagnostics", "webhook", "nodes", "reference"];
-      return {
-        nav: "settings",
-        sub: route.id && valid.includes(route.id) ? route.id : "diagnostics",
       };
     }
     default:

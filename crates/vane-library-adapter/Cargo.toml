@@ -1,0 +1,63 @@
+[package]
+name = "vane-library-adapter"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+# Shared cloud owns account quota and credential orchestration. Filesystem primitives are
+# rustix (safe `openat` / `renameat_with(NOREPLACE)` / `unlinkat`, no unsafe);
+# quota.rs re-exports the cloud governor; HTTP is reqwest with rustls and no redirects.
+[features]
+# Low-level execution fixtures; production producers use library requests.
+test-hooks = []
+
+[dependencies]
+vane-jobs = { path = "../vane-jobs" }
+vane-library = { path = "../vane-library" }
+vane-cloud = { path = "../vane-cloud" }
+vane-core = { path = "../vane-core" }
+vane-db = { path = "../vane-db" }
+vane-drivers = { path = "../vane-drivers" }
+async-trait = "0.1"
+sqlx = { version = "0.8", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls-ring",
+    "postgres",
+    "uuid",
+    "time",
+    "json",
+] }
+arc-swap = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+rustix = { version = "1", default-features = false, features = ["std", "fs"] }
+rand = "0.9"
+reqwest = { version = "0.12", default-features = false, features = [
+    "rustls-tls-webpki-roots",
+    "stream",
+] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+time = { version = "0.3", features = ["std", "formatting", "parsing"] }
+uuid = { version = "1", features = ["v7", "serde"] }
+tracing = "0.1"
+
+[dev-dependencies]
+vane-library-adapter = { path = ".", features = ["test-hooks"] }
+sha1 = "0.10"
+wiremock = "0.6"
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "test-util",
+    "time",
+    "sync",
+    "net",
+] }
+tempfile = "3"
+# `geteuid` for permission-based tests (root bypasses file modes).
+rustix = { version = "1", default-features = false, features = ["std", "process"] }
+
+[lints]
+workspace = true

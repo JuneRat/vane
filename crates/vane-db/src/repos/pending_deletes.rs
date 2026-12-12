@@ -3,10 +3,8 @@
 use sqlx::{PgPool, Postgres};
 use time::OffsetDateTime;
 use uuid::Uuid;
-use vane_core::{
-    enums::PendingDeleteResolution,
-    ids::{MediaFileId, PendingDeleteId, TaskId},
-};
+use vane_core::ids::{MediaFileId, PendingDeleteId, TaskId};
+use vane_library::enums::PendingDeleteResolution;
 use vane_library::{
     entity::MediaFile,
     enums::{FileCategory, FileStatus},

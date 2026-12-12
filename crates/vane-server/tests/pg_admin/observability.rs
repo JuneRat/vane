@@ -2,7 +2,8 @@ use super::*;
 use http_body_util::BodyExt;
 use serde_json::json;
 use tower::ServiceExt;
-use vane_core::enums::EventIssue;
+use vane_library::enums::EventIssue;
+
 use vane_db::repos::{events, prewarm};
 
 async fn scrape(app: Arc<vane_server::App>) -> String {
@@ -48,7 +49,7 @@ async fn event_and_prewarm_metrics_are_scoped_secret_free_and_clear_when_queues_
         let empty_account = create_account(app, &format!("empty-{}", fx.tag)).await;
         let (empty_task, _) = create_task(app, empty_account, format!("{}/empty", fx.root()), None).await;
         set_listing(&fx.storage, vec![sfile("71", "one.mkv", 100*1024*1024, "obs71"), sfile("72", "two.mkv", 100*1024*1024, "obs72")]);
-        app.engine.run_scoped_full(task, "", vane_sync::RunOptions::default()).await.unwrap();
+        app.engine.run_scoped_full(task, "", vane_library_adapter::RunOptions::default()).await.unwrap();
         let (code, server) = admin_call(app.clone(), "POST", "/api/v1/media-servers", Some(TOKEN), Some(json!({
             "name":format!("observe-{}", fx.tag),"server_kind":"EMBY","upstream_url":"http://127.0.0.1:1",
             "api_key":"METRIC-SECRET-KEY","route_host":format!("{}.test",fx.tag)
@@ -61,7 +62,7 @@ async fn event_and_prewarm_metrics_are_scoped_secret_free_and_clear_when_queues_
             prewarm::enqueue_new(&pool, task, file.id().as_uuid()).await.unwrap();
         }
         sqlx::query("UPDATE task_prewarm SET manual_requested=TRUE,state=$2 WHERE task_id=$1")
-            .bind(task.as_uuid()).bind(json!({"status":"WAITING","checked":7,"warmed":3,"failed":1,"message":"METRIC-SECRET-ERROR"})).execute(&pool).await.unwrap();
+            .bind(task.as_uuid()).bind(json!({"status":"WAITING","checked":7,"warmed":3,"failed":1,"message":"METRIC-SECRET-ERROR","started_at":time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap()})).execute(&pool).await.unwrap();
         sqlx::query("UPDATE prewarm_targets SET created_at=NOW()-INTERVAL '30 minutes' WHERE task_id=$1")
             .bind(task.as_uuid()).execute(&pool).await.unwrap();
         events::save_cookie(&pool, account, b"METRIC-SECRET-COOKIE").await.unwrap();

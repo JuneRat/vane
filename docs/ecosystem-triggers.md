@@ -64,8 +64,6 @@ python3 deploy/trigger_path.py wait '<REQUEST_UUID>'
 
 ## 旧接口接入
 
-本地原型中的 `POST /api/v1/sync/trigger-path` 已退役，固定返回 `410 webhook_retired` 和新接口提示。它不读取 body、鉴权凭据或数据库，不分配请求/运行，也不续跑任何旧暂停工作；恢复保护期间同样返回迁移提示。没有 HTTP 重定向或共享密钥到新凭据的自动转换。
+2026-12-12 当前开发迁移已删除 `POST /api/v1/sync/trigger-path`，不再保留 410 兼容响应。`webhook_secret`、`VANE_WEBHOOK_SECRET` 和 `--webhook-secret` 均已移除。调用方必须使用上文的任务专用 Bearer token、持久 Idempotency-Key 和当前请求接口。
 
-旧版本的 `task_id/path/force` 模板和 `trigger_path.py --task-id ... --path ...` 命令须按上文迁入。新脚本拒绝旧参数，避免把原共享密钥或强制运行选项隐式带入受限请求。`webhook_secret`、`VANE_WEBHOOK_SECRET`、`--webhook-secret` 暂保留配置解析但不再授予访问，可从接入配置移除；新 token 仅保存在调用方配置与数据库摘要中。
-
-本批没有数据库迁移，也不转换或删除旧运行、检查点、凭据或受管文件。旧无请求的暂停运行继续阻止新请求执行，需管理员显式取消后提交新请求；新入口不能借旧运行实现续跑。已发布旧版本仍按[重设计前基线](reference/architecture-baseline.md#72-凭据加密密文信封与控制面鉴权)运行，必须配套更新服务、脚本、凭据和回调模板；不能向旧服务发送新契约后宣称持久受理。真实实例切换另按明确范围执行，本批仅进行隔离数据库与离线 HTTP 验证。
+原 task_id/path/force 模板须重新配置；无共享密钥到新凭据的自动转换，也不还原旧路径运行。旧接口和旧暂停行只属于对应提交的历史证据。当前开发库使用新空基线，不能将旧库的恢复资格当成新请求身份。

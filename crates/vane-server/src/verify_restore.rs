@@ -19,7 +19,10 @@ pub(super) async fn run() -> Result<(), &'static str> {
     let pool = vane_db::connect(&database)
         .await
         .map_err(|_| "cannot connect to the restored database")?;
-    let accounts = accounts::list_for_restore(&pool)
+    vane_db::pool::verify_schema(&pool)
+        .await
+        .map_err(|_| "unsupported database schema")?;
+    let accounts = accounts::list(&pool)
         .await
         .map_err(|_| "cannot read accounts")?;
     let servers = media_servers::list(&pool)
@@ -28,22 +31,14 @@ pub(super) async fn run() -> Result<(), &'static str> {
     let cookies = events::cookie_envelopes(&pool)
         .await
         .map_err(|_| "cannot read event source credentials")?;
-    let has_settings: bool =
-        sqlx::query_scalar("SELECT to_regclass('public.application_settings') IS NOT NULL")
-            .fetch_one(&pool)
-            .await
-            .map_err(|_| "cannot inspect restored settings")?;
-    let policies = if has_settings {
-        let mut conn = pool
-            .acquire()
-            .await
-            .map_err(|_| "cannot read restored settings")?;
-        settings::policies_in_tx(&mut conn)
-            .await
-            .map_err(|_| "cannot read restored settings")?
-    } else {
-        Vec::new()
-    };
+    let mut conn = pool
+        .acquire()
+        .await
+        .map_err(|_| "cannot read restored settings")?;
+    let policies = settings::policies_in_tx(&mut conn)
+        .await
+        .map_err(|_| "cannot read restored settings")?;
+    drop(conn);
     let notification_count = policies
         .iter()
         .filter(|row| row.kind == PolicyKind::Notifications)
@@ -102,16 +97,9 @@ pub(super) async fn run() -> Result<(), &'static str> {
     vane_db::repos::library_observations::verify_restore(&pool)
         .await
         .map_err(|_| "library observation recovery record is invalid")?;
-    let has_grants: bool =
-        sqlx::query_scalar("SELECT to_regclass('public.proxy_grants') IS NOT NULL")
-            .fetch_one(&pool)
-            .await
-            .map_err(|_| "proxy grant verification failed")?;
-    if has_grants {
-        vane_db::repos::proxy_grants::list(&pool)
-            .await
-            .map_err(|_| "proxy grant record is invalid")?;
-    }
+    vane_db::repos::proxy_grants::list(&pool)
+        .await
+        .map_err(|_| "proxy grant record is invalid")?;
     let organizer = organizer_recovery::verify(&pool)
         .await
         .map_err(|_| "organizer recovery record or binding is invalid")?;

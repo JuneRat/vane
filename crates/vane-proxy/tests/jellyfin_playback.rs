@@ -1,5 +1,5 @@
-//! Jellyfin client-facing PlaybackInfo and the authenticated stream it selects.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+//! Jellyfin client-facing PlaybackInfo and the authenticated stream it selects.
 use vane_media::ServerKind;
 
 mod common;

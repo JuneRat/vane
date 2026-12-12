@@ -6,7 +6,7 @@ use vane_library::{
     entity::MediaFile,
     enums::{FileCategory, FileStatus},
 };
-use vane_sync::{
+use vane_library_adapter::{
     materialize::{LocalFileState, inspect_local},
     repair::{RepairAction, RepairFile, RepairRequest},
 };
@@ -38,11 +38,10 @@ fn file_out(file: &MediaFile) -> serde_json::Value {
         "size_bytes": file.size_bytes().to_string(), "sha1": file.sha1().map(|v| v.as_str()),
         "remote_mtime": file.remote_mtime().map(rfc3339),
         "last_seen_at": rfc3339(file.last_seen_at()),
-        "row_version": file.row_version().to_string(), "missing_scans": file.missing_scans(),
+        "row_version": file.row_version().to_string(),
         "delete_protected": file.delete_protected(),
         "can_retry": !matches!(file.status(), FileStatus::Deleted | FileStatus::DeleteFrozen),
-        "can_rebuild_strm": file.status() == FileStatus::Active && file.category() == FileCategory::Video,
-    })
+        "can_rebuild_strm": file.status() == FileStatus::Active && file.category() == FileCategory::Video})
 }
 
 pub(super) async fn list(
@@ -136,7 +135,7 @@ pub(super) async fn detail(
                 let policy = app.engine.policy();
                 let (inspected, guard) = tokio::task::spawn_blocking(move || {
                     let _permit = permit;
-                    let result = vane_sync::RootDir::open(&root)
+                    let result = vane_library_adapter::RootDir::open(&root)
                         .map_or(LocalFileState::Unavailable, |root| {
                             inspect_local(&root, &file, &policy)
                         });
@@ -155,8 +154,7 @@ pub(super) async fn detail(
     Ok(Json(serde_json::json!({
         "file": output,
         "task": {"id": task.id().as_uuid(), "name": task.name(), "local_root": task.local_root().as_str(), "remote_root_path": task.remote_root_path().as_str()},
-        "local": {"state": local, "checked_at": rfc3339(OffsetDateTime::now_utc())},
-    })))
+        "local": {"state": local, "checked_at": rfc3339(OffsetDateTime::now_utc())}})))
 }
 
 #[derive(Deserialize)]
@@ -204,8 +202,7 @@ pub(super) async fn repair(
     if let Err(reserved) = state.app.runs.spawn_with(reserved, move |reserved| async move {
         match reserved.run().await {
             Ok(outcome) => tracing::info!(task = %task_id, status = ?outcome.report().status, "selected file repair finished"),
-            Err(_) => tracing::warn!(task = %task_id, "selected file repair failed; inspect run issues"),
-        }
+            Err(_) => tracing::warn!(task = %task_id, "selected file repair failed; inspect run issues")}
     }) {
         reserved.abandon().await?;
         return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "shutting_down", "server is shutting down"));

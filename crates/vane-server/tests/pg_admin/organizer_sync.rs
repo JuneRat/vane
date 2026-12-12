@@ -176,7 +176,7 @@ async fn organizer_claims_block_current_and_new_libraries_until_verified_complet
                 .engine
                 .reserve_fixed_path(task.id(), SyncRunId::generate(), "ABP-123", &directory)
                 .await,
-            Err(vane_sync::SyncError::TaskBusy(_))
+            Err(vane_library_adapter::AdapterError::TaskBusy(_))
         ));
         // Releasing session guards models a stopped process; persistent claims still fence sync.
         let mut stored = reservation.release().await.unwrap();
@@ -190,7 +190,7 @@ async fn organizer_claims_block_current_and_new_libraries_until_verified_complet
                 .engine
                 .reserve_fixed_path(task.id(), SyncRunId::generate(), "ABP-123", &directory)
                 .await,
-            Err(vane_sync::SyncError::TaskBusy(_))
+            Err(vane_library_adapter::AdapterError::TaskBusy(_))
         ));
         let later = SyncTask::create(
             "later-library",
@@ -484,8 +484,7 @@ async fn disabled_busy_cooling_and_failed_reads_wait_without_consuming_other_run
                 _ => {
                     let other=sync_runs::start(&pool,task.id(),SyncRunMode::Incremental,0,0).await.unwrap();
                     sync_runs::set_status(&pool,other.id,SyncRunStatus::PausedCooldown,None).await.unwrap();
-                },
-            }
+                }}
             dispatch_for_test(&fx.app,id).await.unwrap();
             let saved=handoffs::get(&pool,id).await.unwrap().unwrap();
             assert_eq!(saved.status,HandoffStatus::Pending);
@@ -545,17 +544,14 @@ async fn accepted_binding_change_retains_original_run_and_stops_automatic_recove
         assert!(matches!(
             fx.app
                 .engine
-                .try_reserve(
+                .reserve_fixed_path(
                     task.id(),
-                    vane_sync::RunOptions {
-                        mode: SyncRunMode::Incremental,
-                        force: true,
-                        ..Default::default()
-                    },
-                    None
+                    SyncRunId::generate(),
+                    &binding.relative_path,
+                    &FileId::new(&saved.handoff.directory().directory_id).unwrap(),
                 )
                 .await,
-            Err(vane_sync::SyncError::TaskBusy(_))
+            Err(vane_library_adapter::AdapterError::TaskBusy(_))
         ));
         sync_runs::set_status(
             &pool,
@@ -568,16 +564,14 @@ async fn accepted_binding_change_retains_original_run_and_stops_automatic_recove
         assert!(matches!(
             fx.app
                 .engine
-                .try_reserve(
+                .reserve_fixed_path(
                     task.id(),
-                    vane_sync::RunOptions {
-                        mode: SyncRunMode::Incremental,
-                        ..Default::default()
-                    },
-                    None
+                    SyncRunId::generate(),
+                    &binding.relative_path,
+                    &FileId::new(&saved.handoff.directory().directory_id).unwrap(),
                 )
                 .await,
-            Err(vane_sync::SyncError::TaskBusy(_))
+            Err(vane_library_adapter::AdapterError::TaskBusy(_))
         ));
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
