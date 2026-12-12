@@ -60,6 +60,7 @@ mod media_refresh;
 pub(crate) mod offline_quota;
 pub(crate) mod offline_tasks;
 mod organizer;
+mod organizer_naming;
 mod proxy_grants;
 mod recovery;
 pub(crate) use organizer::check_execution_roots;
@@ -385,6 +386,17 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         )
         .route("/api/v1/organizer/rules/{id}/plan", post(organizer::plan))
         .route("/api/v1/organizer/runs/{id}", get(organizer::run))
+        .route(
+            "/api/v1/organizer/runs/{id}/naming",
+            post(organizer_naming::edit).layer(axum::extract::DefaultBodyLimit::max(256 * 1024)),
+        )
+        .route(
+            "/api/v1/settings/organizer-ai",
+            get(organizer_naming::get_settings)
+                .put(organizer_naming::put_settings)
+                .delete(organizer_naming::delete_settings)
+                .layer(axum::extract::DefaultBodyLimit::max(16 * 1024)),
+        )
         .route(
             "/api/v1/organizer/runs/{id}/execute",
             post(organizer::execute),

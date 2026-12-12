@@ -367,7 +367,7 @@ pub(super) async fn verify_task(
     check.verify(conn).await
 }
 
-async fn locked<T>(
+pub(super) async fn locked<T>(
     app: &App,
     id: Uuid,
     work: impl std::future::Future<Output = ApiResult<T>>,
@@ -569,7 +569,7 @@ pub(super) async fn preview(
         .map_err(|e| ApiError::bad_request(e.to_string()))
 }
 
-fn plan_view(app: &App, id: Uuid, rule: Uuid, plan: &OrganizerPlan) -> Value {
+pub(super) fn plan_view(app: &App, id: Uuid, rule: Uuid, plan: &OrganizerPlan) -> Value {
     let mut supported = Vec::new();
     let mut blocked = BTreeMap::new();
     for item in plan
@@ -588,7 +588,7 @@ fn plan_view(app: &App, id: Uuid, rule: Uuid, plan: &OrganizerPlan) -> Value {
         }
     }
     json!({"run_id":id,"rule_id":rule,"execution":null,"mode":vane_organizer::enums::OrganizerRunMode::DryRun.as_str(),"status":vane_organizer::enums::OrganizerRunStatus::Planned.as_str(),"plan_hash":plan.hash(),"items":plan.items(),"cleanup_mode":plan.snapshot().config.cleanup_mode,
-        "execution_supported_item_ids":supported,"execution_block_reasons":blocked,"write_enabled":app.cfg().organizer_write_enabled})
+        "naming_groups":plan.naming_groups(),"naming_candidates":plan.snapshot().naming_candidates,"naming_issues":plan.snapshot().naming_issues,"ai_fallback_enabled":plan.snapshot().config.ai_fallback_enabled,"superseded_by":null,"execution_supported_item_ids":supported,"execution_block_reasons":blocked,"write_enabled":app.cfg().organizer_write_enabled})
 }
 
 pub(super) async fn plan(
@@ -661,6 +661,7 @@ pub(super) async fn plan(
                 ),
             )
             .map_err(|e| ApiError::bad_request(e.to_string()))?;
+        let plan = super::organizer_naming::enhance(&state.app, &plan).await?;
         // Resolve again outside a transaction, then commit against the registry snapshot.
         let after = IsolationCheck::resolve_with_wait(
             &state.app,
@@ -693,6 +694,7 @@ pub(super) async fn run(
         .ok_or_else(|| ApiError::not_found("rule"))?
         .rule()?;
     value["write_enabled"] = json!(state.app.cfg().organizer_write_enabled && current.runnable());
+    value["superseded_by"] = json!(repo::superseded_by(&state.app.pool, id).await?);
     value["execution"] =
         match vane_db::repos::organizer_executions::for_preview(&state.app.pool, id).await? {
             Some(stored) => execution_view(&state.app, &stored).await?,
@@ -717,6 +719,9 @@ pub(super) async fn execute(
         return Err(ApiError::bad_request("选中条目数量无效"));
     }
     let permit = organizer_admission(&state.app).await?;
+    if repo::superseded_by(&state.app.pool, id).await?.is_some() {
+        return Err(ApiError::conflict("此预演已被修改替代，请读取当前计划"));
+    }
     let (_, plan) = repo::get_plan(&state.app.pool, id)
         .await?
         .ok_or_else(|| ApiError::not_found("run"))?;
@@ -831,7 +836,7 @@ async fn execution_view(
     )
 }
 
-async fn organizer_admission(app: &App) -> ApiResult<vane_jobs::capacity::Permit> {
+pub(super) async fn organizer_admission(app: &App) -> ApiResult<vane_jobs::capacity::Permit> {
     vane_db::repos::recovery::require(&app.pool).await?;
     let wait = std::time::Duration::from_secs(app.cfg().resources.params().organizer_wait_secs);
     app.background

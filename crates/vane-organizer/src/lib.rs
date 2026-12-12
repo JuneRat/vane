@@ -16,6 +16,11 @@ pub use execution_service::{
     ExecutionServiceError, ExecutionStore, ExecutionWriteOutcome, ExecutionWriter,
 };
 mod model;
+mod naming;
+pub use naming::{
+    NamingBatchResult, NamingCandidate, NamingEvidence, NamingField, NamingGroup, NamingOrigin,
+    NamingProfile, NamingProvider,
+};
 mod observation;
 mod pipeline;
 pub use observation::{
@@ -85,3 +90,6 @@ pub const MAX_DEPTH: usize = 8;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod naming_tests;

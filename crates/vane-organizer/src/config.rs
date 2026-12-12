@@ -86,6 +86,10 @@ pub struct OrganizerRuleConfig {
     pub filename_pipeline: RenamePipeline,
     pub folder_fallback_to_directory: bool,
     pub cleanup_mode: CleanupMode,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub naming_profile: Option<super::NamingProfile>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub ai_fallback_enabled: bool,
 }
 
 impl Default for OrganizerRuleConfig {
@@ -147,6 +151,8 @@ impl Default for OrganizerRuleConfig {
             },
             folder_fallback_to_directory: true,
             cleanup_mode: CleanupMode::Keep,
+            naming_profile: None,
+            ai_fallback_enabled: false,
         }
     }
 }
@@ -201,4 +207,8 @@ pub(super) fn valid_name(value: &str) -> bool {
 
 pub(super) fn canonical_id(id: &str) -> bool {
     vane_core::ids::FileId::new(id).is_ok() && (id == "0" || !id.starts_with('0'))
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }

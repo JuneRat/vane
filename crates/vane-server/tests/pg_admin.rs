@@ -36,6 +36,8 @@ mod offline_task_cases;
 mod organizer_cases;
 #[path = "pg_admin/organizer_execution.rs"]
 mod organizer_execution_cases;
+#[path = "pg_admin/organizer_naming.rs"]
+mod organizer_naming_cases;
 #[cfg(feature = "organizer-probe")]
 #[path = "pg_admin/organizer_probe.rs"]
 mod organizer_probe_cases;

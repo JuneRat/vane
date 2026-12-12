@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { OrganizerNamingView } from "./OrganizerNamingView";
+import type { NamingEdit } from "./organizer";
 import { OrganizerTraceView } from "./OrganizerTraceView";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
@@ -6,8 +8,9 @@ import { Drawer } from "../../components/ui/Drawer";
 import { Input } from "../../components/ui/FormControls";
 import { organizerExecutionBlockReasons, organizerStatuses, type OrganizerItem, type OrganizerPlan } from "./organizer";
 
-export function OrganizerPlanView({ plan, selection = false, busy = false, onExecute }: { plan: OrganizerPlan; selection?: boolean; busy?: boolean; onExecute?: (ids: string[]) => void }) {
+export function OrganizerPlanView({ plan, selection = false, busy = false, onExecute, onNaming }: { plan: OrganizerPlan; selection?: boolean; busy?: boolean; onExecute?: (ids: string[]) => void; onNaming?: (edits: NamingEdit[], retry: boolean) => Promise<void> }) {
   const [selected, setSelected] = useState<string[]>([]);
+  const [namingDirty, setNamingDirty] = useState(false);
   const [detail, setDetail] = useState<OrganizerItem | null>(null);
   const ready = plan.items.filter((i) => i.status === "READY");
   const chosen = plan.items.filter((i) => selected.includes(i.item_id));
@@ -16,12 +19,13 @@ export function OrganizerPlanView({ plan, selection = false, busy = false, onExe
   return (
     <div className="space-y-3" aria-label="整理计划明细">
       <p className="text-xs text-muted">共 {plan.items.length} 项，预演就绪 {ready.length} 项，跳过 {plan.items.length - ready.length} 项。{selection && `满足执行条件 ${ready.filter((i) => supported(i.item_id)).length} 项。`}</p>
+      {onNaming && <OrganizerNamingView plan={plan} busy={busy} onNaming={onNaming} onDirtyChange={setNamingDirty} />}
       {!plan.items.length && <p className="py-4 text-sm text-muted">收件箱中没有可整理的视频或下载目录。</p>}
       {plan.items.map((item) => (
         <section key={item.item_id} className="min-w-0 space-y-2 rounded-lg border border-line p-3">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <label className="flex min-w-0 items-start gap-2 text-sm text-ink">
-              {selection && <Input type="checkbox" aria-label={`选择 ${item.source.source_name}`} checked={selected.includes(item.item_id)} disabled={busy || !!plan.execution || item.status !== "READY"} onChange={(e) => setSelected((ids) => e.target.checked ? [...ids, item.item_id] : ids.filter((id) => id !== item.item_id))} />}
+              {selection && <Input type="checkbox" aria-label={`选择 ${item.source.source_name}`} checked={selected.includes(item.item_id)} disabled={busy || !!plan.execution || !!plan.superseded_by || item.status !== "READY"} onChange={(e) => setSelected((ids) => e.target.checked ? [...ids, item.item_id] : ids.filter((id) => id !== item.item_id))} />}
               <span className="wrap-anywhere font-medium">{item.source.source_name}</span>
             </label>
             <Badge tone={item.status === "READY" ? "good" : "warn"}>{organizerStatuses[item.status] || item.status}</Badge>
@@ -38,7 +42,8 @@ export function OrganizerPlanView({ plan, selection = false, busy = false, onExe
       {plan.traces && plan.traces.length > 0 && <OrganizerTraceView traces={plan.traces} />}
       {selection && <div className="space-y-2 rounded-lg border border-warn-line bg-warn-soft p-3">
         <p className="text-xs text-warn">已选 {selected.length} 项，拟移动 {chosen.reduce((n, i) => n + i.files.filter((f) => !f.subtitle).length, 0)} 个视频、{chosen.reduce((n, i) => n + i.files.filter((f) => f.subtitle).length, 0)} 个字幕。{keep ? "杂项与原目录全部保留。" : "执行需要将清理方式设为 KEEP。"}</p>
-        <Button disabled={busy || !!plan.execution || !plan.write_enabled || !keep || !selected.length || selected.some((id) => !supported(id)) || !onExecute} loading={busy} onClick={() => onExecute?.(selected)}>执行选中整理（{selected.length}）</Button>
+        <Button disabled={busy || namingDirty || !!plan.execution || !!plan.superseded_by || !plan.write_enabled || !keep || !selected.length || selected.some((id) => !supported(id)) || !onExecute} loading={busy} onClick={() => onExecute?.(selected)}>执行选中整理（{selected.length}）</Button>
+        {namingDirty && <p className="text-xs text-warn">命名修改尚未保存，请先保存为新预演再执行。</p>}
         <p className="text-xs text-warn">{plan.execution ? "此预演已消费，请查看执行记录。" : plan.write_enabled ? "确认后按预演逐步执行，每次写入都核对云端事实。" : "云端整理写入开关已关闭，当前仅支持预演。"}</p>
       </div>}
       {detail && <Drawer title="拟清理的杂项" description={detail.source.source_name} onClose={() => setDetail(null)}>

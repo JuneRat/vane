@@ -6,7 +6,12 @@ export type RenameOperation =
   | { kind: "UPPERCASE" | "LOWERCASE" };
 export type RenameStep = { name: string; enabled: boolean; operation: RenameOperation };
 export type RenamePipeline = { input: NamingInput; steps: RenameStep[] };
+export type NamingProfile = { name: string; instructions: string; fields: string[]; required_fields?: string[]; folder_template: string; filename_template: string; folder_pattern: string | null; filename_pattern: string | null };
+export type NamingEdit = {file_id: string; folder_name: string; file_stem: string};
+export type NamingCandidate = NamingEdit & {origin: "ai" | "manual"; fields: Record<string, {value: string; evidence: {source_id: string; quote: string} | null}>};
 export type OrganizerConfig = {
+  naming_profile?: NamingProfile | null;
+  ai_fallback_enabled?: boolean;
   version: 2;
   min_video_bytes: number;
   folder_pipeline: RenamePipeline;
@@ -79,6 +84,11 @@ export type OrganizerItem = {
   remove_source_dir: boolean;
 };
 export type OrganizerPlan = {
+  superseded_by?: string | null;
+  naming_groups?: {source_id: string; source_name: string; status: string; videos: OrganizerEntry[]}[];
+  naming_candidates?: NamingCandidate[];
+  naming_issues?: Record<string, string>;
+  ai_fallback_enabled?: boolean;
   run_id?: string;
   rule_id?: string;
   plan_hash: string;
@@ -128,6 +138,7 @@ export type OrganizerSyncPage = {
 };
 export const organizerStatuses: Record<string, string> = {
   READY: "预演就绪",
+  SKIP_NAMING_REQUIRED: "未满足命名方案要求",
   SKIP_UNMATCHED: "未命中管道规则",
   SKIP_AMBIGUOUS_FOLDER: "文件夹名有歧义",
   SKIP_FILENAME_CONFLICT: "视频名无法唯一区分",

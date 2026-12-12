@@ -1,0 +1,232 @@
+//! Naming suggestions and edits create immutable successor previews.
+use super::*;
+use crate::ai_naming::{ChatNamingProvider, ProviderConfig};
+use serde_json::{Value, json};
+use vane_db::repos::{organizer as repo, settings};
+use vane_organizer::{
+    ItemStatus, NamingCandidate, NamingOrigin, NamingProvider, OrganizerEngine, OrganizerPlan,
+};
+
+pub(super) async fn get_settings(State(state): State<Arc<AdminState>>) -> ApiResult<Json<Value>> {
+    let saved = settings::organizer_ai(&state.app.pool).await?;
+    let value = match saved {
+        Some((id, value)) => {
+            let cfg =
+                ProviderConfig::open(id, &value, &state.app.key).map_err(ApiError::internal)?;
+            json!({"version":id,"endpoint":cfg.endpoint,"model":cfg.model,"api_key_configured":true})
+        }
+        None => json!({"version":null,"endpoint":"","model":"","api_key_configured":false}),
+    };
+    Ok(Json(value))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProviderUpdate {
+    expected_version: Option<Uuid>,
+    endpoint: String,
+    model: String,
+    api_key: Option<String>,
+}
+pub(super) async fn put_settings(
+    State(state): State<Arc<AdminState>>,
+    body: Result<Json<ProviderUpdate>, axum::extract::rejection::JsonRejection>,
+) -> ApiResult<Json<Value>> {
+    let Json(body) = body.map_err(|_| ApiError::bad_request("AI 接口设置格式错误"))?;
+    let stored = settings::organizer_ai(&state.app.pool).await?;
+    if stored.as_ref().map(|s| s.0) != body.expected_version {
+        return Err(ApiError::conflict("AI 接口设置已变化，请重新读取"));
+    }
+    let key = match body.api_key {
+        Some(v) => v,
+        None => match stored {
+            Some((id, value)) => ProviderConfig::open(id, &value, &state.app.key)
+                .map_err(ApiError::internal)?
+                .api_key
+                .expose()
+                .to_owned(),
+            None => return Err(ApiError::bad_request("首次配置需要 API Key")),
+        },
+    };
+    let cfg = ProviderConfig::new(body.endpoint, body.model, key).map_err(ApiError::bad_request)?;
+    let id = Uuid::now_v7();
+    let sealed = cfg.seal(id, &state.app.key).map_err(ApiError::internal)?;
+    if !settings::set_organizer_ai(&state.app.pool, body.expected_version, Some((id, sealed)))
+        .await?
+    {
+        return Err(ApiError::conflict("AI 接口设置已变化，请重新读取"));
+    }
+    get_settings(State(state)).await
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProviderDelete {
+    expected_version: Option<Uuid>,
+}
+pub(super) async fn delete_settings(
+    State(state): State<Arc<AdminState>>,
+    Json(body): Json<ProviderDelete>,
+) -> ApiResult<Json<Value>> {
+    if !settings::set_organizer_ai(&state.app.pool, body.expected_version, None).await? {
+        return Err(ApiError::conflict("AI 接口设置已变化，请重新读取"));
+    }
+    get_settings(State(state)).await
+}
+
+pub(super) async fn enhance(app: &App, plan: &OrganizerPlan) -> ApiResult<OrganizerPlan> {
+    if !plan.snapshot().config.ai_fallback_enabled {
+        return Ok(plan.clone());
+    }
+    let groups = plan.ai_naming_groups();
+    if groups.is_empty() {
+        return Ok(plan.clone());
+    }
+    let profile = plan
+        .snapshot()
+        .config
+        .naming_profile
+        .as_ref()
+        .ok_or_else(|| ApiError::internal("AI 命名方案缺失"))?;
+    let stored = settings::organizer_ai(&app.pool).await?;
+    let mut next = plan.clone();
+    let mut issues = plan.snapshot().naming_issues.clone();
+    if let Some((id, value)) = stored {
+        let provider = ChatNamingProvider::new(
+            ProviderConfig::open(id, &value, &app.key).map_err(ApiError::internal)?,
+        )
+        .map_err(ApiError::internal)?;
+        let result = provider
+            .suggest(profile, &groups, &plan.snapshot().naming_candidates)
+            .await;
+        if settings::organizer_ai(&app.pool)
+            .await?
+            .as_ref()
+            .map(|s| s.0)
+            != Some(id)
+        {
+            return Err(ApiError::conflict("AI 接口设置已变化，请重新生成候选"));
+        }
+        for g in &groups {
+            issues.remove(&g.source_id);
+        }
+        issues.extend(result.issues);
+        for candidate in result.candidates {
+            let group = groups
+                .iter()
+                .find(|g| g.videos.iter().any(|v| v.file_id == candidate.file_id));
+            match next.with_naming_candidates(vec![candidate]) {
+                Ok(updated) => next = updated,
+                Err(_) => {
+                    if let Some(g) = group {
+                        issues.insert(g.source_id.clone(), "invalid_result".into());
+                    }
+                }
+            }
+        }
+    } else {
+        for group in &groups {
+            issues.insert(group.source_id.clone(), "provider_unconfigured".into());
+        }
+    }
+    for group in next.naming_groups() {
+        if group.status == ItemStatus::Ready {
+            issues.remove(&group.source_id);
+        }
+    }
+    let s = next.snapshot().clone();
+    OrganizerEngine::with_video_extensions(s.config, &s.video_extensions)
+        .and_then(|e| {
+            e.plan_with_candidates(
+                s.entries,
+                s.existing_target_names,
+                s.binding,
+                s.naming_candidates,
+                issues,
+            )
+        })
+        .map_err(|_| ApiError::internal("命名候选无法重建"))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Edit {
+    plan_hash: String,
+    #[serde(default)]
+    edits: Vec<ManualEdit>,
+    #[serde(default)]
+    retry_ai: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManualEdit {
+    file_id: String,
+    folder_name: String,
+    file_stem: String,
+}
+pub(super) async fn edit(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    body: Result<Json<Edit>, axum::extract::rejection::JsonRejection>,
+) -> ApiResult<Json<Value>> {
+    let Json(body) = body.map_err(|_| ApiError::bad_request("命名修改格式错误"))?;
+    if body.edits.len() > 256 || (body.edits.is_empty() && !body.retry_ai) {
+        return Err(ApiError::bad_request("请选择修改或重试命名失败项"));
+    }
+    let _permit = organizer::organizer_admission(&state.app).await?;
+    let (owner, _) = repo::get_plan(&state.app.pool, id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("run"))?;
+    organizer::locked(&state.app, owner, async {
+        let (_, plan) = repo::get_plan(&state.app.pool, id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("run"))?;
+        if plan.hash() != body.plan_hash {
+            return Err(ApiError::conflict("预演摘要已变化，请重新读取"));
+        }
+        if repo::superseded_by(&state.app.pool, id).await?.is_some()
+            || vane_db::repos::organizer_executions::for_preview(&state.app.pool, id)
+                .await?
+                .is_some()
+        {
+            return Err(ApiError::conflict("此预演已被替代或消费，请读取当前计划"));
+        }
+        let rule = repo::get(&state.app.pool, owner)
+            .await?
+            .ok_or_else(|| ApiError::not_found("rule"))?
+            .rule()?;
+        if !rule.runnable()
+            || rule
+                .binding()
+                .map_err(|_| ApiError::internal("整理规则无法验证"))?
+                .rule_hash
+                != plan
+                    .snapshot()
+                    .binding
+                    .as_ref()
+                    .ok_or_else(|| ApiError::internal("预演绑定缺失"))?
+                    .rule_hash
+        {
+            return Err(ApiError::conflict("整理规则已变化，请重新扫描预演"));
+        }
+        let candidates = body
+            .edits
+            .into_iter()
+            .map(|e| NamingCandidate {
+                file_id: e.file_id,
+                folder_name: e.folder_name,
+                file_stem: e.file_stem,
+                origin: NamingOrigin::Manual,
+                fields: Default::default(),
+                model: None,
+                prompt_hash: None,
+            })
+            .collect();
+        let mut next = plan
+            .with_naming_candidates(candidates)
+            .map_err(|_| ApiError::bad_request("命名候选无效，请检查视频身份、名称和重复项"))?;
+        if body.retry_ai {
+            next = enhance(&state.app, &next).await?;
+        }
+        let new_id = repo::save_successor(&state.app.pool, owner, id, &next).await?;
+        Ok(Json(organizer::plan_view(&state.app, new_id, owner, &next)))
+    })
+    .await
+}

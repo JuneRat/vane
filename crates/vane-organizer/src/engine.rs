@@ -40,6 +40,14 @@ impl OrganizerEngine {
         config: OrganizerRuleConfig,
         extensions: &[String],
     ) -> Result<Self, OrganizerError> {
+        if let Some(profile) = &config.naming_profile {
+            profile.validate()?;
+        }
+        if config.ai_fallback_enabled && config.naming_profile.is_none() {
+            return Err(OrganizerError::InvalidRule(
+                "AI fallback requires a naming profile",
+            ));
+        }
         if config.min_video_bytes > 1024 * 1024 * 1024 * 1024 {
             return Err(OrganizerError::InvalidRule(
                 "minimum video size exceeds 1 TiB",
@@ -93,8 +101,34 @@ impl OrganizerEngine {
         existing_target_names: Vec<String>,
         binding: Option<PlanBinding>,
     ) -> Result<OrganizerPlan, OrganizerError> {
-        self.build_plan(entries, existing_target_names, binding, false)
-            .map(|preview| preview.plan)
+        self.build_plan(
+            entries,
+            existing_target_names,
+            binding,
+            false,
+            Vec::new(),
+            BTreeMap::new(),
+        )
+        .map(|preview| preview.plan)
+    }
+
+    pub fn plan_with_candidates(
+        &self,
+        entries: Vec<InputEntry>,
+        existing_target_names: Vec<String>,
+        binding: Option<PlanBinding>,
+        candidates: Vec<super::NamingCandidate>,
+        issues: BTreeMap<String, String>,
+    ) -> Result<OrganizerPlan, OrganizerError> {
+        self.build_plan(
+            entries,
+            existing_target_names,
+            binding,
+            false,
+            candidates,
+            issues,
+        )
+        .map(|p| p.plan)
     }
 
     /// Bounded local sample evaluation with step diagnostics. No upstream access.
@@ -106,7 +140,14 @@ impl OrganizerEngine {
         if entries.len() > 256 || existing_target_names.len() > 256 {
             return Err(OrganizerError::WorkLimit);
         }
-        self.build_plan(entries, existing_target_names, None, true)
+        self.build_plan(
+            entries,
+            existing_target_names,
+            None,
+            true,
+            Vec::new(),
+            BTreeMap::new(),
+        )
     }
 
     fn build_plan(
@@ -115,6 +156,8 @@ impl OrganizerEngine {
         existing_target_names: Vec<String>,
         binding: Option<PlanBinding>,
         with_trace: bool,
+        naming_candidates: Vec<super::NamingCandidate>,
+        naming_issues: BTreeMap<String, String>,
     ) -> Result<OrganizerPreview, OrganizerError> {
         let mut traces = TraceCollector::new(with_trace);
         let mut snapshot = PlanSnapshot {
@@ -123,8 +166,59 @@ impl OrganizerEngine {
             binding,
             entries,
             existing_target_names,
+            naming_candidates,
+            naming_issues,
         };
         snapshot.normalize()?;
+        let mut candidate_ids = HashSet::new();
+        for candidate in &snapshot.naming_candidates {
+            if !candidate_ids.insert(&candidate.file_id)
+                || !snapshot
+                    .entries
+                    .iter()
+                    .any(|e| e.file_id == candidate.file_id && self.main_video(e))
+            {
+                return Err(OrganizerError::InvalidSnapshot(
+                    "invalid candidate identity",
+                ));
+            }
+            let source = snapshot
+                .entries
+                .iter()
+                .find(|e| e.file_id == candidate.file_id)
+                .ok_or(OrganizerError::InvalidSnapshot("candidate source missing"))?;
+            let root = source
+                .relative_path
+                .split('/')
+                .next()
+                .ok_or(OrganizerError::InvalidSnapshot("candidate root missing"))?;
+            let allowed: Vec<_> = snapshot
+                .entries
+                .iter()
+                .filter(|e| {
+                    e.relative_path == root
+                        || (e.relative_path.starts_with(&format!("{root}/")) && self.main_video(e))
+                })
+                .cloned()
+                .collect();
+            candidate.validate(&allowed, self.config.naming_profile.as_ref())?;
+        }
+        if snapshot.naming_issues.len() > super::MAX_ENTRIES
+            || snapshot.naming_issues.iter().any(|(id, code)| {
+                !snapshot
+                    .entries
+                    .iter()
+                    .any(|e| e.file_id == *id && !e.relative_path.contains('/'))
+                    || code.len() > 64
+                    || code.is_empty()
+                    || !code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+            })
+        {
+            return Err(OrganizerError::InvalidSnapshot("invalid naming issues"));
+        }
+        snapshot
+            .naming_candidates
+            .sort_by(|a, b| a.file_id.cmp(&b.file_id));
         let hash = digest(&snapshot)?;
         let mut directory_members: BTreeMap<&str, Vec<&InputEntry>> = BTreeMap::new();
         let mut root_subtitles: BTreeMap<(&str, &str), Vec<&InputEntry>> = BTreeMap::new();
@@ -193,7 +287,13 @@ impl OrganizerEngine {
                 cleanup: Vec::new(),
                 remove_source_dir: false,
             };
-            if let Err(status) = self.evaluate(root, &members, &mut item, &mut traces) {
+            if let Err(status) = self.evaluate(
+                root,
+                &members,
+                &mut item,
+                &mut traces,
+                &snapshot.naming_candidates,
+            ) {
                 item.skip(status);
             }
             if item.status == ItemStatus::Ready
@@ -266,6 +366,7 @@ impl OrganizerEngine {
         members: &[&InputEntry],
         item: &mut PlanItem,
         traces: &mut TraceCollector,
+        candidates: &[super::NamingCandidate],
     ) -> Result<(), ItemStatus> {
         let videos: Vec<_> = members
             .iter()
@@ -282,7 +383,26 @@ impl OrganizerEngine {
         };
         let parsed = videos
             .iter()
-            .map(|e| self.parse(e, parent, traces))
+            .map(|e| {
+                let parsed = if let Some(c) = candidates.iter().find(|c| c.file_id == e.file_id) {
+                    Ok(Parsed {
+                        code: c.folder_name.clone(),
+                        stem: c.file_stem.clone(),
+                    })
+                } else {
+                    self.parse(e, parent, traces)
+                };
+                let parsed = parsed?;
+                if self
+                    .config
+                    .naming_profile
+                    .as_ref()
+                    .is_some_and(|p| !p.accepts(&parsed.code, &parsed.stem))
+                {
+                    return Err(ItemStatus::SkipNamingRequired);
+                }
+                Ok(parsed)
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let code = &parsed[0].code;
         if parsed.iter().any(|p| p.code != *code) {
@@ -448,7 +568,7 @@ impl OrganizerEngine {
 fn stem(name: &str) -> &str {
     name.rsplit_once('.').map_or(name, |(stem, _)| stem)
 }
-pub(super) fn extension(name: &str) -> &str {
+pub(crate) fn extension(name: &str) -> &str {
     name.rsplit_once('.').map_or("", |(_, ext)| ext)
 }
 pub(super) fn is_subtitle(name: &str) -> bool {

@@ -150,6 +150,15 @@ pub async fn insert_bounded(
     if !current_rule.runnable() {
         return Err(DbError::invariant("organizer rule is inactive"));
     }
+    let superseded: Option<String> = sqlx::query_scalar(
+        "SELECT stats_json->>'superseded_by' FROM organizer_runs WHERE id=$1 FOR UPDATE",
+    )
+    .bind(preview)
+    .fetch_one(&mut *tx)
+    .await?;
+    if superseded.is_some() {
+        return Err(DbError::invariant("organizer preview was superseded"));
+    }
     sqlx::query("INSERT INTO organizer_executions(id,preview_run_id,rule_id,status,state_hash,state_json,environment) VALUES ($1,$2,$3,$4,$5,$6,$7)")
         .bind(id).bind(preview).bind(rule).bind(s.status.as_str()).bind(journal.hash()?).bind(serde_json::to_value(s)?).bind(environment.as_str()).execute(&mut *tx).await?;
     append_checkpoint(&mut tx, id, serde_json::to_value(s)?).await?;

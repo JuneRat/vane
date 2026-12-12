@@ -127,6 +127,8 @@ pub enum RowAad {
     MediaServer(MediaServerId),
     /// Encrypted global notification receiver settings.
     NotificationSetting(uuid::Uuid),
+    /// Encrypted organizer naming provider settings.
+    AiNamingSetting(uuid::Uuid),
 }
 
 impl RowAad {
@@ -138,6 +140,7 @@ impl RowAad {
             Self::TokenRecovery(id) => format!("vane/token_recovery/{id}"),
             Self::Account(id) => format!("vane/accounts/{id}"),
             Self::MediaServer(id) => format!("vane/media_servers/{id}"),
+            Self::AiNamingSetting(id) => format!("vane/application_settings/organizer_ai/{id}"),
             Self::NotificationSetting(id) => {
                 format!("vane/application_settings/notifications/{id}")
             }

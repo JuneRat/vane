@@ -23,6 +23,8 @@ pub mod logs;
 /// Source revision baked into this binary; `unknown` for archives without provenance.
 pub const BUILD_REVISION: &str = env!("VANE_BUILD_REVISION");
 
+mod ai_naming;
+pub use ai_naming::verify_organizer_ai_settings;
 pub mod browser_sessions;
 pub mod credential_recovery;
 pub mod media;

@@ -7,6 +7,7 @@ import { confirmAction } from "../../components/ui/ConfirmDialog";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { useConsole } from "../../lib/console";
 import { navigate, useRoute } from "../../lib/router";
+import { OrganizerAiSettings } from "./OrganizerAiSettings";
 import { OrganizerEditor } from "./OrganizerEditor";
 import { OrganizerPlanView } from "./OrganizerPlanView";
 import { OrganizerExecutionView } from "./OrganizerExecutionView";
@@ -18,6 +19,7 @@ export function OrganizerPage() {
   const [after, setAfter] = useState<string | null>(null);
   const rules = usePollingQuery<OrganizerRules>(call, `/api/v1/organizer/rules${showRetired ? `?retired=true${after ? `&after=${after}` : ""}` : ""}`);
   const accounts = usePollingQuery<Account[]>(call, "/api/v1/accounts");
+  const [aiSettings, setAiSettings] = useState(false);
   const [editor, setEditor] = useState<OrganizerRule | "new" | null>(null);
   const [plan, setPlan] = useState<OrganizerPlan | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -37,7 +39,7 @@ export function OrganizerPage() {
     finally { if (!controller.signal.aborted) setBusy(null); pending.current = null; }
   };
   return <div className="space-y-4">
-    <Card title="收件箱整理规则" description="指定收件箱 → 归档目录，使用可编辑正则管道预演并确认整理。" actions={<><Button variant="ghost" onClick={() => {setShowRetired(!showRetired); setAfter(null);}}>{showRetired ? "日常规则" : "退役历史"}</Button><Button disabled={!!busy || !accounts.data?.length} onClick={() => setEditor("new")}>新增规则</Button></>}>
+    <Card title="收件箱整理规则" description="指定收件箱 → 归档目录，使用可编辑正则管道预演并确认整理。" actions={<><Button variant="secondary" disabled={!!busy} onClick={() => setAiSettings(true)}>AI 接口设置</Button><Button variant="ghost" onClick={() => {setShowRetired(!showRetired); setAfter(null);}}>{showRetired ? "日常规则" : "退役历史"}</Button><Button disabled={!!busy || !accounts.data?.length} onClick={() => setEditor("new")}>新增规则</Button></>}>
       <p className="mb-4 rounded-lg border border-warn-line bg-warn-soft p-3 text-xs text-warn">{rules.data?.write_enabled ? "云端写入已开放。KEEP 支持预演识别的视频和已绑定字幕；多视频逐个核验，保留杂项和原目录。" : "云端整理写入开关已关闭。可以试跑规则、预演和查询执行记录。"}</p>
       {(rules.error || error) && <p role="alert" className="mb-3 text-xs text-danger wrap-anywhere">{error || rules.error}</p>}
       {rules.loading && <p role="status" className="text-xs text-muted">正在读取整理规则…</p>}
@@ -57,7 +59,7 @@ export function OrganizerPage() {
       </section>)}</div>
       {showRetired && <div className="flex gap-2 mt-3"><Button variant="ghost" size="sm" disabled={!after} onClick={() => setAfter(null)}>第一页</Button><Button variant="ghost" size="sm" disabled={!rules.data?.next} onClick={() => setAfter(rules.data!.next!)}>下一页</Button></div>}
     </Card>
-    {plan && <Card title="预演整理计划" description="可勾选预演就绪项；满足执行条件后才能确认整理。"><OrganizerPlanView key={plan.plan_hash} plan={plan} selection busy={!!busy} onExecute={async (ids) => {
+    {plan && <Card title="预演整理计划" description="可勾选预演就绪项；满足执行条件后才能确认整理。"><OrganizerPlanView key={plan.plan_hash} plan={plan} selection busy={!!busy} onNaming={async (edits, retry_ai) => { if (pending.current) throw new Error("当前操作尚未完成"); const controller = new AbortController(); pending.current = controller; setBusy("naming"); try { const next = await call<OrganizerPlan>(`/api/v1/organizer/runs/${plan.run_id}/naming`, "POST", {plan_hash: plan.plan_hash, edits, retry_ai}, controller.signal); if (!controller.signal.aborted) setPlan(next); await rules.reload(); } finally { if (!controller.signal.aborted) setBusy(null); pending.current = null; } }} onExecute={async (ids) => {
       const files = plan.items.filter((i) => ids.includes(i.item_id)).flatMap((i) => i.files);
       const subtitles = files.filter((f) => f.subtitle).length;
       if (!await confirmAction(`执行选中的 ${ids.length} 项整理，移动 ${files.length - subtitles} 个视频、${subtitles} 个字幕并按预演改名？杂项和原目录全部保留。`)) return;
@@ -66,5 +68,6 @@ export function OrganizerPage() {
     {historyRule && <Card title="整理执行历史" description="最近 50 次执行；每份预演只能消费一次。">{history.error && <p role="alert" className="text-xs text-danger">{history.error}</p>}{history.data?.executions.length === 0 && <p className="text-xs text-muted">此规则尚无执行记录。</p>}<div className="flex flex-wrap gap-2">{history.data?.executions.map((e) => <Button key={e.execution_id} variant="secondary" size="sm" onClick={() => setExecutionId(e.execution_id)}>{executionStatuses[e.status]} · {e.execution_id}</Button>)}</div></Card>}
     {executionId && <OrganizerExecutionView key={executionId} id={executionId} call={call} busy={!!busy} work={work} />}
     {editor && <OrganizerEditor key={editor === "new" ? "new" : editor.id} rule={editor === "new" ? undefined : editor} accounts={accounts.data || []} call={call} onClose={() => setEditor(null)} save={async (draft) => { await call(`/api/v1/organizer/rules${editor === "new" ? "" : `/${editor.id}`}`, editor === "new" ? "POST" : "PATCH", draft); setPlan(null); await rules.reload(); }} />}
+    {aiSettings && <OrganizerAiSettings call={call} onClose={() => setAiSettings(false)} />}
   </div>;
 }

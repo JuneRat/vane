@@ -43,11 +43,13 @@ pub(super) async fn run() -> Result<(), &'static str> {
         .iter()
         .filter(|row| row.kind == PolicyKind::Notifications)
         .count();
+    let ai_naming_count = vane_server::verify_organizer_ai_settings(&pool, &key).await?;
     let counts = (
         accounts.len(),
         servers.len(),
         cookies.len(),
         notification_count,
+        ai_naming_count,
     );
     for account in accounts {
         account
@@ -64,7 +66,7 @@ pub(super) async fn run() -> Result<(), &'static str> {
     }
     Overrides::decode(policies, &key)
         .map_err(|_| "operator policy credential or record is invalid")?;
-    if counts == (0, 0, 0, 0) {
+    if counts == (0, 0, 0, 0, 0) {
         return Err("no stored credentials available to verify the key");
     }
     vane_db::repos::recovery::verify_restore(&pool)
@@ -104,8 +106,8 @@ pub(super) async fn run() -> Result<(), &'static str> {
         .await
         .map_err(|_| "organizer recovery record or binding is invalid")?;
     println!(
-        "Credentials verified: {} accounts, {} media servers, {} event sources, {} notification settings",
-        counts.0, counts.1, counts.2, counts.3
+        "Credentials verified: {} accounts, {} media servers, {} event sources, {} notification settings, {} organizer AI settings",
+        counts.0, counts.1, counts.2, counts.3, counts.4
     );
     if journal_count > 0 {
         println!(

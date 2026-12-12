@@ -176,6 +176,10 @@ pub struct PlanSnapshot {
     pub entries: Vec<InputEntry>,
     /// Files and folders both reserve a target name.
     pub existing_target_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub naming_candidates: Vec<super::NamingCandidate>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub naming_issues: std::collections::BTreeMap<String, String>,
 }
 
 impl PlanSnapshot {
@@ -287,6 +291,7 @@ impl PlanSnapshot {
 pub enum ItemStatus {
     Ready,
     SkipUnmatched,
+    SkipNamingRequired,
     SkipAmbiguousFolder,
     SkipFilenameConflict,
     SkipAmbiguousSubtitles,
@@ -377,10 +382,12 @@ impl OrganizerPlan {
             snapshot.config.clone(),
             &snapshot.video_extensions,
         )?;
-        let plan = engine.plan(
+        let plan = engine.plan_with_candidates(
             snapshot.entries,
             snapshot.existing_target_names,
             snapshot.binding,
+            snapshot.naming_candidates,
+            snapshot.naming_issues,
         )?;
         if plan.hash() != expected_hash {
             return Err(OrganizerError::HashMismatch);

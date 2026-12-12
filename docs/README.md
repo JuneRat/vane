@@ -20,7 +20,7 @@
 | --- | --- |
 | 115 账号与授权 | [全局设置与资料](open115-account-settings.md)、[一次扫码双凭据](open115-single-scan-auth.md) |
 | 115 变化发现与云下载 | [事件协议与限制](open115-events.md)、[云下载任务](open115-offline-tasks.md) |
-| 收件箱整理 | [业务契约](inbox-organizer.md)、[写接口协议实测](open115-organizer.md)、[未发布的格式扩展](inbox-organizer-formats.md)、[部署与恢复](inbox-organizer-deployment.md)、[R3 核验与显式处置](organizer-disposition.md) |
+| 收件箱整理 | [业务契约](inbox-organizer.md)、[命名方案与 AI 兜底](organizer-ai-naming.md)、[写接口协议实测](open115-organizer.md)、[未发布的格式扩展](inbox-organizer-formats.md)、[部署与恢复](inbox-organizer-deployment.md)、[R3 核验与显式处置](organizer-disposition.md) |
 | 播放与媒体集成 | [R3 media 域与后台准入](media-integration.md)、[R2 节点授权](proxy-grants.md)、[Jellyfin 网页播放](jellyfin-web-playback.md)、[MediaInfo 预热与保存器边界](mediainfo-prewarm.md)、[客户端验收](client-acceptance.md) |
 | 外部触发与规则 | [持久入库请求、手动扫描、增量 cron 与事件批次](library-requests.md)、 [Webhook 接入](ecosystem-triggers.md)、[规则样例试跑](rule-previews.md) |
 | 本地物化与受管内容 | [library 物化应用服务与恢复资格](library-materialization.md) |
@@ -39,6 +39,7 @@
 - 原型交付：[切换对象、数据映射与恢复方案](prototype-delivery.md)、[本地镜像替换、账号刷新与后台开放](validation/local-image-switch-2026-12-11.md)、[当前主链路固定候选](validation/mainline-candidate-2026-12-11.md)、[第 8 项隔离基线](validation/redesign-delivery.md)、[前代恢复增量候选](validation/recovery-library-cleanup-candidate-2026-12-11.md)、[有限非空目录的本地验证](validation/organizer-current-directory-contents-2026-12-10.md)。
 - 清理门控验证：[FULL 与审批规则收拢、迁移 0039 和原生恢复](validation/library-cleanup-unification-2026-12-11.md)。
 - 当前开发迁移：[无兼容的领域与空库基线交付](validation/current-architecture-migration-2026-12-12.md)。
+- 整理命名增量：[规则优先与 AI 兜底首版验证](validation/organizer-ai-naming-2026-12-12.md)，真实接口与授权样本仍需独立验收。
 - 历史收尾验证：[旧架构遗留说明](validation/architecture-closeout-2026-12-11.md)、[专用样本真实入库与播放](validation/mainline-e2e-2026-12-11.md)、[整理、入库与双媒体刷新隔离交接](validation/organizer-library-media-handoff-2026-12-12.md)、[三文件真实 KEEP 归档与入库刷新](validation/organizer-live-handoff-2026-12-12.md)、[三文件媒体发现与现有预热](validation/media-discovery-prewarm-2026-12-12.md)、[同目录多视频字幕入库交接](validation/organizer-multi-video-handoff-2026-12-12.md)、[当前多 proxy 与双进程重启](validation/proxy-node-restart-2026-12-12.md)。
 - 人工验收：[正常业务清单与通过反馈](manual-acceptance.md)，本批按用户反馈通过；已有自动化证据复用，Missing、自动清理和目标容量仍保留各自未验收范围。
 - 开发验证：[前端开发](../web/README.md)、[真实后端浏览器回归](browser-e2e.md)。

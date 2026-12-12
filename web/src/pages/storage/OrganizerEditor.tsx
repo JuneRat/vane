@@ -8,6 +8,7 @@ import { Field, FieldGrid, Input, Select, Switch, Textarea } from "../../compone
 import { useRulePreview } from "../../hooks/useRulePreview";
 import { confirmDiscard, useUnsavedChanges } from "../../hooks/useUnsavedChanges";
 import { defaultOrganizerConfig, organizerSamples, type OrganizerConfig, type OrganizerDraft, type OrganizerPlan, type OrganizerRule } from "./organizer";
+import { OrganizerNamingProfile } from "./OrganizerNamingProfile";
 import { OrganizerPlanView } from "./OrganizerPlanView";
 import { RenamePipelineEditor } from "./RenamePipelineEditor";
 
@@ -67,6 +68,7 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
       <RenamePipelineEditor title="文件夹名管道" folder value={draft.config.folder_pipeline} onChange={(folder_pipeline) => changeConfig({ folder_pipeline })} />
       {draft.config.folder_pipeline.input === "VIDEO_STEM" && <Switch label="视频规则未命中时尝试下载目录名" description="启用后也会核对目录与视频产出的文件夹名；不一致时跳过。" checked={draft.config.folder_fallback_to_directory} onChange={(v) => changeConfig({ folder_fallback_to_directory: v })} />}
       <RenamePipelineEditor title="视频名管道" value={draft.config.filename_pipeline} onChange={(filename_pipeline) => changeConfig({ filename_pipeline })} />
+      <OrganizerNamingProfile config={draft.config} onChange={changeConfig} />
       <Switch label="整理完成后触发同步" description="执行开放后用于触发目标目录匹配的同步任务" checked={draft.auto_trigger_sync} onChange={(v) => setDraft({ ...draft, auto_trigger_sync: v })} />
       <RulePreview title="样本即时试跑" description="每行输入相对路径，可追加 |字节数；目录以 / 结尾。试跑仅使用当前草稿，不请求网盘。" busy={preview.busy} error={preview.error} run={() => void preview.run(() => ({ config: draft.config, entries: organizerSamples(sample, draft.config.min_video_bytes) }))}>
         <Field><span>样本文件列表</span><Textarea className="font-mono" value={sample} onChange={(e) => setSample(e.target.value)} /></Field>

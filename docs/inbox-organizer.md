@@ -2,6 +2,8 @@
 
 RC8 已发布并部署本机，包含规则、纯内存样本试跑、只读预演，以及默认关闭的 KEEP 执行 API / 后台工作器 / 控制台进度与恢复；历史真实验收范围为小写 `.mp4` + KEEP，见 [RC8 发布记录](history/releases/release-0.4.0-rc.8.md)。2026-12-07 用户确认继续扩展视频格式、字幕和多视频目录，随后明确视频格式不应另设执行白名单；执行日志 version 2 已实现并纳入当前本地固定镜像，验证与未覆盖项见[格式扩展验收](inbox-organizer-formats.md)。三份指定 MP4 的[真实 KEEP 归档](validation/organizer-live-handoff-2026-12-12.md)已完成，生产整理写开关保持关闭；其他真实文件写入仍按具名授权执行，不以逐种格式实测作为额外准入条件。功能只处理显式配置的收件箱，不扩展为媒体库全局重命名或外部刮削。历史协议证据见[小写 MP4 单文件观察](open115-organizer.md#文件实测结果2026-12-06)，完整证据见[KEEP 验收记录](history/acceptance/inbox-organizer-acceptance.md)，部署方案见[上线与恢复步骤](inbox-organizer-deployment.md)。
 
+2026-12-12 新增[命名方案与 AI 兜底](organizer-ai-naming.md)：单规则方案、按组候选提取、原文依据校验、不可变预演修改与现有执行交接。真实 AI 接口和新增真实改名样本尚未验收，当前写开关保持关闭。
+
 ## 正则管道规则引擎
 
 `vane-organizer`（R3 第八批从 core 迁出）零 HTTP / DB。配置经 `OrganizerEngine` 编译校验，DB 规则经 `OrganizerRule::new` 还原；计划读取经 `OrganizerPlan::restore` 校验并重新求值，域实体不直接反序列化。2026-12-06 按用户补充要求，将原固定的去广告 → 编号 → 后缀 → 分片流程替换为两条有序管道：`folder_pipeline` 产出目标文件夹名，`filename_pipeline` 产出视频基名。编号格式、后缀映射、分片识别都只是可删除、编辑、停用或重排的示例步骤，引擎没有编号字符集、后缀白名单或 CD 分片语义。

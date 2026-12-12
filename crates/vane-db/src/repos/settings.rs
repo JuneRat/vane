@@ -99,6 +99,41 @@ pub async fn set_open115_app_id(pool: &PgPool, value: Option<u64>) -> Result<()>
     Ok(())
 }
 
+/// Organizer provider credentials are sealed by the server with this row UUID.
+pub async fn organizer_ai(pool: &PgPool) -> Result<Option<(uuid::Uuid, String)>> {
+    Ok(
+        sqlx::query_as("SELECT id,value FROM application_settings WHERE key='organizer_ai'")
+            .fetch_optional(pool)
+            .await?,
+    )
+}
+pub async fn set_organizer_ai(
+    pool: &PgPool,
+    expected: Option<uuid::Uuid>,
+    replacement: Option<(uuid::Uuid, String)>,
+) -> Result<bool> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT revision FROM route_config_state WHERE singleton=TRUE FOR UPDATE")
+        .execute(&mut *tx)
+        .await?;
+    let current: Option<uuid::Uuid> =
+        sqlx::query_scalar("SELECT id FROM application_settings WHERE key='organizer_ai'")
+            .fetch_optional(&mut *tx)
+            .await?;
+    if current != expected {
+        return Ok(false);
+    }
+    if let Some((id, value)) = replacement {
+        sqlx::query("INSERT INTO application_settings(id,key,value) VALUES($1,'organizer_ai',$2) ON CONFLICT(key) DO UPDATE SET id=EXCLUDED.id,value=EXCLUDED.value,updated_at=now()").bind(id).bind(value).execute(&mut *tx).await?;
+    } else {
+        sqlx::query("DELETE FROM application_settings WHERE key='organizer_ai'")
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
