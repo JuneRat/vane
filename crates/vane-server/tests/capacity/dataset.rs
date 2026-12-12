@@ -1,13 +1,16 @@
 use super::*;
 use vane_core::{
     enums::DriverKind,
-    ids::{FileId, MediaFileId, PlayKey},
+    ids::{FileId, MediaFileId, PlayKey, Sha1Hex},
 };
 use vane_db::{repos::cloud_dirs, rows::CloudDirRecord};
 use vane_library::{
     entity::{MediaFile, MediaFileParams},
     enums::{FileCategory, FileStatus},
 };
+
+// SHA-1 of the fixture's single-byte subtitle/NFO content, b"x".
+const META_SHA1: &str = "11f6ad8ec52a2984abaafd7c3b516503785c2072";
 
 /// Small deterministic description, never a second in-memory media catalog.
 pub struct Dataset {
@@ -99,7 +102,7 @@ impl Dataset {
     }
     pub fn entry(&self, i: usize, kind: usize) -> Value {
         json!({"fid":Self::id(i,kind),"pid":(100+self.dir(i)).to_string(),"fn":format!("Movie-{i:06}.{}",["mkv","srt","nfo"][kind]),
-            "fc":"1","aid":"1","fta":"1","fs":if kind==0 {"20971520"} else {"1"},"pc":Self::key(i,kind),"upt":"1700000000"})
+            "fc":"1","aid":"1","fta":"1","fs":if kind==0 {"20971520"} else {"1"},"pc":Self::key(i,kind),"sha1":if kind==0 {None} else {Some(META_SHA1)},"upt":"1700000000"})
     }
 }
 
@@ -145,7 +148,7 @@ pub async fn seed(app: &App, task: TaskId, account: vane_core::ids::AccountId, d
                         local_rel_path: Some(data.local(i, kind)),
                         pending_target_path: None,
                         size_bytes: if kind == 0 { 20_971_520 } else { 1 },
-                        sha1: None,
+                        sha1: (kind != 0).then(|| Sha1Hex::new(META_SHA1).unwrap()),
                         remote_mtime: Some(
                             time::OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap(),
                         ),
@@ -160,7 +163,7 @@ pub async fn seed(app: &App, task: TaskId, account: vane_core::ids::AccountId, d
             }
         }
         let mut query = sqlx::QueryBuilder::new(
-            "INSERT INTO media_files (id,task_id,account_id,driver_kind,file_id,play_key,file_category,remote_rel_path,local_rel_path,size_bytes,remote_mtime,status,row_version,last_seen_run_seq,last_seen_at) ",
+            "INSERT INTO media_files (id,task_id,account_id,driver_kind,file_id,play_key,file_category,remote_rel_path,local_rel_path,size_bytes,sha1,remote_mtime,status,row_version,last_seen_run_seq,last_seen_at) ",
         );
         query.push_values(&files, |mut b, f| {
             b.push_bind(f.id().as_uuid())
@@ -173,6 +176,7 @@ pub async fn seed(app: &App, task: TaskId, account: vane_core::ids::AccountId, d
                 .push_bind(f.remote_rel_path())
                 .push_bind(f.local_rel_path())
                 .push_bind(f.size_bytes() as i64)
+                .push_bind(f.sha1().map(Sha1Hex::as_str))
                 .push_bind(f.remote_mtime())
                 .push_bind(f.status().as_str())
                 .push_bind(1_i64)

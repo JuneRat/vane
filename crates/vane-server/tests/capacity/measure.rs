@@ -5,7 +5,6 @@ use std::{
     process::{Child, Command, Stdio},
     time::Instant,
 };
-use vane_library::enums::{SyncRunMode, SyncRunStatus};
 
 pub fn unused_addr() -> String {
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -118,6 +117,13 @@ fn quantiles(values: impl Iterator<Item = f64>) -> Value {
     };
     json!({"count":values.len(),"p50_ms":q(0.50),"p95_ms":q(0.95),"p99_ms":q(0.99),"max_ms":values.last()})
 }
+fn valid_location(location: &str, item: usize) -> bool {
+    reqwest::Url::parse(location).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host_str() == Some("cdn.example")
+            && url.path() == format!("/{}.mkv", dataset::Dataset::key(item, 0))
+    })
+}
 async fn playback(client: Client, ports: Vec<String>, rounds: usize, offset: usize) -> Vec<Sample> {
     let start = tokio::time::Instant::now() + Duration::from_millis(250);
     let mut clients = tokio::task::JoinSet::new();
@@ -153,7 +159,7 @@ async fn playback(client: Client, ports: Vec<String>, rounds: usize, offset: usi
                         r.headers()
                             .get("location")
                             .and_then(|v| v.to_str().ok())
-                            .is_some_and(|v| v.starts_with("https://cdn.example/")),
+                            .is_some_and(|v| valid_location(v, item)),
                     ),
                     Err(_) => (0, false),
                 };
@@ -334,6 +340,18 @@ pub async fn run(
             let mut jobs = tokio::task::JoinSet::new();
             let organizer_refusals = Arc::new(std::sync::atomic::AtomicU64::new(0));
             if background {
+                // Establish the admitted scan before competing background readers.
+                // This experiment measures execution interference, not simultaneous
+                // trigger admission under the bounded directory-observation wait.
+                let (status, body) = http(
+                    &client,
+                    c,
+                    Method::POST,
+                    &format!("/api/v1/sync-tasks/{}/run", c.task),
+                    Some(json!({"mode":"FULL","directory":"huge-a"})),
+                )
+                .await;
+                assert_eq!(status, 202, "sync: {body}");
                 let prewarm = format!("/api/v1/sync-tasks/{}/prewarm", c.task);
                 let (status,body)=http(&client,c,Method::PUT,&prewarm,Some(json!({"enabled":true,"cron_expr":"0 0 0 * * *","interval_secs":10,"max_items":100}))).await;
                 assert_eq!(status, 200, "{body}");
@@ -388,15 +406,6 @@ pub async fn run(
                         }
                     }
                 });
-                let (status, body) = http(
-                    &client,
-                    c,
-                    Method::POST,
-                    &format!("/api/v1/sync-tasks/{}/run", c.task),
-                    Some(json!({"mode":"FULL","directory":"huge-a"})),
-                )
-                .await;
-                assert_eq!(status, 202, "sync: {body}");
             }
             eprintln!(
                 "capacity: {n} proxies, background={background}, five sessions x {rounds} requests"
@@ -498,6 +507,7 @@ pub async fn run(
                 .iter()
                 .all(|p| p["errors"] == 0 && p["background_exercised"] == true)
                 && memory["playback_errors"] == 0
+                && memory["functional"] == true
         ),
     );
     let baseline = memory["baseline_latency"]["p95_ms"].as_f64().unwrap();
@@ -509,7 +519,7 @@ pub async fn run(
         "videos":videos,"companion_files":videos*2,"directories":videos/10,"mock_delay_ms":25,"seed_secs":seed_secs,"database_bytes_after_seed":db_bytes,
         "resource_policy":vane_core::resources::ResourceParams::default(),"account_quota":"production defaults","phases":phases,"checks":checks,"materialization":memory,"growth_probes":probes,
         "memory_scope":"RSS bytes: first PID is isolated core, remaining PIDs are proxy processes; parent mock/load/fixture excluded. PostgreSQL container memory is measured separately, never added to RSS.",
-        "limits":["local loopback and PostgreSQL container; not NAS certification","302 only; no CDN byte transfer or client decoding","organizer preview only; no cloud write execution","full materialization resumes a seeded completed listing; no claim of full wire traversal throughput","p99 is descriptive with limited samples"]});
+        "limits":["local loopback and PostgreSQL container; not NAS certification","302 only; no CDN byte transfer or client decoding","organizer preview only; no cloud write execution","full materialization resumes a seeded completed listing; no claim of full wire traversal throughput","background scan admitted before other background workers; not simultaneous trigger admission","p99 is descriptive with limited samples"]});
     pool.close().await;
     report
 }
@@ -555,47 +565,51 @@ async fn materialization(
     videos: usize,
 ) -> Value {
     use vane_core::ids::SyncRunId;
-    use vane_db::repos::sync_runs;
+    use vane_db::repos::{library_requests::PgStore, sync_runs};
+    use vane_library::{State, Store, traversal::Checkpoint};
     let (baseline_children, baseline_ports) = start(c, path, tokens, 4).await;
     eprintln!("capacity: matched four-proxy materialization baseline");
     let baseline_samples = playback(client.clone(), baseline_ports, 30, 500).await;
     stop(c, baseline_children).await;
-    let (children, ports) = start(c, path, tokens, 4).await;
-    let checkpoint =
-        json!({"queue":[],"cursors":[null],"target":"","target_dir_id":"9","locating":false});
-    let run = sync_runs::start_with_checkpoint(
-        pool,
-        c.task,
-        SyncRunMode::Full,
-        videos as u32,
-        (videos * 2) as u32,
-        Some(&checkpoint),
-    )
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO sync_run_items(sync_run_id,file_id,play_key,file_category,remote_rel_path,size_bytes,sha1,remote_mtime) SELECT $1,file_id,play_key,file_category,remote_rel_path,size_bytes,sha1,remote_mtime FROM media_files WHERE task_id=$2")
-        .bind(run.id.as_uuid()).bind(c.task.as_uuid()).execute(pool).await.unwrap();
-    sqlx::query("UPDATE cloud_dirs SET last_seen_run_seq=$1 WHERE task_id=$2")
-        .bind(run.run_seq as i64)
-        .bind(c.task.as_uuid())
-        .execute(pool)
-        .await
-        .unwrap();
-    sync_runs::set_status(pool, run.id, SyncRunStatus::PausedCooldown, None)
-        .await
-        .unwrap();
-    let (tx, rx) = tokio::sync::watch::channel(false);
-    let monitoring = tokio::spawn(monitor(client.clone(), c.clone(), children.ids(), rx));
-    let began = Instant::now();
-    let (status, body) = http(
-        client,
-        c,
-        Method::POST,
+    // Seed a current, caller-owned completed listing before restarting core.
+    // Admission and allocation use production code; no foreign paused run is
+    // adopted, and no status or retry deadline is changed by the fixture.
+    let app = boot(c).await;
+    vane_server::library::suspend_for_test(&app).await;
+    let accepted = api(
+        &app,
+        "POST",
         &format!("/api/v1/sync-tasks/{}/run", c.task),
-        Some(json!({"mode":"FULL","directory":"/"})),
+        Some(json!({"mode":"FULL","directory":"/","idempotency_key":"capacity-materialization"})),
     )
     .await;
-    assert_eq!(status, 202, "materialization start: {body}");
+    let id = accepted["request_id"].as_str().unwrap().parse().unwrap();
+    let request = PgStore(pool.clone()).get(id).await.unwrap().unwrap();
+    let vane_library_adapter::PathRequestAdmission::Reserved(reserved) = app
+        .engine
+        .try_reserve_library_request(&request)
+        .await
+        .unwrap()
+    else {
+        panic!("materialization fixture must reserve its original request");
+    };
+    let run = SyncRunId::from_uuid(request.id());
+    let row = sync_runs::get(pool, run).await.unwrap().unwrap();
+    let mut checkpoint: Checkpoint = serde_json::from_value(row.bfs_checkpoint.unwrap()).unwrap();
+    checkpoint.queue.clear();
+    checkpoint.validate().unwrap();
+    sqlx::query("INSERT INTO sync_run_items(sync_run_id,file_id,play_key,file_category,remote_rel_path,size_bytes,sha1,remote_mtime) SELECT $1,file_id,play_key,file_category,remote_rel_path,size_bytes,sha1,remote_mtime FROM media_files WHERE task_id=$2")
+        .bind(run.as_uuid()).bind(c.task.as_uuid()).execute(pool).await.unwrap();
+    sync_runs::commit_page(pool, run, &[], &serde_json::to_value(checkpoint).unwrap())
+        .await
+        .unwrap();
+    drop(reserved);
+    app.shutdown(Duration::from_secs(5)).await;
+    drop(app);
+    let began = Instant::now();
+    let (children, ports) = start(c, path, tokens, 4).await;
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let monitoring = tokio::spawn(monitor(client.clone(), c.clone(), children.ids(), rx));
     eprintln!(
         "capacity: full materialization of {} rows with four proxies",
         videos * 3
@@ -603,10 +617,7 @@ async fn materialization(
     let players = tokio::spawn(playback(client.clone(), ports, 30, 500));
     let row = tokio::time::timeout(Duration::from_secs(1800), async {
         loop {
-            let r = sync_runs::get(pool, SyncRunId::from_uuid(run.id.as_uuid()))
-                .await
-                .unwrap()
-                .unwrap();
+            let r = sync_runs::get(pool, run).await.unwrap().unwrap();
             if r.status != "RUNNING" && r.status != "PAUSED_COOLDOWN" {
                 break r;
             }
@@ -617,25 +628,37 @@ async fn materialization(
     .unwrap();
     let seconds = began.elapsed().as_secs_f64();
     let samples = players.await.unwrap();
+    let settled = tokio::time::timeout(Duration::from_secs(35), async {
+        loop {
+            let request = PgStore(pool.clone()).get(id).await.unwrap().unwrap();
+            if !matches!(request.state(), State::Running | State::Waiting) {
+                break request;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
     tx.send(true).unwrap();
     let monitor = monitoring.await.unwrap();
-    let result = json!({"seconds":seconds,"rows":videos*3,"status":row.status,"stats":row.stats,"progress":row.progress,
+    let bound_run: Option<uuid::Uuid> =
+        sqlx::query_scalar("SELECT run_id FROM library_requests WHERE id=$1")
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let functional = row.status == "COMPLETED"
+        && row.progress["processed_files"] == videos * 3
+        && row.stats["fs_errors"] == 0
+        && row.stats["download_failures"] == 0
+        && row.stats["conflicts_create"] == 0
+        && row.stats["conflicts_move"] == 0
+        && settled.state() == State::Succeeded
+        && row.id == id
+        && bound_run == Some(id);
+    let result = json!({"seconds":seconds,"rows":videos*3,"functional":functional,"status":row.status,"stats":row.stats,"progress":row.progress,"request":settled,"bound_run_id":bound_run,
         "monitor":monitor,"baseline_latency":quantiles(baseline_samples.iter().map(|s|s.elapsed_ms)),"baseline_requests":baseline_samples,
         "playback_requests":samples,"playback_latency":quantiles(samples.iter().map(|s|s.elapsed_ms)),"playback_errors":samples.iter().chain(baseline_samples.iter()).filter(|s|s.status!=302||!s.valid_location).count()});
-    assert_eq!(row.status, "COMPLETED", "materialization failed: {result}");
-    assert_eq!(
-        row.progress["processed_files"],
-        videos * 3,
-        "incomplete materialization"
-    );
-    assert_eq!(
-        row.stats["fs_errors"], 0,
-        "materialization filesystem errors"
-    );
-    assert_eq!(
-        row.stats["download_failures"], 0,
-        "unexpected metadata downloads"
-    );
     stop(c, children).await;
     result
 }
@@ -646,4 +669,20 @@ fn nearest_rank_quantiles_cover_tails_and_empty_input() {
     let q = quantiles((1..=100).map(f64::from));
     assert_eq!(q["p95_ms"], 95.0);
     assert_eq!(q["p99_ms"], 99.0);
+}
+
+#[test]
+fn playback_location_requires_the_requested_item_and_expected_cdn() {
+    assert!(valid_location(
+        "https://cdn.example/capacity1500.mkv?t=123",
+        500
+    ));
+    for url in [
+        "https://cdn.example/capacity1503.mkv?t=123",
+        "https://cdn.example.invalid/capacity1500.mkv?t=123",
+        "http://cdn.example/capacity1500.mkv?t=123",
+        "/capacity1500.mkv?t=123",
+    ] {
+        assert!(!valid_location(url, 500));
+    }
 }
