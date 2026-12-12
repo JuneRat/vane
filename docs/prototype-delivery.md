@@ -166,8 +166,10 @@ docker compose up -d --no-deps --no-build --pull never vane
 
 ## 整理 AI 接口兼容修复的交付（2026-12-12）
 
-本轮修复空字符串拒答误判，增加显式 JSON Object 输出模式、安全 HTTP 诊断及单次合成接口测试。生产源码提交后使用 git archive 构建固定 Linux arm64 镜像，不启用 test-hooks；先核验完整版本、UID 10001、隔离启动及接口最小回归。源码、检查及实际镜像结果见[本轮记录](validation/organizer-ai-compatibility-2026-12-12.md)。
+本轮修复空字符串拒答误判，增加显式 JSON Object 输出模式、安全 HTTP 诊断及单次合成接口测试。生产源码为 `09b7069c6e718d50eededbf361ba9979551b82b5`，使用 git archive 构建固定 Linux arm64 镜像 `vane:organizer-ai-compat-09b7069`，image ID 为 `sha256:ef56777e92eae75a3e91c8f4f5ab69060112504248176aed3ac1bf9bdff47099`，不启用 test-hooks；完整版本、UID 10001、隔离两模式测试、加密配置重启和只读还原校验通过。源码、检查及实际镜像结果见[本轮记录](validation/organizer-ai-compatibility-2026-12-12.md)。
 
 与当前运行首版 `8d3686c` 同为 schema 2026121201，无迁移或清库。`naming_issues` 已改为安全对象；替换前须只读查询现有预演和执行快照，确认无旧非空字符串诊断，不能改写快照或 hash 制造兼容。核对原镜像、无在途工作、17 个媒体文件字节与媒体登记、配置/挂载/媒体绑定/节点授权后，仅将私密 override 的 `vane/migrate` 两个 image 字段固定为同一候选 image ID，并执行 `docker compose up -d --no-deps --no-build --pull never vane`。本会话已有同 schema 本地替换授权，满足检查后执行；其他实际环境仍须具名范围。
 
 只重建 Vane，保留 PostgreSQL、Jellyfin、NAS Emby 和原镜像；健康或完整版本失败时恢复原两个 image 引用并只重建 Vane。之后复核原媒体登记/字节、身份、配置、绑定和授权，不改数据库状态或期限。AI 配置为空，真实 AI 不调用、真实网盘不写入，整理写开关和自动 unlink 继续关闭。交付成功不代表真实服务、真实改名归档、自动清理、目标容量或 NAS/长稳验收。
+
+本轮已按上述授权范围执行，`applied=true`：仅两个 image 字段变化、仅重建 Vane；完整版本/健康/UID 10001 及替换前后 17 项比较通过，17 条媒体记录/17 个原文件字节、schema、环境/挂载/配置/媒体绑定/节点授权和其他服务身份保持，无在途工作。正式 AI 设置仍为空，新增端点的未认证及缺字段请求均在外发前拒绝；没有正式模型请求、网盘写入、刷新或播放重测。镜像仅保留本机，未推送或发布。
