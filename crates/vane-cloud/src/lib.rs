@@ -44,6 +44,9 @@ pub struct Page {
     pub next: Option<u64>,
     pub total: Option<u64>,
 }
+/// Bounded path lookup pages; callers still observe every parent entry.
+/// Single-directory reconciliation has its own smaller page and slice budget.
+pub const PATH_PAGE_SIZE: u64 = 1000;
 #[async_trait::async_trait]
 pub trait DirectoryReader: Send + Sync {
     async fn ancestors(&self, id: &str) -> Result<Vec<Node>, Error>;
@@ -125,7 +128,7 @@ pub async fn locate(
             if count > 50_000 {
                 return Err(Error::Budget);
             }
-            if page.entries.len() > 200 || total.is_some_and(|old| old != count) {
+            if page.entries.len() as u64 > PATH_PAGE_SIZE || total.is_some_and(|old| old != count) {
                 return Err(Error::Incomplete);
             }
             total = Some(count);
@@ -157,6 +160,7 @@ pub async fn locate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
     struct Reader {
         duplicate: bool,
         truncated: bool,
@@ -257,5 +261,84 @@ mod tests {
             .await,
             Err(Error::Changed)
         );
+    }
+
+    struct WideReader {
+        count: usize,
+        page_size: usize,
+        duplicate: bool,
+        offsets: Mutex<Vec<u64>>,
+    }
+    #[async_trait::async_trait]
+    impl DirectoryReader for WideReader {
+        async fn ancestors(&self, id: &str) -> Result<Vec<Node>, Error> {
+            Reader {
+                duplicate: false,
+                truncated: false,
+                moved: false,
+            }
+            .ancestors(id)
+            .await
+        }
+        async fn list(&self, id: &str, offset: u64) -> Result<Page, Error> {
+            self.offsets.lock().unwrap().push(offset);
+            let start = usize::try_from(offset).unwrap();
+            let end = (start + self.page_size).min(self.count);
+            Ok(Page {
+                entries: (start..end)
+                    .map(|i| Entry {
+                        id: (20 + i).to_string(),
+                        parent_id: id.into(),
+                        directory: true,
+                        name: if i == 0 || (self.duplicate && i + 1 == self.count) {
+                            "Movie".into()
+                        } else {
+                            format!("Other-{i}")
+                        },
+                    })
+                    .collect(),
+                next: (end < self.count).then_some(end as u64),
+                total: Some(self.count as u64),
+            })
+        }
+    }
+    #[tokio::test]
+    async fn wide_parent_lookup_reads_all_pages_and_rejects_a_late_duplicate() {
+        for duplicate in [false, true] {
+            let reader = WideReader {
+                count: 10_000,
+                page_size: 1000,
+                duplicate,
+                offsets: Mutex::default(),
+            };
+            assert_eq!(
+                locate(&reader, "0", "/", "Movie").await,
+                if duplicate {
+                    Err(Error::Incomplete)
+                } else {
+                    Ok("20".into())
+                }
+            );
+            assert_eq!(
+                *reader.offsets.lock().unwrap(),
+                (0..10).map(|i| i * 1000).collect::<Vec<u64>>()
+            );
+        }
+    }
+    #[tokio::test]
+    async fn path_lookup_keeps_parent_and_response_size_budgets() {
+        for (count, page_size, expected) in [
+            (10_000, 1001, Error::Incomplete),
+            (50_001, 1000, Error::Budget),
+        ] {
+            let reader = WideReader {
+                count,
+                page_size,
+                duplicate: false,
+                offsets: Mutex::default(),
+            };
+            assert_eq!(locate(&reader, "0", "/", "Movie").await, Err(expected));
+            assert_eq!(*reader.offsets.lock().unwrap(), vec![0]);
+        }
     }
 }

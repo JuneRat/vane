@@ -115,7 +115,11 @@ impl vane_cloud::DirectoryReader for CloudReader<'_> {
                 |credentials| {
                     let driver = driver.clone();
                     let id = id.clone();
-                    async move { driver.list_dir(&credentials, &id, offset, 200).await }
+                    async move {
+                        driver
+                            .list_dir(&credentials, &id, offset, vane_cloud::PATH_PAGE_SIZE)
+                            .await
+                    }
                 },
             )
             .await

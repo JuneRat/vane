@@ -19,6 +19,8 @@
 
 ## 窄端口与不变量
 
+cloud 的路径定位通过 `DirectoryReader` 完整读取每层父目录，最多每页 1,000 项，累计 256 页、单父目录 50,000 项；发现首个匹配名称后仍读取剩余页，拒绝跨页重名、重复 ID、变化的总数和截断。server 使用同一分页常量调用 Open115，并沿用共享账号额度及 30 秒受理观察期限。此路径分页与 library 单层目录核对的 200 项页及切片预算独立。万级父目录分页修复和目标规模接续见[容量记录](capacity-baseline.md#首次目标规模与路径受理修复)。
+
 账号实体 `Account`、输入 `AccountParams`、受检配额 `RateLimits/QuotaParams` 及类型化 `AccountInvariantError` 归属 cloud；core 不再导出账号或凭据实现。新账号使用配额版本 1，数据库还原保留原受检版本，插入已还原实体也保留该版本。配额默认值由 `QuotaParams::DEFAULT` 提供，JSON codec 与 governor 不再各自维护默认值。
 
 `Credentials` 与 `CredentialStore` 归属 cloud。`StoredCredentials` 字段私有，构造要求 token_version 在 `1..=i64::MAX`，提供借用和显式消费接口；参与 CAS 编排时连同版本消费，只读调用可显式仅取凭据。数据库凭据读取和账号还原复用该入口。凭据不提供通用 serde 序列化，只能显式生成待加密明文。凭据 JSON 与存储 backend 的 Display 返回固定安全信息，底层 source 仅保留给类型化错误链；不能通过展示错误链输出敏感明文。各适配器和调用方已改用 cloud 类型，没有保留 core 别名或独立快照实现。

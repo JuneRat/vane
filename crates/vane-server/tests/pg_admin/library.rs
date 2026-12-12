@@ -1345,6 +1345,45 @@ async fn manual_requests_replay_options_wait_when_disabled_and_cancel_before_all
 
 #[tokio::test]
 #[ignore]
+async fn manual_path_admission_observes_a_wide_parent_with_default_quotas() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, task, _, _) = setup(&pool).await;
+        let mut entries = vec![directory("10", "Movie")];
+        entries.extend((0..9999).map(|i| {
+            directory(
+                Box::leak((1000 + i).to_string().into_boxed_str()),
+                &format!("Other-{i:05}"),
+            )
+        }));
+        set_listing(&fx.storage, entries);
+        let id = manual(&fx, task, "wide-parent", Some("Movie"), false).await;
+        let request = PgStore(pool.clone()).get(id).await.unwrap().unwrap();
+        assert_eq!(request.target().directory_id, "10");
+        assert_eq!(request.target().relative_path, "Movie");
+        let calls: Vec<_> = fx
+            .storage
+            .listing_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(directory, _, _)| directory == "0")
+            .map(|(_, offset, limit)| (*offset, *limit))
+            .collect();
+        assert_eq!(calls, (0..10).map(|i| (i * 1000, 1000)).collect::<Vec<_>>());
+        assert_eq!(request.state(), State::Waiting);
+        assert!(
+            sync_runs::list_for_task(&pool, task, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
 async fn manual_requests_never_consume_another_paused_run() {
     event_cases::with_event_database(|pool| async move {
         let (fx, task, _, _) = setup(&pool).await;
