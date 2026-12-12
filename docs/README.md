@@ -42,7 +42,7 @@
 - 历史收尾验证：[旧架构遗留说明](validation/architecture-closeout-2026-12-11.md)、[专用样本真实入库与播放](validation/mainline-e2e-2026-12-11.md)、[整理、入库与双媒体刷新隔离交接](validation/organizer-library-media-handoff-2026-12-12.md)、[三文件真实 KEEP 归档与入库刷新](validation/organizer-live-handoff-2026-12-12.md)、[三文件媒体发现与现有预热](validation/media-discovery-prewarm-2026-12-12.md)、[同目录多视频字幕入库交接](validation/organizer-multi-video-handoff-2026-12-12.md)、[当前多 proxy 与双进程重启](validation/proxy-node-restart-2026-12-12.md)。
 - 人工验收：[正常业务清单与通过反馈](manual-acceptance.md)，本批按用户反馈通过；已有自动化证据复用，Missing、自动清理和目标容量仍保留各自未验收范围。
 - 开发验证：[前端开发](../web/README.md)、[真实后端浏览器回归](browser-e2e.md)。
-- 容量验证：[离线容量与播放干扰基线](capacity-baseline.md)、[当前固定源码基线与本地镜像交付](validation/capacity-current-2026-12-12.md)、[物化准备修复、隔离配对结果与固定镜像](validation/materialization-performance-2026-12-12.md)。
+- 容量验证：[离线容量与播放干扰基线](capacity-baseline.md)、[当前固定源码基线与本地镜像交付](validation/capacity-current-2026-12-12.md)、[物化准备修复、隔离配对结果与固定镜像](validation/materialization-performance-2026-12-12.md)、[物化吞吐与全程压力接续](validation/materialization-throughput-2026-12-12.md)。
 
 ## 历史与审计
 

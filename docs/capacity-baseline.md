@@ -146,3 +146,9 @@ core 物化采样 RSS 峰值 366.89 MiB，单 proxy 峰值最高 14.39 MiB；独
 core 物化采样 RSS 峰值 301.08 MiB，单 proxy 最高 15.02 MiB；PostgreSQL 独立 Docker 工作集峰值 234.90 MiB，分开记录。live paths 查询 300,000 条耗时 1824.21 ms，10 万合成刷新键两轮调度 65.94 ms；仍随规模增长，未验收统一 4 GiB 容器预算或真实多任务。完整原始播放样本、准备时间、资源口径及原始文件哈希见[新结构化证据](evidence/capacity-performance-2026-12-12.json)。本轮专用数据库、容器和匿名卷已清理；匹配固定 arm64 镜像完成版本/运行身份及当前 format 3 隔离交付验证，部署方案仅准备，正式实例保持 `7cd84c9`。
 
 接下来定位全量耗时差异，再覆盖整个物化窗口、实际多任务和统一容器口径，随后安排 NAS 与长稳。此次离线抗干扰通过不关闭 AUD-14，不代表完整 R3、实际自动清理或目标容量验收；Missing 权限和 NAS Emby 产物根依赖保持独立。
+
+## 全程专项夹具（2026-12-12）
+
+本轮[吞吐与全程接续](validation/materialization-throughput-2026-12-12.md)新增 `deploy/tests/capacity.py --full-window`，只运行四 proxy 的物化专项，复用已有其它矩阵。主任务保持相同规模和默认额度，第二任务从独立 Mock `/Inbox` 根实际列举、物化 1000 视频；两请求原 ID、进度重叠和全部第二任务 STRM 绑定分别核验。5 会话从派发前持续到双方结算，保留相同序列/请求数的全程基线与既有 30 轮短基线，使用原 p95 阈值。
+
+`deploy/tests/capacity.Dockerfile` 生成独立测试镜像；`python3 deploy/tests/capacity_containers.py --image <固定本地 image ID> --report <新路径>` 在内部网络运行同一 fixture 与独占 PostgreSQL。仅接受固定 ID，不挂载用户配置或 Docker socket；两容器限制为 3 GiB/1 GiB、禁止额外 swap。统一采样包含测试父进程/Mock/负载开销，使用同批 Docker 工作集相加；RSS 单列，保留 OOM 与失败退出。本节描述夹具，具体具名实测结果另记，不据限制值或小样本宣布目标容量完成。

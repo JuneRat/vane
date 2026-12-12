@@ -38,6 +38,8 @@ struct Config {
     rule: String,
     admin: String,
     control: String,
+    #[serde(default)]
+    full_window: bool,
 }
 mod task_id {
     use super::*;
@@ -54,7 +56,7 @@ async fn boot(c: &Config) -> Arc<App> {
     env.set("VANE_MASTER_KEY", &format!("hex:{}", "09".repeat(32)));
     env.set("VANE_PROXY_LISTEN", "127.0.0.1:0");
     let cfg = StaticConfig::load_with(&Default::default(), &env, &[]).unwrap();
-    App::bootstrap_with(
+    let app = App::bootstrap_with(
         cfg,
         ReloadSource {
             cli: Default::default(),
@@ -70,7 +72,11 @@ async fn boot(c: &Config) -> Arc<App> {
         },
     )
     .await
-    .unwrap()
+    .unwrap();
+    if c.full_window {
+        vane_server::library::suspend_for_test(&app).await;
+    }
+    app
 }
 async fn serve(listener: TcpListener, router: axum::Router) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -114,6 +120,7 @@ async fn capacity_core_worker() {
     let sample_queue = queue.clone();
     let paths_app = app.clone();
     let task = c.task;
+    let dispatch_app = app.clone();
     let router = axum::Router::new().route("/queue/{count}", axum::routing::post(move |axum::extract::Path(count): axum::extract::Path<usize>| {
         let queue = sample_queue.clone();
         async move {
@@ -130,6 +137,12 @@ async fn capacity_core_worker() {
             let millis = start.elapsed().as_secs_f64()*1000.0;
             tokio::time::sleep(Duration::from_secs(2)).await;
             axum::Json(json!({"count":paths.len(), "path_bytes":paths.iter().map(String::len).sum::<usize>(), "query_ms":millis}))
+        }
+    })).route("/dispatch/{id}", axum::routing::post(move |axum::extract::Path(id): axum::extract::Path<uuid::Uuid>| {
+        let app = dispatch_app.clone();
+        async move {
+            tokio::spawn(async move { vane_server::library::dispatch_for_test(&app, id).await.unwrap(); });
+            axum::http::StatusCode::ACCEPTED
         }
     }));
     let control_job = serve(control, router).await;
@@ -212,6 +225,7 @@ async fn experiment(database: String) {
         rule: String::new(),
         admin: measure::unused_addr(),
         control: measure::unused_addr(),
+        full_window: std::env::var("VANE_CAPACITY_FULL_WINDOW").as_deref() == Ok("1"),
     };
     let app = boot(&c).await;
     let account = Account::register(

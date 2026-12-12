@@ -5,6 +5,8 @@ use std::{
     process::{Child, Command, Stdio},
     time::Instant,
 };
+#[path = "measure/full_window.rs"]
+mod full_window;
 
 pub fn unused_addr() -> String {
     let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -399,6 +401,11 @@ pub async fn run(
     let mut phases = Vec::new();
     let mut checks = BTreeMap::new();
     let pool = vane_db::connect(&c.database).await.unwrap();
+    if c.full_window {
+        let report = full_window::run(c, path, tokens, &pool, seed_secs, db_bytes, videos).await;
+        pool.close().await;
+        return report;
+    }
     if std::env::var("VANE_CAPACITY_PROFILE_PREPARATION").as_deref() == Ok("1") {
         let profile = materialization(c, path, tokens, &pool, &client, videos).await;
         pool.close().await;
@@ -791,6 +798,7 @@ fn mock_config(server: &wiremock::MockServer) -> Config {
         rule: String::new(),
         admin: server.address().to_string(),
         control: String::new(),
+        full_window: false,
     }
 }
 

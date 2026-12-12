@@ -68,11 +68,13 @@ class CapacityRunnerTests(unittest.TestCase):
         def docker(*args):
             return "127.0.0.1:45678" if args[0] == "port" else "owned-id"
 
-        for profile in (False, True):
-            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as directory:
+        for profile, full in ((False, False), (True, False), (False, True)):
+            with self.subTest(profile=profile, full=full), tempfile.TemporaryDirectory() as directory:
                 arguments = ["capacity", "--report", str(Path(directory) / "result.json")]
                 if profile:
                     arguments.append("--profile-preparation")
+                if full:
+                    arguments.append("--full-window")
                 with patch("sys.argv", arguments), \
                         patch.dict(capacity.os.environ, {"VANE_CAPACITY_PROFILE_PREPARATION": "1"}), \
                         patch.object(capacity, "docker", side_effect=docker), \
@@ -82,6 +84,7 @@ class CapacityRunnerTests(unittest.TestCase):
                     self.assertEqual(capacity.main(), 0)
                 environment = launch.call_args.kwargs["env"]
                 self.assertEqual(environment.get("VANE_CAPACITY_PROFILE_PREPARATION"), "1" if profile else None)
+                self.assertEqual(environment.get("VANE_CAPACITY_FULL_WINDOW"), "1" if full else None)
 
 
 if __name__ == "__main__":
