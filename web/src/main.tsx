@@ -27,7 +27,7 @@ import {
   type Account,
 } from "./api";
 import { useRoute, navigate } from "./lib/router";
-import { navGroups, navTitles, resolveRoute, type NavSection } from "./lib/navigation";
+import { navGroups, currentDestination, resolveRoute, type NavSection } from "./lib/navigation";
 import { ConsoleContext } from "./lib/console";
 import { usePollingQuery } from "./hooks/usePollingQuery";
 import { toast, ToastViewport } from "./components/ui/Toast";
@@ -79,6 +79,7 @@ function Console({
 }) {
   const route = useRoute();
   const resolved = resolveRoute(route);
+  const destination = currentDestination(resolved);
   const [seconds, setSeconds] = useState<number>(10);
   const [theme, setTheme] = useState<Theme>(savedTheme);
   const [drawer, setDrawer] = useState(false);
@@ -223,7 +224,7 @@ function Console({
         icon: Cloud,
         run: () => {
           setCmdOpen(false);
-          navigate(`accounts/${a.id}`);
+          navigate(`storage/sources/${a.id}`);
         },
       });
     }
@@ -328,7 +329,7 @@ function Console({
           >
             <span className="inline-flex items-center gap-2">
               <Search size={13} />
-              <span>快速跳转…</span>
+              <span>搜索功能或任务</span>
             </span>
             <kbd className="rounded border border-line bg-subtle px-1.5 py-0.5 font-mono text-[10px]">
               ⌘K
@@ -343,8 +344,8 @@ function Console({
                 </div>
                 <div className="space-y-0.5">
                   {group.items.map(({ id, label, icon: Icon }) => {
-                    const badge = indicator(id);
-                    const active = resolved.nav === id;
+                    const badge = id === "storage/organizer" || id === "storage/downloads" ? undefined : indicator(id);
+                    const active = destination?.id === id;
                     return (
                       <button
                         type="button"
@@ -354,9 +355,9 @@ function Console({
                           navigate(id);
                           setDrawer(false);
                         }}
-                        className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
+                        className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
                           active
-                            ? "bg-surface text-ink shadow-[0_1px_2px_rgba(0,0,0,0.05)] ring-1 ring-line"
+                            ? "bg-accent-soft text-accent"
                             : "text-muted hover:bg-surface/60 hover:text-ink"
                         }`}
                       >
@@ -459,8 +460,8 @@ function Console({
         {/* Main Content */}
         <div className="flex min-w-0 flex-col">
           <header className="sticky top-14 z-10 flex h-13 items-center justify-between gap-3 border-b border-line bg-canvas/90 px-4 backdrop-blur-md md:top-0 md:px-6 lg:px-8">
-            <h1 className="truncate text-[15px] font-semibold tracking-[-0.01em] text-ink">
-              {navTitles[resolved.nav]}
+            <h1 className="truncate text-lg font-semibold tracking-[-0.01em] text-ink">
+              {destination?.label}
             </h1>
 
             <div className="flex shrink-0 items-center gap-2">

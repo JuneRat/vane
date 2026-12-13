@@ -263,6 +263,7 @@ export function ServerEditor({
           }
         >
           <div className="space-y-4">
+            <p className="text-sm text-secondary">下面两项至少填一项。用域名访问时填写 Host，用独立端口访问时填写监听端口。两项都填时优先匹配 Host。</p>
             <FieldGrid>
               <Field>
                 <span>路由 Host（可选，优先匹配）</span>

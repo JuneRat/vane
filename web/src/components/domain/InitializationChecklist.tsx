@@ -1,141 +1,84 @@
-import type { Overview, Task } from "../../api";
+import type { Account, Server, Task } from "../../api";
 import type { Open115Settings } from "./Open115AppIdInline";
 import { href } from "../../lib/router";
 import { ButtonLink } from "../ui/Button";
-import { Progress } from "../ui/Progress";
-import { ArrowRight, CheckCircle2, Circle, Sparkles } from "lucide-react";
+import { ArrowRight, CheckCircle2 } from "lucide-react";
 
 export function InitializationChecklist({
-  overview,
-  settings,
-  tasks,
-  error,
+  settings, accounts, servers, tasks, error,
 }: {
-  overview: Overview;
   settings?: Open115Settings;
+  accounts?: Account[];
+  servers?: Server[];
   tasks?: Task[];
   error: string;
 }) {
-  const unbound = tasks?.find((task) => task.summary?.server_count === "0");
-  const unused = tasks?.find((task) => !task.has_records);
-  const ready =
-    !!tasks?.length &&
-    tasks.every(
-      (task) =>
-        task.has_records && task.summary && task.summary.server_count !== "0",
-    );
-  const has = (key: string) =>
-    overview.counts[key] === undefined ? undefined : overview.counts[key] !== "0";
+  if (error) return <p role="alert" className="text-sm text-warn wrap-anywhere">
+    无法确认配置进度，请刷新重试。{error}
+  </p>;
+  if (!settings || !accounts || !servers || !tasks)
+    return <p role="status" className="text-sm text-muted">正在检查入库配置…</p>;
 
+  // Guide one real task through setup. Don't combine a binding from one
+  // task with the scan history of another, or restart for each new task.
+  const enabled = tasks.filter(t => !t.retired_at && t.enabled &&
+    accounts.some(a => a.id === t.account_id && a.status === "ACTIVE"));
+  const bound = enabled.filter(t => t.summary?.bound_servers
+    ? t.summary.bound_servers.some(b => servers.some(s => s.enabled && s.id === b.id))
+    : Number(t.summary?.server_count) > 0);
+  const task = bound.find(t => t.has_records) ?? bound[0] ?? enabled[0];
+  const connected = accounts.some(a => a.status === "ACTIVE");
   const steps = [
     {
-      label: "配置存储驱动并接入网盘存储源",
-      done:
-        settings && has("accounts_total") !== undefined
-          ? !!settings.app_id && !!has("accounts_total")
-          : undefined,
-      path: !settings?.app_id ? "storage/drivers" : "storage/sources",
-      cta: !settings?.app_id ? "配置 115 驱动 App ID" : "添加存储源",
+      label: "网盘账号", done: connected,
+      title: accounts.length ? "检查网盘授权" : settings.app_id ? "扫码连接 115 网盘" : "先配置 115 App ID",
+      hint: accounts.length ? "请在账号详情中检查登录状态，必要时重新扫码。" :
+        settings.app_id ? "添加存储源并扫码授权，之后就可以选择网盘目录。" : "填写已获批的 App ID，保存后再添加网盘账号。",
+      path: accounts.length || settings.app_id ? "storage/sources" : "storage/drivers",
+      action: accounts.length ? "查看账号" : settings.app_id ? "前往添加账号" : "配置 App ID",
     },
     {
-      label: "连接 Emby / Jellyfin 媒体服务器",
-      done: has("servers_total"),
-      path: "media/servers/new",
-      cta: "添加媒体服务器",
+      label: "媒体服务器", done: servers.some(s => s.enabled),
+      title: servers.length ? "检查媒体服务器" : "连接 Emby 或 Jellyfin",
+      hint: "让媒体服务器能读取本地输出目录，再检查连接和路径映射。",
+      path: servers.length ? "media/servers" : "media/servers/new",
+      action: servers.length ? "查看服务器" : "添加媒体服务器",
     },
     {
-      label: "创建同步任务并绑定媒体库",
-      done:
-        has("tasks_total") === false
-          ? false
-          : tasks
-            ? tasks.length > 0 && tasks.every((t) => t.summary?.server_count !== "0")
-            : undefined,
-      path: unbound ? `tasks/${unbound.id}/media` : "tasks/new",
-      cta: unbound ? "绑定媒体库" : "新建任务",
+      label: "同步任务", done: !!bound.length,
+      title: task ? `为「${task.name}」绑定媒体服务器` : tasks.length ? "检查同步任务" : "选择要入库的目录",
+      hint: task ? "在媒体库设置中选择对应的服务器并保存绑定。" : "同步任务把网盘目录映射到本地目录。建议先用一个小目录测试。",
+      path: task ? `tasks/${task.id}/media` : tasks.length ? "tasks" : "tasks/new",
+      action: task ? "绑定媒体库" : tasks.length ? "查看任务" : "新建同步任务",
     },
     {
-      label: "手动扫描首个测试目录，完成入库",
-      done: tasks ? ready : undefined,
-      path: unused ? `tasks/${unused.id}/sync` : "tasks",
-      cta: "前往扫描",
+      label: "首次入库", done: !!task?.has_records && !!bound.length,
+      title: task?.summary?.active_run ? "正在同步，查看入库进度" : `开始「${task?.name}」的首次扫描`,
+      hint: "扫描完成后，到媒体库确认影片已被发现，再用客户端试播。",
+      path: `tasks/${task?.id}/sync`,
+      action: task?.summary?.active_run ? "查看进度" : "前往扫描",
     },
   ];
-
-  if (!error && steps.every((step) => step.done)) return null;
-  const doneCount = steps.filter((s) => s.done).length;
-  const nextStep = steps.find((s) => !s.done);
+  const next = steps.find(step => !step.done);
+  if (!next) return null;
 
   return (
-    <section
-      aria-label="初始化向导"
-      className="rounded-xl border border-accent-line bg-surface p-4 shadow-panel md:p-5"
-    >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2">
-            <Sparkles size={15} className="text-accent" />
-            <h2 className="text-[15px] font-semibold text-ink">快速开始引导</h2>
-            <span className="font-mono text-xs text-muted tabular-nums">
-              {doneCount} / {steps.length}
-            </span>
-          </div>
-          <p className="mt-0.5 text-xs text-muted">
-            按顺序完成以下 4 步即可开始 302 直链播放，全部就绪后此卡片自动隐藏。
-          </p>
+    <section aria-label="初始化向导" className="overflow-hidden rounded-xl border border-accent-line bg-surface shadow-panel">
+      <div className="flex flex-wrap items-center justify-between gap-4 bg-accent-soft/50 p-5 md:p-6">
+        <div className="min-w-0 space-y-1.5">
+          <p className="text-xs font-medium text-accent">首次入库 · 第 {steps.indexOf(next) + 1} 步，共 4 步</p>
+          <h2 className="text-xl font-semibold text-ink wrap-anywhere">{next.title}</h2>
+          <p className="text-sm leading-relaxed text-secondary">{next.hint}</p>
         </div>
-        {nextStep && (
-          <ButtonLink variant="primary" size="sm" href={href(nextStep.path)}>
-            {nextStep.cta}
-            <ArrowRight size={13} />
-          </ButtonLink>
-        )}
+        <ButtonLink variant="primary" href={href(next.path)}>{next.action}<ArrowRight size={15} /></ButtonLink>
       </div>
-
-      <div className="mt-3">
-        <Progress max={steps.length} value={doneCount} />
-      </div>
-
-      {error && (
-        <p role="alert" className="mt-3 text-xs text-warn">
-          初始化状态读取失败：{error}
-        </p>
-      )}
-
-      <ol className="mt-3.5 grid grid-cols-1 gap-2 md:grid-cols-2 lg:grid-cols-4">
-        {steps.map((step, index) => (
-          <li
-            key={step.label}
-            className={`flex items-start gap-2.5 rounded-lg border px-3 py-2.5 text-xs transition-colors ${
-              step.done
-                ? "border-line bg-subtle/40 text-muted"
-                : nextStep === step
-                  ? "border-accent-line bg-accent-soft/40 text-ink"
-                  : "border-line bg-surface text-secondary"
-            }`}
-          >
-            {step.done ? (
-              <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-good" />
-            ) : (
-              <Circle size={15} className="mt-0.5 shrink-0 text-muted" />
-            )}
-            <div className="min-w-0 flex-1">
-              <div className="font-medium leading-snug">
-                <span className="mr-1 font-mono text-[11px] text-muted">
-                  0{index + 1}
-                </span>
-                <span className={step.done ? "line-through" : ""}>{step.label}</span>
-              </div>
-              {!step.done && (
-                <a
-                  href={href(step.path)}
-                  className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:underline"
-                >
-                  {step.cta}
-                  <ArrowRight size={11} />
-                </a>
-              )}
-            </div>
+      <ol className="grid grid-cols-2 gap-3 border-t border-line px-5 py-4 md:grid-cols-4">
+        {steps.map((step, i) => (
+          <li key={step.label} aria-current={step === next ? "step" : undefined}
+            className={`flex items-center gap-2 text-xs ${step === next ? "font-semibold text-accent" : "text-muted"}`}>
+            {step.done ? <CheckCircle2 size={19} className="text-good" aria-label="已完成" /> :
+              <span className={`grid size-5 place-items-center rounded-full ${step === next ? "bg-accent text-white" : "bg-subtle"}`}>{i+1}</span>}
+            {step.label}
           </li>
         ))}
       </ol>

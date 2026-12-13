@@ -182,11 +182,12 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     await page.getByLabel("本地输出目录（容器内路径）", { exact: true }).fill(fixture.media_root);
     await page.getByRole("button", { name: "下一步" }).click();
     // Step 2: leave server unbound for explicit binding test, turn off default auto prewarm
+    await page.locator("summary").filter({ hasText: "播放预热" }).click();
     const autoPrewarmSwitch = page.getByRole("switch", { name: /开启新入库视频自动预热/ });
     if (await autoPrewarmSwitch.isChecked()) await autoPrewarmSwitch.click();
     const serverSwitch = page.getByRole("switch", { name: new RegExp(fixture.server_name) });
     if (await serverSwitch.count() && await serverSwitch.isChecked()) await serverSwitch.click();
-    await page.getByRole("button", { name: "下一步" }).click();
+    await page.getByRole("button", { name: "自定义过滤" }).click();
 
     // Step 3: preview unsaved filter rule before creating
     await page.getByRole("button", { name: "创建同步任务", exact: true }).waitFor();

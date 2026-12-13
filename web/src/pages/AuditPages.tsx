@@ -23,7 +23,7 @@ export function ActivityPage() {
   return (
     <div className="space-y-5">
       <SegmentedControl
-        label="活动与文件视图"
+        label="记录与文件视图"
         value={sub}
         onChange={(next) => navigate(`activity/${next}`)}
         items={[

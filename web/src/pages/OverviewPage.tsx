@@ -4,11 +4,11 @@ import { ButtonLink } from "../components/ui/Button";
 import { EmptyState } from "../components/ui/EmptyState";
 import {
   ArrowUpRight,
-  CheckCircle2,
+  Inbox,
   Cloud,
   FolderSync,
   PlayCircle,
-  ShieldCheck,
+  Plus,
 } from "lucide-react";
 import { useConsole, usePageAction } from "../lib/console";
 import { alerts } from "../lib/labels";
@@ -43,114 +43,91 @@ export function OverviewPage() {
   const { act } = usePageAction(accounts.reload);
 
   if (!overview)
-    return <p className="py-6 text-xs text-muted">正在读取控制面概览…</p>;
+    return <p className="py-6 text-xs text-muted">正在加载首页…</p>;
 
-  const pendingAttention =
-    Number(overview.counts.pending_deletes || 0) +
-    Number(overview.counts.conflict_files || 0) +
-    Number(overview.counts.events_needs_review || 0) +
-    Number(overview.counts.accounts_reauth_required || 0);
+  const hasTasks = overview.counts.tasks_total !== "0";
+  const held = overview.recovery?.held;
+  const attention = [
+    ["accounts_reauth_required", "账号需重新授权", "storage/sources"],
+    ["events_needs_review", "事件待核对", "tasks"],
+    ["pending_deletes", "删除待审批", "activity/approvals"],
+    ["conflict_files", "文件冲突", "activity/files"],
+  ].filter(([key]) => Number(overview.counts[key]) > 0);
 
+  const running = overview.counts.active_runs;
+  const expired = overview.counts.accounts_reauth_required;
   const kpis = [
     {
-      label: "同步任务",
-      value: overview.counts.tasks_total || "0",
-      sub:
-        overview.counts.active_runs && overview.counts.active_runs !== "0"
-          ? `${overview.counts.active_runs} 个运行中`
-          : "空闲就绪",
-      path: "tasks",
-      icon: FolderSync,
-      tone:
-        overview.counts.active_runs && overview.counts.active_runs !== "0"
-          ? ("info" as const)
-          : ("neutral" as const),
+      label: "同步任务", value: overview.counts.tasks_total,
+      path: "tasks", icon: FolderSync, tone: "info",
+      sub: Number(running) > 0 ? `${running} 个运行中` : null,
     },
     {
-      label: "存储源",
-      value: overview.counts.accounts_total || "0",
-      sub:
-        overview.counts.accounts_reauth_required &&
-        overview.counts.accounts_reauth_required !== "0"
-          ? `${overview.counts.accounts_reauth_required} 个需重新授权`
-          : "连接状态正常",
-      path: "storage/sources",
-      icon: Cloud,
-      tone:
-        overview.counts.accounts_reauth_required &&
-        overview.counts.accounts_reauth_required !== "0"
-          ? ("danger" as const)
-          : ("good" as const),
+      label: "网盘账号", value: overview.counts.accounts_total,
+      path: "storage/sources", icon: Cloud, tone: "danger",
+      sub: Number(expired) > 0 ? `${expired} 个需授权` : null,
     },
     {
-      label: "媒体服务器",
-      value: overview.counts.servers_total || "0",
-      sub: "Emby / Jellyfin 代理",
-      path: "media",
-      icon: PlayCircle,
-      tone: "neutral" as const,
+      label: "媒体服务器", value: overview.counts.servers_total,
+      path: "media", icon: PlayCircle, tone: "neutral", sub: null,
     },
-    {
-      label: "待处理事项",
-      value: String(pendingAttention),
-      sub:
-        pendingAttention > 0
-          ? `待审 ${overview.counts.pending_deletes || "0"} · 冲突 ${overview.counts.conflict_files || "0"}`
-          : "全部清空",
-      path:
-        overview.counts.pending_deletes && overview.counts.pending_deletes !== "0"
-          ? "activity/approvals"
-          : "activity/files",
-      icon: ShieldCheck,
-      tone: pendingAttention > 0 ? ("warn" as const) : ("good" as const),
-    },
-  ];
+  ] as const;
 
   return (
     <div className="space-y-5">
       {overview.recovery?.held && <RecoveryAdmission key={overview.recovery.epoch} />}
-      <InitializationChecklist
-        overview={overview}
+      {!held && <InitializationChecklist
+        accounts={accounts.data}
+        servers={servers.data}
         settings={settings.data}
         tasks={tasks.data}
-        error={settings.error}
-      />
+        error={settings.error || accounts.error || servers.error || tasks.error}
+      />}
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4 lg:gap-4">
+      {hasTasks && !held && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-xl font-semibold tracking-tight text-ink">入库概况</h2>
+          <div className="flex flex-wrap gap-2">
+            <ButtonLink variant="secondary" size="sm" href={href("storage/organizer")}><Inbox size={14} />整理收件箱</ButtonLink>
+            <ButtonLink variant="primary" size="sm" href={href("tasks/new")}><Plus size={14} />新建任务</ButtonLink>
+          </div>
+        </div>
+      )}
+
+      {hasTasks && <div className="grid grid-cols-3 divide-x divide-line overflow-hidden rounded-xl border border-line bg-surface shadow-panel">
         {kpis.map((item) => {
           const Icon = item.icon;
           return (
             <a
               key={item.label}
               href={href(item.path)}
-              className="group rounded-xl border border-line bg-surface p-4 text-ink shadow-panel transition-all hover:border-line-strong hover:no-underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              className="group min-w-0 p-3 sm:p-4 text-ink transition-colors hover:bg-subtle hover:no-underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             >
               <div className="flex items-center justify-between text-muted">
                 <span className="inline-flex items-center gap-1.5 text-xs font-medium">
-                  <Icon size={14} className="text-muted group-hover:text-accent" />
+                  <Icon size={14} className="hidden sm:block text-muted group-hover:text-accent" />
                   {item.label}
                 </span>
                 <ArrowUpRight
                   size={14}
-                  className="opacity-40 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100"
+                  className="hidden sm:block opacity-40 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100"
                 />
               </div>
-              <div className="mt-2.5 flex items-baseline justify-between gap-2">
-                <strong className="font-mono text-2xl font-semibold tracking-tight tabular-nums">
-                  {item.value}
+              <div className="mt-2.5 flex flex-wrap items-baseline justify-between gap-2">
+                <strong className="wrap-anywhere font-mono text-xl sm:text-2xl font-semibold tracking-tight tabular-nums">
+                  {item.value ?? "—"}
                 </strong>
-                <Badge tone={item.tone}>{item.sub}</Badge>
+                {item.sub && <Badge tone={item.tone}>{item.sub}</Badge>}
               </div>
             </a>
           );
         })}
-      </div>
+      </div>}
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1.35fr_1fr]">
+      <div className={hasTasks ? "grid grid-cols-1 gap-5 lg:grid-cols-[1.35fr_1fr]" : ""}>
         <div className="min-w-0 space-y-5">
-          <Card
-            title="待办收件箱"
-            description="聚合待审批删除、文件冲突、事件待核对与授权告警"
+          {(overview.alerts.length > 0 || attention.length > 0) && <Card
+            title="需要处理"
             flush
           >
             {overview.alerts.length ? (
@@ -165,7 +142,7 @@ export function OverviewPage() {
                             status: "CONFLICT_CREATE,CONFLICT_MOVE",
                           })
                         : a.entity_type === "account"
-                          ? href("accounts/" + a.entity_id + "/auth")
+                          ? href("storage/sources/" + a.entity_id, { tab: "auth" })
                           : href("tasks/" + a.entity_id + "/sync");
                   const tone =
                     a.kind === "reauth_required" || a.kind === "conflict_files"
@@ -194,13 +171,15 @@ export function OverviewPage() {
                 })}
               </div>
             ) : (
-              <EmptyState
-                icon={CheckCircle2}
-                title="一切正常，没有待处理事项"
-                description="授权有效、无删除待审批、无文件冲突与事件缺口。"
-              />
+              <div className="divide-y divide-line">
+                {attention.map(([key, label, path]) => (
+                  <a key={key} href={href(path)} className="flex items-center justify-between gap-3 px-5 py-3 text-sm hover:bg-subtle">
+                    {label}<Badge tone="warn">{overview.counts[key]}</Badge>
+                  </a>
+                ))}
+              </div>
             )}
-          </Card>
+          </Card>}
 
           <Card
             title="近期同步运行"
@@ -227,8 +206,9 @@ export function OverviewPage() {
           </Card>
         </div>
 
-        <div className="min-w-0 space-y-5">
+        {hasTasks && <div className="min-w-0 space-y-5">
           <PlaybackStats
+            title="播放请求统计"
             call={call}
             seconds={seconds}
             tasks={tasks.data}
@@ -236,22 +216,22 @@ export function OverviewPage() {
           />
 
           <Card
-            title="存储源配额与状态"
+            title="网盘账号配额与状态"
             actions={
               <ButtonLink variant="ghost" size="sm" href={href("storage/sources")}>
-                管理存储源
+                管理网盘账号
                 <ArrowUpRight size={13} />
               </ButtonLink>
             }
           >
             {accounts.error && (
               <p role="alert" className="mb-3 text-xs text-warn">
-                存储源配额读取失败{accounts.data ? "，显示上次数据" : ""}：
+                网盘账号配额读取失败{accounts.data ? "，显示上次数据" : ""}：
                 {accounts.error}
               </p>
             )}
             {!accounts.data && !accounts.error && (
-              <p className="text-xs text-muted">正在读取存储源配额…</p>
+              <p className="text-xs text-muted">正在读取网盘账号配额…</p>
             )}
             {accounts.data?.map((a) => (
               <QuotaMeter key={a.id} a={a} compact />
@@ -259,17 +239,17 @@ export function OverviewPage() {
             {!accounts.error && accounts.data?.length === 0 && (
               <EmptyState
                 icon={Cloud}
-                title="尚未接入存储源"
-                description="添加存储源后即可查看配额水位、冷却状态与事件监听。"
+                title="尚未接入网盘账号"
+                description="添加网盘账号后即可查看配额水位、冷却状态与事件监听。"
                 action={
                   <ButtonLink variant="primary" size="sm" href={href("storage/sources")}>
-                    添加存储源
+                    添加网盘账号
                   </ButtonLink>
                 }
               />
             )}
           </Card>
-        </div>
+        </div>}
       </div>
     </div>
   );

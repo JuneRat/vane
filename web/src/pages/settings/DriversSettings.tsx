@@ -25,7 +25,7 @@ export function DriversSettings() {
     <div className="space-y-5">
       <Card
         title="存储驱动配置"
-        description="驱动定义 Vane 支持的网盘后端及应用级全局凭据；驱动就绪后，可在「存储源」中添加一个或多个具体登录实例。"
+        description="所有 115 账号共用一个 App ID。保存后，回到「存储源」添加账号并扫码登录。"
         actions={
           <ButtonLink variant="secondary" size="sm" href={href("storage/sources")}>
             管理存储源

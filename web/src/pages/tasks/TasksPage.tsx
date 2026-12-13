@@ -148,7 +148,14 @@ export function TasksPage() {
       )}
 
       {route.id ? (
-        creating ? (
+        creating && !accounts.data ? (
+          <p role="status" className="text-sm text-muted">{accounts.error || "正在读取网盘账号…"}</p>
+        ) : creating && !accounts.data?.length ? (
+          <Card title="新建同步任务">
+            <EmptyState title="先连接网盘账号" description="授权后，就能选择要同步的网盘目录。"
+              action={<ButtonLink variant="primary" href={href("storage/sources")}>添加网盘账号</ButtonLink>} />
+          </Card>
+        ) : creating ? (
           <TaskEditor
             accounts={accounts.data || []}
             servers={servers.data || []}
@@ -314,9 +321,9 @@ export function TasksPage() {
         <Card
           flush
           title={showRetired ? "已退役任务" : "同步任务"}
-          description="按目录组织入库；直接查看媒体库绑定、MediaInfo 预热状态与异常提醒"
+          description="每个任务连接一个网盘目录和本地目录。首次入库请手动扫描。"
           actions={
-            <div className="flex gap-2"><Button variant="ghost" onClick={() => {setShowRetired(!showRetired); setHistoryAfter(null);}}>{showRetired ? "日常任务" : "退役历史"}</Button><Button onClick={() => navigate("tasks/new")}><Plus size={14} />新建任务</Button></div>
+            <div className="flex gap-2"><Button variant="ghost" onClick={() => {setShowRetired(!showRetired); setHistoryAfter(null);}}>{showRetired ? "日常任务" : "退役历史"}</Button>{!!taskList?.length && !showRetired && <Button onClick={() => navigate("tasks/new")}><Plus size={14} />新建任务</Button>}</div>
           }
         >
           {taskList && taskList.length > 0 ? (
@@ -467,13 +474,14 @@ export function TasksPage() {
             <EmptyState
               icon={FolderSync}
               title={showRetired ? "此页没有退役任务" : "还没有同步任务"}
-              description="创建一个同步任务，把 115 目录映射为本地 .strm 并自动绑定 Emby / Jellyfin。"
-              action={
+              description={showRetired ? undefined : accounts.data?.length === 0 ? "先连接 115 网盘，再选择要同步的目录。" : "将网盘视频生成本地 STRM 文件，供 Emby 或 Jellyfin 读取。"}
+              action={!showRetired && (accounts.data?.length === 0 ?
+                <ButtonLink variant="primary" href={href("storage/sources")}>添加网盘账号</ButtonLink> :
                 <Button onClick={() => navigate("tasks/new")}>
                   <Play size={13} />
                   新建首个同步任务
                 </Button>
-              }
+              )}
             />
           ) : (
             <p className="px-4 py-8 text-center text-xs text-muted">

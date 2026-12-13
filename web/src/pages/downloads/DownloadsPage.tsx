@@ -124,7 +124,7 @@ export function DownloadsPage() {
                 <ButtonLink
                   variant="ghost"
                   size="sm"
-                  href={href(`accounts/${selected.id}`)}
+                  href={href(`storage/sources/${selected.id}`)}
                 >
                   管理存储源
                   <ArrowUpRight size={13} />

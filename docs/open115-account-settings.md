@@ -4,9 +4,9 @@
 
 ## 全局 App ID
 
-- Web 导航「核心配置 → 全局设置」，账号列表和扫码弹窗同时提供入口。App ID 是所有账号共用的开放平台应用配置，不能逐账号设置。
+- Web 导航「网盘账号 → 驱动配置」，添加存储源弹窗也可填写。App ID 是所有账号共用的开放平台应用配置，不能逐账号设置。
 - `GET /api/v1/settings/115` 返回 `{app_id: string|null, source: "database"|"unconfigured"}`；`PUT` 接受且只接受 `{app_id: string}`，必须为 1..18446744073709551615 的十进制整数；`DELETE` 清除 App ID，立即停用新授权会话。需要 Admin Bearer，成功响应 `Cache-Control: no-store`。
-- 数据库是唯一配置来源；仅在全局设置填写并保存后启用新的 OpenAPI 授权。启动参数、环境变量和 TOML 不再提供 App ID。未配置也允许启动和登录管理台，创建仅 OpenAPI / 一次扫码双凭据会话返回 `409 app_id_required`，零上游调用。
+- 数据库是唯一配置来源；填写并保存 App ID 后启用新的 OpenAPI 授权。启动参数、环境变量和 TOML 不再提供 App ID。未配置也允许启动和登录管理台，创建仅 OpenAPI / 一次扫码双凭据会话返回 `409 app_id_required`，零上游调用。
 - 升级时删除 TOML 中的 `open115_app_id`（未知键会拒绝启动），移除旧的 `--open115-app-id` 参数；旧 `VANE_OPEN115_APP_ID` 不再读取，部署示例也不再传入。旧启动值不会自动导入数据库，需管理员在全局设置保存。清除设置保留现有账号凭据。
 - 数据库 `application_settings`（0015）是面板值的唯一事实源；保存不修改环境/TOML，不需重启。设置本身不含 AppSecret、访问 Token 或 Cookie。
 - 新二维码读取保存后的 App ID，已开始的会话沿用其原应用，现有 Token 不变；切换已有账号所属应用应重新扫码授权。更改 App ID 不等同于延长 115 应用权限或账号会员有效期。

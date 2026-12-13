@@ -173,8 +173,8 @@ export function ServersPage({ serverId }: { serverId?: string }) {
           <Card
             flush
             title="媒体服务器实例"
-            description="连接 Emby / Jellyfin 上游，配置 302 反向代理路由与路径映射"
-            actions={
+            description="连接 Emby 或 Jellyfin，设置客户端访问地址和媒体目录。"
+            actions={list.length > 0 &&
               <Button onClick={() => navigate("media/servers/new")}>
                 <Plus size={14} />
                 添加服务器
@@ -185,7 +185,7 @@ export function ServersPage({ serverId }: { serverId?: string }) {
               <EmptyState
                 icon={ServerIcon}
                 title="尚未配置媒体服务器"
-                description="添加你的 Emby 或 Jellyfin 实例，客户端通过 Vane 端口访问即可获得单跳 302 直链播放。"
+                description="准备好服务器地址和 API Key，保存后测试连接并读取媒体库。"
                 action={
                   <Button onClick={() => navigate("media/servers/new")}>
                     <Plus size={14} />

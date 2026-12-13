@@ -155,7 +155,7 @@ export function AccountsPage() {
                 ["settings", "限流与参数"],
               ]}
               value={section}
-              onChange={(s) => navigate(`accounts/${account.id}/${s}`)}
+              onChange={(s) => navigate(`storage/sources/${account.id}`, { tab: s })}
             />
 
             {section === "overview" ? (
@@ -263,19 +263,21 @@ export function AccountsPage() {
       ) : (
         <Card
           title="已接入的存储源"
-          description="选择一个存储驱动并完成接入登录，即可在同步任务和云下载中使用"
-          actions={
+          description="登录后，可用同一网盘账号同步、整理和下载文件。"
+          actions={list.length > 0 &&
             <Button size="sm" onClick={() => setModal(true)}>
               <Plus size={14} />
               添加存储源
             </Button>
           }
         >
-          {list.length === 0 ? (
+          {!query.data ? (
+            <p className="text-sm text-muted">{query.error ? "请刷新重试" : "正在读取网盘账号…"}</p>
+          ) : list.length === 0 ? (
             <EmptyState
               icon={Cloud}
               title="尚未接入任何存储源"
-              description="选择已配置的存储驱动（如 115 OpenAPI），按该驱动对应的登录方式接入后即可创建同步任务。"
+              description="添加 115 账号时，可在弹窗内填写 App ID，再扫码授权。"
               action={
                 <Button onClick={() => setModal(true)}>
                   <Plus size={14} />
@@ -301,7 +303,7 @@ export function AccountsPage() {
                           <div className="flex flex-wrap items-center gap-2">
                             <a
                               className="min-w-0 text-[15px] font-semibold text-ink wrap-anywhere hover:text-accent hover:no-underline"
-                              href={href(`accounts/${a.id}`)}
+                              href={href(`storage/sources/${a.id}`)}
                             >
                               {a.name}
                             </a>
@@ -381,7 +383,7 @@ export function AccountsPage() {
                       <ButtonLink
                         variant="secondary"
                         size="sm"
-                        href={href(`accounts/${a.id}`)}
+                        href={href(`storage/sources/${a.id}`)}
                       >
                         管理存储源
                         <ArrowUpRight size={13} />

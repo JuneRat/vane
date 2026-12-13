@@ -39,11 +39,17 @@ export function OrganizerPage() {
     finally { if (!controller.signal.aborted) setBusy(null); pending.current = null; }
   };
   return <div className="space-y-4">
-    <Card title="收件箱整理规则" description="指定收件箱 → 归档目录，使用可编辑正则管道预演并确认整理。" actions={<><Button variant="secondary" disabled={!!busy} onClick={() => setAiSettings(true)}>AI 接口设置</Button><Button variant="ghost" onClick={() => {setShowRetired(!showRetired); setAfter(null);}}>{showRetired ? "日常规则" : "退役历史"}</Button><Button disabled={!!busy || !accounts.data?.length} onClick={() => setEditor("new")}>新增规则</Button></>}>
+    <Card title="收件箱整理规则" description="先选收件箱和归档目录，再预演文件名与去向。确认执行后才会移动文件。" actions={<><Button variant="secondary" disabled={!!busy} onClick={() => setAiSettings(true)}>AI 接口设置</Button><Button variant="ghost" onClick={() => {setShowRetired(!showRetired); setAfter(null);}}>{showRetired ? "日常规则" : "退役历史"}</Button><Button disabled={!!busy || !accounts.data?.length} onClick={() => setEditor("new")}>新增规则</Button></>}>
       <p className="mb-4 rounded-lg border border-warn-line bg-warn-soft p-3 text-xs text-warn">{rules.data?.write_enabled ? "云端写入已开放。KEEP 支持预演识别的视频和已绑定字幕；多视频逐个核验，保留杂项和原目录。" : "云端整理写入开关已关闭。可以试跑规则、预演和查询执行记录。"}</p>
       {(rules.error || error) && <p role="alert" className="mb-3 text-xs text-danger wrap-anywhere">{error || rules.error}</p>}
       {rules.loading && <p role="status" className="text-xs text-muted">正在读取整理规则…</p>}
-      {rules.data?.rules.length === 0 && <p className="text-sm text-muted">还没有整理规则。新增规则后可试跑样本，再预演收件箱。</p>}
+      {accounts.error && <p role="alert" className="text-sm text-danger">无法读取网盘账号，请刷新重试。{accounts.error}</p>}
+      {!accounts.error && accounts.data?.length === 0 && !showRetired && (
+        <p className="text-sm text-secondary">创建规则前请先<a href="#/storage/sources" className="font-medium text-accent">添加网盘账号</a>。</p>
+      )}
+      {rules.data?.rules.length === 0 && (showRetired || !!accounts.data?.length) && (
+        <p className="text-sm text-muted">{showRetired ? "没有已退役的规则。" : "还没有整理规则。新增规则后可用样本试跑。"}</p>
+      )}
       <div className="space-y-3">{rules.data?.rules.map((rule) => <section key={rule.id} className="min-w-0 rounded-lg border border-line p-3">
         <div className="flex flex-wrap items-start justify-between gap-2"><h3 className="text-sm font-semibold text-ink wrap-anywhere">{rule.name}</h3><Badge>{rule.retired_at ? "已退役" : rule.enabled === false ? "已停用" : rule.config.cleanup_mode}</Badge></div>
         <p className="mt-1 text-xs text-secondary wrap-anywhere"><code>{rule.source_dir_path}</code> → <code>{rule.target_dir_path}</code></p>

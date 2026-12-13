@@ -37,6 +37,7 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
       } catch (e) { setError(e instanceof Error ? e.message : "保存失败"); }
       finally { setBusy(false); }
     }}>
+      <h3 className="text-sm font-semibold text-ink">1 · 选择来源和归档位置</h3>
       <FieldGrid>
         <Field><span>规则名称</span><Input required maxLength={128} value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></Field>
         <Field><span>115 账号</span><Select required value={draft.account_id} onChange={(e) => { setDraft({ ...draft, account_id: e.target.value, source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null }); setPicker(null); }}><option value="">选择存储源</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select></Field>
@@ -50,11 +51,17 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
           {picker === prefix && <DirectoryBrowser accountId={draft.account_id} call={call} onClose={() => setPicker(null)} onSelect={(d) => { setDraft({ ...draft, [`${prefix}_dir_id`]: d.id, [`${prefix}_dir_path`]: d.path }); setPicker(null); }} />}
         </div>;
       })}
+      <h3 className="text-sm font-semibold text-ink">2 · 筛选视频和处理杂项</h3>
       <FieldGrid>
         <Field><span>最小主视频体积（字节）</span><Input required type="number" min={0} max={1099511627776} value={draft.config.min_video_bytes} onChange={(e) => changeConfig({ min_video_bytes: Number(e.target.value) })} /></Field>
         <Field><span>杂项清理方式</span><Select aria-label="杂项清理方式" value={draft.config.cleanup_mode} onChange={(e) => changeConfig({ cleanup_mode: e.target.value as OrganizerConfig["cleanup_mode"] })}><option value="KEEP">保留杂项（KEEP）</option><option value="MOVE_TO_TRASH_DIR">移到杂项回收目录</option><option value="DELETE">云端删除（DELETE，待实测）</option></Select></Field>
       </FieldGrid>
-      <div className="space-y-2 rounded-lg border border-line p-3">
+      <h3 className="text-sm font-semibold text-ink">3 · 命名与入库</h3>
+      <details className="space-y-3 rounded-lg border border-line p-3">
+        <summary className="cursor-pointer text-sm font-medium text-ink">
+          自定义改名规则 · 文件夹 {draft.config.folder_pipeline.steps.length} 步，视频 {draft.config.filename_pipeline.steps.length} 步
+        </summary>
+        <div className="space-y-2">
         <p className="text-sm font-medium text-ink">正则改名管道</p>
         <p className="text-xs text-muted">每一步接收上一步的输出。捕获组用 $1 或 ${"${name}"}，紧接文字时用 ${"${1}"}，美元符号用 $$；匹配忽略大小写可加 (?i)。视频扩展名自动保留，字幕跟随视频改名。</p>
         <div className="flex flex-wrap gap-2">
@@ -68,6 +75,7 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
       <RenamePipelineEditor title="文件夹名管道" folder value={draft.config.folder_pipeline} onChange={(folder_pipeline) => changeConfig({ folder_pipeline })} />
       {draft.config.folder_pipeline.input === "VIDEO_STEM" && <Switch label="视频规则未命中时尝试下载目录名" description="启用后也会核对目录与视频产出的文件夹名；不一致时跳过。" checked={draft.config.folder_fallback_to_directory} onChange={(v) => changeConfig({ folder_fallback_to_directory: v })} />}
       <RenamePipelineEditor title="视频名管道" value={draft.config.filename_pipeline} onChange={(filename_pipeline) => changeConfig({ filename_pipeline })} />
+      </details>
       <OrganizerNamingProfile config={draft.config} onChange={changeConfig} />
       <Switch label="整理完成后触发同步" description="执行开放后用于触发目标目录匹配的同步任务" checked={draft.auto_trigger_sync} onChange={(v) => setDraft({ ...draft, auto_trigger_sync: v })} />
       <RulePreview title="样本即时试跑" description="每行输入相对路径，可追加 |字节数；目录以 / 结尾。试跑仅使用当前草稿，不请求网盘。" busy={preview.busy} error={preview.error} run={() => void preview.run(() => ({ config: draft.config, entries: organizerSamples(sample, draft.config.min_video_bytes) }))}>

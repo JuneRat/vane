@@ -1,5 +1,7 @@
 import {
   Activity,
+  Inbox,
+  DownloadCloud,
   Cloud,
   FolderSync,
   LayoutDashboard,
@@ -25,35 +27,35 @@ export type ResolvedRoute = {
 
 export const navGroups = [
   {
-    group: "工作台",
+    group: "日常工作",
     items: [
-      { id: "overview", label: "总览", icon: LayoutDashboard },
+      { id: "overview", label: "首页", icon: LayoutDashboard },
       { id: "tasks", label: "同步任务", icon: FolderSync },
-      { id: "storage", label: "存储", icon: Cloud },
-      { id: "media", label: "媒体与播放", icon: PlayCircle },
+      { id: "storage/organizer", label: "收件箱整理", icon: Inbox },
+      { id: "storage/downloads", label: "云下载", icon: DownloadCloud },
+      { id: "activity", label: "记录与文件", icon: Activity },
     ],
   },
   {
-    group: "观测与系统",
+    group: "连接与设置",
     items: [
-      { id: "activity", label: "活动与文件", icon: Activity },
+      { id: "storage", label: "网盘账号", icon: Cloud },
+      { id: "media", label: "媒体与播放", icon: PlayCircle },
       { id: "settings", label: "系统设置", icon: Settings },
     ],
   },
 ] as const;
 
-export const navTitles: Record<NavSection, string> = {
-  overview: "总览",
-  tasks: "同步任务",
-  storage: "存储",
-  media: "媒体与播放",
-  activity: "活动与文件",
-  settings: "系统设置",
-};
+export function currentDestination(route: ResolvedRoute) {
+  const id = route.nav === "storage" && ["organizer", "downloads"].includes(route.sub)
+    ? `storage/${route.sub}` : route.nav;
+  return navGroups.flatMap(group => [...group.items]).find(item => item.id === id);
+}
 
 /** Resolves the current workspace routes. */
 export function resolveRoute(route: {
   page: string;
+  query?: URLSearchParams;
   id?: string;
   section?: string;
 }): ResolvedRoute {
@@ -81,7 +83,7 @@ export function resolveRoute(route: {
           nav: "storage",
           sub: "sources",
           itemId,
-          accountSection: "overview",
+          accountSection: route.query?.get("tab") || "overview",
         };
       }
       return {

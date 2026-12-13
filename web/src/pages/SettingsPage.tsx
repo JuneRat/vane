@@ -29,9 +29,9 @@ export type { Open115Settings } from "../components/domain/Open115AppIdInline";
 
 const navItems = [
   { id: "notifications", label: "通知告警", icon: Bell },
-  { id: "resources", label: "限流与后台容量", icon: Cpu },
   { id: "retention", label: "历史保留", icon: Clock },
   { id: "diagnostics", label: "部署自检", icon: Stethoscope },
+  { id: "resources", label: "限流与后台容量", icon: Cpu },
   { id: "webhook", label: "定点入库联调", icon: Webhook },
   { id: "nodes", label: "服务与代理节点", icon: Cpu },
   { id: "reference", label: "运维与备份参考", icon: BookOpen },
@@ -60,7 +60,7 @@ export function SettingsPage() {
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-[200px_minmax(0,1fr)]">
       <nav
         aria-label="系统设置导航"
-        className="flex gap-1 overflow-x-auto pb-1 lg:flex-col lg:pb-0"
+        className="grid grid-cols-2 content-start gap-1 sm:grid-cols-3 lg:grid-cols-1"
       >
         {navItems.map((item) => {
           const Icon = item.icon;
@@ -76,9 +76,9 @@ export function SettingsPage() {
                   Object.fromEntries(route.query),
                 )
               }
-              className={`inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] font-medium whitespace-nowrap transition-colors ${
+              className={`inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm font-medium transition-colors ${
                 active
-                  ? "bg-subtle font-semibold text-ink"
+                  ? "bg-accent-soft font-semibold text-accent"
                   : "text-muted hover:bg-subtle/60 hover:text-ink"
               }`}
             >
@@ -260,7 +260,7 @@ function Reference() {
       <>
         在{" "}
         <a href="#/storage/drivers" className="text-accent hover:underline">
-          存储 → 驱动配置
+          网盘账号 → 驱动配置
         </a>{" "}
         管理（未配置时也可在添加存储源弹窗内快捷补填）
       </>,
@@ -298,16 +298,16 @@ function Reference() {
       </>,
     ],
     [
-      "在线备份",
-      <code key="c" className="font-mono text-ink">
-        ./deploy/backup.py create /你的私有备份目录
-      </code>,
+      "停写备份",
+      <>先停止所有写入者，准备与数据库配套的独立 /data 快照，保持停写至备份结束。以下示例适用于文件密钥，使用环境密钥或口令时请改用 env 或 passphrase 并另存密钥材料。
+        <code className="mt-2 block font-mono text-ink">python3 deploy/backup.py create /私有备份目录 --data-snapshot /独立快照目录 --key-mode file</code>
+      </>,
     ],
     [
       "隔离恢复演练",
-      <code key="d" className="font-mono text-ink">
-        ./deploy/backup.py drill /备份包目录 --image vane:local
-      </code>,
+      <>使用与备份配套的固定镜像。演练只核验数据，实际恢复还需要新的还原身份和写入准入核验。
+        <code className="mt-2 block font-mono text-ink">python3 deploy/backup.py drill /备份包目录 --image 固定镜像ID</code>
+      </>,
     ],
   ];
 

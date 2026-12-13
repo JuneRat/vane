@@ -288,7 +288,7 @@ async function consolePage(
 
   const tasks = [task("a", "电影"), task("b", "剧集")];
   const data = {
-    "/healthz": { status: "ok", database: "ok", version: "0.4.0-dev", uptime_secs: 3661 },
+    "/healthz": { status: "ok", database: "ok", version: "0.5.0-dev", uptime_secs: 3661 },
     "/api/v1/accounts": [account("acct", "主 115")],
     "/api/v1/organizer/rules": { rules: [], write_enabled: false, write_block_reason: "driver_write_unsupported" },
     "/api/v1/settings/115": { app_id: "100197369", source: "database" },
@@ -493,10 +493,17 @@ test("login exchanges session, restores on reload, logs out and never persists t
   await page.getByRole("heading", { name: "登录控制面", exact: true }).waitFor();
 });
 
-test("6-section navigation, Storage hub tabs, current routes and Cmd+K palette work cleanly", async (t) => {
+test("Daily navigation, account tabs, current routes and Cmd+K palette work cleanly", async (t) => {
   const page = await consolePage(t);
   const navButtons = await page.locator("nav[aria-label='主导航'] button").allTextContents();
-  assert.equal(navButtons.length, 6);
+  assert.equal(navButtons.length, 8);
+  const nav = page.getByRole("navigation", { name: "主导航" });
+  for (const [name, heading] of [["收件箱整理", "收件箱整理规则"], ["云下载", "目标存储源"]]) {
+    const button = nav.getByRole("button", { name, exact: true });
+    await button.click();
+    await page.getByRole("heading", { name: heading }).waitFor();
+    assert.equal(await button.getAttribute("aria-current"), "page");
+  }
 
   // Current workspace routes are the only navigation entrypoints.
   for (const [route, expectedHeading] of [
@@ -590,7 +597,7 @@ test("advancing to custom filters leaves the task unsaved until explicit creatio
   await page.getByLabel("远端根目录 ID", { exact: true }).fill("9007199254740993");
   await page.getByLabel("本地输出目录（容器内路径）", { exact: true }).fill("/media/NewMovies");
   await page.getByRole("button", { name: "下一步" }).click();
-  await page.getByRole("button", { name: "下一步" }).click();
+  await page.getByRole("button", { name: "自定义过滤" }).click();
   await page.getByRole("button", { name: "创建同步任务", exact: true }).waitFor();
   assert.deepEqual(created, []);
   await page.getByLabel("排除目录名（每行一条）", { exact: true }).fill("Extras");
@@ -898,7 +905,7 @@ test("playback failure drawer, playback rule preview and webhook 401 keep admin 
   assert.equal(await page.getByLabel("管理员令牌").count(), 0, "webhook 401 must not log out admin");
 });
 
-test("all 6 workspaces and storage tabs fit 390px and 1440px in light and dark themes under strict CSP", async (t) => {
+test("all workspaces and storage destinations fit 390px and 1440px in light and dark themes under strict CSP", async (t) => {
   const page = await consolePage(t, {
     runs: [{
       id: "r1", task_id: "a", mode: "EVENT", status: "COMPLETED", run_seq: 12,
@@ -984,6 +991,7 @@ test("organizer draft preview is local, invalidates stale results, saves validat
   await editor.locator("summary").filter({ hasText: "每步改名结果" }).click();
   await editor.getByLabel("管道逐步结果").getByText("1. 中文标记 · 已应用", { exact: true }).waitFor();
   await editor.getByLabel("管道逐步结果").getByText("2. 停用示例 · 已停用", { exact: true }).waitFor();
+  await editor.locator("summary").filter({ hasText: "自定义改名规则" }).click();
   await editor.getByLabel("编辑视频名管道步骤 2", { exact: true }).click();
   await editor.getByLabel("视频名管道步骤 2替换内容", { exact: true }).fill("-字幕");
   assert.equal(await editor.getByText("ABP-123-C.mp4", { exact: true }).count(), 0);
@@ -1028,6 +1036,7 @@ test("organizer editor and populated plan fit mobile and desktop themes under CS
       await editor.waitFor();
       assert.equal(await editor.evaluate((el) => el.scrollWidth > el.clientWidth), false);
       await page.screenshot({ path: new URL(`../../target/web-console-review/organizer-editor-${width}-${theme}.png`, import.meta.url).pathname, fullPage: true, animations: "disabled" });
+      await editor.locator("summary").filter({ hasText: "自定义改名规则" }).click();
       await editor.getByLabel("编辑视频名管道步骤 2", { exact: true }).click();
       await editor.getByLabel("视频名管道步骤 2正则", { exact: true }).scrollIntoViewIfNeeded();
       assert.equal(await editor.evaluate((el) => el.scrollWidth > el.clientWidth), false);
@@ -1057,6 +1066,7 @@ test("organizer pipeline steps can be added reordered disabled deleted and reset
   await go(page, "storage/organizer");
   await page.getByRole("button", { name: "编辑", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "编辑收件箱规则" });
+  await editor.locator("summary").filter({ hasText: "自定义改名规则" }).click();
   await editor.getByRole("button", { name: "添加视频名管道步骤", exact: true }).click();
   await editor.getByLabel("视频名管道步骤 4名称", { exact: true }).fill("捕获组重排");
   await editor.getByLabel("视频名管道步骤 4正则", { exact: true }).fill(String.raw`(?P<title>.+)_(\d{4})`);
@@ -2268,4 +2278,50 @@ test("organizer naming profile accepts multiple required fields typed with a com
   assert.equal(await fields.inputValue(), "code,part");
   await fields.fill("");
   assert.equal(await fields.inputValue(), "");
+});
+
+test("empty setup offers a single next step and an account path from task creation", async (t) => {
+  const page = await consolePage(t, { viewport: {width:390,height:844}, extra: {
+    "/api/v1/accounts": [], "/api/v1/media-servers": [], "/api/v1/sync-tasks": [],
+    "/api/v1/settings/115": { app_id: null, source: "unconfigured" },
+  }});
+  const guide = page.getByLabel("初始化向导");
+  await guide.getByRole("link", {name:"配置 App ID"}).waitFor();
+  assert.equal(await guide.getByRole("link").count(), 1);
+  await page.screenshot({path: new URL("../../target/web-console-review/setup-mobile.png", import.meta.url).pathname});
+  await guide.getByRole("link").click();
+  await page.getByRole("heading",{name:"存储驱动配置"}).waitFor();
+  await go(page,"tasks/new");
+  await page.getByRole("link",{name:"添加网盘账号"}).click();
+  await page.getByRole("button",{name:"添加存储源"}).click();
+  await page.getByRole("dialog",{name:"添加存储源"}).waitFor();
+});
+
+test("first scan belongs to a bound task and does not borrow records from another task", async (t) => {
+  const page = await consolePage(t, {extra: {"/api/v1/sync-tasks": [
+    task("a","未绑定",{summary:{...task("a","").summary, server_count:"0", bound_servers:[]}}),
+    task("b","已绑定",{has_records:false}),
+  ]}});
+  const scan = page.getByRole("link",{name:"前往扫描"});
+  await scan.waitFor();
+  assert.equal(await scan.getAttribute("href"), "#/tasks/b/sync");
+});
+
+test("account alerts and detail tabs use the storage workspace and preserve history", async (t) => {
+  const page = await consolePage(t, {extra: {
+    "/api/v1/overview": {alerts:[{kind:"reauth_required",entity_type:"account",entity_id:"acct",entity_name:"主 115",count:"1"}]},
+    "/api/v1/sync-tasks": [task("a","电影"),task("b","剧集",{has_records:false})],
+  }});
+  await page.getByRole("link",{name:/主 115/}).first().click();
+  const auth = page.getByRole("tab",{name:"登录与事件凭证"});
+  await auth.waitFor();
+  assert.equal(await auth.getAttribute("aria-selected"), "true");
+  await page.getByRole("tab",{name:"限流与参数"}).click();
+  await page.waitForURL("**/#/storage/sources/acct?tab=settings");
+  await page.goBack();
+  await page.waitForURL("**/#/storage/sources/acct?tab=auth");
+  await page.goBack();
+  await page.getByRole("heading",{name:"近期同步运行"}).waitFor();
+  await page.getByText("正在检查入库配置…").waitFor({state:"hidden"});
+  assert.equal(await page.getByLabel("初始化向导").count(),0);
 });

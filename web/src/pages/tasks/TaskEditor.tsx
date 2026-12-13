@@ -124,8 +124,8 @@ function TaskCreateWizard({
 
   const steps = [
     { num: 1 as const, label: "账号与目录" },
-    { num: 2 as const, label: "媒体库与预热" },
-    { num: 3 as const, label: "过滤规则" },
+    { num: 2 as const, label: "媒体库" },
+    { num: 3 as const, label: "过滤（可选）" },
   ];
 
   async function submit(e: React.FormEvent) {
@@ -198,7 +198,7 @@ function TaskCreateWizard({
               新建同步任务
             </h2>
             <p className="text-xs text-muted">
-              一次完成目录映射、媒体库绑定与 MediaInfo 预热配置
+              选择目录并绑定媒体库。首次入库需要手动扫描。
             </p>
           </div>
         </div>
@@ -373,10 +373,10 @@ function TaskCreateWizard({
                 )}
               </div>
 
-              <div className="space-y-3 border-t border-line pt-4">
-                <h3 className="text-sm font-semibold text-ink">
-                  MediaInfo 预热设置
-                </h3>
+              <details className="space-y-3 border-t border-line pt-4">
+                <summary className="cursor-pointer text-sm font-medium text-ink">
+                  播放预热 · 新片{prewarmAutoNew ? "自动预热" : "关闭"}，每日巡检{prewarmScheduled ? "开启" : "关闭"}
+                </summary>
                 <div className="space-y-3 rounded-xl border border-line bg-subtle/25 p-3.5">
                   <Switch
                     checked={prewarmAutoNew}
@@ -393,7 +393,7 @@ function TaskCreateWizard({
                     />
                   </div>
                 </div>
-              </div>
+              </details>
             </div>
           )}
 
@@ -435,7 +435,7 @@ function TaskCreateWizard({
                       setStep((s) => (s === 1 ? 2 : 3));
                     }}
                   >
-                    下一步
+                    {step === 1 ? "下一步" : "自定义过滤"}
                     <ArrowRight size={14} />
                   </Button>
                   {step === 2 && (
