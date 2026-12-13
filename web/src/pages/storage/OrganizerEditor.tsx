@@ -31,6 +31,10 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
     <form className="space-y-4" onSubmit={async (event) => {
       event.preventDefault(); if (busy) return; setBusy(true); setError("");
       try {
+        if (!draft.source_dir_id || !draft.source_dir_path) throw new Error("请选择收件箱目录");
+        if (!draft.target_dir_id || !draft.target_dir_path) throw new Error("请选择归档目标目录");
+        if (draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR" && (!draft.trash_dir_id || !draft.trash_dir_path))
+          throw new Error("请选择杂项回收目录");
         const body = { ...draft };
         if (body.config.cleanup_mode !== "MOVE_TO_TRASH_DIR") { body.trash_dir_id = null; body.trash_dir_path = null; }
         await save(body); dirty.current = false; onClose();
@@ -46,8 +50,10 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
         const prefix = kind as "source" | "target" | "trash";
         const title = prefix === "source" ? "收件箱目录" : prefix === "target" ? "归档目标目录" : "杂项回收目录";
         return <div key={kind} className="space-y-2">
-          <Field><span>{title}</span><div className="flex min-w-0 gap-2"><Input required aria-label={`${title}路径`} value={draft[`${prefix}_dir_path`] || ""} placeholder="通过浏览目录选择" onChange={(e) => setDraft({ ...draft, [`${prefix}_dir_path`]: e.target.value })} /><Button type="button" variant="secondary" disabled={!draft.account_id} onClick={() => setPicker(prefix)}>浏览</Button></div></Field>
-          <Field><span>{title} ID</span><Input required className="font-mono" value={draft[`${prefix}_dir_id`] || ""} onChange={(e) => setDraft({ ...draft, [`${prefix}_dir_id`]: e.target.value })} /></Field>
+          <Field><span>{title}</span><div className="flex min-w-0 gap-2">
+            <Input readOnly aria-label={`${title}路径`} value={draft[`${prefix}_dir_path`] || ""} placeholder="请选择目录" />
+            <Button type="button" aria-label={`选择${title}`} variant="secondary" disabled={!draft.account_id} onClick={() => setPicker(prefix)}>浏览</Button>
+          </div></Field>
           {picker === prefix && <DirectoryBrowser accountId={draft.account_id} call={call} onClose={() => setPicker(null)} onSelect={(d) => { setDraft({ ...draft, [`${prefix}_dir_id`]: d.id, [`${prefix}_dir_path`]: d.path }); setPicker(null); }} />}
         </div>;
       })}
@@ -57,20 +63,21 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
         <Field><span>杂项清理方式</span><Select aria-label="杂项清理方式" value={draft.config.cleanup_mode} onChange={(e) => changeConfig({ cleanup_mode: e.target.value as OrganizerConfig["cleanup_mode"] })}><option value="KEEP">保留杂项（KEEP）</option><option value="MOVE_TO_TRASH_DIR">移到杂项回收目录</option><option value="DELETE">云端删除（DELETE，待实测）</option></Select></Field>
       </FieldGrid>
       <h3 className="text-sm font-semibold text-ink">3 · 命名与入库</h3>
-      <details className="space-y-3 rounded-lg border border-line p-3">
+      <p className="text-xs text-muted">选择预设会替换当前改名步骤。命名验收方案和 AI 开关保持不变。</p>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" variant="secondary" onClick={() => {
+            const preset = structuredClone(defaultOrganizerConfig);
+            changeConfig({ folder_pipeline: preset.folder_pipeline, filename_pipeline: preset.filename_pipeline, folder_fallback_to_directory: true });
+          }}>按编号整理</Button>
+          <Button type="button" size="sm" variant="ghost" onClick={() => changeConfig({ folder_pipeline: { input: "DIRECTORY_NAME", steps: [] }, filename_pipeline: { input: "VIDEO_STEM", steps: [] }, folder_fallback_to_directory: false })}>沿用目录名和视频名</Button>
+        </div>
+      <details onInvalidCapture={(e) => { e.currentTarget.open = true; }} className="space-y-3 rounded-lg border border-line p-3">
         <summary className="cursor-pointer text-sm font-medium text-ink">
           自定义改名规则 · 文件夹 {draft.config.folder_pipeline.steps.length} 步，视频 {draft.config.filename_pipeline.steps.length} 步
         </summary>
         <div className="space-y-2">
         <p className="text-sm font-medium text-ink">正则改名管道</p>
         <p className="text-xs text-muted">每一步接收上一步的输出。捕获组用 $1 或 ${"${name}"}，紧接文字时用 ${"${1}"}，美元符号用 $$；匹配忽略大小写可加 (?i)。视频扩展名自动保留，字幕跟随视频改名。</p>
-        <div className="flex flex-wrap gap-2">
-          <Button type="button" size="sm" variant="secondary" onClick={() => {
-            const preset = structuredClone(defaultOrganizerConfig);
-            changeConfig({ folder_pipeline: preset.folder_pipeline, filename_pipeline: preset.filename_pipeline, folder_fallback_to_directory: true });
-          }}>载入编号示例</Button>
-          <Button type="button" size="sm" variant="ghost" onClick={() => changeConfig({ folder_pipeline: { input: "DIRECTORY_NAME", steps: [] }, filename_pipeline: { input: "VIDEO_STEM", steps: [] }, folder_fallback_to_directory: false })}>清空命名步骤</Button>
-        </div>
       </div>
       <RenamePipelineEditor title="文件夹名管道" folder value={draft.config.folder_pipeline} onChange={(folder_pipeline) => changeConfig({ folder_pipeline })} />
       {draft.config.folder_pipeline.input === "VIDEO_STEM" && <Switch label="视频规则未命中时尝试下载目录名" description="启用后也会核对目录与视频产出的文件夹名；不一致时跳过。" checked={draft.config.folder_fallback_to_directory} onChange={(v) => changeConfig({ folder_fallback_to_directory: v })} />}

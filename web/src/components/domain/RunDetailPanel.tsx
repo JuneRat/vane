@@ -8,7 +8,7 @@ import { EmptyState } from "../ui/EmptyState";
 import { Progress } from "../ui/Progress";
 import { confirmAction } from "../ui/ConfirmDialog";
 import { modes, runTones } from "../../lib/labels";
-import { parseRoute } from "../../lib/router";
+import { navigate, parseRoute } from "../../lib/router";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -130,7 +130,7 @@ export function Runs({
         <table className="w-full border-collapse text-left text-xs">
           <thead>
             <tr className="border-b border-line text-[11px] font-medium text-muted">
-              <th className="px-4 py-2.5 whitespace-nowrap">任务 / 序号</th>
+              <th className="px-4 py-2.5 whitespace-nowrap">任务</th>
               <th className="hidden px-3 py-2.5 whitespace-nowrap sm:table-cell">模式</th>
               <th className="px-3 py-2.5 whitespace-nowrap">状态</th>
               <th className="hidden px-3 py-2.5 whitespace-nowrap md:table-cell">耗时</th>
@@ -140,12 +140,17 @@ export function Runs({
           <tbody className="divide-y divide-line">
             {runs.map((stored) => {
               const run = newerRun(stored, details[stored.id]);
-              const taskName =
-                tasks.find((t) => t.id === run.task_id)?.name || run.task_id;
+              const task = tasks.find((t) => t.id === run.task_id);
+              const taskName = task?.name || run.task_id;
+              const openRun = () => {
+                if (run.request_owned && task && !task.retired_at)
+                  navigate(`tasks/${task.id}/sync`, { request_id: run.id });
+                else setOpenId(run.id);
+              };
               return (
                 <tr
                   key={run.id}
-                  onClick={() => setOpenId(run.id)}
+                  onClick={openRun}
                   className="group cursor-pointer transition-colors hover:bg-subtle/60"
                 >
                   <td className="px-4 py-3 align-middle">
@@ -153,12 +158,11 @@ export function Runs({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        setOpenId(run.id);
+                        openRun();
                       }}
                       className="inline-flex cursor-pointer items-center gap-1.5 text-left text-[13px] font-medium whitespace-nowrap text-ink group-hover:text-accent focus-visible:outline-2 focus-visible:outline-accent"
                     >
                       <span>{taskName}</span>
-                      <span className="font-mono text-xs text-muted">#{run.run_seq}</span>
                     </button>
                     {run.error_summary && (
                       <p className="mt-0.5 max-w-md truncate text-[11px] text-danger">

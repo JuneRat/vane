@@ -51,7 +51,7 @@ function RequestList({ taskId, call, seconds, revision }: Props) {
   const { reload } = query;
   useEffect(() => { if (revision) void reload(); }, [revision, reload]);
   return <>
-    <Card title="入库请求" description="受理后保留原目录和请求编号。等待与重启恢复会继续同一条请求。">
+    <Card title="入库活动">
       {query.error && <p role="alert" className="text-xs text-danger">{query.error}</p>}
       {!query.data && !query.error && <p className="text-xs text-muted">正在读取请求…</p>}
       {query.data?.items.length === 0 && <p className="text-xs text-muted">暂无入库请求</p>}
@@ -59,7 +59,6 @@ function RequestList({ taskId, call, seconds, revision }: Props) {
         {query.data?.items.map(request => <li key={request.request_id} className="flex flex-wrap items-center justify-between gap-3 py-3">
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2"><span className="min-w-0 wrap-anywhere text-sm">{sources[request.source]} · {(request.source === "cron" || request.manual?.mode === "INCREMENTAL") ? "增量扫描" : request.scope === "selection" ? `${request.events?.members.length ?? 0} 条定点提示` : request.scope === "directory" ? "单层核对" : "递归扫描"} · {request.path || "/"}</span><Badge tone={tone(request)}>{label(request)}</Badge></div>
-            <p className="font-mono text-[11px] text-muted">{request.request_id}</p>
             {request.issue && <p className="text-xs text-muted">{issues[request.issue] || request.issue}</p>}
           </div>
           <Button variant="secondary" size="sm" onClick={() => navigate(`tasks/${taskId}/sync`, { request_id: request.request_id })}>查看请求</Button>
@@ -89,14 +88,22 @@ function RequestDetail({ endpoint, call, seconds, onChanged }: { endpoint: strin
       <div className="flex items-center justify-between gap-2"><Badge tone={tone(request)}>{label(request)}</Badge>
         {!terminal(request) && <Button variant="danger" disabled={busy || request.cancel_requested} onClick={() => void act(() => call(endpoint + "/cancel", "POST"), "取消请求已受理")}>取消请求</Button>}
       </div>
-      <DataList items={[["请求编号", request.request_id], ["目录", request.path || "/"], ["目录 ID", request.directory_id], ["来源", sources[request.source]], ["处理策略", request.actions === "upsert" ? "新增、更新与安全物化" : "完整观察后核对"], ["停用时运行一次", request.manual?.force ? "是" : "否"]]} />
+      <DataList items={[["目录", request.path || "/"], ["来源", sources[request.source]], ["处理策略", request.actions === "upsert" ? "新增和更新" : "完整扫描后核对"]]} />
+      {request.manual?.force && <p className="text-xs text-muted">允许任务停用时运行一次</p>}
+      <details key={request.request_id} className="space-y-2">
+        <summary className="cursor-pointer text-sm text-muted">技术详情</summary>
+        <DataList items={[["请求编号", request.request_id], ["目录 ID", request.directory_id]]} />
+      </details>
       {query.data?.retry_of && <p className="text-xs text-muted">重试来源：<a className="text-brand underline wrap-anywhere" href={`#/tasks/${request.task_id}/sync?request_id=${query.data.retry_of}`}>{query.data.retry_of}</a></p>}
-      <p className="text-xs text-muted">取消仅停止后续工作，已写入的文件和已完成的网盘操作保留。取消入库请求不会解除整理的持久占用。</p>
+      {(!terminal(request) || request.state === "cancelled") && <p className="text-xs text-muted">
+        取消仅停止后续工作，已写入的文件和已完成的网盘操作保留。
+        {request.source === "organizer" && "取消入库请求不会解除整理的持久占用。"}
+      </p>}
       {request.events && <Card title="事件目标"><ul className="space-y-2 text-xs">{request.events.members.map(member => <li key={member.job_id} className="wrap-anywhere">文件 ID {member.file_id} → 目录 ID {member.directory_id} · {member.recursive ? "子树" : "单层"}{member.requires_review ? " · 位置不确定，需核对" : ""}</li>)}</ul></Card>}
       {request.issue && <p role="status" className="text-sm text-warn">{issues[request.issue] || request.issue}</p>}
       <NextStep request={request} organizerExecution={query.data?.organizer_execution_id} />
       {request.retry_supported && ["failed", "cancelled"].includes(request.state) && <div className="space-y-2">
-        <p className="text-xs text-muted">使用新键重试原目录 ID、路径和处理策略。原目标或配置变化会拒绝受理；回执丢失后点击此按钮继续查询同一次重试。</p>
+        <p className="text-xs text-muted">按原目录和处理策略重试。目录或配置已变更时会停止。未收到结果时，再次点击可查询同一次重试。</p>
         <Button disabled={busy} onClick={() => void act(async () => {
           const next = await retryLibraryRequest(call, request.task_id, request.request_id);
           navigate(`tasks/${request.task_id}/sync`, { request_id: next.request_id });

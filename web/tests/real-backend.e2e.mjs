@@ -177,8 +177,10 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     await go(page, "tasks/new");
     await page.getByLabel("任务名称", { exact: true }).fill("浏览器贯通电影");
     await page.getByLabel("账号", { exact: true }).selectOption(fixture.account_id);
-    await page.getByLabel("远端根目录 ID", { exact: true }).fill("9");
-    await page.getByLabel("远端根路径", { exact: true }).fill("/Movies");
+    await page.getByRole("button", { name: "浏览目录", exact: true }).click();
+    await page.getByRole("button", { name: "Movies", exact: true }).click();
+    await page.getByRole("button", { name: "选择当前目录", exact: true }).click();
+    assert.equal(await page.getByLabel("远端根路径", { exact: true }).inputValue(), "/Movies");
     await page.getByLabel("本地输出目录（容器内路径）", { exact: true }).fill(fixture.media_root);
     await page.getByRole("button", { name: "下一步" }).click();
     // Step 2: leave server unbound for explicit binding test, turn off default auto prewarm
@@ -284,8 +286,7 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     assert.equal((await completedRequest(page,taskId,retried.data.request_id,"cancelled")).run,null);
     assert.equal((await browserMutation(page,`/api/v1/sync-tasks/${taskId}`,"PATCH",{enabled:true})).status,200);
 
-    // Legacy hash route #/files?task_id=... transparently maps to Activity -> Managed Files
-    await go(page, "files?task_id=" + taskId);
+    await go(page, "activity/files?task_id=" + taskId);
     await page.getByText("BrowserMovie.mkv", { exact: true }).waitFor();
     await page.getByText("BrowserMovie.mkv", { exact: true }).click();
     await page.getByRole("dialog").getByText("9007199254740993", { exact: true }).waitFor();

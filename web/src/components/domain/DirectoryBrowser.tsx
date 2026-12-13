@@ -227,7 +227,7 @@ export function DirectoryPicker({
     onChange({ ...value, ...patch });
   return (
     <div className="space-y-3.5 md:col-span-2">
-      <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
         <Field>
           <span>115 账号</span>
           <Select
@@ -254,25 +254,8 @@ export function DirectoryPicker({
         </Field>
         <Field>
           <span>远端根路径</span>
-          <Input
-            name="remote"
-            required
-            className="font-mono"
-            value={value.remote_root_path}
-            onChange={(e) => change({ remote_root_path: e.target.value })}
-          />
-        </Field>
-        <Field>
-          <span>远端根目录 ID</span>
           <div className="flex w-full items-center gap-2">
-            <Input
-              aria-label="远端根目录 ID"
-              name="rid"
-              required
-              className="font-mono"
-              value={value.remote_root_id}
-              onChange={(e) => change({ remote_root_id: e.target.value })}
-            />
+            <Input aria-label="远端根路径" readOnly value={value.remote_root_path} />
             <Button
               variant="secondary"
               type="button"

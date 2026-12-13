@@ -83,6 +83,21 @@ export function AccountEditor({
                   onChange={(e) => draft.set({ ...v, name: e.target.value })}
                 />
               </Field>
+            </FieldGrid>
+
+            <details
+              className="rounded-xl border border-line bg-subtle/30 p-3.5"
+              onInvalidCapture={(e) => {
+                e.currentTarget.open = true;
+              }}
+            >
+              <summary className="cursor-pointer text-xs font-semibold text-ink">
+                缓存隔离、配额与冷却参数
+              </summary>
+              <p className="mt-1.5 mb-3 text-xs text-muted">
+                建议保持默认参数；仅在持续触发 429 限流时按实际用量调优。
+              </p>
+              <FieldGrid>
               <Field>
                 <span>缓存 IP 作用域</span>
                 <Select
@@ -95,21 +110,6 @@ export function AccountEditor({
                   <option value="CLIENT_IP">按客户端 IP 隔离（CLIENT_IP）</option>
                 </Select>
               </Field>
-            </FieldGrid>
-
-            <details
-              className="rounded-xl border border-line bg-subtle/30 p-3.5"
-              onInvalidCapture={(e) => {
-                e.currentTarget.open = true;
-              }}
-            >
-              <summary className="cursor-pointer text-xs font-semibold text-ink">
-                高级配额与冷却参数
-              </summary>
-              <p className="mt-1.5 mb-3 text-xs text-muted">
-                建议保持默认参数；仅在持续触发 429 限流时按实际用量调优。
-              </p>
-              <FieldGrid>
                 {Object.entries(quotaFields).map(([key, f]) => (
                   <Field key={key}>
                     <span>{f.label}</span>

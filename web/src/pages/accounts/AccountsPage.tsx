@@ -1,4 +1,3 @@
-import { Progress } from "../../components/ui/Progress";
 import { AccountProfile } from "./AccountProfile";
 import { Button, ButtonLink } from "../../components/ui/Button";
 import { useState } from "react";
@@ -289,8 +288,9 @@ export function AccountsPage() {
             <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
               {list.map((a) => {
                 const drv = driverOf(a.driver_kind);
-                const used = a.quota_state.window_snapshot?.windows?.minute || 0;
-                const max = a.limits.qpm;
+                const expiresIn = Date.parse(a.refresh_token_expires_at) - Date.now();
+                const limited = Object.values(a.quota_state.window_snapshot?.breakers || {})
+                  .some((b) => ["open", "half_open"].includes(b.state.toLowerCase()));
                 return (
                   <article
                     key={a.id}
@@ -322,18 +322,12 @@ export function AccountsPage() {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 text-xs">
-                        <Badge
-                          tone={
-                            Date.parse(a.refresh_token_expires_at) <= Date.now()
-                              ? "danger"
-                              : Date.parse(a.refresh_token_expires_at) <=
-                                  Date.now() + 30 * 86400000
-                                ? "warn"
-                                : "neutral"
-                          }
-                        >
-                          登录凭据 {expiry(a.refresh_token_expires_at)}
-                        </Badge>
+                        {expiresIn <= 30 * 86400000 && (
+                          <Badge tone={expiresIn <= 0 ? "danger" : "warn"}>
+                            登录凭据 {expiry(a.refresh_token_expires_at)}
+                          </Badge>
+                        )}
+                        {limited && <Badge tone="warn">部分请求受限</Badge>}
                         {drv.capabilities.events && (
                           <Badge
                             tone={
@@ -358,15 +352,6 @@ export function AccountsPage() {
                         )}
                       </div>
 
-                      <div className="space-y-1.5 border-t border-line pt-3">
-                        <div className="flex items-center justify-between text-[11px] text-muted">
-                          <span>接口分钟配额</span>
-                          <span className="font-mono tabular-nums text-secondary">
-                            {used} / {max}
-                          </span>
-                        </div>
-                        <Progress max={max} value={used} />
-                      </div>
                     </div>
 
                     <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line pt-3">

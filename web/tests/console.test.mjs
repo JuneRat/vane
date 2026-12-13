@@ -583,6 +583,13 @@ test("advancing to custom filters leaves the task unsaved until explicit creatio
   const created = [];
   const page = await consolePage(t, {
     handle(req) {
+      const url = new URL(req.url());
+      if (url.pathname === "/api/v1/accounts/acct/directories") {
+        const root = { id: "0", name: "", path: "/" };
+        const movies = { id: "9007199254740993", name: "Movies", path: "/Movies" };
+        const atRoot = url.searchParams.get("parent_id") === "0";
+        return { json: { current: atRoot ? root : movies, breadcrumbs: atRoot ? [root] : [root, movies], directories: atRoot ? [movies] : [], next_offset: null } };
+      }
       if (req.method() === "POST" && new URL(req.url()).pathname === "/api/v1/sync-tasks") {
         created.push(req.postDataJSON());
         return { status: 201, json: task("new-id", req.postDataJSON().name, { has_records: false }) };
@@ -594,7 +601,11 @@ test("advancing to custom filters leaves the task unsaved until explicit creatio
   });
   await go(page, "tasks/new");
   await page.getByLabel("任务名称", { exact: true }).fill("自定义过滤电影库");
-  await page.getByLabel("远端根目录 ID", { exact: true }).fill("9007199254740993");
+  assert.equal(await page.getByLabel("远端根目录 ID").count(), 0);
+  await page.getByRole("button", { name: "浏览目录", exact: true }).click();
+  await page.getByRole("button", { name: "Movies", exact: true }).click();
+  await page.getByRole("button", { name: "选择当前目录", exact: true }).click();
+  assert.equal(await page.getByLabel("远端根路径", { exact: true }).inputValue(), "/Movies");
   await page.getByLabel("本地输出目录（容器内路径）", { exact: true }).fill("/media/NewMovies");
   await page.getByRole("button", { name: "下一步" }).click();
   await page.getByRole("button", { name: "自定义过滤" }).click();
@@ -604,11 +615,12 @@ test("advancing to custom filters leaves the task unsaved until explicit creatio
   await page.getByRole("button", { name: "创建同步任务", exact: true }).click();
   await page.getByRole("status").filter({ hasText: "同步任务已创建" }).waitFor();
   assert.equal(created.length, 1);
+  assert.equal(created[0].remote_root_path, "/Movies");
   assert.equal(created[0].remote_root_id, "9007199254740993");
   assert.deepEqual(created[0].sync_options.exclude_dirs, ["Extras"]);
 });
 
-test("task list renders bound servers and prewarm badges and opens quick scan drawer", async (t) => {
+test("task list prioritizes actionable warnings and opens quick scan drawer", async (t) => {
   const started = [];
   const page = await consolePage(t, {
     extra: {
@@ -639,9 +651,8 @@ test("task list renders bound servers and prewarm badges and opens quick scan dr
     },
   });
   await go(page, "tasks");
-  await page.getByText("nas-emby (EMBY)").waitFor();
-  await page.getByText("预热 自动+定时 · 待处理 3").waitFor();
   await page.getByText("冲突 1").waitFor();
+  assert.equal(await page.getByText(/nas-emby \(EMBY\)|预热 自动|水印/).count(), 0);
   await page.getByText("待审删除 2").waitFor();
 
   await page.getByRole("button", { name: "手动扫描" }).click();
@@ -1082,13 +1093,13 @@ test("organizer pipeline steps can be added reordered disabled deleted and reset
   assert.equal(requests[0].config.filename_pipeline.steps[2].enabled, false);
   await editor.getByRole("button", { name: "视频名管道步骤 3删除", exact: true }).click();
   assert.equal(await editor.getByText("ABP-123-C.mp4", { exact: true }).count(), 0);
-  await editor.getByRole("button", { name: "清空命名步骤", exact: true }).click();
+  await editor.getByRole("button", { name: "沿用目录名和视频名", exact: true }).click();
   await editor.getByRole("button", { name: "样本即时试跑", exact: true }).click();
   await editor.getByText("ABP-123-C.mp4", { exact: true }).waitFor();
   assert.deepEqual(requests[1].config.filename_pipeline, { input: "VIDEO_STEM", steps: [] });
   assert.deepEqual(requests[1].config.folder_pipeline, { input: "DIRECTORY_NAME", steps: [] });
   assert.equal(requests[1].config.folder_fallback_to_directory, false);
-  await editor.getByRole("button", { name: "载入编号示例", exact: true }).click();
+  await editor.getByRole("button", { name: "按编号整理", exact: true }).click();
   await editor.getByRole("button", { name: "样本即时试跑", exact: true }).click();
   await editor.getByText("ABP-123-C.mp4", { exact: true }).waitFor();
   assert.equal(requests[2].config.filename_pipeline.steps.length, 11);
@@ -1524,6 +1535,7 @@ test("resource limits preserve decimals and drafts, publish versions and show bo
   } });
   await go(page, "settings/resources");
   await page.getByText("本机策略已生效", { exact: true }).waitFor();
+  await page.locator("summary").filter({ hasText: "调整限流与并发" }).click();
   const rate = page.getByRole("spinbutton", { name: "扫码、授权轮询、凭据刷新（次/秒）" });
   await rate.fill(""); assert.equal(await rate.inputValue(), "");
   await rate.fill("0.25");
@@ -1586,6 +1598,7 @@ test("manual requests survive lost acknowledgements and show waiting, cancellati
   await dialog.getByText("等待执行",{exact:true}).waitFor();
   assert.equal(sent[0].idempotency_key,sent[1].idempotency_key);
   await dialog.getByText("任务被其他工作占用，释放后继续",{exact:true}).waitFor();
+  await dialog.getByText("技术详情",{exact:true}).click();
   await dialog.getByText("9007199254740993",{exact:true}).waitFor();
   assert.equal(await dialog.getByLabel("同步运行详情").count(),0);
   await page.reload();
@@ -1737,7 +1750,8 @@ test("exact target retries retain their key after a lost acknowledgement and rel
   await dialog.getByText("等待执行",{exact:true}).waitFor();
   assert.equal(sent.length,2);assert.deepEqual(sent[0],sent[1]);assert.deepEqual(Object.keys(sent[0]),["key"]);
   await dialog.getByRole("link",{name:"retry-old",exact:true}).waitFor();
-  await page.reload();await dialog.getByText("9007199254740993",{exact:true}).waitFor();
+  await page.reload();await dialog.getByText("技术详情",{exact:true}).click();
+  await dialog.getByText("9007199254740993",{exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>location.hash),"#/tasks/a/sync?request_id=retry-new");
   assert.deepEqual(await page.evaluate(()=>Object.keys(sessionStorage)),[]);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
@@ -2265,12 +2279,54 @@ test("organizer unsaved naming edits block execution of the displayed original p
   assert.equal(executions, 0);
 });
 
+test("changing organizer accounts clears all directory bindings and prevents incomplete saves", async (t) => {
+  const writes = [];
+  const page = await consolePage(t, {
+    extra: {
+      "/api/v1/accounts": [account("acct", "主账号"), account("other", "备用账号")],
+      "/api/v1/organizer/rules": { rules: [organizerRule], write_enabled: false },
+    },
+    handle(req) { if (req.method() === "PATCH") writes.push(req.postDataJSON()); },
+  });
+  await go(page, "storage/organizer");
+  await page.getByRole("button", { name: "编辑", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "编辑收件箱规则" });
+  const source = editor.getByLabel("收件箱目录路径", { exact: true });
+  assert.equal(await source.inputValue(), "/Inbox");
+  assert.equal(await source.isEditable(), false);
+  await editor.getByLabel("杂项清理方式").selectOption("MOVE_TO_TRASH_DIR");
+  await editor.getByRole("button", { name: "保存规则" }).click();
+  await editor.getByText("请选择杂项回收目录", { exact: true }).waitFor();
+  await editor.getByLabel("115 账号").selectOption("other");
+  assert.equal(await source.inputValue(), "");
+  assert.equal(await editor.getByLabel("归档目标目录路径").inputValue(), "");
+  await editor.getByRole("button", { name: "保存规则" }).click();
+  await editor.getByText("请选择收件箱目录", { exact: true }).waitFor();
+  assert.deepEqual(writes, []);
+});
+
+test("overview opens the original request for a managed run", async (t) => {
+  const run = { id: "owned", task_id: "a", mode: "FULL", status: "COMPLETED", request_owned: true, run_seq: 1,
+    stats: {}, started_at: "2026-12-08T01:00:00Z", finished_at: "2026-12-08T01:00:01Z" };
+  const request = { request_id: run.id, run_id: run.id, task_id: "a", path: "Movies", directory_id: "9",
+    source: "manual", scope: "subtree", actions: "upsert", state: "succeeded", cancel_requested: false };
+  const page = await consolePage(t, { runs: [run], extra: {
+    "/api/v1/sync-tasks/a/library-requests/owned": { request, run },
+  } });
+  await page.getByRole("button", { name: "电影", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("同步运行详情").waitFor();
+  assert.equal(await dialog.getByText("请求编号").isVisible(), false);
+  assert.equal(await dialog.getByText(/取消仅停止/).count(), 0);
+});
+
 test("organizer naming profile accepts multiple required fields typed with a comma", async (t) => {
   const page = await consolePage(t, { extra: { "/api/v1/organizer/rules": { rules: [organizerRule], write_enabled: false } } });
   await go(page, "storage/organizer");
   await page.getByRole("button", { name: "编辑", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "编辑收件箱规则" });
   await editor.getByRole("button", { name: "载入番号方案", exact: true }).click();
+  await editor.locator("summary").filter({ hasText: "自定义命名方案" }).click();
   const fields = editor.getByRole("textbox", { name: "必填字段（逗号分隔）", exact: true });
   await fields.focus();
   await fields.press("End");

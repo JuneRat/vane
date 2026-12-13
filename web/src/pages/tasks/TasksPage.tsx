@@ -26,7 +26,6 @@ import type { Task, Account, Server, Pending, Action, Call } from "../../api";
 import {
   ArrowLeft,
   ArrowUpRight,
-  Flame,
   FolderSearch,
   FolderSync,
   Play,
@@ -88,24 +87,6 @@ function TaskQuickActions({
       )}
     </div>
   );
-}
-
-function prewarmBadge(task: Task) {
-  if (task.retired_at) return null;
-  const s = task.summary;
-  if (!s) return null;
-  if (s.prewarm_manual_requested || s.prewarm_status === "RUNNING")
-    return { label: "预热运行中", tone: "info" as const };
-  const modes: string[] = [];
-  if (s.prewarm_auto_new) modes.push("自动");
-  if (s.prewarm_enabled) modes.push("定时");
-  if (modes.length) {
-    const pending = s.prewarm_automatic_pending && s.prewarm_automatic_pending !== "0"
-      ? ` · 待处理 ${s.prewarm_automatic_pending}`
-      : "";
-    return { label: `预热 ${modes.join("+")}${pending}`, tone: "good" as const };
-  }
-  return { label: "预热未开启", tone: "neutral" as const };
 }
 
 export function TasksPage() {
@@ -329,8 +310,6 @@ export function TasksPage() {
           {taskList && taskList.length > 0 ? (
             <div className="divide-y divide-line">
               {taskList.map((t) => {
-                const pw = prewarmBadge(t);
-                const bound = t.summary?.bound_servers || [];
                 const conflicts = Number(t.summary?.conflict_count || 0);
                 const pendingDeletes = Number(
                   t.summary?.pending_delete_count || 0,
@@ -354,7 +333,7 @@ export function TasksPage() {
                         </Badge>
                         {t.summary?.active_run && (
                           <Badge tone="info" dot>
-                            运行中 #{t.summary.active_run.run_seq}
+                            运行中
                           </Badge>
                         )}
                         {!t.has_records && (
@@ -367,53 +346,14 @@ export function TasksPage() {
                           ?.name || t.account_id}
                         {" · "}
                         {t.remote_root_path} → {t.local_root}
-                        {t.incremental_watermark && (
-                          <span className="ml-2 text-[11px]">
-                            · 水印 {date(t.incremental_watermark)}
-                          </span>
-                        )}
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {bound.length > 0 ? (
-                          bound.map((s) => (
-                            <a
-                              key={s.id}
-                              href={href(`tasks/${t.id}/media`)}
-                              className="hover:no-underline"
-                            >
-                              <Badge tone="neutral">
-                                {s.name} ({s.server_kind})
-                              </Badge>
-                            </a>
-                          ))
-                        ) : t.summary?.server_count === "0" ? (
-                          <a
-                            href={href(`tasks/${t.id}/media`)}
-                            className="hover:no-underline"
-                          >
-                            <Badge tone="warn" dot>
-                              未绑定媒体库
-                            </Badge>
-                          </a>
-                        ) : (
-                          <Badge tone="neutral">
-                            已绑 {t.summary?.server_count} 个服务器
-                          </Badge>
-                        )}
-
-                        {pw && (
-                          <a
-                            href={href(`tasks/${t.id}/media`)}
-                            className="hover:no-underline"
-                          >
-                            <Badge tone={pw.tone}>
-                              <Flame size={11} />
-                              {pw.label}
-                            </Badge>
+                        {!t.retired_at && t.summary?.server_count === "0" && (
+                          <a href={href(`tasks/${t.id}/media`)} className="hover:no-underline">
+                            <Badge tone="warn" dot>未绑定媒体库</Badge>
                           </a>
                         )}
-
                         {conflicts > 0 && (
                           <a
                             href={href(`tasks/${t.id}/files`)}

@@ -320,6 +320,18 @@ async fn mount_storage(wire: &MockServer, cdn_url: &str) {
     Mock::given(method("GET"))
         .and(path("/open/ufile/files"))
         .and(header("Authorization", "Bearer AT-NEW"))
+        .and(query_param("cid", "0"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "state":true,"code":0,"count":1,
+            "path":[{"cid":"0","name":""}],
+            "data":[{"fid":"9","pid":"0","fn":"Movies","fc":"0","fs":"0",
+                "upt":"1700000000","aid":"1","fta":"1"}]
+        })))
+        .mount(wire)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/open/ufile/files"))
+        .and(header("Authorization", "Bearer AT-NEW"))
         .and(query_param("cid", "9"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "state":true,"code":0,"count":1,

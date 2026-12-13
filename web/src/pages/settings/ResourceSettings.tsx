@@ -44,8 +44,13 @@ function ResourceEditor({ data, call, reload }: { data: Policies; call: Call; re
   const reset = (saved: Policies) => draft.reset({ version: saved.resources.version, values: draftValues(saved.resources.value) });
   const labels = { sync: "同步", organizer: "整理", prewarm: "预热", refresh: "刷库" };
   return <>
-    <Card title="网盘请求与后台容量" description="所有账号共享总上限，各账号限额同时生效。播放拥有独立在途名额；后台最多使用扣除播放预留后的请求速率。">
-      <p className="mb-4 text-xs text-muted">配置来源：{data.resources.source === "database" ? "数据库覆盖" : "启动配置"}。保存后对新准入生效；降低并发时等待现有工作结束。协议自身的最小间隔继续生效。这里只控制 Vane 发出的请求，播放器直连 CDN 的流量由播放器发起。</p>
+    <Card title="网盘请求与后台容量">
+      <details className="space-y-4">
+        <summary className="cursor-pointer text-sm font-medium">
+          调整限流与并发 · 每秒最多 {data.resources.value.cloud_qps} 次请求，播放预留 {Math.round(data.resources.value.playback_reserve * 100)}%
+          {draft.dirty && " · 未保存"}
+        </summary>
+        <p className="text-xs text-muted">当前使用{data.resources.source === "database" ? "自定义配置" : "启动配置"}。所有账号共享上限，各账号限额同时生效。修改仅影响后续请求，不限制播放器直连流量。</p>
       <form className="space-y-4" onSubmit={(event) => {
         event.preventDefault();
         void act(async () => {
@@ -71,6 +76,7 @@ function ResourceEditor({ data, call, reload }: { data: Policies; call: Call; re
           <Button loading={busy} disabled={!draft.dirty}>保存限流与容量</Button>
         </div>
       </form>
+      </details>
     </Card>
     {data.resource_usage && <Card title="后台容量使用情况" description="在途和等待数会随页面轮询更新；目录互斥等约束仍可能降低实际并发。">
       <p className="mb-3 text-sm">未结束整理记录：{data.organizer_backlog?.used ?? 0} / {data.organizer_backlog?.limit ?? data.resources.value.organizer_unfinished}。完成或显式终止后释放名额；取消和待核对记录继续计入。</p>
