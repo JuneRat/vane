@@ -1,6 +1,6 @@
 # 凭据日志的复制归档与显式处置
 
-本专题区分受检领域协议和外部效果。2026-12-10 接续只读核验提交 `e64ce59`，cloud 的准备、尝试、完成及引用还原规则已完成本地实现与验证，结果见[领域协议验证](validation/recovery-credential-copy-protocol-2026-12-10.md)。接续新还原身份 `4f79d33` 后，0037 持久审计已接入，验证结果见[持久审计验证](validation/recovery-credential-dispositions-2026-12-10.md)。日志 catalogue 文件核验、归档内容保留和受检内存结算端口已接入；应用服务已贯通持久登记、实际复制/fsync、完成 CAS 与结算。管理 API、CLI 和控制台已接入下述分阶段处置；[成套数据盘备份](paired-backup.md)工具已接入，实际还原演练与新候选验收见[项目状态](status.md)。
+凭据复制归档分为准备、尝试、完成和结算。管理 API、CLI 和控制台共用处置规则。[恢复准入](recovery-admission.md)负责整体开放，单项处置不能替代它。
 
 ## 受检领域协议
 
@@ -22,15 +22,15 @@
 
 ## 已接入的持久审计
 
-迁移 0037 新增 `credential_recovery_preparations`、`credential_recovery_archive_attempts` 和 `credential_recovery_completions`，保存固定身份/代次/账号/授权会话、核验摘要、受检快照及 BLAKE3 快照摘要。审计禁止 UPDATE/DELETE，没有账号外键或级联删除；审计之间及精确授权证明的外键只限制删除。迁移不回填或改写账号、凭据、配额、任务或原文件。
+`credential_recovery_preparations`、`credential_recovery_archive_attempts` 和 `credential_recovery_completions`，保存固定身份/代次/账号/授权会话、核验摘要、受检快照及 BLAKE3 快照摘要。审计禁止 UPDATE/DELETE，没有账号外键或级联删除；审计之间及精确授权证明的外键只限制删除。迁移不回填或改写账号、凭据、配额、任务或原文件。
 
 短事务锁定当前 held 单例再锁账号，复用只读核验的受检输入，比对当前 prepared、精确 proof、配额配置与 binding。账号锁下仅一个未完成准备；重复相同回执保持原行，旧确认、乱序尝试及不同回执拒绝。Attempt 从 ordinal=0 连续登记，最多 32 次；Completion 对准备唯一且引用完整尝试。原来源名字不能分配给另一个准备，包括新代次。回执可通过同一只读 catalogue 取回；新授权或更高版本不会覆写历史回执。
 
 catalogue 在 REPEATABLE READ READ ONLY 事务中还原全套 Protocol，逐项比对固定列、快照/核验摘要、每个历史核验的精确授权证明和受检 prepared 引用。未完成准备要求当前仍 held，新的 held 代次可在新授权后接续原准备；已经完成的历史不要求当前版本仍相同。单快照 JSONB 最多 2 MiB，catalogue 最多 4096 个准备、累计快照最多 64 MiB；写入在同一锁内检查追加预算，超预算不产生回执。未知字段、断裂引用、列与快照偏离、多个未完成准备、孤立审计和坏 schema 继续拒绝。
 
-整体快照新增三类 count/latest，以及未完成 `credential_preparations` blocker；最终开放表锁包含三表，并再次受检全部协议。0037 之前真正没有三表的 schema 可只读核验；失败 0037、缺任一表、无 0037 却有后续迁移或已有现代表，以及缺失 0036 证明 schema 均拒绝。
+整体快照新增三类 count/latest，以及未完成 `credential_preparations` blocker；最终开放表锁包含三表，并再次受检全部协议。只接受[当前基线](database.md)，缺少任一审计表或授权证明表均拒绝。
 
-0037 schema 子批只开放数据库端口；日志处置管理动作已由后续应用服务和管理子批接入。启动、整体开放核验和 `verify-restore` 使用下节的实际 catalogue/文件核验，不能凭数据库回执把缺失日志当作零 pending。`backup.py` 保存三类数量并从实际还原迁移核对，清单遗漏或不符拒绝；任何文件引用仍拒绝 key-only drill，成套数据盘使用[format 2 入口](paired-backup.md)。
+日志处置管理动作已由后续应用服务和管理子批接入。启动、整体开放核验和 `verify-restore` 使用下节的实际 catalogue/文件核验，不能凭数据库回执把缺失日志当作零 pending。`backup.py` 保存三类数量并从实际还原迁移核对，清单遗漏或不符拒绝；任何文件引用仍拒绝 key-only drill，成套数据盘使用[format 2 入口](paired-backup.md)。
 
 ## 已接入的日志文件核验
 
@@ -58,7 +58,7 @@ Journal 只接受 catalogue 中最新的未完成尝试。当前布局扣除该�
 
 完成提交后的取消或回执丢失，使用独立 `SettlementReview` 接续。该核验绑定当前 held 代次、当前同身份授权、原准备/完成身份与摘要、当前完整保留布局；短事务重新确认当前输入和原终态引用，仅做发布和比较结算，不创建副本，也不覆写历史完成记录。新授权、新恢复代次或合法文件对象身份变化须重新取得摘要；偏离历史保留内容、缺失最终副本或错误身份继续拒绝。
 
-本子批不新增迁移，沿用 0001–0037；原账号、凭据、配额配置与文件字节不由处置改写；共享限流窗口仍按正常生命周期保存。实际效果及故障回归见[复制执行验证](validation/recovery-credential-execution-2026-12-10.md)。配套 `/data` 使用[成套备份](paired-backup.md)，工具及实际演练的验证范围分别记录。
+原账号、凭据、配额配置与文件字节不由处置改写；共享限流窗口仍按正常生命周期保存。实际效果及故障回归见[复制执行验证](validation/recovery-credential-execution-2026-12-10.md)。配套 `/data` 使用[成套备份](paired-backup.md)，工具及实际演练的验证范围分别记录。
 
 ## 管理处置入口
 
@@ -96,11 +96,10 @@ CLI 的明确位置参数与超时见[管理 CLI](admin-cli.md)。本批验证�
 
 ## 成套备份与验收边界
 
-`deploy/backup.py` 的 format 1 只保存数据库与 key/salt，不能证明这些日志被保全；format 2 已纳入独立审计引用、固定日志名字、完整密文摘要和整个 `/data` 树。持久文件引用必须与已保全的停写快照配套，不能自动停止或改写真实源实例。实际新还原仍需 fresh 同身份授权、当前核验和显式整体开放，drill 不执行这些动作。
+持久文件引用必须与停写快照配套。备份工具不自动停止或改写源实例。
 
 实际接入须覆盖准备/尝试 INSERT 失败的零文件效果、部分/完整复制后取消与崩溃、完成审计失败与回执丢失、旧确认/新 epoch/新授权/身份变化、未知与损坏引用、合法对象身份改变、较新 pending 保护、普通刷新及重启。成套隔离演练覆盖 file/env/passphrase 三种密钥、部分和完整尝试、重新授权、最终整体开放与播放，再固定包含恢复增量的新候选。领域状态回归不能代替这些 PostgreSQL、文件与部署验收。
 
-
 ## 成套备份与还原入口
 
-[format 2 成套备份](paired-backup.md)保存完整 `/data` 与同一 export snapshot 的固定审计引用，包括原 pending/tmp、未完成准备和全部空/部分/完整尝试；drill 在实际 pg_restore 后只读比较文件与引用，不能结算或开放。实际还原使用新 restore-id、新代次同身份授权和新的当前核验，原准备及旧终态回执原位接续；旧 snapshot 对象仅作历史，不能重用其文件指纹确认。工具验证已通过，三种密钥完整演练及新固定候选的状态见[项目状态](status.md)。
+[format 3 成套备份](paired-backup.md)保存完整 `/data` 与同一 export snapshot 的固定审计引用，包括原 pending/tmp、未完成准备和全部空/部分/完整尝试；drill 在实际 pg_restore 后只读比较文件与引用，不能结算或开放。实际还原使用新 restore-id、新代次同身份授权和新的当前核验，原准备及旧终态回执原位接续；旧 snapshot 对象仅作历史，不能重用其文件指纹确认。工具验证已通过，三种密钥完整演练及新固定候选的状态见[项目状态](status.md)。

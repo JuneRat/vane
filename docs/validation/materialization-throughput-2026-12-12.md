@@ -53,7 +53,7 @@ staged/live 还原分别为 121.34/137.68 ms，加载总时间为 1147.76/2425.2
 
 专用 Linux arm64 测试镜像 `vane:capacity-window-d54ca3e` 的固定 image ID 为 `sha256:0e4e7096aa3f51920519f1bcb53a0ad2bfbd6e2bffcc1d59e298e5a5bfd909b9`。独立生产镜像按原项目 Dockerfile 构建，不启用 test-hooks：`vane:throughput-d54ca3e`，固定 image ID 为 `sha256:6da73eecd7f0636d1cfb199d940df45d8305eb57292c230ba7372c2ba79ca045`。二者完整 version 均对应上述 `d54ca3e9…`；生产 UID 为 10001。759 个归档输入已逐字节核验，未载入私密配置或未跟踪文件。前端在镜像内 typecheck/lint/build 通过。
 
-同一生产 image ID 的现有 format 3 隔离 Compose 用例通过：新卷初始化、受限身份/健康、成套备份、具名卷接续、实际 pg_restore、恢复保护及受限身份重启。项目使用内部网络，无发布端口、真实账号或现行媒体；本轮不重复旧恢复矩阵。构建与性能测量串行，候选尚未部署到正式实例，同 schema 的具体替换方案见[交付准备](../prototype-delivery.md#物化吞吐修复的交付准备2026-12-12)。
+同一生产 image ID 的现有 format 3 隔离 Compose 用例通过：新卷初始化、受限身份/健康、成套备份、具名卷接续、实际 pg_restore、恢复保护及受限身份重启。项目使用内部网络，无发布端口、真实账号或现行媒体；本轮不重复旧恢复矩阵。构建与性能测量串行，候选尚未部署到正式实例，同 schema 的具体替换方案见[交付准备](../history/prototype-delivery-2026-12-12.md#物化吞吐修复的交付准备2026-12-12)。
 
 ## 后置范围
 

@@ -44,7 +44,7 @@
 
 固定镜像的专用空库启动和健康通过；实际管理接口保存合成 AI 配置、读取不回显密钥，停实例后执行真实 `pg_dump`，还原至另一 UUID 测试库并以配套密钥只读 `verify-restore`，确认只有 AI 设置也可验证。原实例重启后配置版本与全部非密钥字段一致。该结果覆盖新配置持久性、实际数据库还原及受限身份启动，不替代完整成套数据盘恢复矩阵、真实 AI 服务、媒体发现或播放验收。外部 AI 请求与真实网盘写入均为 0。
 
-镜像结果保存在 gitignored `target/ai-naming-image-check.json`，构建日志为 `target/ai-naming-image-build-release.log`；本轮专用 PostgreSQL、UUID 子库、临时运行容器与数据卷已清理并复核。原 Vane 容器 ID、固定 `0cdcb09a…` 镜像和 healthy 状态保持。[同 schema 部署方案](../prototype-delivery.md#整理-ai-命名首版的交付准备2026-12-12)只准备，`applied=false`，没有切换真实实例。
+镜像结果保存在 gitignored `target/ai-naming-image-check.json`，构建日志为 `target/ai-naming-image-build-release.log`；本轮专用 PostgreSQL、UUID 子库、临时运行容器与数据卷已清理并复核。原 Vane 容器 ID、固定 `0cdcb09a…` 镜像和 healthy 状态保持。[同 schema 部署方案](../history/prototype-delivery-2026-12-12.md#整理-ai-命名首版的交付准备2026-12-12)只准备，`applied=false`，没有切换真实实例。
 
 当前实例、媒体/节点授权、NAS Emby、原媒体文件、整理写开关及自动 unlink 保持。外部接口和真实授权样本验收须分别获得明确配置与范围；开启 AI 不构成网盘写入授权。
 
@@ -52,7 +52,7 @@
 
 以上固定镜像记录的 `applied=false` 属于首版隔离准备批次。用户随后指令执行本地替换，本次 `applied=true`；2026-12-12 21:37–21:40（Asia/Shanghai）完成切换前后只读核验。生产源码为 `8d3686cab9bd9ea7be8d4b6f12618d0399a12a7b`，运行 image ID 为 `sha256:a31ca8352257914aa777ba2b60005e7cb30890a1039996ccb46f1e80685aab92`，Vane 新容器 ID 为 `73e4cf4d7fa86e3dacb613b5e802d2e4e4db7f8834899425e38a1a740ff3cddb`。本地镜像未发布，amd64 未验收。
 
-私密 override 的文本与展开配置均核对仅改变 `services.vane.image`、`services.migrate.image`，两者固定到同一 image ID；实际执行 `docker compose up -d --no-deps --no-build --pull never vane`，只重建 Vane，不运行 migrate、不迁移、不清库。原 `7cd84c9` 镜像和原配置备份保留，可以按[同 schema 方案](../prototype-delivery.md#整理-ai-命名首版的交付准备2026-12-12)回退。本轮没有触发回退，也不以镜像回退撤销业务副作用。
+私密 override 的文本与展开配置均核对仅改变 `services.vane.image`、`services.migrate.image`，两者固定到同一 image ID；实际执行 `docker compose up -d --no-deps --no-build --pull never vane`，只重建 Vane，不运行 migrate、不迁移、不清库。原 `7cd84c9` 镜像和原配置备份保留，可以按[同 schema 方案](../history/prototype-delivery-2026-12-12.md#整理-ai-命名首版的交付准备2026-12-12)回退。本轮没有触发回退，也不以镜像回退撤销业务副作用。
 
 | 核对项 | 实际结果 |
 | --- | --- |

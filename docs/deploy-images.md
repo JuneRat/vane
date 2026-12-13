@@ -1,6 +1,6 @@
 # Docker 公开镜像发布与 NAS 试用
 
-本地原型的统一替换尚未发布或切换到真实实例；使用原型候选须按[独立交付与切换方案](prototype-delivery.md)保全数据、迁移并准备恢复保护。本文历史版本安装/升级步骤不自动覆盖新原型。
+> 本文安装与升级步骤适用于 0.4 系列。当前开发版使用[独立数据库基线](database.md)，不支持在 0.4 库上原地升级。开发实例的[本地切换记录](validation/current-architecture-migration-2026-12-12.md)仅适用于该次交付。
 
 本文部署基线为 2026-12-07 记录的公开候选 `v0.4.0-rc.8`，源码 `d8da57abd8431a0388d97f3453557622f3af5299`。该批次的 Images `47765429427` 全部门禁及后续纯测试修正 CI `47769134702` 通过，已发布 `linux/amd64`、`linux/arm64` 双架构镜像与部署包；匿名完整镜像层下载、空 Docker 凭据拉取及两平台版本启动均通过。固定引用为 `ghcr.io/junerat/vane@sha256:5269df733c35a68c92084eae5a3993b512971fb0bb08d76c5e206efbf9c5a949`，详细证据见 [RC8 发布记录](history/releases/release-0.4.0-rc.8.md)。后续设计与未发布增量见[项目状态](status.md)。
 

@@ -41,4 +41,4 @@ cargo test -p vane-server --test backup_drill --locked --offline three_key_modes
 
 ## 收尾与接续
 
-本轮 UUID 隔离 base DB 已删除并复核不存在，共享测试容器仍在运行；上述三密钥及 Compose 资产演练的四个具名项目均已清理容器、网络和卷。接续任务见[项目状态](../status.md#本批交付后的接续任务)。
+本轮 UUID 隔离 base DB 已删除并复核不存在，共享测试容器仍在运行；上述三密钥及 Compose 资产演练的四个具名项目均已清理容器、网络和卷。接续任务见[批次记录](../history/status-2026-12-12.md#本批交付后的接续任务)。

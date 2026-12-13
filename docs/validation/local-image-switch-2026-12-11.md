@@ -18,7 +18,7 @@
 
 先创建在线备份，并用固定候选在无外网临时 PostgreSQL 中执行只读恢复验证。随后停止 Vane/Jellyfin，对原 `/data` 和 `/media` 制作独立快照，使用 format 2 成套备份工具保存停写数据库和数据盘，候选的隔离恢复验证再次通过。
 
-按[接管方案](../prototype-delivery.md#迁移保护与开放)执行一次性迁移、运行身份授权和 `verify-restore`，全部退出 0；在启动新 core 前保存新恢复身份并准备保护。恢复 epoch 为 `c2ffd374-c10c-411f-9e95-ae97d1d1cd47`。原数据库卷、数据卷和媒体卷未删除或还原。
+按[接管方案](../history/prototype-delivery-2026-12-12.md#迁移保护与开放)执行一次性迁移、运行身份授权和 `verify-restore`，全部退出 0；在启动新 core 前保存新恢复身份并准备保护。恢复 epoch 为 `c2ffd374-c10c-411f-9e95-ae97d1d1cd47`。原数据库卷、数据卷和媒体卷未删除或还原。
 
 账号刷新后再次保持 Vane/Jellyfin 停写，制作新的数据盘和媒体快照及 format 2 成套备份。刷新后的 bundle 为 `post-refresh-paired/vane-backup-20261211T103646Z-tlv4a4vk`；固定候选在无外网独立 PostgreSQL、只读数据盘中执行恢复验证，退出 0。媒体快照与原快照逐文件 SHA256 一致，主密钥字节保持。
 

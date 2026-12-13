@@ -1,6 +1,6 @@
 # 当前多 proxy 覆盖与双进程重启
 
-日期：2026-12-12。关联[节点授权契约](../proxy-grants.md)、[R2 原验证](../status.md#r2-验证2026-12-07)、[产品隔离目标](../prototype-architecture-redesign.md#7-多-proxy-与内容隔离)。本批只修改测试和文档，不修改真实节点凭据、授权或媒体绑定。
+日期：2026-12-12。关联[节点授权契约](../proxy-grants.md)、[R2 原验证](../history/status-2026-12-12.md#r2-验证2026-12-07)、[产品隔离目标](../prototype-architecture-redesign.md#7-多-proxy-与内容隔离)。本批只修改测试和文档，不修改真实节点凭据、授权或媒体绑定。
 
 ## 已有证据的适用性
 

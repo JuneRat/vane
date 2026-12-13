@@ -20,7 +20,7 @@
 
 当前 11 个 workspace 成员的精确内部依赖由 `crates/vane-core/tests/workspace_dag.rs` 校验；本批未变更依赖边，不放宽门禁。library 依赖 cloud/core/jobs，organizer 依赖 cloud/core，media 依赖 core/library；db/sync/server 的基础设施依赖不能反向引入这些业务域。
 
-现行职责见[架构概览](../architecture.md#统一替换后的生产入口)，目标与实施顺序见[重设计方案](../prototype-architecture-redesign.md#3-业务域与依赖边界)。旧六 Crate 图仍保留为历史结构记录，不作为当前依赖依据。真实运行、暂存、文件意向和整理日志按[数据映射](../prototype-delivery.md#入口替换与数据映射)保留，实际部署未切换。
+现行职责见[架构概览](../architecture.md#代码职责与依赖)，目标与实施顺序见[重设计方案](../prototype-architecture-redesign.md#3-业务域与依赖边界)。旧六 Crate 图仍保留为历史结构记录，不作为当前依赖依据。真实运行、暂存、文件意向和整理日志按[数据映射](../history/prototype-delivery-2026-12-12.md#入口替换与数据映射)保留，实际部署未切换。
 
 ## 验证
 

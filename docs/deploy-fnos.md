@@ -1,6 +1,6 @@
 # 飞牛 Intel NAS + 全新 Emby 部署
 
-本地原型的统一替换尚未发布或切换到真实实例；使用原型候选须按[独立交付与切换方案](prototype-delivery.md)保全数据、迁移并准备恢复保护。本文历史版本安装/升级步骤不自动覆盖新原型。
+> 本文安装与升级步骤适用于 0.4 系列。当前开发版使用[独立数据库基线](database.md)，不支持在 0.4 库上原地升级。开发实例的[本地切换记录](validation/current-architecture-migration-2026-12-12.md)仅适用于该次交付。
 
 本方案目标为 `linux/amd64`，Emby 使用仓库已实测的 `4.9.5.0`。优先使用 [预构建镜像安装包](deploy-images.md#2-飞牛-intel-nas-全新部署)，无需在 NAS 编译；本页第 1–2 节保留源码构建路径，第 3–5 节的服务配置两者通用。尚未在你的 NAS 上启动服务，验证边界见 [候选验收](history/acceptance/acceptance-0.4-candidate.md)。
 
