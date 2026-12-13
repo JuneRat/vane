@@ -1,12 +1,12 @@
-import { useState } from "react";
+import { useRef } from "react";
+import { BindingFields } from "./MediaBindings";
 import {
   Input,
-  Select,
   FieldGrid,
   Field,
   Switch,
 } from "../../components/ui/FormControls";
-import type { Task, Account, Server, Binding, Library } from "../../api";
+import type { Task, Account, Server, Binding } from "../../api";
 import { DirectoryPicker } from "../../components/domain/DirectoryBrowser";
 import { Schedule } from "../../components/domain/SchedulePicker";
 import {
@@ -23,10 +23,9 @@ import { base, type Action, type Call } from "../../api";
 import { useDraftForm } from "../../hooks/useDraftForm";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
 import { Card } from "../../components/ui/Card";
-import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { StickySaveBar } from "../../components/ui/StickySaveBar";
-import { ArrowLeft, ArrowRight, Check, Lock, RefreshCw } from "lucide-react";
+import { ArrowLeft, Check, Lock } from "lucide-react";
 
 type Props = {
   call: Call;
@@ -73,7 +72,7 @@ export function TaskEditor({
 }: { task?: Task; accounts: Account[]; servers?: Server[] } & Props) {
   if (!task) {
     return (
-      <TaskCreateWizard
+      <TaskCreateForm
         accounts={accounts}
         servers={servers}
         call={call}
@@ -87,7 +86,7 @@ export function TaskEditor({
   );
 }
 
-function TaskCreateWizard({
+function TaskCreateForm({
   accounts,
   servers,
   call,
@@ -100,40 +99,29 @@ function TaskCreateWizard({
   act: Action;
   onCreated?: (task: Task) => void;
 }) {
-  const [step, setStep] = useState<1 | 2 | 3>(1);
   const draft = useDraftForm(taskDraft(undefined, accounts));
   const v = draft.value;
-  const [customBindings, setCustomBindings] = useState<Binding[] | null>(null);
-  const bindings: Binding[] =
-    customBindings ??
-    (servers.length === 1
-      ? [{ media_server_id: servers[0].id, library_id: null }]
-      : []);
-  const setBindings = (next: Binding[]) => setCustomBindings(next);
-  const [catalog, setCatalog] = useState<Record<string, Library[]>>({});
-  const [prewarmAutoNew, setPrewarmAutoNew] = useState(true);
-  const [prewarmScheduled, setPrewarmScheduled] = useState(false);
+  const named = useRef(false);
+  const media = useDraftForm({
+    bindings: servers.length === 1 && servers[0].enabled
+      ? [{ media_server_id: servers[0].id, library_id: null }] as Binding[]
+      : [],
+    prewarmAutoNew: true,
+    prewarmScheduled: false,
+  });
+  const { bindings, prewarmAutoNew, prewarmScheduled } = media.value;
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
 
-  const step1Valid =
+  const valid =
     v.name.trim().length > 0 &&
     v.account_id.length > 0 &&
     v.remote_root_id.trim().length > 0 &&
     v.remote_root_path.trim().length > 0 &&
     v.local_root.trim().length > 0;
 
-  const steps = [
-    { num: 1 as const, label: "账号与目录" },
-    { num: 2 as const, label: "媒体库" },
-    { num: 3 as const, label: "过滤（可选）" },
-  ];
-
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!step1Valid) {
-      setStep(1);
-      return;
-    }
+    if (!valid) return;
     void act(async () => {
       const {
         account_id,
@@ -175,6 +163,7 @@ function TaskCreateWizard({
         }
       }
       draft.reset(taskDraft(saved, accounts));
+      media.reset(media.value);
       onCreated?.(saved);
       if (warnings.length) return `任务已创建，但${warnings.join("；")}`;
     }, "同步任务已创建，现在可选择目录执行首次扫描");
@@ -198,71 +187,71 @@ function TaskCreateWizard({
               新建同步任务
             </h2>
             <p className="text-xs text-muted">
-              选择目录并绑定媒体库。首次入库需要手动扫描。
+              选择网盘目录和本地输出位置。创建后手动开始首次扫描。
             </p>
           </div>
         </div>
 
-        <ol className="flex items-center gap-1.5" aria-label="创建步骤">
-          {steps.map((s) => (
-            <li key={s.num}>
-              <button
-                type="button"
-                onClick={() => (s.num === 1 || step1Valid) && setStep(s.num)}
-                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                  step === s.num
-                    ? "border-ink bg-primary-bg text-primary-fg"
-                    : step > s.num
-                      ? "border-good-line bg-good-soft text-good"
-                      : "border-line bg-surface text-muted"
-                }`}
-              >
-                <span className="font-mono text-[11px]">
-                  {step > s.num ? "✓" : s.num}
-                </span>
-                <span>{s.label}</span>
-              </button>
-            </li>
-          ))}
-        </ol>
       </div>
+      <form className="space-y-4" onSubmit={(e) => void submit(e)}>
+        <Card title="同步目录">
+          <FieldGrid>
+            <DirectoryPicker
+              accounts={accounts}
+              value={v}
+              call={call}
+              onChange={(fields) => {
+                const leaf = fields.remote_root_path.split("/").filter(Boolean).at(-1) || "";
+                draft.set({
+                  ...v, ...fields,
+                  name: named.current ? v.name : leaf.length <= 128 ? leaf : "",
+                });
+              }}
+            />
+            <Field>
+              <span>任务名称</span>
+              <Input
+                required
+                maxLength={128}
+                placeholder="例如：电影库 / 剧集库"
+                value={v.name}
+                onChange={(e) => {
+                  named.current = !!e.target.value.trim();
+                  draft.set({ ...v, name: e.target.value });
+                }}
+              />
+            </Field>
+            <Field>
+              <span>本地输出目录（容器内路径）</span>
+              <Input
+                required
+                className="font-mono"
+                placeholder="例如：/media/Movies"
+                value={v.local_root}
+                onChange={(e) =>
+                  draft.set({ ...v, local_root: e.target.value })
+                }
+              />
+            </Field>
+          </FieldGrid>
+          {v.remote_root_id === "0" && (
+            <p className="mt-3 text-xs text-warn">当前选择整个网盘。只同步部分内容时，请先浏览目录。</p>
+          )}
+        </Card>
 
-      <form onSubmit={(e) => void submit(e)}>
+        {servers.length > 0 && (
+          <Card title="媒体库绑定" description="绑定后可直链播放。默认刷新全部媒体库，读取列表后可指定一个库。">
+            <BindingFields servers={servers} bindings={bindings} call={call}
+              onChange={(bindings) => media.set({ ...media.value, bindings })} />
+          </Card>
+        )}
+
         <Card>
-          {step === 1 && (
-            <div className="space-y-4">
-              <FieldGrid>
-                <Field>
-                  <span>任务名称</span>
-                  <Input
-                    required
-                    autoFocus
-                    maxLength={128}
-                    placeholder="例如：电影库 / 剧集库"
-                    value={v.name}
-                    onChange={(e) => draft.set({ ...v, name: e.target.value })}
-                  />
-                </Field>
-                <Field>
-                  <span>本地输出目录（容器内路径）</span>
-                  <Input
-                    required
-                    className="font-mono"
-                    placeholder="例如：/media/Movies"
-                    value={v.local_root}
-                    onChange={(e) =>
-                      draft.set({ ...v, local_root: e.target.value })
-                    }
-                  />
-                </Field>
-                <DirectoryPicker
-                  accounts={accounts}
-                  value={v}
-                  call={call}
-                  onChange={(fields) => draft.set({ ...v, ...fields })}
-                />
-              </FieldGrid>
-
+          <div className="space-y-4">
+            <details className="space-y-3" onInvalidCapture={(e) => { e.currentTarget.open = true; }}>
+              <summary className="cursor-pointer text-sm font-medium text-ink">
+                同步计划 · {v.enabled ? "创建后启用" : "创建后停用"}，{v.incremental_cron_expr ? "已定时" : "未定时"}
+              </summary>
               <div className="grid grid-cols-1 gap-4 border-t border-line pt-4 md:grid-cols-2">
                 <Schedule
                   name="inc_cron"
@@ -281,213 +270,47 @@ function TaskCreateWizard({
                   />
                 </div>
               </div>
-            </div>
-          )}
-
-          {step === 2 && (
-            <div className="space-y-5">
-              <div className="space-y-3">
-                <h3 className="text-sm font-semibold text-ink">
-                  绑定媒体服务器（可选，推荐配置）
-                </h3>
-                {!servers.length ? (
-                  <p className="rounded-lg border border-line bg-subtle/40 px-3.5 py-3 text-xs text-muted">
-                    当前还没有媒体服务器，你可以先创建任务，之后在「媒体与播放」添加 Emby/Jellyfin 再绑定。
-                  </p>
-                ) : (
-                  <div className="space-y-2.5">
-                    {servers.map((s) => {
-                      const b = bindings.find((x) => x.media_server_id === s.id);
-                      return (
-                        <div
-                          key={s.id}
-                          className={`space-y-2.5 rounded-xl border p-3.5 ${
-                            b
-                              ? "border-accent-line bg-accent-soft/25"
-                              : "border-line bg-subtle/20"
-                          }`}
-                        >
-                          <Switch
-                            checked={!!b}
-                            onChange={() =>
-                              setBindings(
-                                b
-                                  ? bindings.filter((x) => x !== b)
-                                  : [
-                                      ...bindings,
-                                      { media_server_id: s.id, library_id: null },
-                                    ],
-                              )
-                            }
-                            label={
-                              <span className="inline-flex items-center gap-2">
-                                <span>{s.name}</span>
-                                <Badge tone="neutral">{s.server_kind}</Badge>
-                              </span>
-                            }
-                            description={
-                              <span className="font-mono text-[11px]">
-                                {s.upstream_url}
-                              </span>
-                            }
-                          />
-                          {b && (
-                            <div className="flex flex-wrap items-center gap-2 border-t border-line/70 pt-2.5 sm:flex-nowrap">
-                              <Select
-                                className="flex-1"
-                                aria-label={"绑定媒体库 " + s.name}
-                                value={b.library_id || ""}
-                                onChange={(e) =>
-                                  setBindings(
-                                    bindings.map((x) =>
-                                      x === b
-                                        ? {
-                                            ...x,
-                                            library_id: e.target.value || null,
-                                          }
-                                        : x,
-                                    ),
-                                  )
-                                }
-                              >
-                                <option value="">整个服务器（全库刷新）</option>
-                                {catalog[s.id]?.map((l) => (
-                                  <option key={l.id} value={l.id}>
-                                    {l.name}
-                                  </option>
-                                ))}
-                              </Select>
-                              <WizardReadLibraries
-                                call={call}
-                                serverId={s.id}
-                                onRead={(list) =>
-                                  setCatalog((old) => ({ ...old, [s.id]: list }))
-                                }
-                              />
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <details className="space-y-3 border-t border-line pt-4">
-                <summary className="cursor-pointer text-sm font-medium text-ink">
-                  播放预热 · 新片{prewarmAutoNew ? "自动预热" : "关闭"}，每日巡检{prewarmScheduled ? "开启" : "关闭"}
-                </summary>
-                <div className="space-y-3 rounded-xl border border-line bg-subtle/25 p-3.5">
+            </details>
+            <details className="space-y-4 border-t border-line pt-4" onInvalidCapture={(e) => { e.currentTarget.open = true; }}>
+              <summary className="cursor-pointer text-sm font-medium text-ink">
+                自定义过滤 · {JSON.stringify(v.sync_options) === JSON.stringify(taskSettingsDraft(defaultTaskSettings).sync_options) ? "使用默认规则" : "已修改"}
+              </summary>
+              <SyncFilterFields value={v.sync_options} onChange={(sync_options) => draft.set({ ...v, sync_options })} />
+            </details>
+            <details className="space-y-3 border-t border-line pt-4">
+              <summary className="cursor-pointer text-sm font-medium text-ink">
+                播放预热 · 新片{prewarmAutoNew ? "自动预热" : "关闭"}，每日巡检{prewarmScheduled ? "开启" : "关闭"}
+              </summary>
+              <div className="space-y-3 rounded-xl border border-line bg-subtle/25 p-3.5">
+                <Switch
+                  checked={prewarmAutoNew}
+                  onChange={(prewarmAutoNew) => media.set({ ...media.value, prewarmAutoNew })}
+                  label="开启新入库视频自动预热（推荐）"
+                  description="新片通过事件/增量入库后自动通知媒体服务器探测音视频轨，提升首次起播速度"
+                />
+                <div className="border-t border-line/70 pt-3">
                   <Switch
-                    checked={prewarmAutoNew}
-                    onChange={setPrewarmAutoNew}
-                    label="开启新入库视频自动预热（推荐）"
-                    description="新片通过事件/增量入库后自动通知媒体服务器探测音视频轨，提升首次起播速度"
+                    checked={prewarmScheduled}
+                    onChange={(prewarmScheduled) => media.set({ ...media.value, prewarmScheduled })}
+                    label="开启每日定时巡检预热（北京时间 02:00）"
+                    description="低速补齐存量缺失 MediaInfo，播放繁忙时自动让步"
                   />
-                  <div className="border-t border-line/70 pt-3">
-                    <Switch
-                      checked={prewarmScheduled}
-                      onChange={setPrewarmScheduled}
-                      label="开启每日定时巡检预热（北京时间 02:00）"
-                      description="低速补齐存量缺失 MediaInfo，播放繁忙时自动让步"
-                    />
-                  </div>
                 </div>
-              </details>
-            </div>
-          )}
-
-          {step === 3 && (
-            <div className="space-y-4">
-              <SyncFilterFields
-                value={v.sync_options}
-                onChange={(sync_options) =>
-                  draft.set({ ...v, sync_options })
-                }
-              />
-            </div>
-          )}
-
-          <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-4">
-            <div>
-              {step > 1 && (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => setStep((s) => (s === 3 ? 2 : 1))}
-                >
-                  <ArrowLeft size={14} />
-                  上一步
-                </Button>
-              )}
-            </div>
-            <div className="flex items-center gap-2">
-              {step < 3 ? (
-                <>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    disabled={!step1Valid}
-                    onClick={(event) => {
-                      // React may reuse this node as the final submit button.
-                      // Cancel this click's default action before changing steps.
-                      event.preventDefault();
-                      setStep((s) => (s === 1 ? 2 : 3));
-                    }}
-                  >
-                    {step === 1 ? "下一步" : "自定义过滤"}
-                    <ArrowRight size={14} />
-                  </Button>
-                  {step === 2 && (
-                    <Button type="submit" loading={busy} disabled={!step1Valid}>
-                      <Check size={14} />
-                      使用默认过滤并创建
-                    </Button>
-                  )}
-                </>
-              ) : (
-                <Button type="submit" loading={busy} disabled={!step1Valid}>
-                  <Check size={14} />
-                  创建同步任务
-                </Button>
-              )}
-            </div>
+              </div>
+            </details>
           </div>
         </Card>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-muted">
+            {bindings.length ? `绑定 ${bindings.length} 台媒体服务器` : "暂不绑定媒体服务器，可在创建后补充"}
+          </p>
+          <Button type="submit" loading={busy} disabled={!valid}>
+            <Check size={14} />
+            创建同步任务
+          </Button>
+        </div>
       </form>
     </div>
-  );
-}
-
-function WizardReadLibraries({
-  call,
-  serverId,
-  onRead,
-}: {
-  call: Call;
-  serverId: string;
-  onRead: (list: Library[]) => void;
-}) {
-  const { act, busy } = useAsyncAction(async () => {});
-  return (
-    <Button
-      type="button"
-      variant="secondary"
-      size="sm"
-      loading={busy}
-      onClick={() =>
-        void act(async () => {
-          onRead(
-            await call<Library[]>(
-              `${base}/media-servers/${serverId}/libraries`,
-            ),
-          );
-        }, "媒体库列表已读取")
-      }
-    >
-      <RefreshCw size={12} />
-      读取媒体库
-    </Button>
   );
 }
 

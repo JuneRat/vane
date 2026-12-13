@@ -12,6 +12,10 @@ import { OrganizerNamingProfile } from "./OrganizerNamingProfile";
 import { OrganizerPlanView } from "./OrganizerPlanView";
 import { RenamePipelineEditor } from "./RenamePipelineEditor";
 
+const sizeChoices = [0, 50, 100, 500, 1024].map((mib) => ({
+  bytes: mib * 1024 * 1024, label: mib ? `${mib} MiB` : "不限大小",
+}));
+
 export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?: OrganizerRule; accounts: Account[]; call: Call; save: (draft: OrganizerDraft) => Promise<void>; onClose: () => void }) {
   const initial: OrganizerDraft = rule ? {
     name: rule.name, account_id: rule.account_id, source_dir_id: rule.source_dir_id, source_dir_path: rule.source_dir_path,
@@ -19,6 +23,8 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
     config: rule.config, auto_trigger_sync: rule.auto_trigger_sync,
   } : { name: "", account_id: accounts[0]?.id || "", source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null, config: defaultOrganizerConfig, auto_trigger_sync: true };
   const [draft, setDraft] = useState(initial);
+  const [customSize, setCustomSize] = useState(() =>
+    !sizeChoices.some((choice) => choice.bytes === initial.config.min_video_bytes));
   const [sample, setSample] = useState("489155.com@MUKD-586-LTX/video.mp4|4294967296\n489155.com@MUKD-586-LTX/ad.mp4|8388608\n489155.com@MUKD-586-LTX/readme.txt|100");
   const [picker, setPicker] = useState<"source" | "target" | "trash" | null>(null);
   const [busy, setBusy] = useState(false);
@@ -59,9 +65,27 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
       })}
       <h3 className="text-sm font-semibold text-ink">2 · 筛选视频和处理杂项</h3>
       <FieldGrid>
-        <Field><span>最小主视频体积（字节）</span><Input required type="number" min={0} max={1099511627776} value={draft.config.min_video_bytes} onChange={(e) => changeConfig({ min_video_bytes: Number(e.target.value) })} /></Field>
-        <Field><span>杂项清理方式</span><Select aria-label="杂项清理方式" value={draft.config.cleanup_mode} onChange={(e) => changeConfig({ cleanup_mode: e.target.value as OrganizerConfig["cleanup_mode"] })}><option value="KEEP">保留杂项（KEEP）</option><option value="MOVE_TO_TRASH_DIR">移到杂项回收目录</option><option value="DELETE">云端删除（DELETE，待实测）</option></Select></Field>
+        <Field>
+          <span>最小主视频大小</span>
+          <Select value={customSize ? "custom" : draft.config.min_video_bytes}
+            onChange={(event) => {
+              const value = event.target.value;
+              setCustomSize(value === "custom");
+              if (value !== "custom") changeConfig({ min_video_bytes: Number(value) });
+            }}>
+            {sizeChoices.map(({ bytes, label }) => <option key={bytes} value={bytes}>{label}</option>)}
+            <option value="custom">自定义大小</option>
+          </Select>
+        </Field>
+        <Field><span>杂项清理方式</span><Select aria-label="杂项清理方式" value={draft.config.cleanup_mode} onChange={(e) => changeConfig({ cleanup_mode: e.target.value as OrganizerConfig["cleanup_mode"] })}><option value="KEEP">保留杂项</option><option value="MOVE_TO_TRASH_DIR">移到杂项回收目录</option><option value="DELETE">云端删除（待实测）</option></Select></Field>
       </FieldGrid>
+      {customSize && <Field><span>最小主视频体积（字节）</span>
+        <Input required type="number" min={0} max={1099511627776} value={draft.config.min_video_bytes}
+          onChange={(e) => changeConfig({ min_video_bytes: Number(e.target.value) })} />
+      </Field>}
+      {draft.config.cleanup_mode === "DELETE" && (
+        <p className="text-xs text-danger">执行时会从网盘删除被判为杂项的文件。请在预演中核对清单。</p>
+      )}
       <h3 className="text-sm font-semibold text-ink">3 · 命名与入库</h3>
       <p className="text-xs text-muted">选择预设会替换当前改名步骤。命名验收方案和 AI 开关保持不变。</p>
         <div className="flex flex-wrap gap-2">
@@ -83,12 +107,20 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
       {draft.config.folder_pipeline.input === "VIDEO_STEM" && <Switch label="视频规则未命中时尝试下载目录名" description="启用后也会核对目录与视频产出的文件夹名；不一致时跳过。" checked={draft.config.folder_fallback_to_directory} onChange={(v) => changeConfig({ folder_fallback_to_directory: v })} />}
       <RenamePipelineEditor title="视频名管道" value={draft.config.filename_pipeline} onChange={(filename_pipeline) => changeConfig({ filename_pipeline })} />
       </details>
-      <OrganizerNamingProfile config={draft.config} onChange={changeConfig} />
-      <Switch label="整理完成后触发同步" description="执行开放后用于触发目标目录匹配的同步任务" checked={draft.auto_trigger_sync} onChange={(v) => setDraft({ ...draft, auto_trigger_sync: v })} />
-      <RulePreview title="样本即时试跑" description="每行输入相对路径，可追加 |字节数；目录以 / 结尾。试跑仅使用当前草稿，不请求网盘。" busy={preview.busy} error={preview.error} run={() => void preview.run(() => ({ config: draft.config, entries: organizerSamples(sample, draft.config.min_video_bytes) }))}>
+      <details className="space-y-3 rounded-lg border border-line p-3" onInvalidCapture={(e) => { e.currentTarget.open = true; }}>
+        <summary className="cursor-pointer wrap-anywhere text-sm font-medium text-ink">
+          命名验收 · {draft.config.naming_profile?.name || "未设置"} · AI 兜底{draft.config.ai_fallback_enabled ? "已开启" : "已关闭"}
+        </summary>
+        <OrganizerNamingProfile config={draft.config} onChange={changeConfig} />
+      </details>
+      <Switch label="整理完成后触发同步" description="归档成功后，通知匹配目标目录的同步任务入库" checked={draft.auto_trigger_sync} onChange={(v) => setDraft({ ...draft, auto_trigger_sync: v })} />
+      <details>
+        <summary className="cursor-pointer text-sm font-medium text-ink">用样本测试整理规则</summary>
+        <RulePreview title="样本即时试跑" description="每行输入相对路径，可追加 |字节数；目录以 / 结尾。试跑仅使用当前草稿，不请求网盘。" busy={preview.busy} error={preview.error} run={() => void preview.run(() => ({ config: draft.config, entries: organizerSamples(sample, draft.config.min_video_bytes) }))}>
         <Field><span>样本文件列表</span><Textarea className="font-mono" value={sample} onChange={(e) => setSample(e.target.value)} /></Field>
         {preview.result && <OrganizerPlanView key={preview.result.plan_hash} plan={preview.result} />}
-      </RulePreview>
+        </RulePreview>
+      </details>
       {error && <p role="alert" className="text-xs text-danger wrap-anywhere">{error}</p>}
       <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="secondary" disabled={busy} onClick={() => void close()}>取消</Button><Button type="submit" loading={busy}>保存规则</Button></div>
     </form>

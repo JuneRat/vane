@@ -173,7 +173,6 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     assert.ok(login.data.csrf_token, "real session provides CSRF metadata");
     await page.getByRole("heading", { name: "近期同步运行", exact: true }).waitFor();
 
-    // 3-step create wizard: Step 1 -> Step 2 (uncheck auto binding/prewarm to test explicit binding below) -> Step 3 (filter preview) -> Create
     await go(page, "tasks/new");
     await page.getByLabel("任务名称", { exact: true }).fill("浏览器贯通电影");
     await page.getByLabel("账号", { exact: true }).selectOption(fixture.account_id);
@@ -182,18 +181,15 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     await page.getByRole("button", { name: "选择当前目录", exact: true }).click();
     assert.equal(await page.getByLabel("远端根路径", { exact: true }).inputValue(), "/Movies");
     await page.getByLabel("本地输出目录（容器内路径）", { exact: true }).fill(fixture.media_root);
-    await page.getByRole("button", { name: "下一步" }).click();
-    // Step 2: leave server unbound for explicit binding test, turn off default auto prewarm
+    assert.equal(await page.getByLabel("任务名称", { exact: true }).inputValue(), "浏览器贯通电影");
     await page.locator("summary").filter({ hasText: "播放预热" }).click();
     const autoPrewarmSwitch = page.getByRole("switch", { name: /开启新入库视频自动预热/ });
     if (await autoPrewarmSwitch.isChecked()) await autoPrewarmSwitch.click();
     const serverSwitch = page.getByRole("switch", { name: new RegExp(fixture.server_name) });
     if (await serverSwitch.count() && await serverSwitch.isChecked()) await serverSwitch.click();
-    await page.getByRole("button", { name: "自定义过滤" }).click();
-
-    // Step 3: preview unsaved filter rule before creating
+    await page.locator("summary").filter({ hasText: "自定义过滤" }).click();
     await page.getByRole("button", { name: "创建同步任务", exact: true }).waitFor();
-    assert.deepEqual((await browserApi(page, "/api/v1/sync-tasks")).data, [], "changing wizard steps must not submit the task");
+    assert.deepEqual((await browserApi(page, "/api/v1/sync-tasks")).data, [], "opening filter options must not submit the task");
     await page.getByLabel("排除目录名（每行一条）", { exact: true }).fill("Extras");
     await page.getByLabel("样例目录（相对任务根）", { exact: true }).fill("Movie/Extras");
     const filtered = await submitted(

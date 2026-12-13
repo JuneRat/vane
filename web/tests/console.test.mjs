@@ -548,7 +548,7 @@ test("effective routing table highlights Host precedence over port fallback", as
   await page.getByText("10.0.0.60 会优先路由到 nas-emby").waitFor();
 });
 
-test("3-step create task wizard chains task creation, media bindings and prewarm", async (t) => {
+test("single-page task form chains task creation, media bindings and prewarm", async (t) => {
   const calls = [];
   const page = await consolePage(t, {
     handle(req) {
@@ -565,9 +565,8 @@ test("3-step create task wizard chains task creation, media bindings and prewarm
   await go(page, "tasks/new");
   await page.getByLabel("任务名称", { exact: true }).fill("新电影库");
   await page.getByLabel("本地输出目录（容器内路径）", { exact: true }).fill("/media/NewMovies");
-  await page.getByRole("button", { name: "下一步" }).click();
-  // Step 2: 1 server auto-selected, auto_new prewarm checked by default
-  await page.getByRole("button", { name: "使用默认过滤并创建" }).click();
+  await page.getByText(/当前选择整个网盘/).waitFor();
+  await page.getByRole("button", { name: "创建同步任务" }).click();
   await page.getByRole("status").filter({ hasText: "同步任务已创建" }).waitFor();
 
   assert.equal(calls.length, 3);
@@ -579,7 +578,31 @@ test("3-step create task wizard chains task creation, media bindings and prewarm
   assert.equal(calls[2][2].enabled, false);
 });
 
-test("advancing to custom filters leaves the task unsaved until explicit creation", async (t) => {
+test("mobile task form keeps binding changes when leaving is cancelled", async (t) => {
+  const page = await consolePage(t, { viewport: { width: 390, height: 844 } });
+  await go(page, "tasks/new");
+  const toggle = page.getByRole("switch", { name: /nas-emby/ });
+  await toggle.waitFor();
+  assert.equal(await toggle.isChecked(), true);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
+  await page.screenshot({ path: new URL("../../target/web-console-review/create-390.png", import.meta.url).pathname, fullPage: true, animations: "disabled" });
+  await toggle.click();
+  await page.getByRole("button", { name: "返回任务列表" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
+  assert.equal(await toggle.isChecked(), false);
+});
+
+test("disabled sole server is not preselected for new tasks", async (t) => {
+  const page = await consolePage(t, { extra: { "/api/v1/media-servers": [server("off", "未启用服务器", { enabled: false })] } });
+  await go(page, "tasks/new");
+  const toggle = page.getByRole("switch", { name: /未启用服务器/ });
+  await toggle.waitFor();
+  assert.equal(await toggle.isChecked(), false);
+  assert.equal(await page.getByLabel("绑定媒体库 未启用服务器").count(), 0);
+});
+
+test("opening custom filters leaves the task unsaved until explicit creation", async (t) => {
   const created = [];
   const page = await consolePage(t, {
     handle(req) {
@@ -600,21 +623,21 @@ test("advancing to custom filters leaves the task unsaved until explicit creatio
     },
   });
   await go(page, "tasks/new");
-  await page.getByLabel("任务名称", { exact: true }).fill("自定义过滤电影库");
   assert.equal(await page.getByLabel("远端根目录 ID").count(), 0);
   await page.getByRole("button", { name: "浏览目录", exact: true }).click();
   await page.getByRole("button", { name: "Movies", exact: true }).click();
   await page.getByRole("button", { name: "选择当前目录", exact: true }).click();
   assert.equal(await page.getByLabel("远端根路径", { exact: true }).inputValue(), "/Movies");
   await page.getByLabel("本地输出目录（容器内路径）", { exact: true }).fill("/media/NewMovies");
-  await page.getByRole("button", { name: "下一步" }).click();
-  await page.getByRole("button", { name: "自定义过滤" }).click();
+  assert.equal(await page.getByLabel("任务名称", { exact: true }).inputValue(), "Movies");
+  await page.locator("summary").filter({ hasText: "自定义过滤" }).click();
   await page.getByRole("button", { name: "创建同步任务", exact: true }).waitFor();
   assert.deepEqual(created, []);
   await page.getByLabel("排除目录名（每行一条）", { exact: true }).fill("Extras");
   await page.getByRole("button", { name: "创建同步任务", exact: true }).click();
   await page.getByRole("status").filter({ hasText: "同步任务已创建" }).waitFor();
   assert.equal(created.length, 1);
+  assert.equal(created[0].name, "Movies");
   assert.equal(created[0].remote_root_path, "/Movies");
   assert.equal(created[0].remote_root_id, "9007199254740993");
   assert.deepEqual(created[0].sync_options.exclude_dirs, ["Extras"]);
@@ -990,6 +1013,7 @@ test("organizer draft preview is local, invalidates stale results, saves validat
   await page.getByRole("button", { name: "编辑", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "编辑收件箱规则" });
   await editor.waitFor();
+  await editor.locator("summary").filter({ hasText: "用样本测试" }).click();
   await editor.getByLabel("样本文件列表").fill("SSIS-001/SSIS-001-ch-cd1.mp4|9007199254740993\nSSIS-001/SSIS-001-ch-cd2.mp4|4294967296\nSSIS-001/SSIS-001-ch-cd1.chs.srt|100");
   const preview = editor.getByRole("button", { name: "样本即时试跑", exact: true });
   await preview.click();
@@ -1006,11 +1030,13 @@ test("organizer draft preview is local, invalidates stale results, saves validat
   await editor.getByLabel("编辑视频名管道步骤 2", { exact: true }).click();
   await editor.getByLabel("视频名管道步骤 2替换内容", { exact: true }).fill("-字幕");
   assert.equal(await editor.getByText("ABP-123-C.mp4", { exact: true }).count(), 0);
+  await editor.getByLabel("最小主视频大小").selectOption({ label: "50 MiB" });
   await editor.getByLabel("规则名称", { exact: true }).fill("新的收件箱");
   await editor.getByLabel("杂项清理方式", { exact: true }).selectOption("KEEP");
   await editor.getByRole("button", { name: "保存规则" }).click();
   await editor.waitFor({ state: "hidden" });
   assert.equal(requests[1].path, "/api/v1/organizer/rules/org1");
+  assert.equal(requests[1].body.config.min_video_bytes, 52428800);
   assert.equal(requests[1].body.config.cleanup_mode, "KEEP");
   assert.equal(requests[1].body.config.version, 2);
   assert.equal(requests[1].body.config.filename_pipeline.steps[1].operation.replacement, "-字幕");
@@ -1052,6 +1078,7 @@ test("organizer editor and populated plan fit mobile and desktop themes under CS
       await editor.getByLabel("视频名管道步骤 2正则", { exact: true }).scrollIntoViewIfNeeded();
       assert.equal(await editor.evaluate((el) => el.scrollWidth > el.clientWidth), false);
       await page.screenshot({ path: new URL(`../../target/web-console-review/organizer-pipeline-${width}-${theme}.png`, import.meta.url).pathname, fullPage: true, animations: "disabled" });
+      await editor.locator("summary").filter({ hasText: "用样本测试" }).click();
       await editor.getByRole("button", { name: "样本即时试跑", exact: true }).click();
       await editor.getByText("ABP-123-C.mp4", { exact: true }).waitFor();
       await editor.locator("summary").filter({ hasText: "每步改名结果" }).click();
@@ -1078,6 +1105,7 @@ test("organizer pipeline steps can be added reordered disabled deleted and reset
   await page.getByRole("button", { name: "编辑", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "编辑收件箱规则" });
   await editor.locator("summary").filter({ hasText: "自定义改名规则" }).click();
+  await editor.locator("summary").filter({ hasText: "用样本测试" }).click();
   await editor.getByRole("button", { name: "添加视频名管道步骤", exact: true }).click();
   await editor.getByLabel("视频名管道步骤 4名称", { exact: true }).fill("捕获组重排");
   await editor.getByLabel("视频名管道步骤 4正则", { exact: true }).fill(String.raw`(?P<title>.+)_(\d{4})`);
@@ -2325,6 +2353,7 @@ test("organizer naming profile accepts multiple required fields typed with a com
   await go(page, "storage/organizer");
   await page.getByRole("button", { name: "编辑", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "编辑收件箱规则" });
+  await editor.locator("summary").filter({ hasText: "命名验收 ·" }).click();
   await editor.getByRole("button", { name: "载入番号方案", exact: true }).click();
   await editor.locator("summary").filter({ hasText: "自定义命名方案" }).click();
   const fields = editor.getByRole("textbox", { name: "必填字段（逗号分隔）", exact: true });

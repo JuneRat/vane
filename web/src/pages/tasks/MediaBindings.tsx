@@ -19,7 +19,6 @@ export function MediaBindings({
   call,
   act: after,
 }: { task: Task; servers: Server[] } & Props) {
-  const [catalog, setCatalog] = useState<Record<string, Library[]>>({});
   const endpoint = `${base}/sync-tasks/${task.id}/servers`;
   const query = usePollingQuery<Binding[]>(call, endpoint);
   const { error } = query;
@@ -52,74 +51,7 @@ export function MediaBindings({
         <p className="py-4 text-xs text-muted">正在读取绑定关系…</p>
       ) : (
         <div className="space-y-3">
-          {servers.map((s) => {
-            const b = bindings.find((x) => x.media_server_id === s.id);
-            return (
-              <div
-                className={`space-y-3 rounded-xl border p-3.5 transition-colors ${
-                  b ? "border-accent-line bg-accent-soft/25" : "border-line bg-subtle/25"
-                }`}
-                key={s.id}
-              >
-                <Switch
-                  checked={!!b}
-                  onChange={() =>
-                    draft.set(
-                      b
-                        ? bindings.filter((x) => x !== b)
-                        : [
-                            ...bindings,
-                            { media_server_id: s.id, library_id: null },
-                          ],
-                    )
-                  }
-                  label={
-                    <span className="inline-flex items-center gap-2">
-                      <span>{s.name}</span>
-                      <Badge tone="neutral">{s.server_kind}</Badge>
-                    </span>
-                  }
-                  description={<span className="font-mono text-[11px]">{s.upstream_url}</span>}
-                />
-                {b && (
-                  <div className="flex flex-wrap items-center gap-2 border-t border-line/70 pt-2.5 sm:flex-nowrap">
-                    <Select
-                      className="flex-1"
-                      aria-label={"绑定媒体库 " + s.name}
-                      value={b.library_id || ""}
-                      onChange={(e) =>
-                        draft.set(
-                          bindings.map((x) =>
-                            x === b
-                              ? { ...x, library_id: e.target.value || null }
-                              : x,
-                          ),
-                        )
-                      }
-                    >
-                      <option value="">整个服务器（全库刷新）</option>
-                      {b.library_id &&
-                        !catalog[s.id]?.some((x) => x.id === b.library_id) && (
-                          <option value={b.library_id}>{b.library_id}</option>
-                        )}
-                      {catalog[s.id]?.map((l) => (
-                        <option key={l.id} value={l.id}>
-                          {l.name}
-                        </option>
-                      ))}
-                    </Select>
-                    <ReadLibraries
-                      call={call}
-                      serverId={s.id}
-                      onRead={(list) =>
-                        setCatalog((v) => ({ ...v, [s.id]: list }))
-                      }
-                    />
-                  </div>
-                )}
-              </div>
-            );
-          })}
+          <BindingFields servers={servers} bindings={bindings} onChange={draft.set} call={call} />
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
             <span className="text-xs text-muted">
@@ -143,6 +75,84 @@ export function MediaBindings({
       )}
     </Card>
   );
+}
+
+export function BindingFields({ servers, bindings, onChange, call }: {
+  servers: Server[];
+  bindings: Binding[];
+  onChange: (next: Binding[]) => void;
+  call: Call;
+}) {
+  const [catalog, setCatalog] = useState<Record<string, Library[]>>({});
+  return <div className="space-y-2">
+    {servers.map((s) => {
+      const b = bindings.find((x) => x.media_server_id === s.id);
+      return (
+        <div
+          className={`space-y-3 rounded-xl border p-3.5 transition-colors ${
+            b ? "border-accent-line bg-accent-soft/25" : "border-line bg-subtle/25"
+          }`}
+          key={s.id}
+        >
+          <Switch
+            checked={!!b}
+            onChange={() =>
+              onChange(
+                b
+                  ? bindings.filter((x) => x !== b)
+                  : [
+                      ...bindings,
+                      { media_server_id: s.id, library_id: null },
+                    ],
+              )
+            }
+            label={
+              <span className="inline-flex items-center gap-2">
+                <span className="wrap-anywhere">{s.name}</span>
+                {!s.enabled && <Badge tone="warn">已停用</Badge>}
+              </span>
+            }
+          />
+          {b && (
+            <div className="flex flex-wrap items-center gap-2 border-t border-line/70 pt-2.5 sm:flex-nowrap">
+              <Select
+                className="min-w-0 flex-1"
+                aria-label={"绑定媒体库 " + s.name}
+                value={b.library_id || ""}
+                onChange={(e) =>
+                  onChange(
+                    bindings.map((x) =>
+                      x === b
+                        ? { ...x, library_id: e.target.value || null }
+                        : x,
+                    ),
+                  )
+                }
+              >
+                <option value="">刷新全部媒体库</option>
+                {b.library_id &&
+                  !catalog[s.id]?.some((x) => x.id === b.library_id) && (
+                    <option value={b.library_id}>已绑定的媒体库（读取后显示名称）</option>
+                  )}
+                {catalog[s.id]?.map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.name}
+                  </option>
+                ))}
+              </Select>
+              <ReadLibraries
+                call={call}
+                serverId={s.id}
+                onRead={(list) =>
+                  setCatalog((v) => ({ ...v, [s.id]: list }))
+                }
+              />
+            </div>
+          )}
+        </div>
+      );
+    })}
+  </div>;
 }
 
 function ReadLibraries({
