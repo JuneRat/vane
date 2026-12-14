@@ -38,7 +38,6 @@ use vane_core::{
 };
 use vane_db::{
     LockDomain, PgAdvisoryLockGuard,
-    json::QuotaConfigJson,
     repos::{accounts, sync_runs, sync_tasks},
     rows::{CloudDirRecord, StagedItem, SyncRunRow},
 };
@@ -1373,10 +1372,7 @@ impl LibraryRuntime {
             .drivers
             .get(driver_kind)
             .ok_or_else(|| AdapterError::NoDriver(driver_kind.to_string()))?;
-        let limits: RateLimits =
-            serde_json::from_value::<QuotaConfigJson>(account.quota_config.clone())
-                .map_err(|e| AdapterError::Inconsistent(format!("accounts.quota_config: {e}")))?
-                .to_limits()?;
+        let limits = account.limits()?;
         let paused = if let Some(id) = owner {
             sync_runs::get(&self.pool, id).await?
         } else {

@@ -25,28 +25,13 @@ fn check_name(field: &str, name: &str, max: usize) -> Result<(), AccountInvarian
 
 // ---------------------------------------------------------------- Account
 
-/// Per-account quota policy (`accounts.quota_config`, architecture.md §5.3).
-///
-/// The Phase 1 pair `list_qps` / `downurl_qps` plus the Phase 2 three-channel
-/// knobs (QPM/QPH ring windows, the P0 reserve and the two breaker cooldowns).
-/// Every field is private and goes through [`RateLimits::from_params`], because
-/// the JSONB column carries no `CHECK` constraints. Phase 1 rows lack the new
-/// keys entirely and decode to the defaults in [`QuotaParams::DEFAULT`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RateLimits {
-    list_qps: f32,
-    downurl_qps: f32,
-    qpm: u32,
-    qph: u32,
-    p0_reserve_ratio: f32,
-    p2_max_hour_utilization: f32,
-    sync_cooldown_secs: u64,
-    playback_cooldown_secs: u64,
-}
+/// Only checked parameters can be installed in the account governor.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RateLimits(QuotaParams);
 
-/// Raw `accounts.quota_config` fields — the validated input of [`RateLimits`]
-/// and the exact JSONB shape (`vane_db::json::QuotaConfigJson`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Raw account limits shared by storage and administration. Validate after merging edits.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct QuotaParams {
     /// Directory-listing QPS (`Channel::List` GCRA bucket).
     pub list_qps: f32,
@@ -76,8 +61,7 @@ impl Default for QuotaParams {
 }
 
 impl QuotaParams {
-    /// Documented defaults — also what every absent JSONB key decodes to, so a
-    /// Phase 1 `{}` or `{"list_qps": …, "downurl_qps": …}` row needs no rewrite.
+    /// Defaults for a new account and absent fields in a stored object.
     pub const DEFAULT: Self = Self {
         list_qps: RateLimits::DEFAULT_LIST_QPS,
         downurl_qps: RateLimits::DEFAULT_DOWNURL_QPS,
@@ -89,19 +73,7 @@ impl QuotaParams {
         playback_cooldown_secs: 60,
     };
 
-    /// The Phase 1 shape: the two QPS knobs, Phase 2 knobs at their defaults.
-    #[must_use]
-    pub const fn phase1(list_qps: f32, downurl_qps: f32) -> Self {
-        Self {
-            list_qps,
-            downurl_qps,
-            ..Self::DEFAULT
-        }
-    }
-
-    /// Validate every field (the column has no `CHECK` constraints, so this is
-    /// the only guard between stored JSON and the limiter).
-    pub fn validate(self) -> Result<RateLimits, AccountInvariantError> {
+    fn validate(self) -> Result<RateLimits, AccountInvariantError> {
         for (which, v) in [
             ("list_qps", self.list_qps),
             ("downurl_qps", self.downurl_qps),
@@ -146,39 +118,14 @@ impl QuotaParams {
                 )));
             }
         }
-        Ok(RateLimits {
-            list_qps: self.list_qps,
-            downurl_qps: self.downurl_qps,
-            qpm: self.qpm,
-            qph: self.qph,
-            p0_reserve_ratio: self.p0_reserve_ratio,
-            p2_max_hour_utilization: self.p2_max_hour_utilization,
-            sync_cooldown_secs: self.sync_cooldown_secs,
-            playback_cooldown_secs: self.playback_cooldown_secs,
-        })
-    }
-}
-
-impl Default for RateLimits {
-    fn default() -> Self {
-        let p = QuotaParams::DEFAULT;
-        Self {
-            list_qps: p.list_qps,
-            downurl_qps: p.downurl_qps,
-            qpm: p.qpm,
-            qph: p.qph,
-            p0_reserve_ratio: p.p0_reserve_ratio,
-            p2_max_hour_utilization: p.p2_max_hour_utilization,
-            sync_cooldown_secs: p.sync_cooldown_secs,
-            playback_cooldown_secs: p.playback_cooldown_secs,
-        }
+        Ok(RateLimits(self))
     }
 }
 
 impl RateLimits {
-    /// Conservative Phase 1 default: `list_qps = 1.0`.
+    /// Default directory listing rate.
     pub const DEFAULT_LIST_QPS: f32 = 1.0;
-    /// Conservative Phase 1 default: `downurl_qps = 2.0`.
+    /// Default download-link request rate.
     pub const DEFAULT_DOWNURL_QPS: f32 = 2.0;
     /// Upper bound that still counts as a defensive configuration.
     pub const MAX_QPS: f32 = 100.0;
@@ -189,10 +136,13 @@ impl RateLimits {
     /// Longest breaker cooldown accepted (one day).
     pub const MAX_COOLDOWN_SECS: u64 = 24 * 60 * 60;
 
-    /// Phase 1 constructor: the two QPS knobs, every Phase 2 knob at its
-    /// default. Kept for callers that only reason about QPS.
+    /// Override only the per-second rates.
     pub fn new(list_qps: f32, downurl_qps: f32) -> Result<Self, AccountInvariantError> {
-        QuotaParams::phase1(list_qps, downurl_qps).validate()
+        Self::from_params(QuotaParams {
+            list_qps,
+            downurl_qps,
+            ..QuotaParams::DEFAULT
+        })
     }
 
     /// Build from the full parameter set (validates every field).
@@ -203,64 +153,61 @@ impl RateLimits {
     /// The raw parameter set (what the JSONB column stores).
     #[must_use]
     pub const fn params(&self) -> QuotaParams {
-        QuotaParams {
-            list_qps: self.list_qps,
-            downurl_qps: self.downurl_qps,
-            qpm: self.qpm,
-            qph: self.qph,
-            p0_reserve_ratio: self.p0_reserve_ratio,
-            p2_max_hour_utilization: self.p2_max_hour_utilization,
-            sync_cooldown_secs: self.sync_cooldown_secs,
-            playback_cooldown_secs: self.playback_cooldown_secs,
-        }
+        self.0
+    }
+
+    /// Keep the shortest f32 spelling in JSONB, snapshots and recovery hashes.
+    /// Direct conversion to Value widens 0.35 to 0.3499999940395355.
+    pub fn to_json(self) -> serde_json::Result<serde_json::Value> {
+        serde_json::from_slice(&serde_json::to_vec(&self.0)?)
     }
 
     /// Directory-listing requests per second.
     #[must_use]
     pub const fn list_qps(&self) -> f32 {
-        self.list_qps
+        self.0.list_qps
     }
 
     /// Download-link requests per second.
     #[must_use]
     pub const fn downurl_qps(&self) -> f32 {
-        self.downurl_qps
+        self.0.downurl_qps
     }
 
     /// Account-wide download-link requests per minute.
     #[must_use]
     pub const fn qpm(&self) -> u32 {
-        self.qpm
+        self.0.qpm
     }
 
     /// Account-wide download-link requests per hour.
     #[must_use]
     pub const fn qph(&self) -> u32 {
-        self.qph
+        self.0.qph
     }
 
     /// Share of the minute / hour windows reserved for P0 playback.
     #[must_use]
     pub const fn p0_reserve_ratio(&self) -> f32 {
-        self.p0_reserve_ratio
+        self.0.p0_reserve_ratio
     }
 
     /// Hourly utilisation above which P2 is starved.
     #[must_use]
     pub const fn p2_max_hour_utilization(&self) -> f32 {
-        self.p2_max_hour_utilization
+        self.0.p2_max_hour_utilization
     }
 
     /// `SyncBreaker` cooldown in seconds.
     #[must_use]
     pub const fn sync_cooldown_secs(&self) -> u64 {
-        self.sync_cooldown_secs
+        self.0.sync_cooldown_secs
     }
 
     /// `PlaybackBreaker` cooldown in seconds.
     #[must_use]
     pub const fn playback_cooldown_secs(&self) -> u64 {
-        self.playback_cooldown_secs
+        self.0.playback_cooldown_secs
     }
 }
 
@@ -443,31 +390,32 @@ mod tests {
     }
 
     #[test]
-    fn quota_defaults_are_valid_and_shared_by_both_literal_forms() {
-        // `RateLimits::default()` is a literal construction; it must equal the
-        // validated `QuotaParams::DEFAULT` field for field.
+    fn quota_defaults_and_json_keep_the_stored_shape() {
+        let defaults = RateLimits::default();
+        let empty: QuotaParams = serde_json::from_str("{}").unwrap();
+        assert_eq!(RateLimits::from_params(empty).unwrap(), defaults);
+        let mut expected = serde_json::json!({
+            "list_qps": 1.0, "downurl_qps": 2.0, "qpm": 120, "qph": 1200,
+            "p0_reserve_ratio": 0.35, "p2_max_hour_utilization": 0.5,
+            "sync_cooldown_secs": 1800, "playback_cooldown_secs": 60
+        });
+        assert_eq!(defaults.to_json().unwrap(), expected);
+        expected["list_qps"] = serde_json::json!(0.5);
+        expected["downurl_qps"] = serde_json::json!(7.25);
         assert_eq!(
-            RateLimits::default(),
-            QuotaParams::DEFAULT.validate().unwrap()
+            RateLimits::new(0.5, 7.25).unwrap().to_json().unwrap(),
+            expected
         );
-        assert_eq!(RateLimits::default().params(), QuotaParams::DEFAULT);
-        assert_eq!(QuotaParams::default(), QuotaParams::DEFAULT);
-        // The Phase 1 constructor keeps its two knobs and fills Phase 2 defaults.
-        let p1 = RateLimits::new(0.5, 7.25).unwrap();
-        assert_eq!((p1.list_qps(), p1.downurl_qps()), (0.5, 7.25));
-        assert_eq!(p1.params(), QuotaParams::phase1(0.5, 7.25));
-        assert_eq!(p1.qpm(), 120);
-        assert_eq!(p1.qph(), 1_200);
-        assert_eq!(p1.p0_reserve_ratio(), 0.35);
-        assert_eq!(p1.p2_max_hour_utilization(), 0.50);
-        assert_eq!(p1.sync_cooldown_secs(), 1_800);
-        assert_eq!(p1.playback_cooldown_secs(), 60);
-        // `params()` round-trips through `from_params`.
-        assert_eq!(RateLimits::from_params(p1.params()).unwrap(), p1);
+
+        expected["p2_max_hour_utilization"] = serde_json::json!(0.8);
+        let params = serde_json::from_value(expected.clone()).unwrap();
+        let limits = RateLimits::from_params(params).unwrap();
+        assert_eq!(limits.params(), params);
+        assert_eq!(limits.to_json().unwrap(), expected);
     }
 
     #[test]
-    fn phase2_quota_knobs_are_bounds_checked() {
+    fn quota_windows_reserves_and_cooldowns_are_bounds_checked() {
         let ok = QuotaParams {
             qpm: 30,
             qph: 300,

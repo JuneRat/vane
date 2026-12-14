@@ -5,7 +5,6 @@ pub mod driver;
 pub mod enums;
 pub mod model;
 pub mod quota;
-pub mod quota_config;
 pub mod recovery_authorization;
 pub mod recovery_journal;
 pub mod token;

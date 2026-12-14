@@ -12,7 +12,6 @@ use vane_core::{crypto::MasterKey, ids::AccountId};
 
 use crate::{
     error::{DbError, Result},
-    json::QuotaConfigJson,
     rows::{AccountQuotaStateRow, AccountRow, seal_credentials},
 };
 
@@ -55,7 +54,7 @@ pub(super) async fn insert_in(
     .bind(&enc)
     .bind(account.credentials().refresh_token_expires_at())
     .bind(account.ip_scope().as_str())
-    .bind(QuotaConfigJson::from_limits(account.limits()).to_value())
+    .bind(account.limits().to_json()?)
     .bind(account.quota_revision().get() as i64)
     .fetch_one(&mut *conn)
     .await?;
@@ -129,7 +128,7 @@ pub async fn set_ip_scope(pool: &PgPool, id: AccountId, scope: IpScope) -> Resul
 pub async fn set_limits(pool: &PgPool, id: AccountId, limits: RateLimits) -> Result<bool> {
     let n = sqlx::query("UPDATE accounts SET quota_config = $2, updated_at = NOW() WHERE id = $1")
         .bind(id.as_uuid())
-        .bind(QuotaConfigJson::from_limits(limits).to_value())
+        .bind(limits.to_json()?)
         .execute(pool)
         .await?
         .rows_affected();
@@ -486,5 +485,5 @@ pub async fn patch_locked(
         status=COALESCE($3,status),ip_scope=COALESCE($4,ip_scope),quota_config=COALESCE($5,quota_config),updated_at=NOW()
         WHERE id=$1 RETURNING *")
         .bind(id.as_uuid()).bind(name).bind(status.map(AccountStatus::as_str)).bind(scope.map(IpScope::as_str))
-        .bind(limits.map(|l|QuotaConfigJson::from_limits(l).to_value())).fetch_one(&mut **tx).await?)
+        .bind(limits.map(RateLimits::to_json).transpose()?).fetch_one(&mut **tx).await?)
 }

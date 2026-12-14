@@ -15,7 +15,6 @@ use vane_core::{
     path::validate_relative_path,
 };
 use vane_db::{
-    json::QuotaConfigJson,
     repos::{accounts, media_files, pending_deletes, sync_tasks},
     rows::PendingDeleteRow,
 };
@@ -280,11 +279,11 @@ impl LibraryRuntime {
             .drivers
             .get(driver_kind)
             .ok_or_else(|| AdapterError::NoDriver(driver_kind.to_string()))?;
-        let limits = serde_json::from_value::<QuotaConfigJson>(account.quota_config.clone())
-            .map_err(|e| AdapterError::Inconsistent(format!("accounts.quota_config: {e}")))?
-            .to_limits()?;
-        self.governor
-            .configure_versioned(task.account_id(), account.quota_revision()?, limits);
+        self.governor.configure_versioned(
+            task.account_id(),
+            account.quota_revision()?,
+            account.limits()?,
+        );
         if let Some(q) = accounts::quota_state(pool, task.account_id()).await? {
             self.governor.seed_cooldowns(
                 task.account_id(),

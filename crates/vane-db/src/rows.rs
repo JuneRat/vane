@@ -14,7 +14,7 @@ use sqlx::FromRow;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use vane_cloud::{
-    account::{Account, AccountParams},
+    account::{Account, AccountParams, QuotaParams, RateLimits},
     credentials::Credentials,
 };
 use vane_core::{
@@ -33,7 +33,7 @@ use vane_library::{
 
 use crate::{
     error::{DbError, Result},
-    json::{DeleteBudgetJson, QuotaConfigJson, path_prefix_map_from_value},
+    json::{DeleteBudgetJson, path_prefix_map_from_value},
 };
 
 /// Parse a `str_enum!` value; unknown literals surface as `CoreError::Enum`.
@@ -80,6 +80,15 @@ pub struct AccountRow {
 }
 
 impl AccountRow {
+    /// Raw parameters for display and edits. Runtime callers use `limits`.
+    pub fn quota_params(&self) -> Result<QuotaParams> {
+        crate::json::quota_params(&self.quota_config)
+    }
+
+    pub fn limits(&self) -> Result<RateLimits> {
+        Ok(RateLimits::from_params(self.quota_params()?)?)
+    }
+
     pub fn quota_revision(&self) -> Result<vane_cloud::quota::PolicyRevision> {
         u64::try_from(self.quota_revision)
             .ok()
@@ -96,7 +105,7 @@ impl AccountRow {
             self.token_version(),
         )?
         .into_credentials();
-        let limits = serde_json::from_value::<QuotaConfigJson>(self.quota_config)?.to_limits()?;
+        let limits = self.limits()?;
         Ok(Account::rehydrate(AccountParams {
             id,
             name: self.name,
@@ -642,7 +651,7 @@ mod tests {
             token_version: 3,
             refresh_token_expires_at: credentials.refresh_token_expires_at(),
             ip_scope: account.ip_scope().as_str().to_owned(),
-            quota_config: QuotaConfigJson::from_limits(account.limits()).to_value(),
+            quota_config: account.limits().to_json().unwrap(),
             quota_revision: 7,
         };
         let restored = row.clone().into_domain(&key).unwrap();

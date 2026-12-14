@@ -927,7 +927,11 @@ mod tests {
 
     #[test]
     fn account_patch_merges_quota_keys_onto_stored_values() {
-        let base = QuotaParams::phase1(0.5, 7.25);
+        let base = QuotaParams {
+            list_qps: 0.5,
+            downurl_qps: 7.25,
+            ..QuotaParams::DEFAULT
+        };
         // Only the named key changes; every other knob keeps its value.
         let patch: AccountPatch = serde_json::from_str(r#"{"qpm": 30}"#).unwrap();
         assert!(patch.touches_quota());
@@ -962,8 +966,6 @@ mod tests {
             "sorted, all named: {}",
             err.message
         );
-        // Every Phase 2 key round-trips through the merge, and an out-of-range
-        // value is caught by the domain validation afterwards.
         let patch: AccountPatch = serde_json::from_str(
             r#"{"qph":300,"p0_reserve_ratio":0.5,"p2_max_hour_utilization":0.8,"sync_cooldown_secs":3600,"playback_cooldown_secs":5}"#,
         )
@@ -984,16 +986,6 @@ mod tests {
         assert!(RateLimits::from_params(merged).is_ok());
         let bad: AccountPatch = serde_json::from_str(r#"{"p0_reserve_ratio": 0.1}"#).unwrap();
         assert!(RateLimits::from_params(bad.merged_quota(base)).is_err());
-        // Output shape mirrors the column (flat, all eight keys).
-        let out = limits_of(&AccountRow {
-            quota_config: vane_db::json::QuotaConfigJson::from_params(merged).to_value(),
-            ..sample_account_row()
-        });
-        let v = serde_json::to_value(&out).unwrap();
-        assert_eq!(v["qpm"], base.qpm);
-        assert_eq!(v["qph"], 300);
-        assert_eq!(v["playback_cooldown_secs"], 5);
-        assert_eq!(v.as_object().unwrap().len(), 8);
     }
 
     #[test]
@@ -1030,24 +1022,6 @@ mod tests {
         strict::<BindingIn>(
             serde_json::json!({"media_server_id":id,"library_id":"9223372036854775800"}),
         );
-    }
-
-    /// Minimal row for `limits_of` — only `quota_config` is read.
-    fn sample_account_row() -> AccountRow {
-        AccountRow {
-            id: Uuid::nil(),
-            created_at: OffsetDateTime::UNIX_EPOCH,
-            updated_at: OffsetDateTime::UNIX_EPOCH,
-            name: "a".into(),
-            driver_kind: "115".into(),
-            status: "ACTIVE".into(),
-            credentials_enc: Vec::new(),
-            token_version: 1,
-            refresh_token_expires_at: OffsetDateTime::UNIX_EPOCH,
-            ip_scope: "GLOBAL".into(),
-            quota_config: serde_json::Value::Null,
-            quota_revision: 1,
-        }
     }
 }
 

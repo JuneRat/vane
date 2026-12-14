@@ -69,7 +69,7 @@ pub(super) async fn load_on(
     let binding = serde_json::json!({"epoch":epoch,"account":id.as_uuid(),"status":domain.status().as_str(),
         "driver":domain.driver_kind().as_str(),"ip_scope":domain.ip_scope().as_str(),"version":version.to_string(),
         "user":user,"session":session,"credential_digest":ciphertext_digest,
-        "quota_revision":domain.quota_revision().get().to_string(),"quota":crate::json::QuotaConfigJson::from_limits(domain.limits()).to_value()});
+        "quota_revision":domain.quota_revision().get().to_string(),"quota":domain.limits().to_json().map_err(|_| Error::Invalid)?});
     let input = Input::new(
         epoch,
         AccountInfo::from_facts(AccountFacts {

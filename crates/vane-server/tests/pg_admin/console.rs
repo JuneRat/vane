@@ -8,61 +8,64 @@ async fn account_quota_revision_patch_retains_policy_when_old_callers_resume() {
     use vane_server::{AccountDirectory, PgAccountDirectory};
     with_database(|pool| async move {
         let fx = fixture(&pool).await;
-        let id = create_account(&fx.app, &format!("quota-revision-{}", fx.tag)).await;
+        let id = fx.insert_account("quota-revision").await;
         let directory = PgAccountDirectory::new(pool.clone());
         let old_info = directory.info(id).await.unwrap();
         let path = format!("/api/v1/accounts/{id}");
-        let (code, _) = admin_call(
-            fx.app.clone(),
-            "PATCH",
-            &path,
-            Some(TOKEN),
-            Some(json!({"list_qps":0.5,"qpm":17})),
-        )
-        .await;
-        assert_eq!(code, 200);
+        let patch = |body| admin_call(fx.app.clone(), "PATCH", &path, Some(TOKEN), Some(body));
+        let update = json!({"list_qps":0.5,"qpm":17,"p0_reserve_ratio":0.5});
+        let (code, response) = patch(update.clone()).await;
+        assert_eq!(code, 200, "{response}");
         let committed = directory.info(id).await.unwrap();
+        let stored = accounts::get(&pool, id).await.unwrap().unwrap();
+        assert_eq!(response["limits"], stored.quota_config);
+        assert_eq!(stored.quota_config.as_object().unwrap().len(), 8);
+        assert_eq!(stored.quota_config["qpm"], 17);
+        assert_eq!(stored.quota_config["p0_reserve_ratio"], 0.5);
+        assert_eq!(committed.limits().list_qps(), 0.5);
+        assert_eq!(
+            committed.limits().downurl_qps(),
+            old_info.limits().downurl_qps()
+        );
         assert!(committed.quota_revision() > old_info.quota_revision());
         assert_eq!(fx.app.governor.limits(id), Some(committed.limits()));
         fx.app
             .governor
             .configure_versioned(id, old_info.quota_revision(), old_info.limits());
         assert_eq!(fx.app.governor.limits(id), Some(committed.limits()));
-        let stored = accounts::get(&pool, id).await.unwrap().unwrap();
-        let (code, _) = admin_call(
-            fx.app.clone(),
-            "PATCH",
-            &path,
-            Some(TOKEN),
-            Some(json!({"list_qps":0.5,"qpm":17})),
-        )
-        .await;
-        assert_eq!(code, 200);
-        assert_eq!(
-            accounts::get(&pool, id)
-                .await
-                .unwrap()
-                .unwrap()
-                .quota_revision,
-            stored.quota_revision
-        );
-        let (code, _) = admin_call(
-            fx.app.clone(),
-            "PATCH",
-            &path,
-            Some(TOKEN),
-            Some(json!({"list_qps":0})),
-        )
-        .await;
-        assert_eq!(code, 400);
-        assert_eq!(
-            accounts::get(&pool, id)
-                .await
-                .unwrap()
-                .unwrap()
-                .quota_revision,
-            stored.quota_revision
-        );
+
+        for (body, expected) in [
+            (update, 200),
+            (json!({"list_qps":0}), 400),
+            (json!({"p0_reserve_ratio":0.1}), 400),
+            (json!({"limits":{"qpm":60}}), 400),
+        ] {
+            let (code, response) = patch(body).await;
+            assert_eq!(code, expected, "{response}");
+            if code == 400 {
+                assert_eq!(response["error"]["code"], "bad_request");
+            }
+            let after = accounts::get(&pool, id).await.unwrap().unwrap();
+            assert_eq!(after.quota_revision, stored.quota_revision);
+            assert_eq!(after.quota_config, stored.quota_config);
+            assert_eq!(fx.app.governor.limits(id), Some(committed.limits()));
+        }
+
+        sqlx::query("UPDATE accounts SET quota_config=$2 WHERE id=$1")
+            .bind(id.as_uuid())
+            .bind(json!({"list_qps":0.5,"qpm":"invalid"}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let broken = accounts::get(&pool, id).await.unwrap().unwrap();
+        assert!(directory.info(id).await.is_err());
+        let (code, error) = patch(json!({"name":"uncommitted","qph":300})).await;
+        assert_eq!(code, 409, "{error}");
+        assert_eq!(error["error"]["code"], "invalid_quota_config");
+        let after = accounts::get(&pool, id).await.unwrap().unwrap();
+        assert_eq!(after.name, broken.name);
+        assert_eq!(after.quota_config, broken.quota_config);
+        assert_eq!(after.quota_revision, broken.quota_revision);
         assert_eq!(fx.app.governor.limits(id), Some(committed.limits()));
     })
     .await;

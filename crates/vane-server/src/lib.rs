@@ -55,7 +55,7 @@ use vane_core::{
     enums::DriverKind,
     ids::{AccountId, MediaServerId, PlayKey, TaskId},
 };
-use vane_db::{DbError, json::QuotaConfigJson, repos::accounts, rows::ResolveHit};
+use vane_db::{DbError, repos::accounts, rows::ResolveHit};
 use vane_drivers::DriverError;
 
 pub use app::{App, BootError, BootstrapDeps, ReloadSource, RunRegistry};
@@ -222,15 +222,11 @@ fn account_info_from_row(
         .ip_scope
         .parse()
         .map_err(|e| ServerError::Inconsistent(format!("accounts.ip_scope: {e}")))?;
-    let limits = serde_json::from_value::<QuotaConfigJson>(row.quota_config.clone())
-        .map_err(|e| ServerError::Inconsistent(format!("accounts.quota_config: {e}")))?
-        .to_limits()
-        .map_err(|e| ServerError::Inconsistent(format!("accounts.quota_config: {e}")))?;
     Ok(AccountInfo::from_facts(AccountFacts {
         id,
         driver_kind,
         status,
-        limits,
+        limits: row.limits()?,
         quota_revision: row.quota_revision()?,
         ip_scope,
         sync_cooldown_until: quota.as_ref().and_then(|q| q.sync_cooldown_until),

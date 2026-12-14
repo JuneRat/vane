@@ -39,7 +39,6 @@ use std::{
     time::Duration,
 };
 
-use super::quota_config::QuotaConfigJson;
 use crate::account::RateLimits;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -1365,7 +1364,7 @@ pub fn domain_of(class: QuotaClass) -> Domain {
 fn snapshot_json(a: &Acct, now: Duration) -> Value {
     json!({
         "version": 1,
-        "limits": QuotaConfigJson::from_limits(a.limits).to_value(),
+        "limits": a.limits.to_json().ok(),
         "windows": {"minute": a.minute.stamps.iter().rev().take_while(|t| now.saturating_sub(**t) < MINUTE).count(), "hour": a.hour.stamps.iter().rev().take_while(|t| now.saturating_sub(**t) < HOUR).count()},
         "last_p0_at_secs": a.last_p0.map(|t| t.as_secs_f64()),
         "breakers": {

@@ -86,10 +86,9 @@ async fn checked_basis(conn: &mut PgConnection, basis: Value) -> Result<Context>
             return Err(Error::Changed);
         }
     }
-    serde_json::from_value::<crate::json::QuotaConfigJson>(basis["account"]["quota"].clone())
-        .map_err(|_| Error::Changed)?
-        .to_limits()
-        .map_err(|_| Error::Changed)?;
+    let params =
+        crate::json::quota_params(&basis["account"]["quota"]).map_err(|_| Error::Changed)?;
+    vane_cloud::account::RateLimits::from_params(params).map_err(|_| Error::Changed)?;
     if !basis["identity"].is_null() {
         vane_cloud::account::UserIdentity::parse(
             basis["identity"]["user_id"]

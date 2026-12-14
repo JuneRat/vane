@@ -3,12 +3,21 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use vane_cloud::account::QuotaParams;
 use vane_library::entity::{BudgetThresholds, DeleteBudget};
 use vane_media::PathPrefixMapping;
 
 use crate::error::{DbError, Result};
 
-pub use vane_cloud::quota_config::QuotaConfigJson;
+/// JSONB must be an object. Serde also accepts positional arrays for structs.
+pub(crate) fn quota_params(value: &Value) -> Result<QuotaParams> {
+    if !value.is_object() {
+        return Err(DbError::invariant(
+            "accounts.quota_config must be an object",
+        ));
+    }
+    QuotaParams::deserialize(value).map_err(|_| DbError::invariant("invalid accounts.quota_config"))
+}
 
 fn video_thresholds() -> ThresholdsJson {
     ThresholdsJson::from(BudgetThresholds::VIDEO_DEFAULT)
@@ -118,12 +127,8 @@ pub fn path_prefix_map_from_value(v: &Value) -> Result<Vec<PathPrefixMapping>> {
 mod tests {
     use super::*;
 
-    use vane_cloud::account::{QuotaParams, RateLimits};
-
     #[test]
-    fn empty_objects_decode_to_documented_defaults() {
-        let q: QuotaConfigJson = serde_json::from_str("{}").unwrap();
-        assert_eq!(q.to_limits().unwrap(), RateLimits::default());
+    fn delete_budget_defaults_and_partial_overrides() {
         let b: DeleteBudgetJson = serde_json::from_str("{}").unwrap();
         assert_eq!(b.to_budget().unwrap(), DeleteBudget::DEFAULT);
         // partial override keeps the other default
@@ -136,13 +141,7 @@ mod tests {
     }
 
     #[test]
-    fn roundtrips() {
-        let limits = RateLimits::new(0.5, 7.25).unwrap();
-        assert_eq!(
-            QuotaConfigJson::from_limits(limits).to_limits().unwrap(),
-            limits
-        );
-        assert!(QuotaConfigJson::from_limits(limits).to_value().is_object());
+    fn path_prefix_mapping_roundtrips() {
         let map = vec![PathPrefixMapping::new("/media", "/volume1/media").unwrap()];
         let v = path_prefix_map_to_value(&map);
         assert_eq!(path_prefix_map_from_value(&v).unwrap(), map);
@@ -157,116 +156,31 @@ mod tests {
     }
 
     #[test]
-    fn invalid_numbers_are_rejected_on_decode() {
-        let q: QuotaConfigJson = serde_json::from_str(r#"{"list_qps":0}"#).unwrap();
-        assert!(q.to_limits().is_err());
+    fn invalid_budget_is_rejected_on_decode() {
         let b: DeleteBudgetJson =
             serde_json::from_str(r#"{"meta":{"max_count":1,"min_count":5,"percent":1}}"#).unwrap();
         assert!(b.to_budget().is_err());
-        // Phase 2 knobs are validated too, not merely defaulted.
-        let q: QuotaConfigJson = serde_json::from_str(r#"{"p0_reserve_ratio":0.1}"#).unwrap();
-        assert!(q.to_limits().is_err());
-        let q: QuotaConfigJson = serde_json::from_str(r#"{"qph":0}"#).unwrap();
-        assert!(q.to_limits().is_err());
     }
 
     #[test]
-    fn phase1_quota_jsonb_shapes_decode_to_phase2_defaults() {
-        // Exactly what Phase 1 wrote: `{}` (column default) and the two QPS
-        // knobs, in either combination. No rewrite, every Phase 2 knob at its
-        // documented default.
-        for raw in [
-            "{}",
-            r#"{"list_qps":1.0,"downurl_qps":2.0}"#,
-            r#"{"list_qps":0.5}"#,
-            r#"{"downurl_qps":7.25}"#,
+    fn account_quota_requires_a_known_object_shape() {
+        use serde_json::json;
+        for invalid in [
+            Value::Null,
+            json!([]),
+            json!({"qpm":"30"}),
+            json!({"qmp":30}),
         ] {
-            let q: QuotaConfigJson = serde_json::from_str(raw).unwrap();
-            let l = q.to_limits().unwrap();
-            let d = RateLimits::default();
-            assert_eq!(l.qpm(), d.qpm(), "{raw}");
-            assert_eq!(l.qph(), d.qph(), "{raw}");
-            assert_eq!(l.p0_reserve_ratio(), d.p0_reserve_ratio(), "{raw}");
-            assert_eq!(
-                l.p2_max_hour_utilization(),
-                d.p2_max_hour_utilization(),
-                "{raw}"
-            );
-            assert_eq!(l.sync_cooldown_secs(), d.sync_cooldown_secs(), "{raw}");
-            assert_eq!(
-                l.playback_cooldown_secs(),
-                d.playback_cooldown_secs(),
-                "{raw}"
-            );
+            assert!(quota_params(&invalid).is_err());
         }
-        let partial: QuotaConfigJson = serde_json::from_str(r#"{"list_qps":0.5}"#).unwrap();
-        assert_eq!(partial.to_limits().unwrap().list_qps(), 0.5);
-        assert_eq!(partial.to_limits().unwrap().downurl_qps(), 2.0);
-        // A partial Phase 2 override keeps the other knobs at their defaults.
-        let tuned: QuotaConfigJson =
-            serde_json::from_str(r#"{"qpm":30,"p0_reserve_ratio":0.5}"#).unwrap();
-        let l = tuned.to_limits().unwrap();
-        assert_eq!((l.qpm(), l.qph(), l.p0_reserve_ratio()), (30, 1_200, 0.5));
-        // Unknown keys from a newer row are ignored by this decoder.
-        let future: QuotaConfigJson =
-            serde_json::from_str(r#"{"list_qps":1.0,"some_phase3_knob":true}"#).unwrap();
-        assert_eq!(future.to_limits().unwrap().list_qps(), 1.0);
-    }
-
-    #[test]
-    fn quota_json_roundtrips_every_knob_and_matches_the_domain_defaults() {
-        let params = QuotaParams {
-            qpm: 30,
-            qph: 300,
-            p0_reserve_ratio: 0.5,
-            p2_max_hour_utilization: 0.8,
-            sync_cooldown_secs: 3_600,
-            playback_cooldown_secs: 5,
-            ..QuotaParams::phase1(0.5, 7.25)
-        };
-        let limits = RateLimits::from_params(params).unwrap();
-        assert_eq!(QuotaConfigJson::from_limits(limits).to_params(), params);
+        let params = quota_params(&json!({"qpm": 30, "list_qps": 0.5})).unwrap();
         assert_eq!(
-            QuotaConfigJson::from_limits(limits).to_limits().unwrap(),
-            limits
-        );
-        assert_eq!(QuotaConfigJson::default().to_params(), QuotaParams::DEFAULT);
-        let v = QuotaConfigJson::from_limits(limits).to_value();
-        assert_eq!(v["qpm"], 30);
-        assert_eq!(v["playback_cooldown_secs"], 5);
-        // Ratios keep their shortest `f32` spelling in JSONB — no `f64`
-        // widening tail such as 0.3499999940395355 for the default reserve.
-        assert_eq!(v["p0_reserve_ratio"], serde_json::json!(0.5));
-        assert_eq!(v["p2_max_hour_utilization"], serde_json::json!(0.8));
-        let text = v.to_string();
-        assert!(text.contains("\"p2_max_hour_utilization\":0.8"), "{text}");
-        assert!(!text.contains("0.8000000119"), "{text}");
-        let defaults = QuotaConfigJson::from_limits(RateLimits::default()).to_value();
-        assert_eq!(defaults["p0_reserve_ratio"], serde_json::json!(0.35));
-        assert_eq!(defaults["p2_max_hour_utilization"], serde_json::json!(0.5));
-        let text = defaults.to_string();
-        assert!(text.contains("\"p0_reserve_ratio\":0.35"), "{text}");
-        assert!(!text.contains("0.34999"), "{text}");
-        // …and the defaults still decode to the very same `RateLimits`.
-        let back: QuotaConfigJson = serde_json::from_value(defaults).unwrap();
-        assert_eq!(back.to_limits().unwrap(), RateLimits::default());
-        // The JSONB shape is flat snake_case, exactly the column contract.
-        let keys: std::collections::BTreeSet<&str> =
-            v.as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(
-            keys,
-            [
-                "downurl_qps",
-                "list_qps",
-                "p0_reserve_ratio",
-                "p2_max_hour_utilization",
-                "playback_cooldown_secs",
-                "qph",
-                "qpm",
-                "sync_cooldown_secs"
-            ]
-            .into_iter()
-            .collect()
+            params,
+            QuotaParams {
+                qpm: 30,
+                list_qps: 0.5,
+                ..QuotaParams::DEFAULT
+            }
         );
     }
 }

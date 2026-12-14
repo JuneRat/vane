@@ -135,11 +135,8 @@ impl EventService {
             return Ok(());
         };
         let revision = row.quota_revision()?;
-        let limits = serde_json::from_value::<vane_db::json::QuotaConfigJson>(row.quota_config)
-            .map_err(|_| ServerError::Inconsistent("invalid event quota configuration".into()))?
-            .to_limits()
-            .map_err(|_| ServerError::Inconsistent("invalid event quota limits".into()))?;
-        app.governor.configure_versioned(account, revision, limits);
+        app.governor
+            .configure_versioned(account, revision, row.limits()?);
         let mut can_work = true;
         if source.next_poll_at <= time::OffsetDateTime::now_utc() {
             match self

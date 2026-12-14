@@ -2,36 +2,6 @@ use super::*;
 
 // ---------------------------------------------------------------- accounts
 
-/// `accounts.quota_config` as served to clients: the Phase 1 QPS pair plus the
-/// Phase 2 three-channel knobs (architecture.md §5.3). Same flat snake_case
-/// shape as the JSONB column.
-#[derive(Serialize)]
-pub(super) struct LimitsOut {
-    pub(super) list_qps: f32,
-    pub(super) downurl_qps: f32,
-    pub(super) qpm: u32,
-    pub(super) qph: u32,
-    pub(super) p0_reserve_ratio: f32,
-    pub(super) p2_max_hour_utilization: f32,
-    pub(super) sync_cooldown_secs: u64,
-    pub(super) playback_cooldown_secs: u64,
-}
-
-impl From<QuotaParams> for LimitsOut {
-    fn from(p: QuotaParams) -> Self {
-        Self {
-            list_qps: p.list_qps,
-            downurl_qps: p.downurl_qps,
-            qpm: p.qpm,
-            qph: p.qph,
-            p0_reserve_ratio: p.p0_reserve_ratio,
-            p2_max_hour_utilization: p.p2_max_hour_utilization,
-            sync_cooldown_secs: p.sync_cooldown_secs,
-            playback_cooldown_secs: p.playback_cooldown_secs,
-        }
-    }
-}
-
 #[derive(Serialize)]
 pub(super) struct AccountOut {
     pub(super) id: Uuid,
@@ -39,31 +9,12 @@ pub(super) struct AccountOut {
     pub(super) driver_kind: String,
     pub(super) status: String,
     pub(super) ip_scope: String,
-    pub(super) limits: LimitsOut,
+    pub(super) limits: QuotaParams,
     #[serde(with = "time::serde::rfc3339")]
     pub(super) refresh_token_expires_at: OffsetDateTime,
     pub(super) token_version: i64,
     pub(super) quota_state: serde_json::Value,
     pub(super) events: serde_json::Value,
-}
-
-pub(super) fn limits_of(row: &AccountRow) -> LimitsOut {
-    // The stored value is echoed as-is — even one that no longer validates —
-    // so an administrator can see exactly what is wrong; only a body that
-    // does not even decode is shown as the documented defaults. Writes always
-    // go through `RateLimits::from_params`, so this path never persists a bad
-    // value.
-    serde_json::from_value::<vane_db::json::QuotaConfigJson>(row.quota_config.clone())
-        .ok()
-        .map(|q| LimitsOut::from(q.to_params()))
-        .unwrap_or_else(|| LimitsOut::from(QuotaParams::DEFAULT))
-}
-
-/// The raw stored parameters, for PATCH merging.
-pub(super) fn params_of(row: &AccountRow) -> QuotaParams {
-    serde_json::from_value::<vane_db::json::QuotaConfigJson>(row.quota_config.clone())
-        .map(|q| q.to_params())
-        .unwrap_or_default()
 }
 
 pub(super) async fn accounts_list(
@@ -215,8 +166,15 @@ pub(super) async fn account_patch(
         .map(parse_enum::<IpScope>)
         .transpose()?;
     let limits = if body.touches_quota() {
+        let current = row.quota_params().map_err(|_| {
+            ApiError::new(
+                StatusCode::CONFLICT,
+                "invalid_quota_config",
+                "无法读取已保存的账号配额，未修改账号",
+            )
+        })?;
         Some(
-            RateLimits::from_params(body.merged_quota(params_of(&row)))
+            RateLimits::from_params(body.merged_quota(current))
                 .map_err(|e| ApiError::bad_request(e.to_string()))?,
         )
     } else {
@@ -287,7 +245,9 @@ pub(super) fn account_snapshot(
         driver_kind: r.driver_kind.clone(),
         status: r.status.clone(),
         ip_scope: r.ip_scope.clone(),
-        limits: limits_of(r),
+        // Keep other accounts and non-quota actions available if one row cannot decode.
+        // This display fallback must never be used as the basis for a write.
+        limits: r.quota_params().unwrap_or_default(),
         refresh_token_expires_at: r.refresh_token_expires_at,
         token_version: r.token_version,
     }
