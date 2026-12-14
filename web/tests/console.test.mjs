@@ -875,6 +875,9 @@ test("Storage -> Cloud Downloads switches sources, opens API helper drawer, pick
   await drawer.getByText("http://127.0.0.1/api/v1/accounts/acct/offline-tasks", { exact: true }).waitFor();
   await drawer.getByText("1234567890123456789").first().waitFor();
   await drawer.getByText("Bearer <VANE_ADMIN_TOKEN>").waitFor();
+  assert.equal(await drawer.getByText("网盘文件 ID").isVisible(), false);
+  await drawer.getByText("网盘文件技术详情").click();
+  await drawer.getByText("网盘文件 ID").waitFor();
   await drawer.getByRole("button", { name: "关闭" }).click();
 
   await page.getByRole("button", { name: "添加云下载" }).click();
@@ -2498,6 +2501,36 @@ test("first scan belongs to a bound task and does not borrow records from anothe
   const scan = page.getByRole("link",{name:"前往扫描"});
   await scan.waitFor();
   assert.equal(await scan.getAttribute("href"), "#/tasks/b/sync");
+});
+
+test("run details link to task conflicts, approvals and global service warnings", async (t) => {
+  const at = "2026-12-08T01:00:00Z";
+  const page = await consolePage(t, {
+    viewport: { width: 390, height: 844 },
+    runs: [{ id: "aborted", task_id: "a", run_seq: 2, mode: "FULL", status: "ABORTED_ERROR",
+      started_at: at, finished_at: at, failed_dirs: 0, scope_path: "", stats: { frozen: 1, dirs: 4 },
+      progress: { total_files: null, issues: [{ code: "MOVE_CONFLICT", path: "Movie.strm", at }], dropped_issues: 0 } }],
+    extra: { "/api/v1/logs": { items: [{ id: "1", kind: "service", level: "WARN", at, target: "sync",
+      node_id: "core", message: "同步任务中止", fields: { stage: "scan" }, omitted_fields: 0 }],
+      sources: [], next_before: null, scope: "recent_memory" } },
+  });
+  await page.getByRole("button", { name: "电影", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("移动冲突", { exact: true }).waitFor();
+  const link = name => dialog.getByRole("link", { name });
+  assert.equal(await link("查看任务冲突").getAttribute("href"), "#/activity/files?task_id=a&status=CONFLICT_CREATE%2CCONFLICT_MOVE");
+  assert.equal(await link("查看待审批文件").getAttribute("href"), "#/activity/approvals?task_id=a");
+  await page.screenshot({ path: new URL("../../target/web-console-review/run-actions.png", import.meta.url).pathname, animations: "disabled" });
+  assert.equal(await dialog.getByText("扫描目录", { exact: true }).isVisible(), false);
+  await dialog.getByText("执行统计").click();
+  await dialog.getByText("扫描目录", { exact: true }).waitFor();
+  await link("全局服务告警").click();
+  await page.getByText("同步任务中止").waitFor();
+  assert.equal(await page.getByLabel("日志类型").inputValue(), "service");
+  assert.equal(await page.getByLabel("最低级别").inputValue(), "WARN");
+  assert.equal(await page.getByText("stage=scan").isVisible(), false);
+  await page.getByText("日志详情").click();
+  await page.getByText("stage=scan").waitFor();
 });
 
 test("overview keeps summary actions alongside alerts and opens filtered run history", async (t) => {

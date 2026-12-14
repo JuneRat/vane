@@ -246,25 +246,20 @@ export function LogsPage() {
                     {actions[entry.fields.action] ?? entry.fields.action}
                   </Badge>
                 )}
-                <span className="truncate text-muted">
-                  {entry.node_id} · {entry.target}
-                </span>
               </div>
               <p className="font-sans text-[13px] text-ink wrap-anywhere">
                 {entry.message === "service event (unreviewed message omitted)"
                   ? "服务事件（动态消息已省略）"
                   : entry.message}
               </p>
-              {Object.keys(entry.fields).length > 0 && (
-                <p className="text-[11px] leading-relaxed text-muted wrap-anywhere">
-                  {Object.entries(entry.fields)
-                    .map(([key, value]) => `${key}=${value}`)
-                    .join("  ")}
-                  {entry.omitted_fields > 0
-                    ? `  (+${entry.omitted_fields} 已省略)`
-                    : ""}
-                </p>
-              )}
+              <details className="text-[11px] leading-relaxed text-muted wrap-anywhere">
+                <summary className="cursor-pointer py-1 font-sans">日志详情</summary>
+                <p>{entry.node_id} · {entry.target}</p>
+                {Object.entries(entry.fields).map(([key, value]) => (
+                  <p key={key}>{key}={value}</p>
+                ))}
+                {entry.omitted_fields > 0 && <p>另有 {entry.omitted_fields} 个字段已省略</p>}
+              </details>
             </li>
           ))}
         </ol>

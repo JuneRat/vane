@@ -584,19 +584,26 @@ function FileDetail({
                     ] as [string, React.ReactNode],
                   ]
                 : []),
+              ["远端大小", bytes(file.size_bytes)],
+              ["删除保护", file.delete_protected ? "已开启（曾驳回）" : "未设置"],
+            ]}
+          />
+
+          <details className="space-y-2 text-xs">
+            <summary className="cursor-pointer py-2 font-medium">网盘文件技术详情</summary>
+            <DataList layout="wide" items={[
               [
                 "网盘文件 ID",
                 <code key="id" className="font-mono text-xs wrap-anywhere">
                   {file.file_id}
                 </code>,
               ],
-              ["远端大小", `${bytes(file.size_bytes)}（${file.size_bytes} B）`],
+              ["精确大小", `${file.size_bytes} B`],
               ["SHA1", <code key="s" className="font-mono text-xs wrap-anywhere">{file.sha1 ?? "未提供"}</code>],
               ["远端修改时间", date(file.remote_mtime)],
               ["最近远端确认", date(file.last_seen_at)],
-              ["删除保护", file.delete_protected ? "已开启（曾驳回）" : "未设置"],
-            ]}
-          />
+            ]} />
+          </details>
 
           <div className="flex flex-wrap items-center gap-2 border-t border-line pt-4">
             <Button

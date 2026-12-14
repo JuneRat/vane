@@ -1,5 +1,5 @@
 import { DataList } from "../ui/DataList";
-import { Button } from "../ui/Button";
+import { Button, ButtonLink } from "../ui/Button";
 import { Select, Field } from "../ui/FormControls";
 import { Badge } from "../ui/Badge";
 import { Card } from "../ui/Card";
@@ -8,7 +8,7 @@ import { EmptyState } from "../ui/EmptyState";
 import { Progress } from "../ui/Progress";
 import { confirmAction } from "../ui/ConfirmDialog";
 import { modes, runTones } from "../../lib/labels";
-import { navigate, parseRoute } from "../../lib/router";
+import { href, navigate, parseRoute } from "../../lib/router";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -546,6 +546,14 @@ export function RunDetail({
   const running = current.status === "RUNNING";
   const stale =
     running && p?.updated_at && Date.now() - Date.parse(p.updated_at) > 15000;
+  const hasCount = (key: keyof typeof counters) => {
+    const value = current.stats?.[key];
+    return typeof value === "number" && value > 0;
+  };
+  const conflicts = hasCount("conflicts_create") || hasCount("conflicts_move") ||
+    p?.issues.some(issue => issue.code === "CREATE_CONFLICT" || issue.code === "MOVE_CONFLICT");
+  const approvals = current.status === "DELETE_FROZEN" || hasCount("frozen");
+  const aborted = current.status === "ABORTED_ERROR";
   const stats = Object.entries(counters).filter(
     ([key]) => typeof current.stats?.[key] === "number",
   );
@@ -592,12 +600,26 @@ export function RunDetail({
         </p>
       )}
 
+      {(conflicts || approvals || aborted) && (
+        <div className="flex flex-wrap gap-2">
+          {conflicts && <ButtonLink size="sm" variant="secondary" href={href("activity/files", {
+            task_id: current.task_id, status: "CONFLICT_CREATE,CONFLICT_MOVE",
+          })}>查看任务冲突</ButtonLink>}
+          {approvals && <ButtonLink size="sm" variant="secondary" href={href("activity/approvals", {
+            task_id: current.task_id,
+          })}>查看待审批文件</ButtonLink>}
+          {aborted && <ButtonLink size="sm" variant="secondary" href={href("activity/logs", {
+            kind: "service", level: "WARN",
+          })}>全局服务告警</ButtonLink>}
+        </div>
+      )}
+
       {current.mode === "FULL" && (
         <div className="rounded-lg border border-line bg-subtle/40 px-3.5 py-2.5 text-xs">
           <span className="text-muted">扫描范围：</span>
           <code className="font-mono text-ink wrap-anywhere">
             {current.scope_path == null
-              ? "旧运行未指定范围，请停止后重新选择"
+              ? "未记录扫描范围"
               : current.scope_path || "/（任务根目录）"}
           </code>
           {current.status === "PAUSED_COOLDOWN" && (
@@ -613,7 +635,7 @@ export function RunDetail({
           [
             "失败目录",
             Math.max(
-              current.failed_dirs,
+              current.failed_dirs ?? 0,
               typeof current.stats.failed_dirs === "number"
                 ? current.stats.failed_dirs
                 : 0,
@@ -672,16 +694,7 @@ export function RunDetail({
         </div>
       )}
 
-      {stats.length > 0 && (
-        <div className="space-y-2 border-t border-line pt-4">
-          <h3 className="text-xs font-semibold text-muted">执行统计</h3>
-          <DataList
-            items={stats.map(([key, label]) => [label, current.stats[key]])}
-          />
-        </div>
-      )}
-
-      {p && (
+      {p && (p.issues.length > 0 || p.dropped_issues > 0) && (
         <div className="space-y-2.5 border-t border-line pt-4">
           <div className="flex items-center justify-between">
             <h3 className="text-xs font-semibold text-muted">失败与冲突明细</h3>
@@ -692,7 +705,7 @@ export function RunDetail({
             )}
           </div>
           {!p.issues.length ? (
-            <p className="text-xs text-muted">无失败或冲突记录。</p>
+            <p className="text-xs text-muted">明细已省略。</p>
           ) : (
             <ul className="divide-y divide-line rounded-lg border border-line bg-subtle/20">
               {p.issues.map((issue, i) => (
@@ -718,6 +731,13 @@ export function RunDetail({
             </ul>
           )}
         </div>
+      )}
+
+      {stats.length > 0 && (
+        <details className="space-y-2 border-t border-line pt-3">
+          <summary className="cursor-pointer py-1 text-sm font-medium">执行统计</summary>
+          <DataList items={stats.map(([key, label]) => [label, current.stats[key]])} />
+        </details>
       )}
     </div>
   );
