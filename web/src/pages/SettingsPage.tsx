@@ -1,3 +1,4 @@
+import { NasSettings } from "./settings/NasSettings";
 import { ResourceSection } from "./settings/ResourceSettings";
 import { useState } from "react";
 import { client, type Task, type Server, type ProxyNode, type LibraryRequest } from "../api";
@@ -17,6 +18,7 @@ import {
 } from "./settings/PolicySettings";
 import {
   Bell,
+  Network,
   BookOpen,
   Clock,
   Cpu,
@@ -27,6 +29,7 @@ import {
 export type { Open115Settings } from "../components/domain/Open115AppIdInline";
 
 const navItems = [
+  { id: "nas", label: "NAS 地址", icon: Network },
   { id: "notifications", label: "通知告警", icon: Bell },
   { id: "retention", label: "历史保留", icon: Clock },
   { id: "diagnostics", label: "部署自检", icon: Stethoscope },
@@ -88,7 +91,7 @@ export function SettingsPage() {
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-[200px_minmax(0,1fr)]">
       <nav
         aria-label="系统设置导航"
-        className="grid grid-cols-3 content-start gap-1 lg:grid-cols-1"
+        className="grid grid-cols-2 content-start gap-1 lg:grid-cols-1"
       >
         {navItems.map(renderItem)}
         <details key={tab} open={tools.some(item => item.id === tab)} className="col-span-full">
@@ -102,7 +105,9 @@ export function SettingsPage() {
       </nav>
 
       <div className="min-w-0 space-y-5">
-        {tab === "notifications" ? (
+        {tab === "nas" ? (
+          <NasSettings />
+        ) : tab === "notifications" ? (
           <NotificationsSection />
         ) : tab === "resources" ? (
           <ResourceSection />

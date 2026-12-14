@@ -212,3 +212,38 @@ async fn account_profiles_are_authenticated_coalesced_cached_and_invalidated_by_
         app.shutdown(Duration::from_secs(1)).await;
     }).await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn nas_address_reloads_and_preserves_previous_bases() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, _) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
+        let app = &fx.app;
+        let path = "/api/v1/settings/nas";
+        let original = app.cfg().internal_base.clone();
+        let put = |value| admin_call(app.clone(), "PUT", path, Some(TOKEN), Some(value));
+        assert_eq!(put(json!({"ip":"127.0.0.1"})).await.0, 400);
+        let (status, first) = put(json!({"ip":"192.168.1.20"})).await;
+        assert_eq!(status, 200);
+        assert_eq!(first["base"], "http://192.168.1.20:19798");
+        assert_eq!(put(json!({"ip":"10.0.0.5"})).await.0, 409);
+        assert_eq!(
+            put(json!({"ip":"10.0.0.5","version":first["version"]}))
+                .await
+                .0,
+            200
+        );
+        app.reload_servers().await.unwrap();
+        let cfg = app.cfg();
+        assert_eq!(cfg.internal_base.as_str(), "http://10.0.0.5:19798");
+        assert!(cfg.internal_base_aliases.contains(&original));
+        assert!(
+            app.proxy
+                .cfg()
+                .internal_bases
+                .iter()
+                .any(|base| base.as_str() == "http://192.168.1.20:19798")
+        );
+    })
+    .await;
+}

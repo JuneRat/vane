@@ -102,6 +102,17 @@ class DeploymentBundleTests(unittest.TestCase):
                 archive = release.bundle(output, IMAGE, "0.4.0-dev", REVISION)
             self.assertEqual((output / "SHA256SUMS").read_text().split()[0],
                              hashlib.sha256(archive.read_bytes()).hexdigest())
+            quick = output / "compose.yaml"
+            self.assertIn(hashlib.sha256(quick.read_bytes()).hexdigest() + "  compose.yaml",
+                          (output / "SHA256SUMS").read_text())
+            rendered = json.loads(subprocess.check_output(
+                ["docker", "compose", "--env-file", os.devnull, "-f", str(quick),
+                 "config", "--format", "json"], text=True,
+                env=dict(os.environ, NAS_IP="192.168.1.10", VANE_ADMIN_TOKEN="fixture")))
+            services = rendered["services"]
+            for service in ("vane", "migrate", "prepare"):
+                self.assertEqual(services[service]["image"], IMAGE)
+            self.assertEqual(services["postgres"]["image"], "postgres:18-alpine")
             with tarfile.open(archive) as tar:
                 names = tar.getnames()
                 self.assertFalse(any(Path(n).name in (".env", "Dockerfile", "Cargo.toml", "master.key") for n in names))

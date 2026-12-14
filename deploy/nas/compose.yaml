@@ -1,0 +1,122 @@
+# 全新安装只需设置 VANE_ADMIN_TOKEN。登录后前往「系统设置 → NAS 地址」。
+# 默认发布到所有 IPv4 网卡，仅在可信局域网部署。可选 VANE_BIND_ADDR 限制网卡。
+x-vane: &vane vane:beta1-nas-ip-63a14c6
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
+
+services:
+  vane:
+    image: *vane
+    restart: unless-stopped
+    ports:
+      - "${VANE_BIND_ADDR:-0.0.0.0}:8098:8097"
+      - "${VANE_BIND_ADDR:-0.0.0.0}:19798:19798"
+      - "${VANE_BIND_ADDR:-0.0.0.0}:19799:19799"
+    volumes:
+      - ./media:/media
+      - data:/data
+      - runtime:/runtime:ro
+    environment:
+      VANE_ADMIN_TOKEN: ${VANE_ADMIN_TOKEN:?请设置随机管理令牌}
+      VANE_INTERNAL_BASE: http://vane:19798
+      VANE_RESOLVER_LISTEN: 0.0.0.0:19798
+      VANE_ADMIN_LISTEN: 0.0.0.0:19799
+      VANE_DATABASE_URL: postgres://vane_runtime@postgres:5432/vane
+      TZ: Asia/Shanghai
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        PGPASSWORD=$$(cat /runtime/password)
+        export PGPASSWORD
+        test -w /media/Movies && test -w /media/TV || {
+          echo "请检查媒体目录对 UID 10001 的写权限" >&2
+          exit 1
+        }
+        exec vane all
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    networks: [default, backend]
+    logging: *logging
+
+  postgres:
+    image: vane-postgres:18-alpine-21972f9
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vane
+      POSTGRES_DB: vane
+      POSTGRES_PASSWORD_FILE: /owner/password
+    volumes:
+      - db:/var/lib/postgresql
+      - owner:/owner:ro
+    networks: [backend]
+    depends_on:
+      prepare: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "vane", "-d", "vane"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    logging: *logging
+
+  migrate:
+    image: *vane
+    healthcheck: {disable: true}
+    depends_on:
+      postgres: {condition: service_healthy}
+    networks: [backend]
+    environment:
+      VANE_DATABASE_URL: postgres://vane@postgres:5432/vane
+    volumes:
+      - owner:/owner:ro
+      - runtime:/runtime:ro
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        PGPASSWORD=$$(cat /owner/password)
+        VANE_PG_RUNTIME_PASSWORD=$$(cat /runtime/password)
+        export PGPASSWORD VANE_PG_RUNTIME_PASSWORD
+        exec vane migrate
+
+  prepare:
+    image: *vane
+    user: "0:0"
+    network_mode: none
+    healthcheck: {disable: true}
+    volumes:
+      - ./media:/media
+      - owner:/owner
+      - runtime:/runtime
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        set -eu
+        umask 077
+        for dir in /owner /runtime; do
+          if [ ! -e "$$dir/password" ]; then
+            tmp=$$(mktemp "$$dir/.new.XXXXXX")
+            od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$$tmp"
+            test "$$(wc -c < "$$tmp")" = 64
+            chown 10001 "$$tmp"
+            mv -n "$$tmp" "$$dir/password"
+          fi
+          test "$$(wc -c < "$$dir/password")" = 64
+        done
+        for dir in /media/Movies /media/TV; do
+          if [ ! -e "$$dir" ]; then
+            mkdir -m 0755 "$$dir"
+            chown -h 10001 "$$dir"
+          fi
+          test ! -L "$$dir" && test -d "$$dir" || {
+            echo "请使用空的专用媒体目录，已有目录权限未修改" >&2
+            exit 1
+          }
+        done
+
+networks:
+  backend: {internal: true}
+volumes:
+  db: {}
+  data: {}
+  owner: {}
+  runtime: {}

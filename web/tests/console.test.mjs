@@ -2739,3 +2739,19 @@ test("mobile header keeps navigation, commands and refresh on a single row", asy
   await header.getByRole("button", { name: "快捷命令" }).click();
   await page.getByRole("dialog", { name: "快捷命令面板" }).waitFor();
 });
+
+test("NAS address settings persist the resolver IP with its revision", async t => {
+  let saved = { ip: null, version: null, base: "http://vane:19798" };
+  const page = await consolePage(t, { handle(req) {
+    if (new URL(req.url()).pathname !== "/api/v1/settings/nas") return;
+    if (req.method() === "PUT") {
+      assert.deepEqual(req.postDataJSON(), { ip: "192.168.1.21", version: null });
+      saved = { ip: "192.168.1.21", version: "new", base: "http://192.168.1.21:19798" };
+    }
+    return { json: saved };
+  }});
+  await go(page, "settings/nas");
+  await page.getByLabel("NAS IP").fill("192.168.1.21");
+  await page.getByRole("button", { name: "保存 NAS 地址" }).click();
+  await page.getByText("当前解析地址 http://192.168.1.21:19798").waitFor();
+});

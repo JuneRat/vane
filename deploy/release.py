@@ -102,6 +102,16 @@ def bundle(output, image, version, revision):
     archive = output / "vane-deploy.tar.gz"
     if archive.exists():
         raise ValueError("refusing to overwrite an existing deployment bundle")
+    quick = output / "compose.yaml"
+    # Keep Compose interpolation and escaped shell dollars intact.
+    template = (ROOT / "deploy/nas/compose.yaml").read_text()
+    quick_yaml, vane_count = re.subn(r"(?m)^x-vane: &vane \S+$", "x-vane: &vane " + image, template)
+    quick_yaml, db_count = re.subn(r"(?m)^    image: vane-postgres:\S+$",
+                                   "    image: postgres:18-alpine", quick_yaml)
+    if (vane_count, db_count) != (1, 1):
+        raise ValueError("unexpected NAS Compose image declarations")
+    with quick.open("x") as stream:
+        stream.write(quick_yaml)
     with tempfile.TemporaryDirectory(prefix="vane-release-") as directory:
         root = Path(directory) / "vane-deploy"
         root.mkdir()
@@ -129,8 +139,9 @@ def bundle(output, image, version, revision):
             "首次安装请使用独立项目和空目录。\n")
         with tarfile.open(archive, "x:gz") as tar:
             tar.add(root, arcname="vane-deploy")
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    (output / "SHA256SUMS").write_text(digest + "  " + archive.name + "\n")
+    (output / "SHA256SUMS").write_text("".join(
+        hashlib.sha256(path.read_bytes()).hexdigest() + "  " + path.name + "\n"
+        for path in (archive, quick)))
     return archive
 
 

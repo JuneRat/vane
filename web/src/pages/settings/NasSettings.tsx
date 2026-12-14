@@ -1,0 +1,43 @@
+import { useState } from "react";
+import { useConsole } from "../../lib/console";
+import { usePollingQuery } from "../../hooks/usePollingQuery";
+import { useAsyncAction } from "../../hooks/useAsyncAction";
+import { Card } from "../../components/ui/Card";
+import { Field, Input } from "../../components/ui/FormControls";
+import { Button } from "../../components/ui/Button";
+
+type Nas = { ip: string | null; base: string; version: string | null };
+const endpoint = "/api/v1/settings/nas";
+
+export function NasSettings() {
+  const { call } = useConsole();
+  const { data, error, reload } = usePollingQuery<Nas>(call, endpoint);
+  const { act, busy } = useAsyncAction(reload);
+  const [draft, setDraft] = useState<{ ip: string; version: string | null } | null>(null);
+  const host = window.location.hostname;
+  const suggestion = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)\d/.test(host) &&
+    /^\d+\.\d+\.\d+\.\d+$/.test(host) ? host : "";
+  const ip = draft?.ip ?? data?.ip ?? suggestion;
+  const stale = draft && draft.version !== data?.version;
+  return <Card title="NAS 地址" description="填写 Jellyfin 或 Emby 能访问的 NAS 局域网 IPv4 地址。保存后新生成的 STRM 会使用这个地址。">
+    {error && <p role="alert">{error}</p>}
+    {data && <form className="space-y-4" onSubmit={event => {
+      event.preventDefault();
+      if (stale || !ip.trim()) return;
+      void act(async () => {
+        await call(endpoint, "PUT", { ip: ip.trim(), version: data.version });
+        setDraft(null);
+      }, "NAS 地址已保存");
+    }}>
+      <Field>
+        <span>NAS IP</span>
+        <Input required value={ip} placeholder="192.168.1.100" disabled={busy}
+          onChange={e => setDraft({ip: e.target.value, version: draft ? draft.version : data.version})} />
+      </Field>
+      <p className="text-sm text-secondary">当前解析地址 {data.base}</p>
+      <p className="text-sm text-muted">端口固定为 19798。已有 STRM 不会自动改写。修改地址后请核对媒体服务器的内部解析 Host。</p>
+      {stale && <p role="alert">地址已更新，请重新加载后编辑。</p>}
+      <Button type="submit" disabled={busy || !!stale || !ip.trim() || ip.trim() === data.ip}>保存 NAS 地址</Button>
+    </form>}
+  </Card>;
+}

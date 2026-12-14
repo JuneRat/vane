@@ -35,13 +35,41 @@ pub async fn set_policy(
     expected: Option<uuid::Uuid>,
     replacement: Option<(uuid::Uuid, String)>,
 ) -> Result<bool> {
+    replace_setting(pool, kind.as_str(), expected, replacement).await
+}
+
+const NAS_KEY: &str = "nas_address";
+
+pub async fn nas_address(conn: &mut sqlx::PgConnection) -> Result<Option<(uuid::Uuid, String)>> {
+    Ok(
+        sqlx::query_as("SELECT id,value FROM application_settings WHERE key=$1")
+            .bind(NAS_KEY)
+            .fetch_optional(conn)
+            .await?,
+    )
+}
+
+pub async fn set_nas_address(
+    pool: &PgPool,
+    expected: Option<uuid::Uuid>,
+    replacement: (uuid::Uuid, String),
+) -> Result<bool> {
+    replace_setting(pool, NAS_KEY, expected, Some(replacement)).await
+}
+
+async fn replace_setting(
+    pool: &PgPool,
+    key: &str,
+    expected: Option<uuid::Uuid>,
+    replacement: Option<(uuid::Uuid, String)>,
+) -> Result<bool> {
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT revision FROM route_config_state WHERE singleton = TRUE FOR UPDATE")
         .execute(&mut *tx)
         .await?;
     let current: Option<uuid::Uuid> =
         sqlx::query_scalar("SELECT id FROM application_settings WHERE key = $1")
-            .bind(kind.as_str())
+            .bind(key)
             .fetch_optional(&mut *tx)
             .await?;
     if current != expected {
@@ -49,10 +77,16 @@ pub async fn set_policy(
     }
     if let Some((id, value)) = replacement {
         sqlx::query("INSERT INTO application_settings(id,key,value) VALUES ($1,$2,$3) ON CONFLICT(key) DO UPDATE SET id=EXCLUDED.id,value=EXCLUDED.value,updated_at=now()")
-            .bind(id).bind(kind.as_str()).bind(value).execute(&mut *tx).await?;
+            .bind(id).bind(key).bind(value).execute(&mut *tx).await?;
     } else {
         sqlx::query("DELETE FROM application_settings WHERE key = $1")
-            .bind(kind.as_str())
+            .bind(key)
+            .execute(&mut *tx)
+            .await?;
+    }
+    // NAS addresses participate in the same snapshot but are not policy trigger keys.
+    if key == NAS_KEY {
+        sqlx::query("UPDATE route_config_state SET revision=revision+1 WHERE singleton=TRUE")
             .execute(&mut *tx)
             .await?;
     }

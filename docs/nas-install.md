@@ -1,8 +1,46 @@
-# Vane 0.5 飞牛 NAS 全新安装
+# NAS 全新安装
+
+## 单文件 Compose
+
+只用于新项目。已用 init.sh 部署的实例继续使用原来的 Compose、项目名和数据卷。新模板使用不同的卷和凭据，不能直接覆盖已有实例。
+
+1. 在 NAS 上创建独立空目录，将发布附件中的 `compose.yaml` 放在里面。当前开发版需使用配套的 amd64 离线包和其中的 compose.yaml，先用 NAS 镜像管理界面导入 images.tar。原 Beta 1 镜像没有 NAS 地址设置页。
+2. 在 Compose 项目环境变量中设置 `VANE_ADMIN_TOKEN`（用密码管理器生成的随机长字母数字串）。命令行用户也可在同目录权限 0600 的 `.env` 中填写此项。模板默认发布到所有 IPv4 网卡，仅适用于可信局域网。多网卡或有公网入口时，部署前用 `VANE_BIND_ADDR` 指定私网网卡地址，限制 19798 和 19799 的访问来源。
+3. 点击部署或运行 `docker compose up -d`。已发布的模板自动拉取对应版本镜像。离线安装选择仅使用本地镜像，命令行加 `--pull never`。prepare 和 migrate 成功退出属于正常现象。访问 `http://NAS_IP:19799`，用设置的管理令牌登录。
+
+4. 首次入库前打开「系统设置 → NAS 地址」。从局域网 IP 访问时会预填地址，确认后保存。通过域名访问时手动填写 NAS 私有 IPv4。此项决定 STRM 解析地址，不改变 Docker 端口绑定。
+
+### NAS 地址设置
+
+管理员通过 `GET /api/v1/settings/nas` 读取 ip、version 和当前 base。PUT 提交 ip 和所读 version（首次为 null），并发冲突返回 409。设置持久化到 application_settings，覆盖启动解析地址，通过路由快照更新同步和播放。未设置时沿用启动配置，单文件模板默认为容器内地址 `http://vane:19798`。跨网络部署务必先保存 NAS IP。
+
+新生成的 STRM 使用 `http://所填IP:19798`。旧地址作为历史别名保留，最多 32 项。保存不会改写已有文件，也不会自动修改媒体服务器的隔离规则。换 IP 后请核对内部解析 Host 和历史文件的实际可达性。
+
+### 接入已有 Jellyfin
+
+保留 Jellyfin 的网络和端口。将新项目的 `./media` 只读挂载到 Jellyfin 的 `/media/vane`，将 Movies 和 TV 子目录加入对应媒体库。已有映射可复用。确保 Jellyfin 能访问 `http://NAS_IP:19798`。在 Vane 后台配置以下内容，NAS_IP 替换成实际地址。
+
+| 项目 | 示例 |
+| --- | --- |
+| 上游地址 | Jellyfin 原入口，如 `http://NAS_IP:8097` |
+| 监听端口 | `8097`（容器内） |
+| 内部解析 Host | NAS 的 IP，不含协议和端口，仅限单个媒体服务器使用该 Host |
+| 路径映射 | 媒体服务器 `/media/vane` 对应 Vane `/media` |
+| 客户端播放入口 | `http://NAS_IP:8098` |
+
+### 持久化与权限
+
+prepare 无网络，仅首次生成两份独立的数据库密码，并为新建的 Movies、TV 子目录设置 UID 10001。不会递归更改现有目录权限。Vane 使用受限数据库账号。保留项目名、项目环境变量、media 目录及 db、data、owner、runtime 四个卷。后两者保存数据库密码，按密钥保护。不要执行 `docker compose down -v`。
+
+---
+
+## 原有 deploy/fnos 模板
+
+以下步骤只适用于目录中有 init.sh 的旧版部署包或源码模板。单文件安装到此结束。
 
 适用于 Intel / AMD 64 位 Linux NAS、Docker Compose v2 及以上、已有桥接网络的 Emby 容器。安装包只启动 Vane、一次性建库服务和 PostgreSQL 18。旧实例的配置、账号、密钥、数据库和媒体文件不导入。
 
-## 初始化一次
+## 旧模板初始化一次
 
 选择空的专用目录，解压后进入 `deploy/fnos`。确认局域网地址固定，8097 和 19799 空闲，管理端口只允许可信设备访问。不要设置外部 `COMPOSE_PROJECT_NAME` 或用 `-p` 覆盖项目名。将示例 IP 换成 NAS 的私有 IPv4 地址。
 
@@ -13,7 +51,7 @@ sudo docker compose config --quiet
 
 脚本生成独立的项目名、数据库双账号口令和管理令牌，保存在权限 0600 的 `.env`。另建 UID 10001 可写的 `media/Movies` 和 `media/TV`。遇到已有 `.env` 或 `media` 会停止。保留脚本输出的网络名。不要把完整配置或令牌发到聊天和日志里。
 
-## 启动
+## 旧模板启动
 
 按交付形式选择一行，在同一目录执行。
 

@@ -114,6 +114,7 @@ export function resolveRoute(route: {
     }
     case "settings": {
       const valid = [
+        "nas",
         "notifications",
         "retention",
         "resources",

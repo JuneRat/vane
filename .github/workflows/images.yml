@@ -87,7 +87,7 @@ jobs:
           VANE_TEST_RUNTIME_IMAGE: vane:release-${{ matrix.arch }}
         run: |
           docker pull postgres:18-alpine
-          python3 -m unittest deploy.tests.test_runtime_role -v
+          python3 -m unittest deploy.tests.test_runtime_role deploy.tests.test_nas -v
       - name: Export the tested image
         env:
           ARCH: ${{ matrix.arch }}

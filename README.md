@@ -6,7 +6,7 @@
 
 ## 从哪里开始
 
-- **NAS 全新安装**　按[飞牛 NAS 安装指南](docs/nas-install.md)创建独立实例，连接已有 Emby。
+- **NAS 全新安装**　按[NAS 安装指南](docs/nas-install.md)使用单文件 Compose，连接已有 Jellyfin 或 Emby。
 - **其他环境**　参照[通用部署](docs/prototype-delivery.md)准备独立的 PostgreSQL 18 空库和数据目录。
 - **了解进度**　查看[项目状态](docs/status.md)、[现行架构](docs/architecture.md)和[文档导航](docs/README.md)。
 

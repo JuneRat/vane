@@ -33,11 +33,40 @@ pub struct PolicyEntry {
 }
 
 #[derive(Clone, Default)]
-pub struct Overrides(pub Vec<PolicyEntry>);
+pub struct Overrides {
+    entries: Vec<PolicyEntry>,
+    pub(crate) nas: Option<NasAddress>,
+}
+
+#[derive(Clone)]
+pub(crate) struct NasAddress {
+    pub version: Uuid,
+    pub ip: std::net::Ipv4Addr,
+    pub base: vane_core::strm::InternalBase,
+    pub history: Vec<vane_core::strm::InternalBase>,
+}
+
+impl NasAddress {
+    pub fn decode((version, raw): (Uuid, String)) -> Result<Self, ServerError> {
+        let invalid = || ServerError::Inconsistent("invalid stored NAS address".into());
+        let (ip, history): (std::net::Ipv4Addr, Vec<String>) =
+            serde_json::from_str(&raw).map_err(|_| invalid())?;
+        if !ip.is_private() || history.len() > 32 {
+            return Err(invalid());
+        }
+        let parse = |s: &str| vane_core::strm::InternalBase::new(s).map_err(|_| invalid());
+        Ok(Self {
+            version,
+            ip,
+            base: parse(&format!("http://{ip}:19798"))?,
+            history: history.iter().map(|s| parse(s)).collect::<Result<_, _>>()?,
+        })
+    }
+}
 
 impl Overrides {
     pub fn entry(&self, kind: PolicyKind) -> Option<&PolicyEntry> {
-        self.0.iter().find(|entry| entry.kind == kind)
+        self.entries.iter().find(|entry| entry.kind == kind)
     }
 
     pub fn decode(rows: Vec<PolicyRow>, key: &MasterKey) -> Result<Self, ServerError> {
@@ -81,12 +110,20 @@ impl Overrides {
                 })
             })
             .collect::<Result<Vec<_>, _>>()
-            .map(Self)
+            .map(|entries| Self { entries, nas: None })
     }
 
     pub fn effective(&self, startup: &StaticConfig) -> StaticConfig {
         let mut cfg = startup.clone();
-        for entry in &self.0 {
+        if let Some(nas) = &self.nas {
+            cfg.internal_base = nas.base.clone();
+            for base in std::iter::once(&startup.internal_base).chain(&nas.history) {
+                if base != &nas.base && !cfg.internal_base_aliases.contains(base) {
+                    cfg.internal_base_aliases.push(base.clone());
+                }
+            }
+        }
+        for entry in &self.entries {
             match &entry.value {
                 PolicyValue::Notifications(value) => value.apply(&mut cfg),
                 PolicyValue::PlaybackRules(value) => cfg.playback_rules = value.clone(),

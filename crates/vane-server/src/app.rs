@@ -809,8 +809,12 @@ async fn load_server_snapshot(
         .await
         .map_err(DbError::from)?;
     let revision = route_config::revision_in_tx(&mut tx).await?;
-    let overrides =
+    let mut overrides =
         crate::operator::Overrides::decode(settings::policies_in_tx(&mut tx).await?, key)?;
+    overrides.nas = settings::nas_address(&mut tx)
+        .await?
+        .map(crate::operator::NasAddress::decode)
+        .transpose()?;
     let tasks = sync_tasks::list_in_tx(&mut tx).await?;
     let roots: Vec<(TaskId, LocalRoot)> = tasks
         .iter()

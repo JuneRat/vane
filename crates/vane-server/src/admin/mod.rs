@@ -443,6 +443,10 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             post(previews::playback_rules)
                 .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024)),
         )
+        .route(
+            "/api/v1/settings/nas",
+            get(settings::get_nas).put(settings::put_nas),
+        )
         .route("/api/v1/settings/policies", get(policies::get))
         .route(
             "/api/v1/settings/policies/{kind}",
