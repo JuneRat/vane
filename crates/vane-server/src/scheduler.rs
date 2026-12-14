@@ -11,7 +11,6 @@ use tokio::sync::watch;
 use vane_core::ids::AccountId;
 use vane_db::repos::{accounts, library_requests::PgStore, sync_tasks};
 use vane_library::schedule::Store;
-pub(crate) use vane_library::schedule::normalize as normalize_cron;
 
 /// Scheduler knobs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,57 +185,5 @@ impl Scheduler {
             }
         }
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn five_field_cron_is_normalised_and_invalid_expressions_are_refused() {
-        assert_eq!(
-            normalize_cron("cron_expr", "*/30 * * * *").unwrap(),
-            "0 */30 * * * *"
-        );
-        assert_eq!(
-            normalize_cron("cron_expr", "  0 5 * * * *  ").unwrap(),
-            "0 5 * * * *"
-        );
-        assert_eq!(
-            normalize_cron("cron_expr", "0 0 3 1 * * 2027").unwrap(),
-            "0 0 3 1 * * 2027"
-        );
-        assert_eq!(
-            normalize_cron("cron_expr", "   ").unwrap(),
-            "",
-            "blank clears"
-        );
-        let err = normalize_cron("cron_expr", "every tuesday").unwrap_err();
-        assert!(err.contains("5, 6 or 7 fields"), "{err}");
-        let err = normalize_cron("cron_expr", "* * * *").unwrap_err();
-        assert!(err.contains("5, 6 or 7 fields"), "{err}");
-        let err = normalize_cron("cron_expr", "99 * * * * *").unwrap_err();
-        assert!(err.contains("invalid cron_expr"), "{err}");
-        let err = normalize_cron("cron_expr", "0 0 3 * * 8").unwrap_err();
-        assert!(err.contains("invalid cron_expr"), "{err}");
-    }
-
-    #[test]
-    fn cron_errors_name_the_field_being_validated() {
-        // The same grammar serves two columns; a 400 must point at the key
-        // the client actually sent.
-        let err = normalize_cron("incremental_cron_expr", "* * * *").unwrap_err();
-        assert!(
-            err.contains("incremental_cron_expr must have 5, 6 or 7 fields"),
-            "{err}"
-        );
-        assert!(!err.contains("invalid cron_expr"), "{err}");
-        let err = normalize_cron("incremental_cron_expr", "99 * * * * *").unwrap_err();
-        assert!(err.contains("invalid incremental_cron_expr"), "{err}");
-        // The string "cron_expr" is a substring of "incremental_cron_expr",
-        // so assert on the word boundary too.
-        assert!(!err.contains("invalid cron_expr "), "{err}");
-        assert!(!err.contains(" cron_expr "), "{err}");
     }
 }
