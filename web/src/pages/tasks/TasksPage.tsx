@@ -294,8 +294,7 @@ export function TasksPage() {
       ) : (
         <Card
           flush
-          title={showRetired ? "已退役任务" : "同步任务"}
-          description="每个任务连接一个网盘目录和本地目录。首次入库请手动扫描。"
+          title={showRetired ? "已退役任务" : taskList && `${taskList.length} 个任务`}
           actions={
             <div className="flex gap-2"><Button variant="ghost" onClick={() => {setShowRetired(!showRetired); setHistoryAfter(null);}}>{showRetired ? "日常任务" : "退役历史"}</Button>{!!taskList?.length && !showRetired && <Button onClick={() => navigate("tasks/new")}><Plus size={14} />新建任务</Button>}</div>
           }

@@ -29,7 +29,7 @@ export function Tabs({
     >
       {items.map(([id, label, badge]) => (
         <button
-          className="relative inline-flex cursor-pointer items-center gap-2 border-0 border-b-2 border-transparent bg-transparent px-3 py-2.5 text-[13px] font-medium whitespace-nowrap text-muted transition-colors hover:text-ink aria-selected:border-ink aria-selected:font-semibold aria-selected:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
+          className="relative inline-flex cursor-pointer items-center gap-2 border-0 border-b-2 border-transparent bg-transparent px-3 py-2.5 text-[13px] font-medium whitespace-nowrap text-muted transition-colors hover:text-ink aria-selected:border-accent aria-selected:font-semibold aria-selected:text-accent focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
           key={id}
           role="tab"
           aria-selected={id === value}

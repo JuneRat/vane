@@ -9,7 +9,7 @@ import type {
 import { CircleHelp } from "lucide-react";
 
 const control =
-  "w-full min-w-0 rounded-lg border border-line bg-surface px-3 py-1.5 text-[13px] text-ink placeholder:text-muted/70 outline-none transition-colors hover:border-line-strong focus:border-accent focus:ring-2 focus:ring-accent-soft disabled:cursor-not-allowed disabled:bg-subtle disabled:opacity-60";
+  "w-full min-w-0 rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-base md:text-[13px] text-ink placeholder:text-muted/85 outline-none transition-colors hover:border-muted focus:border-accent focus:ring-2 focus:ring-accent-soft disabled:cursor-not-allowed disabled:bg-subtle disabled:opacity-60";
 
 export function Input({
   className = "",
@@ -23,7 +23,7 @@ export function Input({
       className={`${
         type === "checkbox"
           ? "size-4 shrink-0 cursor-pointer rounded border-line accent-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-50"
-          : `${control} h-8`
+          : `${control} h-10 md:h-9`
       } ${className}`}
     />
   );
@@ -33,7 +33,7 @@ export function Select({
   className = "",
   ...props
 }: SelectHTMLAttributes<HTMLSelectElement>) {
-  return <select {...props} className={`${control} h-8 cursor-pointer ${className}`} />;
+  return <select {...props} className={`${control} h-10 md:h-9 cursor-pointer ${className}`} />;
 }
 
 export function Textarea({
@@ -59,7 +59,7 @@ export function Field({
       className={`${
         inline
           ? "flex-row items-center gap-2 text-[13px] text-ink"
-          : "flex-col gap-1.5 text-xs font-medium text-secondary"
+          : "min-w-0 flex-col gap-1.5 text-[13px] font-medium text-secondary"
       } flex self-start ${className}`}
     />
   );
@@ -120,8 +120,8 @@ export function Switch({
           disabled={disabled}
           onChange={(e) => onChange(e.target.checked)}
         />
-        <span className="pointer-events-none h-5 w-9 rounded-full border border-line-strong bg-subtle transition-colors peer-checked:border-accent peer-checked:bg-accent peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent" />
-        <span className="pointer-events-none absolute left-0.5 size-4 rounded-full bg-white shadow-sm transition-transform peer-checked:translate-x-4" />
+        <span className="pointer-events-none h-5 w-9 rounded-full border border-line-strong bg-subtle transition-colors peer-checked:border-accent peer-checked:bg-primary-bg peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent" />
+        <span className="pointer-events-none absolute left-0.5 size-4 rounded-full bg-white shadow-sm transition-transform peer-checked:translate-x-4 peer-checked:bg-primary-fg" />
       </span>
     </label>
   );

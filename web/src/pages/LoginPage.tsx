@@ -1,3 +1,4 @@
+import { VaneMark } from "../components/ui/VaneMark";
 import { Input, Field } from "../components/ui/FormControls";
 import { useRef, useState } from "react";
 import { startSession, type BrowserSession } from "../api";
@@ -19,9 +20,7 @@ export function LoginPage({
     <main className="relative grid min-h-screen place-items-center bg-canvas p-6">
       <div className="w-full max-w-[400px]">
         <div className="mb-6 flex items-center gap-2.5">
-          <div className="flex size-8 items-center justify-center rounded-lg bg-primary-bg text-sm font-bold text-primary-fg">
-            V
-          </div>
+          <VaneMark />
           <span className="text-base font-semibold tracking-[-0.02em] text-ink">
             Vane
           </span>
@@ -32,10 +31,10 @@ export function LoginPage({
 
         <div className="rounded-2xl border border-line bg-surface p-6 shadow-panel md:p-7">
           <h1 className="text-xl font-semibold tracking-[-0.02em] text-ink">
-            登录控制面
+            登录控制台
           </h1>
           <p className="mt-1 text-xs text-muted">
-            输入管理员令牌以建立可撤销的浏览器会话。
+            输入管理员令牌以管理网盘、入库和播放。
           </p>
 
           <form

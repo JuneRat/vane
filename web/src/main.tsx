@@ -1,3 +1,4 @@
+import { VaneMark } from "./components/ui/VaneMark";
 import { Button } from "./components/ui/Button";
 import { Badge, type Tone } from "./components/ui/Badge";
 import { CommandPalette, type CommandItem } from "./components/ui/CommandPalette";
@@ -258,39 +259,9 @@ function Console({
       />
 
       <div className="min-h-screen md:grid md:grid-cols-[224px_minmax(0,1fr)]">
-        {/* Mobile header */}
-        <div className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-line bg-sidebar/95 px-4 backdrop-blur-md md:hidden">
-          <div className="flex items-center gap-2 text-[15px] font-semibold tracking-[-0.02em]">
-            <i className="flex size-7 items-center justify-center rounded-lg bg-primary-bg text-xs font-bold text-primary-fg not-italic">
-              V
-            </i>
-            <span>Vane</span>
-          </div>
-          <div className="flex items-center gap-1">
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="快捷命令"
-              onClick={() => setCmdOpen(true)}
-            >
-              <Search size={16} />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label={drawer ? "关闭导航" : "打开导航"}
-              aria-expanded={drawer}
-              aria-controls="console-navigation"
-              onClick={() => setDrawer(!drawer)}
-            >
-              {drawer ? <X size={18} /> : <Menu size={18} />}
-            </Button>
-          </div>
-        </div>
-
         {drawer && (
           <button
-            aria-label="关闭导航"
+            aria-label="收起导航遮罩"
             className="fixed inset-x-0 top-14 bottom-0 z-20 bg-black/40 backdrop-blur-[2px] md:hidden"
             onClick={() => setDrawer(false)}
           />
@@ -304,14 +275,12 @@ function Console({
             (drawer ? "flex" : "hidden md:flex")
           }
         >
-          <div className="mb-4 hidden items-center justify-between px-2 md:flex">
+          <div className="mb-6 flex items-center justify-between px-2">
             <a
               href="#/overview"
-              className="flex items-center gap-2 text-[15px] font-semibold tracking-[-0.02em] text-ink hover:no-underline"
+              className="flex items-center gap-2.5 text-xl font-semibold tracking-[-0.03em] text-ink hover:no-underline"
             >
-              <i className="flex size-7 items-center justify-center rounded-lg bg-primary-bg text-xs font-bold text-primary-fg not-italic">
-                V
-              </i>
+              <VaneMark />
               <span>Vane</span>
             </a>
             <span className="font-mono text-[10px] text-muted">
@@ -357,8 +326,8 @@ function Console({
                         }}
                         className={`flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
                           active
-                            ? "bg-accent-soft text-accent"
-                            : "text-muted hover:bg-surface/60 hover:text-ink"
+                            ? "bg-accent-soft font-semibold text-accent"
+                            : "text-secondary hover:bg-subtle hover:text-ink"
                         }`}
                       >
                         <Icon
@@ -459,12 +428,32 @@ function Console({
 
         {/* Main Content */}
         <div className="flex min-w-0 flex-col">
-          <header className="sticky top-14 z-10 flex h-13 items-center justify-between gap-3 border-b border-line bg-canvas/90 px-4 backdrop-blur-md md:top-0 md:px-6 lg:px-8">
-            <h1 className="truncate text-lg font-semibold tracking-[-0.01em] text-ink">
+          <header className="sticky top-0 z-20 flex h-14 items-center gap-1 border-b border-line bg-surface/95 px-3 backdrop-blur-md md:h-16 md:px-6 lg:px-8">
+            <Button
+              className="md:hidden"
+              variant="ghost"
+              size="icon"
+              aria-label={drawer ? "关闭导航" : "打开导航"}
+              aria-expanded={drawer}
+              aria-controls="console-navigation"
+              onClick={() => setDrawer(!drawer)}
+            >
+              {drawer ? <X size={18} /> : <Menu size={18} />}
+            </Button>
+            <h1 className="min-w-0 flex-1 truncate text-lg md:text-xl font-semibold tracking-[-0.01em] text-ink">
               {destination?.label}
             </h1>
 
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1 md:gap-2">
+              <Button
+                className="md:hidden"
+                variant="ghost"
+                size="icon"
+                aria-label="快捷命令"
+                onClick={() => setCmdOpen(true)}
+              >
+                <Search size={16} />
+              </Button>
               <button
                 type="button"
                 onClick={cyclePolling}
@@ -473,7 +462,7 @@ function Console({
                     ? `上次更新 ${date(query.at)} · 点击切换自动刷新间隔`
                     : "点击切换自动刷新间隔"
                 }
-                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 text-[11px] font-medium text-secondary transition-colors hover:border-line-strong hover:text-ink"
+                className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 text-[11px] font-medium text-secondary transition-colors hover:border-line-strong hover:text-ink"
               >
                 <span
                   className={`size-1.5 rounded-full ${
@@ -492,7 +481,6 @@ function Console({
               <Button
                 variant="secondary"
                 size="icon"
-                className="size-7"
                 aria-label="刷新数据"
                 onClick={() => dispatchEvent(new Event("vane:refresh"))}
               >

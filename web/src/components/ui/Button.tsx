@@ -5,7 +5,7 @@ const variants = {
   primary:
     "border-transparent bg-primary-bg text-primary-fg hover:bg-primary-hover shadow-[0_1px_2px_rgba(0,0,0,0.08)]",
   accent:
-    "border-transparent bg-accent text-white hover:brightness-110 shadow-[0_1px_2px_rgba(79,70,229,0.2)]",
+    "border-transparent bg-primary-bg text-primary-fg hover:bg-primary-hover shadow-panel",
   secondary:
     "border-line bg-surface text-ink hover:border-line-strong hover:bg-subtle",
   ghost:
@@ -15,17 +15,17 @@ const variants = {
 } as const;
 
 const sizes = {
-  sm: "h-7 px-2.5 text-xs gap-1.5 rounded-md",
-  md: "h-8 px-3 text-[13px] gap-1.5 rounded-lg",
-  lg: "h-9 px-4 text-sm gap-2 rounded-lg",
-  icon: "size-8 p-0 rounded-lg",
+  sm: "min-h-9 md:min-h-8 px-2.5 py-1 text-xs gap-1.5 rounded-lg",
+  md: "min-h-10 md:min-h-9 px-3 py-1.5 text-[13px] gap-1.5 rounded-lg",
+  lg: "min-h-10 px-4 py-1.5 text-sm gap-2 rounded-lg",
+  icon: "size-9 p-0 rounded-lg",
 } as const;
 
 export type Variant = keyof typeof variants;
 export type Size = keyof typeof sizes;
 
 const base =
-  "inline-flex max-w-full shrink-0 items-center justify-center border font-medium whitespace-nowrap no-underline transition-all duration-150 cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
+  "inline-flex max-w-full shrink-0 items-center justify-center border font-medium whitespace-normal wrap-anywhere text-center no-underline transition-colors duration-150 cursor-pointer disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent";
 
 export function Button({
   loading,

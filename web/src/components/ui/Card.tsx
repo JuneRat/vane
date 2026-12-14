@@ -17,18 +17,18 @@ export function Card({
 }) {
   return (
     <section
-      className={`min-w-0 rounded-xl border border-line bg-surface shadow-panel ${className}`}
+      className={`min-w-0 rounded-2xl border border-line bg-surface shadow-panel ${className}`}
     >
       {(title || actions) && (
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 py-3.5 md:flex-nowrap md:items-center md:px-5">
           <div className="min-w-0">
             {title && (
-              <h2 className="text-[15px] leading-snug font-semibold tracking-[-0.01em] text-ink">
+              <h2 className="text-lg leading-snug font-semibold tracking-[-0.01em] text-ink">
                 {title}
               </h2>
             )}
             {description && (
-              <p className="mt-0.5 text-xs wrap-anywhere text-muted">
+              <p className="mt-1 text-xs leading-relaxed wrap-anywhere text-muted">
                 {description}
               </p>
             )}

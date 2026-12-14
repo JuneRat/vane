@@ -80,7 +80,7 @@ export function InitializationChecklist({
           <li key={step.label} aria-current={step === next ? "step" : undefined}
             className={`flex items-center gap-2 text-xs ${step === next ? "font-semibold text-accent" : "text-muted"}`}>
             {step.done ? <CheckCircle2 size={19} className="text-good" aria-label="已完成" /> :
-              <span className={`grid size-5 place-items-center rounded-full ${step === next ? "bg-accent text-white" : "bg-subtle"}`}>{i+1}</span>}
+              <span className={`grid size-5 place-items-center rounded-full ${step === next ? "bg-primary-bg text-primary-fg" : "bg-subtle"}`}>{i+1}</span>}
             {step.label}
           </li>
         ))}

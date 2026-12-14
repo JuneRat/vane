@@ -17,6 +17,9 @@ React + TypeScript + Tailwind CSS v4，由 Vite 输出一个 JS 和一个 CSS �
 
 ## 样式约定
 
+- 登录页和侧栏共用 `VaneMark`。手机顶栏保持单行，菜单、快捷命令与刷新按钮的点击区域至少为 36 × 36px。
+- 主按钮和选中开关配对使用主色背景与前景，键盘焦点保持可见。动效遵循系统的减少动态效果偏好。
+
 - 统一在 JSX 中写 Tailwind 工具类。`src/style.css` 仅存放 Tailwind 入口、`@theme`、浅深色变量和页面基础设置；不增加 `.card`、`.fields` 等全局组件皮肤，也不通过 `@apply` 复刻旧样式表。扫描来源显式限定为 `src/` 和入口 HTML，避免测试、文档或本机构建目录影响产物。
 - 颜色用语义令牌：`bg-canvas`、`bg-surface`、`bg-subtle`、`text-ink`、`text-secondary`、`text-muted`、`border-line`、`bg-primary-bg`/`text-primary-fg`、`text-accent`，以及 `good/warn/danger/info` 状态色与低透明 tint 变量。主题切换通过变量完成，同一组件无需重复浅深色配色。
 - 重复控件优先使用 `components/ui` 的 `Button/ButtonLink`、`Input/Select/Textarea/Switch/HelpTip`、`Field/FieldGrid`、`Card`、`Badge`、`DataList`、`Progress`、`Tabs/SegmentedControl`、`Modal`、`Drawer`、`EmptyState`、`StickySaveBar` 和 `CommandPalette`。布局工具类写在拥有布局的组件内。

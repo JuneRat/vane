@@ -490,7 +490,7 @@ test("login exchanges session, restores on reload, logs out and never persists t
   assert.deepEqual(keys.session, []);
 
   await page.getByRole("button", { name: "退出" }).click();
-  await page.getByRole("heading", { name: "登录控制面", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "登录控制台", exact: true }).waitFor();
 });
 
 test("Daily navigation, account tabs, current routes and Cmd+K palette work cleanly", async (t) => {
@@ -996,7 +996,7 @@ test("all workspaces and storage destinations fit 390px and 1440px in light and 
     }],
   });
   await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
-  const routes = ["overview", "tasks", "tasks/a/media", "storage/sources", "storage/downloads", "storage/organizer", "storage/drivers", "media/servers", "activity/runs", "settings/notifications"];
+  const routes = ["overview", "tasks", "tasks/new", "tasks/a/sync", "tasks/a/media", "storage/sources", "storage/downloads", "storage/organizer", "storage/drivers", "media/servers", "activity/runs", "settings/notifications"];
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
     for (const theme of ["light", "dark"]) {
@@ -1007,6 +1007,9 @@ test("all workspaces and storage destinations fit 390px and 1440px in light and 
       for (const route of routes) {
         await go(page, route);
         await page.waitForTimeout(120);
+        if (route === "tasks" || route === "tasks/new") {
+          await page.screenshot({ path: new URL(`../../target/web-console-review/${route.replace("/", "-")}-${width}-${theme}.png`, import.meta.url).pathname, fullPage: true, animations: "disabled" });
+        }
         assert.equal(
           await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth),
           false,
@@ -2544,4 +2547,22 @@ test("first scan links to the active run and root selection never starts a scan"
   await page.getByRole("button", { name: "选用任务根目录" }).click();
   assert.equal(await page.getByLabel("相对目录路径").inputValue(), "/");
   assert.deepEqual(writes, []);
+});
+
+test("mobile header keeps navigation, commands and refresh on a single row", async (t) => {
+  const page = await consolePage(t, { viewport: { width: 390, height: 844 } });
+  const header = page.locator("header").first();
+  const box = await header.boundingBox();
+  assert.equal(box.y, 0);
+  assert.ok(box.height <= 60);
+  for (const name of ["打开导航", "快捷命令", "刷新数据"]) {
+    const control = await header.getByRole("button", { name, exact: true }).boundingBox();
+    assert.ok(control.width >= 36 && control.height >= 36);
+  }
+  await header.getByRole("button", { name: "打开导航" }).click();
+  await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "同步任务" }).click();
+  await page.waitForURL("**/#/tasks");
+  await page.getByRole("heading", { name: "2 个任务", exact: true }).waitFor();
+  await header.getByRole("button", { name: "快捷命令" }).click();
+  await page.getByRole("dialog", { name: "快捷命令面板" }).waitFor();
 });
