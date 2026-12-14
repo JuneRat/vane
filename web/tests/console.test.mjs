@@ -2373,16 +2373,16 @@ test("organizer provider probe tests the draft explicitly without saving or auto
   await dialog.getByRole("combobox",{name:"输出模式",exact:true}).selectOption("json_object");
   assert.equal(probes.length,0); assert.equal(writes.length,0);
   await testButton.click(); assert.equal(await testButton.isDisabled(),true);
-  assert.equal(await dialog.getByRole("combobox").isDisabled(),true);
+  assert.equal(await dialog.getByRole("combobox",{name:"输出模式",exact:true}).isDisabled(),true);
   release(); await dialog.getByRole("status").getByText("接口测试通过",{exact:false}).waitFor();
   assert.equal(probes.length,1);assert.equal(writes.length,0);assert.equal(probes[0].response_mode,"json_object");assert.equal(probes[0].api_key,"PRIVATE-AI-KEY");
   assert.equal(await dialog.locator('input[type="password"]').inputValue(),"PRIVATE-AI-KEY");
-  await dialog.getByRole("combobox").selectOption("json_schema");assert.equal(await dialog.getByRole("status").count(),0);
+  await dialog.getByRole("combobox",{name:"输出模式",exact:true}).selectOption("json_schema");assert.equal(await dialog.getByRole("status").count(),0);
   await testButton.click();await dialog.getByRole("status").getByText("HTTP 400",{exact:false}).waitFor();
-  assert.equal(probes.length,2);assert.equal(await dialog.getByRole("combobox").inputValue(),"json_schema");assert.equal(writes.length,0);
+  assert.equal(probes.length,2);assert.equal(await dialog.getByRole("combobox",{name:"输出模式",exact:true}).inputValue(),"json_schema");assert.equal(writes.length,0);
   await dialog.getByRole("textbox").nth(1).fill("changed-model");assert.equal(await dialog.getByRole("status").count(),0);
   await dialog.getByRole("button",{name:"保存接口",exact:true}).click();await dialog.waitFor({state:"detached"});
-  assert.equal(probes.length,2);assert.deepEqual(writes,[{expected_version:null,endpoint:"https://example.test/v1/chat/completions",model:"changed-model",response_mode:"json_schema",api_key:"PRIVATE-AI-KEY"}]);
+  assert.equal(probes.length,2);assert.deepEqual(writes,[{slot:1,expected_version:null,endpoint:"https://example.test/v1/chat/completions",model:"changed-model",response_mode:"json_schema",api_key:"PRIVATE-AI-KEY"}]);
   assert.equal(await page.evaluate(()=>JSON.stringify([localStorage,sessionStorage]).includes("PRIVATE-AI-KEY")),false);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
 });
@@ -2818,4 +2818,32 @@ test("organizer inbox batches temporary skips and confirms source isolation agai
     {rule_hash:"a".repeat(64),run_id:"op1",source_ids:["102"],isolate:true},
     {rule_hash:"b".repeat(64),run_id:"op1",source_ids:["102"],isolate:false}
   ]);
+});
+
+test("organizer restricts AI selection to local providers until explicitly authorized", async t => {
+  const providers = [
+    { slot: 1, version: "local", model: "LAN", endpoint: "http://192.168.1.2/chat", local: true },
+    { slot: 2, version: "external", model: "Remote", endpoint: "https://example.test/chat", local: false },
+  ];
+  const page = await consolePage(t, { extra: {
+    "/api/v1/organizer/rules": { rules: [organizerRule], write_enabled: false },
+    "/api/v1/settings/organizer-ai": { providers },
+  }});
+  await go(page, "storage/organizer");
+  await page.getByRole("button", { name: "编辑", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "编辑收件箱规则" });
+  await editor.locator("summary").filter({ hasText: "命名验收 ·" }).click();
+  await editor.getByRole("button", { name: "载入番号方案", exact: true }).click();
+  await editor.getByRole("switch", { name: /正则命名失败时调用 AI/ }).check();
+  const service = editor.getByRole("combobox", { name: "AI 命名服务" });
+  await service.selectOption("local");
+  assert.equal(await service.locator("option[value=external]").count(), 0);
+  const allow = editor.getByRole("switch", { name: /允许选择外部服务/ });
+  await allow.check();
+  assert.equal(await service.inputValue(), "");
+  await service.selectOption("external");
+  await editor.getByText(providers[1].endpoint, { exact: true }).waitFor();
+  await allow.uncheck();
+  assert.equal(await service.inputValue(), "");
+  assert.equal(await service.locator("option[value=external]").count(), 0);
 });

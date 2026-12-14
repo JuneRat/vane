@@ -29,16 +29,13 @@ pub async fn verify_organizer_ai_settings(
     pool: &sqlx::PgPool,
     key: &MasterKey,
 ) -> Result<usize, &'static str> {
-    match vane_db::repos::settings::organizer_ai(pool)
+    let rows = vane_db::repos::settings::ai_providers(pool)
         .await
-        .map_err(|_| "cannot read organizer AI settings")?
-    {
-        Some((id, value)) => {
-            ProviderConfig::open(id, &value, key)?;
-            Ok(1)
-        }
-        None => Ok(0),
+        .map_err(|_| "cannot read organizer AI settings")?;
+    for (_, id, value) in &rows {
+        ProviderConfig::open(*id, value, key)?;
     }
+    Ok(rows.len())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -82,6 +79,20 @@ impl ProviderConfig {
             response_mode: ResponseMode::default(),
         })
     }
+    pub fn local(&self) -> bool {
+        let Some(ip) = reqwest::Url::parse(&self.endpoint).ok().and_then(|url| {
+            url.host_str()?
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .ok()
+        }) else {
+            return false;
+        };
+        match ip {
+            std::net::IpAddr::V4(ip) => ip.is_loopback() || ip.is_private(),
+            std::net::IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local(),
+        }
+    }
     pub fn with_response_mode(mut self, mode: ResponseMode) -> Self {
         self.response_mode = mode;
         self
@@ -120,6 +131,7 @@ pub struct ChatNamingProvider {
 impl ChatNamingProvider {
     pub fn new(config: ProviderConfig) -> Result<Self, &'static str> {
         let client = reqwest::Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(20))
@@ -842,5 +854,25 @@ mod tests {
         let result = provider.suggest(&profile(), &groups(), &[]).await;
         assert_eq!(result.issues["9007199254740993"].code, "response_limit");
         assert_eq!(wire.received_requests().await.unwrap().len(), 1);
+    }
+    #[test]
+    fn local_naming_accepts_only_literal_private_or_loopback_hosts() {
+        for (host, expected) in [
+            ("127.0.0.1", true),
+            ("192.168.1.9", true),
+            ("172.18.0.2", true),
+            ("[::1]", true),
+            ("[fd12::1]", true),
+            ("localhost", false),
+            ("ai.example", false),
+            ("8.8.8.8", false),
+            ("169.254.1.2", false),
+            ("[::ffff:8.8.8.8]", false),
+        ] {
+            let cfg =
+                ProviderConfig::new(format!("http://{host}/chat"), "test".into(), "test".into())
+                    .unwrap();
+            assert_eq!(cfg.local(), expected, "{host}");
+        }
     }
 }

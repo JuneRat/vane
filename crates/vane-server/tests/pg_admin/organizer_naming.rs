@@ -67,7 +67,7 @@ async fn naming_provider_test_uses_unsaved_settings_and_creates_no_persistent_wo
         assert_eq!(result["response_mode"], "json_object");
         assert!(!result.to_string().contains("PRIVATE"));
         assert!(
-            vane_db::repos::settings::organizer_ai(&pool)
+            vane_db::repos::settings::ai_slot(&pool, 1)
                 .await
                 .unwrap()
                 .is_none()
@@ -96,7 +96,7 @@ async fn naming_provider_test_reuses_saved_key_preserves_settings_and_does_not_r
         let (fx, _cloud) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
         let wire = MockServer::start().await;
         let saved = provider(&fx, &wire).await;
-        let before = vane_db::repos::settings::organizer_ai(&pool).await.unwrap();
+        let before = vane_db::repos::settings::ai_slot(&pool, 1).await.unwrap();
         Mock::given(path("/chat"))
             .and(wiremock::matchers::header(
                 "authorization",
@@ -126,7 +126,7 @@ async fn naming_provider_test_reuses_saved_key_preserves_settings_and_does_not_r
         );
         assert!(!result.to_string().contains("PRIVATE"));
         assert_eq!(
-            vane_db::repos::settings::organizer_ai(&pool).await.unwrap(),
+            vane_db::repos::settings::ai_slot(&pool, 1).await.unwrap(),
             before
         );
         let (_, settings) = admin_call(
@@ -199,7 +199,7 @@ async fn naming_provider_test_rejects_auth_stale_versions_and_invalid_settings_b
         }
         assert!(wire.received_requests().await.unwrap().is_empty());
         assert!(
-            vane_db::repos::settings::organizer_ai(&pool)
+            vane_db::repos::settings::ai_slot(&pool, 1)
                 .await
                 .unwrap()
                 .is_none()
@@ -301,7 +301,7 @@ async fn naming_provider_test_rejects_results_after_configuration_rotation() {
         let (status, result) = pending.await.unwrap();
         assert_eq!(status, 409, "{result}");
         assert_eq!(
-            vane_db::repos::settings::organizer_ai(&pool)
+            vane_db::repos::settings::ai_slot(&pool, 1)
                 .await
                 .unwrap()
                 .unwrap()
@@ -325,7 +325,7 @@ async fn naming_settings_are_sealed_versioned_and_never_echo_credentials() {
     event_cases::with_event_database(|pool|async move{
         let (fx,_cloud)=fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;let wire=MockServer::start().await;
         let saved=provider(&fx,&wire).await;
-        let stored=vane_db::repos::settings::organizer_ai(&pool).await.unwrap().unwrap();
+        let stored=vane_db::repos::settings::ai_slot(&pool,1).await.unwrap().unwrap();
         assert!(!stored.1.contains("PRIVATE-AI-KEY"));
         let (status,body)=admin_call(fx.app.clone(),"PUT","/api/v1/settings/organizer-ai",Some(TOKEN),Some(json!({"expected_version":null,"endpoint":format!("{}/chat",wire.uri()),"model":"changed","api_key":null}))).await;
         assert_eq!(status,409,"{body}");
@@ -336,8 +336,8 @@ async fn naming_settings_are_sealed_versioned_and_never_echo_credentials() {
         assert_eq!(vane_server::verify_organizer_ai_settings(&pool, &fx.app.key).await.unwrap(), 1);
         let wrong_key = vane_core::crypto::MasterKey::from_high_entropy([91; 32]);
         assert!(vane_server::verify_organizer_ai_settings(&pool, &wrong_key).await.is_err());
-        let current = vane_db::repos::settings::organizer_ai(&pool).await.unwrap().unwrap();
-        assert!(vane_db::repos::settings::set_organizer_ai(&pool, Some(current.0), Some((Uuid::now_v7(), current.1))).await.unwrap());
+        let current = vane_db::repos::settings::ai_slot(&pool,1).await.unwrap().unwrap();
+        assert!(vane_db::repos::settings::set_ai_slot(&pool,1, Some(current.0), Some((Uuid::now_v7(), current.1))).await.unwrap());
         assert!(vane_server::verify_organizer_ai_settings(&pool, &fx.app.key).await.is_err());
         assert!(wire.received_requests().await.unwrap().is_empty());
         fx.app.shutdown(Duration::from_secs(1)).await;
@@ -352,7 +352,7 @@ async fn naming_ai_partial_results_restore_and_manual_edits_supersede_original_p
         let account=create_account(&fx.app,"naming-account").await;
         let rule=organizer_cases::create(&fx,account).await;
         let mut config:Value=admin_call(fx.app.clone(),"GET","/api/v1/organizer/rules",Some(TOKEN),None).await.1["rules"][0]["config"].clone();
-        config["cleanup_mode"]=json!("KEEP");config["naming_profile"]=profile();config["ai_fallback_enabled"]=json!(true);
+        config["cleanup_mode"]=json!("KEEP");config["naming_profile"]=profile();config["ai_fallback_enabled"]=json!(true);config["ai_provider_version"]=settings["version"].clone();
         assert_eq!(admin_call(fx.app.clone(),"PATCH",&format!("/api/v1/organizer/rules/{rule}"),Some(TOKEN),Some(json!({"config":config}))).await.0,200);
         fx.storage.dirs.lock().unwrap().insert("10".into(),vec![hashed("100","site_abc123.mp4","PRIVATE-PICKCODE"),hashed("101","VID_final.mkv","PRIVATE-OTHER")]);
         let (status,plan)=admin_call(fx.app.clone(),"POST",&format!("/api/v1/organizer/rules/{rule}/plan"),Some(TOKEN),None).await;
@@ -508,7 +508,7 @@ async fn naming_configuration_rotation_rejects_in_flight_results_without_saving_
             .mount(&wire).await;
         let account = create_account(&fx.app, "naming-rotation").await;
         let rule = organizer_cases::create(&fx, account).await;
-        assert_eq!(admin_call(fx.app.clone(), "PATCH", &format!("/api/v1/organizer/rules/{rule}"), Some(TOKEN), Some(json!({"config":{"cleanup_mode":"KEEP","naming_profile":profile(),"ai_fallback_enabled":true}}))).await.0, 200);
+        assert_eq!(admin_call(fx.app.clone(), "PATCH", &format!("/api/v1/organizer/rules/{rule}"), Some(TOKEN), Some(json!({"config":{"cleanup_mode":"KEEP","naming_profile":profile(),"ai_fallback_enabled":true,"ai_provider_version":settings["version"]}}))).await.0, 200);
         fx.storage.dirs.lock().unwrap().insert("10".into(), vec![hashed("100", "VID_final.mp4", "private")]);
         let app = fx.app.clone();
         let pending = tokio::spawn(async move {
@@ -527,4 +527,39 @@ async fn naming_configuration_rotation_rejects_in_flight_results_without_saving_
         assert_eq!(wire.received_requests().await.unwrap().len(), 1);
         fx.app.shutdown(Duration::from_secs(1)).await;
     }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn naming_routes_only_to_pinned_service_and_blocks_external_or_stale_settings() {
+    event_cases::with_event_database(|pool|async move{
+    let fx=fixture(&pool).await;
+    organizer_cases::chains(&fx);
+    let first=MockServer::start().await;
+    let second=MockServer::start().await;
+    provider(&fx,&first).await;
+    let save=|slot,endpoint:String|admin_call(fx.app.clone(),"PUT","/api/v1/settings/organizer-ai",Some(TOKEN),Some(json!({"slot":slot,"endpoint":endpoint,"model":"test","api_key":"fixture"})));
+    let (status,result)=save(2,format!("{}/chat",second.uri())).await;
+    assert_eq!(status,200,"{result}");
+    let selected=result["providers"][1]["version"].clone();
+    assert_eq!(result["providers"][1]["local"],true);
+    let (_,other)=save(3,"https://example.invalid/chat".to_string()).await;
+    assert_eq!(vane_server::verify_organizer_ai_settings(&pool,&fx.app.key).await.unwrap(),3);
+    let account=create_account(&fx.app,"ai-routing").await;
+    let rule=organizer_cases::create(&fx,account).await;
+    fx.storage.dirs.lock().unwrap().insert("10".into(),vec![hashed("100","VID_final.mp4","private")]);
+    let scan=||async{let (status,p)=admin_call(fx.app.clone(),"POST",&format!("/api/v1/organizer/rules/{rule}/plan"),Some(TOKEN),None).await;assert_eq!(status,200,"{p}");p};
+    for (version,code) in [(other["providers"][2]["version"].clone(),"provider_not_local"),(selected.clone(),"provider_auth")]{
+        let cfg=json!({"naming_profile":profile(),"ai_fallback_enabled":true,"ai_provider_version":version});
+        assert_eq!(admin_call(fx.app.clone(),"PATCH",&format!("/api/v1/organizer/rules/{rule}"),Some(TOKEN),Some(json!({"config":cfg}))).await.0,200);
+        if code=="provider_auth" {Mock::given(method("POST")).respond_with(ResponseTemplate::new(401)).mount(&second).await;}
+        let plan=scan().await;
+        assert_eq!(plan["naming_issues"]["100"]["code"],code,"{plan}");
+    }
+    assert_eq!(admin_call(fx.app.clone(),"DELETE","/api/v1/settings/organizer-ai",Some(TOKEN),Some(json!({"slot":2,"expected_version":selected}))).await.0,200);
+    assert_eq!(scan().await["naming_issues"]["100"]["code"],"provider_unconfigured");
+    assert!(first.received_requests().await.unwrap().is_empty());
+    assert_eq!(second.received_requests().await.unwrap().len(),1);
+    fx.app.shutdown(Duration::from_secs(1)).await;
+ }).await;
 }

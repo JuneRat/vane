@@ -40,6 +40,10 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
   const changeConfig = (patch: Partial<OrganizerConfig>) => setDraft((d) => {
     const config = { ...d.config, ...patch };
     if (config.layout || config.cleanup_mode !== "KEEP") config.append_folder = undefined;
+    if (!config.ai_fallback_enabled) {
+      config.ai_provider_version = undefined;
+      config.ai_allow_external = false;
+    }
     if (!config.check_minutes || config.ai_fallback_enabled || config.cleanup_mode !== "KEEP") config.auto_execute = false;
     return { ...d, config };
   });
@@ -52,6 +56,8 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
         if (!draft.target_dir_id || !draft.target_dir_path) throw new Error("请选择归档目标目录");
         if (draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR" && (!draft.trash_dir_id || !draft.trash_dir_path))
           throw new Error("请选择杂项回收目录");
+        if (draft.config.ai_fallback_enabled && !draft.config.ai_provider_version) throw new Error("请选择 AI 命名服务或关闭 AI 兜底");
+        if (draft.config.ai_fallback_enabled && draft.config.ai_allow_external && !await confirmAction("允许将命名失败的文件名和目录名发送给所选服务？请确认你信任该服务。")) return;
         if (draft.config.auto_execute && !await confirmAction(`允许规则“${draft.name}”在两次检查一致后自动移动和改名？目标为 ${draft.target_dir_path}。开启全局写入后生效。`)) return;
         const body = { ...draft };
         if (body.config.cleanup_mode !== "MOVE_TO_TRASH_DIR") { body.trash_dir_id = null; body.trash_dir_path = null; }
@@ -138,7 +144,7 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
         <summary className="cursor-pointer wrap-anywhere text-sm font-medium text-ink">
           命名验收 · {draft.config.naming_profile?.name || "未设置"} · AI 兜底{draft.config.ai_fallback_enabled ? "已开启" : "已关闭"}
         </summary>
-        {draft.config.layout !== "PRESERVE" && <OrganizerNamingProfile config={draft.config} onChange={changeConfig} />}
+        {draft.config.layout !== "PRESERVE" && <OrganizerNamingProfile call={call} config={draft.config} onChange={changeConfig} />}
       </details>
       <Switch label="定时检查收件箱" description="仅使用本地规则，不调用 AI。没有变化时沿用最近计划。" checked={!!draft.config.check_minutes} onChange={v => changeConfig({ check_minutes: v ? 30 : undefined })} />
       {draft.config.check_minutes !== undefined && <>

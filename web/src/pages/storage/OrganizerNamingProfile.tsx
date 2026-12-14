@@ -1,9 +1,15 @@
+import type { Call } from "../../api";
+import { usePollingQuery } from "../../hooks/usePollingQuery";
+import type { Provider } from "./OrganizerAiSettings";
 import { Button } from "../../components/ui/Button";
-import { Field, FieldGrid, Input, Switch, Textarea } from "../../components/ui/FormControls";
+import { Field, FieldGrid, Input, Select, Switch, Textarea } from "../../components/ui/FormControls";
 import type { OrganizerConfig, NamingProfile } from "./organizer";
 const code: NamingProfile = { name: "番号", instructions: "从原文件名和下载目录提取番号；保留明确存在的分片。不要猜测。可选分片为空时返回空字符串。", fields: ["code", "part"], required_fields: ["code"], folder_template: "{code}", filename_template: "{code}{part}", folder_pattern: "^[A-Za-z]+-[0-9]+$", filename_pattern: "^[A-Za-z]+-[0-9]+(?:-CD[0-9]+)?$" };
 const movie: NamingProfile = { name: "标题", instructions: "提取输入中明确存在的影片标题，去除广告和发布标签。不要补充年份、翻译或搜索影片。", fields: ["title"], required_fields: ["title"], folder_template: "{title}", filename_template: "{title}", folder_pattern: null, filename_pattern: null };
-export function OrganizerNamingProfile({ config, onChange }: { config: OrganizerConfig; onChange: (patch: Partial<OrganizerConfig>) => void }) {
+export function OrganizerNamingProfile({ call, config, onChange }: { call: Call; config: OrganizerConfig; onChange: (patch: Partial<OrganizerConfig>) => void }) {
+  const query = usePollingQuery<{ providers: Provider[] }>(call, config.ai_fallback_enabled ? "/api/v1/settings/organizer-ai" : null);
+  const available = (query.data?.providers || []).filter(p => p.local || config.ai_allow_external);
+  const selected = available.find(p => p.version === config.ai_provider_version);
   const profile = config.naming_profile;
   const change = (patch: Partial<NamingProfile>) => profile && onChange({ naming_profile: { ...profile, ...patch } });
   return <div className="space-y-3 rounded-lg border border-line p-3">
@@ -21,6 +27,15 @@ export function OrganizerNamingProfile({ config, onChange }: { config: Organizer
       <Field><span>AI 命名要求</span><Textarea maxLength={4096} value={profile.instructions} onChange={(e) => change({ instructions: e.target.value })} /></Field>
       </details>
       <Switch label="正则命名失败时调用 AI" description="发送必要的文件名和下载目录名，生成冻结候选；接口未配置或无法判断时保留待处理项。" checked={config.ai_fallback_enabled || false} onChange={(v) => onChange({ ai_fallback_enabled: v })} />
+      {config.ai_fallback_enabled && <>
+        <Switch label="允许选择外部服务" description="默认仅允许回环或私网 IP。域名和 Docker 服务名均需显式授权。失败时不会改用其他服务。" checked={!!config.ai_allow_external} onChange={v => onChange({ ai_allow_external: v, ai_provider_version: undefined })} />
+        <Field><span>AI 命名服务</span><Select required value={selected?.version || ""} onChange={e => onChange({ ai_provider_version: e.target.value || undefined })}>
+          <option value="">请选择服务</option>
+          {available.map(p => <option key={p.version} value={p.version}>服务 {p.slot} · {p.model} · {p.local ? "本地" : "外部"}</option>)}
+        </Select></Field>
+        {selected ? <p className="text-xs text-muted wrap-anywhere">{selected.endpoint}</p>
+          : <p className="text-xs text-warn">{query.error || (query.loading ? "正在读取服务…" : "请在 AI 接口设置中配置服务。配置变更后需要重新选择。")}</p>}
+      </>}
     </>}
   </div>;
 }

@@ -16,7 +16,7 @@ export type NamingEdit = {file_id: string; folder_name: string; file_stem: strin
 export type AiResponseMode = "json_schema" | "json_object";
 export type NamingIssue = {code: string; http_status?: number | null};
 const namingIssues: Record<string, string> = {
-  unknown: "原名称信息不足，请手工命名", provider_unconfigured: "尚未配置 AI 接口", provider_auth: "AI 接口鉴权失败，请检查密钥",
+  unknown: "原名称信息不足，请手工命名", provider_unconfigured: "未选择接口或接口已变更，请重新选择", provider_not_local: "仅本地模式禁止使用此接口，请手工命名或选择本地 IP", provider_auth: "AI 接口鉴权失败，请检查密钥",
   provider_rate_limit: "AI 接口限流，请稍后重试", provider_rejected: "AI 接口拒绝请求，请检查模型及结构化输出支持", provider_refused: "模型拒绝处理，请手工命名",
   provider_bad_request: "AI 接口不接受请求，请检查地址、模型和输出模式", provider_not_found: "AI 接口或模型不存在，请检查配置", provider_unavailable: "AI 服务暂时不可用，请稍后重试",
   transport_error: "AI 接口连接失败", incomplete_response: "AI 响应不完整", invalid_response: "AI 响应格式无效", invalid_result: "候选缺少原文依据或不满足命名方案",
@@ -39,6 +39,8 @@ export type OrganizerConfig = {
   layout?: "SEASONS" | "PRESERVE";
   naming_profile?: NamingProfile | null;
   ai_fallback_enabled?: boolean;
+  ai_provider_version?: string;
+  ai_allow_external?: boolean;
   version: 2;
   min_video_bytes: number;
   folder_pipeline: RenamePipeline;

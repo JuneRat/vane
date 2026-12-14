@@ -109,6 +109,10 @@ pub struct OrganizerRuleConfig {
     pub naming_profile: Option<super::NamingProfile>,
     #[serde(skip_serializing_if = "is_false")]
     pub ai_fallback_enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ai_provider_version: Option<uuid::Uuid>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub ai_allow_external: bool,
 }
 
 impl Default for OrganizerRuleConfig {
@@ -178,6 +182,8 @@ impl Default for OrganizerRuleConfig {
             cleanup_mode: CleanupMode::Keep,
             naming_profile: None,
             ai_fallback_enabled: false,
+            ai_provider_version: None,
+            ai_allow_external: false,
         }
     }
 }

@@ -8,22 +8,30 @@ use vane_organizer::{
 };
 
 pub(super) async fn get_settings(State(state): State<Arc<AdminState>>) -> ApiResult<Json<Value>> {
-    let saved = settings::organizer_ai(&state.app.pool).await?;
-    let value = match saved {
-        Some((id, value)) => {
-            let cfg =
-                ProviderConfig::open(id, &value, &state.app.key).map_err(ApiError::internal)?;
-            json!({"version":id,"endpoint":cfg.endpoint,"model":cfg.model,"response_mode":cfg.response_mode,"api_key_configured":true})
-        }
-        None => {
-            json!({"version":null,"endpoint":"","model":"","response_mode":ResponseMode::default(),"api_key_configured":false})
-        }
-    };
+    let mut providers = Vec::new();
+    for (slot, id, value) in settings::ai_providers(&state.app.pool).await? {
+        let cfg = ProviderConfig::open(id, &value, &state.app.key).map_err(ApiError::internal)?;
+        providers.push(json!({"slot":slot,"version":id,"endpoint":cfg.endpoint,"model":cfg.model,"response_mode":cfg.response_mode,"local":cfg.local(),"api_key_configured":true}));
+    }
+    let mut value=providers.iter().find(|v|v["slot"]==1).cloned().unwrap_or_else(||json!({"slot":1,"version":null,"endpoint":"","model":"","response_mode":ResponseMode::default(),"api_key_configured":false}));
+    value["providers"] = Value::Array(providers);
     Ok(Json(value))
+}
+fn first_slot() -> u8 {
+    1
+}
+fn checked_slot(slot: u8) -> ApiResult<u8> {
+    if (1..=8).contains(&slot) {
+        Ok(slot)
+    } else {
+        Err(ApiError::bad_request("服务编号须为 1–8"))
+    }
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ProviderUpdate {
+    #[serde(default = "first_slot")]
+    slot: u8,
     expected_version: Option<Uuid>,
     endpoint: String,
     model: String,
@@ -32,18 +40,26 @@ pub(super) struct ProviderUpdate {
     response_mode: ResponseMode,
 }
 async fn prepare_settings(app: &App, body: ProviderUpdate) -> ApiResult<ProviderConfig> {
-    let stored = settings::organizer_ai(&app.pool).await?;
+    let stored = settings::ai_slot(&app.pool, checked_slot(body.slot)?).await?;
     if stored.as_ref().map(|s| s.0) != body.expected_version {
         return Err(ApiError::conflict("AI 接口设置已变化，请重新读取"));
     }
     let key = match body.api_key {
         Some(v) => v,
         None => match stored {
-            Some((id, value)) => ProviderConfig::open(id, &value, &app.key)
-                .map_err(ApiError::internal)?
-                .api_key
-                .expose()
-                .to_owned(),
+            Some((id, value)) => {
+                let saved =
+                    ProviderConfig::open(id, &value, &app.key).map_err(ApiError::internal)?;
+                if reqwest::Url::parse(&body.endpoint)
+                    .ok()
+                    .as_ref()
+                    .map(|url| url.as_str())
+                    != Some(saved.endpoint.as_str())
+                {
+                    return Err(ApiError::bad_request("更改接口地址后请重新输入密钥"));
+                }
+                saved.api_key.expose().to_owned()
+            }
             None => return Err(ApiError::bad_request("首次配置需要 API Key")),
         },
     };
@@ -57,11 +73,12 @@ pub(super) async fn put_settings(
     body: Result<Json<ProviderUpdate>, axum::extract::rejection::JsonRejection>,
 ) -> ApiResult<Json<Value>> {
     let Json(body) = body.map_err(|_| ApiError::bad_request("AI 接口设置格式错误"))?;
+    let slot = body.slot;
     let expected_version = body.expected_version;
     let cfg = prepare_settings(&state.app, body).await?;
     let id = Uuid::now_v7();
     let sealed = cfg.seal(id, &state.app.key).map_err(ApiError::internal)?;
-    if !settings::set_organizer_ai(&state.app.pool, expected_version, Some((id, sealed))).await? {
+    if !settings::set_ai_slot(&state.app.pool, slot, expected_version, Some((id, sealed))).await? {
         return Err(ApiError::conflict("AI 接口设置已变化，请重新读取"));
     }
     get_settings(State(state)).await
@@ -73,6 +90,7 @@ pub(super) async fn test_settings(
     body: Result<Json<ProviderUpdate>, axum::extract::rejection::JsonRejection>,
 ) -> ApiResult<Json<Value>> {
     let Json(body) = body.map_err(|_| ApiError::bad_request("AI 接口测试格式错误"))?;
+    let slot = body.slot;
     let expected_version = body.expected_version;
     let cfg = prepare_settings(&state.app, body).await?;
     let provider = ChatNamingProvider::new(cfg).map_err(ApiError::internal)?;
@@ -101,7 +119,7 @@ pub(super) async fn test_settings(
         *next = Some(now + Duration::from_secs(5));
     }
     let result = provider.test().await;
-    if settings::organizer_ai(&state.app.pool)
+    if settings::ai_slot(&state.app.pool, slot)
         .await?
         .as_ref()
         .map(|s| s.0)
@@ -117,13 +135,22 @@ pub(super) async fn test_settings(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ProviderDelete {
+    #[serde(default = "first_slot")]
+    slot: u8,
     expected_version: Option<Uuid>,
 }
 pub(super) async fn delete_settings(
     State(state): State<Arc<AdminState>>,
     Json(body): Json<ProviderDelete>,
 ) -> ApiResult<Json<Value>> {
-    if !settings::set_organizer_ai(&state.app.pool, body.expected_version, None).await? {
+    if !settings::set_ai_slot(
+        &state.app.pool,
+        checked_slot(body.slot)?,
+        body.expected_version,
+        None,
+    )
+    .await?
+    {
         return Err(ApiError::conflict("AI 接口设置已变化，请重新读取"));
     }
     get_settings(State(state)).await
@@ -143,18 +170,31 @@ pub(super) async fn enhance(app: &App, plan: &OrganizerPlan) -> ApiResult<Organi
         .naming_profile
         .as_ref()
         .ok_or_else(|| ApiError::internal("AI 命名方案缺失"))?;
-    let stored = settings::organizer_ai(&app.pool).await?;
+    let config = &plan.snapshot().config;
+    let stored = settings::ai_providers(&app.pool)
+        .await?
+        .into_iter()
+        .find(|(_, id, _)| Some(*id) == config.ai_provider_version);
     let mut next = plan.clone();
     let mut issues = plan.snapshot().naming_issues.clone();
-    if let Some((id, value)) = stored {
-        let provider = ChatNamingProvider::new(
-            ProviderConfig::open(id, &value, &app.key).map_err(ApiError::internal)?,
-        )
-        .map_err(ApiError::internal)?;
+    let mut reason = "provider_unconfigured";
+    let selected = if let Some((slot, id, value)) = stored {
+        let cfg = ProviderConfig::open(id, &value, &app.key).map_err(ApiError::internal)?;
+        if config.ai_allow_external || cfg.local() {
+            Some((slot, id, cfg))
+        } else {
+            reason = "provider_not_local";
+            None
+        }
+    } else {
+        None
+    };
+    if let Some((slot, id, cfg)) = selected {
+        let provider = ChatNamingProvider::new(cfg).map_err(ApiError::internal)?;
         let result = provider
             .suggest(profile, &groups, &plan.snapshot().naming_candidates)
             .await;
-        if settings::organizer_ai(&app.pool)
+        if settings::ai_slot(&app.pool, slot as u8)
             .await?
             .as_ref()
             .map(|s| s.0)
@@ -181,7 +221,7 @@ pub(super) async fn enhance(app: &App, plan: &OrganizerPlan) -> ApiResult<Organi
         }
     } else {
         for group in &groups {
-            issues.insert(group.source_id.clone(), "provider_unconfigured".into());
+            issues.insert(group.source_id.clone(), reason.into());
         }
     }
     for group in next.naming_groups() {

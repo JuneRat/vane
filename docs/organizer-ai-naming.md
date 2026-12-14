@@ -1,6 +1,6 @@
 # 整理命名方案与 AI 兜底
 
-日期：2026-12-12。当前增量实现的契约；真实接口验收与部署结果见[项目状态](status.md)。现有整理、字幕、远端写入与入库交接继续遵守[整理契约](inbox-organizer.md)。
+日期：2026-12-15。当前增量实现的契约；真实接口验收与部署结果见[项目状态](status.md)。现有整理、字幕、远端写入与入库交接继续遵守[整理契约](inbox-organizer.md)。
 
 ## 首版范围
 
@@ -47,9 +47,13 @@ AI 只提取输入名称中的字段，不具备网盘写能力。Vane 本地渲
 
 ## 接口配置与外部请求
 
-管理接口 `GET/PUT/DELETE /api/v1/settings/organizer-ai` 使用现有管理员认证、浏览器同源/CSRF 和 no-store。PUT 为 `{expected_version,endpoint,model,api_key,response_mode}`；DELETE 为 `{expected_version}`。配置 UUID 做 CAS；首次需要密钥，PUT 的 `api_key:null` 保留原密钥。GET 返回版本、地址、模型、`response_mode` 与 `api_key_configured`，不返回密钥。保存配置不发送测试请求。
+每条规则默认关闭 AI。启用后从服务列表选择一个具体配置版本，保存为 `ai_provider_version`。手动预演与显式重试只向该版本发送必要名称，定时检查和样本试跑不调用模型。首次使用旧规则、接口被删除或重新保存后，必须重新选择。未绑定或版本失效时记录 `provider_unconfigured`。接口离线、拒绝或缺少有效依据时保留待处理项，允许人工命名，不会改投其他服务。
 
-`endpoint` 是完整 Chat Completions 地址；仅支持 HTTP/HTTPS，不接受 URL 用户名、密码、查询串或片段。配置整体以现有主密钥加密，AAD 使用设置 UUID 与独立 `organizer_ai` 域，存于 `application_settings`；备份必须保留配套密钥。`verify-restore` 只读解密并验证该配置，错误密钥或设置 UUID 不接受，不创建 HTTP 客户端或发送测试请求。
+默认 `ai_allow_external=false`。仅本地模式允许回环 IP、IPv4 私网地址和 IPv6 唯一本地地址。其他地址返回 `provider_not_local`，不发送请求。域名、localhost 和 Docker 服务名需要显式允许外部服务并选择接口。容器内的回环地址指向容器自身，NAS 上的模型可填写可信局域网 IP。客户端禁用系统代理和 HTTP 重定向。地址限制只约束 Vane 的直接连接，管理员仍需确认所选服务不会向外转发数据。
+
+管理接口 `GET/PUT/DELETE /api/v1/settings/organizer-ai` 沿用管理员认证、同源校验和 no-store。GET 的 `providers` 列出已配置的服务，包括编号、版本、地址、模型、输出模式、`local` 和 `api_key_configured`，顶层字段展示服务 1。PUT 使用 `{slot,expected_version,endpoint,model,api_key,response_mode}`，DELETE 使用 `{slot,expected_version}`。服务编号为 1–8，省略时使用 1。各服务独立校验配置 UUID。首次配置或更换地址须输入密钥，同地址同版本可用 `api_key:null` 保留原密钥。保存不发送测试请求。
+
+`endpoint` 是完整 Chat Completions 地址；仅支持 HTTP/HTTPS，不接受 URL 用户名、密码、查询串或片段。配置整体以现有主密钥加密，AAD 使用设置 UUID 与独立 `organizer_ai` 域，存于 `application_settings` 的 `organizer_ai` 和 `organizer_ai_2` 至 `organizer_ai_8`；备份必须保留配套密钥。`verify-restore` 逐项只读解密并验证所有已配置服务，错误密钥或设置 UUID 不接受，不创建 HTTP 客户端或发送测试请求。
 
 `response_mode` 默认 `json_schema`，发送 `json_schema + strict:true`，保留嵌套 `anyOf`。管理员可以显式选择 `json_object`，仅发送 `response_format:{"type":"json_object"}`，并在系统提示中给出 JSON 要求、完整结构和示例。两种模式共用本地严格反序列化、字段/原文依据/模板/整组校验；不接受自由文本或 Markdown 包裹，不自动切换模式或重试。输出模式加密保存并纳入提示摘要。OpenAI 官方结构化输出支持嵌套 `anyOf`；兼容服务支持范围不能据此推断。DeepSeek 官方 JSON 模式要求明确 JSON 提示和示例，也说明可能出现空内容，Vane 将其结算为格式失败。官方依据见 [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs)、[DeepSeek JSON Output](https://api-docs.deepseek.com/guides/json_mode)。
 
