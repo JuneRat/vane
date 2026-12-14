@@ -79,8 +79,15 @@ impl ExecutionObserver for Runtime<'_> {
 fn request(j: &ExecutionJournal) -> Result<OrganizerWrite> {
     let file = |id: &str| FileId::new(id).map_err(|_| ExecutionError::BindingChanged);
     Ok(match j.current().ok_or(ExecutionError::NotFound)? {
-        ExecutionCommand::CreateDirectory { parent_id, name } => OrganizerWrite::CreateDirectory {
-            parent: file(parent_id)?,
+        ExecutionCommand::CreateDirectory {
+            parent_id,
+            parent_step,
+            name,
+        } => OrganizerWrite::CreateDirectory {
+            parent: file(match parent_step {
+                Some(i) => j.directory_id(*i)?,
+                None => parent_id,
+            })?,
             name: name.clone(),
         },
         ExecutionCommand::MoveFile {

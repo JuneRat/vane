@@ -186,7 +186,9 @@ impl ExecutionWriter<()> for Harness {
             let command = execution.journal().current().unwrap().clone();
             m.writes.push(command.clone());
             let created_id = match command {
-                ExecutionCommand::CreateDirectory { parent_id, name } => {
+                ExecutionCommand::CreateDirectory {
+                    parent_id, name, ..
+                } => {
                     assert!(
                         m.world
                             .insert(

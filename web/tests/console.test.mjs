@@ -1230,6 +1230,13 @@ test("organizer pipeline steps can be added reordered disabled deleted and reset
   await editor.getByText("ABP-123-C.mp4", { exact: true }).waitFor();
   assert.equal(requests[3].config.filename_pipeline.steps.at(-1).name, "分隔版本");
   assert.equal(requests[3].config.cleanup_mode, "DELETE");
+  for (const [label, layout] of [["剧集 / 动漫", "SEASONS"], ["原名直通", "PRESERVE"], ["轻度清洗", "PRESERVE"], ["电影多版本", undefined]]) {
+    await editor.getByRole("button", { name: label, exact: true }).click();
+    await editor.getByRole("button", { name: "样本即时试跑", exact: true }).click();
+    await editor.getByText("ABP-123-C.mp4", { exact: true }).waitFor();
+    assert.equal(requests.at(-1).config.layout, layout);
+    assert.equal(requests.at(-1).config.ai_fallback_enabled ?? false, false);
+  }
 });
 
 test("organizer KEEP execution confirms only selected items, persists cancel, resumes explicitly and shows audit", async (t) => {

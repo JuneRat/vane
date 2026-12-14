@@ -70,7 +70,11 @@ async fn offline_organizer_persisted_mkdir_receipt_recovers_without_claiming_or_
         )
         .await
         .unwrap();
-        let Some(ExecutionCommand::CreateDirectory { parent_id, name }) = stored.journal.current()
+        let Some(ExecutionCommand::CreateDirectory {
+            parent_id,
+            name,
+            parent_step: None,
+        }) = stored.journal.current()
         else {
             panic!("expected mkdir")
         };

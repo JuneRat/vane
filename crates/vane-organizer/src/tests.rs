@@ -910,3 +910,21 @@ fn movie_and_studio_presets_reserve_distinct_names() {
         );
     }
 }
+
+#[test]
+fn preserve_layout_keeps_same_named_videos_in_distinct_subdirectories() {
+    let config:OrganizerRuleConfig=serde_json::from_str(r#"{"layout":"PRESERVE","folder_pipeline":{"input":"DIRECTORY_NAME","steps":[]},"filename_pipeline":{"input":"VIDEO_STEM","steps":[]}}"#).unwrap();
+    let p = plan(
+        &[
+            ("Home", 0),
+            ("Home/A", 0),
+            ("Home/A/clip.mp4", BIG),
+            ("Home/B", 0),
+            ("Home/B/clip.mp4", BIG),
+        ],
+        config,
+    );
+    assert_eq!(p.items()[0].status(), ItemStatus::Ready);
+    assert_eq!(p.items()[0].files()[0].directories(), ["A"]);
+    assert_eq!(p.items()[0].files()[1].directories(), ["B"]);
+}

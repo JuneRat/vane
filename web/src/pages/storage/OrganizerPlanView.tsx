@@ -31,7 +31,7 @@ export function OrganizerPlanView({ plan, selection = false, busy = false, onExe
             <Badge tone={item.status === "READY" ? "good" : "warn"}>{organizerStatuses[item.status] || item.status}</Badge>
           </div>
           {item.folder_name && <p className="text-xs text-secondary wrap-anywhere">目标文件夹：<code>{item.folder_name}</code></p>}
-          {item.files.length > 0 && <ul className="space-y-1 text-xs text-secondary">{item.files.map((file) => <li key={file.source.file_id} className="wrap-anywhere"><code>{file.source.relative_path}</code> → <code>{file.target_name}</code>{file.subtitle && "（字幕）"}</li>)}</ul>}
+          {item.files.length > 0 && <ul className="space-y-1 text-xs text-secondary">{item.files.map((file) => <li key={file.source.file_id} className="wrap-anywhere"><code>{file.source.relative_path}</code> → <code>{[...(file.directories || []), file.target_name].join("/")}</code>{file.subtitle && "（字幕）"}</li>)}</ul>}
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
             <span>{keep ? "保留杂项和原目录" : `拟清理杂项 ${item.cleanup.filter((e) => !e.is_dir).length} 个文件、${item.cleanup.filter((e) => e.is_dir).length} 个目录${item.remove_source_dir ? "，并清理原下载目录" : "，保留原目录残留"}`}</span>
             {selection && item.status === "READY" && !supported(item.item_id) && <span className="text-warn">{organizerExecutionBlockReasons[plan.execution_block_reasons?.[item.item_id] || ""] || "当前项不满足执行条件，请检查文件类型、大小、SHA1 和名称冲突"}</span>}

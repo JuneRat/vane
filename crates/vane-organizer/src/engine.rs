@@ -3,9 +3,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use unicode_normalization::UnicodeNormalization;
 
 use super::{
-    CleanupMode, InputEntry, InputItem, ItemStatus, NamingInput, OrganizerError, OrganizerPlan,
-    OrganizerPreview, OrganizerRuleConfig, PipelineTarget, PlanBinding, PlanItem, PlanSnapshot,
-    PlannedFile,
+    CleanupMode, FolderLayout, InputEntry, InputItem, ItemStatus, NamingInput, OrganizerError,
+    OrganizerPlan, OrganizerPreview, OrganizerRuleConfig, PipelineTarget, PlanBinding, PlanItem,
+    PlanSnapshot, PlannedFile,
     config::valid_name,
     model::digest,
     pipeline::{CompiledPipeline, TraceCollector},
@@ -40,6 +40,13 @@ impl OrganizerEngine {
         config: OrganizerRuleConfig,
         extensions: &[String],
     ) -> Result<Self, OrganizerError> {
+        if config.layout == Some(FolderLayout::Preserve)
+            && (config.naming_profile.is_some() || config.ai_fallback_enabled)
+        {
+            return Err(OrganizerError::InvalidRule(
+                "preserved paths require local naming",
+            ));
+        }
         if let Some(profile) = &config.naming_profile {
             profile.validate()?;
         }
@@ -170,6 +177,13 @@ impl OrganizerEngine {
             naming_issues,
         };
         snapshot.normalize()?;
+        if self.config.layout == Some(FolderLayout::Preserve)
+            && !snapshot.naming_candidates.is_empty()
+        {
+            return Err(OrganizerError::InvalidSnapshot(
+                "preserved paths reject naming overrides",
+            ));
+        }
         let mut candidate_ids = HashSet::new();
         for candidate in &snapshot.naming_candidates {
             if !candidate_ids.insert(&candidate.file_id)
@@ -415,11 +429,50 @@ impl OrganizerEngine {
             return Err(ItemStatus::SkipAmbiguousFolder);
         }
         item.folder_name = Some(code.clone());
+        let paths = videos
+            .iter()
+            .zip(&parsed)
+            .map(|(video, name)| match self.config.layout {
+                None => Ok(Vec::new()),
+                Some(FolderLayout::Seasons) => {
+                    let (season, episode) = name
+                        .stem
+                        .rsplit_once(" - S")
+                        .and_then(|(_, s)| s.split_once('E'))
+                        .ok_or(ItemStatus::SkipUnmatched)?;
+                    if season.len() != 2
+                        || !(2..=4).contains(&episode.len())
+                        || !season
+                            .bytes()
+                            .chain(episode.bytes())
+                            .all(|b| b.is_ascii_digit())
+                    {
+                        return Err(ItemStatus::SkipUnmatched);
+                    }
+                    Ok(vec![format!("Season {season}")])
+                }
+                Some(FolderLayout::Preserve) => {
+                    let mut parts = video.relative_path.split('/');
+                    parts.next();
+                    parts.next_back();
+                    parts
+                        .map(|s| {
+                            if valid_name(s) {
+                                Ok(s.to_owned())
+                            } else {
+                                Err(ItemStatus::SkipInvalidName)
+                            }
+                        })
+                        .collect()
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let multi = videos.len() > 1;
         if multi
             && parsed
                 .iter()
-                .map(|p| collision_key(&p.stem))
+                .zip(&paths)
+                .map(|(p, path)| (collision_key(&path.join("/")), collision_key(&p.stem)))
                 .collect::<HashSet<_>>()
                 .len()
                 != videos.len()
@@ -432,7 +485,7 @@ impl OrganizerEngine {
             .filter(|e| !e.is_dir && is_subtitle(&e.name))
             .collect();
         let mut claimed = HashSet::new();
-        for (video, parsed) in videos.iter().zip(&parsed) {
+        for ((video, parsed), path) in videos.iter().zip(&parsed).zip(&paths) {
             let video_stem = &parsed.stem;
             let target_name = format!("{video_stem}.{}", extension(&video.name));
             if !valid_name(&target_name) {
@@ -440,6 +493,7 @@ impl OrganizerEngine {
             }
             item.files.push(PlannedFile {
                 source: (*video).clone(),
+                directories: path.clone(),
                 target_name,
                 subtitle: false,
             });
@@ -457,6 +511,7 @@ impl OrganizerEngine {
             let bound = if exact.is_empty()
                 && root.is_dir
                 && !multi
+                && self.config.layout != Some(FolderLayout::Preserve)
                 && subtitles.len() == 1
                 && !members.iter().any(|e| {
                     self.video(e)
@@ -477,18 +532,50 @@ impl OrganizerEngine {
                 }
                 item.files.push(PlannedFile {
                     source: sub.clone(),
+                    directories: path.clone(),
                     target_name,
                     subtitle: true,
                 });
             }
         }
         let mut names = HashSet::new();
-        if item
-            .files
-            .iter()
-            .any(|f| !names.insert(collision_key(&f.target_name)))
-        {
+        if item.files.iter().any(|f| {
+            !names.insert((
+                collision_key(&f.directories.join("/")),
+                collision_key(&f.target_name),
+            ))
+        }) {
             return Err(ItemStatus::SkipAmbiguousSubtitles);
+        }
+        let mut components = BTreeMap::new();
+        for f in &item.files {
+            let mut prefix = String::new();
+            for component in &f.directories {
+                prefix.push('/');
+                prefix.push_str(&collision_key(component));
+                if components
+                    .insert(prefix.clone(), component)
+                    .is_some_and(|previous| previous != component)
+                {
+                    return Err(ItemStatus::SkipFilenameConflict);
+                }
+            }
+        }
+        for f in &item.files {
+            for name in [&f.source.name, &f.target_name] {
+                let path = format!(
+                    "/{}",
+                    f.directories
+                        .iter()
+                        .chain([name])
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("/")
+                );
+                if components.contains_key(&collision_key(&path)) {
+                    return Err(ItemStatus::SkipFilenameConflict);
+                }
+            }
         }
         if root.is_dir && self.config.cleanup_mode != CleanupMode::Keep {
             item.cleanup = members

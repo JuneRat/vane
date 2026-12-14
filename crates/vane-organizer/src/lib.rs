@@ -44,7 +44,8 @@ pub use completion::{
     SyncTaskBinding,
 };
 pub use config::{
-    CleanupMode, NamingInput, OrganizerRuleConfig, RenameOperation, RenamePipeline, RenameStep,
+    CleanupMode, FolderLayout, NamingInput, OrganizerRuleConfig, RenameOperation, RenamePipeline,
+    RenameStep,
 };
 pub use disposition::{DispositionSnapshot, ExecutionDisposition};
 pub use engine::OrganizerEngine;

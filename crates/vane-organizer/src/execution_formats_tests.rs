@@ -97,7 +97,9 @@ fn apply(command: &ExecutionCommand, world: &mut ExecutionWorld) -> Option<Strin
         })
     };
     match command {
-        ExecutionCommand::CreateDirectory { parent_id, name } => {
+        ExecutionCommand::CreateDirectory {
+            parent_id, name, ..
+        } => {
             assert!(!occupied(parent_id, name, "900"));
             assert!(
                 world
@@ -350,4 +352,49 @@ fn multipart_video_and_subtitle_rename_dependencies_never_overwrite_another_sour
             ExecutionBlockReason::RenameCycle
         ))
     ));
+}
+
+#[test]
+fn seasons_reuse_verified_parent_and_restore_nested_receipts() {
+    let base = plan(
+        &[
+            "Show.2024.S1E2.mp4",
+            "Show.2024.S1E2.zh.srt",
+            "Show.2024.S2E1.mp4",
+        ],
+        vec![],
+    );
+    let config =
+        serde_json::from_str(include_str!("../../../web/src/pages/storage/series.json")).unwrap();
+    let p = OrganizerEngine::new(config)
+        .unwrap()
+        .plan(
+            base.snapshot().entries.clone(),
+            vec![],
+            base.snapshot().binding.clone(),
+        )
+        .unwrap();
+    let item = &p.items()[0];
+    assert_eq!(item.folder_name(), Some("Show (2024)"));
+    assert_eq!(item.files()[0].target_name(), "Show - S01E02.mp4");
+    let mut j = journal(&p).unwrap();
+    j.start(&j.snapshot().baseline.clone()).unwrap();
+    let mut id = 900;
+    while let Some(command) = j.current().cloned() {
+        j.dispatch().unwrap();
+        let created = matches!(command, ExecutionCommand::CreateDirectory { .. }).then(|| {
+            id += 1;
+            id.to_string()
+        });
+        j.receipt(created).unwrap();
+        j = ExecutionJournal::restore(&p, j.snapshot().clone()).unwrap();
+        j.observe_after(&j.expected(true).unwrap()).unwrap();
+    }
+    let w = j.expected(false).unwrap();
+    assert_eq!(w["902"].parent_id, "901");
+    assert_eq!(w["902"].name, "Season 01");
+    assert_eq!(w["100"].parent_id, "902");
+    assert_eq!(w["101"].parent_id, "902");
+    assert_eq!(w["102"].parent_id, "903");
+    assert_eq!(w["903"].name, "Season 02");
 }

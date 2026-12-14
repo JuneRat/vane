@@ -303,6 +303,8 @@ pub enum ItemStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlannedFile {
     pub(super) source: InputEntry,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) directories: Vec<String>,
     pub(super) target_name: String,
     pub(super) subtitle: bool,
 }
@@ -310,6 +312,9 @@ pub struct PlannedFile {
 impl PlannedFile {
     pub fn source(&self) -> &InputEntry {
         &self.source
+    }
+    pub fn directories(&self) -> &[String] {
+        &self.directories
     }
     pub fn target_name(&self) -> &str {
         &self.target_name

@@ -86,6 +86,8 @@ impl ExecutionFact {
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ExecutionCommand {
     CreateDirectory {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        parent_step: Option<usize>,
         parent_id: String,
         name: String,
     },
@@ -208,9 +210,28 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
         let directory_step = result.len();
         result.push(ExecutionCommand::CreateDirectory {
             parent_id: binding.target_dir_id.clone(),
+            parent_step: None,
             name: folder.into(),
         });
+        let mut children = BTreeMap::new();
+        let mut destinations = Vec::new();
         for file in item.files() {
+            let mut directory_step = directory_step;
+            for component in file.directories() {
+                directory_step =
+                    *children
+                        .entry((directory_step, component))
+                        .or_insert_with(|| {
+                            let index = result.len();
+                            result.push(ExecutionCommand::CreateDirectory {
+                                parent_id: binding.target_dir_id.clone(),
+                                parent_step: Some(directory_step),
+                                name: component.clone(),
+                            });
+                            index
+                        });
+            }
+            destinations.push(directory_step);
             let source = file.source();
             let ext = extension(&source.name);
             let supported = ext == extension(file.target_name())
@@ -248,7 +269,10 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
         let key = |name: &str| name.nfc().collect::<String>().to_lowercase();
         let mut original = BTreeMap::new();
         for (i, file) in item.files().iter().enumerate() {
-            if original.insert(key(&file.source().name), i).is_some() {
+            if original
+                .insert((destinations[i], key(&file.source().name)), i)
+                .is_some()
+            {
                 return Err(Error::UnsupportedExecution(
                     ExecutionBlockReason::SourceNameConflict,
                 ));
@@ -257,7 +281,7 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
         let mut dependencies = vec![Vec::new(); item.files().len()];
         let mut ready = BTreeSet::new();
         for (i, file) in item.files().iter().enumerate() {
-            if let Some(&other) = original.get(&key(file.target_name()))
+            if let Some(&other) = original.get(&(destinations[i], key(file.target_name())))
                 && other != i
             {
                 dependencies[other].push(i);
@@ -271,7 +295,7 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
             if file.source().name != file.target_name() {
                 result.push(ExecutionCommand::RenameFile {
                     file_id: file.source().file_id.clone(),
-                    directory_step,
+                    directory_step: destinations[i],
                     name: file.target_name().into(),
                 });
             }
@@ -647,7 +671,15 @@ impl ExecutionJournal {
                 break;
             }
             match command {
-                ExecutionCommand::CreateDirectory { parent_id, name } => {
+                ExecutionCommand::CreateDirectory {
+                    parent_id,
+                    parent_step,
+                    name,
+                } => {
+                    let parent_id = match parent_step {
+                        Some(index) => self.directory_id(*index)?.to_owned(),
+                        None => parent_id.clone(),
+                    };
                     let id = step
                         .created_id
                         .as_ref()

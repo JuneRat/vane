@@ -23,6 +23,13 @@ impl CleanupMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum FolderLayout {
+    Seasons,
+    Preserve,
+}
+
 /// A pipeline always receives a name without its extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -80,6 +87,8 @@ pub struct RenamePipeline {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OrganizerRuleConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<FolderLayout>,
     pub version: u8,
     pub min_video_bytes: u64,
     pub folder_pipeline: RenamePipeline,
@@ -149,6 +158,7 @@ impl Default for OrganizerRuleConfig {
                 input: NamingInput::MatchedSource,
                 steps: filename_steps,
             },
+            layout: None,
             folder_fallback_to_directory: true,
             cleanup_mode: CleanupMode::Keep,
             naming_profile: None,

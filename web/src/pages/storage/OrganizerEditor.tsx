@@ -1,3 +1,4 @@
+import series from "./series.json";
 import movie from "./movie.json";
 import studio from "./studio.json";
 import codeVersions from "./codeVersions.json";
@@ -94,16 +95,23 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
         )}
       </details>
       <h3 className="text-sm font-semibold text-ink">2 · 命名与入库</h3>
-      <p className="text-xs text-muted">选择预设会替换当前改名步骤。命名验收方案和 AI 开关保持不变。</p>
+      <p className="text-xs text-muted">切换预设会替换改名步骤。原名直通和轻度清洗保留子目录，并清空命名验收方案、关闭 AI。</p>
         <div className="flex flex-wrap gap-2">
           <Button type="button" size="sm" variant="secondary" onClick={() => {
             const preset = structuredClone(defaultOrganizerConfig);
-            changeConfig({ folder_pipeline: preset.folder_pipeline, filename_pipeline: preset.filename_pipeline, folder_fallback_to_directory: true });
+            changeConfig({ layout: undefined, folder_pipeline: preset.folder_pipeline, filename_pipeline: preset.filename_pipeline, folder_fallback_to_directory: true });
           }}>按编号整理</Button>
-          {([["电影多版本", movie], ["片商日期", studio], ["番号多版本", codeVersions]] as const).map(([label, preset]) =>
-            <Button key={label} type="button" size="sm" variant="secondary" onClick={() => changeConfig(structuredClone(preset) as Pick<OrganizerConfig, "folder_pipeline" | "filename_pipeline" | "folder_fallback_to_directory">)}>{label}</Button>)}
-          <Button type="button" size="sm" variant="ghost" onClick={() => changeConfig({ folder_pipeline: { input: "DIRECTORY_NAME", steps: [] }, filename_pipeline: { input: "VIDEO_STEM", steps: [] }, folder_fallback_to_directory: false })}>沿用目录名和视频名</Button>
+          {([["剧集 / 动漫", series], ["电影多版本", movie], ["片商日期", studio], ["番号多版本", codeVersions]] as const).map(([label, preset]) =>
+            <Button key={label} type="button" size="sm" variant="secondary" onClick={() => changeConfig({layout: undefined, ...structuredClone(preset) as Partial<OrganizerConfig>})}>{label}</Button>)}
+          <Button type="button" size="sm" variant="ghost" onClick={() => changeConfig({ layout: undefined, folder_pipeline: { input: "DIRECTORY_NAME", steps: [] }, filename_pipeline: { input: "VIDEO_STEM", steps: [] }, folder_fallback_to_directory: false })}>沿用目录名和视频名</Button>
+          {["原名直通", "轻度清洗"].map(label => <Button key={label} type="button" size="sm" variant="secondary" onClick={() => {
+            const steps = label === "轻度清洗" ? structuredClone(defaultOrganizerConfig.folder_pipeline.steps.slice(0, 1)) : [];
+            changeConfig({ layout: "PRESERVE", naming_profile: null, ai_fallback_enabled: false, folder_fallback_to_directory: false,
+              folder_pipeline: { input: "DIRECTORY_NAME", steps }, filename_pipeline: { input: "VIDEO_STEM", steps: structuredClone(steps) } });
+          }}>{label}</Button>)}
         </div>
+      {draft.config.layout === "PRESERVE" && <p className="text-xs text-muted">每个来源目录单独归档，裸视频跳过。短片请检查最小体积。</p>}
+      {draft.config.layout === "SEASONS" && <p className="text-xs text-muted">例如 Show.2024.S1E2.mkv → Show (2024)/Season 01/Show - S01E02.mkv</p>}
       <details onInvalidCapture={(e) => { e.currentTarget.open = true; }} className="space-y-3 rounded-lg border border-line p-3">
         <summary className="cursor-pointer text-sm font-medium text-ink">
           自定义改名规则 · 文件夹 {draft.config.folder_pipeline.steps.length} 步，视频 {draft.config.filename_pipeline.steps.length} 步
@@ -120,7 +128,7 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
         <summary className="cursor-pointer wrap-anywhere text-sm font-medium text-ink">
           命名验收 · {draft.config.naming_profile?.name || "未设置"} · AI 兜底{draft.config.ai_fallback_enabled ? "已开启" : "已关闭"}
         </summary>
-        <OrganizerNamingProfile config={draft.config} onChange={changeConfig} />
+        {draft.config.layout !== "PRESERVE" && <OrganizerNamingProfile config={draft.config} onChange={changeConfig} />}
       </details>
       <Switch label="整理完成后触发同步" description="归档成功后，通知匹配目标目录的同步任务入库" checked={draft.auto_trigger_sync} onChange={(v) => setDraft({ ...draft, auto_trigger_sync: v })} />
       <details>

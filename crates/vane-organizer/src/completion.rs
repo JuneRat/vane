@@ -59,7 +59,12 @@ impl ExecutionCompletion {
         }
         let mut directories = Vec::new();
         for (index, command) in journal.commands().iter().enumerate() {
-            if let ExecutionCommand::CreateDirectory { parent_id, name } = command {
+            if let ExecutionCommand::CreateDirectory {
+                parent_id,
+                parent_step: None,
+                name,
+            } = command
+            {
                 if parent_id != &snapshot.rule.target_dir_id {
                     return Err(OrganizerError::InvalidExecution("archive parent mismatch"));
                 }
