@@ -5,7 +5,7 @@ import {
   Field,
 } from "../../components/ui/FormControls";
 import { StickySaveBar } from "../../components/ui/StickySaveBar";
-import { numberDraft, numberValues } from "../../lib/forms";
+import { numberDraft, numberValue } from "../../lib/forms";
 import type { Account, Task } from "../../api";
 import { confirmAction } from "../../components/ui/ConfirmDialog";
 import { navigate } from "../../lib/router";
@@ -54,14 +54,22 @@ export function AccountEditor({
         onSubmit={(e) => {
           e.preventDefault();
           void act(async () => {
+            const initial = draft.baseline;
+            const patch: Record<string, string | number> = {};
+            if (v.name.trim() !== initial.name) patch.name = v.name.trim();
+            if (v.ip_scope !== initial.ip_scope) patch.ip_scope = v.ip_scope;
+            for (const [key, value] of Object.entries(v.limits)) {
+              const number = numberValue(value);
+              if (number !== Number(initial.limits[key])) patch[key] = number;
+            }
+            if (Object.keys(patch).length === 0) {
+              draft.reset(snapshot);
+              return;
+            }
             const saved = await call<Account>(
               `${base}/accounts/${account.id}`,
               "PATCH",
-              {
-                name: v.name.trim(),
-                ip_scope: v.ip_scope,
-                ...numberValues(v.limits),
-              },
+              patch,
             );
             draft.reset({
               name: saved.name,

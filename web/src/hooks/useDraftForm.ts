@@ -7,6 +7,7 @@ export function useDraftForm<T>(snapshot: T) {
   const observed = JSON.stringify(snapshot);
   const [state, setState] = useState({
     observed,
+    baseline: snapshot,
     value: snapshot,
     dirty: false,
   });
@@ -15,10 +16,11 @@ export function useDraftForm<T>(snapshot: T) {
     setState({
       ...state,
       observed,
-      ...(!state.dirty ? { value: snapshot } : {}),
+      ...(!state.dirty ? { baseline: snapshot, value: snapshot } : {}),
     });
   }
   return {
+    baseline: state.baseline,
     value: state.value,
     dirty: state.dirty,
     set: (value: T) => {
@@ -28,7 +30,7 @@ export function useDraftForm<T>(snapshot: T) {
     reset: (value: T) => {
       // Saving and navigating may happen before React commits the next render.
       guard.current = false;
-      setState((previous) => ({ ...previous, value, dirty: false }));
+      setState((previous) => ({ ...previous, baseline: value, value, dirty: false }));
     },
   };
 }

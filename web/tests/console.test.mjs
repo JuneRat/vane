@@ -2585,6 +2585,40 @@ test("overview keeps summary actions alongside alerts and opens filtered run his
   assert.equal(await status.inputValue(), "");
 });
 
+test("account edits preserve concurrent quota changes and reset the draft baseline", async (t) => {
+  const writes = [];
+  const current = account("acct", "主 115");
+  const page = await consolePage(t, { handle(req) {
+    if (new URL(req.url()).pathname !== "/api/v1/accounts/acct") return;
+    if (req.method() === "PATCH") {
+      const body = req.postDataJSON();
+      writes.push(body);
+      const { name, ip_scope, ...limits } = body;
+      current.name = name ?? current.name;
+      current.ip_scope = ip_scope ?? current.ip_scope;
+      Object.assign(current.limits, limits);
+    }
+    return { json: current };
+  } });
+  await go(page, "storage/sources/acct?tab=settings");
+  await page.getByLabel("账号名称").fill("新名称");
+  current.name = "外部更新";
+  current.limits.qpm = 45;
+  await page.evaluate(() => window.dispatchEvent(new Event("vane:refresh")));
+  await page.getByRole("heading", { name: "外部更新" }).waitFor();
+  const save = page.getByRole("button", { name: "保存设置" }).first();
+  await save.click();
+  await page.getByRole("heading", { name: "新名称" }).waitFor();
+  assert.deepEqual(writes, [{ name: "新名称" }]);
+  await page.getByText("缓存隔离、配额与冷却参数").click();
+  const qpm = page.getByLabel("每分钟取链上限");
+  assert.equal(await qpm.inputValue(), "45");
+  await qpm.fill("30");
+  await save.click();
+  await page.getByText("有未保存的更改").waitFor({ state: "hidden" });
+  assert.deepEqual(writes, [{ name: "新名称" }, { qpm: 30 }]);
+});
+
 test("account alerts and detail tabs use the storage workspace and preserve history", async (t) => {
   const page = await consolePage(t, {extra: {
     "/api/v1/overview": {alerts:[{kind:"reauth_required",entity_type:"account",entity_id:"acct",entity_name:"主 115",count:"1"}]},
