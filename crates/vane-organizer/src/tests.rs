@@ -861,3 +861,52 @@ fn web_code_versions_preserves_plain_original_and_groups_tags() {
     );
     assert_ne!(duplicate.items()[0].status(), ItemStatus::Ready);
 }
+
+#[test]
+fn movie_and_studio_presets_reserve_distinct_names() {
+    let movie: OrganizerRuleConfig =
+        serde_json::from_str(include_str!("../../../web/src/pages/storage/movie.json")).unwrap();
+    let studio: OrganizerRuleConfig =
+        serde_json::from_str(include_str!("../../../web/src/pages/storage/studio.json")).unwrap();
+    for (config, name, folder, target) in [
+        (
+            &movie,
+            "The.Original.2014.Original.mp4",
+            "The Original (2014)",
+            "The Original (2014).mp4",
+        ),
+        (
+            &movie,
+            "1917 (2019) - 2160p DV-pt1.mkv",
+            "1917 (2019)",
+            "1917 (2019) - 2160p DV-pt1.mkv",
+        ),
+        (
+            &movie,
+            "Film.2024.CD02.mkv",
+            "Film (2024)",
+            "Film (2024)-pt2.mkv",
+        ),
+        (
+            &studio,
+            "Studio.2025.01.01.The.Title.mp4",
+            "Studio",
+            "Studio - 2025-01-01 - The Title.mp4",
+        ),
+    ] {
+        let p = plan(&[(name, BIG)], config.clone());
+        let item = &p.items()[0];
+        assert_eq!(item.status(), ItemStatus::Ready, "{name}");
+        assert_eq!(item.folder_name(), Some(folder));
+        assert_eq!(item.files()[0].target_name(), target);
+    }
+    for (config, name) in [
+        (movie, "Film.2024.Unknown.mp4"),
+        (studio, "Studio.2025.13.01.Title.mp4"),
+    ] {
+        assert_ne!(
+            plan(&[(name, BIG)], config).items()[0].status(),
+            ItemStatus::Ready
+        );
+    }
+}

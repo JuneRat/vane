@@ -1,0 +1,75 @@
+{
+  "folder_pipeline": {
+    "input": "VIDEO_STEM",
+    "steps": [
+      {
+        "name": "整理空格与点号",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "[._ ]+",
+          "replacement": " ",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
+        "name": "识别片名与年份",
+        "enabled": true,
+        "operation": {
+          "kind": "EXTRACT",
+          "pattern": "(?i)^(.+?) (?:\\()?((?:18|19|20)[0-9]{2})\\)?(?: |-|$)",
+          "replacement": "$1 ($2)"
+        }
+      }
+    ]
+  },
+  "filename_pipeline": {
+    "input": "VIDEO_STEM",
+    "steps": [
+      {
+        "name": "整理空格与点号",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "[._ ]+",
+          "replacement": " ",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
+        "name": "统一分片",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "(?i)[ -]+(?:pt|part|cd)[ -]?0*([1-9][0-9]?)$",
+          "replacement": "-pt$1",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
+        "name": "提取版本信息",
+        "enabled": true,
+        "operation": {
+          "kind": "EXTRACT",
+          "pattern": "(?i)^(.+?) (?:\\()?((?:18|19|20)[0-9]{2})\\)?(?:[ -]+Original)?(?:[ -]+((?:(?:Extended|Theatrical|Directors Cut|Unrated|IMAX|Remastered|2160p|1080p|720p|4K|DV|HDR10\\+?|HDR|Remux|WEB-DL|BluRay|DualAudio) ?)+))?(-pt[0-9]+)?$",
+          "replacement": "$1 ($2) - $3$4"
+        }
+      },
+      {
+        "name": "无版本时省略分隔符",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": " - (-pt[0-9]+)?$",
+          "replacement": "$1",
+          "replace_all": true,
+          "require_match": false
+        }
+      }
+    ]
+  },
+  "folder_fallback_to_directory": false
+}

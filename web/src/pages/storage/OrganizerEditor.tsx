@@ -1,3 +1,5 @@
+import movie from "./movie.json";
+import studio from "./studio.json";
 import codeVersions from "./codeVersions.json";
 import { useState } from "react";
 import type { Account, Call } from "../../api";
@@ -98,7 +100,8 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
             const preset = structuredClone(defaultOrganizerConfig);
             changeConfig({ folder_pipeline: preset.folder_pipeline, filename_pipeline: preset.filename_pipeline, folder_fallback_to_directory: true });
           }}>按编号整理</Button>
-          <Button type="button" size="sm" variant="secondary" onClick={() => changeConfig(structuredClone(codeVersions) as Pick<OrganizerConfig, "folder_pipeline" | "filename_pipeline" | "folder_fallback_to_directory">)}>番号多版本</Button>
+          {([["电影多版本", movie], ["片商日期", studio], ["番号多版本", codeVersions]] as const).map(([label, preset]) =>
+            <Button key={label} type="button" size="sm" variant="secondary" onClick={() => changeConfig(structuredClone(preset) as Pick<OrganizerConfig, "folder_pipeline" | "filename_pipeline" | "folder_fallback_to_directory">)}>{label}</Button>)}
           <Button type="button" size="sm" variant="ghost" onClick={() => changeConfig({ folder_pipeline: { input: "DIRECTORY_NAME", steps: [] }, filename_pipeline: { input: "VIDEO_STEM", steps: [] }, folder_fallback_to_directory: false })}>沿用目录名和视频名</Button>
         </div>
       <details onInvalidCapture={(e) => { e.currentTarget.open = true; }} className="space-y-3 rounded-lg border border-line p-3">
