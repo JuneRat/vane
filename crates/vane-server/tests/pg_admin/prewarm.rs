@@ -743,10 +743,99 @@ async fn manual_prewarm_is_durable_serialized_and_preserves_disabled_schedule() 
     .await;
 }
 
+mod admission {
+    use vane_core::ids::MediaServerId;
+    use vane_media::{
+        MediaServer,
+        control::{ControlError, MediaControl, MediaPermit, VideoQuery},
+        metadata::Page,
+    };
+
+    // Pause inside admit, after the service has taken its binding or ownership snapshot.
+    pub struct Gate<'a> {
+        pub client: &'a dyn MediaControl,
+        pub skip_read: std::sync::atomic::AtomicBool,
+        pub waiting: tokio::sync::Notify,
+        pub resume: tokio::sync::Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl MediaControl for Gate<'_> {
+        async fn admit(&self, server: MediaServerId) -> Result<MediaPermit, ControlError> {
+            if !self
+                .skip_read
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+            {
+                self.waiting.notify_one();
+                self.resume.notified().await;
+            }
+            self.client.admit(server).await
+        }
+
+        async fn videos(
+            &self,
+            permit: &MediaPermit,
+            server: &MediaServer,
+            query: &VideoQuery,
+        ) -> Result<Page, ControlError> {
+            self.client.videos(permit, server, query).await
+        }
+
+        async fn item(
+            &self,
+            _: &MediaPermit,
+            _: &MediaServer,
+            _: &str,
+        ) -> Result<Page, ControlError> {
+            panic!("unexpected confirmation request")
+        }
+
+        async fn probe(
+            &self,
+            _: &MediaPermit,
+            _: &MediaServer,
+            _: &str,
+            _: &str,
+        ) -> Result<(), ControlError> {
+            panic!("unexpected probe")
+        }
+
+        async fn refresh(
+            &self,
+            _: &MediaPermit,
+            _: &MediaServer,
+            _: Option<&str>,
+        ) -> Result<time::OffsetDateTime, ControlError> {
+            panic!("unexpected refresh")
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl vane_media::prewarm::PrewarmEnvironment for Gate<'_> {
+        async fn resources(
+            &self,
+            _: vane_core::ids::AccountId,
+            _: Option<&vane_core::ids::PlayKey>,
+        ) -> Result<vane_media::prewarm::ResourceState, vane_media::prewarm::EnvironmentError>
+        {
+            Ok(vane_media::prewarm::ResourceState::Ready)
+        }
+
+        fn play_ref(
+            &self,
+            source: &vane_media::metadata::Source,
+        ) -> Option<vane_core::strm::PlayRef> {
+            vane_core::strm::parse_p_path(source.path()?.strip_prefix("http://vane.lan:19798")?)
+                .ok()
+        }
+
+        fn schedule_refresh(&self, _: vane_core::ids::TaskId) {}
+    }
+}
+
 #[tokio::test]
 #[ignore]
 async fn prewarm_rechecks_configuration_after_waiting_for_read_or_probe_admission() {
-    use vane_media::control::MediaControl;
     event_cases::with_event_database(|pool| async move {
         for phase in ["read", "probe", "automatic"] {
             let changes: &[&str] = if phase == "read" {
@@ -783,61 +872,32 @@ async fn prewarm_rechecks_configuration_after_waiting_for_read_or_probe_admissio
                     .and(path("/Items"))
                     .respond_with(
                         ResponseTemplate::new(200)
-                            .set_body_json(json!({"Items":[item(&fx.root(),false)]}))
-                            .set_delay(Duration::from_millis(500)),
+                            .set_body_json(json!({"Items":[item(&fx.root(),false)]})),
                     )
                     .expect(if phase == "read" { 0 } else { 1 })
                     .mount(&up)
                     .await;
-                Mock::given(method("POST"))
-                    .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
-                    .expect(0)
-                    .mount(&up)
-                    .await;
-                let mut held = if phase == "read" {
-                    Some(app.media_control.admit(server).await.unwrap())
-                } else {
-                    None
+                let gate = admission::Gate {
+                    client: app.media_control.as_ref(),
+                    skip_read: AtomicBool::new(phase != "read"),
+                    waiting: Default::default(),
+                    resume: Default::default(),
                 };
-                let a = app.clone();
-                let handle = tokio::spawn(async move {
-                    if phase=="automatic" { worker::targeted_step(&a,task).await }
-                    else { worker::step(&a, task).await }
-                });
-                if phase != "read" {
-                    assert!(
-                        until(
-                            || async { !up.received_requests().await.unwrap().is_empty() },
-                            Duration::from_secs(3)
-                        )
-                        .await
-                    );
-                    // Enqueue ahead of the probe while its list request still holds admission.
-                    held = Some(
-                        tokio::time::timeout(
-                            Duration::from_secs(3),
-                            app.media_control.admit(server),
-                        )
-                        .await
-                        .unwrap()
-                        .unwrap(),
-                    );
-                } else {
-                    let key = vane_db::lock_key(LockDomain::Prewarm, task.as_uuid());
-                    assert!(
-                        until(
-                            || async {
-                                // Observe without taking the worker's try-lock.
-                                sqlx::query_scalar::<_, bool>(
-                                    "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND granted AND objsubid=1 AND ((classid::bigint << 32) | objid::bigint)=$1 AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))"
-                                ).bind(key).fetch_one(&pool).await.unwrap()
-                            },
-                            Duration::from_secs(3)
-                        )
-                        .await
-                    );
-                }
-                assert!(!handle.is_finished());
+                let store = vane_db::PgPrewarmStore::new(pool.clone(), app.key.clone());
+                let registry = vane_db::PgMediaRegistry::new(pool.clone(), app.key.clone());
+                let service = vane_media::prewarm::PrewarmService::new(
+                    &store, &registry, &gate, &gate,
+                );
+                let work = async {
+                    if phase == "automatic" { service.automatic(task).await }
+                    else { service.scheduled(task).await }
+                };
+                tokio::pin!(work);
+                tokio::select! {
+                    result = &mut work => panic!("{phase}/{change} finished before admission: {result:?}"),
+                    _ = gate.waiting.notified() => (),
+                    _ = tokio::time::sleep(Duration::from_secs(3)) => panic!("{phase}/{change} admission timeout"),
+                };
                 match change {
                     "generation" => settings(app, &uri, 10).await,
                     "prewarm" => {
@@ -883,10 +943,9 @@ async fn prewarm_rechecks_configuration_after_waiting_for_read_or_probe_admissio
                         assert_eq!(code, 200, "{body}");
                     }
                 }
-                drop(held);
-                tokio::time::timeout(Duration::from_secs(3), handle)
+                gate.resume.notify_one();
+                tokio::time::timeout(Duration::from_secs(3), work)
                     .await
-                    .unwrap()
                     .unwrap()
                     .unwrap();
                 assert_eq!(
