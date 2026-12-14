@@ -124,7 +124,6 @@ pub struct SyncTask {
     path_policy: PathPolicy,
     fsync_files: bool,
     sync_options: crate::sync_options::SyncOptions,
-    cron_expr: Option<Box<str>>,
     incremental_cron_expr: Option<Box<str>>,
     enabled: bool,
     retired_at: Option<OffsetDateTime>,
@@ -155,10 +154,7 @@ pub struct SyncTaskParams {
     pub fsync_files: bool,
     /// Task-specific filters and metadata download switches.
     pub sync_options: crate::sync_options::SyncOptions,
-    /// Cron expression for full scans, if scheduled.
-    pub cron_expr: Option<String>,
-    /// Cron expression for incremental runs (`[Phase 2]`, P2-1.3), if
-    /// scheduled; same normalisation and length rule as `cron_expr`.
+    /// Optional incremental schedule.
     pub incremental_cron_expr: Option<String>,
     /// Whether the scheduler may run it.
     pub enabled: bool,
@@ -167,10 +163,10 @@ pub struct SyncTaskParams {
 /// Validate an optional cron column: blank clears, otherwise at most 64
 /// characters (the `VARCHAR(64)` column). Field-level normalisation
 /// (5-field → 6-field) happens at the Admin API entry point.
-fn checked_cron(field: &str, raw: Option<&str>) -> Result<Option<Box<str>>, LibraryInvariantError> {
+fn checked_incremental_cron(raw: Option<&str>) -> Result<Option<Box<str>>, LibraryInvariantError> {
     match raw.map(str::trim).filter(|c| !c.is_empty()) {
         None => Ok(None),
-        Some(c) if c.len() > 64 => Err(fail(format!("{field} must be at most 64 characters"))),
+        Some(c) if c.len() > 64 => Err(fail("incremental_cron_expr must be at most 64 characters")),
         Some(c) => Ok(Some(c.to_owned().into_boxed_str())),
     }
 }
@@ -197,7 +193,6 @@ impl SyncTaskParams {
             path_policy: PathPolicy::default(),
             fsync_files: false,
             sync_options: crate::sync_options::SyncOptions::default(),
-            cron_expr: None,
             incremental_cron_expr: None,
             enabled: true,
         }
@@ -266,9 +261,7 @@ impl SyncTask {
         if p.soft_delete_scans == 0 {
             return Err(fail("soft_delete_scans must be >= 1"));
         }
-        let cron_expr = checked_cron("cron_expr", p.cron_expr.as_deref())?;
-        let incremental_cron_expr =
-            checked_cron("incremental_cron_expr", p.incremental_cron_expr.as_deref())?;
+        let incremental_cron_expr = checked_incremental_cron(p.incremental_cron_expr.as_deref())?;
         Ok(Self {
             id: p.id,
             name: p.name.trim().to_owned(),
@@ -281,7 +274,6 @@ impl SyncTask {
             path_policy: p.path_policy,
             fsync_files: p.fsync_files,
             sync_options: p.sync_options,
-            cron_expr,
             incremental_cron_expr,
             enabled: p.enabled,
             retired_at,
@@ -352,11 +344,6 @@ impl SyncTask {
     /// Inclusion policy for this task, retained for the entire run.
     pub fn sync_options(&self) -> &crate::sync_options::SyncOptions {
         &self.sync_options
-    }
-    /// Cron expression for full scans, if any.
-    #[must_use]
-    pub fn cron_expr(&self) -> Option<&str> {
-        self.cron_expr.as_deref()
     }
     /// Cron expression for incremental runs, if any.
     #[must_use]
@@ -658,7 +645,7 @@ mod tests {
         .unwrap();
         assert_eq!(t.soft_delete_scans(), 2);
         assert_eq!(t.delete_budget(), DeleteBudget::DEFAULT);
-        assert!(!t.fsync_files() && t.enabled() && t.cron_expr().is_none());
+        assert!(!t.fsync_files() && t.enabled());
         assert!(t.incremental_cron_expr().is_none());
         assert_eq!(t.path_policy().max_component_bytes(), 240);
         // nested under an existing root
@@ -725,7 +712,6 @@ mod tests {
             path_policy: PathPolicy::new(240).unwrap(),
             fsync_files: false,
             sync_options: Default::default(),
-            cron_expr: None,
             incremental_cron_expr: None,
             enabled: true,
         };
@@ -749,32 +735,29 @@ mod tests {
             ..base_params.clone()
         };
         assert!(SyncTask::rehydrate(bad_scans).is_err());
-        // Both cron columns share one rule: blank clears, trim, ≤ 64 chars.
-        let with_crons = SyncTaskParams {
-            cron_expr: Some("  0 */30 * * * *  ".into()),
+        let blank_schedule = SyncTaskParams {
             incremental_cron_expr: Some("   ".into()),
             ..base_params.clone()
         };
-        let t = SyncTask::rehydrate(with_crons).unwrap();
-        assert_eq!(t.cron_expr(), Some("0 */30 * * * *"));
+        let t = SyncTask::rehydrate(blank_schedule).unwrap();
         assert_eq!(t.incremental_cron_expr(), None, "blank clears");
+        let trimmed = SyncTaskParams {
+            incremental_cron_expr: Some("  0 */30 * * * *  ".into()),
+            ..base_params.clone()
+        };
+        assert_eq!(
+            SyncTask::rehydrate(trimmed)
+                .unwrap()
+                .incremental_cron_expr(),
+            Some("0 */30 * * * *")
+        );
         let sixty_five = "x".repeat(65);
         let too_long = SyncTaskParams {
             incremental_cron_expr: Some(sixty_five),
-            ..base_params.clone()
+            ..base_params
         };
         let err = SyncTask::rehydrate(too_long).unwrap_err();
         assert!(err.to_string().contains("incremental_cron_expr"));
-        let longest = SyncTaskParams {
-            incremental_cron_expr: Some("0 0 3 1 1 * 2027".repeat(2)), // 32 chars
-            ..base_params
-        };
-        assert_eq!(
-            SyncTask::rehydrate(longest)
-                .unwrap()
-                .incremental_cron_expr(),
-            Some("0 0 3 1 1 * 20270 0 3 1 1 * 2027")
-        );
     }
 
     #[test]

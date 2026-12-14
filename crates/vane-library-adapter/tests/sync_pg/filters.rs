@@ -19,7 +19,6 @@ pub(super) fn configured(t: &SyncTask, options: SyncOptionsParams) -> SyncTask {
         path_policy: t.path_policy(),
         fsync_files: t.fsync_files(),
         sync_options: SyncOptions::new(options).unwrap(),
-        cron_expr: None,
         incremental_cron_expr: t.incremental_cron_expr().map(str::to_owned),
         enabled: t.enabled(),
     })

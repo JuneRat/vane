@@ -1612,7 +1612,6 @@ async fn disabled_tasks_refuse_to_run_unless_forced() {
         path_policy: vane_core::path::PathPolicy::default(),
         fsync_files: false,
         sync_options: Default::default(),
-        cron_expr: None,
         incremental_cron_expr: None,
         enabled: false,
     })

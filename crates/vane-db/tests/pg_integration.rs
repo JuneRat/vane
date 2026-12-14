@@ -978,7 +978,6 @@ async fn incremental_watermark_only_moves_forward() {
         row.last_run_seq, 0,
         "watermark advance never touches last_run_seq"
     );
-    assert_eq!(row.cron_expr, None);
     // A config `update` (PATCH path) leaves the watermark alone.
     let renamed = SyncTask::rehydrate(SyncTaskParams {
         name: format!("renamed-{}", tag()),
@@ -1015,7 +1014,6 @@ fn task_params_of(t: &SyncTask) -> SyncTaskParams {
         path_policy: t.path_policy(),
         fsync_files: t.fsync_files(),
         sync_options: t.sync_options().clone(),
-        cron_expr: t.cron_expr().map(str::to_owned),
         incremental_cron_expr: t.incremental_cron_expr().map(str::to_owned),
         enabled: t.enabled(),
     }
@@ -1029,23 +1027,20 @@ async fn incremental_cron_expr_round_trips_through_task_crud() {
     let a = account(&pool, &key).await;
     let base = task_for(&a, &format!("/mnt/ic-{}", tag()));
     let scheduled = SyncTask::rehydrate(SyncTaskParams {
-        cron_expr: Some("0 0 3 * * *".into()),
         incremental_cron_expr: Some("*/10 * * * * *".into()),
         ..task_params_of(&base)
     })
     .unwrap();
     let row = sync_tasks::insert(&pool, &scheduled).await.unwrap();
     assert_eq!(row.incremental_cron_expr.as_deref(), Some("*/10 * * * * *"));
-    assert_eq!(row.cron_expr.as_deref(), Some("0 0 3 * * *"));
     let got = sync_tasks::get(&pool, scheduled.id())
         .await
         .unwrap()
         .unwrap();
     assert_eq!(got.incremental_cron_expr(), Some("*/10 * * * * *"));
-    assert_eq!(got.cron_expr(), Some("0 0 3 * * *"));
 
     // `update` (PATCH without ownership change) changes the incremental
-    // schedule alone and keeps the full-scan schedule.
+    // schedule alone.
     let rescheduled = SyncTask::rehydrate(SyncTaskParams {
         incremental_cron_expr: Some("0 */5 * * * *".into()),
         ..task_params_of(&got)
@@ -1057,7 +1052,6 @@ async fn incremental_cron_expr_round_trips_through_task_crud() {
         .unwrap()
         .unwrap();
     assert_eq!(got.incremental_cron_expr(), Some("0 */5 * * * *"));
-    assert_eq!(got.cron_expr(), Some("0 0 3 * * *"), "untouched");
 
     // `update_all` (ownership change path) persists a clear.
     let cleared = SyncTask::rehydrate(SyncTaskParams {
@@ -1071,29 +1065,11 @@ async fn incremental_cron_expr_round_trips_through_task_crud() {
         .unwrap()
         .unwrap();
     assert_eq!(got.incremental_cron_expr(), None);
-    assert_eq!(got.cron_expr(), Some("0 0 3 * * *"));
 
-    // Both schedules show up in the account listing.
+    // Clearing the schedule keeps the task in the account listing.
     let listed = sync_tasks::list_for_account(&pool, a.id()).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id(), scheduled.id());
-
-    // Leave no scheduled task behind: sibling suites assert the database-wide
-    // cron-cache count.
-    let unscheduled = SyncTask::rehydrate(SyncTaskParams {
-        cron_expr: None,
-        ..task_params_of(&got)
-    })
-    .unwrap();
-    assert!(sync_tasks::update(&pool, &unscheduled).await.unwrap());
-    assert_eq!(
-        sync_tasks::get_row(&pool, scheduled.id())
-            .await
-            .unwrap()
-            .unwrap()
-            .cron_expr,
-        None
-    );
 }
 
 #[tokio::test]

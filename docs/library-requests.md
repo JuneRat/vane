@@ -87,7 +87,7 @@ Content-Type: application/json
 
 ## 增量 cron 持久受理（R4 第三批）
 
-`incremental_cron_expr` 继续采用 UTC、5/6/7 段语法，5 段补秒位；完整扫描 cron 仍禁止。调度器只受理请求，统一 library worker 负责运行、等待、取消与结算。`source=cron` 与单层目录轮转的 `scheduled` 独立，固定为任务根、`scope=subtree`、`actions=upsert`、INCREMENTAL；不携带 manual 选项，不能强制运行停用任务或取得清理资格。控制台显示“增量定时”，管理查询和 CLI `requests` 命令可直接查看、等待及取消。
+`incremental_cron_expr` 继续采用 UTC、5/6/7 段语法，5 段补秒位；完整扫描只能手动选择目录执行。任务接口拒绝非空的 `cron_expr`，省略、空白或 `null` 均不影响增量计划，响应中的该字段固定为 `null`。媒体预热的独立计划不受影响。调度器只受理请求，统一 library worker 负责运行、等待、取消与结算。`source=cron` 与单层目录轮转的 `scheduled` 独立，固定为任务根、`scope=subtree`、`actions=upsert`、INCREMENTAL；不携带 manual 选项，不能强制运行停用任务或取得清理资格。控制台显示“增量定时”，管理查询和 CLI `requests` 命令可直接查看、等待及取消。
 
 调度使用任务调度代次、`library_cron_cursors` 和请求的 `cron_trigger`。管理响应中的 `cron` 触发元数据包含 `generation`、规范化 `expression` 和 UTC Unix 秒 `due_at`；幂等键由调度代次和原到期时间派生，唯一性限定在任务内。受检构造、读取和恢复核验均验证触发时间属于该表达式、键匹配、根身份、来源和动作策略。
 

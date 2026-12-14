@@ -134,7 +134,6 @@ function TaskCreateForm({
         ...settings,
         ...taskSettingsValues(v),
         name: v.name.trim(),
-        cron_expr: null,
         incremental_cron_expr: v.incremental_cron_expr || null,
         account_id,
         remote_root_id,
@@ -349,7 +348,6 @@ function TaskEditForm({
               ...settings,
               ...taskSettingsValues(v),
               name: v.name.trim(),
-              cron_expr: null,
               incremental_cron_expr: v.incremental_cron_expr || null,
               ...(canMove
                 ? {

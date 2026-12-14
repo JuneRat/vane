@@ -1789,10 +1789,25 @@ async fn full_cron_is_rejected_and_legacy_values_never_dispatch() {
             .execute(&pool)
             .await
             .unwrap();
+        let (status, snapshot) = admin_call(
+            app.clone(),
+            "GET",
+            &format!("/api/v1/sync-tasks/{id}"),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(snapshot.get("cron_expr"), Some(&serde_json::Value::Null));
         let scheduler = Scheduler::new(app.clone(), SchedulerConfig::default());
         scheduler.tick().await;
-        tokio::time::sleep(Duration::from_millis(1200)).await;
-        scheduler.tick().await;
+        let cursors: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM library_cron_cursors WHERE task_id=$1")
+                .bind(task.as_uuid())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(cursors, 0);
         assert!(
             sync_runs::list_for_task(&pool, task, 5)
                 .await
@@ -1886,7 +1901,6 @@ async fn incremental_cron_is_independent_and_watermark_is_read_only() {
             .unwrap()
             .unwrap();
         assert_eq!(row.incremental_cron_expr.as_deref(), Some("0 */15 * * * *"));
-        assert_eq!(row.cron_expr, None);
 
         let (t, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
         let patch = |body: serde_json::Value| {
@@ -1913,7 +1927,7 @@ async fn incremental_cron_is_independent_and_watermark_is_read_only() {
             .await
         };
 
-        // The familiar 5-field form normalises exactly like `cron_expr`, and a
+        // Five-field input gains a seconds field, and a
         // fresh task reports a NULL watermark (never a 1970 epoch).
         let (status, task) =
             patch(serde_json::json!({ "incremental_cron_expr": "*/10 * * * *" })).await;
@@ -1954,7 +1968,6 @@ async fn incremental_cron_is_independent_and_watermark_is_read_only() {
             row.incremental_cron_expr, None,
             "cleared in the database too"
         );
-        assert_eq!(row.cron_expr, None);
         assert_eq!(row.incremental_watermark, None);
 
         // The watermark is advanced only by its dedicated statement and then shows

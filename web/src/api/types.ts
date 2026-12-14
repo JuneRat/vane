@@ -41,7 +41,7 @@ export type Task = {
   remote_root_path: string;
   local_root: string;
   enabled: boolean;
-  cron_expr: string | null;
+  cron_expr: null;
   incremental_cron_expr: string | null;
   incremental_watermark: string | null;
   delete_budget: { video: Thresholds; meta: Thresholds };

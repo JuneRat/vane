@@ -69,8 +69,8 @@ pub(super) struct SyncTaskOut {
     pub(super) max_component_bytes: usize,
     pub(super) fsync_files: bool,
     pub(super) sync_options: vane_library::sync_options::SyncOptionsParams,
-    pub(super) cron_expr: Option<String>,
-    /// Incremental-run schedule (P2-1.3); normalised like `cron_expr`.
+    /// Full scans are manual. Keep the JSON null for existing clients.
+    pub(super) cron_expr: (),
     pub(super) incremental_cron_expr: Option<String>,
     pub(super) enabled: bool,
     #[serde(with = "time::serde::rfc3339::option")]
@@ -113,7 +113,7 @@ pub(super) fn task_snapshot(
         max_component_bytes: task.max_component_bytes(),
         fsync_files: task.fsync_files(),
         sync_options: task.sync_options().params().clone(),
-        cron_expr: task.cron_expr().map(str::to_owned),
+        cron_expr: (),
         incremental_cron_expr: task.incremental_cron_expr().map(str::to_owned),
         enabled: task.enabled(),
         retired_at: task.retired_at(),
@@ -132,11 +132,9 @@ pub(super) struct SyncTaskFields {
     pub(super) max_component_bytes: Option<u32>,
     pub(super) fsync_files: Option<bool>,
     pub(super) sync_options: Option<vane_library::sync_options::SyncOptionsParams>,
-    /// Absent = keep, `null` = clear, a string = validate and store
-    /// normalised (5-field expressions get the seconds field prefixed).
-    #[serde(default, deserialize_with = "double_option")]
-    pub(super) cron_expr: Option<Option<String>>,
-    /// Same semantics as `cron_expr`, same normalisation (P2-1.3 schedule).
+    /// Accept null or blank from existing clients. Reject full schedules.
+    pub(super) cron_expr: Option<String>,
+    /// Omitted keeps the current schedule, null clears it.
     #[serde(default, deserialize_with = "double_option")]
     pub(super) incremental_cron_expr: Option<Option<String>>,
     pub(super) enabled: Option<bool>,
@@ -228,11 +226,7 @@ fn apply_fields(mut params: SyncTaskParams, fields: SyncTaskFields) -> ApiResult
         params.sync_options = vane_library::sync_options::SyncOptions::new(options)
             .map_err(|e| ApiError::bad_request(e.to_string()))?;
     }
-    if fields
-        .cron_expr
-        .flatten()
-        .is_some_and(|raw| !raw.trim().is_empty())
-    {
+    if fields.cron_expr.is_some_and(|raw| !raw.trim().is_empty()) {
         return Err(ApiError::bad_request(
             "全量扫描只能手动选择目录执行，不能配置 cron_expr",
         ));
@@ -410,7 +404,6 @@ pub(super) async fn task_patch_locked(
         path_policy: current.path_policy(),
         fsync_files: current.fsync_files(),
         sync_options: current.sync_options().clone(),
-        cron_expr: None,
         incremental_cron_expr: current.incremental_cron_expr().map(str::to_owned),
         enabled: current.enabled(),
     };

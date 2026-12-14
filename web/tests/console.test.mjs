@@ -638,6 +638,8 @@ test("opening custom filters leaves the task unsaved until explicit creation", a
   await page.getByRole("status").filter({ hasText: "同步任务已创建" }).waitFor();
   assert.equal(created.length, 1);
   assert.equal(created[0].name, "Movies");
+  assert.equal(Object.hasOwn(created[0], "cron_expr"), false);
+  assert.equal(created[0].incremental_cron_expr, null);
   assert.equal(created[0].remote_root_path, "/Movies");
   assert.equal(created[0].remote_root_id, "9007199254740993");
   assert.deepEqual(created[0].sync_options.exclude_dirs, ["Extras"]);

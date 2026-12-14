@@ -11,42 +11,15 @@ use crate::{
     rows::SyncTaskRow,
 };
 
-const COLUMNS: &str = "id, name, account_id, remote_root_id, remote_root_path, local_root, last_run_seq, delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files, sync_options, cron_expr, enabled, incremental_watermark, incremental_cron_expr, retired_at";
+const COLUMNS: &str = "id, name, account_id, remote_root_id, remote_root_path, local_root, last_run_seq, delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files, sync_options, enabled, incremental_watermark, incremental_cron_expr, retired_at";
 
 /// Insert a task. The caller must already hold the account's task-level lock if
 /// it is mutating an existing task; for inserts the unique indexes are the guard.
 /// `incremental_watermark` starts `NULL` and is advanced only by
 /// [`update_incremental_watermark`].
 pub async fn insert(pool: &PgPool, task: &SyncTask) -> Result<SyncTaskRow> {
-    if task.retired_at().is_some() {
-        return Err(DbError::invariant(
-            "retired task cannot be inserted as active",
-        ));
-    }
-    sqlx::query_as::<_, SyncTaskRow>(&format!(
-        "INSERT INTO sync_tasks (id, name, account_id, remote_root_id, remote_root_path, local_root,
-                                 delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files,
-                                 cron_expr, enabled, incremental_cron_expr, sync_options)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-         RETURNING {COLUMNS}"
-    ))
-    .bind(task.id().as_uuid())
-    .bind(task.name())
-    .bind(task.account_id().as_uuid())
-    .bind(task.remote_root_id().as_str())
-    .bind(task.remote_root_path().as_str())
-    .bind(task.local_root().as_str())
-    .bind(DeleteBudgetJson::from_budget(task.delete_budget()).to_value())
-    .bind(i32::try_from(task.soft_delete_scans()).map_err(|_| DbError::invariant("soft_delete_scans exceeds i32"))?)
-    .bind(i32::try_from(task.max_component_bytes()).map_err(|_| DbError::invariant("max_component_bytes exceeds i32"))?)
-    .bind(task.fsync_files())
-    .bind(task.cron_expr())
-    .bind(task.enabled())
-    .bind(task.incremental_cron_expr())
-    .bind(serde_json::to_value(task.sync_options().params())?)
-    .fetch_one(pool)
-    .await
-    .map_err(Into::into)
+    let mut conn = pool.acquire().await?;
+    insert_in_tx(&mut conn, task).await
 }
 
 /// Insert a task inside the caller's root-registry transaction.
@@ -59,8 +32,8 @@ pub async fn insert_in_tx(conn: &mut PgConnection, task: &SyncTask) -> Result<Sy
     sqlx::query_as::<_, SyncTaskRow>(&format!(
         "INSERT INTO sync_tasks (id, name, account_id, remote_root_id, remote_root_path, local_root,
                                  delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files,
-                                 cron_expr, enabled, incremental_cron_expr, sync_options)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                                 enabled, incremental_cron_expr, sync_options)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          RETURNING {COLUMNS}"
     ))
     .bind(task.id().as_uuid())
@@ -73,7 +46,6 @@ pub async fn insert_in_tx(conn: &mut PgConnection, task: &SyncTask) -> Result<Sy
     .bind(i32::try_from(task.soft_delete_scans()).map_err(|_| DbError::invariant("soft_delete_scans exceeds i32"))?)
     .bind(i32::try_from(task.max_component_bytes()).map_err(|_| DbError::invariant("max_component_bytes exceeds i32"))?)
     .bind(task.fsync_files())
-    .bind(task.cron_expr())
     .bind(task.enabled())
     .bind(task.incremental_cron_expr())
     .bind(serde_json::to_value(task.sync_options().params())?)
@@ -89,17 +61,22 @@ pub async fn insert_in_tx(conn: &mut PgConnection, task: &SyncTask) -> Result<Sy
 pub async fn update(pool: &PgPool, task: &SyncTask) -> Result<bool> {
     let n = sqlx::query(
         "UPDATE sync_tasks SET name = $2, delete_budget_config = $3, soft_delete_scans = $4,
-                               max_component_bytes = $5, fsync_files = $6, cron_expr = $7, enabled = $8,
-                               incremental_cron_expr = $9, sync_options = $10, updated_at = NOW()
+                               max_component_bytes = $5, fsync_files = $6, enabled = $7,
+                               incremental_cron_expr = $8, sync_options = $9, updated_at = NOW()
          WHERE id = $1 AND retired_at IS NULL",
     )
     .bind(task.id().as_uuid())
     .bind(task.name())
     .bind(DeleteBudgetJson::from_budget(task.delete_budget()).to_value())
-    .bind(i32::try_from(task.soft_delete_scans()).map_err(|_| DbError::invariant("soft_delete_scans exceeds i32"))?)
-    .bind(i32::try_from(task.max_component_bytes()).map_err(|_| DbError::invariant("max_component_bytes exceeds i32"))?)
+    .bind(
+        i32::try_from(task.soft_delete_scans())
+            .map_err(|_| DbError::invariant("soft_delete_scans exceeds i32"))?,
+    )
+    .bind(
+        i32::try_from(task.max_component_bytes())
+            .map_err(|_| DbError::invariant("max_component_bytes exceeds i32"))?,
+    )
     .bind(task.fsync_files())
-    .bind(task.cron_expr())
     .bind(task.enabled())
     .bind(task.incremental_cron_expr())
     .bind(serde_json::to_value(task.sync_options().params())?)
@@ -114,31 +91,8 @@ pub async fn update(pool: &PgPool, task: &SyncTask) -> Result<bool> {
 /// legitimate while the task has no records (Admin API enforces `has_records`
 /// → 409); `last_run_seq` and `incremental_watermark` are never written here.
 pub async fn update_all(pool: &PgPool, task: &SyncTask) -> Result<bool> {
-    let n = sqlx::query(
-        "UPDATE sync_tasks SET name = $2, account_id = $3, remote_root_id = $4, remote_root_path = $5,
-                                local_root = $6, delete_budget_config = $7, soft_delete_scans = $8,
-                                max_component_bytes = $9, fsync_files = $10, cron_expr = $11, enabled = $12,
-                                incremental_cron_expr = $13, sync_options = $14, updated_at = NOW()
-         WHERE id = $1 AND retired_at IS NULL",
-    )
-    .bind(task.id().as_uuid())
-    .bind(task.name())
-    .bind(task.account_id().as_uuid())
-    .bind(task.remote_root_id().as_str())
-    .bind(task.remote_root_path().as_str())
-    .bind(task.local_root().as_str())
-    .bind(DeleteBudgetJson::from_budget(task.delete_budget()).to_value())
-    .bind(i32::try_from(task.soft_delete_scans()).map_err(|_| DbError::invariant("soft_delete_scans exceeds i32"))?)
-    .bind(i32::try_from(task.max_component_bytes()).map_err(|_| DbError::invariant("max_component_bytes exceeds i32"))?)
-    .bind(task.fsync_files())
-    .bind(task.cron_expr())
-    .bind(task.enabled())
-    .bind(task.incremental_cron_expr())
-    .bind(serde_json::to_value(task.sync_options().params())?)
-    .execute(pool)
-    .await?
-    .rows_affected();
-    Ok(n > 0)
+    let mut conn = pool.acquire().await?;
+    update_all_in_tx(&mut conn, task).await
 }
 
 /// Persist all ownership fields inside the caller's root-registry transaction.
@@ -146,8 +100,8 @@ pub async fn update_all_in_tx(conn: &mut PgConnection, task: &SyncTask) -> Resul
     let n = sqlx::query(
         "UPDATE sync_tasks SET name = $2, account_id = $3, remote_root_id = $4, remote_root_path = $5,
                                 local_root = $6, delete_budget_config = $7, soft_delete_scans = $8,
-                                max_component_bytes = $9, fsync_files = $10, cron_expr = $11, enabled = $12,
-                                incremental_cron_expr = $13, sync_options = $14, updated_at = NOW()
+                                max_component_bytes = $9, fsync_files = $10, enabled = $11,
+                                incremental_cron_expr = $12, sync_options = $13, updated_at = NOW()
          WHERE id = $1 AND retired_at IS NULL",
     )
     .bind(task.id().as_uuid())
@@ -160,7 +114,6 @@ pub async fn update_all_in_tx(conn: &mut PgConnection, task: &SyncTask) -> Resul
     .bind(i32::try_from(task.soft_delete_scans()).map_err(|_| DbError::invariant("soft_delete_scans exceeds i32"))?)
     .bind(i32::try_from(task.max_component_bytes()).map_err(|_| DbError::invariant("max_component_bytes exceeds i32"))?)
     .bind(task.fsync_files())
-    .bind(task.cron_expr())
     .bind(task.enabled())
     .bind(task.incremental_cron_expr())
     .bind(serde_json::to_value(task.sync_options().params())?)

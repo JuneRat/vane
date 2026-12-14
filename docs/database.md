@@ -16,6 +16,8 @@
 
 media_files 保存当前受管身份、远端与本地路径、强指纹、状态、row_version 和最近确认。旧 missing_scans 与 last_missing_run_seq 已删除，缺失进度只在 library_missing 中保存并引用 library_cleanup_observations 的有效观察。管理 API 与控制台不再展示旧连续缺失扫描字段。
 
+基线中的 `sync_tasks.cron_expr` 保留为闲置列，任务仓储不读写它，已有值不参与调度。有效任务计划仅使用 [incremental_cron_expr](library-requests.md#增量-cron-持久受理r4-第三批)。
+
 ## 事务与恢复不变量
 
 - 一请求一逻辑运行，同 UUID、固定目标和配置代次；不同请求不得借用暂停运行。

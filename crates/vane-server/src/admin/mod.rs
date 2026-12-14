@@ -896,17 +896,6 @@ mod tests {
             fields: SyncTaskFields,
         }
         let absent: Only = serde_json::from_str("{}").unwrap();
-        assert_eq!(
-            absent.fields.cron_expr, None,
-            "absent keeps the current value"
-        );
-        let cleared: Only = serde_json::from_str(r#"{"cron_expr": null}"#).unwrap();
-        assert_eq!(cleared.fields.cron_expr, Some(None), "null clears");
-        let set: Only = serde_json::from_str(r#"{"cron_expr": "0 5 * * * *"}"#).unwrap();
-        assert_eq!(set.fields.cron_expr, Some(Some("0 5 * * * *".to_owned())));
-        // The incremental schedule follows the same three-state contract and
-        // is independent of the full-scan schedule.
-        let absent: Only = serde_json::from_str("{}").unwrap();
         assert_eq!(absent.fields.incremental_cron_expr, None);
         let only_full: Only = serde_json::from_str(r#"{"cron_expr": null}"#).unwrap();
         assert_eq!(only_full.fields.incremental_cron_expr, None, "independent");

@@ -229,13 +229,9 @@ pub struct SyncTaskRow {
     pub max_component_bytes: i32,
     pub fsync_files: bool,
     pub sync_options: serde_json::Value,
-    pub cron_expr: Option<String>,
     pub enabled: bool,
-    /// Newest `user_utime` seen by a finished incremental run, NULL until the
-    /// first one (`[0002 迁移新增]`).
+    /// Newest user_utime seen by a finished incremental run.
     pub incremental_watermark: Option<OffsetDateTime>,
-    /// Schedule for incremental runs, normalised like `cron_expr`
-    /// (`[0002 迁移新增]`).
     pub incremental_cron_expr: Option<String>,
 }
 
@@ -264,7 +260,6 @@ impl TryFrom<SyncTaskRow> for SyncTask {
                 sync_options: vane_library::sync_options::SyncOptions::new(
                     serde_json::from_value(r.sync_options)?,
                 )?,
-                cron_expr: r.cron_expr,
                 incremental_cron_expr: r.incremental_cron_expr,
                 enabled: r.enabled,
             },
@@ -549,7 +544,6 @@ mod tests {
             max_component_bytes: 240,
             fsync_files: false,
             sync_options: serde_json::json!({}),
-            cron_expr: None,
             enabled: true,
             incremental_watermark: Some(OffsetDateTime::UNIX_EPOCH),
             incremental_cron_expr: None,
