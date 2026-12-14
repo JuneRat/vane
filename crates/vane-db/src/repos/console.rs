@@ -60,7 +60,8 @@ pub async fn task_summaries(
     task: Option<Uuid>,
 ) -> Result<HashMap<Uuid, serde_json::Value>> {
     let rows: Vec<(Uuid,serde_json::Value)> = sqlx::query_as("WITH files AS (
-        SELECT task_id,COUNT(*) FILTER(WHERE status IN ('CONFLICT_CREATE','CONFLICT_MOVE')) AS conflicts FROM media_files WHERE ($1::uuid IS NULL OR task_id=$1) GROUP BY task_id
+        SELECT task_id,COUNT(*) AS conflicts FROM media_files
+        WHERE status IN ('CONFLICT_CREATE','CONFLICT_MOVE') AND ($1::uuid IS NULL OR task_id=$1) GROUP BY task_id
     ), pending AS (SELECT task_id,COUNT(*) AS count FROM pending_deletes WHERE resolution='PENDING' AND ($1::uuid IS NULL OR task_id=$1) GROUP BY task_id),
     bindings AS (
         SELECT b.task_id,COUNT(*) AS count,
@@ -72,7 +73,7 @@ pub async fn task_summaries(
     prewarm_q AS (SELECT task_id,COUNT(*) AS pending FROM prewarm_targets WHERE ($1::uuid IS NULL OR task_id=$1) GROUP BY task_id),
     active AS (SELECT DISTINCT ON(task_id) task_id,jsonb_build_object('id',id,'run_seq',run_seq,'mode',mode,'status',status,'cancel_requested',cancel_requested,'started_at',started_at) AS run
         FROM sync_runs WHERE status IN ('RUNNING','PAUSED_COOLDOWN') AND ($1::uuid IS NULL OR task_id=$1) ORDER BY task_id,started_at DESC,id DESC)
-    SELECT t.id,jsonb_build_object('has_records',f.task_id IS NOT NULL OR EXISTS(SELECT 1 FROM sync_runs r WHERE r.task_id=t.id) OR p.task_id IS NOT NULL,
+    SELECT t.id,jsonb_build_object('has_records',(SELECT m.id FROM media_files m WHERE m.task_id=t.id ORDER BY m.id LIMIT 1) IS NOT NULL OR EXISTS(SELECT 1 FROM sync_runs r WHERE r.task_id=t.id) OR p.task_id IS NOT NULL,
         'active_run',a.run,'server_count',COALESCE(b.count,0)::text,'bound_servers',COALESCE(b.servers,'[]'::jsonb),
         'conflict_count',COALESCE(f.conflicts,0)::text,'pending_delete_count',COALESCE(p.count,0)::text,
         'events_pending',COALESCE(j.pending,0)::text,'events_needs_review',COALESCE(j.review,0)::text,
