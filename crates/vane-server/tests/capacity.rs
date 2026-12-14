@@ -113,7 +113,13 @@ async fn capacity_core_worker() {
     let c: Config = serde_json::from_slice(&std::fs::read(config).unwrap()).unwrap();
     let app = boot(&c).await;
     let admin = TcpListener::bind(&c.admin).await.unwrap();
-    let admin_job = serve(admin, vane_server::admin::router(app.clone())).await;
+    let admin_job = serve(
+        admin,
+        vane_server::admin::router(app.clone()).layer(axum::middleware::from_fn(
+            vane_server::capacity_timing::measure,
+        )),
+    )
+    .await;
     let control = TcpListener::bind(&c.control).await.unwrap();
     let queue =
         vane_library_adapter::Debouncer::new(Duration::from_secs(3600), Arc::new(QueueProbe));
@@ -122,7 +128,12 @@ async fn capacity_core_worker() {
     let task = c.task;
     let dispatch_app = app.clone();
     let stage_app = app.clone();
-    let router = axum::Router::new().route("/queue/{count}", axum::routing::post(move |axum::extract::Path(count): axum::extract::Path<usize>| {
+    let schedule = Arc::new(tokio::sync::Notify::new());
+    let signal = schedule.clone();
+    let router = axum::Router::new().route("/schedule", axum::routing::post(move || async move {
+        signal.notify_one();
+        axum::http::StatusCode::ACCEPTED
+    })).route("/queue/{count}", axum::routing::post(move |axum::extract::Path(count): axum::extract::Path<usize>| {
         let queue = sample_queue.clone();
         async move {
             assert!([1000, 10_000, 100_000].contains(&count));
@@ -154,14 +165,23 @@ async fn capacity_core_worker() {
     }));
     let control_job = serve(control, router).await;
     let (shutdown, rx) = tokio::sync::watch::channel(false);
-    let prewarm = (!c.full_window).then(|| vane_server::prewarm::spawn(app.clone(), rx));
+    let mut scheduler = None;
+    let prewarm = (!c.full_window).then(|| vane_server::prewarm::spawn(app.clone(), rx.clone()));
     // The parent uses an owned sentinel instead of signals to preserve shutdown checks.
     while !c.root.join("stop").exists() {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::select! {
+            _ = schedule.notified(), if scheduler.is_none() => {
+                scheduler = Some(vane_server::Scheduler::spawn(app.clone(), Default::default(), rx.clone()));
+            }
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+        }
     }
     if let Some(prewarm) = prewarm {
         shutdown.send(true).unwrap();
         let _ = prewarm.await;
+    }
+    if let Some(job) = scheduler {
+        job.await.unwrap();
     }
     admin_job.abort();
     control_job.abort();

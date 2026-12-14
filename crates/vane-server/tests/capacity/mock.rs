@@ -12,6 +12,7 @@ use std::{
 
 #[derive(Default)]
 pub struct Calls {
+    pub flat: AtomicU64,
     pub lists: AtomicU64,
     pub links: AtomicU64,
     pub permissions: AtomicU64,
@@ -20,7 +21,7 @@ pub struct Calls {
 }
 impl Calls {
     pub fn snapshot(&self) -> Value {
-        json!({"lists":self.lists.load(Ordering::Relaxed),"links":self.links.load(Ordering::Relaxed),
+        json!({"flat": self.flat.load(Ordering::Relaxed), "lists":self.lists.load(Ordering::Relaxed),"links":self.links.load(Ordering::Relaxed),
             "permissions":self.permissions.load(Ordering::Relaxed),"probes":self.probes.load(Ordering::Relaxed),"refreshes":self.refreshes.load(Ordering::Relaxed)})
     }
 }
@@ -55,6 +56,19 @@ async fn files(
         .and_then(|x| x.parse::<usize>().ok())
         .unwrap_or(1000)
         .min(1000);
+    if cid == "9"
+        && limit > 1
+        && q.get("show_dir").is_some_and(|v| v == "0")
+        && q.get("cur").is_some_and(|v| v == "0")
+    {
+        s.calls.flat.fetch_add(1, Ordering::Relaxed);
+        // The static fixture has no arrivals since the stored watermark.
+        let end = (offset + limit).min(s.data.videos);
+        let entries: Vec<_> = (offset..end).map(|i| s.data.entry(i, 0)).collect();
+        return Json(
+            json!({"state":true,"code":0,"count":s.data.videos,"path":[{"cid":"0","name":""},{"cid":"9","name":"Library"}],"data":entries}),
+        );
+    }
     let (chain, total, entries) = match cid {
         "10" | "20" => {
             let name = if cid == "10" { "Inbox" } else { "Archive" };
@@ -144,4 +158,27 @@ async fn refresh(State(s): State<MockState>) -> StatusCode {
     s.calls.refreshes.fetch_add(1, Ordering::Relaxed);
     tokio::time::sleep(s.delay).await;
     StatusCode::NO_CONTENT
+}
+
+#[tokio::test]
+async fn root_ancestry_does_not_count_as_incremental_work() {
+    let s = MockState {
+        data: Arc::new(dataset::Dataset::new(1000, PathBuf::from("/library"))),
+        calls: Arc::default(),
+        delay: Duration::ZERO,
+    };
+    for (limit, count) in [("1", 0), ("100", 1)] {
+        let query = [
+            ("cid", "9"),
+            ("cur", "0"),
+            ("show_dir", "0"),
+            ("limit", limit),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let Json(body) = files(State(s.clone()), Query(query)).await;
+        assert_eq!(body["path"][1]["cid"], "9");
+        assert_eq!(s.calls.flat.load(Ordering::Relaxed), count);
+    }
 }

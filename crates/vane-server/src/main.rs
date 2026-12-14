@@ -510,7 +510,16 @@ async fn run_proxy(cli: ConfigLayer) -> ExitCode {
     for addr in [cfg.proxy_listen] {
         let proxy = proxy.clone();
         if let Err(e) = bind(addr, shutdown_rx.clone(), &mut servers, move |port| {
-            proxy.proxy_router(port)
+            let router = proxy.proxy_router(port);
+            #[cfg(feature = "capacity-tests")]
+            if addr.ip().is_loopback()
+                && std::env::var("VANE_CAPACITY_TIMING").as_deref() == Ok("1")
+            {
+                return router.layer(axum::middleware::from_fn(
+                    vane_server::capacity_timing::measure,
+                ));
+            }
+            router
         })
         .await
         {

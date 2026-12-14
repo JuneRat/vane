@@ -862,6 +862,8 @@ impl LinkResolver for RemoteLinkResolver {
 }
 impl RemoteLinkResolver {
     async fn resolve_inner(&self, req: ResolveRequest<'_>) -> Result<ResolvedLink, ResolveError> {
+        #[cfg(feature = "capacity-tests")]
+        let start = std::time::Instant::now();
         let wire = ResolveWire {
             version: 2,
             driver: req.driver.as_str().into(),
@@ -880,6 +882,8 @@ impl RemoteLinkResolver {
             .send()
             .await
             .map_err(|_| ResolveError::Upstream("core unavailable".into()))?;
+        #[cfg(feature = "capacity-tests")]
+        crate::capacity_timing::rpc(start, response.headers());
         match response.status().as_u16() {
             200 => {
                 let link: LinkWire = read_json(response)

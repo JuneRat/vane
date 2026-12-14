@@ -204,6 +204,7 @@ fn rss(ids: &[u32]) -> Vec<u64> {
 }
 #[derive(Serialize, Clone)]
 struct Sample {
+    stages_us: Option<vane_server::capacity_timing::Stages>,
     round: usize,
     session: usize,
     kind: &'static str,
@@ -258,6 +259,10 @@ async fn play_sample(
         .header("range", format!("bytes={}-", round * 1024 * 1024))
         .send()
         .await;
+    let stages_us = response
+        .as_ref()
+        .ok()
+        .and_then(|r| vane_server::capacity_timing::read(r.headers()));
     let (status, valid_location) = match response {
         Ok(r) => (
             r.status().as_u16(),
@@ -270,9 +275,10 @@ async fn play_sample(
     };
     let end = tokio::time::Instant::now();
     Sample {
+        stages_us,
         round,
         session,
-        kind: if round % 5 == 0 {
+        kind: if round.is_multiple_of(5) {
             "cold_or_reresolve"
         } else {
             "seek"
@@ -355,6 +361,7 @@ async fn start(c: &Config, path: &Path, tokens: &[String], n: usize) -> (Childre
                 ])
                 .env_clear()
                 .env("VANE_SIDECAR_TOKEN", token)
+                .env("VANE_CAPACITY_TIMING", "1")
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
@@ -436,6 +443,67 @@ async fn monitor(
     samples
 }
 
+fn interference(pair: &[Value; 2], field: &str) -> Value {
+    let baseline = pair[0][field]["p95_ms"].as_f64().unwrap();
+    let actual = pair[1][field]["p95_ms"].as_f64().unwrap();
+    let allowed = (baseline * 0.2).max(50.0);
+    json!({"baseline_ms":baseline,"background_ms":actual,"allowed_increase_ms":allowed,"passed":actual<=baseline+allowed})
+}
+
+#[test]
+fn scheduled_short_window_failure_is_independent_of_full_window() {
+    let pair = [
+        json!({"latency":{"p95_ms":300},"short_latency":{"p95_ms":200}}),
+        json!({"latency":{"p95_ms":360},"short_latency":{"p95_ms":251}}),
+    ];
+    assert_eq!(interference(&pair, "latency")["passed"], true);
+    assert_eq!(interference(&pair, "short_latency")["passed"], false);
+}
+
+async fn completed_cron(pool: &sqlx::PgPool, ids: &[uuid::Uuid]) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM library_requests r
+        JOIN sync_runs s ON s.id=r.id AND s.task_id=r.task_id
+        WHERE r.id=ANY($1) AND r.status='succeeded'
+        AND s.mode='INCREMENTAL' AND s.status='COMPLETED'",
+    )
+    .bind(ids)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn configure_schedules(client: &Client, c: &Config, pool: &sqlx::PgPool) {
+    let task = format!("/api/v1/sync-tasks/{}", c.task);
+    vane_db::repos::sync_tasks::update_incremental_watermark(
+        pool,
+        c.task,
+        time::OffsetDateTime::now_utc(),
+    )
+    .await
+    .unwrap();
+    let (status, body) = http(
+        client,
+        c,
+        Method::PATCH,
+        &task,
+        Some(json!({"incremental_cron_expr":"*/10 * * * * *"})),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = http(
+        client,
+        c,
+        Method::PUT,
+        &format!("{task}/prewarm"),
+        Some(
+            json!({"enabled":true,"cron_expr":"*/10 * * * * *","interval_secs":10,"max_items":100}),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+}
+
 pub async fn run(
     c: &Config,
     path: &Path,
@@ -454,6 +522,17 @@ pub async fn run(
     let mut phases = Vec::new();
     let mut checks = BTreeMap::new();
     let pool = vane_db::connect(&c.database).await.unwrap();
+    let scheduled = std::env::var("VANE_CAPACITY_SCHEDULED").as_deref() == Ok("1");
+    if scheduled {
+        assert!(
+            !c.full_window && rounds == 30,
+            "scheduled comparison requires 30 rounds without full-window mode"
+        );
+        assert!(std::env::var("VANE_CAPACITY_PROFILE_PREPARATION").as_deref() != Ok("1"));
+    }
+    // A successful incremental run can postpone the pending media refresh up
+    // to 90 seconds. Preserve the original 30 rounds as a separate gate.
+    let rounds = if scheduled { 55 } else { rounds };
     if c.full_window {
         let report = full_window::run(c, path, tokens, &pool, seed_secs, db_bytes, videos).await;
         pool.close().await;
@@ -464,7 +543,7 @@ pub async fn run(
         pool.close().await;
         return json!({"schema":1,"complete":false,"profile_preparation":true,"videos":videos,"companion_files":videos*2,"seed_secs":seed_secs,"checks":{"functional":profile["functional"]},"materialization":profile});
     }
-    for n in [2, 4] {
+    for n in [2, 4].into_iter().filter(|&n| !scheduled || n == 4) {
         for background in [false, true] {
             let (children, ports) = start(c, path, tokens, n).await;
             // A completed request atomically creates the current durable refresh
@@ -485,24 +564,28 @@ pub async fn run(
             let mut jobs = tokio::task::JoinSet::new();
             let organizer_refusals = Arc::new(std::sync::atomic::AtomicU64::new(0));
             if background {
-                // Establish the admitted scan before competing background readers.
-                // This experiment measures execution interference, not simultaneous
-                // trigger admission under the bounded directory-observation wait.
-                let (status, body) = http(
-                    &client,
-                    c,
-                    Method::POST,
-                    &format!("/api/v1/sync-tasks/{}/run", c.task),
-                    Some(json!({"mode":"FULL","directory":"huge-a"})),
-                )
-                .await;
-                assert_eq!(status, 202, "sync: {body}");
-                let prewarm = format!("/api/v1/sync-tasks/{}/prewarm", c.task);
-                let (status,body)=http(&client,c,Method::PUT,&prewarm,Some(json!({"enabled":true,"cron_expr":"0 0 0 * * *","interval_secs":10,"max_items":100}))).await;
-                assert_eq!(status, 200, "{body}");
-                let (status, body) =
-                    http(&client, c, Method::POST, &format!("{prewarm}/run"), None).await;
-                assert_eq!(status, 202, "{body}");
+                if scheduled {
+                    configure_schedules(&client, c, &pool).await;
+                } else {
+                    // Establish the admitted scan before competing background readers.
+                    // This experiment measures execution interference, not simultaneous
+                    // trigger admission under the bounded directory-observation wait.
+                    let (status, body) = http(
+                        &client,
+                        c,
+                        Method::POST,
+                        &format!("/api/v1/sync-tasks/{}/run", c.task),
+                        Some(json!({"mode":"FULL","directory":"huge-a"})),
+                    )
+                    .await;
+                    assert_eq!(status, 202, "sync: {body}");
+                    let prewarm = format!("/api/v1/sync-tasks/{}/prewarm", c.task);
+                    let (status,body)=http(&client,c,Method::PUT,&prewarm,Some(json!({"enabled":true,"cron_expr":"0 0 0 * * *","interval_secs":10,"max_items":100}))).await;
+                    assert_eq!(status, 200, "{body}");
+                    let (status, body) =
+                        http(&client, c, Method::POST, &format!("{prewarm}/run"), None).await;
+                    assert_eq!(status, 202, "{body}");
+                }
                 let plan_config = c.clone();
                 let plan_client = Client::builder()
                     .no_proxy()
@@ -546,13 +629,21 @@ pub async fn run(
             eprintln!(
                 "capacity: {n} proxies, background={background}, five sessions x {rounds} requests"
             );
+            if scheduled && background {
+                let response = client
+                    .post(format!("http://{}/schedule", c.control))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status(), 202);
+            }
             let samples = playback(client.clone(), ports, rounds, 0).await;
             let after = calls.snapshot();
             let plans_after: i64 = sqlx::query_scalar("SELECT count(*) FROM organizer_runs")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-            let background_exercised = !background
+            let mut background_exercised = !background
                 || (after["lists"].as_u64() > before["lists"].as_u64()
                     && plans_after > plans_before
                     && (rounds < 30
@@ -566,6 +657,21 @@ pub async fn run(
                 None,
             )
             .await;
+            let mut cron = Value::Null;
+            let mut cutoff = None;
+            if scheduled && background {
+                let ids: Vec<uuid::Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM library_requests WHERE task_id=$1 AND source='cron'",
+                )
+                .bind(c.task.as_uuid())
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                let completed = completed_cron(&pool, &ids).await;
+                cutoff = Some((ids, completed));
+                background_exercised &=
+                    completed > 0 && after["flat"].as_u64() > before["flat"].as_u64();
+            }
             if let Some(error) = jobs.try_join_next() {
                 panic!("background plan loop stopped: {error:?}");
             }
@@ -573,6 +679,18 @@ pub async fn run(
             let phase_secs = began.elapsed().as_secs_f64();
             tx.send(true).unwrap();
             let monitoring = monitoring.await.unwrap();
+            if let Some((ids, in_window)) = cutoff {
+                // Settle only requests already admitted at the cutoff. No extra
+                // playback samples or mock calls can qualify the measured load.
+                let started = Instant::now();
+                let mut completed = in_window;
+                while completed < ids.len() as i64 && started.elapsed() < Duration::from_secs(90) {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    completed = completed_cron(&pool, &ids).await;
+                }
+                background_exercised &= completed == ids.len() as i64;
+                cron = json!({"admitted":ids.len(),"in_window":in_window,"completed":completed,"settle_secs":started.elapsed().as_secs_f64()});
+            }
             let errors = samples
                 .iter()
                 .filter(|s| s.status != 302 || !s.valid_location)
@@ -582,10 +700,19 @@ pub async fn run(
             for s in &samples {
                 *statuses.entry(s.status).or_insert(0usize) += 1;
             }
-            let phase = json!({"proxies":n,"background":background,"duration_secs":phase_secs,"errors":errors,"statuses":statuses,"latency":summary,
+            let phase = json!({"cron":cron,"proxies":n,"background":background,"duration_secs":phase_secs,"errors":errors,"statuses":statuses,"latency":summary,
             "cold":quantiles(samples.iter().filter(|s|s.kind=="cold_or_reresolve").map(|s|s.elapsed_ms)),
             "seek":quantiles(samples.iter().filter(|s|s.kind=="seek").map(|s|s.elapsed_ms)),
             "scheduled_latency":quantiles(samples.iter().map(|s|s.scheduled_ms)),"calls_before":before,"calls_after":after,"monitor":monitoring,"requests":samples,"prewarm":prewarm,"refresh_setup":refresh_setup,"organizer_plans":plans_after-plans_before,"organizer_admission_refusals":organizer_refusals.load(std::sync::atomic::Ordering::Relaxed),"background_exercised":background_exercised});
+            let mut phase = phase;
+            if scheduled {
+                phase["short_latency"] = quantiles(
+                    samples
+                        .iter()
+                        .filter(|s| s.round < 30)
+                        .map(|s| s.elapsed_ms),
+                );
+            }
             phases.push(phase);
             let partial_path = std::env::var("VANE_CAPACITY_REPORT").unwrap();
             std::fs::write(
@@ -626,9 +753,31 @@ pub async fn run(
         }
     }
     for pair in phases.as_chunks::<2>().0 {
-        let baseline = pair[0]["latency"]["p95_ms"].as_f64().unwrap();
-        let actual = pair[1]["latency"]["p95_ms"].as_f64().unwrap();
-        checks.insert(format!("{}_proxy_interference",pair[0]["proxies"]),json!({"baseline_ms":baseline,"background_ms":actual,"allowed_increase_ms":(baseline*0.2).max(50.0),"passed":actual<=baseline+(baseline*0.2).max(50.0)}));
+        checks.insert(
+            format!("{}_proxy_interference", pair[0]["proxies"]),
+            interference(pair, "latency"),
+        );
+        if scheduled {
+            checks.insert(
+                "short_window_interference".into(),
+                interference(pair, "short_latency"),
+            );
+        }
+    }
+    if scheduled {
+        let functional = phases.iter().all(|p| {
+            p["errors"] == 0
+                && p["background_exercised"] == true
+                && p["requests"].as_array().is_some_and(|rows| {
+                    rows.len() == rounds * 5
+                        && rows
+                            .iter()
+                            .all(|s| s["stages_us"]["lookups"].as_u64().is_some_and(|v| v >= 2))
+                })
+        });
+        checks.insert("functional".into(), json!(functional));
+        pool.close().await;
+        return json!({"schema":3,"revision":vane_server::BUILD_REVISION,"complete":true,"scheduled":true,"videos":videos,"rounds":rounds,"phases":phases,"checks":checks});
     }
     let memory = materialization(c, path, tokens, &pool, &client, videos).await;
     checks.insert(

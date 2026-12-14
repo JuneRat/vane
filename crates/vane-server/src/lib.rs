@@ -15,6 +15,8 @@ mod alerts;
 pub mod app;
 pub mod auth_sessions;
 mod background;
+#[cfg(feature = "capacity-tests")]
+pub mod capacity_timing;
 pub mod combined_auth;
 pub mod events;
 pub mod library;
@@ -274,10 +276,23 @@ impl ManagedLookup for PgManagedLookup {
     ) -> Result<Vec<ResolveHit>> {
         match (media_server_id, allowed_tasks) {
             (Some(server), Some(tasks)) => {
-                return Ok(vane_db::repos::media_files::resolve_authorized(
-                    &self.pool, driver, play_key, tasks, server,
+                #[cfg(feature = "capacity-tests")]
+                let started = std::time::Instant::now();
+                #[cfg(feature = "capacity-tests")]
+                let mut conn = self.pool.acquire().await.map_err(vane_db::DbError::from)?;
+                #[cfg(feature = "capacity-tests")]
+                let acquired = std::time::Instant::now();
+                #[cfg(feature = "capacity-tests")]
+                let executor = &mut *conn;
+                #[cfg(not(feature = "capacity-tests"))]
+                let executor = &self.pool;
+                let hits = vane_db::repos::media_files::resolve_authorized(
+                    executor, driver, play_key, tasks, server,
                 )
-                .await?);
+                .await?;
+                #[cfg(feature = "capacity-tests")]
+                capacity_timing::lookup(started, acquired);
+                return Ok(hits);
             }
             (None, None) => {}
             _ => return Ok(Vec::new()),

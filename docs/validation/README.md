@@ -56,6 +56,7 @@
 
 ## 媒体、播放与容量
 
+- 2026-12-14 · [自动调度与双任务物化播放分段复测](scheduled-playback-2026-12-14.md)
 - 2026-12-14 · [并发测试隔离、任务摘要查询与播放短窗口复核](backend-queries-2026-12-14.md)
 - 2026-12-12 · [物化吞吐与全程压力接续](materialization-throughput-2026-12-12.md)
 - 2026-12-12 · [物化准备与播放抗干扰接续](materialization-performance-2026-12-12.md)

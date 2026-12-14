@@ -396,8 +396,8 @@ pub const RESOLVE_AUTHORIZED_SQL: &str =
                        WHERE b.task_id = f.task_id AND s.id = $4 AND s.enabled)
          LIMIT 16";
 
-pub async fn resolve_authorized(
-    pool: &PgPool,
+pub async fn resolve_authorized<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
     driver: DriverKind,
     play_key: &PlayKey,
     allowed_tasks: &[TaskId],

@@ -529,6 +529,8 @@ impl DirectLinkResolver {
         }
         // Everyone — including the initiator — waits on the subscription, so a
         // dropped caller only cancels its own wait.
+        #[cfg(feature = "capacity-tests")]
+        let wait = std::time::Instant::now();
         let mut rx = cell.subscribe();
         let result =
             match tokio::time::timeout(self.deps.cfg.hard_timeout, rx.wait_for(|v| v.is_some()))
@@ -541,6 +543,8 @@ impl DirectLinkResolver {
                     Err(ResolveError::Upstream("link resolution timed out".into()))
                 }
             };
+        #[cfg(feature = "capacity-tests")]
+        crate::capacity_timing::link_wait(wait);
         result.map(|link| (link, account))
     }
 }

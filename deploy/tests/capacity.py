@@ -24,13 +24,16 @@ def main():
     parser.add_argument("--rounds", type=int, default=30,
                         help="requests per session, spaced 2 seconds apart (default: 30)")
     parser.add_argument("--report", type=Path, required=True)
-    parser.add_argument("--profile-preparation", action="store_true",
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--scheduled", action="store_true",
+                       help="compare four proxies with incremental cron, scheduled prewarm and organizer planning")
+    modes.add_argument("--profile-preparation", action="store_true",
                         help="profile current materialization preparation, then cancel via the API; not capacity acceptance")
-    parser.add_argument("--full-window", action="store_true",
+    modes.add_argument("--full-window", action="store_true",
                         help="measure continuous five-session playback and two actual library tasks, reusing earlier proxy matrices")
     args = parser.parse_args()
-    if args.profile_preparation and args.full_window:
-        parser.error("preparation profile and full window are separate experiments")
+    if args.scheduled and args.rounds != 30:
+        parser.error("scheduled mode requires 30 rounds")
     if not 1_000 <= args.videos <= 100_000 or not 5 <= args.rounds <= 120:
         parser.error("videos must be 1000..100000 and rounds 5..120")
     report = args.report.resolve()
@@ -62,6 +65,9 @@ def main():
         environment = os.environ.copy()
         environment.pop("VANE_CAPACITY_PROFILE_PREPARATION", None)
         environment.pop("VANE_CAPACITY_FULL_WINDOW", None)
+        environment.pop("VANE_CAPACITY_SCHEDULED", None)
+        if args.scheduled:
+            environment["VANE_CAPACITY_SCHEDULED"] = "1"
         environment.update(CARGO_BUILD_JOBS="2", VANE_TEST_DATABASE_URL=f"postgres://fixture@127.0.0.1:{port}/capacity",
                            VANE_CAPACITY_VIDEOS=str(args.videos), VANE_CAPACITY_ROUNDS=str(args.rounds),
                            VANE_CAPACITY_REPORT=str(report))
