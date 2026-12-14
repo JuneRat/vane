@@ -1329,6 +1329,7 @@ async fn media_file_transitions_missing_idempotence_and_path_uniqueness() {
     let a = account(&pool, &key).await;
     let t = task_for(&a, &format!("/mnt/{}", tag()));
     sync_tasks::insert(&pool, &t).await.unwrap();
+    assert!(!sync_tasks::has_records(&pool, t.id()).await.unwrap());
 
     let f = writing_file(
         &t,
@@ -1339,6 +1340,7 @@ async fn media_file_transitions_missing_idempotence_and_path_uniqueness() {
     );
     assert_eq!(f.status(), FileStatus::Writing);
     media_files::insert(&pool, &f).await.unwrap();
+    assert!(sync_tasks::has_records(&pool, t.id()).await.unwrap());
     let stored = media_files::get_by_file_id(&pool, t.id(), "3333333333333333333")
         .await
         .unwrap()
@@ -1523,6 +1525,7 @@ async fn sync_runs_sequence_page_checkpoint_and_reconciliation() {
         .await
         .unwrap();
     assert_eq!((r1.run_seq, r2.run_seq), (1, 2));
+    assert!(sync_tasks::has_records(&pool, t.id()).await.unwrap());
     let (_, seq) =
         sync_tasks::to_domain(sync_tasks::get_row(&pool, t.id()).await.unwrap().unwrap()).unwrap();
     assert_eq!(seq, 2);
@@ -1740,8 +1743,7 @@ async fn sync_runs_sequence_page_checkpoint_and_reconciliation() {
         "already resolved"
     );
 
-    // Task records gate + bindings + cascade.
-    assert!(sync_tasks::has_records(&pool, t.id()).await.unwrap());
+    // Bindings and cascade.
     let s = server(&pool, &key).await;
     media_servers::set_task_bindings(&pool, t.id(), &[(s.id(), Some("lib1"))])
         .await

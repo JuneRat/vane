@@ -322,26 +322,15 @@ pub async fn retire(pool: &PgPool, id: TaskId) -> Result<bool> {
 /// Whether the task already owns `media_files`, `sync_runs` or `pending_deletes`
 /// rows — the gate that freezes ownership fields (database.md §2.4).
 pub async fn has_records(pool: &PgPool, id: TaskId) -> Result<bool> {
-    let files: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM media_files WHERE task_id = $1")
-        .bind(id.as_uuid())
-        .fetch_one(pool)
-        .await?;
-    if files > 0 {
-        return Ok(true);
-    }
-    let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sync_runs WHERE task_id = $1")
-        .bind(id.as_uuid())
-        .fetch_one(pool)
-        .await?;
-    if runs > 0 {
-        return Ok(true);
-    }
-    let pending: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM pending_deletes WHERE task_id = $1")
-            .bind(id.as_uuid())
-            .fetch_one(pool)
-            .await?;
-    Ok(pending > 0)
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM media_files WHERE task_id = $1)
+             OR EXISTS (SELECT 1 FROM sync_runs WHERE task_id = $1)
+             OR EXISTS (SELECT 1 FROM pending_deletes WHERE task_id = $1)",
+    )
+    .bind(id.as_uuid())
+    .fetch_one(pool)
+    .await
+    .map_err(Into::into)
 }
 
 /// Delete a task. `media_files`, `cloud_dirs`, `sync_runs`, `pending_deletes`

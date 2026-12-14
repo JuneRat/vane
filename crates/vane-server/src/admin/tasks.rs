@@ -83,16 +83,12 @@ pub(super) struct SyncTaskOut {
     pub(super) summary: serde_json::Value,
 }
 
-pub(super) async fn task_out(pool: &sqlx::PgPool, task: &SyncTask) -> ApiResult<SyncTaskOut> {
-    let row = sync_tasks::get_row(pool, task.id())
+async fn task_out(pool: &sqlx::PgPool, id: TaskId) -> ApiResult<SyncTaskOut> {
+    let row = sync_tasks::get_row(pool, id)
         .await?
         .ok_or_else(|| ApiError::not_found("sync task"))?;
-    let mut summaries =
-        vane_db::repos::console::task_summaries(pool, Some(task.id().as_uuid())).await?;
-    task_snapshot(
-        row,
-        summaries.remove(&task.id().as_uuid()).unwrap_or_default(),
-    )
+    let mut summaries = vane_db::repos::console::task_summaries(pool, Some(id.as_uuid())).await?;
+    task_snapshot(row, summaries.remove(&id.as_uuid()).unwrap_or_default())
 }
 pub(super) fn task_snapshot(
     row: vane_db::rows::SyncTaskRow,
@@ -280,10 +276,9 @@ pub(super) async fn task_get(
     State(state): State<Arc<AdminState>>,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<SyncTaskOut>> {
-    let task = sync_tasks::get(&state.app.pool, TaskId::from_uuid(id))
-        .await?
-        .ok_or_else(|| ApiError::not_found("sync task"))?;
-    Ok(Json(task_out(&state.app.pool, &task).await?))
+    Ok(Json(
+        task_out(&state.app.pool, TaskId::from_uuid(id)).await?,
+    ))
 }
 
 pub(super) async fn tasks_create(
@@ -347,7 +342,7 @@ pub(super) async fn tasks_create(
     reload_after_save(&state.app).await?;
     Ok((
         StatusCode::CREATED,
-        Json(task_out(&state.app.pool, &task).await?),
+        Json(task_out(&state.app.pool, task.id()).await?),
     ))
 }
 
@@ -379,7 +374,6 @@ pub(super) async fn task_patch_locked(
     if current.retired_at().is_some() {
         return Err(AdapterError::TaskRetired(task_id).into());
     }
-    let has_records = sync_tasks::has_records(&app.pool, task_id).await?;
     let ownership_changed = body
         .account_id
         .is_some_and(|a| a != current.account_id().as_uuid())
@@ -395,7 +389,7 @@ pub(super) async fn task_patch_locked(
             .local_root
             .as_deref()
             .is_some_and(|l| l != current.local_root().as_str());
-    if ownership_changed && has_records {
+    if ownership_changed && sync_tasks::has_records(&app.pool, task_id).await? {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
             "ownership_locked",
@@ -415,25 +409,20 @@ pub(super) async fn task_patch_locked(
         Some(r) => FileId::new(r).map_err(|e| ApiError::bad_request(e.to_string()))?,
         None => current.remote_root_id().clone(),
     };
-    let remote_root_path = body
-        .remote_root_path
-        .unwrap_or_else(|| current.remote_root_path().as_str().to_owned());
-    let remote_root_path =
-        RemotePath::new(&remote_root_path).map_err(|e| ApiError::bad_request(e.to_string()))?;
-    let local_root = body
-        .local_root
-        .unwrap_or_else(|| current.local_root().as_str().to_owned());
-    let organizer_check = if ownership_changed {
-        Some(super::organizer::check_task(app, account.as_uuid(), remote_root_id.as_str()).await?)
-    } else {
-        None
+    let remote_root_path = match body.remote_root_path {
+        Some(raw) => RemotePath::new(&raw).map_err(|e| ApiError::bad_request(e.to_string()))?,
+        None => current.remote_root_path().clone(),
+    };
+    let local_root = match body.local_root {
+        Some(raw) => parse_root(&raw)?,
+        None => current.local_root().clone(),
     };
     let root_tx = if ownership_changed {
+        let check =
+            super::organizer::check_task(app, account.as_uuid(), remote_root_id.as_str()).await?;
         let mut tx = app.pool.begin().await.map_err(DbError::from)?;
         lock_root_registry(&mut tx).await?;
-        if let Some(check) = &organizer_check {
-            super::organizer::verify_task(check, &mut tx).await?;
-        }
+        super::organizer::verify_task(&check, &mut tx).await?;
         let other_local: Vec<String> = sqlx::query_scalar(
             "SELECT local_root FROM sync_tasks WHERE id <> $1 ORDER BY local_root",
         )
@@ -445,8 +434,7 @@ pub(super) async fn task_patch_locked(
             .iter()
             .map(|r| normalize_root(r).map_err(ApiError::from))
             .collect::<ApiResult<_>>()?;
-        let new_root: LocalRoot = parse_root(&local_root)?;
-        SyncTask::ensure_root_disjoint(&new_root, &other_local)
+        SyncTask::ensure_root_disjoint(&local_root, &other_local)
             .map_err(|e| ApiError::new(StatusCode::CONFLICT, "root_overlap", e.to_string()))?;
         let other_remote: Vec<String> = sqlx::query_scalar(
             "SELECT remote_root_path FROM sync_tasks WHERE account_id = $1 AND id <> $2 ORDER BY remote_root_path",
@@ -467,7 +455,7 @@ pub(super) async fn task_patch_locked(
         account_id: account,
         remote_root_id,
         remote_root_path,
-        local_root: parse_root(&local_root)?,
+        local_root,
         delete_budget: current.delete_budget(),
         soft_delete_scans: current.soft_delete_scans(),
         path_policy: current.path_policy(),
@@ -486,7 +474,7 @@ pub(super) async fn task_patch_locked(
         sync_tasks::update(&app.pool, &updated).await?;
     }
     reload_after_save(app).await?;
-    task_out(&app.pool, &updated).await
+    task_out(&app.pool, task_id).await
 }
 
 pub(super) async fn task_delete(
