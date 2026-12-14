@@ -81,3 +81,11 @@
 - 2026-12-10 · [凭据恢复授权证明验证](recovery-credential-authorizations-2026-12-10.md)
 - 2026-12-10 · [凭据复制归档领域协议验证](recovery-credential-copy-protocol-2026-12-10.md)
 - 2026-12-10 · [凭据复制归档持久审计验证（2026-12-10）](recovery-credential-dispositions-2026-12-10.md)
+
+## NAS Beta 1
+
+2026-12-14，源码 `1aa80c5`，macOS arm64、OrbStack、Compose 5.5.0，目标 linux/amd64。因 Rust 镜像层下载缓慢停止完整多阶段构建，改用 Rust 1.98.1 的 x86_64-unknown-linux-musl 目标交叉编译。首次链接缺少 ring 和 blake3 符号，显式链接本次编译的两个依赖的目标文件后通过，沿用 Dockerfile 的 Debian 运行阶段。
+
+按[全新安装](../nas-install.md)在临时项目执行初始化，重复执行被拒。移除端口映射、关闭外网、缩短数据库健康检查间隔。空 PostgreSQL 18 仅有成功基线 2026121201，运行角色非超级用户。检查主密钥存在、Movies 和 TV 可写、版本及健康状态，保留卷强制重建后再次健康。临时项目及卷已清理。未连接 NAS、Emby 或 115。
+
+离线包 `vane-0.5.0-beta.1-amd64.tar.gz` 的 SHA-256 为 `d0673c57621a204270b762dc067c2e5f9a559aa6c0579bfd3f0ce875c9f2b1ca`。本机导出及重新加载通过，Vane 和 PostgreSQL 镜像 ID 前缀分别为 `b45eb960c7f4`、`21972f924ebc`。
