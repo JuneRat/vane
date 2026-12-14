@@ -433,25 +433,18 @@ async fn resource_policy_validates_cas_reload_resize_and_restart() {
         drop(second);
         assert!(fx.app.engine.capacity.try_acquire().is_ok());
         assert_eq!(fx.app.cfg().resources.params().auth_qps, 0.5);
-        for invalid in [
-            json!({"read_qps":0}),
-            json!({"organizer_running":0}),
-            json!({"organizer_unfinished":0}),
-            json!({"playback_reserve":0.1}),
-        ] {
-            assert_eq!(
-                admin_call(
-                    fx.app.clone(),
-                    "PUT",
-                    &format!("{POLICIES}/resources"),
-                    Some(TOKEN),
-                    Some(json!({"expected_version":saved["resources"]["version"],"value":invalid}))
-                )
-                .await
-                .0,
-                400
-            );
-        }
+        let committed = revision(&pool).await;
+        let active = fx.app.cfg().resources;
+        let (status, body) = admin_call(
+            fx.app.clone(),
+            "PUT",
+            &format!("{POLICIES}/resources"),
+            Some(TOKEN),
+            Some(json!({"expected_version":saved["resources"]["version"],"value":{"organizer_running":0}})),
+        ).await;
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(revision(&pool).await, committed);
+        assert_eq!(fx.app.cfg().resources, active);
         assert_eq!(
             admin_call(
                 fx.app.clone(),

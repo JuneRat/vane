@@ -107,19 +107,7 @@ mod tests {
             serde_json::from_str::<ResourcePolicy>("{}").unwrap(),
             ResourcePolicy::default()
         );
-        for raw in [
-            r#"{"read_qps":0}"#,
-            r#"{"cloud_qps":101}"#,
-            r#"{"organizer_waiting":65}"#,
-            r#"{"sync_running":0}"#,
-            r#"{"playback_reserve":0.2}"#,
-            r#"{"unknown":1}"#,
-        ] {
-            assert!(
-                serde_json::from_str::<ResourcePolicy>(raw).is_err(),
-                "{raw}"
-            );
-        }
+        assert!(serde_json::from_str::<ResourcePolicy>(r#"{"unknown":1}"#).is_err());
         assert!(
             ResourcePolicy::try_from(ResourceParams {
                 auth_qps: f64::NAN,
@@ -127,5 +115,45 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn each_resource_limit_accepts_its_endpoints_and_rejects_outliers() {
+        use serde_json::json;
+        fn check(field: &str, [below, min, max, above]: [impl Serialize; 4]) {
+            for (value, valid) in [(below, false), (min, true), (max, true), (above, false)] {
+                let raw = json!({(field): value});
+                assert_eq!(
+                    serde_json::from_value::<ResourcePolicy>(raw.clone()).is_ok(),
+                    valid,
+                    "{raw}"
+                );
+            }
+        }
+        for field in [
+            "cloud_qps",
+            "read_qps",
+            "downurl_qps",
+            "write_qps",
+            "auth_qps",
+            "event_qps",
+            "content_qps",
+        ] {
+            check(field, [0.009, 0.01, 100.0, 101.0]);
+        }
+        for field in [
+            "cloud_background_in_flight",
+            "cloud_playback_in_flight",
+            "sync_running",
+            "organizer_running",
+            "prewarm_running",
+            "refresh_running",
+        ] {
+            check(field, [0, 1, 16, 17]);
+        }
+        check("playback_reserve", [0.34, 0.35, 0.90, 0.91]);
+        check("organizer_unfinished", [0, 1, 1024, 1025]);
+        check("organizer_waiting", [-1, 0, 64, 65]);
+        check("organizer_wait_secs", [0, 1, 30, 31]);
     }
 }

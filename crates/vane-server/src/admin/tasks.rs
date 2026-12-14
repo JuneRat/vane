@@ -608,3 +608,37 @@ pub(super) async fn task_run(
 ) -> ApiResult<(StatusCode, Json<serde_json::Value>)> {
     library::submit_manual(&state, id, body.map(|Json(r)| r).unwrap_or_default()).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn full_cron_patch_only_accepts_empty_values_and_preserves_incremental_schedule() {
+        let mut params = SyncTaskParams::new(
+            "cron".into(),
+            AccountId::generate(),
+            FileId::new("0").unwrap(),
+            RemotePath::new("/").unwrap(),
+            parse_root("/media/cron").unwrap(),
+        );
+        let schedule = "0 */10 * * * *";
+        params.incremental_cron_expr = Some(schedule.into());
+        for raw in [
+            json!({}),
+            json!({"cron_expr":null}),
+            json!({"cron_expr":"  "}),
+        ] {
+            let patch: SyncTaskPatch = serde_json::from_value(raw).unwrap();
+            let task = apply_fields(params.clone(), patch.fields).unwrap();
+            assert_eq!(task.incremental_cron_expr(), Some(schedule));
+        }
+        for expr in ["*/30 * * * *", "* * * * * *", "every tuesday"] {
+            let patch: SyncTaskPatch = serde_json::from_value(json!({"cron_expr":expr})).unwrap();
+            let err = apply_fields(params.clone(), patch.fields).unwrap_err();
+            assert_eq!(err.status, StatusCode::BAD_REQUEST);
+            assert!(err.message.contains("cron_expr"));
+        }
+    }
+}
