@@ -90,7 +90,7 @@ async fn offline_list_failures_keep_the_same_version_snapshot_and_timestamp() {
     event_cases::with_event_database(|pool| async move {
         let (fx, wire) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
         let app = fx.app.clone();
-        let id = create_account(&app, "offline-stale").await;
+        let id = fx.insert_account("offline-stale").await;
         let uri = format!("/api/v1/accounts/{id}/offline-tasks");
         wire.reset().await;
         Mock::given(path("/open/offline/get_task_list"))
@@ -101,7 +101,13 @@ async fn offline_list_failures_keep_the_same_version_snapshot_and_timestamp() {
         let original = admin_call(app.clone(), "GET", &uri, Some(TOKEN), None).await;
         wire.verify().await;
         wire.reset().await;
-        tokio::time::sleep(Duration::from_millis(10_020)).await;
+        assert_eq!(original.0, 200);
+        assert_eq!(original.1["tasks"][0]["info_hash"], HASH);
+        assert!(original.1["updated_at"].is_string());
+        // Only advance between calls. SQL and HTTP timeouts run on real time.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(10)).await;
+        tokio::time::resume();
         Mock::given(path("/open/offline/get_task_list"))
             .respond_with(ResponseTemplate::new(400).set_body_string("SECRET"))
             .expect(1)

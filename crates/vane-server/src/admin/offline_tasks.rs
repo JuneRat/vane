@@ -1,6 +1,7 @@
 //! Cloud download management. No source URLs, file deletion or durable queue.
 use super::*;
-use std::{collections::HashMap, time::Instant};
+use std::collections::HashMap;
+use tokio::time::Instant;
 use vane_cloud::enums::OfflineClearScope;
 use vane_core::{enums::QuotaClass, ids::OfflineTaskHash};
 use vane_drivers::open115::offline_tasks::{OfflineLinks, OfflineTaskPage};
@@ -171,6 +172,10 @@ fn first_page() -> u32 {
     1
 }
 
+fn is_fresh(attempted: Instant) -> bool {
+    attempted.elapsed() < Duration::from_secs(10)
+}
+
 pub(super) async fn list(
     State(state): State<Arc<AdminState>>,
     Path(id): Path<Uuid>,
@@ -183,7 +188,7 @@ pub(super) async fn list(
     let (info, cell) = account(app, AccountId::from_uuid(id)).await?;
     let mut cached = cell.lock().await;
     if let Some(page) = cached.pages.get(&query.page)
-        && page.attempted.elapsed() < Duration::from_secs(10)
+        && is_fresh(page.attempted)
     {
         return Ok((
             [(header::CACHE_CONTROL, "no-store")],
@@ -386,4 +391,18 @@ pub(super) async fn clear(
         [(header::CACHE_CONTROL, "no-store")],
     )
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn offline_page_expires_exactly_ten_seconds_after_attempt() {
+        let attempted = Instant::now();
+        tokio::time::advance(Duration::from_millis(9999)).await;
+        assert!(is_fresh(attempted));
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(!is_fresh(attempted));
+    }
 }

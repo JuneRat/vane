@@ -16,7 +16,7 @@ use vane_db::{
     repos::{events, pending_deletes},
 };
 use vane_library_adapter::{ApprovalSelection, RunOptions, RunOutcome};
-use vane_server::{App, BootstrapDeps, PgAccountDirectory, ReloadSource};
+use vane_server::{App, PgAccountDirectory};
 
 /// Hold one actual quota sleep, signal its entry, then advance deterministically.
 #[derive(Debug)]
@@ -66,50 +66,10 @@ impl Clock for HeldClock {
 }
 
 async fn setup(pool: &PgPool) -> (Fixture, Arc<HeldClock>, Arc<MockServer>, AccountId, TaskId) {
-    let wire = Arc::new(MockServer::start().await);
-    mount_instant_flow(&wire).await;
-    let storage = MockDriver::shared();
-    let dir = tempfile::tempdir().unwrap();
-    let env = test_env(dir.path(), pool.connect_options().to_url_lossy().as_str());
-    let cfg = vane_core::config::StaticConfig::load_with(&Default::default(), &env, &[]).unwrap();
     let clock = HeldClock::shared();
-    let app = App::bootstrap_with_clock(
-        cfg,
-        ReloadSource {
-            cli: Default::default(),
-            env: Box::new(env.clone()),
-            default_paths: vec![],
-        },
-        BootstrapDeps {
-            open115: Arc::new(
-                Open115Driver::with_bases(Open115Bases::all(&wire.uri()), 1000).unwrap(),
-            ),
-            storage_overrides: vec![storage.clone()],
-            events: Some(Arc::new(vane_server::events::EventService::with_client(
-                vane_drivers::open115::events::EventClient::with_bases(
-                    &wire.uri(),
-                    &wire.uri(),
-                    &wire.uri(),
-                )
-                .unwrap(),
-            ))),
-            combined_auth: None,
-            browser_sessions: None,
-        },
-        clock.clone(),
-    )
-    .await
-    .unwrap();
-    configure_test_app_id(&app).await;
-    vane_server::library::suspend_for_test(&app).await;
-    let fx = Fixture {
-        app,
-        env,
-        storage,
-        tag: uuid::Uuid::now_v7().simple().to_string(),
-        _dir: dir,
-        _wire: wire.clone(),
-    };
+    let fx = fixture_with_clock(pool, clock.clone()).await;
+    let wire = fx._wire.clone();
+    vane_server::library::suspend_for_test(&fx.app).await;
     let account = create_account(&fx.app, "cloud-wait").await;
     let (task, _) = create_task(&fx.app, account, format!("{}/library", fx.root()), None).await;
     wire.reset().await;

@@ -150,20 +150,27 @@ async fn fixture_with_sessions<F>(
 where
     F: FnOnce(&MockServer) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>,
 {
-    fixture_with_sessions_and_key(pool, setup, sessions, "").await
+    build_fixture(pool, setup, sessions, "", None).await
 }
 
 async fn fixture_with_key(pool: &PgPool, key: &str) -> Fixture {
-    fixture_with_sessions_and_key(pool, |wire| Box::pin(mount_instant_flow(wire)), None, key)
-        .await
-        .0
+    build_fixture(
+        pool,
+        |wire| Box::pin(mount_instant_flow(wire)),
+        None,
+        key,
+        None,
+    )
+    .await
+    .0
 }
 
-async fn fixture_with_sessions_and_key<F>(
+async fn build_fixture<F>(
     pool: &PgPool,
     setup: F,
     sessions: Option<vane_server::combined_auth::Sessions>,
     key: &str,
+    clock: Option<Arc<dyn vane_cloud::quota::Clock>>,
 ) -> (Fixture, Arc<MockServer>)
 where
     F: FnOnce(&MockServer) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>,
@@ -187,12 +194,13 @@ where
         )
         .unwrap(),
     ));
-    let app = bootstrap_app_with_services(
+    let app = bootstrap_with_quota_clock(
         env.clone(),
         open115,
         Arc::clone(&storage),
         Some(events),
         sessions,
+        clock,
     )
     .await;
     configure_test_app_id(&app).await;
@@ -207,6 +215,18 @@ where
         },
         wire,
     )
+}
+
+async fn fixture_with_clock(pool: &PgPool, clock: Arc<dyn vane_cloud::quota::Clock>) -> Fixture {
+    build_fixture(
+        pool,
+        |wire| Box::pin(mount_instant_flow(wire)),
+        None,
+        "",
+        Some(clock),
+    )
+    .await
+    .0
 }
 
 impl Fixture {

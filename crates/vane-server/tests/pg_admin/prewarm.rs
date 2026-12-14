@@ -18,7 +18,7 @@ async fn due(pool: &PgPool, id: TaskId) {
 }
 async fn setup(fx: &Fixture) -> (TaskId, String) {
     let app = &fx.app;
-    let account = create_account(app, &format!("prewarm-{}", fx.tag)).await;
+    let account = fx.insert_account(&format!("prewarm-{}", fx.tag)).await;
     set_listing(
         &fx.storage,
         vec![sfile("7001", "A.mkv", 100 * 1024 * 1024, "pca")],
@@ -382,7 +382,8 @@ async fn prewarm_both_dialects_skip_complete_and_foreign_resume_and_serialize() 
 async fn prewarm_waits_for_p0_and_bounds_remote_failures_without_secret_output() {
     use vane_core::enums::QuotaClass;
     event_cases::with_event_database(|pool| async move {
-        let fx = fixture(&pool).await;
+        let clock = vane_cloud::quota::ManualClock::shared();
+        let fx = fixture_with_clock(&pool, clock.clone()).await;
         let (task, uri) = setup(&fx).await;
         let app = &fx.app;
         let up = MockServer::start().await;
@@ -407,7 +408,7 @@ async fn prewarm_waits_for_p0_and_bounds_remote_failures_without_secret_output()
             prewarm::get(&pool, task).await.unwrap().unwrap().state["status"],
             "WAITING"
         );
-        tokio::time::sleep(Duration::from_secs(6)).await;
+        clock.advance(app.governor.config().p0_active_window);
         Mock::given(method("GET"))
             .respond_with(ResponseTemplate::new(500).set_body_string("prewarm-secret"))
             .mount(&up)

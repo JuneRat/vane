@@ -913,29 +913,37 @@ pub async fn bootstrap_app_with_services(
     events: Option<Arc<vane_server::events::EventService>>,
     combined_auth: Option<vane_server::combined_auth::Sessions>,
 ) -> Arc<vane_server::App> {
+    bootstrap_with_quota_clock(env, open115, storage, events, combined_auth, None).await
+}
+
+pub async fn bootstrap_with_quota_clock(
+    env: MapEnv,
+    open115: Arc<vane_drivers::Open115Driver>,
+    storage: Arc<MockDriver>,
+    events: Option<Arc<vane_server::events::EventService>>,
+    combined_auth: Option<vane_server::combined_auth::Sessions>,
+    clock: Option<Arc<dyn vane_cloud::quota::Clock>>,
+) -> Arc<vane_server::App> {
     let data_dir = env.0.lock().unwrap().get("VANE_DATA_DIR").unwrap().clone();
-    let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(&data_dir).unwrap();
     let cfg = vane_core::config::StaticConfig::load_with(&Default::default(), &env, &[]).unwrap();
-    let app = vane_server::App::bootstrap_with(
-        cfg,
-        vane_server::ReloadSource {
-            cli: Default::default(),
-            env: Box::new(env.clone()),
-            default_paths: vec![],
-        },
-        vane_server::BootstrapDeps {
-            open115,
-            storage_overrides: vec![storage as Arc<dyn StorageDriver>],
-            events,
-            combined_auth,
-            browser_sessions: None,
-        },
-    )
-    .await
-    .unwrap();
-    let _ = tmp;
-    app
+    let source = vane_server::ReloadSource {
+        cli: Default::default(),
+        env: Box::new(env),
+        default_paths: vec![],
+    };
+    let deps = vane_server::BootstrapDeps {
+        open115,
+        storage_overrides: vec![storage as Arc<dyn StorageDriver>],
+        events,
+        combined_auth,
+        browser_sessions: None,
+    };
+    match clock {
+        Some(clock) => vane_server::App::bootstrap_with_clock(cfg, source, deps, clock).await,
+        None => vane_server::App::bootstrap_with(cfg, source, deps).await,
+    }
+    .unwrap()
 }
 
 /// Call the Admin API in-process.
