@@ -17,7 +17,7 @@ pub(super) struct Lease {
     pub(super) task_guards: Vec<PgAdvisoryLockGuard>,
     claims: Vec<Uuid>,
 }
-pub(super) struct Store<'a>(pub(super) &'a App);
+pub(super) struct Store<'a>(pub(super) &'a App, pub(super) bool);
 
 #[async_trait::async_trait]
 impl ExecutionAdmissionStore for Store<'_> {
@@ -80,7 +80,12 @@ impl ExecutionAdmissionStore for Store<'_> {
             ExecutionClaimScope::New {
                 rule_id,
                 environment: Environment::Open115,
-            } => repo::affected_tasks(&self.0.pool, rule_id).await?,
+            } => {
+                if self.1 && rules::unresolved(&self.0.pool, rule_id).await? {
+                    return Err(ExecutionError::Busy);
+                }
+                repo::affected_tasks(&self.0.pool, rule_id).await?
+            }
             ExecutionClaimScope::New { .. } => vec![],
             ExecutionClaimScope::Existing { execution_id } => {
                 repo::claims(&self.0.pool, execution_id).await?

@@ -11,7 +11,7 @@ async fn pending(fx: &Fixture) -> (SyncTask, journal::StoredExecution) {
     vane_server::library::suspend_for_test(&fx.app).await;
     let (account, _, preview, hash, selected) = setup(fx).await;
     let task = archive_task(fx, account).await;
-    enable_live(fx, true);
+    enable_live(fx, true).await;
     let reserved =
         vane_server::organizer_execution::prepare_live(&fx.app, preview, &hash, selected)
             .await
@@ -84,7 +84,7 @@ async fn disposition_cancelled_preserves_claims_and_audit_releases_new_scopes_an
         assert_eq!(close_api(&fx,id,changed).await.1["error"]["code"],"organizer_revision_changed");
         let mut changed=body.clone();changed["expected_journal_hash"]=json!("0".repeat(64));
         assert_eq!(close_api(&fx,id,changed).await.0,409);
-        enable_live(&fx,false);
+        enable_live(&fx,false).await;
         let (status,value)=close_api(&fx,id,body.clone()).await; assert_eq!(status,200,"{value}");
         assert_eq!(close_api(&fx,id,body).await,(status,value.clone()));
         let closed=journal::get(&pool,id).await.unwrap().unwrap();
@@ -106,7 +106,7 @@ async fn disposition_cancelled_preserves_claims_and_audit_releases_new_scopes_an
         assert!(journal::request_resume(&pool,id).await.is_err());
         assert_eq!(vane_db::repos::organizer_recovery::verify(&pool).await.unwrap()["organizer_execution_dispositions"],1);
         fx.app.shutdown(Duration::from_secs(1)).await;
-        let restarted=fixture(&pool).await;enable_live(&restarted,true);
+        let restarted=fixture(&pool).await;enable_live(&restarted,true).await;
         assert!(matches!(reserve_resume_live(&restarted.app,id).await,Err(ExecutionError::Disposed)));
         assert!(resume_offline(&restarted.app,id,Arc::new(AtomicBool::new(false))).await.is_err());
         assert!(!journal::blocks_task(&pool,task.id().as_uuid()).await.unwrap());

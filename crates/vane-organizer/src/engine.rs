@@ -40,6 +40,18 @@ impl OrganizerEngine {
         config: OrganizerRuleConfig,
         extensions: &[String],
     ) -> Result<Self, OrganizerError> {
+        if config
+            .check_minutes
+            .is_some_and(|m| !(5..=1440).contains(&m))
+            || (config.auto_execute
+                && (config.check_minutes.is_none()
+                    || config.cleanup_mode != CleanupMode::Keep
+                    || config.ai_fallback_enabled))
+        {
+            return Err(OrganizerError::InvalidRule(
+                "定时检查间隔须为 5–1440 分钟，自动归档须启用定时检查、使用 KEEP 并关闭 AI 兜底",
+            ));
+        }
         if config.isolated_sources.len() > 1024
             || config
                 .isolated_sources
@@ -766,4 +778,22 @@ fn unique_language(name: &str) -> &str {
 }
 fn collision_key(value: &str) -> String {
     value.nfc().collect::<String>().to_lowercase()
+}
+
+#[test]
+fn automatic_checks_require_bounded_schedule_local_naming_and_keep() {
+    let mut config = OrganizerRuleConfig::default();
+    assert!(config.check_minutes.is_none() && !config.auto_execute);
+    config.auto_execute = true;
+    for invalid in [None, Some(4), Some(1441)] {
+        config.check_minutes = invalid;
+        assert!(OrganizerEngine::new(config.clone()).is_err());
+    }
+    config.check_minutes = Some(5);
+    assert!(OrganizerEngine::new(config.clone()).is_ok());
+    config.ai_fallback_enabled = true;
+    assert!(OrganizerEngine::new(config.clone()).is_err());
+    config.ai_fallback_enabled = false;
+    config.cleanup_mode = CleanupMode::Delete;
+    assert!(OrganizerEngine::new(config).is_err());
 }

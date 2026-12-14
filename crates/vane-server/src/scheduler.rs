@@ -34,6 +34,7 @@ impl Default for SchedulerConfig {
 pub struct Scheduler {
     app: Arc<App>,
     cfg: SchedulerConfig,
+    checks: Arc<tokio::sync::Mutex<()>>,
     warned: Mutex<HashMap<AccountId, NaiveDate>>,
 }
 
@@ -71,6 +72,7 @@ impl Scheduler {
         Self {
             app,
             cfg,
+            checks: Default::default(),
             warned: Mutex::new(HashMap::new()),
         }
     }
@@ -84,6 +86,13 @@ impl Scheduler {
             return;
         }
         self.app.events.spawn_tick(Arc::clone(&self.app));
+        if let Ok(guard) = self.checks.clone().try_lock_owned() {
+            let app = self.app.clone();
+            self.app.runs.spawn(async move {
+                let _guard = guard;
+                crate::admin::organizer::scheduled_checks(&app).await;
+            });
+        }
         let cfg = self.app.cfg();
         for result in [
             vane_db::repos::library_observations::prune_details(

@@ -59,7 +59,7 @@ mod library;
 mod media_refresh;
 pub(crate) mod offline_quota;
 pub(crate) mod offline_tasks;
-mod organizer;
+pub(crate) mod organizer;
 mod organizer_naming;
 mod proxy_grants;
 mod recovery;
@@ -383,6 +383,10 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route(
             "/api/v1/organizer/rules/{id}",
             axum::routing::patch(organizer::patch).delete(organizer::delete),
+        )
+        .route(
+            "/api/v1/organizer/write",
+            axum::routing::put(organizer::set_write),
         )
         .route("/api/v1/organizer/rules/{id}/plan", post(organizer::plan))
         .route("/api/v1/organizer/runs/{id}", get(organizer::run))

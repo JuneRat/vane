@@ -150,7 +150,7 @@ impl ExecutionWriter<AccountInfo> for Runtime<'_> {
                                 if cancelled
                                     || cancel.load(Ordering::Acquire)
                                     || (environment == Environment::Open115
-                                        && !app.cfg().organizer_write_enabled)
+                                        && live(app).await.is_err())
                                 {
                                     declined.store(true, Ordering::Release);
                                     return Err(DriverError::Transport(

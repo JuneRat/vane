@@ -1,3 +1,4 @@
+import { confirmAction } from "../../components/ui/ConfirmDialog";
 import series from "./series.json";
 import movie from "./movie.json";
 import studio from "./studio.json";
@@ -39,6 +40,7 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
   const changeConfig = (patch: Partial<OrganizerConfig>) => setDraft((d) => {
     const config = { ...d.config, ...patch };
     if (config.layout || config.cleanup_mode !== "KEEP") config.append_folder = undefined;
+    if (!config.check_minutes || config.ai_fallback_enabled || config.cleanup_mode !== "KEEP") config.auto_execute = false;
     return { ...d, config };
   });
   const close = async () => { if (!busy && await confirmDiscard()) onClose(); };
@@ -50,6 +52,7 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
         if (!draft.target_dir_id || !draft.target_dir_path) throw new Error("请选择归档目标目录");
         if (draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR" && (!draft.trash_dir_id || !draft.trash_dir_path))
           throw new Error("请选择杂项回收目录");
+        if (draft.config.auto_execute && !await confirmAction(`允许规则“${draft.name}”在两次检查一致后自动移动和改名？目标为 ${draft.target_dir_path}。开启全局写入后生效。`)) return;
         const body = { ...draft };
         if (body.config.cleanup_mode !== "MOVE_TO_TRASH_DIR") { body.trash_dir_id = null; body.trash_dir_path = null; }
         await save(body); dirty.current = false; onClose();
@@ -137,6 +140,13 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
         </summary>
         {draft.config.layout !== "PRESERVE" && <OrganizerNamingProfile config={draft.config} onChange={changeConfig} />}
       </details>
+      <Switch label="定时检查收件箱" description="仅使用本地规则，不调用 AI。没有变化时沿用最近计划。" checked={!!draft.config.check_minutes} onChange={v => changeConfig({ check_minutes: v ? 30 : undefined })} />
+      {draft.config.check_minutes !== undefined && <>
+        <Field><span>检查间隔（分钟）</span><Input type="number" required min={5} max={1440} value={draft.config.check_minutes || ""} onChange={e => changeConfig({ check_minutes: Number(e.target.value) })} /></Field>
+        {draft.config.cleanup_mode === "KEEP" && !draft.config.ai_fallback_enabled
+          ? <Switch label="自动归档" description="全局写入开启后，连续两次检查一致且无待处理项时自动移动和改名。隔离项留在原处。" checked={!!draft.config.auto_execute} onChange={v => changeConfig({ auto_execute: v })} />
+          : <p className="text-xs text-muted">选择保留杂项（KEEP）并关闭 AI 兜底后可启用自动归档。</p>}
+      </>}
       <Switch label="整理完成后触发同步" description="归档成功后，通知匹配目标目录的同步任务入库" checked={draft.auto_trigger_sync} onChange={(v) => setDraft({ ...draft, auto_trigger_sync: v })} />
       <details>
         <summary className="cursor-pointer text-sm font-medium text-ink">用样本测试整理规则</summary>

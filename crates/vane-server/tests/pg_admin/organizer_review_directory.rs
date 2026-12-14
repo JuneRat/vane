@@ -213,7 +213,7 @@ async fn current_directory_http_preserves_identity_claims_cancel_and_restart_pro
             drop(listener);
             fx.app.shutdown(Duration::from_secs(1)).await;
             let restarted = fixture(&pool).await;
-            enable_live(&restarted, true);
+            enable_live(&restarted, true).await;
             assert!(matches!(
                 reserve_resume_live(&restarted.app, id).await,
                 Err(ExecutionError::Disposed)

@@ -33,6 +33,8 @@ export type NamingCandidate = NamingEdit & {origin: "ai" | "manual"; fields: Rec
 export type OrganizerConfig = {
   isolated_sources?: string[];
   isolation_revision?: string;
+  check_minutes?: number;
+  auto_execute?: boolean;
   append_folder?: string;
   layout?: "SEASONS" | "PRESERVE";
   naming_profile?: NamingProfile | null;
@@ -89,7 +91,7 @@ export type OrganizerRule = OrganizerDraft & {
   rule_hash?: string;
   latest_run: { run_id: string; status: string; stats: { ready: number; items: number } } | null;
 };
-export type OrganizerRules = { next?: string | null; rules: OrganizerRule[]; write_enabled: boolean; write_block_reason: string | null };
+export type OrganizerRules = { deployment_allowed: boolean; web_enabled: boolean; write_revision: string | null; next?: string | null; rules: OrganizerRule[]; write_enabled: boolean; write_block_reason: string | null };
 export type OrganizerEntry = {
   file_id: string;
   parent_id: string;

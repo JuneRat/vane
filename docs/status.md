@@ -16,7 +16,7 @@
 | 功能 | 已有实现与证据 |
 | --- | --- |
 | 入库 | 手动扫描、CLI、周期增量和[外部触发](ecosystem-triggers.md)共用持久请求。手动完整扫描只新增或更新 |
-| 整理 | [收件箱整理](inbox-organizer.md)可预演、归档并交接入库和媒体刷新。最近一次交付时真实整理写入关闭 |
+| 整理 | [收件箱整理](inbox-organizer.md)支持手动与定时预演、显式授权自动归档及入库和媒体刷新。自动归档待真实 NAS 验收。最近一次交付时真实整理写入关闭 |
 | 命名 | [规则优先，AI 兜底](organizer-ai-naming.md)。支持严格 Schema 和 JSON Object，显式接口测试使用合成名称。最近记录中 AI 未配置 |
 | 播放 | Direct Play 单跳 302，转码透明回源。已有[逐节点授权](proxy-grants.md)及[隔离重启验证](validation/proxy-node-restart-2026-12-12.md) |
 | 数据与恢复 | 已完成[本地新基线切换](validation/current-architecture-migration-2026-12-12.md)。无法确认结果的整理写入继续保护，处置范围见[整理核验](organizer-disposition.md) |

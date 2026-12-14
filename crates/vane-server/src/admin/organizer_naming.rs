@@ -283,7 +283,12 @@ pub(super) async fn edit(
             next = enhance(&state.app, &next).await?;
         }
         let new_id = repo::save_successor(&state.app.pool, owner, id, &next).await?;
-        Ok(Json(organizer::plan_view(&state.app, new_id, owner, &next)))
+        Ok(Json(organizer::plan_view(
+            crate::organizer_execution::write_enabled(&state.app).await?,
+            new_id,
+            owner,
+            &next,
+        )))
     })
     .await
 }

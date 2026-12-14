@@ -159,7 +159,15 @@ pub async fn prepare_offline(
     selected: Vec<String>,
 ) -> Result<StoredExecution> {
     offline(app)?;
-    let reservation = prepare(app, preview, plan_hash, selected, Environment::Offline).await?;
+    let reservation = prepare(
+        app,
+        preview,
+        plan_hash,
+        selected,
+        Environment::Offline,
+        false,
+    )
+    .await?;
     reservation.release().await
 }
 
@@ -213,9 +221,16 @@ impl ExecutionReservation {
     }
 }
 
+pub(crate) async fn write_enabled(app: &App) -> vane_db::error::Result<bool> {
+    Ok(app.cfg().organizer_write_enabled
+        && vane_db::repos::settings::organizer_write(&app.pool)
+            .await?
+            .1)
+}
+
 async fn live(app: &App) -> Result<()> {
     vane_db::repos::recovery::require(&app.pool).await?;
-    if !app.cfg().organizer_write_enabled {
+    if !write_enabled(app).await? {
         return Err(ExecutionError::WriteDisabled);
     }
     Ok(())
@@ -227,7 +242,15 @@ pub async fn prepare_live(
     plan_hash: &str,
     selected: Vec<String>,
 ) -> Result<ExecutionReservation> {
-    prepare(app, preview, plan_hash, selected, Environment::Open115).await
+    prepare(
+        app,
+        preview,
+        plan_hash,
+        selected,
+        Environment::Open115,
+        false,
+    )
+    .await
 }
 
 fn prepared(value: vane_organizer::PreparedExecution<admission::Lease>) -> ExecutionReservation {
@@ -247,14 +270,15 @@ fn prepared(value: vane_organizer::PreparedExecution<admission::Lease>) -> Execu
         admission_gate: None,
     }
 }
-async fn prepare(
+pub(crate) async fn prepare(
     app: &App,
     preview: Uuid,
     plan_hash: &str,
     selected: Vec<String>,
     environment: Environment,
+    automatic: bool,
 ) -> Result<ExecutionReservation> {
-    let adapter = admission::Store(app);
+    let adapter = admission::Store(app, automatic);
     vane_organizer::ExecutionAdmissionService::new(&adapter, &adapter)
         .prepare(preview, plan_hash, selected, environment)
         .await
@@ -272,7 +296,7 @@ async fn reserve_resume(
     environment: Environment,
     explicit: bool,
 ) -> Result<ExecutionReservation> {
-    let adapter = admission::Store(app);
+    let adapter = admission::Store(app, false);
     vane_organizer::ExecutionAdmissionService::new(&adapter, &adapter)
         .resume(id, environment, explicit)
         .await

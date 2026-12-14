@@ -164,7 +164,7 @@ async fn organizer_claims_block_current_and_new_libraries_until_verified_complet
         suspend_periodic_for_test(&fx.app).await;
         let (account, _, preview, hash, selected) = setup(&fx).await;
         let task = archive_task(&fx, account).await;
-        enable_live(&fx, true);
+        enable_live(&fx, true).await;
         let reservation =
             vane_server::organizer_execution::prepare_live(&fx.app, preview, &hash, selected)
                 .await
@@ -252,7 +252,7 @@ async fn verified_keep_dispatches_fixed_runs_and_readonly_pagination_separates_s
             0,
         )
         .await;
-        enable_live(&fx, true);
+        enable_live(&fx, true).await;
         // Route updates also rebuild effective configuration. The test write
         // gate must survive the same refresh as a configured deployment.
         fx.app.reload_servers().await.unwrap();
@@ -267,7 +267,7 @@ async fn verified_keep_dispatches_fixed_runs_and_readonly_pagination_separates_s
         );
         assert_eq!(p.calls.load(SeqCst), 6);
         archive_chains(&fx, &stored);
-        enable_live(&fx, false); // Normal sync is independent of the organizer write gate.
+        enable_live(&fx, false).await; // Normal sync is independent of the organizer write gate.
         fx.app.reload_servers().await.unwrap();
         assert!(!fx.app.cfg().organizer_write_enabled);
         let ids = sync_request_ids(&pool, id).await;
@@ -673,7 +673,7 @@ async fn live_partial_cancelled_and_unknown_mkdir_results_never_capture_sync_wor
             let (account, _, preview, hash, selected) = setup(&fx).await;
             let task = archive_task(&fx, account).await;
             let p = provider(&fx, &wire, fault, 1, Arc::new(AtomicBool::new(false)), 0).await;
-            enable_live(&fx, true);
+            enable_live(&fx, true).await;
             let id = start_live(&fx, preview, &hash, selected).await;
             let stored = wait_execution(&fx, id).await;
             assert_eq!(stored.journal.snapshot().status, Status::NeedsReview);
@@ -709,7 +709,7 @@ async fn live_partial_cancelled_and_unknown_mkdir_results_never_capture_sync_wor
             0,
         )
         .await;
-        enable_live(&fx, true);
+        enable_live(&fx, true).await;
         let id = start_live(&fx, preview, &hash, selected).await;
         tokio::time::timeout(Duration::from_secs(5), async {
             while p.calls.load(SeqCst) < 2 {

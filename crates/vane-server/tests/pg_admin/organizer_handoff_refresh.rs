@@ -56,13 +56,13 @@ async fn multi_video_subtitles_materialize_from_one_handoff_and_preserve_residue
         let selected = preview["execution_supported_item_ids"].as_array().unwrap()
             .iter().map(|id| id.as_str().unwrap().to_owned()).collect();
         let provider = provider(&fx, &wire, Fault::None, 0, Arc::new(AtomicBool::new(false)), 0).await;
-        enable_live(&fx, true);
+        enable_live(&fx, true).await;
         let execution = start_live(&fx, Uuid::parse_str(preview["run_id"].as_str().unwrap()).unwrap(),
             preview["plan_hash"].as_str().unwrap(), selected).await;
         let completed = wait_execution(&fx, execution).await;
         assert_eq!(completed.journal.snapshot().status, Status::Completed);
         assert_eq!(provider.calls.load(SeqCst), 9);
-        enable_live(&fx, false);
+        enable_live(&fx, false).await;
         archive_chains(&fx, &completed);
         let requests = sync_request_ids(&pool, execution).await;
         assert_eq!(requests.len(), 1, "one archive directory yields one request, not one per video");
@@ -166,14 +166,14 @@ async fn verified_organizer_handoff_survives_two_restarts_and_refreshes_both_ins
         media_servers::set_task_bindings(&pool, task.id(), &bindings).await.unwrap();
 
         let provider = provider(&fx, &wire, Fault::None, 0, Arc::new(AtomicBool::new(false)), 0).await;
-        enable_live(&fx, true);
+        enable_live(&fx, true).await;
         fx.app.reload_servers().await.unwrap();
         let execution = start_live(&fx, preview, &hash, selected).await;
         let completed = wait_execution(&fx, execution).await;
         assert_eq!(completed.journal.snapshot().status, Status::Completed);
         assert_eq!(provider.calls.load(SeqCst), 6);
         archive_chains(&fx, &completed);
-        enable_live(&fx, false);
+        enable_live(&fx, false).await;
         let requests = sync_request_ids(&pool, execution).await;
         assert_eq!(requests.len(), 2);
         assert_eq!(run_count(&fx, task.id()).await, 0);

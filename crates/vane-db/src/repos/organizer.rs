@@ -336,3 +336,52 @@ pub async fn superseded_by(pool: &PgPool, id: Uuid) -> Result<Option<Uuid>> {
         .map(|v| Uuid::parse_str(&v).map_err(|_| DbError::invariant("invalid naming successor")))
         .transpose()
 }
+
+pub async fn due_checks(pool: &PgPool) -> Result<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT r.id FROM organizer_rules r LEFT JOIN organizer_checks c ON c.rule_id=r.id
+        WHERE r.enabled AND r.retired_at IS NULL AND r.config_json ? 'check_minutes'
+        AND (c.rule_updated_at IS DISTINCT FROM r.updated_at OR c.next_check<=now())
+        ORDER BY c.next_check NULLS FIRST,r.id LIMIT 16",
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
+pub struct Check {
+    pub previous: Option<String>,
+}
+
+/// Under the organizer session lock. Consume the last observation before any
+/// network work so an interrupted scan cannot count towards stability.
+pub async fn begin_check(pool: &PgPool, row: &RuleRow, minutes: u16) -> Result<Option<Check>> {
+    let previous:Option<Option<String>>=sqlx::query_scalar("INSERT INTO organizer_checks(rule_id,rule_updated_at,next_check)
+        SELECT id,updated_at,now()+make_interval(mins=>$3) FROM organizer_rules
+        WHERE id=$1 AND enabled AND retired_at IS NULL AND updated_at=$2
+        ON CONFLICT(rule_id) DO UPDATE SET rule_updated_at=excluded.rule_updated_at,next_check=excluded.next_check,stable_hash=NULL
+        WHERE organizer_checks.rule_updated_at<>excluded.rule_updated_at OR organizer_checks.next_check<=now()
+        RETURNING CASE WHEN OLD.rule_updated_at=NEW.rule_updated_at THEN OLD.stable_hash END")
+        .bind(row.id).bind(row.updated_at).bind(i32::from(minutes)).fetch_optional(pool).await?;
+    Ok(previous.map(|previous| Check { previous }))
+}
+
+pub async fn finish_check(
+    pool: &PgPool,
+    row: &RuleRow,
+    minutes: u16,
+    hash: Option<&str>,
+) -> Result<()> {
+    sqlx::query("UPDATE organizer_checks SET next_check=now()+make_interval(mins=>$3),stable_hash=$4 WHERE rule_id=$1 AND rule_updated_at=$2")
+        .bind(row.id).bind(row.updated_at).bind(i32::from(minutes)).bind(hash).execute(pool).await?;
+    Ok(())
+}
+
+pub async fn unresolved(pool: &PgPool, rule: Uuid) -> Result<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM organizer_executions e WHERE e.rule_id=$1 AND e.status<>'COMPLETED'
+        AND NOT EXISTS(SELECT 1 FROM organizer_execution_dispositions d WHERE d.execution_id=e.id))").bind(rule).fetch_one(pool).await?)
+}
+
+pub async fn latest_matches(pool: &PgPool, rule: Uuid, hash: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar("SELECT plan_hash=$2 FROM organizer_runs WHERE rule_id=$1 ORDER BY started_at DESC,id DESC LIMIT 1")
+        .bind(rule).bind(hash).fetch_optional(pool).await?.unwrap_or(false))
+}

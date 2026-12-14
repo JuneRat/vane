@@ -67,8 +67,20 @@ export function OrganizerPage() {
     });
   };
   return <div className="space-y-4">
-    <Card title="收件箱整理规则" description="先选收件箱和归档目录，再预演文件名与去向。确认执行后才会移动文件。" actions={<><Button variant="secondary" disabled={!!busy} onClick={() => setAiSettings(true)}>AI 接口设置</Button><Button variant="ghost" onClick={async () => { if (await confirmDiscard()) { setPlan(null); setShowRetired(!showRetired); setAfter(null); } }}>{showRetired ? "日常规则" : "退役历史"}</Button>{!!accounts.data?.length && !showRetired && <Button disabled={!!busy} onClick={() => setEditor("new")}>新增规则</Button>}</>}>
+    <Card title="收件箱整理规则" description="先选收件箱和归档目录，再预演文件名与去向。默认手动执行，可按规则开启自动归档。" actions={<><Button variant="secondary" disabled={!!busy} onClick={() => setAiSettings(true)}>AI 接口设置</Button><Button variant="ghost" onClick={async () => { if (await confirmDiscard()) { setPlan(null); setShowRetired(!showRetired); setAfter(null); } }}>{showRetired ? "日常规则" : "退役历史"}</Button>{!!accounts.data?.length && !showRetired && <Button disabled={!!busy} onClick={() => setEditor("new")}>新增规则</Button>}</>}>
       <p className="mb-4 rounded-lg border border-warn-line bg-warn-soft p-3 text-xs text-warn">{rules.data?.write_enabled ? "云端写入已开放。KEEP 支持预演识别的视频和已绑定字幕；多视频逐个核验，保留杂项和原目录。" : "云端整理写入开关已关闭。可以试跑规则、预演和查询执行记录。"}</p>
+      {rules.data && !showRetired && <div className="mb-4 flex flex-wrap items-center gap-2">
+        {!rules.data.deployment_allowed && <span className="text-xs text-muted">部署未允许写入。设置 VANE_ORGANIZER_WRITE_ENABLED=true 并重建容器后可开启。</span>}
+        {(rules.data.deployment_allowed || rules.data.web_enabled) && <Button size="sm" variant="secondary" disabled={!!busy} onClick={async () => {
+          const current = rules.data;
+          if (!current || (!current.web_enabled && !await confirmAction("开启全局整理写入？已授权自动归档的规则将可自行移动和改名。"))) return;
+          void work("write", async signal => {
+            await call("/api/v1/organizer/write", "PUT", { enabled: !current.web_enabled, revision: current.write_revision }, signal);
+            setPlan(null);
+            await rules.reload();
+          });
+        }}>{rules.data.web_enabled ? "关闭全局整理写入" : "开启全局整理写入"}</Button>}
+      </div>}
       {(rules.error || error) && <p role="alert" className="mb-3 text-xs text-danger wrap-anywhere">{error || rules.error}</p>}
       {rules.loading && <p role="status" className="text-xs text-muted">正在读取整理规则…</p>}
       {accounts.error && <p role="alert" className="text-sm text-danger">无法读取网盘账号，请刷新重试。{accounts.error}</p>}
@@ -81,6 +93,7 @@ export function OrganizerPage() {
       <div className="space-y-3">{rules.data?.rules.map((rule) => <section key={rule.id} className="min-w-0 rounded-lg border border-line p-3">
         <div className="flex flex-wrap items-start justify-between gap-2"><h3 className="text-sm font-semibold text-ink wrap-anywhere">{rule.name}</h3><Badge>{rule.retired_at ? "已退役" : rule.enabled === false ? "已停用" : cleanupLabels[rule.config.cleanup_mode]}</Badge></div>
         <p className="mt-1 text-xs text-secondary wrap-anywhere"><code>{rule.source_dir_path}</code> → <code>{rule.target_dir_path}</code></p>
+        {rule.config.check_minutes && <p className="mt-2 text-xs text-secondary">每 {rule.config.check_minutes} 分钟检查 · {rule.config.auto_execute ? "自动归档" : "仅预演"}{rule.config.auto_execute && !rules.data?.write_enabled && "（写入关闭）"}</p>}
         {rule.latest_run && <p className="mt-2 text-xs text-muted">最近预演就绪 {rule.latest_run.stats.ready} / {rule.latest_run.stats.items} 项</p>}
         <div className="mt-3 flex flex-wrap gap-2">
           <Button size="sm" variant="secondary" disabled={!!busy || !!rule.retired_at} onClick={() => setEditor(rule)}>编辑</Button>

@@ -14,6 +14,8 @@ RC8 之后的[格式扩展](inbox-organizer-formats.md)仍为本地增量：新�
 
 新备份清单按 0019–0022 的实际版本计数全部七张整理表。候选 `verify-restore` 只读验证规则、预演、journal、审计完整性、完成请求及原同步运行绑定；未知写入、取消标志、PENDING/NEEDS_REVIEW 和固定 run ID 保持原值。验证成功只证明恢复数据可读且绑定一致，实际云端效果仍须按 ID/父 ID/名称/大小/SHA1 重新观察；它不迁移、不自动恢复或重派。非空整理备份及旧结构只读验证的镜像用例见[候选镜像自动验收](upgrade-0.4.md#候选镜像自动验收)。
 
+当前版本还需在 Web 收件箱页面开启全局整理写入，详见[定时检查与自动归档](inbox-organizer.md#定时检查与自动归档)。
+
 候选配置明确写入 `organizer_write_enabled = false`，环境变量覆盖须核对 `VANE_ORGANIZER_WRITE_ENABLED=false`。TOML 修改可 SIGHUP 重载，Docker 环境变量修改须重建进程。写入默认关闭时，规则、预演、执行记录与取消仍可用，execute/resume 返回 409 organizer_write_disabled。
 
 ## 获得部署与迁移授权后的步骤

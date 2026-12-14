@@ -68,7 +68,7 @@ async fn unknown(fx: &Fixture, step: usize, receipt: bool) -> (SyncTask, journal
         .stop(Status::NeedsReview, "uncertain_write")
         .unwrap();
     save(fx, &mut stored).await;
-    enable_live(fx, false);
+    enable_live(fx, false).await;
     (task, stored)
 }
 async fn inspect(
@@ -203,7 +203,7 @@ async fn review_mkdir_move_rename_before_after_closure_preserves_journal_and_nev
                         .unwrap();
                     fx.app.shutdown(Duration::from_secs(1)).await;
                     let restarted = fixture(&pool).await;
-                    enable_live(&restarted, true);
+                    enable_live(&restarted, true).await;
                     assert!(matches!(
                         reserve_resume_live(&restarted.app, id).await,
                         Err(ExecutionError::Disposed)

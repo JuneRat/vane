@@ -87,6 +87,10 @@ pub struct RenamePipeline {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OrganizerRuleConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_minutes: Option<u16>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub auto_execute: bool,
     #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub isolated_sources: std::collections::BTreeSet<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -165,6 +169,8 @@ impl Default for OrganizerRuleConfig {
                 steps: filename_steps,
             },
             layout: None,
+            check_minutes: None,
+            auto_execute: false,
             isolated_sources: Default::default(),
             isolation_revision: None,
             append_folder: None,

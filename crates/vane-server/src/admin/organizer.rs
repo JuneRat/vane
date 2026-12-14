@@ -1,5 +1,30 @@
 //! Preview-first organizer APIs; live KEEP execution requires an explicit config gate.
 use super::*;
+use crate::organizer_execution::write_enabled;
+use vane_db::repos::settings;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct WriteSwitch {
+    enabled: bool,
+    revision: Option<Uuid>,
+}
+
+pub(super) async fn set_write(
+    State(state): State<Arc<AdminState>>,
+    Json(body): Json<WriteSwitch>,
+) -> ApiResult<Json<Value>> {
+    let app = &state.app;
+    vane_db::repos::recovery::require(&app.pool).await?;
+    if body.enabled && !app.cfg().organizer_write_enabled {
+        return Err(ApiError::conflict("部署配置未允许整理写入"));
+    }
+    if !settings::set_organizer_write(&app.pool, body.revision, body.enabled).await? {
+        return Err(ApiError::conflict("写入设置已变化，请刷新"));
+    }
+    Ok(Json(json!({"write_enabled":write_enabled(app).await?})))
+}
+
 use crate::{AccountDirectory, PgAccountDirectory};
 use axum::extract::rejection::JsonRejection;
 use serde_json::{Value, json};
@@ -129,12 +154,15 @@ pub(super) async fn list(
         &rows.iter().map(|r| r.id).collect::<Vec<_>>(),
     )
     .await?;
+    let (revision, web) = settings::organizer_write(&state.app.pool).await?;
+    let deployment = state.app.cfg().organizer_write_enabled;
+    let enabled = deployment && web;
     let rules = rows
         .iter()
         .map(|r| view(r, recent.iter().find(|run| run.rule_id == r.id)))
         .collect::<ApiResult<Vec<_>>>()?;
     Ok(Json(
-        json!({"rules":rules,"next":next,"write_enabled":state.app.cfg().organizer_write_enabled,"write_block_reason":if state.app.cfg().organizer_write_enabled { None } else { Some("organizer_write_disabled") }}),
+        json!({"rules":rules,"next":next,"write_revision":revision,"deployment_allowed":deployment,"web_enabled":web,"write_enabled":enabled,"write_block_reason":if enabled { None } else { Some("organizer_write_disabled") }}),
     ))
 }
 
@@ -670,7 +698,7 @@ pub(super) async fn preview(
         .map_err(|e| ApiError::bad_request(e.to_string()))
 }
 
-pub(super) fn plan_view(app: &App, id: Uuid, rule: Uuid, plan: &OrganizerPlan) -> Value {
+pub(super) fn plan_view(enabled: bool, id: Uuid, rule: Uuid, plan: &OrganizerPlan) -> Value {
     let mut supported = Vec::new();
     let mut blocked = BTreeMap::new();
     for item in plan
@@ -689,7 +717,7 @@ pub(super) fn plan_view(app: &App, id: Uuid, rule: Uuid, plan: &OrganizerPlan) -
         }
     }
     json!({"run_id":id,"rule_id":rule,"execution":null,"mode":vane_organizer::enums::OrganizerRunMode::DryRun.as_str(),"status":vane_organizer::enums::OrganizerRunStatus::Planned.as_str(),"plan_hash":plan.hash(),"items":plan.items(),"cleanup_mode":plan.snapshot().config.cleanup_mode,
-        "naming_groups":plan.naming_groups(),"naming_candidates":plan.snapshot().naming_candidates,"naming_issues":plan.snapshot().naming_issues,"ai_fallback_enabled":plan.snapshot().config.ai_fallback_enabled,"superseded_by":null,"execution_supported_item_ids":supported,"execution_block_reasons":blocked,"write_enabled":app.cfg().organizer_write_enabled})
+        "naming_groups":plan.naming_groups(),"naming_candidates":plan.snapshot().naming_candidates,"naming_issues":plan.snapshot().naming_issues,"ai_fallback_enabled":plan.snapshot().config.ai_fallback_enabled,"superseded_by":null,"execution_supported_item_ids":supported,"execution_block_reasons":blocked,"write_enabled":enabled})
 }
 
 pub(super) async fn plan(
@@ -701,85 +729,97 @@ pub(super) async fn plan(
         let row = repo::get(&state.app.pool, id)
             .await?
             .ok_or_else(|| ApiError::not_found("rule"))?;
-        let rule = row.rule()?;
-        if !rule.runnable() {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                "organizer_inactive",
-                "规则已停用或退役",
-            ));
-        }
-        let p = rule.params();
-        let mut extra = vec![p.source_dir_id.as_str(), p.target_dir_id.as_str()];
-        extra.extend(p.trash_dir_id.as_deref());
-        let check = IsolationCheck::resolve_with_wait(
-            &state.app,
-            row.account_id,
-            &extra,
-            false,
-            crate::organizer::READ_ADMISSION_TIMEOUT,
-        )
-        .await?;
-        check.rule(&rule)?;
-        let info = PgAccountDirectory::new(state.app.pool.clone())
-            .info(AccountId::from_uuid(row.account_id))
-            .await?;
-        let source =
-            FileId::new(&p.source_dir_id).map_err(|_| ApiError::internal("源目录 ID 无效"))?;
-        let target =
-            FileId::new(&p.target_dir_id).map_err(|_| ApiError::internal("目标目录 ID 无效"))?;
-        let (entries, names) = crate::organizer::scan(&state.app, &info, &source, &target)
-            .await
-            .map_err(|e| match e {
-                crate::organizer::ScanError::Upstream(e) => upstream_call_error(e),
-                crate::organizer::ScanError::Incomplete => ApiError::new(
-                    StatusCode::CONFLICT,
-                    "organizer_scan_changed",
-                    "扫描不完整或目录内容发生变化，请重新预演",
-                ),
-                crate::organizer::ScanError::WorkLimit => ApiError::new(
-                    StatusCode::CONFLICT,
-                    "organizer_work_limit",
-                    "预演超过 8 层目录、10000 个条目或 512 页限制，请缩小收件箱",
-                ),
-            })?;
-        let exts = state
-            .app
-            .cfg()
-            .video_extensions
-            .iter()
-            .map(|e| e.as_str().to_owned())
-            .collect::<Vec<_>>();
-        let engine = OrganizerEngine::with_video_extensions(p.config.clone(), &exts)
-            .map_err(|e| ApiError::bad_request(e.to_string()))?;
-        let plan = engine
-            .plan(
-                entries,
-                names,
-                Some(
-                    rule.binding()
-                        .map_err(|e| ApiError::bad_request(e.to_string()))?,
-                ),
-            )
-            .map_err(|e| ApiError::bad_request(e.to_string()))?;
-        let plan = super::organizer_naming::enhance(&state.app, &plan).await?;
-        // Resolve again outside a transaction, then commit against the registry snapshot.
-        let after = IsolationCheck::resolve_with_wait(
-            &state.app,
-            row.account_id,
-            &extra,
-            false,
-            crate::organizer::READ_ADMISSION_TIMEOUT,
-        )
-        .await?;
-        after.rule(&rule)?;
-        if check.records != after.records || check.roots != after.roots {
-            return Err(ApiError::conflict("目录在扫描期间发生变化，请重新预演"));
-        }
+        let plan = scan_plan(&state.app, &row, true).await?;
         let run = repo::save_plan(&state.app.pool, id, &plan).await?;
-        Ok(Json(plan_view(&state.app, run, id, &plan)))
+        Ok(Json(plan_view(
+            write_enabled(&state.app).await?,
+            run,
+            id,
+            &plan,
+        )))
     })
     .await
+}
+
+async fn scan_plan(app: &App, row: &repo::RuleRow, manual: bool) -> ApiResult<OrganizerPlan> {
+    let rule = row.rule()?;
+    if !rule.runnable() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "organizer_inactive",
+            "规则已停用或退役",
+        ));
+    }
+    let p = rule.params();
+    let mut extra = vec![p.source_dir_id.as_str(), p.target_dir_id.as_str()];
+    extra.extend(p.trash_dir_id.as_deref());
+    let check = IsolationCheck::resolve_with_wait(
+        app,
+        row.account_id,
+        &extra,
+        false,
+        crate::organizer::READ_ADMISSION_TIMEOUT,
+    )
+    .await?;
+    check.rule(&rule)?;
+    let info = PgAccountDirectory::new(app.pool.clone())
+        .info(AccountId::from_uuid(row.account_id))
+        .await?;
+    let source = FileId::new(&p.source_dir_id).map_err(|_| ApiError::internal("源目录 ID 无效"))?;
+    let target =
+        FileId::new(&p.target_dir_id).map_err(|_| ApiError::internal("目标目录 ID 无效"))?;
+    let (entries, names) = crate::organizer::scan(app, &info, &source, &target)
+        .await
+        .map_err(|e| match e {
+            crate::organizer::ScanError::Upstream(e) => upstream_call_error(e),
+            crate::organizer::ScanError::Incomplete => ApiError::new(
+                StatusCode::CONFLICT,
+                "organizer_scan_changed",
+                "扫描不完整或目录内容发生变化，请重新预演",
+            ),
+            crate::organizer::ScanError::WorkLimit => ApiError::new(
+                StatusCode::CONFLICT,
+                "organizer_work_limit",
+                "预演超过 8 层目录、10000 个条目或 512 页限制，请缩小收件箱",
+            ),
+        })?;
+    let exts = app
+        .cfg()
+        .video_extensions
+        .iter()
+        .map(|e| e.as_str().to_owned())
+        .collect::<Vec<_>>();
+    let engine = OrganizerEngine::with_video_extensions(p.config.clone(), &exts)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let plan = engine
+        .plan(
+            entries,
+            names,
+            Some(
+                rule.binding()
+                    .map_err(|e| ApiError::bad_request(e.to_string()))?,
+            ),
+        )
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let plan = if manual {
+        super::organizer_naming::enhance(app, &plan).await?
+    } else {
+        plan
+    };
+    // Resolve again outside a transaction, then commit against the registry snapshot.
+    let after = IsolationCheck::resolve_with_wait(
+        app,
+        row.account_id,
+        &extra,
+        false,
+        crate::organizer::READ_ADMISSION_TIMEOUT,
+    )
+    .await?;
+    after.rule(&rule)?;
+    if check.records != after.records || check.roots != after.roots {
+        return Err(ApiError::conflict("目录在扫描期间发生变化，请重新预演"));
+    }
+    Ok(plan)
 }
 
 pub(super) async fn run(
@@ -789,12 +829,12 @@ pub(super) async fn run(
     let (rule, plan) = repo::get_plan(&state.app.pool, id)
         .await?
         .ok_or_else(|| ApiError::not_found("run"))?;
-    let mut value = plan_view(&state.app, id, rule, &plan);
+    let mut value = plan_view(write_enabled(&state.app).await?, id, rule, &plan);
     let current = repo::get(&state.app.pool, rule)
         .await?
         .ok_or_else(|| ApiError::not_found("rule"))?
         .rule()?;
-    value["write_enabled"] = json!(state.app.cfg().organizer_write_enabled && current.runnable());
+    value["write_enabled"] = json!(value["write_enabled"] == true && current.runnable());
     value["superseded_by"] = json!(repo::superseded_by(&state.app.pool, id).await?);
     value["execution"] =
         match vane_db::repos::organizer_executions::for_preview(&state.app.pool, id).await? {
@@ -927,11 +967,11 @@ async fn execution_view(
     let id = Uuid::parse_str(&s.execution_id)
         .map_err(|_| ApiError::internal("invalid execution identity"))?;
     let disposition = vane_db::repos::organizer_dispositions::get(&app.pool, id).await?;
-    execution_json(app, stored, rule_active, disposition)
+    execution_json(write_enabled(app).await?, stored, rule_active, disposition)
 }
 
 fn execution_json(
-    app: &App,
+    enabled: bool,
     stored: &vane_db::repos::organizer_executions::StoredExecution,
     rule_active: bool,
     disposition: Option<vane_organizer::ExecutionDisposition>,
@@ -942,7 +982,7 @@ fn execution_json(
         "status":s.status.as_str(),"environment":stored.environment.as_str(),"revision":stored.revision.to_string(),
         "plan_hash":s.plan_hash,"selected_item_ids":s.selected_item_ids,"cancel_requested":stored.cancel_requested,
         "failure":s.failure,"steps":s.steps,"commands":stored.journal.commands(),
-        "write_enabled":app.cfg().organizer_write_enabled && rule_active,"rule_active":rule_active,"journal_hash":stored.journal.hash().map_err(DbError::from)?,
+        "write_enabled":enabled && rule_active,"rule_active":rule_active,"journal_hash":stored.journal.hash().map_err(DbError::from)?,
         "disposition":disposition.map(|d| d.snapshot().clone())}),
     )
 }
@@ -1321,9 +1361,96 @@ pub(super) async fn execution_list(
             .ok_or_else(|| ApiError::not_found("rule"))?
             .rule()?
             .runnable();
+        let enabled = write_enabled(app).await?;
         for (stored, disposition) in rows {
-            executions.push(execution_json(app, &stored, rule_active, disposition)?);
+            executions.push(execution_json(enabled, &stored, rule_active, disposition)?);
         }
     }
     Ok(Json(json!({"executions":executions})))
+}
+
+pub(crate) async fn scheduled_checks(app: &Arc<App>) {
+    let Ok(ids) = repo::due_checks(&app.pool).await else {
+        tracing::warn!("cannot list scheduled organizer checks");
+        return;
+    };
+    for id in ids {
+        if check_rule(app, id).await.is_err() {
+            tracing::warn!(%id,"scheduled organizer check deferred");
+        }
+    }
+}
+
+async fn check_rule(app: &Arc<App>, id: Uuid) -> ApiResult<()> {
+    let permit = organizer_admission(app).await?;
+    let candidate = locked(app, id, async {
+        let Some(row) = repo::get(&app.pool, id).await? else {
+            return Ok(None);
+        };
+        let rule = row.rule()?;
+        let config = &rule.params().config;
+        let Some(minutes) = config.check_minutes.filter(|_| rule.runnable()) else {
+            return Ok(None);
+        };
+        let Some(check) = repo::begin_check(&app.pool, &row, minutes).await? else {
+            return Ok(None);
+        };
+        if repo::unresolved(&app.pool, id).await? {
+            return Ok(None);
+        }
+        let plan = scan_plan(app, &row, false).await?;
+        let ids = automatic_selection(&plan);
+        let eligible = ids.is_some() && write_enabled(app).await?;
+        let stable = eligible && check.previous.as_deref() == Some(plan.hash());
+        let run = if stable || !repo::latest_matches(&app.pool, id, plan.hash()).await? {
+            Some(repo::save_plan(&app.pool, id, &plan).await?)
+        } else {
+            None
+        };
+        repo::finish_check(
+            &app.pool,
+            &row,
+            minutes,
+            (eligible && !stable).then_some(plan.hash()),
+        )
+        .await?;
+        Ok(run
+            .zip(ids)
+            .filter(|_| stable)
+            .map(|(run, ids)| (run, plan.hash().to_owned(), ids)))
+    })
+    .await?;
+    if let Some((run, hash, ids)) = candidate {
+        let reservation = crate::organizer_execution::prepare(
+            app,
+            run,
+            &hash,
+            ids,
+            vane_organizer::enums::OrganizerExecutionEnvironment::Open115,
+            true,
+        )
+        .await
+        .map_err(execution_error)?;
+        let _ = start_execution(app, reservation, permit).await?;
+    }
+    Ok(())
+}
+
+fn automatic_selection(plan: &OrganizerPlan) -> Option<Vec<String>> {
+    if !plan.snapshot().config.auto_execute {
+        return None;
+    }
+    let mut ids = Vec::new();
+    for item in plan.items() {
+        match item.status() {
+            ItemStatus::Ready => ids.push(item.item_id().to_owned()),
+            ItemStatus::SkipIsolated => continue,
+            _ => return None,
+        }
+    }
+    if ids.is_empty() {
+        return None;
+    }
+    ExecutionJournal::validate_selection(plan, &ids).ok()?;
+    Some(ids)
 }

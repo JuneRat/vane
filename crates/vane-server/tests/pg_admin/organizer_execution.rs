@@ -1096,7 +1096,17 @@ async fn offline_organizer_cas_tamper_rule_changes_and_locks_are_fenced() {
     .await;
 }
 
-fn enable_live(fx: &Fixture, enabled: bool) {
+async fn enable_live(fx: &Fixture, enabled: bool) {
+    if enabled {
+        let (revision, _) = vane_db::repos::settings::organizer_write(&fx.app.pool)
+            .await
+            .unwrap();
+        assert!(
+            vane_db::repos::settings::set_organizer_write(&fx.app.pool, revision, true)
+                .await
+                .unwrap()
+        );
+    }
     fx.env
         .set("VANE_ORGANIZER_WRITE_ENABLED", &enabled.to_string());
     fx.app.reload_config().unwrap();
@@ -1144,7 +1154,7 @@ async fn organizer_execution_api_consumes_preview_once_and_commits_an_ordered_au
             0,
         )
         .await;
-        enable_live(&fx, true);
+        enable_live(&fx, true).await;
         let id = start_live(&fx, preview, &hash, selected.clone()).await;
         let (status, _) = admin_call(
             fx.app.clone(),
@@ -1210,7 +1220,7 @@ async fn organizer_execution_api_persists_cancel_then_explicitly_resumes_after_v
             0,
         )
         .await;
-        enable_live(&fx, true);
+        enable_live(&fx, true).await;
         let id = start_live(&fx, preview, &hash, selected).await;
         tokio::time::timeout(Duration::from_secs(10), async {
             while p.calls.load(SeqCst) == 0 {
@@ -1246,7 +1256,7 @@ async fn organizer_execution_api_persists_cancel_then_explicitly_resumes_after_v
                 .len(),
             1
         );
-        enable_live(&fx, false);
+        enable_live(&fx, false).await;
         let (status, _) = admin_call(
             fx.app.clone(),
             "POST",
@@ -1257,7 +1267,7 @@ async fn organizer_execution_api_persists_cancel_then_explicitly_resumes_after_v
         .await;
         assert_eq!(status, 409);
         assert_eq!(p.calls.load(SeqCst), 1);
-        enable_live(&fx, true);
+        enable_live(&fx, true).await;
         let (status, _) = admin_call(
             fx.app.clone(),
             "POST",
@@ -1299,7 +1309,7 @@ async fn organizer_execution_api_recovers_a_lost_move_reply_without_replaying_it
             0,
         )
         .await;
-        enable_live(&fx, true);
+        enable_live(&fx, true).await;
         let id = start_live(&fx, preview, &hash, selected).await;
         let result = wait_execution(&fx, id).await;
         assert_eq!(result.journal.snapshot().status, Status::NeedsReview);
@@ -1342,7 +1352,7 @@ async fn organizer_execution_cancel_after_quota_admission_withdraws_only_the_uns
             0,
         )
         .await;
-        enable_live(&fx, true);
+        enable_live(&fx, true).await;
         let reservation =
             vane_server::organizer_execution::prepare_live(&fx.app, preview, &hash, selected)
                 .await
@@ -1491,7 +1501,7 @@ async fn retiring_rule_keeps_unknown_write_and_claims_and_rejects_resume_before_
         let revision = journal::checkpoint(&pool, &plan, &journal, revision, &"0".repeat(64))
             .await
             .unwrap();
-        enable_live(&fx, true);
+        enable_live(&fx, true).await;
         let before = journal::audit(&pool, id, -1, 100).await.unwrap();
         assert!(journal::blocks_task(&pool, task.as_uuid()).await.unwrap());
         let (status, error) = admin_call(
@@ -1642,4 +1652,93 @@ async fn organizer_waiting_is_bounded_times_out_and_cancellation_releases_capaci
         assert_eq!(journal::unfinished_count(&pool).await.unwrap(),0);
         fx.app.shutdown(Duration::from_secs(1)).await;
     }).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn scheduled_organizer_requires_two_due_checks_and_web_authorization() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        let (_, rule, _, _, _) = setup(&fx).await;
+        let p = provider(
+            &fx,
+            &wire,
+            Fault::None,
+            0,
+            Arc::new(AtomicBool::new(false)),
+            0,
+        )
+        .await;
+        let switch = || {
+            admin_call(
+                fx.app.clone(),
+                "PUT",
+                "/api/v1/organizer/write",
+                Some(TOKEN),
+                Some(json!({"enabled":true})),
+            )
+        };
+        assert_eq!(switch().await.0, 409);
+        fx.env.set("VANE_ORGANIZER_WRITE_ENABLED", "true");
+        fx.app.reload_config().unwrap();
+        assert_eq!(switch().await.0, 200);
+        assert_eq!(switch().await.0, 409);
+        sqlx::query("UPDATE organizer_rules SET config_json=config_json || $2 WHERE id=$1")
+            .bind(rule)
+            .bind(json!({"check_minutes":5,"auto_execute":true}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let tick = || async {
+            vane_server::Scheduler::new(fx.app.clone(), Default::default())
+                .tick()
+                .await;
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while fx.app.runs.active() > 0 {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+        };
+        tick().await;
+        tick().await;
+        assert_eq!(p.calls.load(SeqCst), 0);
+        assert!(
+            sqlx::query_scalar::<_, bool>("SELECT stable_hash IS NOT NULL FROM organizer_checks")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        );
+        sqlx::query("UPDATE organizer_checks SET next_check=now()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        tokio::join!(tick(), tick());
+        assert_eq!(p.calls.load(SeqCst), 6);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM organizer_executions WHERE status='COMPLETED'"
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            1
+        );
+        vane_db::repos::organizer::set_enabled(&pool, rule, false)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE organizer_checks SET next_check=now()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            vane_db::repos::organizer::due_checks(&pool)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
 }
