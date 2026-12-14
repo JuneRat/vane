@@ -466,7 +466,12 @@ impl DirectLinkResolver {
         if info.status() != AccountStatus::Active || info.driver_kind() != req.driver {
             return Err(ResolveError::NotFound);
         }
-        let key = CacheKey::new(&info, req.play_key, req.user_agent, req.client_ip);
+        let provider_key = self
+            .lookup
+            .provider_key(&hit, req.play_key)
+            .await
+            .map_err(|_| ResolveError::NotFound)?;
+        let key = CacheKey::new(&info, &provider_key, req.user_agent, req.client_ip);
         if let Some(c) = self.deps.cache.get(&key).await {
             vane_core::metrics::cache("hit");
             return Ok((c.link, account));
@@ -520,7 +525,7 @@ impl DirectLinkResolver {
                 FetchWork {
                     key: key.clone(),
                     info,
-                    play_key: req.play_key.clone(),
+                    play_key: provider_key,
                     user_agent: req.user_agent.to_owned(),
                     class: req.class,
                     cell: Arc::clone(&cell),

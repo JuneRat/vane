@@ -33,6 +33,7 @@ export type Server = {
   bound_tasks?: string[];
 };
 export type Task = {
+  source_task_id?: string | null;
   retired_at?: string | null;
   id: string;
   name: string;

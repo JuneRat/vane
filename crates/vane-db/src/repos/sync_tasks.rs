@@ -11,7 +11,7 @@ use crate::{
     rows::SyncTaskRow,
 };
 
-const COLUMNS: &str = "id, name, account_id, remote_root_id, remote_root_path, local_root, last_run_seq, delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files, sync_options, enabled, incremental_watermark, incremental_cron_expr, retired_at";
+const COLUMNS: &str = "source_task_id, id, name, account_id, remote_root_id, remote_root_path, local_root, last_run_seq, delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files, sync_options, enabled, incremental_watermark, incremental_cron_expr, retired_at";
 
 /// Insert a task. The caller must already hold the account's task-level lock if
 /// it is mutating an existing task; for inserts the unique indexes are the guard.
@@ -24,6 +24,14 @@ pub async fn insert(pool: &PgPool, task: &SyncTask) -> Result<SyncTaskRow> {
 
 /// Insert a task inside the caller's root-registry transaction.
 pub async fn insert_in_tx(conn: &mut PgConnection, task: &SyncTask) -> Result<SyncTaskRow> {
+    insert_output(conn, task, None).await
+}
+
+pub async fn insert_output(
+    conn: &mut PgConnection,
+    task: &SyncTask,
+    source: Option<uuid::Uuid>,
+) -> Result<SyncTaskRow> {
     if task.retired_at().is_some() {
         return Err(DbError::invariant(
             "retired task cannot be inserted as active",
@@ -32,8 +40,8 @@ pub async fn insert_in_tx(conn: &mut PgConnection, task: &SyncTask) -> Result<Sy
     sqlx::query_as::<_, SyncTaskRow>(&format!(
         "INSERT INTO sync_tasks (id, name, account_id, remote_root_id, remote_root_path, local_root,
                                  delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files,
-                                 enabled, incremental_cron_expr, sync_options)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                                 enabled, incremental_cron_expr, sync_options,source_task_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,$14)
          RETURNING {COLUMNS}"
     ))
     .bind(task.id().as_uuid())
@@ -49,7 +57,7 @@ pub async fn insert_in_tx(conn: &mut PgConnection, task: &SyncTask) -> Result<Sy
     .bind(task.enabled())
     .bind(task.incremental_cron_expr())
     .bind(serde_json::to_value(task.sync_options().params())?)
-    .fetch_one(&mut *conn)
+    .bind(source).fetch_one(&mut *conn)
     .await
     .map_err(Into::into)
 }
@@ -318,4 +326,8 @@ pub fn to_domain(row: SyncTaskRow) -> Result<(SyncTask, u64)> {
     let seq = u64::try_from(row.last_run_seq)
         .map_err(|_| DbError::invariant("last_run_seq is negative"))?;
     Ok((SyncTask::try_from(row)?, seq))
+}
+
+pub async fn outputs(pool: &PgPool, source: TaskId) -> Result<Vec<uuid::Uuid>> {
+    Ok(sqlx::query_scalar("SELECT id FROM sync_tasks WHERE source_task_id=$1 AND enabled AND retired_at IS NULL ORDER BY id").bind(source.as_uuid()).fetch_all(pool).await?)
 }

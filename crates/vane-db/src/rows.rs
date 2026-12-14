@@ -216,6 +216,7 @@ impl MediaServerRow {
 /// through [`SyncTaskParams`].
 #[derive(Debug, Clone, PartialEq, FromRow)]
 pub struct SyncTaskRow {
+    pub source_task_id: Option<Uuid>,
     pub retired_at: Option<OffsetDateTime>,
     pub id: Uuid,
     pub name: String,
@@ -531,6 +532,7 @@ mod tests {
     #[test]
     fn library_task_restoration_rejects_invalid_options_and_retired_enablement() {
         let row = SyncTaskRow {
+            source_task_id: None,
             retired_at: None,
             id: Uuid::now_v7(),
             name: "fixture-library".into(),

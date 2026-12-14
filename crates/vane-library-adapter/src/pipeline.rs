@@ -86,6 +86,7 @@ impl RunOptions {
     }
 }
 
+mod outputs;
 #[cfg(any(test, feature = "test-hooks"))]
 mod test_fixtures;
 
@@ -304,7 +305,7 @@ pub(crate) struct RunCtx<'a> {
     pub resumed: bool,
     /// `sync_runs.started_at` of this run (the original start when resumed).
     pub started_at: OffsetDateTime,
-    pub root: RootDir,
+    root: Option<RootDir>,
     pub stats: Mutex<RunStats>,
     pub progress: Tracker,
     /// Set when materialization must pause or abort: skip further downloads.
@@ -325,6 +326,12 @@ pub(crate) struct RunCtx<'a> {
 use vane_library::materialize::MaterializationState as MaterializeState;
 
 impl RunCtx<'_> {
+    pub(crate) fn root(&self) -> Result<&RootDir> {
+        self.root
+            .as_ref()
+            .ok_or_else(|| AdapterError::Inconsistent("source output unavailable".into()))
+    }
+
     pub(crate) fn db(&self) -> &PgPool {
         &self.pool
     }
@@ -1442,7 +1449,19 @@ impl LibraryRuntime {
             quota.as_ref().and_then(|q| q.playback_cooldown_until),
         );
         self.creds.load(task.account_id()).await?;
-        let root = self.open_root(task.local_root().as_str()).await?;
+        // A failed local destination must not prevent healthy siblings from receiving the listing.
+        let root = match self.open_root(task.local_root().as_str()).await {
+            Ok(root) => Some(root),
+            Err(error) => {
+                if directory_request.is_some()
+                    || run_mode == SyncRunMode::FileRepair
+                    || sync_tasks::outputs(&self.pool, task_id).await?.is_empty()
+                {
+                    return Err(error);
+                }
+                None
+            }
+        };
         let resumed = paused.is_some();
         let paused = paused.or(admitted);
         let path_requested_id = paused
@@ -1820,6 +1839,8 @@ impl RunCtx<'_> {
             .await?;
         }
 
+        self.publish_outputs().await?;
+        self.root()?;
         // Steps 3–5: converge leftover intents (FULL only), diff, move,
         // create/update.
         self.progress.stage(Stage::Reconciling);

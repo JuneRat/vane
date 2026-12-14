@@ -1707,3 +1707,128 @@ async fn library_corrupt_fixed_checkpoint_requires_review_without_a_replacement_
         fx.app.shutdown(Duration::from_secs(1)).await;
     }).await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn independent_strm_outputs_share_listing_and_isolate_failed_root() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, source, token, _) = setup(&pool).await;
+        let account = sync_tasks::get(&pool, source)
+            .await
+            .unwrap()
+            .unwrap()
+            .account_id();
+        let options = serde_json::json!({"source_task_id":source.as_uuid()});
+        let (child, _) = create_task_with_options(
+            &fx.app,
+            account,
+            format!("{}/private", fx.root()),
+            options.clone(),
+        )
+        .await;
+        let (failed, _) =
+            create_task_with_options(&fx.app, account, format!("{}/offline", fx.root()), options)
+                .await;
+        std::fs::remove_dir(format!("{}/offline", fx.root())).unwrap();
+        let dir = format!("{}/private/Movie", fx.root());
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in ["Movie.nfo", "poster.jpg", "Movie.srt"] {
+            std::fs::write(format!("{dir}/{file}"), b"foreign").unwrap();
+        }
+        let id = submit(&fx, &token, "shared-list", "Movie").await;
+        fx.storage.listing_calls.lock().unwrap().clear();
+        wait_state(&fx.app, id, State::Succeeded).await;
+        let calls = fx.storage.listing_calls.lock().unwrap().clone();
+        assert_eq!(
+            calls.iter().filter(|(dir, _, _)| dir == "10").count(),
+            1,
+            "{calls:?}"
+        );
+        let main =
+            std::fs::read_to_string(format!("{}/library/Movie/Movie.strm", fx.root())).unwrap();
+        let private = std::fs::read_to_string(format!("{dir}/Movie.strm")).unwrap();
+        assert_ne!(main, private);
+        assert!(
+            main.contains("vane_")
+                && private.contains("vane_")
+                && !main.contains("pcr1")
+                && !private.contains("pcr1")
+        );
+        for file in ["Movie.nfo", "poster.jpg", "Movie.srt"] {
+            assert_eq!(std::fs::read(format!("{dir}/{file}")).unwrap(), b"foreign");
+        }
+        let (file, key): (Uuid, String) = sqlx::query_as(
+            "SELECT id,play_key FROM media_files WHERE task_id=$1 AND status='ACTIVE'",
+        )
+        .bind(child.as_uuid())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(private.contains(&key));
+        let key = vane_core::ids::PlayKey::new(&key).unwrap();
+        assert_eq!(
+            vane_db::repos::media_files::provider_key(&pool, file, &key)
+                .await
+                .unwrap()
+                .as_str(),
+            "pcr1"
+        );
+        assert!(
+            vane_db::repos::media_files::resolve_candidates(
+                &pool,
+                vane_core::enums::DriverKind::Open115,
+                &key,
+                Some(&[source])
+            )
+            .await
+            .unwrap()
+            .is_empty()
+        );
+        assert!(
+            vane_db::repos::media_files::resolve_candidates(
+                &pool,
+                vane_core::enums::DriverKind::Open115,
+                &key,
+                None
+            )
+            .await
+            .unwrap()
+            .is_empty()
+        );
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM sync_runs WHERE source_run_id=$1 AND task_id=$2",
+        )
+        .bind(id)
+        .bind(failed.as_uuid())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "ABORTED_ERROR");
+        assert_eq!(repo::verify_restore(&pool).await.unwrap(), 1);
+        std::fs::rename(
+            format!("{}/library", fx.root()),
+            format!("{}/disconnected", fx.root()),
+        )
+        .unwrap();
+        fx.storage
+            .dirs
+            .lock()
+            .unwrap()
+            .get_mut("10")
+            .unwrap()
+            .push(sfile("102", "Second.mkv", 700 * 1024 * 1024, "pcr2"));
+        let second = submit(&fx, &token, "offline-primary", "Movie").await;
+        assert!(
+            until(
+                || async {
+                    dispatch_for_test(&fx.app, second).await.unwrap();
+                    std::path::Path::new(&format!("{dir}/Second.strm")).exists()
+                },
+                Duration::from_secs(15)
+            )
+            .await
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}

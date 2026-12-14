@@ -58,6 +58,7 @@ pub(super) fn budget_to(b: DeleteBudget) -> BudgetJson {
 
 #[derive(Serialize)]
 pub(super) struct SyncTaskOut {
+    pub(super) source_task_id: Option<Uuid>,
     pub(super) id: Uuid,
     pub(super) name: String,
     pub(super) account_id: Uuid,
@@ -94,6 +95,7 @@ pub(super) fn task_snapshot(
     row: vane_db::rows::SyncTaskRow,
     mut summary: serde_json::Value,
 ) -> ApiResult<SyncTaskOut> {
+    let source_task_id = row.source_task_id;
     let watermark = row.incremental_watermark;
     let (task, seq) = sync_tasks::to_domain(row)?;
     let has_records =
@@ -102,6 +104,7 @@ pub(super) fn task_snapshot(
         object.remove("has_records");
     }
     Ok(SyncTaskOut {
+        source_task_id,
         id: task.id().as_uuid(),
         name: task.name().to_owned(),
         account_id: task.account_id().as_uuid(),
@@ -143,6 +146,7 @@ pub(super) struct SyncTaskFields {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SyncTaskCreate {
+    pub(super) source_task_id: Option<Uuid>,
     pub(super) name: String,
     pub(super) account_id: Uuid,
     pub(super) remote_root_id: String,
@@ -170,8 +174,26 @@ async fn lock_task_roots(
     app: &App,
     params: &SyncTaskParams,
     exclude: Option<TaskId>,
+    source: Option<Uuid>,
 ) -> ApiResult<sqlx::Transaction<'static, sqlx::Postgres>> {
     let account = params.account_id.as_uuid();
+    // Observe mounts outside the ownership transaction. Compare the snapshot
+    // again under the roots lock so a concurrent insert cannot evade the check.
+    let observed = if source.is_some() {
+        let paths = sync_tasks::local_roots(&app.pool).await?;
+        let identity = app
+            .engine
+            .observe_root_identity(params.local_root.as_str())
+            .await?;
+        for path in &paths {
+            if app.engine.observe_root_identity(path).await.ok() == Some(identity) {
+                return Err(ApiError::conflict("输出目录与已有任务指向同一挂载目录"));
+            }
+        }
+        Some(paths)
+    } else {
+        None
+    };
     let check = super::organizer::check_task(app, account, params.remote_root_id.as_str()).await?;
     let mut tx = app.pool.begin().await.map_err(DbError::from)?;
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
@@ -182,15 +204,33 @@ async fn lock_task_roots(
     super::organizer::verify_task(&check, &mut tx).await?;
     // Retired tasks retain ownership. Local roots are global, remote roots
     // are scoped to the account.
+    if let Some(id) = source {
+        let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sync_tasks WHERE id=$1 AND source_task_id IS NULL AND retired_at IS NULL AND account_id=$2 AND remote_root_id=$3 AND remote_root_path=$4 FOR SHARE)")
+            .bind(id).bind(account).bind(params.remote_root_id.as_str()).bind(params.remote_root_path.as_str()).fetch_one(&mut *tx).await.map_err(DbError::from)?;
+        if !valid {
+            return Err(ApiError::conflict(
+                "独立输出必须绑定同一账号、目录 ID 和路径的来源任务",
+            ));
+        }
+    }
+    if let Some(id)=exclude && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM sync_tasks WHERE source_task_id=$1 OR (id=$1 AND source_task_id IS NOT NULL))")
+        .bind(id.as_uuid()).fetch_one(&mut *tx).await.map_err(DbError::from)?{
+        return Err(ApiError::conflict("多目标任务的来源和输出根不可修改"));
+    }
     let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT local_root, CASE WHEN account_id = $1 THEN remote_root_path END
+        "SELECT local_root, CASE WHEN account_id = $1 AND COALESCE(source_task_id,id) IS DISTINCT FROM $3 THEN remote_root_path END
          FROM sync_tasks WHERE id IS DISTINCT FROM $2 ORDER BY local_root",
     )
     .bind(account)
-    .bind(exclude.map(|id| id.as_uuid()))
+    .bind(exclude.map(|id| id.as_uuid())).bind(source)
     .fetch_all(&mut *tx)
     .await
     .map_err(DbError::from)?;
+    if let Some(paths) = observed
+        && paths.iter().ne(rows.iter().map(|(path, _)| path))
+    {
+        return Err(ApiError::conflict("输出目录列表已变化，请刷新后重试"));
+    }
     let roots = rows
         .iter()
         .map(|(local, _)| normalize_root(local))
@@ -310,9 +350,12 @@ pub(super) async fn tasks_create(
         remote_root_path,
         normalized_root,
     );
-    let mut tx = lock_task_roots(&state.app, &params, None).await?;
+    let mut tx = lock_task_roots(&state.app, &params, None, body.source_task_id).await?;
     let task = apply_fields(params, body.fields)?;
-    sync_tasks::insert_in_tx(&mut tx, &task).await?;
+    if body.source_task_id.is_some() && task.incremental_cron_expr().is_some() {
+        return Err(ApiError::bad_request("独立输出沿用来源任务调度"));
+    }
+    sync_tasks::insert_output(&mut tx, &task, body.source_task_id).await?;
     tx.commit().await.map_err(DbError::from)?;
     reload_after_save(&state.app).await?;
     Ok((
@@ -343,9 +386,11 @@ pub(super) async fn task_patch_locked(
     task_id: TaskId,
     body: SyncTaskPatch,
 ) -> ApiResult<SyncTaskOut> {
-    let current = sync_tasks::get(&app.pool, task_id)
+    let row = sync_tasks::get_row(&app.pool, task_id)
         .await?
         .ok_or_else(|| ApiError::not_found("sync task"))?;
+    let output = row.source_task_id.is_some();
+    let current = sync_tasks::to_domain(row)?.0;
     if current.retired_at().is_some() {
         return Err(AdapterError::TaskRetired(task_id).into());
     }
@@ -408,11 +453,14 @@ pub(super) async fn task_patch_locked(
         enabled: current.enabled(),
     };
     let root_tx = if ownership_changed {
-        Some(lock_task_roots(app, &params, Some(task_id)).await?)
+        Some(lock_task_roots(app, &params, Some(task_id), None).await?)
     } else {
         None
     };
     let updated = apply_fields(params, body.fields)?;
+    if output && updated.incremental_cron_expr().is_some() {
+        return Err(ApiError::bad_request("独立输出沿用来源任务调度"));
+    }
     if let Some(mut tx) = root_tx {
         sync_tasks::update_all_in_tx(&mut tx, &updated).await?;
         tx.commit().await.map_err(DbError::from)?;

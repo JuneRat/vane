@@ -730,3 +730,66 @@ pub async fn save_progress(
     .await?;
     Ok(())
 }
+
+/// Copy only positive video facts from a live source run. No checkpoints,
+/// coverage, missing observations or deletion permissions cross task boundaries.
+pub async fn stage_output(
+    pool: &PgPool,
+    source: SyncRunId,
+    target: TaskId,
+) -> Result<Option<NewRun>> {
+    let mut tx = pool.begin().await?;
+    let row: Option<(Uuid, i64)> = sqlx::query_as(
+        "WITH allocated AS (
+      UPDATE sync_tasks t SET last_run_seq=last_run_seq+1,updated_at=now()
+      FROM sync_runs s WHERE t.id=$1 AND t.source_task_id=s.task_id AND s.id=$2
+        AND t.enabled AND t.retired_at IS NULL AND s.status='RUNNING' AND NOT s.cancel_requested
+        AND NOT EXISTS (SELECT 1 FROM sync_runs WHERE task_id=t.id AND source_run_id=s.id)
+      RETURNING t.id,t.last_run_seq)
+      INSERT INTO sync_runs(task_id,run_seq,source_run_id,mode,status)
+      SELECT id,last_run_seq,$2,'INCREMENTAL','RUNNING' FROM allocated RETURNING id,run_seq",
+    )
+    .bind(target.as_uuid())
+    .bind(source.as_uuid())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((id, seq)) = row else {
+        return Ok(None);
+    };
+    sqlx::query("INSERT INTO sync_run_items(sync_run_id,file_id,play_key,file_category,remote_rel_path,size_bytes,sha1,remote_mtime)
+      SELECT $1,file_id,play_key,file_category,remote_rel_path,size_bytes,sha1,remote_mtime FROM sync_run_items WHERE sync_run_id=$2 AND file_category='VIDEO'")
+      .bind(id).bind(source.as_uuid()).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Some(NewRun {
+        id: SyncRunId::from_uuid(id),
+        run_seq: u64::try_from(seq).map_err(|_| DbError::invariant("invalid output sequence"))?,
+    }))
+}
+
+/// Staging retains provider facts for fan-out. Materialization receives a
+/// distinct opaque reference per task, remote identity and key revision.
+pub async fn materialization_items(
+    pool: &PgPool,
+    run: SyncRunId,
+    task: TaskId,
+) -> Result<Vec<SyncRunItemRow>> {
+    let mut tx = pool.begin().await?;
+    let grouped:bool=sqlx::query_scalar("SELECT t.source_task_id IS NOT NULL OR EXISTS(SELECT 1 FROM sync_tasks c WHERE c.source_task_id=t.id)
+        FROM sync_tasks t JOIN sync_runs r ON r.task_id=t.id WHERE r.id=$1 AND t.id=$2")
+        .bind(run.as_uuid()).bind(task.as_uuid()).fetch_one(&mut *tx).await?;
+    if !grouped {
+        tx.rollback().await?;
+        return staged_items(pool, run).await;
+    }
+    sqlx::query("INSERT INTO output_play_keys(task_id,file_id,provider_key)
+        SELECT $1,file_id,play_key FROM sync_run_items WHERE sync_run_id=$2 AND file_category='VIDEO' AND play_key IS NOT NULL
+        ON CONFLICT(task_id,file_id,provider_key) DO NOTHING")
+        .bind(task.as_uuid()).bind(run.as_uuid()).execute(&mut *tx).await?;
+    let rows=sqlx::query_as("SELECT i.file_id,CASE WHEN i.file_category='VIDEO' THEN k.alias ELSE i.play_key END AS play_key,
+        i.file_category,i.remote_rel_path,i.size_bytes,i.sha1,i.remote_mtime
+        FROM sync_run_items i LEFT JOIN output_play_keys k ON k.task_id=$1 AND k.file_id=i.file_id AND k.provider_key=i.play_key
+        WHERE i.sync_run_id=$2 ORDER BY i.remote_rel_path,i.file_id")
+        .bind(task.as_uuid()).bind(run.as_uuid()).fetch_all(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(rows)
+}

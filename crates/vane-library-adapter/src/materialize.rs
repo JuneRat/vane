@@ -124,7 +124,7 @@ impl Port for Adapter<'_, '_> {
 #[async_trait::async_trait]
 impl MaterializationStore for Adapter<'_, '_> {
     async fn staged_items(&self, run: SyncRunId) -> Result<Vec<StagedFile>> {
-        let rows = sync_runs::staged_items(self.0.db(), run).await?;
+        let rows = sync_runs::materialization_items(self.0.db(), run, self.0.task.id()).await?;
         let started = std::time::Instant::now();
         let items = rows.len();
         let mut result = Vec::with_capacity(items);
@@ -312,7 +312,7 @@ async fn exists_entry(ctx: &RunCtx<'_>, rel: &str) -> Result<bool> {
     let (dirs, name) = names::split_remote(rel)?;
     let dirs: Vec<String> = dirs.into_iter().map(str::to_owned).collect();
     let name = name.to_owned();
-    let root = ctx.root.file().try_clone()?;
+    let root = ctx.root()?.file().try_clone()?;
     Ok(ctx
         .engine
         .blocking_fs
@@ -425,7 +425,7 @@ async fn read_target(ctx: &RunCtx<'_>, rel: &str, max: u64) -> Result<ReadOutcom
     let (dirs, name) = names::split_remote(rel)?;
     let dirs: Vec<String> = dirs.into_iter().map(str::to_owned).collect();
     let name = name.to_owned();
-    let root = ctx.root.file().try_clone()?;
+    let root = ctx.root()?.file().try_clone()?;
     Ok(ctx
         .engine
         .blocking_fs
@@ -470,7 +470,7 @@ async fn create_at(
     let (dirs, name) = names::split_remote(desired)?;
     let dirs: Vec<String> = dirs.into_iter().map(str::to_owned).collect();
     let name = name.to_owned();
-    let root = ctx.root.file().try_clone()?;
+    let root = ctx.root()?.file().try_clone()?;
     let bytes = bytes.to_vec();
     let fp = fp.clone();
     let aliases = ctx.policy.internal_base_aliases.clone();
@@ -610,7 +610,7 @@ async fn ensure_owned_content(
     let (dirs, name) = names::split_remote(rel)?;
     let dirs: Vec<String> = dirs.into_iter().map(str::to_owned).collect();
     let name = name.to_owned();
-    let root = ctx.root.file().try_clone()?;
+    let root = ctx.root()?.file().try_clone()?;
     let bytes_for_fs = bytes.to_vec();
     let fp_for_fs = fp.clone();
     let aliases = ctx.policy.internal_base_aliases.clone();
@@ -698,7 +698,7 @@ async fn move_row(ctx: &RunCtx<'_>, row: &DomainFile, from: &str, to: &str) -> R
     let to_dirs: Vec<String> = to_dirs.into_iter().map(str::to_owned).collect();
     let from_name = from_name.to_owned();
     let to_name = to_name.to_owned();
-    let root = ctx.root.file().try_clone()?;
+    let root = ctx.root()?.file().try_clone()?;
     let expected = row_fingerprint(ctx, row)?;
     let aliases = ctx.policy.internal_base_aliases.clone();
     let outcome = ctx
@@ -890,7 +890,7 @@ async fn conflict_move(
 /// Remove directories that became empty after a move/deletion, deepest first,
 /// stopping at the first non-empty one (never recursive).
 pub(crate) async fn cleanup_empty_dirs(ctx: &RunCtx<'_>, dirs: &[&str]) -> Result<()> {
-    let root = ctx.root.file().try_clone()?;
+    let root = ctx.root()?.file().try_clone()?;
     let dirs: Vec<String> = dirs.iter().map(|dir| (*dir).to_owned()).collect();
     let removed = ctx
         .engine

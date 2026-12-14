@@ -329,7 +329,7 @@ async fn cleanup(
 /// reach this function.
 pub(crate) async fn unlink_registered(ctx: &RunCtx<'_>, row: &MediaFile) -> Result<()> {
     let removed =
-        crate::materialize::unlink_owned(&ctx.engine.blocking_fs, &ctx.root, &ctx.policy, row)
+        crate::materialize::unlink_owned(&ctx.engine.blocking_fs, ctx.root()?, &ctx.policy, row)
             .await?;
     if removed > 0 {
         ctx.stat(|s| s.empty_dirs_removed += u64::from(removed));

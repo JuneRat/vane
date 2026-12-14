@@ -1,3 +1,4 @@
+import { OutputTargets } from "./OutputTargets";
 import { useState } from "react";
 import { Button, ButtonLink } from "../../components/ui/Button";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
@@ -252,6 +253,7 @@ export function TasksPage() {
                     revision={revision}
                   />
                 </div>
+                <OutputTargets key={task.id} task={task} call={call} />
                 <MediaRefreshStatus key={task.id} taskId={task.id} call={call} seconds={seconds} revision={revision} />
                 <details key={task.id + "-stats"} open={statsTask === task.id} className="space-y-3"
                   onToggle={(e) => setStatsTask(e.currentTarget.open ? task.id : "")}>

@@ -129,7 +129,21 @@ pub(crate) async fn list(ctx: &RunCtx<'_>, request: &RepairRequest) -> Result<Li
                 continue;
             }
             if request.action() == RepairAction::RebuildStrm
-                && (rel != row.remote_rel_path() || entry.play_key.as_ref() != row.play_key())
+                && (rel != row.remote_rel_path()
+                    || match row.play_key() {
+                        Some(key) => {
+                            entry.play_key.as_ref()
+                                != Some(
+                                    &vane_db::repos::media_files::provider_key(
+                                        ctx.db(),
+                                        row.id().as_uuid(),
+                                        key,
+                                    )
+                                    .await?,
+                                )
+                        }
+                        None => true,
+                    })
             {
                 skip(ctx, &row, IssueCode::RepairRemoteChanged);
                 continue;

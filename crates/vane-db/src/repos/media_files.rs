@@ -437,6 +437,7 @@ pub async fn resolve_candidates(
                 .await
                 .map_err(Into::into)
         }
+        None if is_output_alias(play_key) => Ok(Vec::new()),
         None => sqlx::query_as::<_, ResolveHit>(RESOLVE_SHARED_SQL)
             .bind(driver.as_str())
             .bind(play_key.as_str())
@@ -673,6 +674,23 @@ pub async fn diagnostic_samples(pool: &PgPool, task: TaskId) -> Result<Vec<Media
         "SELECT {COLUMNS} FROM media_files WHERE task_id=$1 AND status='ACTIVE' AND file_category='VIDEO' AND local_rel_path IS NOT NULL ORDER BY id DESC LIMIT 30"
     )).bind(task.as_uuid()).fetch_all(pool).await?;
     rows.into_iter().map(MediaFile::try_from).collect()
+}
+
+fn is_output_alias(key: &PlayKey) -> bool {
+    key.as_str()
+        .strip_prefix("vane_")
+        .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Resolve an opaque output reference only against its exact managed row.
+pub async fn provider_key(pool: &PgPool, id: Uuid, key: &PlayKey) -> Result<PlayKey> {
+    if !is_output_alias(key) {
+        return Ok(key.clone());
+    }
+    let raw:String=sqlx::query_scalar("SELECT k.provider_key FROM output_play_keys k JOIN media_files f
+      ON k.task_id=f.task_id AND k.file_id=f.file_id AND k.alias=f.play_key WHERE f.id=$1 AND k.alias=$2")
+      .bind(id).bind(key.as_str()).fetch_one(pool).await?;
+    PlayKey::new(&raw).map_err(|_| DbError::invariant("invalid provider key"))
 }
 
 #[cfg(test)]

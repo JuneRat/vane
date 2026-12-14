@@ -240,6 +240,10 @@ fn account_info_from_row(
 /// caller applies the fail-closed rule to the hits.
 #[async_trait]
 pub trait ManagedLookup: Send + Sync {
+    async fn provider_key(&self, _hit: &ResolveHit, key: &PlayKey) -> Result<PlayKey> {
+        Ok(key.clone())
+    }
+
     /// Every `ACTIVE` hit inside both the claimed task set and the instance's
     /// committed enabled bindings. Only `(None, None)` denotes shared mode.
     async fn resolve(
@@ -267,6 +271,10 @@ impl PgManagedLookup {
 
 #[async_trait]
 impl ManagedLookup for PgManagedLookup {
+    async fn provider_key(&self, hit: &ResolveHit, key: &PlayKey) -> Result<PlayKey> {
+        Ok(vane_db::repos::media_files::provider_key(&self.pool, hit.id, key).await?)
+    }
+
     async fn resolve(
         &self,
         driver: DriverKind,

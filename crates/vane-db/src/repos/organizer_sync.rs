@@ -128,7 +128,7 @@ pub(super) async fn capture(
         .execute(&mut *conn).await?;
     let enabled = environment == Environment::Open115 && rule.params().auto_trigger_sync;
     let roots = if enabled {
-        let roots = sqlx::query_as::<_,TaskRoot>("SELECT id,remote_root_id,remote_root_path,library_generation FROM sync_tasks WHERE account_id=$1 ORDER BY id LIMIT 1025 FOR SHARE")
+        let roots = sqlx::query_as::<_,TaskRoot>("SELECT id,remote_root_id,remote_root_path,library_generation FROM sync_tasks WHERE account_id=$1 AND source_task_id IS NULL ORDER BY id LIMIT 1025 FOR SHARE")
             .bind(uuid(&rule.params().account_id)?).fetch_all(&mut *conn).await?;
         if roots.len() > 1024 {
             return Err(DbError::invariant(

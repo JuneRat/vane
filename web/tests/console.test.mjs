@@ -2847,3 +2847,26 @@ test("organizer restricts AI selection to local providers until explicitly autho
   assert.equal(await service.inputValue(), "");
   assert.equal(await service.locator("option[value=external]").count(), 0);
 });
+
+test("independent STRM output copies source identity without inheriting bindings", async t => {
+  const writes = [];
+  const page = await consolePage(t, { handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (req.method() === "POST" && path === "/api/v1/sync-tasks") {
+      writes.push(req.postDataJSON());
+      return {json:{...writes[0],id:"b"}};
+    }
+  }});
+  await go(page, "tasks/a/media");
+  await page.getByText("添加独立输出", {exact:true}).click();
+  await page.getByLabel("输出名称",{exact:true}).fill("独立电影");
+  await page.getByLabel("独立输出路径",{exact:true}).fill("/media/private");
+  await page.getByRole("button",{name:"创建并选择媒体实例"}).click();
+  await page.waitForURL("**/#/tasks/b/media");
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].source_task_id,"a");
+  assert.equal(writes[0].remote_root_id,"1234567890123456789");
+  assert.equal(writes[0].local_root,"/media/private");
+  assert.equal(writes[0].sync_options.download_nfo,false);
+  assert.equal(writes[0].bindings,undefined);
+});
