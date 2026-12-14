@@ -1,7 +1,4 @@
-# Intel fnOS: build the current source on the NAS, then run a fresh Emby stack.
-# Run from this directory; see ../../docs/deploy-fnos.md.
-name: vane-fnos
-
+# Fresh Vane installation for an existing Emby. See ../../docs/nas-install.md.
 x-logging: &logging
   driver: json-file
   options:
@@ -14,7 +11,7 @@ services:
       context: ../..
       args:
         VANE_BUILD_REVISION: ${VANE_BUILD_REVISION:-unknown}
-    image: vane:fnos
+    image: vane:fnos-beta
     platform: linux/amd64
     restart: unless-stopped
     environment:
@@ -52,7 +49,7 @@ services:
 
   migrate:
     build: *vane-build
-    image: vane:fnos
+    image: vane:fnos-beta
     platform: linux/amd64
     command: ["migrate"]
     restart: "no"
@@ -60,7 +57,7 @@ services:
       disable: true
     environment:
       VANE_DATABASE_URL: postgres://vane@postgres:5432/vane
-      PGPASSWORD: ${VANE_PG_PASSWORD:?keep the existing initialization password}
+      PGPASSWORD: ${VANE_PG_PASSWORD:?run init.sh first}
       VANE_PG_RUNTIME_PASSWORD: ${VANE_PG_RUNTIME_PASSWORD:?add a separate runtime password}
     networks: [backend]
     depends_on:
@@ -87,25 +84,6 @@ services:
     networks: [backend]
     logging: *logging
 
-  emby:
-    # The version used in Vane's real Emby compatibility checks.
-    image: emby/embyserver:4.9.5.0
-    platform: linux/amd64
-    restart: unless-stopped
-    environment:
-      TZ: Asia/Shanghai
-    volumes:
-      - emby-config:/config
-      - type: bind
-        source: ./media
-        target: /media
-        read_only: true
-        bind:
-          create_host_path: false
-    ports:
-      - "${NAS_IP:?set the NAS LAN IPv4 address}:8096:8096"
-    networks: [edge]
-    logging: *logging
 
 networks:
   edge: {}
@@ -115,4 +93,3 @@ networks:
 volumes:
   vane-data: {}
   pgdata: {}
-  emby-config: {}

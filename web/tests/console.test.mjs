@@ -288,7 +288,7 @@ async function consolePage(
 
   const tasks = [task("a", "电影"), task("b", "剧集")];
   const data = {
-    "/healthz": { status: "ok", database: "ok", version: "0.5.0-dev", uptime_secs: 3661 },
+    "/healthz": { status: "ok", database: "ok", version: "0.5.0-beta.1", uptime_secs: 3661 },
     "/api/v1/accounts": [account("acct", "主 115")],
     "/api/v1/organizer/rules": { rules: [], write_enabled: false, write_block_reason: "driver_write_unsupported" },
     "/api/v1/settings/115": { app_id: "100197369", source: "database" },

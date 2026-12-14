@@ -57,6 +57,10 @@ class ComposeExposureTests(unittest.TestCase):
             self.assertNotIn("VANE_OPEN115_APP_ID", config["environment"])
 
     def test_fnos_resolver_remains_inside_container_network(self):
-        config = self.config(spec="deploy/fnos/compose.yaml")
+        services = self.config(spec="deploy/fnos/compose.yaml", all_services=True)
+        self.assertEqual(set(services), {"vane", "migrate", "postgres"})
+        config = services["vane"]
+        self.assertEqual(config["image"], services["migrate"]["image"])
+        self.assertFalse(next(m for m in config["volumes"] if m["target"] == "/media")["bind"].get("create_host_path"))
         self.assertNotIn(19798, [p["target"] for p in config["ports"]])
         self.assertEqual(config["environment"]["VANE_INTERNAL_BASE"], "http://vane:19798")

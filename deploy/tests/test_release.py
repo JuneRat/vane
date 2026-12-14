@@ -37,13 +37,13 @@ class ReleaseIdentityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.identity(dict(self.env, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/topic"), "0.4.0-dev")
 
-    def test_release_requires_exact_stable_or_rc_version(self):
-        for version in ("0.4.0", "0.4.0-rc.1"):
+    def test_release_requires_exact_stable_beta_or_rc_version(self):
+        for version in ("0.4.0", "0.4.0-rc.1", "0.5.0-beta.1"):
             env = dict(self.env, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/tags/v" + version)
             self.assertEqual(release.identity(env, version)["tag"], "v" + version)
             with self.assertRaises(ValueError):
                 release.identity(env, "0.4.0-dev")
-        for tag in ("latest", "v0.4.0-dev", "v0.04.0", "v0.4.0-rc.01", "v0.4.0\nother=output"):
+        for tag in ("latest", "v0.4.0-dev", "v0.04.0", "v0.4.0-rc.01", "v0.5.0-beta.01", "v0.5.0-beta", "v0.4.0\nother=output"):
             with self.assertRaises(ValueError):
                 release.identity(dict(self.env, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/tags/" + tag), tag[1:])
 
@@ -119,6 +119,7 @@ class DeploymentBundleTests(unittest.TestCase):
                     self.assertNotIn(str(release.ROOT), raw)
                     self.assertNotIn("192.0.2.99", raw)
                     config = json.loads(raw)
+                    self.assertNotIn("name", config)
                     for service in ("vane", "migrate"):
                         self.assertNotIn("build", config["services"][service])
                         self.assertEqual(config["services"][service]["image"], "${VANE_IMAGE:-" + IMAGE + "}")
@@ -143,9 +144,8 @@ class DeploymentBundleTests(unittest.TestCase):
                         expected["services"][service].pop("build")
                         expected["services"][service]["image"] = IMAGE
                     if spec.endswith("compose.yaml"):
-                        for service in ("vane", "emby"):
-                            mount = next(v for v in expected["services"][service]["volumes"] if v["target"] == "/media")
-                            mount["source"] = str(path.parent / "media")
+                        mount = next(v for v in expected["services"]["vane"]["volumes"] if v["target"] == "/media")
+                        mount["source"] = str(path.parent / "media")
                     self.assertEqual(actual, expected)
                     self.assertEqual(actual["services"]["vane"]["environment"]["PGPASSWORD"], "runtime-fixture")
                     self.assertEqual(actual["services"]["migrate"]["environment"]["PGPASSWORD"], "fixture")

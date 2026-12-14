@@ -142,6 +142,6 @@ jobs:
           RELEASE_TAG: ${{ needs.metadata.outputs.tag }}
         run: |
           prerelease=()
-          if [[ "$RELEASE_TAG" == *-rc.* ]]; then prerelease=(--prerelease); fi
+          if [[ "$RELEASE_TAG" == *-rc.* || "$RELEASE_TAG" == *-beta.* ]]; then prerelease=(--prerelease); fi
           gh release create "$RELEASE_TAG" "$RUNNER_TEMP"/release/* \
             --verify-tag --title "Vane $RELEASE_TAG" --generate-notes "${prerelease[@]}"

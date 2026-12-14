@@ -2,12 +2,12 @@
 
 自托管 NAS 网盘媒体入库与 302 直链播放系统。将网盘视频生成受管 `.strm`、同步所选元数据，经 Emby/Jellyfin 鉴权后单跳跳转到网盘直链；转码请求透明回源媒体服务器。Vane 不实现视频流中转、转码、TMDB 刮削、挂载或 Plex 支持。
 
-**当前源码为 `0.5.0-dev`，尚未发布。** 最近记录的公开版本为 [v0.4.0-rc.8](docs/history/releases/release-0.4.0-rc.8.md)。两者的数据库不兼容，请勿将开发版直接连接到 0.4 数据库。
+**当前源码为 `0.5.0-beta.1`，尚未发布。** 最近记录的公开版本为 [v0.4.0-rc.8](docs/history/releases/release-0.4.0-rc.8.md)。两者的数据库不兼容，请勿将开发版直接连接到 0.4 数据库。
 
 ## 从哪里开始
 
-- **使用已发布版本**　按 [0.4 镜像安装指南](docs/deploy-images.md)或[飞牛 NAS 指南](docs/deploy-fnos.md)部署。已有实例先看 [0.4 升级说明](docs/upgrade-0.4.md)。
-- **试用开发版**　参照 [Compose](docker-compose.yml) 和[环境变量示例](.env.example)，准备独立的 PostgreSQL 18 空库、持久化数据目录和密钥。先阅读[数据库与备份要求](docs/database.md)，保留旧实例及其配套备份。
+- **NAS 全新安装**　按[飞牛 NAS 安装指南](docs/nas-install.md)创建独立实例，连接已有 Emby。
+- **其他环境**　参照[通用部署](docs/prototype-delivery.md)准备独立的 PostgreSQL 18 空库和数据目录。
 - **了解进度**　查看[项目状态](docs/status.md)、[现行架构](docs/architecture.md)和[文档导航](docs/README.md)。
 
 ## 开发版使用流程

@@ -6,7 +6,7 @@
 | --- | --- |
 | 实现与存储 | [现行架构](architecture.md) · [数据库与版本边界](database.md) |
 | 产品目标 | [设计决策与验收标准](prototype-architecture-redesign.md) |
-| 开发版部署 | [首次安装与镜像切换](prototype-delivery.md) · [成套备份](paired-backup.md) · [恢复写入准入](recovery-admission.md) |
+| 开发版部署 | [NAS 全新安装](nas-install.md) · [首次安装与镜像切换](prototype-delivery.md) · [成套备份](paired-backup.md) · [恢复写入准入](recovery-admission.md) |
 | 0.4 系列 | [镜像安装](deploy-images.md) · [飞牛 NAS](deploy-fnos.md) · [旧版升级](upgrade-0.4.md) |
 | 验证与验收 | [专项验证索引](validation/README.md) · [人工验收](manual-acceptance.md) · [容量基线](capacity-baseline.md) |
 

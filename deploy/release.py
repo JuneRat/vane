@@ -13,7 +13,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SHA = re.compile(r"[0-9a-f]{40}")
-RELEASE = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-rc\.(0|[1-9][0-9]*))?")
+RELEASE = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(?:beta|rc)\.(0|[1-9][0-9]*))?")
 
 
 def identity(env, version):
@@ -31,7 +31,7 @@ def identity(env, version):
     elif env.get("GITHUB_EVENT_NAME") == "push" and ref.startswith("refs/tags/"):
         tag = ref.removeprefix("refs/tags/")
         if not RELEASE.fullmatch(tag) or tag[1:] != version:
-            raise ValueError("release tag must exactly match the Cargo version (stable or rc.N)")
+            raise ValueError("release tag must exactly match the Cargo version (stable, beta.N or rc.N)")
     else:
         raise ValueError("unsupported release event")
     return {"image": "ghcr.io/" + repo.lower(), "tag": tag, "version": version}
@@ -86,8 +86,7 @@ def render_compose(spec, image):
              "config", "--no-interpolate", "--no-path-resolution", "--no-normalize", "--format", "json"],
             env=env, cwd=ROOT, text=True)
     config = json.loads(result)
-    if spec == "docker-compose.yml":
-        config.pop("name", None)
+    config.pop("name", None)
     for service in ("vane", "migrate"):
         config["services"][service].pop("build", None)
         config["services"][service]["image"] = "${VANE_IMAGE:-" + image + "}"
@@ -125,9 +124,9 @@ def bundle(output, image, version, revision):
             "platforms": ["linux/amd64", "linux/arm64"],
         }, indent=2) + "\n")
         (root / "README.md").write_text(
-            "# Vane 镜像部署包\n\n从 [镜像部署指南](docs/deploy-images.md) 开始。\n\n"
+            "# Vane 镜像部署包\n\n从 [全新安装指南](docs/nas-install.md) 开始。\n\n"
             "两个 Compose 已移除源码构建并固定同一多架构 digest。"
-            "保留既有项目名、数据卷、媒体目录与密钥；升级前备份。\n")
+            "首次安装请使用独立项目和空目录。\n")
         with tarfile.open(archive, "x:gz") as tar:
             tar.add(root, arcname="vane-deploy")
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
