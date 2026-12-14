@@ -86,22 +86,22 @@ export function DownloadsPage() {
           role="alert"
           className="rounded-lg border border-warn-line bg-warn-soft px-3.5 py-2.5 text-xs text-warn"
         >
-          存储源列表读取失败：{accountsQuery.error}
+          网盘账号列表读取失败：{accountsQuery.error}
         </p>
       )}
 
       {accountsQuery.loading && !accountsQuery.data ? (
-        <p className="py-6 text-xs text-muted">正在读取支持云下载的存储源…</p>
-      ) : !selected ? (
+        <p className="py-6 text-xs text-muted">正在读取支持云下载的网盘账号…</p>
+      ) : accountsQuery.error && !accountsQuery.data ? null : !selected ? (
         <Card title="云下载工作台">
           <EmptyState
             icon={DownloadCloud}
-            title="暂无支持云下载的存储源"
-            description="接入具备云下载能力的存储驱动（如 115 OpenAPI）后，即可在此提交磁力 / ed2k 链接并一键投递到同步任务目录。"
+            title="暂无支持云下载的网盘账号"
+            description="添加 115 账号后，可将磁力或 ed2k 链接下载到网盘目录。"
             action={
-              <ButtonLink variant="primary" href={href("storage/sources")}>
+              <ButtonLink variant="primary" href={href("storage/sources", { add: "downloads" })}>
                 <Plus size={14} />
-                前往存储源添加
+                添加网盘账号
               </ButtonLink>
             }
           />
@@ -109,8 +109,8 @@ export function DownloadsPage() {
       ) : (
         <>
           <Card
-            title="目标存储源"
-            description="按驱动能力自动筛选支持云下载的存储源；下载完成后由已有同步任务自动入库"
+            title="下载账号"
+            description="下载到同步任务目录后，可通过该任务入库。"
             actions={
               <>
                 <Button
@@ -126,7 +126,7 @@ export function DownloadsPage() {
                   size="sm"
                   href={href(`storage/sources/${selected.id}`)}
                 >
-                  管理存储源
+                  管理网盘账号
                   <ArrowUpRight size={13} />
                 </ButtonLink>
               </>
@@ -136,7 +136,7 @@ export function DownloadsPage() {
               {eligible.length > 1 ? (
                 <div className="flex min-w-[220px] flex-1 items-center gap-2 sm:max-w-md">
                   <Select
-                    aria-label="选择目标存储源"
+                    aria-label="选择下载账号"
                     value={selected.id}
                     onChange={(e) =>
                       navigate("storage/downloads", { account_id: e.target.value })
@@ -197,7 +197,7 @@ export function DownloadsPage() {
           {apiDrawer && (
             <Drawer
               title="云下载 API / 脚本接入参数"
-              description={`目标存储源：${selected.name}（${selectedDriver?.name || "115"}）`}
+              description={`下载账号：${selected.name}（${selectedDriver?.name || "115"}）`}
               size="md"
               onClose={() => setApiDrawer(false)}
             >
@@ -221,7 +221,7 @@ export function DownloadsPage() {
 
                 <section className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="font-semibold text-ink">当前存储源 account_id</h3>
+                    <h3 className="font-semibold text-ink">当前网盘账号 account_id</h3>
                     <Button
                       variant="ghost"
                       size="sm"

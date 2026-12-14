@@ -9,7 +9,7 @@ import {
   Open115AppIdInline,
   type Open115Settings,
 } from "../../components/domain/Open115AppIdInline";
-import { ArrowUpRight, HardDrive } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
 
 export function DriversSettings() {
   const { call, seconds } = useConsole();
@@ -25,10 +25,10 @@ export function DriversSettings() {
     <div className="space-y-5">
       <Card
         title="存储驱动配置"
-        description="所有 115 账号共用一个 App ID。保存后，回到「存储源」添加账号并扫码登录。"
+        description="所有 115 账号共用一个 App ID。保存后，回到「网盘账号」添加账号并扫码登录。"
         actions={
           <ButtonLink variant="secondary" size="sm" href={href("storage/sources")}>
-            管理存储源
+            管理网盘账号
             <ArrowUpRight size={13} />
           </ButtonLink>
         }
@@ -96,16 +96,10 @@ export function DriversSettings() {
             />
 
             <p className="text-[11px] leading-relaxed text-muted">
-              App ID 仅用于发起新的 115 扫码授权；更换 App ID 后在原有存储源中重新扫码即可无缝切换，不会影响既有任务和本地 .strm 文件。
+              App ID 仅用于发起新的 115 扫码授权；更换 App ID 后在原有网盘账号中重新扫码即可无缝切换，不会影响既有任务和本地 .strm 文件。
             </p>
           </section>
 
-          <div className="flex items-start gap-2.5 rounded-xl border border-dashed border-line bg-subtle/15 px-3.5 py-3 text-xs text-muted">
-            <HardDrive size={14} className="mt-0.5 shrink-0 text-muted" />
-            <p className="leading-relaxed">
-              当前版本内置 <strong className="font-medium text-secondary">115 OpenAPI</strong> 驱动。后续接入无需全局应用凭据的驱动（如地址 + Token 型 OpenList）或其他网盘开放平台驱动时，也将统一登记在此处并自动出现在「存储源」接入流程中。
-            </p>
-          </div>
         </div>
       </Card>
     </div>

@@ -218,7 +218,7 @@ function Console({
       const drv = driverOf(a.driver_kind);
       out.push({
         id: `account-${a.id}`,
-        group: "存储源",
+        group: "网盘账号",
         label: a.name,
         hint: `${drv.name} · ${a.status}`,
         keywords: `storage account ${drv.id} ${drv.name}`,

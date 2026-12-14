@@ -498,7 +498,7 @@ test("Daily navigation, account tabs, current routes and Cmd+K palette work clea
   const navButtons = await page.locator("nav[aria-label='主导航'] button").allTextContents();
   assert.equal(navButtons.length, 8);
   const nav = page.getByRole("navigation", { name: "主导航" });
-  for (const [name, heading] of [["收件箱整理", "收件箱整理规则"], ["云下载", "目标存储源"]]) {
+  for (const [name, heading] of [["收件箱整理", "收件箱整理规则"], ["云下载", "下载账号"]]) {
     const button = nav.getByRole("button", { name, exact: true });
     await button.click();
     await page.getByRole("heading", { name: heading }).waitFor();
@@ -507,9 +507,9 @@ test("Daily navigation, account tabs, current routes and Cmd+K palette work clea
 
   // Current workspace routes are the only navigation entrypoints.
   for (const [route, expectedHeading] of [
-    ["storage/sources", "已接入的存储源"],
-    ["storage/downloads/acct", "目标存储源"],
-    ["storage/downloads", "目标存储源"],
+    ["storage/sources", "已连接的网盘账号"],
+    ["storage/downloads/acct", "下载账号"],
+    ["storage/downloads", "下载账号"],
     ["storage/drivers", "存储驱动配置"],
     ["media/servers", "媒体服务器实例"],
     ["media/diagnostics", "近期播放失败诊断"],
@@ -815,11 +815,11 @@ test("115 driver App ID lives in Storage -> Drivers and supports quick setup ins
   });
   // Unconfigured: Storage Sources list stays clean, Add Storage Source modal offers quick inline fallback
   await go(page, "storage/sources");
-  await page.getByRole("heading", { name: "已接入的存储源" }).waitFor();
+  await page.getByRole("heading", { name: "已连接的网盘账号" }).waitFor();
   assert.equal(await page.getByLabel("115 App ID").count(), 0);
-  await page.getByRole("button", { name: "添加存储源" }).click();
+  await page.getByRole("button", { name: "添加网盘账号" }).click();
   const modal = page.getByRole("dialog");
-  await modal.getByText("选择存储驱动", { exact: true }).waitFor();
+  assert.equal(await modal.getByText("选择存储驱动", { exact: true }).count(), 0);
   await modal.getByLabel("115 App ID").fill("100197369");
   await modal.getByRole("button", { name: "保存 App ID" }).click();
   await page.getByRole("status").filter({ hasText: "115 驱动 App ID 已保存" }).waitFor();
@@ -865,8 +865,8 @@ test("Storage -> Cloud Downloads switches sources, opens API helper drawer, pick
     },
   });
   await go(page, "storage/downloads");
-  await page.getByRole("heading", { name: "目标存储源" }).waitFor();
-  await page.getByLabel("选择目标存储源").selectOption("acct");
+  await page.getByRole("heading", { name: "下载账号" }).waitFor();
+  await page.getByLabel("选择下载账号").selectOption("acct");
   await page.getByText("电影甲", { exact: true }).waitFor();
 
   // Open API / Userscript helper drawer and verify account_id, task wp_path_id and redacted token placeholder
@@ -875,9 +875,6 @@ test("Storage -> Cloud Downloads switches sources, opens API helper drawer, pick
   await drawer.getByText("http://127.0.0.1/api/v1/accounts/acct/offline-tasks", { exact: true }).waitFor();
   await drawer.getByText("1234567890123456789").first().waitFor();
   await drawer.getByText("Bearer <VANE_ADMIN_TOKEN>").waitFor();
-  assert.equal(await drawer.getByText("网盘文件 ID").isVisible(), false);
-  await drawer.getByText("网盘文件技术详情").click();
-  await drawer.getByText("网盘文件 ID").waitFor();
   await drawer.getByRole("button", { name: "关闭" }).click();
 
   await page.getByRole("button", { name: "添加云下载" }).click();
@@ -926,6 +923,9 @@ test("managed file drawer checks local disk state and deletion approval requires
   await page.getByText("f1.mkv", { exact: true }).click();
   const drawer = page.getByRole("dialog");
   await drawer.getByText("本地缺失").waitFor();
+  assert.equal(await drawer.getByText("网盘文件 ID").isVisible(), false);
+  await drawer.getByText("网盘文件技术详情").click();
+  await drawer.getByText("网盘文件 ID").waitFor();
   await drawer.getByRole("button", { name: "关闭" }).click();
 
   await go(page, "activity/approvals");
@@ -2474,6 +2474,30 @@ test("organizer naming profile accepts multiple required fields typed with a com
   assert.equal(await fields.inputValue(), "");
 });
 
+test("empty download and organizer pages open account setup and return to their own page", async (t) => {
+  const page = await consolePage(t, { viewport: { width: 390, height: 844 }, extra: {
+    "/api/v1/accounts": [], "/api/v1/sync-tasks": [],
+    "/api/v1/settings/115": { app_id: null, source: "unconfigured" },
+  } });
+  for (const source of ["downloads", "organizer"]) {
+    await go(page, `storage/${source}`);
+    const add = page.getByRole("link", { name: "添加网盘账号", exact: true });
+    await add.waitFor();
+    assert.equal(await page.getByRole("button", { name: "新增规则" }).count(), 0);
+    await add.click();
+    const dialog = page.getByRole("dialog", { name: "添加网盘账号" });
+    await dialog.getByLabel("115 App ID").waitFor();
+    const methods = dialog.getByRole("tablist", { name: "登录方式" });
+    assert.equal(await methods.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    if (source === "downloads") {
+      await page.screenshot({ path: new URL("../../target/web-console-review/add-account-mobile.png", import.meta.url).pathname, animations: "disabled" });
+    }
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+    await page.waitForURL(`**/#/storage/${source}`);
+    await add.waitFor();
+  }
+});
+
 test("empty setup offers a single next step and an account path from task creation", async (t) => {
   const page = await consolePage(t, { viewport: {width:390,height:844}, extra: {
     "/api/v1/accounts": [], "/api/v1/media-servers": [], "/api/v1/sync-tasks": [],
@@ -2484,13 +2508,13 @@ test("empty setup offers a single next step and an account path from task creati
   assert.equal(await guide.getByRole("link").count(), 1);
   await page.screenshot({path: new URL("../../target/web-console-review/setup-mobile.png", import.meta.url).pathname});
   await guide.getByRole("link").click();
-  const dialog = page.getByRole("dialog", { name: "添加存储源" });
+  const dialog = page.getByRole("dialog", { name: "添加网盘账号" });
   await dialog.getByLabel("115 App ID").waitFor();
   await dialog.getByRole("button", { name: "关闭", exact: true }).click();
   await dialog.waitFor({ state: "hidden" });
   await go(page,"tasks/new");
   await page.getByRole("link",{name:"添加网盘账号"}).click();
-  await page.getByRole("dialog",{name:"添加存储源"}).waitFor();
+  await page.getByRole("dialog",{name:"添加网盘账号"}).waitFor();
 });
 
 test("first scan belongs to a bound task and does not borrow records from another task", async (t) => {
@@ -2642,7 +2666,7 @@ test("setup returns from combined authorization to the next step", async (t) => 
     }
   } });
   await page.getByRole("link", { name: "前往添加账号" }).click();
-  await page.getByLabel("存储源名称").fill("测试账号");
+  await page.getByLabel("账号名称").fill("测试账号");
   await page.getByRole("button", { name: "生成授权二维码" }).click();
   await page.getByLabel("初始化向导").getByRole("link", { name: "添加媒体服务器" }).waitFor();
 });

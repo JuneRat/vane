@@ -7,16 +7,13 @@ import { resolveRoute } from "../../lib/navigation";
 import { expiry, expiryTone } from "../../lib/format";
 import { accountStatuses, accountTones } from "../../lib/labels";
 import {
-  DRIVERS,
   driverOf,
   supportsOfflineDownload,
-  type DriverId,
 } from "../../lib/drivers";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { AccountEditor } from "./AccountEditor";
 import { QrAuthFlow } from "../../components/domain/QrAuthFlow";
 import { CombinedAuthFlow } from "../../components/domain/CombinedAuthFlow";
-import type { Open115Settings } from "../../components/domain/Open115AppIdInline";
 import { EventAuthorization } from "../../components/domain/EventSync";
 import { QuotaMeter } from "../../components/domain/QuotaMeter";
 import { Modal } from "../../components/ui/Modal";
@@ -47,24 +44,20 @@ export function AccountsPage() {
     tasks = usePollingQuery<Task[]>(
       call,
       accountId ? "/api/v1/sync-tasks" : null,
-    ),
-    app115 = usePollingQuery<Open115Settings>(
-      call,
-      !accountId ? "/api/v1/settings/115" : null,
-      seconds,
     );
   const { act } = usePageAction(query.reload);
   const add = !accountId && route.query.get("add");
-  const guided = add === "setup" || add === "task";
+  const destination = add === "setup" ? "overview" : add === "task" ? "tasks/new"
+    : add === "downloads" || add === "organizer" ? `storage/${add}` : null;
+  const guided = !!destination;
   const [modal, setModal] = useState(false);
-  const [selectedDriver, setSelectedDriver] = useState<DriverId>("115");
   const [authMode, setAuthMode] = useState("combined"),
     [authSaving, setAuthSaving] = useState(false);
 
   const list = Array.isArray(query.data) ? query.data : [];
   const account =
     query.data && !Array.isArray(query.data) ? query.data : undefined;
-  const activeDriver = account ? driverOf(account.driver_kind) : driverOf(selectedDriver);
+  const activeDriver = driverOf(account?.driver_kind);
   const section =
     resolved.accountSection === "auth" || resolved.accountSection === "settings"
       ? resolved.accountSection
@@ -74,7 +67,7 @@ export function AccountsPage() {
     if (!authSaving) {
       setModal(false);
       setAuthMode("combined");
-      if (guided) navigate("storage/sources");
+      if (destination) navigate(destination);
     }
   };
 
@@ -82,7 +75,7 @@ export function AccountsPage() {
     setAuthSaving(false);
     setModal(false);
     setAuthMode("combined");
-    if (guided) navigate(add === "task" ? "tasks/new" : "overview");
+    if (destination) navigate(destination);
     else void query.reload();
   };
 
@@ -106,7 +99,7 @@ export function AccountsPage() {
                   variant="ghost"
                   size="icon"
                   href="#/storage/sources"
-                  aria-label="返回存储源列表"
+                  aria-label="返回网盘账号列表"
                 >
                   <ArrowLeft size={16} />
                 </ButtonLink>
@@ -206,7 +199,7 @@ export function AccountsPage() {
                     {tasks.data &&
                       !tasks.data.some((t) => t.account_id === account.id) && (
                         <p className="px-4 py-6 text-center text-xs text-muted">
-                          此存储源尚未关联同步任务
+                          此网盘账号尚未关联同步任务
                         </p>
                       )}
                     <div className="divide-y divide-line">
@@ -268,16 +261,16 @@ export function AccountsPage() {
             )}
           </>
         ) : (
-          <p className="py-6 text-xs text-muted">正在读取存储源详情…</p>
+          <p className="py-6 text-xs text-muted">正在读取网盘账号详情…</p>
         )
       ) : (
         <Card
-          title="已接入的存储源"
+          title="已连接的网盘账号"
           description="登录后，可用同一网盘账号同步、整理和下载文件。"
           actions={list.length > 0 &&
             <Button size="sm" onClick={() => setModal(true)}>
               <Plus size={14} />
-              添加存储源
+              添加网盘账号
             </Button>
           }
         >
@@ -286,12 +279,12 @@ export function AccountsPage() {
           ) : list.length === 0 ? (
             <EmptyState
               icon={Cloud}
-              title="尚未接入任何存储源"
+              title="尚未接入任何网盘账号"
               description="添加 115 账号时，可在弹窗内填写 App ID，再扫码授权。"
               action={
                 <Button onClick={() => setModal(true)}>
                   <Plus size={14} />
-                  添加存储源
+                  添加网盘账号
                 </Button>
               }
             />
@@ -305,7 +298,7 @@ export function AccountsPage() {
                 return (
                   <article
                     key={a.id}
-                    aria-label={`存储源 ${a.name}`}
+                    aria-label={`网盘账号 ${a.name}`}
                     className="flex flex-col justify-between gap-4 rounded-xl border border-line bg-subtle/25 p-4 transition-colors hover:border-line-strong"
                   >
                     <div className="space-y-3">
@@ -381,7 +374,7 @@ export function AccountsPage() {
                         size="sm"
                         href={href(`storage/sources/${a.id}`)}
                       >
-                        管理存储源
+                        管理网盘账号
                         <ArrowUpRight size={13} />
                       </ButtonLink>
                     </div>
@@ -395,69 +388,16 @@ export function AccountsPage() {
 
       {(modal || guided) && (
         <Modal
-          title={account ? `更新登录 · ${account.name}` : "添加存储源"}
+          title={account ? `更新登录 · ${account.name}` : "添加网盘账号"}
           description={
             account
               ? `当前驱动：${activeDriver.name}（${activeDriver.authLabel}）`
-              : "选择存储驱动并按该驱动的方式完成接入登录"
+              : "使用 115 手机客户端扫码，授权后即可同步、整理和下载文件。"
           }
           size="md"
           onClose={closeModal}
         >
           <div className="space-y-4">
-            {!account && (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-secondary">选择存储驱动</span>
-                  <a
-                    href="#/storage/drivers"
-                    onClick={closeModal}
-                    className="inline-flex items-center gap-0.5 text-[11px] font-medium text-accent hover:underline"
-                  >
-                    驱动配置
-                    <ArrowUpRight size={11} />
-                  </a>
-                </div>
-                <div className="grid grid-cols-1 gap-2">
-                  {DRIVERS.map((drv) => {
-                    const selected = selectedDriver === drv.id;
-                    const ready = drv.requiresGlobalConfig
-                      ? !!app115.data?.app_id
-                      : true;
-                    return (
-                      <button
-                        key={drv.id}
-                        type="button"
-                        onClick={() => setSelectedDriver(drv.id)}
-                        className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border p-3 text-left transition-colors ${
-                          selected
-                            ? "border-accent-line bg-accent-soft/40"
-                            : "border-line bg-surface hover:border-line-strong"
-                        }`}
-                      >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-accent-line bg-surface font-mono text-xs font-bold text-accent">
-                            {drv.shortName}
-                          </span>
-                          <div className="min-w-0">
-                            <div className="text-[13px] font-semibold text-ink">
-                              {drv.name}
-                            </div>
-                            <div className="text-[11px] text-muted">
-                              {drv.authLabel}
-                            </div>
-                          </div>
-                        </div>
-                        <Badge tone={ready ? "good" : "warn"} dot>
-                          {ready ? "驱动已就绪" : "需填 App ID"}
-                        </Badge>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
             <SegmentedControl
               label="登录方式"
               value={authMode}
@@ -465,8 +405,8 @@ export function AccountsPage() {
                 if (!authSaving) setAuthMode(v);
               }}
               items={[
-                ["combined", "一次扫码（OpenAPI + 事件）"],
-                ["openapi", "仅 OpenAPI（旧分步）"],
+                ["combined", "一次扫码（含事件）"],
+                ["openapi", "仅 OpenAPI"],
               ]}
             />
             {authMode === "combined" ? (
@@ -475,7 +415,7 @@ export function AccountsPage() {
                 call={call}
                 act={act}
                 onSaving={setAuthSaving}
-                onNavigateSettings={closeModal}
+                onNavigateSettings={() => setModal(false)}
                 onCreated={completeAuthorization}
               />
             ) : (
@@ -483,7 +423,7 @@ export function AccountsPage() {
                 account={account}
                 call={call}
                 act={act}
-                onNavigateSettings={closeModal}
+                onNavigateSettings={() => setModal(false)}
                 onCreated={completeAuthorization}
               />
             )}

@@ -266,7 +266,7 @@ function Reference() {
         <a href="#/storage/drivers" className="text-accent hover:underline">
           网盘账号 → 驱动配置
         </a>{" "}
-        管理（未配置时也可在添加存储源弹窗内快捷补填）
+        管理（未配置时也可在添加网盘账号弹窗内快捷补填）
       </>,
     ],
     [

@@ -50,7 +50,7 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
       <h3 className="text-sm font-semibold text-ink">1 · 选择来源和归档位置</h3>
       <FieldGrid>
         <Field><span>规则名称</span><Input required maxLength={128} value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></Field>
-        <Field><span>115 账号</span><Select required value={draft.account_id} onChange={(e) => { setDraft({ ...draft, account_id: e.target.value, source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null }); setPicker(null); }}><option value="">选择存储源</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select></Field>
+        <Field><span>115 账号</span><Select required value={draft.account_id} onChange={(e) => { setDraft({ ...draft, account_id: e.target.value, source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null }); setPicker(null); }}><option value="">选择网盘账号</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select></Field>
       </FieldGrid>
       {(["source", "target", ...(draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR" ? ["trash"] : [])] as const).map((kind) => {
         const prefix = kind as "source" | "target" | "trash";

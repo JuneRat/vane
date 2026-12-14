@@ -225,7 +225,7 @@ export function QrAuthFlow({
       >
         {kind === "openapi" && (
           <Field className="w-full flex-1">
-            <span>存储源名称</span>
+            <span>账号名称</span>
             <Input
               required
               maxLength={255}

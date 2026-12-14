@@ -21,7 +21,7 @@ export function StoragePage() {
     <div className="space-y-5">
       <Tabs
         items={[
-          ["sources", "存储源"],
+          ["sources", "网盘账号"],
           ["drivers", "驱动配置"],
         ]}
         value={sub}

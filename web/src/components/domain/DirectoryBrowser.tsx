@@ -244,7 +244,7 @@ export function DirectoryPicker({
               setOpen(false);
             }}
           >
-            {!accounts.length && <option value="">请先添加存储源</option>}
+            {!accounts.length && <option value="">请先添加网盘账号</option>}
             {accounts.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.name}

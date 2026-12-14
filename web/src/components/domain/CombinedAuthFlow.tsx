@@ -250,7 +250,7 @@ export function CombinedAuthFlow({
   return (
     <section className="space-y-4">
       <p className="text-xs leading-relaxed text-muted">
-        手机扫码一次，后台同步完成 OpenAPI 播放/入库与事件监听双凭据授权；两份凭据独立加密管理。
+        一次授权播放、入库和事件监听。两份凭据分别加密保存。
       </p>
 
       {settings.loading && !settings.data ? (
@@ -276,7 +276,7 @@ export function CombinedAuthFlow({
         }}
       >
         <Field className="w-full flex-1">
-          <span>存储源名称</span>
+          <span>账号名称</span>
           <Input
             required
             value={name}

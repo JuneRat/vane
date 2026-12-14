@@ -66,7 +66,7 @@ export function Open115AppIdInline({
   async function clear() {
     if (
       !(await confirmAction(
-        "清除 115 驱动 App ID 后，将无法生成新的 OpenAPI 授权二维码。现有存储源授权继续按自身有效期运行。",
+        "清除 115 驱动 App ID 后，将无法生成新的 OpenAPI 授权二维码。现有网盘账号授权继续按自身有效期运行。",
       ))
     )
       return;
@@ -189,7 +189,7 @@ export function Open115AppIdInline({
           className="font-mono"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder="填写已获批的 115 开放平台 App ID（纯数字）"
+          placeholder="已获批的 App ID（纯数字）"
         />
         <Button type="submit" size="md" loading={busy}>
           <Check size={14} />

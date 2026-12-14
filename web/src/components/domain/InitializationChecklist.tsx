@@ -35,7 +35,7 @@ export function InitializationChecklist({
       label: "网盘账号", done: connected,
       title: accounts.length ? "检查网盘授权" : settings.app_id ? "扫码连接 115 网盘" : "先配置 115 App ID",
       hint: accounts.length ? "请在账号详情中检查登录状态，必要时重新扫码。" :
-        settings.app_id ? "添加存储源并扫码授权，之后就可以选择网盘目录。" : "在添加账号窗口中保存已获批的 App ID，然后扫码授权。",
+        settings.app_id ? "添加网盘账号并扫码授权，之后就可以选择网盘目录。" : "在添加账号窗口中保存已获批的 App ID，然后扫码授权。",
       path: accounts.length ? "storage/sources" : "storage/sources?add=setup",
       action: accounts.length ? "查看账号" : settings.app_id ? "前往添加账号" : "配置 App ID",
     },
