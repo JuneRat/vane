@@ -1,6 +1,6 @@
 # 离线容量与播放干扰基线
 
-初始日期：2026-12-08；当前接续：2026-12-12。本工具测量[重设计容量目标](prototype-architecture-redesign.md#8-容量与资源目标)，结果以具名运行报告为准。离线 302 结果不代表 NAS 实机、真实网盘或客户端解码验收。
+初始日期：2026-12-08；当前接续见[2026-12-14 四代理复测](validation/backend-queries-2026-12-14.md)。本工具测量[重设计容量目标](prototype-architecture-redesign.md#8-容量与资源目标)，结果以具名运行报告为准。离线 302 结果不代表 NAS 实机、真实网盘或客户端解码验收。
 
 ## 运行方法
 
@@ -13,6 +13,8 @@ python3 deploy/tests/capacity.py --report /tmp/vane-capacity-100k.json
 默认生成 100,000 视频、200,000 附属文件、10,000 个目录。每场景 5 个播放会话、每会话 30 次请求，相邻请求计划间隔 2 秒。小样本核对夹具可指定 `--videos 1000 --rounds 30`；缩短至 5 轮可能来不及完成后台工作，小样本不用于目标容量结论。
 
 工具创建独占 PostgreSQL 18 容器（1 GiB 上限、128 MiB shared buffers，仅发布 loopback），再创建唯一测试数据库；不迁移、清空或复用已有业务库。外部网盘和媒体协议均由本机 Mock 提供，不加载用户配置。Rust 夹具用受检领域构造入口生成数据，再分批写入数据库与临时目录。只清理本轮创建的数据库、目录和容器；失败也执行清理。编译使用 release、`CARGO_BUILD_JOBS=2`。
+
+常规与全窗口测试共用同一播放采样逻辑。每次请求记录计划时刻到客户端开始执行的 `start_delay_ms`（包含同会话上次请求超时占用的时间）、从开始构造请求到检查响应的 `elapsed_ms` 和计划时刻到检查完成的 `scheduled_ms`。监测样本的 `poll_ms` 分列策略请求、RSS 采集和运行记录请求耗时，不含轮询间隔。以上均为客户端计时，不能直接推断服务端 SQL 或取链耗时。
 
 输出包括 JSON 原始报告、同名 `.log` 运行日志和 `.postgres.json` 数据库容器资源采样。拒绝覆盖已有报告。报告不含网盘凭据、数据库连接串或节点 Token。直接运行 Rust 夹具时，必须提供专用 PostgreSQL 18 的 `VANE_TEST_DATABASE_URL`、`VANE_CAPACITY_REPORT`，并显式选择：
 

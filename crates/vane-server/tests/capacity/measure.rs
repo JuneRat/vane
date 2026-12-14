@@ -209,6 +209,7 @@ struct Sample {
     kind: &'static str,
     elapsed_ms: f64,
     scheduled_ms: f64,
+    start_delay_ms: f64,
     status: u16,
     valid_location: bool,
 }
@@ -232,6 +233,58 @@ fn valid_location(location: &str, item: usize) -> bool {
             && url.path() == format!("/{}.mkv", dataset::Dataset::key(item, 0))
     })
 }
+async fn play_sample(
+    client: &Client,
+    port: &str,
+    offset: usize,
+    session: usize,
+    round: usize,
+    scheduled: tokio::time::Instant,
+) -> Sample {
+    let before = tokio::time::Instant::now();
+    // Changing the UA every second cold round re-resolves the same item;
+    // intervening Range requests model seeks without downloading the CDN.
+    let item = offset + session * 100 + round / 10;
+    let response = client
+        .get(format!(
+            "http://{port}/emby/Videos/{item}/stream?Static=true"
+        ))
+        .header("host", "capacity.fixture")
+        .header("x-emby-token", format!("fixture-viewer-{session}"))
+        .header(
+            "user-agent",
+            format!("capacity-client-{session}-{}", round / 5),
+        )
+        .header("range", format!("bytes={}-", round * 1024 * 1024))
+        .send()
+        .await;
+    let (status, valid_location) = match response {
+        Ok(r) => (
+            r.status().as_u16(),
+            r.headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| valid_location(v, item)),
+        ),
+        Err(_) => (0, false),
+    };
+    let end = tokio::time::Instant::now();
+    Sample {
+        round,
+        session,
+        kind: if round % 5 == 0 {
+            "cold_or_reresolve"
+        } else {
+            "seek"
+        },
+        start_delay_ms: before.duration_since(scheduled).as_secs_f64() * 1000.0,
+        elapsed_ms: end.duration_since(before).as_secs_f64() * 1000.0,
+        scheduled_ms: end.duration_since(scheduled).as_secs_f64() * 1000.0,
+        status,
+        valid_location,
+    }
+}
+
 async fn playback(client: Client, ports: Vec<String>, rounds: usize, offset: usize) -> Vec<Sample> {
     let start = tokio::time::Instant::now() + Duration::from_millis(250);
     let mut clients = tokio::task::JoinSet::new();
@@ -244,49 +297,7 @@ async fn playback(client: Client, ports: Vec<String>, rounds: usize, offset: usi
                 let scheduled =
                     start + Duration::from_millis((round * 2000 + session * 350) as u64);
                 tokio::time::sleep_until(scheduled).await;
-                let before = Instant::now();
-                // Changing the UA every second cold round re-resolves the same item;
-                // intervening Range requests model seeks without downloading the CDN.
-                let item = offset + session * 100 + round / 10;
-                let response = client
-                    .get(format!(
-                        "http://{port}/emby/Videos/{item}/stream?Static=true"
-                    ))
-                    .header("host", "capacity.fixture")
-                    .header("x-emby-token", format!("fixture-viewer-{session}"))
-                    .header(
-                        "user-agent",
-                        format!("capacity-client-{session}-{}", round / 5),
-                    )
-                    .header("range", format!("bytes={}-", round * 1024 * 1024))
-                    .send()
-                    .await;
-                let (status, valid_location) = match response {
-                    Ok(r) => (
-                        r.status().as_u16(),
-                        r.headers()
-                            .get("location")
-                            .and_then(|v| v.to_str().ok())
-                            .is_some_and(|v| valid_location(v, item)),
-                    ),
-                    Err(_) => (0, false),
-                };
-                samples.push(Sample {
-                    round,
-                    session,
-                    kind: if round % 5 == 0 {
-                        "cold_or_reresolve"
-                    } else {
-                        "seek"
-                    },
-                    elapsed_ms: before.elapsed().as_secs_f64() * 1000.0,
-                    scheduled_ms: tokio::time::Instant::now()
-                        .duration_since(scheduled)
-                        .as_secs_f64()
-                        * 1000.0,
-                    status,
-                    valid_location,
-                });
+                samples.push(play_sample(&client, &port, offset, session, round, scheduled).await);
             }
             samples
         });
@@ -395,13 +406,16 @@ async fn monitor(
     let mut samples = Vec::new();
     let start = Instant::now();
     loop {
+        let poll = Instant::now();
         let (status, usage) =
             http(&client, &c, Method::GET, "/api/v1/settings/policies", None).await;
         assert_eq!(status, 200);
+        let policies_done = Instant::now();
         let ids2 = ids.clone();
         let rss = tokio::task::spawn_blocking(move || rss(&ids2))
             .await
             .unwrap();
+        let rss_done = Instant::now();
         let (_, runs) = http(
             &client,
             &c,
@@ -410,7 +424,13 @@ async fn monitor(
             None,
         )
         .await;
-        samples.push(json!({"elapsed_secs":start.elapsed().as_secs_f64(),"rss_bytes":rss,"background":usage["resource_usage"],"cloud":usage["cloud_usage"],"refresh_pending":usage["refresh_pending"],"latest_runs":runs}));
+        samples.push(json!({
+            "poll_ms": {
+                "policies": policies_done.duration_since(poll).as_secs_f64()*1000.0,
+                "rss": rss_done.duration_since(policies_done).as_secs_f64()*1000.0,
+                "runs": rss_done.elapsed().as_secs_f64()*1000.0
+            },
+            "elapsed_secs":start.elapsed().as_secs_f64(),"rss_bytes":rss,"background":usage["resource_usage"],"cloud":usage["cloud_usage"],"refresh_pending":usage["refresh_pending"],"latest_runs":runs}));
         tokio::select! {_=stop.changed()=>break, _=tokio::time::sleep(Duration::from_secs(1))=>{}}
     }
     samples

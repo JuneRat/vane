@@ -28,47 +28,7 @@ async fn players(
                     _ = tokio::time::sleep_until(scheduled) => {},
                     _ = stop.changed() => break,
                 }
-                let before = Instant::now();
-                let item = 500 + session * 100 + round / 10;
-                let response = client
-                    .get(format!(
-                        "http://{port}/emby/Videos/{item}/stream?Static=true"
-                    ))
-                    .header("host", "capacity.fixture")
-                    .header("x-emby-token", format!("fixture-viewer-{session}"))
-                    .header(
-                        "user-agent",
-                        format!("capacity-client-{session}-{}", round / 5),
-                    )
-                    .header("range", format!("bytes={}-", round * 1024 * 1024))
-                    .send()
-                    .await;
-                let (status, valid_location) = match response {
-                    Ok(r) => (
-                        r.status().as_u16(),
-                        r.headers()
-                            .get("location")
-                            .and_then(|v| v.to_str().ok())
-                            .is_some_and(|v| valid_location(v, item)),
-                    ),
-                    Err(_) => (0, false),
-                };
-                samples.push(Sample {
-                    round,
-                    session,
-                    kind: if round % 5 == 0 {
-                        "cold_or_reresolve"
-                    } else {
-                        "seek"
-                    },
-                    elapsed_ms: before.elapsed().as_secs_f64() * 1000.0,
-                    scheduled_ms: tokio::time::Instant::now()
-                        .duration_since(scheduled)
-                        .as_secs_f64()
-                        * 1000.0,
-                    status,
-                    valid_location,
-                });
+                samples.push(play_sample(&client, &port, 500, session, round, scheduled).await);
             }
             samples
         });
