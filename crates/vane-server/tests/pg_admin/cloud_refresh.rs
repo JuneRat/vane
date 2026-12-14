@@ -98,6 +98,7 @@ async fn cancelled_proactive_refresh_retains_both_cooldowns() {
             env,
             storage,
             _dir,
+            _wire,
             tag: _,
         } = fx;
         let open115 = previous.open115.clone();

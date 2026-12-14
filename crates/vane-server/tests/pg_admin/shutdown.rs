@@ -1,40 +1,9 @@
 use super::*;
 
-async fn isolated<F, Fut>(body: F)
-where
-    F: FnOnce(PgPool) -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = ()> + Send + 'static,
-{
-    let Some(admin) = pg().await else { return };
-    let name = format!("vane_shutdown_{}", uuid::Uuid::now_v7().simple());
-    sqlx::query(&format!("CREATE DATABASE {name}"))
-        .execute(&admin)
-        .await
-        .unwrap();
-    let options = admin.connect_options().as_ref().clone().database(&name);
-    let result = tokio::spawn(async move {
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_with(options)
-            .await
-            .unwrap();
-        migrate(&pool).await.unwrap();
-        body(pool).await;
-    })
-    .await;
-    sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
-        .execute(&admin)
-        .await
-        .unwrap();
-    admin.close().await;
-    if let Err(error) = result {
-        std::panic::resume_unwind(error.into_panic());
-    }
-}
-
 #[tokio::test]
 #[ignore]
 async fn scheduler_released_from_database_wait_cannot_dispatch_after_drain() {
-    isolated(|pool| async move {
+    with_database(|pool| async move {
         let fx = fixture(&pool).await;
         let app = &fx.app;
         let account = create_account(app, "scheduler").await;
@@ -65,7 +34,7 @@ async fn scheduler_released_from_database_wait_cannot_dispatch_after_drain() {
 #[tokio::test]
 #[ignore]
 async fn closed_admission_creates_no_run_and_preserves_paused_run() {
-    isolated(|pool| async move {
+    with_database(|pool| async move {
         let fx = fixture(&pool).await;
         let app = &fx.app;
         let account = create_account(app, "admission").await;
@@ -112,7 +81,7 @@ async fn closed_admission_creates_no_run_and_preserves_paused_run() {
 #[tokio::test]
 #[ignore]
 async fn final_quota_flush_and_pool_close_cannot_extend_shutdown_budget() {
-    isolated(|pool| async move {
+    with_database(|pool| async move {
         let fx = fixture(&pool).await;
         let app = &fx.app;
         let account = create_account(app, "flush").await;

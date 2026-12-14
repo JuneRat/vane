@@ -349,6 +349,8 @@ async fn disposition_corruption_cannot_release_claims_or_pass_recovery() {
         }
         sqlx::query("UPDATE organizer_execution_dispositions SET disposition=$2 WHERE execution_id=$1").bind(id).bind(original).execute(&pool).await.unwrap();
         sqlx::query("UPDATE organizer_execution_checkpoints SET detail_json='{}' WHERE execution_id=$1 AND revision=$2").bind(id).bind(d.snapshot().closed_revision).execute(&pool).await.unwrap();
+        let rule = Uuid::parse_str(&stored.journal.snapshot().rule_id).unwrap();
+        assert!(journal::history(&pool,rule).await.is_err());
         assert!(journal::blocks_task(&pool,task.id().as_uuid()).await.is_err());assert!(vane_db::repos::organizer_recovery::verify(&pool).await.is_err());fx.app.shutdown(Duration::from_secs(1)).await;
     }).await;
 }

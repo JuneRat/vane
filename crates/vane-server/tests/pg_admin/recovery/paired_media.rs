@@ -125,6 +125,7 @@ async fn scenario(pool: PgPool, image: String, mode: &'static str, key: String) 
         env: _,
         storage,
         tag,
+        _wire,
         _dir: source_data,
     } = fx;
     let driver = app.open115.clone();
@@ -192,7 +193,7 @@ async fn scenario(pool: PgPool, image: String, mode: &'static str, key: String) 
         env.set("VANE_MASTER_KEY", &key);
         let app = bootstrap_app(env.clone(), driver, storage.clone()).await;
         vane_server::library::suspend_for_test(&app).await;
-        let fx = Fixture { app, env, storage, tag, _dir: work };
+        let fx = Fixture { app, env, storage, tag, _wire, _dir: work };
         let (status, _) = admin_call(fx.app.clone(), "POST", &format!("/api/v1/recovery/credentials/{account}/copy"), Some(TOKEN), Some(credential_confirmation(&old_copy))).await;
         assert_eq!(status, 409);
         for ((id, action, _, _), old) in pending.iter().zip(&old_reviews) {

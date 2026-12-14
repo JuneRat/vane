@@ -8,9 +8,7 @@ use vane_server::prewarm as worker;
 async fn playback_observation_is_admin_only_and_filters_removed_routes() {
     use vane_core::{ids::MediaServerId, node::NodeId};
     use vane_proxy::usage::{Action, Row};
-    let Some(pool) = pg().await else {
-        return;
-    };
+    with_database(|pool| async move {
     let fx = fixture(&pool).await;
     let account = create_account(&fx.app, &format!("usage-{}", fx.tag)).await;
     let (task, id) = create_task(&fx.app, account, format!("{}/usage", fx.root()), None).await;
@@ -97,6 +95,7 @@ async fn playback_observation_is_admin_only_and_filters_removed_routes() {
             .iter()
             .all(|r| r["server_id"] != server_id.to_string())
     );
+    }).await;
 }
 
 #[tokio::test]
@@ -291,7 +290,7 @@ async fn automatic_prewarm_only_probes_new_targets_after_refresh_and_obeys_pacin
 #[tokio::test]
 #[ignore]
 async fn event_batch_changes_only_selected_task_and_directory_uses_live_ancestry() {
-    let Some(pool) = pg().await else { return };
+    with_database(|pool| async move {
     let fx = fixture(&pool).await;
     let account = create_account(&fx.app, &format!("batch-{}", fx.tag)).await;
     let (task, id) = create_task(&fx.app, account, format!("{}/lib", fx.root()), None).await;
@@ -335,4 +334,5 @@ async fn event_batch_changes_only_selected_task_and_directory_uses_live_ancestry
             .pending
     );
     fx.app.shutdown(Duration::ZERO).await;
+    }).await;
 }

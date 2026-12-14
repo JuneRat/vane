@@ -10,27 +10,14 @@ mod common;
 use std::{sync::Arc, time::Duration};
 
 use common::*;
-use sqlx::PgPool;
+use sqlx::{ConnectOptions, PgPool};
 use vane_core::ids::TaskId;
-use vane_db::{
-    pool::{connect, migrate},
-    repos::{media_files, sync_runs, sync_tasks},
-};
+use vane_db::repos::{media_files, sync_runs, sync_tasks};
 use vane_drivers::{Open115Driver, open115::Open115Bases};
 use vane_server::{Scheduler, SchedulerConfig, SessionState};
 use wiremock::MockServer;
 
 const TOKEN: &str = "test-token";
-
-async fn pg() -> Option<PgPool> {
-    let Ok(url) = std::env::var("VANE_TEST_DATABASE_URL") else {
-        eprintln!("VANE_TEST_DATABASE_URL not set — skipping PostgreSQL integration test");
-        return None;
-    };
-    let pool = connect(&url).await.unwrap();
-    migrate(&pool).await.unwrap();
-    Some(pool)
-}
 
 /// Device flow that is confirmed immediately and yields `AT-NEW`/`RT-NEW`.
 async fn mount_instant_flow(wire: &MockServer) {
@@ -66,6 +53,7 @@ struct Fixture {
     storage: Arc<MockDriver>,
     tag: String,
     _dir: tempfile::TempDir,
+    _wire: MockServer,
 }
 
 async fn fixture(pool: &PgPool) -> Fixture {
@@ -77,8 +65,8 @@ async fn fixture(pool: &PgPool) -> Fixture {
     let storage = MockDriver::shared();
     storage.default_download("https://cdn.example/x.mkv", Some(7200));
     let dir = tempfile::tempdir().unwrap();
-    let url = std::env::var("VANE_TEST_DATABASE_URL").unwrap();
-    let env = test_env(dir.path(), &url);
+    let url = pool.connect_options().to_url_lossy();
+    let env = test_env(dir.path(), url.as_str());
     let app = bootstrap_app(env.clone(), open115, Arc::clone(&storage)).await;
     if vane_db::repos::settings::open115_app_id(pool)
         .await
@@ -94,6 +82,7 @@ async fn fixture(pool: &PgPool) -> Fixture {
         storage,
         tag: uuid::Uuid::now_v7().simple().to_string(),
         _dir: dir,
+        _wire: wire,
     }
 }
 
@@ -143,7 +132,10 @@ async fn wait_runs(pool: &PgPool, t: TaskId, n: usize) {
 
 /// Wait until background runs have finished.
 async fn wait_idle(app: &Arc<vane_server::App>) {
-    let _ = until(|| async { app.runs.active() == 0 }, Duration::from_secs(20)).await;
+    assert!(
+        until(|| async { app.runs.active() == 0 }, Duration::from_secs(20)).await,
+        "runs still active after 20 seconds"
+    );
     tokio::time::sleep(Duration::from_millis(50)).await;
 }
 
@@ -273,142 +265,146 @@ async fn create_task(
 #[tokio::test]
 #[ignore]
 async fn run_endpoint_accepts_a_mode_and_refuses_what_it_cannot_run() {
-    let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool).await;
-    let app = &fx.app;
-    let account = create_account(app, &format!("acct-{}", fx.tag)).await;
-    set_listing(&fx.storage, vec![]);
-    *fx.storage.flat.lock().unwrap() = vec![];
-    let (t, id) = create_task(app, account, "/", &fx.root(), serde_json::json!({})).await;
+    with_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let app = &fx.app;
+        let account = create_account(app, &format!("acct-{}", fx.tag)).await;
+        set_listing(&fx.storage, vec![]);
+        *fx.storage.flat.lock().unwrap() = vec![];
+        let (t, id) = create_task(app, account, "/", &fx.root(), serde_json::json!({})).await;
 
-    // Management scans allow FULL and INCREMENTAL. Scoped webhook requests
-    // use the library API and cannot borrow the management identity.
-    for (mode, why) in [
-        ("PATH_TRIGGER", "task-scoped credentials"),
-        ("bogus", "must be FULL or INCREMENTAL"),
-    ] {
-        let (status, err) = admin_call(
+        // Management scans allow FULL and INCREMENTAL. Scoped webhook requests
+        // use the library API and cannot borrow the management identity.
+        for (mode, why) in [
+            ("PATH_TRIGGER", "task-scoped credentials"),
+            ("bogus", "must be FULL or INCREMENTAL"),
+        ] {
+            let (status, err) = admin_call(
+                Arc::clone(app),
+                "POST",
+                &format!("/api/v1/sync-tasks/{id}/run"),
+                Some(TOKEN),
+                Some(serde_json::json!({ "mode": mode })),
+            )
+            .await;
+            assert_eq!(status, 400, "{mode}: {err}");
+            assert!(
+                err["error"]["message"].as_str().unwrap().contains(why),
+                "{err}"
+            );
+        }
+        assert!(
+            sync_runs::list_for_task(&pool, t, 10)
+                .await
+                .unwrap()
+                .is_empty(),
+            "refused requests open no run"
+        );
+
+        // The receipt records the requested mode; no implicit FULL scan occurs.
+        let (status, body) = admin_call(
             Arc::clone(app),
             "POST",
             &format!("/api/v1/sync-tasks/{id}/run"),
             Some(TOKEN),
-            Some(serde_json::json!({ "mode": mode })),
+            Some(serde_json::json!({ "mode": "INCREMENTAL" })),
         )
         .await;
-        assert_eq!(status, 400, "{mode}: {err}");
+        assert_eq!(status, 202, "{body}");
+        assert_eq!(body["manual"]["mode"], "INCREMENTAL");
+        wait_runs(&pool, t, 1).await;
+        wait_idle(app).await;
+        let runs = sync_runs::list_for_task(&pool, t, 10).await.unwrap();
+        assert_eq!(runs[0].mode, "INCREMENTAL", "no implicit full scan");
         assert!(
-            err["error"]["message"].as_str().unwrap().contains(why),
-            "{err}"
+            sync_tasks::get_row(&pool, t)
+                .await
+                .unwrap()
+                .unwrap()
+                .incremental_watermark
+                .is_some()
         );
-    }
-    assert!(
-        sync_runs::list_for_task(&pool, t, 10)
-            .await
-            .unwrap()
-            .is_empty(),
-        "refused requests open no run"
-    );
 
-    // The receipt records the requested mode; no implicit FULL scan occurs.
-    let (status, body) = admin_call(
-        Arc::clone(app),
-        "POST",
-        &format!("/api/v1/sync-tasks/{id}/run"),
-        Some(TOKEN),
-        Some(serde_json::json!({ "mode": "INCREMENTAL" })),
-    )
-    .await;
-    assert_eq!(status, 202, "{body}");
-    assert_eq!(body["manual"]["mode"], "INCREMENTAL");
-    wait_runs(&pool, t, 1).await;
-    wait_idle(app).await;
-    let runs = sync_runs::list_for_task(&pool, t, 10).await.unwrap();
-    assert_eq!(runs[0].mode, "INCREMENTAL", "no implicit full scan");
-    assert!(
-        sync_tasks::get_row(&pool, t)
-            .await
-            .unwrap()
-            .unwrap()
-            .incremental_watermark
-            .is_some()
-    );
+        // From now on it is a real incremental run.
+        let (status, body) = admin_call(
+            Arc::clone(app),
+            "POST",
+            &format!("/api/v1/sync-tasks/{id}/run"),
+            Some(TOKEN),
+            Some(serde_json::json!({ "mode": "INCREMENTAL" })),
+        )
+        .await;
+        assert_eq!(status, 202, "{body}");
+        wait_runs(&pool, t, 2).await;
+        wait_idle(app).await;
+        let runs = sync_runs::list_for_task(&pool, t, 10).await.unwrap();
+        assert_eq!(runs[0].mode, "INCREMENTAL");
+        assert_eq!(fx.storage.flat_calls.lock().unwrap().len(), 2);
 
-    // From now on it is a real incremental run.
-    let (status, body) = admin_call(
-        Arc::clone(app),
-        "POST",
-        &format!("/api/v1/sync-tasks/{id}/run"),
-        Some(TOKEN),
-        Some(serde_json::json!({ "mode": "INCREMENTAL" })),
-    )
+        // Full reconciliation explicitly selects the task root.
+        let (status, body) = admin_call(
+            Arc::clone(app),
+            "POST",
+            &format!("/api/v1/sync-tasks/{id}/run"),
+            Some(TOKEN),
+            Some(serde_json::json!({"mode":"FULL","directory":"/"})),
+        )
+        .await;
+        assert_eq!(status, 202, "{body}");
+        assert_eq!(body["manual"]["mode"], "FULL");
+        wait_runs(&pool, t, 3).await;
+        wait_idle(app).await;
+        let runs = sync_runs::list_for_task(&pool, t, 10).await.unwrap();
+        assert_eq!(runs[0].mode, "FULL");
+        wait_idle(app).await;
+    })
     .await;
-    assert_eq!(status, 202, "{body}");
-    wait_runs(&pool, t, 2).await;
-    wait_idle(app).await;
-    let runs = sync_runs::list_for_task(&pool, t, 10).await.unwrap();
-    assert_eq!(runs[0].mode, "INCREMENTAL");
-    assert_eq!(fx.storage.flat_calls.lock().unwrap().len(), 2);
-
-    // Full reconciliation explicitly selects the task root.
-    let (status, body) = admin_call(
-        Arc::clone(app),
-        "POST",
-        &format!("/api/v1/sync-tasks/{id}/run"),
-        Some(TOKEN),
-        Some(serde_json::json!({"mode":"FULL","directory":"/"})),
-    )
-    .await;
-    assert_eq!(status, 202, "{body}");
-    assert_eq!(body["manual"]["mode"], "FULL");
-    wait_runs(&pool, t, 3).await;
-    wait_idle(app).await;
-    let runs = sync_runs::list_for_task(&pool, t, 10).await.unwrap();
-    assert_eq!(runs[0].mode, "FULL");
-    wait_idle(app).await;
 }
 
 #[tokio::test]
 #[ignore]
 async fn removed_shared_secret_route_never_starts_or_resumes_work() {
-    let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool).await;
-    let app = &fx.app;
-    let account = create_account(app, &format!("acct-{}", fx.tag)).await;
-    let (task, id) = create_task(app, account, "/", &fx.root(), serde_json::json!({})).await;
-    let old = sync_runs::start(&pool, task, SyncRunMode::Incremental, 0, 0)
-        .await
-        .unwrap();
-    sync_runs::set_status(&pool, old.id, SyncRunStatus::PausedCooldown, None)
-        .await
-        .unwrap();
-    for auth in [
-        None,
-        bearer(TOKEN),
-        bearer("removed-fixture"),
-        header_secret("removed-fixture"),
-    ] {
-        let (status, value) = trigger(
-            app.clone(),
-            serde_json::json!({"task_id":id,"path":"Movies","force":true}),
-            auth,
-        )
-        .await;
-        assert_eq!(status, 404);
-        assert!(value.is_null());
-    }
-    let rows = sync_runs::list_for_task(&pool, task, 10).await.unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].id, old.id.as_uuid());
-    assert_eq!(rows[0].status, "PAUSED_COOLDOWN");
-    assert!(fx.storage.listing_calls.lock().unwrap().is_empty());
-    assert!(fx.storage.flat_calls.lock().unwrap().is_empty());
-    app.shutdown(Duration::from_secs(1)).await;
+    with_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let app = &fx.app;
+        let account = create_account(app, &format!("acct-{}", fx.tag)).await;
+        let (task, id) = create_task(app, account, "/", &fx.root(), serde_json::json!({})).await;
+        let old = sync_runs::start(&pool, task, SyncRunMode::Incremental, 0, 0)
+            .await
+            .unwrap();
+        sync_runs::set_status(&pool, old.id, SyncRunStatus::PausedCooldown, None)
+            .await
+            .unwrap();
+        for auth in [
+            None,
+            bearer(TOKEN),
+            bearer("removed-fixture"),
+            header_secret("removed-fixture"),
+        ] {
+            let (status, value) = trigger(
+                app.clone(),
+                serde_json::json!({"task_id":id,"path":"Movies","force":true}),
+                auth,
+            )
+            .await;
+            assert_eq!(status, 404);
+            assert!(value.is_null());
+        }
+        let rows = sync_runs::list_for_task(&pool, task, 10).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, old.id.as_uuid());
+        assert_eq!(rows[0].status, "PAUSED_COOLDOWN");
+        assert!(fx.storage.listing_calls.lock().unwrap().is_empty());
+        assert!(fx.storage.flat_calls.lock().unwrap().is_empty());
+        app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
 }
 
 #[tokio::test]
 #[ignore]
 async fn scheduler_admits_incremental_cron_hot_reloads_and_leaves_unrelated_paused_runs() {
-    let Some(pool) = pg().await else { return };
+    with_database(|pool| async move {
     let fx = fixture(&pool).await;
     let app = &fx.app;
     let account = create_account(app, &format!("acct-{}", fx.tag)).await;
@@ -581,4 +577,5 @@ async fn scheduler_admits_incremental_cron_hot_reloads_and_leaves_unrelated_paus
     )
     .await;
     assert_eq!(status, 200);
+    }).await;
 }

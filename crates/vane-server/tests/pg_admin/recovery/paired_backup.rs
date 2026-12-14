@@ -221,6 +221,7 @@ async fn scenario(pool: PgPool, image: String, mode: &'static str, spec: String,
         env: _,
         storage,
         tag,
+        _wire,
         _dir,
     } = fx;
     let driver = app.open115.clone();
@@ -272,7 +273,7 @@ async fn scenario(pool: PgPool, image: String, mode: &'static str, spec: String,
         env.set("VANE_MASTER_KEY", &spec);
         let app = bootstrap_app(env.clone(), driver, storage.clone()).await;
         vane_server::library::suspend_for_test(&app).await;
-        let fx = Fixture { app, env, storage, tag, _dir: work };
+        let fx = Fixture { app, env, storage, tag, _wire, _dir: work };
         assert_eq!(call(&fx, account, "copy", Some(old_confirm)).await.0, if stage == Stage::Completed {404} else {409});
         let body = Some(json!({"preparation_id":prep}));
         let endpoint = if stage == Stage::Completed { "settlement-review" } else { "copy-review" };

@@ -984,3 +984,39 @@ pub fn init_tracing() {
 mod fixed_requests;
 #[allow(unused_imports)]
 pub use fixed_requests::{FixedPathFixture, FixedRequests};
+
+/// Workers visit every enabled source, so separate fixture keys and HTTP mocks
+/// must use separate databases. Tear down even when the test body panics.
+pub async fn with_database<F, Fut>(body: F)
+where
+    F: FnOnce(sqlx::PgPool) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    let Ok(url) = std::env::var("VANE_TEST_DATABASE_URL") else {
+        return;
+    };
+    use sqlx::ConnectOptions;
+    use vane_db::pool::{connect, migrate};
+    let admin = connect(&url).await.unwrap();
+    let name = format!("vane_test_{}", uuid::Uuid::now_v7().simple());
+    sqlx::query(&format!("CREATE DATABASE {name}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    let mut url = admin.connect_options().to_url_lossy();
+    url.set_path(&format!("/{name}"));
+    let outcome = tokio::spawn(async move {
+        let pool = connect(url.as_str()).await.unwrap();
+        migrate(&pool).await.unwrap();
+        body(pool).await;
+    })
+    .await;
+    sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    if let Err(error) = outcome {
+        std::panic::resume_unwind(error.into_panic());
+    }
+}

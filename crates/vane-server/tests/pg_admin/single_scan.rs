@@ -8,7 +8,7 @@ use vane_library::enums::EventIssue;
 use wiremock::matchers::query_param;
 const START: &str = "/api/v1/accounts/115/combined-auth";
 
-async fn setup(pool: &PgPool, ttl: Duration) -> (Fixture, MockServer) {
+async fn setup(pool: &PgPool, ttl: Duration) -> (Fixture, Arc<MockServer>) {
     fixture_with_sessions(
         pool,
         |_| Box::pin(async {}),

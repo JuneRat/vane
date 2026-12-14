@@ -214,6 +214,7 @@ async fn retry_acknowledgement_replays_while_restore_blocks_new_work() {
             storage,
             tag,
             _dir,
+            _wire,
         } = fx;
         let driver = app.open115.clone();
         app.shutdown(Duration::from_secs(2)).await;
@@ -227,6 +228,7 @@ async fn retry_acknowledgement_replays_while_restore_blocks_new_work() {
             storage,
             tag,
             _dir,
+            _wire,
         };
         assert_eq!(
             retry(&fx, task, old, "before-restore").await.1["request_id"],

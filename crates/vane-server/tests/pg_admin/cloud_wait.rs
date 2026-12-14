@@ -65,8 +65,8 @@ impl Clock for HeldClock {
     }
 }
 
-async fn setup(pool: &PgPool) -> (Fixture, Arc<HeldClock>, MockServer, AccountId, TaskId) {
-    let wire = MockServer::start().await;
+async fn setup(pool: &PgPool) -> (Fixture, Arc<HeldClock>, Arc<MockServer>, AccountId, TaskId) {
+    let wire = Arc::new(MockServer::start().await);
     mount_instant_flow(&wire).await;
     let storage = MockDriver::shared();
     let dir = tempfile::tempdir().unwrap();
@@ -108,6 +108,7 @@ async fn setup(pool: &PgPool) -> (Fixture, Arc<HeldClock>, MockServer, AccountId
         storage,
         tag: uuid::Uuid::now_v7().simple().to_string(),
         _dir: dir,
+        _wire: wire.clone(),
     };
     let account = create_account(&fx.app, "cloud-wait").await;
     let (task, _) = create_task(&fx.app, account, format!("{}/library", fx.root()), None).await;

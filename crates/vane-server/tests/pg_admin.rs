@@ -72,9 +72,9 @@ use sqlx::{ConnectOptions, PgPool};
 use time::format_description::well_known::Rfc3339;
 use vane_cloud::credentials::CredentialStore;
 use vane_core::ids::{AccountId, TaskId};
+use vane_db::pool::connect;
 use vane_db::{
     LockDomain, PgAdvisoryLockGuard,
-    pool::{connect, migrate},
     repos::{accounts, media_servers, sync_runs, sync_tasks},
 };
 use vane_drivers::{Open115Driver, open115::Open115Bases};
@@ -85,16 +85,6 @@ use wiremock::{
 };
 
 const TOKEN: &str = "test-token";
-
-async fn pg() -> Option<PgPool> {
-    let Ok(url) = std::env::var("VANE_TEST_DATABASE_URL") else {
-        eprintln!("VANE_TEST_DATABASE_URL not set — skipping PostgreSQL integration test");
-        return None;
-    };
-    let pool = connect(&url).await.unwrap();
-    migrate(&pool).await.unwrap();
-    Some(pool)
-}
 
 /// Device flow that is confirmed immediately and yields `AT-NEW`/`RT-NEW`.
 async fn mount_instant_flow(wire: &MockServer) {
@@ -130,6 +120,7 @@ struct Fixture {
     storage: Arc<MockDriver>,
     tag: String,
     _dir: tempfile::TempDir,
+    _wire: Arc<MockServer>,
 }
 
 /// Real composition root against PostgreSQL; 115 at wiremock (instant
@@ -142,7 +133,7 @@ async fn fixture(pool: &PgPool) -> Fixture {
 }
 
 /// [`fixture`] with control over the wiremock script mounted before bootstrap.
-async fn fixture_with<F>(pool: &PgPool, setup: F) -> (Fixture, MockServer)
+async fn fixture_with<F>(pool: &PgPool, setup: F) -> (Fixture, Arc<MockServer>)
 where
     F: FnOnce(&MockServer) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>,
 {
@@ -153,7 +144,7 @@ async fn fixture_with_sessions<F>(
     pool: &PgPool,
     setup: F,
     sessions: Option<vane_server::combined_auth::Sessions>,
-) -> (Fixture, MockServer)
+) -> (Fixture, Arc<MockServer>)
 where
     F: FnOnce(&MockServer) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>,
 {
@@ -171,12 +162,12 @@ async fn fixture_with_sessions_and_key<F>(
     setup: F,
     sessions: Option<vane_server::combined_auth::Sessions>,
     key: &str,
-) -> (Fixture, MockServer)
+) -> (Fixture, Arc<MockServer>)
 where
     F: FnOnce(&MockServer) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>,
 {
     init_tracing();
-    let wire = MockServer::start().await;
+    let wire = Arc::new(MockServer::start().await);
     setup(&wire).await;
     let open115 =
         Arc::new(Open115Driver::with_bases(Open115Bases::all(&wire.uri()), 1000).unwrap());
@@ -210,12 +201,27 @@ where
             storage,
             tag: uuid::Uuid::now_v7().simple().to_string(),
             _dir: dir,
+            _wire: wire.clone(),
         },
         wire,
     )
 }
 
 impl Fixture {
+    /// For tests which need a persisted account without a device session or 115 identity.
+    async fn insert_account(&self, name: &str) -> AccountId {
+        let account = vane_cloud::account::Account::register(
+            name,
+            vane_core::enums::DriverKind::Open115,
+            creds("AT-NEW", "RT-NEW", 7200),
+        )
+        .unwrap();
+        accounts::insert(&self.app.pool, &account, &self.app.key)
+            .await
+            .unwrap();
+        account.id()
+    }
+
     fn root(&self) -> String {
         self._dir.path().to_str().unwrap().to_owned()
     }
@@ -409,7 +415,7 @@ async fn trigger_when_free(app: &Arc<vane_server::App>, id: uuid::Uuid) {
 #[tokio::test]
 #[ignore]
 async fn admin_api_requires_bearer_except_healthz() {
-    let Some(pool) = pg().await else { return };
+    with_database(|pool| async move {
     let fx = fixture(&pool).await;
     let app = &fx.app;
 
@@ -467,12 +473,13 @@ async fn admin_api_requires_bearer_except_healthz() {
     )
     .await;
     assert_eq!(status, 400);
+    }).await;
 }
 
 #[tokio::test]
 #[ignore]
 async fn device_flow_creates_or_reauthorizes_only_after_confirmation() {
-    let Some(pool) = pg().await else { return };
+    with_database(|pool| async move {
     // scanned → confirmed → tokens (two exchanges: create + re-authorize).
     let (fx, _wire) = fixture_with(&pool, |wire| {
         Box::pin(async move {
@@ -691,6 +698,7 @@ async fn device_flow_creates_or_reauthorizes_only_after_confirmation() {
     )
     .await;
     assert_eq!(status, 204);
+    }).await;
 }
 
 #[tokio::test]
@@ -1122,203 +1130,207 @@ async fn concurrent_task_root_registration_is_serialized_for_create_and_patch() 
 #[tokio::test]
 #[ignore]
 async fn run_trigger_persists_while_busy_and_completes_the_same_request() {
-    let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool).await;
-    let app = &fx.app;
-    let account = create_account(app, &format!("acct-{}", fx.tag)).await;
-    set_listing(&fx.storage, vec![]);
-    let (t, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
+    with_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let app = &fx.app;
+        let account = create_account(app, &format!("acct-{}", fx.tag)).await;
+        set_listing(&fx.storage, vec![]);
+        let (t, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
 
-    // Hold the task lock: acceptance persists without allocating an execution.
-    let guard = PgAdvisoryLockGuard::acquire(&pool, LockDomain::SyncTask, id)
-        .await
-        .unwrap();
-    let (status, body) = admin_call(
-        Arc::clone(app),
-        "POST",
-        &format!("/api/v1/sync-tasks/{id}/run"),
-        Some(TOKEN),
-        Some(serde_json::json!({ "force": false, "directory":"/" })),
-    )
-    .await;
-    assert_eq!(status, 202, "{body}");
-    let request: uuid::Uuid = body["request_id"].as_str().unwrap().parse().unwrap();
-    vane_server::library::dispatch_for_test(app, request)
-        .await
-        .unwrap();
-    assert!(
-        sync_runs::get(&pool, vane_core::ids::SyncRunId::from_uuid(request))
+        // Hold the task lock: acceptance persists without allocating an execution.
+        let guard = PgAdvisoryLockGuard::acquire(&pool, LockDomain::SyncTask, id)
             .await
-            .unwrap()
-            .is_none()
-    );
-    guard.unlock().await.unwrap();
+            .unwrap();
+        let (status, body) = admin_call(
+            Arc::clone(app),
+            "POST",
+            &format!("/api/v1/sync-tasks/{id}/run"),
+            Some(TOKEN),
+            Some(serde_json::json!({ "force": false, "directory":"/" })),
+        )
+        .await;
+        assert_eq!(status, 202, "{body}");
+        let request: uuid::Uuid = body["request_id"].as_str().unwrap().parse().unwrap();
+        vane_server::library::dispatch_for_test(app, request)
+            .await
+            .unwrap();
+        assert!(
+            sync_runs::get(&pool, vane_core::ids::SyncRunId::from_uuid(request))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        guard.unlock().await.unwrap();
 
-    library_cases::wait_state(app, request, vane_library::State::Succeeded).await;
-    wait_runs(&pool, t, 1).await;
-    let (status, runs) = admin_call(
-        Arc::clone(app),
-        "GET",
-        &format!("/api/v1/sync-runs?task_id={id}"),
-        Some(TOKEN),
-        None,
-    )
+        library_cases::wait_state(app, request, vane_library::State::Succeeded).await;
+        wait_runs(&pool, t, 1).await;
+        let (status, runs) = admin_call(
+            Arc::clone(app),
+            "GET",
+            &format!("/api/v1/sync-runs?task_id={id}"),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{runs}");
+        assert_eq!(runs[0]["status"], "COMPLETED");
+        assert_eq!(runs[0]["run_seq"], 1);
+        let (status, _) = admin_call(
+            Arc::clone(app),
+            "GET",
+            "/api/v1/sync-runs",
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200);
+    })
     .await;
-    assert_eq!(status, 200, "{runs}");
-    assert_eq!(runs[0]["status"], "COMPLETED");
-    assert_eq!(runs[0]["run_seq"], 1);
-    let (status, _) = admin_call(
-        Arc::clone(app),
-        "GET",
-        "/api/v1/sync-runs",
-        Some(TOKEN),
-        None,
-    )
-    .await;
-    assert_eq!(status, 200);
 }
 
 #[tokio::test]
 #[ignore]
 async fn run_history_filters_and_cursor_survive_new_runs_and_timestamp_ties() {
-    let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool).await;
-    let app = &fx.app;
-    let account = create_account(app, &format!("history-{}", fx.tag)).await;
-    let (task, id) = create_task(app, account, format!("{}/history", fx.root()), None).await;
-    let mut ids = Vec::new();
-    for _ in 0..5 {
-        let run = sync_runs::start(&pool, task, SyncRunMode::Full, 0, 0)
+    with_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let app = &fx.app;
+        let account = create_account(app, &format!("history-{}", fx.tag)).await;
+        let (task, id) = create_task(app, account, format!("{}/history", fx.root()), None).await;
+        let mut ids = Vec::new();
+        for _ in 0..5 {
+            let run = sync_runs::start(&pool, task, SyncRunMode::Full, 0, 0)
+                .await
+                .unwrap();
+            sync_runs::set_status(&pool, run.id, SyncRunStatus::Completed, None)
+                .await
+                .unwrap();
+            ids.push(run.id.as_uuid());
+        }
+        // Same timestamp: UUID is the deterministic tie-breaker, not task run_seq.
+        sqlx::query("UPDATE sync_runs SET started_at = '2026-01-01T00:00:00Z' WHERE task_id = $1")
+            .bind(id)
+            .execute(&pool)
             .await
             .unwrap();
-        sync_runs::set_status(&pool, run.id, SyncRunStatus::Completed, None)
+        ids.sort_unstable_by(|a, b| b.cmp(a));
+        let query = format!("/api/v1/sync-runs?task_id={id}&status=COMPLETED&mode=FULL&limit=2");
+        let (status, first) = admin_call(Arc::clone(app), "GET", &query, Some(TOKEN), None).await;
+        assert_eq!(status, 200, "{first}");
+        let values = |rows: &serde_json::Value| {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["id"].as_str().unwrap().parse::<uuid::Uuid>().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(values(&first), ids[..2]);
+        let arrival = sync_runs::start(&pool, task, SyncRunMode::Full, 0, 0)
             .await
             .unwrap();
-        ids.push(run.id.as_uuid());
-    }
-    // Same timestamp: UUID is the deterministic tie-breaker, not task run_seq.
-    sqlx::query("UPDATE sync_runs SET started_at = '2026-01-01T00:00:00Z' WHERE task_id = $1")
-        .bind(id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    ids.sort_unstable_by(|a, b| b.cmp(a));
-    let query = format!("/api/v1/sync-runs?task_id={id}&status=COMPLETED&mode=FULL&limit=2");
-    let (status, first) = admin_call(Arc::clone(app), "GET", &query, Some(TOKEN), None).await;
-    assert_eq!(status, 200, "{first}");
-    let values = |rows: &serde_json::Value| {
-        rows.as_array()
-            .unwrap()
-            .iter()
-            .map(|r| r["id"].as_str().unwrap().parse::<uuid::Uuid>().unwrap())
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(values(&first), ids[..2]);
-    let arrival = sync_runs::start(&pool, task, SyncRunMode::Full, 0, 0)
-        .await
-        .unwrap();
-    sync_runs::set_status(&pool, arrival.id, SyncRunStatus::Completed, None)
-        .await
-        .unwrap();
-    let new = sync_runs::start(&pool, task, SyncRunMode::Incremental, 0, 0)
-        .await
-        .unwrap();
-    let (status, second) = admin_call(
-        Arc::clone(app),
-        "GET",
-        &format!("{query}&before={}", ids[1]),
-        Some(TOKEN),
-        None,
-    )
-    .await;
-    assert_eq!(status, 200, "{second}");
-    assert_eq!(values(&second), ids[2..4]);
-    let (_, last) = admin_call(
-        Arc::clone(app),
-        "GET",
-        &format!("{query}&before={}", ids[3]),
-        Some(TOKEN),
-        None,
-    )
-    .await;
-    assert_eq!(values(&last), ids[4..]);
-    let (_, filtered) = admin_call(
-        Arc::clone(app),
-        "GET",
-        &format!("/api/v1/sync-runs?task_id={id}&status=RUNNING&mode=INCREMENTAL"),
-        Some(TOKEN),
-        None,
-    )
-    .await;
-    assert_eq!(values(&filtered), vec![new.id.as_uuid()]);
-    let (_, no_match) = admin_call(
-        Arc::clone(app),
-        "GET",
-        &format!("/api/v1/sync-runs?task_id={id}&status=RUNNING&mode=FULL"),
-        Some(TOKEN),
-        None,
-    )
-    .await;
-    assert!(values(&no_match).is_empty());
-    let (_, other_task) = admin_call(
-        Arc::clone(app),
-        "GET",
-        &format!("/api/v1/sync-runs?task_id={}", uuid::Uuid::now_v7()),
-        Some(TOKEN),
-        None,
-    )
-    .await;
-    assert!(values(&other_task).is_empty());
-    let (_, missing_cursor) = admin_call(
-        Arc::clone(app),
-        "GET",
-        &format!("{query}&before={}", uuid::Uuid::now_v7()),
-        Some(TOKEN),
-        None,
-    )
-    .await;
-    assert!(values(&missing_cursor).is_empty());
-    let (_, end) = admin_call(
-        Arc::clone(app),
-        "GET",
-        &format!("{query}&before={}", ids[4]),
-        Some(TOKEN),
-        None,
-    )
-    .await;
-    assert!(values(&end).is_empty());
-    let (_, clamped) = admin_call(
-        Arc::clone(app),
-        "GET",
-        &format!("/api/v1/sync-runs?task_id={id}&limit=0"),
-        Some(TOKEN),
-        None,
-    )
-    .await;
-    assert_eq!(clamped.as_array().unwrap().len(), 1);
-    let (_, latest) = admin_call(Arc::clone(app), "GET", &query, Some(TOKEN), None).await;
-    assert_eq!(latest[0]["id"], arrival.id.as_uuid().to_string());
-    for invalid in ["status=INVALID", "mode=INVALID", "before=not-a-uuid"] {
-        let (status, _) = admin_call(
+        sync_runs::set_status(&pool, arrival.id, SyncRunStatus::Completed, None)
+            .await
+            .unwrap();
+        let new = sync_runs::start(&pool, task, SyncRunMode::Incremental, 0, 0)
+            .await
+            .unwrap();
+        let (status, second) = admin_call(
             Arc::clone(app),
             "GET",
-            &format!("/api/v1/sync-runs?{invalid}"),
+            &format!("{query}&before={}", ids[1]),
             Some(TOKEN),
             None,
         )
         .await;
-        assert_eq!(status, 400);
-    }
-    let (status, _) = admin_call(Arc::clone(app), "GET", &query, None, None).await;
-    assert_eq!(status, 401);
-    sync_tasks::delete(&pool, task).await.unwrap();
-    accounts::delete(&pool, account).await.unwrap();
+        assert_eq!(status, 200, "{second}");
+        assert_eq!(values(&second), ids[2..4]);
+        let (_, last) = admin_call(
+            Arc::clone(app),
+            "GET",
+            &format!("{query}&before={}", ids[3]),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(values(&last), ids[4..]);
+        let (_, filtered) = admin_call(
+            Arc::clone(app),
+            "GET",
+            &format!("/api/v1/sync-runs?task_id={id}&status=RUNNING&mode=INCREMENTAL"),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(values(&filtered), vec![new.id.as_uuid()]);
+        let (_, no_match) = admin_call(
+            Arc::clone(app),
+            "GET",
+            &format!("/api/v1/sync-runs?task_id={id}&status=RUNNING&mode=FULL"),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert!(values(&no_match).is_empty());
+        let (_, other_task) = admin_call(
+            Arc::clone(app),
+            "GET",
+            &format!("/api/v1/sync-runs?task_id={}", uuid::Uuid::now_v7()),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert!(values(&other_task).is_empty());
+        let (_, missing_cursor) = admin_call(
+            Arc::clone(app),
+            "GET",
+            &format!("{query}&before={}", uuid::Uuid::now_v7()),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert!(values(&missing_cursor).is_empty());
+        let (_, end) = admin_call(
+            Arc::clone(app),
+            "GET",
+            &format!("{query}&before={}", ids[4]),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert!(values(&end).is_empty());
+        let (_, clamped) = admin_call(
+            Arc::clone(app),
+            "GET",
+            &format!("/api/v1/sync-runs?task_id={id}&limit=0"),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(clamped.as_array().unwrap().len(), 1);
+        let (_, latest) = admin_call(Arc::clone(app), "GET", &query, Some(TOKEN), None).await;
+        assert_eq!(latest[0]["id"], arrival.id.as_uuid().to_string());
+        for invalid in ["status=INVALID", "mode=INVALID", "before=not-a-uuid"] {
+            let (status, _) = admin_call(
+                Arc::clone(app),
+                "GET",
+                &format!("/api/v1/sync-runs?{invalid}"),
+                Some(TOKEN),
+                None,
+            )
+            .await;
+            assert_eq!(status, 400);
+        }
+        let (status, _) = admin_call(Arc::clone(app), "GET", &query, None, None).await;
+        assert_eq!(status, 401);
+        sync_tasks::delete(&pool, task).await.unwrap();
+        accounts::delete(&pool, account).await.unwrap();
+    })
+    .await;
 }
 
 #[tokio::test]
 #[ignore]
 async fn pending_deletes_approve_and_reject_through_the_api() {
-    let Some(pool) = pg().await else { return };
+    with_database(|pool| async move {
     let fx = fixture(&pool).await;
     let app = &fx.app;
     let account = create_account(app, &format!("acct-{}", fx.tag)).await;
@@ -1448,6 +1460,7 @@ async fn pending_deletes_approve_and_reject_through_the_api() {
         !std::path::Path::new(&file_path).exists(),
         "approved file unlinked"
     );
+    }).await;
 }
 
 #[tokio::test]
@@ -1455,10 +1468,10 @@ async fn pending_deletes_approve_and_reject_through_the_api() {
 async fn metrics_export_valid_persisted_quota_before_the_first_admission() {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
-    let Some(pool) = pg().await else { return };
+    with_database(|pool| async move {
     let fx = fixture(&pool).await;
     let app = &fx.app;
-    let id = create_account(app, &format!("scrape-{}", fx.tag)).await;
+    let id = fx.insert_account("scrape").await;
     let snapshot = serde_json::json!({"limits":{"qpm":20,"qph":0},"windows":{"minute":5,"hour":2},"breakers":{"sync":{"state":"open","effective_factor":0.5}}});
     accounts::update_window_snapshot(&pool, id, &snapshot)
         .await
@@ -1510,284 +1523,286 @@ async fn metrics_export_valid_persisted_quota_before_the_first_admission() {
         assert!(body.contains(&format!("# HELP {name} ")));
         assert!(body.lines().any(|l| l.starts_with(name)));
     }
+    }).await;
 }
 
 #[tokio::test]
 #[ignore]
 async fn sighup_reload_swaps_proxy_policy_engine_policy_and_admin_token() {
-    let Some(pool) = pg().await else { return };
-    let wire = MockServer::start().await;
-    let open115 =
-        Arc::new(Open115Driver::with_bases(Open115Bases::all(&wire.uri()), 1000).unwrap());
-    let storage = MockDriver::shared();
-    let dir = tempfile::tempdir().unwrap();
-    let url = std::env::var("VANE_TEST_DATABASE_URL").unwrap();
-    let env = test_env(dir.path(), &url);
-    let app = bootstrap_app(env.clone(), open115, storage).await;
-    assert_eq!(app.proxy.cfg().internal_bases.len(), 1);
-    assert_eq!(app.engine.policy().internal_base_aliases.len(), 0);
-    env.set("VANE_RESOLVER_ISOLATION_MODE", "strict");
-    app.reload_config().unwrap();
-    assert_eq!(
-        app.proxy.cfg().resolver_isolation_mode,
-        vane_core::config::ResolverIsolationMode::Strict
-    );
-    env.set("VANE_RESOLVER_ISOLATION_MODE", "strcit");
-    assert!(app.reload_config().is_err());
-    assert_eq!(
-        app.proxy.cfg().resolver_isolation_mode,
-        vane_core::config::ResolverIsolationMode::Strict
-    );
-    env.set("VANE_RESOLVER_ISOLATION_MODE", "shared");
-    app.reload_config().unwrap();
-    assert_eq!(
-        app.proxy.cfg().resolver_isolation_mode,
-        vane_core::config::ResolverIsolationMode::Shared
-    );
+    with_database(|pool| async move {
+        let wire = MockServer::start().await;
+        let open115 =
+            Arc::new(Open115Driver::with_bases(Open115Bases::all(&wire.uri()), 1000).unwrap());
+        let storage = MockDriver::shared();
+        let dir = tempfile::tempdir().unwrap();
+        let url = pool.connect_options().to_url_lossy();
+        let env = test_env(dir.path(), url.as_str());
+        let app = bootstrap_app(env.clone(), open115, storage).await;
+        assert_eq!(app.proxy.cfg().internal_bases.len(), 1);
+        assert_eq!(app.engine.policy().internal_base_aliases.len(), 0);
+        env.set("VANE_RESOLVER_ISOLATION_MODE", "strict");
+        app.reload_config().unwrap();
+        assert_eq!(
+            app.proxy.cfg().resolver_isolation_mode,
+            vane_core::config::ResolverIsolationMode::Strict
+        );
+        env.set("VANE_RESOLVER_ISOLATION_MODE", "strcit");
+        assert!(app.reload_config().is_err());
+        assert_eq!(
+            app.proxy.cfg().resolver_isolation_mode,
+            vane_core::config::ResolverIsolationMode::Strict
+        );
+        env.set("VANE_RESOLVER_ISOLATION_MODE", "shared");
+        app.reload_config().unwrap();
+        assert_eq!(
+            app.proxy.cfg().resolver_isolation_mode,
+            vane_core::config::ResolverIsolationMode::Shared
+        );
 
-    assert_eq!(
-        admin_call(app.clone(), "GET", "/metrics", None, None)
-            .await
-            .0,
-        401
-    );
-    assert_eq!(
-        admin_call(app.clone(), "GET", "/metrics", Some(TOKEN), None)
-            .await
-            .0,
-        200
-    );
-    env.set("VANE_METRICS_UNAUTHENTICATED", "true");
-    app.reload_config().unwrap();
-    assert_eq!(
-        admin_call(app.clone(), "GET", "/metrics", None, None)
-            .await
-            .0,
-        200
-    );
-    assert_eq!(
-        admin_call(app.clone(), "GET", "/api/v1/accounts", None, None)
-            .await
-            .0,
-        401
-    );
-    env.set("VANE_METRICS_UNAUTHENTICATED", "false");
-    app.reload_config().unwrap();
-    assert_eq!(
-        admin_call(app.clone(), "GET", "/metrics", None, None)
-            .await
-            .0,
-        401
-    );
+        assert_eq!(
+            admin_call(app.clone(), "GET", "/metrics", None, None)
+                .await
+                .0,
+            401
+        );
+        assert_eq!(
+            admin_call(app.clone(), "GET", "/metrics", Some(TOKEN), None)
+                .await
+                .0,
+            200
+        );
+        env.set("VANE_METRICS_UNAUTHENTICATED", "true");
+        app.reload_config().unwrap();
+        assert_eq!(
+            admin_call(app.clone(), "GET", "/metrics", None, None)
+                .await
+                .0,
+            200
+        );
+        assert_eq!(
+            admin_call(app.clone(), "GET", "/api/v1/accounts", None, None)
+                .await
+                .0,
+            401
+        );
+        env.set("VANE_METRICS_UNAUTHENTICATED", "false");
+        app.reload_config().unwrap();
+        assert_eq!(
+            admin_call(app.clone(), "GET", "/metrics", None, None)
+                .await
+                .0,
+            401
+        );
 
-    env.set(
-        "VANE_INTERNAL_BASE_ALIASES",
-        "http://192.168.1.10:19798, http://old.lan:19798",
-    );
-    env.set("VANE_TRUSTED_PROXY_HOPS", "2");
-    env.set("VANE_ADMIN_TOKEN", "rotated-token");
-    let new = app.reload_config().unwrap();
-    assert_eq!(new.internal_base_aliases.len(), 2);
-    assert_eq!(
-        app.proxy.cfg().internal_bases.len(),
-        3,
-        "canonical + 2 aliases"
-    );
-    assert_eq!(app.proxy.cfg().trusted_proxy_hops, 2);
-    assert_eq!(app.engine.policy().internal_base_aliases.len(), 2);
-    // The admin token rotates live.
-    let (status, _) = admin_call(
-        Arc::clone(&app),
-        "GET",
-        "/api/v1/accounts",
-        Some(TOKEN),
-        None,
-    )
+        env.set(
+            "VANE_INTERNAL_BASE_ALIASES",
+            "http://192.168.1.10:19798, http://old.lan:19798",
+        );
+        env.set("VANE_TRUSTED_PROXY_HOPS", "2");
+        env.set("VANE_ADMIN_TOKEN", "rotated-token");
+        let new = app.reload_config().unwrap();
+        assert_eq!(new.internal_base_aliases.len(), 2);
+        assert_eq!(
+            app.proxy.cfg().internal_bases.len(),
+            3,
+            "canonical + 2 aliases"
+        );
+        assert_eq!(app.proxy.cfg().trusted_proxy_hops, 2);
+        assert_eq!(app.engine.policy().internal_base_aliases.len(), 2);
+        // The admin token rotates live.
+        let (status, _) = admin_call(
+            Arc::clone(&app),
+            "GET",
+            "/api/v1/accounts",
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(status, 401);
+        let (status, _) = admin_call(
+            Arc::clone(&app),
+            "GET",
+            "/api/v1/accounts",
+            Some("rotated-token"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200);
+        // An invalid reload keeps the running configuration.
+        env.set("VANE_INTERNAL_BASE", "not a url");
+        assert!(app.reload_config().is_err());
+        assert_eq!(app.proxy.cfg().internal_bases.len(), 3);
+        let _ = pool;
+    })
     .await;
-    assert_eq!(status, 401);
-    let (status, _) = admin_call(
-        Arc::clone(&app),
-        "GET",
-        "/api/v1/accounts",
-        Some("rotated-token"),
-        None,
-    )
-    .await;
-    assert_eq!(status, 200);
-    // An invalid reload keeps the running configuration.
-    env.set("VANE_INTERNAL_BASE", "not a url");
-    assert!(app.reload_config().is_err());
-    assert_eq!(app.proxy.cfg().internal_bases.len(), 3);
-    let _ = pool;
 }
 
 #[tokio::test]
 #[ignore]
 async fn scheduler_preserves_legacy_paused_runs_and_flags_expired_refresh_tokens() {
-    let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool).await;
-    let app = &fx.app;
-    let account = create_account(app, &format!("acct-{}", fx.tag)).await;
-    set_listing(&fx.storage, vec![]);
-    let (t, _) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
-    // Listings must not start for an unowned paused run.
-    set_listing_delay(&fx.storage, Duration::from_secs(2));
-    // A resumable paused run with no cooldown, and an expiring refresh token.
-    let run = sync_runs::start(&pool, t, SyncRunMode::Incremental, 0, 0)
-        .await
-        .unwrap();
-    sync_runs::commit_page(&pool, run.id, &[], &serde_json::json!({ "next_offset": 0 }))
-        .await
-        .unwrap();
-    sync_runs::set_status(&pool, run.id, SyncRunStatus::PausedCooldown, None)
-        .await
-        .unwrap();
+    with_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let app = &fx.app;
+        let account = create_account(app, &format!("acct-{}", fx.tag)).await;
+        set_listing(&fx.storage, vec![]);
+        let (t, _) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
+        // Listings must not start for an unowned paused run.
+        set_listing_delay(&fx.storage, Duration::from_secs(2));
+        // A resumable paused run with no cooldown, and an expiring refresh token.
+        let run = sync_runs::start(&pool, t, SyncRunMode::Incremental, 0, 0)
+            .await
+            .unwrap();
+        sync_runs::commit_page(&pool, run.id, &[], &serde_json::json!({ "next_offset": 0 }))
+            .await
+            .unwrap();
+        sync_runs::set_status(&pool, run.id, SyncRunStatus::PausedCooldown, None)
+            .await
+            .unwrap();
 
-    let scheduler = Scheduler::new(Arc::clone(app), SchedulerConfig::default());
-    scheduler.tick().await;
-    assert_eq!(
-        sync_runs::list_for_task(&pool, t, 5).await.unwrap().len(),
-        1,
-        "paused run retains its identity"
-    );
-    scheduler.tick().await;
-    assert_eq!(
-        sync_runs::list_for_task(&pool, t, 5).await.unwrap().len(),
-        1,
-        "second tick never layers a new run"
-    );
-    let (_, runs) = admin_call(
-        Arc::clone(app),
-        "GET",
-        &format!("/api/v1/sync-runs?task_id={}", t.as_uuid()),
-        Some(TOKEN),
-        None,
-    )
-    .await;
-    assert_eq!(
-        runs.as_array().unwrap().len(),
-        1,
-        "legacy run preserved, no new run"
-    );
-    assert_eq!(runs[0]["status"], "PAUSED_COOLDOWN");
-    // A disabled task is never dispatched.
-    let (status, _) = admin_call(
-        Arc::clone(app),
-        "PATCH",
-        &format!("/api/v1/sync-tasks/{}", t.as_uuid()),
-        Some(TOKEN),
-        Some(serde_json::json!({ "enabled": false })),
-    )
-    .await;
-    assert_eq!(status, 200);
-    let run = sync_runs::start(&pool, t, SyncRunMode::Incremental, 0, 0)
-        .await
-        .unwrap();
-    sync_runs::set_status(&pool, run.id, SyncRunStatus::PausedCooldown, None)
-        .await
-        .unwrap();
-    scheduler.tick().await;
-    assert_eq!(
-        sync_runs::get(&pool, run.id).await.unwrap().unwrap().status,
-        "PAUSED_COOLDOWN"
-    );
+        let scheduler = Scheduler::new(Arc::clone(app), SchedulerConfig::default());
+        scheduler.tick().await;
+        assert_eq!(
+            sync_runs::list_for_task(&pool, t, 5).await.unwrap().len(),
+            1,
+            "paused run retains its identity"
+        );
+        scheduler.tick().await;
+        assert_eq!(
+            sync_runs::list_for_task(&pool, t, 5).await.unwrap().len(),
+            1,
+            "second tick never layers a new run"
+        );
+        let (_, runs) = admin_call(
+            Arc::clone(app),
+            "GET",
+            &format!("/api/v1/sync-runs?task_id={}", t.as_uuid()),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(
+            runs.as_array().unwrap().len(),
+            1,
+            "legacy run preserved, no new run"
+        );
+        assert_eq!(runs[0]["status"], "PAUSED_COOLDOWN");
+        // A disabled task is never dispatched.
+        let (status, _) = admin_call(
+            Arc::clone(app),
+            "PATCH",
+            &format!("/api/v1/sync-tasks/{}", t.as_uuid()),
+            Some(TOKEN),
+            Some(serde_json::json!({ "enabled": false })),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let run = sync_runs::start(&pool, t, SyncRunMode::Incremental, 0, 0)
+            .await
+            .unwrap();
+        sync_runs::set_status(&pool, run.id, SyncRunStatus::PausedCooldown, None)
+            .await
+            .unwrap();
+        scheduler.tick().await;
+        assert_eq!(
+            sync_runs::get(&pool, run.id).await.unwrap().unwrap().status,
+            "PAUSED_COOLDOWN"
+        );
 
-    // An expired refresh token flips the account to REAUTH_REQUIRED.
-    sqlx::query(
-        "UPDATE accounts SET refresh_token_expires_at = NOW() - INTERVAL '1 day' WHERE id = $1",
-    )
-    .bind(account.as_uuid())
-    .execute(&pool)
-    .await
-    .unwrap();
-    scheduler.tick().await;
-    let row = accounts::get(&pool, account).await.unwrap().unwrap();
-    assert_eq!(
-        row.status,
-        vane_cloud::enums::AccountStatus::ReauthRequired.as_str()
-    );
+        // An expired refresh token flips the account to REAUTH_REQUIRED.
+        sqlx::query(
+            "UPDATE accounts SET refresh_token_expires_at = NOW() - INTERVAL '1 day' WHERE id = $1",
+        )
+        .bind(account.as_uuid())
+        .execute(&pool)
+        .await
+        .unwrap();
+        scheduler.tick().await;
+        let row = accounts::get(&pool, account).await.unwrap().unwrap();
+        assert_eq!(
+            row.status,
+            vane_cloud::enums::AccountStatus::ReauthRequired.as_str()
+        );
 
-    // An inactive account and its legacy paused runs remain untouched.
-    let (status, _) = admin_call(
-        Arc::clone(app),
-        "PATCH",
-        &format!("/api/v1/sync-tasks/{}", t.as_uuid()),
-        Some(TOKEN),
-        Some(serde_json::json!({ "enabled": true })),
-    )
+        // An inactive account and its legacy paused runs remain untouched.
+        let (status, _) = admin_call(
+            Arc::clone(app),
+            "PATCH",
+            &format!("/api/v1/sync-tasks/{}", t.as_uuid()),
+            Some(TOKEN),
+            Some(serde_json::json!({ "enabled": true })),
+        )
+        .await;
+        assert_eq!(status, 200);
+        let run = sync_runs::start(&pool, t, SyncRunMode::Incremental, 0, 0)
+            .await
+            .unwrap();
+        sync_runs::set_status(&pool, run.id, SyncRunStatus::PausedCooldown, None)
+            .await
+            .unwrap();
+        scheduler.tick().await;
+        let row = sync_runs::get(&pool, run.id).await.unwrap().unwrap();
+        assert_eq!(row.status, "PAUSED_COOLDOWN");
+    })
     .await;
-    assert_eq!(status, 200);
-    let run = sync_runs::start(&pool, t, SyncRunMode::Incremental, 0, 0)
-        .await
-        .unwrap();
-    sync_runs::set_status(&pool, run.id, SyncRunStatus::PausedCooldown, None)
-        .await
-        .unwrap();
-    scheduler.tick().await;
-    let row = sync_runs::get(&pool, run.id).await.unwrap().unwrap();
-    assert_eq!(row.status, "PAUSED_COOLDOWN");
 }
 
 #[tokio::test]
 #[ignore]
 async fn full_cron_is_rejected_and_legacy_values_never_dispatch() {
-    let Some(pool) = pg().await else {
-        return;
-    };
-    let fx = fixture(&pool).await;
-    let app = &fx.app;
-    let account = create_account(app, &format!("acct-{}", fx.tag)).await;
-    let (task, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
-    for expr in ["*/30 * * * *", "* * * * * *", "every tuesday"] {
-        let (status, _) = admin_call(
-            app.clone(),
-            "PATCH",
-            &format!("/api/v1/sync-tasks/{id}"),
-            Some(TOKEN),
-            Some(serde_json::json!({"cron_expr":expr})),
-        )
-        .await;
-        assert_eq!(status, 400);
-    }
-    sqlx::query("UPDATE sync_tasks SET cron_expr='* * * * * *' WHERE id=$1")
-        .bind(task.as_uuid())
-        .execute(&pool)
-        .await
-        .unwrap();
-    let scheduler = Scheduler::new(app.clone(), SchedulerConfig::default());
-    scheduler.tick().await;
-    tokio::time::sleep(Duration::from_millis(1200)).await;
-    scheduler.tick().await;
-    assert!(
-        sync_runs::list_for_task(&pool, task, 5)
+    with_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let app = &fx.app;
+        let account = fx.insert_account("full-cron").await;
+        let (task, id) = create_task(app, account, format!("{}/lib", fx.root()), None).await;
+        for expr in ["*/30 * * * *", "* * * * * *", "every tuesday"] {
+            let (status, _) = admin_call(
+                app.clone(),
+                "PATCH",
+                &format!("/api/v1/sync-tasks/{id}"),
+                Some(TOKEN),
+                Some(serde_json::json!({"cron_expr":expr})),
+            )
+            .await;
+            assert_eq!(status, 400);
+        }
+        sqlx::query("UPDATE sync_tasks SET cron_expr='* * * * * *' WHERE id=$1")
+            .bind(task.as_uuid())
+            .execute(&pool)
             .await
-            .unwrap()
-            .is_empty()
-    );
-    let run = sync_runs::start(&pool, task, SyncRunMode::Full, 0, 0)
-        .await
-        .unwrap();
-    sync_runs::set_status(&pool, run.id, SyncRunStatus::PausedCooldown, None)
-        .await
-        .unwrap();
-    scheduler.tick().await;
-    assert_eq!(
-        sync_runs::get(&pool, run.id).await.unwrap().unwrap().status,
-        "PAUSED_COOLDOWN"
-    );
-    sqlx::query("UPDATE sync_tasks SET cron_expr=NULL WHERE id=$1")
-        .bind(task.as_uuid())
-        .execute(&pool)
-        .await
-        .unwrap();
+            .unwrap();
+        let scheduler = Scheduler::new(app.clone(), SchedulerConfig::default());
+        scheduler.tick().await;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        scheduler.tick().await;
+        assert!(
+            sync_runs::list_for_task(&pool, task, 5)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let run = sync_runs::start(&pool, task, SyncRunMode::Full, 0, 0)
+            .await
+            .unwrap();
+        sync_runs::set_status(&pool, run.id, SyncRunStatus::PausedCooldown, None)
+            .await
+            .unwrap();
+        scheduler.tick().await;
+        assert_eq!(
+            sync_runs::get(&pool, run.id).await.unwrap().unwrap().status,
+            "PAUSED_COOLDOWN"
+        );
+        sqlx::query("UPDATE sync_tasks SET cron_expr=NULL WHERE id=$1")
+            .bind(task.as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
+    })
+    .await;
 }
 
-/// P2-1.1: `incremental_cron_expr` is a sibling of `cron_expr` with the very
-/// same three-state contract and normaliser, the two never affect each other,
-/// and the monotonic `incremental_watermark` is exposed read-only.
 #[tokio::test]
 #[ignore]
-async fn incremental_cron_shares_the_cron_contract_and_watermark_is_read_only() {
+async fn incremental_cron_is_independent_and_watermark_is_read_only() {
     event_cases::with_event_database(|pool| async move {
         let fx = fixture(&pool).await;
         let app = &fx.app;
@@ -1795,7 +1810,7 @@ async fn incremental_cron_shares_the_cron_contract_and_watermark_is_read_only() 
         // worker now observes incremental schedules; dispatch and busy behavior
         // are covered separately, so it must not race these PATCH assertions.
         vane_server::library::suspend_for_test(app).await;
-        let account = create_account(app, &format!("acct-{}", fx.tag)).await;
+        let account = fx.insert_account("incremental-patch").await;
         set_listing(&fx.storage, vec![]);
 
         // Creation accepts the incremental schedule under the same contract: a
@@ -1803,7 +1818,7 @@ async fn incremental_cron_shares_the_cron_contract_and_watermark_is_read_only() 
         // NULL, and a fresh task reports a NULL watermark (never a 1970 epoch).
         // A dedicated account: the main task below also takes root `/`, and two
         // `/` roots on one account are a 409.
-        let inc_account = create_account(app, &format!("acct-inc-{}", fx.tag)).await;
+        let inc_account = fx.insert_account("incremental-create").await;
         let inc_root = format!("{}/lib-inc", fx.root());
         std::fs::create_dir_all(&inc_root).unwrap();
         let created = |name: &str, expr: &str, root: &str| {
@@ -1905,9 +1920,6 @@ async fn incremental_cron_shares_the_cron_contract_and_watermark_is_read_only() 
 
         // The two keys are independent: clearing `cron_expr` never touches the
         // incremental schedule, and `null` on the incremental key clears only it.
-        // (`cron_expr` is deliberately never given a value in this test: a sibling
-        // test asserts the database-wide cron-cache count, which only ever looks
-        // at `cron_expr`.)
         let (status, task) = patch(serde_json::json!({ "cron_expr": null })).await;
         assert_eq!(status, 200, "{task}");
         assert_eq!(
@@ -2038,31 +2050,33 @@ async fn incremental_cron_shares_the_cron_contract_and_watermark_is_read_only() 
 #[tokio::test]
 #[ignore]
 async fn graceful_shutdown_flushes_quota_changed_by_a_draining_run() {
-    let Some(pool) = pg().await else { return };
-    let fx = fixture(&pool).await;
-    let app = &fx.app;
-    let account = create_account(app, &format!("acct-{}", fx.tag)).await;
-    let governor = Arc::clone(&app.governor);
-    let (release, ready) = tokio::sync::oneshot::channel();
-    app.runs.spawn(async move {
-        ready.await.unwrap();
-        governor.on_rate_limited(account, vane_library_adapter::Domain::Playback);
-    });
-    // Poll shutdown into its drain before allowing the run to trip the breaker.
-    let shutdown = app.shutdown(Duration::from_secs(3));
-    tokio::pin!(shutdown);
-    tokio::select! {
-        biased;
-        _ = &mut shutdown => panic!("run is still waiting"),
-        () = std::future::ready(()) => {}
-    }
-    release.send(()).unwrap();
-    assert_eq!(shutdown.await, 0);
-    let saved = accounts::quota_state(&pool, account)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(saved.window_snapshot["breakers"]["playback"]["factor"], 0.5);
+    with_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let app = &fx.app;
+        let account = fx.insert_account("quota-drain").await;
+        let governor = Arc::clone(&app.governor);
+        let (release, ready) = tokio::sync::oneshot::channel();
+        app.runs.spawn(async move {
+            ready.await.unwrap();
+            governor.on_rate_limited(account, vane_library_adapter::Domain::Playback);
+        });
+        // Poll shutdown into its drain before allowing the run to trip the breaker.
+        let shutdown = app.shutdown(Duration::from_secs(3));
+        tokio::pin!(shutdown);
+        tokio::select! {
+            biased;
+            _ = &mut shutdown => panic!("run is still waiting"),
+            () = std::future::ready(()) => {}
+        }
+        release.send(()).unwrap();
+        assert_eq!(shutdown.await, 0);
+        let saved = accounts::quota_state(&pool, account)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.window_snapshot["breakers"]["playback"]["factor"], 0.5);
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -2121,7 +2135,7 @@ async fn graceful_shutdown_aborts_long_runs_and_leaves_no_advisory_lock() {
 #[tokio::test]
 #[ignore]
 async fn library_discovery_and_refresh_use_the_bound_dialect_and_key() {
-    let Some(pool) = pg().await else { return };
+    with_database(|pool| async move {
     let fx = fixture(&pool).await;
     let app = &fx.app;
     let account = create_account(app, &format!("acct-{}", fx.tag)).await;
@@ -2226,12 +2240,13 @@ async fn library_discovery_and_refresh_use_the_bound_dialect_and_key() {
         );
         media_cases::dispatch_refresh(app, task).await;
     }
+    }).await;
 }
 
 #[tokio::test]
 #[ignore]
 async fn media_servers_crud_bindings_and_routing_table_reload() {
-    let Some(pool) = pg().await else { return };
+    with_database(|pool| async move {
     let fx = fixture(&pool).await;
     let app = &fx.app;
     let account = create_account(app, &format!("acct-{}", fx.tag)).await;
@@ -2429,4 +2444,5 @@ async fn media_servers_crud_bindings_and_routing_table_reload() {
         .unwrap()
         .is_none()
     );
+    }).await;
 }

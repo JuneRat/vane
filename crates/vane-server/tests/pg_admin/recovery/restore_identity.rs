@@ -50,6 +50,7 @@ async fn new_restore_identity_preserves_old_data_and_requires_new_same_identity_
             storage,
             tag,
             _dir,
+            _wire,
         } = fx;
         let driver = app.open115.clone();
         app.shutdown(Duration::from_secs(3)).await;
@@ -82,6 +83,7 @@ async fn new_restore_identity_preserves_old_data_and_requires_new_same_identity_
             storage,
             tag,
             _dir,
+            _wire,
         };
         let account_before = accounts::get(&pool, account).await.unwrap().unwrap();
         assert!(
@@ -334,7 +336,7 @@ async fn restore_identity_corrupt_prepared_evidence_rejects_verification_prepara
         assert!(error.contains("recovery admission record is invalid"));
         assert!(!error.contains("fixture-secret"));
         let before = latch(&pool).await;
-        let Fixture { app, env, storage, tag: _, _dir } = fx;
+        let Fixture { app, env, storage, tag: _, _wire, _dir } = fx;
         let driver = app.open115.clone();
         app.shutdown(Duration::from_secs(2)).await;
         drop(app);

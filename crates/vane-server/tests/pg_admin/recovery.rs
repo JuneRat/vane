@@ -42,6 +42,7 @@ async fn held_restart_with(pool: &PgPool, fx: Fixture, restore_id: Option<Uuid>)
         storage,
         tag,
         _dir,
+        _wire,
     } = fx;
     let driver = app.open115.clone();
     app.shutdown(Duration::from_secs(3)).await;
@@ -62,6 +63,7 @@ async fn held_restart_with(pool: &PgPool, fx: Fixture, restore_id: Option<Uuid>)
         storage,
         tag,
         _dir,
+        _wire,
     }
 }
 async fn prepare_after_stop(pool: &PgPool, restore_id: Option<Uuid>) -> recovery::Status {
@@ -512,7 +514,7 @@ async fn recovery_media_probe_is_readonly_and_invalid_or_failed_bindings_block_a
     use vane_media::{MediaServer, ServerKind};
     event_cases::with_event_database(|pool| async move {
         let (fx, _, task) = checked_task(&pool).await;
-        let wire = MockServer::start().await;
+        let wire = Arc::new(MockServer::start().await);
         Mock::given(method("GET"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(json!({"Items":[],"TotalRecordCount":0})),
