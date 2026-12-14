@@ -267,36 +267,22 @@ pub fn spawn(app: Arc<App>, mut shutdown: watch::Receiver<bool>) -> tokio::task:
 mod tests {
     use super::*;
     #[test]
-    fn schedule_defaults_and_bounds_are_explicit() {
-        let policy = Settings {
-            enabled: true,
-            cron_expr: "0 18 * * *".into(),
-            ..Settings::default()
-        }
-        .validate()
-        .unwrap();
-        assert_eq!(policy.cron_expr(), "0 0 18 * * *");
-        let now = OffsetDateTime::from_unix_timestamp(1796169600).unwrap();
-        let next = next_schedule(&policy, now).unwrap();
-        assert!(next > now);
-        assert_eq!(next.hour(), 18);
-        for raw in ["", "nonsense", "0 0 0 1 1 * 2020"] {
+    fn settings_decode_defaults_and_validate_partial_updates() {
+        let defaults: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!defaults.auto_new);
+        assert_eq!(defaults.validate().unwrap(), PrewarmPolicy::default());
+        for raw in [
+            r#"{"cron_expr":"0 0 0 1 1 * 2020"}"#,
+            r#"{"interval_secs":9}"#,
+            r#"{"max_items":1001}"#,
+        ] {
             assert!(
-                Settings {
-                    cron_expr: raw.into(),
-                    ..Settings::default()
-                }
-                .validate()
-                .is_err()
+                serde_json::from_str::<Settings>(raw)
+                    .unwrap()
+                    .validate()
+                    .is_err(),
+                "{raw}"
             );
         }
-        assert!(
-            Settings {
-                interval_secs: 9,
-                ..Settings::default()
-            }
-            .validate()
-            .is_err()
-        );
     }
 }

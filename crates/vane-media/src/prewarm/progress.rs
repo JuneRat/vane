@@ -459,20 +459,55 @@ mod tests {
     }
     #[test]
     fn invalid_recovered_counts_status_time_and_unknown_fields_are_rejected() {
-        for raw in [
+        let valid = serde_json::to_value(running()).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Progress>(valid.clone()).unwrap(),
+            running()
+        );
+        for patch in [
             json!({"status":"UNTRUSTED-TOKEN"}),
             json!({"checked":-1}),
             json!({"checked":1,"warmed":1,"skipped":1}),
-            json!({"warmed":1}),
+            json!({"checked":1,"warmed":2}),
+            json!({"skipped":1}),
             json!({"checked":1001}),
-            json!({"failed":2}),
+            json!({"failed":1}),
             json!({"retries":3}),
             json!({"server_id":Uuid::nil()}),
             json!({"unknown":"UNTRUSTED-TOKEN"}),
-            json!({"status":"RUNNING","finished_at":"2026-12-08T00:00:00Z"}),
+            json!({"started_at":null}),
+            json!({"finished_at":valid["started_at"]}),
             json!({"status":"COMPLETED","started_at":"2026-12-08T01:00:00Z","finished_at":"2026-12-08T00:00:00Z"}),
         ] {
-            assert!(serde_json::from_value::<Progress>(raw).is_err());
+            let mut raw = valid.clone();
+            for (key, value) in patch.as_object().unwrap() {
+                raw[key] = value.clone();
+            }
+            assert!(serde_json::from_value::<Progress>(raw).is_err(), "{patch}");
+        }
+    }
+
+    #[test]
+    fn recovered_batch_must_have_room_before_resuming() {
+        let mut saved = serde_json::to_value(running()).unwrap();
+        saved["checked"] = json!(2);
+        saved["skipped"] = json!(2);
+        for status in [Status::Running, Status::Waiting] {
+            saved["status"] = json!(status);
+            let mut progress: Progress = serde_json::from_value(saved.clone()).unwrap();
+            let before = progress.clone();
+            for limit in [1, 2] {
+                assert!(matches!(
+                    progress.begin(&policy(limit), now()),
+                    Err(ProgressError::InvalidTransition)
+                ));
+                assert_eq!(progress, before);
+            }
+            progress.begin(&policy(3), now()).unwrap();
+            assert_eq!(
+                (progress.status(), progress.checked(), progress.skipped()),
+                (Status::Running, 2, 2)
+            );
         }
     }
     #[test]

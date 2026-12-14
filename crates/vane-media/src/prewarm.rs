@@ -111,14 +111,22 @@ mod tests {
     fn defaults_are_disabled_and_rehydration_checks_bounds() {
         let p = PrewarmPolicy::default();
         assert!(!p.enabled());
-        for (cron, interval, items) in [
-            ("", 60, 100),
-            ("* * * * *", 9, 100),
-            ("* * * * *", 60, 1001),
+        for (interval, items, accepted) in [
+            (9, 100, false),
+            (10, 1, true),
+            (3600, 1000, true),
+            (3601, 100, false),
+            (60, 0, false),
+            (60, 1001, false),
         ] {
-            assert!(PrewarmPolicy::new(true, cron.into(), interval, items).is_err());
+            for enabled in [false, true] {
+                assert_eq!(
+                    PrewarmPolicy::new(enabled, p.cron_expr().into(), interval, items).is_ok(),
+                    accepted,
+                    "enabled={enabled}, interval={interval}, items={items}"
+                );
+            }
         }
-        assert!(PrewarmPolicy::new(true, "0 0 18 * * *".into(), 60, 100).is_ok());
     }
     #[test]
     fn cron_syntax_normalization_and_future_admission_are_domain_rules() {
@@ -126,7 +134,7 @@ mod tests {
         assert_eq!(p.cron_expr(), "0 0 18 * * *");
         let now = OffsetDateTime::from_unix_timestamp(1796688000).unwrap();
         assert_eq!(p.next_schedule(now).unwrap().hour(), 18);
-        for raw in ["nonsense", "99 * * * * *", "0 0 3 * * 8", "* * * *"] {
+        for raw in ["", "nonsense", "99 * * * * *", "0 0 3 * * 8", "* * * *"] {
             assert!(PrewarmPolicy::new(true, raw.into(), 60, 100).is_err());
         }
         let expired = PrewarmPolicy::new(false, "0 0 0 1 1 * 2020".into(), 60, 100).unwrap();
