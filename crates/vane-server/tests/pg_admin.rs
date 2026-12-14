@@ -61,6 +61,8 @@ mod settings_cases;
 mod shutdown_cases;
 #[path = "pg_admin/single_scan.rs"]
 mod single_scan_cases;
+#[path = "pg_admin/webhook.rs"]
+mod webhook_cases;
 
 use std::{
     sync::{Arc, Mutex},
@@ -347,7 +349,6 @@ async fn create_account(app: &Arc<vane_server::App>, name: &str) -> AccountId {
     AccountId::from_uuid(body["account_id"].as_str().unwrap().parse().unwrap())
 }
 
-/// Create a task through the Admin API.
 /// Create a task through the Admin API. The local root must exist on disk
 /// (`RootDir::open` never creates arbitrary roots): the helper creates it.
 async fn create_task(
@@ -355,6 +356,19 @@ async fn create_task(
     account: AccountId,
     local_root: String,
     budget: Option<serde_json::Value>,
+) -> (TaskId, uuid::Uuid) {
+    let mut options = serde_json::json!({});
+    if let Some(b) = budget {
+        options["delete_budget"] = b;
+    }
+    create_task_with_options(app, account, local_root, options).await
+}
+
+async fn create_task_with_options(
+    app: &Arc<vane_server::App>,
+    account: AccountId,
+    local_root: String,
+    options: serde_json::Value,
 ) -> (TaskId, uuid::Uuid) {
     std::fs::create_dir_all(&local_root).unwrap();
     let mut body = serde_json::json!({
@@ -364,9 +378,9 @@ async fn create_task(
         "remote_root_path": "/",
         "local_root": local_root
     });
-    if let Some(b) = budget {
-        body["delete_budget"] = b;
-    }
+    body.as_object_mut()
+        .unwrap()
+        .extend(options.as_object().unwrap().clone());
     let (status, task) = admin_call(
         Arc::clone(app),
         "POST",
