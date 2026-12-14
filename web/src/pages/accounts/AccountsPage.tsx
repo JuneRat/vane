@@ -54,6 +54,8 @@ export function AccountsPage() {
       seconds,
     );
   const { act } = usePageAction(query.reload);
+  const add = !accountId && route.query.get("add");
+  const guided = add === "setup" || add === "task";
   const [modal, setModal] = useState(false);
   const [selectedDriver, setSelectedDriver] = useState<DriverId>("115");
   const [authMode, setAuthMode] = useState("combined"),
@@ -72,7 +74,16 @@ export function AccountsPage() {
     if (!authSaving) {
       setModal(false);
       setAuthMode("combined");
+      if (guided) navigate("storage/sources");
     }
+  };
+
+  const completeAuthorization = () => {
+    setAuthSaving(false);
+    setModal(false);
+    setAuthMode("combined");
+    if (guided) navigate(add === "task" ? "tasks/new" : "overview");
+    else void query.reload();
   };
 
   return (
@@ -382,7 +393,7 @@ export function AccountsPage() {
         </Card>
       )}
 
-      {modal && (
+      {(modal || guided) && (
         <Modal
           title={account ? `更新登录 · ${account.name}` : "添加存储源"}
           description={
@@ -465,12 +476,7 @@ export function AccountsPage() {
                 act={act}
                 onSaving={setAuthSaving}
                 onNavigateSettings={closeModal}
-                onCreated={() => {
-                  setAuthSaving(false);
-                  setModal(false);
-                  setAuthMode("combined");
-                  void query.reload();
-                }}
+                onCreated={completeAuthorization}
               />
             ) : (
               <QrAuthFlow
@@ -478,11 +484,7 @@ export function AccountsPage() {
                 call={call}
                 act={act}
                 onNavigateSettings={closeModal}
-                onCreated={() => {
-                  setModal(false);
-                  setAuthMode("combined");
-                  void query.reload();
-                }}
+                onCreated={completeAuthorization}
               />
             )}
           </div>

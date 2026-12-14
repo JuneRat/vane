@@ -273,6 +273,9 @@ export function ScopedScan({
           <FolderSearch size={14} />
           选择目录
         </Button>
+        {!directory && <Button type="button" variant="secondary" onClick={() => setDirectory("/")}>
+          选用任务根目录
+        </Button>}
         <Button disabled={busy || !directory} loading={busy}>
           <Play size={14} />
           扫描所选目录

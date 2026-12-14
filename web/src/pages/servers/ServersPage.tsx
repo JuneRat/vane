@@ -1,6 +1,6 @@
 import { Button } from "../../components/ui/Button";
 import { useConsole, usePageAction } from "../../lib/console";
-import { href, navigate } from "../../lib/router";
+import { href, navigate, useRoute } from "../../lib/router";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { ServerEditor } from "./ServerEditor";
 import { Card } from "../../components/ui/Card";
@@ -85,6 +85,8 @@ function EffectiveRoutingPreview({ servers }: { servers: Server[] }) {
 export function ServersPage({ serverId }: { serverId?: string }) {
   const { call, seconds } = useConsole();
   const creating = serverId === "new";
+  const { query: params } = useRoute();
+  const returnTask = params.get("task_id");
   const query = usePollingQuery<Server[] | Server>(
     call,
     creating
@@ -120,7 +122,11 @@ export function ServersPage({ serverId }: { serverId?: string }) {
             server={server}
             call={call}
             act={act}
-            onCreated={(saved) => navigate(`media/servers/${saved.id}`)}
+            onCreated={(saved) => {
+              if (returnTask && /^[a-zA-Z0-9_-]+$/.test(returnTask)) navigate(`tasks/${returnTask}/media`);
+              else if (params.get("from") === "setup") navigate("overview");
+              else navigate(`media/servers/${saved.id}`);
+            }}
           >
             {server && (
               <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">

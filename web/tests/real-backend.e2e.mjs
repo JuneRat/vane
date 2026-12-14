@@ -236,7 +236,8 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     await page.getByRole("status").filter({ hasText: "媒体库绑定已保存" }).waitFor();
 
     await go(page, `tasks/${taskId}/sync`);
-    await page.getByLabel("相对目录路径", { exact: true }).fill("/");
+    await page.getByRole("button", { name: "选用任务根目录" }).click();
+    assert.equal(await page.getByLabel("相对目录路径", { exact: true }).inputValue(), "/");
     const started = await submitted(
       page,
       "POST",

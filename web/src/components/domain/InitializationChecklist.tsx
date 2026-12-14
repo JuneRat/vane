@@ -27,35 +27,38 @@ export function InitializationChecklist({
     ? t.summary.bound_servers.some(b => servers.some(s => s.enabled && s.id === b.id))
     : Number(t.summary?.server_count) > 0);
   const task = bound.find(t => t.has_records) ?? bound[0] ?? enabled[0];
-  const connected = accounts.some(a => a.status === "ACTIVE");
+  const active = accounts.filter(a => a.status === "ACTIVE");
+  const connected = active.length > 0;
+  const run = task?.summary?.active_run;
   const steps = [
     {
       label: "网盘账号", done: connected,
       title: accounts.length ? "检查网盘授权" : settings.app_id ? "扫码连接 115 网盘" : "先配置 115 App ID",
       hint: accounts.length ? "请在账号详情中检查登录状态，必要时重新扫码。" :
-        settings.app_id ? "添加存储源并扫码授权，之后就可以选择网盘目录。" : "填写已获批的 App ID，保存后再添加网盘账号。",
-      path: accounts.length || settings.app_id ? "storage/sources" : "storage/drivers",
+        settings.app_id ? "添加存储源并扫码授权，之后就可以选择网盘目录。" : "在添加账号窗口中保存已获批的 App ID，然后扫码授权。",
+      path: accounts.length ? "storage/sources" : "storage/sources?add=setup",
       action: accounts.length ? "查看账号" : settings.app_id ? "前往添加账号" : "配置 App ID",
     },
     {
       label: "媒体服务器", done: servers.some(s => s.enabled),
       title: servers.length ? "检查媒体服务器" : "连接 Emby 或 Jellyfin",
       hint: "让媒体服务器能读取本地输出目录，再检查连接和路径映射。",
-      path: servers.length ? "media/servers" : "media/servers/new",
+      path: servers.length ? "media/servers" : "media/servers/new?from=setup",
       action: servers.length ? "查看服务器" : "添加媒体服务器",
     },
     {
       label: "同步任务", done: !!bound.length,
       title: task ? `为「${task.name}」绑定媒体服务器` : tasks.length ? "检查同步任务" : "选择要入库的目录",
       hint: task ? "在媒体库设置中选择对应的服务器并保存绑定。" : "同步任务把网盘目录映射到本地目录。建议先用一个小目录测试。",
-      path: task ? `tasks/${task.id}/media` : tasks.length ? "tasks" : "tasks/new",
+      path: task ? `tasks/${task.id}/media` : tasks.length ? "tasks"
+        : active.length === 1 ? `tasks/new?account_id=${encodeURIComponent(active[0].id)}` : "tasks/new",
       action: task ? "绑定媒体库" : tasks.length ? "查看任务" : "新建同步任务",
     },
     {
       label: "首次入库", done: !!task?.has_records && !!bound.length,
       title: task?.summary?.active_run ? "正在同步，查看入库进度" : `开始「${task?.name}」的首次扫描`,
       hint: "扫描完成后，到媒体库确认影片已被发现，再用客户端试播。",
-      path: `tasks/${task?.id}/sync`,
+      path: run ? `activity/runs?run_id=${encodeURIComponent(run.id)}` : `tasks/${task?.id}/sync`,
       action: task?.summary?.active_run ? "查看进度" : "前往扫描",
     },
   ];

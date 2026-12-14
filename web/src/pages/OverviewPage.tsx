@@ -49,6 +49,8 @@ export function OverviewPage() {
   ].filter(([key]) => Number(overview.counts[key]) > 0);
 
   const running = overview.counts.active_runs;
+  const activeTasks = tasks.data?.filter(t => t.summary?.active_run) ?? [];
+  const singleRun = activeTasks.length === 1 ? activeTasks[0].summary?.active_run : null;
   return (
     <div className="space-y-5">
       {overview.recovery?.held && <RecoveryAdmission key={overview.recovery.epoch} />}
@@ -63,7 +65,13 @@ export function OverviewPage() {
       {hasTasks && !held && (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-xl font-semibold tracking-tight text-ink">入库概况</h2>
-          {Number(running) > 0 && <Badge tone="info">{running} 个运行中</Badge>}
+          {Number(running) > 0 && (
+            <ButtonLink variant="ghost" size="sm" href={Number(running) === 1 && singleRun
+              ? href("activity/runs", { run_id: singleRun.id })
+              : href("activity/runs")}>
+              {running} 个运行中 · 查看进度
+            </ButtonLink>
+          )}
           <div className="flex flex-wrap gap-2">
             <ButtonLink variant="ghost" size="sm" href={href("tasks")}>查看任务</ButtonLink>
             <ButtonLink variant="secondary" size="sm" href={href("storage/organizer")}><Inbox size={14} />整理收件箱</ButtonLink>

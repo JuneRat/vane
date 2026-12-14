@@ -135,7 +135,7 @@ export function TasksPage() {
         ) : creating && !accounts.data?.length ? (
           <Card title="新建同步任务">
             <EmptyState title="先连接网盘账号" description="授权后，就能选择要同步的网盘目录。"
-              action={<ButtonLink variant="primary" href={href("storage/sources")}>添加网盘账号</ButtonLink>} />
+              action={<ButtonLink variant="primary" href={href("storage/sources", { add: "task" })}>添加网盘账号</ButtonLink>} />
           </Card>
         ) : creating ? (
           <TaskEditor
@@ -409,7 +409,7 @@ export function TasksPage() {
               title={showRetired ? "此页没有退役任务" : "还没有同步任务"}
               description={showRetired ? undefined : accounts.data?.length === 0 ? "先连接 115 网盘，再选择要同步的目录。" : "将网盘视频生成本地 STRM 文件，供 Emby 或 Jellyfin 读取。"}
               action={!showRetired && (accounts.data?.length === 0 ?
-                <ButtonLink variant="primary" href={href("storage/sources")}>添加网盘账号</ButtonLink> :
+                <ButtonLink variant="primary" href={href("storage/sources", { add: "task" })}>添加网盘账号</ButtonLink> :
                 <Button onClick={() => navigate("tasks/new")}>
                   <Play size={13} />
                   新建首个同步任务

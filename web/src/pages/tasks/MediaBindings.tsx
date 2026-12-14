@@ -1,4 +1,5 @@
 import { Select, Switch } from "../../components/ui/FormControls";
+import { href } from "../../lib/router";
 import { useState } from "react";
 import type { Task, Server, Binding, Library } from "../../api";
 import { base, type Action, type Call } from "../../api";
@@ -40,9 +41,9 @@ export function MediaBindings({
         <EmptyState
           icon={PlayCircle}
           title="尚未配置媒体服务器"
-          description="请先添加一个 Emby 或 Jellyfin 实例，再回到此处绑定。"
+          description="添加 Emby 或 Jellyfin 后会返回本任务，请确认并保存绑定。"
           action={
-            <ButtonLink variant="primary" size="sm" href="#/media/servers/new">
+            <ButtonLink variant="primary" size="sm" href={href("media/servers/new", { task_id: task.id })}>
               添加媒体服务器
             </ButtonLink>
           }

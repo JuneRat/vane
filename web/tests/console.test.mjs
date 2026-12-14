@@ -2394,6 +2394,9 @@ test("overview opens the original request for a managed run", async (t) => {
   await dialog.getByLabel("同步运行详情").waitFor();
   assert.equal(await dialog.getByText("请求编号").isVisible(), false);
   assert.equal(await dialog.getByText(/取消仅停止/).count(), 0);
+  assert.equal(await dialog.getByRole("link", { name: "查看绑定与刷新" }).getAttribute("href"), "#/tasks/a/media");
+  await dialog.getByRole("link", { name: "播放自检" }).click();
+  await page.waitForURL("**/#/settings/diagnostics?task_id=a");
 });
 
 test("organizer naming profile accepts multiple required fields typed with a comma", async (t) => {
@@ -2423,10 +2426,12 @@ test("empty setup offers a single next step and an account path from task creati
   assert.equal(await guide.getByRole("link").count(), 1);
   await page.screenshot({path: new URL("../../target/web-console-review/setup-mobile.png", import.meta.url).pathname});
   await guide.getByRole("link").click();
-  await page.getByRole("heading",{name:"存储驱动配置"}).waitFor();
+  const dialog = page.getByRole("dialog", { name: "添加存储源" });
+  await dialog.getByLabel("115 App ID").waitFor();
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await dialog.waitFor({ state: "hidden" });
   await go(page,"tasks/new");
   await page.getByRole("link",{name:"添加网盘账号"}).click();
-  await page.getByRole("button",{name:"添加存储源"}).click();
   await page.getByRole("dialog",{name:"添加存储源"}).waitFor();
 });
 
@@ -2507,4 +2512,36 @@ test("catch-all rule warns when it blocks later rules", async (t) => {
   await summary.click();
   assert.equal(await page.getByText(/后面的规则不会生效/).count(), 0);
   assert.match(await summary.innerText(), /客户端/);
+});
+
+test("setup returns from combined authorization to the next step", async (t) => {
+  let connected = false;
+  const page = await consolePage(t, { extra: { "/api/v1/media-servers": [], "/api/v1/sync-tasks": [] }, handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/v1/accounts") return { json: connected ? [account("acct","测试账号")] : [] };
+    if (path === "/api/v1/accounts/115/combined-auth") return { json: { session_id: "test", state: "pending" } };
+    if (path === "/api/v1/accounts/115/combined-auth/test" && req.method() === "GET") {
+      connected = true;
+      return { json: { session_id: "test", state: "authorized", account_id: "acct" } };
+    }
+  } });
+  await page.getByRole("link", { name: "前往添加账号" }).click();
+  await page.getByLabel("存储源名称").fill("测试账号");
+  await page.getByRole("button", { name: "生成授权二维码" }).click();
+  await page.getByLabel("初始化向导").getByRole("link", { name: "添加媒体服务器" }).waitFor();
+});
+
+test("first scan links to the active run and root selection never starts a scan", async (t) => {
+  const active_run = { id: "active", status: "RUNNING" };
+  const item = task("a", "电影", { has_records: true, summary: { ...task("a","").summary, active_run } });
+  const writes = [];
+  const page = await consolePage(t, { extra: { "/api/v1/sync-tasks": [item], "/api/v1/overview": { counts: { tasks_total: "1", active_runs: "1" }, alerts: [], recent_runs: [] } },
+    handle(req) { if (req.method() === "POST" && req.url().endsWith("/run")) writes.push(req.url()); } });
+  const progress = page.getByRole("link", { name: /1 个运行中 · 查看进度/ });
+  await page.getByText("正在检查入库配置…").waitFor({ state: "hidden" });
+  assert.equal(await progress.getAttribute("href"), "#/activity/runs?run_id=active");
+  await go(page, "tasks/a/sync");
+  await page.getByRole("button", { name: "选用任务根目录" }).click();
+  assert.equal(await page.getByLabel("相对目录路径").inputValue(), "/");
+  assert.deepEqual(writes, []);
 });

@@ -3,10 +3,10 @@ import type { Call, LibraryRequest, Run } from "../../api";
 import { retryLibraryRequest } from "../../api/libraryRetry";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
-import { navigate, useRoute } from "../../lib/router";
+import { href, navigate, useRoute } from "../../lib/router";
 import { Card } from "../ui/Card";
 import { Badge } from "../ui/Badge";
-import { Button } from "../ui/Button";
+import { Button, ButtonLink } from "../ui/Button";
 import { Drawer } from "../ui/Drawer";
 import { DataList } from "../ui/DataList";
 import { RunDetail } from "./RunDetailPanel";
@@ -109,6 +109,15 @@ function RequestDetail({ endpoint, call, seconds, onChanged }: { endpoint: strin
           navigate(`tasks/${request.task_id}/sync`, { request_id: next.request_id });
         }, "原目标重试已受理")}>按原目标重试</Button>
       </div>}
+      {request.state === "succeeded" && request.source === "manual" && (
+        <div className="space-y-2 rounded-lg border border-line p-3">
+          <p className="text-sm">扫描已完成。请确认媒体库已发现影片，再用客户端试播。</p>
+          <div className="flex flex-wrap gap-2">
+            <ButtonLink size="sm" href={href(`tasks/${request.task_id}/media`)}>查看绑定与刷新</ButtonLink>
+            <ButtonLink size="sm" variant="secondary" href={href("settings/diagnostics", { task_id: request.task_id })}>播放自检</ButtonLink>
+          </div>
+        </div>
+      )}
       {query.data?.run ? <RunDetail run={query.data.run} pollSeconds={0} onUpdate={ignoreUpdate} /> : <p className="text-xs text-muted">{terminal(request) ? "本请求未启动扫描。" : "尚未分配运行，等待期间可以取消请求。"}</p>}
     </>}
   </div>;
