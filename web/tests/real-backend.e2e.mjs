@@ -362,8 +362,10 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     await go(page, "media/rules");
     await page.getByRole("button", { name: "添加规则" }).click();
     await page.getByLabel("规则 1 播放方式", { exact: true }).selectOption("origin");
+    await page.locator("summary").filter({ hasText: "匹配条件" }).click();
     await page.getByLabel("规则 1 媒体用户 ID（每行一项）", { exact: true }).fill("9007199254740993");
     await page.getByLabel("规则 1 来源 CIDR（每行一项）", { exact: true }).fill("2001:db8::/32");
+    await page.getByText("模拟播放请求", { exact: true }).click();
     await page.getByLabel("模拟媒体用户 ID", { exact: true }).fill("9007199254740993");
     await page.getByLabel("模拟来源 IP", { exact: true }).fill("2001:db8::1");
     const preview = await submitted(

@@ -242,6 +242,8 @@ function Notifications({ value, call, reload }: Editor<Notification>) {
   const { act, busy } = useAsyncAction(reload);
   const [result, setResult] = useState<TestReceipt | null>(null);
   const current = draft.value;
+  const recipientLabel = current.format === "telegram" ? "Telegram 聊天 ID"
+    : current.format === "bark" ? "Bark 设备密钥" : null;
   const update = (changes: Partial<typeof current>) => {
     setResult(null);
     draft.set({ ...current, ...changes });
@@ -266,7 +268,7 @@ function Notifications({ value, call, reload }: Editor<Notification>) {
           <SourceBadge source={value.source} />
         </span>
       }
-      description="支持 Telegram、飞书、企业微信、钉钉、Bark、Gotify 与通用 Webhook；密钥加密保存不回显"
+      description="接收地址和收件人加密保存，留空保留原值。"
       actions={
         <Restore
           kind="notifications"
@@ -295,7 +297,7 @@ function Notifications({ value, call, reload }: Editor<Notification>) {
             if (current.clear_url) raw.url = null;
             else if (current.url.trim()) raw.url = current.url.trim();
             if (current.clear_recipient) raw.recipient = null;
-            else if (current.recipient.trim())
+            else if (recipientLabel && current.recipient.trim())
               raw.recipient = current.recipient.trim();
             reset(
               await call<Policies>(endpoint("notifications"), "PUT", {
@@ -311,7 +313,7 @@ function Notifications({ value, call, reload }: Editor<Notification>) {
             checked={current.enabled}
             disabled={busy}
             onChange={(enabled) => update({ enabled })}
-            label="启用无人值守运维通知"
+            label="启用通知"
             description="在账号凭据即将过期、事件覆盖缺口或删除待审批积压时推送提醒"
           />
         </div>
@@ -375,9 +377,9 @@ function Notifications({ value, call, reload }: Editor<Notification>) {
             )}
           </div>
 
-          <div className="space-y-2">
-            <Field>
-              <span>收件人（Telegram chat_id / Bark key）</span>
+          {(recipientLabel || current.recipient_configured) && <div className="space-y-2">
+            {recipientLabel && <Field>
+              <span>{recipientLabel}</span>
               <Input
                 type="password"
                 autoComplete="off"
@@ -388,10 +390,10 @@ function Notifications({ value, call, reload }: Editor<Notification>) {
                 placeholder={
                   current.recipient_configured
                     ? "已配置，留空保留原值"
-                    : "可选，按格式要求填写"
+                    : current.format === "telegram" ? "启用时必填，群组 ID 可为负数" : "填写 device_key"
                 }
               />
-            </Field>
+            </Field>}
             {current.recipient_configured && (
               <Field inline>
                 <Input
@@ -408,11 +410,14 @@ function Notifications({ value, call, reload }: Editor<Notification>) {
                 <span className="text-xs text-muted">清除已保存收件人</span>
               </Field>
             )}
-          </div>
+          </div>}
         </FieldGrid>
+        {!recipientLabel && current.recipient && (
+          <p className="text-xs text-warn">此渠道不使用收件人。保存时会丢弃未提交的收件人输入。</p>
+        )}
 
         <div className="flex flex-wrap items-center gap-2 border-t border-line pt-4">
-          <Button loading={busy}>保存通知设置</Button>
+          <Button loading={busy} disabled={!draft.dirty}>保存通知设置</Button>
           <Button
             type="button"
             variant="secondary"
@@ -482,6 +487,16 @@ const ruleValues = (rules: RuleDraft[]): Rule[] =>
     user_ids: lines(rule.user_ids),
     source_cidrs: lines(rule.source_cidrs),
   }));
+
+function ruleSummary(rule: RuleDraft) {
+  const labels = [
+    rule.clients.trim() && "客户端",
+    rule.user_agents.trim() && "UA",
+    rule.user_ids.trim() && "媒体用户",
+    rule.source_cidrs.trim() && "来源网段",
+  ].filter(Boolean);
+  return labels.join("、");
+}
 
 function PlaybackPreview({ rules, call }: { rules: RuleDraft[]; call: Call }) {
   const [sample, setSample] = useState({
@@ -588,7 +603,7 @@ function PlaybackRules({ value, call, reload }: Editor<Rule[]>) {
           <HelpTip text="自上而下首条命中生效。不同条件类别间 AND，同类别多行间 OR；空条件匹配全部，未命中默认 302 直链。双层鉴权始终先执行。" />
         </span>
       }
-      description="按客户端、UA、媒体用户或来源网段决定 302 直链或透明回源（最多 64 条）"
+      description="从上到下使用第一条匹配规则。不同条件须同时满足，同类条件匹配任意一项即可。"
       actions={
         <div className="flex items-center gap-1.5">
           <Restore
@@ -716,6 +731,13 @@ function PlaybackRules({ value, call, reload }: Editor<Rule[]>) {
               </div>
             </div>
 
+            {!ruleSummary(rule) && <p className="text-xs text-warn">
+              匹配所有请求{index < draft.value.rules.length - 1 && "，后面的规则不会生效"}
+            </p>}
+            <details className="space-y-3">
+              <summary className="cursor-pointer text-sm font-medium text-ink">
+                匹配条件 · {ruleSummary(rule) || "设置条件"}
+              </summary>
             <FieldGrid>
               {(
                 [
@@ -739,10 +761,14 @@ function PlaybackRules({ value, call, reload }: Editor<Rule[]>) {
                 </Field>
               ))}
             </FieldGrid>
+            </details>
           </fieldset>
         ))}
 
-        <PlaybackPreview rules={draft.value.rules} call={call} />
+        <details className="space-y-3">
+          <summary className="cursor-pointer text-sm font-medium text-ink">模拟播放请求</summary>
+          <PlaybackPreview rules={draft.value.rules} call={call} />
+        </details>
 
         <div className="flex justify-end border-t border-line pt-3">
           <Button loading={busy} disabled={!draft.dirty}>

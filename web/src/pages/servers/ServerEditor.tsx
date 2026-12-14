@@ -168,6 +168,7 @@ export function ServerEditor({
           const secret = key;
           void act(async () => {
             const listenPort = portValue(v.listen_port);
+            if (!v.route_host.trim() && !listenPort) throw new Error("请填写访问域名或监听端口");
             const saved = await call<Server>(
               endpoint,
               server ? "PATCH" : "POST",
@@ -175,7 +176,7 @@ export function ServerEditor({
                 name: v.name,
                 server_kind: v.server_kind,
                 upstream_url: v.upstream_url,
-                route_host: v.route_host || null,
+                route_host: v.route_host.trim() || null,
                 resolver_host: v.resolver_host || null,
                 resolver_allow_cidrs: v.resolver_cidrs
                   .split(/[\s,]+/)
@@ -254,22 +255,14 @@ export function ServerEditor({
           </div>
         </Card>
 
-        <Card
-          title={
-            <span className="inline-flex items-center gap-1.5">
-              代理路由与路径映射
-              <HelpTip text="路由优先级：先精确匹配路由 Host，未命中才回退到监听端口兜底。路由 Host 和监听端口至少填写一项。" />
-            </span>
-          }
-        >
+        <Card title="播放入口" description="域名和端口至少填写一项。同时配置时优先匹配域名。">
           <div className="space-y-4">
-            <p className="text-sm text-secondary">下面两项至少填一项。用域名访问时填写 Host，用独立端口访问时填写监听端口。两项都填时优先匹配 Host。</p>
             <FieldGrid>
               <Field>
-                <span>路由 Host（可选，优先匹配）</span>
+                <span>访问域名（Host）</span>
                 <Input
                   className="font-mono"
-                  placeholder="例如：emby.local 或留空走端口兜底"
+                  placeholder="例如：emby.local"
                   value={v.route_host}
                   onChange={(e) =>
                     draft.set({ ...v, route_host: e.target.value })
@@ -277,7 +270,7 @@ export function ServerEditor({
                 />
               </Field>
               <Field>
-                <span>监听端口（可选，兜底或独立端口）</span>
+                <span>监听端口</span>
                 <Input
                   inputMode="numeric"
                   className="font-mono"
@@ -316,7 +309,18 @@ export function ServerEditor({
               </div>
               {v.path_prefix_map.length === 0 && (
                 <p className="text-xs text-muted">
-                  尚未配置路径映射；如媒体服务与 Vane 挂载路径相同，建议显式添加 /media → /media。
+                  如果两端挂载路径相同，可直接填写共同路径。
+                </p>
+              )}
+              {v.path_prefix_map.length === 0 && (
+                <Button type="button" variant="secondary" size="sm"
+                  onClick={() => draft.set({ ...v, path_prefix_map: [{ container: "/media", host: "/media" }] })}>
+                  填入 /media → /media
+                </Button>
+              )}
+              {v.path_prefix_map.length > 0 && (
+                <p className="text-xs text-muted">
+                  请核对两端路径指向同一目录。
                 </p>
               )}
               {v.path_prefix_map.map((m, i) => (
@@ -365,7 +369,7 @@ export function ServerEditor({
 
             <details className="rounded-xl border border-line bg-subtle/25 p-3.5">
               <summary className="cursor-pointer text-xs font-semibold text-ink">
-                高级内部解析严格隔离（可选）
+                内部解析隔离 · {v.resolver_host || v.resolver_cidrs ? "已配置" : "未配置"}
               </summary>
               <p className="mt-1.5 mb-3 text-xs text-muted">
                 仅在启用 VANE_RESOLVER_ISOLATION_MODE=strict 时生效；同时配置 Host 与 CIDR 需全部匹配。

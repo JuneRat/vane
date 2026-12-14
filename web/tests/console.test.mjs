@@ -968,6 +968,8 @@ test("playback failure drawer, playback rule preview and webhook 401 keep admin 
   await go(page, "media/rules");
   await page.getByRole("button", { name: "添加规则" }).click();
   await page.getByLabel("规则 1 播放方式", { exact: true }).selectOption("origin");
+  await page.getByText("匹配所有请求", { exact: true }).waitFor();
+  await page.getByText("模拟播放请求", { exact: true }).click();
   await page.getByRole("button", { name: "试跑播放规则", exact: true }).click();
   await page.getByRole("status").filter({ hasText: "首条命中规则 #1" }).waitFor();
   assert.equal(previews.length, 1);
@@ -2455,4 +2457,54 @@ test("account alerts and detail tabs use the storage workspace and preserve hist
   await page.getByRole("heading",{name:"近期同步运行"}).waitFor();
   await page.getByText("正在检查入库配置…").waitFor({state:"hidden"});
   assert.equal(await page.getByLabel("初始化向导").count(),0);
+});
+
+test("notification channels only submit applicable recipient drafts", async (t) => {
+  const writes = [];
+  const page = await consolePage(t, { handle(req) {
+    if (req.method() === "PUT" && req.url().endsWith("/settings/policies/notifications")) {
+      writes.push(req.postDataJSON().value);
+      return { json: policySettings() };
+    }
+  } });
+  await go(page, "settings/notifications");
+  const format = page.getByLabel("通知格式", { exact: true });
+  await format.waitFor();
+  assert.equal(await page.getByLabel("Telegram 聊天 ID").count(), 0);
+  await format.selectOption("telegram");
+  await page.getByLabel("Telegram 聊天 ID").fill("-123");
+  await format.selectOption("feishu");
+  await page.getByText(/此渠道不使用收件人/).waitFor();
+  await format.selectOption("telegram");
+  assert.equal(await page.getByLabel("Telegram 聊天 ID").inputValue(), "-123");
+  await format.selectOption("webhook");
+  await page.getByRole("button", { name: "保存通知设置" }).click();
+  await page.getByText("通知设置已保存", { exact: true }).waitFor();
+  assert.deepEqual(writes, [{ enabled: false, format: "webhook" }]);
+});
+
+test("media mapping shortcut fills both editable paths without saving", async (t) => {
+  const page = await consolePage(t, { viewport: { width: 390, height: 844 } });
+  await go(page, "media/servers/new");
+  await page.getByRole("button", { name: "填入 /media → /media" }).click();
+  assert.equal(await page.getByLabel("媒体服务容器路径").inputValue(), "/media");
+  assert.equal(await page.getByLabel("Vane 本地路径").inputValue(), "/media");
+  await page.getByLabel("Vane 本地路径").fill("/archive");
+  assert.equal(await page.getByLabel("媒体服务容器路径").inputValue(), "/media");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+});
+
+test("catch-all rule warns when it blocks later rules", async (t) => {
+  const page = await consolePage(t);
+  await go(page, "media/rules");
+  const add = page.getByRole("button", { name: "添加规则" });
+  await add.click();
+  await add.click();
+  await page.getByText(/后面的规则不会生效/).waitFor();
+  const summary = page.locator("summary").filter({ hasText: "匹配条件" }).first();
+  await summary.click();
+  await page.getByLabel("规则 1 客户端名称（每行一项）").fill("Infuse");
+  await summary.click();
+  assert.equal(await page.getByText(/后面的规则不会生效/).count(), 0);
+  assert.match(await summary.innerText(), /客户端/);
 });
