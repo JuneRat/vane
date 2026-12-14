@@ -29,6 +29,53 @@ async fn cursor(pool: &PgPool, task: TaskId) -> (Uuid, i64, Option<i64>) {
 
 #[tokio::test]
 #[ignore]
+async fn cron_idle_polls_check_cursor_math_and_restore_requires_canonical_text() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, task, _, _) = setup(&pool).await;
+        enable(&pool, task, "* * * * *").await;
+        assert!(poll(&fx, task, NOW).await.is_none());
+        let initial = cursor(&pool, task).await;
+        assert_eq!(initial.2, Some(NOW + 60));
+        for now in [NOW - 1, NOW + 59] {
+            assert!(poll(&fx, task, now).await.is_none());
+            assert_eq!(cursor(&pool, task).await, initial);
+        }
+        // A later valid occurrence still skips the first due minute.
+        sqlx::query("UPDATE library_cron_cursors SET next_due=$2 WHERE task_id=$1")
+            .bind(task.as_uuid())
+            .bind(NOW + 120)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let result = PgStore(pool.clone())
+            .poll(task.as_uuid(), &revision_for_test(&fx.app), NOW + 1)
+            .await;
+        assert!(matches!(result, Err(vane_library::Error::Invalid)));
+        assert!(
+            vane_db::repos::library_cron::verify_restore(&pool)
+                .await
+                .is_err()
+        );
+        sqlx::query(
+            "UPDATE library_cron_cursors SET next_due=$2, expression='* * * * *' WHERE task_id=$1",
+        )
+        .bind(task.as_uuid())
+        .bind(initial.2)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(
+            vane_db::repos::library_cron::verify_restore(&pool)
+                .await
+                .is_err()
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
 async fn cron_duplicate_polls_restart_and_missed_intervals_share_one_identity() {
     event_cases::with_event_database(|pool| async move {
         let (fx, task, _, _) = setup(&pool).await;

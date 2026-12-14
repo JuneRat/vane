@@ -3,7 +3,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 use vane_library::{
     Actions, Binding, Error, Origin, Request, Scope, State, Target,
-    schedule::{Store, Trigger, next_after, normalize},
+    schedule::{CronSchedule, Store},
 };
 
 use super::library_requests::PgStore;
@@ -60,8 +60,7 @@ impl Store for PgStore {
             .map_err(unavailable)?;
         let Some(task) = sqlx::query_as::<_, Task>("SELECT account_id,remote_root_id,remote_root_path,library_generation,incremental_schedule_generation,incremental_cron_expr FROM sync_tasks WHERE id=$1 AND enabled AND retired_at IS NULL AND incremental_cron_expr<>'' FOR SHARE")
             .bind(task_id).fetch_optional(&mut *tx).await.map_err(unavailable)? else { return Ok(None); };
-        let expression = normalize("incremental_cron_expr", &task.incremental_cron_expr)
-            .map_err(|_| Error::Invalid)?;
+        let schedule = CronSchedule::parse(&task.incremental_cron_expr)?;
         let cursor = sqlx::query_as::<_, Cursor>(
             "SELECT * FROM library_cron_cursors WHERE task_id=$1 FOR UPDATE",
         )
@@ -70,17 +69,17 @@ impl Store for PgStore {
         .await
         .map_err(unavailable)?;
         let generation = task.incremental_schedule_generation;
-        let next = next_after(&expression, now)?;
         let Some(cursor) =
-            cursor.filter(|c| c.generation == generation && c.expression == expression)
+            cursor.filter(|c| c.generation == generation && c.expression == schedule.expression())
         else {
+            let next = schedule.next_after(now)?;
             sqlx::query("INSERT INTO library_cron_cursors(task_id,generation,expression,advanced_at,next_due) VALUES($1,$2,$3,$4,$5) ON CONFLICT(task_id) DO UPDATE SET generation=$2,expression=$3,advanced_at=$4,next_due=$5")
-                .bind(task_id).bind(generation).bind(&expression).bind(now).bind(next)
+                .bind(task_id).bind(generation).bind(schedule.expression()).bind(now).bind(next)
                 .execute(&mut *tx).await.map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)?;
             return Ok(None);
         };
-        validate_cursor(&cursor)?;
+        validate_cursor(&cursor, &schedule)?;
         let Some(due) = cursor.next_due.filter(|due| *due <= now) else {
             return Ok(None);
         };
@@ -92,7 +91,8 @@ impl Store for PgStore {
         if total >= 10_000 {
             return Err(Error::Capacity);
         }
-        let trigger = Trigger::new(generation, expression, due)?;
+        let next = schedule.next_after(now)?;
+        let trigger = schedule.trigger(generation, due)?;
         let target = Target {
             directory_id: task.remote_root_id.clone(),
             relative_path: String::new(),
@@ -135,21 +135,19 @@ impl Store for PgStore {
     }
 }
 
-fn validate_cursor(c: &Cursor) -> Result<(), Error> {
+fn validate_cursor(c: &Cursor, schedule: &CronSchedule) -> Result<(), Error> {
     if c.task_id.is_nil()
         || c.generation.is_nil()
         || c.advanced_at < 1
-        || c.expression.is_empty()
-        || normalize("cron", &c.expression).map_err(|_| Error::Invalid)? != c.expression
-        || next_after(&c.expression, c.advanced_at)? != c.next_due
+        || schedule.expression() != c.expression
+        || schedule.next_after(c.advanced_at)? != c.next_due
     {
         return Err(Error::Invalid);
     }
     Ok(())
 }
 
-/// Old backups have no cursor table. Stale generations are valid audit cursors;
-/// polling resets them before creating work under the current configuration.
+/// Stale generations retain their own schedule until the next poll resets them.
 pub async fn verify_restore(pool: &PgPool) -> Result<(), DbError> {
     crate::pool::verify_schema(pool).await?;
     let mut after: Option<Uuid> = None;
@@ -165,7 +163,9 @@ pub async fn verify_restore(pool: &PgPool) -> Result<(), DbError> {
         }
         for row in rows {
             after = Some(row.task_id);
-            validate_cursor(&row).map_err(|_| DbError::invariant("invalid cron cursor"))?;
+            CronSchedule::parse(&row.expression)
+                .and_then(|schedule| validate_cursor(&row, &schedule))
+                .map_err(|_| DbError::invariant("invalid cron cursor"))?;
         }
     }
 }

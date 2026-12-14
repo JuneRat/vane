@@ -11,28 +11,61 @@ pub fn normalize(field: &str, raw: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Ok(String::new());
     }
-    if trimmed.len() > 256 {
-        return Err(format!("{field} exceeds 256 bytes"));
-    }
-    let normalized = match trimmed.split_whitespace().count() {
-        5 => format!("0 {trimmed}"),
-        6 | 7 => trimmed.to_owned(),
-        n => return Err(format!("{field} must have 5, 6 or 7 fields (got {n})")),
-    };
-    if normalized.len() > 256 {
-        return Err(format!("{field} exceeds 256 bytes"));
-    }
-    normalized
-        .parse::<Schedule>()
-        .map_err(|_| format!("invalid {field}"))?;
-    Ok(normalized)
+    CronSchedule::parse_field(field, trimmed).map(|schedule| schedule.expression)
 }
 
-/// Strictly after `now`; overdue intervals are never enumerated or queued.
-pub fn next_after(expression: &str, now: i64) -> Result<Option<i64>, Error> {
-    let now = DateTime::<Utc>::from_timestamp(now, 0).ok_or(Error::Invalid)?;
-    let schedule = expression.parse::<Schedule>().map_err(|_| Error::Invalid)?;
-    Ok(schedule.after(&now).next().map(|t| t.timestamp()))
+/// A normalized expression and its parsed UTC schedule for one poll.
+pub struct CronSchedule {
+    expression: String,
+    schedule: Schedule,
+}
+
+impl CronSchedule {
+    pub fn parse(raw: &str) -> Result<Self, Error> {
+        Self::parse_field("cron", raw.trim()).map_err(|_| Error::Invalid)
+    }
+
+    fn parse_field(field: &str, trimmed: &str) -> Result<Self, String> {
+        if trimmed.len() > 256 {
+            return Err(format!("{field} exceeds 256 bytes"));
+        }
+        let normalized = match trimmed.split_whitespace().count() {
+            5 => format!("0 {trimmed}"),
+            6 | 7 => trimmed.to_owned(),
+            n => return Err(format!("{field} must have 5, 6 or 7 fields (got {n})")),
+        };
+        if normalized.len() > 256 {
+            return Err(format!("{field} exceeds 256 bytes"));
+        }
+        let schedule = normalized
+            .parse::<Schedule>()
+            .map_err(|_| format!("invalid {field}"))?;
+        Ok(Self {
+            expression: normalized,
+            schedule,
+        })
+    }
+
+    pub fn expression(&self) -> &str {
+        &self.expression
+    }
+
+    /// Strictly after now, without enumerating missed intervals.
+    pub fn next_after(&self, now: i64) -> Result<Option<i64>, Error> {
+        let now = DateTime::<Utc>::from_timestamp(now, 0).ok_or(Error::Invalid)?;
+        Ok(self.schedule.after(&now).next().map(|t| t.timestamp()))
+    }
+
+    pub fn trigger(self, generation: Uuid, due_at: i64) -> Result<Trigger, Error> {
+        if generation.is_nil() || due_at < 1 || self.next_after(due_at - 1)? != Some(due_at) {
+            return Err(Error::Invalid);
+        }
+        Ok(Trigger {
+            generation,
+            expression: self.expression,
+            due_at,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -58,19 +91,11 @@ impl TryFrom<TriggerWire> for Trigger {
 }
 impl Trigger {
     pub fn new(generation: Uuid, expression: String, due_at: i64) -> Result<Self, Error> {
-        if generation.is_nil()
-            || expression.is_empty()
-            || normalize("cron", &expression).map_err(|_| Error::Invalid)? != expression
-            || due_at < 1
-            || next_after(&expression, due_at - 1)? != Some(due_at)
-        {
+        let schedule = CronSchedule::parse(&expression)?;
+        if schedule.expression() != expression {
             return Err(Error::Invalid);
         }
-        Ok(Self {
-            generation,
-            expression,
-            due_at,
-        })
+        schedule.trigger(generation, due_at)
     }
     pub fn generation(&self) -> Uuid {
         self.generation
@@ -99,21 +124,46 @@ mod tests {
     use super::*;
     #[test]
     fn overdue_intervals_coalesce_and_identity_survives_serialization() {
-        let expression = normalize("cron", "*/5 * * * *").unwrap();
-        let due = next_after(&expression, 1_800_000_000).unwrap().unwrap();
+        let schedule = CronSchedule::parse("*/5 * * * *").unwrap();
+        let expression = schedule.expression().to_owned();
+        let due = schedule.next_after(1_800_000_000).unwrap().unwrap();
         let trigger = Trigger::new(Uuid::now_v7(), expression.clone(), due).unwrap();
         let restored: Trigger =
             serde_json::from_value(serde_json::to_value(&trigger).unwrap()).unwrap();
         assert_eq!(trigger, restored);
         assert_eq!(trigger.key(), restored.key());
-        let next = next_after(&expression, due + 3601).unwrap().unwrap();
+        let next = schedule.next_after(due + 3601).unwrap().unwrap();
         assert!(next > due + 3601);
-        assert_eq!(next_after(&expression, next - 1).unwrap(), Some(next));
+        assert_eq!(schedule.next_after(next - 1).unwrap(), Some(next));
         assert!(Trigger::new(trigger.generation(), expression, due + 1).is_err());
     }
     #[test]
+    fn persisted_triggers_require_canonical_text_and_an_exact_due_time() {
+        let generation = Uuid::now_v7();
+        let schedule = CronSchedule::parse("  */5 * * * *  ").unwrap();
+        let due = schedule.next_after(1_800_000_000).unwrap().unwrap();
+        let trigger = schedule.trigger(generation, due).unwrap();
+        assert_eq!(trigger.expression(), "0 */5 * * * *");
+        for expr in ["*/5 * * * *", " 0 */5 * * * *", ""] {
+            assert!(Trigger::new(generation, expr.into(), due).is_err());
+        }
+        assert!(
+            CronSchedule::parse(trigger.expression())
+                .unwrap()
+                .trigger(generation, due + 1)
+                .is_err()
+        );
+    }
+
+    #[test]
     fn exhausted_schedule_and_invalid_restore() {
-        assert_eq!(next_after("0 0 0 1 1 * 2020", 1_800_000_000).unwrap(), None);
+        assert_eq!(
+            CronSchedule::parse("0 0 0 1 1 * 2020")
+                .unwrap()
+                .next_after(1_800_000_000)
+                .unwrap(),
+            None
+        );
         let invalid = serde_json::json!({"generation":Uuid::nil(),"expression":"* * * * * *","due_at":1_800_000_000});
         assert!(serde_json::from_value::<Trigger>(invalid).is_err());
     }
