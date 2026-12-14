@@ -32,7 +32,7 @@ use vane_core::{
     entity::UpstreamUrl,
     enums::DriverKind,
     ids::{AccountId, FileId, MediaServerId, TaskId},
-    path::{LocalRoot, RemotePath, validate_relative_path},
+    path::{RemotePath, validate_relative_path},
     secret::SecretString,
 };
 use vane_db::{

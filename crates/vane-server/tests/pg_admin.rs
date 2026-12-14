@@ -910,6 +910,24 @@ async fn sync_tasks_validate_roots_and_freeze_ownership_after_records() {
         assert_eq!(status, 201, "{b}");
         let b_id = b["id"].as_str().unwrap().to_owned();
 
+        // A different account may share a remote path, but changing the
+        // owner or moving into another task's local tree must fail atomically.
+        for patch in [
+            serde_json::json!({"local_root": format!("{root}/a/sub")}),
+            serde_json::json!({"account_id": account.as_uuid()}),
+        ] {
+            let (status, error) = admin_call(
+                app.clone(),
+                "PATCH",
+                &format!("/api/v1/sync-tasks/{b_id}"),
+                Some(TOKEN),
+                Some(patch),
+            )
+            .await;
+            assert_eq!(status, 409, "{error}");
+            assert_eq!(error["error"]["code"], "root_overlap");
+        }
+
         // Ownership is mutable while the task has no records.
         std::fs::create_dir_all(format!("{root}/b2")).unwrap();
         let (status, body) = admin_call(
@@ -922,6 +940,7 @@ async fn sync_tasks_validate_roots_and_freeze_ownership_after_records() {
         .await;
         assert_eq!(status, 200, "{body}");
         assert_eq!(body["local_root"], format!("{root}/b2"));
+        assert_eq!(body["account_id"], account2.to_string());
 
         // Records freeze ownership: mutable fields still pass, ownership → 409.
         sync_runs::start(

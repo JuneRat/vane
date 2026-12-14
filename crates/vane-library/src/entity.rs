@@ -175,6 +175,35 @@ fn checked_cron(field: &str, raw: Option<&str>) -> Result<Option<Box<str>>, Libr
     }
 }
 
+impl SyncTaskParams {
+    /// Defaults for a new task. The caller checks root isolation against the
+    /// current registry and applies overrides before building the entity.
+    pub fn new(
+        name: String,
+        account_id: AccountId,
+        remote_root_id: FileId,
+        remote_root_path: RemotePath,
+        local_root: LocalRoot,
+    ) -> Self {
+        Self {
+            id: TaskId::generate(),
+            name,
+            account_id,
+            remote_root_id,
+            remote_root_path,
+            local_root,
+            delete_budget: DeleteBudget::DEFAULT,
+            soft_delete_scans: 2,
+            path_policy: PathPolicy::default(),
+            fsync_files: false,
+            sync_options: crate::sync_options::SyncOptions::default(),
+            cron_expr: None,
+            incremental_cron_expr: None,
+            enabled: true,
+        }
+    }
+}
+
 impl SyncTask {
     /// Create a task with documented defaults for budgets, grace scans and
     /// `fsync`; `max_component_bytes` must be `32..=255`. `local_root` must be disjoint from every existing task root —
@@ -194,27 +223,21 @@ impl SyncTask {
             ))
         })?;
         Self::ensure_root_disjoint(&local_root, existing_roots)?;
-        Self::rehydrate(SyncTaskParams {
-            id: TaskId::generate(),
-            name: name.to_owned(),
+        let remote_root_path = RemotePath::new(remote_root_path).map_err(|_| {
+            fail(format!(
+                "remote_root_path {remote_root_path:?} must be an absolute path"
+            ))
+        })?;
+        let mut params = SyncTaskParams::new(
+            name.to_owned(),
             account_id,
             remote_root_id,
-            remote_root_path: RemotePath::new(remote_root_path).map_err(|_| {
-                fail(format!(
-                    "remote_root_path {remote_root_path:?} must be an absolute path"
-                ))
-            })?,
+            remote_root_path,
             local_root,
-            delete_budget: DeleteBudget::DEFAULT,
-            soft_delete_scans: 2,
-            path_policy: PathPolicy::new(max_component_bytes as usize)
-                .map_err(|_| fail("max_component_bytes must be 32..=255"))?,
-            fsync_files: false,
-            sync_options: crate::sync_options::SyncOptions::default(),
-            cron_expr: None,
-            incremental_cron_expr: None,
-            enabled: true,
-        })
+        );
+        params.path_policy = PathPolicy::new(max_component_bytes as usize)
+            .map_err(|_| fail("max_component_bytes must be 32..=255"))?;
+        Self::rehydrate(params)
     }
 
     /// Validate a root change against the other tasks' roots (PATCH guard).
@@ -242,10 +265,6 @@ impl SyncTask {
         check_name("sync task name", &p.name, 128)?;
         if p.soft_delete_scans == 0 {
             return Err(fail("soft_delete_scans must be >= 1"));
-        }
-        if p.path_policy.max_component_bytes() < 32 {
-            // `PathPolicy` can only be built in range; guard against future refactors.
-            return Err(fail("max_component_bytes must be 32..=255"));
         }
         let cron_expr = checked_cron("cron_expr", p.cron_expr.as_deref())?;
         let incremental_cron_expr =

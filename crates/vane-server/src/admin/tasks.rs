@@ -166,10 +166,45 @@ pub(super) struct SyncTaskPatch {
     pub(super) fields: SyncTaskFields,
 }
 
-fn ensure_remote_paths_disjoint(remote_root_path: &str, existing: &[String]) -> ApiResult<()> {
-    if let Some(other) = existing
+// Resolve cloud ancestry before opening the transaction. Keep the registry
+// locked from the local recheck through the caller's insert or update.
+async fn lock_task_roots(
+    app: &App,
+    params: &SyncTaskParams,
+    exclude: Option<TaskId>,
+) -> ApiResult<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let account = params.account_id.as_uuid();
+    let check = super::organizer::check_task(app, account, params.remote_root_id.as_str()).await?;
+    let mut tx = app.pool.begin().await.map_err(DbError::from)?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(lock_key(LockDomain::SyncRoots, Uuid::nil()))
+        .execute(&mut *tx)
+        .await
+        .map_err(DbError::from)?;
+    super::organizer::verify_task(&check, &mut tx).await?;
+    // Retired tasks retain ownership. Local roots are global, remote roots
+    // are scoped to the account.
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT local_root, CASE WHEN account_id = $1 THEN remote_root_path END
+         FROM sync_tasks WHERE id IS DISTINCT FROM $2 ORDER BY local_root",
+    )
+    .bind(account)
+    .bind(exclude.map(|id| id.as_uuid()))
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(DbError::from)?;
+    let roots = rows
         .iter()
-        .find(|path| remote_overlaps(path, remote_root_path))
+        .map(|(local, _)| normalize_root(local))
+        .collect::<Result<Vec<_>, _>>()?;
+    SyncTask::ensure_root_disjoint(&params.local_root, &roots)
+        .map_err(|e| ApiError::new(StatusCode::CONFLICT, "root_overlap", e.to_string()))?;
+    let remote_root_path = params.remote_root_path.as_str();
+    if let Some(other) = rows
+        .iter()
+        .filter_map(|(_, remote)| remote.as_deref())
+        .filter(|path| remote_overlaps(path, remote_root_path))
+        .min()
     {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -177,66 +212,42 @@ fn ensure_remote_paths_disjoint(remote_root_path: &str, existing: &[String]) -> 
             format!("remote root {remote_root_path:?} overlaps existing task root {other:?}"),
         ));
     }
-    Ok(())
+    Ok(tx)
 }
 
-async fn lock_root_registry(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> ApiResult<()> {
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(lock_key(LockDomain::SyncRoots, Uuid::nil()))
-        .execute(&mut **tx)
-        .await
-        .map_err(DbError::from)?;
-    Ok(())
-}
-
-pub(super) fn apply_fields(task: SyncTask, fields: &SyncTaskFields) -> ApiResult<SyncTask> {
-    SyncTask::rehydrate(SyncTaskParams {
-        id: task.id(),
-        name: task.name().to_owned(),
-        account_id: task.account_id(),
-        remote_root_id: task.remote_root_id().clone(),
-        remote_root_path: task.remote_root_path().clone(),
-        local_root: task.local_root().clone(),
-        delete_budget: match fields.delete_budget {
-            Some(b) => budget_from(b).map_err(|e| ApiError::bad_request(e.to_string()))?,
-            None => task.delete_budget(),
-        },
-        soft_delete_scans: fields.soft_delete_scans.unwrap_or(task.soft_delete_scans()),
-        path_policy: match fields.max_component_bytes {
-            Some(n) => vane_core::path::PathPolicy::new(n as usize)
-                .map_err(|e| ApiError::bad_request(e.to_string()))?,
-            None => task.path_policy(),
-        },
-        fsync_files: fields.fsync_files.unwrap_or(task.fsync_files()),
-        sync_options: match &fields.sync_options {
-            Some(params) => vane_library::sync_options::SyncOptions::new(params.clone())
-                .map_err(|e| ApiError::bad_request(e.to_string()))?,
-            None => task.sync_options().clone(),
-        },
-        cron_expr: match &fields.cron_expr {
-            Some(Some(raw)) if !raw.trim().is_empty() => {
-                return Err(ApiError::bad_request(
-                    "全量扫描只能手动选择目录执行，不能配置 cron_expr",
-                ));
-            }
-            _ => None,
-        },
-        // Identical contract for the incremental schedule (P2-1.3); errors
-        // name this key, not `cron_expr`.
-        incremental_cron_expr: match &fields.incremental_cron_expr {
-            Some(c) => c
-                .as_deref()
-                .map(|raw| {
-                    crate::scheduler::normalize_cron("incremental_cron_expr", raw)
-                        .map_err(ApiError::bad_request)
-                })
-                .transpose()?
-                .filter(|c| !c.is_empty()),
-            None => task.incremental_cron_expr().map(str::to_owned),
-        },
-        enabled: fields.enabled.unwrap_or(task.enabled()),
-    })
-    .map_err(|e| ApiError::bad_request(e.to_string()))
+fn apply_fields(mut params: SyncTaskParams, fields: SyncTaskFields) -> ApiResult<SyncTask> {
+    if let Some(budget) = fields.delete_budget {
+        params.delete_budget =
+            budget_from(budget).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    }
+    if let Some(n) = fields.max_component_bytes {
+        params.path_policy = vane_core::path::PathPolicy::new(n as usize)
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    }
+    if let Some(options) = fields.sync_options {
+        params.sync_options = vane_library::sync_options::SyncOptions::new(options)
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    }
+    if fields
+        .cron_expr
+        .flatten()
+        .is_some_and(|raw| !raw.trim().is_empty())
+    {
+        return Err(ApiError::bad_request(
+            "全量扫描只能手动选择目录执行，不能配置 cron_expr",
+        ));
+    }
+    if let Some(value) = fields.incremental_cron_expr {
+        params.incremental_cron_expr = value
+            .as_deref()
+            .map(|raw| vane_library::schedule::normalize("incremental_cron_expr", raw))
+            .transpose()
+            .map_err(ApiError::bad_request)?;
+    }
+    params.soft_delete_scans = fields.soft_delete_scans.unwrap_or(params.soft_delete_scans);
+    params.fsync_files = fields.fsync_files.unwrap_or(params.fsync_files);
+    params.enabled = fields.enabled.unwrap_or(params.enabled);
+    SyncTask::rehydrate(params).map_err(|e| ApiError::bad_request(e.to_string()))
 }
 
 pub(super) async fn tasks_list(
@@ -298,45 +309,15 @@ pub(super) async fn tasks_create(
     let remote_root_path = RemotePath::new(&body.remote_root_path)
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
     let normalized_root = parse_root(&body.local_root)?;
-    let organizer_check =
-        super::organizer::check_task(&state.app, account.id, remote_root_id.as_str()).await?;
-    let mut tx = state.app.pool.begin().await.map_err(DbError::from)?;
-    lock_root_registry(&mut tx).await?;
-    super::organizer::verify_task(&organizer_check, &mut tx).await?;
-    let existing_local: Vec<String> =
-        sqlx::query_scalar("SELECT local_root FROM sync_tasks ORDER BY local_root")
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(DbError::from)?;
-    let roots: Vec<LocalRoot> = existing_local
-        .iter()
-        .map(|r| normalize_root(r).map_err(ApiError::from))
-        .collect::<ApiResult<_>>()?;
-    SyncTask::ensure_root_disjoint(&normalized_root, &roots)
-        .map_err(|e| ApiError::new(StatusCode::CONFLICT, "root_overlap", e.to_string()))?;
-    let existing_remote: Vec<String> = sqlx::query_scalar(
-        "SELECT remote_root_path FROM sync_tasks WHERE account_id = $1 ORDER BY remote_root_path",
-    )
-    .bind(account.id)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(DbError::from)?;
-    ensure_remote_paths_disjoint(remote_root_path.as_str(), &existing_remote)?;
-    let max_bytes = body.fields.max_component_bytes.unwrap_or(240);
-    // Root governance answers first: an unusable root is a 400, a root that
-    // equals or nests another task's root is a 409 (database.md §2.5); every
-    // other field problem is a 400 too.
-    let task = SyncTask::create(
-        &body.name,
+    let params = SyncTaskParams::new(
+        body.name,
         AccountId::from_uuid(account.id),
         remote_root_id,
-        remote_root_path.as_str(),
-        &body.local_root,
-        &roots,
-        max_bytes,
-    )
-    .map_err(|e| ApiError::bad_request(e.to_string()))?;
-    let task = apply_fields(task, &body.fields)?;
+        remote_root_path,
+        normalized_root,
+    );
+    let mut tx = lock_task_roots(&state.app, &params, None).await?;
+    let task = apply_fields(params, body.fields)?;
     sync_tasks::insert_in_tx(&mut tx, &task).await?;
     tx.commit().await.map_err(DbError::from)?;
     reload_after_save(&state.app).await?;
@@ -417,39 +398,7 @@ pub(super) async fn task_patch_locked(
         Some(raw) => parse_root(&raw)?,
         None => current.local_root().clone(),
     };
-    let root_tx = if ownership_changed {
-        let check =
-            super::organizer::check_task(app, account.as_uuid(), remote_root_id.as_str()).await?;
-        let mut tx = app.pool.begin().await.map_err(DbError::from)?;
-        lock_root_registry(&mut tx).await?;
-        super::organizer::verify_task(&check, &mut tx).await?;
-        let other_local: Vec<String> = sqlx::query_scalar(
-            "SELECT local_root FROM sync_tasks WHERE id <> $1 ORDER BY local_root",
-        )
-        .bind(task_id.as_uuid())
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(DbError::from)?;
-        let other_local: Vec<LocalRoot> = other_local
-            .iter()
-            .map(|r| normalize_root(r).map_err(ApiError::from))
-            .collect::<ApiResult<_>>()?;
-        SyncTask::ensure_root_disjoint(&local_root, &other_local)
-            .map_err(|e| ApiError::new(StatusCode::CONFLICT, "root_overlap", e.to_string()))?;
-        let other_remote: Vec<String> = sqlx::query_scalar(
-            "SELECT remote_root_path FROM sync_tasks WHERE account_id = $1 AND id <> $2 ORDER BY remote_root_path",
-        )
-        .bind(account.as_uuid())
-        .bind(task_id.as_uuid())
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(DbError::from)?;
-        ensure_remote_paths_disjoint(remote_root_path.as_str(), &other_remote)?;
-        Some(tx)
-    } else {
-        None
-    };
-    let updated = SyncTask::rehydrate(SyncTaskParams {
+    let params = SyncTaskParams {
         id: task_id,
         name: body.name.unwrap_or_else(|| current.name().to_owned()),
         account_id: account,
@@ -461,12 +410,16 @@ pub(super) async fn task_patch_locked(
         path_policy: current.path_policy(),
         fsync_files: current.fsync_files(),
         sync_options: current.sync_options().clone(),
-        cron_expr: current.cron_expr().map(str::to_owned),
+        cron_expr: None,
         incremental_cron_expr: current.incremental_cron_expr().map(str::to_owned),
         enabled: current.enabled(),
-    })
-    .map_err(|e| ApiError::bad_request(e.to_string()))?;
-    let updated = apply_fields(updated, &body.fields)?;
+    };
+    let root_tx = if ownership_changed {
+        Some(lock_task_roots(app, &params, Some(task_id)).await?)
+    } else {
+        None
+    };
+    let updated = apply_fields(params, body.fields)?;
     if let Some(mut tx) = root_tx {
         sync_tasks::update_all_in_tx(&mut tx, &updated).await?;
         tx.commit().await.map_err(DbError::from)?;
