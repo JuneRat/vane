@@ -212,7 +212,7 @@ impl ExecutionWriter<()> for Harness {
                 } => {
                     m.world.get_mut(&file_id).unwrap().parent_id = execution
                         .journal()
-                        .directory_id(directory_step)
+                        .move_parent(directory_step)
                         .unwrap()
                         .to_owned();
                     None

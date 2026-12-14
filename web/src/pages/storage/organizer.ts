@@ -31,6 +31,7 @@ export function namingIssueMessage(issue: NamingIssue): string {
 }
 export type NamingCandidate = NamingEdit & {origin: "ai" | "manual"; fields: Record<string, {value: string; evidence: {source_id: string; quote: string} | null}>};
 export type OrganizerConfig = {
+  append_folder?: string;
   layout?: "SEASONS" | "PRESERVE";
   naming_profile?: NamingProfile | null;
   ai_fallback_enabled?: boolean;
@@ -140,7 +141,7 @@ export type OrganizerExecution = {
   status: "PENDING" | "RUNNING" | "COMPLETED" | "CANCELLED" | "PAUSED_RATE_LIMIT" | "NEEDS_REVIEW" | "FAILED";
   selected_item_ids: string[]; cancel_requested: boolean; failure: string | null; write_enabled: boolean;
   steps: { status: string; accepted: boolean; created_id: string | null; observed_mtime: string | null }[];
-  commands: ({ kind: "CREATE_DIRECTORY"; parent_step?: number; parent_id: string; name: string } | { kind: "MOVE_FILE"; file_id: string; directory_step: number } | { kind: "RENAME_FILE"; file_id: string; directory_step: number; name: string })[];
+  commands: ({ kind: "CREATE_DIRECTORY"; parent_step?: number; parent_id: string; name: string } | { kind: "MOVE_FILE"; file_id: string; directory_step: number | null } | { kind: "RENAME_FILE"; file_id: string; directory_step: number | null; name: string })[];
 };
 export const executionStatuses: Record<OrganizerExecution["status"], string> = {
   PENDING: "待执行", RUNNING: "执行中", COMPLETED: "已完成", CANCELLED: "已取消",

@@ -30,12 +30,17 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
   const [customSize, setCustomSize] = useState(() =>
     !sizeChoices.some((choice) => choice.bytes === initial.config.min_video_bytes));
   const [sample, setSample] = useState("489155.com@MUKD-586-LTX/video.mp4|4294967296\n489155.com@MUKD-586-LTX/ad.mp4|8388608\n489155.com@MUKD-586-LTX/readme.txt|100");
+  const [existing, setExisting] = useState("");
   const [picker, setPicker] = useState<"source" | "target" | "trash" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const dirty = useUnsavedChanges(JSON.stringify(draft) !== JSON.stringify(initial));
-  const preview = useRulePreview<OrganizerPlan>(call, "/api/v1/previews/organizer-rule", { config: draft.config, sample });
-  const changeConfig = (patch: Partial<OrganizerConfig>) => setDraft((d) => ({ ...d, config: { ...d.config, ...patch } }));
+  const preview = useRulePreview<OrganizerPlan>(call, "/api/v1/previews/organizer-rule", { config: draft.config, sample, existing });
+  const changeConfig = (patch: Partial<OrganizerConfig>) => setDraft((d) => {
+    const config = { ...d.config, ...patch };
+    if (config.layout || config.cleanup_mode !== "KEEP") config.append_folder = undefined;
+    return { ...d, config };
+  });
   const close = async () => { if (!busy && await confirmDiscard()) onClose(); };
   return <Drawer title={rule ? "编辑收件箱规则" : "新增收件箱规则"} size="lg" onClose={() => void close()}>
     <form className="space-y-4" onSubmit={async (event) => {
@@ -54,7 +59,7 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
       <h3 className="text-sm font-semibold text-ink">1 · 选择来源和归档位置</h3>
       <FieldGrid>
         <Field><span>规则名称</span><Input required maxLength={128} value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></Field>
-        <Field><span>115 账号</span><Select required value={draft.account_id} onChange={(e) => { setDraft({ ...draft, account_id: e.target.value, source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null }); setPicker(null); }}><option value="">选择网盘账号</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select></Field>
+        <Field><span>115 账号</span><Select required value={draft.account_id} onChange={(e) => { setDraft({ ...draft, config: { ...draft.config, append_folder: undefined }, account_id: e.target.value, source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null }); setPicker(null); }}><option value="">选择网盘账号</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select></Field>
       </FieldGrid>
       {(["source", "target", ...(draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR" ? ["trash"] : [])] as const).map((kind) => {
         const prefix = kind as "source" | "target" | "trash";
@@ -64,7 +69,7 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
             <Input readOnly aria-label={`${title}路径`} value={draft[`${prefix}_dir_path`] || ""} placeholder="请选择目录" />
             <Button type="button" aria-label={`选择${title}`} variant="secondary" disabled={!draft.account_id} onClick={() => setPicker(prefix)}>浏览</Button>
           </div></Field>
-          {picker === prefix && <DirectoryBrowser accountId={draft.account_id} call={call} onClose={() => setPicker(null)} onSelect={(d) => { setDraft({ ...draft, [`${prefix}_dir_id`]: d.id, [`${prefix}_dir_path`]: d.path }); setPicker(null); }} />}
+          {picker === prefix && <DirectoryBrowser accountId={draft.account_id} call={call} onClose={() => setPicker(null)} onSelect={(d) => { setDraft({ ...draft, config: prefix === "target" ? { ...draft.config, append_folder: undefined } : draft.config, [`${prefix}_dir_id`]: d.id, [`${prefix}_dir_path`]: d.path }); setPicker(null); }} />}
         </div>;
       })}
       <details className="space-y-3" open={initial.config.cleanup_mode !== "KEEP" || !sizeChoices.some(choice => choice.bytes === initial.config.min_video_bytes)}>
@@ -95,6 +100,8 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
         )}
       </details>
       <h3 className="text-sm font-semibold text-ink">2 · 命名与入库</h3>
+      {!draft.config.layout && draft.config.cleanup_mode === "KEEP" && draft.target_dir_path && <Switch label="追加到已选作品目录" description="请直接选择含原版的作品文件夹。仅向该目录追加同一作品的新版本，已有文件保持不动。" checked={!!draft.config.append_folder} onChange={(v) => changeConfig({ append_folder: v ? draft.target_dir_path.split("/").filter(Boolean).at(-1) : undefined })} />}
+      {draft.config.append_folder && <Field><span>试跑时模拟已有文件（每行一个，仅用于样本）</span><Textarea value={existing} onChange={e => setExisting(e.target.value)} /></Field>}
       <p className="text-xs text-muted">切换预设会替换改名步骤。原名直通和轻度清洗保留子目录，并清空命名验收方案、关闭 AI。</p>
         <div className="flex flex-wrap gap-2">
           <Button type="button" size="sm" variant="secondary" onClick={() => {
@@ -133,7 +140,7 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
       <Switch label="整理完成后触发同步" description="归档成功后，通知匹配目标目录的同步任务入库" checked={draft.auto_trigger_sync} onChange={(v) => setDraft({ ...draft, auto_trigger_sync: v })} />
       <details>
         <summary className="cursor-pointer text-sm font-medium text-ink">用样本测试整理规则</summary>
-        <RulePreview title="样本即时试跑" description="每行输入相对路径，可追加 |字节数；目录以 / 结尾。试跑仅使用当前草稿，不请求网盘。" busy={preview.busy} error={preview.error} run={() => void preview.run(() => ({ config: draft.config, entries: organizerSamples(sample, draft.config.min_video_bytes) }))}>
+        <RulePreview title="样本即时试跑" description="每行输入相对路径，可追加 |字节数；目录以 / 结尾。试跑仅使用当前草稿，不请求网盘。" busy={preview.busy} error={preview.error} run={() => void preview.run(() => ({ config: draft.config, existing_target_names: draft.config.append_folder ? existing.split("\n").map(s => s.trim()).filter(Boolean) : undefined, entries: organizerSamples(sample, draft.config.min_video_bytes) }))}>
         <Field><span>样本文件列表</span><Textarea className="font-mono" value={sample} onChange={(e) => setSample(e.target.value)} /></Field>
         {preview.result && <OrganizerPlanView key={preview.result.plan_hash} plan={preview.result} />}
         </RulePreview>

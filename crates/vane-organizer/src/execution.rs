@@ -93,11 +93,11 @@ pub enum ExecutionCommand {
     },
     MoveFile {
         file_id: String,
-        directory_step: usize,
+        directory_step: Option<usize>,
     },
     RenameFile {
         file_id: String,
-        directory_step: usize,
+        directory_step: Option<usize>,
         name: String,
     },
 }
@@ -167,6 +167,7 @@ pub struct ExecutionJournal {
     commands: Vec<ExecutionCommand>,
     // Derived only from the checked plan, never from archive baseline directories.
     scan_parents: BTreeSet<String>,
+    target_root: String,
 }
 
 fn invalid(reason: &'static str) -> Error {
@@ -208,11 +209,14 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
             .folder_name()
             .ok_or_else(|| invalid("missing directory name"))?;
         let directory_step = result.len();
-        result.push(ExecutionCommand::CreateDirectory {
-            parent_id: binding.target_dir_id.clone(),
-            parent_step: None,
-            name: folder.into(),
-        });
+        let append = plan.snapshot().config.append_folder.is_some();
+        if !append {
+            result.push(ExecutionCommand::CreateDirectory {
+                parent_id: binding.target_dir_id.clone(),
+                parent_step: None,
+                name: folder.into(),
+            });
+        }
         let mut children = BTreeMap::new();
         let mut destinations = Vec::new();
         for file in item.files() {
@@ -261,7 +265,7 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
             }
             result.push(ExecutionCommand::MoveFile {
                 file_id: source.file_id.clone(),
-                directory_step,
+                directory_step: (!append).then_some(directory_step),
             });
         }
         // Reorder acyclic renames so a target is vacated before its next owner.
@@ -295,7 +299,7 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
             if file.source().name != file.target_name() {
                 result.push(ExecutionCommand::RenameFile {
                     file_id: file.source().file_id.clone(),
-                    directory_step: destinations[i],
+                    directory_step: (!append).then_some(destinations[i]),
                     name: file.target_name().into(),
                 });
             }
@@ -406,6 +410,13 @@ impl ExecutionJournal {
             if !sources.contains_key(id) {
                 if fact.parent_id != binding.target_dir_id {
                     return Err(invalid("baseline outside roots"));
+                }
+                if plan.snapshot().config.append_folder.is_some()
+                    && (fact.is_dir || fact.sha1.is_none())
+                {
+                    return Err(invalid(
+                        "append requires identified files in a flat archive",
+                    ));
                 }
                 targets.push(fact.name.clone());
             }
@@ -546,6 +557,7 @@ impl ExecutionJournal {
             snapshot,
             commands,
             scan_parents,
+            target_root: binding.target_dir_id.clone(),
         })
     }
 
@@ -643,6 +655,13 @@ impl ExecutionJournal {
     pub fn current(&self) -> Option<&ExecutionCommand> {
         self.current_index().and_then(|i| self.commands.get(i))
     }
+    pub fn move_parent(&self, step: Option<usize>) -> Result<&str, Error> {
+        match step {
+            Some(index) => self.directory_id(index),
+            None => Ok(&self.target_root),
+        }
+    }
+
     pub fn directory_id(&self, index: usize) -> Result<&str, Error> {
         self.snapshot
             .steps
@@ -708,7 +727,7 @@ impl ExecutionJournal {
                     let fact = world
                         .get_mut(file_id)
                         .ok_or_else(|| invalid("missing planned file"))?;
-                    fact.parent_id = self.directory_id(*directory_step)?.into();
+                    fact.parent_id = self.move_parent(*directory_step)?.into();
                     if step.status == StepStatus::Verified {
                         fact.mtime = step.observed_mtime.clone();
                     }

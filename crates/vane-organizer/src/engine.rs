@@ -40,6 +40,15 @@ impl OrganizerEngine {
         config: OrganizerRuleConfig,
         extensions: &[String],
     ) -> Result<Self, OrganizerError> {
+        if let Some(folder) = &config.append_folder
+            && (!valid_name(folder)
+                || config.layout.is_some()
+                || config.cleanup_mode != CleanupMode::Keep)
+        {
+            return Err(OrganizerError::InvalidRule(
+                "append requires a single work folder and KEEP",
+            ));
+        }
         if config.layout == Some(FolderLayout::Preserve)
             && (config.naming_profile.is_some() || config.ai_fallback_enabled)
         {
@@ -316,7 +325,18 @@ impl OrganizerEngine {
             ) {
                 item.skip(status);
             }
-            if item.status == ItemStatus::Ready
+            if let Some(folder) = &self.config.append_folder {
+                if item.status == ItemStatus::Ready
+                    && !self.append_allowed(
+                        &item,
+                        folder,
+                        &snapshot.existing_target_names,
+                        &occupied,
+                    )
+                {
+                    item.skip(ItemStatus::SkipTargetExists);
+                }
+            } else if item.status == ItemStatus::Ready
                 && item
                     .folder_name
                     .as_ref()
@@ -362,6 +382,43 @@ impl OrganizerEngine {
             },
             traces: traces.traces,
         })
+    }
+
+    fn append_allowed(
+        &self,
+        item: &PlanItem,
+        folder: &str,
+        existing: &[String],
+        occupied: &BTreeSet<String>,
+    ) -> bool {
+        let belongs = |name: &str| {
+            stem(name) == folder
+                || stem(name)
+                    .strip_prefix(folder)
+                    .is_some_and(|suffix| suffix.starts_with(" - ") && suffix.len() > 3)
+        };
+        let video = |name: &str| {
+            self.video_extensions
+                .iter()
+                .any(|ext| extension(name).eq_ignore_ascii_case(ext))
+        };
+        if item.folder_name() != Some(folder) {
+            return false;
+        }
+        let mut stems = BTreeSet::new();
+        for name in existing.iter().filter(|name| video(name)) {
+            if !belongs(name) || !stems.insert(collision_key(stem(name))) {
+                return false;
+            }
+        }
+        !stems.is_empty()
+            && item.files().iter().all(|file| {
+                let target = file.target_name();
+                !occupied.contains(&collision_key(&file.source().name))
+                    && !occupied.contains(&collision_key(target))
+                    && (file.is_subtitle()
+                        || (belongs(target) && !stems.contains(&collision_key(stem(target)))))
+            })
     }
 
     fn video(&self, entry: &InputEntry) -> bool {

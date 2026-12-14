@@ -43,7 +43,7 @@ impl ExecutionReview {
                 ExecutionCommand::MoveFile {
                     file_id,
                     directory_step,
-                } if *directory_step == index && step.status == StepStatus::Pending => {
+                } if *directory_step == Some(index) && step.status == StepStatus::Pending => {
                     Some(file_id.as_str())
                 }
                 _ => None,

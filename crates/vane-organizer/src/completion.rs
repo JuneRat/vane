@@ -80,6 +80,14 @@ impl ExecutionCompletion {
                 });
             }
         }
+        if let Some(name) = &snapshot.rule.config.append_folder {
+            directories.push(ArchivedDirectory {
+                step_index: 0,
+                directory_id: snapshot.rule.target_dir_id.clone(),
+                name: name.clone(),
+                absolute_path: snapshot.rule.target_dir_path.clone(),
+            });
+        }
         if directories.is_empty() {
             return Err(OrganizerError::InvalidExecution(
                 "completion has no archives",
@@ -269,6 +277,76 @@ mod tests {
                 .observe_after(&journal.expected(true).unwrap())
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn append_checks_collision_preserves_original_and_hands_off_existing_id() {
+        let (base, p, _) = fixture();
+        let mut params = base.params().clone();
+        params.config = serde_json::from_str(include_str!(
+            "../../../web/src/pages/storage/codeVersions.json"
+        ))
+        .unwrap();
+        params.config.append_folder = Some("ABP-123".into());
+        assert!(OrganizerRule::new(params.clone()).is_err());
+        params.target_dir_path = "/Archive/ABP-123".into();
+        let rule = OrganizerRule::new(params).unwrap();
+        let engine = OrganizerEngine::new(rule.params().config.clone()).unwrap();
+        let entry = p.snapshot().entries[0].clone();
+        let build = |name: &str| {
+            engine
+                .plan(
+                    vec![entry.clone()],
+                    vec![name.to_owned()],
+                    Some(rule.binding().unwrap()),
+                )
+                .unwrap()
+        };
+        for name in ["ABP-123 - C.mkv", "Other.mp4", "ABP-123-ch.mp4"] {
+            assert_eq!(
+                build(name).items()[0].status(),
+                crate::ItemStatus::SkipTargetExists
+            );
+        }
+        let plan = build("ABP-123.mp4");
+        let mut existing = ExecutionFact::from_input(&entry);
+        existing.parent_id = "20".into();
+        existing.name = "ABP-123.mp4".into();
+        existing.sha1 = Some("b".repeat(40));
+        let mut journal = ExecutionJournal::new(
+            uuid::Uuid::now_v7().to_string(),
+            uuid::Uuid::now_v7().to_string(),
+            &plan,
+            vec![plan.items()[0].item_id().into()],
+            [
+                (entry.file_id.clone(), ExecutionFact::from_input(&entry)),
+                ("201".into(), existing.clone()),
+            ]
+            .into(),
+        )
+        .unwrap();
+        assert!(matches!(
+            journal.current(),
+            Some(ExecutionCommand::MoveFile {
+                directory_step: None,
+                ..
+            })
+        ));
+        let mut changed = journal.expected(false).unwrap();
+        changed.remove("201");
+        assert!(journal.check_before(&changed).is_err());
+        complete(&mut journal);
+        let restored = ExecutionJournal::restore(&plan, journal.snapshot().clone()).unwrap();
+        let world = restored.expected(false).unwrap();
+        assert_eq!(world["201"], existing);
+        assert_eq!(world["100"].name, "ABP-123 - C.mp4");
+        assert_eq!(world["100"].parent_id, "20");
+        let completion = ExecutionCompletion::new(&plan, &restored, &rule).unwrap();
+        assert_eq!(completion.directories()[0].directory_id, "20");
+        assert_eq!(
+            completion.directories()[0].absolute_path,
+            "/Archive/ABP-123"
+        );
     }
 
     #[test]

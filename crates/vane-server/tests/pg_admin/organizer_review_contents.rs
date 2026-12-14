@@ -21,7 +21,7 @@ fn world(stored: &journal::StoredExecution, receipt: bool) -> (ExecutionWorld, S
         .find_map(|c| match c {
             ExecutionCommand::MoveFile {
                 file_id,
-                directory_step: 0,
+                directory_step: Some(0),
             } => Some(file_id.clone()),
             _ => None,
         })

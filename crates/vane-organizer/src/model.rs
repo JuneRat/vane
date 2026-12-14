@@ -74,6 +74,13 @@ impl OrganizerRule {
         for path in [&mut params.source_dir_path, &mut params.target_dir_path] {
             *path = valid_path(path)?;
         }
+        if let Some(folder) = params.config.append_folder.as_deref()
+            && params.target_dir_path.rsplit('/').next() != Some(folder)
+        {
+            return Err(OrganizerError::InvalidRule(
+                "append requires the exact selected work directory",
+            ));
+        }
         match (&params.trash_dir_id, &params.trash_dir_path) {
             (Some(id), Some(path))
                 if canonical_id(id)

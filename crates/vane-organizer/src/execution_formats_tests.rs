@@ -122,7 +122,7 @@ fn apply(command: &ExecutionCommand, world: &mut ExecutionWorld) -> Option<Strin
             file_id,
             directory_step,
         } => {
-            assert_eq!(*directory_step, 0);
+            assert_eq!(*directory_step, Some(0));
             assert!(!occupied("900", &world[file_id].name, file_id));
             world.get_mut(file_id).unwrap().parent_id = "900".into();
             None
@@ -132,7 +132,7 @@ fn apply(command: &ExecutionCommand, world: &mut ExecutionWorld) -> Option<Strin
             directory_step,
             name,
         } => {
-            assert_eq!(*directory_step, 0);
+            assert_eq!(*directory_step, Some(0));
             assert_eq!(world[file_id].parent_id, "900");
             assert!(!occupied("900", name, file_id));
             world.get_mut(file_id).unwrap().name = name.clone();

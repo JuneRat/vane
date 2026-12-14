@@ -60,9 +60,10 @@ fn chain_matches(nodes: &[PathNode], request: &repo::StoredSyncRequest) -> bool 
         || nodes
             .last()
             .is_none_or(|n| n.cid != directory.directory_id || n.name != directory.name)
-        || nodes
-            .get(nodes.len() - 2)
-            .is_none_or(|n| n.cid != rule.target_dir_id)
+        || rule.config.append_folder.is_none()
+            && nodes
+                .get(nodes.len() - 2)
+                .is_none_or(|n| n.cid != rule.target_dir_id)
     {
         return false;
     }

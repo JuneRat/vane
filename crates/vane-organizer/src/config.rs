@@ -89,6 +89,8 @@ pub struct RenamePipeline {
 pub struct OrganizerRuleConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub layout: Option<FolderLayout>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub append_folder: Option<String>,
     pub version: u8,
     pub min_video_bytes: u64,
     pub folder_pipeline: RenamePipeline,
@@ -159,6 +161,7 @@ impl Default for OrganizerRuleConfig {
                 steps: filename_steps,
             },
             layout: None,
+            append_folder: None,
             folder_fallback_to_directory: true,
             cleanup_mode: CleanupMode::Keep,
             naming_profile: None,
