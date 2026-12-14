@@ -5,7 +5,6 @@ import { Button } from "../ui/Button";
 import { Badge } from "../ui/Badge";
 import { Card } from "../ui/Card";
 import { Modal } from "../ui/Modal";
-import { EmptyState } from "../ui/EmptyState";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
 import { useEffect, useState } from "react";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
@@ -24,7 +23,7 @@ import {
   type EventMetrics,
   type EventQueue,
 } from "../../api/index";
-import { CheckCheck, FolderSearch, Play, Radio, RotateCcw } from "lucide-react";
+import { CheckCheck, FolderSearch, Play, RotateCcw } from "lucide-react";
 
 function EventTelemetry({ metrics }: { metrics?: EventMetrics }) {
   const [, tick] = useState(0);
@@ -229,11 +228,9 @@ export function ScopedScan({
           <HelpTip text="递归扫描选中目录，新增、更新与安全物化文件；当前不推进缺失计数或自动删除。首次入库建议先选一个测试子目录，/ 代表整个任务根目录。" />
         </span>
       }
-      description={
-        <span className="font-mono text-[11px]">
-          任务根：{task.remote_root_path} → {task.local_root}
-        </span>
-      }
+      description={!task.has_records && !task.summary?.active_run
+        ? "首次入库建议先扫描一个子目录。输入 / 可扫描整个任务目录。"
+        : undefined}
     >
       <form
         className="flex flex-wrap items-end gap-2.5 sm:flex-nowrap"
@@ -409,7 +406,16 @@ function EventJobs({
       }
     >
       <div className="space-y-4">
-        <EventTelemetry metrics={metrics} />
+        {metrics && (
+          <details className="space-y-2">
+            <summary className="cursor-pointer text-xs text-muted">
+              事件统计
+              {Number(metrics.pending) > 0 && ` · 待处理 ${metrics.pending}`}
+              {Number(metrics.needs_review) > 0 && ` · 待核对 ${metrics.needs_review}`}
+            </summary>
+            <EventTelemetry metrics={metrics} />
+          </details>
+        )}
 
         {error && (
           <p role="alert" className="rounded-lg border border-warn-line bg-warn-soft px-3 py-2 text-xs text-warn">
@@ -417,13 +423,11 @@ function EventJobs({
           </p>
         )}
 
-        {!error && !jobs.length ? (
-          <EmptyState
-            icon={Radio}
-            title="暂无待处理或待核对事件"
-            description="网盘新增、改名或移动后会自动进入事件队列；目录入库请使用上方手动扫描，自动缺失删除仍未启用。"
-          />
-        ) : (
+        {!error && !data && <p className="text-xs text-muted">正在读取事件…</p>}
+        {!error && data && !jobs.length && (
+          <p className="text-xs text-muted">暂无待处理或待核对事件</p>
+        )}
+        {jobs.length > 0 && (
           <ul className="divide-y divide-line">
             {jobs.map((j) => (
               <li
@@ -458,8 +462,10 @@ function EventJobs({
                       </Badge>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted">
-                      <span>file:{j.file_id}</span>
-                      <span>parent:{j.parent_id}</span>
+                      <details>
+                        <summary className="cursor-pointer">查看标识</summary>
+                        文件 ID {j.file_id} · 父目录 ID {j.parent_id}
+                      </details>
                       {j.last_run_id && (
                         <a
                           className="text-accent hover:underline"

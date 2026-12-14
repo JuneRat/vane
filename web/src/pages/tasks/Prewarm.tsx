@@ -16,7 +16,6 @@ import { useConsole } from "../../lib/console";
 import { Button } from "../../components/ui/Button";
 import { Badge, type Tone } from "../../components/ui/Badge";
 import { Card } from "../../components/ui/Card";
-import { DataList } from "../../components/ui/DataList";
 import { Flame, RefreshCw } from "lucide-react";
 
 const statuses: Record<string, [string, Tone]> = {
@@ -146,21 +145,13 @@ function PrewarmForm({
         </p>
       )}
 
-      <div className="mb-4 rounded-lg border border-line bg-subtle/40 px-3.5 py-2.5">
-        <DataList
-          items={[
-            ["待自动预热", String(view.automatic_pending)],
-            ["本轮已补齐", String(view.state.warmed)],
-            ["已跳过", String(view.state.skipped)],
-            ["失败", String(view.state.failed)],
-            ["下次定时", date(view.next_run_at)],
-          ]}
-        />
-        {view.state.message && (
-          <p className="mt-2 border-t border-line/70 pt-2 text-[11px] text-muted wrap-anywhere">
-            {view.state.message}
-          </p>
-        )}
+      <div className="mb-4 flex flex-wrap gap-2 text-xs text-muted">
+        {view.automatic_pending > 0 && <span>待自动预热 {view.automatic_pending}</span>}
+        {view.state.warmed > 0 && <span>已补齐 {view.state.warmed}</span>}
+        {view.state.skipped > 0 && <span>已跳过 {view.state.skipped}</span>}
+        {view.state.failed > 0 && <Badge tone="danger">失败 {view.state.failed}</Badge>}
+        {view.next_run_at && <span>下次定时 {date(view.next_run_at)}</span>}
+        {view.state.message && <p className="w-full wrap-anywhere">{view.state.message}</p>}
       </div>
 
       <form
@@ -195,15 +186,16 @@ function PrewarmForm({
           </div>
         </div>
 
-        <FieldGrid>
-          <Schedule
+        {v.enabled && <Schedule
             name="cron"
             label="预热"
             value={v.cron_expr}
             onChange={(cron_expr) => draft.set({ ...v, cron_expr })}
             required
-          />
-          <div className="space-y-3">
+          />}
+        <details className="space-y-3" onInvalidCapture={(e) => { e.currentTarget.open = true; }}>
+          <summary className="cursor-pointer text-sm text-muted">探测频率与每轮上限</summary>
+          <FieldGrid>
             <Field>
               <span>探测间隔（秒，10–3600）</span>
               <Input
@@ -230,8 +222,8 @@ function PrewarmForm({
                 onChange={(e) => draft.set({ ...v, max_items: e.target.value })}
               />
             </Field>
-          </div>
-        </FieldGrid>
+          </FieldGrid>
+        </details>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
           <span className="text-xs text-muted">

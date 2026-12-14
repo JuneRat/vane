@@ -43,6 +43,11 @@ function ResourceEditor({ data, call, reload }: { data: Policies; call: Call; re
   const { act, busy } = useAsyncAction(reload);
   const reset = (saved: Policies) => draft.reset({ version: saved.resources.version, values: draftValues(saved.resources.value) });
   const labels = { sync: "同步", organizer: "整理", prewarm: "预热", refresh: "刷库" };
+  const usage = data.resource_usage;
+  const lanes = (Object.keys(labels) as (keyof ResourceUsage)[]).filter(key => {
+    const lane = usage?.[key];
+    return lane && (lane.running > 0 || lane.waiting > 0 || lane.closed);
+  });
   return <>
     <Card title="网盘请求与后台容量">
       <details className="space-y-4">
@@ -78,12 +83,22 @@ function ResourceEditor({ data, call, reload }: { data: Policies; call: Call; re
       </form>
       </details>
     </Card>
-    {data.resource_usage && <Card title="后台容量使用情况" description="在途和等待数会随页面轮询更新；目录互斥等约束仍可能降低实际并发。">
-      <p className="mb-3 text-sm">未结束整理记录：{data.organizer_backlog?.used ?? 0} / {data.organizer_backlog?.limit ?? data.resources.value.organizer_unfinished}。完成或显式终止后释放名额；取消和待核对记录继续计入。</p>
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">{(Object.keys(labels) as (keyof ResourceUsage)[]).map(key => {
-        const lane = data.resource_usage[key];
-        return <div key={key} className="rounded-lg border border-line p-3 text-sm"><p>{labels[key]}</p><p>在途 {lane.running} / {lane.limit}</p><p>等待 {lane.waiting} / {lane.waiting_limit}</p>{lane.closed && <p>准入已关闭</p>}</div>;
-      })}</div>
+    {usage && <Card title="后台容量使用情况">
+      <div className="space-y-3 text-sm">
+        {data.organizer_backlog && data.organizer_backlog.used > 0 && (
+          <p>未结束整理记录：{data.organizer_backlog.used} / {data.organizer_backlog.limit}。取消中和待核对的记录仍占用名额。</p>
+        )}
+        {!lanes.length && <p className="text-muted">当前没有运行或排队的后台任务。</p>}
+        {lanes.map(key => {
+          const lane = usage[key];
+          return <div key={key} className="flex flex-wrap gap-3">
+            <strong>{labels[key]}</strong>
+            {lane.running > 0 && <span>运行 {lane.running} / {lane.limit}</span>}
+            {lane.waiting > 0 && <span>等待 {lane.waiting} / {lane.waiting_limit}</span>}
+            {lane.closed && <span className="text-warn">暂停接收新任务</span>}
+          </div>;
+        })}
+      </div>
     </Card>}
   </>;
 }

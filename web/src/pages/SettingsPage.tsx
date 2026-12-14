@@ -9,7 +9,6 @@ import { resolveRoute } from "../lib/navigation";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
 import { DataList } from "../components/ui/DataList";
-import { EmptyState } from "../components/ui/EmptyState";
 import { Input, FieldGrid, Field } from "../components/ui/FormControls";
 import { Diagnostics } from "./Diagnostics";
 import {
@@ -126,44 +125,36 @@ export function SettingsPage() {
                   ],
                   ["数据库", overview?.health.database || "—"],
                   ["运行时长", duration(overview?.health.uptime_secs)],
+                  ["活跃代理", nodes.error ? "读取失败" : nodes.data ? String(nodes.data.length) : "读取中"],
                 ]}
               />
             </Card>
-            <Card
+            {nodes.error && <p role="alert" className="text-xs text-warn">节点数据可能过期：{nodes.error}</p>}
+            {!!nodes.data?.length && <Card
               flush
               title="活跃代理节点"
               description="最近 90 秒内成功拉取路由快照的独立 proxy 节点（单体部署为空属正常）"
             >
-              {nodes.error && (
-                <p role="alert" className="mx-4 mt-3 text-xs text-warn">
-                  节点数据可能过期：{nodes.error}
-                </p>
-              )}
-              {nodes.data?.length ? (
                 <div className="divide-y divide-line">
                   {nodes.data.map((n) => (
                     <div
                       key={n.node_id}
                       className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs"
                     >
-                      <code className="font-mono font-medium text-ink">
+                      <code className="font-mono font-medium text-ink wrap-anywhere">
                         {n.node_id}
                       </code>
-                      <div className="flex items-center gap-3 font-mono text-[11px] text-muted">
+                      <div className="flex min-w-0 flex-wrap items-center gap-3 font-mono text-[11px] text-muted">
                         <span>{date(n.last_seen_at)}</span>
-                        <span>{n.snapshot_etag}</span>
+                        <details className="min-w-0">
+                          <summary className="cursor-pointer">路由版本</summary>
+                          <span className="wrap-anywhere">{n.snapshot_etag}</span>
+                        </details>
                       </div>
                     </div>
                   ))}
                 </div>
-              ) : (
-                <EmptyState
-                  icon={Cpu}
-                  title="当前为单体模式或无外部代理节点"
-                  description="使用 core + 多 proxy 部署时，活跃边缘节点会自动在此登记。"
-                />
-              )}
-            </Card>
+            </Card>}
           </>
         ) : (
           <Reference />
@@ -317,23 +308,13 @@ function Reference() {
       title="环境变量与备份运维参考"
       description="在控制台保存的日常策略（数据库覆盖）优先于启动配置；点击「恢复静态配置」可回到环境变量或 TOML 默认值"
     >
-      <div className="overflow-x-auto">
-        <table className="w-full border-collapse text-left text-xs">
-          <thead>
-            <tr className="border-b border-line text-[11px] font-medium text-muted">
-              <th className="w-44 px-4 py-2.5">项目</th>
-              <th className="px-4 py-2.5">说明或命令</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-line">
-            {rows.map(([label, content]) => (
-              <tr key={label}>
-                <td className="px-4 py-3 font-medium text-ink">{label}</td>
-                <td className="px-4 py-3 text-secondary wrap-anywhere">{content}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <div className="divide-y divide-line">
+        {rows.map(([label, content]) => (
+          <details key={label} className="space-y-2 px-4 py-3">
+            <summary className="cursor-pointer text-sm font-medium text-ink">{label}</summary>
+            <div className="wrap-anywhere text-xs leading-relaxed text-secondary">{content}</div>
+          </details>
+        ))}
       </div>
     </Card>
   );

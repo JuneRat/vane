@@ -687,6 +687,43 @@ test("task list prioritizes actionable warnings and opens quick scan drawer", as
   assert.deepEqual({ ...started[0], idempotency_key: undefined }, { mode: "FULL", directory: "2026", idempotency_key: undefined });
 });
 
+test("task diagnostics keep event review visible and only load playback stats on demand", async (t) => {
+  let reads = 0;
+  const page = await consolePage(t, {
+    extra: { "/api/v1/sync-tasks/a/events": {
+      metrics: { pending: "0", needs_review: "1", directory_requests: "7", batches: "3", merged_reconciliations: "1" },
+      items: [{ id: "j", name: "待核对影片", file_id: "9007199254740993", parent_id: "9", pending: false, needs_review: true }],
+    } },
+    handle(req) { if (new URL(req.url()).pathname === "/api/v1/playback-stats") reads++; },
+  });
+  await go(page, "tasks/a/sync");
+  await page.getByRole("checkbox", { name: "选择 待核对影片" }).waitFor();
+  assert.equal(await page.getByText("累计目录请求").isVisible(), false);
+  await page.locator("summary").filter({ hasText: "事件统计" }).click();
+  await page.getByText("累计目录请求").waitFor();
+  await page.getByText("查看标识").click();
+  await page.getByText(/文件 ID 9007199254740993/).waitFor();
+  await go(page, "tasks/a/media");
+  const stats = page.getByText("查看播放分流统计");
+  await stats.waitFor();
+  assert.equal(reads, 0);
+  await Promise.all([page.waitForRequest(req => new URL(req.url()).pathname === "/api/v1/playback-stats"), stats.click()]);
+  await stats.click();
+  await page.getByRole("heading", { name: "本任务播放分流" }).waitFor({ state: "detached" });
+});
+
+test("settings omit empty proxy panel and reveal individual maintenance instructions", async (t) => {
+  const page = await consolePage(t, { viewport: { width: 390, height: 844 } });
+  await go(page, "settings/nodes");
+  await page.getByText("活跃代理", { exact: true }).waitFor();
+  await page.getByText("活跃代理", { exact: true }).locator("..").getByText("0", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("heading", { name: "活跃代理节点" }).count(), 0);
+  await go(page, "settings/reference");
+  await page.getByText("隔离恢复演练", { exact: true }).click();
+  await page.getByText(/python3 deploy.*drill/).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+});
+
 test("sync filter preview and MediaInfo prewarm switches work cleanly without unintended writes", async (t) => {
   const previews = [], writes = [];
   const warm = prewarm();
@@ -730,10 +767,19 @@ test("sync filter preview and MediaInfo prewarm switches work cleanly without un
   await page.getByRole("button", { name: "放弃" }).click();
 
   await go(page, "tasks/a/media");
-  await page.getByRole("switch", { name: /新入库视频自动预热/ }).click();
+  const auto = page.getByRole("switch", { name: /新入库视频自动预热/ });
+  await auto.waitFor();
+  assert.equal(await page.locator('[name="cron"]').count(), 0);
+  const advanced = page.getByText("探测频率与每轮上限");
+  await advanced.click();
+  await page.getByLabel("探测间隔（秒，10–3600）").fill("75");
+  await advanced.click();
+  await auto.click();
   await page.getByRole("button", { name: "保存预热设置" }).click();
   await page.getByRole("status").filter({ hasText: "预热设置已保存" }).waitFor();
   assert.equal(warm.config.auto_new, true);
+  assert.equal(warm.config.interval_secs, 75);
+  assert.equal(warm.config.cron_expr, "0 0 18 * * *");
   assert.equal(warm.config.enabled, false);
 
   await page.getByRole("button", { name: "立即预热一次" }).click();

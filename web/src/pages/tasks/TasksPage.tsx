@@ -94,6 +94,7 @@ export function TasksPage() {
     route = useRoute(),
     creating = route.id === "new",
     section = route.section || "sync";
+  const [statsTask, setStatsTask] = useState("");
   const [showRetired, setShowRetired] = useState(false);
   const [historyAfter, setHistoryAfter] = useState<string | null>(null);
   const retired = usePollingQuery<{items: Task[]; next: string | null}>(call, !route.id && showRetired ? `/api/v1/sync-tasks?retired=true${historyAfter ? `&after=${historyAfter}` : ""}` : null, seconds);
@@ -166,7 +167,7 @@ export function TasksPage() {
                     </Badge>
                     {task.summary?.active_run && (
                       <Badge tone="info" dot>
-                        运行中 #{task.summary.active_run.run_seq}
+                        运行中
                       </Badge>
                     )}
                   </div>
@@ -181,30 +182,16 @@ export function TasksPage() {
               <TaskQuickActions task={task} call={call} act={act} />
             </div>
 
-            {!task.retired_at && (!task.has_records || task.summary?.server_count === "0") && (
-              <div
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warn-line bg-warn-soft px-4 py-3 text-xs text-warn"
-                role="note"
-              >
-                <span>
-                  {task.summary?.server_count === "0"
-                    ? "尚未绑定媒体服务器：请先绑定 Emby/Jellyfin 媒体库，再执行首次手动扫描。"
-                    : "尚未执行首次入库：在下方选择一个小测试目录（或 / 根目录）开始扫描。"}
-                </span>
-                <div className="flex items-center gap-2">
-                  {task.summary?.server_count === "0" && section !== "media" && (
-                    <ButtonLink size="sm" href={href(`tasks/${task.id}/media`)}>
-                      前往绑定媒体库
-                    </ButtonLink>
-                  )}
-                  {!task.has_records && section !== "sync" && (
-                    <ButtonLink size="sm" href={href(`tasks/${task.id}/sync`)}>
-                      前往首次扫描
-                    </ButtonLink>
-                  )}
-                </div>
+            {!task.retired_at && task.summary?.server_count === "0" && section !== "media" && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warn-line bg-warn-soft px-4 py-3 text-xs text-warn" role="note">
+                <span>绑定媒体库后，入库完成时会通知媒体服务器刷新。</span>
+                <ButtonLink size="sm" href={href(`tasks/${task.id}/media`)}>前往绑定媒体库</ButtonLink>
               </div>
             )}
+            {!task.retired_at && !task.has_records && !task.summary?.active_run &&
+              Number(task.summary?.server_count) > 0 && section !== "sync" && (
+                <ButtonLink size="sm" href={href(`tasks/${task.id}/sync`)}>前往首次扫描</ButtonLink>
+              )}
 
             <Tabs
               items={[
@@ -252,13 +239,13 @@ export function TasksPage() {
             ) : section === "media" ? (
               <div className="space-y-5">
                 <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
-                  <MediaBindings
+                  <MediaBindings key={task.id + "-bindings"}
                     task={task}
                     servers={servers.data || []}
                     call={call}
                     act={act}
                   />
-                  <Prewarm
+                  <Prewarm key={task.id}
                     taskId={task.id}
                     call={call}
                     act={act}
@@ -266,14 +253,20 @@ export function TasksPage() {
                   />
                 </div>
                 <MediaRefreshStatus key={task.id} taskId={task.id} call={call} seconds={seconds} revision={revision} />
-                <PlaybackStats
-                  call={call}
-                  seconds={seconds}
-                  taskId={task.id}
-                  tasks={[task]}
-                  servers={servers.data}
-                  title="本任务播放分流"
-                />
+                <details key={task.id + "-stats"} open={statsTask === task.id} className="space-y-3"
+                  onToggle={(e) => setStatsTask(e.currentTarget.open ? task.id : "")}>
+                  <summary className="cursor-pointer text-sm text-muted">查看播放分流统计</summary>
+                  {statsTask === task.id && (
+                    <PlaybackStats
+                      call={call}
+                      seconds={seconds}
+                      taskId={task.id}
+                      tasks={[task]}
+                      servers={servers.data}
+                      title="本任务播放分流"
+                    />
+                  )}
+                </details>
               </div>
             ) : section === "files" ? (
               <TaskFilesAndApprovals
@@ -285,7 +278,7 @@ export function TasksPage() {
               />
             ) : (
               <>
-              <TaskEventScan
+              <TaskEventScan key={task.id + "-scan"}
                 task={task}
                 call={call}
                 act={act}
