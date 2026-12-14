@@ -271,9 +271,11 @@ async fn save_plan_inner(
 }
 
 #[derive(sqlx::FromRow)]
-struct PlanRow {
+pub(super) struct PlanRow {
+    #[sqlx(rename = "plan_rule_id")]
     rule_id: Uuid,
     mode: String,
+    #[sqlx(rename = "plan_status")]
     status: String,
     plan_hash: String,
     plan_json: serde_json::Value,
@@ -281,7 +283,7 @@ struct PlanRow {
 
 pub async fn get_plan(pool: &PgPool, id: Uuid) -> Result<Option<(Uuid, OrganizerPlan)>> {
     let Some(row) = sqlx::query_as::<_, PlanRow>(
-        "SELECT rule_id,mode,status,plan_hash,plan_json FROM organizer_runs WHERE id=$1",
+        "SELECT rule_id AS plan_rule_id,mode,status AS plan_status,plan_hash,plan_json FROM organizer_runs WHERE id=$1",
     )
     .bind(id)
     .fetch_optional(pool)
@@ -289,6 +291,10 @@ pub async fn get_plan(pool: &PgPool, id: Uuid) -> Result<Option<(Uuid, Organizer
     else {
         return Ok(None);
     };
+    restore_plan(row).map(Some)
+}
+
+pub(super) fn restore_plan(row: PlanRow) -> Result<(Uuid, OrganizerPlan)> {
     if row.mode.parse::<OrganizerRunMode>()? != OrganizerRunMode::DryRun
         || row.status.parse::<OrganizerRunStatus>()? != OrganizerRunStatus::Planned
     {
@@ -304,7 +310,7 @@ pub async fn get_plan(pool: &PgPool, id: Uuid) -> Result<Option<(Uuid, Organizer
     {
         return Err(DbError::invariant("organizer plan binding mismatch"));
     }
-    Ok(Some((row.rule_id, plan)))
+    Ok((row.rule_id, plan))
 }
 
 /// Capture preferences inside the final journal transaction, after acquiring

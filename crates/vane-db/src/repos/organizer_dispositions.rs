@@ -34,19 +34,7 @@ pub async fn get(pool: &PgPool, id: Uuid) -> Result<Option<ExecutionDisposition>
     let stored = super::organizer_executions::get(pool, id)
         .await?
         .ok_or_else(|| DbError::invariant("disposition execution missing"))?;
-    let snapshot: DispositionSnapshot = serde_json::from_value(value)?;
-    if snapshot.expected_revision != expected
-        || snapshot.closed_revision != closed
-        || snapshot.journal_hash != hash
-    {
-        return Err(DbError::invariant("disposition row mismatch"));
-    }
-    let disposition = ExecutionDisposition::restore(
-        &stored.journal,
-        stored.environment,
-        stored.revision,
-        snapshot,
-    )?;
+    let disposition = restore(&stored, expected, closed, &hash, value)?;
     let audited: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM organizer_execution_checkpoints WHERE execution_id=$1 AND revision=$2 AND state_hash=$4 AND status=$5) AND EXISTS(SELECT 1 FROM organizer_execution_checkpoints WHERE execution_id=$1 AND revision=$3 AND state_hash=$4 AND status=$5 AND detail_json=$6)")
         .bind(id).bind(expected).bind(closed).bind(&hash)
         .bind(stored.journal.snapshot().status.as_str())
@@ -56,6 +44,28 @@ pub async fn get(pool: &PgPool, id: Uuid) -> Result<Option<ExecutionDisposition>
         return Err(DbError::invariant("disposition audit mismatch"));
     }
     Ok(Some(disposition))
+}
+
+pub(super) fn restore(
+    stored: &super::organizer_executions::StoredExecution,
+    expected: i64,
+    closed: i64,
+    hash: &str,
+    value: serde_json::Value,
+) -> Result<ExecutionDisposition, DbError> {
+    let snapshot: DispositionSnapshot = serde_json::from_value(value)?;
+    if snapshot.expected_revision != expected
+        || snapshot.closed_revision != closed
+        || snapshot.journal_hash != hash
+    {
+        return Err(DbError::invariant("disposition row mismatch"));
+    }
+    Ok(ExecutionDisposition::restore(
+        &stored.journal,
+        stored.environment,
+        stored.revision,
+        snapshot,
+    )?)
 }
 
 /// The caller holds the organizer, root registry and claimed task session locks.

@@ -826,6 +826,16 @@ async fn execution_view(
     let id = Uuid::parse_str(&s.execution_id)
         .map_err(|_| ApiError::internal("invalid execution identity"))?;
     let disposition = vane_db::repos::organizer_dispositions::get(&app.pool, id).await?;
+    execution_json(app, stored, rule_active, disposition)
+}
+
+fn execution_json(
+    app: &App,
+    stored: &vane_db::repos::organizer_executions::StoredExecution,
+    rule_active: bool,
+    disposition: Option<vane_organizer::ExecutionDisposition>,
+) -> ApiResult<Value> {
+    let s = stored.journal.snapshot();
     Ok(
         json!({"execution_id":s.execution_id,"preview_run_id":s.preview_run_id,"rule_id":s.rule_id,
         "status":s.status.as_str(),"environment":stored.environment.as_str(),"revision":stored.revision.to_string(),
@@ -1201,12 +1211,17 @@ pub(super) async fn execution_list(
     State(state): State<Arc<AdminState>>,
     Query(query): Query<ExecutionList>,
 ) -> ApiResult<Json<Value>> {
-    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM organizer_executions WHERE rule_id=$1 ORDER BY created_at DESC,id DESC LIMIT 50").bind(query.rule_id).fetch_all(&state.app.pool).await.map_err(DbError::from)?;
-    let mut executions = Vec::new();
-    for id in ids {
-        if let Some(stored) = vane_db::repos::organizer_executions::get(&state.app.pool, id).await?
-        {
-            executions.push(execution_view(&state.app, &stored).await?);
+    let app = &state.app;
+    let rows = vane_db::repos::organizer_executions::history(&app.pool, query.rule_id).await?;
+    let mut executions = Vec::with_capacity(rows.len());
+    if !rows.is_empty() {
+        let rule_active = repo::get(&app.pool, query.rule_id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("rule"))?
+            .rule()?
+            .runnable();
+        for (stored, disposition) in rows {
+            executions.push(execution_json(app, &stored, rule_active, disposition)?);
         }
     }
     Ok(Json(json!({"executions":executions})))

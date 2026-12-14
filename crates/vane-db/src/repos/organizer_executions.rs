@@ -31,6 +31,10 @@ async fn validated(pool: &PgPool, row: Row) -> Result<StoredExecution> {
     let (rule, plan) = super::organizer::get_plan(pool, row.preview_run_id)
         .await?
         .ok_or_else(|| DbError::invariant("execution preview disappeared"))?;
+    restore(row, rule, plan)
+}
+
+fn restore(row: Row, rule: Uuid, plan: OrganizerPlan) -> Result<StoredExecution> {
     let snapshot: ExecutionSnapshot = serde_json::from_value(row.state_json)?;
     if snapshot.execution_id != row.id.to_string()
         || snapshot.preview_run_id != row.preview_run_id.to_string()
@@ -53,6 +57,71 @@ async fn validated(pool: &PgPool, row: Row) -> Result<StoredExecution> {
         cancel_requested: row.cancel_requested,
     })
 }
+#[derive(sqlx::FromRow)]
+struct HistoryRow {
+    #[sqlx(flatten)]
+    execution: Row,
+    #[sqlx(flatten)]
+    plan: super::organizer::PlanRow,
+    closure: Option<ClosureRow>,
+}
+
+type ClosureRow = (
+    i64,
+    i64,
+    String,
+    serde_json::Value,
+    Option<serde_json::Value>,
+);
+
+/// Read each journal, its preview and any closure at the same snapshot.
+pub async fn history(
+    pool: &PgPool,
+    rule: Uuid,
+) -> Result<
+    Vec<(
+        StoredExecution,
+        Option<vane_organizer::ExecutionDisposition>,
+    )>,
+> {
+    let rows=sqlx::query_as::<_,HistoryRow>(
+        "SELECT e.id,e.preview_run_id,e.rule_id,e.status,e.environment,e.cancel_requested,
+                e.revision,e.state_hash,e.state_json,
+                p.rule_id AS plan_rule_id,p.mode,p.status AS plan_status,p.plan_hash,p.plan_json,
+                CASE WHEN d.execution_id IS NOT NULL THEN
+                    ROW(d.expected_revision,d.closed_revision,d.journal_hash,d.disposition,
+                        (SELECT final.detail_json FROM organizer_execution_checkpoints prior
+                         JOIN organizer_execution_checkpoints final ON final.execution_id=prior.execution_id
+                         WHERE prior.execution_id=e.id AND prior.revision=d.expected_revision
+                           AND final.revision=d.closed_revision AND prior.state_hash=d.journal_hash
+                           AND final.state_hash=d.journal_hash AND prior.status=e.status AND final.status=e.status))
+                END AS closure
+         FROM organizer_executions e
+         LEFT JOIN organizer_runs p ON p.id=e.preview_run_id
+         LEFT JOIN organizer_execution_dispositions d ON d.execution_id=e.id
+         WHERE e.rule_id=$1 ORDER BY e.created_at DESC,e.id DESC LIMIT 50"
+    ).bind(rule).fetch_all(pool).await?;
+    rows.into_iter()
+        .map(|row| {
+            let (plan_rule, plan) = super::organizer::restore_plan(row.plan)?;
+            let stored = restore(row.execution, plan_rule, plan)?;
+            let disposition = match row.closure {
+                None => None,
+                Some((expected, closed, hash, value, detail)) => {
+                    let d = super::organizer_dispositions::restore(
+                        &stored, expected, closed, &hash, value,
+                    )?;
+                    if detail != Some(serde_json::json!({"disposition":d.snapshot()})) {
+                        return Err(DbError::invariant("disposition audit mismatch"));
+                    }
+                    Some(d)
+                }
+            };
+            Ok((stored, disposition))
+        })
+        .collect()
+}
+
 pub async fn get(pool: &PgPool, id: Uuid) -> Result<Option<StoredExecution>> {
     let Some(row)=sqlx::query_as::<_,Row>("SELECT id,preview_run_id,rule_id,status,environment,cancel_requested,revision,state_hash,state_json FROM organizer_executions WHERE id=$1").bind(id).fetch_optional(pool).await? else {return Ok(None)};
     Ok(Some(validated(pool, row).await?))
