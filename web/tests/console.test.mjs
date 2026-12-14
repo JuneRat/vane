@@ -1225,6 +1225,11 @@ test("organizer pipeline steps can be added reordered disabled deleted and reset
   assert.equal(requests[2].config.folder_pipeline.steps.length, 4);
   assert.equal(requests[2].config.cleanup_mode, "DELETE");
   assert.equal(requests[2].config.folder_fallback_to_directory, true);
+  await editor.getByRole("button", { name: "番号多版本", exact: true }).click();
+  await editor.getByRole("button", { name: "样本即时试跑", exact: true }).click();
+  await editor.getByText("ABP-123-C.mp4", { exact: true }).waitFor();
+  assert.equal(requests[3].config.filename_pipeline.steps.at(-1).name, "分隔版本");
+  assert.equal(requests[3].config.cleanup_mode, "DELETE");
 });
 
 test("organizer KEEP execution confirms only selected items, persists cancel, resumes explicitly and shows audit", async (t) => {

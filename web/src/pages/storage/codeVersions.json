@@ -1,0 +1,188 @@
+{
+  "folder_pipeline": {
+    "input": "VIDEO_STEM",
+    "steps": [
+      {
+        "name": "去广告域名",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "(?i)[a-z0-9.-]+\\.com@",
+          "replacement": "",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
+        "name": "转大写",
+        "enabled": true,
+        "operation": {
+          "kind": "UPPERCASE"
+        }
+      },
+      {
+        "name": "统一分隔符",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "[-_. ]+",
+          "replacement": "-",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
+        "name": "提取番号",
+        "enabled": true,
+        "operation": {
+          "kind": "EXTRACT",
+          "pattern": "^([A-Z]{2,8}-[0-9]{2,6})(?:-|$)",
+          "replacement": "${1}"
+        }
+      }
+    ]
+  },
+  "filename_pipeline": {
+    "input": "MATCHED_SOURCE",
+    "steps": [
+      {
+        "name": "去广告域名",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "(?i)[a-z0-9.-]+\\.com@",
+          "replacement": "",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
+        "name": "转大写",
+        "enabled": true,
+        "operation": {
+          "kind": "UPPERCASE"
+        }
+      },
+      {
+        "name": "统一分隔符",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "[-_. ]+",
+          "replacement": "-",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
+        "name": "统一分辨率",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "-2160P\\b",
+          "replacement": "-4K",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
+        "name": "统一中文字幕",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "-(?:CHINESE|CH)\\b",
+          "replacement": "-C",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
+        "name": "分解组合标签",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "-UC\\b",
+          "replacement": "-U-C",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
+        "name": "统一分片",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "-(?:CD|PT|PART|DISC|DISK)-?0*([1-9][0-9]?)$",
+          "replacement": "-cd${1}",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
+        "name": "按标签归组并去重",
+        "enabled": true,
+        "operation": {
+          "kind": "EXTRACT",
+          "pattern": "^([A-Z]{2,8}-[0-9]{2,6})(?:-(4K)|-(LTX)|-(U)|-(C)|-(VR)|-ORIGINAL)*(-cd[1-9][0-9]?)?$",
+          "replacement": "${1}-${2}-${3}-${4}-${5}-${6}${7}"
+        }
+      },
+      {
+        "name": "合并空位",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "-{2,}",
+          "replacement": "-",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
+        "name": "去空后缀",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "-$",
+          "replacement": "",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
+        "name": "优先 LTX",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "-LTX-U\\b",
+          "replacement": "-LTX",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
+        "name": "合并 UC",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "-U-C\\b",
+          "replacement": "-UC",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
+        "name": "分隔版本",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "^([A-Z]{2,8}-[0-9]{2,6})-([A-Z4])",
+          "replacement": "${1} - ${2}",
+          "replace_all": true,
+          "require_match": false
+        }
+      }
+    ]
+  },
+  "folder_fallback_to_directory": true
+}

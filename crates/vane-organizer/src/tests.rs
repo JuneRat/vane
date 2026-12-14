@@ -809,3 +809,55 @@ fn full_work_budget_and_shared_root_subtitles_are_bounded_and_fail_closed() {
             .all(|i| i.status() == ItemStatus::SkipPlanConflict && i.files().is_empty())
     );
 }
+
+#[test]
+fn web_code_versions_preserves_plain_original_and_groups_tags() {
+    let config: OrganizerRuleConfig = serde_json::from_str(include_str!(
+        "../../../web/src/pages/storage/codeVersions.json"
+    ))
+    .unwrap();
+    let p = plan(
+        &[
+            ("SSIS-001", 0),
+            ("SSIS-001/ssis-001 - Original.mp4", BIG),
+            ("SSIS-001/SSIS-001-c-u-vr.mp4", BIG),
+            ("SSIS-001/SSIS-001-UC-LTX-2160p-C-part01.mkv", BIG),
+            ("SSIS-001/SSIS-001-UC-LTX-2160p-C-part01.zh.srt", 100),
+            ("SSIS-001/SSIS-001-cd2.mp4", BIG),
+        ],
+        config.clone(),
+    );
+    let item = &p.items()[0];
+    assert_eq!(item.status(), ItemStatus::Ready);
+    let mut names = item
+        .files()
+        .iter()
+        .map(|f| f.target_name())
+        .collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "SSIS-001 - 4K-LTX-C-cd1.mkv",
+            "SSIS-001 - 4K-LTX-C-cd1.zh.srt",
+            "SSIS-001 - UC-VR.mp4",
+            "SSIS-001-cd2.mp4",
+            "SSIS-001.mp4"
+        ]
+    );
+    for name in ["SSIS-001-unknown.mp4", "SSIS-001-cd1-cd2.mp4"] {
+        assert_ne!(
+            plan(&[(name, BIG)], config.clone()).items()[0].status(),
+            ItemStatus::Ready
+        );
+    }
+    let duplicate = plan(
+        &[
+            ("SSIS-001", 0),
+            ("SSIS-001/SSIS-001.mp4", BIG),
+            ("SSIS-001/SSIS-001-Original.mkv", BIG),
+        ],
+        config,
+    );
+    assert_ne!(duplicate.items()[0].status(), ItemStatus::Ready);
+}
