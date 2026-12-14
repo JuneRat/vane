@@ -286,7 +286,9 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     await go(page, "activity/files?task_id=" + taskId);
     await page.getByText("BrowserMovie.mkv", { exact: true }).waitFor();
     await page.getByText("BrowserMovie.mkv", { exact: true }).click();
-    await page.getByRole("dialog").getByText("9007199254740993", { exact: true }).waitFor();
+    const fileDialog = page.getByRole("dialog");
+    await fileDialog.getByText("网盘文件技术详情", { exact: true }).click();
+    await fileDialog.getByText("9007199254740993", { exact: true }).waitFor();
     const restored = page.waitForResponse(
       (response) =>
         new URL(response.url()).pathname === "/api/v1/session" &&
