@@ -714,11 +714,19 @@ test("task diagnostics keep event review visible and only load playback stats on
 
 test("settings omit empty proxy panel and reveal individual maintenance instructions", async (t) => {
   const page = await consolePage(t, { viewport: { width: 390, height: 844 } });
-  await go(page, "settings/nodes");
+  await go(page, "settings/notifications");
+  const nav = page.getByRole("navigation", { name: "系统设置导航" });
+  const nodes = nav.getByRole("button", { name: "服务与代理节点" });
+  await nav.getByText("运维工具").waitFor();
+  assert.equal(await nodes.isVisible(), false);
+  await nav.getByText("运维工具").click();
+  await nodes.click();
+  await page.waitForURL("**/#/settings/nodes");
   await page.getByText("活跃代理", { exact: true }).waitFor();
   await page.getByText("活跃代理", { exact: true }).locator("..").getByText("0", { exact: true }).waitFor();
   assert.equal(await page.getByRole("heading", { name: "活跃代理节点" }).count(), 0);
   await go(page, "settings/reference");
+  await nav.getByRole("button", { name: "运维与备份参考" }).waitFor();
   await page.getByText("隔离恢复演练", { exact: true }).click();
   await page.getByText(/python3 deploy.*drill/).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
@@ -1007,7 +1015,7 @@ test("all workspaces and storage destinations fit 390px and 1440px in light and 
       for (const route of routes) {
         await go(page, route);
         await page.waitForTimeout(120);
-        if (route === "tasks" || route === "tasks/new") {
+        if (route === "tasks" || route === "tasks/new" || route === "settings/notifications") {
           await page.screenshot({ path: new URL(`../../target/web-console-review/${route.replace("/", "-")}-${width}-${theme}.png`, import.meta.url).pathname, fullPage: true, animations: "disabled" });
         }
         assert.equal(
@@ -1596,6 +1604,7 @@ test("unknown directory reviews clear old modes, preserve cancellation and requi
 
 test("resource limits preserve decimals and drafts, publish versions and show bounded capacity on mobile", async (t) => {
   let policy = policySettings();
+  policy.effect.proxies = [{ node_id: "edge-a", applied: false }, { node_id: "edge-b", applied: true }];
   const writes = [];
   const resets = [];
   const page = await consolePage(t, { viewport: { width: 390, height: 844 }, handle: req => {
@@ -1614,10 +1623,26 @@ test("resource limits preserve decimals and drafts, publish versions and show bo
   } });
   await go(page, "settings/resources");
   await page.getByText("本机策略已生效", { exact: true }).waitFor();
+  await page.getByText("edge-a 待确认").waitFor();
+  assert.equal(await page.getByText("edge-b 已同步").isVisible(), false);
+  const revision = page.getByText(/^修订 r/);
+  assert.equal(await revision.isVisible(), false);
+  await page.getByText("同步详情", { exact: true }).click();
+  await revision.waitFor();
+  await page.getByText("edge-b 已同步").waitFor();
+  await page.getByText("同步详情", { exact: true }).click();
   await page.locator("summary").filter({ hasText: "调整限流与并发" }).click();
+  assert.equal(await page.getByRole("spinbutton").count(), 2);
+  const rates = page.getByText("各类网盘请求频率", { exact: true });
+  await rates.click();
   const rate = page.getByRole("spinbutton", { name: "扫码、授权轮询、凭据刷新（次/秒）" });
   await rate.fill(""); assert.equal(await rate.inputValue(), "");
+  await rates.click();
+  await page.getByRole("button", { name: "保存限流与容量", exact: true }).click();
+  await rate.waitFor();
+  assert.equal(writes.length, 0);
   await rate.fill("0.25");
+  await page.getByText("整理队列与等待时间", { exact: true }).click();
   await page.getByRole("spinbutton", { name: "整理等待队列上限" }).fill("0");
   await page.getByRole("button", { name: "保存限流与容量", exact: true }).click();
   await page.getByText("网盘限流与后台容量已保存", { exact: true }).waitFor();

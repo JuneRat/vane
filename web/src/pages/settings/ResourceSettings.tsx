@@ -7,25 +7,37 @@ import { confirmAction } from "../../components/ui/ConfirmDialog";
 import { PolicySyncBanner, usePoliciesQuery, type Policies } from "./PolicySettings";
 import type { Call } from "../../api";
 
-const fields = [
+const sharedLimits = [
   ["cloud_qps", "全部网盘请求上限（次/秒）", 0.01, 100, 0.01],
   ["playback_reserve", "播放预留比例（0.35–0.90）", 0.35, 0.9, 0.01],
+] as const;
+const requestRates = [
   ["read_qps", "列表、详情、资料查询（次/秒）", 0.01, 100, 0.01],
   ["downurl_qps", "获取直链（次/秒）", 0.01, 100, 0.01],
   ["write_qps", "移动、改名、云下载写入（次/秒）", 0.01, 100, 0.01],
   ["auth_qps", "扫码、授权轮询、凭据刷新（次/秒）", 0.01, 100, 0.01],
   ["event_qps", "事件与当前位置查询（次/秒）", 0.01, 100, 0.01],
   ["content_qps", "附属文件下载（次/秒）", 0.01, 100, 0.01],
+] as const;
+const concurrency = [
   ["cloud_background_in_flight", "后台网盘在途请求上限", 1, 16, 1],
   ["cloud_playback_in_flight", "播放网盘在途请求上限", 1, 16, 1],
   ["sync_running", "同步并发上限", 1, 16, 1],
   ["organizer_running", "整理并发上限", 1, 16, 1],
-  ["organizer_unfinished", "未结束整理记录上限", 1, 1024, 1],
-  ["organizer_waiting", "整理等待队列上限", 0, 64, 1],
-  ["organizer_wait_secs", "整理最长等待（秒）", 1, 30, 1],
   ["prewarm_running", "预热并发上限", 1, 16, 1],
   ["refresh_running", "刷库并发上限", 1, 16, 1],
 ] as const;
+const queueLimits = [
+  ["organizer_unfinished", "未结束整理记录上限", 1, 1024, 1],
+  ["organizer_waiting", "整理等待队列上限", 0, 64, 1],
+  ["organizer_wait_secs", "整理最长等待（秒）", 1, 30, 1],
+] as const;
+const groups = [
+  { title: "各类网盘请求频率", fields: requestRates },
+  { title: "同时运行的请求和任务", fields: concurrency },
+  { title: "整理队列与等待时间", fields: queueLimits },
+];
+const fields = [...sharedLimits, ...groups.map(group => group.fields).flat()];
 export type Resources = Record<(typeof fields)[number][0], number>;
 type LaneUsage = { running: number; waiting: number; limit: number; waiting_limit: number; closed: boolean };
 export type ResourceUsage = Record<"sync" | "organizer" | "prewarm" | "refresh", LaneUsage>;
@@ -48,6 +60,12 @@ function ResourceEditor({ data, call, reload }: { data: Policies; call: Call; re
     const lane = usage?.[key];
     return lane && (lane.running > 0 || lane.waiting > 0 || lane.closed);
   });
+  const inputs = (items: readonly (typeof fields)[number][]) => (
+    <FieldGrid>{items.map(([key, label, min, max, step]) => <Field key={key}>
+      <span>{label}</span>
+      <Input aria-label={label} required disabled={busy} type="number" min={min} max={max} step={step} value={draft.value.values[key]} onChange={(event) => draft.set({ ...draft.value, values: { ...draft.value.values, [key]: event.target.value } })} />
+    </Field>)}</FieldGrid>
+  );
   return <>
     <Card title="网盘请求与后台容量">
       <details className="space-y-4">
@@ -56,7 +74,11 @@ function ResourceEditor({ data, call, reload }: { data: Policies; call: Call; re
           {draft.dirty && " · 未保存"}
         </summary>
         <p className="text-xs text-muted">当前使用{data.resources.source === "database" ? "自定义配置" : "启动配置"}。所有账号共享上限，各账号限额同时生效。修改仅影响后续请求，不限制播放器直连流量。</p>
-      <form className="space-y-4" onSubmit={(event) => {
+      <form className="space-y-4" onInvalid={event => {
+        if (!(event.target instanceof HTMLInputElement)) return;
+        const section = event.target.closest("details");
+        if (section) section.open = true;
+      }} onSubmit={(event) => {
         event.preventDefault();
         void act(async () => {
           const values = {} as Resources;
@@ -68,11 +90,18 @@ function ResourceEditor({ data, call, reload }: { data: Policies; call: Call; re
           reset(await call<Policies>("/api/v1/settings/policies/resources", "PUT", { expected_version: draft.value.version, value: values }));
         }, "网盘限流与后台容量已保存");
       }}>
-        <FieldGrid>{fields.map(([key, label, min, max, step]) => <Field key={key}>
-          <span>{label}</span>
-          <Input aria-label={label} required disabled={busy} type="number" min={min} max={max} step={step} value={draft.value.values[key]} onChange={(event) => draft.set({ ...draft.value, values: { ...draft.value.values, [key]: event.target.value } })} />
-        </Field>)}</FieldGrid>
-        <p className="text-xs text-muted">整理请求先等待容量，满额或超时会明确拒绝。等待期间尚未受理，重启后需重新提交；已创建的执行记录保留，云端写入仍需显式恢复。</p>
+        {inputs(sharedLimits)}
+        {groups.map(group => (
+          <details key={group.title} className="space-y-3 border-t border-line">
+            <summary className="cursor-pointer py-3 text-sm font-medium">
+              {group.title}
+            </summary>
+            {inputs(group.fields)}
+            {group.fields === queueLimits && (
+              <p className="text-xs text-muted">队列已满或等待超时会拒绝请求。等待中的请求在重启后需重新提交，已创建的执行记录会保留，云端写入仍需手动恢复。</p>
+            )}
+          </details>
+        ))}
         <div className="flex flex-wrap justify-end gap-2">
           {data.resources.source === "database" && <Button type="button" variant="secondary" disabled={busy} onClick={() => void act(async () => {
             if (!(await confirmAction("恢复启动配置将删除这组数据库覆盖，并立即使用当前加载的启动配置。"))) return "";

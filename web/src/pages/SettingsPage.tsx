@@ -30,6 +30,9 @@ const navItems = [
   { id: "notifications", label: "通知告警", icon: Bell },
   { id: "retention", label: "历史保留", icon: Clock },
   { id: "diagnostics", label: "部署自检", icon: Stethoscope },
+] as const;
+
+const tools = [
   { id: "resources", label: "限流与后台容量", icon: Cpu },
   { id: "webhook", label: "定点入库联调", icon: Webhook },
   { id: "nodes", label: "服务与代理节点", icon: Cpu },
@@ -55,37 +58,47 @@ export function SettingsPage() {
     seconds,
   );
 
+  function renderItem(item: (typeof navItems)[number] | (typeof tools)[number]) {
+    const Icon = item.icon;
+    const active = tab === item.id;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        aria-current={active ? "page" : undefined}
+        onClick={() =>
+          navigate(
+            `settings/${item.id}`,
+            Object.fromEntries(route.query),
+          )
+        }
+        className={`inline-flex min-h-10 min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-2 py-2 text-left text-sm font-medium transition-colors ${
+          active
+            ? "bg-accent-soft font-semibold text-accent"
+            : "text-muted hover:bg-subtle/60 hover:text-ink"
+        }`}
+      >
+        <Icon size={15} className={active ? "text-accent" : "text-muted"} />
+        <span>{item.label}</span>
+      </button>
+    );
+  }
+
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-[200px_minmax(0,1fr)]">
       <nav
         aria-label="系统设置导航"
-        className="grid grid-cols-2 content-start gap-1 sm:grid-cols-3 lg:grid-cols-1"
+        className="grid grid-cols-3 content-start gap-1 lg:grid-cols-1"
       >
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const active = tab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              aria-current={active ? "page" : undefined}
-              onClick={() =>
-                navigate(
-                  `settings/${item.id}`,
-                  Object.fromEntries(route.query),
-                )
-              }
-              className={`inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm font-medium transition-colors ${
-                active
-                  ? "bg-accent-soft font-semibold text-accent"
-                  : "text-muted hover:bg-subtle/60 hover:text-ink"
-              }`}
-            >
-              <Icon size={15} className={active ? "text-accent" : "text-muted"} />
-              <span>{item.label}</span>
-            </button>
-          );
-        })}
+        {navItems.map(renderItem)}
+        <details key={tab} open={tools.some(item => item.id === tab)} className="col-span-full">
+          <summary className="cursor-pointer rounded-lg px-2.5 py-2 text-sm font-medium text-secondary hover:bg-subtle">
+            运维工具
+          </summary>
+          <div className="grid grid-cols-2 gap-1 lg:grid-cols-1">
+            {tools.map(renderItem)}
+          </div>
+        </details>
       </nav>
 
       <div className="min-w-0 space-y-5">
@@ -305,8 +318,8 @@ function Reference() {
   return (
     <Card
       flush
-      title="环境变量与备份运维参考"
-      description="在控制台保存的日常策略（数据库覆盖）优先于启动配置；点击「恢复静态配置」可回到环境变量或 TOML 默认值"
+      title="运维与备份参考"
+      description="控制台保存的策略优先于启动配置。恢复默认值前，请先核对启动参数。"
     >
       <div className="divide-y divide-line">
         {rows.map(([label, content]) => (
