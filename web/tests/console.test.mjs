@@ -1055,6 +1055,27 @@ const organizerPlan = {
   ],
 };
 
+test("new organizer rules summarize defaults and keep management separate", async (t) => {
+  const page = await consolePage(t, {
+    viewport: { width: 390, height: 844 },
+    extra: { "/api/v1/organizer/rules": { rules: [organizerRule], write_enabled: false } },
+  });
+  await go(page, "storage/organizer");
+  await page.getByText("管理规则", { exact: true }).waitFor();
+  const retire = page.getByRole("button", { name: "退役规则", exact: true });
+  assert.equal(await retire.isVisible(), false);
+  await page.getByText("管理规则", { exact: true }).click();
+  await retire.waitFor();
+  await page.getByRole("button", { name: "新增规则", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "新增收件箱规则" });
+  const summary = editor.getByText("视频筛选 · 100 MiB · 保留杂项", { exact: true });
+  await summary.waitFor();
+  assert.equal(await editor.getByLabel("最小主视频大小").isVisible(), false);
+  await summary.click();
+  await editor.getByLabel("最小主视频大小").selectOption({ label: "50 MiB" });
+  await editor.getByText("视频筛选 · 50 MiB · 保留杂项", { exact: true }).waitFor();
+});
+
 test("organizer draft preview is local, invalidates stale results, saves validated transport and keeps cloud execution disabled", async (t) => {
   const requests = [];
   const page = await consolePage(t, {
@@ -1102,6 +1123,12 @@ test("organizer draft preview is local, invalidates stale results, saves validat
   assert.equal("preserve_suffixes" in requests[1].body.config, false);
   await page.getByRole("button", { name: "预演整理计划" }).click();
   await page.getByRole("heading", { name: "预演整理计划" }).waitFor();
+  const panel = page.getByRole("region", { name: "预演结果" });
+  await page.locator('[aria-label="预演结果"]:focus').waitFor();
+  assert.equal(await panel.getByText("命名候选", { exact: true }).count(), 0);
+  assert.equal(await panel.getByText(/计划 ID：/).isVisible(), false);
+  await panel.getByText("计划标识").click();
+  await panel.getByText(/计划 ID：/).waitFor();
   const selection = page.getByLabel("选择 ABP-123-ch", { exact: true });
   await selection.check();
   assert.equal(await page.getByLabel("选择 MUKD-586.mp4").isDisabled(), true);
@@ -1126,7 +1153,7 @@ test("organizer editor and populated plan fit mobile and desktop themes under CS
       await page.getByRole("button", { name: "预演整理计划" }).click();
       await page.getByRole("heading", { name: "预演整理计划" }).waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-      await page.screenshot({ path: new URL(`../../target/web-console-review/organizer-${width}-${theme}.png`, import.meta.url).pathname, fullPage: true, animations: "disabled" });
+      await page.screenshot({ path: new URL(`../../target/web-console-review/organizer-${width}-${theme}.png`, import.meta.url).pathname, fullPage: false, animations: "disabled" });
       await page.getByRole("button", { name: "编辑", exact: true }).click();
       const editor = page.getByRole("dialog", { name: "编辑收件箱规则" });
       await editor.waitFor();
@@ -1416,7 +1443,7 @@ test("retired rule history keeps execution access and disables editing planning 
   await page.getByText("已退役",{exact:true}).waitFor();
   assert.equal(await page.getByRole("button",{name:"编辑",exact:true}).isDisabled(),true);
   assert.equal(await page.getByRole("button",{name:"预演整理计划",exact:true}).isDisabled(),true);
-  assert.equal(await page.getByRole("button",{name:"退役规则",exact:true}).isDisabled(),true);
+  assert.equal(await page.getByRole("button",{name:"退役规则",exact:true}).count(),0);
   assert.equal(await page.getByRole("button",{name:"启用规则",exact:true}).count(),0);
   assert.equal(await page.getByRole("button",{name:"执行记录",exact:true}).isEnabled(),true);
   await page.screenshot({path:new URL("../../target/web-console-review/lifecycle-retired-rule.png",import.meta.url).pathname,fullPage:true,animations:"disabled"});

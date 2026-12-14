@@ -1,4 +1,9 @@
-export type CleanupMode = "KEEP" | "DELETE" | "MOVE_TO_TRASH_DIR";
+export const cleanupLabels = {
+  KEEP: "保留杂项",
+  MOVE_TO_TRASH_DIR: "移到杂项回收目录",
+  DELETE: "云端删除（待实测）",
+} as const;
+export type CleanupMode = keyof typeof cleanupLabels;
 export type NamingInput = "VIDEO_STEM" | "DIRECTORY_NAME" | "MATCHED_SOURCE" | "FOLDER_NAME";
 export type RenameOperation =
   | { kind: "REPLACE"; pattern: string; replacement: string; replace_all: boolean; require_match: boolean }

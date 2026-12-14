@@ -11,6 +11,11 @@ export function OrganizerNamingView({ plan, busy, onNaming, onDirtyChange }: { p
   useEffect(() => { onDirtyChange(!!Object.keys(draft).length); }, [draft, onDirtyChange]);
   const unavailable = busy || !!plan.execution || !!plan.superseded_by;
   const apply = async (retry: boolean) => { setError(""); try { await onNaming(Object.values(draft), retry); dirty.current = false; setDraft({}); } catch (e) { setError(e instanceof Error ? e.message : "命名修改失败"); } };
+  if (!plan.naming_groups?.length && !plan.ai_fallback_enabled) {
+    return plan.superseded_by
+      ? <p className="text-xs text-warn">此计划已被修改替代，请读取最近计划。</p>
+      : null;
+  }
   return <div className="space-y-3 rounded-lg border border-line p-3" aria-label="命名候选编辑">
     <p className="text-sm font-medium text-ink">命名候选</p>
     {plan.superseded_by && <p className="text-xs text-warn">此计划已被修改替代，请读取最近计划。</p>}

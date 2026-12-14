@@ -7,7 +7,7 @@ import { Drawer } from "../../components/ui/Drawer";
 import { Field, FieldGrid, Input, Select, Switch, Textarea } from "../../components/ui/FormControls";
 import { useRulePreview } from "../../hooks/useRulePreview";
 import { confirmDiscard, useUnsavedChanges } from "../../hooks/useUnsavedChanges";
-import { defaultOrganizerConfig, organizerSamples, type OrganizerConfig, type OrganizerDraft, type OrganizerPlan, type OrganizerRule } from "./organizer";
+import { cleanupLabels, defaultOrganizerConfig, organizerSamples, type OrganizerConfig, type OrganizerDraft, type OrganizerPlan, type OrganizerRule } from "./organizer";
 import { OrganizerNamingProfile } from "./OrganizerNamingProfile";
 import { OrganizerPlanView } from "./OrganizerPlanView";
 import { RenamePipelineEditor } from "./RenamePipelineEditor";
@@ -63,30 +63,34 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
           {picker === prefix && <DirectoryBrowser accountId={draft.account_id} call={call} onClose={() => setPicker(null)} onSelect={(d) => { setDraft({ ...draft, [`${prefix}_dir_id`]: d.id, [`${prefix}_dir_path`]: d.path }); setPicker(null); }} />}
         </div>;
       })}
-      <h3 className="text-sm font-semibold text-ink">2 · 筛选视频和处理杂项</h3>
-      <FieldGrid>
-        <Field>
-          <span>最小主视频大小</span>
-          <Select value={customSize ? "custom" : draft.config.min_video_bytes}
-            onChange={(event) => {
-              const value = event.target.value;
-              setCustomSize(value === "custom");
-              if (value !== "custom") changeConfig({ min_video_bytes: Number(value) });
-            }}>
-            {sizeChoices.map(({ bytes, label }) => <option key={bytes} value={bytes}>{label}</option>)}
-            <option value="custom">自定义大小</option>
-          </Select>
-        </Field>
-        <Field><span>杂项清理方式</span><Select aria-label="杂项清理方式" value={draft.config.cleanup_mode} onChange={(e) => changeConfig({ cleanup_mode: e.target.value as OrganizerConfig["cleanup_mode"] })}><option value="KEEP">保留杂项</option><option value="MOVE_TO_TRASH_DIR">移到杂项回收目录</option><option value="DELETE">云端删除（待实测）</option></Select></Field>
-      </FieldGrid>
-      {customSize && <Field><span>最小主视频体积（字节）</span>
-        <Input required type="number" min={0} max={1099511627776} value={draft.config.min_video_bytes}
-          onChange={(e) => changeConfig({ min_video_bytes: Number(e.target.value) })} />
-      </Field>}
-      {draft.config.cleanup_mode === "DELETE" && (
-        <p className="text-xs text-danger">执行时会从网盘删除被判为杂项的文件。请在预演中核对清单。</p>
-      )}
-      <h3 className="text-sm font-semibold text-ink">3 · 命名与入库</h3>
+      <details className="space-y-3" open={initial.config.cleanup_mode !== "KEEP" || !sizeChoices.some(choice => choice.bytes === initial.config.min_video_bytes)}>
+        <summary className="cursor-pointer text-sm font-medium text-ink">
+          视频筛选 · {sizeChoices.find(choice => choice.bytes === draft.config.min_video_bytes)?.label ?? `${draft.config.min_video_bytes} 字节`} · {cleanupLabels[draft.config.cleanup_mode]}
+        </summary>
+        <FieldGrid>
+          <Field>
+            <span>最小主视频大小</span>
+            <Select value={customSize ? "custom" : draft.config.min_video_bytes}
+              onChange={(event) => {
+                const value = event.target.value;
+                setCustomSize(value === "custom");
+                if (value !== "custom") changeConfig({ min_video_bytes: Number(value) });
+              }}>
+              {sizeChoices.map(({ bytes, label }) => <option key={bytes} value={bytes}>{label}</option>)}
+              <option value="custom">自定义大小</option>
+            </Select>
+          </Field>
+          <Field><span>杂项清理方式</span><Select aria-label="杂项清理方式" value={draft.config.cleanup_mode} onChange={(e) => changeConfig({ cleanup_mode: e.target.value as OrganizerConfig["cleanup_mode"] })}>{Object.entries(cleanupLabels).map(([mode, label]) => <option key={mode} value={mode}>{label}</option>)}</Select></Field>
+        </FieldGrid>
+        {customSize && <Field><span>最小主视频体积（字节）</span>
+          <Input required type="number" onInvalid={event => event.currentTarget.closest("details")?.setAttribute("open", "")} min={0} max={1099511627776} value={draft.config.min_video_bytes}
+            onChange={(e) => changeConfig({ min_video_bytes: Number(e.target.value) })} />
+        </Field>}
+        {draft.config.cleanup_mode === "DELETE" && (
+          <p className="text-xs text-danger">预演会列出拟删除的杂项。此模式暂不支持执行。</p>
+        )}
+      </details>
+      <h3 className="text-sm font-semibold text-ink">2 · 命名与入库</h3>
       <p className="text-xs text-muted">选择预设会替换当前改名步骤。命名验收方案和 AI 开关保持不变。</p>
         <div className="flex flex-wrap gap-2">
           <Button type="button" size="sm" variant="secondary" onClick={() => {

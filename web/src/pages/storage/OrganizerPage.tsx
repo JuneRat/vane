@@ -11,7 +11,7 @@ import { OrganizerAiSettings } from "./OrganizerAiSettings";
 import { OrganizerEditor } from "./OrganizerEditor";
 import { OrganizerPlanView } from "./OrganizerPlanView";
 import { OrganizerExecutionView } from "./OrganizerExecutionView";
-import { executionStatuses, type OrganizerExecution, type OrganizerPlan, type OrganizerRule, type OrganizerRules } from "./organizer";
+import { cleanupLabels, executionStatuses, type OrganizerExecution, type OrganizerPlan, type OrganizerRule, type OrganizerRules } from "./organizer";
 
 export function OrganizerPage() {
   const { call } = useConsole();
@@ -22,6 +22,12 @@ export function OrganizerPage() {
   const [aiSettings, setAiSettings] = useState(false);
   const [editor, setEditor] = useState<OrganizerRule | "new" | null>(null);
   const [plan, setPlan] = useState<OrganizerPlan | null>(null);
+  const planPanel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!plan?.run_id) return;
+    planPanel.current?.focus({ preventScroll: true });
+    planPanel.current?.scrollIntoView({ block: "start" });
+  }, [plan?.run_id]);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
   const route = useRoute();
@@ -51,26 +57,38 @@ export function OrganizerPage() {
         <p className="text-sm text-muted">{showRetired ? "没有已退役的规则。" : "还没有整理规则。新增规则后可用样本试跑。"}</p>
       )}
       <div className="space-y-3">{rules.data?.rules.map((rule) => <section key={rule.id} className="min-w-0 rounded-lg border border-line p-3">
-        <div className="flex flex-wrap items-start justify-between gap-2"><h3 className="text-sm font-semibold text-ink wrap-anywhere">{rule.name}</h3><Badge>{rule.retired_at ? "已退役" : rule.enabled === false ? "已停用" : rule.config.cleanup_mode}</Badge></div>
+        <div className="flex flex-wrap items-start justify-between gap-2"><h3 className="text-sm font-semibold text-ink wrap-anywhere">{rule.name}</h3><Badge>{rule.retired_at ? "已退役" : rule.enabled === false ? "已停用" : cleanupLabels[rule.config.cleanup_mode]}</Badge></div>
         <p className="mt-1 text-xs text-secondary wrap-anywhere"><code>{rule.source_dir_path}</code> → <code>{rule.target_dir_path}</code></p>
-        {rule.latest_run && <p className="mt-2 text-xs text-muted">最近预演：预演就绪 {rule.latest_run.stats.ready} / {rule.latest_run.stats.items} 项</p>}
+        {rule.latest_run && <p className="mt-2 text-xs text-muted">最近预演就绪 {rule.latest_run.stats.ready} / {rule.latest_run.stats.items} 项</p>}
         <div className="mt-3 flex flex-wrap gap-2">
           <Button size="sm" variant="secondary" disabled={!!busy || !!rule.retired_at} onClick={() => setEditor(rule)}>编辑</Button>
           <Button size="sm" loading={busy === rule.id} disabled={!!busy || !!rule.retired_at || rule.enabled === false} onClick={() => void work(rule.id, async (signal) => { setPlan(null); const result = await call<OrganizerPlan>(`/api/v1/organizer/rules/${rule.id}/plan`, "POST", undefined, signal); if (!signal.aborted) setPlan(result); await rules.reload(); })}>预演整理计划</Button>
           {rule.latest_run && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void work(rule.id, async (signal) => { setPlan(null); const result = await call<OrganizerPlan>(`/api/v1/organizer/runs/${rule.latest_run!.run_id}`, "GET", undefined, signal); if (!signal.aborted) setPlan(result); })}>查看最近计划</Button>}
           <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setHistoryRule(rule.id)}>执行记录</Button>
-          {!rule.retired_at && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void work(rule.id, async (signal) => { await call(`/api/v1/organizer/rules/${rule.id}`, "PATCH", {enabled: rule.enabled === false}, signal); await rules.reload(); })}>{rule.enabled === false ? "启用规则" : "停用规则"}</Button>}
-          <Button size="sm" variant="ghost" disabled={!!busy || !!rule.retired_at} onClick={async () => { if (!await confirmAction(`永久退役规则“${rule.name}”？保留所有计划、执行与占用依据，不能重新启用。`)) return; void work(rule.id, async (signal) => { await call(`/api/v1/organizer/rules/${rule.id}`, "DELETE", undefined, signal); setPlan(null); await rules.reload(); }); }}>退役规则</Button>
+          {!rule.retired_at && <details className="w-full text-xs text-secondary">
+            <summary className="cursor-pointer py-2">管理规则</summary>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void work(rule.id, async (signal) => { await call(`/api/v1/organizer/rules/${rule.id}`, "PATCH", {enabled: rule.enabled === false}, signal); await rules.reload(); })}>{rule.enabled === false ? "启用规则" : "停用规则"}</Button>
+              <Button size="sm" variant="ghost" disabled={!!busy || !!rule.retired_at} onClick={async () => { if (!await confirmAction(`永久退役规则“${rule.name}”？保留所有计划、执行与占用依据，不能重新启用。`)) return; void work(rule.id, async (signal) => { await call(`/api/v1/organizer/rules/${rule.id}`, "DELETE", undefined, signal); setPlan(null); await rules.reload(); }); }}>退役规则</Button>
+            </div>
+          </details>}
         </div>
       </section>)}</div>
       {showRetired && <div className="flex gap-2 mt-3"><Button variant="ghost" size="sm" disabled={!after} onClick={() => setAfter(null)}>第一页</Button><Button variant="ghost" size="sm" disabled={!rules.data?.next} onClick={() => setAfter(rules.data!.next!)}>下一页</Button></div>}
     </Card>
-    {plan && <Card title="预演整理计划" description="可勾选预演就绪项；满足执行条件后才能确认整理。"><OrganizerPlanView key={plan.plan_hash} plan={plan} selection busy={!!busy} onNaming={async (edits, retry_ai) => { if (pending.current) throw new Error("当前操作尚未完成"); const controller = new AbortController(); pending.current = controller; setBusy("naming"); try { const next = await call<OrganizerPlan>(`/api/v1/organizer/runs/${plan.run_id}/naming`, "POST", {plan_hash: plan.plan_hash, edits, retry_ai}, controller.signal); if (!controller.signal.aborted) setPlan(next); await rules.reload(); } finally { if (!controller.signal.aborted) setBusy(null); pending.current = null; } }} onExecute={async (ids) => {
+    {plan && <div ref={planPanel} tabIndex={-1} role="region" aria-label="预演结果" className="scroll-mt-20">
+      <Card title="预演整理计划" description={rules.data?.rules.find(rule => rule.id === plan.rule_id)?.name}><OrganizerPlanView key={plan.plan_hash} plan={plan} selection busy={!!busy} onNaming={async (edits, retry_ai) => { if (pending.current) throw new Error("当前操作尚未完成"); const controller = new AbortController(); pending.current = controller; setBusy("naming"); try { const next = await call<OrganizerPlan>(`/api/v1/organizer/runs/${plan.run_id}/naming`, "POST", {plan_hash: plan.plan_hash, edits, retry_ai}, controller.signal); if (!controller.signal.aborted) setPlan(next); await rules.reload(); } finally { if (!controller.signal.aborted) setBusy(null); pending.current = null; } }} onExecute={async (ids) => {
       const files = plan.items.filter((i) => ids.includes(i.item_id)).flatMap((i) => i.files);
       const subtitles = files.filter((f) => f.subtitle).length;
       if (!await confirmAction(`执行选中的 ${ids.length} 项整理，移动 ${files.length - subtitles} 个视频、${subtitles} 个字幕并按预演改名？杂项和原目录全部保留。`)) return;
       await work(plan.run_id!, async (signal) => { const result = await call<OrganizerExecution>(`/api/v1/organizer/runs/${plan.run_id}/execute`, "POST", { plan_hash: plan.plan_hash, selected_item_ids: ids }, signal); if (!signal.aborted) { setExecutionId(result.execution_id); setPlan({ ...plan, execution: result }); } });
-    }} /><p className="mt-3 text-[11px] font-mono text-muted wrap-anywhere">计划 ID：{plan.run_id} · 摘要：{plan.plan_hash}</p>{plan.execution && <Button size="sm" variant="ghost" onClick={() => setExecutionId(plan.execution!.execution_id)}>查看此计划的执行</Button>}</Card>}
+    }} />
+      <details className="mt-3 text-xs text-muted">
+        <summary className="cursor-pointer py-2">计划标识</summary>
+        <p className="font-mono wrap-anywhere">计划 ID：{plan.run_id} · 摘要：{plan.plan_hash}</p>
+      </details>
+      {plan.execution && <Button size="sm" variant="ghost" onClick={() => setExecutionId(plan.execution!.execution_id)}>查看此计划的执行</Button>}</Card>
+    </div>}
     {historyRule && <Card title="整理执行历史" description="最近 50 次执行；每份预演只能消费一次。">{history.error && <p role="alert" className="text-xs text-danger">{history.error}</p>}{history.data?.executions.length === 0 && <p className="text-xs text-muted">此规则尚无执行记录。</p>}<div className="flex flex-wrap gap-2">{history.data?.executions.map((e) => <Button key={e.execution_id} variant="secondary" size="sm" onClick={() => setExecutionId(e.execution_id)}>{executionStatuses[e.status]} · {e.execution_id}</Button>)}</div></Card>}
     {executionId && <OrganizerExecutionView key={executionId} id={executionId} call={call} busy={!!busy} work={work} />}
     {editor && <OrganizerEditor key={editor === "new" ? "new" : editor.id} rule={editor === "new" ? undefined : editor} accounts={accounts.data || []} call={call} onClose={() => setEditor(null)} save={async (draft) => { await call(`/api/v1/organizer/rules${editor === "new" ? "" : `/${editor.id}`}`, editor === "new" ? "POST" : "PATCH", draft); setPlan(null); await rules.reload(); }} />}
