@@ -2500,6 +2500,34 @@ test("first scan belongs to a bound task and does not borrow records from anothe
   assert.equal(await scan.getAttribute("href"), "#/tasks/b/sync");
 });
 
+test("overview keeps summary actions alongside alerts and opens filtered run history", async (t) => {
+  const page = await consolePage(t, {
+    viewport: { width: 390, height: 844 },
+    runs: [{ id: "failed", task_id: "a", status: "ABORTED_ERROR", mode: "FULL", run_seq: 1,
+      started_at: "2026-12-08T01:00:00Z", finished_at: "2026-12-08T01:01:00Z", stats: {} }],
+    extra: { "/api/v1/overview": {
+      counts: { tasks_total: "2", pending_deletes: "3", conflict_files: "2", events_needs_review: "1" },
+      alerts: [
+        { kind: "pending_deletes", entity_type: "task", entity_id: "a", entity_name: "电影", count: "3" },
+        { kind: "events_needs_review", entity_type: "task", entity_id: "b", entity_name: "剧集", count: "1" },
+      ],
+    } },
+  });
+  const link = name => page.getByRole("link", { name });
+  assert.equal(await link(/查看冲突/).getAttribute("href"), "#/activity/files?status=CONFLICT_CREATE%2CCONFLICT_MOVE");
+  assert.equal(await link(/查看审批/).getAttribute("href"), "#/activity/approvals?task_id=a");
+  assert.equal(await link(/核对事件/).getAttribute("href"), "#/tasks/b/sync");
+  await page.screenshot({ path: new URL("../../target/web-console-review/overview-actions.png", import.meta.url).pathname, fullPage: true });
+  const filtered = page.waitForResponse(res => res.url().includes("/sync-runs?") && res.url().includes("status=ABORTED_ERROR"));
+  await link(/查看异常中止/).click();
+  const status = page.getByLabel("筛选状态", { exact: true });
+  assert.equal(await status.inputValue(), "ABORTED_ERROR");
+  await filtered;
+
+  await status.selectOption("");
+  assert.equal(await status.inputValue(), "");
+});
+
 test("account alerts and detail tabs use the storage workspace and preserve history", async (t) => {
   const page = await consolePage(t, {extra: {
     "/api/v1/overview": {alerts:[{kind:"reauth_required",entity_type:"account",entity_id:"acct",entity_name:"主 115",count:"1"}]},

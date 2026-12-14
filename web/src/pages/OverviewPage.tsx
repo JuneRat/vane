@@ -12,9 +12,73 @@ import { href } from "../lib/router";
 import { Runs } from "../components/domain/RunDetailPanel";
 import { usePollingQuery } from "../hooks/usePollingQuery";
 import { Card } from "../components/ui/Card";
-import type { Account, Task, Server as MediaServer } from "../api";
+import type { Account, Overview, Task, Server as MediaServer } from "../api";
 import type { Open115Settings } from "../components/domain/Open115AppIdInline";
 import { InitializationChecklist } from "../components/domain/InitializationChecklist";
+
+const attentionKinds = [
+  ["reauth_required", "accounts_reauth_required", "重新授权"],
+  ["conflict_files", "conflict_files", "查看冲突"],
+  ["events_coverage_gap", "events_coverage_gap", "检查事件"],
+  ["events_needs_review", "events_needs_review", "核对事件"],
+  ["pending_deletes", "pending_deletes", "查看审批"],
+  ["token_expiring", "accounts_expiring_soon", "查看授权"],
+] as const;
+
+function attentionLink(kind: string, id: string, account: boolean) {
+  switch (kind) {
+    case "pending_deletes":
+      return href("activity/approvals", { task_id: id });
+    case "conflict_files":
+      return href("activity/files", { task_id: id, status: "CONFLICT_CREATE,CONFLICT_MOVE" });
+    case "events_needs_review":
+      return href(id ? `tasks/${id}/sync` : "tasks");
+    default:
+      if (id && !account) return href(`tasks/${id}/sync`);
+      return id ? href(`storage/sources/${id}`, { tab: "auth" }) : href("storage/sources");
+  }
+}
+
+function Attention({ overview }: { overview: Overview }) {
+  type Row = { kind: string; action: string; id: string; name: string; count: string; account: boolean };
+  const rows = attentionKinds.flatMap<Row>(([kind, key, action]) => {
+    const entries = overview.alerts.filter(alert => alert.kind === kind);
+    if (entries.length) return entries.map(entry => ({
+      kind, action, account: entry.entity_type === "account", id: entry.entity_id, name: entry.entity_name, count: entry.count,
+    }));
+    // Expiring accounts can already be represented by a reauthorization alert.
+    const count = overview.counts[key];
+    if (kind === "token_expiring" && Number(count) <= Number(overview.counts.accounts_reauth_required || 0)) return [];
+    return Number(count) > 0 ? [{ kind, action, account: false, id: "", name: "", count }] : [];
+  });
+  for (const alert of overview.alerts) {
+    if (attentionKinds.some(([kind]) => kind === alert.kind)) continue;
+    rows.push({ kind: alert.kind, action: "查看详情", account: alert.entity_type === "account", id: alert.entity_id, name: alert.entity_name, count: alert.count });
+  }
+  if (!rows.length) return null;
+  return (
+    <Card title="需要处理" flush>
+      <div className="divide-y divide-line">
+        {rows.map(({ kind, action, id, name, count, account }) => (
+          <a key={`${kind}-${id}`} href={attentionLink(kind, id, account)}
+            className="group flex items-center gap-3 px-4 py-3 text-ink hover:bg-subtle hover:no-underline md:px-5">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2 text-sm font-medium">
+                {alerts[kind] || kind}
+                {(!account || count !== "1") &&
+                  <Badge tone={kind === "conflict_files" || kind === "reauth_required" ? "danger" : "warn"}>{count}</Badge>}
+              </div>
+              {name && <p className="mt-1 text-xs wrap-anywhere text-muted">{name}</p>}
+            </div>
+            <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-accent">
+              {action}<ArrowUpRight size={14} />
+            </span>
+          </a>
+        ))}
+      </div>
+    </Card>
+  );
+}
 
 export function OverviewPage() {
   const { overview, call, seconds } = useConsole();
@@ -41,13 +105,7 @@ export function OverviewPage() {
 
   const hasTasks = overview.counts.tasks_total !== "0";
   const held = overview.recovery?.held;
-  const attention = [
-    ["accounts_reauth_required", "账号需重新授权", "storage/sources"],
-    ["events_needs_review", "事件待核对", "tasks"],
-    ["pending_deletes", "删除待审批", "activity/approvals"],
-    ["conflict_files", "文件冲突", "activity/files"],
-  ].filter(([key]) => Number(overview.counts[key]) > 0);
-
+  const hasAborted = overview.recent_runs.some(run => run.status === "ABORTED_ERROR");
   const running = overview.counts.active_runs;
   const activeTasks = tasks.data?.filter(t => t.summary?.active_run) ?? [];
   const singleRun = activeTasks.length === 1 ? activeTasks[0].summary?.active_run : null;
@@ -81,69 +139,23 @@ export function OverviewPage() {
       )}
 
       <div className="space-y-5">
-        {(overview.alerts.length > 0 || attention.length > 0) && <Card
-          title="需要处理"
-          flush
-        >
-          {overview.alerts.length ? (
-            <div className="divide-y divide-line">
-              {overview.alerts.map((a, i) => {
-                const path =
-                  a.kind === "pending_deletes"
-                    ? href("activity/approvals", { task_id: a.entity_id })
-                    : a.kind === "conflict_files"
-                      ? href("activity/files", {
-                          task_id: a.entity_id,
-                          status: "CONFLICT_CREATE,CONFLICT_MOVE",
-                        })
-                      : a.entity_type === "account"
-                        ? href("storage/sources/" + a.entity_id, { tab: "auth" })
-                        : href("tasks/" + a.entity_id + "/sync");
-                const tone =
-                  a.kind === "reauth_required" || a.kind === "conflict_files"
-                    ? "danger"
-                    : "warn";
-                return (
-                  <a
-                    className="group flex items-center gap-3 px-4 py-3 text-ink transition-colors hover:bg-subtle/60 hover:no-underline md:px-5"
-                    key={i}
-                    href={path}
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="text-[13px] font-medium group-hover:text-accent">
-                        {a.entity_name}
-                      </div>
-                      <div className="mt-0.5 text-xs text-muted">
-                        {alerts[a.kind] || a.kind}
-                      </div>
-                    </div>
-                    <Badge tone={tone} dot>
-                      {a.count}
-                    </Badge>
-                    <ArrowUpRight size={14} className="shrink-0 text-muted group-hover:text-ink" />
-                  </a>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="divide-y divide-line">
-              {attention.map(([key, label, path]) => (
-                <a key={key} href={href(path)} className="flex items-center justify-between gap-3 px-5 py-3 text-sm hover:bg-subtle">
-                  {label}<Badge tone="warn">{overview.counts[key]}</Badge>
-                </a>
-              ))}
-            </div>
-          )}
-        </Card>}
+        <Attention overview={overview} />
 
         <Card
           title="近期同步运行"
           flush
           actions={
-            <ButtonLink variant="ghost" size="sm" href={href("activity/runs")}>
-              查看全部
-              <ArrowUpRight size={13} />
-            </ButtonLink>
+            <>
+              {hasAborted && (
+                <ButtonLink variant="secondary" size="sm" href={href("activity/runs", { status: "ABORTED_ERROR" })}>
+                  查看异常中止
+                </ButtonLink>
+              )}
+              <ButtonLink variant="ghost" size="sm" href={href("activity/runs")}>
+                查看全部
+                <ArrowUpRight size={13} />
+              </ButtonLink>
+            </>
           }
         >
           {tasks.error && (

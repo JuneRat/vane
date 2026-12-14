@@ -247,9 +247,11 @@ export function RunHistory({
   pollSeconds?: number;
   fixedTaskId?: string;
 }) {
+  const params = parseRoute().query;
+  const status = fixedTaskId ? "" : params.get("status") || "";
   const [filters, setFilters] = useState({
-    task_id: fixedTaskId || parseRoute().query.get("task_id") || "",
-    status: "",
+    task_id: fixedTaskId || params.get("task_id") || "",
+    status: Object.hasOwn(runStatuses, status) ? status : "",
     mode: "",
   });
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
