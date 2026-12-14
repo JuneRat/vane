@@ -20,7 +20,7 @@ export function OrganizerNamingView({ plan, busy, onNaming, onDirtyChange }: { p
     <p className="text-sm font-medium text-ink">命名候选</p>
     {plan.superseded_by && <p className="text-xs text-warn">此计划已被修改替代，请读取最近计划。</p>}
     <p className="text-xs text-muted">修改后生成新预演，旧预演不能执行。同目录视频需使用一致的目标文件夹；字幕继续跟随原视频。</p>
-    {plan.naming_groups?.map((group) => <section key={group.source_id} className="space-y-2">
+    {plan.naming_groups?.map((group) => <section id={"naming-" + group.source_id} key={group.source_id} className="space-y-2">
       <p className="text-xs font-medium text-ink wrap-anywhere">{group.source_name}{plan.naming_issues?.[group.source_id] && ` · ${namingIssueMessage(plan.naming_issues[group.source_id])}`}</p>
       {group.videos.map((video) => {
         const file = plan.items.flatMap((item) => item.files).find((f) => f.source.file_id === video.file_id);

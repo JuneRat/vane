@@ -928,3 +928,38 @@ fn preserve_layout_keeps_same_named_videos_in_distinct_subdirectories() {
     assert_eq!(p.items()[0].files()[0].directories(), ["A"]);
     assert_eq!(p.items()[0].files()[1].directories(), ["B"]);
 }
+
+#[test]
+fn isolation_excludes_whole_groups_from_naming_and_actions() {
+    let rows = [
+        ("ABP-123", 0),
+        ("ABP-123/ABP-123.mp4", BIG),
+        ("ABP-123/ABP-123.srt", 123),
+        ("XYZ-456.mp4", BIG),
+    ];
+    let cfg = OrganizerRuleConfig {
+        isolated_sources: ["100".into()].into(),
+        ..Default::default()
+    };
+    let p = plan(&rows, cfg.clone());
+    let group = &p.items()[0];
+    assert_eq!(group.status(), ItemStatus::SkipIsolated);
+    assert!(group.files().is_empty() && group.cleanup().is_empty());
+    assert_eq!(p.items()[1].status(), ItemStatus::Ready);
+    assert_eq!(p.naming_groups().len(), 1);
+    assert_eq!(p.naming_groups()[0].source_id, "103");
+    assert_eq!(
+        OrganizerPlan::restore(p.snapshot().clone(), p.hash())
+            .unwrap()
+            .hash(),
+        p.hash()
+    );
+    assert_ne!(plan(&rows, Default::default()).hash(), p.hash());
+    assert!(
+        OrganizerEngine::new(OrganizerRuleConfig {
+            isolated_sources: ["01".into()].into(),
+            ..cfg
+        })
+        .is_err()
+    );
+}

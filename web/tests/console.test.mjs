@@ -2767,3 +2767,44 @@ test("NAS address settings persist the resolver IP with its revision", async t =
   await page.getByRole("button", { name: "保存 NAS 地址" }).click();
   await page.getByText("当前解析地址 http://192.168.1.21:19798").waitFor();
 });
+
+test("organizer inbox batches temporary skips and confirms source isolation against the current rule", async t => {
+  const edits = [];
+  const rule = {...organizerRule, rule_hash:"a".repeat(64), latest_run:{run_id:"op1",stats:{items:2,ready:1}}};
+  const page = await consolePage(t, {viewport:{width:390,height:844},handle:req=>{
+    const path = new URL(req.url()).pathname;
+    if(path==="/api/v1/organizer/rules") return {json:{rules:[rule],write_enabled:false}};
+    if(path==="/api/v1/organizer/runs/op1") return {json:organizerPlan};
+    if(path==="/api/v1/organizer/rules/org1") {
+      const {isolation} = req.postDataJSON();
+      edits.push(isolation);
+      rule.config={...rule.config, isolated_sources:isolation.isolate ? isolation.source_ids : []};
+      rule.rule_hash="b".repeat(64);
+      return {json:rule};
+    }
+  }});
+  await go(page,"storage/organizer");
+  const click = name => page.getByRole("button",{name,exact:true}).click();
+  await click("待处理中心");
+  await page.getByLabel("按异常原因筛选").selectOption("SKIP_TARGET_EXISTS");
+  await click("全选本页");
+  await click("跳过所选（1）");
+  await click("本次跳过（1）");
+  await click("全选本页");
+  await click("恢复所选（1）");
+  await click("待处理（1）");
+  assert.equal(edits.length,0);
+  await click("全选本页");
+  await click("隔离所选（1）");
+  await click("确认");
+  await click("待处理中心 · 已隔离 1");
+  await click("已隔离（1）");
+  await click("全选本页");
+  await click("解除隔离（1）");
+  await click("确认");
+  await page.getByRole("button",{name:"待处理中心",exact:true}).waitFor();
+  assert.deepEqual(edits,[
+    {rule_hash:"a".repeat(64),run_id:"op1",source_ids:["102"],isolate:true},
+    {rule_hash:"b".repeat(64),run_id:"op1",source_ids:["102"],isolate:false}
+  ]);
+});

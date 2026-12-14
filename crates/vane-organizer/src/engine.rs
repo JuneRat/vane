@@ -40,6 +40,16 @@ impl OrganizerEngine {
         config: OrganizerRuleConfig,
         extensions: &[String],
     ) -> Result<Self, OrganizerError> {
+        if config.isolated_sources.len() > 1024
+            || config
+                .isolated_sources
+                .iter()
+                .any(|id| id == "0" || !super::config::canonical_id(id))
+        {
+            return Err(OrganizerError::InvalidRule(
+                "invalid isolated source IDs or more than 1024 entries",
+            ));
+        }
         if let Some(folder) = &config.append_folder
             && (!valid_name(folder)
                 || config.layout.is_some()
@@ -316,6 +326,11 @@ impl OrganizerEngine {
                 cleanup: Vec::new(),
                 remove_source_dir: false,
             };
+            if self.config.isolated_sources.contains(&root.file_id) {
+                item.skip(ItemStatus::SkipIsolated);
+                items.push(item);
+                continue;
+            }
             if let Err(status) = self.evaluate(
                 root,
                 &members,

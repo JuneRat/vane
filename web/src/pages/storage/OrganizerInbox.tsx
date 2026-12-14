@@ -1,0 +1,75 @@
+import { useState } from "react";
+import { Button } from "../../components/ui/Button";
+import { Input, Select } from "../../components/ui/FormControls";
+import { namingIssueMessage, organizerExecutionBlockReasons, organizerStatuses, type OrganizerPlan, type OrganizerRule } from "./organizer";
+
+type Props = {
+  plan: OrganizerPlan;
+  rule: OrganizerRule;
+  busy: boolean;
+  onEdit: (source: string) => void;
+  onScan: () => void;
+  onIsolation: (ids: string[], isolate: boolean) => void;
+};
+
+export function OrganizerInbox({ plan, rule, busy, onEdit, onScan, onIsolation }: Props) {
+  const [search, setSearch] = useState("");
+  const [reason, setReason] = useState("");
+  const [skipped, setSkipped] = useState<string[]>([]);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [view, setView] = useState("待处理");
+  const [page, setPage] = useState(0);
+  const reset = () => { setPicked([]); setPage(0); };
+  const held = new Set(rule.config.isolated_sources || []);
+  const skippedIds = new Set(skipped);
+  const groups = new Map(plan.naming_groups?.map(g => [g.source_id, g]));
+  const items = new Map(plan.items.map(i => [i.source.source_id, i]));
+  const rows = plan.items.flatMap(item => {
+    const id = item.source.source_id;
+    const code = plan.execution_block_reasons?.[item.item_id] || item.status;
+    if (held.has(id) || code === "READY" || code === "SKIP_ISOLATED") return [];
+    return [{ id, name: item.source.source_name, code, tab: skippedIds.has(id) ? "本次跳过" : "待处理" }];
+  });
+  for (const id of held) rows.push({ id, name: items.get(id)?.source.source_name || "来源 ID " + id, code: "SKIP_ISOLATED", tab: "已隔离" });
+  const current = rows.filter(r => r.tab === view);
+  const filtered = current.filter(r => (!reason || r.code === reason) && r.name.toLowerCase().includes(search.trim().toLowerCase()));
+  const visible = filtered.slice(page * 25, (page + 1) * 25);
+  const label = (code: string) => organizerStatuses[code] || organizerExecutionBlockReasons[code] || code;
+  const frozen = busy || !rule.enabled && rule.enabled !== undefined;
+  return <div className="space-y-3" aria-label="待处理明细">
+    <div className="flex flex-wrap gap-2">
+      {["待处理", "本次跳过", "已隔离"].map(tab => <Button key={tab} size="sm" variant={view === tab ? "primary" : "ghost"} onClick={() => { setView(tab); setSearch(""); setReason(""); reset(); }}>{tab}（{rows.filter(r => r.tab === tab).length}）</Button>)}
+      <Button size="sm" variant="secondary" disabled={frozen} onClick={onScan}>重新扫描并预演</Button>
+    </div>
+    <p className="text-xs text-muted">本次跳过仅隐藏当前列表中的条目。隔离会让这条规则持续跳过该文件或整个目录，不移动网盘文件。修改隔离清单后请重新预演。</p>
+    <div className="grid gap-2 sm:grid-cols-2">
+      <Input aria-label="搜索待处理来源" placeholder="搜索文件或目录" value={search} onChange={e => { setSearch(e.target.value); reset(); }} />
+      <Select aria-label="按异常原因筛选" value={reason} onChange={e => { setReason(e.target.value); reset(); }}>
+        <option value="">全部原因</option>
+        {[...new Set(current.map(r => r.code))].map(code => <option key={code} value={code}>{label(code)}</option>)}
+      </Select>
+    </div>
+    {visible.length === 0 ? <p className="text-sm text-muted">当前筛选下没有条目。</p> : <>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button variant="ghost" size="sm" onClick={() => setPicked(visible.map(r => r.id))}>全选本页</Button>
+        <Button variant="ghost" size="sm" disabled={!picked.length} onClick={() => setPicked([])}>取消选择</Button>
+        {view !== "已隔离" && <Button variant="secondary" size="sm" disabled={!picked.length || busy} onClick={() => {
+          setSkipped(view === "待处理" ? [...skipped, ...picked] : skipped.filter(id => !picked.includes(id))); reset();
+        }}>{view === "待处理" ? "跳过所选" : "恢复所选"}（{picked.length}）</Button>}
+        {view !== "本次跳过" && <Button variant="secondary" size="sm" disabled={busy || !picked.length || !rule.rule_hash} onClick={() => onIsolation(picked, view !== "已隔离")}>{view === "已隔离" ? "解除隔离" : "隔离所选"}（{picked.length}）</Button>}
+      </div>
+      {visible.map(({ id, name, code }) => <div key={id} className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+        <label className="flex min-w-0 items-start gap-2 text-sm text-ink">
+          <Input type="checkbox" checked={picked.includes(id)} onChange={e => setPicked(e.target.checked ? [...picked, id] : picked.filter(v => v !== id))} />
+          <span className="wrap-anywhere">{name}<span className="block text-xs text-secondary">{label(code)}{plan.naming_issues?.[id] && " · " + namingIssueMessage(plan.naming_issues[id])}</span></span>
+        </label>
+        {view === "待处理" && !!groups.get(id)?.videos.length && <Button size="sm" variant="ghost" disabled={frozen || !!plan.execution || !!plan.superseded_by} onClick={() => onEdit(id)}>修正命名</Button>}
+      </div>)}
+      {filtered.length > 25 && <div className="flex items-center gap-2 text-xs">
+        <Button size="sm" disabled={!page} onClick={() => { setPicked([]); setPage(page-1); }}>上一页</Button>
+        {page+1} / {Math.ceil(filtered.length/25)}
+        <Button size="sm" disabled={(page+1)*25 >= filtered.length} onClick={() => { setPicked([]); setPage(page+1); }}>下一页</Button>
+      </div>}
+    </>}
+  </div>;
+}

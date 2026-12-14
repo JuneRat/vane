@@ -31,6 +31,8 @@ export function namingIssueMessage(issue: NamingIssue): string {
 }
 export type NamingCandidate = NamingEdit & {origin: "ai" | "manual"; fields: Record<string, {value: string; evidence: {source_id: string; quote: string} | null}>};
 export type OrganizerConfig = {
+  isolated_sources?: string[];
+  isolation_revision?: string;
   append_folder?: string;
   layout?: "SEASONS" | "PRESERVE";
   naming_profile?: NamingProfile | null;
@@ -84,6 +86,7 @@ export type OrganizerRule = OrganizerDraft & {
   enabled?: boolean;
   retired_at?: string | null;
   id: string;
+  rule_hash?: string;
   latest_run: { run_id: string; status: string; stats: { ready: number; items: number } } | null;
 };
 export type OrganizerRules = { next?: string | null; rules: OrganizerRule[]; write_enabled: boolean; write_block_reason: string | null };
@@ -162,6 +165,7 @@ export type OrganizerSyncPage = {
 export const organizerStatuses: Record<string, string> = {
   READY: "预演就绪",
   SKIP_NAMING_REQUIRED: "未满足命名方案要求",
+  SKIP_ISOLATED: "已隔离",
   SKIP_UNMATCHED: "未命中管道规则",
   SKIP_AMBIGUOUS_FOLDER: "文件夹名有歧义",
   SKIP_FILENAME_CONFLICT: "视频名无法唯一区分",

@@ -305,6 +305,7 @@ pub enum ItemStatus {
     SkipTargetExists,
     SkipPlanConflict,
     SkipInvalidName,
+    SkipIsolated,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -343,6 +344,9 @@ pub struct PlanItem {
 }
 
 impl PlanItem {
+    pub fn source_id(&self) -> &str {
+        &self.source.source_id
+    }
     pub fn item_id(&self) -> &str {
         &self.item_id
     }

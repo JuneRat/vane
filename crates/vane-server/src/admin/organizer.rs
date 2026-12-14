@@ -33,6 +33,7 @@ fn enabled() -> bool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Patch {
+    isolation: Option<IsolationEdit>,
     name: Option<String>,
     account_id: Option<Uuid>,
     source_dir_id: Option<String>,
@@ -47,6 +48,14 @@ pub(super) struct Patch {
     config: Option<OrganizerRuleConfig>,
     auto_trigger_sync: Option<bool>,
     enabled: Option<bool>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IsolationEdit {
+    rule_hash: String,
+    source_ids: Vec<String>,
+    isolate: bool,
+    run_id: Option<Uuid>,
 }
 fn nullable<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
     Option::<String>::deserialize(d).map(Some)
@@ -91,6 +100,10 @@ fn view(row: &repo::RuleRow, recent: Option<&repo::RunSummary>) -> ApiResult<Val
             .map(|t| t.format(&time::format_description::well_known::Rfc3339))
             .transpose()
             .map_err(|_| ApiError::internal("时间编码失败"))?
+    );
+    v["rule_hash"] = json!(
+        rule.fingerprint()
+            .map_err(|_| ApiError::internal("规则摘要无法生成"))?
     );
     v["latest_run"] = json!(recent);
     Ok(v)
@@ -456,6 +469,82 @@ pub(super) async fn patch(
                 "规则已退役，不能修改或重新启用",
             ));
         }
+        if let Some(change) = body.isolation {
+            if body.name.is_some()
+                || body.account_id.is_some()
+                || body.source_dir_id.is_some()
+                || body.source_dir_path.is_some()
+                || body.target_dir_id.is_some()
+                || body.target_dir_path.is_some()
+                || body.trash_dir_id.is_some()
+                || body.trash_dir_path.is_some()
+                || body.config.is_some()
+                || body.auto_trigger_sync.is_some()
+                || body.enabled.is_some()
+                || change.source_ids.is_empty()
+                || change.source_ids.len() > 1024
+            {
+                return Err(ApiError::bad_request("隔离操作需独立提交 1 至 1024 项"));
+            }
+            let current = row.rule()?;
+            let binding = current
+                .binding()
+                .map_err(|_| ApiError::internal("无法检查整理规则"))?;
+            if binding.rule_hash != change.rule_hash {
+                return Err(ApiError::conflict("规则已变化，请刷新后重试"));
+            }
+            let mut params = current.params().clone();
+            let ids = &mut params.config.isolated_sources;
+            if change.isolate {
+                let run = change
+                    .run_id
+                    .ok_or_else(|| ApiError::bad_request("请选择预演"))?;
+                if repo::recent(&state.app.pool, &[id])
+                    .await?
+                    .first()
+                    .is_none_or(|r| r.run_id != run)
+                {
+                    return Err(ApiError::conflict("请使用最近一次预演"));
+                }
+                let (owner, plan) = repo::get_plan(&state.app.pool, run)
+                    .await?
+                    .ok_or_else(|| ApiError::not_found("run"))?;
+                if owner != id
+                    || plan.snapshot().binding.as_ref() != Some(&binding)
+                    || repo::superseded_by(&state.app.pool, run).await?.is_some()
+                {
+                    return Err(ApiError::conflict("规则或预演已变化，请重新预演"));
+                }
+                let eligible: std::collections::BTreeSet<_> = plan
+                    .items()
+                    .iter()
+                    .filter(|item| {
+                        item.status() != ItemStatus::Ready
+                            || ExecutionJournal::validate_selection(
+                                &plan,
+                                &[item.item_id().to_owned()],
+                            )
+                            .is_err()
+                    })
+                    .map(|item| item.source_id())
+                    .collect();
+                for source in change.source_ids {
+                    if !eligible.contains(source.as_str()) || !ids.insert(source) {
+                        return Err(ApiError::bad_request("只能隔离预演中的待处理项"));
+                    }
+                }
+            } else {
+                for source in change.source_ids {
+                    if !ids.remove(&source) {
+                        return Err(ApiError::conflict("隔离记录已变化"));
+                    }
+                }
+            }
+            params.config.isolation_revision = Some(Uuid::now_v7());
+            let rule = OrganizerRule::restore_lifecycle(params, row.enabled, None)
+                .map_err(|e| ApiError::bad_request(e.to_string()))?;
+            return save(&state.app, rule, false).await.map(Json);
+        }
         if let Some(enabled) = body.enabled
             && body.name.is_none()
             && body.account_id.is_none()
@@ -503,7 +592,19 @@ pub(super) async fn patch(
             p.trash_dir_path = v;
         }
         if let Some(v) = body.config {
+            if v.isolated_sources != p.config.isolated_sources
+                || v.isolation_revision != p.config.isolation_revision
+            {
+                return Err(ApiError::conflict("隔离清单已变化，请刷新后重新编辑"));
+            }
             p.config = v;
+        }
+        let prior = row.rule()?;
+        if !p.config.isolated_sources.is_empty()
+            && (p.account_id != prior.params().account_id
+                || p.source_dir_id != prior.params().source_dir_id)
+        {
+            return Err(ApiError::conflict("更换账号或收件箱前请先解除隔离"));
         }
         if let Some(v) = body.auto_trigger_sync {
             p.auto_trigger_sync = v;

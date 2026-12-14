@@ -296,6 +296,10 @@ impl OrganizerPlan {
     pub fn naming_groups(&self) -> Vec<NamingGroup> {
         self.items
             .iter()
+            .filter(|item| {
+                item.status() != ItemStatus::SkipIsolated
+                    && self.snapshot.config.layout != Some(super::FolderLayout::Preserve)
+            })
             .map(|item| {
                 let root = self
                     .snapshot
