@@ -226,16 +226,30 @@ async fn nas_address_reloads_and_preserves_previous_bases() {
         let (status, first) = put(json!({"ip":"192.168.1.20"})).await;
         assert_eq!(status, 200);
         assert_eq!(first["base"], "http://192.168.1.20:19798");
+        assert_eq!(first["resolver_port"], 19798);
         assert_eq!(put(json!({"ip":"10.0.0.5"})).await.0, 409);
+        for port in [0, 65536] {
+            assert_ne!(
+                put(json!({"ip":"192.168.1.20","version":first["version"],"resolver_port":port}))
+                    .await
+                    .0,
+                200
+            );
+        }
+        let (status, changed) =
+            put(json!({"ip":"192.168.1.20","version":first["version"],"resolver_port":39798}))
+                .await;
+        assert_eq!(status, 200);
+        assert_eq!(changed["base"], "http://192.168.1.20:39798");
         assert_eq!(
-            put(json!({"ip":"10.0.0.5","version":first["version"]}))
+            put(json!({"ip":"10.0.0.5","version":changed["version"]}))
                 .await
                 .0,
             200
         );
         app.reload_servers().await.unwrap();
         let cfg = app.cfg();
-        assert_eq!(cfg.internal_base.as_str(), "http://10.0.0.5:19798");
+        assert_eq!(cfg.internal_base.as_str(), "http://10.0.0.5:39798");
         assert!(cfg.internal_base_aliases.contains(&original));
         assert!(
             app.proxy

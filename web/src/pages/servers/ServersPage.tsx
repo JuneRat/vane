@@ -89,9 +89,7 @@ export function ServersPage({ serverId }: { serverId?: string }) {
   const returnTask = params.get("task_id");
   const query = usePollingQuery<Server[] | Server>(
     call,
-    creating
-      ? null
-      : "/api/v1/media-servers" + (serverId ? "/" + serverId : ""),
+    "/api/v1/media-servers" + (serverId && !creating ? "/" + serverId : ""),
     seconds,
   );
   const { act } = usePageAction(query.reload);
@@ -118,6 +116,7 @@ export function ServersPage({ serverId }: { serverId?: string }) {
       {serverId ? (
         creating || server ? (
           <ServerEditor
+            peers={list}
             setup={params.get("from") === "setup"}
             key={serverId}
             server={server}
@@ -192,7 +191,7 @@ export function ServersPage({ serverId }: { serverId?: string }) {
               <EmptyState
                 icon={ServerIcon}
                 title="尚未配置媒体服务器"
-                description="准备好服务器地址和 API Key，保存后测试连接并读取媒体库。"
+                description="填写 Jellyfin 或 Emby 原地址和 API Key，先测试连接并读取媒体库，再保存。"
                 action={
                   <Button onClick={() => navigate("media/servers/new")}>
                     <Plus size={14} />

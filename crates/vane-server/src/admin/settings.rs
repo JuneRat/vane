@@ -54,6 +54,7 @@ pub(super) async fn reset(State(state): State<Arc<AdminState>>) -> ApiResult<Res
 #[serde(deny_unknown_fields)]
 pub(super) struct NasInput {
     confirmed_videos: Option<i64>,
+    resolver_port: Option<std::num::NonZeroU16>,
     ip: std::net::Ipv4Addr,
     version: Option<Uuid>,
 }
@@ -70,6 +71,7 @@ pub(super) async fn get_nas(
     let nas = overrides.nas.as_ref();
     Ok(Json(serde_json::json!({
         "managed_videos":videos,
+        "resolver_port":nas.map_or(crate::operator::DEFAULT_NAS_PORT, |n| n.resolver_port),
         "strict":state.app.cfg().resolver_isolation_mode==vane_core::config::ResolverIsolationMode::Strict,
         "proxy_port":state.app.cfg().proxy_listen.port(),
         "ip": nas.map(|n| n.ip),
@@ -95,7 +97,11 @@ pub(super) async fn put_nas(
     let mut history = previous.map(|n| n.history.clone()).unwrap_or_default();
     let startup = runtime.startup();
     let current = overrides.effective(&startup).internal_base;
-    let next = format!("http://{}:19798", input.ip);
+    let port = input
+        .resolver_port
+        .or_else(|| previous.map(|n| n.resolver_port))
+        .unwrap_or(crate::operator::DEFAULT_NAS_PORT);
+    let next = format!("http://{}:{port}", input.ip);
     if current.as_str() != next {
         let count = managed_videos(&state).await?;
         if count > 0 && input.confirmed_videos != Some(count) {
@@ -114,6 +120,7 @@ pub(super) async fn put_nas(
     let raw = serde_json::to_string(&(
         input.ip,
         history.iter().map(|b| b.as_str()).collect::<Vec<_>>(),
+        port,
     ))
     .map_err(|_| ApiError::internal("无法保存 NAS 地址"))?;
     if !settings::set_nas_address(&state.app.pool, input.version, (Uuid::new_v4(), raw)).await? {

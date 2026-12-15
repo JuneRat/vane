@@ -1,7 +1,8 @@
 import type { Account, Server, Task } from "../../api";
 import type { Open115Settings } from "./Open115AppIdInline";
 import { href } from "../../lib/router";
-import { ButtonLink } from "../ui/Button";
+import { toast } from "../ui/Toast";
+import { Button, ButtonLink } from "../ui/Button";
 import { ArrowRight, CheckCircle2 } from "lucide-react";
 
 export function InitializationChecklist({
@@ -24,17 +25,16 @@ export function InitializationChecklist({
   // task with the scan history of another, or restart for each new task.
   const enabled = tasks.filter(t => !t.retired_at && t.enabled &&
     accounts.some(a => a.id === t.account_id && a.status === "ACTIVE"));
-  const bound = enabled.filter(t => t.summary?.bound_servers
-    ? t.summary.bound_servers.some(b => servers.some(s => s.enabled && s.id === b.id))
-    : Number(t.summary?.server_count) > 0);
+  const ready = servers.filter(s => s.enabled && (!nas.strict || s.resolver_host || s.resolver_allow_cidrs?.length));
+  const matches = (t: Task) => ready.filter(s => t.summary?.bound_servers?.some(b => b.id === s.id) || (!t.summary?.bound_servers && s.bound_tasks?.includes(t.id)));
+  const bound = enabled.filter(t => matches(t).length > 0);
   const task = bound.find(t => t.has_records) ?? bound[0] ?? enabled[0];
   const active = accounts.filter(a => a.status === "ACTIVE");
   const connected = active.length > 0;
   const run = task?.summary?.active_run;
-  const ready = servers.filter(s => s.enabled && (!nas.strict || s.resolver_host || s.resolver_allow_cidrs?.length));
   const steps = [
     { label: "NAS 地址", done: !!nas.ip || nas.base !== "http://vane:19798",
-      title: "确认媒体服务器能访问的 NAS 地址", hint: "此地址将写入 STRM。请先确认 Jellyfin 或 Emby 能访问这个地址的 19798 端口。",
+      title: "确认媒体服务器能访问的 NAS 地址", hint: "此地址将写入 STRM。请先确认 Jellyfin 或 Emby 能访问这个地址的解析端口。",
       path: "settings/nas", action: "确认 NAS 地址" },
     {
       label: "网盘账号", done: connected,
@@ -68,11 +68,29 @@ export function InitializationChecklist({
     },
   ];
   const next = steps.find(step => !step.done);
-  if (!next) return nas.ip && nas.proxy_port === 19797 && bound.length ? (
+  if (!next) return (
     <section className="rounded-xl border border-line bg-surface p-4 text-sm">
-      <p>试播前请确认媒体库已发现影片。单镜像默认播放入口 <code>http://{nas.ip}:19797</code></p>
-      <ButtonLink variant="ghost" href={href("settings/diagnostics")}>检查播放连接</ButtonLink>
-    </section>) : null;
+      <h2 className="font-semibold wrap-anywhere">试播「{task.name}」</h2>
+      <p className="mt-1 text-secondary">先在媒体库确认影片已被发现，再用客户端连接播放入口。实际播放仍需在客户端验证。</p>
+      <ButtonLink variant="ghost" href={href(`tasks/${task.id}/media`)}>查看刷新状态</ButtonLink>
+      {matches(task).map(server => {
+        const shadowed = servers.some(s => s.enabled && s.route_host === nas.ip);
+        const url = nas.ip && !shadowed && !server.route_host && server.listen_port === nas.proxy_port
+          ? `http://${nas.ip}:${nas.proxy_port}` : null;
+        return <div key={server.id} className="mt-2 flex flex-wrap items-center gap-2 border-t border-line pt-2">
+          <strong className="wrap-anywhere">{server.name}</strong>
+          {url ? <>
+            <code className="select-all wrap-anywhere">{url}</code>
+            <Button size="sm" variant="secondary" onClick={async () => {
+              try { await navigator.clipboard.writeText(url); toast("已复制播放入口"); }
+              catch { toast("浏览器限制复制，请选中地址手动复制。", true); }
+            }}>复制播放入口</Button>
+            <span className="text-xs text-muted">按同端口映射显示，改过映射请使用宿主播放端口。</span>
+          </> : <ButtonLink variant="ghost" href={href(`media/servers/${server.id}`)}>核对播放域名和端口</ButtonLink>}
+          <ButtonLink variant="ghost" href={href("settings/diagnostics", {task_id:task.id, media_server_id:server.id})}>检查播放连接</ButtonLink>
+        </div>;
+      })}
+    </section>);
 
   return (
     <section aria-label="初始化向导" className="overflow-hidden rounded-xl border border-accent-line bg-surface shadow-panel">

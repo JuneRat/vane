@@ -7,6 +7,7 @@ services:
     init: true
     restart: unless-stopped
     stop_grace_period: 90s
+    # 19797 用于客户端播放，19799 用于管理。修改 19798 左侧端口时同步修改 Web 中的 STRM 解析端口。
     ports:
       - "${VANE_BIND_ADDR:-0.0.0.0}:19797:19797"
       - "${VANE_BIND_ADDR:-0.0.0.0}:19798:19798"

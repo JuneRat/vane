@@ -42,15 +42,28 @@ pub struct Overrides {
 pub(crate) struct NasAddress {
     pub version: Uuid,
     pub ip: std::net::Ipv4Addr,
+    pub resolver_port: std::num::NonZeroU16,
     pub base: vane_core::strm::InternalBase,
     pub history: Vec<vane_core::strm::InternalBase>,
 }
 
+pub(crate) const DEFAULT_NAS_PORT: std::num::NonZeroU16 = match std::num::NonZeroU16::new(19798) {
+    Some(port) => port,
+    None => unreachable!(),
+};
+
+#[derive(Deserialize)]
+struct StoredAddress(
+    std::net::Ipv4Addr,
+    Vec<String>,
+    #[serde(default)] Option<std::num::NonZeroU16>,
+);
+
 impl NasAddress {
     pub fn decode((version, raw): (Uuid, String)) -> Result<Self, ServerError> {
         let invalid = || ServerError::Inconsistent("invalid stored NAS address".into());
-        let (ip, history): (std::net::Ipv4Addr, Vec<String>) =
-            serde_json::from_str(&raw).map_err(|_| invalid())?;
+        let StoredAddress(ip, history, port) = serde_json::from_str(&raw).map_err(|_| invalid())?;
+        let resolver_port = port.unwrap_or(DEFAULT_NAS_PORT);
         if !ip.is_private() || history.len() > 32 {
             return Err(invalid());
         }
@@ -58,7 +71,8 @@ impl NasAddress {
         Ok(Self {
             version,
             ip,
-            base: parse(&format!("http://{ip}:19798"))?,
+            resolver_port,
+            base: parse(&format!("http://{ip}:{resolver_port}"))?,
             history: history.iter().map(|s| parse(s)).collect::<Result<_, _>>()?,
         })
     }
@@ -248,6 +262,20 @@ pub fn decode_notification(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_resolver_port_defaults_only_for_existing_addresses() {
+        let decode = |raw: &str| NasAddress::decode((Uuid::nil(), raw.to_owned()));
+        assert_eq!(
+            decode(r#"["10.0.0.1",[]]"#).unwrap().base.as_str(),
+            "http://10.0.0.1:19798"
+        );
+        assert_eq!(
+            decode(r#"["10.0.0.1",[],39798]"#).unwrap().base.as_str(),
+            "http://10.0.0.1:39798"
+        );
+        assert!(decode(r#"["10.0.0.1",[],0]"#).is_err());
+    }
 
     #[test]
     fn notification_envelopes_validate_key_row_and_shape() {

@@ -2785,7 +2785,7 @@ test("NAS address settings persist the resolver IP with its revision", async t =
   const page = await consolePage(t, { handle(req) {
     if (new URL(req.url()).pathname !== "/api/v1/settings/nas") return;
     if (req.method() === "PUT") {
-      assert.deepEqual(req.postDataJSON(), { ip: "192.168.1.21", version: null });
+      assert.deepEqual(req.postDataJSON(), { ip: "192.168.1.21", resolver_port: 19798, version: null });
       saved = { ip: "192.168.1.21", version: "new", base: "http://192.168.1.21:19798" };
     }
     return { json: saved };
@@ -3029,4 +3029,43 @@ test("keyboard navigation preserves focus across connection pages and narrow tab
   await views.getByRole("tab",{name:"运行记录"}).press("End");
   await views.getByRole("tab",{name:"实时日志",selected:true}).waitFor({timeout:3000});
   await page.waitForFunction(() => document.activeElement?.textContent === "实时日志",null,{timeout:3000});
+});
+
+test("port-only NAS changes require acknowledgement and preserve revision", async t => {
+  const writes=[];
+  const page=await consolePage(t,{handle(req){
+    if(new URL(req.url()).pathname!=="/api/v1/settings/nas")return;
+    if(req.method()==="PUT")writes.push(req.postDataJSON());
+    return {json:{ip:"192.168.1.20",resolver_port:19798,version:"v1",managed_videos:4,base:"http://192.168.1.20:19798"}};
+  }});
+  await go(page,"settings/nas");
+  await page.getByLabel("STRM 解析端口").fill("39798");
+  await page.getByRole("button",{name:"保存 NAS 地址"}).click();
+  const dialog=page.getByRole("dialog");
+  const confirm=dialog.getByRole("button",{name:"确认",exact:true});
+  await confirm.waitFor();
+  assert.equal(await confirm.isDisabled(),true);
+  assert.equal(writes.length,0);
+  await dialog.getByRole("checkbox").check();
+  await confirm.click();
+  await page.getByText("NAS 地址已保存").waitFor();
+  assert.deepEqual(writes,[{ip:"192.168.1.20",version:"v1",resolver_port:39798,confirmed_videos:4}]);
+});
+
+test("first playback uses only a ready bound server and links its own diagnostics", async t=>{
+  const page=await consolePage(t,{extra:{
+    "/api/v1/settings/nas":{ip:"192.168.1.10",base:"http://192.168.1.10:39798",strict:true,proxy_port:19797},
+    "/api/v1/media-servers":[server("srv-1","家庭",{route_host:null,listen_port:19797,resolver_host:"192.168.1.10"}),server("other","客厅")],
+    "/api/v1/sync-tasks":[task("a","家庭电影")],
+  }});
+  await page.getByText("http://192.168.1.10:19797",{exact:true}).waitFor();
+  assert.equal(await page.getByRole("link",{name:"检查播放连接"}).getAttribute("href"),"#/settings/diagnostics?task_id=a&media_server_id=srv-1");
+  assert.equal(await page.getByRole("link",{name:"查看刷新状态"}).getAttribute("href"),"#/tasks/a/media");
+});
+
+test("second server warns about an occupied resolver host before saving", async t=>{
+  const page=await consolePage(t,{extra:{"/api/v1/media-servers":[server("old","客厅",{resolver_host:"192.168.1.10"})]}});
+  await go(page,"media/servers/new");
+  await page.getByRole("button",{name:/单服务器使用 NAS/}).click();
+  await page.getByText(/内部解析 Host 已由「客厅」使用/).waitFor();
 });

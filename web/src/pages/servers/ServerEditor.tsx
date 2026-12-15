@@ -23,7 +23,7 @@ import { Button } from "../../components/ui/Button";
 import { StickySaveBar } from "../../components/ui/StickySaveBar";
 import { ArrowLeft, Plug, Plus, RefreshCw, Trash2 } from "lucide-react";
 
-type Props = { setup?: boolean; call: Call; act: Action; onCreated?: (server: Server) => void };
+type Props = { peers: Server[]; setup?: boolean; call: Call; act: Action; onCreated?: (server: Server) => void };
 
 const newServer: Server = {
   id: "",
@@ -40,6 +40,7 @@ const newServer: Server = {
 
 export function ServerEditor({
   server,
+  peers,
   setup,
   call,
   act: after,
@@ -65,6 +66,8 @@ export function ServerEditor({
     [libraries, setLibraries] = useState<Library[]>([]),
     [reading, setReading] = useState(false);
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
+  const conflict = v.enabled && v.resolver_host.trim() && peers.find(peer =>
+    peer.enabled && peer.resolver_host?.toLowerCase() === v.resolver_host.trim().toLowerCase());
   const dirty = draft.dirty || key.length > 0;
   const keyGuard = useUnsavedChanges(key.length > 0);
   const endpoint = base + "/media-servers" + (server ? "/" + server.id : "");
@@ -170,6 +173,7 @@ export function ServerEditor({
           e.preventDefault();
           const secret = key;
           void act(async () => {
+            if (conflict) throw new Error("请先解决内部解析 Host 冲突");
             const listenPort = portValue(v.listen_port);
             if (!v.route_host.trim() && !listenPort) throw new Error("请填写访问域名或监听端口");
             if (setup && !server) {
@@ -252,7 +256,7 @@ export function ServerEditor({
               </Field>
             </FieldGrid>
 
-            <p className="text-xs text-secondary">请到 Jellyfin 或 Emby 控制台的 API 密钥页面创建密钥。上游地址填写原媒体服务器地址。</p>
+            <p className="text-xs text-secondary">请到 Jellyfin 或 Emby 控制台的 API 密钥页面创建密钥。上游地址填写原媒体服务器地址。遇到 401 时请核对服务器和密钥，修改后可直接重测。</p>
             {!server && <Button type="button" variant="secondary" disabled={busy || !v.upstream_url || !key} onClick={() => void act(async () => {
               setLibraries([]);
               const items = await call<Library[]>("/api/v1/media-servers/test","POST",{server_kind:v.server_kind,upstream_url:v.upstream_url,api_key:key});
@@ -270,7 +274,7 @@ export function ServerEditor({
           </div>
         </Card>
 
-        <Card title="播放入口" description="域名和端口至少填写一项。同时配置时优先匹配域名。">
+        <Card title="播放入口" description="客户端通过这里连接 Vane。域名和端口至少填写一项。同时配置时优先匹配域名。">
           <div className="space-y-4">
             <FieldGrid>
               <Field>
@@ -382,6 +386,7 @@ export function ServerEditor({
               ))}
             </div>
 
+            {conflict && <p role="alert" className="text-sm text-danger wrap-anywhere">内部解析 Host 已由「{conflict.name}」使用。请给两台服务器分配不同的解析域名，或使用可区分的来源网段。</p>}
             {nas.data?.ip && !server && <Button type="button" variant="secondary" onClick={() => draft.set({...v,listen_port:String(nas.data?.proxy_port),resolver_host:nas.data?.ip || ""})}>单服务器使用 NAS 地址和端口 {nas.data.proxy_port}</Button>}
             <details open={nas.data?.strict || undefined} className="rounded-xl border border-line bg-subtle/25 p-3.5">
               <summary className="cursor-pointer text-xs font-semibold text-ink">
