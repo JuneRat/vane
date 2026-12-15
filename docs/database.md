@@ -2,6 +2,10 @@
 
 更新日期：2026-12-15。当前开发实现使用 PostgreSQL 18 和新架构基线及其后续迁移。旧表结构演进只作为[历史数据库证据](reference/database-baseline.md)保存。
 
+## 整理通知
+
+[迁移 2026121502](../crates/vane-db/migrations/2026121502_organizer_alerts.sql) 通过 `organizer_alert_conditions` 汇总仍需处理的执行。`organizer_alerts` 按执行 ID 保存最近一轮领取、投递结果与累计轮次，受执行外键约束。并发领取使用条件更新，回执须匹配领取期限。行为见[整理异常通知](admin-policies.md#整理异常通知)。
+
 ## 多目标映射
 
 [2026121501_output_targets.sql](../crates/vane-db/migrations/2026121501_output_targets.sql) 将账号与远端根的唯一性限定到主任务。独立输出通过 `sync_tasks.source_task_id` 和账号、远端 ID、路径的复合外键绑定来源。每个目标与 `sync_runs.source_run_id` 的组合至多登记一次。来源历史可独立清理。`output_play_keys` 按任务、文件和网盘键保存随机引用，解析还需匹配当前受管文件。运行规则见[多目标输出](library-materialization.md#多目标-strm-输出)。

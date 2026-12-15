@@ -155,6 +155,14 @@ export const executionStatuses: Record<OrganizerExecution["status"], string> = {
   PAUSED_RATE_LIMIT: "限流暂停", NEEDS_REVIEW: "待核对", FAILED: "已停止",
 };
 export type OrganizerSyncPage = {
+  notifications_enabled: boolean;
+  notification: {
+    active: boolean;
+    outcome: "sending" | "deferred" | "acknowledged" | null;
+    rounds: number;
+    last_attempt: string | null;
+    eligible_at: string | null;
+  };
   captured: boolean; next_step: number | null;
   items: {
     request_id: string;

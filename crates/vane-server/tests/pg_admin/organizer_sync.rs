@@ -778,3 +778,65 @@ async fn periodic_worker_recovers_durable_requests_and_shutdown_preserves_undisp
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn organizer_notice_retries_without_replaying_archive_or_sync() {
+    use vane_db::repos::alerts;
+    event_cases::with_event_database(|pool| async move {
+        let (fx, _) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
+        let (task, stored, ids) = completed_model(&fx).await;
+        let id = execution_id(&stored);
+        assert!(alerts::claim_organizer(&pool).await.unwrap().is_none());
+        for request in &ids {
+            let saved = handoffs::get(&pool,*request).await.unwrap().unwrap();
+            handoffs::defer(&pool,&saved.handoff,true,"archive_root_changed").await.unwrap();
+        }
+        let (a,b) = tokio::join!(alerts::claim_organizer(&pool),alerts::claim_organizer(&pool));
+        let claims: Vec<_> = [a.unwrap(),b.unwrap()].into_iter().flatten().collect();
+        assert_eq!(claims.len(),1);
+        let first=&claims[0];
+        assert_eq!(first.id,id);
+        alerts::finish_organizer(&pool,first,false).await.unwrap();
+        assert!(alerts::claim_organizer(&pool).await.unwrap().is_none());
+        let path=format!("/api/v1/organizer/executions/{id}/sync");
+        let (_,page)=admin_call(fx.app.clone(),"GET",&path,Some(TOKEN),None).await;
+        assert_eq!(page["notification"]["outcome"],"deferred","{page}");
+        assert_eq!(page["notifications_enabled"],false);
+        sqlx::query("UPDATE organizer_alerts SET eligible_at=now() WHERE execution_id=$1").bind(id).execute(&pool).await.unwrap();
+        let receiver=wiremock::MockServer::start().await;
+        let calls=std::sync::atomic::AtomicUsize::new(0);
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(move |_: &Request| ResponseTemplate::new(if calls.fetch_add(1,SeqCst)==0 {503} else {204}))
+            .expect(2).mount(&receiver).await;
+        let (status,_) = admin_call(fx.app.clone(),"PUT","/api/v1/settings/policies/notifications",Some(TOKEN),
+            Some(json!({"expected_version":null,"value":{"enabled":true,"format":"webhook","url":receiver.uri()}}))).await;
+        assert_eq!(status,200);
+        tokio::time::timeout(Duration::from_secs(12),async {
+            loop {
+                let notice=serde_json::to_value(alerts::organizer_notice(&pool,id).await.unwrap()).unwrap();
+                if notice["outcome"]=="acknowledged" {
+                    assert_eq!(notice["rounds"],2);
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }).await.unwrap();
+        alerts::finish_organizer(&pool,first,false).await.unwrap();
+        let (_,page)=admin_call(fx.app.clone(),"GET",&path,Some(TOKEN),None).await;
+        assert_eq!(page["notification"]["outcome"],"acknowledged");
+        assert_eq!(page["notifications_enabled"],true);
+        assert!(alerts::claim_organizer(&pool).await.unwrap().is_none());
+        let requests=receiver.received_requests().await.unwrap();
+        assert_eq!(requests.len(),2);
+        assert_eq!(requests[0].body,requests[1].body);
+        let body:serde_json::Value=serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(body["event"],"organizer_needs_review");
+        assert_eq!(body["entity_id"],id.to_string());
+        assert_eq!(body["entity_name"],"收件箱整理");
+        assert_eq!(sync_request_ids(&pool,id).await,ids);
+        assert_eq!(run_count(&fx,task.id()).await,0);
+        assert_eq!(journal::get(&pool,id).await.unwrap().unwrap().revision,stored.revision);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    }).await;
+}

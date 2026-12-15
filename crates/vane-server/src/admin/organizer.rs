@@ -1345,7 +1345,9 @@ pub(super) async fn execution_sync(
             "status":request.status.as_str(),"issue_code":request.issue_code,"sync_run":run,"library_request":library}));
     }
     Ok(Json(
-        json!({"captured":vane_db::repos::organizer_sync::captured(pool,id).await?,"items":items,"next_step":next}),
+        json!({"captured":vane_db::repos::organizer_sync::captured(pool,id).await?,"items":items,"next_step":next,
+        "notifications_enabled":state.app.cfg().alert_webhook_url.is_some(),
+        "notification":vane_db::repos::alerts::organizer_notice(pool,id).await?}),
     ))
 }
 pub(super) async fn execution_list(

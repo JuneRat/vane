@@ -60,10 +60,10 @@ SETTINGS_INVENTORY = "SELECT COALESCE(jsonb_object_agg(key, value), '{}'::jsonb)
 ORGANIZER_TABLES = (
     "organizer_rules", "organizer_runs", "organizer_executions",
     "organizer_execution_checkpoints", "organizer_execution_controls",
-    "organizer_sync_completions", "organizer_sync_requests",
+    "organizer_sync_completions", "organizer_sync_requests", "organizer_alerts",
     "organizer_task_claims", "organizer_claim_scopes", "organizer_execution_dispositions",
 )
-SCHEMA_VERSIONS = {"2026121201", "2026121401", "2026121501"}
+SCHEMA_VERSIONS = {"2026121201", "2026121401", "2026121501", "2026121502"}
 
 
 def organizer_inventory_sql():

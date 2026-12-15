@@ -274,7 +274,7 @@ function Notifications({ value, call, reload }: Editor<Notification>) {
           <SourceBadge source={value.source} />
         </span>
       }
-      description="接收地址和收件人加密保存，留空保留原值。"
+      description="向接收端发送运维告警，包括整理失败和入库待核对提醒。接收地址和收件人加密保存，留空保留原值。"
       actions={
         <Restore
           kind="notifications"

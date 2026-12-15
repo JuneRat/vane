@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Call } from "../../api";
+import { date, type Call } from "../../api";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
@@ -22,6 +22,25 @@ const runStatuses: Record<string, string> = {
   ABORTED_ERROR: "同步已中止", CANCELLED: "同步已取消", DELETE_FROZEN: "同步完成，删除已冻结",
 };
 
+function Reminder({ page }: { page: OrganizerSyncPage }) {
+  const notice = page.notification;
+  if (!notice || (!notice.active && !notice.outcome)) return null;
+  const result = {
+    sending: "已领取，等待接收端确认",
+    deferred: "投递未获确认",
+    acknowledged: "接收端已确认",
+  };
+  return <section aria-label="整理通知" className="space-y-1 rounded-lg border border-line p-3 text-xs">
+    <h4 className="font-medium">{notice.active ? "整理或入库需要核对" : "当前无需提醒"}</h4>
+    {!page.notifications_enabled && <p>通知已关闭 · <a href="#/settings/notifications">配置运维通知</a></p>}
+    {notice.outcome && <p>第 {notice.rounds} 轮 · {result[notice.outcome]}
+      {notice.last_attempt && <> · {date(notice.last_attempt)}</>}</p>}
+    {notice.active && page.notifications_enabled && <p className="text-muted">
+      {notice.eligible_at ? "最早再次提醒时间 " + date(notice.eligible_at) : "等待后台发送通知"}。通知重试不会重新整理或同步。
+    </p>}
+  </section>;
+}
+
 export function OrganizerSyncView({ id, call, completed }: { id: string; call: Call; completed: boolean }) {
   const [after, setAfter] = useState(-1);
   const sync = usePollingQuery<OrganizerSyncPage>(call, `/api/v1/organizer/executions/${id}/sync?after_step=${after}&limit=50`, 3);
@@ -30,6 +49,7 @@ export function OrganizerSyncView({ id, call, completed }: { id: string; call: C
     <p className="text-xs text-muted">全部归档核验完成后，按完成时的任务绑定同步。同步结果与整理结果分别记录。</p>
     {sync.error && <p role="alert" className="text-xs text-danger wrap-anywhere">{sync.error}</p>}
     {!sync.data && !sync.error && <p role="status" className="text-xs text-muted">正在读取同步请求…</p>}
+    {sync.data && !sync.error && <Reminder page={sync.data} />}
     {sync.data && !sync.data.captured && <p className="text-xs text-muted">{completed ? "此历史执行没有捕获同步请求，不会自动补扫。" : "整理尚未全部完成，未触发同步。"}</p>}
     {sync.data?.items.map((item) => <div key={item.request_id} className="space-y-1 rounded-lg border border-line p-2 text-xs wrap-anywhere">
       <div className="flex flex-wrap items-center gap-2"><Badge tone={item.status === "NEEDS_REVIEW" ? "warn" : "neutral"}>{statuses[item.status]}</Badge><span>{item.directory.absolute_path}</span></div>

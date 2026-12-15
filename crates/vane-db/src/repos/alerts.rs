@@ -155,3 +155,60 @@ pub async fn acknowledge(pool: &PgPool, kind: AlertKind, claim: &Claim) -> Resul
         .await?;
     Ok(())
 }
+
+/// A single atomic claim per execution. No rule name or user path leaves the database.
+pub async fn claim_organizer(pool: &PgPool) -> Result<Option<Claim>> {
+    Ok(sqlx::query_as(
+        "INSERT INTO organizer_alerts AS a(execution_id, eligible_at, last_attempt, outcome, rounds)
+         SELECT c.execution_id, now()+interval '15 minutes', now(), 'sending', 1
+         FROM organizer_alert_conditions c
+         LEFT JOIN organizer_alerts old USING(execution_id)
+         WHERE old.eligible_at IS NULL OR old.eligible_at <= now()
+         ORDER BY old.eligible_at NULLS FIRST, c.execution_id LIMIT 1
+         ON CONFLICT (execution_id) DO UPDATE SET
+            eligible_at=excluded.eligible_at,last_attempt=excluded.last_attempt,
+            outcome='sending', rounds=a.rounds+1
+         WHERE a.eligible_at <= now()
+         RETURNING execution_id AS id, '收件箱整理'::text AS name,
+            NULL::timestamptz AS expires_at,NULL::bigint AS pending_count,eligible_at AS claimed_until"
+    ).fetch_optional(pool).await?)
+}
+
+pub async fn finish_organizer(pool: &PgPool, claim: &Claim, delivered: bool) -> Result<()> {
+    sqlx::query(
+        "UPDATE organizer_alerts SET
+        outcome=CASE WHEN $3 THEN 'acknowledged' ELSE 'deferred' END,
+        eligible_at=CASE WHEN $3 THEN now()+interval '24 hours' ELSE eligible_at END
+        WHERE execution_id=$1 AND eligible_at=$2 AND outcome='sending'",
+    )
+    .bind(claim.id)
+    .bind(claim.claimed_until)
+    .bind(delivered)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[derive(sqlx::FromRow, serde::Serialize)]
+pub struct OrganizerNotice {
+    active: bool,
+    outcome: Option<String>,
+    rounds: i32,
+    #[serde(with = "time::serde::rfc3339::option")]
+    last_attempt: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    eligible_at: Option<OffsetDateTime>,
+}
+
+pub async fn organizer_notice(pool: &PgPool, id: Uuid) -> Result<OrganizerNotice> {
+    Ok(sqlx::query_as(
+        "SELECT c.execution_id IS NOT NULL AS active,
+        a.outcome,coalesce(a.rounds,0) AS rounds,a.last_attempt,a.eligible_at
+        FROM (SELECT $1::uuid AS execution_id) target
+        LEFT JOIN organizer_alert_conditions c USING(execution_id)
+        LEFT JOIN organizer_alerts a USING(execution_id)",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await?)
+}

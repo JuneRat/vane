@@ -1402,7 +1402,11 @@ test("organizer sync status paginates readonly requests and keeps review separat
       if (url.pathname.endsWith("/sync")) {
         assert.equal(req.method(), "GET");
         queries.push(url.searchParams.get("after_step"));
-        return { json: url.searchParams.get("after_step") === "-1" ? { captured: true, next_step: 5, items: [item("pending", "PENDING", "task_busy"), item("skip", "SKIPPED", "auto_sync_disabled")] } : { captured: true, next_step: null, items: [item("review", "NEEDS_REVIEW", "archive_root_changed", { id: "retained-run", status: "ABORTED_ERROR" }), item("no-match", "NO_MATCH", null)] } };
+        return { json: url.searchParams.get("after_step") === "-1" ? { captured: true, next_step: 5, notifications_enabled:true,
+        notification:{active:true,outcome:"deferred",rounds:1,last_attempt:"2026-12-15T01:00:00Z",eligible_at:"2026-12-15T01:15:00Z"},
+        items: [item("pending", "PENDING", "task_busy"), item("skip", "SKIPPED", "auto_sync_disabled")] } : { captured: true, next_step: null, notifications_enabled:true,
+        notification:{active:true,outcome:"acknowledged",rounds:2,last_attempt:"2026-12-15T01:15:00Z",eligible_at:"2026-12-16T01:15:00Z"},
+        items: [item("review", "NEEDS_REVIEW", "archive_root_changed", { id: "retained-run", status: "ABORTED_ERROR" }), item("no-match", "NO_MATCH", null)] } };
       }
       if (url.pathname === "/api/v1/organizer/executions/sync-exec") return { json: e };
     },
@@ -1412,8 +1416,11 @@ test("organizer sync status paginates readonly requests and keeps review separat
   await page.getByRole("button", { name: "查看此计划的执行", exact: true }).click();
   const sync = page.getByLabel("归档后的同步状态", { exact: true });
   await sync.getByText("任务忙，等待下次派发", { exact: true }).waitFor();
+  await sync.getByText(/第 1 轮 · 投递未获确认/).waitFor();
+  await sync.getByText(/通知重试不会重新整理或同步/).waitFor();
   await sync.getByText("完成时未启用自动同步", { exact: true }).waitFor();
   await sync.getByRole("button", { name: "下一页同步", exact: true }).click();
+  await sync.getByText(/第 2 轮 · 接收端已确认/).waitFor();
   await sync.getByText("同步待人工核对", { exact: true }).waitFor();
   await sync.getByText("没有匹配的同步任务", { exact: true }).waitFor();
   assert.equal(await sync.getByRole("link", { name: "同步已中止 · 查看同步运行" }).getAttribute("href"), "#/activity/runs?run_id=retained-run");

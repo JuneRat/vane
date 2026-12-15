@@ -189,6 +189,12 @@ async fn poll(pool: &PgPool, client: &Client, url: &Destination) -> Result<(), v
                 }
             }
         }
+        if let Some(claim) = alerts::claim_organizer(pool).await? {
+            found = true;
+            let message = Message::organizer(&claim);
+            let delivered = deliver(client, url, &message).await;
+            alerts::finish_organizer(pool, &claim, delivered).await?;
+        }
         if !found {
             break;
         }
@@ -215,6 +221,19 @@ struct Message<'a> {
 }
 
 impl<'a> Message<'a> {
+    fn organizer(claim: &'a Claim) -> Self {
+        Self {
+            event: "organizer_needs_review",
+            entity_type: "organizer_execution",
+            entity_id: claim.id,
+            entity_name: &claim.name,
+            observed_at: OffsetDateTime::now_utc(),
+            action: "整理或后续入库需要核对，请在收件箱查看执行记录和同步状态。",
+            expires_at: None,
+            pending_count: None,
+        }
+    }
+
     fn new(kind: AlertKind, claim: &'a Claim) -> Self {
         let (event, entity_type, action) = match kind {
             AlertKind::RefreshExpiring => (
