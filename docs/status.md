@@ -1,6 +1,6 @@
 # 项目状态
 
-更新于 2026-12-15。当前源码 `0.5.0-beta.4` 尚未发布，已通过[独立 PostgreSQL 部署复验](validation/nas-postgres.md)。上一个版本 Beta 3 已发布 [GHCR 双架构候选镜像并完成升级复验](validation/nas-single-image.md#beta-3-ghcr-候选发布与升级复验)，尚未发布版本标签。新架构已完成本地切换，正常业务已获[用户人工验收](manual-acceptance.md#2026-12-12-人工验收反馈)。性能优化暂缓。
+更新于 2026-12-16。`0.5.0-beta.4` 已发布 [GHCR 双架构候选镜像](validation/nas-postgres.md#beta-4-候选发布)，尚未打版本标签。上一个版本 Beta 3 已发布 [GHCR 双架构候选镜像并完成升级复验](validation/nas-single-image.md#beta-3-ghcr-候选发布与升级复验)，尚未发布版本标签。新架构已完成本地切换，正常业务已获[用户人工验收](manual-acceptance.md#2026-12-12-人工验收反馈)。性能优化暂缓。
 
 ## 当前工作
 
