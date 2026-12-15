@@ -105,10 +105,8 @@ def bundle(output, image, version, revision):
     quick = output / "compose.yaml"
     # Keep Compose interpolation and escaped shell dollars intact.
     template = (ROOT / "deploy/nas/compose.yaml").read_text()
-    quick_yaml, vane_count = re.subn(r"(?m)^x-vane: &vane \S+$", "x-vane: &vane " + image, template)
-    quick_yaml, db_count = re.subn(r"(?m)^    image: vane-postgres:\S+$",
-                                   "    image: postgres:18-alpine", quick_yaml)
-    if (vane_count, db_count) != (1, 1):
+    quick_yaml, vane_count = re.subn(r"(?m)^    image: vane:nas-local$", "    image: " + image, template)
+    if vane_count != 1:
         raise ValueError("unexpected NAS Compose image declarations")
     with quick.open("x") as stream:
         stream.write(quick_yaml)

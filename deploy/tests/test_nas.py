@@ -32,31 +32,44 @@ class NasInstall(unittest.TestCase):
     def test_settings(self):
         services = json.loads(self.compose("config", "--format", "json"))["services"]
         vane = services["vane"]
-        self.assertEqual(vane["environment"]["VANE_INTERNAL_BASE"], "http://vane:19798")
+        self.assertEqual(set(services), {"vane"})
+        self.assertEqual(vane["command"], ["nas"])
         self.assertEqual({p["published"]: p["target"] for p in vane["ports"]},
-                         {"8098": 8097, "19798": 19798, "19799": 19799})
+                         {"19797": 19797, "19798": 19798, "19799": 19799})
         self.env["VANE_BIND_ADDR"] = "192.168.1.10"
         bound = json.loads(self.compose("config", "--format", "json"))["services"]["vane"]
         self.assertEqual({p["host_ip"] for p in bound["ports"]}, {"192.168.1.10"})
-        self.assertFalse(services["postgres"].get("ports"))
-        self.assertNotIn("owner", [v["source"] for v in vane["volumes"]])
-        self.assertEqual(services["prepare"]["network_mode"], "none")
         self.assertNotIn("build", vane)
 
     @unittest.skipUnless(IMAGE, "requires local runtime image")
     def test_install_and_recreate(self):
-        source = self.spec.read_text().replace("vane:beta1-nas-ip-63a14c6", IMAGE)
-        source = source.replace("vane-postgres:18-alpine-21972f9", os.getenv("VANE_TEST_PG_IMAGE", "postgres:18-alpine"))
-        source = source[:source.index("    ports:")] + source[source.index("    volumes:"):]
-        self.spec.write_text(source.replace("networks:\n  backend:", "networks:\n  default: {internal: true}\n  backend:"))
+        source = self.spec.read_text().replace("vane:nas-local", IMAGE)
+        source = source[:source.index("    ports:")] + "    network_mode: none\n    healthcheck: {interval: 1s, retries: 30}\n" + source[source.index("    volumes:"):]
+        self.spec.write_text(source.replace("restart: unless-stopped", 'restart: "no"'))
         self.addCleanup(self.compose, "down", "-v")
-        for _ in range(2):
+
+        def sql(statement):
+            return self.compose("exec", "-T", "-u", "postgres", "vane", "psql", "-XAt",
+                                "-v", "ON_ERROR_STOP=1", "-d", "vane", "-c", statement).strip()
+
+        for attempt in range(2):
             try:
-                self.compose("up", "-d", "--pull", "never", "--force-recreate")
+                self.compose("up", "-d", "--pull", "never", "--force-recreate", "--wait", "--wait-timeout", "75")
             except subprocess.CalledProcessError:
-                print(self.compose("logs", "prepare"))
+                print(self.compose("logs", "vane"))
                 raise
-            self.compose("exec", "-T", "vane", "sh", "-ec",
-                         "test -w /media/Movies && test -w /media/TV && test ! -e /owner/password")
-            self.compose("exec", "-T", "vane", "sh", "-ec",
-                         "for i in 1 2 3 4 5 6 7 8 9 10; do vane healthcheck && exit 0; sleep 1; done; exit 1")
+            self.compose("exec", "-T", "-u", "vane", "vane", "bash", "-ec",
+                         "test -w /media/Movies && test -w /media/TV && test ! -r /var/lib/postgresql/18/docker/PG_VERSION && : >/dev/tcp/127.0.0.1/19797")
+            self.assertEqual(sql("SHOW listen_addresses"), "127.0.0.1")
+            self.assertEqual(sql("SELECT rolsuper FROM pg_roles WHERE rolname='vane_runtime'"), "f")
+            self.assertEqual(sql("SELECT to_regclass('output_play_keys')"), "output_play_keys")
+            if attempt == 0:
+                sql("CREATE TABLE restart_probe AS SELECT 42 AS answer")
+            else:
+                self.assertEqual(sql("SELECT answer FROM restart_probe"), "42")
+
+        sql("UPDATE _sqlx_migrations SET checksum='invalid'")
+        self.compose("restart", "vane")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.compose("wait", "vane")
+        self.assertIn("database migration or runtime provisioning failed", self.compose("logs", "vane"))

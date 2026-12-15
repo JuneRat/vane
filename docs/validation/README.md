@@ -4,6 +4,8 @@
 
 ## 架构、迁移与交付
 
+- 2026-12-15 · [NAS 单镜像安装演练](nas-single-image.md)
+
 - [统一替换与交付验证](redesign-delivery.md)
 - 2026-12-12 · [当前开发架构迁移交付](current-architecture-migration-2026-12-12.md)
 - 2026-12-11 · [正常主链路固定候选验证](mainline-candidate-2026-12-11.md) · [数据](mainline-candidate-2026-12-11.json)

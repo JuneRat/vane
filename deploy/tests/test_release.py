@@ -110,9 +110,8 @@ class DeploymentBundleTests(unittest.TestCase):
                  "config", "--format", "json"], text=True,
                 env=dict(os.environ, NAS_IP="192.168.1.10", VANE_ADMIN_TOKEN="fixture")))
             services = rendered["services"]
-            for service in ("vane", "migrate", "prepare"):
-                self.assertEqual(services[service]["image"], IMAGE)
-            self.assertEqual(services["postgres"]["image"], "postgres:18-alpine")
+            self.assertEqual(set(services), {"vane"})
+            self.assertEqual(services["vane"]["image"], IMAGE)
             with tarfile.open(archive) as tar:
                 names = tar.getnames()
                 self.assertFalse(any(Path(n).name in (".env", "Dockerfile", "Cargo.toml", "master.key") for n in names))

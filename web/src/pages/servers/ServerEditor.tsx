@@ -274,7 +274,7 @@ export function ServerEditor({
                 <Input
                   inputMode="numeric"
                   className="font-mono"
-                  placeholder="例如：8097 或 8098"
+                  placeholder="NAS 单镜像默认 19797"
                   value={v.listen_port}
                   onChange={(e) =>
                     draft.set({ ...v, listen_port: e.target.value })

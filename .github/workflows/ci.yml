@@ -135,4 +135,4 @@ jobs:
       - name: Compose runtime role, volume recreation and recovery
         env:
           VANE_TEST_RUNTIME_IMAGE: vane:backup-test
-        run: python3 -m unittest deploy.tests.test_runtime_role -v
+        run: python3 -m unittest deploy.tests.test_runtime_role deploy.tests.test_nas -v

@@ -30,24 +30,23 @@ RUN --mount=type=cache,id=vane-target-${TARGETARCH},target=/src/target,sharing=l
     cargo build --release --locked -p vane-server --bin vane \
     && cp /src/target/release/vane /usr/local/bin/vane
 
-FROM debian:bookworm-slim AS runtime
+FROM postgres:18-bookworm AS runtime
 ARG VANE_BUILD_REVISION=unknown
 ARG VANE_IMAGE_SOURCE=https://github.com/JuneRat/vane
 LABEL org.opencontainers.image.source=${VANE_IMAGE_SOURCE} \
       org.opencontainers.image.revision=${VANE_BUILD_REVISION}
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates tzdata \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin vane
+RUN useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin vane
+COPY --chmod=755 deploy/nas/entrypoint.sh /usr/local/bin/vane-entry
 COPY --from=build /usr/local/bin/vane /usr/local/bin/vane
 ENV VANE_DATA_DIR=/data
 RUN mkdir -p /data && chown vane:vane /data
 USER vane
 VOLUME /data
 # :8097 reverse proxy, :19798 /p/ resolver, :19799 Admin API (compose controls exposure).
-EXPOSE 8097 19798 19799 19800
+STOPSIGNAL SIGTERM
+EXPOSE 19797 8097 19798 19799 19800
 # Uses the binary itself: no curl/wget in the slim image.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD ["vane", "healthcheck", "--url", "http://127.0.0.1:19799/healthz"]
-ENTRYPOINT ["vane"]
+ENTRYPOINT ["vane-entry"]
 CMD ["all"]
