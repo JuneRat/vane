@@ -1,6 +1,6 @@
 # 项目状态
 
-更新于 2026-12-15。当前源码 `0.5.0-beta.2` 正在本地验收。上一版 `0.5.0-beta.1` 已发布 [GHCR 候选镜像并完成本地复验](validation/nas-candidate-ba808dd.md)，未发布版本标签。新架构已完成本地切换，正常业务已获[用户人工验收](manual-acceptance.md#2026-12-12-人工验收反馈)。性能优化暂缓。
+更新于 2026-12-15。当前源码 `0.5.0-beta.2` 已通过 [ARM64 本地候选验收](validation/nas-single-image.md#beta-2-本地候选验收)，未发布。上一版 `0.5.0-beta.1` 已发布 [GHCR 候选镜像并完成本地复验](validation/nas-candidate-ba808dd.md)，未发布版本标签。新架构已完成本地切换，正常业务已获[用户人工验收](manual-acceptance.md#2026-12-12-人工验收反馈)。性能优化暂缓。
 
 ## 当前工作
 
