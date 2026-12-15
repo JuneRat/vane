@@ -185,7 +185,13 @@ where
     let dir = tempfile::tempdir().unwrap();
     let url = pool.connect_options().to_url_lossy();
     let env = test_env(dir.path(), url.as_str());
-    env.set("VANE_MASTER_KEY", key);
+    // A test can restart against the same database with a fresh data directory.
+    // Keep its key stable while allowing backup drills to supply their own.
+    if key.is_empty() {
+        env.set("VANE_MASTER_KEY", &format!("hex:{}", "07".repeat(32)));
+    } else {
+        env.set("VANE_MASTER_KEY", key);
+    }
     let events = Arc::new(vane_server::events::EventService::with_client(
         vane_drivers::open115::events::EventClient::with_bases(
             &wire.uri(),

@@ -217,8 +217,8 @@ async fn recovery_copy_old_confirmations_cannot_cross_binding_or_restore_epoch_c
                 .is_err()
         );
         let before_epoch = prep.snapshot().review.epoch;
-        fx.app.shutdown(Duration::from_secs(3)).await;
-        let epoch = prepare_after_stop(&pool, Some(Uuid::now_v7())).await.epoch;
+        let epoch = Uuid::now_v7();
+        let fx = held_restart_with(&pool, fx, Some(epoch)).await;
         assert_ne!(epoch, before_epoch);
         assert!(
             journal::load(&pool, &fx.app.key, account).await.is_err(),
@@ -247,6 +247,7 @@ async fn recovery_copy_old_confirmations_cannot_cross_binding_or_restore_epoch_c
             Some(&complete),
             "later versions do not revoke historical completion"
         );
+        fx.app.shutdown(Duration::from_secs(3)).await;
     })
     .await;
 }
