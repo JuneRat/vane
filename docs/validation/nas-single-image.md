@@ -30,4 +30,13 @@
 - 工作区格式、Clippy、默认测试通过。临时 PostgreSQL 18 上单独验证自定义解析端口、重载和历史地址，真实 Vane 后端浏览器贯通测试通过。外部服务使用模拟接口，未执行全部 ignored 测试。
 - Web 类型检查、Lint、构建及 91 项 Chromium 回归通过。覆盖首扫确认、播放诊断、媒体库绑定失败恢复、收件箱目录冲突与预演对比。
 - 指定上述镜像后部署工具测试 99 项全部通过。独立项目验证首次设密、重建保留数据、迁移失败停止。另用独立数据库部署验证受限角色、备份还原和离线恢复保护。
-- 导出本地镜像及配套 Compose，校验和与配置检查通过。未发布至 GHCR，AMD64 构建与 NAS 真机验收待完成。旧实例未切换。
+- 导出本地镜像及配套 Compose，校验和与配置检查通过。本地镜像未上传至 GHCR。旧实例未切换。
+
+## Beta 2 GHCR 候选发布
+
+2026-12-15，[GitHub Actions](https://github.com/JuneRat/vane/actions/runs/49471640425) 从 `9cb004fe86dafc0c61932ca21711d68eb56d7072` 原生构建 Linux AMD64 和 ARM64 镜像。两架构恢复演练、Rust、Web、部署工具、PostgreSQL 18 与真实后端浏览器集成检查均通过。
+
+- 候选标签 `ghcr.io/junerat/vane:candidate-9cb004fe86dafc0c61932ca21711d68eb56d7072`
+- 配套 Compose 固定使用 `ghcr.io/junerat/vane@sha256:02e9d467a3c738a8b94d2c4411a3dc71d86cc5bf646d02916c5f5949bb237319`
+- 部署包与 Compose 的 SHA-256 校验、`docker compose config --quiet` 均通过。匿名查询清单确认两种架构，macOS OrbStack 按摘要匿名拉取 ARM64 镜像，核对修订号与构建提交一致。
+- 仅供[独立项目全新安装](../nas-install.md#单文件-compose)。NAS 真机与真实网盘播放待验收。

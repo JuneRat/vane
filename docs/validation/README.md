@@ -4,7 +4,7 @@
 
 ## 架构、迁移与交付
 
-- 2026-12-15 · [Beta 2 本地候选验收](nas-single-image.md#beta-2-本地候选验收)
+- 2026-12-15 · [Beta 2 本地候选验收](nas-single-image.md#beta-2-本地候选验收) · [GHCR 双架构候选发布](nas-single-image.md#beta-2-ghcr-候选发布)
 
 - 2026-12-15 · [GHCR 候选镜像复验与 49 项易用性复核](nas-candidate-ba808dd.md)
 
