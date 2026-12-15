@@ -285,10 +285,11 @@ impl App {
         }
         tracing::info!(source = ?key_material.source, "master key ready");
 
-        let pool = vane_db::connect(cfg.database_url.expose()).await?;
+        let pool = vane_db::pool::connect_runtime(cfg.database_url.expose()).await?;
         let recovery_lease = vane_db::repos::recovery::RuntimeLease::acquire(&pool).await?;
-        vane_db::migrate(&pool).await?;
         let (major, minor) = vane_db::pool::assert_server_capabilities(&pool).await?;
+        vane_db::migrate(&pool).await?;
+        vane_db::repos::recovery::bind_master_key(&pool, &key_material.key).await?;
         tracing::info!(major, minor, "PostgreSQL ready, migrations applied");
 
         vane_db::repos::recovery::verify_restore(&pool).await?;

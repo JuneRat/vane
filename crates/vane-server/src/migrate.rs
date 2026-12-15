@@ -45,10 +45,8 @@ pub async fn run() -> ExitCode {
             println!("database migrations and requested runtime grants completed");
             ExitCode::SUCCESS
         }
-        Err(_) => {
-            eprintln!(
-                "database migration or runtime provisioning failed; verify initialization credentials, schema history, and runtime role ownership/privileges"
-            );
+        Err(error) => {
+            eprintln!("database migration failed: {}", error.startup_hint());
             ExitCode::FAILURE
         }
     }

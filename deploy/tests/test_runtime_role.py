@@ -83,8 +83,7 @@ class RuntimeRoleDrill(unittest.TestCase):
                 # Check the actual runtime container has only its own DB password.
                 compose("exec", "-T", "vane", "sh", "-ec",
                         'test "$PGPASSWORD" = runtime-role-fixture && test -z "${VANE_PG_PASSWORD:-}"')
-                # A disabled fixture server gives verify-restore a real sealed
-                # credential to check. An empty DB cannot prove the key matches.
+                # Also verify a sealed credential independently of the key check.
                 server = compose("exec", "-T", "postgres", "wget", "-qO-",
                                  "--header", "Authorization: Bearer admin-token-fixture",
                                  "--header", "Content-Type: application/json",

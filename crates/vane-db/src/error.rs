@@ -5,6 +5,14 @@ use thiserror::Error;
 /// PostgreSQL-specific failure modes plus transparent wrapping of domain errors.
 #[derive(Debug, Error)]
 pub enum DbError {
+    #[error("PostgreSQL 18 with uuidv7() is required")]
+    UnsupportedServer,
+    #[error("external database is not dedicated to Vane")]
+    NotDedicated,
+    #[error("invalid external runtime login")]
+    InvalidRuntimeRole,
+    #[error("master key check failed, verify that the database and /data snapshot belong together")]
+    MasterKeyMismatch,
     #[error(transparent)]
     CredentialJournal(#[from] vane_cloud::recovery_journal::Error),
     #[error(transparent)]
@@ -86,6 +94,54 @@ impl From<sqlx::Error> for DbError {
 }
 
 impl DbError {
+    /// Only fixed messages may reach startup logs. Driver errors and server
+    /// details can contain connection parameters and user-provided SQL.
+    pub fn startup_hint(&self) -> &'static str {
+        use sqlx::migrate::MigrateError;
+        match self {
+            Self::UnsupportedServer => "PG_VERSION: use PostgreSQL 18 with uuidv7() enabled",
+            Self::NotDedicated => {
+                "PG_TARGET: configure a dedicated empty database or the existing Vane database"
+            }
+            Self::InvalidRuntimeRole => ROLE_HINT,
+            Self::MasterKeyMismatch => {
+                "PG_KEY: verify the master key and database belong to the same installation"
+            }
+            Self::Sqlx(error)
+            | Self::Migrate(
+                MigrateError::Execute(error) | MigrateError::ExecuteMigration(error, _),
+            ) => match error {
+                sqlx::Error::Database(db) => match db.code().as_deref() {
+                    Some("28P01" | "28000") => {
+                        "PG_AUTH: check the login, password and server access rules for this service"
+                    }
+                    Some("3D000") => {
+                        "PG_DATABASE: create the dedicated database and check VANE_PG_DB"
+                    }
+                    Some("42501") => {
+                        "PG_PERMISSION: run migrate with the database owner and verify public schema and runtime grants"
+                    }
+                    Some("VN001") => ROLE_HINT,
+                    Some("VN002") => {
+                        "PG_ROLE_MISSING: create the restricted VANE_PG_RUNTIME_USER login before migration"
+                    }
+                    Some("57P03" | "08001" | "08006") => CONNECTION_HINT,
+                    _ => GENERIC_HINT,
+                },
+                sqlx::Error::Tls(_) => "PG_TLS: check VANE_PG_SSLMODE and the server certificate",
+                sqlx::Error::Configuration(_) => {
+                    "PG_CONFIG: check database host, port, login, database name and SSL mode"
+                }
+                sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut => CONNECTION_HINT,
+                _ => GENERIC_HINT,
+            },
+            Self::Migrate(_) => {
+                "PG_HISTORY: check migration history and image version against the database backup"
+            }
+            _ => GENERIC_HINT,
+        }
+    }
+
     /// Build a domain-invariant error with a message.
     pub fn invariant(msg: impl Into<String>) -> Self {
         Self::Core(vane_core::CoreError::Invariant(
@@ -93,6 +149,12 @@ impl DbError {
         ))
     }
 }
+
+const CONNECTION_HINT: &str =
+    "PG_CONNECTION: check VANE_PG_HOST, VANE_PG_PORT and network access from the container";
+const ROLE_HINT: &str = "PG_ROLE: use a separate restricted login without memberships, object ownership, CREATE or admin privileges";
+const GENERIC_HINT: &str =
+    "PG_STARTUP: check database availability, migration history and recovery state";
 
 /// Convenience alias used across the repositories.
 pub type Result<T> = std::result::Result<T, DbError>;

@@ -28,6 +28,20 @@ Beta 4 开发版全新部署。请使用新的 Compose 项目名、空媒体目�
 
 密码单独传递，不要拼进地址。保管好项目环境变量，勿分享完整 Compose 渲染结果。部署前运行 `docker compose config --quiet`。外部模板的 `pgtools` 仅在备份或恢复时作为客户端按需运行。
 
+### 数据库启动排查
+
+运行 `docker compose logs migrate vane`，根据出错服务区分库所有者和运行账号。不要分享完整配置、口令或连接串。
+
+| 提示 | 排查步骤 |
+| --- | --- |
+| `PG_CONNECTION`、`PG_CONFIG`、`PG_TLS` | 核对容器内主机名、端口、网络和 TLS 配置 |
+| `PG_AUTH` | 核对相应服务的账号、密码及数据库访问规则 |
+| `PG_VERSION`、`PG_DATABASE`、`PG_TARGET` | 确认 PostgreSQL 18 支持 uuidv7()，选用专用空库或该项目的现有库 |
+| `PG_PERMISSION`、`PG_ROLE`、`PG_ROLE_MISSING` | 核对库所有者的建表授权能力及[受限角色要求](database.md#部署与数据库身份)，外部角色需提前建好 |
+| `PG_HISTORY`、`PG_KEY` | 停止部署，核对版本和[成套备份](nas-maintenance.md)，保留现有卷和迁移历史 |
+
+运行中数据库中断时，`/healthz` 在两秒查询超时内返回 503。数据库可用后连接池自动重连。等待健康检查恢复为 200，再确认登录和业务读写。
+
 ### 可选的收件箱整理写入
 
 只需要预演时保留默认配置。需要移动或改名时，先核对收件箱、归档目录和预演结果，再按以下步骤授权。

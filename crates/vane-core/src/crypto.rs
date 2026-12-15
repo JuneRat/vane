@@ -117,6 +117,8 @@ impl Argon2Params {
 /// Row-level associated data: which row a ciphertext belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RowAad {
+    /// Independent proof for a database with no user credentials yet.
+    MasterKeyCheck(uuid::Uuid),
     /// `accounts.credentials_enc`.
     Account(AccountId),
     /// Independent Cookie credential for event collection.
@@ -136,6 +138,7 @@ impl RowAad {
     #[must_use]
     pub fn tag(&self) -> String {
         match self {
+            Self::MasterKeyCheck(id) => format!("vane/master_key_check/{id}"),
             Self::EventCookie(id) => format!("vane/event_cookie/{id}"),
             Self::TokenRecovery(id) => format!("vane/token_recovery/{id}"),
             Self::Account(id) => format!("vane/accounts/{id}"),

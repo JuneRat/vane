@@ -354,6 +354,9 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
         Err(e) => {
             match e {
                 BootError::Config(c) => tracing::error!(error = %c, "configuration rejected"),
+                BootError::Db(error) => {
+                    tracing::error!(error = error.startup_hint(), "database startup failed")
+                }
                 other => tracing::error!(error = %other, "bootstrap failed"),
             }
             return ExitCode::from(1);

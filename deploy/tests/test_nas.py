@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 import sys
+import time
 import unittest
 import uuid
 
@@ -29,6 +30,17 @@ class NasInstall(unittest.TestCase):
         return subprocess.check_output(
             ["docker", "compose", "-p", self.project, "-f", str(self.spec), *args],
             cwd=self.root, env=self.env, text=True, timeout=150)
+
+    def rejected(self, expected, *args):
+        result = subprocess.run(
+            ["docker", "compose", "-p", self.project, "-f", str(self.spec),
+             "run", "--rm", "--no-deps", "-T", *args],
+            cwd=self.root, env=self.env, text=True, capture_output=True, timeout=45)
+        self.assertNotEqual(result.returncode, 0)
+        output = result.stdout + result.stderr
+        for secret in ("postgres://", "fixture-owner", "fixture-login", self.env["VANE_SETUP_CODE"]):
+            self.assertNotIn(secret, output)
+        self.assertIn(expected, output)
 
     def test_settings(self):
         services = json.loads(self.compose("config", "--format", "json"))["services"]
@@ -100,7 +112,8 @@ class NasInstall(unittest.TestCase):
 
     def request(self, method, path, payload, headers=""):
         body = json.dumps(payload)
-        request = (f"{method} /api/v1/{path} HTTP/1.1\r\nHost: localhost:19799\r\n"
+        target = "/healthz" if path == "healthz" else f"/api/v1/{path}"
+        request = (f"{method} {target} HTTP/1.1\r\nHost: localhost:19799\r\n"
                    "Origin: http://localhost:19799\r\nX-Vane-Client: browser\r\n"
                    "Content-Type: application/json\r\nConnection: close\r\n"
                    f"{headers}Content-Length: {len(body)}\r\n\r\n{body}")
@@ -113,7 +126,6 @@ class NasInstall(unittest.TestCase):
         return int(head.split()[1]), head, data
 
     def seed(self, credentials):
-        # An empty database cannot prove that the restored master key works.
         status, headers, data = self.request("PUT", "session", credentials)
         self.assertEqual(status, 200)
         cookie = next(h.split(":", 1)[1].strip().split(";")[0] for h in headers.splitlines()
@@ -125,9 +137,26 @@ class NasInstall(unittest.TestCase):
         }, f"Cookie: {cookie}\r\nX-Vane-CSRF: {csrf}\r\n")
         self.assertIn(status, (200, 201))
 
-    def backup(self, external):
+    def restart_database(self):
+        container = self.compose("ps", "-q", "vane").strip()
+        self.compose("stop", self.service)
+        status, _, body = self.request("GET", "healthz", None)
+        self.assertEqual(status, 503)
+        self.assertEqual(json.loads(body)["database"], "down")
+        self.compose("up", "-d", "--wait", "--no-recreate", self.service)
+        for _ in range(20):
+            status, _, body = self.request("GET", "healthz", None)
+            if status == 200:
+                break
+            time.sleep(0.5)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["database"], "up")
+        self.assertEqual(self.compose("ps", "-q", "vane").strip(), container)
+        self.rejected("recovery", "vane", "prepare-recovery")
+
+    def backup(self, external, *, empty=False):
         self.compose("stop", "vane")
-        snapshot = self.root / "snapshot"
+        snapshot = self.root / ("empty" if empty else "snapshot")
         snapshot.mkdir(mode=0o700)
         self.compose("cp", "vane:/data/.", str(snapshot))
         tool = [sys.executable, str(SPEC.parents[1] / "backup.py")]
@@ -136,8 +165,14 @@ class NasInstall(unittest.TestCase):
             "--data-snapshot", str(snapshot), "--key-mode", "file"] + (["--external"] if external else []),
             cwd=self.root, env=env, text=True, timeout=90).strip()
         self.assertTrue((Path(bundle) / "data/admin.phc").is_file())
-        subprocess.run(tool + ["drill", bundle, "--image", IMAGE], cwd=self.root, env=env,
-                       check=True, timeout=120)
+        output = subprocess.check_output(tool + ["drill", bundle, "--image", IMAGE],
+                                         cwd=self.root, env=env, text=True, timeout=120)
+        self.assertIn("Master key verified", output)
+        self.assertIn(f"0 accounts, {0 if empty else 1} media servers", output)
+        if empty:
+            self.rejected("master key check failed", "-e", "VANE_MASTER_KEY=hex:" + "11" * 32,
+                          "vane", "verify-restore")
+            self.compose("up", "-d", "--no-recreate", "--wait", "--no-deps", "vane")
 
     @unittest.skipUnless(IMAGE, "requires local runtime image")
     def test_install_and_recreate(self):
@@ -165,6 +200,8 @@ class NasInstall(unittest.TestCase):
                 self.assertEqual(login(credentials), 200)
                 self.assertEqual(sql("SELECT answer FROM restart_probe"), "42")
 
+        self.backup(False, empty=True)
+        self.restart_database()
         self.seed(credentials)
         self.backup(False)
         self.compose("up", "-d", "--no-recreate", "--wait", "--no-deps", "vane")
@@ -186,27 +223,40 @@ class NasInstall(unittest.TestCase):
         def query(statement):
             return self.sql(statement, "app_db")
 
-        def migrate_fails():
-            with self.assertRaises(subprocess.CalledProcessError):
-                self.compose("run", "--rm", "--no-deps", "migrate")
+        def migrate_fails(reason):
+            self.rejected(reason, "migrate")
             self.assertEqual(query("SELECT to_regclass('_sqlx_migrations') IS NULL"), "t")
 
+        self.env["VANE_PG_PASSWORD"] = "fixture-owner-wrong"
+        migrate_fails("PG_AUTH:")
+        self.env["VANE_PG_PASSWORD"] = "fixture-owner"
+        self.env["VANE_PG_PORT"] = "5433"
+        migrate_fails("PG_CONNECTION:")
+        self.env.pop("VANE_PG_PORT")
+        query("REVOKE CREATE ON SCHEMA public FROM pg_database_owner")
+        migrate_fails("PG_PERMISSION:")
+        query("GRANT CREATE ON SCHEMA public TO pg_database_owner")
         query("CREATE TABLE unrelated(id int)")
-        migrate_fails()
+        migrate_fails("PG_TARGET:")
         query("DROP TABLE unrelated")
         query("GRANT CREATE ON SCHEMA public TO app_login")
-        migrate_fails()
+        migrate_fails("PG_ROLE:")
         query("REVOKE CREATE ON SCHEMA public FROM app_login")
         self.env["VANE_PG_RUNTIME_USER"] = "missing"
-        migrate_fails()
+        migrate_fails("PG_ROLE_MISSING:")
         self.env["VANE_PG_RUNTIME_USER"] = "app_login"
         self.compose("up", "-d", "--wait", "--pull", "never", "vane")
         self.assertEqual(query("SELECT COUNT(*) FROM pg_roles WHERE rolname IN ('missing','vane_runtime')"), "0")
         self.assertEqual(query("SELECT count(*) > 0 FROM pg_stat_activity WHERE usename='app_login'"), "t")
         self.assertEqual(query("SELECT has_table_privilege('app_login','_sqlx_migrations','UPDATE')"), "f")
         self.assertEqual(query("SELECT has_table_privilege('app_login','accounts','UPDATE')"), "t")
+        self.assertEqual(query("SELECT has_table_privilege('app_login','master_key_check','UPDATE,DELETE')"), "f")
         self.compose("run", "--rm", "--no-deps", "migrate")
-        self.seed(dict(password=uuid.uuid4().hex, setup_code=self.env['VANE_SETUP_CODE']))
+        credentials = {"password": uuid.uuid4().hex}
+        self.assertEqual(self.request("PUT", "session", dict(credentials, setup_code=self.env["VANE_SETUP_CODE"]))[0], 200)
+        self.backup(True, empty=True)
+        self.restart_database()
+        self.seed(credentials)
         self.backup(True)
         self.compose("run", "--rm", "--no-deps", "vane", "prepare-recovery")
         self.assertEqual(query("SELECT held FROM recovery_admission WHERE singleton"), "t")

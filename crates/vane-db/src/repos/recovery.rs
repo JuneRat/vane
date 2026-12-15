@@ -4,7 +4,9 @@ use serde::Serialize;
 use sqlx::{Connection, PgConnection, PgPool};
 use uuid::Uuid;
 
+mod master_key;
 mod preparation;
+pub use master_key::{bind_master_key, verify_master_key};
 pub(crate) use preparation::checked_prepared_on;
 pub use preparation::{prepare, prepare_for_restore, verify_restore};
 
@@ -12,15 +14,18 @@ pub use preparation::{prepare, prepare_for_restore, verify_restore};
 // session lease; offline preparation takes the exclusive form of this key.
 const LEASE_KEY: i64 = 0x0b56_414e_4552_4543;
 
+pub(crate) async fn try_runtime_lease(conn: &mut PgConnection) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT pg_try_advisory_lock_shared($1)")
+        .bind(LEASE_KEY)
+        .fetch_one(conn)
+        .await
+}
+
 pub struct RuntimeLease(PgConnection);
 impl RuntimeLease {
     pub async fn acquire(pool: &PgPool) -> Result<Self> {
         let mut conn = pool.acquire().await?.detach();
-        let held: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock_shared($1)")
-            .bind(LEASE_KEY)
-            .fetch_one(&mut conn)
-            .await?;
-        if !held {
+        if !try_runtime_lease(&mut conn).await? {
             return Err(DbError::invariant("recovery maintenance is in progress"));
         }
         Ok(Self(conn))

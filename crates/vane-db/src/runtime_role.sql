@@ -6,12 +6,12 @@ DECLARE
     identity_oid oid;
 BEGIN
     IF current_user = runtime THEN
-        RAISE EXCEPTION 'runtime identity cannot provision itself';
+        RAISE EXCEPTION 'runtime identity cannot provision itself' USING ERRCODE = 'VN001';
     END IF;
     SELECT oid INTO identity_oid FROM pg_roles WHERE rolname = runtime;
     IF identity_oid IS NULL THEN
         IF supplied IS NOT NULL THEN
-            RAISE EXCEPTION 'external runtime role must already exist';
+            RAISE EXCEPTION 'external runtime role must already exist' USING ERRCODE = 'VN002';
         END IF;
         CREATE ROLE vane_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
             NOREPLICATION NOBYPASSRLS NOINHERIT;
@@ -27,7 +27,7 @@ BEGIN
                   WHERE nspname NOT LIKE 'pg_temp_%' AND nspname NOT LIKE 'pg_toast_temp_%'
                     AND has_schema_privilege(identity_oid, oid, 'CREATE'))
     THEN
-        RAISE EXCEPTION 'incompatible runtime login, privileges or ownership';
+        RAISE EXCEPTION 'incompatible runtime login, privileges or ownership' USING ERRCODE = 'VN001';
     END IF;
     IF supplied IS NULL THEN
         EXECUTE format('ALTER ROLE vane_runtime LOGIN PASSWORD %L', current_setting('vane.runtime_password'));
@@ -40,5 +40,6 @@ BEGIN
     EXECUTE format('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO %I', runtime);
     EXECUTE format('GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO %I', runtime);
     EXECUTE format('REVOKE INSERT, UPDATE, DELETE ON public._sqlx_migrations FROM %I', runtime);
+    EXECUTE format('REVOKE UPDATE, DELETE ON public.master_key_check FROM %I', runtime);
 END
 $vane$;

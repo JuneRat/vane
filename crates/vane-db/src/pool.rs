@@ -23,10 +23,35 @@ fn session_bootstrap(
 
 /// Open a pool with conservative NAS-friendly limits. Call [`migrate`] before use.
 pub async fn connect(database_url: &str) -> Result<PgPool> {
-    let pool = PgPoolOptions::new()
+    Ok(pool_options()
+        .after_connect(session_bootstrap)
+        .connect(database_url)
+        .await?)
+}
+
+fn pool_options() -> PgPoolOptions {
+    PgPoolOptions::new()
         .max_connections(10)
         .acquire_timeout(std::time::Duration::from_secs(10))
-        .after_connect(session_bootstrap)
+}
+
+/// A database restart invalidates the original process lease. Fence every
+/// replacement session before returning it to the application, including
+/// health probes. Maintenance tools use the ordinary pool instead.
+pub async fn connect_runtime(database_url: &str) -> Result<PgPool> {
+    let pool = pool_options()
+        .min_connections(1)
+        .after_connect(|conn, meta| {
+            Box::pin(async move {
+                session_bootstrap(conn, meta).await?;
+                if !crate::repos::recovery::try_runtime_lease(conn).await? {
+                    return Err(sqlx::Error::Protocol(
+                        "recovery maintenance is in progress".into(),
+                    ));
+                }
+                Ok(())
+            })
+        })
         .connect(database_url)
         .await?;
     Ok(pool)
@@ -112,7 +137,7 @@ pub async fn provision_runtime(
 /// then recheck the runtime identity in the grants transaction.
 pub async fn migrate_external(pool: &PgPool, role: &str) -> Result<()> {
     if role.is_empty() || role.len() > 63 {
-        return Err(DbError::invariant("invalid external runtime role"));
+        return Err(DbError::InvalidRuntimeRole);
     }
     let dedicated: bool = sqlx::query_scalar(
         "SELECT (to_regclass('public._sqlx_migrations') IS NOT NULL
@@ -122,7 +147,7 @@ pub async fn migrate_external(pool: &PgPool, role: &str) -> Result<()> {
     .fetch_one(pool)
     .await?;
     if !dedicated {
-        return Err(DbError::invariant("expected a dedicated Vane database"));
+        return Err(DbError::NotDedicated);
     }
     external_grants(pool, role, false).await?;
     migrate(pool).await?;
@@ -149,21 +174,28 @@ pub async fn assert_server_capabilities(pool: &PgPool) -> Result<(i32, i32)> {
     let row: (String,) = sqlx::query_as("SHOW server_version_num")
         .fetch_one(pool)
         .await?;
-    let num: i32 = row.0.trim().parse().map_err(|_| {
-        DbError::Sqlx(sqlx::Error::Protocol(format!(
-            "unexpected server_version_num {row:?}"
-        )))
-    })?;
-    let (major, minor) = (num / 10_000, (num / 100) % 100);
-    if major < 18 {
-        return Err(DbError::Sqlx(sqlx::Error::Protocol(format!(
-            "PostgreSQL 18 required, server reports {major}.{minor}"
-        ))));
-    }
+    let version = server_version(&row.0)?;
     sqlx::query_scalar::<_, uuid::Uuid>("SELECT uuidv7()")
         .fetch_one(pool)
-        .await?;
-    Ok((major, minor))
+        .await
+        .map_err(|err| match &err {
+            sqlx::Error::Database(db) if db.code().as_deref() == Some("42883") => {
+                DbError::UnsupportedServer
+            }
+            _ => err.into(),
+        })?;
+    Ok(version)
+}
+
+fn server_version(value: &str) -> Result<(i32, i32)> {
+    let num: i32 = value
+        .trim()
+        .parse()
+        .map_err(|_| DbError::UnsupportedServer)?;
+    if num < 180_000 {
+        return Err(DbError::UnsupportedServer);
+    }
+    Ok((num / 10_000, num % 10_000))
 }
 
 /// Verify the exact embedded schema without applying any migrations.
@@ -174,4 +206,26 @@ pub async fn verify_schema(pool: &PgPool) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_hints_never_echo_connection_or_server_details() {
+        assert_eq!(server_version("180004").unwrap(), (18, 4));
+        for value in ["170010", "fixture-private"] {
+            assert!(
+                server_version(value)
+                    .unwrap_err()
+                    .startup_hint()
+                    .starts_with("PG_VERSION:")
+            );
+        }
+        let error = sqlx::Error::Io(std::io::Error::other("fixture-private"));
+        let hint = DbError::from(error).startup_hint();
+        assert!(hint.starts_with("PG_CONNECTION:"));
+        assert!(!hint.contains("fixture-private"));
+    }
 }

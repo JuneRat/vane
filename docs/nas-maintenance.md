@@ -21,7 +21,7 @@ bundle=$(python3 deploy/backup.py create ./backups --data-snapshot ./vane-data-s
 python3 deploy/backup.py drill "$bundle" --image "$image"
 ```
 
-私密保存 [format 3 备份](paired-backup.md)、媒体快照及镜像 ID。备份含主密钥和已有的管理密码哈希，不包含网盘源文件。没有已加密凭据时，演练无法证明主密钥匹配，会停止并报告原因，不能记为恢复通过。仅备份时可用 `docker compose start vane` 重启原项目。
+私密保存 [format 3 备份](paired-backup.md)、媒体快照及镜像 ID。备份含主密钥和已有的管理密码哈希，不包含网盘源文件。首次成功启动后即可演练空库备份。出现 `master key check failed` 时停止恢复，核对数据库、数据卷和密钥来源，勿删除密钥或校验记录。仅备份时可用 `docker compose start vane` 重启原项目。
 
 ## 升级
 

@@ -22,6 +22,9 @@ pub(super) async fn run() -> Result<(), &'static str> {
     vane_db::pool::verify_schema(&pool)
         .await
         .map_err(|_| "unsupported database schema")?;
+    vane_db::repos::recovery::verify_master_key(&pool, &key)
+        .await
+        .map_err(|_| "master key check failed, verify the database and data snapshot pairing")?;
     let accounts = accounts::list(&pool)
         .await
         .map_err(|_| "cannot read accounts")?;
@@ -66,9 +69,6 @@ pub(super) async fn run() -> Result<(), &'static str> {
     }
     Overrides::decode(policies, &key)
         .map_err(|_| "operator policy credential or record is invalid")?;
-    if counts == (0, 0, 0, 0, 0) {
-        return Err("no stored credentials available to verify the key");
-    }
     vane_db::repos::recovery::verify_restore(&pool)
         .await
         .map_err(|_| "recovery admission record is invalid")?;
@@ -105,6 +105,7 @@ pub(super) async fn run() -> Result<(), &'static str> {
     let organizer = organizer_recovery::verify(&pool)
         .await
         .map_err(|_| "organizer recovery record or binding is invalid")?;
+    println!("Master key verified");
     println!(
         "Credentials verified: {} accounts, {} media servers, {} event sources, {} notification settings, {} organizer AI settings",
         counts.0, counts.1, counts.2, counts.3, counts.4

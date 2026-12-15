@@ -846,8 +846,12 @@ async fn metrics(State(state): State<Arc<AdminState>>) -> ApiResult<Response> {
 }
 
 async fn healthz(State(state): State<Arc<AdminState>>) -> Response {
-    let db = sqlx::query("SELECT 1").execute(&state.app.pool).await;
-    let healthy = db.is_ok();
+    let db = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        sqlx::query("SELECT 1").execute(&state.app.pool),
+    )
+    .await;
+    let healthy = matches!(db, Ok(Ok(_)));
     let body = serde_json::json!({
         "status": if healthy { "ok" } else { "degraded" },
         "database": if healthy { "up" } else { "down" },
