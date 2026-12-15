@@ -53,7 +53,7 @@ const extract = (name: string, pattern: string, replacement: string): RenameStep
 const clean = [replace("去广告域名", String.raw`(?i)[a-z0-9.-]+\.com@`, ""), replace("去方括号标签", String.raw`\[[^\]]*\]`, "")];
 const uppercase: RenameStep = { name: "转大写", enabled: true, operation: { kind: "UPPERCASE" } };
 /** Editable example configuration; the backend alone evaluates naming. */
-export const defaultOrganizerConfig: OrganizerConfig = {
+export const numberedOrganizerConfig: OrganizerConfig = {
   version: 2, min_video_bytes: 104857600, cleanup_mode: "KEEP", folder_fallback_to_directory: true,
   folder_pipeline: { input: "VIDEO_STEM", steps: [...clean, extract("提取编号", String.raw`(?i)\b([a-z]{2,8}-[0-9]{2,6})\b`, "${1}"), uppercase] },
   filename_pipeline: { input: "MATCHED_SOURCE", steps: [...clean, uppercase,

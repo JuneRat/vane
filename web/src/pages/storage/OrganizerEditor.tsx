@@ -12,10 +12,17 @@ import { Drawer } from "../../components/ui/Drawer";
 import { Field, FieldGrid, Input, Select, Switch, Textarea } from "../../components/ui/FormControls";
 import { useRulePreview } from "../../hooks/useRulePreview";
 import { confirmDiscard, useUnsavedChanges } from "../../hooks/useUnsavedChanges";
-import { cleanupLabels, defaultOrganizerConfig, organizerSamples, type OrganizerConfig, type OrganizerDraft, type OrganizerPlan, type OrganizerRule } from "./organizer";
+import { cleanupLabels, numberedOrganizerConfig, organizerSamples, type OrganizerConfig, type OrganizerDraft, type OrganizerPlan, type OrganizerRule } from "./organizer";
 import { OrganizerNamingProfile } from "./OrganizerNamingProfile";
 import { OrganizerPlanView } from "./OrganizerPlanView";
 import { RenamePipelineEditor } from "./RenamePipelineEditor";
+
+const movieSample = "Film/Film.2024.Original.mkv|4294967296\nFilm/Film.2024.2160p.WEB-DL.x265-Team.mkv|8589934592";
+const seriesSample = "Show/Show.2024.S1E2.1080p.WEB-DL.x265-Team.mkv|1073741824\nShow/Show.2024.S1E3.mkv|1073741824";
+const defaultConfig: OrganizerConfig = {
+  version: 2, min_video_bytes: 104857600, cleanup_mode: "KEEP",
+  ...movie as Pick<OrganizerConfig, "folder_pipeline" | "filename_pipeline" | "folder_fallback_to_directory">,
+};
 
 const sizeChoices = [0, 50, 100, 500, 1024].map((mib) => ({
   bytes: mib * 1024 * 1024, label: mib ? `${mib} MiB` : "不限大小",
@@ -26,11 +33,12 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
     name: rule.name, account_id: rule.account_id, source_dir_id: rule.source_dir_id, source_dir_path: rule.source_dir_path,
     target_dir_id: rule.target_dir_id, target_dir_path: rule.target_dir_path, trash_dir_id: rule.trash_dir_id, trash_dir_path: rule.trash_dir_path,
     config: rule.config, auto_trigger_sync: rule.auto_trigger_sync,
-  } : { name: "", account_id: accounts[0]?.id || "", source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null, config: defaultOrganizerConfig, auto_trigger_sync: true };
+  } : { name: "", account_id: accounts[0]?.id || "", source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null, config: defaultConfig, auto_trigger_sync: true };
   const [draft, setDraft] = useState(initial);
   const [customSize, setCustomSize] = useState(() =>
     !sizeChoices.some((choice) => choice.bytes === initial.config.min_video_bytes));
-  const [sample, setSample] = useState("489155.com@MUKD-586-LTX/video.mp4|4294967296\n489155.com@MUKD-586-LTX/ad.mp4|8388608\n489155.com@MUKD-586-LTX/readme.txt|100");
+  const [customSample, setSample] = useState<string | null>(null);
+  const sample = customSample ?? (draft.config.layout === "SEASONS" ? seriesSample : movieSample);
   const [existing, setExisting] = useState("");
   const [picker, setPicker] = useState<"source" | "target" | "trash" | null>(null);
   const [busy, setBusy] = useState(false);
@@ -111,21 +119,39 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
       <h3 className="text-sm font-semibold text-ink">2 · 命名与入库</h3>
       {!draft.config.layout && draft.config.cleanup_mode === "KEEP" && draft.target_dir_path && <Switch label="追加到已选作品目录" description="请直接选择含原版的作品文件夹。仅向该目录追加同一作品的新版本，已有文件保持不动。" checked={!!draft.config.append_folder} onChange={(v) => changeConfig({ append_folder: v ? draft.target_dir_path.split("/").filter(Boolean).at(-1) : undefined })} />}
       {draft.config.append_folder && <Field><span>试跑时模拟已有文件（每行一个，仅用于样本）</span><Textarea value={existing} onChange={e => setExisting(e.target.value)} /></Field>}
-      <p className="text-xs text-muted">切换预设会替换改名步骤。原名直通和轻度清洗保留子目录，并清空命名验收方案、关闭 AI。</p>
+      <div className="grid gap-2 sm:grid-cols-2">
+        {([["电影多版本", movie, "Film (2024)/Film (2024).mkv"], ["剧集 / 动漫", series, "Show (2024)/Season 01/Show - S01E02.mkv"]] as const).map(([label, preset, example]) => {
+          const active = draft.config.layout === ("layout" in preset ? preset.layout : undefined)
+            && draft.config.folder_fallback_to_directory === false
+            && JSON.stringify(draft.config.filename_pipeline) === JSON.stringify(preset.filename_pipeline)
+            && JSON.stringify(draft.config.folder_pipeline) === JSON.stringify(preset.folder_pipeline);
+          return <button key={label} type="button" aria-label={label} aria-pressed={active}
+            className="min-w-0 space-y-1 rounded-lg border border-line p-3 text-left text-sm aria-pressed:border-accent aria-pressed:bg-subtle"
+            onClick={() => changeConfig({ layout: undefined, ...structuredClone(preset) as Partial<OrganizerConfig> })}>
+            <span className="font-medium text-ink">{label}{active && " ✓"}</span>
+            <code className="block text-xs text-muted wrap-anywhere">{example}</code>
+          </button>;
+        })}
+      </div>
+      <p className="text-xs text-muted">电影名需带年份，剧集名需带季集号。切换模板会替换改名步骤，手填样本保留。</p>
+      <details className="space-y-2">
+        <summary className="cursor-pointer text-sm text-secondary">更多模板与原名保留</summary>
+        <p className="text-xs text-muted">原名直通和轻度清洗保留子目录，并清空命名验收方案、关闭 AI。</p>
         <div className="flex flex-wrap gap-2">
           <Button type="button" size="sm" variant="secondary" onClick={() => {
-            const preset = structuredClone(defaultOrganizerConfig);
+            const preset = structuredClone(numberedOrganizerConfig);
             changeConfig({ layout: undefined, folder_pipeline: preset.folder_pipeline, filename_pipeline: preset.filename_pipeline, folder_fallback_to_directory: true });
           }}>按编号整理</Button>
-          {([["剧集 / 动漫", series], ["电影多版本", movie], ["片商日期", studio], ["番号多版本", codeVersions]] as const).map(([label, preset]) =>
+          {([["片商日期", studio], ["番号多版本", codeVersions]] as const).map(([label, preset]) =>
             <Button key={label} type="button" size="sm" variant="secondary" onClick={() => changeConfig({layout: undefined, ...structuredClone(preset) as Partial<OrganizerConfig>})}>{label}</Button>)}
           <Button type="button" size="sm" variant="ghost" onClick={() => changeConfig({ layout: undefined, folder_pipeline: { input: "DIRECTORY_NAME", steps: [] }, filename_pipeline: { input: "VIDEO_STEM", steps: [] }, folder_fallback_to_directory: false })}>沿用目录名和视频名</Button>
           {["原名直通", "轻度清洗"].map(label => <Button key={label} type="button" size="sm" variant="secondary" onClick={() => {
-            const steps = label === "轻度清洗" ? structuredClone(defaultOrganizerConfig.folder_pipeline.steps.slice(0, 1)) : [];
+            const steps = label === "轻度清洗" ? structuredClone(numberedOrganizerConfig.folder_pipeline.steps.slice(0, 1)) : [];
             changeConfig({ layout: "PRESERVE", naming_profile: null, ai_fallback_enabled: false, folder_fallback_to_directory: false,
               folder_pipeline: { input: "DIRECTORY_NAME", steps }, filename_pipeline: { input: "VIDEO_STEM", steps: structuredClone(steps) } });
           }}>{label}</Button>)}
         </div>
+      </details>
       {draft.config.layout === "PRESERVE" && <p className="text-xs text-muted">每个来源目录单独归档，裸视频跳过。短片请检查最小体积。</p>}
       {draft.config.layout === "SEASONS" && <p className="text-xs text-muted">例如 Show.2024.S1E2.mkv → Show (2024)/Season 01/Show - S01E02.mkv</p>}
       <details onInvalidCapture={(e) => { e.currentTarget.open = true; }} className="space-y-3 rounded-lg border border-line p-3">

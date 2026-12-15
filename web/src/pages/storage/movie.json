@@ -39,6 +39,28 @@
         }
       },
       {
+        "name": "去除末尾编码与发布组",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "(?i) (?:x26[45]|h ?26[45]|HEVC|AV1|AVC)(?:-[a-z][a-z0-9]{1,19})?$",
+          "replacement": "",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
+        "name": "去除末尾音轨标记",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "(?i) (?:DDP?|EAC3|AAC|DTS(?:-HD)?|TrueHD)(?: ?[257] [01])?(?: Atmos)?$",
+          "replacement": "",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
         "name": "统一分片",
         "enabled": true,
         "operation": {
@@ -54,7 +76,7 @@
         "enabled": true,
         "operation": {
           "kind": "EXTRACT",
-          "pattern": "(?i)^(.+?) (?:\\()?((?:18|19|20)[0-9]{2})\\)?(?:[ -]+Original)?(?:[ -]+((?:(?:Extended|Theatrical|Directors Cut|Unrated|IMAX|Remastered|2160p|1080p|720p|4K|DV|HDR10\\+?|HDR|Remux|WEB-DL|BluRay|DualAudio) ?)+))?(-pt[0-9]+)?$",
+          "pattern": "(?i)^(.+?) (?:\\()?((?:18|19|20)[0-9]{2})\\)?(?:[ -]+Original)?(?:[ -]+((?:(?:Extended|Theatrical|Directors Cut|Unrated|IMAX|Remastered|2160p|1080p|720p|4K|DV|HDR10\\+?|HDR|Remux|WEB-DL|WEBRip|BluRay|DualAudio) ?)+))?(-pt[0-9]+)?$",
           "replacement": "$1 ($2) - $3$4"
         }
       },

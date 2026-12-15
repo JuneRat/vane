@@ -963,3 +963,50 @@ fn isolation_excludes_whole_groups_from_naming_and_actions() {
         .is_err()
     );
 }
+
+#[test]
+fn inbox_presets_handle_release_tags_without_guessing_versions_or_episodes() {
+    let movie: OrganizerRuleConfig =
+        serde_json::from_str(include_str!("../../../web/src/pages/storage/movie.json")).unwrap();
+    let series: OrganizerRuleConfig =
+        serde_json::from_str(include_str!("../../../web/src/pages/storage/series.json")).unwrap();
+    let movies = plan(
+        &[
+            ("pack", 0),
+            ("pack/Film.2024.Original.x264-Team.mkv", BIG),
+            ("pack/Film.2024.2160p.WEB-DL.DDP5.1.H.265-Team.mkv", BIG),
+        ],
+        movie.clone(),
+    );
+    let item = &movies.items()[0];
+    assert_eq!(item.status(), ItemStatus::Ready);
+    let mut names: Vec<_> = item.files().iter().map(|f| f.target_name()).collect();
+    names.sort();
+    assert_eq!(names, ["Film (2024) - 2160p WEB-DL.mkv", "Film (2024).mkv"]);
+    let episodes = plan(
+        &[("Show.2024.S1E2.1080p.WEB-DL.DDP5.1.x265-Group.mkv", BIG)],
+        series.clone(),
+    );
+    let file = &episodes.items()[0].files()[0];
+    assert_eq!(episodes.items()[0].folder_name(), Some("Show (2024)"));
+    assert_eq!(file.directories(), ["Season 01"]);
+    assert_eq!(file.target_name(), "Show - S01E02.mkv");
+    for name in [
+        "Show.S01E02E03.1080p.mkv",
+        "Show.S01E02.Unknown.x265-Group.mkv",
+    ] {
+        assert_ne!(
+            plan(&[(name, BIG)], series.clone()).items()[0].status(),
+            ItemStatus::Ready
+        );
+    }
+    let duplicate = plan(
+        &[
+            ("pack", 0),
+            ("pack/Film.2024.x264-Aaa.mkv", BIG),
+            ("pack/Film.2024.x265-Bbb.mkv", BIG),
+        ],
+        movie,
+    );
+    assert_ne!(duplicate.items()[0].status(), ItemStatus::Ready);
+}

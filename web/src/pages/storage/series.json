@@ -15,6 +15,39 @@
         }
       },
       {
+        "name": "去除末尾编码与发布组",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "(?i) (?:x26[45]|h ?26[45]|HEVC|AV1|AVC)(?:-[a-z][a-z0-9]{1,19})?$",
+          "replacement": "",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
+        "name": "去除末尾音轨标记",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "(?i) (?:DDP?|EAC3|AAC|DTS(?:-HD)?|TrueHD)(?: ?[257] [01])?(?: Atmos)?$",
+          "replacement": "",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
+        "name": "去除季集后的画质与来源",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "(?i)( S[0-9]{1,2}E[0-9]{1,4})(?: (?:2160p|1080p|720p|4K|DV|HDR10\\+?|HDR|Remux|WEB-DL|WEBRip|BluRay|NF|AMZN))+$",
+          "replacement": "$1",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
         "name": "规范年份",
         "enabled": true,
         "operation": {
@@ -68,6 +101,39 @@
           "kind": "REPLACE",
           "pattern": "[._ ]+",
           "replacement": " ",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
+        "name": "去除末尾编码与发布组",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "(?i) (?:x26[45]|h ?26[45]|HEVC|AV1|AVC)(?:-[a-z][a-z0-9]{1,19})?$",
+          "replacement": "",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
+        "name": "去除末尾音轨标记",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "(?i) (?:DDP?|EAC3|AAC|DTS(?:-HD)?|TrueHD)(?: ?[257] [01])?(?: Atmos)?$",
+          "replacement": "",
+          "replace_all": true,
+          "require_match": false
+        }
+      },
+      {
+        "name": "去除季集后的画质与来源",
+        "enabled": true,
+        "operation": {
+          "kind": "REPLACE",
+          "pattern": "(?i)( S[0-9]{1,2}E[0-9]{1,4})(?: (?:2160p|1080p|720p|4K|DV|HDR10\\+?|HDR|Remux|WEB-DL|WEBRip|BluRay|NF|AMZN))+$",
+          "replacement": "$1",
           "replace_all": true,
           "require_match": false
         }

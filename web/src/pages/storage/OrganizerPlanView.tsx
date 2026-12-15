@@ -14,24 +14,45 @@ export function OrganizerPlanView({ plan, selection = false, busy = false, onExe
   const [detail, setDetail] = useState<OrganizerItem | null>(null);
   const ready = plan.items.filter((i) => i.status === "READY");
   const chosen = plan.items.filter((i) => selected.includes(i.item_id));
-  const supported = (id: string) => plan.execution_supported_item_ids?.includes(id) ?? false;
+  const eligible = new Set(plan.execution_supported_item_ids);
+  const supported = (id: string) => eligible.has(id);
+  const selectable = ready.filter(i => supported(i.item_id)).map(i => i.item_id);
+  const locked = busy || !!plan.execution || !!plan.superseded_by;
   const keep = plan.cleanup_mode === "KEEP";
   return (
     <div className="space-y-3" aria-label="整理计划明细">
-      <p className="text-xs text-muted">共 {plan.items.length} 项，预演就绪 {ready.length} 项，跳过 {plan.items.length - ready.length} 项。{selection && `满足执行条件 ${ready.filter((i) => supported(i.item_id)).length} 项。`}</p>
+      <p className="text-xs text-muted">共 {plan.items.length} 项，预演就绪 {ready.length} 项，跳过 {plan.items.length - ready.length} 项。{selection && `满足执行条件 ${selectable.length} 项。`}</p>
       {onNaming && <OrganizerNamingView plan={plan} busy={busy} onNaming={onNaming} onDirtyChange={setNamingDirty} />}
       {!plan.items.length && <p className="py-4 text-sm text-muted">收件箱中没有可整理的视频或下载目录。</p>}
+      {selection && <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" variant="secondary" disabled={locked || !selectable.length} onClick={() => setSelected(selectable)}>全选可执行项（{selectable.length}）</Button>
+        <Button size="sm" variant="ghost" disabled={locked || !selected.length} onClick={() => setSelected([])}>清空选择</Button>
+        <span className="text-xs text-muted" role="status">已选 {selected.length} 项</span>
+      </div>}
       {plan.items.map((item) => (
         <section key={item.item_id} className="min-w-0 space-y-2 rounded-lg border border-line p-3">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <label className="flex min-w-0 items-start gap-2 text-sm text-ink">
-              {selection && <Input type="checkbox" aria-label={`选择 ${item.source.source_name}`} checked={selected.includes(item.item_id)} disabled={busy || !!plan.execution || !!plan.superseded_by || item.status !== "READY"} onChange={(e) => setSelected((ids) => e.target.checked ? [...ids, item.item_id] : ids.filter((id) => id !== item.item_id))} />}
+              {selection && <Input type="checkbox" aria-label={`选择 ${item.source.source_name}`} checked={selected.includes(item.item_id)} disabled={locked || item.status !== "READY" || !supported(item.item_id)} onChange={(e) => setSelected((ids) => e.target.checked ? [...ids, item.item_id] : ids.filter((id) => id !== item.item_id))} />}
               <span className="wrap-anywhere font-medium">{item.source.source_name}</span>
             </label>
             <Badge tone={item.status === "READY" ? "good" : "warn"}>{organizerStatuses[item.status] || item.status}</Badge>
           </div>
-          {item.folder_name && <p className="text-xs text-secondary wrap-anywhere">目标文件夹：<code>{item.folder_name}</code></p>}
-          {item.files.length > 0 && <ul className="space-y-1 text-xs text-secondary">{item.files.map((file) => <li key={file.source.file_id} className="wrap-anywhere"><code>{file.source.relative_path}</code> → <code>{[...(file.directories || []), file.target_name].join("/")}</code>{file.subtitle && "（字幕）"}</li>)}</ul>}
+          {item.files.length > 0 ? <ul className="divide-y divide-line text-xs text-secondary">
+            {item.files.map(file => (
+              <li key={file.source.file_id} className="grid gap-2 py-2 sm:grid-cols-2">
+                <div className="min-w-0 space-y-1">
+                  <p className="text-muted">整理前{file.subtitle && " · 字幕"}</p>
+                  <code className="block wrap-anywhere">{file.source.relative_path}</code>
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <p className="text-accent">预计整理后</p>
+                  <code className="block wrap-anywhere">{[item.folder_name, ...(file.directories || [])].filter(Boolean).map((dir,i) =>
+                    <span key={i} className="text-muted">{dir}/</span>)}<span className="font-medium text-ink">{file.target_name}</span></code>
+                </div>
+              </li>
+            ))}
+          </ul> : item.folder_name && <p className="text-xs text-secondary wrap-anywhere">目标文件夹：<code>{item.folder_name}</code></p>}
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
             <span>{keep ? "保留杂项和原目录" : `拟清理杂项 ${item.cleanup.filter((e) => !e.is_dir).length} 个文件、${item.cleanup.filter((e) => e.is_dir).length} 个目录${item.remove_source_dir ? "，并清理原下载目录" : "，保留原目录残留"}`}</span>
             {selection && item.status === "READY" && !supported(item.item_id) && <span className="text-warn">{organizerExecutionBlockReasons[plan.execution_block_reasons?.[item.item_id] || ""] || "当前项不满足执行条件，请检查文件类型、大小、SHA1 和名称冲突"}</span>}

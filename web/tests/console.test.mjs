@@ -1074,6 +1074,17 @@ test("new organizer rules summarize defaults and keep management separate", asyn
   await retire.waitFor();
   await page.getByRole("button", { name: "新增规则", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "新增收件箱规则" });
+  const movie = editor.getByRole("button", { name: "电影多版本" });
+  assert.equal(await movie.getAttribute("aria-pressed"), "true");
+  assert.equal(await editor.getByRole("button", { name: "按编号整理" }).count(), 0);
+  await editor.locator("summary").filter({hasText:"用样本测试"}).click();
+  const sample = editor.getByLabel("样本文件列表");
+  assert.match(await sample.inputValue(), /Film.2024/);
+  await editor.getByRole("button", { name: "剧集 / 动漫" }).click();
+  assert.match(await sample.inputValue(), /S1E2/);
+  await sample.fill("My.File.mkv");
+  await movie.click();
+  assert.equal(await sample.inputValue(), "My.File.mkv");
   const summary = editor.getByText("视频筛选 · 100 MiB · 保留杂项", { exact: true });
   const schedule = editor.getByRole("switch", { name: /定时检查收件箱/ });
   const automatic = editor.getByRole("switch", { name: /自动归档/ });
@@ -1147,9 +1158,9 @@ test("organizer draft preview is local, invalidates stale results, saves validat
   await panel.getByText("计划标识").click();
   await panel.getByText(/计划 ID：/).waitFor();
   const selection = page.getByLabel("选择 ABP-123-ch", { exact: true });
-  await selection.check();
+  assert.equal(await selection.isDisabled(), true);
   assert.equal(await page.getByLabel("选择 MUKD-586.mp4").isDisabled(), true);
-  assert.equal(await page.getByRole("button", { name: "执行选中整理（1）" }).isDisabled(), true);
+  assert.equal(await page.getByRole("button", { name: "执行选中整理（0）" }).isDisabled(), true);
   await page.getByRole("button", { name: "查看杂项" }).click();
   await page.getByRole("dialog", { name: "拟清理的杂项" }).waitFor();
   await page.getByText("ABP-123-ch/readme.txt", { exact: true }).waitFor();
@@ -1224,6 +1235,7 @@ test("organizer pipeline steps can be added reordered disabled deleted and reset
   assert.equal(requests[0].config.filename_pipeline.steps[2].enabled, false);
   await editor.getByRole("button", { name: "视频名管道步骤 3删除", exact: true }).click();
   assert.equal(await editor.getByText("ABP-123-C.mp4", { exact: true }).count(), 0);
+  await editor.getByText("更多模板与原名保留").click();
   await editor.getByRole("button", { name: "沿用目录名和视频名", exact: true }).click();
   await editor.getByRole("button", { name: "样本即时试跑", exact: true }).click();
   await editor.getByText("ABP-123-C.mp4", { exact: true }).waitFor();
@@ -1355,9 +1367,12 @@ test("organizer mixed video and subtitle plans show counts and enforce server el
   await page.getByRole("button", { name: "预演整理计划" }).click();
   await page.getByLabel("选择 collection", { exact: true }).check();
   assert.equal(await page.getByRole("button", { name: "执行选中整理（1）" }).isEnabled(), true);
-  await page.getByLabel("选择 missing-identity", { exact: true }).check();
-  assert.equal(await page.getByRole("button", { name: "执行选中整理（2）" }).isDisabled(), true);
-  await page.getByLabel("选择 missing-identity", { exact: true }).uncheck();
+  assert.equal(await page.getByLabel("选择 missing-identity", { exact: true }).isDisabled(), true);
+  await page.getByRole("button", {name:"清空选择", exact:true}).click();
+  assert.equal(await page.getByLabel("选择 collection", { exact:true }).isChecked(), false);
+  await page.getByRole("button", {name:"全选可执行项（1）"}).click();
+  assert.equal(await page.getByLabel("选择 collection", { exact:true }).isChecked(), true);
+  await page.getByText("collection/part1.MKV", {exact:true}).waitFor();
   for (const target of ["part1.MKV", "part1.chs.SRT", "part2.mp4", "part2.en.ass"]) {
     await page.getByText(target, { exact: true }).waitFor();
   }
