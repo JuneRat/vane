@@ -445,7 +445,7 @@ fn three_key_modes_restore_real_records_without_running_jobs() {
                 .unwrap();
             assert!(!wrong.status.success());
             let error = String::from_utf8_lossy(&wrong.stderr);
-            assert!(error.contains("account credential or record is invalid"));
+            assert!(error.contains("master key check failed"));
             assert!(!error.contains("drill-refresh") && !error.contains("wrong test passphrase"));
             std::fs::write(bundle.join("vane.dump"), b"damaged test archive").unwrap();
             let damaged = run().output().unwrap();
