@@ -1,3 +1,10 @@
+import { useState } from "react";
+import { date, type MediaRefreshPage } from "../../api";
+import { useConsole, usePageAction } from "../../lib/console";
+import { usePollingQuery } from "../../hooks/usePollingQuery";
+import { ScopedScan } from "./EventSync";
+import { Drawer } from "../ui/Drawer";
+import { refreshStates, blockers } from "../../lib/mediaRefresh";
 import type { Account, Server, Task } from "../../api";
 import type { Open115Settings } from "./Open115AppIdInline";
 import { href } from "../../lib/router";
@@ -68,29 +75,7 @@ export function InitializationChecklist({
     },
   ];
   const next = steps.find(step => !step.done);
-  if (!next) return (
-    <section className="rounded-xl border border-line bg-surface p-4 text-sm">
-      <h2 className="font-semibold wrap-anywhere">试播「{task.name}」</h2>
-      <p className="mt-1 text-secondary">先在媒体库确认影片已被发现，再用客户端连接播放入口。实际播放仍需在客户端验证。</p>
-      <ButtonLink variant="ghost" href={href(`tasks/${task.id}/media`)}>查看刷新状态</ButtonLink>
-      {matches(task).map(server => {
-        const shadowed = servers.some(s => s.enabled && s.route_host === nas.ip);
-        const url = nas.ip && !shadowed && !server.route_host && server.listen_port === nas.proxy_port
-          ? `http://${nas.ip}:${nas.proxy_port}` : null;
-        return <div key={server.id} className="mt-2 flex flex-wrap items-center gap-2 border-t border-line pt-2">
-          <strong className="wrap-anywhere">{server.name}</strong>
-          {url ? <>
-            <code className="select-all wrap-anywhere">{url}</code>
-            <Button size="sm" variant="secondary" onClick={async () => {
-              try { await navigator.clipboard.writeText(url); toast("已复制播放入口"); }
-              catch { toast("浏览器限制复制，请选中地址手动复制。", true); }
-            }}>复制播放入口</Button>
-            <span className="text-xs text-muted">按同端口映射显示，改过映射请使用宿主播放端口。</span>
-          </> : <ButtonLink variant="ghost" href={href(`media/servers/${server.id}`)}>核对播放域名和端口</ButtonLink>}
-          <ButtonLink variant="ghost" href={href("settings/diagnostics", {task_id:task.id, media_server_id:server.id})}>检查播放连接</ButtonLink>
-        </div>;
-      })}
-    </section>);
+  if (!next) return <PlaybackGuide key={task.id} task={task} servers={servers} targets={matches(task)} nas={nas} />;
 
   return (
     <section aria-label="初始化向导" className="overflow-hidden rounded-xl border border-accent-line bg-surface shadow-panel">
@@ -100,7 +85,8 @@ export function InitializationChecklist({
           <h2 className="text-xl font-semibold text-ink wrap-anywhere">{next.title}</h2>
           <p className="text-sm leading-relaxed text-secondary">{next.hint}</p>
         </div>
-        <ButtonLink variant="primary" href={href(next.path)}>{next.action}<ArrowRight size={15} /></ButtonLink>
+        {next === steps[4] && !run && <FirstScan key={task.id} task={task} />}
+        <ButtonLink variant={next === steps[4] && !run ? "ghost" : "primary"} href={href(next.path)}>{next.action}<ArrowRight size={15} /></ButtonLink>
       </div>
       <ol className="grid grid-cols-2 gap-3 border-t border-line px-5 py-4 md:grid-cols-5">
         {steps.map((step, i) => (
@@ -114,4 +100,59 @@ export function InitializationChecklist({
       </ol>
     </section>
   );
+}
+
+function FirstScan({task}: {task: Task}) {
+  const {call} = useConsole();
+  const {act} = usePageAction(async () => {});
+  const [open, setOpen] = useState(false);
+  const [directory, setDirectory] = useState("");
+  return <>
+    <Button onClick={() => setOpen(true)}>选择目录并首次扫描</Button>
+    {open && <Drawer title={`首次扫描 · ${task.name}`} onClose={() => setOpen(false)}>
+      <ScopedScan task={task} call={call} act={act} directory={directory} setDirectory={setDirectory} />
+    </Drawer>}
+  </>;
+}
+
+function PlaybackGuide({task, servers, targets, nas}: {
+  task: Task; servers: Server[]; targets: Server[]; nas: {ip:string|null; proxy_port:number};
+}) {
+  const {call, seconds} = useConsole();
+  const refresh = usePollingQuery<MediaRefreshPage>(call, `/api/v1/sync-tasks/${task.id}/media-refresh`, seconds);
+  return (
+    <section className="rounded-xl border border-line bg-surface p-4 text-sm">
+      <h2 className="font-semibold wrap-anywhere">试播「{task.name}」</h2>
+      <p className="mt-1 text-secondary">先在媒体库确认影片已被发现，再用客户端连接播放入口。实际播放仍需在客户端验证。</p>
+      <ButtonLink variant="ghost" href={href(`tasks/${task.id}/media`)}>查看刷新状态</ButtonLink>
+      {targets.map(server => {
+        const item = refresh.data?.items.find(row => row.media_server_id === server.id);
+        const shadowed = servers.some(s => s.enabled && s.route_host === nas.ip);
+        const url = nas.ip && !shadowed && !server.route_host && server.listen_port === nas.proxy_port
+          ? `http://${nas.ip}:${nas.proxy_port}` : null;
+        return <div key={server.id} className="mt-2 flex flex-wrap items-center gap-2 border-t border-line pt-2">
+          <strong className="wrap-anywhere">{server.name}</strong>
+          <div className="w-full text-xs text-secondary">
+            {refresh.error ? "无法读取刷新状态，请打开刷新详情重试。" : item ? <>
+              <span className="font-medium">自动刷库 · {refreshStates[item.state].label}</span>
+              <p>{refreshStates[item.state].help}</p>
+              {item.blocked_by.map(reason => <p className="text-warn" key={reason}>{blockers[reason]}</p>)}
+              {item.state === "retry" && item.next_attempt_at && !item.blocked_by.length &&
+                <p>最早重试时间 {date(item.next_attempt_at)}</p>}
+              {(item.state === "rejected" || item.blocked_by.includes("invalid_configuration") || item.blocked_by.includes("server_disabled")) &&
+                <a href={href(`media/servers/${server.id}`)}>检查服务器连接与密钥</a>}
+            </> : !refresh.data ? "正在读取刷新状态…" : refresh.data.next ? "请在刷新详情中翻页查看此服务器。" : "尚未获取该服务器的刷新记录。"}
+          </div>
+          {url ? <>
+            <code className="select-all wrap-anywhere">{url}</code>
+            <Button size="sm" variant="secondary" onClick={async () => {
+              try { await navigator.clipboard.writeText(url); toast("已复制播放入口"); }
+              catch { toast("浏览器限制复制，请选中地址手动复制。", true); }
+            }}>复制播放入口</Button>
+            <span className="text-xs text-muted">按同端口映射显示，改过映射请使用宿主播放端口。</span>
+          </> : <ButtonLink variant="ghost" href={href(`media/servers/${server.id}`)}>核对播放域名和端口</ButtonLink>}
+          <ButtonLink variant="ghost" href={href("settings/diagnostics", {task_id:task.id, media_server_id:server.id})}>检查播放连接</ButtonLink>
+        </div>;
+      })}
+    </section>);
 }

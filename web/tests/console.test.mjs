@@ -3106,3 +3106,41 @@ test("organizer shows deployment and web permissions separately and confirms act
   await panel.getByText("允许整理写入",{exact:true}).waitFor();
   assert.deepEqual(writes[1],{enabled:true,revision:"v1"});
 });
+
+test("home first scan waits for explicit submission and opens the accepted request", async t=>{
+  const writes=[];
+  const page=await consolePage(t,{extra:{"/api/v1/sync-tasks":[task("a","电影",{has_records:false})]},handle(req){
+    if(req.method()==="POST" && req.url().endsWith("/sync-tasks/a/run")){
+      writes.push(req.postDataJSON());
+      return {status:202,json:{request_id:"first",task_id:"a",mode:"FULL"}};
+    }
+  }});
+  await page.getByRole("button",{name:"选择目录并首次扫描"}).click();
+  const dialog=page.getByRole("dialog");
+  await dialog.getByRole("button",{name:"选用任务根目录"}).click();
+  assert.deepEqual(writes,[]);
+  await dialog.getByLabel("相对目录路径").fill("Samples");
+  await dialog.getByRole("button",{name:"扫描所选目录"}).click();
+  await page.waitForURL("**/#/tasks/a/sync?request_id=first");
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].directory,"Samples");
+  assert.ok(writes[0].idempotency_key);
+});
+
+test("home refresh binds by server, preserves retry deadlines and scopes playback advice", async t=>{
+  const page=await consolePage(t,{viewport:{width:390,height:844},extra:{
+    "/api/v1/sync-tasks/a/media-refresh":{items:[
+      refreshStatus("other","无关服务器","accepted"),
+      refreshStatus("srv-1","家庭","retry",{next_attempt_at:"2026-12-11T03:05:00Z"}),
+    ],next:null},
+    "/api/v1/playback-failures":{summary:{failures:1},items:[
+      {stage:"scope",reason:"resolver_scope",status:404,listener:"internal",task_id:null,server_id:null}
+    ]},
+  }});
+  await page.getByText("自动刷库 · 等待重试").waitFor();
+  await page.getByText(/最早重试时间/).waitFor();
+  assert.equal(await page.getByText("自动刷库 · 已受理").count(),0);
+  await page.getByText(/双服不要共用同一解析 Host/).waitFor();
+  assert.equal(await page.getByRole("link",{name:"查看同类失败"}).getAttribute("href"),"#/media/diagnostics?minutes=60&stage=scope&status=404&listener=internal");
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
+});

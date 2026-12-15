@@ -6,7 +6,7 @@ import { Drawer } from "../components/ui/Drawer";
 import { DataList } from "../components/ui/DataList";
 import { EmptyState } from "../components/ui/EmptyState";
 import { runStatuses } from "../components/domain/RunDetailPanel";
-import { refreshStates } from "./tasks/MediaRefreshStatus";
+import { refreshStates } from "../lib/mediaRefresh";
 import type { MediaRefreshPage, ManagedFile, ManagedFilePage, ManagedFileDetail } from "../api";
 import { href, parseRoute, navigate } from "../lib/router";
 import { usePollingQuery } from "../hooks/usePollingQuery";

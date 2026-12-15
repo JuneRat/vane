@@ -1,3 +1,4 @@
+import { playbackAdvice, reasons, stages } from "../lib/playbackAdvice";
 import { RecoveryAdmission } from "../components/domain/RecoveryAdmission";
 import { Badge } from "../components/ui/Badge";
 import { ButtonLink } from "../components/ui/Button";
@@ -186,6 +187,7 @@ function RecentVideos() {
   const recent = usePollingQuery<RecentVideo[]>(call, "/api/v1/media-files/recent", seconds);
   const failures = usePollingQuery<PlaybackFailurePage>(call, "/api/v1/playback-failures?minutes=60&limit=1", seconds);
   const count = failures.data?.summary.failures;
+  const latest = failures.error ? undefined : failures.data?.items[0];
   return <Card title="最近入库" flush
     description="按首次登记时间显示最近 6 条视频。打开影片可检查 STRM、刷新和播放。"
     actions={<ButtonLink variant="ghost" size="sm" href={href("activity/files")}>全部托管文件</ButtonLink>}>
@@ -194,6 +196,14 @@ function RecentVideos() {
         <span className={count ? "text-warn" : "text-muted"}>{failures.error ? "播放失败记录读取失败" : count === undefined ? "正在读取播放记录…" : count ? "近 1 小时缓存中有 " + count + " 次播放请求失败" : "近 1 小时缓存中暂无失败请求"}</span>
         <span>查看播放诊断 ↗</span>
       </a>
+      {latest && <div className="space-y-1 px-5 py-3 text-sm wrap-anywhere">
+        <p className="font-medium">最近一次失败 · HTTP {latest.status} · {(latest.reason && Object.hasOwn(reasons, latest.reason) && reasons[latest.reason]) || stages[latest.stage]?.label || "未分类"}</p>
+        <p className="text-xs text-secondary">{playbackAdvice(latest)}</p>
+        <a className="text-xs" href={href("media/diagnostics", {
+          minutes:"60", stage:latest.stage, status:String(latest.status), listener:latest.listener || "",
+          server_id:latest.server_id || "", task_id:latest.task_id || "",
+        })}>查看同类失败</a>
+      </div>}
       {recent.error ? <p role="alert" className="p-4 text-sm text-warn">最近入库读取失败，请刷新后重试。</p>
         : !recent.data?.length ? <p className="p-4 text-sm text-muted">{recent.data ? "暂无已登记的视频。" : "正在读取影片…"}</p>
         : recent.data.map(video => <a key={video.id} className="flex items-center justify-between gap-3 px-5 py-3 hover:bg-subtle hover:no-underline"
