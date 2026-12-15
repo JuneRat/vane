@@ -53,7 +53,7 @@ export function InitializationChecklist({
     },
     {
       label: "媒体库", done: !!bound.length,
-      title: task ? `为「${task.name}」绑定媒体服务器` : tasks.length ? "检查同步任务" : "选择要入库的目录",
+      title: task ? `为「${task.name}」绑定媒体服务器` : tasks.length ? "检查媒体库" : "选择要入库的目录",
       hint: task ? "在媒体库设置中选择对应的服务器并保存绑定。" : "选择网盘来源和本地 STRM 输出目录。建议先用一个小目录测试。",
       path: task ? `tasks/${task.id}/media` : tasks.length ? "tasks"
         : active.length === 1 ? `tasks/new?account_id=${encodeURIComponent(active[0].id)}` : "tasks/new",

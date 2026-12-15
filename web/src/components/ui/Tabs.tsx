@@ -1,12 +1,41 @@
-import type { ReactNode } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 
 export type TabItem = [string, string] | [string, string, ReactNode];
 
+function moveTab(e: KeyboardEvent<HTMLDivElement>, items: TabItem[], onChange: (value: string) => void) {
+  if (e.altKey || e.ctrlKey || e.metaKey || !items.length) return;
+  const group = e.currentTarget;
+  const index = Array.from(group.children).indexOf(e.target as Element);
+  if (index < 0) return;
+  const last = items.length - 1;
+  const targets: Record<string, number> = {
+    ArrowRight: index === last ? 0 : index + 1,
+    ArrowLeft: index === 0 ? last : index - 1,
+    Home: 0, End: last,
+  };
+  if (!Object.hasOwn(targets, e.key)) return;
+  e.preventDefault();
+  const next = targets[e.key];
+  const label = group.getAttribute("aria-label");
+  (group.children[next] as HTMLElement).focus();
+  if (next === index) return;
+  onChange(items[next][0]);
+  // Routing can replace the entire tab list. Never steal focus from a confirmation dialog.
+  requestAnimationFrame(() => {
+    if (group.isConnected || document.activeElement !== document.body || !label) return;
+    const replacement = Array.from(document.querySelectorAll('[role="tablist"]'))
+      .find(node => node.getAttribute("aria-label") === label);
+    replacement?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
+  });
+}
+
 export function Tabs({
+  label,
   items,
   value,
   onChange,
 }: {
+  label: string;
   items: TabItem[];
   value: string;
   onChange: (value: string) => void;
@@ -14,23 +43,15 @@ export function Tabs({
   return (
     <div
       role="tablist"
-      className="flex gap-1 overflow-x-auto border-b border-line"
-      onKeyDown={(e) => {
-        const index = items.findIndex(([id]) => id === value);
-        if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-          e.preventDefault();
-          const next =
-            (index + (e.key === "ArrowRight" ? 1 : items.length - 1)) %
-            items.length;
-          onChange(items[next][0]);
-          (e.currentTarget.children[next] as HTMLElement).focus();
-        }
-      }}
+      aria-label={label}
+      className="flex min-w-0 max-w-full gap-1 overflow-x-auto border-b border-line"
+      onKeyDown={(e) => moveTab(e, items, onChange)}
     >
       {items.map(([id, label, badge]) => (
         <button
           className="relative inline-flex cursor-pointer items-center gap-2 border-0 border-b-2 border-transparent bg-transparent px-3 py-2.5 text-[13px] font-medium whitespace-nowrap text-muted transition-colors hover:text-ink aria-selected:border-accent aria-selected:font-semibold aria-selected:text-accent focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent"
           key={id}
+          type="button"
           role="tab"
           aria-selected={id === value}
           tabIndex={id === value ? 0 : -1}
@@ -62,17 +83,7 @@ export function SegmentedControl({
       role="tablist"
       aria-label={label}
       className={`inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-lg border border-line bg-subtle p-0.5 ${className}`}
-      onKeyDown={(e) => {
-        const index = items.findIndex(([id]) => id === value);
-        if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-          e.preventDefault();
-          const next =
-            (index + (e.key === "ArrowRight" ? 1 : items.length - 1)) %
-            items.length;
-          onChange(items[next][0]);
-          (e.currentTarget.children[next] as HTMLElement).focus();
-        }
-      }}
+      onKeyDown={(e) => moveTab(e, items, onChange)}
     >
       {items.map(([id, text, badge]) => (
         <button

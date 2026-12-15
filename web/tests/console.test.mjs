@@ -590,7 +590,7 @@ test("mobile task form keeps binding changes when leaving is cancelled", async (
   await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
   await page.screenshot({ path: new URL("../../target/web-console-review/create-390.png", import.meta.url).pathname, fullPage: true, animations: "disabled" });
   await toggle.click();
-  await page.getByRole("button", { name: "返回任务列表" }).click();
+  await page.getByRole("button", { name: "返回媒体库列表" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "取消" }).click();
   assert.equal(await toggle.isChecked(), false);
 });
@@ -3010,4 +3010,23 @@ test("unavailable requested sample cannot fall back to another film", async t =>
   await go(page,"settings/diagnostics?task_id=a&sample_id=f1");
   await page.getByText(/指定影片已不可用/).waitFor();
   assert.equal(await page.getByRole("button",{name:"运行自检"}).isDisabled(),true);
+});
+
+test("keyboard navigation preserves focus across connection pages and narrow tab strips", async t => {
+  const page = await consolePage(t, {viewport:{width:360,height:800}});
+  await go(page,"storage/sources");
+  const tabs = page.getByRole("tablist", {name:"连接管理"});
+  await tabs.getByRole("tab", {name:"网盘账号"}).focus();
+  for (const [key,name] of [["ArrowRight","媒体与播放"],["End","驱动配置"],["ArrowRight","网盘账号"],["ArrowLeft","驱动配置"],["Home","网盘账号"]]) {
+    await page.keyboard.press(key);
+    const tab = tabs.getByRole("tab", {name,selected:true});
+    await tab.waitFor({timeout:3000});
+    await page.waitForFunction(text => document.activeElement?.textContent === text, name, {timeout:3000});
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth),false);
+  }
+  await go(page,"activity/runs");
+  const views = page.getByRole("tablist",{name:"活动记录视图"});
+  await views.getByRole("tab",{name:"运行记录"}).press("End");
+  await views.getByRole("tab",{name:"实时日志",selected:true}).waitFor({timeout:3000});
+  await page.waitForFunction(() => document.activeElement?.textContent === "实时日志",null,{timeout:3000});
 });

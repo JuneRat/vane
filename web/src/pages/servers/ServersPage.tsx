@@ -131,7 +131,7 @@ export function ServersPage({ serverId }: { serverId?: string }) {
           >
             {server && (
               <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-                <Card title="已绑定的同步任务" flush>
+                <Card title="已绑定的媒体库" flush>
                   {tasks.error && (
                     <p role="alert" className="px-4 py-3 text-xs text-warn">
                       任务名称读取失败：{tasks.error}
@@ -155,7 +155,7 @@ export function ServersPage({ serverId }: { serverId?: string }) {
                     </ul>
                   ) : (
                     <p className="px-4 py-6 text-center text-xs text-muted">
-                      尚未绑定同步任务，请前往「同步任务」绑定。
+                      尚未绑定媒体库，请前往「媒体库 → 输出与绑定」。
                     </p>
                   )}
                 </Card>

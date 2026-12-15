@@ -52,15 +52,15 @@ export function Diagnostics({
     >
       <div className="space-y-4">
         <Field className="max-w-md">
-          <span>选择自检任务</span>
+          <span>选择要检查的媒体库</span>
           <Select
-            aria-label="自检任务"
+            aria-label="自检媒体库"
             value={selected}
             onChange={(e) => setSelected(e.target.value)}
           >
-            <option value="">选择任务</option>
+            <option value="">选择媒体库</option>
             {selected && !task && (
-              <option value={selected}>任务已删除或当前不可见</option>
+              <option value={selected}>媒体库已删除或当前不可见</option>
             )}
             {tasks.map((t) => (
               <option key={t.id} value={t.id}>
@@ -80,8 +80,8 @@ export function Diagnostics({
         ) : (
           <EmptyState
             icon={Stethoscope}
-            title="先创建或选择一个同步任务"
-            description="选择任务后即可检查本地共享目录写入与 Emby/Jellyfin 302 播放链路。"
+            title="先创建或选择一个媒体库"
+            description="选择媒体库后即可检查本地共享目录写入与 Emby/Jellyfin 302 播放链路。"
           />
         )}
       </div>

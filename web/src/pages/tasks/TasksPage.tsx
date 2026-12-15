@@ -203,7 +203,7 @@ export function TasksPage() {
                 <ButtonLink size="sm" href={href(`tasks/${task.id}/sync`)}>前往首次扫描</ButtonLink>
               )}
 
-            <Tabs
+            <Tabs label="媒体库详情"
               items={[
                 [
                   "sync",
@@ -497,7 +497,7 @@ function TaskFilesAndApprovals({
   return (
     <div className="space-y-4">
       <SegmentedControl
-        label="任务文件视图"
+        label="媒体库文件视图"
         value={sub}
         onChange={(v) => setSub(v as "files" | "approvals")}
         items={[

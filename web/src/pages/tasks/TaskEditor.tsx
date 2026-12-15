@@ -178,7 +178,7 @@ function TaskCreateForm({
             variant="ghost"
             size="icon"
             type="button"
-            aria-label="返回任务列表"
+            aria-label="返回媒体库列表"
             onClick={() => navigate("tasks")}
           >
             <ArrowLeft size={16} />
