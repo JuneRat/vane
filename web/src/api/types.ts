@@ -52,6 +52,7 @@ export type Task = {
   sync_options: SyncOptions;
   has_records: boolean;
   summary?: {
+    multi_output?: boolean;
     active_run: Run | null;
     server_count: string;
     bound_servers?: { id: string; name: string; server_kind: string }[];

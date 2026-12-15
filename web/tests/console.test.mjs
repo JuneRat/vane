@@ -497,7 +497,7 @@ test("login exchanges session, restores on reload, logs out and never persists t
 test("Daily navigation, account tabs, current routes and Cmd+K palette work cleanly", async (t) => {
   const page = await consolePage(t);
   const navButtons = await page.locator("nav[aria-label='主导航'] button").allTextContents();
-  assert.equal(navButtons.length, 8);
+  assert.equal(navButtons.length, 7);
   const nav = page.getByRole("navigation", { name: "主导航" });
   for (const [name, heading] of [["收件箱整理", "收件箱整理规则"], ["云下载", "下载账号"]]) {
     const button = nav.getByRole("button", { name, exact: true });
@@ -564,11 +564,11 @@ test("single-page task form chains task creation, media bindings and prewarm", a
     },
   });
   await go(page, "tasks/new");
-  await page.getByLabel("任务名称", { exact: true }).fill("新电影库");
+  await page.getByLabel("媒体库名称", { exact: true }).fill("新电影库");
   await page.getByLabel("本地输出目录（容器内路径）", { exact: true }).fill("/media/NewMovies");
   await page.getByText(/当前选择整个网盘/).waitFor();
-  await page.getByRole("button", { name: "创建同步任务" }).click();
-  await page.getByRole("status").filter({ hasText: "同步任务已创建" }).waitFor();
+  await page.getByRole("button", { name: "创建媒体库" }).click();
+  await page.getByRole("status").filter({ hasText: "媒体库已创建" }).waitFor();
 
   assert.equal(calls.length, 3);
   assert.equal(calls[0][1], "/api/v1/sync-tasks");
@@ -630,13 +630,13 @@ test("opening custom filters leaves the task unsaved until explicit creation", a
   await page.getByRole("button", { name: "选择当前目录", exact: true }).click();
   assert.equal(await page.getByLabel("远端根路径", { exact: true }).inputValue(), "/Movies");
   await page.getByLabel("本地输出目录（容器内路径）", { exact: true }).fill("/media/NewMovies");
-  assert.equal(await page.getByLabel("任务名称", { exact: true }).inputValue(), "Movies");
+  assert.equal(await page.getByLabel("媒体库名称", { exact: true }).inputValue(), "Movies");
   await page.locator("summary").filter({ hasText: "自定义过滤" }).click();
-  await page.getByRole("button", { name: "创建同步任务", exact: true }).waitFor();
+  await page.getByRole("button", { name: "创建媒体库", exact: true }).waitFor();
   assert.deepEqual(created, []);
   await page.getByLabel("排除目录名（每行一条）", { exact: true }).fill("Extras");
-  await page.getByRole("button", { name: "创建同步任务", exact: true }).click();
-  await page.getByRole("status").filter({ hasText: "同步任务已创建" }).waitFor();
+  await page.getByRole("button", { name: "创建媒体库", exact: true }).click();
+  await page.getByRole("status").filter({ hasText: "媒体库已创建" }).waitFor();
   assert.equal(created.length, 1);
   assert.equal(created[0].name, "Movies");
   assert.equal(Object.hasOwn(created[0], "cron_expr"), false);
@@ -2757,9 +2757,9 @@ test("mobile header keeps navigation, commands and refresh on a single row", asy
     assert.ok(control.width >= 36 && control.height >= 36);
   }
   await header.getByRole("button", { name: "打开导航" }).click();
-  await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "同步任务" }).click();
+  await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "媒体库" }).click();
   await page.waitForURL("**/#/tasks");
-  await page.getByRole("heading", { name: "2 个任务", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "2 个媒体库", exact: true }).waitFor();
   await header.getByRole("button", { name: "快捷命令" }).click();
   await page.getByRole("dialog", { name: "快捷命令面板" }).waitFor();
 });
@@ -2895,4 +2895,54 @@ test("setup requires matching passwords and exchanges a one-time code",async t=>
   await page.getByRole("button",{name:"进入控制台"}).click();
   await page.getByText(/初始化码无效/).waitFor();
   assert.deepEqual(sent,{password:"fixture-password",setup_code:"fixture-setup-code"});
+});
+
+test("library groups shared and independent destinations without mixing server bindings", async t => {
+  const primary = task("a","电影");
+  const child = task("b","独立电影",{source_task_id:"a",local_root:"/media/private"});
+  primary.summary.server_count="2";
+  primary.summary.bound_servers=[{id:"x",name:"客厅",server_kind:"EMBY"},{id:"y",name:"家庭",server_kind:"JELLYFIN"}];
+  child.summary={...child.summary,server_count:"0",bound_servers:[]};
+  const page=await consolePage(t,{extra:{"/api/v1/sync-tasks":[child,primary]}});
+  await go(page,"tasks");
+  await page.getByRole("heading",{name:"1 个媒体库"}).waitFor();
+  await page.getByText("2 个输出目录").waitFor();
+  const shared=page.locator("article").filter({hasText:"共享目录"});
+  await shared.getByText("家庭 · JELLYFIN").waitFor();
+  const privateRow=page.locator("article").filter({hasText:"独立电影"});
+  await privateRow.getByText("未绑定媒体库").waitFor();
+  assert.equal(await privateRow.getByText("家庭 · JELLYFIN").count(),0);
+  assert.equal(await privateRow.getByText("输出与绑定").getAttribute("href"),"#/tasks/b/media");
+});
+
+test("output picker drills into the dedicated mount without saving or creating a library",async t=>{
+  const writes=[];
+  const page=await consolePage(t,{handle(req){
+    const url=new URL(req.url());
+    if(url.pathname==="/api/v1/output-directories") return {json:{directories:url.searchParams.get("path")?[]:["电影"],truncated:false}};
+    if(req.method()==="POST" && url.pathname==="/api/v1/sync-tasks") writes.push(req.url());
+  }});
+  await page.setViewportSize({width: 375, height: 812});
+  await go(page,"tasks/new");
+  await page.getByRole("button",{name:"浏览本地目录"}).click();
+  const dialog=page.getByRole("dialog",{name:"选择 STRM 输出目录"});
+  const choose=dialog.getByRole("button",{name:"选用当前目录"});
+  assert.equal(await choose.isDisabled(),true);
+  await dialog.getByRole("button",{name:"电影"}).click();
+  await dialog.getByText("/media/电影").waitFor();
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+  await choose.click();
+  assert.equal(await page.getByLabel("本地输出目录（容器内路径）").inputValue(),"/media/电影");
+  assert.deepEqual(writes,[]);
+});
+
+test("multi-output roots stay locked before the first scan", async t => {
+  const source = task("a", "电影", {has_records: false});
+  source.summary.multi_output = true;
+  const page = await consolePage(t, {handle(req) {
+    if (new URL(req.url()).pathname === "/api/v1/sync-tasks/a") return {json: source};
+  }});
+  await go(page, "tasks/a/settings");
+  await page.getByText("多输出媒体库的所属账号与根目录已锁定").waitFor();
+  assert.equal(await page.getByRole("button", {name: "浏览本地目录"}).count(), 0);
 });

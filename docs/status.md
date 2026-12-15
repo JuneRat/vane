@@ -6,7 +6,7 @@
 
 | 范围 | 当前依据 |
 | --- | --- |
-| 易用性 | [单镜像安装与首次引导](nas-install.md)已支持一次性设密、NAS 地址确认和媒体库连接检查，尚待真实 NAS 试播。后续工作见[重构计划](usability-roadmap.md) |
+| 易用性 | [单镜像安装与首次引导](nas-install.md)已支持一次性设密、NAS 地址确认和媒体库连接检查，已整合连接管理，支持按来源查看[媒体库输出与绑定](library-materialization.md#多目标-strm-输出)及选择本地目录。尚待真实 NAS 试播。后续工作见[重构计划](usability-roadmap.md) |
 | 源码 | Rust 工作区和 Web 包统一为 `0.5.0-beta.1`。Beta 标签按预发布处理，[离线安装验证](validation/README.md#nas-beta-1)通过，尚未切换现有实例 |
 | 最近记录的本地运行实例 | [AI 兼容修复 `09b7069`](validation/organizer-ai-compatibility-2026-12-12.md)，切换时保留 17 条媒体登记和 17 个文件 |
 | 最近记录的公开版本 | [v0.4.0-rc.8](history/releases/release-0.4.0-rc.8.md)，旧安装和升级指南仅适用于对应版本 |

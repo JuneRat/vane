@@ -1726,6 +1726,12 @@ async fn independent_strm_outputs_share_listing_and_isolate_failed_root() {
             options.clone(),
         )
         .await;
+        let summaries = vane_db::repos::console::task_summaries(&pool, None)
+            .await
+            .unwrap();
+        for id in [source, child] {
+            assert_eq!(summaries[&id.as_uuid()]["multi_output"], true);
+        }
         let (failed, _) =
             create_task_with_options(&fx.app, account, format!("{}/offline", fx.root()), options)
                 .await;

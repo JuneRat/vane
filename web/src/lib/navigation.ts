@@ -5,7 +5,6 @@ import {
   Cloud,
   FolderSync,
   LayoutDashboard,
-  PlayCircle,
   Settings,
 } from "lucide-react";
 
@@ -30,17 +29,16 @@ export const navGroups = [
     group: "日常工作",
     items: [
       { id: "overview", label: "首页", icon: LayoutDashboard },
-      { id: "tasks", label: "同步任务", icon: FolderSync },
+      { id: "tasks", label: "媒体库", icon: FolderSync },
       { id: "storage/organizer", label: "收件箱整理", icon: Inbox },
       { id: "storage/downloads", label: "云下载", icon: DownloadCloud },
-      { id: "activity", label: "记录与文件", icon: Activity },
+      { id: "activity", label: "活动记录", icon: Activity },
     ],
   },
   {
     group: "连接与设置",
     items: [
-      { id: "storage", label: "网盘账号", icon: Cloud },
-      { id: "media", label: "媒体与播放", icon: PlayCircle },
+      { id: "storage", label: "连接管理", icon: Cloud },
       { id: "settings", label: "系统设置", icon: Settings },
     ],
   },
@@ -48,7 +46,7 @@ export const navGroups = [
 
 export function currentDestination(route: ResolvedRoute) {
   const id = route.nav === "storage" && ["organizer", "downloads"].includes(route.sub)
-    ? `storage/${route.sub}` : route.nav;
+    ? `storage/${route.sub}` : route.nav === "media" ? "storage" : route.nav;
   return navGroups.flatMap(group => [...group.items]).find(item => item.id === id);
 }
 

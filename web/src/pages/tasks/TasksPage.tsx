@@ -119,6 +119,15 @@ export function TasksPage() {
     query.data && !Array.isArray(query.data) ? query.data : undefined;
   const taskList = showRetired ? retired.data?.items : Array.isArray(query.data) ? query.data : undefined;
 
+  const groups = new Map<string, Task[]>();
+  for (const item of taskList || []) {
+    const source = showRetired ? item.id : item.source_task_id || item.id;
+    const group = groups.get(source) || [];
+    if (item.id === source) group.unshift(item);
+    else group.push(item);
+    groups.set(source, group);
+  }
+
   return (
     <div className="space-y-5">
       {(query.error || retired.error) && (
@@ -134,7 +143,7 @@ export function TasksPage() {
         creating && !accounts.data ? (
           <p role="status" className="text-sm text-muted">{accounts.error || "正在读取网盘账号…"}</p>
         ) : creating && !accounts.data?.length ? (
-          <Card title="新建同步任务">
+          <Card title="新建媒体库">
             <EmptyState title="先连接网盘账号" description="授权后，就能选择要同步的网盘目录。"
               action={<ButtonLink variant="primary" href={href("storage/sources", { add: "task" })}>添加网盘账号</ButtonLink>} />
           </Card>
@@ -154,7 +163,7 @@ export function TasksPage() {
                   variant="ghost"
                   size="icon"
                   href="#/tasks"
-                  aria-label="返回任务列表"
+                  aria-label="返回媒体库列表"
                 >
                   <ArrowLeft size={16} />
                 </ButtonLink>
@@ -206,7 +215,7 @@ export function TasksPage() {
                 ],
                 [
                   "media",
-                  "媒体库与预热",
+                  "输出与绑定",
                   task.summary?.server_count === "0" ? (
                     <Badge tone="warn">未绑定</Badge>
                   ) : null,
@@ -296,130 +305,142 @@ export function TasksPage() {
       ) : (
         <Card
           flush
-          title={showRetired ? "已退役任务" : taskList && `${taskList.length} 个任务`}
+          title={showRetired ? "已退役任务" : taskList && `${groups.size} 个媒体库`}
           actions={
-            <div className="flex gap-2"><Button variant="ghost" onClick={() => {setShowRetired(!showRetired); setHistoryAfter(null);}}>{showRetired ? "日常任务" : "退役历史"}</Button>{!!taskList?.length && !showRetired && <Button onClick={() => navigate("tasks/new")}><Plus size={14} />新建任务</Button>}</div>
+            <div className="flex gap-2"><Button variant="ghost" onClick={() => {setShowRetired(!showRetired); setHistoryAfter(null);}}>{showRetired ? "当前媒体库" : "退役历史"}</Button>{!!taskList?.length && !showRetired && <Button onClick={() => navigate("tasks/new")}><Plus size={14} />新建媒体库</Button>}</div>
           }
         >
           {taskList && taskList.length > 0 ? (
             <div className="divide-y divide-line">
-              {taskList.map((t) => {
-                const conflicts = Number(t.summary?.conflict_count || 0);
-                const pendingDeletes = Number(
-                  t.summary?.pending_delete_count || 0,
-                );
-                const needsReview = Number(t.summary?.events_needs_review || 0);
-                return (
-                  <article
-                    key={t.id}
-                    className="flex flex-col gap-3 px-4 py-4 transition-colors hover:bg-subtle/35 md:px-5 lg:flex-row lg:items-center lg:justify-between"
-                  >
-                    <div className="min-w-0 flex-1 space-y-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <a
-                          href={href(`tasks/${t.id}/sync`)}
-                          className="text-[15px] font-semibold text-ink hover:text-accent hover:no-underline"
-                        >
-                          {t.name}
-                        </a>
-                        <Badge tone={t.enabled ? "good" : "neutral"} dot>
-                          {t.retired_at ? "已退役" : t.enabled ? "已启用" : "已停用"}
-                        </Badge>
-                        {t.summary?.active_run && (
-                          <Badge tone="info" dot>
-                            运行中
-                          </Badge>
-                        )}
-                        {!t.has_records && (
-                          <Badge tone="accent">待首次扫描</Badge>
-                        )}
-                      </div>
-
-                      <div className="font-mono text-xs text-muted wrap-anywhere">
-                        {accounts.data?.find((a) => a.id === t.account_id)
-                          ?.name || t.account_id}
-                        {" · "}
-                        {t.remote_root_path} → {t.local_root}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {!t.retired_at && t.summary?.server_count === "0" && (
-                          <a href={href(`tasks/${t.id}/media`)} className="hover:no-underline">
-                            <Badge tone="warn" dot>未绑定媒体库</Badge>
-                          </a>
-                        )}
-                        {conflicts > 0 && (
-                          <a
-                            href={href(`tasks/${t.id}/files`)}
-                            className="hover:no-underline"
-                          >
-                            <Badge tone="danger" dot>
-                              冲突 {conflicts}
-                            </Badge>
-                          </a>
-                        )}
-                        {pendingDeletes > 0 && (
-                          <a
-                            href={href(`tasks/${t.id}/files`)}
-                            className="hover:no-underline"
-                          >
-                            <Badge tone="warn" dot>
-                              待审删除 {pendingDeletes}
-                            </Badge>
-                          </a>
-                        )}
-                        {needsReview > 0 && (
-                          <a
-                            href={href(`tasks/${t.id}/sync`)}
-                            className="hover:no-underline"
-                          >
-                            <Badge tone="warn" dot>
-                              待核对事件 {needsReview}
-                            </Badge>
-                          </a>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                      <TaskQuickActions
-                        task={t}
-                        call={call}
-                        act={act}
-                        onQuickScan={() => {
-                          setScanTask(t);
-                          setScanDir("");
-                        }}
-                      />
-                      <ButtonLink
-                        variant="ghost"
-                        size="sm"
-                        href={href(`tasks/${t.id}/sync`)}
+              {Array.from(groups, ([source, outputs]) => (
+                <section key={source} aria-label={outputs[0].name} className="min-w-0">
+                  {!showRetired && <div className="flex flex-wrap items-center gap-2 bg-subtle/50 px-5 py-3 text-xs text-secondary">
+                    <FolderSync size={15} className="text-accent"/>
+                    <span className="min-w-0 wrap-anywhere">{accounts.data?.find(a => a.id === outputs[0].account_id)?.name || "网盘"} · {outputs[0].remote_root_path}</span>
+                    <span className="ml-auto">{outputs.length} 个输出目录</span>
+                  </div>}
+                  {outputs.map((t) => {
+                    const conflicts = Number(t.summary?.conflict_count || 0);
+                    const pendingDeletes = Number(
+                      t.summary?.pending_delete_count || 0,
+                    );
+                    const needsReview = Number(t.summary?.events_needs_review || 0);
+                    return (
+                      <article
+                        key={t.id}
+                        className="flex flex-col gap-3 px-4 py-4 transition-colors hover:bg-subtle/35 md:px-5 lg:flex-row lg:items-center lg:justify-between"
                       >
-                        详情
-                        <ArrowUpRight size={13} />
-                      </ButtonLink>
-                    </div>
-                  </article>
-                );
-              })}
+                        <div className="min-w-0 flex-1 space-y-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <a
+                              href={href(`tasks/${t.id}/sync`)}
+                              className="text-[15px] font-semibold text-ink hover:text-accent hover:no-underline"
+                            >
+                              {t.name}
+                            </a>
+                            <Badge tone={t.enabled ? "good" : "neutral"} dot>
+                              {t.retired_at ? "已退役" : t.enabled ? "已启用" : "已停用"}
+                            </Badge>
+                            {t.summary?.active_run && (
+                              <Badge tone="info" dot>
+                                运行中
+                              </Badge>
+                            )}
+                            {!t.has_records && (
+                              <Badge tone="accent">待首次扫描</Badge>
+                            )}
+                          </div>
+
+                          <div className="text-xs text-secondary wrap-anywhere">
+                            {showRetired && <span>{t.remote_root_path} → </span>}
+                            {t.source_task_id ? "独立输出" : outputs.length > 1 ? "主输出" : "STRM 输出"} · <code>{t.local_root}</code>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            {Number(t.summary?.server_count) > 1 && <Badge tone="info">共享目录</Badge>}
+                            {t.summary?.bound_servers?.map(server => <a key={server.id} href={href(`media/servers/${server.id}`)} className="text-secondary wrap-anywhere">{server.name} · {server.server_kind}</a>)}
+                            {!t.retired_at && <a className="text-accent" href={href(`tasks/${t.id}/media`)}>输出与绑定</a>}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {!t.retired_at && t.summary?.server_count === "0" && (
+                              <a href={href(`tasks/${t.id}/media`)} className="hover:no-underline">
+                                <Badge tone="warn" dot>未绑定媒体库</Badge>
+                              </a>
+                            )}
+                            {conflicts > 0 && (
+                              <a
+                                href={href(`tasks/${t.id}/files`)}
+                                className="hover:no-underline"
+                              >
+                                <Badge tone="danger" dot>
+                                  冲突 {conflicts}
+                                </Badge>
+                              </a>
+                            )}
+                            {pendingDeletes > 0 && (
+                              <a
+                                href={href(`tasks/${t.id}/files`)}
+                                className="hover:no-underline"
+                              >
+                                <Badge tone="warn" dot>
+                                  待审删除 {pendingDeletes}
+                                </Badge>
+                              </a>
+                            )}
+                            {needsReview > 0 && (
+                              <a
+                                href={href(`tasks/${t.id}/sync`)}
+                                className="hover:no-underline"
+                              >
+                                <Badge tone="warn" dot>
+                                  待核对事件 {needsReview}
+                                </Badge>
+                              </a>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          <TaskQuickActions
+                            task={t}
+                            call={call}
+                            act={act}
+                            onQuickScan={() => {
+                              setScanTask(t);
+                              setScanDir("");
+                            }}
+                          />
+                          <ButtonLink
+                            variant="ghost"
+                            size="sm"
+                            href={href(`tasks/${t.id}/sync`)}
+                          >
+                            详情
+                            <ArrowUpRight size={13} />
+                          </ButtonLink>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </section>
+              ))}
             </div>
           ) : taskList ? (
             <EmptyState
               icon={FolderSync}
-              title={showRetired ? "此页没有退役任务" : "还没有同步任务"}
+              title={showRetired ? "此页没有退役任务" : "还没有媒体库"}
               description={showRetired ? undefined : accounts.data?.length === 0 ? "先连接 115 网盘，再选择要同步的目录。" : "将网盘视频生成本地 STRM 文件，供 Emby 或 Jellyfin 读取。"}
               action={!showRetired && (accounts.data?.length === 0 ?
                 <ButtonLink variant="primary" href={href("storage/sources", { add: "task" })}>添加网盘账号</ButtonLink> :
                 <Button onClick={() => navigate("tasks/new")}>
                   <Play size={13} />
-                  新建首个同步任务
+                  新建首个媒体库
                 </Button>
               )}
             />
           ) : (
             <p className="px-4 py-8 text-center text-xs text-muted">
-              正在读取同步任务…
+              正在读取媒体库…
             </p>
           )}
           {showRetired && <div className="flex gap-2 px-4 pb-3"><Button variant="ghost" size="sm" disabled={!historyAfter} onClick={() => setHistoryAfter(null)}>第一页</Button><Button variant="ghost" size="sm" disabled={!retired.data?.next} onClick={() => setHistoryAfter(retired.data!.next)}>下一页</Button></div>}

@@ -52,15 +52,15 @@ export function CommandPalette({
     };
     const base: CommandItem[] = [
       { id: "nav-overview", group: "页面导航", label: "首页", hint: "待办与近期同步", keywords: "overview home dashboard", icon: LayoutDashboard, run: go("overview") },
-      { id: "nav-tasks", group: "页面导航", label: "同步任务", hint: "入库、事件与 MediaInfo 预热", keywords: "tasks sync prewarm strm", icon: FolderSync, run: go("tasks") },
-      { id: "nav-tasks-new", group: "快捷操作", label: "新建同步任务", hint: "选择网盘目录和本地输出位置", keywords: "new task create", icon: FolderSync, run: go("tasks/new") },
+      { id: "nav-tasks", group: "页面导航", label: "媒体库", hint: "入库、事件与 MediaInfo 预热", keywords: "同步任务 tasks sync prewarm strm", icon: FolderSync, run: go("tasks") },
+      { id: "nav-tasks-new", group: "快捷操作", label: "新建媒体库", hint: "选择网盘目录和本地输出位置", keywords: "new task create", icon: FolderSync, run: go("tasks/new") },
       { id: "nav-accounts", group: "页面导航", label: "网盘账号", hint: "添加账号、更新授权与调整限流", keywords: "storage accounts 115 driver 存储源", icon: Cloud, run: go("storage/sources") },
       { id: "nav-organizer", group: "页面导航", label: "收件箱整理", hint: "试跑规则、预演归档、设置 AI 命名", keywords: "整理 归档 规则 AI 命名 organizer", icon: FolderSync, run: go("storage/organizer") },
       { id: "nav-downloads", group: "快捷操作", label: "云下载", hint: "提交下载链接，查看下载进度", keywords: "storage downloads offline magnet 115", icon: DownloadCloud, run: go("storage/downloads") },
       { id: "nav-drivers", group: "快捷操作", label: "配置存储驱动（115 App ID）", hint: "管理驱动级全局凭据与能力", keywords: "storage drivers 115 app id", icon: HardDrive, run: go("storage/drivers") },
       { id: "nav-media", group: "页面导航", label: "媒体与播放", hint: "Emby / Jellyfin 路由、失败诊断、分流规则", keywords: "servers media emby jellyfin playback 302", icon: PlayCircle, run: go("media") },
       { id: "nav-playback-diag", group: "快捷操作", label: "查看播放失败诊断", hint: "按节点/阶段排查 4xx/5xx", keywords: "playback failure diag", icon: PlayCircle, run: go("media/diagnostics") },
-      { id: "nav-activity", group: "页面导航", label: "记录与文件", hint: "运行记录、托管文件、删除审批、日志", keywords: "activity runs files approvals logs", icon: Activity, run: go("activity") },
+      { id: "nav-activity", group: "页面导航", label: "活动记录", hint: "运行记录、托管文件、删除审批、日志", keywords: "activity runs files approvals logs", icon: Activity, run: go("activity") },
       { id: "nav-approvals", group: "快捷操作", label: "处理删除审批", hint: "审核待删托管文件", keywords: "approvals delete", icon: ShieldCheck, run: go("activity/approvals") },
       { id: "nav-logs", group: "快捷操作", label: "实时服务与播放日志", hint: "搜索 302 与系统日志", keywords: "logs", icon: ScrollText, run: go("activity/logs") },
       { id: "nav-settings", group: "页面导航", label: "系统设置", hint: "通知告警、保留策略、部署自检、节点", keywords: "settings system operations webhook", icon: Settings, run: go("settings") },

@@ -189,7 +189,7 @@ function Console({
     for (const t of quickTasks.data || []) {
       out.push({
         id: `task-${t.id}`,
-        group: "同步任务",
+        group: "媒体库",
         label: t.name,
         hint: `${t.remote_root_path} → ${t.local_root}`,
         keywords: `task ${t.remote_root_path} ${t.local_root}`,

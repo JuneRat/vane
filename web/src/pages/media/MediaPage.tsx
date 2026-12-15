@@ -1,3 +1,4 @@
+import { Connections } from "../Connections";
 import { SegmentedControl } from "../../components/ui/Tabs";
 import { navigate, useRoute } from "../../lib/router";
 import { resolveRoute } from "../../lib/navigation";
@@ -13,6 +14,7 @@ export function MediaPage() {
 
   return (
     <div className="space-y-5">
+      {!serverId && <Connections section="media/servers" />}
       {!serverId && (
         <SegmentedControl
           label="媒体与播放视图"

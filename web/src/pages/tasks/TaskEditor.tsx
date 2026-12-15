@@ -1,4 +1,5 @@
 import { useRef } from "react";
+import { OutputPicker } from "./OutputPicker";
 import { BindingFields } from "./MediaBindings";
 import {
   Input,
@@ -61,6 +62,7 @@ function taskDraft(task: Task | undefined, accounts: Account[]): TaskDraft {
     ...taskSettingsDraft(task ?? defaultTaskSettings),
   };
 }
+
 
 export function TaskEditor({
   task,
@@ -165,7 +167,7 @@ function TaskCreateForm({
       media.reset(media.value);
       onCreated?.(saved);
       if (warnings.length) return `任务已创建，但${warnings.join("；")}`;
-    }, "同步任务已创建，现在可选择目录执行首次扫描");
+    }, "媒体库已创建，现在可选择目录执行首次扫描");
   }
 
   return (
@@ -183,7 +185,7 @@ function TaskCreateForm({
           </Button>
           <div>
             <h2 className="text-lg font-semibold tracking-tight text-ink">
-              新建同步任务
+              新建媒体库
             </h2>
             <p className="text-xs text-muted">
               选择网盘目录和本地输出位置。创建后手动开始首次扫描。
@@ -208,7 +210,7 @@ function TaskCreateForm({
               }}
             />
             <Field>
-              <span>任务名称</span>
+              <span>媒体库名称</span>
               <Input
                 required
                 maxLength={128}
@@ -233,6 +235,7 @@ function TaskCreateForm({
               />
             </Field>
           </FieldGrid>
+          <OutputPicker call={call} onSelect={local_root => draft.set({...v,local_root})}/>
           {v.remote_root_id === "0" && (
             <p className="mt-3 text-xs text-warn">当前选择整个网盘。只同步部分内容时，请先浏览目录。</p>
           )}
@@ -305,7 +308,7 @@ function TaskCreateForm({
           </p>
           <Button type="submit" loading={busy} disabled={!valid}>
             <Check size={14} />
-            创建同步任务
+            创建媒体库
           </Button>
         </div>
       </form>
@@ -328,7 +331,8 @@ function TaskEditForm({
   const draft = useDraftForm(initial);
   const v = draft.value;
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
-  const canMove = task.has_records === false;
+  const multiOutput = task.summary?.multi_output || !!task.source_task_id;
+  const canMove = !multiOutput && task.has_records === false;
 
   return (
     <div className="space-y-5">
@@ -366,7 +370,7 @@ function TaskEditForm({
           <div className="space-y-4">
             <FieldGrid>
               <Field>
-                <span>任务名称</span>
+                <span>媒体库名称</span>
                 <Input
                   required
                   maxLength={128}
@@ -402,13 +406,14 @@ function TaskEditForm({
                       }
                     />
                   </Field>
+                  <OutputPicker call={call} onSelect={local_root => draft.set({...v,local_root})}/>
                 </>
               ) : (
                 <div className="flex items-start gap-2.5 rounded-xl border border-line bg-subtle/40 px-3.5 py-3 text-xs text-muted md:col-span-2">
                   <Lock size={14} className="mt-0.5 shrink-0" />
                   <div className="min-w-0 space-y-1">
                     <p className="font-medium text-secondary">
-                      已有运行或托管文件记录，所属账号与根目录已锁定
+                      {multiOutput ? "多输出媒体库的所属账号与根目录已锁定" : "已有运行或托管文件记录，所属账号与根目录已锁定"}
                     </p>
                     <p className="font-mono text-[11px] wrap-anywhere">
                       {accounts.find((a) => a.id === task.account_id)?.name ||
@@ -421,7 +426,7 @@ function TaskEditForm({
             </FieldGrid>
 
             <div className="border-t border-line pt-4">
-              <div className="max-w-md">
+              {task.source_task_id ? <p className="text-sm text-muted">定时增量同步由来源媒体库统一安排。</p> : <div className="max-w-md">
                 <Schedule
                   name="inc_cron"
                   label="定时增量同步"
@@ -430,7 +435,7 @@ function TaskEditForm({
                     draft.set({ ...v, incremental_cron_expr })
                   }
                 />
-              </div>
+              </div>}
             </div>
           </div>
         </Card>
