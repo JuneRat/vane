@@ -130,7 +130,8 @@ class NasInstall(unittest.TestCase):
                                   "-c", "SELECT answer FROM restart_probe; SELECT epoch FROM recovery_admission WHERE held"),
                          "42\n" + (restored / "restore-id").read_text().strip())
         isolated("stop")
-        self.compose("start", "--wait", "vane")
+        self.compose("up", "-d", "--no-recreate", "--pull", "never", "--wait", "--wait-timeout", "75", "vane")
+        self.assertEqual(self.compose("ps", "-q", "vane").strip(), container)
         self.assertEqual(login(credentials), 200)
         self.assertEqual(sql("SELECT count(*) FROM recovery_admission WHERE held"), "0")
 
