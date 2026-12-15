@@ -288,7 +288,7 @@ async function consolePage(
 
   const tasks = [task("a", "电影"), task("b", "剧集")];
   const data = {
-    "/healthz": { status: "ok", database: "ok", version: "0.5.0-beta.2", uptime_secs: 3661 },
+    "/healthz": { status: "ok", database: "ok", version: "0.5.0-beta.3", uptime_secs: 3661 },
     "/api/v1/accounts": [account("acct", "主 115")],
     "/api/v1/organizer/rules": { rules: [], write_enabled: false, write_block_reason: "driver_write_unsupported" },
     "/api/v1/settings/nas": {ip:"192.168.1.10",base:"http://192.168.1.10:19798",strict:false,proxy_port:8097},
@@ -3407,11 +3407,11 @@ test("NAS maintenance compares versions and exports offline instructions without
     if(req.method()!=="GET") writes.push(req.method());
   }});
   await go(page,"settings/reference");
-  await page.getByText("当前版本 · 0.5.0-beta.2").waitFor();
+  await page.getByText("当前版本 · 0.5.0-beta.3").waitFor();
   await page.getByRole("button",{name:"版本升级"}).click();
   const target=page.getByLabel("目标版本");
   const button=page.getByRole("button",{name:"下载离线步骤"});
-  for (const value of ["0.4.0","0.5.0-beta.2","unknown"]) {
+  for (const value of ["0.4.0","0.5.0-beta.3","unknown"]) {
     await target.fill(value);
     assert.equal(await button.isDisabled(),true);
   }

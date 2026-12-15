@@ -2,7 +2,7 @@
 
 自托管 NAS 网盘媒体入库与 302 直链播放系统。将网盘视频生成受管 `.strm`、同步所选元数据，经 Emby/Jellyfin 鉴权后单跳跳转到网盘直链；转码请求透明回源媒体服务器。Vane 不实现视频流中转、转码、TMDB 刮削、挂载或 Plex 支持。
 
-**当前源码为 `0.5.0-beta.2`，已发布[双架构候选镜像](docs/validation/nas-single-image.md#beta-2-ghcr-候选发布)，尚未发布版本标签。** 最近记录的公开版本为 [v0.4.0-rc.8](docs/history/releases/release-0.4.0-rc.8.md)。两者的数据库不兼容，请勿将开发版直接连接到 0.4 数据库。
+**当前源码为 `0.5.0-beta.3`，候选镜像待发布。Beta 2 已发布[双架构候选镜像](docs/validation/nas-single-image.md#beta-2-ghcr-候选发布)，尚未发布版本标签。** 最近记录的公开版本为 [v0.4.0-rc.8](docs/history/releases/release-0.4.0-rc.8.md)。两者的数据库不兼容，请勿将开发版直接连接到 0.4 数据库。
 
 ## NAS 快速安装
 
