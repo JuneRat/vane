@@ -3390,6 +3390,13 @@ test("diagnostic report offers a redacted JSON export", async t => {
   await page.getByRole("button", {name:"运行自检"}).click();
   const exportButton = page.getByRole("button", {name:"导出脱敏报告"});
   await exportButton.waitFor();
-  await exportButton.click();
+  const [download] = await Promise.all([page.waitForEvent("download"), exportButton.click()]);
+  assert.equal(download.suggestedFilename(), "vane-diagnostic.json");
+  const payload = JSON.parse(await readFile(await download.path(), "utf8"));
+  assert.deepEqual(Object.keys(payload).sort(), ["checked_at","checks","exported_at","schema"]);
+  assert.deepEqual(payload.checks, [{id:"mapping",title:"路径映射",status:"WARN"}]);
+  assert.equal(payload.checked_at, "2026-12-15T01:02:03.000Z");
+  assert.equal(payload.schema, "vane-diagnostic-report-v1");
+  assert.equal(new Date(payload.exported_at).toISOString(),payload.exported_at);
   assert.equal(await page.getByText(/不包含令牌、Cookie、完整请求或本地绝对路径/).count(), 1);
 });
