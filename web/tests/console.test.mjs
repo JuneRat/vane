@@ -3366,3 +3366,23 @@ test("video trace finds only exact sibling output IDs and follows its own refres
   await link.click();
   await page.getByLabel("影片追踪").getByText("主库 ·",{exact:false}).waitFor();
 });
+
+test("diagnostic report offers a redacted JSON export", async t => {
+  const page = await consolePage(t, {
+    extra: {
+      "/api/v1/sync-tasks/a/diagnostic-samples": [{id:"f1",path:"/media/Movie.strm"}],
+      "/api/v1/sync-tasks/a/servers": [{media_server_id:"srv-1",library_id:null}],
+    },
+    handle(req) {
+      if (new URL(req.url()).pathname === "/api/v1/sync-tasks/a/diagnostics") return {json:{checked_at:"2026-12-15T01:02:03Z", checks:[
+        {id:"mapping",status:"WARN",title:"媒体条目",detail:"path=/media/Movie.strm token=secret-value",advice:"访问 https://nas.example/path"},
+      ]}};
+    },
+  });
+  await go(page, "settings/diagnostics?task_id=a");
+  await page.getByRole("button", {name:"运行自检"}).click();
+  const exportButton = page.getByRole("button", {name:"导出脱敏报告"});
+  await exportButton.waitFor();
+  await exportButton.click();
+  assert.equal(await page.getByText(/不包含令牌、Cookie、完整请求或本地绝对路径/).count(), 1);
+});

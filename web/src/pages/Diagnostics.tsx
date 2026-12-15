@@ -21,7 +21,7 @@ import {
 } from "../api/index";
 import { href, parseRoute } from "../lib/router";
 import { diagnosticTones } from "../lib/labels";
-import { Play, Stethoscope } from "lucide-react";
+import { Download, Play, Stethoscope } from "lucide-react";
 
 const statuses = {
   PASS: "通过",
@@ -29,6 +29,39 @@ const statuses = {
   WARN: "待确认",
   SKIP: "未验证",
 };
+
+function sanitizeDiagnosticText(value: string): string {
+  return value
+    .replace(/Bearer\s+[^\s,;]+/gi, "Bearer [redacted]")
+    .replace(/(?:token|api[_ -]?key|cookie|password|secret)\s*[:=]\s*[^\s,;]+/gi, "$1=[redacted]")
+    .replace(/https?:\/\/[^\s)]+/gi, "[url redacted]")
+    .replace(/(?:^|[\s(])\/(?:Users|home|var|mnt|media|data)\/[^\s)]+/g, "$1[path redacted]");
+}
+
+function downloadDiagnosticReport(task: Task, report: DiagnosticReport) {
+  const payload = {
+    schema: "vane-diagnostic-report-v1",
+    exported_at: new Date().toISOString(),
+    task: { id: task.id, name: task.name },
+    checked_at: report.checked_at,
+    checks: report.checks.map(check => ({
+      id: check.id,
+      title: check.title,
+      status: check.status,
+      detail: sanitizeDiagnosticText(check.detail),
+      advice: sanitizeDiagnosticText(check.advice),
+    })),
+  };
+  const blob = new Blob([JSON.stringify(payload, null, 2) + "\n"], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = "vane-diagnostic-" + task.id + "-" + report.checked_at.replace(/[:.]/g, "-") + ".json";
+  anchor.style.display = "none";
+  document.body.appendChild(anchor);
+  anchor.click();
+  setTimeout(() => { anchor.remove(); URL.revokeObjectURL(url); }, 0);
+}
 
 export function Diagnostics({
   call,
@@ -338,7 +371,13 @@ function DiagnosticForm({
       {report && (
         <div aria-label="自检结果" className="space-y-3 border-t border-line pt-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-ink">自检报告</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold text-ink">自检报告</h3>
+              <Button type="button" size="sm" variant="secondary" onClick={() => downloadDiagnosticReport(task, report)}>
+                <Download size={13} />
+                导出脱敏报告
+              </Button>
+            </div>
             <div className="flex items-center gap-2 text-xs">
               <Badge tone="good">
                 通过 {report.checks.filter((c) => c.status === "PASS").length}
@@ -351,7 +390,7 @@ function DiagnosticForm({
               </span>
             </div>
           </div>
-          <p className="text-xs text-muted">自检只能验证到 302 响应。CDN 可达性、缓冲和解码需用实际客户端试播。</p>
+          <p className="text-xs text-muted">报告只包含检查摘要和脱敏建议，不包含令牌、Cookie、完整请求或本地绝对路径。自检只能验证到 302 响应，CDN 可达性、缓冲和解码需用实际客户端试播。</p>
           <ol className="divide-y divide-line rounded-xl border border-line">
             {report.checks.map((c) => (
               <li
