@@ -1,39 +1,44 @@
--- Only run explicitly via `vane migrate` using the initialization identity.
--- Reject reuse of a privileged/owning role rather than silently demoting it.
+-- External logins belong to the DBA. Only managed installations set passwords.
 DO $vane$
+DECLARE
+    supplied text := nullif(current_setting('vane.existing_role', true), '');
+    runtime text := coalesce(supplied, 'vane_runtime');
+    identity_oid oid;
 BEGIN
-    IF current_user = 'vane_runtime' THEN
+    IF current_user = runtime THEN
         RAISE EXCEPTION 'runtime identity cannot provision itself';
     END IF;
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'vane_runtime') THEN
-        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'vane_runtime'
-                   AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls))
-           OR EXISTS (SELECT 1 FROM pg_auth_members WHERE member = 'vane_runtime'::regrole)
-           OR EXISTS (SELECT 1 FROM pg_shdepend
-                      WHERE refclassid = 'pg_authid'::regclass
-                        AND refobjid = 'vane_runtime'::regrole AND deptype = 'o')
-        THEN
-            RAISE EXCEPTION 'vane_runtime already has incompatible privileges or ownership';
+    SELECT oid INTO identity_oid FROM pg_roles WHERE rolname = runtime;
+    IF identity_oid IS NULL THEN
+        IF supplied IS NOT NULL THEN
+            RAISE EXCEPTION 'external runtime role must already exist';
         END IF;
-    ELSE
         CREATE ROLE vane_runtime LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
             NOREPLICATION NOBYPASSRLS NOINHERIT;
+        identity_oid := 'vane_runtime'::regrole;
     END IF;
-    -- Do not silently accept old/custom PUBLIC grants or a reused DDL role.
-    -- Refuse rather than revoke privileges from an existing installation.
-    IF has_database_privilege('vane_runtime', current_database(), 'CREATE')
-       OR EXISTS (SELECT 1 FROM pg_namespace
+    IF EXISTS (SELECT FROM pg_roles WHERE oid = identity_oid
+               AND (NOT rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls))
+       OR EXISTS (SELECT FROM pg_auth_members WHERE member = identity_oid)
+       OR EXISTS (SELECT FROM pg_shdepend WHERE refclassid = 'pg_authid'::regclass
+                  AND refobjid = identity_oid AND deptype = 'o')
+       OR has_database_privilege(identity_oid, current_database(), 'CREATE')
+       OR EXISTS (SELECT FROM pg_namespace
                   WHERE nspname NOT LIKE 'pg_temp_%' AND nspname NOT LIKE 'pg_toast_temp_%'
-                    AND has_schema_privilege('vane_runtime', oid, 'CREATE'))
+                    AND has_schema_privilege(identity_oid, oid, 'CREATE'))
     THEN
-        RAISE EXCEPTION 'vane_runtime has incompatible CREATE privileges';
+        RAISE EXCEPTION 'incompatible runtime login, privileges or ownership';
     END IF;
-    EXECUTE format('ALTER ROLE vane_runtime LOGIN PASSWORD %L', current_setting('vane.runtime_password'));
-    EXECUTE format('GRANT CONNECT ON DATABASE %I TO vane_runtime', current_database());
+    IF supplied IS NULL THEN
+        EXECUTE format('ALTER ROLE vane_runtime LOGIN PASSWORD %L', current_setting('vane.runtime_password'));
+    ELSIF current_setting('vane.apply_grants') = 'no' THEN
+        RETURN;
+    END IF;
+    EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), runtime);
+    EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', runtime);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO %I', runtime);
+    EXECUTE format('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO %I', runtime);
+    EXECUTE format('GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO %I', runtime);
+    EXECUTE format('REVOKE INSERT, UPDATE, DELETE ON public._sqlx_migrations FROM %I', runtime);
 END
 $vane$;
-GRANT USAGE ON SCHEMA public TO vane_runtime;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO vane_runtime;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO vane_runtime;
-GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO vane_runtime;
-REVOKE INSERT, UPDATE, DELETE ON public._sqlx_migrations FROM vane_runtime;

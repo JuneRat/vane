@@ -2,22 +2,37 @@
 
 ## 单文件 Compose
 
-使用 [Beta 3 候选版 Compose](../deploy/nas/beta3/compose.yaml) 可直接拉取镜像。已有 Beta 2 单镜像项目请先[停服备份再升级](nas-maintenance.md#停服备份)。旧版多容器实例请保留原 Compose、项目名和卷，直接替换模板不会导入原有数据库。
+Beta 4 开发版全新部署。请使用新的 Compose 项目名、空媒体目录和空库，保留已有实例和卷。Beta 3 及更早的模板不适用。源码版在仓库根目录运行 `docker build -t vane:nas-local .`，确认目标 NAS 上有该镜像。发布包中的两份模板将固定同一 Vane 镜像摘要。
 
-源码构建用的[单镜像模板](../deploy/nas/compose.yaml)只用于新项目。开发版标签 `vane:nas-local` 需要在源码根目录运行 `docker build -t vane:nas-local .` 构建，或导入同架构、同标签的镜像。正式打包时模板会换成对应发布镜像。
-
-1. 在 NAS 创建空目录，放入配套的 `compose.yaml`。只需一个 Vane 镜像，无需另外下载数据库镜像。
+1. 在 NAS 的新项目目录选择一份模板作为 `compose.yaml`。[默认模板](../deploy/nas/compose.yaml) 自动启动独立的 PostgreSQL 18，数据库仅接入项目内部网络。复用现有实例请按[外部库配置](#使用已有-postgresql)操作。一次性 `migrate` 服务成功退出后才启动 Vane。
 2. 在项目环境变量中设置 `VANE_SETUP_CODE`，用密码管理器生成至少 16 位随机字母数字串。默认绑定所有 IPv4 接口，仅用于可信局域网。可用 `VANE_BIND_ADDR` 限定私网网卡，限制 19798 和 19799 的访问来源。
 3. 点击部署或运行 `docker compose up -d`。等服务健康后访问 `http://NAS_IP:19799`，首次输入初始化码并设置独立的管理密码（至少 12 个字符）。以后使用密码登录，重复提交初始化码无法重置密码。若启动失败先查看 vane 日志。不要反复初始化或删除卷。
 4. 首次入库前打开「系统设置 → NAS 地址」。通过局域网 IP 访问时会预填地址，确认后保存。通过域名访问时手动填写 NAS 私有 IPv4。此项决定 STRM 解析地址，不改变 Docker 端口绑定。
 
 部署前确认 NAS 的 19797、19798 和 19799 端口空闲。若 19798 已被占用，请先确认占用服务。如使用 `39798:19798`，请在「系统设置 → NAS 地址」把 STRM 解析端口同步改为 39798，确认媒体服务器能访问后再入库。已发布的 `ba808dd` 候选镜像固定使用 19798，没有此输入框。
 
+### 使用已有 PostgreSQL
+
+选择 [compose.external.yaml](../deploy/nas/compose.external.yaml) 并在空目录中命名为 `compose.yaml`。常驻服务只有 Vane。数据库需从容器网络可达，容器内的 localhost 指向容器自身。
+
+在 PostgreSQL 18 上准备专用空库和两个不同的登录角色。库所有者执行建表与授权，受限角色只运行应用。使用独立密码，角色名和库名建议使用小写字母、数字及下划线。运行角色不可拥有对象、继承其他角色或具备管理与建表权限。具体检查见[数据库身份](database.md#部署与数据库身份)。
+
+| 项目环境变量 | 设置 |
+| --- | --- |
+| `VANE_PG_HOST`、`VANE_PG_PORT` | 数据库主机名或 IP，端口默认 5432 |
+| `VANE_PG_DB` | Vane 专用数据库名 |
+| `VANE_PG_USER`、`VANE_PG_PASSWORD` | 库所有者及密码，仅迁移与离线备份使用 |
+| `VANE_PG_RUNTIME_USER`、`VANE_PG_RUNTIME_PASSWORD` | 已创建的受限运行角色及密码 |
+| `VANE_PG_SSLMODE` | 默认 `prefer`，允许回退到明文连接。跨不可信网络须先配置并验证 TLS |
+| `VANE_SETUP_CODE` | 同默认模板的首次设密流程 |
+
+密码单独传递，不要拼进地址。保管好项目环境变量，勿分享完整 Compose 渲染结果。部署前运行 `docker compose config --quiet`。外部模板的 `pgtools` 仅在备份或恢复时作为客户端按需运行。
+
 ### 可选的收件箱整理写入
 
 只需要预演时保留默认配置。需要移动或改名时，先核对收件箱、归档目录和预演结果，再按以下步骤授权。
 
-1. 在新版单镜像项目环境变量或 `.env` 中加入 `VANE_ORGANIZER_WRITE_ENABLED=true`，默认关闭。若模板没有引用该变量（例如 `ba808dd` 发布包），请在 `services.vane.environment` 下与 `TZ` 同级添加 `VANE_ORGANIZER_WRITE_ENABLED: "true"`。保留项目名和卷，运行 `docker compose up -d` 重建服务。
+1. 在 NAS 项目环境变量或 `.env` 中加入 `VANE_ORGANIZER_WRITE_ENABLED=true`，默认关闭。若模板没有引用该变量（例如 `ba808dd` 发布包），请在 `services.vane.environment` 下与 `TZ` 同级添加 `VANE_ORGANIZER_WRITE_ENABLED: "true"`。保留项目名和卷，运行 `docker compose up -d` 重建服务。
 2. 进入「收件箱整理」，检查已有自动归档规则，再确认「开启全局整理写入」。已授权的自动规则可能开始移动和改名。只做手动整理时，保持各规则的自动归档关闭。
 
 收件箱分别显示部署许可、全局写入和实际状态。恢复部署许可前先检查全局写入是否仍开启，避免自动规则恢复执行。要暂停写入，先关闭全局整理写入。撤销部署许可时移除上述配置并重建服务。
@@ -46,9 +61,9 @@
 
 ### 持久化与权限
 
-模板通过 `nas` 命令启动。启动脚本以 root 创建缺失的 Movies 和 TV 子目录，检查 UID 10001 能否写入和进入目录，遇到符号链接或权限不足就停止。不会递归修改已有目录。PostgreSQL 以 postgres 身份运行，仅监听容器内回环地址。每次启动先由 `vane migrate` 通过本地套接字检查并执行迁移，再以 UID 10001 和受限数据库角色启动应用。迁移失败时不开放业务端口。
+两份模板都使用 `nas` 命令。启动脚本只创建缺失的 Movies 和 TV 子目录，检查 UID 10001 可写，拒绝符号链接，再降权运行应用。保留 `data` 卷（主密钥和管理密码哈希）与 `./media` 挂载。
 
-保留项目名、初始化配置、`./media`、`data`（含主密钥和管理密码哈希）和 `database`（数据库）两个卷。不要使用 `down -v`。备份前停服，配套保存两卷与媒体目录。详见[单镜像升级与恢复](nas-maintenance.md)。旧版依赖独立 postgres 服务的备份命令不适用于本模板。
+默认部署另外保留 `pgdata`、`init-password` 和 `runtime-password` 三个卷。维护口令和运行口令分别自动生成，Vane 服务仅挂载后者。外部模式由数据库管理员保管账号。不要使用 `down -v`。详见[备份与恢复](nas-maintenance.md)。
 
 ---
 

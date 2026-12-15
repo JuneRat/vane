@@ -2,6 +2,12 @@
 
 更新日期：2026-12-15。当前开发实现使用 PostgreSQL 18 和新架构基线及其后续迁移。旧表结构演进只作为[历史数据库证据](reference/database-baseline.md)保存。
 
+## 部署与数据库身份
+
+两种 [NAS 模板](nas-install.md) 共用 PostgreSQL 18、嵌入迁移及受限权限集合。一次性 migrate 先执行版本和能力检查。默认项目使用独立 PG 服务，通过 `VANE_PG_RUNTIME_PASSWORD` 创建或配置本项目的 vane_runtime。应用只持有运行口令。
+
+已有 PG 使用库所有者执行迁移，并通过 `VANE_PG_EXISTING_ROLE` 指定预先创建的受限登录角色。该参数与自动配置口令互斥。首次要求 public 无表等关系对象，后续要求存在迁移历史和恢复准入表。只允许专用库，运行账号与库所有者分离，不得拥有对象、角色成员身份、建表能力或管理权限。授予 public 业务表读写、序列和函数权限，撤回迁移历史表的写权限。外部路径不创建角色或修改密码。外部 PG 的备份由 [pgtools 客户端](nas-maintenance.md#停服备份) 完成。
+
 ## 整理通知
 
 [迁移 2026121502](../crates/vane-db/migrations/2026121502_organizer_alerts.sql) 通过 `organizer_alert_conditions` 汇总仍需处理的执行。`organizer_alerts` 按执行 ID 保存最近一轮领取、投递结果与累计轮次，受执行外键约束。并发领取使用条件更新，回执须匹配领取期限。行为见[整理异常通知](admin-policies.md#整理异常通知)。

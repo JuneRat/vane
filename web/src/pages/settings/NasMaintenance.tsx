@@ -4,17 +4,18 @@ import { Card } from "../../components/ui/Card";
 import { Input } from "../../components/ui/FormControls";
 
 const backup = [
-  "在 NAS 项目目录准备部署包里的 nas_backup.py、Python 3.9+ 和 Docker Compose。保存原 Compose、环境配置及旧镜像。确认已设管理密码，并停止其他目录写入者。",
-  'cid=$(docker compose ps -q vane)\nimage=$(docker inspect --format \'{{.Image}}\' "$cid")\ndocker compose stop vane',
-  'python3 nas_backup.py create "$cid" ./vane-snapshot\npython3 nas_backup.py verify ./vane-snapshot "$image"',
-  "单独记录原镜像 ID，私密保存快照。它包含主密钥、数据库和整个媒体目录。仅做备份时，校验通过后运行 docker compose start vane。",
+  "在 NAS 项目目录准备部署包里的 deploy/backup.py 和 backup_data.py、Python 3.9+ 和 Docker Compose。保留原镜像、配置和项目名。停止其他写入者，单独备份 media 目录。",
+  'umask 077\nimage=$(docker compose images -q vane)\ndocker compose stop vane\nmkdir ./vane-data-snapshot\ndocker compose cp vane:/data/. ./vane-data-snapshot',
+  "保持 PostgreSQL 在线。使用已有 PG 时，在 create 后加 --external。每次使用全新快照目录。",
+  'bundle=$(python3 deploy/backup.py create ./backups --data-snapshot ./vane-data-snapshot --key-mode file)\npython3 deploy/backup.py drill "$bundle" --image "$image"',
+  "私密保存备份目录、媒体副本和镜像 ID。仅做备份时，演练通过后运行 docker compose start vane。",
 ];
 const restore = [
-  "只使用可信快照。在同架构主机准备原镜像和 nas_backup.py，设 image 为保存的本地镜像 ID。使用全新的输出目录，禁止覆盖原卷。",
-  'python3 nas_backup.py verify ./vane-snapshot "$image"\npython3 nas_backup.py restore ./vane-snapshot "$image" ./vane-restored',
-  "核对新卷清单、restore-id 和独立项目名。清除外部 Compose 项目名覆盖，在新目录单独配置 VANE_SETUP_CODE。副本默认断网且无发布端口。",
-  "cd vane-restored\ndocker compose up -d --pull never --wait\ndocker compose ps",
-  "演练结束后停止副本。正式切换前停止原项目，核对媒体挂载，只向可信管理端开放 19799。登录核验恢复状态，检查旧任务和真实文件后再决定是否开放写入。",
+  "准备原版本镜像和可信备份。将 bundle 设为备份目录，image 设为原镜像 ID。先在新临时库中演练。",
+  'python3 deploy/backup.py drill "$bundle" --image "$image"',
+  "实际恢复请使用新项目、独立空库和新卷。按维护文档还原数据库、data 和 media，重新授予运行权限。保持业务停服。",
+  "docker compose run --rm --no-deps vane verify-restore\ndocker compose run --rm --no-deps vane prepare-recovery",
+  "确认恢复保护已生效，再启动新项目。核验恢复状态、旧任务和真实文件后再决定是否开放写入。",
 ];
 
 function versionParts(value: string) {
@@ -25,7 +26,7 @@ function versionParts(value: string) {
 }
 
 function download(steps: string[]) {
-  const text = ["Vane 单镜像维护 · 逐条执行，遇到错误立即停止。不要删除原卷。",
+  const text = ["Vane NAS 维护 · 逐条执行，遇到错误立即停止。不要删除原卷。",
     ...steps.map((step, i) => (i + 1) + ". " + step)].join("\n\n");
   const link = document.createElement("a");
   link.download = "vane-maintenance.txt";
@@ -42,18 +43,18 @@ export function NasMaintenance({ version, held }: { version?: string; held?: boo
   const delta = current && next ? next.map((v, i) => v - current[i]).find(n => n !== 0) || 0 : null;
   const upgrade = mode === "版本升级";
   const warning = held ? "恢复保护中，请先在首页核验恢复状态。" :
-    delta === null ? "请核对当前版本和目标版本，示例 0.5.0-beta.3。" :
+    delta === null ? "请核对当前版本和目标版本，示例 0.5.0-beta.5。" :
     delta <= 0 ? "目标版本未高于当前版本。回退请使用升级前快照和原镜像。" :
     "目标版本较新。请另行核对发布说明及数据库兼容性。";
   const steps = mode === "隔离恢复" ? restore : upgrade ? [
     "核对从 " + version + " 到 " + target.trim() + " 的升级说明，确认数据库兼容。",
-    ...backup.slice(0,3),
-    "记录原镜像 ID，私密保存快照。只替换原 Compose 的镜像摘要，保持项目名、环境和全部挂载。",
-    "docker compose config --quiet\ndocker compose pull vane\ndocker compose up -d --wait vane",
+    ...backup.slice(0,-1),
+    "记录原镜像 ID，私密保存快照。同时替换 vane 和 migrate 的镜像摘要，保持项目名、环境和全部挂载。",
+    "docker compose config --quiet\ndocker compose pull vane migrate\ndocker compose up -d --wait vane",
     "核对健康、版本、登录和媒体目录。迁移失败时停服保留现场，按隔离恢复流程使用原镜像与旧快照。禁止直接降级已迁移的卷。",
   ] : backup;
   const blocked = upgrade && (held || delta === null || delta <= 0);
-  return <Card title="单镜像升级与备份" description="仅适用于默认文件密钥和标准挂载。请在停服前下载步骤，页面不会操作 Docker。">
+  return <Card title="NAS 升级与备份" description="仅适用于默认文件密钥和标准挂载。请在停服前下载步骤，页面不会操作 Docker。">
     <div className="space-y-4 text-sm wrap-anywhere">
       <p>当前版本 · {version || "读取中"}</p>
       <div className="flex flex-wrap gap-2">{["停服备份","版本升级","隔离恢复"].map(name =>

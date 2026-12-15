@@ -30,12 +30,12 @@ RUN --mount=type=cache,id=vane-target-${TARGETARCH},target=/src/target,sharing=l
     cargo build --release --locked -p vane-server --bin vane \
     && cp /src/target/release/vane /usr/local/bin/vane
 
-FROM postgres:18-bookworm AS runtime
+FROM debian:bookworm-slim AS runtime
 ARG VANE_BUILD_REVISION=unknown
 ARG VANE_IMAGE_SOURCE=https://github.com/JuneRat/vane
 LABEL org.opencontainers.image.source=${VANE_IMAGE_SOURCE} \
       org.opencontainers.image.revision=${VANE_BUILD_REVISION}
-RUN useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin vane
+RUN useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin vane && command -v setpriv
 COPY --chmod=755 deploy/nas/entrypoint.sh /usr/local/bin/vane-entry
 COPY --from=build /usr/local/bin/vane /usr/local/bin/vane
 ENV VANE_DATA_DIR=/data

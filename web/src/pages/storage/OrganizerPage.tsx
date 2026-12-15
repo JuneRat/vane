@@ -81,7 +81,7 @@ export function OrganizerPage() {
           {rules.data.web_enabled && <p role="alert" className="text-warn">全局写入仍开启，恢复部署许可后自动规则可能立即执行。建议先关闭全局整理写入。</p>}
           <details className="space-y-2 text-secondary">
             <summary className="cursor-pointer font-medium text-accent">如何允许整理写入？</summary>
-            <p>在新版单镜像项目的环境变量或 .env 中加入</p>
+            <p>在 NAS 项目的环境变量或 .env 中加入</p>
             <code className="block select-all wrap-anywhere">VANE_ORGANIZER_WRITE_ENABLED=true</code>
             <p>旧模板若未引用此变量，请在 vane 的 environment 下添加 <code className="select-all wrap-anywhere">VANE_ORGANIZER_WRITE_ENABLED: "true"</code>。</p>
             <p>保留原项目和卷，重新部署容器并刷新此页。核对自动归档规则后，再确认全局写入。</p>

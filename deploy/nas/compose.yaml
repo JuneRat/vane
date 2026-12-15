@@ -1,5 +1,53 @@
-# 全新安装。仅限可信局域网，登录后先确认 NAS 地址。
+# 全新项目。仅需设置 VANE_SETUP_CODE。数据库不发布宿主机端口。
 services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: vane
+      POSTGRES_DB: vane
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        file=/run/vane-init/password
+        if [ ! -e "$$file" ]; then
+          od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$$file.tmp"
+          mv "$$file.tmp" "$$file"
+        fi
+        POSTGRES_PASSWORD=$$(cat "$$file")
+        test "$${#POSTGRES_PASSWORD}" = 64
+        export POSTGRES_PASSWORD
+        umask 022
+        exec docker-entrypoint.sh postgres
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "vane", "-d", "vane"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - init-password:/run/vane-init
+    networks: [backend]
+
+  migrate:
+    image: vane:nas-local
+    user: "0:0"
+    command: ["nas-migrate"]
+    restart: "no"
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      VANE_DATABASE_URL: postgres://vane@postgres:5432/vane
+    volumes:
+      - init-password:/run/vane-init:ro
+      - runtime-password:/run/vane-runtime
+    networks: [backend]
+
   vane:
     image: vane:nas-local
     user: "0:0"
@@ -7,7 +55,9 @@ services:
     init: true
     restart: unless-stopped
     stop_grace_period: 90s
-    # 19797 用于客户端播放，19799 用于管理。修改 19798 左侧端口时同步修改 Web 中的 STRM 解析端口。
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     ports:
       - "${VANE_BIND_ADDR:-0.0.0.0}:19797:19797"
       - "${VANE_BIND_ADDR:-0.0.0.0}:19798:19798"
@@ -15,12 +65,25 @@ services:
     volumes:
       - ./media:/media
       - data:/data
-      - database:/var/lib/postgresql
+      - runtime-password:/run/vane-runtime:ro
+    networks: [default, backend]
     environment:
+      VANE_NAS: "1"
       VANE_SETUP_CODE: ${VANE_SETUP_CODE:?请设置至少16位随机初始化码}
-      # 仅授予部署许可，首次写入还需在收件箱确认。
       VANE_ORGANIZER_WRITE_ENABLED: "${VANE_ORGANIZER_WRITE_ENABLED:-false}"
+      VANE_INTERNAL_BASE: http://vane:19798
+      VANE_PROXY_LISTEN: 0.0.0.0:19797
+      VANE_RESOLVER_LISTEN: 0.0.0.0:19798
+      VANE_ADMIN_LISTEN: 0.0.0.0:19799
       TZ: Asia/Shanghai
+      VANE_DATABASE_URL: postgres://vane_runtime@postgres:5432/vane
+      VANE_PG_PASSWORD_FILE: /run/vane-runtime/password
+
+networks:
+  backend:
+    internal: true
 volumes:
   data: {}
-  database: {}
+  pgdata: {}
+  init-password: {}
+  runtime-password: {}

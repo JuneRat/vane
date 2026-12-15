@@ -1,35 +1,43 @@
-# 单镜像升级与恢复
+# NAS 备份与恢复
 
-适用于已设管理密码、使用默认文件密钥和标准三处挂载的 [NAS 项目](nas-install.md)。准备 Python 3.9+、Docker Compose 和部署包内的 [nas_backup.py](../deploy/nas_backup.py)。把脚本放在项目目录，使用能管理本机 Docker 的账号。独立数据库走[成套备份](paired-backup.md)。
-
-在「系统设置 → 运维工具 → 运维与备份参考」选择停服备份、版本升级或隔离恢复，停服前下载离线步骤。升级时手动输入发布说明中的目标版本，页面按正式版、rc 和 beta 序号在本地比较。恢复保护中、版本未知或目标不高于当前版本时不提供升级步骤。页面不会联网检查发布版本或操作 Docker。
+适用于 [Beta 4 独立数据库模板](nas-install.md)。使用默认文件密钥，准备 Python 3.9+、Docker Compose 和部署包中的 `deploy/backup.py`、`deploy/backup_data.py`。在「系统设置 → 运维工具 → 运维与备份参考」可比较版本、下载离线步骤。Web 不操作 Docker。旧单容器快照不能导入本模板。
 
 ## 停服备份
 
-确认当前项目名和配置文件正确，停掉所有目录写入者，留足两个副本的空间。先保存原 Compose、环境配置和旧镜像。快照含主密钥、密码哈希、数据库和整个媒体挂载，不包含网盘源文件。只存放在挂载之外的私有目录，另行加密保管。下列命令逐条执行，任一步失败就停止。使用全新输出目录。
+在项目目录确认当前项目名和配置，保留原 Compose、环境、应用镜像及数据库版本。停止其他写入者。保持 PostgreSQL 在线，停止应用，单独为媒体目录创建一致快照。备份目录须在挂载之外并限制访问。下列命令逐条执行，失败立即停止，每次使用全新快照目录。
 
 ```sh
-cid=$(docker compose ps -q vane)
-image=$(docker inspect --format '{{.Image}}' "$cid")
+umask 077
+image=$(docker compose images -q vane)
 docker compose stop vane
-python3 nas_backup.py create "$cid" ./vane-snapshot
-python3 nas_backup.py verify ./vane-snapshot "$image"
+mkdir ./vane-data-snapshot
+docker compose cp vane:/data/. ./vane-data-snapshot
 ```
 
-工具要求原容器已退出、PostgreSQL 18 正常关闭。仅以只读挂载读取数据，拒绝链接和特殊文件。生成 snapshot.tar 和 manifest.json，SHA-256 可识别损坏，不能证明文件来源。只恢复自己保管的可信快照。若只做备份，校验后用 `docker compose start vane` 启动原项目。
+默认部署使用独立的 postgres 服务。外部库在下列 `create` 后加 `--external`，工具通过模板里的临时 pgtools 客户端连接原库，使用同一导出快照读取清单并执行 pg_dump。两种模式都用临时 PostgreSQL 18 演练。
+
+```sh
+bundle=$(python3 deploy/backup.py create ./backups --data-snapshot ./vane-data-snapshot --key-mode file)
+python3 deploy/backup.py drill "$bundle" --image "$image"
+```
+
+私密保存 [format 3 备份](paired-backup.md)、媒体快照及镜像 ID。备份含主密钥和已有的管理密码哈希，不包含网盘源文件。没有已加密凭据时，演练无法证明主密钥匹配，会停止并报告原因，不能记为恢复通过。仅备份时可用 `docker compose start vane` 重启原项目。
 
 ## 升级
 
-核对发布说明和目标版本，确认支持当前数据库版本。只替换原 Compose 中的镜像摘要，保持项目名、环境和全部挂载。执行 `docker compose config --quiet`、`docker compose pull vane`、`docker compose up -d --wait vane`。检查健康状态、版本、登录和目录。迁移失败时停服并保留日志和原卷，不可将旧镜像直接接到已迁移的卷。不要执行 `down -v`。
+仅限发布说明明确支持的版本。完成备份和演练后，将 `vane` 与 `migrate` 改为同一目标镜像摘要，保留项目名、环境、卷和 PostgreSQL 版本。执行 `docker compose config --quiet`、`docker compose pull vane migrate`、`docker compose up -d --wait vane`。核对版本、登录、媒体目录。失败时保留现场，不要让旧应用连接已迁移的库。
 
-## 新卷隔离恢复
+## 隔离恢复
 
-在同架构主机上保留备份时的原镜像。新终端请将 image 变量设为备份时记录的本地镜像 ID，勿替换成多架构清单摘要。脚本先核对镜像 ID、校验和和必要文件，再新建三个 Docker 卷，使用独立 UUID 执行 [prepare-recovery](recovery-admission.md)。新卷的 Movies 和 TV 顶层目录若无法写入，将仅修正这两个目录的属主和用户权限。失败保留现场，按 restore-id 和 volumes.json 查找本次副本，重试使用新目录。
+使用可信的配套备份和原版本镜像，先运行上述 drill。实际恢复须新建独立项目、网络、空库和卷。保持原实例和新项目业务停服，核对数据库目标，尤其不能让外部模板指向原库。还原媒体副本和数据卷内容，保留文件权限和相对路径，确保 UID 10001 能访问。不要将原库、原媒体挂载或原数据卷交给恢复副本。
+
+默认部署只启动新项目的 postgres，待其健康后执行下列还原命令。外部模式跳过启动数据库，第一行改用 `docker compose run --rm --no-deps -T pgtools pg_restore --single-transaction --no-owner --no-acl < "$bundle/vane.dump"`。所有命令均在新项目目录执行。
 
 ```sh
-python3 nas_backup.py restore ./vane-snapshot "$image" ./vane-restored
+docker compose exec -T postgres pg_restore --single-transaction --no-owner --no-acl -U vane -d vane < "$bundle/vane.dump"
+docker compose run --rm --no-deps migrate
+docker compose run --rm --no-deps vane verify-restore
+docker compose run --rm --no-deps vane prepare-recovery
 ```
 
-在新目录单独配置初始化码，清除外部项目名覆盖，进入该目录运行 `docker compose up -d --pull never --wait`。默认无网络、无发布端口。用 `docker compose ps` 检查健康。演练完成运行 `docker compose stop`，保留外部卷。
-
-正式切换前保持原项目停机，核对新项目名、卷和媒体服务器挂载。新副本的媒体文件位于独立命名卷。移除隔离配置后先只向可信管理端开放 19799，使用原管理密码登录，核验恢复状态。按[恢复顺序](recovery-admission.md#恢复顺序)核对真实文件与旧任务后才决定是否开放写入、恢复网络和播放端口。旧快照无法撤销网盘上的实际操作。
+保留新 restore-id。确认保护已启用后再启动隔离副本，核验原密码、绑定及真实文件。按[恢复顺序](recovery-admission.md#恢复顺序)决定何时重新开放写入。数据库回退无法撤销网盘操作。

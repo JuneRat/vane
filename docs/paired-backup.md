@@ -6,7 +6,7 @@
 
 `deploy/backup.py create` 增加 `--data-snapshot PATH --key-mode file|env|passphrase`。输入必须是由操作者明确提供的、已停写且与当前待 dump 数据库配套的独立 `/data` 快照。该工具不停止 core，不检查在线 core 的密钥配置，也不把拷贝一个正在变化的目录当成一致快照。
 
-先停止所有使用该数据库和 `/data` 的 core/all 进程及其他写入者，完成配套数据盘快照；保持数据库业务停写至备份结束。备份目录必须位于快照之外。Compose 的 PostgreSQL 服务可以继续运行；工具仍从当前 Compose `postgres` 的 `POSTGRES_USER` / `POSTGRES_DB` 取得连接，不选择其他数据库。
+先停止所有使用该数据库和 `/data` 的 core/all 进程及其他写入者，完成配套数据盘快照；保持数据库业务停写至备份结束。备份目录必须位于快照之外。数据库保持在线。默认使用当前 Compose `postgres` 的 `POSTGRES_USER` / `POSTGRES_DB`。使用[外部 PG 模板](nas-install.md#使用已有-postgresql)时给 create 加 `--external`，通过同项目的 pgtools 连接指定专用库。
 
 ```bash
 python3 deploy/backup.py create /private/backups \

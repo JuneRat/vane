@@ -102,14 +102,16 @@ def bundle(output, image, version, revision):
     archive = output / "vane-deploy.tar.gz"
     if archive.exists():
         raise ValueError("refusing to overwrite an existing deployment bundle")
-    quick = output / "compose.yaml"
-    # Keep Compose interpolation and escaped shell dollars intact.
-    template = (ROOT / "deploy/nas/compose.yaml").read_text()
-    quick_yaml, vane_count = re.subn(r"(?m)^    image: vane:nas-local$", "    image: " + image, template)
-    if vane_count != 1:
-        raise ValueError("unexpected NAS Compose image declarations")
-    with quick.open("x") as stream:
-        stream.write(quick_yaml)
+    templates = []
+    for name in ("compose.yaml", "compose.external.yaml"):
+        template = (ROOT / "deploy/nas" / name).read_text()
+        rendered, count = re.subn(r"(?m)^    image: vane:nas-local$", "    image: " + image, template)
+        if count != 2:
+            raise ValueError("expected one Vane image each for migration and application")
+        dest = output / name
+        with dest.open("x") as stream:
+            stream.write(rendered)
+        templates.append(dest)
     with tempfile.TemporaryDirectory(prefix="vane-release-") as directory:
         root = Path(directory) / "vane-deploy"
         root.mkdir()
@@ -117,7 +119,10 @@ def bundle(output, image, version, revision):
             dest = root / spec
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(json.dumps(render_compose(spec, image), indent=2) + "\n")
-        files = [".env.example", "AGENTS.md", "deploy/backup.py", "deploy/backup_data.py", "deploy/nas_backup.py", "deploy/trigger_path.py",
+        (root / "deploy/nas").mkdir(parents=True)
+        for template in templates:
+            shutil.copyfile(template, root / "deploy/nas" / template.name)
+        files = [".env.example", "AGENTS.md", "deploy/backup.py", "deploy/backup_data.py", "deploy/trigger_path.py",
                  "deploy/fnos/init.sh", "deploy/fnos/.env.example"]
         files.extend(str(path.relative_to(ROOT)) for path in sorted((ROOT / "docs").glob("*.md")))
         files.extend(str(path.relative_to(ROOT)) for path in sorted((ROOT / "docs/examples").glob("*"))
@@ -133,13 +138,13 @@ def bundle(output, image, version, revision):
         }, indent=2) + "\n")
         (root / "README.md").write_text(
             "# Vane 镜像部署包\n\n从 [全新安装指南](docs/nas-install.md) 开始。\n\n"
-            "两个 Compose 已移除源码构建并固定同一多架构 digest。"
+            "deploy/nas 下可选独立 PostgreSQL 服务或外部数据库。两者使用同一 Vane 镜像摘要。"
             "首次安装请使用独立项目和空目录。\n")
         with tarfile.open(archive, "x:gz") as tar:
             tar.add(root, arcname="vane-deploy")
     (output / "SHA256SUMS").write_text("".join(
         hashlib.sha256(path.read_bytes()).hexdigest() + "  " + path.name + "\n"
-        for path in (archive, quick)))
+        for path in (archive, *templates)))
     return archive
 
 

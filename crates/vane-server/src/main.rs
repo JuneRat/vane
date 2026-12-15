@@ -125,6 +125,7 @@ USAGE:
                                   VANE_DATA_DIR and optional VANE_MASTER_KEY)
     vane migrate                  apply schema migrations; optionally provision vane_runtime
                                   with VANE_PG_RUNTIME_PASSWORD (initializer login only)
+                                  or grant to VANE_PG_EXISTING_ROLE without changing its password
     vane version
     vane help
 

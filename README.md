@@ -2,18 +2,18 @@
 
 自托管 NAS 网盘媒体入库与 302 直链播放系统。将网盘视频生成受管 `.strm`、同步所选元数据，经 Emby/Jellyfin 鉴权后单跳跳转到网盘直链；转码请求透明回源媒体服务器。Vane 不实现视频流中转、转码、TMDB 刮削、挂载或 Plex 支持。
 
-**`0.5.0-beta.3` 已发布 [GHCR 双架构候选镜像](docs/validation/nas-single-image.md#beta-3-ghcr-候选发布与升级复验)，尚未发布版本标签。** 最近记录的公开版本为 [v0.4.0-rc.8](docs/history/releases/release-0.4.0-rc.8.md)。两者的数据库不兼容，请勿将开发版直接连接到 0.4 数据库。
+**当前源码为 `0.5.0-beta.4` 开发版，尚未发布。** Vane 镜像只运行应用和维护命令。数据库使用独立 PostgreSQL 18。上次发布的 [Beta 3 候选镜像](docs/validation/nas-single-image.md#beta-3-ghcr-候选发布与升级复验) 使用旧部署方式。请为新版创建独立项目和空库，不直接沿用旧项目或数据卷。
 
 ## NAS 快速安装
 
-1. 在可信局域网创建独立的空项目，下载 [Beta 3 候选版 compose.yaml](deploy/nas/beta3/compose.yaml)。已固定 AMD64 和 ARM64 多架构清单摘要，无需本地构建。
+1. 在源码根目录构建 `docker build -t vane:nas-local .`，在 NAS 空项目中选用[默认 Compose](deploy/nas/compose.yaml) 或[已有 PostgreSQL 模板](deploy/nas/compose.external.yaml)，将选中的文件命名为 `compose.yaml`。外部库先按[接入说明](docs/nas-install.md#使用已有-postgresql)配置。
 2. 在 Compose 项目环境变量中设置 `VANE_SETUP_CODE`，使用至少 16 位随机字母数字。确认 19797、19798、19799 空闲后启动项目，命令行可在项目目录运行 `docker compose up -d`。
 3. 等服务健康后访问 `http://NAS_IP:19799`，输入初始化码并设置管理密码。按首页提示确认 NAS 地址，让 Jellyfin 或 Emby 也能读取项目的 `media` 目录。
 
 ## 从哪里开始
 
 - **NAS 全新安装**　按[NAS 安装指南](docs/nas-install.md)使用单文件 Compose，连接已有 Jellyfin 或 Emby。
-- **Beta 2 单镜像升级**　先[停服备份](docs/nas-maintenance.md#停服备份)，再按[升级步骤](docs/nas-maintenance.md#升级)替换镜像摘要，保留原项目名、环境与挂载。
+- **维护**　查看[独立数据库备份与恢复](docs/nas-maintenance.md)。
 - **其他环境**　参照[通用部署](docs/prototype-delivery.md)准备独立的 PostgreSQL 18 空库和数据目录。
 - **了解进度**　查看[项目状态](docs/status.md)、[现行架构](docs/architecture.md)和[文档导航](docs/README.md)。
 

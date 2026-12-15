@@ -4,7 +4,7 @@
 
 ## 登录、恢复与退出
 
-单镜像模板启用 `VANE_SETUP_CODE`。未登录的 GET 会话响应以 `X-Vane-Login` 提示 setup、password 或 token。前两种模式使用同源 `PUT /api/v1/session`，带浏览器标记和 JSON password，初始化时另带 setup_code。仅允许一个并发密码校验。Argon2id 哈希通过不可覆盖写入保存在数据卷的 admin.phc 中。请保管密码和完整数据卷，重建容器不会重置密码。初始化码仅在哈希文件不存在时有效，不能作为 API Bearer。单镜像模式为进程随机生成内部管理令牌，CLI 不接受浏览器密码。仅在可信网络或 HTTPS 下登录。
+NAS 模板启用 `VANE_SETUP_CODE`。未登录的 GET 会话响应以 `X-Vane-Login` 提示 setup、password 或 token。前两种模式使用同源 `PUT /api/v1/session`，带浏览器标记和 JSON password，初始化时另带 setup_code。仅允许一个并发密码校验。Argon2id 哈希通过不可覆盖写入保存在数据卷的 admin.phc 中。请保管密码和完整数据卷，重建容器不会重置密码。初始化码仅在哈希文件不存在时有效，不能作为 API Bearer。NAS 模式为进程随机生成内部管理令牌，CLI 不接受浏览器密码。仅在可信网络或 HTTPS 下登录。
 
 旧令牌模式在 `POST /api/v1/session` 时发送实时 Admin Bearer，并带 `X-Vane-Client: browser` 和浏览器的同源 `Origin`。成功后清空令牌输入，服务端设置 `vane_admin_session` Cookie，返回 `{csrf_token, expires_at}`。令牌与会话 ID 不写入 localStorage / sessionStorage；CSRF nonce 仅驻留页面内存，浏览器存储只保留 `vane_theme` 外观偏好。
 

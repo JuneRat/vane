@@ -288,7 +288,7 @@ async function consolePage(
 
   const tasks = [task("a", "电影"), task("b", "剧集")];
   const data = {
-    "/healthz": { status: "ok", database: "ok", version: "0.5.0-beta.3", uptime_secs: 3661 },
+    "/healthz": { status: "ok", database: "ok", version: "0.5.0-beta.4", uptime_secs: 3661 },
     "/api/v1/accounts": [account("acct", "主 115")],
     "/api/v1/organizer/rules": { rules: [], write_enabled: false, write_block_reason: "driver_write_unsupported" },
     "/api/v1/settings/nas": {ip:"192.168.1.10",base:"http://192.168.1.10:19798",strict:false,proxy_port:8097},
@@ -733,7 +733,7 @@ test("settings omit empty proxy panel and reveal individual maintenance instruct
   await go(page, "settings/reference");
   await nav.getByRole("button", { name: "运维与备份参考" }).waitFor();
   await page.getByText("隔离恢复演练", { exact: true }).click();
-  await page.getByText(/python3 deploy.*drill/).waitFor();
+  await page.locator("code").filter({hasText:/python3 deploy.*drill/}).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
 });
 
@@ -3407,21 +3407,22 @@ test("NAS maintenance compares versions and exports offline instructions without
     if(req.method()!=="GET") writes.push(req.method());
   }});
   await go(page,"settings/reference");
-  await page.getByText("当前版本 · 0.5.0-beta.3").waitFor();
+  await page.getByText("当前版本 · 0.5.0-beta.4").waitFor();
   await page.getByRole("button",{name:"版本升级"}).click();
   const target=page.getByLabel("目标版本");
   const button=page.getByRole("button",{name:"下载离线步骤"});
-  for (const value of ["0.4.0","0.5.0-beta.3","unknown"]) {
+  for (const value of ["0.4.0","0.5.0-beta.4","unknown"]) {
     await target.fill(value);
     assert.equal(await button.isDisabled(),true);
   }
   await target.fill("0.5.0-beta.10");
   const [download]=await Promise.all([page.waitForEvent("download"),button.click()]);
   const steps=await readFile(await download.path(),"utf8");
-  assert.ok(steps.indexOf("nas_backup.py verify") > 0 && steps.indexOf("nas_backup.py verify") < steps.indexOf("docker compose pull"));
+  assert.ok(steps.indexOf("backup.py drill") > 0 && steps.indexOf("backup.py drill") < steps.indexOf("docker compose pull vane migrate"));
+  assert.ok(steps.includes("--external") && !steps.includes("nas_backup.py"));
   assert.ok(!steps.includes("down -v"));
   await page.getByRole("button",{name:"隔离恢复"}).click();
-  await page.getByText(/nas_backup.py restore/).waitFor();
+  await page.getByText(/vane prepare-recovery/).waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   assert.deepEqual(writes,[]);
 });

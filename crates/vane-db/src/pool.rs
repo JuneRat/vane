@@ -108,6 +108,41 @@ pub async fn provision_runtime(
     Ok(())
 }
 
+/// An external cluster supplies both logins. Check the target before DDL,
+/// then recheck the runtime identity in the grants transaction.
+pub async fn migrate_external(pool: &PgPool, role: &str) -> Result<()> {
+    if role.is_empty() || role.len() > 63 {
+        return Err(DbError::invariant("invalid external runtime role"));
+    }
+    let dedicated: bool = sqlx::query_scalar(
+        "SELECT (to_regclass('public._sqlx_migrations') IS NOT NULL
+                 AND to_regclass('public.recovery_admission') IS NOT NULL)
+             OR NOT EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace)",
+    )
+    .fetch_one(pool)
+    .await?;
+    if !dedicated {
+        return Err(DbError::invariant("expected a dedicated Vane database"));
+    }
+    external_grants(pool, role, false).await?;
+    migrate(pool).await?;
+    external_grants(pool, role, true).await
+}
+
+async fn external_grants(pool: &PgPool, role: &str, apply: bool) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('vane.existing_role', $1, true), set_config('vane.apply_grants', $2, true)")
+        .bind(role)
+        .bind(if apply { "yes" } else { "no" })
+        .execute(&mut *tx)
+        .await?;
+    sqlx::raw_sql(include_str!("runtime_role.sql"))
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Verify the server is PostgreSQL 18 and supports `uuidv7()` — used by the
 /// integration test-suite as a precondition.
 pub async fn assert_server_capabilities(pool: &PgPool) -> Result<(i32, i32)> {

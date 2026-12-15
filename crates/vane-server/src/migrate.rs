@@ -16,13 +16,22 @@ pub async fn run() -> ExitCode {
         eprintln!("runtime and initialization passwords must be different");
         return ExitCode::FAILURE;
     }
+    let existing = std::env::var("VANE_PG_EXISTING_ROLE").ok();
+    if existing.is_some() && std::env::var_os("VANE_PG_RUNTIME_PASSWORD").is_some() {
+        eprintln!("select either an existing runtime role or automatic provisioning");
+        return ExitCode::FAILURE;
+    }
     let result = async {
         let pool = vane_db::connect(&url).await?;
         let result = async {
             vane_db::pool::assert_server_capabilities(&pool).await?;
-            vane_db::migrate(&pool).await?;
-            if let Ok(password) = std::env::var("VANE_PG_RUNTIME_PASSWORD") {
-                vane_db::pool::provision_runtime(&pool, &SecretString::new(password)).await?;
+            if let Some(role) = existing {
+                vane_db::pool::migrate_external(&pool, &role).await?;
+            } else {
+                vane_db::migrate(&pool).await?;
+                if let Ok(password) = std::env::var("VANE_PG_RUNTIME_PASSWORD") {
+                    vane_db::pool::provision_runtime(&pool, &SecretString::new(password)).await?;
+                }
             }
             Ok::<_, vane_db::DbError>(())
         }

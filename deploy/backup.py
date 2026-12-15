@@ -19,7 +19,7 @@ from backup_data import Snapshot, same_json
 # Use the live container's POSTGRES_* settings, including custom user/database.
 PG = ["docker", "compose", "exec", "-T", "postgres", "sh", "-ec",
       'export PGUSER="$POSTGRES_USER" PGDATABASE="$POSTGRES_DB"; exec "$@"', "sh"]
-VANE = ["docker", "compose", "exec", "-T", "vane"]
+EXTERNAL_PG = ["docker", "compose", "run", "--rm", "--no-deps", "-T", "pgtools"]
 PSQL = ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"]
 INVENTORY = """
 SELECT jsonb_build_object(
@@ -106,9 +106,9 @@ def checksum(path):
     return digest.hexdigest()
 
 
-def dump_snapshot(archive):
+def dump_snapshot(archive, pg=PG):
     # Keep the exporting session open until pg_dump has finished using its snapshot.
-    with sp.Popen(PG + PSQL, stdin=sp.PIPE, stdout=sp.PIPE, text=True) as session:
+    with sp.Popen(pg + PSQL, stdin=sp.PIPE, stdout=sp.PIPE, text=True) as session:
         try:
             session.stdin.write("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;\n"
                                 "SELECT pg_export_snapshot();\n" + INVENTORY + ";\n")
@@ -121,7 +121,7 @@ def dump_snapshot(archive):
                 session.stdin.flush()
                 inventory[key] = decode(session.stdout.readline())
             with archive.open("xb") as out:
-                sp.run(PG + ["pg_dump", "-Fc", "--snapshot", snapshot], stdout=out, check=True)
+                sp.run(pg + ["pg_dump", "-Fc", "--snapshot", snapshot], stdout=out, check=True)
         finally:
             # EOF also rolls back the read-only transaction on every failure path.
             session.stdin.close()
@@ -130,7 +130,7 @@ def dump_snapshot(archive):
     return inventory
 
 
-def create(parent, data_snapshot=None, key_mode=None):
+def create(parent, data_snapshot=None, key_mode=None, *, external=False):
     if data_snapshot is None:
         raise ValueError("an explicit quiescent data snapshot is required")
     if key_mode not in ("file", "env", "passphrase"):
@@ -138,10 +138,10 @@ def create(parent, data_snapshot=None, key_mode=None):
     with Snapshot(data_snapshot) as snapshot:
         if os.path.commonpath([snapshot.path.resolve(), parent.resolve()]) == str(snapshot.path.resolve()):
             raise ValueError("backup parent must be outside the data snapshot")
-        return create_bundle(parent, snapshot, key_mode)
+        return create_bundle(parent, snapshot, key_mode, external=external)
 
 
-def create_bundle(parent, snapshot, key_mode):
+def create_bundle(parent, snapshot, key_mode, *, external=False):
     parent.mkdir(parents=True, exist_ok=True)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     bundle = Path(tempfile.mkdtemp(prefix=f"vane-backup-{stamp}-", dir=parent))
@@ -154,7 +154,7 @@ def create_bundle(parent, snapshot, key_mode):
             if not any(e["path"] == name and e["kind"] == "file" and e["size"] == str(length) for e in entries):
                 raise ValueError("data snapshot lacks the required key or salt file")
         archive = bundle / "vane.dump"
-        inventory = dump_snapshot(archive)
+        inventory = dump_snapshot(archive, EXTERNAL_PG) if external else dump_snapshot(archive)
         manifest = {"format": 3, "key_mode": mode, "inventory": inventory,
                     "recovery_preparation_required": True,
                     "dump_sha256": checksum(archive)}
@@ -286,6 +286,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     creation = commands.add_parser("create", help="create a private backup directory")
     creation.add_argument("parent", type=Path)
+    creation.add_argument("--external", action="store_true", help="use the external NAS template's pgtools client")
     creation.add_argument("--data-snapshot", type=Path, required=True, help="quiescent, independent /data snapshot; never stop or modify the source")
     creation.add_argument("--key-mode", required=True, choices=("file", "env", "passphrase"), help="required with --data-snapshot; no live core inspection")
     restore = commands.add_parser("drill", help="verify a backup in a disposable PostgreSQL 18 instance")
@@ -294,7 +295,7 @@ def main():
     args = parser.parse_args()
     os.umask(0o077)
     if args.command == "create":
-        create(args.parent, args.data_snapshot, args.key_mode)
+        create(args.parent, args.data_snapshot, args.key_mode, external=args.external)
     else:
         drill(args.bundle, args.image)
 
