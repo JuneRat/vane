@@ -18,6 +18,8 @@ services:
       - database:/var/lib/postgresql
     environment:
       VANE_SETUP_CODE: ${VANE_SETUP_CODE:?请设置至少16位随机初始化码}
+      # 仅授予部署许可，首次写入还需在收件箱确认。
+      VANE_ORGANIZER_WRITE_ENABLED: "${VANE_ORGANIZER_WRITE_ENABLED:-false}"
       TZ: Asia/Shanghai
 volumes:
   data: {}

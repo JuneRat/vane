@@ -40,6 +40,11 @@ class NasInstall(unittest.TestCase):
         bound = json.loads(self.compose("config", "--format", "json"))["services"]["vane"]
         self.assertEqual({p["host_ip"] for p in bound["ports"]}, {"192.168.1.10"})
         self.assertNotIn("build", vane)
+        key = "VANE_ORGANIZER_WRITE_ENABLED"
+        self.assertEqual(vane["environment"][key], "false")
+        self.env[key] = "true"
+        configured = json.loads(self.compose("config", "--format", "json"))
+        self.assertEqual(configured["services"]["vane"]["environment"][key], "true")
 
     @unittest.skipUnless(IMAGE, "requires local runtime image")
     def test_install_and_recreate(self):

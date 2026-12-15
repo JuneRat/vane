@@ -68,9 +68,26 @@ export function OrganizerPage() {
   };
   return <div className="space-y-4">
     <Card title="收件箱整理规则" description="先选收件箱和归档目录，再预演文件名与去向。默认手动执行，可按规则开启自动归档。" actions={<><Button variant="secondary" disabled={!!busy} onClick={() => setAiSettings(true)}>AI 接口设置</Button><Button variant="ghost" onClick={async () => { if (await confirmDiscard()) { setPlan(null); setShowRetired(!showRetired); setAfter(null); } }}>{showRetired ? "日常规则" : "退役历史"}</Button>{!!accounts.data?.length && !showRetired && <Button disabled={!!busy} onClick={() => setEditor("new")}>新增规则</Button>}</>}>
-      <p className="mb-4 rounded-lg border border-warn-line bg-warn-soft p-3 text-xs text-warn">{rules.data?.write_enabled ? "云端写入已开放。KEEP 支持预演识别的视频和已绑定字幕；多视频逐个核验，保留杂项和原目录。" : "云端整理写入开关已关闭。可以试跑规则、预演和查询执行记录。"}</p>
-      {rules.data && !showRetired && <div className="mb-4 flex flex-wrap items-center gap-2">
-        {!rules.data.deployment_allowed && <span className="text-xs text-muted">部署未允许写入。设置 VANE_ORGANIZER_WRITE_ENABLED=true 并重建容器后可开启。</span>}
+      {rules.data && !showRetired && <section aria-label="整理写入权限" className="mb-4 space-y-3 rounded-lg border border-line bg-subtle/25 p-4 text-sm">
+        <div className="flex flex-wrap items-center gap-3">
+          <strong>{rules.data.write_enabled ? "允许整理写入" : "仅预演"}</strong>
+          <span>部署许可 · {rules.data.deployment_allowed ? "已允许" : "未允许"}</span>
+          <span>全局写入 · {rules.data.web_enabled ? "已开启" : "已关闭"}</span>
+        </div>
+        {rules.data.write_enabled
+          ? <p>执行前请核对视频和字幕的去向。整理会移动或改名，杂项和原目录保留。</p>
+          : <p>可以试跑规则和预演文件去向。部署许可与全局写入都开启后才能移动或改名。</p>}
+        {!rules.data.deployment_allowed && <>
+          {rules.data.web_enabled && <p role="alert" className="text-warn">全局写入仍开启，恢复部署许可后自动规则可能立即执行。建议先关闭全局整理写入。</p>}
+          <details className="space-y-2 text-secondary">
+            <summary className="cursor-pointer font-medium text-accent">如何允许整理写入？</summary>
+            <p>在新版单镜像项目的环境变量或 .env 中加入</p>
+            <code className="block select-all wrap-anywhere">VANE_ORGANIZER_WRITE_ENABLED=true</code>
+            <p>旧模板若未引用此变量，请在 vane 的 environment 下添加 <code className="select-all wrap-anywhere">VANE_ORGANIZER_WRITE_ENABLED: "true"</code>。</p>
+            <p>保留原项目和卷，重新部署容器并刷新此页。核对自动归档规则后，再确认全局写入。</p>
+          </details>
+        </>}
+        {rules.data.deployment_allowed && !rules.data.web_enabled && <p className="text-warn">开启后，已授权的自动归档规则可以自行移动和改名。只想手动整理时，请先关闭规则中的自动归档。</p>}
         {(rules.data.deployment_allowed || rules.data.web_enabled) && <Button size="sm" variant="secondary" disabled={!!busy} onClick={async () => {
           const current = rules.data;
           if (!current || (!current.web_enabled && !await confirmAction("开启全局整理写入？已授权自动归档的规则将可自行移动和改名。"))) return;
@@ -80,7 +97,7 @@ export function OrganizerPage() {
             await rules.reload();
           });
         }}>{rules.data.web_enabled ? "关闭全局整理写入" : "开启全局整理写入"}</Button>}
-      </div>}
+      </section>}
       {(rules.error || error) && <p role="alert" className="mb-3 text-xs text-danger wrap-anywhere">{error || rules.error}</p>}
       {rules.loading && <p role="status" className="text-xs text-muted">正在读取整理规则…</p>}
       {accounts.error && <p role="alert" className="text-sm text-danger">无法读取网盘账号，请刷新重试。{accounts.error}</p>}

@@ -1364,7 +1364,7 @@ test("organizer mixed video and subtitle plans show counts and enforce server el
   assert.equal(requests.length, 0);
   enabled = true;
   await page.reload();
-  await page.getByText("云端写入已开放。KEEP 支持预演识别的视频和已绑定字幕；多视频逐个核验，保留杂项和原目录。", { exact: true }).waitFor();
+  await page.getByText("允许整理写入", { exact: true }).waitFor();
   await page.getByRole("button", { name: "预演整理计划" }).click();
   await page.getByLabel("选择 collection", { exact: true }).check();
   assert.equal(await page.getByRole("button", { name: "执行选中整理（1）" }).isEnabled(), true);
@@ -3068,4 +3068,41 @@ test("second server warns about an occupied resolver host before saving", async 
   await go(page,"media/servers/new");
   await page.getByRole("button",{name:/单服务器使用 NAS/}).click();
   await page.getByText(/内部解析 Host 已由「客厅」使用/).waitFor();
+});
+
+test("organizer shows deployment and web permissions separately and confirms activation", async t=>{
+  let deployment=false, web=false;
+  const writes=[];
+  const page=await consolePage(t,{viewport:{width:390,height:844},handle(req){
+    const path=new URL(req.url()).pathname;
+    if(path==="/api/v1/organizer/rules")return {json:{rules:[],deployment_allowed:deployment,web_enabled:web,write_enabled:web&&deployment,write_revision:"v1"}};
+    if(path==="/api/v1/organizer/write"){
+      writes.push(req.postDataJSON());
+      web=req.postDataJSON().enabled;
+      return {json:{write_enabled:web&&deployment}};
+    }
+  }});
+  await go(page,"storage/organizer");
+  const panel=page.getByLabel("整理写入权限");
+  const enable=panel.getByRole("button",{name:"开启全局整理写入"});
+  await panel.getByText("如何允许整理写入？").click();
+  await panel.getByText("VANE_ORGANIZER_WRITE_ENABLED=true",{exact:true}).waitFor();
+  assert.equal(await enable.count(),0);
+  web=true;
+  await page.reload();
+  await panel.getByRole("alert").waitFor();
+  await panel.getByText("仅预演",{exact:true}).waitFor();
+  await panel.getByRole("button",{name:"关闭全局整理写入"}).click();
+  await panel.getByText("全局写入 · 已关闭").waitFor();
+  deployment=true;
+  await page.reload();
+  await panel.getByText("仅预演",{exact:true}).waitFor();
+  await enable.click();
+  const dialog=page.getByRole("dialog");
+  await dialog.getByRole("button",{name:"取消"}).click();
+  assert.deepEqual(writes,[{enabled:false,revision:"v1"}]);
+  await enable.click();
+  await dialog.getByRole("button",{name:"确认",exact:true}).click();
+  await panel.getByText("允许整理写入",{exact:true}).waitFor();
+  assert.deepEqual(writes[1],{enabled:true,revision:"v1"});
 });

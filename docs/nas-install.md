@@ -15,10 +15,10 @@
 
 只需要预演时保留默认配置。需要移动或改名时，先核对收件箱、归档目录和预演结果，再按以下步骤授权。
 
-1. 在 `compose.yaml` 的 `services.vane.environment` 下与 `TZ` 同级添加 `VANE_ORGANIZER_WRITE_ENABLED: "true"`。保留项目名和卷，运行 `docker compose up -d` 重建服务。仅在 .env 中声明同名变量不会传入当前模板。
+1. 在新版单镜像项目环境变量或 `.env` 中加入 `VANE_ORGANIZER_WRITE_ENABLED=true`，默认关闭。若模板没有引用该变量（例如 `ba808dd` 发布包），请在 `services.vane.environment` 下与 `TZ` 同级添加 `VANE_ORGANIZER_WRITE_ENABLED: "true"`。保留项目名和卷，运行 `docker compose up -d` 重建服务。
 2. 进入「收件箱整理」，检查已有自动归档规则，再确认「开启全局整理写入」。已授权的自动规则可能开始移动和改名。只做手动整理时，保持各规则的自动归档关闭。
 
-要暂停写入，先关闭全局整理写入。撤销部署许可时移除上述配置并重建服务。
+收件箱分别显示部署许可、全局写入和实际状态。恢复部署许可前先检查全局写入是否仍开启，避免自动规则恢复执行。要暂停写入，先关闭全局整理写入。撤销部署许可时移除上述配置并重建服务。
 
 ### NAS 地址设置
 
