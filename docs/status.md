@@ -1,13 +1,13 @@
 # 项目状态
 
-更新于 2026-12-15。开发版 `0.5.0-beta.1` 已发布 [GHCR 候选镜像并完成本地复验](validation/nas-candidate-ba808dd.md)，未发布版本标签。新架构已完成本地切换，正常业务已获[用户人工验收](manual-acceptance.md#2026-12-12-人工验收反馈)。性能优化暂缓。
+更新于 2026-12-15。当前源码 `0.5.0-beta.2` 正在本地验收。上一版 `0.5.0-beta.1` 已发布 [GHCR 候选镜像并完成本地复验](validation/nas-candidate-ba808dd.md)，未发布版本标签。新架构已完成本地切换，正常业务已获[用户人工验收](manual-acceptance.md#2026-12-12-人工验收反馈)。性能优化暂缓。
 
 ## 当前工作
 
 | 范围 | 当前依据 |
 | --- | --- |
 | 易用性 | [单镜像安装与首次引导](nas-install.md)已支持一次性设密、NAS 地址确认和媒体库连接检查，已整合连接管理，支持按来源查看[媒体库输出与绑定](library-materialization.md#多目标-strm-输出)及选择本地目录。[重构计划](usability-roadmap.md)已完成[第六阶段本地验收](validation/nas-single-image.md#第六阶段本地验收)，真机待测 |
-| 源码 | Rust 工作区和 Web 包统一为 `0.5.0-beta.1`。Beta 标签按预发布处理，[离线安装验证](validation/README.md#nas-beta-1)通过，尚未切换现有实例 |
+| 源码 | Rust 工作区和 Web 包统一为 `0.5.0-beta.2`。新增 [STRM 解析端口配置](nas-install.md)、[建库与绑定引导](media-integration.md#创建与绑定媒体库)、[首页首扫与刷库诊断](playback-diagnostics.md#首页首次扫描与刷库)及[收件箱目录对比](inbox-organizer.md#从规则到人工核对)。尚未切换现有实例 |
 | 最近记录的本地运行实例 | [AI 兼容修复 `09b7069`](validation/organizer-ai-compatibility-2026-12-12.md)，切换时保留 17 条媒体登记和 17 个文件 |
 | 最近记录的公开版本 | [v0.4.0-rc.8](history/releases/release-0.4.0-rc.8.md)，旧安装和升级指南仅适用于对应版本 |
 | 数据兼容性 | PostgreSQL 18，基线 `2026121201`。新建空库，旧 0.4 库不支持原地升级。恢复要求 [format 3 成套备份](paired-backup.md) |

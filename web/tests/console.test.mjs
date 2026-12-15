@@ -288,7 +288,7 @@ async function consolePage(
 
   const tasks = [task("a", "电影"), task("b", "剧集")];
   const data = {
-    "/healthz": { status: "ok", database: "ok", version: "0.5.0-beta.1", uptime_secs: 3661 },
+    "/healthz": { status: "ok", database: "ok", version: "0.5.0-beta.2", uptime_secs: 3661 },
     "/api/v1/accounts": [account("acct", "主 115")],
     "/api/v1/organizer/rules": { rules: [], write_enabled: false, write_block_reason: "driver_write_unsupported" },
     "/api/v1/settings/nas": {ip:"192.168.1.10",base:"http://192.168.1.10:19798",strict:false,proxy_port:8097},
