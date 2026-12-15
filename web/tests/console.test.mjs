@@ -3298,3 +3298,44 @@ test("first scan distinguishes disabled servers and mismatched directory prefixe
   await guide.getByText("未找到匹配的路径映射").waitFor();
   assert.equal(await guide.getByRole("link",{name:"核对映射"}).getAttribute("href"),"#/media/servers/srv-1");
 });
+
+test("organizer shares a folder only within the current group and resets selection after preview", async t => {
+  const source = organizerPlan.items[0].source;
+  const videos = ["S01E01","S02E01"].map((name,i)=>({file_id:String(100+i),name:name+".mp4"}));
+  const other = {file_id:"200",name:"Other.mp4"};
+  const plan = {...organizerPlan, cleanup_mode:"KEEP", write_enabled:true,
+    execution_supported_item_ids:["ready"],
+    naming_groups:[{...source,videos},{...organizerPlan.items[1].source,videos:[other]}],
+    naming_candidates:[...videos,other].map(v=>({file_id:v.file_id,folder_name:"旧目录",file_stem:v.name.slice(0,-4),origin:"manual"}))};
+  const writes=[];
+  const page = await consolePage(t, {viewport:{width:390,height:844},
+    extra:{"/api/v1/organizer/rules":{rules:[organizerRule],write_enabled:true}},
+    handle(req){
+      const path=new URL(req.url()).pathname;
+      if (path.endsWith("/org1/plan")) return {json:plan};
+      if (path.endsWith("/naming")) {
+        writes.push(req.postDataJSON());
+        return {json:{...plan,run_id:"op2",plan_hash:"b".repeat(64)}};
+      }
+    }});
+  await go(page,"storage/organizer");
+  await page.getByRole("button",{name:"预演整理计划",exact:true}).click();
+  const select=page.getByRole("checkbox",{name:"选择 "+source.source_name,exact:true});
+  await select.check();
+  const folder=page.getByLabel("目标文件夹 S01E01.mp4",{exact:true});
+  const share=page.getByRole("button",{name:"将 S01E01.mp4 的目标文件夹应用到本组"});
+  await folder.fill("新目录");
+  await share.click();
+  await page.getByText("待预演修改 · 2 个视频").waitFor();
+  assert.equal(await page.getByLabel("目标文件夹 Other.mp4",{exact:true}).inputValue(),"旧目录");
+  await page.getByRole("button",{name:"撤销本组修改"}).click();
+  assert.equal(await folder.inputValue(),"旧目录");
+  await folder.fill("新目录");
+  await share.click();
+  assert.equal(writes.length,0);
+  await page.getByRole("button",{name:"保存为新预演"}).click();
+  await page.getByText("已选 0 项",{exact:true}).waitFor();
+  assert.equal(await select.isChecked(),false);
+  assert.deepEqual(writes,[{plan_hash:plan.plan_hash,retry_ai:false,
+    edits:videos.map(v=>({file_id:v.file_id,folder_name:"新目录",file_stem:v.name.slice(0,-4)}))}]);
+});
