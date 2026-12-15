@@ -496,7 +496,8 @@ async fn disposition_readonly_recovery_rejects_missing_current_schema_without_wr
         let (_, stored) = pending(&fx).await;
         let id = execution_id(&stored);
         fx.app.shutdown(Duration::from_secs(1)).await;
-        sqlx::query("DROP TABLE organizer_execution_dispositions")
+        // Keep dependent views intact while making the expected table name unavailable.
+        sqlx::query("ALTER TABLE organizer_execution_dispositions RENAME TO missing_dispositions")
             .execute(&pool)
             .await
             .unwrap();
