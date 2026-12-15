@@ -46,3 +46,21 @@
 2026-12-15，macOS OrbStack，ARM64 本地镜像 vane:local-organizer-notice，PostgreSQL 18，断网临时项目。首次恢复时原绑定目录的访问权限未在命名卷中复现，服务因 Movies 不可写退出。仅在恢复副本修正 Movies 和 TV 顶层目录权限后，部署测试 100 项通过。
 
 运行中拒绝备份，镜像 ID 不同拒绝恢复。停服快照还原到三个新卷后容器健康，数据库探针返回 42，媒体样本内容一致，恢复保护处于 held 且 epoch 与 restore-id 一致。原项目重启后原密码可用且未进入恢复保护。未使用真实网盘、生产卷或跨版本数据库。
+
+## Beta 3 GHCR 候选发布与升级复验
+
+2026-12-15，[GitHub Actions](https://github.com/JuneRat/vane/actions/runs/49530604033) 从 `04b36eeca6928270fb8c27c1fc25509aa7ac2a2e` 发布 `0.5.0-beta.3`。Linux AMD64、ARM64 原生构建和恢复演练均通过。Rust、Web、部署工具、PostgreSQL 18 与真实后端浏览器集成检查全部通过。
+
+- 候选标签 `ghcr.io/junerat/vane:candidate-04b36eeca6928270fb8c27c1fc25509aa7ac2a2e`
+- [单文件 Compose](../../deploy/nas/beta3/compose.yaml) 固定 `ghcr.io/junerat/vane@sha256:c3af64146e6415dda7496266eb733daa4ba25bf4eb0e1671c2868f8396dc0c1a`，与发布产物逐字节一致。
+- 部署包与 Compose 的 SHA-256 校验通过。`image.json`、包内 `RELEASE.json` 和两套多容器配置指向同一清单。匿名查询候选标签确认两种架构，按摘要匿名拉取 ARM64 镜像成功。
+
+此前两个提交未通过发布检查。`0d632bf` 在运行器上遇到 Compose 不支持 `start --wait`，改用 `up --no-recreate --wait` 并核对原容器 ID。`ea23f55` 的缺表测试因通知视图依赖而无法删表，改为在临时库中重命名表，保留只读恢复拒绝缺表的断言。
+
+在 macOS OrbStack 上使用发布的 ARM64 镜像、PostgreSQL 18 和断网临时项目复验。保留标准挂载，移除对外端口。以下三项均通过。
+
+1. 检查单服务配置、默认端口和整理写入默认关闭。
+2. 全新安装 Beta 3，首次设密、拒绝复用初始化码、重建后登录与数据保留均通过。
+3. 用 [Beta 2 候选镜像](#beta-2-ghcr-候选发布) 初始化并写入测试记录，保留卷升级到 Beta 3。两次启动的版本与提交号均符合预期。原密码可登录，测试记录仍返回 42，`organizer_alerts` 从不存在变为存在。
+
+两条安装路径均在 Beta 3 上完成停服备份与隔离恢复。恢复副本的数据库记录、媒体样本与写入保护均通过核对，原项目仍可登录。故意破坏临时库迁移校验和后，服务按预期拒绝启动。临时项目和卷已清理。未切换现有实例，真实 NAS、网盘与客户端播放仍待验收。

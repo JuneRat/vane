@@ -4,6 +4,8 @@
 
 ## 架构、迁移与交付
 
+- 2026-12-15 · [Beta 3 GHCR 候选发布与升级复验](nas-single-image.md#beta-3-ghcr-候选发布与升级复验)
+
 - 2026-12-15 · [单镜像冷备份恢复](nas-single-image.md#单镜像冷备份恢复)
 
 - 2026-12-15 · [Beta 2 本地候选验收](nas-single-image.md#beta-2-本地候选验收) · [GHCR 双架构候选发布](nas-single-image.md#beta-2-ghcr-候选发布)

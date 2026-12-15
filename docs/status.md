@@ -1,6 +1,6 @@
 # 项目状态
 
-更新于 2026-12-15。当前源码 `0.5.0-beta.3`，候选镜像待发布。Beta 2 已通过 [ARM64 本地候选验收](validation/nas-single-image.md#beta-2-本地候选验收)，已发布 [GHCR 双架构候选镜像](validation/nas-single-image.md#beta-2-ghcr-候选发布)，尚未发布版本标签。上一版 `0.5.0-beta.1` 已发布 [GHCR 候选镜像并完成本地复验](validation/nas-candidate-ba808dd.md)，未发布版本标签。新架构已完成本地切换，正常业务已获[用户人工验收](manual-acceptance.md#2026-12-12-人工验收反馈)。性能优化暂缓。
+更新于 2026-12-15。当前源码 `0.5.0-beta.3`，已发布 [GHCR 双架构候选镜像并完成升级复验](validation/nas-single-image.md#beta-3-ghcr-候选发布与升级复验)，尚未发布版本标签。新架构已完成本地切换，正常业务已获[用户人工验收](manual-acceptance.md#2026-12-12-人工验收反馈)。性能优化暂缓。
 
 ## 当前工作
 
@@ -23,14 +23,14 @@
 | 播放 | 首页支持[最近入库与影片追踪](playback-diagnostics.md#从最近入库追踪影片)。Direct Play 单跳 302，转码透明回源。已有[逐节点授权](proxy-grants.md)及[隔离重启验证](validation/proxy-node-restart-2026-12-12.md) |
 | 数据与恢复 | 已完成[本地新基线切换](validation/current-architecture-migration-2026-12-12.md)。无法确认结果的整理写入继续保护，处置范围见[整理核验](organizer-disposition.md) |
 
-## Beta 3 本地阶段
+## Beta 3 候选版
 
 - **安装与首次使用**　已提交固定摘要 Compose、首页首扫前的服务器启用状态和路径映射检查。94 项 Web 回归通过。
 - **收件箱**　已提交同组视频目标文件夹批量应用、逐项变化预览和本组撤销。5 项定向回归通过。
 - **媒体库**　已提交按网盘文件 ID 核对同来源其他输出，并跳转到对应文件详情。3 项定向回归通过。
 - **诊断**　[自检报告](playback-diagnostics.md)已通过 Chromium 实际下载及 JSON 字段校验。
 - **通知**　[整理异常通知](admin-policies.md#整理异常通知)已关联整理、同步和入库结果。执行详情显示最近投递结果与重试时间，已用 PostgreSQL 18 和离线接收端验证。真实接收端待测。
-- **维护**　[单镜像升级与备份](nas-maintenance.md)支持本地版本比较和离线步骤下载，已完成[同镜像隔离恢复](validation/nas-single-image.md#单镜像冷备份恢复)。跨版本升级及真实 NAS 仍待验收。
+- **维护**　[单镜像升级与备份](nas-maintenance.md)支持本地版本比较和离线步骤下载。ARM64 上已通过 Beta 2 到 Beta 3 的隔离升级和冷备份恢复，真实 NAS 仍待验收。
 
 ## 下一步
 

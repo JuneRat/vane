@@ -2,7 +2,9 @@
 
 ## 单文件 Compose
 
-使用 [Beta 2 候选版 Compose](../deploy/nas/beta2/compose.yaml) 可直接拉取镜像。源码构建用的[单镜像模板](../deploy/nas/compose.yaml)只用于新项目。旧版多容器实例请保留原 Compose、项目名和卷，直接替换模板不会导入原有数据库。开发版标签 `vane:nas-local` 需要在源码根目录运行 `docker build -t vane:nas-local .` 构建，或导入同架构、同标签的镜像。正式打包时模板会换成对应发布镜像。
+使用 [Beta 3 候选版 Compose](../deploy/nas/beta3/compose.yaml) 可直接拉取镜像。已有 Beta 2 单镜像项目请先[停服备份再升级](nas-maintenance.md#停服备份)。旧版多容器实例请保留原 Compose、项目名和卷，直接替换模板不会导入原有数据库。
+
+源码构建用的[单镜像模板](../deploy/nas/compose.yaml)只用于新项目。开发版标签 `vane:nas-local` 需要在源码根目录运行 `docker build -t vane:nas-local .` 构建，或导入同架构、同标签的镜像。正式打包时模板会换成对应发布镜像。
 
 1. 在 NAS 创建空目录，放入配套的 `compose.yaml`。只需一个 Vane 镜像，无需另外下载数据库镜像。
 2. 在项目环境变量中设置 `VANE_SETUP_CODE`，用密码管理器生成至少 16 位随机字母数字串。默认绑定所有 IPv4 接口，仅用于可信局域网。可用 `VANE_BIND_ADDR` 限定私网网卡，限制 19798 和 19799 的访问来源。
