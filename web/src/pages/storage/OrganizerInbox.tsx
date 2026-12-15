@@ -3,6 +3,19 @@ import { Button } from "../../components/ui/Button";
 import { Input, Select } from "../../components/ui/FormControls";
 import { namingIssueMessage, organizerExecutionBlockReasons, organizerStatuses, type OrganizerPlan, type OrganizerRule } from "./organizer";
 
+const guidance: Record<string, string> = {
+  SKIP_TARGET_EXISTS: "先检查归档目录中的同名文件。确认是不同版本后调整命名，再重新预演。",
+  SKIP_PLAN_CONFLICT: "多个来源指向同一位置，请分别核对片名、年份和版本。",
+  SKIP_FILENAME_CONFLICT: "检查多版本标记或季集号，确保每个视频有独立名称。",
+  SKIP_AMBIGUOUS_FOLDER: "核对目录名与视频名的年份和片名，避免把不同作品合并。",
+  SKIP_AMBIGUOUS_SUBTITLES: "核对字幕对应的视频、语言和版本，再重新预演。",
+  SKIP_UNMATCHED: "电影请检查年份，剧集请检查季集号。可用原文件名试跑规则。",
+  SKIP_NAMING_REQUIRED: "检查命名方案的必填信息，修正后保存为新预演。",
+  SKIP_INVALID_NAME: "检查目标名称中的路径分隔符和无效字符。",
+  MISSING_FILE_IDENTITY: "请等待下载完成后重新扫描，确认文件大小和 SHA1 可用。",
+  SKIP_ISOLATED: "解除隔离后，请重新扫描以判断能否归档。",
+};
+
 type Props = {
   plan: OrganizerPlan;
   rule: OrganizerRule;
@@ -64,6 +77,10 @@ export function OrganizerInbox({ plan, rule, busy, onEdit, onScan, onIsolation }
           <span className="wrap-anywhere">{name}<span className="block text-xs text-secondary">{label(code)}{plan.naming_issues?.[id] && " · " + namingIssueMessage(plan.naming_issues[id])}</span></span>
         </label>
         {view === "待处理" && !!groups.get(id)?.videos.length && <Button size="sm" variant="ghost" disabled={frozen || !!plan.execution || !!plan.superseded_by} onClick={() => onEdit(id)}>修正命名</Button>}
+        <div className="w-full space-y-1 text-xs text-secondary wrap-anywhere">
+          {items.get(id)?.folder_name && <p>预计目标 · <code>{rule.target_dir_path}/{items.get(id)?.folder_name}</code></p>}
+          {guidance[code] && <p>{guidance[code]}</p>}
+        </div>
       </div>)}
       {filtered.length > 25 && <div className="flex items-center gap-2 text-xs">
         <Button size="sm" disabled={!page} onClick={() => { setPicked([]); setPage(page-1); }}>上一页</Button>

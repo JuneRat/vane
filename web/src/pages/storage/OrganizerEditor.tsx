@@ -35,6 +35,20 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
     config: rule.config, auto_trigger_sync: rule.auto_trigger_sync,
   } : { name: "", account_id: accounts[0]?.id || "", source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null, config: defaultConfig, auto_trigger_sync: true };
   const [draft, setDraft] = useState(initial);
+  const [named, setNamed] = useState(!!rule);
+  const dirs = [
+    {label:"收件箱", id:draft.source_dir_id, path:draft.source_dir_path},
+    {label:"归档目标", id:draft.target_dir_id, path:draft.target_dir_path},
+    ...(draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR"
+      ? [{label:"杂项回收", id:draft.trash_dir_id, path:draft.trash_dir_path}] : []),
+  ];
+  const directoryIssue = dirs.flatMap(({label,id,path}, i) => {
+    if (!id || !path) return [];
+    if (id === "0" || path === "/") return [label + "不能使用网盘根目录，请选择子目录。"];
+    return dirs.slice(0,i).filter(d => d.path && (id === d.id || path === d.path ||
+      path.startsWith(d.path + "/") || d.path.startsWith(path + "/")))
+      .map(d => d.label + "与" + label + "不能相同或互相包含，请选择独立目录。");
+  })[0];
   const [customSize, setCustomSize] = useState(() =>
     !sizeChoices.some((choice) => choice.bytes === initial.config.min_video_bytes));
   const [customSample, setSample] = useState<string | null>(null);
@@ -58,7 +72,7 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
   const close = async () => { if (!busy && await confirmDiscard()) onClose(); };
   return <Drawer title={rule ? "编辑收件箱规则" : "新增收件箱规则"} size="lg" onClose={() => void close()}>
     <form className="space-y-4" onSubmit={async (event) => {
-      event.preventDefault(); if (busy) return; setBusy(true); setError("");
+      event.preventDefault(); if (busy || directoryIssue) return; setBusy(true); setError("");
       try {
         if (!draft.source_dir_id || !draft.source_dir_path) throw new Error("请选择收件箱目录");
         if (!draft.target_dir_id || !draft.target_dir_path) throw new Error("请选择归档目标目录");
@@ -75,8 +89,8 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
     }}>
       <h3 className="text-sm font-semibold text-ink">1 · 选择来源和归档位置</h3>
       <FieldGrid>
-        <Field><span>规则名称</span><Input required maxLength={128} value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></Field>
-        <Field><span>115 账号</span><Select required value={draft.account_id} onChange={(e) => { setDraft({ ...draft, config: { ...draft.config, append_folder: undefined }, account_id: e.target.value, source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null }); setPicker(null); }}><option value="">选择网盘账号</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select></Field>
+        <Field><span>规则名称</span><Input required maxLength={128} value={draft.name} onChange={(e) => { setNamed(true); setDraft({ ...draft, name: e.target.value }); }} /></Field>
+        <Field><span>115 账号</span><Select required value={draft.account_id} onChange={(e) => { setDraft({ ...draft, config: { ...draft.config, append_folder: undefined }, name: named ? draft.name : "", account_id: e.target.value, source_dir_id: "", source_dir_path: "", target_dir_id: "", target_dir_path: "", trash_dir_id: null, trash_dir_path: null }); setPicker(null); }}><option value="">选择网盘账号</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</Select></Field>
       </FieldGrid>
       {(["source", "target", ...(draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR" ? ["trash"] : [])] as const).map((kind) => {
         const prefix = kind as "source" | "target" | "trash";
@@ -86,9 +100,10 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
             <Input readOnly aria-label={`${title}路径`} value={draft[`${prefix}_dir_path`] || ""} placeholder="请选择目录" />
             <Button type="button" aria-label={`选择${title}`} variant="secondary" disabled={!draft.account_id} onClick={() => setPicker(prefix)}>浏览</Button>
           </div></Field>
-          {picker === prefix && <DirectoryBrowser accountId={draft.account_id} call={call} onClose={() => setPicker(null)} onSelect={(d) => { setDraft({ ...draft, config: prefix === "target" ? { ...draft.config, append_folder: undefined } : draft.config, [`${prefix}_dir_id`]: d.id, [`${prefix}_dir_path`]: d.path }); setPicker(null); }} />}
+          {picker === prefix && <DirectoryBrowser accountId={draft.account_id} call={call} onClose={() => setPicker(null)} onSelect={(d) => { setError(""); setDraft({ ...draft, name: !named && prefix === "source" ? d.name.slice(0,128) : draft.name, config: prefix === "target" ? { ...draft.config, append_folder: undefined } : draft.config, [`${prefix}_dir_id`]: d.id, [`${prefix}_dir_path`]: d.path }); setPicker(null); }} />}
         </div>;
       })}
+      {directoryIssue && <p role="alert" className="text-sm text-warn">{directoryIssue}</p>}
       <details className="space-y-3" open={initial.config.cleanup_mode !== "KEEP" || !sizeChoices.some(choice => choice.bytes === initial.config.min_video_bytes)}>
         <summary className="cursor-pointer text-sm font-medium text-ink">
           视频筛选 · {sizeChoices.find(choice => choice.bytes === draft.config.min_video_bytes)?.label ?? `${draft.config.min_video_bytes} 字节`} · {cleanupLabels[draft.config.cleanup_mode]}
@@ -188,7 +203,9 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
         </RulePreview>
       </details>
       {error && <p role="alert" className="text-xs text-danger wrap-anywhere">{error}</p>}
-      <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="secondary" disabled={busy} onClick={() => void close()}>取消</Button><Button type="submit" loading={busy}>保存规则</Button></div>
+      <div className="sticky bottom-0 space-y-2 rounded-lg border border-line bg-surface p-3">
+      <p className="text-xs text-secondary wrap-anywhere">{draft.source_dir_path || "未选收件箱"} → {draft.target_dir_path || "未选归档目录"} · {draft.config.auto_execute ? "自动归档" : "手动确认"}</p>
+      <div className="flex flex-wrap justify-end gap-2"><Button type="button" variant="secondary" disabled={busy} onClick={() => void close()}>取消</Button><Button type="submit" disabled={!!directoryIssue} loading={busy}>保存规则</Button></div></div>
     </form>
   </Drawer>;
 }

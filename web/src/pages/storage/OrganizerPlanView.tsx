@@ -8,7 +8,40 @@ import { Drawer } from "../../components/ui/Drawer";
 import { Input } from "../../components/ui/FormControls";
 import { organizerExecutionBlockReasons, organizerStatuses, type OrganizerItem, type OrganizerPlan } from "./organizer";
 
+function DirectoryTree({ paths }: { paths: string[][] }) {
+  const directories = new Map<string, string[][]>();
+  const files: string[] = [];
+  for (const [name, ...rest] of paths) {
+    if (!rest.length) files.push(name);
+    else {
+      if (!directories.has(name)) directories.set(name, []);
+      directories.get(name)?.push(rest);
+    }
+  }
+  return <ul className="space-y-1 border-l border-line pl-2 font-mono text-xs wrap-anywhere">
+    {[...directories].map(([name, children]) => <li key={"dir-" + name}>
+      <span className="font-medium text-ink">{name}/</span>
+      <DirectoryTree paths={children} />
+    </li>)}
+    {files.map((name,i) => <li key={i}>{name}</li>)}
+  </ul>;
+}
+
+function ComparePaths({items}: {items: OrganizerItem[]}) {
+  const files = items.flatMap(item => item.files.map(file => ({
+    before: file.source.relative_path.split("/"),
+    after: [item.folder_name, ...(file.directories || []), file.target_name].filter((part): part is string => !!part),
+  })));
+  return <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+    <div className="min-w-0"><h4 className="mb-2 text-sm">收件箱 · 整理前</h4>
+      <DirectoryTree paths={files.map(f => f.before)} /></div>
+    <div className="min-w-0"><h4 className="mb-2 text-sm text-accent">归档目录 · 预计整理后</h4>
+      <DirectoryTree paths={files.map(f => f.after)} /></div>
+  </div>;
+}
+
 export function OrganizerPlanView({ plan, selection = false, busy = false, onExecute, onNaming }: { plan: OrganizerPlan; selection?: boolean; busy?: boolean; onExecute?: (ids: string[]) => void; onNaming?: (edits: NamingEdit[], retry: boolean) => Promise<void> }) {
+  const [compare, setCompare] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [namingDirty, setNamingDirty] = useState(false);
   const [detail, setDetail] = useState<OrganizerItem | null>(null);
@@ -29,6 +62,12 @@ export function OrganizerPlanView({ plan, selection = false, busy = false, onExe
         <Button size="sm" variant="ghost" disabled={locked || !selected.length} onClick={() => setSelected([])}>清空选择</Button>
         <span className="text-xs text-muted" role="status">已选 {selected.length} 项</span>
       </div>}
+      {!!ready.length && <details className="space-y-3 rounded-lg border border-line p-3"
+        onToggle={event => setCompare(event.currentTarget.open)}>
+        <summary className="cursor-pointer text-sm font-medium">对比整理前后目录 · {chosen.length ? `已选 ${chosen.length} 项` : `全部就绪 ${ready.length} 项`}</summary>
+        <p className="text-xs text-muted">仅展示预演中的视频和字幕相对路径。跳过项与杂项不在图中，展开对比不会选择或移动文件。</p>
+        {compare && <ComparePaths items={chosen.length ? chosen : ready} />}
+      </details>}
       {plan.items.map((item) => (
         <section key={item.item_id} className="min-w-0 space-y-2 rounded-lg border border-line p-3">
           <div className="flex flex-wrap items-start justify-between gap-2">

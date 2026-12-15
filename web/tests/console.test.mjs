@@ -2816,6 +2816,8 @@ test("organizer inbox batches temporary skips and confirms source isolation agai
   const click = name => page.getByRole("button",{name,exact:true}).click();
   await click("待处理中心");
   await page.getByLabel("按异常原因筛选").selectOption("SKIP_TARGET_EXISTS");
+  await page.getByText(/先检查归档目录中的同名文件/).waitFor();
+  await page.getByText("/Archive/MUKD-586",{exact:true}).waitFor();
   await click("全选本页");
   await click("跳过所选（1）");
   await click("本次跳过（1）");
@@ -3211,4 +3213,60 @@ test("new library goes to first scan or binding repair without automatically sca
     await page.getByText(fail?/绑定未保存。请在下方/:/下一步 · 首次扫描/).waitFor();
     assert.deepEqual(writes,[]);
   }
+});
+
+test("organizer suggests a rule name and catches overlapping directories before saving",async t=>{
+  const root={id:"0",name:"",path:"/"};
+  const inbox={id:"10",name:"电影收件箱",path:"/电影收件箱"};
+  const archive={id:"12",name:"电影收件箱归档",path:"/电影收件箱归档"};
+  const page=await consolePage(t,{viewport:{width:390,height:844},handle(req){
+    const u=new URL(req.url());
+    if(u.pathname.endsWith("/directories")){
+      const current=[root,inbox,archive].find(d=>d.id===u.searchParams.get("parent_id"))||root;
+      return {json:{current,breadcrumbs:current===root?[root]:[root,current],directories:current===root?[inbox,archive]:[],next_offset:null}};
+    }
+  }});
+  await go(page,"storage/organizer");
+  const click=name=>page.getByRole("button",{name,exact:true}).click();
+  await click("新增规则");
+  const pick=async (which,name)=>{
+    await click("选择"+which);
+    await click(name);
+    await click("选择当前目录");
+  };
+  await pick("收件箱目录",inbox.name);
+  const field=page.getByLabel("规则名称",{exact:true});
+  assert.equal(await field.inputValue(),inbox.name);
+  await field.fill("我的电影");
+  await pick("归档目标目录",inbox.name);
+  await page.getByText(/不能相同或互相包含/).waitFor();
+  const save=page.getByRole("button",{name:"保存规则"});
+  assert.equal(await save.isDisabled(),true);
+  await pick("归档目标目录",archive.name);
+  assert.equal(await save.isEnabled(),true);
+  assert.equal(await field.inputValue(),"我的电影");
+});
+
+test("organizer directory comparison reflects selection without issuing a write",async t=>{
+  const writes=[];
+  const first=organizerPlan.items[0];
+  const second={...first,item_id:"episode",source:{source_id:"95",source_name:"Show",is_dir:true},folder_name:"Show (2024)",files:[
+    {source:{file_id:"125",relative_path:"Show/Episode.mkv"},directories:["Season 01"],target_name:"S01E01.mkv",subtitle:false}
+  ]};
+  const page=await consolePage(t,{viewport:{width:390,height:844},extra:{"/api/v1/organizer/rules":{rules:[organizerRule],write_enabled:false}},handle(req){
+    if(req.url().endsWith("/plan"))return {json:{...organizerPlan,items:[first,second,organizerPlan.items[1]],execution_supported_item_ids:["ready","episode"]}};
+    if(req.method()==="POST"&&req.url().includes("/organizer/"))writes.push(req.url());
+  }});
+  await go(page,"storage/organizer");
+  await page.getByRole("button",{name:"预演整理计划"}).click();
+  const tree=page.locator("details").filter({hasText:"对比整理前后目录"});
+  await tree.locator("summary").click();
+  await tree.getByText("Season 01/",{exact:true}).waitFor();
+  await tree.getByText("ABP-123-C.mp4",{exact:true}).waitFor();
+  await page.getByLabel("选择 Show",{exact:true}).check();
+  await tree.getByText(/已选 1 项/).waitFor();
+  assert.equal(await tree.getByText("ABP-123-C.mp4",{exact:true}).count(),0);
+  assert.equal(await tree.getByText(/MUKD/).count(),0);
+  assert.equal(await page.getByRole("button",{name:"执行选中整理（1）"}).isDisabled(),true);
+  assert.deepEqual(writes,[]);
 });
