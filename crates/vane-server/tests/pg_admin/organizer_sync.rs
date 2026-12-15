@@ -640,13 +640,11 @@ async fn app_restart_reconciles_and_recovers_both_fixed_request_crash_windows() 
             if associated { handoffs::accept(&pool,&saved.handoff).await.unwrap(); }
             drop(admission);
             sqlx::query("UPDATE organizer_sync_requests SET retry_after=CASE WHEN id=$1 THEN now() ELSE now()+interval '1 hour' END").bind(id).execute(&pool).await.unwrap();
-            let Fixture { app: old_app, storage, _dir: dir, .. } = fx;
+            let Fixture { app: old_app, storage, env, _dir, .. } = fx;
             let open115 = old_app.open115.clone();
             old_app.shutdown(Duration::from_secs(1)).await;
             // A process exit releases the recovery-journal owner before a new process opens it.
             drop(old_app);
-            let url = pool.connect_options().to_url_lossy();
-            let env = test_env(dir.path(), url.as_str());
             let restarted = bootstrap_app_with_services(env,open115,storage,None,None).await;
             tokio::time::timeout(Duration::from_secs(10),async {
                 loop {

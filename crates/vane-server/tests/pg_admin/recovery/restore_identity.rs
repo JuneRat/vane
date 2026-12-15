@@ -324,9 +324,11 @@ async fn restore_identity_corrupt_prepared_evidence_rejects_verification_prepara
         }
         let database = pool.connect_options().to_url_lossy().to_string();
         let data_dir = fx.root();
+        let key = vane_core::config::EnvSource::get(&fx.env, "VANE_MASTER_KEY").unwrap();
         let output = tokio::task::spawn_blocking(move || {
             std::process::Command::new(env!("CARGO_BIN_EXE_vane"))
                 .arg("verify-restore").env_clear()
+                .env("VANE_MASTER_KEY", key)
                 .env("VANE_DATABASE_URL", database).env("VANE_DATA_DIR", data_dir)
                 .output().unwrap()
         }).await.unwrap();
