@@ -118,6 +118,7 @@ export function ServersPage({ serverId }: { serverId?: string }) {
       {serverId ? (
         creating || server ? (
           <ServerEditor
+            setup={params.get("from") === "setup"}
             key={serverId}
             server={server}
             call={call}

@@ -1,3 +1,4 @@
+import { confirmAction } from "../../components/ui/ConfirmDialog";
 import { useState } from "react";
 import { useConsole } from "../../lib/console";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
@@ -6,7 +7,7 @@ import { Card } from "../../components/ui/Card";
 import { Field, Input } from "../../components/ui/FormControls";
 import { Button } from "../../components/ui/Button";
 
-type Nas = { ip: string | null; base: string; version: string | null };
+type Nas = { managed_videos?: number; ip: string | null; base: string; version: string | null };
 const endpoint = "/api/v1/settings/nas";
 
 export function NasSettings() {
@@ -25,7 +26,9 @@ export function NasSettings() {
       event.preventDefault();
       if (stale || !ip.trim()) return;
       void act(async () => {
-        await call(endpoint, "PUT", { ip: ip.trim(), version: data.version });
+        const count = data.managed_videos || 0;
+        if (count && !await confirmAction(`已有 ${count} 条受管视频记录。新地址仅用于后续生成的 STRM，旧地址不可达时已有影片可能无法播放。请核对内部解析 Host 并重新扫描。`, {ackLabel:"我了解旧 STRM 不会自动更新，确认变更地址。"})) return;
+        await call(endpoint, "PUT", { ip: ip.trim(), version: data.version, ...(count ? {confirmed_videos:count} : {}) });
         setDraft(null);
       }, "NAS 地址已保存");
     }}>

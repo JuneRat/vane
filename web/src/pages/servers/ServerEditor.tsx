@@ -14,6 +14,7 @@ import { navigate } from "../../lib/router";
 import { portValue } from "../../lib/forms";
 import { useUnsavedChanges } from "../../hooks/useUnsavedChanges";
 import { base, type Action, type Call } from "../../api";
+import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { useDraftForm } from "../../hooks/useDraftForm";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
 import { Card } from "../../components/ui/Card";
@@ -22,7 +23,7 @@ import { Button } from "../../components/ui/Button";
 import { StickySaveBar } from "../../components/ui/StickySaveBar";
 import { ArrowLeft, Plug, Plus, RefreshCw, Trash2 } from "lucide-react";
 
-type Props = { call: Call; act: Action; onCreated?: (server: Server) => void };
+type Props = { setup?: boolean; call: Call; act: Action; onCreated?: (server: Server) => void };
 
 const newServer: Server = {
   id: "",
@@ -39,6 +40,7 @@ const newServer: Server = {
 
 export function ServerEditor({
   server,
+  setup,
   call,
   act: after,
   onCreated,
@@ -55,6 +57,7 @@ export function ServerEditor({
     path_prefix_map: s.path_prefix_map,
     enabled: s.enabled,
   });
+  const nas = usePollingQuery<{strict:boolean;ip:string|null;proxy_port:number}>(call, "/api/v1/settings/nas");
   const initial = fields(server || newServer);
   const draft = useDraftForm(initial),
     v = draft.value;
@@ -169,6 +172,11 @@ export function ServerEditor({
           void act(async () => {
             const listenPort = portValue(v.listen_port);
             if (!v.route_host.trim() && !listenPort) throw new Error("请填写访问域名或监听端口");
+            if (setup && !server) {
+              if (!nas.data) throw new Error("请先检查 NAS 地址设置");
+              if (nas.data.strict && !v.resolver_host.trim() && !v.resolver_cidrs.trim()) throw new Error("请先设置内部解析 Host 或来源地址");
+              await call("/api/v1/media-servers/test","POST",{server_kind:v.server_kind,upstream_url:v.upstream_url,api_key:secret});
+            }
             const saved = await call<Server>(
               endpoint,
               server ? "PATCH" : "POST",
@@ -244,6 +252,13 @@ export function ServerEditor({
               </Field>
             </FieldGrid>
 
+            <p className="text-xs text-secondary">请到 Jellyfin 或 Emby 控制台的 API 密钥页面创建密钥。上游地址填写原媒体服务器地址。</p>
+            {!server && <Button type="button" variant="secondary" disabled={busy || !v.upstream_url || !key} onClick={() => void act(async () => {
+              setLibraries([]);
+              const items = await call<Library[]>("/api/v1/media-servers/test","POST",{server_kind:v.server_kind,upstream_url:v.upstream_url,api_key:key});
+              setLibraries(items);
+              return `认证成功，读取到 ${items.length} 个媒体库。还需验证客户端试播。`;
+            }, "")}>测试连接并读取媒体库</Button>}
             <div className="rounded-xl border border-line bg-subtle/25 p-3">
               <Switch
                 checked={v.enabled}
@@ -367,12 +382,13 @@ export function ServerEditor({
               ))}
             </div>
 
-            <details className="rounded-xl border border-line bg-subtle/25 p-3.5">
+            {nas.data?.ip && !server && <Button type="button" variant="secondary" onClick={() => draft.set({...v,listen_port:String(nas.data?.proxy_port),resolver_host:nas.data?.ip || ""})}>单服务器使用 NAS 地址和端口 {nas.data.proxy_port}</Button>}
+            <details open={nas.data?.strict || undefined} className="rounded-xl border border-line bg-subtle/25 p-3.5">
               <summary className="cursor-pointer text-xs font-semibold text-ink">
                 内部解析隔离 · {v.resolver_host || v.resolver_cidrs ? "已配置" : "未配置"}
               </summary>
               <p className="mt-1.5 mb-3 text-xs text-muted">
-                仅在启用 VANE_RESOLVER_ISOLATION_MODE=strict 时生效；同时配置 Host 与 CIDR 需全部匹配。
+                {nas.data?.strict ? "严格隔离已开启。请填写 STRM 内部地址的主机名或允许的来源网段。多个服务器不能共用同一个解析 Host，同时填写时两项都需匹配。" : "请核对当前隔离模式。共享入口无法解析多目标 STRM。"}
               </p>
               <FieldGrid>
                 <Field>

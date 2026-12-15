@@ -291,6 +291,7 @@ async function consolePage(
     "/healthz": { status: "ok", database: "ok", version: "0.5.0-beta.1", uptime_secs: 3661 },
     "/api/v1/accounts": [account("acct", "主 115")],
     "/api/v1/organizer/rules": { rules: [], write_enabled: false, write_block_reason: "driver_write_unsupported" },
+    "/api/v1/settings/nas": {ip:"192.168.1.10",base:"http://192.168.1.10:19798",strict:false,proxy_port:8097},
     "/api/v1/settings/115": { app_id: "100197369", source: "database" },
     "/api/v1/settings/policies": policySettings(),
     "/api/v1/media-servers": [server("srv-1", "nas-emby")],
@@ -2869,4 +2870,29 @@ test("independent STRM output copies source identity without inheriting bindings
   assert.equal(writes[0].local_root,"/media/private");
   assert.equal(writes[0].sync_options.download_nfo,false);
   assert.equal(writes[0].bindings,undefined);
+});
+
+test("NAS address comes before cloud authorization", async t => {
+  const page=await consolePage(t,{extra:{"/api/v1/settings/nas":{ip:null,base:"http://vane:19798",strict:true,proxy_port:19797}}});
+  const guide=page.getByLabel("初始化向导");
+  await guide.getByText(/第 1 步，共 5 步/).waitFor();
+  await guide.getByRole("link",{name:"确认 NAS 地址"}).click();
+  await page.getByLabel("NAS IP").waitFor();
+});
+test("setup requires matching passwords and exchanges a one-time code",async t=>{
+  let sent;
+  const page=await consolePage(t,{autoLogin:false,sessionHandle(req){
+    if(req.method()==="GET") return {status:401,headers:{"x-vane-login":"setup"},json:{}};
+    if(req.method()==="PUT"){sent=req.postDataJSON();return {status:401,json:{}};}
+  }});
+  await page.getByLabel("一次性初始化码").fill("fixture-setup-code");
+  await page.getByLabel("管理密码",{exact:true}).fill("fixture-password");
+  await page.getByLabel("再次输入密码").fill("mismatch");
+  await page.getByRole("button",{name:"进入控制台"}).click();
+  await page.getByText(/两次输入须相同/).waitFor();
+  assert.equal(sent,undefined);
+  await page.getByLabel("再次输入密码").fill("fixture-password");
+  await page.getByRole("button",{name:"进入控制台"}).click();
+  await page.getByText(/初始化码无效/).waitFor();
+  assert.deepEqual(sent,{password:"fixture-password",setup_code:"fixture-setup-code"});
 });

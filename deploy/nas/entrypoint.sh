@@ -3,7 +3,12 @@ set -euo pipefail
 if [[ ${1:-} != nas ]]; then
     exec vane "$@"
 fi
-: "${VANE_ADMIN_TOKEN:?请设置管理令牌}"
+if [[ -n ${VANE_SETUP_CODE:-} ]]; then
+    (( ${#VANE_SETUP_CODE} >= 16 )) || { echo "初始化码至少 16 位" >&2; exit 1; }
+    export VANE_ADMIN_TOKEN="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+else
+    : "${VANE_ADMIN_TOKEN:?请设置初始化码}"
+fi
 [[ $EUID == 0 ]] || { echo "NAS 初始化需要模板指定的用户" >&2; exit 1; }
 
 for dir in /media/Movies /media/TV; do
@@ -19,7 +24,7 @@ done
 
 # The private volume stores PostgreSQL only. Local maintenance uses peer
 # authentication, the application uses loopback SCRAM with a fresh password.
-pg=(gosu postgres env -u VANE_ADMIN_TOKEN)
+pg=(gosu postgres env -u VANE_ADMIN_TOKEN -u VANE_SETUP_CODE)
 if [[ ! -s $PGDATA/PG_VERSION ]]; then
     install -d -m 0700 -o postgres -g postgres "$PGDATA"
     "${pg[@]}" initdb --auth-local=peer --auth-host=scram-sha-256 --encoding=UTF8

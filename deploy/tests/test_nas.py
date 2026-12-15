@@ -22,7 +22,7 @@ class NasInstall(unittest.TestCase):
         shutil.copyfile(SPEC, self.spec)
         self.project = "vane-nas-" + uuid.uuid4().hex[:14]
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("VANE_", "COMPOSE_", "NAS_IP"))}
-        self.env.update(VANE_ADMIN_TOKEN=uuid.uuid4().hex)
+        self.env.update(VANE_SETUP_CODE=uuid.uuid4().hex)
 
     def compose(self, *args):
         return subprocess.check_output(
@@ -52,6 +52,21 @@ class NasInstall(unittest.TestCase):
             return self.compose("exec", "-T", "-u", "postgres", "vane", "psql", "-XAt",
                                 "-v", "ON_ERROR_STOP=1", "-d", "vane", "-c", statement).strip()
 
+        def login(payload):
+            body = json.dumps(payload)
+            request = ("PUT /api/v1/session HTTP/1.1\r\nHost: localhost:19799\r\n"
+                       "Origin: http://localhost:19799\r\nX-Vane-Client: browser\r\n"
+                       "Content-Type: application/json\r\nConnection: close\r\n"
+                       f"Content-Length: {len(body)}\r\n\r\n{body}")
+            status = subprocess.check_output(
+                ["docker", "compose", "-p", self.project, "-f", str(self.spec), "exec", "-T",
+                 "-u", "vane", "vane", "bash", "-ec",
+                 "exec 3<>/dev/tcp/127.0.0.1/19799; cat >&3; head -1 <&3"],
+                input=request.encode(), cwd=self.root, env=self.env, timeout=15)
+            return int(status.split()[1])
+
+        credentials = {"password": uuid.uuid4().hex}
+        setup = dict(credentials, setup_code=self.env["VANE_SETUP_CODE"])
         for attempt in range(2):
             try:
                 self.compose("up", "-d", "--pull", "never", "--force-recreate", "--wait", "--wait-timeout", "75")
@@ -64,8 +79,12 @@ class NasInstall(unittest.TestCase):
             self.assertEqual(sql("SELECT rolsuper FROM pg_roles WHERE rolname='vane_runtime'"), "f")
             self.assertEqual(sql("SELECT to_regclass('output_play_keys')"), "output_play_keys")
             if attempt == 0:
+                self.assertEqual(login(credentials), 401)
+                self.assertEqual(login(setup), 200)
+                self.assertEqual(login(setup), 401)
                 sql("CREATE TABLE restart_probe AS SELECT 42 AS answer")
             else:
+                self.assertEqual(login(credentials), 200)
                 self.assertEqual(sql("SELECT answer FROM restart_probe"), "42")
 
         sql("UPDATE _sqlx_migrations SET checksum='invalid'")

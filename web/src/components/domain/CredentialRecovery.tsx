@@ -73,7 +73,7 @@ export function CredentialRecovery({ epoch, onChanged }: { epoch: string; onChan
     if (!evidence) return;
     const current = evidence;
     const effects = phase === "prepare" ? "保存本次准备，旧日志继续保留" : phase === "copy" ? "创建新的整套副本，保留所有旧文件与部分尝试" : phase === "complete" ? "保存完成回执并结算对应旧日志" : "核验已完成回执并结算对应旧日志";
-    if (!await confirmAction(`确认${labels[phase]}？${effects}。使用本次同身份重新授权使旧记录退役；后台写入仍需单独核验开放。`, { danger: true })) return;
+    if (!await confirmAction(`确认${labels[phase]}？${effects}。使用本次同身份重新授权使旧记录退役；后台写入仍需单独核验开放。`, { ackLabel: "我已核对重新授权的账号身份，确认将旧凭据记录退役。" })) return;
     void act(async () => {
       setEvidence(undefined);
       onChanged();

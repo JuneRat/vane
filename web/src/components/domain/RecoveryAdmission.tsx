@@ -44,7 +44,7 @@ export function RecoveryAdmission() {
         {review.ready && <>
           <p>当前绑定已通过核验，未发现阻止开放的旧任务。</p>
           <Button disabled={busy} onClick={async () => {
-            if (!await confirmAction("确认已检查当前绑定与未决操作，并开放后台写入？提交时会重新核验；观察结果不代表历史网盘请求的结算证明。", { danger: true })) return;
+            if (!await confirmAction("确认已检查当前绑定与未决操作，并开放后台写入？提交时会重新核验；观察结果不代表历史网盘请求的结算证明。", { ackLabel: "我已核对绑定和未决操作，确认恢复后台写入。" })) return;
             void act(async () => {
               await call("/api/v1/recovery/admit", "POST", { epoch: review.epoch, evidence_hash: review.evidence_hash, acknowledge_current_state: true });
               setReview(undefined);

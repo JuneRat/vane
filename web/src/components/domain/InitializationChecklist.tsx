@@ -5,8 +5,9 @@ import { ButtonLink } from "../ui/Button";
 import { ArrowRight, CheckCircle2 } from "lucide-react";
 
 export function InitializationChecklist({
-  settings, accounts, servers, tasks, error,
+  nas, settings, accounts, servers, tasks, error,
 }: {
+  nas?: {ip:string|null; base:string; strict:boolean; proxy_port:number};
   settings?: Open115Settings;
   accounts?: Account[];
   servers?: Server[];
@@ -16,7 +17,7 @@ export function InitializationChecklist({
   if (error) return <p role="alert" className="text-sm text-warn wrap-anywhere">
     无法确认配置进度，请刷新重试。{error}
   </p>;
-  if (!settings || !accounts || !servers || !tasks)
+  if (!nas || !settings || !accounts || !servers || !tasks)
     return <p role="status" className="text-sm text-muted">正在检查入库配置…</p>;
 
   // Guide one real task through setup. Don't combine a binding from one
@@ -30,7 +31,11 @@ export function InitializationChecklist({
   const active = accounts.filter(a => a.status === "ACTIVE");
   const connected = active.length > 0;
   const run = task?.summary?.active_run;
+  const ready = servers.filter(s => s.enabled && (!nas.strict || s.resolver_host || s.resolver_allow_cidrs?.length));
   const steps = [
+    { label: "NAS 地址", done: !!nas.ip || nas.base !== "http://vane:19798",
+      title: "确认媒体服务器能访问的 NAS 地址", hint: "此地址将写入 STRM。请先确认 Jellyfin 或 Emby 能访问这个地址的 19798 端口。",
+      path: "settings/nas", action: "确认 NAS 地址" },
     {
       label: "网盘账号", done: connected,
       title: accounts.length ? "检查网盘授权" : settings.app_id ? "扫码连接 115 网盘" : "先配置 115 App ID",
@@ -40,9 +45,9 @@ export function InitializationChecklist({
       action: accounts.length ? "查看账号" : settings.app_id ? "前往添加账号" : "配置 App ID",
     },
     {
-      label: "媒体服务器", done: servers.some(s => s.enabled),
+      label: "媒体服务器", done: ready.length > 0,
       title: servers.length ? "检查媒体服务器" : "连接 Emby 或 Jellyfin",
-      hint: "让媒体服务器能读取本地输出目录，再检查连接和路径映射。",
+      hint: servers.length && nas.strict ? "检查媒体服务器是否启用，并配置内部解析 Host 或允许的来源地址。" : "测试连接、读取媒体库，再确认路径映射与播放入口。",
       path: servers.length ? "media/servers" : "media/servers/new?from=setup",
       action: servers.length ? "查看服务器" : "添加媒体服务器",
     },
@@ -63,19 +68,23 @@ export function InitializationChecklist({
     },
   ];
   const next = steps.find(step => !step.done);
-  if (!next) return null;
+  if (!next) return nas.ip && nas.proxy_port === 19797 && bound.length ? (
+    <section className="rounded-xl border border-line bg-surface p-4 text-sm">
+      <p>试播前请确认媒体库已发现影片。单镜像默认播放入口 <code>http://{nas.ip}:19797</code></p>
+      <ButtonLink variant="ghost" href={href("settings/diagnostics")}>检查播放连接</ButtonLink>
+    </section>) : null;
 
   return (
     <section aria-label="初始化向导" className="overflow-hidden rounded-xl border border-accent-line bg-surface shadow-panel">
       <div className="flex flex-wrap items-center justify-between gap-4 bg-accent-soft/50 p-5 md:p-6">
         <div className="min-w-0 space-y-1.5">
-          <p className="text-xs font-medium text-accent">首次入库 · 第 {steps.indexOf(next) + 1} 步，共 4 步</p>
+          <p className="text-xs font-medium text-accent">首次入库 · 第 {steps.indexOf(next) + 1} 步，共 {steps.length} 步</p>
           <h2 className="text-xl font-semibold text-ink wrap-anywhere">{next.title}</h2>
           <p className="text-sm leading-relaxed text-secondary">{next.hint}</p>
         </div>
         <ButtonLink variant="primary" href={href(next.path)}>{next.action}<ArrowRight size={15} /></ButtonLink>
       </div>
-      <ol className="grid grid-cols-2 gap-3 border-t border-line px-5 py-4 md:grid-cols-4">
+      <ol className="grid grid-cols-2 gap-3 border-t border-line px-5 py-4 md:grid-cols-5">
         {steps.map((step, i) => (
           <li key={step.label} aria-current={step === next ? "step" : undefined}
             className={`flex items-center gap-2 text-xs ${step === next ? "font-semibold text-accent" : "text-muted"}`}>

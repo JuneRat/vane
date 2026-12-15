@@ -48,7 +48,7 @@ function TaskApprovals({
           "」中的 " +
           target +
           "？批准后仍会核验当前远端 ID。",
-        { danger: true },
+        { ackLabel: "我确认删除所选本地托管文件，批准后仍会核验远端身份。" },
       ))
     )
       return;

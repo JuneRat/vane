@@ -66,6 +66,7 @@ mod recovery;
 pub(crate) use organizer::check_execution_roots;
 #[cfg(feature = "organizer-probe")]
 mod organizer_probe;
+mod password;
 mod policies;
 mod previews;
 pub(crate) mod profiles;
@@ -363,6 +364,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             crate::browser_sessions::SESSION_PATH,
             get(session::get)
                 .post(session::start)
+                .put(session::start)
                 .delete(session::logout),
         )
         .route("/api/v1/nodes", get(nodes))
@@ -580,6 +582,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             "/api/v1/media-servers",
             get(servers_list).post(servers_create),
         )
+        .route("/api/v1/media-servers/test", post(servers::probe))
         .route(
             "/api/v1/media-servers/{id}",
             get(server_get).patch(server_patch).delete(server_delete),

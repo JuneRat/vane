@@ -2,9 +2,11 @@ import { ApiError } from "./client";
 
 export type BrowserSession = { csrf_token: string; expires_at: string };
 
-async function request(method: string, headers: Record<string, string>, signal?: AbortSignal) {
+export let loginMode = "token";
+
+async function request(method: string, headers: Record<string, string>, signal?: AbortSignal, body?: string) {
   const response = await fetch("/api/v1/session", {
-    method, headers, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000),
+    method, headers, body, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(10000),
     credentials: "same-origin", cache: "no-store", redirect: "error",
   });
   if (!response.ok && response.status !== 401) {
@@ -31,7 +33,15 @@ export async function startSession(token: string): Promise<BrowserSession> {
 
 export async function restoreSession(signal?: AbortSignal): Promise<BrowserSession | undefined> {
   const response = await request("GET", { "X-Vane-Client": "browser" }, signal);
+  if (response.status === 401) loginMode = response.headers.get("x-vane-login") || "token";
   return response.status === 401 ? undefined : view(response);
+}
+
+export async function passwordSession(password: string, setup_code?: string) {
+  const response = await request("PUT", {"Content-Type":"application/json", "X-Vane-Client":"browser"}, undefined, JSON.stringify({password,setup_code}));
+  if (response.status === 401) throw new ApiError(401, setup_code ? "初始化码无效或已使用，请检查后刷新页面" : "管理密码无效，请重新输入");
+  loginMode = "password";
+  return view(response);
 }
 
 export async function endSession(session: BrowserSession): Promise<void> {

@@ -61,7 +61,7 @@ export function LocalIntentRecovery({ epoch, onSettled }: { epoch: string; onSet
       <p className="wrap-anywhere">登记路径：{review.review.source_path}；{states[review.review.source.state] ?? "无法核验"}</p>
       {review.review.target_path && <p className="wrap-anywhere">待移动目标：{review.review.target_path}；{states[review.review.target?.state ?? ""] ?? "无法核验"}</p>}
       {review.actions.map((action) => <Button key={action} disabled={busy} onClick={async () => {
-        if (!await confirmAction(`接受当前本地核验并${actions[action]}？现存文件将保留，提交时会重新核验。后台写入仍需单独确认开放。`, { danger: action === "abandon_intent" })) return;
+        if (!await confirmAction(`接受当前本地核验并${actions[action]}？现存文件将保留，提交时会重新核验。后台写入仍需单独确认开放。`, { ackLabel: action === "abandon_intent" ? "我确认放弃本次登记，保留现存文件。" : undefined })) return;
         void act(async () => {
           const current = review;
           setReview(undefined);

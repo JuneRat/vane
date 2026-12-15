@@ -26,6 +26,8 @@ name = "capacity"
 required-features = ["capacity-tests"]
 
 [dependencies]
+argon2 = "0.5"
+tempfile = "3"
 vane-organizer = { path = "../vane-organizer" }
 vane-media = { path = "../vane-media" }
 vane-core = { path = "../vane-core" }
@@ -65,7 +67,6 @@ rand = "0.9"
 
 [dev-dependencies]
 vane-server = { path = ".", features = ["test-hooks"] }
-tempfile = "3"
 http = "1"
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"

@@ -45,14 +45,7 @@ fn clear(response: &mut Response) {
     }
 }
 
-pub(super) async fn start(State(state): State<Arc<AdminState>>, req: Request) -> Response {
-    let _gate = state
-        .app
-        .operator
-        .gate
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let cfg = state.app.cfg();
+pub(super) async fn start(State(state): State<Arc<AdminState>>, mut req: Request) -> Response {
     if let Err(error) = browser_sessions::checked_origin(&req) {
         return rejected(error);
     }
@@ -62,7 +55,20 @@ pub(super) async fn start(State(state): State<Arc<AdminState>>, req: Request) ->
     {
         return rejected(Rejection::Csrf);
     }
-    if !crate::sidecar::bearer_matches(&req, &cfg.admin_token) {
+    let password_login = req.method() == axum::http::Method::PUT;
+    if password_login
+        && let Err(error) = password::authenticate(&mut req, state.app.cfg().data_dir.clone()).await
+    {
+        return rejected(error);
+    }
+    let _gate = state
+        .app
+        .operator
+        .gate
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let cfg = state.app.cfg();
+    if !password_login && !crate::sidecar::bearer_matches(&req, &cfg.admin_token) {
         return rejected(Rejection::Unauthorized);
     }
     match state.app.browser_sessions.start(&req, &cfg.admin_token) {
@@ -95,7 +101,14 @@ pub(super) async fn get(State(state): State<Arc<AdminState>>, req: Request) -> R
         .read(&req, &state.app.cfg().admin_token)
     {
         Ok(view) => ([(header::CACHE_CONTROL, "no-store")], Json(view)).into_response(),
-        Err(error) => reject_request(&req, error),
+        Err(error) => {
+            let mut response = reject_request(&req, error);
+            response.headers_mut().insert(
+                "x-vane-login",
+                axum::http::HeaderValue::from_static(password::mode(&state.app.cfg().data_dir)),
+            );
+            response
+        }
     }
 }
 

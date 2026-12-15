@@ -7,14 +7,14 @@ import { AlertTriangle } from "lucide-react";
 type Request = {
   message: string;
   name?: string;
-  danger?: boolean;
+  ackLabel?: string;
   resolve: (ok: boolean) => void;
 };
 let dispatch: ((request: Request) => void) | undefined;
 
 export function confirmAction(
   message: string,
-  options: { name?: string; danger?: boolean } = {},
+  options: { name?: string; ackLabel?: string } = {},
 ) {
   return new Promise<boolean>((resolve) => {
     if (dispatch) dispatch({ message, ...options, resolve });
@@ -67,7 +67,7 @@ export function ConfirmDialog() {
             </code>
           </label>
         )}
-        {request.danger && (
+        {request.ackLabel && (
           <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-danger-line bg-danger-soft px-3.5 py-3 text-xs leading-relaxed font-medium text-danger">
             <Input
               type="checkbox"
@@ -77,7 +77,7 @@ export function ConfirmDialog() {
             />
             <span className="flex items-start gap-1.5">
               <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-              我理解跳过远端复核可能删除仍存在的远端文件对应的本地托管文件
+              {request.ackLabel}
             </span>
           </label>
         )}
@@ -89,7 +89,7 @@ export function ConfirmDialog() {
             variant="danger"
             disabled={
               (!!request.name && value !== request.name) ||
-              (!!request.danger && !ack)
+              (!!request.ackLabel && !ack)
             }
             onClick={() => finish(true)}
           >

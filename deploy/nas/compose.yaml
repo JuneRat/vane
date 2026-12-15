@@ -16,7 +16,7 @@ services:
       - data:/data
       - database:/var/lib/postgresql
     environment:
-      VANE_ADMIN_TOKEN: ${VANE_ADMIN_TOKEN:?请设置随机管理令牌}
+      VANE_SETUP_CODE: ${VANE_SETUP_CODE:?请设置至少16位随机初始化码}
       TZ: Asia/Shanghai
 volumes:
   data: {}

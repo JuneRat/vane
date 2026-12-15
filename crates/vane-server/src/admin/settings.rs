@@ -53,19 +53,29 @@ pub(super) async fn reset(State(state): State<Arc<AdminState>>) -> ApiResult<Res
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct NasInput {
+    confirmed_videos: Option<i64>,
     ip: std::net::Ipv4Addr,
     version: Option<Uuid>,
 }
 
-pub(super) async fn get_nas(State(state): State<Arc<AdminState>>) -> Json<serde_json::Value> {
+async fn managed_videos(state: &AdminState) -> ApiResult<i64> {
+    sqlx::query_scalar("SELECT count(*) FROM media_files WHERE file_category='VIDEO' AND status IN ('ACTIVE','CONFLICT_MOVE')").fetch_one(&state.app.pool).await.map_err(|_|ApiError::internal("无法统计已有 STRM"))
+}
+pub(super) async fn get_nas(
+    State(state): State<Arc<AdminState>>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let videos = managed_videos(&state).await?;
     let runtime = &state.app.operator;
     let overrides = runtime.overrides.load();
     let nas = overrides.nas.as_ref();
-    Json(serde_json::json!({
+    Ok(Json(serde_json::json!({
+        "managed_videos":videos,
+        "strict":state.app.cfg().resolver_isolation_mode==vane_core::config::ResolverIsolationMode::Strict,
+        "proxy_port":state.app.cfg().proxy_listen.port(),
         "ip": nas.map(|n| n.ip),
         "version": nas.map(|n| n.version),
         "base": overrides.effective(&runtime.startup()).internal_base.as_str()
-    }))
+    })))
 }
 
 pub(super) async fn put_nas(
@@ -86,6 +96,14 @@ pub(super) async fn put_nas(
     let startup = runtime.startup();
     let current = overrides.effective(&startup).internal_base;
     let next = format!("http://{}:19798", input.ip);
+    if current.as_str() != next {
+        let count = managed_videos(&state).await?;
+        if count > 0 && input.confirmed_videos != Some(count) {
+            return Err(ApiError::conflict(
+                "已有受管 STRM，请刷新并确认地址变更影响",
+            ));
+        }
+    }
     history.retain(|base| base.as_str() != next);
     if current.as_str() != next && !history.contains(&current) {
         history.push(current);
@@ -102,5 +120,5 @@ pub(super) async fn put_nas(
         return Err(conflict());
     }
     reload_after_save(&state.app).await?;
-    Ok(get_nas(State(state)).await)
+    get_nas(State(state)).await
 }

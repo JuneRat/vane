@@ -108,7 +108,7 @@ class DeploymentBundleTests(unittest.TestCase):
             rendered = json.loads(subprocess.check_output(
                 ["docker", "compose", "--env-file", os.devnull, "-f", str(quick),
                  "config", "--format", "json"], text=True,
-                env=dict(os.environ, NAS_IP="192.168.1.10", VANE_ADMIN_TOKEN="fixture")))
+                env=dict(os.environ, NAS_IP="192.168.1.10", VANE_SETUP_CODE="fixture-setup-code")))
             services = rendered["services"]
             self.assertEqual(set(services), {"vane"})
             self.assertEqual(services["vane"]["image"], IMAGE)

@@ -3123,6 +3123,7 @@ name = "vane-server"
 version = "0.5.0-beta.1"
 dependencies = [
  "arc-swap",
+ "argon2",
  "async-trait",
  "axum",
  "blake3",

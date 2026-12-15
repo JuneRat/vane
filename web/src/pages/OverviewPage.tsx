@@ -88,6 +88,7 @@ export function OverviewPage() {
       seconds,
     ),
     tasks = usePollingQuery<Task[]>(call, "/api/v1/sync-tasks", seconds),
+    nas = usePollingQuery<{ip:string|null; base:string; strict:boolean; proxy_port:number}>(call, "/api/v1/settings/nas", seconds),
     settings = usePollingQuery<Open115Settings>(
       call,
       "/api/v1/settings/115",
@@ -115,9 +116,9 @@ export function OverviewPage() {
       {!held && <InitializationChecklist
         accounts={accounts.data}
         servers={servers.data}
-        settings={settings.data}
+        nas={nas.data} settings={settings.data}
         tasks={tasks.data}
-        error={settings.error || accounts.error || servers.error || tasks.error}
+        error={nas.error || settings.error || accounts.error || servers.error || tasks.error}
       />}
 
       {hasTasks && !held && (

@@ -198,37 +198,82 @@ pub(super) async fn fetch_libraries(state: &AdminState, id: Uuid) -> ApiResult<V
         .await?
         .ok_or_else(|| ApiError::not_found("media server"))?;
     let server = row.into_domain(&state.app.key)?;
-    let prefix = if server.server_kind() == ServerKind::Emby {
+    read_libraries(
+        &state.http,
+        server.server_kind(),
+        server.upstream_url(),
+        server.api_key(),
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+pub(super) struct Probe {
+    server_kind: String,
+    upstream_url: String,
+    api_key: String,
+}
+
+pub(super) async fn probe(
+    State(state): State<Arc<AdminState>>,
+    Json(input): Json<Probe>,
+) -> ApiResult<Json<Vec<Library>>> {
+    let kind = parse_enum::<ServerKind>(&input.server_kind)?;
+    let url = UpstreamUrl::new(&input.upstream_url)
+        .map_err(|_| ApiError::bad_request("请检查媒体服务器地址"))?;
+    if input.api_key.trim().is_empty() {
+        return Err(ApiError::bad_request("请填写服务器 API Key"));
+    }
+    read_libraries(&state.http, kind, &url, &SecretString::new(input.api_key))
+        .await
+        .map(Json)
+}
+
+async fn read_libraries(
+    http: &reqwest::Client,
+    kind: ServerKind,
+    upstream: &UpstreamUrl,
+    key: &SecretString,
+) -> ApiResult<Vec<Library>> {
+    let prefix = if kind == ServerKind::Emby {
         "/emby"
     } else {
         ""
     };
     let url = format!(
         "{}{prefix}/Library/MediaFolders",
-        server.upstream_url().as_str().trim_end_matches('/')
+        upstream.as_str().trim_end_matches('/')
     );
     let failure = || {
         ApiError::new(
             StatusCode::BAD_GATEWAY,
             "media_server_unavailable",
-            "could not read the media server library list",
+            "媒体库响应无效，请检查服务器类型、地址和反向代理路径",
         )
     };
-    let mut response = state
-        .http
+    let mut response = http
         .get(url)
-        .header("X-Emby-Token", server.api_key().expose())
+        .header("X-Emby-Token", key.expose())
         .send()
         .await
-        .map_err(|_| failure())?;
-    if matches!(response.status().as_u16(), 401 | 403) {
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::BAD_GATEWAY,
+                "media_server_unreachable",
+                "无法连接媒体服务器，请检查上游地址、端口、网络与证书",
+            )
+        })?;
+    let status = response.status().as_u16();
+    if matches!(status, 401 | 403) {
+        let hint = if status == 401 {
+            "认证被拒绝，请核对控制台签发的 API Key、接口地址和反代认证头"
+        } else {
+            "没有读取媒体库的权限，请检查服务器授权与反代访问策略"
+        };
         return Err(ApiError::new(
             StatusCode::BAD_GATEWAY,
             "media_server_unauthorized",
-            format!(
-                "media server denied library access ({}); verify the permissions of the API key issued by Auth/Keys",
-                response.status().as_u16()
-            ),
+            format!("媒体服务器已连接（{status}）。{hint}"),
         ));
     }
     if !response.status().is_success() {
@@ -359,4 +404,41 @@ pub(super) async fn server_delete(
     }
     reload_after_save(&state.app).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{header, path},
+    };
+    #[tokio::test]
+    async fn probe_checks_authenticated_library_access_without_echoing_secrets() {
+        for status in [200, 401, 403] {
+            let mock = MockServer::start().await;
+            Mock::given(path("/Library/MediaFolders"))
+                .and(header("X-Emby-Token", "fixture-key"))
+                .respond_with(
+                    ResponseTemplate::new(status).set_body_json(serde_json::json!({"Items":[]})),
+                )
+                .expect(1)
+                .mount(&mock)
+                .await;
+            let result = read_libraries(
+                &reqwest::Client::new(),
+                ServerKind::Jellyfin,
+                &UpstreamUrl::new(&mock.uri()).unwrap(),
+                &SecretString::new("fixture-key"),
+            )
+            .await;
+            if status == 200 {
+                assert!(result.unwrap().is_empty());
+            } else {
+                let err = result.err().unwrap();
+                assert!(err.message.contains(&status.to_string()));
+                assert!(!err.message.contains("fixture-key"));
+            }
+        }
+    }
 }
