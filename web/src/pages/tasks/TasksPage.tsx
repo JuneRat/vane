@@ -153,7 +153,7 @@ export function TasksPage() {
             servers={servers.data || []}
             call={call}
             act={act}
-            onCreated={(saved) => navigate(`tasks/${saved.id}/sync`)}
+            onCreated={(saved, failed) => navigate(`tasks/${saved.id}/${failed ? "media" : "sync"}`, { created: failed ? "binding" : "scan" })}
           />
         ) : task ? (
           <>
@@ -192,6 +192,8 @@ export function TasksPage() {
               <TaskQuickActions task={task} call={call} act={act} />
             </div>
 
+            {!task.retired_at && route.query.get("created") === "binding" && section === "media" && task.summary?.server_count === "0" &&
+              <p role="alert" className="text-sm text-warn">媒体库已创建，绑定未保存。请在下方选择服务器并保存，无需重复创建。</p>}
             {!task.retired_at && task.summary?.server_count === "0" && section !== "media" && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warn-line bg-warn-soft px-4 py-3 text-xs text-warn" role="note">
                 <span>绑定媒体库后，入库完成时会通知媒体服务器刷新。</span>
@@ -289,6 +291,11 @@ export function TasksPage() {
               />
             ) : (
               <>
+              {route.query.get("created") === "scan" && !task.has_records && !task.summary?.active_run &&
+                <div className="space-y-1 rounded-xl border border-accent-line bg-accent-soft p-4 text-sm">
+                  <h3 className="font-semibold">下一步 · 首次扫描</h3>
+                  <p>在下方选择一个测试子目录，再点击「扫描所选目录」。扫描完成后可回到首页查看入库记录和刷库状态。</p>
+                </div>}
               <TaskEventScan key={task.id + "-scan"}
                 task={task}
                 call={call}

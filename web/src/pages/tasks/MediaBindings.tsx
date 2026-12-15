@@ -1,6 +1,5 @@
 import { Select, Switch } from "../../components/ui/FormControls";
 import { href } from "../../lib/router";
-import { useState } from "react";
 import type { Task, Server, Binding, Library } from "../../api";
 import { base, type Action, type Call } from "../../api";
 import { useDraftForm } from "../../hooks/useDraftForm";
@@ -52,7 +51,7 @@ export function MediaBindings({
         <p className="py-4 text-xs text-muted">正在读取绑定关系…</p>
       ) : (
         <div className="space-y-3">
-          <BindingFields servers={servers} bindings={bindings} onChange={draft.set} call={call} />
+          <BindingFields localRoot={task.local_root} servers={servers} bindings={bindings} onChange={draft.set} call={call} />
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
             <span className="text-xs text-muted">
@@ -78,13 +77,13 @@ export function MediaBindings({
   );
 }
 
-export function BindingFields({ servers, bindings, onChange, call }: {
+export function BindingFields({ servers, bindings, onChange, call, localRoot }: {
+  localRoot: string;
   servers: Server[];
   bindings: Binding[];
   onChange: (next: Binding[]) => void;
   call: Call;
 }) {
-  const [catalog, setCatalog] = useState<Record<string, Library[]>>({});
   return <div className="space-y-2">
     {servers.map((s) => {
       const b = bindings.find((x) => x.media_server_id === s.id);
@@ -114,76 +113,65 @@ export function BindingFields({ servers, bindings, onChange, call }: {
               </span>
             }
           />
-          {b && (
-            <div className="flex flex-wrap items-center gap-2 border-t border-line/70 pt-2.5 sm:flex-nowrap">
-              <Select
-                className="min-w-0 flex-1"
-                aria-label={"绑定媒体库 " + s.name}
-                value={b.library_id || ""}
-                onChange={(e) =>
-                  onChange(
-                    bindings.map((x) =>
-                      x === b
-                        ? { ...x, library_id: e.target.value || null }
-                        : x,
-                    ),
-                  )
-                }
-              >
-                <option value="">刷新全部媒体库</option>
-                {b.library_id &&
-                  !catalog[s.id]?.some((x) => x.id === b.library_id) && (
-                    <option value={b.library_id}>已绑定的媒体库（读取后显示名称）</option>
-                  )}
-                {catalog[s.id]?.map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {l.name}
-                  </option>
-                ))}
-              </Select>
-              <ReadLibraries
-                call={call}
-                serverId={s.id}
-                onRead={(list) =>
-                  setCatalog((v) => ({ ...v, [s.id]: list }))
-                }
-              />
-            </div>
-          )}
+          {b && <LibraryPicker server={s} binding={b} call={call} localRoot={localRoot.trim()}
+            onSelect={library_id => onChange(bindings.map(x => x === b ? {...x, library_id} : x))} />}
         </div>
       );
     })}
   </div>;
 }
 
-function ReadLibraries({
-  call,
-  serverId,
-  onRead,
-}: {
+// Check the reverse suggestion against the proxy's longest container prefix.
+function mappedRoots(server: Server, root: string) {
+  const trim = (path: string) => path.replace(/\/+$/, "");
+  const under = (path: string, prefix: string) => path === prefix || path.startsWith(prefix + "/");
+  const mappings = server.path_prefix_map.map(m => ({from:trim(m.container), to:trim(m.host)}))
+    .sort((a,b) => b.from.length - a.from.length);
+  const paths = new Set<string>();
+  const output = trim(root);
+  for (const {from,to} of mappings) {
+    if (!under(output,to)) continue;
+    const candidate = from + output.slice(to.length);
+    const match = mappings.find(m => under(candidate,m.from));
+    if (match && match.to + candidate.slice(match.from.length) === output)
+      paths.add(candidate || "/");
+  }
+  return [...paths];
+}
+
+function LibraryPicker({ server, binding, call, localRoot, onSelect }: {
+  server: Server;
+  binding: Binding;
   call: Call;
-  serverId: string;
-  onRead: (list: Library[]) => void;
+  localRoot: string;
+  onSelect: (id: string | null) => void;
 }) {
-  const { act, busy } = useAsyncAction(async () => {});
-  return (
-    <Button
-      variant="secondary"
-      size="sm"
-      type="button"
-      loading={busy}
-      onClick={() =>
-        void act(async () => {
-          onRead(
-            await call<Library[]>(
-              `${base}/media-servers/${serverId}/libraries`,
-            ),
-          );
-        }, "媒体库列表已读取")
-      }
-    >
-      <RefreshCw size={12} />
-      读取媒体库
-    </Button>
-  );
+  const query = usePollingQuery<Library[]>(call, server.enabled
+    ? `${base}/media-servers/${server.id}/libraries` : null);
+  const paths = localRoot ? mappedRoots(server, localRoot) : [];
+  const missing = binding.library_id && !query.data?.some(l => l.id === binding.library_id);
+  return <div className="space-y-2 border-t border-line/70 pt-2.5">
+    <div className="flex flex-wrap items-center gap-2 sm:flex-nowrap">
+      <Select className="min-w-0 flex-1" aria-label={"绑定媒体库 " + server.name}
+        value={binding.library_id || ""} onChange={e => onSelect(e.target.value || null)}>
+        <option value="">刷新全部媒体库</option>
+        {missing && <option value={binding.library_id!}>保留原绑定（{binding.library_id}）</option>}
+        {query.data?.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+      </Select>
+      {server.enabled && <Button type="button" size="sm" variant="secondary" loading={query.loading}
+        onClick={() => void query.reload()}>
+        <RefreshCw size={12} />{query.error ? "重新读取" : "读取媒体库"}
+      </Button>}
+    </div>
+    {!server.enabled ? <p className="text-xs text-muted">服务器已停用，暂不读取媒体库。</p>
+      : query.error ? <p role="alert" className="text-xs text-warn">读取失败，请检查服务器连接和 API Key 后重试。当前选择已保留。</p>
+      : query.loading ? <p role="status" className="text-xs text-muted">正在读取媒体库…</p>
+      : missing ? <p className="text-xs text-warn">返回列表中找不到原媒体库，请检查权限或重新选择。</p>
+      : query.data?.length === 0 && <p className="text-xs text-muted">未发现可见媒体库，请先在媒体服务器建库并检查权限。</p>}
+    {localRoot && <p className="text-xs wrap-anywhere">
+      {paths.length ? "请核对 " + server.name + " 中的挂载目录 " + paths.join(" 或 ")
+        : server.name + " 的路径映射未覆盖输出目录，请核对两端挂载路径。"}{" "}
+      <a href={href("media/servers/" + server.id)}>查看路径映射</a>
+    </p>}
+  </div>;
 }

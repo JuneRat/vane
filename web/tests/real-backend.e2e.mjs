@@ -220,9 +220,8 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     await page.getByRole("status").filter({ hasText: "媒体库已创建" }).waitFor();
 
     await go(page, `tasks/${taskId}/media`);
-    await page.getByRole("switch", { name: new RegExp(fixture.server_name) }).click();
     const libraries = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/libraries"));
-    await page.getByRole("button", { name: "读取媒体库" }).click();
+    await page.getByRole("switch", { name: new RegExp(fixture.server_name) }).click();
     assert.equal((await libraries).status(), 200);
     await page.getByLabel("绑定媒体库 " + fixture.server_name, { exact: true }).selectOption("library-browser");
     const bound = await submitted(

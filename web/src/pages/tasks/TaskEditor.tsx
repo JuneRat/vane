@@ -31,7 +31,7 @@ import { ArrowLeft, Check, Lock } from "lucide-react";
 type Props = {
   call: Call;
   act: Action;
-  onCreated?: (task: Task) => void;
+  onCreated?: (task: Task, bindingFailed: boolean) => void;
 };
 
 type TaskDraft = Pick<
@@ -99,7 +99,7 @@ function TaskCreateForm({
   servers: Server[];
   call: Call;
   act: Action;
-  onCreated?: (task: Task) => void;
+  onCreated?: (task: Task, bindingFailed: boolean) => void;
 }) {
   const draft = useDraftForm(taskDraft(undefined, accounts));
   const v = draft.value;
@@ -143,11 +143,13 @@ function TaskCreateForm({
         local_root: local_root.trim(),
       });
       const warnings: string[] = [];
+      let bindingFailed = false;
       if (bindings.length > 0) {
         try {
           await call(`${base}/sync-tasks/${saved.id}/servers`, "PUT", bindings);
         } catch {
-          warnings.push("媒体库绑定未保存，请在任务页补充");
+          bindingFailed = true;
+          warnings.push("媒体库绑定未保存，请重新选择并保存绑定");
         }
       }
       if (prewarmAutoNew || prewarmScheduled) {
@@ -165,7 +167,7 @@ function TaskCreateForm({
       }
       draft.reset(taskDraft(saved, accounts));
       media.reset(media.value);
-      onCreated?.(saved);
+      onCreated?.(saved, bindingFailed);
       if (warnings.length) return `任务已创建，但${warnings.join("；")}`;
     }, "媒体库已创建，现在可选择目录执行首次扫描");
   }
@@ -242,8 +244,8 @@ function TaskCreateForm({
         </Card>
 
         {servers.length > 0 && (
-          <Card title="媒体库绑定" description="绑定后可直链播放。默认刷新全部媒体库，读取列表后可指定一个库。">
-            <BindingFields servers={servers} bindings={bindings} call={call}
+          <Card title="媒体库绑定" description="选中服务器后自动读取列表。默认刷新全部媒体库，也可只刷新指定媒体库。">
+            <BindingFields localRoot={v.local_root} servers={servers} bindings={bindings} call={call}
               onChange={(bindings) => media.set({ ...media.value, bindings })} />
           </Card>
         )}

@@ -295,6 +295,7 @@ async function consolePage(
     "/api/v1/settings/115": { app_id: "100197369", source: "database" },
     "/api/v1/settings/policies": policySettings(),
     "/api/v1/media-servers": [server("srv-1", "nas-emby")],
+    "/api/v1/media-servers/srv-1/libraries": [],
     "/api/v1/sync-tasks": tasks,
     "/api/v1/sync-runs": runs,
     "/api/v1/pending-deletes": pending,
@@ -3143,4 +3144,71 @@ test("home refresh binds by server, preserves retry deadlines and scopes playbac
   await page.getByText(/双服不要共用同一解析 Host/).waitFor();
   assert.equal(await page.getByRole("link",{name:"查看同类失败"}).getAttribute("href"),"#/media/diagnostics?minutes=60&stage=scope&status=404&listener=internal");
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
+});
+
+test("creation reads the selected server and previews only reversible directory mappings", async t=>{
+  const reads=[];
+  const page=await consolePage(t,{viewport:{width:390,height:844},extra:{
+    "/api/v1/media-servers":[server("one","客厅",{path_prefix_map:[
+      {container:"/video",host:"/media"},{container:"/video/private",host:"/elsewhere"},
+      {container:"/cinema",host:"/media/Movies"}]}),server("two","卧室",{enabled:false})],
+  },handle(req){
+    if(req.url().endsWith("/libraries")){
+      reads.push(new URL(req.url()).pathname);
+      return {json:[{id:"9007199254740993",name:"电影库"}]};
+    }
+  }});
+  await go(page,"tasks/new");
+  const output=page.getByLabel("本地输出目录（容器内路径）");
+  await output.fill("/media/Movies/4K");
+  await page.getByRole("switch",{name:/卧室/}).click();
+  await page.getByText(/服务器已停用，暂不读取/).waitFor();
+  assert.deepEqual(reads,[]);
+  await page.getByRole("switch",{name:/客厅/}).click();
+  const select=page.getByLabel("绑定媒体库 客厅");
+  await select.selectOption("9007199254740993");
+  await page.getByText(/\/cinema\/4K/).waitFor();
+  await output.fill("/media/private");
+  await page.getByText(/客厅 的路径映射未覆盖/).waitFor();
+  await output.fill("/media2");
+  await page.getByText(/客厅 的路径映射未覆盖/).waitFor();
+  assert.equal(await select.inputValue(),"9007199254740993");
+  assert.deepEqual(reads,["/api/v1/media-servers/one/libraries"]);
+});
+
+test("library lookup failure and retry never widen an existing binding", async t=>{
+  let reads=0;
+  const page=await consolePage(t,{extra:{
+    "/api/v1/sync-tasks/a/servers":[{media_server_id:"srv-1",library_id:"42"}]
+  },handle(req){
+    if(req.url().endsWith("/libraries"))return ++reads===1?{status:503,json:{}}:{json:[{id:"42",name:"家庭电影"}]};
+  }});
+  await go(page,"tasks/a/media");
+  const select=page.getByLabel("绑定媒体库 nas-emby");
+  await page.getByText(/读取失败，请检查服务器连接/).waitFor();
+  assert.equal(await select.inputValue(),"42");
+  await page.getByRole("button",{name:"重新读取",exact:true}).click();
+  await select.locator("option",{hasText:"家庭电影"}).waitFor({state:"attached"});
+  assert.equal(await select.inputValue(),"42");
+  assert.equal(await page.getByRole("button",{name:"保存绑定"}).isDisabled(),true);
+});
+
+test("new library goes to first scan or binding repair without automatically scanning",async t=>{
+  for(const fail of [false,true]){
+    const writes=[];
+    const saved=task("a","新库",{has_records:false,summary:{...task("a","").summary,server_count:fail?"0":"1"}});
+    const page=await consolePage(t,{extra:{"/api/v1/sync-tasks/a":saved},handle(req){
+      const path=new URL(req.url()).pathname;
+      if(req.method()==="POST"&&path==="/api/v1/sync-tasks")return {status:201,json:saved};
+      if(path.endsWith("/run"))writes.push(path);
+      if(req.method()==="PUT"&&path.endsWith("/servers")&&fail)return {status:409,json:{}};
+      if(req.method()==="PUT")return {json:req.postDataJSON()};
+    }});
+    await go(page,"tasks/new");
+    await page.getByLabel("媒体库名称",{exact:true}).fill("新库");
+    await page.getByLabel("本地输出目录（容器内路径）").fill("/media/New");
+    await page.getByRole("button",{name:"创建媒体库"}).click();
+    await page.getByText(fail?/绑定未保存。请在下方/:/下一步 · 首次扫描/).waitFor();
+    assert.deepEqual(writes,[]);
+  }
 });

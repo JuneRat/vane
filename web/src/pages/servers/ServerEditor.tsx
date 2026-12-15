@@ -337,6 +337,12 @@ export function ServerEditor({
                   填入 /media → /media
                 </Button>
               )}
+              {v.path_prefix_map.length === 0 && (
+                <Button type="button" variant="secondary" size="sm"
+                  onClick={() => draft.set({ ...v, path_prefix_map: [{ container: "/media/vane", host: "/media" }] })}>
+                  填入 /media/vane → /media
+                </Button>
+              )}
               {v.path_prefix_map.length > 0 && (
                 <p className="text-xs text-muted">
                   请核对两端路径指向同一目录。
