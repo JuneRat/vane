@@ -12,14 +12,14 @@ import backup
 
 class CurrentBackupTests(unittest.TestCase):
     def test_unsupported_schema_is_rejected(self):
-        for migrations in ({}, {"40": "digest"}, {backup.SCHEMA_VERSION: None},
-                           {backup.SCHEMA_VERSION: "digest", "40": "digest"}):
+        for migrations in ({}, {"40": "digest"}, dict.fromkeys(backup.SCHEMA_VERSIONS, None), {"2026121201": "digest"},
+                           dict.fromkeys(backup.SCHEMA_VERSIONS | {"40"}, "digest")):
             with self.subTest(migrations=migrations):
                 with self.assertRaisesRegex(ValueError, "unsupported"):
                     backup.validate_schema({"migrations": migrations})
 
     def test_snapshot_reads_every_current_inventory_in_one_exported_snapshot(self):
-        inventory = {"migrations": {backup.SCHEMA_VERSION: "digest"}}
+        inventory = {"migrations": dict.fromkeys(backup.SCHEMA_VERSIONS, "digest")}
         values = {key: (7 if decode is int else {"count": 7})
                   for key, query, decode in backup.INVENTORY_QUERIES}
         lines = ["snapshot-id", json.dumps(inventory)]

@@ -62,7 +62,7 @@ class PairedBackupTests(unittest.TestCase):
 
                 def dump(archive):
                     archive.write_bytes(b"fixture database snapshot")
-                    return {"migrations": {backup.SCHEMA_VERSION: "fixture"}, "credential_references": refs}
+                    return {"migrations": dict.fromkeys(backup.SCHEMA_VERSIONS, "fixture"), "credential_references": refs}
 
                 output = io.StringIO()
                 with patch.object(backup, "dump_snapshot", dump), patch.object(backup.sp, "check_output", side_effect=AssertionError("must not inspect live core")), contextlib.redirect_stdout(output):
@@ -100,7 +100,7 @@ class PairedBackupTests(unittest.TestCase):
                 file.write_bytes(b"retained encrypted record")
                 archive = bundle / "vane.dump"
                 archive.write_bytes(b"database")
-                base = {"migrations": {backup.SCHEMA_VERSION: "fixture"}, "sync_tasks": 0, "account_event_sources": 0,
+                base = {"migrations": dict.fromkeys(backup.SCHEMA_VERSIONS, "fixture"), "sync_tasks": 0, "account_event_sources": 0,
                         "task_event_jobs": 0, "task_prewarm": 0, "deletions_by_resolution": {}}
                 counts = {"preparations": 1, "archive_attempts": 1, "completions": 0}
                 refs = {"preparations": [{"id": "fixed-id", "snapshot_hash": "a" * 64}], "archive_attempts": [], "completions": []}

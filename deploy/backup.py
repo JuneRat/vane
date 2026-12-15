@@ -63,7 +63,7 @@ ORGANIZER_TABLES = (
     "organizer_sync_completions", "organizer_sync_requests",
     "organizer_task_claims", "organizer_claim_scopes", "organizer_execution_dispositions",
 )
-SCHEMA_VERSION = "2026121201"
+SCHEMA_VERSIONS = {"2026121201", "2026121401", "2026121501"}
 
 
 def organizer_inventory_sql():
@@ -93,7 +93,8 @@ INVENTORY_QUERIES = (
 
 
 def validate_schema(inventory):
-    if set(inventory.get("migrations", {})) != {SCHEMA_VERSION} or not inventory["migrations"][SCHEMA_VERSION]:
+    migrations = inventory.get("migrations")
+    if not isinstance(migrations, dict) or set(migrations) != SCHEMA_VERSIONS or not all(migrations.values()):
         raise ValueError("unsupported Vane database schema")
 
 
