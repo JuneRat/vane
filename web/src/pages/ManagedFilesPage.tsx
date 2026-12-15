@@ -562,7 +562,7 @@ function FileDetail({
             )}
           </div>
 
-          {file.category === "VIDEO" && <VideoTrace detail={detail} call={call} key={detail.local.checked_at} />}
+          {file.category === "VIDEO" && <VideoTrace tasks={tasks} detail={detail} call={call} key={detail.local.checked_at} />}
           <DataList
             layout="wide"
             items={[
@@ -649,10 +649,13 @@ function FileDetail({
   );
 }
 
-function VideoTrace({ detail, call }: { detail: ManagedFileDetail; call: Call }) {
+function VideoTrace({ detail, call, tasks }: { tasks: Task[]; detail: ManagedFileDetail; call: Call }) {
   const { observation, file, task } = detail;
   const refresh = usePollingQuery<MediaRefreshPage>(call, base + "/sync-tasks/" + task.id + "/media-refresh");
   const bindings = href("tasks/" + task.id + "/media");
+  const current = tasks.find(t => t.id === file.task_id);
+  const siblings = current ? tasks.filter(t => t.id !== current.id && !t.retired_at &&
+    t.account_id === current.account_id && (t.source_task_id || t.id) === (current.source_task_id || current.id)) : [];
   return <section className="space-y-3 rounded-xl border border-line p-4 text-xs text-secondary" aria-label="影片追踪">
     <h3 className="text-sm font-semibold text-ink">影片追踪</h3>
     <p>收件箱归档 · {observation?.execution_id
@@ -679,7 +682,32 @@ function VideoTrace({ detail, call }: { detail: ManagedFileDetail; call: Call })
         </div>)}
       {refresh.data?.next && <a href={bindings}>查看所有实例</a>}
     </div>
+    {!!siblings.length && <section className="space-y-2">
+      <h4 className="font-medium text-ink">同一网盘文件的其他输出</h4>
+      {siblings.map(output => <RelatedOutput key={output.id + ":" + file.id}
+        output={output} fileId={file.file_id} call={call} />)}
+    </section>}
     <p>播放 · 未代测。自检可核对媒体条目与 302，实际播放需在客户端确认。</p>
     <a href={href("media/diagnostics", {task_id:task.id})}>查看该媒体库的播放失败记录</a>
   </section>;
+}
+
+function RelatedOutput({ output, fileId, call }: { output: Task; fileId: string; call: Call }) {
+  const [cursor, setCursor] = useState<string | null>(null);
+  const params = new URLSearchParams({task_id:output.id, category:"VIDEO", q:fileId, limit:"50"});
+  if (cursor) params.set("after", cursor);
+  const query = usePollingQuery<ManagedFilePage>(call, cursor === null ? null : base + "/media-files?" + params);
+  // The catalog also matches path fragments. Only an exact remote ID identifies this video.
+  const match = query.data?.items.find(f => f.task_id === output.id && f.category === "VIDEO" && f.file_id === fileId);
+  const next = query.data?.next;
+  return <div className="space-y-1 border-l-2 border-line pl-3 wrap-anywhere">
+    <p>{output.name} · <code>{output.local_root}</code></p>
+    {cursor === null ? <Button size="sm" variant="secondary" onClick={() => setCursor("")}>核对该输出</Button> :
+      query.error ? <Button size="sm" variant="secondary" onClick={() => void query.reload()}>读取失败，重试</Button> :
+      !query.data ? <p role="status">正在核对…</p> :
+      match ? <a href={href("activity/files", {task_id:output.id, file:match.id})}>
+        {statuses[match.status] ?? match.status} · {match.local_rel_path || "暂无本地路径"} · 查看详情与刷新
+      </a> : next ? <Button size="sm" variant="secondary" onClick={() => setCursor(next)}>继续核对下一页</Button> :
+      <p>未查到该视频的登记记录。</p>}
+  </div>;
 }

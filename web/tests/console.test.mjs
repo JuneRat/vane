@@ -3339,3 +3339,30 @@ test("organizer shares a folder only within the current group and resets selecti
   assert.deepEqual(writes,[{plan_hash:plan.plan_hash,retry_ai:false,
     edits:videos.map(v=>({file_id:v.file_id,folder_name:"新目录",file_stem:v.name.slice(0,-4)}))}]);
 });
+
+test("video trace finds only exact sibling output IDs and follows its own refresh", async t => {
+  const file = managedFile("f1");
+  const detail = (id,taskId) => ({file:managedFile(id,{task_id:taskId}),task:{id:taskId,name:taskId,local_root:"/media/"+taskId,remote_root_path:"/Movies"},local:{state:"MATCHES",checked_at:"2026-12-03T00:00:00Z"}});
+  const reads=[];
+  const page=await consolePage(t,{extra:{
+    "/api/v1/sync-tasks":[task("a","主库"),task("b","副库",{source_task_id:"a"}),task("c","其他"),task("d","异常",{source_task_id:"a",account_id:"other"})],
+    "/api/v1/media-files/f1":detail("f1","a"),
+    "/api/v1/media-files/f2":detail("f2","b"),
+    "/api/v1/sync-tasks/b/media-refresh":{items:[],next:null},
+  },handle(req){
+    const url=new URL(req.url());
+    if(url.pathname==="/api/v1/media-files" && url.searchParams.get("q")===file.file_id){
+      reads.push(url.searchParams.get("task_id"));
+      return {json:url.searchParams.has("after") ? {items:[managedFile("f2",{task_id:"b"})],next:null} :
+        {items:[managedFile("wrong",{task_id:"b",file_id:file.file_id+"1"})],next:"cursor"}};
+    }
+  }});
+  await go(page,"activity/files?task_id=a&file=f1");
+  await page.getByRole("button",{name:"核对该输出"}).click();
+  await page.getByRole("button",{name:"继续核对下一页"}).click();
+  const link=page.getByRole("link",{name:/查看详情与刷新/});
+  assert.equal(await link.getAttribute("href"),"#/activity/files?task_id=b&file=f2");
+  assert.deepEqual(reads,["b","b"]);
+  await link.click();
+  await page.getByLabel("影片追踪").getByText("主库 ·",{exact:false}).waitFor();
+});
