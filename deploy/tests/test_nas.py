@@ -43,6 +43,9 @@ class NasInstall(unittest.TestCase):
 
     @unittest.skipUnless(IMAGE, "requires local runtime image")
     def test_install_and_recreate(self):
+        # Keep the bind mount owned by the runner so it can remove empty
+        # container-owned subdirectories during TemporaryDirectory cleanup.
+        (self.root / "media").mkdir()
         source = self.spec.read_text().replace("vane:nas-local", IMAGE)
         source = source[:source.index("    ports:")] + "    network_mode: none\n    healthcheck: {interval: 1s, retries: 30}\n" + source[source.index("    volumes:"):]
         self.spec.write_text(source.replace("restart: unless-stopped", 'restart: "no"'))

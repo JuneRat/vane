@@ -2300,7 +2300,7 @@ async fn current_baseline_and_schema_rejection_preserve_current_rows() {
         vane_db::verify_schema(&pool).await.unwrap();
         let account = account(&pool, &key()).await;
         let before = accounts::get(&pool, account.id()).await.unwrap().unwrap();
-        sqlx::query("UPDATE _sqlx_migrations SET version=40")
+        sqlx::query("UPDATE _sqlx_migrations SET version=40 WHERE version=2026121201")
             .execute(&pool)
             .await
             .unwrap();
