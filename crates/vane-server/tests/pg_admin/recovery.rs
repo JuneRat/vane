@@ -66,7 +66,10 @@ async fn held_restart_with(pool: &PgPool, fx: Fixture, restore_id: Option<Uuid>)
         _wire,
     }
 }
-async fn prepare_after_stop(pool: &PgPool, restore_id: Option<Uuid>) -> recovery::Status {
+pub(super) async fn prepare_after_stop(
+    pool: &PgPool,
+    restore_id: Option<Uuid>,
+) -> recovery::Status {
     // Closing a connection sends Terminate; PostgreSQL may release its session
     // lease just after the client returns. Only retry that specific refusal.
     tokio::time::timeout(Duration::from_secs(3), async {

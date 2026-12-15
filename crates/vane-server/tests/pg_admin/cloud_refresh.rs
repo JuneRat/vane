@@ -169,7 +169,8 @@ async fn refusal_storage_failure_retries_fixed_pair_without_another_refresh() {
         assert_eq!(fx.storage.refresh_calls(), 1);
         fx.app.shutdown(Duration::from_secs(2)).await;
 
-        let playback = now() + time::Duration::hours(1);
+        // PostgreSQL stores timestamps at microsecond precision.
+        let playback = now().replace_microsecond(123_456).unwrap() + time::Duration::hours(1);
         let snapshot = serde_json::json!({"fixture":"must-survive"});
         accounts::set_playback_cooldown(&pool, account, Some(playback)).await.unwrap();
         accounts::update_window_snapshot(&pool, account, &snapshot).await.unwrap();
