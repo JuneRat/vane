@@ -469,6 +469,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
                 .delete(settings::reset),
         )
         .route("/api/v1/media-files", get(files::list))
+        .route("/api/v1/media-files/recent", get(files::recent))
         .route("/api/v1/media-files/{id}", get(files::detail))
         .route("/api/v1/sync-tasks/{id}/repair", post(files::repair))
         .route("/api/v1/sync-tasks/{id}/coverage", get(library::coverage))

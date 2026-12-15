@@ -20,7 +20,7 @@
 | 多目标映射 | [STRM 独立输出](library-materialization.md#多目标-strm-输出)支持共享来源列举、独立写入和按实例刷新，待真实 NAS 挂载与播放验收 |
 | 整理 | [收件箱整理](inbox-organizer.md)支持电影与剧集模板、整理前后对照、批量选择、手动与定时预演、显式授权自动归档及入库和媒体刷新。自动归档待真实 NAS 验收。最近一次交付时真实整理写入关闭 |
 | 命名 | [规则优先，AI 兜底](organizer-ai-naming.md)。支持按规则选择服务、仅限本地或明确授权外部接口，显式测试使用合成名称。最近记录中 AI 未配置 |
-| 播放 | Direct Play 单跳 302，转码透明回源。已有[逐节点授权](proxy-grants.md)及[隔离重启验证](validation/proxy-node-restart-2026-12-12.md) |
+| 播放 | 首页支持[最近入库与影片追踪](playback-diagnostics.md#从最近入库追踪影片)。Direct Play 单跳 302，转码透明回源。已有[逐节点授权](proxy-grants.md)及[隔离重启验证](validation/proxy-node-restart-2026-12-12.md) |
 | 数据与恢复 | 已完成[本地新基线切换](validation/current-architecture-migration-2026-12-12.md)。无法确认结果的整理写入继续保护，处置范围见[整理核验](organizer-disposition.md) |
 
 ## 下一步

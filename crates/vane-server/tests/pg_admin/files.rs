@@ -83,6 +83,28 @@ async fn managed_catalog_filters_literal_paths_paginates_and_reports_local_facts
         assert_eq!(file["file_id"], "9223372036854775800");
         assert!(file["size_bytes"].is_string() && file["row_version"].is_string());
         assert!(!found.to_string().contains("managedkeya"));
+        let recent_uri = "/api/v1/media-files/recent";
+        assert_eq!(
+            admin_call(app.clone(), "GET", recent_uri, None, None)
+                .await
+                .0,
+            401
+        );
+        let (status, recent) = admin_call(app.clone(), "GET", recent_uri, Some(TOKEN), None).await;
+        assert_eq!(status, 200);
+        let videos = recent.as_array().unwrap();
+        assert_eq!(videos.len(), 3);
+        assert!(
+            videos
+                .windows(2)
+                .all(|pair| pair[0]["id"].as_str() > pair[1]["id"].as_str())
+        );
+        assert!(
+            videos
+                .iter()
+                .any(|v| v["id"] == file["id"] && v["path"] == file["local_rel_path"])
+        );
+        assert!(!recent.to_string().contains("managedkey"));
         let detail_uri = format!("/api/v1/media-files/{}", file["id"].as_str().unwrap());
         assert_eq!(
             admin_call(app.clone(), "GET", &detail_uri, None, None)
@@ -92,6 +114,8 @@ async fn managed_catalog_filters_literal_paths_paginates_and_reports_local_facts
         );
         let (_, detail) = admin_call(app.clone(), "GET", &detail_uri, Some(TOKEN), None).await;
         assert_eq!(detail["local"]["state"], "MATCHES");
+        assert_eq!(detail["observation"]["status"], "COMPLETED");
+        assert!(detail["observation"]["execution_id"].is_null());
         assert!(
             detail["task"]["local_root"]
                 .as_str()

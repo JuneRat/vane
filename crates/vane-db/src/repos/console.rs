@@ -110,3 +110,31 @@ pub async fn overview(pool: &PgPool) -> Result<serde_json::Value> {
         'recent_runs',COALESCE((SELECT jsonb_agg(to_jsonb(r) ORDER BY started_at DESC,id DESC) FROM recent r),'[]'::jsonb))")
         .fetch_one(pool).await?)
 }
+
+/// Registration order (UUIDv7), unaffected by subsequent scans.
+pub async fn recent_videos(pool: &PgPool) -> Result<Vec<serde_json::Value>> {
+    Ok(sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',f.id,'task_id',t.id,'library',t.name,
+            'path',f.local_rel_path,'created_at',f.created_at)
+         FROM media_files f JOIN sync_tasks t ON t.id=f.task_id
+         WHERE f.file_category='VIDEO' AND f.status='ACTIVE' AND f.local_rel_path IS NOT NULL
+           AND t.retired_at IS NULL ORDER BY f.id DESC LIMIT 6",
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Only report the exact run that last observed this version of the file.
+/// A later manual scan or history retention can remove the organizer link.
+pub async fn file_observation(
+    pool: &PgPool,
+    id: Uuid,
+    version: i64,
+) -> Result<Option<serde_json::Value>> {
+    Ok(sqlx::query_scalar(
+        "SELECT jsonb_build_object('run_id',r.id,'status',r.status,'execution_id',o.execution_id)
+         FROM media_files f JOIN sync_runs r ON r.task_id=f.task_id AND r.run_seq=f.last_seen_run_seq
+         LEFT JOIN organizer_sync_requests o ON o.id=r.id AND o.sync_run_id=r.id AND o.task_id=r.task_id
+         WHERE f.id=$1 AND f.row_version=$2",
+    ).bind(id).bind(version).fetch_optional(pool).await?)
+}

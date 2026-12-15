@@ -264,6 +264,7 @@ export type ManagedFile = {
 };
 export type ManagedFilePage = { items: ManagedFile[]; next: string | null };
 export type ManagedFileDetail = {
+  observation?: { run_id: string; status: string; execution_id: string | null } | null;
   file: ManagedFile;
   task: {
     id: string;

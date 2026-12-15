@@ -310,6 +310,7 @@ async function consolePage(
       summary: { failures: 0, affected_nodes: 0, affected_servers: 0, affected_tasks: 0, by_stage: {}, by_status: {}, latest_at: null },
     },
     "/api/v1/logs": { items: [], next_before: null, scope: "recent_memory", sources: [] },
+    "/api/v1/media-files/recent": [],
     "/api/v1/media-files": { items: [], next: null },
     "/api/v1/recovery/credentials": { epoch: extra["/api/v1/overview"]?.recovery?.epoch, accounts: [], records: [] },
     "/api/v1/sync-tasks/a/servers": [{ media_server_id: "srv-1", library_id: null }],
@@ -925,7 +926,7 @@ test("managed file drawer checks local disk state and deletion approval requires
   await go(page, "activity/files?task_id=a");
   await page.getByText("f1.mkv", { exact: true }).click();
   const drawer = page.getByRole("dialog");
-  await drawer.getByText("本地缺失").waitFor();
+  await drawer.getByText("本地缺失", {exact: true}).waitFor();
   assert.equal(await drawer.getByText("网盘文件 ID").isVisible(), false);
   await drawer.getByText("网盘文件技术详情").click();
   await drawer.getByText("网盘文件 ID").waitFor();
@@ -2960,4 +2961,53 @@ test("multi-output roots stay locked before the first scan", async t => {
   await go(page, "tasks/a/settings");
   await page.getByText("多输出媒体库的所属账号与根目录已锁定").waitFor();
   assert.equal(await page.getByRole("button", {name: "浏览本地目录"}).count(), 0);
+});
+
+test("recent video traces the exact scan, refresh rejection and out-of-list diagnostic sample", async t => {
+  const probes = [];
+  const page = await consolePage(t, {
+    viewport: {width: 390, height: 844},
+    extra: {
+      "/api/v1/media-files/recent": [{id:"f1",task_id:"a",library:"电影",path:"A/f1.strm",created_at:"2026-12-03T00:00:00Z"}],
+      "/api/v1/media-files/f1": {
+        file:managedFile("f1"), task:{id:"a",name:"电影",local_root:"/media",remote_root_path:"/Movies"},
+        local:{state:"MATCHES",checked_at:"2026-12-03T00:00:00Z"},
+        observation:{run_id:"r1",status:"COMPLETED",execution_id:"e1"},
+      },
+      "/api/v1/sync-tasks/a/media-refresh": {items:[{media_server_id:"srv-1",server_name:"客厅",state:"rejected",blocked_by:[]}],next:null},
+      "/api/v1/sync-tasks/a/diagnostic-samples":[{id:"other",path:"other.strm"}],
+    },
+    handle(req) {
+      if (new URL(req.url()).pathname === "/api/v1/sync-tasks/a/diagnostics") {
+        probes.push(req.postDataJSON());
+        return {json:{checked_at:"2026-12-03T00:00:00Z", checks:[
+          {id:"mapping",status:"WARN",title:"媒体条目",detail:"尚未找到",advice:"核对映射"},
+          {id:"playback",status:"SKIP",title:"用户播放",detail:"缺少凭据",advice:""},
+        ]}};
+      }
+    },
+  });
+  await go(page,"overview");
+  await page.getByText("A/f1.strm",{exact:true}).click();
+  await page.getByText("刷新被拒绝",{exact:true}).waitFor();
+  assert.equal(await page.getByText("查看触发本次扫描的归档记录").getAttribute("href"),"#/storage/organizer?execution_id=e1");
+  assert.equal(await page.getByText(/查看运行详情/).first().getAttribute("href"),"#/activity/runs?run_id=r1");
+  await page.getByText("自检这部影片").click();
+  const button = page.getByRole("button",{name:"运行自检"});
+  await button.waitFor();
+  assert.equal(probes.length,0);
+  await button.click();
+  assert.deepEqual(probes,[{media_server_id:"srv-1",sample_id:"f1"}]);
+  await page.getByText("未验证",{exact:true}).waitFor();
+  assert.equal(await page.getByText("检查媒体服务器配置").getAttribute("href"),"#/media/servers/srv-1");
+});
+
+test("unavailable requested sample cannot fall back to another film", async t => {
+  const page = await consolePage(t,{extra:{
+    "/api/v1/sync-tasks/a/diagnostic-samples":[{id:"other",path:"other.strm"}],
+    "/api/v1/media-files/f1":{file:managedFile("f1",{task_id:"b"})},
+  }});
+  await go(page,"settings/diagnostics?task_id=a&sample_id=f1");
+  await page.getByText(/指定影片已不可用/).waitFor();
+  assert.equal(await page.getByRole("button",{name:"运行自检"}).isDisabled(),true);
 });

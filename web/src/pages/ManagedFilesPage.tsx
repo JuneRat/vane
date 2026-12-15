@@ -5,8 +5,10 @@ import { Card } from "../components/ui/Card";
 import { Drawer } from "../components/ui/Drawer";
 import { DataList } from "../components/ui/DataList";
 import { EmptyState } from "../components/ui/EmptyState";
-import type { ManagedFile, ManagedFilePage, ManagedFileDetail } from "../api";
-import { parseRoute, navigate } from "../lib/router";
+import { runStatuses } from "../components/domain/RunDetailPanel";
+import { refreshStates } from "./tasks/MediaRefreshStatus";
+import type { MediaRefreshPage, ManagedFile, ManagedFilePage, ManagedFileDetail } from "../api";
+import { href, parseRoute, navigate } from "../lib/router";
 import { usePollingQuery } from "../hooks/usePollingQuery";
 import { useEffect, useState } from "react";
 import { base, date, type Action, type Call, type Task } from "../api/index";
@@ -84,7 +86,10 @@ export function ManagedFiles({
   const [search, setSearch] = useState("");
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
   const [selected, setSelected] = useState<Record<string, ManagedFile>>({});
-  const [openFile, setOpenFile] = useState<ManagedFile | null>(null);
+  const [openFile, setOpenFile] = useState<Pick<ManagedFile, "id" | "remote_rel_path"> | null>(() => {
+    const id = parseRoute().query.get("file");
+    return !fixedTaskId && id && /^[a-zA-Z0-9-]{1,64}$/.test(id) ? {id, remote_rel_path: ""} : null;
+  });
   const [refresh, setRefresh] = useState(0);
 
   const effectiveTaskId = fixedTaskId || filters.task_id;
@@ -557,6 +562,7 @@ function FileDetail({
             )}
           </div>
 
+          {file.category === "VIDEO" && <VideoTrace detail={detail} call={call} key={detail.local.checked_at} />}
           <DataList
             layout="wide"
             items={[
@@ -641,4 +647,39 @@ function FileDetail({
       )}
     </div>
   );
+}
+
+function VideoTrace({ detail, call }: { detail: ManagedFileDetail; call: Call }) {
+  const { observation, file, task } = detail;
+  const refresh = usePollingQuery<MediaRefreshPage>(call, base + "/sync-tasks/" + task.id + "/media-refresh");
+  const bindings = href("tasks/" + task.id + "/media");
+  return <section className="space-y-3 rounded-xl border border-line p-4 text-xs text-secondary" aria-label="影片追踪">
+    <h3 className="text-sm font-semibold text-ink">影片追踪</h3>
+    <p>收件箱归档 · {observation?.execution_id
+      ? <a href={href("storage/organizer", {execution_id: observation.execution_id})}>查看触发本次扫描的归档记录</a>
+      : "最近扫描未关联归档记录"}</p>
+    <p>最近扫描 · {observation
+      ? <a href={href("activity/runs",{run_id:observation.run_id})}>{runStatuses[observation.status] || observation.status} · 查看运行详情</a>
+      : <a href={href("tasks/" + task.id + "/sync")}>暂无关联运行，查看同步记录</a>}</p>
+    <p>STRM · {detail.local.state === "MATCHES" ? "已验证本地内容" : localStates[detail.local.state]?.[0] || "未验证"}</p>
+    <div className="space-y-2">
+      <p>媒体库刷新 · <a href={bindings}>检查输出与绑定</a></p>
+      {refresh.error ? <p className="text-warn">无法读取刷新记录。</p> : !refresh.data ? <p>正在读取刷新记录…</p>
+        : !refresh.data.items.length ? <p className="text-warn">尚未绑定媒体服务器。</p>
+        : refresh.data.items.map(item => <div key={item.media_server_id} className="space-y-1 border-l-2 border-line pl-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <a className="wrap-anywhere" href={href("media/servers/" + item.media_server_id)}>{item.server_name}</a>
+            <Badge tone={refreshStates[item.state].tone}>{refreshStates[item.state].label}</Badge>
+            {file.status === "ACTIVE" && file.local_rel_path && <a href={href("settings/diagnostics", {
+              task_id: task.id, media_server_id:item.media_server_id, sample_id:file.id,
+            })}>自检这部影片</a>}
+          </div>
+          <p>{refreshStates[item.state].help}</p>
+          {!!item.blocked_by.length && <a href={bindings}>刷新受阻，查看原因</a>}
+        </div>)}
+      {refresh.data?.next && <a href={bindings}>查看所有实例</a>}
+    </div>
+    <p>播放 · 未代测。自检可核对媒体条目与 302，实际播放需在客户端确认。</p>
+    <a href={href("media/diagnostics", {task_id:task.id})}>查看该媒体库的播放失败记录</a>
+  </section>;
 }

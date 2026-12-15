@@ -12,6 +12,7 @@ import { href } from "../lib/router";
 import { Runs } from "../components/domain/RunDetailPanel";
 import { usePollingQuery } from "../hooks/usePollingQuery";
 import { Card } from "../components/ui/Card";
+import { date, type PlaybackFailurePage } from "../api";
 import type { Account, Overview, Task, Server as MediaServer } from "../api";
 import type { Open115Settings } from "../components/domain/Open115AppIdInline";
 import { InitializationChecklist } from "../components/domain/InitializationChecklist";
@@ -132,15 +133,16 @@ export function OverviewPage() {
             </ButtonLink>
           )}
           <div className="flex flex-wrap gap-2">
-            <ButtonLink variant="ghost" size="sm" href={href("tasks")}>查看任务</ButtonLink>
+            <ButtonLink variant="ghost" size="sm" href={href("tasks")}>查看媒体库</ButtonLink>
             <ButtonLink variant="secondary" size="sm" href={href("storage/organizer")}><Inbox size={14} />整理收件箱</ButtonLink>
-            <ButtonLink variant="primary" size="sm" href={href("tasks/new")}><Plus size={14} />新建任务</ButtonLink>
+            <ButtonLink variant="primary" size="sm" href={href("tasks/new")}><Plus size={14} />新建媒体库</ButtonLink>
           </div>
         </div>
       )}
 
       <div className="space-y-5">
         <Attention overview={overview} />
+        {hasTasks && !held && <RecentVideos />}
 
         <Card
           title="近期同步运行"
@@ -175,4 +177,33 @@ export function OverviewPage() {
       </div>
     </div>
   );
+}
+
+type RecentVideo = { id: string; task_id: string; library: string; path: string; created_at: string };
+
+function RecentVideos() {
+  const { call, seconds } = useConsole();
+  const recent = usePollingQuery<RecentVideo[]>(call, "/api/v1/media-files/recent", seconds);
+  const failures = usePollingQuery<PlaybackFailurePage>(call, "/api/v1/playback-failures?minutes=60&limit=1", seconds);
+  const count = failures.data?.summary.failures;
+  return <Card title="最近入库" flush
+    description="按首次登记时间显示最近 6 条视频。打开影片可检查 STRM、刷新和播放。"
+    actions={<ButtonLink variant="ghost" size="sm" href={href("activity/files")}>全部托管文件</ButtonLink>}>
+    <div className="divide-y divide-line">
+      <a className="flex flex-wrap justify-between gap-2 px-5 py-3 text-xs hover:bg-subtle" href={href("media/diagnostics", {minutes:"60"})}>
+        <span className={count ? "text-warn" : "text-muted"}>{failures.error ? "播放失败记录读取失败" : count === undefined ? "正在读取播放记录…" : count ? "近 1 小时缓存中有 " + count + " 次播放请求失败" : "近 1 小时缓存中暂无失败请求"}</span>
+        <span>查看播放诊断 ↗</span>
+      </a>
+      {recent.error ? <p role="alert" className="p-4 text-sm text-warn">最近入库读取失败，请刷新后重试。</p>
+        : !recent.data?.length ? <p className="p-4 text-sm text-muted">{recent.data ? "暂无已登记的视频。" : "正在读取影片…"}</p>
+        : recent.data.map(video => <a key={video.id} className="flex items-center justify-between gap-3 px-5 py-3 hover:bg-subtle hover:no-underline"
+          href={href("activity/files",{task_id:video.task_id,file:video.id})}>
+          <div className="min-w-0">
+            <p className="text-sm font-medium text-ink wrap-anywhere">{video.path}</p>
+            <p className="mt-1 text-xs text-muted wrap-anywhere">{video.library} · {date(video.created_at)}</p>
+          </div>
+          <span className="shrink-0 text-xs text-accent">追踪影片 ↗</span>
+        </a>)}
+    </div>
+  </Card>;
 }

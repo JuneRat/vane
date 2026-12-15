@@ -7,7 +7,7 @@ import { Button, ButtonLink } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
 import { DataList } from "../../components/ui/DataList";
 
-const states: Record<MediaRefreshState, { label: string; tone: Tone; help: string }> = {
+export const refreshStates: Record<MediaRefreshState, { label: string; tone: Tone; help: string }> = {
   idle: { label: "暂无记录", tone: "neutral", help: "尚无刷新记录，下一次入库完成后会自动交接。" },
   pending: { label: "等待刷新", tone: "info", help: "正在等待合并入库更新或可用执行名额。" },
   sending: { label: "等待发送结果", tone: "info", help: "已登记发送，正在执行或等待结果；请稍后刷新状态。" },
@@ -44,7 +44,7 @@ export function MediaRefreshStatus({ taskId, call, seconds, revision = 0 }: { ta
         <div className="space-y-3">
           {!query.data.items.length && <p className="text-xs text-muted">{after ? "本页没有更多绑定。" : "尚未绑定媒体服务器，请在上方配置媒体库绑定。"}</p>}
           {query.data.items.map((item) => {
-            const status = states[item.state];
+            const status = refreshStates[item.state];
             return (
               <article key={item.media_server_id} aria-label={`媒体刷新 ${item.server_name}`} className="min-w-0 space-y-3 rounded-xl border border-line p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -59,7 +59,7 @@ export function MediaRefreshStatus({ taskId, call, seconds, revision = 0 }: { ta
                   ...(item.waiting_since ? [["入库交接时间", date(item.waiting_since)] as [string, string]] : []),
                   ...(item.sending_at ? [["发送登记时间", date(item.sending_at)] as [string, string]] : []),
                   ...(item.next_attempt_at ? [["最早尝试时间", date(item.next_attempt_at)] as [string, string]] : []),
-                  ...(item.last_result && item.last_result !== item.state ? [["最近一次结果", states[item.last_result].label] as [string, string]] : []),
+                  ...(item.last_result && item.last_result !== item.state ? [["最近一次结果", refreshStates[item.last_result].label] as [string, string]] : []),
                 ]} />
                 {item.next_attempt_at && <p className="text-[11px] text-muted">达到期限后仍需等待可用执行名额；重启后保留此期限。</p>}
                 <div className="flex flex-wrap gap-2">

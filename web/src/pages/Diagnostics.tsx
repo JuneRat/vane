@@ -9,7 +9,7 @@ import {
 import { Badge } from "../components/ui/Badge";
 import { Card } from "../components/ui/Card";
 import { EmptyState } from "../components/ui/EmptyState";
-import type { DiagnosticSample, DiagnosticReport } from "../api";
+import type { ManagedFileDetail, DiagnosticSample, DiagnosticReport } from "../api";
 import { useEffect, useRef, useState } from "react";
 import {
   base,
@@ -19,7 +19,7 @@ import {
   type Server,
   type Task,
 } from "../api/index";
-import { parseRoute } from "../lib/router";
+import { href, parseRoute } from "../lib/router";
 import { diagnosticTones } from "../lib/labels";
 import { Play, Stethoscope } from "lucide-react";
 
@@ -100,6 +100,8 @@ function DiagnosticForm({
   servers: Server[];
   preferredServerId: string;
 }) {
+  const query = parseRoute().query;
+  const requested = query.get("task_id") === task.id ? query.get("sample_id") : null;
   const [server, setServer] = useState("");
   const [samples, setSamples] = useState<DiagnosticSample[]>([]);
   const [bindings, setBindings] = useState<Binding[] | null>(null);
@@ -124,11 +126,19 @@ function DiagnosticForm({
       ),
       call<Binding[]>(base + "/sync-tasks/" + task.id + "/servers"),
     ])
-      .then(([files, list]) => {
+      .then(async ([files, list]) => {
+        if (generation.current !== seq) return;
+        if (requested && !files.some(f => f.id === requested)) {
+          if (!/^[a-zA-Z0-9-]{1,64}$/.test(requested)) throw new Error("影片标识无效");
+          const {file} = await call<ManagedFileDetail>(base + "/media-files/" + requested);
+          if (file.id !== requested || file.task_id !== task.id || file.status !== "ACTIVE" || file.category !== "VIDEO" || !file.local_rel_path)
+            throw new Error("指定影片已不可用或不属于此媒体库，请返回托管文件核对。");
+          files = [{id:file.id,path:file.local_rel_path}, ...files];
+        }
         if (generation.current !== seq) return;
         setSamples(files);
         setBindings(list);
-        setSample(files[0]?.id || "");
+        setSample(requested || files[0]?.id || "");
         const requestedBound = list.some(
           (b) => b.media_server_id === preferredServerId,
         );
@@ -154,7 +164,7 @@ function DiagnosticForm({
     return () => {
       ++requests.current;
     };
-  }, [call, task.id, preferredServerId]);
+  }, [call, task.id, preferredServerId, requested]);
 
   async function run() {
     const seq = ++generation.current;
@@ -187,7 +197,16 @@ function DiagnosticForm({
     }
   }
 
-  const valid = servers.some((s) => s.id === server);
+  const valid = bindings !== null && servers.some((s) => s.id === server);
+  const actions: Record<string, [string, string]> = {
+    account: ["检查网盘授权", href("storage/sources/" + task.account_id, {tab:"auth"})],
+    binding: ["检查输出与绑定", href("tasks/" + task.id + "/media")],
+    filesystem: ["检查媒体库目录", href("tasks/" + task.id + "/settings")],
+    strm: ["检查本地文件", href("activity/files", {task_id:task.id, file:sample})],
+    playback: ["查看播放失败记录", href("media/diagnostics", {task_id:task.id,server_id:server})],
+  };
+  for (const key of ["media_server","mapping","routing","resolver"])
+    actions[key] = ["检查媒体服务器配置", href("media/servers/" + server)];
 
   return (
     <div className="space-y-5">
@@ -233,7 +252,7 @@ function DiagnosticForm({
               </Select>
             </Field>
             <Field>
-              <span>验证样本（最近 30 个活跃视频）</span>
+              <span>{requested ? "验证样本（包含指定影片）" : "验证样本（最近 30 个活跃视频）"}</span>
               <Select value={sample} onChange={(e) => setSample(e.target.value)}>
                 <option value="">自动选择已有样本</option>
                 {samples.map((s) => (
@@ -332,6 +351,7 @@ function DiagnosticForm({
               </span>
             </div>
           </div>
+          <p className="text-xs text-muted">自检只能验证到 302 响应。CDN 可达性、缓冲和解码需用实际客户端试播。</p>
           <ol className="divide-y divide-line rounded-xl border border-line">
             {report.checks.map((c) => (
               <li
@@ -347,6 +367,8 @@ function DiagnosticForm({
                   </Badge>
                 </div>
                 <p className="text-secondary wrap-anywhere">{c.detail}</p>
+                {(c.status === "FAIL" || c.status === "WARN") && actions[c.id] &&
+                  <a href={actions[c.id][1]}>{actions[c.id][0]}</a>}
                 {c.advice && (
                   <p className="text-[11px] text-muted wrap-anywhere">
                     建议：{c.advice}

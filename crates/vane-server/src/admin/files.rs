@@ -98,6 +98,14 @@ pub(super) async fn list(
     ))
 }
 
+pub(super) async fn recent(
+    State(state): State<Arc<AdminState>>,
+) -> ApiResult<Json<Vec<serde_json::Value>>> {
+    Ok(Json(
+        vane_db::repos::console::recent_videos(&state.app.pool).await?,
+    ))
+}
+
 pub(super) async fn detail(
     State(state): State<Arc<AdminState>>,
     Path(id): Path<Uuid>,
@@ -110,6 +118,7 @@ pub(super) async fn detail(
         .await?
         .ok_or_else(|| ApiError::not_found("sync task"))?;
     let mut output = file_out(&file);
+    let mut version = file.row_version();
     let local = match Arc::clone(&state.file_inspections).try_acquire_owned() {
         Err(_) => "BUSY".to_owned(),
         Ok(permit) => match app
@@ -131,6 +140,7 @@ pub(super) async fn detail(
                     }
                 };
                 output = file_out(&file);
+                version = file.row_version();
                 let root = task.local_root().as_str().to_owned();
                 let policy = app.engine.policy();
                 let (inspected, guard) = tokio::task::spawn_blocking(move || {
@@ -153,6 +163,7 @@ pub(super) async fn detail(
     };
     Ok(Json(serde_json::json!({
         "file": output,
+        "observation": vane_db::repos::console::file_observation(&app.pool,id,i64::try_from(version).map_err(|_| ApiError::internal("invalid file version"))?).await?,
         "task": {"id": task.id().as_uuid(), "name": task.name(), "local_root": task.local_root().as_str(), "remote_root_path": task.remote_root_path().as_str()},
         "local": {"state": local, "checked_at": rfc3339(OffsetDateTime::now_utc())}})))
 }
