@@ -6,7 +6,7 @@
 
 | 范围 | 当前依据 |
 | --- | --- |
-| 易用性 | [单镜像安装与首次引导](nas-install.md)已支持一次性设密、NAS 地址确认和媒体库连接检查，已整合连接管理，支持按来源查看[媒体库输出与绑定](library-materialization.md#多目标-strm-输出)及选择本地目录。[重构计划](usability-roadmap.md)已完成[第六阶段本地验收](validation/nas-single-image.md#第六阶段本地验收)，真机待测。Beta 3 已完成安装与首次使用、收件箱分组调整、跨输出影片追踪三个本地阶段，后续按 [功能差距与验收](usability-roadmap.md#beta-3-功能差距与验收)推进 |
+| 易用性 | [单镜像安装与首次引导](nas-install.md)已支持一次性设密、NAS 地址确认和媒体库连接检查，已整合连接管理，支持按来源查看[媒体库输出与绑定](library-materialization.md#多目标-strm-输出)及选择本地目录。[重构计划](usability-roadmap.md)已完成[第六阶段本地验收](validation/nas-single-image.md#第六阶段本地验收)，真机待测。Beta 3 本地交付范围见下文，后续按 [功能差距与验收](usability-roadmap.md#beta-3-功能差距与验收)推进 |
 | 源码 | Rust 工作区和 Web 包统一为 `0.5.0-beta.2`。新增 [STRM 解析端口配置](nas-install.md)、[建库与绑定引导](media-integration.md#创建与绑定媒体库)、[首页首扫与刷库诊断](playback-diagnostics.md#首页首次扫描与刷库)及[收件箱目录对比](inbox-organizer.md#从规则到人工核对)。尚未切换现有实例 |
 | 最近记录的本地运行实例 | [AI 兼容修复 `09b7069`](validation/organizer-ai-compatibility-2026-12-12.md)，切换时保留 17 条媒体登记和 17 个文件 |
 | 最近记录的公开版本 | [v0.4.0-rc.8](history/releases/release-0.4.0-rc.8.md)，旧安装和升级指南仅适用于对应版本 |
@@ -30,7 +30,7 @@
 - **媒体库**　已提交按网盘文件 ID 核对同来源其他输出，并跳转到对应文件详情。3 项定向回归通过。
 - **诊断**　[自检报告](playback-diagnostics.md)已通过 Chromium 实际下载及 JSON 字段校验。
 - **通知**　[整理异常通知](admin-policies.md#整理异常通知)已关联整理、同步和入库结果。执行详情显示最近投递结果与重试时间，已用 PostgreSQL 18 和离线接收端验证。真实接收端待测。
-- **未完成**　升级与备份向导仍待开发。真实 NAS、真实账号和自动删除保持待测或关闭。
+- **维护**　[单镜像升级与备份](nas-maintenance.md)支持本地版本比较和离线步骤下载，已完成[同镜像隔离恢复](validation/nas-single-image.md#单镜像冷备份恢复)。跨版本升级及真实 NAS 仍待验收。
 
 ## 下一步
 

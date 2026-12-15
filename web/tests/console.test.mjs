@@ -3400,3 +3400,42 @@ test("diagnostic report offers a redacted JSON export", async t => {
   assert.equal(new Date(payload.exported_at).toISOString(),payload.exported_at);
   assert.equal(await page.getByText(/不包含令牌、Cookie、完整请求或本地绝对路径/).count(), 1);
 });
+
+test("NAS maintenance compares versions and exports offline instructions without mutations", async t => {
+  const writes=[];
+  const page=await consolePage(t,{viewport:{width:390,height:844},handle(req){
+    if(req.method()!=="GET") writes.push(req.method());
+  }});
+  await go(page,"settings/reference");
+  await page.getByText("当前版本 · 0.5.0-beta.2").waitFor();
+  await page.getByRole("button",{name:"版本升级"}).click();
+  const target=page.getByLabel("目标版本");
+  const button=page.getByRole("button",{name:"下载离线步骤"});
+  for (const value of ["0.4.0","0.5.0-beta.2","unknown"]) {
+    await target.fill(value);
+    assert.equal(await button.isDisabled(),true);
+  }
+  await target.fill("0.5.0-beta.10");
+  const [download]=await Promise.all([page.waitForEvent("download"),button.click()]);
+  const steps=await readFile(await download.path(),"utf8");
+  assert.ok(steps.indexOf("nas_backup.py verify") > 0 && steps.indexOf("nas_backup.py verify") < steps.indexOf("docker compose pull"));
+  assert.ok(!steps.includes("down -v"));
+  await page.getByRole("button",{name:"隔离恢复"}).click();
+  await page.getByText(/nas_backup.py restore/).waitFor();
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+  assert.deepEqual(writes,[]);
+});
+
+test("NAS maintenance blocks upgrades during recovery while keeping backup available", async t => {
+  const page = await consolePage(t, {extra:{
+    "/api/v1/overview":{recovery:{held:true, epoch:"018f1c72-0000-7000-8000-000000000001"}},
+  }});
+  await go(page,"settings/reference");
+  await page.getByRole("button",{name:"版本升级"}).click();
+  await page.getByLabel("目标版本").fill("0.5.0");
+  await page.getByText(/恢复保护中，请先在首页核验恢复状态/).waitFor();
+  const download = page.getByRole("button",{name:"下载离线步骤"});
+  assert.equal(await download.isDisabled(),true);
+  await page.getByRole("button",{name:"停服备份",exact:true}).click();
+  assert.equal(await download.isEnabled(),true);
+});

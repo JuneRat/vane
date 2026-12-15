@@ -1,3 +1,4 @@
+import { NasMaintenance } from "./settings/NasMaintenance";
 import { NasSettings } from "./settings/NasSettings";
 import { ResourceSection } from "./settings/ResourceSettings";
 import { useState } from "react";
@@ -175,7 +176,10 @@ export function SettingsPage() {
             </Card>}
           </>
         ) : (
-          <Reference />
+          <div className="space-y-5">
+            <NasMaintenance version={overview?.health.version} held={overview?.recovery?.held} />
+            <Reference />
+          </div>
         )}
       </div>
     </div>
@@ -308,13 +312,13 @@ function Reference() {
     ],
     [
       "停写备份",
-      <>先停止所有写入者，准备与数据库配套的独立 /data 快照，保持停写至备份结束。以下示例适用于文件密钥，使用环境密钥或口令时请改用 env 或 passphrase 并另存密钥材料。
+      <>仅适用于独立 PostgreSQL 服务。先停止所有写入者，准备与数据库配套的独立 /data 快照，保持停写至备份结束。以下示例适用于文件密钥，使用环境密钥或口令时请改用 env 或 passphrase 并另存密钥材料。
         <code className="mt-2 block font-mono text-ink">python3 deploy/backup.py create /私有备份目录 --data-snapshot /独立快照目录 --key-mode file</code>
       </>,
     ],
     [
       "隔离恢复演练",
-      <>使用与备份配套的固定镜像。演练只核验数据，实际恢复还需要新的还原身份和写入准入核验。
+      <>仅适用于独立 PostgreSQL 服务。使用与备份配套的固定镜像。演练只核验数据，实际恢复还需要新的还原身份和写入准入核验。
         <code className="mt-2 block font-mono text-ink">python3 deploy/backup.py drill /备份包目录 --image 固定镜像ID</code>
       </>,
     ],
