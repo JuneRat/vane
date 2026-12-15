@@ -117,6 +117,7 @@ class DeploymentBundleTests(unittest.TestCase):
                 self.assertFalse(any(Path(n).name in (".env", "Dockerfile", "Cargo.toml", "master.key") for n in names))
                 self.assertTrue(all(not n.startswith("/") and ".." not in Path(n).parts for n in names))
                 self.assertIn("vane-deploy/docs/deploy-images.md", names)
+                self.assertIn("vane-deploy/deploy/nas_backup.py", names)
                 for example in ("inbox-organizer-release.compose.yml", "inbox-organizer-write-window.compose.yml",
                                 "inbox-organizer-numeric-pipeline.json"):
                     name = "vane-deploy/docs/examples/" + example

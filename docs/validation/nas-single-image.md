@@ -40,3 +40,9 @@
 - 配套 Compose 固定使用 `ghcr.io/junerat/vane@sha256:02e9d467a3c738a8b94d2c4411a3dc71d86cc5bf646d02916c5f5949bb237319`
 - 部署包与 Compose 的 SHA-256 校验、`docker compose config --quiet` 均通过。匿名查询清单确认两种架构，macOS OrbStack 按摘要匿名拉取 ARM64 镜像，核对修订号与构建提交一致。
 - 仅供[独立项目全新安装](../nas-install.md#单文件-compose)。NAS 真机与真实网盘播放待验收。
+
+## 单镜像冷备份恢复
+
+2026-12-15，macOS OrbStack，ARM64 本地镜像 vane:local-organizer-notice，PostgreSQL 18，断网临时项目。首次恢复时原绑定目录的访问权限未在命名卷中复现，服务因 Movies 不可写退出。仅在恢复副本修正 Movies 和 TV 顶层目录权限后，部署测试 100 项通过。
+
+运行中拒绝备份，镜像 ID 不同拒绝恢复。停服快照还原到三个新卷后容器健康，数据库探针返回 42，媒体样本内容一致，恢复保护处于 held 且 epoch 与 restore-id 一致。原项目重启后原密码可用且未进入恢复保护。未使用真实网盘、生产卷或跨版本数据库。

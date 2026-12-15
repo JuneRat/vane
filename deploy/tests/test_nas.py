@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+from deploy import nas_backup
 import unittest
 import uuid
 
@@ -94,6 +95,44 @@ class NasInstall(unittest.TestCase):
             else:
                 self.assertEqual(login(credentials), 200)
                 self.assertEqual(sql("SELECT answer FROM restart_probe"), "42")
+
+        container = self.compose("ps", "-q", "vane").strip()
+        snapshot = self.root / "cold"
+        restored = self.root / "restored"
+        with self.assertRaises(ValueError):
+            nas_backup.create(container, snapshot)
+        (self.root / "media" / "probe.strm").write_text("fixture")
+        self.compose("stop", "vane")
+        nas_backup.create(container, snapshot)
+        image = json.loads((snapshot / "manifest.json").read_text())["image"]
+        with self.assertRaises(ValueError):
+            nas_backup.restore(snapshot, "sha256:" + "0"*64, restored)
+        self.assertFalse(restored.exists())
+
+        def clean_restore():
+            if (restored / "compose.yaml").exists():
+                nas_backup.docker("compose", "-f", str(restored / "compose.yaml"), "down", env=self.env)
+            if (restored / "restore-id").exists():
+                label = "label=vane.restore=" + (restored / "restore-id").read_text().strip()
+                for volume in nas_backup.docker("volume", "ls", "-q", "--filter", label).splitlines():
+                    nas_backup.docker("volume", "rm", volume)
+        self.addCleanup(clean_restore)
+        nas_backup.restore(snapshot, image, restored)
+        def isolated(*args):
+            return nas_backup.docker("compose", "-f", str(restored / "compose.yaml"), *args, env=self.env)
+        try:
+            isolated("up", "-d", "--pull", "never", "--wait", "--wait-timeout", "80")
+        except subprocess.CalledProcessError:
+            print(isolated("logs", "vane"))
+            raise
+        self.assertEqual(isolated("exec", "-T", "vane", "cat", "/media/probe.strm"), "fixture")
+        self.assertEqual(isolated("exec", "-T", "-u", "postgres", "vane", "psql", "-XAt", "-d", "vane",
+                                  "-c", "SELECT answer FROM restart_probe; SELECT epoch FROM recovery_admission WHERE held"),
+                         "42\n" + (restored / "restore-id").read_text().strip())
+        isolated("stop")
+        self.compose("start", "--wait", "vane")
+        self.assertEqual(login(credentials), 200)
+        self.assertEqual(sql("SELECT count(*) FROM recovery_admission WHERE held"), "0")
 
         sql("UPDATE _sqlx_migrations SET checksum='invalid'")
         self.compose("restart", "vane")
