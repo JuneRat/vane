@@ -1,0 +1,26 @@
+# 全新安装。仅限可信局域网，登录后先确认 NAS 地址。
+services:
+  vane:
+    image: ghcr.io/junerat/vane@sha256:02e9d467a3c738a8b94d2c4411a3dc71d86cc5bf646d02916c5f5949bb237319
+    user: "0:0"
+    command: ["nas"]
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 90s
+    # 19797 用于客户端播放，19799 用于管理。修改 19798 左侧端口时同步修改 Web 中的 STRM 解析端口。
+    ports:
+      - "${VANE_BIND_ADDR:-0.0.0.0}:19797:19797"
+      - "${VANE_BIND_ADDR:-0.0.0.0}:19798:19798"
+      - "${VANE_BIND_ADDR:-0.0.0.0}:19799:19799"
+    volumes:
+      - ./media:/media
+      - data:/data
+      - database:/var/lib/postgresql
+    environment:
+      VANE_SETUP_CODE: ${VANE_SETUP_CODE:?请设置至少16位随机初始化码}
+      # 仅授予部署许可，首次写入还需在收件箱确认。
+      VANE_ORGANIZER_WRITE_ENABLED: "${VANE_ORGANIZER_WRITE_ENABLED:-false}"
+      TZ: Asia/Shanghai
+volumes:
+  data: {}
+  database: {}

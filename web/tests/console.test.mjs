@@ -3270,3 +3270,31 @@ test("organizer directory comparison reflects selection without issuing a write"
   assert.equal(await page.getByRole("button",{name:"执行选中整理（1）"}).isDisabled(),true);
   assert.deepEqual(writes,[]);
 });
+
+test("first scan resumes with mapped paths and scoped diagnostics after reload", async t => {
+  const page = await consolePage(t, {viewport:{width:390,height:844}, extra:{
+    "/api/v1/sync-tasks":[task("b","电影",{has_records:false})],
+    "/api/v1/media-servers":[server("srv-1","客厅",{path_prefix_map:[{container:"/tv/vane",host:"/media"}]})],
+  }});
+  const guide = page.getByLabel("初始化向导");
+  await guide.getByText("/tv/vane/b",{exact:true}).waitFor();
+  await page.reload();
+  await guide.getByText("/tv/vane/b",{exact:true}).waitFor();
+  assert.equal(await guide.getByRole("link",{name:"检查目录与连接"}).getAttribute("href"),
+    "#/settings/diagnostics?task_id=b&media_server_id=srv-1");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+});
+
+test("first scan distinguishes disabled servers and mismatched directory prefixes", async t => {
+  const s = server("srv-1","客厅",{enabled:false,path_prefix_map:[{container:"/tv",host:"/med"}]});
+  const page = await consolePage(t, {extra:{
+    "/api/v1/sync-tasks":[task("b","电影",{has_records:false})],
+    "/api/v1/media-servers":[s],
+  }});
+  const guide = page.getByLabel("初始化向导");
+  await guide.getByText("媒体服务器已停用").waitFor();
+  s.enabled = true;
+  await page.reload();
+  await guide.getByText("未找到匹配的路径映射").waitFor();
+  assert.equal(await guide.getByRole("link",{name:"核对映射"}).getAttribute("href"),"#/media/servers/srv-1");
+});

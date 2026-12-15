@@ -1,3 +1,4 @@
+import { mappedRoots } from "../../lib/mappedRoots";
 import { useState } from "react";
 import { date, type MediaRefreshPage } from "../../api";
 import { useConsole, usePageAction } from "../../lib/console";
@@ -32,7 +33,9 @@ export function InitializationChecklist({
   // task with the scan history of another, or restart for each new task.
   const enabled = tasks.filter(t => !t.retired_at && t.enabled &&
     accounts.some(a => a.id === t.account_id && a.status === "ACTIVE"));
-  const ready = servers.filter(s => s.enabled && (!nas.strict || s.resolver_host || s.resolver_allow_cidrs?.length));
+  const liveTasks = tasks.filter(t => !t.retired_at);
+  const enabledServers = servers.filter(s => s.enabled);
+  const ready = enabledServers.filter(s => !nas.strict || s.resolver_host || s.resolver_allow_cidrs?.length);
   const matches = (t: Task) => ready.filter(s => t.summary?.bound_servers?.some(b => b.id === s.id) || (!t.summary?.bound_servers && s.bound_tasks?.includes(t.id)));
   const bound = enabled.filter(t => matches(t).length > 0);
   const task = bound.find(t => t.has_records) ?? bound[0] ?? enabled[0];
@@ -53,18 +56,20 @@ export function InitializationChecklist({
     },
     {
       label: "媒体服务器", done: ready.length > 0,
-      title: servers.length ? "检查媒体服务器" : "连接 Emby 或 Jellyfin",
-      hint: servers.length && nas.strict ? "检查媒体服务器是否启用，并配置内部解析 Host 或允许的来源地址。" : "测试连接、读取媒体库，再确认路径映射与播放入口。",
+      title: !servers.length ? "连接 Emby 或 Jellyfin" : enabledServers.length ? "检查媒体服务器" : "媒体服务器已停用",
+      hint: servers.length && !enabledServers.length ? "请启用用于首次入库的服务器，再测试连接。" : enabledServers.length && nas.strict ? "检查媒体服务器是否启用，并配置内部解析 Host 或允许的来源地址。" : "测试连接、读取媒体库，再确认路径映射与播放入口。",
       path: servers.length ? "media/servers" : "media/servers/new?from=setup",
       action: servers.length ? "查看服务器" : "添加媒体服务器",
     },
     {
       label: "媒体库", done: !!bound.length,
-      title: task ? `为「${task.name}」绑定媒体服务器` : tasks.length ? "检查媒体库" : "选择要入库的目录",
-      hint: task ? "在媒体库设置中选择对应的服务器并保存绑定。" : "选择网盘来源和本地 STRM 输出目录。建议先用一个小目录测试。",
-      path: task ? `tasks/${task.id}/media` : tasks.length ? "tasks"
+      title: task ? `为「${task.name}」绑定媒体服务器` : liveTasks.length ? "检查媒体库" : "选择要入库的目录",
+      hint: task ? "在媒体库设置中选择对应的服务器并保存绑定。" : liveTasks.length
+        ? liveTasks.some(t => t.enabled) ? "已启用的媒体库缺少有效的网盘授权，请检查对应账号。" : "媒体库已停用，请先启用要扫描的媒体库。"
+        : "选择网盘来源和本地 STRM 输出目录。建议先用一个小目录测试。",
+      path: task ? `tasks/${task.id}/media` : liveTasks.length ? "tasks"
         : active.length === 1 ? `tasks/new?account_id=${encodeURIComponent(active[0].id)}` : "tasks/new",
-      action: task ? "绑定媒体库" : tasks.length ? "查看任务" : "新建媒体库",
+      action: task ? "绑定媒体库" : liveTasks.length ? "查看任务" : "新建媒体库",
     },
     {
       label: "首次入库", done: !!task?.has_records && !!bound.length,
@@ -88,6 +93,7 @@ export function InitializationChecklist({
         {next === steps[4] && !run && <FirstScan key={task.id} task={task} />}
         <ButtonLink variant={next === steps[4] && !run ? "ghost" : "primary"} href={href(next.path)}>{next.action}<ArrowRight size={15} /></ButtonLink>
       </div>
+      {next === steps[4] && !run && <ScanChecks task={task} targets={matches(task)} />}
       <ol className="grid grid-cols-2 gap-3 border-t border-line px-5 py-4 md:grid-cols-5">
         {steps.map((step, i) => (
           <li key={step.label} aria-current={step === next ? "step" : undefined}
@@ -100,6 +106,23 @@ export function InitializationChecklist({
       </ol>
     </section>
   );
+}
+
+function ScanChecks({ task, targets }: { task: Task; targets: Server[] }) {
+  return <div className="space-y-2 border-t border-line px-5 py-4 text-sm wrap-anywhere">
+    <p>网盘来源 <code>{task.remote_root_path}</code> → Vane 输出 <code>{task.local_root}</code></p>
+    {targets.map(server => {
+      const paths = mappedRoots(server, task.local_root);
+      return <div key={server.id} className="flex flex-wrap items-center gap-2">
+        <strong>{server.name}</strong>
+        {paths.length === 1 ? <span>预计读取 <code>{paths[0]}</code></span> :
+          <span className="text-warn">{paths.length ? "存在多个候选目录，请核对挂载" : "未找到匹配的路径映射"}</span>}
+        <a href={href("media/servers/" + server.id)}>核对映射</a>
+        <a href={href("settings/diagnostics", { task_id: task.id, media_server_id: server.id })}>检查目录与连接</a>
+      </div>;
+    })}
+    <p className="text-xs text-muted">以上路径按配置推算。请确认两端挂载同一目录。运行自检会创建并清理临时文件，播放检查需要已入库样本。</p>
+  </div>;
 }
 
 function FirstScan({task}: {task: Task}) {

@@ -4,6 +4,12 @@
 
 **当前源码为 `0.5.0-beta.2`，已发布[双架构候选镜像](docs/validation/nas-single-image.md#beta-2-ghcr-候选发布)，尚未发布版本标签。** 最近记录的公开版本为 [v0.4.0-rc.8](docs/history/releases/release-0.4.0-rc.8.md)。两者的数据库不兼容，请勿将开发版直接连接到 0.4 数据库。
 
+## NAS 快速安装
+
+1. 在可信局域网创建独立的空项目，下载 [Beta 2 候选版 compose.yaml](deploy/nas/beta2/compose.yaml)。已固定 AMD64 和 ARM64 镜像摘要，无需本地构建。
+2. 在 Compose 项目环境变量中设置 `VANE_SETUP_CODE`，使用至少 16 位随机字母数字。确认 19797、19798、19799 空闲后启动项目，命令行可在项目目录运行 `docker compose up -d`。
+3. 等服务健康后访问 `http://NAS_IP:19799`，输入初始化码并设置管理密码。按首页提示确认 NAS 地址，让 Jellyfin 或 Emby 也能读取项目的 `media` 目录。
+
 ## 从哪里开始
 
 - **NAS 全新安装**　按[NAS 安装指南](docs/nas-install.md)使用单文件 Compose，连接已有 Jellyfin 或 Emby。
@@ -12,8 +18,8 @@
 
 ## 开发版使用流程
 
-1. 在「网盘账号 → 驱动配置」填写已获批的 115 App ID，扫码授权账号。配置任务根目录，并让媒体服务器能读取 Vane 的本地产物目录。
-2. 在「媒体与播放」添加 Emby 或 Jellyfin。在「同步任务」新建任务并绑定媒体服务器，先选小目录手动入库，检查生成的 STRM、附属文件和媒体库发现结果。
+1. 在「连接管理 → 驱动配置」填写已获批的 115 App ID，扫码授权账号。配置任务根目录，并让媒体服务器能读取 Vane 的本地产物目录。
+2. 在「媒体与播放」添加 Emby 或 Jellyfin。在「媒体库」新建媒体库并绑定媒体服务器，先选小目录手动入库，检查生成的 STRM、附属文件和媒体库发现结果。
 3. 用真实客户端验证 Direct Play 和转码回源。使用多个 proxy 时，分别核对[节点授权](docs/proxy-grants.md)。
 4. 按需配置[收件箱整理](docs/inbox-organizer.md)，先预演规则和目标路径。[AI 命名](docs/organizer-ai-naming.md)可选，保存配置不会自动调用模型。
 

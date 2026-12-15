@@ -1,3 +1,4 @@
+import { mappedRoots } from "../../lib/mappedRoots";
 import { Select, Switch } from "../../components/ui/FormControls";
 import { href } from "../../lib/router";
 import type { Task, Server, Binding, Library } from "../../api";
@@ -119,24 +120,6 @@ export function BindingFields({ servers, bindings, onChange, call, localRoot }: 
       );
     })}
   </div>;
-}
-
-// Check the reverse suggestion against the proxy's longest container prefix.
-function mappedRoots(server: Server, root: string) {
-  const trim = (path: string) => path.replace(/\/+$/, "");
-  const under = (path: string, prefix: string) => path === prefix || path.startsWith(prefix + "/");
-  const mappings = server.path_prefix_map.map(m => ({from:trim(m.container), to:trim(m.host)}))
-    .sort((a,b) => b.from.length - a.from.length);
-  const paths = new Set<string>();
-  const output = trim(root);
-  for (const {from,to} of mappings) {
-    if (!under(output,to)) continue;
-    const candidate = from + output.slice(to.length);
-    const match = mappings.find(m => under(candidate,m.from));
-    if (match && match.to + candidate.slice(match.from.length) === output)
-      paths.add(candidate || "/");
-  }
-  return [...paths];
 }
 
 function LibraryPicker({ server, binding, call, localRoot, onSelect }: {
