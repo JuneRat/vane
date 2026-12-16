@@ -257,6 +257,7 @@ export function CombinedAuthFlow({
         <p className="text-xs text-muted">正在读取 115 驱动 App ID 配置…</p>
       ) : (
         <Open115AppIdInline
+          key={invalidAppId ? session.session_id : "configured"}
           value={settings.data}
           call={call}
           mode="auth-guard"

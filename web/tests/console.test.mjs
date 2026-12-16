@@ -3523,3 +3523,33 @@ test("download draft survives a version change only within the same account", as
   await open.click();
   assert.equal(await field.inputValue(), "");
 });
+
+test("invalid App ID opens the inline editor and permits a fresh QR session", async (t) => {
+  let app_id = "123";
+  let starts = 0;
+  const page = await consolePage(t, {handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (path.endsWith("/settings/115")) {
+      if (req.method() === "PUT") app_id = req.postDataJSON().app_id;
+      return {json: {app_id, source:"database"}};
+    }
+    if (path.endsWith("/combined-auth"))
+      return {json: {session_id: String(++starts), state:"pending"}};
+    if (path.endsWith("/combined-auth/1"))
+      return {json: {session_id:"1", state:"failed", error_code:"app_id_invalid"}};
+    if (path.endsWith("/combined-auth/2"))
+      return {json: {session_id:"2", state:"pending"}};
+  }});
+  await go(page, "storage/sources");
+  await page.getByRole("button", {name:"添加网盘账号"}).click();
+  await page.getByLabel("账号名称").fill("测试账号");
+  await page.getByText("123", {exact:true}).waitFor();
+  await page.getByRole("button", {name:"生成授权二维码"}).click();
+  await page.getByLabel("115 App ID").fill("456");
+  await page.getByRole("button", {name:"保存 App ID"}).click();
+  await page.getByText("456", {exact:true}).waitFor();
+  await page.getByRole("button", {name:"重新生成二维码"}).click();
+  await page.getByText("请使用 115 手机端扫码并确认").waitFor();
+  assert.equal(starts, 2);
+  assert.equal(app_id, "456");
+});
