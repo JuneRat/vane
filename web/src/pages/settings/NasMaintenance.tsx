@@ -13,9 +13,13 @@ const backup = [
 const restore = [
   "准备原版本镜像和可信备份。将 bundle 设为备份目录，image 设为原镜像 ID。先在新临时库中演练。",
   'python3 deploy/backup.py drill "$bundle" --image "$image"',
-  "实际恢复请使用新项目、独立空库和新卷。按维护文档还原数据库、data 和 media，重新授予运行权限。保持业务停服。",
-  "docker compose run --rm --no-deps vane verify-restore\ndocker compose run --rm --no-deps vane prepare-recovery",
-  "确认恢复保护已生效，再启动新项目。核验恢复状态、旧任务和真实文件后再决定是否开放写入。",
+  "停止所有 core/all 和应用进程。使用新项目、隔离网络、专用空库和新卷，核对数据库目标。还原 data 和 media 副本，保留路径与权限。切勿挂载原卷。以下在新项目目录执行。",
+  "仅选对应模板的一条还原命令。默认模板先启动新项目的 postgres 并等待健康，再执行：\ndocker compose exec -T postgres pg_restore --single-transaction --no-owner --no-acl -U vane -d vane < \"$bundle/vane.dump\"",
+  "仅外部数据库模板使用此替代命令：\ndocker compose run --rm --no-deps -T pgtools pg_restore --single-transaction --no-owner --no-acl < \"$bundle/vane.dump\"",
+  "docker compose run --rm --no-deps migrate\ndocker compose run --rm --no-deps vane verify-restore",
+  "为本次还原生成并保存新的非零 UUID，赋给当前终端的 RESTORE_ID。即使备份已有恢复保护也需新 ID。回执丢失只用同一个 ID 重试下一条命令。",
+  'docker compose run --rm --no-deps vane prepare-recovery --restore-id "${RESTORE_ID:?请先设置并保存本次还原的 UUID}"',
+  "确认恢复保护生效且返回代次与保存的 UUID 一致，再启动隔离副本。核验旧工作、绑定、真实文件和凭据，处理阻断项并复核后由管理员显式开放写入。",
 ];
 
 function versionParts(value: string) {

@@ -3422,7 +3422,17 @@ test("NAS maintenance compares versions and exports offline instructions without
   assert.ok(steps.includes("--external") && !steps.includes("nas_backup.py"));
   assert.ok(!steps.includes("down -v"));
   await page.getByRole("button",{name:"隔离恢复"}).click();
-  await page.getByText(/vane prepare-recovery/).waitFor();
+  const [restore] = await Promise.all([page.waitForEvent("download"),button.click()]);
+  const guide = await readFile(await restore.path(), "utf8");
+  const commands = ["postgres pg_restore", "pgtools pg_restore", "no-deps migrate", "vane verify-restore", "vane prepare-recovery --restore-id"];
+  let previous = -1;
+  for (const command of commands) {
+    const index = guide.indexOf(command);
+    assert.ok(index > previous, command);
+    previous = index;
+  }
+  assert.ok(guide.includes('${RESTORE_ID:?'));
+  assert.match(guide, /同一个 ID/);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   assert.deepEqual(writes,[]);
 });

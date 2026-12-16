@@ -29,6 +29,8 @@ python3 deploy/backup.py drill "$bundle" --image "$image"
 
 ## 隔离恢复
 
+停服前可在本地源码版「系统设置 → 运维与备份参考 → 隔离恢复」下载离线步骤。默认库和外部库的还原命令只执行对应的一条。
+
 使用可信的配套备份和原版本镜像，先运行上述 drill。实际恢复须新建独立项目、网络、空库和卷。保持原实例和新项目业务停服，核对数据库目标，尤其不能让外部模板指向原库。还原媒体副本和数据卷内容，保留文件权限和相对路径，确保 UID 10001 能访问。不要将原库、原媒体挂载或原数据卷交给恢复副本。
 
 默认部署只启动新项目的 postgres，待其健康后执行下列还原命令。外部模式跳过启动数据库，第一行改用 `docker compose run --rm --no-deps -T pgtools pg_restore --single-transaction --no-owner --no-acl < "$bundle/vane.dump"`。所有命令均在新项目目录执行。
