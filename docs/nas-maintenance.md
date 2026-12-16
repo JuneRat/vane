@@ -33,11 +33,13 @@ python3 deploy/backup.py drill "$bundle" --image "$image"
 
 默认部署只启动新项目的 postgres，待其健康后执行下列还原命令。外部模式跳过启动数据库，第一行改用 `docker compose run --rm --no-deps -T pgtools pg_restore --single-transaction --no-owner --no-acl < "$bundle/vane.dump"`。所有命令均在新项目目录执行。
 
+按[恢复顺序](recovery-admission.md#恢复顺序)为本次还原预先生成并保存一个全新的非零 UUID，将其赋给当前终端的 `RESTORE_ID`。即使备份中已有恢复保护，也需要新 ID。若最后一步回执丢失，只用同一个 ID 重试最后一步。
+
 ```sh
 docker compose exec -T postgres pg_restore --single-transaction --no-owner --no-acl -U vane -d vane < "$bundle/vane.dump"
 docker compose run --rm --no-deps migrate
 docker compose run --rm --no-deps vane verify-restore
-docker compose run --rm --no-deps vane prepare-recovery
+docker compose run --rm --no-deps vane prepare-recovery --restore-id "${RESTORE_ID:?请先设置并保存本次还原的 UUID}"
 ```
 
-保留新 restore-id。确认保护已启用后再启动隔离副本，核验原密码、绑定及真实文件。按[恢复顺序](recovery-admission.md#恢复顺序)决定何时重新开放写入。数据库回退无法撤销网盘操作。
+核对返回的恢复代次与保存的 UUID 一致，确认保护已启用后再启动隔离副本，核验原密码、绑定及真实文件。按[恢复顺序](recovery-admission.md#恢复顺序)决定何时重新开放写入。数据库回退无法撤销网盘操作。
