@@ -3573,3 +3573,35 @@ test("collapsed regex validation reveals and focuses the first missing field", a
   await field.waitFor();
   assert.equal(await field.evaluate(el => el === document.activeElement), true);
 });
+
+test("diagnostic configuration failures allow retry", async (t) => {
+  let fail = "";
+  const page = await consolePage(t, {handle(req) {
+    if (fail && req.url().endsWith(fail)) return {status:503,json:{}};
+  }});
+  fail = "/sync-tasks";
+  await go(page,"settings/diagnostics");
+  const retry = page.getByRole("button",{name:"重新读取配置"});
+  await retry.waitFor();
+  fail = "/media-servers";
+  await retry.click();
+  await page.getByText(/媒体服务器读取失败/).waitFor();
+  fail = "";
+  await retry.click();
+  await page.getByRole("heading",{name:"部署与播放自检"}).waitFor();
+});
+
+test("stale NAS draft can be discarded without leaving settings", async (t) => {
+  const nas = {ip:"192.168.1.10",version:"1",base:"http://nas:19798"};
+  const page = await consolePage(t,{extra:{"/api/v1/settings/nas":nas}});
+  await go(page,"settings/nas");
+  const ip = page.getByLabel("NAS IP");
+  await ip.fill("192.168.1.20");
+  Object.assign(nas,{ip:"192.168.1.30",version:"2"});
+  await page.getByLabel("刷新数据").click();
+  await page.getByText(/地址已更新/).waitFor();
+  assert.equal(await ip.inputValue(),"192.168.1.20");
+  assert.equal(await page.getByText("保存 NAS 地址").isDisabled(),true);
+  await page.getByRole("button",{name:"放弃草稿并使用最新地址"}).click();
+  assert.equal(await ip.inputValue(),nas.ip);
+});

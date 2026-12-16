@@ -115,7 +115,16 @@ export function SettingsPage() {
         ) : tab === "retention" ? (
           <RetentionSection />
         ) : tab === "diagnostics" ? (
-          tasks.data && servers.data ? (
+          tasks.error || servers.error ? (
+            <div role="alert" className="space-y-3 text-sm text-warn">
+              {tasks.error && <p>同步任务读取失败，请检查服务状态。</p>}
+              {servers.error && <p>媒体服务器读取失败，请检查服务状态。</p>}
+              <Button disabled={tasks.loading || servers.loading} onClick={() => {
+                void tasks.reload();
+                void servers.reload();
+              }}>重新读取配置</Button>
+            </div>
+          ) : tasks.data && servers.data ? (
             <Diagnostics
               key={route.query.toString()}
               call={call}

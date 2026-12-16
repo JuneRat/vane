@@ -47,7 +47,11 @@ export function NasSettings() {
       <p className="text-sm text-muted">填写 Docker 映射到容器 19798 的宿主端口。例如 39798:19798 填 39798。保存不会修改 Docker 配置。</p>
       <p className="text-sm text-secondary wrap-anywhere">当前解析地址 {data.base}</p>
       <p className="text-sm text-muted">已有 STRM 不会自动改写。修改地址后请核对媒体服务器的内部解析 Host。</p>
-      {stale && <p role="alert">地址已更新，请重新加载后编辑。</p>}
+      {stale && <p role="alert">地址已更新，当前草稿无法直接保存。
+        <Button type="button" variant="secondary" disabled={busy || !!error} onClick={() => setDraft(null)}>
+          放弃草稿并使用最新地址
+        </Button>
+      </p>}
       <Button type="submit" disabled={busy || !!stale || !ip.trim() || !port || (ip.trim() === data.ip && Number(port) === savedPort)}>保存 NAS 地址</Button>
     </form>}
   </Card>;

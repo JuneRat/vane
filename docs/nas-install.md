@@ -53,6 +53,8 @@ Beta 4 候选版全新部署。请使用新的 Compose 项目名、空媒体目�
 
 ### NAS 地址设置
 
+本地源码版在编辑期间检测到地址版本已变化时保留草稿并阻止覆盖，点击「放弃草稿并使用最新地址」后可按最新配置编辑。
+
 管理员通过 `GET /api/v1/settings/nas` 读取 ip、resolver_port、version、当前 base、严格隔离状态 strict、播放监听端口 proxy_port 和受管视频数 managed_videos。PUT 提交 ip、resolver_port（1 到 65535，省略时沿用当前值，首次默认 19798）和所读 version（首次为 null），变更 IP 或端口且有受管视频时需额外确认并提交 confirmed_videos，数量或版本冲突返回 409。设置持久化到 application_settings，覆盖启动解析地址，通过路由快照更新同步和播放。未设置时沿用启动配置，单文件模板默认为容器内地址 `http://vane:19798`。跨网络部署务必先保存 NAS IP。
 
 新生成的 STRM 使用 `http://所填IP:所填解析端口`。旧地址作为历史别名保留，最多 32 项。保存不会改写已有文件，也不会自动修改媒体服务器的隔离规则。换 IP 后请核对内部解析 Host 和历史文件的实际可达性。
