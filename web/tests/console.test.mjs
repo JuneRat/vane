@@ -3605,3 +3605,31 @@ test("stale NAS draft can be discarded without leaving settings", async (t) => {
   await page.getByRole("button",{name:"放弃草稿并使用最新地址"}).click();
   assert.equal(await ip.inputValue(),nas.ip);
 });
+
+test("server editor detects peer host conflicts and probes only an explicit draft key", async (t) => {
+  const current = server("srv-1","主实例",{resolver_host:"one.local"});
+  const other = server("srv-2","副实例",{resolver_host:"two.local"});
+  const probes = [];
+  const page = await consolePage(t,{extra:{
+    "/api/v1/media-servers":[current,other], "/api/v1/media-servers/srv-1":current,
+  },handle(req) {
+    if (req.url().endsWith("/media-servers/test")) {
+      probes.push(req.postDataJSON());
+      return {json:[]};
+    }
+  }});
+  await go(page,"media/servers/srv-1");
+  await page.locator("summary").filter({hasText:"内部解析隔离"}).click();
+  const host = page.getByLabel("内部解析 Host",{exact:true});
+  await host.fill("TWO.local");
+  const conflict = page.getByText(/内部解析 Host 已由「副实例」/);
+  await conflict.waitFor();
+  await host.fill("one.local");
+  await page.getByText(/内部解析 Host 已由/).waitFor({state:"hidden"});
+  const probe = page.getByRole("button",{name:"测试连接并读取媒体库"});
+  assert.equal(await probe.isDisabled(),true);
+  await page.getByPlaceholder("留空沿用当前已加密密钥").fill("test-key");
+  await probe.click();
+  await page.getByText(/认证成功，读取到 0/).waitFor();
+  assert.deepEqual(probes,[{server_kind:"EMBY",upstream_url:current.upstream_url,api_key:"test-key"}]);
+});

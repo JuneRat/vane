@@ -67,7 +67,7 @@ export function ServerEditor({
     [reading, setReading] = useState(false);
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
   const conflict = v.enabled && v.resolver_host.trim() && peers.find(peer =>
-    peer.enabled && peer.resolver_host?.toLowerCase() === v.resolver_host.trim().toLowerCase());
+    peer.id !== server?.id && peer.enabled && peer.resolver_host?.toLowerCase() === v.resolver_host.trim().toLowerCase());
   const dirty = draft.dirty || key.length > 0;
   const keyGuard = useUnsavedChanges(key.length > 0);
   const endpoint = base + "/media-servers" + (server ? "/" + server.id : "");
@@ -256,13 +256,13 @@ export function ServerEditor({
               </Field>
             </FieldGrid>
 
-            <p className="text-xs text-secondary">请到 Jellyfin 或 Emby 控制台的 API 密钥页面创建密钥。上游地址填写原媒体服务器地址。遇到 401 时请核对服务器和密钥，修改后可直接重测。</p>
-            {!server && <Button type="button" variant="secondary" disabled={busy || !v.upstream_url || !key} onClick={() => void act(async () => {
+            <p className="text-xs text-secondary">请到 Jellyfin 或 Emby 控制台的 API 密钥页面创建密钥。上游地址填写原媒体服务器地址。遇到 401 时请核对服务器和密钥，填写新密钥后可测试当前草稿。{server && "留空时，顶部测试按钮只检查已保存的配置。"}</p>
+            <Button type="button" variant="secondary" disabled={busy || reading || !v.upstream_url || !key} onClick={() => void act(async () => {
               setLibraries([]);
               const items = await call<Library[]>("/api/v1/media-servers/test","POST",{server_kind:v.server_kind,upstream_url:v.upstream_url,api_key:key});
               setLibraries(items);
               return `认证成功，读取到 ${items.length} 个媒体库。还需验证客户端试播。`;
-            }, "")}>测试连接并读取媒体库</Button>}
+            }, "")}>测试连接并读取媒体库</Button>
             <div className="rounded-xl border border-line bg-subtle/25 p-3">
               <Switch
                 checked={v.enabled}

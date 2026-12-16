@@ -98,6 +98,11 @@ export function ServersPage({ serverId }: { serverId?: string }) {
     serverId && !creating ? "/api/v1/sync-tasks" : null,
     seconds,
   );
+  const peers = usePollingQuery<Server[]>(
+    call,
+    serverId && !creating ? "/api/v1/media-servers" : null,
+    seconds,
+  );
   const server =
     query.data && !Array.isArray(query.data) ? query.data : undefined;
   const list = Array.isArray(query.data) ? query.data : [];
@@ -113,10 +118,11 @@ export function ServersPage({ serverId }: { serverId?: string }) {
         </p>
       )}
 
+      {peers.error && <p role="alert">无法更新其他服务器信息，解析 Host 冲突检查可能不完整。请刷新数据。</p>}
       {serverId ? (
         creating || server ? (
           <ServerEditor
-            peers={list}
+            peers={peers.data ?? list}
             setup={params.get("from") === "setup"}
             key={serverId}
             server={server}
