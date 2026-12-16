@@ -240,10 +240,7 @@ export function OfflineTasks({
               size="icon"
               aria-label="刷新云下载列表"
               disabled={!active || query.loading}
-              onClick={() => {
-                setUncertain(false);
-                void query.reload();
-              }}
+              onClick={() => void query.reload()}
             >
               <RefreshCw size={14} className={query.loading ? "animate-spin" : ""} />
             </Button>
@@ -477,8 +474,6 @@ export function OfflineTasks({
                             path: t.remote_root_path,
                           });
                           setBrowser(false);
-                          setSubmitted("");
-                          setUncertain(false);
                         }}
                         className={`inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-medium transition-colors ${
                           activeDir
@@ -517,14 +512,13 @@ export function OfflineTasks({
                 value={draft}
                 disabled={busy}
                 placeholder="magnet:?xt=urn:btih:..."
-                onChange={(e) => {
-                  setDraft(e.target.value);
-                  setSubmitted("");
-                  setUncertain(false);
-                }}
+                onChange={(e) => setDraft(e.target.value)}
               />
             </Field>
 
+            {uncertain && fingerprint === submitted && !error && (
+              <p role="alert">上次提交结果未知，请先核对列表，确认未添加后再允许重提。</p>
+            )}
             {error && (
               <p role="alert" className="rounded-lg border border-danger-line bg-danger-soft px-3 py-2 text-xs text-danger wrap-anywhere">
                 {error}
@@ -545,13 +539,14 @@ export function OfflineTasks({
             )}
 
             <div className="flex items-center justify-end gap-2 pt-1">
-              {uncertain && (
+              {uncertain && fingerprint === submitted && (
                 <Button
                   type="button"
                   variant="secondary"
                   onClick={() => {
                     setSubmitted("");
                     setUncertain(false);
+                    setError("");
                   }}
                 >
                   已核对，允许重提

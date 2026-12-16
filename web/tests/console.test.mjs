@@ -3465,3 +3465,36 @@ test("restored NAS login returns to password after logout or expiry", async (t) 
   await page.reload();
   await page.getByText("使用管理密码登录 Vane。").waitFor();
 });
+
+test("uncertain download still requires explicit review after refresh", async (t) => {
+  let writes = 0;
+  const page = await consolePage(t, {
+    handle(req) {
+      if (!new URL(req.url()).pathname.endsWith("/offline-tasks")) return;
+      if (req.method() === "GET") return { json: offlinePage([], 1) };
+      writes++;
+      return { status: 502, json: { error: { message: "回执丢失" } } };
+    },
+  });
+  await go(page, "storage/downloads");
+  const open = page.getByRole("button", { name: "添加云下载" });
+  await open.click();
+  const modal = page.getByRole("dialog");
+  const submit = modal.getByRole("button", { name: /提交添加/ });
+  await modal.getByRole("button", { name: /电影/ }).click();
+  await modal.getByPlaceholder("magnet:?xt=urn:btih:...").fill("magnet:?xt=urn:btih:abc");
+  await submit.click();
+  const review = modal.getByText("已核对，允许重提");
+  await review.waitFor();
+  await modal.getByText("关闭", {exact:true}).click();
+  await page.getByLabel("刷新云下载列表").click();
+  await open.click();
+  await review.waitFor();
+  await modal.getByRole("button", { name: /电影/ }).click();
+  assert.equal(await submit.isDisabled(), true);
+  assert.equal(writes, 1);
+  await review.click();
+  await submit.click();
+  await review.waitFor();
+  assert.equal(writes, 2);
+});
