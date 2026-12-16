@@ -3553,3 +3553,23 @@ test("invalid App ID opens the inline editor and permits a fresh QR session", as
   assert.equal(starts, 2);
   assert.equal(app_id, "456");
 });
+
+test("collapsed regex validation reveals and focuses the first missing field", async (t) => {
+  const page = await consolePage(t, {
+    extra: { "/api/v1/organizer/rules": { rules: [organizerRule], write_enabled: false } },
+  });
+  await go(page, "storage/organizer");
+  await page.getByRole("button", { name: "编辑", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "编辑收件箱规则" });
+  const outer = editor.locator("summary").filter({hasText:"自定义改名规则"});
+  await outer.click();
+  const step = editor.getByLabel("编辑视频名管道步骤 2", {exact:true});
+  await step.click();
+  const field = editor.getByLabel("视频名管道步骤 2正则", {exact:true});
+  await field.fill("");
+  await step.click();
+  await outer.click();
+  await editor.getByRole("button", {name:"保存规则"}).click();
+  await field.waitFor();
+  assert.equal(await field.evaluate(el => el === document.activeElement), true);
+});

@@ -29,7 +29,14 @@ export function RenamePipelineEditor({ title, folder = false, value, onChange }:
         const replacement = "replacement" in operation ? operation.replacement : "";
         update(index, { operation: kind === "EXTRACT" ? { kind, pattern, replacement } : { kind, pattern, replacement, replace_all: true, require_match: false } });
       };
-      return <details key={index} open={expanded === index} className="min-w-0 rounded-lg border border-line">
+      return <details key={index} open={expanded === index}
+        onInvalidCapture={event => {
+          const step = event.currentTarget;
+          if (step.closest("form")?.querySelector("input:invalid, select:invalid, textarea:invalid") !== event.target) return;
+          step.open = true;
+          setExpanded(index);
+        }}
+        className="min-w-0 rounded-lg border border-line">
         <summary className="cursor-pointer px-3 py-2 text-xs text-secondary" onClick={(e) => { e.preventDefault(); setExpanded(expanded === index ? null : index); }} aria-label={`编辑${label}`}>
           <span className="wrap-anywhere">{index + 1}. {step.name || "未命名步骤"} · {operations[operation.kind]}</span>{!step.enabled && <Badge tone="neutral">已停用</Badge>}
         </summary>
