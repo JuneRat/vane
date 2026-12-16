@@ -189,7 +189,7 @@ export function DownloadsPage() {
           </Card>
 
           <OfflineTasks
-            key={`tasks:${selected.id}:${selected.token_version}:${selected.status}`}
+            key={`tasks:${selected.id}:${selected.status}`}
             account={selected}
             syncTasks={syncTasks}
           />

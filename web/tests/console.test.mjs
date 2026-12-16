@@ -3498,3 +3498,28 @@ test("uncertain download still requires explicit review after refresh", async (t
   await review.waitFor();
   assert.equal(writes, 2);
 });
+
+test("download draft survives a version change only within the same account", async (t) => {
+  const accounts = [account("acct", "主账号"), account("other", "备用账号")];
+  const page = await consolePage(t, {
+    extra: { "/api/v1/accounts": accounts },
+    handle(req) {
+      if (new URL(req.url()).pathname.endsWith("/offline-tasks"))
+        return { json: offlinePage([], 1) };
+    },
+  });
+  await go(page, "storage/downloads");
+  const open = page.getByRole("button", { name: "添加云下载" });
+  await open.click();
+  const field = page.getByPlaceholder("magnet:?xt=urn:btih:...");
+  await field.fill("magnet:?xt=urn:btih:abc");
+  accounts[0].token_version++;
+  accounts[0].name = "已更新账号";
+  await page.evaluate(() => window.dispatchEvent(new Event("vane:refresh")));
+  await page.getByLabel("选择下载账号").locator("option").filter({hasText:"已更新账号"}).waitFor({state:"attached"});
+  assert.equal(await field.inputValue(), "magnet:?xt=urn:btih:abc");
+  await page.getByRole("dialog").getByText("关闭", {exact:true}).click();
+  await page.getByLabel("选择下载账号").selectOption("other");
+  await open.click();
+  assert.equal(await field.inputValue(), "");
+});

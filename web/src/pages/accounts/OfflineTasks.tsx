@@ -73,6 +73,7 @@ export function OfflineTasks({
     call,
     active ? `${path}?page=${page}` : null,
     seconds && auto && !busy ? Math.max(15, seconds) : 0,
+    account.token_version,
   );
   const snapshot = query.data,
     tasks = snapshot?.tasks || [];

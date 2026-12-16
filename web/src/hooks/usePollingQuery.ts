@@ -4,13 +4,15 @@ export function usePollingQuery<T>(
   call: Call,
   path: string | null,
   seconds = 0,
+  revision?: string | number,
 ) {
+  const identity = JSON.stringify([path, revision]);
   const [snapshot, setSnapshot] = useState<{
-      path: string;
+      identity: string;
       data: T;
       at: string;
     } | null>(null),
-    [failure, setFailure] = useState<{ path: string; message: string } | null>(null),
+    [failure, setFailure] = useState<{ identity: string; message: string } | null>(null),
     [loadingPath, setLoadingPath] = useState<string | null>(null);
   const sequence = useRef(0),
     inflight = useRef<AbortController | null>(null);
@@ -24,19 +26,19 @@ export function usePollingQuery<T>(
     try {
       const data = await call<T>(path, "GET", undefined, controller.signal);
       if (seq === sequence.current) {
-        setSnapshot({ path, data, at: new Date().toISOString() });
+        setSnapshot({ identity, data, at: new Date().toISOString() });
         setFailure(null);
       }
     } catch (e) {
       if (seq === sequence.current && !controller.signal.aborted)
-        setFailure({ path, message: String(e) });
+        setFailure({ identity, message: String(e) });
     } finally {
       if (seq === sequence.current) {
         setLoadingPath(null);
         inflight.current = null;
       }
     }
-  }, [call, path]);
+  }, [call, path, identity]);
   useEffect(() => {
     const seq = sequence;
     const refresh = () => void reload();
@@ -69,9 +71,9 @@ export function usePollingQuery<T>(
     setLoadingPath(null);
   }, []);
   return {
-    data: snapshot?.path === path ? snapshot.data : undefined,
-    at: snapshot?.path === path ? snapshot.at : null,
-    error: failure?.path === path ? failure.message : "",
+    data: snapshot?.identity === identity ? snapshot.data : undefined,
+    at: snapshot?.identity === identity ? snapshot.at : null,
+    error: failure?.identity === identity ? failure.message : "",
     loading: path !== null && loadingPath === path,
     reload,
     invalidate,
