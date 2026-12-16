@@ -33,7 +33,8 @@ export async function startSession(token: string): Promise<BrowserSession> {
 
 export async function restoreSession(signal?: AbortSignal): Promise<BrowserSession | undefined> {
   const response = await request("GET", { "X-Vane-Client": "browser" }, signal);
-  if (response.status === 401) loginMode = response.headers.get("x-vane-login") || "token";
+  const mode = response.headers.get("x-vane-login");
+  loginMode = mode === "setup" || mode === "password" ? mode : "token";
   return response.status === 401 ? undefined : view(response);
 }
 

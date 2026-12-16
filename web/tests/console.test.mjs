@@ -3440,3 +3440,28 @@ test("NAS maintenance blocks upgrades during recovery while keeping backup avail
   await page.getByRole("button",{name:"停服备份",exact:true}).click();
   assert.equal(await download.isEnabled(),true);
 });
+
+test("restored NAS login returns to password after logout or expiry", async (t) => {
+  let expired = false;
+  const page = await consolePage(t, {
+    sessionHandle(req, session) {
+      if (req.method() === "GET" && session.active)
+        return { headers: { "x-vane-login": "password" },
+          json: { csrf_token: session.csrf, expires_at: session.expires_at } };
+    },
+    handle(req) {
+      if (expired && req.url().endsWith("/accounts"))
+        return { status: 401, json: {} };
+    },
+  });
+  await page.reload();
+  await page.getByRole("button", { name: "退出" }).click();
+  await page.getByText("使用管理密码登录 Vane。").waitFor();
+  await page.reload();
+  await page.getByLabel("管理员令牌", { exact: true }).fill("test");
+  await page.getByRole("button", { name: "进入控制台" }).click();
+  await page.getByRole("button", { name: "退出" }).waitFor();
+  expired = true;
+  await page.reload();
+  await page.getByText("使用管理密码登录 Vane。").waitFor();
+});

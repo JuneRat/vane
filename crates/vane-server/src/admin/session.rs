@@ -95,21 +95,16 @@ pub(super) async fn start(State(state): State<Arc<AdminState>>, mut req: Request
 }
 
 pub(super) async fn get(State(state): State<Arc<AdminState>>, req: Request) -> Response {
-    match state
-        .app
-        .browser_sessions
-        .read(&req, &state.app.cfg().admin_token)
-    {
+    let cfg = state.app.cfg();
+    let mut response = match state.app.browser_sessions.read(&req, &cfg.admin_token) {
         Ok(view) => ([(header::CACHE_CONTROL, "no-store")], Json(view)).into_response(),
-        Err(error) => {
-            let mut response = reject_request(&req, error);
-            response.headers_mut().insert(
-                "x-vane-login",
-                axum::http::HeaderValue::from_static(password::mode(&state.app.cfg().data_dir)),
-            );
-            response
-        }
-    }
+        Err(error) => reject_request(&req, error),
+    };
+    response.headers_mut().insert(
+        "x-vane-login",
+        axum::http::HeaderValue::from_static(password::mode(&cfg.data_dir)),
+    );
+    response
 }
 
 pub(super) async fn logout(State(state): State<Arc<AdminState>>, req: Request) -> Response {

@@ -375,21 +375,19 @@ async fn browser_session_restores_admin_endpoints_and_keeps_other_credentials_se
         .await;
         assert_eq!(failed_relogin.0, 401);
         assert!(!failed_relogin.1.contains_key(header::SET_COOKIE));
-        assert_eq!(
-            call(
-                &fx.app,
-                "GET",
-                SESSION_PATH,
-                Some(&cookie),
-                None,
-                None,
-                None,
-                None
-            )
-            .await
-            .0,
-            200
-        );
+        let restored = call(
+            &fx.app,
+            "GET",
+            SESSION_PATH,
+            Some(&cookie),
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(restored.0, 200);
+        assert!(restored.1.contains_key("x-vane-login"));
         for path in [
             SESSION_PATH,
             "/api/v1/overview",
