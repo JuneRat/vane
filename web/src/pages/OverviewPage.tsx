@@ -137,9 +137,9 @@ export function OverviewPage() {
             </ButtonLink>
           )}
           <div className="flex flex-wrap gap-2">
-            <ButtonLink variant="ghost" size="sm" href={href("tasks")}>查看媒体库</ButtonLink>
-            <ButtonLink variant="secondary" size="sm" href={href("storage/organizer")}><Inbox size={14} />整理收件箱</ButtonLink>
-            <ButtonLink variant="primary" size="sm" href={href("tasks/new")}><Plus size={14} />新建媒体库</ButtonLink>
+            <ButtonLink variant="ghost" size="sm" href={href("tasks")}>查看同步目录</ButtonLink>
+            <ButtonLink variant="secondary" size="sm" href={href("storage/organizer")}><Inbox size={14} />整理归档</ButtonLink>
+            <ButtonLink variant="primary" size="sm" href={href("tasks/new")}><Plus size={14} />新建同步目录</ButtonLink>
           </div>
         </div>
       )}

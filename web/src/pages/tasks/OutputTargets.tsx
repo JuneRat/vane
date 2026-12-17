@@ -22,7 +22,7 @@ export function OutputTargets({ task, call }: { task: Task; call: Call }) {
     <div className="space-y-3">
       {list.error && <p role="alert" className="text-xs text-danger">{list.error}</p>}
       {targets?.map(t => <div key={t.id} className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0 text-sm wrap-anywhere">{t.name} · {t.source_task_id ? "独立输出" : "来源任务"}{!t.enabled && " · 已停用"}
+        <div className="min-w-0 text-sm wrap-anywhere">{t.name} · {t.source_task_id ? "独立输出" : "来源同步目录"}{!t.enabled && " · 已停用"}
           <p className="text-xs text-muted">{t.local_root} · {t.summary?.bound_servers?.map(s => s.name).join("、") || `已绑定 ${t.summary?.server_count || 0} 个实例`}</p>
         </div>
         {t.id !== task.id && <ButtonLink size="sm" variant="ghost" href={href(`tasks/${t.id}/media`)}>管理绑定</ButtonLink>}

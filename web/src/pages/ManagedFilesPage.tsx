@@ -688,7 +688,7 @@ function VideoTrace({ detail, call, tasks }: { tasks: Task[]; detail: ManagedFil
         output={output} fileId={file.file_id} call={call} />)}
     </section>}
     <p>播放 · 未代测。自检可核对媒体条目与 302，实际播放需在客户端确认。</p>
-    <a href={href("media/diagnostics", {task_id:task.id})}>查看该媒体库的播放失败记录</a>
+    <a href={href("media/diagnostics", {task_id:task.id})}>查看该同步目录的播放失败记录</a>
   </section>;
 }
 

@@ -152,7 +152,7 @@ export function ServerEditor({
       </div>
 
       {libraries.length > 0 && (
-        <Card title="已发现的媒体库" description="在「媒体库 → 输出与绑定」中选择这个实例和对应的媒体库">
+        <Card title="已发现的媒体库" description="在「同步目录 → 输出与绑定」中选择这个实例和对应的媒体库">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {libraries.map((l) => (
               <div

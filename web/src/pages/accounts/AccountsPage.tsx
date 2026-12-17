@@ -176,7 +176,7 @@ export function AccountsPage() {
                     <QuotaMeter a={account} />
                   </Card>
                   <Card
-                    title="关联媒体库"
+                    title="关联同步目录"
                     flush
                     actions={
                       <ButtonLink
@@ -199,7 +199,7 @@ export function AccountsPage() {
                     {tasks.data &&
                       !tasks.data.some((t) => t.account_id === account.id) && (
                         <p className="px-4 py-6 text-center text-xs text-muted">
-                          此网盘账号尚未关联媒体库
+                          此网盘账号尚未关联同步目录
                         </p>
                       )}
                     <div className="divide-y divide-line">

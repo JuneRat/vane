@@ -174,21 +174,21 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     await page.getByRole("heading", { name: "近期同步运行", exact: true }).waitFor();
 
     await go(page, "tasks/new");
-    await page.getByLabel("媒体库名称", { exact: true }).fill("浏览器贯通电影");
+    await page.getByLabel("同步目录名称", { exact: true }).fill("浏览器贯通电影");
     await page.getByLabel("账号", { exact: true }).selectOption(fixture.account_id);
     await page.getByRole("button", { name: "浏览目录", exact: true }).click();
     await page.getByRole("button", { name: "Movies", exact: true }).click();
     await page.getByRole("button", { name: "选择当前目录", exact: true }).click();
     assert.equal(await page.getByLabel("远端根路径", { exact: true }).inputValue(), "/Movies");
     await page.getByLabel("本地输出目录（容器内路径）", { exact: true }).fill(fixture.media_root);
-    assert.equal(await page.getByLabel("媒体库名称", { exact: true }).inputValue(), "浏览器贯通电影");
+    assert.equal(await page.getByLabel("同步目录名称", { exact: true }).inputValue(), "浏览器贯通电影");
     await page.locator("summary").filter({ hasText: "播放预热" }).click();
     const autoPrewarmSwitch = page.getByRole("switch", { name: /开启新入库视频自动预热/ });
     if (await autoPrewarmSwitch.isChecked()) await autoPrewarmSwitch.click();
     const serverSwitch = page.getByRole("switch", { name: new RegExp(fixture.server_name) });
     if (await serverSwitch.count() && await serverSwitch.isChecked()) await serverSwitch.click();
     await page.locator("summary").filter({ hasText: "自定义过滤" }).click();
-    await page.getByRole("button", { name: "创建媒体库", exact: true }).waitFor();
+    await page.getByRole("button", { name: "创建同步目录", exact: true }).waitFor();
     assert.deepEqual((await browserApi(page, "/api/v1/sync-tasks")).data, [], "opening filter options must not submit the task");
     await page.getByLabel("排除目录名（每行一条）", { exact: true }).fill("Extras");
     await page.getByLabel("样例目录（相对任务根）", { exact: true }).fill("Movie/Extras");
@@ -209,7 +209,7 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
       page,
       "POST",
       "/api/v1/sync-tasks",
-      page.getByRole("button", { name: "创建媒体库" }),
+      page.getByRole("button", { name: "创建同步目录" }),
       201,
     );
     taskId = created.data.id;
@@ -217,7 +217,7 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
     assert.equal(created.data.remote_root_id, "9");
     assert.equal(created.request.headers().authorization, undefined, "management uses the Cookie session");
     assert.ok(created.request.headers()["x-vane-csrf"], "the real UI attaches its CSRF nonce");
-    await page.getByRole("status").filter({ hasText: "媒体库已创建" }).waitFor();
+    await page.getByRole("status").filter({ hasText: "同步目录已创建" }).waitFor();
 
     await go(page, `tasks/${taskId}/media`);
     const libraries = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith("/libraries"));

@@ -32,7 +32,7 @@ const statuses = {
 
 // Never export free-form server fields, including titles and task names.
 const reportTitles = new Map([
-  ["database", "数据库"], ["account", "网盘授权"], ["binding", "媒体库绑定"],
+  ["database", "数据库"], ["account", "网盘授权"], ["binding", "媒体服务器绑定"],
   ["filesystem", "目录读写"], ["strm", "STRM 文件"], ["media_server", "媒体服务器"],
   ["mapping", "路径映射"], ["routing", "播放路由"], ["resolver", "内部解析"],
   ["playback", "用户播放 302"],
@@ -79,19 +79,19 @@ export function Diagnostics({
   return (
     <Card
       title="部署与播放自检"
-      description="逐项验证目录读写、媒体库映射、样本定位与 302 跳转（会创建并清理一个临时检测文件）"
+      description="逐项验证目录读写、同步目录映射、样本定位与 302 跳转（会创建并清理一个临时检测文件）"
     >
       <div className="space-y-4">
         <Field className="max-w-md">
-          <span>选择要检查的媒体库</span>
+          <span>选择要检查的同步目录</span>
           <Select
-            aria-label="自检媒体库"
+            aria-label="自检同步目录"
             value={selected}
             onChange={(e) => setSelected(e.target.value)}
           >
-            <option value="">选择媒体库</option>
+            <option value="">选择同步目录</option>
             {selected && !task && (
-              <option value={selected}>媒体库已删除或当前不可见</option>
+              <option value={selected}>同步目录已删除或当前不可见</option>
             )}
             {tasks.map((t) => (
               <option key={t.id} value={t.id}>
@@ -111,8 +111,8 @@ export function Diagnostics({
         ) : (
           <EmptyState
             icon={Stethoscope}
-            title="先创建或选择一个媒体库"
-            description="选择媒体库后即可检查本地共享目录写入与 Emby/Jellyfin 302 播放链路。"
+            title="先创建或选择一个同步目录"
+            description="选择同步目录后即可检查本地共享目录写入与 Emby/Jellyfin 302 播放链路。"
           />
         )}
       </div>
@@ -163,7 +163,7 @@ function DiagnosticForm({
           if (!/^[a-zA-Z0-9-]{1,64}$/.test(requested)) throw new Error("影片标识无效");
           const {file} = await call<ManagedFileDetail>(base + "/media-files/" + requested);
           if (file.id !== requested || file.task_id !== task.id || file.status !== "ACTIVE" || file.category !== "VIDEO" || !file.local_rel_path)
-            throw new Error("指定影片已不可用或不属于此媒体库，请返回托管文件核对。");
+            throw new Error("指定影片已不可用或不属于此同步目录，请返回托管文件核对。");
           files = [{id:file.id,path:file.local_rel_path}, ...files];
         }
         if (generation.current !== seq) return;
@@ -182,7 +182,7 @@ function DiagnosticForm({
         );
         setBindingWarning(
           preferredServerId && !requestedBound
-            ? "播放请求关联的媒体服务器未绑定该任务，请先核对绑定并选择要检查的媒体服务器。"
+            ? "播放请求关联的媒体服务器未绑定该同步目录，请先核对绑定并选择要检查的媒体服务器。"
             : "",
         );
       })
@@ -232,7 +232,7 @@ function DiagnosticForm({
   const actions: Record<string, [string, string]> = {
     account: ["检查网盘授权", href("storage/sources/" + task.account_id, {tab:"auth"})],
     binding: ["检查输出与绑定", href("tasks/" + task.id + "/media")],
-    filesystem: ["检查媒体库目录", href("tasks/" + task.id + "/settings")],
+    filesystem: ["检查同步目录", href("tasks/" + task.id + "/settings")],
     strm: ["检查本地文件", href("activity/files", {task_id:task.id, file:sample})],
     playback: ["查看播放失败记录", href("media/diagnostics", {task_id:task.id,server_id:server})],
   };

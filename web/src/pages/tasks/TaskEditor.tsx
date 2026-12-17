@@ -169,7 +169,7 @@ function TaskCreateForm({
       media.reset(media.value);
       onCreated?.(saved, bindingFailed);
       if (warnings.length) return `任务已创建，但${warnings.join("；")}`;
-    }, "媒体库已创建，现在可选择目录执行首次扫描");
+    }, "同步目录已创建，现在可选择目录执行首次扫描");
   }
 
   return (
@@ -180,14 +180,14 @@ function TaskCreateForm({
             variant="ghost"
             size="icon"
             type="button"
-            aria-label="返回媒体库列表"
+            aria-label="返回同步目录列表"
             onClick={() => navigate("tasks")}
           >
             <ArrowLeft size={16} />
           </Button>
           <div>
             <h2 className="text-lg font-semibold tracking-tight text-ink">
-              新建媒体库
+              新建同步目录
             </h2>
             <p className="text-xs text-muted">
               选择网盘目录和本地输出位置。创建后手动开始首次扫描。
@@ -212,7 +212,7 @@ function TaskCreateForm({
               }}
             />
             <Field>
-              <span>媒体库名称</span>
+              <span>同步目录名称</span>
               <Input
                 required
                 maxLength={128}
@@ -244,7 +244,7 @@ function TaskCreateForm({
         </Card>
 
         {servers.length > 0 && (
-          <Card title="媒体库绑定" description="选中服务器后自动读取列表。默认刷新全部媒体库，也可只刷新指定媒体库。">
+          <Card title="媒体库绑定" description="直链播放和自动刷库需要绑定媒体服务器。选中后自动读取列表。默认刷新全部媒体库，也可只刷新指定媒体库。">
             <BindingFields localRoot={v.local_root} servers={servers} bindings={bindings} call={call}
               onChange={(bindings) => media.set({ ...media.value, bindings })} />
           </Card>
@@ -310,7 +310,7 @@ function TaskCreateForm({
           </p>
           <Button type="submit" loading={busy} disabled={!valid}>
             <Check size={14} />
-            创建媒体库
+            创建同步目录
           </Button>
         </div>
       </form>
@@ -365,14 +365,14 @@ function TaskEditForm({
                 : {}),
             });
             draft.reset(taskDraft(saved, accounts));
-          }, "任务设置已保存");
+          }, "同步目录设置已保存");
         }}
       >
         <Card title="基础与调度设置">
           <div className="space-y-4">
             <FieldGrid>
               <Field>
-                <span>媒体库名称</span>
+                <span>同步目录名称</span>
                 <Input
                   required
                   maxLength={128}
@@ -415,7 +415,7 @@ function TaskEditForm({
                   <Lock size={14} className="mt-0.5 shrink-0" />
                   <div className="min-w-0 space-y-1">
                     <p className="font-medium text-secondary">
-                      {multiOutput ? "多输出媒体库的所属账号与根目录已锁定" : "已有运行或托管文件记录，所属账号与根目录已锁定"}
+                      {multiOutput ? "多输出同步目录的所属账号与根目录已锁定" : "已有运行或托管文件记录，所属账号与根目录已锁定"}
                     </p>
                     <p className="font-mono text-[11px] wrap-anywhere">
                       {accounts.find((a) => a.id === task.account_id)?.name ||
@@ -428,7 +428,7 @@ function TaskEditForm({
             </FieldGrid>
 
             <div className="border-t border-line pt-4">
-              {task.source_task_id ? <p className="text-sm text-muted">定时增量同步由来源媒体库统一安排。</p> : <div className="max-w-md">
+              {task.source_task_id ? <p className="text-sm text-muted">定时增量同步由来源同步目录统一安排。</p> : <div className="max-w-md">
                 <Schedule
                   name="inc_cron"
                   label="定时增量同步"
@@ -449,7 +449,7 @@ function TaskEditForm({
           />
           <div className="mt-4 flex justify-end border-t border-line pt-4">
             <Button loading={busy} disabled={!draft.dirty}>
-              保存任务设置
+              保存同步目录设置
             </Button>
           </div>
         </Card>
@@ -458,7 +458,7 @@ function TaskEditForm({
           dirty={draft.dirty}
           busy={busy}
           onReset={() => draft.reset(initial)}
-          saveLabel="保存任务设置"
+          saveLabel="保存同步目录设置"
         />
       </form>
 
@@ -481,7 +481,7 @@ function TaskEditForm({
               await call(`${base}/sync-tasks/${task.id}`, "DELETE");
               draft.reset(draft.value);
               navigate("tasks");
-            }, "同步任务已退役");
+            }, "同步同步目录已退役");
           }}
         >
           退役同步任务

@@ -62,14 +62,14 @@ export function InitializationChecklist({
       action: servers.length ? "查看服务器" : "添加媒体服务器",
     },
     {
-      label: "媒体库", done: !!bound.length,
-      title: task ? `为「${task.name}」绑定媒体服务器` : liveTasks.length ? "检查媒体库" : "选择要入库的目录",
-      hint: task ? "在媒体库设置中选择对应的服务器并保存绑定。" : liveTasks.length
-        ? liveTasks.some(t => t.enabled) ? "已启用的媒体库缺少有效的网盘授权，请检查对应账号。" : "媒体库已停用，请先启用要扫描的媒体库。"
+      label: "同步目录", done: !!bound.length,
+      title: task ? `为「${task.name}」绑定媒体服务器` : liveTasks.length ? "检查同步目录" : "选择要入库的目录",
+      hint: task ? "在同步目录的「输出与绑定」中选择对应的服务器并保存绑定。" : liveTasks.length
+        ? liveTasks.some(t => t.enabled) ? "已启用的同步目录缺少有效的网盘授权，请检查对应账号。" : "同步目录已停用，请先启用要扫描的同步目录。"
         : "选择网盘来源和本地 STRM 输出目录。建议先用一个小目录测试。",
       path: task ? `tasks/${task.id}/media` : liveTasks.length ? "tasks"
         : active.length === 1 ? `tasks/new?account_id=${encodeURIComponent(active[0].id)}` : "tasks/new",
-      action: task ? "绑定媒体库" : liveTasks.length ? "查看任务" : "新建媒体库",
+      action: task ? "绑定媒体库" : liveTasks.length ? "查看任务" : "新建同步目录",
     },
     {
       label: "首次入库", done: !!task?.has_records && !!bound.length,

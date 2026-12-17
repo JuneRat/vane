@@ -271,7 +271,7 @@ export function DirectoryPicker({
       {open && (
         <Modal
           title="选择 115 网盘根目录"
-          description="选择媒体库的网盘来源目录"
+          description="选择同步目录的网盘来源目录"
           size="md"
           onClose={() => setOpen(false)}
         >

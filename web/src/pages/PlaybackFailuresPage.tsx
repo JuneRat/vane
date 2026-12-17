@@ -195,7 +195,7 @@ export function PlaybackFailuresPage() {
             </Field>
             <Field>
               <Select
-                aria-label="诊断同步任务"
+                aria-label="诊断同步目录"
                 value={filters.task_id}
                 onChange={(e) => change("task_id", e.target.value)}
               >

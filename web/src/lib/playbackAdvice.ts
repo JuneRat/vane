@@ -71,7 +71,7 @@ export function playbackAdvice(row: PlaybackFailure) {
     case "missing_token":
       return "请在客户端重新登录。若经过反向代理，请检查认证头是否保留。";
     case "empty_scope":
-      return "请为媒体库绑定当前服务器，保存后重新试播。";
+      return "请为同步目录绑定当前服务器，保存后重新试播。";
     default:
       return (stages[row.stage] ?? stages.unknown).advice;
   }

@@ -2,7 +2,7 @@ import { NasMaintenance } from "./settings/NasMaintenance";
 import { NasSettings } from "./settings/NasSettings";
 import { ResourceSection } from "./settings/ResourceSettings";
 import { useState } from "react";
-import { client, type Task, type Server, type ProxyNode, type LibraryRequest } from "../api";
+import { client, type Task, type ProxyNode, type LibraryRequest } from "../api";
 import { useConsole, usePageAction } from "../lib/console";
 import { usePollingQuery } from "../hooks/usePollingQuery";
 import { date, duration } from "../lib/format";
@@ -12,7 +12,6 @@ import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
 import { DataList } from "../components/ui/DataList";
 import { Input, FieldGrid, Field } from "../components/ui/FormControls";
-import { Diagnostics } from "./Diagnostics";
 import {
   NotificationsSection,
   RetentionSection,
@@ -23,7 +22,6 @@ import {
   BookOpen,
   Clock,
   Cpu,
-  Stethoscope,
   Webhook,
 } from "lucide-react";
 
@@ -33,7 +31,6 @@ const navItems = [
   { id: "nas", label: "NAS 地址", icon: Network },
   { id: "notifications", label: "通知告警", icon: Bell },
   { id: "retention", label: "历史保留", icon: Clock },
-  { id: "diagnostics", label: "部署自检", icon: Stethoscope },
 ] as const;
 
 const tools = [
@@ -50,11 +47,7 @@ export function SettingsPage() {
 
   const tasks = usePollingQuery<Task[]>(
     call,
-    tab === "diagnostics" || tab === "webhook" ? "/api/v1/sync-tasks" : null,
-  );
-  const servers = usePollingQuery<Server[]>(
-    call,
-    tab === "diagnostics" ? "/api/v1/media-servers" : null,
+    tab === "webhook" ? "/api/v1/sync-tasks" : null,
   );
   const nodes = usePollingQuery<ProxyNode[]>(
     call,
@@ -70,12 +63,7 @@ export function SettingsPage() {
         key={item.id}
         type="button"
         aria-current={active ? "page" : undefined}
-        onClick={() =>
-          navigate(
-            `settings/${item.id}`,
-            Object.fromEntries(route.query),
-          )
-        }
+        onClick={() => navigate(`settings/${item.id}`)}
         className={`inline-flex min-h-10 min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-2 py-2 text-left text-sm font-medium transition-colors ${
           active
             ? "bg-accent-soft font-semibold text-accent"
@@ -114,26 +102,6 @@ export function SettingsPage() {
           <ResourceSection />
         ) : tab === "retention" ? (
           <RetentionSection />
-        ) : tab === "diagnostics" ? (
-          tasks.error || servers.error ? (
-            <div role="alert" className="space-y-3 text-sm text-warn">
-              {tasks.error && <p>同步任务读取失败，请检查服务状态。</p>}
-              {servers.error && <p>媒体服务器读取失败，请检查服务状态。</p>}
-              <Button disabled={tasks.loading || servers.loading} onClick={() => {
-                void tasks.reload();
-                void servers.reload();
-              }}>重新读取配置</Button>
-            </div>
-          ) : tasks.data && servers.data ? (
-            <Diagnostics
-              key={route.query.toString()}
-              call={call}
-              tasks={tasks.data}
-              servers={servers.data}
-            />
-          ) : (
-            <p className="py-6 text-xs text-muted">正在读取配置…</p>
-          )
         ) : tab === "webhook" ? (
           <WebhookForm
             key={route.query.toString()}
@@ -292,7 +260,7 @@ function Reference() {
       <>
         在{" "}
         <a href="#/media/rules" className="text-accent hover:underline">
-          媒体与播放 → 分流与直链改写
+          播放与诊断 → 播放规则
         </a>{" "}
         配置并实时草稿试跑
       </>,

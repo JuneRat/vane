@@ -143,7 +143,7 @@ export function TasksPage() {
         creating && !accounts.data ? (
           <p role="status" className="text-sm text-muted">{accounts.error || "正在读取网盘账号…"}</p>
         ) : creating && !accounts.data?.length ? (
-          <Card title="新建媒体库">
+          <Card title="新建同步目录">
             <EmptyState title="先连接网盘账号" description="授权后，就能选择要同步的网盘目录。"
               action={<ButtonLink variant="primary" href={href("storage/sources", { add: "task" })}>添加网盘账号</ButtonLink>} />
           </Card>
@@ -163,7 +163,7 @@ export function TasksPage() {
                   variant="ghost"
                   size="icon"
                   href="#/tasks"
-                  aria-label="返回媒体库列表"
+                  aria-label="返回同步目录列表"
                 >
                   <ArrowLeft size={16} />
                 </ButtonLink>
@@ -193,10 +193,10 @@ export function TasksPage() {
             </div>
 
             {!task.retired_at && route.query.get("created") === "binding" && section === "media" && task.summary?.server_count === "0" &&
-              <p role="alert" className="text-sm text-warn">媒体库已创建，绑定未保存。请在下方选择服务器并保存，无需重复创建。</p>}
+              <p role="alert" className="text-sm text-warn">同步目录已创建，绑定未保存。请在下方选择服务器并保存，无需重复创建。</p>}
             {!task.retired_at && task.summary?.server_count === "0" && section !== "media" && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warn-line bg-warn-soft px-4 py-3 text-xs text-warn" role="note">
-                <span>绑定媒体库后，入库完成时会通知媒体服务器刷新。</span>
+                <span>要使用直链播放和自动刷库，请先绑定媒体服务器。</span>
                 <ButtonLink size="sm" href={href(`tasks/${task.id}/media`)}>前往绑定媒体库</ButtonLink>
               </div>
             )}
@@ -205,7 +205,7 @@ export function TasksPage() {
                 <ButtonLink size="sm" href={href(`tasks/${task.id}/sync`)}>前往首次扫描</ButtonLink>
               )}
 
-            <Tabs label="媒体库详情"
+            <Tabs label="同步目录详情"
               items={[
                 [
                   "sync",
@@ -240,7 +240,7 @@ export function TasksPage() {
               onChange={(s) => navigate(`tasks/${task.id}/${s}`)}
             />
 
-            {task.retired_at ? (<div className="space-y-5"><Card title="任务已退役" description="保留文件登记、根绑定和播放映射。未完成工作与待核对证据仍保留，此任务不能重新启用。"><p className="text-xs text-muted">退役时间：{date(task.retired_at)}</p><ButtonLink variant="ghost" href={href("activity/runs", {task_id: task.id})}>查看运行历史</ButtonLink><ButtonLink variant="ghost" href={href("activity/files", {task_id: task.id})}>查看受管文件</ButtonLink></Card>{section === "media" && <MediaRefreshStatus key={task.id} taskId={task.id} call={call} seconds={seconds} />}</div>) : section === "settings" ? (
+            {task.retired_at ? (<div className="space-y-5"><Card title="同步目录已退役" description="保留文件登记、根绑定和播放映射。未完成工作与待核对证据仍保留，此任务不能重新启用。"><p className="text-xs text-muted">退役时间：{date(task.retired_at)}</p><ButtonLink variant="ghost" href={href("activity/runs", {task_id: task.id})}>查看运行历史</ButtonLink><ButtonLink variant="ghost" href={href("activity/files", {task_id: task.id})}>查看受管文件</ButtonLink></Card>{section === "media" && <MediaRefreshStatus key={task.id} taskId={task.id} call={call} seconds={seconds} />}</div>) : section === "settings" ? (
               <TaskEditor
                 key={task.id}
                 task={task}
@@ -276,7 +276,7 @@ export function TasksPage() {
                       taskId={task.id}
                       tasks={[task]}
                       servers={servers.data}
-                      title="本任务播放分流"
+                      title="当前目录播放分流"
                     />
                   )}
                 </details>
@@ -307,14 +307,14 @@ export function TasksPage() {
             )}
           </>
         ) : (
-          <p className="py-6 text-xs text-muted">正在读取任务详情…</p>
+          <p className="py-6 text-xs text-muted">正在读取同步目录详情…</p>
         )
       ) : (
         <Card
           flush
-          title={showRetired ? "已退役任务" : taskList && `${groups.size} 个媒体库`}
+          title={showRetired ? "已退役同步目录" : taskList && `${groups.size} 个同步目录`}
           actions={
-            <div className="flex gap-2"><Button variant="ghost" onClick={() => {setShowRetired(!showRetired); setHistoryAfter(null);}}>{showRetired ? "当前媒体库" : "退役历史"}</Button>{!!taskList?.length && !showRetired && <Button onClick={() => navigate("tasks/new")}><Plus size={14} />新建媒体库</Button>}</div>
+            <div className="flex gap-2"><Button variant="ghost" onClick={() => {setShowRetired(!showRetired); setHistoryAfter(null);}}>{showRetired ? "当前同步目录" : "退役历史"}</Button>{!!taskList?.length && !showRetired && <Button onClick={() => navigate("tasks/new")}><Plus size={14} />新建同步目录</Button>}</div>
           }
         >
           {taskList && taskList.length > 0 ? (
@@ -371,7 +371,7 @@ export function TasksPage() {
                           <div className="flex flex-wrap items-center gap-1.5">
                             {!t.retired_at && t.summary?.server_count === "0" && (
                               <a href={href(`tasks/${t.id}/media`)} className="hover:no-underline">
-                                <Badge tone="warn" dot>未绑定媒体库</Badge>
+                                <Badge tone="warn" dot>未绑定服务器</Badge>
                               </a>
                             )}
                             {conflicts > 0 && (
@@ -435,19 +435,19 @@ export function TasksPage() {
           ) : taskList ? (
             <EmptyState
               icon={FolderSync}
-              title={showRetired ? "此页没有退役任务" : "还没有媒体库"}
+              title={showRetired ? "此页没有退役同步目录" : "还没有同步目录"}
               description={showRetired ? undefined : accounts.data?.length === 0 ? "先连接 115 网盘，再选择要同步的目录。" : "将网盘视频生成本地 STRM 文件，供 Emby 或 Jellyfin 读取。"}
               action={!showRetired && (accounts.data?.length === 0 ?
                 <ButtonLink variant="primary" href={href("storage/sources", { add: "task" })}>添加网盘账号</ButtonLink> :
                 <Button onClick={() => navigate("tasks/new")}>
                   <Play size={13} />
-                  新建首个媒体库
+                  新建首个同步目录
                 </Button>
               )}
             />
           ) : (
             <p className="px-4 py-8 text-center text-xs text-muted">
-              正在读取媒体库…
+              正在读取同步目录…
             </p>
           )}
           {showRetired && <div className="flex gap-2 px-4 pb-3"><Button variant="ghost" size="sm" disabled={!historyAfter} onClick={() => setHistoryAfter(null)}>第一页</Button><Button variant="ghost" size="sm" disabled={!retired.data?.next} onClick={() => setHistoryAfter(retired.data!.next)}>下一页</Button></div>}
@@ -504,7 +504,7 @@ function TaskFilesAndApprovals({
   return (
     <div className="space-y-4">
       <SegmentedControl
-        label="媒体库文件视图"
+        label="同步目录文件视图"
         value={sub}
         onChange={(v) => setSub(v as "files" | "approvals")}
         items={[

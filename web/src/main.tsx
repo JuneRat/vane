@@ -28,7 +28,7 @@ import {
   type Account,
 } from "./api";
 import { useRoute, navigate } from "./lib/router";
-import { navGroups, currentDestination, resolveRoute, type NavSection } from "./lib/navigation";
+import { navGroups, currentDestination, resolveRoute, type Destination } from "./lib/navigation";
 import { ConsoleContext } from "./lib/console";
 import { usePollingQuery } from "./hooks/usePollingQuery";
 import { toast, ToastViewport } from "./components/ui/Toast";
@@ -142,7 +142,7 @@ function Console({
   }, [drawer]);
 
   const indicator = (
-    section: NavSection | "storage/organizer",
+    section: Destination,
   ): { value: string; label: string; tone: Tone } | undefined => {
     const c = query.data?.counts;
     if (!c) return;
@@ -193,7 +193,7 @@ function Console({
     for (const t of quickTasks.data || []) {
       out.push({
         id: `task-${t.id}`,
-        group: "媒体库",
+        group: "同步目录",
         label: t.name,
         hint: `${t.remote_root_path} → ${t.local_root}`,
         keywords: `task ${t.remote_root_path} ${t.local_root}`,
@@ -317,7 +317,7 @@ function Console({
                 </div>
                 <div className="space-y-0.5">
                   {group.items.map(({ id, label, icon: Icon }) => {
-                    const badge = id === "storage/downloads" ? undefined : indicator(id);
+                    const badge = indicator(id);
                     const active = destination?.id === id;
                     return (
                       <button

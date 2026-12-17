@@ -49,7 +49,7 @@ export function MediaRefreshStatus({ taskId, call, seconds, revision = 0 }: { ta
                 {item.next_attempt_at && <p className="text-[11px] text-muted">达到期限后仍需等待可用执行名额；重启后保留此期限。</p>}
                 <div className="flex flex-wrap gap-2">
                   <ButtonLink size="sm" variant="ghost" href={href(`media/servers/${item.media_server_id}`)}>查看媒体服务器</ButtonLink>
-                  {item.blocked_by.includes("task_disabled") && <ButtonLink size="sm" variant="ghost" href={href(`tasks/${taskId}/settings`)}>前往任务设置</ButtonLink>}
+                  {item.blocked_by.includes("task_disabled") && <ButtonLink size="sm" variant="ghost" href={href(`tasks/${taskId}/settings`)}>前往同步目录设置</ButtonLink>}
                   {item.blocked_by.includes("recovery_held") && <ButtonLink size="sm" variant="ghost" href={href("overview")}>查看恢复保护</ButtonLink>}
                   {(item.state === "accepted" || item.state === "unknown") && <ButtonLink size="sm" variant="ghost" href={href("media/diagnostics", { task_id: taskId })}>查看播放诊断</ButtonLink>}
                 </div>

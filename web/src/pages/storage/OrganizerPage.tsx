@@ -71,7 +71,7 @@ export function OrganizerPage() {
     });
   };
   return <div className="space-y-4">
-    <Card title="收件箱整理规则" description="先选收件箱和归档目录，再预演文件名与去向。默认手动执行，可按规则开启自动归档。" actions={<><Button variant="secondary" disabled={!!busy} onClick={() => setAiSettings(true)}>AI 接口设置</Button><Button variant="ghost" onClick={async () => { if (await confirmDiscard()) { setPlan(null); setShowRetired(!showRetired); setAfter(null); } }}>{showRetired ? "日常规则" : "退役历史"}</Button>{!!accounts.data?.length && !showRetired && <Button disabled={!!busy} onClick={() => setEditor("new")}>新增规则</Button>}</>}>
+    <Card title="整理归档规则" description="先选收件箱和归档目录，再预演文件名与去向。默认手动执行，可按规则开启自动归档。" actions={<><Button variant="secondary" disabled={!!busy} onClick={() => setAiSettings(true)}>AI 接口设置</Button><Button variant="ghost" onClick={async () => { if (await confirmDiscard()) { setPlan(null); setShowRetired(!showRetired); setAfter(null); } }}>{showRetired ? "日常规则" : "退役历史"}</Button>{!!accounts.data?.length && !showRetired && <Button disabled={!!busy} onClick={() => setEditor("new")}>新增规则</Button>}</>}>
       {rules.data && !showRetired && <section aria-label="整理写入权限" className="mb-4 space-y-3 rounded-lg border border-line bg-subtle/25 p-4 text-sm">
         <div className="flex flex-wrap items-center gap-3">
           <strong>{rules.data.write_enabled ? "允许整理写入" : "仅预演"}</strong>
