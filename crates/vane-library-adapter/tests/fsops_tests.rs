@@ -126,7 +126,7 @@ fn size_capped_reads_and_too_large_detection() {
 }
 
 #[test]
-fn temp_sweep_removes_only_regular_vane_temp_files() {
+fn creating_temporary_files_preserves_unrelated_entries() {
     let t = temp();
     let root = RootDir::open(t.path().to_str().unwrap()).unwrap();
     write(&t.path().join(".vane.tmp.abc"), b"");
@@ -134,22 +134,27 @@ fn temp_sweep_removes_only_regular_vane_temp_files() {
     write(&t.path().join("keep.txt"), b"");
     fs::create_dir(t.path().join(".vane.tmp.d")).unwrap();
     symlink(t.path().join("keep.txt"), t.path().join(".vane.tmp.lnk")).unwrap();
-    assert_eq!(
-        fsops::sweep_temp_files(root.file()).unwrap(),
-        2,
-        "regular temp files only"
-    );
-    let mut names: Vec<String> = fsops::list_entries(root.file())
-        .unwrap()
-        .into_iter()
-        .map(|(n, _)| n)
-        .collect();
-    names.sort();
-    assert_eq!(names, vec![".vane.tmp.d", ".vane.tmp.lnk", "keep.txt"]);
     // Temp names carry the prefix and never collide with a second draw.
     let (a, an) = fsops::create_temp(root.file()).unwrap();
     let (b, bn) = fsops::create_temp(root.file()).unwrap();
     assert!(an.starts_with(".vane.tmp.") && bn.starts_with(".vane.tmp.") && an != bn);
+    let mut names: Vec<String> = fsops::list_entries(root.file())
+        .unwrap()
+        .into_iter()
+        .map(|(n, _)| n)
+        .filter(|n| n != &an && n != &bn)
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            ".vane.tmp.abc",
+            ".vane.tmp.d",
+            ".vane.tmp.def",
+            ".vane.tmp.lnk",
+            "keep.txt"
+        ]
+    );
     drop((a, b));
 }
 

@@ -399,20 +399,6 @@ pub fn list_entries(dir: &File) -> io::Result<Vec<(String, EntryKind)>> {
     Ok(out)
 }
 
-/// Delete stale `.vane.tmp.*` regular files directly inside `dir` (crash
-/// leftovers of interrupted writes). Never recursive, never touches anything
-/// else. Returns files removed.
-pub fn sweep_temp_files(dir: &File) -> io::Result<u64> {
-    let mut removed = 0;
-    for (name, kind) in list_entries(dir)? {
-        if kind == EntryKind::Regular && name.starts_with(TEMP_PREFIX) {
-            unlink_file(dir, &name)?;
-            removed += 1;
-        }
-    }
-    Ok(removed)
-}
-
 /// `ENOENT`.
 #[must_use]
 pub fn is_not_found(e: &io::Error) -> bool {

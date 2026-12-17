@@ -483,10 +483,9 @@ async fn create_at(
             let dir = match fsops::open_dir_below(&root, &refs, true) {
                 Ok(dir) => dir,
                 Err(error) => {
-                    return Ok((CreateFsOutcome::ParentUnavailable(error.to_string()), 0));
+                    return Ok(CreateFsOutcome::ParentUnavailable(error.to_string()));
                 }
             };
-            let swept = fsops::sweep_temp_files(&dir).unwrap_or(0);
             let (tmp, tmp_name) = fsops::create_temp(&dir)?;
             if let Err(error) = fsops::write_all(&tmp, &bytes, fsync) {
                 let _ = fsops::unlink_file(&dir, &tmp_name);
@@ -513,13 +512,10 @@ async fn create_at(
                     return Err(error);
                 }
             };
-            Ok((outcome, swept))
+            Ok(outcome)
         })
         .await;
-    let (outcome, swept) = result?;
-    if swept > 0 {
-        ctx.stat(|s| s.temp_files_swept += swept);
-    }
+    let outcome = result?;
     let receipt = if matches!(&outcome, CreateFsOutcome::ParentUnavailable(_)) {
         ContentOutcome::Deferred
     } else {
@@ -720,14 +716,10 @@ async fn move_row(ctx: &RunCtx<'_>, row: &DomainFile, from: &str, to: &str) -> R
                 Ok(dir) => dir,
                 Err(_) => return Ok(MoveFsOutcome::Unavailable),
             };
-            let swept = fsops::sweep_temp_files(&to_dir).unwrap_or(0);
             match fsops::rename_noreplace_between(&from_dir, &from_name, &to_dir, &to_name) {
-                Ok(()) => Ok(MoveFsOutcome::Moved { swept }),
-                Err(error) if fsops::is_already_exists(&error) => {
-                    Ok(MoveFsOutcome::Occupied { swept })
-                }
+                Ok(()) => Ok(MoveFsOutcome::Moved),
+                Err(error) if fsops::is_already_exists(&error) => Ok(MoveFsOutcome::Occupied),
                 Err(error) if fsops::is_unsupported(&error) => Ok(MoveFsOutcome::Unsupported {
-                    swept,
                     error: error.to_string(),
                 }),
                 Err(error) => {
@@ -745,7 +737,6 @@ async fn move_row(ctx: &RunCtx<'_>, row: &DomainFile, from: &str, to: &str) -> R
                         )
                     };
                     Ok(MoveFsOutcome::Unclear {
-                        swept,
                         error: error.to_string(),
                         old_here,
                         target_owned,
@@ -754,22 +745,12 @@ async fn move_row(ctx: &RunCtx<'_>, row: &DomainFile, from: &str, to: &str) -> R
             }
         })
         .await?;
-    let swept = match &outcome {
-        MoveFsOutcome::Moved { swept }
-        | MoveFsOutcome::Occupied { swept }
-        | MoveFsOutcome::Unsupported { swept, .. }
-        | MoveFsOutcome::Unclear { swept, .. } => *swept,
-        MoveFsOutcome::Unavailable | MoveFsOutcome::SourceConflict => 0,
-    };
-    if swept > 0 {
-        ctx.stat(|s| s.temp_files_swept += swept);
-    }
     match outcome {
         MoveFsOutcome::SourceConflict => {
             conflict_move(ctx, row.id(), version, from, to, "source ownership changed").await?;
             return Err(AdapterError::LocalOwnershipConflict(from.to_owned()));
         }
-        MoveFsOutcome::Moved { .. } => {
+        MoveFsOutcome::Moved => {
             if !settle(ctx, row.id(), version, FileStatus::Active, Some(to)).await? {
                 return Err(AdapterError::FileChanged(row.id()));
             }
@@ -777,10 +758,10 @@ async fn move_row(ctx: &RunCtx<'_>, row: &DomainFile, from: &str, to: &str) -> R
             cleanup_empty_dirs(ctx, &refs).await?;
             ctx.stat(|s| s.moved += 1);
         }
-        MoveFsOutcome::Occupied { .. } => {
+        MoveFsOutcome::Occupied => {
             return conflict_move(ctx, row.id(), version, from, to, "target occupied").await;
         }
-        MoveFsOutcome::Unsupported { error, .. } => {
+        MoveFsOutcome::Unsupported { error } => {
             ctx.stat(|s| s.unsupported_renames += 1);
             tracing::error!(
                 from,
@@ -802,7 +783,6 @@ async fn move_row(ctx: &RunCtx<'_>, row: &DomainFile, from: &str, to: &str) -> R
             error,
             old_here,
             target_owned,
-            ..
         } => {
             if !old_here && target_owned {
                 if !settle(ctx, row.id(), version, FileStatus::Active, Some(to)).await? {
@@ -842,18 +822,12 @@ async fn move_row(ctx: &RunCtx<'_>, row: &DomainFile, from: &str, to: &str) -> R
 
 enum MoveFsOutcome {
     SourceConflict,
-    Moved {
-        swept: u64,
-    },
-    Occupied {
-        swept: u64,
-    },
+    Moved,
+    Occupied,
     Unsupported {
-        swept: u64,
         error: String,
     },
     Unclear {
-        swept: u64,
         error: String,
         old_here: bool,
         target_owned: bool,

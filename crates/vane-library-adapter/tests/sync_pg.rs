@@ -319,7 +319,13 @@ async fn remote_rename_moves_with_noreplace_and_conflict_keeps_old_path() {
         "2",
         movies(vec![file("301", "X.mkv", 100 * MB, "pcx", None)]),
     );
+    fs::create_dir(dir.path().join("Z")).unwrap();
+    let foreign = dir
+        .path()
+        .join("Z/.vane.tmp.00000000000000001234567890abcdef");
+    fs::write(&foreign, b"private").unwrap();
     let report = run(&engine, &t).await;
+    assert_eq!(read(&foreign), b"private");
     assert_eq!((report.stats.moved, report.stats.conflicts_move), (1, 0));
     assert!(
         !dir.path().join("Movies").exists(),
@@ -1445,12 +1451,14 @@ async fn symlinked_directory_inside_the_root_is_never_followed() {
         FileStatus::Active,
         "never claimed a path through a symlink"
     );
-    // Stale temp files in a real directory are swept on the next visit.
+    // A prefix alone never establishes ownership.
     fs::remove_file(dir.path().join("Movies")).unwrap();
     fs::create_dir(dir.path().join("Movies")).unwrap();
-    fs::write(dir.path().join("Movies/.vane.tmp.leftover"), b"").unwrap();
+    let foreign = dir.path().join("Movies/.vane.tmp.leftover");
+    fs::write(&foreign, b"private").unwrap();
     let report = run(&engine, &t).await;
-    assert_eq!(report.stats.temp_files_swept, 1);
+    assert_eq!(report.stats.temp_files_swept, 0);
+    assert_eq!(read(&foreign), b"private");
     assert_eq!(
         row_by_file_id(&engine.pool, t.id(), "991")
             .await
