@@ -1,8 +1,13 @@
 # NAS 全新安装
 
+使用离线部署包时，从包内 README 进入。包内模板位于 `deploy/nas/`，镜像摘要以包内 `RELEASE.json` 为准。
+
 ## 单文件 Compose
 
+<!-- repository-install -->
 Beta 4 候选版全新部署。请使用新的 Compose 项目名、空媒体目录和空库，保留已有实例和卷。Beta 3 及更早的模板不适用。以下两份模板已固定[候选镜像摘要](validation/nas-postgres.md#beta-4-候选发布)，无需本地构建。自行构建时在仓库根目录运行 `docker build -t vane:nas-local .`，使用 [源码目录](../deploy/nas) 下对应的未固定摘要模板。
+
+<!-- /repository-install -->
 
 1. 在 NAS 的新项目目录选择一份模板作为 `compose.yaml`。[默认模板](../deploy/nas/beta4/compose.yaml) 自动启动独立的 PostgreSQL 18，数据库仅接入项目内部网络。复用现有实例请按[外部库配置](#使用已有-postgresql)操作。一次性 `migrate` 服务成功退出后才启动 Vane。
 2. 在项目环境变量中设置 `VANE_SETUP_CODE`，用密码管理器生成至少 16 位随机字母数字串。默认绑定所有 IPv4 接口，仅用于可信局域网。可用 `VANE_BIND_ADDR` 限定私网网卡，限制 19798 和 19799 的访问来源。

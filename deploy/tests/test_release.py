@@ -3,6 +3,8 @@ import copy
 import hashlib
 import json
 import os
+import posixpath
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -122,6 +124,16 @@ class DeploymentBundleTests(unittest.TestCase):
                 self.assertFalse(any(Path(n).name in (".env", "Dockerfile", "Cargo.toml", "master.key") for n in names))
                 self.assertTrue(all(not n.startswith("/") and ".." not in Path(n).parts for n in names))
                 self.assertIn("vane-deploy/docs/deploy-images.md", names)
+                self.assertIn("vane-deploy/deploy/admin_request.py", names)
+                for doc in ("README.md", "docs/README.md", "docs/administrator.md",
+                            "docs/terminology.md", "docs/nas-install.md"):
+                    page = "vane-deploy/" + doc
+                    markdown = tar.extractfile(page).read().decode()
+                    for link in re.findall(r"\]\(([^)#:\s]+)", markdown):
+                        target = posixpath.normpath(posixpath.join(posixpath.dirname(page), link))
+                        self.assertIn(target, names, (page, link))
+                for template in (quick, external):
+                    self.assertIn("(../deploy/nas/" + template.name + ")", markdown)
                 for source in (quick, external):
                     self.assertEqual(tar.extractfile("vane-deploy/deploy/nas/" + source.name).read(),
                                      source.read_bytes())
