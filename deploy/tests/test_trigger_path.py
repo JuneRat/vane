@@ -118,6 +118,21 @@ class TriggerTests(unittest.TestCase):
         self.assertEqual(len(opener.requests), 1)
         self.assertEqual(opener.requests[0][1], 0.5)
 
+    def test_late_terminal_receipt_is_retained_on_timeout(self):
+        for state in trigger.EXIT_CODES:
+            for elapsed in (1, 1.2):
+                clock = Clock()
+
+                class LateOpener:
+                    def open(self, request, timeout):
+                        clock.now += elapsed
+                        return Response(receipt(state))
+
+                code, result = trigger.wait("http://vane.test", "token", RID, 1,
+                                            opener=LateOpener(), clock=clock.clock)
+                self.assertEqual((code, result["outcome"], result["request"]["state"]),
+                                 (6, "timed_out", state))
+
     def test_wait_rejects_task_changes_and_classifies_deadline_network_timeout(self):
         clock = Clock()
         opener = Opener(Response(receipt()), Response(receipt("succeeded", task_id=RID)))

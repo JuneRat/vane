@@ -134,6 +134,8 @@ def wait(base, token, request_id, wait_secs=300, poll_secs=2, opener=None, clock
             if not timed_out or clock() < deadline:
                 raise
             return 6, {"request_id": request_id, "outcome": "timed_out", "request": result}
+        if clock() >= deadline:
+            return 6, {"request_id": request_id, "outcome": "timed_out", "request": result}
         if result["state"] in EXIT_CODES:
             return EXIT_CODES[result["state"]], result
         sleep(min(poll_secs, max(0, deadline - clock())))
