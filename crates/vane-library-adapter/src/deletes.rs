@@ -318,7 +318,9 @@ async fn cleanup(
             local_rel_path: fresh.local_rel_path().map(str::to_owned),
             pending_target_path: None,
         };
-        media_files::transition(ctx.db(), fresh.id(), version, &t).await?;
+        media_files::transition(ctx.db(), fresh.id(), version, &t)
+            .await?
+            .ok_or(AdapterError::FileChanged(fresh.id()))?;
         ctx.stat(|s| s.deleted += 1);
     }
     Ok(false)

@@ -2591,3 +2591,67 @@ async fn stale_create_intent_does_not_write_or_consume_changed_metadata() {
     assert_eq!(aligned.delete_protected(), old.delete_protected());
     assert_eq!(aligned.play_key().unwrap().as_str(), "newkey");
 }
+
+#[tokio::test]
+#[ignore]
+async fn cleanup_does_not_count_an_unsettled_delete() {
+    let Some((_, _, t, driver, _, engine, dir)) = setup().await else {
+        return;
+    };
+    driver.root(vec![subdir("1", "Movies")]);
+    driver.set(
+        "1",
+        movies(vec![
+            file("601", "A.mkv", 100 * MB, "pca", None),
+            file("602", "B.mkv", 100 * MB, "pcb", None),
+        ]),
+    );
+    run(&engine, &t).await;
+    assert!(dir.path().join("Movies/B.strm").exists());
+
+    // Gone remotely: first miss only counts.
+    driver.set(
+        "1",
+        movies(vec![file("601", "A.mkv", 100 * MB, "pca", None)]),
+    );
+    let report = run(&engine, &t).await;
+    assert_eq!(
+        (report.stats.missing_advanced, report.stats.deleted),
+        (1, 0)
+    );
+    let b = row_by_file_id(&engine.pool, t.id(), "602").await.unwrap();
+    assert_eq!(b.status(), FileStatus::Active);
+    assert!(dir.path().join("Movies/B.strm").exists());
+
+    // A second immediate observation cannot replace elapsed time.
+    assert_eq!(run(&engine, &t).await.stats.deleted, 0);
+    assert!(dir.path().join("Movies/B.strm").exists());
+    elapse_cleanup_grace(&engine, &t).await;
+
+    // A suppressed UPDATE has the same RETURNING result as a stale version.
+    sqlx::raw_sql("CREATE FUNCTION skip_delete_settlement() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
+      CREATE TRIGGER skip_delete_settlement BEFORE UPDATE ON media_files FOR EACH ROW
+      WHEN (NEW.status = 'DELETED') EXECUTE FUNCTION skip_delete_settlement()")
+        .execute(&engine.pool).await.unwrap();
+    let error = engine
+        .run_scoped_full(t.id(), "", RunOptions::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, vane_library_adapter::AdapterError::FileChanged(id) if id == b.id()));
+    let deleted: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(sum((stats->>'deleted')::int),0) FROM sync_runs WHERE task_id=$1",
+    )
+    .bind(t.id().as_uuid())
+    .fetch_one(&engine.pool)
+    .await
+    .unwrap();
+    assert_eq!(deleted, 0);
+    assert!(!dir.path().join("Movies/B.strm").exists());
+    assert_eq!(
+        row_by_file_id(&engine.pool, t.id(), "602")
+            .await
+            .unwrap()
+            .status(),
+        FileStatus::Active
+    );
+}
