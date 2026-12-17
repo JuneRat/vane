@@ -1,6 +1,6 @@
 # NAS 备份与恢复
 
-适用于 [Beta 4 独立数据库模板](nas-install.md)。使用默认文件密钥，准备 Python 3.9+、Docker Compose 和部署包中的 `deploy/backup.py`、`deploy/backup_data.py`。在「系统设置 → 运维工具 → 运维与备份参考」可比较版本、下载离线步骤。Web 不操作 Docker。旧单容器快照不能导入本模板。
+适用于 [Beta 4 独立数据库模板](nas-install.md)。使用默认文件密钥，准备 Python 3.9+、Docker Compose 和部署包中的 `deploy/backup.py`、`deploy/backup_data.py`。在「系统设置」中的运维与备份区域可比较版本、下载离线步骤。Web 不操作 Docker。旧单容器快照不能导入本模板。
 
 ## 停服备份
 

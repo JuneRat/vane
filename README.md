@@ -12,17 +12,20 @@
 
 ## 从哪里开始
 
+第一次部署或接手现有实例时，先读[管理员手册](docs/administrator.md)。它按当前源码的控制台入口串起安装、授权、同步目录、媒体服务器、首播和故障定位。
+
 - **NAS 全新安装**　按[NAS 安装指南](docs/nas-install.md)使用单文件 Compose，连接已有 Jellyfin 或 Emby。
 - **维护**　查看[独立数据库备份与恢复](docs/nas-maintenance.md)。
 - **其他环境**　参照[通用部署](docs/prototype-delivery.md)准备独立的 PostgreSQL 18 空库和数据目录。
 - **了解进度**　查看[项目状态](docs/status.md)、[现行架构](docs/architecture.md)和[文档导航](docs/README.md)。
 
-## 开发版使用流程
+## 当前源码使用流程
 
-1. 在「连接管理 → 驱动配置」填写已获批的 115 App ID，扫码授权账号。配置任务根目录，并让媒体服务器能读取 Vane 的本地产物目录。
-2. 在「媒体与播放」添加 Emby 或 Jellyfin。在「媒体库」新建媒体库并绑定媒体服务器，先选小目录手动入库，检查生成的 STRM、附属文件和媒体库发现结果。
-3. 用真实客户端验证 Direct Play 和转码回源。使用多个 proxy 时，分别核对[节点授权](docs/proxy-grants.md)。
-4. 按需配置[收件箱整理](docs/inbox-organizer.md)，先预演规则和目标路径。[AI 命名](docs/organizer-ai-naming.md)可选，保存配置不会自动调用模型。
+1. 在「连接管理 → 驱动配置」填写已获批的 115 App ID，再从「连接管理 → 网盘账号」扫码授权账号。
+2. 在「连接管理 → 媒体服务器」添加 Emby 或 Jellyfin，测试连接并确认媒体服务器能读取 Vane 的本地产物目录。
+3. 在「同步目录 → 新建同步目录」选择网盘来源、本地输出和媒体服务器绑定，先扫描小目录，检查托管文件、STRM 和媒体服务器收录结果。
+4. 在「播放与诊断 → 链路自检」确认地址、权限和绑定，再用真实客户端验证 Direct Play 和转码回源。使用多个 proxy 时，分别核对[节点授权](docs/proxy-grants.md)。
+5. 按需配置[整理归档](docs/inbox-organizer.md)，先预演规则和目标路径。[AI 命名](docs/organizer-ai-naming.md)可选，保存配置不会自动调用模型。
 
 手动完整扫描只新增或更新。Open115 的缺失判定仍待权限对照，实际自动删除保持关闭。详见[目录核对与清理边界](docs/library-reconciliation.md)。
 
