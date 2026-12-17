@@ -2629,14 +2629,28 @@ async fn cleanup_does_not_count_an_unsettled_delete() {
     elapse_cleanup_grace(&engine, &t).await;
 
     // A suppressed UPDATE has the same RETURNING result as a stale version.
-    sqlx::raw_sql("CREATE FUNCTION skip_delete_settlement() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
-      CREATE TRIGGER skip_delete_settlement BEFORE UPDATE ON media_files FOR EACH ROW
-      WHEN (NEW.status = 'DELETED') EXECUTE FUNCTION skip_delete_settlement()")
-        .execute(&engine.pool).await.unwrap();
+    // Parallel tests share media_files. Scope both the trigger and its
+    // function to this fixture, even if the run fails unexpectedly.
+    let hook = format!("skip_delete_{}", b.id().as_uuid().simple());
+    sqlx::raw_sql(&format!(
+        "CREATE FUNCTION {hook}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
+      CREATE TRIGGER {hook} BEFORE UPDATE ON media_files FOR EACH ROW
+      WHEN (NEW.id = '{}' AND NEW.status = 'DELETED') EXECUTE FUNCTION {hook}()",
+        b.id().as_uuid()
+    ))
+    .execute(&engine.pool)
+    .await
+    .unwrap();
     let error = engine
         .run_scoped_full(t.id(), "", RunOptions::default())
-        .await
-        .unwrap_err();
+        .await;
+    sqlx::raw_sql(&format!(
+        "DROP TRIGGER {hook} ON media_files; DROP FUNCTION {hook}()"
+    ))
+    .execute(&engine.pool)
+    .await
+    .unwrap();
+    let error = error.unwrap_err();
     assert!(matches!(error, vane_library_adapter::AdapterError::FileChanged(id) if id == b.id()));
     let deleted: i64 = sqlx::query_scalar(
         "SELECT COALESCE(sum((stats->>'deleted')::int),0) FROM sync_runs WHERE task_id=$1",
