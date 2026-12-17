@@ -93,7 +93,7 @@ export function InitializationChecklist({
         {next === steps[4] && !run && <FirstScan key={task.id} task={task} />}
         <ButtonLink variant={next === steps[4] && !run ? "ghost" : "primary"} href={href(next.path)}>{next.action}<ArrowRight size={15} /></ButtonLink>
       </div>
-      {next === steps[4] && !run && <ScanChecks task={task} targets={matches(task)} />}
+      {next === steps[4] && !run && <ScanChecks task={task} targets={matches(task)} base={nas.base} />}
       <ol className="grid grid-cols-2 gap-3 border-t border-line px-5 py-4 md:grid-cols-5">
         {steps.map((step, i) => (
           <li key={step.label} aria-current={step === next ? "step" : undefined}
@@ -108,13 +108,15 @@ export function InitializationChecklist({
   );
 }
 
-function ScanChecks({ task, targets }: { task: Task; targets: Server[] }) {
+function ScanChecks({ task, targets, base }: { task: Task; targets: Server[]; base: string }) {
   return <div className="space-y-2 border-t border-line px-5 py-4 text-sm wrap-anywhere">
     <p>网盘来源 <code>{task.remote_root_path}</code> → Vane 输出 <code>{task.local_root}</code></p>
+    <p>媒体服务器 → STRM 解析地址 <code>{base}</code></p>
     {targets.map(server => {
       const paths = mappedRoots(server, task.local_root);
       return <div key={server.id} className="flex flex-wrap items-center gap-2">
         <strong>{server.name}</strong>
+        <span>Vane → 媒体服务 <code>{server.upstream_url}</code></span>
         {paths.length === 1 ? <span>预计读取 <code>{paths[0]}</code></span> :
           <span className="text-warn">{paths.length ? "存在多个候选目录，请核对挂载" : "未找到匹配的路径映射"}</span>}
         <a href={href("media/servers/" + server.id)}>核对映射</a>
@@ -139,7 +141,7 @@ function FirstScan({task}: {task: Task}) {
 }
 
 function PlaybackGuide({task, servers, targets, nas}: {
-  task: Task; servers: Server[]; targets: Server[]; nas: {ip:string|null; proxy_port:number};
+  task: Task; servers: Server[]; targets: Server[]; nas: {ip:string|null; proxy_port:number; base:string};
 }) {
   const {call, seconds} = useConsole();
   const refresh = usePollingQuery<MediaRefreshPage>(call, `/api/v1/sync-tasks/${task.id}/media-refresh`, seconds);
@@ -166,7 +168,15 @@ function PlaybackGuide({task, servers, targets, nas}: {
                 <a href={href(`media/servers/${server.id}`)}>检查服务器连接与密钥</a>}
             </> : !refresh.data ? "正在读取刷新状态…" : refresh.data.next ? "请在刷新详情中翻页查看此服务器。" : "尚未获取该服务器的刷新记录。"}
           </div>
+          <details className="w-full text-xs text-secondary wrap-anywhere">
+            <summary className="cursor-pointer">核对访问方向与挂载</summary>
+            <p>Vane → {server.name} <code>{server.upstream_url}</code></p>
+            <p>{server.name} → STRM 解析地址 <code>{nas.base}</code></p>
+            <p>Vane 写入 <code>{task.local_root}</code>，{server.name} 预计读取 {mappedRoots(server, task.local_root).join(" 或 ") || "未知，请核对路径映射"}</p>
+            <p>客户端 → Vane 播放入口。请使用实际对外域名和端口，避免直接连接上游。</p>
+          </details>
           {url ? <>
+            <span>客户端 → Vane</span>
             <code className="select-all wrap-anywhere">{url}</code>
             <Button size="sm" variant="secondary" onClick={async () => {
               try { await navigator.clipboard.writeText(url); toast("已复制播放入口"); }

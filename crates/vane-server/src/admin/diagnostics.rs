@@ -138,6 +138,11 @@ pub(super) async fn run(
     let binding = bindings
         .iter()
         .find(|b| b.media_server_id == input.media_server_id);
+    if input.playback.is_some() && (binding.is_none() || !server.enabled()) {
+        return Err(ApiError::bad_request(
+            "用户播放验证需要已启用并绑定此同步目录的媒体服务器",
+        ));
+    }
     let sample = if let Some(sample) = input.sample_id {
         let file = media_files::get(&state.app.pool, MediaFileId::from_uuid(sample))
             .await?
@@ -269,7 +274,11 @@ pub(super) async fn run(
                 "media_server",
                 "媒体服务器与媒体库",
                 if valid { Status::Pass } else { Status::Fail },
-                if valid {
+                if binding.is_none() {
+                    "API 可访问，当前同步目录未绑定此服务器"
+                } else if binding.is_some_and(|b| b.library_id.is_none()) {
+                    "API 可访问，未指定媒体库"
+                } else if valid {
                     "API 可访问，绑定媒体库可见"
                 } else {
                     "API 可访问，但绑定媒体库不存在或不可见"

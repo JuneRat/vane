@@ -111,6 +111,18 @@ async fn diagnostic_chain(kind: &'static str) {
     }))).await;
     assert_eq!(status, 201, "{server}");
     let server_id: uuid::Uuid = server["id"].as_str().unwrap().parse().unwrap();
+    let endpoint = format!("/api/v1/sync-tasks/{id}/diagnostics");
+    let input = json!({"media_server_id":server_id,"sample_id":sample.id().as_uuid(),"playback":{"proxy_base":format!("http://{proxy_addr}"),"user_token":"allowed-user"}});
+    let (status, rejected) = admin_call(
+        app.clone(),
+        "POST",
+        &endpoint,
+        Some(TOKEN),
+        Some(input.clone()),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert!(!rejected.to_string().contains("allowed-user"));
     assert_eq!(
         admin_call(
             app.clone(),
@@ -130,8 +142,6 @@ async fn diagnostic_chain(kind: &'static str) {
         "https://cdn.example/movie.mkv?signature=link-secret",
         Some(7200),
     );
-    let endpoint = format!("/api/v1/sync-tasks/{id}/diagnostics");
-    let input = json!({"media_server_id":server_id,"sample_id":sample.id().as_uuid(),"playback":{"proxy_base":format!("http://{proxy_addr}"),"user_token":"allowed-user"}});
     assert_eq!(
         admin_call(app.clone(), "POST", &endpoint, None, Some(input.clone()))
             .await

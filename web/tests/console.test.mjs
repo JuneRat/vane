@@ -3719,3 +3719,64 @@ test("overview distinguishes initial failure from stale data and retries safely"
   assert.equal(await page.getByText(/hidden_table|Error:/).count(),0);
   assert.ok(await stats.isVisible());
 });
+
+test("empty mount offers recovery without selecting or creating the root", async t => {
+  const page = await consolePage(t, { handle(req) {
+    if (req.url().includes("/output-directories?")) return {json:{directories:[],truncated:false}};
+  }});
+  await go(page,"tasks/new");
+  await page.getByRole("button",{name:"浏览本地目录"}).click();
+  await page.getByText(/未发现可选子目录/).waitFor();
+  assert.ok(await page.getByRole("button",{name:"选用当前目录"}).isDisabled());
+});
+
+test("first play isolates credentials and evidence across instances", async t => {
+  const probes = [];
+  const page = await consolePage(t, {viewport:{width:390,height:844},extra:{
+    "/api/v1/media-servers":[server("srv-1","主服"),server("srv-2","副服",{path_prefix_map:[]}),server("srv-3","未授权")],
+    "/api/v1/sync-tasks/a/servers":[{media_server_id:"srv-1"},{media_server_id:"srv-2"}],
+    "/api/v1/sync-tasks/a/diagnostic-samples":[{id:"f1",path:"movie.strm"}],
+  },handle(req){
+    if (req.url().endsWith("/sync-tasks/a/diagnostics")) {
+      probes.push(req.postDataJSON());
+      return {json:{checked_at:"2026-12-17T00:00:00Z",checks:[
+        {id:"filesystem",status:"FAIL",title:"写入权限",detail:"目录不可写",advice:"检查挂载"},
+        {id:"playback",status:"SKIP",title:"直放",detail:"未检查",advice:""},
+      ]}};
+    }
+  }});
+  await go(page,"settings/diagnostics?task_id=a&media_server_id=srv-1");
+  await page.getByText(/主服 预计读取/).waitFor();
+  await page.getByText(/进阶：端到端/).click();
+  const toggle = page.getByRole("switch",{name:/附加模拟用户/});
+  await toggle.click();
+  await page.getByLabel("代理入口地址").fill("http://first.example");
+  await page.getByLabel("媒体用户令牌（临时）").fill("test-only");
+  const target = page.getByLabel("自检媒体服务器");
+  await target.selectOption("srv-2");
+  await page.getByText(/没有匹配的挂载目录/).waitFor();
+  await toggle.click();
+  assert.equal(await page.getByLabel("代理入口地址").inputValue(),"");
+  assert.equal(await page.getByLabel("媒体用户令牌（临时）").inputValue(),"");
+  await toggle.click();
+  await page.getByRole("button",{name:"运行自检"}).click();
+  await page.getByText("目录不可写").waitFor();
+  assert.equal(await page.getByText("检查同步目录",{exact:true}).getAttribute("href"),"#/tasks/a/settings");
+  assert.deepEqual(probes,[{media_server_id:"srv-2",sample_id:"f1"}]);
+  await page.getByLabel("用户权限",{exact:true}).selectOption("passed");
+  await page.getByLabel("转码回源",{exact:true}).selectOption("blocked");
+  const [download] = await Promise.all([page.waitForEvent("download"),page.getByText("导出首播记录").click()]);
+  const data = JSON.parse(await readFile(await download.path(),"utf8"));
+  assert.equal(data.schema,"vane-first-play-v1");
+  assert.deepEqual(data.manual,[
+    {id:"permission",result:"passed",reason:null},
+    {id:"client",result:null,reason:"pending"},
+    {id:"transcode",result:null,reason:"blocked"},
+  ]);
+  assert.equal(data.checks[1].status,"SKIP");
+  assert.doesNotMatch(JSON.stringify(data),/test-only|example|srv-|movie.strm|目录不可写/);
+  await target.selectOption("srv-3");
+  await page.getByText("前往输出与绑定").waitFor();
+  assert.ok(await toggle.isDisabled());
+  assert.equal(await page.getByText("导出首播记录").count(),0);
+});

@@ -24,16 +24,17 @@ export function OutputPicker({call, onSelect, disabled}: {
           <code className="min-w-0 text-sm wrap-anywhere">{absolute}</code>
           {path && <Button type="button" variant="ghost" size="sm" onClick={() => setPath(path.split("/").slice(0,-1).join("/"))}>上一级</Button>}
         </div>
-        {error ? <div role="alert" className="text-sm text-danger">{error} <Button type="button" variant="ghost" onClick={() => void reload()}>重试</Button></div>
+        {error ? <div role="alert" className="text-sm text-danger">{error}。请检查 /media 挂载和运行用户的读取权限。 <Button type="button" variant="ghost" onClick={() => void reload()}>重试</Button></div>
           : !data ? <p role="status">正在读取目录…</p> : <>
           <div className="max-h-[40vh] divide-y divide-line overflow-y-auto">
             {data.directories.map(name => <button key={name} type="button" className="flex w-full items-center gap-3 rounded-lg p-3 text-left text-sm hover:bg-subtle" onClick={() => setPath(path ? path + "/" + name : name)}>
               <Folder size={16} className="shrink-0 text-accent"/><span className="min-w-0 flex-1 wrap-anywhere">{name}</span><ChevronRight size={15}/>
             </button>)}
-            {!data.directories.length && <p className="p-3 text-sm text-muted">没有可浏览的子目录</p>}
+            {!data.directories.length && <p className="p-3 text-sm text-muted">{path ? "没有可浏览的子目录，可选用当前目录。" : "未发现可选子目录。请核对 NAS 上的专用目录是否已挂载到 /media，并确认 Movies 或 TV 子目录存在。"}</p>}
           </div>
           {data.truncated && <p className="text-xs text-warn">仅显示部分目录，未找到时可手动填写。</p>}
         </>}
+        <p className="text-xs text-muted">浏览只检查目录是否可见。保存并绑定后，在首页运行「检查目录与连接」验证实际读写。</p>
         <div className="flex justify-end gap-2">
           <Button type="button" variant="ghost" onClick={() => setPath(null)}>取消</Button>
           <Button type="button" disabled={!path || !data || !!error} onClick={() => {onSelect(absolute);setPath(null);}}>选用当前目录</Button>

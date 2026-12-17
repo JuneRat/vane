@@ -1,3 +1,4 @@
+import { mappedRoots } from "../lib/mappedRoots";
 import { formatError } from "../lib/format";
 import { Button } from "../components/ui/Button";
 import {
@@ -39,9 +40,9 @@ const reportTitles = new Map([
   ["playback", "用户播放 302"],
 ]);
 
-function downloadDiagnosticReport(report: DiagnosticReport) {
+function diagnosticPayload(report: DiagnosticReport) {
   const checked = Date.parse(report.checked_at);
-  const payload = {
+  return {
     schema: "vane-diagnostic-report-v1",
     exported_at: new Date().toISOString(),
     checked_at: Number.isFinite(checked) ? new Date(checked).toISOString() : null,
@@ -51,11 +52,14 @@ function downloadDiagnosticReport(report: DiagnosticReport) {
       status: typeof check.status === "string" && Object.hasOwn(statuses, check.status) ? check.status : "UNKNOWN",
     })),
   };
+}
+
+function downloadReport(payload: object, filename: string) {
   const blob = new Blob([JSON.stringify(payload, null, 2) + "\n"], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = "vane-diagnostic.json";
+  anchor.download = filename;
   anchor.style.display = "none";
   document.body.appendChild(anchor);
   anchor.click();
@@ -103,7 +107,7 @@ export function Diagnostics({
         </Field>
         {task ? (
           <DiagnosticForm
-            key={task.id}
+            key={JSON.stringify([task.id, preferredServerId, parseRoute().query.get("sample_id")])}
             task={task}
             call={call}
             servers={servers}
@@ -229,7 +233,10 @@ function DiagnosticForm({
     }
   }
 
-  const valid = bindings !== null && servers.some((s) => s.id === server);
+  const target = servers.find(s => s.id === server);
+  const bound = bindings?.some(b => b.media_server_id === server);
+  const valid = bindings !== null && !!target;
+  const paths = target ? mappedRoots(target, task.local_root) : [];
   const actions: Record<string, [string, string]> = {
     account: ["检查网盘授权", href("storage/sources/" + task.account_id, {tab:"auth"})],
     binding: ["检查输出与绑定", href("tasks/" + task.id + "/media")],
@@ -264,7 +271,14 @@ function DiagnosticForm({
                 aria-label="自检媒体服务器"
                 required
                 value={server}
-                onChange={(e) => setServer(e.target.value)}
+                onChange={(e) => {
+                  setServer(e.target.value);
+                  setBindingWarning("");
+                  setUserToken("");
+                  setProxyBase("");
+                  setPlayback(false);
+                  setItemId("");
+                }}
               >
                 <option value="">选择媒体服务器</option>
                 {server && !valid && (
@@ -285,7 +299,11 @@ function DiagnosticForm({
             </Field>
             <Field>
               <span>{requested ? "验证样本（包含指定影片）" : "验证样本（最近 30 个活跃视频）"}</span>
-              <Select value={sample} onChange={(e) => setSample(e.target.value)}>
+              <Select value={sample} onChange={(e) => {
+                setSample(e.target.value);
+                setItemId("");
+                setUserToken("");
+              }}>
                 <option value="">自动选择已有样本</option>
                 {samples.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -296,6 +314,14 @@ function DiagnosticForm({
             </Field>
           </FieldGrid>
 
+          {bindings && (!bindings.length || bindingWarning || (target && !bound)) &&
+            <p className="text-sm text-warn">请先确认同步目录与目标实例的绑定。<a href={actions.binding[1]}>前往输出与绑定</a></p>}
+          {target && <div className="space-y-1 rounded-lg bg-subtle p-3 text-xs wrap-anywhere">
+            <p>网盘来源 {task.remote_root_path} → Vane 写入 {task.local_root}</p>
+            {paths.length === 1 ? <p>{target.name} 预计读取 {paths[0]}，请确认两端挂载同一目录。</p> :
+              <p className="text-warn">{paths.length ? "存在多个候选挂载目录" : "没有匹配的挂载目录"} · <a href={actions.mapping[1]}>核对路径映射</a></p>}
+            {!samples.length && <p>暂无视频样本。可先检查目录读写，扫描入库后再验证播放。</p>}
+          </div>}
           <details className="rounded-xl border border-line bg-subtle/25 p-3.5">
             <summary className="cursor-pointer text-xs font-semibold text-ink">
               进阶：端到端 302 播放模拟与样本条目定位
@@ -311,7 +337,9 @@ function DiagnosticForm({
                   placeholder="自动搜索找不到样本时手动指定"
                 />
               </Field>
+              <p className="text-xs text-secondary">仅向受信任的 Vane 播放入口发送对应实例的用户令牌。切换服务器后需重新填写。</p>
               <Switch
+                disabled={!bound || !target?.enabled}
                 checked={playback}
                 onChange={(checked) => {
                   setPlayback(checked);
@@ -372,7 +400,7 @@ function DiagnosticForm({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-sm font-semibold text-ink">自检报告</h3>
-              <Button type="button" size="sm" variant="secondary" onClick={() => downloadDiagnosticReport(report)}>
+              <Button type="button" size="sm" variant="secondary" onClick={() => downloadReport(diagnosticPayload(report), "vane-diagnostic.json")}>
                 <Download size={13} />
                 导出脱敏报告
               </Button>
@@ -415,8 +443,53 @@ function DiagnosticForm({
               </li>
             ))}
           </ol>
+          <FirstPlayback report={report} />
         </div>
       )}
     </div>
   );
+}
+
+const manualSteps = [
+  ["permission", "用户权限", "用目标用户登录，确认能看到并打开样本。"],
+  ["client", "客户端实际播放", "经 Vane 入口直放，确认画面、声音和拖动进度。"],
+  ["transcode", "转码回源", "降低码率，确认上游显示转码且客户端持续播放。"],
+] as const;
+
+const outcomes = {
+  pending: "未测 · 尚未核验",
+  blocked: "未测 · 前置检查受阻",
+  unavailable: "未测 · 缺少设备或权限",
+  unsupported: "未测 · 环境不支持",
+  passed: "人工确认通过",
+  failed: "人工确认失败",
+};
+
+function FirstPlayback({ report }: { report: DiagnosticReport }) {
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const redirect = report.checks.find(c => c.id === "playback");
+  function exportRecord() {
+    const manual = manualSteps.map(([id]) => {
+      const choice = answers[id] || "pending";
+      const tested = choice === "passed" || choice === "failed";
+      return { id, result: tested ? choice : null, reason: tested ? null : choice };
+    });
+    downloadReport({ ...diagnosticPayload(report), schema: "vane-first-play-v1", manual }, "vane-first-play.json");
+  }
+  return <section aria-label="首播记录" className="space-y-3 rounded-xl border border-line p-4">
+    <h3 className="text-sm font-semibold">首播记录</h3>
+    <p className="text-xs text-secondary">自动检查 · 用户直放 302 · {redirect ? statuses[redirect.status] : "未检查"}。
+      请用同一服务器与样本分别核验以下项目。记录仅保留在本页，修改自检条件、重新检查或离开前请导出。</p>
+    <div className="grid gap-4 lg:grid-cols-3">
+      {manualSteps.map(([id, label, hint]) => <Field key={id}>
+        <span>{label}</span>
+        <Select aria-label={label} value={answers[id] || "pending"}
+          onChange={e => setAnswers({ ...answers, [id]: e.target.value })}>
+          {Object.entries(outcomes).map(([value, title]) => <option key={value} value={value}>{title}</option>)}
+        </Select>
+        <span className="text-xs text-muted">{hint}</span>
+      </Field>)}
+    </div>
+    <Button type="button" variant="secondary" size="sm" onClick={exportRecord}><Download size={13}/>导出首播记录</Button>
+  </section>;
 }
