@@ -1,4 +1,4 @@
-import { OrganizerInbox } from "./OrganizerInbox";
+import { OrganizerInbox, initialFilters } from "./OrganizerInbox";
 import { confirmDiscard } from "../../hooks/useUnsavedChanges";
 import { useEffect, useRef, useState } from "react";
 import type { Account } from "../../api";
@@ -24,13 +24,23 @@ export function OrganizerPage() {
   const [aiSettings, setAiSettings] = useState(false);
   const [editor, setEditor] = useState<OrganizerRule | "new" | null>(null);
   const [plan, setPlan] = useState<OrganizerPlan | null>(null);
+  const [inbox, setInbox] = useState(false);
+  const [filters, setFilters] = useState(initialFilters);
+  const editing = useRef<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const savingName = busy === "naming";
   const planPanel = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!plan?.run_id) return;
+    if (!plan?.run_id || savingName) return;
+    const input = editing.current && document.getElementById("naming-" + editing.current)?.querySelector("input");
+    if (input && !input.disabled) {
+      input.focus();
+      return;
+    }
     planPanel.current?.focus({ preventScroll: true });
     planPanel.current?.scrollIntoView({ block: "start" });
-  }, [plan?.run_id]);
-  const [busy, setBusy] = useState<string | null>(null);
+  }, [plan?.run_id, inbox, savingName]);
+
   const [error, setError] = useState("");
   const route = useRoute();
   const executionId = route.query.get("execution_id");
@@ -50,15 +60,22 @@ export function OrganizerPage() {
     catch (e) { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "操作失败"); }
     finally { if (!controller.signal.aborted) setBusy(null); pending.current = null; }
   };
-  const [inbox, setInbox] = useState(false);
+
   const active = rules.data?.rules.find(r => r.id === plan?.rule_id);
+  const stale = plan && (!active || active.enabled === false || active.retired_at ||
+    (plan.rule_hash && plan.rule_hash !== active.rule_hash));
   const loadPlan = async (rule: OrganizerRule, scan: boolean, asInbox: boolean) => {
     if (!await confirmDiscard()) return;
     await work(rule.id, async signal => {
       const result = scan
         ? await call<OrganizerPlan>(`/api/v1/organizer/rules/${rule.id}/plan`, "POST", undefined, signal)
         : await call<OrganizerPlan>(`/api/v1/organizer/runs/${rule.latest_run!.run_id}`, "GET", undefined, signal);
-      if (!signal.aborted) { setPlan(result); setInbox(asInbox); }
+      if (!signal.aborted) {
+        editing.current = null;
+        if (rule.id !== plan?.rule_id || stale) setFilters(initialFilters);
+        setPlan(result);
+        setInbox(asInbox);
+      }
       if (scan) await rules.reload();
     });
   };
@@ -134,12 +151,17 @@ export function OrganizerPage() {
       {showRetired && <div className="flex gap-2 mt-3"><Button variant="ghost" size="sm" disabled={!after} onClick={() => setAfter(null)}>第一页</Button><Button variant="ghost" size="sm" disabled={!rules.data?.next} onClick={() => setAfter(rules.data!.next!)}>下一页</Button></div>}
     </Card>
     {plan && <div ref={planPanel} tabIndex={-1} role="region" aria-label="预演结果" className="scroll-mt-20">
-      {inbox && active && !showRetired ? <Card title="待处理中心" description={active.name} actions={<Button size="sm" disabled={!!busy} onClick={() => setInbox(false)}>查看完整预演</Button>}>
-        <OrganizerInbox key={plan.run_id} plan={plan} rule={active} busy={!!busy} onScan={() => void loadPlan(active, true, true)} onIsolation={(ids, hold) => void isolate(ids, hold)} onEdit={id => {
+      {stale && <p role="alert" className="text-sm text-warn">规则或目标已变化，旧预演仅供查看。请核对规则并重新预演。</p>}
+      {inbox && active && !showRetired && !stale ? <Card title="待处理中心" description={active.name} actions={<Button size="sm" disabled={!!busy} onClick={() => setInbox(false)}>查看完整预演</Button>}>
+        <OrganizerInbox filters={filters} setFilters={setFilters} key={plan.run_id + ":" + plan.plan_hash} plan={plan} rule={active} busy={!!busy} onScan={() => void loadPlan(active, true, true)} onIsolation={(ids, hold) => void isolate(ids, hold)} onEdit={id => {
+          editing.current = id;
           setInbox(false);
-          requestAnimationFrame(() => document.getElementById("naming-" + id)?.querySelector("input")?.focus());
         }} />
-      </Card> : <Card title="预演整理计划" description={rules.data?.rules.find(rule => rule.id === plan.rule_id)?.name}><OrganizerPlanView key={plan.run_id + ":" + plan.plan_hash} plan={plan} selection busy={!!busy} onNaming={async (edits, retry_ai) => { if (pending.current) throw new Error("当前操作尚未完成"); const controller = new AbortController(); pending.current = controller; setBusy("naming"); try { const next = await call<OrganizerPlan>(`/api/v1/organizer/runs/${plan.run_id}/naming`, "POST", {plan_hash: plan.plan_hash, edits, retry_ai}, controller.signal); if (!controller.signal.aborted) setPlan(next); await rules.reload(); } finally { if (!controller.signal.aborted) setBusy(null); pending.current = null; } }} onExecute={async (ids) => {
+      </Card> : <Card title="预演整理计划" description={rules.data?.rules.find(rule => rule.id === plan.rule_id)?.name}>
+      {!stale && active && !showRetired && <Button variant="ghost" size="sm" disabled={!!busy} onClick={async () => {
+        if (await confirmDiscard()) setInbox(true);
+      }}>返回待处理中心</Button>}
+      <OrganizerPlanView key={JSON.stringify([plan.run_id, plan.plan_hash, !!stale, rules.data?.write_revision])} plan={plan} selection={!stale} busy={!!busy || !!stale || !!rules.error} onNaming={async (edits, retry_ai) => { if (pending.current) throw new Error("当前操作尚未完成"); const controller = new AbortController(); pending.current = controller; setBusy("naming"); try { const next = await call<OrganizerPlan>(`/api/v1/organizer/runs/${plan.run_id}/naming`, "POST", {plan_hash: plan.plan_hash, edits, retry_ai}, controller.signal); if (!controller.signal.aborted) setPlan(next); await rules.reload(); } finally { if (!controller.signal.aborted) setBusy(null); pending.current = null; } }} onExecute={async (ids) => {
       const files = plan.items.filter((i) => ids.includes(i.item_id)).flatMap((i) => i.files);
       const subtitles = files.filter((f) => f.subtitle).length;
       if (!await confirmAction(`执行选中的 ${ids.length} 项整理，移动 ${files.length - subtitles} 个视频、${subtitles} 个字幕并按预演改名？杂项和原目录全部保留。`)) return;

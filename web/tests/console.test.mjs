@@ -1429,6 +1429,7 @@ test("organizer sync status paginates readonly requests and keeps review separat
   await sync.getByText("完成时未启用自动同步", { exact: true }).waitFor();
   await sync.getByRole("button", { name: "下一页同步", exact: true }).click();
   await sync.getByText(/第 2 轮 · 接收端已确认/).waitFor();
+  await sync.getByText(/整理已完成 · 入库失败/).waitFor();
   await sync.getByText("同步待人工核对", { exact: true }).waitFor();
   await sync.getByText("没有匹配的同步任务", { exact: true }).waitFor();
   assert.equal(await sync.getByRole("link", { name: "同步已中止 · 查看同步运行" }).getAttribute("href"), "#/activity/runs?run_id=retained-run");
@@ -3779,4 +3780,68 @@ test("first play isolates credentials and evidence across instances", async t =>
   await page.getByText("前往输出与绑定").waitFor();
   assert.ok(await toggle.isDisabled());
   assert.equal(await page.getByText("导出首播记录").count(),0);
+});
+
+test("download shortcuts only select active inboxes of the current account", async t => {
+  const writes = [];
+  const page = await consolePage(t,{extra:{"/api/v1/organizer/rules":{rules:[
+    {...organizerRule,source_dir_id:"9007199254740993"},
+    {...organizerRule,id:"other",name:"别的账号",account_id:"other"},
+    {...organizerRule,id:"disabled",name:"禁用规则",enabled:false},
+  ]}},handle(req){
+    if (!req.url().includes("/offline-tasks")) return;
+    if (req.method()==="GET") return {json:offlinePage([],1)};
+    writes.push(req.postDataJSON());
+    return {json:{results:[{success:true}]}};
+  }});
+  await go(page,"storage/downloads");
+  await page.getByRole("button",{name:"添加云下载"}).click();
+  const modal=page.getByRole("dialog");
+  await modal.getByRole("button",{name:/下载收件箱/}).click();
+  assert.equal(await modal.getByText(/别的账号|禁用规则/).count(),0);
+  await modal.getByPlaceholder("magnet:?xt=urn:btih:...").fill("magnet:?xt=urn:btih:abc");
+  assert.equal(writes.length,0);
+  await Promise.all([
+    page.waitForResponse(r=>r.url().endsWith("/offline-tasks") && r.request().method()==="POST"),
+    modal.getByRole("button",{name:/提交添加/}).click(),
+  ]);
+  assert.equal(writes[0].wp_path_id,"9007199254740993");
+});
+
+test("inbox preserves filters and source focus but drops selections on changed targets", async t=>{
+  const rule={...organizerRule,rule_hash:"old",latest_run:{run_id:"op1",stats:{items:3,ready:1}}};
+  const group = (id,season)=>({source_id:id,source_name:"同名",videos:[{file_id:id,name:season+".mkv"}]});
+  const groups=[group("11","S01"),group("12","S02")];
+  const plan={...organizerPlan,rule_hash:"old",naming_groups:groups,execution_supported_item_ids:["ready"],
+    items:[organizerPlan.items[0],...groups.map((g,i)=>({...organizerPlan.items[1],source:g,item_id:g.source_id,
+      files:[{source:{file_id:g.source_id+"0",relative_path:"Season"+i+"/zh.srt"},subtitle:true,directories:["S0"+(i+1)],target_name:"zh.srt"}]}))]};
+  const page=await consolePage(t,{handle(req){
+    const path=new URL(req.url()).pathname;
+    if(path.endsWith("/organizer/rules")) return {json:{rules:[rule],write_enabled:false}};
+    if(path.endsWith("/runs/op1")) return {json:plan};
+    if(path.endsWith("/op1/naming")) return {json:{...plan,run_id:"op2",plan_hash:"new"}};
+  }});
+  await go(page,"storage/organizer");
+  const click=name=>page.getByRole("button",{name,exact:true}).click();
+  await click("待处理中心");
+  await page.getByLabel("搜索待处理来源").fill("同名");
+  await page.getByLabel("按异常原因筛选").selectOption("SKIP_TARGET_EXISTS");
+  await page.getByText("MUKD-586/S02/zh.srt",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"修正命名"}).nth(1).click();
+  const input=page.getByLabel("目标文件夹 S02.mkv");
+  await input.waitFor();
+  assert.ok(await input.evaluate(el=>el===document.activeElement));
+  await input.fill("新目标");
+  await click("保存为新预演");
+  await page.waitForFunction(()=>document.activeElement?.getAttribute("aria-label")==="目标文件夹 S02.mkv" && document.activeElement.value!=="新目标");
+  await click("返回待处理中心");
+  assert.equal(await page.getByLabel("搜索待处理来源").inputValue(),"同名");
+  assert.equal(await page.getByLabel("按异常原因筛选").inputValue(),"SKIP_TARGET_EXISTS");
+  await click("查看完整预演");
+  await click("全选可执行项（1）");
+  rule.rule_hash="changed";
+  rule.target_dir_path="/Changed";
+  await page.getByLabel("刷新数据").click();
+  await page.getByText(/旧预演仅供查看/).waitFor();
+  assert.equal(await page.getByRole("button",{name:/执行选中整理/}).count(),0);
 });

@@ -114,6 +114,7 @@ export type OrganizerItem = {
   remove_source_dir: boolean;
 };
 export type OrganizerPlan = {
+  rule_hash?: string | null;
   superseded_by?: string | null;
   naming_groups?: {source_id: string; source_name: string; status: string; videos: OrganizerEntry[]}[];
   naming_candidates?: NamingCandidate[];

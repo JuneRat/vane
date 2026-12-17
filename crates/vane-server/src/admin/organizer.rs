@@ -716,7 +716,7 @@ pub(super) fn plan_view(enabled: bool, id: Uuid, rule: Uuid, plan: &OrganizerPla
             }
         }
     }
-    json!({"run_id":id,"rule_id":rule,"execution":null,"mode":vane_organizer::enums::OrganizerRunMode::DryRun.as_str(),"status":vane_organizer::enums::OrganizerRunStatus::Planned.as_str(),"plan_hash":plan.hash(),"items":plan.items(),"cleanup_mode":plan.snapshot().config.cleanup_mode,
+    json!({"run_id":id,"rule_id":rule,"rule_hash":plan.snapshot().binding.as_ref().map(|b| &b.rule_hash),"execution":null,"mode":vane_organizer::enums::OrganizerRunMode::DryRun.as_str(),"status":vane_organizer::enums::OrganizerRunStatus::Planned.as_str(),"plan_hash":plan.hash(),"items":plan.items(),"cleanup_mode":plan.snapshot().config.cleanup_mode,
         "naming_groups":plan.naming_groups(),"naming_candidates":plan.snapshot().naming_candidates,"naming_issues":plan.snapshot().naming_issues,"ai_fallback_enabled":plan.snapshot().config.ai_fallback_enabled,"superseded_by":null,"execution_supported_item_ids":supported,"execution_block_reasons":blocked,"write_enabled":enabled})
 }
 

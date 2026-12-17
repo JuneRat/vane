@@ -54,6 +54,10 @@ export function OrganizerSyncView({ id, call, completed }: { id: string; call: C
     {sync.data?.items.map((item) => <div key={item.request_id} className="space-y-1 rounded-lg border border-line p-2 text-xs wrap-anywhere">
       <div className="flex flex-wrap items-center gap-2"><Badge tone={item.status === "NEEDS_REVIEW" ? "warn" : "neutral"}>{statuses[item.status]}</Badge><span>{item.directory.absolute_path}</span></div>
       <p className="text-muted">目录 ID：{item.directory.directory_id}{item.task && ` · 原任务：${item.task.task_id}`}</p>
+      {completed && (item.library_request?.state === "failed" || item.sync_run?.status === "ABORTED_ERROR") &&
+        <p className="font-medium text-warn">整理已完成 · 入库失败。请核对下方入库记录，无需重新归档。</p>}
+      {completed && item.library_request?.state === "succeeded" &&
+        <p>整理已完成 · 入库请求已完成。请逐个确认输出与媒体库收录。</p>}
       {item.issue_code && <p className="text-warn">{issues[item.issue_code] || "请查看请求记录并核对"}</p>}
       {item.task && item.library_request && <p><a className="text-brand underline" href={`#/tasks/${item.task.task_id}/sync?request_id=${item.request_id}`}>查看入库请求 · {item.library_request.state === "needs_review" ? "需要核对" : item.library_request.state === "cancelled" ? "已取消" : item.library_request.state === "failed" ? "执行失败" : item.library_request.state === "succeeded" ? "已完成" : "等待或运行中"}</a></p>}
       {item.sync_run && <p><a className="text-brand underline" href={`#/activity/runs?run_id=${encodeURIComponent(item.sync_run.id)}`}>{runStatuses[item.sync_run.status] || item.sync_run.status} · 查看同步运行</a></p>}

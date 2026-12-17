@@ -128,6 +128,9 @@ async fn organizer_crud_preview_persistence_and_write_gate() {
         let run=plan["run_id"].as_str().unwrap();
         let (status,saved)=admin_call(fx.app.clone(),"GET",&format!("/api/v1/organizer/runs/{run}"),Some(TOKEN),None).await;
         assert_eq!(status,200);assert_eq!(saved,plan);
+        let (_,rules)=admin_call(fx.app.clone(),"GET","/api/v1/organizer/rules",Some(TOKEN),None).await;
+        assert!(plan["rule_hash"].is_string());
+        assert_eq!(plan["rule_hash"], rules["rules"][0]["rule_hash"]);
         let (status,blocked)=admin_call(fx.app.clone(),"POST",&format!("/api/v1/organizer/runs/{run}/execute"),Some(TOKEN),Some(json!({"plan_hash":plan["plan_hash"],"selected_item_ids":[plan["items"][0]["item_id"]]}))).await;
         assert_eq!(status,409);assert_eq!(blocked["error"]["code"],"organizer_write_disabled");
         assert_eq!(fx.storage.download_calls().len(),before);

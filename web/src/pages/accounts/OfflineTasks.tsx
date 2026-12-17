@@ -70,6 +70,12 @@ export function OfflineTasks({
   const locked = useRef(false);
 
   const active = account.status === "ACTIVE";
+  const inboxes = usePollingQuery<import("../storage/organizer").OrganizerRules>(
+    call, active && addOpen ? "/api/v1/organizer/rules" : null, 0, account.id,
+  );
+  const destinations = inboxes.data?.rules.filter(rule =>
+    rule.account_id === account.id && rule.enabled !== false && !rule.retired_at
+  );
   const query = usePollingQuery<OfflineTaskPage>(
     call,
     active ? `${path}?page=${page}` : null,
@@ -460,6 +466,17 @@ export function OfflineTasks({
                 </Button>
               </div>
 
+              {inboxes.error ? <p className="text-xs text-warn">收件箱读取失败，仍可手动选择目录。</p> :
+                !!destinations?.length && <div className="space-y-2 text-xs">
+                  <p>整理收件箱 · 下载完成后按对应规则处理</p>
+                  {destinations.map(rule => <Button key={rule.id} type="button" size="sm"
+                    variant={directory.id === rule.source_dir_id ? "primary" : "secondary"}
+                    disabled={busy} onClick={() => {
+                      setDirectory({id:rule.source_dir_id, name:rule.name, path:rule.source_dir_path});
+                      setBrowser(false);
+                    }}>{rule.name} · {rule.source_dir_path}</Button>)}
+                  <p className="text-muted">仅选择保存位置。已开启自动归档的规则可能在下载完成后移动文件。</p>
+                </div>}
               {syncTasks.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                   <span className="text-muted">快捷同步目录：</span>

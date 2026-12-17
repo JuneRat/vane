@@ -21,6 +21,7 @@ export function OrganizerExecutionView({ id, call, busy, work }: { id: string; c
   const e = execution.data;
   const revision = e ? Number(e.revision) : NaN;
   const terminal = !!e?.disposition || e?.status === "COMPLETED" || e?.status === "FAILED";
+  const reviewOnly = e?.status === "NEEDS_REVIEW" || e?.failure === "uncertain_write";
   return <Card title="整理执行记录" description="以持久化记录为准。服务重启后需显式核对并继续，未知结果会停止写入。">
     {(execution.error || audit.error) && <p role="alert" className="text-xs text-danger wrap-anywhere">{execution.error || audit.error}</p>}
     {e ? <div className="space-y-3" aria-label="整理执行进度">
@@ -30,12 +31,12 @@ export function OrganizerExecutionView({ id, call, busy, work }: { id: string; c
       {e.disposition?.review && <ReviewEvidence review={e.disposition.review} />}
       {e.rule_active === false && !e.disposition && <p className="text-xs text-warn">规则已停用或退役，不能继续写入；原执行与占用仍保留。</p>}
       {e.failure && <p className="text-xs text-warn">{failures[e.failure] || e.failure}</p>}
-      {!terminal && <p className="text-xs text-muted">请求取消仅停止后续步骤，保留已完成效果和持久占用。未知写入须先核验，不能用取消当作回滚。</p>}
+      {!terminal && !reviewOnly && <p className="text-xs text-muted">请求取消仅停止后续步骤，保留已完成效果和持久占用。未知写入须先核验，不能用取消当作回滚。</p>}
       {e.cancel_requested && !terminal && <p role="status" className="text-xs text-warn">取消请求已保存，当前安全步骤核对后停止。已完成效果和持久占用保留；核对后可显式恢复，解除占用需终止剩余计划。</p>}
       <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="secondary" disabled={busy} onClick={() => void execution.reload()}>刷新执行状态</Button>
-        {!terminal && <Button size="sm" variant="secondary" disabled={busy || e.cancel_requested} onClick={() => void work(id, async (signal) => { await call(`/api/v1/organizer/executions/${id}/cancel`, "POST", {}, signal); await execution.reload(); })}>请求取消整理</Button>}
-        {!terminal && <Button size="sm" disabled={busy || !e.write_enabled || e.environment !== "OPEN115"} onClick={async () => { if (!await confirmAction("核对当前云端事实并继续此执行？已派发的未知写入会保留待核对状态，不会盲目重复。")) return; await work(id, async (signal) => { await call(`/api/v1/organizer/executions/${id}/resume`, "POST", {}, signal); await execution.reload(); }); }}>核对并继续</Button>}
+        {!terminal && !reviewOnly && <Button size="sm" variant="secondary" disabled={busy || e.cancel_requested} onClick={() => void work(id, async (signal) => { await call(`/api/v1/organizer/executions/${id}/cancel`, "POST", {}, signal); await execution.reload(); })}>请求取消整理</Button>}
+        {!terminal && !reviewOnly && <Button size="sm" disabled={busy || !e.write_enabled || e.environment !== "OPEN115"} onClick={async () => { if (!await confirmAction("核对当前云端事实并继续此执行？已派发的未知写入会保留待核对状态，不会盲目重复。")) return; await work(id, async (signal) => { await call(`/api/v1/organizer/executions/${id}/resume`, "POST", {}, signal); await execution.reload(); }); }}>核对并继续</Button>}
         {!e.disposition && e.status !== "COMPLETED" && e.journal_hash && Number.isSafeInteger(revision) && !e.steps.some((s) => s.status === "IN_FLIGHT") && <Button size="sm" variant="danger" disabled={busy} onClick={async () => { if (!await confirmAction("永久终止剩余计划并解除此执行占用？保留已核验效果和完整记录，此执行不能再恢复。")) return; await work(id, async (signal) => { await call(`/api/v1/organizer/executions/${id}/disposition`, "POST", {kind: "abandon_remaining", expected_revision: revision, expected_journal_hash: e.journal_hash}, signal); await execution.reload(); }); }}>终止剩余计划</Button>}
         <Button size="sm" variant="ghost" onClick={() => setShowAudit((v) => !v)}>{showAudit ? "收起逐步审计" : "查看逐步审计"}</Button>
       </div>
