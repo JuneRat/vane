@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'">
+<title>Vane · 控制台设计预览</title>
+<style>
+*{box-sizing:border-box}
+:root{--bg:#f5f7fa;--panel:white;--ink:#19263b;--muted:#65748a;--line:#e4e9ef;--accent:#315ee9;--soft:#eaf0ff;--ok:#087957;--warn:#a55703;--shadow:0 2px 4px #25365405}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.55 -apple-system,"PingFang SC",sans-serif;font-variant-numeric:tabular-nums}
+body.dark{color-scheme:dark;--bg:#101623;--panel:#182132;--ink:#edf3fc;--muted:#a7b4ca;--line:#2c3950;--accent:#91b3ff;--soft:#22385f;--ok:#63d8b5;--warn:#ffc17e}
+button,a,input,select{color:inherit;font:inherit}
+button,a{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;background:none;text-decoration:none;padding:0;border-radius:8px}
+button:hover,a:hover{color:var(--accent);background:var(--soft)}
+:focus-visible{outline:3px solid #719eff;outline-offset:1px}
+svg{width:19px;height:19px;flex:none}
+aside{width:214px;background:var(--panel);border-right:1px solid var(--line);position:fixed;inset:0 auto 0 0;display:flex;flex-direction:column;padding:0 15px;overflow:auto;z-index:4}
+.brand{height:77px;flex:none;display:flex;align-items:center;padding-left:12px;gap:11px;font-size:24px;letter-spacing:-1px;font-weight:750}
+.brand svg{width:34px;height:34px}
+nav label{display:block;font-weight:550;color:var(--muted);font-size:12px;margin:25px 13px 9px}
+nav a{display:flex;justify-content:flex-start;padding:11px 13px;gap:13px;margin-bottom:3px;font-weight:500}
+nav a[aria-current]{background:var(--soft);color:var(--accent);font-weight:650}
+nav i{margin-left:auto;background:#ffebd8;color:#a04d00;border-radius:6px;padding:0 7px;font:600 12px/21px system-ui}
+footer{margin-top:auto;padding:20px 9px;border-top:1px solid var(--line)}
+main{margin-left:214px}
+header,.row,.flex,.title,.tabs,.bar{display:flex;align-items:center;gap:12px}
+header,.title,.bar{justify-content:space-between}
+header{background:var(--panel);border-bottom:1px solid var(--line);height:66px;padding:0 3.4%;position:sticky;top:0;z-index:2}
+header button,.icon{padding:9px}
+header .search{background:var(--bg);color:var(--muted);width:min(35vw,340px);justify-content:flex-start;padding:8px 13px;font-size:13px}
+kbd{margin-left:auto;border:1px solid var(--line);border-radius:5px;padding:0 6px;background:var(--panel)}
+.avatar,.tile{background:var(--soft);color:var(--accent);width:36px;height:36px;border-radius:10px;display:grid;place-items:center;flex:none}
+.avatar{border-radius:50%;background:#223554;color:white}
+article{max-width:1350px;margin:auto;padding:30px 3.4% 60px}
+h1,h2,h3,p{margin:0}
+h1{font-size:25px;letter-spacing:-.6px}
+h2{font-size:16px}
+h3{font-size:14px}
+small,p,.sub{color:var(--muted);font-size:13px}
+p{margin-top:4px}
+.btn,input,select{border:1px solid var(--line);background:var(--panel);padding:8px 13px;border-radius:8px;min-height:39px;box-shadow:var(--shadow)}
+.primary{background:#315ee9;color:white;border-color:#315ee9}
+.primary:hover{color:white;background:#234ecf}
+button:disabled{opacity:.5;cursor:default}
+input:not([type=checkbox]),select{width:100%;margin:7px 0 17px}
+input[type=checkbox]{accent-color:#315ee9;width:17px;height:17px;flex:none}
+.grid,.stats{display:grid;gap:18px;margin-top:22px;align-items:start}
+.grid{grid-template-columns:minmax(0,1.65fr) minmax(310px,1fr)}
+.stats{grid-template-columns:repeat(4,minmax(0,1fr));gap:15px}
+section,.stat{background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);min-width:0}
+section{margin-top:20px;overflow:hidden}
+.grid section{margin-top:0}
+.stat{display:block;padding:18px 20px;text-align:left;position:relative;overflow:hidden;width:100%}
+.stat:hover{background:var(--panel);border-color:var(--accent)}
+.stat b{display:block;font:650 29px/1.6 system-ui;letter-spacing:-1px}
+.stat .spark{position:absolute;bottom:16px;right:13px;width:36%;height:40px}
+.bar,.pad{padding:19px 21px}
+.bar{border-bottom:1px solid var(--line);min-height:62px;flex-wrap:wrap}
+.link{color:var(--accent);font-size:13px;font-weight:550}
+.row{width:100%;text-align:left;padding:16px 21px;border-radius:0;justify-content:flex-start;min-height:68px}
+.row+.row{border-top:1px solid var(--line)}
+.grow{flex:1;min-width:0;overflow-wrap:anywhere}
+.grow small{display:block;margin-top:3px}
+.tag{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;border-radius:6px;padding:3px 8px;color:var(--tone,var(--ok));background:color-mix(in srgb,currentColor 9%,transparent);font-size:12px;font-weight:550}
+.tag:before{content:"";height:6px;width:6px;background:currentColor;border-radius:50%}
+.warn{--tone:var(--warn)}
+.info{--tone:var(--accent)}
+.quiet{--tone:var(--muted)}
+.tile{background:color-mix(in srgb,currentColor 10%,var(--panel));color:var(--tone,var(--accent))}
+.poster{width:39px;height:51px;flex:none;border-radius:6px;overflow:hidden}
+.poster svg{width:100%;height:100%}
+.hero{background:#172e58;color:white;position:relative;isolation:isolate;margin-top:0;border:0;padding:22px 24px}
+.hero p{color:#c2d5f9}
+.hero b{font:600 30px/1.7 system-ui}
+.hero svg{height:110px;width:58%;position:absolute;right:0;bottom:0;z-index:-1}
+.stack{display:grid;gap:18px;min-width:0}
+.tabs{flex-wrap:wrap;border-bottom:1px solid var(--line);margin:16px 0;gap:20px}
+.tabs button{padding:11px 0;border-radius:0;border-bottom:2px solid transparent;font-weight:550;color:var(--muted)}
+.tabs .selected{color:var(--accent);border-color:currentColor}
+.note{padding:14px 17px;background:var(--soft);color:var(--accent);border-radius:9px;margin:16px 0;font-size:13px}
+.actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+.sticky{position:sticky;bottom:12px;margin-top:16px;border-radius:12px;box-shadow:0 4px 28px #172d5620;background:var(--panel);border:1px solid var(--line)}
+dialog{background:var(--panel);color:var(--ink);border:none;padding:0;width:min(480px,100%);max-width:100%;height:100dvh;max-height:100dvh;margin:0 0 0 auto;box-shadow:-10px 0 45px #12234426}
+dialog::backdrop,#shade{background:#0e1e3b60;backdrop-filter:blur(2px)}
+body:has(dialog[open]){overflow:hidden}
+dialog .bar{position:sticky;top:0;background:var(--panel);z-index:1}
+dialog .row{padding:14px 0}
+.timeline{position:relative;padding:0 0 24px 36px}
+.timeline:before{content:"";position:absolute;left:11px;top:20px;bottom:-4px;width:1px;background:var(--line)}
+.timeline:last-child:before{display:none}
+.timeline .tile{width:23px;height:23px;position:absolute;left:0;top:0;border-radius:50%}
+.timeline svg{width:15px}
+.mobile,#shade{display:none}
+@media(max-width:1100px){.grid{grid-template-columns:1fr}.stat .spark{display:none}.stats{gap:9px}.stat{padding:13px}.stat b{font-size:24px}.stack{grid-template-columns:1fr}}
+@media(max-width:900px){aside{display:none}.mobile{display:flex}body.menu aside{display:flex}body.menu #shade{display:block;position:fixed;inset:0;z-index:3}main{margin:0}.stat .spark{display:none}}
+@media(max-width:680px){.stats{grid-template-columns:1fr 1fr}.stack{grid-template-columns:1fr}.stat .spark{display:block;width:30%;right:7px;height:29px}.row,.bar,.pad{padding:14px}.row{gap:9px}.title{flex-wrap:wrap}header{height:58px;padding:0 10px;gap:2px}header .flex{gap:3px}header .search{width:auto;background:none;padding:8px}.desktop,kbd{display:none}.title .btn{font-size:13px;padding:7px 10px}article{padding:20px 14px 55px}h1{font-size:22px}.tabs{gap:14px}.tag{padding:3px 6px}.row .grow small{font-size:12px}.sticky{bottom:6px}.grid,.stats,section{margin-top:14px}.stack,.grid{gap:14px}.poster{width:34px;height:45px}.stat .flex{gap:6px}.row>.arrow{display:none}}
+</style>
+<aside><div class="brand"><svg viewBox="0 0 32 32"><rect width="32" height="32" rx="10" fill="#315ee9"/><path fill="white" d="M5 8h6l5 11L22 6h5L16 28z"/><path fill="#aecbff" d="M14 8h5l-3 6z"/></svg>Vane</div><nav aria-label="主导航"></nav><footer class="flex"><span class="tile" id="nas"></span><div>家庭 NAS<small style="display:block">本地设计预览</small></div></footer></aside>
+<div id="shade" onclick="menu(false)"></div><main><header></header><article></article></main>
+<dialog aria-labelledby="heading"></dialog>
+<script>
+const $=s=>document.querySelector(s)
+const paths=[
+'M3 10L12 3L21 10V21H15V14H9V21H3Z',
+'M6 17C0 17 1 8 7 8C9 0 20 4 19 11C24 12 22 18 18 18M12 11V21M8 17L12 21L16 17',
+'M2 14L6 4H18L22 14V20H2ZM2 14H8L10 17H14L16 14H22',
+'M2 6H10L12 8H22V20H2ZM2 6V4H9L11 6',
+'M8 14L15 7M10 8L14 4Q21 0 21 8L17 12M14 16L10 20Q3 24 3 16L7 12',
+'M2 12H7L10 4L14 20L17 12H22',
+'M4 3H15L20 8V21H4ZM14 3V9H20M8 13H16M8 17H14',
+'M3 6H6M10 6H21M3 18H14M18 18H21M3 12H11M15 12H21M6 4H10V8H6ZM11 10H15V14H11ZM14 16H18V20H14Z',
+'M18 10A8 8 0 1 1 2 10A8 8 0 1 1 18 10M16 16L22 22',
+'M12 4V20M4 12H20','M9 6L15 12L9 18','M5 5L19 19M19 5L5 19',
+'M4 12L10 18L20 6','M3 6H21M3 12H21M3 18H21',
+'M21 14A9 9 0 0 1 10 3A9 9 0 0 0 21 14Z',
+'M2 3H22V11H2ZM2 13H22V21H2ZM6 7H7M6 17H7',
+'M12 3L22 21H2ZM12 10V14M12 17V17.5',
+'M5 3L20 12L5 21Z','M4 17L17 4L21 8L8 21H4ZM14 7L18 11',
+'M4 4V10H10M4 10A8 8 0 1 1 5 17',
+'M12 3A9 9 0 1 0 12.01 3M12 7V12L16 14'
+]
+const icon=n=>'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[n]+'"/></svg>'
+const tile=(n,t='')=>'<span class="tile '+t+'">'+icon(n)+'</span>'
+const tag=(s,t='')=>'<span class="tag '+t+'">'+s+'</span>'
+const btn=(s,a,c='btn')=>'<button class="'+c+'" onclick="'+a+'">'+s+'</button>'
+const link=(s,n,c='link')=>'<a class="'+c+'" href="#'+keys[n]+'">'+s+'</a>'
+const row=(i,s,d,right,action)=>'<'+(action?'button onclick="'+action+'"':'div')+' class="row">'+i+'<div class="grow"><h3>'+s+'</h3><small>'+d+'</small></div>'+right+(action?'<span class="arrow">'+icon(10)+'</span>':'')+'</'+(action?'button':'div')+'>'
+const card=(s,body,more='')=>'<section><div class="bar"><h2>'+s+'</h2>'+more+'</div>'+body+'</section>'
+const esc=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const names=['首页','云下载','整理归档','同步目录','连接管理','播放与诊断','文件与记录','系统设置']
+const keys=['home','downloads','organize','sync','connections','playback','records','settings']
+const films=['雾海来信','山谷之春','深蓝轨道','北岸列车','日落之前','远山回声']
+const years=[2026,2024,2025,2023,2025,2026]
+const colors=[['#21344c','#f8a581'],['#164a45','#c0db97'],['#172a5d','#6cbafa'],['#413354','#edb9c7'],['#883e29','#ffd075'],['#153544','#8ed3cb']]
+function poster(i){
+ const [a,b]=colors[i%6]
+ return `<span class="poster"><svg viewBox="0 0 40 52"><rect width="40" height="52" fill="${a}"/><circle cx="${i%2?14:25}" cy="18" r="11" fill="${b}"/><path d="M0 24L15 14L28 26L40 21V52H0" fill="${a}" opacity=".72"/><path d="M0 32L26 21L40 35V52H0" fill="${b}" opacity=".44"/><path d="M0 29L40 39V52H0" fill="${a}"/><text x="20" y="45" text-anchor="middle" font-size="5" fill="white">${esc(films[i].slice(0,5))}</text></svg></span>`
+}
+let page=0,tab=0,reviewed=false,checked=false,extra=false,edited=false
+const chosen=new Set()
+const modal=$('dialog')
+function show(title,body){
+ modal.innerHTML='<div class="bar"><h2 id="heading">'+title+'</h2><button aria-label="关闭" onclick="modal.close()">'+icon(11)+'</button></div><div class="pad">'+body+'</div>'
+ if(!modal.open)modal.showModal()
+ modal.scrollTop=0
+}
+function menu(open){document.body.classList.toggle('menu',open)}
+function goto(n,k=0){modal.close();menu(false);history.pushState(null,'','#'+keys[n]);loadPage(k)}
+function loadPage(k=0){
+ modal.close();menu(false);page=Math.max(0,keys.indexOf(location.hash.slice(1)));tab=k;render();scrollTo(0,0)
+}
+window.onhashchange=()=>loadPage()
+function tabs(labels){return '<div class="tabs">'+labels.map((s,i)=>btn(s,'tab='+i+';render()',i===tab?'selected':'')).join('')+'</div>'}
+function subtitle(s,a=''){return '<div class="title"><h1>'+names[page]+'</h1>'+a+'</div><p>'+s+'</p>'}
+function render(){
+ $('nav').innerHTML=names.map((s,i)=>({0:'<label>日常使用</label>',4:'<label>连接与播放</label>',6:'<label>记录与设置</label>'}[i]||'')+'<a href="#'+keys[i]+'" '+(page===i?'aria-current="page"':'')+'>'+icon(i)+s+(i===2&&pending()?'<i>'+pending()+'</i>':'')+'</a>').join('')
+ $('header').innerHTML=btn(icon(13)+'<b>Vane</b>','menu(true)','mobile')+btn(icon(8)+'<span class="desktop">搜索影片、目录或功能</span><kbd>⌘ K</kbd>','search()','search')+'<div class="flex">'+tag('模拟数据','info')+'<button aria-label="切换明暗" onclick="theme()">'+icon(14)+'</button><span class="avatar">管</span></div>'
+ $('.search').setAttribute('aria-label','搜索影片、目录或功能')
+ $('article').innerHTML=[home,downloads,organize,sync,connections,playback,records,settings][page]()
+}
+function theme(){document.body.classList.toggle('dark');render()}
+function pending(){return +!reviewed + +(!edited)}
+
+function stats(){
+ const data=[
+ ['受管影片', (12846+done.size).toLocaleString('en-US'),'3 个同步目录',3,3,'#416ff5','0,31 12,28 22,30 34,20 44,24 56,13 66,16 80,6'],
+ ['今日入库',36+done.size,'较昨日 +'+(8+done.size),2,6,'#0aab87','0,33 10,30 20,18 30,27 40,25 50,12 60,18 70,9 80,13'],
+ ['今日直链','1,284','302 响应次数',17,5,'#8665ea','0,30 10,20 20,32 32,12 44,19 56,8 68,16 80,4'],
+ ['整理待办',pending(),reviewed?'已核验':'1 项需核验',20,2,'#e69a35','0,10 15,10 25,18 42,18 53,26 63,26 80,31']]
+ return '<div class="stats">'+data.map(([s,v,d,i,n,c,pts],k)=>btn(`<div class="flex sub"><span style="color:${c}">${icon(i)}</span>${s}</div><b>${v}</b><small>${d}</small><svg class="spark" viewBox="0 0 80 40"><defs><linearGradient id="g${k}" x2="0" y2="1"><stop stop-color="${c}" stop-opacity=".26"/><stop offset="1" stop-color="${c}" stop-opacity="0"/></linearGradient></defs><polygon points="0,40 ${pts} 80,40" fill="url(#g${k})"/><polyline points="${pts}" stroke="${c}" stroke-width="2" fill="none"/></svg>`,'goto('+n+')','stat')).join('')+'</div>'
+}
+const done=new Set()
+function recent(){
+ return [...done,0,1,2,3].map(i=>row(poster(i),esc(films[i]),years[i]+' · '+(i%2?'1080p':'4K')+' · 电影',tag(i===0?'收录待确认':'已收录',i===0?'info':'')+'<small class="desktop">'+(['20:37','20:15','19:42','18:06'][i]||'刚刚')+'</small>','track('+i+')')).join('')
+}
+function home(){
+ const tasks=(!reviewed?row(tile(16,'warn'),'归档结果待核验','远山回声 · 移动后未收到回执',tag('去核验','warn'),'review()'):'')+
+ (!edited?row(tile(18),'影片名称重复','电影收件箱 · 1 个文件需要修正',tag('去修正','info'),'goto(2);edit()'):'')+
+ (!checked?row(tile(5,'warn'),'一次直链播放失败','家庭 Emby · 用户没有条目权限',tag('排查','warn'),'goto(5);failure()'):'')
+ return subtitle('12 月 17 日，星期四 · 20:42 更新',btn(icon(9)+'添加云下载','addDownload()','btn primary'))+stats()+
+ '<div class="grid"><div class="stack">'+card('需要处理',tasks||row(tile(12),'所有待办已处理','暂无需要人工确认的项目','',''),'<small>'+((pending()+ +!checked))+' 项</small>')+
+ card('最近入库',recent(),link('全部记录 →',6))+'</div><div class="stack">'+
+ `<section class="hero"><h2>播放入口</h2><b>48 ms</b><p>近 1 小时 · 直链响应中位数</p><svg viewBox="0 0 230 110" preserveAspectRatio="none">${Array.from({length:14},(_,i)=>'<path fill="none" stroke="#82caff" stroke-opacity=".5" d="M0 '+(90+i*3)+' Q60 '+(18+i*6)+' 120 '+(60+i*3)+' T240 '+(4+i*6)+'"/>').join('')}</svg></section>`+
+ card('连接状态',connectionsList(),link('管理 →',4))+card('同步目录',directories(true),link('查看全部 →',3))+'</div></div>'
+}
+function timeline(list){
+ return list.map(([s,d,t=''])=>'<div class="timeline">'+tile(t==='warn'?16:t?20:12,t||'good')+'<h3>'+s+'</h3><p>'+d+'</p></div>').join('')
+}
+function track(i){
+ const time=i===0?['20:31','20:35','20:36','20:37']:['已完成','已完成','已完成','已发送']
+ const incomplete=i>=4&&!done.has(i)
+ show('影片追踪','<div class="flex">'+poster(i)+'<div class="grow"><h2>'+esc(films[i])+'</h2><p>'+years[i]+' · 电影 · 115 家庭盘</p></div></div><div class="note">'+(incomplete?'等待整理，尚未生成本地文件。':i===0?'已通知 Emby 刷新，尚未取得收录证据。':'主输出已收录，实际播放需由客户端确认。')+'</div>'+
+ timeline([['云下载完成',time[0]+' · 电影收件箱'],...(incomplete?[[i===5&&!reviewed?'写入结果未知':'待归档','请在整理工作台核对','warn']]:[['整理归档完成',time[1]+' · /电影/'+esc(films[i])],['本地 STRM 已生成',time[2]+' · /media/Movies'],['已通知服务器刷新',time[3]+' · 家庭 Emby']])])+
+ (incomplete?btn('前往整理','goto(2)','btn primary'):card('各输出收录状态',row(tile(15),'家庭 Emby','主输出',i===0?tag('待确认','info'):tag('已收录'))+row(tile(15),'客厅 Jellyfin','附加输出',tag('未绑定','quiet')))+
+ '<div class="actions">'+btn('查看同步目录','goto(3)')+btn('播放自检','goto(5,1)','btn primary')+'</div>'))
+}
+function review(){
+ show('只读核验','<h2>远山回声 · 2026</h2><p>上一次移动没有收到明确回执。先检查网盘文件的身份与位置，避免重复移动。</p>'+
+ card('上次计划',row(tile(3),'原位置','/收件箱/远山回声.mkv','')+row(tile(3),'目标位置','/电影/远山回声 (2026)/远山回声.mkv',''))+
+ '<div class="note">模拟核验仅读取示例文件状态，不会重新执行写入。</div>'+btn('开始只读核验','verify()','btn primary'))
+}
+function verify(){
+ show('核验结果',tag('已找到原文件')+'<div class="note">文件仍在原位置，目标目录为空。本次模拟检查未发现已完成的移动。</div><p>确认终止这次未完成的整理后，可重新预演。不会自动执行归档。</p><div class="actions">'+btn('稍后处理','modal.close()')+btn('确认终止本次整理','reviewed=true;modal.close();goto(2)','btn primary')+'</div>')
+}
+function downloads(){
+ return subtitle('115 家庭盘 · 下载完成后到收件箱核对',btn(icon(9)+'添加云下载','addDownload()','btn primary'))+
+ card('下载任务',(extra?row(tile(1),'海风与灯塔 · 2026',target,tag('排队中','info')):'')+
+ [5,4,0].map(i=>row(poster(i),esc(films[i]),'电影收件箱 · '+years[i],tag('下载完成'),'track('+i+')')).join(''),btn('打开收件箱','goto(2)','link'))
+}
+let target='电影收件箱'
+function addDownload(){
+ show('添加云下载','<div class="note">体验模式仅使用示例任务，不读取真实链接。</div><label>下载账号<select><option>115 家庭盘</option></select></label><label>目标目录<select id="target"><optgroup label="收件箱"><option>电影收件箱</option></optgroup><optgroup label="同步目录"><option>电影</option><option>纪录片</option></optgroup></select></label>'+row(tile(1),'海风与灯塔 · 2026','示例文件 · 6.8 GB','')+btn(extra?'查看已添加任务':'添加示例任务',extra?'goto(1)':'target=$(\'#target\').value;extra=true;goto(1)','btn primary'))
+}
+function organize(){
+ const waiting=[4,...(reviewed?[5]:[])].filter(i=>!done.has(i))
+ const ready=waiting.filter(i=>i!==4||edited)
+ return subtitle('电影收件箱 · 115 家庭盘 → /电影',tag('手动确认写入','info'))+
+ tabs(['预演与待处理','执行记录','规则设置'])+
+ (tab===1?card('最近执行',(!reviewed?row(tile(16,'warn'),'远山回声','写入结果未知',tag('待核验','warn'),'review()'):'')+recent()):tab===2?card('电影收件箱',row(tile(3),'来源目录','/收件箱/电影','')+row(tile(3),'目标目录','/电影','')+row(tile(7),'命名规则','片名 (年份) · 杂项保留原处',tag('仅规则','info'))+row(tile(20),'自动归档','每次执行均需手动确认',tag('关闭','quiet'))):
+ card('本次预演',(!reviewed?row(tile(16,'warn'),'远山回声 · 写入结果未知','先核验上次移动结果',tag('去核验','warn'),'review()'):'')+
+ waiting.map(i=>'<div class="row"><input type="checkbox" aria-label="选择'+esc(films[i])+'" '+(ready.includes(i)?chosen.has(i)?'checked':'':'disabled')+' onchange="toggle('+i+')"><div class="grow"><h3>'+(i===4?'日落之前.2160p.mkv':'远山回声.mkv')+'</h3><small>→ /电影/'+esc(films[i])+' ('+years[i]+')/</small></div>'+(ready.includes(i)?tag('可执行'):btn('修正重名','edit()','btn'))+'</div>').join('')+
+ (!waiting.length&&reviewed?row(tile(12),'本轮已完成','查看执行记录跟踪入库状态',''):''),
+ btn('全选可执行项','selectReady()','link'))+
+ '<div class="bar sticky"><span>已选 '+ready.filter(i=>chosen.has(i)).length+' 项</span><button class="btn primary" '+(!ready.some(i=>chosen.has(i))?'disabled':'')+' onclick="confirmPlan()">执行选中整理</button></div>')
+}
+function edit(){
+ show('修正影片名称','<div class="note">目标已有同名文件。请确认版本信息后修改名称，原文件将保留。</div><label>目标片名<input id="movie" maxlength="36" value="日落之前 · 导演剪辑版"></label><p id="issue" role="alert"></p>'+btn('保存并重新预演','renameMovie()','btn primary'))
+}
+function renameMovie(){
+ const s=$('#movie').value.trim()
+ if(!s||films.includes(s)||/[\\/]/.test(s)){$('#issue').textContent='请输入不重复且不含路径分隔符的片名';return}
+ films[4]=s;edited=true;chosen.add(4);modal.close();render()
+}
+function selectReady(){if(edited&&!done.has(4))chosen.add(4);if(reviewed&&!done.has(5))chosen.add(5);render()}
+function toggle(i){if(chosen.has(i))chosen.delete(i);else chosen.add(i);render()}
+function confirmPlan(){
+ const ids=[...chosen].filter(i=>!done.has(i)&&(i===4?edited:reviewed))
+ show('确认模拟归档',ids.map(i=>row(poster(i),esc(films[i]),'移动到 /电影/'+esc(films[i])+' ('+years[i]+')','')).join('')+'<div class="note">确认后模拟核对目标及授权、移动文件并触发入库。已有文件不会被覆盖。</div>'+btn('确认归档 '+ids.length+' 项','execute(['+ids+'])','btn primary'))
+}
+function execute(ids){ids.forEach(i=>done.add(i));chosen.clear();modal.close();tab=1;render()}
+const dirs=['电影','剧集','纪录片']
+function directories(short=false){
+ return dirs.map((s,i)=>row(tile(3),s,short?[(8240+done.size).toLocaleString('en-US')+' 部影片','4,286 集','320 部影片'][i]:'115 家庭盘 /'+s+' → /media/'+['Movies','TV','Docs'][i],tag(scannedDir===i?'刚刚核对':'已启用'),'directory('+i+')')).join('')
+}
+function sync(){
+ return subtitle('管理网盘来源、本地 STRM 输出和服务器绑定')+card('同步目录 · 3',directories(),link('查看记录 →',6))+
+ card('多目标输出',row(tile(15),'家庭 Emby','电影 · 剧集 · 纪录片',tag('3 个绑定'))+row(tile(15),'客厅 Jellyfin','纪录片 · 独立输出',tag('1 个绑定')))
+}
+function directory(i){
+ show(dirs[i]+' · 同步目录',timeline([['115 家庭盘','/'+dirs[i]],['生成本地 STRM','/media/'+['Movies','TV','Docs'][i]],['家庭 Emby','已绑定 · 自动通知刷库'],...(i===2?[['客厅 Jellyfin','独立输出 · /media/Living/Docs']]:[])])+'<div class="note">手动扫描仅新增或更新受管文件。缺失清理由周期核对和保护策略单独处理。</div>'+btn('模拟手动扫描','scan('+i+')','btn primary'))
+}
+let scannedDir=-1
+function scan(i){scannedDir=i;goto(6,1)}
+function connectionsList(){
+ return ['115 家庭盘','家庭 Emby','客厅 Jellyfin'].map((s,i)=>row(tile(i?15:1),s,['网盘账号','媒体服务器','媒体服务器'][i],tag(i?'已连接':'已授权'),'connect('+i+')')).join('')
+}
+function connect(i){
+ show(['115 家庭盘','家庭 Emby','客厅 Jellyfin'][i],i?timeline([['播放代理','播放器访问 NAS :19797'],['上游媒体服务',i===1?'Emby · :8096':'Jellyfin · :8097'],['STRM 内部解析','媒体服务器访问 NAS :19798']])+btn('前往链路自检','goto(5,1)','btn primary'):row(tile(12),'OpenAPI 授权','可入库与播放',tag('正常'))+row(tile(12),'事件监听','周期核对已启用',tag('正常')))
+}
+function connections(){return subtitle('管理网盘账号和媒体服务器')+card('我的连接',connectionsList())}
+let tested=false
+function playback(){
+ return subtitle('区分直链响应、内部解析和客户端实际播放')+tabs(['播放监控','链路自检','播放规则'])+
+ (tab===0?card('近 1 小时 · 家庭 Emby',row(tile(5),'直链响应中位数','共 68 次 302 响应','48 ms')+row(tile(16,'warn'),'一次播放请求被拒绝','20:14 · 用户条目权限',tag(checked?'已查看':'排查','warn'),'failure()')+row(tile(17),'转码请求回源','由媒体服务器处理','4 次')):
+ tab===1?card('基础自检 · 家庭 Emby','<div class="pad">'+timeline([['播放代理 :19797','播放器入口'],['媒体服务 :8096','上游连接与路径映射'],['内部解析 :19798','STRM 回调地址配置']].map(([s,d])=>[s,tested?d+' · 通过':d+' · 待测',tested?'':'quiet']).concat([['用户条目权限','需使用对应用户验证','warn'],['实际播放','请用客户端试播','quiet']]))+btn(tested?'再次检查':'运行模拟自检','tested=true;render()','btn primary')+'</div>'):
+ card('播放策略',row(tile(17),'Direct Play','客户端直连网盘 CDN',tag('单跳 302'))+row(tile(15),'转码回源','由原媒体服务器提供视频流',tag('已启用'))))
+}
+function failure(){
+ show('播放失败详情',tag('权限检查未通过','warn')+'<h2 style="margin:18px 0">家庭 Emby · 20:14</h2><p>当前媒体用户无权读取该条目。请求停止在取链之前，未返回网盘地址。</p><div class="note">请核对该用户可见的媒体库和目录绑定，再用同一用户试播。基础自检只能检查部署配置。</div><div class="actions">'+btn('查看绑定','goto(3)')+btn('标记已查看','checked=true;modal.close();render()','btn primary')+'</div>')
+}
+function records(){
+ return subtitle('按影片查看处理进度，或核对每次同步请求')+tabs(['影片追踪','同步记录'])+
+ (tab===0?card('最近入库',recent()):card('请求与运行',(scannedDir>=0?row(tile(19),dirs[scannedDir]+' · 手动扫描','刚刚 · 已完成运行',tag('无新变化')):'')+row(tile(20),'剧集 · 周期核对','已受理 · 尚未开始运行',tag('等待中','info'))+row(tile(12),'电影 · 整理后入库','请求已受理 · 运行完成',tag('已生成'),'track(0)')))
+}
+function settings(){
+ return subtitle('本地预览 · 刷新页面恢复所有示例状态')+card('常用设置',row(tile(15),'NAS 地址','播放入口 19797 · 内部解析 19798',tag('已确认'),'connect(1)')+row(tile(7),'外观','切换明暗主题',tag(document.body.classList.contains('dark')?'深色':'浅色','info'),'theme()')+row(tile(19),'重置演示','清除本次模拟操作','','location.reload()'))
+}
+function search(){
+ show('快速查找','<input autofocus type="search" id="q" aria-label="搜索" placeholder="输入影片、目录或功能" oninput="results()"><div id="matches"></div>')
+ results();$('#q').focus()
+}
+function results(){
+ const q=$('#q').value.trim().toLowerCase()
+ $('#matches').innerHTML=[...names,...films,...dirs].map((s,i)=>s.toLowerCase().includes(q)?row(i<8?tile(i):i<14?poster(i-8):tile(3),esc(s),i<8?'功能':i<14?'影片':'目录','',i<8?'goto('+i+')':i<14?'track('+(i-8)+')':'directory('+(i-14)+')'):'').join('')||'<p>没有匹配结果</p>'
+}
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape')menu(false)
+ if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();search()}
+})
+$('nav').onclick=()=>menu(false)
+$('header').setAttribute('aria-label','控制台工具')
+$('#nas').innerHTML=icon(15)
+loadPage()
+</script>
+</html>
