@@ -12,7 +12,7 @@ services:
       PGSSLMODE: ${VANE_PG_SSLMODE:-prefer}
 
   migrate:
-    image: ghcr.io/junerat/vane@sha256:817f5839817e494d4e5ff60c43b20bcf1810e224be7b99f5a063c228538f4673
+    image: ghcr.io/junerat/vane@sha256:193b616fe90733f2ebee1b9b7f0ba0403de4bc921db9619ac79e12a572815760
     command: ["migrate"]
     restart: "no"
     healthcheck:
@@ -23,7 +23,7 @@ services:
       VANE_PG_EXISTING_ROLE: ${VANE_PG_RUNTIME_USER:?请配置已有运行角色}
 
   vane:
-    image: ghcr.io/junerat/vane@sha256:817f5839817e494d4e5ff60c43b20bcf1810e224be7b99f5a063c228538f4673
+    image: ghcr.io/junerat/vane@sha256:193b616fe90733f2ebee1b9b7f0ba0403de4bc921db9619ac79e12a572815760
     user: "0:0"
     command: ["nas"]
     init: true

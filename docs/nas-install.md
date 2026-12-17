@@ -5,7 +5,7 @@
 ## 单文件 Compose
 
 <!-- repository-install -->
-Beta 4 候选版全新部署。请使用新的 Compose 项目名、空媒体目录和空库，保留已有实例和卷。Beta 3 及更早的模板不适用。以下两份模板已固定[候选镜像摘要](validation/nas-postgres.md#beta-4-候选发布)，无需本地构建。自行构建时在仓库根目录运行 `docker build -t vane:nas-local .`，使用 [源码目录](../deploy/nas) 下对应的未固定摘要模板。
+Beta 4 候选版 `4692419` 全新部署。请使用新的 Compose 项目名、空媒体目录和空库，保留已有实例和卷。Beta 3 及更早的模板不适用。以下两份模板已固定[候选镜像摘要](validation/nas-postgres.md#nas-候选-4692419)，无需本地构建。自行构建时在仓库根目录运行 `docker build -t vane:nas-local .`，使用 [源码目录](../deploy/nas) 下对应的未固定摘要模板。
 
 <!-- /repository-install -->
 

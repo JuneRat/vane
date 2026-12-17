@@ -20,3 +20,9 @@
 2026-12-16（北京时间），[发布任务](https://github.com/JuneRat/vane/actions/runs/49591940606) 已将 `41c2533` 的 `0.5.0-beta.4` 候选镜像推送至 GHCR。远端清单确认包含 Linux AMD64 和 ARM64。[默认部署](../../deploy/nas/beta4/compose.yaml) 和[外部库部署](../../deploy/nas/beta4/compose.external.yaml) 的迁移与应用服务均固定为 `ghcr.io/junerat/vane@sha256:817f5839817e494d4e5ff60c43b20bcf1810e224be7b99f5a063c228538f4673`。部署归档及两份模板均通过 SHA-256 校验。
 
 此前 [101fa1c](https://github.com/JuneRat/vane/actions/runs/49561436219) 的测试在同库重启时更换了密钥，另有恢复测试保留了已关闭的应用。[1a08e3c](https://github.com/JuneRat/vane/actions/runs/49585242176) 仍有两条启动路径遗漏测试密钥。统一测试环境并完整重启后，本机 PostgreSQL 18 复跑 11 项均通过。发布流水线通过双架构部署演练、真实 PostgreSQL 集成、受限角色、恢复和浏览器检查。未打版本标签，未切换现有实例，真实 NAS 验收仍待完成。
+
+## NAS 候选 4692419
+
+2026-12-17，[发布任务](https://github.com/JuneRat/vane/actions/runs/50021698529)通过双架构构建与恢复演练、PostgreSQL 集成和浏览器检查。此前 [4d0c258](https://github.com/JuneRat/vane/actions/runs/50017641292) 的测试触发器干扰同库其他用例。限定到单个文件并清理触发器后，本机 PostgreSQL 18 并发复跑 74 项全部通过。
+
+`ghcr.io/junerat/vane@sha256:193b616fe90733f2ebee1b9b7f0ba0403de4bc921db9619ac79e12a572815760` 已匿名核对 linux/amd64 与 linux/arm64 清单。部署归档及两份 Compose 的 SHA-256 均通过。仍为 0.5.0-beta.4 候选，未打正式标签。真实 NAS 挂载、原子交换和客户端播放待验收。

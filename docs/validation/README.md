@@ -4,6 +4,8 @@
 
 ## 架构、迁移与交付
 
+- 2026-12-17 · [NAS 候选 4692419](nas-postgres.md#nas-候选-4692419)
+
 - 2026-12-17 · [发布准备与本机 Webhook 验收](release-notification-2026-12-17.md)
 
 - 2026-12-16 · [Beta 4 候选发布](nas-postgres.md#beta-4-候选发布)
