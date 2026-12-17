@@ -4,6 +4,11 @@ import { Badge } from "../components/ui/Badge";
 import { ButtonLink } from "../components/ui/Button";
 import {
   ArrowUpRight,
+  FolderSync,
+  Server,
+  ListChecks,
+  FileVideo,
+  CloudDownload,
   Inbox,
   Plus,
 } from "lucide-react";
@@ -42,6 +47,27 @@ function attentionLink(kind: string, id: string, account: boolean) {
       if (id && !account) return href(`tasks/${id}/sync`);
       return id ? href(`storage/sources/${id}`, { tab: "auth" }) : href("storage/sources");
   }
+}
+
+function Snapshot({ overview, directories }: { overview: Overview; directories?: number }) {
+  const { counts } = overview;
+  const cards = [
+    { label: "同步目录", count: directories, icon: FolderSync, path: "tasks", tone: "text-accent bg-accent-soft" },
+    { label: "媒体服务器", count: counts.servers_total, icon: Server, path: "media/servers", tone: "text-good bg-good-soft" },
+    { label: "同步运行中", count: counts.active_runs, icon: ListChecks, path: "activity/runs", tone: "text-accent bg-accent-soft" },
+    { label: "整理待核验", count: counts.organizer_needs_review, icon: Inbox, path: "storage/organizer", tone: "text-warn bg-warn-soft" },
+  ];
+  return <section aria-label="入库统计" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+    {cards.map(({ label, count, icon: Icon, path, tone }) => (
+      <a key={label} href={href(path)} className="flex items-center gap-3 rounded-2xl border border-line bg-surface p-3 text-ink shadow-panel hover:border-accent hover:no-underline md:p-4">
+        <span className={`grid size-9 shrink-0 place-items-center rounded-xl ${tone}`}><Icon size={18} /></span>
+        <div className="min-w-0">
+          <span className="block text-xs text-secondary">{label}</span>
+          <strong className="text-xl tabular-nums wrap-anywhere">{count ?? "—"}</strong>
+        </div>
+      </a>
+    ))}
+  </section>;
 }
 
 function Attention({ overview }: { overview: Overview }) {
@@ -137,16 +163,19 @@ export function OverviewPage() {
             </ButtonLink>
           )}
           <div className="flex flex-wrap gap-2">
-            <ButtonLink variant="ghost" size="sm" href={href("tasks")}>查看同步目录</ButtonLink>
+            <ButtonLink variant="ghost" size="sm" href={href("storage/downloads")}><CloudDownload size={14} />云下载</ButtonLink>
             <ButtonLink variant="secondary" size="sm" href={href("storage/organizer")}><Inbox size={14} />整理归档</ButtonLink>
             <ButtonLink variant="primary" size="sm" href={href("tasks/new")}><Plus size={14} />新建同步目录</ButtonLink>
           </div>
         </div>
       )}
 
+      {!held && hasTasks && <Snapshot overview={overview} directories={tasks.data && new Set(tasks.data.map(t => t.source_task_id || t.id)).size} />}
       <div className="space-y-5">
-        <Attention overview={overview} />
-        {hasTasks && !held && <RecentVideos />}
+        <div className={overview.alerts.length && hasTasks && !held ? "grid items-start gap-5 lg:grid-cols-2" : "space-y-5"}>
+          <Attention overview={overview} />
+          {hasTasks && !held && <RecentVideos />}
+        </div>
 
         <Card
           title="近期同步运行"
@@ -211,7 +240,8 @@ function RecentVideos() {
         : !recent.data?.length ? <p className="p-4 text-sm text-muted">{recent.data ? "暂无已登记的视频。" : "正在读取影片…"}</p>
         : recent.data.map(video => <a key={video.id} className="flex items-center justify-between gap-3 px-5 py-3 hover:bg-subtle hover:no-underline"
           href={href("activity/files",{task_id:video.task_id,file:video.id})}>
-          <div className="min-w-0">
+          <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent"><FileVideo size={19} /></span>
+          <div className="min-w-0 flex-1">
             <p className="text-sm font-medium text-ink wrap-anywhere">{video.path}</p>
             <p className="mt-1 text-xs text-muted wrap-anywhere">{video.library} · {date(video.created_at)}</p>
           </div>

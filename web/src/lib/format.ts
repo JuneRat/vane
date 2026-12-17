@@ -30,3 +30,14 @@ export function expiryTone(s: string) {
       ? "text-warn"
       : "text-muted";
 }
+
+export function formatError(error: unknown): string {
+  if (error instanceof Error) {
+    if (error.name === "TimeoutError") return "请求超时，请先核对操作结果。";
+    if (error.name === "AbortError") return "请求已中断，请核对当前状态。";
+    if (error instanceof TypeError && /fetch|network|load failed/i.test(error.message))
+      return "网络连接中断，请检查连接并核对操作结果。";
+    return error.message || "操作未完成，请检查服务状态。";
+  }
+  return typeof error === "string" ? error : "操作未完成，请检查服务状态。";
+}

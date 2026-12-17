@@ -328,10 +328,10 @@ export function PlaybackFailuresPage() {
               const sName = servers.data?.find((s) => s.id === row.server_id)?.name;
               const tName = tasks.data?.find((t) => t.id === row.task_id)?.name;
               return (
-                <li
-                  key={row.node_id + ":" + row.id}
+                <li key={row.node_id + ":" + row.id}>
+                  <button type="button"
                   onClick={() => setSelected(row)}
-                  className="group flex cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-subtle/55 md:flex-nowrap"
+                  className="group flex w-full cursor-pointer flex-wrap text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-accent items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-subtle/55 md:flex-nowrap"
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
@@ -357,6 +357,7 @@ export function PlaybackFailuresPage() {
                     <time dateTime={row.at}>{date(row.at)}</time>
                     <ChevronRight size={14} className="opacity-40 group-hover:opacity-100" />
                   </div>
+                  </button>
                 </li>
               );
             })}

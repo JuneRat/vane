@@ -1,3 +1,4 @@
+import { formatError } from "../lib/format";
 import { useCallback, useRef, useState } from "react";
 import type { Action } from "../api";
 import { toast } from "../components/ui/Toast";
@@ -16,7 +17,7 @@ export function useAsyncAction(after: () => Promise<unknown>) {
       if (notice) toast(notice);
       await afterRef.current();
     } catch (e) {
-      toast(String(e), true);
+      toast(formatError(e), true);
     } finally {
       running.current = false;
       setBusy(false);

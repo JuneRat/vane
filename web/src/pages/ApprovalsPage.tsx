@@ -1,3 +1,4 @@
+import { formatError } from "../lib/format";
 import { Button } from "../components/ui/Button";
 import { Input, Field } from "../components/ui/FormControls";
 import { Badge } from "../components/ui/Badge";
@@ -68,7 +69,7 @@ function TaskApprovals({
           await reload();
         } catch {
           throw new Error(
-            String(e) + "；列表刷新失败，请先刷新并核对待审批文件。",
+            formatError(e) + "；列表刷新失败，请先刷新并核对待审批文件。",
           );
         }
         throw e;

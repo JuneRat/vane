@@ -1,3 +1,4 @@
+import { formatError } from "./format";
 import { createContext, useContext, useCallback, useState } from "react";
 import type { Call, Overview, Action } from "../api";
 import { toast } from "../components/ui/Toast";
@@ -25,7 +26,7 @@ export function usePageAction(reload: () => Promise<unknown>) {
         setRevision((v) => v + 1);
         await Promise.all([reload(), refresh()]);
       } catch (e) {
-        toast(String(e), true);
+        toast(formatError(e), true);
       }
     },
     [reload, refresh],

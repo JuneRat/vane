@@ -1,3 +1,4 @@
+import { formatError } from "../lib/format";
 import { Button } from "../components/ui/Button";
 import { Select, Input, Field } from "../components/ui/FormControls";
 import { Badge } from "../components/ui/Badge";
@@ -503,7 +504,7 @@ function FileDetail({
         if (active) setDetail(d);
       })
       .catch((e) => {
-        if (active) setError(String(e));
+        if (active) setError(formatError(e));
       })
       .finally(() => {
         if (active) setLoading(false);

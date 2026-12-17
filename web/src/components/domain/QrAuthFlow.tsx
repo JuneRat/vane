@@ -1,3 +1,4 @@
+import { formatError } from "../../lib/format";
 import { Input, Field } from "../ui/FormControls";
 import { useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
@@ -137,7 +138,7 @@ export function QrAuthFlow({
           e.status < 500 &&
           ![408, 429].includes(e.status)
         ) {
-          setError(String(e));
+          setError(formatError(e));
           return;
         }
         setError("轮询暂时中断，正在重试…");
@@ -193,7 +194,7 @@ export function QrAuthFlow({
       }
       if (seq === generation.current) setSession(next);
     } catch (e) {
-      if (seq === generation.current) setError(String(e));
+      if (seq === generation.current) setError(formatError(e));
     } finally {
       if (seq === generation.current) setBusy(false);
     }

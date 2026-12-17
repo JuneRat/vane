@@ -1,3 +1,4 @@
+import { formatError } from "../../lib/format";
 import { useCallback, useEffect, useRef, useState } from "react";
 import QRCode from "qrcode";
 import { ApiError, base, type Account, type Action, type Call } from "../../api";
@@ -121,7 +122,7 @@ export function CombinedAuthFlow({
               error: null,
               error_code: null,
             });
-          } else setError(String(e));
+          } else setError(formatError(e));
         });
     }, Math.max(0, Date.parse(expires) - Date.now()));
     return () => clearTimeout(timer);
@@ -147,7 +148,7 @@ export function CombinedAuthFlow({
         if (terminal.includes(next.state) || next.state === "partial") return;
       } catch (e) {
         if (!active || seq !== generation.current) return;
-        setError(String(e));
+        setError(formatError(e));
         if (e instanceof ApiError && e.status < 500 && e.status !== 429) {
           const s = current.current;
           if (s)
@@ -187,7 +188,7 @@ export function CombinedAuthFlow({
       }
     } catch (e) {
       if (seq === generation.current) {
-        setError(String(e));
+        setError(formatError(e));
         setEpoch((n) => n + 1);
       }
     } finally {
@@ -217,7 +218,7 @@ export function CombinedAuthFlow({
       show(next);
       setEpoch((n) => n + 1);
     } catch (e) {
-      if (seq === generation.current) setError(String(e));
+      if (seq === generation.current) setError(formatError(e));
     } finally {
       running.current = false;
       if (seq === generation.current) setBusy(false);
@@ -237,7 +238,7 @@ export function CombinedAuthFlow({
         setEpoch((n) => n + 1);
       }
     } catch (e) {
-      if (seq === generation.current) setError(String(e));
+      if (seq === generation.current) setError(formatError(e));
     } finally {
       running.current = false;
       if (seq === generation.current) setBusy(false);

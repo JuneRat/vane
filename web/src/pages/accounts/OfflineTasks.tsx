@@ -1,3 +1,4 @@
+import { formatError } from "../../lib/format";
 import { useRef, useState } from "react";
 import { ApiError } from "../../api";
 import type {
@@ -125,11 +126,11 @@ export function OfflineTasks({
           ["offline_rejected", "offline_busy"].includes(e.code))
       ) {
         setSubmitted("");
-        setError(String(e));
+        setError(formatError(e));
       } else {
         setUncertain(true);
         setError(
-          `${String(e)}。请刷新并核对任务列表，确认未添加后再允许重新提交。`,
+          `${formatError(e)}。请刷新并核对任务列表，确认未添加后再允许重新提交。`,
         );
       }
     } finally {
@@ -152,7 +153,7 @@ export function OfflineTasks({
           await call(`${path}/${encodeURIComponent(hash)}`, "DELETE");
         } catch (e) {
           rejected.push(hash);
-          firstError ||= String(e);
+          firstError ||= formatError(e);
         }
       }
       setSelected(rejected);
@@ -180,7 +181,7 @@ export function OfflineTasks({
       setNotice(`已清理${label}任务记录；网盘文件已保留`);
       await query.reload();
     } catch (e) {
-      setError(String(e));
+      setError(formatError(e));
     } finally {
       finish();
     }

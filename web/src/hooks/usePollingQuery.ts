@@ -1,3 +1,4 @@
+import { formatError } from "../lib/format";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Call } from "../api";
 export function usePollingQuery<T>(
@@ -31,7 +32,7 @@ export function usePollingQuery<T>(
       }
     } catch (e) {
       if (seq === sequence.current && !controller.signal.aborted)
-        setFailure({ identity, message: String(e) });
+        setFailure({ identity, message: formatError(e) });
     } finally {
       if (seq === sequence.current) {
         setLoadingPath(null);

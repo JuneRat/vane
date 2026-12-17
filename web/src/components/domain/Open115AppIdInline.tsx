@@ -1,3 +1,4 @@
+import { formatError } from "../../lib/format";
 import { useState } from "react";
 import { base, type Call } from "../../api";
 import { Button } from "../ui/Button";
@@ -57,7 +58,7 @@ export function Open115AppIdInline({
       toast("115 驱动 App ID 已保存，新扫码授权立即生效");
       await onSaved(saved);
     } catch (err) {
-      setError(String(err));
+      setError(formatError(err));
     } finally {
       setBusy(false);
     }
@@ -79,7 +80,7 @@ export function Open115AppIdInline({
       toast("已清除 115 驱动 App ID，新授权已停用");
       await onSaved(saved);
     } catch (err) {
-      setError(String(err));
+      setError(formatError(err));
     } finally {
       setBusy(false);
     }

@@ -33,7 +33,8 @@ export function Drawer({
     <dialog
       ref={ref}
       aria-labelledby={id}
-      className={`vane-drawer-anim m-0 ml-auto h-screen max-h-none border-l border-line bg-surface p-0 text-ink shadow-float ${widths[size]}`}
+      aria-describedby={description ? id + "-description" : undefined}
+      className={`vane-drawer-anim m-0 ml-auto h-dvh max-h-none border-l border-line bg-surface p-0 text-ink shadow-float ${widths[size]}`}
       onCancel={(e) => {
         e.preventDefault();
         onClose();
@@ -49,7 +50,7 @@ export function Drawer({
               {title}
             </h2>
             {description && (
-              <p className="mt-0.5 text-xs wrap-anywhere text-muted">{description}</p>
+              <p id={id + "-description"} className="mt-0.5 text-xs wrap-anywhere text-muted">{description}</p>
             )}
           </div>
           {headerExtra}

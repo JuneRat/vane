@@ -253,6 +253,7 @@ async function consolePage(
     extra = {},
     clock = false,
     autoLogin = true,
+    hasTouch = false,
     viewport = { width: 1280, height: 860 },
     sessionHandle,
   } = {},
@@ -260,7 +261,7 @@ async function consolePage(
   const browser = await chromium.launch({
     channel: process.env.PLAYWRIGHT_CHANNEL,
   });
-  const context = await browser.newContext({ viewport });
+  const context = await browser.newContext({ viewport, hasTouch });
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
   const pageErrors = [];
@@ -978,7 +979,12 @@ test("playback failure drawer, playback rule preview and webhook 401 keep admin 
   });
 
   await go(page, "media/diagnostics");
-  await page.getByText("没有匹配到可用媒体服务器").click();
+  const help = page.getByRole("button",{name:"说明"}).last();
+  await help.click();
+  await page.getByRole("tooltip").waitFor();
+  await help.press("Escape");
+  assert.equal(await page.getByRole("tooltip").count(),0);
+  await page.getByRole("button", { name: /没有匹配到可用媒体服务器/ }).press("Enter");
   const drawer = page.getByRole("dialog");
   await drawer.getByText("检查请求 Host、监听端口").waitFor();
   await drawer.getByRole("button", { name: "关闭" }).click();
@@ -3646,6 +3652,21 @@ test("server editor detects peer host conflicts and probes only an explicit draf
   assert.deepEqual(probes,[{server_kind:"EMBY",upstream_url:current.upstream_url,api_key:"test-key"}]);
 });
 
+test("touch and keyboard reveal and dismiss log constraints", async t => {
+  const page = await consolePage(t, { hasTouch: true, viewport: { width: 390, height: 844 } });
+  await go(page, "activity/logs");
+  const help = page.getByRole("button", { name: "说明", exact: true });
+  const tip = page.getByRole("tooltip").filter({ hasText: "内存有界脱敏日志" });
+  await help.tap();
+  await tip.waitFor();
+  await help.tap();
+  await tip.waitFor({ state: "hidden" });
+  await help.press("Enter");
+  await tip.waitFor();
+  await help.press("Escape");
+  await tip.waitFor({ state: "hidden" });
+});
+
 test("organizer attention links to the exact unresolved execution", async t => {
   const page = await consolePage(t, {extra:{
     "/api/v1/overview": {counts:{organizer_needs_review:"1"},alerts:[{
@@ -3677,4 +3698,24 @@ test("playback tabs preserve scope across legacy links, settings starts at NAS",
   await page.getByLabel("NAS IP").waitFor();
   await page.getByRole("button",{name:"通知告警",exact:true}).click();
   await page.waitForURL("**/#/settings/notifications");
+});
+
+test("overview distinguishes initial failure from stale data and retries safely", async t => {
+  let response = {status:502,body:"gateway unavailable"};
+  const page = await consolePage(t,{autoLogin:false,handle(req){
+    if (req.url().endsWith("/overview")) return response;
+  }});
+  await page.getByLabel("管理员令牌",{exact:true}).fill("test");
+  await page.getByRole("button",{name:"进入控制台"}).click();
+  await page.getByText(/首页概况读取失败 · 上游服务暂时不可用/).waitFor();
+  assert.equal(await page.getByText("正在加载首页…").count(),0);
+  response = undefined;
+  await page.getByText("重新读取概况").click();
+  const stats = page.getByLabel("入库统计");
+  await stats.waitFor();
+  response = {status:409,json:{error:{message:"duplicate key violates unique constraint hidden_table"}}};
+  await page.getByLabel("刷新数据").click();
+  await page.getByText(/保留上次快照 · 内容已变化/).waitFor();
+  assert.equal(await page.getByText(/hidden_table|Error:/).count(),0);
+  assert.ok(await stats.isVisible());
 });

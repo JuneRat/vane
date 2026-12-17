@@ -1,3 +1,4 @@
+import { formatError } from "../lib/format";
 import { Button } from "../components/ui/Button";
 import {
   Select,
@@ -187,7 +188,7 @@ function DiagnosticForm({
         );
       })
       .catch((e) => {
-        if (generation.current === seq) setError(String(e));
+        if (generation.current === seq) setError(formatError(e));
       })
       .finally(() => {
         if (generation.current === seq) setLoading(false);
@@ -222,7 +223,7 @@ function DiagnosticForm({
       );
       if (generation.current === seq) setReport(result);
     } catch (e) {
-      if (generation.current === seq) setError(String(e));
+      if (generation.current === seq) setError(formatError(e));
     } finally {
       if (generation.current === seq) setBusy(false);
     }

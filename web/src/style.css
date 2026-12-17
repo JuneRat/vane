@@ -181,3 +181,11 @@
     animation: none;
   }
 }
+
+@layer base {
+  a[href]:not([class]), :is(p, li, [role="alert"]) a[href]:not(.inline-flex) {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}

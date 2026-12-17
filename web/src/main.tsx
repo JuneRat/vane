@@ -1,3 +1,4 @@
+import { formatError } from "./lib/format";
 import { VaneMark } from "./components/ui/VaneMark";
 import { Button } from "./components/ui/Button";
 import { Badge, type Tone } from "./components/ui/Badge";
@@ -414,7 +415,7 @@ function Console({
                     await logout();
                   } catch (error) {
                     toast(
-                      "退出未完成，当前会话仍保留，请重试：" + String(error),
+                      "退出未完成，当前会话仍保留，请重试：" + formatError(error),
                       true,
                     );
                   } finally {
@@ -499,7 +500,8 @@ function Console({
                 className="mb-4 rounded-xl border border-warn-line bg-warn-soft px-3.5 py-2.5 text-xs text-warn wrap-anywhere"
                 role="alert"
               >
-                数据可能过期，保留上次快照：{query.error}
+                {query.data ? "数据可能过期，保留上次快照" : "首页概况读取失败"} · {query.error}
+                <button className="ml-2 underline" disabled={query.loading} onClick={() => void query.reload()}>重新读取概况</button>
               </p>
             )}
 
@@ -522,7 +524,7 @@ function Console({
               ) : resolved.nav === "settings" ? (
                 <SettingsPage />
               ) : (
-                <OverviewPage />
+                query.error && !query.data ? null : <OverviewPage />
               )}
             </div>
           </main>
@@ -565,7 +567,7 @@ function App() {
       })
       .catch((error) => {
         if (!controller.signal.aborted)
-          setAuth({ status: "failed", message: String(error) });
+          setAuth({ status: "failed", message: formatError(error) });
       });
     return () => controller.abort();
   }, [retry]);

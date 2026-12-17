@@ -1,3 +1,4 @@
+import { formatError } from "../../lib/format";
 import { DataList } from "../ui/DataList";
 import { Button, ButtonLink } from "../ui/Button";
 import { Select, Field } from "../ui/FormControls";
@@ -522,7 +523,7 @@ export function RunDetail({
         }
         terminal = !["RUNNING", "PAUSED_COOLDOWN"].includes(value.status);
       } catch (e) {
-        if (active) setError(String(e));
+        if (active) setError(formatError(e));
       } finally {
         pending = false;
       }

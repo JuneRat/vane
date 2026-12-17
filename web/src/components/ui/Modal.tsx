@@ -33,6 +33,7 @@ export function Modal({
       className={`vane-modal-anim m-auto max-h-[88vh] overflow-hidden rounded-2xl border border-line bg-surface p-0 text-ink shadow-float ${widths[size]}`}
       ref={ref}
       aria-labelledby={id}
+      aria-describedby={description ? id + "-description" : undefined}
       onCancel={(e) => {
         e.preventDefault();
         onClose();
@@ -48,7 +49,7 @@ export function Modal({
               {title}
             </h2>
             {description && (
-              <p className="mt-0.5 text-xs text-muted">{description}</p>
+              <p id={id + "-description"} className="mt-0.5 text-xs text-muted">{description}</p>
             )}
           </div>
           <Button variant="ghost" size="icon" aria-label="关闭" onClick={onClose}>

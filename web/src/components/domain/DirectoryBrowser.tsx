@@ -1,3 +1,4 @@
+import { formatError } from "../../lib/format";
 import { Select, Input, Field } from "../ui/FormControls";
 import { Button } from "../ui/Button";
 import { Modal } from "../ui/Modal";
@@ -55,7 +56,7 @@ export function DirectoryBrowser({
         }
       } catch (e) {
         if (seq === request.current && !controller.signal.aborted)
-          setError(String(e));
+          setError(formatError(e));
       } finally {
         if (seq === request.current) setLoading(false);
       }

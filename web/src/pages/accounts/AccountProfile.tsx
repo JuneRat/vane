@@ -1,3 +1,4 @@
+import { formatError } from "../../lib/format";
 import { useState } from "react";
 import type { Account } from "../../api";
 import { useConsole } from "../../lib/console";
@@ -75,7 +76,7 @@ export function AccountProfile({ account }: { account: Account }) {
               await call<Snapshot>(path, "POST");
               await query.reload();
             } catch (e) {
-              setError(String(e));
+              setError(formatError(e));
             } finally {
               setBusy(false);
             }

@@ -1,3 +1,4 @@
+import { formatError } from "../../lib/format";
 import { OutputPicker } from "./OutputPicker";
 import { useState } from "react";
 import type { Call, Task } from "../../api";
@@ -42,7 +43,7 @@ export function OutputTargets({ task, call }: { task: Task; call: Call }) {
             });
             dirty.current = false;
             navigate(`tasks/${saved.id}/media`);
-          } catch (e) { setError(String(e)); } finally { setBusy(false); }
+          } catch (e) { setError(formatError(e)); } finally { setBusy(false); }
         }}>
           <p className="text-xs text-muted">沿用来源的视频筛选条件，默认只生成 STRM。新任务不继承媒体服务器绑定。创建后请单独选择实例，再对来源执行一次完整扫描。</p>
           <Field><span>输出名称</span><Input value={name} disabled={busy} required onChange={e => setName(e.target.value)} /></Field>

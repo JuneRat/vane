@@ -1,3 +1,4 @@
+import { useId, useState } from "react";
 import type {
   ComponentPropsWithRef,
   LabelHTMLAttributes,
@@ -128,19 +129,26 @@ export function Switch({
 }
 
 export function HelpTip({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
   return (
-    <span className="group relative inline-flex items-center">
-      <button
-        type="button"
-        aria-label="说明"
-        className="inline-flex size-4 cursor-help items-center justify-center rounded-full text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
-      >
-        <CircleHelp size={13} />
+    <span className="inline-flex items-center">
+      <button type="button" aria-label="说明" aria-expanded={open} aria-controls={id}
+        aria-describedby={open ? id : undefined}
+        className="inline-flex size-6 cursor-help items-center justify-center rounded-full text-muted hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+        onClick={event => { event.preventDefault(); setOpen(!open); }}
+        onBlur={() => setOpen(false)}
+        onKeyDown={event => {
+          if (event.key === "Escape" && open) {
+            event.preventDefault();
+            event.stopPropagation();
+            setOpen(false);
+          }
+        }}>
+        <CircleHelp size={15} />
       </button>
-      <span
-        role="tooltip"
-        className="pointer-events-none invisible absolute bottom-full left-1/2 z-40 mb-1.5 w-60 -translate-x-1/2 rounded-lg border border-line bg-surface px-2.5 py-2 text-[11px] leading-relaxed font-normal text-secondary opacity-0 shadow-float transition-opacity group-focus-within:visible group-focus-within:opacity-100 group-hover:visible group-hover:opacity-100"
-      >
+      <span id={id} hidden={!open} role="tooltip"
+        className="fixed inset-x-4 bottom-5 z-50 mx-auto max-w-sm rounded-xl border border-line bg-surface p-4 text-sm leading-relaxed font-normal text-secondary shadow-float">
         {text}
       </span>
     </span>

@@ -1,3 +1,4 @@
+import { formatError } from "../lib/format";
 import { VaneMark } from "../components/ui/VaneMark";
 import { Input, Field } from "../components/ui/FormControls";
 import { useRef, useState } from "react";
@@ -57,7 +58,7 @@ export function LoginPage({
                 setToken("");
                 onLogin(session);
               } catch (e) {
-                setError(String(e));
+                setError(formatError(e));
               } finally {
                 pending.current = false;
                 setBusy(false);

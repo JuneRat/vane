@@ -307,7 +307,7 @@ export function TasksPage() {
             )}
           </>
         ) : (
-          <p className="py-6 text-xs text-muted">正在读取同步目录详情…</p>
+          <p className="py-6 text-xs text-muted">{query.error ? "请刷新数据后重试。" : "正在读取同步目录详情…"}</p>
         )
       ) : (
         <Card
@@ -447,7 +447,7 @@ export function TasksPage() {
             />
           ) : (
             <p className="px-4 py-8 text-center text-xs text-muted">
-              正在读取同步目录…
+              {(showRetired ? retired.error : query.error) ? "请刷新数据后重试。" : "正在读取同步目录…"}
             </p>
           )}
           {showRetired && <div className="flex gap-2 px-4 pb-3"><Button variant="ghost" size="sm" disabled={!historyAfter} onClick={() => setHistoryAfter(null)}>第一页</Button><Button variant="ghost" size="sm" disabled={!retired.data?.next} onClick={() => setHistoryAfter(retired.data!.next)}>下一页</Button></div>}
