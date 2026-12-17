@@ -4,6 +4,7 @@ import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
 import { confirmAction } from "../../components/ui/ConfirmDialog";
+import { useConsole } from "../../lib/console";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { executionStatuses, type OrganizerExecution } from "./organizer";
 import { OrganizerSyncView } from "./OrganizerSyncView";
@@ -14,7 +15,11 @@ const failures: Record<string, string> = { facts_changed: "目录内容与计划
 const stepStatuses: Record<string, string> = { PENDING: "待执行", IN_FLIGHT: "已派发，待核对", VERIFIED: "已核验", REFUSED: "已拒绝" };
 
 export function OrganizerExecutionView({ id, call, busy, work }: { id: string; call: Call; busy: boolean; work: (key: string, fn: (signal: AbortSignal) => Promise<void>) => Promise<void> }) {
-  const execution = usePollingQuery<OrganizerExecution>(call, `/api/v1/organizer/executions/${id}`, 3);
+  const { seconds } = useConsole();
+  const execution = usePollingQuery<OrganizerExecution>(
+    call, `/api/v1/organizer/executions/${id}`, seconds ? 3 : 0, undefined,
+    value => !!value.disposition || ["COMPLETED", "FAILED", "CANCELLED"].includes(value.status),
+  );
   const [showAudit, setShowAudit] = useState(false);
   const [after, setAfter] = useState("-1");
   const audit = usePollingQuery<Audit>(call, showAudit ? `/api/v1/organizer/executions/${id}/audit?after_revision=${after}&limit=50` : null);

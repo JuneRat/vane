@@ -3845,3 +3845,99 @@ test("inbox preserves filters and source focus but drops selections on changed t
   await page.getByText(/旧预演仅供查看/).waitFor();
   assert.equal(await page.getByRole("button",{name:/执行选中整理/}).count(),0);
 });
+
+for (const scenario of ["empty","idle","running"]) {
+  test("overview 60s polling " + scenario, async t => {
+    const run = {id:"active",task_id:"a",mode:"FULL",status:"RUNNING",run_seq:1,
+      started_at:"2026-12-06T04:00:00Z",stats:{},failed_dirs:0};
+    const page = await consolePage(t, {clock:true, autoLogin:false,
+      runs:scenario === "running" ? [run] : [],
+      extra:scenario === "empty" ? {"/api/v1/accounts":[],"/api/v1/sync-tasks":[],"/api/v1/media-servers":[]}
+        : scenario === "running" ? {
+          "/api/v1/overview":{counts:{active_runs:"1",tasks_total:"1",servers_total:"1"}},
+          "/api/v1/sync-tasks":[task("a","电影",{summary:{...task("a","电影").summary,active_run:run}})],
+        } : {},
+    });
+    await page.clock.pauseAt(new Date("2026-12-06T04:00:05Z"));
+    await page.getByLabel("管理员令牌",{exact:true}).fill("test");
+    await page.getByRole("button",{name:"进入控制台"}).click();
+    await page.getByText("近期同步运行",{exact:true}).waitFor();
+    await page.waitForLoadState("networkidle");
+    const counts = {};
+    const pending = new Set();
+    let peak = 0, failures = 0;
+    page.on("request", req => {
+      const path = new URL(req.url()).pathname;
+      if (!path.startsWith("/api/")) return;
+      counts[path] = (counts[path] || 0) + 1;
+      pending.add(req);
+      peak = Math.max(peak,pending.size);
+    });
+    page.on("requestfinished", req => pending.delete(req));
+    page.on("requestfailed", req => { if (pending.delete(req)) failures++; });
+    page.on("response", res => { if (pending.has(res.request()) && !res.ok()) failures++; });
+    for (let i=0;i<6;i++) {
+      const done = page.waitForResponse(r => r.url().endsWith("/overview"));
+      await page.clock.runFor(10000);
+      await done;
+      await page.waitForLoadState("networkidle");
+    }
+    t.diagnostic(JSON.stringify({scenario,counts,peak,failures}));
+    assert.equal(failures,0);
+    assert.equal(counts["/api/v1/overview"],6);
+    for (const config of ["settings/nas","settings/115","media-servers"])
+      assert.equal(counts["/api/v1/"+config] ?? 0,0);
+    await Promise.all([
+      page.waitForResponse(r=>r.url().endsWith("/settings/nas")),
+      page.evaluate(()=>dispatchEvent(new Event("vane:refresh"))),
+    ]);
+  });
+}
+
+test("terminal request detail stops polling and manual refresh still works", async t=>{
+  let reads=0;
+  const page=await consolePage(t,{clock:true,handle(req){
+    if(req.url().endsWith("/library-requests/finished")){
+      reads++;
+      return {json:{request:{request_id:"finished",task_id:"a",directory_id:"123",source:"manual",state:"succeeded",actions:"upsert"},run:null}};
+    }
+  }});
+  await go(page,"tasks/a/sync?request_id=finished");
+  await page.getByLabel("入库请求详情").getByText("已完成",{exact:true}).waitFor();
+  const before=reads;
+  await page.clock.runFor(9000);
+  await page.waitForLoadState("networkidle");
+  assert.equal(reads,before);
+  await Promise.all([
+    page.waitForResponse(r=>r.url().endsWith("/library-requests/finished")),
+    page.evaluate(()=>dispatchEvent(new Event("vane:refresh"))),
+  ]);
+  assert.equal(reads,before+1);
+});
+
+test("managed file paging clears previous repair selection", async t=>{
+  const page=await consolePage(t,{handle(req){
+    const url=new URL(req.url());
+    if(url.pathname==="/api/v1/media-files") return {json:url.searchParams.has("after")
+      ? {items:[managedFile("second")],next:null} : {items:[managedFile("first")],next:"second"}};
+  }});
+  await go(page,"activity/files?task_id=a");
+  await page.getByLabel("选择 first.mkv").check();
+  await page.getByText("重试选中 (1)").waitFor();
+  await page.getByRole("button",{name:"下一页",exact:true}).click();
+  await page.getByLabel("选择 second.mkv").waitFor();
+  assert.equal(await page.getByText(/重试选中/).count(),0);
+});
+
+test("recovery directs failed checks to their owner and refuses mismatched evidence",async t=>{
+  const page=await consolePage(t,{extra:{"/api/v1/overview":{recovery:{held:true,epoch:"current"}}},handle(req){
+    if(req.url().endsWith("/recovery/review"))return {json:{epoch:"old",ready:true,evidence_hash:"stale",
+      blockers:{credential_preparations:1},issues:[{kind:"task",id:"a"},{kind:"account",id:"acct"},{kind:"organizer_rule",id:"r1"}]}};
+  }});
+  await page.getByText("核验恢复状态",{exact:true}).click();
+  await page.getByText(/核对尝试和完成回执/).waitFor();
+  for(const [label,path] of [["检查同步目录和媒体绑定","tasks/a/media"],["检查原账号身份和授权","storage/sources/acct?tab=auth"],["检查收件箱和归档目录","storage/organizer"]]){
+    assert.equal(await page.getByRole("link",{name:label}).getAttribute("href"),"#/"+path);
+  }
+  assert.equal(await page.getByText("确认开放后台写入").count(),0);
+});

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { date, type Call } from "../../api";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
+import { useConsole } from "../../lib/console";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import type { OrganizerSyncPage } from "./organizer";
 
@@ -43,7 +44,13 @@ function Reminder({ page }: { page: OrganizerSyncPage }) {
 
 export function OrganizerSyncView({ id, call, completed }: { id: string; call: Call; completed: boolean }) {
   const [after, setAfter] = useState(-1);
-  const sync = usePollingQuery<OrganizerSyncPage>(call, `/api/v1/organizer/executions/${id}/sync?after_step=${after}&limit=50`, 3);
+  const { seconds } = useConsole();
+  const sync = usePollingQuery<OrganizerSyncPage>(
+    call, `/api/v1/organizer/executions/${id}/sync?after_step=${after}&limit=50`, seconds ? 3 : 0, undefined,
+    page => completed && !page.notification?.active && page.items.every(item =>
+      item.library_request ? ["failed", "succeeded", "cancelled"].includes(item.library_request.state)
+        : ["SKIPPED", "NO_MATCH"].includes(item.status)),
+  );
   return <div className="space-y-2 border-t border-line pt-3" aria-label="归档后的同步状态">
     <h3 className="text-sm font-medium text-ink">归档后的同步</h3>
     <p className="text-xs text-muted">全部归档核验完成后，按完成时的任务绑定同步。同步结果与整理结果分别记录。</p>

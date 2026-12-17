@@ -6,6 +6,7 @@ export function usePollingQuery<T>(
   path: string | null,
   seconds = 0,
   revision?: string | number,
+  stopWhen?: (value: T) => boolean,
 ) {
   const identity = JSON.stringify([path, revision]);
   const [snapshot, setSnapshot] = useState<{
@@ -52,8 +53,10 @@ export function usePollingQuery<T>(
       inflight.current = null;
     };
   }, [reload]);
+  const data = snapshot?.identity === identity ? snapshot.data : undefined;
+  const stopped = data !== undefined && !!stopWhen?.(data);
   useEffect(() => {
-    if (!seconds || !path) return;
+    if (!seconds || !path || stopped) return;
     const refresh = () => {
       if (document.visibilityState === "visible" && !inflight.current)
         void reload();
@@ -64,7 +67,7 @@ export function usePollingQuery<T>(
       clearInterval(timer);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [reload, seconds, path]);
+  }, [reload, seconds, path, stopped]);
   const invalidate = useCallback(() => {
     ++sequence.current;
     inflight.current?.abort();
@@ -72,7 +75,7 @@ export function usePollingQuery<T>(
     setLoadingPath(null);
   }, []);
   return {
-    data: snapshot?.identity === identity ? snapshot.data : undefined,
+    data,
     at: snapshot?.identity === identity ? snapshot.at : null,
     error: failure?.identity === identity ? failure.message : "",
     loading: path !== null && loadingPath === path,

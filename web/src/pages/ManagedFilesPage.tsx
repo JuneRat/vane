@@ -115,7 +115,7 @@ export function ManagedFiles({
 
   const page = query.data;
   const task = tasks.find((t) => t.id === effectiveTaskId);
-  const selection = Object.values(selected);
+  const selection = page?.items.filter(file => selected[file.id]?.row_version === file.row_version && file.can_retry) ?? [];
   const editable = !!task?.enabled;
 
   function filter(key: keyof typeof filters, value: string) {
@@ -254,7 +254,7 @@ export function ManagedFiles({
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-mono text-muted tabular-nums">
-              已选 {selection.length} / 100
+              已选 {selection.length} · 翻页清空选择
             </span>
             {!editable && (
               <span className="text-muted">
@@ -370,7 +370,7 @@ export function ManagedFiles({
                     <Input
                       type="checkbox"
                       aria-label={"选择 " + file.remote_rel_path}
-                      checked={!!selected[file.id]}
+                      checked={selection.includes(file)}
                       disabled={
                         !editable ||
                         loading ||
@@ -437,6 +437,7 @@ export function ManagedFiles({
             disabled={loading || cursors.length === 1}
             onClick={() => {
               setOpenFile(null);
+              setSelected({});
               setCursors((v) => v.slice(0, -1));
             }}
           >
@@ -448,6 +449,7 @@ export function ManagedFiles({
             disabled={loading || !!error || !page?.next}
             onClick={() => {
               setOpenFile(null);
+              setSelected({});
               setCursors((v) => [...v, page?.next ?? null]);
             }}
           >

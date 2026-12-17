@@ -78,15 +78,16 @@ function RequestList({ taskId, call, seconds, revision }: Props) {
 }
 
 function RequestDetail({ endpoint, call, seconds, onChanged }: { endpoint: string; call: Call; seconds: number; onChanged: () => Promise<unknown> }) {
-  const query = usePollingQuery<{ request: LibraryRequest; run: Run | null; retry_of?: string | null; organizer_execution_id?: string | null }>(call, endpoint, seconds);
+  const query = usePollingQuery<{ request: LibraryRequest; run: Run | null; retry_of?: string | null; organizer_execution_id?: string | null }>(call, endpoint, seconds, undefined, value => terminal(value.request));
   const { act, busy } = useAsyncAction(async () => { await query.reload(); await onChanged(); });
   const request = query.data?.request;
+  const blocked = busy || !!query.error || query.loading;
   return <div className="space-y-5" aria-label="入库请求详情">
     {query.error && <p role="alert" className="text-xs text-danger">{query.error}</p>}
     {!request && !query.error && <p className="text-xs text-muted">正在读取请求…</p>}
     {request && <>
       <div className="flex items-center justify-between gap-2"><Badge tone={tone(request)}>{label(request)}</Badge>
-        {!terminal(request) && <Button variant="danger" disabled={busy || request.cancel_requested} onClick={() => void act(() => call(endpoint + "/cancel", "POST"), "取消请求已受理")}>取消请求</Button>}
+        {!terminal(request) && <Button variant="danger" disabled={blocked || request.cancel_requested} onClick={() => void act(() => call(endpoint + "/cancel", "POST"), "取消请求已受理")}>取消请求</Button>}
       </div>
       <DataList items={[["目录", request.path || "/"], ["来源", sources[request.source]], ["处理策略", request.actions === "upsert" ? "新增和更新" : "完整扫描后核对"]]} />
       {request.manual?.force && <p className="text-xs text-muted">允许任务停用时运行一次</p>}
@@ -104,7 +105,7 @@ function RequestDetail({ endpoint, call, seconds, onChanged }: { endpoint: strin
       <NextStep request={request} organizerExecution={query.data?.organizer_execution_id} />
       {request.retry_supported && ["failed", "cancelled"].includes(request.state) && <div className="space-y-2">
         <p className="text-xs text-muted">按原目录和处理策略重试。目录或配置已变更时会停止。未收到结果时，再次点击可查询同一次重试。</p>
-        <Button disabled={busy} onClick={() => void act(async () => {
+        <Button disabled={blocked} onClick={() => void act(async () => {
           const next = await retryLibraryRequest(call, request.task_id, request.request_id);
           navigate(`tasks/${request.task_id}/sync`, { request_id: next.request_id });
         }, "原目标重试已受理")}>按原目标重试</Button>
@@ -130,6 +131,9 @@ function NextStep({ request, organizerExecution }: { request: LibraryRequest; or
     {request.state === "needs_review" && <p>不会自动更换目标或重试。先查看运行和目标事实，取消本请求并等待结算，再选择允许的后续操作。</p>}
     {request.source === "event_batch" && <p>事件批次保留原成员代次。取消结算后到<a className="text-brand underline" href={`#/tasks/${task}/sync`}>事件队列</a>核对具体提示并显式重试。</p>}
     {request.source === "organizer" && <p>整理交接不能克隆为普通重试。到<a className="text-brand underline" href={`#/storage/organizer${organizerExecution ? `?execution_id=${organizerExecution}` : ""}`}>整理归档</a>核对归档和占用；交接失败不回滚已完成的整理。</p>}
+    {["rate_limited", "cloud_unavailable"].includes(request.issue || "") &&
+      <p>先在<a href="#/storage/sources">网盘账号</a>核对授权和冷却状态。等待中的请求会自动重试。</p>}
+    {request.issue === "execution_failed" && <p>检查下方运行错误和失败目录，确认原目标仍有效后再决定是否重试。</p>}
     {request.issue === "incomplete" && <p>查看下方运行中的冲突、失败或截断；先处理阻止物化的具体原因。</p>}
     {["binding_changed", "target_changed", "archive_root_changed"].includes(request.issue || "") && <p>核对原目录 ID、当前位置及<a className="text-brand underline" href={`#/tasks/${task}/settings`}>任务配置</a>。改变目标需重新选择目录提交，不能通过原目标重试自动改指。</p>}
     {request.issue === "disabled" && <a className="text-brand underline" href={`#/tasks/${task}/settings`}>查看任务启用状态</a>}

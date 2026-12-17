@@ -119,16 +119,14 @@ export function OverviewPage() {
       seconds,
     ),
     tasks = usePollingQuery<Task[]>(call, "/api/v1/sync-tasks", seconds),
-    nas = usePollingQuery<{ip:string|null; base:string; strict:boolean; proxy_port:number}>(call, "/api/v1/settings/nas", seconds),
+    nas = usePollingQuery<{ip:string|null; base:string; strict:boolean; proxy_port:number}>(call, "/api/v1/settings/nas"),
     settings = usePollingQuery<Open115Settings>(
       call,
       "/api/v1/settings/115",
-      seconds,
     ),
     servers = usePollingQuery<MediaServer[]>(
       call,
       "/api/v1/media-servers",
-      seconds,
     );
   const { act } = usePageAction(accounts.reload);
 
