@@ -3643,3 +3643,20 @@ test("server editor detects peer host conflicts and probes only an explicit draf
   await page.getByText(/认证成功，读取到 0/).waitFor();
   assert.deepEqual(probes,[{server_kind:"EMBY",upstream_url:current.upstream_url,api_key:"test-key"}]);
 });
+
+test("organizer attention links to the exact unresolved execution", async t => {
+  const page = await consolePage(t, {extra:{
+    "/api/v1/overview": {counts:{organizer_needs_review:"1"},alerts:[{
+      kind:"organizer_needs_review",entity_type:"organizer_execution",
+      entity_id:"review-1",entity_name:"电影收件箱",count:"1",
+    }]},
+    "/api/v1/organizer/executions/review-1": {
+      execution_id:"review-1",status:"NEEDS_REVIEW",revision:2,commands:[],steps:[],
+    },
+  }});
+  await page.getByLabel("整理写入待核验 1").waitFor();
+  const review = page.getByRole("link",{name:/电影收件箱.*查看核验记录/});
+  assert.equal(await review.getAttribute("href"),"#/storage/organizer?execution_id=review-1");
+  await review.click();
+  await page.getByRole("region",{name:"当前整理执行"}).getByText("review-1").waitFor();
+});

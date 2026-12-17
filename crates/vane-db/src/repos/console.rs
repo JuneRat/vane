@@ -92,6 +92,10 @@ pub async fn overview(pool: &PgPool) -> Result<serde_json::Value> {
     Ok(sqlx::query_scalar("WITH alerts AS (
         SELECT CASE WHEN status='REAUTH_REQUIRED' THEN 'reauth_required' ELSE 'token_expiring' END AS kind,'account' AS entity_type,id AS entity_id,name AS entity_name,1::bigint AS count,refresh_token_expires_at AS expires_at
         FROM accounts WHERE status='REAUTH_REQUIRED' OR refresh_token_expires_at <= NOW()+INTERVAL '30 days'
+        UNION ALL SELECT 'organizer_needs_review','organizer_execution',e.id,r.name,1,NULL
+        FROM organizer_executions e JOIN organizer_rules r ON r.id=e.rule_id
+        WHERE e.status='NEEDS_REVIEW' AND NOT EXISTS
+            (SELECT 1 FROM organizer_execution_dispositions d WHERE d.execution_id=e.id)
         UNION ALL SELECT 'pending_deletes','task',t.id,t.name,COUNT(*),NULL FROM pending_deletes p JOIN sync_tasks t ON t.id=p.task_id WHERE p.resolution='PENDING' GROUP BY t.id
         UNION ALL SELECT 'conflict_files','task',t.id,t.name,COUNT(*),NULL FROM media_files f JOIN sync_tasks t ON t.id=f.task_id WHERE f.status IN ('CONFLICT_CREATE','CONFLICT_MOVE') GROUP BY t.id
         UNION ALL SELECT 'events_needs_review','task',t.id,t.name,COUNT(*),NULL FROM task_event_jobs j JOIN sync_tasks t ON t.id=j.task_id WHERE j.needs_review GROUP BY t.id
@@ -105,6 +109,7 @@ pub async fn overview(pool: &PgPool) -> Result<serde_json::Value> {
         'pending_deletes',(SELECT COUNT(*)::text FROM pending_deletes WHERE resolution='PENDING'),
         'conflict_files',(SELECT COUNT(*)::text FROM media_files WHERE status IN ('CONFLICT_CREATE','CONFLICT_MOVE')),
         'events_pending',(SELECT COUNT(*)::text FROM task_event_jobs WHERE pending),'events_needs_review',(SELECT COUNT(*)::text FROM task_event_jobs WHERE needs_review),
+        'organizer_needs_review',(SELECT COUNT(*)::text FROM alerts WHERE kind='organizer_needs_review'),
         'events_coverage_gap',(SELECT COUNT(*)::text FROM account_event_sources WHERE coverage_gap)),
         'alerts',COALESCE((SELECT jsonb_agg(to_jsonb(a)||jsonb_build_object('count',a.count::text) ORDER BY kind,entity_id) FROM alerts a),'[]'::jsonb),
         'recent_runs',COALESCE((SELECT jsonb_agg(to_jsonb(r) ORDER BY started_at DESC,id DESC) FROM recent r),'[]'::jsonb))")

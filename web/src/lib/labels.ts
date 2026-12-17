@@ -48,6 +48,7 @@ export const alerts: Record<string, string> = {
   reauth_required: "需要重新授权",
   token_expiring: "授权即将到期",
   pending_deletes: "删除待审批",
+  organizer_needs_review: "整理写入待核验",
   events_needs_review: "事件待核对",
   events_coverage_gap: "事件覆盖存在缺口",
   conflict_files: "文件存在冲突",

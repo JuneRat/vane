@@ -19,6 +19,7 @@ import type { Open115Settings } from "../components/domain/Open115AppIdInline";
 import { InitializationChecklist } from "../components/domain/InitializationChecklist";
 
 const attentionKinds = [
+  ["organizer_needs_review", "organizer_needs_review", "查看核验记录"],
   ["reauth_required", "accounts_reauth_required", "重新授权"],
   ["conflict_files", "conflict_files", "查看冲突"],
   ["events_coverage_gap", "events_coverage_gap", "检查事件"],
@@ -29,6 +30,8 @@ const attentionKinds = [
 
 function attentionLink(kind: string, id: string, account: boolean) {
   switch (kind) {
+    case "organizer_needs_review":
+      return href("storage/organizer", { execution_id: id });
     case "pending_deletes":
       return href("activity/approvals", { task_id: id });
     case "conflict_files":

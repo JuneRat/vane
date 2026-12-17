@@ -142,11 +142,15 @@ function Console({
   }, [drawer]);
 
   const indicator = (
-    section: NavSection,
+    section: NavSection | "storage/organizer",
   ): { value: string; label: string; tone: Tone } | undefined => {
     const c = query.data?.counts;
     if (!c) return;
     const positive = (key: string) => c[key] !== undefined && c[key] !== "0";
+    if (section === "storage/organizer" && positive("organizer_needs_review")) {
+      const value = c.organizer_needs_review;
+      return { value, label: `整理写入待核验 ${value}`, tone: "warn" };
+    }
     if (section === "storage") {
       const notices = [
         ["accounts_reauth_required", "需重新授权"],
@@ -313,7 +317,7 @@ function Console({
                 </div>
                 <div className="space-y-0.5">
                   {group.items.map(({ id, label, icon: Icon }) => {
-                    const badge = id === "storage/organizer" || id === "storage/downloads" ? undefined : indicator(id);
+                    const badge = id === "storage/downloads" ? undefined : indicator(id);
                     const active = destination?.id === id;
                     return (
                       <button

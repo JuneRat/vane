@@ -106,6 +106,12 @@ async fn review_mkdir_move_rename_before_after_closure_preserves_journal_and_nev
                     )
                     .await;
                     let id = execution_id(&stored);
+                    let overview = vane_db::repos::console::overview(&pool).await.unwrap();
+                    assert_eq!(overview["counts"]["organizer_needs_review"], "1");
+                    assert!(overview["alerts"].as_array().unwrap().iter().any(|alert| {
+                        alert["kind"] == "organizer_needs_review"
+                            && alert["entity_id"] == id.to_string()
+                    }));
                     let original = stored.journal.snapshot().clone();
                     let directory = (step == 0 && after && !receipt).then_some("999");
                     if after {
@@ -175,6 +181,8 @@ async fn review_mkdir_move_rename_before_after_closure_preserves_journal_and_nev
                             .await
                             .unwrap()
                     );
+                    let overview = vane_db::repos::console::overview(&pool).await.unwrap();
+                    assert_eq!(overview["counts"]["organizer_needs_review"], "0");
                     assert!(!handoffs::captured(&pool, id).await.unwrap());
                     assert!(sync_request_ids(&pool, id).await.is_empty());
                     assert!(journal::request_resume(&pool, id).await.is_err());

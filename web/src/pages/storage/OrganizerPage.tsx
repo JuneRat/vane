@@ -34,6 +34,10 @@ export function OrganizerPage() {
   const [error, setError] = useState("");
   const route = useRoute();
   const executionId = route.query.get("execution_id");
+  const executionPanel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (executionId) executionPanel.current?.focus();
+  }, [executionId]);
   const setExecutionId = (id: string | null) => navigate("storage/organizer", { execution_id: id || "" });
   const [historyRule, setHistoryRule] = useState<string | null>(null);
   const history = usePollingQuery<{ executions: OrganizerExecution[] }>(call, historyRule ? `/api/v1/organizer/executions?rule_id=${historyRule}` : null);
@@ -148,7 +152,9 @@ export function OrganizerPage() {
       {plan.execution && <Button size="sm" variant="ghost" onClick={() => setExecutionId(plan.execution!.execution_id)}>查看此计划的执行</Button>}</Card>}
     </div>}
     {historyRule && <Card title="整理执行历史" description="最近 50 次执行；每份预演只能消费一次。">{history.error && <p role="alert" className="text-xs text-danger">{history.error}</p>}{history.data?.executions.length === 0 && <p className="text-xs text-muted">此规则尚无执行记录。</p>}<div className="flex flex-wrap gap-2">{history.data?.executions.map((e) => <Button key={e.execution_id} variant="secondary" size="sm" onClick={() => setExecutionId(e.execution_id)}>{executionStatuses[e.status]} · {e.execution_id}</Button>)}</div></Card>}
-    {executionId && <OrganizerExecutionView key={executionId} id={executionId} call={call} busy={!!busy} work={work} />}
+    {executionId && <div ref={executionPanel} tabIndex={-1} aria-label="当前整理执行" role="region" className="scroll-mt-20">
+      <OrganizerExecutionView key={executionId} id={executionId} call={call} busy={!!busy} work={work} />
+    </div>}
     {editor && <OrganizerEditor key={editor === "new" ? "new" : editor.id} rule={editor === "new" ? undefined : editor} accounts={accounts.data || []} call={call} onClose={() => setEditor(null)} save={async (draft) => { await call(`/api/v1/organizer/rules${editor === "new" ? "" : `/${editor.id}`}`, editor === "new" ? "POST" : "PATCH", draft); setPlan(null); await rules.reload(); }} />}
     {aiSettings && <OrganizerAiSettings call={call} onClose={() => setAiSettings(false)} />}
   </div>;
