@@ -86,6 +86,27 @@ class ReleaseIdentityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.validate_manifest(altered, refs)
 
+    def test_retry_after_bundle_failure_never_replaces_existing_tag(self):
+        refs = ["ghcr.io/junerat/vane@sha256:" + c * 64 for c in "cd"]
+        manifest = dict(digest=DIGEST, manifests=[
+            dict(digest=ref.split("@")[1], platform=dict(os="linux", architecture=arch))
+            for ref, arch in zip(refs, ("amd64", "arm64"))])
+        with patch.object(release, "require_unused_tag", side_effect=release.ExistingTag()), \
+             patch.object(release, "command", return_value=json.dumps(manifest)) as command:
+            self.assertEqual(release.publish_manifest("image:tag", refs)[0], DIGEST)
+            for changed in (refs[::-1], [refs[0], IMAGE]):
+                with self.assertRaises(ValueError):
+                    release.publish_manifest("image:tag", changed)
+            self.assertEqual(command.call_count, 3)
+            self.assertTrue(all(call.args[3] == "inspect" for call in command.call_args_list))
+
+    def test_registry_error_does_not_resume_or_create(self):
+        with patch.object(release, "require_unused_tag", side_effect=RuntimeError()), \
+             patch.object(release, "command") as command:
+            with self.assertRaises(RuntimeError):
+                release.publish_manifest("image:tag", [])
+            command.assert_not_called()
+
     def test_bundle_requires_pinned_image_and_safe_revision(self):
         with tempfile.TemporaryDirectory() as directory:
             for image, revision in (("ghcr.io/junerat/vane:latest", REVISION), (IMAGE, "dirty")):

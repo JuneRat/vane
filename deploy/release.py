@@ -50,12 +50,16 @@ def command(*args):
     return subprocess.check_output(args, text=True).strip()
 
 
+class ExistingTag(ValueError):
+    pass
+
+
 def require_unused_tag(ref):
     result = subprocess.run(
         ["docker", "buildx", "imagetools", "inspect", ref],
         capture_output=True, text=True)
     if result.returncode == 0:
-        raise ValueError("refusing to overwrite existing image tag: " + ref)
+        raise ExistingTag("refusing to overwrite existing image tag: " + ref)
     # Authentication, rate limits and network errors must not mean "absent".
     missing = re.search(r"(?:manifest unknown|name unknown)\b", result.stderr, re.I)
     missing = missing or re.search(re.escape(ref) + r": not found\s*$", result.stderr, re.I)
@@ -69,7 +73,9 @@ def validate_manifest(manifest, refs):
                  for entry in entries}
     if len(entries) != 2 or platforms != {("linux", "amd64"), ("linux", "arm64")}:
         raise ValueError("published manifest must contain exactly the two tested platforms")
-    if {entry["digest"] for entry in entries} != {ref.split("@", 1)[1] for ref in refs}:
+    expected = dict(zip(("amd64", "arm64"), (ref.split("@", 1)[1] for ref in refs)))
+    if len(refs) != 2 or any(entry["digest"] != expected[entry["platform"]["architecture"]]
+                             for entry in entries):
         raise ValueError("published manifest does not reference the tested images")
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", manifest["digest"]):
         raise ValueError("invalid manifest digest")
@@ -158,6 +164,19 @@ def bundle(output, image, version, revision):
     return archive
 
 
+def publish_manifest(ref, refs):
+    try:
+        require_unused_tag(ref)
+    except ExistingTag:
+        # Reuse only an immutable tag containing the identical tested images.
+        pass
+    else:
+        command("docker", "buildx", "imagetools", "create", "--tag", ref, *refs)
+    manifest = json.loads(command("docker", "buildx", "imagetools", "inspect", ref,
+                                  "--format", "{{json .Manifest}}"))
+    return manifest["digest"], validate_manifest(manifest, refs)
+
+
 def publish(images, output):
     env = os.environ
     image, tag, version = (env[k] for k in ("VANE_IMAGE", "VANE_IMAGE_TAG", "VANE_RELEASE_VERSION"))
@@ -184,12 +203,8 @@ def publish(images, output):
     # reject pulls with an auth error). No release tag has been written yet.
     # Workflow concurrency serializes this ref; administrators must also keep
     # these version tags immutable outside the workflow.
-    require_unused_tag(image + ":" + tag)
-    command("docker", "buildx", "imagetools", "create", "--tag", image + ":" + tag, *refs)
-    manifest = json.loads(command("docker", "buildx", "imagetools", "inspect", image + ":" + tag,
-                                  "--format", "{{json .Manifest}}"))
-    platforms = validate_manifest(manifest, refs)
-    pinned = image + "@" + manifest["digest"]
+    digest, platforms = publish_manifest(image + ":" + tag, refs)
+    pinned = image + "@" + digest
     bundle(output, pinned, version, revision)
     (output / "image.json").write_text(json.dumps({
         "image": pinned, "tag": image + ":" + tag, "version": version, "revision": revision,
