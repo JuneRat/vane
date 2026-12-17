@@ -720,6 +720,48 @@ test("task diagnostics keep event review visible and only load playback stats on
   await page.getByRole("heading", { name: "当前目录播放分流" }).waitFor({ state: "detached" });
 });
 
+test("notification settings require saving before testing and keep secrets out of the UI", async t => {
+  const calls = [];
+  let settings = policySettings({ notifications: {
+    source:"database", version:"v1", value:{enabled:false,format:"telegram",url_configured:true,recipient_configured:true},
+  }});
+  const page = await consolePage(t,{handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (path === "/api/v1/settings/policies") return {json:settings};
+    if (path === "/api/v1/settings/policies/notifications" && req.method()==="PUT") {
+      calls.push({path,body:req.postDataJSON()});
+      settings = policySettings({notifications:{source:"database",version:"v2",value:{enabled:true,format:"telegram",url_configured:true,recipient_configured:true}}});
+      return {json:settings};
+    }
+    if (path === "/api/v1/settings/notifications/test") {
+      calls.push({path,body:req.postDataJSON()});
+      return {json:{success:true,message:"接收端已确认",http_status:200,settings_version:"v2",tested_at:"2026-12-17T00:00:00Z"}};
+    }
+  }});
+  await go(page,"settings/notifications");
+  const save = page.getByRole("button",{name:"保存通知设置",exact:true});
+  const send = page.getByRole("button",{name:"发送测试通知",exact:true});
+  assert.equal(await send.isDisabled(),true);
+  await page.getByRole("switch",{name:"启用通知"}).click();
+  await page.getByLabel("通知格式").selectOption("telegram");
+  await page.getByLabel("Telegram 聊天 ID").fill("-100123");
+  assert.equal(await send.isDisabled(),true);
+  await save.click();
+  await page.getByText("通知设置已保存",{exact:true}).waitFor();
+  assert.equal(await send.isEnabled(),true);
+  await send.click();
+  await page.getByRole("status").filter({hasText:"接收端已确认（HTTP 200）"}).waitFor();
+  assert.deepEqual(calls.map(call=>call.path),[
+    "/api/v1/settings/policies/notifications",
+    "/api/v1/settings/notifications/test",
+  ]);
+  assert.equal(calls[0].body.value.url,undefined);
+  assert.equal(calls[0].body.value.recipient,"-100123");
+  assert.equal(calls[1].body.expected_version,"v2");
+  assert.equal(await page.getByLabel("Telegram 聊天 ID").inputValue(),"");
+  assert.equal(await page.evaluate(()=>document.body.innerText.includes("notify.example")),false);
+});
+
 test("settings omit empty proxy panel and reveal individual maintenance instructions", async (t) => {
   const page = await consolePage(t, { viewport: { width: 390, height: 844 } });
   await go(page, "settings/notifications");
