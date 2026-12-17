@@ -6,7 +6,7 @@
 
 | 范围 | 当前依据 |
 | --- | --- |
-| 易用性 | [NAS 安装与首次引导](nas-install.md)已支持一次性设密、NAS 地址确认和媒体库连接检查，已整合连接管理，支持按来源查看[媒体库输出与绑定](library-materialization.md#多目标-strm-输出)及选择本地目录。[重构计划](usability-roadmap.md)已完成[第六阶段本地验收](validation/nas-single-image.md#第六阶段本地验收)，真机待测。Beta 3 本地交付范围见下文，[Beta 4 后续易用性修订](usability-roadmap.md#beta-4-后续易用性修订)五批均已完成本地实现。第二批完成导航与反馈，第三批完成安装到首播指引，第四批完成云下载收件箱和整理入库追踪，第五批完成恢复阻断、终态轮询和分页操作保护。基线 60 秒首页轮询从空库 36 次、空闲或运行中 54 次降为 18 次和 36 次。Web 121 项回归及隔离 PostgreSQL 18 真实后端浏览器回归通过，发布与通知验收见[独立记录](validation/release-notification-2026-12-17.md)。网盘与媒体服务使用模拟，未更新候选镜像，真实通知接收端、NAS 挂载、客户端直放和转码回源待测。 |
+| 易用性 | [NAS 安装与首次引导](nas-install.md)已支持一次性设密、NAS 地址确认和媒体库连接检查，已整合连接管理，支持按来源查看[媒体库输出与绑定](library-materialization.md#多目标-strm-输出)及选择本地目录。[重构计划](usability-roadmap.md)已完成[第六阶段本地验收](validation/nas-single-image.md#第六阶段本地验收)，真机待测。Beta 3 本地交付范围见下文，[Beta 4 后续易用性修订](usability-roadmap.md#beta-4-后续易用性修订)五批均已完成本地实现。第一批修复登录和操作恢复，第二批完成导航与反馈，第三批完成安装到首播指引，第四批完成云下载收件箱和整理入库追踪，第五批完成恢复阻断、终态轮询和分页操作保护。基线 60 秒首页轮询从空库 36 次、空闲或运行中 54 次降为 18 次和 36 次。Web 121 项回归及隔离 PostgreSQL 18 真实后端浏览器回归通过，发布与通知验收见[独立记录](validation/release-notification-2026-12-17.md)。网盘与媒体服务使用模拟，未更新候选镜像，本机 Webhook 已验证，外部通知渠道、NAS 挂载、客户端直放和转码回源待测。 |
 | 源码 | Vane 镜像不含 PostgreSQL。默认 Compose 启动独立 PG，也可[使用已有实例](nas-install.md#使用已有-postgresql)。保留 [STRM 解析端口配置](nas-install.md)、[建库与绑定引导](media-integration.md#创建与绑定媒体库)、[首页首扫与刷库诊断](playback-diagnostics.md#首页首次扫描与刷库)及[收件箱目录对比](inbox-organizer.md#从规则到人工核对)。尚未切换现有实例 |
 | 最近记录的本地运行实例 | [AI 兼容修复 `09b7069`](validation/organizer-ai-compatibility-2026-12-12.md)，切换时保留 17 条媒体登记和 17 个文件 |
 | 最近记录的公开版本 | [v0.4.0-rc.8](history/releases/release-0.4.0-rc.8.md)，旧安装和升级指南仅适用于对应版本 |

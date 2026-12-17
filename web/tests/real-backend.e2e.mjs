@@ -359,6 +359,61 @@ test("browser with real Vane HTTP and isolated PostgreSQL 18", { timeout: 90_000
   });
   if (!refused) return;
 
+  await t.test("saved webhook reports acceptance, refusal and timeout without retries", async (t) => {
+    const received = [];
+    let reply = 204;
+    const receiver = createServer((req, res) => {
+      const chunks = [];
+      req.on("data", chunk => chunks.push(chunk));
+      req.on("end", () => {
+        received.push({
+          method: req.method,
+          event: JSON.parse(Buffer.concat(chunks).toString()).event,
+          credentials: !!(req.headers.authorization || req.headers.cookie || req.headers["x-vane-csrf"]),
+        });
+        if (reply !== null) res.writeHead(reply).end("private-response");
+      });
+    });
+    await new Promise((resolve, reject) => {
+      receiver.once("error", reject);
+      receiver.listen(0, "127.0.0.1", resolve);
+    });
+    t.after(() => {
+      receiver.close();
+      receiver.closeAllConnections();
+    });
+    await go(page, "settings/notifications");
+    await page.getByRole("switch", { name: /启用通知/ }).check({ force: true });
+    await page.getByLabel("通知格式").selectOption("webhook");
+    const address = page.getByLabel("接收地址（加密存储）");
+    await address.fill(`http://127.0.0.1:${receiver.address().port}/private-hook`);
+    const saved = await submitted(page, "PUT", "/api/v1/settings/policies/notifications",
+      page.getByRole("button", { name: "保存通知设置" }), 200);
+    assert.ok(!JSON.stringify(saved.data).includes("private-hook"));
+    const version = saved.data.notifications.version;
+    assert.match(version, uuidPattern);
+    const send = page.getByRole("button", { name: "发送测试通知" });
+    const cases = [[204, "sent"], [403, "http_rejected"], [null, "transport_failed"]];
+    for (const [index, [status, code]] of cases.entries()) {
+      // Respect the real process-wide cooldown between manual sends.
+      if (index) await new Promise(resolve => setTimeout(resolve, 5100));
+      reply = status;
+      const start = performance.now();
+      const { data, request } = await submitted(page, "POST", "/api/v1/settings/notifications/test", send, 200);
+      if (status === null) assert.ok(performance.now() - start >= 4900);
+      assert.deepEqual(request.postDataJSON(), { expected_version: version });
+      assert.equal(data.settings_version, version);
+      assert.equal(data.code, code);
+      assert.equal(data.http_status, status);
+      assert.equal(data.success, code === "sent");
+      assert.equal(received.length, index + 1);
+      assert.deepEqual(received[index], {method:"POST", event:"notification_test", credentials:false});
+      assert.ok(!/private-hook|private-response/.test(JSON.stringify(data)));
+      await page.getByRole("status").filter({hasText:"测试时间"}).filter({hasText:data.message}).waitFor();
+      assert.equal(await address.inputValue(), "");
+    }
+  });
+
   await t.test("playback preview evaluates an unsaved draft without changing live policies", async () => {
     const before = (await browserApi(page, "/api/v1/settings/policies")).data;
     await go(page, "media/rules");

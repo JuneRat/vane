@@ -4,6 +4,8 @@
 
 ## 架构、迁移与交付
 
+- 2026-12-17 · [发布准备与本机 Webhook 验收](release-notification-2026-12-17.md)
+
 - 2026-12-16 · [Beta 4 候选发布](nas-postgres.md#beta-4-候选发布)
 
 - 2026-12-15 · [Beta 4 独立 PostgreSQL、空库恢复和断线重连](nas-postgres.md)
