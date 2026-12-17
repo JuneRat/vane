@@ -354,11 +354,8 @@ pub fn rename_noreplace_between(
     fs::renameat_with(from_dir, from, to_dir, to, RenameFlags::NOREPLACE).map_err(Into::into)
 }
 
-/// Replacing rename — only ever used for content updates of a path Vane already
-/// owns for the same `file_id` (architecture.md §6.5 "persist 原子替换").
-pub fn rename_replace(dir: &File, from: &str, to: &str) -> io::Result<()> {
-    fs::renameat(dir, from, dir, to).map_err(Into::into)
-}
+mod guarded;
+pub(crate) use guarded::{create_checked, remove_checked, replace_checked};
 
 /// Unlink a file below `dir`; a missing entry is success (idempotent).
 pub fn unlink_file(dir: &File, name: &str) -> io::Result<()> {

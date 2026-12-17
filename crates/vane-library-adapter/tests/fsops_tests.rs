@@ -26,7 +26,7 @@ fn mtime(path: &Path) -> Duration {
 }
 
 #[test]
-fn noreplace_rename_refuses_to_clobber_and_replace_rename_replaces() {
+fn noreplace_rename_refuses_to_clobber() {
     let t = temp();
     let root = RootDir::open(t.path().to_str().unwrap()).unwrap();
     let dir = root.file();
@@ -44,9 +44,6 @@ fn noreplace_rename_refuses_to_clobber_and_replace_rename_replaces() {
         b"B",
         "target untouched"
     );
-    fsops::rename_replace(dir, "a", "b").unwrap();
-    assert!(!t.path().join("a").exists());
-    assert_eq!(fs::read(t.path().join("b")).unwrap(), b"A");
     // Cross-directory move.
     fs::create_dir(t.path().join("sub")).unwrap();
     write(&t.path().join("b"), b"B2");

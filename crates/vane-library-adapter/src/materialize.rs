@@ -354,7 +354,9 @@ pub(crate) async fn unlink_owned(
                 Ok(dir) => match fsops::read_regular(&dir, &name, expected.max_bytes())? {
                     ReadOutcome::Absent => {}
                     ReadOutcome::Content(bytes) if expected.matches(&aliases, &bytes) => {
-                        fsops::unlink_file(&dir, &name)?;
+                        if !fsops::remove_checked(&dir, &name, |d,n| {
+                            Ok(matches!(fsops::read_regular(d,n,expected.max_bytes())?, ReadOutcome::Content(v) if expected.matches(&aliases,&v)))
+                        })? { return Ok(None); }
                     }
                     _ => return Ok(None),
                 },
@@ -486,16 +488,9 @@ async fn create_at(
                     return Ok(CreateFsOutcome::ParentUnavailable(error.to_string()));
                 }
             };
-            let (tmp, tmp_name) = fsops::create_temp(&dir)?;
-            if let Err(error) = fsops::write_all(&tmp, &bytes, fsync) {
-                let _ = fsops::unlink_file(&dir, &tmp_name);
-                return Err(error);
-            }
-            drop(tmp);
-            let outcome = match fsops::rename_noreplace(&dir, &tmp_name, &name) {
+            let outcome = match fsops::create_checked(&dir, &name, &bytes, fsync) {
                 Ok(()) => CreateFsOutcome::Created,
                 Err(error) if fsops::is_already_exists(&error) => {
-                    let _ = fsops::unlink_file(&dir, &tmp_name);
                     match fsops::read_regular(&dir, &name, fp.max_bytes())? {
                         ReadOutcome::Content(existing) if fp.matches(&aliases, &existing) => {
                             CreateFsOutcome::Adopted
@@ -504,11 +499,9 @@ async fn create_at(
                     }
                 }
                 Err(error) if fsops::is_unsupported(&error) => {
-                    let _ = fsops::unlink_file(&dir, &tmp_name);
                     CreateFsOutcome::Unsupported(error.to_string())
                 }
                 Err(error) => {
-                    let _ = fsops::unlink_file(&dir, &tmp_name);
                     return Err(error);
                 }
             };
@@ -636,15 +629,10 @@ async fn ensure_owned_content(
                     }
                 }
             }
-            let (tmp, tmp_name) = fsops::create_temp(&dir)?;
-            if let Err(error) = fsops::write_all(&tmp, &bytes_for_fs, fsync) {
-                let _ = fsops::unlink_file(&dir, &tmp_name);
-                return Err(error);
-            }
-            drop(tmp);
-            if let Err(error) = fsops::rename_replace(&dir, &tmp_name, &name) {
-                let _ = fsops::unlink_file(&dir, &tmp_name);
-                return Err(error);
+            if !fsops::replace_checked(&dir, &name, &bytes_for_fs, fsync, |d,n| {
+                Ok(matches!(fsops::read_regular(d,n,expected.max_bytes())?, ReadOutcome::Content(v) if expected.matches(&aliases,&v)))
+            })? {
+                return Ok(EnsureFsOutcome::Occupied);
             }
             Ok(EnsureFsOutcome::Rewritten)
         })
@@ -717,7 +705,16 @@ async fn move_row(ctx: &RunCtx<'_>, row: &DomainFile, from: &str, to: &str) -> R
                 Err(_) => return Ok(MoveFsOutcome::Unavailable),
             };
             match fsops::rename_noreplace_between(&from_dir, &from_name, &to_dir, &to_name) {
-                Ok(()) => Ok(MoveFsOutcome::Moved),
+                Ok(()) => {
+                    let actual = fsops::read_regular(&to_dir, &to_name, expected.max_bytes());
+                    if matches!(&actual,Ok(ReadOutcome::Content(v)) if expected.matches(&aliases,v))
+                    {
+                        return Ok(MoveFsOutcome::Moved);
+                    }
+                    fsops::rename_noreplace_between(&to_dir, &to_name, &from_dir, &from_name)?;
+                    actual?;
+                    Ok(MoveFsOutcome::SourceConflict)
+                }
                 Err(error) if fsops::is_already_exists(&error) => Ok(MoveFsOutcome::Occupied),
                 Err(error) if fsops::is_unsupported(&error) => Ok(MoveFsOutcome::Unsupported {
                     error: error.to_string(),
