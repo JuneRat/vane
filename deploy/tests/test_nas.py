@@ -45,12 +45,11 @@ class NasInstall(unittest.TestCase):
     def test_settings(self):
         services = json.loads(self.compose("config", "--format", "json"))["services"]
         vane = services["vane"]
-        self.assertEqual(set(services), {"vane", "postgres", "migrate"})
+        self.assertEqual(set(services), {"vane", "postgres"})
         self.assertNotIn("ports", services["postgres"])
-        self.assertEqual(vane["depends_on"]["migrate"]["condition"], "service_completed_successfully")
-        self.assertNotIn("init-password", json.dumps(vane))
-        self.assertNotIn("VANE_SETUP_CODE", services["migrate"]["environment"])
-        self.assertEqual(vane["command"], ["nas"])
+        self.assertEqual(vane["depends_on"]["postgres"]["condition"], "service_healthy")
+        self.assertEqual(vane["environment"]["VANE_NAS_MIGRATION"], "managed")
+        self.assertEqual(vane["command"], ["nas-start"])
         self.assertEqual({p["published"]: p["target"] for p in vane["ports"]},
                          {"19797": 19797, "19798": 19798, "19799": 19799})
         self.env["VANE_BIND_ADDR"] = "192.168.1.10"
@@ -72,10 +71,10 @@ class NasInstall(unittest.TestCase):
     def test_external_config(self):
         self.external_env()
         services = json.loads(self.compose("config", "--format", "json"))["services"]
-        self.assertEqual(set(services), {"vane", "migrate"})
+        self.assertEqual(set(services), {"vane"})
         self.assertNotIn("fixture-owner", json.dumps(services["vane"]))
-        self.assertNotIn("fixture-login", json.dumps(services["migrate"]))
-        self.assertEqual(services["migrate"]["environment"]["VANE_PG_EXISTING_ROLE"], "app_login")
+        self.assertEqual(services["vane"]["environment"]["VANE_NAS_MIGRATION"], "external")
+        self.assertEqual(services["vane"]["environment"]["VANE_PG_EXISTING_ROLE"], "app_login")
 
     def isolate(self, external):
         (self.root / "media").mkdir()
@@ -187,7 +186,7 @@ class NasInstall(unittest.TestCase):
         for attempt in range(2):
             self.compose("up", "-d", "--pull", "never", "--force-recreate", "--wait", "--wait-timeout", "75")
             self.compose("exec", "-T", "-u", "vane", "vane", "bash", "-ec",
-                         "test -w /media/Movies && test -w /media/TV && ! command -v postgres && ! command -v psql && test ! -e /run/vane-init/password && : >/dev/tcp/127.0.0.1/19797")
+                         "test -w /media/Movies && test -w /media/TV && ! command -v postgres && ! command -v psql && test ! -r /run/vane-init/password && : >/dev/tcp/127.0.0.1/19797")
             self.assertEqual(sql("SELECT count(*) > 0 FROM pg_stat_activity WHERE usename='vane_runtime'"), "t")
             self.assertEqual(sql("SELECT rolsuper FROM pg_roles WHERE rolname='vane_runtime'"), "f")
             self.assertEqual(sql("SELECT to_regclass('output_play_keys')"), "output_play_keys")
@@ -224,7 +223,7 @@ class NasInstall(unittest.TestCase):
             return self.sql(statement, "app_db")
 
         def migrate_fails(reason):
-            self.rejected(reason, "migrate")
+            self.rejected(reason, "vane", "nas-start")
             self.assertEqual(query("SELECT to_regclass('_sqlx_migrations') IS NULL"), "t")
 
         self.env["VANE_PG_PASSWORD"] = "fixture-owner-wrong"
@@ -246,12 +245,16 @@ class NasInstall(unittest.TestCase):
         migrate_fails("PG_ROLE_MISSING:")
         self.env["VANE_PG_RUNTIME_USER"] = "app_login"
         self.compose("up", "-d", "--wait", "--pull", "never", "vane")
+        self.compose("exec", "-T", "-u", "vane", "vane", "bash", "-ec",
+                     "test ! -r /run/secrets/pg-owner")
         self.assertEqual(query("SELECT COUNT(*) FROM pg_roles WHERE rolname IN ('missing','vane_runtime')"), "0")
         self.assertEqual(query("SELECT count(*) > 0 FROM pg_stat_activity WHERE usename='app_login'"), "t")
         self.assertEqual(query("SELECT has_table_privilege('app_login','_sqlx_migrations','UPDATE')"), "f")
         self.assertEqual(query("SELECT has_table_privilege('app_login','accounts','UPDATE')"), "t")
         self.assertEqual(query("SELECT has_table_privilege('app_login','master_key_check','UPDATE,DELETE')"), "f")
-        self.compose("run", "--rm", "--no-deps", "migrate")
+        self.compose("stop", "vane")
+        self.compose("run", "--rm", "--no-deps", "vane", "nas-migrate")
+        self.compose("up", "-d", "--wait", "--no-deps", "vane")
         credentials = {"password": uuid.uuid4().hex}
         self.assertEqual(self.request("PUT", "session", dict(credentials, setup_code=self.env["VANE_SETUP_CODE"]))[0], 200)
         self.backup(True, empty=True)

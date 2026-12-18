@@ -31,33 +31,16 @@ services:
       - init-password:/run/vane-init
     networks: [backend]
 
-  migrate:
-    image: vane:nas-local
-    user: "0:0"
-    command: ["nas-migrate"]
-    restart: "no"
-    healthcheck:
-      disable: true
-    depends_on:
-      postgres:
-        condition: service_healthy
-    environment:
-      VANE_DATABASE_URL: postgres://vane@postgres:5432/vane
-    volumes:
-      - init-password:/run/vane-init:ro
-      - runtime-password:/run/vane-runtime
-    networks: [backend]
-
   vane:
     image: vane:nas-local
     user: "0:0"
-    command: ["nas"]
+    command: ["nas-start"]
     init: true
     restart: unless-stopped
     stop_grace_period: 90s
     depends_on:
-      migrate:
-        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
     ports:
       - "${VANE_BIND_ADDR:-0.0.0.0}:19797:19797"
       - "${VANE_BIND_ADDR:-0.0.0.0}:19798:19798"
@@ -65,10 +48,12 @@ services:
     volumes:
       - ./media:/media
       - data:/data
-      - runtime-password:/run/vane-runtime:ro
+      - init-password:/run/vane-init:ro
+      - runtime-password:/run/vane-runtime
     networks: [default, backend]
     environment:
       VANE_NAS: "1"
+      VANE_NAS_MIGRATION: managed
       VANE_SETUP_CODE: ${VANE_SETUP_CODE:?请设置至少16位随机初始化码}
       VANE_ORGANIZER_WRITE_ENABLED: "${VANE_ORGANIZER_WRITE_ENABLED:-false}"
       VANE_INTERNAL_BASE: http://vane:19798

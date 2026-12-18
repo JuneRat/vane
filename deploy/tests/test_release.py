@@ -133,13 +133,12 @@ class DeploymentBundleTests(unittest.TestCase):
                  "config", "--format", "json"], text=True,
                 env=dict(os.environ, NAS_IP="192.168.1.10", VANE_SETUP_CODE="fixture-setup-code")))
             services = rendered["services"]
-            self.assertEqual(set(services), {"vane", "migrate", "postgres"})
-            for service in ("vane", "migrate"):
-                self.assertEqual(services[service]["image"], IMAGE)
+            self.assertEqual(set(services), {"vane", "postgres"})
+            self.assertEqual(services["vane"]["image"], IMAGE)
             external = output / "compose.external.yaml"
             self.assertIn(hashlib.sha256(external.read_bytes()).hexdigest() + "  compose.external.yaml",
                           (output / "SHA256SUMS").read_text())
-            self.assertEqual(external.read_text().count("image: " + IMAGE), 2)
+            self.assertEqual(external.read_text().count("image: " + IMAGE), 1)
             with tarfile.open(archive) as tar:
                 names = tar.getnames()
                 self.assertFalse(any(Path(n).name in (".env", "Dockerfile", "Cargo.toml", "master.key") for n in names))

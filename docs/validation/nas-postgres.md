@@ -26,3 +26,9 @@
 2026-12-17，[发布任务](https://github.com/JuneRat/vane/actions/runs/50021698529)通过双架构构建与恢复演练、PostgreSQL 集成和浏览器检查。此前 [4d0c258](https://github.com/JuneRat/vane/actions/runs/50017641292) 的测试触发器干扰同库其他用例。限定到单个文件并清理触发器后，本机 PostgreSQL 18 并发复跑 74 项全部通过。
 
 `ghcr.io/junerat/vane@sha256:193b616fe90733f2ebee1b9b7f0ba0403de4bc921db9619ac79e12a572815760` 已匿名核对 linux/amd64 与 linux/arm64 清单。部署归档及两份 Compose 的 SHA-256 均通过。仍为 0.5.0-beta.4 候选，未打正式标签。真实 NAS 挂载、原子交换和客户端播放待验收。
+
+## NAS 容器内迁移
+
+2026-12-18，基于 `0e7dd93` 的新入口与源码模板，macOS ARM64、OrbStack、Docker Compose 5.5.0，使用本地 `vane:beta4-pg-recovery`（镜像 ID 前缀 `3416ea4e70aa`）替换入口脚本，临时项目运行 PostgreSQL 18。未构建发布镜像，未连接真实 NAS。
+
+`deploy.tests.test_nas` 四项通过。默认项目仅 postgres 与 vane，外部库仅 vane，备份时才使用 pgtools。验证首次设密、保留卷重建、断线重连、备份与隔离还原。两个模板均检查运行用户无法读取维护口令和运行角色权限。手工破坏临时库迁移校验值后应用退出，外部库错误凭据、不可达、权限错误、非空目标与无效角色均阻止启动。测试项目已清理。

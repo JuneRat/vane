@@ -1,6 +1,6 @@
 # NAS 备份与恢复
 
-适用于 [Beta 4 独立数据库模板](nas-install.md)。使用默认文件密钥，准备 Python 3.9+、Docker Compose 和部署包中的 `deploy/backup.py`、`deploy/backup_data.py`。在「系统设置」中的运维与备份区域可比较版本、下载离线步骤。Web 不操作 Docker。旧单容器快照不能导入本模板。
+适用于 [NAS 独立数据库模板](nas-install.md)。先用 `docker compose config --services` 确认模板。以下步骤针对合并启动的源码模板。旧候选若列出 `migrate`，升级时仍须同时更新两个服务的镜像摘要并执行 `docker compose pull vane migrate`，隔离恢复将下文的 `vane nas-migrate` 改为 `migrate`。使用默认文件密钥，准备 Python 3.9+、Docker Compose 和部署包中的 `deploy/backup.py`、`deploy/backup_data.py`。在「系统设置」中的运维与备份区域可比较版本、下载离线步骤。Web 不操作 Docker。旧单容器快照不能导入本模板。
 
 ## 停服备份
 
@@ -25,7 +25,7 @@ python3 deploy/backup.py drill "$bundle" --image "$image"
 
 ## 升级
 
-仅限发布说明明确支持的版本。完成备份和演练后，将 `vane` 与 `migrate` 改为同一目标镜像摘要，保留项目名、环境、卷和 PostgreSQL 版本。执行 `docker compose config --quiet`、`docker compose pull vane migrate`、`docker compose up -d --wait vane`。核对版本、登录、媒体目录。失败时保留现场，不要让旧应用连接已迁移的库。
+仅限发布说明明确支持的版本。完成备份和演练后，将 `vane` 改为目标镜像摘要，保留项目名、环境、卷和 PostgreSQL 版本。执行 `docker compose config --quiet`、`docker compose pull vane`、`docker compose up -d --wait vane`。核对版本、登录、媒体目录。失败时保留现场，不要让旧应用连接已迁移的库。
 
 ## 隔离恢复
 
@@ -39,7 +39,7 @@ python3 deploy/backup.py drill "$bundle" --image "$image"
 
 ```sh
 docker compose exec -T postgres pg_restore --single-transaction --no-owner --no-acl -U vane -d vane < "$bundle/vane.dump"
-docker compose run --rm --no-deps migrate
+docker compose run --rm --no-deps vane nas-migrate
 docker compose run --rm --no-deps vane verify-restore
 docker compose run --rm --no-deps vane prepare-recovery --restore-id "${RESTORE_ID:?请先设置并保存本次还原的 UUID}"
 ```

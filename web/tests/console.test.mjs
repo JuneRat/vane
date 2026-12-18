@@ -3469,13 +3469,14 @@ test("NAS maintenance compares versions and exports offline instructions without
   await target.fill("0.5.0-beta.10");
   const [download]=await Promise.all([page.waitForEvent("download"),button.click()]);
   const steps=await readFile(await download.path(),"utf8");
-  assert.ok(steps.indexOf("backup.py drill") > 0 && steps.indexOf("backup.py drill") < steps.indexOf("docker compose pull vane migrate"));
+  assert.ok(steps.indexOf("backup.py drill") > 0 && steps.indexOf("backup.py drill") < steps.indexOf("docker compose pull vane"));
+  assert.ok(!steps.includes("pull vane migrate"));
   assert.ok(steps.includes("--external") && !steps.includes("nas_backup.py"));
   assert.ok(!steps.includes("down -v"));
   await page.getByRole("button",{name:"隔离恢复"}).click();
   const [restore] = await Promise.all([page.waitForEvent("download"),button.click()]);
   const guide = await readFile(await restore.path(), "utf8");
-  const commands = ["postgres pg_restore", "pgtools pg_restore", "no-deps migrate", "vane verify-restore", "vane prepare-recovery --restore-id"];
+  const commands = ["postgres pg_restore", "pgtools pg_restore", "no-deps vane nas-migrate", "vane verify-restore", "vane prepare-recovery --restore-id"];
   let previous = -1;
   for (const command of commands) {
     const index = guide.indexOf(command);
