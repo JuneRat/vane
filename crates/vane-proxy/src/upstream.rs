@@ -229,7 +229,7 @@ impl UpstreamClient {
         Ok(convert_response(resp))
     }
 
-    /// WebSocket (or any protocol) upgrade pass-through. The client's handshake
+    /// WebSocket upgrade on a validated media socket endpoint. The client's handshake
     /// is forwarded verbatim; on `101` both upgraded streams are piped.
     pub async fn websocket_passthrough(
         &self,
@@ -265,7 +265,10 @@ impl UpstreamClient {
             .await
             .map_err(|e| e.to_string())?;
         if uresp.status() != StatusCode::SWITCHING_PROTOCOLS {
-            return Ok(convert_hyper_response(uresp));
+            if uresp.status().is_client_error() || uresp.status().is_server_error() {
+                return Ok(convert_hyper_response(uresp));
+            }
+            return Err("media server did not upgrade WebSocket".to_owned());
         }
         let up_on_upgrade = uresp.extensions_mut().remove::<hyper::upgrade::OnUpgrade>();
         let (uparts, _upbody) = uresp.into_parts();

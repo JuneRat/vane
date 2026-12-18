@@ -10,6 +10,7 @@ rust-version.workspace = true
 vane-media = { path = "../vane-media" }
 vane-core = { path = "../vane-core" }
 axum = "0.8"
+base64 = "0.22"
 hyper = { version = "1", features = ["http1", "client"] }
 hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1", "tokio"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12", "webpki-roots"] }

@@ -99,15 +99,23 @@ fn eq_ignore_case(a: &str, b: &str) -> bool {
 }
 
 fn is_upgrade(headers: &HeaderMap) -> bool {
-    let upgrade = headers
-        .get(header::UPGRADE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|u| u.to_ascii_lowercase().contains("websocket"));
-    let connection = headers
-        .get(header::CONNECTION)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|c| c.to_ascii_lowercase().contains("upgrade"));
-    (upgrade && connection) || headers.contains_key("sec-websocket-version")
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let single = |name: HeaderName| {
+        let mut values = headers.get_all(name).iter();
+        let value = values.next()?.to_str().ok()?.trim();
+        values.next().is_none().then_some(value)
+    };
+    single(header::UPGRADE).is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+        && headers
+            .get_all(header::CONNECTION)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .flat_map(|v| v.split(','))
+            .any(|v| v.trim().eq_ignore_ascii_case("upgrade"))
+        && single(header::SEC_WEBSOCKET_VERSION) == Some("13")
+        && single(header::SEC_WEBSOCKET_KEY).is_some_and(|key| {
+            key.len() == 24 && STANDARD.decode(key).is_ok_and(|bytes| bytes.len() == 16)
+        })
 }
 
 /// Container suffixes that mark HLS/DASH segments and playlists.
@@ -118,10 +126,13 @@ fn is_streaming_manifest(tail: &str) -> bool {
         .any(|e| lower.ends_with(e))
 }
 
-fn classify(method: &Method, path: &str, query: &str, headers: &HeaderMap) -> Disposition {
-    if is_upgrade(headers) {
-        return Disposition::Upgrade;
-    }
+fn classify(
+    method: &Method,
+    path: &str,
+    query: &str,
+    version: http::Version,
+    headers: &HeaderMap,
+) -> Disposition {
     let p = path.strip_prefix("/emby").unwrap_or(path);
     let segs: Vec<&str> = p
         .trim_matches('/')
@@ -154,6 +165,13 @@ fn classify(method: &Method, path: &str, query: &str, headers: &HeaderMap) -> Di
             is_download: true,
         };
     }
+    if method == Method::GET
+        && version == http::Version::HTTP_11
+        && matches!(path, "/embywebsocket" | "/socket")
+        && is_upgrade(headers)
+    {
+        return Disposition::Upgrade;
+    }
     Disposition::Passthrough
 }
 
@@ -167,6 +185,7 @@ pub(crate) fn access_kind(req: &Request) -> Option<&'static str> {
         req.method(),
         req.uri().path(),
         req.uri().query().unwrap_or(""),
+        req.version(),
         req.headers(),
     ) {
         Disposition::Intercept { is_download, .. } => {
@@ -251,7 +270,7 @@ async fn handle(State(state): State<SharedState>, req: Request) -> Response {
     };
     let path = parts.uri.path().to_owned();
     let query = parts.uri.query().unwrap_or("").to_owned();
-    let response = match classify(&parts.method, &path, &query, &parts.headers) {
+    let response = match classify(&parts.method, &path, &query, parts.version, &parts.headers) {
         Disposition::Upgrade => match state
             .upstream()
             .websocket_passthrough(server.upstream.as_str(), Request::from_parts(parts, body))
@@ -990,12 +1009,58 @@ mod tests {
     }
 
     #[test]
+    fn only_complete_handshakes_on_supported_paths_upgrade() {
+        let mut h = HeaderMap::new();
+        h.insert(header::UPGRADE, HeaderValue::from_static("WebSocket"));
+        h.insert(
+            header::CONNECTION,
+            HeaderValue::from_static("keep-alive, UpGrade"),
+        );
+        h.insert(
+            header::SEC_WEBSOCKET_VERSION,
+            HeaderValue::from_static("13"),
+        );
+        h.insert(
+            header::SEC_WEBSOCKET_KEY,
+            HeaderValue::from_static("dGhlIHNhbXBsZSBub25jZQ=="),
+        );
+        fn upgrades(
+            method: &Method,
+            path: &str,
+            version: http::Version,
+            headers: &HeaderMap,
+        ) -> bool {
+            classify(method, path, "", version, headers) == Disposition::Upgrade
+        }
+        let http11 = http::Version::HTTP_11;
+        for path in ["/embywebsocket", "/socket"] {
+            assert!(upgrades(&Method::GET, path, http11, &h));
+            assert!(!upgrades(&Method::HEAD, path, http11, &h));
+            assert!(!upgrades(&Method::GET, path, http::Version::HTTP_2, &h));
+        }
+        assert!(!upgrades(&Method::GET, "/other", http11, &h));
+        for (name, invalid) in [
+            (header::CONNECTION, "notupgrade"),
+            (header::UPGRADE, "websocket-other"),
+            (header::SEC_WEBSOCKET_VERSION, "12"),
+            (header::SEC_WEBSOCKET_KEY, "bad-key"),
+        ] {
+            let mut broken = h.clone();
+            broken.remove(&name);
+            assert!(!upgrades(&Method::GET, "/socket", http11, &broken));
+            broken.insert(name, HeaderValue::from_static(invalid));
+            assert!(!upgrades(&Method::GET, "/socket", http11, &broken));
+        }
+    }
+
+    #[test]
     fn classify_reads_media_source_id_case_insensitively() {
         let h = HeaderMap::new();
         match classify(
             &Method::GET,
             "/Videos/42/stream",
             "mediasourceid=ms-local",
+            http::Version::HTTP_11,
             &h,
         ) {
             Disposition::Intercept { source_id, .. } => {
@@ -1004,7 +1069,13 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(
-            classify(&Method::GET, "/emby/Videos/42/master.m3u8", "", &h),
+            classify(
+                &Method::GET,
+                "/emby/Videos/42/master.m3u8",
+                "",
+                http::Version::HTTP_11,
+                &h
+            ),
             Disposition::Passthrough
         );
     }

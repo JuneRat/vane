@@ -1884,3 +1884,92 @@ async fn older_lookup_cannot_replace_a_newer_source_snapshot() {
         ["key2", "key2"]
     );
 }
+
+fn with_upgrade(mut req: Request<Body>, complete: bool) -> Request<Body> {
+    let headers = req.headers_mut();
+    headers.insert(header::SEC_WEBSOCKET_VERSION, "13".parse().unwrap());
+    if complete {
+        headers.insert(header::UPGRADE, "websocket".parse().unwrap());
+        headers.insert(header::CONNECTION, "Upgrade".parse().unwrap());
+        headers.insert(
+            header::SEC_WEBSOCKET_KEY,
+            "dGhlIHNhbXBsZSBub25jZQ==".parse().unwrap(),
+        );
+    }
+    req
+}
+
+#[tokio::test]
+async fn websocket_headers_cannot_change_stream_download_or_preflight_authorization() {
+    let up = MockServer::start().await;
+    mount_common(&up).await;
+    let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+    let resolver = Arc::new(RecordingResolver::new());
+    let app = state(config(), servers, resolver.clone()).proxy_router(8097);
+    for uri in [
+        DEFAULT_STREAM,
+        "/emby/Videos/42/original.mkv",
+        "/Items/42/Download",
+    ] {
+        for complete in [false, true] {
+            for method in [Method::GET, Method::HEAD, Method::OPTIONS] {
+                for token in [None, Some("denied")] {
+                    let mut req = with_upgrade(stream(uri, token, "UA"), complete);
+                    *req.method_mut() = method.clone();
+                    let res = app.clone().oneshot(req).await.unwrap();
+                    let expected = if method == Method::OPTIONS {
+                        StatusCode::NO_CONTENT
+                    } else if token.is_none() {
+                        StatusCode::UNAUTHORIZED
+                    } else {
+                        StatusCode::NOT_FOUND
+                    };
+                    assert_eq!(res.status(), expected);
+                    assert!(!body(res).await.contains("upstream-bytes"));
+                }
+            }
+        }
+    }
+    assert!(resolver.calls().await.is_empty());
+    assert!(
+        up.received_requests().await.unwrap().iter().all(
+            |req| req.url.path() == "/emby/Items" && !req.headers.contains_key(header::UPGRADE)
+        )
+    );
+    for uri in [
+        "/emby/Videos/42/stream?Static=false",
+        "/emby/Videos/42/master.m3u8",
+    ] {
+        let res = app
+            .clone()
+            .oneshot(with_upgrade(stream(uri, Some(GOOD), "UA"), true))
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+    }
+    assert!(
+        up.received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|req| !req.headers.contains_key(header::UPGRADE))
+    );
+}
+
+#[tokio::test]
+async fn websocket_handshake_does_not_relay_unexpected_success_bodies() {
+    let up = MockServer::start().await;
+    Mock::given(path("/socket"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ordinary bytes"))
+        .expect(1)
+        .mount(&up)
+        .await;
+    let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+    let app = state(config(), servers, Arc::new(RecordingResolver::new())).proxy_router(8097);
+    let res = app
+        .oneshot(with_upgrade(stream("/socket", None, "UA"), true))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
+    assert!(!body(res).await.contains("ordinary bytes"));
+}
