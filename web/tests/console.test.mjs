@@ -4018,3 +4018,56 @@ test("recovery directs failed checks to their owner and refuses mismatched evide
   }
   assert.equal(await page.getByText("确认开放后台写入").count(),0);
 });
+
+test("task list uses only active run summaries through pause, stop and completion", async (t) => {
+  const row = task("a", "电影");
+  const writes = [];
+  const details = [];
+  const page = await consolePage(t, {
+    handle(req) {
+      const path = new URL(req.url()).pathname;
+      if (path === "/api/v1/sync-tasks") return { json: [row] };
+      if (path.startsWith("/api/v1/sync-runs/")) {
+        if (req.method() === "POST") {
+          writes.push(path);
+          row.summary.active_run.cancel_requested = true;
+          return { status: 204 };
+        }
+        details.push(path);
+      }
+    },
+  });
+  await go(page, "tasks");
+  const article = page.getByRole("article").filter({ hasText: "电影" });
+  const stop = article.getByRole("button", { name: "停止", exact: true });
+  await article.waitFor();
+  assert.equal(await stop.count(), 0);
+
+  row.summary.active_run = {
+    id: "current", run_seq: 7, mode: "FULL", status: "RUNNING",
+    cancel_requested: false, started_at: "2026-12-18T12:00:00Z",
+  };
+  await page.reload();
+  await article.getByText("运行中", { exact: true }).waitFor();
+  assert.ok(await stop.isEnabled());
+
+  row.summary.active_run.status = "PAUSED_COOLDOWN";
+  await page.reload();
+  await article.getByText("冷却后续扫", { exact: true }).waitFor();
+  await stop.click();
+  await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
+  await page.getByText("停止请求已受理，等待当前操作完成").waitFor();
+  await page.reload();
+  const stopping = article.getByRole("button", { name: "正在停止…" });
+  await stopping.waitFor();
+  assert.ok(await stopping.isDisabled());
+  assert.deepEqual(writes, ["/api/v1/sync-runs/current/cancel"]);
+
+  row.summary.active_run = null;
+  await page.reload();
+  await article.waitFor();
+  assert.equal(await stop.count(), 0);
+  assert.equal(await stopping.count(), 0);
+  assert.equal(await article.getByText(/运行中|冷却后续扫/).count(), 0);
+  assert.deepEqual(details, []);
+});

@@ -12,7 +12,8 @@ import { MediaRefreshStatus } from "./MediaRefreshStatus";
 import { ScopedScan, TaskEventScan } from "../../components/domain/EventSync";
 import { submitManual } from "../../api/manual";
 import { LibraryRequests } from "../../components/domain/LibraryRequests";
-import { RunStop } from "../../components/domain/RunDetailPanel";
+import { runTones } from "../../lib/labels";
+import { RunStop, runStatuses } from "../../components/domain/RunDetailPanel";
 import { Prewarm } from "./Prewarm";
 import { PlaybackStats } from "../../components/domain/PlaybackStats";
 import { ManagedFiles } from "../ManagedFilesPage";
@@ -176,8 +177,8 @@ export function TasksPage() {
                       {task.retired_at ? "已退役" : task.enabled ? "已启用" : "已停用"}
                     </Badge>
                     {task.summary?.active_run && (
-                      <Badge tone="info" dot>
-                        运行中
+                      <Badge tone={runTones[task.summary.active_run.status]} dot>
+                        {runStatuses[task.summary.active_run.status]}
                       </Badge>
                     )}
                   </div>
@@ -349,8 +350,8 @@ export function TasksPage() {
                               {t.retired_at ? "已退役" : t.enabled ? "已启用" : "已停用"}
                             </Badge>
                             {t.summary?.active_run && (
-                              <Badge tone="info" dot>
-                                运行中
+                              <Badge tone={runTones[t.summary.active_run.status]} dot>
+                                {runStatuses[t.summary.active_run.status]}
                               </Badge>
                             )}
                             {!t.has_records && (

@@ -32,6 +32,12 @@ export type Server = {
   enabled: boolean;
   bound_tasks?: string[];
 };
+// GET /sync-tasks projects only the current run's six summary fields.
+export type ActiveRunSummary = Pick<Run, "id" | "run_seq" | "mode" | "started_at"> & {
+  status: "RUNNING" | "PAUSED_COOLDOWN";
+  cancel_requested: boolean;
+};
+
 export type Task = {
   source_task_id?: string | null;
   retired_at?: string | null;
@@ -53,7 +59,7 @@ export type Task = {
   has_records: boolean;
   summary?: {
     multi_output?: boolean;
-    active_run: Run | null;
+    active_run: ActiveRunSummary | null;
     server_count: string;
     bound_servers?: { id: string; name: string; server_kind: string }[];
     conflict_count: string;

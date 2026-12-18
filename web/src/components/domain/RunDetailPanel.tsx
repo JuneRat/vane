@@ -405,7 +405,7 @@ export function RunStop({
   call,
   act,
 }: {
-  run: Run;
+  run: Pick<Run, "id" | "status" | "cancel_requested">;
   call: Call;
   act: Action;
 }) {
