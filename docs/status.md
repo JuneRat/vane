@@ -1,10 +1,11 @@
 # 项目状态
 
-截至 2026-12-18，`0.5.0-beta.4` 已发布 [GHCR 双架构候选镜像 511237a](validation/nas-postgres.md#nas-候选-511237a)，尚未打版本标签。最近记录的公开版本为 [v0.4.0-rc.8](history/releases/release-0.4.0-rc.8.md)。[本地基线切换](validation/current-architecture-migration-2026-12-12.md)和[正常业务人工反馈](validation/manual-acceptance.md#2026-12-12-人工验收反馈)仅覆盖各自批次，未将已有实例切至本候选。
+截至 2026-12-18，`0.5.0-beta.5` 为待发布候选版本。上一候选 `0.5.0-beta.4` 已发布 [GHCR 双架构镜像 511237a](validation/nas-postgres.md#nas-候选-511237a)，尚未打版本标签。最近记录的公开版本为 [v0.4.0-rc.8](history/releases/release-0.4.0-rc.8.md)。[本地基线切换](validation/current-architecture-migration-2026-12-12.md)和[正常业务人工反馈](validation/manual-acceptance.md#2026-12-12-人工验收反馈)仅覆盖各自批次，未将已有实例切至本候选。
 
 ## 交付范围
 
 - [安装](deployment.md)支持独立 PostgreSQL 18 或专用已有库，启动时迁移。全新项目和空库起步，旧单容器与 0.4 库无直接升级路径。
+- 源码已增加[输出目录自检](features.md#输出目录自检)，可在绑定媒体服务器前验证原子替换和冲突还原。Beta 5 候选将包含此改动，真实 NAS 挂载仍待验。
 - [入库与整理](features.md)覆盖手动、CLI、周期增量和外部触发，支持独立输出、收件箱预演、授权归档、规则优先与可选 AI 命名。最近实机记录中整理写入关闭，AI 未配置。
 - [播放](features.md#播放与隔离)支持 Emby、Jellyfin、逐节点授权、直放 302 与转码回源。控制台可查首扫、刷新、影片进度和异常处置。
 - [发布与通知回归](validation/release-notification-2026-12-17.md)覆盖 121 项 Web 测试、隔离 PG18 浏览器流程和本机 Webhook。网盘和媒体服务使用模拟。
