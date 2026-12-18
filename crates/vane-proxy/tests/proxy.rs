@@ -1973,3 +1973,46 @@ async fn websocket_handshake_does_not_relay_unexpected_success_bodies() {
     assert_eq!(res.status(), StatusCode::BAD_GATEWAY);
     assert!(!body(res).await.contains("ordinary bytes"));
 }
+
+#[tokio::test]
+async fn oversized_valid_json_cannot_authorize_or_seed_playback_activity() {
+    let up = MockServer::start().await;
+    let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.link("key1", "https://cdn.example/one");
+    let state = state(config(), servers, resolver.clone());
+    let app = state.proxy_router(8097);
+    let envelope = oracle_json("/media/movie.strm", MANAGED);
+    let mut oversized = serde_json::to_vec(&envelope["Items"][0]).unwrap();
+    oversized.resize(8 * 1024 * 1024 + 1, b' ');
+    Mock::given(path("/Items/42/PlaybackInfo"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(oversized))
+        .mount(&up)
+        .await;
+    assert_eq!(
+        play_status(&app, "/Items/42/PlaybackInfo", GOOD).await,
+        StatusCode::BAD_GATEWAY
+    );
+    assert!(state.playback().is_empty());
+    for extra in [1, 0] {
+        let mut response = serde_json::to_vec(&envelope).unwrap();
+        response.resize(4 * 1024 * 1024 + extra, b' ');
+        Mock::given(path("/emby/Items"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(response))
+            .up_to_n_times(1)
+            .mount(&up)
+            .await;
+    }
+    assert_eq!(
+        play_status(&app, DEFAULT_STREAM, GOOD).await,
+        StatusCode::BAD_GATEWAY
+    );
+    assert!(resolver.calls().await.is_empty());
+    assert!(state.playback().is_empty());
+    assert_eq!(
+        play_status(&app, DEFAULT_STREAM, GOOD).await,
+        StatusCode::FOUND
+    );
+    assert_eq!(hits(&up, "/emby/Items").await, 2);
+    assert_eq!(resolver.calls().await.len(), 1);
+}

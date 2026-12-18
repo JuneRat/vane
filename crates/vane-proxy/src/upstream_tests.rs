@@ -9,7 +9,8 @@ use vane_core::{entity::UpstreamUrl, ids::MediaServerId};
 
 use crate::{
     LinkResolver, MediaServerRoute, ProxyConfig, ProxyState, ResolveError, ResolveRequest,
-    ResolvedLink, ServerTable, upstream::UpstreamClient,
+    ResolvedLink, ServerTable,
+    upstream::{BufferedKind, UpstreamClient},
 };
 
 struct NoResolver;
@@ -272,7 +273,7 @@ async fn lookup_and_playback_deadlines_bound_stalls_and_continuous_trickles() {
             let headers = http::HeaderMap::new();
             let error = tokio::time::timeout(Duration::from_secs(2), async {
                 if lookup {
-                    client.get(&url, headers).await
+                    client.get(BufferedKind::Item, &url, headers).await
                 } else {
                     client
                         .buffered(&http::Method::POST, &url, &headers, vec![])
@@ -356,7 +357,10 @@ async fn transport_errors_do_not_echo_credentials_and_refusals_need_no_body() {
         Duration::ZERO,
     )
     .await;
-    let (status, _, body) = client.get(&base, http::HeaderMap::new()).await.unwrap();
+    let (status, _, body) = client
+        .get(BufferedKind::User, &base, http::HeaderMap::new())
+        .await
+        .unwrap();
     assert_eq!(status, http::StatusCode::FORBIDDEN);
     assert!(body.is_empty());
     let (base, _server) =
@@ -445,4 +449,99 @@ async fn stalled_media_lookups_fail_closed_without_leaking_query_credentials() {
             .unwrap();
         assert!(!String::from_utf8_lossy(&body).contains("private-query"));
     }
+}
+
+#[tokio::test]
+async fn buffered_limits_apply_to_actual_chunks_even_without_a_reliable_length() {
+    let client = UpstreamClient::new()
+        .unwrap()
+        .with_deadline(Duration::from_secs(5));
+    for kind in [
+        BufferedKind::Item,
+        BufferedKind::User,
+        BufferedKind::PlaybackInfo,
+    ] {
+        for extra in [false, true] {
+            let limit = kind.limit();
+            let mut fragments = vec![
+                format!("{limit:x}\r\n").into_bytes(),
+                vec![b'x'; limit],
+                b"\r\n".to_vec(),
+            ];
+            if extra {
+                fragments.push(b"1\r\ny\r\n".to_vec());
+            }
+            fragments.push(b"0\r\n\r\n".to_vec());
+            let (base, _server) = fragmented_response(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+                fragments,
+                Duration::ZERO,
+            )
+            .await;
+            let response = if kind == BufferedKind::PlaybackInfo {
+                client
+                    .buffered(
+                        &http::Method::GET,
+                        &base,
+                        &http::HeaderMap::new(),
+                        Vec::new(),
+                    )
+                    .await
+            } else {
+                client.get(kind, &base, http::HeaderMap::new()).await
+            };
+            if extra {
+                assert_eq!(response.unwrap_err(), "media response too large");
+            } else {
+                assert_eq!(response.unwrap().2.len(), limit);
+            }
+        }
+    }
+    for prefix in [
+        &b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n"[..],
+        b"HTTP/1.1 200 OK\r\nContent-Length: 99999999\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 1\r\n\r\n40001\r\n",
+    ] {
+        let (base, _server) = fragmented_response(
+            prefix,
+            vec![vec![b'x'; BufferedKind::User.limit() + 1]],
+            Duration::ZERO,
+        )
+        .await;
+        let error = client
+            .get(BufferedKind::User, &base, http::HeaderMap::new())
+            .await
+            .unwrap_err();
+        assert_eq!(error, "media response too large");
+    }
+}
+
+#[tokio::test]
+async fn streaming_responses_are_not_subject_to_the_buffered_byte_limits() {
+    use axum::body::Body;
+    let size = BufferedKind::PlaybackInfo.limit() + 1;
+    let (base, _server) = fragmented_response(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 8388609\r\n\r\n",
+        vec![vec![b'x'; size]],
+        Duration::ZERO,
+    )
+    .await;
+    let response = UpstreamClient::new()
+        .unwrap()
+        .passthrough(
+            &base,
+            http::Method::GET,
+            &"/stream".parse().unwrap(),
+            http::HeaderMap::new(),
+            Body::empty(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        axum::body::to_bytes(response.into_body(), size)
+            .await
+            .unwrap()
+            .len(),
+        size
+    );
 }

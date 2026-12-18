@@ -40,6 +40,7 @@ use crate::{
     auth::{AuthKey, extract_client_token},
     mapping::{AuthorizedItem, ManagedSource, MappingKey, extract_managed},
     redirect::validate_location,
+    upstream::BufferedKind,
 };
 
 /// Router bound to the proxy listener (fallback handler owns every path).
@@ -824,7 +825,10 @@ async fn authenticated_user(
         "{}{prefix}/Users/Me",
         server.upstream.as_str().trim_end_matches('/')
     );
-    let response = state.upstream().get(&url, headers).await;
+    let response = state
+        .upstream()
+        .get(BufferedKind::User, &url, headers)
+        .await;
     let failure = || {
         Box::new(plain(
             StatusCode::BAD_GATEWAY,
@@ -871,7 +875,11 @@ async fn oracle_lookup(
     };
     match state
         .upstream()
-        .get(&lookup_url(&server.upstream, server.kind, item), headers)
+        .get(
+            BufferedKind::Item,
+            &lookup_url(&server.upstream, server.kind, item),
+            headers,
+        )
         .await
     {
         Ok((status, _, resp_body)) if status.is_success() => {

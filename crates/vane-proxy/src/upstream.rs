@@ -98,6 +98,24 @@ fn is_hop_by_hop(name: &http::HeaderName, list: &[&str]) -> bool {
     list.iter().any(|h| name.as_str().eq_ignore_ascii_case(h))
 }
 
+/// Only responses inspected by the proxy are buffered.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BufferedKind {
+    Item,
+    User,
+    PlaybackInfo,
+}
+
+impl BufferedKind {
+    pub(crate) const fn limit(self) -> usize {
+        match self {
+            Self::Item => 4 * 1024 * 1024,
+            Self::User => 256 * 1024,
+            Self::PlaybackInfo => 8 * 1024 * 1024,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct UpstreamClient {
     deadline: Duration,
@@ -177,24 +195,35 @@ impl UpstreamClient {
     async fn send_buffered(
         &self,
         request: reqwest::RequestBuilder,
-        lookup: bool,
+        kind: BufferedKind,
     ) -> Result<(StatusCode, http::HeaderMap, Vec<u8>), String> {
         timeout(self.deadline, async {
-            let resp = request
+            let mut resp = request
                 .send()
                 .await
                 .map_err(|_| "media request failed".to_owned())?;
             let status = resp.status();
             let headers = media_response_headers(resp.headers());
             // A refused lookup is definitive as soon as headers arrive.
-            if lookup && !status.is_success() {
+            if kind != BufferedKind::PlaybackInfo && !status.is_success() {
                 return Ok((status, headers, Vec::new()));
             }
-            let bytes = resp
-                .bytes()
+            let limit = kind.limit();
+            if resp.content_length().is_some_and(|len| len > limit as u64) {
+                return Err("media response too large".to_owned());
+            }
+            let mut body = Vec::new();
+            while let Some(chunk) = resp
+                .chunk()
                 .await
-                .map_err(|_| "media response failed".to_owned())?;
-            Ok((status, headers, bytes.to_vec()))
+                .map_err(|_| "media response failed".to_owned())?
+            {
+                if chunk.len() > limit - body.len() {
+                    return Err("media response too large".to_owned());
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok((status, headers, body))
         })
         .await
         .map_err(|_| "media request timed out".to_owned())?
@@ -203,11 +232,12 @@ impl UpstreamClient {
     /// Item or authenticated user lookup.
     pub async fn get(
         &self,
+        kind: BufferedKind,
         url: &str,
         headers: http::HeaderMap,
     ) -> Result<(StatusCode, http::HeaderMap, Vec<u8>), String> {
         let request = self.http.get(url).headers(media_request_headers(&headers));
-        self.send_buffered(request, true).await
+        self.send_buffered(request, kind).await
     }
 
     /// Send a fully buffered request and buffer the response (used when the
@@ -228,7 +258,8 @@ impl UpstreamClient {
                 rb = rb.header(k.clone(), value);
             }
         }
-        self.send_buffered(rb.body(body), false).await
+        self.send_buffered(rb.body(body), BufferedKind::PlaybackInfo)
+            .await
     }
 
     /// Stream a request to `base` and stream the response back.
