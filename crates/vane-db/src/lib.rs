@@ -2,7 +2,7 @@
 //!
 //! Owns the `sqlx::PgPool`, versioned migrations, Row ↔ domain `TryFrom`
 //! mapping, repositories, business storage ports, the `CredentialStore`
-//! implementation and the `PgAdvisoryLockGuard` (docs/database.md §5.2).
+//! implementation and the `PgAdvisoryLockGuard` (docs/database.md).
 
 pub mod credential_store;
 pub mod error;

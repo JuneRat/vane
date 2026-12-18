@@ -54,7 +54,7 @@ Vane、PostgreSQL、受管 STRM、proxy/resolver 为实际实现，网盘与媒�
 
 固定源码的上一功能批已通过 fmt、完整 workspace/all-targets Clippy `-D warnings` 和 workspace 测试：702 成功、0 失败、465 项默认忽略，11 组 doc-tests 完成；前端 typecheck/lint/build 及完整 42 项离线浏览器回归通过。门禁源版本、日志和摘要保存在 JSON，默认忽略不计为本轮镜像验收。
 
-本轮仓库改动只有交付说明和验证记录，不重复运行完整 Cargo 或前端门禁；执行文档本地链接、章节锚点、JSON 与差异检查，最终结果见 JSON 的 closeout 字段。控制台行为及领域契约分别见[媒体集成](../media-integration.md#控制台刷新状态与处理入口)、[目录轮转](../library-reconciliation.md#请求与执行)。
+本轮仓库改动只有交付说明和验证记录，不重复运行完整 Cargo 或前端门禁；执行文档本地链接、章节锚点、JSON 与差异检查，最终结果见 JSON 的 closeout 字段。控制台行为及领域契约分别见[媒体集成](../features.md#媒体刷新与预热)、[目录轮转](../features.md#目录核对)。
 
 ## 清理、切换与验证边界
 

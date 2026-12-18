@@ -1,4 +1,4 @@
-# CI gates (AGENTS.md §4, docs/architecture.md §1.3, docs/database.md §1).
+# CI gates (AGENTS.md §4, docs/architecture.md, docs/database.md).
 #
 # The toolchain is pinned by rust-toolchain.toml; rustup honours it automatically
 # on GitHub runners.

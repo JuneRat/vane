@@ -1,4 +1,4 @@
-# Fresh Vane installation for an existing Emby. See ../../docs/nas-install.md.
+# Fresh Vane installation for an existing Emby. See ../../docs/deployment.md.
 x-logging: &logging
   driver: json-file
   options:

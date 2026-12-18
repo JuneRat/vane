@@ -143,18 +143,22 @@ class DeploymentBundleTests(unittest.TestCase):
                 names = tar.getnames()
                 self.assertFalse(any(Path(n).name in (".env", "Dockerfile", "Cargo.toml", "master.key") for n in names))
                 self.assertTrue(all(not n.startswith("/") and ".." not in Path(n).parts for n in names))
-                self.assertIn("vane-deploy/docs/deploy-images.md", names)
                 self.assertIn("vane-deploy/deploy/admin_request.py", names)
-                for doc in ("README.md", "docs/README.md", "docs/administrator.md",
-                            "docs/terminology.md", "docs/nas-install.md"):
-                    page = "vane-deploy/" + doc
+                pages = {name for name in names if name.endswith(".md")}
+                self.assertEqual(pages, {"vane-deploy/" + doc for doc in (
+                    "README.md", "docs/README.md", "docs/deployment.md",
+                    "docs/guide.md", "docs/features.md")})
+                for page in pages:
                     markdown = tar.extractfile(page).read().decode()
                     for link in re.findall(r"\]\(([^)#:\s]+)", markdown):
                         target = posixpath.normpath(posixpath.join(posixpath.dirname(page), link))
                         self.assertIn(target, names, (page, link))
-                for template in (quick, external):
-                    self.assertIn("(../deploy/nas/" + template.name + ")", markdown)
+                install = tar.extractfile("vane-deploy/docs/deployment.md").read().decode()
+                self.assertIn("(../RELEASE.json)", install)
+                self.assertNotIn("repository-install", install)
+                self.assertNotIn("deploy/nas/beta4/", install)
                 for source in (quick, external):
+                    self.assertIn("(../deploy/nas/" + source.name + ")", install)
                     self.assertEqual(tar.extractfile("vane-deploy/deploy/nas/" + source.name).read(),
                                      source.read_bytes())
                 self.assertNotIn("vane-deploy/deploy/nas_backup.py", names)

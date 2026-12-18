@@ -37,8 +37,8 @@ cargo test -p vane-server --test backup_drill --locked --offline three_key_modes
 
 ## 保留范围
 
-这是本地未发布候选，真实 Vane/Jellyfin、媒体盘和生产数据库未切换。上游 Missing 来自离线 Mock；Open115 `430004`/成功空 data 仍为 Unknown，自动 unlink 未开放。已知子树只包含原持久成员，未知远端子树、有效第二账号权限对照、性能与 NAS 容量仍按[当前剩余范围](../status.md#r3-当前剩余范围)推进。实际切换仍采用[交付方案](../prototype-delivery.md)。
+这是本地未发布候选，真实 Vane/Jellyfin、媒体盘和生产数据库未切换。上游 Missing 来自离线 Mock；Open115 `430004`/成功空 data 仍为 Unknown，自动 unlink 未开放。已知子树只包含原持久成员，未知远端子树、有效第二账号权限对照、性能与 NAS 容量仍按[当前剩余范围](../status.md#验收缺口与近期工作)推进。实际切换仍采用[交付方案](../deployment.md#其他模板)。
 
 ## 收尾与接续
 
-本轮 UUID 隔离 base DB 已删除并复核不存在，共享测试容器仍在运行；上述三密钥及 Compose 资产演练的四个具名项目均已清理容器、网络和卷。接续任务见[批次记录](../history/status-2026-12-12.md#本批交付后的接续任务)。
+本轮 UUID 隔离 base DB 已删除并复核不存在，共享测试容器仍在运行；上述三密钥及 Compose 资产演练的四个具名项目均已清理容器、网络和卷。接续任务见[批次记录](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/history/status-2026-12-12.md#本批交付后的接续任务)。

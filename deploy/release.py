@@ -128,9 +128,9 @@ def bundle(output, image, version, revision):
         (root / "deploy/nas").mkdir(parents=True)
         for template in templates:
             shutil.copyfile(template, root / "deploy/nas" / template.name)
-        files = [".env.example", "AGENTS.md", "deploy/backup.py", "deploy/backup_data.py", "deploy/trigger_path.py", "deploy/admin_request.py",
+        files = [".env.example", "deploy/backup.py", "deploy/backup_data.py", "deploy/trigger_path.py", "deploy/admin_request.py",
+                 "docs/deployment.md", "docs/guide.md", "docs/features.md",
                  "deploy/fnos/init.sh", "deploy/fnos/.env.example"]
-        files.extend(str(path.relative_to(ROOT)) for path in sorted((ROOT / "docs").glob("*.md")))
         files.extend(str(path.relative_to(ROOT)) for path in sorted((ROOT / "docs/examples").glob("*"))
                      if path.is_file() and path.suffix in (".json", ".yml", ".yaml"))
         for name in files:
@@ -138,22 +138,22 @@ def bundle(output, image, version, revision):
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, dest)
             dest.chmod(0o755 if name.endswith((".py", ".sh")) else 0o644)
-        guide = root / "docs/nas-install.md"
+        guide = root / "docs/deployment.md"
         intro, remainder = guide.read_text().split("<!-- repository-install -->")
         _, steps = remainder.split("<!-- /repository-install -->")
         guide.write_text(intro +
                          "本包模板固定到 [本次镜像摘要](../RELEASE.json)。请使用新项目、空媒体目录和空库。" +
                          steps.replace("../deploy/nas/beta4/", "../deploy/nas/"))
         index = root / "docs/README.md"
-        index.write_text("# 离线文档\n\n[安装](nas-install.md) · [管理员手册](administrator.md) · "
-                         "[术语](terminology.md) · [维护](nas-maintenance.md)\n\n"
+        index.write_text("# 离线文档\n\n[部署与维护](deployment.md) · [使用与排障](guide.md) · "
+                         "[功能与行为契约](features.md)\n\n"
                          "开发、历史和验证资料请在对应源码仓库查阅。\n")
         (root / "RELEASE.json").write_text(json.dumps({
             "version": version, "revision": revision, "image": image,
             "platforms": ["linux/amd64", "linux/arm64"],
         }, indent=2) + "\n")
         (root / "README.md").write_text(
-            "# Vane 镜像部署包\n\n从 [全新安装指南](docs/nas-install.md) 开始。\n\n"
+            "# Vane 镜像部署包\n\n从 [部署与维护](docs/deployment.md) 开始。更多内容见[离线文档](docs/README.md)。\n\n"
             "deploy/nas 下可选独立 PostgreSQL 服务或外部数据库。两者使用同一 Vane 镜像摘要。"
             "首次安装请使用独立项目和空目录。\n")
         with tarfile.open(archive, "x:gz") as tar:

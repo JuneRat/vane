@@ -1,4 +1,4 @@
-> 历史快照。命令、授权和验收结论仅适用于当时的环境。参阅[当前状态](../status.md)和[开发版部署](../prototype-delivery.md)。
+> 历史快照。命令、授权和验收结论仅适用于当时的环境。参阅[当前状态](../status.md)和[开发版部署](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/prototype-delivery.md)。
 
 # 原型替换与真实实例切换方案
 
@@ -45,17 +45,17 @@ services:
 | 内容 | 候选行为与保留规则 |
 | --- | --- |
 | 手动、Webhook、cron、事件、整理入库 | 统一持久请求和 library 固定运行资格；不再有新的路径直跑或独立事件准入生产者 |
-| 旧共享密钥 Webhook | 固定 410 迁入提示；使用任务专用凭据和稳定键，按[接入说明](../ecosystem-triggers.md#旧接口接入)替换发送方 |
+| 旧共享密钥 Webhook | 固定 410 迁入提示；使用任务专用凭据和稳定键，按[接入说明](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/ecosystem-triggers.md#旧接口接入)替换发送方 |
 | 旧 FULL/INCREMENTAL/PATH_TRIGGER/EVENT 运行 | ID、检查点、暂存、结果保留；不虚构新请求。未结束运行阻止新工作，先核对并显式取消；所需新工作重新选目标受理 |
 | 已有持久请求 | 保留来源、原目录 ID/路径、绑定代次、选项、请求/运行关系；同键仍回放原请求；失败或取消后的新键重试保留原目标 |
 | 迁移 0033 → 0037 | 0034 新增重试关系，0035 新增本地意向审计，0036 新增授权证明，0037 新增准备/尝试/完成回执；原业务行不回填。更早 schema 按原迁移及明确派生规则升级 |
 | 迁移 0038 → 0039 | 0038 保留消失目录已知子树核对；0039 将已完成目录观察映射为共用清理观察，沿用原 UUID、范围和时间，保留已有缺失宽限引用；不删除原业务行 |
 | 迁移 0040 与媒体刷新 | 新增逐任务/媒体实例的持久刷新意向；不回填旧完成运行，不将历史入库认作已刷库。新运行结算及受管审批清理同事务交接，解绑只退出相应意向；媒体绑定、API Key、预热配置及旧运行保留。恢复保护阻断发送，状态 GET 不结算或重发 |
 | 任务、文件、凭据 | 保留原身份、版本、受管指纹、状态、Token 版本和冷却；quota_revision 由 0033 映射为 1。不重新注册任务，不重置文件状态 |
-| WRITING/MOVING 与凭据日志 | 保留原文件和审计。强指纹本地登记按[逐条处置](../recovery-admission.md#未决本地意向的逐条核验与处置)处理；凭据按新代次同身份授权、准备/复制/完成/结算处理。无法核验或仍未完成时继续阻断 |
-| 未决整理与占用 | 取消只停止后续步骤，不回滚远端。无在途可显式终止；未知写入按[处置契约](../organizer-disposition.md)核验原布局、有限文件当前位置、目录当前名称、受检目录当前位置及有限非空内容。无在途终止及 v1/v2/v3/v4/v5 核验证据、独立处置与关闭修订审计、原日志/回执/取消/claims 一并备份还原，不直接改库解锁 |
+| WRITING/MOVING 与凭据日志 | 保留原文件和审计。强指纹本地登记按[逐条处置](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/recovery-admission.md#未决本地意向的逐条核验与处置)处理；凭据按新代次同身份授权、准备/复制/完成/结算处理。无法核验或仍未完成时继续阻断 |
+| 未决整理与占用 | 取消只停止后续步骤，不回滚远端。无在途可显式终止；未知写入按[处置契约](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/organizer-disposition.md)核验原布局、有限文件当前位置、目录当前名称、受检目录当前位置及有限非空内容。无在途终止及 v1/v2/v3/v4/v5 核验证据、独立处置与关闭修订审计、原日志/回执/取消/claims 一并备份还原，不直接改库解锁 |
 | 旧整理交接 | 保留原 completion/request/run；缺少固定目标或无法解释的历史状态保持待复核，不补造成功回执 |
-| proxy 授权 | 每节点独立身份与媒体范围；旧全局凭据不自动转换。实际有独立 proxy 时须按[节点授权](../proxy-grants.md)逐节点签发并成组替换 |
+| proxy 授权 | 每节点独立身份与媒体范围；旧全局凭据不自动转换。实际有独立 proxy 时须按[节点授权](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/proxy-grants.md)逐节点签发并成组替换 |
 
 只在集成测试启用低层旧运行夹具，用于证明历史检查点仍被安全拒绝或处置；发行二进制不启用 `test-hooks`。文件修复与删除批准仍是独立受管操作，未被请求入口完整替代，因此保留其资格和锁。
 
@@ -85,7 +85,7 @@ services:
 6. 执行 `vane admin --timeout-secs 120 recovery review`，核对当前账号身份、目录 ID/祖先、本地根身份和媒体绑定。保存不含秘密的 epoch/hash 与阻断摘要；管理员接受当前观察后执行 `recovery admit <epoch> <evidence_hash>`。服务端会重新核验，不复用过期摘要。完成后查询 `recovery status`，确认同 epoch/hash 且 `held=false`。固定候选 CLI 会将成功的 HTTP 204 空响应误报为 `invalid admin JSON response`；本地切换已按状态确认成功，不能仅凭该退出码断言准入失败，详见[实际准入记录](../validation/local-image-switch-2026-12-11.md#准入与最终核验)。
 7. 先对专用小目录提交新键请求，验证同键回放、原目标、物化内容、取消和新键重试；在关闭自动预热时仍应出现逐实例刷新意向，控制台可查期限和结果，真实媒体服务发现 STRM 后再验证有权播放单跳 302、无权拒绝、解绑后缓存失效、转码透明回源及各 proxy 获准范围。“已受理”仅是刷新 HTTP 回执，不证明媒体发现或播放成功。确认后逐个恢复自动化来源，观察积压和等待原因。
 
-`prepare-recovery`、review/admit 的完整命令与安全边界见[恢复准入](../recovery-admission.md#恢复顺序)。保护开放会重置缺失派生宽限，保留原观察和审计；Missing 协议未完成前仍不启用 Open115 自动 unlink。
+`prepare-recovery`、review/admit 的完整命令与安全边界见[恢复准入](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/recovery-admission.md#恢复顺序)。保护开放会重置缺失派生宽限，保留原观察和审计；Missing 协议未完成前仍不启用 Open115 自动 unlink。
 
 ## 失败与回退
 
@@ -99,18 +99,18 @@ services:
 
 | 恢复增量 | 契约与证据 |
 | --- | --- |
-| 0035 本地意向审计 | [逐条强指纹核验及登记处置](../recovery-admission.md#未决本地意向的逐条核验与处置)，不改变原字节或远端事实 |
-| 0036 同身份授权证明 | [新代次重新授权](../cloud-access.md#恢复期的同身份重新授权证明)，旧会话幂等不能补造证明 |
-| 新 restore-id | [恢复顺序](../recovery-admission.md#恢复顺序)，每次实际还原新 ID，同次接续复用 |
-| 0037 凭据准备/尝试/完成 | [持久审计及实际复制/结算](../credential-journal-disposition.md)，保留原件及全部尝试，完整回执后比较自身旧记录 |
-| API/CLI/控制台管理 | [分阶段确认及终态接续](../credential-journal-disposition.md#管理处置入口)，整体核验 409 时仍能接续 |
-| format 2 成套备份 | [完整停写数据盘和同一 PG 快照引用](../paired-backup.md)，key-only 遇非空引用拒绝；drill 只读，不开放 |
+| 0035 本地意向审计 | [逐条强指纹核验及登记处置](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/recovery-admission.md#未决本地意向的逐条核验与处置)，不改变原字节或远端事实 |
+| 0036 同身份授权证明 | [新代次重新授权](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/cloud-access.md#恢复期的同身份重新授权证明)，旧会话幂等不能补造证明 |
+| 新 restore-id | [恢复顺序](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/recovery-admission.md#恢复顺序)，每次实际还原新 ID，同次接续复用 |
+| 0037 凭据准备/尝试/完成 | [持久审计及实际复制/结算](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/credential-journal-disposition.md)，保留原件及全部尝试，完整回执后比较自身旧记录 |
+| API/CLI/控制台管理 | [分阶段确认及终态接续](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/credential-journal-disposition.md#管理处置入口)，整体核验 409 时仍能接续 |
+| format 2 成套备份 | [完整停写数据盘和同一 PG 快照引用](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/paired-backup.md)，key-only 遇非空引用拒绝；drill 只读，不开放 |
 | 父路径阻挡与有限布局处置 | 本地明确非目录阻挡按原规则结算登记，外来字节保持；未知 move/rename 仅接受原扫描范围内的位置与内容身份，原事实保留；未知 mkdir 的 v3 仅接受明确身份、原父目录内的空目录当前名称；v4 仅接受原完整扫描父范围或 VERIFIED 创建目录内的明确空目录位置变化；v5 仅接受原位置的原计划文件子集 |
-| 整体本地根身份 | [固定 fd/当前配置名字 NOFOLLOW 比较](../recovery-admission.md)，旧摘要或软链拒绝，合法新根须重新确认 |
+| 整体本地根身份 | [固定 fd/当前配置名字 NOFOLLOW 比较](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/recovery-admission.md)，旧摘要或软链拒绝，合法新根须重新确认 |
 
 前代[凭据联合恢复矩阵](../validation/recovery-paired-restore-2026-12-10.md)覆盖 file/env/passphrase 的准备、短前缀、完整尝试及历史完成；还原新 DB/文件对象后保存新 ID，重新同身份授权、原准备接续、整体开放和单跳 302 均通过。原账号/配额/任务/请求/文件/迁移/审计在 backup、restore 和离线准备前后逐值保留；原日志、旧尝试、STRM 及非受管媒体保持。外部 HTTP 为 Mock，不能据此宣布真实网盘、CDN、解码或 NAS 验收。
 
-无法核验的目录身份、任意偏离未知整理布局、Missing 真实协议、性能/NAS 和其他实际环境切换继续按[当前剩余范围](../status.md#r3-当前剩余范围)保留。存在非空引用时，切换必须采用本页成套备份与新 ID 流程；不能回退到 key-only 或借旧 proof 开放。
+无法核验的目录身份、任意偏离未知整理布局、Missing 真实协议、性能/NAS 和其他实际环境切换继续按[当前剩余范围](../status.md#验收缺口与近期工作)保留。存在非空引用时，切换必须采用本页成套备份与新 ID 流程；不能回退到 key-only 或借旧 proof 开放。
 
 配套媒体根的实际重建已完成[独立三密钥联合恢复验证](../validation/recovery-paired-media-2026-12-10.md)：新根与文件对象重新核验，旧摘要拒绝，明确登记处置和凭据接续后再整体开放。该小样本通过不代表任意来源媒体树或真实挂载可信；实际切换仍须保管匹配快照并核验当前根与全部未决工作。
 

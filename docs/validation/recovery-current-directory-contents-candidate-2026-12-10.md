@@ -20,7 +20,7 @@
 
 ## 完整门禁与实际镜像矩阵
 
-fmt、完整 workspace/all-targets Clippy（`-D warnings`）、无 test-hooks 生产 lib/bin 通过；工作区 684 成功/429 默认忽略、11 组 doc-tests 完成。前端与 v5 真实后端浏览器、领域及隔离 PostgreSQL 功能验证保留在[功能记录](organizer-current-directory-contents-2026-12-10.md)，本轮没有重复其独立功能场景。
+fmt、完整 workspace/all-targets Clippy（`-D warnings`）、无 test-hooks 生产 lib/bin 通过；工作区 684 成功/429 默认忽略、11 组 doc-tests 完成。前端与 v5 真实后端浏览器、领域及隔离 PostgreSQL 功能验证保留在[功能记录](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/validation/organizer-current-directory-contents-2026-12-10.md)，本轮没有重复其独立功能场景。
 
 | 同一固定镜像的检查 | 实际结果 | 测试执行耗时 |
 | --- | --- | --- |
@@ -55,4 +55,4 @@ v5 夹具覆盖有/无 mkdir 原回执，以及原计划文件部分/全部成�
 
 ## 保留范围
 
-本地未发布候选，真实 RC8、Jellyfin、媒体盘和真实实例未切换。上游为离线 Mock，不作为 Missing、真实 CDN/解码或 NAS 容量证据。v5 仅接受原位置与原计划文件子集，任意额外内容、子目录、整体偏离或无法确认身份继续保护；Missing 专用实验、消失目录子树及性能/NAS 见[当前剩余范围](../status.md#r3-当前剩余范围)和[切换方案](../prototype-delivery.md)。
+本地未发布候选，真实 RC8、Jellyfin、媒体盘和真实实例未切换。上游为离线 Mock，不作为 Missing、真实 CDN/解码或 NAS 容量证据。v5 仅接受原位置与原计划文件子集，任意额外内容、子目录、整体偏离或无法确认身份继续保护；Missing 专用实验、消失目录子树及性能/NAS 见[当前剩余范围](../status.md#验收缺口与近期工作)和[切换方案](../deployment.md#其他模板)。

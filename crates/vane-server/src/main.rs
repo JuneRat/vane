@@ -129,7 +129,7 @@ USAGE:
     vane version
     vane help
 
-OPTIONS (override VANE_* env > TOML > defaults; see docs/architecture.md §7.1):
+OPTIONS (override VANE_* env > TOML > defaults; see docs/deployment.md):
     --node-id <ID>                  controlled process identity (1–64 ASCII characters)
     --metrics-listen <ADDR>         proxy operations (default 127.0.0.1:19800)
     --metrics-enabled <BOOL>        enable proxy operations listener

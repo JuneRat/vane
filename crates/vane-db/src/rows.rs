@@ -1,4 +1,4 @@
-//! Row structs (`sqlx::FromRow`) and Row → Domain mapping (docs/database.md §1).
+//! Row structs (`sqlx::FromRow`) and Row → Domain mapping (docs/database.md).
 //!
 //! Tables whose rows carry ciphertext (`accounts`, `media_servers`) are mapped
 //! through explicit `into_domain(&MasterKey)`; everything else is a plain
@@ -355,7 +355,7 @@ impl TryFrom<MediaFileRow> for MediaFile {
     }
 }
 
-/// One playback hot-path hit (docs/database.md §3.2). The caller applies the
+/// One playback hot-path hit (docs/database.md). The caller applies the
 /// fail-closed rule via [`fail_closed_select`].
 #[derive(Debug, Clone, PartialEq, FromRow)]
 pub struct ResolveHit {

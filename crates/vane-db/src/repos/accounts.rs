@@ -156,7 +156,7 @@ pub async fn load_encrypted_credentials(
     .transpose()
 }
 
-/// Compare-and-set the refreshed envelope (docs/database.md §5.1). Short
+/// Compare-and-set the refreshed envelope (docs/database.md). Short
 /// transaction, never around an HTTP call; the CAS predicate is `token_version`.
 pub async fn apply_refreshed_credentials(
     pool: &PgPool,

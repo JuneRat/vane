@@ -1,6 +1,6 @@
 # 目录核验失败与自动轮转接续验证
 
-日期：2026-12-11。关联契约：[目录观察与自动核对](../library-reconciliation.md#请求与执行)、[持久入库请求](../library-requests.md)、[媒体刷新](../media-integration.md)。当前进度见[项目状态](../status.md)。
+日期：2026-12-11。关联契约：[目录观察与自动核对](../features.md#目录核对)、[持久入库请求](../features.md#入库请求)、[媒体刷新](../features.md#媒体刷新与预热)。当前进度见[项目状态](../status.md)。
 
 ## 问题与修复范围
 

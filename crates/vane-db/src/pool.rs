@@ -1,4 +1,4 @@
-//! Pool construction and embedded migrations (docs/database.md §1, §6).
+//! Pool construction and embedded migrations (docs/database.md).
 
 use sqlx::{Connection, PgPool, postgres::PgPoolOptions};
 

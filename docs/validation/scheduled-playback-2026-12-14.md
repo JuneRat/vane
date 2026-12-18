@@ -1,6 +1,6 @@
 # 自动调度与双任务物化播放分段复测
 
-2026-12-14，Vane 0.5.0-dev，`7688147` 加本次未提交改动。macOS arm64，Darwin 27.2.0，release，独占 PostgreSQL 18 Alpine 容器。直接运行 [Rust 容量夹具](../../crates/vane-server/tests/capacity.rs)，各次新建独立库。未设置启动器的 1 GiB 数据库内存上限，不作内存验收。使用 10 万视频、20 万附属文件、1 万目录、4 个代理、5 个会话及本机 25 ms HTTP Mock。未连接 NAS、真实网盘或媒体服务器。见[方法和分段定义](../capacity-baseline.md#四代理自动调度对照)及[逐请求证据与原文件 SHA-256](../evidence/capacity-scheduled-2026-12-14.json)。
+2026-12-14，Vane 0.5.0-dev，`7688147` 加本次未提交改动。macOS arm64，Darwin 27.2.0，release，独占 PostgreSQL 18 Alpine 容器。直接运行 [Rust 容量夹具](../../crates/vane-server/tests/capacity.rs)，各次新建独立库。未设置启动器的 1 GiB 数据库内存上限，不作内存验收。使用 10 万视频、20 万附属文件、1 万目录、4 个代理、5 个会话及本机 25 ms HTTP Mock。未连接 NAS、真实网盘或媒体服务器。见[方法和分段定义](capacity-baseline.md#四代理自动调度对照)及[逐请求证据与原文件 SHA-256](evidence/capacity-scheduled-2026-12-14.json)。
 
 ## 结果
 

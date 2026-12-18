@@ -1,5 +1,5 @@
 //! Controlled SQL literals must stay in lock-step with their owning domain enums
-//! (docs/database.md §1): every `UPPER_SNAKE` literal in the migration is a
+//! (docs/database.md): every `UPPER_SNAKE` literal in the migration is a
 //! known wire value, and repository SQL keeps literals only where a partial
 //! index depends on them (`'ACTIVE'` hot path, `'PENDING'` conflict target) —
 //! everything else binds `as_str()`.

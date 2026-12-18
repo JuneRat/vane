@@ -4,14 +4,14 @@
 //! eligibility. This module acquires jobs capacity and task ownership,
 //! adapts checkpointed listings and persistent run records, and delegates
 //! materialization to the library application service. See
-//! `docs/library-requests.md` and `docs/library-materialization.md`.
+//! `docs/features.md`.
 //!
 //! Persisted FULL, INCREMENTAL, PATH_TRIGGER, EVENT and FILE_REPAIR modes
 //! describe execution and historical evidence, not independent production
 //! admission paths. Manual FULL requests only upsert; partial listings cannot
 //! prove absence. Low-level FULL recovery and explicit deletion approval use
 //! library's shared cleanup gates; scheduled reconciliation has its own
-//! durable observation contract in `docs/library-reconciliation.md`.
+//! durable observation contract in `docs/features.md`.
 //!
 //! No HTTP runs inside an open transaction. Rate limits preserve checkpoints
 //! and staged items; interrupted listing or materialization cannot grant

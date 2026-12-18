@@ -20,7 +20,7 @@
 
 ## 完整门禁与实际镜像矩阵
 
-fmt、完整 workspace/all-targets Clippy（`-D warnings`）、无 test-hooks 生产 lib/bin 通过；工作区 678 成功/426 默认忽略、11 组 doc-tests，隔离整理 21、会话 8、恢复 47 项通过。领域 86、前端 typecheck/lint/build、完整离线浏览器 39 项及 v3/v4、有无回执四套真实 HTTP/PG 浏览器通过，断言见[功能验证](organizer-current-directory-location-2026-12-10.md)。
+fmt、完整 workspace/all-targets Clippy（`-D warnings`）、无 test-hooks 生产 lib/bin 通过；工作区 678 成功/426 默认忽略、11 组 doc-tests，隔离整理 21、会话 8、恢复 47 项通过。领域 86、前端 typecheck/lint/build、完整离线浏览器 39 项及 v3/v4、有无回执四套真实 HTTP/PG 浏览器通过，断言见[功能验证](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/validation/organizer-current-directory-location-2026-12-10.md)。
 
 | 同一固定镜像的检查 | 实际结果 | 测试执行耗时 |
 | --- | --- | --- |
@@ -49,4 +49,4 @@ cargo test -p vane-server --test pg_admin --locked --offline paired_media_three_
 
 ## 保留范围
 
-本地未发布候选，真实 RC8、Jellyfin、媒体盘、网盘写入和真实实例未切换。上游为离线 Mock，不作为 Missing/CDN 网络/播放器解码或 NAS 容量证据。目录位置模式仅接受明确空目录在原完整扫描父范围或 VERIFIED 创建目录内变化；任意新增父目录、非空候选、整体偏离和无法确认身份继续保护。完整 R3、消失目录子树、真实切换及性能/NAS 仍按[项目状态](../status.md#r3-当前剩余范围)和[切换方案](../prototype-delivery.md)推进。
+本地未发布候选，真实 RC8、Jellyfin、媒体盘、网盘写入和真实实例未切换。上游为离线 Mock，不作为 Missing/CDN 网络/播放器解码或 NAS 容量证据。目录位置模式仅接受明确空目录在原完整扫描父范围或 VERIFIED 创建目录内变化；任意新增父目录、非空候选、整体偏离和无法确认身份继续保护。完整 R3、消失目录子树、真实切换及性能/NAS 仍按[项目状态](../status.md#验收缺口与近期工作)和[切换方案](../deployment.md#其他模板)推进。

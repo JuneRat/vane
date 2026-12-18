@@ -31,7 +31,7 @@ staged 还原是已测量的长同步循环；其它总耗时含数据库等待�
 
 完整 fmt、工作区/全部目标 Clippy（含容量 feature）通过；无并行 Cargo 作业的完整串行工作区回归通过，721 项通过、462 项默认忽略，文档测试完成。独占 PostgreSQL 的物化 4 项、文件归属 4 项、修复 6 项、检查点恢复 2 项及原请求取消/重启/预约释放 3 项，共 19 项通过，测试容器及匿名卷已清理。首次工作区回归的 721 项行为测试通过，但 rustdoc 在另一组 Cargo 构建期间缺少 hyper-rustls rlib，整体退出 1；原日志保持，串行完整复核成功后才记门禁通过。
 
-生产修复已提交为 `50688b37997b3c4610b1a4c5535d5f86f53f9ddb`（`perf(library): yield during materialization preparation`）。原始诊断、源码指纹、完整播放样本和门禁日志保存在 gitignored `target/capacity-performance-20261212/`；[结构化证据](../evidence/capacity-performance-2026-12-12.json)保留全部 900 个原始播放样本及文件哈希，旧失败证据保持。
+生产修复已提交为 `50688b37997b3c4610b1a4c5535d5f86f53f9ddb`（`perf(library): yield during materialization preparation`）。原始诊断、源码指纹、完整播放样本和门禁日志保存在 gitignored `target/capacity-performance-20261212/`；[结构化证据](evidence/capacity-performance-2026-12-12.json)保留全部 900 个原始播放样本及文件哈希，旧失败证据保持。
 
 ## 固定源码目标规模结果
 

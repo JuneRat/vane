@@ -51,4 +51,4 @@
 
 全部目录、数据库和 Docker 对象使用独立测试范围；外部 HTTP 为离线 Mock。真实实例切换、Missing 协议、真实网盘写入及性能/NAS 保持原未完成边界。
 
-后台零差异的独立管理入口增量、后续固定候选与实际 HTTP 资产验证见[管理候选验证](recovery-local-management-2026-12-10.md)。本页固定源码、镜像和检查结果保留根身份批次范围。
+后台零差异的独立管理入口增量、后续固定候选与实际 HTTP 资产验证见[管理候选验证](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/validation/recovery-local-management-2026-12-10.md)。本页固定源码、镜像和检查结果保留根身份批次范围。

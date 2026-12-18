@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-//! PostgreSQL 18 integration tests (docs/database.md §1). Marked `#[ignore]`;
+//! PostgreSQL 18 integration tests (docs/database.md). Marked `#[ignore]`;
 //! CI runs them against `postgres:18-alpine` with `VANE_TEST_DATABASE_URL`.
 //! Without the variable they return immediately, so `cargo test -- --ignored`
 //! on a database-less machine stays green.

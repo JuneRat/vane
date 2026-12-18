@@ -5,8 +5,7 @@
 //! bounded listings with page checkpoints, PostgreSQL observations, task locks,
 //! write-ahead file effects and POSIX atomic operations under `dirfd`. Explicit
 //! repair and delete approval retain their current-ownership checks; low-level
-//! execution fixtures are restricted to test hooks. See docs/library-requests.md
-//! and docs/library-materialization.md for the current contracts.
+//! execution fixtures are restricted to test hooks. See docs/features.md for the current contracts.
 //!
 //! Boundaries (AGENTS.md §2): adapts library ports using shared core primitives,
 //! db/drivers, cloud access and jobs capacity. Token refresh belongs to cloud:

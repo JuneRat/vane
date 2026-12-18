@@ -1,4 +1,4 @@
-//! `CredentialStore` backed by `accounts.credentials_enc` (docs/architecture.md §5.1).
+//! `CredentialStore` backed by `accounts.credentials_enc` (docs/architecture.md).
 
 use std::sync::Arc;
 

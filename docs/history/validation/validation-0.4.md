@@ -41,4 +41,4 @@
 
 ## 尚未覆盖
 
-真实客户端按 [检查表](../../client-acceptance.md) 继续验收，未把合成 UA 或容器测试记作真机通过。本轮未在 Intel NAS 真机上运行，也未进行目标 NAS 的端到端大库性能验收。
+真实客户端按 [检查表](../../validation/client-acceptance.md) 继续验收，未把合成 UA 或容器测试记作真机通过。本轮未在 Intel NAS 真机上运行，也未进行目标 NAS 的端到端大库性能验收。

@@ -27,7 +27,7 @@ Intel NAS 真机、规模/长稳、完整播放器版本矩阵、手机扫码串
 
 发布标签 `v0.4.0-rc.1` 必须精确匹配 Cargo/Web 版本。Images 工作流在全部适用门禁通过后，仅合并两个已测试架构，发布 `ghcr.io/junerat/vane:v0.4.0-rc.1` 并附上固定 manifest digest 的部署包、`image.json` 与 `SHA256SUMS`。不覆盖旧候选或既有版本标签。
 
-本机使用保留原卷与共享 Jellyfin 媒体路径的升级方式：先建立完整私有恢复点、隔离还原验证，再停服务执行 0018→0022 迁移，使用同一候选启动并核对健康、旧记录、代理及写入关闭状态。回退须恢复经过验证的旧库和匹配密钥；旧程序不能直接连接升级后的库。具体步骤见 [整理部署](../../inbox-organizer-deployment.md) 与 [升级说明](../../upgrade-0.4.md)。
+本机使用保留原卷与共享 Jellyfin 媒体路径的升级方式：先建立完整私有恢复点、隔离还原验证，再停服务执行 0018→0022 迁移，使用同一候选启动并核对健康、旧记录、代理及写入关闭状态。回退须恢复经过验证的旧库和匹配密钥；旧程序不能直接连接升级后的库。具体步骤见 [整理部署](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/inbox-organizer-deployment.md) 与 [升级说明](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/upgrade-0.4.md)。
 
 最终提交、镜像 digest、门禁运行、安装包校验和与本机健康结果在完成后追加，发布包的身份以同版 `RELEASE.json` 和 `image.json` 为准。
 

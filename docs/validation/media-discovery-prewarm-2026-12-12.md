@@ -1,6 +1,6 @@
 # 三文件媒体发现与现有预热核查
 
-日期：2026-12-12，时间为北京时间。接续[三文件真实归档](organizer-live-handoff-2026-12-12.md)，关联[媒体集成](../media-integration.md)、[预热契约](../mediainfo-prewarm.md)。本批仅查询原 PostgreSQL、Jellyfin 和 NAS Emby，不重新归档、刷新、探测或播放，不修改业务状态和配置。
+日期：2026-12-12，时间为北京时间。接续[三文件真实归档](organizer-live-handoff-2026-12-12.md)，关联[媒体集成](../features.md#媒体刷新与预热)、[预热契约](../api/emby.md#双端预热对照)。本批仅查询原 PostgreSQL、Jellyfin 和 NAS Emby，不重新归档、刷新、探测或播放，不修改业务状态和配置。
 
 ## 原绑定与发现结果
 

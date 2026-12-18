@@ -3,7 +3,7 @@
 
 No token refresh, writes, retry, pagination, or Missing classification. The
 caller supplies known IDs; their history must be established independently.
-Only allowlisted facts leave this tool. See docs/library-reconciliation.md.
+Only allowlisted facts leave this tool. See docs/api/115.md.
 """
 import argparse
 import hashlib

@@ -21,7 +21,7 @@
 
 ## 完整门禁与实际镜像矩阵
 
-本功能完整 fmt、workspace/all-targets Clippy（`-D warnings`）、工作区 672 项成功/426 项默认忽略、11 组 doc-tests 和无 test-hooks 生产目标通过。受影响隔离整理 21 项、会话 8 项、恢复 47 项通过；前端 typecheck/lint/build、39 项离线浏览器及有/无回执的真实 HTTP/PG 浏览器通过。源码和断言见[目录名称功能验证](organizer-current-directory-2026-12-10.md)。
+本功能完整 fmt、workspace/all-targets Clippy（`-D warnings`）、工作区 672 项成功/426 项默认忽略、11 组 doc-tests 和无 test-hooks 生产目标通过。受影响隔离整理 21 项、会话 8 项、恢复 47 项通过；前端 typecheck/lint/build、39 项离线浏览器及有/无回执的真实 HTTP/PG 浏览器通过。源码和断言见[目录名称功能验证](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/validation/organizer-current-directory-2026-12-10.md)。
 
 | 同一固定镜像的检查 | 实际结果 | 耗时 |
 | --- | --- | --- |
@@ -42,4 +42,4 @@
 
 ## 保留范围
 
-仅本地未发布候选；真实 RC8、Jellyfin、媒体盘、网盘写入和真实实例未切换。网盘/媒体服务为离线 Mock，不作为真实 Missing 协议、CDN 网络、播放器解码或 NAS 容量证据。目录模式只接受明确身份、同一原父目录的空目录名字；任意目录移动、非空候选、整体偏离和无法确认身份继续保护。完整 R3、消失目录子树、真实切换及性能/NAS 仍按[项目状态](../status.md#r3-当前剩余范围)和[切换方案](../prototype-delivery.md)推进，Goal 保持 active。
+仅本地未发布候选；真实 RC8、Jellyfin、媒体盘、网盘写入和真实实例未切换。网盘/媒体服务为离线 Mock，不作为真实 Missing 协议、CDN 网络、播放器解码或 NAS 容量证据。目录模式只接受明确身份、同一原父目录的空目录名字；任意目录移动、非空候选、整体偏离和无法确认身份继续保护。完整 R3、消失目录子树、真实切换及性能/NAS 仍按[项目状态](../status.md#验收缺口与近期工作)和[切换方案](../deployment.md#其他模板)推进，Goal 保持 active。

@@ -3,7 +3,7 @@
 
 Python 3.9+; standard library only. Cookie and observations stay in a private,
 gitignored directory. Public protocol reference and limits are in
-docs/open115-events.md. No upstream response bodies are printed.
+docs/api/115-events.md. No upstream response bodies are printed.
 """
 import argparse
 from collections import Counter

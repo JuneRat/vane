@@ -26,7 +26,7 @@ PostgreSQL 使用隔离容器 `vane-redesign58-01a25647`、`vane_fixture`、回�
 
 隔离 PostgreSQL 用例使用真实 0037 审计、实际密文文件、`verify-restore` 子进程、管理 API 和重启。未完成准备及零/部分尝试仍可只读校验但持续阻断；完成后 readonly 可核验，原进程磁盘/内存不一致仍返回 409，重启排除旧 pending。终态部分副本变长后 readonly 失败。原账号、身份、证明、任务、请求、迁移及原文件字节/device/inode/mtime/ctime 保持。
 
-该用例的副本通过显式夹具写入，不作为尚未实施的生产复制/fsync 或完成动作编排验收。内存结算用例调用真实 cloud 服务和真实 Journal 文件适配器，未查询懒连接测试数据库。没有触及真实 RC8、Jellyfin、媒体目录或网盘写接口；候选仍是 `fbf2924`，本批未固定新镜像。后续按[文件步骤](../credential-journal-disposition.md#接续文件步骤)完成登记后的复制/fsync、取消/崩溃、当前授权探针、完成回执接续、API/CLI/控制台及三种密钥成套数据盘还原，再固定新候选。
+该用例的副本通过显式夹具写入，不作为尚未实施的生产复制/fsync 或完成动作编排验收。内存结算用例调用真实 cloud 服务和真实 Journal 文件适配器，未查询懒连接测试数据库。没有触及真实 RC8、Jellyfin、媒体目录或网盘写接口；候选仍是 `fbf2924`，本批未固定新镜像。后续按[文件步骤](../features.md#恢复保护)完成登记后的复制/fsync、取消/崩溃、当前授权探针、完成回执接续、API/CLI/控制台及三种密钥成套数据盘还原，再固定新候选。
 
 初轮编译中的模块可见性及测试依赖路径错误已修正。初轮完整 Clippy 在隔离用例访问 App 私有字段时失败，改用现有管理 API 和重启验证，不开放内部状态或跳过检查；失败轮次为 `/tmp/vane-credential-files-gates-first.json` 和 `/tmp/vane-credential-files-first-*.log`，不计作通过。
 

@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# Vane — multi-stage Linux build (docs/architecture.md §1.2, §7.1).
+# Vane — multi-stage Linux build (docs/architecture.md).
 #
 # Build stage: official Rust image; `rust-toolchain.toml` pins 1.98.1 and the
 # image's rustup installs it on first use. Runtime stage: Debian slim — the

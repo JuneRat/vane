@@ -1,13 +1,13 @@
 # Codex / GPT 审计汇总裁决与修复路线图
 
-> 适用范围：本文汇总历史审计及修复批次；原报告的源码行号和模块建议对应当时快照。旧六 Crate 约束不适用于本轮重设计，当前方案与进度见[重设计方案](../prototype-architecture-redesign.md)和[项目状态](../status.md)。AUD-14 已有[离线容量基线](../capacity-baseline.md)，全量物化抗干扰与目标 NAS 仍未通过，保持 DEFERRED；不构成新架构审计。
+> 适用范围：本文汇总历史审计及修复批次；原报告的源码行号和模块建议对应当时快照。旧六 Crate 约束不适用于本轮重设计，当前方案与进度见[重设计方案](../roadmap.md#已确认的需求)和[项目状态](../status.md)。AUD-14 已有[离线容量基线](../validation/capacity-baseline.md)，全量物化抗干扰与目标 NAS 仍未通过，保持 DEFERRED；不构成新架构审计。
 
 STATUS: PHASE2_COMPLETE / 15_DONE / 0_PENDING_VERIFY / 0_TODO / 1_DEFERRED
 
 - 重新裁决日期：2026-12-05，Asia/Shanghai。
 - 重新裁决时核验基线：`main` @ `5a90a17b95a12ec3df85d43aee5a5e06fbacf286`，`0.4.0-dev`，包含既有未提交工作树。原始报告大多记录 `1149771`；GPT L2 在修复并行进行时读取过变化中的工作树，GPT L3 未重新确认 HEAD，因此不得把所有报告当作同一提交的快照。
 - 输入：Codex 与 GPT 各自 L1–L3 六份报告、[既有修复日志](04-fix-log.md)、实际提交、当前源码、既有测试实现与原始结果。重新裁决步骤只改审计文档；随后用户明确要求提交既有工作并继续修复，后续批次见 [修复日志](04-fix-log.md)。未执行 closeout。
-- 依据：[项目规范](../../AGENTS.md)、[架构契约](../reference/architecture-baseline.md)、[数据库契约](../reference/database-baseline.md)、[裁决规范](../../.agents/skills/layered-audit/references/arbitrator.md)。
+- 依据：[项目规范](../../AGENTS.md)、[架构契约](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/reference/architecture-baseline.md)、[数据库契约](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/reference/database-baseline.md)、[裁决规范](../../.agents/skills/layered-audit/references/arbitrator.md)。
 - 保留原有 `AUD-01` 至 `AUD-09`，新增项从 `AUD-10` 起编号，既有修复提交的对应关系不变。本文 Phase 1/2/3 均为审计修复批次，与已封板的产品阶段无关，也不自动扩充产品路线。
 
 ## 1. 覆盖度、计数与独立性
@@ -308,7 +308,7 @@ capture 对每实例复制全任务根，内存 Arc 的共享不会延续到 JSO
 
 ### AUD-14：容量治理应由完整测量驱动
 
-2026-12-08 补充：[离线目标规模证据](../capacity-baseline.md#本轮结果)已覆盖 30 万文件物化及两个/四个 proxy。core 采样 RSS 峰值 303.08 MiB，功能场景通过但全量物化播放抗干扰失败；线性驻留、NAS 与统一容器预算仍未解决。用户明确开发阶段暂缓性能调优，本项保持 DEFERRED。以下保留原裁决依据。
+2026-12-08 补充：[离线目标规模证据](../validation/capacity-baseline.md#本轮结果)已覆盖 30 万文件物化及两个/四个 proxy。core 采样 RSS 峰值 303.08 MiB，功能场景通过但全量物化播放抗干扰失败；线性驻留、NAS 与统一容器预算仍未解决。用户明确开发阶段暂缓性能调优，本项保持 DEFERRED。以下保留原裁决依据。
 
 `crates/vane-sync/src/materialize.rs :: run`：
 

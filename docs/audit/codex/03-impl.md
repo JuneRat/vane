@@ -81,7 +81,7 @@ STATUS: COMPLETE (L3)
     pub data: Vec<SearchRow>,
 ```
 
-**根因。** 驱动只读取 offset 0 的一页，返回经过 `filter_map` 的 Vec，没有分页游标或完整性标记。审批在该 Vec 中找不到目标 file_id 就判 Missing；`approve_locked` 将 Missing 加入 executable，经版本重检后 unlink，再写 APPROVED_EXECUTED。领域版本校验保护的是本地冻结记录，不能补足远端查询的覆盖范围。项目协议记录见 [架构中的列举与搜索事实](../../reference/architecture-baseline.md)：搜索存在 offset/limit，已记录 `offset + limit <= 10000`；本轮没有重新进行真实协议实测。
+**根因。** 驱动只读取 offset 0 的一页，返回经过 `filter_map` 的 Vec，没有分页游标或完整性标记。审批在该 Vec 中找不到目标 file_id 就判 Missing；`approve_locked` 将 Missing 加入 executable，经版本重检后 unlink，再写 APPROVED_EXECUTED。领域版本校验保护的是本地冻结记录，不能补足远端查询的覆盖范围。项目协议记录见 [架构中的列举与搜索事实](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/reference/architecture-baseline.md)：搜索存在 offset/limit，已记录 `offset + limit <= 10000`；本轮没有重新进行真实协议实测。
 
 **可触发条件。** 已有有效 PENDING 条目，目标远端文件当前存在，但根内相同 SHA1 匹配超过第一页，目标未出现在前 1000 条。即使这一页完整返回了 1000 个合法条目，当前代码也不会继续查询或拒绝作出“不存在”结论。过滤坏行还会丢失原始页是否满页的信息。
 

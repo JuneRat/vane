@@ -16,9 +16,9 @@
 
 ## 源码与原子提交验证
 
-父路径阻挡的文件系统/实际 HTTP/PG、重启与整体开放范围保留[原子子批证据](recovery-parent-obstacles-2026-12-10.md)。当前位置的模式摘要、范围、故障回滚/取消、原 journal/claims、浏览器真实 HTTP/PG 与 38 项离线浏览器范围保留[原子子批证据](organizer-current-location-2026-12-10.md)。本候选相对 `ed49e17` 的前端源码、测试和资产零差异。
+父路径阻挡的文件系统/实际 HTTP/PG、重启与整体开放范围保留[原子子批证据](recovery-parent-obstacles-2026-12-10.md)。当前位置的模式摘要、范围、故障回滚/取消、原 journal/claims、浏览器真实 HTTP/PG 与 38 项离线浏览器范围保留[原子子批证据](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/validation/organizer-current-location-2026-12-10.md)。本候选相对 `ed49e17` 的前端源码、测试和资产零差异。
 
-本次完整 fmt、Clippy、workspace、无 test-hooks 生产目标全部通过：665 项测试通过、423 项默认忽略，11 组 doc-tests。新增实际镜像预验覆盖 12 个执行、6 份处置、v1/v2 及损坏拒绝，详见[备份回归证据](organizer-current-location-backup-2026-12-10.md)。下节再对当前固定 ID 完整复验，不借前代镜像结果代替。
+本次完整 fmt、Clippy、workspace、无 test-hooks 生产目标全部通过：665 项测试通过、423 项默认忽略，11 组 doc-tests。新增实际镜像预验覆盖 12 个执行、6 份处置、v1/v2 及损坏拒绝，详见[备份回归证据](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/validation/organizer-current-location-backup-2026-12-10.md)。下节再对当前固定 ID 完整复验，不借前代镜像结果代替。
 
 ## 实际 Compose 与 HTTP 资产
 
@@ -45,6 +45,6 @@ dump/restore、只读 drill 和离线准备前后逐值保留原账号/配额/�
 
 ## 交付边界
 
-本批只固定本地未发布候选。实际对象与成套停写备份、运行身份、迁移/保护/重新授权/开放/小范围请求和播放、失败回退按[真实切换方案](../prototype-delivery.md)执行。真实 RC8/Jellyfin/媒体盘与网盘未切换或写入。
+本批只固定本地未发布候选。实际对象与成套停写备份、运行身份、迁移/保护/重新授权/开放/小范围请求和播放、失败回退按[真实切换方案](../deployment.md#其他模板)执行。真实 RC8/Jellyfin/媒体盘与网盘未切换或写入。
 
 当前位置只允许原扫描范围和已验证创建目录内的单个未决文件；任意偏离布局与无法确认目录仍保护。Missing 删除/回收/还原及权限对照、消失目录子树、性能/NAS 与实际切换继续保留。完整 R3 与 Goal 未验收完成。

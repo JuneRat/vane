@@ -27,7 +27,7 @@ RC5 修复 Token 恢复日志所有权释放：最后一个日志所有者显式
 
 标签 `v0.4.0-rc.5` 必须精确匹配 Cargo/Web 版本。Images 工作流仅在全部门禁通过后，合并已测试的 `linux/amd64` 和 `linux/arm64` 镜像，发布 `ghcr.io/junerat/vane:v0.4.0-rc.5`，附上固定 manifest digest 的部署包、`image.json` 与 `SHA256SUMS`。
 
-本机保留原卷和共享 Jellyfin 媒体路径：建立完整私有恢复点并隔离还原验证，停服务保存最终快照，核对迁移并使用同一候选启动；验证健康、旧记录、管理台资源、代理及写开关关闭。RC3 → RC5 保持 22 个迁移。回退须使用经过验证的旧库与匹配密钥，不直接将旧程序连接到不匹配的库。具体步骤见 [整理部署](../../inbox-organizer-deployment.md) 与 [升级说明](../../upgrade-0.4.md)。
+本机保留原卷和共享 Jellyfin 媒体路径：建立完整私有恢复点并隔离还原验证，停服务保存最终快照，核对迁移并使用同一候选启动；验证健康、旧记录、管理台资源、代理及写开关关闭。RC3 → RC5 保持 22 个迁移。回退须使用经过验证的旧库与匹配密钥，不直接将旧程序连接到不匹配的库。具体步骤见 [整理部署](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/inbox-organizer-deployment.md) 与 [升级说明](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/upgrade-0.4.md)。
 
 最终提交、镜像 digest、门禁运行、部署包校验和及本机结果在完成后追加；包内 `RELEASE.json` 与 `image.json` 是该发布包的身份记录。
 

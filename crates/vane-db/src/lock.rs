@@ -1,4 +1,4 @@
-//! Session-level advisory lock guard (docs/database.md §5.2).
+//! Session-level advisory lock guard (docs/database.md).
 //!
 //! PostgreSQL session-level advisory locks are bound to the *database session*.
 //! A `sqlx::PoolConnection` that is merely dropped goes back to the pool with

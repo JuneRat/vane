@@ -1,6 +1,6 @@
 # 多视频与字幕的整理入库交接
 
-日期：2026-12-12。关联[整理契约](../inbox-organizer.md)、[格式扩展](../inbox-organizer-formats.md)、[整理完成交接](../library-requests.md#整理完成交接r2)。接续[双重启与媒体刷新贯通](organizer-library-media-handoff-2026-12-12.md)，补齐多视频和字幕实际物化这一组合；不重新开发已有规则、执行或恢复功能。
+日期：2026-12-12。关联[整理契约](../features.md#整理归档)、[格式扩展](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/inbox-organizer-formats.md)、[整理完成交接](../features.md#入库请求)。接续[双重启与媒体刷新贯通](organizer-library-media-handoff-2026-12-12.md)，补齐多视频和字幕实际物化这一组合；不重新开发已有规则、执行或恢复功能。
 
 ## 本轮范围
 

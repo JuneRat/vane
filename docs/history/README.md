@@ -1,16 +1,16 @@
-# 历史记录索引
+# 历史记录
 
-本目录保存旧批次的计划、发布和验证证据。文中“当前”“下一步”及授权描述均以原记录的时间和范围为准。当前开发方向从[项目状态](../status.md)和[重设计方案](../prototype-architecture-redesign.md)进入。
+按原版本阅读，旧命令、真实写入授权和验收结论不延续。当前范围见[项目状态](../status.md)。
 
-## 原型开发记录
+## 产品研究
 
-- [早期交接快照](handoff-2026-12-08.md)保存 2026-12-08 的工作区背景。
-- [重设计实施批次](redesign-batches-2026-12-12.md)记录职责迁移、交付顺序与当时的验收条件。
-- [历次原型切换](prototype-delivery-2026-12-12.md)保留旧候选、备份矩阵及各次镜像交付。
+[2026-12-18 综合结论](../roadmap.md#产品评审结论) · [Codex 独立评审](research/product-review-codex-2026-12-18.md) · [独立产品评审与交叉复核](research/product-review.md) · [前期竞品调研](research/competitive-analysis-2026-12.md)
 
-- [截至 2026-12-12 的项目状态](status-2026-12-12.md)保留各批验证、失败记录与当时的接续安排。
+评审保留原判断，优先级与证据冲突以综合结论为准。历史 Git 快照 [ff7be44](https://github.com/JuneRat/vane/tree/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/) 可查旧专题、[六 Crate 与旧数据库](https://github.com/JuneRat/vane/tree/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/reference)和[过往交接及计划](https://github.com/JuneRat/vane/tree/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/history)。
 
-## 发布记录
+## 切换与发布
+
+[原型切换与备份矩阵](prototype-delivery-2026-12-12.md) · [当前基线迁移](../validation/current-architecture-migration-2026-12-12.md)
 
 - [RC8 发布与本机升级](releases/release-0.4.0-rc.8.md)：最近记录的发布基线，包含精确源码、镜像身份与验证边界。
 - 早期候选：[RC1](releases/release-0.4.0-rc.1.md)、[RC2](releases/release-0.4.0-rc.2.md)、[RC3](releases/release-0.4.0-rc.3.md)、[RC4](releases/release-0.4.0-rc.4.md)、[RC5](releases/release-0.4.0-rc.5.md)、[RC6](releases/release-0.4.0-rc.6.md)、[RC7](releases/release-0.4.0-rc.7.md)。其中失败、取消和未发布的事实按原记录保留，不能当成成功发布。
@@ -25,15 +25,3 @@
 
 - [0.4 加固验证](validation/validation-0.4.md)。
 - [2026-12-04 同步安全与后台隔离](validation/testing-sync-safety-2026-12-04.md)。
-- [控制台改版记录](validation/console-refactor.md)。
-- [整理规则样本试跑](validation/inbox-organizer-sample-preview.md)。
-
-## 旧规划与调研
-
-- [0.4 任务核对与旧封板计划](planning/roadmap-0.4.md)。
-- [重设计前项目现状报告](planning/project-status-2026-12-07.md)。
-- [2026-12 竞品分析](research/competitive-analysis-2026-12.md)：保留当时的选题背景，外部产品和版本结论不自动视为当前事实。
-
-## 其他证据入口
-
-协议专题仍保留在[文档导航](../README.md)的功能与协议分组，因为其限制继续影响设计；[审计目录](../audit/00-master-plan.md)保留编号、原始报告和本地验证产物路径，未因本次归档而关闭延期项。

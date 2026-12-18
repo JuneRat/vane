@@ -1,4 +1,4 @@
-# Vane deployment baseline (docs/architecture.md §1.2, docs/database.md §6).
+# Vane deployment baseline (docs/architecture.md, docs/database.md).
 #
 # Topology
 #   edge     — user-facing network; only the `vane` container is attached.
@@ -48,7 +48,7 @@ services:
         bind:
           create_host_path: true
     ports:
-      # Emby / Jellyfin reverse-proxy entry (docs/architecture.md §3.1).
+      # Emby / Jellyfin reverse-proxy entry (docs/architecture.md).
       - "${VANE_BIND_ADDR:-0.0.0.0}:8097:8097"
       # Internal /p/ resolver: loopback by default. Set a private host interface
       # explicitly for remote media servers; match VANE_INTERNAL_BASE.

@@ -52,7 +52,7 @@
 
 ## 12 月 14 日离线复测
 
-macOS arm64，release 构建，`4b32225` 加本次未提交改动。运行 `python3 deploy/tests/capacity.py --full-window --report target/check14-window.json`，独立 PostgreSQL 18 Alpine 容器，四个代理、五个会话、两个任务，10 万视频、20 万附属文件和 1 万目录。后台阶段 270.05 秒，功能检查通过。保留[请求样本、监测分段及原始文件摘要](../evidence/capacity-window-2026-12-14.json)。
+macOS arm64，release 构建，`4b32225` 加本次未提交改动。运行 `python3 deploy/tests/capacity.py --full-window --report target/check14-window.json`，独立 PostgreSQL 18 Alpine 容器，四个代理、五个会话、两个任务，10 万视频、20 万附属文件和 1 万目录。后台阶段 270.05 秒，功能检查通过。保留[请求样本、监测分段及原始文件摘要](evidence/capacity-window-2026-12-14.json)。
 
 | 窗口 | 每组请求 | 对照 p95 | 后台 p95 | 结论 |
 | --- | ---: | ---: | ---: | --- |
@@ -63,8 +63,8 @@ macOS arm64，release 构建，`4b32225` 加本次未提交改动。运行 `pyth
 
 ## 12 月 12 日播放延迟复核
 
-[原始证据](../evidence/capacity-throughput-2026-12-12.json)中，取 full_scale.report 的 short_baseline_requests 与 playback_requests 前 30 轮，各 150 次。按[夹具](../../crates/vane-server/tests/capacity/measure/full_window.rs)的 elapsed_ms 排序取第 143 项，p95 从 509.09 升至 659.62 毫秒，上限 610.91 毫秒。保留全部样本及原失败结论。
+[原始证据](evidence/capacity-throughput-2026-12-12.json)中，取 full_scale.report 的 short_baseline_requests 与 playback_requests 前 30 轮，各 150 次。按[夹具](../../crates/vane-server/tests/capacity/measure/full_window.rs)的 elapsed_ms 排序取第 143 项，p95 从 509.09 升至 659.62 毫秒，上限 610.91 毫秒。保留全部样本及原失败结论。
 
 两组分别有 6 次和 8 次超过该上限。两组各有 6 次冷启动或重新解析超限，差异集中在第 11 轮的两次 seek，耗时 1493.61 和 1198.15 毫秒。按 scheduled_ms 减 elapsed_ms 估算，这两次启动分别晚约 38 和 28 毫秒，另一个会话晚约 832 毫秒才开始。后一个延迟不能直接解释前两个请求的耗时。
 
-[监测循环](../../crates/vane-server/tests/capacity/measure.rs)依次请求策略、采集 RSS、请求运行记录再休眠。相邻采样间隔 2.47 秒包含整个循环及调度等待，无法归因到单条 SQL。该循环也没有调用任务摘要和整理历史。下一次应分开测量客户端唤醒、代理接收、连接池等待、数据库执行、取链及返回时间，保留原有阈值和短窗、全窗对照。详见[容量基线](../capacity-baseline.md)。
+[监测循环](../../crates/vane-server/tests/capacity/measure.rs)依次请求策略、采集 RSS、请求运行记录再休眠。相邻采样间隔 2.47 秒包含整个循环及调度等待，无法归因到单条 SQL。该循环也没有调用任务摘要和整理历史。下一次应分开测量客户端唤醒、代理接收、连接池等待、数据库执行、取链及返回时间，保留原有阈值和短窗、全窗对照。详见[容量基线](capacity-baseline.md)。

@@ -4,7 +4,7 @@
 
 ## 已覆盖的工具行为
 
-`backup.py create --data-snapshot --key-mode` 复制完整停写数据树，保存同一 PostgreSQL export snapshot 的审计引用与 dump；format 2 drill 比较文件清单、实际还原引用后只读验证。发布包带入 `backup_data.py`。契约与实际恢复步骤见[成套备份](../paired-backup.md)。
+`backup.py create --data-snapshot --key-mode` 复制完整停写数据树，保存同一 PostgreSQL export snapshot 的审计引用与 dump；format 2 drill 比较文件清单、实际还原引用后只读验证。发布包带入 `backup_data.py`。契约与实际恢复步骤见[成套备份](../deployment.md#备份前提)。
 
 离线用例覆盖三种明确密钥模式、不检查在线 core、原件/部分/空尝试/普通外来文件/空目录保留、字节与源对象不变、软硬链接和特殊项拒绝、复制前后源及目标替代、同字节 inode 替代、预算、重复字段和严格 JSON 类型、源内目标拒绝、owner 不一致拒绝，以及失败不递归清理外来输出。drill 的 Docker 调用均 Mock，核对只读挂载、隔离网络、审计遗漏/引用变化/密文变化拒绝及验证后文件复查。
 

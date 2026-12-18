@@ -2,7 +2,7 @@
 //!
 //! Each enum carries its wire spelling in one place; SQL literals in
 //! migrations and partial indexes must be verified against `as_str()` by the
-//! `vane-db` test-suite (docs/database.md §1).
+//! `vane-db` test-suite (docs/database.md).
 
 /// Generate an enum with `as_str()` / `FromStr` / `Display` / `ALL` / `EXPECTED`
 /// from a single `Variant => "wire"` table.
