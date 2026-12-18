@@ -356,6 +356,9 @@ pub fn rename_noreplace_between(
 
 mod guarded;
 pub(crate) use guarded::{create_checked, remove_checked, replace_checked};
+mod probe;
+pub(crate) use probe::probe_root;
+pub use probe::{OutputProbe, ProbeStep};
 
 /// Unlink a file below `dir`; a missing entry is success (idempotent).
 pub fn unlink_file(dir: &File, name: &str) -> io::Result<()> {

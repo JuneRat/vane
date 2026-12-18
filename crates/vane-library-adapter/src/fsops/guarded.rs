@@ -8,11 +8,16 @@ struct Stage<'a> {
     dir: File,
 }
 
+pub(super) fn private_dir(parent: &File) -> io::Result<(String, File)> {
+    let name = format!("{TEMP_PREFIX}{:032x}", rand::rng().next_u64());
+    fs::mkdirat(parent, &name, Mode::from_bits_retain(0o700))?;
+    let dir = open_dir_at(parent, &name, false)?;
+    Ok((name, dir))
+}
+
 impl<'a> Stage<'a> {
     fn new(parent: &'a File) -> io::Result<Self> {
-        let name = format!("{TEMP_PREFIX}{:032x}", rand::rng().next_u64());
-        fs::mkdirat(parent, &name, Mode::from_bits_retain(0o700))?;
-        let dir = open_dir_at(parent, &name, false)?;
+        let (name, dir) = private_dir(parent)?;
         Ok(Self { parent, name, dir })
     }
 }
@@ -26,7 +31,7 @@ impl Drop for Stage<'_> {
     }
 }
 
-fn same_file(dir: &File, name: &str, file: &File) -> io::Result<bool> {
+pub(super) fn same_file(dir: &File, name: &str, file: &File) -> io::Result<bool> {
     let current = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
     let ours = fs::fstat(file)?;
     Ok((current.st_dev, current.st_ino) == (ours.st_dev, ours.st_ino))

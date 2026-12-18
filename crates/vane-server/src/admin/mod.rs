@@ -610,6 +610,10 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             post(diagnostics::run),
         )
         .route(
+            "/api/v1/sync-tasks/{id}/diagnostics/filesystem",
+            post(diagnostics::filesystem),
+        )
+        .route(
             "/api/v1/sync-tasks/{id}/diagnostic-samples",
             get(diagnostics::samples),
         )

@@ -59,7 +59,7 @@ enum Status {
     Skip,
 }
 #[derive(Serialize)]
-struct Check {
+pub(super) struct Check {
     id: &'static str,
     title: &'static str,
     status: Status,
@@ -211,43 +211,12 @@ pub(super) async fn run(
         "在任务的媒体服务器设置中检查绑定、媒体库和启用状态。",
     );
 
-    // Take the same task lock only around the local probe to avoid a concurrent
-    // sync sweeping our temp file. Network checks hold no transaction or task lock.
-    match state
+    let filesystem = state
         .app
-        .locks
-        .try_acquire(LockDomain::SyncTask, id)
-        .await?
-    {
-        None => report.add(
-            "filesystem",
-            "挂载目录与写入权限",
-            Status::Warn,
-            "任务正在运行，暂未执行写入探测",
-            "等待同步结束后重新自检。",
-        ),
-        Some(lock) => {
-            let root = task.local_root().as_str().to_owned();
-            let result = tokio::task::spawn_blocking(move || probe_root(&root)).await;
-            lock.unlock().await?;
-            match result {
-                Ok(Ok(())) => report.add(
-                    "filesystem",
-                    "挂载目录与写入权限",
-                    Status::Pass,
-                    "目录可打开，临时文件创建、写入、读取、清理均成功",
-                    "",
-                ),
-                _ => report.add(
-                    "filesystem",
-                    "挂载目录与写入权限",
-                    Status::Fail,
-                    "目录访问或临时文件读写、清理失败",
-                    "检查容器卷挂载、路径、运行用户权限及磁盘空间；目录末级不能是符号链接。",
-                ),
-            }
-        }
-    }
+        .engine
+        .probe_output(task_id, task.local_root().as_str())
+        .await?;
+    report.checks.push(filesystem_check(filesystem));
     let client = &state.http;
     let prefix = if server.server_kind() == ServerKind::Emby {
         "/emby"
@@ -483,23 +452,108 @@ fn read_strm(root: &str, rel: &str) -> std::io::Result<String> {
         _ => Err(std::io::Error::other("invalid sample")),
     }
 }
-fn probe_root(path: &str) -> std::io::Result<()> {
-    use std::io::{Read, Seek, SeekFrom};
-    let root = RootDir::open(path)?;
-    let (mut file, name) = fsops::create_temp(root.file())?;
-    let result = (|| {
-        fsops::write_all(&file, b"Vane deployment diagnostic", true)?;
-        file.seek(SeekFrom::Start(0))?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        if bytes != b"Vane deployment diagnostic" {
-            return Err(std::io::Error::other("probe mismatch"));
-        }
-        Ok(())
-    })();
-    let cleanup = fsops::unlink_file(root.file(), &name);
-    result.and(cleanup)
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FilesystemInput {
+    // A precondition only. The worker opens the stored path under the task lock.
+    expected_local_root: String,
 }
+
+/// Also available before a media server has been configured.
+pub(super) async fn filesystem(
+    State(state): State<Arc<AdminState>>,
+    Path(id): Path<Uuid>,
+    Json(input): Json<FilesystemInput>,
+) -> ApiResult<Json<Check>> {
+    let _permit = state
+        .diagnostics
+        .try_acquire()
+        .map_err(|_| ApiError::conflict("diagnostics already busy; retry shortly"))?;
+    let probe = state
+        .app
+        .engine
+        .probe_output(TaskId::from_uuid(id), &input.expected_local_root)
+        .await?;
+    Ok(Json(filesystem_check(probe)))
+}
+
+fn filesystem_check(probe: fsops::OutputProbe) -> Check {
+    use fsops::{OutputProbe, ProbeStep};
+    let (status, detail, advice) = match probe {
+        OutputProbe::Passed => (
+            Status::Pass,
+            "临时样本已通过创建、读回、拒绝覆盖、原子替换和冲突还原检查，已清理。".to_owned(),
+            "",
+        ),
+        OutputProbe::Busy => (
+            Status::Warn,
+            "任务或检查资源正忙，未执行写入检查。".to_owned(),
+            "等待同步结束后重新自检。",
+        ),
+        OutputProbe::Changed => (
+            Status::Warn,
+            "输出目录已变更或任务已退役，未执行写入检查。".to_owned(),
+            "刷新配置后重新选择输出目录。",
+        ),
+        OutputProbe::Failed {
+            step,
+            cleanup_failed,
+        } => {
+            let (detail, advice) = match step {
+                ProbeStep::Open => (
+                    "无法打开输出目录。",
+                    "检查挂载、目录是否存在和读取权限。目录末级不能是符号链接。",
+                ),
+                ProbeStep::Prepare => (
+                    "无法创建或打开私有临时目录。",
+                    "检查挂载是否只读、运行用户的目录权限和可用空间。停写后核对临时目录。",
+                ),
+                ProbeStep::Create => (
+                    "临时样本创建、同步写入或读回失败。",
+                    "检查写入权限、空间、配额及挂载是否支持无覆盖重命名（NOREPLACE）。",
+                ),
+                ProbeStep::NoReplace => (
+                    "未能确认目标已存在时会拒绝覆盖。",
+                    "请先暂停向此目录写入，确认挂载支持无覆盖重命名（NOREPLACE）。",
+                ),
+                ProbeStep::Exchange => (
+                    "创建成功，但原子替换或替换后的内容校验失败。",
+                    "此目录可能无法更新已有文件。请检查挂载是否支持原子交换（EXCHANGE），修复后重新自检。",
+                ),
+                ProbeStep::Rollback => (
+                    "原子替换成功，但冲突后未能确认原文件已还原。",
+                    "暂停写入，检查挂载的无覆盖重命名和文件标识是否稳定。",
+                ),
+                ProbeStep::Cleanup => (
+                    "未能确认临时样本和目录已清理。",
+                    "停写后检查删除权限和残留内容。不要按临时前缀批量删除。",
+                ),
+                ProbeStep::Identity => (
+                    "自检期间输出目录发生变化或已不可访问。",
+                    "确认挂载稳定后重新自检。",
+                ),
+                ProbeStep::Worker => (
+                    "目录检查未完成。",
+                    "检查服务和挂载状态，核对临时目录后重试。",
+                ),
+            };
+            let mut detail = detail.to_owned();
+            if cleanup_failed {
+                detail.push_str("临时样本清理也未能确认，请停写后核对，勿批量删除。");
+            }
+            (Status::Fail, detail, advice)
+        }
+    };
+    Check {
+        id: "filesystem",
+        title: "输出目录与文件更新",
+        status,
+        detail,
+        advice,
+    }
+}
+
 async fn read_json(request: reqwest::RequestBuilder) -> Result<serde_json::Value, ()> {
     let mut response = request.send().await.map_err(|_| ())?;
     if !response.status().is_success() {
@@ -572,18 +626,25 @@ async fn redirect_check(
 mod tests {
     use super::*;
     #[test]
-    fn filesystem_probe_preserves_foreign_files_and_refuses_symlinks() {
+    fn filesystem_report_distinguishes_busy_unsupported_update_and_cleanup() {
+        use fsops::{OutputProbe, ProbeStep};
+        assert!(filesystem_check(OutputProbe::Passed).status == Status::Pass);
+        assert!(filesystem_check(OutputProbe::Busy).status == Status::Warn);
+        assert!(filesystem_check(OutputProbe::Changed).status == Status::Warn);
+        let check = filesystem_check(OutputProbe::Failed {
+            step: ProbeStep::Exchange,
+            cleanup_failed: true,
+        });
+        assert!(check.status == Status::Fail);
+        assert_eq!(check.id, "filesystem");
+        assert!(check.detail.contains("原子替换"));
+        assert!(check.detail.contains("清理"));
+        assert!(check.advice.contains("EXCHANGE"));
+    }
+
+    #[test]
+    fn strm_read_refuses_traversal() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("foreign.nfo"), "keep").unwrap();
-        probe_root(dir.path().to_str().unwrap()).unwrap();
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-        let link = dir.path().join("link");
-        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
-        assert!(probe_root(link.to_str().unwrap()).is_err());
         assert!(read_strm(dir.path().to_str().unwrap(), "../foreign.nfo").is_err());
-        assert_eq!(
-            std::fs::read_to_string(dir.path().join("foreign.nfo")).unwrap(),
-            "keep"
-        );
     }
 }

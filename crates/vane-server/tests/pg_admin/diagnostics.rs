@@ -341,3 +341,72 @@ async fn run_detail_observes_waiting_work_and_persists_stop_and_file_issues() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn filesystem_diagnostics_are_scoped_to_one_current_output_without_media() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let app = &fx.app;
+        let account = create_account(app, &format!("probe-{}", fx.tag)).await;
+        let primary = format!("{}/primary", fx.root());
+        let output = format!("{}/other", fx.root());
+        let (_, source) = create_task(app, account, primary.clone(), None).await;
+        let (target, id) = create_task_with_options(
+            app,
+            account,
+            output.clone(),
+            json!({"source_task_id":source}),
+        )
+        .await;
+        let endpoint = format!("/api/v1/sync-tasks/{id}/diagnostics/filesystem");
+        let request = |token, root: &str| {
+            admin_call(
+                app.clone(),
+                "POST",
+                &endpoint,
+                token,
+                Some(json!({"expected_local_root":root})),
+            )
+        };
+        assert_eq!(request(None, &output).await.0, 401);
+        let (code, stale) = request(Some(TOKEN), &primary).await;
+        assert_eq!(code, 200);
+        assert_eq!(stale["status"], "WARN");
+        assert!(stale["detail"].as_str().unwrap().contains("变更"));
+
+        let guard = app.locks.acquire(LockDomain::SyncTask, id).await.unwrap();
+        let (code, busy) = request(Some(TOKEN), &output).await;
+        assert_eq!(code, 200);
+        assert_eq!(busy["status"], "WARN");
+        assert!(busy["detail"].as_str().unwrap().contains("正忙"));
+        guard.unlock().await.unwrap();
+
+        // The primary's mount is unavailable. Its lock must not prevent the
+        // selected output from testing its own filesystem.
+        std::fs::remove_dir(&primary).unwrap();
+        let guard = app
+            .locks
+            .acquire(LockDomain::SyncTask, source)
+            .await
+            .unwrap();
+        let (code, check) = request(Some(TOKEN), &output).await;
+        assert_eq!(code, 200, "{check}");
+        assert_eq!(check["id"], "filesystem");
+        assert_eq!(check["status"], "PASS", "{check}");
+        assert!(check["detail"].as_str().unwrap().contains("原子替换"));
+        assert!(!check.to_string().contains(&fx.root()));
+        assert_eq!(std::fs::read_dir(&output).unwrap().count(), 0);
+        assert!(!sync_tasks::has_records(&pool, target).await.unwrap());
+        guard.unlock().await.unwrap();
+
+        std::fs::remove_dir(&output).unwrap();
+        let (code, failed) = request(Some(TOKEN), &output).await;
+        assert_eq!(code, 200);
+        assert_eq!(failed["status"], "FAIL");
+        assert!(failed["detail"].as_str().unwrap().contains("打开"));
+        assert!(!failed.to_string().contains(&fx.root()));
+        assert!(!std::path::Path::new(&output).exists());
+    })
+    .await;
+}

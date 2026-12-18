@@ -37,6 +37,7 @@ export const fileTones = {
   CONFLICT_CREATE: "danger", CONFLICT_MOVE: "danger", DELETED: "neutral",
 } as const;
 export const diagnosticTones = { PASS: "good", WARN: "warn", FAIL: "danger", SKIP: "neutral" } as const;
+export const diagnosticStatuses = { PASS: "通过", WARN: "待确认", FAIL: "失败", SKIP: "未验证" } as const;
 export const modes: Record<string, string> = {
   FULL: "手动扫描",
   INCREMENTAL: "增量同步",

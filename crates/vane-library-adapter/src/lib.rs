@@ -316,6 +316,38 @@ impl std::fmt::Debug for LibraryRuntime {
 }
 
 impl LibraryRuntime {
+    /// Check only the selected output. Re-read the mount under the task lock
+    /// and retain that lock in the bounded worker even if the caller leaves.
+    pub async fn probe_output(
+        &self,
+        id: TaskId,
+        expected_root: &str,
+    ) -> Result<fsops::OutputProbe> {
+        use fsops::{OutputProbe, ProbeStep};
+        let Some(guard) = self
+            .locks
+            .try_acquire(LockDomain::SyncTask, id.as_uuid())
+            .await?
+        else {
+            return Ok(OutputProbe::Busy);
+        };
+        fsops::with_task_lock(guard, async {
+            let current = vane_db::repos::sync_tasks::get(&self.pool, id)
+                .await?
+                .ok_or(AdapterError::TaskNotFound(id))?;
+            if current.retired_at().is_some() || current.local_root().as_str() != expected_root {
+                return Ok(OutputProbe::Changed);
+            }
+            let path = current.local_root().as_str().to_owned();
+            Ok(self
+                .blocking_fs
+                .run(move || Ok(fsops::probe_root(&path)))
+                .await
+                .unwrap_or_else(|_| OutputProbe::failed(ProbeStep::Worker)))
+        })
+        .await
+    }
+
     /// Open a task root on the bounded blocking filesystem worker.
     pub async fn open_root(&self, path: &str) -> Result<RootDir> {
         let path = path.to_owned();

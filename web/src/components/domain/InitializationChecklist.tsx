@@ -123,7 +123,7 @@ function ScanChecks({ task, targets, base }: { task: Task; targets: Server[]; ba
         <a href={href("settings/diagnostics", { task_id: task.id, media_server_id: server.id })}>检查目录与连接</a>
       </div>;
     })}
-    <p className="text-xs text-muted">以上路径按配置推算。请确认两端挂载同一目录。运行自检会创建并清理临时文件，播放检查需要已入库样本。</p>
+    <p className="text-xs text-muted">以上路径按配置推算。请确认两端挂载同一目录。自检会用临时样本验证创建、替换、冲突还原和清理。播放检查需要已入库样本。</p>
   </div>;
 }
 

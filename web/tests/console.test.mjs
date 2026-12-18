@@ -289,7 +289,7 @@ async function consolePage(
 
   const tasks = [task("a", "电影"), task("b", "剧集")];
   const data = {
-    "/healthz": { status: "ok", database: "ok", version: "0.5.0-beta.4", uptime_secs: 3661 },
+    "/healthz": { status: "ok", database: "ok", version: "0.5.0-beta.5", uptime_secs: 3661 },
     "/api/v1/accounts": [account("acct", "主 115")],
     "/api/v1/organizer/rules": { rules: [], write_enabled: false, write_block_reason: "driver_write_unsupported" },
     "/api/v1/settings/nas": {ip:"192.168.1.10",base:"http://192.168.1.10:19798",strict:false,proxy_port:8097},
@@ -2926,6 +2926,40 @@ test("organizer restricts AI selection to local providers until explicitly autho
   assert.equal(await service.locator("option[value=external]").count(), 0);
 });
 
+test("filesystem checks run on demand and keep results with each unbound output", async t => {
+  const probes = [];
+  const page = await consolePage(t, { viewport: { width: 390, height: 844 }, extra: {
+    "/api/v1/media-servers": [],
+    "/api/v1/sync-tasks/a/servers": [],
+    "/api/v1/sync-tasks": [task("a", "主库"), task("b", "副库", { source_task_id: "a" })],
+  }, handle(req) {
+    const path = new URL(req.url()).pathname;
+    if (!path.endsWith("/diagnostics/filesystem")) return;
+    probes.push([req.method(), path, req.postDataJSON()]);
+    const failed = path.includes("/b/");
+    return { json: {
+      id: "filesystem", title: "输出目录与文件更新", status: failed ? "FAIL" : "PASS",
+      detail: failed ? "创建成功，但原子替换失败。" : "临时样本已清理。",
+      advice: failed ? "请检查原子交换（EXCHANGE）。" : "",
+    }};
+  }});
+  await go(page, "tasks/a/media");
+  const primary = page.getByRole("button", {name: "目录自检 主库"});
+  const secondary = page.getByRole("button", {name: "目录自检 副库"});
+  await secondary.waitFor();
+  assert.equal(probes.length, 0);
+  await secondary.click();
+  await page.getByText("请检查原子交换（EXCHANGE）。").waitFor();
+  await primary.click();
+  await page.getByText(/临时样本已清理/).waitFor();
+  assert.equal(await page.getByText(/创建成功，但原子替换失败/).count(), 1);
+  assert.deepEqual(probes, [
+    ["POST", "/api/v1/sync-tasks/b/diagnostics/filesystem", {expected_local_root: "/media/b"}],
+    ["POST", "/api/v1/sync-tasks/a/diagnostics/filesystem", {expected_local_root: "/media/a"}],
+  ]);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+});
+
 test("independent STRM output copies source identity without inheriting bindings", async t => {
   const writes = [];
   const page = await consolePage(t, { handle(req) {
@@ -3458,11 +3492,11 @@ test("NAS maintenance compares versions and exports offline instructions without
     if(req.method()!=="GET") writes.push(req.method());
   }});
   await go(page,"settings/reference");
-  await page.getByText("当前版本 · 0.5.0-beta.4").waitFor();
+  await page.getByText("当前版本 · 0.5.0-beta.5").waitFor();
   await page.getByRole("button",{name:"版本升级"}).click();
   const target=page.getByLabel("目标版本");
   const button=page.getByRole("button",{name:"下载离线步骤"});
-  for (const value of ["0.4.0","0.5.0-beta.4","unknown"]) {
+  for (const value of ["0.4.0","0.5.0-beta.5","unknown"]) {
     await target.fill(value);
     assert.equal(await button.isDisabled(),true);
   }

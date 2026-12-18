@@ -22,20 +22,13 @@ import {
   type Task,
 } from "../api/index";
 import { href, parseRoute } from "../lib/router";
-import { diagnosticTones } from "../lib/labels";
+import { diagnosticStatuses as statuses, diagnosticTones } from "../lib/labels";
 import { Download, Play, Stethoscope } from "lucide-react";
-
-const statuses = {
-  PASS: "通过",
-  FAIL: "失败",
-  WARN: "待确认",
-  SKIP: "未验证",
-};
 
 // Never export free-form server fields, including titles and task names.
 const reportTitles = new Map([
   ["database", "数据库"], ["account", "网盘授权"], ["binding", "媒体服务器绑定"],
-  ["filesystem", "目录读写"], ["strm", "STRM 文件"], ["media_server", "媒体服务器"],
+  ["filesystem", "输出目录与文件更新"], ["strm", "STRM 文件"], ["media_server", "媒体服务器"],
   ["mapping", "路径映射"], ["routing", "播放路由"], ["resolver", "内部解析"],
   ["playback", "用户播放 302"],
 ]);
@@ -84,7 +77,7 @@ export function Diagnostics({
   return (
     <Card
       title="部署与播放自检"
-      description="逐项验证目录读写、同步目录映射、样本定位与 302 跳转（会创建并清理一个临时检测文件）"
+      description="在所选输出目录用临时样本验证创建、原子替换、冲突还原和清理，再检查路径映射、影片定位与 302 跳转。"
     >
       <div className="space-y-4">
         <Field className="max-w-md">
@@ -107,7 +100,7 @@ export function Diagnostics({
         </Field>
         {task ? (
           <DiagnosticForm
-            key={JSON.stringify([task.id, preferredServerId, parseRoute().query.get("sample_id")])}
+            key={JSON.stringify([task.id, task.local_root, preferredServerId, parseRoute().query.get("sample_id")])}
             task={task}
             call={call}
             servers={servers}
