@@ -1,443 +1,906 @@
-# Codex / GPT 审计汇总裁决与修复路线图
+# Vane Beta 5 分层审计裁决与修复路线图
 
-> 适用范围：本文汇总历史审计及修复批次；原报告的源码行号和模块建议对应当时快照。旧六 Crate 约束不适用于本轮重设计，当前方案与进度见[重设计方案](../roadmap.md#已确认的需求)和[项目状态](../status.md)。AUD-14 已有[离线容量基线](../validation/capacity-baseline.md)，全量物化抗干扰与目标 NAS 仍未通过，保持 DEFERRED；不构成新架构审计。
+STATUS: ARBITRATED / PHASE1_COMPLETE / 0_TODO / 9_PLANNED / 1_DEFERRED / 28_DONE
 
-STATUS: PHASE2_COMPLETE / 15_DONE / 0_PENDING_VERIFY / 0_TODO / 1_DEFERRED
+2026-12-18 · `main` @ `83a1a52262be` · [修复日志](04-fix-log.md) · [现行架构](../architecture.md) · [行为契约](../features.md) · [产品验收目标](../roadmap.md#候选优先级与最小验收)
 
-- 重新裁决日期：2026-12-05，Asia/Shanghai。
-- 重新裁决时核验基线：`main` @ `5a90a17b95a12ec3df85d43aee5a5e06fbacf286`，`0.4.0-dev`，包含既有未提交工作树。原始报告大多记录 `1149771`；GPT L2 在修复并行进行时读取过变化中的工作树，GPT L3 未重新确认 HEAD，因此不得把所有报告当作同一提交的快照。
-- 输入：Codex 与 GPT 各自 L1–L3 六份报告、[既有修复日志](04-fix-log.md)、实际提交、当前源码、既有测试实现与原始结果。重新裁决步骤只改审计文档；随后用户明确要求提交既有工作并继续修复，后续批次见 [修复日志](04-fix-log.md)。未执行 closeout。
-- 依据：[项目规范](../../AGENTS.md)、[架构契约](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/reference/architecture-baseline.md)、[数据库契约](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/reference/database-baseline.md)、[裁决规范](../../.agents/skills/layered-audit/references/arbitrator.md)。
-- 保留原有 `AUD-01` 至 `AUD-09`，新增项从 `AUD-10` 起编号，既有修复提交的对应关系不变。本文 Phase 1/2/3 均为审计修复批次，与已封板的产品阶段无关，也不自动扩充产品路线。
+**保留模块化单体和独立 proxy。优先修复代理采用旧授权或旧媒体源、升级请求绕过鉴权、独立输出任务锁保护不足三类问题。**
 
-## 1. 覆盖度、计数与独立性
+本次未确认 P0。16 项新工作中，7 项为 P1、9 项为 P2。首批 7 项包含 5 项 P1 和 2 项 P2。另两项 P1 需先验证挂载及动作许可。旧项 AUD-14 继续暂缓。裁决基线为 `83a1a52`。Phase 1 已按[修复日志](04-fix-log.md#2026-12-18-phase-1)完成七项独立修复和回归，未执行发布或归档。
 
-| 报告来源 | 输入 | L1 编号 | L2 编号 | L3 编号 | 编号合计 | 来源内独立根因 | 整项误报剔除 |
+## 风险排序与证据强度
+
+没有一项同时满足两家厂商独立发现同一根因的 `[共识]` 条件。以下三组 `[已核实]` 风险按源码可达性、影响和已有保护排序。
+
+1. **明确拒绝或换源后仍可能发出旧源链接，AUD-23、24。** 代理分别缓存用户许可和条目映射。媒体端已经给出更新结果，代理仍可能采用旧值。core 的当前绑定检查没有媒体用户和源集合，无法补做这层判断。
+2. **媒体路径可能绕过代理鉴权，AUD-25。** 升级分支先于受保护路径分类，还会透传未升级的普通响应。已有 [Emby 协议记录](../api/emby.md#权限与刷新)表明原始取流接口不能充当条目授权依据。此次未实测客户端取得媒体内容。
+3. **目标目录和目标锁可能与实际写入不一致，AUD-26、30。** 阻塞线程继承来源锁，目标锁由异步调用持有。挂载变化还可能使同一路径指向别的目录。先修复锁的生命周期，同时用隔离挂载验证如何识别预期目录。现有文件指纹保护仍需保留。
+
+## 参审来源与覆盖度
+
+表中日期都在 2026 年 12 月。原始编号按“报告目录、日期、编号”识别，表内 `12-05`、`12-17`、`12-18` 区分三套重复使用的 CODEX 编号。每个编号仅在一个裁决行中归属一次。补证保留编号，重复提及不计数。
+
+| 来源与基线 | 报告 | L1 | L2 | L3 | 补审 | 原始编号 | 误报剔除 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| codex | [宏观](codex/01-macro.md)、[链路](codex/02-flows.md)、[实现](codex/03-impl.md) | 4 | 3 | 2 | 9 | 9 | 0 |
-| gpt | [宏观](gpt/01-macro.md)、[链路](gpt/02-flows.md)、[实现](gpt/03-impl.md) | 5 | 3 | 5 | 13 | 9 | 0 |
+| Codex 12-05 · `1149771` 加工作树 | [架构](codex/01-macro.md) · [链路](codex/02-flows.md) · [实现](codex/03-impl.md) | 4 | 3 | 2 | 0 | 9 | 0 |
+| GPT 12-05 · 同期工作树有变化 | [架构](gpt/01-macro.md) · [链路](gpt/02-flows.md) · [实现](gpt/03-impl.md) | 5 | 3 | 5 | 0 | 13 | 0 |
+| Qwen 12-11 · `ad81ac1` | [架构](qwen/01-macro.md) · [链路](qwen/02-flows.md) · [实现](qwen/03-impl.md) | 8 | 7 | 8 | 0 | 23 | 6 |
+| Codex 12-17 · `026b72b` | [架构](codex/2026-12-17/01-macro.md) · [链路](codex/2026-12-17/02-flows.md) · [实现](codex/2026-12-17/03-impl.md) · [文件保护补审](codex/2026-12-17/04-core-review.md) | 1 | 1 | 3 | 3 | 8 | 0 |
+| Codex 12-18 · `83a1a52` | [架构](codex/2026-12-18/01-macro.md) · [链路](codex/2026-12-18/02-flows.md) · [实现](codex/2026-12-18/03-impl.md) | 6 | 5 | 7 | 0 | 18 | 0 |
+| 合计 | 15 份分层报告与 1 份补审 | 24 | 19 | 25 | 3 | 71 | 6 |
 
-**22 个原始编号，来源内去掉 4 次重复补证，再合并 2 个跨来源重合根因，得到 16 项：历史定级 P0 0、P1 6、P2 10。** GPT L3 的开头称“五项中三项属于既有根因”，但逐项映射实际有四项重复：L3-02→L2-01、L3-03→L2-02、L3-04→L2-03、L3-05→L1-01；仅 L3-01 是新增根因。本次按明确映射计数，不改写原始报告。
+- 按来源合计，Codex 35 个、GPT 13 个、Qwen 23 个。71 个编号中，30 个归入两批历史裁决的 22 项（含 AUD-14），27 个归入 16 项新增工作，余下 14 个分为 6 项误报、3 项基线变化、5 项保留设计或观察。误报只统计未成立的缺陷主张，已修复、已迁移及有条件的真实风险单列。
+- Codex 与 GPT 的目录名无法证明是不同厂商。GPT 的凭据链和 L3 披露过隔离受限。12-18 的 Codex L1 明确不参与独立投票。Qwen L2 自报读取 17 个源码文件，超过分层审计的 15 个上限。整理职责和摘要类型有跨报告印证，均按当前源码裁决。超时和响应体大小、文件指纹和挂载身份、页暂存和目录记录分别验收。
+- 当前 `crates/`、`web/src/`、发布脚本、等待脚本和工作流与 `v0.5.0-beta.5`（`2004fd0`）一致。部署模板另有固定镜像摘要的提交。[L0](00-repo-snapshot.md) 和[扫描](00-static-scan.md)只对应 12-05。12-17 补审为 `PARTIAL`，只纳入已列出的三项。[UX 专项](ux/README.md)使用独立的体验级别，未计入技术审计或投票。
+- 12-18 L2 的五项 P0 候选按 L3 和本次源码核验归入 AUD-23、24、25、26、30，均为 P1。已确认的是控制流缺口，真实媒体端权限、挂载替换及取消后的第二写者仍需验证。产品路线中的 P0 表示候选优先级，与本表缺陷等级分开。
 
-| 当前处置状态 | P1 | P2 | 合计 | 含义 |
-| --- | ---: | ---: | ---: | --- |
-| DONE | 6 | 9 | 15 | 除 AUD-14 外均已修复并完成各项验证；实际恢复和运行角色演练已补齐 |
-| PENDING_VERIFY | 0 | 0 | 0 | 无遗留待验证项 |
-| TODO | 0 | 0 | 0 | 已授权的明确修复均完成 |
-| DEFERRED | 0 | 1 | 1 | AUD-14，已声明的容量限制，等待测量驱动的治理 |
-| 合计 | 6 | 10 | 16 | 已修复项保留发现时的严重度用于追溯 |
+## 裁决总表
 
-因此，**当前只剩 AUD-14 一项 P2 容量治理保持 DEFERRED，等待目标 NAS 和规模测量。** 历史六项 P1 均有修复及回归证据；这不代表 NAS 真机、生产部署或完整发布验收已完成，也未执行 closeout。
+表内链接指向文末的文件、符号和两行源码。可直接查看[首批任务](#phase-1-止血与速赢)、[误报与保留项](#误报剔除与分歧裁决)或[历史裁决](#已处理的历史裁决)。`[已核实]` 只覆盖根因摘要所述事实。各阶段为审计建议，产品候选需求仍按[项目路线](../roadmap.md#产品评审结论)决定排期。
 
-独立性采用保守口径：
-
-- `codex` / `gpt` 是两组报告的目录标识，没有证明来自两家不同模型厂商；不据名称宣称严格的“跨厂商独立共识”。AUD-04 在两份原始 L1 中独立出现，记为 **[报告共识]**，有源码复核支持并优先处理；该标签仅表示报告来源一致。
-- AUD-03 的两组报告重合于新凭据的所有权/恢复，但 Codex 着重可取消 future，GPT L1 着重内存 pending 后进程退出。GPT L3-05 的取消补证已披露隔离受限，不增加独立票。
-- GPT L2 的 H2 曾接触其他审计搜索片段，GPT L2-03/L3-04 保留 `ISOLATION_LIMITED`。GPT L3 还披露误读共享 L0 的 Codex 摘要；本轮直接核验其源码，标为 [已核实]，不因续审而恢复独立共识资格。
-- 未查范围仍包括完整前端、全部预热端点、真实网盘分页、NAS 长稳、完整停机交错和依赖漏洞。定向读取文件数不能跨阶段相加后声称全仓覆盖。
-
-## 2. 架构健康度与优先风险
-
-**现有六 Crate 边界、事务外网络、文件操作锁租约和领域还原基础可以保留；风险集中于扫描提交、当前文件归属、凭据副作用及授权新鲜度，适合定点修复。**
-
-没有足够证据列出三个严格的跨厂商共识风险。原先三个最高优先风险组的最新结果为：
-
-1. **AUD-04 已修复：core 按当前实例绑定复核取链。** version=2 请求携带实例身份，取链前后均查当前启用状态与绑定；隔离 PG＋真实 HTTP 验证旧快照、缓存、在途撤权和重建失败。
-2. **AUD-11 已修复：当前对象强指纹保护。** 更新、移动、自动删和审批删保留不符对象；59 项隔离 PG 回归通过。检查与 syscall 间外部写者竞态边界已写入契约。
-3. **AUD-03 已修复：刷新独立托管，首次数据库写入前加密 fsync，启动重放。** 取消、独立子进程退出、真实 PG 写超时及恢复均有回归；上游响应丢失、fsync 前强杀和磁盘损坏仍为明确边界。
-
-**AUD-10 的页提交检查点已修复并通过双 worker PG 中断回归。** AUD-02/05 的快照应用确认、AUD-04 的当前授权校验已分别验证；实际 pg_restore 回退、91 秒健康失效与 proxy 子进程重启演练也已完成。
-
-## 3. 裁决总表
-
-| 合并ID | 原始编号 | 共识状态 | 最终级别 | 根因摘要 | 符号锚点 | 当前状态 / 建议阶段 |
+| 合并ID | 原始编号 | 共识状态 | 最终级别 | 根因摘要 | 符号锚点 | 建议阶段 |
 | --- | --- | --- | --- | --- | --- | --- |
-| AUD-01 | CODEX-L3-02 | [已核实] 修复核对 | P1 | 不完整 SHA1 搜索曾作为远端不存在的证据 | `crates/vane-sync/src/approval.rs :: recheck_once`；`crates/vane-drivers/src/open115/api.rs :: search_by_sha1` | DONE / Phase 1 已执行 |
-| AUD-02 | CODEX-L1-02 | [已核实] 修复核对 | P1 | 拒绝安装快照后曾提交 ETag 和健康 | `crates/vane-server/src/sidecar.rs :: SnapshotSync::poll_inner` | DONE / 实际数据库恢复、91 秒失效和 proxy 子进程重启通过 |
-| AUD-03 | CODEX-L2-01、GPT-L1-01、GPT-L3-05 | [已核实] 重合但不加独立票 | P1 | 新凭据缺少贯穿取消及退出恢复的可靠交接 | `crates/vane-server/src/token.rs :: TokenOrchestrator::persist`；`crates/vane-server/src/app.rs :: App::shutdown` | DONE / Phase 2；受管理刷新、首次 CAS 前加密 fsync、重启 CAS 重放及真实 PG 故障回归 |
-| AUD-04 | CODEX-L1-01、GPT-L1-02 | [报告共识] 源码已核实 | P1 | core 不按当前实例授权收窄旧快照提交的任务集 | `crates/vane-server/src/sidecar.rs :: ResolveWire / resolve`；`crates/vane-db/src/repos/media_files.rs :: RESOLVE_AUTHORIZED_SQL` | DONE / Phase 2 |
-| AUD-05 | CODEX-L3-01 | [已核实] 修复核对 | P2 | bootstrap 曾把首份修订丢成 0 | `crates/vane-server/src/sidecar.rs :: SnapshotSync::bootstrap_inner`；`crates/vane-proxy/src/lib.rs :: ProxyState::new_versioned` | DONE / Phase 1 已执行 |
-| AUD-06 | CODEX-L2-02 | [已核实] 修复核对 | P2 | DB 读取故障曾被当作业务失效关闭审批 | `crates/vane-sync/src/approval.rs :: revalidate / SyncEngine::approve_locked` | DONE / Phase 1 已执行 |
-| AUD-07 | CODEX-L2-03 | [已核实] 源码＋SQL | P2 | PATCH 从旧实体补齐字段并全行覆盖并发写入 | `crates/vane-server/src/admin/servers.rs :: server_patch`；`crates/vane-db/src/repos/media_servers.rs :: update` | DONE / Phase 2；行锁事务合并，3 组真实 PG 交错通过 |
-| AUD-08 | CODEX-L1-03 | [已核实] 源码＋既有局部探针 | P2 | 排空未关闭准入，也未等待所有生产者 | `crates/vane-server/src/app.rs :: RunRegistry::spawn / drain`；`crates/vane-server/src/main.rs :: run` | DONE / Phase 2；关闭准入、汇合生产者、清理预约、共享截止时间，PG 停机 5 passed |
-| AUD-09 | CODEX-L1-04 | [已核实] 源码＋既有序列化探针 | P2 | 每实例重复全任务根，合法配置可超过传输上限 | `crates/vane-server/src/sidecar.rs :: Snapshot::capture / read_json` | DONE / Phase 2；快照 v2 顶层共享根，两端统一容量，40×1000 实际 HTTP 通过 |
-| AUD-10 | GPT-L3-01 | [已核实] 源码链路；隔离受限不加票 | P1 | 全局游标先推进，跨 worker 的 staging 提交未同步 | `crates/vane-sync/src/pipeline.rs :: bfs_worker`；`crates/vane-db/src/repos/sync_runs.rs :: commit_page` | DONE / Phase 1 后续已执行 |
-| AUD-11 | GPT-L2-01、GPT-L3-02 | [已核实] 源码链路 | P1 | 外部替换后仍按历史登记路径更新、移动或删除 | `crates/vane-sync/src/materialize.rs :: ensure_owned_content / move_row`；`crates/vane-sync/src/deletes.rs :: unlink_registered`；`crates/vane-sync/src/materialize.rs :: unlink_owned` | DONE / Phase 2 |
-| AUD-12 | GPT-L2-02、GPT-L3-03 | [已核实] 源码链路 | P2 | 审批复核提前报告成功，真实 429 不反馈共享冷却 | `crates/vane-sync/src/approval.rs :: RecheckCtx::acquire / remote_state`；`crates/vane-sync/src/quota.rs :: QuotaGovernor::on_success` | DONE / Phase 1 后续已执行 |
-| AUD-13 | GPT-L2-03、GPT-L3-04 | [已核实] ISOLATION_LIMITED | P2 | pending 凭据被拒时，只凭 token 不同误用数据库旧值 | `crates/vane-server/src/token.rs :: TokenOrchestrator::refresh_rejected / try_persist_pending` | DONE / Phase 1 后续已执行 |
-| AUD-14 | GPT-L1-03 | [已核实] 已知容量限制 | P2 | 部分运行仍加载全任务路径，FULL/staging 线性驻留 | `crates/vane-sync/src/materialize.rs :: run`；`crates/vane-db/src/repos/media_files.rs :: live_local_paths` | DEFERRED / Phase 3 测量后定界 |
-| AUD-15 | GPT-L1-04 | [已核实] 配置＋真实权限与恢复演练 | P2 | 默认应用身份复用 PostgreSQL 初始化身份 | `docker-compose.yml :: services.vane / services.migrate`；`crates/vane-db/src/pool.rs :: migrate / provision_runtime` | DONE / 独立运行身份，PG 新旧结构及实际 Compose 新旧卷/备份恢复通过 |
-| AUD-16 | GPT-L1-05 | [已核实] 配置；实际连接待查 | P2 | 原始密码直接插入 URI，结构分隔符改变连接串 | `docker-compose.yml :: services.vane.environment.VANE_DATABASE_URL`；`deploy/fnos/init.sh :: 凭据生成段` | DONE / Phase 1 后续已执行 |
+| AUD-23 | 12-18 CODEX-L2-02、CODEX-L3-01 | [已核实] | P1 | 明确拒绝仅结束本次查询，后续双缓存命中仍可跳过条目校验 | [`oracle_lookup`](#aud-23) | Phase 1 |
+| AUD-24 | 12-18 CODEX-L2-03、CODEX-L3-02 | [已核实] | P1 | 重查后保留局部旧映射，已消失的显式源仍可能被选中 | [`intercept`](#aud-24) | Phase 1 |
+| AUD-25 | 12-18 CODEX-L2-01、CODEX-L3-03 | [已核实] | P1 | 协议升级先于媒体路径分类，未升级的普通响应仍可返回 | [`classify`](#aud-25) | Phase 1 |
+| AUD-26 | 12-18 CODEX-L2-05、CODEX-L3-05 | [已核实] | P1 | 独立输出的阻塞操作未持有目标任务的锁租约 | [`publish_one`](#aud-26) | Phase 1 |
+| AUD-27 | QWEN-L2-01、QWEN-L3-04 | [已核实] | P1 | 媒体查询和缓冲读取没有显式总期限，连接和池空闲超时不覆盖整次操作 | [`with_connector`](#aud-27) | Phase 1 |
+| AUD-28 | 12-18 CODEX-L3-06 | [已核实] | P2 | 条目、用户及 PlaybackInfo 响应整体缓冲，缺少应用层字节上限 | [`get`](#aud-28) | Phase 1 |
+| AUD-29 | 12-18 CODEX-L1-06、QWEN-L1-05 | [已核实] | P2 | 任务列表只给六个运行字段，前端声明为详情。只采信具体契约偏差 | [`task_summaries`](#aud-29) | Phase 1 |
+| AUD-30 | 12-18 CODEX-L1-02、CODEX-L2-04、CODEX-L3-04 | [已核实] | P1 | 主任务与输出的根身份检查不一致，重新打开目录时缺少预期身份 | [`lock_task_roots`](#aud-30) | Phase 2 |
+| AUD-31 | 12-18 CODEX-L1-01、CODEX-L3-07 | [已核实] | P1 | 播放与下载共用可见性判断，缺少独立动作许可的证据 | [`AuthKey`](#aud-31) | Phase 2 |
+| AUD-32 | 12-18 CODEX-L1-03 | [已核实] | P2 | 目标忙时未建立运行，来源结束后缺少逐目标待办。当前允许手动补扫 | [`publish_outputs`](#aud-32) | Phase 2 |
+| AUD-33 | QWEN-L3-01 | [已核实] | P2 | 目录观察晚于暂存和检查点提交，中断后目录证据可能缺页 | [`commit_page`](#aud-33) | Phase 2 |
+| AUD-34 | QWEN-L3-07 | [已核实] | P2 | 异常收尾把状态查询失败视为无记录，结束写入失败也未处理 | [`run_with_guard`](#aud-34) | Phase 2 |
+| AUD-35 | QWEN-L3-05 | [已核实] | P2 | 普通转发只过滤固定逐跳头，未处理 Connection 动态指定的字段 | [`hop_headers_strip`](#aud-35) | Phase 2 |
+| AUD-36 | QWEN-L1-01、QWEN-L1-02、12-18 CODEX-L1-04 | [已核实] | P2 | 调度、执行依赖管理模块中的选择与隔离校验。未证实存在绕开锁的第二写入路径 | [`Scheduler::tick`](#aud-36) | Phase 3 |
+| AUD-37 | 12-18 CODEX-L1-05 | [已核实] | P2 | 最近观察及合并刷新缺少逐片历史证据，不能反推某实例已收录 | [`file_observation`](#aud-37) | Phase 3 |
+| AUD-38 | QWEN-L3-02 | [已核实] | P2 | 未使用的半开探测释放接口没有代次校验。当前有代次保护的路径保留 | [`on_inconclusive`](#aud-38) | Phase 3 |
+| AUD-14 | GPT-L1-03 | [已核实] | P2 | 物化时暂存与全任务路径驻留内存，容量验收仍缺 NAS 与长稳证据 | [`materialize::run`](#aud-14) | DEFERRED · Phase 3 |
 
-根因边界：AUD-02 与 AUD-05 是轮询确认和首次安装两个缺陷；AUD-01、AUD-06、AUD-12 分别是搜索完整性、DB 错误分类、配额反馈，不能因共用审批文件就一并关闭。AUD-10 的扫描证据与 AUD-11 的磁盘归属也相互独立。AUD-13 是存活进程中的凭据选错，不能并入 AUD-03 后仅靠防取消解决。
+## 渐进式修复路线图
 
-## 4. Codex 已修复四项的重新裁决核对（历史基线）
+后续代码修复遵循[项目规范](../../AGENTS.md)。外部 HTTP 使用离线替身，真实数据库测试标记 `#[ignore]` 并在隔离库单跑。Rust、Cargo 或迁移改动提交前通过 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。如需新增表或字段，迁移、映射、备份与恢复保护一并验证。回退只涉及当项变更，保留未知写入、原始证据及非受管文件。
 
-重新裁决当时，四个提交均在 HEAD 祖先链中，相关源码及直接回归测试从 `20e71fd` 到当时工作树无差异；该步骤没有重跑 Cargo 或连接数据库。后续批次进一步修改审批/Token 等代码，已实际重跑门禁及定向 PG 回归，结果见 §9 与修复日志。
+### Phase 1 止血与速赢
 
-| 项目 | 修复提交 | 本轮源码核验 | 既有执行证据 | 保留限制 |
-| --- | --- | --- | --- | --- |
-| AUD-01 | `725761c` | 原始满页或转换丢行判不完整；只有 complete 才可判 Missing；不足证据保留 PENDING | [搜索 Mock 4 项](verification/aud-01-targeted.txt)、[审批 PG 最终 3 项](verification/aud-01-pg.txt)，后续 [PG 4 项](verification/aud-06-targeted.txt) 再覆盖 | 实现保守拒绝，没有自动搜索翻页；没有重做真实网盘协议实测 |
-| AUD-02 | `c3f8a58` | 条件请求至安装确认串行；拒绝低修订不推进 ETag/健康；304 必须对应已应用 ETag | [同步与计数回归](verification/aud-02-targeted.txt)、[组合快照 4 项](verification/aud-05-targeted.txt) | **真实 core 数据库回退、90 秒不健康、摘流/重启恢复演练仍缺，保留 PENDING_VERIFY** |
-| AUD-05 | `b544fd3` | bootstrap 直接读取真实 revision，以 new_versioned 初始化后才发布健康与状态 | [首次 100→304→80 拒绝→101 接受](verification/aud-05-targeted.txt) | 不等于实现自动恢复世代切换 |
-| AUD-06 | `20e71fd` | Database 错误传播；仅 Stale 关闭审批；两处查询均保持类型化错误 | [隔离 PG 四项](verification/aud-06-targeted.txt)，测试涵盖读超时后写可用及领域还原失败 | 不等于所有删除/审批边界均已修复，AUD-11/12 仍存在 |
+本批仅以下七行是 `TODO`。一行一个可独立回退的变更，按表序执行。下一次显式触发修复时，在[现有日志](04-fix-log.md)追加本批缺失的行，保留旧状态和提交。不得拿旧批次的授权直接执行。
 
-当前源码特征锚点：
+| 合并ID | 状态 | 改动范围 | 验证类型 | 前置依赖 | 验收指标 | 回滚方案 |
+| --- | --- | --- | --- | --- | --- | --- |
+| AUD-23 | DONE | proxy 条目授权缓存与拒绝分支。按路由、用户凭据摘要和条目撤销许可，阻止较早发出的查询在拒绝后恢复旧许可 | auto-test | 无 | 离线模拟两种方言。先缓存默认源，再因另一源缺失触发重查。收到 401、403、404 或不可见结果后，再次请求默认源不得凭旧许可解析或返回 302。覆盖乱序和 5xx，并确认其他用户不受影响 | 先将受影响路由摘流，回退后清空旧许可，验证拒绝仍生效再恢复流量 |
+| AUD-24 | DONE | proxy 将当次授权与可选媒体源对应起来，隔离 PlaybackInfo 提示与已获准源 | auto-test | 复用 AUD-23 的失效顺序 | 换默认源、同 ID 换键、移除显式源、双用户交错及迟到响应下，当次与下一次均不解析旧键。未知显式源不得回退默认或直接转发。明确的本地版本仍能回源 | 暂停复用源映射，逐次核验。无法确认的源拒绝并清除旧映射 |
+| AUD-25 | DONE | proxy 路径分类与升级握手。只给受支持的 WebSocket 入口放行有效升级 | auto-test | 无 | 用离线替身对比合法升级和受保护的直放、下载、HEAD。未授权请求进入升级转发次数为零，无媒体响应体。合法双向通信、预检、转码与 HLS 保持原语义 | 先在入口关闭异常升级通道，再回退分类变更，保留媒体鉴权 |
+| AUD-26 | DONE | library-adapter 在目标任务锁上下文执行输出，将目标租约交给阻塞线程，核对正常解锁失败的处理 | auto-test | 隔离 PG、临时目录、可控阻塞点 | 来源 S 分发给目标 B，B 写盘期间取消异步等待。线程退出前 B 不能重取锁，自检返回忙。退出后可重取。另测正常与失败路径均释放许可，S 能完成收尾 | 暂停独立分发，等待在途磁盘操作结束，核对未结运行再回退。保留文件和意向 |
+| AUD-27 | DONE | proxy 为条目、用户、PlaybackInfo 的发送与读体设总期限，限制流式首响应和升级握手等待 | auto-test | 无 | 离线模拟连通后无首部、半途停读及慢速持续响应，缓冲请求均在设定期限内受控失败，不发链、不回显凭据。正常长转码和已升级会话不会被短期限截断 | 先将异常实例摘流，再回退客户端变更，确认上游恢复后放流 |
+| AUD-28 | DONE | proxy 按用途限制缓冲响应，逐块计量。与请求体限制分开 | auto-test | 复用 AUD-27 的读取入口 | 无长度、虚假长度、分块、恰好上限和超一字节都有对照。超限停止读取、不解析、不更新缓存，合法大条目通过，流式回源仍流式 | 隔离异常响应来源，回退读取逻辑，验证上游响应大小后恢复流量 |
+| AUD-29 | DONE | Web 的 Task.active_run 独立摘要类型及列表契约测试 | auto-test | 以 task_summaries 的实际投影为准 | 列表仅依赖 id、run_seq、mode、status、cancel_requested、started_at。空闲、运行、暂停、终态切换与停止按钮通过，详情字段不能从摘要直接读取，列表不扩载荷 | 回退前端变更，保持原 API 和独立详情读取 |
 
-`crates/vane-drivers/src/open115/api.rs :: search_by_sha1`：
+### Phase 2 解耦与加固
 
-```rust
-    let complete = (raw_len as u64) < limit && entries.len() == raw_len;
-    Ok(SearchResult { entries, complete })
-```
+AUD-30、31 的验证可与 Phase 1 并行准备。目录证据和上游动作语义确认前，不把真实挂载、独立禁播或禁下载标成已验收。AUD-32 是[当前允许跳过忙碌目标](../features.md#受管文件与多目标输出)下的补偿能力候选，因可手动补扫从 P1 调为 P2。
 
-`crates/vane-sync/src/approval.rs :: recheck_once`：
+| 合并ID | 改动范围 | 验证类型 | 前置依赖 | 验收指标 | 回滚方案 |
+| --- | --- | --- | --- | --- | --- |
+| AUD-30 | 主任务、新输出、换根及运行和修复打开目录时统一身份检查。区分同一目录、不同目录与未知 | auto-test + manual-verify | 隔离目录和获准测试挂载，独立输出并发验收依赖 AUD-26 | 覆盖别名、退役占用、并发创建、离线后露出空目录、打开前后替换、合法重挂。未知或不符时错误卷新增文件、成功登记、刷新均为零。按句柄核对实际落点，跨重挂变更经重新确认 | 暂停该根写入，保留身份与意向，核对挂载及冲突后再启用，禁止自动认领新目录 |
+| AUD-31 | 分别核对播放与下载许可，按实测确定动作判断和缓存隔离 | manual-verify + auto-test | 获准的隔离媒体端及分权测试账号，落地复用 AUD-23、24 | 按版本记录可见禁播、可播禁下载、撤权与正控，覆盖冷暖缓存、HEAD、双节点。拒绝或无可靠许可时不发新直链，已发链接单列。协议证据写回 [Emby](../api/emby.md#权限与刷新) 和 [Jellyfin](../api/jellyfin.md#权限与版本)，再用离线样本回归 | 停用不能证明许可的动作直链，保留其他已验证动作。不得用管理员密钥代验 |
+| AUD-32 | 持久记录每个来源批次、目标、绑定代次、核对范围和结果，按当前内容单独补偿 | auto-test | 产品确认补偿语义，AUD-26、30，恢复保护及备份清单 | B 忙、写失败、重启后均可查，A 不重写。解绑、退役、过滤变化先复核。B 不继承来源水位或删除资格。来源暂存已清仍可重新核对，恢复保护中零自动写入 | 停补偿派发，保留待办，回到单目标手动补扫。旧批次不能直接重放 |
+| AUD-33 | 由数据库适配器将目录观察、页暂存和检查点置于同一短事务或等效确认边界 | auto-test | 保持 AUD-10 的跨工作线程提交顺序 | 隔离 PG 注入目录写失败、提交前中断和双线程续扫。检查点不越过缺证页，重试幂等，缺失计数和误删均为零，远端调用保持在事务外 | 停受影响扫描，保留证据，按支持的完整重扫流程重建，不沿用不确定断点 |
+| AUD-34 | 错误收尾区分读取失败与无记录，按仍在运行的条件更新并暴露收尾失败 | auto-test | 保留取消优先及终态判定 | 注入查询失败、结束写失败、已终结和并发取消，错误可追踪。恢复后一次收敛，不覆盖已结算状态，不重复刷新 | 暂停该任务派发，保留运行记录，走已有恢复对账 |
+| AUD-35 | 普通请求和响应按 Connection 指定字段动态过滤，保留独立的升级处理 | auto-test | AUD-25 的升级路径对照 | 多头、混合大小写、逗号列表双向覆盖，指定字段不透传，其余合法多值头、Range、Cookie 过滤和升级仍正确 | 退回前一过滤实现，在受控入口拦截异常逐跳头，保留敏感头过滤 |
 
-```rust
-            } else if hits.complete {
-                Ok(Remote::Missing)
-```
+### Phase 3 架构演进
 
-`crates/vane-server/src/sidecar.rs :: SnapshotSync::poll_inner`：
+| 合并ID | 改动范围 | 验证类型 | 前置依赖 | 验收指标 | 回滚方案 |
+| --- | --- | --- | --- | --- | --- |
+| AUD-36 | 整理选择与稳定判断归 organizer，锁与根复核编排移出 admin，HTTP 保留请求和错误转换 | auto-test | 先固定现有检查和锁顺序 | 调度、执行不再反向调用 admin。手动与自动共用隔离规则，自动仍要求连续两次稳定。关闭写入、计划变化、未决执行、恢复保护下均无错误派发 | 切回原编排入口，保留当前执行日志和占用，未知结果先核验 |
+| AUD-37 | 仅在需要逐片追踪时保留文件、输出、绑定实例与发现证据 | auto-test | AUD-32 的目标身份与保留期获确认 | 两次扫描合并一次刷新、两个实例仅一个发现时仍可区分归档、受理、收录与未知。过期显示证据不足 | 关闭历史投影和新写入，保留已有事实，退回最近观察视图 |
+| AUD-38 | 移除无人调用的无代次释放入口，或让其校验探测代次 | auto-test | 复查调用方与公开 API 影响 | 旧代次迟到不能释放新探测，半开同时最多一个探测。真实 429、取消与正常成功反馈保持一致 | 保持现有 Admission 释放路径，回退接口变动，禁止接入无代次调用 |
+| AUD-14 | DEFERRED。仅在恢复容量工作后分段测量物化、调度与播放干扰 | manual-verify | [暂缓决定](../validation/scheduled-playback-2026-12-14.md#短窗定位)变更且具备目标环境 | 对照[容量目标](../roadmap.md#容量目标)记录短窗、全窗、RSS、容器内存及长稳。上次自动调度短窗 p95 增量超限 3.12 ms，全窗通过。两窗及目标 NAS 均满足后再关闭 | 撤销实验配置，恢复原配额与阈值，保留未达标结果 |
 
-```rust
-        if !self.proxy.set_snapshot_versioned(cfg, table, revision) {
-            return Err(SidecarError);
-```
+## 误报剔除与分歧裁决
 
-`crates/vane-server/src/sidecar.rs :: SnapshotSync::bootstrap_inner`：
+以下六项标为 **[误报剔除]**。表中保留实际存在的限制，不按报告中失实的推论排修复。
 
-```rust
-        let (revision, cfg, table) = snapshot.checked_with_revision().map_err(|_| SidecarError)?;
-        let proxy = Arc::new(
-```
+| 合并ID | 原始编号 | 剔除依据 | 符号锚点 |
+| --- | --- | --- | --- |
+| F-01 | QWEN-L1-07 | 管理端与 Webhook 共用全权凭据的推论不成立。任务调用方按专用摘要认证，管理令牌不能替代。管理员未细分角色是产品取舍。 | [`caller`](#f-01) |
+| F-02 | QWEN-L2-03 | 注释已说明进程共享窗口，任务范围约束的是调用和凭据。突发请求可以相互挤占，未承诺每任务独享窗口。 | [`WebhookLimiter::admit`](#f-02) |
+| F-03 | QWEN-L2-05 | 解绑通过复合外键级联删除意向，停用不入选，已结代次排除。发送前重新核对绑定是必要保护，未证实失效工作永久空转。 | [`PgRefreshStore::candidates`](#f-03) |
+| F-04 | QWEN-L2-06 | 本地已有对应快照的 ETag 时，304 没带 ETag 仍可通过。无本地基准或响应带有不匹配的值才拒绝。报告 L3 对缺头的解释也需更正。 | [`poll_inner`](#f-04) |
+| F-05 | QWEN-L3-03 | 当有效限额很低时，非播放额度确实可能取整为零。空窗口没有最早时间戳，旧记录会过期，等待按剩余窗口计算。不能推出永久饥饿或固定每秒重试。极小限额下仍可能排队超时，不据此削减播放保留量。 | [`Ring::full`](#f-05) |
+| F-06 | QWEN-L3-08 | 缺 SHA1 会使归属验证失败，但内容变化另按大小、摘要和时间判断。同路径文件仍在且事实未变时标记未对齐，不会因此每轮下载。禁止降为仅凭大小认领。 | [`sync_item`](#f-06) |
 
-`crates/vane-sync/src/approval.rs :: SyncEngine::approve_locked`：
+### 基线已变和保留观察
 
-```rust
-                Err(RevalidationError::Database(error)) => return Err(error.into()),
-                Err(RevalidationError::Stale(reason)) => {
-```
+S 组记录架构或文档的变化，O 组记录已核实的设计取舍或故障边界。两组均不新增修复项。
 
-既有最终默认测试日志为 **367 passed / 184 ignored / 0 failed**，另有隔离 PG 审批 **4 passed**，与修复日志一致；本轮从原始结果重新汇总了计数。`aud-01-pg.txt` 同时保留第一次无效测试 file_id 导致的失败及修正后的 3 passed，不能只看文件前半部判定最终修复失败，也不能删除失败历史。旧 Codex 六个缺陷探针通过表示曾观察到缺陷，不能作为修复后继续通过的验收标准。
+| 合并ID | 原始编号 | [已核实] 当前判断 | 符号锚点 |
+| --- | --- | --- | --- |
+| S-01 | QWEN-L1-03 | 原 P1 已过期。cdd6354 后旧 vane-sync 已退出工作区。当前入库领域不依赖数据库或驱动，适配器按依赖门禁保留列举和执行装配。不能据此认定领域反向依赖。 | [`EXPECTED_DAG`](#s-01) |
+| S-02 | QWEN-L1-06 | 当前从 2026121201 基线起步，含后续四份迁移。仍使用 sync_tasks 等名称不能证明旧 40 步迁移链或双轨兼容仍存在。 | [`bump_library_generation`](#s-02) |
+| S-03 | QWEN-L1-08 | 6e954b9 后状态页已压缩，验证和历史分开导航。继续按项目规范维护，不新增按文档总数触发的归档规则。 | [`项目状态`](#s-03) |
+| O-01 | QWEN-L1-04 | 共享层仍导出会话、告警、策略等原语，未见需要整体迁出的依赖逆转。新业务规则继续归所属域。 | [`vane_core`](#o-01) |
+| O-02 | QWEN-L2-02 | 保留命中直链缓存后的二次核验。缓存不能证明当前授权，删去复核会削弱 AUD-04。在途撤权仍以最后一次检查可见的提交为界。 | [`DirectLinkResolver::resolve`](#o-02) |
+| O-03 | QWEN-L2-04 | 每个运行按秒尝试写进度，有跳过忙行与超时保护。没有证据将 AUD-14 的短窗偏差归因于它，维持暂停。 | [`run_locked`](#o-03) |
+| O-04 | QWEN-L2-07 | 既有 AUD-03 的故障边界。成功持久记录后可带原预期版本重试，日志和数据库均失败时返回错误。上游响应丢失、落盘前进程退出或磁盘损坏仍可能需要重新授权。 | [`TokenOrchestrator::persist`](#o-04) |
+| O-05 | QWEN-L3-06 | 无法唯一定位路径时取当前实例允许集合，空集拒绝，core 仍按播放键与现行绑定收窄。未证实跨实例越权，保留跨账号歧义拒绝对照，不把本项与旧媒体源混为一谈。 | [`intercept`](#o-05) |
 
-## 5. 重新裁决时未关闭项的历史源码证据
+## 已处理的历史裁决
 
-以下源码片段和缺证描述保留重新裁决时状态，不能当作当前代码；最新状态以第 3 节和[修复日志](04-fix-log.md)为准。AUD-03/04/07/08/09/11/15 的后续修复、提交和实际证据已补齐，AUD-14 继续保留测量前提。
+保留 AUD-01 至 AUD-16，唯一未关闭的 AUD-14 见上表。为[12 月 17 日专项](04-fix-log.md#2026-12-17-发布前专项)按 L3 顺序补编 AUD-17 至 AUD-22。DONE 表示当时的修复和回归有记录，级别保留发现时的裁决。12 月 5 日两组报告对当前绑定和凭据交接的重合已去重，详见[历史修复日志](04-fix-log.md#2026-12-05-phase-2-继续修复)。旧版原始裁决可用 `git show 83a1a52:docs/audit/00-master-plan.md` 查阅。
 
-### AUD-03：刷新后唯一凭据副本的生命周期与恢复
+| 合并ID | 原始编号 | 共识状态 | 最终级别 | 根因摘要 | 符号锚点 | 建议阶段 |
+| --- | --- | --- | --- | --- | --- | --- |
+| AUD-01 | 12-05 CODEX-L3-02 | [已核实] | P1 | 单页未命中曾进入删除。现按对象存在性复核，未知保留待审 | [`recheck_once`](#aud-01) | DONE · `725761c` |
+| AUD-02 | 12-05 CODEX-L1-02 | [已核实] | P1 | 拒绝低修订不再确认 ETag 或健康，已补隔离恢复演练 | [`poll_inner`](#aud-02) | DONE · `c3f8a58 + c8aadc9` |
+| AUD-03 | 12-05 CODEX-L2-01、GPT-L1-01、GPT-L3-05 | [已核实] | P1 | 刷新交接与重启恢复。先保留新凭据、写加密日志，再等待 CAS | [`persist`](#aud-03) | DONE · `9e6464d` |
+| AUD-04 | 12-05 CODEX-L1-01、GPT-L1-02 | [已核实] | P1 | 旧快照不能代替当前绑定。保留 GPT 的失联条件及 Codex 的 P1 定级 | [`RESOLVE_AUTHORIZED_SQL`](#aud-04) | DONE · `efa0887` |
+| AUD-05 | 12-05 CODEX-L3-01 | [已核实] | P2 | 首次安装保留快照修订 | [`bootstrap_inner`](#aud-05) | DONE · `b544fd3` |
+| AUD-06 | 12-05 CODEX-L2-02 | [已核实] | P2 | 审批查询故障与业务过期分开处理 | [`approve_locked`](#aud-06) | DONE · `20e71fd` |
+| AUD-07 | 12-05 CODEX-L2-03 | [已核实] | P2 | 媒体实例 PATCH 在行锁内合并 | [`server_patch`](#aud-07) | DONE · `5fba8af` |
+| AUD-08 | 12-05 CODEX-L1-03 | [已核实] | P2 | 关停先关闭准入，再按共享期限排空 | [`shutdown_until`](#aud-08) | DONE · `d4a4fbd` |
+| AUD-09 | 12-05 CODEX-L1-04 | [已核实] | P2 | 快照共享根集合并限制实际编码大小 | [`Snapshot::encoded`](#aud-09) | DONE · `682a9bd` |
+| AUD-10 | GPT-L3-01 | [已核实] | P1 | 持久提交成功后才发布共享遍历进度 | [`commit_bfs_page`](#aud-10) | DONE · `978c765` |
+| AUD-11 | GPT-L2-01、GPT-L3-02 | [已核实] | P1 | 操作前按当前内容核对归属。检查后出现并发替换另见 AUD-21 | [`unlink_owned`](#aud-11) | DONE · `083efc6` |
+| AUD-12 | GPT-L2-02、GPT-L3-03 | [已核实] | P2 | 审批按真实响应反馈成功和冷却 | [`RecheckCtx::request`](#aud-12) | DONE · `373ec8f` |
+| AUD-13 | GPT-L2-03、GPT-L3-04 | [已核实] | P2 | 被拒恢复先处理缓冲版本，保留隔离受限声明 | [`refresh_under_lock`](#aud-13) | DONE · `c78b736` |
+| AUD-15 | GPT-L1-04 | [已核实] | P2 | 分开维护角色与常驻运行角色 | [`services.vane`](#aud-15) | DONE · `bff4680` |
+| AUD-16 | GPT-L1-05 | [已核实] | P2 | 口令从 URI 分离，特殊字符按原值传递 | [`PGPASSWORD`](#aud-16) | DONE · `6d6888b` |
+| AUD-17 | 12-17 CODEX-L1-01、CODEX-L3-01 | [已核实] | P1 | 已有标签须逐平台摘要相同才续打包，禁止覆盖 | [`publish_manifest`](#aud-17) | DONE · `9cb02fd` |
+| AUD-18 | 12-17 CODEX-L2-01、CODEX-L3-02 | [已核实] | P1 | 离线安装入口改链到包内本次模板 | [`bundle`](#aud-18) | DONE · `ae7b881` |
+| AUD-19 | 12-17 CODEX-L3-03 | [已核实] | P2 | 到期后保留回执并返回超时 | [`wait`](#aud-19) | DONE · `817ad46` |
+| AUD-20 | 12-17 CODEX-L3-04 | [已核实] | P1 | 创建与移动不再按临时名称前缀扫目录 | [`create_checked`](#aud-20) | DONE · `576af5d` |
+| AUD-21 | 12-17 CODEX-L3-05 | [已核实] | P1 | 交换后校验移出的对象，冲突保留。真实挂载能力仍待验证 | [`replace_checked`](#aud-21) | DONE · `40679cc` |
+| AUD-22 | 12-17 CODEX-L3-06 | [已核实] | P2 | 删除版本更新未命中即中止，不增加成功计数 | [`cleanup`](#aud-22) | DONE · `d1f788a` |
 
-`crates/vane-server/src/token.rs :: TokenOrchestrator::persist`：
+## 核验范围与限制
 
-```rust
-                .store_refreshed(account_id, expected_version, &fresh)
-                .await
-```
+本轮按报告符号重查实现，并以 `83a1a52` 为修复前基线。原始报告中的旧模块按当前职责定位。以下片段保留裁决时的两行源码，便于和 Phase 1 提交前后对照。核对内容包括编号归属、提交祖先关系、源码片段、链接及章节锚点。修复验证、隔离 PostgreSQL 18 结果和 Web 回归见[修复日志](04-fix-log.md#2026-12-18-phase-1)。真实接入与容量缺口以[项目状态](../status.md#验收缺口与近期工作)为准。
 
-```rust
-                    if attempt >= self.cfg.persist_attempts {
-                        self.pending
-```
+## 待办与暂缓项的源码证据
 
-**保留 P1，分两项验收而只计一个根因。** A：首次 CAS/退避期间尚未登记 pending，所属任务被强制 abort 可丢失 fresh；Codex 已有编排器＋registry 的阻塞 Mock 探针。B：重试耗尽后 pending 仍仅在内存，持续写库失败叠加进程退出无法重建新凭据；这是 GPT L1 指出的已公开恢复缺口，本轮源码确认，没有重启故障实测。
+### AUD-23
 
-`App::shutdown` 排空任务后刷新配额、关池，没有独立的持久凭据恢复记录。只提前填充 pending 或关闭 registry 准入不能同时解决 A/B；修复取消窗口后若仍不提供进程外恢复，B 必须继续开放或经过明确的风险接受，不能直接把 AUD-03 改为 DONE。普通请求超时和普通停止同步并非这里已证的强制取消入口。“上游已轮换但响应尚未收到”仍是独立的跨系统不可原子窗口，不承诺完全消除。
+同一用户默认源已获准，查询其他源时收到明确拒绝。本次会拒绝，但旧许可没有失效。下一次同时命中许可与映射时仍可能发链。默认有效期分别为 45 秒和 10 分钟，实际窗口取决于剩余时间、路由变化和后续复核。单纯缩短有效期不能处理已收到的拒绝。
 
-### AUD-04：撤权不能无限依赖旧节点主动更新
-
-`crates/vane-server/src/sidecar.rs :: ResolveWire`：
-
-```rust
-    play_key: String,
-    allowed_tasks: Option<Vec<uuid::Uuid>>,
-```
-
-`crates/vane-db/src/repos/media_files.rs :: RESOLVE_SCOPED_SQL`：
-
-```rust
-         FROM media_files
-         WHERE driver_kind = $1 AND play_key = $2 AND status = 'ACTIVE' AND task_id = ANY($3::uuid[])
-```
-
-**分歧裁决：采用 Codex P1，保留 GPT 给出的全部触发限制。** 用户仍通过媒体鉴权、文件与账号仍 ACTIVE、Vane 解绑/停用已提交、snapshot 持续失败但 resolve 可达、旧 proxy 仍接收流量时，core 无实例身份/当前绑定核对，也未在请求路径执行过期租约。现有文档允许保留最后有效路由并依赖外部摘流，说明它不是无条件匿名越权；但授权边界不应因可观测健康而被视作已强制收敛，未配置或未执行摘流的支持部署没有应用内最大失效期限。
-
-已有边界 Mock 只证明 claimed tasks 被传给 resolver，不是完整生产越权复现。修复需在真实 resolver＋隔离 PG 下验证；不把已经发出的 CDN URL 自然有效期纳入本项。
-
-### AUD-07：PATCH 合并不能使用未锁定的旧实体
-
-`crates/vane-server/src/admin/servers.rs :: server_patch`：
-
-```rust
-    media_servers::update(&state.app.pool, &updated, &state.app.key).await?;
-    reload_after_save(&state.app).await?;
-```
-
-`crates/vane-db/src/repos/media_servers.rs :: update`：
-
-```rust
-                                 updated_at = NOW()
-         WHERE id = $1",
-```
-
-仍先读旧实体，再补齐未提供字段、全字段 UPDATE，无 CAS/读锁事务。并发停用与改名可以恢复旧 enabled；普通 UPDATE 自身持行锁不保护前面的读取合并。保留 P2；无新的 PG 并发实测。
-
-### AUD-08：排空之前需要关闭工作准入
-
-`crates/vane-server/src/app.rs :: RunRegistry::spawn`：
+[`crates/vane-proxy/src/proxy.rs :: intercept`](../../crates/vane-proxy/src/proxy.rs)
 
 ```rust
-        self.active.fetch_add(1, Ordering::SeqCst);
-        let guard = ActiveGuard(Arc::clone(&self.active));
+let mut managed: Option<Option<ManagedSource>> = state.mapping_cache().get(&key).await;
+if inferred_task.is_none() || managed.is_none() {
 ```
 
-`crates/vane-server/src/scheduler.rs :: Scheduler::spawn`：
+[`crates/vane-proxy/src/proxy.rs :: oracle_lookup`](../../crates/vane-proxy/src/proxy.rs)
 
 ```rust
-                    _ = tokio::time::sleep(scheduler.cfg.tick) => scheduler.tick().await,
-                    _ = shutdown.changed() => break,
+if !lookup.visible() {
+    return Err(Box::new(plain(StatusCode::NOT_FOUND, "forbidden")));
 ```
 
-main 未保存 scheduler handle，tick 已进入后的 DB 等待和派发未与退出汇合；drain 仅取走当时 handles，spawn 无关闭位。既有局部探针证明 drain 后仍可执行新任务，完整生产者交错尚未注入。保留 P2；没有据此认定文件锁失效或已损坏磁盘。
-
-### AUD-09：合法快照的组合容量超过接收上限
-
-`crates/vane-server/src/app.rs :: load_server_snapshot`：
+[`crates/vane-proxy/src/proxy.rs :: oracle_lookup`](../../crates/vane-proxy/src/proxy.rs)
 
 ```rust
-            task_roots: Arc::clone(&task_roots),
-            path_prefix_map: Arc::from(server.path_prefix_map().to_vec()),
+401 => StatusCode::UNAUTHORIZED,
+403 => StatusCode::FORBIDDEN,
 ```
 
-`crates/vane-server/src/sidecar.rs :: read_json`：
+### AUD-24
+
+成功重查仅在原局部映射为空时重新取值。写缓存只覆盖本次列出的源，映射键又不含用户摘要，PlaybackInfo 也能写入。若旧文件仍在同一合法任务内，core 无从判断它是否仍属于该用户当前选中的版本。明确列出的本地源和本次根本没列出的源应分开处理。
+
+[`crates/vane-proxy/src/proxy.rs :: intercept`](../../crates/vane-proxy/src/proxy.rs)
 
 ```rust
-    while let Some(chunk) = response.chunk().await.map_err(|_| SidecarError)? {
-        if bytes.len() + chunk.len() > BODY_LIMIT {
+if managed.is_none() {
+    managed = state.mapping_cache().get(&key).await;
 ```
 
-capture 对每实例复制全任务根，内存 Arc 的共享不会延续到 JSON。既有生产类型探针为 40 实例×1000 根、每实例仅授权一个任务，领域校验通过但序列化 2,491,619 bytes，超过 2,097,152 bytes。当前相应数据形状仍在。保留 P2；没有实测当前 NAS 已达该规模。全任务根负责消歧，不得直接删成仅授权根，也不应取消接收上限。
-
-### AUD-10：全局检查点包含尚未提交的页
-
-**2026-12-05 修复更新：DONE。** 页事务与共享状态发布已串行，双 worker 中断/SQL 失败/过滤空页及 FULL 零误缺失回归通过，详见 [修复日志](04-fix-log.md)。以下保留发现时证据。
-
-`crates/vane-sync/src/pipeline.rs :: bfs_worker`：
+[`crates/vane-proxy/src/proxy.rs :: remember_lookup`](../../crates/vane-proxy/src/proxy.rs)
 
 ```rust
-                    s.advance(worker, next_offset, queued);
-                    s.snapshot()
+item: item.to_owned(),
+source: Some(id.to_owned()),
 ```
 
-`crates/vane-db/src/repos/sync_runs.rs :: commit_page`：
+[`crates/vane-proxy/src/mapping.rs :: MappingKey`](../../crates/vane-proxy/src/mapping.rs)
 
 ```rust
-    stage_items(&mut tx, run_id, items).await?;
-    sqlx::query("UPDATE sync_runs SET bfs_checkpoint = $2 WHERE id = $1")
+pub server: MediaServerId,
+pub item: String,
 ```
 
-**单来源 P1 已直接核实。** state 锁在 commit_page 前释放，页事务没有跨 worker 提交屏障；B 的快照可包含 A 已推进而尚未入库的游标。若 B 的页和快照先提交、A 未提交时进程退出，恢复可能跳过 A 页。`path_trigger::run` 对仍匹配的目标返回 `ctx.bfs(Some(cp))`，不会无条件清空并重扫，不能用恢复时路径核验排除本项。
+### AUD-25
 
-触发需至少两个实际活动 worker，例如从含多个待扫目录/游标的检查点恢复；仅设置并发上限不等于每次从单根启动都实际并发。若恢复后的 FULL 无失败计数，可将漏页文件计入缺失；最终删除仍受宽限、预算及审批条件限制，不宣称每次崩溃立即误删。本轮为控制流和事务证据，未做双 worker＋PG 崩溃注入。
+当前升级判断允许不完整的握手标志。分支直接访问媒体端，未经过代理的用户校验。能否拿到内容取决于上游对该路径的实际响应，不能由分支可达直接推定泄露。
 
-### AUD-11：历史登记不证明当前对象仍属 Vane
-
-`crates/vane-sync/src/materialize.rs :: ensure_owned_content`：
+[`crates/vane-proxy/src/proxy.rs :: classify`](../../crates/vane-proxy/src/proxy.rs)
 
 ```rust
-        .is_some()
-        .then(|| row_fingerprint(ctx, row))
+if is_upgrade(headers) {
+    return Disposition::Upgrade;
 ```
 
-上述条件来自 `ctx.repair`；普通更新没有同样的旧内容校验。该函数后续执行：
+[`crates/vane-proxy/src/upstream.rs :: UpstreamClient::websocket_passthrough`](../../crates/vane-proxy/src/upstream.rs)
 
 ```rust
-            drop(tmp);
-            if let Err(error) = fsops::rename_replace(&dir, &tmp_name, &name) {
+if uresp.status() != StatusCode::SWITCHING_PROTOCOLS {
+    return Ok(convert_hyper_response(uresp));
 ```
 
-`crates/vane-sync/src/deletes.rs :: unlink_registered` 与 `crates/vane-sync/src/approval.rs :: unlink_with` 均使用：
+[`crates/vane-proxy/src/proxy.rs :: handle`](../../crates/vane-proxy/src/proxy.rs)
 
 ```rust
-            match fsops::open_dir_below(&root, &refs, false) {
-                Ok(dir) => fsops::unlink_file(&dir, &name)?,
+Disposition::Upgrade => match state
+    .upstream()
 ```
 
-`crates/vane-sync/src/materialize.rs :: move_row`：
+### AUD-26
+
+来源 S 通过任务局部变量传递锁，目标 B 只在异步栈持有守卫。若异步任务被取消，B 的数据库会话可先关闭，而工作线程仍只持有 S。普通停止标记不会直接触发这种取消，守卫析构也不保证数据库立即解锁。未结运行可拦住普通扫描，自检仍须单测。
+
+[`crates/vane-library-adapter/src/pipeline/outputs.rs :: RunCtx::publish_one`](../../crates/vane-library-adapter/src/pipeline/outputs.rs)
 
 ```rust
-            match fsops::rename_noreplace_between(&from_dir, &from_name, &to_dir, &to_name) {
-                Ok(()) => Ok(MoveFsOutcome::Moved { swept }),
+let result = self.output_locked(id).await;
+guard.unlock().await?;
 ```
 
-**单来源 P1 已直接核实，保留为文件归属保护缺口。** 用户/媒体工具替换了原受管对象但 DB 行不变时，更新可覆盖、删除可 unlink、移动可移走当前对象。dirfd/NOFOLLOW、目标 NOREPLACE、row_version 和任务锁各有保护作用，但不证明当前源内容仍是 Vane 所有。
-
-现有 architecture §6.4 按登记路径定义归属，因此不能称它已经违反一个不存在的“所有外部改写自动退出托管”接口契约；项目“非托管文件不得覆盖/删除”的原则与共享目录的实际用法要求先明确替换/改写语义，再统一保护。仅查一次 stat/hash 不能声称抵御恶意并发替换。未登记邻居文件不在本项路径中，没有执行真实破坏性复现。
-
-### AUD-12：真实请求结果才是配额反馈
-
-**2026-12-05 修复更新：DONE。** 搜索/分页/鉴权重放按真实结果反馈，429 持久冷却及本地拒绝回归通过，详见 [修复日志](04-fix-log.md)。以下保留发现时证据。
-
-`crates/vane-sync/src/approval.rs :: RecheckCtx::acquire`：
+[`crates/vane-library-adapter/src/fsops.rs :: BlockingFsPermit::run`](../../crates/vane-library-adapter/src/fsops.rs)
 
 ```rust
-        self.governor
-            .on_success(self.account_id, crate::Domain::Sync);
+let task_lock = TASK_FS_LOCK.try_with(Arc::clone).ok();
+tokio::task::spawn_blocking(move || {
 ```
 
-`crates/vane-sync/src/quota.rs :: Breaker::on_success`：
+[`crates/vane-library-adapter/src/pipeline.rs :: LibraryRuntime::run_with_guard`](../../crates/vane-library-adapter/src/pipeline.rs)
 
 ```rust
-            self.state = BreakerState::Closed;
-            self.open_until = None;
+let outcome = crate::fsops::with_task_lock(guard, async {
+    let outcome = self.run_locked(setup).await;
 ```
 
-仍在驱动调用之前报告成功；审批错误路径仅中止复核/处理重授权，未将真实 429 通知共享 governor 并持久化 Sync 冷却。P2 保留，半开探测可能被提前关闭；未验证的条目仍保持待审，不把它夸大为远端错误后直接删盘。AUD-01/06 的修复不覆盖这条反馈链。
+### AUD-27
 
-### AUD-13：pending 恢复不能只比较 token 字符串
+应用显式设置的是连接和池空闲时间。裁决限于代理对媒体端缺少完整等待预算，未证明同步作业槽被占满。正常转码和已升级连接允许长时间存活。
 
-**2026-12-05 修复更新：DONE。** pending 与存储版本在账号锁内协调，拒绝旧凭据回退，失败持久化/CAS 赢家/读失败/并发回归通过，详见 [修复日志](04-fix-log.md)。以下保留发现时证据。
-
-`crates/vane-server/src/token.rs :: TokenOrchestrator::refresh_rejected`：
+[`crates/vane-proxy/src/upstream.rs :: UpstreamClient::with_connector`](../../crates/vane-proxy/src/upstream.rs)
 
 ```rust
-        if stored.credentials.access_token().expose() != rejected.access_token().expose() {
-            return Ok(stored.credentials);
+.connect_timeout(std::time::Duration::from_secs(10))
+.pool_idle_timeout(std::time::Duration::from_secs(90))
 ```
 
-数据库可读但写入持续失败，B 在 pending、数据库仍为 A，B 随后被上游拒绝时，此入口在检查 pending 前返回不同的 A，把较旧凭据当作赢家。正常加载和锁内刷新会优先处理 pending，但该提前返回绕过了它们。P2 保留；pending 没有被删除，不能描述成永久凭据丢失。隔离限制不影响源码事实，但不产生独立共识票。
-
-### AUD-14：容量治理应由完整测量驱动
-
-2026-12-08 补充：[离线目标规模证据](../validation/capacity-baseline.md#本轮结果)已覆盖 30 万文件物化及两个/四个 proxy。core 采样 RSS 峰值 303.08 MiB，功能场景通过但全量物化播放抗干扰失败；线性驻留、NAS 与统一容器预算仍未解决。用户明确开发阶段暂缓性能调优，本项保持 DEFERRED。以下保留原裁决依据。
-
-`crates/vane-sync/src/materialize.rs :: run`：
+[`crates/vane-proxy/src/proxy.rs :: oracle_lookup`](../../crates/vane-proxy/src/proxy.rs)
 
 ```rust
-    let staged = sync_runs::staged_items(pool, ctx.run_id).await?;
-    let staged_ids: HashSet<&str> = staged.iter().map(|i| i.file_id.as_str()).collect();
+.get(&lookup_url(&server.upstream, server.kind, item), headers)
+.await
 ```
+
+### AUD-28
+
+PlaybackInfo 的请求体已有读取上限，不能约束上游响应。即使及时返回，也可能一次缓冲过大。此项与 AUD-27 各有独立验收条件。
+
+[`crates/vane-proxy/src/upstream.rs :: UpstreamClient::get`](../../crates/vane-proxy/src/upstream.rs)
 
 ```rust
-        for rel in media_files::live_local_paths(pool, ctx.task.id()).await? {
-            reserve(&rel);
+let hm = media_response_headers(resp.headers());
+let body = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
 ```
 
-确认全量/staging 和部分运行全任务路径集合仍线性驻留。Codex 将其列为已知限制，GPT 给出 P2：两者实现判断一致，区别是是否计为正式治理项。本轮保留 P2、状态 DEFERRED，连接 [现有容量验证](../history/validation/validation-0.4.md)，不称新增回归或已证 OOM。索引微基准不能代替同步 RSS、并发和目标 NAS 测量。
+[`crates/vane-proxy/src/upstream.rs :: UpstreamClient::buffered`](../../crates/vane-proxy/src/upstream.rs)
 
-### AUD-15：默认数据库身份需要最小权限治理
-
-**2026-12-05 修复更新：DONE。** Compose 常驻运行只取得 vane_runtime 独立密码，迁移与维护使用原身份；旧卷不重建、不改原密码。真实 PG 验证新库/旧结构升级、异常迁移历史与锁释放、禁止 DDL/读服务器文件、DML/锁/配额收尾和恢复。实际隔离 Compose 验证新卷启动、backup.py、命名卷重建与 pg_restore 后启动；详情见[修复日志](04-fix-log.md)。以下保留发现时证据。
-
-`docker-compose.yml :: services.postgres.environment`：
-
-```yaml
-      POSTGRES_USER: ${VANE_PG_USER:-vane}
-      POSTGRES_PASSWORD: ${VANE_PG_PASSWORD:?set VANE_PG_PASSWORD in .env}
+```rust
+let hm = media_response_headers(resp.headers());
+let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
 ```
 
-应用连接复用同一用户名，fnOS 同样复用 `vane`。按 GPT L1 引用的官方 PostgreSQL 镜像初始化契约，新空卷的 POSTGRES_USER 为超级用户；本轮确认配置复用事实，没有连接实际实例检查是否已人工降权，也未取得新的在线正文作为额外证据。保留 P2 部署治理，不认定存在 SQL 注入或容器逃逸。拆分身份必须兼顾启动迁移、备份恢复和旧卷升级，不能直接撤权破坏正常运维。
+### AUD-29
 
-### AUD-16：密码原值与 URI 编码必须分开
+后端摘要缺少详情要求的 task_id、stats 和 failed_dirs。已有停止操作所需字段齐全，源码中未见该处影响停止操作。无需引入全站接口生成工程。
 
-**2026-12-05 修复更新：DONE。** 两份 Compose 使用 PGPASSWORD 独立传原始密码；真实 SQLx 正反例、隔离新卷及旧卷复用连接、Compose 渲染通过。fnOS 初始化在临时 Linux 环境验证（ARM 主机模拟 Intel 架构检查），详见 [修复日志](04-fix-log.md)。以下保留发现时证据。
+[`crates/vane-db/src/repos/console.rs :: task_summaries`](../../crates/vane-db/src/repos/console.rs)
 
-`docker-compose.yml :: services.vane.environment`：
-
-```yaml
-      VANE_DATABASE_URL: postgres://${VANE_PG_USER:-vane}:${VANE_PG_PASSWORD:?set VANE_PG_PASSWORD in .env}@postgres:5432/${VANE_PG_DB:-vane}
-      VANE_ADMIN_TOKEN: ${VANE_ADMIN_TOKEN:?set VANE_ADMIN_TOKEN in .env}
+```rust
+active AS (SELECT DISTINCT ON(task_id) task_id,jsonb_build_object('id',id,'run_seq',run_seq,'mode',mode,'status',status,'cancel_requested',cancel_requested,'started_at',started_at) AS run
+    FROM sync_runs WHERE status IN ('RUNNING','PAUSED_COOLDOWN') AND ($1::uuid IS NULL OR task_id=$1) ORDER BY task_id,started_at DESC,id DESC)
 ```
 
-原始密码同时作为 POSTGRES_PASSWORD 与 URI userinfo；含 `#`、`/`、`?` 等结构分隔符的手工密码可能改变 URI 结构。保留 P2；既有合成解析检查不等于 SQLx 连接验收，不把所有 `%` 都说成必定失败。
+[`web/src/api/types.ts :: Task`](../../web/src/api/types.ts)
 
-本轮补充收窄 fnOS 范围：`deploy/fnos/init.sh :: 凭据生成段`：
-
-```sh
-umask 077
-vane_pg_password=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+```ts
+active_run: Run | null;
+server_count: string;
 ```
 
-正常引导生成 64 位十六进制密码，避开上述字符；fnOS 只在手动改密码等偏离生成流程时存在同类风险。不能将其报告为默认 fnOS 安装必现故障；也不能把同一共享变量改为百分号编码文本，因为数据库端会把该文本当作实际密码。
+### AUD-30
 
-## 6. 误报剔除与分歧处理
+主任务创建和可变更根的修改传入空来源。独立输出会比较可读取目录的设备号和 inode，但已有根读取失败会被忽略。运行时按路径重新打开，句柄与当前名称一致也不能证明是原来认可的挂载。目录自检只证明当次操作可用。
 
-**整项误报剔除为 0；不把已修复、重复补证或已知限制计为误报。** 收窄如下：
+[`crates/vane-server/src/admin/tasks.rs :: lock_task_roots`](../../crates/vane-server/src/admin/tasks.rs)
 
-| 不采纳的解释 | 裁决 |
+```rust
+let observed = if source.is_some() {
+    let paths = sync_tasks::local_roots(&app.pool).await?;
+```
+
+[`crates/vane-server/src/admin/tasks.rs :: task_patch_locked`](../../crates/vane-server/src/admin/tasks.rs)
+
+```rust
+let root_tx = if ownership_changed {
+    Some(lock_task_roots(app, &params, Some(task_id), None).await?)
+```
+
+[`crates/vane-library-adapter/src/lib.rs :: LibraryRuntime::open_root`](../../crates/vane-library-adapter/src/lib.rs)
+
+```rust
+self.blocking_fs
+    .run(move || RootDir::open(&path))
+```
+
+[`crates/vane-library-adapter/src/fsops.rs :: RootDir::observed_identity`](../../crates/vane-library-adapter/src/fsops.rs)
+
+```rust
+let identity = (opened.dev(), opened.ino());
+if identity != (named.dev(), named.ino()) {
+```
+
+### AUD-31
+
+可见性、播放许可、下载许可和节点授权分别取证。当前没有动作维度，配额类别也不能提供授权。仅改变缓存键不能获得上游许可，本项不预设需要独立下载配额。
+
+[`crates/vane-proxy/src/proxy.rs :: intercept`](../../crates/vane-proxy/src/proxy.rs)
+
+```rust
+let auth_key = AuthKey::for_route(server, &token, &item);
+let mut inferred_task: Option<Option<TaskId>> = state.auth_cache().get(&auth_key).await;
+```
+
+[`crates/vane-proxy/src/auth.rs :: AuthKey`](../../crates/vane-proxy/src/auth.rs)
+
+```rust
+pub token_hash: [u8; 16],
+pub item: String,
+```
+
+### AUD-32
+
+取目标锁失败发生在创建目标运行之前，来源结束又清除暂存。写入中失败则可能已有目标运行。建议按当前有效绑定重新核对内容，原样重放还需要额外保存完整清单及其保留期。
+
+[`crates/vane-library-adapter/src/pipeline/outputs.rs :: RunCtx::publish_outputs`](../../crates/vane-library-adapter/src/pipeline/outputs.rs)
+
+```rust
+if self.publish_one(TaskId::from_uuid(id)).await.is_err() {
+    tracing::warn!(output_task=%id,"independent STRM output incomplete; inspect target run or reconcile target");
+```
+
+[`crates/vane-db/src/repos/sync_runs.rs :: finish`](../../crates/vane-db/src/repos/sync_runs.rs)
+
+```rust
+sqlx::query("DELETE FROM sync_run_items WHERE sync_run_id=$1")
+    .bind(run.as_uuid())
+```
+
+[`crates/vane-db/src/repos/sync_runs.rs :: stage_output`](../../crates/vane-db/src/repos/sync_runs.rs)
+
+```rust
+AND t.enabled AND t.retired_at IS NULL AND s.status='RUNNING' AND NOT s.cancel_requested
+AND NOT EXISTS (SELECT 1 FROM sync_runs WHERE task_id=t.id AND source_run_id=s.id)
+```
+
+### AUD-33
+
+页提交与目录记录是前后两次写入。AUD-10 已挡住不同工作线程发布未提交页，仍无法覆盖同一页事务提交到目录写入之间的中断。没有据此认定已发生误删。
+
+[`crates/vane-library-adapter/src/pipeline.rs :: RunCtx::commit_page`](../../crates/vane-library-adapter/src/pipeline.rs)
+
+```rust
+sync_runs::commit_page(&self.pool, self.run_id, items, checkpoint).await?;
+self.stat(|s| {
+```
+
+[`crates/vane-library-adapter/src/pipeline.rs :: RunCtx::commit_page`](../../crates/vane-library-adapter/src/pipeline.rs)
+
+```rust
+cloud_dirs_upsert(&self.pool, self.task.id(), self.run_seq, dirs).await?;
+Ok(())
+```
+
+[`crates/vane-db/src/repos/sync_runs.rs :: commit_page`](../../crates/vane-db/src/repos/sync_runs.rs)
+
+```rust
+stage_items(&mut tx, run_id, items).await?;
+sqlx::query("UPDATE sync_runs SET bfs_checkpoint = $2 WHERE id = $1")
+```
+
+### AUD-34
+
+状态读取失败会略过结束写入。现有 finish 虽然锁行，但最终更新按 ID 匹配，不能照原建议在读取失败时无条件调用。应先给异常收尾加状态条件。
+
+[`crates/vane-library-adapter/src/pipeline.rs :: LibraryRuntime::run_with_guard`](../../crates/vane-library-adapter/src/pipeline.rs)
+
+```rust
+&& sync_runs::get(&self.pool, run)
+    .await
+```
+
+[`crates/vane-library-adapter/src/pipeline.rs :: LibraryRuntime::run_with_guard`](../../crates/vane-library-adapter/src/pipeline.rs)
+
+```rust
+.ok()
+.flatten()
+```
+
+[`crates/vane-db/src/repos/sync_runs.rs :: finish`](../../crates/vane-db/src/repos/sync_runs.rs)
+
+```rust
+sqlx::query_as("SELECT cancel_requested,task_id FROM sync_runs WHERE id=$1 FOR UPDATE")
+    .bind(run.as_uuid())
+```
+
+### AUD-35
+
+请求头在进入下游前已经过一次固定列表过滤，后续客户端也使用固定列表。需要在移除 Connection 前收集动态字段，并区分普通代理和升级握手。
+
+[`crates/vane-proxy/src/proxy.rs :: hop_headers_strip`](../../crates/vane-proxy/src/proxy.rs)
+
+```rust
+if !is_request_hop_by_hop(k.as_str()) {
+    out.append(k.clone(), v.clone());
+```
+
+[`crates/vane-proxy/src/upstream.rs :: is_hop_by_hop`](../../crates/vane-proxy/src/upstream.rs)
+
+```rust
+fn is_hop_by_hop(name: &http::HeaderName, list: &[&str]) -> bool {
+    list.iter().any(|h| name.as_str().eq_ignore_ascii_case(h))
+```
+
+### AUD-36
+
+原 P1 下调。保存路径已有事务外解析和全局锁内复核，仓储直调不能单独证明越权。应先移出可证实的 HTTP 反向依赖，保持现有领域端口和数据库事务边界。
+
+[`crates/vane-server/src/scheduler.rs :: Scheduler::tick`](../../crates/vane-server/src/scheduler.rs)
+
+```rust
+let _guard = guard;
+crate::admin::organizer::scheduled_checks(&app).await;
+```
+
+[`crates/vane-server/src/admin/organizer.rs :: check_rule`](../../crates/vane-server/src/admin/organizer.rs)
+
+```rust
+let eligible = ids.is_some() && write_enabled(app).await?;
+let stable = eligible && check.previous.as_deref() == Some(plan.hash());
+```
+
+[`crates/vane-server/src/organizer_execution.rs :: checked_binding`](../../crates/vane-server/src/organizer_execution.rs)
+
+```rust
+crate::admin::check_execution_roots(app, &rule)
+    .await
+```
+
+[`crates/vane-server/src/admin/organizer.rs :: save`](../../crates/vane-server/src/admin/organizer.rs)
+
+```rust
+repo::save(&mut tx, &rule, create).await?;
+tx.commit().await.map_err(DbError::from)?;
+```
+
+### AUD-37
+
+当前查询适合展示最近观察。刷新合并是既有行为，历史追溯另行设计，不改变现有同事务入队。
+
+[`crates/vane-db/src/repos/console.rs :: file_observation`](../../crates/vane-db/src/repos/console.rs)
+
+```rust
+FROM media_files f JOIN sync_runs r ON r.task_id=f.task_id AND r.run_seq=f.last_seen_run_seq
+LEFT JOIN organizer_sync_requests o ON o.id=r.id AND o.sync_run_id=r.id AND o.task_id=r.task_id
+```
+
+[`crates/vane-db/src/repos/media_refresh.rs :: enqueue_on`](../../crates/vane-db/src/repos/media_refresh.rs)
+
+```rust
+ON CONFLICT (task_id,media_server_id) DO UPDATE SET generation=EXCLUDED.generation,
+first_pending_at=CASE WHEN q.generation=q.settled_generation OR q.generation=q.sending_generation THEN NOW() ELSE q.first_pending_at END,
+```
+
+### AUD-38
+
+仓库内仅见无代次接口定义，没有发现生产调用。只按接口隐患排入演进阶段。
+
+[`crates/vane-cloud/src/quota.rs :: QuotaGovernor::on_inconclusive`](../../crates/vane-cloud/src/quota.rs)
+
+```rust
+if breaker.state == BreakerState::HalfOpen {
+    breaker.probe_inflight = false;
+```
+
+[`crates/vane-cloud/src/quota.rs :: Admission::drop`](../../crates/vane-cloud/src/quota.rs)
+
+```rust
+if breaker.generation == self.generation && breaker.state == BreakerState::HalfOpen {
+    breaker.probe_inflight = false;
+```
+
+### AUD-14
+
+部分运行仍读全任务持盘路径以保护命名冲突。已有[分段复测](../validation/scheduled-playback-2026-12-14.md#结果)不足以确定调度短窗超限的根因。
+
+[`crates/vane-library/src/materialize.rs :: run`](../../crates/vane-library/src/materialize.rs)
+
+```rust
+let paths = pool
+    .live_local_paths(ctx.task.id())
+```
+
+## 其他裁决的核验依据
+
+<details>
+<summary>展开误报、基线变化和设计取舍的证据</summary>
+
+### F-01
+
+[`crates/vane-server/src/admin/library.rs :: caller`](../../crates/vane-server/src/admin/library.rs)
+
+```rust
+let hash = blake3::hash(token.as_bytes()).to_hex().to_string();
+repo::authenticate(&state.app.pool, &hash)
+```
+
+### F-02
+
+[`crates/vane-server/src/webhook.rs :: WebhookLimiter::admit`](../../crates/vane-server/src/webhook.rs)
+
+```rust
+let mut guard = self.window.lock().unwrap_or_else(|e| e.into_inner());
+let (window, w) = &mut *guard;
+```
+
+### F-03
+
+[`crates/vane-db/migrations/2026121201_current.sql :: media_refresh_intents_task_id_media_server_id_fkey`](../../crates/vane-db/migrations/2026121201_current.sql)
+
+```sql
+ALTER TABLE ONLY public.media_refresh_intents
+    ADD CONSTRAINT media_refresh_intents_task_id_media_server_id_fkey FOREIGN KEY (task_id, media_server_id) REFERENCES public.task_media_servers(task_id, media_server_id) ON DELETE CASCADE;
+```
+
+[`crates/vane-db/src/media_refresh_store.rs :: PgRefreshStore::candidates`](../../crates/vane-db/src/media_refresh_store.rs)
+
+```rust
+    AND q.generation IS DISTINCT FROM q.settled_generation AND GREATEST(q.due_at,q.retry_at)<=NOW()))
+ORDER BY GREATEST(q.due_at,q.retry_at),q.id LIMIT $2"))
+```
+
+### F-04
+
+[`crates/vane-server/src/sidecar.rs :: SnapshotSync::poll_inner`](../../crates/vane-server/src/sidecar.rs)
+
+```rust
+.get(header::ETAG)
+.is_some_and(|tag| tag.to_str().ok() != applied_etag.as_deref())
+```
+
+### F-05
+
+[`crates/vane-cloud/src/quota.rs :: Ring::full`](../../crates/vane-cloud/src/quota.rs)
+
+```rust
+} else {
+    self.stamps.front().copied()
+```
+
+[`crates/vane-cloud/src/quota.rs :: QuotaGovernor::admit`](../../crates/vane-cloud/src/quota.rs)
+
+```rust
+a.minute.prune(now, MINUTE);
+a.hour.prune(now, HOUR);
+```
+
+### F-06
+
+[`crates/vane-library/src/materialize.rs :: sync_item`](../../crates/vane-library/src/materialize.rs)
+
+```rust
+if !on_disk || content_changed || (facts_changed && row.sha1().is_none()) {
+    if ctx.ports.materialize_state().interrupt().is_some() {
+```
+
+[`crates/vane-library/src/materialize.rs :: sync_item`](../../crates/vane-library/src/materialize.rs)
+
+```rust
+row.size_bytes() != item_size(item)
+    || row.sha1() != sha1.as_ref()
+```
+
+### S-01
+
+[`crates/vane-core/tests/workspace_dag.rs :: EXPECTED_DAG`](../../crates/vane-core/tests/workspace_dag.rs)
+
+```rust
+("vane-library", &["vane-cloud", "vane-core", "vane-jobs"]),
+(
+```
+
+[`crates/vane-library-adapter/src/lib.rs :: vane_library_adapter`](../../crates/vane-library-adapter/src/lib.rs)
+
+```rust
+//! Library owns fixed-request admission, completion/recovery qualification,
+//! task/file entities and materialization orchestration. This crate supplies
+```
+
+### S-02
+
+[`crates/vane-db/migrations/2026121201_current.sql :: bump_library_generation`](../../crates/vane-db/migrations/2026121201_current.sql)
+
+```sql
+CREATE FUNCTION public.bump_library_generation() RETURNS trigger
+    LANGUAGE plpgsql
+```
+
+### S-03
+
+[`docs/status.md :: 验收缺口与近期工作`](../../docs/status.md)
+
+```text
+| 事项 | 下一步 |
 | --- | --- |
-| 四项 Codex 修复仍全部待修 | AUD-01/05/06 DONE，AUD-02 仅待真实恢复演练；旧报告保留历史发现 |
-| GPT L3 新增五个根因 | 只有检查点问题新增，另外四个编号映射到既有根因 |
-| 两个目录等于两家独立厂商，隔离受限报告可加票 | 来源与厂商身份分开；只标明报告共识，隔离受限不加独立票 |
-| 普通页面超时/停止同步必然丢 Token | 普通路径有保护，保留已证强制 abort 与持续写故障叠加退出条件 |
-| 健康 503 已完成撤权 / sidecar 可匿名越权 | 健康不是请求准入；独立 Bearer、媒体鉴权和 ACTIVE 检查仍在 |
-| 单页事务足以证明多 worker 检查点安全 | 单页原子性不保证其他页已提交，须核对跨 worker 顺序 |
-| 登记路径下任意内容一定归 Vane / 所有未登记文件都会被删 | 两者均超出证据；保留外部替换后的归属保护缺口 |
-| fnOS 默认生成密码必定无法连接 | 生成器使用十六进制；问题限于含结构字符的手工密码 |
-| 已知线性内存等于已证 OOM | 保留容量治理，测量前不发明文件数阈值 |
-| 代码测试全绿等于生产恢复完成 | AUD-02 演练尚缺；旧缺陷探针通过也不代表修复通过 |
+```
 
-## 7. 渐进式修复路线图
+### O-01
 
-重新裁决后，用户授权先提交既有工作，再连续执行 Phase 1。已完成项以 DONE 与修复日志为准；Phase 2/3 保留排期。各项按根因原子提交、同步正式 docs；禁止整树回滚用户改动。
+[`crates/vane-core/src/lib.rs :: vane_core`](../../crates/vane-core/src/lib.rs)
 
-### Phase 1：既有修复验收与后续局部止血
+```rust
+pub mod path;
+pub mod playback_policy;
+```
 
-历史已执行顺序为 AUD-01→AUD-02→AUD-05→AUD-06；三个 DONE 不重新入队。后续执行顺序为 AUD-10→AUD-12→AUD-13→AUD-16，AUD-02 演练单独完成。AUD-11/04/03 的 P1 不能因需要 Phase 2 设计就被无限延后。
+### O-02
 
-| 项目 | 改动范围 | 验证类型 | 前置依赖 | 验收指标 | 回滚方案 |
-| --- | --- | --- | --- | --- | --- |
-| AUD-01 DONE | 已修改搜索结果契约、驱动、审批及 architecture/database | auto-test | 无 | 满页/坏行未命中保持 PENDING；命中取消删除；完整缺失才执行；既有证据见 §4 | 回退前暂停无法完整复核的审批；不得以跳过复核代偿 |
-| AUD-02 DONE | 现有快照应用确认；恢复演练记录及运维说明已补齐 | auto-test＋真实隔离恢复 | AUD-05 已完成，成组部署 | pg_dump/pg_restore 实际回退修订 3→2；真实等待 91 秒，90 次轮询 ETag 不变、healthz 503；停止测试节点再启动后健康 200，恢复 Host 路由通过 | 旧节点继续摘流，core/proxy 协调恢复；不放开单调检查 |
-| AUD-05 DONE | 已修改 bootstrap/new_versioned 及首次安装契约 | auto-test | AUD-02 组合回归 | 首次 revision 即真实值；100→304→80 不回退，101 可前进；证据见 §4 | 与快照变更成组回退并重启，核对首份配置后放流 |
-| AUD-06 DONE | 已修改错误分类、审批 PG 回归及 database | auto-test | 无语义依赖，历史顺序在 AUD-01 后 | 两处读取故障后同一审批、文件、冻结状态保留，恢复后可重试；业务 stale 仍可关闭 | 回退前暂停受影响审批；异常状态用受支持重扫/审批收敛，禁止批量直接改状态 |
-| AUD-10 DONE | bfs_worker、BfsState、页提交协调与恢复契约；网络仍在事务外 | auto-test | 无；先固定双 worker 交错 | A 推进后暂停、B 尝试提交、崩溃/续扫，检查点不越过未入库 A；反向提交不丢页；含过滤页、失败提交与 FULL 零误缺失/删除回归；PG 测试 ignore | 回退前停止相关扫描；受影响断点按明确重扫流程重建，不继续信任可能超前的 checkpoint |
-| AUD-12 DONE | 审批复核结果反馈与现有 Sync 冷却入口，同步配额契约 | auto-test | 保持 AUD-01/06 的待审语义 | 真成功才 on_success；真实 429 反馈且持久冷却；半开、鉴权重放后 429、本地配额拒绝分别覆盖，未验证项不删盘 | 回退前暂停受影响远端审批；保留已有冷却，不清状态以强行重试 |
-| AUD-13 DONE | refresh_rejected 与 pending/版本事实源、账号互斥，更新 Token 契约 | auto-test | 无硬依赖；与 AUD-03 协调接口 | Mock 构造 DB 可读写失败、pending B 被拒；不得返回旧 A；覆盖 CAS 赢家、重新授权、读失败及同一版本不二次错误轮换 | 停止新刷新，确认 pending 已持久化后回退；不得恢复旧凭据或丢弃缓冲 |
-| AUD-16 DONE | 根 Compose 的原始密码/连接参数构造及文档；核对 fnOS 兼容 | auto-test＋manual-verify | 不依赖 AUD-15；接口需兼容旧卷 | 合成含 `#`、`/`、`?`、`%` 的密码经真实 SQLx 与隔离新卷连接；旧卷无需改实际密码；正常 fnOS 生成流程通过；日志不输出连接串 | 保留数据库原密码和数据卷；回到已验证连接配置，禁止靠删卷重置解决 |
+[`crates/vane-server/src/resolver.rs :: DirectLinkResolver::resolve`](../../crates/vane-server/src/resolver.rs)
 
-### Phase 2：一致性、安全与部署加固
+```rust
+let (link, account) = self.resolve_inner(req.clone()).await?;
+// Revalidate after waiting for the CDN/singleflight, including cache
+```
 
-优先 AUD-11 与 AUD-04；生命周期按 AUD-08→AUD-03 完整停机验收推进。后续处理 AUD-07/09/15；协议修改集中定义兼容矩阵，保持实现提交独立。
+### O-03
 
-| 项目 | 改动范围 | 验证类型 | 前置依赖 | 验收指标 | 回滚方案 |
-| --- | --- | --- | --- | --- | --- |
-| AUD-11 DONE | 先定义外部改写/替换的托管语义；统一普通更新、移动源、自动删、审批删的对象归属验证与冲突状态，更新 architecture/database | auto-test；NAS 文件系统 manual-verify | 无；保留 AUD-01/06 的远端/DB 保护 | 合成外部替换后四种操作均保留对象且不记虚假成功；原内容、缺失、symlink、无 SHA1 元数据、意向恢复对照；明确检查/syscall 间外部写者边界 | 停止受影响破坏性操作后回退；保留冲突证据和磁盘对象，禁止为降级自动覆盖 |
-| AUD-04 DONE | resolve 携带可信实例作用域，core 按已提交绑定校验，明确 shared/strict 与旧节点行为 | auto-test＋manual-verify | AUD-02/05 代码基线已有；配合 AUD-09 协议升级 | snapshot 故障、resolve 可达，解绑/停用后在约定强制期限内拒绝新取链；含缓存命中、保存成功重载失败、空集、跨实例与在途请求；真实 resolver＋隔离 PG | core/proxy 按兼容矩阵成组回退；旧授权节点摘流重新加载，不退为 shared |
-| AUD-08 DONE | registry 封闭准入，汇合 scheduler 等生产者，拒绝派发的 reservation 清理，总停机预算 | auto-test | 无；AUD-03 停机部分的前置 | close 与 spawn 互斥；生产者 DB 等待后释放也不能在 drain 后派发；暂停保留，新增预约收尾；blocking 文件锁租约不提前释放；关键凭据由 AUD-03 独立验收 | 停调度/管理派发、等待关键工作完成后回退；保留恢复记录 |
-| AUD-03 DONE | 受管理刷新、账号锁/CAS、关池顺序；独立 AAD 加密记录 fsync 后 CAS，启动重放，坏记录失败关闭 | auto-test＋独立子进程退出＋真实 PG 故障 | AUD-08 已完成；沿用 AUD-13 版本语义 | A：调用方取消、首次 CAS/退避 abort 有回归；B：子进程退出后文件恢复、真实 PG 写超时后 CAS；赢家/删除/回退版本/坏密钥/篡改/权限均验证 | 停刷新、排空恢复记录后回退，保留原 data_dir/密钥；响应未收到、fsync 前强杀与存储损坏仍为明确边界 |
-| AUD-07 DONE | PATCH 读改写同一行锁事务，提交后重载，更新管理 API 语义 | auto-test | 无迁移 | 并发停用/改名、换密钥/改路由保留各自变更；删除先提交返回 404；route revision 一致；隔离 PG 通过 | 无迁移直接回退并串行管理写入 |
-| AUD-09 DONE | 顶层共享任务根、wire v2、双端有界序列化/接收，更新容量文档 | auto-test＋实际环回 HTTP | AUD-02/05；与 AUD-04 的兼容矩阵同步 | 40×1000 可分发；长路径/转义/2 MiB 精确及越界、旧协议验证；不截断根或破坏消歧 | 先以受支持操作降到旧格式可分发规模，再成组回退协议 |
-| AUD-15 DONE | 初始化/迁移与运行身份分离，迁移历史只读验证，原密码/旧卷保留 | auto-test＋实际 PG/Compose 演练 | 已在独立容器验证权限边界 | 运行账号无超管/DDL/读服务器文件权限；新旧结构、查询、锁、备份、恢复及保留命名卷重建通过 | 保留原维护身份/密码/卷；恢复匹配版本配置，不删角色或卷，不混用历史候选与新模板 |
+[`crates/vane-library-adapter/src/pipeline.rs :: LibraryRuntime::run_locked`](../../crates/vane-library-adapter/src/pipeline.rs)
 
-### Phase 3：测量驱动的容量与条件性演进
+```rust
+result = &mut work => break result,
+_ = tick.tick() => ctx.persist_progress().await}
+```
 
-- **AUD-14 — DEFERRED。改动范围：** 先补完整同步/局部修复的 release RSS、任务规模、后台并发与 NAS 测量，再决定局部命名查询、分块输入或资源预算；同步容量契约。
-  **验证类型：** `manual-verify` 测量，后续行为优化 `auto-test`。**前置依赖：** 明确目标 NAS 和规模；复用已公开限制，不以审计名义重写系统。**验收指标：** 记录峰值 RSS、时延和并发倍数，设可复验预算；保留跨范围路径占用、唯一匹配和冲突保护。**回滚方案：** 保留原算法可回退，临时按测得预算限制规模/并发，不靠遗漏路径集合降低内存。
-- **EV-01 — 条件性后续，不新增正式缺陷。改动范围：** 只有明确要求 core 回退后无需协调重启自动收敛，才设计不随旧备份一起回退的恢复世代协议。
-  **验证类型：** `auto-test`＋隔离恢复 `manual-verify`。**前置依赖：** AUD-02/05/04/09 与实际需求。**验收指标：** 同世代拒绝乱序，新世代受控切换，ETag/健康/授权一致，旧世代晚到响应不能覆盖。**回滚方案：** 回到已验证的协调重启，成组回退，不取消版本检查。
+### O-04
 
-## 8. 重新裁决步骤的历史验证
+[`crates/vane-cloud/src/token.rs :: TokenOrchestrator::persist`](../../crates/vane-cloud/src/token.rs)
 
-以下记录为重新裁决当时的验证范围；后续代码修复与实际执行结果见下一节。
+```rust
+tracing::error!(account = %account_id, "fresh tokens awaiting database persistence; recovery record retained");
+if let Some(error) = journal_error {
+```
 
-- 读取六份来源报告并保留全部 22 个编号；根据当前源码复核所有保留项，尤其是单来源 P1 和四项已修复问题。原始报告保持历史原貌，当前状态以本表和修复日志的最新复核段为准。
-- 核对四个修复提交在 HEAD 中可达，相关生产源码/直接回归测试未在修复后改变；读取测试断言与留存结果，重算各批次 workspace 汇总。没有把留存日志称作本轮重跑，也没有重跑已不适合修复后状态的缺陷探针。
-- 纯文档工作按 AGENTS.md 跳过 Cargo 命令；两份更新文档的 20 个本地链接、22 个原始编号到 16 项的唯一映射、状态/级别计数、29 处源码特征片段及空白格式均检查通过。17 个既有非审计 dirty 文件以 SHA-256 前后核对，保持不变。
-- 未连接现有数据库、网盘或真实媒体目录，没有部署或执行恢复演练。AUD-10/11 的动态故障回归、AUD-03/04 的完整生产边界、AUD-02 的恢复演练仍需后续证据。
-- 后续 Rust/Cargo/迁移变更须通过 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`；数据库测试标记 `#[ignore]` 并在隔离环境另跑，外部 HTTP 用离线 Mock。
+### O-05
 
-以上历史优先项已在后续 Phase 2 完成；本批修复不构成生产发布验收。
+[`crates/vane-proxy/src/proxy.rs :: intercept`](../../crates/vane-proxy/src/proxy.rs)
 
+```rust
+    None => (*server.allowed_tasks).clone(),
+};
+```
 
-## 9. 后续 Phase 1 实际执行结果（2026-12-05）
+</details>
 
-- 用户授权先提交已有改动、再修复；原有工作已四次提交，修复起点为干净的 `466f195`。AUD-10/12/13/16 已分别修复、验证并原子提交，详见 [修复日志](04-fix-log.md)。
-- 最终 fmt、严格 workspace Clippy、workspace test 全部通过：369 passed / 189 ignored / 0 failed。另跑隔离 PG 检查点 2 项、审批 5 项、特殊密码 1 项；Token 专项 20 项、部署 Python 22 项均通过。默认忽略项不计为已执行。
-- 原始 22 个编号及历史报告保留；该历史批次结束时为 7 DONE、1 PENDING_VERIFY、7 TODO、1 DEFERRED。当时 AUD-02 尚缺真实 core 回退及 proxy 恢复演练，AUD-03 的取消/退出风险没有因 AUD-13 而关闭。Phase 2 七项与 Phase 3 容量治理未进入该批。
-- 已验证独立临时 Compose 新旧卷真实 SQLx 连接；fnOS 脚本的 Intel 架构检查在 ARM Docker 主机上模拟，其余初始化操作在临时文件系统执行。不连接现有数据库、网盘或真实媒体目录，不作为 NAS 真机或正式发布验收。
+<details>
+<summary>展开已处理项的当前源码保护</summary>
 
-## 10. Phase 2 继续修复结果（2026-12-05）
+### AUD-01
 
-- AUD-11/04/08/03/07/09/15 均独立修复提交；AUD-02 已补齐真实数据库恢复与 proxy 重启演练，提交与原始输出统一见[修复日志](04-fix-log.md)。
-- 最终格式、严格 workspace Clippy 和 workspace 测试通过：385 passed / 201 ignored / 0 failed。数据库忽略项按各批独立执行，不把默认忽略计作通过；最后一项另完成真实 PG 1 项、Compose 生命周期 1 项、部署 Python 22 项和 fnOS 临时初始化验证。
-- 当前 15 DONE / 0 PENDING_VERIFY / 0 TODO / 1 DEFERRED。AUD-14 缺目标 NAS、真实任务规模及 release RSS/并发测量，不能据桌面测试编造容量预算；保留现有容量限制和后续路线。未进行生产部署或推送，未删除历史报告。
+[`crates/vane-library-adapter/src/approval.rs :: recheck_once`](../../crates/vane-library-adapter/src/approval.rs)
+
+```rust
+ObjectPresence::Unknown | ObjectPresence::Present(_) => Err(AdapterError::RecheckAborted(
+    "current object identity is uncertain; frozen entries remain pending".into(),
+```
+
+### AUD-02
+
+[`crates/vane-server/src/sidecar.rs :: SnapshotSync::poll_inner`](../../crates/vane-server/src/sidecar.rs)
+
+```rust
+if !self.proxy.set_snapshot_versioned(cfg, table, revision) {
+    return Err(SidecarError);
+```
+
+### AUD-03
+
+[`crates/vane-cloud/src/token.rs :: TokenOrchestrator::persist`](../../crates/vane-cloud/src/token.rs)
+
+```rust
+let journal_error = self.save_pending(account_id, &pending).err();
+let mut attempt = 0;
+```
+
+[`crates/vane-server/src/token/recovery.rs :: Journal::save`](../../crates/vane-server/src/token/recovery.rs)
+
+```rust
+fsops::rename_noreplace(&self.dir, &temp, &name).map_err(|_| RecoveryError::Storage)?;
+self.preflight()
+```
+
+### AUD-04
+
+[`crates/vane-db/src/repos/media_files.rs :: RESOLVE_AUTHORIZED_SQL`](../../crates/vane-db/src/repos/media_files.rs)
+
+```rust
+JOIN media_servers s ON s.id = b.media_server_id
+WHERE b.task_id = f.task_id AND s.id = $4 AND s.enabled)
+```
+
+### AUD-05
+
+[`crates/vane-server/src/sidecar.rs :: SnapshotSync::bootstrap_inner`](../../crates/vane-server/src/sidecar.rs)
+
+```rust
+let (revision, cfg, table) = snapshot.checked_with_revision().map_err(|_| SidecarError)?;
+let proxy = Arc::new(
+```
+
+### AUD-06
+
+[`crates/vane-library-adapter/src/approval.rs :: LibraryRuntime::approve_locked`](../../crates/vane-library-adapter/src/approval.rs)
+
+```rust
+Err(RevalidationError::Database(error)) => return Err(error.into()),
+Err(RevalidationError::Stale(reason)) => {
+```
+
+### AUD-07
+
+[`crates/vane-server/src/admin/servers.rs :: server_patch`](../../crates/vane-server/src/admin/servers.rs)
+
+```rust
+let mut tx = state.app.pool.begin().await.map_err(DbError::from)?;
+let row = media_servers::get_for_update(&mut tx, mid)
+```
+
+### AUD-08
+
+[`crates/vane-server/src/app.rs :: App::shutdown_until`](../../crates/vane-server/src/app.rs)
+
+```rust
+pub async fn shutdown_until(&self, deadline: tokio::time::Instant) -> usize {
+    self.begin_shutdown();
+```
+
+### AUD-09
+
+[`crates/vane-server/src/sidecar.rs :: Snapshot::encoded`](../../crates/vane-server/src/sidecar.rs)
+
+```rust
+if buf.len() > SNAPSHOT_BODY_LIMIT.saturating_sub(self.0.len()) {
+    return Err(std::io::Error::other("snapshot exceeds size limit"));
+```
+
+### AUD-10
+
+[`crates/vane-library-adapter/src/pipeline.rs :: RunCtx::commit_bfs_page`](../../crates/vane-library-adapter/src/pipeline.rs)
+
+```rust
+self.commit_page(items, dirs, &serde_json::to_value(next.snapshot())?)
+    .await?;
+```
+
+### AUD-11
+
+[`crates/vane-library-adapter/src/materialize.rs :: unlink_owned`](../../crates/vane-library-adapter/src/materialize.rs)
+
+```rust
+ReadOutcome::Content(bytes) if expected.matches(&aliases, &bytes) => {
+    if !fsops::remove_checked(&dir, &name, |d,n| {
+```
+
+### AUD-12
+
+[`crates/vane-library-adapter/src/approval.rs :: RecheckCtx::request`](../../crates/vane-library-adapter/src/approval.rs)
+
+```rust
+if result.is_ok() {
+    permit.success();
+```
+
+### AUD-13
+
+[`crates/vane-cloud/src/token.rs :: TokenOrchestrator::refresh_under_lock`](../../crates/vane-cloud/src/token.rs)
+
+```rust
+let buffered = self.try_persist_pending(account_id).await?;
+let latest = if let Some((credentials, token_version)) = buffered {
+```
+
+### AUD-15
+
+[`docker-compose.yml :: services.vane.environment`](../../docker-compose.yml)
+
+```yaml
+environment:
+  VANE_DATABASE_URL: postgres://vane_runtime@postgres:5432/${VANE_PG_DB:-vane}
+```
+
+### AUD-16
+
+[`docker-compose.yml :: services.vane.environment.PGPASSWORD`](../../docker-compose.yml)
+
+```yaml
+# SQLx reads the raw password separately; URI delimiters stay literal.
+PGPASSWORD: ${VANE_PG_RUNTIME_PASSWORD:?set a separate VANE_PG_RUNTIME_PASSWORD in .env}
+```
+
+### AUD-17
+
+[`deploy/release.py :: validate_manifest`](../../deploy/release.py)
+
+```python
+if len(refs) != 2 or any(entry["digest"] != expected[entry["platform"]["architecture"]]
+                         for entry in entries):
+```
+
+[`deploy/release.py :: publish_manifest`](../../deploy/release.py)
+
+```python
+except ExistingTag:
+    # Reuse only an immutable tag containing the identical tested images.
+```
+
+### AUD-18
+
+[`deploy/release.py :: bundle`](../../deploy/release.py)
+
+```python
+"本包模板固定到 [本次镜像摘要](../RELEASE.json)。请使用新项目、空媒体目录和空库。" +
+steps.replace("../deploy/nas/beta4/", "../deploy/nas/"))
+```
+
+### AUD-19
+
+[`deploy/trigger_path.py :: wait`](../../deploy/trigger_path.py)
+
+```python
+if clock() >= deadline:
+    return 6, {"request_id": request_id, "outcome": "timed_out", "request": result}
+```
+
+### AUD-20
+
+[`crates/vane-library-adapter/src/fsops/guarded.rs :: create_checked`](../../crates/vane-library-adapter/src/fsops/guarded.rs)
+
+```rust
+if result.is_err() && same_file(&stage.dir, &temp_name, &tmp).unwrap_or(false) {
+    let _ = unlink_file(&stage.dir, &temp_name);
+```
+
+### AUD-21
+
+[`crates/vane-library-adapter/src/fsops/guarded.rs :: replace_checked`](../../crates/vane-library-adapter/src/fsops/guarded.rs)
+
+```rust
+let result = verify(&stage.dir, &temp_name);
+if !matches!(result, Ok(true)) {
+```
+
+### AUD-22
+
+[`crates/vane-library-adapter/src/deletes.rs :: cleanup`](../../crates/vane-library-adapter/src/deletes.rs)
+
+```rust
+    .ok_or(AdapterError::FileChanged(fresh.id()))?;
+ctx.stat(|s| s.deleted += 1);
+```
+
+</details>
