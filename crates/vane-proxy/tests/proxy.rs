@@ -1601,3 +1601,125 @@ async fn playback_signals_on_8097_keep_managed_keys_active() {
         QuotaClass::Background
     );
 }
+const DEFAULT_STREAM: &str = "/Videos/42/stream?Static=true";
+const MISSING_STREAM: &str = "/Videos/42/stream?Static=true&MediaSourceId=missing";
+
+async fn play_status(app: &axum::Router, uri: &str, token: &str) -> StatusCode {
+    app.clone()
+        .oneshot(stream(uri, Some(token), "UA"))
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn explicit_oracle_refusals_revoke_only_this_users_warm_grant() {
+    use vane_media::ServerKind;
+    for kind in [ServerKind::Emby, ServerKind::Jellyfin] {
+        let oracle = if kind == ServerKind::Emby {
+            "/emby/Items"
+        } else {
+            "/Items/42"
+        };
+        for status in [401, 403, 404, 200, 503] {
+            let up = MockServer::start().await;
+            let (_, _, mut servers) = two_servers(&up.uri(), &up.uri());
+            servers[0].kind = kind;
+            let resolver = Arc::new(RecordingResolver::new());
+            resolver.link("key1", "https://cdn.example/one");
+            let app = state(config(), servers, resolver.clone()).proxy_router(8097);
+            let envelope = oracle_json("/media/movie.strm", MANAGED);
+            Mock::given(path(oracle))
+                .respond_with(ResponseTemplate::new(200).set_body_json(
+                    if kind == ServerKind::Emby {
+                        &envelope
+                    } else {
+                        &envelope["Items"][0]
+                    },
+                ))
+                .up_to_n_times(2)
+                .mount(&up)
+                .await;
+            for token in [GOOD, "other"] {
+                assert_eq!(
+                    play_status(&app, DEFAULT_STREAM, token).await,
+                    StatusCode::FOUND
+                );
+            }
+            Mock::given(path(oracle))
+                .and(header("X-Emby-Token", GOOD))
+                .respond_with(
+                    ResponseTemplate::new(status)
+                        .set_body_json(serde_json::json!({"Items":[],"TotalRecordCount":0})),
+                )
+                .mount(&up)
+                .await;
+            let expected = match status {
+                200 => StatusCode::NOT_FOUND,
+                503 => StatusCode::BAD_GATEWAY,
+                _ => StatusCode::from_u16(status).unwrap(),
+            };
+            assert_eq!(play_status(&app, MISSING_STREAM, GOOD).await, expected);
+            let transient = status == 503;
+            assert_eq!(
+                play_status(&app, DEFAULT_STREAM, GOOD).await,
+                if transient {
+                    StatusCode::FOUND
+                } else {
+                    expected
+                }
+            );
+            assert_eq!(
+                play_status(&app, DEFAULT_STREAM, "other").await,
+                StatusCode::FOUND
+            );
+            assert_eq!(resolver.calls().await.len(), if transient { 4 } else { 3 });
+            assert_eq!(hits(&up, oracle).await, if transient { 3 } else { 4 });
+            assert_eq!(hits(&up, "/Videos/42/stream").await, 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn late_permission_success_cannot_restore_a_revoked_grant() {
+    let up = MockServer::start().await;
+    let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.link("key1", "https://cdn.example/one");
+    let app = state(config(), servers, resolver.clone()).proxy_router(8097);
+    Mock::given(path("/emby/Items"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(oracle_json("/media/movie.strm", MANAGED))
+                .set_delay(Duration::from_millis(250)),
+        )
+        .up_to_n_times(1)
+        .mount(&up)
+        .await;
+    Mock::given(path("/emby/Items"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&up)
+        .await;
+    let old = tokio::spawn(
+        app.clone()
+            .oneshot(stream(DEFAULT_STREAM, Some(GOOD), "UA")),
+    );
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while hits(&up, "/emby/Items").await == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        play_status(&app, MISSING_STREAM, GOOD).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(old.await.unwrap().unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        play_status(&app, DEFAULT_STREAM, GOOD).await,
+        StatusCode::FORBIDDEN
+    );
+    assert!(resolver.calls().await.is_empty());
+    assert_eq!(hits(&up, "/emby/Items").await, 3);
+}

@@ -291,10 +291,8 @@ async fn handle(State(state): State<SharedState>, req: Request) -> Response {
             {
                 Some(
                     state
-                        .auth_cache()
-                        .get(&AuthKey::for_route(&server, &token, item))
-                        .await
-                        .flatten(),
+                        .cached_task(&AuthKey::for_route(&server, &token, item))
+                        .await,
                 )
             } else {
                 None
@@ -550,10 +548,8 @@ async fn intercept(
         // i.e. after a PlaybackInfo or an earlier play).
         record_item(&state, server, &item).await;
         let task = state
-            .auth_cache()
-            .get(&AuthKey::for_route(server, &token, &item))
-            .await
-            .flatten();
+            .cached_task(&AuthKey::for_route(server, &token, &item))
+            .await;
         let response = passthrough(&state, server, parts, body).await;
         if response.status().is_success() {
             state.usage().record(
@@ -583,7 +579,11 @@ async fn intercept(
     }
     let client_ip = parts.extensions.get::<ClientIp>().map(|c| c.0);
     let auth_key = AuthKey::for_route(server, &token, &item);
-    let mut inferred_task: Option<Option<TaskId>> = state.auth_cache().get(&auth_key).await;
+    let slot = state
+        .auth_cache
+        .get_with(auth_key.clone(), async { Arc::default() })
+        .await;
+    let mut inferred_task = slot.lock().await.current(state.cfg().auth_ttl);
     let key = MappingKey {
         routing: server.cache_namespace(),
         server: server.id,
@@ -596,9 +596,33 @@ async fn intercept(
         // / was never seen: consult the oracle with the client's token. A
         // managed item must never degrade to NAS relay just because the
         // mapping cache forgot it.
-        match oracle_lookup(&state, server, &item, &token_header, &auth_key).await {
-            Ok(task) => inferred_task = Some(task),
+        let ticket = slot.lock().await.begin();
+        let result = oracle_lookup(&state, server, &item, &token_header).await;
+        let mut decision = slot.lock().await;
+        match result {
+            Ok(lookup) => {
+                let task = infer_task(server, &lookup);
+                if !state
+                    .auth_cache
+                    .get(&auth_key)
+                    .await
+                    .is_some_and(|entry| Arc::ptr_eq(&entry, &slot))
+                    || !decision.apply(ticket, Some(task))
+                {
+                    return note(
+                        plain(StatusCode::FORBIDDEN, "superseded permission lookup"),
+                        Action::Reject,
+                        "authorization_lookup",
+                        None,
+                    );
+                }
+                inferred_task = Some(task);
+                remember_lookup(&state, server, &item, &lookup, inferred_task.flatten()).await;
+            }
             Err(resp) => {
+                if resp.status().is_client_error() {
+                    decision.apply(ticket, None);
+                }
                 return note(
                     *resp,
                     Action::Reject,
@@ -811,7 +835,7 @@ async fn authenticated_user(
     Ok(user)
 }
 
-/// Run the Layer-2 oracle with the client's token and refresh both caches.
+/// Run the Layer-2 oracle with the client's token.
 /// `Err` carries the response to return: the media server's refusal is
 /// relayed as-is (`401`/`403`/`404`), anything else is `502`. The stream
 /// request itself is never forwarded on this path.
@@ -820,8 +844,7 @@ async fn oracle_lookup(
     server: &Arc<MediaServerRoute>,
     item: &str,
     token_header: &HeaderValue,
-    auth_key: &AuthKey,
-) -> Result<Option<TaskId>, Box<Response>> {
+) -> Result<ItemLookup, Box<Response>> {
     let mut headers = HeaderMap::new();
     headers.insert(
         HeaderName::from_static("x-emby-token"),
@@ -844,9 +867,7 @@ async fn oracle_lookup(
                     if !lookup.visible() {
                         return Err(Box::new(plain(StatusCode::NOT_FOUND, "forbidden")));
                     }
-                    let task = remember_lookup(state, server, item, &lookup).await;
-                    state.auth_cache().insert(auth_key.clone(), task).await;
-                    Ok(task)
+                    Ok(lookup)
                 }
                 Err(e) => Err(lookup_failed(e.to_string())),
             }
@@ -867,7 +888,16 @@ async fn oracle_lookup(
     }
 }
 
-/// Feed the mapping cache from an oracle response and return the inferred task.
+fn infer_task(server: &MediaServerRoute, lookup: &ItemLookup) -> Option<TaskId> {
+    let host_path = lookup.path().map(|p| {
+        server
+            .map_item_path_to_host(p)
+            .unwrap_or_else(|| p.to_owned())
+    });
+    host_path.as_deref().and_then(|h| server.infer_task(h))
+}
+
+/// Feed the mapping cache from an oracle response.
 /// Every listed source gets an entry — positive when its path is Vane-managed,
 /// **negative** when it is a local file / foreign URL — and the `None` source
 /// key holds the first managed source (or a negative marker) for clients that
@@ -878,14 +908,9 @@ async fn remember_lookup(
     server: &Arc<MediaServerRoute>,
     item: &str,
     lookup: &ItemLookup,
-) -> Option<TaskId> {
+    task: Option<TaskId>,
+) {
     let cfg = state.cfg();
-    let host_path = lookup.path().map(|p| {
-        server
-            .map_item_path_to_host(p)
-            .unwrap_or_else(|| p.to_owned())
-    });
-    let task = host_path.as_deref().and_then(|h| server.infer_task(h));
     let mut first: Option<ManagedSource> = None;
     for src in lookup.sources() {
         let Some(path) = src.path() else {
@@ -930,7 +955,6 @@ async fn remember_lookup(
             first,
         )
         .await;
-    task
 }
 
 fn cors_preflight(headers: &HeaderMap) -> Response {

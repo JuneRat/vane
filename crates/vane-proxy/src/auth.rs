@@ -15,8 +15,42 @@
 //! `PlaybackInfo` and the stream endpoints do not check on either dialect
 //! and must never be used for authorization.
 
+use std::time::{Duration, Instant};
+
 use http::request::Parts;
+use vane_core::ids::TaskId;
 use vane_core::{ids::MediaServerId, secret::SecretString};
+
+/// One bounded cache entry per route, token and item. Serialise only the
+/// publication of decisions, never the media server request.
+#[derive(Default)]
+pub(crate) struct Authorization {
+    issued: u64,
+    applied: u64,
+    grant: Option<(Instant, Option<TaskId>)>,
+}
+
+impl Authorization {
+    pub fn current(&self, ttl: Duration) -> Option<Option<TaskId>> {
+        self.grant
+            .filter(|(at, _)| at.elapsed() < ttl)
+            .map(|(_, task)| task)
+    }
+
+    pub fn begin(&mut self) -> u64 {
+        self.issued += 1;
+        self.issued
+    }
+
+    pub fn apply(&mut self, ticket: u64, grant: Option<Option<TaskId>>) -> bool {
+        if ticket <= self.applied {
+            return false;
+        }
+        self.applied = ticket;
+        self.grant = grant.map(|task| (Instant::now(), task));
+        true
+    }
+}
 
 /// Authorization cache key: `(media_server_id, blake3(token)[..16], item_id)`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

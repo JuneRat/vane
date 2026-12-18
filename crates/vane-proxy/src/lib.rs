@@ -104,7 +104,7 @@ pub struct ProxyState {
     upstream: upstream::UpstreamClient,
     /// Key `(media_server_id, blake3(token)[..16], item_id)` → authorized and
     /// inferred task (`None` = authorized, task not inferable).
-    auth_cache: Cache<auth::AuthKey, Option<vane_core::ids::TaskId>>,
+    auth_cache: Cache<auth::AuthKey, Arc<tokio::sync::Mutex<auth::Authorization>>>,
     user_cache: Cache<auth::AuthKey, String>,
     /// Key `(media_server_id, item_id, media_source_id)` → managed `/p/`
     /// source. `None` values are negative entries ("this source is a local
@@ -146,7 +146,9 @@ impl ProxyState {
         let playback = ActivePlaybackWindow::new(cfg.active_playback_ttl);
         let auth_cache = Cache::builder()
             .max_capacity(10_000)
-            .time_to_live(cfg.auth_ttl)
+            // In-flight lookups share the ordering state even on a grant miss.
+            // The grant itself has a fixed TTL independent of reads.
+            .time_to_idle(cfg.auth_ttl.max(std::time::Duration::from_secs(60)))
             .build();
         let mapping_cache = Cache::builder()
             .max_capacity(50_000)
@@ -299,9 +301,16 @@ impl ProxyState {
         &self.upstream
     }
 
-    pub(crate) fn auth_cache(&self) -> &Cache<auth::AuthKey, Option<vane_core::ids::TaskId>> {
-        &self.auth_cache
+    async fn cached_task(&self, key: &auth::AuthKey) -> Option<vane_core::ids::TaskId> {
+        self.auth_cache
+            .get(key)
+            .await?
+            .lock()
+            .await
+            .current(self.cfg().auth_ttl)
+            .flatten()
     }
+
     pub(crate) fn user_cache(&self) -> &Cache<auth::AuthKey, String> {
         &self.user_cache
     }
