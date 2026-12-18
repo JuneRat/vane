@@ -38,3 +38,9 @@
 2026-12-18，[发布任务](https://github.com/JuneRat/vane/actions/runs/50273390268)通过 Linux AMD64 和 ARM64 构建、容器内迁移、受限账号与恢复演练、PostgreSQL 18 集成和浏览器检查。版本仍为 0.5.0-beta.4，未打版本标签。
 
 匿名查询 `ghcr.io/junerat/vane@sha256:206eaebcaa1dbbd67ab915e73d54fb8cf9942e9ee1012f98ba5be0dad63170d5` 确认包含两个架构。两者均可匿名拉取，ARM64 离线运行 version 返回 0.5.0-beta.4 和提交 511237a。部署归档和两份模板通过 SHA-256 校验。模板与源码仅相差镜像引用。默认启动 postgres 和 vane，使用已有库时只启动 vane。真实 NAS 挂载与客户端播放待验收。
+
+## Beta 5 预发布
+
+2026-12-18，[v0.5.0-beta.5](https://github.com/JuneRat/vane/releases/tag/v0.5.0-beta.5) 对应提交 `2004fd0`。[发布任务](https://github.com/JuneRat/vane/actions/runs/50314937456)通过双架构构建与迁移恢复演练、PostgreSQL 18 集成、受限角色和浏览器测试。
+
+匿名核对 GHCR 标签及清单，`ghcr.io/junerat/vane@sha256:92aa6a6aa29071f55caf371169508197db2a991cbbfa176cab488abe20047d99` 仅包含 `linux/amd64` 和 `linux/arm64`。两种镜像均按摘要拉取，在断网只读容器中运行 `version` 均返回 `0.5.0-beta.5` 和提交 `2004fd0`。部署归档和两份 Compose 通过 SHA-256 校验。真实 NAS 挂载与客户端播放仍待验收。

@@ -12,7 +12,7 @@ services:
       PGSSLMODE: ${VANE_PG_SSLMODE:-prefer}
 
   vane:
-    image: ghcr.io/junerat/vane@sha256:206eaebcaa1dbbd67ab915e73d54fb8cf9942e9ee1012f98ba5be0dad63170d5
+    image: ghcr.io/junerat/vane@sha256:92aa6a6aa29071f55caf371169508197db2a991cbbfa176cab488abe20047d99
     user: "0:0"
     command: ["nas-start"]
     init: true
