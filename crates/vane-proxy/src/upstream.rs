@@ -2,8 +2,11 @@
 //! redirects disabled) and a rustls-backed hyper client for WebSocket upgrades so the
 //! switched protocols can be piped end to end.
 
+use std::time::Duration;
+
 use axum::body::Body;
 use bytes::Bytes;
+use tokio::time::timeout;
 
 use http_body_util::Empty;
 use hyper::{StatusCode, body::Incoming};
@@ -97,6 +100,7 @@ fn is_hop_by_hop(name: &http::HeaderName, list: &[&str]) -> bool {
 
 #[derive(Clone)]
 pub struct UpstreamClient {
+    deadline: Duration,
     http: reqwest::Client,
     upgrade: hyper_util::client::legacy::Client<
         hyper_rustls::HttpsConnector<hyper_util::client::legacy::connect::HttpConnector>,
@@ -137,7 +141,11 @@ impl UpstreamClient {
             .map_err(|_| "building upstream client failed".to_owned())?;
         let upgrade =
             hyper_util::client::legacy::Client::builder(TokioExecutor::new()).build(connector);
-        Ok(Self { http, upgrade })
+        Ok(Self {
+            http,
+            upgrade,
+            deadline: Duration::from_secs(30),
+        })
     }
 
     #[cfg(test)]
@@ -158,23 +166,48 @@ impl UpstreamClient {
         )
     }
 
-    /// Simple authorised JSON fetch (used by the Layer-2 oracle).
+    #[cfg(test)]
+    pub(crate) fn with_deadline(mut self, deadline: Duration) -> Self {
+        self.deadline = deadline;
+        self
+    }
+
+    /// One budget covers connection, sending, headers and the entire body.
+    /// Never surface transport errors containing a query string or credentials.
+    async fn send_buffered(
+        &self,
+        request: reqwest::RequestBuilder,
+        lookup: bool,
+    ) -> Result<(StatusCode, http::HeaderMap, Vec<u8>), String> {
+        timeout(self.deadline, async {
+            let resp = request
+                .send()
+                .await
+                .map_err(|_| "media request failed".to_owned())?;
+            let status = resp.status();
+            let headers = media_response_headers(resp.headers());
+            // A refused lookup is definitive as soon as headers arrive.
+            if lookup && !status.is_success() {
+                return Ok((status, headers, Vec::new()));
+            }
+            let bytes = resp
+                .bytes()
+                .await
+                .map_err(|_| "media response failed".to_owned())?;
+            Ok((status, headers, bytes.to_vec()))
+        })
+        .await
+        .map_err(|_| "media request timed out".to_owned())?
+    }
+
+    /// Item or authenticated user lookup.
     pub async fn get(
         &self,
         url: &str,
         headers: http::HeaderMap,
     ) -> Result<(StatusCode, http::HeaderMap, Vec<u8>), String> {
-        let resp = self
-            .http
-            .get(url)
-            .headers(media_request_headers(&headers))
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        let status = resp.status();
-        let hm = media_response_headers(resp.headers());
-        let body = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
-        Ok((status, hm, body))
+        let request = self.http.get(url).headers(media_request_headers(&headers));
+        self.send_buffered(request, true).await
     }
 
     /// Send a fully buffered request and buffer the response (used when the
@@ -195,11 +228,7 @@ impl UpstreamClient {
                 rb = rb.header(k.clone(), value);
             }
         }
-        let resp = rb.body(body).send().await.map_err(|e| e.to_string())?;
-        let status = resp.status();
-        let hm = media_response_headers(resp.headers());
-        let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
-        Ok((status, hm, bytes))
+        self.send_buffered(rb.body(body), false).await
     }
 
     /// Stream a request to `base` and stream the response back.
@@ -221,11 +250,13 @@ impl UpstreamClient {
                 rb = rb.header(k.clone(), value);
             }
         }
-        let resp = rb
+        let send = rb
             .body(reqwest::Body::wrap_stream(body.into_data_stream()))
-            .send()
+            .send();
+        let resp = timeout(self.deadline, send)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|_| "media response timed out".to_owned())?
+            .map_err(|_| "media request failed".to_owned())?;
         Ok(convert_response(resp))
     }
 
@@ -258,12 +289,11 @@ impl UpstreamClient {
         }
         let ureq = builder
             .body(Empty::<Bytes>::new())
-            .map_err(|e| e.to_string())?;
-        let mut uresp = self
-            .upgrade
-            .request(ureq)
+            .map_err(|_| "invalid WebSocket request".to_owned())?;
+        let mut uresp = timeout(self.deadline, self.upgrade.request(ureq))
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|_| "WebSocket handshake timed out".to_owned())?
+            .map_err(|_| "WebSocket handshake failed".to_owned())?;
         if uresp.status() != StatusCode::SWITCHING_PROTOCOLS {
             if uresp.status().is_client_error() || uresp.status().is_server_error() {
                 return Ok(convert_hyper_response(uresp));
@@ -276,7 +306,9 @@ impl UpstreamClient {
         for (k, v) in &media_response_headers(&uparts.headers) {
             resp = resp.header(k.clone(), v.clone());
         }
-        let resp = resp.body(Body::empty()).map_err(|e| e.to_string())?;
+        let resp = resp
+            .body(Body::empty())
+            .map_err(|_| "invalid WebSocket response".to_owned())?;
         if let (Some(client), Some(up)) = (client_on_upgrade, up_on_upgrade) {
             tokio::spawn(async move {
                 if let (Ok(a), Ok(b)) = (client.await, up.await) {

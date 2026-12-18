@@ -138,6 +138,8 @@ KEEP 执行只消费一次完整预演中的 READY 选择，日志 version 2。�
 
 只有 `/embywebsocket` 和 `/socket` 的 HTTP/1.1 GET 完整 WebSocket 握手可升级。直放、下载、HEAD 和预检不受升级头影响。上游拒绝握手时保留 4xx、5xx 响应，普通成功响应不能充当升级。
 
+条目可见性、用户身份和 `PlaybackInfo` 每次上游请求从发送到读完共用 30 秒期限。普通透传仅限制等待首响应，WebSocket 仅限制握手，均为 30 秒。超时返回 502，已开始的流和已升级会话不受此期限限制。
+
 每个 proxy 有独立 NodeId、随机凭据及显式媒体实例集合。NodeId 为 1–64 个 ASCII 字母、数字、点、横线或下划线。数据库仅保存 BLAKE3 凭据摘要，创建和轮换响应一次性返回明文并设置 `Cache-Control: no-store`。scope 最多 256 个不同实例 ID，空 scope 表示没有内容授权。
 
 | 方法与路径 | body 与结果 |
