@@ -352,8 +352,17 @@ impl LibraryRuntime {
     pub async fn open_root(&self, path: &str) -> Result<RootDir> {
         let path = path.to_owned();
         let diagnostic_path = path.clone();
+        #[cfg(feature = "test-hooks")]
+        let hook = self.blocking_fs.root_open_hook.clone();
         self.blocking_fs
-            .run(move || RootDir::open(&path))
+            .run(move || {
+                let root = RootDir::open(&path)?;
+                #[cfg(feature = "test-hooks")]
+                if let Some(hook) = hook {
+                    hook(&path);
+                }
+                Ok(root)
+            })
             .await
             .map_err(|error| AdapterError::LocalRootUnavailable(diagnostic_path, error))
     }

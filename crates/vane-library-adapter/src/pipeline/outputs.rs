@@ -22,9 +22,9 @@ impl RunCtx<'_> {
             .try_acquire(LockDomain::SyncTask, id.as_uuid())
             .await?
             .ok_or(AdapterError::TaskBusy(id))?;
-        let result = self.output_locked(id).await;
-        guard.unlock().await?;
-        result
+        // Shadow the source lease while dispatching the target's disk work.
+        // Keep the second materialization future off the source run's stack.
+        crate::fsops::with_output_lock(guard, Box::pin(self.output_locked(id))).await
     }
 
     async fn output_locked(&self, id: TaskId) -> Result<()> {

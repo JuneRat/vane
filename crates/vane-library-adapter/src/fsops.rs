@@ -40,17 +40,47 @@ pub(crate) async fn with_task_lock<T, F>(
 where
     F: Future<Output = crate::Result<T>>,
 {
-    let lease = Arc::new(Mutex::new(guard));
-    let outcome = TASK_FS_LOCK.scope(Arc::clone(&lease), operation).await;
-    if let Ok(guard) = Arc::try_unwrap(lease) {
-        let guard = guard
-            .into_inner()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Err(error) = guard.unlock().await {
-            tracing::error!(error = %error, "advisory unlock failed; session detached");
-        }
+    let (outcome, unlocked) = run_with_lease(guard, operation).await;
+    if let Err(error) = unlocked {
+        tracing::error!(error = %error, "advisory unlock failed; session detached");
     }
     outcome
+}
+
+/// Output publication must report an unconfirmed unlock to the dispatcher.
+pub(crate) async fn with_output_lock<T>(
+    guard: vane_db::PgAdvisoryLockGuard,
+    operation: impl Future<Output = crate::Result<T>>,
+) -> crate::Result<T> {
+    let (outcome, unlocked) = run_with_lease(guard, operation).await;
+    unlocked?;
+    outcome
+}
+
+async fn run_with_lease<T>(
+    guard: vane_db::PgAdvisoryLockGuard,
+    operation: impl Future<Output = T>,
+) -> (T, crate::Result<()>) {
+    let lease = Arc::new(Mutex::new(guard));
+    let outcome = TASK_FS_LOCK.scope(Arc::clone(&lease), operation).await;
+    let unlocked = match Arc::try_unwrap(lease) {
+        Ok(guard) => {
+            let guard = guard
+                .into_inner()
+                .unwrap_or_else(|error| error.into_inner());
+            match guard.unlock().await {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(crate::AdapterError::Inconsistent(
+                    "task lock ownership lost".into(),
+                )),
+                Err(error) => Err(error.into()),
+            }
+        }
+        Err(_) => Err(crate::AdapterError::Inconsistent(
+            "task disk operation still active".into(),
+        )),
+    };
+    (outcome, unlocked)
 }
 
 /// Bounded executor for filesystem syscalls that may block on a NAS disk.
@@ -59,14 +89,28 @@ where
 #[derive(Clone)]
 pub struct BlockingFs {
     permits: Arc<tokio::sync::Semaphore>,
+    #[cfg(feature = "test-hooks")]
+    pub(crate) root_open_hook: Option<RootOpenHook>,
 }
 
+#[cfg(feature = "test-hooks")]
+type RootOpenHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 impl BlockingFs {
+    /// Suspend a fixture on the blocking worker after opening a specific root.
+    #[cfg(feature = "test-hooks")]
+    pub fn on_root_open(mut self, hook: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.root_open_hook = Some(Arc::new(hook));
+        self
+    }
+
     /// Create a worker gate with a fixed maximum number of simultaneous jobs.
     #[must_use]
     pub fn new(max_jobs: usize) -> Self {
         Self {
             permits: Arc::new(tokio::sync::Semaphore::new(max_jobs.max(1))),
+            #[cfg(feature = "test-hooks")]
+            root_open_hook: None,
         }
     }
 
@@ -539,6 +583,33 @@ mod blocking_tests {
         .unwrap();
         release_tx.send(()).unwrap();
         worker_job.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn output_publication_reports_unconfirmed_unlock() {
+        let Ok(url) = std::env::var("VANE_TEST_DATABASE_URL") else {
+            return;
+        };
+        let pool = vane_db::pool::connect(&url).await.unwrap();
+        let locks = vane_db::PgLockManager::new(&pool);
+        let task = uuid::Uuid::now_v7();
+        let mut guard = locks
+            .try_acquire(vane_db::LockDomain::SyncTask, task)
+            .await
+            .unwrap()
+            .unwrap();
+        let released: bool = sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
+            .bind(guard.key())
+            .fetch_one(guard.connection())
+            .await
+            .unwrap();
+        assert!(released);
+        assert!(matches!(
+            super::with_output_lock(guard, async { Ok(()) }).await,
+            Err(crate::AdapterError::Inconsistent(_))
+        ));
+        pool.close().await;
     }
 
     #[tokio::test]

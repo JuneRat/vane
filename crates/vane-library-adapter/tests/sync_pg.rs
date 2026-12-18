@@ -2669,3 +2669,147 @@ async fn cleanup_does_not_count_an_unsettled_delete() {
         FileStatus::Active
     );
 }
+
+#[tokio::test]
+#[ignore]
+async fn cancelled_output_keeps_target_busy_until_the_disk_worker_returns() {
+    use std::{
+        sync::{Mutex, mpsc},
+        time::Duration,
+    };
+    use vane_db::LockDomain;
+    use vane_library_adapter::fsops::OutputProbe;
+
+    let Some((_, account, source, driver, _, mut engine, _root)) = setup().await else {
+        return;
+    };
+    driver.root(vec![file("101", "Movie.mkv", 700 * MB, "movie", None)]);
+    let output = tempfile::tempdir().unwrap();
+    let target = task(&account, output.path().to_str().unwrap());
+    sync_tasks::insert_output(
+        &mut engine.pool.acquire().await.unwrap(),
+        &target,
+        Some(source.id().as_uuid()),
+    )
+    .await
+    .unwrap();
+    let target_root = target.local_root().as_str().to_owned();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let gate = Mutex::new(Some((started_tx, release_rx)));
+    engine.blocking_fs = vane_library_adapter::BlockingFs::new(1).on_root_open(move |path| {
+        if path == target_root
+            && let Some((started, release)) = gate.lock().unwrap().take()
+        {
+            let _ = started.send(());
+            let _ = release.recv_timeout(Duration::from_secs(15));
+        }
+    });
+    let engine = Arc::new(engine);
+    let job = {
+        let engine = engine.clone();
+        tokio::spawn(async move { run(&engine, &source).await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), started_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    job.abort();
+    assert!(job.await.unwrap_err().is_cancelled());
+    assert!(
+        engine
+            .locks
+            .try_acquire(LockDomain::SyncTask, target.id().as_uuid())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            engine.probe_output(target.id(), target.local_root().as_str())
+        )
+        .await
+        .unwrap()
+        .unwrap(),
+        OutputProbe::Busy
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), engine.blocking_fs.reserve())
+            .await
+            .is_err()
+    );
+    release_tx.send(()).unwrap();
+    let guard = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(guard) = engine
+                .locks
+                .try_acquire(LockDomain::SyncTask, target.id().as_uuid())
+                .await
+                .unwrap()
+            {
+                break guard;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(guard.unlock().await.unwrap());
+    assert_ne!(
+        engine
+            .probe_output(target.id(), target.local_root().as_str())
+            .await
+            .unwrap(),
+        OutputProbe::Busy
+    );
+}
+
+#[tokio::test]
+#[ignore]
+async fn output_success_and_failure_release_locks_and_allow_source_completion() {
+    let Some((_, account, source, driver, _, engine, root)) = setup().await else {
+        return;
+    };
+    driver.root(vec![file("101", "Movie.mkv", 700 * MB, "movie", None)]);
+    let output = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let missing = other.path().join("unavailable");
+    let good = task(&account, output.path().to_str().unwrap());
+    let failed = task(&account, missing.to_str().unwrap());
+    for target in [&good, &failed] {
+        sync_tasks::insert_output(
+            &mut engine.pool.acquire().await.unwrap(),
+            target,
+            Some(source.id().as_uuid()),
+        )
+        .await
+        .unwrap();
+    }
+    let report = run(&engine, &source).await;
+    assert_eq!(report.status, SyncRunStatus::Completed);
+    assert!(root.path().join("Movie.strm").exists());
+    assert!(output.path().join("Movie.strm").exists());
+    for (target, expected) in [(&good, "COMPLETED"), (&failed, "ABORTED_ERROR")] {
+        let status: String = sqlx::query_scalar(
+            "SELECT status FROM sync_runs WHERE task_id=$1 AND source_run_id=$2",
+        )
+        .bind(target.id().as_uuid())
+        .bind(report.run_id.as_uuid())
+        .fetch_one(&engine.pool)
+        .await
+        .unwrap();
+        assert_eq!(status, expected);
+        assert!(
+            engine
+                .locks
+                .try_acquire(vane_db::LockDomain::SyncTask, target.id().as_uuid())
+                .await
+                .unwrap()
+                .unwrap()
+                .unlock()
+                .await
+                .unwrap()
+        );
+    }
+}
