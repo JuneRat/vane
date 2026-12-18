@@ -1,6 +1,6 @@
 # NAS 备份与恢复
 
-适用于 [NAS 独立数据库模板](nas-install.md)。先用 `docker compose config --services` 确认模板。以下步骤针对合并启动的源码模板。旧候选若列出 `migrate`，升级时仍须同时更新两个服务的镜像摘要并执行 `docker compose pull vane migrate`，隔离恢复将下文的 `vane nas-migrate` 改为 `migrate`。使用默认文件密钥，准备 Python 3.9+、Docker Compose 和部署包中的 `deploy/backup.py`、`deploy/backup_data.py`。在「系统设置」中的运维与备份区域可比较版本、下载离线步骤。Web 不操作 Docker。旧单容器快照不能导入本模板。
+适用于 [NAS 独立数据库模板](nas-install.md)。先用 `docker compose config --services` 确认模板。以下步骤针对合并启动的候选模板。旧候选若列出 `migrate`，升级时仍须同时更新两个服务的镜像摘要并执行 `docker compose pull vane migrate`，隔离恢复将下文的 `vane nas-migrate` 改为 `migrate`。使用默认文件密钥，准备 Python 3.9+、Docker Compose 和部署包中的 `deploy/backup.py`、`deploy/backup_data.py`。在「系统设置」中的运维与备份区域可比较版本、下载离线步骤。Web 不操作 Docker。旧单容器快照不能导入本模板。
 
 ## 停服备份
 
@@ -29,7 +29,7 @@ python3 deploy/backup.py drill "$bundle" --image "$image"
 
 ## 隔离恢复
 
-停服前可在本地源码版「系统设置 → 运维与备份参考 → 隔离恢复」下载离线步骤。默认库和外部库的还原命令只执行对应的一条。
+停服前可在「系统设置 → 运维与备份参考 → 隔离恢复」下载离线步骤。默认库和外部库的还原命令只执行对应的一条。
 
 使用可信的配套备份和原版本镜像，先运行上述 drill。实际恢复须新建独立项目、网络、空库和卷。保持原实例和新项目业务停服，核对数据库目标，尤其不能让外部模板指向原库。还原媒体副本和数据卷内容，保留文件权限和相对路径，确保 UID 10001 能访问。不要将原库、原媒体挂载或原数据卷交给恢复副本。
 

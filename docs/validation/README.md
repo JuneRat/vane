@@ -4,6 +4,8 @@
 
 ## 架构、迁移与交付
 
+- 2026-12-18 · [NAS 候选 511237a](nas-postgres.md#nas-候选-511237a)
+
 - 2026-12-18 · [NAS 容器内迁移](nas-postgres.md#nas-容器内迁移)
 
 - 2026-12-17 · [NAS 候选 4692419](nas-postgres.md#nas-候选-4692419)

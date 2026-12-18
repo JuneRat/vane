@@ -5,13 +5,13 @@
 ## 单文件 Compose
 
 <!-- repository-install -->
-Beta 4 候选版 `4692419` 全新部署。请使用新的 Compose 项目名、空媒体目录和空库，保留已有实例和卷。Beta 3 及更早的模板不适用。以下两份模板已固定[候选镜像摘要](validation/nas-postgres.md#nas-候选-4692419)，无需本地构建。自行构建时在仓库根目录运行 `docker build -t vane:nas-local .`，使用 [源码目录](../deploy/nas) 下对应的未固定摘要模板。
+Beta 4 候选版 `511237a` 全新部署。请使用新的 Compose 项目名、空媒体目录和空库，保留已有实例和卷。Beta 3 及更早的模板不适用。以下两份模板已固定[候选镜像摘要](validation/nas-postgres.md#nas-候选-511237a)，无需本地构建。自行构建时在仓库根目录运行 `docker build -t vane:nas-local .`，使用 [源码目录](../deploy/nas) 下对应的未固定摘要模板。
 
-旧候选 `4692419` 有单独的 `migrate` 服务，成功退出后启动应用。源码模板与新版镜像配套使用，不能只替换旧模板的启动命令。
+旧候选 `4692419` 有单独的 `migrate` 服务，成功退出后启动应用。全新安装请下载下方完整模板。
 
 <!-- /repository-install -->
 
-1. 在 NAS 的新项目目录选择一份模板作为 `compose.yaml`。[默认模板](../deploy/nas/beta4/compose.yaml) 自动启动独立的 PostgreSQL 18，数据库仅接入项目内部网络。复用现有实例请按[外部库配置](#使用已有-postgresql)操作。源码模板由 `vane` 在每次启动时检查并应用待执行的迁移。默认只有 `postgres` 和 `vane` 两个容器，已有数据库时只启动 `vane`。迁移失败时不会开放业务端口。
+1. 在 NAS 的新项目目录选择一份模板作为 `compose.yaml`。[默认模板](../deploy/nas/beta4/compose.yaml) 自动启动独立的 PostgreSQL 18，数据库仅接入项目内部网络。复用现有实例请按[外部库配置](#使用已有-postgresql)操作。`vane` 在每次启动时检查并应用待执行的迁移。默认只有 `postgres` 和 `vane` 两个容器，已有数据库时只启动 `vane`。迁移失败时不会开放业务端口。
 2. 在项目环境变量中设置 `VANE_SETUP_CODE`，用密码管理器生成至少 16 位随机字母数字串。默认绑定所有 IPv4 接口，仅用于可信局域网。可用 `VANE_BIND_ADDR` 限定私网网卡，限制 19798 和 19799 的访问来源。
 3. 点击部署或运行 `docker compose up -d`。等服务健康后访问 `http://NAS_IP:19799`，首次输入初始化码并设置独立的管理密码（至少 12 个字符）。以后使用密码登录，重复提交初始化码无法重置密码。若启动失败先查看 vane 日志。不要反复初始化或删除卷。
 4. 首次入库前打开「系统设置 → NAS 地址」。通过局域网 IP 访问时会预填地址，确认后保存。通过域名访问时手动填写 NAS 私有 IPv4。此项决定 STRM 解析地址，不改变 Docker 端口绑定。
@@ -22,7 +22,7 @@ Beta 4 候选版 `4692419` 全新部署。请使用新的 Compose 项目名、�
 
 选择 [compose.external.yaml](../deploy/nas/beta4/compose.external.yaml) 并在空目录中命名为 `compose.yaml`。常驻服务只有 Vane。数据库需从容器网络可达，容器内的 localhost 指向容器自身。
 
-源码外部库模板要求 Compose 支持从环境变量生成 `secrets` 并以仅 root 可读的权限挂载。若 NAS 面板不支持，请使用默认模板或支持该功能的 Docker Compose。
+外部库模板要求 Compose 支持从环境变量生成 `secrets` 并以仅 root 可读的权限挂载。若 NAS 面板不支持，请使用默认模板或支持该功能的 Docker Compose。
 
 在 PostgreSQL 18 上准备专用空库和两个不同的登录角色。库所有者执行建表与授权，受限角色只运行应用。使用独立密码，角色名和库名建议使用小写字母、数字及下划线。运行角色不可拥有对象、继承其他角色或具备管理与建表权限。具体检查见[数据库身份](database.md#部署与数据库身份)。
 
@@ -62,7 +62,7 @@ Beta 4 候选版 `4692419` 全新部署。请使用新的 Compose 项目名、�
 
 ### NAS 地址设置
 
-本地源码版在编辑期间检测到地址版本已变化时保留草稿并阻止覆盖，点击「放弃草稿并使用最新地址」后可按最新配置编辑。
+在编辑期间检测到地址版本已变化时保留草稿并阻止覆盖，点击「放弃草稿并使用最新地址」后可按最新配置编辑。
 
 管理员通过 `GET /api/v1/settings/nas` 读取 ip、resolver_port、version、当前 base、严格隔离状态 strict、播放监听端口 proxy_port 和受管视频数 managed_videos。PUT 提交 ip、resolver_port（1 到 65535，省略时沿用当前值，首次默认 19798）和所读 version（首次为 null），变更 IP 或端口且有受管视频时需额外确认并提交 confirmed_videos，数量或版本冲突返回 409。设置持久化到 application_settings，覆盖启动解析地址，通过路由快照更新同步和播放。未设置时沿用启动配置，单文件模板默认为容器内地址 `http://vane:19798`。跨网络部署务必先保存 NAS IP。
 

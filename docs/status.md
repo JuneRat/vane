@@ -1,13 +1,13 @@
 # 项目状态
 
-更新于 2026-12-17。`0.5.0-beta.4` 已发布 [GHCR 双架构候选镜像 `4692419`](validation/nas-postgres.md#nas-候选-4692419)，尚未打版本标签。上一个版本 Beta 3 已发布 [GHCR 双架构候选镜像并完成升级复验](validation/nas-single-image.md#beta-3-ghcr-候选发布与升级复验)，尚未发布版本标签。新架构已完成本地切换，正常业务已获[用户人工验收](manual-acceptance.md#2026-12-12-人工验收反馈)。性能优化暂缓。
+更新于 2026-12-18。`0.5.0-beta.4` 已发布 [GHCR 双架构候选镜像 `511237a`](validation/nas-postgres.md#nas-候选-511237a)，尚未打版本标签。上一个版本 Beta 3 已发布 [GHCR 双架构候选镜像并完成升级复验](validation/nas-single-image.md#beta-3-ghcr-候选发布与升级复验)，尚未发布版本标签。新架构已完成本地切换，正常业务已获[用户人工验收](manual-acceptance.md#2026-12-12-人工验收反馈)。性能优化暂缓。
 
 ## 当前工作
 
 | 范围 | 当前依据 |
 | --- | --- |
-| 产品收口 | [管理员手册](administrator.md)和[术语表](terminology.md)按当前源码入口组织安装、授权、同步目录、媒体服务器、首播和排障。五批控制台改造均已完成本地实现，覆盖登录恢复、导航反馈、安装到首播、整理入库追踪、诊断恢复与刷新。Web 121 项回归及隔离 PostgreSQL 18 真实后端浏览器回归通过，发布与通知验收见[独立记录](validation/release-notification-2026-12-17.md)。网盘与媒体服务使用模拟，候选镜像已更新至 `4692419`，本机 Webhook 已验证，外部通知渠道、真实 NAS 挂载、客户端直放和转码回源待测。 |
-| 源码 | NAS 已将迁移整合进 [应用启动流程](database.md#部署与数据库身份)，已发布的 `4692419` 仍使用单独迁移服务。Vane 镜像不含 PostgreSQL。默认 Compose 启动独立 PG，也可[使用已有实例](nas-install.md#使用已有-postgresql)。保留 [STRM 解析端口配置](nas-install.md)、[媒体服务器连接与绑定](media-integration.md#连接检查)、[首页首扫与刷库诊断](playback-diagnostics.md#首页首次扫描与刷库)及[收件箱目录对比](inbox-organizer.md#从规则到人工核对)。尚未切换现有实例 |
+| 产品收口 | [管理员手册](administrator.md)和[术语表](terminology.md)按当前源码入口组织安装、授权、同步目录、媒体服务器、首播和排障。五批控制台改造均已完成本地实现，覆盖登录恢复、导航反馈、安装到首播、整理入库追踪、诊断恢复与刷新。Web 121 项回归及隔离 PostgreSQL 18 真实后端浏览器回归通过，发布与通知验收见[独立记录](validation/release-notification-2026-12-17.md)。网盘与媒体服务使用模拟，候选镜像已更新至 `511237a`，本机 Webhook 已验证，外部通知渠道、真实 NAS 挂载、客户端直放和转码回源待测。 |
+| 源码 | NAS 已将迁移整合进 [应用启动流程](database.md#部署与数据库身份)，默认只启动 `postgres` 和 `vane`。Vane 镜像不含 PostgreSQL。默认 Compose 启动独立 PG，也可[使用已有实例](nas-install.md#使用已有-postgresql)。保留 [STRM 解析端口配置](nas-install.md)、[媒体服务器连接与绑定](media-integration.md#连接检查)、[首页首扫与刷库诊断](playback-diagnostics.md#首页首次扫描与刷库)及[收件箱目录对比](inbox-organizer.md#从规则到人工核对)。尚未切换现有实例 |
 | 最近记录的本地运行实例 | [AI 兼容修复 `09b7069`](validation/organizer-ai-compatibility-2026-12-12.md)，切换时保留 17 条媒体登记和 17 个文件 |
 | 最近记录的公开版本 | [v0.4.0-rc.8](history/releases/release-0.4.0-rc.8.md)，旧安装和升级指南仅适用于对应版本 |
 | 数据兼容性 | PostgreSQL 18，基线 `2026121201`。使用新项目和空库，不提供旧单容器或 0.4 数据升级。恢复要求 [format 3 成套备份](paired-backup.md) |
