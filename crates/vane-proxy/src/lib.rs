@@ -46,7 +46,7 @@ pub struct ProxyConfig {
     /// Every base recognised as Vane-managed in upstream `MediaSources` paths:
     /// the canonical `internal_base` first, then its aliases.
     pub internal_bases: Vec<vane_core::strm::InternalBase>,
-    /// TTL of the `(server, item, source) → /p/` mapping cache (10 min).
+    /// TTL of media mappings and shared playback hints (10 min).
     pub mapping_ttl: std::time::Duration,
     /// TTL of the per-user-token authorization cache (30–60 s).
     pub auth_ttl: std::time::Duration,
@@ -102,15 +102,11 @@ pub struct ProxyState {
     /// Playback link source (implemented in `vane-server`).
     pub resolver: Arc<dyn LinkResolver>,
     upstream: upstream::UpstreamClient,
-    /// Key `(media_server_id, blake3(token)[..16], item_id)` → authorized and
-    /// inferred task (`None` = authorized, task not inferable).
+    /// Per-user permission and sources from the same item lookup.
     auth_cache: Cache<auth::AuthKey, Arc<tokio::sync::Mutex<auth::Authorization>>>,
     user_cache: Cache<auth::AuthKey, String>,
-    /// Key `(media_server_id, item_id, media_source_id)` → managed `/p/`
-    /// source. `None` values are negative entries ("this source is a local
-    /// file / foreign .strm") so such items do not re-query the oracle on
-    /// every Range request.
-    mapping_cache: Cache<mapping::MappingKey, Option<mapping::ManagedSource>>,
+    /// Shared hints affect scheduling only. Never use them for link selection.
+    playback_hints: Cache<mapping::MappingKey, vane_core::ids::PlayKey>,
     /// `play_key`s recently seen in playback on `:8097`; drives the P0/P2
     /// class hint for `:19798` lookups (§5.3).
     playback: ActivePlaybackWindow,
@@ -150,7 +146,7 @@ impl ProxyState {
             // The grant itself has a fixed TTL independent of reads.
             .time_to_idle(cfg.auth_ttl.max(std::time::Duration::from_secs(60)))
             .build();
-        let mapping_cache = Cache::builder()
+        let playback_hints = Cache::builder()
             .max_capacity(50_000)
             .time_to_live(cfg.mapping_ttl)
             .build();
@@ -170,7 +166,7 @@ impl ProxyState {
             upstream,
             auth_cache,
             user_cache,
-            mapping_cache,
+            playback_hints,
             playback,
             usage: usage::Usage::default(),
         })
@@ -201,7 +197,7 @@ impl ProxyState {
         });
         self.auth_cache.invalidate_all();
         self.user_cache.invalidate_all();
-        self.mapping_cache.invalidate_all();
+        self.playback_hints.invalidate_all();
     }
 
     /// Swap the routing table (Admin API write or `SIGHUP`).
@@ -235,7 +231,7 @@ impl ProxyState {
         }
         self.auth_cache.invalidate_all();
         self.user_cache.invalidate_all();
-        self.mapping_cache.invalidate_all();
+        self.playback_hints.invalidate_all();
         self.routes_changed.send_replace(());
         true
     }
@@ -282,7 +278,7 @@ impl ProxyState {
         self.usage.retain(&servers);
         self.auth_cache.invalidate_all();
         self.user_cache.invalidate_all();
-        self.mapping_cache.invalidate_all();
+        self.playback_hints.invalidate_all();
         self.routes_changed.send_replace(());
         true
     }
@@ -308,17 +304,11 @@ impl ProxyState {
             .lock()
             .await
             .current(self.cfg().auth_ttl)
-            .flatten()
+            .and_then(|item| item.task)
     }
 
     pub(crate) fn user_cache(&self) -> &Cache<auth::AuthKey, String> {
         &self.user_cache
-    }
-
-    pub(crate) fn mapping_cache(
-        &self,
-    ) -> &Cache<mapping::MappingKey, Option<mapping::ManagedSource>> {
-        &self.mapping_cache
     }
 
     /// Router for the `:19798` resolver entry point.

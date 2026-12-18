@@ -1,17 +1,20 @@
-//! PlaybackInfo side-cache (architecture.md §3.3): before adapting Jellyfin's
-//! client-facing protocol, the proxy remembers, per media server, how
-//! `(item_id, media_source_id)` maps onto a Vane-managed `/p/…` URL. The cache
-//! holds **paths only** — it never substitutes for the Layer-2 authorization.
-//!
-//! Entries are `Option<ManagedSource>`: a `None` value is a negative entry
-//! ("this source is a local file / foreign URL"), written by the oracle so such
-//! items pass through without re-querying it on every Range request.
+//! Only the requesting user's permission response selects direct-play sources.
+//! Shared playback hints are used solely to prioritise transcodes.
+
+use std::collections::HashMap;
 
 use vane_core::{
     enums::DriverKind,
     ids::{Ext, MediaServerId, PlayKey, TaskId},
     strm::{self, InternalBase},
 };
+
+/// One immutable oracle result. Missing IDs are unknown, while listed
+/// local / foreign paths are known origins and may be passed through.
+pub(crate) struct AuthorizedItem {
+    pub task: Option<TaskId>,
+    pub sources: HashMap<Option<String>, Option<ManagedSource>>,
+}
 
 /// Mapping cache key.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

@@ -15,10 +15,13 @@
 //! `PlaybackInfo` and the stream endpoints do not check on either dialect
 //! and must never be used for authorization.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
+use crate::mapping::AuthorizedItem;
 use http::request::Parts;
-use vane_core::ids::TaskId;
 use vane_core::{ids::MediaServerId, secret::SecretString};
 
 /// One bounded cache entry per route, token and item. Serialise only the
@@ -27,14 +30,15 @@ use vane_core::{ids::MediaServerId, secret::SecretString};
 pub(crate) struct Authorization {
     issued: u64,
     applied: u64,
-    grant: Option<(Instant, Option<TaskId>)>,
+    grant: Option<(Instant, Arc<AuthorizedItem>)>,
 }
 
 impl Authorization {
-    pub fn current(&self, ttl: Duration) -> Option<Option<TaskId>> {
+    pub fn current(&self, ttl: Duration) -> Option<Arc<AuthorizedItem>> {
         self.grant
+            .as_ref()
             .filter(|(at, _)| at.elapsed() < ttl)
-            .map(|(_, task)| task)
+            .map(|(_, item)| Arc::clone(item))
     }
 
     pub fn begin(&mut self) -> u64 {
@@ -42,12 +46,12 @@ impl Authorization {
         self.issued
     }
 
-    pub fn apply(&mut self, ticket: u64, grant: Option<Option<TaskId>>) -> bool {
+    pub fn apply(&mut self, ticket: u64, grant: Option<Arc<AuthorizedItem>>) -> bool {
         if ticket <= self.applied {
             return false;
         }
         self.applied = ticket;
-        self.grant = grant.map(|task| (Instant::now(), task));
+        self.grant = grant.map(|item| (Instant::now(), item));
         true
     }
 }

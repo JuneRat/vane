@@ -38,7 +38,7 @@ use crate::{
     ClientIp, LocalPort, MediaServerRoute, ResolveError, ResolveRequest, SharedState,
     access::{self, Action, note},
     auth::{AuthKey, extract_client_token},
-    mapping::{ManagedSource, MappingKey, extract_managed},
+    mapping::{AuthorizedItem, ManagedSource, MappingKey, extract_managed},
     redirect::validate_location,
 };
 
@@ -326,16 +326,19 @@ fn stream_item(path: &str) -> Option<&str> {
 }
 
 /// Refresh a `:8097` item's play_key in the active-playback window when the
-/// mapping cache knows a managed default source for it.
+/// media server previously reported a managed source for it.
 async fn record_item(state: &SharedState, server: &Arc<MediaServerRoute>, item: &str) {
-    let key = MappingKey {
+    if let Some(key) = state.playback_hints.get(&hint_key(server, item)).await {
+        state.playback().record(&key);
+    }
+}
+
+fn hint_key(server: &MediaServerRoute, item: &str) -> MappingKey {
+    MappingKey {
         routing: server.cache_namespace(),
         server: server.id,
         item: item.to_owned(),
         source: None,
-    };
-    if let Some(Some(m)) = state.mapping_cache().get(&key).await {
-        state.playback().record(&m.play_key);
     }
 }
 
@@ -410,39 +413,18 @@ async fn passthrough(
                 .and_then(serde_json::Value::as_array_mut)
         {
             let mut changed = false;
+            let mut hint = None;
             for s in sources {
                 let Some(path) = s.get("Path").and_then(serde_json::Value::as_str) else {
                     continue;
                 };
-                let Some((driver, play_key, ext)) = extract_managed(&cfg.internal_bases, path)
-                else {
+                let Some((_, play_key, _)) = extract_managed(&cfg.internal_bases, path) else {
                     continue;
                 };
                 // The client asked how to play this item: mark it active so a
                 // transcode that follows on :19798 is promoted to P0.
                 state.playback().record(&play_key);
-                let key = MappingKey {
-                    routing: server.cache_namespace(),
-                    server: server.id,
-                    item: item.clone(),
-                    source: s
-                        .get("Id")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_owned),
-                };
-                state
-                    .mapping_cache()
-                    .insert(
-                        key,
-                        Some(ManagedSource {
-                            driver,
-                            play_key,
-                            ext,
-                            task: None,
-                            raw_url: path.to_owned(),
-                        }),
-                    )
-                    .await;
+                hint.get_or_insert(play_key);
                 // Jellyfin Web directly opens an Http source's Path, even
                 // when it names a Docker-only resolver. File protocol makes
                 // it construct /Videos/{id}/stream with Static=true, the
@@ -457,6 +439,12 @@ async fn passthrough(
                     s["Protocol"] = serde_json::Value::String("File".to_owned());
                     changed = true;
                 }
+            }
+            if let Some(key) = hint {
+                state
+                    .playback_hints
+                    .insert(hint_key(server, &item), key)
+                    .await;
             }
             if changed {
                 resp.2 = match serde_json::to_vec(&v) {
@@ -583,31 +571,26 @@ async fn intercept(
         .auth_cache
         .get_with(auth_key.clone(), async { Arc::default() })
         .await;
-    let mut inferred_task = slot.lock().await.current(state.cfg().auth_ttl);
-    let key = MappingKey {
-        routing: server.cache_namespace(),
-        server: server.id,
-        item: item.clone(),
-        source: source_id.clone(),
-    };
-    let mut managed: Option<Option<ManagedSource>> = state.mapping_cache().get(&key).await;
-    if inferred_task.is_none() || managed.is_none() {
-        // Authorization unknown, or the mapping for this (item, source) expired
-        // / was never seen: consult the oracle with the client's token. A
-        // managed item must never degrade to NAS relay just because the
-        // mapping cache forgot it.
+    let cfg = state.cfg();
+    let cached = slot.lock().await.current(cfg.auth_ttl.min(cfg.mapping_ttl));
+    let grant = if let Some(grant) = cached
+        .as_ref()
+        .filter(|g| g.sources.contains_key(&source_id))
+    {
+        Arc::clone(grant)
+    } else {
         let ticket = slot.lock().await.begin();
         let result = oracle_lookup(&state, server, &item, &token_header).await;
         let mut decision = slot.lock().await;
         match result {
             Ok(lookup) => {
-                let task = infer_task(server, &lookup);
+                let grant = Arc::new(authorized_item(&cfg, server, &lookup));
                 if !state
                     .auth_cache
                     .get(&auth_key)
                     .await
                     .is_some_and(|entry| Arc::ptr_eq(&entry, &slot))
-                    || !decision.apply(ticket, Some(task))
+                    || !decision.apply(ticket, Some(Arc::clone(&grant)))
                 {
                     return note(
                         plain(StatusCode::FORBIDDEN, "superseded permission lookup"),
@@ -616,8 +599,16 @@ async fn intercept(
                         None,
                     );
                 }
-                inferred_task = Some(task);
-                remember_lookup(&state, server, &item, &lookup, inferred_task.flatten()).await;
+                let key = hint_key(server, &item);
+                if let Some(Some(source)) = grant.sources.get(&None) {
+                    state
+                        .playback_hints
+                        .insert(key, source.play_key.clone())
+                        .await;
+                } else {
+                    state.playback_hints.invalidate(&key).await;
+                }
+                grant
             }
             Err(resp) => {
                 if resp.status().is_client_error() {
@@ -627,25 +618,28 @@ async fn intercept(
                     *resp,
                     Action::Reject,
                     "authorization_lookup",
-                    inferred_task.flatten(),
+                    cached.and_then(|grant| grant.task),
                 );
             }
         }
-        if managed.is_none() {
-            managed = state.mapping_cache().get(&key).await;
-        }
-    }
-    let Some(m) = managed.flatten() else {
-        // Not a Vane-managed source: a local file version, a foreign .strm, or
-        // a source id the media server did not list. Pass through.
+    };
+    let Some(source) = grant.sources.get(&source_id) else {
+        return note(
+            plain(StatusCode::NOT_FOUND, "media source unavailable"),
+            Action::Reject,
+            "unknown_source",
+            grant.task,
+        );
+    };
+    let Some(m) = source else {
         return note(
             passthrough(&state, server, parts, body).await,
             Action::Origin,
             "unmanaged_source",
-            inferred_task.flatten(),
+            grant.task,
         );
     };
-    let allowed: HashSet<TaskId> = match inferred_task.flatten() {
+    let allowed: HashSet<TaskId> = match grant.task {
         Some(t) if server.allowed_tasks.contains(&t) => HashSet::from([t]),
         Some(_) => {
             return note(
@@ -897,20 +891,14 @@ fn infer_task(server: &MediaServerRoute, lookup: &ItemLookup) -> Option<TaskId> 
     host_path.as_deref().and_then(|h| server.infer_task(h))
 }
 
-/// Feed the mapping cache from an oracle response.
-/// Every listed source gets an entry — positive when its path is Vane-managed,
-/// **negative** when it is a local file / foreign URL — and the `None` source
-/// key holds the first managed source (or a negative marker) for clients that
-/// omit `MediaSourceId`. Negative entries stop local items from re-querying
-/// the oracle on every Range request.
-async fn remember_lookup(
-    state: &SharedState,
-    server: &Arc<MediaServerRoute>,
-    item: &str,
+/// Replace all versions together, including explicit local versions.
+fn authorized_item(
+    cfg: &crate::ProxyConfig,
+    server: &MediaServerRoute,
     lookup: &ItemLookup,
-    task: Option<TaskId>,
-) {
-    let cfg = state.cfg();
+) -> AuthorizedItem {
+    let task = infer_task(server, lookup);
+    let mut sources = std::collections::HashMap::new();
     let mut first: Option<ManagedSource> = None;
     for src in lookup.sources() {
         let Some(path) = src.path() else {
@@ -926,35 +914,14 @@ async fn remember_lookup(
             }
         });
         if let Some(id) = src.id() {
-            state
-                .mapping_cache()
-                .insert(
-                    MappingKey {
-                        routing: server.cache_namespace(),
-                        server: server.id,
-                        item: item.to_owned(),
-                        source: Some(id.to_owned()),
-                    },
-                    managed.clone(),
-                )
-                .await;
+            sources.insert(Some(id.to_owned()), managed.clone());
         }
         if first.is_none() {
             first = managed;
         }
     }
-    state
-        .mapping_cache()
-        .insert(
-            MappingKey {
-                routing: server.cache_namespace(),
-                server: server.id,
-                item: item.to_owned(),
-                source: None,
-            },
-            first,
-        )
-        .await;
+    sources.insert(None, first);
+    AuthorizedItem { task, sources }
 }
 
 fn cors_preflight(headers: &HeaderMap) -> Response {

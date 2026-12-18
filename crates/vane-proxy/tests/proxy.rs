@@ -1723,3 +1723,164 @@ async fn late_permission_success_cannot_restore_a_revoked_grant() {
     assert!(resolver.calls().await.is_empty());
     assert_eq!(hits(&up, "/emby/Items").await, 3);
 }
+
+#[tokio::test]
+async fn refreshed_grant_replaces_default_and_explicit_sources_together() {
+    let explicit = "/Videos/42/stream?Static=true&MediaSourceId=ms1";
+    for requested in [DEFAULT_STREAM, explicit] {
+        let up = MockServer::start().await;
+        let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+        let resolver = Arc::new(RecordingResolver::new());
+        resolver.link("key1", "https://cdn.example/one");
+        resolver.link("key2", "https://cdn.example/two");
+        let app = state(
+            vane_proxy::ProxyConfig {
+                auth_ttl: Duration::from_millis(80),
+                ..config()
+            },
+            servers,
+            resolver.clone(),
+        )
+        .proxy_router(8097);
+        for source in [MANAGED, MANAGED_B] {
+            Mock::given(path("/emby/Items"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(oracle_json("/media/movie.strm", source)),
+                )
+                .up_to_n_times(1)
+                .mount(&up)
+                .await;
+        }
+        let mut removed = oracle_json("/media/movie.strm", MANAGED);
+        removed["Items"][0]["MediaSources"][0]["Id"] = "ms-new".into();
+        Mock::given(path("/emby/Items"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(removed))
+            .mount(&up)
+            .await;
+        assert_eq!(play_status(&app, requested, GOOD).await, StatusCode::FOUND);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        for uri in [requested, DEFAULT_STREAM, explicit] {
+            assert_eq!(play_status(&app, uri, GOOD).await, StatusCode::FOUND);
+        }
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        for _ in 0..2 {
+            assert_eq!(
+                play_status(&app, explicit, GOOD).await,
+                StatusCode::NOT_FOUND
+            );
+        }
+        assert_eq!(hits(&up, "/Videos/42/stream").await, 0);
+        assert_eq!(
+            resolver
+                .calls()
+                .await
+                .iter()
+                .map(|c| c.play_key.as_str())
+                .collect::<Vec<_>>(),
+            ["key1", "key2", "key2", "key2"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn playback_hints_and_other_users_never_replace_authorized_sources() {
+    let up = MockServer::start().await;
+    let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.link("key1", "https://cdn.example/one");
+    resolver.link("key2", "https://cdn.example/two");
+    let app = state(config(), servers, resolver.clone()).proxy_router(8097);
+    for (token, source) in [(GOOD, MANAGED), ("other", MANAGED_B)] {
+        Mock::given(path("/emby/Items"))
+            .and(header("X-Emby-Token", token))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(oracle_json("/media/movie.strm", source)),
+            )
+            .expect(1)
+            .mount(&up)
+            .await;
+        assert_eq!(
+            play_status(&app, DEFAULT_STREAM, token).await,
+            StatusCode::FOUND
+        );
+    }
+    Mock::given(path("/Items/42/PlaybackInfo"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"MediaSources":[{"Id":"ms1","Path":MANAGED_B}]})),
+        )
+        .mount(&up)
+        .await;
+    assert_eq!(
+        play_status(&app, "/Items/42/PlaybackInfo", GOOD).await,
+        StatusCode::OK
+    );
+    for token in [GOOD, "other"] {
+        for uri in [
+            DEFAULT_STREAM,
+            "/Videos/42/stream?Static=true&MediaSourceId=ms1",
+        ] {
+            assert_eq!(play_status(&app, uri, token).await, StatusCode::FOUND);
+        }
+    }
+    assert_eq!(
+        resolver
+            .calls()
+            .await
+            .iter()
+            .map(|c| c.play_key.as_str())
+            .collect::<Vec<_>>(),
+        ["key1", "key2", "key1", "key1", "key2", "key2"]
+    );
+}
+
+#[tokio::test]
+async fn older_lookup_cannot_replace_a_newer_source_snapshot() {
+    let up = MockServer::start().await;
+    let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.link("key1", "https://cdn.example/one");
+    resolver.link("key2", "https://cdn.example/two");
+    let app = state(config(), servers, resolver.clone()).proxy_router(8097);
+    for (source, delay) in [(MANAGED, 250), (MANAGED_B, 0)] {
+        Mock::given(path("/emby/Items"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(oracle_json("/media/movie.strm", source))
+                    .set_delay(Duration::from_millis(delay)),
+            )
+            .up_to_n_times(1)
+            .mount(&up)
+            .await;
+    }
+    let old = tokio::spawn(
+        app.clone()
+            .oneshot(stream(DEFAULT_STREAM, Some(GOOD), "UA")),
+    );
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while hits(&up, "/emby/Items").await == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        play_status(&app, DEFAULT_STREAM, GOOD).await,
+        StatusCode::FOUND
+    );
+    assert_eq!(old.await.unwrap().unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        play_status(&app, DEFAULT_STREAM, GOOD).await,
+        StatusCode::FOUND
+    );
+    assert_eq!(
+        resolver
+            .calls()
+            .await
+            .iter()
+            .map(|c| c.play_key.as_str())
+            .collect::<Vec<_>>(),
+        ["key2", "key2"]
+    );
+}
