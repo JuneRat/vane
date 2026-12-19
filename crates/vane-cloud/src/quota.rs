@@ -1139,20 +1139,6 @@ impl QuotaGovernor {
         }
     }
 
-    /// Release a half-open probe without claiming success or another 429.
-    /// Used for inconclusive responses and cancelled approval requests.
-    pub fn on_inconclusive(&self, account: AccountId, domain: Domain) {
-        if let Some(a) = self.lock().get_mut(&account) {
-            let breaker = match domain {
-                Domain::Sync => &mut a.sync,
-                Domain::Playback => &mut a.playback,
-            };
-            if breaker.state == BreakerState::HalfOpen {
-                breaker.probe_inflight = false;
-            }
-        }
-    }
-
     /// Report an upstream `429`. A playback `429` opens `Playback` **and**
     /// trips `Sync` (§5.2: playback throttling pauses background sync); a
     /// sync `429` touches `Sync` only — a scan being throttled never takes
@@ -2161,6 +2147,37 @@ mod tests {
             "actual half-open probe is exclusive"
         );
     }
+    #[tokio::test]
+    async fn cancelled_old_probe_cannot_release_the_next_incidents_probe() {
+        let clock = ManualClock::shared();
+        let governor = Arc::new(QuotaGovernor::new(clock.clone()));
+        let account = acct();
+        governor.configure(account, short_cooldowns(1_000, 1_000));
+        let next_probe = || async {
+            governor.on_rate_limited(account, Domain::Sync);
+            clock.advance(Duration::from_secs(1));
+            governor
+                .acquire_owned(account, Channel::List, QuotaClass::Incremental)
+                .await
+                .unwrap()
+        };
+        let old = next_probe().await;
+        let current = next_probe().await;
+        // Let the QPS bucket refill so only the probe can block admission.
+        clock.advance(Duration::from_secs(2));
+        drop(old);
+        assert_eq!(
+            governor.try_acquire(account, Channel::List, QuotaClass::Incremental),
+            Err(Refusal::RetryAt(HALF_OPEN_RETRY))
+        );
+        drop(current);
+        assert!(
+            governor
+                .try_acquire(account, Channel::List, QuotaClass::Incremental)
+                .is_ok()
+        );
+    }
+
     #[tokio::test]
     async fn older_admission_cannot_close_or_release_a_newer_probe() {
         let clock = ManualClock::shared();
