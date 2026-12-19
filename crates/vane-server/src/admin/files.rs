@@ -141,14 +141,16 @@ pub(super) async fn detail(
                 };
                 output = file_out(&file);
                 version = file.row_version();
-                let root = task.local_root().as_str().to_owned();
+                let root = app
+                    .engine
+                    .open_task_root(task.id(), task.local_root().as_str())
+                    .await;
                 let policy = app.engine.policy();
                 let (inspected, guard) = tokio::task::spawn_blocking(move || {
                     let _permit = permit;
-                    let result = vane_library_adapter::RootDir::open(&root)
-                        .map_or(LocalFileState::Unavailable, |root| {
-                            inspect_local(&root, &file, &policy)
-                        });
+                    let result = root.map_or(LocalFileState::Unavailable, |root| {
+                        inspect_local(&root, &file, &policy)
+                    });
                     (result, guard)
                 })
                 .await

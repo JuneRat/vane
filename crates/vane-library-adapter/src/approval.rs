@@ -304,7 +304,9 @@ impl LibraryRuntime {
             governor: Arc::clone(&self.governor),
             account_id: task.account_id(),
         };
-        let root = self.open_root(task.local_root().as_str()).await?;
+        let root = self
+            .open_task_root(task.id(), task.local_root().as_str())
+            .await?;
         let mut executable = Vec::new();
         for (p, file) in verified {
             if report.aborted.is_some() {

@@ -338,18 +338,32 @@ impl LibraryRuntime {
             if current.retired_at().is_some() || current.local_root().as_str() != expected_root {
                 return Ok(OutputProbe::Changed);
             }
+            let Some(expected_identity) =
+                vane_db::repos::sync_tasks::root_identity(&self.pool, id, expected_root).await?
+            else {
+                return Ok(OutputProbe::Changed);
+            };
             let path = current.local_root().as_str().to_owned();
             Ok(self
                 .blocking_fs
-                .run(move || Ok(fsops::probe_root(&path)))
+                .run(move || Ok(fsops::probe_root(&path, expected_identity)))
                 .await
                 .unwrap_or_else(|_| OutputProbe::failed(ProbeStep::Worker)))
         })
         .await
     }
 
-    /// Open a task root on the bounded blocking filesystem worker.
-    pub async fn open_root(&self, path: &str) -> Result<RootDir> {
+    /// Check both the opened directory and its current name against the
+    /// admitted identity. Never fall back to observing an unknown root.
+    pub async fn open_task_root(&self, id: TaskId, path: &str) -> Result<RootDir> {
+        let conflict = || {
+            AdapterError::LocalOwnershipConflict(format!(
+                "sync task {id} needs local root verification"
+            ))
+        };
+        let expected = vane_db::repos::sync_tasks::root_identity(&self.pool, id, path)
+            .await?
+            .ok_or_else(conflict)?;
         let path = path.to_owned();
         let diagnostic_path = path.clone();
         #[cfg(feature = "test-hooks")]
@@ -361,10 +375,11 @@ impl LibraryRuntime {
                 if let Some(hook) = hook {
                     hook(&path);
                 }
-                Ok(root)
+                Ok(root.ensure_identity(expected).ok().map(|()| root))
             })
             .await
-            .map_err(|error| AdapterError::LocalRootUnavailable(diagnostic_path, error))
+            .map_err(|error| AdapterError::LocalRootUnavailable(diagnostic_path, error))?
+            .ok_or_else(conflict)
     }
 
     /// Read a no-follow root identity and recheck its configured name on one

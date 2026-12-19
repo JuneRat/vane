@@ -1086,6 +1086,9 @@ async fn concurrent_task_root_registration_is_serialized_for_create_and_patch() 
     let account = fx.insert_account("root-race").await;
     let root = fx.root();
 
+    for name in ["create-race/nested", "remote-race-one", "remote-race-two", "patch-one", "patch-two", "patch-race/nested"] {
+        std::fs::create_dir_all(format!("{root}/{name}")).unwrap();
+    }
     let make_create = |local: String, remote: String| {
         let app = Arc::clone(&app);
         async move {

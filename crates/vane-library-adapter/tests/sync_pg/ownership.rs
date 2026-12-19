@@ -286,3 +286,94 @@ async fn current_ownership_checks_orphan_move_source_before_recovery() {
         assert_eq!(row.local_rel_path(), Some("A.strm"));
     }
 }
+
+#[tokio::test]
+#[ignore]
+async fn unknown_or_replaced_root_cannot_receive_files_or_refreshes() {
+    use vane_library_adapter::{AdapterError, BlockingFs, fsops::OutputProbe};
+    for scenario in ["unknown", "before", "after"] {
+        let Some((_, _, task, driver, _, mut engine, root)) = setup().await else {
+            return;
+        };
+        driver.root(vec![file("101", "Movie.mkv", 700 * MB, "movie", None)]);
+        let path = root.path().to_owned();
+        let holding = tempfile::tempdir().unwrap();
+        let original = holding.path().join("retained");
+        let swap = move |name: &str| {
+            fs::rename(name, &original).unwrap();
+            fs::create_dir(name).unwrap();
+        };
+        match scenario {
+            "unknown" => {
+                sqlx::query(
+                    "UPDATE sync_tasks SET local_root_dev=NULL, local_root_ino=NULL WHERE id=$1",
+                )
+                .bind(task.id().as_uuid())
+                .execute(&engine.pool)
+                .await
+                .unwrap();
+            }
+            "before" => swap(task.local_root().as_str()),
+            _ => engine.blocking_fs = BlockingFs::new(1).on_root_open(swap),
+        }
+        assert!(
+            matches!(
+                engine
+                    .run_scoped_full(task.id(), "", RunOptions::default())
+                    .await,
+                Err(AdapterError::LocalOwnershipConflict(_))
+            ),
+            "{scenario}"
+        );
+        assert_ne!(
+            engine
+                .probe_output(task.id(), task.local_root().as_str())
+                .await
+                .unwrap(),
+            OutputProbe::Passed
+        );
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 0);
+        if scenario != "unknown" {
+            assert_eq!(
+                fs::read_dir(holding.path().join("retained"))
+                    .unwrap()
+                    .count(),
+                0
+            );
+        }
+        let facts:(i64,i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM media_files WHERE task_id=$1),(SELECT count(*) FROM media_refresh_intents WHERE task_id=$1),(SELECT count(*) FROM sync_runs WHERE task_id=$1 AND status='COMPLETED')")
+            .bind(task.id().as_uuid()).fetch_one(&engine.pool).await.unwrap();
+        assert_eq!(facts, (0, 0, 0));
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn replaced_output_is_isolated_from_healthy_siblings() {
+    let Some((_, account, source, driver, _, engine, root)) = setup().await else {
+        return;
+    };
+    driver.root(vec![file("101", "Movie.mkv", 700 * MB, "movie", None)]);
+    let work = tempfile::tempdir().unwrap();
+    let bad = work.path().join("bad");
+    let good = work.path().join("good");
+    for path in [&bad, &good] {
+        fs::create_dir(path).unwrap();
+    }
+    let target = task(&account, bad.to_str().unwrap());
+    let sibling = task(&account, good.to_str().unwrap());
+    for output in [&target, &sibling] {
+        insert_registered(&engine.pool, output, Some(source.id().as_uuid())).await;
+    }
+    let retained = work.path().join("retained");
+    fs::rename(&bad, &retained).unwrap();
+    fs::create_dir(&bad).unwrap();
+    assert_eq!(run(&engine, &source).await.status, SyncRunStatus::Completed);
+    assert!(root.path().join("Movie.strm").is_file());
+    assert!(good.join("Movie.strm").is_file());
+    assert_eq!(fs::read_dir(&bad).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&retained).unwrap().count(), 0);
+    let status:(String,i64,i64) = sqlx::query_as("SELECT status,(SELECT count(*) FROM media_files WHERE task_id=$1),(SELECT count(*) FROM media_refresh_intents WHERE task_id=$1) FROM sync_runs WHERE task_id=$1")
+        .bind(target.id().as_uuid()).fetch_one(&engine.pool).await.unwrap();
+    assert_eq!(status, ("ABORTED_ERROR".into(), 0, 0));
+}

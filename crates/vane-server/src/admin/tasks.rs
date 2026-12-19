@@ -168,33 +168,63 @@ pub(super) struct SyncTaskPatch {
     pub(super) fields: SyncTaskFields,
 }
 
-// Resolve cloud ancestry before opening the transaction. Keep the registry
-// locked from the local recheck through the caller's insert or update.
+async fn observe_task_roots(
+    app: &App,
+    task: &SyncTask,
+    exclude: Option<TaskId>,
+    registered: &[sync_tasks::RegisteredRoot],
+) -> ApiResult<sync_tasks::RootIdentity> {
+    let unavailable = || ApiError::conflict("本地根不可用或身份已变化，请检查挂载并核验恢复状态");
+    let path = task.local_root().as_str();
+    let candidate = app
+        .engine
+        .observe_root_identity(path)
+        .await
+        .map_err(|_| unavailable())?;
+    for owner in registered {
+        if Some(owner.id) == exclude.map(|id| id.as_uuid()) {
+            // A remote-only edit (including a normalized equivalent local path)
+            // must never acknowledge a replacement mount.
+            if owner.path == path && owner.identity != Some(candidate) {
+                return Err(unavailable());
+            }
+            continue;
+        }
+        let expected = owner.identity.ok_or_else(unavailable)?;
+        if expected == candidate {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "root_overlap",
+                "输出目录与已有任务指向同一物理目录",
+            ));
+        }
+        if app.engine.observe_root_identity(&owner.path).await.ok() != Some(expected) {
+            return Err(unavailable());
+        }
+    }
+    if app.engine.observe_root_identity(path).await.ok() != Some(candidate) {
+        return Err(unavailable());
+    }
+    Ok(candidate)
+}
+
+// Keep external observations outside the transaction. Defer reporting an
+// unavailable directory until after checking explicit ownership conflicts.
 async fn lock_task_roots(
     app: &App,
-    params: &SyncTaskParams,
+    task: &SyncTask,
     exclude: Option<TaskId>,
     source: Option<Uuid>,
-) -> ApiResult<sqlx::Transaction<'static, sqlx::Postgres>> {
-    let account = params.account_id.as_uuid();
-    // Observe mounts outside the ownership transaction. Compare the snapshot
-    // again under the roots lock so a concurrent insert cannot evade the check.
-    let observed = if source.is_some() {
-        let paths = sync_tasks::local_roots(&app.pool).await?;
-        let identity = app
-            .engine
-            .observe_root_identity(params.local_root.as_str())
+) -> ApiResult<(
+    sqlx::Transaction<'static, sqlx::Postgres>,
+    sync_tasks::RootIdentity,
+)> {
+    let account = task.account_id().as_uuid();
+    let check = super::organizer::check_task(app, account, task.remote_root_id().as_str()).await?;
+    let registered =
+        sync_tasks::roots_with_identities(&mut *app.pool.acquire().await.map_err(DbError::from)?)
             .await?;
-        for path in &paths {
-            if app.engine.observe_root_identity(path).await.ok() == Some(identity) {
-                return Err(ApiError::conflict("输出目录与已有任务指向同一挂载目录"));
-            }
-        }
-        Some(paths)
-    } else {
-        None
-    };
-    let check = super::organizer::check_task(app, account, params.remote_root_id.as_str()).await?;
+    let candidate = observe_task_roots(app, task, exclude, &registered).await;
     let mut tx = app.pool.begin().await.map_err(DbError::from)?;
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
         .bind(lock_key(LockDomain::SyncRoots, Uuid::nil()))
@@ -206,7 +236,7 @@ async fn lock_task_roots(
     // are scoped to the account.
     if let Some(id) = source {
         let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sync_tasks WHERE id=$1 AND source_task_id IS NULL AND retired_at IS NULL AND account_id=$2 AND remote_root_id=$3 AND remote_root_path=$4 FOR SHARE)")
-            .bind(id).bind(account).bind(params.remote_root_id.as_str()).bind(params.remote_root_path.as_str()).fetch_one(&mut *tx).await.map_err(DbError::from)?;
+            .bind(id).bind(account).bind(task.remote_root_id().as_str()).bind(task.remote_root_path().as_str()).fetch_one(&mut *tx).await.map_err(DbError::from)?;
         if !valid {
             return Err(ApiError::conflict(
                 "独立输出必须绑定同一账号、目录 ID 和路径的来源任务",
@@ -217,30 +247,24 @@ async fn lock_task_roots(
         .bind(id.as_uuid()).fetch_one(&mut *tx).await.map_err(DbError::from)?{
         return Err(ApiError::conflict("多目标任务的来源和输出根不可修改"));
     }
-    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT local_root, CASE WHEN account_id = $1 AND COALESCE(source_task_id,id) IS DISTINCT FROM $3 THEN remote_root_path END
-         FROM sync_tasks WHERE id IS DISTINCT FROM $2 ORDER BY local_root",
-    )
-    .bind(account)
-    .bind(exclude.map(|id| id.as_uuid())).bind(source)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(DbError::from)?;
-    if let Some(paths) = observed
-        && paths.iter().ne(rows.iter().map(|(path, _)| path))
-    {
+    if registered != sync_tasks::roots_with_identities(&mut tx).await? {
         return Err(ApiError::conflict("输出目录列表已变化，请刷新后重试"));
     }
-    let roots = rows
+    let roots = registered
         .iter()
-        .map(|(local, _)| normalize_root(local))
+        .filter(|owner| Some(owner.id) != exclude.map(|id| id.as_uuid()))
+        .map(|owner| normalize_root(&owner.path))
         .collect::<Result<Vec<_>, _>>()?;
-    SyncTask::ensure_root_disjoint(&params.local_root, &roots)
+    SyncTask::ensure_root_disjoint(task.local_root(), &roots)
         .map_err(|e| ApiError::new(StatusCode::CONFLICT, "root_overlap", e.to_string()))?;
-    let remote_root_path = params.remote_root_path.as_str();
-    if let Some(other) = rows
+    let remote_roots: Vec<String> = sqlx::query_scalar(
+        "SELECT remote_root_path FROM sync_tasks WHERE account_id = $1 AND id IS DISTINCT FROM $2 AND COALESCE(source_task_id,id) IS DISTINCT FROM $3",
+    )
+    .bind(account).bind(exclude.map(|id| id.as_uuid())).bind(source)
+    .fetch_all(&mut *tx).await.map_err(DbError::from)?;
+    let remote_root_path = task.remote_root_path().as_str();
+    if let Some(other) = remote_roots
         .iter()
-        .filter_map(|(_, remote)| remote.as_deref())
         .filter(|path| remote_overlaps(path, remote_root_path))
         .min()
     {
@@ -250,7 +274,7 @@ async fn lock_task_roots(
             format!("remote root {remote_root_path:?} overlaps existing task root {other:?}"),
         ));
     }
-    Ok(tx)
+    Ok((tx, candidate?))
 }
 
 fn apply_fields(mut params: SyncTaskParams, fields: SyncTaskFields) -> ApiResult<SyncTask> {
@@ -350,12 +374,14 @@ pub(super) async fn tasks_create(
         remote_root_path,
         normalized_root,
     );
-    let mut tx = lock_task_roots(&state.app, &params, None, body.source_task_id).await?;
     let task = apply_fields(params, body.fields)?;
     if body.source_task_id.is_some() && task.incremental_cron_expr().is_some() {
         return Err(ApiError::bad_request("独立输出沿用来源任务调度"));
     }
-    sync_tasks::insert_output(&mut tx, &task, body.source_task_id).await?;
+    let (mut tx, root_identity) =
+        lock_task_roots(&state.app, &task, None, body.source_task_id).await?;
+    sync_tasks::insert_output_with_identity(&mut tx, &task, body.source_task_id, root_identity)
+        .await?;
     tx.commit().await.map_err(DbError::from)?;
     reload_after_save(&state.app).await?;
     Ok((
@@ -452,17 +478,13 @@ pub(super) async fn task_patch_locked(
         incremental_cron_expr: current.incremental_cron_expr().map(str::to_owned),
         enabled: current.enabled(),
     };
-    let root_tx = if ownership_changed {
-        Some(lock_task_roots(app, &params, Some(task_id), None).await?)
-    } else {
-        None
-    };
     let updated = apply_fields(params, body.fields)?;
     if output && updated.incremental_cron_expr().is_some() {
         return Err(ApiError::bad_request("独立输出沿用来源任务调度"));
     }
-    if let Some(mut tx) = root_tx {
-        sync_tasks::update_all_in_tx(&mut tx, &updated).await?;
+    if ownership_changed {
+        let (mut tx, root_identity) = lock_task_roots(app, &updated, Some(task_id), None).await?;
+        sync_tasks::update_all_in_tx_with_identity(&mut tx, &updated, root_identity).await?;
         tx.commit().await.map_err(DbError::from)?;
     } else {
         sync_tasks::update(&app.pool, &updated).await?;

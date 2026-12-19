@@ -250,7 +250,7 @@ async fn setup_root(
         240,
     )
     .unwrap();
-    sync_tasks::insert(&pool, &t).await.unwrap();
+    insert_registered(&pool, &t, None).await;
     let driver = MockDriver::shared();
     let fetcher = MockFetcher::shared();
     let engine = engine(

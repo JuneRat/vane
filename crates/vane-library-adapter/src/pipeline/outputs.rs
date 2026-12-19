@@ -54,7 +54,7 @@ impl RunCtx<'_> {
         let result = async {
             let root = self
                 .engine
-                .open_root(setup.task.local_root().as_str())
+                .open_task_root(setup.task.id(), setup.task.local_root().as_str())
                 .await?;
             let ctx = RunCtx {
                 engine: self.engine,

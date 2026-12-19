@@ -207,6 +207,28 @@ impl RootDir {
         Ok(identity)
     }
 
+    /// Require the opened directory and its configured name to match a
+    /// previously admitted physical identity.
+    pub fn ensure_identity(&self, expected: (u64, u64)) -> io::Result<()> {
+        let observed = self.observed_identity()?;
+        if observed == expected {
+            Ok(())
+        } else {
+            Err(io::Error::other("local root identity does not match"))
+        }
+    }
+
+    /// Recheck the pinned handle after a potentially long remote listing.
+    pub(crate) async fn recheck(&self, worker: &BlockingFs) -> io::Result<()> {
+        let pinned = Self {
+            file: self.file.try_clone()?,
+            path: self.path.clone(),
+        };
+        worker
+            .run(move || pinned.observed_identity().map(|_| ()))
+            .await
+    }
+
     /// The directory handle.
     #[must_use]
     pub fn file(&self) -> &File {
@@ -693,6 +715,16 @@ mod root_identity_tests {
         assert_eq!(
             opened.observed_identity().unwrap(),
             (original.dev(), original.ino())
+        );
+        assert!(
+            opened
+                .ensure_identity((original.dev(), original.ino()))
+                .is_ok()
+        );
+        assert!(
+            opened
+                .ensure_identity((original.dev(), original.ino() + 1))
+                .is_err()
         );
         std::fs::rename(&root, work.path().join("retained")).unwrap();
         std::fs::create_dir(&root).unwrap();

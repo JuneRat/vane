@@ -277,7 +277,7 @@ async fn experiment(database: String) {
     )
     .unwrap();
     c.task = task.id();
-    sync_tasks::insert(&app.pool, &task).await.unwrap();
+    crate::common::insert_registered(&app.pool, &task, None).await;
     eprintln!(
         "capacity: preparing {videos} videos, {} companion files and {} directories",
         videos * 2,

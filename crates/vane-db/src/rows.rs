@@ -224,6 +224,8 @@ pub struct SyncTaskRow {
     pub remote_root_id: String,
     pub remote_root_path: String,
     pub local_root: String,
+    pub local_root_dev: Option<String>,
+    pub local_root_ino: Option<String>,
     pub last_run_seq: i64,
     pub delete_budget_config: serde_json::Value,
     pub soft_delete_scans: i32,
@@ -239,6 +241,10 @@ pub struct SyncTaskRow {
 impl TryFrom<SyncTaskRow> for SyncTask {
     type Error = DbError;
     fn try_from(r: SyncTaskRow) -> Result<Self> {
+        crate::repos::sync_tasks::decode_identity(
+            r.local_root_dev.as_deref(),
+            r.local_root_ino.as_deref(),
+        )?;
         let budget: DeleteBudgetJson = serde_json::from_value(r.delete_budget_config)?;
         Ok(SyncTask::restore_lifecycle(
             SyncTaskParams {
@@ -540,6 +546,8 @@ mod tests {
             remote_root_id: "0".into(),
             remote_root_path: "/".into(),
             local_root: "/fixture-library".into(),
+            local_root_dev: None,
+            local_root_ino: None,
             last_run_seq: 8,
             delete_budget_config: serde_json::json!({}),
             soft_delete_scans: 2,

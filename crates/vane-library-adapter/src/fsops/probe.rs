@@ -41,10 +41,13 @@ impl OutputProbe {
     }
 }
 
-pub(crate) fn probe_root(path: &str) -> OutputProbe {
+pub(crate) fn probe_root(path: &str, expected: (u64, u64)) -> OutputProbe {
     let Ok(root) = RootDir::open(path) else {
         return OutputProbe::failed(ProbeStep::Open);
     };
+    if root.ensure_identity(expected).is_err() {
+        return OutputProbe::failed(ProbeStep::Identity);
+    }
     probe_in(&root, exercise)
 }
 
@@ -161,12 +164,23 @@ mod tests {
         disk::write(&temp, "not ours").unwrap();
         let link = dir.join("link");
         symlink(dir, &link).unwrap();
+        let identity = RootDir::open(dir.to_str().unwrap())
+            .unwrap()
+            .observed_identity()
+            .unwrap();
+        assert_eq!(
+            probe_root(dir.to_str().unwrap(), (identity.0, identity.1 ^ 1)),
+            OutputProbe::failed(ProbeStep::Identity)
+        );
         for _ in 0..2 {
-            assert_eq!(probe_root(dir.to_str().unwrap()), OutputProbe::Passed);
+            assert_eq!(
+                probe_root(dir.to_str().unwrap(), identity),
+                OutputProbe::Passed
+            );
         }
         for path in [link, dir.join("missing"), foreign.clone()] {
             assert_eq!(
-                probe_root(path.to_str().unwrap()),
+                probe_root(path.to_str().unwrap(), identity),
                 OutputProbe::failed(ProbeStep::Open)
             );
         }

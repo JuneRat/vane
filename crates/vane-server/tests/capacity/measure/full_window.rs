@@ -79,7 +79,7 @@ pub(super) async fn run(
         255,
     )
     .unwrap();
-    sync_tasks::insert(pool, &secondary).await.unwrap();
+    crate::common::insert_registered(pool, &secondary, None).await;
 
     let (children, ports) = start(c, path, tokens, 4).await;
     let (status, accepted) = http(

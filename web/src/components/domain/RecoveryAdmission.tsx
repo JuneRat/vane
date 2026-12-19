@@ -12,6 +12,7 @@ type Review = {
   ready: boolean;
   evidence_hash: string | null;
   blockers: Record<string, number>;
+  root_changes?: { local_root: string; previous: [string, string] | null; observed: { task: string; device: string; inode: string } }[];
   issues: { kind: string; id: string; code: string }[];
 };
 const labels: Record<string, string> = {
@@ -49,6 +50,7 @@ export function RecoveryAdmission() {
   const [review, setReview] = useState<Review>();
   const { act, busy } = useAsyncAction(refresh);
   const blockers = Object.entries(review?.blockers ?? {}).filter(([, n]) => n > 0);
+  const changes = review?.root_changes ?? [];
   const canAdmit = review?.ready && review.epoch === overview?.recovery?.epoch &&
     !!review.evidence_hash && !blockers.length && !review.issues.length;
   return <Card title="旧备份恢复保护">
@@ -61,12 +63,18 @@ export function RecoveryAdmission() {
       }, "恢复核验已完成")}>核验恢复状态</Button>
       {review && <div role="status" className="space-y-2">
         {blockers.map(([key, n]) => <div key={key}><p>{labels[key] ?? key}：{n}</p>{guidance[key] && <p>{guidance[key]}</p>}{destinations[key] && <a className="text-brand underline" href={`#/${destinations[key][0]}`}>{destinations[key][1]}</a>}</div>)}
-        {review.issues.map((item) => <BindingIssue key={`${item.kind}:${item.id}`} item={item} />)}
+        {review.issues.map((item) => <BindingIssue key={`${item.kind}:${item.id}:${item.code}`} item={item} />)}
+        {changes.length > 0 && <div className="space-y-1 wrap-anywhere">
+          <p className="text-warn">开放写入将登记以下目录的设备号和 inode。请先核对挂载位置及原文件。</p>
+          {changes.map(({local_root, previous, observed}) => <p key={observed.task}>
+            <code>{local_root}</code> · {previous ? previous.join(" / ") : "未登记"} → {observed.device} / {observed.inode}
+          </p>)}
+        </div>}
         {!canAdmit && <p className="text-warn">后台写入保持暂停。处理上述异常后，请重新核验恢复状态。</p>}
         {canAdmit && <>
           <p>当前绑定已通过核验，未发现阻止开放的旧任务。</p>
           <Button disabled={busy} onClick={async () => {
-            if (!await confirmAction("确认已检查当前绑定与未决操作，并开放后台写入？提交时会重新核验；观察结果不代表历史网盘请求的结算证明。", { ackLabel: "我已核对绑定和未决操作，确认恢复后台写入。" })) return;
+            if (!await confirmAction("确认已检查当前绑定与未决操作，并开放后台写入？提交时会重新核验；观察结果不代表历史网盘请求的结算证明。", { ackLabel: changes.length ? "我已核对挂载和原文件，同意登记列出的目录身份并恢复后台写入。" : "我已核对绑定和未决操作，确认恢复后台写入。" })) return;
             void act(async () => {
               setReview(undefined);
               await call("/api/v1/recovery/admit", "POST", { epoch: review.epoch, evidence_hash: review.evidence_hash, acknowledge_current_state: true });

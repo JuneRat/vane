@@ -182,6 +182,7 @@ async fn organizer_rejects_root_overlap_wrong_paths_and_busy_rules() {
         // Source ownership is checked in both directions, including disabled tasks.
         let (status,error)=admin_call(fx.app.clone(),"POST","/api/v1/sync-tasks",Some(TOKEN),Some(json!({"name":"Overlap","account_id":account.to_string(),"remote_root_id":"11","remote_root_path":"/Inbox/Child","local_root":format!("{}/overlap",fx.root())}))).await;
         assert_eq!(status,409,"{error}");assert_eq!(error["error"]["code"],"organizer_root_overlap");
+        std::fs::create_dir_all(format!("{}/archive",fx.root())).unwrap();
         let (status,task)=admin_call(fx.app.clone(),"POST","/api/v1/sync-tasks",Some(TOKEN),Some(json!({"name":"Allowed archive","account_id":account.to_string(),"remote_root_id":"20","remote_root_path":"/Archive","local_root":format!("{}/archive",fx.root())}))).await;
         assert_eq!(status,201,"{task}");
         let (status,error)=admin_call(fx.app.clone(),"PATCH",&format!("/api/v1/organizer/rules/{id}"),Some(TOKEN),Some(json!({"source_dir_id":"20","source_dir_path":"/Archive","target_dir_id":"40","target_dir_path":"/Other"}))).await;

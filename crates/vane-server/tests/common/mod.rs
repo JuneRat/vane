@@ -1028,3 +1028,8 @@ where
         std::panic::resume_unwind(error.into_panic());
     }
 }
+
+#[path = "../../../vane-library-adapter/tests/support/registered_root.rs"]
+mod registered_root;
+#[allow(unused_imports)]
+pub use registered_root::insert_registered;

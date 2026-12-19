@@ -302,9 +302,19 @@ pub(super) async fn run(
         return Ok(Json(report));
     };
     let sample_path = sample.local_rel_path().unwrap_or_default();
-    let root = task.local_root().as_str().to_owned();
+    let root = state
+        .app
+        .engine
+        .open_task_root(task.id(), task.local_root().as_str())
+        .await;
     let rel = sample_path.to_owned();
-    let content = tokio::task::spawn_blocking(move || read_strm(&root, &rel)).await;
+    let content = tokio::task::spawn_blocking(move || {
+        read_strm(
+            &root.map_err(|_| std::io::Error::other("root unavailable"))?,
+            &rel,
+        )
+    })
+    .await;
     let cfg = state.app.cfg();
     let bases: Vec<_> = std::iter::once(cfg.internal_base.clone())
         .chain(cfg.internal_base_aliases.iter().cloned())
@@ -437,9 +447,8 @@ fn same_source(bases: &[vane_core::strm::InternalBase], value: &str, file: &Medi
         driver == file.driver_kind() && file.play_key() == Some(&key)
     })
 }
-fn read_strm(root: &str, rel: &str) -> std::io::Result<String> {
+fn read_strm(root: &RootDir, rel: &str) -> std::io::Result<String> {
     validate_relative_path(rel).map_err(std::io::Error::other)?;
-    let root = RootDir::open(root)?;
     let mut parts: Vec<_> = rel.split('/').collect();
     let name = parts
         .pop()
@@ -645,6 +654,12 @@ mod tests {
     #[test]
     fn strm_read_refuses_traversal() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(read_strm(dir.path().to_str().unwrap(), "../foreign.nfo").is_err());
+        assert!(
+            read_strm(
+                &RootDir::open(dir.path().to_str().unwrap()).unwrap(),
+                "../foreign.nfo"
+            )
+            .is_err()
+        );
     }
 }

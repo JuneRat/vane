@@ -15,7 +15,7 @@ test("restored database admission stays blocked until review and explicit confir
       const path = new URL(req.url()).pathname;
       if (path === "/api/v1/recovery/review") {
         calls.push("review");
-        return { json: { epoch, ready: !blocked, blockers: { sync_runs: blocked ? 1 : 0 }, issues: [], evidence_hash: blocked ? null : "c".repeat(64) } };
+        return { json: { epoch, ready: !blocked, blockers: { sync_runs: blocked ? 1 : 0 }, issues: [], root_changes: blocked ? [] : [{ local_root: "/media/Movies", previous: ["1", "23"], observed: { task: epoch, device: "5", inode: "18446744073709551615" } }], evidence_hash: blocked ? null : "c".repeat(64) } };
       }
       if (path === "/api/v1/recovery/admit") {
         calls.push(req.postDataJSON());
@@ -33,12 +33,14 @@ test("restored database admission stays blocked until review and explicit confir
   blocked = false;
   await page.getByRole("button", { name: "核验恢复状态", exact: true }).click();
   await page.getByText("当前绑定已通过核验，未发现阻止开放的旧任务。", { exact: true }).waitFor();
+  await page.getByText("1 / 23 → 5 / 18446744073709551615", { exact: false }).waitFor();
   await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
   await page.screenshot({ path: new URL("../../target/web-console-review/recovery-admission.png", import.meta.url).pathname, fullPage: true, animations: "disabled" });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   await page.getByRole("button", { name: "确认开放后台写入", exact: true }).click();
   assert.equal(calls.length, 2);
   const dialog = page.getByRole("dialog");
+  await dialog.getByText(/同意登记列出的目录身份/).waitFor();
   await dialog.getByRole("checkbox").check();
   await dialog.getByRole("button", { name: "确认", exact: true }).click();
   await page.getByText("旧备份恢复保护", { exact: true }).waitFor({ state: "detached" });

@@ -63,7 +63,7 @@ async fn setup_in_pool(pool: sqlx::PgPool) -> SyncFixture {
     let a = account(&pool, &key).await;
     let dir = tempfile::tempdir().unwrap();
     let t = task(&a, dir.path().to_str().unwrap());
-    sync_tasks::insert(&pool, &t).await.unwrap();
+    insert_registered(&pool, &t, None).await;
     let driver = MockDriver::shared();
     let fetcher = MockFetcher::shared();
     let engine = engine(
@@ -2686,13 +2686,7 @@ async fn cancelled_output_keeps_target_busy_until_the_disk_worker_returns() {
     driver.root(vec![file("101", "Movie.mkv", 700 * MB, "movie", None)]);
     let output = tempfile::tempdir().unwrap();
     let target = task(&account, output.path().to_str().unwrap());
-    sync_tasks::insert_output(
-        &mut engine.pool.acquire().await.unwrap(),
-        &target,
-        Some(source.id().as_uuid()),
-    )
-    .await
-    .unwrap();
+    insert_registered(&engine.pool, &target, Some(source.id().as_uuid())).await;
     let target_root = target.local_root().as_str().to_owned();
     let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = mpsc::channel();
@@ -2777,15 +2771,11 @@ async fn output_success_and_failure_release_locks_and_allow_source_completion() 
     let missing = other.path().join("unavailable");
     let good = task(&account, output.path().to_str().unwrap());
     let failed = task(&account, missing.to_str().unwrap());
+    fs::create_dir(&missing).unwrap();
     for target in [&good, &failed] {
-        sync_tasks::insert_output(
-            &mut engine.pool.acquire().await.unwrap(),
-            target,
-            Some(source.id().as_uuid()),
-        )
-        .await
-        .unwrap();
+        insert_registered(&engine.pool, target, Some(source.id().as_uuid())).await;
     }
+    fs::rename(&missing, other.path().join("retained")).unwrap();
     let report = run(&engine, &source).await;
     assert_eq!(report.status, SyncRunStatus::Completed);
     assert!(root.path().join("Movie.strm").exists());

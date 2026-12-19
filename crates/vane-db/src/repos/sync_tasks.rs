@@ -11,7 +11,34 @@ use crate::{
     rows::SyncTaskRow,
 };
 
-const COLUMNS: &str = "source_task_id, id, name, account_id, remote_root_id, remote_root_path, local_root, last_run_seq, delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files, sync_options, enabled, incremental_watermark, incremental_cron_expr, retired_at";
+const COLUMNS: &str = "source_task_id, id, name, account_id, remote_root_id, remote_root_path, local_root, local_root_dev, local_root_ino, last_run_seq, delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files, sync_options, enabled, incremental_watermark, incremental_cron_expr, retired_at";
+
+/// The physical identity recorded for a task's local root.
+pub type RootIdentity = (u64, u64);
+
+fn identity_columns(identity: Option<RootIdentity>) -> (Option<String>, Option<String>) {
+    identity.map_or((None, None), |(dev, ino)| {
+        (Some(dev.to_string()), Some(ino.to_string()))
+    })
+}
+
+pub(crate) fn decode_identity(
+    dev: Option<&str>,
+    ino: Option<&str>,
+) -> Result<Option<RootIdentity>> {
+    match (dev, ino) {
+        (None, None) => Ok(None),
+        (Some(dev), Some(ino)) => Ok(Some((
+            dev.parse()
+                .map_err(|_| DbError::invariant("sync_tasks.local_root_dev is not a u64"))?,
+            ino.parse()
+                .map_err(|_| DbError::invariant("sync_tasks.local_root_ino is not a u64"))?,
+        ))),
+        _ => Err(DbError::invariant(
+            "sync_tasks local root identity columns must be both null or non-null",
+        )),
+    }
+}
 
 /// Insert a task. The caller must already hold the account's task-level lock if
 /// it is mutating an existing task; for inserts the unique indexes are the guard.
@@ -32,16 +59,37 @@ pub async fn insert_output(
     task: &SyncTask,
     source: Option<uuid::Uuid>,
 ) -> Result<SyncTaskRow> {
+    insert_output_inner(conn, task, source, None).await
+}
+
+/// Insert a task and bind the local root to the observed physical directory.
+pub async fn insert_output_with_identity(
+    conn: &mut PgConnection,
+    task: &SyncTask,
+    source: Option<uuid::Uuid>,
+    identity: RootIdentity,
+) -> Result<SyncTaskRow> {
+    insert_output_inner(conn, task, source, Some(identity)).await
+}
+
+async fn insert_output_inner(
+    conn: &mut PgConnection,
+    task: &SyncTask,
+    source: Option<uuid::Uuid>,
+    identity: Option<RootIdentity>,
+) -> Result<SyncTaskRow> {
     if task.retired_at().is_some() {
         return Err(DbError::invariant(
             "retired task cannot be inserted as active",
         ));
     }
+    let (root_dev, root_ino) = identity_columns(identity);
     sqlx::query_as::<_, SyncTaskRow>(&format!(
         "INSERT INTO sync_tasks (id, name, account_id, remote_root_id, remote_root_path, local_root,
+                                 local_root_dev, local_root_ino,
                                  delete_budget_config, soft_delete_scans, max_component_bytes, fsync_files,
                                  enabled, incremental_cron_expr, sync_options,source_task_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,$14)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
          RETURNING {COLUMNS}"
     ))
     .bind(task.id().as_uuid())
@@ -50,6 +98,8 @@ pub async fn insert_output(
     .bind(task.remote_root_id().as_str())
     .bind(task.remote_root_path().as_str())
     .bind(task.local_root().as_str())
+    .bind(root_dev)
+    .bind(root_ino)
     .bind(DeleteBudgetJson::from_budget(task.delete_budget()).to_value())
     .bind(i32::try_from(task.soft_delete_scans()).map_err(|_| DbError::invariant("soft_delete_scans exceeds i32"))?)
     .bind(i32::try_from(task.max_component_bytes()).map_err(|_| DbError::invariant("max_component_bytes exceeds i32"))?)
@@ -57,7 +107,8 @@ pub async fn insert_output(
     .bind(task.enabled())
     .bind(task.incremental_cron_expr())
     .bind(serde_json::to_value(task.sync_options().params())?)
-    .bind(source).fetch_one(&mut *conn)
+    .bind(source)
+    .fetch_one(&mut *conn)
     .await
     .map_err(Into::into)
 }
@@ -105,12 +156,31 @@ pub async fn update_all(pool: &PgPool, task: &SyncTask) -> Result<bool> {
 
 /// Persist all ownership fields inside the caller's root-registry transaction.
 pub async fn update_all_in_tx(conn: &mut PgConnection, task: &SyncTask) -> Result<bool> {
+    update_ownership(conn, task, None).await
+}
+
+/// Update ownership fields and replace the recorded local-root identity.
+pub async fn update_all_in_tx_with_identity(
+    conn: &mut PgConnection,
+    task: &SyncTask,
+    identity: RootIdentity,
+) -> Result<bool> {
+    update_ownership(conn, task, Some(identity)).await
+}
+
+async fn update_ownership(
+    conn: &mut PgConnection,
+    task: &SyncTask,
+    identity: Option<RootIdentity>,
+) -> Result<bool> {
+    let (root_dev, root_ino) = identity_columns(identity);
     let n = sqlx::query(
         "UPDATE sync_tasks SET name = $2, account_id = $3, remote_root_id = $4, remote_root_path = $5,
-                                local_root = $6, delete_budget_config = $7, soft_delete_scans = $8,
-                                max_component_bytes = $9, fsync_files = $10, enabled = $11,
-                                incremental_cron_expr = $12, sync_options = $13, updated_at = NOW()
-         WHERE id = $1 AND retired_at IS NULL",
+                                local_root = $6, local_root_dev = COALESCE($7, local_root_dev), local_root_ino = COALESCE($8, local_root_ino),
+                                delete_budget_config = $9, soft_delete_scans = $10,
+                                max_component_bytes = $11, fsync_files = $12, enabled = $13,
+                                incremental_cron_expr = $14, sync_options = $15, updated_at = NOW()
+         WHERE id = $1 AND retired_at IS NULL AND ($7 IS NOT NULL OR local_root = $6)",
     )
     .bind(task.id().as_uuid())
     .bind(task.name())
@@ -118,6 +188,8 @@ pub async fn update_all_in_tx(conn: &mut PgConnection, task: &SyncTask) -> Resul
     .bind(task.remote_root_id().as_str())
     .bind(task.remote_root_path().as_str())
     .bind(task.local_root().as_str())
+    .bind(root_dev)
+    .bind(root_ino)
     .bind(DeleteBudgetJson::from_budget(task.delete_budget()).to_value())
     .bind(i32::try_from(task.soft_delete_scans()).map_err(|_| DbError::invariant("soft_delete_scans exceeds i32"))?)
     .bind(i32::try_from(task.max_component_bytes()).map_err(|_| DbError::invariant("max_component_bytes exceeds i32"))?)
@@ -129,6 +201,50 @@ pub async fn update_all_in_tx(conn: &mut PgConnection, task: &SyncTask) -> Resul
     .await?
     .rows_affected();
     Ok(n > 0)
+}
+
+/// Only return admission evidence for the exact path being opened.
+pub async fn root_identity(pool: &PgPool, id: TaskId, path: &str) -> Result<Option<RootIdentity>> {
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT local_root_dev, local_root_ino FROM sync_tasks WHERE id = $1 AND local_root = $2",
+    )
+    .bind(id.as_uuid())
+    .bind(path)
+    .fetch_optional(pool)
+    .await?;
+    match row {
+        None => Ok(None),
+        Some((dev, ino)) => decode_identity(dev.as_deref(), ino.as_deref()),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct RegisteredRoot {
+    pub id: uuid::Uuid,
+    pub path: String,
+    pub identity: Option<RootIdentity>,
+    pub retired: bool,
+}
+
+/// Include retired owners. Compare the entire snapshot under the registry lock
+/// before committing observations made outside the transaction.
+pub async fn roots_with_identities(conn: &mut PgConnection) -> Result<Vec<RegisteredRoot>> {
+    type RootRow = (uuid::Uuid, String, Option<String>, Option<String>, bool);
+    let rows: Vec<RootRow> = sqlx::query_as(
+        "SELECT id, local_root, local_root_dev, local_root_ino, retired_at IS NOT NULL FROM sync_tasks ORDER BY id",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.into_iter()
+        .map(|(id, path, dev, ino, retired)| {
+            Ok(RegisteredRoot {
+                id,
+                path,
+                identity: decode_identity(dev.as_deref(), ino.as_deref())?,
+                retired,
+            })
+        })
+        .collect()
 }
 
 /// Advance the incremental-sync watermark to `until`, **never backwards**:

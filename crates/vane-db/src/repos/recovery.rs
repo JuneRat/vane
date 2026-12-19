@@ -122,6 +122,11 @@ pub async fn admit(
     if snapshot(&mut tx).await? != *expected {
         return Err(DbError::invariant("recovery facts changed"));
     }
+    // Only an explicitly confirmed review may bind legacy rows or accept a
+    // remount. The task rows, including their old evidence, are snapshot-fenced.
+    if let Some(roots) = evidence.get("roots") {
+        admit_roots(&mut tx, roots).await?;
+    }
     // Historical observations remain audit facts. Their accumulated absence
     // progress cannot authorize deletion after a point-in-time restore.
     let missing = sqlx::query("DELETE FROM library_missing")
@@ -144,5 +149,53 @@ pub async fn admit(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    Ok(())
+}
+
+async fn admit_roots(conn: &mut PgConnection, evidence: &serde_json::Value) -> Result<()> {
+    use super::sync_tasks;
+    use std::collections::BTreeMap;
+    let invalid = || DbError::invariant("invalid local root admission evidence");
+    let mut confirmed = BTreeMap::new();
+    for entry in evidence.as_array().ok_or_else(invalid)? {
+        if entry.get("credential_directory").is_some() {
+            continue;
+        }
+        let id: Uuid = serde_json::from_value(entry["task"].clone())?;
+        let identity =
+            sync_tasks::decode_identity(entry["device"].as_str(), entry["inode"].as_str())?
+                .ok_or_else(invalid)?;
+        if confirmed.insert(id, identity).is_some() {
+            return Err(invalid());
+        }
+    }
+    let registered = sync_tasks::roots_with_identities(conn).await?;
+    let mut claimed = BTreeMap::new();
+    for owner in &registered {
+        if let Some(identity) = owner.identity
+            && claimed.insert(identity, owner.id).is_some()
+        {
+            return Err(invalid());
+        }
+    }
+    for owner in registered {
+        if owner.retired && owner.identity.is_some() {
+            continue;
+        }
+        let identity = confirmed.remove(&owner.id).ok_or_else(invalid)?;
+        if claimed
+            .insert(identity, owner.id)
+            .is_some_and(|other| other != owner.id)
+        {
+            return Err(invalid());
+        }
+        if owner.identity != Some(identity) {
+            sqlx::query("UPDATE sync_tasks SET local_root_dev=$2, local_root_ino=$3, updated_at=now() WHERE id=$1")
+                .bind(owner.id).bind(identity.0.to_string()).bind(identity.1.to_string()).execute(&mut *conn).await?;
+        }
+    }
+    if !confirmed.is_empty() {
+        return Err(invalid());
+    }
     Ok(())
 }

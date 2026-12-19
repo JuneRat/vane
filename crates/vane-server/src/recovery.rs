@@ -38,6 +38,7 @@ pub struct Review {
     pub blockers: BTreeMap<String, u64>,
     pub issues: Vec<Value>,
     pub evidence_hash: Option<String>,
+    pub root_changes: Vec<Value>,
     #[serde(skip)]
     snapshot: Value,
     #[serde(skip)]
@@ -83,6 +84,7 @@ async fn inspect(app: &Arc<App>) -> Result<Review, Error> {
         blockers,
         issues: vec![],
         evidence_hash: None,
+        root_changes: vec![],
         snapshot: before,
         observed: vec![json!({"credential_directory":journal_identity})],
     };
@@ -135,6 +137,47 @@ async fn inspect(app: &Arc<App>) -> Result<Review, Error> {
     if !result.issues.is_empty() {
         return Ok(result);
     }
+    let registered = repos::sync_tasks::roots_with_identities(
+        &mut *app.pool.acquire().await.map_err(|_| Error::Storage)?,
+    )
+    .await?;
+    let mut owners = BTreeMap::new();
+    for owner in &registered {
+        if let Some(identity) = owner.identity
+            && owners.insert(identity, owner.id).is_some()
+        {
+            result
+                .issues
+                .push(json!({"kind":"task","id":owner.id,"code":"duplicate_local_root"}));
+        }
+    }
+    for owner in registered {
+        // Do not release a retired owner's claim during a remount. Older
+        // retired rows without evidence still require initial confirmation.
+        if owner.retired && owner.identity.is_some() {
+            continue;
+        }
+        let Ok(identity) = app.engine.observe_root_identity(&owner.path).await else {
+            result
+                .issues
+                .push(json!({"kind":"task","id":owner.id,"code":"local_root_unverified"}));
+            continue;
+        };
+        if owners
+            .insert(identity, owner.id)
+            .is_some_and(|other| other != owner.id)
+        {
+            result
+                .issues
+                .push(json!({"kind":"task","id":owner.id,"code":"duplicate_local_root"}));
+            continue;
+        }
+        let evidence = json!({"task":owner.id, "device":identity.0.to_string(), "inode":identity.1.to_string()});
+        if Some(identity) != owner.identity {
+            result.root_changes.push(json!({"local_root":owner.path, "previous":owner.identity.map(|(dev,ino)| [dev.to_string(),ino.to_string()]), "observed":evidence}));
+        }
+        result.observed.push(evidence);
+    }
     for task in tasks.into_iter().filter(|t| t.retired_at().is_none()) {
         let check = async {
             root(
@@ -144,18 +187,6 @@ async fn inspect(app: &Arc<App>) -> Result<Review, Error> {
                 task.remote_root_path().as_str(),
             )
             .await?;
-            // Bind the evidence to the same no-follow directory object, even
-            // if the configured path is replaced while acquiring the worker.
-            let identity = app
-                .engine
-                .observe_root_identity(task.local_root().as_str())
-                .await
-                .map_err(|_| Error::Changed)?;
-            result.observed.push(json!({
-                "task":task.id().as_uuid(),
-                "device":identity.0.to_string(),
-                "inode":identity.1.to_string()
-            }));
             for binding in repos::media_servers::bindings_for_task(&app.pool, task.id()).await? {
                 let row = repos::media_servers::get(
                     &app.pool,

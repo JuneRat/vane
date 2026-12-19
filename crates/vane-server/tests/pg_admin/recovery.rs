@@ -637,12 +637,14 @@ async fn recovery_resets_absence_grace_atomically_but_preserves_observation_hist
 async fn recovery_root_replacement_requires_new_evidence_and_keeps_all_files() {
     use std::os::unix::fs::{MetadataExt, symlink};
     event_cases::with_event_database(|pool| async move {
-        let (fx, _, _) = checked_task(&pool).await;
+        let (fx, _, task) = checked_task(&pool).await;
         let root = std::path::PathBuf::from(format!("{}/library", fx.root()));
         std::fs::write(root.join("original-note.txt"), b"retain original note").unwrap();
         let fx = held_restart(&pool, fx).await;
         let before = review(&fx.app).await;
         assert_eq!(before["ready"], true, "{before}");
+        let path = root.to_str().unwrap();
+        let previous = sync_tasks::root_identity(&pool, task, path).await.unwrap().unwrap();
         let original_inode = std::fs::metadata(&root).unwrap().ino();
         let retained = std::path::PathBuf::from(format!("{}/retained-root", fx.root()));
         std::fs::rename(&root, &retained).unwrap();
@@ -679,7 +681,10 @@ async fn recovery_root_replacement_requires_new_evidence_and_keeps_all_files() {
             409
         );
         assert!(!recovery::allowed(&pool).await.unwrap());
+        assert_eq!(sync_tasks::root_identity(&pool, task, path).await.unwrap(), Some(previous));
+        assert!(fx.app.engine.open_task_root(task,path).await.is_err());
         let fresh = review(&fx.app).await;
+        assert_eq!(fresh["root_changes"][0]["local_root"],path);
         assert_eq!(fresh["ready"], true, "{fresh}");
         assert_ne!(fresh["evidence_hash"], before["evidence_hash"]);
         assert_eq!(
@@ -695,6 +700,9 @@ async fn recovery_root_replacement_requires_new_evidence_and_keeps_all_files() {
             204
         );
         assert!(recovery::allowed(&pool).await.unwrap());
+        let current = std::fs::metadata(&root).unwrap();
+        assert_eq!(sync_tasks::root_identity(&pool,task,path).await.unwrap(),Some((current.dev(),current.ino())));
+        assert_eq!(fx.app.engine.probe_output(task,path).await.unwrap(), vane_library_adapter::fsops::OutputProbe::Passed);
         assert_eq!(
             std::fs::read(retained.join("original-note.txt")).unwrap(),
             b"retain original note"
@@ -705,6 +713,100 @@ async fn recovery_root_replacement_requires_new_evidence_and_keeps_all_files() {
         );
         assert_eq!(std::fs::metadata(&retained).unwrap().ino(), original_inode);
         println!("root identity API: symlink, old evidence, fresh root, explicit admission and retained files passed");
+        fx.app.shutdown(Duration::from_secs(2)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn legacy_local_root_requires_review_and_explicit_admission() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, _, task) = checked_task(&pool).await;
+        let path = format!("{}/library", fx.root());
+        for (dev, ino) in [
+            (Some("1"), None),
+            (None, Some("2")),
+            (Some("00"), Some("3")),
+            (Some("1"), Some("18446744073709551616")),
+        ] {
+            assert!(
+                sqlx::query(
+                    "UPDATE sync_tasks SET local_root_dev=$1,local_root_ino=$2 WHERE id=$3"
+                )
+                .bind(dev)
+                .bind(ino)
+                .bind(task.as_uuid())
+                .execute(&pool)
+                .await
+                .is_err()
+            );
+        }
+        sqlx::query("UPDATE sync_tasks SET local_root_dev=NULL,local_root_ino=NULL WHERE id=$1")
+            .bind(task.as_uuid())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let fx = held_restart(&pool, fx).await;
+        let fresh = review(&fx.app).await;
+        assert_eq!(fresh["ready"], true, "{fresh}");
+        assert!(fresh["root_changes"][0]["previous"].is_null());
+        assert!(fx.app.engine.open_task_root(task, &path).await.is_err());
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "POST",
+                "/api/v1/recovery/admit",
+                Some(TOKEN),
+                Some(confirmation(&fresh))
+            )
+            .await
+            .0,
+            204
+        );
+        assert!(fx.app.engine.open_task_root(task, &path).await.is_ok());
+        fx.app.shutdown(Duration::from_secs(2)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn recovery_cannot_rebind_an_output_to_another_owners_directory() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, account, task) = checked_task(&pool).await;
+        let parent = format!("{}/output", fx.root());
+        let path = format!("{parent}/library");
+        let (output, _) = create_task_with_options(
+            &fx.app,
+            account,
+            path.clone(),
+            json!({"source_task_id":task.as_uuid()}),
+        )
+        .await;
+        let previous = sync_tasks::root_identity(&pool, output, &path)
+            .await
+            .unwrap();
+        let fx = held_restart(&pool, fx).await;
+        std::fs::rename(&parent, format!("{}/retained", fx.root())).unwrap();
+        std::os::unix::fs::symlink(fx.root(), &parent).unwrap();
+        let denied = review(&fx.app).await;
+        assert_eq!(denied["ready"], false, "{denied}");
+        assert!(
+            denied["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|issue| issue["code"] == "duplicate_local_root")
+        );
+        assert!(denied["evidence_hash"].is_null());
+        assert_eq!(
+            sync_tasks::root_identity(&pool, output, &path)
+                .await
+                .unwrap(),
+            previous
+        );
+        assert!(!recovery::allowed(&pool).await.unwrap());
         fx.app.shutdown(Duration::from_secs(2)).await;
     })
     .await;

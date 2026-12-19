@@ -12,6 +12,8 @@ PostgreSQL 18，使用当前基线与后续嵌入迁移。
 
 ## 主密钥绑定
 
+[迁移 2026121901](../crates/vane-db/migrations/2026121901_root_identity.sql) 为 `sync_tasks` 增加 `local_root_dev`、`local_root_ino`，以规范十进制字符串保存无符号 64 位值。两列同时为空表示尚未确认。登记时在事务外核对目录，在全局根锁内复核完整登记快照。已退役目录继续占用原身份。恢复准入在核对快照后与审计同事务写入确认的身份。
+
 [迁移 2026121503](../crates/vane-db/migrations/2026121503_master_key_check.sql) 增加单行表 `master_key_check`。core/all 首次启动生成随机标识，用主密钥和专用行 AAD 封装固定校验值。并发插入冲突后读取并验证胜出的记录。运行角色不能更新或删除该行。后续启动先核验再恢复业务。只读恢复不补写记录，缺失、损坏或密钥不符均失败。详见[成套备份](deployment.md#备份前提)。
 
 ## 整理通知

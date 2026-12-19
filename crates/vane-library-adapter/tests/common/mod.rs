@@ -964,3 +964,8 @@ pub async fn new_running_run(pool: &PgPool, task: TaskId) -> vane_db::repos::syn
 mod fixed_requests;
 #[allow(unused_imports)]
 pub use fixed_requests::{FixedPathFixture, FixedRequests};
+
+#[path = "../support/registered_root.rs"]
+mod registered_root;
+#[allow(unused_imports)]
+pub use registered_root::insert_registered;

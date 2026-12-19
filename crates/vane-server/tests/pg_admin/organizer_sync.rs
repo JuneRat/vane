@@ -26,7 +26,7 @@ async fn archive_task(fx: &Fixture, account: AccountId) -> SyncTask {
         240,
     )
     .unwrap();
-    sync_tasks::insert(&fx.app.pool, &task).await.unwrap();
+    crate::common::insert_registered(&fx.app.pool, &task, None).await;
     task
 }
 

@@ -510,3 +510,78 @@ async fn retired_task_pages_have_exclusive_cursors_and_daily_list_stays_small() 
         fx.app.shutdown(Duration::from_secs(1)).await;
     }).await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn physical_aliases_and_unverified_owners_block_registration_even_after_retirement() {
+    use std::{fs, os::unix::fs::symlink};
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        vane_server::library::suspend_for_test(&fx.app).await;
+        let account = fx.insert_account("local-alias").await;
+        let root = fx.root();
+        let original = format!("{root}/real/library");
+        let alias = format!("{root}/alias/library");
+        fs::create_dir_all(&original).unwrap();
+        fs::create_dir_all(format!("{root}/fresh")).unwrap();
+        symlink(format!("{root}/real"), format!("{root}/alias")).unwrap();
+        let create = |path: String, remote: &'static str| {
+            let app = fx.app.clone();
+            async move {
+                admin_call(
+                    app,
+                    "POST",
+                    "/api/v1/sync-tasks",
+                    Some(TOKEN),
+                    Some(json!({
+                        "name":remote,"account_id":account.as_uuid(),"remote_root_id":remote,
+                        "remote_root_path":format!("/{remote}"),"local_root":path
+                    })),
+                )
+                .await
+            }
+        };
+        let (a, b) = tokio::join!(
+            create(original.clone(), "100"),
+            create(alias.clone(), "101")
+        );
+        let (winner, other) = if a.0 == 201 { (a, b) } else { (b, a) };
+        assert_eq!(winner.0, 201, "{winner:?}");
+        assert_eq!(other.0, 409, "{other:?}");
+        let id = winner.1["id"].as_str().unwrap();
+        let url = format!("/api/v1/sync-tasks/{id}");
+        let selected = winner.1["local_root"].as_str().unwrap();
+        let alternate = if selected == original {
+            alias.clone()
+        } else {
+            original.clone()
+        };
+        assert_eq!(create(alternate.clone(), "102").await.0, 409);
+        fs::rename(&original, format!("{root}/retained")).unwrap();
+        assert_eq!(create(format!("{root}/fresh"), "103").await.0, 409);
+        fs::create_dir(&original).unwrap();
+        for patch in [
+            json!({"remote_root_path":"/changed"}),
+            json!({"local_root":format!("{selected}/")}),
+        ] {
+            assert_eq!(
+                admin_call(fx.app.clone(), "PATCH", &url, Some(TOKEN), Some(patch))
+                    .await
+                    .0,
+                409
+            );
+        }
+        fs::rename(&original, format!("{root}/replacement")).unwrap();
+        fs::rename(format!("{root}/retained"), &original).unwrap();
+        assert_eq!(
+            admin_call(fx.app.clone(), "DELETE", &url, Some(TOKEN), None)
+                .await
+                .0,
+            204
+        );
+        assert_eq!(create(alternate, "104").await.0, 409);
+        assert_eq!(create(format!("{root}/fresh"), "105").await.0, 201);
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}

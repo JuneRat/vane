@@ -1272,7 +1272,10 @@ impl LibraryRuntime {
         }
         setup.mode = SyncRunMode::FileRepair;
         // Check the mount before creating a background audit record.
-        drop(self.open_root(setup.task.local_root().as_str()).await?);
+        drop(
+            self.open_task_root(setup.task.id(), setup.task.local_root().as_str())
+                .await?,
+        );
         let run = sync_runs::start_with_checkpoint(
             &self.pool,
             task,
@@ -1450,10 +1453,17 @@ impl LibraryRuntime {
         );
         self.creds.load(task.account_id()).await?;
         // A failed local destination must not prevent healthy siblings from receiving the listing.
-        let root = match self.open_root(task.local_root().as_str()).await {
+        let root = match self
+            .open_task_root(task.id(), task.local_root().as_str())
+            .await
+        {
             Ok(root) => Some(root),
             Err(error) => {
-                if directory_request.is_some()
+                if !matches!(
+                    error,
+                    AdapterError::LocalOwnershipConflict(_)
+                        | AdapterError::LocalRootUnavailable(..)
+                ) || directory_request.is_some()
                     || run_mode == SyncRunMode::FileRepair
                     || sync_tasks::outputs(&self.pool, task_id).await?.is_empty()
                 {
@@ -1840,7 +1850,12 @@ impl RunCtx<'_> {
         }
 
         self.publish_outputs().await?;
-        self.root()?;
+        self.root()?
+            .recheck(&self.engine.blocking_fs)
+            .await
+            .map_err(|_| {
+                AdapterError::LocalOwnershipConflict("local root changed during listing".into())
+            })?;
         // Steps 3–5: converge leftover intents (FULL only), diff, move,
         // create/update.
         self.progress.stage(Stage::Reconciling);
