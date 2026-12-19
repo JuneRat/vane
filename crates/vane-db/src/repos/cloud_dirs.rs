@@ -8,8 +8,8 @@ use crate::{error::Result, rows::CloudDirRecord, rows::CloudDirRow};
 
 /// Batch-upsert directory records with one `UNNEST` statement (docs/database.md).
 /// `ON CONFLICT (task_id, dir_id)` refreshes parent, path, mtime and `last_seen_run_seq`.
-pub async fn upsert_many(
-    pool: &PgPool,
+pub async fn upsert_many<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
     task_id: TaskId,
     run_seq: u64,
     dirs: &[CloudDirRecord],
@@ -39,7 +39,7 @@ pub async fn upsert_many(
     .bind(&parents)
     .bind(&paths)
     .bind(&mtimes)
-    .execute(pool)
+    .execute(executor)
     .await?
     .rows_affected();
     Ok(n)

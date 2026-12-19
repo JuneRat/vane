@@ -696,13 +696,12 @@ impl RunCtx<'_> {
         dirs: &[CloudDirRecord],
         checkpoint: &serde_json::Value,
     ) -> Result<()> {
-        sync_runs::commit_page(&self.pool, self.run_id, items, checkpoint).await?;
+        sync_runs::commit_listing_page(&self.pool, self.run_id, items, dirs, checkpoint).await?;
         self.stat(|s| {
             s.pages += 1;
             s.remote_files += items.len() as u64;
             s.dirs += dirs.len() as u64;
         });
-        cloud_dirs_upsert(&self.pool, self.task.id(), self.run_seq, dirs).await?;
         Ok(())
     }
 
@@ -735,7 +734,7 @@ impl RunCtx<'_> {
     ) -> Result<ListingResult> {
         // The root itself is part of the directory snapshot: the approval
         // fallback lists a file's parent, and root-level files have "" as parent.
-        cloud_dirs_upsert(
+        vane_db::repos::cloud_dirs::upsert_many(
             &self.pool,
             self.task.id(),
             self.run_seq,
@@ -994,19 +993,6 @@ async fn bfs_worker(
             }
         }
     }
-}
-
-async fn cloud_dirs_upsert(
-    pool: &PgPool,
-    task: TaskId,
-    run_seq: u64,
-    dirs: &[CloudDirRecord],
-) -> Result<()> {
-    if dirs.is_empty() {
-        return Ok(());
-    }
-    vane_db::repos::cloud_dirs::upsert_many(pool, task, run_seq, dirs).await?;
-    Ok(())
 }
 
 /// Where a fresh run starts its listing, decoded from a resumed run's

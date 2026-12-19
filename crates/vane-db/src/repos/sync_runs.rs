@@ -11,7 +11,7 @@ use vane_library::enums::{SyncRunMode, SyncRunStatus};
 use crate::{
     error::{DbError, Result},
     lock::{LockDomain, PgLockManager},
-    rows::{StagedItem, SyncRunItemRow, SyncRunRow},
+    rows::{CloudDirRecord, StagedItem, SyncRunItemRow, SyncRunRow},
 };
 
 const COLUMNS: &str =
@@ -340,23 +340,36 @@ pub async fn list_page(
     .map_err(Into::into)
 }
 
-/// **Page-level atomic checkpoint** (architecture.md §6.1): in one short
-/// transaction, UPSERT the page into `sync_run_items` via `UNNEST` and advance
-/// `sync_runs.bfs_checkpoint`. A crash before commit replays the page; after
-/// commit the next page continues — never a half-written page.
+/// Checkpoint-only or file-only pages have no directory observations.
 pub async fn commit_page(
     pool: &PgPool,
     run_id: SyncRunId,
     items: &[StagedItem],
     checkpoint: &Value,
 ) -> Result<()> {
+    commit_listing_page(pool, run_id, items, &[], checkpoint).await
+}
+
+/// Publish staging, directory facts and the cursor in a single short
+/// transaction. Derive the directory owner and sequence from the run itself.
+pub async fn commit_listing_page(
+    pool: &PgPool,
+    run_id: SyncRunId,
+    items: &[StagedItem],
+    dirs: &[CloudDirRecord],
+    checkpoint: &Value,
+) -> Result<()> {
     let mut tx = pool.begin().await?;
     stage_items(&mut tx, run_id, items).await?;
-    sqlx::query("UPDATE sync_runs SET bfs_checkpoint = $2 WHERE id = $1")
-        .bind(run_id.as_uuid())
-        .bind(checkpoint)
-        .execute(&mut *tx)
-        .await?;
+    let (task, seq): (Uuid, i64) = sqlx::query_as(
+        "UPDATE sync_runs SET bfs_checkpoint = $2 WHERE id = $1 RETURNING task_id, run_seq",
+    )
+    .bind(run_id.as_uuid())
+    .bind(checkpoint)
+    .fetch_one(&mut *tx)
+    .await?;
+    let seq = u64::try_from(seq).map_err(|_| DbError::invariant("invalid run sequence"))?;
+    super::cloud_dirs::upsert_many(&mut *tx, TaskId::from_uuid(task), seq, dirs).await?;
     tx.commit().await?;
     Ok(())
 }
