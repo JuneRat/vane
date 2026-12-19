@@ -1,5 +1,6 @@
 //! Authenticated, quota-governed directory browser. Never exposes file links.
 use super::*;
+use crate::directory_path::{Directory, DirectoryError, breadcrumbs, resolve_with_wait, segment};
 use crate::{AccountDirectory, PgAccountDirectory};
 use std::collections::HashSet;
 use vane_core::enums::QuotaClass;
@@ -24,12 +25,6 @@ fn page_limit() -> u64 {
 }
 
 #[derive(Serialize)]
-pub(super) struct Directory {
-    pub id: String,
-    pub name: String,
-    pub path: String,
-}
-#[derive(Serialize)]
 pub(super) struct Page {
     current: Directory,
     breadcrumbs: Vec<Directory>,
@@ -44,93 +39,26 @@ fn upstream() -> ApiError {
         "网盘目录读取失败，请稍后重试或检查账号授权",
     )
 }
-fn segment(name: &str) -> bool {
-    !name.contains(['/', '\\']) && validate_relative_path(name).is_ok()
-}
-fn breadcrumbs(chain: Vec<PathNode>, id: &str) -> ApiResult<Vec<Directory>> {
-    if chain.len() > 128
-        || chain.first().is_none_or(|n| n.cid != "0")
-        || chain.last().is_none_or(|n| n.cid != id)
-    {
-        return Err(upstream());
-    }
-    let mut seen = HashSet::new();
-    let mut path = String::new();
-    let mut result = Vec::new();
-    for (index, node) in chain.into_iter().enumerate() {
-        if FileId::new(&node.cid).is_err() || !seen.insert(node.cid.clone()) {
-            return Err(upstream());
-        }
-        if index > 0 {
-            if !segment(&node.name) {
-                return Err(upstream());
-            }
-            path.push('/');
-            path.push_str(&node.name);
-        }
-        result.push(Directory {
-            id: node.cid,
-            name: if index == 0 {
-                "网盘根目录".into()
-            } else {
-                node.name
-            },
-            path: if path.is_empty() {
-                "/".into()
-            } else {
-                path.clone()
-            },
-        });
-    }
-    Ok(result)
-}
-
 pub(super) async fn resolve(
     app: &App,
     account: AccountId,
     parent: &FileId,
 ) -> ApiResult<Vec<Directory>> {
-    resolve_with_wait(app, account, parent, Duration::from_secs(3)).await
+    Ok(resolve_with_wait(app, account, parent, Duration::from_secs(3)).await?)
 }
 
-pub(super) async fn resolve_with_wait(
-    app: &App,
-    account: AccountId,
-    parent: &FileId,
-    admission_timeout: Duration,
-) -> ApiResult<Vec<Directory>> {
-    let info = PgAccountDirectory::new(app.pool.clone())
-        .info(account)
-        .await?;
-    if info.status() != AccountStatus::Active {
-        return Err(ApiError::conflict("账号不可用，请检查授权"));
-    }
-    let driver = app.drivers.get(info.driver_kind()).ok_or_else(upstream)?;
-    let chain = if parent.as_str() == "0" {
-        vec![PathNode {
-            cid: "0".into(),
-            name: String::new(),
-        }]
-    } else {
-        if !driver.capabilities().ancestor_chain {
-            return Err(ApiError::bad_request(
-                "driver does not support directory paths",
-            ));
+impl From<DirectoryError> for ApiError {
+    fn from(error: DirectoryError) -> Self {
+        match error {
+            DirectoryError::Account(e) => e.into(),
+            DirectoryError::Upstream(e) => upstream_call_error(e),
+            DirectoryError::Invalid => upstream(),
+            DirectoryError::Inactive => ApiError::conflict("账号不可用，请检查授权"),
+            DirectoryError::Unsupported => {
+                ApiError::bad_request("driver does not support directory paths")
+            }
         }
-        let driver = driver.as_ref();
-        app.upstream
-            .call(
-                &info,
-                Channel::List,
-                QuotaClass::Incremental,
-                admission_timeout,
-                Duration::from_secs(30),
-                |creds| async move { driver.dir_ancestors(&creds, parent).await },
-            )
-            .await
-            .map_err(super::upstream_call_error)?
-    };
-    breadcrumbs(chain, parent.as_str())
+    }
 }
 
 pub(super) async fn browse(

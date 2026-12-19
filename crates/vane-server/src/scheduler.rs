@@ -90,7 +90,7 @@ impl Scheduler {
             let app = self.app.clone();
             self.app.runs.spawn(async move {
                 let _guard = guard;
-                crate::admin::organizer::scheduled_checks(&app).await;
+                crate::organizer_workflow::scheduled_checks(&app).await;
             });
         }
         let cfg = self.app.cfg();

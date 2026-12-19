@@ -40,7 +40,8 @@ impl Failure {
             check_status: None,
         }
     }
-    fn root_check(error: ApiError) -> Self {
+    fn root_check(error: impl Into<ApiError>) -> Self {
+        let error = error.into();
         Self {
             kind: "root_check_failed",
             upstream_code: None,

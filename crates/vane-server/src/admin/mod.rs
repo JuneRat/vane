@@ -59,17 +59,16 @@ mod library;
 mod media_refresh;
 pub(crate) mod offline_quota;
 pub(crate) mod offline_tasks;
-pub(crate) mod organizer;
+mod organizer;
 mod organizer_naming;
-mod proxy_grants;
-mod recovery;
-pub(crate) use organizer::check_execution_roots;
 #[cfg(feature = "organizer-probe")]
 mod organizer_probe;
 mod password;
 mod policies;
 mod previews;
 pub(crate) mod profiles;
+mod proxy_grants;
+mod recovery;
 mod session;
 mod settings;
 

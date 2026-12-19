@@ -8,6 +8,36 @@ use crate::{
 mod review_tests;
 
 fn fixture(names: &[&str]) -> (OrganizerPlan, ExecutionJournal, ExecutionWorld) {
+    fixture_with_auto(names, false)
+}
+
+#[test]
+fn automatic_execution_requires_matching_eligible_observations() {
+    use AutomaticDecision::{Execute, Ineligible, Observe};
+    let names = &["Film-old.mkv"];
+    let (manual, _, _) = fixture(names);
+    assert_eq!(
+        manual.automatic_decision(Some(manual.hash()), true),
+        Ineligible
+    );
+    let (plan, _, _) = fixture_with_auto(names, true);
+    let hash = plan.hash();
+    assert_eq!(plan.automatic_decision(None, true), Observe(hash));
+    assert_eq!(
+        plan.automatic_decision(Some(manual.hash()), true),
+        Observe(hash)
+    );
+    assert_eq!(plan.automatic_decision(Some(hash), false), Ineligible);
+    assert_eq!(
+        plan.automatic_decision(Some(hash), true),
+        Execute(vec![plan.items()[0].item_id().to_owned()])
+    );
+}
+
+fn fixture_with_auto(
+    names: &[&str],
+    auto_execute: bool,
+) -> (OrganizerPlan, ExecutionJournal, ExecutionWorld) {
     let inputs = names
         .iter()
         .enumerate()
@@ -23,6 +53,8 @@ fn fixture(names: &[&str]) -> (OrganizerPlan, ExecutionJournal, ExecutionWorld) 
         })
         .collect::<Vec<_>>();
     let config = OrganizerRuleConfig {
+        auto_execute,
+        check_minutes: auto_execute.then_some(5),
         folder_pipeline: RenamePipeline {
             input: NamingInput::VideoStem,
             steps: vec![RenameStep {

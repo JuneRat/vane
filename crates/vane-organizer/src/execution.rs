@@ -320,6 +320,53 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
     Ok(result)
 }
 
+/// Only consecutive eligible observations of the same plan may trigger writes.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AutomaticDecision<'a> {
+    Ineligible,
+    Observe(&'a str),
+    Execute(Vec<String>),
+}
+
+impl OrganizerPlan {
+    pub fn automatic_decision(
+        &self,
+        previous: Option<&str>,
+        write_enabled: bool,
+    ) -> AutomaticDecision<'_> {
+        if !write_enabled {
+            return AutomaticDecision::Ineligible;
+        }
+        let Some(ids) = automatic_selection(self) else {
+            return AutomaticDecision::Ineligible;
+        };
+        if previous == Some(self.hash()) {
+            AutomaticDecision::Execute(ids)
+        } else {
+            AutomaticDecision::Observe(self.hash())
+        }
+    }
+}
+
+fn automatic_selection(plan: &OrganizerPlan) -> Option<Vec<String>> {
+    if !plan.snapshot().config.auto_execute {
+        return None;
+    }
+    let mut ids = Vec::new();
+    for item in plan.items() {
+        match item.status() {
+            ItemStatus::Ready => ids.push(item.item_id().to_owned()),
+            ItemStatus::SkipIsolated => continue,
+            _ => return None,
+        }
+    }
+    if ids.is_empty() {
+        return None;
+    }
+    ExecutionJournal::validate_selection(plan, &ids).ok()?;
+    Some(ids)
+}
+
 impl ExecutionJournal {
     pub fn validate_selection(plan: &OrganizerPlan, selected: &[String]) -> Result<(), Error> {
         commands(plan, selected).map(|_| ())

@@ -29,6 +29,7 @@ mod ai_naming;
 pub use ai_naming::verify_organizer_ai_settings;
 pub mod browser_sessions;
 pub mod credential_recovery;
+mod directory_path;
 pub mod media;
 mod metrics;
 pub mod nodes;
@@ -37,6 +38,7 @@ mod organizer;
 /// KEEP executor and explicit recovery; cloud admission is disabled by default.
 pub mod organizer_execution;
 pub mod organizer_sync;
+mod organizer_workflow;
 pub mod prewarm;
 mod quota_flush;
 pub mod recovery;

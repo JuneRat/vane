@@ -1701,6 +1701,24 @@ async fn scheduled_organizer_requires_two_due_checks_and_web_authorization() {
             .await
             .unwrap();
         };
+        // A due observation while deployment writes are disabled cannot be
+        // reused as the first stable observation after re-enabling writes.
+        fx.env.set("VANE_ORGANIZER_WRITE_ENABLED", "false");
+        fx.app.reload_config().unwrap();
+        tick().await;
+        assert_eq!(p.calls.load(SeqCst), 0);
+        assert!(
+            sqlx::query_scalar::<_, bool>("SELECT stable_hash IS NULL FROM organizer_checks")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        );
+        fx.env.set("VANE_ORGANIZER_WRITE_ENABLED", "true");
+        fx.app.reload_config().unwrap();
+        sqlx::query("UPDATE organizer_checks SET next_check=now()")
+            .execute(&pool)
+            .await
+            .unwrap();
         tick().await;
         tick().await;
         assert_eq!(p.calls.load(SeqCst), 0);

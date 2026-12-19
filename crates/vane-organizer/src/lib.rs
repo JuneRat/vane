@@ -50,8 +50,8 @@ pub use config::{
 pub use disposition::{DispositionSnapshot, ExecutionDisposition};
 pub use engine::OrganizerEngine;
 pub use execution::{
-    ExecutionBlockReason, ExecutionCommand, ExecutionFact, ExecutionJournal, ExecutionSnapshot,
-    ExecutionStep, ExecutionWorld,
+    AutomaticDecision, ExecutionBlockReason, ExecutionCommand, ExecutionFact, ExecutionJournal,
+    ExecutionSnapshot, ExecutionStep, ExecutionWorld,
 };
 pub use model::{
     InputEntry, InputItem, ItemStatus, OrganizerPlan, OrganizerPreview, OrganizerRule,

@@ -124,7 +124,7 @@ async fn checked_binding(
     if info.status() != AccountStatus::Active || info.driver_kind() != DriverKind::Open115 {
         return Err(ExecutionError::BindingChanged);
     }
-    crate::admin::check_execution_roots(app, &rule)
+    crate::organizer_workflow::check_execution_roots(app, &rule)
         .await
         .map_err(|_| ExecutionError::BindingChanged)?;
     Ok(info)

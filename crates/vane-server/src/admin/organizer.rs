@@ -3,6 +3,20 @@ use super::*;
 use crate::organizer_execution::write_enabled;
 use vane_db::repos::settings;
 
+use crate::organizer_workflow::{self as workflow, IsolationCheck, WorkflowError};
+#[cfg(feature = "organizer-probe")]
+pub(super) use workflow::check_probe;
+pub(super) use workflow::{check_task, locked, organizer_admission, verify_task};
+
+use axum::extract::rejection::JsonRejection;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use vane_db::repos::organizer as repo;
+use vane_organizer::{
+    ExecutionJournal, InputEntry, ItemStatus, OrganizerEngine, OrganizerError, OrganizerPlan,
+    OrganizerPreview, OrganizerRule, OrganizerRuleConfig, OrganizerRuleParams,
+};
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct WriteSwitch {
@@ -25,15 +39,88 @@ pub(super) async fn set_write(
     Ok(Json(json!({"write_enabled":write_enabled(app).await?})))
 }
 
-use crate::{AccountDirectory, PgAccountDirectory};
-use axum::extract::rejection::JsonRejection;
-use serde_json::{Value, json};
-use std::collections::BTreeMap;
-use vane_db::repos::organizer as repo;
-use vane_organizer::{
-    ExecutionJournal, InputEntry, ItemStatus, OrganizerEngine, OrganizerError, OrganizerPlan,
-    OrganizerPreview, OrganizerRule, OrganizerRuleConfig, OrganizerRuleParams,
-};
+impl From<WorkflowError> for ApiError {
+    fn from(error: WorkflowError) -> Self {
+        match error {
+            WorkflowError::Database(e) => e.into(),
+            WorkflowError::Directory(e) => e.into(),
+            WorkflowError::Account(e) => e.into(),
+            WorkflowError::Execution(e) => execution_error(e),
+            WorkflowError::Domain(e) => ApiError::bad_request(e.to_string()),
+            WorkflowError::Invalid(reason) => ApiError::internal(reason),
+            WorkflowError::ScanChanged => ApiError::conflict("目录在扫描期间发生变化，请重新预演"),
+            WorkflowError::Stopped => ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "shutting_down",
+                "服务正在停止；执行记录已保留，请稍后核对并恢复",
+            ),
+            WorkflowError::Scan(e) => match e {
+                crate::organizer::ScanError::Upstream(e) => upstream_call_error(e),
+                crate::organizer::ScanError::Incomplete => ApiError::new(
+                    StatusCode::CONFLICT,
+                    "organizer_scan_changed",
+                    "扫描不完整或目录内容发生变化，请重新预演",
+                ),
+                crate::organizer::ScanError::WorkLimit => ApiError::new(
+                    StatusCode::CONFLICT,
+                    "organizer_work_limit",
+                    "预演超过 8 层目录、10000 个条目或 512 页限制，请缩小收件箱",
+                ),
+            },
+            WorkflowError::Admission(error) => {
+                use vane_jobs::capacity::AdmissionError;
+                match error {
+                    AdmissionError::Closed => ApiError::new(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "shutting_down",
+                        "服务正在停止，未受理整理请求",
+                    ),
+                    AdmissionError::Full => ApiError::new(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "organizer_capacity",
+                        "整理等待队列已满，未受理；请稍后重试",
+                    ),
+                    AdmissionError::Timeout => ApiError::new(
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "organizer_wait_timeout",
+                        "等待整理容量超时，未受理；请稍后重试",
+                    ),
+                }
+            }
+            WorkflowError::Overlap => ApiError::new(
+                StatusCode::CONFLICT,
+                "organizer_root_overlap",
+                "收件箱不得与同步根或其他规则的目录重叠；归档、收件箱和杂项回收目录须彼此隔离",
+            ),
+            WorkflowError::RegistryChanged => ApiError::new(
+                StatusCode::CONFLICT,
+                "organizer_registry_changed",
+                "目录配置在复核期间发生变化，请重新保存",
+            ),
+            WorkflowError::PathChanged => ApiError::new(
+                StatusCode::CONFLICT,
+                "organizer_path_changed",
+                "目录路径与当前网盘位置不符，请重新选择目录",
+            ),
+            #[cfg(feature = "organizer-probe")]
+            WorkflowError::ProbeChanged => ApiError::new(
+                StatusCode::CONFLICT,
+                "organizer_probe_path_changed",
+                "测试目录须为路径一致且与已注册目录隔离的独立目录",
+            ),
+            WorkflowError::Busy => ApiError::new(
+                StatusCode::CONFLICT,
+                "organizer_busy",
+                "该规则正在预演或保存，请稍后重试",
+            ),
+            WorkflowError::Inactive => ApiError::new(
+                StatusCode::CONFLICT,
+                "organizer_inactive",
+                "规则已停用或退役",
+            ),
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -164,269 +251,6 @@ pub(super) async fn list(
     Ok(Json(
         json!({"rules":rules,"next":next,"write_revision":revision,"deployment_allowed":deployment,"web_enabled":web,"write_enabled":enabled,"write_block_reason":if enabled { None } else { Some("organizer_write_disabled") }}),
     ))
-}
-
-/// HTTP resolves roots before any transaction opens. Under the shared registry
-/// lock, compare the complete snapshot before committing either kind of root.
-pub(super) struct IsolationCheck {
-    account: Uuid,
-    records: Vec<repo::RootRecord>,
-    roots: BTreeMap<String, ResolvedRoot>,
-    only_organizer: bool,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-struct ResolvedRoot {
-    ids: Vec<String>,
-    path: String,
-}
-
-impl IsolationCheck {
-    async fn resolve(
-        app: &App,
-        account: Uuid,
-        extra: &[&str],
-        only_organizer: bool,
-    ) -> ApiResult<Self> {
-        Self::resolve_with_wait(app, account, extra, only_organizer, Duration::from_secs(3)).await
-    }
-
-    async fn resolve_with_wait(
-        app: &App,
-        account: Uuid,
-        extra: &[&str],
-        only_organizer: bool,
-        admission_timeout: Duration,
-    ) -> ApiResult<Self> {
-        let mut records = {
-            let mut conn = app.pool.acquire().await.map_err(DbError::from)?;
-            repo::roots(&mut conn, account).await?
-        };
-        if only_organizer {
-            records.retain(|r| r.kind == "organizer");
-        }
-        let mut ids = std::collections::BTreeSet::new();
-        if !only_organizer || records.iter().any(|r| r.kind == "organizer") {
-            ids.extend(extra.iter().map(|id| (*id).to_owned()));
-            for record in &records {
-                if only_organizer && record.kind != "organizer" {
-                    continue;
-                }
-                ids.insert(record.source_id.clone());
-                if !only_organizer {
-                    ids.extend(
-                        record
-                            .target_id
-                            .iter()
-                            .chain(record.trash_id.iter())
-                            .cloned(),
-                    );
-                }
-            }
-        }
-        let mut roots = BTreeMap::new();
-        for id in ids {
-            let file = FileId::new(&id).map_err(|_| ApiError::internal("已保存目录 ID 无效"))?;
-            let chain = directories::resolve_with_wait(
-                app,
-                AccountId::from_uuid(account),
-                &file,
-                admission_timeout,
-            )
-            .await?;
-            let path = chain
-                .last()
-                .ok_or_else(|| ApiError::internal("网盘祖先链为空"))?
-                .path
-                .clone();
-            roots.insert(
-                id,
-                ResolvedRoot {
-                    ids: chain.into_iter().map(|d| d.id).collect(),
-                    path,
-                },
-            );
-        }
-        Ok(Self {
-            account,
-            records,
-            roots,
-            only_organizer,
-        })
-    }
-
-    fn overlap(&self, a: &str, b: &str) -> ApiResult<bool> {
-        let a_chain = self
-            .roots
-            .get(a)
-            .ok_or_else(|| ApiError::internal("目录未完成复核"))?;
-        let b_chain = self
-            .roots
-            .get(b)
-            .ok_or_else(|| ApiError::internal("目录未完成复核"))?;
-        Ok(a_chain.ids.iter().any(|id| id == b) || b_chain.ids.iter().any(|id| id == a))
-    }
-
-    async fn verify(&self, conn: &mut sqlx::PgConnection) -> ApiResult<()> {
-        let mut current = repo::roots(conn, self.account).await?;
-        if self.only_organizer {
-            current.retain(|r| r.kind == "organizer");
-        }
-        if current != self.records {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                "organizer_registry_changed",
-                "目录配置在复核期间发生变化，请重新保存",
-            ));
-        }
-        Ok(())
-    }
-
-    fn rule(&self, rule: &OrganizerRule) -> ApiResult<()> {
-        let p = rule.params();
-        let mut own = vec![p.source_dir_id.as_str(), p.target_dir_id.as_str()];
-        own.extend(p.trash_dir_id.as_deref());
-        for (i, a) in own.iter().enumerate() {
-            for b in own.iter().skip(i + 1) {
-                if self.overlap(a, b)? {
-                    return Err(overlap());
-                }
-            }
-        }
-        for (id, path) in [
-            (&p.source_dir_id, &p.source_dir_path),
-            (&p.target_dir_id, &p.target_dir_path),
-        ] {
-            if self.roots.get(id).is_none_or(|root| root.path != *path) {
-                return Err(ApiError::new(
-                    StatusCode::CONFLICT,
-                    "organizer_path_changed",
-                    "目录路径与当前网盘位置不符，请重新选择目录",
-                ));
-            }
-        }
-        if let (Some(id), Some(path)) = (&p.trash_dir_id, &p.trash_dir_path)
-            && self.roots.get(id).is_none_or(|root| root.path != *path)
-        {
-            return Err(overlap());
-        }
-        for record in &self.records {
-            if record.kind == "organizer" && record.id.to_string() == p.id {
-                continue;
-            }
-            if record.kind == "task" {
-                if self.overlap(&p.source_dir_id, &record.source_id)? {
-                    return Err(overlap());
-                }
-            } else {
-                // Different rules cannot own overlapping inboxes or use another inbox as a destination.
-                for id in [&record.source_id]
-                    .into_iter()
-                    .chain(record.target_id.iter())
-                    .chain(record.trash_id.iter())
-                {
-                    if self.overlap(&p.source_dir_id, id)? {
-                        return Err(overlap());
-                    }
-                }
-                for id in own.iter().skip(1) {
-                    if self.overlap(id, &record.source_id)? {
-                        return Err(overlap());
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-fn overlap() -> ApiError {
-    ApiError::new(
-        StatusCode::CONFLICT,
-        "organizer_root_overlap",
-        "收件箱不得与同步根或其他规则的目录重叠；归档、收件箱和杂项回收目录须彼此隔离",
-    )
-}
-
-/// Caller holds rule then global registry session locks; HTTP remains outside transactions.
-pub(crate) async fn check_execution_roots(app: &App, rule: &OrganizerRule) -> ApiResult<()> {
-    let p = rule.params();
-    let account = Uuid::parse_str(&p.account_id).map_err(|_| ApiError::internal("规则账号无效"))?;
-    let mut extra = vec![p.source_dir_id.as_str(), p.target_dir_id.as_str()];
-    extra.extend(p.trash_dir_id.as_deref());
-    let check =
-        IsolationCheck::resolve_with_wait(app, account, &extra, false, Duration::from_secs(30))
-            .await?;
-    check.rule(rule)?;
-    let mut conn = app.pool.acquire().await.map_err(DbError::from)?;
-    check.verify(&mut conn).await
-}
-
-/// A protocol probe may not touch any registered source, destination or trash
-/// tree, including disabled sync tasks. The caller holds the registry session
-/// lock across this HTTP-only check and the bounded probe, without a transaction.
-#[cfg(feature = "organizer-probe")]
-pub(super) async fn check_probe(app: &App, account: Uuid, root: &str, path: &str) -> ApiResult<()> {
-    let check =
-        IsolationCheck::resolve_with_wait(app, account, &[root], false, Duration::from_secs(30))
-            .await?;
-    let resolved = check.roots.get(root).ok_or_else(overlap)?;
-    if resolved.path != path || resolved.ids.len() < 2 || root == "0" {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "organizer_probe_path_changed",
-            "测试目录须为路径一致且与已注册目录隔离的独立目录",
-        ));
-    }
-    for record in &check.records {
-        for other in [&record.source_id]
-            .into_iter()
-            .chain(record.target_id.iter())
-            .chain(record.trash_id.iter())
-        {
-            if check.overlap(root, other)? {
-                return Err(overlap());
-            }
-        }
-    }
-    Ok(())
-}
-
-pub(super) async fn check_task(app: &App, account: Uuid, root: &str) -> ApiResult<IsolationCheck> {
-    let check = IsolationCheck::resolve(app, account, &[root], true).await?;
-    for record in check.records.iter().filter(|r| r.kind == "organizer") {
-        if check.overlap(root, &record.source_id)? {
-            return Err(overlap());
-        }
-    }
-    Ok(check)
-}
-pub(super) async fn verify_task(
-    check: &IsolationCheck,
-    conn: &mut sqlx::PgConnection,
-) -> ApiResult<()> {
-    check.verify(conn).await
-}
-
-pub(super) async fn locked<T>(
-    app: &App,
-    id: Uuid,
-    work: impl std::future::Future<Output = ApiResult<T>>,
-) -> ApiResult<T> {
-    let guard = app
-        .locks
-        .try_acquire(LockDomain::Organizer, id)
-        .await?
-        .ok_or_else(|| {
-            ApiError::new(
-                StatusCode::CONFLICT,
-                "organizer_busy",
-                "该规则正在预演或保存，请稍后重试",
-            )
-        })?;
-    let result = work.await;
-    guard.unlock().await?;
-    result
 }
 
 async fn save(app: &App, rule: OrganizerRule, create: bool) -> ApiResult<Value> {
@@ -729,7 +553,10 @@ pub(super) async fn plan(
         let row = repo::get(&state.app.pool, id)
             .await?
             .ok_or_else(|| ApiError::not_found("rule"))?;
-        let plan = scan_plan(&state.app, &row, true).await?;
+        let plan = workflow::scan_plan(&state.app, &row, async |plan| {
+            super::organizer_naming::enhance(&state.app, &plan).await
+        })
+        .await?;
         let run = repo::save_plan(&state.app.pool, id, &plan).await?;
         Ok(Json(plan_view(
             write_enabled(&state.app).await?,
@@ -739,87 +566,6 @@ pub(super) async fn plan(
         )))
     })
     .await
-}
-
-async fn scan_plan(app: &App, row: &repo::RuleRow, manual: bool) -> ApiResult<OrganizerPlan> {
-    let rule = row.rule()?;
-    if !rule.runnable() {
-        return Err(ApiError::new(
-            StatusCode::CONFLICT,
-            "organizer_inactive",
-            "规则已停用或退役",
-        ));
-    }
-    let p = rule.params();
-    let mut extra = vec![p.source_dir_id.as_str(), p.target_dir_id.as_str()];
-    extra.extend(p.trash_dir_id.as_deref());
-    let check = IsolationCheck::resolve_with_wait(
-        app,
-        row.account_id,
-        &extra,
-        false,
-        crate::organizer::READ_ADMISSION_TIMEOUT,
-    )
-    .await?;
-    check.rule(&rule)?;
-    let info = PgAccountDirectory::new(app.pool.clone())
-        .info(AccountId::from_uuid(row.account_id))
-        .await?;
-    let source = FileId::new(&p.source_dir_id).map_err(|_| ApiError::internal("源目录 ID 无效"))?;
-    let target =
-        FileId::new(&p.target_dir_id).map_err(|_| ApiError::internal("目标目录 ID 无效"))?;
-    let (entries, names) = crate::organizer::scan(app, &info, &source, &target)
-        .await
-        .map_err(|e| match e {
-            crate::organizer::ScanError::Upstream(e) => upstream_call_error(e),
-            crate::organizer::ScanError::Incomplete => ApiError::new(
-                StatusCode::CONFLICT,
-                "organizer_scan_changed",
-                "扫描不完整或目录内容发生变化，请重新预演",
-            ),
-            crate::organizer::ScanError::WorkLimit => ApiError::new(
-                StatusCode::CONFLICT,
-                "organizer_work_limit",
-                "预演超过 8 层目录、10000 个条目或 512 页限制，请缩小收件箱",
-            ),
-        })?;
-    let exts = app
-        .cfg()
-        .video_extensions
-        .iter()
-        .map(|e| e.as_str().to_owned())
-        .collect::<Vec<_>>();
-    let engine = OrganizerEngine::with_video_extensions(p.config.clone(), &exts)
-        .map_err(|e| ApiError::bad_request(e.to_string()))?;
-    let plan = engine
-        .plan(
-            entries,
-            names,
-            Some(
-                rule.binding()
-                    .map_err(|e| ApiError::bad_request(e.to_string()))?,
-            ),
-        )
-        .map_err(|e| ApiError::bad_request(e.to_string()))?;
-    let plan = if manual {
-        super::organizer_naming::enhance(app, &plan).await?
-    } else {
-        plan
-    };
-    // Resolve again outside a transaction, then commit against the registry snapshot.
-    let after = IsolationCheck::resolve_with_wait(
-        app,
-        row.account_id,
-        &extra,
-        false,
-        crate::organizer::READ_ADMISSION_TIMEOUT,
-    )
-    .await?;
-    after.rule(&rule)?;
-    if check.records != after.records || check.roots != after.roots {
-        return Err(ApiError::conflict("目录在扫描期间发生变化，请重新预演"));
-    }
-    Ok(plan)
 }
 
 pub(super) async fn run(
@@ -987,52 +733,13 @@ fn execution_json(
     )
 }
 
-pub(super) async fn organizer_admission(app: &App) -> ApiResult<vane_jobs::capacity::Permit> {
-    vane_db::repos::recovery::require(&app.pool).await?;
-    let wait = std::time::Duration::from_secs(app.cfg().resources.params().organizer_wait_secs);
-    app.background
-        .organizer
-        .acquire(wait)
-        .await
-        .map_err(|error| {
-            use vane_jobs::capacity::AdmissionError;
-            match error {
-                AdmissionError::Closed => ApiError::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "shutting_down",
-                    "服务正在停止，未受理整理请求",
-                ),
-                AdmissionError::Full => ApiError::new(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "organizer_capacity",
-                    "整理等待队列已满，未受理；请稍后重试",
-                ),
-                AdmissionError::Timeout => ApiError::new(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "organizer_wait_timeout",
-                    "等待整理容量超时，未受理；请稍后重试",
-                ),
-            }
-        })
-}
-
 async fn start_execution(
     app: &Arc<App>,
     reservation: crate::organizer_execution::ExecutionReservation,
     permit: vane_jobs::capacity::Permit,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let value = execution_view(app, reservation.stored()).await?;
-    let worker_app = app.clone();
-    if let Err((reservation, _permit)) = app.runs.spawn_with((reservation, permit), move |(reservation, permit)| async move {
-        let _permit = permit;
-        if reservation.execute(&worker_app, Arc::new(std::sync::atomic::AtomicBool::new(false))).await.is_err() {
-            // Durable checkpoint is authoritative. Never retry a possibly sent write here.
-            tracing::warn!("organizer worker stopped; inspect durable execution journal before explicit recovery");
-        }
-    }) {
-        reservation.release().await.map_err(execution_error)?;
-        return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE,"shutting_down","服务正在停止；执行记录已保留，请稍后核对并恢复"));
-    }
+    workflow::dispatch(app, reservation, permit).await?;
     Ok((StatusCode::ACCEPTED, Json(value)))
 }
 
@@ -1369,90 +1076,4 @@ pub(super) async fn execution_list(
         }
     }
     Ok(Json(json!({"executions":executions})))
-}
-
-pub(crate) async fn scheduled_checks(app: &Arc<App>) {
-    let Ok(ids) = repo::due_checks(&app.pool).await else {
-        tracing::warn!("cannot list scheduled organizer checks");
-        return;
-    };
-    for id in ids {
-        if check_rule(app, id).await.is_err() {
-            tracing::warn!(%id,"scheduled organizer check deferred");
-        }
-    }
-}
-
-async fn check_rule(app: &Arc<App>, id: Uuid) -> ApiResult<()> {
-    let permit = organizer_admission(app).await?;
-    let candidate = locked(app, id, async {
-        let Some(row) = repo::get(&app.pool, id).await? else {
-            return Ok(None);
-        };
-        let rule = row.rule()?;
-        let config = &rule.params().config;
-        let Some(minutes) = config.check_minutes.filter(|_| rule.runnable()) else {
-            return Ok(None);
-        };
-        let Some(check) = repo::begin_check(&app.pool, &row, minutes).await? else {
-            return Ok(None);
-        };
-        if repo::unresolved(&app.pool, id).await? {
-            return Ok(None);
-        }
-        let plan = scan_plan(app, &row, false).await?;
-        let ids = automatic_selection(&plan);
-        let eligible = ids.is_some() && write_enabled(app).await?;
-        let stable = eligible && check.previous.as_deref() == Some(plan.hash());
-        let run = if stable || !repo::latest_matches(&app.pool, id, plan.hash()).await? {
-            Some(repo::save_plan(&app.pool, id, &plan).await?)
-        } else {
-            None
-        };
-        repo::finish_check(
-            &app.pool,
-            &row,
-            minutes,
-            (eligible && !stable).then_some(plan.hash()),
-        )
-        .await?;
-        Ok(run
-            .zip(ids)
-            .filter(|_| stable)
-            .map(|(run, ids)| (run, plan.hash().to_owned(), ids)))
-    })
-    .await?;
-    if let Some((run, hash, ids)) = candidate {
-        let reservation = crate::organizer_execution::prepare(
-            app,
-            run,
-            &hash,
-            ids,
-            vane_organizer::enums::OrganizerExecutionEnvironment::Open115,
-            true,
-        )
-        .await
-        .map_err(execution_error)?;
-        let _ = start_execution(app, reservation, permit).await?;
-    }
-    Ok(())
-}
-
-fn automatic_selection(plan: &OrganizerPlan) -> Option<Vec<String>> {
-    if !plan.snapshot().config.auto_execute {
-        return None;
-    }
-    let mut ids = Vec::new();
-    for item in plan.items() {
-        match item.status() {
-            ItemStatus::Ready => ids.push(item.item_id().to_owned()),
-            ItemStatus::SkipIsolated => continue,
-            _ => return None,
-        }
-    }
-    if ids.is_empty() {
-        return None;
-    }
-    ExecutionJournal::validate_selection(plan, &ids).ok()?;
-    Some(ids)
 }
