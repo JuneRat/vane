@@ -26,6 +26,12 @@ pub enum AdapterError {
     /// Operator requested a safe stop.
     #[error("stopped by operator")]
     Cancelled,
+    #[error("sync run {run} failed and could not be settled: {settlement}")]
+    RunSettlement {
+        run: vane_core::ids::SyncRunId,
+        execution: Box<AdapterError>,
+        settlement: DbError,
+    },
     /// Persistence failure.
     #[error("database: {0}")]
     Db(#[from] DbError),

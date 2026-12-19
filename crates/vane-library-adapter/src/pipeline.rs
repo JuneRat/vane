@@ -1297,25 +1297,34 @@ impl LibraryRuntime {
         let admitted = setup.admitted.as_ref().map(|r| SyncRunId::from_uuid(r.id));
         let outcome = crate::fsops::with_task_lock(guard, async {
             let outcome = self.run_locked(setup).await;
-            if outcome.is_err()
-                && let Some(run) = admitted
-                && sync_runs::get(&self.pool, run)
-                    .await
-                    .ok()
-                    .flatten()
-                    .is_some_and(|r| r.status == SyncRunStatus::Running.as_str())
-            {
-                let _ = sync_runs::finish(
-                    &self.pool,
-                    run,
-                    SyncRunStatus::AbortedError,
-                    Some("sync could not complete; check account, mount and run issues"),
-                    &serde_json::json!({}),
-                    None,
-                )
-                .await;
+            if let Err(execution) = outcome {
+                if let Some(run) = admitted {
+                    let current = sync_runs::get(&self.pool, run).await?;
+                    if current
+                        .as_ref()
+                        .is_some_and(|r| r.status == SyncRunStatus::Running.as_str())
+                        && let Err(settlement) = sync_runs::finish(
+                            &self.pool,
+                            run,
+                            SyncRunStatus::AbortedError,
+                            Some("sync could not complete; check account, mount and run issues"),
+                            &serde_json::json!({}),
+                            None,
+                        )
+                        .await
+                    {
+                        tracing::error!(%run, "sync run settlement failed");
+                        return Err(AdapterError::RunSettlement {
+                            run,
+                            execution: Box::new(execution),
+                            settlement,
+                        });
+                    }
+                }
+                Err(execution)
+            } else {
+                outcome
             }
-            outcome
         })
         .await?;
         Ok(outcome)
