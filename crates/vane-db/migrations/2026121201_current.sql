@@ -573,28 +573,6 @@ CREATE TABLE public.organizer_claim_scopes (
     CONSTRAINT organizer_claim_scopes_root_path_check CHECK (("left"(root_path, 1) = '/'::text))
 );
 
-CREATE TABLE public.organizer_execution_checkpoints (
-    execution_id uuid NOT NULL,
-    revision bigint NOT NULL,
-    status text NOT NULL,
-    state_hash text NOT NULL,
-    detail_json jsonb NOT NULL,
-    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
-    details_archived_at timestamp with time zone,
-    CONSTRAINT organizer_execution_checkpoints_detail_json_check CHECK ((jsonb_typeof(detail_json) = 'object'::text)),
-    CONSTRAINT organizer_execution_checkpoints_revision_check CHECK ((revision >= 0)),
-    CONSTRAINT organizer_execution_checkpoints_state_hash_check CHECK ((state_hash ~ '^[a-f0-9]{64}$'::text)),
-    CONSTRAINT organizer_execution_checkpoints_status_check CHECK ((status = ANY (ARRAY['PENDING'::text, 'RUNNING'::text, 'COMPLETED'::text, 'CANCELLED'::text, 'PAUSED_RATE_LIMIT'::text, 'NEEDS_REVIEW'::text, 'FAILED'::text])))
-);
-
-CREATE TABLE public.organizer_execution_controls (
-    id uuid DEFAULT uuidv7() NOT NULL,
-    execution_id uuid NOT NULL,
-    kind text NOT NULL,
-    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT organizer_execution_controls_kind_check CHECK ((kind = ANY (ARRAY['CANCEL_REQUESTED'::text, 'RESUME_REQUESTED'::text])))
-);
-
 CREATE TABLE public.organizer_execution_dispositions (
     execution_id uuid NOT NULL,
     expected_revision bigint NOT NULL,
@@ -1044,12 +1022,6 @@ ALTER TABLE ONLY public.media_servers
 ALTER TABLE ONLY public.organizer_claim_scopes
     ADD CONSTRAINT organizer_claim_scopes_pkey PRIMARY KEY (execution_id);
 
-ALTER TABLE ONLY public.organizer_execution_checkpoints
-    ADD CONSTRAINT organizer_execution_checkpoints_pkey PRIMARY KEY (execution_id, revision);
-
-ALTER TABLE ONLY public.organizer_execution_controls
-    ADD CONSTRAINT organizer_execution_controls_pkey PRIMARY KEY (id);
-
 ALTER TABLE ONLY public.organizer_execution_dispositions
     ADD CONSTRAINT organizer_execution_dispositions_pkey PRIMARY KEY (execution_id);
 
@@ -1190,8 +1162,6 @@ CREATE INDEX media_files_task_catalog_idx ON public.media_files USING btree (tas
 CREATE INDEX media_refresh_due ON public.media_refresh_intents USING btree (due_at, id) WHERE (generation IS DISTINCT FROM settled_generation);
 
 CREATE INDEX organizer_claim_scopes_account_idx ON public.organizer_claim_scopes USING btree (account_id);
-
-CREATE INDEX organizer_execution_controls_order_idx ON public.organizer_execution_controls USING btree (execution_id, recorded_at, id);
 
 CREATE UNIQUE INDEX organizer_executions_preview_once_idx ON public.organizer_executions USING btree (preview_run_id);
 
@@ -1373,12 +1343,6 @@ ALTER TABLE ONLY public.organizer_claim_scopes
 
 ALTER TABLE ONLY public.organizer_claim_scopes
     ADD CONSTRAINT organizer_claim_scopes_execution_id_fkey FOREIGN KEY (execution_id) REFERENCES public.organizer_executions(id) ON DELETE RESTRICT;
-
-ALTER TABLE ONLY public.organizer_execution_checkpoints
-    ADD CONSTRAINT organizer_execution_checkpoints_execution_id_fkey FOREIGN KEY (execution_id) REFERENCES public.organizer_executions(id) ON DELETE RESTRICT;
-
-ALTER TABLE ONLY public.organizer_execution_controls
-    ADD CONSTRAINT organizer_execution_controls_execution_id_fkey FOREIGN KEY (execution_id) REFERENCES public.organizer_executions(id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY public.organizer_execution_dispositions
     ADD CONSTRAINT organizer_execution_dispositions_execution_id_fkey FOREIGN KEY (execution_id) REFERENCES public.organizer_executions(id) ON DELETE RESTRICT;

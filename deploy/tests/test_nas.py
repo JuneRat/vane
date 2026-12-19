@@ -56,11 +56,7 @@ class NasInstall(unittest.TestCase):
         bound = json.loads(self.compose("config", "--format", "json"))["services"]["vane"]
         self.assertEqual({p["host_ip"] for p in bound["ports"]}, {"192.168.1.10"})
         self.assertNotIn("build", vane)
-        key = "VANE_ORGANIZER_WRITE_ENABLED"
-        self.assertEqual(vane["environment"][key], "false")
-        self.env[key] = "true"
-        configured = json.loads(self.compose("config", "--format", "json"))
-        self.assertEqual(configured["services"]["vane"]["environment"][key], "true")
+        self.assertNotIn("VANE_ORGANIZER_WRITE_ENABLED", vane["environment"])
 
     def external_env(self):
         self.env.update(VANE_PG_HOST="fixture", VANE_PG_USER="app_owner", VANE_PG_DB="app_db",

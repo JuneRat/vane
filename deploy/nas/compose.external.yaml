@@ -34,7 +34,6 @@ services:
       VANE_PG_OWNER_URL: postgres://${VANE_PG_USER:?请配置库所有者}@${VANE_PG_HOST:?请配置独立 PostgreSQL 主机}:${VANE_PG_PORT:-5432}/${VANE_PG_DB:?请配置 Vane 专用库}?sslmode=${VANE_PG_SSLMODE:-prefer}
       VANE_PG_EXISTING_ROLE: ${VANE_PG_RUNTIME_USER:?请配置已有运行角色}
       VANE_SETUP_CODE: ${VANE_SETUP_CODE:?请设置至少16位随机初始化码}
-      VANE_ORGANIZER_WRITE_ENABLED: "${VANE_ORGANIZER_WRITE_ENABLED:-false}"
       VANE_INTERNAL_BASE: http://vane:19798
       VANE_PROXY_LISTEN: 0.0.0.0:19797
       VANE_RESOLVER_LISTEN: 0.0.0.0:19798

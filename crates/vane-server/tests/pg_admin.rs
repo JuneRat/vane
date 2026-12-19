@@ -38,9 +38,6 @@ mod organizer_cases;
 mod organizer_execution_cases;
 #[path = "pg_admin/organizer_naming.rs"]
 mod organizer_naming_cases;
-#[cfg(feature = "organizer-probe")]
-#[path = "pg_admin/organizer_probe.rs"]
-mod organizer_probe_cases;
 #[path = "pg_admin/policies.rs"]
 mod policy_cases;
 #[path = "pg_admin/prewarm.rs"]

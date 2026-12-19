@@ -27,17 +27,6 @@ pub use observation::{
     CompleteScan, DirectoryReader, OBSERVATION_PAGE_SIZE, ObservationError, ObservationWorldError,
     observed_execution_fact,
 };
-mod review;
-pub use review::{
-    DirectoryIdentitySource, ExecutionReview, ObservedWorld, ReviewError, ReviewMode,
-    ReviewOptions, ReviewPosition, ReviewSnapshot, ReviewSubject, ReviewedDirectory,
-    ReviewedDirectoryFile, ReviewedLocation,
-};
-mod review_service;
-pub use review_service::{
-    ReviewExecution, ReviewObserver, ReviewObserverError, ReviewService, ReviewServiceError,
-    ReviewStore, ReviewStoreError,
-};
 
 pub use completion::{
     ArchivedDirectory, CompletionSnapshot, ExecutionCompletion, SyncHandoff, SyncHandoffSnapshot,

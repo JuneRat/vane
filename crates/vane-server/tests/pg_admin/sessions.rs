@@ -267,38 +267,6 @@ async fn organizer_preview_obeys_csrf_without_upstream_or_db_writes() {
     }).await;
 }
 
-#[cfg(feature = "organizer-probe")]
-#[tokio::test]
-#[ignore]
-async fn organizer_probe_requires_csrf_before_any_account_or_provider_access() {
-    event_cases::with_event_database(|pool| async move {
-        let fx = browser_fixture(&pool, None).await;
-        let (cookie, _) = login(&fx.app, TOKEN).await;
-        let path = format!("/api/v1/accounts/{}/organizer-probe", uuid::Uuid::now_v7());
-        let before = fx._wire.received_requests().await.unwrap().len();
-        for path in [path.clone(), format!("{path}/files")] {
-            assert_eq!(
-                call(
-                    &fx.app,
-                    "POST",
-                    &path,
-                    Some(&cookie),
-                    None,
-                    Some(ORIGIN),
-                    None,
-                    Some(serde_json::json!({"test_dir_id":"10","test_dir_path":"/Test"}))
-                )
-                .await
-                .0,
-                403
-            );
-        }
-        assert_eq!(fx._wire.received_requests().await.unwrap().len(), before);
-        fx.app.shutdown(Duration::from_secs(1)).await;
-    })
-    .await;
-}
-
 #[tokio::test]
 #[ignore]
 async fn browser_session_restores_admin_endpoints_and_keeps_other_credentials_separate() {
@@ -790,24 +758,13 @@ async fn organizer_disposition_requires_admin_session_csrf_and_same_origin_befor
     event_cases::with_event_database(|pool| async move {
         let fx = browser_fixture(&pool, None).await;
         let (cookie, csrf) = login(&fx.app, TOKEN).await;
-        for endpoint in ["disposition", "review"] {
-        let path = format!("/api/v1/organizer/executions/{}/{endpoint}", uuid::Uuid::now_v7());
-        let mut body = serde_json::json!({"kind":"abandon_remaining","expected_revision":0,"expected_journal_hash":"a".repeat(64)});
+        let path = format!("/api/v1/organizer/executions/{}/disposition", uuid::Uuid::now_v7());
+        let body = serde_json::json!({"kind":"abandon_remaining","expected_revision":0,"expected_journal_hash":"a".repeat(64)});
         assert_eq!(call(&fx.app,"POST",&path,None,None,None,None,Some(body.clone())).await.0,401);
-        if endpoint == "review" { body.as_object_mut().unwrap().remove("kind"); }
         for (token, origin) in [(None,Some(ORIGIN)),(Some("wrong"),Some(ORIGIN)),(Some(csrf.as_str()),Some("http://other.test")),(Some(csrf.as_str()),None)] {
             assert_eq!(call(&fx.app,"POST",&path,Some(&cookie),token,origin,None,Some(body.clone())).await.0,403);
         }
         assert_eq!(call(&fx.app,"POST",&path,Some(&cookie),Some(&csrf),Some(ORIGIN),None,Some(body)).await.0,404);
-        let mut current = serde_json::json!({"mode":"current_location","expected_revision":0,"expected_journal_hash":"a".repeat(64)});
-        if endpoint == "disposition" {
-            current["kind"] = serde_json::json!("abandon_reviewed");
-            current["expected_review_hash"] = serde_json::json!("b".repeat(64));
-        }
-        assert_eq!(call(&fx.app,"POST",&path,Some(&cookie),None,Some(ORIGIN),None,Some(current.clone())).await.0,403);
-        assert_eq!(call(&fx.app,"POST",&path,Some(&cookie),Some(&csrf),Some("http://other.test"),None,Some(current.clone())).await.0,403);
-        assert_eq!(call(&fx.app,"POST",&path,Some(&cookie),Some(&csrf),Some(ORIGIN),None,Some(current)).await.0,404);
-        }
         let writes:i64=sqlx::query_scalar("SELECT count(*) FROM organizer_execution_dispositions").fetch_one(&pool).await.unwrap();assert_eq!(writes,0);
         fx.app.shutdown(Duration::from_secs(1)).await;
     }).await;

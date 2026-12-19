@@ -52,6 +52,8 @@ export function OrganizerPlanView({ plan, selection = false, busy = false, onExe
   const selectable = ready.filter(i => supported(i.item_id)).map(i => i.item_id);
   const locked = busy || !!plan.execution || !!plan.superseded_by;
   const keep = plan.cleanup_mode === "KEEP";
+  const trash = plan.cleanup_mode === "MOVE_TO_TRASH_DIR";
+  const executableCleanup = keep || trash;
   return (
     <div className="space-y-3" aria-label="整理计划明细">
       <p className="text-xs text-muted">共 {plan.items.length} 项，预演就绪 {ready.length} 项，跳过 {plan.items.length - ready.length} 项。{selection && `满足执行条件 ${selectable.length} 项。`}</p>
@@ -101,14 +103,14 @@ export function OrganizerPlanView({ plan, selection = false, busy = false, onExe
       ))}
       {plan.traces && plan.traces.length > 0 && <OrganizerTraceView traces={plan.traces} />}
       {selection && <div className="space-y-2 rounded-lg border border-warn-line bg-warn-soft p-3">
-        <p className="text-xs text-warn">已选 {selected.length} 项，拟移动 {chosen.reduce((n, i) => n + i.files.filter((f) => !f.subtitle).length, 0)} 个视频、{chosen.reduce((n, i) => n + i.files.filter((f) => f.subtitle).length, 0)} 个字幕。{keep ? "杂项与原目录全部保留。" : "执行需要将清理方式设为 KEEP。"}</p>
-        <Button disabled={busy || namingDirty || !!plan.execution || !!plan.superseded_by || !plan.write_enabled || !keep || !selected.length || selected.some((id) => !supported(id)) || !onExecute} loading={busy} onClick={() => onExecute?.(selected)}>执行选中整理（{selected.length}）</Button>
+        <p className="text-xs text-warn">已选 {selected.length} 项，拟移动 {chosen.reduce((n, i) => n + i.files.filter((f) => !f.subtitle).length, 0)} 个视频、{chosen.reduce((n, i) => n + i.files.filter((f) => f.subtitle).length, 0)} 个字幕。{keep ? "杂项与原目录全部保留。" : trash ? "残留源目录及杂项将移入杂项回收目录。" : "云端删除模式仅支持预演，请改用保留杂项或杂项回收目录。"}</p>
+        <Button disabled={busy || namingDirty || !!plan.execution || !!plan.superseded_by || !plan.write_enabled || !executableCleanup || !selected.length || selected.some((id) => !supported(id)) || !onExecute} loading={busy} onClick={() => onExecute?.(selected)}>执行选中整理（{selected.length}）</Button>
         {namingDirty && <p className="text-xs text-warn">命名修改尚未保存，请先保存为新预演再执行。</p>}
         <p className="text-xs text-warn">{plan.execution ? "此预演已消费，请查看执行记录。" : plan.write_enabled ? "确认后按预演逐步执行，每次写入都核对云端事实。" : "云端整理写入开关已关闭，当前仅支持预演。"}</p>
       </div>}
       {detail && <Drawer title="拟清理的杂项" description={detail.source.source_name} onClose={() => setDetail(null)}>
         <ul className="space-y-2 text-xs text-secondary">{detail.cleanup.map((entry) => <li key={entry.file_id} className="wrap-anywhere"><code>{entry.relative_path}</code>（{entry.is_dir ? "目录" : `${entry.size_bytes} 字节`}）</li>)}</ul>
-        <p className="mt-4 text-xs text-muted">{keep ? "KEEP 会保留全部杂项和原目录。" : "清理模式尚未开放执行，请改用 KEEP。"}</p>
+        <p className="mt-4 text-xs text-muted">{keep ? "KEEP 会保留全部杂项和原目录。" : trash ? "归档完成后，原目录及上述残留杂项会一并移入配置的杂项回收目录。" : "云端删除模式仅支持预演，不会永久删除文件。"}</p>
       </Drawer>}
     </div>
   );

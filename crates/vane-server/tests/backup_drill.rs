@@ -15,8 +15,6 @@ use vane_core::{
 
 #[path = "backup_drill/cleanup.rs"]
 mod cleanup;
-#[path = "backup_drill/organizer.rs"]
-mod organizer;
 
 fn success(cmd: &mut Command) -> Vec<u8> {
     let out = cmd.output().unwrap();

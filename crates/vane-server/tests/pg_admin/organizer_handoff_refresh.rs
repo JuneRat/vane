@@ -199,7 +199,6 @@ async fn verified_organizer_handoff_survives_two_restarts_and_refreshes_both_ins
         // The ordinary startup worker discovers the durable organizer requests.
         let first = bootstrap_app_with_services(env.clone(), open115.clone(), storage.clone(), Some(events.clone()), None).await;
         vane_server::media::suspend_for_test(&first).await;
-        assert!(!first.cfg().organizer_write_enabled);
         assert!(until(|| async {
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM library_requests WHERE id=ANY($1) AND status='succeeded'")
                 .bind(&requests).fetch_one(&pool).await.unwrap() == 2

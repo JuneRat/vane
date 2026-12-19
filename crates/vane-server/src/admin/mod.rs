@@ -61,8 +61,6 @@ pub(crate) mod offline_quota;
 pub(crate) mod offline_tasks;
 mod organizer;
 mod organizer_naming;
-#[cfg(feature = "organizer-probe")]
-mod organizer_probe;
 mod password;
 mod policies;
 mod previews;
@@ -342,20 +340,6 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         webhook_limiter,
     });
     let router = Router::new();
-    #[cfg(feature = "organizer-probe")]
-    let router = router
-        .route(
-            "/api/v1/accounts/{id}/organizer-probe",
-            post(organizer_probe::probe).layer(axum::extract::DefaultBodyLimit::max(4096)),
-        )
-        .route(
-            "/api/v1/accounts/{id}/organizer-probe/inventory",
-            get(organizer_probe::inventory),
-        )
-        .route(
-            "/api/v1/accounts/{id}/organizer-probe/files",
-            post(organizer_probe::file_probe).layer(axum::extract::DefaultBodyLimit::max(4096)),
-        );
     router
         .route("/healthz", get(healthz))
         .route("/metrics", get(metrics))
@@ -420,10 +404,6 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             get(organizer::execution),
         )
         .route(
-            "/api/v1/organizer/executions/{id}/audit",
-            get(organizer::execution_audit),
-        )
-        .route(
             "/api/v1/organizer/executions/{id}/sync",
             get(organizer::execution_sync),
         )
@@ -438,10 +418,6 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route(
             "/api/v1/organizer/executions/{id}/disposition",
             post(organizer::disposition),
-        )
-        .route(
-            "/api/v1/organizer/executions/{id}/review",
-            post(organizer::review_execution),
         )
         .route(
             "/api/v1/previews/playback-rules",

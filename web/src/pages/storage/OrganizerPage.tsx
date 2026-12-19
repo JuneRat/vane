@@ -92,24 +92,13 @@ export function OrganizerPage() {
       {rules.data && !showRetired && <section aria-label="整理写入权限" className="mb-4 space-y-3 rounded-lg border border-line bg-subtle/25 p-4 text-sm">
         <div className="flex flex-wrap items-center gap-3">
           <strong>{rules.data.write_enabled ? "允许整理写入" : "仅预演"}</strong>
-          <span>部署许可 · {rules.data.deployment_allowed ? "已允许" : "未允许"}</span>
           <span>全局写入 · {rules.data.web_enabled ? "已开启" : "已关闭"}</span>
         </div>
         {rules.data.write_enabled
-          ? <p>执行前请核对视频和字幕的去向。整理会移动或改名，杂项和原目录保留。</p>
-          : <p>可以试跑规则和预演文件去向。部署许可与全局写入都开启后才能移动或改名。</p>}
-        {!rules.data.deployment_allowed && <>
-          {rules.data.web_enabled && <p role="alert" className="text-warn">全局写入仍开启，恢复部署许可后自动规则可能立即执行。建议先关闭全局整理写入。</p>}
-          <details className="space-y-2 text-secondary">
-            <summary className="cursor-pointer font-medium text-accent">如何允许整理写入？</summary>
-            <p>在 NAS 项目的环境变量或 .env 中加入</p>
-            <code className="block select-all wrap-anywhere">VANE_ORGANIZER_WRITE_ENABLED=true</code>
-            <p>旧模板若未引用此变量，请在 vane 的 environment 下添加 <code className="select-all wrap-anywhere">VANE_ORGANIZER_WRITE_ENABLED: "true"</code>。</p>
-            <p>保留原项目和卷，重新部署容器并刷新此页。核对自动归档规则后，再确认全局写入。</p>
-          </details>
-        </>}
-        {rules.data.deployment_allowed && !rules.data.web_enabled && <p className="text-warn">开启后，已授权的自动归档规则可以自行移动和改名。只想手动整理时，请先关闭规则中的自动归档。</p>}
-        {(rules.data.deployment_allowed || rules.data.web_enabled) && <Button size="sm" variant="secondary" disabled={!!busy} onClick={async () => {
+          ? <p>执行前请核对视频、字幕和杂项去向。整理会移动或改名，若选择回收目录会把残留源目录移入回收目录。</p>
+          : <p>当前仅支持试跑规则和预演文件去向。开启全局写入后即可执行整理移动或改名。</p>}
+        {!rules.data.web_enabled && <p className="text-warn">开启后，已授权的自动归档规则可以自行移动和改名。只想手动整理时，请先关闭规则中的自动归档。</p>}
+        <Button size="sm" variant="secondary" disabled={!!busy} onClick={async () => {
           const current = rules.data;
           if (!current || (!current.web_enabled && !await confirmAction("开启全局整理写入？已授权自动归档的规则将可自行移动和改名。"))) return;
           void work("write", async signal => {
@@ -117,7 +106,7 @@ export function OrganizerPage() {
             setPlan(null);
             await rules.reload();
           });
-        }}>{rules.data.web_enabled ? "关闭全局整理写入" : "开启全局整理写入"}</Button>}
+        }}>{rules.data.web_enabled ? "关闭全局整理写入" : "开启全局整理写入"}</Button>
       </section>}
       {(rules.error || error) && <p role="alert" className="mb-3 text-xs text-danger wrap-anywhere">{error || rules.error}</p>}
       {rules.loading && <p role="status" className="text-xs text-muted">正在读取整理规则…</p>}
@@ -164,7 +153,10 @@ export function OrganizerPage() {
       <OrganizerPlanView key={JSON.stringify([plan.run_id, plan.plan_hash, !!stale, rules.data?.write_revision])} plan={plan} selection={!stale} busy={!!busy || !!stale || !!rules.error} onNaming={async (edits, retry_ai) => { if (pending.current) throw new Error("当前操作尚未完成"); const controller = new AbortController(); pending.current = controller; setBusy("naming"); try { const next = await call<OrganizerPlan>(`/api/v1/organizer/runs/${plan.run_id}/naming`, "POST", {plan_hash: plan.plan_hash, edits, retry_ai}, controller.signal); if (!controller.signal.aborted) setPlan(next); await rules.reload(); } finally { if (!controller.signal.aborted) setBusy(null); pending.current = null; } }} onExecute={async (ids) => {
       const files = plan.items.filter((i) => ids.includes(i.item_id)).flatMap((i) => i.files);
       const subtitles = files.filter((f) => f.subtitle).length;
-      if (!await confirmAction(`执行选中的 ${ids.length} 项整理，移动 ${files.length - subtitles} 个视频、${subtitles} 个字幕并按预演改名？杂项和原目录全部保留。`)) return;
+      const cleanupNote = plan.cleanup_mode === "MOVE_TO_TRASH_DIR"
+        ? "残留源目录及杂项将移入杂项回收目录（不执行永久删除）。"
+        : "杂项和原目录全部保留。";
+      if (!await confirmAction(`执行选中的 ${ids.length} 项整理，移动 ${files.length - subtitles} 个视频、${subtitles} 个字幕并按预演改名？${cleanupNote}`)) return;
       await work(plan.run_id!, async (signal) => { const result = await call<OrganizerExecution>(`/api/v1/organizer/runs/${plan.run_id}/execute`, "POST", { plan_hash: plan.plan_hash, selected_item_ids: ids }, signal); if (!signal.aborted) { setExecutionId(result.execution_id); setPlan({ ...plan, execution: result }); } });
     }} />
       <details className="mt-3 text-xs text-muted">

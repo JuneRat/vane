@@ -138,6 +138,15 @@ fn apply(command: &ExecutionCommand, world: &mut ExecutionWorld) -> Option<Strin
             world.get_mut(file_id).unwrap().name = name.clone();
             None
         }
+        ExecutionCommand::MoveToTrash {
+            file_id,
+            trash_dir_id,
+        } => {
+            assert!(world[file_id].is_dir);
+            assert!(!occupied(trash_dir_id, &world[file_id].name, file_id));
+            world.get_mut(file_id).unwrap().parent_id = trash_dir_id.clone();
+            None
+        }
     }
 }
 
@@ -267,9 +276,114 @@ fn supported_format_does_not_bypass_identity_or_keep_requirements() {
     assert!(matches!(
         journal(&cleanup),
         Err(Error::UnsupportedExecution(
-            ExecutionBlockReason::KeepRequired
+            ExecutionBlockReason::DeleteUnsupported
         ))
     ));
+}
+
+#[test]
+fn move_to_trash_dir_moves_leftover_source_folder_and_blocks_trash_name_collision() {
+    let base = plan(
+        &["movie-old.mkv", "movie-old.chs.srt", "notes.txt"],
+        vec![replace("-old$", "")],
+    );
+    let mut config = base.snapshot().config.clone();
+    config.cleanup_mode = CleanupMode::MoveToTrashDir;
+    let mut binding = base.snapshot().binding.clone().unwrap();
+    binding.trash_dir_id = None;
+    let missing_trash = OrganizerEngine::new(config.clone())
+        .unwrap()
+        .plan(
+            base.snapshot().entries.clone(),
+            vec![],
+            Some(binding.clone()),
+        )
+        .unwrap();
+    assert!(matches!(
+        journal(&missing_trash),
+        Err(Error::UnsupportedExecution(
+            ExecutionBlockReason::TrashDirRequired
+        ))
+    ));
+
+    binding.trash_dir_id = Some("30".into());
+    let collided = OrganizerEngine::new(config.clone())
+        .unwrap()
+        .plan_with_trash(
+            base.snapshot().entries.clone(),
+            vec![],
+            vec!["COLLECTION".into()],
+            Some(binding.clone()),
+        )
+        .unwrap();
+    assert!(matches!(
+        ExecutionJournal::validate_selection(
+            &collided,
+            &[collided.items()[0].item_id().to_owned()]
+        ),
+        Err(Error::UnsupportedExecution(
+            ExecutionBlockReason::TrashNameConflict
+        ))
+    ));
+
+    let p = OrganizerEngine::new(config)
+        .unwrap()
+        .plan_with_trash(
+            base.snapshot().entries.clone(),
+            vec![],
+            vec!["OtherTrash".into()],
+            Some(binding),
+        )
+        .unwrap();
+    assert_eq!(p.items()[0].cleanup().len(), 1);
+    assert!(p.items()[0].remove_source_dir());
+    let mut baseline: ExecutionWorld = p
+        .snapshot()
+        .entries
+        .iter()
+        .map(|e| (e.file_id.clone(), ExecutionFact::from_input(e)))
+        .collect();
+    baseline.insert(
+        "999".into(),
+        ExecutionFact {
+            parent_id: "30".into(),
+            name: "OtherTrash".into(),
+            is_dir: true,
+            size_bytes: "0".into(),
+            sha1: None,
+            mtime: None,
+        },
+    );
+    let mut j = ExecutionJournal::new(
+        uuid::Uuid::now_v7().to_string(),
+        uuid::Uuid::now_v7().to_string(),
+        &p,
+        vec![p.items()[0].item_id().to_owned()],
+        baseline.clone(),
+    )
+    .unwrap();
+    assert!(matches!(
+        j.commands().last(),
+        Some(ExecutionCommand::MoveToTrash {
+            file_id,
+            trash_dir_id
+        }) if file_id == "50" && trash_dir_id == "30"
+    ));
+    let mut world = baseline;
+    j.start(&world).unwrap();
+    while let Some(command) = j.current().cloned() {
+        j.dispatch().unwrap();
+        let receipt = apply(&command, &mut world);
+        j.receipt(receipt).unwrap();
+        j.observe_after(&world).unwrap();
+        j = ExecutionJournal::restore(&p, j.snapshot().clone()).unwrap();
+    }
+    assert_eq!(j.snapshot().status, Status::Completed);
+    // Videos and subtitles moved to archive ("900"), while source dir ("50") and leftover notes ("102") moved to trash ("30").
+    assert_eq!(world["100"].parent_id, "900");
+    assert_eq!(world["101"].parent_id, "900");
+    assert_eq!(world["50"].parent_id, "30");
+    assert_eq!(world["102"].parent_id, "50");
 }
 
 #[test]

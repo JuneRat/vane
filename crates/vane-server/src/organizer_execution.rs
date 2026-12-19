@@ -12,9 +12,8 @@ use vane_db::{
         organizer_executions::{self as repo, StoredExecution},
     },
 };
-use vane_drivers::FileEntry;
 use vane_organizer::{
-    ExecutionFact, ExecutionJournal, ExecutionWorld, OrganizerError, OrganizerPlan,
+    ExecutionJournal, ExecutionWorld, OrganizerError, OrganizerPlan,
     enums::OrganizerExecutionEnvironment as Environment,
 };
 
@@ -36,14 +35,12 @@ pub enum ExecutionError {
     Disposed,
     #[error("organizer execution revision changed")]
     RevisionChanged,
-    #[error("organizer execution has unresolved writes or is complete")]
+    #[error("organizer execution is already complete")]
     DispositionIneligible,
     #[error("organizer execution binding or roots changed")]
     BindingChanged,
     #[error("organizer execution scan failed or was incomplete")]
     Scan,
-    #[error(transparent)]
-    Review(#[from] vane_organizer::ReviewServiceError),
     #[error(transparent)]
     Domain(#[from] OrganizerError),
     #[error(transparent)]
@@ -55,9 +52,7 @@ type Result<T> = std::result::Result<T, ExecutionError>;
 use vane_organizer::enums::OrganizerExecutionStatus as Status;
 
 mod admission;
-mod operator_review;
 mod runtime;
-pub use operator_review::{abandon_reviewed, inspect_unknown};
 
 #[cfg(feature = "test-hooks")]
 fn offline(app: &App) -> Result<()> {
@@ -128,9 +123,6 @@ async fn checked_binding(
         .await
         .map_err(|_| ExecutionError::BindingChanged)?;
     Ok(info)
-}
-pub(crate) fn fact(e: FileEntry) -> Result<(String, ExecutionFact)> {
-    vane_organizer::observed_execution_fact(e).map_err(|_| ExecutionError::Scan)
 }
 
 async fn world(
@@ -222,10 +214,9 @@ impl ExecutionReservation {
 }
 
 pub(crate) async fn write_enabled(app: &App) -> vane_db::error::Result<bool> {
-    Ok(app.cfg().organizer_write_enabled
-        && vane_db::repos::settings::organizer_write(&app.pool)
-            .await?
-            .1)
+    Ok(vane_db::repos::settings::organizer_write(&app.pool)
+        .await?
+        .1)
 }
 
 async fn live(app: &App) -> Result<()> {

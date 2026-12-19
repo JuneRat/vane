@@ -4,8 +4,6 @@ use crate::organizer_execution::write_enabled;
 use vane_db::repos::settings;
 
 use crate::organizer_workflow::{self as workflow, IsolationCheck, WorkflowError};
-#[cfg(feature = "organizer-probe")]
-pub(super) use workflow::check_probe;
 pub(super) use workflow::{check_task, locked, organizer_admission, verify_task};
 
 use axum::extract::rejection::JsonRejection;
@@ -30,9 +28,6 @@ pub(super) async fn set_write(
 ) -> ApiResult<Json<Value>> {
     let app = &state.app;
     vane_db::repos::recovery::require(&app.pool).await?;
-    if body.enabled && !app.cfg().organizer_write_enabled {
-        return Err(ApiError::conflict("部署配置未允许整理写入"));
-    }
     if !settings::set_organizer_write(&app.pool, body.revision, body.enabled).await? {
         return Err(ApiError::conflict("写入设置已变化，请刷新"));
     }
@@ -101,12 +96,6 @@ impl From<WorkflowError> for ApiError {
                 StatusCode::CONFLICT,
                 "organizer_path_changed",
                 "目录路径与当前网盘位置不符，请重新选择目录",
-            ),
-            #[cfg(feature = "organizer-probe")]
-            WorkflowError::ProbeChanged => ApiError::new(
-                StatusCode::CONFLICT,
-                "organizer_probe_path_changed",
-                "测试目录须为路径一致且与已注册目录隔离的独立目录",
             ),
             WorkflowError::Busy => ApiError::new(
                 StatusCode::CONFLICT,
@@ -242,14 +231,13 @@ pub(super) async fn list(
     )
     .await?;
     let (revision, web) = settings::organizer_write(&state.app.pool).await?;
-    let deployment = state.app.cfg().organizer_write_enabled;
-    let enabled = deployment && web;
+    let enabled = web;
     let rules = rows
         .iter()
         .map(|r| view(r, recent.iter().find(|run| run.rule_id == r.id)))
         .collect::<ApiResult<Vec<_>>>()?;
     Ok(Json(
-        json!({"rules":rules,"next":next,"write_revision":revision,"deployment_allowed":deployment,"web_enabled":web,"write_enabled":enabled,"write_block_reason":if enabled { None } else { Some("organizer_write_disabled") }}),
+        json!({"rules":rules,"next":next,"write_revision":revision,"web_enabled":web,"write_enabled":enabled,"write_block_reason":if enabled { None } else { Some("organizer_write_disabled") }}),
     ))
 }
 
@@ -646,7 +634,6 @@ pub(super) async fn execute(
 fn execution_error(error: crate::organizer_execution::ExecutionError) -> ApiError {
     use crate::organizer_execution::ExecutionError;
     match error {
-        ExecutionError::Review(error) => review_error(error),
         ExecutionError::Database(e) => e.into(),
         ExecutionError::Domain(e) => ApiError::bad_request(e.to_string()),
         ExecutionError::NotFound => ApiError::not_found("organizer execution or preview"),
@@ -673,7 +660,7 @@ fn execution_error(error: crate::organizer_execution::ExecutionError) -> ApiErro
         ExecutionError::DispositionIneligible => ApiError::new(
             StatusCode::CONFLICT,
             "organizer_disposition_ineligible",
-            "存在在途或未知写入，或执行已经完成，不能解除占用",
+            "执行已经完成，无需或不能终止剩余计划",
         ),
         ExecutionError::WriteDisabled => ApiError::new(
             StatusCode::CONFLICT,
@@ -760,12 +747,6 @@ pub(super) struct DispositionRequest {
     kind: String,
     expected_revision: i64,
     expected_journal_hash: String,
-    #[serde(default)]
-    expected_review_hash: Option<String>,
-    #[serde(default)]
-    directory_id: Option<String>,
-    #[serde(default)]
-    mode: vane_organizer::ReviewMode,
 }
 pub(super) async fn disposition(
     State(state): State<Arc<AdminState>>,
@@ -786,127 +767,16 @@ pub(super) async fn disposition(
     {
         return Err(ApiError::bad_request("invalid organizer disposition"));
     }
-    let closed = match body.kind.as_str() {
-        "abandon_remaining"
-            if body.expected_review_hash.is_none()
-                && body.directory_id.is_none()
-                && body.mode == vane_organizer::ReviewMode::PlannedLayout =>
-        {
-            crate::organizer_execution::abandon_remaining(
-                &state.app,
-                id,
-                body.expected_revision,
-                &body.expected_journal_hash,
-            )
-            .await
-        }
-        "abandon_reviewed"
-            if body.expected_review_hash.as_deref().is_some_and(valid_hash)
-                && valid_directory(body.directory_id.as_deref())
-                && (body.mode != vane_organizer::ReviewMode::CurrentLocation
-                    || body.directory_id.is_none()) =>
-        {
-            crate::organizer_execution::abandon_reviewed(
-                &state.app,
-                id,
-                body.expected_revision,
-                &body.expected_journal_hash,
-                body.expected_review_hash
-                    .as_deref()
-                    .ok_or_else(|| ApiError::bad_request("缺少核验摘要"))?,
-                vane_organizer::ReviewOptions {
-                    mode: body.mode,
-                    directory: body.directory_id.as_deref(),
-                },
-            )
-            .await
-        }
-        _ => return Err(ApiError::bad_request("invalid organizer disposition")),
-    }
-    .map_err(execution_error)?;
-    Ok(Json(
-        json!({"execution_id":id,"disposition":closed.snapshot()}),
-    ))
-}
-
-fn valid_hash(hash: &str) -> bool {
-    hash.len() == 64
-        && hash
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
-fn valid_directory(id: Option<&str>) -> bool {
-    id.is_none_or(|id| !id.starts_with('0') && FileId::new(id).is_ok())
-}
-
-fn review_error(error: vane_organizer::ReviewServiceError) -> ApiError {
-    use vane_organizer::{ReviewError, ReviewServiceError as E};
-    let (code, message) = match error {
-        E::Missing => return ApiError::not_found("organizer execution"),
-        E::Storage => return ApiError::internal("organizer review storage unavailable or invalid"),
-        E::Changed => ("organizer_revision_changed", "执行或绑定已变化，请重新核验"),
-        E::Disposed => ("organizer_disposed", "此执行已处置，不能再次核验或修改"),
-        E::ObservationChanged => (
-            "organizer_review_changed",
-            "当前布局与确认的核验结果不同，请重新核验",
-        ),
-        E::Observation | E::Review(ReviewError::WorldChanged) => (
-            "organizer_scan_changed",
-            "目录核验不完整或布局与原计划不符，占用保留",
-        ),
-        E::Review(ReviewError::NeedsDirectoryIdentity) => (
-            "organizer_review_directory_required",
-            "新建目录没有回执，请明确填写核对过的目录 ID",
-        ),
-        E::Review(ReviewError::InvalidIdentity) => (
-            "organizer_review_identity_invalid",
-            "目录 ID 不适用或与原记录冲突",
-        ),
-        E::Review(ReviewError::Ineligible | ReviewError::InvalidSnapshot) => (
-            "organizer_disposition_ineligible",
-            "此执行不满足未知写入核验条件",
-        ),
-    };
-    ApiError::new(StatusCode::CONFLICT, code, message)
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct ReviewRequest {
-    expected_revision: i64,
-    expected_journal_hash: String,
-    #[serde(default)]
-    directory_id: Option<String>,
-    #[serde(default)]
-    mode: vane_organizer::ReviewMode,
-}
-pub(super) async fn review_execution(
-    State(state): State<Arc<AdminState>>,
-    Path(id): Path<Uuid>,
-    body: Result<Json<ReviewRequest>, JsonRejection>,
-) -> ApiResult<Json<Value>> {
-    let Json(body) = body.map_err(|_| ApiError::bad_request("核验请求格式错误"))?;
-    if body.expected_revision < 0
-        || !valid_hash(&body.expected_journal_hash)
-        || !valid_directory(body.directory_id.as_deref())
-        || (body.mode == vane_organizer::ReviewMode::CurrentLocation && body.directory_id.is_some())
-    {
-        return Err(ApiError::bad_request("invalid organizer review"));
-    }
-    let review = crate::organizer_execution::inspect_unknown(
+    let closed = crate::organizer_execution::abandon_remaining(
         &state.app,
         id,
         body.expected_revision,
         &body.expected_journal_hash,
-        vane_organizer::ReviewOptions {
-            mode: body.mode,
-            directory: body.directory_id.as_deref(),
-        },
     )
     .await
     .map_err(execution_error)?;
     Ok(Json(
-        json!({"review":review.snapshot(), "review_hash":review.hash().map_err(|_| ApiError::internal("invalid review hash"))?}),
+        json!({"execution_id":id,"disposition":closed.snapshot()}),
     ))
 }
 
@@ -941,44 +811,6 @@ pub(super) async fn resume_execution(
         .await
         .map_err(execution_error)?;
     start_execution(&state.app, reservation, permit).await
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct AuditPage {
-    #[serde(default = "audit_begin")]
-    after_revision: i64,
-    #[serde(default = "audit_limit")]
-    limit: i64,
-}
-fn audit_begin() -> i64 {
-    -1
-}
-fn audit_limit() -> i64 {
-    50
-}
-pub(super) async fn execution_audit(
-    State(state): State<Arc<AdminState>>,
-    Path(id): Path<Uuid>,
-    Query(page): Query<AuditPage>,
-) -> ApiResult<Json<Value>> {
-    if page.after_revision < -1 || !(1..=100).contains(&page.limit) {
-        return Err(ApiError::bad_request(
-            "审计页最多 100 条，after_revision 不得小于 -1",
-        ));
-    }
-    vane_db::repos::organizer_executions::get(&state.app.pool, id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("execution"))?;
-    Ok(Json(
-        vane_db::repos::organizer_executions::audit(
-            &state.app.pool,
-            id,
-            page.after_revision,
-            page.limit,
-        )
-        .await?,
-    ))
 }
 
 #[derive(Deserialize)]

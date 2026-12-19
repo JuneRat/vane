@@ -481,8 +481,7 @@ async fn organizer_sync_handoff_commits_only_with_the_final_verified_checkpoint(
         assert!(handoffs::due(&pool,32).await.unwrap().is_empty());
         assert!(journal::checkpoint(&pool,&stored.plan,&stored.journal,revision, &"0".repeat(64)).await.is_err());
         assert_eq!(sync_request_ids(&pool,id).await,requests);
-        let checkpoints: i64 = sqlx::query_scalar("SELECT count(*) FROM organizer_execution_checkpoints WHERE execution_id=$1").bind(id).fetch_one(&pool).await.unwrap();
-        assert_eq!(checkpoints,revision+1);
+        assert_eq!(journal::get(&pool,id).await.unwrap().unwrap().revision,revision);
         fx.app.shutdown(Duration::from_secs(1)).await;
     }).await;
 }
@@ -1097,19 +1096,16 @@ async fn offline_organizer_cas_tamper_rule_changes_and_locks_are_fenced() {
 }
 
 async fn enable_live(fx: &Fixture, enabled: bool) {
-    if enabled {
-        let (revision, _) = vane_db::repos::settings::organizer_write(&fx.app.pool)
-            .await
-            .unwrap();
+    let (revision, current) = vane_db::repos::settings::organizer_write(&fx.app.pool)
+        .await
+        .unwrap();
+    if current != enabled {
         assert!(
-            vane_db::repos::settings::set_organizer_write(&fx.app.pool, revision, true)
+            vane_db::repos::settings::set_organizer_write(&fx.app.pool, revision, enabled)
                 .await
                 .unwrap()
         );
     }
-    fx.env
-        .set("VANE_ORGANIZER_WRITE_ENABLED", &enabled.to_string());
-    fx.app.reload_config().unwrap();
 }
 async fn wait_execution(fx: &Fixture, id: Uuid) -> journal::StoredExecution {
     tokio::time::timeout(Duration::from_secs(15), async {
@@ -1168,18 +1164,6 @@ async fn organizer_execution_api_consumes_preview_once_and_commits_an_ordered_au
         let result = wait_execution(&fx, id).await;
         assert_eq!(result.journal.snapshot().status, Status::Completed);
         assert_eq!(p.calls.load(SeqCst), 6);
-        let audit = journal::audit(&pool, id, -1, 100).await.unwrap();
-        assert_eq!(
-            audit["checkpoints"].as_array().unwrap().len(),
-            (result.revision + 1) as usize
-        );
-        for (i, c) in audit["checkpoints"].as_array().unwrap().iter().enumerate() {
-            assert_eq!(c["revision"], i.to_string());
-        }
-        assert_eq!(
-            audit["checkpoints"].as_array().unwrap().last().unwrap()["status"],
-            "COMPLETED"
-        );
         let (status, value) = admin_call(
             fx.app.clone(),
             "GET",
@@ -1249,13 +1233,6 @@ async fn organizer_execution_api_persists_cancel_then_explicitly_resumes_after_v
             result.journal.snapshot().steps[0].status,
             StepStatus::Verified
         );
-        assert_eq!(
-            journal::audit(&pool, id, -1, 100).await.unwrap()["controls"]
-                .as_array()
-                .unwrap()
-                .len(),
-            1
-        );
         enable_live(&fx, false).await;
         let (status, _) = admin_call(
             fx.app.clone(),
@@ -1282,13 +1259,6 @@ async fn organizer_execution_api_persists_cancel_then_explicitly_resumes_after_v
             Status::Completed
         );
         assert_eq!(p.calls.load(SeqCst), 6);
-        assert_eq!(
-            journal::audit(&pool, id, -1, 100).await.unwrap()["controls"]
-                .as_array()
-                .unwrap()
-                .len(),
-            2
-        );
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
     .await;
@@ -1402,71 +1372,116 @@ async fn organizer_execution_cancel_after_quota_admission_withdraws_only_the_uns
 
 #[tokio::test]
 #[ignore]
-async fn completed_organizer_archives_only_intermediate_audit_detail_and_keeps_replay_fence() {
+async fn organizer_move_to_trash_dir_executes_archive_and_moves_source_folder_to_trash() {
     event_cases::with_event_database(|pool| async move {
         let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
-        let (_, rule, preview, hash, selected) = setup(&fx).await;
-        let cancel = Arc::new(AtomicBool::new(false));
-        let _provider = provider(&fx, &wire, Fault::None, 0, cancel.clone(), 0).await;
-        let stored = prepare_offline(&fx.app, preview, &hash, selected.clone())
-            .await
-            .unwrap();
-        let id = execution_id(&stored);
-        let complete = resume_offline(&fx.app, id, cancel).await.unwrap();
-        assert_eq!(complete.journal.snapshot().status, Status::Completed);
-        sqlx::query(
-            "UPDATE organizer_executions SET updated_at=now()-interval '40 days' WHERE id=$1",
+        let account = fx.insert_account("trash-exec").await;
+        *fx.storage.ancestors.lock().unwrap() = Some(vec![
+            (
+                "10".into(),
+                vec![("0".into(), "".into()), ("10".into(), "Inbox".into())],
+            ),
+            (
+                "20".into(),
+                vec![("0".into(), "".into()), ("20".into(), "Archive".into())],
+            ),
+            (
+                "30".into(),
+                vec![("0".into(), "".into()), ("30".into(), "Trash".into())],
+            ),
+        ]);
+        set_dir(
+            &fx.storage,
+            "10",
+            vec![SimpleEntry {
+                id: "50",
+                name: "ABP-123".into(),
+                is_dir: true,
+                size: 0,
+                pc: None,
+                sha1: None,
+            }],
+        );
+        set_dir(
+            &fx.storage,
+            "50",
+            vec![
+                hashed("100", "ABP-123-ch.mp4"),
+                sfile("101", "notes.txt", 32, "pickcode-notes"),
+            ],
+        );
+        set_dir(&fx.storage, "20", vec![]);
+        set_dir(&fx.storage, "30", vec![]);
+        let config = OrganizerRuleConfig {
+            cleanup_mode: vane_organizer::CleanupMode::MoveToTrashDir,
+            ..Default::default()
+        };
+        let (status, created) = admin_call(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/organizer/rules",
+            Some(TOKEN),
+            Some(json!({
+                "name": "trash-rule",
+                "account_id": account.to_string(),
+                "source_dir_id": "10",
+                "source_dir_path": "/Inbox",
+                "target_dir_id": "20",
+                "target_dir_path": "/Archive",
+                "trash_dir_id": "30",
+                "trash_dir_path": "/Trash",
+                "config": config,
+            })),
         )
-        .bind(id)
-        .execute(&pool)
-        .await
-        .unwrap();
-        assert_eq!(journal::prune_audit_details(&pool, 0, 0).await.unwrap(), 0);
-        let before = journal::audit(&pool, id, -1, 100).await.unwrap();
-        assert!(journal::prune_audit_details(&pool, 1, 0).await.unwrap() > 0);
-        assert_eq!(journal::prune_audit_details(&pool, 1, 0).await.unwrap(), 0);
-        let after = journal::audit(&pool, id, -1, 100).await.unwrap();
-        let rows = after["checkpoints"].as_array().unwrap();
-        let originals = before["checkpoints"].as_array().unwrap();
-        assert_eq!(rows.len(), originals.len());
-        for (index, (row, original)) in rows.iter().zip(originals).enumerate() {
-            for field in ["revision", "status", "state_hash", "recorded_at"] {
-                assert_eq!(row[field], original[field]);
-            }
-            if index == 0 || index == rows.len() - 1 {
-                assert_eq!(row["detail"], original["detail"]);
-                assert!(row["details_archived_at"].is_null());
-            } else {
-                assert!(row["details_archived_at"].is_string());
-                assert_eq!(row["detail"], json!({"archived":true}));
-            }
-        }
+        .await;
+        assert_eq!(status, 201, "{created}");
+        let rule = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+        let (status, plan) = admin_call(
+            fx.app.clone(),
+            "POST",
+            &format!("/api/v1/organizer/rules/{rule}/plan"),
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{plan}");
+        let preview = Uuid::parse_str(plan["run_id"].as_str().unwrap()).unwrap();
+        let hash = plan["plan_hash"].as_str().unwrap().to_owned();
+        let selected: Vec<String> = plan["execution_supported_item_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(selected.len(), 1);
+        let p = provider(
+            &fx,
+            &wire,
+            Fault::None,
+            0,
+            Arc::new(AtomicBool::new(false)),
+            0,
+        )
+        .await;
+        enable_live(&fx, true).await;
+        let id = start_live(&fx, preview, &hash, selected).await;
+        let result = wait_execution(&fx, id).await;
         assert_eq!(
-            journal::get(&pool, id)
-                .await
-                .unwrap()
-                .unwrap()
-                .journal
-                .hash()
-                .unwrap(),
-            complete.journal.hash().unwrap()
+            result.journal.snapshot().status,
+            Status::Completed,
+            "{:?}",
+            result.journal.snapshot().failure
         );
-        assert!(
-            prepare_offline(&fx.app, preview, &hash, selected)
-                .await
-                .is_err()
-        );
-        vane_db::repos::organizer_recovery::verify(&pool)
-            .await
-            .unwrap();
-        let mut tx = pool.begin().await.unwrap();
-        vane_db::repos::organizer::retire(&mut tx, rule)
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        vane_db::repos::organizer_recovery::verify(&pool)
-            .await
-            .unwrap();
+        // mkdir archive + move video + rename video + move leftover source folder to trash = 4 writes.
+        assert_eq!(p.calls.load(SeqCst), 4);
+        {
+            let dirs = fx.storage.dirs.lock().unwrap();
+            assert!(dirs["10"].is_empty(), "inbox should be clean");
+            assert_eq!(dirs["30"].len(), 1);
+            assert_eq!(dirs["30"][0].id, "50");
+            assert_eq!(dirs["50"].len(), 1);
+            assert_eq!(dirs["50"][0].name, "notes.txt");
+        }
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
     .await;
@@ -1474,7 +1489,7 @@ async fn completed_organizer_archives_only_intermediate_audit_detail_and_keeps_r
 
 #[tokio::test]
 #[ignore]
-async fn retiring_rule_keeps_unknown_write_and_claims_and_rejects_resume_before_control_change() {
+async fn retiring_rule_keeps_unknown_write_and_claims_and_allows_abandon_without_resume() {
     event_cases::with_event_database(|pool| async move {
         let fx = fixture(&pool).await;
         let (account, rule, preview, hash, selected) = setup(&fx).await;
@@ -1502,7 +1517,6 @@ async fn retiring_rule_keeps_unknown_write_and_claims_and_rejects_resume_before_
             .await
             .unwrap();
         enable_live(&fx, true).await;
-        let before = journal::audit(&pool, id, -1, 100).await.unwrap();
         assert!(journal::blocks_task(&pool, task.as_uuid()).await.unwrap());
         let (status, error) = admin_call(
             fx.app.clone(),
@@ -1514,18 +1528,6 @@ async fn retiring_rule_keeps_unknown_write_and_claims_and_rejects_resume_before_
         .await;
         assert_eq!(status, 204, "{error}");
         assert!(journal::blocks_task(&pool, task.as_uuid()).await.unwrap());
-        assert_eq!(journal::prune_audit_details(&pool, 1, 1).await.unwrap(), 0);
-        assert_eq!(journal::audit(&pool, id, -1, 100).await.unwrap(), before);
-        assert!(
-            vane_server::organizer_execution::abandon_remaining(
-                &fx.app,
-                id,
-                revision,
-                &journal.hash().unwrap()
-            )
-            .await
-            .is_err()
-        );
         assert!(
             vane_server::organizer_execution::reserve_resume_live(&fx.app, id)
                 .await
@@ -1535,15 +1537,21 @@ async fn retiring_rule_keeps_unknown_write_and_claims_and_rejects_resume_before_
             journal::get(&pool, id).await.unwrap().unwrap().revision,
             revision
         );
-        assert_eq!(journal::audit(&pool, id, -1, 100).await.unwrap(), before);
         assert!(
             prepare_offline(&fx.app, preview, &hash, vec![])
                 .await
                 .is_err()
         );
-        vane_db::repos::organizer_recovery::verify(&pool)
-            .await
-            .unwrap();
+        // Operator can abandon the retired rule's stuck execution to release sync claims.
+        vane_server::organizer_execution::abandon_remaining(
+            &fx.app,
+            id,
+            revision,
+            &journal.hash().unwrap(),
+        )
+        .await
+        .unwrap();
+        assert!(!journal::blocks_task(&pool, task.as_uuid()).await.unwrap());
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
     .await;
@@ -1678,9 +1686,6 @@ async fn scheduled_organizer_requires_two_due_checks_and_web_authorization() {
                 Some(json!({"enabled":true})),
             )
         };
-        assert_eq!(switch().await.0, 409);
-        fx.env.set("VANE_ORGANIZER_WRITE_ENABLED", "true");
-        fx.app.reload_config().unwrap();
         assert_eq!(switch().await.0, 200);
         assert_eq!(switch().await.0, 409);
         sqlx::query("UPDATE organizer_rules SET config_json=config_json || $2 WHERE id=$1")
@@ -1701,10 +1706,9 @@ async fn scheduled_organizer_requires_two_due_checks_and_web_authorization() {
             .await
             .unwrap();
         };
-        // A due observation while deployment writes are disabled cannot be
+        // A due observation while organizer writes are disabled cannot be
         // reused as the first stable observation after re-enabling writes.
-        fx.env.set("VANE_ORGANIZER_WRITE_ENABLED", "false");
-        fx.app.reload_config().unwrap();
+        enable_live(&fx, false).await;
         tick().await;
         assert_eq!(p.calls.load(SeqCst), 0);
         assert!(
@@ -1713,8 +1717,7 @@ async fn scheduled_organizer_requires_two_due_checks_and_web_authorization() {
                 .await
                 .unwrap()
         );
-        fx.env.set("VANE_ORGANIZER_WRITE_ENABLED", "true");
-        fx.app.reload_config().unwrap();
+        enable_live(&fx, true).await;
         sqlx::query("UPDATE organizer_checks SET next_check=now()")
             .execute(&pool)
             .await

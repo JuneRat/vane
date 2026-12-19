@@ -101,6 +101,13 @@ fn request(j: &ExecutionJournal) -> Result<OrganizerWrite> {
             id: file(file_id)?,
             name: name.clone(),
         },
+        ExecutionCommand::MoveToTrash {
+            file_id,
+            trash_dir_id,
+        } => OrganizerWrite::MoveFile {
+            id: file(file_id)?,
+            parent: file(trash_dir_id)?,
+        },
     })
 }
 #[async_trait::async_trait]

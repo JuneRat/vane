@@ -221,6 +221,13 @@ impl ExecutionWriter<()> for Harness {
                     m.world.get_mut(&file_id).unwrap().name = name;
                     None
                 }
+                ExecutionCommand::MoveToTrash {
+                    file_id,
+                    trash_dir_id,
+                } => {
+                    m.world.get_mut(&file_id).unwrap().parent_id = trash_dir_id;
+                    None
+                }
             };
             (behavior, created_id)
         };

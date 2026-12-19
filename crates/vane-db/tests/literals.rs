@@ -39,7 +39,6 @@ fn known_wire_values() -> BTreeSet<String> {
     add!(vane_organizer::enums::OrganizerExecutionStatus);
     add!(vane_organizer::enums::OrganizerExecutionEnvironment);
     add!(vane_organizer::enums::OrganizerStepStatus);
-    add!(vane_organizer::enums::OrganizerControlKind);
     add!(vane_organizer::enums::OrganizerSyncStatus);
     for v in [
         vane_organizer::CleanupMode::Delete,

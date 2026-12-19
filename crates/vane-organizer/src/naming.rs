@@ -379,13 +379,7 @@ impl OrganizerPlan {
             snapshot.config.clone(),
             &snapshot.video_extensions,
         )?;
-        let mut plan = engine.plan_with_candidates(
-            snapshot.entries,
-            snapshot.existing_target_names,
-            snapshot.binding,
-            snapshot.naming_candidates,
-            snapshot.naming_issues,
-        )?;
+        let mut plan = engine.plan_from_snapshot(snapshot)?;
         let ready: BTreeSet<_> = plan
             .naming_groups()
             .into_iter()
@@ -400,13 +394,7 @@ impl OrganizerPlan {
         {
             let mut snapshot = plan.snapshot.clone();
             snapshot.naming_issues.retain(|id, _| !ready.contains(id));
-            plan = engine.plan_with_candidates(
-                snapshot.entries,
-                snapshot.existing_target_names,
-                snapshot.binding,
-                snapshot.naming_candidates,
-                snapshot.naming_issues,
-            )?;
+            plan = engine.plan_from_snapshot(snapshot)?;
         }
         Ok(plan)
     }

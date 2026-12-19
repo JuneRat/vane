@@ -4,9 +4,6 @@ use crate::{
     RenamePipeline, RenameStep,
 };
 
-#[path = "review_tests.rs"]
-mod review_tests;
-
 fn fixture(names: &[&str]) -> (OrganizerPlan, ExecutionJournal, ExecutionWorld) {
     fixture_with_auto(names, false)
 }
@@ -459,7 +456,7 @@ fn disposition_preserves_pending_cancelled_and_definitively_refused_facts() {
 }
 
 #[test]
-fn disposition_rejects_every_inflight_command_even_with_an_accepted_receipt_and_completion() {
+fn disposition_allows_abandoning_inflight_commands_and_rejects_completed_journals() {
     use crate::{ExecutionDisposition, enums::OrganizerExecutionEnvironment as Env};
     let (_, mut j, mut world) = fixture(&["旅行-old.mp4"]);
     j.start(&world).unwrap();
@@ -469,18 +466,17 @@ fn disposition_rejects_every_inflight_command_even_with_an_accepted_receipt_and_
             ExecutionCommand::CreateDirectory { .. } => "mkdir",
             ExecutionCommand::MoveFile { .. } => "move",
             ExecutionCommand::RenameFile { .. } => "rename",
+            ExecutionCommand::MoveToTrash { .. } => "trash",
         });
         j.dispatch().unwrap();
-        assert!(
-            ExecutionDisposition::abandon_remaining(&j, Env::Open115, 0, &j.hash().unwrap())
-                .is_err()
-        );
+        let d = ExecutionDisposition::abandon_remaining(&j, Env::Open115, 0, &j.hash().unwrap())
+            .unwrap();
+        assert_eq!(d.snapshot().closed_revision, 1);
         let create = matches!(command, ExecutionCommand::CreateDirectory { .. });
         j.receipt(create.then(|| "900".into())).unwrap();
-        assert!(
-            ExecutionDisposition::abandon_remaining(&j, Env::Open115, 0, &j.hash().unwrap())
-                .is_err()
-        );
+        let d2 = ExecutionDisposition::abandon_remaining(&j, Env::Open115, 1, &j.hash().unwrap())
+            .unwrap();
+        assert_eq!(d2.snapshot().closed_revision, 2);
         world = j.expected(true).unwrap();
         j.observe_after(&world).unwrap();
     }

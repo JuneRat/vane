@@ -61,12 +61,13 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
   const preview = useRulePreview<OrganizerPlan>(call, "/api/v1/previews/organizer-rule", { config: draft.config, sample, existing });
   const changeConfig = (patch: Partial<OrganizerConfig>) => setDraft((d) => {
     const config = { ...d.config, ...patch };
-    if (config.layout || config.cleanup_mode !== "KEEP") config.append_folder = undefined;
+    const executableCleanup = config.cleanup_mode === "KEEP" || config.cleanup_mode === "MOVE_TO_TRASH_DIR";
+    if (config.layout || !executableCleanup) config.append_folder = undefined;
     if (!config.ai_fallback_enabled) {
       config.ai_provider_version = undefined;
       config.ai_allow_external = false;
     }
-    if (!config.check_minutes || config.ai_fallback_enabled || config.cleanup_mode !== "KEEP") config.auto_execute = false;
+    if (!config.check_minutes || config.ai_fallback_enabled || !executableCleanup) config.auto_execute = false;
     return { ...d, config };
   });
   const close = async () => { if (!busy && await confirmDiscard()) onClose(); };
@@ -132,7 +133,7 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
         )}
       </details>
       <h3 className="text-sm font-semibold text-ink">2 · 命名与入库</h3>
-      {!draft.config.layout && draft.config.cleanup_mode === "KEEP" && draft.target_dir_path && <Switch label="追加到已选作品目录" description="请直接选择含原版的作品文件夹。仅向该目录追加同一作品的新版本，已有文件保持不动。" checked={!!draft.config.append_folder} onChange={(v) => changeConfig({ append_folder: v ? draft.target_dir_path.split("/").filter(Boolean).at(-1) : undefined })} />}
+      {!draft.config.layout && (draft.config.cleanup_mode === "KEEP" || draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR") && draft.target_dir_path && <Switch label="追加到已选作品目录" description="请直接选择含原版的作品文件夹。仅向该目录追加同一作品的新版本，已有文件保持不动。" checked={!!draft.config.append_folder} onChange={(v) => changeConfig({ append_folder: v ? draft.target_dir_path.split("/").filter(Boolean).at(-1) : undefined })} />}
       {draft.config.append_folder && <Field><span>试跑时模拟已有文件（每行一个，仅用于样本）</span><Textarea value={existing} onChange={e => setExisting(e.target.value)} /></Field>}
       <div className="grid gap-2 sm:grid-cols-2">
         {([["电影多版本", movie, "Film (2024)/Film (2024).mkv"], ["剧集 / 动漫", series, "Show (2024)/Season 01/Show - S01E02.mkv"]] as const).map(([label, preset, example]) => {
@@ -190,9 +191,9 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
       <Switch label="定时检查收件箱" description="仅使用本地规则，不调用 AI。没有变化时沿用最近计划。" checked={!!draft.config.check_minutes} onChange={v => changeConfig({ check_minutes: v ? 30 : undefined })} />
       {draft.config.check_minutes !== undefined && <>
         <Field><span>检查间隔（分钟）</span><Input type="number" required min={5} max={1440} value={draft.config.check_minutes || ""} onChange={e => changeConfig({ check_minutes: Number(e.target.value) })} /></Field>
-        {draft.config.cleanup_mode === "KEEP" && !draft.config.ai_fallback_enabled
+        {(draft.config.cleanup_mode === "KEEP" || draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR") && !draft.config.ai_fallback_enabled
           ? <Switch label="自动归档" description="全局写入开启后，连续两次检查一致且无待处理项时自动移动和改名。隔离项留在原处。" checked={!!draft.config.auto_execute} onChange={v => changeConfig({ auto_execute: v })} />
-          : <p className="text-xs text-muted">选择保留杂项（KEEP）并关闭 AI 兜底后可启用自动归档。</p>}
+          : <p className="text-xs text-muted">选择保留杂项或移到杂项回收目录，并关闭 AI 兜底后可启用自动归档。</p>}
       </>}
       <Switch label="整理完成后触发同步" description="归档成功后，通知匹配目标目录的同步任务入库" checked={draft.auto_trigger_sync} onChange={(v) => setDraft({ ...draft, auto_trigger_sync: v })} />
       <details>

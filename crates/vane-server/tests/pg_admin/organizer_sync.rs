@@ -253,10 +253,7 @@ async fn verified_keep_dispatches_fixed_runs_and_readonly_pagination_separates_s
         )
         .await;
         enable_live(&fx, true).await;
-        // Route updates also rebuild effective configuration. The test write
-        // gate must survive the same refresh as a configured deployment.
         fx.app.reload_servers().await.unwrap();
-        assert!(fx.app.cfg().organizer_write_enabled);
         let id = start_live(&fx, preview, &hash, selected).await;
         let stored = wait_execution(&fx, id).await;
         assert_eq!(
@@ -269,7 +266,6 @@ async fn verified_keep_dispatches_fixed_runs_and_readonly_pagination_separates_s
         archive_chains(&fx, &stored);
         enable_live(&fx, false).await; // Normal sync is independent of the organizer write gate.
         fx.app.reload_servers().await.unwrap();
-        assert!(!fx.app.cfg().organizer_write_enabled);
         let ids = sync_request_ids(&pool, id).await;
         assert_eq!(ids.len(), 2);
         for request in &ids {

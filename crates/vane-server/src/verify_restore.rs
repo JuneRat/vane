@@ -6,7 +6,7 @@ use vane_core::{
     crypto::{MasterKey, RowAad, load_existing_master_key},
     ids::AccountId,
 };
-use vane_db::repos::{accounts, events, media_servers, organizer_recovery, settings};
+use vane_db::repos::{accounts, events, media_servers, settings};
 use vane_drivers::open115::events::EventCookie;
 use vane_server::operator::Overrides;
 
@@ -102,9 +102,6 @@ pub(super) async fn run() -> Result<(), &'static str> {
     vane_db::repos::proxy_grants::list(&pool)
         .await
         .map_err(|_| "proxy grant record is invalid")?;
-    let organizer = organizer_recovery::verify(&pool)
-        .await
-        .map_err(|_| "organizer recovery record or binding is invalid")?;
     println!("Master key verified");
     println!(
         "Credentials verified: {} accounts, {} media servers, {} event sources, {} notification settings, {} organizer AI settings",
@@ -113,36 +110,6 @@ pub(super) async fn run() -> Result<(), &'static str> {
     if journal_count > 0 {
         println!(
             "Credential recovery files verified: {journal_count} pending accounts (not replayed)"
-        );
-    }
-    if !organizer.is_empty() {
-        println!(
-            "Organizer records verified: {} rules, {} previews, {} executions, {} checkpoints, {} controls, {} completions, {} sync requests",
-            organizer
-                .get("organizer_rules")
-                .copied()
-                .unwrap_or_default(),
-            organizer.get("organizer_runs").copied().unwrap_or_default(),
-            organizer
-                .get("organizer_executions")
-                .copied()
-                .unwrap_or_default(),
-            organizer
-                .get("organizer_execution_checkpoints")
-                .copied()
-                .unwrap_or_default(),
-            organizer
-                .get("organizer_execution_controls")
-                .copied()
-                .unwrap_or_default(),
-            organizer
-                .get("organizer_sync_completions")
-                .copied()
-                .unwrap_or_default(),
-            organizer
-                .get("organizer_sync_requests")
-                .copied()
-                .unwrap_or_default()
         );
     }
     Ok(())

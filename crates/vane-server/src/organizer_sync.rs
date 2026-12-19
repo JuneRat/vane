@@ -146,7 +146,7 @@ async fn verify_archive(
         })?;
         let mut actual = BTreeMap::new();
         for entry in rows {
-            let (id, fact) = crate::organizer_execution::fact(entry)
+            let (id, fact) = vane_organizer::observed_execution_fact(entry)
                 .map_err(|_| Recheck::review("archive_facts_changed"))?;
             actual.insert(id, fact);
         }

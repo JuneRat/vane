@@ -296,7 +296,7 @@ async fn subtree_snapshot(pool: &sqlx::PgPool) -> serde_json::Value {
     sqlx::query_scalar("SELECT jsonb_build_object('reviews',(SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM library_subtree_reviews r),'members',(SELECT jsonb_agg(to_jsonb(m) ORDER BY review_id,object_id) FROM library_subtree_members m))").fetch_one(pool).await.unwrap()
 }
 
-async fn seed_disposition(app: &Arc<App>, reviewed: bool) -> (uuid::Uuid, serde_json::Value) {
+async fn seed_disposition(app: &Arc<App>, reviewed: bool) -> uuid::Uuid {
     use vane_db::repos::{organizer, organizer_executions as executions};
     use vane_organizer::{
         ExecutionCommand, ExecutionFact, ExecutionJournal, InputEntry, OrganizerEngine,
@@ -398,32 +398,16 @@ async fn seed_disposition(app: &Arc<App>, reviewed: bool) -> (uuid::Uuid, serde_
     revision = executions::checkpoint(&app.pool, &plan, &journal, revision, &policy)
         .await
         .unwrap();
-    if reviewed {
-        use vane_organizer::{ExecutionReview, ObservedWorld, ReviewStore};
-        let at = time::OffsetDateTime::now_utc();
-        let review = ExecutionReview::observe(
-            &journal,
-            OrganizerExecutionEnvironment::Open115,
-            revision,
-            ObservedWorld::new(journal.expected(true).unwrap(), at, at).unwrap(),
-            None,
-        )
-        .unwrap();
-        let store = vane_db::repos::organizer_dispositions::PgReviewStore(app.pool.clone());
-        let execution = store.load(id).await.unwrap().unwrap();
-        store.close(id, &execution, &review).await.unwrap();
-    } else {
-        vane_server::organizer_execution::abandon_remaining(
-            app,
-            id,
-            revision,
-            &journal.hash().unwrap(),
-        )
-        .await
-        .unwrap();
-    }
+    vane_server::organizer_execution::abandon_remaining(
+        app,
+        id,
+        revision,
+        &journal.hash().unwrap(),
+    )
+    .await
+    .unwrap();
     assert!(!executions::blocks_task(&app.pool, task).await.unwrap());
-    (id, executions::audit(&app.pool, id, -1, 100).await.unwrap())
+    id
 }
 
 #[tokio::test]
@@ -457,8 +441,8 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         let app=bootstrap_app(env.clone(),driver.clone(),MockDriver::shared()).await;
         let observation=seed_observation(&app,&root.path().join("library")).await;
         let subtrees=seed_subtrees(&pool,observation).await;
-        let (disposition,audit)=seed_disposition(&app,false).await;
-        let (reviewed,reviewed_audit)=seed_disposition(&app,true).await;
+        let disposition=seed_disposition(&app,false).await;
+        let inflight_disposed=seed_disposition(&app,true).await;
         let archived_observation=seed_observation(&app,&root.path().join("archived-library")).await;
         sqlx::query("UPDATE library_coverage SET request_id=NULL WHERE request_id=$1").bind(archived_observation).execute(&pool).await.unwrap();
         sqlx::query("UPDATE library_observations SET completed_at=now()-interval '40 days' WHERE request_id=$1").bind(archived_observation).execute(&pool).await.unwrap();
@@ -497,14 +481,10 @@ async fn database_restore_expires_old_proxy_health_and_restart_reloads_restored_
         assert_eq!(sqlx::query_scalar::<_,serde_json::Value>("SELECT to_jsonb(c) FROM library_cleanup_observations c ORDER BY run_id").fetch_all(&pool).await.unwrap(),cleanup_evidence,"cleanup bindings and complete timestamps survive pg_restore");
         assert_eq!(vane_db::repos::library_subtrees::verify_restore(&pool).await.unwrap(),4);
         println!("subtree pg_dump/pg_restore: four states and pending facts preserved");
-        assert_eq!(vane_db::repos::organizer_recovery::verify(&pool).await.unwrap()["organizer_execution_dispositions"],2);
-        assert_eq!(vane_db::repos::organizer_executions::audit(&pool,reviewed,-1,100).await.unwrap(),reviewed_audit);
-        let reviewed_closure=vane_db::repos::organizer_dispositions::get(&pool,reviewed).await.unwrap().unwrap();
-        assert_eq!(reviewed_closure.snapshot().kind,"abandon_reviewed");
-        assert_eq!(reviewed_closure.review().unwrap().snapshot().position,vane_organizer::ReviewPosition::After);
-        assert!(vane_db::repos::organizer_executions::get(&pool,reviewed).await.unwrap().unwrap().journal.snapshot().steps.iter().any(|step|step.status==vane_organizer::enums::OrganizerStepStatus::InFlight));
-        assert!(vane_db::repos::organizer_executions::request_resume(&pool,reviewed).await.is_err());
-        assert_eq!(vane_db::repos::organizer_executions::audit(&pool,disposition,-1,100).await.unwrap(),audit);
+        let inflight_closure=vane_db::repos::organizer_dispositions::get(&pool,inflight_disposed).await.unwrap().unwrap();
+        assert_eq!(inflight_closure.snapshot().kind,"abandon_remaining");
+        assert!(vane_db::repos::organizer_executions::get(&pool,inflight_disposed).await.unwrap().unwrap().journal.snapshot().steps.iter().any(|step|step.status==vane_organizer::enums::OrganizerStepStatus::InFlight));
+        assert!(vane_db::repos::organizer_executions::request_resume(&pool,inflight_disposed).await.is_err());
         let closed=vane_db::repos::organizer_dispositions::get(&pool,disposition).await.unwrap().unwrap();
         assert_eq!(closed.snapshot().kind,"abandon_remaining");
         assert!(vane_db::repos::organizer_executions::request_resume(&pool,disposition).await.is_err());

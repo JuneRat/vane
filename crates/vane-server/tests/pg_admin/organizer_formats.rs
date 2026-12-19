@@ -191,9 +191,6 @@ async fn organizer_formats_execute_configured_video_extensions_without_a_second_
                 ["104", "105"]
             );
         }
-        vane_db::repos::organizer_recovery::verify(&pool)
-            .await
-            .unwrap();
         assert!(fx.storage.download_calls().is_empty());
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
@@ -234,27 +231,8 @@ async fn organizer_formats_api_executes_mkv_subtitles_and_multiple_videos_with_a
         assert_eq!(result.journal.snapshot().status, Status::Completed);
         assert_eq!(p.calls.load(SeqCst), 9);
         assert_archived(&fx);
-        let audit = journal::audit(&pool, id, -1, 100).await.unwrap();
-        assert_eq!(
-            audit["checkpoints"].as_array().unwrap().len(),
-            (result.revision + 1) as usize
-        );
         let loaded = journal::get(&pool, id).await.unwrap().unwrap();
         assert_eq!(loaded.journal.snapshot(), result.journal.snapshot());
-        let recovered = vane_db::repos::organizer_recovery::verify(&pool)
-            .await
-            .unwrap();
-        assert_eq!(recovered["organizer_executions"], 1);
-        assert_eq!(recovered["organizer_sync_completions"], 1);
-        assert_eq!(
-            journal::get(&pool, id)
-                .await
-                .unwrap()
-                .unwrap()
-                .journal
-                .snapshot(),
-            result.journal.snapshot()
-        );
         let (code, handoff) = admin_call(
             fx.app.clone(),
             "GET",
@@ -286,7 +264,6 @@ async fn organizer_formats_lost_subtitle_move_and_rename_replies_resume_without_
             assert_eq!(result.journal.snapshot().steps[at - 1].status, StepStatus::InFlight);
             assert!(matches!(&result.journal.commands()[at - 1], ExecutionCommand::MoveFile { file_id, .. } | ExecutionCommand::RenameFile { file_id, .. } if file_id == "101"));
             assert_eq!(p.calls.load(SeqCst), at);
-            vane_db::repos::organizer_recovery::verify(&pool).await.unwrap();
             assert_eq!(journal::get(&pool, id).await.unwrap().unwrap().journal.snapshot(), result.journal.snapshot());
             let (code, handoff) = admin_call(fx.app.clone(), "GET", &format!("/api/v1/organizer/executions/{id}/sync"), Some(TOKEN), None).await;
             assert_eq!(code, 200);

@@ -1,7 +1,7 @@
 export const cleanupLabels = {
   KEEP: "保留杂项",
   MOVE_TO_TRASH_DIR: "移到杂项回收目录",
-  DELETE: "云端删除（待实测）",
+  DELETE: "云端删除（仅预演）",
 } as const;
 export type CleanupMode = keyof typeof cleanupLabels;
 export type NamingInput = "VIDEO_STEM" | "DIRECTORY_NAME" | "MATCHED_SOURCE" | "FOLDER_NAME";
@@ -93,7 +93,7 @@ export type OrganizerRule = OrganizerDraft & {
   rule_hash?: string;
   latest_run: { run_id: string; status: string; stats: { ready: number; items: number } } | null;
 };
-export type OrganizerRules = { deployment_allowed: boolean; web_enabled: boolean; write_revision: string | null; next?: string | null; rules: OrganizerRule[]; write_enabled: boolean; write_block_reason: string | null };
+export type OrganizerRules = { web_enabled: boolean; write_revision: string | null; next?: string | null; rules: OrganizerRule[]; write_enabled: boolean; write_block_reason: string | null };
 export type OrganizerEntry = {
   file_id: string;
   parent_id: string;
@@ -131,25 +131,21 @@ export type OrganizerPlan = {
   execution?: OrganizerExecution | null;
   traces?: NamingTrace[];
 };
-export type OrganizerReviewMode = "planned_layout" | "current_location" | "current_directory" | "current_directory_location" | "current_directory_contents";
-export type OrganizerReview = {
-  version: number; execution_id: string; revision: number; journal_hash: string;
-  step: number; position: "before" | "after" | "current_location" | "current_directory" | "current_directory_location" | "current_directory_contents";
-  directory: {id: string; source: "receipt" | "operator"} | null;
-  location?: {parent_id: string; name: string};
-  files?: {id: string; name: string; size_bytes: string; sha1: string; mtime: string | null}[];
-  observed_started_at: string; observed_finished_at: string;
-};
 export type OrganizerExecution = {
   rule_active?: boolean;
   execution_id: string; preview_run_id: string; rule_id: string; plan_hash: string;
   environment: "OFFLINE" | "OPEN115"; revision: string;
   journal_hash?: string;
-  disposition?: { kind: "abandon_remaining" | "abandon_reviewed"; closed_revision: number; review?: OrganizerReview } | null;
+  disposition?: { kind: "abandon_remaining"; closed_revision: number } | null;
   status: "PENDING" | "RUNNING" | "COMPLETED" | "CANCELLED" | "PAUSED_RATE_LIMIT" | "NEEDS_REVIEW" | "FAILED";
   selected_item_ids: string[]; cancel_requested: boolean; failure: string | null; write_enabled: boolean;
   steps: { status: string; accepted: boolean; created_id: string | null; observed_mtime: string | null }[];
-  commands: ({ kind: "CREATE_DIRECTORY"; parent_step?: number; parent_id: string; name: string } | { kind: "MOVE_FILE"; file_id: string; directory_step: number | null } | { kind: "RENAME_FILE"; file_id: string; directory_step: number | null; name: string })[];
+  commands: (
+    | { kind: "CREATE_DIRECTORY"; parent_step?: number; parent_id: string; name: string }
+    | { kind: "MOVE_FILE"; file_id: string; directory_step: number | null }
+    | { kind: "RENAME_FILE"; file_id: string; directory_step: number | null; name: string }
+    | { kind: "MOVE_TO_TRASH"; file_id: string; trash_dir_id: string }
+  )[];
 };
 export const executionStatuses: Record<OrganizerExecution["status"], string> = {
   PENDING: "待执行", RUNNING: "执行中", COMPLETED: "已完成", CANCELLED: "已取消",
@@ -189,7 +185,9 @@ export const organizerStatuses: Record<string, string> = {
 };
 
 export const organizerExecutionBlockReasons: Record<string, string> = {
-  KEEP_REQUIRED: "执行需要 KEEP，保留杂项和原目录",
+  DELETE_UNSUPPORTED: "云端删除模式仅支持预演，请改用保留杂项或移到杂项回收目录",
+  TRASH_DIR_REQUIRED: "请先在规则中配置杂项回收目录",
+  TRASH_NAME_CONFLICT: "杂项回收目录中已存在同名目录，请先清理回收目录",
   UNSUPPORTED_FILE_TYPE: "文件须匹配预演的视频或字幕类型，并保留原扩展名",
   MISSING_FILE_IDENTITY: "所选视频和字幕都须非空并具有 SHA1",
   SOURCE_NAME_CONFLICT: "源文件名在同一归档目录中重名，无法安全移动",

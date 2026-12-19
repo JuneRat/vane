@@ -32,12 +32,8 @@ vane_core::str_enum! {
     }
 }
 vane_core::str_enum! {
-    /// Durable organizer operator requests, independent of journal revisions.
-    pub enum OrganizerControlKind { CancelRequested => "CANCEL_REQUESTED", ResumeRequested => "RESUME_REQUESTED" }
-}
-vane_core::str_enum! {
-    /// Closing the remaining plan preserves verified effects and the original lifecycle.
-    pub enum OrganizerDispositionKind { AbandonRemaining => "abandon_remaining", AbandonReviewed => "abandon_reviewed" }
+    /// Closing the remaining plan preserves verified effects and releases claims.
+    pub enum OrganizerDispositionKind { AbandonRemaining => "abandon_remaining" }
 }
 vane_core::str_enum! {
     /// Delivery of a verified archive to an existing targeted sync task.

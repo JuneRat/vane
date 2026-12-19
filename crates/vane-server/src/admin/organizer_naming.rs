@@ -229,17 +229,10 @@ pub(super) async fn enhance(app: &App, plan: &OrganizerPlan) -> ApiResult<Organi
             issues.remove(&group.source_id);
         }
     }
-    let s = next.snapshot().clone();
-    OrganizerEngine::with_video_extensions(s.config, &s.video_extensions)
-        .and_then(|e| {
-            e.plan_with_candidates(
-                s.entries,
-                s.existing_target_names,
-                s.binding,
-                s.naming_candidates,
-                issues,
-            )
-        })
+    let mut s = next.snapshot().clone();
+    s.naming_issues = issues;
+    OrganizerEngine::with_video_extensions(s.config.clone(), &s.video_extensions)
+        .and_then(|e| e.plan_from_snapshot(s))
         .map_err(|_| ApiError::internal("命名候选无法重建"))
 }
 #[derive(Deserialize)]

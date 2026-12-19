@@ -1,4 +1,4 @@
-//! Deterministic KEEP executor journal. HTTP and persistence live outside core.
+//! Deterministic KEEP and MOVE_TO_TRASH_DIR executor journal. HTTP and persistence live outside core.
 use super::{
     CleanupMode, ItemStatus, MAX_ENTRIES, OrganizerError as Error, OrganizerPlan,
     config::{canonical_id, valid_name},
@@ -33,8 +33,12 @@ pub type ExecutionWorld = BTreeMap<String, ExecutionFact>;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, thiserror::Error)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ExecutionBlockReason {
-    #[error("execution requires KEEP without cleanup actions")]
-    KeepRequired,
+    #[error("DELETE cleanup mode is preview-only; use KEEP or MOVE_TO_TRASH_DIR")]
+    DeleteUnsupported,
+    #[error("MOVE_TO_TRASH_DIR requires a bound trash directory")]
+    TrashDirRequired,
+    #[error("source directory name already exists in the trash directory")]
+    TrashNameConflict,
     #[error("execution contains an unsupported file type")]
     UnsupportedFileType,
     #[error("execution requires nonempty files with SHA1 identities")]
@@ -99,6 +103,10 @@ pub enum ExecutionCommand {
         file_id: String,
         directory_step: Option<usize>,
         name: String,
+    },
+    MoveToTrash {
+        file_id: String,
+        trash_dir_id: String,
     },
 }
 
@@ -165,9 +173,8 @@ fn deserialize_enum<'de, T: std::str::FromStr, D: serde::Deserializer<'de>>(
 pub struct ExecutionJournal {
     snapshot: ExecutionSnapshot,
     commands: Vec<ExecutionCommand>,
-    // Derived only from the checked plan, never from archive baseline directories.
-    scan_parents: BTreeSet<String>,
     target_root: String,
+    trash_root: Option<String>,
 }
 
 fn invalid(reason: &'static str) -> Error {
@@ -175,16 +182,22 @@ fn invalid(reason: &'static str) -> Error {
 }
 
 fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCommand>, Error> {
-    if plan.snapshot().config.cleanup_mode != CleanupMode::Keep {
-        return Err(Error::UnsupportedExecution(
-            ExecutionBlockReason::KeepRequired,
-        ));
-    }
     let binding = plan
         .snapshot()
         .binding
         .as_ref()
         .ok_or_else(|| invalid("bound preview required"))?;
+    let trash_dir_id = match plan.snapshot().config.cleanup_mode {
+        CleanupMode::Keep => None,
+        CleanupMode::MoveToTrashDir => Some(binding.trash_dir_id.as_ref().ok_or(
+            Error::UnsupportedExecution(ExecutionBlockReason::TrashDirRequired),
+        )?),
+        CleanupMode::Delete => {
+            return Err(Error::UnsupportedExecution(
+                ExecutionBlockReason::DeleteUnsupported,
+            ));
+        }
+    };
     if selected.is_empty() || selected.len() > MAX_ENTRIES {
         return Err(invalid("empty or excessive selection"));
     }
@@ -192,6 +205,14 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
     if ids.len() != selected.len() {
         return Err(invalid("duplicate selection"));
     }
+    let key = |name: &str| name.nfc().collect::<String>().to_lowercase();
+    let existing_trash: BTreeSet<String> = plan
+        .snapshot()
+        .existing_trash_names
+        .iter()
+        .map(|name| key(name))
+        .collect();
+    let mut used_trash = BTreeSet::new();
     let mut result = Vec::new();
     for id in selected {
         let item = plan
@@ -200,10 +221,10 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
             .find(|item| item.item_id() == id)
             .filter(|item| item.status() == ItemStatus::Ready)
             .ok_or_else(|| invalid("unknown or non-ready selection"))?;
-        if !item.cleanup().is_empty() || item.remove_source_dir() || item.files().is_empty() {
-            return Err(Error::UnsupportedExecution(
-                ExecutionBlockReason::KeepRequired,
-            ));
+        if item.files().is_empty()
+            || (trash_dir_id.is_none() && (!item.cleanup().is_empty() || item.remove_source_dir()))
+        {
+            return Err(invalid("selected item does not match cleanup mode"));
         }
         let folder = item
             .folder_name()
@@ -270,7 +291,6 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
         }
         // Reorder acyclic renames so a target is vacated before its next owner.
         // Cycles and duplicate transient names require staging, outside this first scope.
-        let key = |name: &str| name.nfc().collect::<String>().to_lowercase();
         let mut original = BTreeMap::new();
         for (i, file) in item.files().iter().enumerate() {
             if original
@@ -312,6 +332,26 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
             return Err(Error::UnsupportedExecution(
                 ExecutionBlockReason::RenameCycle,
             ));
+        }
+        if let Some(trash_dir_id) = trash_dir_id
+            && item.remove_source_dir()
+        {
+            let source = item.source();
+            if !source.is_dir || !canonical_id(&source.source_id) || source.source_id == "0" {
+                return Err(invalid(
+                    "trash cleanup requires a non-root source directory",
+                ));
+            }
+            let trash_key = key(&source.source_name);
+            if existing_trash.contains(&trash_key) || !used_trash.insert(trash_key) {
+                return Err(Error::UnsupportedExecution(
+                    ExecutionBlockReason::TrashNameConflict,
+                ));
+            }
+            result.push(ExecutionCommand::MoveToTrash {
+                file_id: source.source_id.clone(),
+                trash_dir_id: trash_dir_id.clone(),
+            });
         }
     }
     if result.len() > 3 * MAX_ENTRIES {
@@ -444,6 +484,10 @@ impl ExecutionJournal {
             return Err(invalid("source baseline mismatch"));
         }
         let mut targets = Vec::new();
+        let mut trash_entries = Vec::new();
+        let trash_root = (plan.snapshot().config.cleanup_mode == CleanupMode::MoveToTrashDir)
+            .then_some(binding.trash_dir_id.as_deref())
+            .flatten();
         for (id, fact) in &snapshot.baseline {
             if !canonical_id(id)
                 || id == "0"
@@ -451,27 +495,36 @@ impl ExecutionJournal {
                 || !fact.valid()
                 || id == &binding.source_dir_id
                 || id == &binding.target_dir_id
+                || trash_root == Some(id.as_str())
             {
                 return Err(invalid("invalid baseline fact"));
             }
             if !sources.contains_key(id) {
-                if fact.parent_id != binding.target_dir_id {
+                if fact.parent_id == binding.target_dir_id {
+                    if plan.snapshot().config.append_folder.is_some()
+                        && (fact.is_dir || fact.sha1.is_none())
+                    {
+                        return Err(invalid(
+                            "append requires identified files in a flat archive",
+                        ));
+                    }
+                    targets.push(fact.name.clone());
+                } else if trash_root == Some(fact.parent_id.as_str()) {
+                    trash_entries.push(fact.name.clone());
+                } else {
                     return Err(invalid("baseline outside roots"));
                 }
-                if plan.snapshot().config.append_folder.is_some()
-                    && (fact.is_dir || fact.sha1.is_none())
-                {
-                    return Err(invalid(
-                        "append requires identified files in a flat archive",
-                    ));
-                }
-                targets.push(fact.name.clone());
             }
         }
         targets.sort();
         targets.dedup();
         if targets != plan.snapshot().existing_target_names {
             return Err(invalid("target baseline mismatch"));
+        }
+        trash_entries.sort();
+        trash_entries.dedup();
+        if trash_entries != plan.snapshot().existing_trash_names {
+            return Err(invalid("trash baseline mismatch"));
         }
         let mut prefix = true;
         let mut active = 0;
@@ -509,6 +562,7 @@ impl ExecutionJournal {
                     || id == "0"
                     || id == &binding.source_dir_id
                     || id == &binding.target_dir_id
+                    || trash_root == Some(id.as_str())
                     || snapshot.baseline.contains_key(id)
                     || !created.insert(id))
             {
@@ -590,21 +644,11 @@ impl ExecutionJournal {
         if snapshot.status == Status::Failed && active == 0 {
             return Err(invalid("failure lacks definitive refusal"));
         }
-        let scan_parents = [binding.source_dir_id.clone(), binding.target_dir_id.clone()]
-            .into_iter()
-            .chain(
-                plan.snapshot()
-                    .entries
-                    .iter()
-                    .filter(|e| e.is_dir)
-                    .map(|e| e.file_id.clone()),
-            )
-            .collect();
         Ok(Self {
             snapshot,
             commands,
-            scan_parents,
             target_root: binding.target_dir_id.clone(),
+            trash_root: trash_root.map(str::to_owned),
         })
     }
 
@@ -718,13 +762,6 @@ impl ExecutionJournal {
             .ok_or_else(|| invalid("unverified directory reference"))
     }
 
-    pub(crate) fn permits_review_parent(&self, id: &str) -> bool {
-        self.scan_parents.contains(id)
-            || self.snapshot.steps.iter().any(|step| {
-                step.status == StepStatus::Verified && step.created_id.as_deref() == Some(id)
-            })
-    }
-
     pub fn expected(&self, include_current: bool) -> Result<ExecutionWorld, Error> {
         let mut world = self.snapshot.baseline.clone();
         let current_index = self.current_index();
@@ -787,6 +824,18 @@ impl ExecutionJournal {
                     if step.status == StepStatus::Verified {
                         fact.mtime = step.observed_mtime.clone();
                     }
+                }
+                ExecutionCommand::MoveToTrash {
+                    file_id,
+                    trash_dir_id,
+                } => {
+                    let fact = world
+                        .get_mut(file_id)
+                        .ok_or_else(|| invalid("missing planned source directory"))?;
+                    if !fact.is_dir {
+                        return Err(invalid("move to trash requires a directory"));
+                    }
+                    fact.parent_id = trash_dir_id.clone();
                 }
             }
         }
@@ -877,6 +926,8 @@ impl ExecutionJournal {
         if let Some(id) = &created_id
             && (!canonical_id(id)
                 || id == "0"
+                || id == &self.target_root
+                || self.trash_root.as_deref() == Some(id.as_str())
                 || self.snapshot.baseline.contains_key(id)
                 || self.snapshot.baseline.values().any(|f| &f.parent_id == id)
                 || self

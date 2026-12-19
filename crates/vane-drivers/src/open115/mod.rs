@@ -15,8 +15,6 @@ mod http;
 pub mod model;
 pub mod offline;
 pub mod offline_tasks;
-#[cfg(feature = "organizer-probe")]
-pub mod organizer_probe;
 pub mod organizer_write;
 
 use std::sync::Arc;
@@ -169,16 +167,6 @@ impl Open115Driver {
                     && matches!(u.host(),Some(url::Host::Ipv4(ip)) if ip.is_loopback())
             })
         })
-    }
-    /// Stage 0 transport only. Callers must isolate and verify disposable resources
-    /// and use the shared mutation admission service; no retries happen here.
-    #[cfg(feature = "organizer-probe")]
-    pub async fn organizer_probe(
-        &self,
-        creds: &Credentials,
-        request: &organizer_probe::ProbeWrite,
-    ) -> Result<organizer_probe::ProbeReply, DriverError> {
-        organizer_probe::send(&self.http, creds, request).await
     }
 
     /// Production driver against the official hosts.

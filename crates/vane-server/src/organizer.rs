@@ -53,25 +53,15 @@ pub(crate) async fn scan(
     info: &AccountInfo,
     source: &FileId,
     target: &FileId,
-) -> Result<(Vec<InputEntry>, Vec<String>), ScanError> {
+    trash: Option<&FileId>,
+) -> Result<(Vec<InputEntry>, Vec<String>, Vec<String>), ScanError> {
     if info.status() != AccountStatus::Active {
         return Err(ScanError::Upstream(OrchestrationError::AccountUnavailable(
             info.id(),
         )));
     }
     vane_organizer::CompleteScan::new(reader(app, info)?)
-        .preview(source, target)
-        .await
-}
-
-#[cfg(feature = "organizer-probe")]
-pub(crate) async fn list_complete(
-    app: &App,
-    info: &AccountInfo,
-    id: &FileId,
-) -> Result<Vec<FileEntry>, ScanError> {
-    vane_organizer::CompleteScan::new(reader(app, info)?)
-        .list(id)
+        .preview_with_trash(source, target, trash)
         .await
 }
 
@@ -93,12 +83,5 @@ impl<'a> CompleteScan<'a> {
         after: bool,
     ) -> Result<ExecutionWorld, ObservationWorldError<OrchestrationError>> {
         self.0.world(plan, journal, after).await
-    }
-    pub(crate) async fn review_world(
-        &mut self,
-        plan: &OrganizerPlan,
-        subject: &vane_organizer::ReviewSubject,
-    ) -> Result<ExecutionWorld, ObservationWorldError<OrchestrationError>> {
-        self.0.review_world(plan, subject).await
     }
 }

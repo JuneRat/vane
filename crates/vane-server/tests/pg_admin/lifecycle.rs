@@ -374,9 +374,6 @@ async fn paused_and_retired_rules_keep_old_plans_and_roots_without_reactivation(
                 .await
                 .is_err()
         );
-        vane_db::repos::organizer_recovery::verify(&pool)
-            .await
-            .unwrap();
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
     .await;

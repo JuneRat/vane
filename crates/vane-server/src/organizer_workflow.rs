@@ -42,9 +42,6 @@ pub(crate) enum WorkflowError {
     PathChanged,
     #[error("directory overlap")]
     Overlap,
-    #[cfg(feature = "organizer-probe")]
-    #[error("probe path changed")]
-    ProbeChanged,
 }
 
 type WorkflowResult<T> = Result<T, WorkflowError>;
@@ -231,37 +228,6 @@ pub(crate) async fn check_execution_roots(app: &App, rule: &OrganizerRule) -> Wo
     check.verify(&mut conn).await
 }
 
-/// A protocol probe may not touch any registered source, destination or trash
-/// tree, including disabled sync tasks. The caller holds the registry session
-/// lock across this HTTP-only check and the bounded probe, without a transaction.
-#[cfg(feature = "organizer-probe")]
-pub(crate) async fn check_probe(
-    app: &App,
-    account: Uuid,
-    root: &str,
-    path: &str,
-) -> WorkflowResult<()> {
-    let check =
-        IsolationCheck::resolve_with_wait(app, account, &[root], false, Duration::from_secs(30))
-            .await?;
-    let resolved = check.roots.get(root).ok_or(WorkflowError::Overlap)?;
-    if resolved.path != path || resolved.ids.len() < 2 || root == "0" {
-        return Err(WorkflowError::ProbeChanged);
-    }
-    for record in &check.records {
-        for other in [&record.source_id]
-            .into_iter()
-            .chain(record.target_id.iter())
-            .chain(record.trash_id.iter())
-        {
-            if check.overlap(root, other)? {
-                return Err(WorkflowError::Overlap);
-            }
-        }
-    }
-    Ok(())
-}
-
 pub(crate) async fn check_task(
     app: &App,
     account: Uuid,
@@ -338,9 +304,22 @@ async fn observe(
         FileId::new(&p.source_dir_id).map_err(|_| WorkflowError::Invalid("源目录 ID 无效"))?;
     let target =
         FileId::new(&p.target_dir_id).map_err(|_| WorkflowError::Invalid("目标目录 ID 无效"))?;
-    let (entries, names) = organizer::scan(app, &info, &source, &target)
-        .await
-        .map_err(WorkflowError::Scan)?;
+    let trash = if p.config.cleanup_mode == vane_organizer::CleanupMode::MoveToTrashDir {
+        Some(
+            FileId::new(
+                p.trash_dir_id
+                    .as_deref()
+                    .ok_or(WorkflowError::Invalid("杂项回收目录 ID 缺失"))?,
+            )
+            .map_err(|_| WorkflowError::Invalid("杂项回收目录 ID 无效"))?,
+        )
+    } else {
+        None
+    };
+    let (entries, names, trash_names) =
+        organizer::scan(app, &info, &source, &target, trash.as_ref())
+            .await
+            .map_err(WorkflowError::Scan)?;
     let exts = app
         .cfg()
         .video_extensions
@@ -348,7 +327,7 @@ async fn observe(
         .map(|e| e.as_str().to_owned())
         .collect::<Vec<_>>();
     let engine = OrganizerEngine::with_video_extensions(p.config.clone(), &exts)?;
-    let plan = engine.plan(entries, names, Some(rule.binding()?))?;
+    let plan = engine.plan_with_trash(entries, names, trash_names, Some(rule.binding()?))?;
     Ok((plan, check))
 }
 

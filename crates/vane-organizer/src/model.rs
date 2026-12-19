@@ -183,6 +183,9 @@ pub struct PlanSnapshot {
     pub entries: Vec<InputEntry>,
     /// Files and folders both reserve a target name.
     pub existing_target_names: Vec<String>,
+    /// Existing top-level names inside `trash_dir_id` when using `MOVE_TO_TRASH_DIR`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub existing_trash_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub naming_candidates: Vec<super::NamingCandidate>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -191,7 +194,10 @@ pub struct PlanSnapshot {
 
 impl PlanSnapshot {
     pub(super) fn normalize(&mut self) -> Result<(), OrganizerError> {
-        if self.entries.len() > MAX_ENTRIES || self.existing_target_names.len() > MAX_ENTRIES {
+        if self.entries.len() > MAX_ENTRIES
+            || self.existing_target_names.len() > MAX_ENTRIES
+            || self.existing_trash_names.len() > MAX_ENTRIES
+        {
             return Err(OrganizerError::WorkLimit);
         }
         if let Some(binding) = &self.binding
@@ -282,6 +288,16 @@ impl PlanSnapshot {
         if self.existing_target_names.iter().any(|n| !valid_name(n)) {
             return Err(OrganizerError::InvalidSnapshot("invalid target entry name"));
         }
+        if self.existing_trash_names.iter().any(|n| !valid_name(n)) {
+            return Err(OrganizerError::InvalidSnapshot("invalid trash entry name"));
+        }
+        if self.config.cleanup_mode != CleanupMode::MoveToTrashDir
+            && !self.existing_trash_names.is_empty()
+        {
+            return Err(OrganizerError::InvalidSnapshot(
+                "trash names require MOVE_TO_TRASH_DIR",
+            ));
+        }
         self.entries.sort_by(|a, b| {
             a.relative_path
                 .cmp(&b.relative_path)
@@ -289,6 +305,8 @@ impl PlanSnapshot {
         });
         self.existing_target_names.sort();
         self.existing_target_names.dedup();
+        self.existing_trash_names.sort();
+        self.existing_trash_names.dedup();
         Ok(())
     }
 }
@@ -344,6 +362,9 @@ pub struct PlanItem {
 }
 
 impl PlanItem {
+    pub fn source(&self) -> &InputItem {
+        &self.source
+    }
     pub fn source_id(&self) -> &str {
         &self.source.source_id
     }
@@ -398,13 +419,7 @@ impl OrganizerPlan {
             snapshot.config.clone(),
             &snapshot.video_extensions,
         )?;
-        let plan = engine.plan_with_candidates(
-            snapshot.entries,
-            snapshot.existing_target_names,
-            snapshot.binding,
-            snapshot.naming_candidates,
-            snapshot.naming_issues,
-        )?;
+        let plan = engine.plan_from_snapshot(snapshot)?;
         if plan.hash() != expected_hash {
             return Err(OrganizerError::HashMismatch);
         }

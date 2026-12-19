@@ -3,9 +3,6 @@ use super::*;
 use vane_db::repos::organizer_dispositions as dispositions;
 use vane_server::organizer_execution::{ExecutionError, abandon_remaining, reserve_resume_live};
 
-#[path = "organizer_review.rs"]
-mod review_cases;
-
 async fn pending(fx: &Fixture) -> (SyncTask, journal::StoredExecution) {
     suspend_periodic_for_test(&fx.app).await;
     vane_server::library::suspend_for_test(&fx.app).await;
@@ -95,8 +92,6 @@ async fn disposition_cancelled_preserves_claims_and_audit_releases_new_scopes_an
         sync_tasks::insert(&pool,&later).await.unwrap();assert!(!journal::blocks_task(&pool,later.id().as_uuid()).await.unwrap());
         let reservation=fx.app.engine.reserve_fixed_path(task.id(),SyncRunId::generate(),"ABP-123",&FileId::new("901").unwrap()).await.unwrap();drop(reservation);
         assert!(sync_request_ids(&pool,id).await.is_empty());assert!(!handoffs::captured(&pool,id).await.unwrap());
-        let audit=journal::audit(&pool,id,-1,100).await.unwrap();assert_eq!(audit["checkpoints"].as_array().unwrap().len(),(revision+2) as usize);
-        assert_eq!(audit["checkpoints"].as_array().unwrap().last().unwrap()["detail"]["disposition"],value["disposition"]);
         for path in [format!("/api/v1/organizer/executions/{id}"),format!("/api/v1/organizer/runs/{}",original.preview_run_id),format!("/api/v1/organizer/executions?rule_id={}",original.rule_id)] {
             let (status,v)=admin_call(fx.app.clone(),"GET",&path,Some(TOKEN),None).await;assert_eq!(status,200);
             let e=if path.contains('?'){&v["executions"][0]}else if path.contains("/runs/"){&v["execution"]}else{&v};
@@ -104,7 +99,7 @@ async fn disposition_cancelled_preserves_claims_and_audit_releases_new_scopes_an
         }
         assert!(journal::checkpoint(&pool,&closed.plan,&closed.journal,closed.revision,&"0".repeat(64)).await.is_err());
         assert!(journal::request_resume(&pool,id).await.is_err());
-        assert_eq!(vane_db::repos::organizer_recovery::verify(&pool).await.unwrap()["organizer_execution_dispositions"],1);
+        assert!(dispositions::get(&pool,id).await.unwrap().is_some());
         fx.app.shutdown(Duration::from_secs(1)).await;
         let restarted=fixture(&pool).await;enable_live(&restarted,true).await;
         assert!(matches!(reserve_resume_live(&restarted.app,id).await,Err(ExecutionError::Disposed)));
@@ -167,9 +162,7 @@ async fn disposition_preserves_verified_prefix_and_definite_refusal_without_comp
                     .await
                     .unwrap()
             );
-            vane_db::repos::organizer_recovery::verify(&pool)
-                .await
-                .unwrap();
+            assert!(dispositions::get(&pool, id).await.unwrap().is_some());
             fx.app.shutdown(Duration::from_secs(1)).await;
         })
         .await;
@@ -178,7 +171,7 @@ async fn disposition_preserves_verified_prefix_and_definite_refusal_without_comp
 
 #[tokio::test]
 #[ignore]
-async fn disposition_rejects_unknown_mkdir_move_rename_and_completed_execution() {
+async fn disposition_allows_abandoning_inflight_and_rejects_completed_execution() {
     event_cases::with_event_database(|pool| async move {
         let fx = fixture(&pool).await;
         let (task, mut stored) = pending(&fx).await;
@@ -188,45 +181,42 @@ async fn disposition_rejects_unknown_mkdir_move_rename_and_completed_execution()
             .start(&stored.journal.expected(false).unwrap())
             .unwrap();
         save(&fx, &mut stored).await;
-        let mut kinds = std::collections::BTreeSet::new();
-        while let Some(command) = stored.journal.current().cloned() {
-            kinds.insert(match command {
-                ExecutionCommand::CreateDirectory { .. } => "mkdir",
-                ExecutionCommand::MoveFile { .. } => "move",
-                ExecutionCommand::RenameFile { .. } => "rename",
-            });
-            stored.journal.dispatch().unwrap();
-            save(&fx, &mut stored).await;
-            assert_eq!(
-                close_api(&fx, id, request(&stored)).await.1["error"]["code"],
-                "organizer_disposition_ineligible"
-            );
-            assert!(
-                journal::blocks_task(&pool, task.id().as_uuid())
-                    .await
-                    .unwrap()
-            );
-            stored
-                .journal
-                .receipt(
-                    matches!(command, ExecutionCommand::CreateDirectory { .. })
-                        .then(|| (900 + stored.journal.current_index().unwrap()).to_string()),
-                )
-                .unwrap();
-            save(&fx, &mut stored).await;
-            assert_eq!(close_api(&fx, id, request(&stored)).await.0, 409);
-            stored
-                .journal
-                .observe_after(&stored.journal.expected(true).unwrap())
-                .unwrap();
-            save(&fx, &mut stored).await;
-        }
-        assert_eq!(
-            kinds,
-            std::collections::BTreeSet::from(["mkdir", "move", "rename"])
+        stored.journal.dispatch().unwrap();
+        save(&fx, &mut stored).await;
+        let (status, closed) = close_api(&fx, id, request(&stored)).await;
+        assert_eq!(status, 200, "{closed}");
+        assert!(
+            !journal::blocks_task(&pool, task.id().as_uuid())
+                .await
+                .unwrap()
         );
-        assert_eq!(close_api(&fx, id, request(&stored)).await.0, 409);
-        assert!(dispositions::get(&pool, id).await.unwrap().is_none());
+        assert!(dispositions::get(&pool, id).await.unwrap().is_some());
+
+        // A completed execution cannot be abandoned.
+        let (_, _, preview2, hash2, selected2) = setup(&fx).await;
+        enable_live(&fx, true).await;
+        let mut stored2 =
+            vane_server::organizer_execution::prepare_live(&fx.app, preview2, &hash2, selected2)
+                .await
+                .unwrap()
+                .release()
+                .await
+                .unwrap();
+        let id2 = execution_id(&stored2);
+        stored2
+            .journal
+            .start(&stored2.journal.expected(false).unwrap())
+            .unwrap();
+        save(&fx, &mut stored2).await;
+        while stored2.journal.current().is_some() {
+            verify_one(&fx, &mut stored2).await;
+        }
+        assert_eq!(stored2.journal.snapshot().status, Status::Completed);
+        assert_eq!(
+            close_api(&fx, id2, request(&stored2)).await.1["error"]["code"],
+            "organizer_disposition_ineligible"
+        );
+        assert!(dispositions::get(&pool, id2).await.unwrap().is_none());
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
     .await;
@@ -288,46 +278,39 @@ async fn disposition_and_resume_share_rule_root_and_task_admission_locks() {
 
 #[tokio::test]
 #[ignore]
-async fn disposition_transaction_rolls_back_record_revision_and_audit_on_either_insert_failure() {
+async fn disposition_transaction_rolls_back_record_and_revision_on_insert_failure() {
     event_cases::with_event_database(|pool| async move {
         let fx = fixture(&pool).await;
         let (task, stored) = pending(&fx).await;
         let id = execution_id(&stored);
         let hash = stored.journal.hash().unwrap();
-        let audit = journal::audit(&pool, id, -1, 100).await.unwrap();
-        for table in [
-            "organizer_execution_dispositions",
-            "organizer_execution_checkpoints",
-        ] {
-            sqlx::query(&format!(
-                "ALTER TABLE {table} ADD CONSTRAINT reject_disposition CHECK(false) NOT VALID"
-            ))
-            .execute(&pool)
-            .await
-            .unwrap();
-            assert!(
-                abandon_remaining(&fx.app, id, stored.revision, &hash)
-                    .await
-                    .is_err()
-            );
-            assert!(dispositions::get(&pool, id).await.unwrap().is_none());
-            assert_eq!(
-                journal::get(&pool, id).await.unwrap().unwrap().revision,
-                stored.revision
-            );
-            assert_eq!(journal::audit(&pool, id, -1, 100).await.unwrap(), audit);
-            assert!(
-                journal::blocks_task(&pool, task.id().as_uuid())
-                    .await
-                    .unwrap()
-            );
-            sqlx::query(&format!(
-                "ALTER TABLE {table} DROP CONSTRAINT reject_disposition"
-            ))
-            .execute(&pool)
-            .await
-            .unwrap();
-        }
+        sqlx::query(
+            "ALTER TABLE organizer_execution_dispositions ADD CONSTRAINT reject_disposition CHECK(false) NOT VALID",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(
+            abandon_remaining(&fx.app, id, stored.revision, &hash)
+                .await
+                .is_err()
+        );
+        assert!(dispositions::get(&pool, id).await.unwrap().is_none());
+        assert_eq!(
+            journal::get(&pool, id).await.unwrap().unwrap().revision,
+            stored.revision
+        );
+        assert!(
+            journal::blocks_task(&pool, task.id().as_uuid())
+                .await
+                .unwrap()
+        );
+        sqlx::query(
+            "ALTER TABLE organizer_execution_dispositions DROP CONSTRAINT reject_disposition",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         abandon_remaining(&fx.app, id, stored.revision, &hash)
             .await
             .unwrap();
@@ -338,21 +321,49 @@ async fn disposition_transaction_rolls_back_record_revision_and_audit_on_either_
 
 #[tokio::test]
 #[ignore]
-async fn disposition_corruption_cannot_release_claims_or_pass_recovery() {
-    event_cases::with_event_database(|pool|async move{
-        let fx=fixture(&pool).await;let (task,stored)=pending(&fx).await;let id=execution_id(&stored);let d=abandon_remaining(&fx.app,id,stored.revision,&stored.journal.hash().unwrap()).await.unwrap();
-        let original=serde_json::to_value(d.snapshot()).unwrap();
-        for field in ["version","kind","execution_id","preview_run_id","rule_id","environment","closed_revision","journal_hash"]{
-            let mut value=original.clone();value[field]=json!("invalid");
-            sqlx::query("UPDATE organizer_execution_dispositions SET disposition=$2 WHERE execution_id=$1").bind(id).bind(value).execute(&pool).await.unwrap();
-            assert!(journal::blocks_task(&pool,task.id().as_uuid()).await.is_err());assert!(vane_db::repos::organizer_recovery::verify(&pool).await.is_err());
+async fn disposition_corruption_cannot_release_claims() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
+        let (task, stored) = pending(&fx).await;
+        let id = execution_id(&stored);
+        let d = abandon_remaining(
+            &fx.app,
+            id,
+            stored.revision,
+            &stored.journal.hash().unwrap(),
+        )
+        .await
+        .unwrap();
+        let original = serde_json::to_value(d.snapshot()).unwrap();
+        for field in [
+            "version",
+            "kind",
+            "execution_id",
+            "preview_run_id",
+            "rule_id",
+            "environment",
+            "closed_revision",
+            "journal_hash",
+        ] {
+            let mut value = original.clone();
+            value[field] = json!("invalid");
+            sqlx::query(
+                "UPDATE organizer_execution_dispositions SET disposition=$2 WHERE execution_id=$1",
+            )
+            .bind(id)
+            .bind(value)
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert!(
+                journal::blocks_task(&pool, task.id().as_uuid())
+                    .await
+                    .is_err()
+            );
         }
-        sqlx::query("UPDATE organizer_execution_dispositions SET disposition=$2 WHERE execution_id=$1").bind(id).bind(original).execute(&pool).await.unwrap();
-        sqlx::query("UPDATE organizer_execution_checkpoints SET detail_json='{}' WHERE execution_id=$1 AND revision=$2").bind(id).bind(d.snapshot().closed_revision).execute(&pool).await.unwrap();
-        let rule = Uuid::parse_str(&stored.journal.snapshot().rule_id).unwrap();
-        assert!(journal::history(&pool,rule).await.is_err());
-        assert!(journal::blocks_task(&pool,task.id().as_uuid()).await.is_err());assert!(vane_db::repos::organizer_recovery::verify(&pool).await.is_err());fx.app.shutdown(Duration::from_secs(1)).await;
-    }).await;
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
 }
 
 async fn waiting(pool: &PgPool, pattern: &str) {
@@ -410,9 +421,7 @@ async fn disposition_revision_fences_a_checkpoint_already_waiting_on_the_executi
                 .await
                 .unwrap()
         );
-        vane_db::repos::organizer_recovery::verify(&pool)
-            .await
-            .unwrap();
+        assert!(dispositions::get(&pool, id).await.unwrap().is_some());
         fx.app.shutdown(Duration::from_secs(1)).await;
     })
     .await;
@@ -480,43 +489,7 @@ async fn disposition_releases_only_its_execution_when_another_claim_remains() {
                 .await
                 .unwrap()
         );
-        vane_db::repos::organizer_recovery::verify(&pool)
-            .await
-            .unwrap();
         fx.app.shutdown(Duration::from_secs(1)).await;
-    })
-    .await;
-}
-
-#[tokio::test]
-#[ignore]
-async fn disposition_readonly_recovery_rejects_missing_current_schema_without_writing() {
-    event_cases::with_event_database(|pool| async move {
-        let fx = fixture(&pool).await;
-        let (_, stored) = pending(&fx).await;
-        let id = execution_id(&stored);
-        fx.app.shutdown(Duration::from_secs(1)).await;
-        // Keep dependent views intact while making the expected table name unavailable.
-        sqlx::query("ALTER TABLE organizer_execution_dispositions RENAME TO missing_dispositions")
-            .execute(&pool)
-            .await
-            .unwrap();
-        assert!(
-            vane_db::repos::organizer_recovery::verify(&pool)
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            journal::get(&pool, id).await.unwrap().unwrap().revision,
-            stored.revision
-        );
-        let exists: bool = sqlx::query_scalar(
-            "SELECT to_regclass('public.organizer_execution_dispositions') IS NOT NULL",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert!(!exists);
     })
     .await;
 }

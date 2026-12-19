@@ -45,11 +45,14 @@ impl OrganizerEngine {
             .is_some_and(|m| !(5..=1440).contains(&m))
             || (config.auto_execute
                 && (config.check_minutes.is_none()
-                    || config.cleanup_mode != CleanupMode::Keep
+                    || !matches!(
+                        config.cleanup_mode,
+                        CleanupMode::Keep | CleanupMode::MoveToTrashDir
+                    )
                     || config.ai_fallback_enabled))
         {
             return Err(OrganizerError::InvalidRule(
-                "定时检查间隔须为 5–1440 分钟，自动归档须启用定时检查、使用 KEEP 并关闭 AI 兜底",
+                "定时检查间隔须为 5–1440 分钟，自动归档须启用定时检查、使用 KEEP 或 MOVE_TO_TRASH_DIR 并关闭 AI 兜底",
             ));
         }
         if config.isolated_sources.len() > 1024
@@ -65,10 +68,13 @@ impl OrganizerEngine {
         if let Some(folder) = &config.append_folder
             && (!valid_name(folder)
                 || config.layout.is_some()
-                || config.cleanup_mode != CleanupMode::Keep)
+                || !matches!(
+                    config.cleanup_mode,
+                    CleanupMode::Keep | CleanupMode::MoveToTrashDir
+                ))
         {
             return Err(OrganizerError::InvalidRule(
-                "append requires a single work folder and KEEP",
+                "append requires a single work folder and KEEP or MOVE_TO_TRASH_DIR",
             ));
         }
         if config.layout == Some(FolderLayout::Preserve)
@@ -139,13 +145,40 @@ impl OrganizerEngine {
         existing_target_names: Vec<String>,
         binding: Option<PlanBinding>,
     ) -> Result<OrganizerPlan, OrganizerError> {
+        self.plan_with_trash(entries, existing_target_names, Vec::new(), binding)
+    }
+
+    pub fn plan_with_trash(
+        &self,
+        entries: Vec<InputEntry>,
+        existing_target_names: Vec<String>,
+        existing_trash_names: Vec<String>,
+        binding: Option<PlanBinding>,
+    ) -> Result<OrganizerPlan, OrganizerError> {
         self.build_plan(
             entries,
             existing_target_names,
+            existing_trash_names,
             binding,
             false,
             Vec::new(),
             BTreeMap::new(),
+        )
+        .map(|preview| preview.plan)
+    }
+
+    pub fn plan_from_snapshot(
+        &self,
+        snapshot: PlanSnapshot,
+    ) -> Result<OrganizerPlan, OrganizerError> {
+        self.build_plan(
+            snapshot.entries,
+            snapshot.existing_target_names,
+            snapshot.existing_trash_names,
+            snapshot.binding,
+            false,
+            snapshot.naming_candidates,
+            snapshot.naming_issues,
         )
         .map(|preview| preview.plan)
     }
@@ -161,6 +194,7 @@ impl OrganizerEngine {
         self.build_plan(
             entries,
             existing_target_names,
+            Vec::new(),
             binding,
             false,
             candidates,
@@ -181,6 +215,7 @@ impl OrganizerEngine {
         self.build_plan(
             entries,
             existing_target_names,
+            Vec::new(),
             None,
             true,
             Vec::new(),
@@ -188,10 +223,12 @@ impl OrganizerEngine {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_plan(
         &self,
         entries: Vec<InputEntry>,
         existing_target_names: Vec<String>,
+        existing_trash_names: Vec<String>,
         binding: Option<PlanBinding>,
         with_trace: bool,
         naming_candidates: Vec<super::NamingCandidate>,
@@ -204,6 +241,7 @@ impl OrganizerEngine {
             binding,
             entries,
             existing_target_names,
+            existing_trash_names,
             naming_candidates,
             naming_issues,
         };

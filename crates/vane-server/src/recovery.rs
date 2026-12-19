@@ -97,7 +97,6 @@ async fn inspect(app: &Arc<App>) -> Result<Review, Error> {
     if result.blockers.values().any(|n| *n > 0) {
         return Ok(result);
     }
-    repos::organizer_recovery::verify(&app.pool).await?;
     repos::credential_recovery_authorizations::verify_restore(&app.pool)
         .await
         .map_err(|_| Error::Changed)?;
