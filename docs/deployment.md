@@ -10,7 +10,7 @@
 
 1. 在 NAS 的新项目目录选择一份模板作为 `compose.yaml`。[默认模板](../deploy/nas/beta4/compose.yaml) 自动启动独立的 PostgreSQL 18，数据库仅接入项目内部网络。复用现有实例请按[外部库配置](#使用已有-postgresql)操作。`vane` 在每次启动时检查并应用待执行的迁移。默认只有 `postgres` 和 `vane` 两个容器，已有数据库时只启动 `vane`。迁移失败时不会开放业务端口。
 2. 在项目环境变量中设置 `VANE_SETUP_CODE`，用密码管理器生成至少 16 位随机字母数字串。默认绑定所有 IPv4 接口，仅用于可信局域网。可用 `VANE_BIND_ADDR` 限定私网网卡，限制 19798 和 19799 的访问来源。
-3. 点击部署或运行 `docker compose up -d`。等服务健康后访问 `http://NAS_IP:19799`，首次输入初始化码并设置独立的管理密码（至少 12 个字符）。以后使用密码登录，重复提交初始化码无法重置密码。若启动失败先查看 vane 日志。不要反复初始化或删除卷。
+3. 点击部署或运行 `docker compose up -d`。等服务健康后访问 `http://NAS_IP:19799`，首次输入初始化码并设置独立的管理密码（至少 12 个字符）。以后使用密码登录，可在「系统设置 → NAS 地址」在线修改密码；忘记密码时可在宿主机执行 `docker compose exec vane vane reset-password` 清除旧密码后使用 `VANE_SETUP_CODE` 重新设置。若启动失败先查看 vane 日志。不要反复初始化或删除卷。
 4. 首次入库前打开「系统设置 → NAS 地址」。通过局域网 IP 访问时会预填地址，确认后保存。通过域名访问时手动填写 NAS 私有 IPv4。此项决定 STRM 解析地址，不改变 Docker 端口绑定。
 
 部署前确认 NAS 的 19797、19798 和 19799 端口空闲。若 19798 已被占用，请先确认占用服务。如使用 `39798:19798`，请在「系统设置 → NAS 地址」把 STRM 解析端口同步改为 39798，确认媒体服务器能访问后再入库。
@@ -21,7 +21,7 @@
 
 外部库模板要求 Compose 支持从环境变量生成 `secrets` 并以仅 root 可读的权限挂载。若 NAS 面板不支持，请使用默认模板或支持该功能的 Docker Compose。
 
-在 PostgreSQL 18 上准备专用空库和两个不同的登录角色。库所有者执行建表与授权，受限角色只运行应用。使用独立密码，角色名和库名建议使用小写字母、数字及下划线。运行角色不可拥有对象、继承其他角色或具备管理与建表权限。
+在 PostgreSQL 15+（推荐 18）上准备专用空库和两个不同的登录角色。库所有者执行建表与授权，受限角色只运行应用。使用独立密码，角色名和库名建议使用小写字母、数字及下划线。运行角色不可拥有对象、继承其他角色或具备管理与建表权限。
 
 | 项目环境变量 | 设置 |
 | --- | --- |
@@ -42,7 +42,7 @@
 | --- | --- |
 | `PG_CONNECTION`、`PG_CONFIG`、`PG_TLS` | 核对容器内主机名、端口、网络和 TLS 配置 |
 | `PG_AUTH` | 核对相应服务的账号、密码及数据库访问规则 |
-| `PG_VERSION`、`PG_DATABASE`、`PG_TARGET` | 确认 PostgreSQL 18 支持 uuidv7()，选用专用空库或该项目的现有库 |
+| `PG_VERSION`、`PG_DATABASE`、`PG_TARGET` | 确认 PostgreSQL 15 或更高版本，选用专用空库或该项目的现有库 |
 | `PG_PERMISSION`、`PG_ROLE`、`PG_ROLE_MISSING` | 核对库所有者的建表授权能力及受限角色要求，外部角色需提前建好 |
 | `PG_HISTORY`、`PG_KEY` | 停止部署，核对版本和[成套备份](#停服备份)，保留现有卷和迁移历史 |
 
@@ -128,28 +128,26 @@ python3 deploy/backup.py drill "$bundle" --image "$image"
 
 默认部署只启动新项目的 postgres，待其健康后执行下列还原命令。外部模式跳过启动数据库，第一行改用 `docker compose run --rm --no-deps -T pgtools pg_restore --single-transaction --no-owner --no-acl < "$bundle/vane.dump"`。所有命令均在新项目目录执行，先将 `bundle` 设为备份包的绝对路径。
 
-按[恢复顺序](#恢复顺序)为本次还原预先生成并保存一个全新的非零 UUID，将其赋给当前终端的 `RESTORE_ID`。即使备份中已有恢复保护，也需要新 ID。若最后一步回执丢失，只用同一个 ID 重试最后一步。
-
 ```sh
 docker compose exec -T postgres pg_restore --single-transaction --no-owner --no-acl -U vane -d vane < "$bundle/vane.dump"
 docker compose run --rm --no-deps vane nas-migrate
 docker compose run --rm --no-deps vane verify-restore
-docker compose run --rm --no-deps vane prepare-recovery --restore-id "${RESTORE_ID:?请先设置并保存本次还原的 UUID}"
+docker compose run --rm --no-deps vane prepare-recovery
 ```
 
-核对返回的恢复代次与保存的 UUID 一致，确认保护已启用后再启动隔离副本，核验原密码、绑定及真实文件。按[恢复顺序](#恢复顺序)决定何时重新开放写入。数据库回退无法撤销网盘操作。
+确认维护暂停已启用后再启动隔离副本，核验原密码、绑定及真实文件。按[恢复顺序](#恢复顺序)决定何时重新开放后台调度。数据库回退无法撤销网盘操作。
 
 ## 恢复顺序
 
-首次升级至迁移 `2026121901` 且已有同步任务，或确认需要更换挂载身份时，先停全部 core/all、核对备份和原文件。完成迁移后用新的恢复 UUID 执行上面的 `prepare-recovery`，再按下列步骤操作。旧任务不会自动认领目录。核对 `root_changes` 中的路径、原身份和本次观察的设备号与 inode，确认没有错误卷、目录别名或待恢复的原挂载。确认开放会同时登记这些目录、重置缺失计数和子树复核进度。单纯掉线应先恢复原挂载，无需接受新的身份。
+换盘、更换挂载身份或还原备份前，先停全部 core/all 并核对备份与原文件。执行上面的 `prepare-recovery` 后再启动服务。日常需要临时停写维护时，也可直接在控制台「系统设置 → 运维与备份参考 → 维护模式开关」在线切换暂停与恢复。
 
-手工还原不会自动启用保护。启动前必须执行上面的 `prepare-recovery`。它使用独占维护锁。只有当前保护代次的同一 ID 可以安全重试。历史授权、旧代次与 drill 都不能替代此次准备。
+手工还原不会自动启用保护。启动前必须执行上面的 `prepare-recovery`（使用独占维护锁）。
 
-1. 启动匹配版本 core。管理台首页显示恢复保护，可查看、取消、重置和核验旧工作。取消同步/入库、拒绝旧删除审批、整理只读核验与显式处置仍可使用，重新授权和任务/媒体配置修正仍保留当前鉴权、会话与 CSRF 要求。
-2. 通过管理台“核验恢复状态”。固定管理令牌部署也可用 `vane admin --timeout-secs 120 recovery review` 获取阻断项与证据摘要。逐项处理后重新核验，本地未决文件意向、无法解释的网盘布局或凭据恢复日志继续阻断，不通过直接修改数据库状态绕过。
-3. 管理员确认当前状态后使用“确认开放后台写入”，固定管理令牌部署也可用 `vane admin --timeout-secs 120 recovery admit <epoch> <evidence_hash>`。服务端重新执行核验、比较摘要，再原子保存准入与审计。成功返回 HTTP 204，不会修改整理写开关或重放已取消的旧工作。
+1. 启动匹配版本 core。管理台首页显示维护/恢复暂停保护，可只读巡检、取消旧任务、调整配置、重新授权或改密，所有后台扫描、预热与清理保持暂停。
+2. 核对网盘账号授权、媒体服务器连接与本地挂载目录（确认无错误卷或空挂载）。
+3. 确认无误后在控制台首页点击「确认恢复后台调度」（固定令牌部署也可用 `vane admin recovery admit`）。服务端会原子重新绑定本地目录 `(dev, ino)`、清空派生的缺失计数并重置子树复核状态，随后恢复后台调度（返回 HTTP 204，不修改整理写开关）。
 
-[核验命令](guide.md#管理-cli) · [未决写入处置](features.md#恢复保护)
+[管理命令](guide.md#管理-cli) · [恢复保护](features.md#恢复保护)
 
 数据库恢复后若路由修订低于旧 proxy，节点会拒绝该快照，持续失配超过 90 秒后健康检查返回 503。先确认 core 的数据库、密钥和绑定正确，再逐个摘流、重启受影响的 proxy。核对新快照、路由及 `/healthz` 后再恢复流量。
 

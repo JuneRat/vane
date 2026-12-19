@@ -4,7 +4,7 @@
 
 ## 管理会话
 
-管理端通过 `GET /api/v1/session` 的 `X-Vane-Login` 区分 setup、password 和 token。前两种同源 PUT 提交密码，首次另带 `setup_code`，Argon2id 哈希保存在数据卷 `admin.phc`，初始化码无法重置。固定令牌模式用 POST 交换会话。CLI 和独立 proxy 使用各自凭据。
+管理端通过 `GET /api/v1/session` 的 `X-Vane-Login` 区分 setup、password 和 token。前两种同源 PUT 提交密码，首次另带 `setup_code`，Argon2id 哈希保存在数据卷 `admin.phc`，重复提交初始化码无法重置密码。密码模式下可通过 `POST /api/v1/session/password`（需已鉴权会话与 CSRF）验证旧密码并在线改密，改密会立即撤销所有旧浏览器会话并为当前页面签发新会话；忘记密码时仅允许在宿主机离线执行 `vane reset-password` 清除普通文件 `admin.phc` 后使用 `VANE_SETUP_CODE` 重设。固定令牌模式用 POST 交换会话。CLI 和独立 proxy 使用各自凭据。
 
 - 浏览器使用 `X-Vane-Client: browser` 和仅限本主机、HttpOnly、SameSite=Strict、路径 `/api/v1` 的 Cookie，HTTPS 加 Secure。写请求核对 Origin 与 `X-Vane-CSRF`，nonce 只存内存。显式错误 Bearer 不回落 Cookie。TLS 反代须保留含端口的 Host。
 - 会话最多 256 个，绝对有效 12 小时、空闲 2 小时。GET 恢复，DELETE 注销，401 结束会话，临时网络错误允许重试。服务重启或管理令牌轮换撤销旧会话。媒体代理过滤管理 Cookie、CSRF、浏览器标记和对应响应 Cookie。普通转发双向去除固定逐跳头及所有 `Connection` 指定的字段，已验证的 WebSocket 握手单独处理。
@@ -16,7 +16,7 @@
 
 用 `POST /api/v1/accounts/115/combined-auth` 创建会话。在该路径后追加 `/{session}`，用 GET 查询或 DELETE 取消，POST 到 `/{session}/retry` 显式重试。未配置 App ID 或同目标冲突返回 409，保存中不能取消。每进程至多 32 个会话，满时 429。总期限 10 分钟，首次扫码最多 4 分钟。部分完成可在原会话重试，总计最多 3 次尝试。
 
-- 刷新按账号互斥，发送前复核版本，结果经版本比较写入。更新不确定时保留加密恢复日志。Cookie 失效仅停用依赖它的事件功能。账号停用、换代或冷却后，排队的旧请求须重新核对身份和资格。
+- 刷新按账号互斥，发送前复核版本，结果经版本比较写入；数据库短暂失败时在进程内存中缓冲新凭据并重试落库，遇到版本冲突时采纳胜出版本。Cookie 失效仅停用依赖它的事件功能。账号停用、换代或冷却后，排队的旧请求须重新核对身份和资格。
 - 播放、同步、整理、预热、授权、重试和附属文件读取共用发送限额。真实 429 写入对应账号冷却，播放限流也暂停该账号后台任务。重启沿用持久期限和降速因子，分钟与小时计数重新开始。播放队列最多 32 个请求，最长等待 3 秒。后台队列最多 128 个，最长等待 30 秒。
 - 控制台的 `resources`、`notifications`、`playback_rules`、`direct_link_rewrites`、`retention` 按组覆盖启动配置。`PUT /api/v1/settings/policies/{group}` 提交 `expected_version` 与 `value`，DELETE 恢复已加载的启动配置。资源可由 TOML `[resources]` 或 `VANE_RESOURCES` JSON 配置。下表是 Vane 的默认预算，未测得上游服务的固定限额。
 
@@ -119,10 +119,9 @@
 - 至少一个可执行项。除隔离项外全部就绪，任一冲突或命名失败均保留预演供人工处理。
 - 该规则无尚未处置的未完成执行。取得执行锁后再次检查，并按现有执行流程复核基线和写入许可。限流暂停、未知结果或重启均不会自动恢复旧执行。归档后沿用规则的入库交接与媒体刷新。
 
-KEEP 执行只消费一次完整预演中的 READY 选择，日志 version 2。视频与绑定字幕（SRT/ASS/SSA/VTT/SUB/SUP/IDX）保留扩展名及大小写，须有有效大小与 SHA1。多视频不猜字幕归属，杂项和原目录保留。按已验证的父步骤逐级建目录、移动、改名，逐步写日志并核对真实 ID、位置与内容。全部成功后每个顶层目录交接一次入库。
+执行只消费一次完整预演中的 READY 选择，支持 `KEEP`（保留原目录杂项）与 `MOVE_TO_TRASH_DIR`（显式配置独立 `trash_dir_id` 后将残余杂项移入回收目录，不调用永久删除接口，也不允许自动执行）。视频与绑定字幕（SRT/ASS/SSA/VTT/SUB/SUP/IDX）保留扩展名及大小写，须有有效大小与 SHA1。多视频不猜字幕归属。按已验证的父步骤逐级建目录、移动、改名，逐步记录日志并核对真实 ID、位置与内容。全部成功后每个顶层目录交接一次入库。
 
-- 取消保留已完成效果和占用，恢复沿用原执行 ID。`abandon_remaining` 仅适用于未完成且无 IN_FLIGHT 的日志，永久终止剩余步骤，不撤销远端效果或生成完整交接。
-- 未知写入禁止重发。`POST /api/v1/organizer/executions/{id}/review` 只读核验唯一在途步骤，核对 revision 和日志摘要。支持原布局、当前位置、当前目录、目录位置及内容模式。目录不得凭同名认领。预览不解除占用，显式处置须重新核验证据，无法解释的变化继续保护。
+- 取消保留已完成效果和占用，恢复沿用原执行 ID。未知写入暂停并阻止重发，需人工核对网盘实际状态后通过 `abandon_remaining` 显式终止剩余步骤（不撤销远端效果或生成完整交接）。
 
 ## 媒体刷新与预热
 
@@ -134,7 +133,9 @@ KEEP 执行只消费一次完整预演中的 READY 选择，日志 version 2。�
 
 客户端使用播放入口，媒体服务器探测和转码通过内部解析入口。客户端取链须核对节点、实例、用户条目、任务绑定和当前受管对象。Emby 按集合、Jellyfin 按单条验证可见性，管理员 API Key 不作用户身份。无令牌拒绝，鉴权失败时不得直接透传原始取流请求。客户端 Direct Play 默认单跳 302，取链透传播放器 UA。转码、HLS、本地版本、外部 STRM 和字幕按原协议回源。
 
-受管直放与下载在条目和任务检查后，每次用客户端令牌请求当前用户策略，包含命中条目缓存的请求和需要签发直链的 HEAD。要求有效用户 ID、`Policy.IsDisabled=false`，播放要求 `EnableMediaPlayback=true`，下载要求 `EnableContentDownloading=true`。缺项、拒绝或无法验证时不签发新链接。动作许可不缓存，拒绝会拦截同动作并发迟到的许可。已返回的 CDN 链接仍由源站控制有效期。此策略只通过离线验证，实际字段和分权语义见 [Emby](api/emby.md#权限与刷新) 和 [Jellyfin](api/jellyfin.md#权限与版本) 的待验说明。
+受管直放与下载在条目和任务检查后，用客户端令牌核对 `/Users/Me` 当前用户策略（要求有效用户 ID、`Policy.IsDisabled=false`，播放要求 `EnableMediaPlayback=true`，下载要求 `EnableContentDownloading=true`）。有效活跃策略按路由、实例和令牌摘要短时缓存（不超过 30 秒且受 `auth_ttl` 约束），减少连续 Range/拖动请求的重复上游回源；禁用状态、无权限、401/403/404 与 5xx 永不缓存，收到拒绝或配置重载立即淘汰缓存，拒绝同时拦截同动作并发迟到的许可。已返回的 CDN 链接仍由源站控制有效期。此策略只通过离线验证，实际字段和分权语义见源码仓库 `docs/api/emby.md` 与 `docs/api/jellyfin.md` 的待验说明。
+
+内部解析入口在 `strict` 隔离模式下：当仅存在 1 个已启用媒体服务器且未配置 `resolver_host` 与 `resolver_allow_cidrs` 时，自动默认匹配该单实例，免去单机 NAS 手动填写 CIDR；一旦存在多个已启用实例或配置了显式 Host / CIDR 规则，仍严格按匹配规则 fail-closed。
 
 条目可见性按路由、实例、用户令牌摘要和条目隔离，默认有效 45 秒。重查收到 401、403、404 或条目不可见时撤销该键的许可，较早发出的查询不得迟到恢复。上游 5xx 使本次请求失败，不续期也不撤销未到期的许可。
 
@@ -155,7 +156,7 @@ KEEP 执行只消费一次完整预演中的 READY 选择，日志 version 2。�
 | `PUT /api/v1/proxy-grants/{node}` | `{"generation":1,"enabled":true,"server_ids":["<UUID>"]}`，204 替换授权并递增 generation，停用使用 enabled=false |
 | `POST /api/v1/proxy-grants/{node}/rotate` | `{"generation":2}`，200 返回新 token 和新 generation，旧 token 立即失效 |
 
-这些接口使用已有管理 Token 或管理会话/CSRF。修改或轮换的 generation 不匹配返回 409，防止两个编辑者相互覆盖。停用保留身份和范围，重新启用仍需当前 generation。节点注册总量上限 1024。
+这些接口使用已有管理 Token 或管理会话/CSRF，并已在控制台「系统设置 → 运维工具 → 服务与代理节点」提供完整的创建、编辑、停用与令牌轮换界面。修改或轮换的 generation 不匹配返回 409，防止两个编辑者相互覆盖。停用保留身份和范围，重新启用仍需当前 generation。节点注册总量上限 1024。
 
 在 proxy 配置 `VANE_NODE_ID`、`VANE_SIDECAR_TOKEN` 和 `VANE_CORE_URL`。内部请求要求唯一节点 Bearer 和 `X-Vane-Node-Id` 同时匹配。节点快照强制 strict，按获准实例和绑定根过滤，304 也重新鉴权。探测须有可信媒体来源。撤权、轮换或解绑后旧快照与缓存不能扩大访问，数据库不可用返回 503。
 
@@ -187,8 +188,6 @@ KEEP 执行只消费一次完整预演中的 READY 选择，日志 version 2。�
 
 ## 恢复保护
 
-[隔离恢复](deployment.md#隔离恢复)建立新的保护代次。重启不解除，暂停后台派发、文件修复、删除批准、旧凭据刷新与日志重放。核验、取消、拒绝旧审批及同身份重新授权仍需当前管理权限。
+[隔离恢复](deployment.md#隔离恢复)前运行 `vane prepare-recovery`，或在线通过控制台「维护模式开关」调用 `POST /api/v1/recovery/pause` 启用维护/恢复暂停保护（`GET /api/v1/recovery` 查询状态）。暂停状态跨重启持久化，阻止后台同步派发、事件轮询、预热、自动清理、文件修复、删除批准与整理执行，不影响只读巡检、配置核对、取消操作、重新授权及在线改密。
 
-- 本地 WRITING/MOVING 先取消旧运行和请求，按原文件、目标文件的当前强指纹决定能否保留源登记、目标登记或放弃未决登记，处置不改文件字节。无法核验的路径和目录保持阻断。
-- 凭据 pending 须有当前代次同身份授权及持久新凭据。按[管理命令](guide.md#管理-cli)逐阶段核验、准备、排他复制并核对完整副本、完成或结算。每步都用新核验摘要。回执丢失先查已有尝试，禁止重放或直接删除日志。
-- 核验所有绑定、未决副作用和占用后，管理员使用当前代次与摘要显式开放。服务端复核并原子保存审计，清空派生缺失进度，保留原观察。开放不改变整理写开关。节点重新取得有效视图后才能就绪。
+管理员核对账号、挂载目录和任务状态后，通过控制台首页「确认恢复后台调度」（或 `POST /api/v1/recovery/admit` 提交 `{"acknowledge_current_state": true}` / `vane admin recovery admit`）解除暂停。解除时会原子重新绑定当前观察到的本地目录 `(dev, ino)` 并校验唯一性、清空派生的 `library_missing` 缺失进度并重置未归档子树核验，不改变整理写开关。

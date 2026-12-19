@@ -62,7 +62,7 @@
 
 ## 外部触发
 
-管理员通过 `POST /api/v1/sync-tasks/{task_id}/webhook-clients` 为一个同步任务签发调用凭据，将一次性返回的 token 保存到接入方受保护的配置。每个凭据只允许该任务的子目录，同任务的不同凭据也不能查询或取消彼此的请求。管理 Token、浏览器 Cookie 和旧 `VANE_WEBHOOK_SECRET` 均不能代替该凭据。
+管理员可在控制台「同步目录 → 规则与设置」或「系统设置 → 运维工具 → 定点入库联调」直接签发与吊销任务专用 Webhook 凭据（也支持调用 `POST /api/v1/sync-tasks/{task_id}/webhook-clients`），将一次性返回的 token 保存到接入方受保护的配置。每个凭据只允许该任务的子目录，同任务的不同凭据也不能查询或取消彼此的请求。管理 Token、浏览器 Cookie 和旧 `VANE_WEBHOOK_SECRET` 均不能代替该凭据。
 
 管理员可用同一路径 GET 查询凭据，用 `DELETE /api/v1/webhook-clients/{id}` 撤销。接入方用 `POST /api/v1/library/requests/{request_id}/cancel` 取消本凭据提交的请求。
 
@@ -125,19 +125,7 @@ docker compose exec -T vane vane admin playback-stats
 | 命令 | 现有 API / 行为 |
 | --- | --- |
 | `overview` / `nodes` / `playback-stats` | 查询总览、活跃代理节点、进程生命周期播放统计 |
-| `recovery status` / `recovery review` | 查询保护状态 / 核验整体恢复绑定和阻断项，核验建议 `--timeout-secs 120` |
-| `recovery admit EPOCH_UUID EVIDENCE_HASH` | 显式接受整体核验并开放后台写入，服务端重新核验与原子保存审计，成功 HTTP 204 输出 JSON `null` 并退出 0 |
-| `recovery files list [--task UUID] [--after UUID]` | 查询 WRITING/MOVING 意向，沿用受管文件稳定分页，不读取文件内容 |
-| `recovery files review FILE_UUID` | 按文件 ID 只读核验原路径与待移动目标，返回代次、证据摘要和允许动作 |
-| `recovery files dispose FILE_UUID EPOCH_UUID EVIDENCE_HASH ACTION` | 明确处置当前核验，ACTION 为 `retain_source`、`retain_target` 或 `abandon_intent`，只改登记并保留文件 |
-| `recovery credentials list` | 返回当前 held 代次、pending 账号及活动/准备/历史完成回执的平铺列表，列表不授予处置或开放资格 |
-| `recovery credentials review ACCOUNT_UUID` | 按账号 ID 核验当前同身份授权证明、持久新凭据及加密日志，返回证据摘要，不重放或删除日志，建议 `--timeout-secs 120` |
-| `recovery credentials prepare ACCOUNT_UUID EPOCH_UUID EVIDENCE_HASH ACTION` | 显式登记归档准备，ACTION 固定为 `supersede_by_reauthorization` |
-| `recovery credentials copy-review ACCOUNT_UUID` | 重新核验未完成准备的来源与全部尝试，返回本次允许的 `copy` 或 `complete` 阶段 |
-| `recovery credentials copy ACCOUNT_UUID EPOCH_UUID EVIDENCE_HASH ACTION` | 明确登记新尝试后创建整套 EXCL 副本，所有原件及旧尝试保留 |
-| `recovery credentials complete ACCOUNT_UUID EPOCH_UUID EVIDENCE_HASH ACTION` | 核验整套完整副本、fsync 并保存完成回执，比较结算对应旧 pending |
-| `recovery credentials settlement-review ACCOUNT_UUID PREPARATION_UUID` | 使用当前代次与同身份授权独立核验历史完成回执和保留布局 |
-| `recovery credentials settle ACCOUNT_UUID PREPARATION_UUID EPOCH_UUID EVIDENCE_HASH ACTION` | 明确接续终态结算，返回原完成回执，不重放复制 |
+| `recovery status` / `recovery pause` / `recovery admit` | 查询维护/恢复暂停状态 / 在线暂停后台调度 / 显式确认并恢复后台调度（自动重绑当前目录身份，成功返回 HTTP 204） |
 | `accounts list` / `accounts show UUID` | 查询账号及配额、事件摘要，输出不含网盘凭据 |
 | `servers list` / `servers show UUID` | 查询媒体实例与路由配置，输出不含 API Key |
 | `tasks list` / `tasks show UUID` | 查询任务、同步策略和运行摘要 |
