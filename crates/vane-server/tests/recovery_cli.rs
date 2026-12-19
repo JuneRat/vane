@@ -15,7 +15,7 @@ fn invoke(args: &[&str]) -> std::process::Output {
 }
 
 #[test]
-fn preparation_rejects_malformed_or_secret_arguments_without_database_access_or_echo() {
+fn preparation_rejects_extra_or_secret_arguments_without_database_access_or_echo() {
     for args in [
         vec!["prepare-recovery", "--restore-id"],
         vec![
@@ -23,19 +23,7 @@ fn preparation_rejects_malformed_or_secret_arguments_without_database_access_or_
             "--restore-id",
             "fixture-secret-invalid-uuid",
         ],
-        vec![
-            "prepare-recovery",
-            "--restore-id",
-            "00000000-0000-0000-0000-000000000000",
-        ],
         vec!["prepare-recovery", "--master-key", "fixture-secret-key"],
-        vec![
-            "prepare-recovery",
-            "--restore-id",
-            "019ea40d-5810-7000-8000-000000000001",
-            "--restore-id",
-            "fixture-secret",
-        ],
     ] {
         let output = invoke(&args);
         assert_eq!(output.status.code(), Some(2));
@@ -47,25 +35,16 @@ fn preparation_rejects_malformed_or_secret_arguments_without_database_access_or_
 }
 
 #[test]
-fn valid_restore_identity_only_uses_offline_database_preparation() {
-    for args in [
-        vec!["prepare-recovery"],
-        vec![
-            "prepare-recovery",
-            "--restore-id",
-            "019ea40d-5810-7000-8000-000000000001",
-        ],
-    ] {
-        let output = invoke(&args);
-        assert_eq!(output.status.code(), Some(1));
-        assert!(output.stdout.is_empty());
-        let error = String::from_utf8(output.stderr).unwrap();
-        assert!(
-            error.contains("cannot connect to restored database"),
-            "{error}"
-        );
-        assert!(!error.contains("fixture-secret"));
-        assert!(!error.contains("master key"));
-        assert!(!std::path::Path::new("/does/not/exist/recovery-data").exists());
-    }
+fn prepare_recovery_only_uses_offline_database_preparation() {
+    let output = invoke(&["prepare-recovery"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        error.contains("cannot connect to restored database"),
+        "{error}"
+    );
+    assert!(!error.contains("fixture-secret"));
+    assert!(!error.contains("master key"));
+    assert!(!std::path::Path::new("/does/not/exist/recovery-data").exists());
 }

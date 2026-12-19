@@ -1,6 +1,9 @@
 import { useState } from "react";
+import { useConsole } from "../../lib/console";
+import { useAsyncAction } from "../../hooks/useAsyncAction";
 import { Button } from "../../components/ui/Button";
 import { Card } from "../../components/ui/Card";
+import { confirmAction } from "../../components/ui/ConfirmDialog";
 import { Input } from "../../components/ui/FormControls";
 
 const backup = [
@@ -17,9 +20,9 @@ const restore = [
   "仅选对应模板的一条还原命令。默认模板先启动新项目的 postgres 并等待健康，再执行：\ndocker compose exec -T postgres pg_restore --single-transaction --no-owner --no-acl -U vane -d vane < \"$bundle/vane.dump\"",
   "仅外部数据库模板使用此替代命令：\ndocker compose run --rm --no-deps -T pgtools pg_restore --single-transaction --no-owner --no-acl < \"$bundle/vane.dump\"",
   "docker compose run --rm --no-deps vane nas-migrate\ndocker compose run --rm --no-deps vane verify-restore",
-  "为本次还原生成并保存新的非零 UUID，赋给当前终端的 RESTORE_ID。即使备份已有恢复保护也需新 ID。回执丢失只用同一个 ID 重试下一条命令。",
-  'docker compose run --rm --no-deps vane prepare-recovery --restore-id "${RESTORE_ID:?请先设置并保存本次还原的 UUID}"',
-  "确认恢复保护生效且返回代次与保存的 UUID 一致，再启动隔离副本。核验旧工作、绑定、真实文件和凭据，处理阻断项并复核后由管理员显式开放写入。",
+  "启动前开启恢复保护暂停，避免旧备份立即触发后台扫描或清理：",
+  "docker compose run --rm --no-deps vane prepare-recovery",
+  "启动隔离副本后，在 Web 控制台首页检查账号、目录和待审任务，确认无误后点击「确认恢复后台调度」。",
 ];
 
 function versionParts(value: string) {
@@ -40,13 +43,15 @@ function download(steps: string[]) {
 }
 
 export function NasMaintenance({ version, held }: { version?: string; held?: boolean }) {
+  const { call, refresh } = useConsole();
+  const { act, busy } = useAsyncAction(refresh);
   const [mode, setMode] = useState("停服备份");
   const [target, setTarget] = useState("");
   const current = versionParts(version || "");
   const next = versionParts(target.trim());
   const delta = current && next ? next.map((v, i) => v - current[i]).find(n => n !== 0) || 0 : null;
   const upgrade = mode === "版本升级";
-  const warning = held ? "恢复保护中，请先在首页核验恢复状态。" :
+  const warning = held ? "当前处于维护/恢复暂停保护，请先在首页恢复后台调度。" :
     delta === null ? "请核对当前版本和目标版本，示例 0.5.0-beta.5。" :
     delta <= 0 ? "目标版本未高于当前版本。回退请使用升级前快照和原镜像。" :
     "目标版本较新。请另行核对发布说明及数据库兼容性。";
@@ -58,7 +63,42 @@ export function NasMaintenance({ version, held }: { version?: string; held?: boo
     "核对健康、版本、登录和媒体目录。迁移失败时停服保留现场，按隔离恢复流程使用原镜像与旧快照。禁止直接降级已迁移的卷。",
   ] : backup;
   const blocked = upgrade && (held || delta === null || delta <= 0);
-  return <Card title="NAS 升级与备份" description="仅适用于默认文件密钥和标准挂载。请在停服前下载步骤，页面不会操作 Docker。">
+  return <div className="space-y-5">
+    <Card title="维护模式开关" description="临时暂停或恢复所有后台同步、事件轮询、预热与删除调度。">
+      <div className="flex flex-wrap items-center justify-between gap-3 text-sm">
+        <p className="text-secondary">
+          当前状态：{held ? "已暂停后台调度（维护保护中）" : "正常运行中"}
+        </p>
+        {held ? (
+          <Button
+            size="sm"
+            disabled={busy}
+            onClick={async () => {
+              if (!(await confirmAction("确认恢复后台调度？"))) return;
+              void act(
+                () => call("/api/v1/recovery/admit", "POST", { acknowledge_current_state: true }),
+                "后台调度已恢复",
+              );
+            }}
+          >
+            恢复后台调度
+          </Button>
+        ) : (
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={busy}
+            onClick={async () => {
+              if (!(await confirmAction("确认暂停后台调度？暂停期间不会自动同步、预热或执行删除。"))) return;
+              void act(() => call("/api/v1/recovery/pause", "POST"), "已进入维护暂停模式");
+            }}
+          >
+            暂停后台调度
+          </Button>
+        )}
+      </div>
+    </Card>
+    <Card title="NAS 升级与备份" description="仅适用于默认文件密钥和标准挂载。请在停服前下载步骤，页面不会操作 Docker。">
     <div className="space-y-4 text-sm wrap-anywhere">
       <p>当前版本 · {version || "读取中"}</p>
       <div className="flex flex-wrap gap-2">{["停服备份","版本升级","隔离恢复"].map(name =>
@@ -72,5 +112,6 @@ export function NasMaintenance({ version, held }: { version?: string; held?: boo
         <li key={i} className="whitespace-pre-wrap leading-relaxed">{step}</li>)}</ol>}
       <Button disabled={!!blocked} onClick={() => download(steps)}>下载离线步骤</Button>
     </div>
-  </Card>;
+  </Card>
+  </div>;
 }

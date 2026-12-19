@@ -170,12 +170,10 @@ async fn refresh_status_reports_current_configuration_and_recovery_blockers_with
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query(
-            "INSERT INTO recovery_admission(singleton,epoch,held) VALUES(TRUE,uuidv7(),TRUE)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        sqlx::query("INSERT INTO recovery_admission(singleton,held) VALUES(TRUE,TRUE)")
+            .execute(&pool)
+            .await
+            .unwrap();
         let before = inventory(&pool, task).await;
         let body = view(&fx.app, task).await;
         assert_eq!(

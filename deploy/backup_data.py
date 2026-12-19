@@ -113,8 +113,6 @@ class Snapshot:
                     finally:
                         os.close(child)
                 elif stat.S_ISREG(observed.st_mode) and observed.st_nlink == 1:
-                    if relative == "token-recovery/" and observed.st_uid != os.fstat(fd).st_uid:
-                        raise ValueError("credential snapshot file owner differs from its journal directory")
                     child = os.open(name, FILE, dir_fd=fd)
                     try:
                         if fact(os.fstat(child)) != saved:

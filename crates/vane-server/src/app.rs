@@ -71,7 +71,6 @@ struct RouteRetryState {
 pub struct App {
     pub(crate) background: crate::background::Background,
     pub(crate) traffic: Arc<vane_drivers::traffic::Traffic>,
-    pub(crate) recovery_review: tokio::sync::Semaphore,
     recovery_lease: Mutex<Option<vane_db::repos::recovery::RuntimeLease>>,
     /// Static configuration; swapped by [`App::reload_config`].
     pub cfg: ArcSwap<StaticConfig>,
@@ -292,15 +291,6 @@ impl App {
         vane_db::repos::recovery::bind_master_key(&pool, &key_material.key).await?;
         tracing::info!(major, minor, "PostgreSQL ready, migrations applied");
 
-        vane_db::repos::recovery::verify_restore(&pool).await?;
-        vane_db::repos::credential_recovery_authorizations::verify_restore(&pool).await?;
-        let credential_catalogue = vane_cloud::recovery_journal::Catalogue::new(
-            vane_db::repos::credential_recovery_dispositions::catalogue(&pool).await?,
-        )
-        .map_err(|_| vane_db::DbError::invariant("invalid credential recovery catalogue"))?;
-        vane_db::repos::library_intent_recovery::verify_restore(&pool)
-            .await
-            .map_err(|_| vane_db::DbError::invariant("invalid local intent recovery audit"))?;
         let locks = vane_db::PgLockManager::new(&pool);
         let reconcile = if vane_db::repos::recovery::allowed(&pool).await? {
             vane_library_adapter::reconcile_startup(&pool, &locks, "process restart").await?
@@ -351,13 +341,8 @@ impl App {
                 Arc::clone(&governor),
                 OrchestratorConfig::default(),
             )
-            .with_admission(pool.clone())
-            .with_recovery_catalogue(&cfg.data_dir, key.clone(), credential_catalogue)
-            .map_err(crate::token::OrchestrationError::from)?,
+            .with_admission(pool.clone()),
         );
-        if vane_db::repos::recovery::allowed(&pool).await? {
-            orchestrator.recover_pending().await?;
-        }
         let upstream = crate::upstream::UpstreamCalls::new(
             Arc::clone(&account_directory),
             orchestrator.service(),
@@ -401,7 +386,6 @@ impl App {
             background,
             traffic,
             recovery_lease: Mutex::new(Some(recovery_lease)),
-            recovery_review: tokio::sync::Semaphore::new(1),
             logs,
             profiles: crate::admin::profiles::Profiles::default(),
             offline_quotas: crate::admin::offline_quota::Quotas::default(),

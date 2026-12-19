@@ -638,7 +638,7 @@ async fn check_database(
         "runtime-updated"
     );
     // Recovery preparation starts with only a database URL, and the runtime
-    // grants include the latch, audit and the final admission table locks.
+    // grants include the pause latch.
     let prepared = Command::new(env!("CARGO_BIN_EXE_vane"))
         .arg("prepare-recovery")
         .env_clear()
@@ -652,49 +652,10 @@ async fn check_database(
     use vane_db::repos::recovery;
     let state = recovery::status(&runtime).await.unwrap().unwrap();
     assert!(state.held);
-    let restore_id = uuid::Uuid::now_v7();
-    for _ in 0..2 {
-        let prepared = Command::new(env!("CARGO_BIN_EXE_vane"))
-            .args(["prepare-recovery", "--restore-id", &restore_id.to_string()])
-            .env_clear()
-            .env(
-                "VANE_DATABASE_URL",
-                runtime.connect_options().to_url_lossy().as_str(),
-            )
-            .output()
-            .unwrap();
-        assert!(prepared.status.success());
-    }
-    assert!(
-        recovery::prepare_for_restore(&runtime, state.epoch)
-            .await
-            .is_err()
-    );
-    let state = recovery::status(&runtime).await.unwrap().unwrap();
-    assert_eq!(state.epoch, restore_id);
-    recovery::verify_restore(&runtime).await.unwrap();
     let lease = recovery::RuntimeLease::acquire(&runtime).await.unwrap();
     assert!(recovery::prepare(&runtime).await.is_err());
-    assert!(
-        recovery::prepare_for_restore(&runtime, uuid::Uuid::now_v7())
-            .await
-            .is_err()
-    );
-    let snapshot = recovery::snapshot(&mut runtime.acquire().await.unwrap())
-        .await
-        .unwrap();
-    let hash = "a".repeat(64);
-    recovery::admit(
-        &runtime,
-        state.epoch,
-        &snapshot,
-        &hash,
-        &serde_json::json!({"version":1,"hash":hash}),
-    )
-    .await
-    .unwrap();
+    recovery::admit(&runtime, &[]).await.unwrap();
     assert!(recovery::allowed(&runtime).await.unwrap());
-    recovery::verify_restore(&runtime).await.unwrap();
     lease.close().await.unwrap();
     runtime.close().await;
 

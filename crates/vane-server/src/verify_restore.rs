@@ -69,27 +69,6 @@ pub(super) async fn run() -> Result<(), &'static str> {
     }
     Overrides::decode(policies, &key)
         .map_err(|_| "operator policy credential or record is invalid")?;
-    vane_db::repos::recovery::verify_restore(&pool)
-        .await
-        .map_err(|_| "recovery admission record is invalid")?;
-    vane_db::repos::credential_recovery_authorizations::verify_restore(&pool)
-        .await
-        .map_err(|_| "recovery authorization audit is invalid")?;
-    let catalogue = vane_cloud::recovery_journal::Catalogue::new(
-        vane_db::repos::credential_recovery_dispositions::catalogue(&pool)
-            .await
-            .map_err(|_| "credential recovery audit is invalid")?,
-    )
-    .map_err(|_| "credential recovery catalogue is invalid")?;
-    let journal_count = vane_server::token::verify_journal_readonly_with_catalogue(
-        &data_dir,
-        std::sync::Arc::new(key),
-        catalogue,
-    )
-    .map_err(|_| "credential recovery files are invalid")?;
-    vane_db::repos::library_intent_recovery::verify_restore(&pool)
-        .await
-        .map_err(|_| "local intent recovery audit is invalid")?;
     vane_db::repos::sync_tasks::verify_lifecycle(&pool)
         .await
         .map_err(|_| "resource retirement record is invalid")?;
@@ -107,11 +86,6 @@ pub(super) async fn run() -> Result<(), &'static str> {
         "Credentials verified: {} accounts, {} media servers, {} event sources, {} notification settings, {} organizer AI settings",
         counts.0, counts.1, counts.2, counts.3, counts.4
     );
-    if journal_count > 0 {
-        println!(
-            "Credential recovery files verified: {journal_count} pending accounts (not replayed)"
-        );
-    }
     Ok(())
 }
 

@@ -219,7 +219,7 @@ async fn retry_acknowledgement_replays_while_restore_blocks_new_work() {
         let driver = app.open115.clone();
         app.shutdown(Duration::from_secs(2)).await;
         drop(app);
-        crate::recovery_cases::prepare_after_stop(&pool, None).await;
+        crate::recovery_cases::prepare_after_stop(&pool).await;
         let app = bootstrap_app(env.clone(), driver, storage.clone()).await;
         suspend_for_test(&app).await;
         let fx = Fixture {

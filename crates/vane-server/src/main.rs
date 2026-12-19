@@ -61,7 +61,7 @@ async fn main() -> ExitCode {
         Command::Healthcheck => healthcheck(cli.healthcheck_url.as_deref()).await,
         Command::Migrate => migrate::run().await,
         Command::Admin(invocation) => admin_cli::run(invocation).await,
-        Command::PrepareRecovery(restore_id) => match prepare_recovery::run(restore_id).await {
+        Command::PrepareRecovery => match prepare_recovery::run().await {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("{message}");
@@ -88,7 +88,7 @@ enum Command {
     Healthcheck,
     Admin(admin_cli::Invocation),
     VerifyRestore,
-    PrepareRecovery(Option<uuid::Uuid>),
+    PrepareRecovery,
     Migrate,
     Version,
     Help,
@@ -119,8 +119,7 @@ USAGE:
     vane proxy [OPTIONS]        run stateless proxy (core-url + sidecar-token)
     vane admin [OPTIONS] COMMAND manage an existing all/core; see `vane admin help`
     vane healthcheck [--url URL]  GET the admin /healthz; exit 0 only on HTTP 200
-    vane prepare-recovery [--restore-id UUID]
-                                  arm a new restore with a saved fresh ID; no ID resumes held recovery
+    vane prepare-recovery         arm maintenance pause before starting a restored database
     vane verify-restore           check restored credentials offline (VANE_DATABASE_URL,
                                   VANE_DATA_DIR and optional VANE_MASTER_KEY)
     vane migrate                  apply schema migrations; optionally provision vane_runtime
@@ -191,24 +190,10 @@ impl Cli {
             return Ok(cli);
         }
         if args.first().is_some_and(|s| s == "prepare-recovery") {
-            let restore_id = match args.len() {
-                1 => None,
-                3 if args[1] == "--restore-id" => Some(
-                    args[2]
-                        .parse::<uuid::Uuid>()
-                        .ok()
-                        .filter(|id| !id.is_nil())
-                        .ok_or_else(|| {
-                            CliError("invalid value for --restore-id; use a non-nil UUID".into())
-                        })?,
-                ),
-                _ => {
-                    return Err(CliError(
-                        "prepare-recovery accepts only --restore-id UUID".into(),
-                    ));
-                }
-            };
-            cli.command = Command::PrepareRecovery(restore_id);
+            if args.len() != 1 {
+                return Err(CliError("prepare-recovery accepts no arguments".into()));
+            }
+            cli.command = Command::PrepareRecovery;
             return Ok(cli);
         }
         if args.first().is_some_and(|s| s == "verify-restore") {
@@ -689,34 +674,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recovery_preparation_parses_only_saved_non_nil_restore_identity() {
-        let id = uuid::Uuid::now_v7();
-        let valid = Cli::parse(&[
-            "prepare-recovery".into(),
-            "--restore-id".into(),
-            id.to_string(),
-        ])
-        .unwrap();
-        assert!(matches!(valid.command, Command::PrepareRecovery(Some(actual)) if actual == id));
+    fn recovery_preparation_rejects_extra_arguments() {
         assert!(matches!(
             Cli::parse(&["prepare-recovery".into()]).unwrap().command,
-            Command::PrepareRecovery(None)
+            Command::PrepareRecovery
         ));
         for args in [
-            vec!["prepare-recovery", "--restore-id"],
             vec!["prepare-recovery", "--restore-id", "secret-not-a-uuid"],
-            vec![
-                "prepare-recovery",
-                "--restore-id",
-                "00000000-0000-0000-0000-000000000000",
-            ],
-            vec![
-                "prepare-recovery",
-                "--restore-id",
-                "secret-not-a-uuid",
-                "--restore-id",
-                "secret",
-            ],
             vec!["prepare-recovery", "--master-key", "secret"],
         ] {
             let err = Cli::parse(&args.into_iter().map(str::to_owned).collect::<Vec<_>>())

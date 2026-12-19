@@ -8,7 +8,6 @@ pub mod entity;
 pub mod enums;
 pub mod events;
 pub mod execution;
-pub mod intent_recovery;
 pub mod materialize;
 pub mod names;
 pub mod observation;

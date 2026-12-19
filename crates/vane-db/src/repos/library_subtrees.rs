@@ -61,11 +61,14 @@ fn restore(review: &Review, rows: &[SavedMember]) -> Result<Plan, DbError> {
 /// Fence local publication against cancellation, binding changes and recovery.
 /// All locks are released before the next cloud call.
 async fn admit(tx: &mut Transaction<'_, Postgres>, request: Uuid) -> Result<Target, DbError> {
-    sqlx::query("LOCK TABLE recovery_admission,recovery_admission_audit IN SHARE MODE")
+    sqlx::query("LOCK TABLE recovery_admission IN SHARE MODE")
         .execute(&mut **tx)
         .await?;
-    let allowed: bool = sqlx::query_scalar("SELECT COALESCE((SELECT NOT held FROM recovery_admission WHERE singleton),NOT EXISTS(SELECT 1 FROM recovery_admission_audit))")
-        .fetch_one(&mut **tx).await?;
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT COALESCE((SELECT NOT held FROM recovery_admission WHERE singleton), true)",
+    )
+    .fetch_one(&mut **tx)
+    .await?;
     if !allowed {
         return Err(DbError::RecoveryHeld);
     }

@@ -9,73 +9,77 @@ const ORIGIN: &str = "http://nas.test:19799";
 
 #[tokio::test]
 #[ignore]
-async fn credential_recovery_phases_require_browser_csrf_and_same_origin_before_access() {
+async fn recovery_pause_and_admission_require_browser_csrf() {
     event_cases::with_event_database(|pool| async move {
         vane_db::repos::recovery::prepare(&pool).await.unwrap();
         let fx = browser_fixture(&pool, None).await;
         let (cookie, csrf) = login(&fx.app, TOKEN).await;
-        let id = uuid::Uuid::now_v7();
-        for phase in [
-            "review",
-            "prepare",
-            "copy-review",
-            "copy",
-            "complete",
-            "settlement-review",
-            "settle",
-        ] {
-            let path = format!("/api/v1/recovery/credentials/{id}/{phase}");
-            for (provided, origin) in [
-                (None, Some(ORIGIN)),
-                (Some("wrong"), Some(ORIGIN)),
-                (Some(csrf.as_str()), None),
-                (Some(csrf.as_str()), Some("http://other.test")),
-            ] {
-                assert_eq!(
-                    call(
-                        &fx.app,
-                        "POST",
-                        &path,
-                        Some(&cookie),
-                        provided,
-                        origin,
-                        None,
-                        None
-                    )
-                    .await
-                    .0,
-                    403
-                );
-            }
-        }
-        assert!(
-            vane_db::repos::credential_recovery_dispositions::catalogue(&pool)
+        for path in ["/api/v1/recovery/pause", "/api/v1/recovery/admit"] {
+            assert_eq!(
+                call(
+                    &fx.app,
+                    "POST",
+                    path,
+                    Some(&cookie),
+                    None,
+                    Some(ORIGIN),
+                    None,
+                    None
+                )
                 .await
-                .unwrap()
-                .is_empty()
+                .0,
+                403
+            );
+            assert_eq!(
+                call(
+                    &fx.app,
+                    "POST",
+                    path,
+                    Some(&cookie),
+                    Some(&csrf),
+                    Some("http://other.test"),
+                    None,
+                    None
+                )
+                .await
+                .0,
+                403
+            );
+        }
+        let body = serde_json::json!({"acknowledge_current_state": true});
+        assert_eq!(
+            call(
+                &fx.app,
+                "POST",
+                "/api/v1/recovery/admit",
+                Some(&cookie),
+                Some(&csrf),
+                Some(ORIGIN),
+                None,
+                Some(body)
+            )
+            .await
+            .0,
+            204
+        );
+        assert_eq!(
+            call(
+                &fx.app,
+                "POST",
+                "/api/v1/recovery/pause",
+                Some(&cookie),
+                Some(&csrf),
+                Some(ORIGIN),
+                None,
+                None
+            )
+            .await
+            .0,
+            200
         );
         fx.app.shutdown(Duration::from_secs(2)).await;
     })
     .await;
-}
-
-#[tokio::test]
-#[ignore]
-async fn recovery_review_and_admission_require_browser_csrf() {
-    event_cases::with_event_database(|pool| async move {
-        vane_db::repos::recovery::prepare(&pool).await.unwrap();
-        let fx = browser_fixture(&pool,None).await;
-        let (cookie,csrf)=login(&fx.app,TOKEN).await;
-        for path in ["/api/v1/recovery/review","/api/v1/recovery/admit"] {
-            assert_eq!(call(&fx.app,"POST",path,Some(&cookie),None,Some(ORIGIN),None,None).await.0,403);
-            assert_eq!(call(&fx.app,"POST",path,Some(&cookie),Some(&csrf),Some("http://other.test"),None,None).await.0,403);
-        }
-        let (code,_,review)=call(&fx.app,"POST","/api/v1/recovery/review",Some(&cookie),Some(&csrf),Some(ORIGIN),None,None).await;
-        assert_eq!(code,200);assert_eq!(review["ready"],true);
-        let body=serde_json::json!({"epoch":review["epoch"],"evidence_hash":review["evidence_hash"],"acknowledge_current_state":true});
-        assert_eq!(call(&fx.app,"POST","/api/v1/recovery/admit",Some(&cookie),Some(&csrf),Some(ORIGIN),None,Some(body)).await.0,204);
-        fx.app.shutdown(Duration::from_secs(2)).await;
-    }).await;
 }
 
 struct BrowserFixture {

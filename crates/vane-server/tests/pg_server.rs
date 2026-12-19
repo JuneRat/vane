@@ -10,8 +10,6 @@ mod authorization;
 mod common;
 #[path = "pg_server/proxy_grants.rs"]
 mod proxy_grant_cases;
-#[path = "pg_server/token_recovery.rs"]
-mod token_recovery;
 
 use std::{collections::HashSet, sync::Arc, time::Duration};
 

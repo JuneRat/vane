@@ -6,9 +6,6 @@ pub mod account_auth;
 pub mod accounts;
 pub mod alerts;
 pub mod cloud_dirs;
-pub mod credential_recovery_authorizations;
-pub mod credential_recovery_dispositions;
-pub mod credential_recovery_journal;
 pub mod media_files;
 pub mod media_refresh;
 pub mod media_servers;
@@ -29,7 +26,6 @@ pub mod settings;
 
 pub mod library_cron;
 pub mod library_events;
-pub mod library_intent_recovery;
 pub mod library_requests;
 pub mod proxy_grants;
 

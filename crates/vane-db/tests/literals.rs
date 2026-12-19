@@ -191,7 +191,10 @@ fn current_baseline_has_domain_tables_and_exact_request_states() {
         "proxy_grants",
         "library_observations",
         "media_refresh_intents",
-        "credential_recovery_preparations",
+        "master_key_check",
+        "output_play_keys",
+        "organizer_checks",
+        "organizer_alerts",
     ] {
         assert!(
             MIGRATION.contains(&format!("CREATE TABLE public.{table} (")),

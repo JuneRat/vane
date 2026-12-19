@@ -162,27 +162,6 @@ class DataSnapshotTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "objects changed"):
                     snapshot.inspect()
 
-    def test_copy_cannot_mask_a_credential_file_owner_mismatch(self):
-        with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory) / "source"
-            source.mkdir()
-            (source / "token-recovery").mkdir(mode=0o700)
-            (source / "token-recovery/pending").write_bytes(b"encrypted")
-            real_stat = os.stat
-
-            def owner_mismatch(name, **kwargs):
-                value = real_stat(name, **kwargs)
-                if name == "pending" and kwargs.get("dir_fd") is not None:
-                    fields = {key: getattr(value, key) for key in ("st_dev", "st_ino", "st_uid", "st_gid", "st_mode", "st_nlink", "st_size", "st_mtime_ns", "st_ctime_ns")}
-                    fields["st_uid"] += 1
-                    return SimpleNamespace(**fields)
-                return value
-
-            with data.Snapshot(source) as snapshot, patch.object(data.os, "stat", owner_mismatch):
-                with self.assertRaisesRegex(ValueError, "owner differs"):
-                    snapshot.copy(Path(directory) / "copied")
-            self.assertEqual((source / "token-recovery/pending").read_bytes(), b"encrypted")
-
 
 if __name__ == "__main__":
     unittest.main()

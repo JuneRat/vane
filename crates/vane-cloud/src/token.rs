@@ -14,9 +14,8 @@
 //! - `40140117` (RefreshThrottled) is not treated as rate limiting until the
 //!   stored `token_version` proves nobody else refreshed;
 //! - refreshes never extend `refresh_token_expires_at`;
-//! - received pairs are retained before the first CAS await; production also
-//!   fsyncs an encrypted recovery record. DB retries, caller cancellation,
-//!   and bounded shutdown leave that record available for restart replay;
+//! - received pairs are retained in memory before the first CAS await so
+//!   DB retries and caller cancellation do not lose freshly rotated tokens;
 //! - the pair handed to a caller is always coherent with its `token_version`:
 //!   a `VersionConflict` adopter uses the winner's pair under the winner's
 //!   version, never its own unsaved pair.
@@ -38,14 +37,6 @@ use vane_core::{enums::DriverKind, ids::AccountId};
 
 use crate::account::{AccountDirectory, AccountError, AccountResult};
 
-/// Fixed errors exclude plaintext, provider messages and storage paths.
-#[derive(Debug, thiserror::Error)]
-pub enum RecoveryError {
-    #[error("token recovery storage is unavailable or already in use")]
-    Storage,
-    #[error("token recovery record is invalid, conflicting, or cannot be decrypted")]
-    Invalid,
-}
 #[async_trait]
 pub trait RefreshLease: Send + Sync {
     async fn release(self: Box<Self>) -> AccountResult<()>;
@@ -54,21 +45,6 @@ pub trait RefreshLease: Send + Sync {
 pub trait RefreshControl: Send + Sync {
     async fn allowed(&self) -> AccountResult<bool>;
     async fn lock(&self, account: AccountId) -> AccountResult<Option<Box<dyn RefreshLease>>>;
-}
-pub trait RotationJournal: Send + Sync {
-    fn load(&self) -> Result<HashMap<AccountId, PendingPersist>, RecoveryError>;
-    fn preflight(&self) -> Result<(), RecoveryError>;
-    fn save(&self, id: AccountId, record: &PendingPersist) -> Result<(), RecoveryError>;
-    fn remove(&self, id: AccountId, record: &PendingPersist) -> Result<(), RecoveryError>;
-    /// A completed receipt and all retained files must prove this exact record
-    /// retired. Ordinary removal cannot substitute for that evidence.
-    fn verify_retired(
-        &self,
-        _id: AccountId,
-        _record: &PendingPersist,
-    ) -> Result<(), RecoveryError> {
-        Err(RecoveryError::Invalid)
-    }
 }
 
 /// Knobs of the state machine (documented defaults).
@@ -103,8 +79,6 @@ impl Default for OrchestratorConfig {
 pub enum OrchestrationError {
     #[error("token refresh admission is closed")]
     ShuttingDown,
-    #[error(transparent)]
-    Recovery(#[from] RecoveryError),
     /// Upstream failure after the state machine ran its course.
     #[error("cloud provider request failed")]
     Driver(DriverError),
@@ -148,21 +122,6 @@ pub type OrchestratorResult<T> = std::result::Result<T, OrchestrationError>;
 
 type AccountLocks = Mutex<HashMap<AccountId, Arc<AsyncMutex<()>>>>;
 
-/// Holds the ordinary in-process and cross-process refresh serialization while
-/// recovery inspects a log. Filesystem workers may retain it across cancellation.
-pub struct RecoveryLease {
-    _serial: tokio::sync::OwnedMutexGuard<()>,
-    lease: Option<Box<dyn RefreshLease>>,
-}
-impl RecoveryLease {
-    pub async fn release(self) -> AccountResult<()> {
-        if let Some(lease) = self.lease {
-            lease.release().await?;
-        }
-        Ok(())
-    }
-}
-
 enum RefreshReason {
     Version(u64),
     Rejected(Credentials),
@@ -177,7 +136,7 @@ struct RefreshRefusal {
 }
 
 /// Received tokens pending database persistence, keyed by account and their
-/// input version. The journal protects this state across process restarts.
+/// input version.
 #[derive(Clone, PartialEq, Eq)]
 pub struct PendingPersist {
     expected_version: u64,
@@ -185,9 +144,12 @@ pub struct PendingPersist {
 }
 
 impl PendingPersist {
-    pub fn new(expected_version: u64, credentials: Credentials) -> Result<Self, RecoveryError> {
+    pub fn new(
+        expected_version: u64,
+        credentials: Credentials,
+    ) -> Result<Self, CredentialStoreError> {
         if expected_version == 0 || expected_version >= i64::MAX as u64 {
-            return Err(RecoveryError::Invalid);
+            return Err(CredentialStoreError::InvalidVersion(expected_version));
         }
         Ok(Self {
             expected_version,
@@ -213,7 +175,6 @@ pub struct TokenOrchestrator {
     locks: Arc<AccountLocks>,
     pending: Arc<Mutex<HashMap<AccountId, PendingPersist>>>,
     refreshes: Arc<vane_jobs::RunRegistry>,
-    journal: Option<Arc<dyn RotationJournal>>,
     governor: Arc<QuotaGovernor>,
     refusals: Arc<Mutex<HashMap<AccountId, RefreshRefusal>>>,
 }
@@ -245,7 +206,6 @@ impl TokenOrchestrator {
             locks: Arc::new(Mutex::new(HashMap::new())),
             pending: Arc::new(Mutex::new(HashMap::new())),
             refreshes: Arc::new(vane_jobs::RunRegistry::default()),
-            journal: None,
             control,
             governor,
             refusals: Arc::new(Mutex::new(HashMap::new())),
@@ -261,50 +221,15 @@ impl TokenOrchestrator {
     pub fn governor(&self) -> Arc<QuotaGovernor> {
         Arc::clone(&self.governor)
     }
-    /// Load only the encrypted adapter's checked records, before any refresh.
-    pub fn with_journal(
-        mut self,
-        journal: Arc<dyn RotationJournal>,
-    ) -> Result<Self, RecoveryError> {
-        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = journal.load()?;
-        self.journal = Some(journal);
-        Ok(self)
-    }
 
     pub fn close_refreshes(&self) {
         self.refreshes.close();
     }
 
-    /// Refresh tasks outlive all request/sync callers, but use the app's single
-    /// shutdown deadline. Fresh pairs are journalled before the first CAS await.
+    /// Refresh tasks outlive all request/sync callers, using the app's single
+    /// shutdown deadline.
     pub async fn drain_refreshes_until(&self, deadline: tokio::time::Instant) -> usize {
         self.refreshes.drain_until(deadline).await
-    }
-
-    /// Replay before starting producers, without contacting the netdisk.
-    /// A failed DB write keeps the encrypted record for a later load/restart.
-    pub async fn recover_pending(&self) -> OrchestratorResult<()> {
-        if let Some(control) = &self.control
-            && !control.allowed().await?
-        {
-            return Err(OrchestrationError::AdmissionDenied);
-        }
-        let ids: Vec<_> = self
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .keys()
-            .copied()
-            .collect();
-        for id in ids {
-            let lock = self.account_lock(id);
-            let _guard = lock.lock().await;
-            match self.try_persist_pending(id).await {
-                Ok(_) | Err(OrchestrationError::Store(CredentialStoreError::NotFound(_))) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(())
     }
 
     /// Current credentials, refreshing proactively when the access token has
@@ -313,76 +238,9 @@ impl TokenOrchestrator {
         Ok(self.load_stored(account_id).await?.0)
     }
 
-    /// [`TokenOrchestrator::load`] plus the `token_version` the pair was read
-    /// under (the CAS token the state machine reasons about). A pair buffered
-    /// from a failed persist is served from memory with the version it was
-    /// produced from — no store round-trip that a still-broken DB would fail.
+    /// Count of refreshed credential pairs buffered in memory awaiting DB persistence.
     pub fn pending_count(&self) -> usize {
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).len()
-    }
-    pub fn pending_accounts(&self) -> Vec<AccountId> {
-        let mut ids: Vec<_> = self
-            .pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .keys()
-            .copied()
-            .collect();
-        ids.sort_by_key(|id| id.as_uuid());
-        ids
-    }
-    pub fn pending_record(&self, account: AccountId) -> Option<PendingPersist> {
-        self.pending
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&account)
-            .cloned()
-    }
-    /// Disk and memory must describe the same logs before recovery can open.
-    pub fn verify_journal(&self) -> std::result::Result<(), RecoveryError> {
-        let Some(journal) = &self.journal else {
-            return if self.pending_count() == 0 {
-                Ok(())
-            } else {
-                Err(RecoveryError::Storage)
-            };
-        };
-        let current = journal.load()?;
-        if *self.pending.lock().unwrap_or_else(|e| e.into_inner()) != current {
-            return Err(RecoveryError::Invalid);
-        }
-        Ok(())
-    }
-    /// Settle a durable terminal receipt without removing any files. A late
-    /// receipt cannot clear a newer rotation retained by this process.
-    pub fn settle_retired_pending(
-        &self,
-        account: AccountId,
-        expected: &PendingPersist,
-    ) -> std::result::Result<bool, RecoveryError> {
-        self.journal
-            .as_ref()
-            .ok_or(RecoveryError::Storage)?
-            .verify_retired(account, expected)?;
-        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        if pending.get(&account) == Some(expected) {
-            pending.remove(&account);
-            Ok(true)
-        } else {
-            Ok(false)
-        }
-    }
-
-    pub async fn recovery_lock(&self, account: AccountId) -> OrchestratorResult<RecoveryLease> {
-        let serial = self.account_lock(account).lock_owned().await;
-        let lease = match &self.control {
-            Some(control) => control.lock(account).await?,
-            None => None,
-        };
-        Ok(RecoveryLease {
-            _serial: serial,
-            lease,
-        })
     }
 
     pub async fn load_stored(
@@ -833,9 +691,6 @@ impl TokenOrchestrator {
             .drivers
             .get(info.driver_kind())
             .ok_or(OrchestrationError::NoDriver(info.driver_kind()))?;
-        if let Some(journal) = &self.journal {
-            journal.preflight()?;
-        }
         // Outside any transaction: the stateless refresh call.
         let refreshed = match driver.refresh(latest.credentials().refresh_token()).await {
             Ok(t) => t,
@@ -918,10 +773,6 @@ impl TokenOrchestrator {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(account_id, pending.clone());
-        // No await between receiving the pair, retaining it, and fsync. Caller
-        // cancellation cannot interrupt this handoff; process/disk failure
-        // before fsync remains an explicit boundary.
-        let journal_error = self.save_pending(account_id, &pending).err();
         let mut attempt = 0;
         loop {
             match self
@@ -930,7 +781,7 @@ impl TokenOrchestrator {
                 .await
             {
                 Ok(()) => {
-                    self.clear_pending(account_id, &pending)?;
+                    self.clear_pending(account_id, &pending);
                     vane_core::metrics::token("refreshed");
                     return Ok((fresh, expected_version + 1));
                 }
@@ -942,7 +793,7 @@ impl TokenOrchestrator {
                     return Ok(winner.into_parts());
                 }
                 Err(CredentialStoreError::NotFound(id)) => {
-                    self.clear_pending(account_id, &pending)?;
+                    self.clear_pending(account_id, &pending);
                     return Err(CredentialStoreError::NotFound(id).into());
                 }
                 Err(_) => {
@@ -950,10 +801,7 @@ impl TokenOrchestrator {
                     tracing::error!(account = %account_id, attempt, "persisting refreshed tokens failed (old refresh token already invalid)");
                     if attempt >= self.cfg.persist_attempts {
                         vane_core::metrics::token("buffered");
-                        tracing::error!(account = %account_id, "fresh tokens awaiting database persistence; recovery record retained");
-                        if let Some(error) = journal_error {
-                            return Err(error.into());
-                        }
+                        tracing::error!(account = %account_id, "fresh tokens awaiting database persistence; buffered in memory");
                         return Ok((fresh, expected_version));
                     }
                     tokio::time::sleep(
@@ -965,33 +813,11 @@ impl TokenOrchestrator {
         }
     }
 
-    fn save_pending(
-        &self,
-        id: AccountId,
-        pending: &PendingPersist,
-    ) -> std::result::Result<(), RecoveryError> {
-        if let Some(journal) = &self.journal
-            && let Err(error) = journal.save(id, pending)
-        {
-            tracing::error!(account = %id, "could not save token recovery record; retained in memory, database persistence still attempted");
-            return Err(error);
-        }
-        Ok(())
-    }
-
-    fn clear_pending(
-        &self,
-        id: AccountId,
-        pending: &PendingPersist,
-    ) -> std::result::Result<(), RecoveryError> {
-        if let Some(journal) = &self.journal {
-            journal.remove(id, pending)?;
-        }
+    fn clear_pending(&self, id: AccountId, pending: &PendingPersist) {
         let mut current = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         if current.get(&id) == Some(pending) {
             current.remove(&id);
         }
-        Ok(())
     }
 
     async fn pending_winner(
@@ -1001,12 +827,12 @@ impl TokenOrchestrator {
     ) -> OrchestratorResult<StoredCredentials> {
         match self.store.load(id).await {
             Ok(winner) if winner.token_version() > pending.expected_version => {
-                self.clear_pending(id, pending)?;
+                self.clear_pending(id, pending);
                 Ok(winner)
             }
-            Ok(_) => Err(RecoveryError::Invalid.into()),
+            Ok(stale) => Err(CredentialStoreError::InvalidVersion(stale.token_version()).into()),
             Err(CredentialStoreError::NotFound(missing)) => {
-                self.clear_pending(id, pending)?;
+                self.clear_pending(id, pending);
                 Err(CredentialStoreError::NotFound(missing).into())
             }
             Err(error) => Err(error.into()),
@@ -1035,7 +861,6 @@ impl TokenOrchestrator {
             return Ok(None);
         }
 
-        let journal_error = self.save_pending(account_id, &p).err();
         match self
             .store
             .store_refreshed(account_id, p.expected_version, &p.credentials)
@@ -1043,7 +868,7 @@ impl TokenOrchestrator {
         {
             Ok(()) => {
                 vane_core::metrics::token("refreshed");
-                self.clear_pending(account_id, &p)?;
+                self.clear_pending(account_id, &p);
                 tracing::info!(account = %account_id, version = p.expected_version + 1, "buffered tokens persisted");
                 Ok(Some((p.credentials, p.expected_version + 1)))
             }
@@ -1053,15 +878,12 @@ impl TokenOrchestrator {
                 Ok(Some(winner.into_parts()))
             }
             Err(CredentialStoreError::NotFound(id)) => {
-                self.clear_pending(account_id, &p)?;
+                self.clear_pending(account_id, &p);
                 Err(CredentialStoreError::NotFound(id).into())
             }
             Err(_) => {
                 // Still cannot persist: keep using the fresh pair from memory
                 // under the version it was produced from; no store read.
-                if let Some(error) = journal_error {
-                    return Err(error.into());
-                }
                 Ok(Some((p.credentials, p.expected_version)))
             }
         }

@@ -29,18 +29,8 @@ OPTIONS (before COMMAND):
 
 COMMANDS:
     overview | nodes | playback-stats
-    recovery status | review | admit <EPOCH_UUID> <EVIDENCE_HASH>
-        admit acknowledges current observations and rechecks before enabling writes
-    recovery files list [--task <UUID>] [--after <UUID>]
-    recovery files review <FILE_UUID>
-    recovery files dispose <FILE_UUID> <EPOCH_UUID> <EVIDENCE_HASH> <ACTION>
-        ACTION: retain_source | retain_target | abandon_intent; uses the reviewed layout
-    recovery credentials list | review <ACCOUNT_UUID>
-    recovery credentials prepare|copy|complete <ACCOUNT_UUID> <EPOCH_UUID> <EVIDENCE_HASH> <ACTION>
-    recovery credentials copy-review <ACCOUNT_UUID>
-    recovery credentials settlement-review <ACCOUNT_UUID> <PREPARATION_UUID>
-    recovery credentials settle <ACCOUNT_UUID> <PREPARATION_UUID> <EPOCH_UUID> <EVIDENCE_HASH> <ACTION>
-        ACTION: supersede_by_reauthorization; each phase requires new reviewed evidence
+    recovery status | pause | admit
+        pause stops background scheduling; admit re-binds task roots and resumes scheduling
     accounts list | show <UUID>
     servers list | show <UUID>
     tasks list | show <UUID> | enable <UUID> | disable <UUID>
@@ -245,126 +235,15 @@ impl Invocation {
 
 fn recovery_command(mut args: Arguments<'_>) -> Result<Request, CliError> {
     let request = match args.take()? {
-        "files" => return recovery_files(args),
-        "credentials" => return recovery_credentials(args),
         "status" => Request::get("api/v1/recovery"),
-        "review" => Request::new(Method::POST, "api/v1/recovery/review", None),
-        "admit" => {
-            let epoch = id(args.take()?)?;
-            let hash = args.take()?;
-            if epoch.is_nil() || !vane_library::intent_recovery::valid_hash(hash) {
-                return Err(invalid("invalid recovery evidence"));
-            }
-            Request::new(
-                Method::POST,
-                "api/v1/recovery/admit",
-                Some(json!({"epoch":epoch,"evidence_hash":hash,"acknowledge_current_state":true})),
-            )
-            .accepting_no_content()
-        }
-        _ => return Err(invalid("unknown recovery command")),
-    };
-    args.finish()?;
-    Ok(request)
-}
-fn recovery_credentials(mut args: Arguments<'_>) -> Result<Request, CliError> {
-    let phase = args.take()?;
-    if phase == "list" {
-        args.finish()?;
-        return Ok(Request::get("api/v1/recovery/credentials"));
-    }
-    if !matches!(
-        phase,
-        "review" | "prepare" | "copy-review" | "copy" | "complete" | "settlement-review" | "settle"
-    ) {
-        return Err(invalid("unknown credential recovery command"));
-    }
-    let account = id(args.take()?)?;
-    if account.is_nil() {
-        return Err(invalid("invalid recovery account"));
-    }
-    let preparation = if matches!(phase, "settlement-review" | "settle") {
-        let preparation = id(args.take()?)?;
-        if preparation.is_nil() {
-            return Err(invalid("invalid recovery preparation"));
-        }
-        Some(preparation)
-    } else {
-        None
-    };
-    let mut body = if matches!(phase, "prepare" | "copy" | "complete" | "settle") {
-        let epoch = id(args.take()?)?;
-        let hash = args.take()?;
-        let action = args.take()?;
-        if epoch.is_nil()
-            || !vane_library::intent_recovery::valid_hash(hash)
-            || action != "supersede_by_reauthorization"
-        {
-            return Err(invalid("invalid credential recovery confirmation"));
-        }
-        Some(
-            json!({"epoch":epoch,"evidence_hash":hash,"action":action,"acknowledge_current_state":true}),
+        "pause" => Request::new(Method::POST, "api/v1/recovery/pause", None),
+        "admit" => Request::new(
+            Method::POST,
+            "api/v1/recovery/admit",
+            Some(json!({"acknowledge_current_state": true})),
         )
-    } else {
-        None
-    };
-    if let Some(preparation) = preparation {
-        body.get_or_insert_with(|| json!({}))["preparation_id"] = json!(preparation);
-    }
-    args.finish()?;
-    Ok(Request::new(
-        Method::POST,
-        format!("api/v1/recovery/credentials/{account}/{phase}"),
-        body,
-    ))
-}
-fn recovery_files(mut args: Arguments<'_>) -> Result<Request, CliError> {
-    let action = args.take()?;
-    if action == "list" {
-        let mut task = None;
-        let mut after = None;
-        while !args.0.is_empty() {
-            match args.take()? {
-                "--task" => unique(&mut task, id(args.take()?)?)?,
-                "--after" => unique(&mut after, id(args.take()?)?)?,
-                _ => return Err(invalid("unknown recovery files option")),
-            }
-        }
-        let mut request = Request::get("api/v1/media-files");
-        request.query.push(("status", "WRITING,MOVING".into()));
-        if let Some(task) = task {
-            request.query.push(("task_id", task.to_string()));
-        }
-        if let Some(after) = after {
-            request.query.push(("after", after.to_string()));
-        }
-        return Ok(request);
-    }
-    let file = id(args.take()?)?;
-    if file.is_nil() {
-        return Err(invalid("invalid recovery file"));
-    }
-    let base = format!("api/v1/recovery/files/{file}");
-    let request = match action {
-        "review" => Request::new(Method::POST, format!("{base}/review"), None),
-        "dispose" => {
-            let epoch = id(args.take()?)?;
-            let hash = args.take()?;
-            if epoch.is_nil() || !vane_library::intent_recovery::valid_hash(hash) {
-                return Err(invalid("invalid recovery evidence"));
-            }
-            let action: vane_library::intent_recovery::Action =
-                serde_json::from_value(json!(args.take()?))
-                    .map_err(|_| invalid("invalid recovery disposition action"))?;
-            Request::new(
-                Method::POST,
-                format!("{base}/disposition"),
-                Some(
-                    json!({"epoch":epoch,"evidence_hash":hash,"action":action,"acknowledge_current_state":true}),
-                ),
-            )
-        }
-        _ => return Err(invalid("unknown recovery files command")),
+        .accepting_no_content(),
+        _ => return Err(invalid("unknown recovery command")),
     };
     args.finish()?;
     Ok(request)
@@ -869,104 +748,27 @@ mod tests {
     const TOKEN: &str = "private-admin-token-for-tests";
 
     #[test]
-    fn recovery_confirmation_carries_the_displayed_epoch_and_hash() {
-        let hash = "c".repeat(64);
-        let invocation = parse(&["recovery", "admit", ID, &hash]);
-        let req = request(&invocation);
-        assert_eq!(req.method, Method::POST);
-        assert_eq!(req.path, "api/v1/recovery/admit");
-        assert_eq!(
-            req.body,
-            Some(json!({"epoch":ID,"evidence_hash":hash,"acknowledge_current_state":true}))
-        );
-        for bad in ["", "wrong", &"A".repeat(64)] {
-            assert!(
-                Invocation::parse(&["recovery".into(), "admit".into(), ID.into(), bad.into()])
-                    .is_err()
-            );
-        }
-    }
-    #[test]
-    fn credential_recovery_commands_use_only_the_account_id_and_reject_extra_input() {
-        let list = parse(&["recovery", "credentials", "list"]);
-        let AdminCommand::Request(request) = list.command else {
-            panic!("expected request")
-        };
-        assert_eq!(request.path, "api/v1/recovery/credentials");
-        let review = parse(&["recovery", "credentials", "review", ID]);
-        let AdminCommand::Request(request) = review.command else {
-            panic!("expected request")
-        };
-        assert_eq!(
-            request.path,
-            format!("api/v1/recovery/credentials/{ID}/review")
-        );
-        assert_eq!(request.method, Method::POST);
-        assert!(request.body.is_none());
-        for args in [
-            vec!["recovery", "credentials", "review", "/tmp/account.pending"],
-            vec!["recovery", "credentials", "list", ID],
-            vec!["recovery", "credentials", "review", ID, "force"],
-            vec!["recovery", "credentials", "dispose", ID],
-            vec![
-                "recovery",
-                "credentials",
-                "review",
-                "00000000-0000-0000-0000-000000000000",
-            ],
-        ] {
-            assert!(
-                Invocation::parse(&args.into_iter().map(str::to_owned).collect::<Vec<_>>())
-                    .is_err()
-            );
-        }
-    }
+    fn recovery_commands_map_to_pause_and_admit() {
+        let status = parse(&["recovery", "status"]);
+        assert_eq!(request(&status).method, Method::GET);
+        assert_eq!(request(&status).path, "api/v1/recovery");
 
-    #[test]
-    fn local_recovery_commands_bind_the_file_epoch_evidence_and_explicit_action() {
-        let hash = "a".repeat(64);
-        let list = parse(&["recovery", "files", "list", "--task", ID, "--after", ID]);
-        let list = request(&list);
-        assert_eq!(list.method, Method::GET);
+        let pause = parse(&["recovery", "pause"]);
+        assert_eq!(request(&pause).method, Method::POST);
+        assert_eq!(request(&pause).path, "api/v1/recovery/pause");
+
+        let admit = parse(&["recovery", "admit"]);
+        assert_eq!(request(&admit).method, Method::POST);
+        assert_eq!(request(&admit).path, "api/v1/recovery/admit");
         assert_eq!(
-            list.query,
-            vec![
-                ("status", "WRITING,MOVING".into()),
-                ("task_id", ID.into()),
-                ("after", ID.into())
-            ]
+            request(&admit).body,
+            Some(json!({"acknowledge_current_state": true}))
         );
-        let review = parse(&["recovery", "files", "review", ID]);
-        assert_eq!(
-            request(&review).path,
-            format!("api/v1/recovery/files/{ID}/review")
-        );
-        for action in ["retain_source", "retain_target", "abandon_intent"] {
-            let dispose = parse(&["recovery", "files", "dispose", ID, ID, &hash, action]);
-            let req = request(&dispose);
-            assert_eq!(req.method, Method::POST);
-            assert_eq!(req.path, format!("api/v1/recovery/files/{ID}/disposition"));
-            assert_eq!(
-                req.body,
-                Some(
-                    json!({"epoch":ID,"evidence_hash":hash,"action":action,"acknowledge_current_state":true})
-                )
-            );
-        }
+
         for args in [
-            vec!["recovery", "admit", ID, &hash, "extra"],
-            vec!["recovery", "files", "review", ID, "extra"],
-            vec!["recovery", "files", "dispose", ID, ID, &hash, "force"],
-            vec![
-                "recovery",
-                "files",
-                "dispose",
-                ID,
-                ID,
-                "bad",
-                "retain_source",
-            ],
-            vec!["recovery", "files", "list", "--task", ID, "--task", ID],
+            vec!["recovery", "admit", "extra"],
+            vec!["recovery", "pause", "extra"],
+            vec!["recovery", "review"],
         ] {
             assert!(
                 Invocation::parse(&args.into_iter().map(str::to_owned).collect::<Vec<_>>())

@@ -12,8 +12,6 @@ use wiremock::{
     matchers::{body_json, header, method, path},
 };
 
-#[path = "admin_cli/credential_recovery.rs"]
-mod credential_recovery;
 #[path = "admin_cli/requests.rs"]
 mod requests;
 
@@ -117,23 +115,15 @@ async fn json_output_and_prefix_override_work_without_database_or_key() {
 #[tokio::test]
 async fn recovery_admit_accepts_no_content_without_retrying_or_bootstrapping() {
     let server = MockServer::start().await;
-    let hash = "a".repeat(64);
     Mock::given(method("POST"))
         .and(path("/api/v1/recovery/admit"))
         .and(header("Authorization", format!("Bearer {TOKEN}")))
-        .and(body_json(json!({
-            "epoch":ID,"evidence_hash":hash,"acknowledge_current_state":true
-        })))
+        .and(body_json(json!({"acknowledge_current_state": true})))
         .respond_with(ResponseTemplate::new(204))
         .expect(1)
         .mount(&server)
         .await;
-    let output = invoke(
-        &["admin", "recovery", "admit", ID, &hash],
-        Some(&server),
-        Some(TOKEN),
-    )
-    .await;
+    let output = invoke(&["admin", "recovery", "admit"], Some(&server), Some(TOKEN)).await;
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
         serde_json::from_slice::<Value>(&output.stdout).unwrap(),
@@ -144,18 +134,17 @@ async fn recovery_admit_accepts_no_content_without_retrying_or_bootstrapping() {
 
 #[tokio::test]
 async fn unexpected_empty_success_responses_still_fail_without_retrying() {
-    let hash = "a".repeat(64);
     for (status, route, args) in [
         (204, "/api/v1/recovery", vec!["admin", "recovery", "status"]),
         (
             204,
-            "/api/v1/recovery/review",
-            vec!["admin", "recovery", "review"],
+            "/api/v1/recovery/pause",
+            vec!["admin", "recovery", "pause"],
         ),
         (
             200,
             "/api/v1/recovery/admit",
-            vec!["admin", "recovery", "admit", ID, &hash],
+            vec!["admin", "recovery", "admit"],
         ),
     ] {
         let server = MockServer::start().await;
@@ -180,18 +169,12 @@ async fn recovery_admit_rejections_remain_errors_and_redact_remote_content() {
     Mock::given(method("POST"))
         .and(path("/api/v1/recovery/admit"))
         .respond_with(ResponseTemplate::new(409).set_body_json(json!({
-            "error":{"code":"recovery_review_required","message":TOKEN}
+            "error":{"code":"recovery_admission_failed","message":TOKEN}
         })))
         .expect(1)
         .mount(&server)
         .await;
-    let hash = "a".repeat(64);
-    let output = invoke(
-        &["admin", "recovery", "admit", ID, &hash],
-        Some(&server),
-        Some(TOKEN),
-    )
-    .await;
+    let output = invoke(&["admin", "recovery", "admit"], Some(&server), Some(TOKEN)).await;
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     let error = String::from_utf8(output.stderr).unwrap();
@@ -322,50 +305,4 @@ async fn server_errors_redirects_and_timeouts_never_print_remote_secrets() {
         assert!(!error.contains("private?"));
         assert!(!error.contains(&server.uri()));
     }
-}
-
-#[tokio::test]
-async fn credential_journal_cli_uses_the_review_api_without_replaying_or_bootstrapping() {
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/api/v1/recovery/credentials"))
-        .and(header("Authorization", format!("Bearer {TOKEN}")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"epoch":ID,"accounts":[ID]})))
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("POST")).and(path(format!("/api/v1/recovery/credentials/{ID}/review")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"review":{"epoch":ID,"account_id":ID,"authorization_evidence":{"user_id":"90071992547409931234"},"observation":{"sources":[{"expected_version":"9007199254740993"}]}},"evidence_hash":"a".repeat(64)}))).expect(1).mount(&server).await;
-    let list = invoke(
-        &["admin", "recovery", "credentials", "list"],
-        Some(&server),
-        Some(TOKEN),
-    )
-    .await;
-    assert!(list.status.success());
-    let review = invoke(
-        &["admin", "recovery", "credentials", "review", ID],
-        Some(&server),
-        Some(TOKEN),
-    )
-    .await;
-    assert!(review.status.success());
-    let text = String::from_utf8(review.stdout).unwrap();
-    assert!(text.contains("90071992547409931234"));
-    assert!(text.contains("9007199254740993"));
-    assert!(!text.contains(TOKEN));
-    let invalid = invoke(
-        &[
-            "admin",
-            "recovery",
-            "credentials",
-            "review",
-            "/data/account.pending",
-        ],
-        Some(&server),
-        Some(TOKEN),
-    )
-    .await;
-    assert!(!invalid.status.success());
-    server.verify().await;
 }

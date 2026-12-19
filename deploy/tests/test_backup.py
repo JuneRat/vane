@@ -12,7 +12,7 @@ import backup
 
 class CurrentBackupTests(unittest.TestCase):
     def test_unsupported_schema_is_rejected(self):
-        for migrations in ({}, {"40": "digest"}, dict.fromkeys(backup.SCHEMA_VERSIONS, None), {"2026121201": "digest"},
+        for migrations in ({}, {"40": "digest"}, dict.fromkeys(backup.SCHEMA_VERSIONS, None),
                            dict.fromkeys(backup.SCHEMA_VERSIONS | {"40"}, "digest")):
             with self.subTest(migrations=migrations):
                 with self.assertRaisesRegex(ValueError, "unsupported"):

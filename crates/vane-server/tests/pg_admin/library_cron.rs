@@ -226,8 +226,7 @@ async fn cron_recovery_latch_blocks_cursor_and_request_admission() {
         enable(&pool, task, "* * * * * *").await;
         poll(&fx, task, NOW).await;
         let before = cursor(&pool, task).await;
-        sqlx::query("INSERT INTO recovery_admission(singleton,epoch,held) VALUES(true,$1,true)")
-            .bind(Uuid::now_v7())
+        sqlx::query("INSERT INTO recovery_admission(singleton,held) VALUES(true,true)")
             .execute(&pool)
             .await
             .unwrap();

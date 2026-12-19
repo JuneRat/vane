@@ -372,12 +372,10 @@ async fn refresh_rechecks_binding_disable_retirement_and_recovery_before_post() 
                 .await
                 .unwrap();
         }
-        sqlx::query(
-            "INSERT INTO recovery_admission(singleton,epoch,held) VALUES(TRUE,uuidv7(),TRUE)",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        sqlx::query("INSERT INTO recovery_admission(singleton,held) VALUES(TRUE,TRUE)")
+            .execute(&pool)
+            .await
+            .unwrap();
         assert!(!store.start(&work).await.unwrap());
         assert!(store.candidates(16, &[]).await.unwrap().is_empty());
         sqlx::query("DELETE FROM recovery_admission")

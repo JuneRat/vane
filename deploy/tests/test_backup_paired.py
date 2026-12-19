@@ -49,20 +49,19 @@ class PairedBackupTests(unittest.TestCase):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 source = Path(directory) / "source"
                 source.mkdir()
-                (source / "token-recovery").mkdir(mode=0o700)
-                for name, content in [("old.pending", b"original encrypted record"), ("partial.archive", b"original"), ("empty.archive", b"")]:
-                    file = source / "token-recovery" / name
+                (source / "nested").mkdir(mode=0o700)
+                for name, content in [("admin.phc", b"argon2-fixture"), ("empty.dat", b"")]:
+                    file = source / "nested" / name
                     file.write_bytes(content)
                     file.chmod(0o600)
                 if mode in backup.KEY_FILES:
                     name, length = backup.KEY_FILES[mode]
                     (source / name).write_bytes(b"k" * length)
                     (source / name).chmod(0o600)
-                refs = {"preparations": [{"id": "fixture-id", "snapshot_hash": "a" * 64}], "archive_attempts": [], "completions": []}
 
                 def dump(archive):
                     archive.write_bytes(b"fixture database snapshot")
-                    return {"migrations": dict.fromkeys(backup.SCHEMA_VERSIONS, "fixture"), "credential_references": refs}
+                    return {"migrations": dict.fromkeys(backup.SCHEMA_VERSIONS, "fixture"), "recovery": []}
 
                 output = io.StringIO()
                 with patch.object(backup, "dump_snapshot", dump), patch.object(backup.sp, "check_output", side_effect=AssertionError("must not inspect live core")), contextlib.redirect_stdout(output):
@@ -71,7 +70,7 @@ class PairedBackupTests(unittest.TestCase):
                 manifest = json.loads((bundle / "manifest.json").read_text())
                 self.assertEqual(manifest["format"], 3)
                 self.assertEqual(manifest["key_mode"], mode)
-                self.assertEqual(manifest["inventory"]["credential_references"], refs)
+                self.assertEqual(manifest["inventory"]["recovery"], [])
                 with backup.Snapshot(source) as original, backup.Snapshot(bundle / "data") as copied:
                     self.assertEqual(original.inspect(), copied.inspect())
                     copied.verify(manifest["data_snapshot"]["entries"])
@@ -90,8 +89,8 @@ class PairedBackupTests(unittest.TestCase):
                 backup.create(source / "must-not-create", source, "file")
             self.assertEqual(list(source.iterdir()), [])
 
-    def test_drill_requires_exact_audit_references_and_snapshot_before_readonly_verification(self):
-        for failure in [None, "references", "missing", "checksum", "omitted-references", "changed-after-verify"]:
+    def test_drill_requires_exact_inventory_and_snapshot_before_readonly_verification(self):
+        for failure in [None, "inventory", "missing", "checksum", "omitted-recovery", "changed-after-verify"]:
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
                 bundle = Path(directory)
                 keys = bundle / "data"
@@ -102,15 +101,12 @@ class PairedBackupTests(unittest.TestCase):
                 archive.write_bytes(b"database")
                 base = {"migrations": dict.fromkeys(backup.SCHEMA_VERSIONS, "fixture"), "sync_tasks": 0, "account_event_sources": 0,
                         "task_event_jobs": 0, "task_prewarm": 0, "deletions_by_resolution": {}}
-                counts = {"preparations": 1, "archive_attempts": 1, "completions": 0}
-                refs = {"preparations": [{"id": "fixed-id", "snapshot_hash": "a" * 64}], "archive_attempts": [], "completions": []}
                 with backup.Snapshot(keys) as snapshot:
                     entries = snapshot.inspect()
-                values = {key: (0 if decode is int else {}) for key, query, decode in backup.INVENTORY_QUERIES}
-                values.update(credential_dispositions=counts, credential_references=refs)
+                values = {key: (0 if decode is int else ([] if key == "recovery" else {})) for key, query, decode in backup.INVENTORY_QUERIES}
                 inventory = dict(base, **values)
-                if failure == "omitted-references":
-                    del inventory["credential_references"]
+                if failure == "omitted-recovery":
+                    del inventory["recovery"]
                 manifest = {"format": 3, "key_mode": "env", "inventory": inventory,
                             "dump_sha256": backup.checksum(archive), "recovery_preparation_required": True,
                             "data_snapshot": {"entries": entries}}
@@ -126,10 +122,8 @@ class PairedBackupTests(unittest.TestCase):
                         return "isolated-paired-fixture"
                     if command[-1] == backup.INVENTORY:
                         return json.dumps(base)
-                    if command[-1] == backup.CREDENTIAL_DISPOSITION_INVENTORY:
-                        return json.dumps(counts)
-                    if command[-1] == backup.CREDENTIAL_REFERENCE_INVENTORY:
-                        return json.dumps({**refs, "completions": [{"id": "changed"}]} if failure == "references" else refs)
+                    if command[-1] == backup.RECOVERY_INVENTORY:
+                        return json.dumps([{"held": True}] if failure == "inventory" else [])
                     for key, query, decode in backup.INVENTORY_QUERIES:
                         if command[-1] == query:
                             return str(values[key]) if decode is int else json.dumps(values[key])

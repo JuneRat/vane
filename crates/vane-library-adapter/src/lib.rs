@@ -20,7 +20,6 @@ pub mod error;
 pub mod events;
 pub mod fsops;
 pub mod incremental;
-pub mod intent_recovery;
 pub mod materialize;
 pub mod notify;
 pub mod path_trigger;

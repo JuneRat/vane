@@ -48,8 +48,12 @@ impl Store for PgStore {
             .execute(&mut *tx)
             .await
             .map_err(unavailable)?;
-        let allowed: bool = sqlx::query_scalar("SELECT COALESCE((SELECT NOT held FROM recovery_admission WHERE singleton),NOT EXISTS(SELECT 1 FROM recovery_admission_audit))")
-            .fetch_one(&mut *tx).await.map_err(unavailable)?;
+        let allowed: bool = sqlx::query_scalar(
+            "SELECT COALESCE((SELECT NOT held FROM recovery_admission WHERE singleton), true)",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(unavailable)?;
         if !allowed {
             return Ok(None);
         }

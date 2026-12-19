@@ -200,7 +200,7 @@ async fn event_admission_rolls_back_partial_claims_and_rejects_stale_generations
         queue::set_enabled(&pool,AccountId::from_uuid(binding.account_id),true).await.unwrap();
         assert_eq!(PgStore(pool.clone()).accept_events(&binding,&fresh).await.unwrap_err(),Error::Changed);
         let fresh=selection(&pool,&binding,"10").await;
-        sqlx::query("INSERT INTO recovery_admission(singleton,epoch,held) VALUES(true,$1,true)").bind(Uuid::now_v7()).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO recovery_admission(singleton,held) VALUES(true,true)").execute(&pool).await.unwrap();
         assert_eq!(PgStore(pool.clone()).accept_events(&binding,&fresh).await.unwrap_err(),Error::Changed);
         sqlx::query("DELETE FROM recovery_admission").execute(&pool).await.unwrap();
         let q=PgStore(pool.clone()).accept_events(&binding,&fresh).await.unwrap();

@@ -169,7 +169,7 @@ struct WorkRow {
     binding: BindingRow,
 }
 
-const ADMITTED: &str = "COALESCE((SELECT NOT held FROM recovery_admission WHERE singleton),NOT EXISTS(SELECT 1 FROM recovery_admission_audit))";
+const ADMITTED: &str = "COALESCE((SELECT NOT held FROM recovery_admission WHERE singleton), true)";
 #[async_trait]
 impl RefreshWorkStore for PgRefreshStore {
     async fn candidates(

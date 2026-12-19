@@ -3,48 +3,36 @@ import { mkdir, readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { chromium } from "playwright-core";
 
-test("restored database admission stays blocked until review and explicit confirmation", async (t) => {
-  const epoch = "018f1c72-0000-7000-8000-000000000001";
-  const recovery = { epoch, held: true, evidence_hash: null };
+test("restored database pause latch requires explicit confirmation to resume scheduling", async (t) => {
+  const recovery = { held: true, prepared_at: "2026-12-20T00:00:00Z", admitted_at: null };
   const calls = [];
-  let blocked = true;
   const page = await consolePage(t, {
     viewport: { width: 390, height: 844 },
     extra: { "/api/v1/overview": { recovery } },
     handle: (req) => {
       const path = new URL(req.url()).pathname;
-      if (path === "/api/v1/recovery/review") {
-        calls.push("review");
-        return { json: { epoch, ready: !blocked, blockers: { sync_runs: blocked ? 1 : 0 }, issues: [], root_changes: blocked ? [] : [{ local_root: "/media/Movies", previous: ["1", "23"], observed: { task: epoch, device: "5", inode: "18446744073709551615" } }], evidence_hash: blocked ? null : "c".repeat(64) } };
-      }
       if (path === "/api/v1/recovery/admit") {
         calls.push(req.postDataJSON());
         recovery.held = false;
         return { status: 204 };
       }
+      if (path === "/api/v1/recovery/pause") {
+        calls.push("pause");
+        recovery.held = true;
+        return { json: { recovery } };
+      }
     },
   });
   await go(page, "overview");
-  await page.getByText("旧备份恢复保护", { exact: true }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "确认开放后台写入", exact: true }).count(), 0);
-  await page.getByRole("button", { name: "核验恢复状态", exact: true }).click();
-  await page.getByText("未结束的同步运行：1", { exact: true }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "确认开放后台写入", exact: true }).count(), 0);
-  blocked = false;
-  await page.getByRole("button", { name: "核验恢复状态", exact: true }).click();
-  await page.getByText("当前绑定已通过核验，未发现阻止开放的旧任务。", { exact: true }).waitFor();
-  await page.getByText("1 / 23 → 5 / 18446744073709551615", { exact: false }).waitFor();
-  await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
-  await page.screenshot({ path: new URL("../../target/web-console-review/recovery-admission.png", import.meta.url).pathname, fullPage: true, animations: "disabled" });
+  await page.getByText("维护 / 恢复暂停保护", { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-  await page.getByRole("button", { name: "确认开放后台写入", exact: true }).click();
-  assert.equal(calls.length, 2);
+  await page.getByRole("button", { name: "确认恢复后台调度", exact: true }).click();
+  assert.equal(calls.length, 0);
   const dialog = page.getByRole("dialog");
-  await dialog.getByText(/同意登记列出的目录身份/).waitFor();
   await dialog.getByRole("checkbox").check();
   await dialog.getByRole("button", { name: "确认", exact: true }).click();
-  await page.getByText("旧备份恢复保护", { exact: true }).waitFor({ state: "detached" });
-  assert.deepEqual(calls, ["review", "review", { epoch, evidence_hash: "c".repeat(64), acknowledge_current_state: true }]);
+  await page.getByText("维护 / 恢复暂停保护", { exact: true }).waitFor({ state: "detached" });
+  assert.deepEqual(calls, [{ acknowledge_current_state: true }]);
 });
 
 const task = (id, name, fields = {}) => ({
@@ -316,7 +304,6 @@ async function consolePage(
     "/api/v1/logs": { items: [], next_before: null, scope: "recent_memory", sources: [] },
     "/api/v1/media-files/recent": [],
     "/api/v1/media-files": { items: [], next: null },
-    "/api/v1/recovery/credentials": { epoch: extra["/api/v1/overview"]?.recovery?.epoch, accounts: [], records: [] },
     "/api/v1/sync-tasks/a/servers": [{ media_server_id: "srv-1", library_id: null }],
     "/api/v1/sync-tasks/a/media-refresh": { items: [], next: null },
     "/api/v1/sync-tasks/a/prewarm": prewarm(),
@@ -1895,254 +1882,6 @@ test("review actions keep effects and claims visible and never retry before canc
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
 });
 
-test("local intent recovery shows allowed actions, cancels without submitting and requires a new review after conflict", async (t) => {
-  const epoch = "018f1c72-0000-7000-8000-000000000001";
-  const id = "018f1c72-0000-7000-8000-000000000002";
-  const file = { id, task_id: "a", remote_rel_path: "Movie.mkv", status: "MOVING" };
-  let settled = false, checks = 0;
-  const submissions = [], admissions = [];
-  const page = await consolePage(t, { viewport: { width: 390, height: 844 }, extra: { "/api/v1/overview": { recovery: { epoch, held: true } } }, handle(req) {
-    const url = new URL(req.url());
-    if (url.pathname === "/api/v1/recovery/review") return { json: { epoch, ready: false, evidence_hash: null, blockers: { local_intents: settled ? 0 : 1, credential_journal: 1 }, issues: [] } };
-    if (url.pathname === "/api/v1/media-files") {
-      assert.equal(url.searchParams.get("status"), "WRITING,MOVING");
-      return { json: { items: settled ? [] : [file], next: null } };
-    }
-    if (url.pathname === `/api/v1/recovery/files/${id}/review`) {
-      checks++;
-      return { json: { review: { epoch, file_id: id, source_path: "Movie.strm", target_path: "Target.strm", source: { state: "foreign" }, target: { state: "owned" } }, evidence_hash: String(checks).repeat(64), actions: ["retain_target"] } };
-    }
-    if (url.pathname === `/api/v1/recovery/files/${id}/disposition`) {
-      submissions.push(req.postDataJSON());
-      if (submissions.length === 1) return { status: 409, json: { error: { message: "本地意向已变化，请重新核验" } } };
-      settled = true;
-      return { json: { disposition: {} } };
-    }
-    if (url.pathname === "/api/v1/recovery/admit") { admissions.push(req.postDataJSON()); return { status: 409 }; }
-  } });
-  await go(page, "overview");
-  await page.getByRole("button", { name: "核验恢复状态", exact: true }).click();
-  const check = page.getByRole("button", { name: "核验本地意向 Movie.mkv", exact: true });
-  await check.click();
-  const action = page.getByRole("button", { name: "保留目标路径登记", exact: true });
-  await action.waitFor();
-  assert.equal(await page.getByRole("button", { name: "保留原路径登记", exact: true }).count(), 0);
-  assert.equal(await page.getByRole("button", { name: "放弃未决登记并保留现存文件", exact: true }).count(), 0);
-  await action.click();
-  const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "取消", exact: true }).click();
-  assert.equal(submissions.length, 0);
-  await action.click();
-  await dialog.getByRole("button", { name: "确认", exact: true }).click();
-  await page.getByRole("alert").filter({ hasText: "本地意向已变化，请重新核验" }).waitFor();
-  assert.equal(await action.count(), 0, "old evidence cannot be reused from the UI");
-  await check.click();
-  await action.click();
-  await dialog.getByRole("button", { name: "确认", exact: true }).click();
-  await page.getByText("本地意向已处置，请重新核验整体恢复状态", { exact: true }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "确认开放后台写入", exact: true }).count(), 0);
-  await page.getByRole("button", { name: "核验恢复状态", exact: true }).click();
-  await page.getByText("待核对的凭据恢复记录：1", { exact: true }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "确认开放后台写入", exact: true }).count(), 0);
-  assert.equal(admissions.length, 0);
-  assert.deepEqual(submissions.map(x => ({ ...x, evidence_hash: undefined })), [1, 2].map(() => ({ epoch, evidence_hash: undefined, action: "retain_target", acknowledge_current_state: true })));
-  assert.deepEqual(submissions.map(x => x.evidence_hash), ["1".repeat(64), "2".repeat(64)]);
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-});
-
-test("credential recovery reviews account logs without consuming or opening them", async (t) => {
-  const epoch = "018f1c72-0000-7000-8000-000000000001";
-  const account = "018f1c72-0000-7000-8000-000000000002";
-  let checks = 0;
-  const admissions = [];
-  const page = await consolePage(t, { viewport: { width: 390, height: 844 }, extra: { "/api/v1/overview": { recovery: { epoch, held: true } } }, handle(req) {
-    const url = new URL(req.url());
-    if (url.pathname === "/api/v1/recovery/review") return { json: { epoch, ready: false, evidence_hash: null, blockers: { credential_journal: 1 }, issues: [] } };
-    if (url.pathname === "/api/v1/recovery/credentials") return { json: { epoch, accounts: [account], records: [{ account_id: account, pending: true, preparation_id: null, completion_id: null, source_count: 0, attempt_count: 0 }] } };
-    if (url.pathname === `/api/v1/recovery/credentials/${account}/review`) {
-      checks++;
-      if (checks === 1) return { status: 409, json: { error: { message: "current same-identity reauthorization is required" } } };
-      return { json: { review: { epoch, account_id: account, authorization_evidence: { user_id: "90071992547409931234", token_version: "2" }, observation: { sources: [{ name: `${account}.pending`, expected_version: "9007199254740993", object: { size: "512" } }] } }, evidence_hash: "a".repeat(64) } };
-    }
-    if (url.pathname === "/api/v1/recovery/admit") { admissions.push(req.postDataJSON()); return { status: 409 }; }
-  } });
-  await go(page, "overview");
-  await page.getByRole("button", { name: "核验恢复状态", exact: true }).click();
-  const check = page.getByRole("button", { name: `核验凭据日志 ${account}`, exact: true });
-  await check.click();
-  await page.getByRole("alert").filter({ hasText: "current same-identity reauthorization is required" }).waitFor();
-  assert.equal(await page.getByRole("link", { name: "查看账号并重新授权", exact: true }).getAttribute("href"), "#/storage/sources");
-  await check.click();
-  await page.getByText("当前身份：90071992547409931234；本次授权版本：2", { exact: true }).waitFor();
-  await page.getByText(new RegExp("原输入版本：9007199254740993")).waitFor();
-  await page.getByText("只读核验已完成。原日志仍保留并阻断开放，请保持恢复保护。", { exact: true }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "确认开放后台写入", exact: true }).count(), 0);
-  assert.equal(admissions.length, 0);
-  await page.getByRole("button", { name: "刷新凭据恢复记录", exact: true }).click();
-  await page.getByText("凭据恢复记录已刷新", { exact: true }).waitFor();
-  assert.equal(await page.getByText("当前身份：90071992547409931234；本次授权版本：2", { exact: true }).count(), 0);
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-});
-
-test("credential management confirms each phase and resumes a lost completion while whole review conflicts", async (t) => {
-  const epoch = "018f1c72-0000-7000-8000-000000000001";
-  const account = "018f1c72-0000-7000-8000-000000000002";
-  const preparation = "018f1c72-0000-7000-8000-000000000003";
-  const completion = "018f1c72-0000-7000-8000-000000000004";
-  const attempt = "018f1c72-0000-7000-8000-000000000005";
-  let stage = "active", checks = 0;
-  const submissions = [], admissions = [];
-  const identity = { epoch, account_id: account, authorization_evidence: { user_id: "90071992547409931234", token_version: "2" } };
-  const base = `/api/v1/recovery/credentials/${account}/`;
-  const page = await consolePage(t, { viewport: { width: 390, height: 844 }, extra: { "/api/v1/overview": { recovery: { epoch, held: true } } }, handle(req) {
-    const path = new URL(req.url()).pathname;
-    if (path === "/api/v1/recovery/review") return { status: 409, json: { error: { message: "credential memory settlement is pending" } } };
-    if (path === "/api/v1/recovery/credentials") return { json: { epoch, accounts: stage === "completed" ? [] : [account], records: [{ account_id: account, pending: stage !== "completed", preparation_id: stage === "active" ? null : preparation, completion_id: stage === "completed" ? completion : null, source_count: stage === "active" ? 0 : 1, attempt_count: stage === "active" || stage === "prepared" ? 0 : 1 }] } };
-    if (path === base + "review") return { json: { review: { ...identity, observation: { sources: [{ name: `${account}.pending`, expected_version: "99", object: { size: "512" } }] } }, evidence_hash: String(++checks).repeat(64) } };
-    if (path === base + "copy-review" || path === base + "settlement-review") return { json: { review: { ...identity, preparation_id: preparation, ...(stage === "completed" ? { completion_id: completion } : {}), layout: { sources: [{ index: 0, object: { size: "512" } }], attempts: stage === "prepared" ? [] : [{ attempt_id: attempt, copies: [{ index: 0, object: { size: "512" } }] }] } }, evidence_hash: String(++checks).repeat(64), actions: stage === "prepared" ? ["copy"] : ["complete"] } };
-    if (path.startsWith(base)) {
-      const phase = path.slice(base.length);
-      submissions.push({ phase, body: req.postDataJSON() });
-      if (phase === "prepare") {
-        if (submissions.length === 1) return { status: 409, json: { error: { message: "confirmation changed" } } };
-        stage = "prepared";
-      } else if (phase === "copy") stage = "copied";
-      else if (phase === "complete") {
-        stage = "completed";
-        return { status: 409, json: { error: { message: "completion saved; settlement response lost" } } };
-      }
-      return { json: { receipt_hash: "a".repeat(64) } };
-    }
-    if (path === "/api/v1/recovery/admit") { admissions.push(req.postDataJSON()); return { status: 409 }; }
-  } });
-  await go(page, "overview");
-  await page.getByRole("button", { name: "核验恢复状态", exact: true }).click();
-  await page.getByRole("alert").filter({ hasText: "credential memory settlement is pending" }).waitFor();
-  const review = page.getByRole("button", { name: `核验凭据日志 ${account}`, exact: true });
-  await review.click();
-  const prepare = page.getByRole("button", { name: "登记归档准备", exact: true });
-  await prepare.click();
-  const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "取消", exact: true }).click();
-  assert.equal(submissions.length, 0);
-  async function confirm(button) {
-    await button.click();
-    await dialog.getByRole("checkbox").check();
-    await dialog.getByRole("button", { name: "确认", exact: true }).click();
-  }
-  await confirm(prepare);
-  await page.getByRole("alert").filter({ hasText: "confirmation changed" }).waitFor();
-  assert.equal(await prepare.count(), 0);
-  await review.click(); await confirm(prepare);
-  const copyReview = page.getByRole("button", { name: `核验归档复制 ${preparation}`, exact: true });
-  await copyReview.click();
-  assert.equal(await page.getByRole("button", { name: "确认归档完成", exact: true }).count(), 0);
-  await confirm(page.getByRole("button", { name: "创建整套归档副本", exact: true }));
-  await page.getByText("创建整套归档副本已受理，请重新核验下一阶段及整体恢复状态", { exact: true }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "创建整套归档副本", exact: true }).count(), 0);
-  await copyReview.click();
-  assert.equal(await page.getByRole("button", { name: "创建整套归档副本", exact: true }).count(), 0);
-  await confirm(page.getByRole("button", { name: "确认归档完成", exact: true }));
-  await page.getByRole("alert").filter({ hasText: "completion saved; settlement response lost" }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "确认归档完成", exact: true }).count(), 0);
-  await page.getByRole("button", { name: `核验终态结算 ${preparation}`, exact: true }).click();
-  await confirm(page.getByRole("button", { name: "接续终态结算", exact: true }));
-  await page.getByText("接续终态结算已受理，请重新核验下一阶段及整体恢复状态", { exact: true }).waitFor();
-  assert.equal(admissions.length, 0);
-  assert.equal(await page.getByRole("button", { name: "确认开放后台写入", exact: true }).count(), 0);
-  assert.deepEqual(submissions.map(x => x.phase), ["prepare", "prepare", "copy", "complete", "settle"]);
-  assert.deepEqual(submissions.map(x => x.body.evidence_hash), [1, 2, 3, 4, 5].map(x => String(x).repeat(64)));
-  for (const { phase, body } of submissions) assert.deepEqual(body, { epoch, evidence_hash: body.evidence_hash, action: "supersede_by_reauthorization", acknowledge_current_state: true, ...(phase === "settle" ? { preparation_id: preparation } : {}) });
-  await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
-  await page.screenshot({ path: new URL("../../target/web-console-review/credential-management.png", import.meta.url).pathname, fullPage: true, animations: "disabled" });
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-});
-
-test("credential history paginates preparations and rejects stale epochs or mismatched completions", async (t) => {
-  const epoch = "018f1c72-0000-7000-8000-000000000001";
-  const account = "018f1c72-0000-7000-8000-000000000002";
-  const rows = Array.from({ length: 21 }, (_, i) => ({ account_id: account, pending: false, preparation_id: `018f1c72-0000-7000-8000-${String(i + 10).padStart(12, "0")}`, completion_id: `018f1c72-0000-7000-8000-${String(i + 100).padStart(12, "0")}`, source_count: 1, attempt_count: 1 }));
-  let wrongEpoch = true;
-  const page = await consolePage(t, { extra: { "/api/v1/overview": { recovery: { epoch, held: true } } }, handle(req) {
-    const path = new URL(req.url()).pathname;
-    if (path === "/api/v1/recovery/credentials") return { json: { epoch, accounts: [], records: rows } };
-    if (path.endsWith("/settlement-review")) return { json: { review: { epoch: wrongEpoch ? account : epoch, account_id: account, preparation_id: rows[20].preparation_id, completion_id: rows[0].completion_id, authorization_evidence: { user_id: "12345", token_version: "2" }, layout: { sources: [{ index: 0, object: null }], attempts: [] } }, evidence_hash: "a".repeat(64) } };
-  } });
-  await go(page, "overview");
-  await page.getByRole("button", { name: `核验终态结算 ${rows[0].preparation_id}`, exact: true }).waitFor();
-  assert.equal(await page.getByRole("button", { name: /^核验终态结算 / }).count(), 20);
-  await page.getByRole("button", { name: "下一页凭据记录", exact: true }).click();
-  const check = page.getByRole("button", { name: `核验终态结算 ${rows[20].preparation_id}`, exact: true });
-  await check.click();
-  await page.getByRole("alert").filter({ hasText: "凭据日志核验结果不匹配" }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "接续终态结算", exact: true }).count(), 0);
-  wrongEpoch = false; await check.click();
-  await page.getByRole("alert").filter({ hasText: "归档核验结果不匹配" }).waitFor();
-  assert.equal(await page.getByRole("button", { name: "接续终态结算", exact: true }).count(), 0);
-  await page.getByRole("button", { name: "上一页凭据记录", exact: true }).click();
-  assert.equal(await page.getByRole("button", { name: /^核验终态结算 / }).count(), 20);
-});
-
-test("local intent management remains available when whole recovery conflicts and drops prior epoch evidence", async (t) => {
-  const oldEpoch = "018f1c72-0000-7000-8000-000000000001";
-  const newEpoch = "018f1c72-0000-7000-8000-000000000002";
-  const id = "018f1c72-0000-7000-8000-000000000003";
-  const account = "018f1c72-0000-7000-8000-000000000004";
-  const recovery = { epoch: oldEpoch, held: true };
-  const file = { id, task_id: "a", remote_rel_path: "Retained.mkv", status: "WRITING" };
-  const submissions = [], admissions = [];
-  let returnOldEpoch = false, settled = false;
-  const page = await consolePage(t, { viewport: { width: 390, height: 844 }, extra: { "/api/v1/overview": { recovery } }, handle(req) {
-    const url = new URL(req.url());
-    if (url.pathname === "/api/v1/recovery/review") return { status: 409, json: { error: { message: "credential memory settlement is pending" } } };
-    if (url.pathname === "/api/v1/media-files") {
-      assert.equal(url.searchParams.get("status"), "WRITING,MOVING");
-      assert.equal(url.searchParams.get("limit"), "20");
-      return { json: { items: settled ? [] : [file], next: null } };
-    }
-    if (url.pathname === "/api/v1/recovery/credentials") return { json: { epoch: recovery.epoch, accounts: [account], records: [{ account_id: account, pending: true, preparation_id: null, completion_id: null, source_count: 0, attempt_count: 0 }] } };
-    if (url.pathname === `/api/v1/recovery/files/${id}/review`) return { json: { review: { epoch: returnOldEpoch ? oldEpoch : recovery.epoch, file_id: id, source_path: "Retained.strm", target_path: null, source: { state: "owned" }, target: null }, evidence_hash: recovery.epoch === oldEpoch ? "a".repeat(64) : "b".repeat(64), actions: ["retain_source"] } };
-    if (url.pathname === `/api/v1/recovery/files/${id}/disposition`) {
-      submissions.push(req.postDataJSON()); settled = true;
-      return { json: { disposition: {} } };
-    }
-    if (url.pathname === "/api/v1/recovery/admit") { admissions.push(req.postDataJSON()); return { status: 409 }; }
-  } });
-  await go(page, "overview");
-  await page.getByRole("button", { name: "核验恢复状态", exact: true }).click();
-  await page.getByRole("alert").filter({ hasText: "credential memory settlement is pending" }).waitFor();
-  const check = page.getByRole("button", { name: "核验本地意向 Retained.mkv", exact: true });
-  const action = page.getByRole("button", { name: "保留原路径登记", exact: true });
-  await check.click(); await action.waitFor();
-  assert.equal(await page.getByRole("button", { name: `核验凭据日志 ${account}`, exact: true }).count(), 1);
-  assert.equal(await page.getByRole("button", { name: "确认开放后台写入", exact: true }).count(), 0);
-  recovery.epoch = newEpoch;
-  await page.evaluate(() => dispatchEvent(new Event("vane:refresh")));
-  await action.waitFor({ state: "detached" });
-  await check.waitFor();
-  returnOldEpoch = true;
-  await check.click();
-  await page.getByRole("alert").filter({ hasText: "本地意向核验结果不匹配，请刷新后重新核验" }).waitFor();
-  assert.equal(await action.count(), 0);
-  assert.equal(submissions.length, 0);
-  returnOldEpoch = false;
-  await check.click(); await action.click();
-  const dialog = page.getByRole("dialog");
-  await dialog.getByRole("button", { name: "取消", exact: true }).click();
-  assert.equal(submissions.length, 0);
-  await action.click();
-  await dialog.getByRole("button", { name: "确认", exact: true }).click();
-  await page.getByText("本地意向已处置，请重新核验整体恢复状态", { exact: true }).waitFor();
-  await page.getByText("此页没有未决本地意向，请重新核验整体恢复状态。", { exact: true }).waitFor();
-  assert.deepEqual(submissions, [{ epoch: newEpoch, evidence_hash: "b".repeat(64), action: "retain_source", acknowledge_current_state: true }]);
-  assert.equal(admissions.length, 0);
-  assert.equal(await page.getByRole("button", { name: "确认开放后台写入", exact: true }).count(), 0);
-  await page.getByRole("button", { name: `核验凭据日志 ${account}`, exact: true }).waitFor();
-  await mkdir(new URL("../../target/web-console-review/", import.meta.url), { recursive: true });
-  await page.screenshot({ path: new URL("../../target/web-console-review/local-intent-independent.png", import.meta.url).pathname, fullPage: true, animations: "disabled" });
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-});
-
 const refreshStatus = (id, name, state, fields = {}) => ({
   media_server_id: id, server_name: name, server_kind: "JELLYFIN", library_id: "9007199254740993",
   state, last_result: state === "pending" || state === "sending" ? null : state,
@@ -3347,27 +3086,26 @@ test("NAS maintenance compares versions and exports offline instructions without
   await page.getByRole("button",{name:"隔离恢复"}).click();
   const [restore] = await Promise.all([page.waitForEvent("download"),button.click()]);
   const guide = await readFile(await restore.path(), "utf8");
-  const commands = ["postgres pg_restore", "pgtools pg_restore", "no-deps vane nas-migrate", "vane verify-restore", "vane prepare-recovery --restore-id"];
+  const commands = ["postgres pg_restore", "pgtools pg_restore", "no-deps vane nas-migrate", "vane verify-restore", "vane prepare-recovery"];
   let previous = -1;
   for (const command of commands) {
     const index = guide.indexOf(command);
     assert.ok(index > previous, command);
     previous = index;
   }
-  assert.ok(guide.includes('${RESTORE_ID:?'));
-  assert.match(guide, /同一个 ID/);
+  assert.match(guide, /确认恢复后台调度/);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   assert.deepEqual(writes,[]);
 });
 
 test("NAS maintenance blocks upgrades during recovery while keeping backup available", async t => {
   const page = await consolePage(t, {extra:{
-    "/api/v1/overview":{recovery:{held:true, epoch:"018f1c72-0000-7000-8000-000000000001"}},
+    "/api/v1/overview":{recovery:{held:true, prepared_at:"2026-12-19T00:00:00Z", admitted_at:null}},
   }});
   await go(page,"settings/reference");
   await page.getByRole("button",{name:"版本升级"}).click();
   await page.getByLabel("目标版本").fill("0.5.0");
-  await page.getByText(/恢复保护中，请先在首页核验恢复状态/).waitFor();
+  await page.getByText(/当前处于维护\/恢复暂停保护，请先在首页恢复后台调度/).waitFor();
   const download = page.getByRole("button",{name:"下载离线步骤"});
   assert.equal(await download.isDisabled(),true);
   await page.getByRole("button",{name:"停服备份",exact:true}).click();
@@ -3843,17 +3581,38 @@ test("managed file paging clears previous repair selection", async t=>{
   assert.equal(await page.getByText(/重试选中/).count(),0);
 });
 
-test("recovery directs failed checks to their owner and refuses mismatched evidence",async t=>{
-  const page=await consolePage(t,{extra:{"/api/v1/overview":{recovery:{held:true,epoch:"current"}}},handle(req){
-    if(req.url().endsWith("/recovery/review"))return {json:{epoch:"old",ready:true,evidence_hash:"stale",
-      blockers:{credential_preparations:1},issues:[{kind:"task",id:"a"},{kind:"account",id:"acct"},{kind:"organizer_rule",id:"r1"}]}};
-  }});
-  await page.getByText("核验恢复状态",{exact:true}).click();
-  await page.getByText(/核对尝试和完成回执/).waitFor();
-  for(const [label,path] of [["检查同步目录和媒体绑定","tasks/a/media"],["检查原账号身份和授权","storage/sources/acct?tab=auth"],["检查收件箱和归档目录","storage/organizer"]]){
-    assert.equal(await page.getByRole("link",{name:label}).getAttribute("href"),"#/"+path);
-  }
-  assert.equal(await page.getByText("确认开放后台写入").count(),0);
+test("maintenance switch toggles background scheduling pause and resume", async t => {
+  const recovery = { held: false, prepared_at: null, admitted_at: "2026-12-19T00:05:00Z" };
+  const writes = [];
+  const page = await consolePage(t, {
+    extra: { "/api/v1/overview": { recovery } },
+    handle(req) {
+      const path = new URL(req.url()).pathname;
+      if (path === "/api/v1/recovery/pause" && req.method() === "POST") {
+        writes.push("pause");
+        recovery.held = true;
+        recovery.prepared_at = "2026-12-19T00:00:00Z";
+        recovery.admitted_at = null;
+        return { json: recovery };
+      }
+      if (path === "/api/v1/recovery/admit" && req.method() === "POST") {
+        writes.push({ admit: JSON.parse(req.postData() || "{}") });
+        recovery.held = false;
+        recovery.prepared_at = null;
+        recovery.admitted_at = "2026-12-19T00:05:00Z";
+        return { json: recovery };
+      }
+    },
+  });
+  await go(page, "settings/reference");
+  await page.getByText("当前状态：正常运行中").waitFor();
+  await page.getByRole("button", { name: "暂停后台调度" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
+  await page.getByText("当前状态：已暂停后台调度（维护保护中）").waitFor();
+  await page.getByRole("button", { name: "恢复后台调度" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
+  await page.getByText("当前状态：正常运行中").waitFor();
+  assert.deepEqual(writes, ["pause", { admit: { acknowledge_current_state: true } }]);
 });
 
 test("task list uses only active run summaries through pause, stop and completion", async (t) => {

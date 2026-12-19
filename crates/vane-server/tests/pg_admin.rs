@@ -71,7 +71,6 @@ use sqlx::{ConnectOptions, PgPool};
 use time::format_description::well_known::Rfc3339;
 use vane_cloud::credentials::CredentialStore;
 use vane_core::ids::{AccountId, TaskId};
-use vane_db::pool::connect;
 use vane_db::{
     LockDomain, PgAdvisoryLockGuard,
     repos::{accounts, media_servers, sync_runs, sync_tasks},
@@ -148,18 +147,6 @@ where
     F: FnOnce(&MockServer) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>>,
 {
     build_fixture(pool, setup, sessions, "", None).await
-}
-
-async fn fixture_with_key(pool: &PgPool, key: &str) -> Fixture {
-    build_fixture(
-        pool,
-        |wire| Box::pin(mount_instant_flow(wire)),
-        None,
-        key,
-        None,
-    )
-    .await
-    .0
 }
 
 async fn build_fixture<F>(

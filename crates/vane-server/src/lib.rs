@@ -28,7 +28,6 @@ pub const BUILD_REVISION: &str = env!("VANE_BUILD_REVISION");
 mod ai_naming;
 pub use ai_naming::verify_organizer_ai_settings;
 pub mod browser_sessions;
-pub mod credential_recovery;
 mod directory_path;
 pub mod media;
 mod metrics;

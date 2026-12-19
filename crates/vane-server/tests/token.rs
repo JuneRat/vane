@@ -4,8 +4,6 @@
 use vane_cloud::enums::AccountStatus;
 
 mod common;
-#[path = "token/recovery.rs"]
-mod recovery;
 
 use std::{sync::Arc, time::Duration};
 
@@ -1138,20 +1136,6 @@ async fn rotation_during_quota_wait_replays_with_the_shared_winner_without_refre
     assert_eq!(attempts.load(SeqCst), 2);
     assert_eq!(driver.refresh_calls(), 0);
     assert_eq!(store.current().token_version(), 2);
-}
-
-struct HeldRefreshControl;
-#[async_trait::async_trait]
-impl vane_cloud::token::RefreshControl for HeldRefreshControl {
-    async fn allowed(&self) -> vane_cloud::account::AccountResult<bool> {
-        Ok(false)
-    }
-    async fn lock(
-        &self,
-        _: AccountId,
-    ) -> vane_cloud::account::AccountResult<Option<Box<dyn vane_cloud::token::RefreshLease>>> {
-        Ok(None)
-    }
 }
 
 #[tokio::test]

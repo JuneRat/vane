@@ -40,19 +40,10 @@ MEDIA_REFRESH_INVENTORY = "SELECT count(*) FROM media_refresh_intents"
 OBSERVATION_INVENTORY = "SELECT jsonb_build_object('library_observations',(SELECT count(*) FROM library_observations),'library_observation_objects',(SELECT count(*) FROM library_observation_objects),'library_coverage',(SELECT count(*) FROM library_coverage),'library_missing',(SELECT count(*) FROM library_missing))"
 SUBTREE_INVENTORY = "SELECT jsonb_build_object('reviews',(SELECT count(*) FROM library_subtree_reviews),'members',(SELECT count(*) FROM library_subtree_members))"
 PROXY_INVENTORY = "SELECT jsonb_build_object('proxy_grants',(SELECT count(*) FROM proxy_grants),'proxy_grant_servers',(SELECT count(*) FROM proxy_grant_servers))"
-RECOVERY_INVENTORY = "SELECT jsonb_build_object('state',COALESCE((SELECT jsonb_agg(to_jsonb(r)) FROM recovery_admission r),'[]'::jsonb),'audit_count',(SELECT count(*) FROM recovery_admission_audit))"
+RECOVERY_INVENTORY = "SELECT COALESCE((SELECT jsonb_agg(to_jsonb(r)) FROM recovery_admission r),'[]'::jsonb)"
 CRON_INVENTORY = "SELECT count(*) FROM library_cron_cursors"
 EVENT_REQUEST_INVENTORY = "SELECT jsonb_build_object('requests',(SELECT count(*) FROM library_requests WHERE source='event_batch'),'claims',(SELECT count(*) FROM task_event_jobs WHERE library_request_id IS NOT NULL))"
 RETRY_INVENTORY = "SELECT count(*) FROM library_request_retries"
-LOCAL_INTENT_INVENTORY = "SELECT count(*) FROM library_intent_dispositions"
-CREDENTIAL_AUTH_INVENTORY = "SELECT count(*) FROM credential_recovery_authorizations"
-CREDENTIAL_DISPOSITION_INVENTORY = "SELECT jsonb_build_object('preparations',(SELECT count(*) FROM credential_recovery_preparations),'archive_attempts',(SELECT count(*) FROM credential_recovery_archive_attempts),'completions',(SELECT count(*) FROM credential_recovery_completions))"
-CREDENTIAL_REFERENCE_INVENTORY = """
-SELECT jsonb_build_object(
- 'preparations', (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',id,'account_id',account_id,'epoch',epoch,'review_hash',review_hash,'snapshot_hash',snapshot_hash) ORDER BY id),'[]'::jsonb) FROM credential_recovery_preparations),
- 'archive_attempts', (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',id,'account_id',account_id,'epoch',epoch,'preparation_id',preparation_id,'ordinal',ordinal,'review_hash',review_hash,'snapshot_hash',snapshot_hash) ORDER BY preparation_id,ordinal),'[]'::jsonb) FROM credential_recovery_archive_attempts),
- 'completions', (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',id,'account_id',account_id,'epoch',epoch,'preparation_id',preparation_id,'final_attempt_id',final_attempt_id,'review_hash',review_hash,'snapshot_hash',snapshot_hash) ORDER BY id),'[]'::jsonb) FROM credential_recovery_completions))
-"""
 KEY_FILES = {"file": ("master.key", 32), "passphrase": ("master.salt", 16)}
 MAX_MANIFEST_BYTES = 64 * 1024 * 1024
 IDENTITIES_INVENTORY = "SELECT count(*) FROM public.account_115_identities"
@@ -62,7 +53,7 @@ ORGANIZER_TABLES = (
     "organizer_sync_completions", "organizer_sync_requests", "organizer_alerts",
     "organizer_task_claims", "organizer_claim_scopes", "organizer_execution_dispositions",
 )
-SCHEMA_VERSIONS = {"2026121201", "2026121401", "2026121501", "2026121502", "2026121503", "2026121901"}
+SCHEMA_VERSIONS = {"2026121201"}
 
 
 def organizer_inventory_sql():
@@ -84,10 +75,6 @@ INVENTORY_QUERIES = (
     ("cron_cursors", CRON_INVENTORY, int),
     ("event_requests", EVENT_REQUEST_INVENTORY, json.loads),
     ("library_retries", RETRY_INVENTORY, int),
-    ("local_intent_dispositions", LOCAL_INTENT_INVENTORY, int),
-    ("credential_authorizations", CREDENTIAL_AUTH_INVENTORY, int),
-    ("credential_dispositions", CREDENTIAL_DISPOSITION_INVENTORY, json.loads),
-    ("credential_references", CREDENTIAL_REFERENCE_INVENTORY, json.loads),
 )
 
 

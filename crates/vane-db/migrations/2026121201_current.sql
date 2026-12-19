@@ -100,30 +100,6 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION public.preserve_credential_recovery_authorization() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    RAISE EXCEPTION 'recovery authorization audit is immutable';
-END;
-$$;
-
-CREATE FUNCTION public.preserve_credential_recovery_disposition() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    RAISE EXCEPTION 'credential recovery disposition audit is immutable';
-END;
-$$;
-
-CREATE FUNCTION public.preserve_library_intent_disposition() RETURNS trigger
-    LANGUAGE plpgsql
-    AS $$
-BEGIN
-    RAISE EXCEPTION 'local intent disposition audit is immutable';
-END;
-$$;
-
 CREATE FUNCTION public.vane_bump_account_quota_revision() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
@@ -245,80 +221,6 @@ CREATE TABLE public.cloud_dirs (
     last_seen_run_seq bigint DEFAULT 0 NOT NULL
 );
 
-CREATE TABLE public.credential_recovery_archive_attempts (
-    id uuid NOT NULL,
-    format_version smallint DEFAULT 1 NOT NULL,
-    preparation_id uuid NOT NULL,
-    account_id uuid NOT NULL,
-    epoch uuid NOT NULL,
-    auth_session_id uuid NOT NULL,
-    ordinal smallint NOT NULL,
-    review_hash text NOT NULL,
-    snapshot_hash text NOT NULL,
-    snapshot jsonb NOT NULL,
-    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT credential_recovery_archive_attempts_format_version_check CHECK ((format_version = 1)),
-    CONSTRAINT credential_recovery_archive_attempts_id_check CHECK ((id <> '00000000-0000-0000-0000-000000000000'::uuid)),
-    CONSTRAINT credential_recovery_archive_attempts_ordinal_check CHECK (((ordinal >= 0) AND (ordinal < 32))),
-    CONSTRAINT credential_recovery_archive_attempts_review_hash_check CHECK ((review_hash ~ '^[0-9a-f]{64}$'::text)),
-    CONSTRAINT credential_recovery_archive_attempts_snapshot_check CHECK (((jsonb_typeof(snapshot) = 'object'::text) AND (octet_length((snapshot)::text) <= 2097152))),
-    CONSTRAINT credential_recovery_archive_attempts_snapshot_hash_check CHECK ((snapshot_hash ~ '^[0-9a-f]{64}$'::text))
-);
-
-CREATE TABLE public.credential_recovery_authorizations (
-    id uuid DEFAULT uuidv7() NOT NULL,
-    format_version smallint DEFAULT 1 NOT NULL,
-    epoch uuid NOT NULL,
-    account_id uuid NOT NULL,
-    auth_session_id uuid NOT NULL,
-    token_version bigint NOT NULL,
-    user_id text NOT NULL,
-    credential_digest text NOT NULL,
-    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT credential_recovery_authorizations_credential_digest_check CHECK ((credential_digest ~ '^[0-9a-f]{64}$'::text)),
-    CONSTRAINT credential_recovery_authorizations_format_version_check CHECK ((format_version = 1)),
-    CONSTRAINT credential_recovery_authorizations_token_version_check CHECK ((token_version > 0)),
-    CONSTRAINT credential_recovery_authorizations_user_id_check CHECK ((user_id ~ '^[0-9]{1,32}$'::text))
-);
-
-CREATE TABLE public.credential_recovery_completions (
-    id uuid NOT NULL,
-    format_version smallint DEFAULT 1 NOT NULL,
-    preparation_id uuid NOT NULL,
-    final_attempt_id uuid NOT NULL,
-    account_id uuid NOT NULL,
-    epoch uuid NOT NULL,
-    auth_session_id uuid NOT NULL,
-    review_hash text NOT NULL,
-    snapshot_hash text NOT NULL,
-    snapshot jsonb NOT NULL,
-    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT credential_recovery_completions_format_version_check CHECK ((format_version = 1)),
-    CONSTRAINT credential_recovery_completions_id_check CHECK ((id <> '00000000-0000-0000-0000-000000000000'::uuid)),
-    CONSTRAINT credential_recovery_completions_review_hash_check CHECK ((review_hash ~ '^[0-9a-f]{64}$'::text)),
-    CONSTRAINT credential_recovery_completions_snapshot_check CHECK (((jsonb_typeof(snapshot) = 'object'::text) AND (octet_length((snapshot)::text) <= 2097152))),
-    CONSTRAINT credential_recovery_completions_snapshot_hash_check CHECK ((snapshot_hash ~ '^[0-9a-f]{64}$'::text))
-);
-
-CREATE TABLE public.credential_recovery_preparations (
-    id uuid NOT NULL,
-    format_version smallint DEFAULT 1 NOT NULL,
-    epoch uuid NOT NULL,
-    account_id uuid NOT NULL,
-    auth_session_id uuid NOT NULL,
-    review_hash text NOT NULL,
-    snapshot_hash text NOT NULL,
-    snapshot jsonb NOT NULL,
-    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT credential_recovery_preparations_account_id_check CHECK ((account_id <> '00000000-0000-0000-0000-000000000000'::uuid)),
-    CONSTRAINT credential_recovery_preparations_epoch_check CHECK ((epoch <> '00000000-0000-0000-0000-000000000000'::uuid)),
-    CONSTRAINT credential_recovery_preparations_format_version_check CHECK ((format_version = 1)),
-    CONSTRAINT credential_recovery_preparations_id_check CHECK ((id <> '00000000-0000-0000-0000-000000000000'::uuid)),
-    CONSTRAINT credential_recovery_preparations_review_hash_check CHECK ((review_hash ~ '^[0-9a-f]{64}$'::text)),
-    CONSTRAINT credential_recovery_preparations_snapshot_check CHECK (((jsonb_typeof(snapshot) = 'object'::text) AND (octet_length((snapshot)::text) <= 2097152))),
-    CONSTRAINT credential_recovery_preparations_snapshot_hash_check CHECK ((snapshot_hash ~ '^[0-9a-f]{64}$'::text))
-);
-
 CREATE TABLE public.library_cleanup_observations (
     run_id uuid NOT NULL,
     snapshot jsonb NOT NULL,
@@ -365,26 +267,6 @@ CREATE TABLE public.library_cron_cursors (
     CONSTRAINT library_cron_cursors_check CHECK ((next_due > advanced_at)),
     CONSTRAINT library_cron_cursors_expression_check CHECK (((octet_length(expression) >= 1) AND (octet_length(expression) <= 256))),
     CONSTRAINT library_cron_cursors_generation_check CHECK ((generation <> '00000000-0000-0000-0000-000000000000'::uuid))
-);
-
-CREATE TABLE public.library_intent_dispositions (
-    id uuid DEFAULT uuidv7() NOT NULL,
-    epoch uuid NOT NULL,
-    media_file_id uuid NOT NULL,
-    task_id uuid NOT NULL,
-    expected_row_version bigint NOT NULL,
-    closed_row_version bigint NOT NULL,
-    review_hash text NOT NULL,
-    policy_hash text NOT NULL,
-    basis jsonb NOT NULL,
-    disposition jsonb NOT NULL,
-    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT library_intent_dispositions_basis_check CHECK ((jsonb_typeof(basis) = 'object'::text)),
-    CONSTRAINT library_intent_dispositions_check CHECK ((closed_row_version = (expected_row_version + 1))),
-    CONSTRAINT library_intent_dispositions_disposition_check CHECK (((disposition ->> 'version'::text) = '1'::text)),
-    CONSTRAINT library_intent_dispositions_expected_row_version_check CHECK (((expected_row_version > 0) AND (expected_row_version < '9223372036854775807'::bigint))),
-    CONSTRAINT library_intent_dispositions_policy_hash_check CHECK ((policy_hash ~ '^[0-9a-f]{64}$'::text)),
-    CONSTRAINT library_intent_dispositions_review_hash_check CHECK ((review_hash ~ '^[0-9a-f]{64}$'::text))
 );
 
 CREATE TABLE public.library_missing (
@@ -689,9 +571,43 @@ CREATE TABLE public.organizer_sync_requests (
     CONSTRAINT organizer_sync_requests_status_check CHECK ((status = ANY (ARRAY['PENDING'::text, 'ACCEPTED'::text, 'SKIPPED'::text, 'NO_MATCH'::text, 'NEEDS_REVIEW'::text])))
 );
 
+CREATE TABLE public.master_key_check (
+    singleton boolean DEFAULT true NOT NULL,
+    id uuid NOT NULL,
+    envelope bytea NOT NULL,
+    CONSTRAINT master_key_check_envelope_check CHECK ((octet_length(envelope) > 0)),
+    CONSTRAINT master_key_check_singleton_check CHECK (singleton)
+);
+
+CREATE TABLE public.organizer_alerts (
+    execution_id uuid NOT NULL,
+    eligible_at timestamp with time zone NOT NULL,
+    last_attempt timestamp with time zone NOT NULL,
+    outcome text NOT NULL,
+    rounds integer NOT NULL,
+    CONSTRAINT organizer_alerts_outcome_check CHECK ((outcome = ANY (ARRAY['sending'::text, 'deferred'::text, 'acknowledged'::text]))),
+    CONSTRAINT organizer_alerts_rounds_check CHECK ((rounds > 0))
+);
+
+CREATE TABLE public.organizer_checks (
+    rule_id uuid NOT NULL,
+    rule_updated_at timestamp with time zone NOT NULL,
+    next_check timestamp with time zone NOT NULL,
+    stable_hash text,
+    CONSTRAINT organizer_checks_stable_hash_check CHECK ((stable_hash ~ '^[a-f0-9]{64}$'::text))
+);
+
 CREATE TABLE public.organizer_task_claims (
     execution_id uuid NOT NULL,
     task_id uuid NOT NULL
+);
+
+CREATE TABLE public.output_play_keys (
+    alias text DEFAULT ('vane_'::text || replace((gen_random_uuid())::text, '-'::text, ''::text)) NOT NULL,
+    task_id uuid NOT NULL,
+    file_id text NOT NULL,
+    provider_key text NOT NULL,
+    CONSTRAINT output_play_keys_provider_key_check CHECK ((provider_key ~ '^[A-Za-z0-9_-]{1,128}$'::text))
 );
 
 CREATE TABLE public.pending_deletes (
@@ -741,22 +657,10 @@ CREATE TABLE public.proxy_grants (
 
 CREATE TABLE public.recovery_admission (
     singleton boolean DEFAULT true NOT NULL,
-    epoch uuid NOT NULL,
-    held boolean NOT NULL,
-    prepared_at timestamp with time zone DEFAULT now() NOT NULL,
+    held boolean DEFAULT false NOT NULL,
+    prepared_at timestamp with time zone,
     admitted_at timestamp with time zone,
-    evidence_hash text,
-    CONSTRAINT recovery_admission_check CHECK (((held AND (admitted_at IS NULL) AND (evidence_hash IS NULL)) OR ((NOT held) AND (admitted_at IS NOT NULL) AND (evidence_hash ~ '^[0-9a-f]{64}$'::text)))),
     CONSTRAINT recovery_admission_singleton_check CHECK (singleton)
-);
-
-CREATE TABLE public.recovery_admission_audit (
-    id uuid DEFAULT uuidv7() NOT NULL,
-    epoch uuid NOT NULL,
-    action text NOT NULL,
-    evidence jsonb DEFAULT '{}'::jsonb NOT NULL,
-    recorded_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT recovery_admission_audit_action_check CHECK ((action = ANY (ARRAY['prepared'::text, 'admitted'::text])))
 );
 
 CREATE TABLE public.route_config_state (
@@ -797,6 +701,7 @@ CREATE TABLE public.sync_runs (
     scope_path text,
     requested_target_id text,
     scope_kind text DEFAULT 'subtree'::text NOT NULL,
+    source_run_id uuid,
     CONSTRAINT sync_runs_directory_scope CHECK (((scope_kind <> 'directory'::text) OR (((mode)::text = 'PATH_TRIGGER'::text) AND (requested_target_id IS NOT NULL) AND (scope_path IS NOT NULL)))),
     CONSTRAINT sync_runs_requested_target_check CHECK (((requested_target_id IS NULL) OR ((scope_path IS NOT NULL) AND ((((mode)::text = 'PATH_TRIGGER'::text) AND (((scope_kind = 'subtree'::text) AND (scope_path <> ''::text) AND (requested_target_id ~ '^[1-9][0-9]{0,18}$'::text)) OR ((scope_kind = 'directory'::text) AND (requested_target_id ~ '^(0|[1-9][0-9]{0,18})$'::text)))) OR (((mode)::text = ANY ((ARRAY['FULL'::character varying, 'INCREMENTAL'::character varying])::text[])) AND (scope_kind = 'subtree'::text) AND (requested_target_id ~ '^(0|[1-9][0-9]{0,18})$'::text) AND (((mode)::text <> 'INCREMENTAL'::text) OR (scope_path = ''::text))) OR (((mode)::text = 'EVENT'::text) AND (scope_kind = 'selection'::text) AND (scope_path = ''::text) AND (requested_target_id ~ '^(0|[1-9][0-9]{0,18})$'::text)))))),
     CONSTRAINT sync_runs_scope_kind_check CHECK ((scope_kind = ANY (ARRAY['subtree'::text, 'directory'::text, 'selection'::text]))),
@@ -827,8 +732,13 @@ CREATE TABLE public.sync_tasks (
     library_generation bigint DEFAULT 1 NOT NULL,
     retired_at timestamp with time zone,
     incremental_schedule_generation uuid DEFAULT uuidv7() NOT NULL,
+    source_task_id uuid,
+    local_root_dev text,
+    local_root_ino text,
     CONSTRAINT sync_task_retired_disabled CHECK (((retired_at IS NULL) OR (NOT enabled))),
-    CONSTRAINT sync_tasks_library_generation_check CHECK ((library_generation > 0))
+    CONSTRAINT sync_tasks_library_generation_check CHECK ((library_generation > 0)),
+    CONSTRAINT sync_tasks_local_root_identity_pair CHECK ((((local_root_dev IS NULL) AND (local_root_ino IS NULL)) OR ((local_root_dev IS NOT NULL) AND (local_root_ino IS NOT NULL) AND (local_root_dev ~ '^(0|[1-9][0-9]{0,19})$'::text) AND (local_root_ino ~ '^(0|[1-9][0-9]{0,19})$'::text) AND ((local_root_dev)::numeric <= 18446744073709551615::numeric) AND ((local_root_ino)::numeric <= 18446744073709551615::numeric)))),
+    CONSTRAINT sync_tasks_output_check CHECK (((source_task_id IS NULL) OR ((id <> source_task_id) AND (incremental_cron_expr IS NULL))))
 );
 
 CREATE TABLE public.task_event_jobs (
@@ -914,36 +824,6 @@ ALTER TABLE ONLY public.cloud_dirs
 ALTER TABLE ONLY public.cloud_dirs
     ADD CONSTRAINT cloud_dirs_task_id_dir_id_key UNIQUE (task_id, dir_id);
 
-ALTER TABLE ONLY public.credential_recovery_archive_attempts
-    ADD CONSTRAINT credential_recovery_archive_attempts_id_preparation_id_key UNIQUE (id, preparation_id);
-
-ALTER TABLE ONLY public.credential_recovery_archive_attempts
-    ADD CONSTRAINT credential_recovery_archive_attempts_pkey PRIMARY KEY (id);
-
-ALTER TABLE ONLY public.credential_recovery_archive_attempts
-    ADD CONSTRAINT credential_recovery_archive_attempts_preparation_id_ordinal_key UNIQUE (preparation_id, ordinal);
-
-ALTER TABLE ONLY public.credential_recovery_authorizations
-    ADD CONSTRAINT credential_recovery_authoriza_epoch_account_id_auth_session_key UNIQUE (epoch, account_id, auth_session_id);
-
-ALTER TABLE ONLY public.credential_recovery_authorizations
-    ADD CONSTRAINT credential_recovery_authorizations_account_id_token_version_key UNIQUE (account_id, token_version);
-
-ALTER TABLE ONLY public.credential_recovery_authorizations
-    ADD CONSTRAINT credential_recovery_authorizations_pkey PRIMARY KEY (id);
-
-ALTER TABLE ONLY public.credential_recovery_completions
-    ADD CONSTRAINT credential_recovery_completions_pkey PRIMARY KEY (id);
-
-ALTER TABLE ONLY public.credential_recovery_completions
-    ADD CONSTRAINT credential_recovery_completions_preparation_id_key UNIQUE (preparation_id);
-
-ALTER TABLE ONLY public.credential_recovery_preparations
-    ADD CONSTRAINT credential_recovery_preparations_id_account_id_key UNIQUE (id, account_id);
-
-ALTER TABLE ONLY public.credential_recovery_preparations
-    ADD CONSTRAINT credential_recovery_preparations_pkey PRIMARY KEY (id);
-
 ALTER TABLE ONLY public.library_cleanup_observations
     ADD CONSTRAINT library_cleanup_observations_pkey PRIMARY KEY (run_id);
 
@@ -958,12 +838,6 @@ ALTER TABLE ONLY public.library_coverage
 
 ALTER TABLE ONLY public.library_cron_cursors
     ADD CONSTRAINT library_cron_cursors_pkey PRIMARY KEY (task_id);
-
-ALTER TABLE ONLY public.library_intent_dispositions
-    ADD CONSTRAINT library_intent_dispositions_media_file_id_expected_row_vers_key UNIQUE (media_file_id, expected_row_version);
-
-ALTER TABLE ONLY public.library_intent_dispositions
-    ADD CONSTRAINT library_intent_dispositions_pkey PRIMARY KEY (id);
 
 ALTER TABLE ONLY public.library_missing
     ADD CONSTRAINT library_missing_pkey PRIMARY KEY (media_file_id);
@@ -1049,8 +923,23 @@ ALTER TABLE ONLY public.organizer_sync_requests
 ALTER TABLE ONLY public.organizer_sync_requests
     ADD CONSTRAINT organizer_sync_requests_sync_run_id_key UNIQUE (sync_run_id);
 
+ALTER TABLE ONLY public.master_key_check
+    ADD CONSTRAINT master_key_check_pkey PRIMARY KEY (singleton);
+
+ALTER TABLE ONLY public.organizer_alerts
+    ADD CONSTRAINT organizer_alerts_pkey PRIMARY KEY (execution_id);
+
+ALTER TABLE ONLY public.organizer_checks
+    ADD CONSTRAINT organizer_checks_pkey PRIMARY KEY (rule_id);
+
 ALTER TABLE ONLY public.organizer_task_claims
     ADD CONSTRAINT organizer_task_claims_pkey PRIMARY KEY (execution_id, task_id);
+
+ALTER TABLE ONLY public.output_play_keys
+    ADD CONSTRAINT output_play_keys_pkey PRIMARY KEY (alias);
+
+ALTER TABLE ONLY public.output_play_keys
+    ADD CONSTRAINT output_play_keys_task_id_file_id_provider_key_key UNIQUE (task_id, file_id, provider_key);
 
 ALTER TABLE ONLY public.pending_deletes
     ADD CONSTRAINT pending_deletes_pkey PRIMARY KEY (id);
@@ -1066,12 +955,6 @@ ALTER TABLE ONLY public.proxy_grants
 
 ALTER TABLE ONLY public.proxy_grants
     ADD CONSTRAINT proxy_grants_token_hash_key UNIQUE (token_hash);
-
-ALTER TABLE ONLY public.recovery_admission_audit
-    ADD CONSTRAINT recovery_admission_audit_epoch_action_key UNIQUE (epoch, action);
-
-ALTER TABLE ONLY public.recovery_admission_audit
-    ADD CONSTRAINT recovery_admission_audit_pkey PRIMARY KEY (id);
 
 ALTER TABLE ONLY public.recovery_admission
     ADD CONSTRAINT recovery_admission_pkey PRIMARY KEY (singleton);
@@ -1089,9 +972,6 @@ ALTER TABLE ONLY public.sync_runs
     ADD CONSTRAINT sync_runs_task_id_run_seq_key UNIQUE (task_id, run_seq);
 
 ALTER TABLE ONLY public.sync_tasks
-    ADD CONSTRAINT sync_tasks_account_id_remote_root_id_key UNIQUE (account_id, remote_root_id);
-
-ALTER TABLE ONLY public.sync_tasks
     ADD CONSTRAINT sync_tasks_local_root_key UNIQUE (local_root);
 
 ALTER TABLE ONLY public.sync_tasks
@@ -1099,6 +979,9 @@ ALTER TABLE ONLY public.sync_tasks
 
 ALTER TABLE ONLY public.sync_tasks
     ADD CONSTRAINT sync_tasks_pkey PRIMARY KEY (id);
+
+ALTER TABLE ONLY public.sync_tasks
+    ADD CONSTRAINT sync_tasks_source_identity UNIQUE (id, account_id, remote_root_id, remote_root_path);
 
 ALTER TABLE ONLY public.task_event_jobs
     ADD CONSTRAINT task_event_jobs_pkey PRIMARY KEY (id);
@@ -1115,10 +998,6 @@ ALTER TABLE ONLY public.task_media_servers
 ALTER TABLE ONLY public.task_prewarm
     ADD CONSTRAINT task_prewarm_pkey PRIMARY KEY (task_id);
 
-CREATE INDEX credential_recovery_authorizations_current ON public.credential_recovery_authorizations USING btree (epoch, account_id, token_version DESC);
-
-CREATE INDEX credential_recovery_preparations_account ON public.credential_recovery_preparations USING btree (account_id, id);
-
 CREATE INDEX idx_media_files_task_play_key ON public.media_files USING btree (task_id, play_key) WHERE (play_key IS NOT NULL);
 
 CREATE INDEX idx_media_files_task_sha1_size ON public.media_files USING btree (task_id, sha1, size_bytes) WHERE (sha1 IS NOT NULL);
@@ -1130,8 +1009,6 @@ CREATE INDEX idx_media_resolve_active ON public.media_files USING btree (driver_
 CREATE INDEX library_clients_task_idx ON public.library_clients USING btree (task_id, id);
 
 CREATE INDEX library_coverage_rotation_idx ON public.library_coverage USING btree (next_due, task_id, directory_id);
-
-CREATE INDEX library_intent_dispositions_epoch_file ON public.library_intent_dispositions USING btree (epoch, media_file_id, expected_row_version DESC);
 
 CREATE INDEX library_observations_archive_idx ON public.library_observations USING btree (completed_at, request_id) WHERE (state = 'complete'::text);
 
@@ -1177,13 +1054,25 @@ CREATE INDEX organizer_sync_requests_due_idx ON public.organizer_sync_requests U
 
 CREATE INDEX organizer_task_claims_task_idx ON public.organizer_task_claims USING btree (task_id);
 
+CREATE INDEX organizer_execution_review ON public.organizer_executions USING btree (id) WHERE (status = ANY (ARRAY['NEEDS_REVIEW'::text, 'FAILED'::text]));
+
+CREATE INDEX organizer_library_review ON public.library_requests USING btree (organizer_request_id) WHERE ((source = 'organizer'::text) AND (status = ANY (ARRAY['failed'::text, 'needs_review'::text])));
+
+CREATE INDEX organizer_sync_review ON public.organizer_sync_requests USING btree (execution_id) WHERE (status = ANY (ARRAY['NEEDS_REVIEW'::text, 'NO_MATCH'::text]));
+
 CREATE INDEX organizer_unfinished_capacity ON public.organizer_executions USING btree (id) WHERE (status <> 'COMPLETED'::text);
 
 CREATE INDEX prewarm_targets_due_idx ON public.prewarm_targets USING btree (next_attempt_at, task_id);
 
+CREATE UNIQUE INDEX sync_runs_output_once ON public.sync_runs USING btree (task_id, source_run_id) WHERE (source_run_id IS NOT NULL);
+
 CREATE INDEX sync_runs_retention_idx ON public.sync_runs USING btree (finished_at, id) WHERE (finished_at IS NOT NULL);
 
+CREATE INDEX sync_tasks_output_source ON public.sync_tasks USING btree (source_task_id) WHERE (source_task_id IS NOT NULL);
+
 CREATE INDEX sync_tasks_retired_page_idx ON public.sync_tasks USING btree (id) WHERE (retired_at IS NOT NULL);
+
+CREATE UNIQUE INDEX sync_tasks_source_root ON public.sync_tasks USING btree (account_id, remote_root_id) WHERE (source_task_id IS NULL);
 
 CREATE INDEX task_event_jobs_batch_idx ON public.task_event_jobs USING btree (task_id, pending_since, id) WHERE (pending = true);
 
@@ -1221,16 +1110,6 @@ CREATE TRIGGER media_servers_route_revision AFTER INSERT OR DELETE OR UPDATE ON 
 
 CREATE TRIGGER organizer_rules_retirement_guard BEFORE UPDATE ON public.organizer_rules FOR EACH ROW EXECUTE FUNCTION public.freeze_retired_resource();
 
-CREATE TRIGGER preserve_credential_recovery_archive_attempt BEFORE DELETE OR UPDATE ON public.credential_recovery_archive_attempts FOR EACH ROW EXECUTE FUNCTION public.preserve_credential_recovery_disposition();
-
-CREATE TRIGGER preserve_credential_recovery_authorization BEFORE DELETE OR UPDATE ON public.credential_recovery_authorizations FOR EACH ROW EXECUTE FUNCTION public.preserve_credential_recovery_authorization();
-
-CREATE TRIGGER preserve_credential_recovery_completion BEFORE DELETE OR UPDATE ON public.credential_recovery_completions FOR EACH ROW EXECUTE FUNCTION public.preserve_credential_recovery_disposition();
-
-CREATE TRIGGER preserve_credential_recovery_preparation BEFORE DELETE OR UPDATE ON public.credential_recovery_preparations FOR EACH ROW EXECUTE FUNCTION public.preserve_credential_recovery_disposition();
-
-CREATE TRIGGER preserve_library_intent_disposition BEFORE DELETE OR UPDATE ON public.library_intent_dispositions FOR EACH ROW EXECUTE FUNCTION public.preserve_library_intent_disposition();
-
 CREATE TRIGGER sync_run_retirement_guard BEFORE INSERT ON public.sync_runs FOR EACH ROW EXECUTE FUNCTION public.guard_retired_task_admission();
 
 CREATE TRIGGER sync_runs_event_totals AFTER INSERT OR UPDATE OF stats, status ON public.sync_runs FOR EACH ROW EXECUTE FUNCTION public.vane_record_event_totals();
@@ -1256,24 +1135,6 @@ ALTER TABLE ONLY public.account_quota_states
 
 ALTER TABLE ONLY public.cloud_dirs
     ADD CONSTRAINT cloud_dirs_task_id_fkey FOREIGN KEY (task_id) REFERENCES public.sync_tasks(id) ON DELETE CASCADE;
-
-ALTER TABLE ONLY public.credential_recovery_archive_attempts
-    ADD CONSTRAINT credential_recovery_archive_a_epoch_account_id_auth_sessio_fkey FOREIGN KEY (epoch, account_id, auth_session_id) REFERENCES public.credential_recovery_authorizations(epoch, account_id, auth_session_id) ON DELETE RESTRICT;
-
-ALTER TABLE ONLY public.credential_recovery_archive_attempts
-    ADD CONSTRAINT credential_recovery_archive_atte_preparation_id_account_id_fkey FOREIGN KEY (preparation_id, account_id) REFERENCES public.credential_recovery_preparations(id, account_id) ON DELETE RESTRICT;
-
-ALTER TABLE ONLY public.credential_recovery_completions
-    ADD CONSTRAINT credential_recovery_completio_epoch_account_id_auth_sessio_fkey FOREIGN KEY (epoch, account_id, auth_session_id) REFERENCES public.credential_recovery_authorizations(epoch, account_id, auth_session_id) ON DELETE RESTRICT;
-
-ALTER TABLE ONLY public.credential_recovery_completions
-    ADD CONSTRAINT credential_recovery_completio_final_attempt_id_preparation_fkey FOREIGN KEY (final_attempt_id, preparation_id) REFERENCES public.credential_recovery_archive_attempts(id, preparation_id) ON DELETE RESTRICT;
-
-ALTER TABLE ONLY public.credential_recovery_completions
-    ADD CONSTRAINT credential_recovery_completions_preparation_id_account_id_fkey FOREIGN KEY (preparation_id, account_id) REFERENCES public.credential_recovery_preparations(id, account_id) ON DELETE RESTRICT;
-
-ALTER TABLE ONLY public.credential_recovery_preparations
-    ADD CONSTRAINT credential_recovery_preparati_epoch_account_id_auth_sessio_fkey FOREIGN KEY (epoch, account_id, auth_session_id) REFERENCES public.credential_recovery_authorizations(epoch, account_id, auth_session_id) ON DELETE RESTRICT;
 
 ALTER TABLE ONLY public.library_cleanup_observations
     ADD CONSTRAINT library_cleanup_observations_run_id_fkey FOREIGN KEY (run_id) REFERENCES public.sync_runs(id) ON DELETE CASCADE;
@@ -1374,8 +1235,17 @@ ALTER TABLE ONLY public.organizer_sync_requests
 ALTER TABLE ONLY public.organizer_task_claims
     ADD CONSTRAINT organizer_task_claims_execution_id_fkey FOREIGN KEY (execution_id) REFERENCES public.organizer_executions(id) ON DELETE RESTRICT;
 
+ALTER TABLE ONLY public.organizer_alerts
+    ADD CONSTRAINT organizer_alerts_execution_id_fkey FOREIGN KEY (execution_id) REFERENCES public.organizer_executions(id) ON DELETE CASCADE;
+
+ALTER TABLE ONLY public.organizer_checks
+    ADD CONSTRAINT organizer_checks_rule_id_fkey FOREIGN KEY (rule_id) REFERENCES public.organizer_rules(id) ON DELETE CASCADE;
+
 ALTER TABLE ONLY public.organizer_task_claims
     ADD CONSTRAINT organizer_task_claims_task_id_fkey FOREIGN KEY (task_id) REFERENCES public.sync_tasks(id) ON DELETE RESTRICT;
+
+ALTER TABLE ONLY public.output_play_keys
+    ADD CONSTRAINT output_play_keys_task_id_fkey FOREIGN KEY (task_id) REFERENCES public.sync_tasks(id) ON DELETE CASCADE;
 
 ALTER TABLE ONLY public.pending_deletes
     ADD CONSTRAINT pending_deletes_media_file_id_fkey FOREIGN KEY (media_file_id) REFERENCES public.media_files(id) ON DELETE CASCADE;
@@ -1410,6 +1280,9 @@ ALTER TABLE ONLY public.sync_runs
 ALTER TABLE ONLY public.sync_tasks
     ADD CONSTRAINT sync_tasks_account_id_fkey FOREIGN KEY (account_id) REFERENCES public.accounts(id) ON DELETE RESTRICT;
 
+ALTER TABLE ONLY public.sync_tasks
+    ADD CONSTRAINT sync_tasks_source_fk FOREIGN KEY (source_task_id, account_id, remote_root_id, remote_root_path) REFERENCES public.sync_tasks(id, account_id, remote_root_id, remote_root_path);
+
 ALTER TABLE ONLY public.task_event_jobs
     ADD CONSTRAINT task_event_jobs_last_run_id_fkey FOREIGN KEY (last_run_id) REFERENCES public.sync_runs(id) ON DELETE SET NULL;
 
@@ -1430,5 +1303,20 @@ ALTER TABLE ONLY public.task_media_servers
 
 ALTER TABLE ONLY public.task_prewarm
     ADD CONSTRAINT task_prewarm_task_id_fkey FOREIGN KEY (task_id) REFERENCES public.sync_tasks(id) ON DELETE CASCADE;
+
+CREATE VIEW public.organizer_alert_conditions AS
+    SELECT e.id AS execution_id FROM public.organizer_executions e
+    JOIN (
+        SELECT id FROM public.organizer_executions WHERE status IN ('NEEDS_REVIEW','FAILED')
+        UNION
+        SELECT execution_id FROM public.organizer_sync_requests WHERE status IN ('NEEDS_REVIEW','NO_MATCH')
+        UNION
+        SELECT q.execution_id FROM public.library_requests l
+        JOIN public.organizer_sync_requests q ON q.id=l.organizer_request_id
+        WHERE l.source='organizer' AND l.status IN ('failed','needs_review')
+    ) issues ON issues.id=e.id
+    WHERE e.environment='OPEN115' AND NOT EXISTS (
+        SELECT 1 FROM public.organizer_execution_dispositions d WHERE d.execution_id=e.id
+    );
 
 INSERT INTO public.route_config_state (singleton, revision) VALUES (TRUE, 1);

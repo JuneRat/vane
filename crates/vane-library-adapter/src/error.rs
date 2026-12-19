@@ -7,8 +7,6 @@ use vane_drivers::DriverError;
 /// Everything the sync engine can fail with.
 #[derive(Debug, thiserror::Error)]
 pub enum AdapterError {
-    #[error("local intent recovery: {0}")]
-    IntentRecovery(#[from] vane_library::intent_recovery::Error),
     #[error("managed file changed during effect: {0}")]
     FileChanged(vane_core::ids::MediaFileId),
     #[error("library domain: {0}")]

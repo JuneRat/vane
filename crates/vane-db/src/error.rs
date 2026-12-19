@@ -14,10 +14,6 @@ pub enum DbError {
     #[error("master key check failed, verify that the database and /data snapshot belong together")]
     MasterKeyMismatch,
     #[error(transparent)]
-    CredentialJournal(#[from] vane_cloud::recovery_journal::Error),
-    #[error(transparent)]
-    CredentialRecovery(#[from] vane_cloud::recovery_authorization::AuthorizationError),
-    #[error(transparent)]
     Credential(#[from] vane_cloud::credentials::CredentialError),
     #[error(transparent)]
     CredentialSnapshot(#[from] vane_cloud::credentials::CredentialStoreError),

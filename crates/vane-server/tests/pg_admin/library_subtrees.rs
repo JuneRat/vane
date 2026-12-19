@@ -543,7 +543,7 @@ async fn vanished_subtree_publication_fence_rejects_changed_admission_after_prob
                 "cancel"=>{repo::cancel(&pool,id).await.unwrap();}
                 "account"=>{sqlx::query("UPDATE accounts SET status='DISABLED' WHERE id=(SELECT account_id FROM sync_tasks WHERE id=$1)").bind(task.as_uuid()).execute(&pool).await.unwrap();}
                 "binding"=>{sqlx::query("UPDATE sync_tasks SET remote_root_path='/changed' WHERE id=$1").bind(task.as_uuid()).execute(&pool).await.unwrap();}
-                _=>{sqlx::query("INSERT INTO recovery_admission(singleton,epoch,held) VALUES(true,$1,true)").bind(Uuid::now_v7()).execute(&pool).await.unwrap();}
+                _=>{sqlx::query("INSERT INTO recovery_admission(singleton,held) VALUES(true,true)").execute(&pool).await.unwrap();}
             }
             assert_eq!(store.record(&probe,Fact::Present).await,Err(vane_library::Error::Changed));
             assert!(store.finish().await.is_err());
@@ -556,32 +556,97 @@ async fn vanished_subtree_publication_fence_rejects_changed_admission_after_prob
 #[tokio::test]
 #[ignore]
 async fn vanished_subtree_recovery_rechecks_header_and_resets_only_derived_eligibility() {
-    event_cases::with_event_database(|pool|async move {
-        let (fx,task,token,_)=setup(&pool).await;initial(&fx,&token).await;missing(&fx,4);let id=disappear(&fx,task).await;
-        let facts:serde_json::Value=sqlx::query_scalar("SELECT jsonb_agg(to_jsonb(m) ORDER BY object_id) FROM library_subtree_members m").fetch_one(&pool).await.unwrap();
-        let account:Uuid=sqlx::query_scalar("SELECT account_id FROM sync_tasks WHERE id=$1").bind(task.as_uuid()).fetch_one(&pool).await.unwrap();
-        let account=vane_core::ids::AccountId::from_uuid(account);
-        let version=vane_db::repos::accounts::get(&pool,account).await.unwrap().unwrap().token_version;
-        assert!(vane_db::repos::account_auth::bind_identity(&pool,account,version,"12345").await.unwrap());
-        *fx.storage.probe_identity.lock().unwrap()=Some("12345".into());
-        let Fixture{app:old,storage,env,_dir:dir,..}=fx;let open115=old.open115.clone();old.shutdown(Duration::from_secs(1)).await;drop(old);
-        assert!(until(||async{vane_db::repos::recovery::prepare(&pool).await.is_ok()},Duration::from_secs(3)).await);
-        let app=bootstrap_app_with_services(env,open115,storage,None,None).await;suspend_for_test(&app).await;
-        let (status,view)=admin_call(app.clone(),"POST","/api/v1/recovery/review",Some(TOKEN),None).await;assert_eq!(status,200);assert_eq!(view["ready"],true,"{view}");
-        sqlx::query("UPDATE library_subtree_reviews SET issue='changed_header' WHERE request_id=$1").bind(id).execute(&pool).await.unwrap();
-        let confirmation=serde_json::json!({"epoch":view["epoch"],"evidence_hash":view["evidence_hash"],"acknowledge_current_state":true});
-        assert_eq!(admin_call(app.clone(),"POST","/api/v1/recovery/admit",Some(TOKEN),Some(confirmation)).await.0,409);
-        let (_,view)=admin_call(app.clone(),"POST","/api/v1/recovery/review",Some(TOKEN),None).await;
-        let confirmation=serde_json::json!({"epoch":view["epoch"],"evidence_hash":view["evidence_hash"],"acknowledge_current_state":true});
-        assert_eq!(admin_call(app.clone(),"POST","/api/v1/recovery/admit",Some(TOKEN),Some(confirmation)).await.0,204);
-        assert_eq!(sqlx::query_scalar::<_,String>("SELECT state FROM library_subtree_reviews WHERE request_id=$1").bind(id).fetch_one(&pool).await.unwrap(),"gap");
-        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM library_missing").fetch_one(&pool).await.unwrap(),0);
-        assert_eq!(sqlx::query_scalar::<_,serde_json::Value>("SELECT jsonb_agg(to_jsonb(m) ORDER BY object_id) FROM library_subtree_members m").fetch_one(&pool).await.unwrap(),facts);
-        assert_eq!(library_subtrees::verify_restore(&pool).await.unwrap(),1);
-        let evidence:serde_json::Value=sqlx::query_scalar("SELECT evidence FROM recovery_admission_audit WHERE action='admitted'").fetch_one(&pool).await.unwrap();assert_eq!(evidence["reset_subtree_reviews"],1);
+    event_cases::with_event_database(|pool| async move {
+        let (fx, task, token, _) = setup(&pool).await;
+        initial(&fx, &token).await;
+        missing(&fx, 4);
+        let id = disappear(&fx, task).await;
+        let facts: serde_json::Value = sqlx::query_scalar(
+            "SELECT jsonb_agg(to_jsonb(m) ORDER BY object_id) FROM library_subtree_members m",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let account: Uuid = sqlx::query_scalar("SELECT account_id FROM sync_tasks WHERE id=$1")
+            .bind(task.as_uuid())
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let account = vane_core::ids::AccountId::from_uuid(account);
+        let version = vane_db::repos::accounts::get(&pool, account)
+            .await
+            .unwrap()
+            .unwrap()
+            .token_version;
+        assert!(
+            vane_db::repos::account_auth::bind_identity(&pool, account, version, "12345")
+                .await
+                .unwrap()
+        );
+        *fx.storage.probe_identity.lock().unwrap() = Some("12345".into());
+        let Fixture {
+            app: old,
+            storage,
+            env,
+            _dir: dir,
+            ..
+        } = fx;
+        let open115 = old.open115.clone();
+        old.shutdown(Duration::from_secs(1)).await;
+        drop(old);
+        assert!(
+            until(
+                || async { vane_db::repos::recovery::prepare(&pool).await.is_ok() },
+                Duration::from_secs(3)
+            )
+            .await
+        );
+        let app = bootstrap_app_with_services(env, open115, storage, None, None).await;
+        suspend_for_test(&app).await;
+        let confirmation = serde_json::json!({"acknowledge_current_state":true});
+        assert_eq!(
+            admin_call(
+                app.clone(),
+                "POST",
+                "/api/v1/recovery/admit",
+                Some(TOKEN),
+                Some(confirmation)
+            )
+            .await
+            .0,
+            204
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, String>(
+                "SELECT state FROM library_subtree_reviews WHERE request_id=$1"
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            "gap"
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM library_missing")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, serde_json::Value>(
+                "SELECT jsonb_agg(to_jsonb(m) ORDER BY object_id) FROM library_subtree_members m"
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+            facts
+        );
+        assert_eq!(library_subtrees::verify_restore(&pool).await.unwrap(), 1);
         assert!(dir.path().join("library/Movie/Movie.strm").exists());
         app.shutdown(Duration::from_secs(1)).await;
-    }).await;
+    })
+    .await;
 }
 
 #[tokio::test]
