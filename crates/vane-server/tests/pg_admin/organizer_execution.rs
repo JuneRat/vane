@@ -1376,6 +1376,12 @@ async fn organizer_move_to_trash_dir_executes_archive_and_moves_source_folder_to
     event_cases::with_event_database(|pool| async move {
         let (fx, wire) = fixture_with(&pool, |w| Box::pin(mount_instant_flow(w))).await;
         let account = fx.insert_account("trash-exec").await;
+        sqlx::query("UPDATE accounts SET quota_config=quota_config || $2 WHERE id=$1")
+            .bind(account.as_uuid())
+            .bind(json!({"list_qps":100.0,"qpm":1000,"qph":10000}))
+            .execute(&fx.app.pool)
+            .await
+            .unwrap();
         *fx.storage.ancestors.lock().unwrap() = Some(vec![
             (
                 "10".into(),

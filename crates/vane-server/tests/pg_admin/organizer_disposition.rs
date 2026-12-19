@@ -191,8 +191,13 @@ async fn disposition_allows_abandoning_inflight_and_rejects_completed_execution(
                 .unwrap()
         );
         assert!(dispositions::get(&pool, id).await.unwrap().is_some());
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
 
-        // A completed execution cannot be abandoned.
+    // A completed execution cannot be abandoned.
+    event_cases::with_event_database(|pool| async move {
+        let fx = fixture(&pool).await;
         let (_, _, preview2, hash2, selected2) = setup(&fx).await;
         enable_live(&fx, true).await;
         let mut stored2 =
