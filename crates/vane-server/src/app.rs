@@ -2,7 +2,7 @@
 //! routing-table assembly, the run registry and graceful shutdown.
 //!
 //! Bootstrap: static config → master key (warnings logged, never the key) →
-//! pool + migrations + `assert_server_capabilities` (PG 18 / `uuidv7()`) →
+//! pool + migrations + `assert_server_capabilities` (PG 15+) →
 //! `vane_library_adapter::reconcile_startup` → drivers → rate limiters → engine,
 //! resolver and proxy state → routing table from the database.
 //!

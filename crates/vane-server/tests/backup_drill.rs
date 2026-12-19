@@ -320,9 +320,9 @@ fn seed_policies(project: &Project, key: &MasterKey) {
     let encrypted = vane_server::operator::encode_notification(id, &policy, key).unwrap();
     assert!(!encrypted.contains("PRIVATE"));
     project.sql(&format!("INSERT INTO application_settings(id,key,value) VALUES ('{id}','notifications','{encrypted}'),
-        (uuidv7(),'playback_rules','[{{\"action\":\"origin\",\"clients\":[\"legacy\"]}}]'),
-        (uuidv7(),'direct_link_rewrites','[{{\"from_host\":\"cdn.example\",\"to_base\":\"https://relay.example/115\"}}]'),
-        (uuidv7(),'retention','{{\"days\":7,\"count\":20}}')"));
+        (gen_random_uuid(),'playback_rules','[{{\"action\":\"origin\",\"clients\":[\"legacy\"]}}]'),
+        (gen_random_uuid(),'direct_link_rewrites','[{{\"from_host\":\"cdn.example\",\"to_base\":\"https://relay.example/115\"}}]'),
+        (gen_random_uuid(),'retention','{{\"days\":7,\"count\":20}}')"));
 }
 
 #[test]

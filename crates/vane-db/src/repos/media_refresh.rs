@@ -28,8 +28,9 @@ pub async fn enqueue_on(conn: &mut PgConnection, task: TaskId, generation: Uuid)
 /// newer than the last accepted/unknown dispatch need a new refresh; a failed
 /// receipt cannot cause the already sent POST to be replayed.
 pub async fn enqueue_waiting(pool: &PgPool, task: TaskId) -> Result<()> {
+    let generation = Uuid::now_v7();
     sqlx::query("INSERT INTO media_refresh_intents AS q (task_id,media_server_id,generation,due_at)
-        SELECT b.task_id,b.media_server_id,uuidv7(),NOW()
+        SELECT b.task_id,b.media_server_id,$2,NOW()
         FROM task_media_servers b JOIN sync_tasks t ON t.id=b.task_id
         JOIN media_servers s ON s.id=b.media_server_id
         LEFT JOIN media_refresh_intents old ON old.task_id=b.task_id AND old.media_server_id=b.media_server_id
@@ -43,7 +44,7 @@ pub async fn enqueue_waiting(pool: &PgPool, task: TaskId) -> Result<()> {
         WHERE q.generation=q.settled_generation AND q.sending_generation IS NULL
         AND EXISTS (SELECT 1 FROM prewarm_targets p WHERE p.task_id=q.task_id AND p.media_server_id=q.media_server_id
             AND p.ready_at IS NULL AND (q.covered_before IS NULL OR p.created_at>q.covered_before))")
-        .bind(task.as_uuid()).execute(pool).await?;
+        .bind(task.as_uuid()).bind(generation).execute(pool).await?;
     Ok(())
 }
 

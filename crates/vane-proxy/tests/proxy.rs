@@ -77,7 +77,7 @@ async fn origin_policy_keeps_oracle_scope_and_uses_authenticated_user_instead_of
         assert_eq!(body(response).await, "upstream-bytes");
     }
     assert!(resolver.calls().await.is_empty());
-    assert_eq!(hits(&up, "/emby/Users/Me").await, 2);
+    assert_eq!(hits(&up, "/emby/Users/Me").await, 1);
     let usage = state.usage().rows();
     assert_eq!(usage.len(), 1);
     assert_eq!(usage[0].origins, "2");
@@ -96,6 +96,7 @@ async fn origin_policy_keeps_oracle_scope_and_uses_authenticated_user_instead_of
         .status(),
         StatusCode::FOUND
     );
+    assert_eq!(hits(&up, "/emby/Users/Me").await, 2);
 }
 
 fn oracle_json(path: &str, source: &str) -> serde_json::Value {
@@ -2022,7 +2023,7 @@ async fn oversized_valid_json_cannot_authorize_or_seed_playback_activity() {
 }
 
 #[tokio::test]
-async fn action_policy_is_fresh_for_play_and_download_even_on_warm_nodes() {
+async fn action_policy_enforces_play_and_download_matrix_and_respects_short_cache_ttl() {
     use serde_json::json;
     use vane_media::ServerKind;
     for kind in [ServerKind::Emby, ServerKind::Jellyfin] {
@@ -2046,42 +2047,52 @@ async fn action_policy_is_fresh_for_play_and_download_even_on_warm_nodes() {
             .await;
         let resolver = Arc::new(RecordingResolver::new());
         resolver.link("key1", "https://cdn.example/signed");
-        let nodes = [0, 1].map(|_| {
+        let states = [0, 1].map(|_| {
             let (_, _, mut servers) = two_servers(&up.uri(), &up.uri());
             servers[0].kind = kind;
-            state(config(), servers, resolver.clone()).proxy_router(8097)
+            state(config(), servers, resolver.clone())
         });
+        let nodes = states.each_ref().map(|s| s.proxy_router(8097));
         let download = "/Items/42/Download?UserId=administrator";
         let mut successful = 0;
-        for (policy, play_status, download_status) in [
+        for (policy, play_status, download_status, cacheable) in [
             (
                 json!({"IsDisabled":false,"EnableMediaPlayback":false,"EnableContentDownloading":true}),
                 403,
                 302,
+                true,
             ),
             (
                 json!({"IsDisabled":false,"EnableMediaPlayback":true,"EnableContentDownloading":false}),
                 302,
                 403,
+                true,
             ),
             (
                 json!({"IsDisabled":false,"EnableMediaPlayback":true,"EnableContentDownloading":true}),
                 302,
                 302,
+                true,
             ),
             (
                 json!({"IsDisabled":true,"EnableMediaPlayback":true,"EnableContentDownloading":true}),
                 403,
                 403,
+                false,
             ),
-            (json!({"IsDisabled":false}), 403, 403),
-            (json!(null), 403, 403),
+            (json!({"IsDisabled":false}), 403, 403, false),
+            (json!(null), 403, 403, false),
             (
                 json!({"IsDisabled":false,"EnableMediaPlayback":"true"}),
                 502,
                 502,
+                false,
             ),
         ] {
+            for s in &states {
+                s.set_config(config());
+            }
+            let expected_hits = if cacheable { 2 } else { 8 };
             Mock::given(method("GET"))
                 .and(path(user))
                 .and(header("X-Emby-Token", GOOD))
@@ -2089,9 +2100,10 @@ async fn action_policy_is_fresh_for_play_and_download_even_on_warm_nodes() {
                     ResponseTemplate::new(200)
                         .set_body_json(json!({"Id":"client","Policy":policy})),
                 )
-                .up_to_n_times(8)
+                .up_to_n_times(expected_hits)
                 .mount(&up)
                 .await;
+            let before_user_hits = hits(&up, user).await;
             for app in &nodes {
                 for (url, expected) in [(DEFAULT_STREAM, play_status), (download, download_status)]
                 {
@@ -2109,9 +2121,12 @@ async fn action_policy_is_fresh_for_play_and_download_even_on_warm_nodes() {
                     }
                 }
             }
+            assert_eq!(
+                hits(&up, user).await - before_user_hits,
+                expected_hits as usize,
+                "active policies hit cache once per node; disabled/invalid policies are never cached"
+            );
         }
-        assert_eq!(hits(&up, item).await, 2);
-        assert_eq!(hits(&up, user).await, 56);
         for sent in up
             .received_requests()
             .await
@@ -2127,13 +2142,68 @@ async fn action_policy_is_fresh_for_play_and_download_even_on_warm_nodes() {
 }
 
 #[tokio::test]
+async fn user_policy_cache_expires_after_ttl_and_never_caches_revocation() {
+    let up = MockServer::start().await;
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.link("key1", "https://cdn.example/signed");
+    let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+    let mut cfg = config();
+    cfg.auth_ttl = Duration::from_millis(80);
+    let app = state(cfg, servers, resolver.clone()).proxy_router(8097);
+    Mock::given(path("/emby/Items"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(oracle_json("/media/movies/Movie.strm", MANAGED)),
+        )
+        .mount(&up)
+        .await;
+    Mock::given(path("/emby/Users/Me"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "Id": "client",
+            "Policy": {"IsDisabled": false, "EnableMediaPlayback": true, "EnableContentDownloading": false}
+        })))
+        .up_to_n_times(1)
+        .mount(&up)
+        .await;
+    Mock::given(path("/emby/Users/Me"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&up)
+        .await;
+    // Repeated Play and Download within TTL reuse the cached /Users/Me result.
+    assert_eq!(
+        play_status(&app, DEFAULT_STREAM, GOOD).await,
+        StatusCode::FOUND
+    );
+    assert_eq!(
+        play_status(&app, DEFAULT_STREAM, GOOD).await,
+        StatusCode::FOUND
+    );
+    assert_eq!(
+        play_status(&app, "/Items/42/Download", GOOD).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(hits(&up, "/emby/Users/Me").await, 1);
+    // After TTL expires, upstream revocation takes effect immediately.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        play_status(&app, DEFAULT_STREAM, GOOD).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(hits(&up, "/emby/Users/Me").await, 2);
+}
+
+#[tokio::test]
 async fn slow_action_success_cannot_issue_a_link_after_newer_refusal() {
     for during_resolution in [false, true] {
         let up = MockServer::start().await;
         let resolver = Arc::new(RecordingResolver::new());
         resolver.link("key1", "https://cdn.example/old");
         let (_, _, servers) = two_servers(&up.uri(), &up.uri());
-        let app = state(config(), servers, resolver.clone()).proxy_router(8097);
+        let mut cfg = config();
+        if during_resolution {
+            cfg.auth_ttl = Duration::from_millis(40);
+        }
+        let app = state(cfg, servers, resolver.clone()).proxy_router(8097);
         Mock::given(path("/emby/Items"))
             .respond_with(
                 ResponseTemplate::new(200)
@@ -2159,6 +2229,9 @@ async fn slow_action_success_cannot_issue_a_link_after_newer_refusal() {
         })
         .await
         .unwrap();
+        if during_resolution {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
         assert_eq!(
             play_status(&app, DEFAULT_STREAM, GOOD).await,
             StatusCode::FORBIDDEN

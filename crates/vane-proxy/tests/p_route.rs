@@ -479,3 +479,74 @@ async fn configured_resolver_changes_between_shared_and_strict_without_rebuildin
         StatusCode::FOUND
     );
 }
+
+#[tokio::test]
+async fn strict_resolver_auto_matches_single_zero_config_server_and_stays_fail_closed_otherwise() {
+    use vane_core::config::ResolverIsolationMode;
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.link("scoped", "https://cdn/x");
+    let a = TaskId::generate();
+    let b = TaskId::generate();
+    let mut cfg = config();
+    cfg.resolver_isolation_mode = ResolverIsolationMode::Strict;
+
+    // 1 enabled server with neither resolver_host nor resolver_allow_cidrs -> auto-match.
+    let single = state(
+        cfg.clone(),
+        vec![isolated_server(1, None, &[], vec![a])],
+        resolver.clone(),
+    );
+    let res = single
+        .p_router(PRouteScope::Configured)
+        .oneshot(isolation_request(None, "192.168.1.50"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FOUND);
+    assert_eq!(
+        resolver.calls().await.last().unwrap().allowed,
+        Some(HashSet::from([a]))
+    );
+
+    // 1 server WITH explicit CIDR -> non-matching IP still fails closed.
+    let cidr_only = state(
+        cfg.clone(),
+        vec![isolated_server(1, None, &["10.0.0.0/24"], vec![a])],
+        resolver.clone(),
+    );
+    assert_eq!(
+        cidr_only
+            .p_router(PRouteScope::Configured)
+            .oneshot(isolation_request(None, "10.0.0.9"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FOUND
+    );
+    assert_eq!(
+        cidr_only
+            .p_router(PRouteScope::Configured)
+            .oneshot(isolation_request(None, "192.168.1.50"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // 2 zero-config servers -> fail-closed (requires explicit Host or CIDR).
+    let two = state(
+        cfg,
+        vec![
+            isolated_server(1, None, &[], vec![a]),
+            isolated_server(2, None, &[], vec![b]),
+        ],
+        resolver.clone(),
+    );
+    assert_eq!(
+        two.p_router(PRouteScope::Configured)
+            .oneshot(isolation_request(None, "192.168.1.50"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}

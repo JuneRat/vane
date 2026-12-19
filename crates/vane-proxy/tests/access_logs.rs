@@ -453,6 +453,28 @@ async fn internal_resolve_scopes_and_rejections_have_safe_context() {
     let mut cfg = config();
     cfg.resolver_isolation_mode = vane_core::config::ResolverIsolationMode::Strict;
     state.set_config(cfg);
+    // Single zero-config media server auto-matches under Strict without manual CIDR/Host rules.
+    let (response, log) = capture(
+        state.p_router(PRouteScope::Configured),
+        req(Method::GET, &uri),
+        "info",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_event(
+        &log,
+        &[
+            "listener=\"internal\"",
+            "reason=\"internal_resolve\"",
+            "action=\"redirect\"",
+            &format!("server_id={id}"),
+            &format!("task_id={task}"),
+        ],
+    );
+    // Adding an explicit resolver_host makes Strict fail-closed for non-matching requests.
+    let mut restricted = (*state.servers().servers()[0]).clone();
+    restricted.resolver_host = Some("isolated.internal".into());
+    state.set_servers(vane_proxy::ServerTable::new(vec![restricted]));
     let (_, log) = capture(
         state.p_router(PRouteScope::Configured),
         req(Method::GET, &uri),
@@ -467,7 +489,7 @@ async fn internal_resolve_scopes_and_rejections_have_safe_context() {
             "server_id=unknown",
         ],
     );
-    assert_eq!(resolver.calls().await.len(), 2);
+    assert_eq!(resolver.calls().await.len(), 3);
 }
 
 #[tokio::test]

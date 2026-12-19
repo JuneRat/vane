@@ -926,7 +926,7 @@ async fn prewarm_rechecks_configuration_after_waiting_for_read_or_probe_admissio
                         sqlx::query("UPDATE media_files SET local_rel_path='B.strm',row_version=row_version+1 WHERE task_id=$1 AND file_category='VIDEO'")
                             .bind(task.as_uuid()).execute(&pool).await.unwrap();
                         if change=="replacement" {
-                            sqlx::query("INSERT INTO media_files(id,task_id,account_id,driver_kind,file_id,play_key,file_category,remote_rel_path,local_rel_path,size_bytes,status,row_version,last_seen_at) SELECT uuidv7(),task_id,account_id,driver_kind,'7002',play_key,file_category,'C.mkv','A.strm',size_bytes,status,1,last_seen_at FROM media_files WHERE task_id=$1 AND file_category='VIDEO'")
+                            sqlx::query("INSERT INTO media_files(id,task_id,account_id,driver_kind,file_id,play_key,file_category,remote_rel_path,local_rel_path,size_bytes,status,row_version,last_seen_at) SELECT gen_random_uuid(),task_id,account_id,driver_kind,'7002',play_key,file_category,'C.mkv','A.strm',size_bytes,status,1,last_seen_at FROM media_files WHERE task_id=$1 AND file_category='VIDEO'")
                                 .bind(task.as_uuid()).execute(&pool).await.unwrap();
                         }
                     }

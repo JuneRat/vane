@@ -656,15 +656,27 @@ async fn intercept(
         .get::<Arc<crate::ProxySnapshot>>()
         .map(|snapshot| snapshot.cfg.clone())
         .unwrap_or_else(|| state.cfg());
-    // Visibility and source selection are shared. A link requires a fresh,
-    // action-specific policy under this client's token, even for a warm item.
+    // Visibility and source selection are cached per item. Action policy uses
+    // a short-TTL per-token `/Users/Me` cache (capped at 30s) so repeated
+    // Range/seek requests avoid redundant upstream round-trips while keeping
+    // revocation bounded and refusal ordering strict.
     let action = if is_download {
         MediaAction::Download
     } else {
         MediaAction::Play
     };
+    let user_policy_ttl = cfg.auth_ttl.min(std::time::Duration::from_secs(30));
     let before = slot.lock().await.refusals(action);
-    let user = match authenticated_user(&state, server, &token_header, action).await {
+    let user = match authenticated_user(
+        &state,
+        server,
+        &token,
+        &token_header,
+        action,
+        user_policy_ttl,
+    )
+    .await
+    {
         Ok(user) => user,
         Err(response) => {
             slot.lock().await.refuse(action);
@@ -790,12 +802,31 @@ fn client_name(parts: &Parts) -> String {
 }
 
 /// Query the token's real identity; request UserId parameters never select a user's rule.
+/// Active user policies are cached briefly per `(route_namespace, server, token)` to avoid
+/// hammering upstream `/Users/Me` on every Range/seek request.
 async fn authenticated_user(
     state: &SharedState,
     server: &Arc<MediaServerRoute>,
+    token: &vane_core::secret::SecretString,
     token_header: &HeaderValue,
     action: MediaAction,
+    ttl: std::time::Duration,
 ) -> Result<String, Box<Response>> {
+    let user_key = crate::auth::UserPolicyKey::for_route(server, token);
+    let user_slot = state
+        .user_policy_cache
+        .get_with(user_key.clone(), async { Arc::default() })
+        .await;
+    if let Some(cached) = user_slot.lock().await.current(ttl) {
+        if !cached.permits(action) {
+            return Err(Box::new(plain(
+                StatusCode::FORBIDDEN,
+                "media action not authorized",
+            )));
+        }
+        return Ok(cached.id.clone());
+    }
+    let ticket = user_slot.lock().await.begin();
     let mut headers = HeaderMap::new();
     headers.insert(
         HeaderName::from_static("x-emby-token"),
@@ -824,6 +855,7 @@ async fn authenticated_user(
         return Err(failure());
     };
     if matches!(status.as_u16(), 401 | 403 | 404) {
+        user_slot.lock().await.apply(ticket, None);
         return Err(Box::new(plain(status, "user policy unavailable")));
     }
     if status != StatusCode::OK {
@@ -832,6 +864,19 @@ async fn authenticated_user(
     let user: CurrentUser = serde_json::from_slice(&bytes).map_err(|_| failure())?;
     if user.id.trim().is_empty() || user.id.len() > 256 || user.id.chars().any(char::is_control) {
         return Err(failure());
+    }
+    let cache_entry = user.cacheable().then(|| Arc::new(user.clone()));
+    let applied = state
+        .user_policy_cache
+        .get(&user_key)
+        .await
+        .is_some_and(|entry| Arc::ptr_eq(&entry, &user_slot))
+        && user_slot.lock().await.apply(ticket, cache_entry);
+    if !applied {
+        return Err(Box::new(plain(
+            StatusCode::FORBIDDEN,
+            "superseded permission lookup",
+        )));
     }
     if !user.permits(action) {
         return Err(Box::new(plain(

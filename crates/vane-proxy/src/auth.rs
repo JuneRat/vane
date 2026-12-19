@@ -93,14 +93,14 @@ pub(crate) enum MediaAction {
     Download,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub(crate) struct CurrentUser {
     pub id: String,
     policy: Option<UserPolicy>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct UserPolicy {
     is_disabled: Option<bool>,
@@ -109,6 +109,15 @@ struct UserPolicy {
 }
 
 impl CurrentUser {
+    pub fn cacheable(&self) -> bool {
+        let Some(policy) = &self.policy else {
+            return false;
+        };
+        policy.is_disabled == Some(false)
+            && (policy.enable_media_playback == Some(true)
+                || policy.enable_content_downloading == Some(true))
+    }
+
     pub fn permits(&self, action: MediaAction) -> bool {
         let Some(policy) = &self.policy else {
             return false;
@@ -118,6 +127,58 @@ impl CurrentUser {
                 MediaAction::Play => policy.enable_media_playback == Some(true),
                 MediaAction::Download => policy.enable_content_downloading == Some(true),
             }
+    }
+}
+
+/// Per-token user policy cache key: `(routing_namespace, media_server_id, blake3(token)[..16])`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct UserPolicyKey {
+    pub routing: [u8; 32],
+    pub server: MediaServerId,
+    pub token_hash: [u8; 16],
+}
+
+impl UserPolicyKey {
+    pub fn for_route(server: &crate::MediaServerRoute, token: &SecretString) -> Self {
+        Self {
+            routing: server.cache_namespace(),
+            server: server.id,
+            token_hash: blake3::hash(token.expose().as_bytes()).as_bytes()[..16]
+                .try_into()
+                .unwrap_or([0; 16]),
+        }
+    }
+}
+
+/// Short-TTL cache entry for `/Users/Me` identity and action permissions.
+/// Uses monotonic tickets so a slow older success cannot overwrite a newer refusal.
+#[derive(Default)]
+pub(crate) struct UserPolicySlot {
+    issued: u64,
+    applied: u64,
+    user: Option<(Instant, Arc<CurrentUser>)>,
+}
+
+impl UserPolicySlot {
+    pub fn current(&self, ttl: Duration) -> Option<Arc<CurrentUser>> {
+        self.user
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < ttl)
+            .map(|(_, user)| Arc::clone(user))
+    }
+
+    pub fn begin(&mut self) -> u64 {
+        self.issued += 1;
+        self.issued
+    }
+
+    pub fn apply(&mut self, ticket: u64, user: Option<Arc<CurrentUser>>) -> bool {
+        if ticket <= self.applied {
+            return false;
+        }
+        self.applied = ticket;
+        self.user = user.map(|u| (Instant::now(), u));
+        true
     }
 }
 

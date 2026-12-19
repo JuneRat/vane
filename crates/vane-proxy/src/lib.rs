@@ -104,6 +104,8 @@ pub struct ProxyState {
     upstream: upstream::UpstreamClient,
     /// Per-user permission and sources from the same item lookup.
     auth_cache: Cache<auth::AuthKey, Arc<tokio::sync::Mutex<auth::Authorization>>>,
+    /// Short-TTL per-token `/Users/Me` identity & action permission cache.
+    user_policy_cache: Cache<auth::UserPolicyKey, Arc<tokio::sync::Mutex<auth::UserPolicySlot>>>,
     /// Shared hints affect scheduling only. Never use them for link selection.
     playback_hints: Cache<mapping::MappingKey, vane_core::ids::PlayKey>,
     /// `play_key`s recently seen in playback on `:8097`; drives the P0/P2
@@ -145,6 +147,10 @@ impl ProxyState {
             // The grant itself has a fixed TTL independent of reads.
             .time_to_idle(cfg.auth_ttl.max(std::time::Duration::from_secs(60)))
             .build();
+        let user_policy_cache = Cache::builder()
+            .max_capacity(10_000)
+            .time_to_idle(cfg.auth_ttl.max(std::time::Duration::from_secs(60)))
+            .build();
         let playback_hints = Cache::builder()
             .max_capacity(50_000)
             .time_to_live(cfg.mapping_ttl)
@@ -160,6 +166,7 @@ impl ProxyState {
             resolver,
             upstream,
             auth_cache,
+            user_policy_cache,
             playback_hints,
             playback,
             usage: usage::Usage::default(),
@@ -190,6 +197,7 @@ impl ProxyState {
             config_revision: old.config_revision,
         });
         self.auth_cache.invalidate_all();
+        self.user_policy_cache.invalidate_all();
         self.playback_hints.invalidate_all();
     }
 
@@ -223,6 +231,7 @@ impl ProxyState {
             return false;
         }
         self.auth_cache.invalidate_all();
+        self.user_policy_cache.invalidate_all();
         self.playback_hints.invalidate_all();
         self.routes_changed.send_replace(());
         true
@@ -269,6 +278,7 @@ impl ProxyState {
         }
         self.usage.retain(&servers);
         self.auth_cache.invalidate_all();
+        self.user_policy_cache.invalidate_all();
         self.playback_hints.invalidate_all();
         self.routes_changed.send_replace(());
         true

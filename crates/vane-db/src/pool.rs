@@ -69,7 +69,7 @@ pub(crate) fn lock_pool(query_pool: &PgPool, max_connections: u32) -> PgPool {
 
 /// Apply all pending migrations. Each migration runs in its own transaction
 /// (PostgreSQL supports transactional DDL), so a failed migration leaves no
-/// partial schema behind. `uuidv7()` availability is asserted by
+/// partial schema behind. Minimum PostgreSQL version is asserted by
 /// [`assert_server_capabilities`].
 pub async fn migrate(pool: &PgPool) -> Result<()> {
     // A provisioned runtime role only needs SELECT on the migration history.
@@ -168,23 +168,13 @@ async fn external_grants(pool: &PgPool, role: &str, apply: bool) -> Result<()> {
     Ok(())
 }
 
-/// Verify the server is PostgreSQL 18 and supports `uuidv7()` — used by the
+/// Verify the server is PostgreSQL 15 or newer — used by startup and the
 /// integration test-suite as a precondition.
 pub async fn assert_server_capabilities(pool: &PgPool) -> Result<(i32, i32)> {
     let row: (String,) = sqlx::query_as("SHOW server_version_num")
         .fetch_one(pool)
         .await?;
-    let version = server_version(&row.0)?;
-    sqlx::query_scalar::<_, uuid::Uuid>("SELECT uuidv7()")
-        .fetch_one(pool)
-        .await
-        .map_err(|err| match &err {
-            sqlx::Error::Database(db) if db.code().as_deref() == Some("42883") => {
-                DbError::UnsupportedServer
-            }
-            _ => err.into(),
-        })?;
-    Ok(version)
+    server_version(&row.0)
 }
 
 fn server_version(value: &str) -> Result<(i32, i32)> {
@@ -192,7 +182,7 @@ fn server_version(value: &str) -> Result<(i32, i32)> {
         .trim()
         .parse()
         .map_err(|_| DbError::UnsupportedServer)?;
-    if num < 180_000 {
+    if num < 150_000 {
         return Err(DbError::UnsupportedServer);
     }
     Ok((num / 10_000, num % 10_000))
@@ -215,7 +205,8 @@ mod tests {
     #[test]
     fn startup_hints_never_echo_connection_or_server_details() {
         assert_eq!(server_version("180004").unwrap(), (18, 4));
-        for value in ["170010", "fixture-private"] {
+        assert_eq!(server_version("150000").unwrap(), (15, 0));
+        for value in ["140012", "fixture-private"] {
             assert!(
                 server_version(value)
                     .unwrap_err()

@@ -299,13 +299,14 @@ impl PrewarmCommandStore for PgPrewarmStore {
         }
         let cursor =
             serde_json::to_value(request.cursor()).map_err(|_| CommandError::InvalidState)?;
+        let generation = Uuid::now_v7();
         let changed = sqlx::query(
-            "INSERT INTO task_prewarm (task_id,manual_requested,next_run_at,state)
-            VALUES ($1,TRUE,GREATEST(clock_timestamp(),$2),$3) ON CONFLICT (task_id) DO UPDATE SET
-            manual_requested=TRUE,next_run_at=GREATEST(clock_timestamp(),$2),generation=uuidv7(),state=$3,updated_at=NOW()
+            "INSERT INTO task_prewarm (task_id,manual_requested,next_run_at,state,generation)
+            VALUES ($1,TRUE,GREATEST(clock_timestamp(),$2),$3,$5) ON CONFLICT (task_id) DO UPDATE SET
+            manual_requested=TRUE,next_run_at=GREATEST(clock_timestamp(),$2),generation=$5,state=$3,updated_at=NOW()
             WHERE task_prewarm.generation=$4"
         ).bind(task.as_uuid()).bind(request.not_before()).bind(cursor)
-            .bind(request.expected().map(PrewarmSnapshot::generation)).execute(&mut *tx).await.map_err(|_| CommandError::Storage)?.rows_affected();
+            .bind(request.expected().map(PrewarmSnapshot::generation)).bind(generation).execute(&mut *tx).await.map_err(|_| CommandError::Storage)?.rows_affected();
         if changed != 1 {
             return Err(CommandError::Changed);
         }

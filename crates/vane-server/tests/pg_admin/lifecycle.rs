@@ -494,7 +494,7 @@ async fn retired_task_pages_have_exclusive_cursors_and_daily_list_stays_small() 
     event_cases::with_event_database(|pool|async move {
         let (fx,task,_)=task_fixture(&pool).await;
         sqlx::query("INSERT INTO sync_tasks(id,name,account_id,remote_root_id,remote_root_path,local_root,delete_budget_config,soft_delete_scans,max_component_bytes,sync_options,enabled,retired_at)
-            SELECT uuidv7(),'retired-'||i,t.account_id,(1000+i)::text,'/Retired/'||i,'/retired-fixture/'||i,t.delete_budget_config,t.soft_delete_scans,t.max_component_bytes,t.sync_options,false,now()
+            SELECT gen_random_uuid(),'retired-'||i,t.account_id,(1000+i)::text,'/Retired/'||i,'/retired-fixture/'||i,t.delete_budget_config,t.soft_delete_scans,t.max_component_bytes,t.sync_options,false,now()
             FROM sync_tasks t CROSS JOIN generate_series(1,102) i WHERE t.id=$1")
             .bind(task.as_uuid()).execute(&pool).await.unwrap();
         let (status,first)=admin_call(fx.app.clone(),"GET","/api/v1/sync-tasks?retired=true",Some(TOKEN),None).await;assert_eq!(status,200,"{first}");assert_eq!(first["items"].as_array().unwrap().len(),100);

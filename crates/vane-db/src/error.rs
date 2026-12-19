@@ -5,7 +5,7 @@ use thiserror::Error;
 /// PostgreSQL-specific failure modes plus transparent wrapping of domain errors.
 #[derive(Debug, Error)]
 pub enum DbError {
-    #[error("PostgreSQL 18 with uuidv7() is required")]
+    #[error("PostgreSQL 15 or newer is required")]
     UnsupportedServer,
     #[error("external database is not dedicated to Vane")]
     NotDedicated,
@@ -95,7 +95,7 @@ impl DbError {
     pub fn startup_hint(&self) -> &'static str {
         use sqlx::migrate::MigrateError;
         match self {
-            Self::UnsupportedServer => "PG_VERSION: use PostgreSQL 18 with uuidv7() enabled",
+            Self::UnsupportedServer => "PG_VERSION: use PostgreSQL 15 or newer",
             Self::NotDedicated => {
                 "PG_TARGET: configure a dedicated empty database or the existing Vane database"
             }

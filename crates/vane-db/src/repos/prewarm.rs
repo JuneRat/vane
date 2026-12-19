@@ -56,14 +56,15 @@ pub async fn configure(
     next: Option<OffsetDateTime>,
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
-    sqlx::query("INSERT INTO task_prewarm (task_id,enabled,cron_expr,interval_secs,max_items,next_run_at,auto_new)
-        VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (task_id) DO UPDATE SET
+    let generation = Uuid::now_v7();
+    sqlx::query("INSERT INTO task_prewarm (task_id,enabled,cron_expr,interval_secs,max_items,next_run_at,auto_new,generation)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (task_id) DO UPDATE SET
         enabled=EXCLUDED.enabled, cron_expr=EXCLUDED.cron_expr, interval_secs=EXCLUDED.interval_secs,
         max_items=EXCLUDED.max_items, next_run_at=EXCLUDED.next_run_at, auto_new=EXCLUDED.auto_new,
-        generation=uuidv7(), manual_requested=FALSE, state='{}', updated_at=NOW()")
+        generation=EXCLUDED.generation, manual_requested=FALSE, state='{}', updated_at=NOW()")
         .bind(task.as_uuid()).bind(policy.enabled()).bind(policy.cron_expr())
         .bind(policy.interval_secs() as i32).bind(policy.max_items() as i32)
-        .bind(next).bind(automatic).execute(&mut *tx).await?;
+        .bind(next).bind(automatic).bind(generation).execute(&mut *tx).await?;
     // Policy, generation and cancellation commit together. Keep auto_next_at:
     // saving settings cannot bypass pacing from an already submitted probe.
     sqlx::query("DELETE FROM prewarm_targets WHERE task_id=$1")

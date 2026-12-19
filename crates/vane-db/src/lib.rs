@@ -1,4 +1,4 @@
-//! `vane-db` — PostgreSQL 18 persistence for Vane.
+//! `vane-db` — PostgreSQL 15+ persistence for Vane.
 //!
 //! Owns the `sqlx::PgPool`, versioned migrations, Row ↔ domain `TryFrom`
 //! mapping, repositories, business storage ports, the `CredentialStore`

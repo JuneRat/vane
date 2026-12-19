@@ -1,5 +1,5 @@
 -- Current development baseline; old schemas are intentionally unsupported.
--- Schema generated from the accepted business model on PostgreSQL 18.
+-- Schema generated from the accepted business model on PostgreSQL 15+.
 
 
 COMMENT ON SCHEMA public IS 'standard public schema';
@@ -20,7 +20,7 @@ BEGIN
     IF (NEW.incremental_cron_expr,NEW.enabled,NEW.retired_at,NEW.library_generation)
         IS DISTINCT FROM
        (OLD.incremental_cron_expr,OLD.enabled,OLD.retired_at,OLD.library_generation) THEN
-        NEW.incremental_schedule_generation := uuidv7();
+        NEW.incremental_schedule_generation := gen_random_uuid();
     ELSE
         NEW.incremental_schedule_generation := OLD.incremental_schedule_generation;
     END IF;
@@ -185,7 +185,7 @@ CREATE TABLE public.account_quota_states (
 );
 
 CREATE TABLE public.accounts (
-    id uuid DEFAULT uuidv7() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     name character varying(128) NOT NULL,
@@ -203,14 +203,14 @@ CREATE TABLE public.accounts (
 );
 
 CREATE TABLE public.application_settings (
-    id uuid DEFAULT uuidv7() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
     key character varying(64) NOT NULL,
     value text NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 CREATE TABLE public.cloud_dirs (
-    id uuid DEFAULT uuidv7() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     task_id uuid NOT NULL,
@@ -389,7 +389,7 @@ CREATE TABLE public.library_subtree_reviews (
 );
 
 CREATE TABLE public.media_files (
-    id uuid DEFAULT uuidv7() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     task_id uuid NOT NULL,
@@ -412,7 +412,7 @@ CREATE TABLE public.media_files (
 );
 
 CREATE TABLE public.media_refresh_intents (
-    id uuid DEFAULT uuidv7() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
     task_id uuid NOT NULL,
     media_server_id uuid NOT NULL,
     generation uuid NOT NULL,
@@ -432,7 +432,7 @@ CREATE TABLE public.media_refresh_intents (
 );
 
 CREATE TABLE public.media_servers (
-    id uuid DEFAULT uuidv7() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     name character varying(128) NOT NULL,
@@ -469,7 +469,7 @@ CREATE TABLE public.organizer_execution_dispositions (
 );
 
 CREATE TABLE public.organizer_executions (
-    id uuid DEFAULT uuidv7() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
     preview_run_id uuid NOT NULL,
     rule_id uuid NOT NULL,
     environment text DEFAULT 'OFFLINE'::text NOT NULL,
@@ -488,7 +488,7 @@ CREATE TABLE public.organizer_executions (
 );
 
 CREATE TABLE public.organizer_rules (
-    id uuid DEFAULT uuidv7() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
     name text NOT NULL,
     account_id uuid NOT NULL,
     source_dir_id text NOT NULL,
@@ -520,7 +520,7 @@ CREATE TABLE public.organizer_rules (
 );
 
 CREATE TABLE public.organizer_runs (
-    id uuid DEFAULT uuidv7() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
     rule_id uuid NOT NULL,
     mode text NOT NULL,
     status text NOT NULL,
@@ -548,7 +548,7 @@ CREATE TABLE public.organizer_sync_completions (
 );
 
 CREATE TABLE public.organizer_sync_requests (
-    id uuid DEFAULT uuidv7() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
     execution_id uuid NOT NULL,
     directory_step integer NOT NULL,
     status text NOT NULL,
@@ -611,7 +611,7 @@ CREATE TABLE public.output_play_keys (
 );
 
 CREATE TABLE public.pending_deletes (
-    id uuid DEFAULT uuidv7() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     task_id uuid NOT NULL,
     sync_run_id uuid NOT NULL,
@@ -682,7 +682,7 @@ CREATE TABLE public.sync_run_items (
 );
 
 CREATE TABLE public.sync_runs (
-    id uuid DEFAULT uuidv7() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     task_id uuid NOT NULL,
     run_seq bigint NOT NULL,
@@ -709,7 +709,7 @@ CREATE TABLE public.sync_runs (
 );
 
 CREATE TABLE public.sync_tasks (
-    id uuid DEFAULT uuidv7() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     name character varying(128) NOT NULL,
@@ -731,7 +731,7 @@ CREATE TABLE public.sync_tasks (
     event_review_alert_after timestamp with time zone,
     library_generation bigint DEFAULT 1 NOT NULL,
     retired_at timestamp with time zone,
-    incremental_schedule_generation uuid DEFAULT uuidv7() NOT NULL,
+    incremental_schedule_generation uuid DEFAULT gen_random_uuid() NOT NULL,
     source_task_id uuid,
     local_root_dev text,
     local_root_ino text,
@@ -742,7 +742,7 @@ CREATE TABLE public.sync_tasks (
 );
 
 CREATE TABLE public.task_event_jobs (
-    id uuid DEFAULT uuidv7() NOT NULL,
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
     task_id uuid NOT NULL,
     file_id character varying(64) NOT NULL,
     hint jsonb NOT NULL,
@@ -786,7 +786,7 @@ CREATE TABLE public.task_prewarm (
     cron_expr character varying(64) DEFAULT '0 0 18 * * *'::character varying NOT NULL,
     interval_secs integer DEFAULT 60 NOT NULL,
     max_items integer DEFAULT 100 NOT NULL,
-    generation uuid DEFAULT uuidv7() NOT NULL,
+    generation uuid DEFAULT gen_random_uuid() NOT NULL,
     next_run_at timestamp with time zone,
     state jsonb DEFAULT '{}'::jsonb NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,

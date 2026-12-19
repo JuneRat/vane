@@ -174,16 +174,30 @@ impl ServerTable {
                 .then(|| server.clone());
             }
         }
-        let ip = ip?;
-        let mut matches = self
-            .servers
-            .iter()
-            .filter(|s| s.resolver_allow_cidrs.iter().any(|cidr| cidr.contains(ip)));
-        let server = matches.next()?;
-        if matches.next().is_some() {
-            return None;
+        if let Some(ip) = ip {
+            let mut matches = self
+                .servers
+                .iter()
+                .filter(|s| s.resolver_allow_cidrs.iter().any(|cidr| cidr.contains(ip)));
+            if let Some(server) = matches.next() {
+                if matches.next().is_some() {
+                    return None;
+                }
+                return Some(server.clone());
+            }
         }
-        Some(server.clone())
+        // Single-instance zero-config default: when exactly one enabled media
+        // server exists and it configures neither resolver_host nor
+        // resolver_allow_cidrs, route directly to it without requiring manual
+        // CIDR/Host rules. Multi-server deployments and any server with an
+        // explicit host/CIDR rule remain strictly fail-closed.
+        if let [only] = &*self.servers
+            && only.resolver_host.is_none()
+            && only.resolver_allow_cidrs.is_empty()
+        {
+            return Some(only.clone());
+        }
+        None
     }
 
     /// Route by `Host` and the local port the request arrived on:

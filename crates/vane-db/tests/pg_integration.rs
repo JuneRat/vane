@@ -283,11 +283,11 @@ mod event_observability;
 
 #[tokio::test]
 #[ignore]
-async fn migration_is_idempotent_and_server_is_pg18() {
+async fn migration_is_idempotent_and_server_is_pg15_plus() {
     let Some(pool) = pool().await else { return };
     migrate(&pool).await.unwrap(); // second apply is a no-op
     let (major, _) = assert_server_capabilities(&pool).await.unwrap();
-    assert!(major >= 18);
+    assert!(major >= 15);
 }
 
 #[tokio::test]

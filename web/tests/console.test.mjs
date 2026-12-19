@@ -2742,6 +2742,15 @@ test("first playback uses only a ready bound server and links its own diagnostic
   assert.equal(await page.getByRole("link",{name:"查看刷新状态"}).getAttribute("href"),"#/tasks/a/media");
 });
 
+test("single zero-config media server satisfies strict checklist without CIDR", async t => {
+  const page = await consolePage(t, {extra: {
+    "/api/v1/settings/nas": {ip: "192.168.1.10", base: "http://192.168.1.10:19798", strict: true, proxy_port: 8097},
+    "/api/v1/media-servers": [server("srv-1", "家庭", {route_host: null, listen_port: 8097, resolver_host: null, resolver_allow_cidrs: []})],
+    "/api/v1/sync-tasks": [task("a", "家庭电影")],
+  }});
+  await page.getByText("http://192.168.1.10:8097", {exact: true}).waitFor();
+});
+
 test("second server warns about an occupied resolver host before saving", async t=>{
   const page=await consolePage(t,{extra:{"/api/v1/media-servers":[server("old","客厅",{resolver_host:"192.168.1.10"})]}});
   await go(page,"media/servers/new");

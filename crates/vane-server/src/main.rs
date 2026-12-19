@@ -141,7 +141,7 @@ OPTIONS (override VANE_* env > TOML > defaults; see docs/deployment.md):
     --config <PATH>                 TOML config file
     --log-level <LEVEL>             trace|debug|info|warn|error
     --data-dir <DIR>                data directory (master key lives here)
-    --database-url <URL>            PostgreSQL 18 connection string
+    --database-url <URL>            PostgreSQL 15+ connection string
     --admin-token <TOKEN>           :19799 bearer token
     --master-key <SPEC>             hex:/base64: key or passphrase
     --internal-base <URL>           canonical base written into every .strm

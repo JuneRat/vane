@@ -1,4 +1,4 @@
-# 已有 PostgreSQL 18 实例。使用专用空库与两个已建账号。
+# 已有 PostgreSQL 15+ 实例。使用专用空库与两个已建账号。
 services:
   pgtools:
     profiles: [backup]
