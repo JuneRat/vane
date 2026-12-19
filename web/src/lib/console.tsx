@@ -1,9 +1,11 @@
 import { formatError } from "./format";
 import { createContext, useContext, useCallback, useState } from "react";
-import type { Call, Overview, Action } from "../api";
+import type { Call, Overview, Action, BrowserSession } from "../api";
 import { toast } from "../components/ui/Toast";
 export const ConsoleContext = createContext<{
   call: Call;
+  session: BrowserSession;
+  updateSession: (session: BrowserSession) => void;
   signal: AbortSignal;
   seconds: number;
   overview?: Overview;

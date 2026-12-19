@@ -291,6 +291,7 @@ async function consolePage(
     "/api/v1/sync-runs": runs,
     "/api/v1/pending-deletes": pending,
     "/api/v1/nodes": [],
+    "/api/v1/proxy-grants": [],
     "/api/v1/playback-stats": { items: [] },
     "/api/v1/playback-failures": {
       items: [],
@@ -310,6 +311,8 @@ async function consolePage(
     "/api/v1/sync-tasks/a/events": { items: [] },
     "/api/v1/sync-tasks/a/library-requests": { items: [], next_cursor: null },
     "/api/v1/sync-tasks/a/diagnostic-samples": [],
+    "/api/v1/sync-tasks/a/webhook-clients": [],
+    "/api/v1/sync-tasks/b/webhook-clients": [],
     ...extra,
   };
   data["/api/v1/overview"] = {
@@ -3675,4 +3678,153 @@ test("task list uses only active run summaries through pause, stop and completio
   assert.equal(await stopping.count(), 0);
   assert.equal(await article.getByText(/运行中|冷却后续扫/).count(), 0);
   assert.deepEqual(details, []);
+});
+
+test("webhook client credentials can be created with one-time token and revoked in UI", async (t) => {
+  const clients = [];
+  const calls = [];
+  const page = await consolePage(t, {
+    viewport: { width: 390, height: 844 },
+    handle(req) {
+      const path = new URL(req.url()).pathname;
+      if (path === "/api/v1/sync-tasks/a/webhook-clients" && req.method() === "GET") {
+        return { json: clients };
+      }
+      if (path === "/api/v1/sync-tasks/a/webhook-clients" && req.method() === "POST") {
+        const body = req.postDataJSON();
+        calls.push({ create: body });
+        clients.push({ id: "wc-1", task_id: "a", name: body.name, enabled: true });
+        return { status: 201, json: { id: "wc-1", task_id: "a", token: "vane_deadbeef01" } };
+      }
+      if (path === "/api/v1/webhook-clients/wc-1" && req.method() === "DELETE") {
+        calls.push({ revoke: "wc-1" });
+        clients[0].enabled = false;
+        return { status: 204 };
+      }
+    },
+  });
+  await go(page, "settings/webhook");
+  await page.getByLabel("凭据名称").fill("MoviePilot");
+  await page.getByRole("button", { name: "签发凭据" }).click();
+  await page.getByText("vane_deadbeef01", { exact: true }).waitFor();
+  await page.getByText("MoviePilot", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  await page.getByRole("button", { name: "我已保存，关闭提示" }).click();
+  assert.equal(await page.getByText("vane_deadbeef01").count(), 0);
+  await page.getByRole("button", { name: "吊销" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
+  await page.getByText("已吊销", { exact: true }).waitFor();
+  assert.deepEqual(calls, [{ create: { name: "MoviePilot" } }, { revoke: "wc-1" }]);
+});
+
+test("proxy node grants can be created, edited, and rotated from Settings -> Nodes", async (t) => {
+  const grants = [];
+  const calls = [];
+  const page = await consolePage(t, {
+    viewport: { width: 390, height: 844 },
+    handle(req) {
+      const path = new URL(req.url()).pathname;
+      if (path === "/api/v1/proxy-grants" && req.method() === "GET") {
+        return { json: grants };
+      }
+      if (path === "/api/v1/proxy-grants" && req.method() === "POST") {
+        const body = req.postDataJSON();
+        calls.push({ create: body });
+        grants.push({ node_id: body.node_id, enabled: true, generation: 1, server_ids: body.server_ids });
+        return { status: 201, json: { node_id: body.node_id, generation: 1, token: "vane_proxy_initial01" } };
+      }
+      if (path === "/api/v1/proxy-grants/edge-hk-1" && req.method() === "PUT") {
+        const body = req.postDataJSON();
+        calls.push({ replace: body });
+        grants[0] = { node_id: "edge-hk-1", enabled: body.enabled, generation: body.generation + 1, server_ids: body.server_ids };
+        return { status: 204 };
+      }
+      if (path === "/api/v1/proxy-grants/edge-hk-1/rotate" && req.method() === "POST") {
+        const body = req.postDataJSON();
+        calls.push({ rotate: body });
+        grants[0].generation = body.generation + 1;
+        return { json: { node_id: "edge-hk-1", generation: grants[0].generation, token: "vane_proxy_rotated02" } };
+      }
+    },
+  });
+  await go(page, "settings/nodes");
+  await page.getByLabel("新代理节点 ID").fill("edge-hk-1");
+  await page.getByRole("checkbox", { name: "nas-emby" }).check();
+  await page.getByRole("button", { name: "创建节点授权" }).click();
+  await page.getByText("vane_proxy_initial01", { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.getByRole("button", { name: "我已保存，关闭提示" }).click();
+  await page.getByRole("button", { name: "编辑授权" }).click();
+  await page.getByRole("switch", { name: "启用该代理节点授权" }).click();
+  await page.getByRole("button", { name: "保存授权" }).click();
+  await page.getByText("已停用", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "轮换令牌" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
+  await page.getByText("vane_proxy_rotated02", { exact: true }).waitFor();
+  assert.deepEqual(calls, [
+    { create: { node_id: "edge-hk-1", server_ids: ["srv-1"] } },
+    { replace: { generation: 1, enabled: false, server_ids: ["srv-1"] } },
+    { rotate: { generation: 2 } },
+  ]);
+});
+
+test("admin password change validates locally, rotates browser CSRF session, and shows reset CLI hint", async (t) => {
+  const newCsrf = "b".repeat(64);
+  const passwordCalls = [];
+  let sawNewCsrf = false;
+  const page = await consolePage(t, {
+    sessionHandle(req, session) {
+      if (req.method() === "GET" && session.active) {
+        return {
+          headers: { "x-vane-login": "password" },
+          json: { csrf_token: session.csrf, expires_at: session.expires_at },
+        };
+      }
+    },
+    handle(req) {
+      const path = new URL(req.url()).pathname;
+      if (path === "/api/v1/session/password" && req.method() === "POST") {
+        const body = req.postDataJSON();
+        passwordCalls.push(body);
+        if (body.current_password === "wrong-current-pass") {
+          return { status: 400, json: { error: { code: "invalid_current_password", message: "当前密码不正确" } } };
+        }
+        return { json: { csrf_token: newCsrf, expires_at: "2099-12-06T16:00:00Z" } };
+      }
+      if (path === "/api/v1/recovery/pause" && req.method() === "POST") {
+        sawNewCsrf = req.headers()["x-vane-csrf"] === newCsrf;
+        return { json: { recovery: { held: true, prepared_at: "2026-12-19T00:00:00Z", admitted_at: null } } };
+      }
+    },
+  });
+  await page.reload();
+  await go(page, "settings/nas");
+  await page.getByRole("heading", { name: "修改管理密码" }).waitFor();
+  await page.getByLabel("当前管理密码").fill("wrong-current-pass");
+  await page.getByLabel("新管理密码（至少 12 位）").fill("rotated-secret-99");
+  await page.getByLabel("确认新密码").fill("different-secret-99");
+  await page.getByRole("button", { name: "更新管理密码" }).click();
+  await page.getByText("两次输入的新密码须完全一致").waitFor();
+  assert.equal(passwordCalls.length, 0);
+
+  await page.getByLabel("确认新密码").fill("rotated-secret-99");
+  await page.getByRole("button", { name: "更新管理密码" }).click();
+  await page.getByText("当前密码不正确").waitFor();
+
+  await page.getByLabel("当前管理密码").fill("original-secret-11");
+  await page.getByRole("button", { name: "更新管理密码" }).click();
+  await page.getByText("管理密码已更新，其他设备会话已失效").waitFor();
+  assert.equal(passwordCalls.length, 2);
+
+  // Subsequent authenticated mutations automatically use the rotated CSRF token.
+  await go(page, "settings/reference");
+  await page.getByRole("button", { name: "暂停后台调度" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
+  await page.getByText("已进入维护暂停模式").waitFor();
+  assert.equal(sawNewCsrf, true);
+
+  // Logging out in password mode displays the offline CLI reset hint.
+  await page.getByRole("button", { name: "退出" }).click();
+  await page.getByText(/vane reset-password/).waitFor();
 });

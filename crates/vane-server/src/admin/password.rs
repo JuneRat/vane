@@ -14,6 +14,22 @@ struct Login {
     setup_code: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ChangePassword {
+    current_password: String,
+    new_password: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChangeError {
+    NotPasswordMode,
+    InvalidCurrent,
+    WeakNew,
+    Busy,
+    Unavailable,
+}
+
 pub(super) fn mode(data: &Path) -> &'static str {
     if std::env::var_os("VANE_SETUP_CODE").is_none() {
         "token"
@@ -22,6 +38,32 @@ pub(super) fn mode(data: &Path) -> &'static str {
     } else {
         "password"
     }
+}
+
+fn write_hash(data: &Path, password: &str, replace: bool) -> Result<(), ()> {
+    let salt = SaltString::encode_b64(&rand::random::<[u8; 16]>()).map_err(|_| ())?;
+    let encoded = Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map_err(|_| ())?
+        .to_string();
+    let mut tmp = tempfile::NamedTempFile::new_in(data).map_err(|_| ())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|_| ())?;
+    }
+    tmp.write_all(encoded.as_bytes())
+        .and_then(|()| tmp.as_file().sync_all())
+        .map_err(|_| ())?;
+    let file = data.join(FILE);
+    if replace {
+        tmp.persist(file).map_err(|_| ())?;
+    } else {
+        tmp.persist_noclobber(file).map_err(|_| ())?;
+    }
+    Ok(())
 }
 
 fn verify(data: &Path, login: Login, code: &str) -> Result<(), Rejection> {
@@ -39,19 +81,7 @@ fn verify(data: &Path, login: Login, code: &str) -> Result<(), Rejection> {
             {
                 return Err(Rejection::Unauthorized);
             }
-            let salt = SaltString::encode_b64(&rand::random::<[u8; 16]>())
-                .map_err(|_| Rejection::Unavailable)?;
-            let encoded = Argon2::default()
-                .hash_password(login.password.as_bytes(), &salt)
-                .map_err(|_| Rejection::Unavailable)?
-                .to_string();
-            let mut tmp =
-                tempfile::NamedTempFile::new_in(data).map_err(|_| Rejection::Unavailable)?;
-            tmp.write_all(encoded.as_bytes())
-                .and_then(|()| tmp.as_file().sync_all())
-                .map_err(|_| Rejection::Unavailable)?;
-            tmp.persist_noclobber(file)
-                .map_err(|_| Rejection::Unavailable)?;
+            write_hash(data, &login.password, false).map_err(|()| Rejection::Unavailable)?;
             return Ok(());
         }
         Err(_) => return Err(Rejection::Unavailable),
@@ -63,6 +93,48 @@ fn verify(data: &Path, login: Login, code: &str) -> Result<(), Rejection> {
     Argon2::default()
         .verify_password(login.password.as_bytes(), &parsed)
         .map_err(|_| Rejection::Unauthorized)
+}
+
+fn change_with_code(data: &Path, body: ChangePassword, code: &str) -> Result<(), ChangeError> {
+    if body.new_password.len() > 512
+        || body.new_password.trim().chars().count() < 12
+        || body.new_password == code
+        || body.new_password == body.current_password
+    {
+        return Err(ChangeError::WeakNew);
+    }
+    if body.current_password.len() > 512 {
+        return Err(ChangeError::InvalidCurrent);
+    }
+    let file = data.join(FILE);
+    let hash = match fs::read_to_string(&file) {
+        Ok(hash) => hash,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(ChangeError::NotPasswordMode);
+        }
+        Err(_) => return Err(ChangeError::Unavailable),
+    };
+    let parsed = PasswordHash::new(&hash).map_err(|_| ChangeError::Unavailable)?;
+    Argon2::default()
+        .verify_password(body.current_password.as_bytes(), &parsed)
+        .map_err(|_| ChangeError::InvalidCurrent)?;
+    write_hash(data, &body.new_password, true).map_err(|()| ChangeError::Unavailable)
+}
+
+/// Offline CLI reset: remove a regular `admin.phc` in `data` so the operator
+/// can set a new password with `VANE_SETUP_CODE`. Never follows symlinks.
+pub fn reset_file(data: &Path) -> Result<bool, &'static str> {
+    let file = data.join(FILE);
+    let meta = match fs::symlink_metadata(&file) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err("cannot inspect admin password file"),
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("refusing to remove non-regular admin password file");
+    }
+    fs::remove_file(&file).map_err(|_| "cannot remove admin password file")?;
+    Ok(true)
 }
 
 pub(super) async fn authenticate(
@@ -81,6 +153,20 @@ pub(super) async fn authenticate(
     })
     .await
     .map_err(|_| Rejection::Unavailable)?
+}
+
+pub(super) async fn change(
+    data: std::path::PathBuf,
+    body: ChangePassword,
+) -> Result<(), ChangeError> {
+    let code = std::env::var("VANE_SETUP_CODE").map_err(|_| ChangeError::NotPasswordMode)?;
+    let permit = LIMIT.try_acquire().map_err(|_| ChangeError::Busy)?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        change_with_code(&data, body, &code)
+    })
+    .await
+    .map_err(|_| ChangeError::Unavailable)?
 }
 
 #[cfg(test)]
@@ -112,5 +198,96 @@ mod tests {
                 .unwrap()
                 .contains("fixture-password")
         );
+    }
+
+    #[test]
+    fn change_verifies_current_replaces_atomically_and_reset_removes_regular_file_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let code = "fixture-setup-code";
+        assert_eq!(
+            change_with_code(
+                tmp.path(),
+                ChangePassword {
+                    current_password: "fixture-password".into(),
+                    new_password: "rotated-password-1".into(),
+                },
+                code,
+            ),
+            Err(ChangeError::NotPasswordMode)
+        );
+        verify(
+            tmp.path(),
+            Login {
+                password: "fixture-password".into(),
+                setup_code: Some(code.into()),
+            },
+            code,
+        )
+        .unwrap();
+        assert_eq!(
+            change_with_code(
+                tmp.path(),
+                ChangePassword {
+                    current_password: "wrong-password".into(),
+                    new_password: "rotated-password-1".into(),
+                },
+                code,
+            ),
+            Err(ChangeError::InvalidCurrent)
+        );
+        for weak in ["short", code, "fixture-password"] {
+            assert_eq!(
+                change_with_code(
+                    tmp.path(),
+                    ChangePassword {
+                        current_password: "fixture-password".into(),
+                        new_password: weak.into(),
+                    },
+                    code,
+                ),
+                Err(ChangeError::WeakNew)
+            );
+        }
+        change_with_code(
+            tmp.path(),
+            ChangePassword {
+                current_password: "fixture-password".into(),
+                new_password: "rotated-password-1".into(),
+            },
+            code,
+        )
+        .unwrap();
+        assert!(
+            verify(
+                tmp.path(),
+                Login {
+                    password: "fixture-password".into(),
+                    setup_code: None,
+                },
+                code,
+            )
+            .is_err()
+        );
+        assert!(
+            verify(
+                tmp.path(),
+                Login {
+                    password: "rotated-password-1".into(),
+                    setup_code: None,
+                },
+                code,
+            )
+            .is_ok()
+        );
+        assert_eq!(reset_file(tmp.path()), Ok(true));
+        assert_eq!(reset_file(tmp.path()), Ok(false));
+        #[cfg(unix)]
+        {
+            let target = tmp.path().join("other");
+            fs::write(&target, "keep").unwrap();
+            std::os::unix::fs::symlink(&target, tmp.path().join(FILE)).unwrap();
+            assert!(reset_file(tmp.path()).is_err());
+            assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+        }
     }
 }

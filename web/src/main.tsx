@@ -72,10 +72,12 @@ const pollSteps = [10, 30, 60, 0] as const;
 
 function Console({
   session,
+  updateSession,
   logout,
   expired,
 }: {
   session: BrowserSession;
+  updateSession: (session: BrowserSession) => void;
   logout: () => Promise<void>;
   expired: () => void;
 }) {
@@ -240,12 +242,14 @@ function Console({
   const context = useMemo(
     () => ({
       call,
+      session,
+      updateSession,
       signal: controller.signal,
       seconds,
       overview: query.data,
       refresh: query.reload,
     }),
-    [call, controller, seconds, query.data, query.reload],
+    [call, session, updateSession, controller, seconds, query.data, query.reload],
   );
 
   const cyclePolling = () => {
@@ -605,7 +609,12 @@ function App() {
   return (
     <>
       {auth.status === "authenticated" ? (
-        <Console session={auth.session} logout={logout} expired={expired} />
+        <Console
+          session={auth.session}
+          updateSession={(session) => setAuth({ status: "authenticated", session })}
+          logout={logout}
+          expired={expired}
+        />
       ) : auth.status === "anonymous" ? (
         <LoginPage
           message={auth.message}

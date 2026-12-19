@@ -91,6 +91,28 @@ export type ProxyNode = {
   last_seen_at: string;
   snapshot_etag: string;
 };
+export type ProxyGrant = {
+  node_id: string;
+  enabled: boolean;
+  generation: number;
+  server_ids: string[];
+};
+export type ProxyGrantToken = {
+  node_id: string;
+  generation: number;
+  token: string;
+};
+export type WebhookClient = {
+  id: string;
+  task_id: string;
+  name: string;
+  enabled: boolean;
+};
+export type WebhookClientCreated = {
+  id: string;
+  task_id: string;
+  token: string;
+};
 export type RunProgress = {
   stage: string;
   updated_at: string | null;

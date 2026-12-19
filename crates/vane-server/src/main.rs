@@ -75,6 +75,7 @@ async fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Command::ResetPassword => run_reset_password(cli.layer.data_dir),
         Command::All => run(cli.layer, false).await,
         Command::Core => run(cli.layer, true).await,
         Command::Proxy => run_proxy(cli.layer).await,
@@ -89,6 +90,7 @@ enum Command {
     Admin(admin_cli::Invocation),
     VerifyRestore,
     PrepareRecovery,
+    ResetPassword,
     Migrate,
     Version,
     Help,
@@ -120,6 +122,8 @@ USAGE:
     vane admin [OPTIONS] COMMAND manage an existing all/core; see `vane admin help`
     vane healthcheck [--url URL]  GET the admin /healthz; exit 0 only on HTTP 200
     vane prepare-recovery         arm maintenance pause before starting a restored database
+    vane reset-password           clear the stored admin password file (requires VANE_DATA_DIR
+                                  or --data-dir); next login uses VANE_SETUP_CODE to set a new one
     vane verify-restore           check restored credentials offline (VANE_DATABASE_URL,
                                   VANE_DATA_DIR and optional VANE_MASTER_KEY)
     vane migrate                  apply schema migrations; optionally provision vane_runtime
@@ -201,6 +205,21 @@ impl Cli {
                 return Err(CliError("verify-restore accepts no arguments".into()));
             }
             cli.command = Command::VerifyRestore;
+            return Ok(cli);
+        }
+        if args.first().is_some_and(|s| s == "reset-password") {
+            match &args[1..] {
+                [] => {}
+                [flag, value] if flag == "--data-dir" => {
+                    cli.layer.data_dir = Some(value.into());
+                }
+                _ => {
+                    return Err(CliError(
+                        "reset-password accepts only optional --data-dir <DIR>".into(),
+                    ));
+                }
+            }
+            cli.command = Command::ResetPassword;
             return Ok(cli);
         }
         while let Some((i, a)) = iter.next() {
@@ -645,6 +664,35 @@ async fn recv_terminated(
     _ = recv(interrupt) => "SIGINT"}
 }
 
+fn run_reset_password(explicit_dir: Option<std::path::PathBuf>) -> ExitCode {
+    let Some(data_dir) = explicit_dir.or_else(|| {
+        std::env::var_os("VANE_DATA_DIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+    }) else {
+        eprintln!("VANE_DATA_DIR or --data-dir is required");
+        return ExitCode::FAILURE;
+    };
+    match vane_server::admin::reset_password_file(&data_dir) {
+        Ok(true) => {
+            println!(
+                "admin password file removed; reopen the Web console with VANE_SETUP_CODE to set a new password"
+            );
+            ExitCode::SUCCESS
+        }
+        Ok(false) => {
+            println!(
+                "no admin password file found; reopen the Web console with VANE_SETUP_CODE to set a password"
+            );
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("password reset failed: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 async fn healthcheck(url: Option<&str>) -> ExitCode {
     let url = url.unwrap_or("http://127.0.0.1:19799/healthz");
     let Ok(client) = reqwest::Client::builder()
@@ -672,6 +720,22 @@ async fn healthcheck(url: Option<&str>) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_password_parses_optional_data_dir_and_rejects_unknown_args() {
+        assert!(matches!(
+            Cli::parse(&["reset-password".into()]).unwrap().command,
+            Command::ResetPassword
+        ));
+        let parsed =
+            Cli::parse(&["reset-password".into(), "--data-dir".into(), "/data".into()]).unwrap();
+        assert!(matches!(parsed.command, Command::ResetPassword));
+        assert_eq!(
+            parsed.layer.data_dir,
+            Some(std::path::PathBuf::from("/data"))
+        );
+        assert!(Cli::parse(&["reset-password".into(), "--extra".into()]).is_err());
+    }
 
     #[test]
     fn recovery_preparation_rejects_extra_arguments() {

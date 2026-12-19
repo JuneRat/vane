@@ -48,3 +48,32 @@ export async function passwordSession(password: string, setup_code?: string) {
 export async function endSession(session: BrowserSession): Promise<void> {
   await request("DELETE", { "X-Vane-CSRF": session.csrf_token });
 }
+
+export async function changePassword(
+  session: BrowserSession,
+  current_password: string,
+  new_password: string,
+): Promise<BrowserSession> {
+  const response = await fetch("/api/v1/session/password", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Vane-CSRF": session.csrf_token,
+      "X-Vane-Client": "browser",
+    },
+    body: JSON.stringify({ current_password, new_password }),
+    signal: AbortSignal.timeout(10000),
+    credentials: "same-origin",
+    cache: "no-store",
+    redirect: "error",
+  });
+  if (!response.ok) {
+    const value = await response.json().catch(() => null);
+    throw new ApiError(
+      response.status,
+      value?.error?.message || "修改密码失败",
+      value?.error?.code,
+    );
+  }
+  return view(response);
+}

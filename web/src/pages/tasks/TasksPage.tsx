@@ -12,6 +12,7 @@ import { MediaRefreshStatus } from "./MediaRefreshStatus";
 import { ScopedScan, TaskEventScan } from "../../components/domain/EventSync";
 import { submitManual } from "../../api/manual";
 import { LibraryRequests } from "../../components/domain/LibraryRequests";
+import { WebhookClients } from "../../components/domain/WebhookClients";
 import { runTones } from "../../lib/labels";
 import { RunStop, runStatuses } from "../../components/domain/RunDetailPanel";
 import { Prewarm } from "./Prewarm";
@@ -242,13 +243,20 @@ export function TasksPage() {
             />
 
             {task.retired_at ? (<div className="space-y-5"><Card title="同步目录已退役" description="保留文件登记、根绑定和播放映射。未完成工作与待核对证据仍保留，此任务不能重新启用。"><p className="text-xs text-muted">退役时间：{date(task.retired_at)}</p><ButtonLink variant="ghost" href={href("activity/runs", {task_id: task.id})}>查看运行历史</ButtonLink><ButtonLink variant="ghost" href={href("activity/files", {task_id: task.id})}>查看受管文件</ButtonLink></Card>{section === "media" && <MediaRefreshStatus key={task.id} taskId={task.id} call={call} seconds={seconds} />}</div>) : section === "settings" ? (
-              <TaskEditor
-                key={task.id}
-                task={task}
-                accounts={accounts.data || []}
-                call={call}
-                act={act}
-              />
+              <div className="space-y-5">
+                <TaskEditor
+                  key={task.id}
+                  task={task}
+                  accounts={accounts.data || []}
+                  call={call}
+                  act={act}
+                />
+                <WebhookClients
+                  key={`${task.id}-webhooks`}
+                  taskId={task.id}
+                  taskName={task.name}
+                />
+              </div>
             ) : section === "media" ? (
               <div className="space-y-5">
                 <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">

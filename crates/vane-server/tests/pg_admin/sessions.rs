@@ -773,3 +773,76 @@ async fn organizer_disposition_requires_admin_session_csrf_and_same_origin_befor
         fx.app.shutdown(Duration::from_secs(1)).await;
     }).await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn password_change_requires_csrf_and_rejects_token_only_mode() {
+    event_cases::with_event_database(|pool| async move {
+        let fx = browser_fixture(&pool, None).await;
+        let (cookie, csrf) = login(&fx.app, TOKEN).await;
+        let body = serde_json::json!({
+            "current_password": "fixture-password-1",
+            "new_password": "rotated-password-2"
+        });
+        assert_eq!(
+            call(
+                &fx.app,
+                "POST",
+                "/api/v1/session/password",
+                None,
+                None,
+                None,
+                None,
+                Some(body.clone()),
+            )
+            .await
+            .0,
+            401
+        );
+        assert_eq!(
+            call(
+                &fx.app,
+                "POST",
+                "/api/v1/session/password",
+                Some(&cookie),
+                None,
+                Some(ORIGIN),
+                None,
+                Some(body.clone()),
+            )
+            .await
+            .0,
+            403
+        );
+        assert_eq!(
+            call(
+                &fx.app,
+                "POST",
+                "/api/v1/session/password",
+                Some(&cookie),
+                Some(&csrf),
+                Some("http://other.test"),
+                None,
+                Some(body.clone()),
+            )
+            .await
+            .0,
+            403
+        );
+        let (status, _, payload) = call(
+            &fx.app,
+            "POST",
+            "/api/v1/session/password",
+            Some(&cookie),
+            Some(&csrf),
+            Some(ORIGIN),
+            None,
+            Some(body),
+        )
+        .await;
+        assert_eq!(status, 409, "{payload}");
+        assert_eq!(payload["error"]["code"], "password_mode_disabled");
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}

@@ -62,6 +62,7 @@ pub(crate) mod offline_tasks;
 mod organizer;
 mod organizer_naming;
 mod password;
+pub use password::reset_file as reset_password_file;
 mod policies;
 mod previews;
 pub(crate) mod profiles;
@@ -350,6 +351,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
                 .put(session::start)
                 .delete(session::logout),
         )
+        .route("/api/v1/session/password", post(session::change_password))
         .route("/api/v1/nodes", get(nodes))
         .route("/api/v1/playback-stats", get(playback_stats))
         .route("/api/v1/overview", get(overview))

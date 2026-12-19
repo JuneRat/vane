@@ -1,6 +1,9 @@
 import { NasMaintenance } from "./settings/NasMaintenance";
 import { NasSettings } from "./settings/NasSettings";
+import { PasswordSection } from "./settings/PasswordSection";
+import { ProxyGrantsSection } from "./settings/ProxyGrantsSection";
 import { ResourceSection } from "./settings/ResourceSettings";
+import { WebhookClients } from "../components/domain/WebhookClients";
 import { useState } from "react";
 import { client, type Task, type ProxyNode, type LibraryRequest } from "../api";
 import { useConsole, usePageAction } from "../lib/console";
@@ -11,7 +14,7 @@ import { resolveRoute } from "../lib/navigation";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
 import { DataList } from "../components/ui/DataList";
-import { Input, FieldGrid, Field } from "../components/ui/FormControls";
+import { Input, Select, FieldGrid, Field } from "../components/ui/FormControls";
 import {
   NotificationsSection,
   RetentionSection,
@@ -95,7 +98,10 @@ export function SettingsPage() {
 
       <div className="min-w-0 space-y-5">
         {tab === "nas" ? (
-          <NasSettings />
+          <div className="space-y-5">
+            <NasSettings />
+            <PasswordSection />
+          </div>
         ) : tab === "notifications" ? (
           <NotificationsSection />
         ) : tab === "resources" ? (
@@ -103,8 +109,9 @@ export function SettingsPage() {
         ) : tab === "retention" ? (
           <RetentionSection />
         ) : tab === "webhook" ? (
-          <WebhookForm
+          <WebhookTab
             key={route.query.toString()}
+            tasks={tasks.data}
             reload={tasks.reload}
           />
         ) : tab === "nodes" ? (
@@ -151,6 +158,7 @@ export function SettingsPage() {
                   ))}
                 </div>
             </Card>}
+            <ProxyGrantsSection />
           </>
         ) : (
           <div className="space-y-5">
@@ -159,6 +167,49 @@ export function SettingsPage() {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+function WebhookTab({
+  tasks,
+  reload,
+}: {
+  tasks?: Task[];
+  reload: () => Promise<void>;
+}) {
+  const activeTasks = (tasks || []).filter((t) => !t.retired_at);
+  const [selectedId, setSelectedId] = useState("");
+  const current =
+    activeTasks.find((t) => t.id === selectedId) || activeTasks[0];
+
+  return (
+    <div className="space-y-5">
+      {activeTasks.length > 0 && current && (
+        <div className="space-y-3">
+          {activeTasks.length > 1 && (
+            <Field className="max-w-sm">
+              <span>选择管理凭据的同步目录</span>
+              <Select
+                value={current.id}
+                onChange={(e) => setSelectedId(e.target.value)}
+              >
+                {activeTasks.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}（{t.remote_root_path}）
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
+          <WebhookClients
+            key={current.id}
+            taskId={current.id}
+            taskName={current.name}
+          />
+        </div>
+      )}
+      <WebhookForm reload={reload} />
     </div>
   );
 }

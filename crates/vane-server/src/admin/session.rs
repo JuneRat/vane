@@ -125,3 +125,84 @@ pub(super) async fn logout(State(state): State<Arc<AdminState>>, req: Request) -
         Err(error) => reject_request(&req, error),
     }
 }
+
+pub(super) async fn change_password(
+    State(state): State<Arc<AdminState>>,
+    mut req: Request,
+) -> Response {
+    let is_browser = !req.headers().contains_key(header::AUTHORIZATION);
+    let bytes = match axum::body::to_bytes(std::mem::take(req.body_mut()), 4096).await {
+        Ok(bytes) => bytes,
+        Err(_) => return ApiError::bad_request("invalid password change payload").into_response(),
+    };
+    let body: password::ChangePassword = match serde_json::from_slice(&bytes) {
+        Ok(body) => body,
+        Err(_) => return ApiError::bad_request("invalid password change payload").into_response(),
+    };
+    if let Err(err) = password::change(state.app.cfg().data_dir.clone(), body).await {
+        return match err {
+            password::ChangeError::NotPasswordMode => ApiError::new(
+                StatusCode::CONFLICT,
+                "password_mode_disabled",
+                "当前实例未启用管理密码登录模式",
+            ),
+            password::ChangeError::InvalidCurrent => ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_current_password",
+                "当前密码不正确",
+            ),
+            password::ChangeError::WeakNew => ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "weak_password",
+                "新密码须至少 12 个字符、不超过 512 字节，且不能与当前密码或初始化码相同",
+            ),
+            password::ChangeError::Busy => ApiError::new(
+                StatusCode::TOO_MANY_REQUESTS,
+                "password_busy",
+                "正在处理密码校验，请稍后重试",
+            ),
+            password::ChangeError::Unavailable => ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "password_unavailable",
+                "暂时无法更新管理密码",
+            ),
+        }
+        .into_response();
+    }
+    let _gate = state
+        .app
+        .operator
+        .gate
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let cfg = state.app.cfg();
+    state.app.browser_sessions.revoke_all();
+    if !is_browser {
+        return (
+            StatusCode::NO_CONTENT,
+            [(header::CACHE_CONTROL, "no-store")],
+        )
+            .into_response();
+    }
+    match state.app.browser_sessions.start(&req, &cfg.admin_token) {
+        Ok((secret, view, secure)) => {
+            let Ok(cookie) = browser_sessions::session_cookie(&secret, secure)
+                .parse::<axum::http::HeaderValue>()
+            else {
+                return rejected(Rejection::Unavailable);
+            };
+            (
+                [
+                    (
+                        header::CACHE_CONTROL,
+                        axum::http::HeaderValue::from_static("no-store"),
+                    ),
+                    (header::SET_COOKIE, cookie),
+                ],
+                Json(view),
+            )
+                .into_response()
+        }
+        Err(error) => rejected(error),
+    }
+}

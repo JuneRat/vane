@@ -64,6 +64,7 @@ pub(super) async fn gate(
                 path,
                 "/api/v1/recovery/pause"
                     | "/api/v1/recovery/admit"
+                    | "/api/v1/session/password"
                     | "/api/v1/accounts/115/device-code"
                     | "/api/v1/accounts/115/poll"
                     | "/api/v1/accounts/115/combined-auth"

@@ -99,11 +99,20 @@ export function LoginPage({
             </Button>
           </form>
 
-          <div className="mt-5 flex items-start gap-2 border-t border-line pt-4 text-[11px] leading-relaxed text-muted">
-            <ShieldCheck size={14} className="mt-0.5 shrink-0 text-good" />
-            <span>
-              登录凭据不写入应用本地存储。会话最长 12 小时（空闲 2 小时到期），退出、重启或轮换令牌即失效。
-            </span>
+          <div className="mt-5 space-y-2 border-t border-line pt-4 text-[11px] leading-relaxed text-muted">
+            <div className="flex items-start gap-2">
+              <ShieldCheck size={14} className="mt-0.5 shrink-0 text-good" />
+              <span>
+                登录凭据不写入应用本地存储。会话最长 12 小时（空闲 2 小时到期），退出、重启或轮换令牌即失效。
+              </span>
+            </div>
+            {!setup && !legacy && (
+              <p className="wrap-anywhere">
+                忘记密码时，在宿主机执行{" "}
+                <code className="font-mono text-ink">docker compose exec vane vane reset-password</code>{" "}
+                清除旧密码后，使用 <code className="font-mono text-ink">VANE_SETUP_CODE</code> 重新设置。
+              </p>
+            )}
           </div>
         </div>
       </div>
