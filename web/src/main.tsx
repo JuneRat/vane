@@ -498,7 +498,7 @@ function Console({
             </div>
           </header>
 
-          <main className="mx-auto w-full min-w-0 max-w-[1440px] flex-1 px-4 py-5 md:px-6 lg:px-8 lg:py-6">
+          <main className="mx-auto w-full min-w-0 max-w-[1440px] flex-1 px-4 pt-5 pb-20 md:px-6 lg:px-8 lg:pt-6">
             {query.error && (
               <p
                 className="mb-4 rounded-xl border border-warn-line bg-warn-soft px-3.5 py-2.5 text-xs text-warn wrap-anywhere"

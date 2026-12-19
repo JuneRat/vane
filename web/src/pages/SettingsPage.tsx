@@ -185,6 +185,7 @@ function WebhookTab({
 
   return (
     <div className="space-y-5">
+      <WebhookForm reload={reload} />
       {activeTasks.length > 0 && current && (
         <div className="space-y-3">
           {activeTasks.length > 1 && (
@@ -209,7 +210,6 @@ function WebhookTab({
           />
         </div>
       )}
-      <WebhookForm reload={reload} />
     </div>
   );
 }
