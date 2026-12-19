@@ -128,6 +128,7 @@ async fn fixture() -> (MockServer, Arc<RecordingResolver>, Arc<ProxyState>, Task
 }
 
 async fn oracle(up: &MockServer) {
+    common::mount_policy(up).await;
     Mock::given(path("/emby/Items"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "TotalRecordCount": 1,

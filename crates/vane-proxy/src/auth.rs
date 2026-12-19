@@ -31,6 +31,8 @@ pub(crate) struct Authorization {
     issued: u64,
     applied: u64,
     grant: Option<(Instant, Arc<AuthorizedItem>)>,
+    play_refusals: u64,
+    download_refusals: u64,
 }
 
 impl Authorization {
@@ -39,6 +41,35 @@ impl Authorization {
             .as_ref()
             .filter(|(at, _)| at.elapsed() < ttl)
             .map(|(_, item)| Arc::clone(item))
+    }
+
+    // Do not cache action grants. Only track intervening refusals so that
+    // a concurrent, older success cannot issue a link after a refusal.
+    pub fn refusals(&self, action: MediaAction) -> u64 {
+        match action {
+            MediaAction::Play => self.play_refusals,
+            MediaAction::Download => self.download_refusals,
+        }
+    }
+
+    pub fn refuse(&mut self, action: MediaAction) {
+        match action {
+            MediaAction::Play => self.play_refusals += 1,
+            MediaAction::Download => self.download_refusals += 1,
+        }
+    }
+
+    pub fn still_current(
+        &self,
+        grant: &Arc<AuthorizedItem>,
+        action: MediaAction,
+        before: u64,
+    ) -> bool {
+        self.refusals(action) == before
+            && self
+                .grant
+                .as_ref()
+                .is_some_and(|(_, current)| Arc::ptr_eq(current, grant))
     }
 
     pub fn begin(&mut self) -> u64 {
@@ -53,6 +84,40 @@ impl Authorization {
         self.applied = ticket;
         self.grant = grant.map(|item| (Instant::now(), item));
         true
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum MediaAction {
+    Play,
+    Download,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct CurrentUser {
+    pub id: String,
+    policy: Option<UserPolicy>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct UserPolicy {
+    is_disabled: Option<bool>,
+    enable_media_playback: Option<bool>,
+    enable_content_downloading: Option<bool>,
+}
+
+impl CurrentUser {
+    pub fn permits(&self, action: MediaAction) -> bool {
+        let Some(policy) = &self.policy else {
+            return false;
+        };
+        policy.is_disabled == Some(false)
+            && match action {
+                MediaAction::Play => policy.enable_media_playback == Some(true),
+                MediaAction::Download => policy.enable_content_downloading == Some(true),
+            }
     }
 }
 

@@ -35,6 +35,14 @@ pub fn router(state: MockState) -> Router {
     Router::new()
         .route("/open/ufile/files", get(files))
         .route("/open/ufile/downurl", post(downurl))
+        .route(
+            "/emby/Users/Me",
+            get(|| async {
+                Json(
+                    json!({"Id":"client","Policy":{"IsDisabled":false,"EnableMediaPlayback":true}}),
+                )
+            }),
+        )
         .route("/emby/Items", get(items))
         .route("/emby/Items/{id}/PlaybackInfo", post(probe))
         .route("/emby/Items/lib/Refresh", post(refresh))

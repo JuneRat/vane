@@ -114,6 +114,7 @@ async fn run_database(url: String) {
 
     let storage = MockServer::start().await;
     let emby = MockServer::start().await;
+    common::allow_playback(&emby).await;
     let cdn = MockServer::start().await;
     // Production rejects loopback Locations. Only the external CDN transport
     // is forwarded to this local fixture; redirect validation stays unchanged.

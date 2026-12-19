@@ -37,6 +37,7 @@ fn remote(url: &str, node: &str, token: &str) -> Arc<RemoteLinkResolver> {
 }
 async fn mounted_media(key: &str) -> MockServer {
     let media = MockServer::start().await;
+    crate::common::allow_playback(&media).await;
     let item = serde_json::json!({"Id":"42","MediaSources":[{"Id":"ms","Path":format!("http://core.fixture:19798/p/115/{key}.mkv")}]});
     for (token, items) in [("allowed", vec![item]), ("forbidden", vec![])] {
         Mock::given(method("GET"))

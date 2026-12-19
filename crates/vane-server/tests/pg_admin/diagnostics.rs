@@ -68,6 +68,7 @@ async fn diagnostic_chain(kind: &'static str) {
         .unwrap()
         .remove(0);
     let upstream = MockServer::start().await;
+    crate::common::allow_playback(&upstream).await;
     Mock::given(method("GET"))
         .and(path(format!("{prefix}/Library/MediaFolders")))
         .and(header("X-Emby-Token", "server-secret"))

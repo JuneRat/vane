@@ -37,7 +37,7 @@ use vane_media::permission::{ItemLookup, lookup_response, lookup_url};
 use crate::{
     ClientIp, LocalPort, MediaServerRoute, ResolveError, ResolveRequest, SharedState,
     access::{self, Action, note},
-    auth::{AuthKey, extract_client_token},
+    auth::{AuthKey, CurrentUser, MediaAction, extract_client_token},
     mapping::{AuthorizedItem, ManagedSource, MappingKey, extract_managed},
     redirect::validate_location,
     upstream::BufferedKind,
@@ -695,25 +695,49 @@ async fn intercept(
         .get::<Arc<crate::ProxySnapshot>>()
         .map(|snapshot| snapshot.cfg.clone())
         .unwrap_or_else(|| state.cfg());
-    let user = if cfg.playback_rules.needs_user() {
-        match authenticated_user(&state, server, &token, &token_header).await {
-            Ok(user) => Some(user),
-            Err(response) => {
-                return note(
-                    *response,
-                    Action::Reject,
-                    "policy_user_lookup",
-                    observed_task,
-                );
-            }
-        }
+    // Visibility and source selection are shared. A link requires a fresh,
+    // action-specific policy under this client's token, even for a warm item.
+    let action = if is_download {
+        MediaAction::Download
     } else {
-        None
+        MediaAction::Play
     };
+    let before = slot.lock().await.refusals(action);
+    let user = match authenticated_user(&state, server, &token_header, action).await {
+        Ok(user) => user,
+        Err(response) => {
+            slot.lock().await.refuse(action);
+            return note(
+                *response,
+                Action::Reject,
+                "policy_user_lookup",
+                observed_task,
+            );
+        }
+    };
+    let current = || async {
+        state
+            .auth_cache
+            .get(&auth_key)
+            .await
+            .is_some_and(|entry| Arc::ptr_eq(&entry, &slot))
+            && slot.lock().await.still_current(&grant, action, before)
+    };
+    let superseded = || {
+        note(
+            plain(StatusCode::FORBIDDEN, "superseded permission lookup"),
+            Action::Reject,
+            "authorization_lookup",
+            observed_task,
+        )
+    };
+    if !current().await {
+        return superseded();
+    }
     let client = client_name(&parts);
     if cfg
         .playback_rules
-        .action(&client, ua, user.as_deref(), client_ip)
+        .action(&client, ua, Some(&user), client_ip)
         == PlaybackAction::Origin
     {
         // The same Layer-2 oracle and task scope were checked above. No CDN request is needed.
@@ -741,6 +765,10 @@ async fn intercept(
         .await
     {
         Ok(link) => {
+            // A refusal or a different source may have arrived during resolution.
+            if !current().await {
+                return superseded();
+            }
             // Keep the key in the active-playback window so the media
             // server's follow-up transcode fetches on :19798 rank as P0 too.
             state.playback().record(&m.play_key);
@@ -804,13 +832,9 @@ fn client_name(parts: &Parts) -> String {
 async fn authenticated_user(
     state: &SharedState,
     server: &Arc<MediaServerRoute>,
-    token: &vane_core::secret::SecretString,
     token_header: &HeaderValue,
+    action: MediaAction,
 ) -> Result<String, Box<Response>> {
-    let key = AuthKey::for_route(server, token, "");
-    if let Some(user) = state.user_cache().get(&key).await {
-        return Ok(user);
-    }
     let mut headers = HeaderMap::new();
     headers.insert(
         HeaderName::from_static("x-emby-token"),
@@ -838,18 +862,23 @@ async fn authenticated_user(
     let Ok((status, _, bytes)) = response else {
         return Err(failure());
     };
-    if !status.is_success() {
+    if matches!(status.as_u16(), 401 | 403 | 404) {
+        return Err(Box::new(plain(status, "user policy unavailable")));
+    }
+    if status != StatusCode::OK {
         return Err(failure());
     }
-    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| failure())?;
-    let user = value
-        .get("Id")
-        .and_then(serde_json::Value::as_str)
-        .filter(|id| !id.is_empty() && id.len() <= 256 && !id.chars().any(char::is_control))
-        .ok_or_else(failure)?
-        .to_owned();
-    state.user_cache().insert(key, user.clone()).await;
-    Ok(user)
+    let user: CurrentUser = serde_json::from_slice(&bytes).map_err(|_| failure())?;
+    if user.id.trim().is_empty() || user.id.len() > 256 || user.id.chars().any(char::is_control) {
+        return Err(failure());
+    }
+    if !user.permits(action) {
+        return Err(Box::new(plain(
+            StatusCode::FORBIDDEN,
+            "media action not authorized",
+        )));
+    }
+    Ok(user.id)
 }
 
 /// Run the Layer-2 oracle with the client's token.

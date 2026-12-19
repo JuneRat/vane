@@ -6,6 +6,8 @@
 
 [12.0 发布说明](https://jellyfin.org/posts/jellyfin-release-12.0/)提到默认关闭旧认证。当前[连接测试](../../crates/vane-server/src/admin/servers.rs)、[媒体请求](../../crates/vane-media/src/http.rs)和[权限查询](../../crates/vane-proxy/src/proxy.rs)使用 `X-Emby-Token`。12.0 默认配置尚未实机验证，不能认定已发生故障。
 
+**2026-12-19 离线样本，实机待验。** 用客户端自身令牌向 Mock 请求 `GET /Users/Me`。按[动作许可规则](../features.md#播放与隔离)组合用户状态、播放和下载开关，覆盖可见禁播、可播禁下载、撤权、缺项、异常类型、GET/HEAD 及双节点冷热缓存。仅证明代理对这些合成响应的处理。仍需分权账号对照该版本的原始动作判定、实际字段与省略规则，确认是否另有单条目限制。字段缺失将拒绝相应直链，无法从历史 302 推断当前许可。
+
 ## 10.10.7 容器与共享目录实测
 
 | 场景 | 结果 |

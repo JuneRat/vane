@@ -84,6 +84,7 @@ async fn refresh_handoff_survives_restart_without_prewarm_and_reaches_jellyfin_3
             .expect(1).mount(&up).await;
         let flag=discovered.clone();
         let play_path=String::from_utf8(bytes.clone()).unwrap().trim().to_owned();
+        crate::common::allow_playback(&up).await;
         Mock::given(method("GET")).and(path("/Items/video"))
             .and(wiremock::matchers::header("X-Emby-Token","viewer"))
             .respond_with(move |_:&wiremock::Request| {

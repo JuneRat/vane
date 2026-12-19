@@ -498,6 +498,7 @@ async fn dedicated_auth_etag_validated_refresh_and_sanitized_errors() {
 async fn both_dialects_direct_play_scope_transcode_and_cross_node_activity() {
     for kind in [ServerKind::Emby, ServerKind::Jellyfin] {
         let media = MockServer::start().await;
+        crate::common::allow_playback(&media).await;
         let f = fixture(&media.uri(), kind);
         let prefix = if kind == ServerKind::Emby {
             "/emby"
@@ -702,6 +703,7 @@ impl Drop for ChildGuard {
 #[tokio::test]
 async fn proxy_subprocess_needs_no_database_and_reports_activity_to_core() {
     let media = MockServer::start().await;
+    crate::common::allow_playback(&media).await;
     let f = fixture(&media.uri(), ServerKind::Emby);
     Mock::given(method("GET")).and(path("/emby/Items")).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"TotalRecordCount":1,"Items":[{"Id":"42","Path":"/media/Movie.strm","MediaSources":[{"Id":"ms","Path":"http://core.fixture:19798/p/115/sidecar_play_key.mkv"}]}]}))).mount(&media).await;
     let (core_url, core_task) = serve(
@@ -877,6 +879,7 @@ async fn proxy_subprocess_needs_no_database_and_reports_activity_to_core() {
 #[tokio::test]
 async fn two_proxies_share_one_core_singleflight_and_upstream_changes_drop_cached_authority() {
     let media = MockServer::start().await;
+    crate::common::allow_playback(&media).await;
     let f = fixture(&media.uri(), ServerKind::Emby);
     f.driver.queue_download(Download::Delay(
         Duration::from_millis(50),

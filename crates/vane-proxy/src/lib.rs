@@ -104,7 +104,6 @@ pub struct ProxyState {
     upstream: upstream::UpstreamClient,
     /// Per-user permission and sources from the same item lookup.
     auth_cache: Cache<auth::AuthKey, Arc<tokio::sync::Mutex<auth::Authorization>>>,
-    user_cache: Cache<auth::AuthKey, String>,
     /// Shared hints affect scheduling only. Never use them for link selection.
     playback_hints: Cache<mapping::MappingKey, vane_core::ids::PlayKey>,
     /// `play_key`s recently seen in playback on `:8097`; drives the P0/P2
@@ -150,10 +149,6 @@ impl ProxyState {
             .max_capacity(50_000)
             .time_to_live(cfg.mapping_ttl)
             .build();
-        let user_cache = Cache::builder()
-            .max_capacity(10_000)
-            .time_to_live(cfg.auth_ttl)
-            .build();
         let upstream = upstream::UpstreamClient::new().map_err(ProxyInitError)?;
         Ok(Self {
             routes_changed: tokio::sync::watch::channel(()).0,
@@ -165,7 +160,6 @@ impl ProxyState {
             resolver,
             upstream,
             auth_cache,
-            user_cache,
             playback_hints,
             playback,
             usage: usage::Usage::default(),
@@ -196,7 +190,6 @@ impl ProxyState {
             config_revision: old.config_revision,
         });
         self.auth_cache.invalidate_all();
-        self.user_cache.invalidate_all();
         self.playback_hints.invalidate_all();
     }
 
@@ -230,7 +223,6 @@ impl ProxyState {
             return false;
         }
         self.auth_cache.invalidate_all();
-        self.user_cache.invalidate_all();
         self.playback_hints.invalidate_all();
         self.routes_changed.send_replace(());
         true
@@ -277,7 +269,6 @@ impl ProxyState {
         }
         self.usage.retain(&servers);
         self.auth_cache.invalidate_all();
-        self.user_cache.invalidate_all();
         self.playback_hints.invalidate_all();
         self.routes_changed.send_replace(());
         true
@@ -305,10 +296,6 @@ impl ProxyState {
             .await
             .current(self.cfg().auth_ttl)
             .and_then(|item| item.task)
-    }
-
-    pub(crate) fn user_cache(&self) -> &Cache<auth::AuthKey, String> {
-        &self.user_cache
     }
 
     /// Router for the `:19798` resolver entry point.

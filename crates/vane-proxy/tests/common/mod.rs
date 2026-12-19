@@ -170,3 +170,20 @@ pub fn request(method: axum::http::Method, uri: &str) -> axum::extract::Request 
     ));
     req
 }
+
+pub async fn mount_policy(up: &wiremock::MockServer) {
+    use wiremock::{
+        Mock, ResponseTemplate,
+        matchers::{method, path},
+    };
+    let user = serde_json::json!({"Id":"actual-user","Policy":{
+        "IsDisabled":false,"EnableMediaPlayback":true,"EnableContentDownloading":true
+    }});
+    for endpoint in ["/emby/Users/Me", "/Users/Me"] {
+        Mock::given(method("GET"))
+            .and(path(endpoint))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&user))
+            .mount(up)
+            .await;
+    }
+}

@@ -150,6 +150,7 @@ async fn playback_info_adapts_only_jellyfin_managed_direct_play_sources() {
 #[tokio::test]
 async fn adapted_sources_keep_user_authorization_and_exact_version_selection() {
     let up = MockServer::start().await;
+    common::mount_policy(&up).await;
     let payload = sources();
     Mock::given(path("/Items/42/PlaybackInfo"))
         .respond_with(ResponseTemplate::new(200).set_body_json(&payload))

@@ -1033,3 +1033,18 @@ where
 mod registered_root;
 #[allow(unused_imports)]
 pub use registered_root::insert_registered;
+
+pub async fn allow_playback(server: &wiremock::MockServer) {
+    use wiremock::{
+        Mock, ResponseTemplate,
+        matchers::{method, path},
+    };
+    for endpoint in ["/emby/Users/Me", "/Users/Me"] {
+        let user = serde_json::json!({"Id":"client","Policy":{"IsDisabled":false,"EnableMediaPlayback":true}});
+        Mock::given(method("GET"))
+            .and(path(endpoint))
+            .respond_with(ResponseTemplate::new(200).set_body_json(user))
+            .mount(server)
+            .await;
+    }
+}

@@ -38,15 +38,6 @@ async fn origin_policy_keeps_oracle_scope_and_uses_authenticated_user_instead_of
     use vane_core::playback_policy::PlaybackPolicy;
     let up = MockServer::start().await;
     mount_common(&up).await;
-    Mock::given(method("GET"))
-        .and(path("/emby/Users/Me"))
-        .and(header("X-Emby-Token", GOOD))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(serde_json::json!({"Id":"actual-user"})),
-        )
-        .expect(1)
-        .mount(&up)
-        .await;
     let resolver = Arc::new(RecordingResolver::new());
     let (_, _, servers) = two_servers(&up.uri(), &up.uri());
     let cfg = vane_proxy::ProxyConfig { playback_rules: PlaybackPolicy::new(serde_json::from_value(serde_json::json!([
@@ -86,6 +77,7 @@ async fn origin_policy_keeps_oracle_scope_and_uses_authenticated_user_instead_of
         assert_eq!(body(response).await, "upstream-bytes");
     }
     assert!(resolver.calls().await.is_empty());
+    assert_eq!(hits(&up, "/emby/Users/Me").await, 2);
     let usage = state.usage().rows();
     assert_eq!(usage.len(), 1);
     assert_eq!(usage[0].origins, "2");
@@ -193,6 +185,7 @@ async fn client_protocol_matrix_preserves_versions_download_subtitles_and_signed
 }
 
 async fn mount_common(up: &MockServer) {
+    mount_policy(up).await;
     Mock::given(method("GET"))
         .and(path("/emby/Items"))
         .and(query_param("Ids", "42"))
@@ -601,6 +594,7 @@ async fn auth_cache_expiry_refetches_the_oracle() {
 #[tokio::test]
 async fn task_outside_server_scope_is_forbidden() {
     let up = MockServer::start().await;
+    mount_policy(&up).await;
     // Oracle says the item lives under /media (task t1), which server B is not allowed to serve.
     Mock::given(method("GET"))
         .and(path("/emby/Items"))
@@ -787,6 +781,7 @@ async fn playback_info_passes_through_and_seeds_the_mapping_cache() {
 async fn multi_instance_isolation_same_item_id_resolves_per_server() {
     let up_a = MockServer::start().await;
     let up_b = MockServer::start().await;
+    mount_policy(&up_b).await;
     mount_common(&up_a).await;
     Mock::given(method("GET"))
         .and(path("/emby/Items"))
@@ -974,6 +969,7 @@ async fn websocket_upgrade_is_piped_end_to_end() {
 #[tokio::test]
 async fn jellyfin_dialect_queries_the_unprefixed_oracle_path() {
     let up = MockServer::start().await;
+    mount_policy(&up).await;
     // Only the Jellyfin-shaped oracle exists — the permission-checked single
     // item `GET /Items/{id}` (P2-0.2: Jellyfin's `Items?Ids=` leaks the item to
     // every authenticated user and must never be consulted). `/emby/Items`
@@ -1056,6 +1052,7 @@ async fn dialects_keep_multisource_playback_info_and_head_downloads_consistent()
     use vane_media::ServerKind;
     for kind in [ServerKind::Emby, ServerKind::Jellyfin] {
         let up = MockServer::start().await;
+        mount_policy(&up).await;
         let envelope = oracle_json("/media/movies/Movie.strm", MANAGED);
         let item = &envelope["Items"][0];
         let prefix = if kind == ServerKind::Emby {
@@ -1248,6 +1245,7 @@ async fn explicit_local_media_source_never_falls_back_to_the_managed_version() {
 #[tokio::test]
 async fn local_only_items_pass_through_without_oracle_storms() {
     let up = MockServer::start().await;
+    mount_policy(&up).await;
     Mock::given(method("GET"))
         .and(path("/emby/Items"))
         .and(header("X-Emby-Token", GOOD))
@@ -1623,6 +1621,7 @@ async fn explicit_oracle_refusals_revoke_only_this_users_warm_grant() {
         };
         for status in [401, 403, 404, 200, 503] {
             let up = MockServer::start().await;
+            mount_policy(&up).await;
             let (_, _, mut servers) = two_servers(&up.uri(), &up.uri());
             servers[0].kind = kind;
             let resolver = Arc::new(RecordingResolver::new());
@@ -1683,6 +1682,7 @@ async fn explicit_oracle_refusals_revoke_only_this_users_warm_grant() {
 #[tokio::test]
 async fn late_permission_success_cannot_restore_a_revoked_grant() {
     let up = MockServer::start().await;
+    mount_policy(&up).await;
     let (_, _, servers) = two_servers(&up.uri(), &up.uri());
     let resolver = Arc::new(RecordingResolver::new());
     resolver.link("key1", "https://cdn.example/one");
@@ -1729,6 +1729,7 @@ async fn refreshed_grant_replaces_default_and_explicit_sources_together() {
     let explicit = "/Videos/42/stream?Static=true&MediaSourceId=ms1";
     for requested in [DEFAULT_STREAM, explicit] {
         let up = MockServer::start().await;
+        mount_policy(&up).await;
         let (_, _, servers) = two_servers(&up.uri(), &up.uri());
         let resolver = Arc::new(RecordingResolver::new());
         resolver.link("key1", "https://cdn.example/one");
@@ -1786,6 +1787,7 @@ async fn refreshed_grant_replaces_default_and_explicit_sources_together() {
 #[tokio::test]
 async fn playback_hints_and_other_users_never_replace_authorized_sources() {
     let up = MockServer::start().await;
+    mount_policy(&up).await;
     let (_, _, servers) = two_servers(&up.uri(), &up.uri());
     let resolver = Arc::new(RecordingResolver::new());
     resolver.link("key1", "https://cdn.example/one");
@@ -1838,6 +1840,7 @@ async fn playback_hints_and_other_users_never_replace_authorized_sources() {
 #[tokio::test]
 async fn older_lookup_cannot_replace_a_newer_source_snapshot() {
     let up = MockServer::start().await;
+    mount_policy(&up).await;
     let (_, _, servers) = two_servers(&up.uri(), &up.uri());
     let resolver = Arc::new(RecordingResolver::new());
     resolver.link("key1", "https://cdn.example/one");
@@ -1977,6 +1980,7 @@ async fn websocket_handshake_does_not_relay_unexpected_success_bodies() {
 #[tokio::test]
 async fn oversized_valid_json_cannot_authorize_or_seed_playback_activity() {
     let up = MockServer::start().await;
+    mount_policy(&up).await;
     let (_, _, servers) = two_servers(&up.uri(), &up.uri());
     let resolver = Arc::new(RecordingResolver::new());
     resolver.link("key1", "https://cdn.example/one");
@@ -2015,4 +2019,154 @@ async fn oversized_valid_json_cannot_authorize_or_seed_playback_activity() {
     );
     assert_eq!(hits(&up, "/emby/Items").await, 2);
     assert_eq!(resolver.calls().await.len(), 1);
+}
+
+#[tokio::test]
+async fn action_policy_is_fresh_for_play_and_download_even_on_warm_nodes() {
+    use serde_json::json;
+    use vane_media::ServerKind;
+    for kind in [ServerKind::Emby, ServerKind::Jellyfin] {
+        let up = MockServer::start().await;
+        let (item, user) = if kind == ServerKind::Emby {
+            ("/emby/Items", "/emby/Users/Me")
+        } else {
+            ("/Items/42", "/Users/Me")
+        };
+        let envelope = oracle_json("/media/movies/Movie.strm", MANAGED);
+        Mock::given(path(item))
+            .and(header("X-Emby-Token", GOOD))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(if kind == ServerKind::Emby {
+                    &envelope
+                } else {
+                    &envelope["Items"][0]
+                }),
+            )
+            .mount(&up)
+            .await;
+        let resolver = Arc::new(RecordingResolver::new());
+        resolver.link("key1", "https://cdn.example/signed");
+        let nodes = [0, 1].map(|_| {
+            let (_, _, mut servers) = two_servers(&up.uri(), &up.uri());
+            servers[0].kind = kind;
+            state(config(), servers, resolver.clone()).proxy_router(8097)
+        });
+        let download = "/Items/42/Download?UserId=administrator";
+        let mut successful = 0;
+        for (policy, play_status, download_status) in [
+            (
+                json!({"IsDisabled":false,"EnableMediaPlayback":false,"EnableContentDownloading":true}),
+                403,
+                302,
+            ),
+            (
+                json!({"IsDisabled":false,"EnableMediaPlayback":true,"EnableContentDownloading":false}),
+                302,
+                403,
+            ),
+            (
+                json!({"IsDisabled":false,"EnableMediaPlayback":true,"EnableContentDownloading":true}),
+                302,
+                302,
+            ),
+            (
+                json!({"IsDisabled":true,"EnableMediaPlayback":true,"EnableContentDownloading":true}),
+                403,
+                403,
+            ),
+            (json!({"IsDisabled":false}), 403, 403),
+            (json!(null), 403, 403),
+            (
+                json!({"IsDisabled":false,"EnableMediaPlayback":"true"}),
+                502,
+                502,
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(user))
+                .and(header("X-Emby-Token", GOOD))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"Id":"client","Policy":policy})),
+                )
+                .up_to_n_times(8)
+                .mount(&up)
+                .await;
+            for app in &nodes {
+                for (url, expected) in [(DEFAULT_STREAM, play_status), (download, download_status)]
+                {
+                    for method in [Method::GET, Method::HEAD] {
+                        let mut req = stream(url, Some(GOOD), "UA");
+                        *req.method_mut() = method;
+                        let response = app.clone().oneshot(req).await.unwrap();
+                        assert_eq!(response.status().as_u16(), expected, "{url} {policy}");
+                        assert_eq!(
+                            response.headers().contains_key(header::LOCATION),
+                            expected == 302
+                        );
+                        successful += usize::from(expected == 302);
+                        assert_eq!(resolver.calls().await.len(), successful);
+                    }
+                }
+            }
+        }
+        assert_eq!(hits(&up, item).await, 2);
+        assert_eq!(hits(&up, user).await, 56);
+        for sent in up
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.url.path() == user)
+        {
+            assert!(sent.url.query().is_none());
+            assert_eq!(sent.headers.get("x-emby-token").unwrap(), GOOD);
+            assert!(!sent.headers.contains_key(header::AUTHORIZATION));
+        }
+    }
+}
+
+#[tokio::test]
+async fn slow_action_success_cannot_issue_a_link_after_newer_refusal() {
+    for during_resolution in [false, true] {
+        let up = MockServer::start().await;
+        let resolver = Arc::new(RecordingResolver::new());
+        resolver.link("key1", "https://cdn.example/old");
+        let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+        let app = state(config(), servers, resolver.clone()).proxy_router(8097);
+        Mock::given(path("/emby/Items"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(oracle_json("/media/movies/Movie.strm", MANAGED)),
+            )
+            .mount(&up)
+            .await;
+        let policy = "/emby/Users/Me";
+        Mock::given(path(policy)).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"Id":"client","Policy":{"IsDisabled":false,"EnableMediaPlayback":true}})).set_delay(if during_resolution { Duration::ZERO } else { Duration::from_millis(300) })).up_to_n_times(1).mount(&up).await;
+        Mock::given(path(policy))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&up)
+            .await;
+        let gate = resolver.calls.lock().await;
+        let slow = tokio::spawn(
+            app.clone()
+                .oneshot(stream(DEFAULT_STREAM, Some(GOOD), "UA")),
+        );
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while hits(&up, policy).await == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            play_status(&app, DEFAULT_STREAM, GOOD).await,
+            StatusCode::FORBIDDEN
+        );
+        drop(gate);
+        assert_eq!(slow.await.unwrap().unwrap().status(), StatusCode::FORBIDDEN);
+        if !during_resolution {
+            assert!(resolver.calls().await.is_empty());
+        }
+    }
 }
