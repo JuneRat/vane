@@ -49,7 +49,7 @@ fn client_header(name: &http::HeaderName, value: &http::HeaderValue) -> Option<h
     }
 }
 
-fn media_response_headers(headers: &http::HeaderMap) -> http::HeaderMap {
+fn cookie_safe_response(headers: &http::HeaderMap) -> http::HeaderMap {
     let mut filtered = http::HeaderMap::new();
     for (name, value) in headers {
         let reserved = name == http::header::SET_COOKIE
@@ -65,13 +65,37 @@ fn media_response_headers(headers: &http::HeaderMap) -> http::HeaderMap {
     filtered
 }
 
+// Consult every original Connection line even after the fixed fields were stripped.
+// Parse byte slices independently so one malformed token cannot hide later names.
+fn strip_connection_options(original: &http::HeaderMap, filtered: &mut http::HeaderMap) {
+    for line in original.get_all(http::header::CONNECTION) {
+        for token in line.as_bytes().split(|b| *b == b',') {
+            if let Ok(name) = http::HeaderName::from_bytes(token.trim_ascii()) {
+                filtered.remove(name);
+            }
+        }
+    }
+}
+
+fn media_response_headers(headers: &http::HeaderMap) -> http::HeaderMap {
+    let mut filtered = cookie_safe_response(headers);
+    for name in HOP_BY_HOP {
+        filtered.remove(*name);
+    }
+    strip_connection_options(headers, &mut filtered);
+    filtered
+}
+
 fn media_request_headers(headers: &http::HeaderMap) -> http::HeaderMap {
     let mut filtered = http::HeaderMap::new();
     for (name, value) in headers {
-        if let Some(value) = client_header(name, value) {
+        if !strip_request_header(name)
+            && let Some(value) = client_header(name, value)
+        {
             filtered.append(name.clone(), value);
         }
     }
+    strip_connection_options(headers, &mut filtered);
     filtered
 }
 
@@ -85,17 +109,12 @@ const HOP_BY_HOP: &[&str] = &[
     "trailer",
     "transfer-encoding",
     "upgrade",
-    "host",
-    "content-length",
 ];
 
-/// Headers stripped from a regular (non-101) upstream response. `content-length`
-/// is deliberately kept: the body is streamed unmodified, and without it `HEAD`
-/// and local-file downloads lose their declared length.
-const RESP_HOP_BY_HOP: &[&str] = &["connection", "keep-alive", "transfer-encoding", "upgrade"];
-
-fn is_hop_by_hop(name: &http::HeaderName, list: &[&str]) -> bool {
-    list.iter().any(|h| name.as_str().eq_ignore_ascii_case(h))
+// Regenerate Host and request framing. Streamed HEAD and download responses
+// retain their declared length unless Connection explicitly names it.
+fn strip_request_header(name: &http::HeaderName) -> bool {
+    matches!(name.as_str(), "host" | "content-length") || HOP_BY_HOP.contains(&name.as_str())
 }
 
 /// Only responses inspected by the proxy are buffered.
@@ -249,15 +268,12 @@ impl UpstreamClient {
         headers: &http::HeaderMap,
         body: Vec<u8>,
     ) -> Result<(StatusCode, http::HeaderMap, Vec<u8>), String> {
-        let mut rb = self.http.request(method.clone(), url);
-        for (k, v) in headers {
-            if is_hop_by_hop(k, HOP_BY_HOP) {
-                continue;
-            }
-            if let Some(value) = client_header(k, v) {
-                rb = rb.header(k.clone(), value);
-            }
-        }
+        let mut headers = media_request_headers(headers);
+        headers.insert(
+            http::header::ACCEPT_ENCODING,
+            http::HeaderValue::from_static("identity"),
+        );
+        let rb = self.http.request(method.clone(), url).headers(headers);
         self.send_buffered(rb.body(body), BufferedKind::PlaybackInfo)
             .await
     }
@@ -272,15 +288,10 @@ impl UpstreamClient {
         body: Body,
     ) -> Result<http::Response<Body>, String> {
         let url = format!("{}{}", base.trim_end_matches('/'), path_and_query(uri));
-        let mut rb = self.http.request(method, &url);
-        for (k, v) in &headers {
-            if is_hop_by_hop(k, HOP_BY_HOP) {
-                continue;
-            }
-            if let Some(value) = client_header(k, v) {
-                rb = rb.header(k.clone(), value);
-            }
-        }
+        let rb = self
+            .http
+            .request(method, &url)
+            .headers(media_request_headers(&headers));
         let send = rb
             .body(reqwest::Body::wrap_stream(body.into_data_stream()))
             .send();
@@ -311,7 +322,7 @@ impl UpstreamClient {
         for (k, v) in parts.headers.iter() {
             let is_framing = k.as_str().eq_ignore_ascii_case("upgrade")
                 || k.as_str().eq_ignore_ascii_case("connection");
-            if !is_framing && is_hop_by_hop(k, HOP_BY_HOP) {
+            if !is_framing && strip_request_header(k) {
                 continue;
             }
             if let Some(value) = client_header(k, v) {
@@ -334,7 +345,7 @@ impl UpstreamClient {
         let up_on_upgrade = uresp.extensions_mut().remove::<hyper::upgrade::OnUpgrade>();
         let (uparts, _upbody) = uresp.into_parts();
         let mut resp = http::Response::builder().status(uparts.status);
-        for (k, v) in &media_response_headers(&uparts.headers) {
+        for (k, v) in &cookie_safe_response(&uparts.headers) {
             resp = resp.header(k.clone(), v.clone());
         }
         let resp = resp
@@ -374,10 +385,56 @@ fn convert_hyper_response(resp: http::Response<Incoming>) -> http::Response<Body
 fn from_parts(status: StatusCode, headers: http::HeaderMap, body: Body) -> http::Response<Body> {
     let mut res = http::Response::new(body);
     *res.status_mut() = status;
-    for (k, v) in &media_response_headers(&headers) {
-        if !is_hop_by_hop(k, RESP_HOP_BY_HOP) {
-            res.headers_mut().append(k.clone(), v.clone());
-        }
-    }
+    *res.headers_mut() = media_response_headers(&headers);
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use http::{HeaderMap, HeaderValue, header};
+
+    #[test]
+    fn connection_options_are_local_in_both_directions() {
+        let mut h = HeaderMap::new();
+        h.append(
+            header::CONNECTION,
+            HeaderValue::from_static("keep-alive, X-One"),
+        );
+        h.append(
+            header::CONNECTION,
+            HeaderValue::from_static(" X-tWo , , X-three"),
+        );
+        for name in ["x-one", "x-two", "x-three", "x-end"] {
+            for value in ["first", "second"] {
+                h.append(name, HeaderValue::from_static(value));
+            }
+        }
+        h.insert(header::RANGE, HeaderValue::from_static("bytes=0-1"));
+        h.insert(header::CONTENT_LENGTH, HeaderValue::from_static("2"));
+        for out in [media_request_headers(&h), media_response_headers(&h)] {
+            for name in ["connection", "x-one", "x-two", "x-three"] {
+                assert!(!out.contains_key(name));
+            }
+            assert_eq!(out.get_all("x-end").iter().count(), 2);
+            assert_eq!(out[header::RANGE], "bytes=0-1");
+        }
+        assert_eq!(media_response_headers(&h)[header::CONTENT_LENGTH], "2");
+        h.append(
+            header::CONNECTION,
+            HeaderValue::from_static("Content-Length"),
+        );
+        assert!(!media_response_headers(&h).contains_key(header::CONTENT_LENGTH));
+    }
+
+    #[test]
+    fn multi_valued_request_headers_survive_hop_by_hop_stripping() {
+        let mut h = HeaderMap::new();
+        h.append(header::COOKIE, HeaderValue::from_static("a=1"));
+        h.append(header::COOKIE, HeaderValue::from_static("b=2"));
+        h.insert(header::CONNECTION, HeaderValue::from_static("keep-alive"));
+        let out = media_request_headers(&h);
+        assert_eq!(out.get_all(header::COOKIE).iter().count(), 2);
+        assert!(!out.contains_key(header::CONNECTION));
+    }
 }

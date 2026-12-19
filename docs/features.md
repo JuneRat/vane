@@ -7,7 +7,7 @@
 管理端通过 `GET /api/v1/session` 的 `X-Vane-Login` 区分 setup、password 和 token。前两种同源 PUT 提交密码，首次另带 `setup_code`，Argon2id 哈希保存在数据卷 `admin.phc`，初始化码无法重置。固定令牌模式用 POST 交换会话。CLI 和独立 proxy 使用各自凭据。
 
 - 浏览器使用 `X-Vane-Client: browser` 和仅限本主机、HttpOnly、SameSite=Strict、路径 `/api/v1` 的 Cookie，HTTPS 加 Secure。写请求核对 Origin 与 `X-Vane-CSRF`，nonce 只存内存。显式错误 Bearer 不回落 Cookie。TLS 反代须保留含端口的 Host。
-- 会话最多 256 个，绝对有效 12 小时、空闲 2 小时。GET 恢复，DELETE 注销，401 结束会话，临时网络错误允许重试。服务重启或管理令牌轮换撤销旧会话。媒体代理过滤管理 Cookie、CSRF、浏览器标记和对应响应 Cookie。
+- 会话最多 256 个，绝对有效 12 小时、空闲 2 小时。GET 恢复，DELETE 注销，401 结束会话，临时网络错误允许重试。服务重启或管理令牌轮换撤销旧会话。媒体代理过滤管理 Cookie、CSRF、浏览器标记和对应响应 Cookie。普通转发双向去除固定逐跳头及所有 `Connection` 指定的字段，已验证的 WebSocket 握手单独处理。
 - Cookie 不授权指标、任务专用 Webhook 或内部节点接口。旧 `/api/v1/sync/trigger-path` 返回 410。管理响应禁止缓存。大 ID、版本和大整数计数以字符串传递。
 
 ## 账号与资源

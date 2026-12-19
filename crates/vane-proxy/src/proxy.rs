@@ -362,34 +362,6 @@ fn hint_key(server: &MediaServerRoute, item: &str) -> MappingKey {
     }
 }
 
-fn is_request_hop_by_hop(name: &str) -> bool {
-    matches!(
-        name,
-        "connection"
-            | "keep-alive"
-            | "proxy-authenticate"
-            | "proxy-authorization"
-            | "te"
-            | "trailer"
-            | "transfer-encoding"
-            | "upgrade"
-            | "host"
-            | "content-length"
-    )
-}
-
-/// Copy the request headers minus hop-by-hop ones. `append` keeps every value
-/// of multi-valued headers (`Cookie`, `X-Forwarded-For`, …).
-fn hop_headers_strip(headers: &HeaderMap) -> HeaderMap {
-    let mut out = HeaderMap::new();
-    for (k, v) in headers {
-        if !is_request_hop_by_hop(k.as_str()) {
-            out.append(k.clone(), v.clone());
-        }
-    }
-    out
-}
-
 async fn passthrough(
     state: &SharedState,
     server: &Arc<MediaServerRoute>,
@@ -397,17 +369,13 @@ async fn passthrough(
     body: Body,
 ) -> Response {
     vane_core::metrics::route("passthrough");
-    let mut headers = hop_headers_strip(&parts.headers);
+    let headers = parts.headers;
     let upstream = state.upstream();
     let cfg = state.cfg();
     if let Some(item) = is_playback_info(&parts.method, parts.uri.path()) {
         // Remember original managed sources before adapting Jellyfin's
         // client-facing protocol. reqwest does not decompress, so
         // upstream is asked for an identity representation.
-        headers.insert(
-            header::ACCEPT_ENCODING,
-            HeaderValue::from_static("identity"),
-        );
         let uri: axum::http::Uri = parts.uri.clone();
         let body_bytes = match axum::body::to_bytes(body, 4 * 1024 * 1024).await {
             Ok(b) => b,
@@ -500,18 +468,11 @@ fn buffered_response(resp: (StatusCode, HeaderMap, Vec<u8>)) -> Response {
     let mut res = Response::new(Body::from(resp.2));
     *res.status_mut() = resp.0;
     for (k, v) in &resp.1 {
-        if !is_response_hop_by_hop(k.as_str()) && k != header::CONTENT_LENGTH {
+        if k != header::CONTENT_LENGTH {
             res.headers_mut().append(k.clone(), v.clone());
         }
     }
     res
-}
-
-fn is_response_hop_by_hop(name: &str) -> bool {
-    matches!(
-        name,
-        "connection" | "keep-alive" | "transfer-encoding" | "upgrade"
-    )
 }
 
 async fn intercept(
@@ -1115,16 +1076,5 @@ mod tests {
             ),
             Disposition::Passthrough
         );
-    }
-
-    #[test]
-    fn multi_valued_request_headers_survive_hop_by_hop_stripping() {
-        let mut h = HeaderMap::new();
-        h.append(header::COOKIE, HeaderValue::from_static("a=1"));
-        h.append(header::COOKIE, HeaderValue::from_static("b=2"));
-        h.insert(header::CONNECTION, HeaderValue::from_static("keep-alive"));
-        let out = hop_headers_strip(&h);
-        assert_eq!(out.get_all(header::COOKIE).iter().count(), 2);
-        assert!(!out.contains_key(header::CONNECTION));
     }
 }
