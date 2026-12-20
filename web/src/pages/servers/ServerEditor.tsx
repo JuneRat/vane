@@ -1,5 +1,6 @@
 import {
   Input,
+  PasswordInput,
   Select,
   Textarea,
   Field,
@@ -34,7 +35,7 @@ const newServer: Server = {
   resolver_host: null,
   resolver_allow_cidrs: [],
   listen_port: null,
-  path_prefix_map: [],
+  path_prefix_map: [{ container: "/media", host: "/media" }],
   enabled: true,
 };
 
@@ -176,6 +177,8 @@ export function ServerEditor({
           const secret = key;
           void act(async () => {
             if (conflict) throw new Error("请先解决内部解析 Host 冲突");
+            if (v.path_prefix_map.length === 0)
+              throw new Error("请至少保留一条路径前缀映射（即使两端路径相同，也需填写如 /media → /media），否则 302 直链无法定位文件");
             const listenPort = portValue(v.listen_port) ?? defaultPort ?? null;
             if (!v.route_host.trim() && !listenPort) throw new Error("请填写访问域名或监听端口");
             if (setup && !server) {
@@ -247,8 +250,7 @@ export function ServerEditor({
               </Field>
               <Field>
                 <span>API Key</span>
-                <Input
-                  type="password"
+                <PasswordInput
                   autoComplete="off"
                   required={!server}
                   value={key}
@@ -308,7 +310,7 @@ export function ServerEditor({
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink">
                   路径前缀映射
-                  <HelpTip text="将 Emby/Jellyfin 容器内看到的路径前缀转换为 Vane 可访问的本地路径（两者一致可填 /media → /media）。" />
+                  <HelpTip text="将 Emby/Jellyfin 看到的路径前缀（容器内路径或 NAS 原生路径）转换为 Vane 容器内路径。必填：即使两端相同，也须保留如 /media → /media，否则 302 直链无法定位文件。" />
                 </span>
                 <Button
                   variant="secondary"
@@ -329,25 +331,24 @@ export function ServerEditor({
                 </Button>
               </div>
               {v.path_prefix_map.length === 0 && (
-                <p className="text-xs text-muted">
-                  如果两端挂载路径相同，可直接填写共同路径。
+                <p role="alert" className="text-xs text-warn">
+                  至少需要一条路径映射（即使两端路径相同，也须填写如 /media → /media），否则 302 播放无法匹配同步目录。
                 </p>
               )}
-              {v.path_prefix_map.length === 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-muted">常用预设：</span>
                 <Button type="button" variant="secondary" size="sm"
                   onClick={() => draft.set({ ...v, path_prefix_map: [{ container: "/media", host: "/media" }] })}>
                   填入 /media → /media
                 </Button>
-              )}
-              {v.path_prefix_map.length === 0 && (
                 <Button type="button" variant="secondary" size="sm"
                   onClick={() => draft.set({ ...v, path_prefix_map: [{ container: "/media/vane", host: "/media" }] })}>
                   填入 /media/vane → /media
                 </Button>
-              )}
+              </div>
               {v.path_prefix_map.length > 0 && (
                 <p className="text-xs text-muted">
-                  请核对两端路径指向同一目录。
+                  请确认两端路径指向宿主机上的同一份 STRM 目录（原生非 Docker 安装可填如 /volume1/media → /media）。
                 </p>
               )}
               {v.path_prefix_map.map((m, i) => (
@@ -395,7 +396,6 @@ export function ServerEditor({
             </div>
 
             {conflict && <p role="alert" className="text-sm text-danger wrap-anywhere">内部解析 Host 已由「{conflict.name}」使用。请给两台服务器分配不同的解析域名，或使用可区分的来源网段。</p>}
-            {nas.data?.ip && !server && <Button type="button" variant="secondary" onClick={() => draft.set({...v,listen_port:String(nas.data?.proxy_port),resolver_host:nas.data?.ip || ""})}>单服务器使用 NAS 地址和端口 {nas.data.proxy_port}</Button>}
             <details open={(nas.data?.strict && !singleZeroConfig) || undefined} className="rounded-xl border border-line bg-subtle/25 p-3.5">
               <summary className="cursor-pointer text-xs font-semibold text-ink">
                 内部解析隔离 · {v.resolver_host || v.resolver_cidrs ? "已配置" : singleZeroConfig ? "单服务器默认自动放行" : "未配置"}

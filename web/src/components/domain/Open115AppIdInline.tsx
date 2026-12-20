@@ -197,6 +197,9 @@ export function Open115AppIdInline({
           保存 App ID
         </Button>
       </div>
+      <p className="text-[11px] leading-relaxed text-secondary">
+        115 官方 OpenAPI 授权需自备已获批的开放平台 App ID（纯数字，可在 115 开放平台 <code className="font-mono">open.115.com</code> 应用管理页查看）。仅用于本机扫码授权，不会上传至第三方服务。
+      </p>
       {error && (
         <p role="alert" className="text-xs text-danger wrap-anywhere">
           {error}

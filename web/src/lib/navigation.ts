@@ -30,9 +30,9 @@ export const navGroups = [
     group: "日常使用",
     items: [
       { id: "overview", label: "首页", icon: LayoutDashboard },
+      { id: "tasks", label: "同步目录", icon: FolderSync },
       { id: "storage/downloads", label: "云下载", icon: DownloadCloud },
       { id: "storage/organizer", label: "整理归档", icon: Inbox },
-      { id: "tasks", label: "同步目录", icon: FolderSync },
     ],
   },
   {
@@ -126,6 +126,7 @@ export function resolveRoute(route: {
       if (route.id === "diagnostics") return { nav: "media", sub: "check" };
       const valid = [
         "nas",
+        "security",
         "notifications",
         "retention",
         "resources",

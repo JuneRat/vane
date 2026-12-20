@@ -7,7 +7,7 @@ import type {
   TextareaHTMLAttributes,
   ReactNode,
 } from "react";
-import { CircleHelp } from "lucide-react";
+import { CircleHelp, Eye, EyeOff } from "lucide-react";
 
 const control =
   "w-full min-w-0 rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-base md:text-[13px] text-ink placeholder:text-muted/85 outline-none transition-colors hover:border-muted focus:border-accent focus:ring-2 focus:ring-accent-soft disabled:cursor-not-allowed disabled:bg-subtle disabled:opacity-60";
@@ -27,6 +27,35 @@ export function Input({
           : `${control} h-10 md:h-9`
       } ${className}`}
     />
+  );
+}
+
+export function PasswordInput({
+  className = "",
+  ...props
+}: Omit<ComponentPropsWithRef<"input">, "type">) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <span className="relative flex w-full min-w-0 items-center">
+      <Input
+        {...props}
+        type={visible ? "text" : "password"}
+        className={`pr-9 ${className}`}
+      />
+      <button
+        type="button"
+        aria-label={visible ? "隐藏输入内容" : "显示输入内容"}
+        aria-pressed={visible}
+        disabled={props.disabled}
+        onClick={(e) => {
+          e.preventDefault();
+          setVisible((v) => !v);
+        }}
+        className="absolute right-1.5 inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted transition-colors hover:bg-subtle hover:text-ink disabled:pointer-events-none disabled:opacity-40"
+      >
+        {visible ? <EyeOff size={14} /> : <Eye size={14} />}
+      </button>
+    </span>
   );
 }
 

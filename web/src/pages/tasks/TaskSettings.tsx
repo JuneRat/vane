@@ -412,6 +412,9 @@ export function TaskSettings({
           高级安全与删除保护参数
         </summary>
         <div className="mt-4 space-y-4">
+          <p className="rounded-lg border border-line bg-surface px-3 py-2 text-xs text-muted">
+            说明：当前 115 缺失判定自动清理已关闭（仅新增与更新受管文件），下方连续缺失次数与删除预算将在后续缺失判定验收开放后生效。
+          </p>
           <FieldGrid>
             <Field>
               <span>连续缺失扫描次数</span>

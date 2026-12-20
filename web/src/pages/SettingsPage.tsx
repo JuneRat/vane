@@ -1,3 +1,4 @@
+import { ApiKeysSection } from "./settings/ApiKeysSection";
 import { NasMaintenance } from "./settings/NasMaintenance";
 import { NasSettings } from "./settings/NasSettings";
 import { PasswordSection } from "./settings/PasswordSection";
@@ -14,7 +15,7 @@ import { resolveRoute } from "../lib/navigation";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
 import { DataList } from "../components/ui/DataList";
-import { Input, Select, FieldGrid, Field } from "../components/ui/FormControls";
+import { Input, PasswordInput, Select, FieldGrid, Field } from "../components/ui/FormControls";
 import {
   NotificationsSection,
   RetentionSection,
@@ -25,6 +26,7 @@ import {
   BookOpen,
   Clock,
   Cpu,
+  ShieldCheck,
   Webhook,
 } from "lucide-react";
 
@@ -32,6 +34,7 @@ export type { Open115Settings } from "../components/domain/Open115AppIdInline";
 
 const navItems = [
   { id: "nas", label: "NAS 地址", icon: Network },
+  { id: "security", label: "安全与密码", icon: ShieldCheck },
   { id: "notifications", label: "通知告警", icon: Bell },
   { id: "retention", label: "历史保留", icon: Clock },
 ] as const;
@@ -98,9 +101,11 @@ export function SettingsPage() {
 
       <div className="min-w-0 space-y-5">
         {tab === "nas" ? (
+          <NasSettings />
+        ) : tab === "security" ? (
           <div className="space-y-5">
-            <NasSettings />
             <PasswordSection />
+            <ApiKeysSection />
           </div>
         ) : tab === "notifications" ? (
           <NotificationsSection />
@@ -185,7 +190,6 @@ function WebhookTab({
 
   return (
     <div className="space-y-5">
-      <WebhookForm reload={reload} />
       {activeTasks.length > 0 && current && (
         <div className="space-y-3">
           {activeTasks.length > 1 && (
@@ -210,6 +214,7 @@ function WebhookTab({
           />
         </div>
       )}
+      <WebhookForm reload={reload} />
     </div>
   );
 }
@@ -235,14 +240,14 @@ function WebhookForm({
         className="space-y-4"
         onSubmit={async (e) => {
           e.preventDefault();
-          const credential = secret;
-          setSecret("");
+          const credential = secret.trim();
           setBusy(true);
           void act(async () => {
             try {
               const result = await client(credential, signal, undefined, key)<LibraryRequest>(
                 "/api/v1/library/requests", "POST", { path },
               );
+              setSecret("");
               navigate(`tasks/${result.task_id}/sync`, {
                 request_id: result.request_id,
               });
@@ -277,16 +282,21 @@ function WebhookForm({
           </Field>
           <Field>
             <span>任务专用调用凭据</span>
-            <Input
+            <PasswordInput
               required
-              type="password"
               autoComplete="off"
+              className="font-mono"
               value={secret}
               onChange={(e) => setSecret(e.target.value)}
             />
           </Field>
         </FieldGrid>
-        <div className="flex justify-end">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {secret && (
+            <Button type="button" variant="ghost" size="sm" onClick={() => setSecret("")}>
+              清空凭据
+            </Button>
+          )}
           <Button loading={busy}>提交目录入库请求</Button>
         </div>
       </form>

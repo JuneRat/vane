@@ -14,7 +14,7 @@ import { Drawer } from "../../components/ui/Drawer";
 import { Select } from "../../components/ui/FormControls";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { toast } from "../../components/ui/Toast";
-import type { Account, Task } from "../../api";
+import { loginMode, type Account, type Task } from "../../api";
 import {
   ArrowUpRight,
   Code2,
@@ -64,13 +64,15 @@ export function DownloadsPage() {
     : "";
   const endpointUrl = `${origin}${endpointPath}`;
   const defaultDirId = syncTasks[0]?.remote_root_id || "0";
+  const passwordMode = loginMode === "password";
+  const tokenPlaceholder = passwordMode ? "<VANE_API_KEY>" : "<VANE_ADMIN_TOKEN>";
   const scriptExample = selected
     ? `GM_xmlhttpRequest({
   method: "POST",
   url: "${endpointUrl}",
   headers: {
     "Content-Type": "application/json",
-    "Authorization": "Bearer <VANE_ADMIN_TOKEN>"
+    "Authorization": "Bearer ${tokenPlaceholder}"
   },
   data: JSON.stringify({
     urls: [selectedLink],
@@ -295,7 +297,31 @@ export function DownloadsPage() {
                     {scriptExample}
                   </pre>
                   <p className="rounded-lg border border-warn-line bg-warn-soft px-3 py-2 text-[11px] leading-relaxed text-warn">
-                    请将 <code>&lt;VANE_ADMIN_TOKEN&gt;</code> 替换为你的管理员令牌（此处不回显真实密钥）。油猴中使用 <code>GM_xmlhttpRequest</code> 可直接跨站投递，切勿公开分享含令牌的脚本。
+                    {passwordMode ? (
+                      <>
+                        当前为密码登录模式（无固定 <code className="font-mono">VANE_ADMIN_TOKEN</code>）。请先前往{" "}
+                        <a
+                          href="#/settings/security"
+                          onClick={() => setApiDrawer(false)}
+                          className="font-semibold underline"
+                        >
+                          系统设置 → 安全与密码
+                        </a>{" "}
+                        签发具有「云下载」权限的专用 API 密钥，再将 <code>&lt;VANE_API_KEY&gt;</code> 替换为该密钥。切勿公开分享含密钥的脚本。
+                      </>
+                    ) : (
+                      <>
+                        请将 <code>&lt;VANE_ADMIN_TOKEN&gt;</code> 替换为你的管理员令牌，或在{" "}
+                        <a
+                          href="#/settings/security"
+                          onClick={() => setApiDrawer(false)}
+                          className="font-semibold underline"
+                        >
+                          系统设置 → 安全与密码
+                        </a>{" "}
+                        签发仅限云下载权限的专用 API 密钥。油猴中使用 <code>GM_xmlhttpRequest</code> 可直接跨站投递，切勿公开分享含令牌的脚本。
+                      </>
+                    )}
                   </p>
                 </section>
               </div>

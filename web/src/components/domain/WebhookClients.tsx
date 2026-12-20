@@ -71,14 +71,32 @@ export function WebhookClients({
               </Button>
             </div>
             <details className="text-secondary">
-              <summary className="cursor-pointer">查看 curl 调用示例</summary>
-              <pre className="mt-2 overflow-x-auto rounded border border-line bg-surface p-2.5 font-mono text-[11px] text-ink">
+              <summary className="cursor-pointer">查看调用示例（标准幂等 / 免脚本兼容）</summary>
+              <div className="mt-2 space-y-2.5">
+                <div>
+                  <p className="mb-1 text-[11px] font-medium text-ink">
+                    1. 生态兼容接口（推荐 MoviePilot / 下载器直接回调，无需 Idempotency-Key，自动合并未开始排队请求并支持同季多集连发、忽略多余字段）：
+                  </p>
+                  <pre className="overflow-x-auto rounded border border-line bg-surface p-2.5 font-mono text-[11px] text-ink">
+{`curl -X POST "${location.origin}/api/v1/library/webhook" \\
+  -H "Authorization: Bearer ${issued.token}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"path": "Shows/Series/Season 1"}'`}
+                  </pre>
+                </div>
+                <div>
+                  <p className="mb-1 text-[11px] font-medium text-ink">
+                    2. 严格幂等接口（适用于自研脚本或 deploy/trigger_path.py）：
+                  </p>
+                  <pre className="overflow-x-auto rounded border border-line bg-surface p-2.5 font-mono text-[11px] text-ink">
 {`curl -X POST "${location.origin}/api/v1/library/requests" \\
   -H "Authorization: Bearer ${issued.token}" \\
   -H "Idempotency-Key: <上游唯一事件键>" \\
   -H "Content-Type: application/json" \\
   -d '{"path": "/Movies/2026"}'`}
-              </pre>
+                  </pre>
+                </div>
+              </div>
             </details>
           </div>
         )}

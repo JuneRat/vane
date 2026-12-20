@@ -5,7 +5,7 @@ import { useConsole } from "../../lib/console";
 import { formatError } from "../../lib/format";
 import { Card } from "../../components/ui/Card";
 import { Button } from "../../components/ui/Button";
-import { Input, FieldGrid, Field } from "../../components/ui/FormControls";
+import { PasswordInput, FieldGrid, Field } from "../../components/ui/FormControls";
 import { toast } from "../../components/ui/Toast";
 
 export function PasswordSection() {
@@ -16,7 +16,18 @@ export function PasswordSection() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  if (loginMode !== "password") return null;
+  if (loginMode !== "password") {
+    return (
+      <Card
+        title="控制台认证方式"
+        description="当前实例运行在固定管理员令牌（VANE_ADMIN_TOKEN）模式，不启用本地密码文件。"
+      >
+        <p className="text-xs leading-relaxed text-secondary">
+          如需轮换主管理员令牌，请更新环境变量或配置文件并重载服务；同时也可在下方签发按用途隔离的持久化 API 密钥供外部脚本、CLI 或监控采集使用。
+        </p>
+      </Card>
+    );
+  }
 
   return (
     <Card
@@ -59,8 +70,7 @@ export function PasswordSection() {
         <FieldGrid cols={3}>
           <Field>
             <span>当前管理密码</span>
-            <Input
-              type="password"
+            <PasswordInput
               required
               autoComplete="current-password"
               value={current}
@@ -69,8 +79,7 @@ export function PasswordSection() {
           </Field>
           <Field>
             <span>新管理密码（至少 12 位）</span>
-            <Input
-              type="password"
+            <PasswordInput
               required
               minLength={12}
               autoComplete="new-password"
@@ -80,8 +89,7 @@ export function PasswordSection() {
           </Field>
           <Field>
             <span>确认新密码</span>
-            <Input
-              type="password"
+            <PasswordInput
               required
               minLength={12}
               autoComplete="new-password"

@@ -188,7 +188,7 @@ export function Approvals({
         <EmptyState
           icon={ShieldCheck}
           title="没有待审批的删除请求"
-          description="当扫描缺失数量超出安全删除预算时，本地受管文件会自动冻结并在此等待人工审批。"
+          description="当扫描缺失数量超出安全删除预算时，本地受管文件会自动冻结并在此等待人工审批。当前 115 缺失自动清理暂未开放，常规扫描不会自动产生待审批项。"
         />
       </Card>
     );

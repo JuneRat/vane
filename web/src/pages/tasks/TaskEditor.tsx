@@ -481,7 +481,7 @@ function TaskEditForm({
               await call(`${base}/sync-tasks/${task.id}`, "DELETE");
               draft.reset(draft.value);
               navigate("tasks");
-            }, "同步同步目录已退役");
+            }, "同步目录已退役");
           }}
         >
           退役同步任务

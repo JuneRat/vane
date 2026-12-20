@@ -12,6 +12,7 @@ import {
   Field,
   FieldGrid,
   Input,
+  PasswordInput,
   Select,
   Textarea,
   Switch,
@@ -238,6 +239,37 @@ export function PlaybackPoliciesSection() {
   );
 }
 
+const notificationChannelMeta: Record<Format, { placeholder: string; hint: string }> = {
+  webhook: {
+    placeholder: "https://your-receiver.example/webhook",
+    hint: "发送 JSON POST 请求，接收端返回 HTTP 2xx 即视为投递成功。",
+  },
+  telegram: {
+    placeholder: "https://api.telegram.org/bot<TOKEN>/sendMessage",
+    hint: "填写 Bot API 的完整 sendMessage 地址，并在右侧填写 Telegram 聊天 ID（群组 ID 可为负数）。",
+  },
+  feishu: {
+    placeholder: "https://open.feishu.cn/open-apis/bot/v2/hook/<TOKEN>",
+    hint: "填写飞书自定义群机器人的完整 Webhook 地址（无需填写收件人）。",
+  },
+  wecom: {
+    placeholder: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=<KEY>",
+    hint: "填写企业微信群机器人的完整 Webhook 地址（无需填写收件人）。",
+  },
+  dingtalk: {
+    placeholder: "https://oapi.dingtalk.com/robot/send?access_token=<TOKEN>",
+    hint: "填写钉钉自定义机器人的完整 Webhook 地址（无需填写收件人）。",
+  },
+  bark: {
+    placeholder: "https://api.day.app/push",
+    hint: "填写 Bark 的 /push 接口地址（官方或自建），并在右侧填写设备密钥 device_key。",
+  },
+  gotify: {
+    placeholder: "https://gotify.example/message?token=<APP_TOKEN>",
+    hint: "填写 Gotify 的 /message 地址并附带 token 查询参数（无需填写收件人）。",
+  },
+};
+
 function Notifications({ value, call, reload }: Editor<Notification>) {
   const draft = useDraftForm({
     ...value.value,
@@ -380,20 +412,23 @@ function Notifications({ value, call, reload }: Editor<Notification>) {
           <div className="space-y-2">
             <Field>
               <span>接收地址（加密存储）</span>
-              <Input
-                type="password"
+              <PasswordInput
                 autoComplete="off"
                 maxLength={8192}
+                className="font-mono"
                 value={current.url}
                 disabled={busy || current.clear_url}
                 onChange={(event) => update({ url: event.target.value })}
                 placeholder={
                   current.url_configured
                     ? "已配置，留空保留原值"
-                    : "填写完整 HTTP(S) 接收地址"
+                    : notificationChannelMeta[current.format].placeholder
                 }
               />
             </Field>
+            <p className="text-[11px] leading-relaxed text-muted wrap-anywhere">
+              {notificationChannelMeta[current.format].hint}
+            </p>
             {current.url_configured && (
               <Field inline>
                 <Input
@@ -412,10 +447,10 @@ function Notifications({ value, call, reload }: Editor<Notification>) {
           {(recipientLabel || current.recipient_configured) && <div className="space-y-2">
             {recipientLabel && <Field>
               <span>{recipientLabel}</span>
-              <Input
-                type="password"
+              <PasswordInput
                 autoComplete="off"
                 maxLength={1024}
+                className="font-mono"
                 value={current.recipient}
                 disabled={busy || current.clear_recipient}
                 onChange={(event) => update({ recipient: event.target.value })}
@@ -470,6 +505,11 @@ function Notifications({ value, call, reload }: Editor<Notification>) {
             <Send size={13} />
             发送测试通知
           </Button>
+          {draft.dirty ? (
+            <span className="text-xs text-muted">有未保存修改，请先保存后再发送测试</span>
+          ) : !current.enabled ? (
+            <span className="text-xs text-muted">启用通知并保存后可发送测试</span>
+          ) : null}
         </div>
 
         {result && (

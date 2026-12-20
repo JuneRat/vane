@@ -1,5 +1,5 @@
 import { confirmAction } from "../../components/ui/ConfirmDialog";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useConsole } from "../../lib/console";
 import { navigate, useRoute } from "../../lib/router";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
@@ -8,8 +8,9 @@ import { Card } from "../../components/ui/Card";
 import { Badge } from "../../components/ui/Badge";
 import { Field, Input } from "../../components/ui/FormControls";
 import { Button } from "../../components/ui/Button";
+import { Progress } from "../../components/ui/Progress";
 
-type Nas = { resolver_port?: number; managed_videos?: number; ip: string | null; base: string; version: string | null };
+type Nas = { resolver_port?: number; managed_videos?: number; ip: string | null; host?: string | null; base: string; version: string | null };
 type TaskMigration = {
   task_id: string;
   task_name: string;
@@ -36,9 +37,34 @@ type MigrationReport = {
   conflicts: number;
   errors: number;
 };
+type MigrationProgress = {
+  total_tasks: number;
+  completed_tasks: number;
+  current_task_name: string | null;
+  total_videos: number;
+  scanned: number;
+  already_current: number;
+  eligible: number;
+  rewritten: number;
+  missing: number;
+  conflicts: number;
+  errors: number;
+};
+type MigrationJob = {
+  job_id: string;
+  status: "running" | "completed" | "failed";
+  dry_run: boolean;
+  target_base: string;
+  progress: MigrationProgress;
+  report: MigrationReport | null;
+  error: string | null;
+  started_at: string;
+  finished_at: string | null;
+};
 
 const endpoint = "/api/v1/settings/nas";
-const migrationEndpoint = "/api/v1/settings/nas/strm-migration";
+const migrationJobsEndpoint = "/api/v1/settings/nas/strm-migration/jobs";
+const migrationLatestEndpoint = "/api/v1/settings/nas/strm-migration/jobs/latest";
 
 export function NasSettings() {
   const { call } = useConsole();
@@ -46,18 +72,39 @@ export function NasSettings() {
   const { data, error, reload } = usePollingQuery<Nas>(call, endpoint);
   const { act, busy } = useAsyncAction(reload);
   const [draft, setDraft] = useState<{ ip: string; port: string; version: string | null } | null>(null);
-  const [migration, setMigration] = useState<MigrationReport | null>(null);
+  const [job, setJob] = useState<MigrationJob | null>(null);
+
+  const hasManagedVideos = (data?.managed_videos ?? 0) > 0;
+  const latestQuery = usePollingQuery<{ job: MigrationJob | null }>(
+    call,
+    hasManagedVideos || job ? migrationLatestEndpoint : null,
+    job?.status === "running" ? 1 : 0,
+  );
+
+  useEffect(() => {
+    if (latestQuery.data?.job) {
+      setJob(latestQuery.data.job);
+    }
+  }, [latestQuery.data]);
+
   const host = window.location.hostname;
-  const suggestion = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)\d/.test(host) &&
+  const suggestion = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)\d/.test(host) &&
     /^\d+\.\d+\.\d+\.\d+$/.test(host) ? host : "";
-  const ip = draft?.ip ?? data?.ip ?? suggestion;
+  const currentSavedHost = data?.host ?? data?.ip ?? null;
+  const ip = draft?.ip ?? currentSavedHost ?? suggestion;
   const savedPort = data?.resolver_port ?? 20001;
   const port = draft?.port ?? String(savedPort);
   const stale = draft && draft.version !== data?.version;
-  const activeMigration = migration && data && migration.target_base === data.base ? migration : null;
+
+  const activeJob = job && data && job.target_base === data.base ? job : null;
+  const running = activeJob?.status === "running";
+  const activeMigration = activeJob?.status === "completed" ? activeJob.report : null;
+
+  const setHostDraft = (nextHost: string) =>
+    setDraft({ ip: nextHost, port, version: draft ? draft.version : data?.version ?? null });
 
   return <div className="space-y-5">
-    <Card title="NAS 地址" description="填写 Jellyfin 或 Emby 能访问的 NAS 局域网 IPv4 地址。保存后新生成的 STRM 会使用这个地址。">
+    <Card title="NAS 地址" description="填写 Jellyfin 或 Emby 能访问的 NAS 局域网 IPv4、Tailscale IP、IPv6 ULA，或同 Docker 网络服务名 / 内网主机名。保存后新生成的 STRM 会使用这个地址。">
       {error && <p role="alert">{error}</p>}
       {data && <form className="space-y-4" onSubmit={event => {
         event.preventDefault();
@@ -67,15 +114,28 @@ export function NasSettings() {
           if (count && !await confirmAction(`已有 ${count} 条受管视频记录。新地址仅用于后续生成的 STRM，旧地址不可达时已有影片可能无法播放。保存后可使用下方「受管 STRM 地址迁移」批量更新历史文件。`, {ackLabel:"我了解旧 STRM 不会自动更新，确认变更地址。"})) return "";
           await call(endpoint, "PUT", { ip: ip.trim(), resolver_port: Number(port), version: data.version, ...(count ? {confirmed_videos:count} : {}) });
           setDraft(null);
-          setMigration(null);
+          setJob(null);
           if (fromSetup) navigate("overview");
         }, "NAS 地址已保存");
       }}>
-        <Field>
-          <span>NAS IP</span>
-          <Input required value={ip} placeholder="192.168.1.100" disabled={busy}
-            onChange={e => setDraft({ip: e.target.value, port, version: draft ? draft.version : data.version})} />
-        </Field>
+        <div className="space-y-2">
+          <Field>
+            <span>NAS IP 或内网主机名</span>
+            <Input required className="font-mono" value={ip} placeholder="如 192.168.1.100、100.64.1.2、vane 或 nas.local" disabled={busy}
+              onChange={e => setHostDraft(e.target.value)} />
+          </Field>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-muted">快捷填入：</span>
+            {suggestion && (
+              <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => setHostDraft(suggestion)}>
+                当前访问 IP（{suggestion}）
+              </Button>
+            )}
+            <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => setHostDraft("vane")}>
+              同网 Docker 服务名（vane）
+            </Button>
+          </div>
+        </div>
         <Field>
           <span>STRM 解析端口</span>
           <Input type="number" min={1} max={65535} required value={port} disabled={busy}
@@ -89,30 +149,32 @@ export function NasSettings() {
             放弃草稿并使用最新地址
           </Button>
         </p>}
-        <Button type="submit" disabled={busy || !!stale || !ip.trim() || !port || (ip.trim() === data.ip && Number(port) === savedPort)}>保存 NAS 地址</Button>
+        <Button type="submit" disabled={busy || !!stale || !ip.trim() || !port || (ip.trim() === currentSavedHost && Number(port) === savedPort)}>保存 NAS 地址</Button>
       </form>}
     </Card>
 
-    {data && ((data.managed_videos ?? 0) > 0 || !!activeMigration) && <Card
+    {data && (hasManagedVideos || !!activeJob) && <Card
       title="受管 STRM 地址迁移"
-      description="更换 NAS IP 或解析端口后，可先预览并安全批量改写历史受管 STRM 到当前地址。仅改写强指纹匹配的受管文件，第三方修改或符号链接一律原样保留。"
+      description="更换 NAS 地址或解析端口后，可在后台异步预览并安全批量改写历史受管 STRM 到当前地址，支持万级大库实时进度追踪。仅改写强指纹匹配的受管文件，第三方修改或符号链接一律原样保留。"
     >
       <div className="space-y-4">
         <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
             variant="secondary"
-            disabled={busy}
+            disabled={busy || running}
+            loading={running && activeJob?.dry_run}
             onClick={() => void act(async () => {
-              const report = await call<MigrationReport>(migrationEndpoint, "POST", { dry_run: true });
-              setMigration(report);
-            }, "已完成 STRM 迁移预览")}
+              const started = await call<MigrationJob>(migrationJobsEndpoint, "POST", { dry_run: true });
+              setJob(started);
+            }, "已启动 STRM 迁移预览")}
           >
             预览待迁移 STRM
           </Button>
           <Button
             type="button"
-            disabled={busy || !activeMigration || !activeMigration.dry_run || activeMigration.eligible === 0}
+            disabled={busy || running || !activeMigration || !activeMigration.dry_run || activeMigration.eligible === 0}
+            loading={running && !activeJob?.dry_run}
             onClick={() => void act(async () => {
               if (!activeMigration) return "";
               const confirmed = await confirmAction(
@@ -120,13 +182,44 @@ export function NasSettings() {
                 { ackLabel: "确认仅改写受管 STRM 为当前解析地址。" },
               );
               if (!confirmed) return "";
-              const report = await call<MigrationReport>(migrationEndpoint, "POST", { dry_run: false });
-              setMigration(report);
-            }, "已完成 STRM 批量改写")}
+              const started = await call<MigrationJob>(migrationJobsEndpoint, "POST", { dry_run: false });
+              setJob(started);
+            }, "已启动 STRM 后台批量改写")}
           >
             执行批量改写
           </Button>
         </div>
+
+        {running && activeJob && (
+          <div role="status" className="space-y-2.5 rounded-xl border border-accent-line bg-accent-soft/35 p-3.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Badge tone="info" dot>{activeJob.dry_run ? "正在预览扫描…" : "正在后台改写…"}</Badge>
+                {activeJob.progress.current_task_name && (
+                  <span className="font-medium text-ink">当前任务：{activeJob.progress.current_task_name}</span>
+                )}
+              </div>
+              <span className="font-mono text-muted tabular-nums">
+                任务 {activeJob.progress.completed_tasks} / {activeJob.progress.total_tasks} · 文件 {activeJob.progress.scanned}
+                {activeJob.progress.total_videos > 0 ? ` / ${activeJob.progress.total_videos}` : ""}
+              </span>
+            </div>
+            <Progress
+              value={activeJob.progress.scanned}
+              max={Math.max(1, activeJob.progress.total_videos || activeJob.progress.scanned || 1)}
+              tone="accent"
+            />
+            <p className="text-secondary">
+              最新 {activeJob.progress.already_current} · {activeJob.dry_run ? `待迁移 ${activeJob.progress.eligible}` : `已改写 ${activeJob.progress.rewritten}`} · 缺失 {activeJob.progress.missing} · 冲突 {activeJob.progress.conflicts} · 异常 {activeJob.progress.errors}
+            </p>
+          </div>
+        )}
+
+        {activeJob?.status === "failed" && (
+          <p role="alert" className="rounded-lg border border-danger-line bg-danger-soft px-3 py-2 text-xs text-danger wrap-anywhere">
+            迁移任务异常中止：{activeJob.error || "未知错误"}。已改写的文件保持原子一致，可重新预览后继续。
+          </p>
+        )}
 
         {activeMigration && <div className="space-y-3 rounded-xl border border-line bg-subtle/25 p-3.5 text-sm">
           <div className="flex flex-wrap items-center gap-2">

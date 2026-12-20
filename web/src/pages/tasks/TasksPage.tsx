@@ -13,7 +13,7 @@ import { ScopedScan, TaskEventScan } from "../../components/domain/EventSync";
 import { submitManual } from "../../api/manual";
 import { LibraryRequests } from "../../components/domain/LibraryRequests";
 import { WebhookClients } from "../../components/domain/WebhookClients";
-import { runTones } from "../../lib/labels";
+import { diagnosticStatuses, diagnosticTones, runTones } from "../../lib/labels";
 import { RunStop, runStatuses } from "../../components/domain/RunDetailPanel";
 import { Prewarm } from "./Prewarm";
 import { PlaybackStats } from "../../components/domain/PlaybackStats";
@@ -25,7 +25,7 @@ import { Badge } from "../../components/ui/Badge";
 import { Drawer } from "../../components/ui/Drawer";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { confirmAction } from "../../components/ui/ConfirmDialog";
-import type { Task, Account, Server, Pending, Action, Call } from "../../api";
+import type { Task, Account, Server, Pending, Action, Call, DiagnosticCheck } from "../../api";
 import {
   ArrowLeft,
   ArrowUpRight,
@@ -300,11 +300,9 @@ export function TasksPage() {
               />
             ) : (
               <>
-              {route.query.get("created") === "scan" && !task.has_records && !task.summary?.active_run &&
-                <div className="space-y-1 rounded-xl border border-accent-line bg-accent-soft p-4 text-sm">
-                  <h3 className="font-semibold">下一步 · 首次扫描</h3>
-                  <p>在下方选择一个测试子目录，再点击「扫描所选目录」。扫描完成后可回到首页查看入库记录和刷库状态。</p>
-                </div>}
+              {route.query.get("created") === "scan" && !task.has_records && !task.summary?.active_run && (
+                <FirstScanBanner task={task} call={call} />
+              )}
               <TaskEventScan key={task.id + "-scan"}
                 task={task}
                 call={call}
@@ -480,6 +478,48 @@ export function TasksPage() {
             setDirectory={setScanDir}
           />
         </Drawer>
+      )}
+    </div>
+  );
+}
+
+function FirstScanBanner({ task, call }: { task: Task; call: Call }) {
+  const [check, setCheck] = useState<DiagnosticCheck | null>(null);
+  const { act, busy } = useAsyncAction(async () => {});
+  return (
+    <div className="space-y-2.5 rounded-xl border border-accent-line bg-accent-soft p-4 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold text-ink">下一步 · 目录自检与首次扫描</h3>
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          loading={busy}
+          onClick={() =>
+            void act(async () => {
+              setCheck(null);
+              setCheck(
+                await call<DiagnosticCheck>(
+                  `/api/v1/sync-tasks/${task.id}/diagnostics/filesystem`,
+                  "POST",
+                  { expected_local_root: task.local_root },
+                ),
+              );
+            }, "")
+          }
+        >
+          {busy ? "正在检查写入权限…" : "先运行目录自检"}
+        </Button>
+      </div>
+      <p className="text-xs leading-relaxed text-secondary">
+        建议先点击「先运行目录自检」确认 <code className="font-mono text-ink">{task.local_root}</code> 可正常写入与原子替换，再在下方选择一个测试子目录并点击「扫描所选目录」。
+      </p>
+      {check && (
+        <div role="status" className="space-y-1 rounded-lg border border-line bg-surface px-3 py-2 text-xs wrap-anywhere">
+          <Badge tone={diagnosticTones[check.status]}>{diagnosticStatuses[check.status]}</Badge>{" "}
+          <span>{check.detail}</span>
+          {check.advice && <p className="text-secondary">{check.advice}</p>}
+        </div>
       )}
     </div>
   );

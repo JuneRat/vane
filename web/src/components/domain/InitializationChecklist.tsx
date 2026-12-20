@@ -146,21 +146,66 @@ function FirstScan({task}: {task: Task}) {
   </>;
 }
 
+const playbackGuideDismissKey = "vane_hide_playback_guide";
+
+function readDismissed() {
+  try {
+    return localStorage.getItem(playbackGuideDismissKey) === "1";
+  } catch {
+    return false;
+  }
+}
+
 function PlaybackGuide({task, servers, targets, nas}: {
   task: Task; servers: Server[]; targets: Server[]; nas: {ip:string|null; proxy_port:number; base:string};
 }) {
   const {call, seconds} = useConsole();
-  const refresh = usePollingQuery<MediaRefreshPage>(call, `/api/v1/sync-tasks/${task.id}/media-refresh`, seconds);
+  const [dismissed, setDismissed] = useState(readDismissed);
+  const refresh = usePollingQuery<MediaRefreshPage>(
+    call,
+    dismissed ? null : `/api/v1/sync-tasks/${task.id}/media-refresh`,
+    seconds,
+  );
+  const toggleDismiss = (next: boolean) => {
+    setDismissed(next);
+    try {
+      if (next) localStorage.setItem(playbackGuideDismissKey, "1");
+      else localStorage.removeItem(playbackGuideDismissKey);
+    } catch {
+      /* storage may be blocked */
+    }
+  };
+  if (dismissed) {
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface px-4 py-2 text-xs text-muted">
+        <span>已收起首次试播向导（随时可在「播放与诊断 → 链路自检」复查）。</span>
+        <Button size="sm" variant="ghost" onClick={() => toggleDismiss(false)}>
+          重新展开向导
+        </Button>
+      </div>
+    );
+  }
   return (
     <section className="rounded-xl border border-line bg-surface p-4 text-sm">
-      <h2 className="font-semibold wrap-anywhere">试播「{task.name}」</h2>
-      <p className="mt-1 text-secondary">先在媒体库确认影片已被发现，再用客户端连接播放入口。实际播放仍需在客户端验证。</p>
-      <ButtonLink variant="ghost" href={href(`tasks/${task.id}/media`)}>查看刷新状态</ButtonLink>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="font-semibold wrap-anywhere">试播「{task.name}」</h2>
+          <p className="mt-1 text-secondary">先在媒体库确认影片已被发现，再用客户端连接播放入口。实际播放仍需在客户端验证。</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <ButtonLink size="sm" variant="ghost" href={href(`tasks/${task.id}/media`)}>查看刷新状态</ButtonLink>
+          <Button size="sm" variant="ghost" onClick={() => toggleDismiss(true)}>已完成试播，收起</Button>
+        </div>
+      </div>
       {targets.map(server => {
         const item = refresh.data?.items.find(row => row.media_server_id === server.id);
         const shadowed = servers.some(s => s.enabled && s.route_host === nas.ip);
-        const url = nas.ip && !shadowed && !server.route_host && server.listen_port === nas.proxy_port
-          ? `http://${nas.ip}:${nas.proxy_port}` : null;
+        const port = server.listen_port ?? nas.proxy_port;
+        const url = server.route_host
+          ? `http://${server.route_host}${server.listen_port && server.listen_port !== 80 ? `:${server.listen_port}` : ""}`
+          : nas.ip && !shadowed && port
+            ? `http://${nas.ip.includes(":") ? `[${nas.ip}]` : nas.ip}:${port}`
+            : null;
         return <div key={server.id} className="mt-2 flex flex-wrap items-center gap-2 border-t border-line pt-2">
           <strong className="wrap-anywhere">{server.name}</strong>
           <div className="w-full text-xs text-secondary">

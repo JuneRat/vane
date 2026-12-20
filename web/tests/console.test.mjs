@@ -283,6 +283,8 @@ async function consolePage(
     "/api/v1/accounts": [account("acct", "主 115")],
     "/api/v1/organizer/rules": { rules: [], write_enabled: false, write_block_reason: "driver_write_unsupported" },
     "/api/v1/settings/nas": {ip:"192.168.1.10",base:"http://192.168.1.10:19798",strict:false,proxy_port:8097},
+    "/api/v1/settings/nas/strm-migration/jobs/latest": { job: null },
+    "/api/v1/api-keys": [],
     "/api/v1/settings/115": { app_id: "100197369", source: "database" },
     "/api/v1/settings/policies": policySettings(),
     "/api/v1/media-servers": [server("srv-1", "nas-emby")],
@@ -493,7 +495,7 @@ test("Daily navigation, account tabs, current routes and Cmd+K palette work clea
   const page = await consolePage(t);
   const navButtons = await page.locator("nav[aria-label='主导航'] button").allTextContents();
   assert.deepEqual(navButtons.map(s => s.replace(/[0-9!]+$/, "")), [
-    "首页", "云下载", "整理归档", "同步目录", "连接管理", "播放与诊断", "文件与记录", "系统设置",
+    "首页", "同步目录", "云下载", "整理归档", "连接管理", "播放与诊断", "文件与记录", "系统设置",
   ]);
   const nav = page.getByRole("navigation", { name: "主导航" });
   for (const [name, heading] of [["整理归档", "整理归档规则"], ["云下载", "下载账号"]]) {
@@ -1044,6 +1046,8 @@ test("playback failure drawer, playback rule preview and webhook 401 keep admin 
   await page.getByLabel("任务专用调用凭据").fill("wrong-scoped-token");
   await page.getByRole("button", { name: "提交目录入库请求" }).click();
   await page.getByRole("alert").filter({ hasText: "任务专用调用凭据无效" }).waitFor();
+  assert.equal(await page.getByLabel("任务专用调用凭据").inputValue(), "wrong-scoped-token");
+  await page.getByRole("button", { name: "清空凭据", exact: true }).click();
   assert.equal(await page.getByLabel("任务专用调用凭据").inputValue(), "");
   assert.equal(await page.getByLabel("幂等键").inputValue(), "saved-event-key");
   assert.equal(await page.getByLabel("管理员令牌").count(), 0, "webhook 401 must not log out admin");
@@ -1780,11 +1784,10 @@ test("webhook requests reuse a saved key, omit admin credentials and open durabl
   await page.getByRole("alert").filter({hasText:"receipt unavailable"}).waitFor();
   assert.equal(await page.getByLabel("幂等键").inputValue(),"saved-before-submit");
   assert.equal(await page.getByLabel("远端目录路径").inputValue(),"Movie");
-  assert.equal(await page.getByLabel("任务专用调用凭据").inputValue(),"");
+  assert.equal(await page.getByLabel("任务专用调用凭据").inputValue(),"scoped-test-token");
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
   await mkdir(new URL("../../target/web-console-review/",import.meta.url),{recursive:true});
   await page.screenshot({path:new URL("../../target/web-console-review/webhook-request.png",import.meta.url).pathname,fullPage:true,animations:"disabled"});
-  await page.getByLabel("任务专用调用凭据").fill("scoped-test-token");
   await page.getByRole("button",{name:"提交目录入库请求"}).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByText("等待执行",{exact:true}).waitFor();
@@ -2766,7 +2769,8 @@ test("single zero-config media server satisfies strict checklist without CIDR", 
 test("second server warns about an occupied resolver host before saving", async t=>{
   const page=await consolePage(t,{extra:{"/api/v1/media-servers":[server("old","客厅",{resolver_host:"192.168.1.10"})]}});
   await go(page,"media/servers/new");
-  await page.getByRole("button",{name:/单服务器使用 NAS/}).click();
+  await page.locator("summary").filter({hasText:"内部解析隔离"}).click();
+  await page.getByLabel("内部解析 Host").fill("192.168.1.10");
   await page.getByText(/内部解析 Host 已由「客厅」使用/).waitFor();
 });
 
@@ -2899,7 +2903,8 @@ test("new library goes to first scan or binding repair without automatically sca
     await page.getByLabel("同步目录名称",{exact:true}).fill("新库");
     await page.getByLabel("本地输出目录（容器内路径）").fill("/media/New");
     await page.getByRole("button",{name:"创建同步目录"}).click();
-    await page.getByText(fail?/绑定未保存。请在下方/:/下一步 · 首次扫描/).waitFor();
+    await page.getByText(fail?/绑定未保存。请在下方/:/下一步 · 目录自检与首次扫描/).waitFor();
+    if(!fail) await page.getByRole("button",{name:"先运行目录自检"}).waitFor();
     assert.deepEqual(writes,[]);
   }
 });
@@ -3808,7 +3813,7 @@ test("admin password change validates locally, rotates browser CSRF session, and
     },
   });
   await page.reload();
-  await go(page, "settings/nas");
+  await go(page, "settings/security");
   await page.getByRole("heading", { name: "修改管理密码" }).waitFor();
   await page.getByLabel("当前管理密码").fill("wrong-current-pass");
   await page.getByLabel("新管理密码（至少 12 位）").fill("rotated-secret-99");
@@ -3838,8 +3843,10 @@ test("admin password change validates locally, rotates browser CSRF session, and
   await page.getByText(/vane reset-password/).waitFor();
 });
 
-test("managed STRM migration previews affected files and executes after confirmation", async t => {
+test("managed STRM migration previews affected files asynchronously and executes after confirmation", async t => {
   const requests = [];
+  let latestJob = null;
+  let polls = 0;
   const page = await consolePage(t, {
     extra: {
       "/api/v1/settings/nas": {
@@ -3851,65 +3858,74 @@ test("managed STRM migration previews affected files and executes after confirma
       },
     },
     handle(req) {
-      if (new URL(req.url()).pathname !== "/api/v1/settings/nas/strm-migration") return;
+      const path = new URL(req.url()).pathname;
+      if (path === "/api/v1/settings/nas/strm-migration/jobs/latest" && req.method() === "GET") {
+        if (latestJob && latestJob.status === "running") {
+          polls += 1;
+          if (polls >= 1) {
+            latestJob = {
+              ...latestJob,
+              status: "completed",
+              finished_at: "2026-12-20T05:00:02Z",
+              progress: { ...latestJob.progress, completed_tasks: 1, current_task_name: null, scanned: 12, already_current: 2, eligible: 8, rewritten: latestJob.dry_run ? 0 : 8, missing: 1, conflicts: 1, errors: 0 },
+              report: {
+                dry_run: latestJob.dry_run,
+                target_base: "http://192.168.1.20:20001",
+                total_scanned: 12,
+                already_current: 2,
+                eligible: 8,
+                rewritten: latestJob.dry_run ? 0 : 8,
+                missing: 1,
+                conflicts: 1,
+                errors: 0,
+                tasks: [{
+                  task_id: "t1",
+                  task_name: "电影库",
+                  local_root: "/media/movies",
+                  status: "ok",
+                  scanned: 12,
+                  already_current: 2,
+                  eligible: 8,
+                  rewritten: latestJob.dry_run ? 0 : 8,
+                  missing: 1,
+                  conflicts: 1,
+                  errors: 0,
+                  conflict_samples: ["Demo/edited.strm"],
+                }],
+              },
+            };
+          }
+        }
+        return { json: { job: latestJob } };
+      }
+      if (path !== "/api/v1/settings/nas/strm-migration/jobs" || req.method() !== "POST") return;
       const body = req.postDataJSON();
       requests.push(body);
-      if (body.dry_run) {
-        return {
-          json: {
-            dry_run: true,
-            target_base: "http://192.168.1.20:20001",
-            total_scanned: 12,
-            already_current: 2,
-            eligible: 8,
-            rewritten: 0,
-            missing: 1,
-            conflicts: 1,
-            errors: 0,
-            tasks: [{
-              task_id: "t1",
-              task_name: "电影库",
-              local_root: "/media/movies",
-              status: "ok",
-              scanned: 12,
-              already_current: 2,
-              eligible: 8,
-              rewritten: 0,
-              missing: 1,
-              conflicts: 1,
-              errors: 0,
-              conflict_samples: ["Demo/edited.strm"],
-            }],
-          },
-        };
-      }
-      return {
-        json: {
-          dry_run: false,
-          target_base: "http://192.168.1.20:20001",
-          total_scanned: 12,
-          already_current: 2,
-          eligible: 8,
-          rewritten: 8,
+      polls = 0;
+      latestJob = {
+        job_id: body.dry_run ? "job-preview" : "job-exec",
+        status: "running",
+        dry_run: body.dry_run,
+        target_base: "http://192.168.1.20:20001",
+        progress: {
+          total_tasks: 1,
+          completed_tasks: 0,
+          current_task_name: "电影库",
+          total_videos: 12,
+          scanned: 6,
+          already_current: 1,
+          eligible: 4,
+          rewritten: body.dry_run ? 0 : 4,
           missing: 1,
-          conflicts: 1,
+          conflicts: 0,
           errors: 0,
-          tasks: [{
-            task_id: "t1",
-            task_name: "电影库",
-            local_root: "/media/movies",
-            status: "ok",
-            scanned: 12,
-            already_current: 2,
-            eligible: 8,
-            rewritten: 8,
-            missing: 1,
-            conflicts: 1,
-            errors: 0,
-            conflict_samples: ["Demo/edited.strm"],
-          }],
         },
+        report: null,
+        error: null,
+        started_at: "2026-12-20T05:00:00Z",
+        finished_at: null,
       };
+      return { status: 202, json: latestJob };
     },
   });
   await go(page, "settings/nas");
@@ -4090,4 +4106,78 @@ test("organizer editor enables merge_existing_folders for library-root SEASONS r
   assert.equal(previewPayloads[0].config.append_folder, undefined);
   assert.deepEqual(previewPayloads[0].existing_target_names, ["Show (2024)/Season 01/Show - S01E01.mkv"]);
   assert.equal(savedPayloads[0].config.merge_existing_folders, true);
+});
+
+test("new media server prefills default path mapping and blocks empty mapping on save", async t => {
+  const writes = [];
+  const page = await consolePage(t, {
+    handle(req) {
+      if (new URL(req.url()).pathname === "/api/v1/media-servers" && req.method() === "POST") {
+        writes.push(req.postDataJSON());
+        return { status: 201, json: { id: "srv-new", ...req.postDataJSON() } };
+      }
+    },
+  });
+  await go(page, "media/servers/new");
+  assert.equal(await page.getByLabel("媒体服务容器路径").inputValue(), "/media");
+  assert.equal(await page.getByLabel("Vane 本地路径").inputValue(), "/media");
+  await page.getByLabel("服务器名称").fill("测试服");
+  await page.getByLabel("上游地址").fill("http://192.168.1.30:8096");
+  await page.getByLabel("API Key").fill("secret");
+  await page.getByRole("button", { name: "移除路径映射" }).click();
+  await page.getByRole("button", { name: "保存服务器" }).first().click();
+  await page.getByText(/至少保留一条路径前缀映射/).waitFor();
+  assert.equal(writes.length, 0);
+});
+
+test("scoped API keys can be created, shown once, and revoked under security settings", async t => {
+  let keys = [];
+  const page = await consolePage(t, {
+    handle(req) {
+      const path = new URL(req.url()).pathname;
+      if (path === "/api/v1/api-keys" && req.method() === "GET") {
+        return { json: keys };
+      }
+      if (path === "/api/v1/api-keys" && req.method() === "POST") {
+        const body = req.postDataJSON();
+        const created = {
+          id: "key-1",
+          name: body.name,
+          scopes: body.scopes,
+          enabled: true,
+          created_at: "2026-12-20T05:00:00Z",
+          revoked_at: null,
+          token: "vane_key_" + "a".repeat(64),
+        };
+        keys = [{ ...created, token: undefined }];
+        return { status: 201, json: created };
+      }
+      if (path === "/api/v1/api-keys/key-1" && req.method() === "DELETE") {
+        keys = keys.map(k => ({ ...k, enabled: false, revoked_at: "2026-12-20T05:05:00Z" }));
+        return { status: 204 };
+      }
+    },
+  });
+  await go(page, "settings/security");
+  await page.getByRole("heading", { name: "分域 API 密钥" }).waitFor();
+  await page.getByLabel("密钥用途名称").fill("油猴脚本");
+  await page.getByRole("button", { name: "签发密钥" }).click();
+  await page.getByText("vane_key_" + "a".repeat(64)).waitFor();
+  await page.getByRole("button", { name: "吊销" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
+  await page.getByText("已吊销", { exact: true }).waitFor();
+});
+
+test("playback guide on overview can be dismissed and re-expanded", async t => {
+  const page = await consolePage(t, {
+    extra: {
+      "/api/v1/settings/nas": { ip: "192.168.1.10", base: "http://192.168.1.10:20001", strict: true, proxy_port: 10032 },
+      "/api/v1/media-servers": [server("srv-1", "家庭", { route_host: null, listen_port: 10032 })],
+      "/api/v1/sync-tasks": [task("a", "家庭电影")],
+    },
+  });
+  await page.getByRole("button", { name: "已完成试播，收起" }).click();
+  await page.getByRole("button", { name: "重新展开向导" }).waitFor();
+  await page.getByRole("button", { name: "重新展开向导" }).click();
+  await page.getByText("http://192.168.1.10:10032", { exact: true }).waitFor();
 });
