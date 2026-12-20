@@ -129,6 +129,13 @@ case "$cmd" in
             mkdir -p "$DATA_DIR"
             chown -R "$PUID:$PGID" "$DATA_DIR"
         fi
+        # Initialize default Movies/TV directories only when /media is a completely empty mount.
+        if [[ -d /media && ! -L /media ]] && [[ -z $(ls -A /media 2>/dev/null || true) ]]; then
+            if [[ $EUID == 0 ]]; then
+                chown "$PUID:$PGID" /media 2>/dev/null || true
+            fi
+            run_as_user mkdir -p /media/Movies /media/TV 2>/dev/null || true
+        fi
 
         if [[ -n ${VANE_DATABASE_URL:-} && ${VANE_SKIP_MIGRATE:-0} != 1 ]]; then
             (

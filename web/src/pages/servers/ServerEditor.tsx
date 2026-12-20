@@ -68,6 +68,8 @@ export function ServerEditor({
   const { act, busy } = useAsyncAction(() => after(async () => {}, ""));
   const conflict = v.enabled && v.resolver_host.trim() && peers.find(peer =>
     peer.id !== server?.id && peer.enabled && peer.resolver_host?.toLowerCase() === v.resolver_host.trim().toLowerCase());
+  const singleZeroConfig = peers.filter(peer => peer.enabled && peer.id !== server?.id).length === 0;
+  const defaultPort = !server && singleZeroConfig && !v.route_host.trim() ? nas.data?.proxy_port : undefined;
   const dirty = draft.dirty || key.length > 0;
   const keyGuard = useUnsavedChanges(key.length > 0);
   const endpoint = base + "/media-servers" + (server ? "/" + server.id : "");
@@ -174,11 +176,11 @@ export function ServerEditor({
           const secret = key;
           void act(async () => {
             if (conflict) throw new Error("请先解决内部解析 Host 冲突");
-            const listenPort = portValue(v.listen_port);
+            const listenPort = portValue(v.listen_port) ?? defaultPort ?? null;
             if (!v.route_host.trim() && !listenPort) throw new Error("请填写访问域名或监听端口");
             if (setup && !server) {
               if (!nas.data) throw new Error("请先检查 NAS 地址设置");
-              if (nas.data.strict && !v.resolver_host.trim() && !v.resolver_cidrs.trim()) throw new Error("请先设置内部解析 Host 或来源地址");
+              if (nas.data.strict && !singleZeroConfig && !v.resolver_host.trim() && !v.resolver_cidrs.trim()) throw new Error("请先设置内部解析 Host 或来源地址");
               await call("/api/v1/media-servers/test","POST",{server_kind:v.server_kind,upstream_url:v.upstream_url,api_key:secret});
             }
             const saved = await call<Server>(
@@ -293,7 +295,7 @@ export function ServerEditor({
                 <Input
                   inputMode="numeric"
                   className="font-mono"
-                  placeholder="默认 10032"
+                  placeholder={!server && singleZeroConfig ? `默认 ${nas.data?.proxy_port ?? 10032}（留空自动使用）` : `默认 ${nas.data?.proxy_port ?? 10032}`}
                   value={v.listen_port}
                   onChange={(e) =>
                     draft.set({ ...v, listen_port: e.target.value })
@@ -394,12 +396,16 @@ export function ServerEditor({
 
             {conflict && <p role="alert" className="text-sm text-danger wrap-anywhere">内部解析 Host 已由「{conflict.name}」使用。请给两台服务器分配不同的解析域名，或使用可区分的来源网段。</p>}
             {nas.data?.ip && !server && <Button type="button" variant="secondary" onClick={() => draft.set({...v,listen_port:String(nas.data?.proxy_port),resolver_host:nas.data?.ip || ""})}>单服务器使用 NAS 地址和端口 {nas.data.proxy_port}</Button>}
-            <details open={nas.data?.strict || undefined} className="rounded-xl border border-line bg-subtle/25 p-3.5">
+            <details open={(nas.data?.strict && !singleZeroConfig) || undefined} className="rounded-xl border border-line bg-subtle/25 p-3.5">
               <summary className="cursor-pointer text-xs font-semibold text-ink">
-                内部解析隔离 · {v.resolver_host || v.resolver_cidrs ? "已配置" : "未配置"}
+                内部解析隔离 · {v.resolver_host || v.resolver_cidrs ? "已配置" : singleZeroConfig ? "单服务器默认自动放行" : "未配置"}
               </summary>
               <p className="mt-1.5 mb-3 text-xs text-muted">
-                {nas.data?.strict ? "严格隔离已开启。请填写 STRM 内部地址的主机名或允许的来源网段。多个服务器不能共用同一个解析 Host，同时填写时两项都需匹配。" : "请核对当前隔离模式。共享入口无法解析多目标 STRM。"}
+                {nas.data?.strict
+                  ? singleZeroConfig
+                    ? "当前仅此一台媒体服务器，局域网私网访问默认自动放行，可直接留空保存。后续添加第二台服务器时再分别填写解析 Host 或来源网段。"
+                    : "多服务器严格隔离已开启。请填写 STRM 内部地址的主机名或允许的来源网段。多个服务器不能共用同一个解析 Host，同时填写时两项都需匹配。"
+                  : "请核对当前隔离模式。共享入口无法解析多目标 STRM。"}
               </p>
               <FieldGrid>
                 <Field>

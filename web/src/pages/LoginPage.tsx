@@ -37,7 +37,7 @@ export function LoginPage({
             {setup ? "创建管理密码" : "登录控制台"}
           </h1>
           <p className="mt-1 text-xs text-muted">
-            {setup ? "填写部署时设置的 VANE_SETUP_CODE，再设置至少 12 个字符的新密码。" : legacy ? "输入管理员令牌以管理网盘、入库和播放。" : "使用管理密码登录 Vane。"}
+            {setup ? "填写容器首次启动日志中的一次性初始化码（或自定义的 VANE_SETUP_CODE），再设置至少 12 个字符的新密码。" : legacy ? "输入管理员令牌以管理网盘、入库和播放。" : "使用管理密码登录 Vane。"}
           </p>
 
           <form
@@ -110,7 +110,7 @@ export function LoginPage({
               <p className="wrap-anywhere">
                 忘记密码时，在宿主机执行{" "}
                 <code className="font-mono text-ink">docker compose exec vane vane reset-password</code>{" "}
-                清除旧密码后，使用 <code className="font-mono text-ink">VANE_SETUP_CODE</code> 重新设置。
+                并重启容器，即可在启动日志查看新的一次性初始化码重新设置密码。
               </p>
             )}
           </div>

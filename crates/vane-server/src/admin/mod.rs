@@ -575,7 +575,10 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route("/api/v1/media-servers/{id}/libraries", get(libraries))
         .route("/api/v1/media-servers/{id}/test", post(test_server))
         .route("/api/v1/sync-tasks", get(tasks_list).post(tasks_create))
-        .route("/api/v1/output-directories", get(output_dirs::browse))
+        .route(
+            "/api/v1/output-directories",
+            get(output_dirs::browse).post(output_dirs::create_dir),
+        )
         .route(
             "/api/v1/sync-tasks/{id}",
             get(task_get).patch(task_patch).delete(task_delete),

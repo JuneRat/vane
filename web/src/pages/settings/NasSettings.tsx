@@ -1,6 +1,7 @@
 import { confirmAction } from "../../components/ui/ConfirmDialog";
 import { useState } from "react";
 import { useConsole } from "../../lib/console";
+import { navigate, useRoute } from "../../lib/router";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
 import { Card } from "../../components/ui/Card";
@@ -41,6 +42,7 @@ const migrationEndpoint = "/api/v1/settings/nas/strm-migration";
 
 export function NasSettings() {
   const { call } = useConsole();
+  const fromSetup = useRoute().query.get("from") === "setup";
   const { data, error, reload } = usePollingQuery<Nas>(call, endpoint);
   const { act, busy } = useAsyncAction(reload);
   const [draft, setDraft] = useState<{ ip: string; port: string; version: string | null } | null>(null);
@@ -66,6 +68,7 @@ export function NasSettings() {
           await call(endpoint, "PUT", { ip: ip.trim(), resolver_port: Number(port), version: data.version, ...(count ? {confirmed_videos:count} : {}) });
           setDraft(null);
           setMigration(null);
+          if (fromSetup) navigate("overview");
         }, "NAS 地址已保存");
       }}>
         <Field>
@@ -90,7 +93,7 @@ export function NasSettings() {
       </form>}
     </Card>
 
-    {data && <Card
+    {data && ((data.managed_videos ?? 0) > 0 || !!activeMigration) && <Card
       title="受管 STRM 地址迁移"
       description="更换 NAS IP 或解析端口后，可先预览并安全批量改写历史受管 STRM 到当前地址。仅改写强指纹匹配的受管文件，第三方修改或符号链接一律原样保留。"
     >
