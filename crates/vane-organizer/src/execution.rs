@@ -98,10 +98,14 @@ pub enum ExecutionCommand {
     MoveFile {
         file_id: String,
         directory_step: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        target_dir_id: Option<String>,
     },
     RenameFile {
         file_id: String,
         directory_step: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        target_dir_id: Option<String>,
         name: String,
     },
     MoveToTrash {
@@ -181,7 +185,28 @@ fn invalid(reason: &'static str) -> Error {
     Error::InvalidExecution(reason)
 }
 
-fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCommand>, Error> {
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Destination {
+    TargetRoot,
+    Step(usize),
+    Existing(String),
+}
+
+impl Destination {
+    fn as_command_parent(&self) -> (Option<usize>, Option<String>) {
+        match self {
+            Self::TargetRoot => (None, None),
+            Self::Step(step) => (Some(*step), None),
+            Self::Existing(id) => (None, Some(id.clone())),
+        }
+    }
+}
+
+fn commands(
+    plan: &OrganizerPlan,
+    selected: &[String],
+    baseline: Option<&ExecutionWorld>,
+) -> Result<Vec<ExecutionCommand>, Error> {
     let binding = plan
         .snapshot()
         .binding
@@ -212,6 +237,22 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
         .iter()
         .map(|name| key(name))
         .collect();
+    let append = plan.snapshot().config.append_folder.is_some();
+    let seasons_append =
+        append && plan.snapshot().config.layout == Some(super::FolderLayout::Seasons);
+    let existing_seasons: BTreeSet<&str> = if seasons_append {
+        plan.snapshot()
+            .existing_target_names
+            .iter()
+            .filter_map(|name| {
+                let dir = name.split_once('/').map_or(name.as_str(), |(d, _)| d);
+                super::config::is_season_dir(dir).then_some(dir)
+            })
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+    let mut append_seasons: BTreeMap<String, usize> = BTreeMap::new();
     let mut used_trash = BTreeSet::new();
     let mut result = Vec::new();
     for id in selected {
@@ -230,7 +271,6 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
             .folder_name()
             .ok_or_else(|| invalid("missing directory name"))?;
         let directory_step = result.len();
-        let append = plan.snapshot().config.append_folder.is_some();
         if !append {
             result.push(ExecutionCommand::CreateDirectory {
                 parent_id: binding.target_dir_id.clone(),
@@ -241,22 +281,62 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
         let mut children = BTreeMap::new();
         let mut destinations = Vec::new();
         for file in item.files() {
-            let mut directory_step = directory_step;
-            for component in file.directories() {
-                directory_step =
-                    *children
-                        .entry((directory_step, component))
-                        .or_insert_with(|| {
-                            let index = result.len();
-                            result.push(ExecutionCommand::CreateDirectory {
-                                parent_id: binding.target_dir_id.clone(),
-                                parent_step: Some(directory_step),
-                                name: component.clone(),
-                            });
-                            index
+            let destination = if !append {
+                let mut step = directory_step;
+                for component in file.directories() {
+                    step = *children.entry((step, component)).or_insert_with(|| {
+                        let index = result.len();
+                        result.push(ExecutionCommand::CreateDirectory {
+                            parent_id: binding.target_dir_id.clone(),
+                            parent_step: Some(step),
+                            name: component.clone(),
                         });
-            }
-            destinations.push(directory_step);
+                        index
+                    });
+                }
+                Destination::Step(step)
+            } else if seasons_append {
+                let [season] = file.directories() else {
+                    return Err(invalid("seasonal append requires a Season XX subdirectory"));
+                };
+                if !super::config::is_season_dir(season) {
+                    return Err(invalid("seasonal append requires a Season XX subdirectory"));
+                }
+                if existing_seasons.contains(season.as_str()) {
+                    if let Some(world) = baseline {
+                        let mut matches = world.iter().filter(|(_, fact)| {
+                            fact.parent_id == binding.target_dir_id
+                                && fact.is_dir
+                                && fact.name == *season
+                        });
+                        let Some((season_id, _)) = matches.next() else {
+                            return Err(invalid("existing season directory missing from baseline"));
+                        };
+                        if matches.next().is_some() {
+                            return Err(invalid("duplicate season directory in baseline"));
+                        }
+                        Destination::Existing(season_id.clone())
+                    } else {
+                        Destination::Existing(season.clone())
+                    }
+                } else {
+                    let step = *append_seasons.entry(season.clone()).or_insert_with(|| {
+                        let index = result.len();
+                        result.push(ExecutionCommand::CreateDirectory {
+                            parent_id: binding.target_dir_id.clone(),
+                            parent_step: None,
+                            name: season.clone(),
+                        });
+                        index
+                    });
+                    Destination::Step(step)
+                }
+            } else {
+                if !file.directories().is_empty() {
+                    return Err(invalid("flat append cannot create subdirectories"));
+                }
+                Destination::TargetRoot
+            };
             let source = file.source();
             let ext = extension(&source.name);
             let supported = ext == extension(file.target_name())
@@ -284,9 +364,12 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
                     ExecutionBlockReason::MissingFileIdentity,
                 ));
             }
+            let (directory_step, target_dir_id) = destination.as_command_parent();
+            destinations.push(destination);
             result.push(ExecutionCommand::MoveFile {
                 file_id: source.file_id.clone(),
-                directory_step: (!append).then_some(directory_step),
+                directory_step,
+                target_dir_id,
             });
         }
         // Reorder acyclic renames so a target is vacated before its next owner.
@@ -294,7 +377,7 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
         let mut original = BTreeMap::new();
         for (i, file) in item.files().iter().enumerate() {
             if original
-                .insert((destinations[i], key(&file.source().name)), i)
+                .insert((destinations[i].clone(), key(&file.source().name)), i)
                 .is_some()
             {
                 return Err(Error::UnsupportedExecution(
@@ -305,7 +388,7 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
         let mut dependencies = vec![Vec::new(); item.files().len()];
         let mut ready = BTreeSet::new();
         for (i, file) in item.files().iter().enumerate() {
-            if let Some(&other) = original.get(&(destinations[i], key(file.target_name())))
+            if let Some(&other) = original.get(&(destinations[i].clone(), key(file.target_name())))
                 && other != i
             {
                 dependencies[other].push(i);
@@ -317,9 +400,11 @@ fn commands(plan: &OrganizerPlan, selected: &[String]) -> Result<Vec<ExecutionCo
         while let Some(i) = ready.pop_first() {
             let file = &item.files()[i];
             if file.source().name != file.target_name() {
+                let (directory_step, target_dir_id) = destinations[i].as_command_parent();
                 result.push(ExecutionCommand::RenameFile {
                     file_id: file.source().file_id.clone(),
-                    directory_step: (!append).then_some(destinations[i]),
+                    directory_step,
+                    target_dir_id,
                     name: file.target_name().into(),
                 });
             }
@@ -409,7 +494,7 @@ fn automatic_selection(plan: &OrganizerPlan) -> Option<Vec<String>> {
 
 impl ExecutionJournal {
     pub fn validate_selection(plan: &OrganizerPlan, selected: &[String]) -> Result<(), Error> {
-        commands(plan, selected).map(|_| ())
+        commands(plan, selected, None).map(|_| ())
     }
     pub fn new(
         execution_id: String,
@@ -418,7 +503,7 @@ impl ExecutionJournal {
         selected: Vec<String>,
         baseline: ExecutionWorld,
     ) -> Result<Self, Error> {
-        let action = commands(plan, &selected)?;
+        let action = commands(plan, &selected, Some(&baseline))?;
         let snapshot = ExecutionSnapshot {
             version: CURRENT_EXECUTION_VERSION,
             execution_id,
@@ -453,7 +538,7 @@ impl ExecutionJournal {
         {
             return Err(invalid("journal binding mismatch"));
         }
-        let commands = commands(plan, &snapshot.selected_item_ids)?;
+        let commands = commands(plan, &snapshot.selected_item_ids, Some(&snapshot.baseline))?;
         if commands.len() != snapshot.steps.len() || snapshot.baseline.len() > MAX_ENTRIES {
             return Err(invalid("journal size mismatch"));
         }
@@ -488,6 +573,20 @@ impl ExecutionJournal {
         let trash_root = (plan.snapshot().config.cleanup_mode == CleanupMode::MoveToTrashDir)
             .then_some(binding.trash_dir_id.as_deref())
             .flatten();
+        let seasons_append = plan.snapshot().config.append_folder.is_some()
+            && plan.snapshot().config.layout == Some(super::FolderLayout::Seasons);
+        let mut baseline_seasons: BTreeMap<&str, &str> = BTreeMap::new();
+        if seasons_append {
+            for (id, fact) in &snapshot.baseline {
+                if !sources.contains_key(id)
+                    && fact.parent_id == binding.target_dir_id
+                    && fact.is_dir
+                    && super::config::is_season_dir(&fact.name)
+                {
+                    baseline_seasons.insert(id.as_str(), fact.name.as_str());
+                }
+            }
+        }
         for (id, fact) in &snapshot.baseline {
             if !canonical_id(id)
                 || id == "0"
@@ -501,7 +600,19 @@ impl ExecutionJournal {
             }
             if !sources.contains_key(id) {
                 if fact.parent_id == binding.target_dir_id {
-                    if plan.snapshot().config.append_folder.is_some()
+                    if seasons_append {
+                        if fact.is_dir {
+                            if !super::config::is_season_dir(&fact.name) {
+                                return Err(invalid(
+                                    "seasonal append allows only Season XX directories under work folder",
+                                ));
+                            }
+                        } else if fact.sha1.is_none() || super::config::is_season_dir(&fact.name) {
+                            return Err(invalid(
+                                "seasonal append requires identified files and canonical Season XX directories",
+                            ));
+                        }
+                    } else if plan.snapshot().config.append_folder.is_some()
                         && (fact.is_dir || fact.sha1.is_none())
                     {
                         return Err(invalid(
@@ -509,6 +620,13 @@ impl ExecutionJournal {
                         ));
                     }
                     targets.push(fact.name.clone());
+                } else if let Some(season_name) = baseline_seasons.get(fact.parent_id.as_str()) {
+                    if fact.is_dir || fact.sha1.is_none() {
+                        return Err(invalid(
+                            "seasonal append requires identified files inside Season XX directories",
+                        ));
+                    }
+                    targets.push(format!("{season_name}/{}", fact.name));
                 } else if trash_root == Some(fact.parent_id.as_str()) {
                     trash_entries.push(fact.name.clone());
                 } else {
@@ -747,9 +865,19 @@ impl ExecutionJournal {
         self.current_index().and_then(|i| self.commands.get(i))
     }
     pub fn move_parent(&self, step: Option<usize>) -> Result<&str, Error> {
-        match step {
-            Some(index) => self.directory_id(index),
-            None => Ok(&self.target_root),
+        self.move_parent_for(step, None)
+    }
+
+    pub fn move_parent_for<'a>(
+        &'a self,
+        step: Option<usize>,
+        target_dir_id: Option<&'a str>,
+    ) -> Result<&'a str, Error> {
+        match (step, target_dir_id) {
+            (Some(index), None) => self.directory_id(index),
+            (None, Some(id)) => Ok(id),
+            (None, None) => Ok(&self.target_root),
+            (Some(_), Some(_)) => Err(invalid("conflicting move parent")),
         }
     }
 
@@ -807,11 +935,14 @@ impl ExecutionJournal {
                 ExecutionCommand::MoveFile {
                     file_id,
                     directory_step,
+                    target_dir_id,
                 } => {
                     let fact = world
                         .get_mut(file_id)
                         .ok_or_else(|| invalid("missing planned file"))?;
-                    fact.parent_id = self.move_parent(*directory_step)?.into();
+                    fact.parent_id = self
+                        .move_parent_for(*directory_step, target_dir_id.as_deref())?
+                        .into();
                     if step.status == StepStatus::Verified {
                         fact.mtime = step.observed_mtime.clone();
                     }

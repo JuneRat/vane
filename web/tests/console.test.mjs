@@ -715,14 +715,14 @@ test("task diagnostics keep event review visible and only load playback stats on
 test("notification settings require saving before testing and keep secrets out of the UI", async t => {
   const calls = [];
   let settings = policySettings({ notifications: {
-    source:"database", version:"v1", value:{enabled:false,format:"telegram",url_configured:true,recipient_configured:true},
+    source:"database", version:"v1", value:{enabled:false,format:"telegram",url_configured:true,recipient_configured:true,notify_sync_completed:false,notify_organizer_completed:false},
   }});
   const page = await consolePage(t,{handle(req) {
     const path = new URL(req.url()).pathname;
     if (path === "/api/v1/settings/policies") return {json:settings};
     if (path === "/api/v1/settings/policies/notifications" && req.method()==="PUT") {
       calls.push({path,body:req.postDataJSON()});
-      settings = policySettings({notifications:{source:"database",version:"v2",value:{enabled:true,format:"telegram",url_configured:true,recipient_configured:true}}});
+      settings = policySettings({notifications:{source:"database",version:"v2",value:{enabled:true,format:"telegram",url_configured:true,recipient_configured:true,notify_sync_completed:true,notify_organizer_completed:true}}});
       return {json:settings};
     }
     if (path === "/api/v1/settings/notifications/test") {
@@ -735,6 +735,8 @@ test("notification settings require saving before testing and keep secrets out o
   const send = page.getByRole("button",{name:"发送测试通知",exact:true});
   assert.equal(await send.isDisabled(),true);
   await page.getByRole("switch",{name:"启用通知"}).click();
+  await page.getByRole("switch",{name:"入库完成通知"}).click();
+  await page.getByRole("switch",{name:"整理归档完成通知"}).click();
   await page.getByLabel("通知格式").selectOption("telegram");
   await page.getByLabel("Telegram 聊天 ID").fill("-100123");
   assert.equal(await send.isDisabled(),true);
@@ -749,6 +751,8 @@ test("notification settings require saving before testing and keep secrets out o
   ]);
   assert.equal(calls[0].body.value.url,undefined);
   assert.equal(calls[0].body.value.recipient,"-100123");
+  assert.equal(calls[0].body.value.notify_sync_completed,true);
+  assert.equal(calls[0].body.value.notify_organizer_completed,true);
   assert.equal(calls[1].body.expected_version,"v2");
   assert.equal(await page.getByLabel("Telegram 聊天 ID").inputValue(),"");
   assert.equal(await page.evaluate(()=>document.body.innerText.includes("notify.example")),false);
@@ -2347,7 +2351,12 @@ test("notification channels only submit applicable recipient drafts", async (t) 
   await format.selectOption("webhook");
   await page.getByRole("button", { name: "保存通知设置" }).click();
   await page.getByText("通知设置已保存", { exact: true }).waitFor();
-  assert.deepEqual(writes, [{ enabled: false, format: "webhook" }]);
+  assert.deepEqual(writes, [{
+    enabled: false,
+    format: "webhook",
+    notify_sync_completed: false,
+    notify_organizer_completed: false,
+  }]);
 });
 
 test("media mapping shortcut fills both editable paths without saving", async (t) => {
@@ -3827,4 +3836,134 @@ test("admin password change validates locally, rotates browser CSRF session, and
   // Logging out in password mode displays the offline CLI reset hint.
   await page.getByRole("button", { name: "退出" }).click();
   await page.getByText(/vane reset-password/).waitFor();
+});
+
+test("managed STRM migration previews affected files and executes after confirmation", async t => {
+  const requests = [];
+  const page = await consolePage(t, {
+    extra: {
+      "/api/v1/settings/nas": {
+        ip: "192.168.1.20",
+        resolver_port: 20001,
+        managed_videos: 12,
+        version: "v1",
+        base: "http://192.168.1.20:20001",
+      },
+    },
+    handle(req) {
+      if (new URL(req.url()).pathname !== "/api/v1/settings/nas/strm-migration") return;
+      const body = req.postDataJSON();
+      requests.push(body);
+      if (body.dry_run) {
+        return {
+          json: {
+            dry_run: true,
+            target_base: "http://192.168.1.20:20001",
+            total_scanned: 12,
+            already_current: 2,
+            eligible: 8,
+            rewritten: 0,
+            missing: 1,
+            conflicts: 1,
+            errors: 0,
+            tasks: [{
+              task_id: "t1",
+              task_name: "电影库",
+              local_root: "/media/movies",
+              status: "ok",
+              scanned: 12,
+              already_current: 2,
+              eligible: 8,
+              rewritten: 0,
+              missing: 1,
+              conflicts: 1,
+              errors: 0,
+              conflict_samples: ["Demo/edited.strm"],
+            }],
+          },
+        };
+      }
+      return {
+        json: {
+          dry_run: false,
+          target_base: "http://192.168.1.20:20001",
+          total_scanned: 12,
+          already_current: 2,
+          eligible: 8,
+          rewritten: 8,
+          missing: 1,
+          conflicts: 1,
+          errors: 0,
+          tasks: [{
+            task_id: "t1",
+            task_name: "电影库",
+            local_root: "/media/movies",
+            status: "ok",
+            scanned: 12,
+            already_current: 2,
+            eligible: 8,
+            rewritten: 8,
+            missing: 1,
+            conflicts: 1,
+            errors: 0,
+            conflict_samples: ["Demo/edited.strm"],
+          }],
+        },
+      };
+    },
+  });
+  await go(page, "settings/nas");
+  const execute = page.getByRole("button", { name: "执行批量改写" });
+  assert.equal(await execute.isDisabled(), true);
+  await page.getByRole("button", { name: "预览待迁移 STRM" }).click();
+  await page.getByText("预览结果（未写入）").waitFor();
+  await page.getByText("跳过样本：Demo/edited.strm").waitFor();
+  assert.equal(await execute.isDisabled(), false);
+  await execute.click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("checkbox").click();
+  await dialog.getByRole("button", { name: "确认", exact: true }).click();
+  await page.getByText("执行完成").waitFor();
+  assert.deepEqual(requests, [{ dry_run: true }, { dry_run: false }]);
+});
+
+test("organizer editor enables append_folder for SEASONS layout and forwards existing season entries in sample preview", async t => {
+  const previewPayloads = [];
+  const savedPayloads = [];
+  const seriesRule = {
+    ...organizerRule,
+    target_dir_path: "/Series/Show (2024)",
+    config: { ...organizerConfig, cleanup_mode: "KEEP", layout: "SEASONS" },
+  };
+  const page = await consolePage(t, {
+    extra: { "/api/v1/organizer/rules": { rules: [seriesRule], write_enabled: false } },
+    handle(req) {
+      const path = new URL(req.url()).pathname;
+      if (path === "/api/v1/previews/organizer-rule") {
+        previewPayloads.push(req.postDataJSON());
+        return { json: { ...organizerPlan, traces: organizerTraces } };
+      }
+      if (path === "/api/v1/organizer/rules/org1" && req.method() === "PATCH") {
+        savedPayloads.push(req.postDataJSON());
+        return { json: { ...seriesRule, ...req.postDataJSON() } };
+      }
+    },
+  });
+  await go(page, "storage/organizer");
+  await page.getByRole("button", { name: "编辑" }).click();
+  const appendSwitch = page.getByRole("switch", { name: /追加到已选作品目录/ });
+  await appendSwitch.waitFor();
+  await appendSwitch.click();
+  const existingBox = page.getByLabel("试跑时模拟已有文件（每行一个，仅用于样本）");
+  await existingBox.fill("Season 01/Show - S01E01.mkv");
+  await page.getByText("用样本测试整理规则").click();
+  await page.getByRole("button", { name: "试跑" }).click();
+  await page.waitForFunction(() => document.body.innerText.includes("试跑") && document.querySelectorAll("button").length > 0);
+  await page.getByRole("button", { name: "保存规则" }).click();
+  await page.getByRole("heading", { name: "编辑收件箱规则" }).waitFor({ state: "detached" });
+  assert.equal(previewPayloads[0].config.layout, "SEASONS");
+  assert.equal(previewPayloads[0].config.append_folder, "Show (2024)");
+  assert.deepEqual(previewPayloads[0].existing_target_names, ["Season 01/Show - S01E01.mkv"]);
+  assert.equal(savedPayloads[0].config.layout, "SEASONS");
+  assert.equal(savedPayloads[0].config.append_folder, "Show (2024)");
 });

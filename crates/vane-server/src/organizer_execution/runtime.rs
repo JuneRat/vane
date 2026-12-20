@@ -93,9 +93,10 @@ fn request(j: &ExecutionJournal) -> Result<OrganizerWrite> {
         ExecutionCommand::MoveFile {
             file_id,
             directory_step,
+            target_dir_id,
         } => OrganizerWrite::MoveFile {
             id: file(file_id)?,
-            parent: file(j.move_parent(*directory_step)?)?,
+            parent: file(j.move_parent_for(*directory_step, target_dir_id.as_deref())?)?,
         },
         ExecutionCommand::RenameFile { file_id, name, .. } => OrganizerWrite::RenameFile {
             id: file(file_id)?,

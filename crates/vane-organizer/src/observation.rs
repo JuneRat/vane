@@ -124,13 +124,39 @@ impl<R: DirectoryReader> CompleteScan<R> {
         target: &FileId,
         trash: Option<&FileId>,
     ) -> Result<(Vec<InputEntry>, Vec<String>, Vec<String>), ObservationError<R::Error>> {
+        self.preview_for_rule(source, target, trash, false).await
+    }
+
+    /// Observe destination (including `Season XX` children when `seasons_append` is enabled),
+    /// optional trash root, and inbox under one shared work budget.
+    pub async fn preview_for_rule(
+        &mut self,
+        source: &FileId,
+        target: &FileId,
+        trash: Option<&FileId>,
+        seasons_append: bool,
+    ) -> Result<(Vec<InputEntry>, Vec<String>, Vec<String>), ObservationError<R::Error>> {
         // The same work budget covers destination/trash collision detection and inbox traversal.
-        let target_names = self
-            .list(target)
-            .await?
-            .into_iter()
-            .map(|e| e.name)
-            .collect();
+        let target_entries = self.list(target).await?;
+        let mut target_names = Vec::with_capacity(target_entries.len());
+        for entry in target_entries {
+            let name = entry.name;
+            if seasons_append && entry.is_dir && crate::config::is_season_dir(&name) {
+                let children = self.list(&entry.file_id).await?;
+                target_names.push(name.clone());
+                for child in children {
+                    if child.file_id == *source
+                        || child.file_id == *target
+                        || trash.is_some_and(|t| child.file_id == *t)
+                    {
+                        return Err(ObservationError::Incomplete);
+                    }
+                    target_names.push(format!("{name}/{}", child.name));
+                }
+            } else {
+                target_names.push(name);
+            }
+        }
         let trash_names = match trash {
             Some(id) => self.list(id).await?.into_iter().map(|e| e.name).collect(),
             None => Vec::new(),
@@ -227,33 +253,48 @@ impl<R: DirectoryReader> CompleteScan<R> {
                     .filter_map(|s| s.created_id.as_deref())
             })
             .collect();
-        let mut queue = VecDeque::from([b.source_dir_id.clone(), b.target_dir_id.clone()]);
+        let seasons_append = plan.snapshot().config.append_folder.is_some()
+            && plan.snapshot().config.layout == Some(crate::FolderLayout::Seasons);
+        let mut queue = VecDeque::from([
+            (b.source_dir_id.clone(), false),
+            (b.target_dir_id.clone(), true),
+        ]);
         if let Some(trash) = trash_root {
-            queue.push_back(trash.to_owned());
+            queue.push_back((trash.to_owned(), true));
         }
         let mut actual = ExecutionWorld::new();
-        while let Some(parent) = queue.pop_front() {
+        while let Some((parent, top_level_only)) = queue.pop_front() {
             let id = FileId::new(&parent).map_err(|_| ObservationWorldError::BindingChanged)?;
             let rows = self.list(&id).await?;
-            let top_level_only = parent == b.target_dir_id || trash_root == Some(parent.as_str());
             for entry in rows {
                 let (id, f) = observed_execution_fact(entry)?;
                 if id == b.source_dir_id || id == b.target_dir_id || trash_root == Some(id.as_str())
                 {
                     return Err(ObservationError::Incomplete.into());
                 }
+                let existing_season = seasons_append
+                    && parent == b.target_dir_id
+                    && f.is_dir
+                    && crate::config::is_season_dir(&f.name);
                 if f.is_dir
                     && (!top_level_only
                         || inbox_dirs.contains(id.as_str())
-                        || owned_dirs.contains(id.as_str()))
+                        || owned_dirs.contains(id.as_str())
+                        || existing_season)
                 {
-                    let known = expected
-                        .get(&id)
-                        .ok_or(OrganizerError::ExecutionFactsChanged)?;
-                    if !(known.is_dir && f.valid() && known.matches(&f, false)) {
-                        return Err(OrganizerError::ExecutionFactsChanged.into());
+                    if journal.is_none() && existing_season {
+                        if !f.valid() {
+                            return Err(OrganizerError::ExecutionFactsChanged.into());
+                        }
+                    } else {
+                        let known = expected
+                            .get(&id)
+                            .ok_or(OrganizerError::ExecutionFactsChanged)?;
+                        if !(known.is_dir && f.valid() && known.matches(&f, false)) {
+                            return Err(OrganizerError::ExecutionFactsChanged.into());
+                        }
                     }
-                    queue.push_back(id.clone());
+                    queue.push_back((id.clone(), existing_season));
                 }
                 if actual.insert(id, f).is_some() {
                     return Err(ObservationError::Incomplete.into());
@@ -893,5 +934,81 @@ mod tests {
                 .unwrap()
                 .contains_key(&("91".into(), 0))
         );
+    }
+
+    #[tokio::test]
+    async fn preview_for_rule_and_world_observe_existing_season_subdirectories_for_seasonal_append()
+    {
+        let mut s01e01 = entry("22", "21", "Show - S01E01.mkv", false);
+        s01e01.sha1 = Some(vane_core::ids::Sha1Hex::new(&"e".repeat(40)).unwrap());
+        let mut nfo = entry("23", "20", "tvshow.nfo", false);
+        nfo.size_bytes = 512;
+        nfo.sha1 = Some(vane_core::ids::Sha1Hex::new(&"f".repeat(40)).unwrap());
+        let mut ep2 = entry("40", "10", "Show.2024.S01E02.1080p.mkv", false);
+        ep2.sha1 = Some(vane_core::ids::Sha1Hex::new(&"a".repeat(40)).unwrap());
+        let mut scan = CompleteScan::new(reader(vec![
+            (
+                "20",
+                0,
+                page(
+                    vec![entry("21", "20", "Season 01", true), nfo.clone()],
+                    2,
+                    None,
+                ),
+            ),
+            ("21", 0, page(vec![s01e01.clone()], 1, None)),
+            ("10", 0, page(vec![ep2.clone()], 1, None)),
+        ]));
+        let (inputs, target_names, _) = scan
+            .preview_for_rule(
+                &FileId::new("10").unwrap(),
+                &FileId::new("20").unwrap(),
+                None,
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            target_names,
+            ["Season 01", "Season 01/Show - S01E01.mkv", "tvshow.nfo"]
+        );
+        let mut config: crate::OrganizerRuleConfig =
+            serde_json::from_str(include_str!("../../../web/src/pages/storage/series.json"))
+                .unwrap();
+        config.append_folder = Some("Show (2024)".into());
+        let plan = crate::OrganizerEngine::new(config)
+            .unwrap()
+            .plan(
+                inputs,
+                target_names,
+                Some(crate::PlanBinding {
+                    rule_id: uuid::Uuid::now_v7().to_string(),
+                    rule_hash: "a".repeat(64),
+                    account_id: uuid::Uuid::now_v7().to_string(),
+                    source_dir_id: "10".into(),
+                    target_dir_id: "20".into(),
+                    trash_dir_id: None,
+                }),
+            )
+            .unwrap();
+        let mut baseline_scan = CompleteScan::new(reader(vec![
+            ("10", 0, page(vec![ep2], 1, None)),
+            (
+                "20",
+                0,
+                page(vec![entry("21", "20", "Season 01", true), nfo], 2, None),
+            ),
+            ("21", 0, page(vec![s01e01], 1, None)),
+        ]));
+        let baseline = baseline_scan.world(&plan, None, false).await.unwrap();
+        let journal = ExecutionJournal::new(
+            uuid::Uuid::now_v7().to_string(),
+            uuid::Uuid::now_v7().to_string(),
+            &plan,
+            vec![plan.items()[0].item_id().to_owned()],
+            baseline.clone(),
+        )
+        .unwrap();
+        assert!(journal.check_before(&baseline).is_ok());
     }
 }

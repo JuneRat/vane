@@ -58,35 +58,47 @@ impl ExecutionCompletion {
             ));
         }
         let mut directories = Vec::new();
-        for (index, command) in journal.commands().iter().enumerate() {
-            if let ExecutionCommand::CreateDirectory {
-                parent_id,
-                parent_step: None,
-                name,
-            } = command
-            {
-                if parent_id != &snapshot.rule.target_dir_id {
+        if let Some(name) = &snapshot.rule.config.append_folder {
+            for command in journal.commands() {
+                if let ExecutionCommand::CreateDirectory {
+                    parent_id,
+                    parent_step: None,
+                    ..
+                } = command
+                    && parent_id != &snapshot.rule.target_dir_id
+                {
                     return Err(OrganizerError::InvalidExecution("archive parent mismatch"));
                 }
-                directories.push(ArchivedDirectory {
-                    step_index: index,
-                    directory_id: journal.directory_id(index)?.to_owned(),
-                    name: name.clone(),
-                    absolute_path: format!(
-                        "{}/{}",
-                        snapshot.rule.target_dir_path.trim_end_matches('/'),
-                        name
-                    ),
-                });
             }
-        }
-        if let Some(name) = &snapshot.rule.config.append_folder {
             directories.push(ArchivedDirectory {
                 step_index: 0,
                 directory_id: snapshot.rule.target_dir_id.clone(),
                 name: name.clone(),
                 absolute_path: snapshot.rule.target_dir_path.clone(),
             });
+        } else {
+            for (index, command) in journal.commands().iter().enumerate() {
+                if let ExecutionCommand::CreateDirectory {
+                    parent_id,
+                    parent_step: None,
+                    name,
+                } = command
+                {
+                    if parent_id != &snapshot.rule.target_dir_id {
+                        return Err(OrganizerError::InvalidExecution("archive parent mismatch"));
+                    }
+                    directories.push(ArchivedDirectory {
+                        step_index: index,
+                        directory_id: journal.directory_id(index)?.to_owned(),
+                        name: name.clone(),
+                        absolute_path: format!(
+                            "{}/{}",
+                            snapshot.rule.target_dir_path.trim_end_matches('/'),
+                            name
+                        ),
+                    });
+                }
+            }
         }
         if directories.is_empty() {
             return Err(OrganizerError::InvalidExecution(
@@ -422,6 +434,170 @@ mod tests {
                 Some(root_task)
             )
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn seasonal_append_reuses_existing_season_creates_new_season_and_hands_off_work_dir() {
+        let (base, _, _) = fixture();
+        let mut params = base.params().clone();
+        params.config =
+            serde_json::from_str(include_str!("../../../web/src/pages/storage/series.json"))
+                .unwrap();
+        params.config.append_folder = Some("Show (2024)".into());
+        params.target_dir_path = "/Series/Show (2024)".into();
+        let rule = OrganizerRule::new(params).unwrap();
+        let engine = OrganizerEngine::new(rule.params().config.clone()).unwrap();
+        let inbox = vec![
+            crate::InputEntry {
+                file_id: "101".into(),
+                parent_id: "10".into(),
+                name: "Show.2024.S01E02.1080p.mkv".into(),
+                relative_path: "Show.2024.S01E02.1080p.mkv".into(),
+                is_dir: false,
+                size_bytes: "200000000".into(),
+                sha1: Some("a".repeat(40)),
+                mtime: None,
+            },
+            crate::InputEntry {
+                file_id: "102".into(),
+                parent_id: "10".into(),
+                name: "Show - S01E01.zh.ass".into(),
+                relative_path: "Show - S01E01.zh.ass".into(),
+                is_dir: false,
+                size_bytes: "4096".into(),
+                sha1: Some("b".repeat(40)),
+                mtime: None,
+            },
+            crate::InputEntry {
+                file_id: "103".into(),
+                parent_id: "10".into(),
+                name: "Show.2024.S02E01.1080p.mkv".into(),
+                relative_path: "Show.2024.S02E01.1080p.mkv".into(),
+                is_dir: false,
+                size_bytes: "200000000".into(),
+                sha1: Some("c".repeat(40)),
+                mtime: None,
+            },
+            crate::InputEntry {
+                file_id: "104".into(),
+                parent_id: "10".into(),
+                name: "Show.2024.S02E02.1080p.mkv".into(),
+                relative_path: "Show.2024.S02E02.1080p.mkv".into(),
+                is_dir: false,
+                size_bytes: "200000000".into(),
+                sha1: Some("d".repeat(40)),
+                mtime: None,
+            },
+        ];
+        let plan = engine
+            .plan(
+                inbox.clone(),
+                vec![
+                    "Season 01".into(),
+                    "Season 01/Show - S01E01.mkv".into(),
+                    "tvshow.nfo".into(),
+                ],
+                Some(rule.binding().unwrap()),
+            )
+            .unwrap();
+        assert_eq!(plan.items().len(), 4);
+        assert!(
+            plan.items()
+                .iter()
+                .all(|i| i.status() == crate::ItemStatus::Ready)
+        );
+        let selected: Vec<_> = plan
+            .items()
+            .iter()
+            .map(|i| i.item_id().to_owned())
+            .collect();
+        let existing_season = ExecutionFact {
+            parent_id: "20".into(),
+            name: "Season 01".into(),
+            is_dir: true,
+            size_bytes: "0".into(),
+            sha1: None,
+            mtime: None,
+        };
+        let existing_ep1 = ExecutionFact {
+            parent_id: "21".into(),
+            name: "Show - S01E01.mkv".into(),
+            is_dir: false,
+            size_bytes: "200000000".into(),
+            sha1: Some("e".repeat(40)),
+            mtime: None,
+        };
+        let existing_nfo = ExecutionFact {
+            parent_id: "20".into(),
+            name: "tvshow.nfo".into(),
+            is_dir: false,
+            size_bytes: "512".into(),
+            sha1: Some("f".repeat(40)),
+            mtime: None,
+        };
+        let mut baseline: crate::ExecutionWorld = inbox
+            .iter()
+            .map(|e| (e.file_id.clone(), ExecutionFact::from_input(e)))
+            .collect();
+        baseline.insert("21".into(), existing_season.clone());
+        baseline.insert("22".into(), existing_ep1.clone());
+        baseline.insert("23".into(), existing_nfo.clone());
+        let mut journal = ExecutionJournal::new(
+            uuid::Uuid::now_v7().to_string(),
+            uuid::Uuid::now_v7().to_string(),
+            &plan,
+            selected,
+            baseline,
+        )
+        .unwrap();
+        // Exactly ONE CreateDirectory (Season 02), ZERO CreateDirectory for Season 01.
+        let creates: Vec<_> = journal
+            .commands()
+            .iter()
+            .filter_map(|c| match c {
+                ExecutionCommand::CreateDirectory { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(creates, ["Season 02"]);
+        // Season 01 moves directly into existing folder ID "21".
+        assert!(journal.commands().iter().any(|c| matches!(
+            c,
+            ExecutionCommand::MoveFile {
+                file_id,
+                directory_step: None,
+                target_dir_id: Some(target),
+            } if file_id == "101" && target == "21"
+        )));
+        assert!(journal.commands().iter().any(|c| matches!(
+            c,
+            ExecutionCommand::MoveFile {
+                file_id,
+                directory_step: None,
+                target_dir_id: Some(target),
+            } if file_id == "102" && target == "21"
+        )));
+        complete(&mut journal);
+        let restored = ExecutionJournal::restore(&plan, journal.snapshot().clone()).unwrap();
+        let world = restored.expected(false).unwrap();
+        assert_eq!(world["22"], existing_ep1);
+        assert_eq!(world["23"], existing_nfo);
+        assert_eq!(world["101"].parent_id, "21");
+        assert_eq!(world["101"].name, "Show - S01E02.mkv");
+        assert_eq!(world["102"].parent_id, "21");
+        assert_eq!(world["102"].name, "Show - S01E01.zh.ass");
+        assert_eq!(world["103"].parent_id, "9007199254740993");
+        assert_eq!(world["103"].name, "Show - S02E01.mkv");
+        assert_eq!(world["104"].parent_id, "9007199254740993");
+        assert_eq!(world["104"].name, "Show - S02E02.mkv");
+        let completion = ExecutionCompletion::new(&plan, &restored, &rule).unwrap();
+        assert_eq!(completion.directories().len(), 1);
+        assert_eq!(completion.directories()[0].step_index, 0);
+        assert_eq!(completion.directories()[0].directory_id, "20");
+        assert_eq!(
+            completion.directories()[0].absolute_path,
+            "/Series/Show (2024)"
         );
     }
 }

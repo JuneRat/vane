@@ -240,6 +240,11 @@ pub(super) fn canonical_id(id: &str) -> bool {
     vane_core::ids::FileId::new(id).is_ok() && (id == "0" || !id.starts_with('0'))
 }
 
+pub(crate) fn is_season_dir(name: &str) -> bool {
+    name.strip_prefix("Season ")
+        .is_some_and(|s| s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit()))
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }

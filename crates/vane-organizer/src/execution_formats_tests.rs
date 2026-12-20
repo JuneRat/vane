@@ -121,6 +121,7 @@ fn apply(command: &ExecutionCommand, world: &mut ExecutionWorld) -> Option<Strin
         ExecutionCommand::MoveFile {
             file_id,
             directory_step,
+            ..
         } => {
             assert_eq!(*directory_step, Some(0));
             assert!(!occupied("900", &world[file_id].name, file_id));
@@ -131,6 +132,7 @@ fn apply(command: &ExecutionCommand, world: &mut ExecutionWorld) -> Option<Strin
             file_id,
             directory_step,
             name,
+            ..
         } => {
             assert_eq!(*directory_step, Some(0));
             assert_eq!(world[file_id].parent_id, "900");

@@ -209,10 +209,11 @@ impl ExecutionWriter<()> for Harness {
                 ExecutionCommand::MoveFile {
                     file_id,
                     directory_step,
+                    target_dir_id,
                 } => {
                     m.world.get_mut(&file_id).unwrap().parent_id = execution
                         .journal()
-                        .move_parent(directory_step)
+                        .move_parent_for(directory_step, target_dir_id.as_deref())
                         .unwrap()
                         .to_owned();
                     None

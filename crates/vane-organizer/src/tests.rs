@@ -1010,3 +1010,134 @@ fn inbox_presets_handle_release_tags_without_guessing_versions_or_episodes() {
     );
     assert_ne!(duplicate.items()[0].status(), ItemStatus::Ready);
 }
+
+#[test]
+fn seasonal_append_and_late_subtitles_match_existing_videos_and_reject_orphans() {
+    let mut series: OrganizerRuleConfig =
+        serde_json::from_str(include_str!("../../../web/src/pages/storage/series.json")).unwrap();
+    series.append_folder = Some("Show (2024)".into());
+    series.cleanup_mode = CleanupMode::MoveToTrashDir;
+    let engine = OrganizerEngine::new(series).unwrap();
+    let existing = vec![
+        "tvshow.nfo".into(),
+        "Season 01".into(),
+        "Season 01/Show - S01E01.mkv".into(),
+    ];
+    let p = engine
+        .plan(
+            entries(&[
+                ("Show.2024.S01E02.1080p.WEB-DL.mkv", BIG),
+                ("Show.2024.S01E02.1080p.WEB-DL.zh.srt", 100),
+                ("Show.2024.S02E01.1080p.WEB-DL.mkv", BIG),
+                ("Show - S01E01.zh.ass", 100),
+                ("Show.2024.S01E01.1080p.en.srt", 100),
+                ("Show.2024.S01E09.zh.srt", 100),
+                ("Show.2024.S01E01.mp4", BIG),
+                ("Other.2024.S01E02.mkv", BIG),
+                ("SubsPack", 0),
+                ("SubsPack/Show.2024.S01E01.sc.ass", 100),
+                ("SubsPack/readme.txt", 20),
+            ]),
+            existing.clone(),
+            None,
+        )
+        .unwrap();
+    let by_name: std::collections::BTreeMap<_, _> = p
+        .items()
+        .iter()
+        .map(|i| (i.source().source_name.as_str(), i))
+        .collect();
+    // Paired video + subtitle stays a single item (never double-claimed).
+    assert!(!by_name.contains_key("Show.2024.S01E02.1080p.WEB-DL.zh.srt"));
+    assert_eq!(
+        by_name["Show.2024.S01E02.1080p.WEB-DL.mkv"].status(),
+        ItemStatus::Ready
+    );
+    assert_eq!(
+        by_name["Show.2024.S01E02.1080p.WEB-DL.mkv"].files().len(),
+        2
+    );
+    assert_eq!(
+        by_name["Show.2024.S01E02.1080p.WEB-DL.mkv"].files()[0].directories(),
+        ["Season 01"]
+    );
+    assert_eq!(
+        by_name["Show.2024.S02E01.1080p.WEB-DL.mkv"].status(),
+        ItemStatus::Ready
+    );
+    assert_eq!(
+        by_name["Show.2024.S02E01.1080p.WEB-DL.mkv"].files()[0].directories(),
+        ["Season 02"]
+    );
+    // Late standalone subtitles matching existing S01E01 are accepted (both Emby and release names).
+    assert_eq!(by_name["Show - S01E01.zh.ass"].status(), ItemStatus::Ready);
+    assert_eq!(
+        by_name["Show - S01E01.zh.ass"].files()[0].target_name(),
+        "Show - S01E01.zh.ass"
+    );
+    assert_eq!(
+        by_name["Show.2024.S01E01.1080p.en.srt"].status(),
+        ItemStatus::Ready
+    );
+    assert_eq!(
+        by_name["Show.2024.S01E01.1080p.en.srt"].files()[0].target_name(),
+        "Show - S01E01.en.srt"
+    );
+    assert_eq!(by_name["SubsPack"].status(), ItemStatus::Ready);
+    assert_eq!(
+        by_name["SubsPack"].files()[0].target_name(),
+        "Show - S01E01.sc.ass"
+    );
+    assert!(by_name["SubsPack"].remove_source_dir());
+    assert_eq!(by_name["SubsPack"].cleanup().len(), 1);
+    // Orphan subtitle (S01E09 has no existing video), duplicate episode stem, and other show skip.
+    assert_eq!(
+        by_name["Show.2024.S01E09.zh.srt"].status(),
+        ItemStatus::SkipTargetExists
+    );
+    assert_eq!(
+        by_name["Show.2024.S01E01.mp4"].status(),
+        ItemStatus::SkipTargetExists
+    );
+    assert_eq!(
+        by_name["Other.2024.S01E02.mkv"].status(),
+        ItemStatus::SkipTargetExists
+    );
+    // Existing colliding subtitle is never overwritten.
+    let mut with_sub = existing;
+    with_sub.push("Season 01/Show - S01E01.zh.ass".into());
+    let collided = engine
+        .plan(entries(&[("Show - S01E01.zh.ass", 100)]), with_sub, None)
+        .unwrap();
+    assert_eq!(collided.items()[0].status(), ItemStatus::SkipTargetExists);
+
+    // Flat movie append also accepts late standalone subtitles matching an existing video stem.
+    let mut movie: OrganizerRuleConfig =
+        serde_json::from_str(include_str!("../../../web/src/pages/storage/movie.json")).unwrap();
+    movie.append_folder = Some("Film (2024)".into());
+    let movie_engine = OrganizerEngine::new(movie).unwrap();
+    let movie_plan = movie_engine
+        .plan(
+            entries(&[("Film.2024.zh.srt", 100), ("Film.2024.1080p.zh.srt", 100)]),
+            vec!["Film (2024).mkv".into()],
+            None,
+        )
+        .unwrap();
+    let movie_by_name: std::collections::BTreeMap<_, _> = movie_plan
+        .items()
+        .iter()
+        .map(|i| (i.source().source_name.as_str(), i))
+        .collect();
+    assert_eq!(
+        movie_by_name["Film.2024.zh.srt"].status(),
+        ItemStatus::Ready
+    );
+    assert_eq!(
+        movie_by_name["Film.2024.zh.srt"].files()[0].target_name(),
+        "Film (2024).zh.srt"
+    );
+    assert_eq!(
+        movie_by_name["Film.2024.1080p.zh.srt"].status(),
+        ItemStatus::SkipTargetExists
+    );
+}

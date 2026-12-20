@@ -316,8 +316,10 @@ async fn observe(
     } else {
         None
     };
+    let seasons_append = p.config.append_folder.is_some()
+        && p.config.layout == Some(vane_organizer::FolderLayout::Seasons);
     let (entries, names, trash_names) =
-        organizer::scan(app, &info, &source, &target, trash.as_ref())
+        organizer::scan(app, &info, &source, &target, trash.as_ref(), seasons_append)
             .await
             .map_err(WorkflowError::Scan)?;
     let exts = app

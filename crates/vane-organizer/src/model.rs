@@ -285,7 +285,19 @@ impl PlanSnapshot {
                 ));
             }
         }
-        if self.existing_target_names.iter().any(|n| !valid_name(n)) {
+        let seasons_append = self.config.append_folder.is_some()
+            && self.config.layout == Some(super::FolderLayout::Seasons);
+        if self.existing_target_names.iter().any(|n| {
+            if seasons_append {
+                if let Some((dir, child)) = n.split_once('/') {
+                    !(super::config::is_season_dir(dir) && valid_name(child))
+                } else {
+                    !valid_name(n)
+                }
+            } else {
+                !valid_name(n)
+            }
+        }) {
             return Err(OrganizerError::InvalidSnapshot("invalid target entry name"));
         }
         if self.existing_trash_names.iter().any(|n| !valid_name(n)) {
