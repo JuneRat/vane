@@ -333,6 +333,9 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
                 .map_err(|error| Box::new(session::reject_request(req, error)))
         })
     });
+    let p_routes = app
+        .proxy
+        .p_routes_embedded(vane_proxy::PRouteScope::Configured);
     let state = Arc::new(AdminState {
         http: app.admin_http.clone(),
         diagnostics: tokio::sync::Semaphore::new(2),
@@ -625,6 +628,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .with_state(state)
         .merge(logs_router)
         .merge(core.router())
+        .merge(p_routes)
 }
 
 fn static_asset(content: &'static str, content_type: &'static str) -> Response {
@@ -707,6 +711,8 @@ async fn ui_fallback(req: Request) -> Response {
     let p = req.uri().path();
     if p == "/internal"
         || p.starts_with("/internal/")
+        || p == "/p"
+        || p.starts_with("/p/")
         || p == "/api"
         || p.starts_with("/api/")
         || p.starts_with("/assets/")

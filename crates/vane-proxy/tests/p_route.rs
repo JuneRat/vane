@@ -550,3 +550,138 @@ async fn strict_resolver_auto_matches_single_zero_config_server_and_stays_fail_c
         StatusCode::NOT_FOUND
     );
 }
+
+#[tokio::test]
+async fn embedded_p_routes_guard_against_public_and_untrusted_proxied_origins() {
+    use vane_core::config::ResolverIsolationMode;
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.link("scoped", "https://cdn/x");
+    let a = TaskId::generate();
+    let mut cfg = config();
+    cfg.resolver_isolation_mode = ResolverIsolationMode::Strict;
+    let app_state = state(
+        cfg.clone(),
+        vec![isolated_server(1, None, &[], vec![a])],
+        resolver.clone(),
+    );
+    let app = app_state.p_routes_embedded(PRouteScope::Configured);
+
+    // Local/private IPv4, IPv6, and IPv4-mapped private IPv6 are allowed.
+    for ip in [
+        "127.0.0.1",
+        "10.0.0.5",
+        "172.18.0.3",
+        "192.168.1.50",
+        "169.254.1.10",
+        "::1",
+        "fd00::1",
+        "fe80::1",
+        "::ffff:192.168.1.50",
+    ] {
+        let res = app
+            .clone()
+            .oneshot(isolation_request(None, ip))
+            .await
+            .unwrap();
+        assert_eq!(
+            res.status(),
+            StatusCode::FOUND,
+            "local/private ip {ip} should be allowed on embedded /p/*"
+        );
+    }
+
+    // Public IPv4, IPv6, and IPv4-mapped public IPv6 are rejected when not explicitly whitelisted.
+    for ip in ["203.0.113.5", "2001:db8::1", "::ffff:203.0.113.5"] {
+        let res = app
+            .clone()
+            .oneshot(isolation_request(None, ip))
+            .await
+            .unwrap();
+        assert_eq!(
+            res.status(),
+            StatusCode::NOT_FOUND,
+            "public ip {ip} must be rejected on embedded /p/*"
+        );
+    }
+
+    // Forwarding headers with trusted_proxy_hops=0 are rejected even from a private peer IP
+    // (protects users who reverse-proxy :19799 without setting trusted_proxy_hops).
+    for (hdr, val) in [
+        ("x-forwarded-for", "203.0.113.5"),
+        ("forwarded", "for=203.0.113.5"),
+        ("cf-connecting-ip", "203.0.113.5"),
+        ("true-client-ip", "203.0.113.5"),
+    ] {
+        let mut req = isolation_request(None, "172.18.0.2");
+        req.headers_mut().insert(
+            axum::http::HeaderName::from_static(hdr),
+            val.parse().unwrap(),
+        );
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(
+            res.status(),
+            StatusCode::NOT_FOUND,
+            "header {hdr} must be rejected when trusted_proxy_hops=0"
+        );
+    }
+
+    // Non-GET/HEAD still returns 405 Method Not Allowed on /p/*.
+    let res = app
+        .clone()
+        .oneshot(request(axum::http::Method::POST, "/p/115/scoped.mkv"))
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(res.headers().get(header::ALLOW).unwrap(), "GET, HEAD");
+
+    // With trusted_proxy_hops=1, forwarded private client IP succeeds while forwarded public IP fails.
+    let mut proxied_cfg = cfg.clone();
+    proxied_cfg.trusted_proxy_hops = 1;
+    let proxied = state(
+        proxied_cfg,
+        vec![isolated_server(1, None, &[], vec![a])],
+        resolver.clone(),
+    )
+    .p_routes_embedded(PRouteScope::Configured);
+    let mut private_xff = isolation_request(None, "172.18.0.2");
+    private_xff
+        .headers_mut()
+        .insert("x-forwarded-for", "192.168.1.99".parse().unwrap());
+    assert_eq!(
+        proxied.clone().oneshot(private_xff).await.unwrap().status(),
+        StatusCode::FOUND
+    );
+    let mut public_xff = isolation_request(None, "172.18.0.2");
+    public_xff
+        .headers_mut()
+        .insert("x-forwarded-for", "203.0.113.5".parse().unwrap());
+    assert_eq!(
+        proxied.oneshot(public_xff).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+
+    // Explicit resolver_allow_cidrs permits a whitelisted public IP (e.g. remote/VPN peer).
+    let explicit = state(
+        cfg,
+        vec![isolated_server(1, None, &["203.0.113.5/32"], vec![a])],
+        resolver,
+    )
+    .p_routes_embedded(PRouteScope::Configured);
+    assert_eq!(
+        explicit
+            .clone()
+            .oneshot(isolation_request(None, "203.0.113.5"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FOUND
+    );
+    assert_eq!(
+        explicit
+            .oneshot(isolation_request(None, "203.0.113.6"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}

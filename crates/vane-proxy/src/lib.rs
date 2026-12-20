@@ -308,9 +308,14 @@ impl ProxyState {
             .and_then(|item| item.task)
     }
 
-    /// Router for the `:19798` resolver entry point.
+    /// Router for a dedicated `:19798` resolver entry point.
     pub fn p_router(self: &Arc<Self>, scope: PRouteScope) -> axum::Router {
         p_route::router(self.clone(), scope)
+    }
+
+    /// Embedded `/p/*` routes for mounting onto the `:19799` Admin listener.
+    pub fn p_routes_embedded(self: &Arc<Self>, scope: PRouteScope) -> axum::Router {
+        p_route::embedded_routes(self.clone(), scope)
     }
 
     /// Router for a reverse-proxy listener. `listen_port` is the port this

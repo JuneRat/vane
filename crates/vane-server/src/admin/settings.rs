@@ -69,9 +69,10 @@ pub(super) async fn get_nas(
     let runtime = &state.app.operator;
     let overrides = runtime.overrides.load();
     let nas = overrides.nas.as_ref();
+    let default_port = state.app.cfg().default_resolver_port();
     Ok(Json(serde_json::json!({
         "managed_videos":videos,
-        "resolver_port":nas.map_or(crate::operator::DEFAULT_NAS_PORT, |n| n.resolver_port),
+        "resolver_port":nas.map_or(default_port, |n| n.resolver_port),
         "strict":state.app.cfg().resolver_isolation_mode==vane_core::config::ResolverIsolationMode::Strict,
         "proxy_port":state.app.cfg().proxy_listen.port(),
         "ip": nas.map(|n| n.ip),
@@ -100,7 +101,7 @@ pub(super) async fn put_nas(
     let port = input
         .resolver_port
         .or_else(|| previous.map(|n| n.resolver_port))
-        .unwrap_or(crate::operator::DEFAULT_NAS_PORT);
+        .unwrap_or_else(|| state.app.cfg().default_resolver_port());
     let next = format!("http://{}:{port}", input.ip);
     if current.as_str() != next {
         let count = managed_videos(&state).await?;

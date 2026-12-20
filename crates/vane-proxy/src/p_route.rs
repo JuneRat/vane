@@ -1,13 +1,15 @@
-//! `:19798` — the internal `/p/{driver}/{segment}` resolver entry point
-//! (architecture.md §2, §3.1). Shared mode (no client auth, LAN only) or scoped
-//! to one media server's task set in strict mode.
+//! Internal `/p/{driver}/{segment}` resolver entry point
+//! (architecture.md §2, §3.1). Served directly on the `:19799` Admin listener
+//! by default (guarded to local/private source IPs unless an explicit
+//! `resolver_allow_cidrs` rule matches), or on a dedicated `:19798` listener
+//! when explicitly enabled.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, net::IpAddr};
 
 use axum::{
     Router,
     extract::{Request, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::Response,
 };
 use vane_core::{enums::QuotaClass, ids::TaskId, strm};
@@ -28,7 +30,13 @@ pub enum PRouteScope {
     Server(vane_core::ids::MediaServerId),
 }
 
-/// Router for the resolver listener.
+#[derive(Debug, Clone, Copy)]
+struct PRouteConfig {
+    scope: PRouteScope,
+    require_private_origin: bool,
+}
+
+/// Router for a dedicated resolver listener (`:19798`).
 pub fn router(state: SharedState, scope: PRouteScope) -> Router {
     Router::new()
         .fallback(handle_p)
@@ -40,13 +48,65 @@ pub fn router(state: SharedState, scope: PRouteScope) -> Router {
             "internal",
             crate::record_response,
         ))
-        .with_state((state, scope))
+        .with_state((
+            state,
+            PRouteConfig {
+                scope,
+                require_private_origin: false,
+            },
+        ))
+}
+
+/// Embedded `/p/*` routes mounted onto the `:19799` Admin listener.
+///
+/// Restricts callers to local/private networks (and rejects unconfigured
+/// reverse-proxy forwarding headers) unless an explicit `resolver_allow_cidrs`
+/// rule authorized the source IP.
+pub fn embedded_routes(state: SharedState, scope: PRouteScope) -> Router {
+    Router::new()
+        .route("/p/{*rest}", axum::routing::any(handle_p))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::attach_connection_info,
+        ))
+        .layer(axum::middleware::from_fn_with_state(
+            "internal",
+            crate::record_response,
+        ))
+        .with_state((
+            state,
+            PRouteConfig {
+                scope,
+                require_private_origin: true,
+            },
+        ))
+}
+
+fn is_local_or_private(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_loopback() || v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                v4.is_private() || v4.is_loopback() || v4.is_link_local()
+            } else {
+                v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local()
+            }
+        }
+    }
+}
+
+fn has_forwarding_headers(headers: &HeaderMap) -> bool {
+    headers.contains_key("x-forwarded-for")
+        || headers.contains_key(header::FORWARDED)
+        || headers.contains_key("cf-connecting-ip")
+        || headers.contains_key("true-client-ip")
 }
 
 async fn handle_p(
-    State((state, scope)): State<(SharedState, PRouteScope)>,
+    State((state, route_cfg)): State<(SharedState, PRouteConfig)>,
     req: Request,
 ) -> Response {
+    let scope = route_cfg.scope;
     if !matches!(
         *req.method(),
         axum::http::Method::GET | axum::http::Method::HEAD
@@ -73,7 +133,19 @@ async fn handle_p(
         .get::<std::sync::Arc<crate::ProxySnapshot>>()
         .cloned()
         .unwrap_or_else(|| state.snapshot());
+    if route_cfg.require_private_origin
+        && snapshot.cfg.trusted_proxy_hops == 0
+        && has_forwarding_headers(req.headers())
+    {
+        return note(
+            plain(StatusCode::NOT_FOUND, "not found"),
+            Action::Reject,
+            "resolver_scope",
+            None,
+        );
+    }
     let mut server_id = None;
+    let mut explicit_cidr_match = false;
     let allowed: Option<HashSet<TaskId>> = match scope {
         PRouteScope::Shared => None,
         PRouteScope::Configured => {
@@ -113,6 +185,12 @@ async fn handle_p(
                         None,
                     );
                 };
+                explicit_cidr_match = client_ip.is_some_and(|ip| {
+                    server
+                        .resolver_allow_cidrs
+                        .iter()
+                        .any(|cidr| cidr.contains(ip))
+                });
                 server_id = Some(server.id);
                 if server.allowed_tasks.is_empty() {
                     return access::server(
@@ -138,10 +216,27 @@ async fn handle_p(
                     None,
                 );
             };
+            explicit_cidr_match = client_ip.is_some_and(|ip| {
+                server
+                    .resolver_allow_cidrs
+                    .iter()
+                    .any(|cidr| cidr.contains(ip))
+            });
             server_id = Some(server.id);
             Some((*server.allowed_tasks).clone())
         }
     };
+    if route_cfg.require_private_origin
+        && !explicit_cidr_match
+        && client_ip.is_some_and(|ip| !is_local_or_private(ip))
+    {
+        return note(
+            plain(StatusCode::NOT_FOUND, "not found"),
+            Action::Reject,
+            "resolver_scope",
+            None,
+        );
+    }
     let task_id = allowed.as_ref().and_then(|tasks| {
         (tasks.len() == 1)
             .then(|| tasks.iter().next().copied())

@@ -19,7 +19,7 @@ const restore = [
   "停止所有 core/all 和应用进程。使用新项目、隔离网络、专用空库和新卷，核对数据库目标。还原 data 和 media 副本，保留路径与权限。切勿挂载原卷。以下在新项目目录执行。",
   "仅选对应模板的一条还原命令。默认模板先启动新项目的 postgres 并等待健康，再执行：\ndocker compose exec -T postgres pg_restore --single-transaction --no-owner --no-acl -U vane -d vane < \"$bundle/vane.dump\"",
   "仅外部数据库模板使用此替代命令：\ndocker compose run --rm --no-deps -T pgtools pg_restore --single-transaction --no-owner --no-acl < \"$bundle/vane.dump\"",
-  "docker compose run --rm --no-deps vane nas-migrate\ndocker compose run --rm --no-deps vane verify-restore",
+  "docker compose run --rm --no-deps vane migrate\ndocker compose run --rm --no-deps vane verify-restore",
   "启动前开启恢复保护暂停，避免旧备份立即触发后台扫描或清理：",
   "docker compose run --rm --no-deps vane prepare-recovery",
   "启动隔离副本后，在 Web 控制台首页检查账号、目录和待审任务，确认无误后点击「确认恢复后台调度」。",
@@ -58,7 +58,7 @@ export function NasMaintenance({ version, held }: { version?: string; held?: boo
   const steps = mode === "隔离恢复" ? restore : upgrade ? [
     "核对从 " + version + " 到 " + target.trim() + " 的升级说明，确认数据库兼容。",
     ...backup.slice(0,-1),
-    "记录原镜像 ID，私密保存快照。确认模板包含 VANE_NAS_MIGRATION，替换 vane 的镜像摘要，保持项目名、环境和全部挂载。",
+    "记录原镜像 ID，私密保存快照。替换 vane 的镜像摘要，保持项目名、环境和全部挂载。",
     "docker compose config --quiet\ndocker compose pull vane\ndocker compose up -d --wait vane",
     "核对健康、版本、登录和媒体目录。迁移失败时停服保留现场，按隔离恢复流程使用原镜像与旧快照。禁止直接降级已迁移的卷。",
   ] : backup;

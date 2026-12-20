@@ -141,7 +141,7 @@ OPTIONS (override VANE_* env > TOML > defaults; see docs/deployment.md):
     --core-url <URL>                core HTTP(S) control-plane base (proxy only)
     --sidecar-token <TOKEN>          dedicated internal protocol token
     --sidecar-poll-secs <N>          snapshot interval 1–60 (default 5)
-    --resolver-enabled <BOOL>        enable internal /p/ listener
+    --resolver-enabled <BOOL>        enable dedicated /p/ listener (default: false; /p/ is served on admin port)
     --config <PATH>                 TOML config file
     --log-level <LEVEL>             trace|debug|info|warn|error
     --data-dir <DIR>                data directory (master key lives here)
@@ -153,7 +153,7 @@ OPTIONS (override VANE_* env > TOML > defaults; see docs/deployment.md):
     --proxy-listen <ADDR>           :8097 (default 0.0.0.0:8097)
     --resolver-listen <ADDR>        :19798 (default 127.0.0.1:19798)
     --admin-listen <ADDR>           :19799 (default 127.0.0.1:19799)
-    --resolver-isolation-mode <MODE> shared|strict (default shared)
+    --resolver-isolation-mode <MODE> shared|strict (default strict)
     --trusted-proxy-hops <N>        reverse-proxy hops in front of :8097
 
 SIGNALS:
@@ -369,7 +369,11 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
     let cfg = app.cfg();
     tracing::info!(
         proxy = %cfg.proxy_listen,
-        resolver = %cfg.resolver_listen,
+        resolver = %if cfg.resolver_enabled {
+            cfg.resolver_listen.to_string()
+        } else {
+            format!("{} (shared with admin)", cfg.admin_listen)
+        },
         admin = %cfg.admin_listen,
         extra_ports = ?app.extra_listen_ports(),
         servers = app.proxy.servers().servers().len(),
@@ -429,11 +433,15 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
     );
     let prewarm = vane_server::prewarm::spawn(Arc::clone(&app), shutdown_rx.clone());
     let dedicated = (!core_only).then(|| {
+        let mut reserved = vec![cfg.admin_listen.port()];
+        if cfg.resolver_enabled {
+            reserved.push(cfg.resolver_listen.port());
+        }
         vane_server::listeners::ListenerManager::new(
             app.proxy.clone(),
             cfg.proxy_listen.ip(),
             cfg.proxy_listen.port(),
-            [cfg.admin_listen.port(), cfg.resolver_listen.port()],
+            reserved,
         )
         .spawn(shutdown_rx.clone())
     });

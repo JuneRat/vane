@@ -694,7 +694,9 @@ impl StaticConfig {
             node_id: resolve_node_id(layer.node_id, role)?,
             role,
             sidecar_token,
-            resolver_enabled: layer.resolver_enabled.unwrap_or(true),
+            resolver_enabled: layer
+                .resolver_enabled
+                .unwrap_or(layer.resolver_listen.is_some()),
             config_file,
             database_url,
             data_dir,
@@ -754,6 +756,22 @@ impl StaticConfig {
             })?,
             metrics_unauthenticated: layer.metrics_unauthenticated.unwrap_or(false),
         })
+    }
+
+    /// Default port for internal `/p/` URLs: the dedicated resolver listener
+    /// port when enabled, otherwise the Admin listener port (`19799`).
+    #[must_use]
+    pub fn default_resolver_port(&self) -> std::num::NonZeroU16 {
+        const FALLBACK: std::num::NonZeroU16 = match std::num::NonZeroU16::new(19799) {
+            Some(port) => port,
+            None => unreachable!(),
+        };
+        let port = if self.resolver_enabled {
+            self.resolver_listen.port()
+        } else {
+            self.admin_listen.port()
+        };
+        std::num::NonZeroU16::new(port).unwrap_or(FALLBACK)
     }
 
     /// All bases (canonical first) recognised as Vane-managed in upstream URLs.
@@ -1194,9 +1212,24 @@ trusted_proxy_hops = 2
         let cfg = StaticConfig::load_with(&ConfigLayer::default(), &env, &[]).unwrap();
         assert_eq!(cfg.config_file, None);
         assert_eq!(cfg.admin_listen, "127.0.0.1:19799".parse().unwrap());
+        assert!(!cfg.resolver_enabled);
+        assert_eq!(cfg.default_resolver_port().get(), 19799);
         assert_eq!(cfg.video_extensions[0].as_str(), "mkv");
         assert_eq!(cfg.nfo_extension.as_str(), "nfo");
         assert_eq!(cfg.all_internal_bases().len(), 1);
+
+        let mut with_listen = required_env();
+        with_listen.push((ENV_RESOLVER_LISTEN, "0.0.0.0:19798"));
+        let cfg =
+            StaticConfig::load_with(&ConfigLayer::default(), &map(&with_listen), &[]).unwrap();
+        assert!(cfg.resolver_enabled);
+        assert_eq!(cfg.default_resolver_port().get(), 19798);
+
+        with_listen.push(("VANE_RESOLVER_ENABLED", "false"));
+        let cfg =
+            StaticConfig::load_with(&ConfigLayer::default(), &map(&with_listen), &[]).unwrap();
+        assert!(!cfg.resolver_enabled);
+        assert_eq!(cfg.default_resolver_port().get(), 19799);
     }
 
     #[test]
