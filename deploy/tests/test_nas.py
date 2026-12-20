@@ -84,7 +84,13 @@ class NasInstall(unittest.TestCase):
         source = self.spec.read_text()
         start = source.index("    ports:")
         source = source[:start] + "    healthcheck: {interval: 1s, retries: 30}\n" + source[source.index("    volumes:", start):]
-        source = source.replace("vane:nas-local", IMAGE).replace("restart: unless-stopped", 'restart: "no"')
+        source, replaced = re.subn(
+            r"(?m)^    image: (?:\$\{VANE_IMAGE:-[^}]+\}|vane:nas-local)$",
+            "    image: " + IMAGE,
+            source,
+        )
+        self.assertEqual(replaced, 1)
+        source = source.replace("restart: unless-stopped", 'restart: "no"')
         if external:
             source += "\nvolumes:\n  fixturedata: {}\nnetworks:\n  default: {internal: true}\n"
             source = source.replace("services:\n", """services:
@@ -193,9 +199,9 @@ class NasInstall(unittest.TestCase):
         credentials = {"password": uuid.uuid4().hex}
         for attempt in range(2):
             self.compose("up", "-d", "--pull", "never", "--force-recreate", "--wait", "--wait-timeout", "75")
-            # Process runs as PUID 1000 (not root), :10032 & :20001 open, :20000 closed, /media untouched.
+            # Process runs as PUID 1000 (not root), :10032 & :20001 open, :20000 closed, empty /media gets Movies/TV.
             self.compose("exec", "-T", "-u", "1000:1000", "vane", "bash", "-ec",
-                         "test ! -e /media/Movies && test ! -e /media/TV "
+                         "test -d /media/Movies && test -d /media/TV "
                          "&& ! command -v postgres && ! command -v psql "
                          "&& : >/dev/tcp/127.0.0.1/10032 && : >/dev/tcp/127.0.0.1/20001 "
                          "&& ! (: >/dev/tcp/127.0.0.1/20000) 2>/dev/null "

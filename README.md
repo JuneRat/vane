@@ -2,11 +2,16 @@
 
 Vane 是自托管的 NAS 网盘媒体入库与直链播放系统。它为 115 网盘视频生成受管 `.strm`，按需下载字幕、NFO 和图片。Emby 或 Jellyfin 用户通过权限校验后，直放单跳 302 到网盘，转码请求回到媒体服务器。
 
+## 使用前提
+
+- 当前支持 **115 网盘**，需自备一个已在 [115 开放平台](https://open.115.com/) 获批的 **App ID**（在首次添加网盘账号时填入即可）。
+- 媒体服务器支持 **Emby** 与 **Jellyfin**，需与 Vane 挂载同一份本地 STRM 输出目录（建议媒体服务器以只读方式挂载）。
+
 ## NAS 快速安装
 
 使用[当前版本](docs/status.md)时请新建独立项目，使用空库和空媒体目录。旧单容器和 0.4 库无法直接升级。
 
-1. 下载[默认 Compose](deploy/nas/compose.yaml)，在新项目中保存为 `compose.yaml`。默认自带 PostgreSQL 18、仅需映射 `10032`（播放代理）和 `20001`（Web 管理 + 局域网 STRM 解析）两个端口，**零必填环境变量**。复用现有 PostgreSQL 15+ 实例见[外部数据库](docs/deployment.md#使用已有-postgresql)。
+1. 从 [GitHub Releases](https://github.com/JuneRat/vane/releases) 下载对应版本的 `compose.yaml`（已固定镜像摘要）；或从当前主干自构建 `docker build -t vane:nas-local .` 后使用仓库中的[默认 Compose](deploy/nas/compose.yaml)（也可在 `.env` 设置 `VANE_IMAGE` 指向兼容的新版本镜像；`v0.5.0-beta.5` 对应旧三端口模板，归档于 `deploy/nas/beta4/`）。默认自带 PostgreSQL 18、仅需映射 `10032`（播放代理）和 `20001`（Web 管理 + 局域网 STRM 解析）两个端口，**零必填环境变量**。复用现有 PostgreSQL 15+ 实例见[外部数据库](docs/deployment.md#使用已有-postgresql)。
 2. 按需在 `compose.yaml` 或 `.env` 中调整 `PUID`/`PGID`（默认 `1000`）后运行 `docker compose up -d`。
 3. 查看首次启动日志 `docker compose logs vane` 获取一次性初始化码，访问 `http://NAS_IP:20001` 设置管理密码。按[使用指南](docs/guide.md)连接网盘和媒体服务器，从小目录验证首播。
 

@@ -111,7 +111,11 @@ def bundle(output, image, version, revision):
     templates = []
     for name in ("compose.yaml", "compose.external.yaml"):
         template = (ROOT / "deploy/nas" / name).read_text()
-        rendered, count = re.subn(r"(?m)^    image: vane:nas-local$", "    image: " + image, template)
+        rendered, count = re.subn(
+            r"(?m)^(?:    # [^\n]*VANE_IMAGE[^\n]*\n)?    image: (?:\$\{VANE_IMAGE:-[^}]+\}|vane:nas-local)$",
+            "    image: " + image,
+            template,
+        )
         if count != 1:
             raise ValueError("expected one NAS application image")
         dest = output / name

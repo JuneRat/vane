@@ -18,7 +18,8 @@ services:
     networks: [backend]
 
   vane:
-    image: vane:nas-local
+    # 本地自构建默认使用 vane:nas-local；使用已发布的兼容镜像可在 .env 设置 VANE_IMAGE
+    image: ${VANE_IMAGE:-vane:nas-local}
     init: true
     restart: unless-stopped
     stop_grace_period: 90s
