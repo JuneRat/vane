@@ -258,6 +258,144 @@ async fn nas_address_reloads_and_preserves_previous_bases() {
                 .iter()
                 .any(|base| base.as_str() == "http://192.168.1.20:20001")
         );
+        app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn nas_strm_migration_previews_rewrites_managed_files_and_preserves_foreign_entries() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, _) = fixture_with(&pool, |wire| Box::pin(mount_instant_flow(wire))).await;
+        let app = &fx.app;
+        let account = create_account(app, "strm-mig").await;
+        let media_dir = fx._dir.path().join("media");
+        let movies_dir = media_dir.join("Movies");
+        std::fs::create_dir_all(&movies_dir).unwrap();
+        let (_, task_id) = create_task_with_options(
+            app,
+            account,
+            media_dir.to_str().unwrap().to_owned(),
+            json!({}),
+        )
+        .await;
+
+        let (status, first_nas) = admin_call(
+            app.clone(),
+            "PUT",
+            "/api/v1/settings/nas",
+            Some(TOKEN),
+            Some(json!({"ip":"192.168.1.20"})),
+        )
+        .await;
+        assert_eq!(status, 200, "{first_nas}");
+        let old_base = vane_core::strm::InternalBase::new("http://192.168.1.20:20001").unwrap();
+        let new_base = vane_core::strm::InternalBase::new("http://10.0.0.5:20001").unwrap();
+        let mkv = vane_core::ids::Ext::new("mkv").unwrap();
+        let alpha_key = vane_core::ids::PlayKey::new("pkalpha1").unwrap();
+        let old_url = vane_core::strm::build(
+            &old_base,
+            vane_core::enums::DriverKind::Open115,
+            &alpha_key,
+            &mkv,
+        );
+        let new_url = vane_core::strm::build(
+            &new_base,
+            vane_core::enums::DriverKind::Open115,
+            &alpha_key,
+            &mkv,
+        );
+        let managed_path = movies_dir.join("Alpha.strm");
+        let foreign_path = movies_dir.join("Foreign.strm");
+        std::fs::write(&managed_path, old_url.as_bytes()).unwrap();
+        std::fs::write(&foreign_path, "http://other.local/manual.mkv\n").unwrap();
+
+        for (file_id, play_key, remote_rel, local_rel) in [
+            ("9007199254740993", "pkalpha1", "Movies/Alpha.mkv", "Movies/Alpha.strm"),
+            ("9007199254740994", "pkforeign2", "Movies/Foreign.mkv", "Movies/Foreign.strm"),
+        ] {
+            sqlx::query(
+                "INSERT INTO media_files (
+                    id, task_id, account_id, driver_kind, file_id, play_key, file_category,
+                    remote_rel_path, local_rel_path, size_bytes, status, row_version,
+                    delete_protected, last_seen_run_seq, last_seen_at
+                 ) VALUES ($1, $2, $3, '115', $4, $5, 'VIDEO', $6, $7, 1024, 'ACTIVE', 1, false, 1, now())",
+            )
+            .bind(uuid::Uuid::now_v7())
+            .bind(task_id)
+            .bind(account.as_uuid())
+            .bind(file_id)
+            .bind(play_key)
+            .bind(remote_rel)
+            .bind(local_rel)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let (status, second_nas) = admin_call(
+            app.clone(),
+            "PUT",
+            "/api/v1/settings/nas",
+            Some(TOKEN),
+            Some(json!({
+                "ip": "10.0.0.5",
+                "version": first_nas["version"],
+                "confirmed_videos": 2
+            })),
+        )
+        .await;
+        assert_eq!(status, 200, "{second_nas}");
+
+        let mig = "/api/v1/settings/nas/strm-migration";
+        let (status, preview) = admin_call(
+            app.clone(),
+            "POST",
+            mig,
+            Some(TOKEN),
+            Some(json!({"dry_run": true})),
+        )
+        .await;
+        assert_eq!(status, 200, "{preview}");
+        assert_eq!(preview["dry_run"], true);
+        assert_eq!(preview["target_base"], "http://10.0.0.5:20001");
+        assert_eq!(preview["total_scanned"], 2);
+        assert_eq!(preview["eligible"], 1);
+        assert_eq!(preview["rewritten"], 0);
+        assert_eq!(preview["conflicts"], 1);
+        assert_eq!(std::fs::read_to_string(&managed_path).unwrap(), old_url.as_str());
+
+        let (status, executed) = admin_call(
+            app.clone(),
+            "POST",
+            mig,
+            Some(TOKEN),
+            Some(json!({"dry_run": false})),
+        )
+        .await;
+        assert_eq!(status, 200, "{executed}");
+        assert_eq!(executed["rewritten"], 1);
+        assert_eq!(executed["conflicts"], 1);
+        assert_eq!(std::fs::read_to_string(&managed_path).unwrap(), new_url.as_str());
+        assert_eq!(
+            std::fs::read_to_string(&foreign_path).unwrap(),
+            "http://other.local/manual.mkv\n"
+        );
+
+        let (status, rerun) = admin_call(
+            app.clone(),
+            "POST",
+            mig,
+            Some(TOKEN),
+            Some(json!({"dry_run": false})),
+        )
+        .await;
+        assert_eq!(status, 200, "{rerun}");
+        assert_eq!(rerun["already_current"], 1);
+        assert_eq!(rerun["rewritten"], 0);
+        assert_eq!(rerun["conflicts"], 1);
+        app.shutdown(Duration::from_secs(1)).await;
     })
     .await;
 }

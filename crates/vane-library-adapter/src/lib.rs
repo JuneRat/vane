@@ -27,6 +27,7 @@ pub mod pipeline;
 pub mod progress;
 pub mod quota;
 pub mod repair;
+pub mod strm_migrate;
 
 use std::{sync::Arc, time::Duration};
 
@@ -48,6 +49,7 @@ pub use quota::{
     AcquireError, BreakerState, Channel, Clock, Domain, GovernorConfig, ManualClock, QuotaGovernor,
     SnapshotError, SnapshotSink, SystemClock, domain_of,
 };
+pub use strm_migrate::{StrmMigrationReport, StrmMigrationRequest, TaskStrmMigration};
 use vane_library::names::Classifier;
 
 /// Execution-adapter tunables; request and materialization rules belong to library.

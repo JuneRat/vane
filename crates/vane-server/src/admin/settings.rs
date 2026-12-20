@@ -130,3 +130,25 @@ pub(super) async fn put_nas(
     reload_after_save(&state.app).await?;
     get_nas(State(state)).await
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StrmMigrationInput {
+    dry_run: bool,
+    task_id: Option<Uuid>,
+}
+
+pub(super) async fn migrate_strm(
+    State(state): State<Arc<AdminState>>,
+    Json(input): Json<StrmMigrationInput>,
+) -> ApiResult<Json<vane_library_adapter::StrmMigrationReport>> {
+    let report = state
+        .app
+        .engine
+        .migrate_strm_base(vane_library_adapter::StrmMigrationRequest {
+            task_id: input.task_id.map(TaskId::from_uuid),
+            dry_run: input.dry_run,
+        })
+        .await?;
+    Ok(Json(report))
+}

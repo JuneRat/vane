@@ -4,17 +4,47 @@ import { useConsole } from "../../lib/console";
 import { usePollingQuery } from "../../hooks/usePollingQuery";
 import { useAsyncAction } from "../../hooks/useAsyncAction";
 import { Card } from "../../components/ui/Card";
+import { Badge } from "../../components/ui/Badge";
 import { Field, Input } from "../../components/ui/FormControls";
 import { Button } from "../../components/ui/Button";
 
 type Nas = { resolver_port?: number; managed_videos?: number; ip: string | null; base: string; version: string | null };
+type TaskMigration = {
+  task_id: string;
+  task_name: string;
+  local_root: string;
+  status: "ok" | "busy" | "root_unavailable";
+  scanned: number;
+  already_current: number;
+  eligible: number;
+  rewritten: number;
+  missing: number;
+  conflicts: number;
+  errors: number;
+  conflict_samples: string[];
+};
+type MigrationReport = {
+  dry_run: boolean;
+  target_base: string;
+  tasks: TaskMigration[];
+  total_scanned: number;
+  already_current: number;
+  eligible: number;
+  rewritten: number;
+  missing: number;
+  conflicts: number;
+  errors: number;
+};
+
 const endpoint = "/api/v1/settings/nas";
+const migrationEndpoint = "/api/v1/settings/nas/strm-migration";
 
 export function NasSettings() {
   const { call } = useConsole();
   const { data, error, reload } = usePollingQuery<Nas>(call, endpoint);
   const { act, busy } = useAsyncAction(reload);
   const [draft, setDraft] = useState<{ ip: string; port: string; version: string | null } | null>(null);
+  const [migration, setMigration] = useState<MigrationReport | null>(null);
   const host = window.location.hostname;
   const suggestion = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)\d/.test(host) &&
     /^\d+\.\d+\.\d+\.\d+$/.test(host) ? host : "";
@@ -22,37 +52,121 @@ export function NasSettings() {
   const savedPort = data?.resolver_port ?? 20001;
   const port = draft?.port ?? String(savedPort);
   const stale = draft && draft.version !== data?.version;
-  return <Card title="NAS 地址" description="填写 Jellyfin 或 Emby 能访问的 NAS 局域网 IPv4 地址。保存后新生成的 STRM 会使用这个地址。">
-    {error && <p role="alert">{error}</p>}
-    {data && <form className="space-y-4" onSubmit={event => {
-      event.preventDefault();
-      if (stale || !ip.trim()) return;
-      void act(async () => {
-        const count = data.managed_videos || 0;
-        if (count && !await confirmAction(`已有 ${count} 条受管视频记录。新地址仅用于后续生成的 STRM，旧地址不可达时已有影片可能无法播放。请核对内部解析 Host 并重新扫描。`, {ackLabel:"我了解旧 STRM 不会自动更新，确认变更地址。"})) return "";
-        await call(endpoint, "PUT", { ip: ip.trim(), resolver_port: Number(port), version: data.version, ...(count ? {confirmed_videos:count} : {}) });
-        setDraft(null);
-      }, "NAS 地址已保存");
-    }}>
-      <Field>
-        <span>NAS IP</span>
-        <Input required value={ip} placeholder="192.168.1.100" disabled={busy}
-          onChange={e => setDraft({ip: e.target.value, port, version: draft ? draft.version : data.version})} />
-      </Field>
-      <Field>
-        <span>STRM 解析端口</span>
-        <Input type="number" min={1} max={65535} required value={port} disabled={busy}
-          onChange={e => setDraft({ip, port: e.target.value, version: draft ? draft.version : data.version})} />
-      </Field>
-      <p className="text-sm text-muted">默认复用管理端口 20001；若自定义了宿主映射（如 30001:20001）或单独启用了解析端口，请填实际宿主端口。保存不会修改 Docker 配置。</p>
-      <p className="text-sm text-secondary wrap-anywhere">当前解析地址 {data.base}</p>
-      <p className="text-sm text-muted">已有 STRM 不会自动改写。修改地址后请核对媒体服务器的内部解析 Host。</p>
-      {stale && <p role="alert">地址已更新，当前草稿无法直接保存。
-        <Button type="button" variant="secondary" disabled={busy || !!error} onClick={() => setDraft(null)}>
-          放弃草稿并使用最新地址
-        </Button>
-      </p>}
-      <Button type="submit" disabled={busy || !!stale || !ip.trim() || !port || (ip.trim() === data.ip && Number(port) === savedPort)}>保存 NAS 地址</Button>
-    </form>}
-  </Card>;
+  const activeMigration = migration && data && migration.target_base === data.base ? migration : null;
+
+  return <div className="space-y-5">
+    <Card title="NAS 地址" description="填写 Jellyfin 或 Emby 能访问的 NAS 局域网 IPv4 地址。保存后新生成的 STRM 会使用这个地址。">
+      {error && <p role="alert">{error}</p>}
+      {data && <form className="space-y-4" onSubmit={event => {
+        event.preventDefault();
+        if (stale || !ip.trim()) return;
+        void act(async () => {
+          const count = data.managed_videos || 0;
+          if (count && !await confirmAction(`已有 ${count} 条受管视频记录。新地址仅用于后续生成的 STRM，旧地址不可达时已有影片可能无法播放。保存后可使用下方「受管 STRM 地址迁移」批量更新历史文件。`, {ackLabel:"我了解旧 STRM 不会自动更新，确认变更地址。"})) return "";
+          await call(endpoint, "PUT", { ip: ip.trim(), resolver_port: Number(port), version: data.version, ...(count ? {confirmed_videos:count} : {}) });
+          setDraft(null);
+          setMigration(null);
+        }, "NAS 地址已保存");
+      }}>
+        <Field>
+          <span>NAS IP</span>
+          <Input required value={ip} placeholder="192.168.1.100" disabled={busy}
+            onChange={e => setDraft({ip: e.target.value, port, version: draft ? draft.version : data.version})} />
+        </Field>
+        <Field>
+          <span>STRM 解析端口</span>
+          <Input type="number" min={1} max={65535} required value={port} disabled={busy}
+            onChange={e => setDraft({ip, port: e.target.value, version: draft ? draft.version : data.version})} />
+        </Field>
+        <p className="text-sm text-muted">默认复用管理端口 20001；若自定义了宿主映射（如 30001:20001）或单独启用了解析端口，请填实际宿主端口。保存不会修改 Docker 配置。</p>
+        <p className="text-sm text-secondary wrap-anywhere">当前解析地址 {data.base}</p>
+        <p className="text-sm text-muted">已有 STRM 不会自动改写。修改地址后请核对媒体服务器的内部解析 Host，必要时使用下方批量迁移。</p>
+        {stale && <p role="alert">地址已更新，当前草稿无法直接保存。
+          <Button type="button" variant="secondary" disabled={busy || !!error} onClick={() => setDraft(null)}>
+            放弃草稿并使用最新地址
+          </Button>
+        </p>}
+        <Button type="submit" disabled={busy || !!stale || !ip.trim() || !port || (ip.trim() === data.ip && Number(port) === savedPort)}>保存 NAS 地址</Button>
+      </form>}
+    </Card>
+
+    {data && <Card
+      title="受管 STRM 地址迁移"
+      description="更换 NAS IP 或解析端口后，可先预览并安全批量改写历史受管 STRM 到当前地址。仅改写强指纹匹配的受管文件，第三方修改或符号链接一律原样保留。"
+    >
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={busy}
+            onClick={() => void act(async () => {
+              const report = await call<MigrationReport>(migrationEndpoint, "POST", { dry_run: true });
+              setMigration(report);
+            }, "已完成 STRM 迁移预览")}
+          >
+            预览待迁移 STRM
+          </Button>
+          <Button
+            type="button"
+            disabled={busy || !activeMigration || !activeMigration.dry_run || activeMigration.eligible === 0}
+            onClick={() => void act(async () => {
+              if (!activeMigration) return "";
+              const confirmed = await confirmAction(
+                `将把 ${activeMigration.eligible} 个历史受管 STRM 原子改写为 ${activeMigration.target_base}。非受管文件、被手工修改的文件与符号链接会自动跳过并原样保留。`,
+                { ackLabel: "确认仅改写受管 STRM 为当前解析地址。" },
+              );
+              if (!confirmed) return "";
+              const report = await call<MigrationReport>(migrationEndpoint, "POST", { dry_run: false });
+              setMigration(report);
+            }, "已完成 STRM 批量改写")}
+          >
+            执行批量改写
+          </Button>
+        </div>
+
+        {activeMigration && <div className="space-y-3 rounded-xl border border-line bg-subtle/25 p-3.5 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone={activeMigration.dry_run ? "accent" : "good"}>
+              {activeMigration.dry_run ? "预览结果（未写入）" : "执行完成"}
+            </Badge>
+            <span className="font-mono text-xs text-muted wrap-anywhere">目标：{activeMigration.target_base}</span>
+          </div>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 text-xs">
+            <p>已扫描：<strong className="font-mono">{activeMigration.total_scanned}</strong></p>
+            <p>已是最新：<strong className="font-mono">{activeMigration.already_current}</strong></p>
+            <p>{activeMigration.dry_run ? "待迁移" : "已改写"}：<strong className="font-mono">{activeMigration.dry_run ? activeMigration.eligible : activeMigration.rewritten}</strong></p>
+            <p>缺失文件：<strong className="font-mono">{activeMigration.missing}</strong></p>
+            <p>冲突跳过：<strong className="font-mono">{activeMigration.conflicts}</strong></p>
+            <p>读写异常：<strong className="font-mono">{activeMigration.errors}</strong></p>
+          </div>
+          {!activeMigration.dry_run && activeMigration.rewritten > 0 && (
+            <p className="text-xs text-muted">提示：改写完成后，如 Emby / Jellyfin 仍缓存旧播放路径，可在对应媒体库执行一次扫描刷新。</p>
+          )}
+          {activeMigration.tasks.length > 0 && (
+            <div className="space-y-2 border-t border-line/70 pt-2.5 text-xs">
+              {activeMigration.tasks.map((task) => (
+                <div key={task.task_id} className="space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium">{task.task_name}</span>
+                    <Badge tone={task.status === "ok" ? "neutral" : "warn"}>
+                      {task.status === "ok" ? "已完成" : task.status === "busy" ? "同步中已跳过" : "挂载目录不可用"}
+                    </Badge>
+                  </div>
+                  <p className="text-muted">
+                    扫描 {task.scanned} · 最新 {task.already_current} · {activeMigration.dry_run ? `待迁移 ${task.eligible}` : `已改写 ${task.rewritten}`} · 缺失 {task.missing} · 冲突 {task.conflicts}
+                  </p>
+                  {task.conflict_samples.length > 0 && (
+                    <p className="font-mono text-warn wrap-anywhere">
+                      跳过样本：{task.conflict_samples.join("、")}
+                    </p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>}
+      </div>
+    </Card>}
+  </div>;
 }

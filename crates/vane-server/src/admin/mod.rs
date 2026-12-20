@@ -433,6 +433,10 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             "/api/v1/settings/nas",
             get(settings::get_nas).put(settings::put_nas),
         )
+        .route(
+            "/api/v1/settings/nas/strm-migration",
+            post(settings::migrate_strm),
+        )
         .route("/api/v1/settings/policies", get(policies::get))
         .route(
             "/api/v1/settings/policies/{kind}",
