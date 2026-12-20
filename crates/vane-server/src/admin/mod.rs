@@ -50,6 +50,7 @@ use crate::{
     auth_sessions::{SessionView, StartError},
 };
 
+pub(crate) mod api_keys;
 mod combined_auth;
 mod diagnostics;
 mod directories;
@@ -69,7 +70,7 @@ pub(crate) mod profiles;
 mod proxy_grants;
 mod recovery;
 mod session;
-mod settings;
+pub(crate) mod settings;
 
 /// Shared handler state.
 pub struct AdminState {
@@ -330,6 +331,14 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         Arc::new(move |req| {
             app.browser_sessions
                 .authorize(req, &app.cfg().admin_token)
+                .or_else(|error| {
+                    let overrides = app.operator.overrides.load();
+                    if api_keys::authorize_request(&overrides.api_keys, req) {
+                        Ok(())
+                    } else {
+                        Err(error)
+                    }
+                })
                 .map_err(|error| Box::new(session::reject_request(req, error)))
         })
     });
@@ -355,6 +364,14 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
                 .delete(session::logout),
         )
         .route("/api/v1/session/password", post(session::change_password))
+        .route(
+            "/api/v1/api-keys",
+            get(api_keys::list).post(api_keys::create),
+        )
+        .route(
+            "/api/v1/api-keys/{id}",
+            axum::routing::delete(api_keys::revoke),
+        )
         .route("/api/v1/nodes", get(nodes))
         .route("/api/v1/playback-stats", get(playback_stats))
         .route("/api/v1/overview", get(overview))
@@ -437,6 +454,14 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             "/api/v1/settings/nas/strm-migration",
             post(settings::migrate_strm),
         )
+        .route(
+            "/api/v1/settings/nas/strm-migration/jobs",
+            post(settings::start_migrate_strm_job),
+        )
+        .route(
+            "/api/v1/settings/nas/strm-migration/jobs/latest",
+            get(settings::latest_migrate_strm_job),
+        )
         .route("/api/v1/settings/policies", get(policies::get))
         .route(
             "/api/v1/settings/policies/{kind}",
@@ -474,6 +499,10 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
             post(library::admin_retry),
         )
         .route("/api/v1/library/requests", post(library::submit))
+        .route(
+            "/api/v1/library/webhook",
+            post(library::submit_compat).layer(axum::extract::DefaultBodyLimit::max(256 * 1024)),
+        )
         .route("/api/v1/library/requests/{id}", get(library::get))
         .route(
             "/api/v1/library/requests/{id}/cancel",
@@ -759,15 +788,24 @@ async fn require_admin(State(state): State<Arc<AdminState>>, req: Request, next:
     }
     if req.uri().path() == "/api/v1/library/requests"
         || req.uri().path().starts_with("/api/v1/library/requests/")
+        || req.uri().path() == "/api/v1/library/webhook"
     {
         // Library handlers authenticate task-scoped credentials and share the limiter.
         return next.run(req).await;
     }
-    match state
+    let authorized = state
         .app
         .browser_sessions
         .authorize(&req, &state.app.cfg().admin_token)
-    {
+        .or_else(|error| {
+            let overrides = state.app.operator.overrides.load();
+            if api_keys::authorize_request(&overrides.api_keys, &req) {
+                Ok(())
+            } else {
+                Err(error)
+            }
+        });
+    match authorized {
         Ok(()) => {
             let mut response = next.run(req).await;
             response.headers_mut().insert(

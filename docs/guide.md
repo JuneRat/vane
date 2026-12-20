@@ -88,7 +88,7 @@ MoviePilot 在整理完成后填写归档目录，转存机器人在确认转存
 
 202 表示请求已持久保存，保存 `request_id` 后查询 `GET /api/v1/library/requests/{request_id}`，预分配的 run_id 尚不保证运行行存在。回执丢失、网络异常或重试时必须用原凭据、原键和原路径，相同键返回原身份及原结果，不重新定位替代目录。同键不同路径返回 409。不同完成事件使用不同键，不能每次重试生成随机键，也不能永久使用一个固定键代表多个事件。幂等键为 1–128 字节可见 ASCII。
 
-若上游不能提供可复用的事件身份或自定义幂等请求头，先在接入脚本中持久保存键，再提交，不得通过旧接口回退。更换为另一个凭据会改变幂等和结果归属，旧凭据撤销后由管理员查询或取消遗留请求，不自动把旧请求转给新凭据。
+若上游不能提供可复用的事件身份或自定义幂等请求头（如 MoviePilot 自定义 Webhook、下载器回调等），可直接使用同一任务专用凭据调用**生态兼容入口** `POST /api/v1/library/webhook`（请求体上限 256 KiB）：自动忽略额外 JSON 字段、支持 `path`/`dir`/`file_path` 以及 MoviePilot `data.transferinfo.target_diritem.path` / `data.transferinfo.target_item.path` 等常见路径字段（支持 `parent_of_file: true`）。未传 `Idempotency-Key` 时，载荷中的具体文件路径会纳入 5 分钟去重键以避免同季连发剧集被吞掉；同目录仍有尚未开始观察的排队请求时直接复用合并，前序请求已进入观察或已结算时自动创建新请求。所有任务隔离、目录边界、停用拒绝与限流约束与严格接口一致。更换为另一个凭据会改变幂等和结果归属，旧凭据撤销后由管理员查询或取消遗留请求，不自动把旧请求转给新凭据。
 
 [deploy/trigger_path.py](../deploy/trigger_path.py) 使用 Python 3，不依赖额外包。`VANE_TRIGGER_URL` 是服务的 origin，默认 `http://127.0.0.1:20001`，不接受用户信息、路径前缀、query 或 fragment。任务专用 token 通过 `VANE_LIBRARY_TOKEN` 进程环境提供，不放入命令行、仓库或输出。脚本不读取旧共享密钥，不自动重试。
 
@@ -110,7 +110,7 @@ python3 deploy/trigger_path.py wait '<REQUEST_UUID>'
 
 ## 管理 CLI
 
-`vane admin` 连接 all/core，适用于配有固定管理令牌的部署。NAS 密码模式的内部令牌由进程随机生成，不能用管理密码或初始化码调用 CLI。固定令牌由保护环境提供 `VANE_ADMIN_TOKEN`，不要写进命令行。
+`vane admin` 连接 all/core，使用 `VANE_ADMIN_TOKEN` 鉴权（固定令牌模式填写环境变量中的管理令牌；NAS 密码模式可在「系统设置 → 安全与密码」签发具有「管理 CLI」权限的分域 API 密钥作为 `VANE_ADMIN_TOKEN`，不能直接用管理密码或初始化码调用 CLI）。令牌由保护环境提供，不要写进命令行。
 
 地址优先级为 `--url` > `VANE_ADMIN_URL` > `http://127.0.0.1:20001/`。`--url` 和 `--timeout-secs` 放在命令之前，HTTP(S) 地址可带反代基础路径，例如 `https://nas.example.com/vane/`，API 会请求该路径下的 `api/v1/...`。地址不接受用户名、密码、查询串或片段。
 

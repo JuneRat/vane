@@ -43,6 +43,22 @@ pub struct StrmMigrationRequest {
     pub dry_run: bool,
 }
 
+/// Live progress snapshot reported during a managed `.strm` migration.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct StrmMigrationProgress {
+    pub total_tasks: u64,
+    pub completed_tasks: u64,
+    pub current_task_name: Option<String>,
+    pub total_videos: u64,
+    pub scanned: u64,
+    pub already_current: u64,
+    pub eligible: u64,
+    pub rewritten: u64,
+    pub missing: u64,
+    pub conflicts: u64,
+    pub errors: u64,
+}
+
 /// Summary across every inspected task.
 #[derive(Debug, Clone, Serialize)]
 pub struct StrmMigrationReport {
@@ -96,6 +112,18 @@ impl LibraryRuntime {
         &self,
         request: StrmMigrationRequest,
     ) -> Result<StrmMigrationReport> {
+        self.migrate_strm_base_with_progress(request, |_| {}).await
+    }
+
+    /// Same as [`Self::migrate_strm_base`], emitting live batch progress snapshots.
+    pub async fn migrate_strm_base_with_progress<F>(
+        &self,
+        request: StrmMigrationRequest,
+        mut on_progress: F,
+    ) -> Result<StrmMigrationReport>
+    where
+        F: FnMut(StrmMigrationProgress) + Send,
+    {
         if !request.dry_run {
             vane_db::repos::recovery::require(&self.pool).await?;
         }
@@ -118,6 +146,21 @@ impl LibraryRuntime {
             None => sync_tasks::list(&self.pool).await?,
         };
 
+        let task_ids: Vec<uuid::Uuid> = tasks.iter().map(|t| t.id().as_uuid()).collect();
+        let total_videos: i64 = if task_ids.is_empty() {
+            0
+        } else {
+            sqlx::query_scalar(
+                "SELECT count(*) FROM media_files \
+                 WHERE task_id = ANY($1::uuid[]) AND file_category = 'VIDEO' \
+                   AND status IN ('ACTIVE', 'CONFLICT_MOVE')",
+            )
+            .bind(&task_ids)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(vane_db::DbError::from)?
+        };
+
         let mut report = StrmMigrationReport {
             dry_run: request.dry_run,
             target_base: target_base.as_str().to_owned(),
@@ -131,9 +174,40 @@ impl LibraryRuntime {
             errors: 0,
         };
 
+        let mut progress = StrmMigrationProgress {
+            total_tasks: tasks.len() as u64,
+            total_videos: u64::try_from(total_videos).unwrap_or(0),
+            ..StrmMigrationProgress::default()
+        };
+        on_progress(progress.clone());
+
         for task in tasks {
+            progress.current_task_name = Some(task.name().to_owned());
+            on_progress(progress.clone());
+            let base_progress = progress.clone();
             let task_report = self
-                .migrate_task_strms(&task, &target_base, &known_bases, request.dry_run)
+                .migrate_task_strms(
+                    &task,
+                    &target_base,
+                    &known_bases,
+                    request.dry_run,
+                    |partial| {
+                        on_progress(StrmMigrationProgress {
+                            total_tasks: base_progress.total_tasks,
+                            completed_tasks: base_progress.completed_tasks,
+                            current_task_name: base_progress.current_task_name.clone(),
+                            total_videos: base_progress.total_videos,
+                            scanned: base_progress.scanned + partial.scanned,
+                            already_current: base_progress.already_current
+                                + partial.already_current,
+                            eligible: base_progress.eligible + partial.eligible,
+                            rewritten: base_progress.rewritten + partial.rewritten,
+                            missing: base_progress.missing + partial.missing,
+                            conflicts: base_progress.conflicts + partial.conflicts,
+                            errors: base_progress.errors + partial.errors,
+                        });
+                    },
+                )
                 .await?;
             report.total_scanned += task_report.scanned;
             report.already_current += task_report.already_current;
@@ -142,18 +216,33 @@ impl LibraryRuntime {
             report.missing += task_report.missing;
             report.conflicts += task_report.conflicts;
             report.errors += task_report.errors;
+            progress.completed_tasks += 1;
+            progress.scanned = report.total_scanned;
+            progress.already_current = report.already_current;
+            progress.eligible = report.eligible;
+            progress.rewritten = report.rewritten;
+            progress.missing = report.missing;
+            progress.conflicts = report.conflicts;
+            progress.errors = report.errors;
             report.tasks.push(task_report);
+            on_progress(progress.clone());
         }
+        progress.current_task_name = None;
+        on_progress(progress);
         Ok(report)
     }
 
-    async fn migrate_task_strms(
+    async fn migrate_task_strms<F>(
         &self,
         task: &SyncTask,
         target_base: &InternalBase,
         known_bases: &Arc<Vec<InternalBase>>,
         dry_run: bool,
-    ) -> Result<TaskStrmMigration> {
+        mut on_batch: F,
+    ) -> Result<TaskStrmMigration>
+    where
+        F: FnMut(&TaskStrmMigration) + Send,
+    {
         let mut summary = TaskStrmMigration {
             task_id: task.id().to_string(),
             task_name: task.name().to_owned(),
@@ -274,6 +363,7 @@ impl LibraryRuntime {
                         Err(_) => summary.errors += 1,
                     }
                 }
+                on_batch(&summary);
             }
             Ok(())
         })

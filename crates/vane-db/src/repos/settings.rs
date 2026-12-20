@@ -39,6 +39,7 @@ pub async fn set_policy(
 }
 
 const NAS_KEY: &str = "nas_address";
+const API_KEYS_KEY: &str = "api_keys";
 
 pub async fn nas_address(conn: &mut sqlx::PgConnection) -> Result<Option<(uuid::Uuid, String)>> {
     Ok(
@@ -55,6 +56,32 @@ pub async fn set_nas_address(
     replacement: (uuid::Uuid, String),
 ) -> Result<bool> {
     replace_setting(pool, NAS_KEY, expected, Some(replacement)).await
+}
+
+pub async fn api_keys(pool: &PgPool) -> Result<Option<(uuid::Uuid, String)>> {
+    Ok(
+        sqlx::query_as("SELECT id,value FROM application_settings WHERE key=$1")
+            .bind(API_KEYS_KEY)
+            .fetch_optional(pool)
+            .await?,
+    )
+}
+
+pub async fn api_keys_in_tx(conn: &mut sqlx::PgConnection) -> Result<Option<(uuid::Uuid, String)>> {
+    Ok(
+        sqlx::query_as("SELECT id,value FROM application_settings WHERE key=$1")
+            .bind(API_KEYS_KEY)
+            .fetch_optional(conn)
+            .await?,
+    )
+}
+
+pub async fn set_api_keys(
+    pool: &PgPool,
+    expected: Option<uuid::Uuid>,
+    replacement: (uuid::Uuid, String),
+) -> Result<bool> {
+    replace_setting(pool, API_KEYS_KEY, expected, Some(replacement)).await
 }
 
 async fn replace_setting(
@@ -84,8 +111,8 @@ async fn replace_setting(
             .execute(&mut *tx)
             .await?;
     }
-    // NAS addresses participate in the same snapshot but are not policy trigger keys.
-    if key == NAS_KEY {
+    // NAS addresses and API keys participate in operator reloads without policy trigger keys.
+    if key == NAS_KEY || key == API_KEYS_KEY {
         sqlx::query("UPDATE route_config_state SET revision=revision+1 WHERE singleton=TRUE")
             .execute(&mut *tx)
             .await?;

@@ -395,6 +395,39 @@ async fn nas_strm_migration_previews_rewrites_managed_files_and_preserves_foreig
         assert_eq!(rerun["already_current"], 1);
         assert_eq!(rerun["rewritten"], 0);
         assert_eq!(rerun["conflicts"], 1);
+
+        // Async job endpoint runs under App::runs and publishes progress/report via /latest.
+        let (status, started) = admin_call(
+            app.clone(),
+            "POST",
+            "/api/v1/settings/nas/strm-migration/jobs",
+            Some(TOKEN),
+            Some(json!({"dry_run": true})),
+        )
+        .await;
+        assert_eq!(status, 202, "{started}");
+        let job_id = started["job_id"].as_str().unwrap().to_owned();
+        let mut latest = serde_json::Value::Null;
+        for _ in 0..50 {
+            let (code, body) = admin_call(
+                app.clone(),
+                "GET",
+                "/api/v1/settings/nas/strm-migration/jobs/latest",
+                Some(TOKEN),
+                None,
+            )
+            .await;
+            assert_eq!(code, 200, "{body}");
+            if body["job"]["job_id"] == job_id && body["job"]["status"] != "running" {
+                latest = body["job"].clone();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(latest["status"], "completed", "{latest}");
+        assert_eq!(latest["report"]["already_current"], 1);
+        assert_eq!(latest["report"]["conflicts"], 1);
+
         app.shutdown(Duration::from_secs(1)).await;
     })
     .await;

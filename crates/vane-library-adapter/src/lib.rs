@@ -49,7 +49,9 @@ pub use quota::{
     AcquireError, BreakerState, Channel, Clock, Domain, GovernorConfig, ManualClock, QuotaGovernor,
     SnapshotError, SnapshotSink, SystemClock, domain_of,
 };
-pub use strm_migrate::{StrmMigrationReport, StrmMigrationRequest, TaskStrmMigration};
+pub use strm_migrate::{
+    StrmMigrationProgress, StrmMigrationReport, StrmMigrationRequest, TaskStrmMigration,
+};
 use vane_library::names::Classifier;
 
 /// Execution-adapter tunables; request and materialization rules belong to library.

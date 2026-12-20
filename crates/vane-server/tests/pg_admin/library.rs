@@ -1838,3 +1838,117 @@ async fn independent_strm_outputs_share_listing_and_isolate_failed_root() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn compat_webhook_does_not_swallow_consecutive_episodes_and_enforces_body_limit() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, _task, token, _client) = setup(&pool).await;
+        let uri = "/api/v1/library/webhook";
+
+        // Unauthenticated oversized payload fails auth before body parsing.
+        let oversized = serde_json::json!({
+            "path": "Movie",
+            "pad": "x".repeat(260 * 1024)
+        });
+        assert_eq!(
+            request(
+                &fx.app,
+                "POST",
+                uri,
+                "invalid-token",
+                None,
+                Some(oversized.clone())
+            )
+            .await
+            .0,
+            401
+        );
+        // Authenticated oversized payload hits the explicit 256 KiB body limit.
+        let (status, err) = request(&fx.app, "POST", uri, &token, None, Some(oversized)).await;
+        assert_eq!(status, 413, "{err}");
+        assert_eq!(err["error"]["code"], "payload_too_large");
+
+        // 1) MoviePilot-style payload with target_diritem + target_item (no event_id):
+        let ep1_body = serde_json::json!({
+            "type": "transfer.complete",
+            "data": {
+                "transferinfo": {
+                    "target_diritem": {"path": "/Movie"},
+                    "target_item": {"path": "/Movie/S01E01.mkv"}
+                }
+            }
+        });
+        let (status, ep1) =
+            request(&fx.app, "POST", uri, &token, None, Some(ep1_body.clone())).await;
+        assert_eq!(status, 202, "{ep1}");
+        let ep1_id: Uuid = ep1["request_id"].as_str().unwrap().parse().unwrap();
+        wait_state(&fx.app, ep1_id, State::Succeeded).await;
+
+        // Retrying the exact same file within the 5-minute window deduplicates.
+        let (status, ep1_retry) = request(&fx.app, "POST", uri, &token, None, Some(ep1_body)).await;
+        assert_eq!(status, 202, "{ep1_retry}");
+        assert_eq!(ep1_retry["request_id"], ep1_id.to_string());
+
+        // Episode 2 arrives in the SAME directory after Episode 1 finished: must NOT be swallowed.
+        fx.storage
+            .dirs
+            .lock()
+            .unwrap()
+            .get_mut("10")
+            .unwrap()
+            .push(sfile("102", "S01E02.mkv", 700 * 1024 * 1024, "pcr2"));
+        let ep2_body = serde_json::json!({
+            "type": "transfer.complete",
+            "data": {
+                "transferinfo": {
+                    "target_diritem": {"path": "/Movie"},
+                    "target_item": {"path": "/Movie/S01E02.mkv"}
+                }
+            }
+        });
+        let (status, ep2) = request(&fx.app, "POST", uri, &token, None, Some(ep2_body)).await;
+        assert_eq!(status, 202, "{ep2}");
+        let ep2_id: Uuid = ep2["request_id"].as_str().unwrap().parse().unwrap();
+        assert_ne!(ep2_id, ep1_id);
+
+        // Episode 3 arrives while Episode 2 is still waiting (unstarted): coalesces into Episode 2.
+        let ep3_body = serde_json::json!({
+            "type": "transfer.complete",
+            "data": {
+                "transferinfo": {
+                    "target_diritem": {"path": "/Movie"},
+                    "target_item": {"path": "/Movie/S01E03.mkv"}
+                }
+            }
+        });
+        let (status, ep3) = request(&fx.app, "POST", uri, &token, None, Some(ep3_body)).await;
+        assert_eq!(status, 202, "{ep3}");
+        assert_eq!(ep3["request_id"], ep2_id.to_string());
+        wait_state(&fx.app, ep2_id, State::Succeeded).await;
+
+        // 2) Directory-only payloads (no event_id, no file_path):
+        // Waiting callbacks coalesce, but once settled a subsequent callback creates a new scan.
+        let dir_only = serde_json::json!({"path": "Movie"});
+        let (status, dir1) =
+            request(&fx.app, "POST", uri, &token, None, Some(dir_only.clone())).await;
+        assert_eq!(status, 202, "{dir1}");
+        let dir1_id: Uuid = dir1["request_id"].as_str().unwrap().parse().unwrap();
+        assert_ne!(dir1_id, ep2_id);
+
+        let (status, dir1_burst) =
+            request(&fx.app, "POST", uri, &token, None, Some(dir_only.clone())).await;
+        assert_eq!(status, 202, "{dir1_burst}");
+        assert_eq!(dir1_burst["request_id"], dir1_id.to_string());
+        wait_state(&fx.app, dir1_id, State::Succeeded).await;
+
+        let (status, dir2) = request(&fx.app, "POST", uri, &token, None, Some(dir_only)).await;
+        assert_eq!(status, 202, "{dir2}");
+        let dir2_id: Uuid = dir2["request_id"].as_str().unwrap().parse().unwrap();
+        assert_ne!(dir2_id, dir1_id);
+        wait_state(&fx.app, dir2_id, State::Succeeded).await;
+
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}

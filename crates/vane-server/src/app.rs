@@ -128,6 +128,7 @@ pub struct App {
     pub(crate) profiles: crate::admin::profiles::Profiles,
     pub(crate) offline_quotas: crate::admin::offline_quota::Quotas,
     pub(crate) offline_tasks: crate::admin::offline_tasks::Tasks,
+    pub(crate) strm_migration: crate::admin::settings::StrmMigrationJobs,
     /// Debounced library refresh.
     pub notifier: Arc<Debouncer>,
     /// Shared background media transport and admission.
@@ -390,6 +391,7 @@ impl App {
             profiles: crate::admin::profiles::Profiles::default(),
             offline_quotas: crate::admin::offline_quota::Quotas::default(),
             offline_tasks: crate::admin::offline_tasks::Tasks::default(),
+            strm_migration: crate::admin::settings::StrmMigrationJobs::default(),
             admin_http,
             cfg: ArcSwap::from_pointee(cfg),
             operator,
@@ -813,6 +815,11 @@ async fn load_server_snapshot(
         .await?
         .map(crate::operator::NasAddress::decode)
         .transpose()?;
+    overrides.api_keys = settings::api_keys_in_tx(&mut tx)
+        .await?
+        .map(crate::admin::api_keys::decode_stored)
+        .transpose()?
+        .unwrap_or_default();
     let tasks = sync_tasks::list_in_tx(&mut tx).await?;
     let roots: Vec<(TaskId, LocalRoot)> = tasks
         .iter()

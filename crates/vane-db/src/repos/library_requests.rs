@@ -376,6 +376,68 @@ impl ManualStore for PgStore {
 
 pub use vane_library::execution::run_mode;
 
+/// Find an unstarted, non-cancelled webhook request still waiting for the same
+/// caller, task, and normalized relative directory path.
+pub async fn find_waiting_webhook(
+    pool: &PgPool,
+    caller: Uuid,
+    task: Uuid,
+    relative_path: &str,
+) -> Result<Option<Request>, Error> {
+    sqlx::query_as::<_, Row>(
+        "SELECT * FROM library_requests \
+         WHERE caller_id=$1 AND task_id=$2 AND source='webhook' \
+           AND status='waiting' AND run_id IS NULL AND NOT cancel_requested \
+           AND target->>'relative_path'=$3 \
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(caller)
+    .bind(task)
+    .bind(relative_path)
+    .fetch_optional(pool)
+    .await
+    .map_err(unavailable)?
+    .map(decode)
+    .transpose()
+}
+
+/// Highest generation sequence already used for an auto-derived window key
+/// (`base_key` = 1, `base_key:2` = 2, ...). Returns `0` when unused.
+pub async fn max_auto_window_seq(
+    pool: &PgPool,
+    caller: Uuid,
+    base_key: &str,
+) -> Result<u64, Error> {
+    if base_key.is_empty()
+        || base_key.len() > 96
+        || !base_key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'-'))
+    {
+        return Err(Error::Invalid);
+    }
+    let prefix = format!("{base_key}:%");
+    let part_index = i32::try_from(base_key.split(':').count() + 1).map_err(|_| Error::Invalid)?;
+    let max_seq: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(CASE \
+            WHEN idempotency_key=$2 THEN 1::bigint \
+            WHEN split_part(idempotency_key, ':', $4) ~ '^[1-9][0-9]{0,17}$' \
+                THEN split_part(idempotency_key, ':', $4)::bigint \
+            ELSE 1::bigint \
+         END), 0::bigint) \
+         FROM library_requests \
+         WHERE caller_id=$1 AND (idempotency_key=$2 OR idempotency_key LIKE $3)",
+    )
+    .bind(caller)
+    .bind(base_key)
+    .bind(prefix)
+    .bind(part_index)
+    .fetch_one(pool)
+    .await
+    .map_err(unavailable)?;
+    u64::try_from(max_seq).map_err(|_| Error::Invalid)
+}
+
 pub async fn page(pool: &PgPool, task: Uuid, after: Option<Uuid>) -> Result<Vec<Request>, Error> {
     sqlx::query_as::<_, Row>("SELECT * FROM library_requests WHERE task_id=$1 AND ($2::uuid IS NULL OR id>$2) ORDER BY id LIMIT 100")
         .bind(task).bind(after).fetch_all(pool).await.map_err(unavailable)?

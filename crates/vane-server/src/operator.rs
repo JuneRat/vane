@@ -36,12 +36,13 @@ pub struct PolicyEntry {
 pub struct Overrides {
     entries: Vec<PolicyEntry>,
     pub(crate) nas: Option<NasAddress>,
+    pub(crate) api_keys: Vec<crate::admin::api_keys::StoredApiKey>,
 }
 
 #[derive(Clone)]
 pub(crate) struct NasAddress {
     pub version: Uuid,
-    pub ip: std::net::Ipv4Addr,
+    pub host: String,
     pub resolver_port: std::num::NonZeroU16,
     pub base: vane_core::strm::InternalBase,
     pub history: Vec<vane_core::strm::InternalBase>,
@@ -52,9 +53,89 @@ pub(crate) const DEFAULT_NAS_PORT: std::num::NonZeroU16 = match std::num::NonZer
     None => unreachable!(),
 };
 
+/// Validate a NAS internal resolver host: private IPv4, Tailscale/CGNAT IPv4
+/// (`100.64.0.0/10`), IPv6 Unique Local Address (`fc00::/7`), or an internal
+/// RFC 1123 hostname / Docker service name (excluding `localhost` and numeric
+/// IP spoofing forms). Public IPs and loopback addresses are rejected.
+pub(crate) fn validate_nas_host(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 253
+        || !trimmed.is_ascii()
+        || trimmed
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '@' | '?' | '#'))
+    {
+        return Err("请输入合法的局域网 IP、Tailscale IP、IPv6 ULA 或内网主机名（不含协议和端口）");
+    }
+
+    if let Ok(v4) = trimmed.parse::<std::net::Ipv4Addr>() {
+        let [a, b, _, _] = v4.octets();
+        let is_cgnat = a == 100 && (b & 0b1100_0000) == 64;
+        if v4.is_private() || is_cgnat {
+            return Ok(v4.to_string());
+        }
+        return Err(
+            "仅允许私有局域网 IPv4、Tailscale（100.64.0.0/10）或内网主机名，不允许回环或公网 IP",
+        );
+    }
+
+    let bare_v6 = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    if bare_v6.contains(':') {
+        if let Ok(v6) = bare_v6.parse::<std::net::Ipv6Addr>() {
+            let is_ula = (v6.segments()[0] & 0xfe00) == 0xfc00;
+            if is_ula {
+                return Ok(v6.to_string());
+            }
+            return Err("IPv6 仅允许内网 ULA（fc00::/7），不允许回环或公网 IPv6");
+        }
+        return Err("主机名不能包含端口号，请在下方单独填写 STRM 解析端口");
+    }
+
+    if trimmed.contains('[') || trimmed.contains(']') {
+        return Err("主机名格式无效");
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") {
+        return Err("不允许使用 localhost（容器内指向自身），请填写局域网 IP 或 Docker 服务名");
+    }
+
+    let labels: Vec<&str> = lower.split('.').collect();
+    if labels.is_empty()
+        || labels.len() > 64
+        || labels.iter().any(|label| {
+            label.is_empty()
+                || label.len() > 63
+                || !label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                || label.starts_with('-')
+                || label.ends_with('-')
+        })
+    {
+        return Err("内网主机名格式无效（仅允许字母、数字、连字符和点分隔）");
+    }
+    if !lower.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return Err("纯数字地址必须是合法的私有 IPv4");
+    }
+    Ok(lower)
+}
+
+pub(crate) fn format_nas_base(host: &str, port: std::num::NonZeroU16) -> String {
+    if host.contains(':') {
+        format!("http://[{host}]:{port}")
+    } else {
+        format!("http://{host}:{port}")
+    }
+}
+
 #[derive(Deserialize)]
 struct StoredAddress(
-    std::net::Ipv4Addr,
+    String,
     Vec<String>,
     #[serde(default)] Option<std::num::NonZeroU16>,
 );
@@ -62,17 +143,19 @@ struct StoredAddress(
 impl NasAddress {
     pub fn decode((version, raw): (Uuid, String)) -> Result<Self, ServerError> {
         let invalid = || ServerError::Inconsistent("invalid stored NAS address".into());
-        let StoredAddress(ip, history, port) = serde_json::from_str(&raw).map_err(|_| invalid())?;
+        let StoredAddress(raw_host, history, port) =
+            serde_json::from_str(&raw).map_err(|_| invalid())?;
         let resolver_port = port.unwrap_or(DEFAULT_NAS_PORT);
-        if !ip.is_private() || history.len() > 32 {
+        let host = validate_nas_host(&raw_host).map_err(|_| invalid())?;
+        if history.len() > 32 {
             return Err(invalid());
         }
         let parse = |s: &str| vane_core::strm::InternalBase::new(s).map_err(|_| invalid());
         Ok(Self {
             version,
-            ip,
+            base: parse(&format_nas_base(&host, resolver_port))?,
+            host,
             resolver_port,
-            base: parse(&format!("http://{ip}:{resolver_port}"))?,
             history: history.iter().map(|s| parse(s)).collect::<Result<_, _>>()?,
         })
     }
@@ -124,7 +207,11 @@ impl Overrides {
                 })
             })
             .collect::<Result<Vec<_>, _>>()
-            .map(|entries| Self { entries, nas: None })
+            .map(|entries| Self {
+                entries,
+                nas: None,
+                api_keys: Vec::new(),
+            })
     }
 
     pub fn effective(&self, startup: &StaticConfig) -> StaticConfig {
@@ -281,7 +368,54 @@ mod tests {
             decode(r#"["10.0.0.1",[],39798]"#).unwrap().base.as_str(),
             "http://10.0.0.1:39798"
         );
+        assert_eq!(
+            decode(r#"["vane",[],20001]"#).unwrap().base.as_str(),
+            "http://vane:20001"
+        );
+        assert_eq!(
+            decode(r#"["fd00::1",[],20001]"#).unwrap().base.as_str(),
+            "http://[fd00::1]:20001"
+        );
         assert!(decode(r#"["10.0.0.1",[],0]"#).is_err());
+    }
+
+    #[test]
+    fn validate_nas_host_accepts_internal_targets_and_rejects_loopback_or_public() {
+        for (raw, expected) in [
+            ("192.168.1.20", "192.168.1.20"),
+            ("10.0.0.5", "10.0.0.5"),
+            ("172.16.0.10", "172.16.0.10"),
+            ("100.64.1.2", "100.64.1.2"),
+            ("fd00::1", "fd00::1"),
+            ("[fd12:3456::1]", "fd12:3456::1"),
+            ("vane", "vane"),
+            ("NAS.Local", "nas.local"),
+            ("vane-core.home.arpa", "vane-core.home.arpa"),
+        ] {
+            assert_eq!(validate_nas_host(raw).unwrap(), expected, "{raw}");
+        }
+        for bad in [
+            "",
+            "127.0.0.1",
+            "0.0.0.0",
+            "8.8.8.8",
+            "169.254.1.1",
+            "::1",
+            "fe80::1",
+            "2001:4860:4860::8888",
+            "localhost",
+            "sub.localhost",
+            "http://vane",
+            "vane:20001",
+            "vane/p",
+            "0177.0.0.1",
+            "2130706433",
+            "-bad",
+            "bad-",
+            "a..b",
+        ] {
+            assert!(validate_nas_host(bad).is_err(), "{bad} should be rejected");
+        }
     }
 
     #[test]

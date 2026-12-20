@@ -34,7 +34,7 @@ PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），使用合并后�
 | media | 媒体实例、任务绑定、持久刷新意向、预热策略/进度与逐视频发现目标 |
 | 管理与播放 | 节点授权/实例范围、恢复暂停开关（`recovery_admission`）、主密钥校验（`master_key_check`）、配置修订、运行历史、告警和有界观测 |
 
-`organizer_checks` 按规则保存规则更新时间、下次检查时间与可选稳定摘要。Web 写入许可存入 `application_settings.organizer_write`，见[定时检查与自动归档](features.md#执行与核验)。
+`organizer_checks` 按规则保存规则更新时间、下次检查时间与可选稳定摘要。Web 写入许可存入 `application_settings.organizer_write`（见[定时检查与自动归档](features.md#执行与核验)），分权限持久化 API 密钥（仅保存 BLAKE3 摘要与权限范围）存入 `application_settings.api_keys`（见[管理会话](features.md#管理会话)）。
 
 持久行经所属域受检构造还原，非法枚举、ID、状态、版本或配额不能变成默认实体。账号状态归 cloud，入库运行和审批状态归 library，SQL 约束与领域 wire 值由测试核对。
 

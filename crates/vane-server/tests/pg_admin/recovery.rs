@@ -182,12 +182,26 @@ async fn recovery_pause_survives_restart_gates_workers_and_resumes_cleanly() {
         assert_eq!(paused["recovery"]["held"], true);
         assert!(!recovery::allowed(&pool).await.unwrap());
 
+        // Administrators can mint an admin API key while paused (e.g. for CLI recovery admit)
+        // and revoke it cleanly without leaving maintenance mode.
+        let (code, issued) = admin_call(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/api-keys",
+            Some(TOKEN),
+            Some(json!({"name":"recovery-cli","scopes":["admin"]})),
+        )
+        .await;
+        assert_eq!(code, 201, "{issued}");
+        let cli_key = issued["token"].as_str().unwrap().to_owned();
+        let cli_key_id = issued["id"].as_str().unwrap().to_owned();
+
         assert_eq!(
             admin_call(
                 fx.app.clone(),
                 "POST",
                 "/api/v1/recovery/admit",
-                Some(TOKEN),
+                Some(&cli_key),
                 Some(json!({"acknowledge_current_state": true}))
             )
             .await
@@ -195,6 +209,18 @@ async fn recovery_pause_survives_restart_gates_workers_and_resumes_cleanly() {
             204
         );
         assert!(recovery::allowed(&pool).await.unwrap());
+        assert_eq!(
+            admin_call(
+                fx.app.clone(),
+                "DELETE",
+                &format!("/api/v1/api-keys/{cli_key_id}"),
+                Some(TOKEN),
+                None,
+            )
+            .await
+            .0,
+            204
+        );
         fx.app.shutdown(Duration::from_secs(2)).await;
     })
     .await;

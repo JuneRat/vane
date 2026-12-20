@@ -9,6 +9,7 @@
 - 浏览器使用 `X-Vane-Client: browser` 和仅限本主机、HttpOnly、SameSite=Strict、路径 `/api/v1` 的 Cookie，HTTPS 加 Secure。写请求核对 Origin 与 `X-Vane-CSRF`，nonce 只存内存。显式错误 Bearer 不回落 Cookie。TLS 反代须保留含端口的 Host。
 - 会话最多 256 个，绝对有效 12 小时、空闲 2 小时。GET 恢复，DELETE 注销，401 结束会话，临时网络错误允许重试。服务重启或管理令牌轮换撤销旧会话。媒体代理过滤管理 Cookie、CSRF、浏览器标记和对应响应 Cookie。普通转发双向去除固定逐跳头及所有 `Connection` 指定的字段，已验证的 WebSocket 握手单独处理。
 - Cookie 不授权指标、任务专用 Webhook 或内部节点接口。旧 `/api/v1/sync/trigger-path` 返回 410。管理响应禁止缓存。大 ID、版本和大整数计数以字符串传递。
+- 在「系统设置 → 安全与密码」或 `GET/POST /api/v1/api-keys`、`DELETE /api/v1/api-keys/{id}` 可签发与吊销分域持久化 API 密钥（`vane_key_<64 hex>`，数据库仅保存 BLAKE3 摘要、创建时一次性返回明文）。支持 `offline_download`（云下载与任务查询）、`metrics`（`/metrics` 与 `/healthz`）与 `admin`（管理 API 与 `vane admin` CLI，但不可修改管理密码或管理 API 密钥），使密码模式也能按最小权限接入油猴脚本、Prometheus 和 CLI。
 
 ## 账号与资源
 
@@ -88,7 +89,7 @@
 
 ### 受管 STRM 地址迁移
 
-更换 NAS IP 或内部解析端口后，可在「系统设置 → NAS 地址」或调用 `POST /api/v1/settings/nas/strm-migration`（`dry_run: true` 先预览，`dry_run: false` 确认执行，可选按 `task_id` 限定单个任务）批量将已有受管 `.strm` 改写为当前规范内部解析地址。
+更换 NAS 地址（支持私有局域网 IPv4、Tailscale CGNAT、IPv6 ULA 或内网主机名/Docker 服务名）或内部解析端口后，可在「系统设置 → NAS 地址」通过异步作业接口 `POST /api/v1/settings/nas/strm-migration/jobs`（`dry_run: true` 先预览，`dry_run: false` 确认执行，可选按 `task_id` 限定单个任务；`GET /api/v1/settings/nas/strm-migration/jobs/latest` 查询实时任务与文件级进度，另保留同步接口 `POST /api/v1/settings/nas/strm-migration`；两类入口共享单任务运行互斥并纳入进程优雅停机追踪）批量将已有受管 `.strm` 改写为当前规范内部解析地址。
 
 迁移按任务获取排他锁、受恢复保护约束、校验输出根 `(dev, ino)` 身份，使用 `dirfd` 与 `O_NOFOLLOW` 逐文件强指纹比对（仅接受当前基准或历史 `internal_base_aliases` 对应同文件 ID 的受管内容），经原子交换替换并遇并发异动自动还原；绝不创建缺失文件，也不覆盖非受管文件、人工改动项或符号链接，支持幂等重跑。
 
@@ -117,7 +118,7 @@
 
 ### 执行与核验
 
-[部署许可和全局写入](deployment.md#可选的收件箱整理写入)默认关闭。手动、自动与恢复写入都受约束。规则默认手动，`check_minutes` 为 5–1440 分钟，每轮最多选择 16 条到期规则，重启后错过的周期只查一次。定时检查不调用 AI。
+[全局整理写入](deployment.md#可选的收件箱整理写入)默认关闭。手动、自动与恢复写入都受约束。规则默认手动，`check_minutes` 为 5–1440 分钟，每轮最多选择 16 条到期规则，重启后错过的周期只查一次。定时检查不调用 AI。
 
 自动移动和改名另须满足以下条件。
 
@@ -197,6 +198,6 @@
 
 ## 恢复保护
 
-[隔离恢复](deployment.md#隔离恢复)前运行 `vane prepare-recovery`，或在线通过控制台「维护模式开关」调用 `POST /api/v1/recovery/pause` 启用维护/恢复暂停保护（`GET /api/v1/recovery` 查询状态）。暂停状态跨重启持久化，阻止后台同步派发、事件轮询、预热、自动清理、文件修复、删除批准与整理执行，不影响只读巡检、配置核对、取消操作、重新授权及在线改密。
+[隔离恢复](deployment.md#隔离恢复)前运行 `vane prepare-recovery`，或在线通过控制台「维护模式开关」调用 `POST /api/v1/recovery/pause` 启用维护/恢复暂停保护（`GET /api/v1/recovery` 查询状态）。暂停状态跨重启持久化，阻止后台同步派发、事件轮询、预热、自动清理、文件修复、删除批准与整理执行，不影响只读巡检、配置核对、取消操作、重新授权、在线改密及 API 密钥签发/吊销。
 
 管理员核对账号、挂载目录和任务状态后，通过控制台首页「确认恢复后台调度」（或 `POST /api/v1/recovery/admit` 提交 `{"acknowledge_current_state": true}` / `vane admin recovery admit`）解除暂停。解除时会原子重新绑定当前观察到的本地目录 `(dev, ino)` 并校验唯一性、清空派生的 `library_missing` 缺失进度并重置未归档子树核验，不改变整理写开关。

@@ -42,29 +42,22 @@ pub(super) async fn admit(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Management remains available for inspection, reauthorization and safe
-/// cancellation while paused. Background/destructive effects stay gated.
-pub(super) async fn gate(
-    State(state): State<Arc<AdminState>>,
-    req: Request,
-    next: Next,
-) -> Response {
+fn is_safe_during_pause(method: &axum::http::Method, path: &str) -> bool {
     use axum::http::Method;
-    let path = req
-        .extensions()
-        .get::<axum::extract::MatchedPath>()
-        .map(|p| p.as_str())
-        .unwrap_or("");
-    let safe = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS)
+    matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
         || path == crate::browser_sessions::SESSION_PATH
-        || (req.method() == Method::DELETE
-            && path == "/api/v1/accounts/115/combined-auth/{session}")
-        || (req.method() == Method::POST
+        || (*method == Method::DELETE
+            && matches!(
+                path,
+                "/api/v1/accounts/115/combined-auth/{session}" | "/api/v1/api-keys/{id}"
+            ))
+        || (*method == Method::POST
             && matches!(
                 path,
                 "/api/v1/recovery/pause"
                     | "/api/v1/recovery/admit"
                     | "/api/v1/session/password"
+                    | "/api/v1/api-keys"
                     | "/api/v1/accounts/115/device-code"
                     | "/api/v1/accounts/115/poll"
                     | "/api/v1/accounts/115/combined-auth"
@@ -77,9 +70,10 @@ pub(super) async fn gate(
                     | "/api/v1/pending-deletes/reject"
                     | "/api/v1/sync/trigger-path"
                     | "/api/v1/library/requests"
+                    | "/api/v1/library/webhook"
                     | "/api/v1/library/requests/{id}/cancel"
             ))
-        || (matches!(*req.method(), Method::PUT | Method::PATCH)
+        || (matches!(*method, Method::PUT | Method::PATCH)
             && matches!(
                 path,
                 "/api/v1/sync-tasks/{id}"
@@ -90,9 +84,66 @@ pub(super) async fn gate(
                     | "/api/v1/media-servers/{id}"
                     | "/api/v1/settings/policies/{kind}"
                     | "/api/v1/settings/115"
-            ));
+            ))
+}
+
+/// Management remains available for inspection, reauthorization, credential
+/// management and safe cancellation while paused. Background/destructive
+/// effects stay gated.
+pub(super) async fn gate(
+    State(state): State<Arc<AdminState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let path = req
+        .extensions()
+        .get::<axum::extract::MatchedPath>()
+        .map(|p| p.as_str())
+        .unwrap_or("");
+    let safe = is_safe_during_pause(req.method(), path);
     if !safe && let Err(e) = vane_db::repos::recovery::require(&state.app.pool).await {
         return ApiError::from(e).into_response();
     }
     next.run(req).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::Method;
+
+    #[test]
+    fn api_key_issuance_and_revocation_are_allowed_during_pause_while_effects_stay_gated() {
+        assert!(is_safe_during_pause(&Method::POST, "/api/v1/api-keys"));
+        assert!(is_safe_during_pause(
+            &Method::DELETE,
+            "/api/v1/api-keys/{id}"
+        ));
+        assert!(is_safe_during_pause(
+            &Method::POST,
+            "/api/v1/session/password"
+        ));
+        assert!(is_safe_during_pause(
+            &Method::POST,
+            "/api/v1/recovery/admit"
+        ));
+
+        // Background/destructive operations remain gated while paused.
+        assert!(!is_safe_during_pause(
+            &Method::POST,
+            "/api/v1/sync-tasks/{id}/run"
+        ));
+        assert!(!is_safe_during_pause(
+            &Method::POST,
+            "/api/v1/settings/nas/strm-migration"
+        ));
+        assert!(!is_safe_during_pause(
+            &Method::POST,
+            "/api/v1/settings/nas/strm-migration/jobs"
+        ));
+        assert!(!is_safe_during_pause(
+            &Method::POST,
+            "/api/v1/accounts/{id}/offline-tasks"
+        ));
+    }
 }
