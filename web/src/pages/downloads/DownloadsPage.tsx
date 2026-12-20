@@ -58,7 +58,7 @@ export function DownloadsPage() {
   );
 
   const origin =
-    typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:19799";
+    typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:20001";
   const endpointPath = selected
     ? `/api/v1/accounts/${selected.id}/offline-tasks`
     : "";

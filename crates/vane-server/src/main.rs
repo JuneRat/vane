@@ -146,15 +146,15 @@ OPTIONS (override VANE_* env > TOML > defaults; see docs/deployment.md):
     --log-level <LEVEL>             trace|debug|info|warn|error
     --data-dir <DIR>                data directory (master key lives here)
     --database-url <URL>            PostgreSQL 15+ connection string
-    --admin-token <TOKEN>           :19799 bearer token
+    --admin-token <TOKEN>           admin bearer token
     --master-key <SPEC>             hex:/base64: key or passphrase
     --internal-base <URL>           canonical base written into every .strm
     --internal-base-aliases <CSV>   historical bases still matched
-    --proxy-listen <ADDR>           :8097 (default 0.0.0.0:8097)
-    --resolver-listen <ADDR>        :19798 (default 127.0.0.1:19798)
-    --admin-listen <ADDR>           :19799 (default 127.0.0.1:19799)
+    --proxy-listen <ADDR>           playback proxy (default 0.0.0.0:10032)
+    --resolver-listen <ADDR>        optional dedicated /p/ resolver (default 127.0.0.1:20000)
+    --admin-listen <ADDR>           Admin UI + LAN /p/ resolver (default 127.0.0.1:20001)
     --resolver-isolation-mode <MODE> shared|strict (default strict)
-    --trusted-proxy-hops <N>        reverse-proxy hops in front of :8097
+    --trusted-proxy-hops <N>        reverse-proxy hops in front of Vane
 
 SIGNALS:
     SIGHUP     reload static policy (config, bases, whitelists, hops, admin
@@ -384,7 +384,7 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
     let mut servers = Vec::new();
     let proxy = Arc::clone(&app.proxy);
     if !core_only {
-        // :8097 — reverse proxy; the real bound port becomes `LocalPort`.
+        // Reverse proxy; the real bound port becomes `LocalPort`.
         if let Err(e) = bind(
             cfg.proxy_listen,
             shutdown_rx.clone(),
@@ -393,11 +393,11 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
         )
         .await
         {
-            tracing::error!(addr = %cfg.proxy_listen, error = %e, "cannot bind :8097 listener");
+            tracing::error!(addr = %cfg.proxy_listen, error = %e, "cannot bind proxy listener");
             return ExitCode::from(1);
         }
     }
-    // :19798 — shared internal /p/ resolver.
+    // Optional dedicated internal /p/ resolver.
     if cfg.resolver_enabled {
         let resolver = Arc::clone(&app.proxy);
         if let Err(e) = bind(
@@ -408,11 +408,11 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
         )
         .await
         {
-            tracing::error!(addr = %cfg.resolver_listen, error = %e, "cannot bind :19798 listener");
+            tracing::error!(addr = %cfg.resolver_listen, error = %e, "cannot bind resolver listener");
             return ExitCode::from(1);
         }
     }
-    // :19799 — Admin API.
+    // Admin UI + embedded LAN /p/ resolver.
     let admin_app = Arc::clone(&app);
     if let Err(e) = bind(
         cfg.admin_listen,
@@ -422,7 +422,7 @@ async fn run(cli: ConfigLayer, core_only: bool) -> ExitCode {
     )
     .await
     {
-        tracing::error!(addr = %cfg.admin_listen, error = %e, "cannot bind :19799 listener");
+        tracing::error!(addr = %cfg.admin_listen, error = %e, "cannot bind admin listener");
         return ExitCode::from(1);
     }
 
@@ -702,7 +702,7 @@ fn run_reset_password(explicit_dir: Option<std::path::PathBuf>) -> ExitCode {
 }
 
 async fn healthcheck(url: Option<&str>) -> ExitCode {
-    let url = url.unwrap_or("http://127.0.0.1:19799/healthz");
+    let url = url.unwrap_or("http://127.0.0.1:20001/healthz");
     let Ok(client) = reqwest::Client::builder()
         .timeout(Duration::from_secs(4))
         .build()

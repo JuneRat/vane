@@ -19,7 +19,7 @@ export function NasSettings() {
   const suggestion = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)\d/.test(host) &&
     /^\d+\.\d+\.\d+\.\d+$/.test(host) ? host : "";
   const ip = draft?.ip ?? data?.ip ?? suggestion;
-  const savedPort = data?.resolver_port ?? 19799;
+  const savedPort = data?.resolver_port ?? 20001;
   const port = draft?.port ?? String(savedPort);
   const stale = draft && draft.version !== data?.version;
   return <Card title="NAS 地址" description="填写 Jellyfin 或 Emby 能访问的 NAS 局域网 IPv4 地址。保存后新生成的 STRM 会使用这个地址。">
@@ -44,7 +44,7 @@ export function NasSettings() {
         <Input type="number" min={1} max={65535} required value={port} disabled={busy}
           onChange={e => setDraft({ip, port: e.target.value, version: draft ? draft.version : data.version})} />
       </Field>
-      <p className="text-sm text-muted">默认复用管理端口 19799；若自定义了宿主映射（如 39799:19799）或单独启用了解析端口，请填实际宿主端口。保存不会修改 Docker 配置。</p>
+      <p className="text-sm text-muted">默认复用管理端口 20001；若自定义了宿主映射（如 30001:20001）或单独启用了解析端口，请填实际宿主端口。保存不会修改 Docker 配置。</p>
       <p className="text-sm text-secondary wrap-anywhere">当前解析地址 {data.base}</p>
       <p className="text-sm text-muted">已有 STRM 不会自动改写。修改地址后请核对媒体服务器的内部解析 Host。</p>
       {stale && <p role="alert">地址已更新，当前草稿无法直接保存。

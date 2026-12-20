@@ -225,8 +225,8 @@ async fn nas_address_reloads_and_preserves_previous_bases() {
         assert_eq!(put(json!({"ip":"127.0.0.1"})).await.0, 400);
         let (status, first) = put(json!({"ip":"192.168.1.20"})).await;
         assert_eq!(status, 200);
-        assert_eq!(first["base"], "http://192.168.1.20:19799");
-        assert_eq!(first["resolver_port"], 19799);
+        assert_eq!(first["base"], "http://192.168.1.20:20001");
+        assert_eq!(first["resolver_port"], 20001);
         assert_eq!(put(json!({"ip":"10.0.0.5"})).await.0, 409);
         for port in [0, 65536] {
             assert_ne!(
@@ -256,7 +256,7 @@ async fn nas_address_reloads_and_preserves_previous_bases() {
                 .cfg()
                 .internal_bases
                 .iter()
-                .any(|base| base.as_str() == "http://192.168.1.20:19799")
+                .any(|base| base.as_str() == "http://192.168.1.20:20001")
         );
     })
     .await;

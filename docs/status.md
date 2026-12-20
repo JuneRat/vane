@@ -4,7 +4,7 @@
 
 ## 交付范围
 
-- [安装](deployment.md)支持独立 PostgreSQL 18（零必填环境变量）或单一 `VANE_DATABASE_URL` 接入已有 PostgreSQL 15+，默认仅需 2 个端口（`19797` 播放代理 + `19799` Web 管理与局域网 `/p/` 解析）、支持标准 `PUID`/`PGID`/`UMASK` 与启动自动迁移，并保留加固双角色模式。全新项目和空库起步，旧单容器与 0.4 库无直接升级路径。
+- [安装](deployment.md)支持独立 PostgreSQL 18（零必填环境变量）或单一 `VANE_DATABASE_URL` 接入已有 PostgreSQL 15+，默认仅需 2 个端口（`10032` 播放代理 + `20001` Web 管理与局域网 `/p/` 解析）、支持标准 `PUID`/`PGID`/`UMASK` 与启动自动迁移，并保留加固双角色模式。全新项目和空库起步，旧单容器与 0.4 库无直接升级路径。
 - 新增[输出目录自检](features.md#输出目录自检)，可在绑定媒体服务器前逐个验证输出目录的原子替换和冲突还原。
 - [入库与整理](features.md)覆盖手动、CLI、周期增量和外部触发，支持独立输出、收件箱预演、授权归档（`KEEP` 与 `MOVE_TO_TRASH_DIR`）、规则优先与可选 AI 命名。最近实机记录中整理写入关闭，AI 未配置。
 - [播放与控制台](features.md#播放与隔离)支持 Emby、Jellyfin、单实例零 CIDR `/p/` 默认匹配、短 TTL `/Users/Me` 策略缓存、逐节点授权、直放 302 与转码回源；Web 控制台已覆盖 Webhook 凭据、独立代理授权、维护模式开关及在线改密（含宿主机 `vane reset-password`）。

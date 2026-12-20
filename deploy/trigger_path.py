@@ -168,7 +168,7 @@ def main(argv=None):
             command.add_argument("--poll-secs", type=bounded_number(0.1, 60), default=2)
     args = parser.parse_args(argv)
     try:
-        base = os.environ.get("VANE_TRIGGER_URL", "http://127.0.0.1:19799")
+        base = os.environ.get("VANE_TRIGGER_URL", "http://127.0.0.1:20001")
         token = os.environ.get("VANE_LIBRARY_TOKEN", "")
         connection(base, token)
         if args.action == "submit":

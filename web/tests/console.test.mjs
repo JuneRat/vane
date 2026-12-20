@@ -2427,19 +2427,19 @@ test("mobile header keeps navigation, commands and refresh on a single row", asy
 });
 
 test("NAS address settings persist the resolver IP with its revision", async t => {
-  let saved = { ip: null, version: null, base: "http://vane:19799" };
+  let saved = { ip: null, version: null, base: "http://vane:20001" };
   const page = await consolePage(t, { handle(req) {
     if (new URL(req.url()).pathname !== "/api/v1/settings/nas") return;
     if (req.method() === "PUT") {
-      assert.deepEqual(req.postDataJSON(), { ip: "192.168.1.21", resolver_port: 19799, version: null });
-      saved = { ip: "192.168.1.21", version: "new", base: "http://192.168.1.21:19799" };
+      assert.deepEqual(req.postDataJSON(), { ip: "192.168.1.21", resolver_port: 20001, version: null });
+      saved = { ip: "192.168.1.21", version: "new", base: "http://192.168.1.21:20001" };
     }
     return { json: saved };
   }});
   await go(page, "settings/nas");
   await page.getByLabel("NAS IP").fill("192.168.1.21");
   await page.getByRole("button", { name: "保存 NAS 地址" }).click();
-  await page.getByText("当前解析地址 http://192.168.1.21:19799").waitFor();
+  await page.getByText("当前解析地址 http://192.168.1.21:20001").waitFor();
 });
 
 test("organizer inbox batches temporary skips and confirms source isolation against the current rule", async t => {

@@ -188,7 +188,7 @@ class DeploymentBundleTests(unittest.TestCase):
                     env = {k: v for k, v in os.environ.items() if not k.startswith(("VANE_", "COMPOSE_", "PG"))}
                     env.update(VANE_PG_PASSWORD="fixture", VANE_PG_RUNTIME_PASSWORD="runtime-fixture",
                                VANE_ADMIN_TOKEN="fixture",
-                               VANE_INTERNAL_BASE="http://vane:19799", VANE_MEDIA_ROOT=str(output / "media"))
+                               VANE_INTERNAL_BASE="http://vane:20001", VANE_MEDIA_ROOT=str(output / "media"))
                     def normalized(path):
                         return json.loads(subprocess.check_output(
                             ["docker", "compose", "--env-file", str(empty), "-p", "release-fixture",

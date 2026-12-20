@@ -705,13 +705,13 @@ impl StaticConfig {
             log_level: layer.log_level.unwrap_or_default(),
             proxy_listen: layer
                 .proxy_listen
-                .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 8097))),
+                .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 10032))),
             resolver_listen: layer
                 .resolver_listen
-                .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 19798))),
+                .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 20000))),
             admin_listen: layer
                 .admin_listen
-                .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 19799))),
+                .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 20001))),
             trusted_proxy_hops: layer.trusted_proxy_hops.unwrap_or(0),
             resolver_isolation_mode: layer
                 .resolver_isolation_mode
@@ -759,10 +759,10 @@ impl StaticConfig {
     }
 
     /// Default port for internal `/p/` URLs: the dedicated resolver listener
-    /// port when enabled, otherwise the Admin listener port (`19799`).
+    /// port when enabled, otherwise the Admin listener port (`20001`).
     #[must_use]
     pub fn default_resolver_port(&self) -> std::num::NonZeroU16 {
-        const FALLBACK: std::num::NonZeroU16 = match std::num::NonZeroU16::new(19799) {
+        const FALLBACK: std::num::NonZeroU16 = match std::num::NonZeroU16::new(20001) {
             Some(port) => port,
             None => unreachable!(),
         };
@@ -863,11 +863,11 @@ impl ProxyBootstrapConfig {
             sidecar_token,
             proxy_listen: layer
                 .proxy_listen
-                .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 8097))),
+                .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 10032))),
             resolver_listen: enabled.then(|| {
                 layer
                     .resolver_listen
-                    .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 19798)))
+                    .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 20000)))
             }),
             sidecar_poll_secs,
             log_level: layer.log_level.unwrap_or_default(),
@@ -1054,7 +1054,7 @@ mod tests {
         .unwrap();
         assert_eq!(cfg.sidecar_poll_secs, 5);
         assert_eq!(cfg.resolver_listen, None);
-        assert_eq!(cfg.proxy_listen.port(), 8097);
+        assert_eq!(cfg.proxy_listen.port(), 10032);
         assert!(!format!("{cfg:?}").contains("edge-secret"));
         for layer in [
             ConfigLayer::default(),
@@ -1090,7 +1090,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        assert_eq!(cfg.resolver_listen.unwrap().port(), 19798);
+        assert_eq!(cfg.resolver_listen.unwrap().port(), 20000);
         let mut layer = ConfigLayer::from_env(&map(&required_env())).unwrap();
         layer.sidecar_token = layer.admin_token.clone();
         assert!(StaticConfig::resolve(layer, None).is_err());
@@ -1201,7 +1201,7 @@ trusted_proxy_hops = 2
         assert_eq!(cfg.admin_token.expose(), "toml-token"); // only in toml
         assert_eq!(cfg.proxy_listen, "0.0.0.0:9000".parse().unwrap());
         assert_eq!(cfg.trusted_proxy_hops, 2);
-        assert_eq!(cfg.resolver_listen, "127.0.0.1:19798".parse().unwrap()); // default
+        assert_eq!(cfg.resolver_listen, "127.0.0.1:20000".parse().unwrap()); // default
         assert!(cfg.master_key.is_none());
     }
 
@@ -1211,25 +1211,26 @@ trusted_proxy_hops = 2
         let env = map(&required);
         let cfg = StaticConfig::load_with(&ConfigLayer::default(), &env, &[]).unwrap();
         assert_eq!(cfg.config_file, None);
-        assert_eq!(cfg.admin_listen, "127.0.0.1:19799".parse().unwrap());
+        assert_eq!(cfg.proxy_listen, "0.0.0.0:10032".parse().unwrap());
+        assert_eq!(cfg.admin_listen, "127.0.0.1:20001".parse().unwrap());
         assert!(!cfg.resolver_enabled);
-        assert_eq!(cfg.default_resolver_port().get(), 19799);
+        assert_eq!(cfg.default_resolver_port().get(), 20001);
         assert_eq!(cfg.video_extensions[0].as_str(), "mkv");
         assert_eq!(cfg.nfo_extension.as_str(), "nfo");
         assert_eq!(cfg.all_internal_bases().len(), 1);
 
         let mut with_listen = required_env();
-        with_listen.push((ENV_RESOLVER_LISTEN, "0.0.0.0:19798"));
+        with_listen.push((ENV_RESOLVER_LISTEN, "0.0.0.0:20000"));
         let cfg =
             StaticConfig::load_with(&ConfigLayer::default(), &map(&with_listen), &[]).unwrap();
         assert!(cfg.resolver_enabled);
-        assert_eq!(cfg.default_resolver_port().get(), 19798);
+        assert_eq!(cfg.default_resolver_port().get(), 20000);
 
         with_listen.push(("VANE_RESOLVER_ENABLED", "false"));
         let cfg =
             StaticConfig::load_with(&ConfigLayer::default(), &map(&with_listen), &[]).unwrap();
         assert!(!cfg.resolver_enabled);
-        assert_eq!(cfg.default_resolver_port().get(), 19799);
+        assert_eq!(cfg.default_resolver_port().get(), 20001);
     }
 
     #[test]

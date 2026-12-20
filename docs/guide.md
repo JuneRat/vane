@@ -18,9 +18,9 @@
 
 | 发起方 | 目标 | 默认单机示例 |
 | --- | --- | --- |
-| 管理员浏览器 | Vane 控制台 | `http://NAS_IP:19799` |
-| 播放客户端 | Vane 播放入口 | `http://NAS_IP:19797` |
-| Emby 或 Jellyfin | STRM 中的内部解析地址 | `http://NAS_IP:19799`（与管理端口复用；可选开启独立 `:19798`） |
+| 管理员浏览器 | Vane 控制台 | `http://NAS_IP:20001` |
+| 播放客户端 | Vane 播放入口 | `http://NAS_IP:10032` |
+| Emby 或 Jellyfin | STRM 中的内部解析地址 | `http://NAS_IP:20001`（与管理端口复用；可选开启独立 `:20000`） |
 | Vane | 媒体服务器原有上游 | 填该实例实际可达的地址和端口 |
 
 只向可信来源开放管理和内部解析端口。多实例分别核对 Host、来源范围、授权目录和[代理节点授权](features.md#播放与隔离)。一个实例播放成功不能证明其他实例的隔离有效。
@@ -70,7 +70,7 @@
 
 ```text
 Method: POST
-URL: http://<VANE_ADMIN_HOST>:19799/api/v1/library/requests
+URL: http://<VANE_ADMIN_HOST>:20001/api/v1/library/requests
 Authorization: Bearer <任务专用调用凭据>
 Idempotency-Key: <完成事件的稳定唯一键>
 Content-Type: application/json
@@ -90,10 +90,10 @@ MoviePilot 在整理完成后填写归档目录，转存机器人在确认转存
 
 若上游不能提供可复用的事件身份或自定义幂等请求头，先在接入脚本中持久保存键，再提交，不得通过旧接口回退。更换为另一个凭据会改变幂等和结果归属，旧凭据撤销后由管理员查询或取消遗留请求，不自动把旧请求转给新凭据。
 
-[deploy/trigger_path.py](../deploy/trigger_path.py) 使用 Python 3，不依赖额外包。`VANE_TRIGGER_URL` 是服务的 origin，默认 `http://127.0.0.1:19799`，不接受用户信息、路径前缀、query 或 fragment。任务专用 token 通过 `VANE_LIBRARY_TOKEN` 进程环境提供，不放入命令行、仓库或输出。脚本不读取旧共享密钥，不自动重试。
+[deploy/trigger_path.py](../deploy/trigger_path.py) 使用 Python 3，不依赖额外包。`VANE_TRIGGER_URL` 是服务的 origin，默认 `http://127.0.0.1:20001`，不接受用户信息、路径前缀、query 或 fragment。任务专用 token 通过 `VANE_LIBRARY_TOKEN` 进程环境提供，不放入命令行、仓库或输出。脚本不读取旧共享密钥，不自动重试。
 
 ```sh
-export VANE_TRIGGER_URL=http://127.0.0.1:19799
+export VANE_TRIGGER_URL=http://127.0.0.1:20001
 # VANE_LIBRARY_TOKEN is supplied by the protected automation environment.
 # Save the event key before calling the script; reuse it after any lost receipt.
 python3 deploy/trigger_path.py submit --path 'Shows/Series/Season 1' --idempotency-key 'upstream-event-123'
@@ -112,7 +112,7 @@ python3 deploy/trigger_path.py wait '<REQUEST_UUID>'
 
 `vane admin` 连接 all/core，适用于配有固定管理令牌的部署。NAS 密码模式的内部令牌由进程随机生成，不能用管理密码或初始化码调用 CLI。固定令牌由保护环境提供 `VANE_ADMIN_TOKEN`，不要写进命令行。
 
-地址优先级为 `--url` > `VANE_ADMIN_URL` > `http://127.0.0.1:19799/`。`--url` 和 `--timeout-secs` 放在命令之前，HTTP(S) 地址可带反代基础路径，例如 `https://nas.example.com/vane/`，API 会请求该路径下的 `api/v1/...`。地址不接受用户名、密码、查询串或片段。
+地址优先级为 `--url` > `VANE_ADMIN_URL` > `http://127.0.0.1:20001/`。`--url` 和 `--timeout-secs` 放在命令之前，HTTP(S) 地址可带反代基础路径，例如 `https://nas.example.com/vane/`，API 会请求该路径下的 `api/v1/...`。地址不接受用户名、密码、查询串或片段。
 
 ```bash
 docker compose exec -T vane vane admin overview
