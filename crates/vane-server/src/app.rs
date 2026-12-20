@@ -467,6 +467,19 @@ impl App {
     }
 
     /// Rebuild the routing table from `media_servers` / `task_media_servers` /
+    /// Enqueue an optional daily summary after a sync run completes with changes.
+    pub(crate) fn notify_sync_completed(&self, notice: crate::alerts::SyncCompletedNotice) {
+        self.alerts.notify_sync_completed(notice);
+    }
+
+    /// Enqueue an optional daily summary after a live organizer execution completes.
+    pub(crate) fn notify_organizer_completed(
+        &self,
+        notice: crate::alerts::OrganizerCompletedNotice,
+    ) {
+        self.alerts.notify_organizer_completed(notice);
+    }
+
     /// `sync_tasks` and swap it in without blocking requests. Called after any
     /// Admin API write and at startup.
     pub async fn reload_servers(self: &Arc<Self>) -> Result<usize, ServerError> {

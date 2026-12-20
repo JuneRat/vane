@@ -147,8 +147,10 @@ async fn notification_secrets_are_encrypted_retained_cleared_and_bound_to_the_ro
     event_cases::with_event_database(|pool| async move {
         let fx = fixture(&pool).await;
         let saved = save(&fx.app, "notifications", Value::Null, json!({
-            "enabled":false,"format":"telegram","url":"https://notify.example/bot-PRIVATE?key=SECRET","recipient":"private-chat"
+            "enabled":false,"format":"telegram","url":"https://notify.example/bot-PRIVATE?key=SECRET","recipient":"private-chat","notify_sync_completed":true,"notify_organizer_completed":true
         })).await;
+        assert_eq!(saved["notifications"]["value"]["notify_sync_completed"], true);
+        assert_eq!(saved["notifications"]["value"]["notify_organizer_completed"], true);
         let response = saved.to_string();
         for secret in ["PRIVATE", "SECRET", "private-chat", "notify.example"] { assert!(!response.contains(secret)); }
         let (id, encrypted): (uuid::Uuid, String) = sqlx::query_as("SELECT id,value FROM application_settings WHERE key='notifications'").fetch_one(&pool).await.unwrap();
@@ -156,10 +158,14 @@ async fn notification_secrets_are_encrypted_retained_cleared_and_bound_to_the_ro
         assert!(!encrypted.contains("SECRET"));
         let decoded = vane_server::operator::decode_notification(id, &encrypted, &fx.app.key).unwrap();
         assert_eq!(decoded.recipient().unwrap().expose(), "private-chat");
+        assert!(decoded.notify_sync_completed());
+        assert!(decoded.notify_organizer_completed());
         let kept = save(&fx.app, "notifications", saved["notifications"]["version"].clone(),
             json!({"enabled":false,"format":"telegram"})).await;
         assert_eq!(kept["notifications"]["value"]["url_configured"], true);
         assert_eq!(kept["notifications"]["value"]["recipient_configured"], true);
+        assert_eq!(kept["notifications"]["value"]["notify_sync_completed"], false);
+        assert_eq!(kept["notifications"]["value"]["notify_organizer_completed"], false);
         let cleared = save(&fx.app, "notifications", kept["notifications"]["version"].clone(),
             json!({"enabled":false,"format":"webhook","url":null,"recipient":null})).await;
         assert_eq!(cleared["notifications"]["value"]["url_configured"], false);

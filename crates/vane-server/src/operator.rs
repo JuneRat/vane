@@ -207,6 +207,10 @@ struct NotificationPlaintext {
     format: AlertFormat,
     url: Option<String>,
     recipient: Option<String>,
+    #[serde(default)]
+    notify_sync_completed: bool,
+    #[serde(default)]
+    notify_organizer_completed: bool,
 }
 
 pub fn encode_notification(
@@ -219,6 +223,8 @@ pub fn encode_notification(
         format: value.format(),
         url: value.url().map(|s| s.expose().to_owned()),
         recipient: value.recipient().map(|s| s.expose().to_owned()),
+        notify_sync_completed: value.notify_sync_completed(),
+        notify_organizer_completed: value.notify_organizer_completed(),
     })
     .map_err(|_| "cannot encode notification policy")?;
     let bytes = key
@@ -250,13 +256,14 @@ pub fn decode_notification(
         .open(&bytes, &RowAad::NotificationSetting(id))
         .map_err(|_| invalid)?;
     let raw = serde_json::from_slice::<NotificationPlaintext>(&raw).map_err(|_| invalid)?;
-    NotificationPolicy::new(
+    Ok(NotificationPolicy::new(
         raw.enabled,
         raw.format,
         raw.url.map(SecretString::new),
         raw.recipient.map(SecretString::new),
     )
-    .map_err(|_| invalid)
+    .map_err(|_| invalid)?
+    .with_events(raw.notify_sync_completed, raw.notify_organizer_completed))
 }
 
 #[cfg(test)]

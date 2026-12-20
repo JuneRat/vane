@@ -363,6 +363,8 @@ impl workflow::RunExecutor for Executor<'_> {
     }
     fn launch(&self, run: Self::Reservation, id: Uuid) -> Result<(), Self::Reservation> {
         let weak = Arc::downgrade(self.0);
+        let task_id = run.task_id().as_uuid();
+        let task_name = run.task_name().to_owned();
         self.0.runs.spawn_with(run, move |run| async move {
             let outcome = run.run().await;
             if outcome
@@ -372,6 +374,20 @@ impl workflow::RunExecutor for Executor<'_> {
                 return;
             }
             if let Some(app) = weak.upgrade() {
+                if let Ok(vane_library_adapter::RunOutcome::Completed(report)) = &outcome {
+                    let s = &report.stats;
+                    app.notify_sync_completed(crate::alerts::SyncCompletedNotice {
+                        task_id,
+                        task_name,
+                        run_id: report.run_id.as_uuid(),
+                        created: s.created,
+                        moved: s.moved,
+                        updated: s.updated,
+                        rewritten: s.rewritten,
+                        deleted: s.deleted,
+                        errors: s.fs_errors + s.download_failures + s.failed_dirs,
+                    });
+                }
                 let _ = dispatch(&app, id).await;
             }
         })

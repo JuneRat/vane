@@ -38,6 +38,8 @@ type Notification = {
   format: Format;
   url_configured: boolean;
   recipient_configured: boolean;
+  notify_sync_completed?: boolean;
+  notify_organizer_completed?: boolean;
 };
 type Rule = {
   action: "redirect" | "origin";
@@ -239,6 +241,8 @@ export function PlaybackPoliciesSection() {
 function Notifications({ value, call, reload }: Editor<Notification>) {
   const draft = useDraftForm({
     ...value.value,
+    notify_sync_completed: Boolean(value.value.notify_sync_completed),
+    notify_organizer_completed: Boolean(value.value.notify_organizer_completed),
     version: value.version,
     url: "",
     recipient: "",
@@ -257,6 +261,8 @@ function Notifications({ value, call, reload }: Editor<Notification>) {
   const reset = (saved: Policies) => {
     draft.reset({
       ...saved.notifications.value,
+      notify_sync_completed: Boolean(saved.notifications.value.notify_sync_completed),
+      notify_organizer_completed: Boolean(saved.notifications.value.notify_organizer_completed),
       version: saved.notifications.version,
       url: "",
       recipient: "",
@@ -270,11 +276,11 @@ function Notifications({ value, call, reload }: Editor<Notification>) {
     <Card
       title={
         <span className="inline-flex items-center gap-2">
-          运维通知告警
+          通知与告警
           <SourceBadge source={value.source} />
         </span>
       }
-      description="向接收端发送运维告警，包括整理失败和入库待核对提醒。接收地址和收件人加密保存，留空保留原值。"
+      description="向接收端发送运维告警（凭据过期、事件缺口、整理待核对），并可按需开启入库完成与整理完成日常推送。接收地址和收件人加密保存，留空保留原值。"
       actions={
         <Restore
           kind="notifications"
@@ -299,6 +305,8 @@ function Notifications({ value, call, reload }: Editor<Notification>) {
             const raw: Record<string, unknown> = {
               enabled: current.enabled,
               format: current.format,
+              notify_sync_completed: Boolean(current.notify_sync_completed),
+              notify_organizer_completed: Boolean(current.notify_organizer_completed),
             };
             if (current.clear_url) raw.url = null;
             else if (current.url.trim()) raw.url = current.url.trim();
@@ -314,14 +322,32 @@ function Notifications({ value, call, reload }: Editor<Notification>) {
           }, "通知设置已保存");
         }}
       >
-        <div className="rounded-xl border border-line bg-subtle/25 p-3.5">
+        <div className="space-y-3 rounded-xl border border-line bg-subtle/25 p-3.5">
           <Switch
             checked={current.enabled}
             disabled={busy}
             onChange={(enabled) => update({ enabled })}
             label="启用通知"
-            description="在账号凭据即将过期、事件覆盖缺口或删除待审批积压时推送提醒"
+            description="在账号凭据即将过期、事件覆盖缺口、删除待审批或整理待核对时推送提醒"
           />
+          <div className="space-y-2.5 border-t border-line/70 pt-3">
+            <Switch
+              checked={Boolean(current.notify_sync_completed)}
+              disabled={busy || !current.enabled}
+              onChange={(notify_sync_completed) => update({ notify_sync_completed })}
+              label="入库完成通知"
+              description="同步任务新增、更新或移动受管文件后推送汇总（无变化时不打扰）"
+            />
+            <Switch
+              checked={Boolean(current.notify_organizer_completed)}
+              disabled={busy || !current.enabled}
+              onChange={(notify_organizer_completed) =>
+                update({ notify_organizer_completed })
+              }
+              label="整理归档完成通知"
+              description="115 收件箱整理执行全部成功后推送文件与目标目录汇总"
+            />
+          </div>
         </div>
 
         <Field>

@@ -207,6 +207,8 @@ pub struct ConfigLayer {
     pub alert_format: Option<crate::alert::AlertFormat>,
     #[serde(deserialize_with = "de_secret")]
     pub alert_recipient: Option<SecretString>,
+    pub alert_notify_sync_completed: Option<bool>,
+    pub alert_notify_organizer_completed: Option<bool>,
     /// Ordered direct-play routing selectors; applies after client authorization.
     pub playback_rules: Option<Vec<crate::playback_policy::PlaybackRule>>,
     pub direct_link_rewrites: Option<Vec<crate::playback_policy::DirectLinkRewrite>>,
@@ -336,6 +338,8 @@ impl ConfigLayer {
                 })
                 .transpose()?,
             alert_recipient: opt("VANE_ALERT_RECIPIENT").map(SecretString::new),
+            alert_notify_sync_completed: boolean("VANE_ALERT_NOTIFY_SYNC_COMPLETED")?,
+            alert_notify_organizer_completed: boolean("VANE_ALERT_NOTIFY_ORGANIZER_COMPLETED")?,
             sync_runs_retention_days: opt("VANE_SYNC_RUNS_RETENTION_DAYS")
                 .map(|v| {
                     v.parse()
@@ -411,6 +415,8 @@ impl ConfigLayer {
             alert_webhook_url,
             alert_format,
             alert_recipient,
+            alert_notify_sync_completed,
+            alert_notify_organizer_completed,
             playback_rules,
             direct_link_rewrites,
             sync_runs_retention_days,
@@ -526,6 +532,8 @@ pub struct StaticConfig {
     pub alert_webhook_url: Option<SecretString>,
     pub alert_format: crate::alert::AlertFormat,
     pub alert_recipient: Option<SecretString>,
+    pub alert_notify_sync_completed: bool,
+    pub alert_notify_organizer_completed: bool,
     pub playback_rules: crate::playback_policy::PlaybackPolicy,
     pub direct_link_rewrites: crate::playback_policy::DirectLinkRewrites,
     pub sync_runs_retention_days: u32,
@@ -740,6 +748,10 @@ impl StaticConfig {
             sync_runs_retention_count,
             resources: layer.resources.unwrap_or_default(),
             alert_recipient,
+            alert_notify_sync_completed: layer.alert_notify_sync_completed.unwrap_or(false),
+            alert_notify_organizer_completed: layer
+                .alert_notify_organizer_completed
+                .unwrap_or(false),
             playback_rules: crate::playback_policy::PlaybackPolicy::new(
                 layer.playback_rules.unwrap_or_default(),
             )

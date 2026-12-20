@@ -56,6 +56,8 @@ struct NotificationView {
     format: AlertFormat,
     url_configured: bool,
     recipient_configured: bool,
+    notify_sync_completed: bool,
+    notify_organizer_completed: bool,
 }
 
 pub(super) async fn get(State(state): State<Arc<AdminState>>) -> ApiResult<Response> {
@@ -89,7 +91,13 @@ pub(super) async fn get(State(state): State<Arc<AdminState>>) -> ApiResult<Respo
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(serde_json::json!({
         "revision":stored.revision.to_string(),
         "notifications":setting(&stored, PolicyKind::Notifications, NotificationView {
-            enabled:notification.enabled(), format:notification.format(), url_configured:notification.url().is_some(), recipient_configured:notification.recipient().is_some()}),
+            enabled:notification.enabled(),
+            format:notification.format(),
+            url_configured:notification.url().is_some(),
+            recipient_configured:notification.recipient().is_some(),
+            notify_sync_completed:notification.notify_sync_completed(),
+            notify_organizer_completed:notification.notify_organizer_completed(),
+        }),
         "playback_rules":setting(&stored, PolicyKind::PlaybackRules, effective.playback_rules.rules()),
         "direct_link_rewrites":setting(&stored, PolicyKind::DirectLinkRewrites, effective.direct_link_rewrites.rules()),
         "retention":setting(&stored, PolicyKind::Retention, RetentionInput { days:effective.sync_runs_retention_days,count:effective.sync_runs_retention_count }),
@@ -135,6 +143,10 @@ struct NotificationInput {
     url: SecretUpdate,
     #[serde(default)]
     recipient: SecretUpdate,
+    #[serde(default)]
+    notify_sync_completed: bool,
+    #[serde(default)]
+    notify_organizer_completed: bool,
 }
 
 #[derive(Deserialize)]
@@ -191,7 +203,8 @@ pub(super) async fn put(
                 raw.url.resolve(old.url()),
                 raw.recipient.resolve(old.recipient()),
             )
-            .map_err(|_| invalid())?;
+            .map_err(|_| invalid())?
+            .with_events(raw.notify_sync_completed, raw.notify_organizer_completed);
             encode_notification(id, &value, &state.app.key).map_err(ApiError::internal)?
         }
         PolicyKind::PlaybackRules => {

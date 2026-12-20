@@ -1046,6 +1046,16 @@ impl ReservedRun {
             .or(self.setup.paused.as_ref())
             .map(|r| SyncRunId::from_uuid(r.id))
     }
+    /// Task identity for this run.
+    pub fn task_id(&self) -> TaskId {
+        self.setup.task.id()
+    }
+
+    /// Task name for operator summaries.
+    pub fn task_name(&self) -> &str {
+        self.setup.task.name()
+    }
+
     /// Actual mode, including a resumed run.
     pub fn mode(&self) -> SyncRunMode {
         self.setup.mode

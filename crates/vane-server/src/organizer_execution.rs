@@ -48,7 +48,6 @@ pub enum ExecutionError {
 }
 type Result<T> = std::result::Result<T, ExecutionError>;
 
-#[cfg(feature = "test-hooks")]
 use vane_organizer::enums::OrganizerExecutionStatus as Status;
 
 mod admission;
@@ -209,6 +208,42 @@ impl ExecutionReservation {
         .await;
         let stored = self.release().await?;
         outcome?;
+        if stored.environment == Environment::Open115
+            && stored.journal.snapshot().status == Status::Completed
+        {
+            let moved_files = stored
+                .journal
+                .commands()
+                .iter()
+                .filter(|cmd| matches!(cmd, vane_organizer::ExecutionCommand::MoveFile { .. }))
+                .count();
+            let created_folders = stored
+                .journal
+                .commands()
+                .iter()
+                .filter(|cmd| {
+                    matches!(
+                        cmd,
+                        vane_organizer::ExecutionCommand::CreateDirectory {
+                            parent_step: None,
+                            ..
+                        }
+                    )
+                })
+                .count();
+            let target_folders = if stored.plan.snapshot().config.append_folder.is_some() {
+                1
+            } else {
+                created_folders
+            };
+            if let Ok(execution_id) = Uuid::parse_str(&stored.journal.snapshot().execution_id) {
+                app.notify_organizer_completed(crate::alerts::OrganizerCompletedNotice {
+                    execution_id,
+                    moved_files,
+                    target_folders,
+                });
+            }
+        }
         Ok(stored)
     }
 }

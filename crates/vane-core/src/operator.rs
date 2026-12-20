@@ -39,6 +39,8 @@ pub struct NotificationPolicy {
     format: AlertFormat,
     url: Option<SecretString>,
     recipient: Option<SecretString>,
+    notify_sync_completed: bool,
+    notify_organizer_completed: bool,
 }
 
 impl NotificationPolicy {
@@ -82,16 +84,33 @@ impl NotificationPolicy {
             format,
             url,
             recipient,
+            notify_sync_completed: false,
+            notify_organizer_completed: false,
         })
     }
 
+    #[must_use]
+    pub fn with_events(
+        mut self,
+        notify_sync_completed: bool,
+        notify_organizer_completed: bool,
+    ) -> Self {
+        self.notify_sync_completed = notify_sync_completed;
+        self.notify_organizer_completed = notify_organizer_completed;
+        self
+    }
+
     pub fn from_config(cfg: &StaticConfig) -> Result<Self, InvariantError> {
-        Self::new(
+        Ok(Self::new(
             cfg.alert_webhook_url.is_some(),
             cfg.alert_format,
             cfg.alert_webhook_url.clone(),
             cfg.alert_recipient.clone(),
-        )
+        )?
+        .with_events(
+            cfg.alert_notify_sync_completed,
+            cfg.alert_notify_organizer_completed,
+        ))
     }
 
     pub fn enabled(&self) -> bool {
@@ -106,11 +125,19 @@ impl NotificationPolicy {
     pub fn recipient(&self) -> Option<&SecretString> {
         self.recipient.as_ref()
     }
+    pub fn notify_sync_completed(&self) -> bool {
+        self.notify_sync_completed
+    }
+    pub fn notify_organizer_completed(&self) -> bool {
+        self.notify_organizer_completed
+    }
 
     pub fn apply(&self, cfg: &mut StaticConfig) {
         cfg.alert_webhook_url = if self.enabled { self.url.clone() } else { None };
         cfg.alert_format = self.format;
         cfg.alert_recipient = self.recipient.clone();
+        cfg.alert_notify_sync_completed = self.notify_sync_completed;
+        cfg.alert_notify_organizer_completed = self.notify_organizer_completed;
     }
 }
 

@@ -1,21 +1,76 @@
 //! Periodic delivery of actionable conditions for self-hosted installations.
-use std::{sync::Mutex, time::Duration};
+use std::{borrow::Cow, sync::Mutex, time::Duration};
 
 use reqwest::{Client, StatusCode};
 use serde::Serialize;
 use sqlx::PgPool;
 use time::OffsetDateTime;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use vane_core::{alert::AlertFormat, config::StaticConfig, secret::SecretString};
 use vane_db::repos::alerts::{self, AlertKind, Claim};
 
 const POLL: Duration = Duration::from_secs(60);
+const POSITIVE_QUEUE_CAPACITY: usize = 64;
 
 #[derive(Clone, PartialEq, Eq)]
 struct Destination {
     url: SecretString,
     format: AlertFormat,
     recipient: Option<SecretString>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct AlertSettings {
+    destination: Option<Destination>,
+    notify_sync_completed: bool,
+    notify_organizer_completed: bool,
+}
+
+impl AlertSettings {
+    fn from_config(cfg: &StaticConfig) -> Self {
+        Self {
+            destination: Destination::from_config(cfg),
+            notify_sync_completed: cfg.alert_notify_sync_completed,
+            notify_organizer_completed: cfg.alert_notify_organizer_completed,
+        }
+    }
+}
+
+/// Summary of one completed sync run eligible for a positive daily notice.
+#[derive(Debug, Clone)]
+pub(crate) struct SyncCompletedNotice {
+    pub task_id: uuid::Uuid,
+    pub task_name: String,
+    pub run_id: uuid::Uuid,
+    pub created: u64,
+    pub moved: u64,
+    pub updated: u64,
+    pub rewritten: u64,
+    pub deleted: u64,
+    pub errors: u64,
+}
+
+impl SyncCompletedNotice {
+    fn changed_count(&self) -> u64 {
+        self.created
+            .saturating_add(self.moved)
+            .saturating_add(self.updated)
+            .saturating_add(self.rewritten)
+            .saturating_add(self.deleted)
+    }
+}
+
+/// Summary of one completed live organizer execution.
+#[derive(Debug, Clone)]
+pub(crate) struct OrganizerCompletedNotice {
+    pub execution_id: uuid::Uuid,
+    pub moved_files: usize,
+    pub target_folders: usize,
+}
+
+enum PositiveNotice {
+    Sync(SyncCompletedNotice),
+    Organizer(OrganizerCompletedNotice),
 }
 
 #[derive(Serialize)]
@@ -52,9 +107,11 @@ pub(crate) async fn test_notification(
         entity_id: uuid::Uuid::nil(),
         entity_name: "Vane 通知测试",
         observed_at: OffsetDateTime::now_utc(),
-        action: "这是一条手动测试通知，用于确认接收地址和业务回执。",
+        action: Cow::Borrowed("这是一条手动测试通知，用于确认接收地址和业务回执。"),
         expires_at: None,
         pending_count: None,
+        summary: None,
+        title: None,
     };
     let Some(payload) = payload(&destination, &message) else {
         return result;
@@ -104,7 +161,8 @@ impl Destination {
 /// Dropping or reconfiguring the source cancels the current polling cycle.
 /// Its short database lease makes an interrupted delivery eligible again.
 pub(crate) struct AlertWorker {
-    endpoint: watch::Sender<Option<Destination>>,
+    settings: watch::Sender<AlertSettings>,
+    positive: mpsc::Sender<PositiveNotice>,
     handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
@@ -114,42 +172,91 @@ impl AlertWorker {
             .timeout(Duration::from_secs(5))
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
-        let (endpoint, mut changes) = watch::channel(Destination::from_config(cfg));
+        let (settings, mut changes) = watch::channel(AlertSettings::from_config(cfg));
+        let (positive, mut rx) = mpsc::channel::<PositiveNotice>(POSITIVE_QUEUE_CAPACITY);
         let handle = tokio::spawn(async move {
+            let mut next_poll = tokio::time::Instant::now();
             loop {
                 let current = changes.borrow_and_update().clone();
-                tokio::select! {
-                    biased;
-                    changed = changes.changed() => if changed.is_err() { break; },
-                    () = async {
-                        if let Some(url) = current {
+                if let Some(url) = current.destination.clone() {
+                    tokio::select! {
+                        biased;
+                        changed = changes.changed() => {
+                            if changed.is_err() {
+                                break;
+                            }
+                            next_poll = tokio::time::Instant::now();
+                        }
+                        notice = rx.recv() => {
+                            let Some(notice) = notice else { break; };
+                            if vane_db::repos::recovery::allowed(&pool).await.unwrap_or(false) {
+                                deliver_positive(&client, &current, &url, notice).await;
+                            }
+                        }
+                        () = tokio::time::sleep_until(next_poll) => {
                             if vane_db::repos::recovery::allowed(&pool).await.unwrap_or(false)
-                                && let Err(e) = poll(&pool, &client, &url).await {
+                                && let Err(e) = poll(&pool, &client, &url).await
+                            {
                                 tracing::warn!(error = %e, "operator alert database poll failed");
                             }
-                            tokio::time::sleep(POLL).await;
-                        } else {
-                            std::future::pending().await
+                            next_poll = tokio::time::Instant::now() + POLL;
                         }
-                    } => {}
+                    }
+                } else {
+                    tokio::select! {
+                        biased;
+                        changed = changes.changed() => {
+                            if changed.is_err() {
+                                break;
+                            }
+                            next_poll = tokio::time::Instant::now();
+                        }
+                        notice = rx.recv() => {
+                            if notice.is_none() {
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         });
         Ok(Self {
-            endpoint,
+            settings,
+            positive,
             handle: Mutex::new(Some(handle)),
         })
     }
 
     pub fn configure(&self, cfg: &StaticConfig) {
-        let url = Destination::from_config(cfg);
-        self.endpoint.send_if_modified(|current| {
-            if *current == url {
+        let next = AlertSettings::from_config(cfg);
+        self.settings.send_if_modified(|current| {
+            if *current == next {
                 return false;
             }
-            *current = url;
+            *current = next;
             true
         });
+    }
+
+    pub fn notify_sync_completed(&self, notice: SyncCompletedNotice) {
+        let current = self.settings.borrow();
+        if current.destination.is_none()
+            || !current.notify_sync_completed
+            || notice.changed_count() == 0
+        {
+            return;
+        }
+        drop(current);
+        let _ = self.positive.try_send(PositiveNotice::Sync(notice));
+    }
+
+    pub fn notify_organizer_completed(&self, notice: OrganizerCompletedNotice) {
+        let current = self.settings.borrow();
+        if current.destination.is_none() || !current.notify_organizer_completed {
+            return;
+        }
+        drop(current);
+        let _ = self.positive.try_send(PositiveNotice::Organizer(notice));
     }
 
     pub fn stop(&self) {
@@ -202,6 +309,27 @@ async fn poll(pool: &PgPool, client: &Client, url: &Destination) -> Result<(), v
     Ok(())
 }
 
+async fn deliver_positive(
+    client: &Client,
+    settings: &AlertSettings,
+    url: &Destination,
+    notice: PositiveNotice,
+) {
+    match notice {
+        PositiveNotice::Sync(sync)
+            if settings.notify_sync_completed && sync.changed_count() > 0 =>
+        {
+            let msg = Message::sync_completed(&sync);
+            let _ = deliver(client, url, &msg).await;
+        }
+        PositiveNotice::Organizer(org) if settings.notify_organizer_completed => {
+            let msg = Message::organizer_completed(&org);
+            let _ = deliver(client, url, &msg).await;
+        }
+        _ => {}
+    }
+}
+
 #[derive(Serialize)]
 struct Message<'a> {
     event: &'static str,
@@ -210,7 +338,7 @@ struct Message<'a> {
     entity_name: &'a str,
     #[serde(with = "time::serde::rfc3339")]
     observed_at: OffsetDateTime,
-    action: &'static str,
+    action: Cow<'a, str>,
     #[serde(
         with = "time::serde::rfc3339::option",
         skip_serializing_if = "Option::is_none"
@@ -218,9 +346,77 @@ struct Message<'a> {
     expires_at: Option<OffsetDateTime>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pending_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary: Option<serde_json::Value>,
+    #[serde(skip)]
+    title: Option<&'static str>,
 }
 
 impl<'a> Message<'a> {
+    fn sync_completed(notice: &'a SyncCompletedNotice) -> Self {
+        let mut parts = Vec::new();
+        if notice.created > 0 {
+            parts.push(format!("新增 {}", notice.created));
+        }
+        if notice.updated > 0 || notice.rewritten > 0 {
+            parts.push(format!(
+                "更新 {}",
+                notice.updated.saturating_add(notice.rewritten)
+            ));
+        }
+        if notice.moved > 0 {
+            parts.push(format!("移动 {}", notice.moved));
+        }
+        if notice.deleted > 0 {
+            parts.push(format!("清理 {}", notice.deleted));
+        }
+        let mut text = format!("入库完成：{}", parts.join("、"));
+        if notice.errors > 0 {
+            text.push_str(&format!("（异常 {}）", notice.errors));
+        }
+        Self {
+            event: "sync_completed",
+            entity_type: "task",
+            entity_id: notice.task_id,
+            entity_name: &notice.task_name,
+            observed_at: OffsetDateTime::now_utc(),
+            action: Cow::Owned(text),
+            expires_at: None,
+            pending_count: None,
+            summary: Some(serde_json::json!({
+                "run_id": notice.run_id,
+                "created": notice.created,
+                "updated": notice.updated.saturating_add(notice.rewritten),
+                "moved": notice.moved,
+                "deleted": notice.deleted,
+                "errors": notice.errors,
+            })),
+            title: Some("Vane 入库完成"),
+        }
+    }
+
+    fn organizer_completed(notice: &'a OrganizerCompletedNotice) -> Self {
+        let text = format!(
+            "整理归档完成：已处理 {} 个文件，归入 {} 个目标目录并已交接入库。",
+            notice.moved_files, notice.target_folders
+        );
+        Self {
+            event: "organizer_completed",
+            entity_type: "organizer_execution",
+            entity_id: notice.execution_id,
+            entity_name: "收件箱整理",
+            observed_at: OffsetDateTime::now_utc(),
+            action: Cow::Owned(text),
+            expires_at: None,
+            pending_count: None,
+            summary: Some(serde_json::json!({
+                "moved_files": notice.moved_files,
+                "target_folders": notice.target_folders,
+            })),
+            title: Some("Vane 整理完成"),
+        }
+    }
+
     fn organizer(claim: &'a Claim) -> Self {
         Self {
             event: "organizer_needs_review",
@@ -228,9 +424,11 @@ impl<'a> Message<'a> {
             entity_id: claim.id,
             entity_name: &claim.name,
             observed_at: OffsetDateTime::now_utc(),
-            action: "整理或后续入库需要核对，请在收件箱查看执行记录和同步状态。",
+            action: Cow::Borrowed("整理或后续入库需要核对，请在收件箱查看执行记录和同步状态。"),
             expires_at: None,
             pending_count: None,
+            summary: None,
+            title: None,
         }
     }
 
@@ -273,9 +471,11 @@ impl<'a> Message<'a> {
             entity_id: claim.id,
             entity_name: &claim.name,
             observed_at: OffsetDateTime::now_utc(),
-            action,
+            action: Cow::Borrowed(action),
             expires_at: claim.expires_at,
             pending_count: claim.pending_count,
+            summary: None,
+            title: None,
         }
     }
 }
@@ -316,7 +516,7 @@ async fn deliver(client: &Client, destination: &Destination, message: &Message<'
 
 fn payload(destination: &Destination, message: &Message<'_>) -> Option<serde_json::Value> {
     use serde_json::json;
-    let title = "Vane 运维提醒";
+    let title = message.title.unwrap_or("Vane 运维提醒");
     let mut text = format!(
         "{title}\n{}：{}\n{}\nID: {}",
         message.entity_type, message.entity_name, message.action, message.entity_id
@@ -691,5 +891,128 @@ mod tests {
             )
             .await
         );
+    }
+
+    #[tokio::test]
+    async fn positive_completion_notices_deliver_structured_summaries_and_skip_empty_runs() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/hook"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let dest = Destination {
+            url: SecretString::new(format!("{}/hook", server.uri())),
+            format: AlertFormat::Webhook,
+            recipient: None,
+        };
+        let settings = AlertSettings {
+            destination: Some(dest.clone()),
+            notify_sync_completed: true,
+            notify_organizer_completed: true,
+        };
+        // Zero-change sync run produces no notification.
+        deliver_positive(
+            &client,
+            &settings,
+            &dest,
+            PositiveNotice::Sync(SyncCompletedNotice {
+                task_id: uuid::Uuid::now_v7(),
+                task_name: "剧集库".into(),
+                run_id: uuid::Uuid::now_v7(),
+                created: 0,
+                moved: 0,
+                updated: 0,
+                rewritten: 0,
+                deleted: 0,
+                errors: 0,
+            }),
+        )
+        .await;
+        // Non-empty sync run delivers structured counts.
+        let task_id = uuid::Uuid::now_v7();
+        let run_id = uuid::Uuid::now_v7();
+        deliver_positive(
+            &client,
+            &settings,
+            &dest,
+            PositiveNotice::Sync(SyncCompletedNotice {
+                task_id,
+                task_name: "剧集库".into(),
+                run_id,
+                created: 4,
+                moved: 1,
+                updated: 2,
+                rewritten: 0,
+                deleted: 0,
+                errors: 0,
+            }),
+        )
+        .await;
+        // Organizer completion delivers counts without leaking filenames or rule names.
+        let exec_id = uuid::Uuid::now_v7();
+        deliver_positive(
+            &client,
+            &settings,
+            &dest,
+            PositiveNotice::Organizer(OrganizerCompletedNotice {
+                execution_id: exec_id,
+                moved_files: 6,
+                target_folders: 2,
+            }),
+        )
+        .await;
+        // Disabled switches suppress delivery completely.
+        let disabled = AlertSettings {
+            destination: Some(dest.clone()),
+            notify_sync_completed: false,
+            notify_organizer_completed: false,
+        };
+        deliver_positive(
+            &client,
+            &disabled,
+            &dest,
+            PositiveNotice::Organizer(OrganizerCompletedNotice {
+                execution_id: exec_id,
+                moved_files: 3,
+                target_folders: 1,
+            }),
+        )
+        .await;
+        server.verify().await;
+        let requests = server.received_requests().await.unwrap();
+        let sync_body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(sync_body["event"], "sync_completed");
+        assert_eq!(sync_body["entity_id"], task_id.to_string());
+        assert_eq!(sync_body["summary"]["created"], 4);
+        assert_eq!(sync_body["summary"]["updated"], 2);
+        assert_eq!(sync_body["summary"]["moved"], 1);
+        assert!(sync_body["action"].as_str().unwrap().contains("新增 4"));
+        let org_body: serde_json::Value = serde_json::from_slice(&requests[1].body).unwrap();
+        assert_eq!(org_body["event"], "organizer_completed");
+        assert_eq!(org_body["entity_id"], exec_id.to_string());
+        assert_eq!(org_body["entity_name"], "收件箱整理");
+        assert_eq!(org_body["summary"]["moved_files"], 6);
+        assert_eq!(org_body["summary"]["target_folders"], 2);
+        // Native text channels get positive titles.
+        let tg = payload(
+            &Destination {
+                format: AlertFormat::Telegram,
+                recipient: Some(SecretString::new("-100123")),
+                ..dest
+            },
+            &Message::organizer_completed(&OrganizerCompletedNotice {
+                execution_id: exec_id,
+                moved_files: 6,
+                target_folders: 2,
+            }),
+        )
+        .unwrap();
+        assert!(tg["text"].as_str().unwrap().starts_with("Vane 整理完成\n"));
     }
 }
