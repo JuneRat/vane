@@ -77,6 +77,18 @@ impl OrganizerEngine {
                 "append requires a flat or seasonal work folder and KEEP or MOVE_TO_TRASH_DIR",
             ));
         }
+        if config.merge_existing_folders
+            && (config.layout != Some(FolderLayout::Seasons)
+                || config.append_folder.is_some()
+                || !matches!(
+                    config.cleanup_mode,
+                    CleanupMode::Keep | CleanupMode::MoveToTrashDir
+                ))
+        {
+            return Err(OrganizerError::InvalidRule(
+                "merge_existing_folders requires SEASONS layout, no append_folder, and KEEP or MOVE_TO_TRASH_DIR",
+            ));
+        }
         if config.layout == Some(FolderLayout::Preserve)
             && (config.naming_profile.is_some() || config.ai_fallback_enabled)
         {
@@ -137,6 +149,103 @@ impl OrganizerEngine {
 
     pub fn config(&self) -> &OrganizerRuleConfig {
         &self.config
+    }
+
+    /// Identify existing top-level series directories under `target_dir_id` that are referenced
+    /// by the current inbox entries, so observations stay O(inbox size) instead of scanning the
+    /// whole library root.
+    pub fn candidate_existing_folders(
+        &self,
+        entries: &[InputEntry],
+        target_dir_names: &[String],
+    ) -> BTreeSet<String> {
+        let mut matched = BTreeSet::new();
+        if !self.config.merge_existing_folders {
+            return matched;
+        }
+        let exact: BTreeSet<&str> = target_dir_names.iter().map(String::as_str).collect();
+        let mut by_base: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for name in target_dir_names {
+            by_base
+                .entry(strip_year_suffix(name))
+                .or_default()
+                .push(name.as_str());
+        }
+        let mut directory_members: BTreeMap<&str, Vec<&InputEntry>> = BTreeMap::new();
+        let mut root_video_stems: HashSet<(&str, &str)> = HashSet::new();
+        for entry in entries {
+            if let Some((root, _)) = entry.relative_path.split_once('/') {
+                directory_members.entry(root).or_default().push(entry);
+            } else if !entry.is_dir && self.video(entry) {
+                root_video_stems.insert((&entry.parent_id, stem(&entry.name)));
+            }
+        }
+        let mut traces = TraceCollector::new(false);
+        for root in entries.iter().filter(|e| !e.relative_path.contains('/')) {
+            if self.config.isolated_sources.contains(&root.file_id) {
+                continue;
+            }
+            let parent = root.is_dir.then_some(root.name.as_str());
+            if root.is_dir {
+                let members = directory_members
+                    .get(root.relative_path.as_str())
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                let videos: Vec<_> = members
+                    .iter()
+                    .copied()
+                    .filter(|e| self.main_video(e))
+                    .collect();
+                if !videos.is_empty() {
+                    for video in videos {
+                        if let Ok(parsed) = self.parse(video, parent, &mut traces)
+                            && exact.contains(parsed.code.as_str())
+                        {
+                            matched.insert(parsed.code);
+                        }
+                    }
+                } else if !members.iter().any(|e| self.video(e)) {
+                    for sub in members
+                        .iter()
+                        .copied()
+                        .filter(|e| !e.is_dir && is_subtitle(&e.name))
+                    {
+                        let (base, _) = split_subtitle_lang(stem(&sub.name));
+                        if let Ok(parsed) = self.parse_stem(sub, base, parent, &mut traces) {
+                            if exact.contains(parsed.code.as_str()) {
+                                matched.insert(parsed.code);
+                            } else if let Some(candidates) = by_base.get(parsed.code.as_str())
+                                && candidates.len() == 1
+                            {
+                                matched.insert(candidates[0].to_owned());
+                            }
+                        }
+                    }
+                }
+            } else if self.main_video(root) {
+                if let Ok(parsed) = self.parse(root, None, &mut traces)
+                    && exact.contains(parsed.code.as_str())
+                {
+                    matched.insert(parsed.code);
+                }
+            } else if is_subtitle(&root.name) {
+                let sub_stem = stem(&root.name);
+                let (base, _) = split_subtitle_lang(sub_stem);
+                if !root_video_stems.contains(&(root.parent_id.as_str(), sub_stem))
+                    && !root_video_stems.contains(&(root.parent_id.as_str(), base))
+                    && let Ok(parsed) = self.parse_stem(root, base, None, &mut traces)
+                {
+                    if exact.contains(parsed.code.as_str()) {
+                        matched.insert(parsed.code);
+                    } else if let Some(candidates) = by_base.get(parsed.code.as_str())
+                        && candidates.len() == 1
+                    {
+                        matched.insert(candidates[0].to_owned());
+                    }
+                }
+            }
+        }
+        matched
     }
 
     pub fn plan(
@@ -337,6 +446,26 @@ impl OrganizerEngine {
             .iter()
             .map(|n| collision_key(n))
             .collect();
+        let top_level_names: BTreeSet<&str> = if self.config.merge_existing_folders {
+            snapshot
+                .existing_target_names
+                .iter()
+                .map(|n| n.split_once('/').map_or(n.as_str(), |(show, _)| show))
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        let top_level_occupied: BTreeSet<String> =
+            top_level_names.iter().map(|n| collision_key(n)).collect();
+        let mut top_level_by_base: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for name in &top_level_names {
+            top_level_by_base
+                .entry(strip_year_suffix(name))
+                .or_default()
+                .push(*name);
+        }
+        let allow_standalone_subtitles =
+            self.config.append_folder.is_some() || self.config.merge_existing_folders;
         let mut items = Vec::new();
         for root in snapshot
             .entries
@@ -345,7 +474,7 @@ impl OrganizerEngine {
         {
             let standalone_subtitle = !root.is_dir
                 && !self.video(root)
-                && self.config.append_folder.is_some()
+                && allow_standalone_subtitles
                 && is_subtitle(&root.name)
                 && {
                     let sub_stem = stem(&root.name);
@@ -401,6 +530,8 @@ impl OrganizerEngine {
                 &mut item,
                 &mut traces,
                 &snapshot.naming_candidates,
+                &top_level_names,
+                &top_level_by_base,
             ) {
                 item.skip(status);
             }
@@ -415,6 +546,26 @@ impl OrganizerEngine {
                 {
                     item.skip(ItemStatus::SkipTargetExists);
                 }
+            } else if self.config.merge_existing_folders {
+                if item.status == ItemStatus::Ready
+                    && let Some(folder) = item.folder_name.as_deref()
+                {
+                    if top_level_occupied.contains(&collision_key(folder)) {
+                        let prefix = format!("{folder}/");
+                        let scoped: Vec<String> = snapshot
+                            .existing_target_names
+                            .iter()
+                            .filter_map(|n| n.strip_prefix(&prefix).map(str::to_owned))
+                            .collect();
+                        if !top_level_names.contains(folder)
+                            || !self.append_allowed_seasons(&item, folder, &scoped)
+                        {
+                            item.skip(ItemStatus::SkipTargetExists);
+                        }
+                    } else if item.files.iter().all(|f| f.subtitle) {
+                        item.skip(ItemStatus::SkipTargetExists);
+                    }
+                }
             } else if item.status == ItemStatus::Ready
                 && item
                     .folder_name
@@ -427,32 +578,54 @@ impl OrganizerEngine {
         }
         // Reserve all planned folders and source files before presenting any action.
         let mut folders: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-        let mut append_names: BTreeMap<(String, String), BTreeSet<usize>> = BTreeMap::new();
-        let mut append_video_stems: BTreeMap<(String, String), BTreeSet<usize>> = BTreeMap::new();
+        let mut folder_casings: BTreeMap<String, BTreeMap<String, Vec<usize>>> = BTreeMap::new();
+        let mut append_names: BTreeMap<(String, String, String), BTreeSet<usize>> = BTreeMap::new();
+        let mut append_video_stems: BTreeMap<(String, String, String), BTreeSet<usize>> =
+            BTreeMap::new();
         let mut files: BTreeMap<&str, BTreeSet<usize>> = BTreeMap::new();
         for (i, item) in items
             .iter()
             .enumerate()
             .filter(|(_, item)| item.status == ItemStatus::Ready)
         {
-            if self.config.append_folder.is_none() {
+            if self.config.append_folder.is_none() && !self.config.merge_existing_folders {
                 if let Some(name) = &item.folder_name {
                     folders.entry(collision_key(name)).or_default().insert(i);
                 }
             } else {
+                let folder_name = item.folder_name.as_deref().unwrap_or("");
+                let folder_key = collision_key(folder_name);
+                folder_casings
+                    .entry(folder_key.clone())
+                    .or_default()
+                    .entry(folder_name.to_owned())
+                    .or_default()
+                    .push(i);
                 for file in &item.files {
                     let dir = collision_key(&file.directories.join("/"));
                     append_names
-                        .entry((dir.clone(), collision_key(&file.source.name)))
+                        .entry((
+                            folder_key.clone(),
+                            dir.clone(),
+                            collision_key(&file.source.name),
+                        ))
                         .or_default()
                         .insert(i);
                     append_names
-                        .entry((dir.clone(), collision_key(&file.target_name)))
+                        .entry((
+                            folder_key.clone(),
+                            dir.clone(),
+                            collision_key(&file.target_name),
+                        ))
                         .or_default()
                         .insert(i);
                     if !file.subtitle {
                         append_video_stems
-                            .entry((dir, collision_key(stem(&file.target_name))))
+                            .entry((
+                                folder_key.clone(),
+                                dir,
+                                collision_key(stem(&file.target_name)),
+                            ))
                             .or_default()
                             .insert(i);
                     }
@@ -462,7 +635,7 @@ impl OrganizerEngine {
                 files.entry(&file.source.file_id).or_default().insert(i);
             }
         }
-        let conflicting: BTreeSet<_> = folders
+        let mut conflicting: BTreeSet<_> = folders
             .values()
             .chain(append_names.values())
             .chain(append_video_stems.values())
@@ -470,6 +643,11 @@ impl OrganizerEngine {
             .filter(|ids| ids.len() > 1)
             .flat_map(|ids| ids.iter().copied())
             .collect();
+        for casings in folder_casings.values() {
+            if casings.len() > 1 {
+                conflicting.extend(casings.values().flat_map(|ids| ids.iter().copied()));
+            }
+        }
         for i in conflicting {
             items[i].skip(ItemStatus::SkipPlanConflict);
         }
@@ -494,97 +672,17 @@ impl OrganizerEngine {
         existing: &[String],
         occupied: &BTreeSet<String>,
     ) -> bool {
+        if item.folder_name() != Some(folder) {
+            return false;
+        }
+        if self.config.layout == Some(FolderLayout::Seasons) {
+            return self.append_allowed_seasons(item, folder, existing);
+        }
         let video = |name: &str| {
             self.video_extensions
                 .iter()
                 .any(|ext| extension(name).eq_ignore_ascii_case(ext))
         };
-        if item.folder_name() != Some(folder) {
-            return false;
-        }
-        if self.config.layout == Some(FolderLayout::Seasons) {
-            let title_base = strip_year_suffix(folder);
-            let belongs_season = |season_dir: &str, name: &str| {
-                parse_season_episode(stem(name)).is_some_and(|(title, season)| {
-                    format!("Season {season}") == season_dir
-                        && (title == folder || title == title_base)
-                })
-            };
-            let mut existing_season_dirs = BTreeSet::new();
-            let mut top_level_non_season = BTreeSet::new();
-            let mut existing_season_entries = BTreeSet::new();
-            let mut existing_videos = BTreeSet::new();
-            for entry in existing {
-                if let Some((dir, child)) = entry.split_once('/') {
-                    if !super::config::is_season_dir(dir) {
-                        return false;
-                    }
-                    existing_season_dirs.insert(dir);
-                    let season_key = collision_key(dir);
-                    existing_season_entries.insert((season_key.clone(), collision_key(child)));
-                    if video(child)
-                        && (!belongs_season(dir, child)
-                            || !existing_videos.insert((season_key, collision_key(stem(child)))))
-                    {
-                        return false;
-                    }
-                } else if super::config::is_season_dir(entry) {
-                    existing_season_dirs.insert(entry.as_str());
-                } else {
-                    if video(entry) {
-                        return false;
-                    }
-                    top_level_non_season.insert(collision_key(entry));
-                }
-            }
-            if existing_videos.is_empty()
-                || existing_season_dirs
-                    .iter()
-                    .any(|dir| top_level_non_season.contains(&collision_key(dir)))
-            {
-                return false;
-            }
-            let mut valid_subtitle_videos = existing_videos.clone();
-            for file in item.files().iter().filter(|file| !file.is_subtitle()) {
-                if let [season] = file.directories() {
-                    valid_subtitle_videos.insert((
-                        collision_key(season),
-                        collision_key(stem(file.target_name())),
-                    ));
-                }
-            }
-            return item.files().iter().all(|file| {
-                let [season] = file.directories() else {
-                    return false;
-                };
-                if !super::config::is_season_dir(season) {
-                    return false;
-                }
-                let season_key = collision_key(season);
-                if !existing_season_dirs.contains(season.as_str())
-                    && top_level_non_season.contains(&season_key)
-                {
-                    return false;
-                }
-                let target = file.target_name();
-                if existing_season_entries
-                    .contains(&(season_key.clone(), collision_key(&file.source().name)))
-                    || existing_season_entries
-                        .contains(&(season_key.clone(), collision_key(target)))
-                {
-                    return false;
-                }
-                if file.is_subtitle() {
-                    let sub_stem = stem(target);
-                    let (base, _) = split_subtitle_lang(sub_stem);
-                    valid_subtitle_videos.contains(&(season_key.clone(), collision_key(sub_stem)))
-                        || valid_subtitle_videos.contains(&(season_key, collision_key(base)))
-                } else {
-                    belongs_season(season, target)
-                        && !existing_videos.contains(&(season_key, collision_key(stem(target))))
-                }
-            });
-        }
         let belongs = |name: &str| {
             stem(name) == folder
                 || stem(name)
@@ -620,6 +718,96 @@ impl OrganizerEngine {
             })
     }
 
+    fn append_allowed_seasons(&self, item: &PlanItem, folder: &str, existing: &[String]) -> bool {
+        if item.folder_name() != Some(folder) {
+            return false;
+        }
+        let video = |name: &str| {
+            self.video_extensions
+                .iter()
+                .any(|ext| extension(name).eq_ignore_ascii_case(ext))
+        };
+        let title_base = strip_year_suffix(folder);
+        let belongs_season = |season_dir: &str, name: &str| {
+            parse_season_episode(stem(name)).is_some_and(|(title, season)| {
+                format!("Season {season}") == season_dir && (title == folder || title == title_base)
+            })
+        };
+        let mut existing_season_dirs = BTreeSet::new();
+        let mut top_level_non_season = BTreeSet::new();
+        let mut existing_season_entries = BTreeSet::new();
+        let mut existing_videos = BTreeSet::new();
+        for entry in existing {
+            if let Some((dir, child)) = entry.split_once('/') {
+                if !super::config::is_season_dir(dir) {
+                    return false;
+                }
+                existing_season_dirs.insert(dir);
+                let season_key = collision_key(dir);
+                existing_season_entries.insert((season_key.clone(), collision_key(child)));
+                if video(child)
+                    && (!belongs_season(dir, child)
+                        || !existing_videos.insert((season_key, collision_key(stem(child)))))
+                {
+                    return false;
+                }
+            } else if super::config::is_season_dir(entry) {
+                existing_season_dirs.insert(entry.as_str());
+            } else {
+                if video(entry) {
+                    return false;
+                }
+                top_level_non_season.insert(collision_key(entry));
+            }
+        }
+        if existing_videos.is_empty()
+            || existing_season_dirs
+                .iter()
+                .any(|dir| top_level_non_season.contains(&collision_key(dir)))
+        {
+            return false;
+        }
+        let mut valid_subtitle_videos = existing_videos.clone();
+        for file in item.files().iter().filter(|file| !file.is_subtitle()) {
+            if let [season] = file.directories() {
+                valid_subtitle_videos.insert((
+                    collision_key(season),
+                    collision_key(stem(file.target_name())),
+                ));
+            }
+        }
+        item.files().iter().all(|file| {
+            let [season] = file.directories() else {
+                return false;
+            };
+            if !super::config::is_season_dir(season) {
+                return false;
+            }
+            let season_key = collision_key(season);
+            if !existing_season_dirs.contains(season.as_str())
+                && top_level_non_season.contains(&season_key)
+            {
+                return false;
+            }
+            let target = file.target_name();
+            if existing_season_entries
+                .contains(&(season_key.clone(), collision_key(&file.source().name)))
+                || existing_season_entries.contains(&(season_key.clone(), collision_key(target)))
+            {
+                return false;
+            }
+            if file.is_subtitle() {
+                let sub_stem = stem(target);
+                let (base, _) = split_subtitle_lang(sub_stem);
+                valid_subtitle_videos.contains(&(season_key.clone(), collision_key(sub_stem)))
+                    || valid_subtitle_videos.contains(&(season_key, collision_key(base)))
+            } else {
+                belongs_season(season, target)
+                    && !existing_videos.contains(&(season_key, collision_key(stem(target))))
+            }
+        })
+    }
+
     fn video(&self, entry: &InputEntry) -> bool {
         !entry.is_dir
             && self
@@ -636,6 +824,7 @@ impl OrganizerEngine {
                 .is_ok_and(|n| n >= self.config.min_video_bytes)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn evaluate(
         &self,
         root: &InputEntry,
@@ -643,6 +832,8 @@ impl OrganizerEngine {
         item: &mut PlanItem,
         traces: &mut TraceCollector,
         candidates: &[super::NamingCandidate],
+        top_level_names: &BTreeSet<&str>,
+        top_level_by_base: &BTreeMap<&str, Vec<&str>>,
     ) -> Result<(), ItemStatus> {
         let videos: Vec<_> = members
             .iter()
@@ -650,7 +841,14 @@ impl OrganizerEngine {
             .filter(|e| self.main_video(e))
             .collect();
         if videos.is_empty() {
-            return self.evaluate_standalone_subtitles(root, members, item, traces);
+            return self.evaluate_standalone_subtitles(
+                root,
+                members,
+                item,
+                traces,
+                top_level_names,
+                top_level_by_base,
+            );
         }
         let parent = if root.is_dir {
             Some(root.name.as_str())
@@ -838,11 +1036,12 @@ impl OrganizerEngine {
         members: &[&InputEntry],
         item: &mut PlanItem,
         traces: &mut TraceCollector,
+        top_level_names: &BTreeSet<&str>,
+        top_level_by_base: &BTreeMap<&str, Vec<&str>>,
     ) -> Result<(), ItemStatus> {
-        let Some(append_folder) = self.config.append_folder.as_deref() else {
-            return Err(ItemStatus::SkipUnmatched);
-        };
-        if members.iter().any(|e| self.video(e)) {
+        if (self.config.append_folder.is_none() && !self.config.merge_existing_folders)
+            || members.iter().any(|e| self.video(e))
+        {
             return Err(ItemStatus::SkipUnmatched);
         }
         let subtitles: Vec<_> = members
@@ -862,10 +1061,18 @@ impl OrganizerEngine {
         for sub in &subtitles {
             let (base, lang) = split_subtitle_lang(stem(&sub.name));
             let mut name = self.parse_stem(sub, base, parent, traces)?;
-            if self.config.layout == Some(FolderLayout::Seasons)
-                && name.code == strip_year_suffix(append_folder)
+            if let Some(append_folder) = self.config.append_folder.as_deref() {
+                if self.config.layout == Some(FolderLayout::Seasons)
+                    && name.code == strip_year_suffix(append_folder)
+                {
+                    name.code = append_folder.to_owned();
+                }
+            } else if self.config.merge_existing_folders
+                && !top_level_names.contains(name.code.as_str())
+                && let Some(matches) = top_level_by_base.get(name.code.as_str())
+                && matches.len() == 1
             {
-                name.code = append_folder.to_owned();
+                name.code = matches[0].to_owned();
             }
             if self
                 .config

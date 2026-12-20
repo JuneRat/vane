@@ -233,6 +233,22 @@ impl ExecutionReservation {
                 .count();
             let target_folders = if stored.plan.snapshot().config.append_folder.is_some() {
                 1
+            } else if stored.plan.snapshot().config.merge_existing_folders {
+                let selected: std::collections::HashSet<&str> = stored
+                    .journal
+                    .snapshot()
+                    .selected_item_ids
+                    .iter()
+                    .map(String::as_str)
+                    .collect();
+                stored
+                    .plan
+                    .items()
+                    .iter()
+                    .filter(|item| selected.contains(item.item_id()))
+                    .filter_map(|item| item.folder_name())
+                    .collect::<std::collections::HashSet<_>>()
+                    .len()
             } else {
                 created_folders
             };

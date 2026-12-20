@@ -63,6 +63,8 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
     const config = { ...d.config, ...patch };
     const executableCleanup = config.cleanup_mode === "KEEP" || config.cleanup_mode === "MOVE_TO_TRASH_DIR";
     if (config.layout === "PRESERVE" || !executableCleanup) config.append_folder = undefined;
+    if (config.layout !== "SEASONS" || !executableCleanup || config.append_folder) config.merge_existing_folders = false;
+    if (patch.merge_existing_folders) config.append_folder = undefined;
     if (!config.ai_fallback_enabled) {
       config.ai_provider_version = undefined;
       config.ai_allow_external = false;
@@ -133,8 +135,9 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
         )}
       </details>
       <h3 className="text-sm font-semibold text-ink">2 · 命名与入库</h3>
-      {draft.config.layout !== "PRESERVE" && (draft.config.cleanup_mode === "KEEP" || draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR") && draft.target_dir_path && <Switch label="追加到已选作品目录" description={draft.config.layout === "SEASONS" ? "请直接选择剧集主目录（如 Show (2024)）。新剧集与后到字幕会按 Season XX 追加到已有或新季目录，已有文件保持不动。" : "请直接选择含原版的作品文件夹。仅向该目录追加同一作品的新版本或后到字幕，已有文件保持不动。"} checked={!!draft.config.append_folder} onChange={(v) => changeConfig({ append_folder: v ? draft.target_dir_path.split("/").filter(Boolean).at(-1) : undefined })} />}
-      {draft.config.append_folder && <Field><span>试跑时模拟已有文件（每行一个，仅用于样本）</span><Textarea placeholder={draft.config.layout === "SEASONS" ? "Season 01/Show - S01E01.mkv" : "Film (2024).mkv"} value={existing} onChange={e => setExisting(e.target.value)} /></Field>}
+      {draft.config.layout === "SEASONS" && !draft.config.append_folder && (draft.config.cleanup_mode === "KEEP" || draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR") && <Switch label="同名剧集自动追加到已有目录" description="选择整个剧集库（如 /Series）作为归档目标时，新剧自动建目录，已有连载剧的新剧集、新季目录与后到字幕会安全追加到对应剧集目录，不覆盖已有文件。" checked={!!draft.config.merge_existing_folders} onChange={(v) => changeConfig({ merge_existing_folders: v })} />}
+      {draft.config.layout !== "PRESERVE" && !draft.config.merge_existing_folders && (draft.config.cleanup_mode === "KEEP" || draft.config.cleanup_mode === "MOVE_TO_TRASH_DIR") && draft.target_dir_path && <Switch label="追加到已选作品目录" description={draft.config.layout === "SEASONS" ? "请直接选择剧集主目录（如 Show (2024)）。新剧集与后到字幕会按 Season XX 追加到已有或新季目录，已有文件保持不动。" : "请直接选择含原版的作品文件夹。仅向该目录追加同一作品的新版本或后到字幕，已有文件保持不动。"} checked={!!draft.config.append_folder} onChange={(v) => changeConfig({ append_folder: v ? draft.target_dir_path.split("/").filter(Boolean).at(-1) : undefined })} />}
+      {(draft.config.append_folder || draft.config.merge_existing_folders) && <Field><span>试跑时模拟已有文件（每行一个，仅用于样本）</span><Textarea placeholder={draft.config.merge_existing_folders ? "Show (2024)/Season 01/Show - S01E01.mkv" : draft.config.layout === "SEASONS" ? "Season 01/Show - S01E01.mkv" : "Film (2024).mkv"} value={existing} onChange={e => setExisting(e.target.value)} /></Field>}
       <div className="grid gap-2 sm:grid-cols-2">
         {([["电影多版本", movie, "Film (2024)/Film (2024).mkv"], ["剧集 / 动漫", series, "Show (2024)/Season 01/Show - S01E02.mkv"]] as const).map(([label, preset, example]) => {
           const active = draft.config.layout === ("layout" in preset ? preset.layout : undefined)
@@ -198,7 +201,7 @@ export function OrganizerEditor({ rule, accounts, call, save, onClose }: { rule?
       <Switch label="整理完成后触发同步" description="归档成功后，通知匹配目标目录的同步任务入库" checked={draft.auto_trigger_sync} onChange={(v) => setDraft({ ...draft, auto_trigger_sync: v })} />
       <details>
         <summary className="cursor-pointer text-sm font-medium text-ink">用样本测试整理规则</summary>
-        <RulePreview title="样本即时试跑" description="每行输入相对路径，可追加 |字节数；目录以 / 结尾。试跑仅使用当前草稿，不请求网盘。" busy={preview.busy} error={preview.error} run={() => void preview.run(() => ({ config: draft.config, existing_target_names: draft.config.append_folder ? existing.split("\n").map(s => s.trim()).filter(Boolean) : undefined, entries: organizerSamples(sample, draft.config.min_video_bytes) }))}>
+        <RulePreview title="样本即时试跑" description="每行输入相对路径，可追加 |字节数；目录以 / 结尾。试跑仅使用当前草稿，不请求网盘。" busy={preview.busy} error={preview.error} run={() => void preview.run(() => ({ config: draft.config, existing_target_names: (draft.config.append_folder || draft.config.merge_existing_folders) ? existing.split("\n").map(s => s.trim()).filter(Boolean) : undefined, entries: organizerSamples(sample, draft.config.min_video_bytes) }))}>
         <Field><span>样本文件列表</span><Textarea className="font-mono" value={sample} onChange={(e) => setSample(e.target.value)} /></Field>
         {preview.result && <OrganizerPlanView key={preview.result.plan_hash} plan={preview.result} />}
         </RulePreview>

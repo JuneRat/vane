@@ -240,6 +240,7 @@ fn commands(
     let append = plan.snapshot().config.append_folder.is_some();
     let seasons_append =
         append && plan.snapshot().config.layout == Some(super::FolderLayout::Seasons);
+    let merge_existing = plan.snapshot().config.merge_existing_folders;
     let existing_seasons: BTreeSet<&str> = if seasons_append {
         plan.snapshot()
             .existing_target_names
@@ -252,7 +253,31 @@ fn commands(
     } else {
         BTreeSet::new()
     };
+    let existing_shows: BTreeSet<&str> = if merge_existing {
+        plan.snapshot()
+            .existing_target_names
+            .iter()
+            .map(|name| name.split_once('/').map_or(name.as_str(), |(show, _)| show))
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+    let existing_show_seasons: BTreeSet<(&str, &str)> = if merge_existing {
+        plan.snapshot()
+            .existing_target_names
+            .iter()
+            .filter_map(|name| {
+                let (show, rest) = name.split_once('/')?;
+                let season = rest.split_once('/').map_or(rest, |(s, _)| s);
+                super::config::is_season_dir(season).then_some((show, season))
+            })
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     let mut append_seasons: BTreeMap<String, usize> = BTreeMap::new();
+    let mut created_shows: BTreeMap<String, usize> = BTreeMap::new();
+    let mut created_show_seasons: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut used_trash = BTreeSet::new();
     let mut result = Vec::new();
     for id in selected {
@@ -270,8 +295,46 @@ fn commands(
         let folder = item
             .folder_name()
             .ok_or_else(|| invalid("missing directory name"))?;
+        enum ShowDest {
+            Created(usize),
+            Existing(String),
+        }
+        let merge_show = if merge_existing {
+            if existing_shows.contains(folder) {
+                let show_id = if let Some(world) = baseline {
+                    let mut matches = world.iter().filter(|(_, fact)| {
+                        fact.parent_id == binding.target_dir_id
+                            && fact.is_dir
+                            && fact.name == folder
+                    });
+                    let Some((id, _)) = matches.next() else {
+                        return Err(invalid("existing show directory missing from baseline"));
+                    };
+                    if matches.next().is_some() {
+                        return Err(invalid("duplicate show directory in baseline"));
+                    }
+                    id.clone()
+                } else {
+                    folder.to_owned()
+                };
+                Some(ShowDest::Existing(show_id))
+            } else {
+                let step = *created_shows.entry(folder.to_owned()).or_insert_with(|| {
+                    let index = result.len();
+                    result.push(ExecutionCommand::CreateDirectory {
+                        parent_id: binding.target_dir_id.clone(),
+                        parent_step: None,
+                        name: folder.into(),
+                    });
+                    index
+                });
+                Some(ShowDest::Created(step))
+            }
+        } else {
+            None
+        };
         let directory_step = result.len();
-        if !append {
+        if !append && !merge_existing {
             result.push(ExecutionCommand::CreateDirectory {
                 parent_id: binding.target_dir_id.clone(),
                 parent_step: None,
@@ -281,7 +344,64 @@ fn commands(
         let mut children = BTreeMap::new();
         let mut destinations = Vec::new();
         for file in item.files() {
-            let destination = if !append {
+            let destination = if let Some(show_dest) = &merge_show {
+                let [season] = file.directories() else {
+                    return Err(invalid("seasonal merge requires a Season XX subdirectory"));
+                };
+                if !super::config::is_season_dir(season) {
+                    return Err(invalid("seasonal merge requires a Season XX subdirectory"));
+                }
+                match show_dest {
+                    ShowDest::Existing(show_id)
+                        if existing_show_seasons.contains(&(folder, season.as_str())) =>
+                    {
+                        if let Some(world) = baseline {
+                            let mut matches = world.iter().filter(|(_, fact)| {
+                                fact.parent_id == *show_id && fact.is_dir && fact.name == *season
+                            });
+                            let Some((season_id, _)) = matches.next() else {
+                                return Err(invalid(
+                                    "existing season directory missing from baseline",
+                                ));
+                            };
+                            if matches.next().is_some() {
+                                return Err(invalid("duplicate season directory in baseline"));
+                            }
+                            Destination::Existing(season_id.clone())
+                        } else {
+                            Destination::Existing(format!("{folder}/{season}"))
+                        }
+                    }
+                    ShowDest::Existing(show_id) => {
+                        let step = *created_show_seasons
+                            .entry((folder.to_owned(), season.clone()))
+                            .or_insert_with(|| {
+                                let index = result.len();
+                                result.push(ExecutionCommand::CreateDirectory {
+                                    parent_id: show_id.clone(),
+                                    parent_step: None,
+                                    name: season.clone(),
+                                });
+                                index
+                            });
+                        Destination::Step(step)
+                    }
+                    ShowDest::Created(show_step) => {
+                        let step = *created_show_seasons
+                            .entry((folder.to_owned(), season.clone()))
+                            .or_insert_with(|| {
+                                let index = result.len();
+                                result.push(ExecutionCommand::CreateDirectory {
+                                    parent_id: binding.target_dir_id.clone(),
+                                    parent_step: Some(*show_step),
+                                    name: season.clone(),
+                                });
+                                index
+                            });
+                        Destination::Step(step)
+                    }
+                }
+            } else if !append {
                 let mut step = directory_step;
                 for component in file.directories() {
                     step = *children.entry((step, component)).or_insert_with(|| {
@@ -575,7 +695,30 @@ impl ExecutionJournal {
             .flatten();
         let seasons_append = plan.snapshot().config.append_folder.is_some()
             && plan.snapshot().config.layout == Some(super::FolderLayout::Seasons);
+        let merge_existing = plan.snapshot().config.merge_existing_folders;
+        let inspected_shows: BTreeSet<&str> = if merge_existing {
+            plan.snapshot()
+                .existing_target_names
+                .iter()
+                .filter_map(|n| n.split_once('/').map(|(show, _)| show))
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        let mut baseline_shows: BTreeMap<&str, &str> = BTreeMap::new();
+        if merge_existing {
+            for (id, fact) in &snapshot.baseline {
+                if !sources.contains_key(id)
+                    && fact.parent_id == binding.target_dir_id
+                    && fact.is_dir
+                    && inspected_shows.contains(fact.name.as_str())
+                {
+                    baseline_shows.insert(id.as_str(), fact.name.as_str());
+                }
+            }
+        }
         let mut baseline_seasons: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut baseline_merge_seasons: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
         if seasons_append {
             for (id, fact) in &snapshot.baseline {
                 if !sources.contains_key(id)
@@ -584,6 +727,16 @@ impl ExecutionJournal {
                     && super::config::is_season_dir(&fact.name)
                 {
                     baseline_seasons.insert(id.as_str(), fact.name.as_str());
+                }
+            }
+        } else if merge_existing {
+            for (id, fact) in &snapshot.baseline {
+                if !sources.contains_key(id)
+                    && fact.is_dir
+                    && super::config::is_season_dir(&fact.name)
+                    && let Some(&show_name) = baseline_shows.get(fact.parent_id.as_str())
+                {
+                    baseline_merge_seasons.insert(id.as_str(), (show_name, fact.name.as_str()));
                 }
             }
         }
@@ -600,7 +753,13 @@ impl ExecutionJournal {
             }
             if !sources.contains_key(id) {
                 if fact.parent_id == binding.target_dir_id {
-                    if seasons_append {
+                    if merge_existing {
+                        if inspected_shows.contains(fact.name.as_str()) && !fact.is_dir {
+                            return Err(invalid(
+                                "matched show entry under library root must be a directory",
+                            ));
+                        }
+                    } else if seasons_append {
                         if fact.is_dir {
                             if !super::config::is_season_dir(&fact.name) {
                                 return Err(invalid(
@@ -620,6 +779,28 @@ impl ExecutionJournal {
                         ));
                     }
                     targets.push(fact.name.clone());
+                } else if let Some(&show_name) = baseline_shows.get(fact.parent_id.as_str()) {
+                    if fact.is_dir {
+                        if !super::config::is_season_dir(&fact.name) {
+                            return Err(invalid(
+                                "seasonal merge allows only Season XX directories under matched show",
+                            ));
+                        }
+                    } else if fact.sha1.is_none() || super::config::is_season_dir(&fact.name) {
+                        return Err(invalid(
+                            "seasonal merge requires identified files and canonical Season XX directories",
+                        ));
+                    }
+                    targets.push(format!("{show_name}/{}", fact.name));
+                } else if let Some(&(show_name, season_name)) =
+                    baseline_merge_seasons.get(fact.parent_id.as_str())
+                {
+                    if fact.is_dir || fact.sha1.is_none() {
+                        return Err(invalid(
+                            "seasonal merge requires identified files inside Season XX directories",
+                        ));
+                    }
+                    targets.push(format!("{show_name}/{season_name}/{}", fact.name));
                 } else if let Some(season_name) = baseline_seasons.get(fact.parent_id.as_str()) {
                     if fact.is_dir || fact.sha1.is_none() {
                         return Err(invalid(

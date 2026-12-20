@@ -127,40 +127,72 @@ impl<R: DirectoryReader> CompleteScan<R> {
         self.preview_for_rule(source, target, trash, false).await
     }
 
-    /// Observe destination (including `Season XX` children when `seasons_append` is enabled),
-    /// optional trash root, and inbox under one shared work budget.
-    pub async fn preview_for_rule(
+    /// Observe destination (selectively inspecting matched show directories when
+    /// `merge_existing_folders` is enabled), optional trash root, and inbox under one work budget.
+    pub async fn preview_for_engine(
         &mut self,
         source: &FileId,
         target: &FileId,
         trash: Option<&FileId>,
-        seasons_append: bool,
+        engine: &crate::OrganizerEngine,
     ) -> Result<(Vec<InputEntry>, Vec<String>, Vec<String>), ObservationError<R::Error>> {
-        // The same work budget covers destination/trash collision detection and inbox traversal.
+        if !engine.config().merge_existing_folders {
+            let seasons_append = engine.config().append_folder.is_some()
+                && engine.config().layout == Some(crate::FolderLayout::Seasons);
+            return self
+                .preview_for_rule(source, target, trash, seasons_append)
+                .await;
+        }
         let target_entries = self.list(target).await?;
+        let trash_names = match trash {
+            Some(id) => self.list(id).await?.into_iter().map(|e| e.name).collect(),
+            None => Vec::new(),
+        };
+        let inputs = self.list_inbox(source, target, trash).await?;
+        let target_dir_names: Vec<String> = target_entries
+            .iter()
+            .filter(|e| e.is_dir)
+            .map(|e| e.name.clone())
+            .collect();
+        let matched = engine.candidate_existing_folders(&inputs, &target_dir_names);
         let mut target_names = Vec::with_capacity(target_entries.len());
         for entry in target_entries {
-            let name = entry.name;
-            if seasons_append && entry.is_dir && crate::config::is_season_dir(&name) {
-                let children = self.list(&entry.file_id).await?;
-                target_names.push(name.clone());
-                for child in children {
+            let show_name = entry.name;
+            target_names.push(show_name.clone());
+            if entry.is_dir && matched.contains(&show_name) {
+                for child in self.list(&entry.file_id).await? {
                     if child.file_id == *source
                         || child.file_id == *target
                         || trash.is_some_and(|t| child.file_id == *t)
                     {
                         return Err(ObservationError::Incomplete);
                     }
-                    target_names.push(format!("{name}/{}", child.name));
+                    let child_name = child.name;
+                    target_names.push(format!("{show_name}/{child_name}"));
+                    if child.is_dir && crate::config::is_season_dir(&child_name) {
+                        for grandchild in self.list(&child.file_id).await? {
+                            if grandchild.file_id == *source
+                                || grandchild.file_id == *target
+                                || trash.is_some_and(|t| grandchild.file_id == *t)
+                            {
+                                return Err(ObservationError::Incomplete);
+                            }
+                            target_names
+                                .push(format!("{show_name}/{child_name}/{}", grandchild.name));
+                        }
+                    }
                 }
-            } else {
-                target_names.push(name);
             }
         }
-        let trash_names = match trash {
-            Some(id) => self.list(id).await?.into_iter().map(|e| e.name).collect(),
-            None => Vec::new(),
-        };
+        Ok((inputs, target_names, trash_names))
+    }
+
+    async fn list_inbox(
+        &mut self,
+        source: &FileId,
+        target: &FileId,
+        trash: Option<&FileId>,
+    ) -> Result<Vec<InputEntry>, ObservationError<R::Error>> {
         let mut queue = VecDeque::from([(source.clone(), String::new(), 0usize)]);
         let mut inputs = Vec::new();
         while let Some((id, path, depth)) = queue.pop_front() {
@@ -198,6 +230,44 @@ impl<R: DirectoryReader> CompleteScan<R> {
                 });
             }
         }
+        Ok(inputs)
+    }
+
+    /// Observe destination (including `Season XX` children when `seasons_append` is enabled),
+    /// optional trash root, and inbox under one shared work budget.
+    pub async fn preview_for_rule(
+        &mut self,
+        source: &FileId,
+        target: &FileId,
+        trash: Option<&FileId>,
+        seasons_append: bool,
+    ) -> Result<(Vec<InputEntry>, Vec<String>, Vec<String>), ObservationError<R::Error>> {
+        // The same work budget covers destination/trash collision detection and inbox traversal.
+        let target_entries = self.list(target).await?;
+        let mut target_names = Vec::with_capacity(target_entries.len());
+        for entry in target_entries {
+            let name = entry.name;
+            if seasons_append && entry.is_dir && crate::config::is_season_dir(&name) {
+                let children = self.list(&entry.file_id).await?;
+                target_names.push(name.clone());
+                for child in children {
+                    if child.file_id == *source
+                        || child.file_id == *target
+                        || trash.is_some_and(|t| child.file_id == *t)
+                    {
+                        return Err(ObservationError::Incomplete);
+                    }
+                    target_names.push(format!("{name}/{}", child.name));
+                }
+            } else {
+                target_names.push(name);
+            }
+        }
+        let trash_names = match trash {
+            Some(id) => self.list(id).await?.into_iter().map(|e| e.name).collect(),
+            None => Vec::new(),
+        };
+        let inputs = self.list_inbox(source, target, trash).await?;
         Ok((inputs, target_names, trash_names))
     }
 
@@ -253,17 +323,34 @@ impl<R: DirectoryReader> CompleteScan<R> {
                     .filter_map(|s| s.created_id.as_deref())
             })
             .collect();
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum WorldScope {
+            Recursive,
+            TargetRoot,
+            MatchedShow,
+            LeafOnly,
+        }
         let seasons_append = plan.snapshot().config.append_folder.is_some()
             && plan.snapshot().config.layout == Some(crate::FolderLayout::Seasons);
+        let merge_existing = plan.snapshot().config.merge_existing_folders;
+        let inspected_shows: BTreeSet<&str> = if merge_existing {
+            plan.snapshot()
+                .existing_target_names
+                .iter()
+                .filter_map(|name| name.split_once('/').map(|(show, _)| show))
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         let mut queue = VecDeque::from([
-            (b.source_dir_id.clone(), false),
-            (b.target_dir_id.clone(), true),
+            (b.source_dir_id.clone(), WorldScope::Recursive),
+            (b.target_dir_id.clone(), WorldScope::TargetRoot),
         ]);
         if let Some(trash) = trash_root {
-            queue.push_back((trash.to_owned(), true));
+            queue.push_back((trash.to_owned(), WorldScope::LeafOnly));
         }
         let mut actual = ExecutionWorld::new();
-        while let Some((parent, top_level_only)) = queue.pop_front() {
+        while let Some((parent, scope)) = queue.pop_front() {
             let id = FileId::new(&parent).map_err(|_| ObservationWorldError::BindingChanged)?;
             let rows = self.list(&id).await?;
             for entry in rows {
@@ -272,29 +359,54 @@ impl<R: DirectoryReader> CompleteScan<R> {
                 {
                     return Err(ObservationError::Incomplete.into());
                 }
-                let existing_season = seasons_append
-                    && parent == b.target_dir_id
-                    && f.is_dir
-                    && crate::config::is_season_dir(&f.name);
-                if f.is_dir
-                    && (!top_level_only
-                        || inbox_dirs.contains(id.as_str())
-                        || owned_dirs.contains(id.as_str())
-                        || existing_season)
-                {
-                    if journal.is_none() && existing_season {
-                        if !f.valid() {
-                            return Err(OrganizerError::ExecutionFactsChanged.into());
+                if f.is_dir {
+                    let next = match scope {
+                        WorldScope::Recursive => Some((WorldScope::Recursive, false)),
+                        WorldScope::TargetRoot => {
+                            if merge_existing && inspected_shows.contains(f.name.as_str()) {
+                                Some((WorldScope::MatchedShow, true))
+                            } else if seasons_append && crate::config::is_season_dir(&f.name) {
+                                Some((WorldScope::LeafOnly, true))
+                            } else if inbox_dirs.contains(id.as_str())
+                                || owned_dirs.contains(id.as_str())
+                            {
+                                Some((WorldScope::Recursive, false))
+                            } else {
+                                None
+                            }
                         }
-                    } else {
-                        let known = expected
-                            .get(&id)
-                            .ok_or(OrganizerError::ExecutionFactsChanged)?;
-                        if !(known.is_dir && f.valid() && known.matches(&f, false)) {
-                            return Err(OrganizerError::ExecutionFactsChanged.into());
+                        WorldScope::MatchedShow => {
+                            if owned_dirs.contains(id.as_str()) {
+                                Some((WorldScope::LeafOnly, false))
+                            } else if crate::config::is_season_dir(&f.name) {
+                                Some((WorldScope::LeafOnly, true))
+                            } else {
+                                None
+                            }
                         }
+                        WorldScope::LeafOnly => {
+                            if inbox_dirs.contains(id.as_str()) {
+                                Some((WorldScope::Recursive, false))
+                            } else {
+                                None
+                            }
+                        }
+                    };
+                    if let Some((next_scope, baseline_discovered)) = next {
+                        if journal.is_none() && baseline_discovered {
+                            if !f.valid() {
+                                return Err(OrganizerError::ExecutionFactsChanged.into());
+                            }
+                        } else {
+                            let known = expected
+                                .get(&id)
+                                .ok_or(OrganizerError::ExecutionFactsChanged)?;
+                            if !(known.is_dir && f.valid() && known.matches(&f, false)) {
+                                return Err(OrganizerError::ExecutionFactsChanged.into());
+                            }
+                        }
+                        queue.push_back((id.clone(), next_scope));
                     }
-                    queue.push_back((id.clone(), existing_season));
                 }
                 if actual.insert(id, f).is_some() {
                     return Err(ObservationError::Incomplete.into());
@@ -1001,6 +1113,130 @@ mod tests {
             ("21", 0, page(vec![s01e01], 1, None)),
         ]));
         let baseline = baseline_scan.world(&plan, None, false).await.unwrap();
+        let journal = ExecutionJournal::new(
+            uuid::Uuid::now_v7().to_string(),
+            uuid::Uuid::now_v7().to_string(),
+            &plan,
+            vec![plan.items()[0].item_id().to_owned()],
+            baseline.clone(),
+        )
+        .unwrap();
+        assert!(journal.check_before(&baseline).is_ok());
+    }
+
+    #[tokio::test]
+    async fn preview_for_engine_selectively_inspects_only_matched_shows_and_skips_unrelated_library_dirs()
+     {
+        let mut s01e01 = entry("32", "31", "ShowA - S01E01.mkv", false);
+        s01e01.sha1 = Some(vane_core::ids::Sha1Hex::new(&"e".repeat(40)).unwrap());
+        let mut ep2 = entry("40", "10", "ShowA.2024.S01E02.1080p.mkv", false);
+        ep2.sha1 = Some(vane_core::ids::Sha1Hex::new(&"a".repeat(40)).unwrap());
+        let mut config: crate::OrganizerRuleConfig =
+            serde_json::from_str(include_str!("../../../web/src/pages/storage/series.json"))
+                .unwrap();
+        config.merge_existing_folders = true;
+        let engine = crate::OrganizerEngine::new(config).unwrap();
+
+        let mut scan = CompleteScan::new(reader(vec![
+            (
+                "20",
+                0,
+                page(
+                    vec![
+                        entry("29", "20", "UnrelatedShow (2020)", true),
+                        entry("30", "20", "ShowA (2024)", true),
+                    ],
+                    2,
+                    None,
+                ),
+            ),
+            ("10", 0, page(vec![ep2.clone()], 1, None)),
+            (
+                "30",
+                0,
+                page(vec![entry("31", "30", "Season 01", true)], 1, None),
+            ),
+            ("31", 0, page(vec![s01e01.clone()], 1, None)),
+            (
+                "29",
+                0,
+                page(vec![entry("99", "29", "never.mkv", false)], 1, None),
+            ),
+        ]));
+        let (inputs, target_names, _) = scan
+            .preview_for_engine(
+                &FileId::new("10").unwrap(),
+                &FileId::new("20").unwrap(),
+                None,
+                &engine,
+            )
+            .await
+            .unwrap();
+        assert!(
+            scan.reader
+                .0
+                .lock()
+                .unwrap()
+                .contains_key(&("29".into(), 0))
+        );
+        assert_eq!(
+            target_names,
+            [
+                "UnrelatedShow (2020)",
+                "ShowA (2024)",
+                "ShowA (2024)/Season 01",
+                "ShowA (2024)/Season 01/ShowA - S01E01.mkv",
+            ]
+        );
+        let plan = engine
+            .plan(
+                inputs,
+                target_names,
+                Some(crate::PlanBinding {
+                    rule_id: uuid::Uuid::now_v7().to_string(),
+                    rule_hash: "a".repeat(64),
+                    account_id: uuid::Uuid::now_v7().to_string(),
+                    source_dir_id: "10".into(),
+                    target_dir_id: "20".into(),
+                    trash_dir_id: None,
+                }),
+            )
+            .unwrap();
+        let mut baseline_scan = CompleteScan::new(reader(vec![
+            ("10", 0, page(vec![ep2], 1, None)),
+            (
+                "20",
+                0,
+                page(
+                    vec![
+                        entry("29", "20", "UnrelatedShow (2020)", true),
+                        entry("30", "20", "ShowA (2024)", true),
+                    ],
+                    2,
+                    None,
+                ),
+            ),
+            (
+                "30",
+                0,
+                page(vec![entry("31", "30", "Season 01", true)], 1, None),
+            ),
+            ("31", 0, page(vec![s01e01], 1, None)),
+            (
+                "29",
+                0,
+                page(vec![entry("99", "29", "never.mkv", false)], 1, None),
+            ),
+        ]));
+        let baseline = baseline_scan.world(&plan, None, false).await.unwrap();
+        assert!(
+            baseline_scan
+                .reader
+                .0
+                .lock()
+                .unwrap()
+                .contains_key(&("29".into(), 0))
+        );
         let journal = ExecutionJournal::new(
             uuid::Uuid::now_v7().to_string(),
             uuid::Uuid::now_v7().to_string(),

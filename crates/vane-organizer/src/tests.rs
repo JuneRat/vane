@@ -1141,3 +1141,86 @@ fn seasonal_append_and_late_subtitles_match_existing_videos_and_reject_orphans()
         ItemStatus::SkipTargetExists
     );
 }
+
+#[test]
+fn merge_existing_folders_handles_existing_shows_new_shows_and_late_subtitles_in_one_library() {
+    let mut series: OrganizerRuleConfig =
+        serde_json::from_str(include_str!("../../../web/src/pages/storage/series.json")).unwrap();
+    series.merge_existing_folders = true;
+    let engine = OrganizerEngine::new(series).unwrap();
+    let existing = vec![
+        "OtherShow (2020)".into(),
+        "Remake (2000)".into(),
+        "Remake (2000)/Season 01".into(),
+        "Remake (2000)/Season 01/Remake - S01E01.mkv".into(),
+        "Remake (2024)".into(),
+        "Remake (2024)/Season 01".into(),
+        "Remake (2024)/Season 01/Remake - S01E01.mkv".into(),
+        "ShowA (2024)".into(),
+        "ShowA (2024)/tvshow.nfo".into(),
+        "ShowA (2024)/Season 01".into(),
+        "ShowA (2024)/Season 01/ShowA - S01E01.mkv".into(),
+    ];
+    let p = engine
+        .plan(
+            entries(&[
+                ("ShowA.2024.S01E02.1080p.mkv", BIG),
+                ("ShowA.2024.S02E01.1080p.mkv", BIG),
+                ("ShowA - S01E01.zh.ass", 100),
+                ("ShowA.2024.S01E09.zh.srt", 100),
+                ("ShowB.2025.S01E01.1080p.mkv", BIG),
+                ("ShowB.2025.S01E02.1080p.mkv", BIG),
+                ("Ghost.2025.S01E01.zh.srt", 100),
+                ("Remake - S01E01.zh.ass", 100),
+            ]),
+            existing,
+            None,
+        )
+        .unwrap();
+    let by_name: std::collections::BTreeMap<_, _> = p
+        .items()
+        .iter()
+        .map(|i| (i.source().source_name.as_str(), i))
+        .collect();
+    assert_eq!(
+        by_name["ShowA.2024.S01E02.1080p.mkv"].status(),
+        ItemStatus::Ready
+    );
+    assert_eq!(
+        by_name["ShowA.2024.S01E02.1080p.mkv"].files()[0].directories(),
+        ["Season 01"]
+    );
+    assert_eq!(
+        by_name["ShowA.2024.S02E01.1080p.mkv"].status(),
+        ItemStatus::Ready
+    );
+    assert_eq!(
+        by_name["ShowA.2024.S02E01.1080p.mkv"].files()[0].directories(),
+        ["Season 02"]
+    );
+    assert_eq!(by_name["ShowA - S01E01.zh.ass"].status(), ItemStatus::Ready);
+    assert_eq!(
+        by_name["ShowA - S01E01.zh.ass"].folder_name(),
+        Some("ShowA (2024)")
+    );
+    assert_eq!(
+        by_name["ShowB.2025.S01E01.1080p.mkv"].status(),
+        ItemStatus::Ready
+    );
+    assert_eq!(
+        by_name["ShowB.2025.S01E02.1080p.mkv"].status(),
+        ItemStatus::Ready
+    );
+    assert_eq!(
+        by_name["ShowA.2024.S01E09.zh.srt"].status(),
+        ItemStatus::SkipTargetExists
+    );
+    assert_eq!(
+        by_name["Ghost.2025.S01E01.zh.srt"].status(),
+        ItemStatus::SkipTargetExists
+    );
+    assert_eq!(
+        by_name["Remake - S01E01.zh.ass"].status(),
+        ItemStatus::SkipTargetExists
+    );
+}

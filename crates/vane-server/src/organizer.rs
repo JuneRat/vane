@@ -54,7 +54,7 @@ pub(crate) async fn scan(
     source: &FileId,
     target: &FileId,
     trash: Option<&FileId>,
-    seasons_append: bool,
+    engine: &vane_organizer::OrganizerEngine,
 ) -> Result<(Vec<InputEntry>, Vec<String>, Vec<String>), ScanError> {
     if info.status() != AccountStatus::Active {
         return Err(ScanError::Upstream(OrchestrationError::AccountUnavailable(
@@ -62,7 +62,7 @@ pub(crate) async fn scan(
         )));
     }
     vane_organizer::CompleteScan::new(reader(app, info)?)
-        .preview_for_rule(source, target, trash, seasons_append)
+        .preview_for_engine(source, target, trash, engine)
         .await
 }
 

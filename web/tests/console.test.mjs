@@ -3967,3 +3967,127 @@ test("organizer editor enables append_folder for SEASONS layout and forwards exi
   assert.equal(savedPayloads[0].config.layout, "SEASONS");
   assert.equal(savedPayloads[0].config.append_folder, "Show (2024)");
 });
+
+test("single zero-config server saves in strict setup wizard without CIDR or explicit port", async t => {
+  const writes = [];
+  const page = await consolePage(t, {
+    extra: {
+      "/api/v1/settings/nas": { ip: "192.168.1.20", base: "http://192.168.1.20:20001", strict: true, proxy_port: 10032 },
+      "/api/v1/media-servers": [],
+    },
+    handle(req) {
+      const path = new URL(req.url()).pathname;
+      if (path === "/api/v1/media-servers/test" && req.method() === "POST") {
+        return { json: [{ id: "lib-1", name: "Movies" }] };
+      }
+      if (path === "/api/v1/media-servers" && req.method() === "POST") {
+        const body = req.postDataJSON();
+        writes.push(body);
+        return { status: 201, json: { id: "srv-new", ...body } };
+      }
+    },
+  });
+  await go(page, "media/servers/new?from=setup");
+  await page.getByLabel("服务器名称").fill("家庭 Emby");
+  await page.getByLabel("上游地址").fill("http://192.168.1.20:8096");
+  await page.getByLabel("API Key").fill("secret-key");
+  await page.getByRole("button", { name: "保存服务器" }).first().click();
+  await page.waitForFunction(() => location.hash.startsWith("#/overview"));
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].listen_port, 10032);
+  assert.equal(writes[0].resolver_host, null);
+  assert.deepEqual(writes[0].resolver_allow_cidrs, []);
+});
+
+test("NAS setup step returns to overview after saving and hides STRM migration when zero managed videos exist", async t => {
+  let saved = false;
+  const page = await consolePage(t, {
+    handle(req) {
+      if (new URL(req.url()).pathname === "/api/v1/settings/nas") {
+        if (req.method() === "PUT") {
+          saved = true;
+          return { json: { ip: "192.168.1.20", resolver_port: 20001, managed_videos: 0, version: "v1", base: "http://192.168.1.20:20001", strict: true, proxy_port: 10032 } };
+        }
+        return { json: saved
+          ? { ip: "192.168.1.20", resolver_port: 20001, managed_videos: 0, version: "v1", base: "http://192.168.1.20:20001", strict: true, proxy_port: 10032 }
+          : { ip: null, resolver_port: 20001, managed_videos: 0, version: null, base: "http://vane:20001", strict: true, proxy_port: 10032 } };
+      }
+    },
+  });
+  await go(page, "settings/nas?from=setup");
+  await page.getByLabel("NAS IP").fill("192.168.1.20");
+  assert.equal(await page.getByText("受管 STRM 地址迁移").count(), 0);
+  await page.getByRole("button", { name: "保存 NAS 地址" }).click();
+  await page.waitForFunction(() => location.hash.startsWith("#/overview"));
+});
+
+test("output directory picker creates a new subdirectory under /media and enters it for selection", async t => {
+  const dirs = [];
+  const created = [];
+  const page = await consolePage(t, {
+    handle(req) {
+      const url = new URL(req.url());
+      if (url.pathname === "/api/v1/output-directories" && req.method() === "GET") {
+        const p = url.searchParams.get("path") || "";
+        return { json: { directories: p === "" ? dirs : [], truncated: false } };
+      }
+      if (url.pathname === "/api/v1/output-directories" && req.method() === "POST") {
+        const body = req.postDataJSON();
+        created.push(body);
+        dirs.push(body.name);
+        return { status: 201, json: { path: body.name, absolute_path: `/media/${body.name}` } };
+      }
+    },
+  });
+  await go(page, "tasks/new");
+  await page.getByRole("button", { name: "浏览本地目录" }).click();
+  await page.getByLabel("新建子目录名称").fill("Movies");
+  await page.getByRole("button", { name: "新建子目录" }).click();
+  const pick = page.getByRole("button", { name: "选用当前目录" });
+  await page.waitForFunction(() => {
+    const btn = [...document.querySelectorAll("button")].find(b => b.textContent?.includes("选用当前目录"));
+    return btn && !btn.disabled;
+  });
+  await pick.click();
+  assert.equal(await page.getByLabel("本地输出目录（容器内路径）").inputValue(), "/media/Movies");
+  assert.deepEqual(created, [{ parent: "", name: "Movies" }]);
+});
+
+test("organizer editor enables merge_existing_folders for library-root SEASONS rules", async t => {
+  const previewPayloads = [];
+  const savedPayloads = [];
+  const seriesRule = {
+    ...organizerRule,
+    target_dir_path: "/Series",
+    config: { ...organizerConfig, cleanup_mode: "KEEP", layout: "SEASONS" },
+  };
+  const page = await consolePage(t, {
+    extra: { "/api/v1/organizer/rules": { rules: [seriesRule], write_enabled: false } },
+    handle(req) {
+      const path = new URL(req.url()).pathname;
+      if (path === "/api/v1/previews/organizer-rule") {
+        previewPayloads.push(req.postDataJSON());
+        return { json: { ...organizerPlan, traces: organizerTraces } };
+      }
+      if (path === "/api/v1/organizer/rules/org1" && req.method() === "PATCH") {
+        savedPayloads.push(req.postDataJSON());
+        return { json: { ...seriesRule, ...req.postDataJSON() } };
+      }
+    },
+  });
+  await go(page, "storage/organizer");
+  await page.getByRole("button", { name: "编辑" }).click();
+  const mergeSwitch = page.getByRole("switch", { name: /同名剧集自动追加到已有目录/ });
+  await mergeSwitch.waitFor();
+  await mergeSwitch.click();
+  const existingBox = page.getByLabel("试跑时模拟已有文件（每行一个，仅用于样本）");
+  await existingBox.fill("Show (2024)/Season 01/Show - S01E01.mkv");
+  await page.getByText("用样本测试整理规则").click();
+  await page.getByRole("button", { name: "试跑" }).click();
+  await page.getByRole("button", { name: "保存规则" }).click();
+  await page.getByRole("heading", { name: "编辑收件箱规则" }).waitFor({ state: "detached" });
+  assert.equal(previewPayloads[0].config.merge_existing_folders, true);
+  assert.equal(previewPayloads[0].config.append_folder, undefined);
+  assert.deepEqual(previewPayloads[0].existing_target_names, ["Show (2024)/Season 01/Show - S01E01.mkv"]);
+  assert.equal(savedPayloads[0].config.merge_existing_folders, true);
+});

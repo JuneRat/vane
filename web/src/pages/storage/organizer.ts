@@ -36,6 +36,7 @@ export type OrganizerConfig = {
   check_minutes?: number;
   auto_execute?: boolean;
   append_folder?: string;
+  merge_existing_folders?: boolean;
   layout?: "SEASONS" | "PRESERVE";
   naming_profile?: NamingProfile | null;
   ai_fallback_enabled?: boolean;

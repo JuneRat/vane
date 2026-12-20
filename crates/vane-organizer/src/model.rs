@@ -287,8 +287,23 @@ impl PlanSnapshot {
         }
         let seasons_append = self.config.append_folder.is_some()
             && self.config.layout == Some(super::FolderLayout::Seasons);
+        let merge_existing = self.config.merge_existing_folders;
         if self.existing_target_names.iter().any(|n| {
-            if seasons_append {
+            if merge_existing {
+                let mut parts = n.split('/');
+                match (parts.next(), parts.next(), parts.next(), parts.next()) {
+                    (Some(show), None, None, None) => !valid_name(show),
+                    (Some(show), Some(child), None, None) => {
+                        !(valid_name(show) && valid_name(child))
+                    }
+                    (Some(show), Some(season), Some(file), None) => {
+                        !(valid_name(show)
+                            && super::config::is_season_dir(season)
+                            && valid_name(file))
+                    }
+                    _ => true,
+                }
+            } else if seasons_append {
                 if let Some((dir, child)) = n.split_once('/') {
                     !(super::config::is_season_dir(dir) && valid_name(child))
                 } else {

@@ -99,6 +99,8 @@ pub struct OrganizerRuleConfig {
     pub layout: Option<FolderLayout>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub append_folder: Option<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub merge_existing_folders: bool,
     pub version: u8,
     pub min_video_bytes: u64,
     pub folder_pipeline: RenamePipeline,
@@ -178,6 +180,7 @@ impl Default for OrganizerRuleConfig {
             isolated_sources: Default::default(),
             isolation_revision: None,
             append_folder: None,
+            merge_existing_folders: false,
             folder_fallback_to_directory: true,
             cleanup_mode: CleanupMode::Keep,
             naming_profile: None,

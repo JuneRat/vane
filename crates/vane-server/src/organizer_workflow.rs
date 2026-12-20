@@ -316,12 +316,6 @@ async fn observe(
     } else {
         None
     };
-    let seasons_append = p.config.append_folder.is_some()
-        && p.config.layout == Some(vane_organizer::FolderLayout::Seasons);
-    let (entries, names, trash_names) =
-        organizer::scan(app, &info, &source, &target, trash.as_ref(), seasons_append)
-            .await
-            .map_err(WorkflowError::Scan)?;
     let exts = app
         .cfg()
         .video_extensions
@@ -329,6 +323,10 @@ async fn observe(
         .map(|e| e.as_str().to_owned())
         .collect::<Vec<_>>();
     let engine = OrganizerEngine::with_video_extensions(p.config.clone(), &exts)?;
+    let (entries, names, trash_names) =
+        organizer::scan(app, &info, &source, &target, trash.as_ref(), &engine)
+            .await
+            .map_err(WorkflowError::Scan)?;
     let plan = engine.plan_with_trash(entries, names, trash_names, Some(rule.binding()?))?;
     Ok((plan, check))
 }
