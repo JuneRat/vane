@@ -1,11 +1,11 @@
 use super::*;
 
 pub(super) fn error(error: crate::recovery::Error) -> ApiError {
-    ApiError::new(
-        StatusCode::CONFLICT,
-        "recovery_admission_failed",
-        error.to_string(),
-    )
+    let code = match &error {
+        crate::recovery::Error::RecoveryAdmissionRequired => "recovery_admission_required",
+        _ => "recovery_admission_failed",
+    };
+    ApiError::new(StatusCode::CONFLICT, code, error.to_string())
 }
 
 pub(super) async fn status(
@@ -20,6 +20,13 @@ pub(super) async fn pause(
     State(state): State<Arc<AdminState>>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let status = crate::recovery::pause(&state.app).await.map_err(error)?;
+    Ok(Json(serde_json::json!({ "recovery": status })))
+}
+
+pub(super) async fn resume(
+    State(state): State<Arc<AdminState>>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let status = crate::recovery::resume(&state.app).await.map_err(error)?;
     Ok(Json(serde_json::json!({ "recovery": status })))
 }
 
@@ -55,6 +62,7 @@ fn is_safe_during_pause(method: &axum::http::Method, path: &str) -> bool {
             && matches!(
                 path,
                 "/api/v1/recovery/pause"
+                    | "/api/v1/recovery/resume"
                     | "/api/v1/recovery/admit"
                     | "/api/v1/session/password"
                     | "/api/v1/api-keys"
@@ -122,6 +130,10 @@ mod tests {
         assert!(is_safe_during_pause(
             &Method::POST,
             "/api/v1/session/password"
+        ));
+        assert!(is_safe_during_pause(
+            &Method::POST,
+            "/api/v1/recovery/resume"
         ));
         assert!(is_safe_during_pause(
             &Method::POST,

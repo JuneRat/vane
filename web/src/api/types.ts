@@ -193,8 +193,17 @@ export type Data = {
   health: { status: string; database: string; version: string };
 };
 
+export type RecoveryHoldMode = "maintenance" | "recovery";
+
+export type RecoveryStatus = {
+  held: boolean;
+  mode?: RecoveryHoldMode;
+  prepared_at?: string | null;
+  admitted_at?: string | null;
+};
+
 export type Overview = {
-  recovery?: { held: boolean; prepared_at?: string | null; admitted_at?: string | null } | null;
+  recovery?: RecoveryStatus | null;
   health: Data["health"] & { uptime_secs: number };
   counts: Record<string, string>;
   alerts: {

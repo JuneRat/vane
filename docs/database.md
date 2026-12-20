@@ -1,6 +1,6 @@
 # 数据库与数据模型
 
-PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），以合并基线 [2026121201_current.sql](../crates/vane-db/migrations/2026121201_current.sql) 起步并按序应用增量嵌入迁移（现含 [2026122001_output_catchup.sql](../crates/vane-db/migrations/2026122001_output_catchup.sql)）。 SQL 默认值与触发器采用 PG 13+ 内置 `gen_random_uuid()`，应用层有序主键与代次标识使用 Rust `Uuid::now_v7()` 生成。
+PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），以合并基线 [2026121201_current.sql](../crates/vane-db/migrations/2026121201_current.sql) 起步并按序应用增量嵌入迁移（现含 [2026122001_output_catchup.sql](../crates/vane-db/migrations/2026122001_output_catchup.sql) 与 [2026122002_recovery_mode.sql](../crates/vane-db/migrations/2026122002_recovery_mode.sql)）。 SQL 默认值与触发器采用 PG 13+ 内置 `gen_random_uuid()`，应用层有序主键与代次标识使用 Rust `Uuid::now_v7()` 生成。
 
 ## 部署与数据库身份
 
@@ -12,7 +12,7 @@ PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），以合并基线 
 
 ## 主密钥与目录身份绑定
 
-基线在 `sync_tasks` 上维护 `local_root_dev`、`local_root_ino`，以规范十进制字符串保存无符号 64 位值。两列同时为空表示尚未确认。登记时在事务外核对目录，在全局根锁内复核完整登记快照。已退役目录继续占用原身份。解除维护/恢复暂停时会重新校验并原子写入确认的目录身份。
+基线在 `sync_tasks` 上维护 `local_root_dev`、`local_root_ino`，以规范十进制字符串保存无符号 64 位值。两列同时为空表示尚未确认。登记时在事务外核对目录，在全局根锁内复核完整登记快照。已退役目录继续占用原身份。日常维护暂停/继续不修改目录身份绑定；执行显式备份恢复确认（`admit`）时才重新校验并原子写入确认的目录身份。
 
 基线包含单行表 `master_key_check`。core/all 首次启动生成随机标识，用主密钥和专用行 AAD 封装固定校验值。并发插入冲突后读取并验证胜出的记录。运行角色不能更新或删除该行。后续启动先核验再恢复业务。只读恢复不补写记录，缺失、损坏或密钥不符均失败。详见[成套备份](deployment.md#备份前提)。
 
@@ -32,7 +32,7 @@ PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），以合并基线 
 | library | sync_tasks 当前绑定与策略、library_requests、cron/事件/重试身份、sync_runs 与分页暂存、cloud_dirs、media_files、观察/覆盖/缺失与子树核验 |
 | organizer | 规则、周期检查（`organizer_checks`）、预演、当前执行日志、控制/处置、目录占用、完成事实、告警与可靠入库交接 |
 | media | 媒体实例、任务绑定、持久刷新意向、预热策略/进度与逐视频发现目标 |
-| 管理与播放 | 节点授权/实例范围、恢复暂停开关（`recovery_admission`）、主密钥校验（`master_key_check`）、配置修订、运行历史、告警和有界观测 |
+| 管理与播放 | 节点授权/实例范围、维护暂停与恢复模式开关（`recovery_admission`，区分 `maintenance` 与 `recovery`）、主密钥校验（`master_key_check`）、配置修订、运行历史、告警和有界观测 |
 
 `organizer_checks` 按规则保存规则更新时间、下次检查时间与可选稳定摘要。Web 写入许可存入 `application_settings.organizer_write`（见[定时检查与自动归档](features.md#执行与核验)），分权限持久化 API 密钥（仅保存 BLAKE3 摘要与权限范围）存入 `application_settings.api_keys`（见[管理会话](features.md#管理会话)）。
 
@@ -53,7 +53,7 @@ media_files 保存当前受管身份、远端与本地路径、强指纹、状�
 
 ## 迁移与版本边界
 
-初始基线迁移为 [2026121201_current.sql](../crates/vane-db/migrations/2026121201_current.sql)，其后增量迁移按时间戳递增追加（当前为 [2026122001_output_catchup.sql](../crates/vane-db/migrations/2026122001_output_catchup.sql)）。它直接建立当前 schema、索引/约束/触发器与路由修订单例，不执行历史数据回填。原 0001–0040 链已移除，其原批次验证不能作为当前迁移验收。
+初始基线迁移为 [2026121201_current.sql](../crates/vane-db/migrations/2026121201_current.sql)，其后增量迁移按时间戳递增追加（当前至 [2026122002_recovery_mode.sql](../crates/vane-db/migrations/2026122002_recovery_mode.sql)）。它直接建立当前 schema、索引/约束/触发器与路由修订单例，不执行历史数据回填。原 0001–0040 链已移除，其原批次验证不能作为当前迁移验收。
 
 2026-12-12 用户明确允许旧 Vane 开发数据不保留。新安装/开发切换使用新空库，旧 schema 自动升级不受支持，迁移器和只读 verify-restore 必须核对嵌入迁移的版本、成功标记和 checksum。不能修改历史期限或状态制造通过，也不能把不完整当前表解释为空库存。
 

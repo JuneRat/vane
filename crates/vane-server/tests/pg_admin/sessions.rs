@@ -14,7 +14,11 @@ async fn recovery_pause_and_admission_require_browser_csrf() {
         vane_db::repos::recovery::prepare(&pool).await.unwrap();
         let fx = browser_fixture(&pool, None).await;
         let (cookie, csrf) = login(&fx.app, TOKEN).await;
-        for path in ["/api/v1/recovery/pause", "/api/v1/recovery/admit"] {
+        for path in [
+            "/api/v1/recovery/pause",
+            "/api/v1/recovery/resume",
+            "/api/v1/recovery/admit",
+        ] {
             assert_eq!(
                 call(
                     &fx.app,

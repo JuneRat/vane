@@ -141,7 +141,9 @@ export function OverviewPage() {
   const singleRun = activeTasks.length === 1 ? activeTasks[0].summary?.active_run : null;
   return (
     <div className="space-y-5">
-      {overview.recovery?.held && <RecoveryAdmission />}
+      {overview.recovery?.held && (
+        <RecoveryAdmission mode={overview.recovery.mode} />
+      )}
       {!held && <InitializationChecklist
         accounts={accounts.data}
         servers={servers.data}

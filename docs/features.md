@@ -198,6 +198,7 @@
 
 ## 恢复保护
 
-[隔离恢复](deployment.md#隔离恢复)前运行 `vane prepare-recovery`，或在线通过控制台「维护模式开关」调用 `POST /api/v1/recovery/pause` 启用维护/恢复暂停保护（`GET /api/v1/recovery` 查询状态）。暂停状态跨重启持久化，阻止后台同步派发、事件轮询、预热、自动清理、文件修复、删除批准与整理执行，不影响只读巡检、配置核对、取消操作、重新授权、在线改密及 API 密钥签发/吊销。
+暂停开关按用途区分为**日常维护暂停**（`mode = maintenance`）与**备份恢复保护**（`mode = recovery`），跨重启持久化（`GET /api/v1/recovery` 查询状态）。暂停期间均阻止后台同步派发、事件轮询、预热、自动清理、文件修复、删除批准与整理执行，不影响只读巡检、配置核对、取消操作、重新授权、在线改密及 API 密钥签发/吊销。
 
-管理员核对账号、挂载目录和任务状态后，通过控制台首页「确认恢复后台调度」（或 `POST /api/v1/recovery/admit` 提交 `{"acknowledge_current_state": true}` / `vane admin recovery admit`）解除暂停。解除时会原子重新绑定当前观察到的本地目录 `(dev, ino)` 并校验唯一性、清空派生的 `library_missing` 缺失进度并重置未归档子树核验，不改变整理写开关。
+- **日常暂停与继续**：在线通过控制台「维护模式开关」调用 `POST /api/v1/recovery/pause`（或 `vane admin recovery pause`）进入 `maintenance` 暂停；通过 `POST /api/v1/recovery/resume`（或 `vane admin recovery resume`）恢复后台调度。日常继续只清除 `held`，**不**重新绑定本地目录 `(dev, ino)`、**不**清空 `library_missing`、**不**重置 `library_subtree_reviews`。若当前处于 `recovery` 恢复保护，在线 `pause` 不会将其降级，普通 `resume` 会返回 HTTP 409（`recovery_admission_required`）拒绝绕过。
+- **备份恢复确认**：[隔离恢复](deployment.md#隔离恢复)前运行离线 `vane prepare-recovery` 进入 `recovery` 保护。管理员核对账号、挂载目录和任务状态后，通过控制台「确认恢复后台调度」（或 `POST /api/v1/recovery/admit` 提交 `{"acknowledge_current_state": true}` / `vane admin recovery admit`）解除暂停；维护期间如更换了硬盘或挂载点，也可显式使用该入口。解除时会原子重新绑定当前观察到的本地目录 `(dev, ino)` 并校验唯一性、清空派生的 `library_missing` 缺失进度并重置未归档子树核验，不改变整理写开关。

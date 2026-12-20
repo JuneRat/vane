@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { chromium } from "playwright-core";
 
 test("restored database pause latch requires explicit confirmation to resume scheduling", async (t) => {
-  const recovery = { held: true, prepared_at: "2026-12-20T00:00:00Z", admitted_at: null };
+  const recovery = { held: true, mode: "recovery", prepared_at: "2026-12-20T00:00:00Z", admitted_at: null };
   const calls = [];
   const page = await consolePage(t, {
     viewport: { width: 390, height: 844 },
@@ -14,6 +14,7 @@ test("restored database pause latch requires explicit confirmation to resume sch
       if (path === "/api/v1/recovery/admit") {
         calls.push(req.postDataJSON());
         recovery.held = false;
+        recovery.mode = "maintenance";
         return { status: 204 };
       }
       if (path === "/api/v1/recovery/pause") {
@@ -24,14 +25,14 @@ test("restored database pause latch requires explicit confirmation to resume sch
     },
   });
   await go(page, "overview");
-  await page.getByText("维护 / 恢复暂停保护", { exact: true }).waitFor();
+  await page.getByText("备份恢复暂停保护", { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
   await page.getByRole("button", { name: "确认恢复后台调度", exact: true }).click();
   assert.equal(calls.length, 0);
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("checkbox").check();
   await dialog.getByRole("button", { name: "确认", exact: true }).click();
-  await page.getByText("维护 / 恢复暂停保护", { exact: true }).waitFor({ state: "detached" });
+  await page.getByText("备份恢复暂停保护", { exact: true }).waitFor({ state: "detached" });
   assert.deepEqual(calls, [{ acknowledge_current_state: true }]);
 });
 
@@ -3131,7 +3132,7 @@ test("NAS maintenance blocks upgrades during recovery while keeping backup avail
   await go(page,"settings/reference");
   await page.getByRole("button",{name:"版本升级"}).click();
   await page.getByLabel("目标版本").fill("0.5.0");
-  await page.getByText(/当前处于维护\/恢复暂停保护，请先在首页恢复后台调度/).waitFor();
+  await page.getByText(/当前处于暂停保护中，请先恢复后台调度后再执行升级/).waitFor();
   const download = page.getByRole("button",{name:"下载离线步骤"});
   assert.equal(await download.isDisabled(),true);
   await page.getByRole("button",{name:"停服备份",exact:true}).click();
@@ -3607,8 +3608,8 @@ test("managed file paging clears previous repair selection", async t=>{
   assert.equal(await page.getByText(/重试选中/).count(),0);
 });
 
-test("maintenance switch toggles background scheduling pause and resume", async t => {
-  const recovery = { held: false, prepared_at: null, admitted_at: "2026-12-19T00:05:00Z" };
+test("maintenance switch toggles background scheduling pause and resume without invoking recovery admit", async t => {
+  const recovery = { held: false, mode: "maintenance", prepared_at: null, admitted_at: "2026-12-19T00:05:00Z" };
   const writes = [];
   const page = await consolePage(t, {
     extra: { "/api/v1/overview": { recovery } },
@@ -3617,16 +3618,26 @@ test("maintenance switch toggles background scheduling pause and resume", async 
       if (path === "/api/v1/recovery/pause" && req.method() === "POST") {
         writes.push("pause");
         recovery.held = true;
+        recovery.mode = "maintenance";
         recovery.prepared_at = "2026-12-19T00:00:00Z";
         recovery.admitted_at = null;
-        return { json: recovery };
+        return { json: { recovery } };
+      }
+      if (path === "/api/v1/recovery/resume" && req.method() === "POST") {
+        writes.push("resume");
+        recovery.held = false;
+        recovery.mode = "maintenance";
+        recovery.prepared_at = null;
+        recovery.admitted_at = "2026-12-19T00:05:00Z";
+        return { json: { recovery } };
       }
       if (path === "/api/v1/recovery/admit" && req.method() === "POST") {
         writes.push({ admit: JSON.parse(req.postData() || "{}") });
         recovery.held = false;
+        recovery.mode = "maintenance";
         recovery.prepared_at = null;
-        recovery.admitted_at = "2026-12-19T00:05:00Z";
-        return { json: recovery };
+        recovery.admitted_at = "2026-12-19T00:06:00Z";
+        return { status: 204 };
       }
     },
   });
@@ -3634,11 +3645,20 @@ test("maintenance switch toggles background scheduling pause and resume", async 
   await page.getByText("当前状态：正常运行中").waitFor();
   await page.getByRole("button", { name: "暂停后台调度" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
-  await page.getByText("当前状态：已暂停后台调度（维护保护中）").waitFor();
-  await page.getByRole("button", { name: "恢复后台调度" }).click();
+  await page.getByText("当前状态：日常维护暂停中（后台调度已暂停）").waitFor();
+  await page.getByRole("button", { name: "继续后台调度" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
   await page.getByText("当前状态：正常运行中").waitFor();
-  assert.deepEqual(writes, ["pause", { admit: { acknowledge_current_state: true } }]);
+
+  // Optional explicit mount rebind confirmation requires checkbox acknowledgement and hits /admit.
+  await page.getByRole("button", { name: "暂停后台调度" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "确认", exact: true }).click();
+  await page.getByRole("button", { name: "核对挂载并重绑恢复" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("checkbox").check();
+  await dialog.getByRole("button", { name: "确认", exact: true }).click();
+  await page.getByText("当前状态：正常运行中").waitFor();
+  assert.deepEqual(writes, ["pause", "resume", "pause", { admit: { acknowledge_current_state: true } }]);
 });
 
 test("task list uses only active run summaries through pause, stop and completion", async (t) => {

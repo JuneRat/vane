@@ -142,6 +142,31 @@ async fn recovery_pause_survives_restart_gates_workers_and_resumes_cleanly() {
         assert!(fx.storage.listing_calls.lock().unwrap().is_empty());
         assert_eq!(fx.storage.refresh_calls(), 0);
 
+        // Routine resume refuses to bypass an active backup-recovery hold.
+        let (code, body) = admin_call(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/recovery/resume",
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(code, 409, "{body}");
+        assert_eq!(body["error"]["code"], "recovery_admission_required");
+        assert!(!recovery::allowed(&pool).await.unwrap());
+
+        // Online pause cannot downgrade an active backup-recovery hold to routine maintenance.
+        let (code, still_recovery) = admin_call(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/recovery/pause",
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(code, 200, "{still_recovery}");
+        assert_eq!(still_recovery["recovery"]["mode"], "recovery");
+
         // Explicit acknowledgement required to admit.
         assert_eq!(
             admin_call(
@@ -169,7 +194,7 @@ async fn recovery_pause_survives_restart_gates_workers_and_resumes_cleanly() {
         );
         assert!(recovery::allowed(&pool).await.unwrap());
 
-        // Online pause switch works without stopping core.
+        // Online pause switch enters routine maintenance mode without stopping core.
         let (code, paused) = admin_call(
             fx.app.clone(),
             "POST",
@@ -180,9 +205,10 @@ async fn recovery_pause_survives_restart_gates_workers_and_resumes_cleanly() {
         .await;
         assert_eq!(code, 200, "{paused}");
         assert_eq!(paused["recovery"]["held"], true);
+        assert_eq!(paused["recovery"]["mode"], "maintenance");
         assert!(!recovery::allowed(&pool).await.unwrap());
 
-        // Administrators can mint an admin API key while paused (e.g. for CLI recovery admit)
+        // Administrators can mint an admin API key while paused (e.g. for CLI resume/admit)
         // and revoke it cleanly without leaving maintenance mode.
         let (code, issued) = admin_call(
             fx.app.clone(),
@@ -196,18 +222,17 @@ async fn recovery_pause_survives_restart_gates_workers_and_resumes_cleanly() {
         let cli_key = issued["token"].as_str().unwrap().to_owned();
         let cli_key_id = issued["id"].as_str().unwrap().to_owned();
 
-        assert_eq!(
-            admin_call(
-                fx.app.clone(),
-                "POST",
-                "/api/v1/recovery/admit",
-                Some(&cli_key),
-                Some(json!({"acknowledge_current_state": true}))
-            )
-            .await
-            .0,
-            204
-        );
+        let (code, resumed) = admin_call(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/recovery/resume",
+            Some(&cli_key),
+            None,
+        )
+        .await;
+        assert_eq!(code, 200, "{resumed}");
+        assert_eq!(resumed["recovery"]["held"], false);
+        assert_eq!(resumed["recovery"]["mode"], "maintenance");
         assert!(recovery::allowed(&pool).await.unwrap());
         assert_eq!(
             admin_call(
@@ -408,6 +433,178 @@ async fn recovery_admit_clears_absence_grace_while_preserving_observation_histor
             observations::get(&pool, id).await.unwrap().unwrap().state,
             "complete"
         );
+        fx.app.shutdown(Duration::from_secs(2)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn routine_maintenance_pause_and_resume_preserve_root_identities_missing_and_subtree_reviews()
+{
+    use std::os::unix::fs::MetadataExt;
+    use vane_db::repos::library_observations as observations;
+    event_cases::with_event_database(|pool| async move {
+        let (fx, account, task) = checked_task(&pool).await;
+        let root = std::path::PathBuf::from(format!("{}/library", fx.root()));
+        let path = root.to_str().unwrap();
+        let original_identity = {
+            let meta = std::fs::metadata(&root).unwrap();
+            (meta.dev(), meta.ino())
+        };
+        let (binding, _) = requests::binding(
+            &pool,
+            task.as_uuid(),
+            vane_server::library::revision_for_test(&fx.app),
+        )
+        .await
+        .unwrap();
+        let generation = binding.generation;
+        observations::seed(&pool, &binding).await.unwrap();
+        let id = observations::enqueue(
+            &pool,
+            vane_library::Target {
+                binding: binding.clone(),
+                relative_path: String::new(),
+                directory_id: "0".into(),
+            },
+            vane_library::Origin::Scheduled,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let request = requests::PgStore(pool.clone()).get(id).await.unwrap().unwrap();
+        let run = sync_runs::start_directory_request(&pool, &request)
+            .await
+            .unwrap();
+        observations::begin(&pool, id).await.unwrap();
+        let progress = vane_library::observation::Progress::fresh()
+            .page(Some(0), 0, None)
+            .unwrap();
+        assert!(
+            observations::commit_page(&pool, &request, 0, progress, &[], &[], &[], run.run_seq)
+                .await
+                .unwrap()
+        );
+        observations::complete(&pool, id).await.unwrap();
+        let original_completed = observations::get(&pool, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .completed_at
+            .unwrap();
+        let cleanup = vane_library::cleanup::Snapshot::new(
+            request.target().binding.clone(),
+            request.scope(),
+            request.target().relative_path.clone(),
+        )
+        .unwrap();
+        vane_db::repos::library_cleanup::begin(&pool, id, &cleanup)
+            .await
+            .unwrap();
+        vane_db::repos::library_cleanup::complete(
+            &pool,
+            id,
+            &request.target().directory_id,
+            original_completed,
+        )
+        .await
+        .unwrap();
+        requests::bind_run(&pool, &request).await.unwrap();
+        sync_runs::finish(&pool, run.id, SyncRunStatus::Completed, None, &json!({}), None)
+            .await
+            .unwrap();
+        requests::update(&pool, id, State::Succeeded, None)
+            .await
+            .unwrap();
+        let file: Uuid = sqlx::query_scalar(
+            "INSERT INTO media_files(task_id,account_id,driver_kind,file_id,file_category,remote_rel_path,size_bytes,status) VALUES($1,$2,'OPEN115','101','VIDEO','Movie.mkv',1,'ACTIVE') RETURNING id",
+        )
+        .bind(task.as_uuid())
+        .bind(account.as_uuid())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO library_missing(media_file_id,binding_generation,first_missing_at,last_observation_id,observations) VALUES($1,$2,now()-interval '2 days',$3,2)",
+        )
+        .bind(file)
+        .bind(generation)
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let review_id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO library_subtree_reviews(id,request_id,target,directory_id,relative_path,member_count,state) VALUES($1,$2,$3,'10','Movie',1,'open')",
+        )
+        .bind(review_id)
+        .bind(id)
+        .bind(serde_json::to_value(request.target()).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Pause via routine maintenance switch, then swap the local directory to a new inode.
+        let (code, paused) = admin_call(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/recovery/pause",
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(code, 200, "{paused}");
+        assert_eq!(paused["recovery"]["mode"], "maintenance");
+
+        let moved = std::path::PathBuf::from(format!("{}/library-moved", fx.root()));
+        std::fs::rename(&root, &moved).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        assert_ne!(std::fs::metadata(&root).unwrap().ino(), original_identity.1);
+
+        // Routine resume clears `held` ONLY; root identity, `library_missing`, and
+        // `library_subtree_reviews` remain untouched.
+        let (code, resumed) = admin_call(
+            fx.app.clone(),
+            "POST",
+            "/api/v1/recovery/resume",
+            Some(TOKEN),
+            None,
+        )
+        .await;
+        assert_eq!(code, 200, "{resumed}");
+        assert_eq!(resumed["recovery"]["held"], false);
+        assert!(recovery::allowed(&pool).await.unwrap());
+        assert_eq!(
+            sync_tasks::root_identity(&pool, task, path).await.unwrap(),
+            Some(original_identity),
+            "routine resume must not silently rebind local root identity"
+        );
+        assert!(
+            fx.app.engine.open_task_root(task, path).await.is_err(),
+            "ownership mismatch latch must stay armed after routine resume"
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM library_missing")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            1,
+            "routine resume must preserve library_missing progress"
+        );
+        let review_state: (String, Option<String>) = sqlx::query_as(
+            "SELECT state, issue FROM library_subtree_reviews WHERE id=$1",
+        )
+        .bind(review_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            review_state,
+            ("open".into(), None),
+            "routine resume must not reset open subtree reviews"
+        );
+
         fx.app.shutdown(Duration::from_secs(2)).await;
     })
     .await;

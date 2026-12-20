@@ -645,6 +645,7 @@ pub fn router_with(app: Arc<App>, webhook_limiter: Arc<crate::webhook::WebhookLi
         .route("/api/v1/sync-tasks/{id}/prewarm/run", post(prewarm_run))
         .route("/api/v1/recovery", get(recovery::status))
         .route("/api/v1/recovery/pause", post(recovery::pause))
+        .route("/api/v1/recovery/resume", post(recovery::resume))
         .route("/api/v1/recovery/admit", post(recovery::admit))
         .route("/api/v1/pending-deletes", get(pending_list))
         .route("/api/v1/pending-deletes/approve", post(pending_approve))

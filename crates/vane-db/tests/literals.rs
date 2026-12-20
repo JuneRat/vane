@@ -15,9 +15,11 @@ use vane_organizer::{enums::OrganizerRunMode, enums::OrganizerRunStatus};
 
 const MIGRATION: &str = include_str!("../migrations/2026121201_current.sql");
 const OUTPUT_CATCHUP_MIGRATION: &str = include_str!("../migrations/2026122001_output_catchup.sql");
+const RECOVERY_MODE_MIGRATION: &str = include_str!("../migrations/2026122002_recovery_mode.sql");
 const MIGRATIONS: &[(&str, &str)] = &[
     ("current", MIGRATION),
     ("output_catchup", OUTPUT_CATCHUP_MIGRATION),
+    ("recovery_mode", RECOVERY_MODE_MIGRATION),
 ];
 
 fn known_wire_values() -> BTreeSet<String> {

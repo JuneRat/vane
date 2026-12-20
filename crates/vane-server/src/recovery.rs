@@ -5,6 +5,8 @@ use vane_db::repos::{self, recovery as store};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("backup recovery hold requires explicit recovery admission")]
+    RecoveryAdmissionRequired,
     #[error("local root for sync task {0} is unavailable or symlinked")]
     LocalRootUnavailable(String),
     #[error("multiple sync tasks resolve to the same local root directory")]
@@ -21,6 +23,15 @@ impl From<vane_db::DbError> for Error {
 
 pub async fn pause(app: &App) -> Result<store::Status, Error> {
     Ok(store::pause(&app.pool).await?)
+}
+
+/// Routine maintenance resume: clears `held` without rebinding mounts or
+/// resetting derived missing/subtree state. Refuses active recovery holds.
+pub async fn resume(app: &App) -> Result<store::Status, Error> {
+    match store::resume(&app.pool).await? {
+        store::ResumeOutcome::Resumed(status) => Ok(status),
+        store::ResumeOutcome::RequiresRecoveryAdmission => Err(Error::RecoveryAdmissionRequired),
+    }
 }
 
 /// Re-observe active sync task local root identities (so restored/remounted NAS

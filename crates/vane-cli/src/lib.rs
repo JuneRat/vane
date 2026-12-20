@@ -40,7 +40,7 @@ OPTIONS (before COMMAND):
 
 COMMANDS:
     overview | nodes | playback-stats
-    recovery status | pause | admit
+    recovery status | pause | resume | admit
         pause stops background scheduling; admit re-binds task roots and resumes scheduling
     accounts list | show <UUID>
     servers list | show <UUID>
@@ -248,6 +248,7 @@ fn recovery_command(mut args: Arguments<'_>) -> Result<Request, CliError> {
     let request = match args.take()? {
         "status" => Request::get("api/v1/recovery"),
         "pause" => Request::new(Method::POST, "api/v1/recovery/pause", None),
+        "resume" => Request::new(Method::POST, "api/v1/recovery/resume", None),
         "admit" => Request::new(
             Method::POST,
             "api/v1/recovery/admit",
@@ -768,6 +769,10 @@ mod tests {
         assert_eq!(request(&pause).method, Method::POST);
         assert_eq!(request(&pause).path, "api/v1/recovery/pause");
 
+        let resume = parse(&["recovery", "resume"]);
+        assert_eq!(request(&resume).method, Method::POST);
+        assert_eq!(request(&resume).path, "api/v1/recovery/resume");
+
         let admit = parse(&["recovery", "admit"]);
         assert_eq!(request(&admit).method, Method::POST);
         assert_eq!(request(&admit).path, "api/v1/recovery/admit");
@@ -779,6 +784,7 @@ mod tests {
         for args in [
             vec!["recovery", "admit", "extra"],
             vec!["recovery", "pause", "extra"],
+            vec!["recovery", "resume", "extra"],
             vec!["recovery", "review"],
         ] {
             assert!(

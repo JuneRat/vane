@@ -167,7 +167,11 @@ export function SettingsPage() {
           </>
         ) : (
           <div className="space-y-5">
-            <NasMaintenance version={overview?.health.version} held={overview?.recovery?.held} />
+            <NasMaintenance
+              version={overview?.health.version}
+              held={overview?.recovery?.held}
+              mode={overview?.recovery?.mode}
+            />
             <Reference />
           </div>
         )}

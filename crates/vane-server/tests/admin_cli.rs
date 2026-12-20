@@ -142,6 +142,11 @@ async fn unexpected_empty_success_responses_still_fail_without_retrying() {
             vec!["admin", "recovery", "pause"],
         ),
         (
+            204,
+            "/api/v1/recovery/resume",
+            vec!["admin", "recovery", "resume"],
+        ),
+        (
             200,
             "/api/v1/recovery/admit",
             vec!["admin", "recovery", "admit"],

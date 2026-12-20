@@ -34,21 +34,66 @@ impl RuntimeLease {
     }
 }
 
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HoldMode {
+    Maintenance,
+    Recovery,
+}
+
+impl HoldMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Maintenance => "maintenance",
+            Self::Recovery => "recovery",
+        }
+    }
+
+    fn parse(raw: &str) -> Result<Self> {
+        match raw {
+            "maintenance" => Ok(Self::Maintenance),
+            "recovery" => Ok(Self::Recovery),
+            _ => Err(DbError::invariant("invalid recovery_admission mode")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Status {
     pub held: bool,
+    pub mode: HoldMode,
     #[serde(with = "time::serde::rfc3339::option")]
     pub prepared_at: Option<OffsetDateTime>,
     #[serde(with = "time::serde::rfc3339::option")]
     pub admitted_at: Option<OffsetDateTime>,
 }
 
+#[derive(sqlx::FromRow)]
+struct StatusRow {
+    held: bool,
+    mode: String,
+    prepared_at: Option<OffsetDateTime>,
+    admitted_at: Option<OffsetDateTime>,
+}
+
+impl StatusRow {
+    fn into_status(self) -> Result<Status> {
+        Ok(Status {
+            held: self.held,
+            mode: HoldMode::parse(&self.mode)?,
+            prepared_at: self.prepared_at,
+            admitted_at: self.admitted_at,
+        })
+    }
+}
+
 pub async fn status(pool: &PgPool) -> Result<Option<Status>> {
-    Ok(sqlx::query_as(
-        "SELECT held, prepared_at, admitted_at FROM recovery_admission WHERE singleton",
+    let row: Option<StatusRow> = sqlx::query_as(
+        "SELECT held, mode, prepared_at, admitted_at FROM recovery_admission WHERE singleton",
     )
     .fetch_optional(pool)
-    .await?)
+    .await?;
+    row.map(StatusRow::into_status).transpose()
 }
 
 pub async fn allowed(pool: &PgPool) -> Result<bool> {
@@ -68,7 +113,8 @@ pub async fn require(pool: &PgPool) -> Result<()> {
 }
 
 /// Offline CLI preparation: refuses to run while any core/all holds the runtime
-/// lease, then arms the pause switch so background scheduling stays paused on boot.
+/// lease, then arms a backup-recovery hold so background scheduling stays paused
+/// until mounts are checked and explicitly admitted.
 pub async fn prepare(pool: &PgPool) -> Result<Status> {
     let mut conn = pool.acquire().await?.detach();
     let result = async {
@@ -86,45 +132,97 @@ pub async fn prepare(pool: &PgPool) -> Result<Status> {
         sqlx::query("SET LOCAL lock_timeout='3s'")
             .execute(&mut *tx)
             .await?;
-        let row: Status = sqlx::query_as(
-            "INSERT INTO recovery_admission(singleton, held, prepared_at, admitted_at)
-             VALUES(true, true, now(), NULL)
+        let row: StatusRow = sqlx::query_as(
+            "INSERT INTO recovery_admission(singleton, held, mode, prepared_at, admitted_at)
+             VALUES(true, true, 'recovery', now(), NULL)
              ON CONFLICT(singleton) DO UPDATE
-               SET held = true, prepared_at = now(), admitted_at = NULL
-             RETURNING held, prepared_at, admitted_at",
+               SET held = true, mode = 'recovery', prepared_at = now(), admitted_at = NULL
+             RETURNING held, mode, prepared_at, admitted_at",
         )
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(row)
+        row.into_status()
     }
     .await;
     let _ = conn.close().await;
     result
 }
 
-/// Online maintenance pause toggle invoked by an authenticated administrator.
+/// Online routine maintenance pause toggle invoked by an authenticated administrator.
+/// Preserves an existing active `recovery` hold so online pause never downgrades
+/// disaster-recovery protection.
 pub async fn pause(pool: &PgPool) -> Result<Status> {
     let mut tx = pool.begin().await?;
     sqlx::query("SET LOCAL lock_timeout='3s'")
         .execute(&mut *tx)
         .await?;
-    let row: Status = sqlx::query_as(
-        "INSERT INTO recovery_admission(singleton, held, prepared_at, admitted_at)
-         VALUES(true, true, now(), NULL)
+    let row: StatusRow = sqlx::query_as(
+        "INSERT INTO recovery_admission(singleton, held, mode, prepared_at, admitted_at)
+         VALUES(true, true, 'maintenance', now(), NULL)
          ON CONFLICT(singleton) DO UPDATE
-           SET held = true, prepared_at = now(), admitted_at = NULL
-         RETURNING held, prepared_at, admitted_at",
+           SET held = true,
+               mode = CASE
+                   WHEN recovery_admission.held AND recovery_admission.mode = 'recovery'
+                       THEN 'recovery'
+                   ELSE 'maintenance'
+               END,
+               prepared_at = now(),
+               admitted_at = NULL
+         RETURNING held, mode, prepared_at, admitted_at",
     )
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(row)
+    row.into_status()
 }
 
-/// Resume background scheduling after restore or maintenance:
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResumeOutcome {
+    Resumed(Status),
+    RequiresRecoveryAdmission,
+}
+
+/// Routine maintenance resume: clears `held` without rebinding local directory
+/// identities, clearing `library_missing`, or resetting subtree reviews.
+/// Refuses to bypass an active backup-recovery hold (`mode = 'recovery'`).
+pub async fn resume(pool: &PgPool) -> Result<ResumeOutcome> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout='3s'")
+        .execute(&mut *tx)
+        .await?;
+    let current: Option<StatusRow> = sqlx::query_as(
+        "SELECT held, mode, prepared_at, admitted_at
+         FROM recovery_admission
+         WHERE singleton
+         FOR UPDATE",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(row) = current {
+        let current = row.into_status()?;
+        if current.held && current.mode == HoldMode::Recovery {
+            tx.rollback().await?;
+            return Ok(ResumeOutcome::RequiresRecoveryAdmission);
+        }
+    }
+    let row: StatusRow = sqlx::query_as(
+        "INSERT INTO recovery_admission(singleton, held, mode, prepared_at, admitted_at)
+         VALUES(true, false, 'maintenance', NULL, now())
+         ON CONFLICT(singleton) DO UPDATE
+           SET held = false, mode = 'maintenance', admitted_at = now()
+         RETURNING held, mode, prepared_at, admitted_at",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(ResumeOutcome::Resumed(row.into_status()?))
+}
+
+/// Explicit backup/disaster recovery confirmation:
 /// updates local root device/inode bindings if supplied, clears accumulated
-/// absence grace (so point-in-time restores never auto-delete), and clears `held`.
+/// absence grace (so point-in-time restores never auto-delete), resets
+/// unarchived subtree reviews, and clears `held`.
 pub async fn admit(pool: &PgPool, roots: &[(Uuid, (u64, u64))]) -> Result<Status> {
     use std::collections::BTreeMap;
     let mut tx = pool.begin().await?;
@@ -179,15 +277,15 @@ pub async fn admit(pool: &PgPool, roots: &[(Uuid, (u64, u64))]) -> Result<Status
     )
     .execute(&mut *tx)
     .await?;
-    let row: Status = sqlx::query_as(
-        "INSERT INTO recovery_admission(singleton, held, prepared_at, admitted_at)
-         VALUES(true, false, NULL, now())
+    let row: StatusRow = sqlx::query_as(
+        "INSERT INTO recovery_admission(singleton, held, mode, prepared_at, admitted_at)
+         VALUES(true, false, 'maintenance', NULL, now())
          ON CONFLICT(singleton) DO UPDATE
-           SET held = false, admitted_at = now()
-         RETURNING held, prepared_at, admitted_at",
+           SET held = false, mode = 'maintenance', admitted_at = now()
+         RETURNING held, mode, prepared_at, admitted_at",
     )
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(row)
+    row.into_status()
 }

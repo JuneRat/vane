@@ -125,7 +125,7 @@ docker compose exec -T vane vane admin playback-stats
 | 命令 | 现有 API / 行为 |
 | --- | --- |
 | `overview` / `nodes` / `playback-stats` | 查询总览、活跃代理节点、进程生命周期播放统计 |
-| `recovery status` / `recovery pause` / `recovery admit` | 查询维护/恢复暂停状态 / 在线暂停后台调度 / 显式确认并恢复后台调度（自动重绑当前目录身份，成功返回 HTTP 204） |
+| `recovery status` / `recovery pause` / `recovery resume` / `recovery admit` | 查询暂停状态与模式 / 在线暂停后台调度 / 日常继续后台调度（不改动目录身份与核验状态，无法绕过 `recovery` 保护）/ 备份恢复确认（核对挂载、重绑目录身份并清空旧恢复状态，成功返回 HTTP 204） |
 | `accounts list` / `accounts show UUID` | 查询账号及配额、事件摘要，输出不含网盘凭据 |
 | `servers list` / `servers show UUID` | 查询媒体实例与路由配置，输出不含 API Key |
 | `tasks list` / `tasks show UUID` | 查询任务、同步策略和运行摘要 |
