@@ -6,7 +6,14 @@
 
 [12.0 发布说明](https://jellyfin.org/posts/jellyfin-release-12.0/)提到默认关闭旧认证。当前[连接测试](../../crates/vane-server/src/admin/servers.rs)、[媒体请求](../../crates/vane-media/src/http.rs)和[权限查询](../../crates/vane-proxy/src/proxy.rs)使用 `X-Emby-Token`。12.0 默认配置尚未实机验证，不能认定已发生故障。
 
-**2026-12-19 离线样本，实机待验。** 用客户端自身令牌向 Mock 请求 `GET /Users/Me`。按[动作许可规则](../features.md#播放与隔离)组合用户状态、播放和下载开关，覆盖可见禁播、可播禁下载、撤权、缺项、异常类型、GET/HEAD 及双节点冷热缓存。仅证明代理对这些合成响应的处理。仍需分权账号对照该版本的原始动作判定、实际字段与省略规则，确认是否另有单条目限制。字段缺失将拒绝相应直链，无法从历史 302 推断当前许可。
+**2026-12-20 隔离实测（`jellyfin/jellyfin:10.10`，10.10.7，镜像 `sha256:7ae36aab...` + 真实 `vane-proxy` / `CoreSidecar` + PostgreSQL 18）。**
+
+- **实际策略字段**：以客户端自身 `X-Emby-Token` 请求 `GET /Users/Me` 返回 200，`Id` 与 `Policy.IsDisabled`、`Policy.EnableMediaPlayback`、`Policy.EnableContentDownloading` 在 `true` / `false` 下均显式输出布尔值，未见省略。
+- **分权与禁用窗口实测**：
+  - 无库权限用户（`/Items/{id}` 返回 404）拒绝；可见但禁播禁下载用户播放 403、下载 403；可见禁播可下载用户播放 403、下载 302；可播禁下载用户播放 302、下载 403。
+  - 将用户 `Policy.IsDisabled` 设为 `true` 后，Jellyfin 10.10.7 立即对该用户既有令牌在 `GET /Users/Me` 返回 `HTTP 401`。在默认配置（`auth_ttl=45s`、用户策略缓存上限 `30s`）下经代理实测：禁用后 `t=0s` 与 `t=28s` 仍命中 30s 策略热缓存返回 302，`t=31s` 缓存到期后立即回源并返回 401（无需等待 45s 条目可见性缓存过期）。
+  - 独立 proxy 节点在数据库中停用或轮换令牌后，新取链经 Core `/internal/v1/proxy/resolve` 立即拒绝（502，无 302）；使用轮换新令牌重启节点后恢复 302。
+- **未验证范围**：Jellyfin 12.0 默认认证配置（见上文）、是否另有单条目级播放/下载限制及真实 NAS 客户端终端长时播放仍待实机验证。字段缺失仍按 fail-closed 拒绝相应直链，已签发 CDN 链接到期仍由上游决定。
 
 ## 10.10.7 容器与共享目录实测
 

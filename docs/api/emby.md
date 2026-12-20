@@ -8,7 +8,17 @@
 - 该版本裸 `GET /Items/{id}` 对管理员也返回 404，未提供 `/Items/{id}/Download`、`/Items/{id}/File`。条目可见性不证明独立播放或下载许可。
 - 按库使用 `POST /emby/Items/{id}/Refresh?Recursive=true`，未指定库用 `POST /emby/Library/Refresh`。2026-12-02 空库联动实测递归刷新导入 2 条 STRM。另见 [Jellyfin 空库差异](jellyfin.md#刷新与发现)。
 
-**2026-12-19 离线样本，实机待验。** 用客户端自身令牌向 Mock 请求 `GET /emby/Users/Me`。按[动作许可规则](../features.md#播放与隔离)组合用户状态、播放和下载开关，覆盖可见禁播、可播禁下载、撤权、缺项、异常类型、GET/HEAD 及双节点冷热缓存。仅证明代理对这些合成响应的处理。仍需分权账号对照该版本的原始动作判定、实际字段与省略规则，确认是否另有单条目限制。字段缺失将拒绝相应直链，无法从历史 302 推断当前许可。
+**2026-12-20 隔离实测（`emby/embyserver:4.9.5.0`，镜像 `sha256:734a6f03...` + 真实 `vane-proxy` / `CoreSidecar` + PostgreSQL 18）。**
+
+- **端点差异（重要）**：Emby 4.9.5.0 **不提供** `/emby/Users/Me`（请求 `/emby/Users/Me` 或 `/Users/Me` 均命中 `/Users/{Id}` 并返回 `HTTP 500 Unrecognized Guid format.`）。Vane 对 Emby 采用严格两步策略校验：
+  1. 以客户端 `X-Emby-Token` 与进程随机密钥按令牌派生的 `X-Emby-Authorization: MediaBrowser Client="Vane", Device="Vane", DeviceId="{tag}", Version="1"` 请求 `GET /emby/Sessions?DeviceId={tag}`，要求仅返回 1 条且 `DeviceId` 精确匹配的会话并提取权威 `UserId`（实测不污染 `/emby/Devices`；无用户身份的服务器 API Key 会话 `UserId=null`，代理直接返回 403 拒绝）；
+  2. 以同一 `X-Emby-Token` 请求 `GET /emby/Users/{user_id}`，核对返回 `Id == user_id` 与 `Policy`。
+- **实际策略字段**：实测 `Policy.IsDisabled`、`Policy.EnableMediaPlayback`、`Policy.EnableContentDownloading` 在 `true` / `false` 下均显式输出布尔值，未见省略。
+- **分权与禁用窗口实测**：
+  - 无库权限用户（`TotalRecordCount=0`）拒绝（404）；可见但禁播禁下载用户播放 403、下载 403；可见禁播可下载用户播放 403、下载 302；可播禁下载用户播放 302、下载 403。
+  - 将用户 `Policy.IsDisabled` 设为 `true` 后，Emby 立即对该用户既有令牌在 `/emby/Sessions`、`/emby/Users/{id}` 与 `/emby/Items?Ids=` 返回 `HTTP 401`。在默认配置（`auth_ttl=45s`、用户策略缓存上限 `30s`）下经代理实测：禁用后 `t=0s` 与 `t=28s` 仍命中 30s 策略热缓存返回 302，`t=31s` 缓存到期后立即回源并返回 401（无需等待 45s 条目可见性缓存过期）。
+  - 独立 proxy 节点在数据库中停用或轮换令牌后，即使 proxy 热缓存未过期，新取链经 Core `/internal/v1/proxy/resolve` 立即被拒（502，无 302）；使用轮换新令牌重启节点后恢复 302。
+- **未验证范围**：尚未验证是否另有单条目级播放/下载限制、其他 Emby 主版本，以及真实 NAS 外网反代与终端播放器长时拖动。字段缺失仍按 fail-closed 拒绝相应直链，已签发 CDN 链接到期仍由上游决定。
 
 ## 双端预热对照
 

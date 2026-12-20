@@ -95,6 +95,24 @@ pub(crate) enum MediaAction {
 
 #[derive(Clone, serde::Deserialize)]
 #[serde(rename_all = "PascalCase")]
+pub(crate) struct EmbySession {
+    pub device_id: Option<String>,
+    pub user_id: Option<String>,
+}
+
+pub(crate) fn valid_user_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 256
+        && !id.chars().any(|c| c.is_control() || c.is_whitespace())
+        && !id.contains('/')
+        && !id.contains('\\')
+        && !id.contains('?')
+        && !id.contains('#')
+        && !id.contains("..")
+}
+
+#[derive(Clone, serde::Deserialize)]
+#[serde(rename_all = "PascalCase")]
 pub(crate) struct CurrentUser {
     pub id: String,
     policy: Option<UserPolicy>,

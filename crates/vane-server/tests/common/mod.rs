@@ -1034,12 +1034,32 @@ mod registered_root;
 #[allow(unused_imports)]
 pub use registered_root::insert_registered;
 
+struct EmbySessionResponder(String);
+
+impl wiremock::Respond for EmbySessionResponder {
+    fn respond(&self, req: &wiremock::Request) -> wiremock::ResponseTemplate {
+        let device_id = req
+            .url
+            .query_pairs()
+            .find_map(|(k, v)| (k == "DeviceId").then(|| v.into_owned()));
+        wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!([{
+            "DeviceId": device_id,
+            "UserId": self.0,
+        }]))
+    }
+}
+
 pub async fn allow_playback(server: &wiremock::MockServer) {
     use wiremock::{
         Mock, ResponseTemplate,
         matchers::{method, path},
     };
-    for endpoint in ["/emby/Users/Me", "/Users/Me"] {
+    Mock::given(method("GET"))
+        .and(path("/emby/Sessions"))
+        .respond_with(EmbySessionResponder("client".into()))
+        .mount(server)
+        .await;
+    for endpoint in ["/emby/Users/client", "/Users/Me"] {
         let user = serde_json::json!({"Id":"client","Policy":{"IsDisabled":false,"EnableMediaPlayback":true}});
         Mock::given(method("GET"))
             .and(path(endpoint))

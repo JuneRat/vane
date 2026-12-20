@@ -803,7 +803,15 @@ fn client_name(parts: &Parts) -> String {
 
 /// Query the token's real identity; request UserId parameters never select a user's rule.
 /// Active user policies are cached briefly per `(route_namespace, server, token)` to avoid
-/// hammering upstream `/Users/Me` on every Range/seek request.
+/// hammering upstream user-policy endpoints on every Range/seek request.
+///
+/// Dialect difference (verified empirically against Emby 4.9.5.0 and Jellyfin 10.10.7):
+/// - **Jellyfin**: `GET /Users/Me` returns the caller's `UserDto` directly.
+/// - **Emby**: `/emby/Users/Me` does not exist (routes to `/Users/{Id}` and returns
+///   HTTP 500 `Unrecognized Guid format.`). Emby resolves the caller's authoritative
+///   `UserId` via `GET /emby/Sessions?DeviceId={tag}` (using an unforgeable per-token
+///   tag derived with a process-random key, rejecting userless server API keys), then
+///   reads `GET /emby/Users/{user_id}` and checks exact `Id` equality.
 async fn authenticated_user(
     state: &SharedState,
     server: &Arc<MediaServerRoute>,
@@ -827,44 +835,19 @@ async fn authenticated_user(
         return Ok(cached.id.clone());
     }
     let ticket = user_slot.lock().await.begin();
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        HeaderName::from_static("x-emby-token"),
-        token_header.clone(),
-    );
-    let prefix = if server.kind == ServerKind::Emby {
-        "/emby"
-    } else {
-        ""
+    let user = match fetch_current_user(state, server, token, token_header).await {
+        Ok(user) => user,
+        Err(UserLookupError::Refused(status)) => {
+            user_slot.lock().await.apply(ticket, None);
+            return Err(Box::new(plain(status, "user policy unavailable")));
+        }
+        Err(UserLookupError::Unavailable) => {
+            return Err(Box::new(plain(
+                StatusCode::BAD_GATEWAY,
+                "cannot verify playback policy user",
+            )));
+        }
     };
-    let url = format!(
-        "{}{prefix}/Users/Me",
-        server.upstream.as_str().trim_end_matches('/')
-    );
-    let response = state
-        .upstream()
-        .get(BufferedKind::User, &url, headers)
-        .await;
-    let failure = || {
-        Box::new(plain(
-            StatusCode::BAD_GATEWAY,
-            "cannot verify playback policy user",
-        ))
-    };
-    let Ok((status, _, bytes)) = response else {
-        return Err(failure());
-    };
-    if matches!(status.as_u16(), 401 | 403 | 404) {
-        user_slot.lock().await.apply(ticket, None);
-        return Err(Box::new(plain(status, "user policy unavailable")));
-    }
-    if status != StatusCode::OK {
-        return Err(failure());
-    }
-    let user: CurrentUser = serde_json::from_slice(&bytes).map_err(|_| failure())?;
-    if user.id.trim().is_empty() || user.id.len() > 256 || user.id.chars().any(char::is_control) {
-        return Err(failure());
-    }
     let cache_entry = user.cacheable().then(|| Arc::new(user.clone()));
     let applied = state
         .user_policy_cache
@@ -885,6 +868,112 @@ async fn authenticated_user(
         )));
     }
     Ok(user.id)
+}
+
+enum UserLookupError {
+    Refused(StatusCode),
+    Unavailable,
+}
+
+async fn fetch_current_user(
+    state: &SharedState,
+    server: &Arc<MediaServerRoute>,
+    token: &vane_core::secret::SecretString,
+    token_header: &HeaderValue,
+) -> Result<CurrentUser, UserLookupError> {
+    let base = server.upstream.as_str().trim_end_matches('/');
+    match server.kind {
+        ServerKind::Jellyfin => {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                HeaderName::from_static("x-emby-token"),
+                token_header.clone(),
+            );
+            let url = format!("{base}/Users/Me");
+            let bytes = fetch_user_json(state, &url, headers).await?;
+            let user: CurrentUser =
+                serde_json::from_slice(&bytes).map_err(|_| UserLookupError::Unavailable)?;
+            if !crate::auth::valid_user_id(&user.id) {
+                return Err(UserLookupError::Unavailable);
+            }
+            Ok(user)
+        }
+        ServerKind::Emby => {
+            let tag = state.emby_session_tag(token);
+            let mut session_headers = HeaderMap::new();
+            session_headers.insert(
+                HeaderName::from_static("x-emby-token"),
+                token_header.clone(),
+            );
+            let auth_header = HeaderValue::from_str(&format!(
+                "MediaBrowser Client=\"Vane\", Device=\"Vane\", DeviceId=\"{tag}\", Version=\"1\""
+            ))
+            .map_err(|_| UserLookupError::Unavailable)?;
+            session_headers.insert(HeaderName::from_static("x-emby-authorization"), auth_header);
+            let session_url = format!("{base}/emby/Sessions?DeviceId={tag}");
+            let session_bytes = fetch_user_json(state, &session_url, session_headers).await?;
+            let sessions: Vec<crate::auth::EmbySession> =
+                serde_json::from_slice(&session_bytes).map_err(|_| UserLookupError::Unavailable)?;
+            let [session] = sessions.as_slice() else {
+                return Err(UserLookupError::Unavailable);
+            };
+            if session.device_id.as_deref() != Some(tag.as_str()) {
+                return Err(UserLookupError::Unavailable);
+            }
+            // Server API keys have no UserId on Emby sessions; refuse as non-user identity.
+            let Some(uid) = session.user_id.as_deref().filter(|id| !id.is_empty()) else {
+                return Err(UserLookupError::Refused(StatusCode::FORBIDDEN));
+            };
+            if !crate::auth::valid_user_id(uid) {
+                return Err(UserLookupError::Unavailable);
+            }
+            let mut user_headers = HeaderMap::new();
+            user_headers.insert(
+                HeaderName::from_static("x-emby-token"),
+                token_header.clone(),
+            );
+            let encoded_uid = percent_encode_path_segment(uid);
+            let user_url = format!("{base}/emby/Users/{encoded_uid}");
+            let user_bytes = fetch_user_json(state, &user_url, user_headers).await?;
+            let user: CurrentUser =
+                serde_json::from_slice(&user_bytes).map_err(|_| UserLookupError::Unavailable)?;
+            if user.id != uid {
+                return Err(UserLookupError::Unavailable);
+            }
+            Ok(user)
+        }
+    }
+}
+
+async fn fetch_user_json(
+    state: &SharedState,
+    url: &str,
+    headers: HeaderMap,
+) -> Result<Vec<u8>, UserLookupError> {
+    let (status, _, bytes) = state
+        .upstream()
+        .get(BufferedKind::User, url, headers)
+        .await
+        .map_err(|_| UserLookupError::Unavailable)?;
+    if matches!(status.as_u16(), 401 | 403 | 404) {
+        return Err(UserLookupError::Refused(status));
+    }
+    if status != StatusCode::OK {
+        return Err(UserLookupError::Unavailable);
+    }
+    Ok(bytes)
+}
+
+fn percent_encode_path_segment(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// Run the Layer-2 oracle with the client's token.

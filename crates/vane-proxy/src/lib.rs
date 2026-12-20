@@ -104,7 +104,10 @@ pub struct ProxyState {
     upstream: upstream::UpstreamClient,
     /// Per-user permission and sources from the same item lookup.
     auth_cache: Cache<auth::AuthKey, Arc<tokio::sync::Mutex<auth::Authorization>>>,
-    /// Short-TTL per-token `/Users/Me` identity & action permission cache.
+    /// Per-process random key used to derive unforgeable, token-scoped `DeviceId`
+    /// tags for Emby `/emby/Sessions?DeviceId=` caller resolution.
+    emby_session_key: [u8; 32],
+    /// Short-TTL per-token user identity & action permission cache.
     user_policy_cache: Cache<auth::UserPolicyKey, Arc<tokio::sync::Mutex<auth::UserPolicySlot>>>,
     /// Shared hints affect scheduling only. Never use them for link selection.
     playback_hints: Cache<mapping::MappingKey, vane_core::ids::PlayKey>,
@@ -156,6 +159,11 @@ impl ProxyState {
             .time_to_live(cfg.mapping_ttl)
             .build();
         let upstream = upstream::UpstreamClient::new().map_err(ProxyInitError)?;
+        let mut key_hasher = blake3::Hasher::new();
+        for _ in 0..4 {
+            key_hasher.update(uuid::Uuid::now_v7().as_bytes());
+        }
+        let emby_session_key = *key_hasher.finalize().as_bytes();
         Ok(Self {
             routes_changed: tokio::sync::watch::channel(()).0,
             snapshot: ArcSwap::from_pointee(ProxySnapshot {
@@ -166,11 +174,17 @@ impl ProxyState {
             resolver,
             upstream,
             auth_cache,
+            emby_session_key,
             user_policy_cache,
             playback_hints,
             playback,
             usage: usage::Usage::default(),
         })
+    }
+
+    pub(crate) fn emby_session_tag(&self, token: &vane_core::secret::SecretString) -> String {
+        let hash = blake3::keyed_hash(&self.emby_session_key, token.expose().as_bytes());
+        format!("vane-auth-{}", &hash.to_hex()[..24])
     }
 
     /// The active-playback window (§5.3): recorded on `:8097`, consulted on

@@ -77,7 +77,7 @@ async fn origin_policy_keeps_oracle_scope_and_uses_authenticated_user_instead_of
         assert_eq!(body(response).await, "upstream-bytes");
     }
     assert!(resolver.calls().await.is_empty());
-    assert_eq!(hits(&up, "/emby/Users/Me").await, 1);
+    assert_eq!(hits(&up, "/emby/Users/actual-user").await, 1);
     let usage = state.usage().rows();
     assert_eq!(usage.len(), 1);
     assert_eq!(usage[0].origins, "2");
@@ -96,7 +96,7 @@ async fn origin_policy_keeps_oracle_scope_and_uses_authenticated_user_instead_of
         .status(),
         StatusCode::FOUND
     );
-    assert_eq!(hits(&up, "/emby/Users/Me").await, 2);
+    assert_eq!(hits(&up, "/emby/Users/actual-user").await, 2);
 }
 
 fn oracle_json(path: &str, source: &str) -> serde_json::Value {
@@ -2029,7 +2029,8 @@ async fn action_policy_enforces_play_and_download_matrix_and_respects_short_cach
     for kind in [ServerKind::Emby, ServerKind::Jellyfin] {
         let up = MockServer::start().await;
         let (item, user) = if kind == ServerKind::Emby {
-            ("/emby/Items", "/emby/Users/Me")
+            mount_emby_session(&up, Some("client")).await;
+            ("/emby/Items", "/emby/Users/client")
         } else {
             ("/Items/42", "/Users/Me")
         };
@@ -2157,7 +2158,8 @@ async fn user_policy_cache_expires_after_ttl_and_never_caches_revocation() {
         )
         .mount(&up)
         .await;
-    Mock::given(path("/emby/Users/Me"))
+    mount_emby_session(&up, Some("client")).await;
+    Mock::given(path("/emby/Users/client"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "Id": "client",
             "Policy": {"IsDisabled": false, "EnableMediaPlayback": true, "EnableContentDownloading": false}
@@ -2165,11 +2167,11 @@ async fn user_policy_cache_expires_after_ttl_and_never_caches_revocation() {
         .up_to_n_times(1)
         .mount(&up)
         .await;
-    Mock::given(path("/emby/Users/Me"))
+    Mock::given(path("/emby/Users/client"))
         .respond_with(ResponseTemplate::new(403))
         .mount(&up)
         .await;
-    // Repeated Play and Download within TTL reuse the cached /Users/Me result.
+    // Repeated Play and Download within TTL reuse the cached user policy result.
     assert_eq!(
         play_status(&app, DEFAULT_STREAM, GOOD).await,
         StatusCode::FOUND
@@ -2182,14 +2184,36 @@ async fn user_policy_cache_expires_after_ttl_and_never_caches_revocation() {
         play_status(&app, "/Items/42/Download", GOOD).await,
         StatusCode::FORBIDDEN
     );
-    assert_eq!(hits(&up, "/emby/Users/Me").await, 1);
+    assert_eq!(hits(&up, "/emby/Users/client").await, 1);
     // After TTL expires, upstream revocation takes effect immediately.
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(
         play_status(&app, DEFAULT_STREAM, GOOD).await,
         StatusCode::FORBIDDEN
     );
-    assert_eq!(hits(&up, "/emby/Users/Me").await, 2);
+    assert_eq!(hits(&up, "/emby/Users/client").await, 2);
+}
+
+#[tokio::test]
+async fn emby_api_key_session_without_user_id_is_refused() {
+    let up = MockServer::start().await;
+    let resolver = Arc::new(RecordingResolver::new());
+    resolver.link("key1", "https://cdn.example/signed");
+    let (_, _, servers) = two_servers(&up.uri(), &up.uri());
+    let app = state(config(), servers, resolver.clone()).proxy_router(8097);
+    Mock::given(path("/emby/Items"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(oracle_json("/media/movies/Movie.strm", MANAGED)),
+        )
+        .mount(&up)
+        .await;
+    mount_emby_session(&up, None).await;
+    assert_eq!(
+        play_status(&app, DEFAULT_STREAM, GOOD).await,
+        StatusCode::FORBIDDEN
+    );
+    assert!(resolver.calls().await.is_empty());
 }
 
 #[tokio::test]
@@ -2211,7 +2235,8 @@ async fn slow_action_success_cannot_issue_a_link_after_newer_refusal() {
             )
             .mount(&up)
             .await;
-        let policy = "/emby/Users/Me";
+        mount_emby_session(&up, Some("client")).await;
+        let policy = "/emby/Users/client";
         Mock::given(path(policy)).respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"Id":"client","Policy":{"IsDisabled":false,"EnableMediaPlayback":true}})).set_delay(if during_resolution { Duration::ZERO } else { Duration::from_millis(300) })).up_to_n_times(1).mount(&up).await;
         Mock::given(path(policy))
             .respond_with(ResponseTemplate::new(403))

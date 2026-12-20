@@ -141,7 +141,7 @@
 
 客户端使用播放入口，媒体服务器探测和转码通过内部解析入口。客户端取链须核对节点、实例、用户条目、任务绑定和当前受管对象。Emby 按集合、Jellyfin 按单条验证可见性，管理员 API Key 不作用户身份。无令牌拒绝，鉴权失败时不得直接透传原始取流请求。客户端 Direct Play 默认单跳 302，取链透传播放器 UA。转码、HLS、本地版本、外部 STRM 和字幕按原协议回源。
 
-受管直放与下载在条目和任务检查后，用客户端令牌核对 `/Users/Me` 当前用户策略（要求有效用户 ID、`Policy.IsDisabled=false`，播放要求 `EnableMediaPlayback=true`，下载要求 `EnableContentDownloading=true`）。有效活跃策略按路由、实例和令牌摘要短时缓存（不超过 30 秒且受 `auth_ttl` 约束），减少连续 Range/拖动请求的重复上游回源；禁用状态、无权限、401/403/404 与 5xx 永不缓存，收到拒绝或配置重载立即淘汰缓存，拒绝同时拦截同动作并发迟到的许可。已返回的 CDN 链接仍由源站控制有效期。此策略只通过离线验证，实际字段和分权语义见源码仓库 `docs/api/emby.md` 与 `docs/api/jellyfin.md` 的待验说明。
+受管直放与下载在条目和任务检查后，按媒体服务器方言用客户端令牌核对当前用户策略（Jellyfin 请求 `GET /Users/Me`；Emby 4.9.5.0 不提供 `/Users/Me`，改用进程随机密钥派生的每令牌 `DeviceId` 请求 `GET /emby/Sessions?DeviceId=...` 解析权威 `UserId` 并拒绝无用户的服务器 API Key，再查 `GET /emby/Users/{id}` 并核对 `Id` 一致）。两者均要求有效用户 ID、`Policy.IsDisabled=false`，播放要求 `EnableMediaPlayback=true`，下载要求 `EnableContentDownloading=true`。有效活跃策略按路由、实例和令牌摘要短时缓存（不超过 30 秒且受 `auth_ttl` 约束），减少连续 Range/拖动请求的重复上游回源；禁用状态、无权限、401/403/404 与 5xx 永不缓存，收到拒绝或配置重载立即淘汰缓存，拒绝同时拦截同动作并发迟到的许可。已返回的 CDN 链接仍由源站控制有效期。上述策略及 30 秒禁用生效窗口已在隔离容器的 Emby 4.9.5.0 与 Jellyfin 10.10.7 实测通过（详见源码仓库 `docs/api/emby.md` 与 `docs/api/jellyfin.md`），Jellyfin 12.0 默认配置仍待实机验证。
 
 内部解析入口默认复用 `:20001` 管理端口挂载 `/p/{driver}/{segment}`，无需额外开放第三个端口（如需彻底隔离端口，可设置 `VANE_RESOLVER_LISTEN` 或 `VANE_RESOLVER_ENABLED=true` 单独启用 `:20000`）。挂载在管理端口上的 `/p/` 默认仅放行私网/回环直连来源，拒绝公网 IP 及未配置 `trusted_proxy_hops` 时的反代转发头（`X-Forwarded-For`/`Forwarded`/`CF-Connecting-IP`/`True-Client-IP`），除非显式匹配该服务器的 `resolver_allow_cidrs`。在 `strict` 隔离模式下：当仅存在 1 个已启用媒体服务器且未配置 `resolver_host` 与 `resolver_allow_cidrs` 时，自动默认匹配该单实例，免去单机 NAS 手动填写 CIDR；一旦存在多个已启用实例或配置了显式 Host / CIDR 规则，仍严格按匹配规则 fail-closed。
 

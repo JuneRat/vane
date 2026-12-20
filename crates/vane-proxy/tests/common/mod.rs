@@ -171,6 +171,37 @@ pub fn request(method: axum::http::Method, uri: &str) -> axum::extract::Request 
     req
 }
 
+pub struct EmbySessionResponder {
+    pub user_id: Option<String>,
+}
+
+impl wiremock::Respond for EmbySessionResponder {
+    fn respond(&self, req: &wiremock::Request) -> wiremock::ResponseTemplate {
+        let device_id = req
+            .url
+            .query_pairs()
+            .find_map(|(k, v)| (k == "DeviceId").then(|| v.into_owned()));
+        wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!([{
+            "DeviceId": device_id,
+            "UserId": self.user_id,
+        }]))
+    }
+}
+
+pub async fn mount_emby_session(up: &wiremock::MockServer, user_id: Option<&str>) {
+    use wiremock::{
+        Mock,
+        matchers::{method, path},
+    };
+    Mock::given(method("GET"))
+        .and(path("/emby/Sessions"))
+        .respond_with(EmbySessionResponder {
+            user_id: user_id.map(str::to_owned),
+        })
+        .mount(up)
+        .await;
+}
+
 pub async fn mount_policy(up: &wiremock::MockServer) {
     use wiremock::{
         Mock, ResponseTemplate,
@@ -179,7 +210,8 @@ pub async fn mount_policy(up: &wiremock::MockServer) {
     let user = serde_json::json!({"Id":"actual-user","Policy":{
         "IsDisabled":false,"EnableMediaPlayback":true,"EnableContentDownloading":true
     }});
-    for endpoint in ["/emby/Users/Me", "/Users/Me"] {
+    mount_emby_session(up, Some("actual-user")).await;
+    for endpoint in ["/emby/Users/actual-user", "/Users/Me"] {
         Mock::given(method("GET"))
             .and(path(endpoint))
             .respond_with(ResponseTemplate::new(200).set_body_json(&user))

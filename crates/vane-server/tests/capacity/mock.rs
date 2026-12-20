@@ -36,7 +36,13 @@ pub fn router(state: MockState) -> Router {
         .route("/open/ufile/files", get(files))
         .route("/open/ufile/downurl", post(downurl))
         .route(
-            "/emby/Users/Me",
+            "/emby/Sessions",
+            get(|Query(q): Query<HashMap<String, String>>| async move {
+                Json(json!([{"DeviceId": q.get("DeviceId"), "UserId": "client"}]))
+            }),
+        )
+        .route(
+            "/emby/Users/client",
             get(|| async {
                 Json(
                     json!({"Id":"client","Policy":{"IsDisabled":false,"EnableMediaPlayback":true}}),
