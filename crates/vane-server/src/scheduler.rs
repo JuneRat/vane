@@ -12,6 +12,16 @@ use vane_core::ids::AccountId;
 use vane_db::repos::{accounts, library_requests::PgStore, sync_tasks};
 use vane_library::schedule::Store;
 
+/// Deterministic 200–800 ms stagger derived from a task or rule UUID so
+/// aligned periodic ticks do not fire simultaneous cloud bursts on the same
+/// millisecond.
+#[must_use]
+pub(crate) fn deterministic_stagger(id: uuid::Uuid) -> Duration {
+    let hash = blake3::hash(id.as_bytes());
+    let sample = u16::from_le_bytes([hash.as_bytes()[0], hash.as_bytes()[1]]);
+    Duration::from_millis(200 + u64::from(sample) % 601)
+}
+
 /// Scheduler knobs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchedulerConfig {
@@ -185,5 +195,22 @@ impl Scheduler {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deterministic_stagger_stays_bounded_and_spreads_ids() {
+        let a = uuid::Uuid::from_u128(1);
+        let b = uuid::Uuid::from_u128(2);
+        let sa = deterministic_stagger(a);
+        let sb = deterministic_stagger(b);
+        assert_eq!(sa, deterministic_stagger(a));
+        assert!((Duration::from_millis(200)..=Duration::from_millis(800)).contains(&sa));
+        assert!((Duration::from_millis(200)..=Duration::from_millis(800)).contains(&sb));
+        assert_ne!(sa, sb);
     }
 }

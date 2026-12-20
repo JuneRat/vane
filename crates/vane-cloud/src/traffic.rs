@@ -54,7 +54,11 @@ pub struct TrafficSnapshot {
 }
 struct State {
     policy: ResourcePolicy,
-    last: [Option<Instant>; 8],
+    /// Per-lane timestamps (`0..6`) plus background-only cap timestamp (`6`).
+    last: [Option<Instant>; 7],
+    /// Global `cloud_qps` token debt and its observation timestamp.
+    last_global_at: Option<Instant>,
+    global_debt: f64,
     active: [usize; 2],
     waiting: [usize; 2],
     closed: bool,
@@ -87,7 +91,9 @@ impl Traffic {
         Arc::new(Self {
             state: Mutex::new(State {
                 policy,
-                last: [None; 8],
+                last: [None; 7],
+                last_global_at: None,
+                global_debt: 0.0,
                 active: [0; 2],
                 waiting: [0; 2],
                 closed: false,
@@ -143,10 +149,9 @@ impl Traffic {
                     let mut delay = Duration::ZERO;
                     for (index, qps) in [
                         (lane_index, lane_qps),
-                        (6, p.cloud_qps),
-                        (7, p.cloud_qps * (1.0 - p.playback_reserve)),
+                        (6, p.cloud_qps * (1.0 - p.playback_reserve)),
                     ] {
-                        if index == 7 && priority == 1 {
+                        if index == 6 && priority == 1 {
                             continue;
                         }
                         if let Some(last) = s.last[index] {
@@ -156,14 +161,31 @@ impl Traffic {
                             );
                         }
                     }
+                    let decayed_debt = match s.last_global_at {
+                        Some(last) => {
+                            let elapsed = now.saturating_duration_since(last).as_secs_f64();
+                            (s.global_debt - elapsed * p.cloud_qps).max(0.0)
+                        }
+                        None => 0.0,
+                    };
+                    // Playback (P0) gets 1 dedicated burst credit on the global
+                    // `cloud_qps` pacemaker so a just-sent background call does
+                    // not stall a cold downurl for a full 1/cloud_qps interval.
+                    let allowed_debt = if priority == 1 { 1.0 } else { 0.0 };
+                    if decayed_debt > allowed_debt + 1e-9 {
+                        delay = delay.max(Duration::from_secs_f64(
+                            (decayed_debt - allowed_debt) / p.cloud_qps,
+                        ));
+                    }
                     if s.active[priority] < max
                         && (priority == 1 || s.waiting[1] == 0)
                         && delay.is_zero()
                     {
                         s.last[lane_index] = Some(now);
-                        s.last[6] = Some(now);
+                        s.last_global_at = Some(now);
+                        s.global_debt = decayed_debt + 1.0;
                         if priority == 0 {
-                            s.last[7] = Some(now);
+                            s.last[6] = Some(now);
                         }
                         s.active[priority] += 1;
                         return Ok(Permit {
@@ -331,6 +353,43 @@ mod tests {
         assert!(
             gate.acquire(Lane::Read).await.is_ok(),
             "the check is scoped to its caller"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn playback_uses_one_burst_credit_without_exceeding_steady_cloud_qps() {
+        let t = Traffic::new(ResourcePolicy::default());
+        let start = Instant::now();
+        // Background consumes the current global token at t = 0.
+        drop(t.acquire(Lane::Read).await.unwrap());
+        // First P0 playback downurl immediately spends its dedicated burst credit (0 ms wait).
+        let play_first = Instant::now();
+        drop(
+            scope(QuotaClass::Playback, t.acquire(Lane::Downurl))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(play_first.elapsed(), Duration::ZERO);
+
+        // A second back-to-back playback call cannot burst again and must wait ~1/cloud_qps.
+        let play_second = Instant::now();
+        drop(
+            scope(QuotaClass::Playback, t.acquire(Lane::Auth))
+                .await
+                .unwrap(),
+        );
+        assert!(
+            play_second.elapsed() >= Duration::from_millis(120),
+            "second playback call must pay global cloud_qps pacing, waited {:?}",
+            play_second.elapsed()
+        );
+
+        // Next background call waits until the global debt (3 sends at 8 QPS = 375 ms) clears.
+        drop(t.acquire(Lane::Write).await.unwrap());
+        assert!(
+            start.elapsed() >= Duration::from_millis(370),
+            "background must repay P0 burst debt so average rate obeys cloud_qps, elapsed {:?}",
+            start.elapsed()
         );
     }
 }

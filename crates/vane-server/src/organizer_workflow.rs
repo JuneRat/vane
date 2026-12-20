@@ -386,8 +386,15 @@ pub(crate) async fn scheduled_checks(app: &Arc<App>) {
         return;
     };
     for id in ids {
+        if app.runs.is_closed() {
+            break;
+        }
+        tokio::time::sleep(crate::scheduler::deterministic_stagger(id)).await;
+        if app.runs.is_closed() {
+            break;
+        }
         if check_rule(app, id).await.is_err() {
-            tracing::warn!(%id,"scheduled organizer check deferred");
+            tracing::warn!(%id, "scheduled organizer check deferred");
         }
     }
 }
