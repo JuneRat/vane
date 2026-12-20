@@ -17,7 +17,7 @@ impl RunCtx<'_> {
                     if let Err(err) = sync_tasks::mark_output_catchup(self.db(), target).await {
                         tracing::warn!(output_task=%id, error=%err, "failed to persist busy output catchup flag");
                     }
-                    tracing::warn!(output_task=%id, "independent STRM output busy; queued automatic incremental catchup");
+                    tracing::warn!(output_task=%id, "independent STRM output busy; queued automatic catchup");
                 }
                 Err(_) => {
                     tracing::warn!(output_task=%id, "independent STRM output incomplete; inspect target run or reconcile target");

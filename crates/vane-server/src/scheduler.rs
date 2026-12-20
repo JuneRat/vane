@@ -201,56 +201,70 @@ impl Scheduler {
     }
 
     async fn dispatch_output_catchups(&self) -> crate::Result<()> {
+        let revision = crate::library::revision(&self.app);
+        let store = PgStore(self.app.pool.clone());
         let ids = sync_tasks::outputs_needing_catchup(&self.app.pool, 16).await?;
         for id in ids {
-            if self.app.runs.is_closed() {
+            if self.app.runs.is_closed()
+                || !vane_db::repos::recovery::allowed(&self.app.pool)
+                    .await
+                    .unwrap_or(false)
+            {
                 break;
             }
-            let task_id = vane_core::ids::TaskId::from_uuid(id);
-            match self.app.engine.try_reserve_output_catchup(task_id).await {
-                Ok(Some(run)) => {
-                    let app = Arc::clone(&self.app);
-                    let task_name = run.task_name().to_owned();
-                    if let Err(run) = self.app.runs.spawn_with(run, move |run| async move {
-                        let outcome = run.run().await;
-                        match outcome {
-                            Ok(vane_library_adapter::RunOutcome::Completed(report)) => {
-                                let s = &report.stats;
-                                app.notify_sync_completed(vane_alerts::SyncCompletedNotice {
-                                    task_id: id,
-                                    task_name,
-                                    run_id: report.run_id.as_uuid(),
-                                    created: s.created,
-                                    moved: s.moved,
-                                    updated: s.updated,
-                                    rewritten: s.rewritten,
-                                    deleted: s.deleted,
-                                    errors: s.fs_errors + s.download_failures + s.failed_dirs,
-                                });
-                            }
-                            Ok(_) | Err(_) => {
-                                let _ = sync_tasks::mark_output_catchup(&app.pool, task_id).await;
-                            }
-                        }
-                    }) {
-                        let _ = run.abandon().await;
-                        let _ = sync_tasks::mark_output_catchup(&self.app.pool, task_id).await;
-                        break;
+            if vane_db::repos::library_requests::has_unsettled_for_task(&self.app.pool, id)
+                .await
+                .unwrap_or(true)
+            {
+                continue;
+            }
+            let Ok((binding, enabled)) =
+                vane_db::repos::library_requests::binding(&self.app.pool, id, revision.clone())
+                    .await
+            else {
+                continue;
+            };
+            if !enabled {
+                continue;
+            }
+            let Ok(reader) = crate::library::CloudReader::new(&self.app, binding.account_id).await
+            else {
+                tracing::warn!(output_task = %id, "output catchup deferred: cloud access unavailable");
+                continue;
+            };
+            let options = vane_library::ManualOptions {
+                mode: vane_library::ManualMode::Full,
+                force: false,
+            };
+            let key = format!("output-catchup:{}", uuid::Uuid::now_v7());
+            match tokio::time::timeout(
+                Duration::from_secs(30),
+                vane_library::accept_manual(&store, &reader, &key, binding, String::new(), options),
+            )
+            .await
+            {
+                Ok(Ok(request)) => {
+                    let task_id = vane_core::ids::TaskId::from_uuid(id);
+                    if let Err(err) =
+                        sync_tasks::clear_output_catchup(&self.app.pool, task_id).await
+                    {
+                        tracing::warn!(output_task = %id, error = %err, "failed to clear output catchup flag");
                     }
                     tracing::info!(
                         output_task = %id,
-                        "dispatched automatic incremental catchup for busy output"
+                        request = %request.id(),
+                        "admitted durable full upsert catchup request for busy output"
                     );
                 }
-                Ok(None)
-                | Err(vane_library_adapter::AdapterError::TaskBusy(_))
-                | Err(vane_library_adapter::AdapterError::Capacity(_)) => {}
-                Err(err) => {
+                Ok(Err(err)) => {
                     tracing::warn!(
                         output_task = %id,
                         error = %err,
-                        "output catchup dispatch deferred"
+                        "output catchup admission deferred"
                     );
+                }
+                Err(_) => {
+                    tracing::warn!(output_task = %id, "output catchup admission timed out");
                 }
             }
         }

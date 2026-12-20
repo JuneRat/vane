@@ -376,6 +376,19 @@ impl ManualStore for PgStore {
 
 pub use vane_library::execution::run_mode;
 
+/// Whether this task already has any non-terminal library request
+/// (`waiting`, `running`, or `needs_review`).
+pub async fn has_unsettled_for_task(pool: &PgPool, task: Uuid) -> Result<bool, Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM library_requests \
+         WHERE task_id=$1 AND status NOT IN ('succeeded','failed','cancelled'))",
+    )
+    .bind(task)
+    .fetch_one(pool)
+    .await
+    .map_err(unavailable)
+}
+
 /// Find an unstarted, non-cancelled webhook request still waiting for the same
 /// caller, task, and normalized relative directory path.
 pub async fn find_waiting_webhook(

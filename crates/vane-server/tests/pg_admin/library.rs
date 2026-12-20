@@ -1993,25 +1993,61 @@ async fn busy_independent_output_records_catchup_and_scheduler_closes_the_gap() 
         );
         assert!(!std::path::Path::new(&format!("{child_root}/Movie/Movie.strm")).exists());
 
-        // Once the child's task lock is free, the next scheduler tick dispatches catchup.
+        // Once the child's task lock is free, the next scheduler tick admits a durable
+        // root FULL Upsert library request and clears `needs_output_catchup`.
         busy_guard.unlock().await.unwrap();
-        vane_server::Scheduler::new(fx.app.clone(), Default::default())
-            .tick()
-            .await;
-        assert!(
-            until(
-                || async {
-                    fx.app.runs.active() == 0
-                        && std::path::Path::new(&format!("{child_root}/Movie/Movie.strm")).exists()
-                },
-                Duration::from_secs(15)
-            )
-            .await
-        );
+        let scheduler = vane_server::Scheduler::new(fx.app.clone(), Default::default());
+        scheduler.tick().await;
         assert!(
             !sync_tasks::needs_output_catchup(&pool, child)
                 .await
                 .unwrap()
+        );
+        let queued = repo::page(&pool, child.as_uuid(), None).await.unwrap();
+        assert_eq!(queued.len(), 1);
+        let catchup = &queued[0];
+        assert_eq!(catchup.origin(), vane_library::Origin::Manual);
+        assert_eq!(
+            catchup.manual(),
+            Some(vane_library::ManualOptions {
+                mode: vane_library::ManualMode::Full,
+                force: false,
+            })
+        );
+        assert_eq!(catchup.actions(), vane_library::Actions::Upsert);
+        assert_eq!(catchup.target().relative_path, "");
+        assert!(catchup.key().starts_with("output-catchup:"));
+
+        // Re-marking while the catchup request is still unsettled does not stack duplicates.
+        assert!(sync_tasks::mark_output_catchup(&pool, child).await.unwrap());
+        scheduler.tick().await;
+        assert_eq!(
+            repo::page(&pool, child.as_uuid(), None)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            sync_tasks::needs_output_catchup(&pool, child)
+                .await
+                .unwrap()
+        );
+        sync_tasks::clear_output_catchup(&pool, child)
+            .await
+            .unwrap();
+
+        // The standard library worker executes the durable request and writes the STRM
+        // without advancing the child output's incremental watermark.
+        wait_state(&fx.app, catchup.id(), State::Succeeded).await;
+        assert!(std::path::Path::new(&format!("{child_root}/Movie/Movie.strm")).exists());
+        assert!(
+            sync_tasks::get_row(&pool, child)
+                .await
+                .unwrap()
+                .unwrap()
+                .incremental_watermark
+                .is_none()
         );
         fx.app.shutdown(Duration::from_secs(1)).await;
     })

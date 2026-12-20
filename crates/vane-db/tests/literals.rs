@@ -14,7 +14,11 @@ use vane_library::{enums::FileCategory, enums::FileStatus};
 use vane_organizer::{enums::OrganizerRunMode, enums::OrganizerRunStatus};
 
 const MIGRATION: &str = include_str!("../migrations/2026121201_current.sql");
-const MIGRATIONS: &[(&str, &str)] = &[("current", MIGRATION)];
+const OUTPUT_CATCHUP_MIGRATION: &str = include_str!("../migrations/2026122001_output_catchup.sql");
+const MIGRATIONS: &[(&str, &str)] = &[
+    ("current", MIGRATION),
+    ("output_catchup", OUTPUT_CATCHUP_MIGRATION),
+];
 
 fn known_wire_values() -> BTreeSet<String> {
     let mut all = BTreeSet::new();
