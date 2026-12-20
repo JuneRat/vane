@@ -8,8 +8,20 @@ impl RunCtx<'_> {
         }
         for id in sync_tasks::outputs(self.db(), self.task.id()).await? {
             self.check_cancelled().await?;
-            if self.publish_one(TaskId::from_uuid(id)).await.is_err() {
-                tracing::warn!(output_task=%id,"independent STRM output incomplete; inspect target run or reconcile target");
+            let target = TaskId::from_uuid(id);
+            match self.publish_one(target).await {
+                Ok(()) => {
+                    let _ = sync_tasks::clear_output_catchup(self.db(), target).await;
+                }
+                Err(AdapterError::TaskBusy(_)) => {
+                    if let Err(err) = sync_tasks::mark_output_catchup(self.db(), target).await {
+                        tracing::warn!(output_task=%id, error=%err, "failed to persist busy output catchup flag");
+                    }
+                    tracing::warn!(output_task=%id, "independent STRM output busy; queued automatic incremental catchup");
+                }
+                Err(_) => {
+                    tracing::warn!(output_task=%id, "independent STRM output incomplete; inspect target run or reconcile target");
+                }
             }
         }
         Ok(())

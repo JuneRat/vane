@@ -1239,6 +1239,67 @@ impl LibraryRuntime {
         }
     }
 
+    /// Admit a bounded incremental catchup run for an independent STRM output
+    /// that was skipped while busy during a source fan-out. Clears the pending
+    /// flag under the exclusive task lock before running so a concurrent source
+    /// run that arrives mid-catchup can re-arm it without being lost.
+    pub async fn try_reserve_output_catchup(
+        self: &Arc<Self>,
+        task: TaskId,
+    ) -> Result<Option<ReservedRun>> {
+        let capacity = self
+            .capacity
+            .try_acquire()
+            .map_err(AdapterError::Capacity)?;
+        let guard = self.try_lock_task(task).await?;
+        let admitted = async {
+            if !sync_tasks::needs_output_catchup(&self.pool, task).await? {
+                return Ok(None);
+            }
+            let setup = self
+                .prepare_run(
+                    task,
+                    RunOptions {
+                        mode: SyncRunMode::Incremental,
+                        force: false,
+                        nowait: true,
+                    },
+                    None,
+                )
+                .await?;
+            if accounts::quota_state(&self.pool, setup.task.account_id())
+                .await?
+                .is_some_and(|q| {
+                    q.sync_cooldown_until
+                        .is_some_and(|until| until > OffsetDateTime::now_utc())
+                })
+            {
+                return Ok(None);
+            }
+            // Clear BEFORE running so a new source fan-out arriving while this
+            // catchup executes can re-mark `needs_output_catchup = true`.
+            sync_tasks::clear_output_catchup(&self.pool, task).await?;
+            Ok(Some(setup))
+        }
+        .await;
+        match admitted {
+            Ok(Some(setup)) => Ok(Some(ReservedRun {
+                _capacity: capacity,
+                engine: Arc::clone(self),
+                setup,
+                guard,
+            })),
+            Ok(None) => {
+                let _ = guard.unlock().await;
+                Ok(None)
+            }
+            Err(err) => {
+                let _ = guard.unlock().await;
+                Err(err)
+            }
+        }
+    }
+
     /// Admit an explicit selection under the same lock as sync and approvals.
     /// A paused run must finish or be stopped before a new repair is admitted.
     pub async fn try_reserve_repair(

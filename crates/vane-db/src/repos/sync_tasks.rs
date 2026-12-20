@@ -374,7 +374,7 @@ pub async fn retire(pool: &PgPool, id: TaskId) -> Result<bool> {
     let task = SyncTask::try_from(row)?;
     if task.retired_at().is_none() {
         sqlx::query(
-            "UPDATE sync_tasks SET enabled=false,retired_at=now(),updated_at=now() WHERE id=$1",
+            "UPDATE sync_tasks SET enabled=false,needs_output_catchup=false,retired_at=now(),updated_at=now() WHERE id=$1",
         )
         .bind(id.as_uuid())
         .execute(&mut *tx)
@@ -446,4 +446,55 @@ pub fn to_domain(row: SyncTaskRow) -> Result<(SyncTask, u64)> {
 
 pub async fn outputs(pool: &PgPool, source: TaskId) -> Result<Vec<uuid::Uuid>> {
     Ok(sqlx::query_scalar("SELECT id FROM sync_tasks WHERE source_task_id=$1 AND enabled AND retired_at IS NULL ORDER BY id").bind(source.as_uuid()).fetch_all(pool).await?)
+}
+
+/// Record that an independent STRM output was skipped while busy and needs an
+/// automatic incremental catchup run once its task lock is free.
+pub async fn mark_output_catchup(pool: &PgPool, id: TaskId) -> Result<bool> {
+    let n = sqlx::query(
+        "UPDATE sync_tasks SET needs_output_catchup=true,updated_at=now() \
+         WHERE id=$1 AND source_task_id IS NOT NULL AND retired_at IS NULL",
+    )
+    .bind(id.as_uuid())
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(n > 0)
+}
+
+/// Clear the pending catchup flag for an independent STRM output.
+pub async fn clear_output_catchup(pool: &PgPool, id: TaskId) -> Result<bool> {
+    let n = sqlx::query(
+        "UPDATE sync_tasks SET needs_output_catchup=false,updated_at=now() \
+         WHERE id=$1 AND needs_output_catchup",
+    )
+    .bind(id.as_uuid())
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(n > 0)
+}
+
+/// Whether this enabled, active independent output currently awaits catchup.
+pub async fn needs_output_catchup(pool: &PgPool, id: TaskId) -> Result<bool> {
+    let due: Option<bool> = sqlx::query_scalar(
+        "SELECT needs_output_catchup FROM sync_tasks \
+         WHERE id=$1 AND source_task_id IS NOT NULL AND enabled AND retired_at IS NULL",
+    )
+    .bind(id.as_uuid())
+    .fetch_optional(pool)
+    .await?;
+    Ok(due.unwrap_or(false))
+}
+
+/// Independent outputs awaiting automatic incremental catchup, bounded per tick.
+pub async fn outputs_needing_catchup(pool: &PgPool, limit: i64) -> Result<Vec<uuid::Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM sync_tasks \
+         WHERE source_task_id IS NOT NULL AND enabled AND retired_at IS NULL AND needs_output_catchup \
+         ORDER BY id LIMIT $1",
+    )
+    .bind(limit)
+    .fetch_all(pool)
+    .await?)
 }

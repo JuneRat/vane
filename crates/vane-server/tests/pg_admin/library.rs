@@ -1952,3 +1952,68 @@ async fn compat_webhook_does_not_swallow_consecutive_episodes_and_enforces_body_
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn busy_independent_output_records_catchup_and_scheduler_closes_the_gap() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, source, token, _) = setup(&pool).await;
+        let account = sync_tasks::get(&pool, source)
+            .await
+            .unwrap()
+            .unwrap()
+            .account_id();
+        let child_root = format!("{}/busy-output", fx.root());
+        std::fs::create_dir(&child_root).unwrap();
+        let (child, _) = create_task_with_options(
+            &fx.app,
+            account,
+            child_root.clone(),
+            serde_json::json!({"source_task_id": source.as_uuid()}),
+        )
+        .await;
+
+        // Hold the child output's task lock while the source task runs.
+        let busy_guard = fx
+            .app
+            .locks
+            .try_acquire(vane_db::LockDomain::SyncTask, child.as_uuid())
+            .await
+            .unwrap()
+            .expect("child lock should be free");
+
+        let id = submit(&fx, &token, "busy-fanout", "Movie").await;
+        wait_state(&fx.app, id, State::Succeeded).await;
+
+        // Source completed, child was skipped while busy and recorded catchup intent.
+        assert!(
+            sync_tasks::needs_output_catchup(&pool, child)
+                .await
+                .unwrap()
+        );
+        assert!(!std::path::Path::new(&format!("{child_root}/Movie/Movie.strm")).exists());
+
+        // Once the child's task lock is free, the next scheduler tick dispatches catchup.
+        busy_guard.unlock().await.unwrap();
+        vane_server::Scheduler::new(fx.app.clone(), Default::default())
+            .tick()
+            .await;
+        assert!(
+            until(
+                || async {
+                    fx.app.runs.active() == 0
+                        && std::path::Path::new(&format!("{child_root}/Movie/Movie.strm")).exists()
+                },
+                Duration::from_secs(15)
+            )
+            .await
+        );
+        assert!(
+            !sync_tasks::needs_output_catchup(&pool, child)
+                .await
+                .unwrap()
+        );
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}

@@ -1,6 +1,6 @@
 # 数据库与数据模型
 
-PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），使用合并后的单一基线嵌入迁移 [2026121201_current.sql](../crates/vane-db/migrations/2026121201_current.sql)。 SQL 默认值与触发器采用 PG 13+ 内置 `gen_random_uuid()`，应用层有序主键与代次标识使用 Rust `Uuid::now_v7()` 生成。
+PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），以合并基线 [2026121201_current.sql](../crates/vane-db/migrations/2026121201_current.sql) 起步并按序应用增量嵌入迁移（现含 [2026122001_output_catchup.sql](../crates/vane-db/migrations/2026122001_output_catchup.sql)）。 SQL 默认值与触发器采用 PG 13+ 内置 `gen_random_uuid()`，应用层有序主键与代次标识使用 Rust `Uuid::now_v7()` 生成。
 
 ## 部署与数据库身份
 
@@ -22,7 +22,7 @@ PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），使用合并后�
 
 ## 多目标映射
 
-基线将账号与远端根的唯一性限定到主任务。独立输出通过 `sync_tasks.source_task_id` 和账号、远端 ID、路径的复合外键绑定来源。每个目标与 `sync_runs.source_run_id` 的组合至多登记一次。来源历史可独立清理。`output_play_keys` 按任务、文件和网盘键保存随机引用，解析还需匹配当前受管文件。运行规则见[多目标输出](features.md#受管文件与多目标输出)。
+基线将账号与远端根的唯一性限定到主任务。独立输出通过 `sync_tasks.source_task_id` 和账号、远端 ID、路径的复合外键绑定来源；当主任务分发因目标任务锁忙碌跳过该输出时，持久化标记 `sync_tasks.needs_output_catchup = true` 供调度器空闲时自动排入增量补偿运行。每个目标与 `sync_runs.source_run_id` 的组合至多登记一次。来源历史可独立清理。`output_play_keys` 按任务、文件和网盘键保存随机引用，解析还需匹配当前受管文件。运行规则见[多目标输出](features.md#受管文件与多目标输出)。
 
 ## 当前持久模型
 
@@ -53,7 +53,7 @@ media_files 保存当前受管身份、远端与本地路径、强指纹、状�
 
 ## 迁移与版本边界
 
-唯一初始迁移为 [2026121201_current.sql](../crates/vane-db/migrations/2026121201_current.sql)。它直接建立当前 schema、索引/约束/触发器与路由修订单例，不执行历史数据回填。原 0001–0040 链已移除，其原批次验证不能作为当前迁移验收。
+初始基线迁移为 [2026121201_current.sql](../crates/vane-db/migrations/2026121201_current.sql)，其后增量迁移按时间戳递增追加（当前为 [2026122001_output_catchup.sql](../crates/vane-db/migrations/2026122001_output_catchup.sql)）。它直接建立当前 schema、索引/约束/触发器与路由修订单例，不执行历史数据回填。原 0001–0040 链已移除，其原批次验证不能作为当前迁移验收。
 
 2026-12-12 用户明确允许旧 Vane 开发数据不保留。新安装/开发切换使用新空库，旧 schema 自动升级不受支持，迁移器和只读 verify-restore 必须核对嵌入迁移的版本、成功标记和 checksum。不能修改历史期限或状态制造通过，也不能把不完整当前表解释为空库存。
 

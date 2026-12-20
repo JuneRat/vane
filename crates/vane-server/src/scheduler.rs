@@ -134,6 +134,9 @@ impl Scheduler {
         if let Err(e) = self.dispatch().await {
             tracing::warn!(error = %e, "scheduler dispatch failed");
         }
+        if let Err(e) = self.dispatch_output_catchups().await {
+            tracing::warn!(error = %e, "output catchup dispatch failed");
+        }
     }
 
     async fn refresh_expiries(&self) -> crate::Result<()> {
@@ -192,6 +195,63 @@ impl Scheduler {
                 }
                 Ok(None) => {}
                 Err(_) => tracing::warn!(task=%task.id(),"cron request admission deferred"),
+            }
+        }
+        Ok(())
+    }
+
+    async fn dispatch_output_catchups(&self) -> crate::Result<()> {
+        let ids = sync_tasks::outputs_needing_catchup(&self.app.pool, 16).await?;
+        for id in ids {
+            if self.app.runs.is_closed() {
+                break;
+            }
+            let task_id = vane_core::ids::TaskId::from_uuid(id);
+            match self.app.engine.try_reserve_output_catchup(task_id).await {
+                Ok(Some(run)) => {
+                    let app = Arc::clone(&self.app);
+                    let task_name = run.task_name().to_owned();
+                    if let Err(run) = self.app.runs.spawn_with(run, move |run| async move {
+                        let outcome = run.run().await;
+                        match outcome {
+                            Ok(vane_library_adapter::RunOutcome::Completed(report)) => {
+                                let s = &report.stats;
+                                app.notify_sync_completed(crate::alerts::SyncCompletedNotice {
+                                    task_id: id,
+                                    task_name,
+                                    run_id: report.run_id.as_uuid(),
+                                    created: s.created,
+                                    moved: s.moved,
+                                    updated: s.updated,
+                                    rewritten: s.rewritten,
+                                    deleted: s.deleted,
+                                    errors: s.fs_errors + s.download_failures + s.failed_dirs,
+                                });
+                            }
+                            Ok(_) | Err(_) => {
+                                let _ = sync_tasks::mark_output_catchup(&app.pool, task_id).await;
+                            }
+                        }
+                    }) {
+                        let _ = run.abandon().await;
+                        let _ = sync_tasks::mark_output_catchup(&self.app.pool, task_id).await;
+                        break;
+                    }
+                    tracing::info!(
+                        output_task = %id,
+                        "dispatched automatic incremental catchup for busy output"
+                    );
+                }
+                Ok(None)
+                | Err(vane_library_adapter::AdapterError::TaskBusy(_))
+                | Err(vane_library_adapter::AdapterError::Capacity(_)) => {}
+                Err(err) => {
+                    tracing::warn!(
+                        output_task = %id,
+                        error = %err,
+                        "output catchup dispatch deferred"
+                    );
+                }
             }
         }
         Ok(())
