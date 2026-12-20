@@ -14,6 +14,6 @@
 
 ## 证据
 
-[验证记录与原始数据](validation/README.md) · [历史版本与评审](history/README.md) · [审计清单](audit/00-master-plan.md)
+[验证记录与原始数据](validation/README.md) · [历史版本与评审](history/README.md)
 
 旧批次的授权和结果仅适用于当时的对象、版本和环境。

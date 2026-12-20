@@ -31,10 +31,3 @@ Thumbs.db
 
 # Python deployment-tool caches
 __pycache__/
-
-.agents
-
-# Local audit working copies and command logs; retained evidence is added explicitly.
-/docs/audit/verification/*.patch
-/docs/audit/verification/preexisting-sha256.json
-/docs/audit/verification/current-*.txt
