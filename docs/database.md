@@ -22,7 +22,7 @@ PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），以合并基线 
 
 ## 多目标映射
 
-基线将账号与远端根的唯一性限定到主任务。独立输出通过 `sync_tasks.source_task_id` 和账号、远端 ID、路径的复合外键绑定来源；当主任务分发因目标任务锁忙碌跳过该输出时，持久化标记 `sync_tasks.needs_output_catchup = true`，由调度器在无未结算入库请求时通过 `library_requests` 自动受理一次全量只增不删（`FULL` / `Upsert`）持久补偿请求并清除标记。每个目标与 `sync_runs.source_run_id` 的组合至多登记一次。来源历史可独立清理。`output_play_keys` 按任务、文件和网盘键保存随机引用，解析还需匹配当前受管文件。运行规则见[多目标输出](features.md#受管文件与多目标输出)。
+基线将账号与远端根的唯一性限定到主任务。独立输出通过 `sync_tasks.source_task_id` 和账号、远端 ID、路径的复合外键绑定来源；当主任务分发因目标任务锁忙碌、挂载暂时不可用或瞬态 I/O 失败未完成该输出时，持久化标记 `sync_tasks.needs_output_catchup = true`。后续普通增量分发成功不清除该标记，由调度器在确认输出根可达且无未结算入库请求时，通过 `library_requests` 自动受理一次全量只增不删（`FULL` / `Upsert`）持久补偿请求并接管清除标记；文件冲突与配置异常保留人工处理。每个目标与 `sync_runs.source_run_id` 的组合至多登记一次。来源历史可独立清理。`output_play_keys` 按任务、文件和网盘键保存随机引用，解析还需匹配当前受管文件。运行规则见[多目标输出](features.md#受管文件与多目标输出)。
 
 ## 当前持久模型
 

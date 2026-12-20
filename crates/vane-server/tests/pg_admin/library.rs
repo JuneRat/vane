@@ -2053,3 +2053,189 @@ async fn busy_independent_output_records_catchup_and_scheduler_closes_the_gap() 
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn subsequent_incremental_fanout_does_not_clear_pending_output_catchup() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, source, token, _) = setup(&pool).await;
+        fx.storage.dirs.lock().unwrap().insert(
+            "20".into(),
+            vec![sfile("201", "Other.mkv", 800 * 1024 * 1024, "pcr2")],
+        );
+        let account = sync_tasks::get(&pool, source)
+            .await
+            .unwrap()
+            .unwrap()
+            .account_id();
+        let child_root = format!("{}/two-step-output", fx.root());
+        std::fs::create_dir(&child_root).unwrap();
+        let (child, _) = create_task_with_options(
+            &fx.app,
+            account,
+            child_root.clone(),
+            serde_json::json!({"source_task_id": source.as_uuid()}),
+        )
+        .await;
+
+        // First fan-out discovers Movie A while output B is busy -> marks catchup.
+        let busy_guard = fx
+            .app
+            .locks
+            .try_acquire(vane_db::LockDomain::SyncTask, child.as_uuid())
+            .await
+            .unwrap()
+            .expect("child lock should be free");
+        let first = submit(&fx, &token, "fanout-movie-a", "Movie").await;
+        wait_state(&fx.app, first, State::Succeeded).await;
+        assert!(
+            sync_tasks::needs_output_catchup(&pool, child)
+                .await
+                .unwrap()
+        );
+        assert!(!std::path::Path::new(&format!("{child_root}/Movie/Movie.strm")).exists());
+
+        // Release B's lock, then run a second incremental fan-out discovering Movie C
+        // before the scheduler has admitted catchup. B writes Movie C, yet MUST keep
+        // `needs_output_catchup = true` because Movie A is still missing.
+        busy_guard.unlock().await.unwrap();
+        let second = submit(&fx, &token, "fanout-movie-c", "Other").await;
+        wait_state(&fx.app, second, State::Succeeded).await;
+        assert!(std::path::Path::new(&format!("{child_root}/Other/Other.strm")).exists());
+        assert!(!std::path::Path::new(&format!("{child_root}/Movie/Movie.strm")).exists());
+        assert!(
+            sync_tasks::needs_output_catchup(&pool, child)
+                .await
+                .unwrap(),
+            "a later incremental fan-out must not clear pending output catchup"
+        );
+
+        // Scheduler durable catchup request takes ownership of the flag and fills Movie A.
+        let scheduler = vane_server::Scheduler::new(fx.app.clone(), Default::default());
+        scheduler.tick().await;
+        assert!(
+            !sync_tasks::needs_output_catchup(&pool, child)
+                .await
+                .unwrap()
+        );
+        let queued = repo::page(&pool, child.as_uuid(), None).await.unwrap();
+        assert_eq!(queued.len(), 1);
+        wait_state(&fx.app, queued[0].id(), State::Succeeded).await;
+        assert!(std::path::Path::new(&format!("{child_root}/Movie/Movie.strm")).exists());
+        assert!(std::path::Path::new(&format!("{child_root}/Other/Other.strm")).exists());
+
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn offline_mount_queues_output_catchup_while_file_conflict_remains_manual() {
+    event_cases::with_event_database(|pool| async move {
+        let (fx, source, token, _) = setup(&pool).await;
+        fx.storage.dirs.lock().unwrap().insert(
+            "20".into(),
+            vec![sfile("201", "Other.mkv", 800 * 1024 * 1024, "pcr2")],
+        );
+        let account = sync_tasks::get(&pool, source)
+            .await
+            .unwrap()
+            .unwrap()
+            .account_id();
+        let child_root = format!("{}/mount-output", fx.root());
+        let offline_staging = format!("{}/mount-output-offline", fx.root());
+        std::fs::create_dir(&child_root).unwrap();
+        let (child, _) = create_task_with_options(
+            &fx.app,
+            account,
+            child_root.clone(),
+            serde_json::json!({"source_task_id": source.as_uuid()}),
+        )
+        .await;
+
+        // Simulate temporarily unavailable output mount by moving the root aside.
+        std::fs::rename(&child_root, &offline_staging).unwrap();
+        let offline_run = submit(&fx, &token, "fanout-offline", "Movie").await;
+        wait_state(&fx.app, offline_run, State::Succeeded).await;
+        assert!(
+            sync_tasks::needs_output_catchup(&pool, child)
+                .await
+                .unwrap(),
+            "offline output mount must queue automatic catchup"
+        );
+
+        // Scheduler tick while mount is still offline defers admission without failing terminally.
+        let scheduler = vane_server::Scheduler::new(fx.app.clone(), Default::default());
+        scheduler.tick().await;
+        assert!(
+            sync_tasks::needs_output_catchup(&pool, child)
+                .await
+                .unwrap()
+        );
+        assert!(
+            repo::page(&pool, child.as_uuid(), None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // Restoring the original mount (same dev+ino) lets the next tick admit catchup and heal.
+        std::fs::rename(&offline_staging, &child_root).unwrap();
+        scheduler.tick().await;
+        assert!(
+            !sync_tasks::needs_output_catchup(&pool, child)
+                .await
+                .unwrap()
+        );
+        let queued = repo::page(&pool, child.as_uuid(), None).await.unwrap();
+        assert_eq!(queued.len(), 1);
+        wait_state(&fx.app, queued[0].id(), State::Succeeded).await;
+        assert!(std::path::Path::new(&format!("{child_root}/Movie/Movie.strm")).exists());
+
+        // 1) Externally modified managed file (per-file ownership conflict) stays manual.
+        let modified = format!("{child_root}/Other/Other.strm");
+        std::fs::write(&modified, b"manual modified strm\n").unwrap();
+        let conflict_run = submit(&fx, &token, "fanout-modified-conflict", "Other").await;
+        wait_state(&fx.app, conflict_run, State::Succeeded).await;
+        assert_eq!(
+            std::fs::read(&modified).unwrap(),
+            b"manual modified strm\n",
+            "externally modified file must stay untouched"
+        );
+        assert!(
+            !sync_tasks::needs_output_catchup(&pool, child)
+                .await
+                .unwrap(),
+            "per-file ownership conflicts must remain manual rather than queueing catchup"
+        );
+
+        // 2) Brand-new remote file blocked by an unmanaged foreign file (CONFLICT_CREATE)
+        //    also stays manual and does NOT queue automatic catchup.
+        fx.storage.dirs.lock().unwrap().insert(
+            "20".into(),
+            vec![
+                sfile("201", "Other.mkv", 800 * 1024 * 1024, "pcr2"),
+                sfile("202", "Fresh.mkv", 800 * 1024 * 1024, "pcr3"),
+            ],
+        );
+        let foreign = format!("{child_root}/Other/Fresh.strm");
+        std::fs::write(&foreign, b"manual foreign strm\n").unwrap();
+        let create_conflict = submit(&fx, &token, "fanout-create-conflict", "Other").await;
+        wait_state(&fx.app, create_conflict, State::Succeeded).await;
+        assert_eq!(
+            std::fs::read(&foreign).unwrap(),
+            b"manual foreign strm\n",
+            "foreign file must stay untouched"
+        );
+        assert!(
+            !sync_tasks::needs_output_catchup(&pool, child)
+                .await
+                .unwrap(),
+            "create conflicts must remain manual rather than queueing automatic catchup"
+        );
+
+        fx.app.shutdown(Duration::from_secs(1)).await;
+    })
+    .await;
+}

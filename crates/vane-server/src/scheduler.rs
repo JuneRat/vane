@@ -227,6 +227,40 @@ impl Scheduler {
             if !enabled {
                 continue;
             }
+            let task_id = vane_core::ids::TaskId::from_uuid(id);
+            let Ok(Some(task)) = sync_tasks::get(&self.app.pool, task_id).await else {
+                continue;
+            };
+            match self
+                .app
+                .engine
+                .open_task_root(task_id, task.local_root().as_str())
+                .await
+            {
+                Ok(_root) => {}
+                Err(vane_library_adapter::AdapterError::LocalRootUnavailable(..)) => {
+                    tracing::warn!(
+                        output_task = %id,
+                        "output catchup deferred: local output mount unavailable"
+                    );
+                    continue;
+                }
+                Err(vane_library_adapter::AdapterError::LocalOwnershipConflict(_)) => {
+                    tracing::warn!(
+                        output_task = %id,
+                        "output catchup deferred: local output root identity mismatch; inspect mount or confirm recovery"
+                    );
+                    continue;
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        output_task = %id,
+                        error = %err,
+                        "output catchup deferred: cannot inspect local output root"
+                    );
+                    continue;
+                }
+            }
             let Ok(reader) = crate::library::CloudReader::new(&self.app, binding.account_id).await
             else {
                 tracing::warn!(output_task = %id, "output catchup deferred: cloud access unavailable");
@@ -244,7 +278,6 @@ impl Scheduler {
             .await
             {
                 Ok(Ok(request)) => {
-                    let task_id = vane_core::ids::TaskId::from_uuid(id);
                     if let Err(err) =
                         sync_tasks::clear_output_catchup(&self.app.pool, task_id).await
                     {
@@ -253,7 +286,7 @@ impl Scheduler {
                     tracing::info!(
                         output_task = %id,
                         request = %request.id(),
-                        "admitted durable full upsert catchup request for busy output"
+                        "admitted durable full upsert catchup request for output"
                     );
                 }
                 Ok(Err(err)) => {
