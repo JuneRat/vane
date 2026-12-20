@@ -133,7 +133,7 @@ pub struct App {
     pub notifier: Arc<Debouncer>,
     /// Shared background media transport and admission.
     pub media_control: Arc<vane_media::http::MediaClient>,
-    alerts: crate::alerts::AlertWorker,
+    alerts: vane_alerts::AlertWorker,
     /// Device-code sessions.
     pub sessions: Arc<AuthSessions>,
     pub combined_auth: crate::combined_auth::Sessions,
@@ -375,7 +375,7 @@ impl App {
             resolver.clone(),
             revision,
         )?);
-        let alerts = crate::alerts::AlertWorker::spawn(pool.clone(), &cfg)
+        let alerts = vane_alerts::AlertWorker::spawn(pool.clone(), &cfg)
             .map_err(|_| BootError::AlertClient)?;
         let admin_http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -470,15 +470,12 @@ impl App {
 
     /// Rebuild the routing table from `media_servers` / `task_media_servers` /
     /// Enqueue an optional daily summary after a sync run completes with changes.
-    pub(crate) fn notify_sync_completed(&self, notice: crate::alerts::SyncCompletedNotice) {
+    pub(crate) fn notify_sync_completed(&self, notice: vane_alerts::SyncCompletedNotice) {
         self.alerts.notify_sync_completed(notice);
     }
 
     /// Enqueue an optional daily summary after a live organizer execution completes.
-    pub(crate) fn notify_organizer_completed(
-        &self,
-        notice: crate::alerts::OrganizerCompletedNotice,
-    ) {
+    pub(crate) fn notify_organizer_completed(&self, notice: vane_alerts::OrganizerCompletedNotice) {
         self.alerts.notify_organizer_completed(notice);
     }
 

@@ -1,7 +1,7 @@
 //! Naming suggestions and edits create immutable successor previews.
 use super::*;
-use crate::ai_naming::{ChatNamingProvider, ProviderConfig, ResponseMode};
 use serde_json::{Value, json};
+use vane_ai::{ChatNamingProvider, ProviderConfig, ResponseMode};
 use vane_db::repos::{organizer as repo, settings};
 use vane_organizer::{
     ItemStatus, NamingCandidate, NamingOrigin, NamingProvider, OrganizerEngine, OrganizerPlan,

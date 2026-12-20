@@ -27,7 +27,6 @@ use vane_server::{
     App, ReloadSource, SchedulerConfig, admin, app::BootError, scheduler::Scheduler,
 };
 
-mod admin_cli;
 mod migrate;
 mod prepare_recovery;
 mod verify_restore;
@@ -60,7 +59,7 @@ async fn main() -> ExitCode {
         }
         Command::Healthcheck => healthcheck(cli.healthcheck_url.as_deref()).await,
         Command::Migrate => migrate::run().await,
-        Command::Admin(invocation) => admin_cli::run(invocation).await,
+        Command::Admin(invocation) => vane_cli::run(invocation).await,
         Command::PrepareRecovery => match prepare_recovery::run().await {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
@@ -87,7 +86,7 @@ enum Command {
     Core,
     Proxy,
     Healthcheck,
-    Admin(admin_cli::Invocation),
+    Admin(vane_cli::Invocation),
     VerifyRestore,
     PrepareRecovery,
     ResetPassword,
@@ -102,16 +101,7 @@ struct Cli {
     healthcheck_url: Option<String>,
 }
 
-/// A malformed command line: unknown argument, missing value or a value
-/// that does not parse. Nothing falls back to a default silently.
-#[derive(Debug, PartialEq, Eq)]
-struct CliError(String);
-
-impl std::fmt::Display for CliError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
+use vane_cli::CliError;
 
 const HELP: &str = "vane — netdisk media library sync + 302 direct-link playback
 
@@ -180,7 +170,7 @@ impl Cli {
             healthcheck_url: None,
         };
         if args.first().is_some_and(|s| s == "admin") {
-            cli.command = Command::Admin(admin_cli::Invocation::parse(&args[1..])?);
+            cli.command = Command::Admin(vane_cli::Invocation::parse(&args[1..])?);
             return Ok(cli);
         }
         let mut iter = args.iter().enumerate();

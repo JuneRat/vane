@@ -11,7 +11,6 @@
 
 use vane_cloud::enums::{AccountStatus, IpScope};
 pub mod admin;
-mod alerts;
 pub mod app;
 pub mod auth_sessions;
 mod background;
@@ -25,8 +24,19 @@ pub mod logs;
 /// Source revision baked into this binary; `unknown` for archives without provenance.
 pub const BUILD_REVISION: &str = env!("VANE_BUILD_REVISION");
 
-mod ai_naming;
-pub use ai_naming::verify_organizer_ai_settings;
+/// Read-only backup verification; never creates a client or contacts the provider.
+pub async fn verify_organizer_ai_settings(
+    pool: &sqlx::PgPool,
+    key: &vane_core::crypto::MasterKey,
+) -> std::result::Result<usize, &'static str> {
+    let rows = vane_db::repos::settings::ai_providers(pool)
+        .await
+        .map_err(|_| "cannot read organizer AI settings")?;
+    for (_, id, value) in &rows {
+        vane_ai::ProviderConfig::open(*id, value, key)?;
+    }
+    Ok(rows.len())
+}
 pub mod browser_sessions;
 mod directory_path;
 pub mod media;

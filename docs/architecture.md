@@ -18,6 +18,9 @@ Vane 是自托管 NAS 网盘媒体入库与 302 直链播放系统。core/all �
 | vane-drivers | 网盘 HTTP 方言，实现 cloud 定义的端口 |
 | vane-library-adapter | library 的列举/数据库/文件系统适配、任务锁和执行装配，不提供旧路径定位或旧检查点入口 |
 | vane-proxy | 当前节点与客户端鉴权、播放请求上下文及受控反代 |
+| vane-ai | OpenAI 兼容命名 HTTP 适配器与密文配置封包（无网盘写能力、无数据库依赖） |
+| vane-alerts | 多渠道出站告警与日常完成通知投递工作器及有界回执解析 |
+| vane-cli | 轻量 REST 管理客户端（`vane admin`），不引导服务端运行环境 |
 | vane-server | HTTP/CLI 入口、调度桥接、共享运行环境与进程生命周期 |
 
 [依赖门禁](../crates/vane-core/tests/workspace_dag.rs)检查模块方向，业务域不能依赖数据库、HTTP 和文件系统适配器。

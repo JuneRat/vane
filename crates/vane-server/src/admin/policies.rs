@@ -324,7 +324,7 @@ pub(super) async fn test_notification(
         .notifications(&state.app.operator.startup())
         .map_err(|_| ApiError::internal("通知配置无法验证"))?;
     let tested_at = time::OffsetDateTime::now_utc();
-    let result = crate::alerts::test_notification(&state.http, &notification).await;
+    let result = vane_alerts::test_notification(&state.http, &notification).await;
     let mut result =
         serde_json::to_value(result).map_err(|_| ApiError::internal("通知测试回执无法编码"))?;
     result["settings_version"] = serde_json::json!(body.expected_version);

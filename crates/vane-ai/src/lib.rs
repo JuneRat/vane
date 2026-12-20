@@ -24,20 +24,6 @@ pub enum ResponseMode {
     JsonObject,
 }
 
-/// Read-only backup verification; never creates a client or contacts the provider.
-pub async fn verify_organizer_ai_settings(
-    pool: &sqlx::PgPool,
-    key: &MasterKey,
-) -> Result<usize, &'static str> {
-    let rows = vane_db::repos::settings::ai_providers(pool)
-        .await
-        .map_err(|_| "cannot read organizer AI settings")?;
-    for (_, id, value) in &rows {
-        ProviderConfig::open(*id, value, key)?;
-    }
-    Ok(rows.len())
-}
-
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Plaintext {

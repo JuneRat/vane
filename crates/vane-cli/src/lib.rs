@@ -11,14 +11,25 @@ use vane_core::{
     secret::SecretString,
 };
 
-use super::CliError;
+/// A malformed command line: unknown argument, missing value, or a value
+/// that does not parse.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CliError(pub String);
+
+impl std::fmt::Display for CliError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CliError {}
 
 mod requests;
 
 const DEFAULT_URL: &str = "http://127.0.0.1:20001/";
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
-pub(super) const HELP: &str = "vane admin — manage an existing all/core over REST
+pub const HELP: &str = "vane admin — manage an existing all/core over REST
 
 USAGE:
     vane admin [OPTIONS] COMMAND
@@ -67,7 +78,7 @@ OUTPUT:
     Requests never follow redirects or automatically retry writes.
 ";
 
-pub(super) struct Invocation {
+pub struct Invocation {
     url: Option<String>,
     timeout: Duration,
     command: AdminCommand,
@@ -175,7 +186,7 @@ fn mode(raw: &str) -> Result<SyncRunMode, CliError> {
 }
 
 impl Invocation {
-    pub(super) fn parse(raw: &[String]) -> Result<Self, CliError> {
+    pub fn parse(raw: &[String]) -> Result<Self, CliError> {
         let mut args = Arguments(raw);
         let mut url = None;
         let mut timeout = None;
@@ -696,7 +707,7 @@ impl WaitFailure {
     }
 }
 
-pub(super) async fn run(invocation: Invocation) -> ExitCode {
+pub async fn run(invocation: Invocation) -> ExitCode {
     if matches!(invocation.command, AdminCommand::Help) {
         print!("{HELP}");
         return ExitCode::SUCCESS;

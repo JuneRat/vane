@@ -26,6 +26,9 @@ required-features = ["capacity-tests"]
 [dependencies]
 argon2 = "0.5"
 tempfile = "3"
+vane-ai = { path = "../vane-ai" }
+vane-alerts = { path = "../vane-alerts" }
+vane-cli = { path = "../vane-cli" }
 vane-organizer = { path = "../vane-organizer" }
 vane-media = { path = "../vane-media" }
 vane-core = { path = "../vane-core" }

@@ -392,7 +392,7 @@ impl workflow::RunExecutor for Executor<'_> {
                 if let Some(app) = weak.upgrade() {
                     if let Ok(vane_library_adapter::RunOutcome::Completed(report)) = &outcome {
                         let s = &report.stats;
-                        app.notify_sync_completed(crate::alerts::SyncCompletedNotice {
+                        app.notify_sync_completed(vane_alerts::SyncCompletedNotice {
                             task_id,
                             task_name,
                             run_id: report.run_id.as_uuid(),

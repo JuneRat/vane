@@ -38,7 +38,7 @@ impl AlertSettings {
 
 /// Summary of one completed sync run eligible for a positive daily notice.
 #[derive(Debug, Clone)]
-pub(crate) struct SyncCompletedNotice {
+pub struct SyncCompletedNotice {
     pub task_id: uuid::Uuid,
     pub task_name: String,
     pub run_id: uuid::Uuid,
@@ -62,7 +62,7 @@ impl SyncCompletedNotice {
 
 /// Summary of one completed live organizer execution.
 #[derive(Debug, Clone)]
-pub(crate) struct OrganizerCompletedNotice {
+pub struct OrganizerCompletedNotice {
     pub execution_id: uuid::Uuid,
     pub moved_files: usize,
     pub target_folders: usize,
@@ -74,7 +74,7 @@ enum PositiveNotice {
 }
 
 #[derive(Serialize)]
-pub(crate) struct NotificationTest {
+pub struct NotificationTest {
     pub success: bool,
     pub code: &'static str,
     pub message: &'static str,
@@ -83,7 +83,7 @@ pub(crate) struct NotificationTest {
 
 /// One explicit test send, with the same bounded business receipt parser as
 /// alerts. It never claims or acknowledges an operational alert and never retries.
-pub(crate) async fn test_notification(
+pub async fn test_notification(
     client: &Client,
     policy: &vane_core::operator::NotificationPolicy,
 ) -> NotificationTest {
@@ -160,7 +160,7 @@ impl Destination {
 
 /// Dropping or reconfiguring the source cancels the current polling cycle.
 /// Its short database lease makes an interrupted delivery eligible again.
-pub(crate) struct AlertWorker {
+pub struct AlertWorker {
     settings: watch::Sender<AlertSettings>,
     positive: mpsc::Sender<PositiveNotice>,
     handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -273,7 +273,7 @@ impl AlertWorker {
     pub async fn join_until(&self, deadline: tokio::time::Instant) {
         let handle = self.handle.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(handle) = handle {
-            crate::app::join_until(handle, deadline).await;
+            vane_jobs::join_until(handle, deadline).await;
         }
     }
 }

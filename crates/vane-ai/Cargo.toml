@@ -1,0 +1,23 @@
+[package]
+name = "vane-ai"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+# Bounded OpenAI-compatible chat-completions naming adapter; no cloud write or DB access.
+[dependencies]
+vane-core = { path = "../vane-core" }
+vane-organizer = { path = "../vane-organizer" }
+async-trait = "0.1"
+blake3 = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v7"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+wiremock = "0.6"
+
+[lints]
+workspace = true

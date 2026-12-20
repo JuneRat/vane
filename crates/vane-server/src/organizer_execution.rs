@@ -253,7 +253,7 @@ impl ExecutionReservation {
                 created_folders
             };
             if let Ok(execution_id) = Uuid::parse_str(&stored.journal.snapshot().execution_id) {
-                app.notify_organizer_completed(crate::alerts::OrganizerCompletedNotice {
+                app.notify_organizer_completed(vane_alerts::OrganizerCompletedNotice {
                     execution_id,
                     moved_files,
                     target_folders,
