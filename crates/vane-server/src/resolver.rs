@@ -408,9 +408,14 @@ impl LinkResolver for DirectLinkResolver {
         if req.media_server_id.is_some() != req.allowed_tasks.is_some() {
             return Err(ResolveError::NotFound);
         }
-        let (link, account) = self.resolve_inner(req.clone()).await?;
-        // Revalidate after waiting for the CDN/singleflight, including cache
-        // reads. Revocation during the wait must not release a fresh URL.
+        let (link, account, waited) = self.resolve_inner(req.clone()).await?;
+        if !waited {
+            // Immediate in-memory cache hit right after the initial
+            // `lookup.resolve` — no network/singleflight wait occurred.
+            return Ok(link);
+        }
+        // Revalidate after waiting for the CDN/singleflight or gate lock.
+        // Revocation during the wait must not release a fresh URL.
         let tasks = collect_tasks(req.allowed_tasks);
         let hits = self
             .lookup
@@ -435,7 +440,7 @@ impl DirectLinkResolver {
     async fn resolve_inner(
         &self,
         req: ResolveRequest<'_>,
-    ) -> std::result::Result<(ResolvedLink, AccountId), ResolveError> {
+    ) -> std::result::Result<(ResolvedLink, AccountId, bool), ResolveError> {
         let tasks = collect_tasks(req.allowed_tasks);
         let allowed = req.allowed_tasks.map(|_| tasks.as_slice());
         let hits = self
@@ -474,7 +479,7 @@ impl DirectLinkResolver {
         let key = CacheKey::new(&info, &provider_key, req.user_agent, req.client_ip);
         if let Some(c) = self.deps.cache.get(&key).await {
             vane_core::metrics::cache("hit");
-            return Ok((c.link, account));
+            return Ok((c.link, account, false));
         }
         vane_core::metrics::cache("miss");
         #[cfg(feature = "test-hooks")]
@@ -506,7 +511,7 @@ impl DirectLinkResolver {
                 (existing, false)
             } else {
                 if let Some(c) = self.deps.cache.get(&key).await {
-                    return Ok((c.link, account));
+                    return Ok((c.link, account, true));
                 }
                 let (tx, _) = watch::channel(None);
                 let cell = Arc::new(tx);
@@ -550,7 +555,7 @@ impl DirectLinkResolver {
             };
         #[cfg(feature = "capacity-tests")]
         crate::capacity_timing::link_wait(wait);
-        result.map(|link| (link, account))
+        result.map(|link| (link, account, true))
     }
 }
 

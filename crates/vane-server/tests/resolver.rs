@@ -68,6 +68,7 @@ fn fast_orchestrator(
 
 struct Fixture {
     resolver: Arc<DirectLinkResolver>,
+    lookup: Arc<MockLookup>,
     dir: Arc<MockDirectory>,
     driver: Arc<MockDriver>,
     store: Arc<MemoryStore>,
@@ -103,7 +104,7 @@ fn fixture_with_resolver_config(
         governor.clone(),
     );
     let resolver = DirectLinkResolver::new(
-        lookup,
+        Arc::clone(&lookup) as Arc<dyn vane_server::ManagedLookup>,
         Arc::clone(&dir) as Arc<dyn vane_server::AccountDirectory>,
         orchestrator,
         {
@@ -116,6 +117,7 @@ fn fixture_with_resolver_config(
     .unwrap();
     Fixture {
         resolver: Arc::new(resolver),
+        lookup,
         dir,
         driver,
         store,
@@ -832,4 +834,79 @@ async fn fetch_side_auth_expired_refreshes_once_and_replays() {
     );
     assert_eq!(f.store.current().token_version(), 2);
     assert!(!f.dir.status_recorded(AccountStatus::ReauthRequired));
+}
+
+#[tokio::test]
+async fn immediate_cache_hit_skips_redundant_lookup_while_waited_paths_revalidate() {
+    let acct = AccountId::generate();
+    let f = fixture(
+        vec![MockDirectory::active(acct)],
+        MemoryStore::arc(creds("T", "R", 3600)),
+    );
+    f.driver
+        .default_download("https://cdn.example/hot.mkv", Some(7200));
+    let allowed = std::collections::HashSet::from([f.task]);
+
+    // 1. Cold miss + singleflight wait queries lookup twice (initial + post-wait revalidation).
+    let link = f
+        .resolver
+        .resolve(req(&f.key, "UA", Some(&allowed)))
+        .await
+        .unwrap();
+    assert_eq!(link.location, "https://cdn.example/hot.mkv");
+    assert_eq!(f.lookup.calls.load(SeqCst), 2);
+
+    // 2. Immediate in-memory cache hit queries lookup only once (no redundant round-trip).
+    let hit = f
+        .resolver
+        .resolve(req(&f.key, "UA", Some(&allowed)))
+        .await
+        .unwrap();
+    assert_eq!(hit.location, "https://cdn.example/hot.mkv");
+    assert_eq!(f.lookup.calls.load(SeqCst), 3);
+
+    // 3. Revocation before a cache hit still fails closed on the initial lookup.
+    f.lookup.hits.lock().unwrap().clear();
+    assert_eq!(
+        f.resolver
+            .resolve(req(&f.key, "UA", Some(&allowed)))
+            .await
+            .unwrap_err(),
+        ResolveError::NotFound
+    );
+    assert_eq!(f.lookup.calls.load(SeqCst), 4);
+
+    // 4. Revocation while waiting between initial miss and critical-section cache hit
+    //    must still trigger post-wait revalidation and fail closed.
+    f.lookup.add(f.key.as_str(), acct, f.task);
+    let lookup_for_hook = Arc::clone(&f.lookup);
+    let resolver_for_hook = Arc::clone(&f.resolver);
+    let key_for_hook = f.key.clone();
+    let allowed_for_hook = allowed.clone();
+    let first = Arc::new(AtomicU32::new(0));
+    f.resolver.set_after_initial_miss(Arc::new(move || {
+        let lookup = Arc::clone(&lookup_for_hook);
+        let resolver = Arc::clone(&resolver_for_hook);
+        let key = key_for_hook.clone();
+        let allowed = allowed_for_hook.clone();
+        let first = Arc::clone(&first);
+        Box::pin(async move {
+            if first.fetch_add(1, SeqCst) == 0 {
+                // Another request fills the cache for UA2 while this caller is paused,
+                // then authorization is revoked before this caller finishes.
+                let _ = resolver
+                    .resolve(req(&key, "UA2", Some(&allowed)))
+                    .await
+                    .unwrap();
+                lookup.hits.lock().unwrap().clear();
+            }
+        })
+    }));
+    assert_eq!(
+        f.resolver
+            .resolve(req(&f.key, "UA2", Some(&allowed)))
+            .await
+            .unwrap_err(),
+        ResolveError::NotFound
+    );
 }
