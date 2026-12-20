@@ -4,9 +4,9 @@ PostgreSQL 15+（默认 Compose 模板使用 PostgreSQL 18），使用合并后�
 
 ## 部署与数据库身份
 
-两种 [NAS 模板](deployment.md#单文件-compose) 共用 PostgreSQL 15+、嵌入迁移及受限权限集合。NAS 入口 `nas-start` 在启动业务前调用独立的 `vane migrate` 子进程，先检查数据库版本（≥ 15）。维护进程成功退出后才以 UID 10001 启动应用。默认项目使用独立 PG 服务，通过 `VANE_PG_RUNTIME_PASSWORD` 创建或配置本项目的 vane_runtime。常驻进程只持有运行口令。默认库的维护口令来自只读卷，已有库通过 Compose secret 提供。启动时检查运行用户不能读取维护口令文件，口令只在迁移子进程中使用。容器内 root 和 Docker 管理员仍可访问该挂载，需限制管理权限。直接运行核验与恢复命令不触发自动迁移。
+两种 [NAS 模板](deployment.md#单文件-compose) 共用 PostgreSQL 15+、单一基线嵌入迁移及非空异构库保护（`PG_TARGET`：首次初始化要求 `public` 无无关表对象，后续要求存在 `_sqlx_migrations` 与 `recovery_admission`）。默认容器入口按 `PUID`/`PGID`（默认 `1000`）降权，并在启动业务前自动执行 `vane migrate`（检查数据库版本 ≥ 15 并应用待执行迁移）；直接运行 `verify-restore`、`prepare-recovery`、`reset-password` 等维护命令不触发自动迁移。外部 PG 的备份与还原由 [pgtools 客户端](deployment.md#停服备份) 通过同一 `VANE_DATABASE_URL` 完成。
 
-已有 PG 使用库所有者执行迁移，并通过 `VANE_PG_EXISTING_ROLE` 指定预先创建的受限登录角色。该参数与自动配置口令互斥。首次要求 public 无表等关系对象，后续要求存在迁移历史和恢复准入表。只允许专用库，运行账号与库所有者分离，不得拥有对象、角色成员身份、建表能力或管理权限。授予 public 业务表读写、序列和函数权限，撤回迁移历史表的写权限。外部路径不创建角色或修改密码。外部 PG 的备份由 [pgtools 客户端](deployment.md#停服备份) 完成。
+需要最小权限双角色隔离的加固部署可使用根目录 [docker-compose.yml](../docker-compose.yml)（或手动执行一次 `vane migrate` 配合 `VANE_PG_RUNTIME_PASSWORD` / `VANE_PG_EXISTING_ROLE`，并在业务容器设置 `VANE_SKIP_MIGRATE=1`）：维护身份负责建表与授权，常驻运行角色仅获授 `public` 业务表读写、序列和函数权限，且被撤回 `_sqlx_migrations` 写权限与 `master_key_check` 改删权限。
 
 应用查询池每次新建连接先取得共享维护锁，PG 重启后重连同样执行。离线准备恢复使用独占锁。应用运行时不要执行恢复，维护开始前仍须停掉所有 core/all 进程。
 

@@ -28,7 +28,7 @@ class RuntimeRoleDrill(unittest.TestCase):
             env.update(VANE_PG_PASSWORD="admin-role-fixture",
                        VANE_PG_RUNTIME_PASSWORD="runtime-role-fixture",
                        VANE_ADMIN_TOKEN="admin-token-fixture",
-                       VANE_INTERNAL_BASE="http://vane:19798",
+                       VANE_INTERNAL_BASE="http://vane:19799",
                        VANE_MEDIA_ROOT=str(media))
             rendered = subprocess.run(
                 ["docker", "compose", "--env-file", str(empty_env), "-p", project,

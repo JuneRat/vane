@@ -79,11 +79,26 @@ pub async fn migrate(pool: &PgPool) -> Result<()> {
     if migrations_current(pool).await? {
         return Ok(());
     }
+    assert_dedicated_target(pool).await?;
     // SQLx only unlocks on success. Never return a session carrying a migration
     // lock to the pool after a validation error or cancellation.
     let mut connection = pool.acquire().await?.detach();
     MIGRATOR.run_direct(&mut connection).await?;
     connection.close().await?;
+    Ok(())
+}
+
+async fn assert_dedicated_target(pool: &PgPool) -> Result<()> {
+    let dedicated: bool = sqlx::query_scalar(
+        "SELECT (to_regclass('public._sqlx_migrations') IS NOT NULL
+                 AND to_regclass('public.recovery_admission') IS NOT NULL)
+             OR NOT EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace)",
+    )
+    .fetch_one(pool)
+    .await?;
+    if !dedicated {
+        return Err(DbError::NotDedicated);
+    }
     Ok(())
 }
 
@@ -139,16 +154,7 @@ pub async fn migrate_external(pool: &PgPool, role: &str) -> Result<()> {
     if role.is_empty() || role.len() > 63 {
         return Err(DbError::InvalidRuntimeRole);
     }
-    let dedicated: bool = sqlx::query_scalar(
-        "SELECT (to_regclass('public._sqlx_migrations') IS NOT NULL
-                 AND to_regclass('public.recovery_admission') IS NOT NULL)
-             OR NOT EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace)",
-    )
-    .fetch_one(pool)
-    .await?;
-    if !dedicated {
-        return Err(DbError::NotDedicated);
-    }
+    assert_dedicated_target(pool).await?;
     external_grants(pool, role, false).await?;
     migrate(pool).await?;
     external_grants(pool, role, true).await

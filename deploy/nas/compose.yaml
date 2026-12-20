@@ -1,4 +1,5 @@
-# 全新项目。仅需设置 VANE_SETUP_CODE。数据库不发布宿主机端口。
+# Vane NAS 快速部署（独立 PostgreSQL 18，零必填环境变量）
+# 首次启动后查看容器日志获取一次性初始化码，然后访问 http://<NAS_IP>:19799 完成设置。
 services:
   postgres:
     image: postgres:18-alpine
@@ -6,21 +7,7 @@ services:
     environment:
       POSTGRES_USER: vane
       POSTGRES_DB: vane
-    entrypoint:
-      - /bin/sh
-      - -ec
-      - |
-        umask 077
-        file=/run/vane-init/password
-        if [ ! -e "$$file" ]; then
-          od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$$file.tmp"
-          mv "$$file.tmp" "$$file"
-        fi
-        POSTGRES_PASSWORD=$$(cat "$$file")
-        test "$${#POSTGRES_PASSWORD}" = 64
-        export POSTGRES_PASSWORD
-        umask 022
-        exec docker-entrypoint.sh postgres
+      POSTGRES_PASSWORD: ${VANE_PG_PASSWORD:-vane}
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "vane", "-d", "vane"]
       interval: 3s
@@ -28,13 +15,10 @@ services:
       retries: 30
     volumes:
       - pgdata:/var/lib/postgresql
-      - init-password:/run/vane-init
     networks: [backend]
 
   vane:
     image: vane:nas-local
-    user: "0:0"
-    command: ["nas-start"]
     init: true
     restart: unless-stopped
     stop_grace_period: 90s
@@ -42,32 +26,26 @@ services:
       postgres:
         condition: service_healthy
     ports:
+      # 19797: Emby / Jellyfin 播放代理入口；19799: Web 管理控制台 + 局域网 STRM /p/ 解析
       - "${VANE_BIND_ADDR:-0.0.0.0}:19797:19797"
-      - "${VANE_BIND_ADDR:-0.0.0.0}:19798:19798"
       - "${VANE_BIND_ADDR:-0.0.0.0}:19799:19799"
+      # 多媒体服务器且无域名反代时，可额外映射独立代理端口（与控制台里的监听端口一致）：
+      # - "${VANE_BIND_ADDR:-0.0.0.0}:19796:19796"
     volumes:
+      - ./data:/data
       - ./media:/media
-      - data:/data
-      - init-password:/run/vane-init:ro
-      - runtime-password:/run/vane-runtime
     networks: [default, backend]
     environment:
-      VANE_NAS: "1"
-      VANE_NAS_MIGRATION: managed
-      VANE_SETUP_CODE: ${VANE_SETUP_CODE:?请设置至少16位随机初始化码}
-      VANE_INTERNAL_BASE: http://vane:19798
-      VANE_PROXY_LISTEN: 0.0.0.0:19797
-      VANE_RESOLVER_LISTEN: 0.0.0.0:19798
-      VANE_ADMIN_LISTEN: 0.0.0.0:19799
-      TZ: Asia/Shanghai
-      VANE_DATABASE_URL: postgres://vane_runtime@postgres:5432/vane
-      VANE_PG_PASSWORD_FILE: /run/vane-runtime/password
+      TZ: ${TZ:-Asia/Shanghai}
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      VANE_DATABASE_URL: postgres://vane@postgres:5432/vane
+      PGPASSWORD: ${VANE_PG_PASSWORD:-vane}
+      VANE_SETUP_CODE: ${VANE_SETUP_CODE:-}
 
 networks:
   backend:
     internal: true
+
 volumes:
-  data: {}
   pgdata: {}
-  init-password: {}
-  runtime-password: {}

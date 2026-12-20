@@ -2,10 +2,11 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
-import tempfile
 import sys
+import tempfile
 import time
 import unittest
 import uuid
@@ -23,8 +24,7 @@ class NasInstall(unittest.TestCase):
         self.spec = self.root / "compose.yaml"
         shutil.copyfile(SPEC, self.spec)
         self.project = "vane-nas-" + uuid.uuid4().hex[:14]
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("VANE_", "COMPOSE_", "NAS_IP"))}
-        self.env.update(VANE_SETUP_CODE=uuid.uuid4().hex)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("VANE_", "COMPOSE_", "NAS_IP", "PUID", "PGID"))}
 
     def compose(self, *args):
         return subprocess.check_output(
@@ -38,20 +38,22 @@ class NasInstall(unittest.TestCase):
             cwd=self.root, env=self.env, text=True, capture_output=True, timeout=45)
         self.assertNotEqual(result.returncode, 0)
         output = result.stdout + result.stderr
-        for secret in ("postgres://", "fixture-owner", "fixture-login", self.env["VANE_SETUP_CODE"]):
-            self.assertNotIn(secret, output)
+        for secret in ("postgres://", "fixture-owner", self.env.get("VANE_SETUP_CODE", "never-present")):
+            if secret:
+                self.assertNotIn(secret, output)
         self.assertIn(expected, output)
 
     def test_settings(self):
+        # Default template must render with zero required environment variables.
         services = json.loads(self.compose("config", "--format", "json"))["services"]
         vane = services["vane"]
         self.assertEqual(set(services), {"vane", "postgres"})
         self.assertNotIn("ports", services["postgres"])
         self.assertEqual(vane["depends_on"]["postgres"]["condition"], "service_healthy")
-        self.assertEqual(vane["environment"]["VANE_NAS_MIGRATION"], "managed")
-        self.assertEqual(vane["command"], ["nas-start"])
         self.assertEqual({p["published"]: p["target"] for p in vane["ports"]},
-                         {"19797": 19797, "19798": 19798, "19799": 19799})
+                         {"19797": 19797, "19799": 19799})
+        self.assertEqual(vane["environment"]["PUID"], "1000")
+        self.assertEqual(vane["environment"]["PGID"], "1000")
         self.env["VANE_BIND_ADDR"] = "192.168.1.10"
         bound = json.loads(self.compose("config", "--format", "json"))["services"]["vane"]
         self.assertEqual({p["host_ip"] for p in bound["ports"]}, {"192.168.1.10"})
@@ -59,21 +61,24 @@ class NasInstall(unittest.TestCase):
         self.assertNotIn("VANE_ORGANIZER_WRITE_ENABLED", vane["environment"])
 
     def external_env(self):
-        self.env.update(VANE_PG_HOST="fixture", VANE_PG_USER="app_owner", VANE_PG_DB="app_db",
-                        VANE_PG_PASSWORD="fixture-owner", VANE_PG_RUNTIME_USER="app_login",
-                        VANE_PG_RUNTIME_PASSWORD="fixture-login", VANE_PG_SSLMODE="disable")
+        self.env.update(
+            VANE_DATABASE_URL="postgres://app_owner:fixture-owner@fixture:5432/app_db?sslmode=disable",
+            VANE_SETUP_CODE=uuid.uuid4().hex,
+        )
         shutil.copyfile(SPEC.with_name("compose.external.yaml"), self.spec)
 
     def test_external_config(self):
         self.external_env()
-        services = json.loads(self.compose("config", "--format", "json"))["services"]
+        rendered = json.loads(self.compose("config", "--format", "json"))
+        services = rendered["services"]
         self.assertEqual(set(services), {"vane"})
-        self.assertNotIn("fixture-owner", json.dumps(services["vane"]))
-        self.assertEqual(services["vane"]["environment"]["VANE_NAS_MIGRATION"], "external")
-        self.assertEqual(services["vane"]["environment"]["VANE_PG_EXISTING_ROLE"], "app_login")
+        self.assertNotIn("secrets", rendered)
+        self.assertEqual({p["published"]: p["target"] for p in services["vane"]["ports"]},
+                         {"19797": 19797, "19799": 19799})
 
     def isolate(self, external):
         (self.root / "media").mkdir()
+        (self.root / "data").mkdir()
         if external:
             self.external_env()
         source = self.spec.read_text()
@@ -81,7 +86,7 @@ class NasInstall(unittest.TestCase):
         source = source[:start] + "    healthcheck: {interval: 1s, retries: 30}\n" + source[source.index("    volumes:", start):]
         source = source.replace("vane:nas-local", IMAGE).replace("restart: unless-stopped", 'restart: "no"')
         if external:
-            source += "\n  fixturedata: {}\nnetworks:\n  default: {internal: true}\n"
+            source += "\nvolumes:\n  fixturedata: {}\nnetworks:\n  default: {internal: true}\n"
             source = source.replace("services:\n", """services:
   fixture:
     image: postgres:18-alpine
@@ -105,31 +110,38 @@ class NasInstall(unittest.TestCase):
         return self.compose("exec", "-T", self.service, "psql", "-XAt", "-U", user,
                             "-v", "ON_ERROR_STOP=1", "-d", db or user, "-c", query).strip()
 
-    def request(self, method, path, payload, headers=""):
-        body = json.dumps(payload)
-        target = "/healthz" if path == "healthz" else f"/api/v1/{path}"
+    def raw_request(self, method, target, body="", headers=""):
         request = (f"{method} {target} HTTP/1.1\r\nHost: localhost:19799\r\n"
                    "Origin: http://localhost:19799\r\nX-Vane-Client: browser\r\n"
                    "Content-Type: application/json\r\nConnection: close\r\n"
                    f"{headers}Content-Length: {len(body)}\r\n\r\n{body}")
         response = subprocess.check_output(
             ["docker", "compose", "-p", self.project, "-f", str(self.spec), "exec", "-T",
-             "-u", "vane", "vane", "bash", "-ec",
+             "-u", "1000:1000", "vane", "bash", "-ec",
              "exec 3<>/dev/tcp/127.0.0.1/19799; cat >&3; cat <&3"],
             input=request.encode(), cwd=self.root, env=self.env, timeout=15).decode()
         head, data = response.split("\r\n\r\n", 1)
         return int(head.split()[1]), head, data
 
-    def seed(self, credentials):
+    def request(self, method, path, payload, headers=""):
+        body = json.dumps(payload) if payload is not None else ""
+        target = "/healthz" if path == "healthz" else f"/api/v1/{path}"
+        return self.raw_request(method, target, body, headers)
+
+    def login_session(self, credentials):
         status, headers, data = self.request("PUT", "session", credentials)
         self.assertEqual(status, 200)
         cookie = next(h.split(":", 1)[1].strip().split(";")[0] for h in headers.splitlines()
                       if h.lower().startswith("set-cookie: vane_admin_session="))
         csrf = json.loads(data)["csrf_token"]
+        return f"Cookie: {cookie}\r\nX-Vane-CSRF: {csrf}\r\n"
+
+    def seed(self, credentials):
+        auth = self.login_session(credentials)
         status, _, _ = self.request("POST", "media-servers", {
             "name": "restore-fixture", "server_kind": "JELLYFIN", "upstream_url": "http://fixture:8096",
             "api_key": "offline-test-fixture", "route_host": "fixture", "enabled": False,
-        }, f"Cookie: {cookie}\r\nX-Vane-CSRF: {csrf}\r\n")
+        }, auth)
         self.assertIn(status, (200, 201))
 
     def restart_database(self):
@@ -171,6 +183,7 @@ class NasInstall(unittest.TestCase):
 
     @unittest.skipUnless(IMAGE, "requires local runtime image")
     def test_install_and_recreate(self):
+        # True zero-env install: no VANE_SETUP_CODE supplied; one-time code printed to logs.
         self.isolate(False)
         sql = self.sql
 
@@ -178,22 +191,46 @@ class NasInstall(unittest.TestCase):
             return self.request("PUT", "session", payload)[0]
 
         credentials = {"password": uuid.uuid4().hex}
-        setup = dict(credentials, setup_code=self.env["VANE_SETUP_CODE"])
         for attempt in range(2):
             self.compose("up", "-d", "--pull", "never", "--force-recreate", "--wait", "--wait-timeout", "75")
-            self.compose("exec", "-T", "-u", "vane", "vane", "bash", "-ec",
-                         "test -w /media/Movies && test -w /media/TV && ! command -v postgres && ! command -v psql && test ! -r /run/vane-init/password && : >/dev/tcp/127.0.0.1/19797")
-            self.assertEqual(sql("SELECT count(*) > 0 FROM pg_stat_activity WHERE usename='vane_runtime'"), "t")
-            self.assertEqual(sql("SELECT rolsuper FROM pg_roles WHERE rolname='vane_runtime'"), "f")
+            # Process runs as PUID 1000 (not root), :19797 & :19799 open, :19798 closed, /media untouched.
+            self.compose("exec", "-T", "-u", "1000:1000", "vane", "bash", "-ec",
+                         "test ! -e /media/Movies && test ! -e /media/TV "
+                         "&& ! command -v postgres && ! command -v psql "
+                         "&& : >/dev/tcp/127.0.0.1/19797 && : >/dev/tcp/127.0.0.1/19799 "
+                         "&& ! (: >/dev/tcp/127.0.0.1/19798) 2>/dev/null "
+                         "&& pid=$(grep -lx vane /proc/[0-9]*/comm | head -n1 | cut -d/ -f3) "
+                         "&& test -n \"$pid\" && grep -q '^Uid:[[:space:]]*1000[[:space:]]' \"/proc/$pid/status\"")
+            # Embedded /p/* on :19799 is routed without admin auth and returns resolver 404 (not 401/HTML).
+            p_status, p_head, _ = self.raw_request("GET", "/p/115/missingkey.mkv")
+            self.assertEqual(p_status, 404)
+            self.assertIn("x-vane-error:", p_head.lower())
             self.assertEqual(sql("SELECT to_regclass('output_play_keys')"), "output_play_keys")
+            logs = self.compose("logs", "vane")
             if attempt == 0:
+                match = re.search(r"VANE_SETUP_CODE\):\s*([0-9a-f]{24})", logs)
+                self.assertIsNotNone(match, "first zero-env boot must print one-time setup code")
+                setup = dict(credentials, setup_code=match.group(1))
                 self.assertEqual(login(credentials), 401)
                 self.assertEqual(login(setup), 200)
                 self.assertEqual(login(setup), 401)
                 sql("CREATE TABLE restart_probe AS SELECT 42 AS answer")
             else:
+                self.assertNotIn("一次性初始化码", logs)
                 self.assertEqual(login(credentials), 200)
                 self.assertEqual(sql("SELECT answer FROM restart_probe"), "42")
+
+        # Online password rotation works even with VANE_SETUP_CODE unset.
+        auth = self.login_session(credentials)
+        rotated = {"password": uuid.uuid4().hex}
+        status, _, _ = self.request("POST", "session/password", {
+            "current_password": credentials["password"],
+            "new_password": rotated["password"],
+        }, auth)
+        self.assertEqual(status, 200)
+        self.assertEqual(login(credentials), 401)
+        self.assertEqual(login(rotated), 200)
+        credentials = rotated
 
         self.backup(False, empty=True)
         self.restart_database()
@@ -212,44 +249,32 @@ class NasInstall(unittest.TestCase):
         self.isolate(True)
         self.compose("up", "-d", "--wait", "--pull", "never", "fixture")
         self.sql("CREATE ROLE app_owner LOGIN PASSWORD 'fixture-owner'")
-        self.sql("CREATE ROLE app_login LOGIN PASSWORD 'fixture-login'")
         self.sql("CREATE DATABASE app_db OWNER app_owner")
 
         def query(statement):
             return self.sql(statement, "app_db")
 
         def migrate_fails(reason):
-            self.rejected(reason, "vane", "nas-start")
+            self.rejected(reason, "vane", "migrate")
             self.assertEqual(query("SELECT to_regclass('_sqlx_migrations') IS NULL"), "t")
 
-        self.env["VANE_PG_PASSWORD"] = "fixture-owner-wrong"
+        self.env["VANE_DATABASE_URL"] = "postgres://app_owner:fixture-owner-wrong@fixture:5432/app_db?sslmode=disable"
         migrate_fails("PG_AUTH:")
-        self.env["VANE_PG_PASSWORD"] = "fixture-owner"
-        self.env["VANE_PG_PORT"] = "5433"
+        self.env["VANE_DATABASE_URL"] = "postgres://app_owner:fixture-owner@fixture:5433/app_db?sslmode=disable"
         migrate_fails("PG_CONNECTION:")
-        self.env.pop("VANE_PG_PORT")
+        self.env["VANE_DATABASE_URL"] = "postgres://app_owner:fixture-owner@fixture:5432/app_db?sslmode=disable"
         query("REVOKE CREATE ON SCHEMA public FROM pg_database_owner")
         migrate_fails("PG_PERMISSION:")
         query("GRANT CREATE ON SCHEMA public TO pg_database_owner")
         query("CREATE TABLE unrelated(id int)")
         migrate_fails("PG_TARGET:")
         query("DROP TABLE unrelated")
-        query("GRANT CREATE ON SCHEMA public TO app_login")
-        migrate_fails("PG_ROLE:")
-        query("REVOKE CREATE ON SCHEMA public FROM app_login")
-        self.env["VANE_PG_RUNTIME_USER"] = "missing"
-        migrate_fails("PG_ROLE_MISSING:")
-        self.env["VANE_PG_RUNTIME_USER"] = "app_login"
+
         self.compose("up", "-d", "--wait", "--pull", "never", "vane")
-        self.compose("exec", "-T", "-u", "vane", "vane", "bash", "-ec",
-                     "test ! -r /run/secrets/pg-owner")
-        self.assertEqual(query("SELECT COUNT(*) FROM pg_roles WHERE rolname IN ('missing','vane_runtime')"), "0")
-        self.assertEqual(query("SELECT count(*) > 0 FROM pg_stat_activity WHERE usename='app_login'"), "t")
-        self.assertEqual(query("SELECT has_table_privilege('app_login','_sqlx_migrations','UPDATE')"), "f")
-        self.assertEqual(query("SELECT has_table_privilege('app_login','accounts','UPDATE')"), "t")
-        self.assertEqual(query("SELECT has_table_privilege('app_login','master_key_check','UPDATE,DELETE')"), "f")
+        self.assertNotIn(self.env["VANE_SETUP_CODE"], self.compose("logs", "vane"))
+        self.assertEqual(query("SELECT count(*) > 0 FROM pg_stat_activity WHERE usename='app_owner'"), "t")
         self.compose("stop", "vane")
-        self.compose("run", "--rm", "--no-deps", "vane", "nas-migrate")
+        self.compose("run", "--rm", "--no-deps", "vane", "migrate")
         self.compose("up", "-d", "--wait", "--no-deps", "vane")
         credentials = {"password": uuid.uuid4().hex}
         self.assertEqual(self.request("PUT", "session", dict(credentials, setup_code=self.env["VANE_SETUP_CODE"]))[0], 200)

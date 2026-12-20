@@ -131,7 +131,7 @@ class DeploymentBundleTests(unittest.TestCase):
             rendered = json.loads(subprocess.check_output(
                 ["docker", "compose", "--env-file", os.devnull, "-f", str(quick),
                  "config", "--format", "json"], text=True,
-                env=dict(os.environ, NAS_IP="192.168.1.10", VANE_SETUP_CODE="fixture-setup-code")))
+                env={k: v for k, v in os.environ.items() if not k.startswith(("VANE_", "COMPOSE_"))}))
             services = rendered["services"]
             self.assertEqual(set(services), {"vane", "postgres"})
             self.assertEqual(services["vane"]["image"], IMAGE)
@@ -168,7 +168,7 @@ class DeploymentBundleTests(unittest.TestCase):
                     self.assertIn(name, names)
                     self.assertEqual(tar.extractfile(name).read(),
                                      (release.ROOT / "docs/examples" / example).read_bytes())
-                for spec in ("docker-compose.yml", "deploy/fnos/compose.yaml"):
+                for spec in ("docker-compose.yml",):
                     raw = tar.extractfile("vane-deploy/" + spec).read().decode()
                     self.assertNotIn("local-secret-never-package", raw)
                     self.assertNotIn(str(release.ROOT), raw)
@@ -187,8 +187,8 @@ class DeploymentBundleTests(unittest.TestCase):
                     empty.write_text("")
                     env = {k: v for k, v in os.environ.items() if not k.startswith(("VANE_", "COMPOSE_", "PG"))}
                     env.update(VANE_PG_PASSWORD="fixture", VANE_PG_RUNTIME_PASSWORD="runtime-fixture",
-                               VANE_ADMIN_TOKEN="fixture", NAS_IP="192.168.1.10",
-                               VANE_INTERNAL_BASE="http://vane:19798", VANE_MEDIA_ROOT=str(output / "media"))
+                               VANE_ADMIN_TOKEN="fixture",
+                               VANE_INTERNAL_BASE="http://vane:19799", VANE_MEDIA_ROOT=str(output / "media"))
                     def normalized(path):
                         return json.loads(subprocess.check_output(
                             ["docker", "compose", "--env-file", str(empty), "-p", "release-fixture",
@@ -198,9 +198,6 @@ class DeploymentBundleTests(unittest.TestCase):
                     for service in ("vane", "migrate"):
                         expected["services"][service].pop("build")
                         expected["services"][service]["image"] = IMAGE
-                    if spec.endswith("compose.yaml"):
-                        mount = next(v for v in expected["services"]["vane"]["volumes"] if v["target"] == "/media")
-                        mount["source"] = str(path.parent / "media")
                     self.assertEqual(actual, expected)
                     self.assertEqual(actual["services"]["vane"]["environment"]["PGPASSWORD"], "runtime-fixture")
                     self.assertEqual(actual["services"]["migrate"]["environment"]["PGPASSWORD"], "fixture")

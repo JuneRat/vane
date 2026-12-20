@@ -35,9 +35,10 @@ services:
       VANE_SYNC_RUNS_RETENTION_COUNT: ${VANE_SYNC_RUNS_RETENTION_COUNT:-0}
       VANE_DATA_DIR: /data
       VANE_LOG_LEVEL: ${VANE_LOG_LEVEL:-info}
+      VANE_SKIP_MIGRATE: "1"
       # Bind all interfaces *inside* the container; host exposure is controlled by
-      # the port mappings below (19799 stays on the host loopback).
-      VANE_RESOLVER_LISTEN: 0.0.0.0:19798
+      # the port mappings below (19799 stays on the host loopback by default).
+      VANE_PROXY_LISTEN: 0.0.0.0:8097
       VANE_ADMIN_LISTEN: 0.0.0.0:19799
     volumes:
       - vane-data:/data
@@ -50,11 +51,9 @@ services:
     ports:
       # Emby / Jellyfin reverse-proxy entry (docs/architecture.md).
       - "${VANE_BIND_ADDR:-0.0.0.0}:8097:8097"
-      # Internal /p/ resolver: loopback by default. Set a private host interface
-      # explicitly for remote media servers; match VANE_INTERNAL_BASE.
-      - "${VANE_RESOLVER_BIND_ADDR:-127.0.0.1}:19798:19798"
-      # Admin API: bound to the host loopback by default; widen deliberately.
-      - "127.0.0.1:19799:19799"
+      # Admin UI + internal LAN /p/ resolver: host loopback by default. Set a private
+      # host interface (VANE_ADMIN_BIND_ADDR) explicitly for remote media servers.
+      - "${VANE_ADMIN_BIND_ADDR:-127.0.0.1}:19799:19799"
     networks: [edge, backend]
     depends_on:
       migrate:

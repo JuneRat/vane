@@ -30,13 +30,29 @@ pub(super) enum ChangeError {
     Unavailable,
 }
 
+fn setup_code_env() -> Option<String> {
+    std::env::var("VANE_SETUP_CODE")
+        .ok()
+        .filter(|v| !v.is_empty())
+}
+
 pub(super) fn mode(data: &Path) -> &'static str {
-    if std::env::var_os("VANE_SETUP_CODE").is_none() {
-        "token"
-    } else if matches!(data.join(FILE).try_exists(), Ok(false)) {
-        "setup"
-    } else {
-        "password"
+    match data.join(FILE).try_exists() {
+        Ok(true) => "password",
+        Ok(false) => {
+            if setup_code_env().is_some() {
+                "setup"
+            } else {
+                "token"
+            }
+        }
+        Err(_) => {
+            if setup_code_env().is_some() {
+                "password"
+            } else {
+                "token"
+            }
+        }
     }
 }
 
@@ -66,7 +82,7 @@ fn write_hash(data: &Path, password: &str, replace: bool) -> Result<(), ()> {
     Ok(())
 }
 
-fn verify(data: &Path, login: Login, code: &str) -> Result<(), Rejection> {
+fn verify(data: &Path, login: Login, code: Option<&str>) -> Result<(), Rejection> {
     let file = data.join(FILE);
     if login.password.len() > 512 || login.password.trim().chars().count() < 12 {
         return Err(Rejection::Unauthorized);
@@ -74,6 +90,7 @@ fn verify(data: &Path, login: Login, code: &str) -> Result<(), Rejection> {
     let hash = match fs::read_to_string(&file) {
         Ok(hash) => hash,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let code = code.ok_or(Rejection::Unauthorized)?;
             let supplied = login.setup_code.ok_or(Rejection::Unauthorized)?;
             if code.trim().len() < 16
                 || blake3::hash(supplied.as_bytes()) != blake3::hash(code.as_bytes())
@@ -95,10 +112,14 @@ fn verify(data: &Path, login: Login, code: &str) -> Result<(), Rejection> {
         .map_err(|_| Rejection::Unauthorized)
 }
 
-fn change_with_code(data: &Path, body: ChangePassword, code: &str) -> Result<(), ChangeError> {
+fn change_with_code(
+    data: &Path,
+    body: ChangePassword,
+    code: Option<&str>,
+) -> Result<(), ChangeError> {
     if body.new_password.len() > 512
         || body.new_password.trim().chars().count() < 12
-        || body.new_password == code
+        || code.is_some_and(|c| body.new_password == c)
         || body.new_password == body.current_password
     {
         return Err(ChangeError::WeakNew);
@@ -141,7 +162,7 @@ pub(super) async fn authenticate(
     req: &mut Request,
     data: std::path::PathBuf,
 ) -> Result<(), Rejection> {
-    let code = std::env::var("VANE_SETUP_CODE").map_err(|_| Rejection::Unauthorized)?;
+    let code = setup_code_env();
     let bytes = axum::body::to_bytes(std::mem::take(req.body_mut()), 4096)
         .await
         .map_err(|_| Rejection::Unauthorized)?;
@@ -149,7 +170,7 @@ pub(super) async fn authenticate(
     let permit = LIMIT.try_acquire().map_err(|_| Rejection::Capacity)?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        verify(&data, login, &code)
+        verify(&data, login, code.as_deref())
     })
     .await
     .map_err(|_| Rejection::Unavailable)?
@@ -159,11 +180,11 @@ pub(super) async fn change(
     data: std::path::PathBuf,
     body: ChangePassword,
 ) -> Result<(), ChangeError> {
-    let code = std::env::var("VANE_SETUP_CODE").map_err(|_| ChangeError::NotPasswordMode)?;
+    let code = setup_code_env();
     let permit = LIMIT.try_acquire().map_err(|_| ChangeError::Busy)?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        change_with_code(&data, body, &code)
+        change_with_code(&data, body, code.as_deref())
     })
     .await
     .map_err(|_| ChangeError::Unavailable)?
@@ -176,23 +197,27 @@ mod tests {
     fn requires_one_time_code_and_never_replaces_password() {
         let tmp = tempfile::tempdir().unwrap();
         let code = "fixture-setup-code";
-        let check = |password: &str, setup: Option<&str>| {
+        let check = |password: &str, setup: Option<&str>, env_code: Option<&str>| {
             verify(
                 tmp.path(),
                 Login {
                     password: password.into(),
                     setup_code: setup.map(str::to_owned),
                 },
-                code,
+                env_code,
             )
         };
-        assert!(check("fixture-password", None).is_err());
-        assert!(check("fixture-password", Some("invalid")).is_err());
-        assert!(check("short", Some(code)).is_err());
-        assert!(check("fixture-password", Some(code)).is_ok());
-        assert!(check("another-password", Some(code)).is_err());
-        assert!(check("another-password", None).is_err());
-        assert!(check("fixture-password", None).is_ok());
+        assert!(check("fixture-password", None, Some(code)).is_err());
+        assert!(check("fixture-password", Some(code), None).is_err());
+        assert!(check("fixture-password", Some("invalid"), Some(code)).is_err());
+        assert!(check("short", Some(code), Some(code)).is_err());
+        assert!(check("fixture-password", Some(code), Some(code)).is_ok());
+        assert!(check("another-password", Some(code), Some(code)).is_err());
+        assert!(check("another-password", None, Some(code)).is_err());
+        assert!(check("fixture-password", None, Some(code)).is_ok());
+        // Once admin.phc exists, password login continues working even when VANE_SETUP_CODE is unset.
+        assert!(check("fixture-password", None, None).is_ok());
+        assert!(check("another-password", None, None).is_err());
         assert!(
             !fs::read_to_string(tmp.path().join(FILE))
                 .unwrap()
@@ -211,7 +236,7 @@ mod tests {
                     current_password: "fixture-password".into(),
                     new_password: "rotated-password-1".into(),
                 },
-                code,
+                Some(code),
             ),
             Err(ChangeError::NotPasswordMode)
         );
@@ -221,7 +246,7 @@ mod tests {
                 password: "fixture-password".into(),
                 setup_code: Some(code.into()),
             },
-            code,
+            Some(code),
         )
         .unwrap();
         assert_eq!(
@@ -231,7 +256,7 @@ mod tests {
                     current_password: "wrong-password".into(),
                     new_password: "rotated-password-1".into(),
                 },
-                code,
+                Some(code),
             ),
             Err(ChangeError::InvalidCurrent)
         );
@@ -243,7 +268,7 @@ mod tests {
                         current_password: "fixture-password".into(),
                         new_password: weak.into(),
                     },
-                    code,
+                    Some(code),
                 ),
                 Err(ChangeError::WeakNew)
             );
@@ -254,7 +279,7 @@ mod tests {
                 current_password: "fixture-password".into(),
                 new_password: "rotated-password-1".into(),
             },
-            code,
+            None,
         )
         .unwrap();
         assert!(
@@ -264,7 +289,7 @@ mod tests {
                     password: "fixture-password".into(),
                     setup_code: None,
                 },
-                code,
+                None,
             )
             .is_err()
         );
@@ -275,7 +300,7 @@ mod tests {
                     password: "rotated-password-1".into(),
                     setup_code: None,
                 },
-                code,
+                None,
             )
             .is_ok()
         );

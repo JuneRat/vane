@@ -135,7 +135,7 @@
 
 受管直放与下载在条目和任务检查后，用客户端令牌核对 `/Users/Me` 当前用户策略（要求有效用户 ID、`Policy.IsDisabled=false`，播放要求 `EnableMediaPlayback=true`，下载要求 `EnableContentDownloading=true`）。有效活跃策略按路由、实例和令牌摘要短时缓存（不超过 30 秒且受 `auth_ttl` 约束），减少连续 Range/拖动请求的重复上游回源；禁用状态、无权限、401/403/404 与 5xx 永不缓存，收到拒绝或配置重载立即淘汰缓存，拒绝同时拦截同动作并发迟到的许可。已返回的 CDN 链接仍由源站控制有效期。此策略只通过离线验证，实际字段和分权语义见源码仓库 `docs/api/emby.md` 与 `docs/api/jellyfin.md` 的待验说明。
 
-内部解析入口在 `strict` 隔离模式下：当仅存在 1 个已启用媒体服务器且未配置 `resolver_host` 与 `resolver_allow_cidrs` 时，自动默认匹配该单实例，免去单机 NAS 手动填写 CIDR；一旦存在多个已启用实例或配置了显式 Host / CIDR 规则，仍严格按匹配规则 fail-closed。
+内部解析入口默认复用 `:19799` 管理端口挂载 `/p/{driver}/{segment}`，无需额外开放第三个端口（如需彻底隔离端口，可设置 `VANE_RESOLVER_LISTEN` 或 `VANE_RESOLVER_ENABLED=true` 单独启用 `:19798`）。挂载在管理端口上的 `/p/` 默认仅放行私网/回环直连来源，拒绝公网 IP 及未配置 `trusted_proxy_hops` 时的反代转发头（`X-Forwarded-For`/`Forwarded`/`CF-Connecting-IP`/`True-Client-IP`），除非显式匹配该服务器的 `resolver_allow_cidrs`。在 `strict` 隔离模式下：当仅存在 1 个已启用媒体服务器且未配置 `resolver_host` 与 `resolver_allow_cidrs` 时，自动默认匹配该单实例，免去单机 NAS 手动填写 CIDR；一旦存在多个已启用实例或配置了显式 Host / CIDR 规则，仍严格按匹配规则 fail-closed。
 
 条目可见性按路由、实例、用户令牌摘要和条目隔离，默认有效 45 秒。重查收到 401、403、404 或条目不可见时撤销该键的许可，较早发出的查询不得迟到恢复。上游 5xx 使本次请求失败，不续期也不撤销未到期的许可。
 

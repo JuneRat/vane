@@ -5,8 +5,13 @@ random_secret() {
     od -An -N32 -tx1 /dev/urandom | tr -d ' \n'
 }
 
-# Keep the owner password confined to a short-lived child. Never export
-# it to the long-lived server or pass it on the command line.
+random_setup_code() {
+    od -An -N12 -tx1 /dev/urandom | tr -d ' \n'
+}
+
+# ---------------------------------------------------------------------------
+# Legacy compatibility for pinned beta3/beta4 NAS templates (`nas-start` / `nas-migrate` / `nas`).
+# ---------------------------------------------------------------------------
 managed_migration() (
     unset VANE_SETUP_CODE
     umask 077
@@ -31,7 +36,6 @@ external_migration() (
     exec setpriv --reuid=vane --regid=vane --clear-groups vane migrate
 )
 
-# Older pinned templates still use the standalone command.
 if [[ ${1:-} == nas-migrate && -z ${VANE_NAS_MIGRATION:-} ]]; then
     managed_migration
     exit 0
@@ -81,9 +85,88 @@ if [[ ${1:-} == nas ]]; then
             exit 1
         fi
     done
-    set -- all
+    exec setpriv --reuid=vane --regid=vane --clear-groups vane all
 fi
-if [[ $EUID == 0 && ${VANE_NAS:-} == 1 ]]; then
-    exec setpriv --reuid=vane --regid=vane --clear-groups vane "$@"
+
+# ---------------------------------------------------------------------------
+# Standard container entrypoint: PUID/PGID/UMASK, auto-migrate, zero-env setup.
+# ---------------------------------------------------------------------------
+PUID=${PUID:-1000}
+PGID=${PGID:-1000}
+UMASK=${UMASK:-022}
+
+[[ $PUID =~ ^[0-9]+$ ]] || { echo "PUID 必须为非负整数" >&2; exit 1; }
+[[ $PGID =~ ^[0-9]+$ ]] || { echo "PGID 必须为非负整数" >&2; exit 1; }
+[[ $UMASK =~ ^[0-7]{3,4}$ ]] || { echo "UMASK 必须为 3-4 位八进制数（如 022）" >&2; exit 1; }
+umask "$UMASK"
+
+# Treat empty Compose passthrough (`VANE_SETUP_CODE: ${VANE_SETUP_CODE:-}`) as unset.
+if [[ -z ${VANE_SETUP_CODE:-} ]]; then
+    unset VANE_SETUP_CODE
 fi
-exec vane "$@"
+
+run_as_user() {
+    if [[ $EUID == 0 ]]; then
+        setpriv --reuid="$PUID" --regid="$PGID" --clear-groups "$@"
+    else
+        "$@"
+    fi
+}
+
+exec_as_user() {
+    if [[ $EUID == 0 ]]; then
+        exec setpriv --reuid="$PUID" --regid="$PGID" --clear-groups "$@"
+    else
+        exec "$@"
+    fi
+}
+
+cmd=${1:-all}
+case "$cmd" in
+    all|core|-*)
+        DATA_DIR=${VANE_DATA_DIR:-/data}
+        if [[ $EUID == 0 ]]; then
+            mkdir -p "$DATA_DIR"
+            chown -R "$PUID:$PGID" "$DATA_DIR"
+        fi
+
+        if [[ -n ${VANE_DATABASE_URL:-} && ${VANE_SKIP_MIGRATE:-0} != 1 ]]; then
+            (
+                unset VANE_SETUP_CODE
+                run_as_user vane migrate
+            )
+        fi
+
+        if [[ -z ${VANE_ADMIN_TOKEN:-} ]]; then
+            VANE_ADMIN_TOKEN=$(random_secret)
+            export VANE_ADMIN_TOKEN
+            if [[ ! -e "$DATA_DIR/admin.phc" ]]; then
+                if [[ -z ${VANE_SETUP_CODE:-} ]]; then
+                    VANE_SETUP_CODE=$(random_setup_code)
+                    export VANE_SETUP_CODE
+                    cat <<EOF
+================================================================
+Vane 首次启动 — 请在 Web 管理界面设置管理密码
+一次性初始化码 (VANE_SETUP_CODE): ${VANE_SETUP_CODE}
+管理界面地址: http://<你的NAS-IP>:19799
+(设置完成后初始化码自动失效，之后使用管理密码登录)
+================================================================
+EOF
+                elif (( ${#VANE_SETUP_CODE} < 16 )); then
+                    echo "VANE_SETUP_CODE 初始化码至少 16 位" >&2
+                    exit 1
+                fi
+            fi
+        elif [[ -n ${VANE_SETUP_CODE:-} && ! -e "$DATA_DIR/admin.phc" ]]; then
+            if (( ${#VANE_SETUP_CODE} < 16 )); then
+                echo "VANE_SETUP_CODE 初始化码至少 16 位" >&2
+                exit 1
+            fi
+        fi
+
+        exec_as_user vane "$@"
+        ;;
+    *)
+        exec_as_user vane "$@"
+        ;;
+esac

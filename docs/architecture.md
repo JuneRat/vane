@@ -44,6 +44,6 @@ Vane 是自托管 NAS 网盘媒体入库与 302 直链播放系统。core/all �
 
 ## 运行与恢复
 
-[部署模板](deployment.md)将应用和 PostgreSQL（15+，默认镜像 18）分离。迁移使用维护身份，常驻进程只持有受限运行凭据。[数据库](database.md)记录约束、事务和备份版本。旧时点恢复前通过 `prepare-recovery` 开启维护暂停，启动核对后在控制台显式恢复后台调度。规模和多节点验收见[产品目标](roadmap.md)。
+[部署模板](deployment.md)将应用和 PostgreSQL（15+，默认镜像 18）分离，默认 2 端口（播放代理 + 复用局域网 `/p/` 解析的管理口）、零必填环境变量自动迁移，亦支持加固双角色分离。[数据库](database.md)记录约束、事务和备份版本。旧时点恢复前通过 `prepare-recovery` 开启维护暂停，启动核对后在控制台显式恢复后台调度。规模和多节点验收见[产品目标](roadmap.md)。
 
 部分源码注释中的 `architecture.md §` 编号对应[重设计前的架构章节](https://github.com/JuneRat/vane/blob/ff7be44bd095ba8df37043521cea0d849deb61e1/docs/reference/architecture-baseline.md)，仅供历史追溯。

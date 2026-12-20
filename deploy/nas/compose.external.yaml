@@ -1,50 +1,32 @@
-# 已有 PostgreSQL 15+ 实例。使用专用空库与两个已建账号。
+# Vane NAS 外部数据库部署（PostgreSQL 15+，仅需设置 VANE_DATABASE_URL；请使用专用空库）
+# 首次启动后查看容器日志获取一次性初始化码，然后访问 http://<NAS_IP>:19799 完成设置。
 services:
   pgtools:
     profiles: [backup]
     image: postgres:18-alpine
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - 'cmd=$$1; shift; if [ "$$cmd" = pg_restore ]; then exec "$$cmd" -d "$$VANE_DATABASE_URL" "$$@"; else exec "$$cmd" "$$@" "$$VANE_DATABASE_URL"; fi'
+      - --
     environment:
-      PGHOST: ${VANE_PG_HOST:?请配置独立 PostgreSQL 主机}
-      PGPORT: ${VANE_PG_PORT:-5432}
-      PGDATABASE: ${VANE_PG_DB:?请配置 Vane 专用库}
-      PGUSER: ${VANE_PG_USER:?请配置库所有者}
-      PGPASSWORD: ${VANE_PG_PASSWORD:?请配置库所有者密码}
-      PGSSLMODE: ${VANE_PG_SSLMODE:-prefer}
+      VANE_DATABASE_URL: ${VANE_DATABASE_URL:?请配置外部 PostgreSQL 连接地址}
 
   vane:
     image: vane:nas-local
-    user: "0:0"
-    command: ["nas-start"]
     init: true
     restart: unless-stopped
     stop_grace_period: 90s
-    secrets:
-      - source: pg-owner
-        mode: 0400
     ports:
+      # 19797: Emby / Jellyfin 播放代理入口；19799: Web 管理控制台 + 局域网 STRM /p/ 解析
       - "${VANE_BIND_ADDR:-0.0.0.0}:19797:19797"
-      - "${VANE_BIND_ADDR:-0.0.0.0}:19798:19798"
       - "${VANE_BIND_ADDR:-0.0.0.0}:19799:19799"
     volumes:
+      - ./data:/data
       - ./media:/media
-      - data:/data
     environment:
-      VANE_NAS: "1"
-      VANE_NAS_MIGRATION: external
-      VANE_PG_OWNER_URL: postgres://${VANE_PG_USER:?请配置库所有者}@${VANE_PG_HOST:?请配置独立 PostgreSQL 主机}:${VANE_PG_PORT:-5432}/${VANE_PG_DB:?请配置 Vane 专用库}?sslmode=${VANE_PG_SSLMODE:-prefer}
-      VANE_PG_EXISTING_ROLE: ${VANE_PG_RUNTIME_USER:?请配置已有运行角色}
-      VANE_SETUP_CODE: ${VANE_SETUP_CODE:?请设置至少16位随机初始化码}
-      VANE_INTERNAL_BASE: http://vane:19798
-      VANE_PROXY_LISTEN: 0.0.0.0:19797
-      VANE_RESOLVER_LISTEN: 0.0.0.0:19798
-      VANE_ADMIN_LISTEN: 0.0.0.0:19799
-      TZ: Asia/Shanghai
-      VANE_DATABASE_URL: postgres://${VANE_PG_RUNTIME_USER:?请配置已有运行角色}@${VANE_PG_HOST:?请配置独立 PostgreSQL 主机}:${VANE_PG_PORT:-5432}/${VANE_PG_DB:?请配置 Vane 专用库}?sslmode=${VANE_PG_SSLMODE:-prefer}
-      PGPASSWORD: ${VANE_PG_RUNTIME_PASSWORD:?请配置运行角色密码}
-
-secrets:
-  pg-owner:
-    environment: VANE_PG_PASSWORD
-
-volumes:
-  data: {}
+      TZ: ${TZ:-Asia/Shanghai}
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      VANE_DATABASE_URL: ${VANE_DATABASE_URL:?请配置外部 PostgreSQL 连接地址}
+      VANE_SETUP_CODE: ${VANE_SETUP_CODE:-}

@@ -121,7 +121,7 @@ def bundle(output, image, version, revision):
     with tempfile.TemporaryDirectory(prefix="vane-release-") as directory:
         root = Path(directory) / "vane-deploy"
         root.mkdir()
-        for spec in ("docker-compose.yml", "deploy/fnos/compose.yaml"):
+        for spec in ("docker-compose.yml",):
             dest = root / spec
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(json.dumps(render_compose(spec, image), indent=2) + "\n")
@@ -129,8 +129,7 @@ def bundle(output, image, version, revision):
         for template in templates:
             shutil.copyfile(template, root / "deploy/nas" / template.name)
         files = [".env.example", "deploy/backup.py", "deploy/backup_data.py", "deploy/trigger_path.py", "deploy/admin_request.py",
-                 "docs/deployment.md", "docs/guide.md", "docs/features.md",
-                 "deploy/fnos/init.sh", "deploy/fnos/.env.example"]
+                 "docs/deployment.md", "docs/guide.md", "docs/features.md"]
         files.extend(str(path.relative_to(ROOT)) for path in sorted((ROOT / "docs/examples").glob("*"))
                      if path.is_file() and path.suffix in (".json", ".yml", ".yaml"))
         for name in files:
