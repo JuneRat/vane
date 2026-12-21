@@ -2903,7 +2903,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vane-ai"
-version = "0.5.0-beta.6"
+version = "0.5.0-beta.7"
 dependencies = [
  "async-trait",
  "blake3",
@@ -2919,7 +2919,7 @@ dependencies = [
 
 [[package]]
 name = "vane-alerts"
-version = "0.5.0-beta.6"
+version = "0.5.0-beta.7"
 dependencies = [
  "reqwest",
  "serde",
@@ -2937,7 +2937,7 @@ dependencies = [
 
 [[package]]
 name = "vane-cli"
-version = "0.5.0-beta.6"
+version = "0.5.0-beta.7"
 dependencies = [
  "reqwest",
  "serde",
@@ -2952,7 +2952,7 @@ dependencies = [
 
 [[package]]
 name = "vane-cloud"
-version = "0.5.0-beta.6"
+version = "0.5.0-beta.7"
 dependencies = [
  "async-trait",
  "blake3",
@@ -2969,7 +2969,7 @@ dependencies = [
 
 [[package]]
 name = "vane-core"
-version = "0.5.0-beta.6"
+version = "0.5.0-beta.7"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -2992,7 +2992,7 @@ dependencies = [
 
 [[package]]
 name = "vane-db"
-version = "0.5.0-beta.6"
+version = "0.5.0-beta.7"
 dependencies = [
  "async-trait",
  "blake3",
@@ -3013,7 +3013,7 @@ dependencies = [
 
 [[package]]
 name = "vane-drivers"
-version = "0.5.0-beta.6"
+version = "0.5.0-beta.7"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3033,7 +3033,7 @@ dependencies = [
 
 [[package]]
 name = "vane-jobs"
-version = "0.5.0-beta.6"
+version = "0.5.0-beta.7"
 dependencies = [
  "async-trait",
  "serde",
@@ -3044,7 +3044,7 @@ dependencies = [
 
 [[package]]
 name = "vane-library"
-version = "0.5.0-beta.6"
+version = "0.5.0-beta.7"
 dependencies = [
  "async-trait",
  "blake3",
@@ -3065,7 +3065,7 @@ dependencies = [
 
 [[package]]
 name = "vane-library-adapter"
-version = "0.5.0-beta.6"
+version = "0.5.0-beta.7"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -3095,7 +3095,7 @@ dependencies = [
 
 [[package]]
 name = "vane-media"
-version = "0.5.0-beta.6"
+version = "0.5.0-beta.7"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3115,7 +3115,7 @@ dependencies = [
 
 [[package]]
 name = "vane-organizer"
-version = "0.5.0-beta.6"
+version = "0.5.0-beta.7"
 dependencies = [
  "async-trait",
  "blake3",
@@ -3133,7 +3133,7 @@ dependencies = [
 
 [[package]]
 name = "vane-proxy"
-version = "0.5.0-beta.6"
+version = "0.5.0-beta.7"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -3170,7 +3170,7 @@ dependencies = [
 
 [[package]]
 name = "vane-server"
-version = "0.5.0-beta.6"
+version = "0.5.0-beta.7"
 dependencies = [
  "arc-swap",
  "argon2",
