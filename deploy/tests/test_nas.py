@@ -108,8 +108,18 @@ class NasInstall(unittest.TestCase):
         else:
             source = source.replace("networks:\n  backend:", "networks:\n  default: {internal: true}\n  backend:")
         self.spec.write_text(source)
+        self.addCleanup(self.cleanup_bind_mounts)
         self.addCleanup(self.compose, "--profile", "backup", "down", "-v")
         self.service = "fixture" if external else "postgres"
+
+    def cleanup_bind_mounts(self):
+        # On Linux runners (e.g. UID 1001), container-chowned PUID 1000 bind mounts
+        # cannot be unlinked directly by the unprivileged host user during tearDown.
+        if IMAGE and ((self.root / "data").exists() or (self.root / "media").exists()):
+            subprocess.run(
+                ["docker", "run", "--rm", "-u", "0:0", "-v", f"{self.root}:/cleanup",
+                 "--entrypoint", "rm", IMAGE, "-rf", "/cleanup/data", "/cleanup/media"],
+                check=False, capture_output=True, timeout=30)
 
     def sql(self, query, db=None):
         user = "postgres" if self.service == "fixture" else "vane"
