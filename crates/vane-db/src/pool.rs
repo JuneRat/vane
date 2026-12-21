@@ -67,6 +67,8 @@ pub(crate) fn lock_pool(query_pool: &PgPool, max_connections: u32) -> PgPool {
         .connect_lazy_with(query_pool.connect_options().as_ref().clone())
 }
 
+const MIGRATE_LOCK_KEY: i64 = 0x5641_4e45_4d49_4752; // "VANEMIGR"
+
 /// Apply all pending migrations. Each migration runs in its own transaction
 /// (PostgreSQL supports transactional DDL), so a failed migration leaves no
 /// partial schema behind. Minimum PostgreSQL version is asserted by
@@ -79,22 +81,42 @@ pub async fn migrate(pool: &PgPool) -> Result<()> {
     if migrations_current(pool).await? {
         return Ok(());
     }
-    assert_dedicated_target(pool).await?;
-    // SQLx only unlocks on success. Never return a session carrying a migration
-    // lock to the pool after a validation error or cancellation.
+    // Serialize target inspection with SQLx's `_sqlx_migrations` creation and
+    // DDL on a single detached session so concurrent callers never observe
+    // `_sqlx_migrations` before `recovery_admission` commits. Closing the
+    // detached session releases all advisory locks on any error.
     let mut connection = pool.acquire().await?.detach();
-    MIGRATOR.run_direct(&mut connection).await?;
-    connection.close().await?;
+    let result: Result<()> = async {
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(MIGRATE_LOCK_KEY)
+            .execute(&mut connection)
+            .await?;
+        if migrations_current_conn(&mut connection).await? {
+            return Ok(());
+        }
+        assert_dedicated_target_conn(&mut connection).await?;
+        MIGRATOR.run_direct(&mut connection).await?;
+        Ok(())
+    }
+    .await;
+    let close_res = connection.close().await;
+    result?;
+    close_res?;
     Ok(())
 }
 
 async fn assert_dedicated_target(pool: &PgPool) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    assert_dedicated_target_conn(&mut conn).await
+}
+
+async fn assert_dedicated_target_conn(conn: &mut sqlx::PgConnection) -> Result<()> {
     let dedicated: bool = sqlx::query_scalar(
         "SELECT (to_regclass('public._sqlx_migrations') IS NOT NULL
                  AND to_regclass('public.recovery_admission') IS NOT NULL)
              OR NOT EXISTS (SELECT FROM pg_class WHERE relnamespace = 'public'::regnamespace)",
     )
-    .fetch_one(pool)
+    .fetch_one(conn)
     .await?;
     if !dedicated {
         return Err(DbError::NotDedicated);
@@ -103,16 +125,21 @@ async fn assert_dedicated_target(pool: &PgPool) -> Result<()> {
 }
 
 async fn migrations_current(pool: &PgPool) -> Result<bool> {
+    let mut conn = pool.acquire().await?;
+    migrations_current_conn(&mut conn).await
+}
+
+async fn migrations_current_conn(conn: &mut sqlx::PgConnection) -> Result<bool> {
     let exists: bool =
         sqlx::query_scalar("SELECT to_regclass('public._sqlx_migrations') IS NOT NULL")
-            .fetch_one(pool)
+            .fetch_one(&mut *conn)
             .await?;
     if !exists {
         return Ok(false);
     }
     let applied: Vec<(i64, bool, Vec<u8>)> =
         sqlx::query_as("SELECT version, success, checksum FROM public._sqlx_migrations")
-            .fetch_all(pool)
+            .fetch_all(&mut *conn)
             .await?;
     let expected: Vec<_> = MIGRATOR
         .iter()

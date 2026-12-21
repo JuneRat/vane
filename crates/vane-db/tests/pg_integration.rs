@@ -2313,3 +2313,23 @@ async fn current_baseline_and_schema_rejection_preserve_current_rows() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore]
+async fn concurrent_migrate_on_empty_database_serializes_cleanly() {
+    if database_url().is_none() {
+        return;
+    }
+    with_scratch_database(|pool| async move {
+        let mut tasks = tokio::task::JoinSet::new();
+        for _ in 0..16 {
+            let pool = pool.clone();
+            tasks.spawn(async move { migrate(&pool).await });
+        }
+        while let Some(joined) = tasks.join_next().await {
+            joined.unwrap().unwrap();
+        }
+        vane_db::verify_schema(&pool).await.unwrap();
+    })
+    .await;
+}
