@@ -4,7 +4,7 @@
 
 | 范围 | 证据 |
 | --- | --- |
-| 部署 | [Beta 5 预发布](nas-postgres.md#beta-5-预发布) · [Beta 4 与 511237a](nas-postgres.md) · [通知与发布](release-notification-2026-12-17.md) · [ba808dd](nas-candidate-ba808dd.md) · [旧单镜像](nas-single-image.md) · [Beta 1](#nas-beta-1) |
+| 部署 | [Beta 7 预发布](nas-postgres.md#beta-7-预发布) · [Beta 5 预发布](nas-postgres.md#beta-5-预发布) · [Beta 4 与 511237a](nas-postgres.md) · [通知与发布](release-notification-2026-12-17.md) · [ba808dd](nas-candidate-ba808dd.md) · [旧单镜像](nas-single-image.md) · [Beta 1](#nas-beta-1) |
 | 版本与迁移 | [2026-12-12 新基线](current-architecture-migration-2026-12-12.md) · [本地镜像切换](local-image-switch-2026-12-11.md) · [固定候选](mainline-candidate-2026-12-11.md)（[数据](mainline-candidate-2026-12-11.json)） · [真实入库与播放](mainline-e2e-2026-12-11.md) · [早期交付](redesign-delivery.md) |
 | 真实环境 | [人工反馈](manual-acceptance.md) · [客户端记录与模板](client-acceptance.md) · [媒体发现](media-discovery-prewarm-2026-12-12.md) · [节点隔离与重启](proxy-node-restart-2026-12-12.md) |
 | 115 | [接口事实](../api/115.md) · [事件](../api/115-events.md) · [受控缺失样本](open115-missing-controlled-2026-12-10.json) · [接续证明](open115-missing-controlled-2026-12-10-proof.json) |

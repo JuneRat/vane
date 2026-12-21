@@ -5,7 +5,7 @@
 ## 单文件 Compose
 
 <!-- repository-install -->
-仓库默认模板使用 `${VANE_IMAGE:-vane:nas-local}`：从源码自行构建时在仓库根运行 `docker build -t vane:nas-local .`，或将 `.env` 中的 `VANE_IMAGE` 指向兼容该模板的已发布镜像（`v0.5.0-beta.7` 及之后版本），使用 [deploy/nas](../deploy/nas) 下的默认模板。已发布的 Beta 5 历史预发布模板归档于 `deploy/nas/beta4/`（参见 [Beta 5 预发布记录](validation/nas-postgres.md#beta-5-预发布)）。首次安装请使用新项目、空媒体目录和空库。
+[deploy/nas](../deploy/nas) 下的两份默认模板均固定到 [Beta 7 双架构镜像摘要](validation/nas-postgres.md#beta-7-预发布)，也可直接从 [GitHub 预发布页](https://github.com/JuneRat/vane/releases/tag/v0.5.0-beta.7) 下载发布包。从源码自行构建时，在仓库根运行 `docker build -t vane:nas-local .` 并在 `.env` 设置 `VANE_IMAGE=vane:nas-local` 即可。旧版 Beta 5 三端口模板归档于 `deploy/nas/beta4/`。首次安装请使用新项目、空媒体目录和空库。
 <!-- /repository-install -->
 
 1. 在 NAS 的新项目目录选择一份模板作为 `compose.yaml`。[默认模板](../deploy/nas/compose.yaml)自动启动独立的 PostgreSQL 18（数据库仅接入项目内部网络，不暴露宿主机端口），**零必填环境变量**。复用现有实例请按[外部库配置](#使用已有-postgresql)操作。`vane` 每次启动自动执行 `vane migrate` 检查并应用迁移，失败时不会开放业务端口。

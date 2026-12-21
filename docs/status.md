@@ -1,6 +1,6 @@
 # 项目状态
 
-截至 2026-12-21，`0.5.0-beta.7` 为当前预发布候选版本。上一预览版 [v0.5.0-beta.5](https://github.com/JuneRat/vane/releases/tag/v0.5.0-beta.5)（`2004fd0`）的 [GHCR 双架构镜像与部署包](validation/nas-postgres.md#beta-5-预发布)已核验，已有实例未切换。
+2026-12-21 已发布预览版 [v0.5.0-beta.7](https://github.com/JuneRat/vane/releases/tag/v0.5.0-beta.7)（`06af459`）。[GHCR 双架构镜像与部署包](validation/nas-postgres.md#beta-7-预发布)已核验，已有实例未切换。
 
 ## 交付范围
 
