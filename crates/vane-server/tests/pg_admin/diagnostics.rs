@@ -69,9 +69,16 @@ async fn diagnostic_chain(kind: &'static str) {
         .remove(0);
     let upstream = MockServer::start().await;
     crate::common::allow_playback(&upstream).await;
+    let server_kind = vane_media::ServerKind::parse(kind).unwrap();
+    let (server_auth_name, server_auth_value) =
+        vane_media::http::auth_header(server_kind, "server-secret").unwrap();
+    let (denied_auth_name, denied_auth_value) =
+        vane_media::http::auth_header(server_kind, "denied-user").unwrap();
+    let (allowed_auth_name, allowed_auth_value) =
+        vane_media::http::auth_header(server_kind, "allowed-user").unwrap();
     Mock::given(method("GET"))
         .and(path(format!("{prefix}/Library/MediaFolders")))
-        .and(header("X-Emby-Token", "server-secret"))
+        .and(header(server_auth_name, server_auth_value.as_str()))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"Items":[{"Id":"lib1"}]})))
         .mount(&upstream)
         .await;
@@ -99,7 +106,7 @@ async fn diagnostic_chain(kind: &'static str) {
     // This user cannot see the item. The proxy must not substitute the stored API key.
     Mock::given(method("GET"))
         .and(path(oracle))
-        .and(header("X-Emby-Token", "denied-user"))
+        .and(header(denied_auth_name, denied_auth_value.as_str()))
         .respond_with(ResponseTemplate::new(403).set_body_string("never expose body-secret"))
         .with_priority(1)
         .mount(&upstream)
@@ -180,8 +187,8 @@ async fn diagnostic_chain(kind: &'static str) {
     assert!(
         requests.iter().any(|r| r
             .headers
-            .get("x-emby-token")
-            .is_some_and(|v| v == "allowed-user")),
+            .get(allowed_auth_name.to_ascii_lowercase().as_str())
+            .is_some_and(|v| v == allowed_auth_value.as_str())),
         "the proxy checks the user's token"
     );
     let mut denied = input.clone();

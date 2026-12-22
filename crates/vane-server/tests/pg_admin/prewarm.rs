@@ -74,9 +74,15 @@ async fn fake_server(
 ) -> Arc<AtomicBool> {
     let warmed = Arc::new(AtomicBool::new(false));
     let flag = warmed.clone();
+    let kind = if prefix == "/emby" {
+        vane_media::ServerKind::Emby
+    } else {
+        vane_media::ServerKind::Jellyfin
+    };
+    let (auth_name, auth_value) = vane_media::http::auth_header(kind, "prewarm-secret").unwrap();
     Mock::given(method("GET"))
         .and(path(format!("{prefix}/Items")))
-        .and(wiremock::matchers::header("X-Emby-Token", "prewarm-secret"))
+        .and(wiremock::matchers::header(auth_name, auth_value.as_str()))
         .respond_with(move |req: &wiremock::Request| {
             let query = req
                 .url
@@ -103,7 +109,7 @@ async fn fake_server(
     let flag = warmed.clone();
     Mock::given(method("POST"))
         .and(path(format!("{prefix}/Items/item1/PlaybackInfo")))
-        .and(wiremock::matchers::header("X-Emby-Token", "prewarm-secret"))
+        .and(wiremock::matchers::header(auth_name, auth_value.as_str()))
         .and(wiremock::matchers::body_json(
             json!({"MediaSourceId":"source1"}),
         ))

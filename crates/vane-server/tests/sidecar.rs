@@ -515,15 +515,18 @@ async fn both_dialects_direct_play_scope_transcode_and_cross_node_activity() {
         } else {
             ("/Items/42", item, serde_json::json!({}))
         };
+        let (allowed_name, allowed_val) = vane_media::http::auth_header(kind, "allowed").unwrap();
+        let (forbidden_name, forbidden_val) =
+            vane_media::http::auth_header(kind, "forbidden").unwrap();
         Mock::given(method("GET"))
             .and(path(oracle))
-            .and(header("x-emby-token", "allowed"))
+            .and(header(allowed_name, allowed_val.as_str()))
             .respond_with(ResponseTemplate::new(200).set_body_json(&visible))
             .mount(&media)
             .await;
         Mock::given(method("GET"))
             .and(path(oracle))
-            .and(header("x-emby-token", "forbidden"))
+            .and(header(forbidden_name, forbidden_val.as_str()))
             .respond_with(
                 ResponseTemplate::new(if kind == ServerKind::Emby { 200 } else { 404 })
                     .set_body_json(&hidden),

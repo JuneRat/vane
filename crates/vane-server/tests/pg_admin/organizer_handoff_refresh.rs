@@ -149,13 +149,15 @@ async fn verified_organizer_handoff_survives_two_restarts_and_refreshes_both_ins
                     .mount(&endpoint)
                     .await;
             }
+            let (auth_name, auth_value) =
+                vane_media::http::auth_header(kind, "handoff-refresh-key").unwrap();
             Mock::given(method("POST"))
                 .and(path(if kind == ServerKind::Emby {
                     "/emby/Items/42/Refresh"
                 } else {
                     "/Items/42/Refresh"
                 }))
-                .and(wiremock::matchers::header("X-Emby-Token", "handoff-refresh-key"))
+                .and(wiremock::matchers::header(auth_name, auth_value.as_str()))
                 .respond_with(ResponseTemplate::new(204))
                 .expect(1)
                 .mount(&endpoint)

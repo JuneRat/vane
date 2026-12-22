@@ -499,9 +499,9 @@ async fn intercept(
             None,
         );
     };
-    // The token travels upstream in a header; bytes a header cannot carry are
-    // a bogus token, not something to send as an empty header.
-    let Ok(token_header) = HeaderValue::from_str(token.expose()) else {
+    // The token travels upstream in a dialect-appropriate header; bytes that
+    // cannot safely appear in that header are a bogus token.
+    let Some(auth_header) = UpstreamAuthHeader::for_server(server.kind, token.expose()) else {
         return note(
             plain(StatusCode::UNAUTHORIZED, "invalid token"),
             Action::Reject,
@@ -561,7 +561,7 @@ async fn intercept(
         Arc::clone(grant)
     } else {
         let ticket = slot.lock().await.begin();
-        let result = oracle_lookup(&state, server, &item, &token_header).await;
+        let result = oracle_lookup(&state, server, &item, &auth_header).await;
         let mut decision = slot.lock().await;
         match result {
             Ok(lookup) => {
@@ -671,7 +671,7 @@ async fn intercept(
         &state,
         server,
         &token,
-        &token_header,
+        &auth_header,
         action,
         user_policy_ttl,
     )
@@ -801,12 +801,33 @@ fn client_name(parts: &Parts) -> String {
     String::new()
 }
 
+#[derive(Clone)]
+struct UpstreamAuthHeader {
+    name: HeaderName,
+    value: HeaderValue,
+}
+
+impl UpstreamAuthHeader {
+    fn for_server(kind: ServerKind, token: &str) -> Option<Self> {
+        let (name, value) = vane_media::http::auth_header(kind, token)?;
+        Some(Self {
+            name: HeaderName::from_bytes(name.as_bytes()).ok()?,
+            value: HeaderValue::from_str(&value).ok()?,
+        })
+    }
+
+    fn insert_into(&self, headers: &mut HeaderMap) {
+        headers.insert(self.name.clone(), self.value.clone());
+    }
+}
+
 /// Query the token's real identity; request UserId parameters never select a user's rule.
 /// Active user policies are cached briefly per `(route_namespace, server, token)` to avoid
 /// hammering upstream user-policy endpoints on every Range/seek request.
 ///
-/// Dialect difference (verified empirically against Emby 4.9.5.0 and Jellyfin 10.10.7):
-/// - **Jellyfin**: `GET /Users/Me` returns the caller's `UserDto` directly.
+/// Dialect difference (verified empirically against Emby 4.9.5.0 and Jellyfin 10.10.7 / 12.4.0):
+/// - **Jellyfin**: `GET /Users/Me` with `Authorization: MediaBrowser Token="..."` returns the
+///   caller's `UserDto` directly.
 /// - **Emby**: `/emby/Users/Me` does not exist (routes to `/Users/{Id}` and returns
 ///   HTTP 500 `Unrecognized Guid format.`). Emby resolves the caller's authoritative
 ///   `UserId` via `GET /emby/Sessions?DeviceId={tag}` (using an unforgeable per-token
@@ -816,7 +837,7 @@ async fn authenticated_user(
     state: &SharedState,
     server: &Arc<MediaServerRoute>,
     token: &vane_core::secret::SecretString,
-    token_header: &HeaderValue,
+    auth_header: &UpstreamAuthHeader,
     action: MediaAction,
     ttl: std::time::Duration,
 ) -> Result<String, Box<Response>> {
@@ -835,7 +856,7 @@ async fn authenticated_user(
         return Ok(cached.id.clone());
     }
     let ticket = user_slot.lock().await.begin();
-    let user = match fetch_current_user(state, server, token, token_header).await {
+    let user = match fetch_current_user(state, server, token, auth_header).await {
         Ok(user) => user,
         Err(UserLookupError::Refused(status)) => {
             user_slot.lock().await.apply(ticket, None);
@@ -879,16 +900,13 @@ async fn fetch_current_user(
     state: &SharedState,
     server: &Arc<MediaServerRoute>,
     token: &vane_core::secret::SecretString,
-    token_header: &HeaderValue,
+    auth_header: &UpstreamAuthHeader,
 ) -> Result<CurrentUser, UserLookupError> {
     let base = server.upstream.as_str().trim_end_matches('/');
     match server.kind {
         ServerKind::Jellyfin => {
             let mut headers = HeaderMap::new();
-            headers.insert(
-                HeaderName::from_static("x-emby-token"),
-                token_header.clone(),
-            );
+            auth_header.insert_into(&mut headers);
             let url = format!("{base}/Users/Me");
             let bytes = fetch_user_json(state, &url, headers).await?;
             let user: CurrentUser =
@@ -901,15 +919,12 @@ async fn fetch_current_user(
         ServerKind::Emby => {
             let tag = state.emby_session_tag(token);
             let mut session_headers = HeaderMap::new();
-            session_headers.insert(
-                HeaderName::from_static("x-emby-token"),
-                token_header.clone(),
-            );
-            let auth_header = HeaderValue::from_str(&format!(
+            auth_header.insert_into(&mut session_headers);
+            let emby_auth = HeaderValue::from_str(&format!(
                 "MediaBrowser Client=\"Vane\", Device=\"Vane\", DeviceId=\"{tag}\", Version=\"1\""
             ))
             .map_err(|_| UserLookupError::Unavailable)?;
-            session_headers.insert(HeaderName::from_static("x-emby-authorization"), auth_header);
+            session_headers.insert(HeaderName::from_static("x-emby-authorization"), emby_auth);
             let session_url = format!("{base}/emby/Sessions?DeviceId={tag}");
             let session_bytes = fetch_user_json(state, &session_url, session_headers).await?;
             let sessions: Vec<crate::auth::EmbySession> =
@@ -928,10 +943,7 @@ async fn fetch_current_user(
                 return Err(UserLookupError::Unavailable);
             }
             let mut user_headers = HeaderMap::new();
-            user_headers.insert(
-                HeaderName::from_static("x-emby-token"),
-                token_header.clone(),
-            );
+            auth_header.insert_into(&mut user_headers);
             let encoded_uid = percent_encode_path_segment(uid);
             let user_url = format!("{base}/emby/Users/{encoded_uid}");
             let user_bytes = fetch_user_json(state, &user_url, user_headers).await?;
@@ -984,13 +996,10 @@ async fn oracle_lookup(
     state: &SharedState,
     server: &Arc<MediaServerRoute>,
     item: &str,
-    token_header: &HeaderValue,
+    auth_header: &UpstreamAuthHeader,
 ) -> Result<ItemLookup, Box<Response>> {
     let mut headers = HeaderMap::new();
-    headers.insert(
-        HeaderName::from_static("x-emby-token"),
-        token_header.clone(),
-    );
+    auth_header.insert_into(&mut headers);
     let lookup_failed = |e: String| {
         Box::new(plain(
             StatusCode::BAD_GATEWAY,

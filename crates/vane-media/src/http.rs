@@ -83,6 +83,47 @@ impl MediaClient {
         serde_json::from_slice(&bytes).map_err(|_| ControlError::Protocol)
     }
 }
+/// Build the dialect-appropriate authentication header `(name, value)` for
+/// requests to a media server:
+/// - **Jellyfin**: `Authorization: MediaBrowser Token="<token>"` (required by
+///   Jellyfin 12.0+, where legacy `X-Emby-Token` is disabled by default, and
+///   accepted by Jellyfin 10.10.x).
+/// - **Emby**: `X-Emby-Token: <token>`.
+///
+/// Returns `None` if `token` is empty or contains bytes that cannot safely
+/// appear in the resulting HTTP header value (control characters, non-ASCII, or
+/// for Jellyfin's quoted `Token="..."` parameter: `"`, `\`, `,`, or whitespace).
+#[must_use]
+pub fn auth_header(kind: ServerKind, token: &str) -> Option<(&'static str, String)> {
+    if token.is_empty() {
+        return None;
+    }
+    match kind {
+        ServerKind::Emby => {
+            if token.bytes().any(|b| !(0x20..0x7f).contains(&b)) {
+                return None;
+            }
+            Some(("X-Emby-Token", token.to_owned()))
+        }
+        ServerKind::Jellyfin => {
+            if token
+                .bytes()
+                .any(|b| !(0x21..0x7f).contains(&b) || matches!(b, b'"' | b'\\' | b','))
+            {
+                return None;
+            }
+            Some(("Authorization", format!("MediaBrowser Token=\"{token}\"")))
+        }
+    }
+}
+fn with_auth(
+    request: reqwest::RequestBuilder,
+    server: &MediaServer,
+) -> Result<reqwest::RequestBuilder, ControlError> {
+    let (name, value) = auth_header(server.server_kind(), server.api_key().expose())
+        .ok_or(ControlError::InvalidRequest)?;
+    Ok(request.header(name, value))
+}
 fn endpoint(server: &MediaServer, path: &str) -> String {
     format!(
         "{}{}{path}",
@@ -138,14 +179,8 @@ impl MediaControl for MediaClient {
         if let Some(id) = query.library() {
             fields.push(("ParentId", id.into()));
         }
-        let value = self
-            .json(
-                self.client
-                    .get(endpoint(server, "/Items"))
-                    .header("X-Emby-Token", server.api_key().expose())
-                    .query(&fields),
-            )
-            .await?;
+        let request = with_auth(self.client.get(endpoint(server, "/Items")), server)?;
+        let value = self.json(request.query(&fields)).await?;
         Page::parse(value, usize::from(query.limit()))
     }
     async fn item(
@@ -157,13 +192,9 @@ impl MediaControl for MediaClient {
         if !permit.matches(server.id(), &self.owner) || !valid_library_id(item) {
             return Err(ControlError::InvalidRequest);
         }
+        let request = with_auth(self.client.get(endpoint(server, "/Items")), server)?;
         let value = self
-            .json(
-                self.client
-                    .get(endpoint(server, "/Items"))
-                    .header("X-Emby-Token", server.api_key().expose())
-                    .query(&[("Ids", item), ("Fields", "Path,MediaSources,MediaStreams")]),
-            )
+            .json(request.query(&[("Ids", item), ("Fields", "Path,MediaSources,MediaStreams")]))
             .await?;
         let page = Page::parse(value, 1)?;
         if page.items().iter().any(|fact| fact.id() != item) {
@@ -184,13 +215,13 @@ impl MediaControl for MediaClient {
         {
             return Err(ControlError::InvalidRequest);
         }
-        self.json(
+        let request = with_auth(
             self.client
-                .post(endpoint(server, &format!("/Items/{item}/PlaybackInfo")))
-                .header("X-Emby-Token", server.api_key().expose())
-                .json(&json!({"MediaSourceId":source})),
-        )
-        .await?;
+                .post(endpoint(server, &format!("/Items/{item}/PlaybackInfo"))),
+            server,
+        )?;
+        self.json(request.json(&json!({"MediaSourceId":source})))
+            .await?;
         Ok(())
     }
     async fn refresh(
@@ -206,18 +237,19 @@ impl MediaControl for MediaClient {
         }
         let path = refresh_path(server.server_kind(), library);
         let before = OffsetDateTime::now_utc();
-        let response = self
-            .client
-            .post(format!(
-                "{}{}",
-                server.upstream_url().as_str().trim_end_matches('/'),
-                path
-            ))
-            .timeout(Duration::from_secs(15))
-            .header("X-Emby-Token", server.api_key().expose())
-            .send()
-            .await
-            .map_err(|_| ControlError::Transport)?;
+        let response = with_auth(
+            self.client
+                .post(format!(
+                    "{}{}",
+                    server.upstream_url().as_str().trim_end_matches('/'),
+                    path
+                ))
+                .timeout(Duration::from_secs(15)),
+            server,
+        )?
+        .send()
+        .await
+        .map_err(|_| ControlError::Transport)?;
         if !response.status().is_success() {
             return Err(ControlError::Http(response.status().as_u16()));
         }

@@ -251,9 +251,11 @@ async fn read_libraries(
             "媒体库响应无效，请检查服务器类型、地址和反向代理路径",
         )
     };
+    let (auth_name, auth_value) = vane_media::http::auth_header(kind, key.expose())
+        .ok_or_else(|| ApiError::bad_request("服务器 API Key 包含非法字符"))?;
     let mut response = http
         .get(url)
-        .header("X-Emby-Token", key.expose())
+        .header(auth_name, auth_value)
         .send()
         .await
         .map_err(|_| {
@@ -415,30 +417,60 @@ mod probe_tests {
     };
     #[tokio::test]
     async fn probe_checks_authenticated_library_access_without_echoing_secrets() {
-        for status in [200, 401, 403] {
-            let mock = MockServer::start().await;
-            Mock::given(path("/Library/MediaFolders"))
-                .and(header("X-Emby-Token", "fixture-key"))
-                .respond_with(
-                    ResponseTemplate::new(status).set_body_json(serde_json::json!({"Items":[]})),
-                )
-                .expect(1)
-                .mount(&mock)
-                .await;
-            let result = read_libraries(
-                &reqwest::Client::new(),
+        for (kind, endpoint, header_name, header_value) in [
+            (
                 ServerKind::Jellyfin,
-                &UpstreamUrl::new(&mock.uri()).unwrap(),
-                &SecretString::new("fixture-key"),
-            )
-            .await;
-            if status == 200 {
-                assert!(result.unwrap().is_empty());
-            } else {
-                let err = result.err().unwrap();
-                assert!(err.message.contains(&status.to_string()));
-                assert!(!err.message.contains("fixture-key"));
+                "/Library/MediaFolders",
+                "Authorization",
+                "MediaBrowser Token=\"fixture-key\"",
+            ),
+            (
+                ServerKind::Emby,
+                "/emby/Library/MediaFolders",
+                "X-Emby-Token",
+                "fixture-key",
+            ),
+        ] {
+            for status in [200, 401, 403] {
+                let mock = MockServer::start().await;
+                Mock::given(path(endpoint))
+                    .and(header(header_name, header_value))
+                    .respond_with(
+                        ResponseTemplate::new(status)
+                            .set_body_json(serde_json::json!({"Items":[]})),
+                    )
+                    .expect(1)
+                    .mount(&mock)
+                    .await;
+                let result = read_libraries(
+                    &reqwest::Client::new(),
+                    kind,
+                    &UpstreamUrl::new(&mock.uri()).unwrap(),
+                    &SecretString::new("fixture-key"),
+                )
+                .await;
+                if status == 200 {
+                    assert!(result.unwrap().is_empty());
+                } else {
+                    let err = result.err().unwrap();
+                    assert!(err.message.contains(&status.to_string()));
+                    assert!(!err.message.contains("fixture-key"));
+                }
             }
         }
+        let mock = MockServer::start().await;
+        let bad_key = "bad\"secret";
+        let err = read_libraries(
+            &reqwest::Client::new(),
+            ServerKind::Jellyfin,
+            &UpstreamUrl::new(&mock.uri()).unwrap(),
+            &SecretString::new(bad_key),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        assert!(!err.message.contains(bad_key));
+        assert!(mock.received_requests().await.unwrap().is_empty());
     }
 }

@@ -813,9 +813,11 @@ async fn exercise_one_live_media(
         entry.url.trim_end_matches('/'),
         entry.disable_user_id
     );
+    let (admin_auth_name, admin_auth_val) =
+        vane_media::http::auth_header(kind, &entry.admin_token).unwrap();
     let mut user_obj: serde_json::Value = client
         .get(&user_url)
-        .header("x-emby-token", &entry.admin_token)
+        .header(admin_auth_name, &admin_auth_val)
         .send()
         .await
         .unwrap()
@@ -829,7 +831,7 @@ async fn exercise_one_live_media(
     policy.insert("IsDisabled".into(), serde_json::Value::Bool(true));
     let disable_resp = client
         .post(format!("{user_url}/Policy"))
-        .header("x-emby-token", &entry.admin_token)
+        .header(admin_auth_name, &admin_auth_val)
         .json(&policy)
         .send()
         .await

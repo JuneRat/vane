@@ -157,7 +157,7 @@ async fn adapted_sources_keep_user_authorization_and_exact_version_selection() {
         .mount(&up)
         .await;
     Mock::given(path("/Items/42"))
-        .and(header("x-emby-token", "good"))
+        .and(header("authorization", "MediaBrowser Token=\"good\""))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "Id": "42", "Path": "/media/Movie.strm", "MediaSources": payload["MediaSources"]
         })))
@@ -166,7 +166,10 @@ async fn adapted_sources_keep_user_authorization_and_exact_version_selection() {
         .await;
     for (token, status) in [("denied", 404), ("invalid", 401)] {
         Mock::given(path("/Items/42"))
-            .and(header("x-emby-token", token))
+            .and(header(
+                "authorization",
+                format!("MediaBrowser Token=\"{token}\""),
+            ))
             .respond_with(ResponseTemplate::new(status))
             .expect(1)
             .mount(&up)

@@ -134,6 +134,13 @@ pub(super) async fn run(
     .await?
     .ok_or_else(|| ApiError::not_found("media server"))?
     .into_domain(&state.app.key)?;
+    if let Some(p) = &input.playback
+        && vane_media::http::auth_header(server.server_kind(), &p.user_token).is_none()
+    {
+        return Err(ApiError::bad_request(
+            "invalid playback address or user token",
+        ));
+    }
     let bindings = media_servers::bindings_for_task(&state.app.pool, task_id).await?;
     let binding = bindings
         .iter()
@@ -224,12 +231,19 @@ pub(super) async fn run(
         ""
     };
     let endpoint = |suffix: &str| format!("{}{prefix}{suffix}", server.upstream_url().as_str());
-    let libraries = read_json(
-        client
-            .get(endpoint("/Library/MediaFolders"))
-            .header("X-Emby-Token", server.api_key().expose()),
-    )
-    .await;
+    let server_auth =
+        vane_media::http::auth_header(server.server_kind(), server.api_key().expose());
+    let libraries = match server_auth.as_ref() {
+        Some((name, value)) => {
+            read_json(
+                client
+                    .get(endpoint("/Library/MediaFolders"))
+                    .header(*name, value),
+            )
+            .await
+        }
+        None => Err(()),
+    };
     match libraries {
         Ok(value) if value["Items"].is_array() => {
             let valid = binding
@@ -361,13 +375,18 @@ pub(super) async fn run(
             query.push(("SearchTerm", name.to_owned()));
         }
     }
-    let items = read_json(
-        client
-            .get(endpoint("/Items"))
-            .header("X-Emby-Token", server.api_key().expose())
-            .query(&query),
-    )
-    .await;
+    let items = match server_auth.as_ref() {
+        Some((name, value)) => {
+            read_json(
+                client
+                    .get(endpoint("/Items"))
+                    .header(*name, value)
+                    .query(&query),
+            )
+            .await
+        }
+        None => Err(()),
+    };
     let expected = format!(
         "{}/{}",
         task.local_root().as_str().trim_end_matches('/'),
@@ -423,11 +442,28 @@ pub(super) async fn run(
     }
     match (input.playback, matched) {
         (Some(p), Some((item, source))) => {
-            let mut request = client.get(format!("{}{prefix}/Videos/{item}/stream", p.proxy_base))
-                .header("X-Emby-Token", p.user_token).header("Range", "bytes=0-0")
-                .header("User-Agent", "Vane-Diagnostics/1").query(&[("Static", "true")]);
-            if let Some(source) = source { request = request.query(&[("MediaSourceId", source)]); }
-            redirect_check(&mut report, "playback", "用户播放 302", request, "从 core 经指定代理地址发起用户鉴权播放", "检查代理地址、反代 Host、用户令牌及该用户的媒体库权限；200/206 表示回源而未命中直链。", false).await;
+            if let Some((auth_name, auth_value)) =
+                vane_media::http::auth_header(server.server_kind(), &p.user_token)
+            {
+                let mut request = client
+                    .get(format!("{}{prefix}/Videos/{item}/stream", p.proxy_base))
+                    .header(auth_name, auth_value)
+                    .header("Range", "bytes=0-0")
+                    .header("User-Agent", "Vane-Diagnostics/1")
+                    .query(&[("Static", "true")]);
+                if let Some(source) = source {
+                    request = request.query(&[("MediaSourceId", source)]);
+                }
+                redirect_check(&mut report, "playback", "用户播放 302", request, "从 core 经指定代理地址发起用户鉴权播放", "检查代理地址、反代 Host、用户令牌及该用户的媒体库权限；200/206 表示回源而未命中直链。", false).await;
+            } else {
+                report.add(
+                    "playback",
+                    "用户播放 302",
+                    Status::Fail,
+                    "媒体用户令牌包含非法字符",
+                    "检查媒体用户令牌格式后重试。",
+                );
+            }
         }
         (None, _) => report.add("playback", "用户播放 302", Status::Skip, "尚未提供实际代理地址和媒体用户令牌", "填写下方可选播放验证信息。令牌仅用于本次请求；还需在实际播放设备验证 DNS、网络与 CDN 可达性。"),
         (_, None) => report.add("playback", "用户播放 302", Status::Skip, "样本尚未匹配到媒体条目", "先完成媒体库扫描并修复路径映射，或填写准确的媒体条目 ID。")}

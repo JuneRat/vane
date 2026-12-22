@@ -88,7 +88,10 @@ async fn empty_jellyfin_library_uses_discovery_but_unknown_results_stay_scoped()
         let up = MockServer::start().await;
         Mock::given(matchers::method("GET"))
             .and(matchers::path("/Items"))
-            .and(matchers::header("X-Emby-Token", "test-library-key"))
+            .and(matchers::header(
+                "Authorization",
+                "MediaBrowser Token=\"test-library-key\"",
+            ))
             .and(matchers::query_param("ParentId", "42"))
             .and(matchers::query_param("Recursive", "true"))
             .and(matchers::query_param("MediaTypes", "Video"))
@@ -103,7 +106,10 @@ async fn empty_jellyfin_library_uses_discovery_but_unknown_results_stay_scoped()
             } else {
                 "/Items/42/Refresh"
             }))
-            .and(matchers::header("X-Emby-Token", "test-library-key"))
+            .and(matchers::header(
+                "Authorization",
+                "MediaBrowser Token=\"test-library-key\"",
+            ))
             .respond_with(ResponseTemplate::new(204))
             .expect(1)
             .mount(&up)
@@ -125,9 +131,10 @@ async fn emby_and_unbound_jellyfin_refresh_need_no_discovery_query() {
         (ServerKind::Jellyfin, None, "/Library/Refresh"),
     ] {
         let up = MockServer::start().await;
+        let (auth_name, auth_value) = auth_header(kind, "test-library-key").unwrap();
         Mock::given(matchers::method("POST"))
             .and(matchers::path(path))
-            .and(matchers::header("X-Emby-Token", "test-library-key"))
+            .and(matchers::header(auth_name, auth_value.as_str()))
             .respond_with(ResponseTemplate::new(204))
             .expect(1)
             .mount(&up)
@@ -295,9 +302,10 @@ async fn item_identity_and_probe_source_are_explicit() {
         let server = server(&up, kind);
         let client = MediaClient::new().unwrap();
         let permit = client.admit(server.id()).await.unwrap();
+        let (auth_name, auth_value) = auth_header(kind, "test-library-key").unwrap();
         Mock::given(matchers::method("POST"))
             .and(matchers::path(format!("{prefix}/Items/item/PlaybackInfo")))
-            .and(matchers::header("X-Emby-Token", "test-library-key"))
+            .and(matchers::header(auth_name, auth_value.as_str()))
             .and(matchers::body_json(json!({"MediaSourceId":"source"})))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
             .expect(1)
@@ -309,7 +317,7 @@ async fn item_identity_and_probe_source_are_explicit() {
             .unwrap();
         Mock::given(matchers::method("GET"))
             .and(matchers::path(format!("{prefix}/Items")))
-            .and(matchers::header("X-Emby-Token", "test-library-key"))
+            .and(matchers::header(auth_name, auth_value.as_str()))
             .and(matchers::query_param("Ids", "item"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(json!({"Items":[{"Id":"other"}]})),
@@ -370,4 +378,48 @@ async fn changed_binding_during_discovery_never_posts_refresh() {
     assert_eq!((report.requested, report.skipped), (0, 1));
     assert_eq!(up.received_requests().await.unwrap().len(), 1);
     assert_eq!(registry.receipts.load(Ordering::SeqCst), 0);
+}
+#[tokio::test]
+async fn auth_header_matches_dialect_and_rejects_unsafe_tokens() {
+    assert_eq!(
+        auth_header(ServerKind::Emby, "abc123"),
+        Some(("X-Emby-Token", "abc123".to_owned()))
+    );
+    assert_eq!(
+        auth_header(ServerKind::Jellyfin, "abc123"),
+        Some(("Authorization", "MediaBrowser Token=\"abc123\"".to_owned()))
+    );
+    for bad in ["", "bad\r\nkey", "bad\0key", "non-ascii-键"] {
+        assert!(auth_header(ServerKind::Emby, bad).is_none());
+        assert!(auth_header(ServerKind::Jellyfin, bad).is_none());
+    }
+    for bad_jf in [
+        "good\", UserId=\"admin",
+        "bad\\escape",
+        "bad,comma",
+        "bad space",
+    ] {
+        assert!(auth_header(ServerKind::Jellyfin, bad_jf).is_none());
+    }
+    let up = MockServer::start().await;
+    let bad_server = MediaServer::register(
+        "jf",
+        ServerKind::Jellyfin,
+        UpstreamUrl::new(&up.uri()).unwrap(),
+        SecretString::new("bad\"quote"),
+        Some("jf.test"),
+        None,
+        vec![],
+    )
+    .unwrap();
+    let client = MediaClient::new().unwrap();
+    let permit = client.admit(bad_server.id()).await.unwrap();
+    assert_eq!(
+        client
+            .refresh(&permit, &bad_server, None)
+            .await
+            .unwrap_err(),
+        ControlError::InvalidRequest
+    );
+    assert!(up.received_requests().await.unwrap().is_empty());
 }

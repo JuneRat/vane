@@ -977,7 +977,10 @@ async fn jellyfin_dialect_queries_the_unprefixed_oracle_path() {
     // and `/Items?Ids=` would 404 / lie respectively.
     Mock::given(method("GET"))
         .and(path("/Items/42"))
-        .and(header("X-Emby-Token", GOOD))
+        .and(header(
+            "Authorization",
+            format!("MediaBrowser Token=\"{GOOD}\""),
+        ))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "Id": "42", "Path": "/media/movies/Movie.strm",
             "MediaSources": [{"Id": "ms1", "Path": MANAGED}]
@@ -988,7 +991,7 @@ async fn jellyfin_dialect_queries_the_unprefixed_oracle_path() {
     // A user without library access gets the server's own 404 on that path.
     Mock::given(method("GET"))
         .and(path("/Items/42"))
-        .and(header("X-Emby-Token", "denied"))
+        .and(header("Authorization", "MediaBrowser Token=\"denied\""))
         .respond_with(ResponseTemplate::new(404).set_body_string("not found"))
         .expect(1)
         .mount(&up)
@@ -1066,9 +1069,10 @@ async fn dialects_keep_multisource_playback_info_and_head_downloads_consistent()
         } else {
             "/Items/42"
         };
+        let (auth_name, auth_value) = vane_media::http::auth_header(kind, GOOD).unwrap();
         Mock::given(method("GET"))
             .and(path(oracle))
-            .and(header("X-Emby-Token", GOOD))
+            .and(header(auth_name, auth_value.as_str()))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(if kind == ServerKind::Emby {
                     &envelope
@@ -1646,8 +1650,9 @@ async fn explicit_oracle_refusals_revoke_only_this_users_warm_grant() {
                     StatusCode::FOUND
                 );
             }
+            let (auth_name, auth_value) = vane_media::http::auth_header(kind, GOOD).unwrap();
             Mock::given(path(oracle))
-                .and(header("X-Emby-Token", GOOD))
+                .and(header(auth_name, auth_value.as_str()))
                 .respond_with(
                     ResponseTemplate::new(status)
                         .set_body_json(serde_json::json!({"Items":[],"TotalRecordCount":0})),
@@ -2035,8 +2040,9 @@ async fn action_policy_enforces_play_and_download_matrix_and_respects_short_cach
             ("/Items/42", "/Users/Me")
         };
         let envelope = oracle_json("/media/movies/Movie.strm", MANAGED);
+        let (auth_name, auth_value) = vane_media::http::auth_header(kind, GOOD).unwrap();
         Mock::given(path(item))
-            .and(header("X-Emby-Token", GOOD))
+            .and(header(auth_name, auth_value.as_str()))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(if kind == ServerKind::Emby {
                     &envelope
@@ -2094,9 +2100,10 @@ async fn action_policy_enforces_play_and_download_matrix_and_respects_short_cach
                 s.set_config(config());
             }
             let expected_hits = if cacheable { 2 } else { 8 };
+            let (auth_name, auth_value) = vane_media::http::auth_header(kind, GOOD).unwrap();
             Mock::given(method("GET"))
                 .and(path(user))
-                .and(header("X-Emby-Token", GOOD))
+                .and(header(auth_name, auth_value.as_str()))
                 .respond_with(
                     ResponseTemplate::new(200)
                         .set_body_json(json!({"Id":"client","Policy":policy})),
@@ -2136,10 +2143,49 @@ async fn action_policy_enforces_play_and_download_matrix_and_respects_short_cach
             .filter(|r| r.url.path() == user)
         {
             assert!(sent.url.query().is_none());
-            assert_eq!(sent.headers.get("x-emby-token").unwrap(), GOOD);
-            assert!(!sent.headers.contains_key(header::AUTHORIZATION));
+            if kind == ServerKind::Jellyfin {
+                assert_eq!(
+                    sent.headers.get(header::AUTHORIZATION).unwrap(),
+                    &format!("MediaBrowser Token=\"{GOOD}\"")
+                );
+                assert!(!sent.headers.contains_key("x-emby-token"));
+            } else {
+                assert_eq!(sent.headers.get("x-emby-token").unwrap(), GOOD);
+                assert!(!sent.headers.contains_key(header::AUTHORIZATION));
+            }
         }
     }
+}
+
+#[tokio::test]
+async fn jellyfin_rejects_tokens_with_quote_injection_before_upstream() {
+    let up = MockServer::start().await;
+    let resolver = Arc::new(RecordingResolver::new());
+    let t1 = TaskId::generate();
+    let jf = server_with_kind(
+        9,
+        ServerSpec {
+            host: Some("jf.media"),
+            port: None,
+            upstream: up.uri(),
+            scope: vec![t1],
+            roots: vec![(t1, "/media")],
+            prefixes: vec![],
+        },
+        vane_media::ServerKind::Jellyfin,
+    );
+    let app = state(config(), vec![jf], resolver.clone()).proxy_router(8097);
+    let mut req = stream(
+        "/Videos/42/stream?Static=true&api_key=good%22%2C%20UserId%3D%22admin",
+        None,
+        "UA",
+    );
+    req.headers_mut()
+        .insert(header::HOST, "jf.media".parse().unwrap());
+    let res = app.oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert!(up.received_requests().await.unwrap().is_empty());
+    assert!(resolver.calls().await.is_empty());
 }
 
 #[tokio::test]

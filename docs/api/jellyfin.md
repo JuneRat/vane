@@ -4,7 +4,13 @@
 
 10.10.7 用客户端自身令牌（`api_key` 或 `Authorization: MediaBrowser Token="…"`）查 `GET /Items/{item_id}?Fields=Path,MediaSources`。正控返回条目，无库权限返回 404。Vane 要求 2xx 且 `Id` 为精确匹配的非空字符串。`GET /Items?Ids=`、追加 `UserId` 或 `/Users/{uid}/Items?Ids=` 对无权用户仍可返回条目。`/Users/{uid}/Items/{id}` 实测 404。不可照搬 [Emby 集合查询](emby.md#权限与刷新)，也不能据此推断播放或下载许可。
 
-[12.0 发布说明](https://jellyfin.org/posts/jellyfin-release-12.0/)提到默认关闭旧认证。当前[连接测试](../../crates/vane-server/src/admin/servers.rs)、[媒体请求](../../crates/vane-media/src/http.rs)和[权限查询](../../crates/vane-proxy/src/proxy.rs)使用 `X-Emby-Token`。12.0 默认配置尚未实机验证，不能认定已发生故障。
+[12.0 发布说明](https://jellyfin.org/posts/jellyfin-release-12.0/)默认关闭旧认证（`X-Emby-Token` 等）。**2026-12-22 局域网实测（Jellyfin Server `12.4.0`）**：
+
+- `GET /Library/MediaFolders` 发送 `X-Emby-Token` 返回 `401`；改用 `Authorization: MediaBrowser Token="<API Key>"` 返回 `200`，JSON 仍为 `Items` / `TotalRecordCount` / `StartIndex`。
+- `GET /Items?Recursive=true&MediaTypes=Video&Limit=1` 发送 `Authorization: MediaBrowser Token="<API Key>"` 返回 `200` 与正常 `Items` / `TotalRecordCount`。
+- `GET /Users/Me` 使用无用户身份的服务器 API Key 配合 `Authorization: MediaBrowser Token="<API Key>"` 返回 `400`（不把管理员 API Key 当作用户身份）。
+- 据此，Vane 通过统一的[认证头构造](../../crates/vane-media/src/http.rs)在[连接测试](../../crates/vane-server/src/admin/servers.rs)、[媒体请求](../../crates/vane-media/src/http.rs)、[权限查询](../../crates/vane-proxy/src/proxy.rs)与[链路自检](../../crates/vane-server/src/admin/diagnostics.rs)中对 Jellyfin 统一发送 `Authorization: MediaBrowser Token="..."`（同时兼容 Jellyfin 10.10.x 与 12.x，并拒绝含引号/反斜杠/逗号/空白/控制字符的非法令牌），Emby 继续使用 `X-Emby-Token`。
+- **12.4.0 尚未实机验证范围**：带真实用户令牌的 `/Users/Me` 策略矩阵、30 秒禁用缓存窗口、以及 12.4.0 Web/客户端直放与转码链路。
 
 **2026-12-20 隔离实测（`jellyfin/jellyfin:10.10`，10.10.7，镜像 `sha256:7ae36aab...` + 真实 `vane-proxy` / `CoreSidecar` + PostgreSQL 18）。**
 
@@ -13,7 +19,7 @@
   - 无库权限用户（`/Items/{id}` 返回 404）拒绝；可见但禁播禁下载用户播放 403、下载 403；可见禁播可下载用户播放 403、下载 302；可播禁下载用户播放 302、下载 403。
   - 将用户 `Policy.IsDisabled` 设为 `true` 后，Jellyfin 10.10.7 立即对该用户既有令牌在 `GET /Users/Me` 返回 `HTTP 401`。在默认配置（`auth_ttl=45s`、用户策略缓存上限 `30s`）下经代理实测：禁用后 `t=0s` 与 `t=28s` 仍命中 30s 策略热缓存返回 302，`t=31s` 缓存到期后立即回源并返回 401（无需等待 45s 条目可见性缓存过期）。
   - 独立 proxy 节点在数据库中停用或轮换令牌后，新取链经 Core `/internal/v1/proxy/resolve` 立即拒绝（502，无 302）；使用轮换新令牌重启节点后恢复 302。
-- **未验证范围**：Jellyfin 12.0 默认认证配置（见上文）、是否另有单条目级播放/下载限制及真实 NAS 客户端终端长时播放仍待实机验证。字段缺失仍按 fail-closed 拒绝相应直链，已签发 CDN 链接到期仍由上游决定。
+- **未验证范围**：Jellyfin 12.4.0 用户令牌分权与播放全链路（见上文）、是否另有单条目级播放/下载限制及真实 NAS 客户端终端长时播放仍待实机验证。字段缺失仍按 fail-closed 拒绝相应直链，已签发 CDN 链接到期仍由上游决定。
 
 ## 10.10.7 容器与共享目录实测
 

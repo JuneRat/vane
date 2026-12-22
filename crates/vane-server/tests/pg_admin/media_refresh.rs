@@ -79,14 +79,14 @@ async fn refresh_handoff_survives_restart_without_prewarm_and_reaches_jellyfin_3
             .set_body_json(serde_json::json!({"Items":[{"Id":"video"}],"TotalRecordCount":1}))).mount(&up).await;
         let flag=discovered.clone();
         Mock::given(method("POST")).and(path("/Items/42/Refresh"))
-            .and(wiremock::matchers::header("X-Emby-Token","refresh-key"))
+            .and(wiremock::matchers::header("Authorization","MediaBrowser Token=\"refresh-key\""))
             .respond_with(move |_:&wiremock::Request| { flag.store(true,Ordering::SeqCst); ResponseTemplate::new(204) })
             .expect(1).mount(&up).await;
         let flag=discovered.clone();
         let play_path=String::from_utf8(bytes.clone()).unwrap().trim().to_owned();
         crate::common::allow_playback(&up).await;
         Mock::given(method("GET")).and(path("/Items/video"))
-            .and(wiremock::matchers::header("X-Emby-Token","viewer"))
+            .and(wiremock::matchers::header("Authorization","MediaBrowser Token=\"viewer\""))
             .respond_with(move |_:&wiremock::Request| {
                 assert!(flag.load(Ordering::SeqCst),"media discovery must precede playback");
                 ResponseTemplate::new(200).set_body_json(serde_json::json!({"Id":"video","Path":strm_path,"MediaSources":[{"Id":"source1","Path":play_path}]}))

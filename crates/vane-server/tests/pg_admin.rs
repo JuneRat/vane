@@ -2126,9 +2126,12 @@ async fn library_discovery_and_refresh_use_the_bound_dialect_and_key() {
         ("JELLYFIN", "", true),
     ] {
         let up = MockServer::start().await;
+        let server_kind = vane_media::ServerKind::parse(kind).unwrap();
+        let (auth_name, auth_value) =
+            vane_media::http::auth_header(server_kind, "library-key").unwrap();
         Mock::given(method("GET"))
             .and(path(format!("{prefix}/Library/MediaFolders")))
-            .and(wiremock::matchers::header("X-Emby-Token", "library-key"))
+            .and(wiremock::matchers::header(auth_name, auth_value.as_str()))
             .respond_with(ResponseTemplate::new(200).set_body_json(
                 serde_json::json!({"Items":[{"Id":"1234567890123456789","Name":"Cinema"}]}),
             ))
@@ -2163,7 +2166,7 @@ async fn library_discovery_and_refresh_use_the_bound_dialect_and_key() {
         if kind == "JELLYFIN" {
             Mock::given(method("GET"))
                 .and(path("/Items"))
-                .and(wiremock::matchers::header("X-Emby-Token", "library-key"))
+                .and(wiremock::matchers::header(auth_name, auth_value.as_str()))
                 .and(wiremock::matchers::query_param(
                     "ParentId",
                     "1234567890123456789",
@@ -2185,7 +2188,7 @@ async fn library_discovery_and_refresh_use_the_bound_dialect_and_key() {
             } else {
                 format!("{prefix}/Items/1234567890123456789/Refresh")
             }))
-            .and(wiremock::matchers::header("X-Emby-Token", "library-key"));
+            .and(wiremock::matchers::header(auth_name, auth_value.as_str()));
         if kind == "JELLYFIN" && !empty {
             for (key, val) in [
                 ("metadataRefreshMode", "Default"),
