@@ -18,8 +18,8 @@ services:
     networks: [backend]
 
   vane:
-    # 默认使用 Beta 7 双架构镜像摘要；本地自构建可在 .env 设置 VANE_IMAGE=vane:nas-local
-    image: ${VANE_IMAGE:-ghcr.io/junerat/vane@sha256:4d8674ab900714ac486a0e2eabd6e5ac7741ad66d5d8a37cc90ca0e4c561f0b0}
+    # 默认使用 v0.6.0 双架构镜像；本地自构建可在 .env 设置 VANE_IMAGE=vane:nas-local
+    image: ${VANE_IMAGE:-ghcr.io/junerat/vane:v0.6.0}
     init: true
     restart: unless-stopped
     stop_grace_period: 90s
